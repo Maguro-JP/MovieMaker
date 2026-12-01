@@ -1,0 +1,175 @@
+"""キーフレームの出どころ。指示からサムネイルとキーフレームを作る。
+
+入口は 2 つ（AtelIer の作法と同じ）:
+- 元絵がある: その絵がサムネイルそのものになり、キーフレームは
+  元絵に寄せて作る。最後のキーフレームは元絵と完全一致する
+  （動画は「その絵が動く」形に組み立てる）。
+- 元絵が無い: まず指示からサムネイル（基準の 1 枚）を作り、
+  キーフレームはそのサムネイルの場面を進めたものにする。
+
+内蔵の ProceduralProvider は標準ライブラリだけで場面を描く簡易な物で、
+本物の画像生成モデルではない。差し替え口は KeyframeProvider の形
+（thumbnail / keyframes）で、実モデルを繋ぐときはここを実装する。
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import random
+from typing import Protocol
+
+from .frames import (Frame, fill_circle, fill_rect, resize, solid,
+                     vertical_gradient, zoom_crop)
+from .pngcodec import read_png
+
+_COLORS = {
+    "赤": (220, 40, 40), "青": (40, 90, 220), "緑": (40, 180, 70),
+    "黄": (240, 200, 40), "ピンク": (240, 130, 180),
+    "オレンジ": (240, 140, 40), "紫": (150, 80, 200),
+    "黒": (40, 40, 40), "白": (245, 245, 245),
+}
+
+
+class KeyframeProvider(Protocol):
+    def thumbnail(self, instruction: str, width: int, height: int,
+                  source: Frame | None) -> Frame: ...
+
+    def keyframes(self, instruction: str, count: int, width: int, height: int,
+                  source: Frame | None) -> list[Frame]: ...
+
+
+def load_source(path: str, width: int, height: int) -> Frame:
+    """元絵を読み、動画の大きさに合わせて返す。"""
+    w, h, rgb = read_png(path)
+    return resize(Frame(w, h, rgb), width, height)
+
+
+def _pick_color(instruction: str, default: tuple[int, int, int]) -> tuple[int, int, int]:
+    for word, color in _COLORS.items():
+        if word in instruction:
+            return color
+    return default
+
+
+def _scene(instruction: str, width: int, height: int, phase: float) -> Frame:
+    """指示の言葉から場面を描く。phase は 0→1 の進行度。"""
+    frame = solid(width, height, (255, 255, 255))
+    ground_top = int(height * 0.75)
+    night = "夜" in instruction
+    sunset = "夕" in instruction
+    if night:
+        vertical_gradient(frame, (8, 10, 45), (45, 45, 95), 0, ground_top)
+        seed = int(hashlib.md5(instruction.encode("utf-8")).hexdigest()[:8], 16)
+        rng = random.Random(seed)
+        for _ in range(40):
+            x = rng.randrange(width)
+            y = rng.randrange(max(1, ground_top - 4))
+            frame.set_pixel(x, y, (255, 255, 220))
+        vertical_gradient(frame, (30, 55, 35), (18, 35, 22), ground_top, height)
+    elif sunset:
+        vertical_gradient(frame, (95, 60, 145), (255, 165, 80), 0, ground_top)
+        vertical_gradient(frame, (120, 85, 55), (80, 58, 40), ground_top, height)
+    elif "雪" in instruction:
+        vertical_gradient(frame, (150, 190, 235), (225, 240, 250), 0, ground_top)
+        vertical_gradient(frame, (250, 250, 252), (215, 225, 235), ground_top, height)
+    else:
+        vertical_gradient(frame, (90, 160, 240), (205, 232, 255), 0, ground_top)
+        if "海" in instruction:
+            vertical_gradient(frame, (30, 110, 190), (25, 80, 160), ground_top, height)
+        else:
+            vertical_gradient(frame, (95, 185, 95), (58, 138, 58), ground_top, height)
+    # 太陽（夕方は進行とともに沈む）
+    if not night:
+        sun_r = max(6, height // 9)
+        sun_y = height * 0.2 + (height * 0.4 * phase if sunset else 0)
+        fill_circle(frame, width * 0.82, sun_y, sun_r, (255, 215, 60))
+    # 雲（少しずつ流れる）
+    if not night:
+        cloud_y = height * 0.16
+        drift = (phase - 0.5) * width * 0.06
+        for cx, cy, s in ((0.25, cloud_y, 1.0), (0.6, cloud_y * 0.6, 0.7)):
+            for ox, oy, r in ((-14, 0, 10), (0, -5, 13), (14, 0, 10)):
+                fill_circle(frame, width * cx + drift + ox * s, cy + oy * s,
+                            max(3, int(r * s)), (255, 255, 255))
+    # 主役: 四角かボール。色は指示の色の言葉、無ければ赤。
+    color = _pick_color(instruction, _COLORS["赤"])
+    right_to_left = "右から左" in instruction
+    start, end = (0.88, 0.12) if right_to_left else (0.12, 0.88)
+    cx = width * (start + (end - start) * phase)
+    if "四角" in instruction or "しかく" in instruction:
+        half = max(5, height // 12)
+        cy = ground_top - half
+        fill_rect(frame, int(cx - half), int(cy - half),
+                  int(cx + half), int(cy + half), color)
+    else:
+        r = max(5, height // 11)
+        bounce = abs(math.sin(phase * math.pi * 2)) * height * 0.18
+        cy = ground_top - r - bounce
+        fill_circle(frame, cx, cy, r, color)
+        fill_circle(frame, cx - r * 0.3, cy - r * 0.3, max(2, int(r * 0.35)),
+                    (255, 255, 255))
+    return frame
+
+
+class ProceduralProvider:
+    """標準ライブラリだけで描く内蔵プロバイダ（実モデルではない）。"""
+
+    name = "procedural"
+
+    def thumbnail(self, instruction: str, width: int, height: int,
+                  source: Frame | None) -> Frame:
+        if source is not None:
+            return source.copy()
+        return _scene(instruction, width, height, 0.0)
+
+    def keyframes(self, instruction: str, count: int, width: int, height: int,
+                  source: Frame | None) -> list[Frame]:
+        if count < 2:
+            raise ValueError("キーフレームは 2 枚以上必要です")
+        if source is not None:
+            return source_keyframes(source, count)
+        return [_scene(instruction, width, height, i / (count - 1))
+                for i in range(count)]
+
+
+def source_keyframes(source: Frame, count: int) -> list[Frame]:
+    """元絵からキーフレームを作る。寄りのパンから始めて元絵に着地する。
+
+    最後のキーフレームは元絵とバイト単位で一致する。
+    """
+    w, h = source.width, source.height
+    frames: list[Frame] = []
+    for i in range(count):
+        p = i / (count - 1)
+        ease = 1 - (1 - p) ** 2
+        scale = 1.28 - 0.28 * ease
+        cx = w * (0.40 + 0.10 * ease)
+        cy = h * (0.42 + 0.08 * ease)
+        frames.append(zoom_crop(source, scale, cx, cy))
+    frames[-1] = source.copy()
+    return frames
+
+
+class FileProvider:
+    """手持ちの画像ファイルをキーフレームにするプロバイダ。"""
+
+    name = "files"
+
+    def __init__(self, paths: list[str]):
+        if len(paths) < 2:
+            raise ValueError("キーフレームのファイルは 2 枚以上必要です")
+        self.paths = list(paths)
+
+    def _load(self, width: int, height: int) -> list[Frame]:
+        return [load_source(p, width, height) for p in self.paths]
+
+    def thumbnail(self, instruction: str, width: int, height: int,
+                  source: Frame | None) -> Frame:
+        return self._load(width, height)[0]
+
+    def keyframes(self, instruction: str, count: int, width: int, height: int,
+                  source: Frame | None) -> list[Frame]:
+        frames = self._load(width, height)
+        if count != len(frames):
+            raise ValueError("ファイルの枚数とキーフレーム数が合いません")
+        return frames
