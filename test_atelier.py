@@ -1,0 +1,137 @@
+"""AtelIer のキーフレーム一式の取り込み（moviemaker/atelier.py）。
+
+一式の検査（形式・工程の数・絵の有無・final の一致）、工程の順が
+そのままキーフレームになること、最後のキーフレームが完成した絵
+そのものになることを確かめる。
+"""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from moviemaker.atelier import AtelierProvider, read_package
+from moviemaker.frames import solid
+from moviemaker.pipeline import make_animation
+from moviemaker.pngcodec import write_png
+
+FFMPEG = shutil.which("ffmpeg")
+FFPROBE = shutil.which("ffprobe")
+
+
+def write_package(folder: str, colors=((200, 30, 30), (30, 200, 30), (30, 30, 200)),
+                  names=("サムネイル", "線画", "仕上げ"), size=(64, 48)) -> dict:
+    os.makedirs(folder, exist_ok=True)
+    stages = []
+    for i, (name, color) in enumerate(zip(names, colors)):
+        fname = f"{i + 1:02d}-{name}.png"
+        fr = solid(size[0], size[1], color)
+        write_png(os.path.join(folder, fname), fr.width, fr.height, bytes(fr.data))
+        entry = {"name": name, "file": fname}
+        if i == len(names) - 1:
+            entry["final"] = True
+        stages.append(entry)
+    manifest = {"format": "atelier.keyframes.v1", "request": "赤いマフラーの子",
+                "size": [size[0], size[1]], "source": "final.png",
+                "stages": stages, "final": stages[-1]["file"]}
+    with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False)
+    return manifest
+
+
+class ReadPackageTest(unittest.TestCase):
+    def test_order_and_final(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "drawing-movie")
+            write_package(pkg_dir)
+            pkg = read_package(pkg_dir)
+            self.assertEqual([n for n, _p in pkg.stages], ["サムネイル", "線画", "仕上げ"])
+            self.assertEqual(pkg.request, "赤いマフラーの子")
+            self.assertEqual(pkg.size, (64, 48))
+            self.assertTrue(pkg.paths()[-1].endswith("03-仕上げ.png"))
+            self.assertEqual(pkg.final_file, "03-仕上げ.png")
+
+    def test_missing_folder_and_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                read_package(os.path.join(td, "none"))
+            empty = os.path.join(td, "empty")
+            os.makedirs(empty)
+            with self.assertRaises(ValueError):
+                read_package(empty)
+
+    def test_wrong_format_and_too_few_stages(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            manifest = write_package(pkg_dir)
+            manifest["format"] = "something.else"
+            with open(os.path.join(pkg_dir, "manifest.json"), "w", encoding="utf-8") as f:
+                json.dump(manifest, f)
+            with self.assertRaises(ValueError):
+                read_package(pkg_dir)
+            manifest["format"] = "atelier.keyframes.v1"
+            manifest["stages"] = manifest["stages"][:1]
+            manifest["final"] = manifest["stages"][0]["file"]
+            with open(os.path.join(pkg_dir, "manifest.json"), "w", encoding="utf-8") as f:
+                json.dump(manifest, f)
+            with self.assertRaises(ValueError):
+                read_package(pkg_dir)
+
+    def test_missing_stage_file_and_final_mismatch(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            manifest = write_package(pkg_dir)
+            os.remove(os.path.join(pkg_dir, "02-線画.png"))
+            with self.assertRaises(ValueError):
+                read_package(pkg_dir)
+            write_package(pkg_dir)
+            manifest["final"] = "01-サムネイル.png"
+            with open(os.path.join(pkg_dir, "manifest.json"), "w", encoding="utf-8") as f:
+                json.dump(manifest, f)
+            with self.assertRaises(ValueError):
+                read_package(pkg_dir)
+
+
+class ProviderTest(unittest.TestCase):
+    def test_keyframes_are_the_stage_images_in_order(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            write_package(pkg_dir)
+            provider = AtelierProvider(pkg_dir)
+            keys = provider.keyframes("指示", 3, 64, 48, None)
+            self.assertEqual(len(keys), 3)
+            self.assertEqual(keys[0].pixel(0, 0), (200, 30, 30))
+            self.assertEqual(keys[1].pixel(0, 0), (30, 200, 30))
+            self.assertEqual(keys[2].pixel(0, 0), (30, 30, 200))
+            thumb = provider.thumbnail("指示", 64, 48, None)
+            self.assertEqual(thumb.pixel(0, 0), (200, 30, 30))
+            with self.assertRaises(ValueError):
+                provider.keyframes("指示", 2, 64, 48, None)
+
+
+@unittest.skipUnless(FFMPEG and FFPROBE, "ffmpeg/ffprobe が必要")
+class EndToEndTest(unittest.TestCase):
+    def test_package_becomes_video_landing_on_final(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            write_package(pkg_dir)
+            provider = AtelierProvider(pkg_dir)
+            out = os.path.join(td, "process.mp4")
+            result = make_animation("描く過程", out, seconds=1.0, fps=10,
+                                    width=64, height=48, keyframe_count=3,
+                                    provider=provider, block=8)
+            self.assertTrue(os.path.isfile(out))
+            self.assertEqual(result.total_frames, 10)
+            self.assertEqual(len(result.keyframes), 3)
+            # 最後のキーフレームは完成した絵そのもの（青）
+            self.assertEqual(result.keyframes[-1].pixel(0, 0), (30, 30, 200))
+            probe = subprocess.run(
+                [FFPROBE, "-v", "error", "-count_frames",
+                 "-show_entries", "stream=nb_read_frames",
+                 "-of", "csv=p=0", out], capture_output=True, text=True)
+            self.assertIn("10", probe.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

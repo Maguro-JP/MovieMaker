@@ -85,7 +85,10 @@ def make_animation(instruction: str, out_path: str,
         stages.append(Stage("元絵", f"{source_path} を基準の絵にしました"))
     thumbnail = provider.thumbnail(instruction, width, height, source)
     if source is None:
-        stages.append(Stage("サムネイル", "指示から基準の 1 枚を作りました"))
+        if getattr(provider, "name", "") == "atelier":
+            stages.append(Stage("サムネイル", "AtelIer の一式の最初の工程の絵が基準の 1 枚です"))
+        else:
+            stages.append(Stage("サムネイル", "指示から基準の 1 枚を作りました"))
 
     keys = provider.keyframes(instruction, keyframe_count, width, height, source)
     if len(keys) < 2:

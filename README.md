@@ -26,6 +26,9 @@ python -m moviemaker "青い空の下、赤いボールが左から右へ転が�
 # 元絵あり（その絵に合わせる）
 python -m moviemaker "絵に寄っていく" --source 元絵.png -o movie.mp4
 
+# AtelIer のキーフレーム一式から（描く過程の動画）
+python -m moviemaker --atelier 一式のフォルダ -o process.mp4
+
 # 画面（指示を入れると工程とキーフレームが見える）
 python -m moviemaker.server   # http://127.0.0.1:8771/
 ```
@@ -40,6 +43,15 @@ Python 標準ライブラリのみ。動画の書き出しに ffmpeg が必要�
 `KeyframeProvider`（`thumbnail` / `keyframes`）を実装して差し替える。
 手持ちの画像を節目にしたいときは `FileProvider` が使える
 （AtelIer が保存した工程の PNG もそのまま渡せる）。
+
+## AtelIer との連携
+
+絵は AtelIer が描き、MovieMaker はその絵を動画にする。AtelIer の
+「動画用に書き出す」で作ったキーフレーム一式（形式 `atelier.keyframes.v1`、
+manifest.json と工程の絵のフォルダ）を `--atelier` で指定すると、
+工程の絵がそのままキーフレームになり、間を補完して描く過程の動画が
+できる。最後のキーフレームは完成した絵そのもの（動画はその絵に着地
+する）。一式の検査と読み込みは `moviemaker/atelier.py` が担う。
 
 ## 現在の限界
 
