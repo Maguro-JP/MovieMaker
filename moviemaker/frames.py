@@ -16,6 +16,8 @@ class Frame:
         return Frame(self.width, self.height, bytes(self.data))
 
     def pixel(self, x: int, y: int) -> tuple[int, int, int]:
+        if not (0 <= x < self.width and 0 <= y < self.height):
+            raise IndexError(f"画素の範囲外です: ({x}, {y}) / {self.width}x{self.height}")
         i = (y * self.width + x) * 3
         d = self.data
         return d[i], d[i + 1], d[i + 2]

@@ -34,6 +34,42 @@ class Package:
         return [p for _name, p in self.stages]
 
 
+def _stage_path(folder: str, file: object) -> tuple[str, str]:
+    """工程の絵の名前を、一式のフォルダ内のパスに直す。
+
+    絶対パスと、../ でフォルダの外を指す名前は弾く。"./03-….png" の
+    ような等価な表記は正規化し、(フォルダ内の相対名, 実パス) を返す。
+    """
+    if not isinstance(file, str) or not file:
+        raise ValueError("manifest の工程の記録が壊れています（file がありません）")
+    if os.path.isabs(file):
+        raise ValueError(f"一式の工程の絵はフォルダの中の名前で指定してください: {file}")
+    rel = os.path.normpath(file)
+    if rel == ".." or rel.startswith(".." + os.sep):
+        raise ValueError(f"一式の工程の絵がフォルダの外を指しています: {file}")
+    return rel, os.path.join(folder, rel)
+
+
+def _package_size(manifest: dict, final_path: str) -> tuple[int, int]:
+    """manifest の size を読む。[幅, 高さ] の整数の組だけを受ける。
+
+    記録が無い（または正でない）ときは完成した絵そのものから読むが、
+    文字列・dict・文字列の数など形が違う記録は、黙って誤った大きさに
+    せず ValueError にする。
+    """
+    size = manifest.get("size")
+    if size:
+        if (not isinstance(size, (list, tuple)) or len(size) != 2
+                or any(not isinstance(v, int) or isinstance(v, bool) for v in size)):
+            raise ValueError("manifest の size は [幅, 高さ] の整数で指定してください")
+        w, h = size
+        if w > 0 and h > 0:
+            return w, h
+    from .pngcodec import read_png
+    w, h, _rgb = read_png(final_path)
+    return w, h
+
+
 def read_package(folder: str) -> Package:
     """一式のフォルダを読み、形が合わなければ ValueError で理由を言う。"""
     if not folder or not os.path.isdir(folder):
@@ -55,24 +91,16 @@ def read_package(folder: str) -> Package:
     for entry in raw:
         if not isinstance(entry, dict) or not entry.get("file"):
             raise ValueError("manifest の工程の記録が壊れています（file がありません）")
-        path = os.path.join(folder, str(entry["file"]))
+        _rel, path = _stage_path(folder, entry["file"])
         if not os.path.isfile(path):
             raise ValueError(f"一式の工程の絵が見つかりません: {entry['file']}")
         stages.append((str(entry.get("name") or entry["file"]), path))
-    final_file = str(manifest.get("final") or "")
-    if not final_file or stages[-1][1] != os.path.join(folder, final_file):
+    final_rel, final_path = _stage_path(folder, manifest.get("final"))
+    if stages[-1][1] != final_path:
         raise ValueError("manifest の final が最後の工程の絵と合いません")
-    size = manifest.get("size") or [0, 0]
-    try:
-        w, h = int(size[0]), int(size[1])
-    except (TypeError, ValueError, IndexError):
-        w, h = 0, 0
-    if w <= 0 or h <= 0:
-        # 大きさの記録が無い・壊れている一式は、完成した絵そのものから読む
-        from .pngcodec import read_png
-        w, h, _rgb = read_png(stages[-1][1])
+    w, h = _package_size(manifest, stages[-1][1])
     return Package(folder=folder, request=str(manifest.get("request") or ""),
-                   size=(w, h), stages=stages, final_file=final_file)
+                   size=(w, h), stages=stages, final_file=final_rel)
 
 
 class AtelierProvider:

@@ -246,9 +246,17 @@ def _estimate(a: Frame, b: Frame, block: int, radius: int, step: int
     return cols, rows, field, errs
 
 
+def _check_block_step(block: int, step: int) -> None:
+    if block <= 0:
+        raise ValueError("block は正の数で指定してください")
+    if step <= 0:
+        raise ValueError("step は正の数で指定してください")
+
+
 def estimate_motion(a: Frame, b: Frame, block: int = 16, radius: int = 10,
                     step: int = 2) -> tuple[int, int, list[tuple[int, int]]]:
     """a から b への動きベクトル場を返す。(列数, 行数, [(dx, dy), ...])"""
+    _check_block_step(block, step)
     cols, rows, field, _errs = _estimate(a, b, block, radius, step)
     return cols, rows, field
 
@@ -428,6 +436,7 @@ def interpolate(a: Frame, b: Frame, t: float,
                 motion: tuple | None = None,
                 block: int = 16) -> Frame:
     """時刻 t（0=a, 1=b）の中間の絵を 1 枚作る。"""
+    _check_block_step(block, 1)
     if not 0.0 < t < 1.0:
         raise ValueError("t は 0 と 1 の間で指定してください")
     if a.width != b.width or a.height != b.height:
@@ -470,6 +479,7 @@ def interpolate(a: Frame, b: Frame, t: float,
 def fill_segment(a: Frame, b: Frame, count: int,
                  block: int = 16) -> list[Frame]:
     """a と b の間に count 枚の補完フレームを作る（時刻順）。"""
+    _check_block_step(block, 1)
     if count < 0:
         raise ValueError("補完の枚数は 0 以上で指定してください")
     if count == 0:

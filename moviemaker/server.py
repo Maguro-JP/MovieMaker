@@ -9,6 +9,7 @@ import json
 import os
 import re
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .pipeline import make_animation
@@ -58,6 +59,17 @@ $("go").onclick=async()=>{
 </script></body></html>"""
 
 
+def _as_number(req: dict, key: str, default, cast):
+    """数値の項目を取り出す。形が違えば TypeError でなく ValueError にする。"""
+    value = req.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"{key} は数で送ってください")
+    try:
+        return cast(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key} は数で送ってください") from None
+
+
 def _job_dir() -> tuple[str, str]:
     with _lock:
         _counter[0] += 1
@@ -79,10 +91,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        if self.path == "/":
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/":
             self._send(200, _PAGE.encode("utf-8"), "text/html; charset=utf-8")
             return
-        m = re.fullmatch(r"/out/([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)", self.path)
+        m = re.fullmatch(r"/out/([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)", path)
         if m:
             path = os.path.join(OUT_DIR, m.group(1), m.group(2))
             if os.path.isfile(path):
@@ -93,26 +106,35 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found", "text/plain")
 
     def do_POST(self) -> None:
-        if self.path != "/api/make":
+        if urllib.parse.urlsplit(self.path).path != "/api/make":
             self._send(404, b"not found", "text/plain")
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
             req = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(req, dict):
+                raise ValueError("依頼は JSON のオブジェクトで送ってください")
+            instruction = req.get("instruction", "")
+            if not isinstance(instruction, str):
+                raise ValueError("指示は文字列で送ってください")
             job, path = _job_dir()
             source_path = None
             data_url = req.get("source_data_url")
             if data_url:
-                raw = base64.b64decode(data_url.split(",", 1)[1])
+                if not isinstance(data_url, str) or "," not in data_url:
+                    raise ValueError("元絵のデータの形式が違います（data URL で送ってください）")
+                raw = base64.b64decode(data_url.split(",", 1)[1], validate=True)
                 source_path = os.path.join(path, "source.png")
                 with open(source_path, "wb") as fh:
                     fh.write(raw)
             video_path = os.path.join(path, "video.mp4")
             result = make_animation(
-                req.get("instruction", ""), video_path, source_path=source_path,
-                seconds=float(req.get("seconds", 4)), fps=int(req.get("fps", 24)),
-                width=int(req.get("width", 320)), height=int(req.get("height", 240)),
-                keyframe_count=int(req.get("keyframes", 3)))
+                instruction, video_path, source_path=source_path,
+                seconds=_as_number(req, "seconds", 4, float),
+                fps=_as_number(req, "fps", 24, int),
+                width=_as_number(req, "width", 320, int),
+                height=_as_number(req, "height", 240, int),
+                keyframe_count=_as_number(req, "keyframes", 3, int))
             key_urls = []
             for i, fr in enumerate(result.keyframes):
                 name = f"kf{i}.png"

@@ -136,5 +136,37 @@ class ReliableTest(unittest.TestCase):
         self.assertEqual(ok, [False, False])
 
 
+class ParameterValidationTest(unittest.TestCase):
+    """block と step の不正な値は、ゼロ除算や無意味な場でなく ValueError。"""
+
+    def setUp(self):
+        self.a = disc(30)
+        self.b = disc(62)
+
+    def test_zero_block_estimate(self):
+        with self.assertRaises(ValueError):
+            inbetween.estimate_motion(self.a, self.b, block=0)
+
+    def test_negative_block_estimate(self):
+        with self.assertRaises(ValueError):
+            inbetween.estimate_motion(self.a, self.b, block=-4)
+
+    def test_zero_step_estimate(self):
+        with self.assertRaises(ValueError):
+            inbetween.estimate_motion(self.a, self.b, block=8, step=0)
+
+    def test_negative_step_estimate(self):
+        with self.assertRaises(ValueError):
+            inbetween.estimate_motion(self.a, self.b, block=8, step=-1)
+
+    def test_zero_block_interpolate(self):
+        with self.assertRaises(ValueError):
+            inbetween.interpolate(self.a, self.b, 0.5, block=0)
+
+    def test_zero_block_fill_segment(self):
+        with self.assertRaises(ValueError):
+            inbetween.fill_segment(self.a, self.b, 1, block=0)
+
+
 if __name__ == "__main__":
     unittest.main()

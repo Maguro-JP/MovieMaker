@@ -35,9 +35,22 @@ def write_png(path: str, width: int, height: int, rgb: bytes) -> None:
 
 
 def read_png(path: str) -> tuple[int, int, bytes]:
-    """PNG を読み、(幅, 高さ, RGB バイト列) を返す。α は白で合成する。"""
+    """PNG を読み、(幅, 高さ, RGB バイト列) を返す。α は白で合成する。
+
+    壊れた PNG（切り詰め・破損）は、内部の例外（struct.error や
+    zlib.error など）を漏らさず、理由を添えた ValueError に包む。
+    """
     with open(path, "rb") as fh:
         data = fh.read()
+    try:
+        return _read_png_data(data)
+    except ValueError:
+        raise
+    except (struct.error, zlib.error, IndexError, OverflowError) as exc:
+        raise ValueError(f"PNG が壊れています: {exc}") from exc
+
+
+def _read_png_data(data: bytes) -> tuple[int, int, bytes]:
     if not data.startswith(_SIGNATURE):
         raise ValueError("PNG ではありません")
     pos = len(_SIGNATURE)
@@ -59,6 +72,8 @@ def read_png(path: str) -> tuple[int, int, bytes]:
             break
     if width < 0:
         raise ValueError("IHDR がありません")
+    if width <= 0 or height <= 0:
+        raise ValueError(f"大きさが不正です: {width}x{height}")
     if bit_depth != 8:
         raise ValueError("8bit の PNG だけに対応しています")
     if interlace != 0:
@@ -68,6 +83,8 @@ def read_png(path: str) -> tuple[int, int, bytes]:
         raise ValueError(f"未対応のカラータイプです: {color_type}")
     raw = zlib.decompress(bytes(idat))
     stride = width * channels
+    if len(raw) < height * (stride + 1):
+        raise ValueError("画素データが足りません（途中で切れています）")
     out = bytearray(height * stride)
     prev = bytearray(stride)
     src = 0
@@ -109,6 +126,8 @@ def read_png(path: str) -> tuple[int, int, bytes]:
         if palette is None:
             raise ValueError("パレットがありません")
         for i, idx in enumerate(out):
+            if (idx + 1) * 3 > len(palette):
+                raise ValueError(f"パレットの範囲外の色が使われています: {idx}")
             rgb[i * 3:i * 3 + 3] = palette[idx * 3:idx * 3 + 3]
     else:  # 4: 灰+α / 6: RGB+α は白へ合成
         step = channels

@@ -6,6 +6,7 @@ AtelIer が「指示 → 工程を見せながら絵」なのに対して、Movi
 """
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import subprocess
@@ -36,6 +37,15 @@ class Result:
     stages: list[Stage] = field(default_factory=list)
 
 
+# 際限のない大きさ・長さでメモリと時間を食い潰さないための上限。
+MAX_WIDTH = 4096
+MAX_HEIGHT = 4096
+MAX_SECONDS = 3600.0
+MAX_FPS = 240
+# ffmpeg がぶら下がっても全体が止まり続けないための制限（秒）。
+ENCODE_TIMEOUT = 600
+
+
 def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str) -> None:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
@@ -49,7 +59,11 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str) -> None:
                "-i", os.path.join(frame_dir, "f%05d.png"),
                "-c:v", "libx264", "-pix_fmt", "yuv420p",
                "-movflags", "+faststart", out_path]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=ENCODE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
         if proc.returncode != 0:
             raise RuntimeError(f"ffmpeg が失敗しました: {proc.stderr[-400:]}")
     finally:
@@ -66,10 +80,18 @@ def make_animation(instruction: str, out_path: str,
     """指示から動画を作る。元絵があればその絵に合わせ、無ければサムネから。"""
     if not instruction or not instruction.strip():
         raise ValueError("指示が空です")
+    if not math.isfinite(seconds) or not math.isfinite(fps):
+        raise ValueError("秒数と fps は有限の数で指定してください")
     if seconds <= 0 or fps <= 0:
         raise ValueError("秒数と fps は正の数で指定してください")
+    if seconds > MAX_SECONDS:
+        raise ValueError(f"長さは {MAX_SECONDS:.0f} 秒までです")
+    if fps > MAX_FPS:
+        raise ValueError(f"fps は {MAX_FPS} までです")
     if width < 16 or height < 16:
         raise ValueError("大きさが小さすぎます")
+    if width > MAX_WIDTH or height > MAX_HEIGHT:
+        raise ValueError(f"大きさは {MAX_WIDTH}x{MAX_HEIGHT} までです")
     if width % 2 or height % 2:
         raise ValueError("幅と高さは偶数で指定してください（yuv420p の都合）")
     if keyframe_count < 2:

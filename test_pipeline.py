@@ -3,7 +3,9 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
+from moviemaker import pipeline
 from moviemaker.frames import Frame, solid
 from moviemaker.pipeline import make_animation
 
@@ -74,6 +76,48 @@ class PipelineValidationTest(unittest.TestCase):
     def test_one_keyframe_rejected(self):
         with self.assertRaises(ValueError):
             make_animation("x", "x.mp4", keyframe_count=1)
+
+    def test_infinite_seconds_rejected(self):
+        # JSON の Infinity が float('inf') になって素通りしていた
+        with self.assertRaises(ValueError):
+            make_animation("x", "x.mp4", seconds=float("inf"),
+                           width=64, height=48, provider=FakeProvider())
+
+    def test_infinite_fps_rejected(self):
+        with self.assertRaises(ValueError):
+            make_animation("x", "x.mp4", seconds=1.0, fps=float("inf"),
+                           width=64, height=48, provider=FakeProvider())
+
+    def test_too_long_seconds_rejected(self):
+        with self.assertRaises(ValueError):
+            make_animation("x", "x.mp4", seconds=3601.0, fps=1,
+                           width=64, height=48, provider=FakeProvider())
+
+    def test_huge_width_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                make_animation("x", os.path.join(td, "v.mp4"), seconds=0.1, fps=10,
+                               width=8192, height=48, keyframe_count=2,
+                               provider=FakeProvider(), block=8)
+
+
+class EncodeTimeoutTest(unittest.TestCase):
+    """ffmpeg には時間制限を付け、ぶら下がったら RuntimeError で返す。"""
+
+    def test_timeout_is_passed_and_timeout_becomes_runtime_error(self):
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen.update(kw)
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+        frame = solid(16, 16, (1, 2, 3))
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(pipeline.subprocess, "run", fake_run):
+                with self.assertRaises(RuntimeError):
+                    pipeline._encode([frame], 10, os.path.join(td, "v.mp4"), td)
+        self.assertIn("timeout", seen)
+        self.assertGreater(seen["timeout"], 0)
 
 
 if __name__ == "__main__":

@@ -118,6 +118,102 @@ class BlankStartPackageTest(unittest.TestCase):
             self.assertEqual(keys[-1].pixel(0, 0), (30, 30, 200))
 
 
+def _rewrite_manifest(pkg_dir: str, manifest: dict) -> None:
+    with open(os.path.join(pkg_dir, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False)
+
+
+class SizeValidationTest(unittest.TestCase):
+    """manifest の size は [幅, 高さ] の整数の組だけを受ける。
+
+    文字列や dict が来たら、黙って誤った大きさにせず ValueError にする。
+    """
+
+    def test_size_as_string_is_value_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            manifest = write_package(pkg_dir)
+            manifest["size"] = "640480"
+            _rewrite_manifest(pkg_dir, manifest)
+            with self.assertRaises(ValueError):
+                read_package(pkg_dir)
+
+    def test_size_as_dict_is_value_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            manifest = write_package(pkg_dir)
+            manifest["size"] = {"width": 64, "height": 48}
+            _rewrite_manifest(pkg_dir, manifest)
+            with self.assertRaises(ValueError):
+                read_package(pkg_dir)
+
+    def test_size_as_string_numbers_is_value_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            manifest = write_package(pkg_dir)
+            manifest["size"] = ["64", "48"]
+            _rewrite_manifest(pkg_dir, manifest)
+            with self.assertRaises(ValueError):
+                read_package(pkg_dir)
+
+    def test_missing_size_falls_back_to_final_image(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            manifest = write_package(pkg_dir)
+            del manifest["size"]
+            _rewrite_manifest(pkg_dir, manifest)
+            pkg = read_package(pkg_dir)
+            self.assertEqual(pkg.size, (64, 48))
+
+
+class StagePathSafetyTest(unittest.TestCase):
+    """工程の絵の置き場所は一式のフォルダの中だけ。
+
+    絶対パスや ../ で外を指す記録は弾く。逆に "./03-….png" のような
+    等価な表記は、正規化して同じ絵だと分かるようにする。
+    """
+
+    def test_parent_reference_is_value_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            manifest = write_package(pkg_dir)
+            outside = os.path.join(td, "outside.png")
+            fr = solid(64, 48, (1, 2, 3))
+            write_png(outside, fr.width, fr.height, bytes(fr.data))
+            manifest["stages"][0]["file"] = "../outside.png"
+            _rewrite_manifest(pkg_dir, manifest)
+            with self.assertRaises(ValueError):
+                read_package(pkg_dir)
+
+    def test_absolute_path_is_value_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            manifest = write_package(pkg_dir)
+            manifest["stages"][0]["file"] = os.path.join(pkg_dir, "01-サムネイル.png")
+            _rewrite_manifest(pkg_dir, manifest)
+            with self.assertRaises(ValueError):
+                read_package(pkg_dir)
+
+    def test_dot_slash_final_is_accepted(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            manifest = write_package(pkg_dir)
+            manifest["final"] = "./03-仕上げ.png"
+            _rewrite_manifest(pkg_dir, manifest)
+            pkg = read_package(pkg_dir)
+            self.assertEqual(pkg.final_file, "03-仕上げ.png")
+            self.assertTrue(pkg.paths()[-1].endswith("03-仕上げ.png"))
+
+    def test_dot_slash_stage_file_is_accepted(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            manifest = write_package(pkg_dir)
+            manifest["stages"][1]["file"] = "./02-線画.png"
+            _rewrite_manifest(pkg_dir, manifest)
+            pkg = read_package(pkg_dir)
+            self.assertTrue(pkg.paths()[1].endswith("02-線画.png"))
+
+
 class ProviderTest(unittest.TestCase):
     def test_keyframes_are_the_stage_images_in_order(self):
         with tempfile.TemporaryDirectory() as td:
