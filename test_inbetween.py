@@ -61,5 +61,80 @@ class InbetweenTest(unittest.TestCase):
             inbetween.interpolate(self.a, self.b, 1.5)
 
 
+def band_signal(frame, x0, x1):
+    """帯の中の「色の濃さ」(r - max(g, b)) の内訳 (濃い, 薄い, 合計)。"""
+    strong = faint = signal = 0
+    d = frame.data
+    for y in range(frame.height):
+        base = y * frame.width * 3
+        for x in range(x0, x1):
+            i = base + x * 3
+            s = d[i] - max(d[i + 1], d[i + 2])
+            if s > 130:
+                strong += 1
+                signal += s
+            elif s > 40:
+                faint += 1
+                signal += s
+    return strong, faint, signal
+
+
+class GhostTest(unittest.TestCase):
+    """大きな変形・消滅で薄い残像（二重像）が出ないことの試験。"""
+
+    W2, H2 = 160, 120
+    RED = (220, 40, 40)
+
+    def keyframe(self, cx, r):
+        frame = solid(self.W2, self.H2, (255, 255, 255))
+        fill_circle(frame, cx, self.H2 / 2, r, self.RED)
+        return frame
+
+    def test_large_move_and_grow_leaves_no_ghost(self):
+        # 70px 移動しながら半径 9→15 に拡大する大きな変形。
+        a, b = self.keyframe(25, 9), self.keyframe(95, 15)
+        mid = inbetween.interpolate(a, b, 0.5, block=8)
+        left = band_signal(mid, 13, 37)    # a の位置
+        center = band_signal(mid, 46, 74)  # 真の中間位置
+        right = band_signal(mid, 78, 112)  # b の位置
+        self.assertGreater(center[0], 400, "中間に実体の円が無い")
+        self.assertLess(left[2] + right[2], center[2] * 0.2,
+                        "両端位置に残像が残っている")
+
+    def test_disappearing_object_leaves_no_ghost(self):
+        # a にだけあり b では消えている物は、中間では近い方にだけ
+        # 姿があり、半分の濃さで居座ったりしない。
+        a = self.keyframe(25, 9)
+        empty = solid(self.W2, self.H2, (255, 255, 255))
+        mid = inbetween.interpolate(a, empty, 0.5, block=8)
+        self.assertLess(band_signal(mid, 13, 37)[2], 2000,
+                        "消えた物が中間に残像で残っている")
+        near = inbetween.interpolate(a, empty, 0.25, block=8)
+        self.assertGreater(band_signal(near, 13, 37)[0], 150,
+                           "a に近い時刻では物が実体で残っていない")
+
+
+class ReliableTest(unittest.TestCase):
+    """前後一致（forward-backward）の判定の試験。"""
+
+    def test_consistent_fields_are_reliable(self):
+        field_ab = [(10, 0), (10, 0)]
+        field_ba = [(-10, 0), (-10, 0)]
+        ok = inbetween._reliable(2, 1, 16, field_ab, [0.0, 0.0], field_ba)
+        self.assertEqual(ok, [True, True])
+
+    def test_contradictory_fields_are_unreliable(self):
+        field_ab = [(10, 0), (10, 0)]
+        field_ba = [(10, 0), (10, 0)]  # 逆向きになっていない
+        ok = inbetween._reliable(2, 1, 16, field_ab, [0.0, 0.0], field_ba)
+        self.assertEqual(ok, [False, False])
+
+    def test_bad_match_is_unreliable_even_if_consistent(self):
+        field_ab = [(10, 0), (10, 0)]
+        field_ba = [(-10, 0), (-10, 0)]
+        ok = inbetween._reliable(2, 1, 16, field_ab, [50.0, 50.0], field_ba)
+        self.assertEqual(ok, [False, False])
+
+
 if __name__ == "__main__":
     unittest.main()
