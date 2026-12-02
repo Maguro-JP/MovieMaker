@@ -86,7 +86,7 @@ def make_animation(instruction: str, out_path: str,
     thumbnail = provider.thumbnail(instruction, width, height, source)
     if source is None:
         if getattr(provider, "name", "") == "atelier":
-            stages.append(Stage("サムネイル", "AtelIer の一式の最初の工程の絵が基準の 1 枚です"))
+            stages.append(Stage("サムネイル", "AtelIer の一式の先頭（白紙）から、工程の順に描いていきます"))
         else:
             stages.append(Stage("サムネイル", "指示から基準の 1 枚を作りました"))
 

@@ -93,6 +93,31 @@ class ReadPackageTest(unittest.TestCase):
                 read_package(pkg_dir)
 
 
+class BlankStartPackageTest(unittest.TestCase):
+    """白紙から始まり、アタリが途中の絵に分かれた一式（AtelIer の見せ方の並び）。
+
+    先頭が白紙であること、アタリの名前が複数回続いても順番どおりに
+    キーフレームになることを確かめる"""
+
+    def test_blank_first_and_repeated_atari_names(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            write_package(
+                pkg_dir,
+                colors=((255, 255, 255), (200, 220, 200), (30, 175, 85),
+                        (30, 200, 30), (30, 30, 200)),
+                names=("白紙", "アタリ", "アタリ", "線画", "仕上げ"))
+            pkg = read_package(pkg_dir)
+            self.assertEqual([n for n, _p in pkg.stages],
+                             ["白紙", "アタリ", "アタリ", "線画", "仕上げ"])
+            provider = AtelierProvider(pkg_dir)
+            thumb = provider.thumbnail("指示", 64, 48, None)
+            self.assertEqual(thumb.pixel(0, 0), (255, 255, 255))   # 描き始めは白紙
+            keys = provider.keyframes("指示", 5, 64, 48, None)
+            self.assertEqual(len(keys), 5)
+            self.assertEqual(keys[-1].pixel(0, 0), (30, 30, 200))
+
+
 class ProviderTest(unittest.TestCase):
     def test_keyframes_are_the_stage_images_in_order(self):
         with tempfile.TemporaryDirectory() as td:
