@@ -159,9 +159,16 @@ class FileProvider:
         if len(paths) < 2:
             raise ValueError("キーフレームのファイルは 2 枚以上必要です")
         self.paths = list(paths)
+        self._loaded: tuple[tuple[int, int], list[Frame]] | None = None
 
     def _load(self, width: int, height: int) -> list[Frame]:
-        return [load_source(p, width, height) for p in self.paths]
+        # thumbnail() と keyframes() が同じ大きさで続けて呼ばれるため、
+        # 読み込みは大きさごとに 1 回だけにする（大きさが変われば読み直す）。
+        if self._loaded is not None and self._loaded[0] == (width, height):
+            return self._loaded[1]
+        frames = [load_source(p, width, height) for p in self.paths]
+        self._loaded = ((width, height), frames)
+        return frames
 
     def thumbnail(self, instruction: str, width: int, height: int,
                   source: Frame | None) -> Frame:
