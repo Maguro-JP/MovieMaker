@@ -106,6 +106,8 @@ def make_animation(instruction: str, out_path: str,
         source = load_source(source_path, width, height)
         stages.append(Stage("元絵", f"{source_path} を基準の絵にしました"))
     thumbnail = provider.thumbnail(instruction, width, height, source)
+    if thumbnail.width != width or thumbnail.height != height:
+        raise ValueError("サムネイルの大きさが指定と合いません")
     if source is None:
         if getattr(provider, "name", "") == "atelier":
             stages.append(Stage("サムネイル", "AtelIer の一式の先頭（白紙）から、工程の順に描いていきます"))
@@ -113,8 +115,8 @@ def make_animation(instruction: str, out_path: str,
             stages.append(Stage("サムネイル", "指示から基準の 1 枚を作りました"))
 
     keys = provider.keyframes(instruction, keyframe_count, width, height, source)
-    if len(keys) < 2:
-        raise ValueError("キーフレームが 2 枚未満です")
+    if len(keys) != keyframe_count:
+        raise ValueError("キーフレームの枚数が指定と合いません")
     for fr in keys:
         if fr.width != width or fr.height != height:
             raise ValueError("キーフレームの大きさが指定と合いません")

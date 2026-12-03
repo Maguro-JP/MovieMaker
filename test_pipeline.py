@@ -101,6 +101,48 @@ class PipelineValidationTest(unittest.TestCase):
                                provider=FakeProvider(), block=8)
 
 
+class WrongSizeThumbnailProvider:
+    """サムネイルだけ要求と違う大きさで返すプロバイダ。"""
+
+    def thumbnail(self, instruction, width, height, source):
+        return solid(width // 2, height // 2, (9, 9, 9))
+
+    def keyframes(self, instruction, count, width, height, source):
+        return [solid(width, height, (0, 0, 0)) for _ in range(count)]
+
+
+class WrongCountProvider:
+    """要求枚数を無視して 2 枚だけ返すプロバイダ。"""
+
+    def thumbnail(self, instruction, width, height, source):
+        return solid(width, height, (9, 9, 9))
+
+    def keyframes(self, instruction, count, width, height, source):
+        return [solid(width, height, (0, 0, 0)),
+                solid(width, height, (250, 250, 250))]
+
+
+class ProviderContractTest(unittest.TestCase):
+    """プロバイダの返した物の形違いを、黙って受理せず ValueError にする（#15）。
+
+    サムネイルの大きさ違いと、要求と違うキーフレーム枚数が素通りしていた。
+    """
+
+    def test_wrong_thumbnail_size_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                make_animation("x", os.path.join(td, "v.mp4"), seconds=0.2, fps=10,
+                               width=64, height=48, keyframe_count=2,
+                               provider=WrongSizeThumbnailProvider(), block=8)
+
+    def test_wrong_keyframe_count_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                make_animation("x", os.path.join(td, "v.mp4"), seconds=0.2, fps=10,
+                               width=64, height=48, keyframe_count=3,
+                               provider=WrongCountProvider(), block=8)
+
+
 class EncodeTimeoutTest(unittest.TestCase):
     """ffmpeg には時間制限を付け、ぶら下がったら RuntimeError で返す。"""
 
