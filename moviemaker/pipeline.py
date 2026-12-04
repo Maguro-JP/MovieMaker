@@ -55,17 +55,25 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str) -> None:
         for i, fr in enumerate(frames):
             write_png(os.path.join(frame_dir, f"f{i:05d}.png"),
                       fr.width, fr.height, bytes(fr.data))
-        cmd = [ffmpeg, "-y", "-framerate", str(fps),
-               "-i", os.path.join(frame_dir, "f%05d.png"),
-               "-c:v", "libx264", "-pix_fmt", "yuv420p",
-               "-movflags", "+faststart", out_path]
+        # 同じファイルシステムの一時出力に書き、成功したときだけ既存の動画を置き換える。
+        target = os.path.abspath(out_path)
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True,
-                                  timeout=ENCODE_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
-        if proc.returncode != 0:
-            raise RuntimeError(f"ffmpeg が失敗しました: {proc.stderr[-400:]}")
+            with tempfile.TemporaryDirectory(prefix=".moviemaker-", dir=os.path.dirname(target)) as output_dir:
+                staged = os.path.join(output_dir, os.path.basename(target))
+                cmd = [ffmpeg, "-y", "-framerate", str(fps),
+                       "-i", os.path.join(frame_dir, "f%05d.png"),
+                       "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                       "-movflags", "+faststart", staged]
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True,
+                                          timeout=ENCODE_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
+                if proc.returncode != 0:
+                    raise RuntimeError(f"ffmpeg が失敗しました: {proc.stderr[-400:]}")
+                os.replace(staged, target)
+        except OSError as exc:
+            raise RuntimeError(f"動画を保存できませんでした: {exc}") from exc
     finally:
         shutil.rmtree(frame_dir, ignore_errors=True)
 
