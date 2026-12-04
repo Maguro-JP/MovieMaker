@@ -231,6 +231,35 @@ class ProviderTest(unittest.TestCase):
                 provider.keyframes("指示", 2, 64, 48, None)
 
 
+class ProviderLoadCacheTest(unittest.TestCase):
+    """thumbnail() と keyframes() で工程の絵を読み直さない。
+
+    pipeline は thumbnail → keyframes の順に呼ぶため、読み直しがあると
+    一式の全工程が 2 回ずつ読まれていた。読みは (幅, 高さ) ごとに一度だけ。
+    """
+
+    def test_stages_loaded_once_for_thumbnail_and_keyframes(self):
+        from unittest import mock
+
+        from moviemaker import atelier as atelier_mod
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = os.path.join(td, "pkg")
+            write_package(pkg_dir)
+            provider = AtelierProvider(pkg_dir)
+            calls = []
+            real = atelier_mod.load_source
+
+            def counting(path, w, h):
+                calls.append(path)
+                return real(path, w, h)
+
+            with mock.patch.object(atelier_mod, "load_source", counting):
+                provider.thumbnail("指示", 64, 48, None)
+                keys = provider.keyframes("指示", 3, 64, 48, None)
+            self.assertEqual(len(keys), 3)
+            self.assertEqual(len(calls), 3)
+
+
 @unittest.skipUnless(FFMPEG and FFPROBE, "ffmpeg/ffprobe が必要")
 class EndToEndTest(unittest.TestCase):
     def test_package_becomes_video_landing_on_final(self):

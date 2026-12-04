@@ -49,6 +49,8 @@ def sample(frame: Frame, fx: float, fy: float) -> tuple[float, float, float]:
 
 
 def resize(frame: Frame, width: int, height: int) -> Frame:
+    if width <= 0 or height <= 0:
+        raise ValueError("大きさは正の数で指定してください")
     out = Frame(width, height, bytes(width * height * 3))
     sx = frame.width / width
     sy = frame.height / height
@@ -65,6 +67,8 @@ def zoom_crop(frame: Frame, scale: float, cx: float, cy: float) -> Frame:
 
     scale=1 かつ中心が絵の中心なら、元の絵そのもの（コピー）を返す。
     """
+    if scale <= 0:
+        raise ValueError("scale は正の数で指定してください")
     w, h = frame.width, frame.height
     if scale == 1.0 and cx == w / 2 and cy == h / 2:
         return frame.copy()

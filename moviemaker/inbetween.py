@@ -444,7 +444,16 @@ def interpolate(a: Frame, b: Frame, t: float,
     if motion is None:
         motion = (_estimate(a, b, block, 10, 2),
                   _estimate(b, a, block, 10, 2))
-    (cols, rows, field_ab, errs_ab), (_c, _r, field_ba, errs_ba) = motion
+    (cols, rows, field_ab, errs_ab), (cols_ba, rows_ba, field_ba, errs_ba) = motion
+    # 渡された動きの格子が、この絵と block から決まる格子と合っているか。
+    # 合わない物差しで計画表を引くと IndexError になるため、先に弾く。
+    exp_cols = (a.width + block - 1) // block
+    exp_rows = (a.height + block - 1) // block
+    if ((cols, rows) != (exp_cols, exp_rows)
+            or (cols_ba, rows_ba) != (exp_cols, exp_rows)
+            or len(field_ab) != cols * rows or len(errs_ab) != cols * rows
+            or len(field_ba) != cols * rows or len(errs_ba) != cols * rows):
+        raise ValueError("動きの格子が絵の大きさと合いません")
     ok_ab = _reliable(cols, rows, block, field_ab, errs_ab, field_ba)
     ok_ba = _reliable(cols, rows, block, field_ba, errs_ba, field_ab)
     plan = _mid_plan(cols, rows, field_ab, ok_ab, errs_ab,

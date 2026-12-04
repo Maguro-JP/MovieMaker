@@ -115,16 +115,16 @@ class AtelierProvider:
 
     def __init__(self, folder: str):
         self.package = read_package(folder)
-        self._loaded: tuple[tuple[int, int], list[Frame]] | None = None
+        self._loaded: dict[tuple[int, int], list[Frame]] = {}
 
     def _load(self, width: int, height: int) -> list[Frame]:
-        # thumbnail() と keyframes() が同じ大きさで続けて呼ばれるため、
-        # 読み込みは大きさごとに 1 回だけにする（大きさが変われば読み直す）。
-        if self._loaded is not None and self._loaded[0] == (width, height):
-            return self._loaded[1]
-        frames = [load_source(p, width, height) for p in self.package.paths()]
-        self._loaded = ((width, height), frames)
-        return frames
+        # thumbnail() と keyframes() の両方から呼ばれるため、同じ大きさの
+        # 読み直しはしない（一度読んだ絵を使い回す）。
+        key = (width, height)
+        if key not in self._loaded:
+            self._loaded[key] = [load_source(p, width, height)
+                                 for p in self.package.paths()]
+        return self._loaded[key]
 
     def thumbnail(self, instruction: str, width: int, height: int,
                   source: Frame | None) -> Frame:

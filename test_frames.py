@@ -1,6 +1,6 @@
 import unittest
 
-from moviemaker.frames import solid
+from moviemaker.frames import resize, solid, zoom_crop
 
 
 class PixelRangeTest(unittest.TestCase):
@@ -33,6 +33,41 @@ class PixelRangeTest(unittest.TestCase):
     def test_y_too_large(self):
         with self.assertRaises(IndexError):
             self.frame.pixel(0, 3)
+
+
+class ResizeZoomValidationTest(unittest.TestCase):
+    """大きさ 0 や scale=0 は、ゼロ除算でなく ValueError で理由を言う。
+
+    resize の幅・高さ 0、zoom_crop の scale=0 が ZeroDivisionError で
+    落ちていた。呼び出し側が捕捉する例外（ValueError）にそろえる。
+    """
+
+    def setUp(self):
+        self.frame = solid(16, 16, (10, 20, 30))
+
+    def test_resize_zero_width(self):
+        with self.assertRaises(ValueError):
+            resize(self.frame, 0, 16)
+
+    def test_resize_zero_height(self):
+        with self.assertRaises(ValueError):
+            resize(self.frame, 16, 0)
+
+    def test_resize_negative_width(self):
+        with self.assertRaises(ValueError):
+            resize(self.frame, -4, 16)
+
+    def test_zoom_crop_zero_scale(self):
+        with self.assertRaises(ValueError):
+            zoom_crop(self.frame, 0, 8, 8)
+
+    def test_zoom_crop_negative_scale(self):
+        with self.assertRaises(ValueError):
+            zoom_crop(self.frame, -1, 8, 8)
+
+    def test_zoom_crop_normal_still_works(self):
+        out = zoom_crop(self.frame, 1.5, 8, 8)
+        self.assertEqual((out.width, out.height), (16, 16))
 
 
 if __name__ == "__main__":

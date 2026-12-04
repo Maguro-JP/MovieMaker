@@ -34,10 +34,9 @@ def main(argv: list[str] | None = None) -> int:
             instruction = args.instruction or package.request or "AtelIer の描画過程"
             width = args.width or package.size[0]
             height = args.height or package.size[1]
-            if width % 2:
-                width -= 1   # yuv420p の都合で偶数にする（絵は指定の大きさに合わせて読む）
-            if height % 2:
-                height -= 1
+            # 奇数の大きさは黙って切り捨てず、そのまま渡す。偶数でない
+            # 大きさは make_animation が理由つきの ValueError で弾く
+            # （他の経路と同じ扱い）。
             result = make_animation(
                 instruction, args.output, seconds=args.seconds, fps=args.fps,
                 width=width, height=height, keyframe_count=len(package.stages),

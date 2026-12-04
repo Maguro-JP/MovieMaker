@@ -123,7 +123,7 @@ class WrongCountProvider:
 
 
 class ProviderContractTest(unittest.TestCase):
-    """プロバイダの返した物の形違いを、黙って受理せず ValueError にする（#15）。
+    """プロバイダの返した物の形違いを、黙って受理せず ValueError にする。
 
     サムネイルの大きさ違いと、要求と違うキーフレーム枚数が素通りしていた。
     """

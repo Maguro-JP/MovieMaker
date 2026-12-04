@@ -1,7 +1,12 @@
+import os
+import tempfile
 import unittest
+from unittest import mock
 
+from moviemaker import provider as provider_mod
 from moviemaker.frames import color_centroid, solid
-from moviemaker.provider import ProceduralProvider
+from moviemaker.pngcodec import write_png
+from moviemaker.provider import FileProvider, ProceduralProvider, source_keyframes
 
 RED = (220, 40, 40)
 
@@ -39,6 +44,57 @@ class ProceduralProviderTest(unittest.TestCase):
     def test_keyframes_need_two(self):
         with self.assertRaises(ValueError):
             self.provider.keyframes("x", 1, 96, 64, None)
+
+
+class SourceKeyframesValidationTest(unittest.TestCase):
+    """source_keyframes 単体でも、枚数 1 はゼロ除算・0 は IndexError にせず
+    ValueError で理由を言う（プロバイダ経由の事前チェックに頼らない）。"""
+
+    def setUp(self):
+        self.source = solid(32, 24, (200, 210, 220))
+
+    def test_count_one(self):
+        with self.assertRaises(ValueError):
+            source_keyframes(self.source, 1)
+
+    def test_count_zero(self):
+        with self.assertRaises(ValueError):
+            source_keyframes(self.source, 0)
+
+
+class FileProviderLoadCacheTest(unittest.TestCase):
+    """thumbnail() と keyframes() で同じファイルを読み直さない。
+
+    pipeline は thumbnail → keyframes の順に呼ぶため、読み直しがあると
+    全ファイルが最低 2 回ずつ読まれていた。読みは (幅, 高さ) ごとに
+    一度だけにする。
+    """
+
+    def _write_files(self, td, n=3):
+        paths = []
+        for i in range(n):
+            p = os.path.join(td, f"k{i}.png")
+            fr = solid(32, 24, (10 * i, 20, 30))
+            write_png(p, fr.width, fr.height, bytes(fr.data))
+            paths.append(p)
+        return paths
+
+    def test_files_loaded_once_for_thumbnail_and_keyframes(self):
+        with tempfile.TemporaryDirectory() as td:
+            paths = self._write_files(td)
+            provider = FileProvider(paths)
+            calls = []
+            real = provider_mod.load_source
+
+            def counting(path, w, h):
+                calls.append(path)
+                return real(path, w, h)
+
+            with mock.patch.object(provider_mod, "load_source", counting):
+                provider.thumbnail("x", 32, 24, None)
+                keys = provider.keyframes("x", 3, 32, 24, None)
+            self.assertEqual(len(keys), 3)
+            self.assertEqual(len(calls), len(paths))
 
 
 if __name__ == "__main__":

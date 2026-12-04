@@ -168,5 +168,36 @@ class ParameterValidationTest(unittest.TestCase):
             inbetween.fill_segment(self.a, self.b, 1, block=0)
 
 
+class MotionGridValidationTest(unittest.TestCase):
+    """interpolate に渡す motion の格子が絵と合わなければ ValueError。
+
+    格子の小さい motion を渡すと、計画表の参照がはみ出して IndexError に
+    なっていた。推定の結果（_estimate の返す格子）以外を受け付けない。
+    """
+
+    def setUp(self):
+        self.a = disc(30)
+        self.b = disc(62)
+
+    def test_mismatched_grid_rejected(self):
+        bad = ((1, 1, [(0, 0)], [0.0]), (1, 1, [(0, 0)], [0.0]))
+        with self.assertRaises(ValueError):
+            inbetween.interpolate(self.a, self.b, 0.5, bad, block=16)
+
+    def test_short_field_rejected(self):
+        cols = (self.a.width + 15) // 16
+        rows = (self.a.height + 15) // 16
+        short = ((cols, rows, [(0, 0)], [0.0] * (cols * rows)),
+                 (cols, rows, [(0, 0)] * (cols * rows), [0.0] * (cols * rows)))
+        with self.assertRaises(ValueError):
+            inbetween.interpolate(self.a, self.b, 0.5, short, block=16)
+
+    def test_estimated_motion_still_accepted(self):
+        motion = (inbetween._estimate(self.a, self.b, 16, 10, 2),
+                  inbetween._estimate(self.b, self.a, 16, 10, 2))
+        out = inbetween.interpolate(self.a, self.b, 0.5, motion, block=16)
+        self.assertEqual((out.width, out.height), (self.a.width, self.a.height))
+
+
 if __name__ == "__main__":
     unittest.main()
