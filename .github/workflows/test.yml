@@ -1,0 +1,27 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: ['main', 'dot/**']
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install ffmpeg
+        run: |
+          command -v ffmpeg && command -v ffprobe || {
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          }
+      - name: Run tests including real MP4 encoding
+        run: python -m unittest discover -v

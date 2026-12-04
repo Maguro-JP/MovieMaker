@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import tempfile
@@ -160,6 +161,42 @@ class EncodeTimeoutTest(unittest.TestCase):
                     pipeline._encode([frame], 10, os.path.join(td, "v.mp4"), td)
         self.assertIn("timeout", seen)
         self.assertGreater(seen["timeout"], 0)
+
+
+class EncodeOutputTest(unittest.TestCase):
+    def test_failed_encoding_keeps_previous_output_and_cleans_partial_file(self):
+        frame = solid(16, 16, (1, 2, 3))
+        for failure in ("exit", "timeout"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as td:
+                output = Path(td) / "video.mp4"
+                output.write_bytes(b"existing video")
+                def fake_run(cmd, **kwargs):
+                    Path(cmd[-1]).write_bytes(b"partial output")
+                    if failure == "timeout":
+                        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+                    return subprocess.CompletedProcess(cmd, 1, stderr="simulated disk error")
+                with mock.patch.object(pipeline.shutil, "which", return_value="ffmpeg"), \
+                     mock.patch.object(pipeline.subprocess, "run", side_effect=fake_run):
+                    with self.assertRaises(RuntimeError):
+                        pipeline._encode([frame], 10, str(output), td)
+                self.assertEqual(output.read_bytes(), b"existing video")
+                self.assertEqual(list(Path(td).iterdir()), [output])
+
+    def test_success_replaces_previous_output_only_after_encoding(self):
+        frame = solid(16, 16, (1, 2, 3))
+        with tempfile.TemporaryDirectory() as td:
+            output = Path(td) / "video.mp4"
+            output.write_bytes(b"existing video")
+            def fake_run(cmd, **kwargs):
+                self.assertEqual(output.read_bytes(), b"existing video")
+                Path(cmd[-1]).write_bytes(b"new video")
+                self.assertEqual(output.read_bytes(), b"existing video")
+                return subprocess.CompletedProcess(cmd, 0)
+            with mock.patch.object(pipeline.shutil, "which", return_value="ffmpeg"), \
+                 mock.patch.object(pipeline.subprocess, "run", side_effect=fake_run):
+                pipeline._encode([frame], 10, str(output), td)
+            self.assertEqual(output.read_bytes(), b"new video")
+            self.assertEqual(list(Path(td).iterdir()), [output])
 
 
 if __name__ == "__main__":
