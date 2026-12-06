@@ -35,6 +35,7 @@ class Result:
     keyframes: list[Frame]
     thumbnail: Frame
     stages: list[Stage] = field(default_factory=list)
+    segmented: bool = False
 
 
 # 際限のない大きさ・長さでメモリと時間を食い潰さないための上限。
@@ -44,6 +45,21 @@ MAX_SECONDS = 3600.0
 MAX_FPS = 240
 # ffmpeg がぶら下がっても全体が止まり続けないための制限（秒）。
 ENCODE_TIMEOUT = 600
+# 分割生成へ切り替える目安。全フレームをメモリに抱えたときの推定
+# バイト数（総フレーム数 × 幅 × 高さ × 3）がこれを超えたら、区間ごとに
+# 部分ファイルへ書き出して最後に連結する。5 分・640x360・24fps は
+# 約 5GB になるので、従来経路では抱えきれない。
+SPLIT_THRESHOLD_BYTES = 256 * 1024 * 1024
+
+
+def _run_ffmpeg(cmd: list[str]) -> None:
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=ENCODE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg が失敗しました: {proc.stderr[-400:]}")
 
 
 def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str) -> None:
@@ -59,15 +75,23 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str) -> None:
                "-i", os.path.join(frame_dir, "f%05d.png"),
                "-c:v", "libx264", "-pix_fmt", "yuv420p",
                "-movflags", "+faststart", out_path]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True,
-                                  timeout=ENCODE_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
-        if proc.returncode != 0:
-            raise RuntimeError(f"ffmpeg が失敗しました: {proc.stderr[-400:]}")
+        _run_ffmpeg(cmd)
     finally:
         shutil.rmtree(frame_dir, ignore_errors=True)
+
+
+def _concat_parts(part_paths: list[str], out_path: str, workdir: str) -> None:
+    """分割生成の部分ファイルを、再エンコードせずに 1 本へ連結する。"""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RuntimeError("ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です")
+    list_path = os.path.join(workdir, "concat.txt")
+    with open(list_path, "w", encoding="utf-8") as f:
+        for p in part_paths:
+            f.write(f"file '{os.path.abspath(p)}'\n")
+    cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", list_path,
+           "-c", "copy", "-movflags", "+faststart", out_path]
+    _run_ffmpeg(cmd)
 
 
 def make_animation(instruction: str, out_path: str,
@@ -76,8 +100,16 @@ def make_animation(instruction: str, out_path: str,
                    width: int = 320, height: int = 240,
                    keyframe_count: int = 3,
                    provider: KeyframeProvider | None = None,
-                   block: int = 16) -> Result:
-    """指示から動画を作る。元絵があればその絵に合わせ、無ければサムネから。"""
+                   block: int = 16,
+                   segmented: bool | None = None) -> Result:
+    """指示から動画を作る。元絵があればその絵に合わせ、無ければサムネから。
+
+    segmented=True なら区間ごとに部分ファイルへ書き出して最後に連結
+    する（メモリ使用量は総フレーム数ではなく区間の長さに比例する）。
+    None（既定）なら、全フレームを抱えたときの推定バイト数が
+    SPLIT_THRESHOLD_BYTES を超える場合に自動で分割経路を選ぶ。
+    どちらの経路でも作られるフレーム列は同一。
+    """
     if not instruction or not instruction.strip():
         raise ValueError("指示が空です")
     if not math.isfinite(seconds) or not math.isfinite(fps):
@@ -128,18 +160,50 @@ def make_animation(instruction: str, out_path: str,
     fill_total = max(0, total_target - 1 - segments)
     fill_each = fill_total // segments
     fill_last = fill_total - fill_each * (segments - 1)
-    frames: list[Frame] = [keys[0]]
-    made_between = 0
-    for s in range(segments):
-        fill = fill_last if s == segments - 1 else fill_each
-        between = inbetween.fill_segment(keys[s], keys[s + 1], fill, block=block)
-        made_between += len(between)
-        frames.extend(between)
-        frames.append(keys[s + 1])
-    stages.append(Stage("補完", f"キーフレームの間に {made_between} 枚を補完しました"))
+    fills = [fill_last if s == segments - 1 else fill_each
+             for s in range(segments)]
+    if segmented is None:
+        segmented = total_target * width * height * 3 > SPLIT_THRESHOLD_BYTES
 
     workdir = tempfile.mkdtemp(prefix="moviemaker-")
     try:
+        if segmented:
+            # 区間ごとに作って部分ファイルへ逃がし、最後に連結する。
+            # 抱えるフレームは 1 区間分だけなので、長い動画でも
+            # メモリは総フレーム数ではなく区間の長さに比例する。
+            part_paths: list[str] = []
+            total_frames = 0
+            made_between = 0
+            for s in range(segments):
+                between = inbetween.fill_segment(
+                    keys[s], keys[s + 1], fills[s], block=block)
+                made_between += len(between)
+                seg_frames = [keys[s], *between]
+                if s == segments - 1:
+                    seg_frames.append(keys[s + 1])
+                part_path = os.path.join(workdir, f"part{s:04d}.mp4")
+                _encode(seg_frames, fps, part_path, workdir)
+                part_paths.append(part_path)
+                total_frames += len(seg_frames)
+            stages.append(Stage(
+                "補完", f"キーフレームの間に {made_between} 枚を補完しました"))
+            _concat_parts(part_paths, out_path, workdir)
+            stages.append(Stage(
+                "書き出し",
+                f"{out_path}（{total_frames} フレーム / {fps}fps"
+                f"・{len(part_paths)} 区間を分割生成して連結）"))
+            return Result(out_path, width, height, fps, total_frames,
+                          keys, thumbnail, stages, segmented=True)
+        frames: list[Frame] = [keys[0]]
+        made_between = 0
+        for s in range(segments):
+            between = inbetween.fill_segment(
+                keys[s], keys[s + 1], fills[s], block=block)
+            made_between += len(between)
+            frames.extend(between)
+            frames.append(keys[s + 1])
+        stages.append(Stage(
+            "補完", f"キーフレームの間に {made_between} 枚を補完しました"))
         _encode(frames, fps, out_path, workdir)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

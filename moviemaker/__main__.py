@@ -6,10 +6,12 @@
   python -m moviemaker --atelier 一式のフォルダ -o out.mp4
   python -m moviemaker "手動のラベル" --frames a.png b.png c.png -o out.mp4
   python -m moviemaker --project プロジェクト.json -o out.mp4
+  python -m moviemaker "a red ball rolling" --ai -o out.mp4   # 実モデルで生成
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 
@@ -49,11 +51,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--width", type=int, default=None)
     parser.add_argument("--height", type=int, default=None)
     parser.add_argument("--keyframes", type=int, default=3, help="キーフレームの枚数")
+    parser.add_argument("--ai", action="store_true",
+                        help="実モデル（diffusers）でキーフレームを生成する。"
+                             "torch / diffusers の入った環境（moviemaker-venv 等）が必要")
+    parser.add_argument("--model", default=None,
+                        help="--ai で使うモデル ID（既定は DiffusersProvider の既定）")
+    parser.add_argument("--prompt", default=None,
+                        help="--ai でモデルへ渡すプロンプトの上書き。"
+                             "指定しなければ指示がそのまま渡る")
+    parser.add_argument("--negative", default="",
+                        help="--ai でモデルへ渡すネガティブプロンプト")
+    parser.add_argument("--seed", type=int, default=41, help="--ai の生成シード")
+    parser.add_argument("--steps", type=int, default=12, help="--ai の推論ステップ数")
+    parser.add_argument("--ai-manifest", default=None, metavar="パス",
+                        help="--ai で実際にモデルへ渡した内容（生成記録）を JSON で書く先")
     args = parser.parse_args(argv)
+    if args.ai_manifest and not args.ai:
+        parser.error("--ai-manifest は --ai と一緒に指定してください")
     try:
         chosen = [name for name, value in (("--atelier", args.atelier),
                                            ("--frames", args.frames),
-                                           ("--project", args.project)) if value]
+                                           ("--project", args.project),
+                                           ("--ai", args.ai)) if value]
         if len(chosen) > 1:
             raise ValueError(f"{' と '.join(chosen)} は同時に指定できません")
         if args.frames:
@@ -102,10 +121,23 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if not args.instruction:
                 parser.error("指示が必要です（または --atelier / --frames / --project で指定してください）")
+            provider = None
+            if args.ai:
+                from .ai_provider import DiffusersProvider
+                provider_kwargs = {}
+                if args.model is not None:
+                    provider_kwargs["model_id"] = args.model
+                provider = DiffusersProvider(
+                    prompt=args.prompt, negative_prompt=args.negative,
+                    seed=args.seed, steps=args.steps, **provider_kwargs)
             result = make_animation(
                 args.instruction, args.output, source_path=args.source,
                 seconds=args.seconds, fps=args.fps, width=args.width or 320,
-                height=args.height or 240, keyframe_count=args.keyframes)
+                height=args.height or 240, keyframe_count=args.keyframes,
+                provider=provider)
+            if provider is not None and args.ai_manifest:
+                with open(args.ai_manifest, "w", encoding="utf-8") as f:
+                    json.dump(provider.records, f, ensure_ascii=False, indent=2)
     except (ValueError, RuntimeError) as exc:
         print(f"失敗: {exc}", file=sys.stderr)
         return 1
