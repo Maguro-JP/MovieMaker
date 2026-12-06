@@ -15,6 +15,7 @@ from unittest import mock
 from PIL import Image
 
 from moviemaker import __main__ as mm_main
+from moviemaker import ai_provider as ai_module
 from moviemaker.ai_provider import DiffusersProvider
 from moviemaker.frames import solid
 
@@ -227,6 +228,37 @@ class CliAiTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             mm_main.main(["指示の文", "--ai-manifest", "x.json"])
 
+    def test_ai_defaults_applied_when_options_omitted(self):
+        import tempfile
+        captured = {}
+
+        class FakeDiffusersProvider:
+            name = "diffusers"
+
+            def __init__(self, **kw):
+                captured.update(kw)
+                self.records = []
+
+        def fake_make(instruction, out, **kw):
+            class R:
+                stages = []
+                video_path = out
+                total_frames = 0
+            return R()
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch("moviemaker.ai_provider.DiffusersProvider",
+                            FakeDiffusersProvider), \
+                    mock.patch.object(mm_main, "make_animation", fake_make):
+                rc = mm_main.main(["指示の文", "--ai",
+                                   "-o", os.path.join(td, "v.mp4")])
+        self.assertEqual(rc, 0)
+        self.assertEqual(captured["seed"], 41)
+        self.assertEqual(captured["steps"], 12)
+        self.assertEqual(captured["negative_prompt"], "")
+        self.assertIsNone(captured["prompt"])
+        self.assertNotIn("model_id", captured)
+
 
 class SafetensorsEnforcementTest(unittest.TestCase):
     """重みの読み込みが safetensors 強制になっていることの確認。
@@ -274,11 +306,15 @@ class SafetensorsEnforcementTest(unittest.TestCase):
         self.assertNotIn("trust_remote_code", captured["kwargs"])
 
     def test_model_without_safetensors_stops_with_load_error(self):
+        from moviemaker.ai_provider import ModelLoadError
         _, modules = self._fake_modules(fail=True)
         provider = DiffusersProvider()
         with mock.patch.dict(sys.modules, modules):
-            with self.assertRaises(OSError):
+            with self.assertRaises(ModelLoadError) as ctx:
                 provider._pipe("txt2img")
+        # 理由が分かる文になり、元の読み込みエラーが原因として残る。
+        self.assertIn("safetensors", str(ctx.exception))
+        self.assertIsInstance(ctx.exception.__cause__, OSError)
         # 失敗したパイプラインは使い回し置き場に残らない。
         self.assertEqual(provider._pipes, {})
 
@@ -367,6 +403,166 @@ class OfflinePolicyTest(unittest.TestCase):
         self.assertIs(captured["kwargs"].get("local_files_only"), True)
         # ローカルディレクトリなら hub のキャッシュ確認すらしない。
         self.assertEqual(captured["hub_calls"], [])
+
+
+class ModelLoadErrorTest(unittest.TestCase):
+    """読み込み失敗が、原因の分かる ModelLoadError になることの確認。
+
+    偽の torch / diffusers を差し込んで実経路の _load_txt2img を呼び、
+    CLI と画面がそのまま理由として出せる文になるかを確かめる。
+    """
+
+    def _provider(self, local_only):
+        provider = DiffusersProvider()
+        patcher = mock.patch.object(provider, "_hub_local_only",
+                                    return_value=local_only)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return provider
+
+    def _modules(self, exc):
+        class FakeAutoPipelineForText2Image:
+            @classmethod
+            def from_pretrained(cls, model_id, **kwargs):
+                raise exc
+
+        return {
+            "torch": SimpleNamespace(float32="float32"),
+            "diffusers": SimpleNamespace(
+                AutoPipelineForText2Image=FakeAutoPipelineForText2Image),
+        }
+
+    def test_error_is_runtime_error(self):
+        from moviemaker.ai_provider import ModelLoadError
+        self.assertTrue(issubclass(ModelLoadError, RuntimeError))
+
+    def test_missing_library_names_the_environment(self):
+        from moviemaker.ai_provider import ModelLoadError
+        provider = self._provider(local_only=False)
+        # sys.modules に None を入れると import が ImportError になる。
+        with mock.patch.dict(sys.modules, {"torch": None}):
+            with self.assertRaises(ModelLoadError) as ctx:
+                provider._pipe("txt2img")
+        self.assertIn("ライブラリ", str(ctx.exception))
+        self.assertIn("moviemaker-venv", str(ctx.exception))
+        self.assertIsInstance(ctx.exception.__cause__, ImportError)
+        self.assertEqual(provider._pipes, {})
+
+    def test_model_without_safetensors_says_so(self):
+        from moviemaker.ai_provider import ModelLoadError
+        provider = self._provider(local_only=False)
+        exc = OSError("does not appear to have a file named "
+                      "model.safetensors")
+        with mock.patch.dict(sys.modules, self._modules(exc)):
+            with self.assertRaises(ModelLoadError) as ctx:
+                provider._pipe("txt2img")
+        self.assertIn("safetensors", str(ctx.exception))
+        self.assertIn(provider.model_id, str(ctx.exception))
+
+    def test_uncached_model_failure_mentions_fetch(self):
+        from moviemaker.ai_provider import ModelLoadError
+        provider = self._provider(local_only=False)
+        with mock.patch.dict(sys.modules,
+                             self._modules(OSError("connection failed"))):
+            with self.assertRaises(ModelLoadError) as ctx:
+                provider._pipe("txt2img")
+        self.assertIn("取得", str(ctx.exception))
+        self.assertIn(provider.model_id, str(ctx.exception))
+
+    def test_cached_model_failure_mentions_broken_cache(self):
+        from moviemaker.ai_provider import ModelLoadError
+        provider = self._provider(local_only=True)
+        with mock.patch.dict(sys.modules,
+                             self._modules(OSError("file is truncated"))):
+            with self.assertRaises(ModelLoadError) as ctx:
+                provider._pipe("txt2img")
+        self.assertIn("壊れている", str(ctx.exception))
+
+
+class OfflineEnvSequenceTest(unittest.TestCase):
+    """読み込みをまたいだ環境変数の残留が無いことの確認。
+
+    取得済みモデルを読んだプロセスに HF_HUB_OFFLINE=1 が残ると、
+    続けて未取得モデルを読むときに取得へ行けなくなる。読み込みの
+    たびに決め直し、未取得では基準（最初に触れた時点の値）へ
+    戻ることを確かめる。
+    """
+
+    KEYS = OfflinePolicyTest.KEYS
+
+    def setUp(self):
+        ai_module._hf_env_baseline = None
+
+    def tearDown(self):
+        ai_module._hf_env_baseline = None
+
+    def _modules(self, cached_seq):
+        """cached_seq の順に取得済み/未取得を返す偽モジュール一式。"""
+        captured = {"kwargs_list": []}
+        state = {"calls": 0}
+
+        class FakeLoadedPipe:
+            def to(self, device):
+                return self
+
+            def enable_model_cpu_offload(self):
+                pass
+
+        class FakeAutoPipelineForText2Image:
+            @classmethod
+            def from_pretrained(cls, model_id, **kwargs):
+                captured["kwargs_list"].append(kwargs)
+                return FakeLoadedPipe()
+
+        def fake_snapshot_download(model_id, **kwargs):
+            cached = cached_seq[min(state["calls"], len(cached_seq) - 1)]
+            state["calls"] += 1
+            if not cached:
+                raise FileNotFoundError("not in cache")
+            return "/fake/cache/path"
+
+        modules = {
+            "torch": SimpleNamespace(float32="float32"),
+            "diffusers": SimpleNamespace(
+                AutoPipelineForText2Image=FakeAutoPipelineForText2Image),
+            "huggingface_hub": SimpleNamespace(
+                snapshot_download=fake_snapshot_download),
+        }
+        return captured, modules
+
+    def test_offline_does_not_leak_into_next_uncached_load(self):
+        captured, modules = self._modules([True, False])
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for key in self.KEYS:
+                os.environ.pop(key, None)
+            with mock.patch.dict(sys.modules, modules):
+                DiffusersProvider()._pipe("txt2img")
+                self.assertEqual(os.environ.get("HF_HUB_OFFLINE"), "1")
+                # 環境を消さずに、続けて未取得モデルを読む。
+                DiffusersProvider(model_id="other/model")._pipe("txt2img")
+            self.assertIsNone(os.environ.get("HF_HUB_OFFLINE"))
+            self.assertIsNone(os.environ.get("TRANSFORMERS_OFFLINE"))
+            # 締めの 2 つは残る。
+            self.assertEqual(os.environ.get("HF_HUB_DISABLE_TELEMETRY"), "1")
+            self.assertEqual(os.environ.get("HF_HUB_DISABLE_XET"), "1")
+        self.assertIs(captured["kwargs_list"][0].get("local_files_only"),
+                      True)
+        self.assertIs(captured["kwargs_list"][1].get("local_files_only"),
+                      False)
+
+    def test_user_set_offline_value_is_the_baseline(self):
+        captured, modules = self._modules([False])
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for key in self.KEYS:
+                os.environ.pop(key, None)
+            # 利用者が自分でオフラインを指定していた場合が基準になる。
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            with mock.patch.dict(sys.modules, modules):
+                DiffusersProvider()._pipe("txt2img")
+            # 未取得でも、利用者の値を勝手に消さない。
+            self.assertEqual(os.environ.get("HF_HUB_OFFLINE"), "1")
+        self.assertIs(captured["kwargs_list"][0].get("local_files_only"),
+                      False)
 
 
 if __name__ == "__main__":

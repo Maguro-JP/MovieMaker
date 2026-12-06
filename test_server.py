@@ -5,14 +5,17 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from unittest import mock
 
 from moviemaker import server
+from moviemaker.ai_provider import DiffusersProvider, ModelLoadError
 from moviemaker.frames import solid
 from moviemaker.pipeline import Result, Stage
 from moviemaker.pngcodec import write_png
+from test_ai_provider import FakeFactory
 
 
 def _serve():
@@ -320,6 +323,159 @@ class ManualRenderTest(unittest.TestCase):
         status, _data = _post_json(self.port, "/api/addframes", {
             "job": "../job0001", "frames": [_png_data_url(self.RED)]})
         self.assertEqual(status, 400)
+
+
+class _FailingProvider:
+    """読み込みに失敗するプロバイダ。理由の文が状態へ出るかを確かめる。"""
+
+    name = "diffusers"
+
+    def __init__(self, **kw):
+        self.records = []
+
+    def thumbnail(self, *args):
+        raise ModelLoadError(
+            "モデル fake/x には safetensors 形式の重みが無いため読み込めません")
+
+    def keyframes(self, *args):
+        raise AssertionError("thumbnail で止まるので呼ばれない")
+
+
+class _BlockingProvider:
+    """ゲートが開くまで生成で止まるプロバイダ。作成中の重なりを確かめる。"""
+
+    name = "diffusers"
+    gate = threading.Event()
+
+    def __init__(self, **kw):
+        self.records = []
+
+    def thumbnail(self, instruction, width, height, source):
+        self.gate.wait(10)
+        return solid(width, height, (10, 20, 30))
+
+    def keyframes(self, instruction, count, width, height, source):
+        return [solid(width, height, (10, 20, 30)) for _ in range(count)]
+
+
+class AiEndpointTest(unittest.TestCase):
+    """/api/ai: ジョブを受けて状態を返し、結果は /api/make と同じ形。"""
+
+    def setUp(self):
+        self.srv, self.port = _serve()
+        self.jobs = []
+        self.addCleanup(self._clean_jobs)
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def _clean_jobs(self):
+        for job in self.jobs:
+            shutil.rmtree(os.path.join(server.OUT_DIR, job), ignore_errors=True)
+            server._ai_jobs.pop(job, None)
+
+    def _start(self, **extra):
+        body = {"instruction": "赤いボールが転がる", "seconds": 1, "fps": 6,
+                "width": 64, "height": 48, "keyframes": 3}
+        body.update(extra)
+        return _post_json(self.port, "/api/ai", body)
+
+    def _wait_done(self, job, timeout=30):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            status, data = _get(self.port, f"/api/ai/status?job={job}")
+            self.assertEqual(status, 200, data)
+            state = json.loads(data.decode("utf-8"))
+            if state["status"] != "running":
+                return state
+            time.sleep(0.1)
+        self.fail(f"ジョブが終わりません: {job}")
+
+    def _patch_real_provider(self, captured):
+        def build(**kw):
+            captured.update(kw)
+            return DiffusersProvider(pipeline_factory=FakeFactory(), **kw)
+        return mock.patch("moviemaker.ai_provider.DiffusersProvider", build)
+
+    def test_page_has_ai_section(self):
+        status, body = _get(self.port, "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn("生成 AI で作る", text)
+        self.assertIn('id="aigo"', text)
+        self.assertIn('id="aimodel"', text)
+        self.assertIn('id="aiseed"', text)
+
+    def test_ai_job_completes_with_make_shape(self):
+        captured = {}
+        with self._patch_real_provider(captured):
+            status, data = self._start(model="fake/model", seed=7, steps=5,
+                                       negative="ぼやけた絵")
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["status"], "running")
+            job = data["job"]
+            self.jobs.append(job)
+            state = self._wait_done(job)
+        self.assertEqual(state["status"], "done")
+        self.assertEqual(state["phase"], "完成しました")
+        result = state["result"]
+        self.assertEqual(result["video"], f"/out/{job}/video.mp4")
+        self.assertEqual(result["thumbnail"], f"/out/{job}/thumbnail.png")
+        self.assertEqual(result["keyframes"],
+                         [f"/out/{job}/kf{i}.png" for i in range(3)])
+        self.assertTrue(os.path.isfile(
+            os.path.join(server.OUT_DIR, job, "video.mp4")))
+        # 指定したモデル・seed・steps・negative がプロバイダへ届いている。
+        self.assertEqual(captured["model_id"], "fake/model")
+        self.assertEqual(captured["seed"], 7)
+        self.assertEqual(captured["steps"], 5)
+        self.assertEqual(captured["negative_prompt"], "ぼやけた絵")
+        # 生成記録（実際にモデルへ渡した内容）が結果に付く。
+        records = result["records"]
+        self.assertEqual(len(records), 3)
+        self.assertEqual(records[0]["model"], "fake/model")
+        self.assertEqual(records[0]["seed"], 7)
+        self.assertEqual(records[0]["prompt"], "赤いボールが転がる")
+
+    def test_ai_job_failure_reason_is_reported(self):
+        with mock.patch("moviemaker.ai_provider.DiffusersProvider",
+                        _FailingProvider):
+            status, data = self._start()
+            self.assertEqual(status, 200, data)
+            job = data["job"]
+            self.jobs.append(job)
+            state = self._wait_done(job)
+        self.assertEqual(state["status"], "error")
+        self.assertIn("safetensors", state["error"])
+        self.assertIn("fake/x", state["error"])
+
+    def test_ai_validation_errors_are_400(self):
+        for extra in ({"steps": 0}, {"seed": [7]}, {"negative": 5},
+                      {"model": 5}, {"instruction": ["x"]}):
+            status, data = self._start(**extra)
+            self.assertEqual(status, 400, extra)
+            self.assertIn("error", data)
+
+    def test_ai_second_job_while_running_is_400(self):
+        _BlockingProvider.gate.clear()
+        with mock.patch("moviemaker.ai_provider.DiffusersProvider",
+                        _BlockingProvider):
+            status, data = self._start()
+            self.assertEqual(status, 200, data)
+            job = data["job"]
+            self.jobs.append(job)
+            status, data = self._start()
+            self.assertEqual(status, 400)
+            self.assertIn("作成中", data["error"])
+            _BlockingProvider.gate.set()
+            state = self._wait_done(job)
+        self.assertEqual(state["status"], "done")
+
+    def test_ai_status_unknown_job_is_400(self):
+        status, raw = _get(self.port, "/api/ai/status?job=job9999")
+        self.assertEqual(status, 400)
+        self.assertIn("error", json.loads(raw.decode("utf-8")))
 
 
 if __name__ == "__main__":

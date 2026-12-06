@@ -5,6 +5,8 @@ AtelIer 経路の大きさの扱いを確かめる。一式の大きさが奇数
 （偶数でない大きさは pipeline が理由つきの ValueError で弾く。
 他の経路と同じ扱いにそろえる）。
 """
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -12,6 +14,7 @@ from unittest import mock
 
 from moviemaker import __main__ as mm_main
 from moviemaker import atelier as atelier_mod
+from moviemaker.ai_provider import ModelLoadError
 
 
 class _FakePackage:
@@ -57,6 +60,33 @@ class AtelierSizePassthroughTest(unittest.TestCase):
             rc = mm_main.main(["--atelier", pkg_dir, "-o", out])
             self.assertEqual(rc, 1)
             self.assertFalse(os.path.exists(out))
+
+
+class AiOnlyOptionsTest(unittest.TestCase):
+    """--ai 専用の指定は、--ai 無しでは黙って無視せず使い方の誤りにする。"""
+
+    def test_ai_only_options_without_ai_are_errors(self):
+        for extra in (["--model", "some/model"], ["--prompt", "上書き"],
+                      ["--negative", "ぼやけた絵"], ["--seed", "5"],
+                      ["--steps", "9"]):
+            with self.assertRaises(SystemExit, msg=extra):
+                mm_main.main(["指示の文", *extra])
+
+    def test_model_load_error_is_a_reason_not_a_traceback(self):
+        class BrokenProvider:
+            name = "diffusers"
+
+            def __init__(self, **kw):
+                raise ModelLoadError("モデル x はまだ取得できていません")
+
+        err = io.StringIO()
+        with mock.patch("moviemaker.ai_provider.DiffusersProvider",
+                        BrokenProvider):
+            with contextlib.redirect_stderr(err):
+                rc = mm_main.main(["指示の文", "--ai"])
+        self.assertEqual(rc, 1)
+        self.assertIn("失敗: モデル x はまだ取得できていません",
+                      err.getvalue())
 
 
 if __name__ == "__main__":

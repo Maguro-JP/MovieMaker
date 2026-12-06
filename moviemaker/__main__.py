@@ -7,6 +7,8 @@
   python -m moviemaker "手動のラベル" --frames a.png b.png c.png -o out.mp4
   python -m moviemaker --project プロジェクト.json -o out.mp4
   python -m moviemaker "a red ball rolling" --ai -o out.mp4   # 実モデルで生成
+  python -m moviemaker "a red ball rolling" --ai --model モデルID \\
+      --seed 41 --steps 12 --keyframes 3 -o out.mp4          # モデルと生成条件を指定
 """
 from __future__ import annotations
 
@@ -59,15 +61,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prompt", default=None,
                         help="--ai でモデルへ渡すプロンプトの上書き。"
                              "指定しなければ指示がそのまま渡る")
-    parser.add_argument("--negative", default="",
-                        help="--ai でモデルへ渡すネガティブプロンプト")
-    parser.add_argument("--seed", type=int, default=41, help="--ai の生成シード")
-    parser.add_argument("--steps", type=int, default=12, help="--ai の推論ステップ数")
+    parser.add_argument("--negative", default=None,
+                        help="--ai でモデルへ渡すネガティブプロンプト（既定は空）")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="--ai の生成シード（既定 41）")
+    parser.add_argument("--steps", type=int, default=None,
+                        help="--ai の推論ステップ数（既定 12）")
     parser.add_argument("--ai-manifest", default=None, metavar="パス",
                         help="--ai で実際にモデルへ渡した内容（生成記録）を JSON で書く先")
     args = parser.parse_args(argv)
-    if args.ai_manifest and not args.ai:
-        parser.error("--ai-manifest は --ai と一緒に指定してください")
+    if not args.ai:
+        # --ai 専用の指定が --ai 無しで来たら、黙って無視して別の
+        # プロバイダで作らず、使い方の誤りとして止める（--ai-manifest
+        # と同じ扱い）。
+        ai_only = [name for name, value in (
+            ("--model", args.model), ("--prompt", args.prompt),
+            ("--negative", args.negative), ("--seed", args.seed),
+            ("--steps", args.steps), ("--ai-manifest", args.ai_manifest))
+            if value is not None]
+        if ai_only:
+            parser.error(f"{' と '.join(ai_only)} は --ai と一緒に指定してください")
     try:
         chosen = [name for name, value in (("--atelier", args.atelier),
                                            ("--frames", args.frames),
@@ -128,8 +141,11 @@ def main(argv: list[str] | None = None) -> int:
                 if args.model is not None:
                     provider_kwargs["model_id"] = args.model
                 provider = DiffusersProvider(
-                    prompt=args.prompt, negative_prompt=args.negative,
-                    seed=args.seed, steps=args.steps, **provider_kwargs)
+                    prompt=args.prompt,
+                    negative_prompt=args.negative or "",
+                    seed=41 if args.seed is None else args.seed,
+                    steps=12 if args.steps is None else args.steps,
+                    **provider_kwargs)
             result = make_animation(
                 args.instruction, args.output, source_path=args.source,
                 seconds=args.seconds, fps=args.fps, width=args.width or 320,

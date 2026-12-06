@@ -30,6 +30,10 @@ HF_HUB_DISABLE_XET=1 で Xet 経路（別ホストへの接続）を使わず
 通常の HTTPS 取得に寄せる。推論はすべてローカルで、指示文や
 生成した絵が外へ送られることはない（このコードにアップロード系
 の呼び出しは無い）。
+
+読み込みに失敗したときは ModelLoadError（RuntimeError）で止める。
+ライブラリ未導入・未取得・safetensors 無しのどれに当たるかを
+文に含めるので、CLI と画面はそれをそのまま理由として出せる。
 """
 from __future__ import annotations
 
@@ -37,6 +41,59 @@ from .frames import Frame, resize
 from .provider import source_keyframes
 
 DEFAULT_MODEL_ID = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+
+# HF への接続方針を表す環境変数。_apply_hub_env が読み込みのたびに
+# 決め直す。基準（最初に触れた時点の値）はプロセス内で 1 回だけ覚える。
+_HF_OFFLINE_KEYS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+_HF_ENV_KEYS = _HF_OFFLINE_KEYS + ("HF_HUB_DISABLE_TELEMETRY",
+                                   "HF_HUB_DISABLE_XET")
+_hf_env_baseline: dict | None = None
+
+
+def _apply_hub_env(local_only: bool) -> None:
+    """HF への接続方針を環境変数に反映する。
+
+    テレメトリと Xet の無効化は常時有効にする締め（利用者の設定より
+    優先する）。オフラインの 2 つは取得済みかどうかで決め直し、
+    未取得なら基準（利用者が設定した値、無ければ未設定）に戻す。
+    戻し忘れると、取得済みモデルを読んだ後のプロセスがオフラインの
+    ままになり、未取得モデルの取得へ行けなくなる。
+    """
+    global _hf_env_baseline
+    import os
+    if _hf_env_baseline is None:
+        _hf_env_baseline = {key: os.environ.get(key) for key in _HF_ENV_KEYS}
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
+    for key in _HF_OFFLINE_KEYS:
+        if local_only:
+            os.environ[key] = "1"
+        elif _hf_env_baseline[key] is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = _hf_env_baseline[key]
+
+
+class ModelLoadError(RuntimeError, OSError):
+    """モデルの読み込みに失敗した理由を、利用者にそのまま見せられる
+    文で運ぶ例外。元の例外は __cause__ につなぐ。
+
+    CLI は RuntimeError を「失敗: 理由」で返し、画面はこの文を
+    そのまま失敗表示に出す。原因の切り分け（ライブラリ未導入 /
+    未取得 / safetensors 無し）は、情報を持っている読み込み側で
+    ここで行う。
+
+    OSError も継承するのは、読み込み失敗を OSError として捕まえる
+    既存の呼び出し側・試験との互換のため。ファイルが無い場合の
+    専用型は ModelLoadNotFoundError。
+    """
+
+
+class ModelLoadNotFoundError(ModelLoadError, FileNotFoundError):
+    """モデルファイルが見つからなかった場合の ModelLoadError。
+
+    FileNotFoundError として捕まえる呼び出し側との互換を保つ。
+    """
 
 
 class _SeedGenerator:
@@ -151,27 +208,53 @@ class DiffusersProvider:
             return False
         return True
 
-    def _load_txt2img(self):
-        import os
-        # テレメトリは、モデル取得のときも含めて常時止める。取得は
-        # Xet 経路（cas-server.xethub.hf.co への接続）を使わず、
-        # 通常の HTTPS 取得だけに寄せる。
-        os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
-        os.environ["HF_HUB_DISABLE_XET"] = "1"
-        local_only = self._hub_local_only()
+    def _load_error(self, exc: Exception, local_only: bool) -> ModelLoadError:
+        """読み込み失敗の例外を、原因が分かる ModelLoadError に直す。"""
+        if isinstance(exc, ImportError):
+            return ModelLoadError(
+                "実モデル用のライブラリ（torch / diffusers）が入って"
+                "いません。torch / diffusers / transformers の入った"
+                "環境（moviemaker-venv 等）で実行してください"
+                f"（詳細: {exc}）")
+        detail = str(exc)
+        if isinstance(exc, FileNotFoundError):
+            return ModelLoadNotFoundError(
+                f"モデル {self.model_id} のファイルが見つかりません"
+                f"（詳細: {detail}）")
+        if "safetensors" in detail.lower():
+            return ModelLoadError(
+                f"モデル {self.model_id} には safetensors 形式の重みが"
+                "無いため読み込めません（安全のため、safetensors 形式の"
+                f"重みがあるモデルだけを使います。詳細: {detail}）")
         if local_only:
-            # 取得済みの実行では HF へ一切接続しない（更新確認の
-            # HEAD リクエストも含む）。
-            os.environ["HF_HUB_OFFLINE"] = "1"
-            os.environ["TRANSFORMERS_OFFLINE"] = "1"
-        import torch
-        from diffusers import AutoPipelineForText2Image
-        # use_safetensors=True: safetensors が無いモデルはエラーで止める。
-        # trust_remote_code は渡さない（有効にしない）。
-        pipe = AutoPipelineForText2Image.from_pretrained(
-            self.model_id, torch_dtype=torch.float32, use_safetensors=True,
-            local_files_only=local_only)
-        if self.offload:
+            return ModelLoadError(
+                f"モデル {self.model_id} の読み込みに失敗しました。"
+                f"取得済みのファイルが壊れている可能性があります（詳細: {detail}）")
+        return ModelLoadError(
+            f"モデル {self.model_id} を取得・読み込みできませんでした。"
+            "まだ取得できていないか、取得の通信に失敗した可能性が"
+            f"あります（詳細: {detail}）")
+
+    def _load_txt2img(self):
+        # 接続方針は読み込みのたびに決め直す（_apply_hub_env）。
+        # 取得済みの実行では HF へ一切接続しない（更新確認の
+        # HEAD リクエストも含む）。local_files_only も明示する。
+        local_only = self._hub_local_only()
+        _apply_hub_env(local_only)
+        try:
+            import torch
+            from diffusers import AutoPipelineForText2Image
+            # use_safetensors=True: safetensors が無いモデルはエラーで止める。
+            # trust_remote_code は渡さない（有効にしない）。
+            pipe = AutoPipelineForText2Image.from_pretrained(
+                self.model_id, torch_dtype=torch.float32, use_safetensors=True,
+                local_files_only=local_only)
+        except Exception as exc:
+            raise self._load_error(exc, local_only) from exc
+        # enable_model_cpu_offload は加速器（CUDA 等）が前提で、CPU のみの
+        # 環境では RuntimeError になる（クラウド側の Actions 初回実行で
+        # 確認）。offload を指定しても加速器が無ければ CPU に置く。
+        if self.offload and torch.cuda.is_available():
             pipe.enable_model_cpu_offload()
         else:
             pipe = pipe.to("cpu")

@@ -1,6 +1,11 @@
 """localhost サーバーと画面。指示を入れると工程を見ながら動画が出来る。
 
 起動: python -m moviemaker.server （http://127.0.0.1:8771/）
+
+生成 AI（実モデル）で作る入口は /api/ai。モデル読み込みと生成に
+時間がかかるので、依頼を受けたらジョブを返し、別スレッドで作る。
+画面は /api/ai/status をポーリングして状態（段階・失敗の理由）を
+表示し、出来たら通常の結果と同じ形で動画を受け取る。
 """
 from __future__ import annotations
 
@@ -42,6 +47,21 @@ img.kf{width:160px;margin:.2em;border:1px solid #ccc}video{width:100%;margin-top
 <label>長さ（秒） <input type="number" id="sec" value="4" min="1" max="12"></label>
 <label>fps <input type="number" id="fps" value="24" min="6" max="30"></label>
 <button id="go">動画を作る</button>
+<hr>
+<h2>生成 AI で作る</h2>
+<p>上の指示（と元絵があればその絵）を、実モデルで生成したキーフレーム
+から動画にします。モデルの読み込みと生成には時間がかかります。
+torch / diffusers の入った環境でサーバーを起動している必要があります。</p>
+<label>モデル（空なら既定のモデル） <input type="text" id="aimodel" size="44"
+  placeholder="stable-diffusion-v1-5/stable-diffusion-v1-5"></label>
+<label>プロンプトの上書き（空なら指示がそのままモデルへ渡ります）
+<input type="text" id="aiprompt" size="44"></label>
+<label>ネガティブプロンプト <input type="text" id="aineg" size="44"></label>
+<label>seed <input type="number" id="aiseed" value="41"></label>
+<label>ステップ数 <input type="number" id="aisteps" value="12" min="1"></label>
+<label>キーフレームの枚数 <input type="number" id="aikeys" value="3" min="2"></label>
+<button id="aigo">生成 AI で動画を作る</button>
+<div id="aistatus"></div>
 <hr>
 <h2>手動で作る</h2>
 <p>PNG を複数選ぶと、選んだ並び順がそのままキーフレームになります。
@@ -124,6 +144,29 @@ $("go").onclick=async()=>{
   const [resp,data]=await post("/api/make",body);
   if(!resp.ok){$("stages").textContent="失敗: "+(data.error||resp.status);return;}
   segCfg=[]; showResult(data,1);
+};
+$("aigo").onclick=async()=>{
+  $("aistatus").textContent="作成中…"; $("stages").innerHTML=""; $("keys").innerHTML=""; $("movie").innerHTML="";
+  const body={instruction:$("inst").value,seconds:+$("sec").value,fps:+$("fps").value,
+    model:$("aimodel").value||null,prompt:$("aiprompt").value||null,
+    negative:$("aineg").value,seed:+$("aiseed").value,steps:+$("aisteps").value,
+    keyframes:+$("aikeys").value};
+  const f=$("src").files[0];
+  if(f){body.source_data_url=await readURL(f);}
+  const [resp,data]=await post("/api/ai",body);
+  if(!resp.ok){$("aistatus").textContent="失敗: "+(data.error||resp.status);return;}
+  const job=data.job;
+  const timer=setInterval(async()=>{
+    const r=await fetch("/api/ai/status?job="+encodeURIComponent(job));
+    const st=await r.json();
+    if(!r.ok){clearInterval(timer);
+      $("aistatus").textContent="失敗: "+(st.error||r.status);return;}
+    if(st.status==="running"){$("aistatus").textContent="作成中… "+st.phase;return;}
+    clearInterval(timer);
+    if(st.status==="error"){$("aistatus").textContent="失敗: "+st.error;return;}
+    $("aistatus").textContent="完成しました";
+    segCfg=[]; showResult(st.result,1);
+  },1000);
 };
 $("mgo").onclick=async()=>{
   const files=[...$("mfiles").files];
@@ -261,6 +304,116 @@ def _segments(value: object, count: int) -> tuple[list[float] | None, list[str] 
     return seconds, transitions
 
 
+def _store_result(job: str, path: str, result,
+                  key_names: list[str] | None = None) -> dict:
+    """生成結果のファイルをジョブフォルダへ書き、応答の辞書を返す。
+
+    同期の /api/make 等と、非同期の生成 AI ジョブ（/api/ai）の両方から
+    使う。応答の形はどちらも同じ（video / thumbnail / keyframes /
+    total_frames / stages）。
+    """
+    if key_names is None:
+        key_names = []
+        for i, fr in enumerate(result.keyframes):
+            name = f"kf{i}.png"
+            write_png(os.path.join(path, name), fr.width, fr.height, bytes(fr.data))
+            key_names.append(name)
+    thumb_name = "thumbnail.png"
+    write_png(os.path.join(path, thumb_name), result.thumbnail.width,
+              result.thumbnail.height, bytes(result.thumbnail.data))
+    with open(os.path.join(path, "job.json"), "w", encoding="utf-8") as fh:
+        json.dump({"fps": result.fps}, fh)
+    return {
+        "job": job,
+        "video": f"/out/{job}/video.mp4",
+        "thumbnail": f"/out/{job}/{thumb_name}",
+        "keyframes": [f"/out/{job}/{name}" for name in key_names],
+        "total_frames": result.total_frames,
+        "stages": [{"name": s.name, "detail": s.detail} for s in result.stages],
+    }
+
+
+# 生成 AI ジョブの状態。job 名 → {status, phase, error, result}。
+# status は running / done / error。重い生成を同時に走らせないよう、
+# 実行中は 1 つだけに絞る（_ai_running が実行中の job 名）。
+_ai_jobs: dict[str, dict] = {}
+_ai_lock = threading.Lock()
+_ai_running: str | None = None
+
+
+class _PhaseProvider:
+    """生成の段階をジョブの状態へ伝える透過ラッパー。
+
+    pipeline は thumbnail → keyframes → 補完・書き出しの順に進むので、
+    呼び出しの前後で段階の文を差し替える。name は内側のプロバイダの
+    物をそのまま見せる（pipeline が atelier 判定に使うため）。
+    """
+
+    def __init__(self, inner, set_phase):
+        self._inner = inner
+        self._set_phase = set_phase
+
+    @property
+    def name(self):
+        return getattr(self._inner, "name", "")
+
+    def thumbnail(self, instruction, width, height, source):
+        self._set_phase("基準の絵を生成しています")
+        return self._inner.thumbnail(instruction, width, height, source)
+
+    def keyframes(self, instruction, count, width, height, source):
+        self._set_phase("キーフレームを生成しています")
+        frames = self._inner.keyframes(instruction, count, width, height, source)
+        self._set_phase("補完して動画にしています")
+        return frames
+
+
+def _run_ai_job(job: str, path: str, instruction: str,
+                model: str | None, prompt: str | None, negative: str,
+                seed: int, steps: int, source_path: str | None,
+                seconds: float, fps: int, width: int, height: int,
+                keyframes: int) -> None:
+    """生成 AI ジョブの本体（別スレッド）。結果か失敗の理由を状態へ残す。
+
+    失敗の文は ModelLoadError 等の例外の文をそのまま使う（画面が
+    理由として表示する）。torch / diffusers の import は
+    DiffusersProvider 側で生成時まで遅延される。
+    """
+    global _ai_running
+
+    def set_phase(phase: str) -> None:
+        with _ai_lock:
+            if job in _ai_jobs:
+                _ai_jobs[job]["phase"] = phase
+
+    try:
+        from .ai_provider import DiffusersProvider
+        kwargs = {}
+        if model:
+            kwargs["model_id"] = model
+        provider = DiffusersProvider(
+            prompt=prompt, negative_prompt=negative, seed=seed,
+            steps=steps, **kwargs)
+        result = make_animation(
+            instruction, os.path.join(path, "video.mp4"),
+            source_path=source_path, seconds=seconds, fps=fps,
+            width=width, height=height, keyframe_count=keyframes,
+            provider=_PhaseProvider(provider, set_phase))
+        payload = _store_result(job, path, result)
+        payload["records"] = provider.records
+        with _ai_lock:
+            _ai_jobs[job].update(status="done", phase="完成しました",
+                                 result=payload)
+    except Exception as exc:  # ジョブの失敗は状態に残して画面へ返す
+        with _ai_lock:
+            _ai_jobs[job].update(status="error", phase="失敗しました",
+                                 error=str(exc))
+    finally:
+        with _ai_lock:
+            if _ai_running == job:
+                _ai_running = None
+
+
 def _job_fps(req: dict, job_path: str) -> int:
     """再書き出しの fps。依頼にあればそれ、無ければ作成時に保存した値。"""
     if "fps" in req:
@@ -293,9 +446,25 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        path = urllib.parse.urlsplit(self.path).path
+        split = urllib.parse.urlsplit(self.path)
+        path = split.path
         if path == "/":
             self._send(200, _PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if path == "/api/ai/status":
+            query = urllib.parse.parse_qs(split.query)
+            try:
+                job = query.get("job", [None])[0]
+                _existing_job(job)
+                with _ai_lock:
+                    state = _ai_jobs.get(job)
+                    if state is None:
+                        raise ValueError(f"生成 AI ジョブが見つかりません: {job}")
+                    body = dict(state)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            self._send_json(200, body)
             return
         m = re.fullmatch(r"/out/([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)", path)
         if m:
@@ -318,25 +487,7 @@ class Handler(BaseHTTPRequestHandler):
         key_names が None のときは結果のキーフレームを kf{i}.png に書く。
         再書き出しでは、並び替えた保存済みファイルの名前がそのまま入る。
         """
-        if key_names is None:
-            key_names = []
-            for i, fr in enumerate(result.keyframes):
-                name = f"kf{i}.png"
-                write_png(os.path.join(path, name), fr.width, fr.height, bytes(fr.data))
-                key_names.append(name)
-        thumb_name = "thumbnail.png"
-        write_png(os.path.join(path, thumb_name), result.thumbnail.width,
-                  result.thumbnail.height, bytes(result.thumbnail.data))
-        with open(os.path.join(path, "job.json"), "w", encoding="utf-8") as fh:
-            json.dump({"fps": result.fps}, fh)
-        self._send_json(200, {
-            "job": job,
-            "video": f"/out/{job}/video.mp4",
-            "thumbnail": f"/out/{job}/{thumb_name}",
-            "keyframes": [f"/out/{job}/{name}" for name in key_names],
-            "total_frames": result.total_frames,
-            "stages": [{"name": s.name, "detail": s.detail} for s in result.stages],
-        })
+        self._send_json(200, _store_result(job, path, result, key_names))
 
     def do_POST(self) -> None:
         handlers = {
@@ -344,6 +495,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/manual": self._handle_manual,
             "/api/render": self._handle_render,
             "/api/addframes": self._handle_addframes,
+            "/api/ai": self._handle_ai,
         }
         handler = handlers.get(urllib.parse.urlsplit(self.path).path)
         if handler is None:
@@ -379,6 +531,58 @@ class Handler(BaseHTTPRequestHandler):
             height=_as_number(req, "height", 240, int),
             keyframe_count=_as_number(req, "keyframes", 3, int))
         self._respond_result(job, path, result)
+
+    def _handle_ai(self, req: dict) -> None:
+        """生成 AI（実モデル）で作る。依頼を受けたらジョブを返し、
+        生成は別スレッドで行う。状態は /api/ai/status で見る。"""
+        global _ai_running
+        instruction = req.get("instruction", "")
+        if not isinstance(instruction, str):
+            raise ValueError("指示は文字列で送ってください")
+        model = req.get("model")
+        if model is not None and not isinstance(model, str):
+            raise ValueError("model は文字列で送ってください")
+        prompt = req.get("prompt")
+        if prompt is not None and not isinstance(prompt, str):
+            raise ValueError("prompt は文字列で送ってください")
+        negative = req.get("negative", "")
+        if not isinstance(negative, str):
+            raise ValueError("negative は文字列で送ってください")
+        seconds = _as_number(req, "seconds", 4, float)
+        fps = _as_number(req, "fps", 24, int)
+        width = _as_number(req, "width", 320, int)
+        height = _as_number(req, "height", 240, int)
+        keyframes = _as_number(req, "keyframes", 3, int)
+        seed = _as_number(req, "seed", 41, int)
+        steps = _as_number(req, "steps", 12, int)
+        if steps <= 0:
+            raise ValueError("steps は正の数で指定してください")
+        data_url = req.get("source_data_url")
+        # 元絵のデコードはジョブ登録の前に済ませる。ここで失敗したら
+        # ジョブ自体が無かったことになり、実行中扱いが残らない。
+        raw_source = _decode_data_url(data_url) if data_url else None
+        with _ai_lock:
+            if _ai_running is not None:
+                raise ValueError(
+                    "生成 AI の動画をすでに作成中です（終わってから次を頼んでください）")
+            job, path = _job_dir()
+            _ai_jobs[job] = {"job": job, "status": "running",
+                             "phase": "モデルを読み込んでいます",
+                             "error": None, "result": None}
+            _ai_running = job
+        source_path = None
+        if raw_source is not None:
+            source_path = os.path.join(path, "source.png")
+            with open(source_path, "wb") as fh:
+                fh.write(raw_source)
+        thread = threading.Thread(
+            target=_run_ai_job,
+            args=(job, path, instruction, model, prompt, negative,
+                  seed, steps, source_path, seconds, fps, width, height,
+                  keyframes),
+            daemon=True)
+        thread.start()
+        self._send_json(200, {"job": job, "status": "running"})
 
     def _handle_manual(self, req: dict) -> None:
         """手動モード。アップロードした PNG の並びがキーフレームになる。"""
