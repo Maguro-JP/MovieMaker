@@ -29,11 +29,54 @@ python -m moviemaker "絵に寄っていく" --source 元絵.png -o movie.mp4
 # AtelIer のキーフレーム一式から（描く過程の動画）
 python -m moviemaker --atelier 一式のフォルダ -o process.mp4
 
+# 手動: 手持ちの画像をキーフレームに並べて作る
+python -m moviemaker --frames 1枚目.png 2枚目.png 3枚目.png -o manual.mp4
+
+# 編集: 並び・区間ごとの長さ・つなぎ方を JSON で指定して作る
+python -m moviemaker --project project.json -o edited.mp4
+
 # 画面（指示を入れると工程とキーフレームが見える）
 python -m moviemaker.server   # http://127.0.0.1:8771/
 ```
 
 Python 標準ライブラリのみ。動画の書き出しに ffmpeg が必要。
+
+## 手動作成と編集
+
+AI に任せず、人が自分で作ることもできる。
+
+- **手動作成**: 画像ファイル（PNG）を節目にしたい順に並べると、
+  間を補完して動画になる。CLI の `--frames` と、画面の
+  「手動で作る」（複数画像のアップロード）の両方から使える。
+- **編集（画面）**: 生成した後、キーフレームの一覧で並べ替え・削除・
+  追加ができ、区間ごとに長さ（秒）とつなぎ方（補完／ディゾルブ／
+  カット）を変えて「再書き出し」できる。
+- **編集（CLI）**: `--project` に渡す JSON で同じ指定ができる。
+
+```json
+{
+  "frames": ["a.png", "b.png", "c.png"],
+  "fps": 24,
+  "segments": [
+    {"seconds": 2.0, "transition": "inbetween"},
+    {"seconds": 1.0, "transition": "dissolve"}
+  ]
+}
+```
+
+`frames` はプロジェクトファイルからの相対パスでも書ける。
+`segments` を省くと各区間 1.0 秒・補完になる。つなぎ方は
+`inbetween`（動きを追う補完）／ `dissolve`（重ねて溶かす）／
+`cut`（補完せず切り替える）。
+
+## 配布物
+
+Release には、入手してそのまま実行できる zip（MovieMaker-v<版>.zip）を
+添付している。中身は moviemaker パッケージと README・CHANGELOG・VERSION、
+起動スクリプト（`moviemaker.sh` / `moviemaker.bat` が CLI、
+`moviemaker-server.sh` / `moviemaker-server.bat` が画面）。
+展開して起動スクリプトに指示やオプションを渡せばよい。要るのは
+Python 3 と ffmpeg。zip のビルドは `python3 build_release.py`。
 
 ## キーフレームの出どころ（プロバイダ）
 
@@ -60,7 +103,8 @@ manifest.json と工程の絵のフォルダ）を `--atelier` で指定する�
 - 補完はブロック単位の動き推定なので、大きな変形・回転・遮蔽の
   境界では残像や滲みが出ることがある。
 - PNG は 8bit・非インターレースのみ対応。
-- 速度は素朴な純 Python 実装なり。320x240・4 秒・24fps で 1 分ほど。
+- 速度は純 Python 実装なり。補完の高速化（出力は不変）で CPU 時間は
+  初期の約 1/6 になったが、大きな解像度・長い動画では相応にかかる。
 
 ## 試験
 

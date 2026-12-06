@@ -145,3 +145,117 @@ def make_animation(instruction: str, out_path: str,
         shutil.rmtree(workdir, ignore_errors=True)
     stages.append(Stage("書き出し", f"{out_path}（{len(frames)} フレーム / {fps}fps）"))
     return Result(out_path, width, height, fps, len(frames), keys, thumbnail, stages)
+
+
+# 区間のつなぎ方。inbetween=動きを追う補完 / dissolve=線形混合 / cut=つなぎ無し。
+TRANSITIONS = ("inbetween", "dissolve", "cut")
+
+
+def _dissolve(a: Frame, b: Frame, t: float) -> Frame:
+    """a と b を時刻 t で線形混合した 1 枚を作る（t = j/(補完枚数+1)）。"""
+    out = Frame(a.width, a.height, bytes(a.width * a.height * 3))
+    da, db, od = a.data, b.data, out.data
+    keep = 1.0 - t
+    for i in range(len(od)):
+        od[i] = int(da[i] * keep + db[i] * t)
+    return out
+
+
+def make_from_keyframes(keyframes: list[Frame], out_path: str, *,
+                        fps: int = 24,
+                        segment_seconds: list[float] | None = None,
+                        transitions: list[str] | None = None,
+                        thumbnail: Frame | None = None,
+                        label: str = "手動") -> Result:
+    """手持ちのキーフレーム列から、区間ごとの指定で動画を組み立てる。
+
+    segment_seconds は区間ごとの長さ（秒）で、長さは
+    len(keyframes)-1。省略時は各 1.0 秒。区間の補完枚数は
+    max(0, round(秒×fps) - 1)。transitions は区間ごとのつなぎ方で、
+    省略時は全部 "inbetween"。"cut" は補完 0 枚（秒数は無視する）。
+    """
+    if not math.isfinite(fps):
+        raise ValueError("fps は有限の数で指定してください")
+    if fps <= 0:
+        raise ValueError("fps は正の数で指定してください")
+    if fps > MAX_FPS:
+        raise ValueError(f"fps は {MAX_FPS} までです")
+    keys = list(keyframes)
+    if len(keys) < 2:
+        raise ValueError("キーフレームは 2 枚以上必要です")
+    width, height = keys[0].width, keys[0].height
+    for fr in keys:
+        if fr.width != width or fr.height != height:
+            raise ValueError("キーフレームの大きさがそろっていません")
+    if width < 16 or height < 16:
+        raise ValueError("大きさが小さすぎます")
+    if width > MAX_WIDTH or height > MAX_HEIGHT:
+        raise ValueError(f"大きさは {MAX_WIDTH}x{MAX_HEIGHT} までです")
+    if width % 2 or height % 2:
+        raise ValueError("幅と高さは偶数で指定してください（yuv420p の都合）")
+    if thumbnail is None:
+        thumbnail = keys[0].copy()
+    elif thumbnail.width != width or thumbnail.height != height:
+        raise ValueError("サムネイルの大きさがキーフレームと合いません")
+
+    segments = len(keys) - 1
+    if segment_seconds is None:
+        seconds_list = [1.0] * segments
+    else:
+        seconds_list = list(segment_seconds)
+        if len(seconds_list) != segments:
+            raise ValueError(
+                f"区間の長さの数が合いません: キーフレーム {len(keys)} 枚には "
+                f"{segments} 区間ですが、{len(seconds_list)} 個指定されました")
+    if transitions is None:
+        transition_list = ["inbetween"] * segments
+    else:
+        transition_list = list(transitions)
+        if len(transition_list) != segments:
+            raise ValueError(
+                f"つなぎ方の数が合いません: キーフレーム {len(keys)} 枚には "
+                f"{segments} 区間ですが、{len(transition_list)} 個指定されました")
+    for s, (sec, how) in enumerate(zip(seconds_list, transition_list)):
+        if how not in TRANSITIONS:
+            raise ValueError(
+                f"区間 {s + 1} のつなぎ方が分かりません: {how!r}"
+                f"（使えるのは {' / '.join(TRANSITIONS)} です）")
+        if not math.isfinite(sec):
+            raise ValueError(f"区間 {s + 1} の長さは有限の数で指定してください")
+        if sec < 0:
+            raise ValueError(f"区間 {s + 1} の長さが負です: {sec}")
+    # cut の区間は長さを無視するので、上限の数え方からも外す。
+    total_seconds = sum(sec for sec, how in zip(seconds_list, transition_list)
+                        if how != "cut")
+    if total_seconds > MAX_SECONDS:
+        raise ValueError(f"長さは合計 {MAX_SECONDS:.0f} 秒までです")
+
+    stages: list[Stage] = [
+        Stage("キーフレーム", f"{label}: {len(keys)} 枚のキーフレームから組み立てます")]
+    frames: list[Frame] = [keys[0]]
+    for s in range(segments):
+        sec = float(seconds_list[s])
+        how = transition_list[s]
+        if how == "cut":
+            fill = 0
+            detail = f"{sec:g} 秒 / cut / 補完 0 枚（長さは無視します）"
+            between: list[Frame] = []
+        else:
+            fill = max(0, round(sec * fps) - 1)
+            detail = f"{sec:g} 秒 / {how} / 補完 {fill} 枚"
+            if how == "dissolve":
+                between = [_dissolve(keys[s], keys[s + 1], (j + 1) / (fill + 1))
+                           for j in range(fill)]
+            else:
+                between = inbetween.fill_segment(keys[s], keys[s + 1], fill)
+        stages.append(Stage(f"区間{s + 1}", detail))
+        frames.extend(between)
+        frames.append(keys[s + 1])
+
+    workdir = tempfile.mkdtemp(prefix="moviemaker-")
+    try:
+        _encode(frames, fps, out_path, workdir)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    stages.append(Stage("書き出し", f"{out_path}（{len(frames)} フレーム / {fps}fps）"))
+    return Result(out_path, width, height, fps, len(frames), keys, thumbnail, stages)

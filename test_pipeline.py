@@ -162,5 +162,131 @@ class EncodeTimeoutTest(unittest.TestCase):
         self.assertGreater(seen["timeout"], 0)
 
 
+def _solid_keys():
+    return [solid(32, 24, (0, 0, 0)),
+            solid(32, 24, (100, 100, 100)),
+            solid(32, 24, (250, 250, 250))]
+
+
+@unittest.skipUnless(FFMPEG, "ffmpeg が必要")
+class MakeFromKeyframesTest(unittest.TestCase):
+    """make_from_keyframes: 区間ごとの長さ・つなぎ方で組み立てる。"""
+
+    def test_segment_allocation_dissolve_and_cut(self):
+        from moviemaker.pipeline import make_from_keyframes
+        keys = _solid_keys()
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "v.mp4")
+            result = make_from_keyframes(
+                keys, out, fps=10, segment_seconds=[1.0, 0.5],
+                transitions=["dissolve", "cut"], label="試験")
+            self.assertTrue(os.path.isfile(out))
+            # 区間1: round(1.0*10)-1 = 9 枚、区間2: cut は 0 枚。
+            self.assertEqual(result.total_frames, 3 + 9)
+            self.assertEqual(result.keyframes, keys)
+            self.assertEqual(bytes(result.thumbnail.data), bytes(keys[0].data))
+            self.assertIsNot(result.thumbnail, keys[0])
+            details = {s.name: s.detail for s in result.stages}
+            self.assertIn("3 枚", details["キーフレーム"])
+            self.assertIn("dissolve", details["区間1"])
+            self.assertIn("補完 9 枚", details["区間1"])
+            self.assertIn("cut", details["区間2"])
+            self.assertIn("補完 0 枚", details["区間2"])
+
+    def test_defaults_are_one_second_inbetween(self):
+        from moviemaker.pipeline import make_from_keyframes
+        keys = _solid_keys()[:2]
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "v.mp4")
+            result = make_from_keyframes(keys, out, fps=10)
+            self.assertEqual(result.total_frames, 2 + 9)
+            details = {s.name: s.detail for s in result.stages}
+            self.assertIn("inbetween", details["区間1"])
+
+    def test_cut_ignores_seconds(self):
+        from moviemaker.pipeline import make_from_keyframes
+        keys = _solid_keys()[:2]
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "v.mp4")
+            result = make_from_keyframes(
+                keys, out, fps=10, segment_seconds=[100.0],
+                transitions=["cut"])
+            self.assertEqual(result.total_frames, 2)
+
+    def test_inbetween_fill_count(self):
+        from moviemaker.pipeline import make_from_keyframes
+        keys = _solid_keys()[:2]
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "v.mp4")
+            result = make_from_keyframes(
+                keys, out, fps=10, segment_seconds=[0.5],
+                transitions=["inbetween"])
+            self.assertEqual(result.total_frames, 2 + 4)
+
+    def test_dissolve_blends_linearly(self):
+        from moviemaker.pipeline import _dissolve
+        a = solid(16, 16, (0, 0, 0))
+        b = solid(16, 16, (250, 100, 40))
+        mid = _dissolve(a, b, 0.5)
+        self.assertEqual(mid.pixel(0, 0), (125, 50, 20))
+        quarter = _dissolve(a, b, 0.25)
+        self.assertEqual(quarter.pixel(0, 0), (62, 25, 10))
+
+
+class MakeFromKeyframesValidationTest(unittest.TestCase):
+    def _call(self, keys, **kw):
+        from moviemaker.pipeline import make_from_keyframes
+        kw.setdefault("fps", 10)
+        return make_from_keyframes(keys, "x.mp4", **kw)
+
+    def test_one_keyframe_rejected(self):
+        with self.assertRaises(ValueError):
+            self._call(_solid_keys()[:1])
+
+    def test_mismatched_sizes_rejected(self):
+        keys = [solid(32, 24, (0, 0, 0)), solid(16, 24, (0, 0, 0))]
+        with self.assertRaises(ValueError):
+            self._call(keys)
+
+    def test_odd_size_rejected(self):
+        keys = [solid(33, 24, (0, 0, 0)), solid(33, 24, (9, 9, 9))]
+        with self.assertRaises(ValueError):
+            self._call(keys)
+
+    def test_segment_count_mismatch_rejected(self):
+        with self.assertRaises(ValueError):
+            self._call(_solid_keys(), segment_seconds=[1.0])
+
+    def test_transition_count_mismatch_rejected(self):
+        with self.assertRaises(ValueError):
+            self._call(_solid_keys(), transitions=["cut"])
+
+    def test_negative_seconds_rejected(self):
+        with self.assertRaises(ValueError):
+            self._call(_solid_keys()[:2], segment_seconds=[-1.0])
+
+    def test_infinite_seconds_rejected(self):
+        with self.assertRaises(ValueError):
+            self._call(_solid_keys()[:2], segment_seconds=[float("inf")])
+
+    def test_unknown_transition_rejected(self):
+        with self.assertRaises(ValueError):
+            self._call(_solid_keys()[:2], transitions=["warp"])
+
+    def test_bad_fps_rejected(self):
+        for bad in (0, -1, float("inf"), 241):
+            with self.assertRaises(ValueError):
+                self._call(_solid_keys()[:2], fps=bad)
+
+    def test_too_long_total_rejected(self):
+        with self.assertRaises(ValueError):
+            self._call(_solid_keys()[:2], segment_seconds=[3601.0],
+                       transitions=["dissolve"])
+
+    def test_wrong_thumbnail_size_rejected(self):
+        with self.assertRaises(ValueError):
+            self._call(_solid_keys()[:2], thumbnail=solid(16, 16, (0, 0, 0)))
+
+
 if __name__ == "__main__":
     unittest.main()

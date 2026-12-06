@@ -38,10 +38,30 @@ def _gray(frame: Frame) -> bytes:
 
 def _block_sad(ga: bytes, gb: bytes, w: int, h: int,
                x0: int, y0: int, x1: int, y1: int,
-               dx: int, dy: int, step: int) -> tuple[int, int]:
-    """ブロックを (dx, dy) ずらした先との差の合計と、数えた画素数を返す。"""
+               dx: int, dy: int, step: int,
+               limit: int | None = None) -> tuple[int, int]:
+    """ブロックを (dx, dy) ずらした先との差の合計と、数えた画素数を返す。
+
+    limit があれば、合計が limit 以上になった時点で打ち切って返す。
+    呼び出し側は「現在の最良に勝てるか」の判定だけに使う。勝てる候補は
+    合計が limit 未満のまま数え切るため、勝者の合計は従来どおり正確で、
+    選ばれるベクトルも合い方も変わらない。
+    """
     sad = 0
     n = 0
+    if (0 <= y0 + dy and y1 - 1 + dy < h
+            and 0 <= x0 + dx and x1 - 1 + dx < w):
+        # ずらした先が全部内側に収まる候補では、画素ごとの範囲
+        # チェックは常に真になるので省く（結果は同じ）。
+        for y in range(y0, y1, step):
+            row_a = y * w
+            row_b = (y + dy) * w + dx
+            for x in range(x0, x1, step):
+                n += 1
+                sad += abs(ga[row_a + x] - gb[row_b + x])
+                if limit is not None and sad >= limit:
+                    return sad, n
+        return sad, n
     for y in range(y0, y1, step):
         yy = y + dy
         row_a = y * w
@@ -53,6 +73,8 @@ def _block_sad(ga: bytes, gb: bytes, w: int, h: int,
                 sad += abs(ga[row_a + x] - gb[row_b + xx])
             else:
                 sad += 255
+            if limit is not None and sad >= limit:
+                return sad, n
     return sad, n
 
 
@@ -82,8 +104,12 @@ def _match(ga: bytes, gb: bytes, w: int, h: int, block: int,
                 dy = cy + ddy
                 for ddx in range(-rx, rx + 1):
                     dx = cx + ddx
+                    # 勝つには sad + 寄り罰 < best が要る。sad が
+                    # best - 寄り罰 に達した候補は勝てないので打ち切る。
+                    limit = (None if best is None else
+                             best - (abs(dx - cx) + abs(dy - cy)))
                     sad, n = _block_sad(ga, gb, w, h, x0, y0, x1, y1,
-                                        dx, dy, step)
+                                        dx, dy, step, limit)
                     cost = sad + (abs(dx - cx) + abs(dy - cy))
                     if best is None or cost < best:
                         best = cost
@@ -101,7 +127,7 @@ def _match(ga: bytes, gb: bytes, w: int, h: int, block: int,
                         if (dx, dy) == best_vec:
                             continue
                         sad, n = _block_sad(ga, gb, w, h, x0, y0, x1, y1,
-                                            dx, dy, step)
+                                            dx, dy, step, best_sad)
                         if sad < best_sad:
                             best_sad = sad
                             best_n = n
@@ -171,8 +197,9 @@ def _propagate(ga: bytes, gb: bytes, w: int, h: int, block: int,
                 best_vec = field[i]
                 best_sad = None
                 for dx, dy in cands:
+                    limit = best_sad[0] if best_sad is not None else None
                     sad, n = _block_sad(ga, gb, w, h, x0, y0, x1, y1,
-                                        dx, dy, step)
+                                        dx, dy, step, limit)
                     if best_sad is None or sad < best_sad[0]:
                         best_sad = (sad, n)
                         best_vec = (dx, dy)
@@ -461,27 +488,143 @@ def interpolate(a: Frame, b: Frame, t: float,
     w, h = a.width, a.height
     out = Frame(w, h, bytes(w * h * 3))
     od = out.data
-    for y in range(h):
-        brow = (y // block) * cols
-        for x in range(w):
-            (vax, vay), (vbx, vby), mode = plan[brow + x // block]
-            i = (y * w + x) * 3
+    ad, bd = a.data, b.data
+    omt = 1.0 - t
+    w3 = w * 3
+    # 画素ごとに sample() を呼ぶと、範囲寄せと小数部の計算が画素の数だけ
+    # 繰り返される。ブロックの中では、ずらし量が整数のベクトルなので
+    # サンプリング位置の小数部（＝双線形の重み）はブロック全体で一定に
+    # なる。重みをブロック行ごとに 1 回だけ求めて画素を走らせる。
+    # 範囲寄せが効く端にかかる区間は、従来どおり sample() で描く。
+    # 浮動小数の演算の順序は sample() と同じに保つ（出力は一致する）。
+    for by in range(rows):
+        y0b = by * block
+        y1b = min(y0b + block, h)
+        for bx in range(cols):
+            x0b = bx * block
+            x1b = min(x0b + block, w)
+            (vax, vay), (vbx, vby), mode = plan[by * cols + bx]
             if mode == "both":
-                ar, ag, ab = sample(a, x - t * vax, y - t * vay)
-                br, bg, bb = sample(b, x + (1 - t) * vbx, y + (1 - t) * vby)
-                od[i] = int(ar * (1 - t) + br * t)
-                od[i + 1] = int(ag * (1 - t) + bg * t)
-                od[i + 2] = int(ab * (1 - t) + bb * t)
-            elif mode == "a" or (mode == "near" and t < 0.5):
-                ar, ag, ab = sample(a, x - t * vax, y - t * vay)
-                od[i] = int(ar)
-                od[i + 1] = int(ag)
-                od[i + 2] = int(ab)
+                oax, oay = -t * vax, -t * vay
+                obx, oby = omt * vbx, omt * vby
+                for y in range(y0b, y1b):
+                    fya, fyb = y + oay, y + oby
+                    fxa0, fxa1 = x0b + oax, (x1b - 1) + oax
+                    fxb0, fxb1 = x0b + obx, (x1b - 1) + obx
+                    i = (y * w + x0b) * 3
+                    if (oax == int(oax) and oay == int(oay)
+                            and obx == int(obx) and oby == int(oby)
+                            and 0.0 <= fya <= h - 1 and 0.0 <= fyb <= h - 1
+                            and 0.0 <= fxa0 and fxa1 <= w - 1
+                            and 0.0 <= fxb0 and fxb1 <= w - 1):
+                        # 両側ともずらしが整数: サンプリングは画素の
+                        # そのままコピーになるので、混合だけを行う。
+                        ia = (int(fya) * w + int(fxa0)) * 3
+                        ib = (int(fyb) * w + int(fxb0)) * 3
+                        for _ in range(x0b, x1b):
+                            od[i] = int(ad[ia] * omt + bd[ib] * t)
+                            od[i + 1] = int(ad[ia + 1] * omt + bd[ib + 1] * t)
+                            od[i + 2] = int(ad[ia + 2] * omt + bd[ib + 2] * t)
+                            ia += 3
+                            ib += 3
+                            i += 3
+                    elif (0.0 <= fya < h - 1 and 0.0 <= fyb < h - 1
+                            and 0.0 <= fxa0 and fxa1 < w - 1
+                            and 0.0 <= fxb0 and fxb1 < w - 1):
+                        sya = int(fya)
+                        tya = fya - sya
+                        wy0a = 1.0 - tya
+                        sxa = int(fxa0)
+                        txa = fxa0 - sxa
+                        wx0a = 1.0 - txa
+                        ia = (sya * w + sxa) * 3
+                        syb = int(fyb)
+                        tyb = fyb - syb
+                        wy0b = 1.0 - tyb
+                        sxb = int(fxb0)
+                        txb = fxb0 - sxb
+                        wx0b = 1.0 - txb
+                        ib = (syb * w + sxb) * 3
+                        for _ in range(x0b, x1b):
+                            ar = ((ad[ia] * wx0a + ad[ia + 3] * txa) * wy0a
+                                  + (ad[ia + w3] * wx0a
+                                     + ad[ia + w3 + 3] * txa) * tya)
+                            ag = ((ad[ia + 1] * wx0a + ad[ia + 4] * txa) * wy0a
+                                  + (ad[ia + w3 + 1] * wx0a
+                                     + ad[ia + w3 + 4] * txa) * tya)
+                            ab = ((ad[ia + 2] * wx0a + ad[ia + 5] * txa) * wy0a
+                                  + (ad[ia + w3 + 2] * wx0a
+                                     + ad[ia + w3 + 5] * txa) * tya)
+                            br = ((bd[ib] * wx0b + bd[ib + 3] * txb) * wy0b
+                                  + (bd[ib + w3] * wx0b
+                                     + bd[ib + w3 + 3] * txb) * tyb)
+                            bg = ((bd[ib + 1] * wx0b + bd[ib + 4] * txb) * wy0b
+                                  + (bd[ib + w3 + 1] * wx0b
+                                     + bd[ib + w3 + 4] * txb) * tyb)
+                            bb = ((bd[ib + 2] * wx0b + bd[ib + 5] * txb) * wy0b
+                                  + (bd[ib + w3 + 2] * wx0b
+                                     + bd[ib + w3 + 5] * txb) * tyb)
+                            od[i] = int(ar * omt + br * t)
+                            od[i + 1] = int(ag * omt + bg * t)
+                            od[i + 2] = int(ab * omt + bb * t)
+                            ia += 3
+                            ib += 3
+                            i += 3
+                    else:
+                        for x in range(x0b, x1b):
+                            ar, ag, ab = sample(a, x + oax, y + oay)
+                            br, bg, bb = sample(b, x + obx, y + oby)
+                            od[i] = int(ar * omt + br * t)
+                            od[i + 1] = int(ag * omt + bg * t)
+                            od[i + 2] = int(ab * omt + bb * t)
+                            i += 3
             else:
-                br, bg, bb = sample(b, x + (1 - t) * vbx, y + (1 - t) * vby)
-                od[i] = int(br)
-                od[i + 1] = int(bg)
-                od[i + 2] = int(bb)
+                if mode == "a" or (mode == "near" and t < 0.5):
+                    fr, dd, ox, oy = a, ad, -t * vax, -t * vay
+                else:
+                    fr, dd, ox, oy = b, bd, omt * vbx, omt * vby
+                for y in range(y0b, y1b):
+                    fy = y + oy
+                    fx0 = x0b + ox
+                    fx1 = (x1b - 1) + ox
+                    i = (y * w + x0b) * 3
+                    if (ox == int(ox) and oy == int(oy)
+                            and 0.0 <= fy <= h - 1
+                            and 0.0 <= fx0 and fx1 <= w - 1):
+                        # ずらしが整数: サンプリングは画素のそのまま
+                        # コピーになるので、行の区間を丸ごと移す。
+                        ia = (int(fy) * w + int(fx0)) * 3
+                        seg = (x1b - x0b) * 3
+                        od[i:i + seg] = dd[ia:ia + seg]
+                    elif 0.0 <= fy < h - 1 and 0.0 <= fx0 and fx1 < w - 1:
+                        sy = int(fy)
+                        ty = fy - sy
+                        wy0 = 1.0 - ty
+                        sx = int(fx0)
+                        tx = fx0 - sx
+                        wx0 = 1.0 - tx
+                        ia = (sy * w + sx) * 3
+                        for _ in range(x0b, x1b):
+                            od[i] = int((dd[ia] * wx0 + dd[ia + 3] * tx) * wy0
+                                        + (dd[ia + w3] * wx0
+                                           + dd[ia + w3 + 3] * tx) * ty)
+                            od[i + 1] = int((dd[ia + 1] * wx0
+                                             + dd[ia + 4] * tx) * wy0
+                                            + (dd[ia + w3 + 1] * wx0
+                                               + dd[ia + w3 + 4] * tx) * ty)
+                            od[i + 2] = int((dd[ia + 2] * wx0
+                                             + dd[ia + 5] * tx) * wy0
+                                            + (dd[ia + w3 + 2] * wx0
+                                               + dd[ia + w3 + 5] * tx) * ty)
+                            ia += 3
+                            i += 3
+                    else:
+                        for x in range(x0b, x1b):
+                            r, g, bl = sample(fr, x + ox, y + oy)
+                            od[i] = int(r)
+                            od[i + 1] = int(g)
+                            od[i + 2] = int(bl)
+                            i += 3
     return out
 
 
