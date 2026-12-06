@@ -12,8 +12,8 @@
 # 成果物: MovieMaker-<tag>-windows.zip
 #   中身は PyInstaller の onedir 形式 (MovieMaker/MovieMaker.exe 一式)。
 #   exe はローカルサーバ (http://127.0.0.1:8771/) を立てる物なので、
-#   スモーク確認は「起動して画面が HTTP で返ること、プロセスを
-#   止められること」までとする。画面の見た目の確認は Windows 実機
+#   スモーク確認は「起動して画面が HTTP で返ることと、同梱 FFmpeg で
+#   短い MP4 を書き出せること」までとする。画面の見た目の確認は Windows 実機
 #   でしかできない。
 
 name: Release (Windows exe)
@@ -77,30 +77,8 @@ jobs:
           python -c "import moviemaker; print(moviemaker.__version__)"
           python -c "from moviemaker.pipeline import find_ffmpeg; print(find_ffmpeg())"
 
-      - name: Build exe (PyInstaller, onedir, spec)
-        run: |
-          python -m PyInstaller --noconfirm MovieMaker.spec
-
-      - name: Smoke check built exe (server answers on 8771)
-        shell: pwsh
-        run: |
-          $exe = "dist/MovieMaker/MovieMaker.exe"
-          if (-not (Test-Path $exe)) { throw "Built exe not found: $exe" }
-          $p = Start-Process -FilePath $exe -PassThru
-          try {
-            $ok = $false
-            foreach ($i in 1..60) {
-              Start-Sleep -Seconds 1
-              try {
-                $r = Invoke-WebRequest -Uri "http://127.0.0.1:8771/" -UseBasicParsing -TimeoutSec 3
-                if ($r.StatusCode -eq 200) { $ok = $true; break }
-              } catch { }
-            }
-            if (-not $ok) { throw "MovieMaker.exe server did not answer within 60 seconds." }
-            Write-Host "Built exe smoke check passed."
-          } finally {
-            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-          }
+      - name: Build and smoke check the packaged app
+        run: python tools/check_packaged_app.py
 
       - name: Zip the build
         id: zip

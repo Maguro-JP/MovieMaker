@@ -10,6 +10,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 
@@ -51,6 +52,22 @@ ENCODE_TIMEOUT = 600
 SPLIT_THRESHOLD_BYTES = 256 * 1024 * 1024
 
 
+def find_ffmpeg() -> str:
+    """通常版はシステムの FFmpeg を優先し、同梱版では同梱バイナリを使う。"""
+    if not getattr(sys, "frozen", False):
+        system = shutil.which("ffmpeg")
+        if system:
+            return system
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+        return get_ffmpeg_exe()
+    except (ImportError, RuntimeError):
+        system = shutil.which("ffmpeg")
+        if system:
+            return system
+        raise RuntimeError("ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です") from None
+
+
 def _run_ffmpeg(cmd: list[str]) -> None:
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
@@ -71,9 +88,7 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str) -> None:
     確認。320x240・96枚で書き出し 1.51s → 0.32s、640x360・96枚で
     2.19s → 0.87s）。
     """
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        raise RuntimeError("ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です")
+    ffmpeg = find_ffmpeg()
     if not frames:
         raise RuntimeError("書き出すフレームがありません")
     width, height = frames[0].width, frames[0].height
@@ -94,9 +109,7 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str) -> None:
 
 def _concat_parts(part_paths: list[str], out_path: str, workdir: str) -> None:
     """分割生成の部分ファイルを、再エンコードせずに 1 本へ連結する。"""
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        raise RuntimeError("ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です")
+    ffmpeg = find_ffmpeg()
     list_path = os.path.join(workdir, "concat.txt")
     with open(list_path, "w", encoding="utf-8") as f:
         for p in part_paths:

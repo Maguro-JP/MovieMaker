@@ -1,6 +1,8 @@
 import os
 import shutil
 import subprocess
+import sys
+import types
 import tempfile
 import unittest
 from unittest import mock
@@ -27,6 +29,27 @@ class FakeProvider:
         self.seen.append(instruction)
         return [solid(width, height, (0, 0, 0)),
                 solid(width, height, (250, 250, 250))][:count]
+
+
+class FindFFmpegTest(unittest.TestCase):
+    def test_prefers_system_for_source_and_bundle_for_frozen(self):
+        imageio = types.ModuleType("imageio_ffmpeg")
+        imageio.get_ffmpeg_exe = lambda: "bundled-ffmpeg"
+        with mock.patch.dict(sys.modules, {"imageio_ffmpeg": imageio}), \
+             mock.patch("moviemaker.pipeline.shutil.which", return_value="system-ffmpeg"):
+            self.assertEqual(pipeline.find_ffmpeg(), "system-ffmpeg")
+            with mock.patch.object(sys, "frozen", True, create=True):
+                self.assertEqual(pipeline.find_ffmpeg(), "bundled-ffmpeg")
+
+    def test_falls_back_to_bundle_and_reports_no_encoder(self):
+        imageio = types.ModuleType("imageio_ffmpeg")
+        imageio.get_ffmpeg_exe = lambda: "bundled-ffmpeg"
+        with mock.patch("moviemaker.pipeline.shutil.which", return_value=None):
+            with mock.patch.dict(sys.modules, {"imageio_ffmpeg": imageio}):
+                self.assertEqual(pipeline.find_ffmpeg(), "bundled-ffmpeg")
+            with mock.patch.dict(sys.modules, {"imageio_ffmpeg": None}):
+                with self.assertRaisesRegex(RuntimeError, "ffmpeg が見つかりません"):
+                    pipeline.find_ffmpeg()
 
 
 @unittest.skipUnless(FFMPEG and FFPROBE, "ffmpeg/ffprobe が必要")

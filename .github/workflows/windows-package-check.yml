@@ -1,0 +1,23 @@
+name: Windows package check
+on:
+  pull_request:
+    paths:
+      - "moviemaker/**"
+      - "tools/packaged_app.py"
+      - "tools/check_packaged_app.py"
+      - "test_pipeline.py"
+      - ".github/workflows/*windows*.yml"
+permissions:
+  contents: read
+jobs:
+  windows-package:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pyinstaller imageio-ffmpeg
+      - run: python -m unittest -v test_pipeline
+      - run: python tools/check_packaged_app.py
