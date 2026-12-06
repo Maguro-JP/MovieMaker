@@ -1,0 +1,103 @@
+# MovieMaker の生成 AI を GitHub Actions のランナーで回す経路。
+# ローカルの VM はメモリが限られ大きいモデルが載らない場合があるため、
+# ランナー（非公開リポジトリ: 2 vCPU / 8 GB RAM / 14 GB SSD）で diffusers を
+# 動かし、生成物を atelier.keyframes.v1 一式の artifact として受け取る。
+# 受け取った一式は MovieMaker の --atelier 経路でそのまま動画にできる。
+#
+# 入力は workflow_dispatch のみ（push では走らない）。
+# モデルのキャッシュは actions/cache（リポジトリ全体で 10 GB まで、
+# 7 日使われないと消える）に入れ、毎回の取得を避ける。
+# 安全の締め: Xet 経路を使わない（HF_HUB_DISABLE_XET=1 を部品の
+# 読み込みより前に置く）、テレメトリ無効、重みは safetensors のみ
+# （スクリプト側で use_safetensors=True を明示）。
+name: ai-generate
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: 指示文（英語のタグ）
+        required: true
+        default: "scenery, no humans, a red ball on green grass, blue sky, white clouds, sunny day, masterpiece, best quality"
+      model:
+        description: モデル（HuggingFace の ID。safetensors のある物だけ）
+        default: "cagliostrolab/animagine-xl-4.0"
+      seed:
+        description: 種（先頭のキーフレーム。以後は +1 ずつ）
+        default: "41"
+      count:
+        description: キーフレームの枚数
+        default: "4"
+      size:
+        description: 大きさ（幅x高さ）
+        default: "832x1216"
+      steps:
+        description: 歩数
+        default: "20"
+      negative:
+        description: 打ち消し（無ければ空）
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-generate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # HF へ触れる前に Xet とテレメトリを止める（スクリプト側でも設定する）
+  HF_HUB_DISABLE_XET: "1"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350   # ジョブの上限 360 分（6 時間）の内側に置く
+    steps:
+      - uses: actions/checkout@v4
+      - name: 置き場を空ける
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1; free -g; nproc
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: モデルのキャッシュ
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          # モデルごとに分ける。10 GB の上限に収まる物だけが残る
+          key: hf-${{ inputs.model }}
+          restore-keys: |
+            hf-
+      - name: 部品（MovieMaker ローカル環境と同じ版で固定）
+        run: |
+          pip install -q torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers==0.43.0 transformers==5.25.0 accelerate==1.16.0 safetensors huggingface_hub pillow numpy
+          pip list 2>/dev/null | grep -Ei "torch|diffusers|transformers|accelerate"
+      - name: 生成（キーフレーム一式）
+        continue-on-error: true
+        env:
+          GEN_MODEL: ${{ inputs.model }}
+          GEN_PROMPT: ${{ inputs.prompt }}
+          GEN_NEGATIVE: ${{ inputs.negative }}
+          GEN_SEED: ${{ inputs.seed }}
+          GEN_COUNT: ${{ inputs.count }}
+          GEN_STEPS: ${{ inputs.steps }}
+          GEN_SIZE: ${{ inputs.size }}
+          GEN_OUT: gen-out
+        run: python -u tools/ai_generate/gen_keyframes.py
+      - name: 一式の検査（MovieMaker 本体の受け口で読めること）
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from moviemaker.atelier import read_package
+          pkg = read_package("gen-out")
+          print(f"OK: {len(pkg.stages)} 枚, {pkg.size[0]}x{pkg.size[1]}, request={pkg.request!r}")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ai-keyframes-seed${{ inputs.seed }}
+          path: gen-out
+          retention-days: 7
