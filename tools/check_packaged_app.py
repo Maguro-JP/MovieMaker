@@ -27,7 +27,7 @@ def smoke(exe: Path) -> None:
     env = os.environ.copy()
     env.pop("IMAGEIO_FFMPEG_EXE", None)
     # システムのFFmpegへのフォールバックで誤って合格しないようにする。
-    env["PATH"] = str(Path(env["SystemRoot"]) / "System32") if os.name == "nt" else ""
+    env["PATH"] = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32") if os.name == "nt" else ""
     with TemporaryDirectory() as scratch, subprocess.Popen([str(exe)], cwd=scratch, env=env) as process:
         try:
             deadline = time.monotonic() + 60
