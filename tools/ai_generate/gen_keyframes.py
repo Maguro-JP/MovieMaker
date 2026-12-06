@@ -91,7 +91,18 @@ def main() -> int:
         # trust_remote_code は渡さない（有効にしない）。
         pipe = diffusers.AutoPipelineForText2Image.from_pretrained(
             model_id, torch_dtype=torch.float32, use_safetensors=True)
-        pipe.enable_model_cpu_offload()
+        # enable_model_cpu_offload は加速器（CUDA 等）が前提で、CPU のみの
+        # 環境では RuntimeError（requires accelerator, but not found）に
+        # なる。Actions 初回実行（ai-generate #1）はこれで失敗した。
+        # 加速器が無い環境ではパイプラインをそのまま CPU に置く。
+        # 加速器側の分岐は、この作業環境・Actions ランナーとも CPU のみで
+        # 実在確認できていないため、どちらの分岐を取ったかを record に残す。
+        if torch.cuda.is_available():
+            pipe.enable_model_cpu_offload()
+            record["placement"] = "model_cpu_offload (accelerator)"
+        else:
+            pipe = pipe.to("cpu")
+            record["placement"] = "cpu"
         record["load_seconds"] = round(time.perf_counter() - t0, 1)
         frames = []
         for i in range(count):
