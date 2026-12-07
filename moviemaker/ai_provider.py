@@ -37,10 +37,19 @@ HF_HUB_DISABLE_XET=1 で Xet 経路（別ホストへの接続）を使わず
 """
 from __future__ import annotations
 
+from .broken_detect import PROFILES, is_black_frame, judge_frame
 from .frames import Frame, resize
 from .provider import source_keyframes
 
 DEFAULT_MODEL_ID = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+
+# 黒フレーム引き直しの上限（第7班の実測: 現行既定の連鎖 img2img・
+# seed 連番・strength 0.45 では、seed と strength の組み合わせで
+# 真っ黒なキーフレームが出る経路がある）。引き直しの seed は
+# 元の seed に RETRY_SEED_STEP * 試行番号 を足して変える
+# （連番の種と衝突しない間隔）。
+MAX_BLACK_RETRIES = 2
+RETRY_SEED_STEP = 1000
 
 # HF への接続方針を表す環境変数。_apply_hub_env が読み込みのたびに
 # 決め直す。基準（最初に触れた時点の値）はプロセス内で 1 回だけ覚える。
@@ -125,6 +134,12 @@ class DiffusersProvider:
       1 回しか走らない）。
     - パイプラインは遅延読み込み＋使い回し。img2img は txt2img と
       部品を共有する（AutoPipelineForImage2Image.from_pipe）。
+    - 生成直後にほぼ全面が黒い絵を検出したら、seed を変えて
+      引き直す（上限 black_retries 回）。それでも黒ければ、記録に
+      black_frame として明記してその絵を採用する。
+    - 生成した絵は broken_detect で判定し、結果を記録の check に
+      残す。今回の統合では記録までで、判定による除外や自動の
+      引き直しはしない。
     """
 
     name = "diffusers"
@@ -138,6 +153,8 @@ class DiffusersProvider:
                  strength: float = 0.45,
                  offload: bool = False,
                  gen_long_side: int = 512,
+                 check_profile: str = "scenery",
+                 black_retries: int = MAX_BLACK_RETRIES,
                  pipeline_factory=None):
         if steps <= 0:
             raise ValueError("steps は正の数で指定してください")
@@ -145,6 +162,12 @@ class DiffusersProvider:
             raise ValueError("strength は 0 より大きく 1 以下で指定してください")
         if gen_long_side < 8:
             raise ValueError("gen_long_side は 8 以上で指定してください")
+        if check_profile not in PROFILES:
+            raise ValueError(
+                f"check_profile は {' / '.join(PROFILES)} のどれかで"
+                "指定してください")
+        if black_retries < 0:
+            raise ValueError("black_retries は 0 以上で指定してください")
         self.model_id = model_id
         self.prompt = prompt
         self.negative_prompt = negative_prompt
@@ -154,12 +177,15 @@ class DiffusersProvider:
         self.strength = strength
         self.offload = offload
         self.gen_long_side = gen_long_side
+        self.check_profile = check_profile
+        self.black_retries = black_retries
         self._pipeline_factory = pipeline_factory
         # 実際にモデルへ渡した内容の記録（生成マニフェストの元）。
         self.records: list[dict] = []
         self._pipes: dict[str, object] = {}
-        # 最初の 1 枚（生成サイズの Frame）の使い回し置き場。
-        self._first_cache: dict[tuple, Frame] = {}
+        # 最初の 1 枚（生成サイズの Frame）と、その生成記録・使われた
+        # 役（thumbnail / keyframe）の使い回し置き場。
+        self._first_cache: dict[tuple, dict] = {}
 
     # -- プロンプトと生成サイズ --------------------------------------
 
@@ -289,7 +315,12 @@ class DiffusersProvider:
     # -- 生成 ----------------------------------------------------------
 
     def _record(self, stage: str, index: int, prompt: str, seed: int,
-                gw: int, gh: int, strength: float | None = None) -> dict:
+                gw: int, gh: int, strength: float | None = None,
+                output_size: tuple[int, int] | None = None) -> dict:
+        # width / height はモデルへ渡した生成サイズ。実際に返る絵の
+        # 大きさ（要求サイズへそろえた後の寸法）は output_width /
+        # output_height に分けて残す。生成サイズだけだと、出来上がった
+        # キーフレームやサムネイルの実寸と記録が食い違って見える。
         record = {
             "stage": stage,
             "index": index,
@@ -302,9 +333,54 @@ class DiffusersProvider:
             "width": gw,
             "height": gh,
         }
+        if output_size is not None:
+            record["output_width"], record["output_height"] = output_size
         if strength is not None:
             record["strength"] = strength
         return record
+
+    def _retry_black(self, base_seed: int, make) -> tuple[Frame, list[int], bool]:
+        """make(seed) で生成し、黒フレームなら seed を変えて引き直す。
+
+        第7班の実測で、seed × strength の組み合わせによっては
+        img2img が真っ黒な絵を返す経路が確認されている。生成直後に
+        ほぼ全面が黒い絵を検出したら、seed を変えて引き直す。
+        引き直しは self.black_retries 回まで。それでも黒ければ
+        その絵を採用し、記録側で black_frame として明記する
+        （呼び出し側の _decorate_record が行う）。
+
+        戻り値: (採用した Frame, 試した seed の列, 最後まで黒かったか)。
+        """
+        attempts: list[int] = []
+        frame: Frame | None = None
+        black = True
+        for n in range(self.black_retries + 1):
+            seed = base_seed + RETRY_SEED_STEP * n
+            attempts.append(seed)
+            frame = make(seed)
+            black = is_black_frame(frame)
+            if not black:
+                break
+        return frame, attempts, black
+
+    def _decorate_record(self, record: dict, frame: Frame,
+                         attempts: list[int], black: bool) -> None:
+        """生成記録へ、黒フレーム引き直しの結果と壊れ検出の結果を足す。
+
+        - black_retries / seed_attempts: 引き直しが起きたときだけ。
+          record の "seed" は採用した絵の seed になる。
+        - black_frame: 上限まで引き直しても黒かったときに True。
+          黒いキーフレームが混ざったことが記録から分かるようにする。
+        - check: 第21班の壊れ検出（broken_detect）の判定をそのまま
+          残す。今回の統合では記録までで、判定による除外や自動の
+          引き直しはしない。
+        """
+        if len(attempts) > 1:
+            record["black_retries"] = len(attempts) - 1
+            record["seed_attempts"] = list(attempts)
+        if black:
+            record["black_frame"] = True
+        record["check"] = judge_frame(frame, self.check_profile)
 
     def _first_gen(self, instruction: str, width: int, height: int,
                    stage: str, index: int) -> Frame:
@@ -313,18 +389,35 @@ class DiffusersProvider:
         prompt = self._prompt_for(instruction)
         gw, gh = self._gen_size(width, height)
         key = (prompt, gw, gh)
-        if key not in self._first_cache:
+        entry = self._first_cache.get(key)
+        if entry is None:
             pipe = self._pipe("txt2img")
-            result = pipe(prompt=prompt,
-                          negative_prompt=self.negative_prompt,
-                          num_inference_steps=self.steps,
-                          guidance_scale=self.guidance_scale,
-                          width=gw, height=gh,
-                          generator=self._generator(self.seed))
-            self.records.append(
-                self._record(stage, index, prompt, self.seed, gw, gh))
-            self._first_cache[key] = self._to_frame(result.images[0])
-        return self._first_cache[key]
+
+            def make(seed: int) -> Frame:
+                result = pipe(prompt=prompt,
+                              negative_prompt=self.negative_prompt,
+                              num_inference_steps=self.steps,
+                              guidance_scale=self.guidance_scale,
+                              width=gw, height=gh,
+                              generator=self._generator(seed))
+                return self._to_frame(result.images[0])
+
+            frame, attempts, black = self._retry_black(self.seed, make)
+            record = self._record(stage, index, prompt, attempts[-1], gw, gh,
+                                  output_size=(width, height))
+            self._decorate_record(record, frame, attempts, black)
+            self.records.append(record)
+            entry = {"frame": frame,
+                     "record": record, "roles": set()}
+            self._first_cache[key] = entry
+        # 最初の 1 枚はサムネイルとキーフレーム 0 枚目で兼用される。
+        # 記録は生成した呼び出し側の stage で 1 件だけ残るため、両方に
+        # 使われたことが記録から分かるよう、両役が揃った時点で
+        # shared_roles をその記録へ足す（片方だけの利用では足さない）。
+        entry["roles"].add(stage)
+        if entry["roles"] == {"thumbnail", "keyframe"}:
+            entry["record"]["shared_roles"] = ["thumbnail", "keyframe"]
+        return entry["frame"]
 
     # -- KeyframeProvider の形 -----------------------------------------
 
@@ -346,18 +439,25 @@ class DiffusersProvider:
         gen = self._first_gen(instruction, width, height, "keyframe", 0)
         frames = [self._fit(gen, width, height)]
         for i in range(1, count):
-            seed = self.seed + i
             pipe = self._pipe("img2img")
-            result = pipe(prompt=prompt,
-                          negative_prompt=self.negative_prompt,
-                          image=self._to_pil(gen),
-                          strength=self.strength,
-                          num_inference_steps=self.steps,
-                          guidance_scale=self.guidance_scale,
-                          generator=self._generator(seed))
-            self.records.append(
-                self._record("keyframe", i, prompt, seed, gw, gh,
-                             strength=self.strength))
-            gen = self._to_frame(result.images[0])
+            prev = gen
+
+            def make(seed: int, pipe=pipe, prev=prev) -> Frame:
+                result = pipe(prompt=prompt,
+                              negative_prompt=self.negative_prompt,
+                              image=self._to_pil(prev),
+                              strength=self.strength,
+                              num_inference_steps=self.steps,
+                              guidance_scale=self.guidance_scale,
+                              generator=self._generator(seed))
+                return self._to_frame(result.images[0])
+
+            frame, attempts, black = self._retry_black(self.seed + i, make)
+            record = self._record("keyframe", i, prompt, attempts[-1], gw, gh,
+                                  strength=self.strength,
+                                  output_size=(width, height))
+            self._decorate_record(record, frame, attempts, black)
+            self.records.append(record)
+            gen = frame
             frames.append(self._fit(gen, width, height))
         return frames

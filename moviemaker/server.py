@@ -91,9 +91,23 @@ const readURL=f=>new Promise(res=>{const r=new FileReader();
 const readSegs=()=>{segCfg=[...document.querySelectorAll(".segrow")].map(row=>({
   seconds:+row.querySelector(".seg-sec").value,
   transition:row.querySelector(".seg-tr").value}));};
+const escHtml=s=>String(s).replace(/[&<>"']/g,c=>(
+  {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function showResult(data,defaultSec){
   $("stages").innerHTML=data.stages.map(s=>
     `<div class="stage"><b>${s.name}</b>: ${s.detail}</div>`).join("");
+  // 生成 AI の結果には生成記録（実際にモデルへ渡した条件）が付く。
+  // 応答に含まれているのに画面へ出していないと、利用者は生成条件を
+  // 確かめられないので、工程表示の下にそのまま並べる。
+  if(data.records&&data.records.length){
+    $("stages").innerHTML+=data.records.map(r=>
+      `<div class="stage"><b>生成記録</b>: ${escHtml(r.stage)} ${r.index} / `+
+      `${escHtml(r.model)} / seed ${r.seed} / steps ${r.steps} / `+
+      `生成 ${r.width}×${r.height} → 出力 ${r.output_width}×${r.output_height}`+
+      (r.strength!==undefined?` / strength ${r.strength}`:"")+
+      (r.shared_roles?` / ${escHtml(r.shared_roles.join("・"))}で兼用`:"")+
+      `</div>`).join("");
+  }
   $("keys").innerHTML="<h3>キーフレーム</h3>"+data.keyframes.map(u=>
     `<img class="kf" src="${u}">`).join("");
   $("movie").innerHTML=`<video controls src="${data.video}"></video>`;
@@ -372,7 +386,8 @@ def _run_ai_job(job: str, path: str, instruction: str,
                 model: str | None, prompt: str | None, negative: str,
                 seed: int, steps: int, source_path: str | None,
                 seconds: float, fps: int, width: int, height: int,
-                keyframes: int) -> None:
+                keyframes: int, gen_long_side: int | None = None,
+                guidance_scale: float | None = None) -> None:
     """生成 AI ジョブの本体（別スレッド）。結果か失敗の理由を状態へ残す。
 
     失敗の文は ModelLoadError 等の例外の文をそのまま使う（画面が
@@ -391,6 +406,10 @@ def _run_ai_job(job: str, path: str, instruction: str,
         kwargs = {}
         if model:
             kwargs["model_id"] = model
+        if gen_long_side is not None:
+            kwargs["gen_long_side"] = gen_long_side
+        if guidance_scale is not None:
+            kwargs["guidance_scale"] = guidance_scale
         provider = DiffusersProvider(
             prompt=prompt, negative_prompt=negative, seed=seed,
             steps=steps, **kwargs)
@@ -523,12 +542,23 @@ class Handler(BaseHTTPRequestHandler):
             with open(source_path, "wb") as fh:
                 fh.write(raw)
         video_path = os.path.join(path, "video.mp4")
+        width = _as_number(req, "width", 320, int)
+        height = _as_number(req, "height", 240, int)
+        if source_path is not None and ("width" not in req
+                                        or "height" not in req):
+            # 元絵があるのに大きさが未指定なら、元絵の寸法のまま出す
+            # （解像度の縮小は細部の最大の損失。第12班の実測）。
+            native_w, native_h, _rgb = read_png(source_path)
+            if "width" not in req:
+                width = native_w
+            if "height" not in req:
+                height = native_h
         result = make_animation(
             instruction, video_path, source_path=source_path,
             seconds=_as_number(req, "seconds", 4, float),
             fps=_as_number(req, "fps", 24, int),
-            width=_as_number(req, "width", 320, int),
-            height=_as_number(req, "height", 240, int),
+            width=width,
+            height=height,
             keyframe_count=_as_number(req, "keyframes", 3, int))
         self._respond_result(job, path, result)
 
@@ -545,7 +575,19 @@ class Handler(BaseHTTPRequestHandler):
         prompt = req.get("prompt")
         if prompt is not None and not isinstance(prompt, str):
             raise ValueError("prompt は文字列で送ってください")
-        negative = req.get("negative", "")
+        # 題材プロファイルは、依頼で選ばれたときだけ生成の既定を
+        # 差し替える（題材の自動判定はしない）。steps / negative の
+        # 個別指定があればそちらが優先する。
+        subject = req.get("subject")
+        if subject is not None and not isinstance(subject, str):
+            raise ValueError("subject は文字列で送ってください")
+        profile = None
+        if subject is not None:
+            from .presets import resolve_subject_profile
+            profile = resolve_subject_profile(subject)
+        negative = req.get(
+            "negative",
+            profile["negative_prompt"] if profile is not None else "")
         if not isinstance(negative, str):
             raise ValueError("negative は文字列で送ってください")
         seconds = _as_number(req, "seconds", 4, float)
@@ -554,7 +596,9 @@ class Handler(BaseHTTPRequestHandler):
         height = _as_number(req, "height", 240, int)
         keyframes = _as_number(req, "keyframes", 3, int)
         seed = _as_number(req, "seed", 41, int)
-        steps = _as_number(req, "steps", 12, int)
+        steps = _as_number(
+            req, "steps", profile["steps"] if profile is not None else 12,
+            int)
         if steps <= 0:
             raise ValueError("steps は正の数で指定してください")
         data_url = req.get("source_data_url")
@@ -575,11 +619,25 @@ class Handler(BaseHTTPRequestHandler):
             source_path = os.path.join(path, "source.png")
             with open(source_path, "wb") as fh:
                 fh.write(raw_source)
+            if "width" not in req or "height" not in req:
+                # 元絵があるのに大きさが未指定なら元寸を保つ
+                # （_handle_make と同じ扱い）。
+                native_w, native_h, _rgb = read_png(source_path)
+                if "width" not in req:
+                    width = native_w
+                if "height" not in req:
+                    height = native_h
+        thread_kwargs = {}
+        if profile is not None:
+            thread_kwargs = {
+                "gen_long_side": profile["gen_long_side"],
+                "guidance_scale": profile["guidance_scale"]}
         thread = threading.Thread(
             target=_run_ai_job,
             args=(job, path, instruction, model, prompt, negative,
                   seed, steps, source_path, seconds, fps, width, height,
                   keyframes),
+            kwargs=thread_kwargs,
             daemon=True)
         thread.start()
         self._send_json(200, {"job": job, "status": "running"})

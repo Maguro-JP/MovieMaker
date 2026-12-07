@@ -17,7 +17,9 @@ from PIL import Image
 from moviemaker import __main__ as mm_main
 from moviemaker import ai_provider as ai_module
 from moviemaker.ai_provider import DiffusersProvider
+from moviemaker.broken_detect import is_black_frame
 from moviemaker.frames import solid
+from moviemaker.provider import _scene
 
 TXT2IMG_COLOR = (200, 30, 30)
 IMG2IMG_COLOR = (30, 30, 200)
@@ -254,10 +256,14 @@ class CliAiTest(unittest.TestCase):
                                    "-o", os.path.join(td, "v.mp4")])
         self.assertEqual(rc, 0)
         self.assertEqual(captured["seed"], 41)
-        self.assertEqual(captured["steps"], 12)
+        # steps の既定は品質プリセット standard の値（統合ツリーの設計）。
+        self.assertEqual(captured["steps"], 25)
         self.assertEqual(captured["negative_prompt"], "")
         self.assertIsNone(captured["prompt"])
         self.assertNotIn("model_id", captured)
+        # 題材プロファイル未選択では、その引数は渡らない。
+        self.assertNotIn("gen_long_side", captured)
+        self.assertNotIn("guidance_scale", captured)
 
 
 class SafetensorsEnforcementTest(unittest.TestCase):
@@ -563,6 +569,140 @@ class OfflineEnvSequenceTest(unittest.TestCase):
             self.assertEqual(os.environ.get("HF_HUB_OFFLINE"), "1")
         self.assertIs(captured["kwargs_list"][0].get("local_files_only"),
                       False)
+
+
+def _scenery_pil(size):
+    """検出器が ok と判定する風景の絵を PIL 画像で返す。"""
+    frame = _scene("青い空の下、赤いボールが左から右へ転がる",
+                   size[0], size[1], 0.0)
+    return Image.frombytes("RGB", size, bytes(frame.data))
+
+
+class SeedGatePipe:
+    """seed で絵が決まる偽パイプライン。
+
+    black_seeds に入っている seed では真っ黒な絵を返し、それ以外は
+    風景の絵を返す。第7班が実測した「特定の seed × strength で
+    黒化する」経路の再現用。
+    """
+
+    def __init__(self, kind, black_seeds):
+        self.kind = kind
+        self.black_seeds = set(black_seeds)
+        self.calls = []
+
+    def __call__(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        if self.kind == "txt2img":
+            size = (kwargs["width"], kwargs["height"])
+        else:
+            size = kwargs["image"].size
+        if kwargs["generator"].seed in self.black_seeds:
+            image = Image.new("RGB", size, (0, 0, 0))
+        else:
+            image = _scenery_pil(size)
+        return SimpleNamespace(images=[image])
+
+
+class SeedGateFactory:
+    def __init__(self, black_seeds):
+        self.black_seeds = black_seeds
+        self.pipes = {}
+        self.requested = []
+
+    def __call__(self, kind, model_id):
+        self.requested.append((kind, model_id))
+        if kind not in self.pipes:
+            self.pipes[kind] = SeedGatePipe(kind, self.black_seeds)
+        return self.pipes[kind]
+
+
+class BlackFrameRetryTest(unittest.TestCase):
+    """黒フレームの検出と、seed を変えた引き直し（第7班の対策）。"""
+
+    def test_img2img_black_seed_is_regenerated_with_new_seed(self):
+        # 第7班の実測の組み合わせ: seed 41 始まり・連番で、3 枚目の
+        # seed 43 が黒化した。43 だけ黒くなる偽パイプで再現する。
+        factory = SeedGateFactory(black_seeds={43})
+        provider = DiffusersProvider(seed=41, pipeline_factory=factory)
+        keys = provider.keyframes(INSTRUCTION, 3, 320, 240, None)
+        seeds = [c["generator"].seed
+                 for c in factory.pipes["img2img"].calls]
+        self.assertEqual(seeds, [42, 43, 1043])
+        rec = provider.records[2]
+        self.assertEqual(rec["seed"], 1043)
+        self.assertEqual(rec["black_retries"], 1)
+        self.assertEqual(rec["seed_attempts"], [43, 1043])
+        self.assertNotIn("black_frame", rec)
+        # 採用された絵は黒くない。他の記録に引き直しは無い。
+        self.assertFalse(is_black_frame(keys[2]))
+        self.assertNotIn("black_retries", provider.records[0])
+        self.assertNotIn("black_retries", provider.records[1])
+
+    def test_black_retries_exhausted_marks_record_and_stops(self):
+        factory = SeedGateFactory(black_seeds={43, 1043, 2043})
+        provider = DiffusersProvider(seed=41, pipeline_factory=factory)
+        provider.keyframes(INSTRUCTION, 3, 320, 240, None)
+        rec = provider.records[2]
+        self.assertEqual(rec["seed_attempts"], [43, 1043, 2043])
+        self.assertEqual(rec["black_retries"], 2)
+        self.assertIs(rec["black_frame"], True)
+        self.assertEqual(rec["seed"], 2043)
+        # 上限で止まる: 42 の 1 回 + 43 系の 3 回で終わる。
+        seeds = [c["generator"].seed
+                 for c in factory.pipes["img2img"].calls]
+        self.assertEqual(seeds, [42, 43, 1043, 2043])
+
+    def test_first_frame_black_retries_in_thumbnail(self):
+        factory = SeedGateFactory(black_seeds={41})
+        provider = DiffusersProvider(seed=41, pipeline_factory=factory)
+        provider.thumbnail(INSTRUCTION, 320, 240, None)
+        rec = provider.records[0]
+        self.assertEqual(rec["seed"], 1041)
+        self.assertEqual(rec["black_retries"], 1)
+        self.assertEqual(rec["seed_attempts"], [41, 1041])
+        self.assertNotIn("black_frame", rec)
+
+    def test_black_retries_zero_disables_regeneration(self):
+        factory = SeedGateFactory(black_seeds={41})
+        provider = DiffusersProvider(seed=41, black_retries=0,
+                                     pipeline_factory=factory)
+        provider.thumbnail(INSTRUCTION, 320, 240, None)
+        self.assertEqual(len(factory.pipes["txt2img"].calls), 1)
+        self.assertIs(provider.records[0]["black_frame"], True)
+        self.assertNotIn("black_retries", provider.records[0])
+
+
+class CheckRecordingTest(unittest.TestCase):
+    """壊れ検出の結果が生成記録に残ること（第21班の統合）。"""
+
+    def test_check_is_recorded_for_each_generation(self):
+        factory = SeedGateFactory(black_seeds=set())
+        provider = DiffusersProvider(seed=41, pipeline_factory=factory)
+        provider.keyframes(INSTRUCTION, 3, 320, 240, None)
+        self.assertEqual(len(provider.records), 3)
+        for rec in provider.records:
+            self.assertEqual(rec["check"]["verdict"], "ok")
+            self.assertEqual(rec["check"]["reasons"], [])
+            self.assertIn("block_cv", rec["check"]["metrics"])
+            self.assertNotIn("black_frame", rec)
+            self.assertNotIn("black_retries", rec)
+
+    def test_check_flags_unresolved_black_frame_as_broken(self):
+        factory = SeedGateFactory(black_seeds={41, 1041, 2041})
+        provider = DiffusersProvider(seed=41, pipeline_factory=factory)
+        provider.thumbnail(INSTRUCTION, 320, 240, None)
+        check = provider.records[0]["check"]
+        self.assertEqual(check["verdict"], "broken")
+        self.assertIn("blank_black", check["reasons"])
+
+    def test_invalid_check_profile_rejected(self):
+        with self.assertRaises(ValueError):
+            DiffusersProvider(check_profile="portrait")
+
+    def test_negative_black_retries_rejected(self):
+        with self.assertRaises(ValueError):
+            DiffusersProvider(black_retries=-1)
 
 
 if __name__ == "__main__":

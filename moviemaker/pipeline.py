@@ -13,9 +13,11 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 
-from . import inbetween
+from . import colorgrade, flicker, inbetween
 from .frames import Frame
-from .provider import KeyframeProvider, ProceduralProvider, load_source
+from .presets import DEFAULT_PRESET, resolve_preset
+from .provider import (KeyframeProvider, ProceduralProvider, load_source,
+                       source_camera_frame, source_camera_frames)
 
 
 @dataclass
@@ -44,36 +46,28 @@ MAX_SECONDS = 3600.0
 MAX_FPS = 240
 # ffmpeg がぶら下がっても全体が止まり続けないための制限（秒）。
 ENCODE_TIMEOUT = 600
+# 書き出しの品質（libx264 の CRF。小さいほど高画質・大容量）。
+# CRF が画質の主レバー（第6班の実測: 23→18 で PSNR +2.7〜+4.2dB）。
+# 値は presets.py を唯一の出どころとし、既定プリセット（standard）の
+# CRF をそのまま使う。ここに別途数値を書くとプリセットと食い違う
+# ため、定数はプリセットから引く。
+DEFAULT_CRF = resolve_preset(DEFAULT_PRESET)["crf"]
+# x264 のループ内デブロックの強さ（alpha:beta = 2:2）。第24班の
+# 実測で、CRF18 同士・容量ほぼ同じのままブロック量が 0.112 →
+# 0.035（−69%）、輪郭のザラつきも −54% になった設定。同班の実測で
+# 却下された nr（ブロック悪化）と hqdn3d 前段（ディゾルブ区間の
+# 平坦部を壊す）は入れない。
+# x264-params は ":" 区切りのため、deblock の "a:b" は "\:" で
+# 逃がして渡す（逃がさないと ffmpeg が区切りと解釈して失敗する。
+# 第24班の計測スクリプトと同じ渡し方で、x264 の設定表示が
+# deblock=1:2:2 になることを確認済み）。
+X264_DEBLOCK = "2:2"
+X264_PARAMS = "deblock=2\\:2"
 # 分割生成へ切り替える目安。全フレームをメモリに抱えたときの推定
 # バイト数（総フレーム数 × 幅 × 高さ × 3）がこれを超えたら、区間ごとに
-# 部分ファイルへ書き出して最後に連結する。5 分・640x360・24fps は
+# 生成して 1 本のエンコードの流れへ流す。5 分・640x360・24fps は
 # 約 5GB になるので、従来経路では抱えきれない。
 SPLIT_THRESHOLD_BYTES = 256 * 1024 * 1024
-
-
-def find_ffmpeg() -> str:
-    """書き出しに使う ffmpeg の場所を決める。
-
-    優先順位:
-    1. imageio-ffmpeg（pip で配られる静的ビルドの ffmpeg）。exe に
-       同梱できるのはこの経路だけで、利用者の PC に ffmpeg が入って
-       いなくても動画を書き出せる。
-    2. システムの ffmpeg（PATH 上の物）。従来どおりの経路。
-    どちらも無ければ、何が足りないかを書いた RuntimeError を出す。
-    """
-    try:
-        import imageio_ffmpeg
-        bundled = imageio_ffmpeg.get_ffmpeg_exe()
-        if bundled and os.path.isfile(bundled):
-            return bundled
-    except Exception:
-        pass
-    system = shutil.which("ffmpeg")
-    if system is not None:
-        return system
-    raise RuntimeError(
-        "ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です。"
-        "同梱版（imageio-ffmpeg）もシステムの ffmpeg も無いため書き出せません")
 
 
 def _run_ffmpeg(cmd: list[str]) -> None:
@@ -86,7 +80,8 @@ def _run_ffmpeg(cmd: list[str]) -> None:
         raise RuntimeError(f"ffmpeg が失敗しました: {proc.stderr[-400:]}")
 
 
-def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str) -> None:
+def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str,
+            crf: int = DEFAULT_CRF) -> None:
     """フレーム列を mp4 に書き出す。
 
     以前は全フレームを PNG にしてから ffmpeg に読ませていたが、PNG の
@@ -96,13 +91,16 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str) -> None:
     確認。320x240・96枚で書き出し 1.51s → 0.32s、640x360・96枚で
     2.19s → 0.87s）。
     """
-    ffmpeg = find_ffmpeg()
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RuntimeError("ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です")
     if not frames:
         raise RuntimeError("書き出すフレームがありません")
     width, height = frames[0].width, frames[0].height
     cmd = [ffmpeg, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
-           "-c:v", "libx264", "-pix_fmt", "yuv420p",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
+           "-x264-params", X264_PARAMS,
            "-movflags", "+faststart", out_path]
     raw = b"".join(bytes(fr.data) for fr in frames)
     try:
@@ -115,9 +113,63 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str) -> None:
         raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
 
 
+class _FrameSink:
+    """1 本の ffmpeg プロセスへフレームを流し続ける受け口。
+
+    分割生成でもエンコードは 1 本の流れで通すためのもの。部分ファイル
+    ごとに独立にエンコードして連結する方式だと、各部分の先頭が
+    キーフレームになり、部分の末尾は予測の連鎖で少しずつずれていく
+    ため、継ぎ目で画が一段跳ぶ（実測: 継ぎ目のフレーム間差分が
+    一括エンコードの約3倍。runs/quality-tuning/boundaries 参照）。
+    生成は区間ごとでも、エンコードを通しにすれば継ぎ目自体が
+    無くなる。抱えるフレームは書き出し済みで捨てられるので、
+    メモリは従来の分割生成と同じく区間の長さに比例する。
+    """
+
+    def __init__(self, out_path: str, width: int, height: int, fps: int,
+                 crf: int = DEFAULT_CRF):
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            raise RuntimeError("ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です")
+        self.width = width
+        self.height = height
+        cmd = [ffmpeg, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+               "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
+               "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
+               "-x264-params", X264_PARAMS,
+               "-movflags", "+faststart", out_path]
+        self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                      stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.PIPE)
+
+    def write(self, frames: list[Frame]) -> None:
+        for fr in frames:
+            if fr.width != self.width or fr.height != self.height:
+                raise ValueError("フレームの大きさがそろっていません")
+            self._proc.stdin.write(bytes(fr.data))
+
+    def close(self) -> None:
+        self._proc.stdin.close()
+        try:
+            self._proc.wait(timeout=ENCODE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+            raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
+        if self._proc.returncode != 0:
+            tail = self._proc.stderr.read().decode("utf-8", errors="replace")[-400:]
+            raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
+
+
+def _open_sink(out_path: str, width: int, height: int, fps: int,
+               crf: int = DEFAULT_CRF) -> _FrameSink:
+    return _FrameSink(out_path, width, height, fps, crf=crf)
+
+
 def _concat_parts(part_paths: list[str], out_path: str, workdir: str) -> None:
     """分割生成の部分ファイルを、再エンコードせずに 1 本へ連結する。"""
-    ffmpeg = find_ffmpeg()
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RuntimeError("ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です")
     list_path = os.path.join(workdir, "concat.txt")
     with open(list_path, "w", encoding="utf-8") as f:
         for p in part_paths:
@@ -127,6 +179,86 @@ def _concat_parts(part_paths: list[str], out_path: str, workdir: str) -> None:
     _run_ffmpeg(cmd)
 
 
+def _auto_kwargs(motion_radius: int | None) -> dict:
+    """fill_segment 系へ渡す探索半径の指定を組み立てる。
+
+    None（既定）は引数自体を渡さず、従来どおりの推定になる。
+    12 は第3班の実測で、実の動きのある区間で中間フレームの誤差が
+    12〜15% 減る代わりに推定が約 2 倍の時間になる選択肢。
+    """
+    if motion_radius is None:
+        return {}
+    if motion_radius <= 0:
+        raise ValueError("探索半径は正の数で指定してください")
+    return {"search_radius": motion_radius}
+
+
+def _fill_detail(made_between: int, dissolved: int,
+                 flicker_fix: bool = False) -> str:
+    """補完ステージの説明。ディゾルブへ切り替えた区間があれば明記する。"""
+    detail = f"キーフレームの間に {made_between} 枚を補完しました"
+    if dissolved:
+        detail += (f"（{dissolved} 区間は動き推定の信頼度が低いため"
+                   "ディゾルブに切り替えました）")
+    if flicker_fix:
+        detail += ("（ちらつき補正として、フレーム平均のゲイン補正を"
+                   "適用しました）")
+    return detail
+
+
+def _smoothstep(t: float) -> float:
+    """0→1 を両端で傾き 0 にしてつなぐ（境目の速度段差を消すため）。"""
+    return t * t * (3.0 - 2.0 * t)
+
+
+# 補完の末尾をキーフレームへ寄せる枚数と、寄せ始める最低の補完枚数。
+# 補完フレームは終端のキーフレームに完全には一致しない（動きの取れない
+# ブロックは片側の絵のままになる）ため、補完枚数が多い区間では、その
+# 残差がキーフレームへの最後の 1 歩に集中して段差になる。末尾の
+# 約1秒分を徐々にキーフレーム側へ混合すると、残差が末尾全体に
+# 分散して段差が見えなくなる（実測: runs/quality-tuning/boundaries）。
+TAIL_BLEND_FRAMES = 24
+TAIL_BLEND_MIN_FILL = 48
+
+
+def _fill_segment_auto_converged(a: Frame, b: Frame, count: int,
+                                 block: int = 16,
+                                 search_radius: int | None = None
+                                 ) -> tuple[list[Frame], str]:
+    """fill_segment_auto に、境目と色の手当てを重ねた補完列を返す。
+
+    方式の選択（動き補完／ディゾルブ自動切替）は fill_segment_auto の
+    まま。動き補完になった区間だけに、次の 2 つを掛ける。
+    - 色の安定化（colorgrade.stabilize の平均・標準偏差方式）:
+      補完フレームの色統計をキーフレーム間の直線へ乗せ、AI
+      キーフレーム同士の色味のずれが補完の途中でうねるのを抑える
+      （実測: runs/quality-tuning/color。ディゾルブ区間は現行の
+      混合で既にほぼ直線に乗っているため掛けない。線形光
+      ディゾルブは実測で逆効果だったので採用しない）。
+    - 末尾収束: 補完が TAIL_BLEND_MIN_FILL 枚以上の区間で、末尾
+      TAIL_BLEND_FRAMES 枚を終端キーフレームへ smoothstep の重みで
+      徐々に混合する（上の定数の説明を参照）。
+    """
+    # search_radius は指定されたときだけ fill_segment_auto へ渡す
+    # （未指定は inbetween 側の既定 6 のまま。常に渡すと、引数の形を
+    # 固定した差し替えとぶつかる）。
+    auto_args = ({} if search_radius is None
+                 else {"search_radius": search_radius})
+    between, mode = inbetween.fill_segment_auto(
+        a, b, count, block=block, **auto_args)
+    if mode != "inbetween" or not between:
+        return between, mode
+    between = colorgrade.stabilize(between, a, b, "mean_std")
+    if len(between) < TAIL_BLEND_MIN_FILL:
+        return between, mode
+    k = min(len(between), TAIL_BLEND_FRAMES)
+    for j in range(k):
+        i = len(between) - k + j
+        w = _smoothstep((j + 1) / (k + 1))
+        between[i] = _dissolve(between[i], b, w)
+    return between, mode
+
+
 def make_animation(instruction: str, out_path: str,
                    source_path: str | None = None,
                    seconds: float = 4.0, fps: int = 24,
@@ -134,15 +266,28 @@ def make_animation(instruction: str, out_path: str,
                    keyframe_count: int = 3,
                    provider: KeyframeProvider | None = None,
                    block: int = 16,
-                   segmented: bool | None = None) -> Result:
+                   segmented: bool | None = None,
+                   crf: int = DEFAULT_CRF,
+                   flicker_fix: bool = True,
+                   motion_radius: int | None = None) -> Result:
     """指示から動画を作る。元絵があればその絵に合わせ、無ければサムネから。
 
-    segmented=True なら区間ごとに部分ファイルへ書き出して最後に連結
-    する（メモリ使用量は総フレーム数ではなく区間の長さに比例する）。
+    segmented=True なら区間ごとに生成して 1 本のエンコードの流れへ
+    流す（メモリ使用量は総フレーム数ではなく区間の長さに比例する）。
     None（既定）なら、全フレームを抱えたときの推定バイト数が
     SPLIT_THRESHOLD_BYTES を超える場合に自動で分割経路を選ぶ。
     どちらの経路でも作られるフレーム列は同一。
+
+    flicker_fix=True（既定）なら、書き出し前にちらつき補正
+    （フレーム平均のゲイン補正、flicker.py）をかける。第11班の実測で
+    全体・色のちらつき −50〜−64%・鮮明度の低下なしと確認された側を
+    既定にした。分割経路でも補正比は全編の平均から決める（先に全区間
+    の平均だけを集めてから作り直す）ので、一括経路とフレーム列は
+    一致する。元絵 1 枚のカメラ経路は「絵そのものは加工しない」
+    経路なので、補正の対象外。
+    motion_radius は動き推定の探索半径の上書き（None = 従来どおり）。
     """
+    auto_kw = _auto_kwargs(motion_radius)
     if not instruction or not instruction.strip():
         raise ValueError("指示が空です")
     if not math.isfinite(seconds) or not math.isfinite(fps):
@@ -198,53 +343,130 @@ def make_animation(instruction: str, out_path: str,
     if segmented is None:
         segmented = total_target * width * height * 3 > SPLIT_THRESHOLD_BYTES
 
+    if source is not None:
+        # 元絵 1 枚の経路。キーフレーム（元絵の拡大違い）間を動き補完で
+        # つなぐと、拡大の動きをブロックの平行移動で表せず絵が千切れる
+        # （実証 source-route.mp4 の中間フレームで確認）。補完は使わず、
+        # 全フレームを元絵からの切り抜き＋拡大（パン・ズーム）で作る。
+        stages.append(Stage(
+            "カメラ",
+            "元絵 1 枚の上をパン・ズーム（Ken Burns 式）で動かしました。"
+            "絵そのものは加工しておらず、被写体は自律的には動きません"))
+        workdir = tempfile.mkdtemp(prefix="moviemaker-")
+        try:
+            if segmented:
+                # 元絵経路も、部分ファイル＋連結では継ぎ目で画が跳ぶ
+                # ため、区間ごとに作って 1 本の流れへ流す
+                # （_FrameSink の説明と実測を参照）。
+                step = 96
+                chunks = 0
+                sink = _open_sink(out_path, width, height, fps, crf=crf)
+                try:
+                    for start in range(0, total_target, step):
+                        sink.write([
+                            source_camera_frame(source, i, total_target)
+                            for i in range(start,
+                                           min(start + step, total_target))])
+                        chunks += 1
+                finally:
+                    sink.close()
+                stages.append(Stage(
+                    "書き出し",
+                    f"{out_path}（{total_target} フレーム / {fps}fps"
+                    f"・{chunks} 区間を分割生成して 1 本の流れで書き出し）"))
+                return Result(out_path, width, height, fps, total_target,
+                              keys, thumbnail, stages, segmented=True)
+            frames = source_camera_frames(source, total_target)
+            _encode(frames, fps, out_path, workdir, crf=crf)
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        stages.append(Stage(
+            "書き出し", f"{out_path}（{total_target} フレーム / {fps}fps）"))
+        return Result(out_path, width, height, fps, total_target,
+                      keys, thumbnail, stages)
+
     workdir = tempfile.mkdtemp(prefix="moviemaker-")
     try:
+        dissolved = 0
         if segmented:
-            # 区間ごとに作って部分ファイルへ逃がし、最後に連結する。
+            # 区間ごとに作って、1 本のエンコードの流れへそのまま流す。
             # 抱えるフレームは 1 区間分だけなので、長い動画でも
             # メモリは総フレーム数ではなく区間の長さに比例する。
-            part_paths: list[str] = []
+            # 部分ファイルへ分けて連結する方式は継ぎ目で画が跳ぶため
+            # 使わない（_FrameSink の説明と実測を参照）。
             total_frames = 0
             made_between = 0
-            for s in range(segments):
-                between = inbetween.fill_segment(
-                    keys[s], keys[s + 1], fills[s], block=block)
-                made_between += len(between)
-                seg_frames = [keys[s], *between]
-                if s == segments - 1:
-                    seg_frames.append(keys[s + 1])
-                part_path = os.path.join(workdir, f"part{s:04d}.mp4")
-                _encode(seg_frames, fps, part_path, workdir)
-                part_paths.append(part_path)
-                total_frames += len(seg_frames)
+            ratios = None
+            if flicker_fix:
+                # ちらつき補正の比は全編のフレーム平均から決める
+                # （部分ごとに決めると一括経路とフレーム列がずれる）。
+                # 先に全区間を作って平均だけを集め（フレーム自体は
+                # 捨てる）、作り直すときに比をかける。補完の計算は
+                # 2 回走るが、抱えるのは平均の列だけなので、メモリは
+                # 区間の長さに比例したまま。
+                all_means: list[tuple[float, float, float]] = []
+                for s in range(segments):
+                    between, _mode = _fill_segment_auto_converged(
+                        keys[s], keys[s + 1], fills[s], block=block,
+                        **auto_kw)
+                    seg_frames = [keys[s], *between]
+                    if s == segments - 1:
+                        seg_frames.append(keys[s + 1])
+                    all_means.extend(
+                        flicker.channel_means(fr) for fr in seg_frames)
+                ratios = flicker.gain_ratios(all_means)
+            pos = 0
+            sink = _open_sink(out_path, width, height, fps, crf=crf)
+            try:
+                for s in range(segments):
+                    between, mode = _fill_segment_auto_converged(
+                        keys[s], keys[s + 1], fills[s], block=block,
+                        **auto_kw)
+                    if mode == "dissolve":
+                        dissolved += 1
+                    made_between += len(between)
+                    seg_frames = [keys[s], *between]
+                    if s == segments - 1:
+                        seg_frames.append(keys[s + 1])
+                    if ratios is not None:
+                        seg_frames = flicker.apply_ratios(
+                            seg_frames, ratios[pos:pos + len(seg_frames)])
+                        pos += len(seg_frames)
+                    sink.write(seg_frames)
+                    total_frames += len(seg_frames)
+            finally:
+                sink.close()
             stages.append(Stage(
-                "補完", f"キーフレームの間に {made_between} 枚を補完しました"))
-            _concat_parts(part_paths, out_path, workdir)
+                "補完", _fill_detail(made_between, dissolved, flicker_fix)))
             stages.append(Stage(
                 "書き出し",
                 f"{out_path}（{total_frames} フレーム / {fps}fps"
-                f"・{len(part_paths)} 区間を分割生成して連結）"))
+                f"・{segments} 区間を分割生成して 1 本の流れで書き出し）"))
             return Result(out_path, width, height, fps, total_frames,
                           keys, thumbnail, stages, segmented=True)
         frames: list[Frame] = [keys[0]]
         made_between = 0
         for s in range(segments):
-            between = inbetween.fill_segment(
-                keys[s], keys[s + 1], fills[s], block=block)
+            between, mode = _fill_segment_auto_converged(
+                keys[s], keys[s + 1], fills[s], block=block, **auto_kw)
+            if mode == "dissolve":
+                dissolved += 1
             made_between += len(between)
             frames.extend(between)
             frames.append(keys[s + 1])
         stages.append(Stage(
-            "補完", f"キーフレームの間に {made_between} 枚を補完しました"))
-        _encode(frames, fps, out_path, workdir)
+            "補完", _fill_detail(made_between, dissolved, flicker_fix)))
+        if flicker_fix:
+            frames = flicker.correct_frames(frames)
+        _encode(frames, fps, out_path, workdir, crf=crf)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     stages.append(Stage("書き出し", f"{out_path}（{len(frames)} フレーム / {fps}fps）"))
     return Result(out_path, width, height, fps, len(frames), keys, thumbnail, stages)
 
 
-# 区間のつなぎ方。inbetween=動きを追う補完 / dissolve=線形混合 / cut=つなぎ無し。
+# 区間のつなぎ方。inbetween=動きを追う補完 / dissolve=混合（時刻は
+# smoothstep で両端をなだらかにする） / cut=つなぎ無し。
 TRANSITIONS = ("inbetween", "dissolve", "cut")
 
 
@@ -263,14 +485,23 @@ def make_from_keyframes(keyframes: list[Frame], out_path: str, *,
                         segment_seconds: list[float] | None = None,
                         transitions: list[str] | None = None,
                         thumbnail: Frame | None = None,
-                        label: str = "手動") -> Result:
+                        label: str = "手動",
+                        crf: int = DEFAULT_CRF,
+                        flicker_fix: bool = True,
+                        motion_radius: int | None = None) -> Result:
     """手持ちのキーフレーム列から、区間ごとの指定で動画を組み立てる。
 
     segment_seconds は区間ごとの長さ（秒）で、長さは
     len(keyframes)-1。省略時は各 1.0 秒。区間の補完枚数は
     max(0, round(秒×fps) - 1)。transitions は区間ごとのつなぎ方で、
     省略時は全部 "inbetween"。"cut" は補完 0 枚（秒数は無視する）。
+    flicker_fix=True（既定）なら、書き出し前にちらつき補正
+    （フレーム平均のゲイン補正、flicker.py）をかける。渡された
+    キーフレーム自体は書き換えない（補正は組み立てた列のコピーに
+    かかり、Result.keyframes は元のまま）。
+    motion_radius は動き推定の探索半径の上書き（None = 従来どおり）。
     """
+    auto_kw = _auto_kwargs(motion_radius)
     if not math.isfinite(fps):
         raise ValueError("fps は有限の数で指定してください")
     if fps <= 0:
@@ -339,20 +570,36 @@ def make_from_keyframes(keyframes: list[Frame], out_path: str, *,
             between: list[Frame] = []
         else:
             fill = max(0, round(sec * fps) - 1)
-            detail = f"{sec:g} 秒 / {how} / 補完 {fill} 枚"
             if how == "dissolve":
-                between = [_dissolve(keys[s], keys[s + 1], (j + 1) / (fill + 1))
+                detail = f"{sec:g} 秒 / {how} / 補完 {fill} 枚"
+                # 線形混合だと区間ごとに 1 歩の大きさが変わり、
+                # キーフレームの所で変化の速さが段になる。時刻に
+                # smoothstep を掛けると両端で速さが 0 に近づき、
+                # 境目の段差が消える（実測: quality-tuning/boundaries）。
+                # _dissolve 自体は線形のまま（既存テストが固定）。
+                between = [_dissolve(keys[s], keys[s + 1],
+                                     _smoothstep((j + 1) / (fill + 1)))
                            for j in range(fill)]
             else:
-                between = inbetween.fill_segment(keys[s], keys[s + 1], fill)
+                between, mode = _fill_segment_auto_converged(
+                    keys[s], keys[s + 1], fill, **auto_kw)
+                how_disp = ("inbetween" if mode == "inbetween"
+                            else "inbetween→dissolve（自動切替）")
+                detail = f"{sec:g} 秒 / {how_disp} / 補完 {fill} 枚"
         stages.append(Stage(f"区間{s + 1}", detail))
         frames.extend(between)
         frames.append(keys[s + 1])
 
+    if flicker_fix:
+        frames = flicker.correct_frames(frames)
     workdir = tempfile.mkdtemp(prefix="moviemaker-")
     try:
-        _encode(frames, fps, out_path, workdir)
+        _encode(frames, fps, out_path, workdir, crf=crf)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
-    stages.append(Stage("書き出し", f"{out_path}（{len(frames)} フレーム / {fps}fps）"))
+    encode_detail = f"{out_path}（{len(frames)} フレーム / {fps}fps"
+    if flicker_fix:
+        encode_detail += "・ちらつき補正を適用"
+    encode_detail += "）"
+    stages.append(Stage("書き出し", encode_detail))
     return Result(out_path, width, height, fps, len(frames), keys, thumbnail, stages)

@@ -457,6 +457,42 @@ class AiEndpointTest(unittest.TestCase):
             self.assertEqual(status, 400, extra)
             self.assertIn("error", data)
 
+    def test_ai_subject_person_applies_profile(self):
+        # 題材プロファイルを選ぶと、人物向けの既定がプロバイダへ届く。
+        from moviemaker.presets import PERSON_NEGATIVE
+        captured = {}
+        with self._patch_real_provider(captured):
+            status, data = self._start(subject="person")
+            self.assertEqual(status, 200, data)
+            job = data["job"]
+            self.jobs.append(job)
+            state = self._wait_done(job)
+        self.assertEqual(state["status"], "done")
+        self.assertEqual(captured["steps"], 25)
+        self.assertEqual(captured["gen_long_side"], 768)
+        self.assertEqual(captured["guidance_scale"], 7.5)
+        self.assertEqual(captured["negative_prompt"], PERSON_NEGATIVE)
+
+    def test_ai_subject_explicit_options_override_profile(self):
+        captured = {}
+        with self._patch_real_provider(captured):
+            status, data = self._start(subject="person", steps=5,
+                                       negative="ぼやけた絵")
+            self.assertEqual(status, 200, data)
+            job = data["job"]
+            self.jobs.append(job)
+            state = self._wait_done(job)
+        self.assertEqual(state["status"], "done")
+        self.assertEqual(captured["steps"], 5)
+        self.assertEqual(captured["negative_prompt"], "ぼやけた絵")
+        self.assertEqual(captured["gen_long_side"], 768)
+
+    def test_ai_subject_unknown_or_bad_type_is_400(self):
+        for extra in ({"subject": "scenery"}, {"subject": 5}):
+            status, data = self._start(**extra)
+            self.assertEqual(status, 400, extra)
+            self.assertIn("error", data)
+
     def test_ai_second_job_while_running_is_400(self):
         _BlockingProvider.gate.clear()
         with mock.patch("moviemaker.ai_provider.DiffusersProvider",

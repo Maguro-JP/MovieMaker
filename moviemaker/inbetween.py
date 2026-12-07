@@ -15,13 +15,29 @@
 
 単なるクロスディゾルブ（同じ位置のまま透明度だけ変える）ではない。
 動いている物は中間の位置に現れる。
+
+ただし、2 枚の絵に対応する内容がほとんど無い場合（線画と色絵の
+ように絵柄自体が違う場合）は、ブロックマッチングが無理に対応を
+作って絵を歪ませ、かえって壊れた中間フレームになる。その場合は
+歪ませる補完ではなくディゾルブに切り替えるのが正しい
+（fill_segment_auto が信頼度を測って自動で選ぶ）。
 """
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 from .frames import Frame, resize, sample
 
 # ブロックの合い方（グレーの平均絶対差）がこれを超えたら対応を疑う。
 ERR_MAX = 30.0
+# 動き補完を信用する区間の目安。実測（2026-12-06、640x960 の
+# AtelIer 工程画像と 320x240 の手続き場面で測定）:
+#   手続き場面（ボールが転がる）: 信頼度 0.92・平均 err 0.06 → 補完が効く
+#   線画→清書: 信頼度 0.56・平均 err 13.5 → ブロックの継ぎ目が見える
+#   アタリ→線画: 信頼度 0.28・平均 err 12.9 → 壊れる
+#   清書→下塗り: 信頼度 0.01・平均 err 60.2 → 対応がほぼ無い
+# 継ぎ目が見えた 0.56 を下回る区間はディゾルブに回す。
+RELIABLE_FRACTION_MIN = 0.6
 # 最終段で合い方の悪いブロックを探し直す範囲と、その対象になる悪さ。
 REFINE_RADIUS = 16
 REFINE_ERR = 28.0
@@ -214,12 +230,17 @@ def _propagate(ga: bytes, gb: bytes, w: int, h: int, block: int,
     return field, errs
 
 
-def _estimate(a: Frame, b: Frame, block: int, radius: int, step: int
+def _estimate(a: Frame, b: Frame, block: int, radius: int, step: int,
+              search_radius: int = 6
               ) -> tuple[int, int, list[tuple[int, int]], list[float]]:
     """a から b へのベクトル場とブロックごとの合い方を返す。
 
     大きな動きに届くよう、縮小した絵から一段ずつ詰めるピラミッド方式。
-    一番粗い段だけ画面いっぱいに探し、後の段は前の結果のまわりだけ探す。
+    一番粗い段だけ画面いっぱいに探し、後の段は前の結果のまわりだけ
+    探す。その「まわり」の広さが search_radius（既定 6 = 従来どおり）。
+    第3班の実測では、12 に広げると実の動きのあるペアで中間フレームの
+    誤差が 12〜15% 減る代わりに推定が約 2 倍の時間になった。対応の
+    ほぼ無いペアでは効かない（そちらはディゾルブ切替の領分）。
     """
     if a.width != b.width or a.height != b.height:
         raise ValueError("大きさの違う絵の間は補完できません")
@@ -248,7 +269,7 @@ def _estimate(a: Frame, b: Frame, block: int, radius: int, step: int
                     pcy = min(prev_rows - 1, int(cy_full / prev_scale) // prev_block)
                     vx, vy = field[pcy * prev_cols + pcx]
                     init.append((vx * prev_scale // s, vy * prev_scale // s))
-            rx = ry = 6
+            rx = ry = search_radius
             stp = step if s <= 2 else 3
         ga, gb = _gray(ca), _gray(cb)
         cols, rows, field, errs = _match(
@@ -280,11 +301,24 @@ def _check_block_step(block: int, step: int) -> None:
         raise ValueError("step は正の数で指定してください")
 
 
+def _check_search_radius(search_radius: int) -> None:
+    if search_radius <= 0:
+        raise ValueError("探索半径は正の数で指定してください")
+
+
 def estimate_motion(a: Frame, b: Frame, block: int = 16, radius: int = 10,
-                    step: int = 2) -> tuple[int, int, list[tuple[int, int]]]:
-    """a から b への動きベクトル場を返す。(列数, 行数, [(dx, dy), ...])"""
+                    step: int = 2, search_radius: int = 6
+                    ) -> tuple[int, int, list[tuple[int, int]]]:
+    """a から b への動きベクトル場を返す。(列数, 行数, [(dx, dy), ...])
+
+    search_radius はピラミッド各段で前の結果のまわりを探す半径
+    （既定 6 = 従来どおり。12 は第3班の実測で、実の動きのあるペアの
+    中間フレームの誤差が 12〜15% 減る選択肢。時間は約 2 倍）。
+    """
     _check_block_step(block, step)
-    cols, rows, field, _errs = _estimate(a, b, block, radius, step)
+    _check_search_radius(search_radius)
+    cols, rows, field, _errs = _estimate(a, b, block, radius, step,
+                                         search_radius=search_radius)
     return cols, rows, field
 
 
@@ -629,14 +663,89 @@ def interpolate(a: Frame, b: Frame, t: float,
 
 
 def fill_segment(a: Frame, b: Frame, count: int,
-                 block: int = 16) -> list[Frame]:
-    """a と b の間に count 枚の補完フレームを作る（時刻順）。"""
+                 block: int = 16, search_radius: int = 6) -> list[Frame]:
+    """a と b の間に count 枚の補完フレームを作る（時刻順）。
+
+    search_radius は動き推定の探索半径（既定 6 = 従来どおり）。
+    """
     _check_block_step(block, 1)
+    _check_search_radius(search_radius)
     if count < 0:
         raise ValueError("補完の枚数は 0 以上で指定してください")
     if count == 0:
         return []
-    motion = (_estimate(a, b, block, 10, 2),
-              _estimate(b, a, block, 10, 2))
+    motion = (_estimate(a, b, block, 10, 2, search_radius=search_radius),
+              _estimate(b, a, block, 10, 2, search_radius=search_radius))
     return [interpolate(a, b, (i + 1) / (count + 1), motion, block)
             for i in range(count)]
+
+
+@dataclass
+class MotionAssessment:
+    """2 枚の絵の間の動き推定がどれだけ信用できるかの測り結果。"""
+    mean_err: float           # ブロックの合い方の平均（両方向の平均）
+    reliable_fraction: float  # 前後一致まで通ったブロックの割合（両方向の平均）
+    bad_fraction: float       # 合い方が ERR_MAX を超えたブロックの割合
+
+    @property
+    def reliable(self) -> bool:
+        """動き補完を信用してよい区間かどうか。"""
+        return (self.reliable_fraction >= RELIABLE_FRACTION_MIN
+                and self.mean_err <= ERR_MAX)
+
+
+def assess_motion(a: Frame, b: Frame, block: int = 16,
+                  motion: tuple | None = None,
+                  search_radius: int = 6) -> MotionAssessment:
+    """動き推定の信頼度を測る。motion を渡せば推定をやり直さない。"""
+    _check_block_step(block, 1)
+    _check_search_radius(search_radius)
+    if a.width != b.width or a.height != b.height:
+        raise ValueError("大きさの違う絵の間は補完できません")
+    if motion is None:
+        motion = (_estimate(a, b, block, 10, 2, search_radius=search_radius),
+                  _estimate(b, a, block, 10, 2, search_radius=search_radius))
+    (cols, rows, field_ab, errs_ab), (_, _, field_ba, errs_ba) = motion
+    ok_ab = _reliable(cols, rows, block, field_ab, errs_ab, field_ba)
+    ok_ba = _reliable(cols, rows, block, field_ba, errs_ba, field_ab)
+    n = cols * rows
+    mean_err = (sum(errs_ab) + sum(errs_ba)) / (2 * n)
+    reliable_fraction = (sum(ok_ab) + sum(ok_ba)) / (2 * n)
+    bad_fraction = sum(1 for e in errs_ab + errs_ba if e > ERR_MAX) / (2 * n)
+    return MotionAssessment(mean_err, reliable_fraction, bad_fraction)
+
+
+def _blend(a: Frame, b: Frame, t: float) -> Frame:
+    """a と b を時刻 t で線形混合した 1 枚（ディゾルブの中間フレーム）。"""
+    out = Frame(a.width, a.height, bytes(a.width * a.height * 3))
+    da, db, od = a.data, b.data, out.data
+    keep = 1.0 - t
+    for i in range(len(od)):
+        od[i] = int(da[i] * keep + db[i] * t)
+    return out
+
+
+def fill_segment_auto(a: Frame, b: Frame, count: int,
+                      block: int = 16,
+                      search_radius: int = 6) -> tuple[list[Frame], str]:
+    """信頼度を見て方式を選んで補完する。(フレーム列, 方式) を返す。
+
+    方式は "inbetween"（動き補完）か "dissolve"（線形混合）。
+    動き推定の信頼度が低い区間では、歪ませる補完は絵を崩壊させる
+    ため、ディゾルブに自動で切り替える。推定は 1 回だけ行い、
+    補完に進む場合はその結果を使い回す（余分な計算はしない）。
+    search_radius は動き推定の探索半径（既定 6 = 従来どおり）。
+    """
+    _check_block_step(block, 1)
+    _check_search_radius(search_radius)
+    if count < 0:
+        raise ValueError("補完の枚数は 0 以上で指定してください")
+    if count == 0:
+        return [], "inbetween"
+    motion = (_estimate(a, b, block, 10, 2, search_radius=search_radius),
+              _estimate(b, a, block, 10, 2, search_radius=search_radius))
+    if assess_motion(a, b, block, motion).reliable:
+        return ([interpolate(a, b, (i + 1) / (count + 1), motion, block)
+                 for i in range(count)], "inbetween")
+    return ([_blend(a, b, (i + 1) / (count + 1))
+             for i in range(count)], "dissolve")

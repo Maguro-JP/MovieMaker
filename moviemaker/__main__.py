@@ -66,10 +66,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=None,
                         help="--ai の生成シード（既定 41）")
     parser.add_argument("--steps", type=int, default=None,
-                        help="--ai の推論ステップ数（既定 12）")
+                        help="--ai の推論ステップ数（既定は --quality の値）")
+    parser.add_argument("--quality", default=None,
+                        choices=("fast", "standard", "high"),
+                        help="品質プリセット（fast / standard / high）。"
+                             "生成 steps と書き出し CRF の組み合わせ。"
+                             "既定は standard。--steps があればそちらが優先")
+    parser.add_argument("--subject", default=None,
+                        choices=("person",),
+                        help="--ai の題材プロファイル（person）。"
+                             "人物向けの生成の既定（steps 25・生成の長辺 768・"
+                             "人物向けネガティブ・guidance 7.5）になる。"
+                             "題材の自動判定はせず、選んだときだけ効く。"
+                             "--steps / --negative があればそちらが優先")
+    parser.add_argument("--motion-radius", type=int, default=None,
+                        help="動き推定の探索半径。既定は従来どおり（6）。"
+                             "12 にすると実の動きのある区間で中間フレームの"
+                             "誤差が 12〜15% 減る代わりに、推定が約 2 倍の"
+                             "時間になる（第3班の実測）")
     parser.add_argument("--ai-manifest", default=None, metavar="パス",
                         help="--ai で実際にモデルへ渡した内容（生成記録）を JSON で書く先")
+    parser.add_argument("--no-flicker-fix", action="store_true",
+                        help="ちらつき補正（フレーム平均のゲイン補正）をかけない。"
+                             "既定は補正あり（実測で全体・色のちらつき −50〜−64%、"
+                             "鮮明度の低下なし）")
     args = parser.parse_args(argv)
+    from .presets import DEFAULT_PRESET, resolve_preset, resolve_subject_profile
+    preset = resolve_preset(args.quality or DEFAULT_PRESET)
     if not args.ai:
         # --ai 専用の指定が --ai 無しで来たら、黙って無視して別の
         # プロバイダで作らず、使い方の誤りとして止める（--ai-manifest
@@ -77,7 +100,8 @@ def main(argv: list[str] | None = None) -> int:
         ai_only = [name for name, value in (
             ("--model", args.model), ("--prompt", args.prompt),
             ("--negative", args.negative), ("--seed", args.seed),
-            ("--steps", args.steps), ("--ai-manifest", args.ai_manifest))
+            ("--steps", args.steps), ("--subject", args.subject),
+            ("--ai-manifest", args.ai_manifest))
             if value is not None]
         if ai_only:
             parser.error(f"{' と '.join(ai_only)} は --ai と一緒に指定してください")
@@ -104,7 +128,9 @@ def main(argv: list[str] | None = None) -> int:
             result = make_from_keyframes(
                 frames, args.output, fps=args.fps,
                 segment_seconds=[per] * count,
-                label=args.instruction or "手動のキーフレーム")
+                label=args.instruction or "手動のキーフレーム",
+                crf=preset["crf"], flicker_fix=not args.no_flicker_fix,
+                motion_radius=args.motion_radius)
         elif args.project:
             from .project import load_project
             project = load_project(args.project)
@@ -116,7 +142,9 @@ def main(argv: list[str] | None = None) -> int:
                 frames, args.output, fps=project.fps,
                 segment_seconds=project.segment_seconds,
                 transitions=project.transitions,
-                label=args.instruction or "プロジェクト")
+                label=args.instruction or "プロジェクト",
+                crf=preset["crf"], flicker_fix=not args.no_flicker_fix,
+                motion_radius=args.motion_radius)
         elif args.atelier:
             from .atelier import AtelierProvider
             provider = AtelierProvider(args.atelier)
@@ -130,27 +158,58 @@ def main(argv: list[str] | None = None) -> int:
             result = make_animation(
                 instruction, args.output, seconds=args.seconds, fps=args.fps,
                 width=width, height=height, keyframe_count=len(package.stages),
-                provider=provider)
+                provider=provider, crf=preset["crf"],
+                flicker_fix=not args.no_flicker_fix,
+                motion_radius=args.motion_radius)
         else:
             if not args.instruction:
                 parser.error("指示が必要です（または --atelier / --frames / --project で指定してください）")
             provider = None
             if args.ai:
                 from .ai_provider import DiffusersProvider
+                # 題材プロファイルは、選ばれたときだけ生成の既定を
+                # 差し替える（題材の自動判定はしない）。個別指定
+                # （--steps / --negative）があればそちらが優先する。
+                profile = (resolve_subject_profile(args.subject)
+                           if args.subject else None)
                 provider_kwargs = {}
                 if args.model is not None:
                     provider_kwargs["model_id"] = args.model
+                if profile is not None:
+                    provider_kwargs["gen_long_side"] = profile["gen_long_side"]
+                    provider_kwargs["guidance_scale"] = profile["guidance_scale"]
+                negative = args.negative
+                if negative is None and profile is not None:
+                    negative = profile["negative_prompt"]
+                steps = args.steps
+                if steps is None:
+                    steps = (profile["steps"] if profile is not None
+                             else preset["steps"])
                 provider = DiffusersProvider(
                     prompt=args.prompt,
-                    negative_prompt=args.negative or "",
+                    negative_prompt=negative or "",
                     seed=41 if args.seed is None else args.seed,
-                    steps=12 if args.steps is None else args.steps,
+                    steps=steps,
                     **provider_kwargs)
+            # 元絵があるのに大きさが未指定なら、元絵の寸法のまま出す。
+            # 解像度を半分に落とすのが細部の最大の損失（第12班の実測:
+            # HF 保持率 0.077）で、従来の既定 320x240 は元絵を黙って
+            # 縮小していた。--frames 等の経路と同じく元寸を既定にする。
+            # 元絵が無い場合の既定 320x240 は従来どおり。
+            if args.source and os.path.isfile(args.source):
+                native_w, native_h = _native_size(args.source)
+                width = args.width or native_w
+                height = args.height or native_h
+            else:
+                width = args.width or 320
+                height = args.height or 240
             result = make_animation(
                 args.instruction, args.output, source_path=args.source,
-                seconds=args.seconds, fps=args.fps, width=args.width or 320,
-                height=args.height or 240, keyframe_count=args.keyframes,
-                provider=provider)
+                seconds=args.seconds, fps=args.fps, width=width,
+                height=height, keyframe_count=args.keyframes,
+                provider=provider, crf=preset["crf"],
+                flicker_fix=not args.no_flicker_fix,
+                motion_radius=args.motion_radius)
             if provider is not None and args.ai_manifest:
                 with open(args.ai_manifest, "w", encoding="utf-8") as f:
                     json.dump(provider.records, f, ensure_ascii=False, indent=2)
