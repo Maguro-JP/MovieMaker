@@ -12,7 +12,7 @@
 # 成果物:
 # - MovieMaker-Setup-<版>.exe (主)
 #   Inno Setup のインストーラー。PyInstaller の onedir 一式を
-#   Program Files へ入れ、スタートメニューとデスクトップの
+#   ユーザーのローカルアプリフォルダーに入れ、スタートメニューとデスクトップの
 #   ショートカットとアンインストーラーを登録する。スクリプトは
 #   installer/moviemaker.iss。
 # - MovieMaker-<tag>-windows.zip (副)
