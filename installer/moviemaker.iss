@@ -31,7 +31,7 @@
 #endif
 #define MyAppPublisher "Maguro-JP"
 #define MyAppExeName "MovieMaker.exe"
-#define MyWorkDir "{userdocs}\{#MyAppName}"
+#define MyWorkDir "{userdocs}\MovieMaker"
 
 [Setup]
 AppId={{F0EFC81E-D9EA-4C56-B2D4-B523ED2A65A5}
