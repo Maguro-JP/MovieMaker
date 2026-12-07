@@ -9,7 +9,13 @@
 # - v* タグを push したとき: そのタグの Release へ自動で添付する
 #   (Release が無ければ作る)。
 #
-# 成果物: MovieMaker-<tag>-windows.zip
+# 成果物:
+# - MovieMaker-Setup-<版>.exe (主)
+#   Inno Setup のインストーラー。PyInstaller の onedir 一式を
+#   Program Files へ入れ、スタートメニューとデスクトップの
+#   ショートカットとアンインストーラーを登録する。スクリプトは
+#   installer/moviemaker.iss。
+# - MovieMaker-<tag>-windows.zip (副)
 #   中身は PyInstaller の onedir 形式 (MovieMaker/MovieMaker.exe 一式)。
 #   exe はローカルサーバ (http://127.0.0.1:8771/) を立てる物なので、
 #   スモーク確認は「起動して画面が HTTP で返ること、プロセスを
@@ -57,6 +63,7 @@ jobs:
           Write-Host "Target tag: $tag"
 
       - name: Check tag matches package version
+        id: version
         shell: pwsh
         run: |
           $pkg = python -c "import moviemaker; print(moviemaker.__version__)"
@@ -65,6 +72,7 @@ jobs:
             Write-Error "Tag '$tag' does not match package version '$pkg' (expected 'v$pkg')."
             exit 1
           }
+          "pkg=$pkg" >> $env:GITHUB_OUTPUT
           Write-Host "Tag $tag matches package version $pkg."
 
       - name: Install PyInstaller and bundled ffmpeg provider
@@ -112,7 +120,34 @@ jobs:
           "zip=$zip" >> $env:GITHUB_OUTPUT
           Write-Host "Created $zip"
 
-      - name: Attach zip to the release
+      - name: Install Inno Setup (if missing)
+        id: inno
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            Write-Host "Inno Setup not found. Installing via Chocolatey."
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed." }
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found: $iscc" }
+          "iscc=$iscc" >> $env:GITHUB_OUTPUT
+          Write-Host "Using ISCC: $iscc"
+
+      - name: Build installer (Inno Setup)
+        id: setup
+        shell: pwsh
+        run: |
+          $pkg = "${{ steps.version.outputs.pkg }}"
+          $iscc = "${{ steps.inno.outputs.iscc }}"
+          & $iscc "/DMyAppVersion=$pkg" "installer\moviemaker.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with code $LASTEXITCODE." }
+          $setup = "dist-installer/MovieMaker-Setup-$pkg.exe"
+          if (-not (Test-Path $setup)) { throw "Installer not found: $setup" }
+          "setup=$setup" >> $env:GITHUB_OUTPUT
+          Write-Host "Created $setup"
+
+      - name: Attach zip and installer to the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -120,11 +155,12 @@ jobs:
           $ErrorActionPreference = "Continue"
           $tag = "${{ steps.tag.outputs.tag }}"
           $zip = "${{ steps.zip.outputs.zip }}"
+          $setup = "${{ steps.setup.outputs.setup }}"
           gh release view $tag --json tagName 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title $tag --generate-notes
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed." }
           }
-          gh release upload $tag $zip --clobber
+          gh release upload $tag $zip $setup --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed." }
-          Write-Host "Attached $zip to release $tag."
+          Write-Host "Attached $zip and $setup to release $tag."
