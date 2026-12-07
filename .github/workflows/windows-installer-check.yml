@@ -1,0 +1,60 @@
+name: Windows installer check
+
+on:
+  pull_request:
+    paths:
+      - "installer/**"
+      - ".github/workflows/*windows*.yml"
+      - "MovieMaker.spec"
+      - "app_entry.py"
+      - "moviemaker/**"
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Freeze MovieMaker
+        run: |
+          python -m pip install pyinstaller imageio-ffmpeg
+          python -m PyInstaller --noconfirm MovieMaker.spec
+      - name: Compile and install without publishing
+        shell: pwsh
+        run: |
+          $pkg = python -c "import moviemaker; print(moviemaker.__version__)"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          }
+          & $iscc "/DMyAppVersion=$pkg" "installer\moviemaker.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed" }
+          $setup = "dist-installer/MovieMaker-Setup-$pkg.exe"
+          $dest = Join-Path $env:RUNNER_TEMP "MovieMaker smoke install"
+          $p = Start-Process -FilePath $setup -ArgumentList "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Silent installation failed: $($p.ExitCode)" }
+          $exe = Join-Path $dest "MovieMaker.exe"
+          $ffmpeg = Get-ChildItem $dest -Filter "ffmpeg*.exe" -Recurse | Select-Object -First 1
+          if (-not (Test-Path $exe) -or -not $ffmpeg) { throw "Installed program or bundled FFmpeg is missing" }
+          $work = Join-Path $env:LOCALAPPDATA "MovieMaker"
+          if (-not (Test-Path $work)) { throw "Writable working directory is missing" }
+          $app = Start-Process -FilePath $exe -WorkingDirectory $work -PassThru
+          try {
+            foreach ($attempt in 1..30) {
+              try {
+                $response = Invoke-WebRequest -Uri "http://127.0.0.1:8771/" -UseBasicParsing -TimeoutSec 2
+                if ($response.StatusCode -eq 200 -and $response.Content -match "<title>MovieMaker</title>") { exit 0 }
+              } catch { }
+              Start-Sleep -Seconds 1
+            }
+            throw "Installed MovieMaker did not serve its web UI"
+          } finally {
+            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          }
