@@ -19,7 +19,7 @@ import random
 from typing import Protocol
 
 from .frames import (Frame, fill_circle, fill_rect, resize, solid,
-                     vertical_gradient, zoom_crop)
+                     vertical_gradient, zoom_crop_fast)
 from .pngcodec import read_png
 
 _COLORS = {
@@ -139,17 +139,30 @@ def source_keyframes(source: Frame, count: int) -> list[Frame]:
     """
     if count < 2:
         raise ValueError("キーフレームは 2 枚以上必要です")
-    w, h = source.width, source.height
-    frames: list[Frame] = []
-    for i in range(count):
-        p = i / (count - 1)
-        ease = 1 - (1 - p) ** 2
-        scale = 1.28 - 0.28 * ease
-        cx = w * (0.40 + 0.10 * ease)
-        cy = h * (0.42 + 0.08 * ease)
-        frames.append(zoom_crop(source, scale, cx, cy))
-    frames[-1] = source.copy()
-    return frames
+    return source_camera_frames(source, count)
+
+
+def source_camera_frame(source: Frame, index: int, count: int) -> Frame:
+    """元絵から、動画全体で指定された位置のカメラフレームを作る。"""
+    if count < 2:
+        raise ValueError("カメラフレームは 2 枚以上必要です")
+    if not 0 <= index < count:
+        raise IndexError("カメラフレームの位置が範囲外です")
+    if index == count - 1:
+        return source.copy()
+    p = index / (count - 1)
+    ease = 1 - (1 - p) ** 2
+    scale = 1.28 - 0.28 * ease
+    cx = source.width * (0.40 + 0.10 * ease)
+    cy = source.height * (0.42 + 0.08 * ease)
+    return zoom_crop_fast(source, scale, cx, cy)
+
+
+def source_camera_frames(source: Frame, count: int) -> list[Frame]:
+    """短い動画用に、分割生成と同じカメラフレームをまとめて返す。"""
+    if count < 2:
+        raise ValueError("カメラフレームは 2 枚以上必要です")
+    return [source_camera_frame(source, i, count) for i in range(count)]
 
 
 class FileProvider:

@@ -82,13 +82,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--motion-radius", type=int, default=None,
                         help="動き推定の探索半径。既定は従来どおり（6）。"
                              "12 にすると実の動きのある区間で中間フレームの"
-                             "誤差が 12〜15% 減る代わりに、推定が約 2 倍の"
+                             "誤差が 12〜15%% 減る代わりに、推定が約 2 倍の"
                              "時間になる（第3班の実測）")
     parser.add_argument("--ai-manifest", default=None, metavar="パス",
                         help="--ai で実際にモデルへ渡した内容（生成記録）を JSON で書く先")
     parser.add_argument("--no-flicker-fix", action="store_true",
                         help="ちらつき補正（フレーム平均のゲイン補正）をかけない。"
-                             "既定は補正あり（実測で全体・色のちらつき −50〜−64%、"
+                             "既定は補正あり（実測で全体・色のちらつき −50〜−64%%、"
                              "鮮明度の低下なし）")
     args = parser.parse_args(argv)
     from .presets import DEFAULT_PRESET, resolve_preset, resolve_subject_profile

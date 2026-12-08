@@ -70,6 +70,31 @@ X264_PARAMS = "deblock=2\\:2"
 SPLIT_THRESHOLD_BYTES = 256 * 1024 * 1024
 
 
+def find_ffmpeg() -> str:
+    """書き出しに使う ffmpeg の場所を決める。
+
+    優先順位:
+    1. imageio-ffmpeg（pip で配られる静的ビルドの ffmpeg）。exe に
+       同梱できるのはこの経路だけで、利用者の PC に ffmpeg が入って
+       いなくても動画を書き出せる。
+    2. システムの ffmpeg（PATH 上の物）。従来どおりの経路。
+    どちらも無ければ、何が足りないかを書いた RuntimeError を出す。
+    """
+    try:
+        import imageio_ffmpeg
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        if bundled and os.path.isfile(bundled):
+            return bundled
+    except Exception:
+        pass
+    system = shutil.which("ffmpeg")
+    if system is not None:
+        return system
+    raise RuntimeError(
+        "ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です。"
+        "同梱版（imageio-ffmpeg）もシステムの ffmpeg も無いため書き出せません")
+
+
 def _run_ffmpeg(cmd: list[str]) -> None:
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
@@ -91,9 +116,7 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str,
     確認。320x240・96枚で書き出し 1.51s → 0.32s、640x360・96枚で
     2.19s → 0.87s）。
     """
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        raise RuntimeError("ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です")
+    ffmpeg = find_ffmpeg()
     if not frames:
         raise RuntimeError("書き出すフレームがありません")
     width, height = frames[0].width, frames[0].height
@@ -128,9 +151,7 @@ class _FrameSink:
 
     def __init__(self, out_path: str, width: int, height: int, fps: int,
                  crf: int = DEFAULT_CRF):
-        ffmpeg = shutil.which("ffmpeg")
-        if ffmpeg is None:
-            raise RuntimeError("ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です")
+        ffmpeg = find_ffmpeg()
         self.width = width
         self.height = height
         cmd = [ffmpeg, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
@@ -138,9 +159,14 @@ class _FrameSink:
                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
                "-x264-params", X264_PARAMS,
                "-movflags", "+faststart", out_path]
-        self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
-                                      stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.PIPE)
+        self._stderr = tempfile.TemporaryFile()
+        try:
+            self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                          stdout=subprocess.DEVNULL,
+                                          stderr=self._stderr)
+        except BaseException:
+            self._stderr.close()
+            raise
 
     def write(self, frames: list[Frame]) -> None:
         for fr in frames:
@@ -149,15 +175,24 @@ class _FrameSink:
             self._proc.stdin.write(bytes(fr.data))
 
     def close(self) -> None:
-        self._proc.stdin.close()
         try:
-            self._proc.wait(timeout=ENCODE_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            self._proc.kill()
-            raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
-        if self._proc.returncode != 0:
-            tail = self._proc.stderr.read().decode("utf-8", errors="replace")[-400:]
-            raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
+            try:
+                self._proc.stdin.close()
+            except BrokenPipeError:
+                pass  # 下で FFmpeg のエラーを優先して知らせる。
+            try:
+                self._proc.wait(timeout=ENCODE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.wait()
+                raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
+            if self._proc.returncode != 0:
+                end = self._stderr.seek(0, os.SEEK_END)
+                self._stderr.seek(max(0, end - 400))
+                tail = self._stderr.read().decode("utf-8", errors="replace")
+                raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
+        finally:
+            self._stderr.close()
 
 
 def _open_sink(out_path: str, width: int, height: int, fps: int,
@@ -167,9 +202,7 @@ def _open_sink(out_path: str, width: int, height: int, fps: int,
 
 def _concat_parts(part_paths: list[str], out_path: str, workdir: str) -> None:
     """分割生成の部分ファイルを、再エンコードせずに 1 本へ連結する。"""
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        raise RuntimeError("ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です")
+    ffmpeg = find_ffmpeg()
     list_path = os.path.join(workdir, "concat.txt")
     with open(list_path, "w", encoding="utf-8") as f:
         for p in part_paths:
