@@ -19,7 +19,7 @@ import random
 from typing import Protocol
 
 from .frames import (Frame, fill_circle, fill_rect, resize, solid,
-                     vertical_gradient, zoom_crop_fast)
+                     vertical_gradient, zoom_crop, zoom_crop_fast)
 from .pngcodec import read_png
 
 _COLORS = {
@@ -132,6 +132,17 @@ class ProceduralProvider:
                 for i in range(count)]
 
 
+def _camera_pose(p: float) -> tuple[float, float, float]:
+    """カメラの進み具合 p（0→1）に対する (倍率, 中心 x の割合, 中心 y の割合)。
+
+    寄った位置（1.28 倍、やや左上）から始めて、元の絵全体（1.0 倍、
+    中心）に滑らかに着地する。source_keyframes と
+    source_camera_frames で同じ進み方を使う。
+    """
+    ease = 1 - (1 - p) ** 2
+    return 1.28 - 0.28 * ease, 0.40 + 0.10 * ease, 0.42 + 0.08 * ease
+
+
 def source_keyframes(source: Frame, count: int) -> list[Frame]:
     """元絵からキーフレームを作る。寄りのパンから始めて元絵に着地する。
 
@@ -139,29 +150,42 @@ def source_keyframes(source: Frame, count: int) -> list[Frame]:
     """
     if count < 2:
         raise ValueError("キーフレームは 2 枚以上必要です")
-    return source_camera_frames(source, count)
+    w, h = source.width, source.height
+    frames: list[Frame] = []
+    for i in range(count):
+        scale, cxf, cyf = _camera_pose(i / (count - 1))
+        frames.append(zoom_crop(source, scale, w * cxf, h * cyf))
+    frames[-1] = source.copy()
+    return frames
 
 
 def source_camera_frame(source: Frame, index: int, count: int) -> Frame:
-    """元絵から、動画全体で指定された位置のカメラフレームを作る。"""
-    if count < 2:
-        raise ValueError("カメラフレームは 2 枚以上必要です")
+    """source_camera_frames の index 枚目（0 始まり）だけを作る。"""
+    if count < 1:
+        raise ValueError("フレーム数は 1 以上で指定してください")
     if not 0 <= index < count:
-        raise IndexError("カメラフレームの位置が範囲外です")
+        raise ValueError("フレームの番号が範囲外です")
     if index == count - 1:
         return source.copy()
     p = index / (count - 1)
-    ease = 1 - (1 - p) ** 2
-    scale = 1.28 - 0.28 * ease
-    cx = source.width * (0.40 + 0.10 * ease)
-    cy = source.height * (0.42 + 0.08 * ease)
-    return zoom_crop_fast(source, scale, cx, cy)
+    scale, cxf, cyf = _camera_pose(p)
+    return zoom_crop_fast(source, scale,
+                          source.width * cxf, source.height * cyf)
 
 
 def source_camera_frames(source: Frame, count: int) -> list[Frame]:
-    """短い動画用に、分割生成と同じカメラフレームをまとめて返す。"""
-    if count < 2:
-        raise ValueError("カメラフレームは 2 枚以上必要です")
+    """元絵 1 枚から、全フレームをカメラワークだけで作る（Ken Burns 式）。
+
+    各フレームは元絵の切り抜き＋拡大だけで作る。キーフレーム間を
+    動き補完でつなぐと、拡大の動きをブロックの平行移動で表せず
+    絵が千切れる（実証 source-route.mp4 の中間フレームで確認）。
+    こちらは補完を一切使わないため、絵そのものは壊れない。
+    最後のフレームは元絵とバイト単位で一致する。
+
+    動くのはカメラだけで、描かれた被写体そのものは動かない。
+    """
+    if count < 1:
+        raise ValueError("フレーム数は 1 以上で指定してください")
     return [source_camera_frame(source, i, count) for i in range(count)]
 
 
