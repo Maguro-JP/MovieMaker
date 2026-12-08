@@ -2,6 +2,7 @@
 
 映像作成。AtelIer が「指示 → 工程を見せながら絵」なら、MovieMaker は
 その先の「指示 → 工程を見せながら動画」。
+![画面](docs/screenshot.png)
 
 ## 仕組み
 
