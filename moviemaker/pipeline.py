@@ -159,9 +159,14 @@ class _FrameSink:
                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
                "-x264-params", X264_PARAMS,
                "-movflags", "+faststart", out_path]
-        self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
-                                      stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.PIPE)
+        self._stderr = tempfile.TemporaryFile()
+        try:
+            self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                          stdout=subprocess.DEVNULL,
+                                          stderr=self._stderr)
+        except BaseException:
+            self._stderr.close()
+            raise
 
     def write(self, frames: list[Frame]) -> None:
         for fr in frames:
@@ -170,15 +175,24 @@ class _FrameSink:
             self._proc.stdin.write(bytes(fr.data))
 
     def close(self) -> None:
-        self._proc.stdin.close()
         try:
-            self._proc.wait(timeout=ENCODE_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            self._proc.kill()
-            raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
-        if self._proc.returncode != 0:
-            tail = self._proc.stderr.read().decode("utf-8", errors="replace")[-400:]
-            raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
+            try:
+                self._proc.stdin.close()
+            except BrokenPipeError:
+                pass  # 下で FFmpeg のエラーを優先して知らせる。
+            try:
+                self._proc.wait(timeout=ENCODE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.wait()
+                raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
+            if self._proc.returncode != 0:
+                end = self._stderr.seek(0, os.SEEK_END)
+                self._stderr.seek(max(0, end - 400))
+                tail = self._stderr.read().decode("utf-8", errors="replace")
+                raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
+        finally:
+            self._stderr.close()
 
 
 def _open_sink(out_path: str, width: int, height: int, fps: int,
