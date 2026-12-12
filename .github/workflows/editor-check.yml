@@ -7,6 +7,7 @@ on:
       - 'app_entry.py'
       - 'MovieMaker.spec'
       - 'test_desktop.py'
+      - 'VERSION'
       - 'installer/**'
       - 'tools/smoke_installer.ps1'
       - '.github/workflows/editor-check.yml'

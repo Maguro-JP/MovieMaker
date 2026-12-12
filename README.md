@@ -171,7 +171,7 @@ AI に任せず、人が自分で作ることもできる。
 
 ## 配布物
 
-現在の版は 1.2.0 です。Release には Windows 用のインストーラー
+現在の版は 1.3.0 です。Release には Windows 用のインストーラー
 （MovieMaker-Setup-<版>.exe）を主として添付し、入手してそのまま
 実行できる zip（MovieMaker-v<版>.zip）は副として残しています。
 zip の中身は moviemaker パッケージと README・CHANGELOG・VERSION、

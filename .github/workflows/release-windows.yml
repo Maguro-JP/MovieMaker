@@ -8,6 +8,7 @@
 #   既に公開済みの Release にも、ここから exe を後付けできる。
 # - v* タグを push したとき: そのタグの Release へ自動で添付する
 #   (Release が無ければ作る)。
+# - main の VERSION を更新したとき: 当該コミットを試験し、新しい版を公開する。
 #
 # 成果物:
 # - MovieMaker-Setup-<版>.exe (主)
@@ -17,10 +18,7 @@
 #   installer/moviemaker.iss。
 # - MovieMaker-<tag>-windows.zip (副)
 #   中身は PyInstaller の onedir 形式 (MovieMaker/MovieMaker.exe 一式)。
-#   exe はローカルサーバ (http://127.0.0.1:8771/) を立てる物なので、
-#   スモーク確認は「起動して画面が HTTP で返ること、プロセスを
-#   止められること」までとする。画面の見た目の確認は Windows 実機
-#   でしかできない。
+#   実行ファイルとインストールしたアプリの編集画面・動画再生を検査する。
 
 name: Release (Windows exe)
 
@@ -32,6 +30,10 @@ on:
         required: true
         type: string
   push:
+    branches:
+      - main
+    paths:
+      - VERSION
     tags:
       - "v*"
 
@@ -53,27 +55,22 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Resolve target tag
-        id: tag
-        shell: pwsh
-        run: |
-          $tag = "${{ inputs.tag }}"
-          if (-not $tag) { $tag = "${{ github.ref_name }}" }
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          Write-Host "Target tag: $tag"
-
-      - name: Check tag matches package version
+      - name: Resolve target tag and verify exact version
         id: version
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         shell: pwsh
         run: |
-          $pkg = python -c "import moviemaker; print(moviemaker.__version__)"
-          $tag = "${{ steps.tag.outputs.tag }}"
-          if ($tag -ne "v$pkg") {
-            Write-Error "Tag '$tag' does not match package version '$pkg' (expected 'v$pkg')."
-            exit 1
-          }
+          $pkg = (Get-Content VERSION -Raw).Trim()
+          if ($pkg -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid VERSION." }
+          $code = python -c "import moviemaker; print(moviemaker.__version__)"
+          if ($LASTEXITCODE -ne 0 -or $code -ne $pkg) { throw "Package version does not match VERSION." }
+          $tag = $env:REQUESTED_TAG
+          if (-not $tag -and $env:GITHUB_REF_TYPE -eq "tag") { $tag = $env:GITHUB_REF_NAME }
+          if (-not $tag) { $tag = "v$pkg" }
+          if ($tag -ne "v$pkg") { throw "Tag does not match VERSION." }
           "pkg=$pkg" >> $env:GITHUB_OUTPUT
-          Write-Host "Tag $tag matches package version $pkg."
+          "tag=$tag" >> $env:GITHUB_OUTPUT
 
       - name: Install PyInstaller and bundled ffmpeg provider
         run: |
@@ -112,7 +109,7 @@ jobs:
         id: zip
         shell: pwsh
         run: |
-          $tag = "${{ steps.tag.outputs.tag }}"
+          $tag = "${{ steps.version.outputs.tag }}"
           $zip = "MovieMaker-$tag-windows.zip"
           Compress-Archive -Path "dist/MovieMaker" -DestinationPath $zip
           "zip=$zip" >> $env:GITHUB_OUTPUT
@@ -151,20 +148,32 @@ jobs:
         shell: pwsh
         run: ./tools/smoke_installer.ps1 -ExistingInstaller "${{ steps.setup.outputs.setup }}"
 
-      - name: Attach zip and installer to the release
+      - name: Publish the tested build without replacing a release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_ZIP: ${{ steps.zip.outputs.zip }}
+          RELEASE_SETUP: ${{ steps.setup.outputs.setup }}
         run: |
-          $ErrorActionPreference = "Continue"
-          $tag = "${{ steps.tag.outputs.tag }}"
-          $zip = "${{ steps.zip.outputs.zip }}"
-          $setup = "${{ steps.setup.outputs.setup }}"
-          gh release view $tag --json tagName 2>$null | Out-Null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title $tag --generate-notes
-            if ($LASTEXITCODE -ne 0) { throw "gh release create failed." }
+          $tag = $env:RELEASE_TAG
+          $sha = (git rev-parse HEAD).Trim()
+          $refs = @(git ls-remote origin "refs/tags/$tag" "refs/tags/${tag}^{}")
+          if ($LASTEXITCODE -ne 0) { throw "Could not verify remote tag." }
+          if ($refs.Count -gt 0) {
+            $resolved = ($refs[-1] -split "\s+")[0]
+            if ($resolved -ne $sha) { throw "Tag already points at a different commit." }
           }
-          gh release upload $tag $zip $setup --clobber
-          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed." }
-          Write-Host "Attached $zip and $setup to release $tag."
+
+          $release = gh release view $tag --json assets,isDraft 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $env:RELEASE_ZIP $env:RELEASE_SETUP --target $sha --generate-notes
+          } else {
+            $existing = $release | ConvertFrom-Json
+            if ($existing.isDraft) { throw "An existing draft requires review." }
+            $missing = @(@($env:RELEASE_ZIP, $env:RELEASE_SETUP) | Where-Object {
+              (Split-Path $_ -Leaf) -notin @($existing.assets.name)
+            })
+            if ($missing.Count -gt 0) { gh release upload $tag @missing }
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Could not publish the Windows assets." }
