@@ -99,3 +99,21 @@ class FileProviderLoadCacheTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Test_SourceFit(unittest.TestCase):
+    def test_fixed_canvas_does_not_stretch_crop_or_enlarge(self):
+        from moviemaker.frames import contain, solid
+        cases = ((40, 96, 30, 72), (160, 48, 120, 36), (30, 16, 30, 16))
+        for w, h, want_w, want_h in cases:
+            with self.subTest(source=(w, h)):
+                rgb = (245, 30, 100)
+                source = solid(w, h, rgb)
+                frame = contain(source, 120, 72)
+                self.assertEqual((frame.width, frame.height), (120, 72))
+                left, top = (120 - want_w) // 2, (72 - want_h) // 2
+                for y in range(72):
+                    for x in range(120):
+                        inside = left <= x < left + want_w and top <= y < top + want_h
+                        self.assertEqual(frame.pixel(x, y), rgb if inside else (0, 0, 0))
+                self.assertEqual(source.data, bytes(rgb) * (w * h))

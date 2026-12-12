@@ -20,7 +20,7 @@ except ModuleNotFoundError as exc:
     Editor = None
 
 from moviemaker.pipeline import find_ffmpeg
-from moviemaker.pngcodec import write_png
+from moviemaker.pngcodec import read_png, write_png
 from moviemaker.project import load_project
 from moviemaker.smoke_checks import PROMPT, require_bundled_ffmpeg, verify_red_ball
 
@@ -98,6 +98,65 @@ class TestDesktop(unittest.TestCase):
         self.assertFalse(self.w.export_button.visibleRegion().isEmpty())
         self.assertFalse(self.w.fps.visibleRegion().isEmpty())
         self.assertGreaterEqual(self.w.timeline.height(), 126)
+
+    def test_mixed_timeline_sizes_reject_without_replacing_export(self):
+        first = self._image("landscape", (255, 0, 0), (120, 72))
+        second = self._image("portrait", (0, 255, 0), (72, 120))
+        self.w.add_frames([first, second])
+        dest = self.root / "existing.mp4"
+        dest.write_bytes(b"untouched")
+        with patch.object(self.w, "export_error") as error:
+            self.w.export_to(str(dest))
+            self._end_export()
+            self.assertIn("そろっていません", error.call_args.args[0])
+        self.assertEqual(dest.read_bytes(), b"untouched")
+
+    def test_native_reference_camera_retains_landscape_and_portrait_pixels(self):
+        try:
+            ffmpeg = find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        from moviemaker.frames import fill_rect, solid
+        for width, height in ((120, 72), (73, 121)):
+            with self.subTest(width=width, height=height):
+                reference = self.root / f"ref-{width}.png"
+                original = solid(width, height, (0, 0, 0))
+                x, y = width // 2 - 10, height // 2 - 10
+                fill_rect(original, x, y, x + 20, y + 20, (255, 0, 0))
+                write_png(str(reference), width, height, original.data)
+                original_bytes = reference.read_bytes()
+                dest = reference.with_suffix(".mp4")
+                w = self.w
+                with patch.object(QFileDialog, "getOpenFileName", return_value=(str(reference), "")):
+                    QTest.mouseClick(w.instructions.pick_reference, Qt.MouseButton.LeftButton)
+                w.instructions.prompt.setPlainText("元絵を使ったカメラ")
+                w.instructions.seconds.setValue(1)
+                w.instructions.fps.setValue(8)
+                with patch.object(QFileDialog, "getSaveFileName", return_value=(str(dest), "")):
+                    QTest.mouseClick(w.instructions.run_button, Qt.MouseButton.LeftButton)
+                self.assertIsNotNone(w._instruction_job)
+                self._wait_for(lambda: w._instruction_job is None)
+                self.assertEqual(reference.read_bytes(), original_bytes)
+                subprocess.run(
+                    [ffmpeg, "-v", "error", "-i", str(dest), "-threads", "1",
+                     str(self.root / f"decode-{width}-%d.png")],
+                    check=True, capture_output=True, timeout=15)
+                decoded = sorted(self.root.glob(f"decode-{width}-*.png"))
+                self.assertEqual(len(decoded), 8)
+                sizes = []
+                for image in decoded:
+                    dw, dh, rgb = read_png(str(image))
+                    self.assertEqual((dw, dh), (width + width % 2, height + height % 2))
+                    red = [(i % dw, i // dw) for i in range(dw * dh)
+                           if rgb[3*i] > 180 and max(rgb[3*i+1:3*i+3]) < 90]
+                    self.assertTrue(red)
+                    xs, ys = zip(*red)
+                    dimensions = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+                    self.assertLessEqual(abs(dimensions[0] - dimensions[1]), 2)
+                    sizes.append(dimensions)
+                self.assertGreater(sizes[0][0], sizes[-1][0])
+                self.assertLessEqual(abs(sizes[-1][0] - 20), 2)
+                self.assertLessEqual(abs(sizes[-1][1] - 20), 2)
 
     def test_native_instruction_creates_video_and_retains_history(self):
         try:

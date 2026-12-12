@@ -172,6 +172,29 @@ def resize(frame: Frame, width: int, height: int,
     return _resample(frame, width, height, x_method, y_method)
 
 
+def contain(frame: Frame, width: int, height: int) -> Frame:
+    """縦横比を保ち、切り抜き・拡大せずに黒いキャンバスの中央へ配置する。"""
+    if width <= 0 or height <= 0 or frame.width <= 0 or frame.height <= 0:
+        raise ValueError("大きさは正の数で指定してください")
+    # 同じ縮小率を両軸に適用。端数によるずれを最大 1 画素に限る。
+    if frame.width > width or frame.height > height:
+        if width * frame.height <= height * frame.width:
+            w, h = width, max(1, round(frame.height * width / frame.width))
+        else:
+            w, h = max(1, round(frame.width * height / frame.height)), height
+        frame = resize(frame, w, h)
+    if (frame.width, frame.height) == (width, height):
+        return frame.copy()
+    result = solid(width, height, (0, 0, 0))
+    left = (width - frame.width) // 2
+    top = (height - frame.height) // 2
+    row_bytes = frame.width * 3
+    for y in range(frame.height):
+        offset = ((y + top) * width + left) * 3
+        result.data[offset:offset + row_bytes] = frame.data[y * row_bytes:(y + 1) * row_bytes]
+    return result
+
+
 def _resize_bilinear(frame: Frame, width: int, height: int) -> Frame:
     w, h, d = frame.width, frame.height, frame.data
     out = Frame(width, height, bytes(width * height * 3))
