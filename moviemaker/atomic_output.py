@@ -13,3 +13,17 @@ def atomic_output(path, write, suffix, *, publish=None):
         (publish if publish is not None else os.replace)(tmp, destination)
     finally:
         Path(tmp).unlink(missing_ok=True)
+
+
+def publish_new_file(source, destination):
+    """Publish a complete sibling file without a clobber window."""
+    try:
+        if os.name == "nt":
+            # MoveFile on Windows fails if a destination already exists.
+            os.rename(source, destination)
+        else:
+            # POSIX rename may replace an existing file; the hard-link cannot.
+            os.link(source, destination)
+    except FileExistsError:
+        raise FileExistsError("同名の動画を上書きしません。別のファイル名を指定してください: "
+                              + str(destination)) from None
