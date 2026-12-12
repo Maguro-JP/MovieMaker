@@ -1039,7 +1039,7 @@ def _desktop_smoke(app, window):
 
 
 def create_application():
-    app = QApplication(sys.argv[:1])
+    app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("MovieMaker")
     app.setStyle("Fusion")
     palette = app.palette()

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 import io
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -85,6 +86,38 @@ class StoreTest(unittest.TestCase):
         with self.assertRaisesRegex(m.ModelStoreError, "上書きしません"):
             self.download()
         self.assertEqual(self.target.read_bytes(), b"user already saved this")
+        self.assertEqual(list(self.cache.rglob("*.part")), [])
+
+    def test_fat32_rejects_any_oversize_weight_before_opening_network(self):
+        large = m.ModelFile(self.item.path, 2**32, self.item.sha256)
+        with patch.object(m, "FILES", (large,)), \
+                patch.object(m, "_windows_volume_format", return_value="FAT32") as fmt:
+            with self.assertRaisesRegex(m.ModelStoreError, "FAT32"):
+                self.download()
+        fmt.assert_called_once_with(Path(self.dir.name).resolve())
+        self.stream.assert_not_called()
+        self.assertFalse(self.cache.exists())
+
+    @unittest.skipUnless(os.name == "nt", "exercises actual Windows same-directory rename")
+    def test_windows_publication_does_not_require_hard_links(self):
+        with patch("moviemaker.atomic_output.os.link", side_effect=OSError("hard links unsupported")) as link:
+            self.assertEqual(self.download()[0].status, "verified")
+        link.assert_not_called()
+        self.assertEqual(self.target.read_bytes(), self.fixture)
+        self.assertEqual(list(self.cache.rglob("*.part")), [])
+
+    @unittest.skipUnless(os.name == "nt", "checks the Windows volume API only")
+    def test_win_volume_api_reports_the_temp_volume(self):
+        self.assertTrue(m._windows_volume_format(Path(self.dir.name).resolve()))
+
+    def test_concurrent_identical_file_is_reused_after_no_replace_collision(self):
+        @contextmanager
+        def competing(_):
+            self.target.write_bytes(self.fixture)
+            yield io.BytesIO(self.fixture)
+        self.stream.side_effect = competing
+        self.assertEqual(self.download()[0].status, "verified")
+        self.assertEqual(self.target.read_bytes(), self.fixture)
         self.assertEqual(list(self.cache.rglob("*.part")), [])
 
     def test_subdir_link_is_rejected_before_writing(self):
