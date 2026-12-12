@@ -55,6 +55,37 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(list(self.cache.rglob("*.part")), [])
         self.stream.assert_called_once()
 
+    def test_resumes_only_missing_suffix_after_interruption(self):
+        from http.client import IncompleteRead
+        class Interrupted(io.BytesIO):
+            def read(self, size):
+                raise IncompleteRead(self.getvalue(), size)
+        self.stream.side_effect = lambda _: Interrupted(self.fixture[:5])
+        with patch.object(m, "_official_resume", side_effect=lambda _, at: io.BytesIO(self.fixture[at:])) as retry:
+            reports = []
+            status = self.download(progress=lambda _, n, total: reports.append((n, total)))[0].status
+        self.assertEqual(status, "verified")
+        retry.assert_called_once_with(self.item, 5)
+        self.assertEqual(reports, [(5, len(self.fixture)), (len(self.fixture), len(self.fixture))])
+        self.assertEqual(self.target.read_bytes(), self.fixture)
+
+    def test_partial_model_is_never_published_when_retries_exhausted(self):
+        self.stream.side_effect = lambda _: io.BytesIO(self.fixture[:5])
+        with patch.object(m, "_official_resume", side_effect=lambda *_: io.BytesIO()) as retry:
+            with self.assertRaisesRegex(m.ModelStoreError, "途中で止まりました"):
+                self.download()
+        self.assertEqual(retry.call_count, m.MAX_RANGE_RETRIES)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(list(self.cache.rglob("*.part")), [])
+
+    def test_rejoined_incorrect_data_is_not_installed(self):
+        self.stream.side_effect = lambda _: io.BytesIO(self.fixture[:5])
+        with patch.object(m, "_official_resume", side_effect=lambda _, at: io.BytesIO(b"x" * (len(self.fixture)-at))):
+            with self.assertRaisesRegex(m.ModelStoreError, "SHA-256"):
+                self.download()
+        self.assertFalse(self.target.exists())
+        self.assertEqual(list(self.cache.rglob("*.part")), [])
+
     def test_bad_existing_file_is_preserved(self):
         self.target.parent.mkdir(parents=True)
         self.target.write_bytes(b"x" * len(self.fixture))
@@ -134,7 +165,84 @@ class StoreTest(unittest.TestCase):
         self.stream.assert_not_called()
 
 
+class WireResumeTest(unittest.TestCase):
+    def test_actual_http_disconnect_resumes_download_once(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+        from urllib.request import Request, urlopen
+        payload = b"HTTP fixture" * 13
+        item = m.ModelFile("split_files/vae/local.safetensors", len(payload),
+                           hashlib.sha256(payload).hexdigest())
+        requests = []
+        cut = 73
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                at = self.headers.get("Range")
+                requests.append(at)
+                self.close_connection = True
+                if at is None:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    block = payload[:cut]
+                elif at == f"bytes={cut}-":
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {cut}-{len(payload)-1}/{len(payload)}")
+                    self.send_header("Content-Length", str(len(payload)-cut))
+                    block = payload[cut:]
+                else:
+                    self.send_error(416)
+                    return
+                self.end_headers()
+                self.wfile.write(block)
+
+        with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as local:
+            job = Thread(target=local.serve_forever, daemon=True)
+            job.start()
+            url = f"http://127.0.0.1:{local.server_port}/fixture"
+
+            def open_fixture(req, /, **options):
+                return urlopen(Request(url, headers=dict(req.header_items())), **options)
+
+            try:
+                with patch.object(m, "FILES", (item,)), patch.object(m, "build_opener") as factory, \
+                        patch.object(m, "_allowed_https", side_effect=lambda actual: actual == url):
+                    factory.return_value.open.side_effect = open_fixture
+                    state = m.download_video_files(confirmed_revision=m.REVISION, cache=tmp)[0]
+                self.assertEqual(state.path.read_bytes(), payload)
+                self.assertEqual(requests, [None, f"bytes={cut}-"])
+                self.assertEqual(list(Path(tmp).rglob("*.part")), [])
+            finally:
+                local.shutdown()
+                job.join(2)
+
+
 class ManifestTest(unittest.TestCase):
+    def test_resume_refuses_unspecified_wrong_or_non_identity_response(self):
+        from unittest.mock import Mock
+        target = StoreTest.item
+        at, size = 5, target.size
+        good = f"bytes {at}-{size-1}/{size}"
+        for status, range_header, encoding in ((200, good, "identity"), (206, "", "identity"),
+                (206, f"bytes 4-{size-1}/{size}", "identity"), (206, good, "gzip"), (206, good, "identity")):
+            with self.subTest(status=status, range_header=range_header, encoding=encoding):
+                stream = Mock(status=status)
+                stream.headers = {"Content-Range": range_header, "Content-Encoding": encoding}
+                stream.geturl.return_value = "https://huggingface.co/fixture"
+                with patch.object(m, "build_opener") as factory:
+                    factory.return_value.open.return_value = stream
+                    if (status, range_header, encoding) == (206, good, "identity"):
+                        self.assertIs(m._official_resume(target, at), stream)
+                        stream.close.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(m.ModelStoreError, "範囲"):
+                            m._official_resume(target, at)
+                        stream.close.assert_called_once()
+                    self.assertEqual(factory.return_value.open.call_args.args[0].get_header("Range"), "bytes=5-")
+
     def test_pinned_exact_size_and_https_redirects(self):
         self.assertEqual(m.TOTAL_BYTES, 18_144_966_705)
         self.assertEqual(len(m.REVISION), 40)
