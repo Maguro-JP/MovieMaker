@@ -1,0 +1,228 @@
+"""Pinned, opt-in video weights. Verification is not an inference capability check."""
+from __future__ import annotations
+
+from contextlib import suppress
+from dataclasses import dataclass
+import hashlib
+import hmac
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import stat
+import tempfile
+from urllib.error import URLError
+from urllib.parse import quote, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from .model_paths import shared_hub_dir
+
+REPOSITORY = "Comfy-Org/Wan-2.2"
+REVISION = "5df3a4a3ed0628002308022198249dbbbd045d09"
+CHUNK_SIZE = 1024 * 1024
+
+
+class ModelStoreError(RuntimeError):
+    pass
+
+
+class ModelDownloadCancelled(ModelStoreError):
+    pass
+
+
+@dataclass(frozen=True)
+class ModelFile:
+    path: str
+    size: int
+    sha256: str
+
+    def __post_init__(self):
+        parts = self.path.split("/")
+        if (any(not p or p in {".", ".."} or "\\" in p or ":" in p for p in parts)
+                or PurePosixPath(self.path).suffix != ".safetensors"
+                or self.size < 1 or len(self.sha256) != 64
+                or any(c not in "0123456789abcdef" for c in self.sha256)):
+            raise ValueError("Invalid model manifest entry.")
+
+
+# Primary source: Hugging Face tree API at the pinned commit above.
+FILES = (
+    ModelFile("split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+              9_999_658_848, "456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e"),
+    ModelFile("split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+              6_735_906_897, "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68"),
+    ModelFile("split_files/vae/wan2.2_vae.safetensors",
+              1_409_400_960, "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156"),
+)
+TOTAL_BYTES = sum(item.size for item in FILES)
+
+
+@dataclass(frozen=True)
+class FileState:
+    artifact: ModelFile
+    path: Path
+    status: str  # "missing" | "invalid" | "verified"
+
+
+def snapshot_root(cache: str | Path | None = None) -> Path:
+    """Separate the pinned files from HF's internal blobs/refs and other apps."""
+    raw = cache if cache is not None else shared_hub_dir()
+    if raw is None:
+        raise ModelStoreError("共有モデルの保存先を指定してください。")
+    return (Path(raw).expanduser().resolve()
+            / "moviemaker-video" / "Comfy-Org--Wan-2.2" / REVISION)
+
+
+def _location(root: Path, artifact: ModelFile) -> Path:
+    path = root.joinpath(*PurePosixPath(artifact.path).parts)
+    # Before touching anything, reject aliases within the managed tree.
+    cur = path
+    while cur != root.parents[2]:
+        try:
+            info = cur.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if (stat.S_ISLNK(info.st_mode)
+                    or (getattr(info, "st_file_attributes", 0) & 0x400)):
+                raise ModelStoreError(f"リンク先のモデルは使用しません: {cur.name}")
+        cur = cur.parent
+    return path
+
+
+def _cancelled(cancel):
+    if cancel is not None and cancel():
+        raise ModelDownloadCancelled("モデルの取得を中止しました。")
+
+
+def _check(root: Path, artifact: ModelFile, cancel=None) -> FileState:
+    path = _location(root, artifact)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return FileState(artifact, path, "missing")
+    if not stat.S_ISREG(info.st_mode) or info.st_size != artifact.size:
+        return FileState(artifact, path, "invalid")
+    sha = hashlib.sha256()
+    with path.open("rb") as src:
+        while True:
+            _cancelled(cancel)
+            chunk = src.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            sha.update(chunk)
+        after = os.fstat(src.fileno())
+    current = path.lstat()
+    stable = (after.st_mtime_ns, after.st_size, after.st_dev, after.st_ino)
+    actual = (current.st_mtime_ns, current.st_size, current.st_dev, current.st_ino)
+    original = (info.st_mtime_ns, info.st_size, info.st_dev, info.st_ino)
+    okay = stable == actual == original and hmac.compare_digest(sha.hexdigest(), artifact.sha256)
+    return FileState(artifact, path, "verified" if okay else "invalid")
+
+
+def verify_video_files(cache: str | Path | None = None, *, cancel=None) -> tuple[FileState, ...]:
+    """Hash files entirely offline; never creates or removes any path."""
+    root = snapshot_root(cache)
+    return tuple(_check(root, item, cancel) for item in FILES)
+
+
+def _allowed_https(url: str) -> bool:
+    try:
+        p = urlsplit(url)
+        host, port = p.hostname or "", p.port
+    except ValueError:
+        return False
+    return (p.scheme == "https" and port in (None, 443)
+            and p.username is None and p.password is None
+            and (host in {"huggingface.co", "cdn-lfs.huggingface.co",
+                         "cdn-lfs-us-1.hf.co", "cdn-lfs.hf.co",
+                         "cas-bridge.xethub.hf.co"}
+                 or host.endswith(".cdn.hf.co")))
+
+
+class _HubRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _allowed_https(newurl):
+            raise ModelStoreError("公式配布先ではないリダイレクトを拒否しました。")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _official_stream(artifact: ModelFile):
+    path = quote(artifact.path, safe="/")
+    url = f"https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{path}"
+    stream = build_opener(_HubRedirect()).open(
+        Request(url, headers={"Accept-Encoding": "identity"}), timeout=30)
+    if stream.status != 200 or not _allowed_https(stream.geturl()):
+        stream.close()
+        raise ModelStoreError("配布元から完全なモデルを取得できません。")
+    return stream
+
+
+def _stage_one(root, state, opener, progress, cancel):
+    path = state.path
+    artifact = state.artifact
+    _cancelled(cancel)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _location(root, artifact)
+    fd, name = tempfile.mkstemp(prefix=".moviemaker-download-", suffix=".part", dir=path.parent)
+    tmp = Path(name)
+    try:
+        sha = hashlib.sha256()
+        count = 0
+        with os.fdopen(fd, "wb") as dst, opener(artifact) as src:
+            while True:
+                _cancelled(cancel)
+                chunk = src.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                count += len(chunk)
+                if count > artifact.size:
+                    raise ModelStoreError(f"モデルの容量が一致しません: {path.name}")
+                dst.write(chunk)
+                sha.update(chunk)
+                if progress is not None:
+                    progress(artifact, count, artifact.size)
+            if count != artifact.size or not hmac.compare_digest(sha.hexdigest(), artifact.sha256):
+                raise ModelStoreError(f"モデルの容量または SHA-256 が一致しません: {path.name}")
+            dst.flush()
+            os.fsync(dst.fileno())
+        _cancelled(cancel)
+        _location(root, artifact)
+        # Atomic no-replace publication. If a file appeared, never replace it.
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            if _check(root, artifact, cancel).status != "verified":
+                raise ModelStoreError(f"既存ファイルがあるため上書きしません: {path.name}") from None
+    except URLError:
+        raise ModelStoreError(f"通信に失敗しました: {path.name}") from None
+    finally:
+        with suppress(FileNotFoundError):
+            tmp.unlink()
+
+
+def _install(root, files, opener, progress=None, cancel=None):
+    states = tuple(_check(root, item, cancel) for item in files)
+    if any(s.status == "invalid" for s in states):
+        raise ModelStoreError("容量または SHA-256 が異なる既存ファイルは上書きしません。")
+    needed = sum(s.artifact.size for s in states if s.status == "missing")
+    if needed:
+        anchor = root
+        while not anchor.exists():
+            anchor = anchor.parent
+        if shutil.disk_usage(anchor).free < needed:
+            raise ModelStoreError(f"共有モデルの保存先に空き容量がありません（必要: {needed:,} バイト）。")
+    for item in states:
+        if item.status == "missing":
+            _stage_one(root, item, opener, progress, cancel)
+    verified = tuple(_check(root, item, cancel) for item in files)
+    if any(item.status != "verified" for item in verified):
+        raise ModelStoreError("取得後にファイルが変わったため、確認できません。")
+    return verified
+
+
+def download_video_files(*, confirmed_revision: str, cache: str | Path | None = None,
+                         progress=None, cancel=None) -> tuple[FileState, ...]:
+    """Explicitly download only this manifest. No automatic retry or network at import."""
+    if confirmed_revision != REVISION:
+        raise ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
+    return _install(snapshot_root(cache), FILES, _official_stream, progress, cancel)
