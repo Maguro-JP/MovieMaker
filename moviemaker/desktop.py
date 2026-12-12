@@ -13,12 +13,13 @@ from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImageReader, QKeySeque
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout,
     QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSpinBox, QSplitter,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
     QVBoxLayout, QWidget,
 )
 
 from .atelier import read_package
 from .frames import Frame
+from .model_catalog_view import ModelCatalogView
 from .model_paths import shared_hub_dir
 from .pipeline import MAX_FPS, make_from_keyframes
 from .playback import Playback
@@ -143,6 +144,8 @@ class Editor(QMainWindow):
         help_menu = self.menuBar().addMenu("ヘルプ")
         self.model_location_action = help_menu.addAction("モデルの保存先")
         self.model_location_action.triggered.connect(self.show_model_location)
+        self.model_catalog_action = help_menu.addAction("モデル一覧…")
+        self.model_catalog_action.triggered.connect(self.show_model_catalog)
 
         main = QSplitter(Qt.Orientation.Vertical)
         top = QSplitter(Qt.Orientation.Horizontal)
@@ -183,18 +186,24 @@ class Editor(QMainWindow):
 
         inspector = QWidget()
         right = QVBoxLayout(inspector)
-        right.setContentsMargins(12, 15, 16, 12)
+        right.setContentsMargins(12, 15, 16, 6)
+        right.setSpacing(5)
         right.addWidget(_label("03  インスペクター", "eyebrow"))
         right.addWidget(_label("選択区間", "heading"))
         self.segment_label = _label("区間なし", "muted")
         right.addWidget(self.segment_label)
         fields = QGridLayout()
+        fields.setVerticalSpacing(5)
+        fields.setRowMinimumHeight(0, 30)
+        fields.setRowMinimumHeight(1, 30)
         self.seconds = QDoubleSpinBox(objectName="seconds")
+        self.seconds.setMinimumHeight(30)
         self.seconds.setRange(0, 3600)
         self.seconds.setDecimals(3)
         self.seconds.setSingleStep(0.1)
         self.seconds.setSuffix(" 秒")
         self.transition = QComboBox(objectName="transition")
+        self.transition.setMinimumHeight(30)
         for text, value in TRANSITIONS.items():
             self.transition.addItem(text, value)
         fields.addWidget(QLabel("長さ"), 0, 0)
@@ -202,26 +211,42 @@ class Editor(QMainWindow):
         fields.addWidget(QLabel("つなぎ方"), 1, 0)
         fields.addWidget(self.transition, 1, 1)
         right.addLayout(fields)
-        right.addSpacing(12)
-        right.addWidget(_label("出力設定", "heading"))
         self.fps = QSpinBox(objectName="fps")
         self.fps.setRange(1, MAX_FPS)
         self.fps.setSuffix(" fps")
         self.fps.setValue(24)
-        right.addWidget(self.fps)
         self.play_preview = QPushButton("動画プレビュー…", objectName="playPreview")
         self.play_preview.clicked.connect(self.preview_movie)
-        right.addWidget(self.play_preview)
         self.export_button = QPushButton("MP4を書き出す", objectName="export")
         self.export_button.clicked.connect(self.choose_export)
-        right.addWidget(self.export_button)
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
         self.progress.hide()
-        right.addWidget(self.progress)
         right.addStretch(1)
-        top.addWidget(inspector)
+        inspector_scroll = QScrollArea()
+        inspector_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        inspector_scroll.setWidgetResizable(True)
+        inspector_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        inspector_scroll.setWidget(inspector)
+        inspector_panel = QWidget()
+        inspector_layout = QVBoxLayout(inspector_panel)
+        inspector_layout.setContentsMargins(0, 0, 0, 0)
+        inspector_layout.setSpacing(0)
+        inspector_layout.addWidget(inspector_scroll, 1)
+        action_row = QWidget()
+        action_layout = QVBoxLayout(action_row)
+        action_layout.setContentsMargins(12, 4, 16, 12)
+        action_layout.setSpacing(5)
+        fps_row = QHBoxLayout()
+        fps_row.addWidget(_label("出力フレームレート", "muted"))
+        fps_row.addWidget(self.fps)
+        action_layout.addLayout(fps_row)
+        action_layout.addWidget(self.play_preview)
+        action_layout.addWidget(self.export_button)
+        action_layout.addWidget(self.progress)
+        inspector_layout.addWidget(action_row)
+        top.addWidget(inspector_panel)
         top.setSizes([220, 695, 245])
         top.setStretchFactor(1, 1)
 
@@ -262,6 +287,9 @@ class Editor(QMainWindow):
         self.fps.valueChanged.connect(self.change_fps)
         self.refresh()
         self.statusBar().showMessage("素材を追加して編集を始めます。")
+
+    def show_model_catalog(self):
+        ModelCatalogView(self).exec()
 
     def show_model_location(self):
         shared = shared_hub_dir()

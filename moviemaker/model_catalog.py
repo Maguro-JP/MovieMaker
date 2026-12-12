@@ -1,0 +1,29 @@
+"""モデル一覧の説明。配布元と、本アプリで使える状態は独立に管理する。"""
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class CatalogEntry:
+    purpose: str
+    label: str
+    availability: str
+    summary: str
+    source: str | None = None
+    revision: str | None = None
+
+
+ENTRIES = (
+    CatalogEntry("素材編集・MP4", "モデルなし", "すぐ使える",
+                 "PNGやAtelIerの工程を読み込んで、動画を編集・プレビュー・書き出しできます。ダウンロード不要。"),
+    CatalogEntry("画像キーフレーム", "Stable Diffusion 1.5", "既存CLI向け",
+                 "節目の静止画を作るモデルです。動画の全フレームを生成するモデルではありません。別の生成AI環境が必要です。",
+                 "https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5"),
+    CatalogEntry("動画生成（テキスト→動画）", "Wan 2.1 T2V 1.3B", "MovieMaker未検証",
+                 "Diffusersの公式例はBF16・CPUオフロードでVRAM約11 GB。WindowsではNVIDIA 12 GB以上を検証候補とし、アプリからの取得・実行は未対応です。",
+                 "https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
+                 "0fad780a534b6463e45facd96134c9f345acfa5b"),
+    CatalogEntry("動画生成（テキスト／画像→動画）", "Wan 2.2 TI2V 5B", "MovieMaker未検証",
+                 "ComfyUI専用のオフロード例はVRAM 8 GBが目安。モデル3ファイルの合計は約18 GB。MovieMakerで8 GB動作するという意味ではありません。",
+                 "https://huggingface.co/Comfy-Org/Wan-2.2",
+                 "5df3a4a3ed0628002308022198249dbbbd045d09"),
+)
