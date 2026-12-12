@@ -13,7 +13,7 @@ from .atomic_output import atomic_output, publish_new_file
 from .save_location import selected_mp4
 from .media_check import require_decodable_video
 from .pipeline import make_animation
-from .ai_setup import checked_setup
+from .ai_setup import NATIVE_VIDEO_PROFILE, checked_setup
 from .ai_setup_view import AiSetupView
 from .comfy_video import VideoCancelled, standalone_text_video
 
@@ -89,7 +89,7 @@ class InstructionJob(QThread):
                                           cache=ready.cache, cuda_uuid=ready.device.uuid,
                                           cancelled=self.cancelled.is_set,
                                           progress=lambda text: self.stage.emit("AI動画", text),
-                                          width=480, height=288, frames=25, fps=12, steps=20)
+                                          **NATIVE_VIDEO_PROFILE)
                     self._check()
                     return
                 result = make_animation(req.prompt, tmp, source_path=req.source,

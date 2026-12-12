@@ -13,6 +13,8 @@ from urllib.request import Request, build_opener
 
 from . import standalone_runtime_archive as source
 
+from .atomic_output import commit_new_file
+
 VERSION = "26.06"
 URL = "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe"
 SIZE = 600_064
@@ -77,7 +79,7 @@ def obtain(*, confirmed_asset_id, local_app_data=None, cancel=None):
         source._cancelled(cancel)
         source._reject_links(base, target)
         try:
-            os.link(tmp, target)
+            commit_new_file(tmp, target)
         except FileExistsError:
             pass
         if not _verified(target):

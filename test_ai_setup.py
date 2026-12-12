@@ -29,6 +29,19 @@ class SetupTest(unittest.TestCase):
                 m.setup_and_check(**self.approval)
             fetch.assert_not_called()
 
+    def test_known_fat_model_destination_stops_before_any_download(self):
+        with mock.patch.object(m, "inspect_setup", return_value=self.plan), \
+                mock.patch.object(m.models, "_windows_volume_format", return_value="FAT32"), \
+                mock.patch.object(m.archives, "download_runtime_archive") as runtime_fetch, \
+                mock.patch.object(m.models, "download_video_files") as model_fetch, \
+                mock.patch.object(m.extractor, "obtain") as extractor_fetch:
+            with self.assertRaisesRegex(m.SetupError, "FAT32"):
+                m.setup_and_check(**self.approval)
+            runtime_fetch.assert_not_called()
+            model_fetch.assert_not_called()
+            extractor_fetch.assert_not_called()
+            self.assertFalse(self.plan.cache.exists())
+
     def test_inference_failure_does_not_create_a_readiness_receipt(self):
         with mock.patch.object(m, "inspect_setup", return_value=self.plan), \
                 mock.patch.object(m, "_need_space"), \
@@ -52,7 +65,9 @@ class SetupTest(unittest.TestCase):
             with self.assertRaisesRegex(m.SetupError, "作られなかった"):
                 m.setup_and_check(**self.approval)
             self.assertEqual(worker.call_args.kwargs["cuda_uuid"], self.plan.device.uuid)
-            self.assertEqual(worker.call_args.kwargs["frames"], 17)
+            for key, value in m.NATIVE_VIDEO_PROFILE.items():
+                self.assertEqual(worker.call_args.kwargs[key], value)
+            self.assertEqual(m._record_key(self.plan)["generation"], dict(m.NATIVE_VIDEO_PROFILE))
         self.assertFalse(m._readiness_path(self.plan).exists())
 
 
@@ -90,6 +105,24 @@ class NativeRequestRoutingTest(unittest.TestCase):
             actual.assert_not_called()
             self.assertEqual(results, [("", "本物のAIの準備ができていません", False)])
             self.assertEqual(destination.read_bytes(), b"keep this")
+
+
+    def test_text_generation_and_first_run_share_the_same_render_profile(self):
+        from moviemaker.instruction import InstructionJob, Request
+        from types import SimpleNamespace
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = InstructionJob(Request("固定カメラ", None, 2, 12,
+                                         str(root / "result.mp4"), native_video=True), None)
+            settings = SimpleNamespace(local_app_data=root, cache=root / "cache",
+                                       device=SimpleNamespace(uuid="GPU-fixture"))
+            with mock.patch("moviemaker.instruction.checked_setup", return_value=settings), \
+                    mock.patch("moviemaker.instruction.standalone_text_video",
+                               side_effect=VideoEngineError("fixture stopped before output")) as generation:
+                job.run()
+            for key, value in m.NATIVE_VIDEO_PROFILE.items():
+                self.assertEqual(generation.call_args.kwargs[key], value)
+            self.assertFalse((root / "result.mp4").exists())
 
 
 class SetupViewTest(unittest.TestCase):

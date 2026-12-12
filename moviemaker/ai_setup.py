@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from types import MappingProxyType
 
 from . import managed_runtime as runtime
 from . import runtime_extractor as extractor
@@ -23,6 +24,7 @@ from .video_preflight import _driver_tool
 
 DOWNLOAD_BYTES = archives.ASSET_BYTES + models.TOTAL_BYTES + extractor.SIZE
 RUNTIME_ALLOWANCE = 9 * 1024**3
+NATIVE_VIDEO_PROFILE = MappingProxyType(dict(width=480, height=288, frames=25, fps=12, steps=20))
 
 
 class SetupError(RuntimeError):
@@ -123,7 +125,12 @@ def _need_space(plan):
         if not _size_matches(archive, archives.ASSET_BYTES):
             runtime_bytes += archives.ASSET_BYTES
     snapshot = models.snapshot_root(plan.cache)
-    model_bytes = sum(f.size for f in models.FILES if not _size_matches(snapshot / f.path, f.size))
+    try:
+        pending = tuple(f for f in models.FILES if not _size_matches(models._location(snapshot, f), f.size))
+        models.check_volume_support(snapshot, pending)
+    except models.ModelStoreError as exc:
+        raise SetupError(str(exc)) from exc
+    model_bytes = sum(f.size for f in pending)
     amounts = [(plan.local_app_data, runtime_bytes), (plan.cache, model_bytes)]
     for path, amount in amounts:
         anchor = _existing_anchor(path)
@@ -148,7 +155,8 @@ def _record_key(plan):
     return {"profile": runtime.PROFILE, "runtime": runtime.RELEASE,
             "model": models.REVISION, "device": plan.device.name, "driver": plan.device.driver,
             "gpu": plan.device.uuid,
-            "cache": str(plan.cache), "probe": "wan-17-frames-v1"}
+            "cache": str(plan.cache), "probe": "wan-native-profile-v2",
+            "generation": dict(NATIVE_VIDEO_PROFILE)}
 
 
 def setup_and_check(*, confirmed_asset_id, confirmed_model_revision, local_app_data=None,
@@ -186,7 +194,7 @@ def setup_and_check(*, confirmed_asset_id, confirmed_model_revision, local_app_d
         standalone_text_video("A red toy car rolls downhill from right to left in daylight.",
                               output, local_app_data=plan.local_app_data, cache=plan.cache,
                               cancelled=cancelled, progress=phase, cuda_uuid=plan.device.uuid,
-                              width=320, height=192, frames=17, fps=8, steps=8, seed=7)
+                              seed=7, **NATIVE_VIDEO_PROFILE)
         if not output.is_file():
             raise SetupError("テスト動画が作られなかったため、使用可能にしません。")
     check_cancel()

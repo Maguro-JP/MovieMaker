@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 import io
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -79,6 +80,14 @@ class RuntimeArchiveTest(unittest.TestCase):
         with self.assertRaisesRegex(r.RuntimeArchiveError, "上書き"):
             self.download()
         self.assertEqual(self.path.read_bytes(), b"unrelated archive")
+        self.assertEqual(list(self.base.rglob("*.part")), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows exclusive rename")
+    def test_download_does_not_require_hardlinks_on_windows(self):
+        with patch("os.link", side_effect=OSError("hard links unavailable")) as link:
+            self.assertEqual(self.download().status, "verified")
+            link.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), self.payload)
         self.assertEqual(list(self.base.rglob("*.part")), [])
 
     def test_symlink_to_user_data_is_rejected(self):

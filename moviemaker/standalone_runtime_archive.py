@@ -14,6 +14,8 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .atomic_output import commit_new_file
+
 RELEASE = "v0.48.0"
 ASSET_ID = 856653468
 FILENAME = "ComfyUI_windows_portable_nvidia.7z"
@@ -185,7 +187,7 @@ def download_runtime_archive(*, confirmed_asset_id: int,
         _cancelled(cancel)
         _reject_links(base, target)
         try:
-            os.link(temporary, target)
+            commit_new_file(temporary, target)
         except FileExistsError:
             pass
         state = _check(base, target, cancel)
