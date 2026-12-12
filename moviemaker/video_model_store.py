@@ -5,6 +5,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
 import hmac
+from http.client import IncompleteRead
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -20,6 +21,7 @@ from .model_paths import shared_hub_dir
 REPOSITORY = "Comfy-Org/Wan-2.2"
 REVISION = "5df3a4a3ed0628002308022198249dbbbd045d09"
 CHUNK_SIZE = 1024 * 1024
+MAX_RANGE_RETRIES = 2
 
 
 class ModelStoreError(RuntimeError):
@@ -147,18 +149,46 @@ class _HubRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _official_stream(artifact: ModelFile):
+def _request_stream(artifact, *, start=0):
     path = quote(artifact.path, safe="/")
-    url = f"https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{path}"
-    stream = build_opener(_HubRedirect()).open(
-        Request(url, headers={"Accept-Encoding": "identity"}), timeout=30)
-    if stream.status != 200 or not _allowed_https(stream.geturl()):
+    url = f"https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{path}?download=true"
+    headers = {"Accept-Encoding": "identity"}
+    if start:
+        headers["Range"] = f"bytes={start}-"
+    stream = build_opener(_HubRedirect()).open(Request(url, headers=headers), timeout=30)
+    encoding = stream.headers.get("Content-Encoding", "identity").lower()
+    length = stream.headers.get("Content-Length")
+    expected = artifact.size - start
+    complete = length is None or length == str(expected)
+    ranged = stream.headers.get("Content-Range") == f"bytes {start}-{artifact.size - 1}/{artifact.size}"
+    if (not _allowed_https(stream.geturl()) or encoding != "identity" or not complete
+            or (start and (stream.status != 206 or not ranged))
+            or (not start and stream.status != 200)):
         stream.close()
-        raise ModelStoreError("配布元から完全なモデルを取得できません。")
+        raise ModelStoreError("配布元の応答とモデルの範囲が一致しません。")
     return stream
 
 
-def _stage_one(root, state, opener, progress, cancel):
+def _official_stream(artifact):
+    return _request_stream(artifact)
+
+
+def _official_resume(artifact, start):
+    if not 0 < start < artifact.size:
+        raise ValueError("Invalid resume offset")
+    return _request_stream(artifact, start=start)
+
+
+def _incoming(src):
+    try:
+        return src.read(CHUNK_SIZE), False
+    except IncompleteRead as exc:
+        return exc.partial, True
+    except (TimeoutError, ConnectionError):
+        return b"", True
+
+
+def _stage_one(root, state, opener, progress, cancel, resume=None):
     path = state.path
     artifact = state.artifact
     _cancelled(cancel)
@@ -169,19 +199,29 @@ def _stage_one(root, state, opener, progress, cancel):
     try:
         sha = hashlib.sha256()
         count = 0
-        with os.fdopen(fd, "wb") as dst, opener(artifact) as src:
+        ranges = 0
+        with os.fdopen(fd, "wb") as dst:
             while True:
                 _cancelled(cancel)
-                chunk = src.read(CHUNK_SIZE)
-                if not chunk:
+                with (opener(artifact) if ranges == 0 else resume(artifact, count)) as src:
+                    while True:
+                        _cancelled(cancel)
+                        chunk, interrupted = _incoming(src)
+                        if chunk:
+                            count += len(chunk)
+                            if count > artifact.size:
+                                raise ModelStoreError(f"モデルの容量が一致しません: {path.name}")
+                            dst.write(chunk)
+                            sha.update(chunk)
+                            if progress is not None:
+                                progress(artifact, count, artifact.size)
+                        if interrupted or not chunk:
+                            break
+                if count == artifact.size:
                     break
-                count += len(chunk)
-                if count > artifact.size:
-                    raise ModelStoreError(f"モデルの容量が一致しません: {path.name}")
-                dst.write(chunk)
-                sha.update(chunk)
-                if progress is not None:
-                    progress(artifact, count, artifact.size)
+                if resume is None or not count or ranges >= MAX_RANGE_RETRIES:
+                    raise ModelStoreError(f"モデルの取得が途中で止まりました: {path.name}")
+                ranges += 1
             if count != artifact.size or not hmac.compare_digest(sha.hexdigest(), artifact.sha256):
                 raise ModelStoreError(f"モデルの容量または SHA-256 が一致しません: {path.name}")
             dst.flush()
@@ -243,7 +283,7 @@ def check_volume_support(root: Path, pending_files) -> None:
                 "モデルの保存先（LLM_HOME）にNTFSまたはexFATを指定してください。")
 
 
-def _install(root, files, opener, progress=None, cancel=None):
+def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
     states = tuple(_check(root, item, cancel) for item in files)
     if any(s.status == "invalid" for s in states):
         raise ModelStoreError("容量または SHA-256 が異なる既存ファイルは上書きしません。")
@@ -257,7 +297,7 @@ def _install(root, files, opener, progress=None, cancel=None):
             raise ModelStoreError(f"共有モデルの保存先に空き容量がありません（必要: {needed:,} バイト）。")
     for item in states:
         if item.status == "missing":
-            _stage_one(root, item, opener, progress, cancel)
+            _stage_one(root, item, opener, progress, cancel, resume)
     verified = tuple(_check(root, item, cancel) for item in files)
     if any(item.status != "verified" for item in verified):
         raise ModelStoreError("取得後にファイルが変わったため、確認できません。")
@@ -269,4 +309,4 @@ def download_video_files(*, confirmed_revision: str, cache: str | Path | None = 
     """Explicitly download only this manifest. No automatic retry or network at import."""
     if confirmed_revision != REVISION:
         raise ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
-    return _install(snapshot_root(cache), FILES, _official_stream, progress, cancel)
+    return _install(snapshot_root(cache), FILES, _official_stream, progress, cancel, resume=_official_resume)
