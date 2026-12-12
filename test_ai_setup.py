@@ -56,6 +56,16 @@ class SetupTest(unittest.TestCase):
         self.assertFalse(m._readiness_path(self.plan).exists())
 
 
+    def test_a_previous_receipt_cannot_claim_a_missing_model_is_usable(self):
+        import json
+        receipt = m._readiness_path(self.plan)
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps(m._record_key(self.plan)), encoding="utf-8")
+        with mock.patch.object(m.runtime, "_verified_runtime"):
+            with self.assertRaisesRegex(m.SetupError, "動画モデル"):
+                m.validate_setup(self.plan)
+
+
 class NativeRequestRoutingTest(unittest.TestCase):
     def test_no_receipt_is_not_silently_replaced_by_simplified_video(self):
         try:

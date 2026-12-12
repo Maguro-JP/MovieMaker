@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout
 
 from . import ai_setup
@@ -58,21 +58,22 @@ class AiSetupView(QDialog):
         self.setWindowTitle("AI動画のセットアップ  |  MovieMaker")
         self.setMinimumWidth(410)
         layout = QVBoxLayout(self)
-        description = QLabel("このPCで使えるか確認します。"
-                             "必要なものをアプリ内で取得して検査するまで、AI動画は有効になりません。")
+        description = QLabel("文章から動画を作ります。元絵は不要です。"
+                             "初回は実行環境とモデルを取得し、このPCで短い動画を生成し、読み戻せるかを検査します。")
         description.setWordWrap(True)
         layout.addWidget(description)
-        self.status = QLabel("PC構成を確認できます。自動ダウンロードはありません。")
+        self.status = QLabel("PC構成を確認しています。許可なくダウンロードは開始しません。")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.inspect = QPushButton("対応を確認")
+        self.inspect = QPushButton("PC構成を再確認")
         self.inspect.clicked.connect(self.start_inspection)
         layout.addWidget(self.inspect)
         self.models_only = QPushButton("モデルだけ先に取得…")
         self.models_only.clicked.connect(self.confirm_models_only)
         layout.addWidget(self.models_only)
-        self.consent = QCheckBox("公式配布元から最大約20.2 GB取得することを確認しました")
+        size_gb = ai_setup.DOWNLOAD_BYTES / 10**9
+        self.consent = QCheckBox(f"公式配布元から最大約{size_gb:.1f} GBの取得を許可する")
         self.consent.setEnabled(False)
         self.consent.toggled.connect(self.update_buttons)
         layout.addWidget(self.consent)
@@ -92,17 +93,26 @@ class AiSetupView(QDialog):
         self.confirmed = False
         self.worker = None
         self.result = (None, "")
+        self._cancel_requested = False
+        self._close_after_check = False
+        QTimer.singleShot(0, self, self._initial_check)
+
+    def _initial_check(self):
+        if self.isVisible() and self.worker is None and self.plan is None:
+            self.start_inspection()
 
     def update_buttons(self):
         idle = self.worker is None
         self.inspect.setEnabled(idle)
         self.models_only.setEnabled(idle)
-        self.consent.setEnabled(idle and self.plan is not None)
+        self.consent.setVisible(not self.confirmed)
+        self.consent.setEnabled(idle and self.plan is not None and not self.confirmed)
         self.install.setText("AI動画を使う" if self.confirmed else "取得して動作確認")
         self.install.setEnabled(idle and self.plan is not None and (self.confirmed or self.consent.isChecked()))
 
     def _start(self, job, finished):
         self.result = (None, "")
+        self._cancel_requested = False
         self.worker = job
         job.outcome.connect(self._capture)
         job.finished.connect(finished)
@@ -127,18 +137,25 @@ class AiSetupView(QDialog):
         self.confirmed = False
         self.consent.setChecked(False)
         self.status.setText("PC構成を確認しています…")
+        self.close_button.setText("確認を閉じる")
         self._start(Inspection(self), self.inspection_finished)
 
     def inspection_finished(self):
         result, error = self.result
         self.plan, self.confirmed = result if result else (None, False)
         self._clear_worker()
+        if self._close_after_check:
+            self._close_after_check = False
+            self.reject()
+            return
         if error:
             self.status.setText(error)
         else:
             self.status.setText(f"{self.plan.device.name} を確認しました。"
-                                + ("実生成の確認済みです。" if self.confirmed else "実際の生成までは動作未確認です。")
-                                + f"\n実行環境: {self.plan.local_app_data}\nモデル: {self.plan.cache}")
+                                + ("この構成で短いAI動画の生成・デコードを確認済みです。" if self.confirmed
+                                   else "このPCで動画が作れるかは、取得後の実生成で確認します。")
+                                + f"\n実行環境: {ai_setup.runtime.runtime_directory(self.plan.local_app_data)}"
+                                + f"\nモデル: {ai_setup.models.snapshot_root(self.plan.cache)}")
 
     def start_install(self):
         if self.worker or self.plan is None:
@@ -160,6 +177,8 @@ class AiSetupView(QDialog):
         ModelDownloadView(self).exec()
 
     def show_progress(self, step, done, total):
+        if self._cancel_requested:
+            return
         self.status.setText(step)
         self.progress.setRange(0, 100 if total else 0)
         if total:
@@ -168,8 +187,15 @@ class AiSetupView(QDialog):
 
     def install_finished(self):
         plan, error = self.result
+        cancelled = self._cancel_requested
         self._clear_worker()
-        if error:
+        if cancelled:
+            self.plan = None
+            self.confirmed = False
+            self.consent.setChecked(False)
+            self.update_buttons()
+            self.status.setText("中止しました。AI動画には切り替えていません。")
+        elif error:
             self.status.setText(error)
         else:
             self.status.setText("このPCで短いAI動画の生成とデコードを確認しました。")
@@ -180,12 +206,17 @@ class AiSetupView(QDialog):
         if not self.worker:
             self.reject()
         elif isinstance(self.worker, Provision):
+            self._cancel_requested = True
             self.worker.cancel.set()
             self.status.setText("中止を受け付けました。処理の区切りで停止します。")
+            self.close_button.setEnabled(False)
+        else:
+            self._close_after_check = True
+            self.status.setText("確認の終了後に閉じます。ダウンロードは行いません。")
             self.close_button.setEnabled(False)
 
     def reject(self):
         if self.worker is None:
             super().reject()
-        elif isinstance(self.worker, Provision):
+        else:
             self.close_or_cancel()

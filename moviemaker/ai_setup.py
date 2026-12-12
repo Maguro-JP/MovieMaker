@@ -226,4 +226,10 @@ def validate_setup(plan):
         raise SetupError("このPCでのAI動画の動作確認がまだ済んでいません。") from exc
     if data != _record_key(plan):
         raise SetupError("モデル・実行環境・GPUが変更されたため、AI動画の動作確認が必要です。")
+    try:
+        root = models.snapshot_root(plan.cache)
+        if any(not _size_matches(models._location(root, f), f.size) for f in models.FILES):
+            raise SetupError("必要な動画モデルが移動されたか、足りません。セットアップで確認してください。")
+    except (OSError, models.ModelStoreError) as exc:
+        raise SetupError("動画モデルの保存先を確認できません。") from exc
     return plan

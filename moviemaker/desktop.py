@@ -269,6 +269,7 @@ class Editor(QMainWindow):
         action_layout.addWidget(self.progress)
         inspector_layout.addWidget(action_row)
         self.instructions = Instructions()
+        help_menu.addAction("AI動画のセットアップ…", self.instructions.choose_ai)
         self.instructions.requested.connect(self.start_instruction)
         self.instructions.stop_requested.connect(self.stop_instruction)
         self.edit_tabs = QTabWidget()
@@ -1006,7 +1007,7 @@ def _desktop_smoke(app, window):
 
 
 def create_application():
-    app = QApplication(sys.argv[:1])
+    app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("MovieMaker")
     app.setStyle("Fusion")
     palette = app.palette()

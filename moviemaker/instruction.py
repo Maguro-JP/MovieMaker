@@ -79,7 +79,8 @@ class InstructionJob(QThread):
             frames = []
             def build(tmp):
                 self._check()
-                self.stage.emit("準備", "元絵と指示を確認しています。")
+                self.stage.emit("準備", "文章と実行環境を確認しています。" if req.native_video
+                                else "元絵と指示を確認しています。")
                 if req.native_video:
                     if req.source:
                         raise ValueError("現在のAI動画は文章から作成します。元絵は使用しません。")
@@ -144,10 +145,8 @@ class Instructions(QWidget):
         self.simple = QPushButton("簡易アニメに戻す")
         self.simple.clicked.connect(self.choose_simple)
         self.simple.hide()
-        modes = QHBoxLayout()
-        modes.addWidget(self.setup, 1)
-        modes.addWidget(self.simple)
-        body.addLayout(modes)
+        body.addWidget(self.setup)
+        body.addWidget(self.simple)
         self.prompt = QPlainTextEdit(objectName="instruction")
         self.prompt.setPlaceholderText("例：夕焼けの空で赤いボールが右へ進む")
         self.prompt.setAccessibleName("動画の指示")
@@ -225,8 +224,11 @@ class Instructions(QWidget):
         self.timing.hide()
         self.simple.show()
         self.mode.setText("AI動画 · 文章から生成")
-        self.explanation.setText("12fps・25フレーム。取得済みのAIをMovieMakerが起動します。")
+        self.setup.setText("AI動画の設定を見直す…")
+        self.run_button.setText("AI動画を作成…")
+        self.explanation.setText("画像は不要です。480×288、12 fps、25フレーム（約2秒）を作ります。")
         self.update_ready()
+        self.prompt.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def choose_simple(self):
         self.native_video = False
@@ -234,6 +236,8 @@ class Instructions(QWidget):
         self.clear_reference.show()
         self.timing.show()
         self.simple.hide()
+        self.setup.setText("AI動画のセットアップ…")
+        self.run_button.setText("作成…")
         self.refresh_reference()
         self.update_ready()
 
