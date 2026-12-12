@@ -288,7 +288,8 @@ def make_animation(instruction: str, out_path: str,
                    segmented: bool | None = None,
                    crf: int = DEFAULT_CRF,
                    flicker_fix: bool = True,
-                   motion_radius: int | None = None) -> Result:
+                   motion_radius: int | None = None,
+                   on_stage=None) -> Result:
     """指示から動画を作る。元絵があればその絵に合わせ、無ければサムネから。
 
     segmented=True なら区間ごとに生成して 1 本のエンコードの流れへ
@@ -328,20 +329,26 @@ def make_animation(instruction: str, out_path: str,
     provider = provider or ProceduralProvider()
     stages: list[Stage] = []
 
+    def report(stage):
+        stages.append(stage)
+        if on_stage is not None:
+            on_stage(stage)
+
+
     source: Frame | None = None
     if source_path is not None:
         if not os.path.isfile(source_path):
             raise ValueError(f"元絵が見つかりません: {source_path}")
         source = load_source(source_path, width, height)
-        stages.append(Stage("元絵", f"{source_path} を基準の絵にしました"))
+        report(Stage("元絵", f"{source_path} を基準の絵にしました"))
     thumbnail = provider.thumbnail(instruction, width, height, source)
     if thumbnail.width != width or thumbnail.height != height:
         raise ValueError("サムネイルの大きさが指定と合いません")
     if source is None:
         if getattr(provider, "name", "") == "atelier":
-            stages.append(Stage("サムネイル", "AtelIer の一式の先頭（白紙）から、工程の順に描いていきます"))
+            report(Stage("サムネイル", "AtelIer の一式の先頭（白紙）から、工程の順に描いていきます"))
         else:
-            stages.append(Stage("サムネイル", "指示から基準の 1 枚を作りました"))
+            report(Stage("サムネイル", "指示から基準の 1 枚を作りました"))
 
     keys = provider.keyframes(instruction, keyframe_count, width, height, source)
     if len(keys) != keyframe_count:
@@ -349,7 +356,7 @@ def make_animation(instruction: str, out_path: str,
     for fr in keys:
         if fr.width != width or fr.height != height:
             raise ValueError("キーフレームの大きさが指定と合いません")
-    stages.append(Stage("キーフレーム", f"{len(keys)} 枚が決まりました"))
+    report(Stage("キーフレーム", f"{len(keys)} 枚が決まりました"))
 
     total_target = max(len(keys), int(round(seconds * fps)))
     segments = len(keys) - 1
@@ -367,7 +374,7 @@ def make_animation(instruction: str, out_path: str,
         # つなぐと、拡大の動きをブロックの平行移動で表せず絵が千切れる
         # （実証 source-route.mp4 の中間フレームで確認）。補完は使わず、
         # 全フレームを元絵からの切り抜き＋拡大（パン・ズーム）で作る。
-        stages.append(Stage(
+        report(Stage(
             "カメラ",
             "元絵 1 枚の上をパン・ズーム（Ken Burns 式）で動かしました。"
             "絵そのものは加工しておらず、被写体は自律的には動きません"))
@@ -389,7 +396,7 @@ def make_animation(instruction: str, out_path: str,
                         chunks += 1
                 finally:
                     sink.close()
-                stages.append(Stage(
+                report(Stage(
                     "書き出し",
                     f"{out_path}（{total_target} フレーム / {fps}fps"
                     f"・{chunks} 区間を分割生成して 1 本の流れで書き出し）"))
@@ -399,7 +406,7 @@ def make_animation(instruction: str, out_path: str,
             _encode(frames, fps, out_path, workdir, crf=crf)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
-        stages.append(Stage(
+        report(Stage(
             "書き出し", f"{out_path}（{total_target} フレーム / {fps}fps）"))
         return Result(out_path, width, height, fps, total_target,
                       keys, thumbnail, stages)
@@ -455,9 +462,9 @@ def make_animation(instruction: str, out_path: str,
                     total_frames += len(seg_frames)
             finally:
                 sink.close()
-            stages.append(Stage(
+            report(Stage(
                 "補完", _fill_detail(made_between, dissolved, flicker_fix)))
-            stages.append(Stage(
+            report(Stage(
                 "書き出し",
                 f"{out_path}（{total_frames} フレーム / {fps}fps"
                 f"・{segments} 区間を分割生成して 1 本の流れで書き出し）"))
@@ -473,14 +480,14 @@ def make_animation(instruction: str, out_path: str,
             made_between += len(between)
             frames.extend(between)
             frames.append(keys[s + 1])
-        stages.append(Stage(
+        report(Stage(
             "補完", _fill_detail(made_between, dissolved, flicker_fix)))
         if flicker_fix:
             frames = flicker.correct_frames(frames)
         _encode(frames, fps, out_path, workdir, crf=crf)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
-    stages.append(Stage("書き出し", f"{out_path}（{len(frames)} フレーム / {fps}fps）"))
+    report(Stage("書き出し", f"{out_path}（{len(frames)} フレーム / {fps}fps）"))
     return Result(out_path, width, height, fps, len(frames), keys, thumbnail, stages)
 
 

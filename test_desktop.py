@@ -11,7 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from moviemaker.desktop import Editor, create_application
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import Qt, QSettings
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFileDialog
 except ModuleNotFoundError as exc:
@@ -34,6 +34,9 @@ class TestDesktop(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        settings = self.root / "editor-test.ini"
+        self.enterContext(patch("moviemaker.desktop.QSettings",
+                                side_effect=lambda *_: QSettings(str(settings), QSettings.Format.IniFormat)))
         self.w = Editor()
         self.addCleanup(self._close)
         self.w.show()
@@ -83,6 +86,7 @@ class TestDesktop(unittest.TestCase):
             self.assertIn("Wan2.1-T2V-1.3B-Diffusers", open_url.call_args.args[0].toString())
 
     def test_minimum_window_keeps_segment_controls_readable(self):
+        self.w.edit_tabs.setCurrentIndex(1)
         self.w.resize(self.w.minimumSize())
         self.w.add_frames(self.paths)
         self.app.processEvents()
@@ -93,6 +97,75 @@ class TestDesktop(unittest.TestCase):
         self.assertFalse(self.w.export_button.visibleRegion().isEmpty())
         self.assertFalse(self.w.fps.visibleRegion().isEmpty())
         self.assertGreaterEqual(self.w.timeline.height(), 126)
+
+    def test_native_instruction_creates_video_and_retains_history(self):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        w = self.w
+        self.assertEqual(w.edit_tabs.tabText(w.edit_tabs.currentIndex()), "指示")
+        self.assertTrue(w.instructions.prompt.isVisible())
+        self.assertFalse(w.work_progress.isFloating())
+        self.assertFalse(w.work_progress.isVisible())
+        self.assertFalse(w.instructions.run_button.isEnabled())
+        self.assertFalse(w.history_panel.isVisible())
+        w.instructions.prompt.setPlainText("夕焼けの中を赤いボールが左から右へ進む")
+        w.instructions.seconds.setValue(1)
+        w.instructions.fps.setValue(8)
+        dest = self.root / "指示結果.mp4"
+        stages = []
+        launched = w.start_instruction
+        def start(req):
+            launched(req)
+            w._instruction_job.stage.connect(lambda title, detail: stages.append(title))
+        # Observe the worker through its real signal at its entry point.
+        w.instructions.requested.disconnect(w.start_instruction)
+        w.instructions.requested.connect(start)
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(dest), "")):
+            QTest.mouseClick(w.instructions.run_button, Qt.MouseButton.LeftButton)
+        self.assertIsNotNone(w._instruction_job)
+        self.assertTrue(w.work_progress.isVisible())
+        self._wait_for(lambda: w._instruction_job is None)
+        self.assertEqual(dest.read_bytes()[4:8], b"ftyp")
+        self.assertIn("キーフレーム", stages)
+        self.assertIn("補完", stages)
+        self.assertEqual(stages[-1], "書き出し")
+        self.assertFalse(w.work_progress.isVisible())
+        self.assertTrue(w.history_panel.isVisible())
+        self.assertFalse(w.preview.pixmap().isNull())
+        self.assertEqual(w.metadata.text(), "作成した動画のサムネイル")
+        reopened = Editor()
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.history_list.count(), 1)
+        self.assertEqual(reopened._history_records[0]["path"], str(dest))
+        self.assertEqual(w.paths, [])
+
+    def test_stop_instruction_keeps_previous_file(self):
+        from moviemaker.instruction import Request
+        from moviemaker.pipeline import Stage
+        import threading
+        waiting = threading.Event()
+        release = threading.Event()
+        dest = self.root / "keep.mp4"
+        prior = b"preexisting safe output"
+        dest.write_bytes(prior)
+
+        def slow(prompt, out, **kwargs):
+            waiting.set()
+            release.wait(4)
+            kwargs["on_stage"](Stage("サムネイル", "途中"))
+            Path(out).write_bytes(b"does not replace the previous file")
+
+        with patch("moviemaker.instruction.make_animation", side_effect=slow):
+            self.w.start_instruction(Request("stop", None, 1, 8, str(dest)))
+            self.assertTrue(waiting.wait(2))
+            QTest.mouseClick(self.w.instructions.stop_button, Qt.MouseButton.LeftButton)
+            release.set()
+            self._wait_for(lambda: self.w._instruction_job is None)
+        self.assertEqual(dest.read_bytes(), prior)
+        self.assertEqual(self.w.history_list.count(), 0)
+        self.assertIn("作成を停止しました", self.w.statusBar().currentMessage())
 
     def test_native_window_clicks_and_old_project_format(self):
         self.assertTrue(self.w.preview.isVisible())
@@ -159,6 +232,7 @@ class TestDesktop(unittest.TestCase):
         self.assertTrue(check())
 
     def test_preview_plays_and_seeks_real_frames_without_mutating_project(self):
+        self.w.edit_tabs.setCurrentIndex(1)
         try:
             find_ffmpeg()
         except RuntimeError:
@@ -212,6 +286,7 @@ class TestDesktop(unittest.TestCase):
         self.assertTrue(self.w.play_preview.isEnabled())
 
     def test_real_mp4_export_and_failure_preserves_prior_file(self):
+        self.w.edit_tabs.setCurrentIndex(1)
         try:
             ffmpeg = find_ffmpeg()
         except RuntimeError:

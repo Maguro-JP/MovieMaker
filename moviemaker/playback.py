@@ -14,8 +14,9 @@ def _time(value):
 
 
 class Playback(QDialog):
-    def __init__(self, source, parent):
+    def __init__(self, source, parent, *, temporary=True):
         super().__init__(parent)
+        self.temporary = temporary
         self.setWindowTitle("動画プレビュー  |  MovieMaker")
         self.setMinimumSize(460, 340)
         self.resize(800, 540)
@@ -85,7 +86,8 @@ class Playback(QDialog):
         if state in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia,
                      QMediaPlayer.MediaStatus.EndOfMedia):
             self.play_button.setEnabled(True)
-            self.notice.setText("現在の編集内容 · プレビュー用（ファイルには保存されません）")
+            self.notice.setText("現在の編集内容 · プレビュー用（ファイルには保存されません）"
+                                if self.temporary else "作成履歴に保存した動画")
 
     def _error(self, _code, reason):
         self.notice.setText("プレビューを再生できません: " + reason)
