@@ -117,6 +117,7 @@ def _label(text: str, name: str = "") -> QLabel:
 class Editor(QMainWindow):
     _LAYOUT_KEY = "workspace/docks-v1"
     _LAYOUT_VERSION = 1
+    _DENSITY_KEY = "workspace/compact-timeline"
 
     def __init__(self, settings=None):
         super().__init__()
@@ -347,6 +348,7 @@ class Editor(QMainWindow):
         if not isinstance(state, QByteArray) or not state or not self.restoreState(state, self._LAYOUT_VERSION):
             QTimer.singleShot(0, self._reset_workspace)
         else:
+            self._set_timeline_density(self._settings.value(self._DENSITY_KEY, False, type=bool))
             QTimer.singleShot(0, self._recover_floating_panels)
         self.assets.currentRowChanged.connect(self.select)
         self.timeline.currentRowChanged.connect(self.select)
@@ -405,6 +407,7 @@ class Editor(QMainWindow):
         self.edit_tabs.setCurrentIndex(index)
 
     def _reset_workspace(self):
+        self._set_timeline_density(False)
         # Removing also clears previous split/tab groups. Content is never rebuilt.
         for dock, _ in self._workspace_docks:
             dock.setFloating(False)
@@ -415,14 +418,22 @@ class Editor(QMainWindow):
                 self.splitDockWidget(self.editor_dock, dock, Qt.Orientation.Vertical)
             dock.setVisible(dock is not self.history_dock and
                             (dock is not self.work_progress or self._instruction_job is not None))
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
         self.resizeDocks([self.assets_dock, self.editor_dock], [215, 270], Qt.Orientation.Horizontal)
         self.resizeDocks([self.timeline_dock], [178], Qt.Orientation.Vertical)
+
+    def _set_timeline_density(self, compact):
+        self.timeline.setMinimumHeight(96 if compact else 126)
+        self.timeline.setGridSize(QSize(126, 78) if compact else QSize(146, 104))
+        self.timeline.setIconSize(QSize(102, 50) if compact else QSize(122, 67))
+        self.timeline.doItemsLayout()
 
     def _compact_workspace(self):
         self._reset_workspace()
         self.assets_dock.hide()
-        self.resizeDocks([self.editor_dock], [255], Qt.Orientation.Horizontal)
-        self.resizeDocks([self.timeline_dock], [173], Qt.Orientation.Vertical)
+        self._set_timeline_density(True)
+        self.resizeDocks([self.editor_dock], [248], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.timeline_dock], [159], Qt.Orientation.Vertical)
 
     def eventFilter(self, obj, event):
         if obj is getattr(self, "preview", None) and event.type() == QEvent.Type.Resize:
@@ -871,6 +882,7 @@ class Editor(QMainWindow):
             if self._preview_dialog is not None:
                 self._preview_dialog.reject()
             self._settings.setValue(self._LAYOUT_KEY, self.saveState(self._LAYOUT_VERSION))
+            self._settings.setValue(self._DENSITY_KEY, self.timeline.minimumHeight() == 96)
             event.accept()
         else:
             event.ignore()
