@@ -66,6 +66,34 @@ class TestDesktop(unittest.TestCase):
             self.assertIn(r"E:\LLM\huggingface", text)
             self.assertIn("編集・再生・MP4書き出しにモデルは不要", text)
 
+    def test_catalog_separates_first_run_image_and_unverified_video(self):
+        from moviemaker.model_catalog_view import ModelCatalogView
+        dialog = ModelCatalogView(self.w)
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.status.text(), "すぐ使える")
+        self.assertFalse(dialog.source.isEnabled())
+        dialog.entries.setCurrentRow(1)
+        self.assertEqual(dialog.status.text(), "既存CLI向け")
+        dialog.entries.setCurrentRow(2)
+        self.assertEqual(dialog.status.text(), "MovieMaker未検証")
+        self.assertIn("取得・実行は未対応", dialog.details.text())
+        with patch("moviemaker.model_catalog_view.QDesktopServices.openUrl") as open_url:
+            self.assertFalse(open_url.called)
+            dialog.source.click()
+            self.assertIn("Wan2.1-T2V-1.3B-Diffusers", open_url.call_args.args[0].toString())
+
+    def test_minimum_window_keeps_segment_controls_readable(self):
+        self.w.resize(self.w.minimumSize())
+        self.w.add_frames(self.paths)
+        self.app.processEvents()
+        self.assertGreaterEqual(self.w.seconds.height(), 30)
+        self.assertGreaterEqual(self.w.transition.height(), 30)
+        self.assertLess(self.w.seconds.geometry().bottom(), self.w.transition.geometry().top())
+        self.assertTrue(self.w.play_preview.isVisible())
+        self.assertFalse(self.w.export_button.visibleRegion().isEmpty())
+        self.assertFalse(self.w.fps.visibleRegion().isEmpty())
+        self.assertGreaterEqual(self.w.timeline.height(), 126)
+
     def test_native_window_clicks_and_old_project_format(self):
         self.assertTrue(self.w.preview.isVisible())
         self.assertFalse(self.w.export_button.isEnabled())

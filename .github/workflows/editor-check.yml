@@ -8,6 +8,7 @@ on:
       - 'MovieMaker.spec'
       - 'test_desktop.py'
       - 'test_model_paths.py'
+      - 'test_video_preflight.py'
       - 'VERSION'
       - 'installer/**'
       - 'tools/smoke_installer.ps1'
@@ -33,7 +34,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install PySide6 pyinstaller imageio-ffmpeg
-      - run: python -m unittest -v test_desktop test_model_paths
+      - run: python -m unittest -v test_desktop test_model_paths test_video_preflight
       - run: python -m PyInstaller --noconfirm MovieMaker.spec
       - shell: pwsh
         run: |
