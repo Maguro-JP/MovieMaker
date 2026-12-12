@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from .atelier import read_package
 from .atomic_output import atomic_output
 from .frames import Frame
-from .instruction import InstructionJob, Instructions
+from .instruction import InstructionJob, Instructions, Request
 from .model_catalog_view import ModelCatalogView
 from .model_paths import shared_hub_dir
 from .pipeline import MAX_FPS, make_from_keyframes
@@ -98,7 +98,7 @@ def _label(text: str, name: str = "") -> QLabel:
 
 
 class Editor(QMainWindow):
-    def __init__(self):
+    def __init__(self, settings=None):
         super().__init__()
         self.paths: list[str] = []
         self.segments: list[Segment] = []
@@ -111,7 +111,7 @@ class Editor(QMainWindow):
         self._preview_project = None
         self._instruction_job = None
         self._instruction_result = ("", "", False)
-        self._settings = QSettings("Maguro-JP", "MovieMaker")
+        self._settings = settings if settings is not None else QSettings("Maguro-JP", "MovieMaker")
         self._history_records = self._read_history()
         self._syncing = False
         self._picture = QPixmap()
@@ -641,9 +641,12 @@ class Editor(QMainWindow):
 
     def stop_instruction(self):
         if self._instruction_job is not None:
-            self._instruction_job.stop()
+            accepted = self._instruction_job.stop()
             self.instructions.stop_button.setEnabled(False)
-            self._instruction_stage("停止待ち", "処理の区切りで停止します。")
+            if accepted:
+                self._instruction_stage("停止待ち", "処理の区切りで停止します。")
+            else:
+                self._instruction_stage("保存確定", "ここからは中止できません。")
 
     def _instruction_poster(self, poster):
         self._created_preview = QPixmap.fromImage(poster)
@@ -765,16 +768,30 @@ class Editor(QMainWindow):
 def main() -> int:
     smoke = "--smoke-test" in sys.argv[1:]
     app = create_application()
+    if smoke:
+        # 検査の一時生成物・履歴を普通の利用者設定へ残さない。
+        with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
+            settings = QSettings(str(Path(directory) / "smoke.ini"), QSettings.Format.IniFormat)
+            window = Editor(settings=settings)
+            window.show()
+            result = _desktop_smoke(app, window)
+            settings.sync()
+            return result
     window = Editor()
     window.show()
-    if smoke:
-        return _desktop_smoke(app, window)
     return app.exec()
 
 
 def _desktop_smoke(app, window):
-    """パッケージ検査: 同梱 FFmpeg と Qt の動画デコーダーを通す。"""
+    """凍結後も簡易指示と編集の双方を実ファイルで検査する。モデル AI は対象外。"""
+    from .smoke_checks import PROMPT, require_bundled_ffmpeg, verify_red_ball
     app.processEvents()
+    bundled = None
+    if getattr(sys, "frozen", False):
+        try:
+            bundled = require_bundled_ffmpeg(sys._MEIPASS)
+        except (AttributeError, OSError, RuntimeError):
+            return 10
     if not window.isVisible() or not window.preview.isVisible():
         return 1
 
@@ -789,7 +806,39 @@ def _desktop_smoke(app, window):
 
     errors = []
     window.preview_error = errors.append
+    window.export_error = errors.append
     with tempfile.TemporaryDirectory(prefix="moviemaker-smoke-") as root:
+        if (window.edit_tabs.tabText(window.edit_tabs.currentIndex()) != "指示"
+                or not window.instructions.prompt.isVisible()
+                or window.work_progress.isVisible() or window.work_progress.isFloating()):
+            return 11
+        result_path = Path(root) / "instruction.mp4"
+        window.instructions.prompt.setPlainText(PROMPT)
+        window.instructions.seconds.setValue(1)
+        window.instructions.fps.setValue(8)
+        if not window.instructions.run_button.isEnabled():
+            return 12
+        # 保存ダイアログだけを省略。包装された指示欄から本番の worker を起動する。
+        window.instructions.requested.emit(Request(
+            window.instructions.prompt.toPlainText(), None,
+            window.instructions.seconds.value(), window.instructions.fps.value(), str(result_path)))
+        if window._instruction_job is None or not window.work_progress.isVisible():
+            return 13
+        if not wait(lambda: window._instruction_job is None):
+            if window._instruction_job is not None:
+                window._instruction_job.wait(3000)
+            return 14
+        if errors or window._instruction_result != (str(result_path), "", False):
+            return 15
+        if (window.work_progress.isVisible() or not window.history_panel.isVisible()
+                or not window._history_records or window._history_records[0]["path"] != str(result_path)):
+            return 16
+        try:
+            verify_red_ball(result_path, ffmpeg=bundled)
+        except (OSError, ValueError, RuntimeError):
+            return 17
+
+        window.edit_tabs.setCurrentIndex(1)
         paths = [str(Path(root) / f"{i}.png") for i in range(2)]
         for path, color in zip(paths, (b"\x12\x65\xd0", b"\xa0\x70\x18")):
             write_png(path, 96, 64, color * (96 * 64))

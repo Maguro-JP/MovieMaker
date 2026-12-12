@@ -1,5 +1,6 @@
 """ネイティブ編集画面の指示欄と、既存の簡易動画生成エンジンの接続。"""
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import threading
 
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 from .atomic_output import atomic_output
+from .media_check import require_decodable_video
 from .pipeline import make_animation
 
 
@@ -35,9 +37,27 @@ class InstructionJob(QThread):
         super().__init__(parent)
         self.request = request
         self.cancelled = threading.Event()
+        self._publish_lock = threading.Lock()
+        self._publishing = False
 
     def stop(self):
-        self.cancelled.set()
+        with self._publish_lock:
+            if self._publishing:
+                return False
+            self.cancelled.set()
+        return True
+
+    def _rename(self, source, destination):
+        os.replace(source, destination)
+
+    def _commit(self, source, destination):
+        # 停止と保存確定のどちらを先に受け付けたか、短いロックで一度だけ決める。
+        # 実際のディスク書き込み中にUIの停止操作を待たせない。
+        with self._publish_lock:
+            self._check()
+            self._publishing = True
+        self.stage.emit("保存確定", "ここからは中止できません。")
+        self._rename(source, destination)
 
     def _check(self):
         if self.cancelled.is_set():
@@ -60,9 +80,11 @@ class InstructionJob(QThread):
                                         seconds=req.seconds, fps=req.fps,
                                         width=320, height=180, on_stage=self._stage)
                 self._check()
+                self.stage.emit("確認", "書き出した動画をデコードしています。")
+                require_decodable_video(tmp)
                 frames.append(result.thumbnail)
                 return result
-            atomic_output(req.destination, build, suffix=".mp4")
+            atomic_output(req.destination, build, suffix=".mp4", publish=self._commit)
         except Stopped:
             self.outcome.emit("", "", True)
         except Exception as exc:

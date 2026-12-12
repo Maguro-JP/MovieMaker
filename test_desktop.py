@@ -22,6 +22,7 @@ except ModuleNotFoundError as exc:
 from moviemaker.pipeline import find_ffmpeg
 from moviemaker.pngcodec import write_png
 from moviemaker.project import load_project
+from moviemaker.smoke_checks import PROMPT, require_bundled_ffmpeg, verify_red_ball
 
 
 @unittest.skipIf(Editor is None, "Desktop UI requires PySide6")
@@ -110,7 +111,7 @@ class TestDesktop(unittest.TestCase):
         self.assertFalse(w.work_progress.isVisible())
         self.assertFalse(w.instructions.run_button.isEnabled())
         self.assertFalse(w.history_panel.isVisible())
-        w.instructions.prompt.setPlainText("夕焼けの中を赤いボールが左から右へ進む")
+        w.instructions.prompt.setPlainText(PROMPT)
         w.instructions.seconds.setValue(1)
         w.instructions.fps.setValue(8)
         dest = self.root / "指示結果.mp4"
@@ -127,7 +128,7 @@ class TestDesktop(unittest.TestCase):
         self.assertIsNotNone(w._instruction_job)
         self.assertTrue(w.work_progress.isVisible())
         self._wait_for(lambda: w._instruction_job is None)
-        self.assertEqual(dest.read_bytes()[4:8], b"ftyp")
+        verify_red_ball(dest)
         self.assertIn("キーフレーム", stages)
         self.assertIn("補完", stages)
         self.assertEqual(stages[-1], "書き出し")
@@ -140,6 +141,47 @@ class TestDesktop(unittest.TestCase):
         self.assertEqual(reopened.history_list.count(), 1)
         self.assertEqual(reopened._history_records[0]["path"], str(dest))
         self.assertEqual(w.paths, [])
+
+    def test_motion_oracle_rejects_ftyp_only_and_static_container(self):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        from moviemaker.frames import Frame
+        from moviemaker.pipeline import _encode
+        fake = self.root / "header.mp4"
+        fake.write_bytes(b"\0\0\0\x10ftypfakefake")
+        self.assertEqual(fake.read_bytes()[4:8], b"ftyp")
+        with self.assertRaisesRegex(ValueError, "デコード"):
+            verify_red_ball(fake)
+        static = self.root / "static.mp4"
+        frame = Frame(320, 180, bytes([220, 16, 10]) * (320 * 180))
+        _encode([frame] * 8, 8, str(static), str(self.root))
+        with self.assertRaisesRegex(ValueError, "移動"):
+            verify_red_ball(static)
+
+    def test_motion_oracle_rejects_a_real_video_in_the_wrong_direction(self):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        from moviemaker.pipeline import make_animation
+        wrong = self.root / "wrong.mp4"
+        make_animation(PROMPT.replace("右から左", "左から右"), str(wrong),
+                       seconds=1, fps=8, width=320, height=180)
+        with self.assertRaisesRegex(ValueError, "移動"):
+            verify_red_ball(wrong)
+
+    def test_packaged_ffmpeg_cannot_be_satisfied_by_runner_ffmpeg(self):
+        binaries = self.root / "imageio_ffmpeg" / "binaries"
+        binaries.mkdir(parents=True)
+        bundled = binaries / "ffmpeg-win.exe"
+        bundled.touch()
+        runner = self.root / "system-runner-ffmpeg.exe"
+        runner.touch()
+        self.assertEqual(require_bundled_ffmpeg(self.root, bundled), str(bundled.resolve()))
+        with self.assertRaisesRegex(RuntimeError, "同梱"):
+            require_bundled_ffmpeg(self.root, runner)
 
     def test_stop_instruction_keeps_previous_file(self):
         from moviemaker.instruction import Request
