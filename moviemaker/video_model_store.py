@@ -266,6 +266,23 @@ def _windows_volume_format(path):
 
 
 
+def check_volume_support(root: Path, pending_files) -> None:
+    """Reject known file-size limits without downloading or hashing weights."""
+    anchors = set()
+    for artifact in pending_files:
+        if artifact.size < 2**32:
+            continue
+        anchor = _location(root, artifact).parent
+        while not anchor.exists():
+            anchor = anchor.parent
+        anchors.add(anchor)
+    for anchor in sorted(anchors):
+        if _windows_volume_format(anchor) in {"FAT", "FAT12", "FAT16", "FAT32"}:
+            raise ModelStoreError(
+                "FAT32などの保存先は4 GB以上のファイルを保存できません。"
+                "モデルの保存先（LLM_HOME）にNTFSまたはexFATを指定してください。")
+
+
 def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
     states = tuple(_check(root, item, cancel) for item in files)
     if any(s.status == "invalid" for s in states):
@@ -275,11 +292,7 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
         anchor = root
         while not anchor.exists():
             anchor = anchor.parent
-        if (any(s.status == "missing" and s.artifact.size >= 2**32 for s in states)
-                and _windows_volume_format(anchor) in {"FAT", "FAT12", "FAT16", "FAT32"}):
-            raise ModelStoreError(
-                "FAT32などの保存先は4 GB以上のファイルを保存できません。"
-                "モデルの保存先（LLM_HOME）にNTFSまたはexFATを指定してください。")
+        check_volume_support(root, (s.artifact for s in states if s.status == "missing"))
         if shutil.disk_usage(anchor).free < needed:
             raise ModelStoreError(f"共有モデルの保存先に空き容量がありません（必要: {needed:,} バイト）。")
     for item in states:

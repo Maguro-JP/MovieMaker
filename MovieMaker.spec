@@ -11,8 +11,8 @@
 # 同梱しない物:
 # - torch / diffusers / transformers とモデルの重み。実測で
 #   ライブラリだけで約 1GB、重みはさらに数 GB になり、exe への
-#   同梱は現実的でない。ローカルの生成 AI は venv 経路、生成
-#   そのものはクラウド（ai-generate ワークフロー）経路とする。
+#   同梱は現実的でない。動画AIの実行環境と重みは利用者の許可後に
+#   MovieMakerが取得・照合する。CLIの画像AIと従来ワークフローは独立。
 
 from PyInstaller.utils.hooks import collect_data_files
 
