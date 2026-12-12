@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from .atelier import read_package
 from .frames import Frame
+from .model_paths import shared_hub_dir
 from .pipeline import MAX_FPS, make_from_keyframes
 from .playback import Playback
 from .pngcodec import read_png, write_png
@@ -139,6 +140,9 @@ class Editor(QMainWindow):
         self.atelier_action = toolbar.addAction("AtelIerの工程を開く")
         self.atelier_action.triggered.connect(self.choose_atelier)
         project_menu.addActions([self.import_action, self.atelier_action])
+        help_menu = self.menuBar().addMenu("ヘルプ")
+        self.model_location_action = help_menu.addAction("モデルの保存先")
+        self.model_location_action.triggered.connect(self.show_model_location)
 
         main = QSplitter(Qt.Orientation.Vertical)
         top = QSplitter(Qt.Orientation.Horizontal)
@@ -258,6 +262,19 @@ class Editor(QMainWindow):
         self.fps.valueChanged.connect(self.change_fps)
         self.refresh()
         self.statusBar().showMessage("素材を追加して編集を始めます。")
+
+    def show_model_location(self):
+        shared = shared_hub_dir()
+        primary = shared if shared else "Hugging Face の標準キャッシュ"
+        detail = ("\n従来のキャッシュにあるモデルも再利用します。" if shared else "")
+        box = QMessageBox(QMessageBox.Icon.Information, "モデルの保存先",
+                          "生成AI（CLI）の既定保存先:\n" + primary + detail
+                          + "\n\n編集・再生・MP4書き出しにモデルは不要です。"
+                            "この画面からモデルの取得や生成は行いません。",
+                          QMessageBox.StandardButton.Ok, self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.exec()
 
     def _name(self):
         name = Path(self.project_path).name if self.project_path else "無題"

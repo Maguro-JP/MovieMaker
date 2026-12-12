@@ -16,8 +16,6 @@
 #   Program Files へ入れ、スタートメニューとデスクトップの
 #   ショートカットとアンインストーラーを登録する。スクリプトは
 #   installer/moviemaker.iss。
-# - MovieMaker-<tag>-windows.zip (副)
-#   中身は PyInstaller の onedir 形式 (MovieMaker/MovieMaker.exe 一式)。
 #   実行ファイルとインストールしたアプリの編集画面・動画再生を検査する。
 
 name: Release (Windows exe)
@@ -89,7 +87,7 @@ jobs:
       - name: Desktop editing tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest -v test_desktop
+        run: python -m unittest -v test_desktop test_model_paths
 
       - name: Smoke check the packaged native window
         env:
@@ -104,16 +102,6 @@ jobs:
             throw "MovieMaker desktop smoke test timed out."
           }
           if ($p.ExitCode -ne 0) { throw "MovieMaker desktop smoke test returned $($p.ExitCode)." }
-
-      - name: Zip the build
-        id: zip
-        shell: pwsh
-        run: |
-          $tag = "${{ steps.version.outputs.tag }}"
-          $zip = "MovieMaker-$tag-windows.zip"
-          Compress-Archive -Path "dist/MovieMaker" -DestinationPath $zip
-          "zip=$zip" >> $env:GITHUB_OUTPUT
-          Write-Host "Created $zip"
 
       - name: Install Inno Setup (if missing)
         id: inno
@@ -153,7 +141,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          RELEASE_ZIP: ${{ steps.zip.outputs.zip }}
           RELEASE_SETUP: ${{ steps.setup.outputs.setup }}
         run: |
           $tag = $env:RELEASE_TAG
@@ -167,13 +154,12 @@ jobs:
 
           $release = gh release view $tag --json assets,isDraft 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag $env:RELEASE_ZIP $env:RELEASE_SETUP --target $sha --generate-notes
+            gh release create $tag $env:RELEASE_SETUP --target $sha --generate-notes
           } else {
             $existing = $release | ConvertFrom-Json
             if ($existing.isDraft) { throw "An existing draft requires review." }
-            $missing = @(@($env:RELEASE_ZIP, $env:RELEASE_SETUP) | Where-Object {
-              (Split-Path $_ -Leaf) -notin @($existing.assets.name)
-            })
-            if ($missing.Count -gt 0) { gh release upload $tag @missing }
+            if ((Split-Path $env:RELEASE_SETUP -Leaf) -notin @($existing.assets.name)) {
+              gh release upload $tag $env:RELEASE_SETUP
+            }
           }
           if ($LASTEXITCODE -ne 0) { throw "Could not publish the Windows assets." }

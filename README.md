@@ -129,6 +129,18 @@ Python 標準ライブラリのみ。動画の書き出しに ffmpeg が必要�
   ので、実行のたびの通信は発生しない。推論はすべてローカルで、
   指示文や生成した絵が外へ送られることはない。
 
+## 生成モデルの保存先
+
+Windows ではシステムドライブ直下の `LLM\huggingface`（通常は
+`C:\LLM\huggingface`）を AtelIer と共有します。共有の親フォルダーを
+変える場合は `LLM_HOME` を設定します。取得済みなら共有側を先に、
+従来の Hugging Face キャッシュも次に確認して再利用します。
+未取得モデルは共有側に取得します。従来ファイルは移動・削除しません。
+Windows 以外で `LLM_HOME` を指定していなければ、標準の保存先は変わりません。
+
+編集画面の「ヘルプ → モデルの保存先」で既定の場所を表示できます。
+場所を表示するだけで、モデル取得や生成は始まりません。
+
 ## 長い動画（分割生成）
 
 `make_animation` は通常、全フレームをメモリに作ってから書き出す。
@@ -171,14 +183,10 @@ AI に任せず、人が自分で作ることもできる。
 
 ## 配布物
 
-現在の版は 1.3.0 です。Release には Windows 用のインストーラー
-（MovieMaker-Setup-<版>.exe）を主として添付し、入手してそのまま
-実行できる zip（MovieMaker-v<版>.zip）は副として残しています。
-zip の中身は moviemaker パッケージと README・CHANGELOG・VERSION、
-起動スクリプト（`moviemaker.sh` / `moviemaker.bat` が CLI、
-`moviemaker-server.sh` / `moviemaker-server.bat` が画面）。
-展開して起動スクリプトに指示やオプションを渡せばよい。要るのは
-Python 3 と ffmpeg。zip のビルドは `python3 build_release.py`。
+現在の版は 1.3.1 です。Release には Windows 用のインストーラー
+（MovieMaker-Setup-<版>.exe）を添付します。Windows のポータブル ZIP は
+しばらく新規配布しません。公開済みの版は変更しません。
+ソースから CLI/Web 用の ZIP が必要な場合は `python3 build_release.py` で作れます。
 
 ## キーフレームの出どころ（プロバイダ）
 

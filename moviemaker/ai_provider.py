@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from .broken_detect import PROFILES, is_black_frame, judge_frame
 from .frames import Frame, resize
+from .model_paths import shared_hub_dir
 from .provider import source_keyframes
 
 DEFAULT_MODEL_ID = "stable-diffusion-v1-5/stable-diffusion-v1-5"
@@ -217,22 +218,26 @@ class DiffusersProvider:
         return pipe
 
     def _hub_local_only(self) -> bool:
-        """モデルがローカルに取得済みかを、通信せずに確かめる。
-
-        ローカルディレクトリ指定なら取得済みとして扱う。そうでなければ
-        huggingface_hub のキャッシュだけを見る（local_files_only なので
-        ネットワークには出ない）。キャッシュが不完全なら例外になり、
-        未取得として扱う。
-        """
+        """共有と従来キャッシュをネット接続せず確認する。"""
         import os
+        self._cached_hub_dirs = []
         if os.path.isdir(self.model_id):
+            self._cached_hub_dirs = [None]
             return True
+        preferred = shared_hub_dir()
+        candidates = (preferred, None) if preferred is not None else (None,)
         try:
             from huggingface_hub import snapshot_download
-            snapshot_download(self.model_id, local_files_only=True)
-        except Exception:
+        except ImportError:
             return False
-        return True
+        for cache_dir in candidates:
+            cache = {"cache_dir": cache_dir} if cache_dir is not None else {}
+            try:
+                snapshot_download(self.model_id, local_files_only=True, **cache)
+            except (OSError, ValueError):
+                continue
+            self._cached_hub_dirs.append(cache_dir)
+        return bool(self._cached_hub_dirs)
 
     def _load_error(self, exc: Exception, local_only: bool) -> ModelLoadError:
         """読み込み失敗の例外を、原因が分かる ModelLoadError に直す。"""
@@ -270,11 +275,25 @@ class DiffusersProvider:
         try:
             import torch
             from diffusers import AutoPipelineForText2Image
-            # use_safetensors=True: safetensors が無いモデルはエラーで止める。
-            # trust_remote_code は渡さない（有効にしない）。
-            pipe = AutoPipelineForText2Image.from_pretrained(
-                self.model_id, torch_dtype=torch.float32, use_safetensors=True,
-                local_files_only=local_only)
+            # キャッシュの確認と実読込の path を一致させる。未取得時の
+            # 新規ダウンロードは共有側だけ。壊れた共有の候補があっても、
+            # 従来キャッシュに完全なモデルがあればオフラインで読める。
+            if local_only:
+                choices = getattr(self, "_cached_hub_dirs", None) or [None]
+            else:
+                choices = [shared_hub_dir()]
+            for index, cache_dir in enumerate(choices):
+                cache = {"cache_dir": cache_dir} if cache_dir is not None else {}
+                try:
+                    # trust_remote_code は渡さない。重みは safetensors のみ。
+                    pipe = AutoPipelineForText2Image.from_pretrained(
+                        self.model_id, torch_dtype=torch.float32, use_safetensors=True,
+                        local_files_only=local_only, **cache)
+                except OSError:
+                    if index + 1 == len(choices):
+                        raise
+                else:
+                    break
         except Exception as exc:
             raise self._load_error(exc, local_only) from exc
         # enable_model_cpu_offload は加速器（CUDA 等）が前提で、CPU のみの

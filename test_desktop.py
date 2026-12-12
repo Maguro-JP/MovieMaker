@@ -58,6 +58,14 @@ class TestDesktop(unittest.TestCase):
             time.sleep(0.01)
         self.assertIsNone(self.w.job)
 
+    def test_model_location_menu_shows_path_without_starting_download(self):
+        with patch("moviemaker.desktop.shared_hub_dir", return_value=r"E:\LLM\huggingface"), \
+                patch("moviemaker.desktop.QMessageBox") as box:
+            self.w.model_location_action.trigger()
+            text = box.call_args.args[2]
+            self.assertIn(r"E:\LLM\huggingface", text)
+            self.assertIn("編集・再生・MP4書き出しにモデルは不要", text)
+
     def test_native_window_clicks_and_old_project_format(self):
         self.assertTrue(self.w.preview.isVisible())
         self.assertFalse(self.w.export_button.isEnabled())
