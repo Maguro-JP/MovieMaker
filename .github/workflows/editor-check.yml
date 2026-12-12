@@ -13,6 +13,12 @@ on:
       - 'test_model_download_view.py'
       - 'test_video_model_store.py'
       - 'test_provider.py'
+      - 'test_original_providers.py'
+      - 'test_frames.py'
+      - 'test_main.py'
+      - 'test_server.py'
+      - 'test_atelier.py'
+      - 'test_pipeline.py'
       - 'VERSION'
       - 'installer/**'
       - 'tools/smoke_installer.ps1'
@@ -32,13 +38,15 @@ jobs:
     timeout-minutes: 20
     env:
       QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install PySide6 pyinstaller imageio-ffmpeg
-      - run: python -m unittest -v test_desktop test_instruction_commit test_model_paths test_video_preflight test_model_download_view test_video_model_store test_provider
+      - run: python -m pip install PySide6 pyinstaller imageio-ffmpeg Pillow # used by Web PNG fixtures; excluded from the EXE
+      - run: python -m unittest -v test_desktop test_instruction_commit test_model_paths test_video_preflight test_model_download_view test_video_model_store test_provider test_frames test_original_providers test_main test_server test_atelier test_pipeline.OriginalCanvasTest
       - run: python -m PyInstaller --noconfirm MovieMaker.spec
       - shell: pwsh
         run: |

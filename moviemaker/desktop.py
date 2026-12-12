@@ -27,6 +27,7 @@ from .pipeline import MAX_FPS, make_from_keyframes
 from .playback import Playback
 from .pngcodec import read_png, write_png
 from .project import Project, Segment, load_project
+from .provider import load_original_frames
 
 TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
 
@@ -97,10 +98,12 @@ class ExportJob(QThread):
 
     def run(self):
         try:
-            frames = [Frame(*read_png(path)) for path in self.project.frame_paths]
+            frames = load_original_frames(self.project.frame_paths)
             atomic_output(self.destination, lambda tmp: make_from_keyframes(
                 frames, tmp, fps=self.project.fps, segment_seconds=self.project.segment_seconds,
-                transitions=self.project.transitions
+                transitions=self.project.transitions,
+                # 画面に配置した元絵をゲイン補正で塗り替えない。
+                flicker_fix=False,
             ), suffix=".mp4")
         except Exception as exc:
             self.outcome.emit("", str(exc) or type(exc).__name__)

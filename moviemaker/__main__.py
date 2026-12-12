@@ -19,17 +19,14 @@ import sys
 
 from .pipeline import make_animation, make_from_keyframes
 from .pngcodec import read_png
-from .provider import FileProvider
+from .provider import load_original_frames
 
 
-def _load_file_frames(paths: list[str], width: int, height: int):
-    """手持ちの画像を、大きさをそろえてキーフレームとして読み込む。"""
+def _load_file_frames(paths: list[str], width=None, height=None):
     for p in paths:
         if not os.path.isfile(p):
             raise ValueError(f"キーフレームのファイルが見つかりません: {p}")
-    provider = FileProvider(paths)
-    frames = provider.keyframes("", len(paths), width, height, None)
-    return frames
+    return load_original_frames(paths, width, height)
 
 
 def _native_size(path: str) -> tuple[int, int]:
@@ -119,47 +116,37 @@ def main(argv: list[str] | None = None) -> int:
             for p in paths:
                 if not os.path.isfile(p):
                     raise ValueError(f"キーフレームのファイルが見つかりません: {p}")
-            native_w, native_h = _native_size(paths[0])
-            width = args.width or native_w
-            height = args.height or native_h
-            frames = _load_file_frames(paths, width, height)
+            frames = _load_file_frames(paths, args.width, args.height)
             count = len(frames) - 1
             per = args.seconds / count
             result = make_from_keyframes(
                 frames, args.output, fps=args.fps,
                 segment_seconds=[per] * count,
                 label=args.instruction or "手動のキーフレーム",
-                crf=preset["crf"], flicker_fix=not args.no_flicker_fix,
+                crf=preset["crf"], flicker_fix=False,
                 motion_radius=args.motion_radius)
         elif args.project:
             from .project import load_project
             project = load_project(args.project)
-            native_w, native_h = _native_size(project.frame_paths[0])
-            width = args.width or native_w
-            height = args.height or native_h
-            frames = _load_file_frames(project.frame_paths, width, height)
+            frames = _load_file_frames(project.frame_paths, args.width, args.height)
             result = make_from_keyframes(
                 frames, args.output, fps=project.fps,
                 segment_seconds=project.segment_seconds,
                 transitions=project.transitions,
                 label=args.instruction or "プロジェクト",
-                crf=preset["crf"], flicker_fix=not args.no_flicker_fix,
+                crf=preset["crf"], flicker_fix=False,
                 motion_radius=args.motion_radius)
         elif args.atelier:
             from .atelier import AtelierProvider
-            provider = AtelierProvider(args.atelier)
+            provider = AtelierProvider(args.atelier, preserve_originals=True)
             package = provider.package
             instruction = args.instruction or package.request or "AtelIer の描画過程"
-            width = args.width or package.size[0]
-            height = args.height or package.size[1]
-            # 奇数の大きさは黙って切り捨てず、そのまま渡す。偶数でない
-            # 大きさは make_animation が理由つきの ValueError で弾く
-            # （他の経路と同じ扱い）。
+            width, height = provider.canvas(args.width, args.height)
             result = make_animation(
                 instruction, args.output, seconds=args.seconds, fps=args.fps,
                 width=width, height=height, keyframe_count=len(package.stages),
                 provider=provider, crf=preset["crf"],
-                flicker_fix=not args.no_flicker_fix,
+                flicker_fix=False,
                 motion_radius=args.motion_radius)
         else:
             if not args.instruction:

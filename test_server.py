@@ -212,7 +212,8 @@ class ManualRenderTest(unittest.TestCase):
         self.assertTrue(out_path.endswith(os.path.join(data["job"], "video.mp4")))
         self.assertEqual([fr.pixel(0, 0) for fr in frames],
                          [self.RED, self.GREEN, self.BLUE])
-        self.assertTrue(all(fr.width == 4 and fr.height == 2 for fr in frames))
+        self.assertTrue(all(fr.width == 16 and fr.height == 16 for fr in frames))
+        self.assertFalse(kwargs["flicker_fix"])
         self.assertEqual(kwargs["fps"], 12)
         self.assertEqual(kwargs["segment_seconds"], [0.5, 0.5])
 
@@ -221,13 +222,33 @@ class ManualRenderTest(unittest.TestCase):
         _frames, _out, kwargs = self.fake.calls[0]
         self.assertEqual(kwargs["segment_seconds"], [0.5, 2.0])
 
-    def test_manual_odd_first_image_is_400(self):
-        body = {"frames": [_png_data_url(self.RED, width=3, height=2),
-                           _png_data_url(self.BLUE)], "fps": 12}
+    def test_manual_odd_and_mixed_sources_preserve_uploaded_pngs(self):
+        from pathlib import Path
+        import base64
+        urls = [_png_data_url(self.RED, width=65, height=49),
+                _png_data_url(self.BLUE, width=48, height=73)]
+        body = {"frames": urls, "fps": 12}
         status, data = _post_json(self.port, "/api/manual", body)
-        self.assertEqual(status, 400)
-        self.assertIn("偶数", data["error"])
-        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(status, 200, data)
+        job = data["job"]
+        self.jobs.append(job)
+        frames, _out, kwargs = self.fake.calls[0]
+        self.assertEqual([(fr.width, fr.height) for fr in frames], [(66, 74)] * 2)
+        self.assertEqual(frames[0].pixel(64, 59), self.RED)
+        self.assertEqual(frames[1].pixel(9, 72), self.BLUE)
+        self.assertFalse(kwargs["flicker_fix"])
+        files = [Path(server.OUT_DIR) / job / f"kf{i}.png" for i in range(2)]
+        expected = [base64.b64decode(url.split(",", 1)[1]) for url in urls]
+        self.assertEqual([f.read_bytes() for f in files], expected)
+        status, data = _post_json(self.port, "/api/render", {
+            "job": job, "frames": ["kf1.png", "kf0.png"],
+            "segments": [{"seconds": 1, "transition": "cut"}],
+        })
+        self.assertEqual(status, 200, data)
+        frames, _out, _kwargs = self.fake.calls[-1]
+        self.assertEqual([(fr.width, fr.height) for fr in frames], [(66, 74)] * 2)
+        self.assertEqual([fr.pixel(32, 36) for fr in frames], [self.BLUE, self.RED])
+        self.assertEqual([f.read_bytes() for f in files], expected)
 
     def test_manual_single_frame_is_400(self):
         status, data = _post_json(self.port, "/api/manual",

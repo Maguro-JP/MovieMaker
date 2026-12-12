@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import pipeline
 from .pipeline import make_animation
 from .pngcodec import read_png, write_png
-from .provider import load_source
+from .provider import load_original_frames
 
 PORT = 8771
 OUT_DIR = os.path.join(os.getcwd(), "moviemaker_outputs")
@@ -65,7 +65,7 @@ torch / diffusers の入った環境でサーバーを起動している必要�
 <hr>
 <h2>手動で作る</h2>
 <p>PNG を複数選ぶと、選んだ並び順がそのままキーフレームになります。
-動画の大きさは最初の画像の実寸になります。</p>
+元画像は拡大・縮小せず、すべて収まる大きさまで外側だけ補います。</p>
 <label>キーフレーム（PNG・複数選択）</label>
 <input type="file" id="mfiles" accept="image/png" multiple>
 <label>区間の長さ（秒・一括） <input type="number" id="msec" value="1" min="0.1" step="0.1"></label>
@@ -336,7 +336,7 @@ def _store_result(job: str, path: str, result,
     write_png(os.path.join(path, thumb_name), result.thumbnail.width,
               result.thumbnail.height, bytes(result.thumbnail.data))
     with open(os.path.join(path, "job.json"), "w", encoding="utf-8") as fh:
-        json.dump({"fps": result.fps}, fh)
+        json.dump({"fps": result.fps, "width": result.width, "height": result.height}, fh)
     return {
         "job": job,
         "video": f"/out/{job}/video.mp4",
@@ -658,17 +658,13 @@ class Handler(BaseHTTPRequestHandler):
             with open(frame_path, "wb") as fh:
                 fh.write(raw)
             paths.append(frame_path)
-        width, height, _rgb = read_png(paths[0])
-        if width % 2 or height % 2:
-            raise ValueError(
-                f"最初の画像の大きさが {width}x{height} で、幅と高さが偶数でないため"
-                "動画にできません（偶数の大きさの画像を使ってください）")
-        frames = [load_source(p, width, height) for p in paths]
+        frames = load_original_frames(paths)
         segment_seconds = _segment_seconds(req.get("segment_seconds"), len(frames) - 1)
         result = pipeline.make_from_keyframes(
             frames, os.path.join(path, "video.mp4"),
-            fps=fps, segment_seconds=segment_seconds)
-        self._respond_result(job, path, result)
+            fps=fps, segment_seconds=segment_seconds, flicker_fix=False)
+        self._respond_result(job, path, result,
+                             key_names=[os.path.basename(p) for p in paths])
 
     def _handle_render(self, req: dict) -> None:
         """編集したキーフレーム列で、同じジョブの video.mp4 を作り直す。"""
@@ -683,17 +679,23 @@ class Handler(BaseHTTPRequestHandler):
             rel, frame_path = _job_frame_path(path, name)
             rels.append(rel)
             paths.append(frame_path)
-        width, height, _rgb = read_png(paths[0])
-        if width % 2 or height % 2:
-            raise ValueError(
-                f"キーフレームの大きさが {width}x{height} で、幅と高さが偶数でないため"
-                "動画にできません")
-        frames = [load_source(p, width, height) for p in paths]
+        # Later reordering/deleting frames must not shrink the established canvas.
+        prior_width = prior_height = None
+        try:
+            with open(os.path.join(path, "job.json"), encoding="utf-8") as fh:
+                prior = json.load(fh)
+            if isinstance(prior, dict):
+                w, h = prior.get("width"), prior.get("height")
+                if type(w) is int and type(h) is int and w > 0 and h > 0:
+                    prior_width, prior_height = w, h
+        except (OSError, ValueError):
+            pass
+        frames = load_original_frames(paths, prior_width, prior_height)
         segment_seconds, transitions = _segments(req.get("segments"), len(frames) - 1)
         result = pipeline.make_from_keyframes(
             frames, os.path.join(path, "video.mp4"),
             fps=_job_fps(req, path),
-            segment_seconds=segment_seconds, transitions=transitions)
+            segment_seconds=segment_seconds, transitions=transitions, flicker_fix=False)
         self._respond_result(job, path, result,
                              key_names=[rel.replace(os.sep, "/") for rel in rels])
 

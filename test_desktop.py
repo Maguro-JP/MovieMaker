@@ -162,16 +162,89 @@ class TestDesktop(unittest.TestCase):
         self.assertFalse(self.w.fps.visibleRegion().isEmpty())
         self.assertGreaterEqual(self.w.timeline.height(), 126)
 
-    def test_mixed_timeline_sizes_reject_without_replacing_export(self):
-        first = self._image("landscape", (255, 0, 0), (120, 72))
-        second = self._image("portrait", (0, 255, 0), (72, 120))
+    def test_mixed_timeline_uses_same_unscaled_canvas_for_preview_and_export(self):
+        try:
+            ffmpeg = find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        from moviemaker.frames import fill_rect, solid
+        from moviemaker.pipeline import make_from_keyframes
+        dimensions = ((121, 72), (74, 125))
+        colors = ((22, 32, 45), (124, 134, 145))
+        sources, originals = [], []
+        for i, ((width, height), color) in enumerate(zip(dimensions, colors)):
+            frame = solid(width, height, color)
+            x, y = width // 2 - 10, height // 2 - 10
+            fill_rect(frame, x, y, x + 20, y + 20, (255, 0, 0))
+            path = self.root / f"mixed-{i}.png"
+            write_png(str(path), width, height, frame.data)
+            sources.append(path)
+            originals.append(frame)
+        original_files = [source.read_bytes() for source in sources]
+        self.w.edit_tabs.setCurrentIndex(1)
+        self.w.add_frames([str(source) for source in sources])
+        self.w.transition.setCurrentIndex(self.w.transition.findData("cut"))
+        state = self.w._project()
+        dest = self.root / "existing.mp4"
+        dest.write_bytes(b"untouched")
+        errors = []
+        with patch.object(self.w, "preview_error", side_effect=errors.append), \
+                patch.object(self.w, "export_error", side_effect=errors.append), \
+                patch("moviemaker.desktop.make_from_keyframes", wraps=make_from_keyframes) as make:
+            QTest.mouseClick(self.w.play_preview, Qt.MouseButton.LeftButton)
+            self._end_export()
+            self.assertFalse(errors)
+            dialog = self.w._preview_dialog
+            self.assertIsNotNone(dialog)
+            self.addCleanup(lambda: dialog.reject() if self.w._preview_dialog is dialog else None)
+            preview = self.root / "preview.mp4"
+            preview.write_bytes((Path(self.w._preview_temp.name) / "preview.mp4").read_bytes())
+            dialog.reject()
+            self.w.export_to(str(dest))
+            self._end_export()
+            self.assertFalse(errors)
+        self.assertEqual(make.call_count, 2)
+        for call in make.call_args_list:
+            self.assertFalse(call.kwargs["flicker_fix"])
+            for original, output in zip(originals, call.args[0]):
+                self.assertEqual((output.width, output.height), (122, 126))
+                dx = (output.width - original.width) // 2
+                dy = (output.height - original.height) // 2
+                for yy in range(output.height):
+                    for xx in range(output.width):
+                        sx = min(max(0, xx - dx), original.width - 1)
+                        sy = min(max(0, yy - dy), original.height - 1)
+                        self.assertEqual(output.pixel(xx, yy), original.pixel(sx, sy))
+        for i, video in enumerate((preview, dest)):
+            subprocess.run(
+                [ffmpeg, "-v", "error", "-i", str(video), "-threads", "1",
+                 str(self.root / f"mixed-decoded-{i}-%d.png")],
+                check=True, capture_output=True, timeout=15)
+            decoded = sorted(self.root.glob(f"mixed-decoded-{i}-*.png"))
+            self.assertEqual(len(decoded), 2)
+            for file, color in zip(decoded, colors):
+                width, height, rgb = read_png(str(file))
+                self.assertEqual((width, height), (122, 126))
+                self.assertTrue(all(abs(a - b) < 12 for a, b in zip(rgb[:3], color)))
+                red = [(n % width, n // width) for n in range(width * height)
+                       if rgb[3*n] > 180 and max(rgb[3*n+1:3*n+3]) < 90]
+                self.assertTrue(red)
+                xs, ys = zip(*red)
+                self.assertLessEqual(abs(max(xs) - min(xs) + 1 - 20), 2)
+                self.assertLessEqual(abs(max(ys) - min(ys) + 1 - 20), 2)
+        self.assertEqual(self.w._project(), state)
+        self.assertEqual([source.read_bytes() for source in sources], original_files)
+
+    def test_oversized_timeline_preserves_prior_export_without_shrinking(self):
+        first = self._image("small", (255, 0, 0))
+        second = self._image("too-wide", (0, 255, 0), (4097, 16))
         self.w.add_frames([first, second])
         dest = self.root / "existing.mp4"
         dest.write_bytes(b"untouched")
         with patch.object(self.w, "export_error") as error:
             self.w.export_to(str(dest))
             self._end_export()
-            self.assertIn("そろっていません", error.call_args.args[0])
+            self.assertIn("縮めず書き出せる", error.call_args.args[0])
         self.assertEqual(dest.read_bytes(), b"untouched")
 
     def test_native_reference_camera_retains_landscape_and_portrait_pixels(self):
@@ -469,12 +542,14 @@ class TestDesktop(unittest.TestCase):
         decode = subprocess.run([ffmpeg, "-v", "error", "-i", str(p), "-f", "rawvideo",
                                  "-pix_fmt", "rgb24", "-"], check=True, capture_output=True)
         self.assertGreaterEqual(len(decode.stdout), 3 * 96 * 64 * 3)
-        self.w.add_frames([self._image("寸法違い", (255, 255, 255), (128, 64))])
+        unreadable = self._image("読込後に破損", (255, 255, 255), (128, 64))
+        self.w.add_frames([unreadable])
+        Path(unreadable).write_bytes(b"not a PNG")
         with patch.object(self.w, "export_error") as error:
             self.w.export_to(str(p))
             self._end_export()
             error.assert_called_once()
-            self.assertIn("大きさ", error.call_args.args[0])
+            self.assertIn("PNG", error.call_args.args[0])
         self.assertEqual(p.read_bytes(), prior)
         self.assertFalse(list(self.root.glob(".moviemaker-*")))
 
