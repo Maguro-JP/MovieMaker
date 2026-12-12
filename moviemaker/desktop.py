@@ -290,15 +290,21 @@ class Editor(QMainWindow):
         self.work_progress.hide()
 
         bottom = QWidget()
+        # The timeline must be allowed to use only the space next to the
+        # inspector. A theme/font's preferred control width is not a dock minimum.
+        bottom.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         timeline_layout = QVBoxLayout(bottom)
         timeline_layout.setContentsMargins(16, 4, 16, 4)
         timeline_head = QHBoxLayout()
-        timeline_head.addStretch()
         self.timeline_meta = _label("", "meta")
-        timeline_head.addWidget(self.timeline_meta)
+        self.timeline_meta.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        timeline_head.addWidget(self.timeline_meta, 1)
         self.prev = QPushButton("左へ")
         self.next = QPushButton("右へ")
         self.remove = QPushButton("取り除く")
+        for button, label in ((self.prev, "左へ"), (self.next, "右へ"), (self.remove, "取り除く")):
+            button.setAccessibleName(label)
+            button.setToolTip(label)
         self.prev.clicked.connect(lambda: self.move(-1))
         self.next.clicked.connect(lambda: self.move(1))
         self.remove.clicked.connect(self.remove_current)
@@ -423,6 +429,9 @@ class Editor(QMainWindow):
         self.resizeDocks([self.timeline_dock], [178], Qt.Orientation.Vertical)
 
     def _set_timeline_density(self, compact):
+        self.prev.setText("←" if compact else "左へ")
+        self.next.setText("→" if compact else "右へ")
+        self.remove.setText("削除" if compact else "取り除く")
         self.timeline.setMinimumHeight(96 if compact else 126)
         self.timeline.setGridSize(QSize(126, 78) if compact else QSize(146, 104))
         self.timeline.setIconSize(QSize(102, 50) if compact else QSize(122, 67))
