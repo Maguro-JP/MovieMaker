@@ -5,6 +5,7 @@ from collections import deque
 from contextlib import contextmanager, suppress
 import errno
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -304,7 +305,7 @@ def owned_engine(*, runtime_root, model_snapshot, session_root, cancelled=None,
                 process.stdout.close()
 
 
-def verify_changing_video(path, expected_frames, *, ffmpeg=None):
+def verify_changing_video(path, expected_frames, *, ffmpeg=None, expected_size=None, expected_fps=None):
     """Independent decoding prevents empty or repeated still frames from passing.
 
     This is an integrity check, not a semantic or visual quality score.
@@ -312,8 +313,11 @@ def verify_changing_video(path, expected_frames, *, ffmpeg=None):
     if type(expected_frames) is not int or not 17 <= expected_frames <= 81:
         raise ValueError("検査用のフレーム数が範囲外です。")
     from .pipeline import find_ffmpeg
-    args = [ffmpeg or find_ffmpeg(), "-nostdin", "-v", "error", "-filter_threads", "1",
-            "-i", str(path), "-map", "0:v:0", "-an", "-vf", "scale=64:36",
+    check_profile = expected_size is not None or expected_fps is not None
+    filters = "showinfo,scale=64:36" if check_profile else "scale=64:36"
+    args = [ffmpeg or find_ffmpeg(), "-nostdin", "-v", "info" if check_profile else "error",
+            "-filter_threads", "1",
+            "-i", str(path), "-map", "0:v:0", "-an", "-vf", filters,
             "-fps_mode", "passthrough", "-threads:v", "1", "-frames:v", str(expected_frames + 1),
             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     try:
@@ -324,6 +328,21 @@ def verify_changing_video(path, expected_frames, *, ffmpeg=None):
     size = 64 * 36 * 3
     if result.returncode != 0 or len(result.stdout) != expected_frames * size:
         raise VideoEngineError("生成された動画のフレーム数を確認できません。保存しません。")
+    if check_profile:
+        # showinfo sees decoded source frames before the thumbnail scale.
+        records = [(float(ts), int(width), int(height)) for ts, width, height in re.findall(
+            rb"Parsed_showinfo[^\n]*?\bpts_time:([-+0-9.eE]+)\s+[^\n]*?\bs:(\d+)x(\d+)",
+            result.stderr)]
+        if len(records) != expected_frames:
+            raise VideoEngineError("生成された動画の寸法や再生速度を確認できません。保存しません。")
+        if expected_size is not None and any((w, h) != expected_size for _, w, h in records):
+            raise VideoEngineError("生成された動画のピクセル寸法が指定と異なります。保存しません。")
+        if expected_fps is not None:
+            start = records[0][0]
+            # Account only for container time-base rounding, not dropped or repeated timestamps.
+            if any(not math.isfinite(ts) or abs((ts - start) - i / expected_fps) > 0.001
+                   for i, (ts, _, _) in enumerate(records)):
+                raise VideoEngineError("生成された動画の再生速度が指定と異なります。保存しません。")
     sample = [result.stdout[i*size:(i+1)*size] for i in
               (0, expected_frames // 3, 2 * expected_frames // 3, expected_frames - 1)]
     changed = sum(sum(abs(a-b) for a, b in zip(first, second)) / size >= 1.5
@@ -361,7 +380,9 @@ def standalone_text_video(prompt, destination, *, local_app_data=None, cache=Non
                                   cancelled=cancelled, progress=progress)
         if progress:
             progress("生成結果をデコードして確認しています")
-        verify_changing_video(video, generation.get("frames", 25))
+        verify_changing_video(video, generation.get("frames", 25),
+                              expected_size=(generation.get("width", 480), generation.get("height", 288)),
+                              expected_fps=generation.get("fps", 12))
         _check_cancel(cancelled)
         def publish(source, target):
             _check_cancel(cancelled)

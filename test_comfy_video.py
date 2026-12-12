@@ -121,7 +121,11 @@ class VideoDecodeTest(unittest.TestCase):
             path = str(Path(root)/"varying.mp4")
             frames = [solid(64, 36, color) for color in [(255, 0, 0), (0, 220, 0), (0, 0, 250)]]
             make_from_keyframes(frames, path, fps=8, transitions=["dissolve", "dissolve"])
-            v.verify_changing_video(path, 17, ffmpeg=ffmpeg)
+            v.verify_changing_video(path, 17, ffmpeg=ffmpeg, expected_size=(64, 36), expected_fps=8)
+            with self.assertRaisesRegex(v.VideoEngineError, "寸法が指定と異なります"):
+                v.verify_changing_video(path, 17, ffmpeg=ffmpeg, expected_size=(96, 64), expected_fps=8)
+            with self.assertRaisesRegex(v.VideoEngineError, "再生速度が指定と異なります"):
+                v.verify_changing_video(path, 17, ffmpeg=ffmpeg, expected_size=(64, 36), expected_fps=12)
             path = str(Path(root)/"still.mp4")
             make_from_keyframes([frames[0]]*3, path, fps=8, transitions=["dissolve", "dissolve"])
             with self.assertRaisesRegex(v.VideoEngineError, "変化"):

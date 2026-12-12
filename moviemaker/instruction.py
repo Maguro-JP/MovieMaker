@@ -228,7 +228,10 @@ class Instructions(QWidget):
         self.mode.setText("AI動画 · 文章から生成")
         self.setup.setText("AI動画の設定を見直す…")
         self.run_button.setText("AI動画を作成…")
-        self.explanation.setText("画像は不要です。480×288、12 fps、25フレーム（約2秒）を作ります。")
+        p = NATIVE_VIDEO_PROFILE
+        self.explanation.setText(
+            f"画像は不要です。{p['width']}×{p['height']}、{p['fps']} fps、"
+            f"{p['frames']}フレーム（約{p['frames'] / p['fps']:.1f}秒）を作ります。")
         self.update_ready()
         self.prompt.setFocus(Qt.FocusReason.OtherFocusReason)
 
