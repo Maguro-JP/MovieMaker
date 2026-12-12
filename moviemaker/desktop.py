@@ -8,17 +8,19 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import QSize, Qt, QThread, Signal
+from PySide6.QtCore import QSize, Qt, QThread, Signal, QSettings
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout,
+    QApplication, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QGridLayout,
     QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
 from .atelier import read_package
+from .atomic_output import atomic_output
 from .frames import Frame
+from .instruction import InstructionJob, Instructions
 from .model_catalog_view import ModelCatalogView
 from .model_paths import shared_hub_dir
 from .pipeline import MAX_FPS, make_from_keyframes
@@ -61,20 +63,11 @@ def _atomic_project(path: str, project: Project) -> None:
     payload = {"frames": frames, "fps": project.fps,
                "segments": [{"seconds": s.seconds, "transition": s.transition}
                             for s in project.segments]}
-    _atomic(path, lambda tmp: Path(tmp).write_text(
+    atomic_output(path, lambda tmp: Path(tmp).write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     ), suffix=".json")
 
 
-def _atomic(path, write, suffix):
-    destination = Path(path)
-    fd, tmp = tempfile.mkstemp(prefix=".moviemaker-", suffix=suffix, dir=destination.parent)
-    os.close(fd)
-    try:
-        write(tmp)
-        os.replace(tmp, destination)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
 
 
 class ExportJob(QThread):
@@ -88,7 +81,7 @@ class ExportJob(QThread):
     def run(self):
         try:
             frames = [Frame(*read_png(path)) for path in self.project.frame_paths]
-            _atomic(self.destination, lambda tmp: make_from_keyframes(
+            atomic_output(self.destination, lambda tmp: make_from_keyframes(
                 frames, tmp, fps=self.project.fps, segment_seconds=self.project.segment_seconds,
                 transitions=self.project.transitions
             ), suffix=".mp4")
@@ -116,8 +109,13 @@ class Editor(QMainWindow):
         self._preview_temp = None
         self._preview_dialog = None
         self._preview_project = None
+        self._instruction_job = None
+        self._instruction_result = ("", "", False)
+        self._settings = QSettings("Maguro-JP", "MovieMaker")
+        self._history_records = self._read_history()
         self._syncing = False
         self._picture = QPixmap()
+        self._created_preview = QPixmap()
         self.resize(1160, 760)
         self.setMinimumSize(840, 575)
         self.setStyleSheet(STYLE)
@@ -141,6 +139,7 @@ class Editor(QMainWindow):
         self.atelier_action = toolbar.addAction("AtelIerの工程を開く")
         self.atelier_action.triggered.connect(self.choose_atelier)
         project_menu.addActions([self.import_action, self.atelier_action])
+        window_menu = self.menuBar().addMenu("ウィンドウ")
         help_menu = self.menuBar().addMenu("ヘルプ")
         self.model_location_action = help_menu.addAction("モデルの保存先")
         self.model_location_action.triggered.connect(self.show_model_location)
@@ -246,7 +245,38 @@ class Editor(QMainWindow):
         action_layout.addWidget(self.export_button)
         action_layout.addWidget(self.progress)
         inspector_layout.addWidget(action_row)
-        top.addWidget(inspector_panel)
+        self.instructions = Instructions()
+        self.instructions.requested.connect(self.start_instruction)
+        self.instructions.stop_requested.connect(self.stop_instruction)
+        self.edit_tabs = QTabWidget()
+        self.edit_tabs.addTab(self.instructions, "指示")
+        self.edit_tabs.addTab(inspector_panel, "区間設定")
+        self.history_panel = self._history_panel()
+        self.history_panel.hide()
+        self.side = side = QSplitter(Qt.Orientation.Vertical)
+        side.setChildrenCollapsible(False)
+        side.addWidget(self.edit_tabs)
+        side.addWidget(self.history_panel)
+        side.setStretchFactor(0, 1)
+        top.addWidget(side)
+        for index, label in enumerate(("指示", "区間設定")):
+            action = window_menu.addAction(label)
+            action.triggered.connect(lambda checked=False, i=index: self.edit_tabs.setCurrentIndex(i))
+        self.history_action = window_menu.addAction("作成履歴")
+        self.history_action.setCheckable(True)
+        self.history_action.toggled.connect(self._show_history)
+        self.work_progress = QDockWidget("進み", self)
+        self.work_progress.setObjectName("movie-progress")
+        progress_view = QWidget()
+        row = QHBoxLayout(progress_view)
+        self.work_stage = QLabel("待機中", objectName="muted")
+        self.work_stage.setTextFormat(Qt.TextFormat.PlainText)
+        self.work_stage.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(self.work_stage, 1)
+        self.work_progress.setWidget(progress_view)
+        self.addDockWidget(Qt.DockWidgetArea.TopDockWidgetArea, self.work_progress)
+        self.work_progress.hide()
+        window_menu.addAction(self.work_progress.toggleViewAction())
         top.setSizes([220, 695, 245])
         top.setStretchFactor(1, 1)
 
@@ -317,8 +347,8 @@ class Editor(QMainWindow):
                        [Segment(x.seconds, x.transition) for x in self.segments])
 
     def _may_replace(self):
-        if self.job is not None:
-            self.statusBar().showMessage("書き出しが終わるまでお待ちください。")
+        if self.job is not None or self._instruction_job is not None:
+            self.statusBar().showMessage("作成・書き出しが終わるまでお待ちください。")
             return False
         if not self.dirty:
             return True
@@ -331,6 +361,7 @@ class Editor(QMainWindow):
 
     def new_project(self):
         if self._may_replace():
+            self._created_preview = QPixmap()
             self.set_project(Project([]))
 
     def set_project(self, project: Project, path=""):
@@ -466,11 +497,13 @@ class Editor(QMainWindow):
             self.transition.setCurrentIndex(-1)
         self._output_controls()
         self.timeline_meta.setText(f"{count} 枚  /  {len(self.segments)} 区間  /  {self.fps.value()} fps")
-        self._picture = QPixmap(self.paths[row]) if row >= 0 else QPixmap()
-        self.metadata.setText(
-            f"{row + 1:02d} / {count:02d}   ·   {self._picture.width()} × {self._picture.height()}"
-            if not self._picture.isNull() else ""
-        )
+        self._picture = QPixmap(self.paths[row]) if row >= 0 else self._created_preview
+        if self._picture.isNull():
+            self.metadata.clear()
+        elif row < 0:
+            self.metadata.setText("作成した動画のサムネイル")
+        else:
+            self.metadata.setText(f"{row + 1:02d} / {count:02d}   ·   {self._picture.width()} × {self._picture.height()}")
         self._render_preview(row)
         self._syncing = False
 
@@ -523,13 +556,131 @@ class Editor(QMainWindow):
         self._dirty()
         self.refresh(row)
 
+    def _read_history(self):
+        try:
+            data = json.loads(self._settings.value("create/history", "[]", type=str))
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [x for x in data[:30] if isinstance(x, dict)
+                and isinstance(x.get("path"), str) and isinstance(x.get("prompt"), str)]
+
+    def _show_history(self, visible):
+        self.history_panel.setVisible(visible)
+        if visible:
+            # 既定では、右上に指示、右下に履歴。利用者が分割線で拡げられる。
+            self.side.setSizes([max(190, self.side.height() - 138), 138])
+
+    def _history_panel(self):
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.addWidget(_label("作成履歴", "heading"))
+        self.history_list = QListWidget(objectName="creationHistory")
+        self.history_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.history_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.history_list.setMinimumHeight(58)
+        layout.addWidget(self.history_list, 1)
+        self.history_button = QPushButton("選んだ動画を再生")
+        self.history_button.clicked.connect(self.play_history)
+        self.history_list.currentRowChanged.connect(
+            lambda row: self.history_button.setEnabled(row >= 0))
+        layout.addWidget(self.history_button)
+        self._refresh_history()
+        return widget
+
+    def _refresh_history(self):
+        self.history_list.clear()
+        for entry in self._history_records:
+            filename = Path(entry["path"]).name
+            short = " ".join(entry["prompt"].split())[:56]
+            item = QListWidgetItem(f"{filename}  ·  {short}")
+            item.setToolTip(entry["prompt"] + "\n" + entry["path"])
+            self.history_list.addItem(item)
+        if self._history_records:
+            self.history_list.setCurrentRow(0)
+        self.history_button.setEnabled(bool(self._history_records))
+
+    def play_history(self):
+        row = self.history_list.currentRow()
+        if row < 0 or self._preview_dialog is not None:
+            return
+        path = self._history_records[row]["path"]
+        if not Path(path).is_file():
+            self.preview_error("ファイルが見つかりません: " + path)
+            return
+        self._show_playback(path, temporary=False)
+
+    def _show_playback(self, path, *, temporary=True):
+        dialog = self._preview_dialog = Playback(path, self, temporary=temporary)
+        dialog.finished.connect(self._clear_preview)
+        self._output_controls()
+        self.statusBar().showMessage("動画プレビュー")
+        dialog.open()
+
+    def start_instruction(self, req):
+        if self._instruction_job is not None or self.job is not None:
+            self.statusBar().showMessage("進行中の作成・書き出しが終わるまでお待ちください。")
+            return
+        self._instruction_result = ("", "", False)
+        self._instruction_job = InstructionJob(req, self)
+        self._instruction_job.stage.connect(self._instruction_stage)
+        self._instruction_job.poster.connect(self._instruction_poster)
+        self._instruction_job.outcome.connect(self._instruction_outcome)
+        self._instruction_job.finished.connect(self._instruction_finished)
+        self.instructions.set_busy(True)
+        self._output_controls()
+        self.work_stage.setText("動画を作成しています…")
+        self.work_progress.show()
+        self._instruction_job.start()
+
+    def _instruction_stage(self, title, detail):
+        self.work_stage.setText(f"{title}：{detail}")
+        self.statusBar().showMessage(self.work_stage.text())
+
+    def stop_instruction(self):
+        if self._instruction_job is not None:
+            self._instruction_job.stop()
+            self.instructions.stop_button.setEnabled(False)
+            self._instruction_stage("停止待ち", "処理の区切りで停止します。")
+
+    def _instruction_poster(self, poster):
+        self._created_preview = QPixmap.fromImage(poster)
+        if self.timeline.currentRow() < 0:
+            self.select(-1)
+
+    def _instruction_outcome(self, path, error, stopped):
+        self._instruction_result = (path, error, stopped)
+
+    def _instruction_finished(self):
+        job, self._instruction_job = self._instruction_job, None
+        prompt = job.request.prompt
+        job.deleteLater()
+        self.instructions.set_busy(False)
+        self._output_controls()
+        self.work_progress.hide()
+        path, error, stopped = self._instruction_result
+        if stopped:
+            self.statusBar().showMessage("作成を停止しました。既存ファイルは変更していません。")
+        elif error:
+            self.statusBar().showMessage("動画を作成できませんでした。")
+            self.export_error(error)
+        elif path:
+            self._history_records = [{"path": path, "prompt": prompt}] + [
+                x for x in self._history_records if x["path"] != path][:29]
+            self._settings.setValue("create/history", json.dumps(self._history_records, ensure_ascii=False))
+            self._refresh_history()
+            self.history_action.setChecked(True)
+            self.statusBar().showMessage(f"作成しました: {Path(path).name}")
+
     def _output_controls(self):
-        enabled = len(self.paths) >= 2 and self.job is None
+        enabled = len(self.paths) >= 2 and self.job is None and self._instruction_job is None
         self.export_button.setEnabled(enabled)
         self.play_preview.setEnabled(enabled and self._preview_dialog is None)
 
     def preview_movie(self):
-        if self.job is not None or self._preview_dialog is not None or len(self.paths) < 2:
+        if self.job is not None or self._instruction_job is not None or self._preview_dialog is not None or len(self.paths) < 2:
             return
         try:
             temp = tempfile.TemporaryDirectory(prefix="moviemaker-preview-", ignore_cleanup_errors=True)
@@ -556,7 +707,7 @@ class Editor(QMainWindow):
             self.export_to(target if target.lower().endswith(".mp4") else target + ".mp4")
 
     def export_to(self, path):
-        if self.job is not None or len(self.paths) < 2:
+        if self.job is not None or self._instruction_job is not None or len(self.paths) < 2:
             return
         self._start_output(self._project(), path, preview=False)
 
@@ -589,11 +740,7 @@ class Editor(QMainWindow):
                 self._clear_preview()
                 self.statusBar().showMessage("編集中に内容が変わりました。現在の内容でもう一度プレビューできます。")
             else:
-                dialog = self._preview_dialog = Playback(path, self)
-                dialog.finished.connect(self._clear_preview)
-                self._output_controls()
-                self.statusBar().showMessage("動画プレビュー")
-                dialog.open()
+                self._show_playback(path)
         elif error:
             self.statusBar().showMessage("書き出しに失敗しました。")
             self.export_error(error)
