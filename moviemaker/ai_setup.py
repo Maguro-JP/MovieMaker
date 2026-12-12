@@ -96,8 +96,19 @@ def inspect_setup(*, local_app_data=None, cache=None):
     model_cache = cache or shared_hub_dir()
     if not base or not model_cache or any(not Path(p).is_absolute() for p in (base, model_cache)):
         raise SetupError("実行環境またはモデルの保存先を確認できません。")
-    return Setup(Path(base).resolve(), Path(model_cache).resolve(),
-                 max(devices, key=lambda x: x.free_mib))
+    base, model_cache = Path(base).resolve(), Path(model_cache).resolve()
+    default = Setup(base, model_cache, max(devices, key=lambda x: x.free_mib))
+    try:
+        receipt = _read_receipt(default)
+    except (OSError, ValueError):
+        return default
+    # Free memory changes independently on each GPU. Keep the already
+    # checked device if still eligible and the entire recorded setup matches.
+    for device in devices:
+        candidate = Setup(base, model_cache, device)
+        if receipt == _record_key(candidate):
+            return candidate
+    return default
 
 
 def _runtime_already_installed(plan):
@@ -223,13 +234,17 @@ def checked_setup(*, local_app_data=None, cache=None):
     return validate_setup(inspect_setup(local_app_data=local_app_data, cache=cache))
 
 
+def _read_receipt(plan):
+    path = _readiness_path(plan)
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
+        raise ValueError("missing receipt")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def validate_setup(plan):
     try:
         runtime._verified_runtime(runtime.runtime_directory(plan.local_app_data))
-        path = _readiness_path(plan)
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
-            raise ValueError("missing receipt")
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = _read_receipt(plan)
     except (runtime.RuntimeUnavailable, OSError, ValueError) as exc:
         raise SetupError("このPCでのAI動画の動作確認がまだ済んでいません。") from exc
     if data != _record_key(plan):

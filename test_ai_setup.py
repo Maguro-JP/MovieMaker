@@ -71,6 +71,55 @@ class SetupTest(unittest.TestCase):
         self.assertFalse(m._readiness_path(self.plan).exists())
 
 
+    def test_readiness_keeps_validated_gpu_when_free_memory_ranking_changes(self):
+        from types import SimpleNamespace
+        import hashlib
+        import json
+        import subprocess
+
+        # Both cards remain eligible; only which one has more free memory changes.
+        recorded = self.plan.device
+        competing_uuid = "GPU-11111111-2222-3333-4444-555555555555"
+        options = {"local_app_data": self.plan.local_app_data, "cache": self.plan.cache}
+        artifact = m.models.ModelFile("fixture.safetensors", 4, hashlib.sha256(b"test").hexdigest())
+        weights = m.models.snapshot_root(self.plan.cache) / artifact.path
+        weights.parent.mkdir(parents=True)
+        weights.write_bytes(b"test")
+        receipt = m._readiness_path(self.plan)
+        receipt.parent.mkdir(parents=True)
+
+        def scan(free, driver=recorded.driver):
+            return subprocess.CompletedProcess([], 0, stdout=(
+                f"{recorded.name}, {driver}, {recorded.uuid}, {recorded.memory_mib}, {free}\n"
+                f"other GPU, 580.01, {competing_uuid}, 12288, 11000\n"
+            ))
+
+        with mock.patch.object(m, "os", SimpleNamespace(name="nt")), \
+                mock.patch.object(m.platform, "machine", return_value="AMD64"), \
+                mock.patch.object(m, "_driver_tool", return_value="nvidia-smi"), \
+                mock.patch.object(m.subprocess, "run", return_value=scan(7500)) as query, \
+                mock.patch.object(m.runtime, "_verified_runtime"), \
+                mock.patch.object(m.models, "FILES", (artifact,)):
+            self.assertEqual(m.inspect_setup(**options).device.uuid, competing_uuid)
+            key = m._record_key(self.plan)
+            receipt.write_text(json.dumps(key), encoding="utf-8")
+            self.assertEqual(m.inspect_setup(**options).device.uuid, recorded.uuid)
+            self.assertEqual(m.checked_setup(**options).device.uuid, recorded.uuid)
+            with self.subTest("insufficient free memory"):
+                query.return_value = scan(7199)
+                self.assertEqual(m.inspect_setup(**options).device.uuid, competing_uuid)
+                with self.assertRaisesRegex(m.SetupError, "動作確認"):
+                    m.checked_setup(**options)
+            with self.subTest("updated driver"):
+                query.return_value = scan(7500, driver="581.02")
+                with self.assertRaisesRegex(m.SetupError, "動作確認"):
+                    m.checked_setup(**options)
+            with self.subTest("changed generation profile"):
+                query.return_value = scan(7500)
+                receipt.write_text(json.dumps({**key, "generation": {}}), encoding="utf-8")
+                with self.assertRaisesRegex(m.SetupError, "動作確認"):
+                    m.checked_setup(**options)
+
     def test_a_previous_receipt_cannot_claim_a_missing_model_is_usable(self):
         import json
         receipt = m._readiness_path(self.plan)
