@@ -8,8 +8,8 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QThread, QTimer, Signal, QSettings
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap
+from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QThread, QTimer, QUrl, Signal, QSettings
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QGridLayout,
     QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from .atelier import read_package
-from .atomic_output import atomic_output
+from .atomic_output import atomic_output, publish_new_file
 from .frames import Frame
 from .instruction import InstructionJob, Instructions, Request
 from .model_catalog_view import ModelCatalogView
@@ -28,6 +28,8 @@ from .playback import Playback
 from .pngcodec import read_png, write_png
 from .project import Project, Segment, load_project
 from .provider import load_original_frames
+from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, remember_video,
+                            save_suggestion, selected_mp4, video_folder)
 
 TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
 
@@ -104,7 +106,7 @@ class ExportJob(QThread):
                 transitions=self.project.transitions,
                 # 画面に配置した元絵をゲイン補正で塗り替えない。
                 flicker_fix=False,
-            ), suffix=".mp4")
+            ), suffix=".mp4", publish=publish_new_file)
         except Exception as exc:
             self.outcome.emit("", str(exc) or type(exc).__name__)
         else:
@@ -164,6 +166,8 @@ class Editor(QMainWindow):
         self.atelier_action = toolbar.addAction("AtelIerの工程を開く")
         self.atelier_action.triggered.connect(self.choose_atelier)
         project_menu.addActions([self.import_action, self.atelier_action])
+        project_menu.addSeparator()
+        self.video_folder_action = project_menu.addAction("動画の既定の保存先…", self.choose_video_folder)
         window_menu = self.menuBar().addMenu("ウィンドウ")
         help_menu = self.menuBar().addMenu("ヘルプ")
         self.model_location_action = help_menu.addAction("モデルの保存先")
@@ -268,7 +272,8 @@ class Editor(QMainWindow):
         action_layout.addWidget(self.export_button)
         action_layout.addWidget(self.progress)
         inspector_layout.addWidget(action_row)
-        self.instructions = Instructions()
+        self.instructions = Instructions(output_suggestion=lambda: save_suggestion(self._settings))
+        self.instructions.save_error.connect(self.export_error)
         self.instructions.requested.connect(self.start_instruction)
         self.instructions.stop_requested.connect(self.stop_instruction)
         self.edit_tabs = QTabWidget()
@@ -717,9 +722,11 @@ class Editor(QMainWindow):
         layout.addWidget(self.history_list, 1)
         self.history_button = QPushButton("選んだ動画を再生")
         self.history_button.clicked.connect(self.play_history)
-        self.history_list.currentRowChanged.connect(
-            lambda row: self.history_button.setEnabled(row >= 0))
+        self.history_folder_button = QPushButton("選んだ動画の保存先を開く")
+        self.history_folder_button.clicked.connect(self.open_history_folder)
+        self.history_list.currentRowChanged.connect(self._update_history_buttons)
         layout.addWidget(self.history_button)
+        layout.addWidget(self.history_folder_button)
         self._refresh_history()
         return widget
 
@@ -733,7 +740,19 @@ class Editor(QMainWindow):
             self.history_list.addItem(item)
         if self._history_records:
             self.history_list.setCurrentRow(0)
-        self.history_button.setEnabled(bool(self._history_records))
+        self._update_history_buttons(self.history_list.currentRow())
+
+    def _update_history_buttons(self, row):
+        self.history_button.setEnabled(row >= 0)
+        self.history_folder_button.setEnabled(row >= 0)
+
+    def open_history_folder(self):
+        row = self.history_list.currentRow()
+        if row < 0:
+            return
+        folder = existing_folder(Path(self._history_records[row]["path"]).parent)
+        if folder is None or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self.export_error("保存先のフォルダーを開けませんでした。")
 
     def play_history(self):
         row = self.history_list.currentRow()
@@ -803,12 +822,13 @@ class Editor(QMainWindow):
             self.statusBar().showMessage("動画を作成できませんでした。")
             self.export_error(error)
         elif path:
+            remember_video(self._settings, path)
             self._history_records = [{"path": path, "prompt": prompt}] + [
                 x for x in self._history_records if x["path"] != path][:29]
             self._settings.setValue("create/history", json.dumps(self._history_records, ensure_ascii=False))
             self._refresh_history()
             self._show_history(True)
-            self.statusBar().showMessage(f"作成しました: {Path(path).name}")
+            self.statusBar().showMessage(f"作成しました: {path}")
 
     def _output_controls(self):
         enabled = len(self.paths) >= 2 and self.job is None and self._instruction_job is None
@@ -837,10 +857,28 @@ class Editor(QMainWindow):
         self._preview_project = None
         self._output_controls()
 
+    def choose_video_folder(self):
+        selected = QFileDialog.getExistingDirectory(self, "動画の既定の保存先", str(video_folder(self._settings)))
+        if not selected:
+            return
+        folder = existing_folder(selected)
+        if folder is None:
+            self.export_error("保存先のフォルダーを確認できません。")
+            return
+        self._settings.setValue(DEFAULT_VIDEO_FOLDER, str(folder))
+        self.statusBar().showMessage(f"動画の既定の保存先: {folder}")
+
     def choose_export(self):
-        target, _ = QFileDialog.getSaveFileName(self, "書き出し先", "MovieMaker.mp4", "MP4 (*.mp4)")
+        target, _ = QFileDialog.getSaveFileName(
+            self, "動画を保存", save_suggestion(self._settings), "MP4 (*.mp4)",
+            options=QFileDialog.Option.DontConfirmOverwrite)
         if target:
-            self.export_to(target if target.lower().endswith(".mp4") else target + ".mp4")
+            try:
+                target = selected_mp4(target)
+            except FileExistsError as exc:
+                self.export_error(str(exc))
+                return
+            self.export_to(target)
 
     def export_to(self, path):
         if self.job is not None or self._instruction_job is not None or len(self.paths) < 2:
@@ -881,6 +919,7 @@ class Editor(QMainWindow):
             self.statusBar().showMessage("書き出しに失敗しました。")
             self.export_error(error)
         else:
+            remember_video(self._settings, path)
             self.statusBar().showMessage(f"書き出しました: {path}")
 
     def preview_error(self, error):
