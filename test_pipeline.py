@@ -290,3 +290,35 @@ class MakeFromKeyframesValidationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OriginalCanvasTest(unittest.TestCase):
+    def test_smaller_requested_width_never_reduces_original(self):
+        from pathlib import Path
+        from moviemaker.pngcodec import write_png
+
+        # Uneven high-frequency colors prove the interior did not get
+        # resampled. One requested axis is smaller and the other is larger.
+        w, h = 65, 49
+        raw = bytes((13 * x + 61 * y + 29 * c) % 256
+                    for y in range(h) for x in range(w) for c in range(3))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "native.png"
+            out = Path(tmp) / "video.mp4"
+            write_png(str(path), w, h, raw)
+            before = path.read_bytes()
+            result = make_animation("元絵のカメラを動かす", str(out),
+                                    source_path=str(path), width=31, height=72,
+                                    seconds=1, fps=8)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertTrue(out.read_bytes())
+            f = result.thumbnail
+            self.assertEqual((f.width, f.height), (66, 72))
+            # Left edge stays x=0; extra width is fully outside the original.
+            top = (f.height - h) // 2
+            interior = b"".join(bytes(f.data[y*f.width*3:(y*f.width+w)*3])
+                                for y in range(top, top+h))
+            self.assertEqual(interior, raw)
+            self.assertEqual(f.pixel(0, 0), f.pixel(0, top))
+            self.assertEqual(f.pixel(w, top), f.pixel(w-1, top))
+            self.assertEqual(f.pixel(w, 71), f.pixel(w-1, top+h-1))

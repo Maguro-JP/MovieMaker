@@ -183,15 +183,35 @@ def contain(frame: Frame, width: int, height: int) -> Frame:
         else:
             w, h = max(1, round(frame.width * height / frame.height)), height
         frame = resize(frame, w, h)
+    return pad_original(frame, width, height)
+
+
+def pad_original(frame: Frame, width: int, height: int, *, edge: bool = False) -> Frame:
+    """Copy the unscaled RGB original to the center; only paint outside it."""
+    if (width < frame.width or height < frame.height or frame.width < 1 or frame.height < 1):
+        raise ValueError("元画像は縮小・切り抜きしません。元画像全体が収まる大きさを指定してください。")
     if (frame.width, frame.height) == (width, height):
         return frame.copy()
-    result = solid(width, height, (0, 0, 0))
-    left = (width - frame.width) // 2
+    left, right = (width - frame.width) // 2, (width - frame.width + 1) // 2
     top = (height - frame.height) // 2
-    row_bytes = frame.width * 3
+    row_bytes, output_stride = frame.width * 3, width * 3
+    result = solid(width, height, (0, 0, 0))
     for y in range(frame.height):
-        offset = ((y + top) * width + left) * 3
-        result.data[offset:offset + row_bytes] = frame.data[y * row_bytes:(y + 1) * row_bytes]
+        row = frame.data[y * row_bytes:(y + 1) * row_bytes]
+        offset = (y + top) * output_stride
+        if edge:
+            result.data[offset:offset + output_stride] = row[:3] * left + row + row[-3:] * right
+        else:
+            offset += left * 3
+            result.data[offset:offset + row_bytes] = row
+    if edge:
+        end = top + frame.height
+        first = result.data[top * output_stride:(top + 1) * output_stride]
+        last = result.data[(end - 1) * output_stride:end * output_stride]
+        for y in range(top):
+            result.data[y * output_stride:(y + 1) * output_stride] = first
+        for y in range(end, height):
+            result.data[y * output_stride:(y + 1) * output_stride] = last
     return result
 
 

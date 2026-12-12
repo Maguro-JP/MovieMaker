@@ -14,10 +14,10 @@ import tempfile
 from dataclasses import dataclass, field
 
 from . import colorgrade, flicker, inbetween
-from .frames import Frame, contain
+from .frames import Frame, pad_original
 from .pngcodec import read_png
 from .presets import DEFAULT_PRESET, resolve_preset
-from .provider import (KeyframeProvider, ProceduralProvider, load_source,
+from .provider import (KeyframeProvider, ProceduralProvider,
                        source_camera_frame, source_camera_frames)
 
 
@@ -306,11 +306,13 @@ def make_animation(instruction: str, out_path: str,
     の平均だけを集めてから作り直す）ので、一括経路とフレーム列は
     一致する。元絵 1 枚のカメラ経路は「絵そのものは加工しない」
     経路なので、補正の対象外。
-    preserve_source_size=True は元絵の実寸を動画に使う。コーデックに
-    必要な余白以外は足さず、幅・高さの指定より優先する。
+    元絵は縮小せず、指定のキャンバスが小さい場合は実寸まで広げる。
+    preserve_source_size=True は幅・高さの指定自体を使わず元絵を優先し、
+    符号化に必要な余白以外は足さない。カメラ演出の処理とは独立している。
     motion_radius は動き推定の探索半径の上書き（None = 従来どおり）。
     """
     native_source = None
+    extend_outer_edge = False
     auto_kw = _auto_kwargs(motion_radius)
     if not instruction or not instruction.strip():
         raise ValueError("指示が空です")
@@ -324,10 +326,17 @@ def make_animation(instruction: str, out_path: str,
         raise ValueError(f"fps は {MAX_FPS} までです")
     if source_path is not None and not os.path.isfile(source_path):
         raise ValueError(f"元絵が見つかりません: {source_path}")
-    if source_path is not None and preserve_source_size:
+    if source_path is not None:
+        if not preserve_source_size and (width < 1 or height < 1):
+            raise ValueError("大きさは正の数で指定してください")
         w, h, pixels = read_png(source_path)
+        if preserve_source_size:
+            width, height = w, h
+        else:
+            width, height = max(width, w), max(height, h)
+            extend_outer_edge = width > w or height > h
         # yuv420p が必要とする偶数寸法と最小サイズは、ピクセルを拡大せず余白で満たす。
-        width, height = max(16, w + w % 2), max(16, h + h % 2)
+        width, height = max(16, width + width % 2), max(16, height + height % 2)
         native_source = Frame(w, h, pixels)
     if width < 16 or height < 16:
         raise ValueError("大きさが小さすぎます")
@@ -347,9 +356,8 @@ def make_animation(instruction: str, out_path: str,
 
 
     source: Frame | None = None
-    if source_path is not None:
-        source = (contain(native_source, width, height) if native_source is not None
-                  else load_source(source_path, width, height))
+    if native_source is not None:
+        source = pad_original(native_source, width, height, edge=extend_outer_edge)
         report(Stage("元絵", f"{source_path} を基準の絵にしました"))
     thumbnail = provider.thumbnail(instruction, width, height, source)
     if thumbnail.width != width or thumbnail.height != height:

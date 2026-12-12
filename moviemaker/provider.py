@@ -18,7 +18,7 @@ import math
 import random
 from typing import Protocol
 
-from .frames import (Frame, contain, fill_circle, fill_rect, solid,
+from .frames import (Frame, contain, pad_original, fill_circle, fill_rect, solid,
                      vertical_gradient, zoom_crop, zoom_crop_fast)
 from .pngcodec import read_png
 
@@ -42,6 +42,35 @@ def load_source(path: str, width: int, height: int) -> Frame:
     """元絵を読み、縦横比を保って指定の動画キャンバスへ収める。"""
     w, h, rgb = read_png(path)
     return contain(Frame(w, h, rgb), width, height)
+
+
+def native_canvas(sizes, width=None, height=None):
+    """Grow each axis to contain all sources, then align for MP4."""
+    from .pipeline import MAX_WIDTH, MAX_HEIGHT
+    dimensions = tuple(sizes)
+    if not dimensions:
+        raise ValueError("元画像がありません")
+    if any(type(v) is not int or v <= 0 for v in (width, height) if v is not None):
+        raise ValueError("出力の幅と高さは正の整数で指定してください")
+    def align(size):
+        return max(16, size + size % 2)
+    width = align(max(width or 0, *(w for w, _h in dimensions)))
+    height = align(max(height or 0, *(h for _w, h in dimensions)))
+    if width > MAX_WIDTH or height > MAX_HEIGHT:
+        raise ValueError(f"元画像を縮めず書き出せる大きさは {MAX_WIDTH}×{MAX_HEIGHT} までです")
+    return width, height
+
+
+def read_original(path):
+    w, h, pixels = read_png(path)
+    return Frame(w, h, pixels)
+
+
+def load_original_frames(paths, width=None, height=None):
+    """Opaque RGB originals plus exterior only; never resample the source."""
+    frames = [read_original(p) for p in paths]
+    canvas = native_canvas(((fr.width, fr.height) for fr in frames), width, height)
+    return [pad_original(fr, *canvas, edge=True) for fr in frames]
 
 
 def _pick_color(instruction: str, default: tuple[int, int, int]) -> tuple[int, int, int]:

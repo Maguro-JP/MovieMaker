@@ -15,8 +15,8 @@ import json
 import os
 from dataclasses import dataclass
 
-from .frames import Frame
-from .provider import load_source
+from .frames import Frame, pad_original
+from .provider import load_source, native_canvas, read_original
 
 FORMAT = "atelier.keyframes.v1"
 
@@ -113,17 +113,32 @@ class AtelierProvider:
 
     name = "atelier"
 
-    def __init__(self, folder: str):
+    def __init__(self, folder: str, *, preserve_originals=False):
         self.package = read_package(folder)
+        self._originals = None
+        if preserve_originals:
+            self._originals = [read_original(p) for p in self.package.paths()]
+            actual = (self._originals[-1].width, self._originals[-1].height)
+            if actual != self.package.size or any(
+                    (fr.width, fr.height) != actual for fr in self._originals):
+                raise ValueError("AtelIer の工程・完成画像・manifest の元寸が一致しません")
+
         self._loaded: dict[tuple[int, int], list[Frame]] = {}
+
+    def canvas(self, width=None, height=None):
+        return native_canvas((self.package.size,), width, height)
 
     def _load(self, width: int, height: int) -> list[Frame]:
         # thumbnail() と keyframes() の両方から呼ばれるため、同じ大きさの
         # 読み直しはしない（一度読んだ絵を使い回す）。
         key = (width, height)
         if key not in self._loaded:
-            self._loaded[key] = [load_source(p, width, height)
-                                 for p in self.package.paths()]
+            if self._originals is not None:
+                self._loaded[key] = [pad_original(fr, width, height, edge=True)
+                                     for fr in self._originals]
+            else:
+                self._loaded[key] = [load_source(p, width, height)
+                                     for p in self.package.paths()]
         return self._loaded[key]
 
     def thumbnail(self, instruction: str, width: int, height: int,

@@ -1,13 +1,11 @@
 """コマンドライン入口（moviemaker/__main__.py）。
 
-AtelIer 経路の大きさの扱いを確かめる。一式の大きさが奇数のとき、
-黙って 1 画素切り捨てて偶数化せず、そのまま pipeline に渡す
-（偶数でない大きさは pipeline が理由つきの ValueError で弾く。
-他の経路と同じ扱いにそろえる）。
+AtelIer原画の奇数寸法は切り捨てず、出力に外側の1画素だけを足す。
 """
 import contextlib
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -24,8 +22,13 @@ class _FakePackage:
 
 
 class _FakeProvider:
-    def __init__(self, folder):
+    def __init__(self, folder, *, preserve_originals):
+        assert preserve_originals
         self.package = _FakePackage()
+
+    def canvas(self, width, height):
+        from moviemaker.provider import native_canvas
+        return native_canvas((self.package.size,), width, height)
 
 
 class AtelierSizePassthroughTest(unittest.TestCase):
@@ -46,20 +49,26 @@ class AtelierSizePassthroughTest(unittest.TestCase):
                     mock.patch.object(mm_main, "make_animation", fake_make):
                 rc = mm_main.main(["--atelier", td, "-o", os.path.join(td, "v.mp4")])
         self.assertEqual(rc, 0)
-        self.assertEqual(captured.get("width"), 65)
-        self.assertEqual(captured.get("height"), 49)
+        self.assertEqual(captured.get("width"), 66)
+        self.assertEqual(captured.get("height"), 50)
+        self.assertFalse(captured.get("flicker_fix"))
 
-    def test_odd_package_size_fails_with_reason_not_silent_shrink(self):
-        # 実物の pipeline は偶数でない大きさを ValueError で弾く。
-        # CLI はそれを「失敗: 理由」として返し、黙って縮めた動画は作らない。
+    def test_odd_package_size_pads_and_does_not_write_to_the_package(self):
+        from pathlib import Path
+        from moviemaker.pipeline import find_ffmpeg
+        from test_atelier import write_package
         with tempfile.TemporaryDirectory() as td:
-            pkg_dir = os.path.join(td, "pkg")
-            from test_atelier import write_package
-            write_package(pkg_dir, size=(65, 49))
-            out = os.path.join(td, "v.mp4")
-            rc = mm_main.main(["--atelier", pkg_dir, "-o", out])
-            self.assertEqual(rc, 1)
-            self.assertFalse(os.path.exists(out))
+            pkg = Path(td) / "pkg"
+            write_package(str(pkg), size=(65, 49))
+            before = {f.name: f.read_bytes() for f in pkg.iterdir()}
+            out = Path(td) / "v.mp4"
+            rc = mm_main.main(["--atelier", str(pkg), "-o", str(out), "--seconds", "1", "--fps", "8"])
+            self.assertEqual(rc, 0)
+            decoded = subprocess.run([find_ffmpeg(), "-nostdin", "-v", "error", "-i", str(out),
+                                      "-frames:v", "1", "-threads:v", "1", "-f", "rawvideo",
+                                      "-pix_fmt", "rgb24", "pipe:1"], capture_output=True, check=True)
+            self.assertEqual(len(decoded.stdout), 66*50*3)
+            self.assertEqual({f.name: f.read_bytes() for f in pkg.iterdir()}, before)
 
 
 class AiOnlyOptionsTest(unittest.TestCase):

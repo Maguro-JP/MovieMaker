@@ -72,3 +72,26 @@ class ResizeZoomValidationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPadOriginal(unittest.TestCase):
+    def test_outer_fill_never_touches_native_pixels_or_source(self):
+        from moviemaker.frames import Frame, pad_original
+        native = Frame(3, 2, bytes(range(18)))
+        for edge in (False, True):
+            with self.subTest(edge=edge):
+                before = bytes(native.data)
+                work = pad_original(native, 8, 5, edge=edge)
+                self.assertEqual((work.width, work.height), (8, 5))
+                for x in range(8):
+                    for y in range(5):
+                        if 2 <= x < 5 and 1 <= y < 3:
+                            self.assertEqual(work.pixel(x, y), native.pixel(x-2, y-1))
+                        elif edge:
+                            self.assertEqual(work.pixel(x, y),
+                                             native.pixel(max(0, min(2, x-2)), max(0, min(1, y-1))))
+                        else:
+                            self.assertEqual(work.pixel(x, y), (0, 0, 0))
+                self.assertEqual(bytes(native.data), before)
+        with self.assertRaisesRegex(ValueError, "縮小"):
+            pad_original(native, 2, 5)
