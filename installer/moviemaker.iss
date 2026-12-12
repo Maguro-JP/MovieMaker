@@ -3,7 +3,7 @@
 ; 使い方:
 ;   PyInstaller のビルド成果物 (dist\MovieMaker\ 一式) がある状態で、
 ;   リポジトリのルートから次のようにコンパイルする。
-;     ISCC.exe /DMyAppVersion=1.3.0 installer\moviemaker.iss
+;     ISCC.exe /DMyAppVersion=1.3.1 installer\moviemaker.iss
 ;   成果物は dist-installer\MovieMaker-Setup-<版>.exe になる。
 ;
 ; 版番号はワークフロー (release-windows.yml) がパッケージの
@@ -11,8 +11,7 @@
 ; 未指定のときの既定値は下の #ifndef 側で、版を上げたら
 ; ここも合わせて直すこと。
 ;
-; 中身は zip 版 (MovieMaker-<tag>-windows.zip) と同じ PyInstaller の
-; onedir 一式で、インストール先が Program Files になる点だけが違う。
+; PyInstaller の onedir 一式を Program Files に配置する。
 ; 同梱 ffmpeg (imageio-ffmpeg の静的バイナリ) は
 ; dist\MovieMaker\_internal\imageio_ffmpeg\binaries\ の中にあり、
 ; [Files] の再帰コピーでそのまま入る。find_ffmpeg() はパッケージ
@@ -27,7 +26,7 @@
 
 #define MyAppName "MovieMaker"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.0"
+  #define MyAppVersion "1.3.1"
 #endif
 #define MyAppPublisher "Maguro-JP"
 #define MyAppExeName "MovieMaker.exe"
