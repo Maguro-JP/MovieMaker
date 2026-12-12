@@ -1,6 +1,5 @@
 """ネイティブ編集画面の指示欄と、簡易動画とアプリ専用の動画AIエンジンの接続。"""
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import threading
 
@@ -10,7 +9,8 @@ from PySide6.QtWidgets import (
     QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
-from .atomic_output import atomic_output
+from .atomic_output import atomic_output, publish_new_file
+from .save_location import selected_mp4
 from .media_check import require_decodable_video
 from .pipeline import make_animation
 from .ai_setup import checked_setup
@@ -52,7 +52,7 @@ class InstructionJob(QThread):
         return True
 
     def _rename(self, source, destination):
-        os.replace(source, destination)
+        publish_new_file(source, destination)
 
     def _commit(self, source, destination):
         # 停止と保存確定のどちらを先に受け付けたか、短いロックで一度だけ決める。
@@ -119,9 +119,11 @@ class InstructionJob(QThread):
 class Instructions(QWidget):
     requested = Signal(object)
     stop_requested = Signal()
+    save_error = Signal(str)
 
-    def __init__(self):
+    def __init__(self, output_suggestion=None):
         super().__init__()
+        self.output_suggestion = output_suggestion or (lambda: "MovieMaker.mp4")
         self.reference = None
         self.native_video = False
         outer = QVBoxLayout(self)
@@ -269,9 +271,13 @@ class Instructions(QWidget):
         prompt = self.prompt.toPlainText().strip()
         if not prompt or self.running:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "動画の保存先", "MovieMaker.mp4", "MP4 (*.mp4)")
+        path, _ = QFileDialog.getSaveFileName(self, "動画を保存", self.output_suggestion(), "MP4 (*.mp4)",
+                                               options=QFileDialog.Option.DontConfirmOverwrite)
         if path:
-            if not path.lower().endswith(".mp4"):
-                path += ".mp4"
+            try:
+                path = selected_mp4(path)
+            except FileExistsError as exc:
+                self.save_error.emit(str(exc))
+                return
             self.requested.emit(Request(prompt, None if self.native_video else self.reference,
                                         self.seconds.value(), self.fps.value(), path, self.native_video))

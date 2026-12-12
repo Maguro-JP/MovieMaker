@@ -62,6 +62,80 @@ class TestDesktop(unittest.TestCase):
             time.sleep(0.01)
         self.assertIsNone(self.w.job)
 
+    def test_both_mp4_dialogs_share_explicit_and_recent_folder_without_writing(self):
+        from moviemaker.save_location import DEFAULT_VIDEO_FOLDER, RECENT_VIDEO_FOLDER
+        w = self.w
+        actual = self.root / "前回の動画"
+        picked = self.root / "動画の場所"
+        actual.mkdir()
+        picked.mkdir()
+        settings = w._settings
+        settings.setValue(RECENT_VIDEO_FOLDER, str(actual))
+        w.instructions.prompt.setPlainText("ファイル名に載せない指示")
+        with patch.object(QFileDialog, "getSaveFileName", return_value=("", "")) as dialog:
+            w.instructions.choose_output()
+            w.choose_export()
+        for call in dialog.call_args_list:
+            initial = Path(call.args[2])
+            self.assertEqual(initial.parent, actual)
+            self.assertRegex(initial.name, r"^MovieMaker_\d{8}_\d{6}\.mp4$")
+            self.assertNotIn(w.instructions.prompt.toPlainText(), initial.name)
+        self.assertEqual(list(actual.iterdir()), [])
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=str(picked)):
+            w.video_folder_action.trigger()
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=""):
+            w.video_folder_action.trigger()
+        self.assertEqual(settings.value(DEFAULT_VIDEO_FOLDER, type=str), str(picked))
+        settings.sync()
+        reopened = Editor()
+        self.addCleanup(reopened.close)
+        with patch.object(QFileDialog, "getSaveFileName", return_value=("", "")) as dialog:
+            reopened.choose_export()
+        self.assertEqual(Path(dialog.call_args.args[2]).parent, picked)
+        picked.rmdir()
+        with patch.object(QFileDialog, "getSaveFileName", return_value=("", "")) as dialog:
+            reopened.choose_export()
+        self.assertEqual(Path(dialog.call_args.args[2]).parent, actual)
+        self.assertEqual(settings.value(RECENT_VIDEO_FOLDER, type=str), str(actual))
+
+    def test_extensionless_conflict_is_rejected_in_both_dialogs_before_rendering(self):
+        target = self.root / "同名.mp4"
+        target.write_bytes(b"already here")
+        self.w.instructions.prompt.setPlainText("上書きしない")
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(target.with_suffix("")), "")), \
+                patch("moviemaker.desktop.QMessageBox.warning") as warning:
+            self.w.instructions.choose_output()
+            self.w.choose_export()
+        self.assertEqual(warning.call_count, 2)
+        for call in warning.call_args_list:
+            self.assertIn("上書きしません", call.args[2])
+        self.assertIsNone(self.w._instruction_job)
+        self.assertIsNone(self.w.job)
+        self.assertEqual(target.read_bytes(), b"already here")
+
+    def test_real_created_video_updates_recent_folder_and_history_opens_it(self):
+        from moviemaker.save_location import DEFAULT_VIDEO_FOLDER, RECENT_VIDEO_FOLDER
+        folder = self.root / "実際の保存先"
+        folder.mkdir()
+        output = folder / "自由に編集した名前.mp4"
+        w = self.w
+        w.instructions.prompt.setPlainText(PROMPT)
+        w.instructions.seconds.setValue(1)
+        w.instructions.fps.setValue(8)
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(output), "")):
+            QTest.mouseClick(w.instructions.run_button, Qt.MouseButton.LeftButton)
+        deadline = time.monotonic() + 18
+        while w._instruction_job is not None and time.monotonic() < deadline:
+            QTest.qWait(20)
+        self.assertIsNone(w._instruction_job)
+        self.assertEqual(output.read_bytes()[4:8], b"ftyp")
+        self.assertEqual(w._settings.value(RECENT_VIDEO_FOLDER, type=str), str(folder))
+        self.assertIsNone(w._settings.value(DEFAULT_VIDEO_FOLDER))
+        self.assertEqual(w._history_records[0]["path"], str(output))
+        with patch("moviemaker.desktop.QDesktopServices.openUrl", return_value=True) as open_url:
+            w.history_folder_button.click()
+            self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), folder)
+
     def test_model_location_menu_shows_path_without_starting_download(self):
         with patch("moviemaker.desktop.shared_hub_dir", return_value=r"E:\LLM\huggingface"), \
                 patch("moviemaker.desktop.QMessageBox") as box:
@@ -185,8 +259,7 @@ class TestDesktop(unittest.TestCase):
         self.w.add_frames([str(source) for source in sources])
         self.w.transition.setCurrentIndex(self.w.transition.findData("cut"))
         state = self.w._project()
-        dest = self.root / "existing.mp4"
-        dest.write_bytes(b"untouched")
+        dest = self.root / "mixed-output.mp4"
         errors = []
         with patch.object(self.w, "preview_error", side_effect=errors.append), \
                 patch.object(self.w, "export_error", side_effect=errors.append), \

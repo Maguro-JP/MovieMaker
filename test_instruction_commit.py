@@ -57,6 +57,7 @@ class InstructionCommitTest(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), self.prior)
 
     def test_after_commit_decision_stop_cannot_claim_success(self):
+        self.target.unlink()
         rename = self.job._rename
         accepted = []
         def already_committing(src, dest):
@@ -67,6 +68,20 @@ class InstructionCommitTest(unittest.TestCase):
         self.assertEqual(accepted, [False])
         self.assertEqual(self.results, [(str(self.target), "", False)])
         self.assertEqual(self.target.read_bytes()[4:8], b"ftyp")
+
+
+    def test_another_writer_creating_output_at_commit_is_not_clobbered(self):
+        self.target.unlink()
+        rename = self.job._rename
+        def create_conflict(src, dest):
+            Path(dest).write_bytes(b"other writer")
+            return rename(src, dest)
+        with patch.object(self.job, "_rename", side_effect=create_conflict):
+            self.job.run()
+        self.assertEqual(self.target.read_bytes(), b"other writer")
+        self.assertEqual(self.results[-1][0], "")
+        self.assertIn("上書きしません", self.results[-1][1])
+        self.assertFalse(list(self.target.parent.glob(".moviemaker-*")))
 
 
 if __name__ == "__main__":
