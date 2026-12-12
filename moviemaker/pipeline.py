@@ -14,7 +14,8 @@ import tempfile
 from dataclasses import dataclass, field
 
 from . import colorgrade, flicker, inbetween
-from .frames import Frame
+from .frames import Frame, contain
+from .pngcodec import read_png
 from .presets import DEFAULT_PRESET, resolve_preset
 from .provider import (KeyframeProvider, ProceduralProvider, load_source,
                        source_camera_frame, source_camera_frames)
@@ -289,7 +290,7 @@ def make_animation(instruction: str, out_path: str,
                    crf: int = DEFAULT_CRF,
                    flicker_fix: bool = True,
                    motion_radius: int | None = None,
-                   on_stage=None) -> Result:
+                   on_stage=None, *, preserve_source_size: bool = False) -> Result:
     """指示から動画を作る。元絵があればその絵に合わせ、無ければサムネから。
 
     segmented=True なら区間ごとに生成して 1 本のエンコードの流れへ
@@ -305,8 +306,11 @@ def make_animation(instruction: str, out_path: str,
     の平均だけを集めてから作り直す）ので、一括経路とフレーム列は
     一致する。元絵 1 枚のカメラ経路は「絵そのものは加工しない」
     経路なので、補正の対象外。
+    preserve_source_size=True は元絵の実寸を動画に使う。コーデックに
+    必要な余白以外は足さず、幅・高さの指定より優先する。
     motion_radius は動き推定の探索半径の上書き（None = 従来どおり）。
     """
+    native_source = None
     auto_kw = _auto_kwargs(motion_radius)
     if not instruction or not instruction.strip():
         raise ValueError("指示が空です")
@@ -318,6 +322,13 @@ def make_animation(instruction: str, out_path: str,
         raise ValueError(f"長さは {MAX_SECONDS:.0f} 秒までです")
     if fps > MAX_FPS:
         raise ValueError(f"fps は {MAX_FPS} までです")
+    if source_path is not None and not os.path.isfile(source_path):
+        raise ValueError(f"元絵が見つかりません: {source_path}")
+    if source_path is not None and preserve_source_size:
+        w, h, pixels = read_png(source_path)
+        # yuv420p が必要とする偶数寸法と最小サイズは、ピクセルを拡大せず余白で満たす。
+        width, height = max(16, w + w % 2), max(16, h + h % 2)
+        native_source = Frame(w, h, pixels)
     if width < 16 or height < 16:
         raise ValueError("大きさが小さすぎます")
     if width > MAX_WIDTH or height > MAX_HEIGHT:
@@ -337,9 +348,8 @@ def make_animation(instruction: str, out_path: str,
 
     source: Frame | None = None
     if source_path is not None:
-        if not os.path.isfile(source_path):
-            raise ValueError(f"元絵が見つかりません: {source_path}")
-        source = load_source(source_path, width, height)
+        source = (contain(native_source, width, height) if native_source is not None
+                  else load_source(source_path, width, height))
         report(Stage("元絵", f"{source_path} を基準の絵にしました"))
     thumbnail = provider.thumbnail(instruction, width, height, source)
     if thumbnail.width != width or thumbnail.height != height:
@@ -384,7 +394,7 @@ def make_animation(instruction: str, out_path: str,
                 # 元絵経路も、部分ファイル＋連結では継ぎ目で画が跳ぶ
                 # ため、区間ごとに作って 1 本の流れへ流す
                 # （_FrameSink の説明と実測を参照）。
-                step = 96
+                step = max(1, min(96, SPLIT_THRESHOLD_BYTES // (width * height * 3)))
                 chunks = 0
                 sink = _open_sink(out_path, width, height, fps, crf=crf)
                 try:

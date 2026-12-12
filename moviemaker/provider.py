@@ -18,7 +18,7 @@ import math
 import random
 from typing import Protocol
 
-from .frames import (Frame, fill_circle, fill_rect, resize, solid,
+from .frames import (Frame, contain, fill_circle, fill_rect, solid,
                      vertical_gradient, zoom_crop, zoom_crop_fast)
 from .pngcodec import read_png
 
@@ -39,9 +39,9 @@ class KeyframeProvider(Protocol):
 
 
 def load_source(path: str, width: int, height: int) -> Frame:
-    """元絵を読み、動画の大きさに合わせて返す。"""
+    """元絵を読み、縦横比を保って指定の動画キャンバスへ収める。"""
     w, h, rgb = read_png(path)
-    return resize(Frame(w, h, rgb), width, height)
+    return contain(Frame(w, h, rgb), width, height)
 
 
 def _pick_color(instruction: str, default: tuple[int, int, int]) -> tuple[int, int, int]:

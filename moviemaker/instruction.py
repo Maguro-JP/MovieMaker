@@ -78,7 +78,8 @@ class InstructionJob(QThread):
                 self.stage.emit("準備", "元絵と指示を確認しています。")
                 result = make_animation(req.prompt, tmp, source_path=req.source,
                                         seconds=req.seconds, fps=req.fps,
-                                        width=320, height=180, on_stage=self._stage)
+                                        width=320, height=180, on_stage=self._stage,
+                                        preserve_source_size=True)
                 self._check()
                 self.stage.emit("確認", "書き出した動画をデコードしています。")
                 require_decodable_video(tmp)
