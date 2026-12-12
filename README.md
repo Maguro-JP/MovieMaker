@@ -197,7 +197,7 @@ AI に任せず、人が自分で作ることもできる。
 
 ## 配布物
 
-現在の版は 1.3.3 です。Release には Windows 用のインストーラー
+現在の版は 1.3.4 です。Release には Windows 用のインストーラー
 （MovieMaker-Setup-<版>.exe）を添付します。Windows のポータブル ZIP は
 しばらく新規配布しません。公開済みの版は変更しません。
 ソースから CLI/Web 用の ZIP が必要な場合は `python3 build_release.py` で作れます。

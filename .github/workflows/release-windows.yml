@@ -87,7 +87,7 @@ jobs:
       - name: Desktop editing tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest -v test_desktop test_model_paths test_video_preflight
+        run: python -m unittest -v test_desktop test_instruction_commit test_model_paths test_video_preflight
 
       - name: Smoke check the packaged native window
         env:
