@@ -8,12 +8,12 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import QSize, Qt, QThread, Signal, QSettings
+from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QThread, QTimer, Signal, QSettings
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QGridLayout,
     QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTabWidget,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -32,7 +32,16 @@ TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カ�
 
 STYLE = """
 QWidget { background:#151922; color:#e6ebf4; font-size:13px; }
-QToolBar { background:#1b202b; border:0; padding:6px; spacing:7px; }
+QMenuBar, QToolBar {
+  background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #111214,stop:1 #1c1d22);
+  padding:4px 6px;
+}
+QMenuBar { border-bottom:2px solid #2c2d33; }
+QMenuBar::item { padding:4px 10px; border-radius:5px; }
+QMenu { background:#1d1e22; border:1px solid #3a3b42; padding:5px; }
+QMenu::item { padding:5px 20px; border-radius:5px; }
+QMenuBar::item:selected, QMenu::item:selected { background:#3a3b42; }
+QToolBar { border:0; spacing:7px; }
 QToolButton { padding:5px 11px; border-radius:5px; }
 QToolButton:hover, QPushButton:hover { background:#323b52; }
 QPushButton, QSpinBox, QDoubleSpinBox, QComboBox {
@@ -47,7 +56,15 @@ QLabel#preview { background:#0e1118; border:1px solid #30384a; border-radius:8px
 QListWidget { background:#10151e; border:1px solid #2b3548; border-radius:7px; outline:none; padding:4px; }
 QListWidget::item { padding:5px; border:2px solid transparent; border-radius:5px; }
 QListWidget::item:selected { background:#303653; border-color:#9c93ff; color:#fff; }
-QSplitter::handle { background:#232a37; }
+QDockWidget::title {
+  background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #111214,stop:1 #20252e);
+  padding:6px 7px; border-bottom:2px solid #353f52; font-weight:bold;
+}
+QTabWidget::pane { border:1px solid #354055; }
+QTabBar::tab { background:#1c2331; padding:6px 12px; color:#b7c1d1; }
+QTabBar::tab:selected { background:#303949; color:#fff; border-bottom:2px solid #a9a1ff; }
+QMainWindow::separator, QSplitter::handle { background:#283246; }
+QMainWindow::separator:hover, QSplitter::handle:hover { background:#8279dd; }
 QStatusBar { background:#1a202b; }
 """
 
@@ -98,6 +115,9 @@ def _label(text: str, name: str = "") -> QLabel:
 
 
 class Editor(QMainWindow):
+    _LAYOUT_KEY = "workspace/docks-v1"
+    _LAYOUT_VERSION = 1
+
     def __init__(self, settings=None):
         super().__init__()
         self.paths: list[str] = []
@@ -117,10 +137,11 @@ class Editor(QMainWindow):
         self._picture = QPixmap()
         self._created_preview = QPixmap()
         self.resize(1160, 760)
-        self.setMinimumSize(840, 575)
+        self.setMinimumSize(700, 470)
         self.setStyleSheet(STYLE)
 
         toolbar = self.addToolBar("プロジェクト")
+        toolbar.setObjectName("movie-project-toolbar")
         toolbar.setMovable(False)
         project_menu = self.menuBar().addMenu("ファイル")
         for title, shortcut, callback in (
@@ -146,17 +167,16 @@ class Editor(QMainWindow):
         self.model_catalog_action = help_menu.addAction("モデル一覧…")
         self.model_catalog_action.triggered.connect(self.show_model_catalog)
 
-        main = QSplitter(Qt.Orientation.Vertical)
-        top = QSplitter(Qt.Orientation.Horizontal)
-        self.setCentralWidget(main)
-        main.setChildrenCollapsible(False)
-        top.setChildrenCollapsible(False)
-        main.addWidget(top)
+        area = Qt.DockWidgetArea
+        self.setDockOptions(QMainWindow.DockOption.AllowTabbedDocks |
+                            QMainWindow.DockOption.AllowNestedDocks |
+                            QMainWindow.DockOption.GroupedDragging)
+        self.setTabPosition(area.AllDockWidgetAreas, QTabWidget.TabPosition.North)
+        self.setCorner(Qt.Corner.BottomRightCorner, area.RightDockWidgetArea)
 
         assets = QWidget()
         asset_layout = QVBoxLayout(assets)
         asset_layout.setContentsMargins(16, 15, 12, 12)
-        asset_layout.addWidget(_label("01  素材", "eyebrow"))
         asset_layout.addWidget(_label("キーフレーム", "heading"))
         self.assets = QListWidget(objectName="assets")
         self.assets.setIconSize(QSize(54, 34))
@@ -164,12 +184,11 @@ class Editor(QMainWindow):
         asset_help = _label("PNG、またはAtelIerの工程を追加できます。", "muted")
         asset_help.setWordWrap(True)
         asset_layout.addWidget(asset_help)
-        top.addWidget(assets)
+        self.assets_dock = self._panel("素材", "movie-assets", assets, area.LeftDockWidgetArea)
 
         viewer = QWidget()
         view_layout = QVBoxLayout(viewer)
-        view_layout.setContentsMargins(12, 15, 12, 12)
-        view_layout.addWidget(_label("02  モニター", "eyebrow"))
+        view_layout.setContentsMargins(12, 8, 12, 4)
         title_row = QHBoxLayout()
         title_row.addWidget(_label("キーフレームのプレビュー", "heading"))
         title_row.addStretch()
@@ -178,16 +197,16 @@ class Editor(QMainWindow):
         view_layout.addLayout(title_row)
         self.preview = _label("PNGを追加すると、ここに表示されます。", "preview")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumSize(270, 145)
+        self.preview.setMinimumSize(150, 112)
+        self.preview.installEventFilter(self)
         self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         view_layout.addWidget(self.preview, 1)
-        top.addWidget(viewer)
+        self.setCentralWidget(viewer)
 
         inspector = QWidget()
         right = QVBoxLayout(inspector)
         right.setContentsMargins(12, 15, 16, 6)
         right.setSpacing(5)
-        right.addWidget(_label("03  インスペクター", "eyebrow"))
         right.addWidget(_label("選択区間", "heading"))
         self.segment_label = _label("区間なし", "muted")
         right.addWidget(self.segment_label)
@@ -252,39 +271,27 @@ class Editor(QMainWindow):
         self.edit_tabs.addTab(self.instructions, "指示")
         self.edit_tabs.addTab(inspector_panel, "区間設定")
         self.history_panel = self._history_panel()
-        self.history_panel.hide()
-        self.side = side = QSplitter(Qt.Orientation.Vertical)
-        side.setChildrenCollapsible(False)
-        side.addWidget(self.edit_tabs)
-        side.addWidget(self.history_panel)
-        side.setStretchFactor(0, 1)
-        top.addWidget(side)
+        self.editor_dock = self._panel("指示・区間設定", "movie-editor", self.edit_tabs,
+                                       area.RightDockWidgetArea)
+        self.history_dock = self._panel("作成履歴", "movie-history", self.history_panel, area.RightDockWidgetArea)
+        self.splitDockWidget(self.editor_dock, self.history_dock, Qt.Orientation.Vertical)
+        self.history_dock.hide()
         for index, label in enumerate(("指示", "区間設定")):
             action = window_menu.addAction(label)
-            action.triggered.connect(lambda checked=False, i=index: self.edit_tabs.setCurrentIndex(i))
-        self.history_action = window_menu.addAction("作成履歴")
-        self.history_action.setCheckable(True)
-        self.history_action.toggled.connect(self._show_history)
-        self.work_progress = QDockWidget("進み", self)
-        self.work_progress.setObjectName("movie-progress")
+            action.triggered.connect(lambda checked=False, i=index: self._show_editor_tab(i))
         progress_view = QWidget()
         row = QHBoxLayout(progress_view)
         self.work_stage = QLabel("待機中", objectName="muted")
         self.work_stage.setTextFormat(Qt.TextFormat.PlainText)
         self.work_stage.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(self.work_stage, 1)
-        self.work_progress.setWidget(progress_view)
-        self.addDockWidget(Qt.DockWidgetArea.TopDockWidgetArea, self.work_progress)
+        self.work_progress = self._panel("進み", "movie-progress", progress_view, area.TopDockWidgetArea)
         self.work_progress.hide()
-        window_menu.addAction(self.work_progress.toggleViewAction())
-        top.setSizes([220, 695, 245])
-        top.setStretchFactor(1, 1)
 
         bottom = QWidget()
         timeline_layout = QVBoxLayout(bottom)
-        timeline_layout.setContentsMargins(16, 12, 16, 14)
+        timeline_layout.setContentsMargins(16, 4, 16, 4)
         timeline_head = QHBoxLayout()
-        timeline_head.addWidget(_label("04  タイムライン", "eyebrow"))
         timeline_head.addStretch()
         self.timeline_meta = _label("", "meta")
         timeline_head.addWidget(self.timeline_meta)
@@ -307,9 +314,40 @@ class Editor(QMainWindow):
         self.timeline.setMinimumHeight(126)
         self.timeline.setHorizontalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         timeline_layout.addWidget(self.timeline, 1)
-        main.addWidget(bottom)
-        main.setSizes([545, 185])
-        main.setStretchFactor(0, 1)
+        self.timeline_dock = self._panel("タイムライン", "movie-timeline", bottom, area.BottomDockWidgetArea)
+        self.timeline_dock.setAllowedAreas(area.BottomDockWidgetArea | area.TopDockWidgetArea)
+        self._workspace_docks = (
+            (self.assets_dock, area.LeftDockWidgetArea),
+            (self.editor_dock, area.RightDockWidgetArea),
+            (self.history_dock, area.RightDockWidgetArea),
+            (self.timeline_dock, area.BottomDockWidgetArea),
+            (self.work_progress, area.TopDockWidgetArea),
+        )
+        window_menu.addSeparator()
+        self.panel_actions = {}
+        placement = window_menu.addMenu("欄の位置")
+        for dock, _ in self._workspace_docks:
+            toggle = QAction(dock.windowTitle(), self, checkable=True)
+            toggle.setChecked(not dock.isHidden())
+            toggle.triggered.connect(lambda _checked, d=dock: self._toggle_panel(d))
+            dock.visibilityChanged.connect(lambda _visible, d=dock, act=toggle: act.setChecked(not d.isHidden()))
+            self.panel_actions[dock] = toggle
+            window_menu.addAction(toggle)
+            panel_placement = placement.addMenu(dock.windowTitle())
+            for label, destination in (("左", area.LeftDockWidgetArea), ("右", area.RightDockWidgetArea),
+                                       ("下", area.BottomDockWidgetArea), ("上", area.TopDockWidgetArea)):
+                if dock.isAreaAllowed(destination):
+                    panel_placement.addAction(label, lambda d=dock, dest=destination: self._move_panel(d, dest))
+            panel_placement.addAction("別ウィンドウ", lambda d=dock: self._float_panel(d))
+        self.history_action = self.panel_actions[self.history_dock]
+        window_menu.addSeparator()
+        window_menu.addAction("省スペース表示", self._compact_workspace)
+        window_menu.addAction("欄の配置を初期化", self._reset_workspace)
+        state = self._settings.value(self._LAYOUT_KEY, QByteArray())
+        if not isinstance(state, QByteArray) or not state or not self.restoreState(state, self._LAYOUT_VERSION):
+            QTimer.singleShot(0, self._reset_workspace)
+        else:
+            QTimer.singleShot(0, self._recover_floating_panels)
         self.assets.currentRowChanged.connect(self.select)
         self.timeline.currentRowChanged.connect(self.select)
         self.seconds.valueChanged.connect(self.change_segment)
@@ -317,6 +355,80 @@ class Editor(QMainWindow):
         self.fps.valueChanged.connect(self.change_fps)
         self.refresh()
         self.statusBar().showMessage("素材を追加して編集を始めます。")
+
+    def _panel(self, title, name, content, area):
+        dock = QDockWidget(title, self)
+        dock.setObjectName(name)
+        dock.setWidget(content)
+        self.addDockWidget(area, dock)
+        dock.topLevelChanged.connect(self._recover_floating_panels)
+        return dock
+
+    def _toggle_panel(self, dock):
+        # A tab in the background is not the panel the user is looking at.
+        if dock.isVisible() and (dock.isFloating() or not dock.visibleRegion().isEmpty()):
+            dock.hide()
+        else:
+            dock.show()
+            dock.raise_()
+        self.panel_actions[dock].setChecked(not dock.isHidden())
+
+    def _move_panel(self, dock, area):
+        dock.setFloating(False)
+        self.addDockWidget(area, dock)
+        dock.show()
+        dock.raise_()
+
+    def _float_panel(self, dock):
+        dock.setFloating(True)
+        dock.show()
+        dock.raise_()
+        self._recover_floating_panels()
+
+    def _recover_floating_panels(self):
+        for dock, _ in getattr(self, "_workspace_docks", ()):
+            if not dock.isFloating() or dock.isHidden():
+                continue
+            frame = dock.frameGeometry()
+            screens = QApplication.screens()
+            if any(screen.availableGeometry().intersected(frame).width() >= 120 and
+                   screen.availableGeometry().intersected(frame).height() >= 40 for screen in screens):
+                continue
+            screen = self.screen() or QApplication.primaryScreen()
+            if screen is not None:
+                bounds = screen.availableGeometry()
+                dock.move(bounds.left() + 20, bounds.top() + 28)
+
+    def _show_editor_tab(self, index):
+        self.editor_dock.show()
+        self.editor_dock.raise_()
+        self.edit_tabs.setCurrentIndex(index)
+
+    def _reset_workspace(self):
+        # Removing also clears previous split/tab groups. Content is never rebuilt.
+        for dock, _ in self._workspace_docks:
+            dock.setFloating(False)
+            self.removeDockWidget(dock)
+        for dock, area in self._workspace_docks:
+            self.addDockWidget(area, dock)
+            if dock is self.history_dock:
+                self.splitDockWidget(self.editor_dock, dock, Qt.Orientation.Vertical)
+            dock.setVisible(dock is not self.history_dock and
+                            (dock is not self.work_progress or self._instruction_job is not None))
+        self.resizeDocks([self.assets_dock, self.editor_dock], [215, 270], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.timeline_dock], [178], Qt.Orientation.Vertical)
+
+    def _compact_workspace(self):
+        self._reset_workspace()
+        self.assets_dock.hide()
+        self.resizeDocks([self.editor_dock], [255], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.timeline_dock], [173], Qt.Orientation.Vertical)
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "preview", None) and event.type() == QEvent.Type.Resize:
+            if hasattr(self, "timeline"):
+                self._render_preview(self.timeline.currentRow())
+        return super().eventFilter(obj, event)
 
     def show_model_catalog(self):
         ModelCatalogView(self).exec()
@@ -567,16 +679,14 @@ class Editor(QMainWindow):
                 and isinstance(x.get("path"), str) and isinstance(x.get("prompt"), str)]
 
     def _show_history(self, visible):
-        self.history_panel.setVisible(visible)
+        self.history_dock.setVisible(visible)
         if visible:
-            # 既定では、右上に指示、右下に履歴。利用者が分割線で拡げられる。
-            self.side.setSizes([max(190, self.side.height() - 138), 138])
+            self.history_dock.raise_()
 
     def _history_panel(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(8, 8, 8, 8)
-        layout.addWidget(_label("作成履歴", "heading"))
         self.history_list = QListWidget(objectName="creationHistory")
         self.history_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.history_list.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -674,7 +784,7 @@ class Editor(QMainWindow):
                 x for x in self._history_records if x["path"] != path][:29]
             self._settings.setValue("create/history", json.dumps(self._history_records, ensure_ascii=False))
             self._refresh_history()
-            self.history_action.setChecked(True)
+            self._show_history(True)
             self.statusBar().showMessage(f"作成しました: {Path(path).name}")
 
     def _output_controls(self):
@@ -760,6 +870,7 @@ class Editor(QMainWindow):
         if self._may_replace():
             if self._preview_dialog is not None:
                 self._preview_dialog.reject()
+            self._settings.setValue(self._LAYOUT_KEY, self.saveState(self._LAYOUT_VERSION))
             event.accept()
         else:
             event.ignore()
