@@ -98,8 +98,15 @@ class OwnedWorkerTest(unittest.TestCase):
             pid = api.json("/test")["pid"]
             self.assertNotEqual(pid, os.getpid())
             self.assertTrue(api.owned())
+            child = psutil.Process(pid)
+            port = int(api.base.rsplit(":", 1)[1])
         self.assertFalse(api.owned())
-        self.assertFalse(psutil.pid_exists(pid))
+        # Windows can retain an exited PID while handles are open. Confirm
+        # the same process actually exited and that its listening socket closed.
+        child.wait(timeout=3)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(.5)
+            self.assertNotEqual(sock.connect_ex(("127.0.0.1", port)), 0)
         with self.assertRaises(v.VideoEngineError):
             api.json("/test")
 
