@@ -1,4 +1,4 @@
-"""ネイティブ編集画面の指示欄と、既存の簡易動画生成エンジンの接続。"""
+"""ネイティブ編集画面の指示欄と、簡易動画とアプリ専用の動画AIエンジンの接続。"""
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -13,6 +13,9 @@ from PySide6.QtWidgets import (
 from .atomic_output import atomic_output
 from .media_check import require_decodable_video
 from .pipeline import make_animation
+from .ai_setup import checked_setup
+from .ai_setup_view import AiSetupView
+from .comfy_video import VideoCancelled, standalone_text_video
 
 
 @dataclass(frozen=True)
@@ -22,6 +25,7 @@ class Request:
     seconds: int
     fps: int
     destination: str
+    native_video: bool = False
 
 
 class Stopped(Exception):
@@ -76,6 +80,17 @@ class InstructionJob(QThread):
             def build(tmp):
                 self._check()
                 self.stage.emit("準備", "元絵と指示を確認しています。")
+                if req.native_video:
+                    if req.source:
+                        raise ValueError("現在のAI動画は文章から作成します。元絵は使用しません。")
+                    ready = checked_setup()
+                    standalone_text_video(req.prompt, tmp, local_app_data=ready.local_app_data,
+                                          cache=ready.cache, cuda_uuid=ready.device.uuid,
+                                          cancelled=self.cancelled.is_set,
+                                          progress=lambda text: self.stage.emit("AI動画", text),
+                                          width=480, height=288, frames=25, fps=12, steps=20)
+                    self._check()
+                    return
                 result = make_animation(req.prompt, tmp, source_path=req.source,
                                         seconds=req.seconds, fps=req.fps,
                                         width=320, height=180, on_stage=self._stage,
@@ -86,7 +101,7 @@ class InstructionJob(QThread):
                 frames.append(result.thumbnail)
                 return result
             atomic_output(req.destination, build, suffix=".mp4", publish=self._commit)
-        except Stopped:
+        except (Stopped, VideoCancelled):
             self.outcome.emit("", "", True)
         except Exception as exc:
             self.outcome.emit("", str(exc) or type(exc).__name__, False)
@@ -107,6 +122,7 @@ class Instructions(QWidget):
     def __init__(self):
         super().__init__()
         self.reference = None
+        self.native_video = False
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -123,6 +139,15 @@ class Instructions(QWidget):
         self.mode = QLabel("モデル不要 · 簡易アニメ", objectName="eyebrow")
         self.mode.setWordWrap(True)
         body.addWidget(self.mode)
+        self.setup = QPushButton("AI動画のセットアップ…")
+        self.setup.clicked.connect(self.choose_ai)
+        self.simple = QPushButton("簡易アニメに戻す")
+        self.simple.clicked.connect(self.choose_simple)
+        self.simple.hide()
+        modes = QHBoxLayout()
+        modes.addWidget(self.setup, 1)
+        modes.addWidget(self.simple)
+        body.addLayout(modes)
         self.prompt = QPlainTextEdit(objectName="instruction")
         self.prompt.setPlaceholderText("例：夕焼けの空で赤いボールが右へ進む")
         self.prompt.setAccessibleName("動画の指示")
@@ -156,7 +181,9 @@ class Instructions(QWidget):
         timing.addWidget(self.seconds, 0, 1)
         timing.addWidget(QLabel("fps"), 1, 0)
         timing.addWidget(self.fps, 1, 1)
-        body.addLayout(timing)
+        self.timing = QWidget()
+        self.timing.setLayout(timing)
+        body.addWidget(self.timing)
         body.addStretch()
         scroll.setWidget(contents)
         outer.addWidget(scroll, 1)
@@ -177,28 +204,62 @@ class Instructions(QWidget):
     def set_busy(self, active):
         self.running = active
         self.stop_button.setEnabled(active)
+        self.setup.setEnabled(not active)
+        self.simple.setEnabled(not active)
         self.update_ready()
 
     def update_ready(self):
         self.run_button.setEnabled(bool(self.prompt.toPlainText().strip()) and not self.running)
 
+    def choose_ai(self):
+        if self.running:
+            return
+        dialog = AiSetupView(self)
+        dialog.ready.connect(self.use_native_ai)
+        dialog.exec()
+
+    def use_native_ai(self, _plan):
+        self.native_video = True
+        self.pick_reference.hide()
+        self.clear_reference.hide()
+        self.timing.hide()
+        self.simple.show()
+        self.mode.setText("AI動画 · 文章から生成")
+        self.explanation.setText("12fps・25フレーム。取得済みのAIをMovieMakerが起動します。")
+        self.update_ready()
+
+    def choose_simple(self):
+        self.native_video = False
+        self.pick_reference.show()
+        self.clear_reference.show()
+        self.timing.show()
+        self.simple.hide()
+        self.refresh_reference()
+        self.update_ready()
+
     def choose_source(self):
         path, _ = QFileDialog.getOpenFileName(self, "カメラを動かす元絵", filter="PNG 画像 (*.png)")
         if path:
             self.reference = path
-            self.pick_reference.setText(Path(path).name)
-            self.pick_reference.setToolTip(path)
-            self.clear_reference.setEnabled(True)
-            self.mode.setText("モデル不要 · 元絵のカメラ移動")
-            self.explanation.setText("元絵にパン・ズームをかけます。指示欄は作成記録に残り、元絵の人物は動きません。")
+            self.refresh_reference()
 
     def drop_source(self):
         self.reference = None
-        self.pick_reference.setText("元絵を選ぶ…")
-        self.pick_reference.setToolTip("")
-        self.clear_reference.setEnabled(False)
-        self.mode.setText("モデル不要 · 簡易アニメ")
-        self.explanation.setText("色や動きなどを簡易な図形で表現します。動画AI生成ではありません。")
+        self.refresh_reference()
+
+    def refresh_reference(self):
+        if self.reference:
+            self.pick_reference.setText(Path(self.reference).name)
+            self.pick_reference.setToolTip(self.reference)
+            self.clear_reference.setEnabled(True)
+            self.mode.setText("モデル不要 · 元絵のカメラ移動")
+            self.explanation.setText("元絵にパン・ズームをかけます。指示欄は作成記録に残り、元絵の人物は動きません。")
+        else:
+            self.pick_reference.setText("元絵を選ぶ…")
+            self.pick_reference.setToolTip("")
+            self.clear_reference.setEnabled(False)
+            self.mode.setText("モデル不要 · 簡易アニメ")
+            self.explanation.setText("色や動きなどを簡易な図形で表現します。動画AI生成ではありません。")
 
     def choose_output(self):
         prompt = self.prompt.toPlainText().strip()
@@ -208,4 +269,5 @@ class Instructions(QWidget):
         if path:
             if not path.lower().endswith(".mp4"):
                 path += ".mp4"
-            self.requested.emit(Request(prompt, self.reference, self.seconds.value(), self.fps.value(), path))
+            self.requested.emit(Request(prompt, None if self.native_video else self.reference,
+                                        self.seconds.value(), self.fps.value(), path, self.native_video))

@@ -927,6 +927,12 @@ def _desktop_smoke(app, window):
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
         except (AttributeError, OSError, RuntimeError):
             return 10
+        if os.name == "nt":
+            from .engine_smoke import verify_frozen_prerequisites
+            try:
+                verify_frozen_prerequisites()
+            except (ImportError, OSError, RuntimeError):
+                return 41
     if not window.isVisible() or not window.preview.isVisible():
         return 1
 

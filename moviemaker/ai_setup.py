@@ -1,0 +1,229 @@
+"""任意の初回セットアップと、実モデルの短い合格確認を分ける。"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import tempfile
+
+from . import managed_runtime as runtime
+from . import runtime_extractor as extractor
+from . import standalone_runtime_archive as archives
+from . import video_model_store as models
+from .atomic_output import atomic_output
+from .comfy_video import standalone_text_video
+from .model_paths import shared_hub_dir
+from .runtime_install import install_runtime
+from .video_preflight import _driver_tool
+
+DOWNLOAD_BYTES = archives.ASSET_BYTES + models.TOTAL_BYTES + extractor.SIZE
+RUNTIME_ALLOWANCE = 9 * 1024**3
+
+
+class SetupError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Device:
+    name: str
+    driver: str
+    uuid: str
+    memory_mib: int
+    free_mib: int
+
+
+@dataclass(frozen=True)
+class Setup:
+    local_app_data: Path
+    cache: Path
+    device: Device
+
+
+def _device_scan():
+    tool = _driver_tool()
+    if tool is None:
+        return ()
+    try:
+        result = subprocess.run(
+            [tool, "--query-gpu=name,driver_version,uuid,memory.total,memory.free",
+             "--format=csv,noheader,nounits"], capture_output=True, text=True, errors="replace",
+            timeout=4, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return ()
+    if result.returncode:
+        return ()
+    import csv
+    devices = []
+    for row in csv.reader(result.stdout.splitlines(), skipinitialspace=True):
+        if len(row) != 5:
+            continue
+        name, driver, uuid, memory, free = row
+        try:
+            mib, spare = int(memory), int(free)
+            major = int(driver.split(".", 1)[0])
+        except ValueError:
+            continue
+        # Eligibility to attempt a real smoke, never a claim of support.
+        if (name.strip() and re.fullmatch(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", uuid)
+                and major >= 580 and mib >= 8000
+                and 7200 <= spare <= mib):
+            devices.append(Device(name.strip(), driver, uuid, mib, spare))
+    return tuple(devices)
+
+
+def _existing_anchor(path):
+    while not path.exists() and path.parent != path:
+        path = path.parent
+    return path
+
+
+def inspect_setup(*, local_app_data=None, cache=None):
+    """Read-only. No directories, downloads, install, or processes other than driver query."""
+    if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise SetupError("この動画モデルの候補はWindows x64用です。通常の編集は使えます。")
+    devices = _device_scan()
+    if not devices:
+        raise SetupError("対応を試せるNVIDIA GPU、ドライバー、空きVRAMを確認できません。")
+    base = local_app_data or os.environ.get("LOCALAPPDATA")
+    model_cache = cache or shared_hub_dir()
+    if not base or not model_cache or any(not Path(p).is_absolute() for p in (base, model_cache)):
+        raise SetupError("実行環境またはモデルの保存先を確認できません。")
+    return Setup(Path(base).resolve(), Path(model_cache).resolve(),
+                 max(devices, key=lambda x: x.free_mib))
+
+
+def _runtime_already_installed(plan):
+    try:
+        runtime._verified_runtime(runtime.runtime_directory(plan.local_app_data))
+        return True
+    except runtime.RuntimeUnavailable:
+        return False
+
+
+def _size_matches(path, expected):
+    try:
+        info = path.lstat()
+        return not path.is_symlink() and path.is_file() and info.st_size == expected
+    except OSError:
+        return False
+
+
+def _need_space(plan):
+    locations = {}
+    runtime_bytes = 0
+    if not _runtime_already_installed(plan):
+        _, archive = archives._location(plan.local_app_data)
+        runtime_bytes = RUNTIME_ALLOWANCE + extractor.SIZE
+        if not _size_matches(archive, archives.ASSET_BYTES):
+            runtime_bytes += archives.ASSET_BYTES
+    snapshot = models.snapshot_root(plan.cache)
+    model_bytes = sum(f.size for f in models.FILES if not _size_matches(snapshot / f.path, f.size))
+    amounts = [(plan.local_app_data, runtime_bytes), (plan.cache, model_bytes)]
+    for path, amount in amounts:
+        anchor = _existing_anchor(path)
+        drive = os.path.normcase(anchor.drive)
+        chosen, need = locations.get(drive, (anchor, 0))
+        locations[drive] = chosen, need + amount
+    for anchor, need in locations.values():
+        if shutil.disk_usage(anchor).free < need:
+            raise SetupError(f"取得と展開に必要な空き容量がありません: {anchor}（{need:,} バイト）")
+
+
+def _consent(asset, revision):
+    if type(asset) is not int or asset != archives.ASSET_ID or revision != models.REVISION:
+        raise SetupError("表示された版と容量の取得を、利用者が明示的に承認してください。")
+
+
+def _readiness_path(plan):
+    return runtime.runtime_directory(plan.local_app_data) / "moviemaker-first-run.json"
+
+
+def _record_key(plan):
+    return {"profile": runtime.PROFILE, "runtime": runtime.RELEASE,
+            "model": models.REVISION, "device": plan.device.name, "driver": plan.device.driver,
+            "gpu": plan.device.uuid,
+            "cache": str(plan.cache), "probe": "wan-17-frames-v1"}
+
+
+def setup_and_check(*, confirmed_asset_id, confirmed_model_revision, local_app_data=None,
+                    cache=None, cancelled=None, progress=None):
+    """The only first-run path that marks this PC ready; never substitutes a demo."""
+    _consent(confirmed_asset_id, confirmed_model_revision)
+    plan = inspect_setup(local_app_data=local_app_data, cache=cache)
+    _need_space(plan)
+
+    def check_cancel():
+        if cancelled and cancelled():
+            raise SetupError("AI動画のセットアップを中止しました。")
+
+    def phase(name, done=0, total=0):
+        check_cancel()
+        if progress:
+            progress(name, done, total)
+
+    if not _runtime_already_installed(plan):
+        phase("実行環境を取得")
+        archives.download_runtime_archive(confirmed_asset_id=confirmed_asset_id, local_app_data=plan.local_app_data,
+                                          progress=lambda done, total: phase("実行環境を取得", done, total),
+                                          cancel=cancelled)
+        phase("公式の展開ツールを確認")
+        extractor.obtain(confirmed_asset_id=confirmed_asset_id, local_app_data=plan.local_app_data, cancel=cancelled)
+        phase("実行環境を展開")
+        install_runtime(confirmed_asset_id=confirmed_asset_id, local_app_data=plan.local_app_data, cancel=cancelled)
+    phase("モデルを取得")
+    models.download_video_files(confirmed_revision=confirmed_model_revision, cache=plan.cache,
+                                progress=lambda file, done, total: phase(file.path, done, total),
+                                cancel=cancelled)
+    phase("短いAI動画で動作確認")
+    with tempfile.TemporaryDirectory(prefix="moviemaker-ai-check-") as tmp:
+        output = Path(tmp) / "check.mp4"
+        standalone_text_video("A red toy car rolls downhill from right to left in daylight.",
+                              output, local_app_data=plan.local_app_data, cache=plan.cache,
+                              cancelled=cancelled, progress=phase, cuda_uuid=plan.device.uuid,
+                              width=320, height=192, frames=17, fps=8, steps=8, seed=7)
+        if not output.is_file():
+            raise SetupError("テスト動画が作られなかったため、使用可能にしません。")
+    check_cancel()
+    receipt = _readiness_path(plan)
+    atomic_output(receipt, lambda tmp: Path(tmp).write_text(
+        json.dumps(_record_key(plan), ensure_ascii=False), encoding="utf-8"), suffix=".json")
+    return plan
+
+
+
+def download_models_only(*, confirmed_model_revision, cache=None, cancelled=None, progress=None):
+    """Weights only, after visible opt-in. Installation readiness is never set here."""
+    if confirmed_model_revision != models.REVISION:
+        raise SetupError("表示された動画モデルと容量の取得を確認してください。")
+    selected = cache or shared_hub_dir()
+    if not selected or not Path(selected).is_absolute():
+        raise SetupError("モデルの保存先を確認できません。")
+    return models.download_video_files(
+        confirmed_revision=confirmed_model_revision,
+        cache=selected, cancel=cancelled, progress=progress,
+    )
+
+
+def checked_setup(*, local_app_data=None, cache=None):
+    """A changed model, device, driver, or runtime requires a new actual check."""
+    return validate_setup(inspect_setup(local_app_data=local_app_data, cache=cache))
+
+
+def validate_setup(plan):
+    try:
+        runtime._verified_runtime(runtime.runtime_directory(plan.local_app_data))
+        path = _readiness_path(plan)
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
+            raise ValueError("missing receipt")
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (runtime.RuntimeUnavailable, OSError, ValueError) as exc:
+        raise SetupError("このPCでのAI動画の動作確認がまだ済んでいません。") from exc
+    if data != _record_key(plan):
+        raise SetupError("モデル・実行環境・GPUが変更されたため、AI動画の動作確認が必要です。")
+    return plan
