@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushBu
 
 from .model_catalog import ENTRIES
 from .model_paths import shared_hub_dir
+from .model_download_view import ModelDownloadView
 from .video_preflight import describe, inspect_nvidia
 
 
@@ -51,6 +52,9 @@ class ModelCatalogView(QDialog):
         buttons = QHBoxLayout()
         buttons.addWidget(self.gpu_check)
         buttons.addStretch()
+        self.download = QPushButton("モデルを取得…")
+        self.download.clicked.connect(self.open_download)
+        buttons.addWidget(self.download)
         buttons.addWidget(self.source)
         done = QPushButton("閉じる")
         done.clicked.connect(self.accept)
@@ -83,11 +87,18 @@ class ModelCatalogView(QDialog):
     def select(self, row):
         if not 0 <= row < len(ENTRIES):
             self.source.setEnabled(False)
+            self.download.setEnabled(False)
             return
         entry = ENTRIES[row]
         self.status.setText(entry.availability)
         self.details.setText(entry.summary)
         self.source.setEnabled(entry.source is not None)
+        self.download.setEnabled(entry.label == "Wan 2.2 TI2V 5B")
+
+    def open_download(self):
+        row = self.entries.currentRow()
+        if row >= 0 and ENTRIES[row].label == "Wan 2.2 TI2V 5B":
+            ModelDownloadView(self).exec()
 
     def open_source(self):
         row = self.entries.currentRow()

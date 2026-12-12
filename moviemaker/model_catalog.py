@@ -23,7 +23,10 @@ ENTRIES = (
                  "https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
                  "0fad780a534b6463e45facd96134c9f345acfa5b"),
     CatalogEntry("動画生成（テキスト／画像→動画）", "Wan 2.2 TI2V 5B", "MovieMaker未検証",
-                 "ComfyUI専用のオフロード例はVRAM 8 GBが目安。モデル3ファイルの合計は約18 GB。MovieMakerで8 GB動作するという意味ではありません。",
+                 "ComfyUI専用のオフロード例はVRAM 8 GBが目安。モデル3点は約18.1 GB。アプリ内で取得できますが、MovieMakerでの生成動作は未確認です。",
                  "https://huggingface.co/Comfy-Org/Wan-2.2",
                  "5df3a4a3ed0628002308022198249dbbbd045d09"),
+    CatalogEntry("動画生成（テキスト／画像→動画）", "LTX-2.5", "新しい候補・MovieMaker未検証",
+                 "2026年8月公開。メーカーのWindows用ランタイムではFP8対応GPUでVRAM約9 GiBからですが、約72 GBのモデル一式と別の条件があります。配布元の利用条件への同意が必要です。",
+                 "https://huggingface.co/Lightricks/LTX-2.5"),
 )
