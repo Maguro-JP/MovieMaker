@@ -1,0 +1,208 @@
+"""単体編集画面の操作・既存形式との互換・実 MP4 の確認。"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from moviemaker.desktop import Editor, create_application
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QFileDialog
+except ModuleNotFoundError as exc:
+    if exc.name not in ("PySide6", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets"):
+        raise
+    Editor = None
+
+from moviemaker.pipeline import find_ffmpeg
+from moviemaker.pngcodec import write_png
+from moviemaker.project import load_project
+
+
+@unittest.skipIf(Editor is None, "Desktop UI requires PySide6")
+class TestDesktop(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.w = Editor()
+        self.addCleanup(self._close)
+        self.w.show()
+        self.app.processEvents()
+        self.paths = [self._image(name, rgb) for name, rgb in (
+            ("最初", (240, 12, 22)), ("中間", (8, 170, 32)), ("最後", (25, 30, 244)),
+        )]
+
+    def _close(self):
+        self.w.dirty = False
+        self.w.close()
+
+    def _image(self, name, rgb, size=(96, 64)):
+        p = self.root / (name + ".png")
+        write_png(str(p), *size, bytes(rgb) * (size[0] * size[1]))
+        return str(p)
+
+    def _end_export(self):
+        deadline = time.monotonic() + 12
+        while self.w.job is not None and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertIsNone(self.w.job)
+
+    def test_native_window_clicks_and_old_project_format(self):
+        self.assertTrue(self.w.preview.isVisible())
+        self.assertFalse(self.w.export_button.isEnabled())
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=(self.paths, "")):
+            self.w.import_action.trigger()
+        self.assertEqual(self.w.timeline.count(), 3)
+        self.assertFalse(self.w.preview.pixmap().isNull())
+        item = self.w.timeline.item(1)
+        QTest.mouseClick(self.w.timeline.viewport(), Qt.MouseButton.LeftButton,
+                         pos=self.w.timeline.visualItemRect(item).center())
+        self.assertEqual(self.w.assets.currentRow(), 1)
+        self.assertEqual(self.w.segment_label.text(), "02  →  03")
+        QTest.mouseClick(self.w.prev, Qt.MouseButton.LeftButton)
+        self.assertEqual(self.w.paths, [self.paths[1], self.paths[0], self.paths[2]])
+        self.w.seconds.setValue(1.75)
+        self.w.transition.setCurrentIndex(self.w.transition.findData("dissolve"))
+        self.w.fps.setValue(30)
+        p = str(self.root / "作品.json")
+        self.w.save_to(p)
+        old_reader = load_project(p)
+        self.assertEqual(old_reader.fps, 30)
+        self.assertEqual(old_reader.segment_seconds, [1.75, 1.0])
+        self.assertEqual(old_reader.transitions, ["dissolve", "inbetween"])
+        self.w.load_from(p)
+        self.assertEqual(self.w.paths, old_reader.frame_paths)
+        self.assertFalse(self.w.dirty)
+
+    def test_atelier_import_app_and_mixed_invalid_batch_does_not_edit(self):
+        (self.root / "manifest.json").write_text(json.dumps({
+            "format": "atelier.keyframes.v1", "size": [96, 64],
+            "stages": [{"name": f"工程 {i}", "file": Path(p).name} for i, p in enumerate(self.paths)],
+            "final": Path(self.paths[-1]).name,
+        }), encoding="utf-8")
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=str(self.root)):
+            self.w.atelier_action.trigger()
+        self.assertEqual(self.w.paths, self.paths)
+        with self.assertRaises(ValueError):
+            self.w.add_frames([self.paths[0], str(self.root / "broken.png")])
+        self.assertEqual(self.w.paths, self.paths)
+        self.w.select(1)
+        QTest.mouseClick(self.w.remove, Qt.MouseButton.LeftButton)
+        self.assertEqual(self.w.paths, [self.paths[0], self.paths[2]])
+        self.assertEqual(len(self.w.segments), 1)
+
+    def test_unfinished_one_frame_project_can_be_saved_and_resumed(self):
+        self.w.add_frames(self.paths[:1])
+        dest = str(self.root / "途中.json")
+        self.w.save_to(dest)
+        self.assertFalse(self.w.dirty)
+        self.w.new_project()
+        self.assertFalse(self.w.paths)
+        self.w.load_from(dest)
+        self.assertEqual(self.w.paths, self.paths[:1])
+        self.assertFalse(self.w.export_button.isEnabled())
+        with self.assertRaisesRegex(ValueError, "2 枚以上"):
+            load_project(dest)
+
+    def _wait_for(self, check):
+        deadline = time.monotonic() + 12
+        while not check() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertTrue(check())
+
+    def test_preview_plays_and_seeks_real_frames_without_mutating_project(self):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        self.w.add_frames(self.paths)
+        self.w.transition.setCurrentIndex(self.w.transition.findData("dissolve"))
+        self.w.fps.setValue(12)
+        expected = self.w._project()
+        errors = []
+        self.w.preview_error = errors.append
+        QTest.mouseClick(self.w.play_preview, Qt.MouseButton.LeftButton)
+        self._end_export()
+        self.assertFalse(errors)
+        dialog = self.w._preview_dialog
+        self.assertIsNotNone(dialog)
+        self.addCleanup(lambda: dialog.reject() if self.w._preview_dialog is dialog else None)
+        temp = Path(self.w._preview_temp.name)
+        self.assertEqual((temp / "preview.mp4").read_bytes()[4:8], b"ftyp")
+        sink = dialog.video.videoSink()
+        frames = []
+        sink.videoFrameChanged.connect(
+            lambda frame: frames.append(frame.startTime()) if frame.isValid() else None)
+        self._wait_for(lambda: dialog.play_button.isEnabled() and dialog.seek.isEnabled())
+        self.assertGreater(dialog.player.duration(), 1400)
+        QTest.mouseClick(dialog.play_button, Qt.MouseButton.LeftButton)
+        self._wait_for(lambda: len(set(frames)) >= 2)
+        QTest.mouseClick(dialog.play_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(dialog.play_button.text(), "再生")
+        dialog.seek.setFocus()
+        QTest.keyClick(dialog.seek, Qt.Key.Key_End)
+        self._wait_for(lambda: dialog.player.position() >= dialog.player.duration() - 200)
+        QTest.mouseClick(dialog.dismiss, Qt.MouseButton.LeftButton)
+        self.assertIsNone(self.w._preview_dialog)
+        self.assertFalse(temp.exists())
+        self.assertEqual(self.w._project(), expected)
+        self.assertTrue(self.w.dirty)
+
+    def test_preview_does_not_show_old_edit_after_settings_change(self):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        self.w.add_frames(self.paths)
+        self.w.preview_movie()
+        temp = Path(self.w._preview_temp.name)
+        self.w.fps.setValue(12)  # not the fps captured by the rendering worker
+        self._end_export()
+        self.assertIsNone(self.w._preview_dialog)
+        self.assertFalse(temp.exists())
+        self.assertIn("内容が変わりました", self.w.statusBar().currentMessage())
+        self.assertTrue(self.w.play_preview.isEnabled())
+
+    def test_real_mp4_export_and_failure_preserves_prior_file(self):
+        try:
+            ffmpeg = find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        self.w.add_frames(self.paths)
+        self.w.fps.setValue(12)
+        self.w.seconds.setValue(0.25)
+        self.w.transition.setCurrentIndex(self.w.transition.findData("dissolve"))
+        p = self.root / "完成.mp4"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(p), "")):
+            QTest.mouseClick(self.w.export_button, Qt.MouseButton.LeftButton)
+        self._end_export()
+        self.assertIn("書き出しました", self.w.statusBar().currentMessage())
+        self.assertEqual(p.read_bytes()[4:8], b"ftyp")
+        prior = p.read_bytes()
+        decode = subprocess.run([ffmpeg, "-v", "error", "-i", str(p), "-f", "rawvideo",
+                                 "-pix_fmt", "rgb24", "-"], check=True, capture_output=True)
+        self.assertGreaterEqual(len(decode.stdout), 3 * 96 * 64 * 3)
+        self.w.add_frames([self._image("寸法違い", (255, 255, 255), (128, 64))])
+        with patch.object(self.w, "export_error") as error:
+            self.w.export_to(str(p))
+            self._end_export()
+            error.assert_called_once()
+            self.assertIn("大きさ", error.call_args.args[0])
+        self.assertEqual(p.read_bytes(), prior)
+        self.assertFalse(list(self.root.glob(".moviemaker-*")))
+
+
+if __name__ == "__main__":
+    unittest.main()

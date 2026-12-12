@@ -2,10 +2,10 @@
 #
 # 使い方: python -m PyInstaller --noconfirm MovieMaker.spec
 # 成果物: dist/MovieMaker/MovieMaker(.exe)（onedir 形式）。
-# 起動するとローカルサーバが立ち、ウェブ画面が開く。
+# ブラウザーやローカルサーバーなしで編集画面を開く。
 #
 # 同梱する物:
-# - moviemaker 本体（標準ライブラリのみで動く部分）
+# - moviemaker 本体とデスクトップ UI（PySide6）
 # - imageio-ffmpeg の静的 ffmpeg バイナリ（動画の書き出しに必須。
 #   利用者の PC に ffmpeg が無くても書き出せるようにするため）
 # 同梱しない物:
@@ -48,8 +48,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    # サーバの URL 表示と終了操作（Ctrl+C）のためコンソール付きにする。
-    console=True,
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

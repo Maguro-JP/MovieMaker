@@ -49,11 +49,12 @@ class Project:
         return [seg.transition for seg in self.segments]
 
 
-def load_project(path: str) -> Project:
+def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
     """プロジェクトファイルを読み、検証して Project を返す。
 
     形式の誤り・存在しないフレーム・不正な数値は、理由つきの
     ValueError にする（黙って既定に落としたりしない）。
+    編集画面だけは allow_incomplete で 0〜1 枚の編集中作品を再開できる。
     """
     if not os.path.isfile(path):
         raise ValueError(f"プロジェクトが見つかりません: {path}")
@@ -72,7 +73,7 @@ def load_project(path: str) -> Project:
     if not isinstance(raw_frames, list) or not all(
             isinstance(p, str) for p in raw_frames):
         raise ValueError("frames は画像パスの列で指定してください")
-    if len(raw_frames) < 2:
+    if len(raw_frames) < 2 and not allow_incomplete:
         raise ValueError("frames は 2 枚以上必要です")
     frame_paths: list[str] = []
     for name in raw_frames:
@@ -89,7 +90,7 @@ def load_project(path: str) -> Project:
     fps = int(fps)
 
     raw_segments = data.get("segments")
-    count = len(raw_frames) - 1
+    count = max(0, len(raw_frames) - 1)
     if raw_segments is None:
         segments = [Segment() for _ in range(count)]
     else:

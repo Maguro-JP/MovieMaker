@@ -1,0 +1,643 @@
+"""MovieMaker の単体デスクトップ編集画面。CLI と同じ素材・工程を使う。"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+from PySide6.QtCore import QSize, Qt, QThread, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout,
+    QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
+    QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSpinBox, QSplitter,
+    QVBoxLayout, QWidget,
+)
+
+from .atelier import read_package
+from .frames import Frame
+from .pipeline import MAX_FPS, make_from_keyframes
+from .playback import Playback
+from .pngcodec import read_png, write_png
+from .project import Project, Segment, load_project
+
+TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
+
+STYLE = """
+QWidget { background:#151922; color:#e6ebf4; font-size:13px; }
+QToolBar { background:#1b202b; border:0; padding:6px; spacing:7px; }
+QToolButton { padding:5px 11px; border-radius:5px; }
+QToolButton:hover, QPushButton:hover { background:#323b52; }
+QPushButton, QSpinBox, QDoubleSpinBox, QComboBox {
+  background:#232a38; border:1px solid #38435a; border-radius:6px; padding:6px 9px;
+}
+QPushButton#export { background:#a9a1ff; border-color:#bbb5ff; color:#17142c; font-weight:bold; }
+QPushButton:disabled { color:#8992a5; background:#1a202b; border-color:#252c39; }
+QLabel#eyebrow { color:#b5aaff; font-weight:bold; }
+QLabel#heading { font-size:17px; font-weight:bold; }
+QLabel#muted, QLabel#meta { color:#aeb9ce; }
+QLabel#preview { background:#0e1118; border:1px solid #30384a; border-radius:8px; color:#aeb9ce; }
+QListWidget { background:#10151e; border:1px solid #2b3548; border-radius:7px; outline:none; padding:4px; }
+QListWidget::item { padding:5px; border:2px solid transparent; border-radius:5px; }
+QListWidget::item:selected { background:#303653; border-color:#9c93ff; color:#fff; }
+QSplitter::handle { background:#232a37; }
+QStatusBar { background:#1a202b; }
+"""
+
+
+def _atomic_project(path: str, project: Project) -> None:
+    destination = Path(path)
+    frames = []
+    for source in project.frame_paths:
+        try:
+            frames.append(os.path.relpath(source, destination.parent))
+        except ValueError:  # Windows の別ドライブ
+            frames.append(source)
+    payload = {"frames": frames, "fps": project.fps,
+               "segments": [{"seconds": s.seconds, "transition": s.transition}
+                            for s in project.segments]}
+    _atomic(path, lambda tmp: Path(tmp).write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    ), suffix=".json")
+
+
+def _atomic(path, write, suffix):
+    destination = Path(path)
+    fd, tmp = tempfile.mkstemp(prefix=".moviemaker-", suffix=suffix, dir=destination.parent)
+    os.close(fd)
+    try:
+        write(tmp)
+        os.replace(tmp, destination)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+class ExportJob(QThread):
+    outcome = Signal(str, str)
+
+    def __init__(self, project: Project, destination: str, parent):
+        super().__init__(parent)
+        self.project = project
+        self.destination = destination
+
+    def run(self):
+        try:
+            frames = [Frame(*read_png(path)) for path in self.project.frame_paths]
+            _atomic(self.destination, lambda tmp: make_from_keyframes(
+                frames, tmp, fps=self.project.fps, segment_seconds=self.project.segment_seconds,
+                transitions=self.project.transitions
+            ), suffix=".mp4")
+        except Exception as exc:
+            self.outcome.emit("", str(exc) or type(exc).__name__)
+        else:
+            self.outcome.emit(self.destination, "")
+
+
+def _label(text: str, name: str = "") -> QLabel:
+    widget = QLabel(text)
+    widget.setObjectName(name)
+    return widget
+
+
+class Editor(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.paths: list[str] = []
+        self.segments: list[Segment] = []
+        self.project_path = ""
+        self.dirty = False
+        self.job = None
+        self._result = ("", "")
+        self._preview_temp = None
+        self._preview_dialog = None
+        self._preview_project = None
+        self._syncing = False
+        self._picture = QPixmap()
+        self.resize(1160, 760)
+        self.setMinimumSize(840, 575)
+        self.setStyleSheet(STYLE)
+
+        toolbar = self.addToolBar("プロジェクト")
+        toolbar.setMovable(False)
+        project_menu = self.menuBar().addMenu("ファイル")
+        for title, shortcut, callback in (
+            ("新規", QKeySequence.StandardKey.New, self.new_project),
+            ("開く", QKeySequence.StandardKey.Open, self.open_project),
+            ("保存", QKeySequence.StandardKey.Save, self.save_project),
+        ):
+            action = QAction(title, self)
+            action.setShortcut(shortcut)
+            action.triggered.connect(callback)
+            toolbar.addAction(action)
+            project_menu.addAction(action)
+        toolbar.addSeparator()
+        self.import_action = toolbar.addAction("PNGを追加")
+        self.import_action.triggered.connect(self.choose_images)
+        self.atelier_action = toolbar.addAction("AtelIerの工程を開く")
+        self.atelier_action.triggered.connect(self.choose_atelier)
+        project_menu.addActions([self.import_action, self.atelier_action])
+
+        main = QSplitter(Qt.Orientation.Vertical)
+        top = QSplitter(Qt.Orientation.Horizontal)
+        self.setCentralWidget(main)
+        main.setChildrenCollapsible(False)
+        top.setChildrenCollapsible(False)
+        main.addWidget(top)
+
+        assets = QWidget()
+        asset_layout = QVBoxLayout(assets)
+        asset_layout.setContentsMargins(16, 15, 12, 12)
+        asset_layout.addWidget(_label("01  素材", "eyebrow"))
+        asset_layout.addWidget(_label("キーフレーム", "heading"))
+        self.assets = QListWidget(objectName="assets")
+        self.assets.setIconSize(QSize(54, 34))
+        asset_layout.addWidget(self.assets, 1)
+        asset_help = _label("PNG、またはAtelIerの工程を追加できます。", "muted")
+        asset_help.setWordWrap(True)
+        asset_layout.addWidget(asset_help)
+        top.addWidget(assets)
+
+        viewer = QWidget()
+        view_layout = QVBoxLayout(viewer)
+        view_layout.setContentsMargins(12, 15, 12, 12)
+        view_layout.addWidget(_label("02  モニター", "eyebrow"))
+        title_row = QHBoxLayout()
+        title_row.addWidget(_label("キーフレームのプレビュー", "heading"))
+        title_row.addStretch()
+        self.metadata = _label("", "meta")
+        title_row.addWidget(self.metadata)
+        view_layout.addLayout(title_row)
+        self.preview = _label("PNGを追加すると、ここに表示されます。", "preview")
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumSize(270, 145)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        view_layout.addWidget(self.preview, 1)
+        top.addWidget(viewer)
+
+        inspector = QWidget()
+        right = QVBoxLayout(inspector)
+        right.setContentsMargins(12, 15, 16, 12)
+        right.addWidget(_label("03  インスペクター", "eyebrow"))
+        right.addWidget(_label("選択区間", "heading"))
+        self.segment_label = _label("区間なし", "muted")
+        right.addWidget(self.segment_label)
+        fields = QGridLayout()
+        self.seconds = QDoubleSpinBox(objectName="seconds")
+        self.seconds.setRange(0, 3600)
+        self.seconds.setDecimals(3)
+        self.seconds.setSingleStep(0.1)
+        self.seconds.setSuffix(" 秒")
+        self.transition = QComboBox(objectName="transition")
+        for text, value in TRANSITIONS.items():
+            self.transition.addItem(text, value)
+        fields.addWidget(QLabel("長さ"), 0, 0)
+        fields.addWidget(self.seconds, 0, 1)
+        fields.addWidget(QLabel("つなぎ方"), 1, 0)
+        fields.addWidget(self.transition, 1, 1)
+        right.addLayout(fields)
+        right.addSpacing(12)
+        right.addWidget(_label("出力設定", "heading"))
+        self.fps = QSpinBox(objectName="fps")
+        self.fps.setRange(1, MAX_FPS)
+        self.fps.setSuffix(" fps")
+        self.fps.setValue(24)
+        right.addWidget(self.fps)
+        self.play_preview = QPushButton("動画プレビュー…", objectName="playPreview")
+        self.play_preview.clicked.connect(self.preview_movie)
+        right.addWidget(self.play_preview)
+        self.export_button = QPushButton("MP4を書き出す", objectName="export")
+        self.export_button.clicked.connect(self.choose_export)
+        right.addWidget(self.export_button)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.hide()
+        right.addWidget(self.progress)
+        right.addStretch(1)
+        top.addWidget(inspector)
+        top.setSizes([220, 695, 245])
+        top.setStretchFactor(1, 1)
+
+        bottom = QWidget()
+        timeline_layout = QVBoxLayout(bottom)
+        timeline_layout.setContentsMargins(16, 12, 16, 14)
+        timeline_head = QHBoxLayout()
+        timeline_head.addWidget(_label("04  タイムライン", "eyebrow"))
+        timeline_head.addStretch()
+        self.timeline_meta = _label("", "meta")
+        timeline_head.addWidget(self.timeline_meta)
+        self.prev = QPushButton("左へ")
+        self.next = QPushButton("右へ")
+        self.remove = QPushButton("取り除く")
+        self.prev.clicked.connect(lambda: self.move(-1))
+        self.next.clicked.connect(lambda: self.move(1))
+        self.remove.clicked.connect(self.remove_current)
+        for btn in (self.prev, self.next, self.remove):
+            timeline_head.addWidget(btn)
+        timeline_layout.addLayout(timeline_head)
+        self.timeline = QListWidget(objectName="timeline")
+        self.timeline.setViewMode(QListView.ViewMode.IconMode)
+        self.timeline.setMovement(QListView.Movement.Static)
+        self.timeline.setFlow(QListView.Flow.LeftToRight)
+        self.timeline.setWrapping(False)
+        self.timeline.setGridSize(QSize(146, 104))
+        self.timeline.setIconSize(QSize(122, 67))
+        self.timeline.setMinimumHeight(126)
+        self.timeline.setHorizontalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        timeline_layout.addWidget(self.timeline, 1)
+        main.addWidget(bottom)
+        main.setSizes([545, 185])
+        main.setStretchFactor(0, 1)
+        self.assets.currentRowChanged.connect(self.select)
+        self.timeline.currentRowChanged.connect(self.select)
+        self.seconds.valueChanged.connect(self.change_segment)
+        self.transition.currentIndexChanged.connect(self.change_segment)
+        self.fps.valueChanged.connect(self.change_fps)
+        self.refresh()
+        self.statusBar().showMessage("素材を追加して編集を始めます。")
+
+    def _name(self):
+        name = Path(self.project_path).name if self.project_path else "無題"
+        self.setWindowTitle(f"{name}{' *' if self.dirty else ''}  |  MovieMaker")
+
+    def _dirty(self):
+        self.dirty = True
+        self._name()
+
+    def _project(self):
+        return Project(self.paths.copy(), self.fps.value(),
+                       [Segment(x.seconds, x.transition) for x in self.segments])
+
+    def _may_replace(self):
+        if self.job is not None:
+            self.statusBar().showMessage("書き出しが終わるまでお待ちください。")
+            return False
+        if not self.dirty:
+            return True
+        answer = QMessageBox.question(self, "未保存の変更", "変更を保存しますか？",
+                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard |
+                                      QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+        if answer == QMessageBox.StandardButton.Save:
+            return self.save_project()
+        return answer == QMessageBox.StandardButton.Discard
+
+    def new_project(self):
+        if self._may_replace():
+            self.set_project(Project([]))
+
+    def set_project(self, project: Project, path=""):
+        self.paths = project.frame_paths.copy()
+        self.segments = [Segment(x.seconds, x.transition) for x in project.segments]
+        self.project_path, self.dirty = path, False
+        self.fps.blockSignals(True)
+        self.fps.setValue(project.fps)
+        self.fps.blockSignals(False)
+        self.refresh(0)
+
+    def load_from(self, path: str):
+        project = load_project(path, allow_incomplete=True)
+        if project.fps > MAX_FPS or any(seg.seconds > 3600 for seg in project.segments):
+            raise ValueError("この編集画面で設定できる fps または区間の長さを超えています。")
+        self.set_project(project, path)
+
+    def open_project(self):
+        path, _ = QFileDialog.getOpenFileName(self, "プロジェクトを開く", filter="MovieMaker プロジェクト (*.json)")
+        if path and self._may_replace():
+            try:
+                self.load_from(path)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, "プロジェクトを開けません", str(exc))
+
+    def save_project(self, _checked=False):
+        if not self.project_path:
+            path, _ = QFileDialog.getSaveFileName(self, "プロジェクトを保存", "無題.json",
+                                                 "MovieMaker プロジェクト (*.json)")
+        else:
+            path = self.project_path
+        if not path:
+            return False
+        try:
+            self.save_to(path if path.lower().endswith(".json") else path + ".json")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "保存できません", str(exc))
+            return False
+        return True
+
+    def save_to(self, path):
+        _atomic_project(path, self._project())
+        self.project_path, self.dirty = path, False
+        self._name()
+        self.statusBar().showMessage("プロジェクトを保存しました。")
+
+    def choose_images(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "キーフレームを追加", filter="PNG 画像 (*.png)")
+        if paths:
+            self._import(paths)
+
+    def choose_atelier(self):
+        folder = QFileDialog.getExistingDirectory(self, "AtelIerが書き出した工程フォルダ")
+        if not folder:
+            return
+        try:
+            self._import(read_package(folder).paths())
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "AtelIerの工程を読み込めません", str(exc))
+
+    def _import(self, paths):
+        try:
+            self.add_frames(paths)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "素材を追加できません", str(exc))
+
+    def add_frames(self, paths):
+        validated = []
+        for path in paths:
+            path = os.path.abspath(path)
+            reader = QImageReader(path, b"png")
+            if not reader.canRead() or reader.size().isEmpty():
+                raise ValueError(f"PNGを読み込めません: {Path(path).name}")
+            validated.append(path)
+        if not validated:
+            return
+        first = len(self.paths)
+        for path in validated:
+            if self.paths:
+                self.segments.append(Segment())
+            self.paths.append(path)
+        self._dirty()
+        self.refresh(first)
+        self.statusBar().showMessage(f"{len(validated)} 枚の素材を追加しました。")
+
+    def _thumb(self, path):
+        reader = QImageReader(path, b"png")
+        size = reader.size()
+        if size.isEmpty():
+            return QIcon()
+        size.scale(QSize(145, 80), Qt.AspectRatioMode.KeepAspectRatio)
+        reader.setScaledSize(size)
+        return QIcon(QPixmap.fromImage(reader.read()))
+
+    def refresh(self, row=None):
+        keep = self.timeline.currentRow() if row is None else row
+        self._syncing = True
+        self.assets.clear()
+        self.timeline.clear()
+        for i, path in enumerate(self.paths):
+            icon = self._thumb(path)
+            title = Path(path).name
+            asset = QListWidgetItem(icon, title)
+            asset.setToolTip(path)
+            clip = QListWidgetItem(icon, f"{i + 1:02d}  {title}")
+            clip.setToolTip(path)
+            self.assets.addItem(asset)
+            self.timeline.addItem(clip)
+        self._syncing = False
+        self.select(min(max(keep, 0), len(self.paths) - 1))
+        self._name()
+
+    def select(self, row):
+        if self._syncing:
+            return
+        self._syncing = True
+        self.assets.setCurrentRow(row)
+        self.timeline.setCurrentRow(row)
+        count = len(self.paths)
+        self.prev.setEnabled(row > 0)
+        self.next.setEnabled(0 <= row < count - 1)
+        self.remove.setEnabled(row >= 0)
+        section = self.segments[row] if 0 <= row < len(self.segments) else None
+        self.transition.setEnabled(section is not None)
+        self.seconds.setEnabled(section is not None and section.transition != "cut")
+        if section is not None:
+            self.segment_label.setText(f"{row + 1:02d}  →  {row + 2:02d}")
+            self.seconds.setValue(section.seconds)
+            self.transition.setCurrentIndex(self.transition.findData(section.transition))
+        else:
+            self.segment_label.setText("次のキーフレームがありません" if row >= 0 else "区間なし")
+            self.seconds.setValue(0)
+            self.transition.setCurrentIndex(-1)
+        self._output_controls()
+        self.timeline_meta.setText(f"{count} 枚  /  {len(self.segments)} 区間  /  {self.fps.value()} fps")
+        self._picture = QPixmap(self.paths[row]) if row >= 0 else QPixmap()
+        self.metadata.setText(
+            f"{row + 1:02d} / {count:02d}   ·   {self._picture.width()} × {self._picture.height()}"
+            if not self._picture.isNull() else ""
+        )
+        self._render_preview(row)
+        self._syncing = False
+
+    def _render_preview(self, row):
+        if self._picture.isNull():
+            self.preview.setPixmap(QPixmap())
+            self.preview.setText("画像を読み込めません。" if row >= 0
+                                 else "PNGを追加すると、ここに表示されます。")
+        else:
+            self.preview.setText("")
+            self.preview.setPixmap(self._picture.scaled(self.preview.size() - QSize(14, 14),
+                                                         Qt.AspectRatioMode.KeepAspectRatio,
+                                                         Qt.TransformationMode.SmoothTransformation))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._render_preview(self.timeline.currentRow())
+
+    def change_segment(self, _value):
+        row = self.timeline.currentRow()
+        if not self._syncing and 0 <= row < len(self.segments) and self.transition.currentData():
+            transition = self.transition.currentData()
+            duration = self.segments[row].seconds if self.sender() is self.transition else self.seconds.value()
+            self.segments[row] = Segment(duration, transition)
+            self.seconds.setEnabled(transition != "cut")
+            self._dirty()
+
+    def change_fps(self, _value):
+        if not self._syncing:
+            self.timeline_meta.setText(f"{len(self.paths)} 枚  /  {len(self.segments)} 区間  /  {self.fps.value()} fps")
+            self._dirty()
+
+    def move(self, delta):
+        row = self.timeline.currentRow()
+        dest = row + delta
+        if row < 0 or not 0 <= dest < len(self.paths):
+            return
+        # 区間設定は以前の編集画面と同じくタイムライン上の位置に属する。
+        self.paths[row], self.paths[dest] = self.paths[dest], self.paths[row]
+        self._dirty()
+        self.refresh(dest)
+
+    def remove_current(self):
+        row = self.timeline.currentRow()
+        if row < 0:
+            return
+        self.paths.pop(row)
+        if self.segments:
+            self.segments.pop(min(row, len(self.segments) - 1))
+        self._dirty()
+        self.refresh(row)
+
+    def _output_controls(self):
+        enabled = len(self.paths) >= 2 and self.job is None
+        self.export_button.setEnabled(enabled)
+        self.play_preview.setEnabled(enabled and self._preview_dialog is None)
+
+    def preview_movie(self):
+        if self.job is not None or self._preview_dialog is not None or len(self.paths) < 2:
+            return
+        try:
+            temp = tempfile.TemporaryDirectory(prefix="moviemaker-preview-", ignore_cleanup_errors=True)
+        except OSError as exc:
+            self.preview_error(str(exc))
+            return
+        self._preview_temp = temp
+        self._preview_project = self._project()
+        self._start_output(self._preview_project, str(Path(temp.name) / "preview.mp4"), preview=True)
+
+    def _clear_preview(self):
+        dialog, self._preview_dialog = self._preview_dialog, None
+        if dialog is not None:
+            dialog.deleteLater()
+        if self._preview_temp is not None:
+            self._preview_temp.cleanup()
+            self._preview_temp = None
+        self._preview_project = None
+        self._output_controls()
+
+    def choose_export(self):
+        target, _ = QFileDialog.getSaveFileName(self, "書き出し先", "MovieMaker.mp4", "MP4 (*.mp4)")
+        if target:
+            self.export_to(target if target.lower().endswith(".mp4") else target + ".mp4")
+
+    def export_to(self, path):
+        if self.job is not None or len(self.paths) < 2:
+            return
+        self._start_output(self._project(), path, preview=False)
+
+    def _start_output(self, project, path, *, preview):
+        self._result = ("", "")
+        self.job = ExportJob(project, path, self)
+        self.job.is_preview = preview
+        self.job.outcome.connect(self._save_outcome)
+        self.job.finished.connect(self._finish_export)
+        self._output_controls()
+        self.progress.show()
+        self.statusBar().showMessage("プレビューを作っています…" if preview else "動画を書き出しています…")
+        self.job.start()
+
+    def _save_outcome(self, path, error):
+        self._result = (path, error)
+
+    def _finish_export(self):
+        job, self.job = self.job, None
+        job.deleteLater()
+        self.progress.hide()
+        self._output_controls()
+        path, error = self._result
+        if job.is_preview:
+            if error:
+                self._clear_preview()
+                self.statusBar().showMessage("プレビューを作れませんでした。")
+                self.preview_error(error)
+            elif self._project() != self._preview_project:
+                self._clear_preview()
+                self.statusBar().showMessage("編集中に内容が変わりました。現在の内容でもう一度プレビューできます。")
+            else:
+                dialog = self._preview_dialog = Playback(path, self)
+                dialog.finished.connect(self._clear_preview)
+                self._output_controls()
+                self.statusBar().showMessage("動画プレビュー")
+                dialog.open()
+        elif error:
+            self.statusBar().showMessage("書き出しに失敗しました。")
+            self.export_error(error)
+        else:
+            self.statusBar().showMessage(f"書き出しました: {path}")
+
+    def preview_error(self, error):
+        QMessageBox.warning(self, "プレビューを作れません", error)
+
+    def export_error(self, error):
+        QMessageBox.warning(self, "書き出しできません", error)
+
+    def closeEvent(self, event):
+        if self._may_replace():
+            if self._preview_dialog is not None:
+                self._preview_dialog.reject()
+            event.accept()
+        else:
+            event.ignore()
+
+
+def main() -> int:
+    smoke = "--smoke-test" in sys.argv[1:]
+    app = create_application()
+    window = Editor()
+    window.show()
+    if smoke:
+        return _desktop_smoke(app, window)
+    return app.exec()
+
+
+def _desktop_smoke(app, window):
+    """パッケージ検査: 同梱 FFmpeg と Qt の動画デコーダーを通す。"""
+    app.processEvents()
+    if not window.isVisible() or not window.preview.isVisible():
+        return 1
+
+    def wait(check, seconds=15):
+        limit = time.monotonic() + seconds
+        while time.monotonic() < limit:
+            app.processEvents()
+            if check():
+                return True
+            time.sleep(0.015)
+        return False
+
+    errors = []
+    window.preview_error = errors.append
+    with tempfile.TemporaryDirectory(prefix="moviemaker-smoke-") as root:
+        paths = [str(Path(root) / f"{i}.png") for i in range(2)]
+        for path, color in zip(paths, (b"\x12\x65\xd0", b"\xa0\x70\x18")):
+            write_png(path, 96, 64, color * (96 * 64))
+        window.add_frames(paths)
+        window.transition.setCurrentIndex(window.transition.findData("dissolve"))
+        window.play_preview.click()
+        if not wait(lambda: window.job is None):
+            if window.job is not None:
+                window.job.wait(3000)
+            return 2
+        dialog = window._preview_dialog
+        if errors or dialog is None:
+            return 3
+        try:
+            if not wait(dialog.play_button.isEnabled):
+                return 4
+            received = []
+            dialog.video.videoSink().videoFrameChanged.connect(
+                lambda frame: received.append(frame.startTime()) if frame.isValid() else None)
+            dialog.play_button.click()
+            return 0 if wait(lambda: len(set(received)) >= 2) else 5
+        finally:
+            dialog.reject()
+
+
+def create_application():
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("MovieMaker")
+    app.setStyle("Fusion")
+    palette = app.palette()
+    palette.setColor(QPalette.ColorRole.Window, QColor("#151922"))
+    palette.setColor(QPalette.ColorRole.WindowText, QColor("#e6ebf4"))
+    palette.setColor(QPalette.ColorRole.Text, QColor("#e6ebf4"))
+    palette.setColor(QPalette.ColorRole.Base, QColor("#10151e"))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor("#7165d9"))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    app.setPalette(palette)
+    app.setFont(QFont("Noto Sans CJK JP" if sys.platform.startswith("linux") else "Yu Gothic UI", 10))
+    return app
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
