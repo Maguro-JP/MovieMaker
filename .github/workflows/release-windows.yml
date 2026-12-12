@@ -78,7 +78,7 @@ jobs:
       - name: Install PyInstaller and bundled ffmpeg provider
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyinstaller imageio-ffmpeg PySide6-Essentials
+          python -m pip install pyinstaller imageio-ffmpeg PySide6
 
       - name: Smoke check (import and bundled ffmpeg resolution)
         run: |
@@ -144,6 +144,12 @@ jobs:
           if (-not (Test-Path $setup)) { throw "Installer not found: $setup" }
           "setup=$setup" >> $env:GITHUB_OUTPUT
           Write-Host "Created $setup"
+
+      - name: Smoke check the installed app
+        env:
+          QT_QPA_PLATFORM: offscreen
+        shell: pwsh
+        run: ./tools/smoke_installer.ps1 -ExistingInstaller "${{ steps.setup.outputs.setup }}"
 
       - name: Attach zip and installer to the release
         shell: pwsh

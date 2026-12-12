@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 
 from PySide6.QtCore import QSize, Qt, QThread, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap
@@ -19,7 +20,8 @@ from PySide6.QtWidgets import (
 from .atelier import read_package
 from .frames import Frame
 from .pipeline import MAX_FPS, make_from_keyframes
-from .pngcodec import read_png
+from .playback import Playback
+from .pngcodec import read_png, write_png
 from .project import Project, Segment, load_project
 
 TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
@@ -109,6 +111,9 @@ class Editor(QMainWindow):
         self.dirty = False
         self.job = None
         self._result = ("", "")
+        self._preview_temp = None
+        self._preview_dialog = None
+        self._preview_project = None
         self._syncing = False
         self._picture = QPixmap()
         self.resize(1160, 760)
@@ -200,6 +205,9 @@ class Editor(QMainWindow):
         self.fps.setSuffix(" fps")
         self.fps.setValue(24)
         right.addWidget(self.fps)
+        self.play_preview = QPushButton("動画プレビュー…", objectName="playPreview")
+        self.play_preview.clicked.connect(self.preview_movie)
+        right.addWidget(self.play_preview)
         self.export_button = QPushButton("MP4を書き出す", objectName="export")
         self.export_button.clicked.connect(self.choose_export)
         right.addWidget(self.export_button)
@@ -411,7 +419,7 @@ class Editor(QMainWindow):
             self.segment_label.setText("次のキーフレームがありません" if row >= 0 else "区間なし")
             self.seconds.setValue(0)
             self.transition.setCurrentIndex(-1)
-        self.export_button.setEnabled(count >= 2 and self.job is None)
+        self._output_controls()
         self.timeline_meta.setText(f"{count} 枚  /  {len(self.segments)} 区間  /  {self.fps.value()} fps")
         self._picture = QPixmap(self.paths[row]) if row >= 0 else QPixmap()
         self.metadata.setText(
@@ -470,6 +478,33 @@ class Editor(QMainWindow):
         self._dirty()
         self.refresh(row)
 
+    def _output_controls(self):
+        enabled = len(self.paths) >= 2 and self.job is None
+        self.export_button.setEnabled(enabled)
+        self.play_preview.setEnabled(enabled and self._preview_dialog is None)
+
+    def preview_movie(self):
+        if self.job is not None or self._preview_dialog is not None or len(self.paths) < 2:
+            return
+        try:
+            temp = tempfile.TemporaryDirectory(prefix="moviemaker-preview-", ignore_cleanup_errors=True)
+        except OSError as exc:
+            self.preview_error(str(exc))
+            return
+        self._preview_temp = temp
+        self._preview_project = self._project()
+        self._start_output(self._preview_project, str(Path(temp.name) / "preview.mp4"), preview=True)
+
+    def _clear_preview(self):
+        dialog, self._preview_dialog = self._preview_dialog, None
+        if dialog is not None:
+            dialog.deleteLater()
+        if self._preview_temp is not None:
+            self._preview_temp.cleanup()
+            self._preview_temp = None
+        self._preview_project = None
+        self._output_controls()
+
     def choose_export(self):
         target, _ = QFileDialog.getSaveFileName(self, "書き出し先", "MovieMaker.mp4", "MP4 (*.mp4)")
         if target:
@@ -478,12 +513,17 @@ class Editor(QMainWindow):
     def export_to(self, path):
         if self.job is not None or len(self.paths) < 2:
             return
-        self.job = ExportJob(self._project(), path, self)
+        self._start_output(self._project(), path, preview=False)
+
+    def _start_output(self, project, path, *, preview):
+        self._result = ("", "")
+        self.job = ExportJob(project, path, self)
+        self.job.is_preview = preview
         self.job.outcome.connect(self._save_outcome)
         self.job.finished.connect(self._finish_export)
-        self.export_button.setEnabled(False)
+        self._output_controls()
         self.progress.show()
-        self.statusBar().showMessage("動画を書き出しています…")
+        self.statusBar().showMessage("プレビューを作っています…" if preview else "動画を書き出しています…")
         self.job.start()
 
     def _save_outcome(self, path, error):
@@ -493,19 +533,38 @@ class Editor(QMainWindow):
         job, self.job = self.job, None
         job.deleteLater()
         self.progress.hide()
-        self.export_button.setEnabled(len(self.paths) >= 2)
+        self._output_controls()
         path, error = self._result
-        if error:
+        if job.is_preview:
+            if error:
+                self._clear_preview()
+                self.statusBar().showMessage("プレビューを作れませんでした。")
+                self.preview_error(error)
+            elif self._project() != self._preview_project:
+                self._clear_preview()
+                self.statusBar().showMessage("編集中に内容が変わりました。現在の内容でもう一度プレビューできます。")
+            else:
+                dialog = self._preview_dialog = Playback(path, self)
+                dialog.finished.connect(self._clear_preview)
+                self._output_controls()
+                self.statusBar().showMessage("動画プレビュー")
+                dialog.open()
+        elif error:
             self.statusBar().showMessage("書き出しに失敗しました。")
             self.export_error(error)
         else:
             self.statusBar().showMessage(f"書き出しました: {path}")
+
+    def preview_error(self, error):
+        QMessageBox.warning(self, "プレビューを作れません", error)
 
     def export_error(self, error):
         QMessageBox.warning(self, "書き出しできません", error)
 
     def closeEvent(self, event):
         if self._may_replace():
+            if self._preview_dialog is not None:
+                self._preview_dialog.reject()
             event.accept()
         else:
             event.ignore()
@@ -517,9 +576,51 @@ def main() -> int:
     window = Editor()
     window.show()
     if smoke:
-        app.processEvents()
-        return 0 if window.isVisible() and window.preview.isVisible() else 1
+        return _desktop_smoke(app, window)
     return app.exec()
+
+
+def _desktop_smoke(app, window):
+    """パッケージ検査: 同梱 FFmpeg と Qt の動画デコーダーを通す。"""
+    app.processEvents()
+    if not window.isVisible() or not window.preview.isVisible():
+        return 1
+
+    def wait(check, seconds=15):
+        limit = time.monotonic() + seconds
+        while time.monotonic() < limit:
+            app.processEvents()
+            if check():
+                return True
+            time.sleep(0.015)
+        return False
+
+    errors = []
+    window.preview_error = errors.append
+    with tempfile.TemporaryDirectory(prefix="moviemaker-smoke-") as root:
+        paths = [str(Path(root) / f"{i}.png") for i in range(2)]
+        for path, color in zip(paths, (b"\x12\x65\xd0", b"\xa0\x70\x18")):
+            write_png(path, 96, 64, color * (96 * 64))
+        window.add_frames(paths)
+        window.transition.setCurrentIndex(window.transition.findData("dissolve"))
+        window.play_preview.click()
+        if not wait(lambda: window.job is None):
+            if window.job is not None:
+                window.job.wait(3000)
+            return 2
+        dialog = window._preview_dialog
+        if errors or dialog is None:
+            return 3
+        try:
+            if not wait(dialog.play_button.isEnabled):
+                return 4
+            received = []
+            dialog.video.videoSink().videoFrameChanged.connect(
+                lambda frame: received.append(frame.startTime()) if frame.isValid() else None)
+            dialog.play_button.click()
+            return 0 if wait(lambda: len(set(received)) >= 2) else 5
+        finally:
+            dialog.reject()
 
 
 def create_application():

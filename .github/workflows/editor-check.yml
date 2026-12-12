@@ -7,6 +7,8 @@ on:
       - 'app_entry.py'
       - 'MovieMaker.spec'
       - 'test_desktop.py'
+      - 'installer/**'
+      - 'tools/smoke_installer.ps1'
       - '.github/workflows/editor-check.yml'
       - '.github/workflows/release-windows.yml'
 
@@ -20,7 +22,7 @@ concurrency:
 jobs:
   native-window:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
@@ -28,7 +30,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install PySide6-Essentials pyinstaller imageio-ffmpeg
+      - run: python -m pip install PySide6 pyinstaller imageio-ffmpeg
       - run: python -m unittest -v test_desktop
       - run: python -m PyInstaller --noconfirm MovieMaker.spec
       - shell: pwsh
@@ -39,3 +41,6 @@ jobs:
             throw "Desktop startup timed out."
           }
           if ($p.ExitCode -ne 0) { throw "Desktop startup returned $($p.ExitCode)." }
+      - name: Build and test the Windows installer
+        shell: pwsh
+        run: ./tools/smoke_installer.ps1

@@ -15,7 +15,7 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFileDialog
 except ModuleNotFoundError as exc:
-    if exc.name != "PySide6":
+    if exc.name not in ("PySide6", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets"):
         raise
     Editor = None
 
@@ -24,7 +24,7 @@ from moviemaker.pngcodec import write_png
 from moviemaker.project import load_project
 
 
-@unittest.skipIf(Editor is None, "Desktop UI requires PySide6-Essentials")
+@unittest.skipIf(Editor is None, "Desktop UI requires PySide6")
 class TestDesktop(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -114,6 +114,66 @@ class TestDesktop(unittest.TestCase):
         self.assertFalse(self.w.export_button.isEnabled())
         with self.assertRaisesRegex(ValueError, "2 枚以上"):
             load_project(dest)
+
+    def _wait_for(self, check):
+        deadline = time.monotonic() + 12
+        while not check() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertTrue(check())
+
+    def test_preview_plays_and_seeks_real_frames_without_mutating_project(self):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        self.w.add_frames(self.paths)
+        self.w.transition.setCurrentIndex(self.w.transition.findData("dissolve"))
+        self.w.fps.setValue(12)
+        expected = self.w._project()
+        errors = []
+        self.w.preview_error = errors.append
+        QTest.mouseClick(self.w.play_preview, Qt.MouseButton.LeftButton)
+        self._end_export()
+        self.assertFalse(errors)
+        dialog = self.w._preview_dialog
+        self.assertIsNotNone(dialog)
+        self.addCleanup(lambda: dialog.reject() if self.w._preview_dialog is dialog else None)
+        temp = Path(self.w._preview_temp.name)
+        self.assertEqual((temp / "preview.mp4").read_bytes()[4:8], b"ftyp")
+        sink = dialog.video.videoSink()
+        frames = []
+        sink.videoFrameChanged.connect(
+            lambda frame: frames.append(frame.startTime()) if frame.isValid() else None)
+        self._wait_for(lambda: dialog.play_button.isEnabled() and dialog.seek.isEnabled())
+        self.assertGreater(dialog.player.duration(), 1400)
+        QTest.mouseClick(dialog.play_button, Qt.MouseButton.LeftButton)
+        self._wait_for(lambda: len(set(frames)) >= 2)
+        QTest.mouseClick(dialog.play_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(dialog.play_button.text(), "再生")
+        dialog.seek.setFocus()
+        QTest.keyClick(dialog.seek, Qt.Key.Key_End)
+        self._wait_for(lambda: dialog.player.position() >= dialog.player.duration() - 200)
+        QTest.mouseClick(dialog.dismiss, Qt.MouseButton.LeftButton)
+        self.assertIsNone(self.w._preview_dialog)
+        self.assertFalse(temp.exists())
+        self.assertEqual(self.w._project(), expected)
+        self.assertTrue(self.w.dirty)
+
+    def test_preview_does_not_show_old_edit_after_settings_change(self):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        self.w.add_frames(self.paths)
+        self.w.preview_movie()
+        temp = Path(self.w._preview_temp.name)
+        self.w.fps.setValue(12)  # not the fps captured by the rendering worker
+        self._end_export()
+        self.assertIsNone(self.w._preview_dialog)
+        self.assertFalse(temp.exists())
+        self.assertIn("内容が変わりました", self.w.statusBar().currentMessage())
+        self.assertTrue(self.w.play_preview.isEnabled())
 
     def test_real_mp4_export_and_failure_preserves_prior_file(self):
         try:
