@@ -14,6 +14,7 @@ from urllib.error import URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .atomic_output import commit_new_file
 from .model_paths import shared_hub_dir
 
 REPOSITORY = "Comfy-Org/Wan-2.2"
@@ -189,7 +190,7 @@ def _stage_one(root, state, opener, progress, cancel):
         _location(root, artifact)
         # Atomic no-replace publication. If a file appeared, never replace it.
         try:
-            os.link(tmp, path)
+            commit_new_file(tmp, path)
         except FileExistsError:
             if _check(root, artifact, cancel).status != "verified":
                 raise ModelStoreError(f"既存ファイルがあるため上書きしません: {path.name}") from None
@@ -198,6 +199,31 @@ def _stage_one(root, state, opener, progress, cancel):
     finally:
         with suppress(FileNotFoundError):
             tmp.unlink()
+
+
+def _windows_volume_format(path):
+    """Detect the actual existing volume, including mounted directories."""
+    if os.name != "nt":
+        return None
+    import ctypes as c
+    from ctypes import wintypes as w
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    volume_path = kernel.GetVolumePathNameW
+    volume_path.argtypes = (w.LPCWSTR, w.LPWSTR, w.DWORD)
+    volume_path.restype = w.BOOL
+    volume_information = kernel.GetVolumeInformationW
+    volume_information.argtypes = (w.LPCWSTR, w.LPWSTR, w.DWORD,
+                                    c.POINTER(w.DWORD), c.POINTER(w.DWORD),
+                                    c.POINTER(w.DWORD), w.LPWSTR, w.DWORD)
+    volume_information.restype = w.BOOL
+    root = c.create_unicode_buffer(32768)
+    fmt = c.create_unicode_buffer(261)
+    if volume_path(str(path), root, len(root)) and volume_information(
+            root.value, None, 0, None, None, None, fmt, len(fmt)):
+        return fmt.value.upper()
+    # Some remote filesystems do not reveal their type. Only reject a known FAT.
+    return None
+
 
 
 def _install(root, files, opener, progress=None, cancel=None):
@@ -209,6 +235,11 @@ def _install(root, files, opener, progress=None, cancel=None):
         anchor = root
         while not anchor.exists():
             anchor = anchor.parent
+        if (any(s.status == "missing" and s.artifact.size >= 2**32 for s in states)
+                and _windows_volume_format(anchor) in {"FAT", "FAT12", "FAT16", "FAT32"}):
+            raise ModelStoreError(
+                "FAT32などの保存先は4 GB以上のファイルを保存できません。"
+                "モデルの保存先（LLM_HOME）にNTFSまたはexFATを指定してください。")
         if shutil.disk_usage(anchor).free < needed:
             raise ModelStoreError(f"共有モデルの保存先に空き容量がありません（必要: {needed:,} バイト）。")
     for item in states:
