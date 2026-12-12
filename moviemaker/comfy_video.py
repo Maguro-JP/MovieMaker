@@ -17,7 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from . import managed_runtime
-from .video_model_store import verify_video_files
+from .video_model_store import ModelDownloadCancelled, verify_video_files
 from .windows_child import independent_popen
 
 
@@ -365,7 +365,10 @@ def standalone_text_video(prompt, destination, *, local_app_data=None, cache=Non
     managed_runtime._verified_runtime(runtime)
     if progress:
         progress("モデルファイルを照合しています")
-    files = verify_video_files(cache, cancel=cancelled)
+    try:
+        files = verify_video_files(cache, cancel=cancelled)
+    except ModelDownloadCancelled as exc:
+        raise VideoCancelled("動画生成を中止しました。") from exc
     if any(item.status != "verified" for item in files):
         raise VideoEngineError("必要な動画モデルが未取得、または照合できません。")
     _check_cancel(cancelled)
