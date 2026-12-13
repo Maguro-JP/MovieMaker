@@ -4,9 +4,9 @@ from pathlib import Path
 import threading
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QImageReader, QPainter
 from PySide6.QtWidgets import (
-    QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 from .atomic_output import atomic_output, publish_new_file
@@ -15,7 +15,9 @@ from .media_check import require_decodable_video
 from .pipeline import make_animation
 from .ai_setup import NATIVE_VIDEO_PROFILE, checked_setup
 from .ai_setup_view import AiSetupView
-from .comfy_video import VideoCancelled, standalone_text_video
+from .comfy_video import VideoCancelled, standalone_image_video, standalone_text_video
+from .frames import Frame
+from .i2v_probe import MAX_DIMENSION
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class Request:
     fps: int
     destination: str
     native_video: bool = False
+    image_video: bool = False
 
 
 class Stopped(Exception):
@@ -79,17 +82,44 @@ class InstructionJob(QThread):
             frames = []
             def build(tmp):
                 self._check()
-                self.stage.emit("準備", "文章と実行環境を確認しています。" if req.native_video
-                                else "元絵と指示を確認しています。")
+                self.stage.emit("準備", "文章と実行環境を確認しています。"
+                                if req.native_video and not req.image_video else "元絵と指示を確認しています。")
+                if req.image_video and (not req.native_video or not req.source):
+                    raise ValueError("画像と文章から生成するには元絵のPNGが必要です。")
                 if req.native_video:
-                    if req.source:
-                        raise ValueError("現在のAI動画は文章から作成します。元絵は使用しません。")
+                    if req.image_video:
+                        reader = QImageReader(req.source, b"png")
+                        size = reader.size()
+                        if not size.isValid():
+                            raise ValueError("元絵のPNGを読み込めません。")
+                        if max(size.width(), size.height()) > MAX_DIMENSION:
+                            raise ValueError(f"元絵は各辺{MAX_DIMENSION}pxまでです。縮小・切り抜きはしません。")
+                        original = reader.read()
+                        if original.isNull() or original.size() != size:
+                            raise ValueError("元絵のPNGを読み込めません。")
+                        original.setDevicePixelRatio(1.0)  # Preserve pixels even for @2x.png inputs.
+                        rgb = QImage(size, QImage.Format.Format_RGB888)
+                        rgb.fill(Qt.GlobalColor.white)
+                        with QPainter(rgb) as painter:
+                            painter.drawImage(0, 0, original)
+                        stride, row_bytes = rgb.bytesPerLine(), size.width() * 3
+                        pixels = rgb.constBits()
+                        source = Frame(size.width(), size.height(), b"".join(
+                            pixels[y * stride:y * stride + row_bytes] for y in range(size.height())))
+                    elif req.source:
+                        raise ValueError("文章から生成するモードでは元絵を使用しません。")
+                    self._check()
                     ready = checked_setup()
-                    standalone_text_video(req.prompt, tmp, local_app_data=ready.local_app_data,
-                                          cache=ready.cache, cuda_uuid=ready.device.uuid,
-                                          cancelled=self.cancelled.is_set,
-                                          progress=lambda text: self.stage.emit("AI動画", text),
-                                          **NATIVE_VIDEO_PROFILE)
+                    options = dict(local_app_data=ready.local_app_data, cache=ready.cache,
+                                   cuda_uuid=ready.device.uuid, cancelled=self.cancelled.is_set,
+                                   progress=lambda text: self.stage.emit("AI動画", text),
+                                   **NATIVE_VIDEO_PROFILE)
+                    if req.image_video:
+                        # 文章モードの固定寸法を画像モードへ流用しない。
+                        del options["width"], options["height"]
+                        standalone_image_video(req.prompt, source, tmp, **options)
+                    else:
+                        standalone_text_video(req.prompt, tmp, **options)
                     self._check()
                     return
                 result = make_animation(req.prompt, tmp, source_path=req.source,
@@ -121,11 +151,12 @@ class Instructions(QWidget):
     stop_requested = Signal()
     save_error = Signal(str)
 
-    def __init__(self, output_suggestion=None):
+    def __init__(self, output_suggestion=None, *, experimental_i2v=False):
         super().__init__()
         self.output_suggestion = output_suggestion or (lambda: "MovieMaker.mp4")
         self.reference = None
         self.native_video = False
+        self.experimental_i2v = experimental_i2v
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -149,6 +180,10 @@ class Instructions(QWidget):
         self.simple.hide()
         body.addWidget(self.setup)
         body.addWidget(self.simple)
+        self.image_option = QCheckBox("画像と文章から生成（実験）")
+        self.image_option.hide()
+        self.image_option.toggled.connect(self.refresh_native_mode)
+        body.addWidget(self.image_option)
         self.prompt = QPlainTextEdit(objectName="instruction")
         self.prompt.setPlaceholderText("例：夕焼けの空で赤いボールが右へ進む")
         self.prompt.setAccessibleName("動画の指示")
@@ -207,10 +242,15 @@ class Instructions(QWidget):
         self.stop_button.setEnabled(active)
         self.setup.setEnabled(not active)
         self.simple.setEnabled(not active)
+        self.image_option.setEnabled(not active)
         self.update_ready()
 
     def update_ready(self):
-        self.run_button.setEnabled(bool(self.prompt.toPlainText().strip()) and not self.running)
+        self.run_button.setEnabled(bool(self.prompt.toPlainText().strip()) and not self.running
+                                   and (not self.uses_image_video() or bool(self.reference)))
+
+    def uses_image_video(self):
+        return self.native_video and self.experimental_i2v and self.image_option.isChecked()
 
     def choose_ai(self):
         if self.running:
@@ -221,19 +261,34 @@ class Instructions(QWidget):
 
     def use_native_ai(self, _plan):
         self.native_video = True
-        self.pick_reference.hide()
-        self.clear_reference.hide()
+        self.image_option.setVisible(self.experimental_i2v)
         self.timing.hide()
         self.simple.show()
-        self.mode.setText("AI動画 · 文章から生成")
         self.setup.setText("AI動画の設定を見直す…")
         self.run_button.setText("AI動画を作成…")
+        self.refresh_native_mode()
+        self.prompt.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def refresh_native_mode(self):
+        if not self.native_video:
+            return
+        image = self.uses_image_video()
+        self.pick_reference.setVisible(image)
+        self.clear_reference.setVisible(image)
+        self.update_reference_controls()
+        if image:
+            self.mode.setText("AI動画 · 画像と文章から生成（実験）")
+            self.explanation.setText(
+                f"PNGを使用します（各辺{MAX_DIMENSION}pxまで）。元絵を伸縮・切り抜きせず、"
+                "入力の周囲だけ補います。生成後のフレームはモデルが描きます。")
+            self.update_ready()
+            return
+        self.mode.setText("AI動画 · 文章から生成")
         p = NATIVE_VIDEO_PROFILE
         self.explanation.setText(
             f"画像は不要です。{p['width']}×{p['height']}、{p['fps']} fps、"
             f"{p['frames']}フレーム（約{p['frames'] / p['fps']:.1f}秒）を作ります。")
         self.update_ready()
-        self.prompt.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def choose_simple(self):
         self.native_video = False
@@ -241,13 +296,16 @@ class Instructions(QWidget):
         self.clear_reference.show()
         self.timing.show()
         self.simple.hide()
+        self.image_option.hide()
+        self.image_option.setChecked(False)
         self.setup.setText("AI動画のセットアップ…")
         self.run_button.setText("作成…")
         self.refresh_reference()
         self.update_ready()
 
     def choose_source(self):
-        path, _ = QFileDialog.getOpenFileName(self, "カメラを動かす元絵", filter="PNG 画像 (*.png)")
+        title = "生成に使う元絵" if self.uses_image_video() else "カメラを動かす元絵"
+        path, _ = QFileDialog.getOpenFileName(self, title, filter="PNG 画像 (*.png)")
         if path:
             self.reference = path
             self.refresh_reference()
@@ -256,23 +314,27 @@ class Instructions(QWidget):
         self.reference = None
         self.refresh_reference()
 
+    def update_reference_controls(self):
+        self.pick_reference.setText(Path(self.reference).name if self.reference else "元絵を選ぶ…")
+        self.pick_reference.setToolTip(self.reference or "")
+        self.clear_reference.setEnabled(bool(self.reference))
+
     def refresh_reference(self):
+        if self.native_video:
+            self.refresh_native_mode()
+            return
+        self.update_reference_controls()
         if self.reference:
-            self.pick_reference.setText(Path(self.reference).name)
-            self.pick_reference.setToolTip(self.reference)
-            self.clear_reference.setEnabled(True)
             self.mode.setText("モデル不要 · 元絵のカメラ移動")
             self.explanation.setText("元絵にパン・ズームをかけます。指示欄は作成記録に残り、元絵の人物は動きません。")
         else:
-            self.pick_reference.setText("元絵を選ぶ…")
-            self.pick_reference.setToolTip("")
-            self.clear_reference.setEnabled(False)
             self.mode.setText("モデル不要 · 簡易アニメ")
             self.explanation.setText("色や動きなどを簡易な図形で表現します。動画AI生成ではありません。")
+        self.update_ready()
 
     def choose_output(self):
         prompt = self.prompt.toPlainText().strip()
-        if not prompt or self.running:
+        if not prompt or self.running or (self.uses_image_video() and not self.reference):
             return
         path, _ = QFileDialog.getSaveFileName(self, "動画を保存", self.output_suggestion(), "MP4 (*.mp4)",
                                                options=QFileDialog.Option.DontConfirmOverwrite)
@@ -282,5 +344,7 @@ class Instructions(QWidget):
             except FileExistsError as exc:
                 self.save_error.emit(str(exc))
                 return
-            self.requested.emit(Request(prompt, None if self.native_video else self.reference,
-                                        self.seconds.value(), self.fps.value(), path, self.native_video))
+            image = self.uses_image_video()
+            source = None if self.native_video and not image else self.reference
+            self.requested.emit(Request(prompt, source, self.seconds.value(), self.fps.value(),
+                                        path, self.native_video, image))

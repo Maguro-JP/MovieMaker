@@ -371,7 +371,7 @@ def standalone_text_video(prompt, destination, *, local_app_data=None, cache=Non
 def standalone_image_video(prompt, source, destination, *, minimum=(192, 192),
                            local_app_data=None, cache=None, cancelled=None,
                            progress=None, cuda_uuid=None, **generation):
-    """Experimental explicit entry point; not exposed by the desktop UI yet."""
+    """Experimental explicit entry point for image-conditioned video."""
     from .i2v_probe import image_conditioning_plan
 
     _check_cancel(cancelled)
