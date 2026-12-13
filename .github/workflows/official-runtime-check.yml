@@ -2,12 +2,22 @@ name: Official Windows video runtime check (no model weights)
 
 on:
   workflow_dispatch:
+  pull_request:
+    types: [edited]
 
 permissions:
   contents: read
 
 jobs:
   official-runtime-cpu:
+    # Explicitly append [runtime-cpu] to the title of an in-repository PR.
+    # Ignore normal edits, pushes, forks and edits that merely keep the marker.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.changes.title.from != null &&
+       !endsWith(github.event.changes.title.from, ' [runtime-cpu]') &&
+       endsWith(github.event.pull_request.title, ' [runtime-cpu]'))
     # On-demand to avoid re-downloading the ~2 GB archive on each code review.
     runs-on: windows-latest
     timeout-minutes: 23
@@ -16,6 +26,8 @@ jobs:
       PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
