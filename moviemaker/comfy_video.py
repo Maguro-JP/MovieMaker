@@ -315,7 +315,7 @@ def verify_changing_video(path, expected_frames, *, ffmpeg=None, expected_size=N
     from .pipeline import find_ffmpeg
     check_profile = expected_size is not None or expected_fps is not None
     filters = "showinfo,scale=64:36" if check_profile else "scale=64:36"
-    args = [ffmpeg or find_ffmpeg(), "-nostdin", "-v", "info" if check_profile else "error",
+    args = [ffmpeg or find_ffmpeg(), "-nostdin", "-v", "info",
             "-filter_threads", "1",
             "-i", str(path), "-map", "0:v:0", "-an", "-vf", filters,
             "-fps_mode", "passthrough", "-threads:v", "1", "-frames:v", str(expected_frames + 1),
@@ -328,6 +328,15 @@ def verify_changing_video(path, expected_frames, *, ffmpeg=None, expected_size=N
     size = 64 * 36 * 3
     if result.returncode != 0 or len(result.stdout) != expected_frames * size:
         raise VideoEngineError("生成された動画のフレーム数を確認できません。保存しません。")
+    # Check the actual input, not the output rawvideo stream or the file suffix.
+    header = result.stderr.split(b"Stream mapping:", 1)[0]
+    container = re.search(rb"^Input #0, ([^\r\n]+), from ", header, re.M)
+    brand = re.search(rb"^\s*major_brand\s*:\s*(\w+)\s*$", header, re.M)
+    codec = re.search(rb"^\s*Stream #0:\d+[^\r\n]*?: Video:\s*(\w+)", header, re.M)
+    if (not container or b"mp4" not in container[1].split(b",")
+            or not brand or not re.fullmatch(rb"(?:isom|iso[2-9]|mp4[12]|avc1|dash)", brand[1])
+            or not codec or codec[1] != b"h264"):
+        raise VideoEngineError("生成結果がMP4/H.264ではありません。保存しません。")
     if check_profile:
         # showinfo sees decoded source frames before the thumbnail scale.
         records = [(float(ts), int(width), int(height)) for ts, width, height in re.findall(

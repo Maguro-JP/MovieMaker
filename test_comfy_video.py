@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -112,6 +113,33 @@ class OwnedWorkerTest(unittest.TestCase):
 
 
 class VideoDecodeTest(unittest.TestCase):
+    def test_mislabeled_or_wrong_codec_rejected(self):
+        try:
+            ffmpeg = find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        colors = [(255, 0, 0)] * 6 + [(0, 220, 0)] * 6 + [(0, 0, 250)] * 5
+        rgb = b"".join(bytes(color) * (64 * 36) for color in colors)
+        with tempfile.TemporaryDirectory() as root:
+            for container, codec, expected in (
+                ("mp4", "libx264", True), ("webm", "libvpx-vp9", False),
+                ("mp4", "mpeg4", False), ("mov", "libx264", False),
+            ):
+                with self.subTest(container=container, codec=codec):
+                    path = Path(root) / f"{container}-{codec}.mp4"
+                    subprocess.run(
+                        [ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                         "-s", "64x36", "-r", "8", "-i", "pipe:0", "-c:v", codec,
+                         "-pix_fmt", "yuv420p", "-f", container, str(path)],
+                        input=rgb, check=True, capture_output=True, timeout=20,
+                    )
+                    opts = dict(ffmpeg=ffmpeg, expected_size=(64, 36), expected_fps=8)
+                    if expected:
+                        v.verify_changing_video(path, 17, **opts)
+                    else:
+                        with self.assertRaisesRegex(v.VideoEngineError, "MP4/H.264"):
+                            v.verify_changing_video(path, 17, **opts)
+
     def test_static_valid_container_rejected(self):
         try:
             ffmpeg = find_ffmpeg()
