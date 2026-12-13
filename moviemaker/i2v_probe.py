@@ -1,4 +1,4 @@
-"""Offline prototype for Wan TI2V reference conditioning; not used by the app."""
+"""Original-size Wan TI2V reference conditioning for the experimental worker."""
 from .comfy_video import workflow
 from .frames import Frame, pad_original
 
@@ -14,6 +14,9 @@ def image_conditioning_plan(prompt: str, frame: Frame, *, minimum=(192, 192), **
     private ComfyUI input dir before running the graph. This function does not
     write files, start ComfyUI, download weights, or run a model.
     """
+    if not isinstance(frame, Frame) or any(type(axis) is not int or axis < 1
+                                           for axis in (frame.width, frame.height)):
+        raise ValueError("元絵には有効なRGB画像を指定してください。")
     if len(minimum) != 2 or any(type(axis) is not int or axis < MIN_DIMENSION for axis in minimum):
         raise ValueError("画像の出力幅・高さの下限は192以上の整数にしてください。")
     width, height = (

@@ -16,9 +16,8 @@ import psutil
 from moviemaker import comfy_video as cv, managed_runtime as mr
 from moviemaker import runtime_extractor as extractor, standalone_runtime_archive as archives
 from moviemaker.frames import solid
-from moviemaker.i2v_probe import CONDITION_FILE, image_conditioning_plan
+from moviemaker.i2v_probe import image_conditioning_plan
 from moviemaker.pipeline import find_ffmpeg
-from moviemaker.pngcodec import write_png
 from moviemaker.runtime_install import install_runtime
 
 
@@ -88,14 +87,7 @@ def main():
                     runtime_config=plan, timeout=180) as api:
                 # The owned engine creates its fresh input directory at entry.
                 # Stage the reference after entry, before submitting the prompt.
-                condition_path = session / "input" / CONDITION_FILE
-                if condition_path.exists():
-                    raise RuntimeError("Owned runtime input already exists")
-                write_png(str(condition_path), image.width, image.height, image.data)
-                image_node = api.json("/object_info/LoadImage")["LoadImage"]
-                choices = image_node["input"]["required"]["image"][0]
-                if CONDITION_FILE not in choices:
-                    raise RuntimeError("Pinned runtime cannot see the isolated input PNG")
+                cv._stage_condition(api, session, image)
                 for name in {node["class_type"] for node in graph.values()} | {"Wan22ImageToVideoLatent"}:
                     obj = api.json("/object_info/" + name)
                     if not isinstance(obj.get(name), dict):
