@@ -3,7 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
-import sys
+
 
 MODEL = "Wan-AI/Wan2.1-VACE-1.3B-diffusers"
 REV = "ec4d2cb062b548996b179d493fdd05340de702a1"
@@ -30,7 +30,7 @@ def encode(prompt, output):
 
 def render(args, folder):
     import torch
-    from diffusers import WanVACEPipeline, AutoencoderKLWan
+    from diffusers import WanVACEPipeline, AutoencoderKLWan, WanVACETransformer3DModel, UniPCMultistepScheduler
     from PIL import Image, ImageOps
     from safetensors.torch import load_file
     with Image.open(args.image, formats=["PNG","JPEG","WEBP"]) as src:
@@ -40,14 +40,18 @@ def render(args, folder):
     states = load_file(str(folder / "prompt.safetensors"))["states"]
     vae = AutoencoderKLWan.from_pretrained(MODEL, revision=REV, subfolder="vae",
         torch_dtype=torch.float32, use_safetensors=True)
-    pipe = WanVACEPipeline.from_pretrained(MODEL, revision=REV, text_encoder=None,
-        tokenizer=None, vae=vae, torch_dtype=torch.float32, use_safetensors=True)
+    net = WanVACETransformer3DModel.from_pretrained(MODEL, revision=REV, subfolder="transformer",
+        torch_dtype=torch.float32, use_safetensors=True, low_cpu_mem_usage=True)
+    scheduler = UniPCMultistepScheduler.from_pretrained(MODEL, revision=REV, subfolder="scheduler")
+    pipe = WanVACEPipeline(text_encoder=None, tokenizer=None, vae=vae, transformer=net, scheduler=scheduler)
     pipe.vae.enable_tiling()
     def step(pipe, i, timestep, kwargs):
         print(f"Step {i+1}/{args.steps}", flush=True)
         return kwargs
-    frames = pipe(reference_images=[ref], prompt_embeds=states[:1],
-        negative_prompt_embeds=states[1:], height=args.size, width=args.size,
+    # Diffusers 0.35.2 insists on a string prompt even with precomputed embeddings.
+    # Supply the two saved UMT5 outputs at its encode_prompt boundary.
+    pipe.encode_prompt = lambda **kwargs: (states[:1], states[1:])
+    frames = pipe(prompt=args.prompt, reference_images=[ref], height=args.size, width=args.size,
         num_frames=args.frames, guidance_scale=5., num_inference_steps=args.steps,
         generator=torch.Generator("cpu").manual_seed(args.seed),
         callback_on_step_end=step, output_type="pil").frames[0]
