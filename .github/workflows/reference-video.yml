@@ -57,7 +57,7 @@ jobs:
           pip install --no-cache-dir diffusers==0.35.2 transformers==4.56.2 'accelerate>=1,<2' 'huggingface_hub>=0.34,<1' safetensors sentencepiece protobuf pillow numpy ftfy
       - name: Encode motion
         env:
-          MOTION: ${{ inputs.motion || (github.event_name == 'push' && 'The fox woman lowers both raised arms until her hands rest by her sides. The long red and white sleeves fall down with her arms. She remains standing still. Fixed camera, continuous anime shot.') || '' }}
+          MOTION: ${{ inputs.motion || (github.event_name == 'push' && 'A blonde fox woman in a red and white kimono, golden fox ears, large golden tail, full body, warm beige plain background. She gently lowers her arms and returns to her resting pose. Fixed camera, smooth continuous anime motion.') || '' }}
           HF_HOME: ${{ runner.temp }}/vace-encoder
         run: |
           python -u tools/reference_video.py encode
@@ -65,7 +65,7 @@ jobs:
       - name: Render motion
         run: |
           if test -f previous/reference.mp4; then
-            python -u tools/reference_video.py render --continue-from previous/reference.mp4 --frames 16 --size 256 --steps 20
+            python -u tools/reference_video.py render --continue-from previous/reference.mp4 --to previous/reference.mp4 --frames 16 --size 320 --steps 24
           else
             python -u tools/reference_video.py render
           fi
