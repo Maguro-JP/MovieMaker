@@ -1,4 +1,4 @@
-"""App-owned Wan 2.2 text-to-video worker. No external or discovered backend."""
+"""App-owned Wan 2.2 video worker. No external or discovered backend."""
 from __future__ import annotations
 
 from collections import deque
@@ -363,13 +363,56 @@ def verify_changing_video(path, expected_frames, *, ffmpeg=None, expected_size=N
 def standalone_text_video(prompt, destination, *, local_app_data=None, cache=None,
                           cancelled=None, progress=None, cuda_uuid=None, **generation):
     """Provisioning done separately; never downloads, adopts a server or substitutes a demo."""
-    from pathlib import Path
+    graph = workflow(prompt, **generation)
+    _standalone_video(graph, destination, local_app_data=local_app_data, cache=cache,
+                      cancelled=cancelled, progress=progress, cuda_uuid=cuda_uuid)
+
+
+def standalone_image_video(prompt, source, destination, *, minimum=(192, 192),
+                           local_app_data=None, cache=None, cancelled=None,
+                           progress=None, cuda_uuid=None, **generation):
+    """Experimental explicit entry point for image-conditioned video."""
+    from .i2v_probe import image_conditioning_plan
+
+    _check_cancel(cancelled)
+    condition, graph = image_conditioning_plan(prompt, source, minimum=minimum, **generation)
+    _standalone_video(graph, destination, condition=condition, local_app_data=local_app_data,
+                      cache=cache, cancelled=cancelled, progress=progress, cuda_uuid=cuda_uuid)
+
+
+def _stage_condition(api, session, condition):
+    from .i2v_probe import CONDITION_FILE
+    from .pngcodec import write_png
+
+    try:
+        write_png(str(session / "input" / CONDITION_FILE),
+                  condition.width, condition.height, condition.data)
+    except OSError as exc:
+        raise VideoEngineError("専用フォルダーへ元絵を保存できません。") from exc
+    try:
+        spec = api.json("/object_info/LoadImage")["LoadImage"]["input"]["required"]["image"]
+        options = spec[0]
+    except (KeyError, IndexError, TypeError):
+        options = None
+    if not isinstance(options, list) or CONDITION_FILE not in options:
+        raise VideoEngineError("内蔵エンジンで元絵を読み込めません。")
+    try:
+        optional = api.json("/object_info/Wan22ImageToVideoLatent")[
+            "Wan22ImageToVideoLatent"]["input"]["optional"]
+        start_image = optional["start_image"]
+    except (KeyError, TypeError):
+        start_image = None
+    if not isinstance(start_image, (list, tuple)) or not start_image or start_image[0] != "IMAGE":
+        raise VideoEngineError("内蔵エンジンが元絵からの動画生成に対応していません。")
+
+
+def _standalone_video(graph, destination, *, local_app_data, cache, cancelled,
+                      progress, cuda_uuid, condition=None):
     import shutil
     import tempfile
-    from .atomic_output import atomic_output
+    from .atomic_output import atomic_output, publish_new_file
     from .video_model_store import snapshot_root
 
-    graph = workflow(prompt, **generation)
     runtime = managed_runtime.runtime_directory(local_app_data)
     managed_runtime._verified_runtime(runtime)
     if progress:
@@ -388,16 +431,20 @@ def standalone_text_video(prompt, destination, *, local_app_data=None, cache=Non
             progress("MovieMaker専用のエンジンを起動しています")
         with owned_engine(runtime_root=runtime, model_snapshot=snapshot_root(cache),
                           session_root=session, cancelled=cancelled, cuda_uuid=cuda_uuid) as api:
+            if condition is not None:
+                _check_cancel(cancelled)
+                _stage_condition(api, session, condition)
             video = request_video(api, session / "output", graph,
                                   cancelled=cancelled, progress=progress)
         if progress:
             progress("生成結果をデコードして確認しています")
-        verify_changing_video(video, generation.get("frames", 25),
-                              expected_size=(generation.get("width", 480), generation.get("height", 288)),
-                              expected_fps=generation.get("fps", 12))
+        latent = graph["7"]["inputs"]
+        verify_changing_video(video, latent["length"],
+                              expected_size=(latent["width"], latent["height"]),
+                              expected_fps=graph["10"]["inputs"]["fps"])
         _check_cancel(cancelled)
         def publish(source, target):
             _check_cancel(cancelled)
-            os.replace(source, target)
+            (publish_new_file if condition is not None else os.replace)(source, target)
         atomic_output(destination, lambda tmp: shutil.copyfile(video, tmp),
                       suffix=".mp4", publish=publish)

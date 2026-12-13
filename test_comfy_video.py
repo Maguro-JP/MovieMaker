@@ -69,6 +69,85 @@ class GraphTest(unittest.TestCase):
                     v._result_path(output(name, folder), "fake", root)
 
 
+class StandaloneImageVideoTest(unittest.TestCase):
+    def test_explicit_image_worker_requires_runtime_input_and_preserves_original(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from moviemaker.pngcodec import read_png
+
+        class Api:
+            see_image = True
+            image_port = True
+
+            def json(self, path):
+                if path.endswith("/LoadImage"):
+                    return {"LoadImage": {"input": {"required": {
+                        "image": [["condition.png"] if self.see_image else [], {}]
+                    }}}}
+                if path.endswith("/Wan22ImageToVideoLatent"):
+                    return {"Wan22ImageToVideoLatent": {"input": {
+                        "optional": {"start_image": ["IMAGE", {}]} if self.image_port else {}
+                    }}}
+                raise AssertionError(path)
+
+        api = Api()
+        source = solid(113, 191, (25, 100, 211))
+        source.set_pixel(0, 0, (31, 0, 23))
+        source.set_pixel(112, 190, (6, 29, 77))
+        original = bytes(source.data)
+        sessions = []
+
+        @contextmanager
+        def engine(*, session_root, **kwargs):
+            sessions.append(session_root)
+            for name in ("input", "output"):
+                (session_root / name).mkdir()
+            yield api
+
+        def submit(actual_api, output, graph, **kwargs):
+            self.assertIs(actual_api, api)
+            width, height, data = read_png(str(output.parent / "input" / "condition.png"))
+            self.assertEqual((width, height), (192, 192))
+            offsets = [(y * width + 39) * 3 for y in range(191)]
+            self.assertEqual(b"".join(data[i:i + 113*3] for i in offsets), original)
+            self.assertEqual(graph["7"]["inputs"]["start_image"], ["11", 0])
+            result = output / "generated.mp4"
+            result.write_bytes(b"fixture output")
+            return result
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(v.managed_runtime, "_verified_runtime"), \
+             patch.object(v, "verify_video_files", return_value=[]), \
+             patch.object(v, "owned_engine", side_effect=engine), \
+             patch.object(v, "request_video", side_effect=submit) as request, \
+             patch.object(v, "verify_changing_video") as verify:
+            dest = Path(temp) / "new.mp4"
+            for see_image, image_port in ((False, True), (True, False)):
+                api.see_image, api.image_port = see_image, image_port
+                with self.assertRaises(v.VideoEngineError):
+                    v.standalone_image_video("鳥が動く", source, dest, frames=17, local_app_data=temp, cache=temp)
+                self.assertFalse(dest.exists())
+                request.assert_not_called()
+            api.see_image = api.image_port = True
+            v.standalone_image_video("鳥が動く", source, dest, frames=17, local_app_data=temp, cache=temp)
+            self.assertEqual(dest.read_bytes(), b"fixture output")
+            self.assertEqual(verify.call_args.kwargs["expected_size"], (192, 192))
+            dest.write_bytes(b"keep")
+            with self.assertRaises(FileExistsError):
+                v.standalone_image_video("鳥が動く", source, dest, frames=17, local_app_data=temp, cache=temp)
+            self.assertEqual(dest.read_bytes(), b"keep")
+            self.assertTrue(all(not session.exists() for session in sessions))
+            self.assertEqual(bytes(source.data), original)
+
+    def test_oversized_image_is_rejected_before_worker_start(self):
+        from unittest.mock import patch
+
+        with patch.object(v, "_standalone_video") as launch:
+            with self.assertRaisesRegex(ValueError, "縮小や切り抜きはしません"):
+                v.standalone_image_video("鳥が動く", solid(833, 1, (0, 0, 0)), "never.mp4")
+            launch.assert_not_called()
+
+
 @unittest.skipIf(psutil is None, "psutil")
 class OwnedWorkerTest(unittest.TestCase):
     def setUp(self):
@@ -158,6 +237,46 @@ class VideoDecodeTest(unittest.TestCase):
             make_from_keyframes([frames[0]]*3, path, fps=8, transitions=["dissolve", "dissolve"])
             with self.assertRaisesRegex(v.VideoEngineError, "変化"):
                 v.verify_changing_video(path, 17, ffmpeg=ffmpeg)
+
+
+class ImageConditioningPlanTest(unittest.TestCase):
+    def test_keeps_source_pixels_and_text_only_dag_unchanged(self):
+        from copy import deepcopy
+        from moviemaker.frames import Frame
+        from moviemaker.i2v_probe import CONDITION_FILE, image_conditioning_plan
+
+        prompt = "赤い車が右から左へ進む"
+        for (w, h), (cw, ch) in [
+            ((480, 288), (480, 288)), ((512, 224), (512, 224)),
+            ((277, 503), (288, 512)), ((719, 319), (736, 320)),
+            ((113, 191), (192, 192)),
+        ]:
+            with self.subTest(size=(w, h)):
+                rgb = bytes((i * 37 + i // 11) % 256 for i in range(w * h * 3))
+                source = Frame(w, h, rgb)
+                text_dag = v.workflow(prompt, width=cw, height=ch)
+                padded, image_dag = image_conditioning_plan(prompt, source)
+                self.assertEqual((padded.width, padded.height), (cw, ch))
+                left, top = (cw - w) // 2, (ch - h) // 2
+                rows = [(y + top) * cw * 3 + left * 3 for y in range(h)]
+                self.assertEqual(b"".join(padded.data[i:i + w * 3] for i in rows), rgb)
+                self.assertEqual(source.data, rgb)
+                self.assertEqual(padded.data[:3], rgb[:3])
+                self.assertEqual(padded.data[-3:], rgb[-3:])
+                self.assertEqual(image_dag["11"], {
+                    "class_type": "LoadImage", "inputs": {"image": CONDITION_FILE}})
+                self.assertEqual(image_dag["7"]["inputs"]["start_image"], ["11", 0])
+                without_image = deepcopy(image_dag)
+                del without_image["11"], without_image["7"]["inputs"]["start_image"]
+                self.assertEqual(without_image, text_dag)
+                self.assertEqual(v.workflow(prompt, width=cw, height=ch), text_dag)
+
+    def test_large_input_does_not_get_scaled_to_fit(self):
+        from moviemaker.frames import Frame
+        from moviemaker.i2v_probe import image_conditioning_plan
+        for w, h in [(833, 192), (192, 833)]:
+            with self.subTest(size=(w, h)), self.assertRaisesRegex(ValueError, "縮小や切り抜き"):
+                image_conditioning_plan("車", Frame(w, h, bytes(w * h * 3)))
 
 
 if __name__ == "__main__":

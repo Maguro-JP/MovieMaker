@@ -15,6 +15,8 @@ from urllib.error import HTTPError
 import psutil
 from moviemaker import comfy_video as cv, managed_runtime as mr
 from moviemaker import runtime_extractor as extractor, standalone_runtime_archive as archives
+from moviemaker.frames import solid
+from moviemaker.i2v_probe import image_conditioning_plan
 from moviemaker.pipeline import find_ffmpeg
 from moviemaker.runtime_install import install_runtime
 
@@ -59,25 +61,33 @@ def main():
             finally:
                 done.set()
 
-        # Three visually distinct frame batches; no model, image file, network, or hidden synthetic "AI".
+        # Route a real, padded input PNG through the pinned LoadImage node. Prepend
+        # its cyan frame to 5 red, 6 green and 6 blue frames without Wan weights.
+        image, plan_graph = image_conditioning_plan("CPU fixture", solid(113, 131, (0, 240, 240)))
+        wh = {"width": image.width, "height": image.height}
         graph = {
-            "1": {"class_type": "EmptyImage", "inputs":
-                  {"width": 64, "height": 64, "batch_size": 6, "color": 0xFF0000}},
+            "1": plan_graph["11"],
             "2": {"class_type": "EmptyImage", "inputs":
-                  {"width": 64, "height": 64, "batch_size": 6, "color": 0x00FF00}},
+                  {**wh, "batch_size": 5, "color": 0xFF0000}},
             "3": {"class_type": "EmptyImage", "inputs":
-                  {"width": 64, "height": 64, "batch_size": 6, "color": 0x0000FF}},
-            "4": {"class_type": "ImageBatch", "inputs": {"image1": ["1", 0], "image2": ["2", 0]}},
-            "5": {"class_type": "ImageBatch", "inputs": {"image1": ["4", 0], "image2": ["3", 0]}},
-            "6": {"class_type": "CreateVideo", "inputs": {"images": ["5", 0], "fps": 8}},
+                  {**wh, "batch_size": 6, "color": 0x00FF00}},
+            "4": {"class_type": "EmptyImage", "inputs":
+                  {**wh, "batch_size": 6, "color": 0x0000FF}},
+            "5": {"class_type": "ImageBatch", "inputs": {"image1": ["1", 0], "image2": ["2", 0]}},
+            "6": {"class_type": "ImageBatch", "inputs": {"image1": ["5", 0], "image2": ["3", 0]}},
+            "7": {"class_type": "ImageBatch", "inputs": {"image1": ["6", 0], "image2": ["4", 0]}},
+            "8": {"class_type": "CreateVideo", "inputs": {"images": ["7", 0], "fps": 8}},
             cv.OUTPUT_NODE: {"class_type": "SaveVideo", "inputs":
-                {"video": ["6", 0], "filename_prefix": "MovieMaker/runtime-smoke",
+                {"video": ["8", 0], "filename_prefix": "MovieMaker/runtime-smoke",
                  "format": "mp4", "format.codec": "h264"}},
         }
         try:
             with patch.object(cv, "_drain", capture), cv.owned_engine(
                     runtime_root=runtime, model_snapshot=models, session_root=session,
                     runtime_config=plan, timeout=180) as api:
+                # The owned engine creates its fresh input directory at entry.
+                # Stage the reference after entry, before submitting the prompt.
+                cv._stage_condition(api, session, image)
                 for name in {node["class_type"] for node in graph.values()} | {"Wan22ImageToVideoLatent"}:
                     obj = api.json("/object_info/" + name)
                     if not isinstance(obj.get(name), dict):
@@ -110,13 +120,21 @@ def main():
                     time.sleep(.25)
                 if output is None:
                     raise TimeoutError("Worker did not publish owned MP4")
-                # Independent, actual raw RGB decode verifies 18 frames and transitions.
-                cv.verify_changing_video(output, 18, ffmpeg=find_ffmpeg())
-                check = subprocess.run([find_ffmpeg(), "-nostdin", "-i", str(output),
-                                        "-map", "0:v:0", "-frames:v", "18", "-f", "null", "-"],
-                                       capture_output=True, text=True, errors="replace", timeout=30)
-                if check.returncode or not re.search(r"Video:\s+h264.*64x64", check.stderr):
-                    raise RuntimeError(f"Expected actual 64x64 H.264 MP4:\n{check.stderr}")
+                # Verify the complete stream, then prove frame 0 came from
+                # LoadImage (allow H.264 color rounding, not exact decoded RGB).
+                ffmpeg = find_ffmpeg()
+                cv.verify_changing_video(output, 18, ffmpeg=ffmpeg,
+                                         expected_size=(image.width, image.height), expected_fps=8)
+                check = subprocess.run([ffmpeg, "-nostdin", "-i", str(output), "-map", "0:v:0",
+                                        "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                       capture_output=True, timeout=30)
+                center = ((image.height // 2) * image.width + image.width // 2) * 3
+                if check.returncode or len(check.stdout) != image.width * image.height * 3:
+                    raise RuntimeError("Cannot decode the first reference frame")
+                red, green, blue = check.stdout[center:center + 3]
+                if not (red < 45 and green > 175 and blue > 175):
+                    raise RuntimeError(f"First frame was not the owned input PNG: {(red, green, blue)}")
+                print("Owned LoadImage input PNG verified through the first MP4 frame.", flush=True)
             # Confirm connection closed after owned Job scope; don't connect to or adopt another instance.
             for port in ports:
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
