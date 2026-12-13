@@ -2,6 +2,10 @@ name: Reference video (Wan VACE)
 on:
   workflow_dispatch:
     inputs:
+      previous_run:
+        description: Optional reference-video run ID to extend
+        type: string
+        required: false
       motion:
         description: Public action prompt (blank uses the fox sample)
         type: string
@@ -11,6 +15,7 @@ on:
     paths: [tools/reference_video.py, .github/workflows/reference-video.yml]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: reference-video-${{ github.ref }}
   cancel-in-progress: true
@@ -36,6 +41,14 @@ jobs:
           curl --fail --retry 3 -LsS https://raw.githubusercontent.com/Maguro-JP/AtelIer/main/library/daily/2026-10-13/03-fox.png -o reference.png
           echo '5908314f0a9da45e4e9bf7463c90ee0b49bca4023530c22fd9e89ac6f23bf119  reference.png' | sha256sum -c -
           free -h; df -h .; nproc
+      - name: Fetch previous clip
+        if: github.event_name == 'push' || inputs.previous_run != ''
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.previous_run || '49128330058' }}
+          name: fox-reference-video
+          path: previous
+          github-token: ${{ github.token }}
       - name: CPU runtime
         run: |
           sudo apt-get update -qq
@@ -44,16 +57,20 @@ jobs:
           pip install --no-cache-dir diffusers==0.35.2 transformers==4.56.2 'accelerate>=1,<2' 'huggingface_hub>=0.34,<1' safetensors sentencepiece protobuf pillow numpy ftfy
       - name: Encode motion
         env:
-          MOTION: ${{ inputs.motion }}
+          MOTION: ${{ inputs.motion || (github.event_name == 'push' && 'The fox woman lowers both raised arms until her hands rest by her sides. The long red and white sleeves fall down with her arms. She remains standing still. Fixed camera, continuous anime shot.') || '' }}
           HF_HOME: ${{ runner.temp }}/vace-encoder
         run: |
           python -u tools/reference_video.py encode
           python -c "import shutil,os; shutil.rmtree(os.environ['HF_HOME'])"
       - name: Render motion
         run: |
-          python -u tools/reference_video.py render
+          if test -f previous/reference.mp4; then
+            python -u tools/reference_video.py render --continue-from previous/reference.mp4 --frames 16 --size 256 --steps 20
+          else
+            python -u tools/reference_video.py render
+          fi
           ffprobe -v error -show_entries stream=nb_frames,duration,width,height render/reference.mp4
-          ffmpeg -v error -i render/reference.mp4 -vf 'select=not(mod(n\,4)),tile=3x3' -frames:v 1 render/check.png
+          ffmpeg -v error -i render/reference.mp4 -vf 'select=not(mod(n\,2)),tile=4x2' -frames:v 1 render/check.png
       - uses: actions/upload-artifact@v4
         with:
           name: fox-reference-video
