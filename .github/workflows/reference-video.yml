@@ -1,0 +1,64 @@
+name: Reference video (Wan VACE)
+on:
+  workflow_dispatch:
+    inputs:
+      motion:
+        description: Public action prompt (blank uses the fox sample)
+        type: string
+        required: false
+  push:
+    branches: [codex/vace-reference-check]
+    paths: [tools/reference_video.py, .github/workflows/reference-video.yml]
+permissions:
+  contents: read
+concurrency:
+  group: reference-video-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      HF_HUB_DISABLE_XET: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HUB_DOWNLOAD_TIMEOUT: "180"
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify public AtelIer reference
+        run: |
+          curl --fail --retry 3 -LsS https://raw.githubusercontent.com/Maguro-JP/AtelIer/main/library/daily/2026-10-13/03-fox.png -o reference.png
+          echo '5908314f0a9da45e4e9bf7463c90ee0b49bca4023530c22fd9e89ac6f23bf119  reference.png' | sha256sum -c -
+          free -h; df -h .; nproc
+      - name: CPU runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          pip install --no-cache-dir torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir diffusers==0.35.2 transformers==4.56.2 'accelerate>=1,<2' 'huggingface_hub>=0.34,<1' safetensors sentencepiece protobuf pillow numpy ftfy
+      - name: Encode motion
+        env:
+          MOTION: ${{ inputs.motion }}
+          HF_HOME: ${{ runner.temp }}/vace-encoder
+        run: |
+          python -u tools/reference_video.py encode
+          python -c "import shutil,os; shutil.rmtree(os.environ['HF_HOME'])"
+      - name: Render motion
+        run: |
+          python -u tools/reference_video.py render
+          ffprobe -v error -show_entries stream=nb_frames,duration,width,height render/reference.mp4
+          ffmpeg -v error -i render/reference.mp4 -vf 'select=not(mod(n\,4)),tile=3x3' -frames:v 1 render/check.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fox-reference-video
+          path: |
+            render/reference.mp4
+            render/check.png
+          if-no-files-found: error
+          retention-days: 5
