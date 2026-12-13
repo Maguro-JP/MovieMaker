@@ -160,5 +160,45 @@ class VideoDecodeTest(unittest.TestCase):
                 v.verify_changing_video(path, 17, ffmpeg=ffmpeg)
 
 
+class ImageConditioningPlanTest(unittest.TestCase):
+    def test_keeps_source_pixels_and_text_only_dag_unchanged(self):
+        from copy import deepcopy
+        from moviemaker.frames import Frame
+        from moviemaker.i2v_probe import CONDITION_FILE, image_conditioning_plan
+
+        prompt = "赤い車が右から左へ進む"
+        for (w, h), (cw, ch) in [
+            ((480, 288), (480, 288)), ((512, 224), (512, 224)),
+            ((277, 503), (288, 512)), ((719, 319), (736, 320)),
+            ((113, 191), (192, 192)),
+        ]:
+            with self.subTest(size=(w, h)):
+                rgb = bytes((i * 37 + i // 11) % 256 for i in range(w * h * 3))
+                source = Frame(w, h, rgb)
+                text_dag = v.workflow(prompt, width=cw, height=ch)
+                padded, image_dag = image_conditioning_plan(prompt, source)
+                self.assertEqual((padded.width, padded.height), (cw, ch))
+                left, top = (cw - w) // 2, (ch - h) // 2
+                rows = [(y + top) * cw * 3 + left * 3 for y in range(h)]
+                self.assertEqual(b"".join(padded.data[i:i + w * 3] for i in rows), rgb)
+                self.assertEqual(source.data, rgb)
+                self.assertEqual(padded.data[:3], rgb[:3])
+                self.assertEqual(padded.data[-3:], rgb[-3:])
+                self.assertEqual(image_dag["11"], {
+                    "class_type": "LoadImage", "inputs": {"image": CONDITION_FILE}})
+                self.assertEqual(image_dag["7"]["inputs"]["start_image"], ["11", 0])
+                without_image = deepcopy(image_dag)
+                del without_image["11"], without_image["7"]["inputs"]["start_image"]
+                self.assertEqual(without_image, text_dag)
+                self.assertEqual(v.workflow(prompt, width=cw, height=ch), text_dag)
+
+    def test_large_input_does_not_get_scaled_to_fit(self):
+        from moviemaker.frames import Frame
+        from moviemaker.i2v_probe import image_conditioning_plan
+        for w, h in [(833, 192), (192, 833)]:
+            with self.subTest(size=(w, h)), self.assertRaisesRegex(ValueError, "縮小や切り抜き"):
+                image_conditioning_plan("車", Frame(w, h, bytes(w * h * 3)))
+
+
 if __name__ == "__main__":
     unittest.main()
