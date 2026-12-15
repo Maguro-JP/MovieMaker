@@ -529,6 +529,28 @@ class AiEndpointTest(unittest.TestCase):
             state = self._wait_done(job)
         self.assertEqual(state["status"], "done")
 
+    def test_ai_corrupt_source_is_400_and_next_job_is_accepted(self):
+        # 壊れた PNG（base64 としては正しいが画像として壊れている）は
+        # ジョブ登録の前に弾かれ、実行中扱いが残らない。直後に正しい
+        # 元絵で頼めば、再起動なしで受け付けられる（N-3 の回帰試験）。
+        corrupt = "data:image/png;base64," + base64.b64encode(
+            b"\x89PNG\r\n\x1a\n" + b"\x00" * 32).decode("ascii")
+        body = {"instruction": "赤いボールが転がる", "seconds": 1,
+                "fps": 6, "keyframes": 3, "source_data_url": corrupt}
+        status, data = _post_json(self.port, "/api/ai", body)
+        self.assertEqual(status, 400, data)
+        self.assertIn("error", data)
+        self.assertIsNone(server._ai_running)
+        captured = {}
+        with self._patch_real_provider(captured):
+            status, data = self._start(
+                source_data_url=_png_data_url((200, 30, 30)))
+            self.assertEqual(status, 200, data)
+            job = data["job"]
+            self.jobs.append(job)
+            state = self._wait_done(job)
+        self.assertEqual(state["status"], "done")
+
     def test_ai_status_unknown_job_is_400(self):
         status, raw = _get(self.port, "/api/ai/status?job=job9999")
         self.assertEqual(status, 400)

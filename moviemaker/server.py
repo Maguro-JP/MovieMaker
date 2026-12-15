@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import pipeline
 from .pipeline import make_animation
-from .pngcodec import read_png, write_png
+from .pngcodec import read_png, read_png_bytes, write_png
 from .provider import load_original_frames
 
 PORT = 8771
@@ -234,7 +234,11 @@ def _job_dir() -> tuple[str, str]:
 
 
 def _decode_data_url(value: object, what: str = "元絵") -> bytes:
-    """data URL をバイト列に戻す。形が違えば ValueError。"""
+    """data URL をバイト列に戻す。形が違えば ValueError。
+
+    ここで確かめるのは data URL の形と base64 として正しいことだけで、
+    画像として読めるかは確かめない（PNG の検証は read_png_bytes 側）。
+    """
     if not isinstance(value, str) or "," not in value:
         raise ValueError(f"{what}のデータの形式が違います（data URL で送ってください）")
     return base64.b64decode(value.split(",", 1)[1], validate=True)
@@ -602,9 +606,16 @@ class Handler(BaseHTTPRequestHandler):
         if steps <= 0:
             raise ValueError("steps は正の数で指定してください")
         data_url = req.get("source_data_url")
-        # 元絵のデコードはジョブ登録の前に済ませる。ここで失敗したら
-        # ジョブ自体が無かったことになり、実行中扱いが残らない。
+        # 元絵のデコードと、画像として読めるかの検証は、ジョブ登録の
+        # 前に済ませる。_decode_data_url が見るのは data URL の形と
+        # base64 だけなので、壊れた PNG は read_png_bytes の検証で
+        # ここで弾く。ここで失敗したらジョブ自体が無かったことに
+        # なり、実行中扱いが残らない。
         raw_source = _decode_data_url(data_url) if data_url else None
+        native_size = None
+        if raw_source is not None:
+            native_w, native_h, _rgb = read_png_bytes(raw_source)
+            native_size = (native_w, native_h)
         with _ai_lock:
             if _ai_running is not None:
                 raise ValueError(
@@ -614,32 +625,41 @@ class Handler(BaseHTTPRequestHandler):
                              "phase": "モデルを読み込んでいます",
                              "error": None, "result": None}
             _ai_running = job
-        source_path = None
-        if raw_source is not None:
-            source_path = os.path.join(path, "source.png")
-            with open(source_path, "wb") as fh:
-                fh.write(raw_source)
-            if "width" not in req or "height" not in req:
+        try:
+            source_path = None
+            if raw_source is not None:
+                source_path = os.path.join(path, "source.png")
+                with open(source_path, "wb") as fh:
+                    fh.write(raw_source)
                 # 元絵があるのに大きさが未指定なら元寸を保つ
                 # （_handle_make と同じ扱い）。
-                native_w, native_h, _rgb = read_png(source_path)
                 if "width" not in req:
-                    width = native_w
+                    width = native_size[0]
                 if "height" not in req:
-                    height = native_h
-        thread_kwargs = {}
-        if profile is not None:
-            thread_kwargs = {
-                "gen_long_side": profile["gen_long_side"],
-                "guidance_scale": profile["guidance_scale"]}
-        thread = threading.Thread(
-            target=_run_ai_job,
-            args=(job, path, instruction, model, prompt, negative,
-                  seed, steps, source_path, seconds, fps, width, height,
-                  keyframes),
-            kwargs=thread_kwargs,
-            daemon=True)
-        thread.start()
+                    height = native_size[1]
+            thread_kwargs = {}
+            if profile is not None:
+                thread_kwargs = {
+                    "gen_long_side": profile["gen_long_side"],
+                    "guidance_scale": profile["guidance_scale"]}
+            thread = threading.Thread(
+                target=_run_ai_job,
+                args=(job, path, instruction, model, prompt, negative,
+                      seed, steps, source_path, seconds, fps, width, height,
+                      keyframes),
+                kwargs=thread_kwargs,
+                daemon=True)
+            thread.start()
+        except Exception:
+            # 登録の後に失敗したら、スレッド側の後始末（finally）は
+            # まだ走っていないので、実行中扱いとジョブの登録を
+            # ここで外してから失敗を返す。残すと、再起動するまで
+            # /api/ai が全て「すでに作成中」で拒否されてしまう。
+            with _ai_lock:
+                if _ai_running == job:
+                    _ai_running = None
+                _ai_jobs.pop(job, None)
+            raise
         self._send_json(200, {"job": job, "status": "running"})
 
     def _handle_manual(self, req: dict) -> None:

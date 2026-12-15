@@ -42,6 +42,12 @@ def read_png(path: str) -> tuple[int, int, bytes]:
     """
     with open(path, "rb") as fh:
         data = fh.read()
+    return read_png_bytes(data)
+
+
+def read_png_bytes(data: bytes) -> tuple[int, int, bytes]:
+    """バイト列から PNG を読む。read_png と同じ検証で、(幅, 高さ,
+    RGB バイト列) を返す。壊れた PNG は理由を添えた ValueError。"""
     try:
         return _read_png_data(data)
     except ValueError:
