@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QProgress
 
 from . import ai_setup
 from .model_download_view import ModelDownloadView
-from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, HUNYUAN_I2V, MODEL_TERMS
+from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, IMAGE_BACKENDS, TEXT_BACKENDS, MODEL_TERMS
 
 
 class Inspection(QThread):
@@ -67,7 +67,7 @@ class AiSetupView(QDialog):
         self.setMinimumWidth(410)
         layout = QVBoxLayout(self)
         description = QLabel(MODEL_LABELS[model_id] + ("：元絵と文章から動画を作ります。初回試験には内蔵の見本を使います。"
-                             if model_id == HUNYUAN_I2V else "：文章から動画を作ります。元絵は不要です。") +
+                             if model_id in IMAGE_BACKENDS - TEXT_BACKENDS else "：文章から動画を作ります。元絵は不要です。") +
                              "初回は実行環境とモデルを取得し、このPCで短い動画を生成し、読み戻せるかを検査します。")
         description.setWordWrap(True)
         layout.addWidget(description)

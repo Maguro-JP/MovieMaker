@@ -19,6 +19,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from . import managed_runtime
 from .video_model_store import ModelDownloadCancelled, verify_video_files
 from .video_backends import BACKENDS, DEFAULT_BACKEND, IMAGE_BACKENDS, TEXT_BACKENDS
+from .minimax_h3_candidate import (MINIMAX_H3_LOCAL, MINIMAX_H3_MANIFEST,
+                                   VIDEO_FRAMES as H3_FRAMES, VIDEO_FPS as H3_FPS)
 from .windows_child import independent_popen
 
 
@@ -137,10 +139,16 @@ def _preflight(api, graph=None):
     if graph is not None and not any(
             node.get("class_type") == "Wan22ImageToVideoLatent" for node in graph.values()):
         loaders = {"UNETLoader": ("unet_name",), "DualCLIPLoader": ("clip_name1", "clip_name2"),
-                   "VAELoader": ("vae_name",), "CLIPVisionLoader": ("clip_name",)}
-        requirements = {n["class_type"]: tuple((field, n["inputs"][field])
-                                                for field in loaders[n["class_type"]])
-                        for n in graph.values() if n["class_type"] in loaders}
+                   "VAELoader": ("vae_name",), "CLIPVisionLoader": ("clip_name",),
+                   "CLIPLoader": ("clip_name", "type")}
+        requirements = {}
+        for node in graph.values():
+            kind = node["class_type"]
+            for field in loaders.get(kind, ()):
+                selected = node.get("inputs", {}).get(field)
+                if not isinstance(selected, str) or not selected:
+                    raise VideoEngineError(f"動画モデルの識別情報がありません: {kind}.{field}")
+                requirements.setdefault(kind, []).append((field, selected))
         nodes = tuple(dict.fromkeys(n["class_type"] for n in graph.values()))
     for name in nodes:
         response = api.json("/object_info/" + name)
@@ -325,12 +333,16 @@ def owned_engine(*, runtime_root, model_snapshot, session_root, cancelled=None,
                 process.stdout.close()
 
 
-def verify_changing_video(path, expected_frames, *, ffmpeg=None, expected_size=None, expected_fps=None):
+def verify_changing_video(path, expected_frames, *, ffmpeg=None, expected_size=None,
+                          expected_fps=None, extended_profile=False, require_audio=False):
     """Independent decoding prevents empty or repeated still frames from passing.
 
     This is an integrity check, not a semantic or visual quality score.
     """
-    if type(expected_frames) is not int or not 17 <= expected_frames <= 81:
+    # The default remains unchanged. Explicit longer profiles still cap decode and
+    # reject excess frames; a filename or stream cannot opt into this allowance.
+    max_frames = 124 if extended_profile else 81
+    if type(expected_frames) is not int or not 17 <= expected_frames <= max_frames:
         raise ValueError("検査用のフレーム数が範囲外です。")
     from .pipeline import find_ffmpeg
     check_profile = expected_size is not None or expected_fps is not None
@@ -379,6 +391,20 @@ def verify_changing_video(path, expected_frames, *, ffmpeg=None, expected_size=N
     if changed < 2:
         raise VideoEngineError("動画として十分なフレームの変化を確認できません。保存しません。")
 
+    if require_audio:
+        # Decode the first audio stream rather than trusting an MP4 track header.
+        # Bound this inspection to the first second; silence is allowed by design.
+        audio = [args[0], "-nostdin", "-v", "error", "-xerror", "-i", str(path),
+                 "-map", "0:a:0", "-vn", "-t", "1", "-ar", "8000", "-ac", "1",
+                 "-f", "s16le", "pipe:1"]
+        try:
+            result = subprocess.run(audio, capture_output=True, timeout=25,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise VideoEngineError("生成された動画の音声をデコードできません。") from exc
+        if result.returncode != 0 or len(result.stdout) < 4000:
+            raise VideoEngineError("生成された動画の音声を確認できません。保存しません。")
+
 
 def standalone_text_video(prompt, destination, *, local_app_data=None, cache=None,
                           cancelled=None, progress=None, cuda_uuid=None,
@@ -404,15 +430,28 @@ def standalone_image_video(prompt, source, destination, *, minimum=(192, 192),
     if model_id not in IMAGE_BACKENDS:
         raise VideoEngineError(f"この動画モデルでは画像入力に対応していません: {model_id}")
     _check_cancel(cancelled)
-    options = {} if model_id == DEFAULT_BACKEND else {"model_id": model_id}
-    condition, graph = image_conditioning_plan(prompt, source, minimum=minimum, **options, **generation)
-    if options:
-        options = {"manifest": BACKENDS[model_id]}
+    if model_id == MINIMAX_H3_LOCAL:
+        from .minimax_h3_candidate import image_plan
+
+        requested = tuple(generation.pop(name, value) for name, value in
+                          (("frames", H3_FRAMES), ("fps", H3_FPS), ("steps", 20)))
+        if requested != (H3_FRAMES, H3_FPS, 20) or generation.keys() - {"seed"}:
+            raise ValueError("MiniMax H3の検証用動画設定を変更することはできません。")
+        if not isinstance(minimum, (tuple, list)) or len(minimum) != 2 or any(
+                type(value) is not int or value < 1 for value in minimum):
+            raise ValueError("元絵のキャンバス寸法が無効です。")
+        minimum = tuple(max(640, v) for v in minimum)
+        condition, graph = image_plan(prompt, source, minimum=minimum, **generation)
+    else:
+        input_options = {} if model_id == DEFAULT_BACKEND else {"model_id": model_id}
+        condition, graph = image_conditioning_plan(
+            prompt, source, minimum=minimum, **input_options, **generation)
+    options = {} if model_id == DEFAULT_BACKEND else {"manifest": BACKENDS[model_id]}
     _standalone_video(graph, destination, condition=condition, local_app_data=local_app_data,
                       cache=cache, cancelled=cancelled, progress=progress, cuda_uuid=cuda_uuid, **options)
 
 
-def _stage_condition(api, session, condition, *, node="Wan22ImageToVideoLatent"):
+def _stage_condition(api, session, condition, *, node="Wan22ImageToVideoLatent", port="start_image"):
     from .i2v_probe import CONDITION_FILE
     from .pngcodec import write_png
 
@@ -430,7 +469,7 @@ def _stage_condition(api, session, condition, *, node="Wan22ImageToVideoLatent")
         raise VideoEngineError("内蔵エンジンで元絵を読み込めません。")
     try:
         optional = api.json("/object_info/" + node)[node]["input"]["optional"]
-        start_image = optional["start_image"]
+        start_image = optional[port]
     except (KeyError, TypeError):
         start_image = None
     if not isinstance(start_image, (list, tuple)) or not start_image or start_image[0] != "IMAGE":
@@ -441,6 +480,7 @@ def _standalone_video(graph, destination, *, local_app_data, cache, cancelled,
                       progress, cuda_uuid, condition=None, manifest=None):
     import shutil
     import tempfile
+    from functools import partial
     from .atomic_output import atomic_output, publish_new_file
     from .video_model_store import snapshot_root
 
@@ -455,18 +495,23 @@ def _standalone_video(graph, destination, *, local_app_data, cache, cancelled,
     if any(item.status != "verified" for item in files):
         raise VideoEngineError("必要な動画モデルが未取得、または照合できません。")
     _check_cancel(cancelled)
+    h3 = manifest is MINIMAX_H3_MANIFEST
+    engine_options = ({"runtime_config": partial(managed_runtime.start_plan,
+                                                 model_layout="minimax-h3")} if h3 else {})
     # Only a per-run workspace; stale files elsewhere can never count as a result.
     with tempfile.TemporaryDirectory(prefix="moviemaker-ai-") as session:
         session = Path(session)
         if progress:
             progress("MovieMaker専用のエンジンを起動しています")
         with owned_engine(runtime_root=runtime, model_snapshot=snapshot_root(cache, **({} if manifest is None else {"manifest": manifest})),
-                          session_root=session, cancelled=cancelled, cuda_uuid=cuda_uuid) as api:
+                          session_root=session, cancelled=cancelled, cuda_uuid=cuda_uuid, **engine_options) as api:
             if condition is not None:
                 _check_cancel(cancelled)
                 image_node = graph["7"]["class_type"]
                 if image_node == "Wan22ImageToVideoLatent":
                     _stage_condition(api, session, condition)
+                elif h3:
+                    _stage_condition(api, session, condition, node=image_node, port="first_frame")
                 else:
                     _stage_condition(api, session, condition, node=image_node)
             video = request_video(api, session / "output", graph,
@@ -476,7 +521,8 @@ def _standalone_video(graph, destination, *, local_app_data, cache, cancelled,
         latent = graph["7"]["inputs"]
         verify_changing_video(video, latent["length"],
                               expected_size=(latent["width"], latent["height"]),
-                              expected_fps=graph["10"]["inputs"]["fps"])
+                              expected_fps=graph["10"]["inputs"]["fps"],
+                              **({"extended_profile": True, "require_audio": True} if h3 else {}))
         _check_cancel(cancelled)
         def publish(source, target):
             _check_cancel(cancelled)

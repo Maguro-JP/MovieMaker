@@ -1,18 +1,21 @@
 """App-owned video backends: explicit selection, immutable weights, no fallback."""
+from .minimax_h3_candidate import MINIMAX_H3_LOCAL, MINIMAX_H3_MANIFEST, MINIMAX_H3_TERMS
 from .video_model_store import ModelFile, ModelManifest, WAN_MANIFEST
 
 DEFAULT_BACKEND = "wan22-ti2v-5b"
 HUNYUAN_T2V = "hunyuan15-480p-t2v"
 HUNYUAN_I2V = "hunyuan15-480p-i2v-distilled"
-IMAGE_BACKENDS = frozenset({DEFAULT_BACKEND, HUNYUAN_I2V})
+IMAGE_BACKENDS = frozenset({DEFAULT_BACKEND, HUNYUAN_I2V, MINIMAX_H3_LOCAL})
 TEXT_BACKENDS = frozenset({DEFAULT_BACKEND, HUNYUAN_T2V})
 
 MODEL_LABELS = {DEFAULT_BACKEND: "Wan 2.2 TI2V 5B", HUNYUAN_T2V: "HunyuanVideo 1.5 480p T2V（実験）"}
 
 MODEL_LABELS[HUNYUAN_I2V] = "HunyuanVideo 1.5 480p I2V Distilled（実験）"
+MODEL_LABELS[MINIMAX_H3_LOCAL] = "MiniMax H3 Base 画像→動画・音声（ローカル実験）"
 
 BACKENDS = {
     DEFAULT_BACKEND: WAN_MANIFEST,
+    MINIMAX_H3_LOCAL: MINIMAX_H3_MANIFEST,
     HUNYUAN_T2V: ModelManifest(
         "Comfy-Org/Hunyuan-Video-1.5", "1405a2b738c29b890cf6d03fc038d8d3e92eeed7", (
             ModelFile("split_files/diffusion_models/hunyuanvideo1.5_480p_t2v_fp16.safetensors",
@@ -73,6 +76,7 @@ def _hunyuan_base(model_id, prompt, **generation):
 MODEL_TERMS = {HUNYUAN_T2V: "https://huggingface.co/tencent/HunyuanVideo-1.5/blob/main/LICENSE"}
 
 MODEL_TERMS[HUNYUAN_I2V] = MODEL_TERMS[HUNYUAN_T2V]
+MODEL_TERMS[MINIMAX_H3_LOCAL] = MINIMAX_H3_TERMS
 
 
 def hunyuan_image_graph(prompt, **generation):
