@@ -67,6 +67,11 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
         raise ValueError(f"プロジェクトは UTF-8 で書いてください: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError("プロジェクトは JSON のオブジェクトで書いてください")
+    unknown = sorted(set(data) - {"frames", "fps", "segments"})
+    if unknown:
+        raise ValueError(
+            f"プロジェクトに分からない項目があります: {', '.join(unknown)}"
+            "（使えるのは frames / fps / segments です）")
 
     base = os.path.dirname(os.path.abspath(path))
     raw_frames = data.get("frames")
@@ -104,6 +109,11 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
         for i, item in enumerate(raw_segments):
             if not isinstance(item, dict):
                 raise ValueError(f"区間 {i + 1} はオブジェクトで指定してください")
+            unknown = sorted(set(item) - {"seconds", "transition"})
+            if unknown:
+                raise ValueError(
+                    f"区間 {i + 1} に分からない項目があります: {', '.join(unknown)}"
+                    "（使えるのは seconds / transition です）")
             sec = item.get("seconds", DEFAULT_SECONDS)
             if isinstance(sec, bool) or not isinstance(sec, (int, float)):
                 raise ValueError(f"区間 {i + 1} の seconds は数で指定してください")

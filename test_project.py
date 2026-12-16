@@ -208,3 +208,37 @@ class CliProjectAndFramesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnknownKeyTest(unittest.TestCase):
+    """未知のキーは黙って無視せず、理由つきの ValueError にする（N-15）。
+
+    load_project の docstring は「形式の誤りは理由つきの ValueError
+    にする（黙って既定に落としたりしない）」と約束している。綴りを
+    間違えたキーが無言で消えると、指定したつもりの設定が効かない
+    まま動画が組み上がってしまう。
+    """
+
+    def _project(self, td, data):
+        _write_png(os.path.join(td, "a.png"))
+        _write_png(os.path.join(td, "b.png"))
+        return _write_project(td, data)
+
+    def test_unknown_top_level_key_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._project(td, {
+                "frames": ["a.png", "b.png"],
+                "fps": 12,
+                "widht": 640,
+            })
+            with self.assertRaises(ValueError):
+                load_project(path)
+
+    def test_unknown_segment_key_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._project(td, {
+                "frames": ["a.png", "b.png"],
+                "segments": [{"seconds": 1.0, "transition": "cut", "speed": 2}],
+            })
+            with self.assertRaises(ValueError):
+                load_project(path)
