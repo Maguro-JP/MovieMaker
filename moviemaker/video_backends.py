@@ -1,21 +1,27 @@
 """App-owned video backends: explicit selection, immutable weights, no fallback."""
 from .minimax_h3_candidate import MINIMAX_H3_LOCAL, MINIMAX_H3_MANIFEST, MINIMAX_H3_TERMS, MINIMAX_H3_TEXT, text_plan
-from .video_model_store import ModelFile, ModelManifest, WAN_MANIFEST
+from types import MappingProxyType
+
+from .video_model_store import ModelFile, ModelManifest, WAN_MANIFEST, WAN21_MANIFEST
 
 DEFAULT_BACKEND = "wan22-ti2v-5b"
+WAN21_T2V = "wan21-t2v-1.3b-fp16"
+WAN21_PROFILE = MappingProxyType(dict(width=832, height=480, frames=33, fps=16, steps=30))
 HUNYUAN_T2V = "hunyuan15-480p-t2v"
 HUNYUAN_I2V = "hunyuan15-480p-i2v-distilled"
 IMAGE_BACKENDS = frozenset({DEFAULT_BACKEND, HUNYUAN_I2V, MINIMAX_H3_LOCAL})
-TEXT_BACKENDS = frozenset({DEFAULT_BACKEND, HUNYUAN_T2V, MINIMAX_H3_TEXT})
+TEXT_BACKENDS = frozenset({DEFAULT_BACKEND, HUNYUAN_T2V, MINIMAX_H3_TEXT, WAN21_T2V})
 
 MODEL_LABELS = {DEFAULT_BACKEND: "Wan 2.2 TI2V 5B", HUNYUAN_T2V: "HunyuanVideo 1.5 480p T2V（実験）"}
 
 MODEL_LABELS[HUNYUAN_I2V] = "HunyuanVideo 1.5 480p I2V Distilled（実験）"
+MODEL_LABELS[WAN21_T2V] = "Wan 2.1 T2V 1.3B FP16（ローカル実験）"
 MODEL_LABELS[MINIMAX_H3_LOCAL] = "MiniMax H3 Base 画像→動画・音声（ローカル実験）"
 MODEL_LABELS[MINIMAX_H3_TEXT] = "MiniMax H3 Base 文章→動画・音声（ローカル実験）"
 
 BACKENDS = {
     DEFAULT_BACKEND: WAN_MANIFEST,
+    WAN21_T2V: WAN21_MANIFEST,
     MINIMAX_H3_LOCAL: MINIMAX_H3_MANIFEST,
     MINIMAX_H3_TEXT: MINIMAX_H3_MANIFEST,
     HUNYUAN_T2V: ModelManifest(
@@ -46,11 +52,34 @@ def text_graph(model_id, prompt, **generation):
     from .comfy_video import workflow
     if model_id == DEFAULT_BACKEND:
         return workflow(prompt, **generation)
+    if model_id == WAN21_T2V:
+        return wan21_text_graph(prompt, **generation)
     if model_id == MINIMAX_H3_TEXT:
         return text_plan(prompt, **generation)
     if model_id != HUNYUAN_T2V:
         raise ValueError("Unsupported video model")
     return _hunyuan_base(model_id, prompt, **generation)
+
+
+def wan21_text_graph(prompt, **generation):
+    """Official Wan 2.1 1.3B T2V topology with MovieMaker's MP4 output."""
+    from .comfy_video import workflow
+
+    for key, value in WAN21_PROFILE.items():
+        selected = generation.pop(key, value)
+        if type(selected) is not int or selected != value:
+            raise ValueError("Wan 2.1 1.3Bは固定の検証用動画設定のみ対応しています。")
+    profile = dict(WAN21_PROFILE)
+    steps = profile.pop("steps")
+    graph = workflow(prompt, **profile, **generation)
+    unet, clip, vae = (entry.path.rsplit("/", 1)[1] for entry in WAN21_MANIFEST.files)
+    graph["1"]["inputs"]["unet_name"] = unet
+    graph["2"]["inputs"]["clip_name"] = clip
+    graph["3"]["inputs"]["vae_name"] = vae
+    graph["7"]["class_type"] = "EmptyHunyuanLatentVideo"
+    graph["7"]["inputs"].pop("vae")
+    graph["8"]["inputs"].update(steps=steps, cfg=6.0)
+    return graph
 
 
 def _hunyuan_base(model_id, prompt, **generation):
@@ -82,6 +111,7 @@ MODEL_TERMS = {HUNYUAN_T2V: "https://huggingface.co/tencent/HunyuanVideo-1.5/blo
 MODEL_TERMS[HUNYUAN_I2V] = MODEL_TERMS[HUNYUAN_T2V]
 MODEL_TERMS[MINIMAX_H3_LOCAL] = MINIMAX_H3_TERMS
 MODEL_TERMS[MINIMAX_H3_TEXT] = MINIMAX_H3_TERMS
+MODEL_TERMS[WAN21_T2V] = "https://github.com/Wan-Video/Wan2.1/blob/main/LICENSE.txt"
 
 
 def hunyuan_image_graph(prompt, **generation):

@@ -22,7 +22,7 @@ from .frames import Frame
 from .model_paths import shared_hub_dir
 from .runtime_install import install_runtime
 from .video_preflight import _driver_tool
-from .video_backends import BACKENDS, DEFAULT_BACKEND, HUNYUAN_T2V, HUNYUAN_I2V, IMAGE_BACKENDS, TEXT_BACKENDS
+from .video_backends import BACKENDS, DEFAULT_BACKEND, HUNYUAN_T2V, HUNYUAN_I2V, IMAGE_BACKENDS, TEXT_BACKENDS, WAN21_T2V, WAN21_PROFILE
 from .minimax_h3_candidate import MINIMAX_H3_LOCAL, MINIMAX_H3_TEXT, TEXT_SIZE, VIDEO_FRAMES as H3_FRAMES, VIDEO_FPS as H3_FPS
 
 DOWNLOAD_BYTES = archives.ASSET_BYTES + models.TOTAL_BYTES + extractor.SIZE
@@ -31,6 +31,8 @@ NATIVE_VIDEO_PROFILE = MappingProxyType(dict(width=480, height=288, frames=25, f
 
 
 def video_profile(model_id):
+    if model_id == WAN21_T2V:
+        return dict(WAN21_PROFILE)
     if model_id in (MINIMAX_H3_LOCAL, MINIMAX_H3_TEXT):
         return dict(width=TEXT_SIZE[0], height=TEXT_SIZE[1], frames=H3_FRAMES, fps=H3_FPS, steps=20)
     if model_id == HUNYUAN_I2V:

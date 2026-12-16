@@ -73,6 +73,16 @@ class ModelManifest:
 
 
 WAN_MANIFEST = ModelManifest(REPOSITORY, REVISION, FILES)
+# Comfy-Org/Wan-2.1 pinned tree LFS metadata and per-file HEAD agree on
+# exact sizes/digests. Only the byte-identical UMT5 encoder is shared.
+WAN21_MANIFEST = ModelManifest("Comfy-Org/Wan-2.1", "b24762bae8fbcf83443d5fd76208638752f4b0c5", (
+    ModelFile("split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors",
+              2_838_303_560, "be531024cd9018cb5b48c40cfbb6a6191645b1c792eb8bf4f8c1c6e10f924dc5"),
+    ModelFile("split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+              6_735_906_897, "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68"),
+    ModelFile("split_files/vae/wan_2.1_vae.safetensors",
+              253_815_318, "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"),
+))
 TOTAL_BYTES = sum(item.size for item in FILES)
 
 
@@ -322,6 +332,23 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
     return verified
 
 
+def _wan21_stream(artifact, *, cache, cancel):
+    # An exact SHA/size/path match is necessary and the local source is hashed
+    # independently by _check. _stage_one hashes the actual copied bytes again
+    # before its exclusive commit, so changes during copying cannot be accepted.
+    if artifact == WAN_MANIFEST.files[1]:
+        try:
+            shared = _check(snapshot_root(cache), artifact, cancel)
+            if shared.status == "verified":
+                return _location(snapshot_root(cache), artifact).open("rb")
+        except ModelDownloadCancelled:
+            raise
+        except (OSError, ModelStoreError):
+            # An unusable Wan 2.2 cache is not repaired, followed, or overwritten.
+            pass
+    return _request_stream(artifact, manifest=WAN21_MANIFEST)
+
+
 def download_video_files(*, confirmed_revision: str, cache: str | Path | None = None,
                          progress=None, cancel=None, manifest=WAN_MANIFEST) -> tuple[FileState, ...]:
     """Explicitly download only this manifest. No automatic retry or network at import."""
@@ -329,6 +356,7 @@ def download_video_files(*, confirmed_revision: str, cache: str | Path | None = 
         raise ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
     if manifest is WAN_MANIFEST:
         return _install(snapshot_root(cache), FILES, _official_stream, progress, cancel, resume=_official_resume)
-    return _install(snapshot_root(cache, manifest=manifest), manifest.files,
-                    lambda artifact: _request_stream(artifact, manifest=manifest), progress, cancel,
+    opener = (lambda artifact: _wan21_stream(artifact, cache=cache, cancel=cancel)) if manifest is WAN21_MANIFEST else (
+        lambda artifact: _request_stream(artifact, manifest=manifest))
+    return _install(snapshot_root(cache, manifest=manifest), manifest.files, opener, progress, cancel,
                     resume=lambda artifact, start: _request_stream(artifact, start=start, manifest=manifest))
