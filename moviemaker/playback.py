@@ -1,8 +1,9 @@
 """編集プレビューをローカルの動画として再生する。"""
 from pathlib import Path
 
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtMultimedia import QMediaPlayer
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout
 
@@ -14,7 +15,7 @@ def _time(value):
 
 
 class Playback(QDialog):
-    def __init__(self, source, parent, *, temporary=True):
+    def __init__(self, source, parent, *, temporary=True, reference=None):
         super().__init__(parent)
         self.temporary = temporary
         self.setWindowTitle("動画プレビュー  |  MovieMaker")
@@ -23,7 +24,18 @@ class Playback(QDialog):
         root = QVBoxLayout(self)
         self.video = QVideoWidget()
         self.video.setStyleSheet("background: #0e1118")
-        root.addWidget(self.video, 1)
+        if reference is not None:
+            self.setWindowTitle("左  資料絵    ｜    右  生成候補")
+            self.resize(1040,620)
+            pair = QHBoxLayout()
+            still = QLabel()
+            still.setAlignment(Qt.AlignCenter)
+            still.setPixmap(reference.scaled(420,480,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+            pair.addWidget(still,1)
+            pair.addWidget(self.video,1)
+            root.addLayout(pair,1)
+        else:
+            root.addWidget(self.video, 1)
         self.notice = QLabel("動画を読み込んでいます…")
         self.notice.setWordWrap(True)
         root.addWidget(self.notice)
@@ -41,6 +53,11 @@ class Playback(QDialog):
             controls.addWidget(widget, stretch)
         root.addLayout(controls)
         self.player = QMediaPlayer(self)
+        if reference is not None:
+            self.player.setLoops(-1)
+        if QGuiApplication.platformName() not in ("offscreen", "minimal"):
+            self.audio = QAudioOutput(self)
+            self.player.setAudioOutput(self.audio)
         self.player.setVideoOutput(self.video)
         self.play_button.clicked.connect(self.toggle)
         self.seek.sliderMoved.connect(self.player.setPosition)
@@ -53,6 +70,31 @@ class Playback(QDialog):
         self.player.mediaStatusChanged.connect(self._status)
         self.player.errorOccurred.connect(self._error)
         self.player.setSource(QUrl.fromLocalFile(str(Path(source).absolute())))
+
+    def review(self,can_add=True):
+        """Return 0 to keep only the file, 1 to add it or 2 to revise."""
+        buttons = QHBoxLayout()
+        adjust = QPushButton("設定を調整して別の候補を作る")
+        adjust.clicked.connect(lambda:self.done(2))
+        self.use_take = QPushButton("絵コンテの末尾に追加" if can_add else "場面数の上限です")
+        self.use_take.setEnabled(False)
+        self.use_take.setAutoDefault(False)
+        self.use_take.clicked.connect(self.accept)
+        self.dismiss.clicked.disconnect()
+        self.dismiss.setText("追加せず閉じる")
+        self.dismiss.clicked.connect(self.reject)
+        if can_add:
+            self.video.videoSink().videoFrameChanged.connect(
+                lambda frame:self.use_take.setEnabled(frame.isValid()))
+        chat = QPushButton("チャットで修正")
+        chat.clicked.connect(lambda:self.done(3))
+        buttons.addWidget(chat)
+        buttons.addWidget(adjust)
+        buttons.addStretch()
+        buttons.addWidget(self.use_take)
+        self.layout().addLayout(buttons)
+        self.player.play()
+        return self.exec()
 
     def _slider_action(self, _action):
         if not self.seek.isSliderDown():
@@ -90,6 +132,8 @@ class Playback(QDialog):
                                 if self.temporary else "作成履歴に保存した動画")
 
     def _error(self, _code, reason):
+        if hasattr(self,"use_take"):
+            self.use_take.setEnabled(False)
         self.notice.setText("プレビューを再生できません: " + reason)
         self.play_button.setEnabled(False)
         self.seek.setEnabled(False)

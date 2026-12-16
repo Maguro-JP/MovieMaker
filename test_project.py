@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -157,15 +158,17 @@ class CliProjectAndFramesTest(unittest.TestCase):
             self.assertIn("7 フレーム", text)
             self.assertIn("区間1", text)
 
-    def test_project_odd_native_size_fails_with_reason(self):
+    def test_project_odd_native_size_is_padded_for_mp4(self):
         with tempfile.TemporaryDirectory() as td:
             _write_png(os.path.join(td, "a.png"), width=33, height=24)
             _write_png(os.path.join(td, "b.png"), width=33, height=24)
             path = _write_project(td, {"frames": ["a.png", "b.png"]})
             out = os.path.join(td, "v.mp4")
-            rc, _text = self._run(["--project", path, "-o", out])
-            self.assertEqual(rc, 1)
-            self.assertFalse(os.path.exists(out))
+            rc, text = self._run(["--project", path, "-o", out])
+            self.assertEqual(rc, 0, text)
+            frame = subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-frames:v", "1",
+                                             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            self.assertEqual(len(frame), 34 * 24 * 3)
 
     def test_project_resize_with_width_height(self):
         with tempfile.TemporaryDirectory() as td:

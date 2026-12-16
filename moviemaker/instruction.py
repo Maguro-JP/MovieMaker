@@ -1,4 +1,4 @@
-"""ネイティブ編集画面の指示欄と、既存の簡易動画生成エンジンの接続。"""
+"""指示欄から簡易アニメ、AI 作画、動画生成を実行する。"""
 from dataclasses import dataclass
 from pathlib import Path
 import threading
@@ -6,12 +6,14 @@ import threading
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
-    QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
-    QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
+from .ai_movie import frame_count, generate
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video
 from .pipeline import make_animation
+from .presets import resolve_preset
 from .save_location import selected_mp4
 
 
@@ -22,6 +24,16 @@ class Request:
     seconds: int
     fps: int
     destination: str
+    size: tuple[int, int] = (320, 180)
+    crf: int = 18
+    engine: str = "simple"
+    seed: int = 41
+    motion: float = .55
+    density: int = 4
+    reference: str = ""
+    anchor: bool = False
+    plan: object = None
+    model_path: str = ""
 
 
 class Stopped(Exception):
@@ -32,6 +44,7 @@ class InstructionJob(QThread):
     stage = Signal(str, str)
     outcome = Signal(str, str, bool)
     poster = Signal(QImage)
+    draft = Signal(QImage)
 
     def __init__(self, request, parent):
         super().__init__(parent)
@@ -75,17 +88,26 @@ class InstructionJob(QThread):
             frames = []
             def build(tmp):
                 self._check()
-                self.stage.emit("準備", "元絵と指示を確認しています。")
-                result = make_animation(req.prompt, tmp, source_path=req.source,
-                                        seconds=req.seconds, fps=req.fps,
-                                        width=320, height=180, on_stage=self._stage,
-                                        preserve_source_size=True)
+                if req.engine != "simple":
+                    poster = generate(req, tmp, self._check, self.stage.emit,
+                                      lambda path: self.draft.emit(QImage(path)))
+                else:
+                    self.stage.emit("準備", "元絵と指示を確認しています。")
+                    result = make_animation(req.prompt, tmp, source_path=req.source,
+                                            seconds=req.seconds, fps=req.fps,
+                                            width=req.size[0], height=req.size[1], on_stage=self._stage,
+                                            procedural_motion=True, crf=req.crf,
+                                            preserve_source_size=True)
+                    poster = result.thumbnail
                 self._check()
                 self.stage.emit("確認", "書き出した動画をデコードしています。")
                 require_decodable_video(tmp)
-                frames.append(result.thumbnail)
-                return result
-            atomic_output(req.destination, build, suffix=".mp4", publish=self._commit)
+                frames.append(poster)
+            if req.plan is not None:
+                req.plan.render(req.reference,req.destination,self._check,
+                                lambda msg:self.stage.emit("待機",msg),publish=self._commit)
+            else:
+                atomic_output(req.destination, build, suffix=".mp4", publish=self._commit)
         except Stopped:
             self.outcome.emit("", "", True)
         except Exception as exc:
@@ -101,6 +123,7 @@ class InstructionJob(QThread):
 
 
 class Instructions(QWidget):
+    idle_requested = Signal(str,str)
     requested = Signal(object)
     stop_requested = Signal()
     save_error = Signal(str)
@@ -122,9 +145,21 @@ class Instructions(QWidget):
         body.setSpacing(7)
         title = QLabel("動画の指示", objectName="heading")
         body.addWidget(title)
-        self.mode = QLabel("モデル不要 · 簡易アニメ", objectName="eyebrow")
-        self.mode.setWordWrap(True)
-        body.addWidget(self.mode)
+        self.engine = QComboBox()
+        self.engine.setToolTip("簡易アニメ、AI 作画、動画専用モデルのいずれかを選びます。")
+        self.engine.setAccessibleName("動画の生成方式")
+        self.engine.addItem("簡易アニメ・元絵", "simple")
+        self.engine.addItem("AI 作画  /  SD-Turbo", "turbo")
+        self.engine.addItem("AI 動画  /  Wan 2.1", "wan")
+        body.addWidget(self.engine)
+        self.samples = QComboBox()
+        self.samples.setAccessibleName("指示の見本")
+        self.samples.addItems(["見本から始める…", "夕焼けの空で赤いボールが右へ進む",
+                               "夜の星空で黄色のボールが右から左へ進む",
+                               "雪の上を青い四角が左から右へ進む", "海辺で緑のボールが跳ねる"])
+        self.samples.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.samples.setMinimumContentsLength(8)
+        self.samples.activated.connect(self._sample)
         self.prompt = QPlainTextEdit(objectName="instruction")
         self.prompt.setPlaceholderText("例：夕焼けの空で赤いボールが右へ進む")
         self.prompt.setAccessibleName("動画の指示")
@@ -133,7 +168,6 @@ class Instructions(QWidget):
         body.addWidget(self.prompt)
         self.explanation = QLabel("色や動きなどを簡易な図形で表現します。動画AI生成ではありません。", objectName="muted")
         self.explanation.setWordWrap(True)
-        body.addWidget(self.explanation)
         self.pick_reference = QPushButton("元絵を選ぶ…")
         self.pick_reference.clicked.connect(self.choose_source)
         self.clear_reference = QPushButton("外す")
@@ -143,6 +177,15 @@ class Instructions(QWidget):
         ref_layout.addWidget(self.pick_reference, 1)
         ref_layout.addWidget(self.clear_reference)
         body.addLayout(ref_layout)
+        self.source_name = QLabel(objectName="muted")
+        self.source_name.setTextFormat(Qt.TextFormat.PlainText)
+        self.source_name.setWordWrap(True)
+        self.source_name.setMinimumWidth(0)
+        self.source_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.source_name.hide()
+        body.addWidget(self.source_name)
+        body.addWidget(self.explanation)
+        body.addWidget(self.samples)
         timing = QGridLayout()
         self.seconds = QSpinBox()
         self.seconds.setAccessibleName("動画の長さ")
@@ -158,13 +201,60 @@ class Instructions(QWidget):
         timing.addWidget(self.seconds, 0, 1)
         timing.addWidget(QLabel("fps"), 1, 0)
         timing.addWidget(self.fps, 1, 1)
+        self.canvas = QComboBox()
+        for title, size in (("横  320 × 180", (320, 180)), ("縦  180 × 320", (180, 320)),
+                            ("正方形  320 × 320", (320, 320)), ("横  640 × 360", (640, 360)),
+                            ("縦  360 × 640", (360, 640))):
+            self.canvas.addItem(title, size)
+        self.quality = QComboBox()
+        for title, preset in (("標準", "standard"), ("容量優先", "fast"), ("高画質", "high")):
+            self.quality.addItem(title, resolve_preset(preset)["crf"])
+        for row, (title, box) in enumerate((("画面", self.canvas), ("画質", self.quality)), 2):
+            box.setAccessibleName(title)
+            timing.addWidget(QLabel(title), row, 0)
+            timing.addWidget(box, row, 1)
+        self.seed = QSpinBox()
+        self.seed.setRange(0, 2147483647)
+        self.seed.setValue(41)
+        self.seed.setAccessibleName("生成シード")
+        self.seed.setToolTip("同じ指示でも数字を変えると別の案になります。")
+        self.motion = QComboBox()
+        self.motion.setAccessibleName("絵の変化")
+        for label, amount in (("小さく", .25), ("標準", .55), ("大きく", 1.1)):
+            self.motion.addItem(label, amount)
+        self.motion.setCurrentIndex(1)
+        self.seed_label = QLabel("シード")
+        self.motion_label = QLabel("変化")
+        timing.addWidget(self.seed_label, 4, 0)
+        timing.addWidget(self.seed, 4, 1)
+        timing.addWidget(self.motion_label, 5, 0)
+        timing.addWidget(self.motion, 5, 1)
+        self.density = QComboBox()
+        self.density.setAccessibleName("作画の密度")
+        self.density.addItem("下書き・低解像度", 1)
+        self.density.addItem("標準・毎秒 4 枚", 4)
+        self.density.addItem("滑らか・毎秒 8 枚", 8)
+        self.density.setCurrentIndex(1)
+        self.density_label = QLabel("作画")
+        timing.addWidget(self.density_label, 6, 0)
+        timing.addWidget(self.density, 6, 1)
+        self.estimate = QLabel(objectName="muted")
+        self.estimate.setWordWrap(True)
+        timing.addWidget(self.estimate, 7, 0, 1, 2)
+        self.density.currentIndexChanged.connect(self._estimate)
+        self.seconds.valueChanged.connect(self._estimate)
+        self.fps.valueChanged.connect(self._estimate)
+        self.default_samples = [self.samples.itemText(i) for i in range(self.samples.count())]
+        self.engine.currentIndexChanged.connect(self._engine_changed)
+        self._engine_changed()
         body.addLayout(timing)
         body.addStretch()
         scroll.setWidget(contents)
         outer.addWidget(scroll, 1)
         footer = QHBoxLayout()
-        footer.setContentsMargins(8, 4, 8, 8)
-        self.run_button = QPushButton("作成…", objectName="export")
+        footer.setContentsMargins(8, 8, 8, 8)
+        footer.setSpacing(8)
+        self.run_button = QPushButton("動画を作成…", objectName="export")
         self.run_button.clicked.connect(self.choose_output)
         self.run_button.setEnabled(False)
         self.stop_button = QPushButton("停止")
@@ -175,6 +265,74 @@ class Instructions(QWidget):
         footer.addWidget(self.run_button, 1)
         footer.addWidget(self.stop_button)
         outer.addLayout(footer)
+
+    def _estimate(self):
+        engine = self.engine.currentData()
+        if engine != "simple":
+            count = frame_count(engine, self.seconds.value(), self.density.currentData())
+            total = self.seconds.value() * self.fps.value()
+            self.estimate.setText(f"AI 生成 {count} 枚  →  出力 {total} フレーム")
+        self.estimate.setVisible(engine != "simple")
+
+    def restore_ai(self, entry):
+        index = self.engine.findData(entry.get("engine"))
+        if index < 1:
+            return
+        self.engine.setCurrentIndex(index)
+        self.prompt.selectAll()
+        self.prompt.insertPlainText(entry["prompt"])
+        for key in ("seed", "seconds", "fps"):
+            widget = getattr(self, key)
+            value = entry.get(key)
+            if type(value) is int and widget.minimum() <= value <= widget.maximum():
+                widget.setValue(value)
+        for key, widget in (("size", self.canvas), ("motion", self.motion),
+                            ("density", self.density), ("crf", self.quality)):
+            value = entry.get(key)
+            for i in range(widget.count()):
+                if widget.itemData(i) == (tuple(value) if isinstance(value, list) else value):
+                    widget.setCurrentIndex(i)
+                    break
+
+    def _engine_changed(self):
+        engine = self.engine.currentData()
+        ai = engine != "simple"
+        self.pick_reference.setVisible(not ai)
+        self.clear_reference.setVisible(not ai)
+        self.source_name.setVisible(not ai and bool(self.reference))
+        self.canvas.setEnabled(ai or not self.reference)
+        if self.canvas.isEnabled() and self.canvas.currentIndex() < 0:
+            self.canvas.setCurrentIndex(getattr(self, "_size_index", 0))
+        if not self.canvas.isEnabled():
+            self.canvas.setCurrentIndex(-1)
+        for widget in (self.seed, self.seed_label):
+            widget.setVisible(ai)
+        self._estimate()
+        for widget in (self.motion, self.motion_label, self.density, self.density_label):
+            widget.setVisible(engine == "turbo")
+        self.samples.clear()
+        self.samples.addItems([self.default_samples[0], "夕暮れ、海岸の灯台に大きな波が打ち寄せる",
+                               "星空の下、雪山の上に緑のオーロラが揺れる",
+                               "A golden sunrise over misty pine forests, cinematic clouds"] if ai
+                              else self.default_samples)
+        self.samples.setVisible(ai or not self.reference)
+        self.prompt.setPlaceholderText("例：雪山の上に緑のオーロラが揺れる" if ai else "例：夕焼けの空で赤いボールが右へ進む")
+        if engine == "wan":
+            hint = "動画専用モデル。BF16 対応の NVIDIA GPU が必要です。初回は大容量モデルを取得します。"
+        elif engine == "turbo":
+            hint = "元絵不要。日本語を自動英訳し、AI 作画の変化を補間します。初回は約 2.7 GB を取得します。"
+        elif self.reference:
+            hint = "元絵にパン・ズームをかけます。指示は記録用です。"
+        else:
+            hint = "色や動きなどを簡易な図形で表現します。動画AI生成ではありません。"
+        self.explanation.setText(hint)
+
+    def _sample(self, index):
+        if index:
+            self.prompt.selectAll()
+            self.prompt.insertPlainText(self.samples.itemText(index))
+            self.prompt.setFocus()
+            self.samples.setCurrentIndex(0)
 
     def set_busy(self, active):
         self.running = active
@@ -188,23 +346,37 @@ class Instructions(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "カメラを動かす元絵", filter="PNG 画像 (*.png)")
         if path:
             self.reference = path
-            self.pick_reference.setText(Path(path).name)
+            self.samples.hide()
+            if self.canvas.isEnabled():
+                self._size_index = self.canvas.currentIndex()
+            self.canvas.setEnabled(False)
+            self.canvas.setCurrentIndex(-1)
+            self.canvas.setPlaceholderText("元絵のサイズ")
+            self.pick_reference.setText("元絵を変更…")
+            self.source_name.setText(Path(path).name)
+            self.source_name.setToolTip(path)
+            self.source_name.show()
             self.pick_reference.setToolTip(path)
             self.clear_reference.setEnabled(True)
-            self.mode.setText("モデル不要 · 元絵のカメラ移動")
-            self.explanation.setText("元絵にパン・ズームをかけます。指示欄は作成記録に残り、元絵の人物は動きません。")
+            self._engine_changed()
 
     def drop_source(self):
         self.reference = None
         self.pick_reference.setText("元絵を選ぶ…")
+        self.canvas.setEnabled(True)
+        self.samples.show()
+        self.canvas.setCurrentIndex(getattr(self, "_size_index", 0))
+        self.source_name.hide()
         self.pick_reference.setToolTip("")
         self.clear_reference.setEnabled(False)
-        self.mode.setText("モデル不要 · 簡易アニメ")
-        self.explanation.setText("色や動きなどを簡易な図形で表現します。動画AI生成ではありません。")
+        self._engine_changed()
 
     def choose_output(self):
         prompt = self.prompt.toPlainText().strip()
         if not prompt or self.running:
+            return
+        if "待機モーション" in prompt or "待機アニメ" in prompt:
+            self.idle_requested.emit(prompt,self.reference if self.engine.currentData()=="simple" and self.reference else "")
             return
         path, _ = QFileDialog.getSaveFileName(self, "動画を保存", self.output_suggestion(), "MP4 (*.mp4)",
                                                options=QFileDialog.Option.DontConfirmOverwrite)
@@ -214,4 +386,9 @@ class Instructions(QWidget):
             except FileExistsError as exc:
                 self.save_error.emit(str(exc))
                 return
-            self.requested.emit(Request(prompt, self.reference, self.seconds.value(), self.fps.value(), path))
+            engine = self.engine.currentData()
+            self.requested.emit(Request(prompt, self.reference if engine == "simple" else None,
+                                        self.seconds.value(), self.fps.value(), path,
+                                        self.canvas.currentData() or (320, 180), self.quality.currentData(),
+                                        engine, self.seed.value(), self.motion.currentData(),
+                                        self.density.currentData()))

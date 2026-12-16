@@ -1,0 +1,384 @@
+"""短編の脚本、絵コンテ、差分レンダリング。"""
+from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import tempfile
+
+from .ai_movie import ai_python, generate, run_process
+from .atomic_output import atomic_output, publish_new_file
+from .cutting import JOINS, Clip, Movie, run_ffmpeg
+from .instruction import Request
+from .media_check import require_decodable_video
+from .pipeline import find_ffmpeg
+
+CANVASES = {
+    "横 16:9": ((640, 360), "横  1280 × 720"),
+    "正方形 1:1": ((640, 640), "正方形  1080 × 1080"),
+    "縦 9:16": ((360, 640), "縦  720 × 1280"),
+}
+FX = ("なし", "雨", "雨と足音", "足音", "波", "風", "鈴")
+MOODS = ("幻想的", "静か", "軽快", "なし")
+ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
+SAMPLE = "雨の降る東京を舞台に、黒猫が路地裏を歩き、最後に少女と出会う30秒のアニメを作って。幻想的な雰囲気で、BGMと効果音も付けて。"
+
+
+@dataclass(frozen=True)
+class Shot:
+    action: str
+    words: str = ""
+    seconds: int = 5
+    fx: str = "なし"
+    take: int = 0
+    source: str = ""
+
+
+@dataclass(frozen=True)
+class Story:
+    brief: str
+    shots: tuple
+    style: str = "映画風の光、横長の構図"
+    cast: str = ""
+    mood: str = "幻想的"
+    engine: str = "turbo"
+    seed: int = 41
+    voice: bool = True
+    subtitles: bool = True
+    reference: str = ""
+    join: str = "カット"
+    canvas: str = "横 16:9"
+    anchor: bool = False
+
+    def validate(self):
+        if not all(isinstance(field, str) for field in (self.brief, self.style, self.cast, self.mood, self.engine, self.reference)):
+            raise ValueError("脚本の形式が不正です。")
+        if type(self.anchor) is not bool or type(self.seed) is not int or not 0 <= self.seed <= 2147483647 or type(self.voice) != bool or type(self.subtitles) != bool:
+            raise ValueError("シード、読み上げ、字幕の設定が不正です。")
+        if not 0 <= len(self.shots) <= 30 or self.engine not in ENGINES or self.mood not in MOODS or self.join not in JOINS:
+            raise ValueError("場面数、生成方式、音楽を確認してください。")
+        if not isinstance(self.canvas, str) or self.canvas not in CANVASES:
+            raise ValueError("画面の比率を選んでください。")
+        for i, shot in enumerate(self.shots, 1):
+            if not isinstance(shot.action, str) or not isinstance(shot.source, str) or not shot.action.strip() or type(shot.seconds) != int or not 1 <= shot.seconds <= 10 or shot.fx not in FX:
+                raise ValueError(f"場面 {i} の映像、長さ（1〜10秒）、効果音を確認してください。")
+            if not isinstance(shot.words, str) or type(shot.take) != int or not 0 <= shot.take <= 9999:
+                raise ValueError("台詞かテイク番号が不正です。")
+
+    def save(self, path):
+        self.validate()
+        data = json.dumps({"story_version": 1, **asdict(self)}, ensure_ascii=False, indent=2)
+        atomic_output(path, lambda p: Path(p).write_text(data, encoding="utf8"), ".json")
+
+    @classmethod
+    def load(cls, path):
+        data = json.loads(Path(path).read_text(encoding="utf8"))
+        if not isinstance(data, dict) or data.pop("story_version", None) != 1:
+            raise ValueError("脚本ファイルを選んでください。")
+        data["shots"] = tuple(Shot(**item) for item in data["shots"])
+        story = cls(**data)
+        story.validate()
+        return story
+
+
+def duration(brief, default=30):
+    match = re.search(r"(\d+)\s*(秒|分)", brief)
+    return min(180, max(3, int(match[1])*(60 if match[2]=="分" else 1))) if match else default
+
+
+def effect(text):
+    if "雨" in text:
+        return "雨と足音" if "歩" in text else "雨"
+    return next((fx for fx in ("波", "風", "鈴", "足音") if fx in text), "なし")
+
+
+def anchors(brief):
+    """依頼文に含まれる場面を、欠落時の補助に使う。"""
+    brief = re.sub(r"^\s*\d+\s*(?:秒|分)(?:間)?(?:の)?", "", brief)
+    visual = re.split(r"\d+\s*(?:秒|分)|ナレーション|BGM|効果音|字幕", brief, 1, flags=re.I)[0]
+    visual = re.sub(r"(?:を作って|を作成|。$|、$)", "", visual)
+    parts = [part.strip(" 、。") for part in re.split(r"[。！？\n]|、(?:その後|最後に|そして|次に)?", visual)]
+    return [part for part in parts if part] or [brief.strip()]
+
+
+def conflict(brief, text):
+    for group in (("朝", "昼", "夕", "夜"), ("冬", "夏", "秋", "春"), ("雨", "晴れ", "雪")):
+        requested = [word for word in group if word in brief]
+        if len(requested) == 1 and any(word in text and word not in requested for word in group):
+            return True
+    return False
+
+
+def parse_plan(answer, brief, seconds, count):
+    answer = answer.rsplit("</think>", 1)[-1].strip()
+    if "<think>" in answer:
+        raise ValueError("脚本モデルの出力が完了していません。")
+    rows = []
+    for line in answer.replace("｜", "|").replace("黑猫", "黒猫").replace("*", "").splitlines():
+        line = line.strip(" |\t")
+        line = re.sub(r"^\s*(?:[-#]+|(?:カット|シーン|場面)?\s*\d+[.、:：)])\s*", "", line).strip()
+        action, sep, words = line.partition("|")
+        action = action.strip("「」 ")
+        words = words.split("|")[0].strip("「」 ")
+        if not sep or len(action) < 3 or re.search(r"描写|台詞|カット数|ナレーション|音楽|秒の|^映像$|^説明|^---", action):
+            continue
+        if action not in [row[0] for row in rows]:
+            rows.append((action, words))
+    if not answer.strip():
+        raise ValueError("脚本を作れませんでした。依頼を具体的にしてください。")
+    parts = anchors(brief)
+    angles = ("遠景", "横からの構図", "クローズアップ", "俯瞰", "正面", "広角")
+    if count == 1 and "修正内容：" in brief and not rows:
+        original = brief.split("元の映像：",1)[-1].split("。修正内容：",1)[0]
+        note = brief.split("修正内容：",1)[-1].split("。台詞：",1)[0]
+        rows.append((original + "。" + note, brief.split("。台詞：",1)[-1]))
+    shots = []
+    for i in range(count):
+        length = seconds//count + int(i < seconds%count)
+        part = parts[round(i*(len(parts)-1)/max(1,count-1))]
+        if i < len(rows) and not conflict(brief, rows[i][0]):
+            action, words = rows[i]
+            if not words or conflict(brief, words) or "台詞" in words:
+                words = part
+        else:
+            action = f"{part}。{angles[i%len(angles)]}"
+            words = part
+        if len(words) > length*5:
+            phrases = re.split(r"[、。！？,.!？]", words)
+            words = next((v for v in phrases if 1 < len(v) <= length*5), "")
+        if not words and len(part) <= length*5:
+            words = part
+        sound = "なし" if "無音" in brief or re.search(r"効果音(?:は)?(?:なし|不要)", brief) else effect(action+" "+brief)
+        shots.append(Shot(action, words, length, sound))
+    return tuple(shots)
+
+
+def direction(brief):
+    """依頼に明記された演出だけを設定欄に反映する。"""
+    result = {}
+    for name, label in (("voice", "読み上げ|ナレーション"), ("subtitles", "字幕")):
+        if re.search(rf"(?:{label})(?:は)?(?:なし|不要)", brief):
+            result[name] = False
+    if re.search(r"(?:BGM|音楽)(?:は)?(?:なし|不要)", brief, re.I):
+        result["mood"] = "なし"
+    else:
+        for mood in MOODS[:-1]:
+            if mood in brief:
+                result["mood"] = mood
+                break
+    if "無音" in brief:
+        result.update(mood="なし", voice=False)
+    return result
+
+
+def worker(config, check, progress):
+    with tempfile.TemporaryDirectory() as temp:
+        run_process([ai_python(), "-u", str(Path(__file__).with_name("story_worker.py"))],
+                    Path(temp), check, lambda _name, msg: progress(msg), config)
+
+
+def write_plan(brief, seconds, check, progress, count=None):
+    if not brief.strip():
+        raise ValueError("作りたい映像を入力してください。")
+    count = count or min(30, seconds, max(2, round(seconds / 5)))
+    with tempfile.TemporaryDirectory() as temp:
+        output = Path(temp) / "scenario.txt"
+        worker(dict(task="scenario", brief=brief, count=count, output=str(output)), check, progress)
+        answer = output.read_text(encoding="utf8")
+        shots = parse_plan(answer, brief, seconds, count)
+        if any(s.action.endswith(("遠景", "横からの構図", "クローズアップ", "俯瞰", "正面", "広角")) for s in shots):
+            progress("脚本の不足部分を依頼文の場面から補いました。")
+        return shots
+
+
+def key(*values):
+    return sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()[:20]
+
+
+def visual_prompt(story, shot):
+    return "。".join(part for part in (shot.action, story.cast, story.style) if part).replace("。。", "。")
+
+
+def visual_path(story, shot, folder):
+    digest = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)
+    if story.canvas != "横 16:9":
+        digest = key(digest, story.canvas)
+    if story.engine in ("vace", "vace_cpu"):
+        import os
+        from .generate_ai import VACE
+        ref = Path(folder) / story.reference
+        try:
+            fingerprint = sha256(ref.read_bytes()).hexdigest() if story.reference else None
+        except OSError:
+            fingerprint = None
+        digest = key(digest, "vace2", story.anchor, fingerprint, os.getenv("MOVIEMAKER_VACE", VACE))
+    return Path(folder) / "素材" / f"scene-{digest}.mp4"
+
+
+def visual(story, shot, folder, check, progress):
+    if shot.source:
+        path = (Path(folder)/shot.source).resolve()
+        if not path.is_file():
+            raise ValueError(f"差し替え素材が見つかりません。{path.name}")
+        return path
+    reference = ""
+    if story.engine in ("vace", "vace_cpu"):
+        ref = Path(folder) / story.reference
+        if not story.reference or not ref.is_file():
+            raise ValueError("資料絵が見つかりません。「資料絵を選ぶ」で指定してください。")
+        reference = str(ref.resolve())
+    path = visual_path(story, shot, folder)
+    path.parent.mkdir(exist_ok=True)
+    if not path.exists():
+        req = Request(visual_prompt(story, shot), None, shot.seconds, 24, str(path),
+                      size=CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan", "vace", "vace_cpu") else "turbo",
+                      reference=reference, anchor=story.anchor,
+                      seed=story.seed + shot.take, density=1 if story.engine=="turbo" else 4)
+        def build(tmp):
+            generate(req, tmp, check, lambda name, detail: progress(f"{name}  {detail}"))
+            require_decodable_video(tmp)
+            check()
+        atomic_output(path, build, ".mp4", publish=publish_new_file)
+    else:
+        progress("作成済みの映像を再利用します")
+    return path
+
+
+def produce(story, folder, check, progress, selected=None, ready=lambda *_: None):
+    story.validate()
+    if not story.shots:
+        raise ValueError("場面を追加してください。")
+    folder = Path(folder).resolve()
+    assets = folder/"素材"
+    assets.mkdir(exist_ok=True, parents=True)
+    sources = []
+    for i, shot in enumerate(story.shots):
+        if selected is not None and selected != i:
+            continue
+        check()
+        progress(f"場面 {i+1} / {len(story.shots)}")
+        src = visual(story, shot, folder, check, progress)
+        ready(i, str(src))
+        if selected is not None:
+            return src
+        sources.append(src)
+    check()
+    total = sum(s.seconds for s in story.shots)
+    score = assets/f"music-{key(story.mood,total)}.wav" if story.mood != "なし" else None
+    tracks = []
+    materials = []
+    for i, shot in enumerate(story.shots):
+        voice = shot.words if story.voice else ""
+        path = assets/f"voice-{key(voice,shot.fx,shot.seconds)}.wav"
+        tracks.append(path)
+        if not path.is_file():
+            materials.append(dict(index=i+1, path=str(path), seconds=shot.seconds, voice=voice, fx=shot.fx))
+    make_score = score and not score.exists()
+    if materials or make_score:
+        progress("音楽・効果音・ナレーションを準備しています")
+        with tempfile.TemporaryDirectory(dir=assets) as temp:
+            pending = [dict(item, path=str(Path(temp)/Path(item["path"]).name)) for item in materials]
+            worker(dict(task="audio", seconds=total, mood=story.mood, items=pending,
+                        score=str(Path(temp)/score.name) if make_score else ""), check, progress)
+            check()
+            for file in Path(temp).glob("*.wav"):
+                file.replace(assets/file.name)
+    clips = []
+    for i, (shot, src, sound) in enumerate(zip(story.shots, sources, tracks)):
+        check()
+        progress(f"映像と音声を同期中  {i+1} / {len(sources)}")
+        path = assets/f"clip-{key(str(src),src.stat().st_mtime_ns,sound.name,shot.seconds)}.mp4"
+        if not path.exists():
+            def mux(tmp):
+                args = ["-stream_loop", "-1", "-i", str(src), "-i", str(sound),
+                        "-map", "0:v:0", "-map", "1:a:0", "-t", str(shot.seconds),
+                        "-c:v", "copy", "-c:a", "aac", "-ar", "48000", tmp]
+                run_ffmpeg(args, lambda: check() or False)
+                require_decodable_video(tmp)
+            atomic_output(path, mux, ".mp4", publish=publish_new_file)
+        clips.append(Clip(str(path), shot.seconds*1000, shot.seconds*1000, audio=True,
+                          caption=shot.words if story.subtitles else "", font=34, join=story.join,
+                          origin="元動画" if shot.source else "生成", direction=shot.action))
+    movie = Movie(tuple(clips), size=CANVASES[story.canvas][1], fps=24, music=str(score or ""), level=45)
+    number = 1
+    while any((folder/f"作品-{number:02d}{ext}").exists() for ext in (".movie.json",".mp4",".story.json")):
+        number += 1
+    stem = folder/f"作品-{number:02d}"
+    story.save(str(stem)+".story.json")
+    movie.save(str(stem)+".movie.json")
+    from .cutting import render
+    output = stem.with_suffix(".mp4")
+    render(movie, output, progress, lambda: check() or False)
+    return output
+
+
+def correct_motion(drawings, seconds, canvas, output, loop, check, progress, idle=None):
+    """Build an independent take. It is not applied until the editor accepts it."""
+    req = Request("", None, seconds, 24, str(output), size=(512,512) if idle and canvas=="正方形 1:1" else CANVASES[canvas][0],
+                  engine="rife", crf=14)
+    def build(tmp):
+        generate(req, tmp, check, lambda label, msg: progress(f"{label}  {msg}"),
+                 drawings=drawings, loop=loop, idle=idle)
+        require_decodable_video(tmp)
+        check()
+    atomic_output(output, build, ".mp4", publish=publish_new_file)
+    return Path(output)
+
+
+def generate_drawings(reference, prompt, provider, canvas, seed, folder, check, progress):
+    if not reference or not Path(reference).is_file() or not prompt.strip():
+        raise ValueError("資料絵と動作の指示を指定してください。")
+    config = dict(engine="drawing", provider=provider, prompt=prompt, seed=seed,
+                  size=CANVASES[canvas][0], reference=str(Path(reference).resolve()))
+    folder = Path(folder).resolve()
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        config["folder"] = tmp
+        run_process([ai_python(), "-u", str(Path(__file__).with_name("generate_ai.py"))],
+                    root,check,lambda title,msg:progress(f"{title}  {msg}"),config)
+        check()
+        count = 6 if provider == "openai_full" else 4
+        files = [f"key{i}.png" for i in range(count)]
+        if not all((root/file).is_file() for file in files+["request.json"]):
+            raise ValueError("原画が不足しています。")
+        target = Path(tempfile.mkdtemp(prefix="原画-",dir=folder))
+        for file in files+["request.json","sheet.png"]:
+            if (root/file).is_file():
+                (root/file).replace(target/file)
+    return [str(target/file) for file in files]
+
+
+def portrait_take(reference, eyes, direction, smile, seconds, output, check, progress, hd=False, acting=None, publish=publish_new_file):
+    if acting and acting.get("full"):
+        from PySide6.QtGui import QImageReader
+        reader = QImageReader(str(reference))
+        reader.setAutoTransform(True)
+        size = reader.read().size()
+        if not size.isValid() or hd:
+            raise ValueError("元の構図を使うには有効な画像を選び超解像をオフにしてください。")
+        dimensions = tuple(max(2,2*round(x*768/max(size.width(),size.height())/2))
+                           for x in (size.width(),size.height()))
+    else:
+        dimensions = (1024,1024) if hd else (512,512)
+    req = Request("", None, seconds, 24, str(output), size=dimensions,
+                  engine="portrait", reference=str(reference))
+    def build(tmp):
+        generate(req, tmp, check, lambda label, msg: progress(f"{label}  {msg}"),
+                 portrait=(eyes, direction, smile), acting=acting)
+        require_decodable_video(tmp)
+        check()
+    atomic_output(output, build, ".mp4", publish=publish)
+    return Path(output)
+
+
+def wan_idle_take(reference,prompt,seconds,seed,size,output,check,progress):
+    if not prompt.strip() or size not in ((512,768),(768,512),(640,640),(704,1280),(1280,704)):
+        raise ValueError("動作と出力サイズを指定してください。")
+    req = Request(prompt,None,seconds,24,str(output),size=size,engine="wan22",seed=seed,
+                  crf=14,reference=str(reference))
+    def write(tmp):
+        generate(req,tmp,check,lambda title,detail:progress(f"{title}  {detail}"))
+        require_decodable_video(tmp)
+        check()
+    atomic_output(output,write,".mp4",publish=publish_new_file)
+    return Path(output)

@@ -1,0 +1,125 @@
+"""RIFE 4.22 lite interpolation worker for a sequence of approved drawings."""
+from pathlib import Path
+import hashlib
+import os
+
+REPO = "square-zero-labs/rife-onnx"
+REVISION = "3e37ca8a1cece12c13111d66533f11d569d231a7"
+CHECKSUM = "a87479275b07bd529fcfcd3b7229f4b0504e1ea8b56b68698c00e44e82b56e1b"
+
+
+def model_path():
+    path = os.getenv("MOVIEMAKER_RIFE")
+    if not path:
+        from huggingface_hub import hf_hub_download
+        path = hf_hub_download(REPO, "rife422lite_fp32.onnx", revision=REVISION)
+    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != CHECKSUM:
+        raise ValueError("RIFE 4.22 Lite のモデルが一致しません。")
+    return str(path)
+
+
+def timing(count, keys, loop):
+    """Ease the complete gesture without pausing at every key."""
+    from math import cos, pi
+    if not 2 <= keys <= 48 or count < keys:
+        raise ValueError("原画は2〜48枚、動画の総フレーム数以下で指定してください。")
+    for i in range(count):
+        phase = i/(count-1)
+        if loop:
+            # Let the expression settle before returning to the resting pose.
+            peak = count * .55
+            phase = i/peak if i <= peak else (count-i)/(count-peak)
+        pos = (1-cos(pi*phase))*.5*(keys-1)
+        j = min(int(pos), keys-2)
+        yield j, pos-j
+
+
+def idle_sequence(render, count, width, height, settings, stage):
+    """Sample the model's trajectory with independent phase for loose material."""
+    import numpy as np
+    from math import cos,pi
+    half = count//2
+    lag = settings["lag"]/count
+    if not 0 <= lag <= .25 or settings["side"] not in ("left","right"):
+        raise ValueError("遅れと方向を確認してください。")
+    y,x = np.ogrid[:height,:width]
+    x = x/width if settings["side"]=="right" else 1-x/width
+    def ease(t):
+        u = np.clip(t,0,1)
+        return u*u*(3-2*u)
+    # Fade the offset in beyond the torso, keeping the head on its own clock.
+    region = ease((x-.565)/.115)*ease((y/height-.28)/.20)
+    lock = ease((y/height-.81)/.08)
+    original = render(0,0)
+    samples = [original]
+    for i in range(1,half+1):
+        phase = i/half
+        # Spend most of the cycle between the two open-eye poses.
+        pos = .5*(1-cos(pi*phase)) + ease((phase-.64)/.36)
+        j = min(1,int(pos))
+        samples.append(render(j,float(pos-j)))
+        stage("待機の中割り",f"{i} / {half}")
+    for i in range(count):
+        # Adjacent regions use continuous time to avoid a double silhouette.
+        phase = i/count - region*lag
+        index = (1-np.abs(2*(phase%1)-1))*half
+        low = index.astype(np.int32)
+        frame = np.empty_like(original,dtype=np.float32)
+        for k in range(int(low.min()),int(low.max())+1):
+            mask = low==k
+            f = (index[mask]-k)[:,None]
+            frame[mask] = samples[k][mask]*(1-f)+samples[min(k+1,half)][mask]*f
+        if settings["lock"]:
+            frame = frame*(1-lock[:,:,None])+original*lock[:,:,None]
+        yield np.rint(frame).astype("uint8")
+
+
+def draw(config, stage):
+    import numpy as np
+    import onnxruntime as ort
+    from PIL import Image, ImageOps
+
+    paths = config["drawings"]
+    count = config["count"]
+    w,h = config["size"]
+    width,height = ((x+63)//64*64 for x in (w,h))
+    stage("原画", "RIFE 4.22 Lite を準備中")
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 2
+    session = ort.InferenceSession(model_path(), sess_options=opts, providers=["CPUExecutionProvider"])
+    x,y = np.meshgrid(np.linspace(-1,1,width,dtype=np.float32),np.linspace(-1,1,height,dtype=np.float32))
+    fixed = {"tenFlow_div":np.array([(width-1)/2,(height-1)/2],dtype=np.float32),
+             "backwarp_tenGrid":np.stack((x,y))[None]}
+
+    def read(path):
+        with Image.open(path, formats=["PNG","JPEG","WEBP"]) as src:
+            rgba = ImageOps.exif_transpose(src).convert("RGBA")
+            rgb = Image.new("RGB", rgba.size, "white")
+            rgb.paste(rgba,mask=rgba.getchannel('A'))
+            pic = ImageOps.pad(rgb,(w,h),method=Image.Resampling.LANCZOS,color="black")
+            pix = np.pad(np.asarray(pic),((0,height-h),(0,width-w),(0,0)),mode="edge")
+            return np.ascontiguousarray(pix.transpose(2,0,1)[None],dtype=np.float32)/255
+
+    cache = {}
+    def render(j,t):
+        nonlocal cache
+        cache = {k:cache[k] if k in cache else read(paths[k]) for k in (j,j+1)}
+        if t < 1e-6 or t > 1-1e-6:
+            result = cache[j+round(t)]
+        else:
+            result = session.run(["frame"],dict(fixed,img0=cache[j],img1=cache[j+1],
+                                 timestep=np.full((1,1,1,1),t,dtype=np.float32)))[0]
+        if not np.isfinite(result).all():
+            raise ValueError("中割りに失敗しました。")
+        image = np.rint(result[0,:,:h,:w].transpose(1,2,0).clip(0,1)*255).astype(np.uint8)
+        return image
+
+    if config.get("idle"):
+        if len(paths)!=3:
+            raise ValueError("待機モーションは原画を3枚指定してください。")
+        sequence = idle_sequence(render,count,w,h,config["idle"],stage)
+    else:
+        sequence = (render(j,t) for j,t in timing(count,len(paths),config["loop"]))
+    for i,image in enumerate(sequence):
+        Image.fromarray(image).save(Path(config["folder"])/f"{i:04d}.png",compress_level=2)
+        stage("中割り",f"{i+1} / {count}")

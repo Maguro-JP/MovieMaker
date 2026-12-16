@@ -1,0 +1,82 @@
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from dataclasses import replace
+
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+from PySide6.QtCore import QSettings
+from moviemaker.desktop import Editor, create_application
+from moviemaker.local_video import identify,configure
+
+
+class NativeVideo(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app=create_application()
+
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        for name in ("tokenizer","scheduler","text_encoder","transformer","vae"):
+            (self.root/name).mkdir()
+            if name not in ("scheduler","tokenizer"):
+                (self.root/name/"model.safetensors").touch()
+
+    def model(self,pipeline,transformer,channels):
+        (self.root/"model_index.json").write_text(json.dumps(dict(_class_name=pipeline)))
+        (self.root/"transformer/config.json").write_text(json.dumps(dict(_class_name=transformer,in_channels=channels)))
+        return identify(self.root)
+
+    def test_detect(self):
+        self.assertEqual(self.model("WanPipeline","WanTransformer3DModel",48),"wan22")
+        self.assertEqual(self.model("WanPipeline","WanTransformer3DModel",16),"wan")
+        self.assertEqual(self.model("LTXPipeline","LTXVideoTransformer3DModel",128),"ltx")
+        self.assertEqual(self.model("WanVACEPipeline","WanVACETransformer3DModel",16),"vace")
+        with self.assertRaises(ValueError):
+            configure(dict(model_path=str(self.root),engine="wan22"),{})
+        (self.root/"vae/model.safetensors").unlink()
+        with self.assertRaises(ValueError):
+            identify(self.root)
+
+    def test_same_request(self):
+        self.model("LTXPipeline","LTXVideoTransformer3DModel",128)
+        settings=QSettings(str(self.root/"test.ini"),QSettings.IniFormat)
+        w=Editor(settings)
+        self.addCleanup(w.deleteLater)
+        with patch.object(w,"start_instruction") as run:
+            w.video_mode.setCurrentIndex(w.video_mode.findData("vace"))
+            w.chat.input.setPlainText("4秒、体重を移して振り向く")
+            w.sample_idle()
+            original=run.call_args.args[0]
+            self.assertEqual(original.engine,"vace")
+            with patch("moviemaker.desktop.QFileDialog.getExistingDirectory",return_value=str(self.root)):
+                w.change_weights()
+            w.retry_video()
+            other=run.call_args.args[0]
+            self.assertEqual(other,replace(original,engine="ltx",model_path=str(self.root),destination=other.destination))
+            env={}
+            configure(vars(other),env)
+            self.assertEqual(env,{"MOVIEMAKER_LTX":str(self.root)})
+            reopened=Editor(settings)
+            self.addCleanup(reopened.deleteLater)
+            self.assertEqual(reopened.video_backend(),("ltx",str(self.root)))
+
+    def test_idle_request(self):
+        from moviemaker.chat_video import request, sample
+        from moviemaker.ai_movie import frame_count
+        self.assertFalse(request(sample(),"右を向く","a.mp4",engine="vace").anchor)
+        w = Editor(QSettings(str(self.root/"idle.ini"),QSettings.IniFormat))
+        self.addCleanup(w.deleteLater)
+        with patch.object(w,"start_instruction") as run:
+            for engine, count in (("ltx",241),("vace",65)):
+                w.video_mode.setCurrentIndex(w.video_mode.findData(engine))
+                w.chat.input.clear()
+                w.sample_idle()
+                req = run.call_args.args[0]
+                self.assertEqual(req.engine,engine)
+                self.assertTrue(req.anchor)
+                self.assertEqual(frame_count(engine,req.seconds),count)

@@ -9,14 +9,15 @@ import tempfile
 import time
 
 from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QThread, QTimer, QUrl, Signal, QSettings
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QGridLayout,
-    QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
+    QHBoxLayout, QInputDialog, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
+from .appearance import ActionOrder, THEMES, stylesheet
 from .atelier import read_package
 from .atomic_output import atomic_output, publish_new_file
 from .frames import Frame
@@ -50,11 +51,19 @@ QToolButton:hover, QPushButton:hover { background:#323b52; }
 QPushButton, QSpinBox, QDoubleSpinBox, QComboBox {
   background:#232a38; border:1px solid #38435a; border-radius:6px; padding:6px 9px;
 }
+QPlainTextEdit#instruction {
+  background:#0e1118; border:1px solid #38435a; border-radius:6px; padding:5px;
+}
 QPushButton#export { background:#a9a1ff; border-color:#bbb5ff; color:#17142c; font-weight:bold; }
-QPushButton:disabled { color:#8992a5; background:#1a202b; border-color:#252c39; }
+QPushButton#export:hover { background:#c4bfff; }
+QPushButton#export:pressed { background:#9389ef; }
+QPlainTextEdit#instruction:focus, QPushButton:focus, QSpinBox:focus,
+QDoubleSpinBox:focus, QComboBox:focus { border-color:#bbb5ff; }
+QPushButton:disabled, QPushButton#export:disabled { color:#8992a5; background:#1a202b; border-color:#252c39; }
 QLabel#eyebrow { color:#b5aaff; font-weight:bold; }
 QLabel#heading { font-size:17px; font-weight:bold; }
 QLabel#muted, QLabel#meta { color:#aeb9ce; }
+QWidget#startActions { background:transparent; }
 QLabel#preview { background:#0e1118; border:1px solid #30384a; border-radius:8px; color:#aeb9ce; }
 QListWidget { background:#10151e; border:1px solid #2b3548; border-radius:7px; outline:none; padding:4px; }
 QListWidget::item { padding:5px; border:2px solid transparent; border-radius:5px; }
@@ -144,11 +153,11 @@ class Editor(QMainWindow):
         self._created_preview = QPixmap()
         self.resize(1160, 760)
         self.setMinimumSize(700, 470)
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(stylesheet(STYLE, self._settings.value("appearance/theme", "標準")))
 
         toolbar = self.addToolBar("プロジェクト")
         toolbar.setObjectName("movie-project-toolbar")
-        toolbar.setMovable(False)
+        toolbar.setMovable(True)
         project_menu = self.menuBar().addMenu("ファイル")
         for title, shortcut, callback in (
             ("新規", QKeySequence.StandardKey.New, self.new_project),
@@ -158,9 +167,19 @@ class Editor(QMainWindow):
             action = QAction(title, self)
             action.setShortcut(shortcut)
             action.triggered.connect(callback)
+            self.addAction(action)
             toolbar.addAction(action)
             project_menu.addAction(action)
         toolbar.addSeparator()
+        self.story_action = toolbar.addAction("短編をつくる")
+        self.story_action.triggered.connect(self.open_story)
+        project_menu.addAction(self.story_action)
+        self.idle_action = toolbar.addAction("待機モーション")
+        self.idle_action.triggered.connect(self.open_idle)
+        project_menu.addAction(self.idle_action)
+        self.studio_action = toolbar.addAction("動画編集")
+        self.studio_action.triggered.connect(self.open_studio)
+        project_menu.addAction(self.studio_action)
         self.import_action = toolbar.addAction("PNGを追加")
         self.import_action.triggered.connect(self.choose_images)
         self.atelier_action = toolbar.addAction("AtelIerの工程を開く")
@@ -198,12 +217,28 @@ class Editor(QMainWindow):
         view_layout = QVBoxLayout(viewer)
         view_layout.setContentsMargins(12, 8, 12, 4)
         title_row = QHBoxLayout()
-        title_row.addWidget(_label("キーフレームのプレビュー", "heading"))
-        title_row.addStretch()
+        title_row.addWidget(_label("プレビュー", "heading"))
         self.metadata = _label("", "meta")
-        title_row.addWidget(self.metadata)
+        self.metadata.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.metadata.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        title_row.addWidget(self.metadata, 1)
         view_layout.addLayout(title_row)
-        self.preview = _label("PNGを追加すると、ここに表示されます。", "preview")
+        self.preview = _label("", "preview")
+        self.start_actions = QWidget(objectName="startActions")
+        actions = QVBoxLayout(self.start_actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(5)
+        self.start_studio = QPushButton("動画編集を始める", objectName="export")
+        self.start_studio.clicked.connect(self.open_studio)
+        actions.addWidget(self.start_studio)
+        self.start_prompt = QPushButton("AI で動画を作る")
+        self.start_prompt.clicked.connect(self._focus_prompt)
+        actions.addWidget(self.start_prompt)
+        self.start_frames = QPushButton("PNGを追加して編集")
+        self.start_frames.clicked.connect(self.import_action.trigger)
+        actions.addWidget(self.start_frames)
+        preview_layout = QVBoxLayout(self.preview)
+        preview_layout.addWidget(self.start_actions, alignment=Qt.AlignmentFlag.AlignCenter)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumSize(150, 112)
         self.preview.installEventFilter(self)
@@ -275,17 +310,80 @@ class Editor(QMainWindow):
         self.instructions = Instructions(output_suggestion=lambda: save_suggestion(self._settings))
         self.instructions.save_error.connect(self.export_error)
         self.instructions.requested.connect(self.start_instruction)
+        self.instructions.idle_requested.connect(self.start_idle_request)
         self.instructions.stop_requested.connect(self.stop_instruction)
         self.edit_tabs = QTabWidget()
         self.edit_tabs.addTab(self.instructions, "指示")
         self.edit_tabs.addTab(inspector_panel, "区間設定")
+        from .chat import Conversation, Chat
+        self.conversation = Conversation(self._settings)
+        self.last_video = ""
+        self.artwork = ""
+        self.last_illustration = ""
+        self.chat = Chat(self.conversation,self.chat_command,
+                         lambda: "制作チャット  ｜  "+(Path(self.last_video).name if self.last_video else "資料絵から動画を作成")+
+                         "\n例：重心を移し、ゆっくり振り向く、4秒")
+        attach = QPushButton("＋ 動画を取り込んで編集")
+        attach.clicked.connect(lambda:self.chat_command("動画を追加") if not self._instruction_job else None)
+        tools = QWidget()
+        tool_layout = QVBoxLayout(tools)
+        tool_layout.setContentsMargins(0,0,0,0)
+        self.art_button = QPushButton("＋ 資料絵を選ぶ")
+        self.art_button.clicked.connect(self.choose_art)
+        self.video_mode = QComboBox()
+        self.video_mode.addItem("立ち絵の待機  /  THA3・CPU","portrait")
+        self.video_mode.addItem("画像から動画  /  Wan 2.2・GPU","wan22")
+        self.video_mode.addItem("文章から動画  /  Wan 2.1・GPU","wan")
+        self.video_mode.addItem("資料絵から動画  /  Wan VACE・GPU","vace")
+        self.video_mode.addItem("画像から動画  /  LTX-Video・GPU","ltx")
+        self.video_folders = {}
+        for entry in self._settings.value("video/nativeFolders",[],type=list):
+            if isinstance(entry,str) and "|" in entry:
+                engine,path = entry.split("|",1)
+                self.add_native_option(engine,path)
+        selected = self._settings.value("video/nativeSelected",os.getenv("MOVIEMAKER_VIDEO_MODE","portrait"))
+        self.video_mode.setCurrentIndex(max(0,self.video_mode.findData(selected)))
+        self.video_mode.activated.connect(lambda _:self._settings.setValue("video/nativeSelected",self.video_mode.currentData()))
+        self.video_mode.setMinimumContentsLength(12)
+        self.video_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.video_mode.setToolTip("PC 内で直接推論します。Wan と LTX は BF16 対応 NVIDIA GPU が必要です。")
+        self.video_draft = None
+        tool_layout.addWidget(self.video_mode)
+        choices = QHBoxLayout()
+        repeat = QPushButton("同じ依頼で生成")
+        repeat.clicked.connect(self.repeat_video)
+        weights = QPushButton("＋ モデルフォルダー")
+        weights.setToolTip("Diffusers 形式のモデルをコピーせずに登録します")
+        weights.clicked.connect(self.change_weights)
+        for control in (weights,repeat):
+            control.setStyleSheet("padding: 5px 3px; font-size: 12px;")
+        choices.setSpacing(3)
+        choices.addWidget(weights)
+        choices.addWidget(repeat)
+        tool_layout.addLayout(choices)
+        tool_layout.addWidget(self.art_button)
+        sample_button = QPushButton("AtelIer の立ち絵で生成")
+        sample_button.clicked.connect(self.sample_idle)
+        tool_layout.addWidget(sample_button)
+        tool_layout.addWidget(attach)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(tools)
+        scroll.setMinimumHeight(42)
+        scroll.setMaximumHeight(tools.sizeHint().height()+4)
+        self.chat.layout().insertWidget(1,scroll,2)
+        self.chat_stop = QPushButton("動画作成を停止")
+        self.chat_stop.clicked.connect(self.stop_instruction)
+        self.chat_stop.hide()
+        self.chat.layout().insertWidget(2,self.chat_stop)
+        self.edit_tabs.addTab(self.chat,"チャット")
         self.history_panel = self._history_panel()
         self.editor_dock = self._panel("指示・区間設定", "movie-editor", self.edit_tabs,
                                        area.RightDockWidgetArea)
         self.history_dock = self._panel("作成履歴", "movie-history", self.history_panel, area.RightDockWidgetArea)
         self.splitDockWidget(self.editor_dock, self.history_dock, Qt.Orientation.Vertical)
         self.history_dock.hide()
-        for index, label in enumerate(("指示", "区間設定")):
+        for index, label in enumerate(("指示", "区間設定","チャット")):
             action = window_menu.addAction(label)
             action.triggered.connect(lambda checked=False, i=index: self._show_editor_tab(i))
         progress_view = QWidget()
@@ -358,6 +456,7 @@ class Editor(QMainWindow):
         window_menu.addSeparator()
         window_menu.addAction("省スペース表示", self._compact_workspace)
         window_menu.addAction("欄の配置を初期化", self._reset_workspace)
+        self._appearance_menu(toolbar, project_menu)
         state = self._settings.value(self._LAYOUT_KEY, QByteArray())
         if not isinstance(state, QByteArray) or not state or not self.restoreState(state, self._LAYOUT_VERSION):
             QTimer.singleShot(0, self._reset_workspace)
@@ -370,7 +469,74 @@ class Editor(QMainWindow):
         self.transition.currentIndexChanged.connect(self.change_segment)
         self.fps.valueChanged.connect(self.change_fps)
         self.refresh()
-        self.statusBar().showMessage("素材を追加して編集を始めます。")
+        self.statusBar().showMessage("動画編集でカット・字幕・BGM を追加できます。")
+
+    def _appearance_menu(self, toolbar, project_menu):
+        menu = self.menuBar().addMenu("カスタマイズ")
+        themes = menu.addMenu("テーマ")
+        self.theme_group = QActionGroup(self)
+        current = self._settings.value("appearance/theme", "標準")
+        for name in THEMES:
+            action = themes.addAction(name)
+            action.setCheckable(True)
+            self.theme_group.addAction(action)
+            action.setChecked(name == (current if current in THEMES else "標準"))
+        self.theme_group.triggered.connect(self._change_theme)
+        self.toolbar_order = ActionOrder(toolbar, self._settings, "appearance/toolbar")
+        self.file_order = ActionOrder(project_menu, self._settings, "appearance/file")
+        menu.addAction("ツールバーの表示と順番…", lambda: self.toolbar_order.edit(self))
+        menu.addAction("ファイルメニューの表示と順番…", lambda: self.file_order.edit(self))
+        menu.addAction(toolbar.toggleViewAction())
+        menu.addSeparator()
+        menu.addAction("現在の配置を保存…", self._save_layout)
+        self.layouts_menu = menu.addMenu("保存した配置を開く")
+        self.delete_layout_menu = menu.addMenu("保存した配置を削除")
+        self._layout_choices()
+        menu.addAction("配置を標準に戻す", self._reset_workspace)
+
+    def _change_theme(self, action):
+        self.setStyleSheet(stylesheet(STYLE, action.text()))
+        self._settings.setValue("appearance/theme", action.text())
+
+    def _layout_choices(self):
+        self._settings.beginGroup("layouts")
+        keys = self._settings.childGroups()
+        self._settings.endGroup()
+        for menu, callback in ((self.layouts_menu, self._load_layout),
+                               (self.delete_layout_menu, self._delete_layout)):
+            menu.clear()
+            menu.setEnabled(bool(keys))
+            for key in keys:
+                name = self._settings.value(f"layouts/{key}/name", key)
+                menu.addAction(name.replace("&", "&&"), lambda k=key, fn=callback: fn(k))
+
+    def _save_layout(self):
+        name, ok = QInputDialog.getText(self, "配置の保存", "配置の名前")
+        name = name.strip()
+        if not ok or not name:
+            return
+        prefix = "layouts/" + name.encode().hex()
+        if self._settings.contains(prefix + "/name") and QMessageBox.question(
+                self, "配置の保存", "同じ名前の配置を上書きしますか？") != QMessageBox.StandardButton.Yes:
+            return
+        self._settings.setValue(prefix + "/name", name)
+        self._settings.setValue(prefix + "/state", self.saveState(self._LAYOUT_VERSION))
+        self._settings.setValue(prefix + "/compact", self.timeline.minimumHeight() == 96)
+        self._layout_choices()
+
+    def _load_layout(self, key):
+        prefix = "layouts/" + key
+        state = self._settings.value(prefix + "/state")
+        if not isinstance(state, QByteArray) or not self.restoreState(state, self._LAYOUT_VERSION):
+            self.statusBar().showMessage("保存した配置を読み込めませんでした。")
+            return
+        self._set_timeline_density(self._settings.value(prefix + "/compact", False, type=bool))
+        self._recover_floating_panels()
+
+    def _delete_layout(self, key):
+        if QMessageBox.question(self, "配置の削除", "この配置を削除しますか？") == QMessageBox.StandardButton.Yes:
+            self._settings.remove("layouts/" + key)
+            self._layout_choices()
 
     def _panel(self, title, name, content, area):
         dock = QDockWidget(title, self)
@@ -415,12 +581,243 @@ class Editor(QMainWindow):
                 bounds = screen.availableGeometry()
                 dock.move(bounds.left() + 20, bounds.top() + 28)
 
+    def add_native_option(self,engine,path):
+        from .local_video import NAMES
+        if engine not in NAMES or not path:
+            return
+        key = "native:"+path
+        if self.video_mode.findData(key)<0:
+            self.video_mode.addItem(NAMES[engine]+"  /  "+Path(path).name,key)
+            self.video_mode.setItemData(self.video_mode.count()-1,path,Qt.ToolTipRole)
+        self.video_folders[key] = (engine,path)
+
+    def change_weights(self):
+        from .local_video import identify
+        if self._instruction_job:
+            return
+        path = QFileDialog.getExistingDirectory(self,"動画モデルを選択  ｜  model_index.json があるフォルダー")
+        if not path:
+            return
+        try:
+            engine = identify(path)
+        except ValueError as exc:
+            self.conversation.post(str(exc))
+            return
+        self.add_native_option(engine,path)
+        key = "native:"+path
+        self.video_mode.setCurrentIndex(self.video_mode.findData(key))
+        self._settings.setValue("video/nativeSelected",key)
+        self._settings.setValue("video/nativeFolders",[e+"|"+p for e,p in self.video_folders.values()])
+        self.conversation.post("モデルを選択しました。"+self.video_mode.currentText())
+
+    def repeat_video(self):
+        if self._instruction_job or self.job:
+            return
+        try:
+            self.retry_video()
+        except (ValueError,OSError) as exc:
+            self.conversation.post(str(exc))
+
+    def retry_video(self):
+        from dataclasses import replace
+        req = self.video_draft
+        if req is None:
+            raise ValueError("資料絵と依頼文を送ると、モデルを替えて同じ条件で生成できます。")
+        engine,model_path = self.video_backend()
+        if engine not in ("ltx","vace","wan22"):
+            raise ValueError("資料絵を受け取れる動画モデルを選んでください。")
+        if engine in ("wan22","vace") and req.seconds>5:
+            raise ValueError("このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
+        if not Path(req.reference).is_file():
+            raise ValueError("前回の資料絵が見つかりません。")
+        new = replace(req,engine=engine,model_path=model_path,destination=save_suggestion(self._settings))
+        self.video_draft = new
+        self.start_instruction(new)
+        return ""
+
+    def video_backend(self):
+        mode = self.video_mode.currentData()
+        return self.video_folders.get(mode,(mode,""))
+
+    def choose_art(self):
+        if self._instruction_job:
+            return
+        path,_ = QFileDialog.getOpenFileName(self,"資料絵を選ぶ",filter="画像 (*.png *.webp *.jpg *.jpeg)")
+        if path:
+            self.artwork = path
+            self.art_button.setText("資料絵  "+Path(path).name)
+            self.chat.input.setFocus()
+
+    def sample_idle(self):
+        from .chat_video import sample
+        if self._instruction_job:
+            return
+        if self.video_backend()[0]=="wan":
+            self.conversation.post("文章専用モデルを選択中です。画像対応モデルを選んでください。")
+            return
+        self.artwork = str(sample())
+        self.art_button.setText("資料絵  "+sample().name)
+        if not self.chat.input.toPlainText().strip():
+            if self.video_mode.currentData()=="portrait":
+                self.chat.input.setPlainText("左を見てまばたき、風45%、4秒")
+            else:
+                seconds = 10 if self.video_backend()[0]=="ltx" else 4
+                self.chat.input.setPlainText(f"{seconds}秒。全身の待機モーション。固定カメラ。両足は地面につけたまま呼吸に合わせ肩が上下し、重心がわずかに移る。顔は正面のまま一度まばたきし、元の姿勢に戻る。")
+        self.chat.send()
+
+    def create_from_art(self, raw):
+        from .chat_video import request
+        prior = Path(self.last_video) if self.last_video and self.last_illustration==self.artwork else None
+        if prior and not prior.with_suffix(".motion.json").exists():
+            prior = None
+        output = save_suggestion(self._settings)
+        engine,model_path = self.video_backend()
+        req = request(self.artwork,raw,output,prior,engine=engine,model_path=model_path,
+                      seed=self.instructions.seed.value())
+        if engine in ("wan22","ltx","vace"):
+            self.video_draft = req
+        if req is None:
+            from .story_view import StoryView
+            from .chat_commands import describe
+            dialog = StoryView(self)
+            dialog.set_reference(self.artwork)
+            dialog.brief.setPlainText(raw)
+            try:
+                plan = dialog.portrait(plan_only=True)
+                if not plan:
+                    return "作成を開始していません。資料絵と両目の位置を確認してください。"
+                req = Request(raw+"  "+describe(plan),None,plan.seconds,24,output,
+                              engine="portrait",reference=self.artwork,plan=plan)
+            finally:
+                dialog.deleteLater()
+        self.start_instruction(req)
+        return ""
+
+    def chat_command(self, raw):
+        from .chat import normalized
+        t = normalized(raw)
+        if self._instruction_job:
+            if t in ("停止","中止","止めて"):
+                self.stop_instruction()
+                return self.work_stage.text()
+            raise ValueError("作成中です。停止する場合は「停止」と入力してください。")
+        if t in ("動画を追加","取り込み","動画を取り込む"):
+            paths,_ = QFileDialog.getOpenFileNames(self,"動画を取り込む",filter="動画 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
+            if paths:
+                self.artwork = ""
+                self.art_button.setText("＋ 資料絵を選ぶ")
+                self.last_video = paths[0]
+                self.open_studio(paths=paths,chat=True)
+                self.chat.refresh()
+            return ""
+        mode,model_path = self.video_backend()
+        if self.video_draft and t in ("再生成","同じ依頼で生成","同じ条件で生成","モデルを替えて再生成"):
+            return self.retry_video()
+        edit = t in ("試写","再生","編集","動画編集") or any(
+            w in t for w in ("字幕","カット","分割","音量","明るさ","彩度","補正","書き出し","続き","つなぎ","倍速","間を生成","明るく","暗く"))
+        if t in ("試写","再生","編集","動画編集") and not self.last_video:
+            raise ValueError("先に動画を生成するか取り込んでください。")
+        if mode!="portrait" and (not self.last_video or t.startswith(("生成:","動画生成","動画を作","生成して"))):
+            edit = False
+        if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
+            from .chat_commands import match,bounded
+            seconds = bounded(int(match(r"(\d+)秒",t) or 4),1,5,"動画の長さ")
+            self.start_instruction(Request(raw,None,seconds,24,save_suggestion(self._settings),
+                                           size=(640,360),engine="wan",model_path=model_path))
+            return ""
+        if not edit and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
+            if not self.artwork:
+                self.choose_art()
+            if self.artwork:
+                return self.create_from_art(raw)
+            return "資料絵を選んでから送信してください。"
+        if t.startswith(("再生成","別案","作り直し")):
+            from dataclasses import replace
+            from .save_location import selected_mp4
+            if not hasattr(self,"last_request"):
+                raise ValueError("まず「指示」から作成してください。")
+            req = self.last_request
+            change = raw.lstrip()[3:].lstrip(" ：:") if t.startswith("再生成") else raw.lstrip()[2 if t.startswith("別案") else 4:].lstrip(" ：:")
+            path,_ = QFileDialog.getSaveFileName(self,"別案を保存","別案.mp4","MP4 (*.mp4)")
+            if path:
+                self.start_instruction(replace(req,destination=selected_mp4(path),
+                    prompt=req.prompt+("。"+change if change else ""),seed=(req.seed+1)%2147483648))
+            return ""
+        if not self.last_video:
+            raise ValueError("「動画を追加」で素材を取り込むか、最初の依頼から作成してください。")
+        if (getattr(self,"last_illustration","") and Path(self.last_video).with_suffix(".motion.json").exists()
+                and any(w in t for w in ("視線","左","右","風","微笑","まばたき","うなず","動き","正面","瞬き","笑顔","秒に"))
+                and not any(w in t for w in ("字幕","カット","分割","反転"))):
+            from .story_view import StoryView
+            from .chat import story_command
+            dialog = StoryView(self)
+            dialog.set_reference(self.last_illustration)
+            dialog.last_idle = Path(self.last_video)
+            try:
+                self.conversation.post(story_command(dialog,raw))
+                QTimer.singleShot(0,dialog.open_chat)
+                dialog.exec()
+                self.last_video = str(dialog.last_idle)
+            finally:
+                dialog.deleteLater()
+            return ""
+        if t in ("試写","再生"):
+            self._show_playback(self.last_video,temporary=False)
+        else:
+            self.open_studio(paths=[self.last_video],chat=True,command="" if t in ("編集","動画編集") else raw)
+        return ""
+
+    def start_idle_request(self, request, reference):
+        self._show_editor_tab(2)
+        self.conversation.post(request,"user")
+        self.open_idle(request,reference)
+
+    def open_idle(self, request=None, reference=""):
+        from .story_view import StoryView
+        dialog = StoryView(self)
+        if reference:
+            dialog.set_reference(reference)
+        if isinstance(request,str):
+            dialog.brief.setPlainText(request)
+        QTimer.singleShot(0,dialog.portrait)
+        dialog.exec()
+        if getattr(dialog,"last_idle",None):
+            self.last_video = str(dialog.last_idle)
+            self.last_illustration = dialog.reference
+            self.chat.refresh()
+        dialog.deleteLater()
+
+    def open_story(self):
+        from .story_view import StoryView
+        dialog = StoryView(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def open_studio(self, _checked=False, *, paths=(), chat=False, command=""):
+        from .studio import Studio
+        dialog = Studio(self._settings, self)
+        if paths:
+            dialog.add_paths(paths)
+        if chat:
+            QTimer.singleShot(0,lambda:dialog.open_chat(command))
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _focus_prompt(self):
+        if self.instructions.engine.currentData() == "simple":
+            self.instructions.engine.setCurrentIndex(1)
+        self._show_editor_tab(0)
+        self.instructions.prompt.setFocus()
+
     def _show_editor_tab(self, index):
         self.editor_dock.show()
         self.editor_dock.raise_()
         self.edit_tabs.setCurrentIndex(index)
 
     def _reset_workspace(self):
+        toolbar = self.toolbar_order.widget
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
+        toolbar.show()
         self._set_timeline_density(False)
         # Removing also clears previous split/tab groups. Content is never rebuilt.
         for dock, _ in self._workspace_docks:
@@ -564,7 +961,10 @@ class Editor(QMainWindow):
 
     def _import(self, paths):
         try:
+            first_import = not self.paths
             self.add_frames(paths)
+            if first_import and self.paths:
+                self._show_editor_tab(1)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "素材を追加できません", str(exc))
 
@@ -636,7 +1036,7 @@ class Editor(QMainWindow):
             self.seconds.setValue(0)
             self.transition.setCurrentIndex(-1)
         self._output_controls()
-        self.timeline_meta.setText(f"{count} 枚  /  {len(self.segments)} 区間  /  {self.fps.value()} fps")
+        self._update_timeline_meta()
         self._picture = QPixmap(self.paths[row]) if row >= 0 else self._created_preview
         if self._picture.isNull():
             self.metadata.clear()
@@ -644,14 +1044,16 @@ class Editor(QMainWindow):
             self.metadata.setText("作成した動画のサムネイル")
         else:
             self.metadata.setText(f"{row + 1:02d} / {count:02d}   ·   {self._picture.width()} × {self._picture.height()}")
+        self.metadata.setToolTip(self.metadata.text())
         self._render_preview(row)
         self._syncing = False
 
     def _render_preview(self, row):
+        self.start_actions.setVisible(row < 0 and self._picture.isNull())
         if self._picture.isNull():
             self.preview.setPixmap(QPixmap())
             self.preview.setText("画像を読み込めません。" if row >= 0
-                                 else "PNGを追加すると、ここに表示されます。")
+                                 else "")
         else:
             self.preview.setText("")
             self.preview.setPixmap(self._picture.scaled(self.preview.size() - QSize(14, 14),
@@ -671,9 +1073,17 @@ class Editor(QMainWindow):
             self.seconds.setEnabled(transition != "cut")
             self._dirty()
 
+    def _update_timeline_meta(self):
+        count = len(self.paths)
+        if count < 2:
+            text = "PNGをあと1枚追加" if count else "PNGを2枚以上追加"
+        else:
+            text = f"{count} 枚  /  {len(self.segments)} 区間  /  {self.fps.value()} fps"
+        self.timeline_meta.setText(text)
+
     def change_fps(self, _value):
         if not self._syncing:
-            self.timeline_meta.setText(f"{len(self.paths)} 枚  /  {len(self.segments)} 区間  /  {self.fps.value()} fps")
+            self._update_timeline_meta()
             self._dirty()
 
     def move(self, delta):
@@ -722,10 +1132,16 @@ class Editor(QMainWindow):
         layout.addWidget(self.history_list, 1)
         self.history_button = QPushButton("選んだ動画を再生")
         self.history_button.clicked.connect(self.play_history)
+        self.history_reuse = QPushButton("AI の指示と設定を再利用")
+        self.history_reuse.clicked.connect(self._reuse_history)
+        self.history_edit = QPushButton("動画編集で開く")
+        self.history_edit.clicked.connect(self._edit_history)
         self.history_folder_button = QPushButton("選んだ動画の保存先を開く")
         self.history_folder_button.clicked.connect(self.open_history_folder)
         self.history_list.currentRowChanged.connect(self._update_history_buttons)
         layout.addWidget(self.history_button)
+        layout.addWidget(self.history_edit)
+        layout.addWidget(self.history_reuse)
         layout.addWidget(self.history_folder_button)
         self._refresh_history()
         return widget
@@ -735,7 +1151,8 @@ class Editor(QMainWindow):
         for entry in self._history_records:
             filename = Path(entry["path"]).name
             short = " ".join(entry["prompt"].split())[:56]
-            item = QListWidgetItem(f"{filename}  ·  {short}")
+            model = Path(entry.get("model_path") or "").stem or entry.get("engine","")
+            item = QListWidgetItem(f"{filename}  ·  {model}  {short}" if model else f"{filename}  ·  {short}")
             item.setToolTip(entry["prompt"] + "\n" + entry["path"])
             self.history_list.addItem(item)
         if self._history_records:
@@ -745,6 +1162,20 @@ class Editor(QMainWindow):
     def _update_history_buttons(self, row):
         self.history_button.setEnabled(row >= 0)
         self.history_folder_button.setEnabled(row >= 0)
+        self.history_edit.setEnabled(row >= 0)
+        self.history_reuse.setVisible(row >= 0 and self._history_records[row].get("engine") in ("turbo", "wan"))
+
+    def _reuse_history(self):
+        row = self.history_list.currentRow()
+        if row >= 0:
+            self.instructions.restore_ai(self._history_records[row])
+            self._show_editor_tab(0)
+            self.instructions.prompt.setFocus()
+
+    def _edit_history(self):
+        row = self.history_list.currentRow()
+        if row >= 0:
+            self.open_studio(paths=[self._history_records[row]["path"]])
 
     def open_history_folder(self):
         row = self.history_list.currentRow()
@@ -776,11 +1207,20 @@ class Editor(QMainWindow):
             self.statusBar().showMessage("進行中の作成・書き出しが終わるまでお待ちください。")
             return
         self._instruction_result = ("", "", False)
+        self._show_editor_tab(2)
+        already_sent = self.conversation.entries and self.conversation.entries[-1]==dict(role="user",content=req.prompt)
+        if not already_sent and req.engine!="portrait":
+            self.conversation.post(req.prompt,"user")
+        model = Path(req.model_path).stem if req.model_path else req.engine
+        self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}")
         self._instruction_job = InstructionJob(req, self)
         self._instruction_job.stage.connect(self._instruction_stage)
         self._instruction_job.poster.connect(self._instruction_poster)
+        self._instruction_job.draft.connect(self._instruction_draft)
         self._instruction_job.outcome.connect(self._instruction_outcome)
         self._instruction_job.finished.connect(self._instruction_finished)
+        self.video_mode.setEnabled(False)
+        self.chat_stop.show()
         self.instructions.set_busy(True)
         self._output_controls()
         self.work_stage.setText("動画を作成しています…")
@@ -800,6 +1240,13 @@ class Editor(QMainWindow):
             else:
                 self._instruction_stage("保存確定", "ここからは中止できません。")
 
+    def _instruction_draft(self, image):
+        if self.timeline.currentRow() < 0 and not image.isNull():
+            self._picture = QPixmap.fromImage(image)
+            self.metadata.setText("生成中の映像")
+            self.metadata.setToolTip("生成途中の画像です。保存前に停止できます。")
+            self._render_preview(-1)
+
     def _instruction_poster(self, poster):
         self._created_preview = QPixmap.fromImage(poster)
         if self.timeline.currentRow() < 0:
@@ -812,10 +1259,23 @@ class Editor(QMainWindow):
         job, self._instruction_job = self._instruction_job, None
         prompt = job.request.prompt
         job.deleteLater()
+        self.video_mode.setEnabled(True)
+        self.chat_stop.hide()
         self.instructions.set_busy(False)
         self._output_controls()
         self.work_progress.hide()
         path, error, stopped = self._instruction_result
+        if path and not (error or stopped):
+            self.last_video = path
+            self.last_request = job.request
+            self.last_illustration = job.request.reference
+            self.artwork = job.request.reference
+            self.art_button.setText("資料絵  "+Path(self.artwork).name if self.artwork else "＋ 資料絵を選ぶ")
+            self.conversation.post("作成しました  "+Path(path).name+"\n変更点を送信してください。")
+        else:
+            self.conversation.post(error or "作成を停止しました。")
+        if (error or stopped) and self.timeline.currentRow() < 0:
+            self.select(-1)
         if stopped:
             self.statusBar().showMessage("作成を停止しました。既存ファイルは変更していません。")
         elif error:
@@ -823,12 +1283,20 @@ class Editor(QMainWindow):
             self.export_error(error)
         elif path:
             remember_video(self._settings, path)
-            self._history_records = [{"path": path, "prompt": prompt}] + [
+            entry = {"path": path, "prompt": prompt,"model_path":job.request.model_path,"reference":job.request.reference}
+            if job.request.engine != "simple":
+                for key in ("engine", "seconds", "fps", "size", "motion", "density", "crf", "seed"):
+                    entry[key] = getattr(job.request, key)
+            self._history_records = [entry] + [
                 x for x in self._history_records if x["path"] != path][:29]
             self._settings.setValue("create/history", json.dumps(self._history_records, ensure_ascii=False))
             self._refresh_history()
             self._show_history(True)
             self.statusBar().showMessage(f"作成しました: {path}")
+            if job.request.engine in ("portrait","wan22","wan","vace","ltx") and self._preview_dialog is None:
+                self._show_playback(path,temporary=False)
+                self._preview_dialog.player.setLoops(-1)
+                self._preview_dialog.player.play()
 
     def _output_controls(self):
         enabled = len(self.paths) >= 2 and self.job is None and self._instruction_job is None
@@ -930,6 +1398,9 @@ class Editor(QMainWindow):
 
     def closeEvent(self, event):
         if self._may_replace():
+            if self.conversation.process.processId():
+                self.conversation.process.kill()
+                self.conversation.process.waitForFinished(1500)
             if self._preview_dialog is not None:
                 self._preview_dialog.reject()
             self._settings.setValue(self._LAYOUT_KEY, self.saveState(self._LAYOUT_VERSION))
@@ -964,6 +1435,11 @@ def _desktop_smoke(app, window):
     if getattr(sys, "frozen", False):
         try:
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
+            for item in ("Setup-GPU.cmd", "requirements-ai.txt", "moviemaker/ltx_video.py",
+                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py",
+                         "examples/idle/03-fox.png", "examples/idle/idle.motion.json"):
+                if not (Path(sys._MEIPASS) / item).is_file():
+                    return 31
         except (AttributeError, OSError, RuntimeError):
             return 10
     if not window.isVisible() or not window.preview.isVisible():
