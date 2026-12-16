@@ -20,7 +20,7 @@ class NativeVideo(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root=Path(temp.name)
+        self.root=Path(temp.name).resolve()
         for name in ("tokenizer","scheduler","text_encoder","transformer","vae"):
             (self.root/name).mkdir()
             if name not in ("scheduler","tokenizer"):
