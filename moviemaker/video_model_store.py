@@ -293,7 +293,9 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
 
 def download_video_files(*, confirmed_revision: str, cache: str | Path | None = None,
                          progress=None, cancel=None) -> tuple[FileState, ...]:
-    """Explicitly download only this manifest. No automatic retry or network at import."""
+    """Explicitly download only this manifest; nothing is fetched at import
+    time. If a transfer is interrupted, the missing part is resumed with
+    Range requests, up to MAX_RANGE_RETRIES automatic retries."""
     if confirmed_revision != REVISION:
         raise ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
     return _install(snapshot_root(cache), FILES, _official_stream, progress, cancel, resume=_official_resume)

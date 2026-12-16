@@ -253,3 +253,18 @@ class ManifestTest(unittest.TestCase):
             self.assertFalse(m._allowed_https(url), url)
         with self.assertRaises(ValueError):
             m.ModelFile("../escape.safetensors", 1, "0" * 64)
+
+
+class DownloadDocstringTest(unittest.TestCase):
+    """download_video_files の docstring は実装と矛盾しない（N-MM2）。
+
+    1.3.11 の実装は、取得が途中で切れたら Range で不足分だけを
+    取り直す（上限 MAX_RANGE_RETRIES 回）。docstring が「自動の
+    再試行は無い」と書くと、実装と逆の説明になる。
+    """
+
+    def test_docstring_does_not_deny_the_implemented_retry(self):
+        self.assertGreater(m.MAX_RANGE_RETRIES, 0)
+        doc = m.download_video_files.__doc__ or ""
+        self.assertNotIn("No automatic retry", doc)
+        self.assertIn("retr", doc.lower())
