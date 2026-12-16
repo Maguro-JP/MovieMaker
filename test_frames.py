@@ -1,6 +1,6 @@
 import unittest
 
-from moviemaker.frames import resize, solid, zoom_crop
+from moviemaker.frames import Frame, resize, solid, zoom_crop
 
 
 class PixelRangeTest(unittest.TestCase):
@@ -95,3 +95,28 @@ class TestPadOriginal(unittest.TestCase):
                 self.assertEqual(bytes(native.data), before)
         with self.assertRaisesRegex(ValueError, "縮小"):
             pad_original(native, 2, 5)
+
+
+class FrameDimensionValidationTest(unittest.TestCase):
+    """Frame は 0 や負の寸法を、生成した時点で弾く（N-32）。
+
+    従来は len(data) との一致しか見ていなかったため、0 寸法や、
+    負×負で積が一致する寸法が通ってしまい、下流でゼロ除算や
+    範囲外アクセスになっていた。
+    """
+
+    def test_zero_width_rejected(self):
+        with self.assertRaises(ValueError):
+            Frame(0, 3, b"")
+
+    def test_zero_height_rejected(self):
+        with self.assertRaises(ValueError):
+            Frame(3, 0, b"")
+
+    def test_negative_dimensions_rejected(self):
+        with self.assertRaises(ValueError):
+            Frame(-2, -3, bytes(18))
+
+    def test_solid_zero_rejected(self):
+        with self.assertRaises(ValueError):
+            solid(0, 3, (1, 2, 3))

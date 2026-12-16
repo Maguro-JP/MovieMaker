@@ -8,6 +8,8 @@ class Frame:
     __slots__ = ("width", "height", "data")
 
     def __init__(self, width: int, height: int, data: bytes | bytearray):
+        if width <= 0 or height <= 0:
+            raise ValueError("大きさは正の数で指定してください")
         if len(data) != width * height * 3:
             raise ValueError("画素数が大きさと合いません")
         self.width = width
