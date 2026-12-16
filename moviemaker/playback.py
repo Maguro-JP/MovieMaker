@@ -1,5 +1,6 @@
 """編集プレビューをローカルの動画として再生する。"""
 from pathlib import Path
+import re
 
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtCore import Qt, QUrl
@@ -70,6 +71,21 @@ class Playback(QDialog):
         self.player.mediaStatusChanged.connect(self._status)
         self.player.errorOccurred.connect(self._error)
         self.player.setSource(QUrl.fromLocalFile(str(Path(source).absolute())))
+
+    def show_review_points(self, warning):
+        row = QHBoxLayout()
+        row.addWidget(QLabel("元絵との差を確認"))
+        for label, seconds in re.findall(r"(耳|顔|手|帯|袖|足元) ([0-9]{1,3}\.[0-9]{2})秒", warning)[:6]:
+            button = QPushButton(f"{label} {seconds}秒")
+            button.setEnabled(self.player.isSeekable())
+            self.player.seekableChanged.connect(button.setEnabled)
+            button.clicked.connect(lambda _, ms=round(float(seconds)*1000): self.pause_at(ms))
+            row.addWidget(button)
+        self.layout().addLayout(row)
+
+    def pause_at(self, ms):
+        self.player.pause()
+        self.player.setPosition(ms)
 
     def review(self,can_add=True):
         """Return 0 to keep only the file, 1 to add it or 2 to revise."""

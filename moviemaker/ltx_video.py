@@ -3,9 +3,21 @@ import os
 from pathlib import Path
 
 
+def inputs(image, config):
+    if not config.get("anchor"):
+        return {"image": image}
+    from diffusers.pipelines.ltx.pipeline_ltx_condition import LTXVideoCondition
+    return {"conditions": [LTXVideoCondition(image=image, frame_index=i)
+                           for i in (0, config["count"]-1)]}
+
+
 def infer(config,image,prompt,stage):
     import torch
-    from diffusers import LTXImageToVideoPipeline
+    if config.get("anchor"):
+        from diffusers import LTXConditionPipeline as Pipeline
+        stage("LTX-Video","待機動作の開始と終了に資料絵を指定します")
+    else:
+        from diffusers import LTXImageToVideoPipeline as Pipeline
     from wan_idle import condition, NEGATIVE
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise ValueError("LTX-Video には BF16 対応 NVIDIA GPU が必要です。")
@@ -13,7 +25,7 @@ def infer(config,image,prompt,stage):
     if local and not (Path(local)/"model_index.json").is_file():
         raise ValueError("MOVIEMAKER_LTX に Diffusers 形式のフォルダーを指定してください。")
     stage("LTX-Video","モデルを準備しています")
-    pipe = LTXImageToVideoPipeline.from_pretrained(
+    pipe = Pipeline.from_pretrained(
         local or "Lightricks/LTX-Video", torch_dtype=torch.bfloat16,
         use_safetensors=True,local_files_only=bool(local))
     pipe.enable_model_cpu_offload()
@@ -25,7 +37,7 @@ def infer(config,image,prompt,stage):
         return args
 
     w,h = config["size"]
-    frames = pipe(image=condition(image,(w,h)),prompt=prompt,negative_prompt=NEGATIVE,
+    frames = pipe(**inputs(condition(image,(w,h)),config),prompt=prompt,negative_prompt=NEGATIVE,
                   width=w,height=h,num_frames=config["count"],frame_rate=24,
                   num_inference_steps=50,callback_on_step_end=progress,
                   generator=torch.Generator("cpu").manual_seed(config["seed"]),output_type="pil").frames[0]

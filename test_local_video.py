@@ -80,3 +80,15 @@ class NativeVideo(unittest.TestCase):
                 self.assertEqual(req.engine,engine)
                 self.assertTrue(req.anchor)
                 self.assertEqual(frame_count(engine,req.seconds),count)
+
+    def test_review_seek(self):
+        from moviemaker.playback import Playback
+        from PySide6.QtWidgets import QPushButton
+        view = Playback(str(self.root/"test.mp4"), None, temporary=False)
+        self.addCleanup(view.deleteLater)
+        view.show_review_points("要確認\n顔 1.44秒、足元 2.00秒")
+        button = next(b for b in view.findChildren(QPushButton) if b.text()=="顔 1.44秒")
+        button.setEnabled(True)
+        with patch.object(view, "pause_at") as seek:
+            button.click()
+            seek.assert_called_once_with(1440)

@@ -224,13 +224,19 @@ def main(config):
         frames = wan_frames(prompt, size, count, config["seed"])
     else:
         frames = turbo_frames(prompt, size, count, config["seed"], config["motion"], config["draft"])
+    from idle_review import sample_check, warning
+    review = sample_check(config)
     for i, image in enumerate(frames):
         image = image.convert("RGB").resize(tuple(size), Image.Resampling.LANCZOS)
+        if review and i < count-1:
+            review.add(image, i)
         if image.convert("L").getextrema()[1] < 4:
             raise ValueError("生成した映像が黒いため停止しました。指示やシードを変更してください。")
         image.save(Path(config["folder"]) / f"{i:04d}.png")
         if config["engine"] == "turbo" or i % 8 == 0:
             stage("preview", i)
+    if review and review.failures:
+        stage("要確認", warning(review, 16 if config["engine"]=="vace" else 24))
     stage("完了", f"{count} 枚の描画が完了しました")
 
 

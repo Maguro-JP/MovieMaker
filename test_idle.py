@@ -78,3 +78,16 @@ class IdleRegression(unittest.TestCase):
             self.assertTrue((frames[:,30]==0).all())
             self.assertEqual(frames[:,3,16,0].argmax(),24)
             self.assertEqual(frames[:,21,delay_col,0].argmax(),29)
+
+    def test_sample_review_finds_mid_shot_drift(self):
+        from moviemaker.idle_review import sample_check, warning, REGIONS
+        config = dict(reference="examples/idle/03-fox.png", anchor=True)
+        review = sample_check(config)
+        review.add(review.original, 0)
+        self.assertEqual(warning(review,24), "")
+        changed = review.original.copy()
+        changed.paste("black", REGIONS["face"][0])
+        review.add(changed, 120)
+        review.add(review.original, 239)
+        self.assertIn("顔 5.00秒", warning(review,24))
+        self.assertIsNone(sample_check(dict(config,anchor=False)))

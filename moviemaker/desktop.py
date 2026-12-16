@@ -1196,7 +1196,19 @@ class Editor(QMainWindow):
         self._show_playback(path, temporary=False)
 
     def _show_playback(self, path, *, temporary=True):
-        dialog = self._preview_dialog = Playback(path, self, temporary=temporary)
+        entry = {} if temporary else next(
+            (item for item in self._history_records if item["path"] == str(path)), {})
+        picture = None
+        reference = entry.get("reference")
+        if isinstance(reference, str) and reference and Path(reference).is_file():
+            reader = QImageReader(reference)
+            reader.setAutoTransform(True)
+            image = reader.read()
+            if not image.isNull():
+                picture = QPixmap.fromImage(image)
+        dialog = self._preview_dialog = Playback(path, self, temporary=temporary, reference=picture)
+        if isinstance(entry.get("warning"), str) and entry["warning"]:
+            dialog.show_review_points(entry["warning"])
         dialog.finished.connect(self._clear_preview)
         self._output_controls()
         self.statusBar().showMessage("動画プレビュー")
@@ -1214,6 +1226,7 @@ class Editor(QMainWindow):
         model = Path(req.model_path).stem if req.model_path else req.engine
         self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}")
         self._instruction_job = InstructionJob(req, self)
+        self._idle_warning = ""
         self._instruction_job.stage.connect(self._instruction_stage)
         self._instruction_job.poster.connect(self._instruction_poster)
         self._instruction_job.draft.connect(self._instruction_draft)
@@ -1228,6 +1241,8 @@ class Editor(QMainWindow):
         self._instruction_job.start()
 
     def _instruction_stage(self, title, detail):
+        if title == "要確認":
+            self._idle_warning = detail
         self.work_stage.setText(f"{title}：{detail}")
         self.statusBar().showMessage(self.work_stage.text())
 
@@ -1271,7 +1286,10 @@ class Editor(QMainWindow):
             self.last_illustration = job.request.reference
             self.artwork = job.request.reference
             self.art_button.setText("資料絵  "+Path(self.artwork).name if self.artwork else "＋ 資料絵を選ぶ")
-            self.conversation.post("作成しました  "+Path(path).name+"\n変更点を送信してください。")
+            if self._idle_warning:
+                self.conversation.post("試写用に保存しました  "+Path(path).name+"\n"+self._idle_warning)
+            else:
+                self.conversation.post("作成しました  "+Path(path).name+"\n変更点を送信してください。")
         else:
             self.conversation.post(error or "作成を停止しました。")
         if (error or stopped) and self.timeline.currentRow() < 0:
@@ -1287,12 +1305,14 @@ class Editor(QMainWindow):
             if job.request.engine != "simple":
                 for key in ("engine", "seconds", "fps", "size", "motion", "density", "crf", "seed"):
                     entry[key] = getattr(job.request, key)
+            if self._idle_warning:
+                entry["warning"] = self._idle_warning
             self._history_records = [entry] + [
                 x for x in self._history_records if x["path"] != path][:29]
             self._settings.setValue("create/history", json.dumps(self._history_records, ensure_ascii=False))
             self._refresh_history()
             self._show_history(True)
-            self.statusBar().showMessage(f"作成しました: {path}")
+            self.statusBar().showMessage(self._idle_warning or f"作成しました: {path}")
             if job.request.engine in ("portrait","wan22","wan","vace","ltx") and self._preview_dialog is None:
                 self._show_playback(path,temporary=False)
                 self._preview_dialog.player.setLoops(-1)
@@ -1436,7 +1456,7 @@ def _desktop_smoke(app, window):
         try:
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
             for item in ("Setup-GPU.cmd", "requirements-ai.txt", "moviemaker/ltx_video.py",
-                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py",
+                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/idle_review.py",
                          "examples/idle/03-fox.png", "examples/idle/idle.motion.json"):
                 if not (Path(sys._MEIPASS) / item).is_file():
                     return 31
