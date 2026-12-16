@@ -18,7 +18,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from . import managed_runtime
 from .video_model_store import ModelDownloadCancelled, verify_video_files
-from .video_backends import BACKENDS, DEFAULT_BACKEND
+from .video_backends import BACKENDS, DEFAULT_BACKEND, IMAGE_BACKENDS, TEXT_BACKENDS
 from .windows_child import independent_popen
 
 
@@ -386,10 +386,9 @@ def standalone_text_video(prompt, destination, *, local_app_data=None, cache=Non
     """Provisioning done separately; never downloads, adopts a server or substitutes a demo."""
     from .video_backends import text_graph
 
-    try:
-        backend = BACKENDS[model_id]
-    except KeyError as exc:
-        raise VideoEngineError(f"動画モデルに対応していません: {model_id}") from exc
+    if model_id not in TEXT_BACKENDS:
+        raise VideoEngineError(f"この動画モデルでは文章のみの入力に対応していません: {model_id}")
+    backend = BACKENDS[model_id]
     graph = text_graph(model_id, prompt, **generation)
     options = {} if model_id == DEFAULT_BACKEND else {"manifest": backend}
     _standalone_video(graph, destination, local_app_data=local_app_data, cache=cache,
@@ -402,15 +401,18 @@ def standalone_image_video(prompt, source, destination, *, minimum=(192, 192),
     """Experimental explicit entry point for image-conditioned video."""
     from .i2v_probe import image_conditioning_plan
 
-    if model_id != DEFAULT_BACKEND:
+    if model_id not in IMAGE_BACKENDS:
         raise VideoEngineError(f"この動画モデルでは画像入力に対応していません: {model_id}")
     _check_cancel(cancelled)
-    condition, graph = image_conditioning_plan(prompt, source, minimum=minimum, **generation)
+    options = {} if model_id == DEFAULT_BACKEND else {"model_id": model_id}
+    condition, graph = image_conditioning_plan(prompt, source, minimum=minimum, **options, **generation)
+    if options:
+        options = {"manifest": BACKENDS[model_id]}
     _standalone_video(graph, destination, condition=condition, local_app_data=local_app_data,
-                      cache=cache, cancelled=cancelled, progress=progress, cuda_uuid=cuda_uuid)
+                      cache=cache, cancelled=cancelled, progress=progress, cuda_uuid=cuda_uuid, **options)
 
 
-def _stage_condition(api, session, condition):
+def _stage_condition(api, session, condition, *, node="Wan22ImageToVideoLatent"):
     from .i2v_probe import CONDITION_FILE
     from .pngcodec import write_png
 
@@ -427,8 +429,7 @@ def _stage_condition(api, session, condition):
     if not isinstance(options, list) or CONDITION_FILE not in options:
         raise VideoEngineError("内蔵エンジンで元絵を読み込めません。")
     try:
-        optional = api.json("/object_info/Wan22ImageToVideoLatent")[
-            "Wan22ImageToVideoLatent"]["input"]["optional"]
+        optional = api.json("/object_info/" + node)[node]["input"]["optional"]
         start_image = optional["start_image"]
     except (KeyError, TypeError):
         start_image = None
@@ -463,7 +464,11 @@ def _standalone_video(graph, destination, *, local_app_data, cache, cancelled,
                           session_root=session, cancelled=cancelled, cuda_uuid=cuda_uuid) as api:
             if condition is not None:
                 _check_cancel(cancelled)
-                _stage_condition(api, session, condition)
+                image_node = graph["7"]["class_type"]
+                if image_node == "Wan22ImageToVideoLatent":
+                    _stage_condition(api, session, condition)
+                else:
+                    _stage_condition(api, session, condition, node=image_node)
             video = request_video(api, session / "output", graph,
                                   cancelled=cancelled, progress=progress)
         if progress:

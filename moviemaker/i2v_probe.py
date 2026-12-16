@@ -7,7 +7,7 @@ MIN_DIMENSION = 192
 MAX_DIMENSION = 832
 
 
-def image_conditioning_plan(prompt: str, frame: Frame, *, minimum=(192, 192), **generation):
+def image_conditioning_plan(prompt: str, frame: Frame, *, minimum=(192, 192), model_id=None, **generation):
     """Return original-size RGB on a padded canvas, plus the separate I2V graph.
 
     The caller would write the returned frame to CONDITION_FILE inside its
@@ -25,6 +25,15 @@ def image_conditioning_plan(prompt: str, frame: Frame, *, minimum=(192, 192), **
     )
     if width > MAX_DIMENSION or height > MAX_DIMENSION:
         raise ValueError("元絵が対応範囲を超えています。縮小や切り抜きはしません。")
+    from .video_backends import DEFAULT_BACKEND, HUNYUAN_I2V, hunyuan_image_graph
+
+    if model_id == HUNYUAN_I2V:
+        # The pinned native node bilinearly upscales/crops only if dimensions differ.
+        # Sending this exact-size RGB canvas keeps the VAE input's original pixels.
+        return pad_original(frame, width, height, edge=True), hunyuan_image_graph(
+            prompt, width=width, height=height, **generation)
+    if model_id not in (None, DEFAULT_BACKEND):
+        raise ValueError("選択した動画モデルでは画像入力を使用できません。")
     graph = workflow(prompt, width=width, height=height, **generation)
     graph["11"] = {"class_type": "LoadImage", "inputs": {"image": CONDITION_FILE}}
     graph["7"]["inputs"]["start_image"] = ["11", 0]

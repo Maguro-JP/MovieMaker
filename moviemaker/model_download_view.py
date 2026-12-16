@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 
 from . import video_model_store as store
 from .model_paths import shared_hub_dir
-from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, MODEL_TERMS
+from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, MODEL_TERMS, HUNYUAN_I2V
 
 
 class Transfer(QThread):
@@ -55,7 +55,8 @@ class ModelDownloadView(QDialog):
         title = QLabel(MODEL_LABELS[model_id], objectName="heading")
         layout.addWidget(title)
         description = QLabel(("文章だけ・画像からの動画生成に使うモデルです。"
-                              if model_id == DEFAULT_BACKEND else "文章からの動画生成に使う検証用モデルです。") +
+                              if model_id == DEFAULT_BACKEND else "元絵と文章からの動画生成に使う検証用モデルです。"
+                              if model_id == HUNYUAN_I2V else "文章からの動画生成に使う検証用モデルです。") +
                              "ここで取得するのはモデルだけで、MovieMakerのAI動画はまだ動作確認済みになりません。")
         description.setWordWrap(True)
         layout.addWidget(description)

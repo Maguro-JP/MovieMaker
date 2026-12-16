@@ -17,11 +17,12 @@ from . import runtime_extractor as extractor
 from . import standalone_runtime_archive as archives
 from . import video_model_store as models
 from .atomic_output import atomic_output
-from .comfy_video import standalone_text_video
+from .comfy_video import standalone_image_video, standalone_text_video
+from .frames import Frame
 from .model_paths import shared_hub_dir
 from .runtime_install import install_runtime
 from .video_preflight import _driver_tool
-from .video_backends import BACKENDS, DEFAULT_BACKEND, HUNYUAN_T2V
+from .video_backends import BACKENDS, DEFAULT_BACKEND, HUNYUAN_T2V, HUNYUAN_I2V
 
 DOWNLOAD_BYTES = archives.ASSET_BYTES + models.TOTAL_BYTES + extractor.SIZE
 RUNTIME_ALLOWANCE = 9 * 1024**3
@@ -29,6 +30,8 @@ NATIVE_VIDEO_PROFILE = MappingProxyType(dict(width=480, height=288, frames=25, f
 
 
 def video_profile(model_id):
+    if model_id == HUNYUAN_I2V:
+        return dict(width=832, height=480, frames=25, fps=24, steps=12)
     if model_id == HUNYUAN_T2V:
         return dict(width=832, height=480, frames=25, fps=24, steps=50)
     return dict(NATIVE_VIDEO_PROFILE)
@@ -228,10 +231,20 @@ def setup_and_check(*, confirmed_asset_id, confirmed_model_revision, local_app_d
     phase("短いAI動画で動作確認")
     with tempfile.TemporaryDirectory(prefix="moviemaker-ai-check-") as tmp:
         output = Path(tmp) / "check.mp4"
-        standalone_text_video("A red toy car rolls downhill from right to left in daylight.",
-                              output, local_app_data=plan.local_app_data, cache=plan.cache,
-                              cancelled=cancelled, progress=phase, cuda_uuid=plan.device.uuid,
-                              seed=7, **video_profile(model_id), **options)
+        profile = video_profile(model_id)
+        common = dict(local_app_data=plan.local_app_data, cache=plan.cache,
+                      cancelled=cancelled, progress=phase, cuda_uuid=plan.device.uuid, seed=7)
+        if model_id == HUNYUAN_I2V:
+            # Synthetic high-contrast red ball and grass; no image download is required.
+            w, h = profile.pop("width"), profile.pop("height")
+            sky, grass, ball = bytes((96, 176, 225)), bytes((99, 160, 69)), bytes((223, 58, 54))
+            data = b"".join(ball if (x-3*w//5)**2 + (y-3*h//5)**2 < (h//8)**2
+                            else sky if y < h//2 else grass for y in range(h) for x in range(w))
+            standalone_image_video("A red ball rolls left along the grass. The camera stays still.",
+                                   Frame(w, h, data), output, **common, **profile, **options)
+        else:
+            standalone_text_video("A red toy car rolls downhill from right to left in daylight.",
+                                  output, **common, **profile, **options)
         if not output.is_file():
             raise SetupError("テスト動画が作られなかったため、使用可能にしません。")
     check_cancel()

@@ -19,7 +19,7 @@ from .comfy_video import VideoCancelled, standalone_image_video, standalone_text
 from .frames import Frame
 from .i2v_probe import MAX_DIMENSION
 from .model_download_view import ModelDownloadView
-from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS
+from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, HUNYUAN_I2V, IMAGE_BACKENDS, TEXT_BACKENDS
 
 
 @dataclass(frozen=True)
@@ -92,8 +92,8 @@ class InstructionJob(QThread):
                 if req.native_video:
                     if req.model_id not in BACKENDS:
                         raise ValueError("選択した動画モデルに対応していません。")
-                    if req.image_video and req.model_id != DEFAULT_BACKEND:
-                        raise ValueError("選択した動画モデルでは元絵を使えません。Wanを選んでください。")
+                    if req.model_id not in (IMAGE_BACKENDS if req.image_video else TEXT_BACKENDS):
+                        raise ValueError("選択したモデルはこの入力に対応していません。")
                     if req.image_video:
                         reader = QImageReader(req.source, b"png")
                         size = reader.size()
@@ -295,7 +295,8 @@ class Instructions(QWidget):
         self.refresh_native_mode()
 
     def uses_image_video(self):
-        return self.native_video and self.experimental_i2v and self.selected_model() == DEFAULT_BACKEND and self.image_option.isChecked()
+        return self.native_video and (self.selected_model() == HUNYUAN_I2V or (
+            self.experimental_i2v and self.selected_model() == DEFAULT_BACKEND and self.image_option.isChecked()))
 
     def choose_ai(self):
         if self.running:
@@ -328,7 +329,7 @@ class Instructions(QWidget):
         self.clear_reference.setVisible(image)
         self.update_reference_controls()
         if image:
-            self.mode.setText("AI動画 · 画像と文章から生成（実験）")
+            self.mode.setText("AI動画 · " + MODEL_LABELS[model_id] + " · 画像と文章")
             self.explanation.setText(
                 f"PNGを使用します（各辺{MAX_DIMENSION}pxまで）。元絵を伸縮・切り抜きせず、"
                 "入力の周囲だけ補います。生成後のフレームはモデルが描きます。")

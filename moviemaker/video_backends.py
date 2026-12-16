@@ -3,8 +3,13 @@ from .video_model_store import ModelFile, ModelManifest, WAN_MANIFEST
 
 DEFAULT_BACKEND = "wan22-ti2v-5b"
 HUNYUAN_T2V = "hunyuan15-480p-t2v"
+HUNYUAN_I2V = "hunyuan15-480p-i2v-distilled"
+IMAGE_BACKENDS = frozenset({DEFAULT_BACKEND, HUNYUAN_I2V})
+TEXT_BACKENDS = frozenset({DEFAULT_BACKEND, HUNYUAN_T2V})
 
 MODEL_LABELS = {DEFAULT_BACKEND: "Wan 2.2 TI2V 5B", HUNYUAN_T2V: "HunyuanVideo 1.5 480p T2V（実験）"}
+
+MODEL_LABELS[HUNYUAN_I2V] = "HunyuanVideo 1.5 480p I2V Distilled（実験）"
 
 BACKENDS = {
     DEFAULT_BACKEND: WAN_MANIFEST,
@@ -21,6 +26,16 @@ BACKENDS = {
         )),
 }
 
+_T2V_MANIFEST = BACKENDS[HUNYUAN_T2V]
+BACKENDS[HUNYUAN_I2V] = ModelManifest(
+    _T2V_MANIFEST.repository, _T2V_MANIFEST.revision, (
+        ModelFile("split_files/diffusion_models/hunyuanvideo1.5_480p_i2v_step_distilled_fp16.safetensors",
+                  16662813912, "ebe7c60253c8369e02a0e9a8adb49f11f3003dff01954c250b7650330551edc3"),
+        *_T2V_MANIFEST.files[1:],
+        ModelFile("split_files/clip_vision/sigclip_vision_patch14_384.safetensors",
+                  856505640, "1fee501deabac72f0ed17610307d7131e3e9d1e838d0363aa3c2b97a6e03fb33"),
+    ))
+
 
 def text_graph(model_id, prompt, **generation):
     from .comfy_video import workflow
@@ -28,6 +43,12 @@ def text_graph(model_id, prompt, **generation):
         return workflow(prompt, **generation)
     if model_id != HUNYUAN_T2V:
         raise ValueError("Unsupported video model")
+    return _hunyuan_base(model_id, prompt, **generation)
+
+
+def _hunyuan_base(model_id, prompt, **generation):
+    from .comfy_video import workflow
+
     # Use shared limits and output contract, then install the selected sampler and loaders.
     # An exact verified manifest is used for both the local snapshot and the graph names.
     files = BACKENDS[model_id].files
@@ -50,3 +71,25 @@ def text_graph(model_id, prompt, **generation):
     return graph
 
 MODEL_TERMS = {HUNYUAN_T2V: "https://huggingface.co/tencent/HunyuanVideo-1.5/blob/main/LICENSE"}
+
+MODEL_TERMS[HUNYUAN_I2V] = MODEL_TERMS[HUNYUAN_T2V]
+
+
+def hunyuan_image_graph(prompt, **generation):
+    from .i2v_probe import CONDITION_FILE
+
+    generation.setdefault("steps", 12)
+    if generation["steps"] not in (8, 12):
+        raise ValueError("Hunyuan画像動画は8または12ステップに対応します。")
+    graph = _hunyuan_base(HUNYUAN_I2V, prompt, **generation)
+    graph["4"]["inputs"]["shift"] = 7.0
+    graph["11"] = {"class_type": "LoadImage", "inputs": {"image": CONDITION_FILE}}
+    vision_name = BACKENDS[HUNYUAN_I2V].files[-1].path.rsplit("/", 1)[1]
+    graph["13"] = {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": vision_name}}
+    graph["14"] = {"class_type": "CLIPVisionEncode", "inputs": {
+        "clip_vision": ["13", 0], "image": ["11", 0], "crop": "center"}}
+    graph["7"]["class_type"] = "HunyuanVideo15ImageToVideo"
+    graph["7"]["inputs"].update(positive=["5", 0], negative=["6", 0], vae=["3", 0],
+                                  start_image=["11", 0], clip_vision_output=["14", 0])
+    graph["8"]["inputs"].update(positive=["7", 0], negative=["7", 1], latent_image=["7", 2], cfg=1.0)
+    return graph
