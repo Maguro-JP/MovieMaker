@@ -8,14 +8,20 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QProgress
 
 from . import ai_setup
 from .model_download_view import ModelDownloadView
+from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, MODEL_TERMS
 
 
 class Inspection(QThread):
     outcome = Signal(object, str)
 
+    def __init__(self, parent, *, model_id=DEFAULT_BACKEND):
+        super().__init__(parent)
+        self.model_id = model_id
+
     def run(self):
         try:
-            plan = ai_setup.inspect_setup()
+            options = {} if self.model_id == DEFAULT_BACKEND else {"model_id": self.model_id}
+            plan = ai_setup.inspect_setup(**options)
             try:
                 ai_setup.validate_setup(plan)
             except ai_setup.SetupError:
@@ -40,7 +46,8 @@ class Provision(QThread):
         try:
             value = ai_setup.setup_and_check(
                 confirmed_asset_id=ai_setup.archives.ASSET_ID,
-                confirmed_model_revision=ai_setup.models.REVISION,
+                confirmed_model_revision=ai_setup._model_revision(getattr(self.plan, "model_id", DEFAULT_BACKEND)),
+                **({} if getattr(self.plan, "model_id", DEFAULT_BACKEND) == DEFAULT_BACKEND else {"model_id": getattr(self.plan, "model_id", DEFAULT_BACKEND)}),
                 local_app_data=self.plan.local_app_data, cache=self.plan.cache,
                 cancelled=self.cancel.is_set, progress=self.status.emit,
             )
@@ -53,15 +60,20 @@ class Provision(QThread):
 class AiSetupView(QDialog):
     ready = Signal(object)
 
-    def __init__(self, parent):
+    def __init__(self, parent, *, model_id=DEFAULT_BACKEND):
         super().__init__(parent)
+        self.model_id = model_id
         self.setWindowTitle("AI動画のセットアップ  |  MovieMaker")
         self.setMinimumWidth(410)
         layout = QVBoxLayout(self)
-        description = QLabel("文章から動画を作ります。元絵は不要です。"
+        description = QLabel(MODEL_LABELS[model_id] + "：文章から動画を作ります。元絵は不要です。"
                              "初回は実行環境とモデルを取得し、このPCで短い動画を生成し、読み戻せるかを検査します。")
         description.setWordWrap(True)
         layout.addWidget(description)
+        if model_id in MODEL_TERMS:
+            terms = QLabel(f'<a href="{MODEL_TERMS[model_id]}">モデル配布元の利用条件</a>')
+            terms.setOpenExternalLinks(True)
+            layout.addWidget(terms)
         self.status = QLabel("PC構成を確認しています。許可なくダウンロードは開始しません。")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -72,8 +84,11 @@ class AiSetupView(QDialog):
         self.models_only = QPushButton("モデルだけ先に取得…")
         self.models_only.clicked.connect(self.confirm_models_only)
         layout.addWidget(self.models_only)
-        size_gb = ai_setup.DOWNLOAD_BYTES / 10**9
-        self.consent = QCheckBox(f"公式配布元から最大約{size_gb:.1f} GBの取得を許可する")
+        size_gb = ((ai_setup.DOWNLOAD_BYTES if model_id == DEFAULT_BACKEND else
+                    ai_setup.archives.ASSET_BYTES + ai_setup.extractor.SIZE
+                    + sum(item.size for item in BACKENDS[model_id].files)) / 10**9)
+        self.consent = QCheckBox(f"公式配布元から最大約{size_gb:.1f} GBの取得を許可する"
+                                 + ("（利用条件を確認済み）" if model_id in MODEL_TERMS else ""))
         self.consent.setEnabled(False)
         self.consent.toggled.connect(self.update_buttons)
         layout.addWidget(self.consent)
@@ -138,7 +153,7 @@ class AiSetupView(QDialog):
         self.consent.setChecked(False)
         self.status.setText("PC構成を確認しています…")
         self.close_button.setText("確認を閉じる")
-        self._start(Inspection(self), self.inspection_finished)
+        self._start(Inspection(self, **({} if self.model_id == DEFAULT_BACKEND else {"model_id": self.model_id})), self.inspection_finished)
 
     def inspection_finished(self):
         result, error = self.result
@@ -155,7 +170,7 @@ class AiSetupView(QDialog):
                                 + ("この構成で短いAI動画の生成・デコードを確認済みです。" if self.confirmed
                                    else "このPCで動画が作れるかは、取得後の実生成で確認します。")
                                 + f"\n実行環境: {ai_setup.runtime.runtime_directory(self.plan.local_app_data)}"
-                                + f"\nモデル: {ai_setup.models.snapshot_root(self.plan.cache)}")
+                                + f"\nモデル: {ai_setup.models.snapshot_root(self.plan.cache, **ai_setup._model_options(self.plan))}")
 
     def start_install(self):
         if self.worker or self.plan is None:
@@ -174,7 +189,7 @@ class AiSetupView(QDialog):
     def confirm_models_only(self):
         if self.worker:
             return
-        ModelDownloadView(self).exec()
+        ModelDownloadView(self, **({} if self.model_id == DEFAULT_BACKEND else {"model_id": self.model_id})).exec()
 
     def show_progress(self, step, done, total):
         if self._cancel_requested:

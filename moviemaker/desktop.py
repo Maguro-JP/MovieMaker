@@ -124,7 +124,7 @@ class Editor(QMainWindow):
     _LAYOUT_VERSION = 1
     _DENSITY_KEY = "workspace/compact-timeline"
 
-    def __init__(self, settings=None, *, experimental_i2v=False):
+    def __init__(self, settings=None, *, experimental_i2v=False, experimental_models=False):
         super().__init__()
         self.paths: list[str] = []
         self.segments: list[Segment] = []
@@ -273,7 +273,8 @@ class Editor(QMainWindow):
         action_layout.addWidget(self.progress)
         inspector_layout.addWidget(action_row)
         self.instructions = Instructions(output_suggestion=lambda: save_suggestion(self._settings),
-                                         experimental_i2v=experimental_i2v)
+                                         experimental_i2v=experimental_i2v, experimental_models=experimental_models,
+                                         settings=self._settings)
         self.instructions.save_error.connect(self.export_error)
         help_menu.addAction("AI動画のセットアップ…", self.instructions.choose_ai)
         self.instructions.requested.connect(self.start_instruction)
@@ -953,7 +954,8 @@ def main() -> int:
             result = _desktop_smoke(app, window)
             settings.sync()
             return result
-    window = Editor(experimental_i2v="--experimental-i2v" in sys.argv[1:])
+    window = Editor(experimental_i2v="--experimental-i2v" in sys.argv[1:],
+                    experimental_models="--experimental-models" in sys.argv[1:])
     window.show()
     return app.exec()
 

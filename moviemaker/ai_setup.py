@@ -21,10 +21,17 @@ from .comfy_video import standalone_text_video
 from .model_paths import shared_hub_dir
 from .runtime_install import install_runtime
 from .video_preflight import _driver_tool
+from .video_backends import BACKENDS, DEFAULT_BACKEND, HUNYUAN_T2V
 
 DOWNLOAD_BYTES = archives.ASSET_BYTES + models.TOTAL_BYTES + extractor.SIZE
 RUNTIME_ALLOWANCE = 9 * 1024**3
 NATIVE_VIDEO_PROFILE = MappingProxyType(dict(width=480, height=288, frames=25, fps=12, steps=20))
+
+
+def video_profile(model_id):
+    if model_id == HUNYUAN_T2V:
+        return dict(width=832, height=480, frames=25, fps=24, steps=50)
+    return dict(NATIVE_VIDEO_PROFILE)
 
 
 class SetupError(RuntimeError):
@@ -45,6 +52,7 @@ class Setup:
     local_app_data: Path
     cache: Path
     device: Device
+    model_id: str = DEFAULT_BACKEND
 
 
 def _device_scan():
@@ -85,8 +93,10 @@ def _existing_anchor(path):
     return path
 
 
-def inspect_setup(*, local_app_data=None, cache=None):
+def inspect_setup(*, local_app_data=None, cache=None, model_id=DEFAULT_BACKEND):
     """Read-only. No directories, downloads, install, or processes other than driver query."""
+    if model_id not in BACKENDS:
+        raise SetupError("選択した動画モデルに対応していません。")
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise SetupError("この動画モデルの候補はWindows x64用です。通常の編集は使えます。")
     devices = _device_scan()
@@ -97,7 +107,7 @@ def inspect_setup(*, local_app_data=None, cache=None):
     if not base or not model_cache or any(not Path(p).is_absolute() for p in (base, model_cache)):
         raise SetupError("実行環境またはモデルの保存先を確認できません。")
     base, model_cache = Path(base).resolve(), Path(model_cache).resolve()
-    default = Setup(base, model_cache, max(devices, key=lambda x: x.free_mib))
+    default = Setup(base, model_cache, max(devices, key=lambda x: x.free_mib), model_id)
     try:
         receipt = _read_receipt(default)
     except (OSError, ValueError):
@@ -105,7 +115,7 @@ def inspect_setup(*, local_app_data=None, cache=None):
     # Free memory changes independently on each GPU. Keep the already
     # checked device if still eligible and the entire recorded setup matches.
     for device in devices:
-        candidate = Setup(base, model_cache, device)
+        candidate = Setup(base, model_cache, device, model_id)
         if receipt == _record_key(candidate):
             return candidate
     return default
@@ -127,6 +137,20 @@ def _size_matches(path, expected):
         return False
 
 
+def _model_options(plan):
+    if getattr(plan, "model_id", DEFAULT_BACKEND) == DEFAULT_BACKEND:
+        return {}
+    return {"manifest": BACKENDS[getattr(plan, "model_id", DEFAULT_BACKEND)]}
+
+
+def _model_files(plan):
+    return models.FILES if getattr(plan, "model_id", DEFAULT_BACKEND) == DEFAULT_BACKEND else BACKENDS[getattr(plan, "model_id", DEFAULT_BACKEND)].files
+
+
+def _model_revision(model_id):
+    return models.REVISION if model_id == DEFAULT_BACKEND else BACKENDS[model_id].revision
+
+
 def _need_space(plan):
     locations = {}
     runtime_bytes = 0
@@ -135,9 +159,9 @@ def _need_space(plan):
         runtime_bytes = RUNTIME_ALLOWANCE + extractor.SIZE
         if not _size_matches(archive, archives.ASSET_BYTES):
             runtime_bytes += archives.ASSET_BYTES
-    snapshot = models.snapshot_root(plan.cache)
+    snapshot = models.snapshot_root(plan.cache, **_model_options(plan))
     try:
-        pending = tuple(f for f in models.FILES if not _size_matches(models._location(snapshot, f), f.size))
+        pending = tuple(f for f in _model_files(plan) if not _size_matches(models._location(snapshot, f), f.size))
         models.check_volume_support(snapshot, pending)
     except models.ModelStoreError as exc:
         raise SetupError(str(exc)) from exc
@@ -153,28 +177,30 @@ def _need_space(plan):
             raise SetupError(f"取得と展開に必要な空き容量がありません: {anchor}（{need:,} バイト）")
 
 
-def _consent(asset, revision):
-    if type(asset) is not int or asset != archives.ASSET_ID or revision != models.REVISION:
+def _consent(asset, revision, model_id=DEFAULT_BACKEND):
+    if type(asset) is not int or asset != archives.ASSET_ID or model_id not in BACKENDS or revision != _model_revision(model_id):
         raise SetupError("表示された版と容量の取得を、利用者が明示的に承認してください。")
 
 
 def _readiness_path(plan):
-    return runtime.runtime_directory(plan.local_app_data) / "moviemaker-first-run.json"
+    return runtime.runtime_directory(plan.local_app_data) / ("moviemaker-first-run.json" if getattr(plan, "model_id", DEFAULT_BACKEND) == DEFAULT_BACKEND
+            else f"moviemaker-first-run-{getattr(plan, 'model_id', DEFAULT_BACKEND)}.json")
 
 
 def _record_key(plan):
     return {"profile": runtime.PROFILE, "runtime": runtime.RELEASE,
-            "model": models.REVISION, "device": plan.device.name, "driver": plan.device.driver,
+            "model": _model_revision(getattr(plan, "model_id", DEFAULT_BACKEND)), "device": plan.device.name, "driver": plan.device.driver,
             "gpu": plan.device.uuid,
-            "cache": str(plan.cache), "probe": "wan-native-profile-v2",
-            "generation": dict(NATIVE_VIDEO_PROFILE)}
+            "cache": str(plan.cache), "probe": ("wan-native-profile-v2" if getattr(plan, "model_id", DEFAULT_BACKEND) == DEFAULT_BACKEND else getattr(plan, "model_id", DEFAULT_BACKEND)),
+            "generation": video_profile(getattr(plan, "model_id", DEFAULT_BACKEND))}
 
 
 def setup_and_check(*, confirmed_asset_id, confirmed_model_revision, local_app_data=None,
-                    cache=None, cancelled=None, progress=None):
+                    cache=None, cancelled=None, progress=None, model_id=DEFAULT_BACKEND):
     """The only first-run path that marks this PC ready; never substitutes a demo."""
-    _consent(confirmed_asset_id, confirmed_model_revision)
-    plan = inspect_setup(local_app_data=local_app_data, cache=cache)
+    _consent(confirmed_asset_id, confirmed_model_revision, model_id)
+    options = {} if model_id == DEFAULT_BACKEND else {"model_id": model_id}
+    plan = inspect_setup(local_app_data=local_app_data, cache=cache, **options)
     _need_space(plan)
 
     def check_cancel():
@@ -198,14 +224,14 @@ def setup_and_check(*, confirmed_asset_id, confirmed_model_revision, local_app_d
     phase("モデルを取得")
     models.download_video_files(confirmed_revision=confirmed_model_revision, cache=plan.cache,
                                 progress=lambda file, done, total: phase(file.path, done, total),
-                                cancel=cancelled)
+                                cancel=cancelled, **_model_options(plan))
     phase("短いAI動画で動作確認")
     with tempfile.TemporaryDirectory(prefix="moviemaker-ai-check-") as tmp:
         output = Path(tmp) / "check.mp4"
         standalone_text_video("A red toy car rolls downhill from right to left in daylight.",
                               output, local_app_data=plan.local_app_data, cache=plan.cache,
                               cancelled=cancelled, progress=phase, cuda_uuid=plan.device.uuid,
-                              seed=7, **NATIVE_VIDEO_PROFILE)
+                              seed=7, **video_profile(model_id), **options)
         if not output.is_file():
             raise SetupError("テスト動画が作られなかったため、使用可能にしません。")
     check_cancel()
@@ -229,9 +255,10 @@ def download_models_only(*, confirmed_model_revision, cache=None, cancelled=None
     )
 
 
-def checked_setup(*, local_app_data=None, cache=None):
+def checked_setup(*, local_app_data=None, cache=None, model_id=DEFAULT_BACKEND):
     """A changed model, device, driver, or runtime requires a new actual check."""
-    return validate_setup(inspect_setup(local_app_data=local_app_data, cache=cache))
+    options = {} if model_id == DEFAULT_BACKEND else {"model_id": model_id}
+    return validate_setup(inspect_setup(local_app_data=local_app_data, cache=cache, **options))
 
 
 def _read_receipt(plan):
@@ -250,8 +277,8 @@ def validate_setup(plan):
     if data != _record_key(plan):
         raise SetupError("モデル・実行環境・GPUが変更されたため、AI動画の動作確認が必要です。")
     try:
-        root = models.snapshot_root(plan.cache)
-        if any(not _size_matches(models._location(root, f), f.size) for f in models.FILES):
+        root = models.snapshot_root(plan.cache, **_model_options(plan))
+        if any(not _size_matches(models._location(root, f), f.size) for f in _model_files(plan)):
             raise SetupError("必要な動画モデルが移動されたか、足りません。セットアップで確認してください。")
     except (OSError, models.ModelStoreError) as exc:
         raise SetupError("動画モデルの保存先を確認できません。") from exc

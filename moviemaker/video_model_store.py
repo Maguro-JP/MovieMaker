@@ -56,6 +56,23 @@ FILES = (
     ModelFile("split_files/vae/wan2.2_vae.safetensors",
               1_409_400_960, "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156"),
 )
+@dataclass(frozen=True)
+class ModelManifest:
+    repository: str
+    revision: str
+    files: tuple[ModelFile, ...]
+
+    def __post_init__(self):
+        import re
+        if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", self.repository):
+            raise ValueError("Invalid model repository")
+        if not re.fullmatch(r"[a-f0-9]{40}", self.revision):
+            raise ValueError("Invalid model revision")
+        if not self.files or len({x.path for x in self.files}) != len(self.files):
+            raise ValueError("Invalid model files")
+
+
+WAN_MANIFEST = ModelManifest(REPOSITORY, REVISION, FILES)
 TOTAL_BYTES = sum(item.size for item in FILES)
 
 
@@ -66,13 +83,13 @@ class FileState:
     status: str  # "missing" | "invalid" | "verified"
 
 
-def snapshot_root(cache: str | Path | None = None) -> Path:
+def snapshot_root(cache: str | Path | None = None, *, manifest=WAN_MANIFEST) -> Path:
     """Separate the pinned files from HF's internal blobs/refs and other apps."""
     raw = cache if cache is not None else shared_hub_dir()
     if raw is None:
         raise ModelStoreError("共有モデルの保存先を指定してください。")
     return (Path(raw).expanduser().resolve()
-            / "moviemaker-video" / "Comfy-Org--Wan-2.2" / REVISION)
+            / "moviemaker-video" / manifest.repository.replace("/", "--") / manifest.revision)
 
 
 def _location(root: Path, artifact: ModelFile) -> Path:
@@ -122,10 +139,11 @@ def _check(root: Path, artifact: ModelFile, cancel=None) -> FileState:
     return FileState(artifact, path, "verified" if okay else "invalid")
 
 
-def verify_video_files(cache: str | Path | None = None, *, cancel=None) -> tuple[FileState, ...]:
+def verify_video_files(cache: str | Path | None = None, *, cancel=None, manifest=WAN_MANIFEST) -> tuple[FileState, ...]:
     """Hash files entirely offline; never creates or removes any path."""
-    root = snapshot_root(cache)
-    return tuple(_check(root, item, cancel) for item in FILES)
+    root = snapshot_root(cache) if manifest is WAN_MANIFEST else snapshot_root(cache, manifest=manifest)
+    files = FILES if manifest is WAN_MANIFEST else manifest.files
+    return tuple(_check(root, item, cancel) for item in files)
 
 
 def _allowed_https(url: str) -> bool:
@@ -149,9 +167,9 @@ class _HubRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _request_stream(artifact, *, start=0):
+def _request_stream(artifact, *, start=0, manifest=WAN_MANIFEST):
     path = quote(artifact.path, safe="/")
-    url = f"https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{path}?download=true"
+    url = f"https://huggingface.co/{manifest.repository}/resolve/{manifest.revision}/{path}?download=true"
     headers = {"Accept-Encoding": "identity"}
     if start:
         headers["Range"] = f"bytes={start}-"
@@ -305,8 +323,12 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
 
 
 def download_video_files(*, confirmed_revision: str, cache: str | Path | None = None,
-                         progress=None, cancel=None) -> tuple[FileState, ...]:
+                         progress=None, cancel=None, manifest=WAN_MANIFEST) -> tuple[FileState, ...]:
     """Explicitly download only this manifest. No automatic retry or network at import."""
-    if confirmed_revision != REVISION:
+    if confirmed_revision != manifest.revision:
         raise ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
-    return _install(snapshot_root(cache), FILES, _official_stream, progress, cancel, resume=_official_resume)
+    if manifest is WAN_MANIFEST:
+        return _install(snapshot_root(cache), FILES, _official_stream, progress, cancel, resume=_official_resume)
+    return _install(snapshot_root(cache, manifest=manifest), manifest.files,
+                    lambda artifact: _request_stream(artifact, manifest=manifest), progress, cancel,
+                    resume=lambda artifact, start: _request_stream(artifact, start=start, manifest=manifest))
