@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushBu
 from .model_catalog import ENTRIES
 from .model_paths import shared_hub_dir
 from .model_download_view import ModelDownloadView
+from .video_backends import BACKENDS, DEFAULT_BACKEND
 from .video_preflight import describe, inspect_nvidia
 
 
@@ -91,18 +92,23 @@ class ModelCatalogView(QDialog):
             return
         entry = ENTRIES[row]
         self.status.setText(entry.availability)
-        self.details.setText(entry.summary)
-        self.source.setEnabled(entry.source is not None)
-        self.download.setEnabled(entry.label == "Wan 2.2 TI2V 5B")
+        hint = (" 生成の試験は --experimental-models で起動した場合のみ選べます。"
+                if entry.model_id in BACKENDS and entry.model_id != DEFAULT_BACKEND else "")
+        self.details.setText(entry.summary + hint)
+        self.source.setEnabled(entry.source is not None or entry.model_id in BACKENDS)
+        self.download.setEnabled(entry.model_id in BACKENDS)
 
     def open_download(self):
         row = self.entries.currentRow()
-        if row >= 0 and ENTRIES[row].label == "Wan 2.2 TI2V 5B":
-            ModelDownloadView(self).exec()
+        if 0 <= row < len(ENTRIES) and ENTRIES[row].model_id in BACKENDS:
+            ModelDownloadView(self, model_id=ENTRIES[row].model_id).exec()
 
     def open_source(self):
         row = self.entries.currentRow()
         if 0 <= row < len(ENTRIES):
             entry = ENTRIES[row]
-            if entry.source:
-                QDesktopServices.openUrl(QUrl(entry.source))
+            source = entry.source
+            if not source and entry.model_id in BACKENDS:
+                source = f"https://huggingface.co/{BACKENDS[entry.model_id].repository}"
+            if source:
+                QDesktopServices.openUrl(QUrl(source))

@@ -232,11 +232,12 @@ class TestDesktop(unittest.TestCase):
         self.assertEqual(dialog.status.text(), "既存CLI向け")
         dialog.entries.setCurrentRow(2)
         self.assertEqual(dialog.status.text(), "MovieMaker未検証")
-        self.assertIn("取得・実行は未対応", dialog.details.text())
+        self.assertIn("実生成は未確認", dialog.details.text())
+        self.assertTrue(dialog.download.isEnabled())
         with patch("moviemaker.model_catalog_view.QDesktopServices.openUrl") as open_url:
             self.assertFalse(open_url.called)
             dialog.source.click()
-            self.assertIn("Wan2.1-T2V-1.3B-Diffusers", open_url.call_args.args[0].toString())
+            self.assertIn("Comfy-Org/Wan-2.1", open_url.call_args.args[0].toString())
 
     def test_workspace_docks_are_resizable_and_restore_until_reset(self):
         area = Qt.DockWidgetArea

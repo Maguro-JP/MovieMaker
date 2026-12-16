@@ -16,6 +16,7 @@ try:
     from moviemaker.model_catalog import ENTRIES
     from moviemaker.model_catalog_view import ModelCatalogView
     from moviemaker.model_download_view import ModelDownloadView
+    from moviemaker.video_backends import BACKENDS
 except ModuleNotFoundError as exc:
     if exc.name != "PySide6":
         raise
@@ -91,11 +92,50 @@ class TestModelDownload(unittest.TestCase):
     def test_catalog_does_not_offer_unintegrated_downloads(self):
         catalog = ModelCatalogView(None)
         self.addCleanup(catalog.close)
+        seen = set()
         with patch("moviemaker.model_catalog_view.ModelDownloadView") as expected:
             for row, entry in enumerate(ENTRIES):
-                catalog.entries.setCurrentRow(row)
-                self.assertEqual(catalog.download.isEnabled(), entry.label == "Wan 2.2 TI2V 5B")
-                catalog.download.click()
-            expected.assert_called_once_with(catalog)
-            expected.return_value.exec.assert_called_once()
+                with self.subTest(model=entry.label):
+                    expected.reset_mock()
+                    catalog.entries.setCurrentRow(row)
+                    can_download = entry.model_id in BACKENDS
+                    self.assertEqual(catalog.download.isEnabled(), can_download)
+                    catalog.download.click()
+                    if not can_download:
+                        catalog.open_download()
+                    if can_download:
+                        seen.add(entry.model_id)
+                        expected.assert_called_once_with(catalog, model_id=entry.model_id)
+                        expected.return_value.exec.assert_called_once()
+                    else:
+                        expected.assert_not_called()
+            catalog.entries.setCurrentRow(-1)
+            expected.reset_mock()
+            catalog.open_download()
+            expected.assert_not_called()
+        self.assertEqual(seen, set(BACKENDS))
         self.net.assert_not_called()
+
+    def test_catalog_opens_real_dialog_with_selected_manifest_and_no_network(self):
+        catalog = ModelCatalogView(None)
+        self.addCleanup(catalog.close)
+        opened = []
+        with patch("moviemaker.model_download_view.shared_hub_dir", return_value=self.root), \
+                patch.object(ModelDownloadView, "exec", new=lambda dialog: opened.append(dialog)), \
+                patch.object(store, "_request_stream") as request:
+            for row, entry in enumerate(ENTRIES):
+                if entry.model_id not in BACKENDS:
+                    continue
+                with self.subTest(model=entry.label):
+                    opened.clear()
+                    catalog.entries.setCurrentRow(row)
+                    catalog.download.click()
+                    self.assertEqual(len(opened), 1)
+                    dialog = opened[0]
+                    self.assertIs(dialog.manifest, BACKENDS[entry.model_id])
+                    self.assertIsNone(dialog.worker)
+                    self.assertFalse(dialog.download.isEnabled())
+                    dialog.close()
+                    dialog.deleteLater()
+            request.assert_not_called()
+        self.assertFalse(self.root.exists())
