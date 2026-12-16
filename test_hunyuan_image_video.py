@@ -43,30 +43,45 @@ class HunyuanImageTest(unittest.TestCase):
         self.assertEqual(len(names(t2v) - names(i2v)),1)
         self.assertEqual(len(names(i2v) - names(t2v)),2)
 
-
     def test_selected_first_run_records_only_image_probe(self):
-        from contextlib import nullcontext
+        import json
         from pathlib import Path
+        from tempfile import TemporaryDirectory
+
         from moviemaker import ai_setup
+
         key = b.HUNYUAN_I2V
-        plan = ai_setup.Setup(Path("/runtime"), Path("/cache"),
-                              ai_setup.Device("GPU", "driver", "uuid", 24000, 20000), key)
-        with (patch.object(ai_setup, "inspect_setup", return_value=plan),
-              patch.object(ai_setup, "_need_space"),
-              patch.object(ai_setup, "_runtime_already_installed", return_value=True),
-              patch.object(ai_setup.models, "download_video_files") as download,
-              patch.object(ai_setup.tempfile, "TemporaryDirectory", return_value=nullcontext("/test")),
-              patch.object(Path, "is_file", return_value=True),
-              patch.object(ai_setup, "standalone_image_video") as image,
-              patch.object(ai_setup, "standalone_text_video") as text,
-              patch.object(ai_setup, "atomic_output") as receipt):
-            ai_setup.setup_and_check(confirmed_asset_id=ai_setup.archives.ASSET_ID,
-                                     confirmed_model_revision=b.BACKENDS[key].revision, model_id=key)
-        self.assertIs(download.call_args.kwargs["manifest"], b.BACKENDS[key])
-        self.assertIsInstance(image.call_args.args[1], Frame)
-        self.assertEqual(image.call_args.kwargs["model_id"], key)
-        text.assert_not_called()
-        self.assertEqual(receipt.call_args.args[0].name, f"moviemaker-first-run-{key}.json")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            plan = ai_setup.Setup(root / "local", root / "cache",
+                                  ai_setup.Device("GPU", "driver", "uuid", 24000, 20000), key)
+            receipt = ai_setup._readiness_path(plan)
+            receipt.parent.mkdir(parents=True)
+            self.assertTrue(receipt.is_absolute())
+            with (patch.object(ai_setup, "inspect_setup", return_value=plan),
+                  patch.object(ai_setup, "_need_space"),
+                  patch.object(ai_setup, "_runtime_already_installed", return_value=True),
+                  patch.object(ai_setup.models, "download_video_files") as download,
+                  patch.object(ai_setup, "standalone_image_video") as image,
+                  patch.object(ai_setup, "standalone_text_video") as text):
+                options = dict(confirmed_asset_id=ai_setup.archives.ASSET_ID,
+                               confirmed_model_revision=b.BACKENDS[key].revision, model_id=key)
+                with self.assertRaises(ai_setup.SetupError):
+                    ai_setup.setup_and_check(**options)
+                self.assertFalse(receipt.exists())
+                # Stand-in for the already-verified result from the engine, not real inference.
+                image.side_effect = lambda prompt, source, output, **kwargs: output.write_bytes(b"simulated")
+                ai_setup.setup_and_check(**options)
+            self.assertIs(download.call_args.kwargs["manifest"], b.BACKENDS[key])
+            self.assertIsInstance(image.call_args.args[1], Frame)
+            self.assertEqual(image.call_args.kwargs["model_id"], key)
+            self.assertEqual(image.call_count, 2)
+            text.assert_not_called()
+            self.assertEqual(receipt.name, f"moviemaker-first-run-{key}.json")
+            record = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertEqual(record["probe"], key)
+            self.assertEqual(record["generation"]["steps"], 12)
+            self.assertEqual(list(receipt.parent.glob("moviemaker-first-run*.json")), [receipt])
 
     def test_qt_image_model_requires_source_and_emits_selected_backend(self):
         import os
