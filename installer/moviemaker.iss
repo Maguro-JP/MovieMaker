@@ -3,7 +3,7 @@
 ; 使い方:
 ;   PyInstaller のビルド成果物 (dist\MovieMaker\ 一式) がある状態で、
 ;   リポジトリのルートから次のようにコンパイルする。
-;     ISCC.exe /DMyAppVersion=1.3.11 installer\moviemaker.iss
+;     ISCC.exe /DMyAppVersion=1.3.12 installer\moviemaker.iss
 ;   成果物は dist-installer\MovieMaker-Setup-<版>.exe になる。
 ;
 ; 版番号はワークフロー (release-windows.yml) がパッケージの
@@ -26,7 +26,7 @@
 
 #define MyAppName "MovieMaker"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.11"
+  #define MyAppVersion "1.3.12"
 #endif
 #define MyAppPublisher "Maguro-JP"
 #define MyAppExeName "MovieMaker.exe"

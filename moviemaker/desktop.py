@@ -274,6 +274,7 @@ class Editor(QMainWindow):
         inspector_layout.addWidget(action_row)
         self.instructions = Instructions(output_suggestion=lambda: save_suggestion(self._settings))
         self.instructions.save_error.connect(self.export_error)
+        help_menu.addAction("AI動画のセットアップ…", self.instructions.choose_ai)
         self.instructions.requested.connect(self.start_instruction)
         self.instructions.stop_requested.connect(self.stop_instruction)
         self.edit_tabs = QTabWidget()
@@ -966,6 +967,12 @@ def _desktop_smoke(app, window):
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
         except (AttributeError, OSError, RuntimeError):
             return 10
+        if os.name == "nt":
+            from .engine_smoke import verify_frozen_prerequisites
+            try:
+                verify_frozen_prerequisites()
+            except (ImportError, OSError, RuntimeError):
+                return 41
     if not window.isVisible() or not window.preview.isVisible():
         return 1
 

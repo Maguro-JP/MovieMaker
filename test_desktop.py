@@ -62,6 +62,84 @@ class TestDesktop(unittest.TestCase):
             time.sleep(0.01)
         self.assertIsNone(self.w.job)
 
+    def _check_ai_model_hash_result(self, *, stop):
+        import hashlib
+        import threading
+        from types import SimpleNamespace
+        from moviemaker import comfy_video, video_model_store
+        from moviemaker.instruction import Request
+
+        cache = self.root / "model-cache"
+        contents = b"real bytes read in multiple chunks"
+        digest = hashlib.sha256(contents if stop else b"different contents").hexdigest()
+        artifact = video_model_store.ModelFile("fixture.safetensors", len(contents), digest)
+        weights = video_model_store.snapshot_root(cache) / artifact.path
+        weights.parent.mkdir(parents=True)
+        weights.write_bytes(contents)
+        destination = self.root / "custom.mp4"
+        history_before = list(self.w._history_records)
+        started_hash, resume_hash = threading.Event(), threading.Event()
+        create_hash = hashlib.sha256
+
+        class PausedHash:
+            def __init__(self):
+                self.digest = create_hash()
+
+            def update(self, chunk):
+                self.digest.update(chunk)
+                started_hash.set()
+                if not resume_hash.wait(5):
+                    raise RuntimeError("test did not allow model hash to resume")
+
+            def hexdigest(self):
+                return self.digest.hexdigest()
+
+        ready = SimpleNamespace(cache=cache, local_app_data=self.root,
+                                device=SimpleNamespace(uuid="GPU-test"))
+        with patch("moviemaker.instruction.checked_setup", return_value=ready), \
+             patch.object(comfy_video.managed_runtime, "_verified_runtime"), \
+             patch.object(comfy_video, "owned_engine") as engine, \
+             patch.object(video_model_store, "FILES", (artifact,)), \
+             patch.object(video_model_store, "CHUNK_SIZE", 4), \
+             patch.object(video_model_store, "hashlib", SimpleNamespace(sha256=PausedHash)), \
+             patch.object(self.w, "export_error") as error:
+            self.w.start_instruction(Request("白い玩具の車が走る", None, 2, 12,
+                                             str(destination), native_video=True))
+            try:
+                for _ in range(100):
+                    if started_hash.is_set():
+                        break
+                    QTest.qWait(10)
+                self.assertTrue(started_hash.is_set(), "model bytes were not hashed")
+                if stop:
+                    self.w.instructions.stop_button.click()
+                    self.assertIn("停止待ち", self.w.work_stage.text())
+            finally:
+                resume_hash.set()
+                for _ in range(500):
+                    if self.w._instruction_job is None:
+                        break
+                    QTest.qWait(10)
+            self.assertIsNone(self.w._instruction_job)
+            if stop:
+                self.assertIn("作成を停止しました", self.w.statusBar().currentMessage())
+                error.assert_not_called()
+            else:
+                self.assertIn("動画を作成できませんでした", self.w.statusBar().currentMessage())
+                error.assert_called_once()
+                self.assertIn("照合できません", error.call_args.args[0])
+            engine.assert_not_called()
+        self.assertEqual(self.w._history_records, history_before)
+        self.assertFalse(destination.exists())
+        self.assertFalse(list(self.root.glob(".moviemaker-*")))
+        self.assertEqual(weights.read_bytes(), contents)
+
+    def test_ai_stop_during_model_hash_is_normal_cancellation(self):
+        self._check_ai_model_hash_result(stop=True)
+
+    def test_ai_model_checksum_mismatch_remains_an_error(self):
+        self._check_ai_model_hash_result(stop=False)
+
     def test_both_mp4_dialogs_share_explicit_and_recent_folder_without_writing(self):
         from moviemaker.save_location import DEFAULT_VIDEO_FOLDER, RECENT_VIDEO_FOLDER
         w = self.w
