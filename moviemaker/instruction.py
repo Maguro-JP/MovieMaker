@@ -22,7 +22,7 @@ from .frames import Frame
 from .i2v_probe import MAX_DIMENSION
 from .model_download_view import ModelDownloadView
 from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, IMAGE_BACKENDS, TEXT_BACKENDS
-from .minimax_h3_candidate import MAX_SIDE as H3_MAX_SIDE, MINIMAX_H3_LOCAL
+from .minimax_h3_candidate import MAX_SIDE as H3_MAX_SIDE, MINIMAX_H3_LOCAL, MINIMAX_H3_TEXT
 
 
 @dataclass(frozen=True)
@@ -362,7 +362,10 @@ class Instructions(QWidget):
             return
         if model_id != DEFAULT_BACKEND:
             self.mode.setText("AI動画 · " + MODEL_LABELS[model_id])
-            self.explanation.setText("文章から生成する検証用モデルです。画像入力は未対応です。")
+            self.explanation.setText(
+                "元絵は不要です。約5秒・音声付きの動画をローカルで作ります。"
+                if model_id == MINIMAX_H3_TEXT else
+                "文章から生成する検証用モデルです。画像入力は未対応です。")
             self.update_ready()
             return
         p = NATIVE_VIDEO_PROFILE

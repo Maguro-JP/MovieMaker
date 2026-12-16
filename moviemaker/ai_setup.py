@@ -23,7 +23,7 @@ from .model_paths import shared_hub_dir
 from .runtime_install import install_runtime
 from .video_preflight import _driver_tool
 from .video_backends import BACKENDS, DEFAULT_BACKEND, HUNYUAN_T2V, HUNYUAN_I2V, IMAGE_BACKENDS, TEXT_BACKENDS
-from .minimax_h3_candidate import MINIMAX_H3_LOCAL, VIDEO_FRAMES as H3_FRAMES, VIDEO_FPS as H3_FPS
+from .minimax_h3_candidate import MINIMAX_H3_LOCAL, MINIMAX_H3_TEXT, TEXT_SIZE, VIDEO_FRAMES as H3_FRAMES, VIDEO_FPS as H3_FPS
 
 DOWNLOAD_BYTES = archives.ASSET_BYTES + models.TOTAL_BYTES + extractor.SIZE
 RUNTIME_ALLOWANCE = 9 * 1024**3
@@ -31,8 +31,8 @@ NATIVE_VIDEO_PROFILE = MappingProxyType(dict(width=480, height=288, frames=25, f
 
 
 def video_profile(model_id):
-    if model_id == MINIMAX_H3_LOCAL:
-        return dict(width=640, height=640, frames=H3_FRAMES, fps=H3_FPS, steps=20)
+    if model_id in (MINIMAX_H3_LOCAL, MINIMAX_H3_TEXT):
+        return dict(width=TEXT_SIZE[0], height=TEXT_SIZE[1], frames=H3_FRAMES, fps=H3_FPS, steps=20)
     if model_id == HUNYUAN_I2V:
         return dict(width=832, height=480, frames=25, fps=24, steps=12)
     if model_id == HUNYUAN_T2V:
@@ -248,8 +248,10 @@ def setup_and_check(*, confirmed_asset_id, confirmed_model_revision, local_app_d
                 prompt += " The soundtrack has the soft rustle of grass."
             standalone_image_video(prompt, Frame(w, h, data), output, **common, **profile, **options)
         else:
-            standalone_text_video("A red toy car rolls downhill from right to left in daylight.",
-                                  output, **common, **profile, **options)
+            prompt = "A red toy car rolls downhill from right to left in daylight."
+            if model_id == MINIMAX_H3_TEXT:
+                prompt += " The soundtrack has the light rattle of its wheels."
+            standalone_text_video(prompt, output, **common, **profile, **options)
         if not output.is_file():
             raise SetupError("テスト動画が作られなかったため、使用可能にしません。")
     check_cancel()
