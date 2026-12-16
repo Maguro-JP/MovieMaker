@@ -10,28 +10,31 @@ from PySide6.QtWidgets import (
 
 from . import video_model_store as store
 from .model_paths import shared_hub_dir
+from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, MODEL_TERMS, HUNYUAN_I2V
 
 
 class Transfer(QThread):
     progress = Signal(str, object, object)
     result = Signal(object, str)
 
-    def __init__(self, cache, download, parent):
+    def __init__(self, cache, download, parent, *, model_id=DEFAULT_BACKEND):
         super().__init__(parent)
         self.cache = cache
+        self.manifest = BACKENDS[model_id]
         self.download = download
         self.cancel = threading.Event()
 
     def run(self):
         try:
+            opts = {} if self.manifest is store.WAN_MANIFEST else {"manifest": self.manifest}
             if self.download:
                 files = store.download_video_files(
-                    confirmed_revision=store.REVISION, cache=self.cache, cancel=self.cancel.is_set,
+                    confirmed_revision=self.manifest.revision, cache=self.cache, cancel=self.cancel.is_set, **opts,
                     progress=lambda entry, done, total: self.progress.emit(
                         entry.path.rsplit("/", 1)[-1], done, total),
                 )
             else:
-                files = store.verify_video_files(self.cache, cancel=self.cancel.is_set)
+                files = store.verify_video_files(self.cache, cancel=self.cancel.is_set, **opts)
         except Exception as exc:
             self.result.emit(None, str(exc) or type(exc).__name__)
         else:
@@ -39,27 +42,38 @@ class Transfer(QThread):
 
 
 class ModelDownloadView(QDialog):
-    def __init__(self, parent=None, *, cache=None):
+    def __init__(self, parent=None, *, cache=None, model_id=DEFAULT_BACKEND):
         super().__init__(parent)
         self.setWindowTitle("動画モデルのダウンロード")
         self.resize(560, 335)
         self.cache = cache if cache is not None else shared_hub_dir()
+        self.model_id = model_id
+        self.manifest = BACKENDS[model_id]
         self.worker = None
         self.state = (None, "")
         layout = QVBoxLayout(self)
-        title = QLabel("Wan 2.2 TI2V 5B", objectName="heading")
+        title = QLabel(MODEL_LABELS[model_id], objectName="heading")
         layout.addWidget(title)
-        description = QLabel("文章だけ・画像からの動画生成に使うモデルです。"
+        description = QLabel(("文章だけ・画像からの動画生成に使うモデルです。"
+                              if model_id == DEFAULT_BACKEND else "元絵と文章からの動画生成に使う検証用モデルです。"
+                              if model_id == HUNYUAN_I2V else "文章からの動画生成に使う検証用モデルです。") +
                              "ここで取得するのはモデルだけで、MovieMakerのAI動画はまだ動作確認済みになりません。")
         description.setWordWrap(True)
         layout.addWidget(description)
-        info = QLabel("公式ファイル3点・最大18.1 GB\n"
-                      f"保存先: {store.snapshot_root(self.cache) if self.cache else '共有フォルダーが未設定'}")
+        if model_id in MODEL_TERMS:
+            terms = QLabel(f'<a href="{MODEL_TERMS[model_id]}">モデル配布元の利用条件</a>')
+            terms.setOpenExternalLinks(True)
+            layout.addWidget(terms)
+        total = sum(item.size for item in self.manifest.files)
+        directory = (store.snapshot_root(self.cache, **({} if model_id == DEFAULT_BACKEND else {"manifest": self.manifest}))
+                     if self.cache else "共有フォルダーが未設定")
+        info = QLabel(f"公式ファイル{len(self.manifest.files)}点・{total / 10**9:.1f} GB\n保存先: {directory}")
         info.setTextFormat(Qt.TextFormat.PlainText)
         info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         info.setWordWrap(True)
         layout.addWidget(info)
-        self.consent = QCheckBox("保存先と通信量を確認しました")
+        self.consent = QCheckBox("保存先と通信量を確認しました"
+                                 + ("（利用条件も確認済み）" if model_id in MODEL_TERMS else ""))
         self.consent.toggled.connect(self.refresh_buttons)
         layout.addWidget(self.consent)
         self.progress = QProgressBar()
@@ -93,7 +107,7 @@ class ModelDownloadView(QDialog):
         if self.worker is not None or not self.cache or (download and not self.consent.isChecked()):
             return
         self.state = (None, "")
-        job = self.worker = Transfer(self.cache, download, self)
+        job = self.worker = Transfer(self.cache, download, self, **({} if self.model_id == DEFAULT_BACKEND else {"model_id": self.model_id}))
         job.progress.connect(self.show_progress)
         job.result.connect(self.capture_result)
         job.finished.connect(self.finished_job)
@@ -124,10 +138,11 @@ class ModelDownloadView(QDialog):
             self.message.setText(error)
             return
         good = sum(f.status == "verified" for f in files)
-        if good == len(store.FILES):
-            self.message.setText("3点を照合済みです。AI動画の動作確認はまだです。")
+        count = len(self.manifest.files)
+        if good == count:
+            self.message.setText(f"{count}点を照合済みです。AI動画の動作確認はまだです。")
         else:
-            self.message.setText(f"{good} / 3 点を照合済み。未取得または照合できないファイルがあります。")
+            self.message.setText(f"{good} / {count} 点を照合済み。未取得または照合できないファイルがあります。")
 
     def reject(self):
         if self.worker is None:

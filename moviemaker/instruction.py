@@ -6,18 +6,20 @@ import threading
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QImage, QImageReader, QPainter
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 from .atomic_output import atomic_output, publish_new_file
 from .save_location import selected_mp4
 from .media_check import require_decodable_video
 from .pipeline import make_animation
-from .ai_setup import NATIVE_VIDEO_PROFILE, checked_setup
+from .ai_setup import NATIVE_VIDEO_PROFILE, checked_setup, video_profile
 from .ai_setup_view import AiSetupView
 from .comfy_video import VideoCancelled, standalone_image_video, standalone_text_video
 from .frames import Frame
 from .i2v_probe import MAX_DIMENSION
+from .model_download_view import ModelDownloadView
+from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, HUNYUAN_I2V, IMAGE_BACKENDS, TEXT_BACKENDS
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,7 @@ class Request:
     destination: str
     native_video: bool = False
     image_video: bool = False
+    model_id: str = DEFAULT_BACKEND
 
 
 class Stopped(Exception):
@@ -87,6 +90,10 @@ class InstructionJob(QThread):
                 if req.image_video and (not req.native_video or not req.source):
                     raise ValueError("画像と文章から生成するには元絵のPNGが必要です。")
                 if req.native_video:
+                    if req.model_id not in BACKENDS:
+                        raise ValueError("選択した動画モデルに対応していません。")
+                    if req.model_id not in (IMAGE_BACKENDS if req.image_video else TEXT_BACKENDS):
+                        raise ValueError("選択したモデルはこの入力に対応していません。")
                     if req.image_video:
                         reader = QImageReader(req.source, b"png")
                         size = reader.size()
@@ -109,11 +116,13 @@ class InstructionJob(QThread):
                     elif req.source:
                         raise ValueError("文章から生成するモードでは元絵を使用しません。")
                     self._check()
-                    ready = checked_setup()
+                    ready = checked_setup(**({} if req.model_id == DEFAULT_BACKEND else {"model_id": req.model_id}))
                     options = dict(local_app_data=ready.local_app_data, cache=ready.cache,
                                    cuda_uuid=ready.device.uuid, cancelled=self.cancelled.is_set,
                                    progress=lambda text: self.stage.emit("AI動画", text),
-                                   **NATIVE_VIDEO_PROFILE)
+                                   **video_profile(req.model_id))
+                    if req.model_id != DEFAULT_BACKEND:
+                        options["model_id"] = req.model_id
                     if req.image_video:
                         # 文章モードの固定寸法を画像モードへ流用しない。
                         del options["width"], options["height"]
@@ -151,12 +160,14 @@ class Instructions(QWidget):
     stop_requested = Signal()
     save_error = Signal(str)
 
-    def __init__(self, output_suggestion=None, *, experimental_i2v=False):
+    def __init__(self, output_suggestion=None, *, experimental_i2v=False, experimental_models=False, settings=None):
         super().__init__()
         self.output_suggestion = output_suggestion or (lambda: "MovieMaker.mp4")
         self.reference = None
         self.native_video = False
         self.experimental_i2v = experimental_i2v
+        self.experimental_models = experimental_models
+        self.settings = settings
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -184,6 +195,18 @@ class Instructions(QWidget):
         self.image_option.hide()
         self.image_option.toggled.connect(self.refresh_native_mode)
         body.addWidget(self.image_option)
+        self.model_choice = QComboBox()
+        self.model_choice.setAccessibleName("動画生成モデル")
+        for model_id, label in MODEL_LABELS.items():
+            self.model_choice.addItem(label, model_id)
+        stored = settings.value("ai/video_model_id", DEFAULT_BACKEND) if settings is not None else DEFAULT_BACKEND
+        self.model_choice.setCurrentIndex(self.model_choice.findData(stored))
+        self.model_choice.setVisible(self.experimental_models)
+        self.download_selected = QPushButton("選択したモデルを取得…")
+        self.download_selected.setVisible(self.experimental_models)
+        self.download_selected.clicked.connect(self.open_selected_download)
+        body.addWidget(self.model_choice)
+        body.addWidget(self.download_selected)
         self.prompt = QPlainTextEdit(objectName="instruction")
         self.prompt.setPlaceholderText("例：夕焼けの空で赤いボールが右へ進む")
         self.prompt.setAccessibleName("動画の指示")
@@ -233,6 +256,9 @@ class Instructions(QWidget):
         self.stop_button.clicked.connect(self.stop_requested.emit)
         self.prompt.textChanged.connect(self.update_ready)
         self.running = False
+        self.setup.setEnabled(self.selected_model() in BACKENDS)
+        self.download_selected.setEnabled(self.selected_model() in BACKENDS)
+        self.model_choice.currentIndexChanged.connect(self.change_model)
         footer.addWidget(self.run_button, 1)
         footer.addWidget(self.stop_button)
         outer.addLayout(footer)
@@ -240,28 +266,52 @@ class Instructions(QWidget):
     def set_busy(self, active):
         self.running = active
         self.stop_button.setEnabled(active)
-        self.setup.setEnabled(not active)
+        self.setup.setEnabled(not active and self.selected_model() in BACKENDS)
         self.simple.setEnabled(not active)
         self.image_option.setEnabled(not active)
+        self.model_choice.setEnabled(not active)
+        self.download_selected.setEnabled(not active)
         self.update_ready()
 
     def update_ready(self):
         self.run_button.setEnabled(bool(self.prompt.toPlainText().strip()) and not self.running
+                                   and (not self.native_video or self.selected_model() in BACKENDS)
                                    and (not self.uses_image_video() or bool(self.reference)))
 
+    def selected_model(self):
+        return self.model_choice.currentData() if self.experimental_models else DEFAULT_BACKEND
+
+    def open_selected_download(self):
+        if not self.running and self.experimental_models and self.selected_model() in BACKENDS:
+            ModelDownloadView(self, model_id=self.selected_model()).exec()
+
+    def change_model(self, _index):
+        if self.settings is not None and self.experimental_models:
+            self.settings.setValue("ai/video_model_id", self.selected_model())
+        if self.selected_model() != DEFAULT_BACKEND:
+            self.image_option.setChecked(False)
+        self.setup.setEnabled(not self.running and self.selected_model() in BACKENDS)
+        self.download_selected.setEnabled(not self.running and self.selected_model() in BACKENDS)
+        self.refresh_native_mode()
+
     def uses_image_video(self):
-        return self.native_video and self.experimental_i2v and self.image_option.isChecked()
+        return self.native_video and (self.selected_model() == HUNYUAN_I2V or (
+            self.experimental_i2v and self.selected_model() == DEFAULT_BACKEND and self.image_option.isChecked()))
 
     def choose_ai(self):
         if self.running:
             return
-        dialog = AiSetupView(self)
+        model_id = self.selected_model()
+        if model_id not in BACKENDS:
+            return
+        dialog = AiSetupView(self, **({} if model_id == DEFAULT_BACKEND else {"model_id": model_id}))
         dialog.ready.connect(self.use_native_ai)
         dialog.exec()
 
     def use_native_ai(self, _plan):
         self.native_video = True
-        self.image_option.setVisible(self.experimental_i2v)
+        self.model_choice.setVisible(self.experimental_models)
+        self.download_selected.setVisible(self.experimental_models)
         self.timing.hide()
         self.simple.show()
         self.setup.setText("AI動画の設定を見直す…")
@@ -272,18 +322,30 @@ class Instructions(QWidget):
     def refresh_native_mode(self):
         if not self.native_video:
             return
+        model_id = self.selected_model()
+        self.image_option.setVisible(self.experimental_i2v and model_id == DEFAULT_BACKEND)
         image = self.uses_image_video()
         self.pick_reference.setVisible(image)
         self.clear_reference.setVisible(image)
         self.update_reference_controls()
         if image:
-            self.mode.setText("AI動画 · 画像と文章から生成（実験）")
+            self.mode.setText("AI動画 · " + MODEL_LABELS[model_id] + " · 画像と文章")
             self.explanation.setText(
                 f"PNGを使用します（各辺{MAX_DIMENSION}pxまで）。元絵を伸縮・切り抜きせず、"
                 "入力の周囲だけ補います。生成後のフレームはモデルが描きます。")
             self.update_ready()
             return
         self.mode.setText("AI動画 · 文章から生成")
+        if model_id not in BACKENDS:
+            self.mode.setText("AI動画 · モデルを選択")
+            self.explanation.setText("保存されていたモデルを利用できません。別のモデルを明示的に選んでください。")
+            self.update_ready()
+            return
+        if model_id != DEFAULT_BACKEND:
+            self.mode.setText("AI動画 · " + MODEL_LABELS[model_id])
+            self.explanation.setText("文章から生成する検証用モデルです。画像入力は未対応です。")
+            self.update_ready()
+            return
         p = NATIVE_VIDEO_PROFILE
         self.explanation.setText(
             f"画像は不要です。{p['width']}×{p['height']}、{p['fps']} fps、"
@@ -298,6 +360,8 @@ class Instructions(QWidget):
         self.simple.hide()
         self.image_option.hide()
         self.image_option.setChecked(False)
+        self.model_choice.hide()
+        self.download_selected.hide()
         self.setup.setText("AI動画のセットアップ…")
         self.run_button.setText("作成…")
         self.refresh_reference()
@@ -334,7 +398,8 @@ class Instructions(QWidget):
 
     def choose_output(self):
         prompt = self.prompt.toPlainText().strip()
-        if not prompt or self.running or (self.uses_image_video() and not self.reference):
+        if (not prompt or self.running or (self.native_video and self.selected_model() not in BACKENDS)
+                or (self.uses_image_video() and not self.reference)):
             return
         path, _ = QFileDialog.getSaveFileName(self, "動画を保存", self.output_suggestion(), "MP4 (*.mp4)",
                                                options=QFileDialog.Option.DontConfirmOverwrite)
@@ -347,4 +412,4 @@ class Instructions(QWidget):
             image = self.uses_image_video()
             source = None if self.native_video and not image else self.reference
             self.requested.emit(Request(prompt, source, self.seconds.value(), self.fps.value(),
-                                        path, self.native_video, image))
+                                        path, self.native_video, image, self.selected_model()))

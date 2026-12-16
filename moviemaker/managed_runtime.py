@@ -113,6 +113,8 @@ def start_plan(*, runtime_root, model_snapshot, session_root, port, environment=
                              "diffusion_models": "split_files/diffusion_models",
                              "text_encoders": "split_files/text_encoders",
                              "vae": "split_files/vae"}}
+    if (model / "split_files" / "clip_vision").is_dir():
+        layout["moviemaker"]["clip_vision"] = "split_files/clip_vision"
     model_config = json.dumps(layout, ensure_ascii=False, indent=2).encode("utf-8")
     arguments = (
         str(python), "-s", str(script),

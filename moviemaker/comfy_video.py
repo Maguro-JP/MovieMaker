@@ -18,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from . import managed_runtime
 from .video_model_store import ModelDownloadCancelled, verify_video_files
+from .video_backends import BACKENDS, DEFAULT_BACKEND, IMAGE_BACKENDS, TEXT_BACKENDS
 from .windows_child import independent_popen
 
 
@@ -124,18 +125,37 @@ def _dynamic_combo_option(spec, key):
                  if isinstance(option, dict) and option.get("key") == key), None)
 
 
-def _preflight(api):
-    for name in NODES:
+def _preflight(api, graph=None):
+    requirements = REQUIRED_MODELS
+    nodes = NODES
+    if graph is not None:
+        output = graph.get(OUTPUT_NODE, {})
+        if output.get("class_type") != "SaveVideo" or any(
+                output.get("inputs", {}).get(key) != value
+                for key, value in (("format", "mp4"), ("format.codec", "h264"))):
+            raise VideoEngineError("動画モデルが必要なMP4/H.264出力を定義していません。")
+    if graph is not None and not any(
+            node.get("class_type") == "Wan22ImageToVideoLatent" for node in graph.values()):
+        loaders = {"UNETLoader": ("unet_name",), "DualCLIPLoader": ("clip_name1", "clip_name2"),
+                   "VAELoader": ("vae_name",), "CLIPVisionLoader": ("clip_name",)}
+        requirements = {n["class_type"]: tuple((field, n["inputs"][field])
+                                                for field in loaders[n["class_type"]])
+                        for n in graph.values() if n["class_type"] in loaders}
+        nodes = tuple(dict.fromkeys(n["class_type"] for n in graph.values()))
+    for name in nodes:
         response = api.json("/object_info/" + name)
         node = response.get(name) if isinstance(response, dict) else None
         if not isinstance(node, dict):
             raise VideoEngineError(f"内蔵ランタイムに必要な機能がありません: {name}")
-        if name in REQUIRED_MODELS:
-            field, filename = REQUIRED_MODELS[name]
-            node_options = node.get("input", {}).get("required", {}).get(field, [])
-            if (not node_options or not isinstance(node_options[0], list)
-                    or filename not in node_options[0]):
-                raise VideoEngineError(f"内蔵エンジンでモデルを確認できません: {filename}")
+        if name in requirements:
+            fields = requirements[name]
+            if fields and isinstance(fields[0], str):
+                fields = (fields,)
+            for field, filename in fields:
+                node_options = node.get("input", {}).get("required", {}).get(field, [])
+                if (not node_options or not isinstance(node_options[0], list)
+                        or filename not in node_options[0]):
+                    raise VideoEngineError(f"内蔵エンジンでモデルを確認できません: {filename}")
         elif name == "SaveVideo":
             fmt = node.get("input", {}).get("required", {}).get("format")
             mp4 = _dynamic_combo_option(fmt, "mp4")
@@ -184,7 +204,7 @@ def request_video(api, output_dir, graph, *, cancelled=None, timeout=3600, progr
     _check_cancel(cancelled)
     if progress:
         progress("内蔵エンジンとモデルを確認しています")
-    _preflight(api)
+    _preflight(api, graph)
     _check_cancel(cancelled)
     submitted = api.json("/prompt", {"prompt": graph})
     request_id = submitted.get("prompt_id") if isinstance(submitted, dict) else None
@@ -361,26 +381,38 @@ def verify_changing_video(path, expected_frames, *, ffmpeg=None, expected_size=N
 
 
 def standalone_text_video(prompt, destination, *, local_app_data=None, cache=None,
-                          cancelled=None, progress=None, cuda_uuid=None, **generation):
+                          cancelled=None, progress=None, cuda_uuid=None,
+                          model_id=DEFAULT_BACKEND, **generation):
     """Provisioning done separately; never downloads, adopts a server or substitutes a demo."""
-    graph = workflow(prompt, **generation)
+    from .video_backends import text_graph
+
+    if model_id not in TEXT_BACKENDS:
+        raise VideoEngineError(f"この動画モデルでは文章のみの入力に対応していません: {model_id}")
+    backend = BACKENDS[model_id]
+    graph = text_graph(model_id, prompt, **generation)
+    options = {} if model_id == DEFAULT_BACKEND else {"manifest": backend}
     _standalone_video(graph, destination, local_app_data=local_app_data, cache=cache,
-                      cancelled=cancelled, progress=progress, cuda_uuid=cuda_uuid)
+                      cancelled=cancelled, progress=progress, cuda_uuid=cuda_uuid, **options)
 
 
 def standalone_image_video(prompt, source, destination, *, minimum=(192, 192),
                            local_app_data=None, cache=None, cancelled=None,
-                           progress=None, cuda_uuid=None, **generation):
+                           progress=None, cuda_uuid=None, model_id=DEFAULT_BACKEND, **generation):
     """Experimental explicit entry point for image-conditioned video."""
     from .i2v_probe import image_conditioning_plan
 
+    if model_id not in IMAGE_BACKENDS:
+        raise VideoEngineError(f"この動画モデルでは画像入力に対応していません: {model_id}")
     _check_cancel(cancelled)
-    condition, graph = image_conditioning_plan(prompt, source, minimum=minimum, **generation)
+    options = {} if model_id == DEFAULT_BACKEND else {"model_id": model_id}
+    condition, graph = image_conditioning_plan(prompt, source, minimum=minimum, **options, **generation)
+    if options:
+        options = {"manifest": BACKENDS[model_id]}
     _standalone_video(graph, destination, condition=condition, local_app_data=local_app_data,
-                      cache=cache, cancelled=cancelled, progress=progress, cuda_uuid=cuda_uuid)
+                      cache=cache, cancelled=cancelled, progress=progress, cuda_uuid=cuda_uuid, **options)
 
 
-def _stage_condition(api, session, condition):
+def _stage_condition(api, session, condition, *, node="Wan22ImageToVideoLatent"):
     from .i2v_probe import CONDITION_FILE
     from .pngcodec import write_png
 
@@ -397,8 +429,7 @@ def _stage_condition(api, session, condition):
     if not isinstance(options, list) or CONDITION_FILE not in options:
         raise VideoEngineError("内蔵エンジンで元絵を読み込めません。")
     try:
-        optional = api.json("/object_info/Wan22ImageToVideoLatent")[
-            "Wan22ImageToVideoLatent"]["input"]["optional"]
+        optional = api.json("/object_info/" + node)[node]["input"]["optional"]
         start_image = optional["start_image"]
     except (KeyError, TypeError):
         start_image = None
@@ -407,7 +438,7 @@ def _stage_condition(api, session, condition):
 
 
 def _standalone_video(graph, destination, *, local_app_data, cache, cancelled,
-                      progress, cuda_uuid, condition=None):
+                      progress, cuda_uuid, condition=None, manifest=None):
     import shutil
     import tempfile
     from .atomic_output import atomic_output, publish_new_file
@@ -418,7 +449,7 @@ def _standalone_video(graph, destination, *, local_app_data, cache, cancelled,
     if progress:
         progress("モデルファイルを照合しています")
     try:
-        files = verify_video_files(cache, cancel=cancelled)
+        files = verify_video_files(cache, cancel=cancelled, **({} if manifest is None else {"manifest": manifest}))
     except ModelDownloadCancelled as exc:
         raise VideoCancelled("動画生成を中止しました。") from exc
     if any(item.status != "verified" for item in files):
@@ -429,11 +460,15 @@ def _standalone_video(graph, destination, *, local_app_data, cache, cancelled,
         session = Path(session)
         if progress:
             progress("MovieMaker専用のエンジンを起動しています")
-        with owned_engine(runtime_root=runtime, model_snapshot=snapshot_root(cache),
+        with owned_engine(runtime_root=runtime, model_snapshot=snapshot_root(cache, **({} if manifest is None else {"manifest": manifest})),
                           session_root=session, cancelled=cancelled, cuda_uuid=cuda_uuid) as api:
             if condition is not None:
                 _check_cancel(cancelled)
-                _stage_condition(api, session, condition)
+                image_node = graph["7"]["class_type"]
+                if image_node == "Wan22ImageToVideoLatent":
+                    _stage_condition(api, session, condition)
+                else:
+                    _stage_condition(api, session, condition, node=image_node)
             video = request_video(api, session / "output", graph,
                                   cancelled=cancelled, progress=progress)
         if progress:
