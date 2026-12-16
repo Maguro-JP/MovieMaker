@@ -1,6 +1,8 @@
 """ネイティブ編集画面の指示欄と、簡易動画とアプリ専用の動画AIエンジンの接続。"""
 from dataclasses import dataclass
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import threading
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -128,7 +130,17 @@ class InstructionJob(QThread):
                     if req.image_video:
                         # 文章モードの固定寸法を画像モードへ流用しない。
                         del options["width"], options["height"]
-                        standalone_image_video(req.prompt, source, tmp, **options)
+                        # The outer writer already reserved tmp with mkstemp.
+                        # The standalone image worker must publish to a new path,
+                        # then we replace only our own staging file. The final
+                        # user destination remains an exclusive publish in _commit.
+                        with TemporaryDirectory(prefix=".moviemaker-i2v-", dir=Path(tmp).parent) as folder:
+                            staged = Path(folder) / "result.mp4"
+                            standalone_image_video(req.prompt, source, staged, **options)
+                            self._check()
+                            if staged.stat().st_size == 0:
+                                raise RuntimeError("動画が空のため保存しません。")
+                            os.replace(staged, tmp)
                     else:
                         standalone_text_video(req.prompt, tmp, **options)
                     self._check()
