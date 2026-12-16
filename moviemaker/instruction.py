@@ -19,7 +19,8 @@ from .comfy_video import VideoCancelled, standalone_image_video, standalone_text
 from .frames import Frame
 from .i2v_probe import MAX_DIMENSION
 from .model_download_view import ModelDownloadView
-from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, HUNYUAN_I2V, IMAGE_BACKENDS, TEXT_BACKENDS
+from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, IMAGE_BACKENDS, TEXT_BACKENDS
+from .minimax_h3_candidate import MAX_SIDE as H3_MAX_SIDE, MINIMAX_H3_LOCAL
 
 
 @dataclass(frozen=True)
@@ -99,8 +100,9 @@ class InstructionJob(QThread):
                         size = reader.size()
                         if not size.isValid():
                             raise ValueError("元絵のPNGを読み込めません。")
-                        if max(size.width(), size.height()) > MAX_DIMENSION:
-                            raise ValueError(f"元絵は各辺{MAX_DIMENSION}pxまでです。縮小・切り抜きはしません。")
+                        bound = H3_MAX_SIDE if req.model_id == MINIMAX_H3_LOCAL else MAX_DIMENSION
+                        if max(size.width(), size.height()) > bound:
+                            raise ValueError(f"元絵は各辺{bound}pxまでです。縮小・切り抜きはしません。")
                         original = reader.read()
                         if original.isNull() or original.size() != size:
                             raise ValueError("元絵のPNGを読み込めません。")
@@ -295,7 +297,7 @@ class Instructions(QWidget):
         self.refresh_native_mode()
 
     def uses_image_video(self):
-        return self.native_video and (self.selected_model() == HUNYUAN_I2V or (
+        return self.native_video and (self.selected_model() in (IMAGE_BACKENDS - TEXT_BACKENDS) or (
             self.experimental_i2v and self.selected_model() == DEFAULT_BACKEND and self.image_option.isChecked()))
 
     def choose_ai(self):
@@ -330,9 +332,14 @@ class Instructions(QWidget):
         self.update_reference_controls()
         if image:
             self.mode.setText("AI動画 · " + MODEL_LABELS[model_id] + " · 画像と文章")
-            self.explanation.setText(
-                f"PNGを使用します（各辺{MAX_DIMENSION}pxまで）。元絵を伸縮・切り抜きせず、"
-                "入力の周囲だけ補います。生成後のフレームはモデルが描きます。")
+            if model_id == MINIMAX_H3_LOCAL:
+                self.explanation.setText(
+                    "PNGと文章から約5秒・音声付きの動画をローカルで作ります。"
+                    "元絵の周囲だけ補い、約103万画素の上限に収まらない画像は縮小せず拒否します。")
+            else:
+                self.explanation.setText(
+                    f"PNGを使用します（各辺{MAX_DIMENSION}pxまで）。元絵を伸縮・切り抜きせず、"
+                    "入力の周囲だけ補います。生成後のフレームはモデルが描きます。")
             self.update_ready()
             return
         self.mode.setText("AI動画 · 文章から生成")

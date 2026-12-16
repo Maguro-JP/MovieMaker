@@ -101,7 +101,8 @@ def _environment(base, session):
     return env
 
 
-def start_plan(*, runtime_root, model_snapshot, session_root, port, environment=None, cuda_uuid=None):
+def start_plan(*, runtime_root, model_snapshot, session_root, port, environment=None, cuda_uuid=None,
+               model_layout="split"):
     """明示したプライベートディレクトリとポートから起動情報を作る（起動はしない）。"""
     if type(port) is not int or not 1024 <= port <= 65535:
         raise ValueError("有効なローカルポートを指定してください。")
@@ -109,11 +110,12 @@ def start_plan(*, runtime_root, model_snapshot, session_root, port, environment=
     if not all(p.is_absolute() for p in (root, model, session)):
         raise ValueError("管理用の絶対パスを指定してください。")
     python, script = _verified_runtime(root)
-    layout = {"moviemaker": {"base_path": str(model),
-                             "diffusion_models": "split_files/diffusion_models",
-                             "text_encoders": "split_files/text_encoders",
-                             "vae": "split_files/vae"}}
-    if (model / "split_files" / "clip_vision").is_dir():
+    if model_layout not in ("split", "minimax-h3"):
+        raise ValueError("対応するモデル配置を確認できません。")
+    prefix = "" if model_layout == "minimax-h3" else "split_files/"
+    layout = {"moviemaker": {"base_path": str(model), **{
+        part: prefix + part for part in ("diffusion_models", "text_encoders", "vae")}}}
+    if model_layout == "split" and (model / "split_files" / "clip_vision").is_dir():
         layout["moviemaker"]["clip_vision"] = "split_files/clip_vision"
     model_config = json.dumps(layout, ensure_ascii=False, indent=2).encode("utf-8")
     arguments = (
