@@ -92,3 +92,17 @@ class NativeVideo(unittest.TestCase):
         with patch.object(view, "pause_at") as seek:
             button.click()
             seek.assert_called_once_with(1440)
+
+    def test_60fps(self):
+        from moviemaker.chat_video import request, sample, output_fps
+        from moviemaker.key_motion import video_timing
+        req = request(sample(),"10秒の待機","out.mp4",engine="ltx")
+        self.assertEqual(req.fps,60)
+        self.assertEqual(output_fps("30 FPS"),30)
+        with self.assertRaises(ValueError):
+            output_fps("59.94fps")
+        positions = list(video_timing(600,241))
+        self.assertEqual(len(positions),600)
+        self.assertEqual(positions[:4],[(0,0),(0,.4),(0,.8),(1,.2)])
+        self.assertEqual(positions[-1],(239,.6))
+        self.assertEqual(sum(t==0 for _,t in positions),120)

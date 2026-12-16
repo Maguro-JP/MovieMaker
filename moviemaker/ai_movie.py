@@ -135,18 +135,34 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         check()
         if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
             raise RuntimeError("生成した画像が不足しています。")
+        input_rate = f"{count if context or drawings or portrait else count-1}/{req.seconds}"
+        if not context and req.engine in ("wan22","ltx","vace","wan","vace_cpu") and req.fps*req.seconds > count-1:
+            target = req.fps * req.seconds
+            source = folder/"native"
+            source.mkdir()
+            paths = []
+            for i in range(count):
+                check()
+                frame = folder / f"{i:04d}.png"
+                paths.append(str(frame.rename(source/frame.name)))
+            stage("RIFE", f"モデル生成 {count-1} 枚＋終点 → {req.fps} fps・{target} 枚")
+            run_process([ai_python(), "-u", str(worker)], folder, check, notify,
+                        dict(engine="rife",folder=tmp,drawings=paths,size=req.size,count=target,video=True))
+            if not all((folder/f"{i:04d}.png").is_file() for i in range(target)):
+                raise RuntimeError("補間した動画のフレームが不足しています。")
+            count, input_rate = target, str(req.fps)
         w, h, rgb = read_png(str(folder / "0000.png"))
         if (w, h) != req.size:
             raise RuntimeError("AI の出力サイズが一致しません。")
         stage("動画化", f"{count} 枚から {req.seconds} 秒の映像を作っています。")
         frames = req.fps * req.seconds
         vf = f"framerate=fps={req.fps}:flags=0,tpad=stop_mode=clone:stop_duration=1"
-        if req.engine in ("wan22", "ltx", "vace", "vace_cpu", "rife", "portrait"):
+        if req.engine in ("wan", "wan22", "ltx", "vace", "vace_cpu", "rife", "portrait"):
             vf = f"fps={req.fps},tpad=stop_mode=clone:stop_duration=1"
         # Independent, constant-quantizer frames prevent a quality jump back to frame zero.
         quality = ["-qp", "1", "-g", "1"] if portrait else ["-crf", str(req.crf)]
         run_process([find_ffmpeg(), "-nostdin", "-v", "error", "-y",
-                     "-framerate", f"{count if context or drawings or portrait else count-1}/{req.seconds}", "-i", str(folder / "%04d.png"),
+                     "-framerate", input_rate, "-i", str(folder / "%04d.png"),
                      "-vf", vf, "-frames:v", str(frames), "-c:v", "libx264",
                      *quality, "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                      str(destination)], folder, check, stage)

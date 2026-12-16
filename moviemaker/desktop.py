@@ -722,7 +722,8 @@ class Editor(QMainWindow):
         if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
             from .chat_commands import match,bounded
             seconds = bounded(int(match(r"(\d+)秒",t) or 4),1,5,"動画の長さ")
-            self.start_instruction(Request(raw,None,seconds,24,save_suggestion(self._settings),
+            from .chat_video import output_fps
+            self.start_instruction(Request(raw,None,seconds,output_fps(raw),save_suggestion(self._settings),
                                            size=(640,360),engine="wan",model_path=model_path))
             return ""
         if not edit and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
@@ -1226,6 +1227,10 @@ class Editor(QMainWindow):
         model = Path(req.model_path).stem if req.model_path else req.engine
         self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}")
         self._instruction_job = InstructionJob(req, self)
+        if req.engine in ("wan","vace","wan22","ltx"):
+            native = 16 if req.engine in ("wan","vace") else 24
+            mode = "（RIFEで中間フレームを生成）" if req.fps>native else ""
+            self.conversation.post(f"モデル生成 {native} fps → 出力 {req.fps} fps・{req.seconds*req.fps} 枚"+mode)
         self._idle_warning = ""
         self._instruction_job.stage.connect(self._instruction_stage)
         self._instruction_job.poster.connect(self._instruction_poster)

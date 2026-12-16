@@ -10,6 +10,15 @@ def render(folder, engine="tha3"):
     example = Path(__file__).resolve().parents[1]/"examples"/"idle"
     ref = example/"03-fox.png"
     plan = MotionPlan.load(example/"idle.motion.json",sha256(ref.read_bytes()).hexdigest())
+    if engine=="ltx":
+        from moviemaker.ai_movie import generate
+        from moviemaker.instruction import Request
+        from moviemaker.wan_idle import FOX
+        out = folder/"idle.mp4"
+        req = Request(FOX,None,10,60,str(out),size=(512,768),engine="ltx",
+                      reference=str(ref),anchor=True,seed=41)
+        generate(req,out,lambda:None,print)
+        return out
     if engine=="wan22":
         import json
         from moviemaker.story import wan_idle_take
@@ -28,7 +37,7 @@ def render(folder, engine="tha3"):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out",type=Path,default=Path("review"))
-    parser.add_argument("--engine",choices=("tha3","breeze","wan22"),default="tha3")
+    parser.add_argument("--engine",choices=("tha3","breeze","wan22","ltx"),default="tha3")
     parser.add_argument("--inspect",type=Path,help="Check an existing fox idle MP4 without rendering")
     args = parser.parse_args()
     args.out.mkdir(parents=True,exist_ok=True)
