@@ -21,7 +21,7 @@ from .comfy_video import VideoCancelled, standalone_image_video, standalone_text
 from .frames import Frame
 from .i2v_probe import MAX_DIMENSION
 from .model_download_view import ModelDownloadView
-from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, IMAGE_BACKENDS, TEXT_BACKENDS
+from .video_backends import BACKENDS, DEFAULT_BACKEND, MODEL_LABELS, IMAGE_BACKENDS, TEXT_BACKENDS, WAN21_T2V, WAN21_PROFILE
 from .minimax_h3_candidate import MAX_SIDE as H3_MAX_SIDE, MINIMAX_H3_LOCAL, MINIMAX_H3_TEXT
 
 
@@ -362,6 +362,13 @@ class Instructions(QWidget):
             return
         if model_id != DEFAULT_BACKEND:
             self.mode.setText("AI動画 · " + MODEL_LABELS[model_id])
+            if model_id == WAN21_T2V:
+                p = WAN21_PROFILE
+                self.explanation.setText(
+                    f"元絵は不要です。{p['width']}×{p['height']}、{p['fps']} fps、"
+                    f"{p['frames']}フレームの動画をローカルで作ります。")
+                self.update_ready()
+                return
             self.explanation.setText(
                 "元絵は不要です。約5秒・音声付きの動画をローカルで作ります。"
                 if model_id == MINIMAX_H3_TEXT else
