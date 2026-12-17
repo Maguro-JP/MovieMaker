@@ -119,6 +119,12 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             config["reference"] = str(Path(req.reference).resolve())
         stage("AI", "生成環境を起動しています。初回はモデルを取得します。")
         worker = Path(__file__).with_name("generate_ai.py")
+        needs_rife = not context and req.engine in ("wan22","ltx","vace","wan","vace_cpu") and req.fps*req.seconds > count-1
+        if needs_rife:
+            check()
+            stage("RIFE", "動画生成前に補間モデルを確認しています。")
+            run_process([ai_python(), "-u", str(worker)], folder, check, stage,
+                        dict(engine="rife", phase="preflight"))
         def notify(title, detail):
             if title == "preview":
                 if preview:
@@ -136,7 +142,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
             raise RuntimeError("生成した画像が不足しています。")
         input_rate = f"{count if context or drawings or portrait else count-1}/{req.seconds}"
-        if not context and req.engine in ("wan22","ltx","vace","wan","vace_cpu") and req.fps*req.seconds > count-1:
+        if needs_rife:
             target = req.fps * req.seconds
             source = folder/"native"
             source.mkdir()

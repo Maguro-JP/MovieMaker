@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -28,6 +29,40 @@ class GenerationOptionsTest(unittest.TestCase):
             self.assertEqual(frame_count("wan", seconds) % 4, 1)
         with self.assertRaises(ValueError):
             frame_count("unknown", 1)
+
+    def test_rife_setup_failure_stops_before_generation_at_60fps(self):
+        with tempfile.TemporaryDirectory() as root:
+            reference = Path(root) / "reference.png"
+            output = Path(root) / "out.mp4"
+            reference.touch()
+            for engine in ("ltx", "wan22", "wan", "vace", "vace_cpu"):
+                with self.subTest(engine=engine):
+                    req = SimpleNamespace(source=None, reference=str(reference), engine=engine,
+                                          seconds=2, fps=60, density=4, prompt="idle",
+                                          size=(64, 64), motion=1, seed=1)
+                    calls = []
+                    def worker(args, folder, check, stage, config):
+                        calls.append((config["engine"], config.get("phase")))
+                        raise RuntimeError("補間モデルが取得できません")
+                    with patch("moviemaker.ai_movie.ai_python", return_value="python"), \
+                         patch("moviemaker.ai_movie.run_process", side_effect=worker):
+                        with self.assertRaisesRegex(RuntimeError, "補間モデルが取得できません"):
+                            generate(req, output, lambda: None, lambda *_: None)
+                    self.assertEqual(calls, [("rife", "preflight")])
+                    self.assertFalse(output.exists())
+
+    def test_native_24fps_does_not_wait_for_rife(self):
+        with tempfile.TemporaryDirectory() as root:
+            reference = Path(root) / "reference.png"
+            reference.touch()
+            req = SimpleNamespace(source=None, reference=str(reference), engine="ltx",
+                                  seconds=2, fps=24, density=4, prompt="idle",
+                                  size=(64, 64), motion=1, seed=1)
+            with patch("moviemaker.ai_movie.ai_python", return_value="python"), \
+                 patch("moviemaker.ai_movie.run_process", side_effect=RuntimeError("モデル側")) as worker:
+                with self.assertRaisesRegex(RuntimeError, "モデル側"):
+                    generate(req, Path(root) / "out.mp4", lambda: None, lambda *_: None)
+            self.assertEqual(worker.call_args.args[-1]["engine"], "ltx")
 
 
 @unittest.skipUnless(Instructions, "PySide6 required")
