@@ -10,6 +10,7 @@ class CatalogEntry:
     summary: str
     source: str | None = None
     revision: str | None = None
+    model_id: str | None = None
 
 
 ENTRIES = (
@@ -25,11 +26,15 @@ ENTRIES = (
     CatalogEntry("動画生成（テキスト／画像→動画）", "Wan 2.2 TI2V 5B", "MovieMaker未検証",
                  "この配布元の3ファイルは単体形式です。チャットの直接生成には別途 Diffusers 形式一式が必要です。GPU での生成は未検証です。",
                  "https://huggingface.co/Comfy-Org/Wan-2.2",
-                 "5df3a4a3ed0628002308022198249dbbbd045d09"),
+                 "5df3a4a3ed0628002308022198249dbbbd045d09", "wan22-files"),
     CatalogEntry("AI 作画と補間", "SD-Turbo", "CPU で生成可能",
                  "「AI で動画を作る」から利用できます。初回は日本語の翻訳モデルを含め約 2.7 GB。構図の変化を滑らかにつなぎます。",
                  "https://huggingface.co/stabilityai/sd-turbo"),
     CatalogEntry("動画生成（テキスト／画像→動画）", "LTX-2.5", "新しい候補・MovieMaker未検証",
                  "2026年8月公開。メーカーのWindows用ランタイムではFP8対応GPUでVRAM約9 GiBからですが、約72 GBのモデル一式と別の条件があります。配布元の利用条件への同意が必要です。",
                  "https://huggingface.co/Lightricks/LTX-2.5"),
+    CatalogEntry("動画生成（画像→動画）", "LTX-Video 0.9.5 (Diffusers)", "取得候補・GPU未検証",
+                 "LTX-2.5とは別の2Bモデルです。参照画像が必要です。取得後に選択できます。Windows GPUでの生成は未検証です。",
+                 "https://huggingface.co/Lightricks/LTX-Video-0.9.5/tree/e58e28c39631af4d1468ee57a853764e11c1d37e",
+                 "e58e28c39631af4d1468ee57a853764e11c1d37e", "ltx-diffusers"),
 )

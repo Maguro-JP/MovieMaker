@@ -13,15 +13,19 @@ def inputs(image, config):
 
 def infer(config,image,prompt,stage):
     import torch
-    if config.get("anchor"):
+    managed = config.get("model_profile") == "ltx-0.9.5"
+    if managed or config.get("anchor"):
         from diffusers import LTXConditionPipeline as Pipeline
-        stage("LTX-Video","待機動作の開始と終了に資料絵を指定します")
+        if config.get("anchor"):
+            stage("LTX-Video","待機動作の開始と終了に資料絵を指定します")
     else:
         from diffusers import LTXImageToVideoPipeline as Pipeline
     from wan_idle import condition, NEGATIVE
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise ValueError("LTX-Video には BF16 対応 NVIDIA GPU が必要です。")
     local = os.getenv("MOVIEMAKER_LTX")
+    if managed and not local:
+        raise ValueError("管理対象の LTX-Video 0.9.5 が見つかりません。")
     if local and not (Path(local)/"model_index.json").is_file():
         raise ValueError("MOVIEMAKER_LTX に Diffusers 形式のフォルダーを指定してください。")
     stage("LTX-Video","モデルを準備しています")
@@ -36,11 +40,13 @@ def infer(config,image,prompt,stage):
         stage("LTX-Video",f"{index+1} / 50")
         return args
 
+    # Upstream recommendations for timestep-aware, non-distilled LTX variants.
+    preset = dict(decode_timestep=0.05, image_cond_noise_scale=0.025, guidance_scale=5.0) if managed else {}
     w,h = config["size"]
     frames = pipe(**inputs(condition(image,(w,h)),config),prompt=prompt,negative_prompt=NEGATIVE,
                   width=w,height=h,num_frames=config["count"],frame_rate=24,
                   num_inference_steps=50,callback_on_step_end=progress,
-                  generator=torch.Generator("cpu").manual_seed(config["seed"]),output_type="pil").frames[0]
+                  generator=torch.Generator("cpu").manual_seed(config["seed"]),output_type="pil",**preset).frames[0]
     if len(frames)!=config["count"]:
         raise ValueError("LTX の生成枚数が指定と一致しません。")
     return frames

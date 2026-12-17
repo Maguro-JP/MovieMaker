@@ -40,6 +40,18 @@ def identify(folder):
 
 def configure(config, env):
     path = config.get("model_path")
+    profile = config.get("model_profile")
+    if profile:
+        from .ltx_model_store import require_complete, snapshot_root
+        root = Path(path).resolve() if path else None
+        if (profile != "ltx-0.9.5" or config.get("engine") != "ltx"
+                or root is None or len(root.parents) < 3
+                or root != snapshot_root(root.parents[2])):
+            raise ValueError("管理対象の LTX-Video 0.9.5 の選択を確認してください。")
+        try:
+            require_complete(root)
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(str(exc)) from exc
     if path:
         engine = identify(path)
         if engine != config["engine"]:
