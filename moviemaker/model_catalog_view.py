@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushBu
 
 from .model_catalog import ENTRIES
 from .model_paths import shared_hub_dir
-from .model_download_view import ModelDownloadView, ltx_profile
+from .model_download_view import ModelDownloadView, ltx_profile, wan22_diffusers_profile
 from .video_preflight import describe, inspect_nvidia
 
 
@@ -93,7 +93,7 @@ class ModelCatalogView(QDialog):
         self.status.setText(entry.availability)
         self.details.setText(entry.summary)
         self.source.setEnabled(entry.source is not None)
-        self.download.setEnabled(entry.model_id in {"wan22-files", "ltx-diffusers"})
+        self.download.setEnabled(entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers"})
 
     def open_download(self):
         row = self.entries.currentRow()
@@ -104,7 +104,10 @@ class ModelCatalogView(QDialog):
             ModelDownloadView(self).exec()
         elif entry.model_id == "ltx-diffusers":
             dialog = ModelDownloadView(self, profile=ltx_profile())
-            self.parent()._select_from_verified_dialog(dialog, "ltx")
+            self.parent()._select_from_verified_dialog(dialog, "ltx", "ltx-0.9.5")
+        elif entry.model_id == "wan22-diffusers":
+            dialog = ModelDownloadView(self, profile=wan22_diffusers_profile())
+            self.parent()._select_from_verified_dialog(dialog, "wan22", "wan22-diffusers")
 
     def open_source(self):
         row = self.entries.currentRow()
