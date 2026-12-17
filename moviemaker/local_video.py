@@ -48,6 +48,9 @@ def configure(config, env):
         elif profile == "wan22-diffusers":
             from . import wan22_model_store as store
             expected = "wan22"
+        elif profile == "vace13-diffusers":
+            from . import vace_model_store as store
+            expected = "vace"
         else:
             raise ValueError("管理対象のモデルの選択を確認してください。")
         root = Path(path).resolve() if path else None
@@ -65,3 +68,6 @@ def configure(config, env):
         env[ENV_KEYS[engine]] = str(Path(path).resolve())
         if profile == "wan22-diffusers":
             env["HF_HUB_OFFLINE"] = "1"
+        elif profile == "vace13-diffusers":
+            env["HF_HUB_OFFLINE"] = "1"
+            env["MOVIEMAKER_VACE_LOCAL_ONLY"] = "1"

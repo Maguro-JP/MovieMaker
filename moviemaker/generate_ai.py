@@ -150,9 +150,12 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
             prompt = "The character in the reference image. " + prompt
         prompt += ". Continuous motion, one uninterrupted shot."
     stage("Wan 2.1", f"{model} を準備しています")
+    local = ({"local_files_only": True} if pipeline is not WanPipeline and
+             os.environ.get("MOVIEMAKER_VACE_LOCAL_ONLY") == "1" else {})
     vae = AutoencoderKLWan.from_pretrained(model, subfolder="vae", torch_dtype=torch.float32,
-                                           use_safetensors=True)
-    pipe = pipeline.from_pretrained(model, vae=vae, torch_dtype=torch.bfloat16, use_safetensors=True)
+                                           use_safetensors=True, **local)
+    pipe = pipeline.from_pretrained(model, vae=vae, torch_dtype=torch.bfloat16,
+                                    use_safetensors=True, **local)
     pipe.enable_model_cpu_offload()
     pipe.vae.enable_tiling()
     pipe.set_progress_bar_config(disable=True)
