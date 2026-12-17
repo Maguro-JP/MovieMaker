@@ -1,6 +1,7 @@
 """End-to-end cache installation with tiny streams; never downloads production models."""
 from contextlib import contextmanager
 import hashlib
+import json
 import io
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from moviemaker import video_model_store as m
+from moviemaker.local_video import configure, identify
 
 
 class StoreTest(unittest.TestCase):
@@ -253,3 +255,78 @@ class ManifestTest(unittest.TestCase):
             self.assertFalse(m._allowed_https(url), url)
         with self.assertRaises(ValueError):
             m.ModelFile("../escape.safetensors", 1, "0" * 64)
+
+
+class LtxShards(unittest.TestCase):
+    def setUp(self):
+        self.root=Path(self.enterContext(TemporaryDirectory()))
+        for c in ("tokenizer","scheduler","transformer","text_encoder","vae"):
+            (self.root/c).mkdir()
+        self.kind("LTXPipeline","LTXVideoTransformer3DModel")
+        for c,s in (("transformer","diffusion_pytorch_model"),("text_encoder","model"),("vae","diffusion_pytorch_model")):
+            (self.root/c/(s+".safetensors")).write_bytes(b"x")
+
+    def kind(self,p,t):
+        (self.root/"model_index.json").write_text(json.dumps({"_class_name":p}))
+        (self.root/"transformer/config.json").write_text(json.dumps({"_class_name":t,"in_channels":48}))
+
+    def shards(self, component, stem, count):
+        folder=self.root/component
+        (folder/(stem+".safetensors")).unlink()
+        names=[f"{stem}-{i:05}-of-{count:05}.safetensors" for i in range(1,count+1)]
+        for n in names: (folder/n).write_bytes(b"x")
+        index=folder/(stem+".safetensors.index.json")
+        index.write_text(json.dumps({"weight_map":dict(zip(map(str,range(count)),names))}))
+        return folder,index,names
+
+    def test_unsharded_and_worker_env(self):
+        self.assertEqual(identify(self.root),"ltx")
+        env={}
+        configure({"engine":"ltx","model_path":str(self.root)},env)
+        self.assertEqual(env,{"MOVIEMAKER_LTX":str(self.root.resolve())})
+
+    def test_complete_official_layout(self):
+        self.shards("transformer","diffusion_pytorch_model",2)
+        self.shards("text_encoder","model",4)
+        self.assertEqual(identify(self.root),"ltx")
+
+    def test_missing_transformer(self):
+        d,_,n=self.shards("transformer","diffusion_pytorch_model",2)
+        (d/n[-1]).unlink()
+        with self.assertRaisesRegex(ValueError,"transformer"): identify(self.root)
+
+    def test_empty_text_encoder(self):
+        d,_,n=self.shards("text_encoder","model",4)
+        (d/n[-1]).write_bytes(b"")
+        with self.assertRaisesRegex(ValueError,"text_encoder"): identify(self.root)
+
+    def test_index_omits_ordinal(self):
+        _,index,n=self.shards("text_encoder","model",4)
+        index.write_text(json.dumps({"weight_map":{"x":n[0],"y":n[-1]}}))
+        with self.assertRaisesRegex(ValueError,"text_encoder"): identify(self.root)
+
+    def test_bad_shard_name(self):
+        _,index,n=self.shards("transformer","diffusion_pytorch_model",2)
+        index.write_text(json.dumps({"weight_map":{"x":n[0],"y":"../"+n[-1]}}))
+        with self.assertRaisesRegex(ValueError,"transformer"): identify(self.root)
+
+    def test_index_missing(self):
+        _,index,_=self.shards("text_encoder","model",4)
+        index.unlink()
+        with self.assertRaisesRegex(ValueError,"text_encoder"): identify(self.root)
+
+    def test_bad_index_types(self):
+        _,index,_=self.shards("text_encoder","model",4)
+        for payload in ("", "[]", '{"weight_map":{}}', '{"weight_map":{"x":[]}}'):
+            with self.subTest(payload=payload):
+                index.write_text(payload)
+                with self.assertRaisesRegex(ValueError,"text_encoder"): identify(self.root)
+
+    def test_other_engines_unchanged(self):
+        for pipeline, transformer, engine in (
+             ("WanPipeline","WanTransformer3DModel","wan22"),
+             ("WanVACEPipeline","WanVACETransformer3DModel","vace")):
+            self.kind(pipeline,transformer)
+            (self.root/"text_encoder/model.safetensors.index.json").write_text("bad")
+            self.assertEqual(identify(self.root),engine)
+
