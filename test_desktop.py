@@ -46,6 +46,33 @@ class TestDesktop(unittest.TestCase):
             ("最初", (240, 12, 22)), ("中間", (8, 170, 32)), ("最後", (25, 30, 244)),
         )]
 
+    def test_chat_video_duration_is_validated_before_starting(self):
+        self.w.artwork = self.paths[0]
+        for engine, limit in (("wan",5),("wan22",5),("vace",5),("ltx",10)):
+            self.w.video_mode.setCurrentIndex(self.w.video_mode.findData(engine))
+            for prompt, expected in (
+                ("待機 -2秒",None), ("待機 − 2秒",None), ("待機 －２秒",None),
+                ("待機 2.5秒",None), ("待機 ２．５秒",None),
+                ("待機 0秒",None), (f"待機 {limit+1}秒",None),
+                ("待機",4), ("待機 ２ 秒・30fps",2),
+                (f"待機 {limit}秒",limit), ("待機 2秒、3秒",2),
+            ):
+                with self.subTest(engine=engine,prompt=prompt):
+                    with patch.object(self.w,"start_instruction") as start, \
+                            patch.object(self.w.conversation,"post",wraps=self.w.conversation.post) as post:
+                        self.w.chat.input.setPlainText(prompt)
+                        self.w.chat.send()
+                    if expected is None:
+                        start.assert_not_called()
+                        self.assertEqual(post.call_count,2)
+                        self.assertRegex(post.call_args.args[0],r"秒数は整数|1〜\d+秒")
+                    else:
+                        start.assert_called_once()
+                        req = start.call_args.args[0]
+                        self.assertEqual((req.engine,req.seconds),(engine,expected))
+                        if "30fps" in prompt:
+                            self.assertEqual(req.fps,30)
+
     def _close(self):
         self.w.dirty = False
         self.w.close()
