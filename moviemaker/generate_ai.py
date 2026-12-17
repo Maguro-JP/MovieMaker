@@ -184,6 +184,11 @@ def main(config):
         draw(config,stage,translate,turbo_model)
         return
     if config["engine"] == "rife":
+        if config.get("phase") == "preflight":
+            import onnxruntime  # Check the same Python environment as interpolation.
+            from key_motion import model_path
+            model_path()
+            return
         from key_motion import draw
         draw(config, stage)
         return
