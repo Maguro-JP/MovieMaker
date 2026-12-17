@@ -17,6 +17,7 @@ try:
     from moviemaker.model_catalog_view import ModelCatalogView
     from moviemaker.model_download_view import ModelDownloadView
     from test_ltx_catalog import LtxCatalogTest  # included by the existing desktop PR suite
+    from test_wan22_catalog import WanCatalogTest
 except ModuleNotFoundError as exc:
     if exc.name != "PySide6":
         raise
@@ -95,9 +96,9 @@ class TestModelDownload(unittest.TestCase):
         with patch("moviemaker.model_catalog_view.ModelDownloadView") as expected:
             for row, entry in enumerate(ENTRIES):
                 catalog.entries.setCurrentRow(row)
-                supported = entry.model_id in {"wan22-files", "ltx-diffusers"}
+                supported = entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers"}
                 self.assertEqual(catalog.download.isEnabled(), supported)
-                if entry.model_id != "ltx-diffusers":
+                if entry.model_id not in {"ltx-diffusers", "wan22-diffusers"}:
                     catalog.download.click()
             expected.assert_called_once_with(catalog)
             expected.return_value.exec.assert_called_once()

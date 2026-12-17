@@ -653,12 +653,14 @@ class Editor(QMainWindow):
             self.conversation.post(str(exc))
             return False
         self.add_native_option(engine,path)
-        managed = set(self._settings.value("video/managedLtx095", [], type=list))
-        if profile == "ltx-0.9.5":
-            managed.add(path)
-        elif path in managed:
-            managed.remove(path)
-        self._settings.setValue("video/managedLtx095", sorted(managed))
+        for profile_id, setting in (("ltx-0.9.5", "video/managedLtx095"),
+                                    ("wan22-diffusers", "video/managedWan22")):
+            managed = set(self._settings.value(setting, [], type=list))
+            if profile == profile_id:
+                managed.add(path)
+            else:
+                managed.discard(path)
+            self._settings.setValue(setting, sorted(managed))
         key = "native:"+path
         self.video_mode.setCurrentIndex(self.video_mode.findData(key))
         self._settings.setValue("video/nativeSelected",key)
@@ -666,11 +668,11 @@ class Editor(QMainWindow):
         self.conversation.post("モデルを選択しました。"+self.video_mode.currentText())
         return True
 
-    def _select_from_verified_dialog(self, dialog, expected_engine):
+    def _select_from_verified_dialog(self, dialog, expected_engine, profile):
         # The worker returns the exact directory it checked, not a recomputed path.
         if dialog.exec() != dialog.DialogCode.Accepted or dialog.selected_folder is None:
             return False
-        return self._select_native_video_folder(dialog.selected_folder, expected_engine, profile="ltx-0.9.5")
+        return self._select_native_video_folder(dialog.selected_folder, expected_engine, profile=profile)
 
 
     def repeat_video(self):
@@ -721,8 +723,11 @@ class Editor(QMainWindow):
             self.rate_note.setText("THA3 は 24 fps 固定。出力設定は動画モデルで有効です。")
 
     def _model_profile(self, engine, path):
-        managed = self._settings.value("video/managedLtx095", [], type=list)
-        return "ltx-0.9.5" if engine == "ltx" and path in managed else ""
+        profile, setting = {
+            "ltx": ("ltx-0.9.5", "video/managedLtx095"),
+            "wan22": ("wan22-diffusers", "video/managedWan22"),
+        }.get(engine, ("", None))
+        return profile if setting and path in self._settings.value(setting, [], type=list) else ""
 
     def video_backend(self):
         mode = self.video_mode.currentData()

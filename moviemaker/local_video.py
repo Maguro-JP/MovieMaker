@@ -42,14 +42,20 @@ def configure(config, env):
     path = config.get("model_path")
     profile = config.get("model_profile")
     if profile:
-        from .ltx_model_store import require_complete, snapshot_root
+        if profile == "ltx-0.9.5":
+            from . import ltx_model_store as store
+            expected = "ltx"
+        elif profile == "wan22-diffusers":
+            from . import wan22_model_store as store
+            expected = "wan22"
+        else:
+            raise ValueError("管理対象のモデルの選択を確認してください。")
         root = Path(path).resolve() if path else None
-        if (profile != "ltx-0.9.5" or config.get("engine") != "ltx"
-                or root is None or len(root.parents) < 3
-                or root != snapshot_root(root.parents[2])):
-            raise ValueError("管理対象の LTX-Video 0.9.5 の選択を確認してください。")
+        if (config.get("engine") != expected or root is None or len(root.parents) < 3
+                or root != store.snapshot_root(root.parents[2])):
+            raise ValueError("管理対象のモデルの保存先を確認してください。")
         try:
-            require_complete(root)
+            store.require_complete(root)
         except (OSError, RuntimeError) as exc:
             raise ValueError(str(exc)) from exc
     if path:
@@ -57,3 +63,5 @@ def configure(config, env):
         if engine != config["engine"]:
             raise ValueError("選択したモデルの種類が変わっています。登録し直してください。")
         env[ENV_KEYS[engine]] = str(Path(path).resolve())
+        if profile == "wan22-diffusers":
+            env["HF_HUB_OFFLINE"] = "1"

@@ -38,8 +38,8 @@ def wan_profile():
         return sum(f.status == "verified" for f in store.verify_video_files(cache, **kwargs))
 
     return DownloadProfile(
-        title="Wan 2.2 TI2V 5B",
-        description="文章だけ・画像からの動画生成に使うモデルです。"
+        title="Wan 2.2 TI2V 5B (Comfy用)",
+        description="Comfy用の単体ファイルです。MovieMakerのチャットでは直接使えません。"
                     "ここで取得するのはモデルだけで、MovieMakerのAI動画はまだ動作確認済みになりません。",
         revision=store.REVISION,
         total_bytes=store.TOTAL_BYTES,
@@ -69,6 +69,26 @@ def ltx_profile():
                            ltx.REVISION, ltx.TOTAL_BYTES, len(ltx._FILES), ltx.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
                            ltx.verified_root, terms, "https://huggingface.co/google/t5-v1_1-xxl")
+
+
+def wan22_diffusers_profile():
+    from . import wan22_model_store as model
+
+    def download(**kwargs):
+        model.download(**kwargs)
+        return len(model._FILES)
+
+    def verify(cache, **kwargs):
+        root = model.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in model._FILES)
+
+    source = f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}"
+    return DownloadProfile("Wan 2.2 TI2V 5B (Diffusers)",
+                           "チャット用の一式です。参照画像が必要です。日本語入力には別途取得済みの翻訳モデルが必要です。GPU生成は未検証です。",
+                           model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
+                           download, verify, "配布元の利用条件・保存先・通信量を確認しました",
+                           model.verified_root, source)
 
 
 class Transfer(QThread):
