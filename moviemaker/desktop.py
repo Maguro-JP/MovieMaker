@@ -654,7 +654,8 @@ class Editor(QMainWindow):
             return False
         self.add_native_option(engine,path)
         for profile_id, setting in (("ltx-0.9.5", "video/managedLtx095"),
-                                    ("wan22-diffusers", "video/managedWan22")):
+                                    ("wan22-diffusers", "video/managedWan22"),
+                                    ("vace13-diffusers", "video/managedVace13")):
             managed = set(self._settings.value(setting, [], type=list))
             if profile == profile_id:
                 managed.add(path)
@@ -726,6 +727,7 @@ class Editor(QMainWindow):
         profile, setting = {
             "ltx": ("ltx-0.9.5", "video/managedLtx095"),
             "wan22": ("wan22-diffusers", "video/managedWan22"),
+            "vace": ("vace13-diffusers", "video/managedVace13"),
         }.get(engine, ("", None))
         return profile if setting and path in self._settings.value(setting, [], type=list) else ""
 
