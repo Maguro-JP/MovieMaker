@@ -6,12 +6,16 @@ import threading
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
-    QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
-    QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit,
+    QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video
 from .pipeline import make_animation
+from .presets import (
+    DEFAULT_PRESET, preset_names, resolve_preset, resolve_subject_profile,
+    subject_profile_names,
+)
 from .save_location import selected_mp4
 
 
@@ -22,6 +26,33 @@ class Request:
     seconds: int
     fps: int
     destination: str
+    width: int = 320
+    height: int = 180
+    quality: str = DEFAULT_PRESET
+    subject: str | None = None
+
+
+# 品質・題材の選択肢の表示名。プリセットの名前そのものは presets.py が
+# 正で、ここは画面に出す言葉だけを持つ。
+QUALITY_LABELS = {"fast": "速い", "standard": "標準", "high": "高画質"}
+SUBJECT_LABELS = {"person": "人物"}
+
+# 画角の選択肢と、題材未指定のときの生成サイズの長辺（従来の 320x180 の
+# 長辺）。題材を選ぶと、その題材プロファイルの gen_long_side が長辺に
+# なる。幅・高さを手で変えたら「カスタム」になり、そちらが優先する
+# （presets.py の「個別指定があればそちらが優先する」と同じ扱い）。
+ASPECTS = ((16, 9), (4, 3), (9, 16), (1, 1))
+BASE_LONG_SIDE = 320
+
+
+def size_for_aspect(ratio, long_side):
+    """画角と長辺から、偶数の (幅, 高さ) を返す（yuv420p の都合）。"""
+    rw, rh = ratio
+    if rw >= rh:
+        width, height = long_side, round(long_side * rh / rw)
+    else:
+        width, height = round(long_side * rw / rh), long_side
+    return width - width % 2, height - height % 2
 
 
 class Stopped(Exception):
@@ -76,9 +107,12 @@ class InstructionJob(QThread):
             def build(tmp):
                 self._check()
                 self.stage.emit("準備", "元絵と指示を確認しています。")
+                preset = resolve_preset(req.quality)
                 result = make_animation(req.prompt, tmp, source_path=req.source,
                                         seconds=req.seconds, fps=req.fps,
-                                        width=320, height=180, on_stage=self._stage,
+                                        width=req.width, height=req.height,
+                                        crf=preset["crf"],
+                                        on_stage=self._stage,
                                         preserve_source_size=True)
                 self._check()
                 self.stage.emit("確認", "書き出した動画をデコードしています。")
@@ -109,6 +143,7 @@ class Instructions(QWidget):
         super().__init__()
         self.output_suggestion = output_suggestion or (lambda: "MovieMaker.mp4")
         self.reference = None
+        self._applying_size = False
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -159,6 +194,50 @@ class Instructions(QWidget):
         timing.addWidget(QLabel("fps"), 1, 0)
         timing.addWidget(self.fps, 1, 1)
         body.addLayout(timing)
+        choices = QGridLayout()
+        self.quality = QComboBox()
+        self.quality.setAccessibleName("品質プリセット")
+        for name in preset_names():
+            self.quality.addItem(QUALITY_LABELS.get(name, name), name)
+        self.quality.setCurrentIndex(self.quality.findData(DEFAULT_PRESET))
+        self.subject = QComboBox()
+        self.subject.setAccessibleName("題材プリセット")
+        self.subject.addItem("指定なし", None)
+        for name in subject_profile_names():
+            self.subject.addItem(SUBJECT_LABELS.get(name, name), name)
+        self.subject.currentIndexChanged.connect(self._on_subject_changed)
+        self.aspect = QComboBox()
+        self.aspect.setAccessibleName("画角")
+        for ratio in ASPECTS:
+            label = f"{ratio[0]}:{ratio[1]}"
+            self.aspect.addItem(label, label)
+        self.aspect.addItem("カスタム", None)
+        self.aspect.currentIndexChanged.connect(self._on_aspect_changed)
+        self.width = QSpinBox()
+        self.width.setAccessibleName("動画の幅")
+        self.width.setRange(16, 4096)
+        self.width.setSingleStep(2)
+        self.width.setValue(320)
+        self.width.setSuffix(" px")
+        self.height = QSpinBox()
+        self.height.setAccessibleName("動画の高さ")
+        self.height.setRange(16, 4096)
+        self.height.setSingleStep(2)
+        self.height.setValue(180)
+        self.height.setSuffix(" px")
+        self.width.valueChanged.connect(self._on_size_edited)
+        self.height.valueChanged.connect(self._on_size_edited)
+        choices.addWidget(QLabel("品質"), 0, 0)
+        choices.addWidget(self.quality, 0, 1)
+        choices.addWidget(QLabel("題材"), 1, 0)
+        choices.addWidget(self.subject, 1, 1)
+        choices.addWidget(QLabel("画角"), 2, 0)
+        choices.addWidget(self.aspect, 2, 1)
+        choices.addWidget(QLabel("幅"), 3, 0)
+        choices.addWidget(self.width, 3, 1)
+        choices.addWidget(QLabel("高さ"), 4, 0)
+        choices.addWidget(self.height, 4, 1)
+        body.addLayout(choices)
         body.addStretch()
         scroll.setWidget(contents)
         outer.addWidget(scroll, 1)
@@ -202,9 +281,46 @@ class Instructions(QWidget):
         self.mode.setText("モデル不要 · 簡易アニメ")
         self.explanation.setText("色や動きなどを簡易な図形で表現します。動画AI生成ではありません。")
 
+    def _long_side(self):
+        subject = self.subject.currentData()
+        if subject is not None:
+            return resolve_subject_profile(subject)["gen_long_side"]
+        return BASE_LONG_SIDE
+
+    def _apply_aspect(self):
+        data = self.aspect.currentData()
+        if data is None:
+            return
+        ratio = tuple(int(part) for part in data.split(":"))
+        width, height = size_for_aspect(ratio, self._long_side())
+        self._applying_size = True
+        try:
+            self.width.setValue(width)
+            self.height.setValue(height)
+        finally:
+            self._applying_size = False
+
+    def _on_aspect_changed(self, _index):
+        self._apply_aspect()
+
+    def _on_subject_changed(self, _index):
+        # 題材の生成サイズは、画角で大きさを決めている間だけ効く。
+        # 幅・高さを手で決めた（カスタム）ときは、そちらを優先する。
+        self._apply_aspect()
+
+    def _on_size_edited(self, _value):
+        if self._applying_size:
+            return
+        custom = self.aspect.findData(None)
+        if self.aspect.currentIndex() != custom:
+            self.aspect.setCurrentIndex(custom)
+
     def choose_output(self):
         prompt = self.prompt.toPlainText().strip()
         if not prompt or self.running:
+            return
+        if self.width.value() % 2 or self.height.value() % 2:
+            self.save_error.emit("幅と高さは偶数で指定してください（動画の符号化の都合）")
             return
         path, _ = QFileDialog.getSaveFileName(self, "動画を保存", self.output_suggestion(), "MP4 (*.mp4)",
                                                options=QFileDialog.Option.DontConfirmOverwrite)
@@ -214,4 +330,9 @@ class Instructions(QWidget):
             except FileExistsError as exc:
                 self.save_error.emit(str(exc))
                 return
-            self.requested.emit(Request(prompt, self.reference, self.seconds.value(), self.fps.value(), path))
+            self.requested.emit(Request(
+                prompt, self.reference, self.seconds.value(),
+                self.fps.value(), path,
+                width=self.width.value(), height=self.height.value(),
+                quality=self.quality.currentData(),
+                subject=self.subject.currentData()))
