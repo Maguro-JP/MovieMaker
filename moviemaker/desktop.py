@@ -784,9 +784,8 @@ class Editor(QMainWindow):
         if mode!="portrait" and (not self.last_video or t.startswith(("生成:","動画生成","動画を作","生成して"))):
             edit = False
         if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
-            from .chat_commands import match,bounded
-            seconds = bounded(int(match(r"(\d+)秒",t) or 4),1,5,"動画の長さ")
-            from .chat_video import output_fps
+            from .chat_video import output_fps, video_seconds
+            seconds = video_seconds(raw, 5)
             self.start_instruction(Request(raw,None,seconds,output_fps(raw,self._video_fps()),save_suggestion(self._settings),
                                            size=(640,360),engine="wan",model_path=model_path,stabilize=self.stabilize.isChecked()))
             return ""
