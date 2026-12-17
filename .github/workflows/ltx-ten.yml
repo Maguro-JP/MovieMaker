@@ -49,3 +49,13 @@ jobs:
             render/request.json
           if-no-files-found: error
           retention-days: 7
+      - name: RIFE 60fps
+        run: |
+          pip install --no-cache-dir onnxruntime
+          python -m tools.ltx_render smooth
+          ffprobe -v error -show_entries stream=nb_frames,duration,r_frame_rate render/idle60.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ltx-idle-60
+          path: render/idle60.mp4
+          retention-days: 7

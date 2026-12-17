@@ -20,7 +20,7 @@ PROMPT = ("A continuous full body shot in detailed Japanese illustration style s
           "She blinks softly. Long hair and the tips of her sleeves sway gently, her single fox tail swishes slowly, "
           "and she settles into her original stance, facing the camera with the same calm expression.")
 COUNT = 241
-SIZE = (384,576)
+SIZE = (320,480)
 
 
 @torch.inference_mode()
@@ -42,10 +42,19 @@ def render():
     net = LTXVideoTransformer3DModel.from_pretrained(DISTILLED, revision=DIST_REV,
         subfolder="transformer", variant="bf16", use_safetensors=True, torch_dtype=torch.float32)
     vae = AutoencoderKLLTXVideo.from_pretrained(BASE, revision=REV, subfolder="vae", use_safetensors=True)
-    vae.enable_tiling(tile_sample_min_height=320,tile_sample_min_width=320,
-                      tile_sample_stride_height=256,tile_sample_stride_width=256)
+    vae.enable_tiling()
     vae.use_framewise_decoding = True
-    scheduler = FlowMatchEulerDiscreteScheduler.from_pretrained(DISTILLED, revision=DIST_REV, subfolder="scheduler")
+    # Diffusers 0.35.2 LTXConditionPipeline passes negative velocity to
+    # compensate for reversed dt in the deterministic per-token Euler update.
+    # The stochastic update instead evaluates x0 = x - sigma * velocity.
+    class DistilledScheduler(FlowMatchEulerDiscreteScheduler):
+        def step(self, model_output, timestep, sample, **kwargs):
+            if self.config.stochastic_sampling and kwargs.get("per_token_timesteps") is not None:
+                model_output = -model_output
+            return super().step(model_output, timestep, sample, **kwargs)
+
+    torch.manual_seed(41)
+    scheduler = DistilledScheduler.from_pretrained(DISTILLED, revision=DIST_REV, subfolder="scheduler")
     pipe = LTXConditionPipeline(vae=vae, transformer=net, scheduler=scheduler, tokenizer=None, text_encoder=None)
     source = Image.open("examples/idle/03-fox.png").convert("RGB").resize(SIZE, Image.Resampling.LANCZOS)
     frames = pipe(**inputs(source,dict(anchor=True,count=COUNT)), **load_file("text.safetensors"),
@@ -64,8 +73,19 @@ def render():
         prompt=PROMPT,size=SIZE,frames=COUNT,fps=24),indent=2))
 
 
+def smooth():
+    from moviemaker.key_motion import draw
+    root = Path("render")
+    out = root/"smooth"
+    out.mkdir(exist_ok=True)
+    draw(dict(folder=out,drawings=[root/f"{i:04d}.png" for i in range(COUNT)],
+              size=SIZE,count=600,video=True),print)
+    subprocess.run(["ffmpeg","-v","error","-y","-framerate","60","-i","render/smooth/%04d.png",
+                    "-c:v","libx264","-crf","16","-pix_fmt","yuv420p","-movflags","+faststart","render/idle60.mp4"],check=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("phase",choices=["encode","render"])
+    parser.add_argument("phase",choices=["encode","render","smooth"])
     args = parser.parse_args()
-    (encode if args.phase=="encode" else render)()
+    {"encode":encode,"render":render,"smooth":smooth}[args.phase]()

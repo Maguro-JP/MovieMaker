@@ -18,6 +18,15 @@ def model_path():
     return str(path)
 
 
+def video_timing(count, keys):
+    """Source includes one endpoint. Output ends just before that endpoint."""
+    if count < 1 or keys < 2:
+        raise ValueError("動画補間に必要なフレームが不足しています。")
+    for i in range(count):
+        j, remainder = divmod(i * (keys - 1), count)
+        yield j, remainder / count
+
+
 def timing(count, keys, loop):
     """Ease the complete gesture without pausing at every key."""
     from math import cos, pi
@@ -114,7 +123,9 @@ def draw(config, stage):
         image = np.rint(result[0,:,:h,:w].transpose(1,2,0).clip(0,1)*255).astype(np.uint8)
         return image
 
-    if config.get("idle"):
+    if config.get("video"):
+        sequence = (render(j,t) for j,t in video_timing(count,len(paths)))
+    elif config.get("idle"):
         if len(paths)!=3:
             raise ValueError("待機モーションは原画を3枚指定してください。")
         sequence = idle_sequence(render,count,w,h,config["idle"],stage)
