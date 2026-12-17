@@ -46,6 +46,35 @@ class TestDesktop(unittest.TestCase):
             ("最初", (240, 12, 22)), ("中間", (8, 170, 32)), ("最後", (25, 30, 244)),
         )]
 
+    def test_chat_preserves_previous_generation_request_while_exporting(self):
+        w = self.w
+        w.artwork = self.paths[0]
+        def send(text):
+            w.chat.input.setPlainText(text)
+            w.chat.send()
+        w.video_mode.setCurrentIndex(w.video_mode.findData("ltx"))
+        with patch.object(w, "start_instruction") as start:
+            send("待機、3秒")
+            start.assert_called_once()
+        previous = w.video_draft
+        self.assertEqual((previous.engine,previous.seconds),("ltx",3))
+        w.video_mode.setCurrentIndex(w.video_mode.findData("vace"))
+        for prompt in ("新しい待機、4秒","同じ条件で生成"):
+            with self.subTest(prompt=prompt):
+                w.video_draft = previous
+                with patch.object(w,"job",object()), patch.object(w,"start_instruction",wraps=w.start_instruction) as start:
+                    send(prompt)
+                    self.assertIs(w.video_draft,previous)
+                    self.assertIn("書き出しが終わってから", w.conversation.entries[-1]["content"])
+                    start.assert_not_called()
+        with patch.object(w,"start_instruction") as start:
+            send("同じ条件で生成")
+            req = start.call_args.args[0]
+            self.assertEqual((req.engine,req.prompt,req.seconds,req.reference),
+                             ("vace",previous.prompt,3,previous.reference))
+            send("新しい待機、4秒")
+            self.assertEqual(start.call_args.args[0].seconds,4)
+
     def _close(self):
         self.w.dirty = False
         self.w.close()

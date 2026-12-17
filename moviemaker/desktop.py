@@ -661,6 +661,8 @@ class Editor(QMainWindow):
             self.conversation.post(str(exc))
 
     def retry_video(self):
+        if self.job is not None:
+            raise ValueError("プレビュー・書き出しが終わってから生成してください。")
         from dataclasses import replace
         req = self.video_draft
         if req is None:
@@ -783,6 +785,8 @@ class Editor(QMainWindow):
             raise ValueError("先に動画を生成するか取り込んでください。")
         if mode!="portrait" and (not self.last_video or t.startswith(("生成:","動画生成","動画を作","生成して"))):
             edit = False
+        if not edit and self.job is not None:
+            raise ValueError("プレビュー・書き出しが終わってから生成してください。")
         if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
             from .chat_commands import match,bounded
             seconds = bounded(int(match(r"(\d+)秒",t) or 4),1,5,"動画の長さ")
