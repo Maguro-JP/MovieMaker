@@ -108,6 +108,8 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                       count=count, motion=req.motion, seed=req.seed, draft=req.density == 1)
         if getattr(req,"model_path",""):
             config["model_path"] = req.model_path
+        if getattr(req,"model_profile",""):
+            config["model_profile"] = req.model_profile
         if portrait:
             config.update(reference=str(Path(req.reference).resolve()), portrait=portrait, acting=acting or {})
         elif drawings:

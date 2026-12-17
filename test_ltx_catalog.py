@@ -1,0 +1,146 @@
+from collections import namedtuple
+import hashlib
+import io
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtTest import QTest
+from moviemaker.desktop import Editor, create_application
+from moviemaker import ltx_model_store as ltx
+from moviemaker.local_video import configure
+from moviemaker.model_catalog import ENTRIES
+from moviemaker.model_catalog_view import ModelCatalogView
+from moviemaker.model_download_view import ModelDownloadView
+
+
+class LtxCatalogTest(unittest.TestCase):
+    def test_official_manifest_capacity_refuses_before_download(self):
+        DiskUsage = namedtuple("DiskUsage", "total used free")
+        with TemporaryDirectory() as d, patch.object(ltx.store, "_request_stream") as fetch:
+            with patch.object(ltx.store.shutil, "disk_usage",
+                              return_value=DiskUsage(ltx.TOTAL_BYTES, 1, ltx.TOTAL_BYTES-1)):
+                with self.assertRaisesRegex(ltx.store.ModelStoreError, f"{ltx.TOTAL_BYTES:,}"):
+                    ltx.download(cache=d, confirmed_revision=ltx.REVISION)
+            with patch.object(ltx.store, "_windows_volume_format", return_value="FAT32"):
+                with self.assertRaisesRegex(ltx.store.ModelStoreError, "4 GB"):
+                    ltx.download(cache=d, confirmed_revision=ltx.REVISION)
+            fetch.assert_not_called()
+            self.assertEqual(list(Path(d).iterdir()), [])
+
+
+    def test_editor_catalog_click_download_verify_select(self):
+        app = create_application()
+        payload = {f.path: f.path.encode() for f in ltx._FILES}
+        payload.update({
+            "model_index.json": b'{"_class_name":"LTXPipeline"}',
+            "transformer/config.json": b'{"_class_name":"LTXVideoTransformer3DModel"}',
+        })
+        files = tuple(ltx._Artifact(p,len(b),hashlib.sha256(b).hexdigest()) for p,b in payload.items())
+        self.assertEqual(len(files), 16)
+
+        def wait(view):
+            for _ in range(300):
+                if view.worker is None:
+                    return
+                QTest.qWait(10)
+            self.fail("Download worker not finished")
+
+        with TemporaryDirectory() as d, patch.object(ltx,"_FILES",files), patch.object(
+            ltx.store,"_request_stream",side_effect=lambda f,**kw: io.BytesIO(payload[f.path])
+        ) as fetch, patch("moviemaker.model_download_view.shared_hub_dir",return_value=d):
+            settings=QSettings(str(Path(d)/"local.ini"),QSettings.IniFormat)
+            editor=Editor(settings)
+            original=editor.video_backend()
+            errors=[]
+            root=ltx.snapshot_root(d)
+            def operate_dialog(catalog):
+                view=app.activeModalWidget()
+                try:
+                    self.assertIsInstance(view, ModelDownloadView)
+                    self.assertFalse(view.download.isEnabled())
+                    view.select.click()
+                    wait(view)
+                    self.assertIn("揃っていません",view.message.text())
+                    fetch.assert_not_called()
+                    view.consent.setChecked(True)
+                    view.download.click()
+                    wait(view)
+                    self.assertIn("16点を照合済み",view.message.text())
+                    self.assertEqual(fetch.call_count,16)
+                    for call in fetch.call_args_list:
+                        self.assertEqual(call.kwargs["revision"],ltx.REVISION)
+                        self.assertEqual(call.kwargs["repository"],ltx.REPOSITORY)
+                    self.assertEqual(editor.video_backend(),original)
+                    for path,data in payload.items():
+                        self.assertEqual((root/path).read_bytes(),data)
+                    bad=root/"text_encoder/model-00004-of-00004.safetensors"
+                    bad.write_bytes(b"bad")
+                    view.select.click()
+                    wait(view)
+                    self.assertIn("揃っていません",view.message.text())
+                    self.assertEqual(editor.video_backend(),original)
+                    bad.write_bytes(payload[bad.relative_to(root).as_posix()])
+                    view.select.click()
+                    wait(view)
+                    self.assertEqual(fetch.call_count,16)
+                except BaseException as exc:
+                    errors.append(exc)
+                    if isinstance(view,ModelDownloadView):
+                        view.reject()
+            def operate_catalog():
+                catalog=app.activeModalWidget()
+                try:
+                    self.assertIsInstance(catalog,ModelCatalogView)
+                    catalog.entries.setCurrentRow(next(i for i,e in enumerate(ENTRIES) if e.model_id=="ltx-diffusers"))
+                    self.assertTrue(catalog.download.isEnabled())
+                    self.assertIn("参照画像が必要", catalog.details.text())
+                    self.assertNotIn("テキスト", catalog.entries.currentItem().text())
+                    QTimer.singleShot(0,lambda: operate_dialog(catalog))
+                    catalog.download.click()
+                except BaseException as exc:
+                    errors.append(exc)
+                finally:
+                    if isinstance(catalog,ModelCatalogView):
+                        catalog.accept()
+            QTimer.singleShot(0,operate_catalog)
+            editor.model_catalog_action.trigger()
+            if errors:
+                raise errors[0]
+            self.assertEqual(editor.video_backend(),("ltx",str(root)))
+            reopened=Editor(settings)
+            with patch.object(reopened,"start_instruction") as run:
+                reopened.sample_idle()
+            request=run.call_args.args[0]
+            self.assertTrue(request.anchor)
+            self.assertEqual(request.model_profile,"ltx-0.9.5")
+            with patch.object(reopened,"start_instruction") as run:
+                reopened.chat.input.setPlainText("1秒。手を振る。")
+                reopened.chat.send()
+            standard=run.call_args.args[0]
+            self.assertFalse(standard.anchor)
+            self.assertEqual(standard.model_profile,"ltx-0.9.5")
+            final_shard = "text_encoder/model-00004-of-00004.safetensors"
+            target = root / final_shard
+            target.unlink()
+            with self.assertRaisesRegex(ValueError, "model-00004"):
+                configure(vars(standard), {})
+            target.write_bytes(b"!")
+            with self.assertRaisesRegex(ValueError, "model-00004"):
+                configure(vars(standard), {})
+            target.write_bytes(payload[final_shard])
+            env = {}
+            configure(vars(standard), env)
+            self.assertEqual(env, {"MOVIEMAKER_LTX": str(root)})
+            self.assertEqual(fetch.call_count,16)
+            self.assertTrue(reopened._select_native_video_folder(root))
+            with patch.object(reopened,"start_instruction") as run:
+                reopened.retry_video()
+            self.assertEqual(run.call_args.args[0].model_profile,"")
+            env={}
+            configure(vars(request),env)
+            self.assertEqual(env,{"MOVIEMAKER_LTX":str(root)})
+            reopened.close()
+            editor.close()
