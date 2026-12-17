@@ -1,12 +1,16 @@
 from collections import namedtuple
 import hashlib
 import io
+import os
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtWidgets import QDialog
 from PySide6.QtTest import QTest
 from moviemaker.desktop import Editor, create_application
 from moviemaker import ltx_model_store as ltx
@@ -32,6 +36,18 @@ class LtxCatalogTest(unittest.TestCase):
 
 
     def test_editor_catalog_click_download_verify_select(self):
+        cmd = [sys.executable, '-u', '-c',
+               'from test_ltx_catalog import LtxCatalogTest; '
+               'LtxCatalogTest()._exercise_editor_catalog()']
+        try:
+            completed = subprocess.run(cmd, capture_output=True, timeout=30,
+                                       text=True, encoding='utf-8', errors='replace',
+                                       env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
+        except subprocess.TimeoutExpired as exc:
+            self.fail(f'Catalog fixture exceeded 30s. Last steps: {exc.stdout!r}; {exc.stderr!r}')
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    def _exercise_editor_catalog(self):
         app = create_application()
         payload = {f.path: f.path.encode() for f in ltx._FILES}
         payload.update({
@@ -56,8 +72,8 @@ class LtxCatalogTest(unittest.TestCase):
             original=editor.video_backend()
             errors=[]
             root=ltx.snapshot_root(d)
-            def operate_dialog(catalog):
-                view=app.activeModalWidget()
+            def operate_dialog(view):
+                print("download dialog opened", flush=True)
                 try:
                     self.assertIsInstance(view, ModelDownloadView)
                     self.assertFalse(view.download.isEnabled())
@@ -65,6 +81,7 @@ class LtxCatalogTest(unittest.TestCase):
                     wait(view)
                     self.assertIn("揃っていません",view.message.text())
                     fetch.assert_not_called()
+                    print("selected incomplete snapshot; starting simulated downloads", flush=True)
                     view.consent.setChecked(True)
                     view.download.click()
                     wait(view)
@@ -88,25 +105,38 @@ class LtxCatalogTest(unittest.TestCase):
                     self.assertEqual(fetch.call_count,16)
                 except BaseException as exc:
                     errors.append(exc)
-                    if isinstance(view,ModelDownloadView):
-                        view.reject()
-            def operate_catalog():
-                catalog=app.activeModalWidget()
+                    if view.worker is not None:
+                        view.worker.cancel.set()
+                    QDialog.done(view, QDialog.DialogCode.Rejected)
+            def operate_catalog(catalog):
+                print("catalog dialog opened", flush=True)
                 try:
                     self.assertIsInstance(catalog,ModelCatalogView)
                     catalog.entries.setCurrentRow(next(i for i,e in enumerate(ENTRIES) if e.model_id=="ltx-diffusers"))
                     self.assertTrue(catalog.download.isEnabled())
                     self.assertIn("参照画像が必要", catalog.details.text())
                     self.assertNotIn("テキスト", catalog.entries.currentItem().text())
-                    QTimer.singleShot(0,lambda: operate_dialog(catalog))
                     catalog.download.click()
                 except BaseException as exc:
                     errors.append(exc)
                 finally:
                     if isinstance(catalog,ModelCatalogView):
                         catalog.accept()
-            QTimer.singleShot(0,operate_catalog)
-            editor.model_catalog_action.trigger()
+            class FixtureDownloadView(ModelDownloadView):
+                def exec(self):
+                    QTimer.singleShot(0, lambda: operate_dialog(self))
+                    return super().exec()
+
+            class FixtureCatalogView(ModelCatalogView):
+                def exec(self):
+                    QTimer.singleShot(0, lambda: operate_catalog(self))
+                    return super().exec()
+
+            with patch("moviemaker.desktop.ModelCatalogView", FixtureCatalogView), patch(
+                "moviemaker.model_catalog_view.ModelDownloadView", FixtureDownloadView
+            ):
+                editor.model_catalog_action.trigger()
+            print("catalog and download dialogs exited", flush=True)
             if errors:
                 raise errors[0]
             self.assertEqual(editor.video_backend(),("ltx",str(root)))
