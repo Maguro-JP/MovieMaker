@@ -9,9 +9,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QEventLoop, QSettings, QTimer, Qt
 from PySide6.QtWidgets import QDialog
-from PySide6.QtTest import QTest
 from moviemaker.desktop import Editor, create_application
 from moviemaker import ltx_model_store as ltx
 from moviemaker.local_video import configure
@@ -57,16 +56,32 @@ class LtxCatalogTest(unittest.TestCase):
         files = tuple(ltx._Artifact(p,len(b),hashlib.sha256(b).hexdigest()) for p,b in payload.items())
         self.assertEqual(len(files), 16)
 
-        def wait(view):
-            for _ in range(300):
-                if view.worker is None:
-                    return
-                QTest.qWait(10)
-            self.fail("Download worker not finished")
+        def wait(view, stage):
+            job = view.worker
+            self.assertIsNotNone(job, f"{stage}: worker did not start")
+            loop = QEventLoop()
+            clock = QTimer()
+            clock.setSingleShot(True)
+            clock.timeout.connect(loop.quit)
+            job.finished.connect(loop.quit, Qt.ConnectionType.QueuedConnection)
+            clock.start(6000)
+            loop.exec()
+            clock.stop()
+            if view.worker is not None:
+                self.fail(
+                    f"{stage}: worker did not finish; running={job.isRunning()} "
+                    f"completed={job.isFinished()} opened={fetch.call_count}, "
+                    f"published={sum((root / f.path).is_file() for f in files)}, "
+                    f"message={view.message.text()!r}"
+                )
 
+        # Use real staging, hashing, and exclusive file publication. Disk-flush
+        # latency on a hosted VM is not part of this synthetic UI assertion.
         with TemporaryDirectory() as d, patch.object(ltx,"_FILES",files), patch.object(
             ltx.store,"_request_stream",side_effect=lambda f,**kw: io.BytesIO(payload[f.path])
-        ) as fetch, patch("moviemaker.model_download_view.shared_hub_dir",return_value=d):
+        ) as fetch, patch("moviemaker.model_download_view.shared_hub_dir",return_value=d), patch.object(
+            ltx.store.os, "fsync", return_value=None
+        ):
             settings=QSettings(str(Path(d)/"local.ini"),QSettings.IniFormat)
             editor=Editor(settings)
             original=editor.video_backend()
@@ -78,13 +93,13 @@ class LtxCatalogTest(unittest.TestCase):
                     self.assertIsInstance(view, ModelDownloadView)
                     self.assertFalse(view.download.isEnabled())
                     view.select.click()
-                    wait(view)
+                    wait(view, "missing snapshot check")
                     self.assertIn("揃っていません",view.message.text())
                     fetch.assert_not_called()
                     print("selected incomplete snapshot; starting simulated downloads", flush=True)
                     view.consent.setChecked(True)
                     view.download.click()
-                    wait(view)
+                    wait(view, "16-file simulated download")
                     self.assertIn("16点を照合済み",view.message.text())
                     self.assertEqual(fetch.call_count,16)
                     for call in fetch.call_args_list:
@@ -96,17 +111,18 @@ class LtxCatalogTest(unittest.TestCase):
                     bad=root/"text_encoder/model-00004-of-00004.safetensors"
                     bad.write_bytes(b"bad")
                     view.select.click()
-                    wait(view)
+                    wait(view, "corrupt snapshot check")
                     self.assertIn("揃っていません",view.message.text())
                     self.assertEqual(editor.video_backend(),original)
                     bad.write_bytes(payload[bad.relative_to(root).as_posix()])
                     view.select.click()
-                    wait(view)
+                    wait(view, "verified selection")
                     self.assertEqual(fetch.call_count,16)
                 except BaseException as exc:
                     errors.append(exc)
                     if view.worker is not None:
                         view.worker.cancel.set()
+                        view.worker.wait(1000)
                     QDialog.done(view, QDialog.DialogCode.Rejected)
             def operate_catalog(catalog):
                 print("catalog dialog opened", flush=True)
