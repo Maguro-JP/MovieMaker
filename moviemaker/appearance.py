@@ -29,7 +29,7 @@ def stylesheet(base, theme):
     }}
     QTabWidget::pane {{ border-color:{line}; }}
     QMainWindow::separator {{ background:{line}; }}
-    QLabel#preview, QListWidget, QPlainTextEdit#instruction, QLineEdit {{
+    QLabel#preview, QTextBrowser#messages, QPlainTextEdit#composer, QListWidget, QPlainTextEdit#instruction, QLineEdit {{
         background:{field}; color:{text}; border-color:{line};
         selection-background-color:{accent}; selection-color:{ink};
     }}

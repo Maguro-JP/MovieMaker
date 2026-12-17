@@ -151,6 +151,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             if not all((folder/f"{i:04d}.png").is_file() for i in range(target)):
                 raise RuntimeError("補間した動画のフレームが不足しています。")
             count, input_rate = target, str(req.fps)
+        if getattr(req,"stabilize",False):
+            run_process([ai_python(), "-u", str(worker)],folder,check,notify,
+                        dict(engine="lighting",folder=tmp,count=count))
         w, h, rgb = read_png(str(folder / "0000.png"))
         if (w, h) != req.size:
             raise RuntimeError("AI の出力サイズが一致しません。")

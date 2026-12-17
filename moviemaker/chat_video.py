@@ -12,17 +12,17 @@ def sample():
     return Path(__file__).resolve().parents[1]/"examples"/"idle"/"03-fox.png"
 
 
-def output_fps(text):
+def output_fps(text, default=60):
     rates = re.findall(r"(\d+(?:\.\d+)?)\s*(?:fps|コマ毎秒)",text,re.I)
     if not rates:
-        return 60
+        return default
     rate = float(rates[-1])
     if rate not in (24,30,48,60,120):
         raise ValueError("出力は24、30、48、60、120 fpsから指定してください。")
     return int(rate)
 
 
-def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41):
+def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
     reference = Path(reference)
     if not reference.is_file():
         raise ValueError("資料絵を選び直してください。")
@@ -43,7 +43,7 @@ def request(reference,text,output,previous=None,wan=False,*,engine=None,model_pa
         if not 1<=seconds<=limit:
             raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
         anchor = bool(re.search(r"待機|元の姿勢に戻|\bidle\b", text, re.I))
-        return Request(text,None,seconds,output_fps(text),str(output),size=size,anchor=anchor,engine=engine,reference=str(reference),model_path=model_path,seed=seed)
+        return Request(text,None,seconds,output_fps(text,fps),str(output),stabilize=stabilize,size=size,anchor=anchor,engine=engine,reference=str(reference),model_path=model_path,seed=seed)
     if re.search("歩[くきい]|走[るりっ]|踊|ジャンプ|飛び|振り向|手を振|回転|ダンス|立ち上が",text):
         raise ValueError("待機モデルではその全身動作を生成できません。Wan 2.2 を選んでください。")
     digest = sha256(reference.read_bytes()).hexdigest()

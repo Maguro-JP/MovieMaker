@@ -175,6 +175,10 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
 
 
 def main(config):
+    if config["engine"] == "lighting":
+        from lighting import stabilize
+        stabilize(config["folder"],config["count"],stage)
+        return
     if config["engine"] == "portrait":
         from portrait import draw
         draw(config, stage)

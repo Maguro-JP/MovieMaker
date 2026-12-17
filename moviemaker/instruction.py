@@ -34,6 +34,7 @@ class Request:
     anchor: bool = False
     plan: object = None
     model_path: str = ""
+    stabilize: bool = False
 
 
 class Stopped(Exception):

@@ -35,49 +35,56 @@ from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, remember_vide
 TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
 
 STYLE = """
-QWidget { background:#151922; color:#e6ebf4; font-size:13px; }
+QWidget { background:#161923; color:#edf0ff; font-size:13px; }
 QMenuBar, QToolBar {
-  background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #111214,stop:1 #1c1d22);
+  background:#11131b; border:0;
   padding:4px 6px;
 }
-QMenuBar { border-bottom:2px solid #2c2d33; }
 QMenuBar::item { padding:4px 10px; border-radius:5px; }
 QMenu { background:#1d1e22; border:1px solid #3a3b42; padding:5px; }
 QMenu::item { padding:5px 20px; border-radius:5px; }
 QMenuBar::item:selected, QMenu::item:selected { background:#3a3b42; }
 QToolBar { border:0; spacing:7px; }
-QToolButton { padding:5px 11px; border-radius:5px; }
 QToolButton:hover, QPushButton:hover { background:#323b52; }
-QPushButton, QSpinBox, QDoubleSpinBox, QComboBox {
-  background:#232a38; border:1px solid #38435a; border-radius:6px; padding:6px 9px;
-}
-QPlainTextEdit#instruction {
-  background:#0e1118; border:1px solid #38435a; border-radius:6px; padding:5px;
-}
-QPushButton#export { background:#a9a1ff; border-color:#bbb5ff; color:#17142c; font-weight:bold; }
-QPushButton#export:hover { background:#c4bfff; }
-QPushButton#export:pressed { background:#9389ef; }
+QPushButton#export { font-weight:bold; }
 QPlainTextEdit#instruction:focus, QPushButton:focus, QSpinBox:focus,
 QDoubleSpinBox:focus, QComboBox:focus { border-color:#bbb5ff; }
 QPushButton:disabled, QPushButton#export:disabled { color:#8992a5; background:#1a202b; border-color:#252c39; }
-QLabel#eyebrow { color:#b5aaff; font-weight:bold; }
-QLabel#heading { font-size:17px; font-weight:bold; }
+QLabel#eyebrow { color:#68dfcd; font-weight:bold; }
+QLabel#heading { font-size:15px; font-weight:bold; }
 QLabel#muted, QLabel#meta { color:#aeb9ce; }
 QWidget#startActions { background:transparent; }
-QLabel#preview { background:#0e1118; border:1px solid #30384a; border-radius:8px; color:#aeb9ce; }
 QListWidget { background:#10151e; border:1px solid #2b3548; border-radius:7px; outline:none; padding:4px; }
 QListWidget::item { padding:5px; border:2px solid transparent; border-radius:5px; }
 QListWidget::item:selected { background:#303653; border-color:#9c93ff; color:#fff; }
-QDockWidget::title {
-  background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #111214,stop:1 #20252e);
-  padding:6px 7px; border-bottom:2px solid #353f52; font-weight:bold;
-}
-QTabWidget::pane { border:1px solid #354055; }
-QTabBar::tab { background:#1c2331; padding:6px 12px; color:#b7c1d1; }
-QTabBar::tab:selected { background:#303949; color:#fff; border-bottom:2px solid #a9a1ff; }
 QMainWindow::separator, QSplitter::handle { background:#283246; }
 QMainWindow::separator:hover, QSplitter::handle:hover { background:#8279dd; }
-QStatusBar { background:#1a202b; }
+QStatusBar { background:#101219; color:#aab2c8; }
+QToolButton { background:transparent; padding:7px 10px; border-radius:7px; }
+QToolButton:hover { background:#2a2e43; }
+QDockWidget::title { background:#1b1e2b; color:#bfc6db; border:0; padding:7px 12px; }
+QMainWindow::separator { width:2px; height:2px; background:#0c0e16; }
+QLabel#preview { background:#0d101c; border:1px solid #30334b; border-radius:16px; }
+QPushButton, QComboBox, QSpinBox, QDoubleSpinBox {
+  border-radius:8px; background:#272b3c; border:1px solid #363b50; padding:7px 9px;
+}
+QPushButton#export { color:#101629; background:#60e1c9; border:1px solid #60e1c9; }
+QPushButton#export:hover { background:#90f2e2; }
+QPushButton#export:pressed { background:#4ac5b1; }
+QWidget#startActions QPushButton { padding:8px 4px; font-weight:600; }
+QWidget#startActions QPushButton#export { font-size:14px; }
+QTabWidget::pane { border:0; }
+QTabBar::tab { background:#161923; border-bottom:2px solid #272b3c; padding:8px 12px; }
+QTabBar::tab:selected { background:#161923; color:#64e2cd; border-bottom:2px solid #64e2cd; }
+QListWidget, QTextBrowser#messages, QPlainTextEdit#composer, QPlainTextEdit#instruction {
+  background:#10121b; border:1px solid #30354a; border-radius:10px; padding:7px;
+}
+QPlainTextEdit#composer:focus, QPlainTextEdit#instruction:focus, QComboBox:focus { border-color:#60e1c9; }
+QCheckBox::indicator:unchecked { width:14px; height:14px; border:1px solid #838da7; border-radius:4px; }
+QScrollBar:vertical { width:9px; background:transparent; }
+QScrollBar::handle:vertical { background:#535a71; min-height:24px; border-radius:4px; }
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
+QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}
 """
 
 
@@ -223,20 +230,26 @@ class Editor(QMainWindow):
         self.metadata.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         title_row.addWidget(self.metadata, 1)
         view_layout.addLayout(title_row)
-        self.preview = _label("", "preview")
+        from .welcome import Canvas
+        self.preview = Canvas(objectName="preview")
         self.start_actions = QWidget(objectName="startActions")
         actions = QVBoxLayout(self.start_actions)
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(5)
-        self.start_studio = QPushButton("動画編集を始める", objectName="export")
-        self.start_studio.clicked.connect(self.open_studio)
+        actions.setSpacing(8)
+        self.start_chat = QPushButton("チャットで動画を作る    →",objectName="export")
+        self.start_chat.clicked.connect(self._focus_chat)
+        actions.addWidget(self.start_chat)
+        self.start_studio = QPushButton("動画を取り込んで編集")
+        self.start_studio.clicked.connect(lambda: self.chat_command("動画を追加") if not self._instruction_job else None)
         actions.addWidget(self.start_studio)
-        self.start_prompt = QPushButton("AI で動画を作る")
+        self.start_prompt = QPushButton("指示から作成")
         self.start_prompt.clicked.connect(self._focus_prompt)
-        actions.addWidget(self.start_prompt)
-        self.start_frames = QPushButton("PNGを追加して編集")
+        shortcuts = QHBoxLayout()
+        shortcuts.addWidget(self.start_prompt)
+        self.start_frames = QPushButton("PNG を追加")
         self.start_frames.clicked.connect(self.import_action.trigger)
-        actions.addWidget(self.start_frames)
+        shortcuts.addWidget(self.start_frames)
+        actions.addLayout(shortcuts)
         preview_layout = QVBoxLayout(self.preview)
         preview_layout.addWidget(self.start_actions, alignment=Qt.AlignmentFlag.AlignCenter)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -321,14 +334,13 @@ class Editor(QMainWindow):
         self.artwork = ""
         self.last_illustration = ""
         self.chat = Chat(self.conversation,self.chat_command,
-                         lambda: "制作チャット  ｜  "+(Path(self.last_video).name if self.last_video else "資料絵から動画を作成")+
-                         "\n例：重心を移し、ゆっくり振り向く、4秒")
-        attach = QPushButton("＋ 動画を取り込んで編集")
+                         lambda: Path(self.last_video).name if self.last_video else "新しい動画")
+        attach = QPushButton("＋ 動画を編集")
         attach.clicked.connect(lambda:self.chat_command("動画を追加") if not self._instruction_job else None)
         tools = QWidget()
         tool_layout = QVBoxLayout(tools)
         tool_layout.setContentsMargins(0,0,0,0)
-        self.art_button = QPushButton("＋ 資料絵を選ぶ")
+        self.art_button = QPushButton("＋ 資料画像")
         self.art_button.clicked.connect(self.choose_art)
         self.video_mode = QComboBox()
         self.video_mode.addItem("立ち絵の待機  /  THA3・CPU","portrait")
@@ -348,7 +360,32 @@ class Editor(QMainWindow):
         self.video_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.video_mode.setToolTip("PC 内で直接推論します。Wan と LTX は BF16 対応 NVIDIA GPU が必要です。")
         self.video_draft = None
+        tool_layout.setSpacing(7)
+        tool_layout.addWidget(_label("生成モデル","eyebrow"))
         tool_layout.addWidget(self.video_mode)
+        self.output_rate = QComboBox()
+        self.output_rate.setToolTip("チャット本文で fps を指定した場合は、その値を優先します。")
+        self.output_rate.setAccessibleName("動画の出力フレームレート")
+        self.output_rate.addItem("モデル標準",0)
+        for rate in (24,30,48,60,120):
+            self.output_rate.addItem(f"{rate} fps",rate)
+        selected_rate = self._settings.value("video/outputRate",60,type=int)
+        self.output_rate.setCurrentIndex(max(0,self.output_rate.findData(selected_rate)))
+        from PySide6.QtWidgets import QCheckBox
+        self.stabilize = QCheckBox("色のちらつき補正")
+        self.stabilize.setToolTip("固定カメラ向け。意図した照明変化も弱まるため、初期設定はオフです。")
+        self.stabilize.setChecked(self._settings.value("video/stabilize",False,type=bool))
+        self.stabilize.toggled.connect(lambda enabled:self._settings.setValue("video/stabilize",enabled))
+        self.output_rate.currentIndexChanged.connect(self._rate_changed)
+        self.video_mode.currentIndexChanged.connect(self._update_rate)
+        self.rate_note = _label("", "muted")
+        self.rate_note.setWordWrap(True)
+        self._update_rate()
+        output = QHBoxLayout()
+        output.addWidget(self.output_rate,1)
+        output.addWidget(self.stabilize)
+        tool_layout.addLayout(output)
+        tool_layout.addWidget(self.rate_note)
         choices = QHBoxLayout()
         repeat = QPushButton("同じ依頼で生成")
         repeat.clicked.connect(self.repeat_video)
@@ -361,24 +398,29 @@ class Editor(QMainWindow):
         choices.addWidget(weights)
         choices.addWidget(repeat)
         tool_layout.addLayout(choices)
-        tool_layout.addWidget(self.art_button)
+        assets = QHBoxLayout()
+        assets.addWidget(self.art_button,1)
+        assets.addWidget(attach,1)
+        tool_layout.addLayout(assets)
         sample_button = QPushButton("AtelIer の立ち絵で生成")
         sample_button.clicked.connect(self.sample_idle)
         tool_layout.addWidget(sample_button)
-        tool_layout.addWidget(attach)
+        tool_layout.addStretch(1)
         scroll = QScrollArea()
+        scroll.setFrameShape(QScrollArea.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setWidget(tools)
-        scroll.setMinimumHeight(42)
-        scroll.setMaximumHeight(tools.sizeHint().height()+4)
+        scroll.setMinimumHeight(104)
+        scroll.setMaximumHeight(tools.sizeHint().height()+24)
         self.chat.layout().insertWidget(1,scroll,2)
+        self.chat.input.setPlaceholderText("例　全身を映し、静かに呼吸する、4秒\nCtrl + Enter で送信")
         self.chat_stop = QPushButton("動画作成を停止")
         self.chat_stop.clicked.connect(self.stop_instruction)
         self.chat_stop.hide()
         self.chat.layout().insertWidget(2,self.chat_stop)
         self.edit_tabs.addTab(self.chat,"チャット")
         self.history_panel = self._history_panel()
-        self.editor_dock = self._panel("指示・区間設定", "movie-editor", self.edit_tabs,
+        self.editor_dock = self._panel("制作", "movie-editor", self.edit_tabs,
                                        area.RightDockWidgetArea)
         self.history_dock = self._panel("作成履歴", "movie-history", self.history_panel, area.RightDockWidgetArea)
         self.splitDockWidget(self.editor_dock, self.history_dock, Qt.Orientation.Vertical)
@@ -630,10 +672,32 @@ class Editor(QMainWindow):
             raise ValueError("このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
         if not Path(req.reference).is_file():
             raise ValueError("前回の資料絵が見つかりません。")
-        new = replace(req,engine=engine,model_path=model_path,destination=save_suggestion(self._settings))
+        new = replace(req,engine=engine,model_path=model_path,fps=self._video_fps(),stabilize=self.stabilize.isChecked(),destination=save_suggestion(self._settings))
         self.video_draft = new
         self.start_instruction(new)
         return ""
+
+    def _rate_changed(self):
+        self._settings.setValue("video/outputRate",self.output_rate.currentData())
+        self._update_rate()
+
+    def _video_fps(self):
+        engine = self.video_backend()[0]
+        native = 16 if engine in ("wan","vace") else 24
+        return self.output_rate.currentData() or native
+
+    def _update_rate(self):
+        engine = self.video_backend()[0]
+        enabled = engine!="portrait"
+        self.output_rate.setEnabled(enabled)
+        self.stabilize.setEnabled(enabled)
+        native = 16 if engine in ("wan","vace") else 24
+        if enabled:
+            output = self._video_fps()
+            self.rate_note.setText(f"生成 {native} fps   →   出力 {output} fps" +
+                                   ("   ·   RIFE 補間" if output>native else "   ·   補間なし"))
+        else:
+            self.rate_note.setText("THA3 は 24 fps 固定。出力設定は動画モデルで有効です。")
 
     def video_backend(self):
         mode = self.video_mode.currentData()
@@ -673,7 +737,7 @@ class Editor(QMainWindow):
         output = save_suggestion(self._settings)
         engine,model_path = self.video_backend()
         req = request(self.artwork,raw,output,prior,engine=engine,model_path=model_path,
-                      seed=self.instructions.seed.value())
+                      seed=self.instructions.seed.value(),fps=self._video_fps(),stabilize=self.stabilize.isChecked())
         if engine in ("wan22","ltx","vace"):
             self.video_draft = req
         if req is None:
@@ -723,8 +787,8 @@ class Editor(QMainWindow):
             from .chat_commands import match,bounded
             seconds = bounded(int(match(r"(\d+)秒",t) or 4),1,5,"動画の長さ")
             from .chat_video import output_fps
-            self.start_instruction(Request(raw,None,seconds,output_fps(raw),save_suggestion(self._settings),
-                                           size=(640,360),engine="wan",model_path=model_path))
+            self.start_instruction(Request(raw,None,seconds,output_fps(raw,self._video_fps()),save_suggestion(self._settings),
+                                           size=(640,360),engine="wan",model_path=model_path,stabilize=self.stabilize.isChecked()))
             return ""
         if not edit and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
             if not self.artwork:
@@ -804,6 +868,10 @@ class Editor(QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
+    def _focus_chat(self):
+        self._show_editor_tab(2)
+        self.chat.input.setFocus()
+
     def _focus_prompt(self):
         if self.instructions.engine.currentData() == "simple":
             self.instructions.engine.setCurrentIndex(1)
@@ -831,7 +899,7 @@ class Editor(QMainWindow):
             dock.setVisible(dock is not self.history_dock and
                             (dock is not self.work_progress or self._instruction_job is not None))
         self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
-        self.resizeDocks([self.assets_dock, self.editor_dock], [215, 270], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.assets_dock, self.editor_dock], [210, 350], Qt.Orientation.Horizontal)
         self.resizeDocks([self.timeline_dock], [178], Qt.Orientation.Vertical)
 
     def _set_timeline_density(self, compact):
@@ -852,6 +920,13 @@ class Editor(QMainWindow):
 
     def eventFilter(self, obj, event):
         if obj is getattr(self, "preview", None) and event.type() == QEvent.Type.Resize:
+            large = obj.height()>=310 and obj.width()>=295
+            obj.layout().setContentsMargins(0,118 if large else 0,0,0)
+            self.start_actions.setFixedWidth(min(max(140,obj.width()-12),280 if large else 216))
+            self.start_chat.setText("チャットで動画を作る    →" if obj.width()>=224 else "チャットで作成")
+            self.start_studio.setText("動画を取り込んで編集" if obj.width()>=224 else "動画を編集")
+            self.start_prompt.setText("指示から作成" if obj.width()>=224 else "指示")
+            self.start_frames.setText("PNG を追加" if obj.width()>=224 else "PNG")
             if hasattr(self, "timeline"):
                 self._render_preview(self.timeline.currentRow())
         return super().eventFilter(obj, event)
@@ -1237,6 +1312,8 @@ class Editor(QMainWindow):
         self._instruction_job.draft.connect(self._instruction_draft)
         self._instruction_job.outcome.connect(self._instruction_outcome)
         self._instruction_job.finished.connect(self._instruction_finished)
+        self.output_rate.setEnabled(False)
+        self.stabilize.setEnabled(False)
         self.video_mode.setEnabled(False)
         self.chat_stop.show()
         self.instructions.set_busy(True)
@@ -1280,6 +1357,7 @@ class Editor(QMainWindow):
         prompt = job.request.prompt
         job.deleteLater()
         self.video_mode.setEnabled(True)
+        self._update_rate()
         self.chat_stop.hide()
         self.instructions.set_busy(False)
         self._output_controls()
@@ -1461,7 +1539,7 @@ def _desktop_smoke(app, window):
         try:
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
             for item in ("Setup-GPU.cmd", "requirements-ai.txt", "moviemaker/ltx_video.py",
-                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/idle_review.py",
+                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
                          "examples/idle/03-fox.png", "examples/idle/idle.motion.json"):
                 if not (Path(sys._MEIPASS) / item).is_file():
                     return 31

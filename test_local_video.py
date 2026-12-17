@@ -106,3 +106,35 @@ class NativeVideo(unittest.TestCase):
         self.assertEqual(positions[:4],[(0,0),(0,.4),(0,.8),(1,.2)])
         self.assertEqual(positions[-1],(239,.6))
         self.assertEqual(sum(t==0 for _,t in positions),120)
+
+    def test_output_preferences(self):
+        settings=QSettings(str(self.root/"prefs.ini"),QSettings.IniFormat)
+        w=Editor(settings)
+        self.addCleanup(w.deleteLater)
+        w.video_mode.setCurrentIndex(w.video_mode.findData("ltx"))
+        w.stabilize.setChecked(True)
+        w.output_rate.setCurrentIndex(w.output_rate.findData(48))
+        with patch.object(w,"start_instruction") as start:
+            w.sample_idle()
+            req=start.call_args.args[0]
+            self.assertEqual(req.fps,48)
+            self.assertTrue(req.stabilize)
+            w.chat_command("待機 30fps")
+            self.assertEqual(start.call_args.args[0].fps,30)
+            w.output_rate.setCurrentIndex(w.output_rate.findData(0))
+            w.video_mode.setCurrentIndex(w.video_mode.findData("vace"))
+            w.retry_video()
+            self.assertEqual(start.call_args.args[0].fps,16)
+        other=Editor(settings)
+        self.addCleanup(other.deleteLater)
+        self.assertEqual(other.output_rate.currentData(),0)
+        self.assertTrue(other.stabilize.isChecked())
+
+    def test_optional_lighting(self):
+        from moviemaker.lighting import stabilize
+        from PIL import Image
+        for i, level in enumerate((95,120,145)):
+            Image.new("RGB",(64,96),(level,)*3).save(self.root/f"{i:04d}.png")
+        stabilize(self.root,3,lambda *_:None)
+        with Image.open(self.root/"0000.png") as frame:
+            self.assertGreater(frame.getpixel((0,0))[0],110)
