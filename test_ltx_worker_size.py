@@ -1,0 +1,95 @@
+from contextlib import contextmanager
+from pathlib import Path
+import importlib
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import sys
+import unittest
+from unittest.mock import patch
+
+from PIL import Image, ImageOps
+from moviemaker.chat_video import request
+from moviemaker.desktop import create_application
+
+
+@contextmanager
+def temporary_modules(injected):
+    missing = object()
+    existing = {name: sys.modules.get(name, missing) for name in injected}
+    sys.modules.update(injected)
+    try:
+        yield
+    finally:
+        for name, module in existing.items():
+            if module is missing:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+class LtxWorkerSizeTest(unittest.TestCase):
+    def check_path(self, orientation, anchor, wrong=False):
+        app = create_application()
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            p = root/("source.jpg" if orientation else "source.png")
+            if orientation:
+                image = Image.frombytes("RGB",(213,277),bytes((i*73)%256 for i in range(213*277*3)))
+                exif = image.getexif()
+                exif[274] = 6
+                image.save(p,exif=exif)
+            else:
+                Image.frombytes("RGBA",(277,213),bytes((i*83)%256 for i in range(277*213*4))).save(p)
+            with Image.open(p) as source:
+                canonical = ImageOps.exif_transpose(source).convert("RGBA")
+                expected = Image.alpha_composite(Image.new("RGBA",canonical.size,"white"),canonical).convert("RGB")
+            req = request(p, "idle 1秒" if anchor else "look left 1秒", root/"out.mp4", engine="ltx")
+            self.assertEqual(req.size,(288,224))
+            self.assertEqual(req.anchor,anchor)
+            visit = []
+            class Pipe:
+                vae = SimpleNamespace(enable_tiling=lambda: None)
+                @classmethod
+                def from_pretrained(cls,*_,**__): return cls()
+                def enable_model_cpu_offload(self): pass
+                def set_progress_bar_config(self,**_): pass
+                def __call__(self,**kwargs):
+                    visit.append(kwargs)
+                    seen = kwargs["conditions"][0].image if anchor else kwargs["image"]
+                    return SimpleNamespace(frames=[[seen.crop((0,0,287,224)) if wrong else seen]*25])
+            diffusers = SimpleNamespace(LTXConditionPipeline=Pipe,LTXImageToVideoPipeline=Pipe)
+            torch=SimpleNamespace(bfloat16=object(),cuda=SimpleNamespace(
+                is_available=lambda: True,is_bf16_supported=lambda: True),get_num_threads=lambda:1,
+                set_num_threads=lambda _: None, Generator=lambda _:SimpleNamespace(manual_seed=lambda _:object()))
+            modules={"idle_review":SimpleNamespace(sample_check=lambda _:None, warning=lambda *_:""),
+                     "torch":torch,"diffusers":diffusers,"diffusers.pipelines.ltx.pipeline_ltx_condition":
+                     SimpleNamespace(LTXVideoCondition=SimpleNamespace)}
+            with temporary_modules(modules), patch.object(sys,"path",[str(Path(__file__).parent/"moviemaker"),*sys.path]):
+                worker=importlib.import_module("moviemaker.generate_ai")
+                cfg=dict(engine="ltx",size=req.size,count=25,seed=3,prompt="idle",
+                         folder=d,reference=str(p),anchor=anchor)
+                with patch.object(worker,"stage"):
+                    if wrong:
+                        with self.assertRaisesRegex(ValueError,"拡縮せず停止"):
+                            worker.main(cfg)
+                    else:
+                        worker.main(cfg)
+            got=visit[0]
+            if anchor:
+                self.assertEqual([entry.frame_index for entry in got["conditions"]],[0,24])
+                images=[entry.image for entry in got["conditions"]]
+            else:
+                images=[got["image"]]
+            for framed in images:
+                self.assertEqual(framed.crop((5,5,282,218)).tobytes(),expected.tobytes())
+            if wrong:
+                self.assertFalse((root/"0000.png").exists())
+            else:
+                self.assertEqual(len(list(root.glob("[0-9][0-9][0-9][0-9].png"))),25)
+                with Image.open(root/"0024.png") as last:
+                    self.assertEqual(last.size,(288,224))
+                    self.assertEqual(last.crop((5,5,282,218)).tobytes(),expected.tobytes())
+
+    def test_rotated_jpeg_start_and_end(self): self.check_path(True, True)
+    def test_transparent_png(self): self.check_path(False, False)
+    def test_generated_shape_is_not_rescaled(self): self.check_path(False, False, True)

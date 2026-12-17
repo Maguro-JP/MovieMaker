@@ -231,7 +231,12 @@ def main(config):
     from idle_review import sample_check, warning
     review = sample_check(config)
     for i, image in enumerate(frames):
-        image = image.convert("RGB").resize(tuple(size), Image.Resampling.LANCZOS)
+        image = image.convert("RGB")
+        if config["engine"] == "ltx":
+            if image.size != tuple(size):
+                raise ValueError("LTX の出力サイズが指定と一致しないため、拡縮せず停止しました。")
+        else:
+            image = image.resize(tuple(size), Image.Resampling.LANCZOS)
         if review and i < count-1:
             review.add(image, i)
         if image.convert("L").getextrema()[1] < 4:

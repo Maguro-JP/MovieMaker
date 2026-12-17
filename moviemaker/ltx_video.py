@@ -18,7 +18,9 @@ def infer(config,image,prompt,stage):
         stage("LTX-Video","待機動作の開始と終了に資料絵を指定します")
     else:
         from diffusers import LTXImageToVideoPipeline as Pipeline
-    from wan_idle import condition, NEGATIVE
+    from wan_idle import NEGATIVE
+    from ltx_input import pad_reference
+    reference = pad_reference(image, config["size"])
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise ValueError("LTX-Video には BF16 対応 NVIDIA GPU が必要です。")
     local = os.getenv("MOVIEMAKER_LTX")
@@ -37,7 +39,7 @@ def infer(config,image,prompt,stage):
         return args
 
     w,h = config["size"]
-    frames = pipe(**inputs(condition(image,(w,h)),config),prompt=prompt,negative_prompt=NEGATIVE,
+    frames = pipe(**inputs(reference,config),prompt=prompt,negative_prompt=NEGATIVE,
                   width=w,height=h,num_frames=config["count"],frame_rate=24,
                   num_inference_steps=50,callback_on_step_end=progress,
                   generator=torch.Generator("cpu").manual_seed(config["seed"]),output_type="pil").frames[0]

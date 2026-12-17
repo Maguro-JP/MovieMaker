@@ -35,6 +35,9 @@ def request(reference,text,output,previous=None,wan=False,*,engine=None,model_pa
         if image.isNull():
             raise ValueError("資料絵を読めません。")
         size = min(((512,768),(768,512),(640,640)),key=lambda s:abs(s[0]/s[1]-image.width()/image.height()))
+        if engine == "ltx":
+            from .ltx_input import reference_size
+            size = reference_size(image.width(), image.height())
         n = re.search(r"(\d+(?:\.\d+)?)\s*秒",text)
         if n and "." in n[1]:
             raise ValueError("秒数は整数で指定してください。")

@@ -8,6 +8,8 @@ on:
       - 'MovieMaker.spec'
       - 'test_desktop.py'
       - 'test_ai_movie.py'
+      - 'test_ltx_input.py'
+      - 'test_ltx_worker_size.py'
       - 'test_portrait.py'
       - 'test_motion_plan.py'
       - 'test_omni.py'
@@ -55,7 +57,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install PySide6 pyinstaller imageio-ffmpeg Pillow # used by Web PNG fixtures; excluded from the EXE
-      - run: python -m unittest -v test_desktop test_ai_movie test_portrait test_motion_plan test_omni test_sheet test_drawing_worker test_story test_cutting test_instruction_commit test_model_paths test_video_preflight test_model_download_view test_video_model_store test_provider test_frames test_original_providers test_main test_server test_atelier test_pipeline.OriginalCanvasTest test_save_location
+      - run: python -m unittest -v test_desktop test_ai_movie test_ltx_input test_ltx_worker_size test_portrait test_motion_plan test_omni test_sheet test_drawing_worker test_story test_cutting test_instruction_commit test_model_paths test_video_preflight test_model_download_view test_video_model_store test_provider test_frames test_original_providers test_main test_server test_atelier test_pipeline.OriginalCanvasTest test_save_location
       - run: python -m PyInstaller --noconfirm MovieMaker.spec
       - shell: pwsh
         run: |
