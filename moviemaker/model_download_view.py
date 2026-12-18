@@ -71,6 +71,29 @@ def ltx_profile():
                            ltx.verified_root, terms, "https://huggingface.co/google/t5-v1_1-xxl")
 
 
+def translator_profile():
+    from . import translator_model_store as model
+
+    def download(**kwargs):
+        model.download(**kwargs)
+        return len(model._FILES)
+
+    def verify(cache, **kwargs):
+        root = model.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in model._FILES)
+
+    source = f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}"
+    return DownloadProfile(
+        "日本語指示の翻訳モデル（OPUS-MT）",
+        "日本語の指示をこのPC内で英語へ変換します。英語の指示には不要です。"
+        "動画モデルとは別に取得できます（約112 MB）。",
+        model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
+        download, verify, "配布元・保存先・通信量を確認しました",
+        terms_url=source,
+    )
+
+
 def wan21_diffusers_profile():
     from . import wan21_model_store as model
 

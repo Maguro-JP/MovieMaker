@@ -46,6 +46,85 @@ class TestDesktop(unittest.TestCase):
             ("最初", (240, 12, 22)), ("中間", (8, 170, 32)), ("最後", (25, 30, 244)),
         )]
 
+    def test_chat_video_duration_is_validated_before_starting(self):
+        self.w.artwork = self.paths[0]
+        for engine, limit in (("wan",5),("wan22",5),("vace",5),("ltx",10)):
+            self.w.video_mode.setCurrentIndex(self.w.video_mode.findData(engine))
+            for prompt, expected in (
+                ("待機 -2秒",None), ("待機 − 2秒",None), ("待機 －２秒",None),
+                ("待機 2.5秒",None), ("待機 ２．５秒",None),
+                ("待機 0秒",None), (f"待機 {limit+1}秒",None),
+                ("待機",4), ("待機 ２ 秒・30fps",2),
+                (f"待機 {limit}秒",limit), ("待機 2秒、3秒",2),
+            ):
+                with self.subTest(engine=engine,prompt=prompt):
+                    with patch.object(self.w,"start_instruction") as start, \
+                            patch.object(self.w.conversation,"post",wraps=self.w.conversation.post) as post:
+                        self.w.chat.input.setPlainText(prompt)
+                        self.w.chat.send()
+                    if expected is None:
+                        start.assert_not_called()
+                        self.assertEqual(post.call_count,2)
+                        self.assertRegex(post.call_args.args[0],r"秒数は整数|1〜\d+秒")
+                    else:
+                        start.assert_called_once()
+                        req = start.call_args.args[0]
+                        self.assertEqual((req.engine,req.seconds),(engine,expected))
+                        if "30fps" in prompt:
+                            self.assertEqual(req.fps,30)
+
+    def test_chat_preserves_previous_generation_request_while_exporting(self):
+        w = self.w
+        w.artwork = self.paths[0]
+        def send(text):
+            w.chat.input.setPlainText(text)
+            w.chat.send()
+        w.video_mode.setCurrentIndex(w.video_mode.findData("ltx"))
+        with patch.object(w, "start_instruction") as start:
+            send("待機、3秒")
+            start.assert_called_once()
+        previous = w.video_draft
+        self.assertEqual((previous.engine,previous.seconds),("ltx",3))
+        w.video_mode.setCurrentIndex(w.video_mode.findData("vace"))
+        for prompt in ("新しい待機、4秒","同じ条件で生成"):
+            with self.subTest(prompt=prompt):
+                w.video_draft = previous
+                with patch.object(w,"job",object()), patch.object(w,"start_instruction",wraps=w.start_instruction) as start:
+                    send(prompt)
+                    self.assertIs(w.video_draft,previous)
+                    self.assertIn("書き出しが終わってから", w.conversation.entries[-1]["content"])
+                    start.assert_not_called()
+        with patch.object(w,"start_instruction") as start:
+            send("同じ条件で生成")
+            req = start.call_args.args[0]
+            self.assertEqual((req.engine,req.prompt,req.seconds,req.reference),
+                             ("vace",previous.prompt,3,previous.reference))
+            send("新しい待機、4秒")
+            self.assertEqual(start.call_args.args[0].seconds,4)
+
+
+    def test_chat_standalone_duration_does_not_require_japanese_translation(self):
+        from moviemaker.generate_ai import translate
+        for engine in ("wan","wan22","vace","ltx"):
+            self.w.video_mode.setCurrentIndex(self.w.video_mode.findData(engine))
+            self.w.artwork = "" if engine == "wan" else self.paths[0]
+            for original in ("2秒。wave slowly", "2 seconds: wave slowly", "wave slowly; 2秒"):
+                with self.subTest(engine=engine, original=original):
+                    with patch.object(self.w,"start_instruction") as start, patch("moviemaker.generate_ai.translator_assets",side_effect=AssertionError("translator called")):
+                        self.w.chat.input.setPlainText(original)
+                        self.w.chat.send()
+                        start.assert_called_once()
+                        req = start.call_args.args[0]
+                        self.assertEqual((req.engine,req.seconds,req.prompt),(engine,2,"wave slowly"))
+                        self.assertEqual(translate(req.prompt),"wave slowly")
+                        self.assertEqual(self.w.conversation.entries[-1]["content"],original)
+        self.w.video_mode.setCurrentIndex(self.w.video_mode.findData("wan"))
+        with patch.object(self.w,"start_instruction") as start:
+            self.w.chat.input.setPlainText("hold for 2 seconds, then blink")
+            self.w.chat.send()
+            req = start.call_args.args[0]
+            self.assertEqual((req.seconds,req.prompt),(4,"hold for 2 seconds, then blink"))
+
     def _close(self):
         self.w.dirty = False
         self.w.close()
