@@ -136,6 +136,7 @@ def _label(text: str, name: str = "") -> QLabel:
 
 
 _MANAGED_VIDEO_PROFILES = {
+    "wan": ("wan21-diffusers", "video/managedWan21"),
     "ltx": ("ltx-0.9.5", "video/managedLtx095"),
     "wan22": ("wan22-diffusers", "video/managedWan22"),
     "vace": ("vace13-diffusers", "video/managedVace13"),
@@ -851,7 +852,9 @@ class Editor(QMainWindow):
             seconds = bounded(int(match(r"(\d+)秒",t) or 4),1,5,"動画の長さ")
             from .chat_video import output_fps
             self.start_instruction(Request(raw,None,seconds,output_fps(raw,self._video_fps()),save_suggestion(self._settings),
-                                           size=(640,360),engine="wan",model_path=model_path,stabilize=self.stabilize.isChecked()))
+                                           size=(640,360),engine="wan",model_path=model_path,
+                                           model_profile=self._model_profile(mode, model_path),
+                                           stabilize=self.stabilize.isChecked()))
             return ""
         if not edit and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
             if not self.artwork:

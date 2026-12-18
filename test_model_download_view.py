@@ -96,9 +96,9 @@ class TestModelDownload(unittest.TestCase):
         with patch("moviemaker.model_catalog_view.ModelDownloadView") as expected:
             for row, entry in enumerate(ENTRIES):
                 catalog.entries.setCurrentRow(row)
-                supported = entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers"}
+                supported = entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers"}
                 self.assertEqual(catalog.download.isEnabled(), supported)
-                if entry.model_id not in {"ltx-diffusers", "wan22-diffusers", "vace13-diffusers"}:
+                if entry.model_id not in {"ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers"}:
                     catalog.download.click()
             expected.assert_called_once_with(catalog)
             expected.return_value.exec.assert_called_once()
@@ -106,3 +106,4 @@ class TestModelDownload(unittest.TestCase):
 
 # Exercise the VACE profile in the existing Windows CI test entry point.
 from test_vace_catalog import VaceCatalogTest  # noqa: E402,F401
+from test_wan21_managed import Wan21CatalogTests, Wan21ManagedTests, Wan21TranslatorTests  # noqa: E402,F401

@@ -224,9 +224,13 @@ class TestDesktop(unittest.TestCase):
         self.assertFalse(dialog.source.isEnabled())
         dialog.entries.setCurrentRow(1)
         self.assertEqual(dialog.status.text(), "既存CLI向け")
-        dialog.entries.setCurrentRow(2)
-        self.assertEqual(dialog.status.text(), "MovieMaker未検証")
+        from moviemaker.model_catalog import ENTRIES
+        dialog.entries.setCurrentRow(next(i for i, entry in enumerate(ENTRIES)
+                                          if entry.model_id == "wan21-diffusers"))
+        self.assertEqual(dialog.status.text(), "取得候補・GPU未検証")
+        self.assertTrue(dialog.download.isEnabled())
         self.assertIn("CUDA 版 PyTorch", dialog.details.text())
+        self.assertIn("参照画像は不要", dialog.details.text())
         with patch("moviemaker.model_catalog_view.QDesktopServices.openUrl") as open_url:
             self.assertFalse(open_url.called)
             dialog.source.click()
