@@ -2,6 +2,7 @@ from collections import namedtuple
 import hashlib
 import io
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -181,7 +182,26 @@ class LtxCatalogTest(unittest.TestCase):
             configure(vars(standard), env)
             self.assertEqual(env, {"MOVIEMAKER_LTX": str(root)})
             self.assertEqual(fetch.call_count,16)
-            self.assertTrue(reopened._select_native_video_folder(root))
+            for picked in (root, root / ".." / root.name):
+                with patch("moviemaker.desktop.QFileDialog.getExistingDirectory", return_value=str(picked)):
+                    reopened.change_weights()
+                self.assertEqual(reopened.video_backend(),("ltx",str(root)))
+                with patch.object(reopened,"start_instruction") as run:
+                    reopened.retry_video()
+                new = run.call_args.args[0]
+                self.assertEqual(new.model_profile,"ltx-0.9.5")
+                target.unlink()
+                with self.assertRaisesRegex(ValueError,"model-0000"):
+                    configure(vars(new),{})
+                target.write_bytes(payload[final_shard])
+                self.assertEqual(fetch.call_count,len(files))
+            restored=Editor(settings)
+            self.assertEqual(restored.video_backend(),("ltx",str(root)))
+            self.assertEqual(restored._model_profile("ltx",str(root)),"ltx-0.9.5")
+            restored.close()
+            manual_root = root.parent.parent / "manual-fixture"
+            shutil.copytree(root,manual_root)
+            self.assertTrue(reopened._select_native_video_folder(manual_root))
             with patch.object(reopened,"start_instruction") as run:
                 reopened.retry_video()
             self.assertEqual(run.call_args.args[0].model_profile,"")
