@@ -31,6 +31,7 @@ a = Analysis(
                            ("moviemaker/idle_review.py", "moviemaker"),
                            ("moviemaker/lighting.py", "moviemaker"),
                            ("moviemaker/ltx_video.py", "moviemaker"),
+                           ("moviemaker/ltx_input.py", "moviemaker"),
                            ("moviemaker/chat_worker.py", "moviemaker"),
                            ("examples/idle/03-fox.png", "examples/idle"),
                            ("examples/idle/idle.motion.json", "examples/idle"),
