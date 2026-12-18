@@ -70,10 +70,20 @@ class Wan21ManagedTests(unittest.TestCase):
 
 class Wan21CatalogTests(unittest.TestCase):
     def test_real_catalog_download_select_and_send_without_artwork(self):
+        import subprocess
+        code = ("from test_wan21_managed import Wan21CatalogTests; "
+                "Wan21CatalogTests()._exercise_catalog()")
+        try:
+            result = subprocess.run([sys.executable, "-u", "-c", code], capture_output=True,
+                                    timeout=30, env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+        except subprocess.TimeoutExpired as exc:
+            self.fail(f"Catalog fixture exceeded 30s. stdout={exc.stdout!r}; stderr={exc.stderr!r}")
+        self.assertEqual(result.returncode, 0, f"{result.stdout!r}\n{result.stderr!r}")
+
+    def _exercise_catalog(self):
         import io
-        from PySide6.QtCore import QSettings, QTimer
+        from PySide6.QtCore import QEventLoop, QSettings, Qt, QTimer
         from PySide6.QtWidgets import QApplication, QDialog
-        from PySide6.QtTest import QTest
         from moviemaker.desktop import Editor
         from moviemaker.model_catalog import ENTRIES
         from moviemaker.model_catalog_view import ModelCatalogView
@@ -88,18 +98,28 @@ class Wan21CatalogTests(unittest.TestCase):
                  for p, data in payload.items()]
         with TemporaryDirectory() as d, patch.object(store, "_FILES", files), patch.object(
             store.store, "_request_stream", side_effect=lambda item, **_: io.BytesIO(payload[item.path])
-        ) as stream, patch("moviemaker.model_download_view.shared_hub_dir", return_value=d):
+        ) as stream, patch("moviemaker.model_download_view.shared_hub_dir", return_value=d), patch.object(
+            store.store.os, "fsync", return_value=None
+        ):
             settings = QSettings(str(Path(d)/"settings.ini"), QSettings.IniFormat)
             editor = Editor(settings)
             errors = []
             root = store.snapshot_root(d)
 
-            def wait(view):
-                for _ in range(250):
-                    if view.worker is None:
-                        return
-                    QTest.qWait(20)
-                self.fail("Download/verify worker timed out")
+            def wait(view, stage):
+                print(stage, flush=True)
+                job = view.worker
+                if job is None:
+                    return
+                loop = QEventLoop()
+                deadline = QTimer()
+                deadline.setSingleShot(True)
+                deadline.timeout.connect(loop.quit)
+                job.finished.connect(loop.quit, Qt.ConnectionType.QueuedConnection)
+                deadline.start(6000)
+                loop.exec()
+                deadline.stop()
+                self.assertIsNone(view.worker, f"{stage}: {view.message.text()}")
 
             def act(view):
                 try:
@@ -108,12 +128,12 @@ class Wan21CatalogTests(unittest.TestCase):
                     self.assertEqual(view.profile.revision, store.REVISION)
                     stream.assert_not_called()
                     view.select.click()
-                    wait(view)
+                    wait(view, "missing snapshot")
                     self.assertIn("揃っていません", view.message.text())
                     stream.assert_not_called()
                     view.consent.setChecked(True)
                     view.download.click()
-                    wait(view)
+                    wait(view, "19 simulated downloads")
                     self.assertEqual(stream.call_count, 19)
                     self.assertIn("19点を照合済み", view.message.text())
                     self.assertNotEqual(editor.video_backend(), ("wan", str(root)))
@@ -121,10 +141,15 @@ class Wan21CatalogTests(unittest.TestCase):
                         self.assertEqual(call.kwargs["repository"], store.REPOSITORY)
                         self.assertEqual(call.kwargs["revision"], store.REVISION)
                     view.select.click()
-                    wait(view)
+                    wait(view, "verified selection")
                 except BaseException as exc:
                     errors.append(exc)
-                    view.reject()
+                    if view.worker is not None:
+                        view.worker.cancel.set()
+                        if not view.worker.wait(1000):
+                            # The subprocess has a hard timeout; do not destroy a running QThread.
+                            return
+                    QDialog.done(view, QDialog.DialogCode.Rejected)
 
             def choose(catalog):
                 try:
