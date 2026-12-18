@@ -135,6 +135,13 @@ def _label(text: str, name: str = "") -> QLabel:
     return widget
 
 
+_MANAGED_VIDEO_PROFILES = {
+    "ltx": ("ltx-0.9.5", "video/managedLtx095"),
+    "wan22": ("wan22-diffusers", "video/managedWan22"),
+    "vace": ("vace13-diffusers", "video/managedVace13"),
+}
+
+
 class Editor(QMainWindow):
     _LAYOUT_KEY = "workspace/docks-v1"
     _LAYOUT_VERSION = 1
@@ -646,6 +653,11 @@ class Editor(QMainWindow):
             return False
         path = str(path)
         try:
+            if not profile:
+                known = self._registered_managed_video(path)
+                if known is not None:
+                    recorded_engine, path = known
+                    expected_engine = expected_engine or recorded_engine
             engine = identify(path)
             if expected_engine is not None and engine != expected_engine:
                 raise ValueError("選択した取得済みモデルの種類が一致しません。")
@@ -653,15 +665,14 @@ class Editor(QMainWindow):
             self.conversation.post(str(exc))
             return False
         self.add_native_option(engine,path)
-        for profile_id, setting in (("ltx-0.9.5", "video/managedLtx095"),
-                                    ("wan22-diffusers", "video/managedWan22"),
-                                    ("vace13-diffusers", "video/managedVace13")):
-            managed = set(self._settings.value(setting, [], type=list))
-            if profile == profile_id:
-                managed.add(path)
-            else:
-                managed.discard(path)
-            self._settings.setValue(setting, sorted(managed))
+        if profile:
+            for profile_id, setting in _MANAGED_VIDEO_PROFILES.values():
+                managed = set(self._settings.value(setting, [], type=list))
+                if profile == profile_id:
+                    managed.add(path)
+                else:
+                    managed.discard(path)
+                self._settings.setValue(setting, sorted(managed))
         key = "native:"+path
         self.video_mode.setCurrentIndex(self.video_mode.findData(key))
         self._settings.setValue("video/nativeSelected",key)
@@ -723,12 +734,29 @@ class Editor(QMainWindow):
         else:
             self.rate_note.setText("THA3 は 24 fps 固定。出力設定は動画モデルで有効です。")
 
+    def _registered_managed_video(self, path):
+        target = Path(path)
+        canonical = None
+        try:
+            canonical = target.resolve()
+        except (OSError, RuntimeError):
+            pass
+        for engine, (_, setting) in _MANAGED_VIDEO_PROFILES.items():
+            for saved in self._settings.value(setting, [], type=list):
+                if not saved:
+                    continue
+                known = Path(saved)
+                if known == target:
+                    return engine, saved
+                try:
+                    if canonical is not None and known.resolve() == canonical:
+                        return engine, saved
+                except (OSError, RuntimeError):
+                    continue
+        return None
+
     def _model_profile(self, engine, path):
-        profile, setting = {
-            "ltx": ("ltx-0.9.5", "video/managedLtx095"),
-            "wan22": ("wan22-diffusers", "video/managedWan22"),
-            "vace": ("vace13-diffusers", "video/managedVace13"),
-        }.get(engine, ("", None))
+        profile, setting = _MANAGED_VIDEO_PROFILES.get(engine, ("", None))
         return profile if setting and path in self._settings.value(setting, [], type=list) else ""
 
     def video_backend(self):
