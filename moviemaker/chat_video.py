@@ -22,6 +22,29 @@ def output_fps(text, default=60):
     return int(rate)
 
 
+# Strip only a standalone duration at an edge, not prose such as "hold for 2 seconds".
+_DURATION = r"((?:[-−－]\s*)?\d+(?:[.．]\d+)?)"
+_CONTROL = _DURATION + r"[ \t]*(?:秒|secs?\b|seconds?\b)"
+_SEPARATOR = r"[。．.!！:：,、，;；\n]"
+_DURATION_FIRST = re.compile(r"^\s*" + _CONTROL + r"[ \t]*" + _SEPARATOR + r"\s*", re.I)
+_DURATION_LAST = re.compile(r"(?<!\d)" + _SEPARATOR + r"\s*" + _CONTROL + r"[ \t]*[。.!！]?\s*$", re.I)
+
+
+def video_prompt(text, limit):
+    edge = _DURATION_FIRST.match(text) or _DURATION_LAST.search(text)
+    legacy = re.search(_DURATION + r"\s*秒", text)
+    if edge and legacy and legacy.start(1) < edge.start(1):
+        edge = None
+    amount = edge or legacy
+    value = amount[1] if amount else "4"
+    if "." in value or "．" in value:
+        raise ValueError("秒数は整数で指定してください。")
+    if value.startswith(("-", "−", "－")) or not 1 <= int(value) <= limit:
+        raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
+    prompt = (text[:edge.start()] + text[edge.end():]).strip() if edge else text
+    return int(value), prompt or text
+
+
 def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
     reference = Path(reference)
     if not reference.is_file():
@@ -38,15 +61,9 @@ def request(reference,text,output,previous=None,wan=False,*,engine=None,model_pa
         if engine == "ltx":
             from .ltx_input import reference_size
             size = reference_size(image.width(), image.height())
-        n = re.search(r"(\d+(?:\.\d+)?)\s*秒",text)
-        if n and "." in n[1]:
-            raise ValueError("秒数は整数で指定してください。")
-        seconds = int(n[1]) if n else 4
-        limit = 10 if engine=="ltx" else 5
-        if not 1<=seconds<=limit:
-            raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
+        seconds, prompt = video_prompt(text, 10 if engine=="ltx" else 5)
         anchor = bool(re.search(r"待機|元の姿勢に戻|\bidle\b", text, re.I))
-        return Request(text,None,seconds,output_fps(text,fps),str(output),stabilize=stabilize,size=size,anchor=anchor,engine=engine,reference=str(reference),model_path=model_path,seed=seed)
+        return Request(prompt,None,seconds,output_fps(text,fps),str(output),stabilize=stabilize,size=size,anchor=anchor,engine=engine,reference=str(reference),model_path=model_path,seed=seed)
     if re.search("歩[くきい]|走[るりっ]|踊|ジャンプ|飛び|振り向|手を振|回転|ダンス|立ち上が",text):
         raise ValueError("待機モデルではその全身動作を生成できません。Wan 2.2 を選んでください。")
     digest = sha256(reference.read_bytes()).hexdigest()

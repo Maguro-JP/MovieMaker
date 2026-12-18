@@ -57,6 +57,8 @@ def run_process(args, folder, check, stage, config=None):
         env.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
         from .local_video import configure
         configure(config,env)
+        from .translator_model_store import configure_worker
+        configure_worker(config, env, check=check)
         if shared_hub_dir():
             env["HF_HUB_CACHE"] = shared_hub_dir()
     message = ""

@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushBu
 
 from .model_catalog import ENTRIES
 from .model_paths import shared_hub_dir
-from .model_download_view import ModelDownloadView, ltx_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile
+from .model_download_view import ModelDownloadView, ltx_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, translator_profile
 from .video_preflight import describe, inspect_nvidia
 
 
@@ -60,6 +60,10 @@ class ModelCatalogView(QDialog):
         done.clicked.connect(self.accept)
         buttons.addWidget(done)
         root.addLayout(buttons)
+        self.translator = QPushButton("日本語指示の翻訳モデルを取得…")
+        self.translator.setToolTip("管理対象の動画モデルで日本語の指示を使うための追加モデルです。")
+        self.translator.clicked.connect(self.open_translator)
+        root.addWidget(self.translator)
         self.entries.currentRowChanged.connect(self.select)
         self.entries.setCurrentRow(0)
 
@@ -94,6 +98,9 @@ class ModelCatalogView(QDialog):
         self.details.setText(entry.summary)
         self.source.setEnabled(entry.source is not None)
         self.download.setEnabled(entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers"})
+
+    def open_translator(self):
+        ModelDownloadView(self, profile=translator_profile()).exec()
 
     def open_download(self):
         row = self.entries.currentRow()

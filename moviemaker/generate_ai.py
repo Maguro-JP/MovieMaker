@@ -33,7 +33,8 @@ _TRANSLATOR_VOCAB = ["source.spm", "target.spm", "vocab.json"]
 
 
 def translator_assets():
-    local_only = os.environ.get("MOVIEMAKER_WAN_LOCAL_ONLY") == "1"
+    local_only = any(os.environ.get(k) == "1" for k in
+                     ("MOVIEMAKER_TRANSLATOR_LOCAL_ONLY", "MOVIEMAKER_WAN_LOCAL_ONLY"))
     folder = os.environ.get("MOVIEMAKER_TRANSLATOR")
     try:
         if folder:
@@ -49,7 +50,7 @@ def translator_assets():
     except FileNotFoundError as exc:
         if local_only:
             raise ValueError("日本語の翻訳モデルが見つかりません。"
-                             "取得済みの翻訳モデルを指定するか、英語で指示してください。") from exc
+                             "モデル一覧で翻訳モデルを取得するか、英語で指示してください。") from exc
         raise
     return weights, vocab_dir
 
