@@ -1,6 +1,7 @@
 from collections import namedtuple
 import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -54,6 +55,13 @@ class LtxCatalogTest(unittest.TestCase):
             "model_index.json": b'{"_class_name":"LTXPipeline"}',
             "transformer/config.json": b'{"_class_name":"LTXVideoTransformer3DModel"}',
         })
+        # 分割モデルのインデックスは、登録時の検査（local_video._validate_ltx_shards）が
+        # 中身を読むので、同じフォルダーの分割ファイルを指す正しい weight_map にする。
+        for path in [p for p in payload if p.endswith(".safetensors.index.json")]:
+            folder, stem = path.rsplit("/", 1)[0], path.rsplit("/", 1)[1][:-len(".safetensors.index.json")]
+            shards = sorted(q.rsplit("/", 1)[1] for q in payload
+                            if q.startswith(folder + "/" + stem + "-") and q.endswith(".safetensors"))
+            payload[path] = json.dumps({"weight_map": {f"w{i}": n for i, n in enumerate(shards)}}).encode()
         files = tuple(ltx._Artifact(p,len(b),hashlib.sha256(b).hexdigest()) for p,b in payload.items())
         self.assertEqual(len(files), 16)
 
