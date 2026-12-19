@@ -47,6 +47,12 @@ def frame_count(engine, seconds, density=4):
     raise ValueError("生成方式を選んでください。")
 
 
+def needs_interpolation(req, count, context):
+    """本生成のコマを RIFE で目標の fps まで補間するかどうか。"""
+    return (not context and req.engine in ("wan22", "ltx", "vace", "wan", "vace_cpu")
+            and req.fps * req.seconds > count - 1)
+
+
 def run_process(args, folder, check, stage, config=None):
     log = folder / "progress.txt"
     error = folder / "error.txt"
@@ -125,6 +131,11 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                     preview(str(folder / f"{detail:04d}.png"))
             else:
                 stage(title, detail)
+        if needs_interpolation(req, count, context):
+            # 補間モデルが取れないと、長い本生成のあとで失敗して生成済みのコマを失う。先に確かめる。
+            check()
+            run_process([ai_python(), "-u", str(worker)], folder, check, notify,
+                        dict(engine="rife_check", folder=tmp))
         if req.engine == "vace_cpu":
             for phase in ("encode", "render"):
                 check()
@@ -136,7 +147,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
             raise RuntimeError("生成した画像が不足しています。")
         input_rate = f"{count if context or drawings or portrait else count-1}/{req.seconds}"
-        if not context and req.engine in ("wan22","ltx","vace","wan","vace_cpu") and req.fps*req.seconds > count-1:
+        if needs_interpolation(req, count, context):
             target = req.fps * req.seconds
             source = folder/"native"
             source.mkdir()

@@ -187,6 +187,12 @@ def main(config):
         from drawing_worker import draw
         draw(config,stage,translate,turbo_model)
         return
+    if config["engine"] == "rife_check":
+        # 本生成の前に補間モデルを取得・照合し、失敗なら長い生成を始めない。
+        from key_motion import model_path
+        stage("RIFE", "補間モデルを確認しています。")
+        model_path()
+        return
     if config["engine"] == "rife":
         from key_motion import draw
         draw(config, stage)
