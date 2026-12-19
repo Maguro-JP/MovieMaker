@@ -39,8 +39,18 @@ if 'receipt' in r: p.with_suffix('.size.json').write_text(r['receipt'], encoding
     def setUp(self):
         self.out=self.root/"試験.mp4"
         self.out.unlink(missing_ok=True)
-        self.req={"mode":"text","prompt":"全身キャラ","prefix":str(self.slot),"ffmpeg":shutil.which("ffmpeg")}
-        self.probe=shutil.which("ffprobe")
+        media_dir = os.environ.get("MOVIEMAKER_DEV_MEDIA_DIR")
+        if media_dir:
+            suffix = ".exe" if os.name == "nt" else ""
+            media = Path(media_dir)
+            ffmpeg, ffprobe = (media / (name + suffix) for name in ("ffmpeg", "ffprobe"))
+            self.assertTrue(ffmpeg.is_absolute() and ffmpeg.is_file(), "Pinned FFmpeg missing")
+            self.assertTrue(ffprobe.is_absolute() and ffprobe.is_file(), "Pinned ffprobe missing")
+            ffmpeg, ffprobe = str(ffmpeg), str(ffprobe)
+        else:
+            ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+        self.req={"mode":"text","prompt":"全身キャラ","prefix":str(self.slot),"ffmpeg":ffmpeg}
+        self.probe=ffprobe
 
     def invoke(self, expected_frames=5, **kwargs):
         return render(self.root,self.req,self.out,self.probe,_worker=self.worker,expected_frames=expected_frames,**kwargs)
