@@ -3,7 +3,7 @@
 ; 使い方:
 ;   PyInstaller のビルド成果物 (dist\MovieMaker\ 一式) がある状態で、
 ;   リポジトリのルートから次のようにコンパイルする。
-;     ISCC.exe /DMyAppVersion=1.3.11 installer\moviemaker.iss
+;     ISCC.exe /DMyAppVersion=1.5.0 installer\moviemaker.iss
 ;   成果物は dist-installer\MovieMaker-Setup-<版>.exe になる。
 ;
 ; 版番号はワークフロー (release-windows.yml) がパッケージの
@@ -26,7 +26,7 @@
 
 #define MyAppName "MovieMaker"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.11"
+  #define MyAppVersion "1.5.0"
 #endif
 #define MyAppPublisher "Maguro-JP"
 #define MyAppExeName "MovieMaker.exe"
@@ -66,6 +66,7 @@ Name: "{#MyWorkDir}"
 Source: "..\dist\MovieMaker\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
+Name: "{autoprograms}\MovieMaker GPU Setup"; Filename: "{app}\_internal\Setup-GPU.cmd"; WorkingDir: "{#MyWorkDir}"
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{#MyWorkDir}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{#MyWorkDir}"; Tasks: desktopicon
 

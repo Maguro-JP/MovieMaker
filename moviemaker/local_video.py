@@ -1,0 +1,47 @@
+"""Recognize native Diffusers video folders without loading tensors or executing code."""
+import json
+from pathlib import Path
+
+NAMES = {"wan22":"Wan 2.2","vace":"Wan VACE","ltx":"LTX-Video","wan":"Wan 2.1 文章"}
+ENV_KEYS = {"wan22":"MOVIEMAKER_WAN22","vace":"MOVIEMAKER_VACE","ltx":"MOVIEMAKER_LTX","wan":"MOVIEMAKER_WAN"}
+
+
+def identify(folder):
+    root = Path(folder)
+    try:
+        index = json.loads((root/"model_index.json").read_text(encoding="utf8"))
+        cfg = json.loads((root/"transformer"/"config.json").read_text(encoding="utf8"))
+    except (OSError,ValueError) as exc:
+        raise ValueError("model_index.json と transformer/config.json のある Diffusers フォルダーを選んでください。") from exc
+    if not isinstance(index,dict) or not isinstance(cfg,dict):
+        raise ValueError("モデルの設定ファイルを確認してください。")
+    pipeline = index.get("_class_name")
+    transformer = cfg.get("_class_name")
+    if pipeline in ("LTXPipeline","LTXImageToVideoPipeline") and transformer=="LTXVideoTransformer3DModel":
+        engine = "ltx"
+    elif pipeline=="WanVACEPipeline" and transformer=="WanVACETransformer3DModel":
+        engine = "vace"
+    elif pipeline in ("WanPipeline","WanImageToVideoPipeline") and transformer=="WanTransformer3DModel":
+        if cfg.get("in_channels")==48 and index.get("transformer_2") in (None,[None,None]):
+            engine = "wan22"
+        elif cfg.get("in_channels")==16 and pipeline=="WanPipeline":
+            engine = "wan"
+        else:
+            raise ValueError("Wan 2.2 TI2V 5B または Wan 2.1 T2V の構成を選んでください。")
+    else:
+        raise ValueError("この動画モデルの構成には対応していません。")
+    for name in ("tokenizer","scheduler","transformer","vae","text_encoder"):
+        component = root/name
+        if not component.is_dir() or (name in ("transformer","vae","text_encoder")
+                and not any(component.glob("*.safetensors"))):
+            raise ValueError(f"{name} が不足しています。モデル一式を確認してください。")
+    return engine
+
+
+def configure(config, env):
+    path = config.get("model_path")
+    if path:
+        engine = identify(path)
+        if engine != config["engine"]:
+            raise ValueError("選択したモデルの種類が変わっています。登録し直してください。")
+        env[ENV_KEYS[engine]] = str(Path(path).resolve())

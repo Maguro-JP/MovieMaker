@@ -106,8 +106,8 @@ class SegmentedAutoSelectTest(unittest.TestCase):
         # SPLIT_THRESHOLD_BYTES（256MiB）を超えるため自動で分割になる。
         # 補完そのものは本題ではないので空に差し替え、経路の選択と
         # 分割生成の形だけを見る。
-        with mock.patch.object(pipeline.inbetween, "fill_segment",
-                               lambda a, b, n, block=16: []):
+        with mock.patch.object(pipeline, "_fill_segment_auto_converged",
+                               return_value=([], "inbetween")):
             cap, result = run_captured(None, seconds=60.0, fps=24,
                                        width=320, height=240)
         self.assertTrue(result.segmented)

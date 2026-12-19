@@ -1,7 +1,9 @@
+import hashlib
+import random
 import unittest
 
 from moviemaker import inbetween
-from moviemaker.frames import (Frame, color_centroid, fill_circle,
+from moviemaker.frames import (Frame, color_centroid, fill_circle, sample,
                                mean_abs_diff, solid)
 
 W, H = 96, 64
@@ -201,3 +203,103 @@ class MotionGridValidationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _reference_interpolate(a: Frame, b: Frame, t: float, motion,
+                           block: int) -> Frame:
+    """interpolate と同じ計画表を、画素ごとの sample() だけで描く基準。
+
+    interpolate の速い経路（整数ずらしのコピー・行ごとの双線形）は、
+    この素直な描き方と 1 バイトも違わないことが前提になっている。
+    """
+    (cols, rows, f_ab, e_ab), (_, _, f_ba, e_ba) = motion
+    ok_ab = inbetween._reliable(cols, rows, block, f_ab, e_ab, f_ba)
+    ok_ba = inbetween._reliable(cols, rows, block, f_ba, e_ba, f_ab)
+    plan = inbetween._mid_plan(cols, rows, f_ab, ok_ab, e_ab,
+                               f_ba, ok_ba, e_ba, t, block)
+    w, h = a.width, a.height
+    out = bytearray(w * h * 3)
+    omt = 1.0 - t
+    for y in range(h):
+        for x in range(w):
+            (vax, vay), (vbx, vby), mode = plan[(y // block) * cols + x // block]
+            i = (y * w + x) * 3
+            if mode == "both":
+                pa = sample(a, x - t * vax, y - t * vay)
+                pb = sample(b, x + omt * vbx, y + omt * vby)
+                for c in range(3):
+                    out[i + c] = int(pa[c] * omt + pb[c] * t)
+            else:
+                if mode == "a" or (mode == "near" and t < 0.5):
+                    p = sample(a, x - t * vax, y - t * vay)
+                else:
+                    p = sample(b, x + omt * vbx, y + omt * vby)
+                for c in range(3):
+                    out[i + c] = int(p[c])
+    return Frame(w, h, bytes(out))
+
+
+def _random_cases():
+    """乱数の絵 2 枚と、乱数の動きの場 6 通りを返す。
+
+    両側・片側・近い側、整数と小数のずらし、端にかかるブロック、
+    半端な大きさのブロックがすべて出るように作る。
+    """
+    rng = random.Random(20261219)
+    w, h, block = 70, 50, 16
+    a = Frame(w, h, bytes(rng.randrange(256) for _ in range(w * h * 3)))
+    b = Frame(w, h, bytes(rng.randrange(256) for _ in range(w * h * 3)))
+    cols, rows = (w + block - 1) // block, (h + block - 1) // block
+    motions = []
+    for seed in range(6):
+        r = random.Random(seed)
+        f_ab = [(r.randint(-6, 6), r.randint(-6, 6)) for _ in range(cols * rows)]
+        # 6 割ほどは逆向きと打ち消し合わせ、両側から混ぜるセルを作る
+        f_ba = [(-vx, -vy) if r.random() < 0.6 else
+                (r.randint(-6, 6), r.randint(-6, 6)) for vx, vy in f_ab]
+        e_ab = [r.choice((0.0, 5.0, 40.0)) for _ in range(cols * rows)]
+        e_ba = [r.choice((0.0, 5.0, 40.0)) for _ in range(cols * rows)]
+        motions.append(((cols, rows, f_ab, e_ab), (cols, rows, f_ba, e_ba)))
+    return a, b, block, motions
+
+
+class InterpolateOutputUnchangedTest(unittest.TestCase):
+    """interpolate を速くしても、出力が 1 バイトも変わらないことの試験。"""
+
+    def test_same_bytes_as_per_pixel_reference(self):
+        # t が 2 進で割り切れる値では、行ごとの速い経路と画素ごとの
+        # sample() の丸めがそろうので、素直な基準とバイト単位で比べる。
+        a, b, block, motions = _random_cases()
+        cols, rows = motions[0][0][0], motions[0][0][1]
+        seen = set()
+        for i, motion in enumerate(motions):
+            (_, _, f_ab, e_ab), (_, _, f_ba, e_ba) = motion
+            ok_ab = inbetween._reliable(cols, rows, block, f_ab, e_ab, f_ba)
+            ok_ba = inbetween._reliable(cols, rows, block, f_ba, e_ba, f_ab)
+            for t in (0.25, 0.5, 0.75):
+                for (vax, vay), (vbx, vby), mode in inbetween._mid_plan(
+                        cols, rows, f_ab, ok_ab, e_ab, f_ba, ok_ba, e_ba,
+                        t, block):
+                    whole = all(float(v).is_integer() for v in
+                                (t * vax, t * vay, (1 - t) * vbx, (1 - t) * vby))
+                    seen.add((mode, whole))
+                got = inbetween.interpolate(a, b, t, motion, block)
+                want = _reference_interpolate(a, b, t, motion, block)
+                self.assertEqual(bytes(got.data), bytes(want.data),
+                                 f"case={i} t={t}")
+        # 速い経路の分岐（両側の整数・小数、片側の小数）が試されたこと
+        for key in (("both", True), ("both", False), ("near", False)):
+            self.assertIn(key, seen)
+
+    def test_same_bytes_as_before_speedup(self):
+        # 1/3 や 0.8 も含め、画素ごとに書いていた版（2026-12-19 の
+        # 高速化の前）が出したバイト列の SHA-256 と比べる。
+        a, b, block, motions = _random_cases()
+        digest = hashlib.sha256()
+        for motion in motions:
+            for t in (0.25, 0.5, 0.75, 1 / 3, 0.8):
+                digest.update(bytes(
+                    inbetween.interpolate(a, b, t, motion, block).data))
+        self.assertEqual(
+            digest.hexdigest(),
+            "1b0e380c25a2cddc5d9d68da8d80ef9f641df4c35c593b70ec427764d5f50649")
