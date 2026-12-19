@@ -106,6 +106,20 @@ def _run_ffmpeg(cmd: list[str]) -> None:
         raise RuntimeError(f"ffmpeg が失敗しました: {proc.stderr[-400:]}")
 
 
+def _sibling_tmp(out_path: str) -> str:
+    """出力先と同じフォルダに、書きかけ用の一時ファイルを作る。
+
+    ffmpeg を出力先へ直接書かせると、失敗やタイムアウトのときに
+    既存の動画が書きかけで上書きされる。一時ファイルへ書き、完成
+    したときだけ os.replace で差し替える（同じフォルダなので、
+    差し替えは途中の状態を見せない）。
+    """
+    folder = os.path.dirname(os.path.abspath(out_path))
+    fd, tmp = tempfile.mkstemp(prefix=".moviemaker-", suffix=".mp4", dir=folder)
+    os.close(fd)
+    return tmp
+
+
 def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str,
             crf: int = DEFAULT_CRF) -> None:
     """フレーム列を mp4 に書き出す。
@@ -121,20 +135,27 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str,
     if not frames:
         raise RuntimeError("書き出すフレームがありません")
     width, height = frames[0].width, frames[0].height
+    tmp = _sibling_tmp(out_path)
     cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
            "-x264-params", X264_PARAMS,
-           "-movflags", "+faststart", out_path]
+           "-movflags", "+faststart", tmp]
     raw = b"".join(bytes(fr.data) for fr in frames)
     try:
-        proc = subprocess.run(cmd, input=raw, capture_output=True,
-                              timeout=ENCODE_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
-    if proc.returncode != 0:
-        tail = proc.stderr.decode("utf-8", errors="replace")[-400:]
-        raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
+        try:
+            proc = subprocess.run(cmd, input=raw, capture_output=True,
+                                  timeout=ENCODE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
+        if proc.returncode != 0:
+            tail = proc.stderr.decode("utf-8", errors="replace")[-400:]
+            raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
+        os.replace(tmp, out_path)
+    finally:
+        # 成功時は差し替え済みで残っていない。失敗時は書きかけを消す。
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 class _FrameSink:
@@ -155,14 +176,20 @@ class _FrameSink:
         ffmpeg = find_ffmpeg()
         self.width = width
         self.height = height
+        self._out_path = out_path
+        self._tmp = _sibling_tmp(out_path)
         cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
                "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
                "-x264-params", X264_PARAMS,
-               "-movflags", "+faststart", out_path]
-        self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
-                                      stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.PIPE)
+               "-movflags", "+faststart", self._tmp]
+        try:
+            self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                          stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.PIPE)
+        except BaseException:
+            os.unlink(self._tmp)
+            raise
 
     def write(self, frames: list[Frame]) -> None:
         for fr in frames:
@@ -171,15 +198,35 @@ class _FrameSink:
             self._proc.stdin.write(bytes(fr.data))
 
     def close(self) -> None:
+        """書き終えて、完成したときだけ出力先へ差し替える。"""
         try:
-            _, errors = self._proc.communicate(timeout=ENCODE_TIMEOUT)
-        except subprocess.TimeoutExpired:
+            try:
+                _, errors = self._proc.communicate(timeout=ENCODE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.communicate()
+                raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
+            if self._proc.returncode != 0:
+                tail = errors.decode("utf-8", errors="replace")[-400:]
+                raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
+            os.replace(self._tmp, self._out_path)
+        finally:
+            if os.path.exists(self._tmp):
+                os.unlink(self._tmp)
+
+    def abort(self) -> None:
+        """途中で失敗したとき、書きかけを捨てて出力先に手を付けない。"""
+        try:
             self._proc.kill()
-            self._proc.communicate()
-            raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
-        if self._proc.returncode != 0:
-            tail = errors.decode("utf-8", errors="replace")[-400:]
-            raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
+            self._proc.wait()
+            for pipe in (self._proc.stdin, self._proc.stderr):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        finally:
+            if os.path.exists(self._tmp):
+                os.unlink(self._tmp)
 
 
 def _open_sink(out_path: str, width: int, height: int, fps: int,
@@ -386,8 +433,10 @@ def make_animation(instruction: str, out_path: str,
                 if i % 4 == 0 or i == total_target - 1:
                     report(Stage("補完", f"図形の動きを描画中  {i + 1} / {total_target}"))
                 sink.write([provider.scene(instruction, width, height, i / (total_target - 1))])
-        finally:
-            sink.close()
+        except BaseException:
+            sink.abort()
+            raise
+        sink.close()
         report(Stage("書き出し", f"{out_path}（{total_target} フレーム / {fps}fps）"))
         return Result(out_path, width, height, fps, total_target, keys, thumbnail, stages)
 
@@ -426,8 +475,10 @@ def make_animation(instruction: str, out_path: str,
                             for i in range(start,
                                            min(start + step, total_target))])
                         chunks += 1
-                finally:
-                    sink.close()
+                except BaseException:
+                    sink.abort()
+                    raise
+                sink.close()
                 report(Stage(
                     "書き出し",
                     f"{out_path}（{total_target} フレーム / {fps}fps"
@@ -492,8 +543,10 @@ def make_animation(instruction: str, out_path: str,
                         pos += len(seg_frames)
                     sink.write(seg_frames)
                     total_frames += len(seg_frames)
-            finally:
-                sink.close()
+            except BaseException:
+                sink.abort()
+                raise
+            sink.close()
             report(Stage(
                 "補完", _fill_detail(made_between, dissolved, flicker_fix)))
             report(Stage(
