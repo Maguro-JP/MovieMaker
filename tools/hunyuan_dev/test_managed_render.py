@@ -1,7 +1,7 @@
 import json, os, shutil, subprocess, sys, tempfile, unittest, venv
 from pathlib import Path
 from unittest.mock import patch
-from hunyuan15_managed_render import render, RenderError
+from hunyuan15_managed_render import render, RenderError, run_external
 
 class ManagedRender(unittest.TestCase):
     @classmethod
@@ -17,9 +17,11 @@ class ManagedRender(unittest.TestCase):
         cls.worker.write_text("""
 import json, os, sys, subprocess
 from pathlib import Path
-r=json.load(sys.stdin)
-assert sys.prefix==r['prefix'] and sys.flags.isolated and os.environ['HF_HUB_OFFLINE']=='1'
-assert sys.flags.dont_write_bytecode and r['prompt']=='全身キャラ'
+r=json.load(sys.stdin.buffer)
+assert os.path.samefile(sys.prefix, r['prefix']), 'fixture-venv'
+assert sys.flags.isolated and sys.flags.dont_write_bytecode, 'fixture-flags'
+assert os.environ['HF_HUB_OFFLINE']=='1', 'fixture-offline'
+assert r['prompt']=='全身キャラ', 'fixture-prompt'
 p=Path(r['output'])
 if r.get('fail'):
     p.write_bytes(b'aborted')
@@ -53,7 +55,29 @@ if 'receipt' in r: p.with_suffix('.size.json').write_text(r['receipt'], encoding
         self.probe=ffprobe
 
     def invoke(self, expected_frames=5, **kwargs):
-        return render(self.root,self.req,self.out,self.probe,_worker=self.worker,expected_frames=expected_frames,**kwargs)
+        def diagnose_worker(args, **launch):
+            if str(self.worker) not in args:
+                return run_external(args, **launch)
+            launch["stderr"] = subprocess.PIPE
+            result = run_external(args, **launch)
+            if result.returncode and not self.req.get("fail"):
+                report = result.stderr[-4096:]
+                reasons = (
+                    (b"fixture-venv", "venv identity"),
+                    (b"fixture-flags", "isolated Python flags"),
+                    (b"fixture-offline", "offline environment"),
+                    (b"fixture-prompt", "prompt roundtrip"),
+                    (b"JSONDecodeError", "JSON decoding"),
+                    (b"UnicodeDecodeError", "Unicode decoding"),
+                    (b"CalledProcessError", "FFmpeg fixture subprocess"),
+                    (b"FileNotFoundError", "fixture input/output missing"),
+                )
+                stage = next((label for marker, label in reasons if marker in report), "unclassified")
+                print(f"Synthetic I2V worker exited {result.returncode}: {stage}", file=sys.stderr)
+            return result
+
+        with patch("hunyuan15_managed_render.run_external", side_effect=diagnose_worker):
+            return render(self.root,self.req,self.out,self.probe,_worker=self.worker,expected_frames=expected_frames,**kwargs)
 
     def test_real_venv_ffmpeg(self):
         self.assertEqual(self.invoke(_check=lambda _:{"ready":True}),5)
