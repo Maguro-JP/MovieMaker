@@ -1,7 +1,9 @@
 """公式動画モデルを明示操作で共有フォルダーに取得する。"""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import threading
+from typing import Callable
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
@@ -12,26 +14,170 @@ from . import video_model_store as store
 from .model_paths import shared_hub_dir
 
 
+@dataclass(frozen=True)
+class DownloadProfile:
+    title: str
+    description: str
+    revision: str
+    total_bytes: int
+    file_count: int
+    snapshot_root: Callable
+    download: Callable  # -> verified file count
+    verify: Callable    # -> verified file count, offline
+    consent_text: str = "保存先と通信量を確認しました"
+    verified_selection: Callable | None = None
+    terms_url: str | None = None
+    encoder_source_url: str | None = None
+
+
+def wan_profile():
+    def download(**kwargs):
+        return sum(f.status == "verified" for f in store.download_video_files(**kwargs))
+
+    def verify(cache, **kwargs):
+        return sum(f.status == "verified" for f in store.verify_video_files(cache, **kwargs))
+
+    return DownloadProfile(
+        title="Wan 2.2 TI2V 5B (Comfy用)",
+        description="Comfy用の単体ファイルです。MovieMakerのチャットでは直接使えません。"
+                    "ここで取得するのはモデルだけで、MovieMakerのAI動画はまだ動作確認済みになりません。",
+        revision=store.REVISION,
+        total_bytes=store.TOTAL_BYTES,
+        file_count=len(store.FILES),
+        snapshot_root=store.snapshot_root,
+        download=download,
+        verify=verify,
+    )
+
+
+def ltx_profile():
+    from . import ltx_model_store as ltx
+
+    def download(**kwargs):
+        ltx.download(**kwargs)
+        return len(ltx._FILES)
+
+    def verify(cache, **kwargs):
+        root = ltx.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in ltx._FILES)
+
+    terms = (f"https://huggingface.co/{ltx.REPOSITORY}/blob/{ltx.REVISION}"
+             "/ltx-video-2b-v0.9.5.license.txt")
+    return DownloadProfile("LTX-Video 0.9.5 (Diffusers)",
+                           "LTX-2.5とは別の2Bモデルです。参照画像が必要です。Windows GPU生成は未検証です。",
+                           ltx.REVISION, ltx.TOTAL_BYTES, len(ltx._FILES), ltx.snapshot_root,
+                           download, verify, "配布元の利用条件・保存先・通信量を確認しました",
+                           ltx.verified_root, terms, "https://huggingface.co/google/t5-v1_1-xxl")
+
+
+def translator_profile():
+    from . import translator_model_store as model
+
+    def download(**kwargs):
+        model.download(**kwargs)
+        return len(model._FILES)
+
+    def verify(cache, **kwargs):
+        root = model.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in model._FILES)
+
+    source = f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}"
+    return DownloadProfile(
+        "日本語指示の翻訳モデル（OPUS-MT）",
+        "日本語の指示をこのPC内で英語へ変換します。英語の指示には不要です。"
+        "動画モデルとは別に取得できます（約112 MB）。",
+        model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
+        download, verify, "配布元・保存先・通信量を確認しました",
+        terms_url=source,
+    )
+
+
+def wan21_diffusers_profile():
+    from . import wan21_model_store as model
+
+    def download(**kwargs):
+        model.download(**kwargs)
+        return len(model._FILES)
+
+    def verify(cache, **kwargs):
+        root = model.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in model._FILES)
+
+    source = f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}"
+    return DownloadProfile("Wan 2.1 T2V 1.3B (Diffusers)",
+                           "チャットの文章→動画専用です。参照画像は不要です。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
+                           model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
+                           download, verify, "配布元の利用条件・保存先・通信量を確認しました",
+                           model.verified_root, source)
+
+
+def wan22_diffusers_profile():
+    from . import wan22_model_store as model
+
+    def download(**kwargs):
+        model.download(**kwargs)
+        return len(model._FILES)
+
+    def verify(cache, **kwargs):
+        root = model.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in model._FILES)
+
+    source = f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}"
+    return DownloadProfile("Wan 2.2 TI2V 5B (Diffusers)",
+                           "チャット用の一式です。参照画像が必要です。日本語入力には別途取得済みの翻訳モデルが必要です。GPU生成は未検証です。",
+                           model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
+                           download, verify, "配布元の利用条件・保存先・通信量を確認しました",
+                           model.verified_root, source)
+
+
+def vace_profile():
+    from . import vace_model_store as model
+
+    def download(**kwargs):
+        model.download(**kwargs)
+        return len(model._FILES)
+
+    def verify(cache, **kwargs):
+        root = model.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in model._FILES)
+
+    source = f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}"
+    return DownloadProfile("Wan VACE 1.3B (Diffusers)",
+                           "チャットのNVIDIA GPU用です。CPU試作には適用されません。参照画像が必要です。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
+                           model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
+                           download, verify, "配布元の利用条件・保存先・通信量を確認しました",
+                           model.verified_root, source)
+
+
 class Transfer(QThread):
     progress = Signal(str, object, object)
     result = Signal(object, str)
 
-    def __init__(self, cache, download, parent):
+    def __init__(self, cache, download, parent, profile=None, selecting=False):
         super().__init__(parent)
         self.cache = cache
         self.download = download
+        self.profile = profile or wan_profile()
+        self.selecting = selecting
         self.cancel = threading.Event()
 
     def run(self):
         try:
-            if self.download:
-                files = store.download_video_files(
-                    confirmed_revision=store.REVISION, cache=self.cache, cancel=self.cancel.is_set,
+            if self.selecting:
+                files = self.profile.verified_selection(self.cache, cancel=self.cancel.is_set)
+            elif self.download:
+                files = self.profile.download(
+                    confirmed_revision=self.profile.revision, cache=self.cache, cancel=self.cancel.is_set,
                     progress=lambda entry, done, total: self.progress.emit(
                         entry.path.rsplit("/", 1)[-1], done, total),
                 )
             else:
-                files = store.verify_video_files(self.cache, cancel=self.cancel.is_set)
+                files = self.profile.verify(self.cache, cancel=self.cancel.is_set)
         except Exception as exc:
             self.result.emit(None, str(exc) or type(exc).__name__)
         else:
@@ -39,27 +185,37 @@ class Transfer(QThread):
 
 
 class ModelDownloadView(QDialog):
-    def __init__(self, parent=None, *, cache=None):
+    def __init__(self, parent=None, *, cache=None, profile=None):
         super().__init__(parent)
         self.setWindowTitle("動画モデルのダウンロード")
         self.resize(560, 335)
+        self.profile = profile or wan_profile()
         self.cache = cache if cache is not None else shared_hub_dir()
         self.worker = None
         self.state = (None, "")
+        self._selecting = False
+        self.selected_folder = None
         layout = QVBoxLayout(self)
-        title = QLabel("Wan 2.2 TI2V 5B", objectName="heading")
+        title = QLabel(self.profile.title, objectName="heading")
         layout.addWidget(title)
-        description = QLabel("文章だけ・画像からの動画生成に使うモデルです。"
-                             "ここで取得するのはモデルだけで、MovieMakerのAI動画はまだ動作確認済みになりません。")
+        description = QLabel(self.profile.description)
         description.setWordWrap(True)
         layout.addWidget(description)
-        info = QLabel("公式ファイル3点・最大18.1 GB\n"
-                      f"保存先: {store.snapshot_root(self.cache) if self.cache else '共有フォルダーが未設定'}")
+        info = QLabel(f"公式ファイル{self.profile.file_count}点・最大{self.profile.total_bytes / 1e9:.1f} GB\n"
+                      f"保存先: {self.profile.snapshot_root(self.cache) if self.cache else '共有フォルダーが未設定'}")
         info.setTextFormat(Qt.TextFormat.PlainText)
         info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         info.setWordWrap(True)
         layout.addWidget(info)
-        self.consent = QCheckBox("保存先と通信量を確認しました")
+        if self.profile.terms_url:
+            terms = QLabel(f'<a href="{self.profile.terms_url}">配布元の利用条件を開く</a>')
+            terms.setOpenExternalLinks(True)
+            layout.addWidget(terms)
+        if self.profile.encoder_source_url:
+            encoder = QLabel(f'<a href="{self.profile.encoder_source_url}">同梱テキストエンコーダーの配布元</a>')
+            encoder.setOpenExternalLinks(True)
+            layout.addWidget(encoder)
+        self.consent = QCheckBox(self.profile.consent_text)
         self.consent.toggled.connect(self.refresh_buttons)
         layout.addWidget(self.consent)
         self.progress = QProgressBar()
@@ -76,9 +232,12 @@ class ModelDownloadView(QDialog):
         self.verify.clicked.connect(lambda: self.start(False))
         self.download = QPushButton("ダウンロード", objectName="export")
         self.download.clicked.connect(lambda: self.start(True))
+        self.select = QPushButton("このモデルを使う")
+        self.select.setVisible((self.profile.verified_selection is not None))
+        self.select.clicked.connect(lambda: self.start(False, selecting=True))
         self.close_button = QPushButton("閉じる")
         self.close_button.clicked.connect(self.reject)
-        for button in (self.verify, self.download, self.close_button):
+        for button in (self.verify, self.download, self.select, self.close_button):
             buttons.addWidget(button)
         layout.addLayout(buttons)
         self.refresh_buttons()
@@ -88,12 +247,16 @@ class ModelDownloadView(QDialog):
         self.verify.setEnabled(available)
         self.consent.setEnabled(available)
         self.download.setEnabled(available and self.consent.isChecked())
+        self.select.setEnabled(available and (self.profile.verified_selection is not None))
 
-    def start(self, download):
+    def start(self, download, *, selecting=False):
         if self.worker is not None or not self.cache or (download and not self.consent.isChecked()):
             return
+        if selecting and (download or not (self.profile.verified_selection is not None)):
+            return
+        self._selecting = selecting
         self.state = (None, "")
-        job = self.worker = Transfer(self.cache, download, self)
+        job = self.worker = Transfer(self.cache, download, self, self.profile, selecting)
         job.progress.connect(self.show_progress)
         job.result.connect(self.capture_result)
         job.finished.connect(self.finished_job)
@@ -116,6 +279,7 @@ class ModelDownloadView(QDialog):
         job, self.worker = self.worker, None
         job.deleteLater()
         files, error = self.state
+        selecting, self._selecting = self._selecting and not job.cancel.is_set(), False
         self.progress.hide()
         self.close_button.setText("閉じる")
         self.close_button.setEnabled(True)
@@ -123,11 +287,18 @@ class ModelDownloadView(QDialog):
         if error:
             self.message.setText(error)
             return
-        good = sum(f.status == "verified" for f in files)
-        if good == len(store.FILES):
-            self.message.setText("3点を照合済みです。AI動画の動作確認はまだです。")
+        if job.selecting:
+            if selecting:
+                self.selected_folder = files
+                self.accept()
+            else:
+                self.message.setText("選択を中止しました。")
+            return
+        good, expected = files, self.profile.file_count
+        if good == expected:
+            self.message.setText(f"{expected}点を照合済みです。AI動画の動作確認はまだです。")
         else:
-            self.message.setText(f"{good} / 3 点を照合済み。未取得または照合できないファイルがあります。")
+            self.message.setText(f"{good} / {expected} 点を照合済み。未取得または照合できないファイルがあります。")
 
     def reject(self):
         if self.worker is None:

@@ -135,6 +135,14 @@ def _label(text: str, name: str = "") -> QLabel:
     return widget
 
 
+_MANAGED_VIDEO_PROFILES = {
+    "wan": ("wan21-diffusers", "video/managedWan21"),
+    "ltx": ("ltx-0.9.5", "video/managedLtx095"),
+    "wan22": ("wan22-diffusers", "video/managedWan22"),
+    "vace": ("vace13-diffusers", "video/managedVace13"),
+}
+
+
 class Editor(QMainWindow):
     _LAYOUT_KEY = "workspace/docks-v1"
     _LAYOUT_VERSION = 1
@@ -634,23 +642,51 @@ class Editor(QMainWindow):
         self.video_folders[key] = (engine,path)
 
     def change_weights(self):
-        from .local_video import identify
         if self._instruction_job:
             return
         path = QFileDialog.getExistingDirectory(self,"動画モデルを選択  ｜  model_index.json があるフォルダー")
-        if not path:
-            return
+        if path:
+            self._select_native_video_folder(path)
+
+    def _select_native_video_folder(self, path, expected_engine=None, profile=""):
+        from .local_video import identify
+        if self._instruction_job:
+            return False
+        path = str(path)
         try:
+            if not profile:
+                known = self._registered_managed_video(path)
+                if known is not None:
+                    recorded_engine, path = known
+                    expected_engine = expected_engine or recorded_engine
             engine = identify(path)
+            if expected_engine is not None and engine != expected_engine:
+                raise ValueError("選択した取得済みモデルの種類が一致しません。")
         except ValueError as exc:
             self.conversation.post(str(exc))
-            return
+            return False
         self.add_native_option(engine,path)
+        if profile:
+            for profile_id, setting in _MANAGED_VIDEO_PROFILES.values():
+                managed = set(self._settings.value(setting, [], type=list))
+                if profile == profile_id:
+                    managed.add(path)
+                else:
+                    managed.discard(path)
+                self._settings.setValue(setting, sorted(managed))
         key = "native:"+path
         self.video_mode.setCurrentIndex(self.video_mode.findData(key))
         self._settings.setValue("video/nativeSelected",key)
         self._settings.setValue("video/nativeFolders",[e+"|"+p for e,p in self.video_folders.values()])
         self.conversation.post("モデルを選択しました。"+self.video_mode.currentText())
+        return True
+
+    def _select_from_verified_dialog(self, dialog, expected_engine, profile):
+        # The worker returns the exact directory it checked, not a recomputed path.
+        if dialog.exec() != dialog.DialogCode.Accepted or dialog.selected_folder is None:
+            return False
+        return self._select_native_video_folder(dialog.selected_folder, expected_engine, profile=profile)
+
 
     def repeat_video(self):
         if self._instruction_job or self.job:
@@ -674,7 +710,7 @@ class Editor(QMainWindow):
             raise ValueError("このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
         if not Path(req.reference).is_file():
             raise ValueError("前回の資料絵が見つかりません。")
-        new = replace(req,engine=engine,model_path=model_path,fps=self._video_fps(),stabilize=self.stabilize.isChecked(),destination=save_suggestion(self._settings))
+        new = replace(req,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),fps=self._video_fps(),stabilize=self.stabilize.isChecked(),destination=save_suggestion(self._settings))
         self.video_draft = new
         self.start_instruction(new)
         return ""
@@ -700,6 +736,31 @@ class Editor(QMainWindow):
                                    ("   ·   RIFE 補間" if output>native else "   ·   補間なし"))
         else:
             self.rate_note.setText("THA3 は 24 fps 固定。出力設定は動画モデルで有効です。")
+
+    def _registered_managed_video(self, path):
+        target = Path(path)
+        canonical = None
+        try:
+            canonical = target.resolve()
+        except (OSError, RuntimeError):
+            pass
+        for engine, (_, setting) in _MANAGED_VIDEO_PROFILES.items():
+            for saved in self._settings.value(setting, [], type=list):
+                if not saved:
+                    continue
+                known = Path(saved)
+                if known == target:
+                    return engine, saved
+                try:
+                    if canonical is not None and known.resolve() == canonical:
+                        return engine, saved
+                except (OSError, RuntimeError):
+                    continue
+        return None
+
+    def _model_profile(self, engine, path):
+        profile, setting = _MANAGED_VIDEO_PROFILES.get(engine, ("", None))
+        return profile if setting and path in self._settings.value(setting, [], type=list) else ""
 
     def video_backend(self):
         mode = self.video_mode.currentData()
@@ -740,6 +801,9 @@ class Editor(QMainWindow):
         engine,model_path = self.video_backend()
         req = request(self.artwork,raw,output,prior,engine=engine,model_path=model_path,
                       seed=self.instructions.seed.value(),fps=self._video_fps(),stabilize=self.stabilize.isChecked())
+        if req is not None and self._model_profile(engine,model_path):
+            from dataclasses import replace
+            req = replace(req, model_profile=self._model_profile(engine,model_path))
         if engine in ("wan22","ltx","vace"):
             self.video_draft = req
         if req is None:
@@ -788,11 +852,12 @@ class Editor(QMainWindow):
         if not edit and self.job is not None:
             raise ValueError("プレビュー・書き出しが終わってから生成してください。")
         if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
-            from .chat_commands import match,bounded
-            seconds = bounded(int(match(r"(\d+)秒",t) or 4),1,5,"動画の長さ")
-            from .chat_video import output_fps
-            self.start_instruction(Request(raw,None,seconds,output_fps(raw,self._video_fps()),save_suggestion(self._settings),
-                                           size=(640,360),engine="wan",model_path=model_path,stabilize=self.stabilize.isChecked()))
+            from .chat_video import output_fps, video_prompt
+            seconds, prompt = video_prompt(raw, 5)
+            self.start_instruction(Request(prompt,None,seconds,output_fps(raw,self._video_fps()),save_suggestion(self._settings),
+                                           size=(640,360),engine="wan",model_path=model_path,
+                                           model_profile=self._model_profile(mode, model_path),
+                                           stabilize=self.stabilize.isChecked()))
             return ""
         if not edit and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
             if not self.artwork:
@@ -1542,7 +1607,7 @@ def _desktop_smoke(app, window):
     if getattr(sys, "frozen", False):
         try:
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
-            for item in ("Setup-GPU.cmd", "requirements-ai.txt", "moviemaker/ltx_video.py",
+            for item in ("Setup-GPU.cmd", "requirements-ai.txt", "moviemaker/ltx_video.py", "moviemaker/ltx_input.py",
                          "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
                          "examples/idle/03-fox.png", "examples/idle/idle.motion.json"):
                 if not (Path(sys._MEIPASS) / item).is_file():

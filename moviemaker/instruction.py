@@ -34,6 +34,7 @@ class Request:
     anchor: bool = False
     plan: object = None
     model_path: str = ""
+    model_profile: str = ""
     stabilize: bool = False
 
 

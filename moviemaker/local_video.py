@@ -92,8 +92,40 @@ def identify(folder):
 
 def configure(config, env):
     path = config.get("model_path")
+    profile = config.get("model_profile")
+    if profile:
+        if profile == "ltx-0.9.5":
+            from . import ltx_model_store as store
+            expected = "ltx"
+        elif profile == "wan22-diffusers":
+            from . import wan22_model_store as store
+            expected = "wan22"
+        elif profile == "wan21-diffusers":
+            from . import wan21_model_store as store
+            expected = "wan"
+        elif profile == "vace13-diffusers":
+            from . import vace_model_store as store
+            expected = "vace"
+        else:
+            raise ValueError("管理対象のモデルの選択を確認してください。")
+        root = Path(path).resolve() if path else None
+        if (config.get("engine") != expected or root is None or len(root.parents) < 3
+                or root != store.snapshot_root(root.parents[2])):
+            raise ValueError("管理対象のモデルの保存先を確認してください。")
+        try:
+            store.require_complete(root)
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(str(exc)) from exc
     if path:
         engine = identify(path)
         if engine != config["engine"]:
             raise ValueError("選択したモデルの種類が変わっています。登録し直してください。")
         env[ENV_KEYS[engine]] = str(Path(path).resolve())
+        if profile == "wan22-diffusers":
+            env["HF_HUB_OFFLINE"] = "1"
+        elif profile == "wan21-diffusers":
+            env["HF_HUB_OFFLINE"] = "1"
+            env["MOVIEMAKER_WAN_LOCAL_ONLY"] = "1"
+        elif profile == "vace13-diffusers":
+            env["HF_HUB_OFFLINE"] = "1"
+            env["MOVIEMAKER_VACE_LOCAL_ONLY"] = "1"
