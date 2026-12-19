@@ -63,6 +63,8 @@ def run_process(args, folder, check, stage, config=None):
         env.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
         from .local_video import configure
         configure(config,env)
+        from .translator_model_store import configure_worker
+        configure_worker(config, env, check=check)
         if shared_hub_dir():
             env["HF_HUB_CACHE"] = shared_hub_dir()
     message = ""
@@ -114,6 +116,8 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                       count=count, motion=req.motion, seed=req.seed, draft=req.density == 1)
         if getattr(req,"model_path",""):
             config["model_path"] = req.model_path
+        if getattr(req,"model_profile",""):
+            config["model_profile"] = req.model_profile
         if portrait:
             config.update(reference=str(Path(req.reference).resolve()), portrait=portrait, acting=acting or {})
         elif drawings:

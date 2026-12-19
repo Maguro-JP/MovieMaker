@@ -149,9 +149,9 @@ class _HubRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _request_stream(artifact, *, start=0):
+def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISION):
     path = quote(artifact.path, safe="/")
-    url = f"https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{path}?download=true"
+    url = f"https://huggingface.co/{repository}/resolve/{revision}/{path}?download=true"
     headers = {"Accept-Encoding": "identity"}
     if start:
         headers["Range"] = f"bytes={start}-"

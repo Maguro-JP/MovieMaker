@@ -14,7 +14,7 @@ def stage(name, detail):
     print(json.dumps([name, detail], ensure_ascii=True), flush=True)
 
 
-def model_dir(repo, files):
+def model_dir(repo, files, *, local_only=False):
     from huggingface_hub import snapshot_download
     try:
         cached = Path(snapshot_download(repo, allow_patterns=files, local_files_only=True))
@@ -22,24 +22,48 @@ def model_dir(repo, files):
             return cached
     except FileNotFoundError:
         pass
+    if local_only:
+        raise FileNotFoundError(f"Local files are incomplete: {repo}")
     return Path(snapshot_download(repo, allow_patterns=files))
+
+
+_TRANSLATOR_WEIGHTS = ["onnx/encoder_model_quantized.onnx",
+                       "onnx/decoder_model_quantized.onnx"]
+_TRANSLATOR_VOCAB = ["source.spm", "target.spm", "vocab.json"]
+
+
+def translator_assets():
+    local_only = any(os.environ.get(k) == "1" for k in
+                     ("MOVIEMAKER_TRANSLATOR_LOCAL_ONLY", "MOVIEMAKER_WAN_LOCAL_ONLY"))
+    folder = os.environ.get("MOVIEMAKER_TRANSLATOR")
+    try:
+        if folder:
+            weights = vocab_dir = Path(folder)
+            if local_only and not all((weights / f).is_file()
+                                      for f in _TRANSLATOR_WEIGHTS + _TRANSLATOR_VOCAB):
+                raise FileNotFoundError(folder)
+        else:
+            weights = model_dir("Xenova/opus-mt-ja-en", _TRANSLATOR_WEIGHTS,
+                                local_only=local_only)
+            vocab_dir = model_dir("Helsinki-NLP/opus-mt-ja-en", _TRANSLATOR_VOCAB,
+                                  local_only=local_only)
+    except FileNotFoundError as exc:
+        if local_only:
+            raise ValueError("日本語の翻訳モデルが見つかりません。"
+                             "モデル一覧で翻訳モデルを取得するか、英語で指示してください。") from exc
+        raise
+    return weights, vocab_dir
 
 
 def translate(text):
     if not re.search(r"[ぁ-ヿ一-鿿]", text):
         return text
     stage("日本語", "翻訳モデルを準備しています")
+    weights, vocab_dir = translator_assets()
     import numpy as np
     import onnxruntime as ort
     import sentencepiece as sp
     ort.disable_telemetry_events()
-    folder = os.environ.get("MOVIEMAKER_TRANSLATOR")
-    if folder:
-        weights = vocab_dir = Path(folder)
-    else:
-        weights = model_dir("Xenova/opus-mt-ja-en", ["onnx/encoder_model_quantized.onnx",
-                                                     "onnx/decoder_model_quantized.onnx"])
-        vocab_dir = model_dir("Helsinki-NLP/opus-mt-ja-en", ["source.spm", "target.spm", "vocab.json"])
     vocab = json.loads((vocab_dir / "vocab.json").read_text(encoding="utf8"))
     tokens = {v: k for k, v in vocab.items()}
     source = sp.SentencePieceProcessor(model_proto=(vocab_dir / "source.spm").read_bytes())
@@ -150,9 +174,13 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
             prompt = "The character in the reference image. " + prompt
         prompt += ". Continuous motion, one uninterrupted shot."
     stage("Wan 2.1", f"{model} を準備しています")
+    local_flag = ("MOVIEMAKER_WAN_LOCAL_ONLY" if pipeline is WanPipeline
+                  else "MOVIEMAKER_VACE_LOCAL_ONLY")
+    local = {"local_files_only": True} if os.environ.get(local_flag) == "1" else {}
     vae = AutoencoderKLWan.from_pretrained(model, subfolder="vae", torch_dtype=torch.float32,
-                                           use_safetensors=True)
-    pipe = pipeline.from_pretrained(model, vae=vae, torch_dtype=torch.bfloat16, use_safetensors=True)
+                                           use_safetensors=True, **local)
+    pipe = pipeline.from_pretrained(model, vae=vae, torch_dtype=torch.bfloat16,
+                                    use_safetensors=True, **local)
     pipe.enable_model_cpu_offload()
     pipe.vae.enable_tiling()
     pipe.set_progress_bar_config(disable=True)
@@ -237,7 +265,12 @@ def main(config):
     from idle_review import sample_check, warning
     review = sample_check(config)
     for i, image in enumerate(frames):
-        image = image.convert("RGB").resize(tuple(size), Image.Resampling.LANCZOS)
+        image = image.convert("RGB")
+        if config["engine"] == "ltx":
+            if image.size != tuple(size):
+                raise ValueError("LTX の出力サイズが指定と一致しないため、拡縮せず停止しました。")
+        else:
+            image = image.resize(tuple(size), Image.Resampling.LANCZOS)
         if review and i < count-1:
             review.add(image, i)
         if image.convert("L").getextrema()[1] < 4:

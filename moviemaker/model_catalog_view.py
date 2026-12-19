@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushBu
 
 from .model_catalog import ENTRIES
 from .model_paths import shared_hub_dir
-from .model_download_view import ModelDownloadView
+from .model_download_view import ModelDownloadView, ltx_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, translator_profile
 from .video_preflight import describe, inspect_nvidia
 
 
@@ -60,6 +60,10 @@ class ModelCatalogView(QDialog):
         done.clicked.connect(self.accept)
         buttons.addWidget(done)
         root.addLayout(buttons)
+        self.translator = QPushButton("日本語指示の翻訳モデルを取得…")
+        self.translator.setToolTip("管理対象の動画モデルで日本語の指示を使うための追加モデルです。")
+        self.translator.clicked.connect(self.open_translator)
+        root.addWidget(self.translator)
         self.entries.currentRowChanged.connect(self.select)
         self.entries.setCurrentRow(0)
 
@@ -93,12 +97,31 @@ class ModelCatalogView(QDialog):
         self.status.setText(entry.availability)
         self.details.setText(entry.summary)
         self.source.setEnabled(entry.source is not None)
-        self.download.setEnabled(entry.label == "Wan 2.2 TI2V 5B")
+        self.download.setEnabled(entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers"})
+
+    def open_translator(self):
+        ModelDownloadView(self, profile=translator_profile()).exec()
 
     def open_download(self):
         row = self.entries.currentRow()
-        if row >= 0 and ENTRIES[row].label == "Wan 2.2 TI2V 5B":
+        if not 0 <= row < len(ENTRIES):
+            return
+        entry = ENTRIES[row]
+        if entry.model_id == "wan22-files":
             ModelDownloadView(self).exec()
+        elif entry.model_id == "ltx-diffusers":
+            dialog = ModelDownloadView(self, profile=ltx_profile())
+            self.parent()._select_from_verified_dialog(dialog, "ltx", "ltx-0.9.5")
+        elif entry.model_id == "wan21-diffusers":
+            dialog = ModelDownloadView(self, profile=wan21_diffusers_profile())
+            self.parent()._select_from_verified_dialog(dialog, "wan", "wan21-diffusers")
+        elif entry.model_id == "wan22-diffusers":
+            dialog = ModelDownloadView(self, profile=wan22_diffusers_profile())
+            self.parent()._select_from_verified_dialog(dialog, "wan22", "wan22-diffusers")
+
+        elif entry.model_id == "vace13-diffusers":
+            dialog = ModelDownloadView(self, profile=vace_profile())
+            self.parent()._select_from_verified_dialog(dialog, "vace", "vace13-diffusers")
 
     def open_source(self):
         row = self.entries.currentRow()
