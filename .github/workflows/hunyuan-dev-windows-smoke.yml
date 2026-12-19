@@ -152,6 +152,16 @@ jobs:
                 $r.codec -ne 'h264' -or $r.width -ne 64 -or $r.height -ne 48 -or $r.fps -ne 5 -or
                 $r.frames -ne 6 -or $r.gpu -ne $false) { throw "Invalid installed evidence: $raw" }
             Write-Host "Installed Dev CPU check: Commit=$env:GITHUB_SHA DevExeSHA256=$digest $raw"
+            # Launch the installed panel with native Qt from the existing unrelated CWD.
+            $ui = & $app --check-windows-ui --runtime-root (Join-Path $dir 'smoke-ui-root')
+            if ($LASTEXITCODE -ne 0) { throw "Installed Dev UI check failed: $ui" }
+            $uiDoc = ($ui -join "`n") | ConvertFrom-Json
+            if ($uiDoc.schema -ne 'hunyuan15-windows-ui-v1' -or $uiDoc.ok -ne $true -or
+                $uiDoc.platform -ne 'windows' -or ($uiDoc.modes -join ',') -ne 'text,image,text' -or
+                $uiDoc.downloaded -ne $false -or $uiDoc.gpu_tested -ne $false) {
+              throw "Invalid Windows UI evidence: $ui"
+            }
+            Write-Host "Installed Dev native Qt UI verified: $ui"
             $uninstaller = Join-Path $dir 'unins000.exe'
             if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Dev uninstaller missing' }
             $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @(

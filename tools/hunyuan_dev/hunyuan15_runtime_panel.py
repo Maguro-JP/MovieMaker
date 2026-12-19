@@ -176,6 +176,46 @@ def discover_windows_python(override):
     return choose_python(override,pythoncore_paths(winreg),eligible_windows_python)
 
 
+def check_windows_ui(panel, app):
+    """Verify the installed Dev UI without fetching, accepting terms or rendering."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    def require(condition, why):
+        if not condition:
+            raise RuntimeError(why)
+
+    require(os.name == "nt" and getattr(sys, "frozen", False) and
+            app.platformName() == "windows", "Native frozen Windows Qt is required")
+    require(QTest.qWaitForWindowExposed(panel, 5000), "Dev panel is not exposed")
+    require(not panel.grab().isNull(), "Dev panel did not paint")
+    QTest.mouseClick(panel.models_button, Qt.MouseButton.LeftButton)
+    dialog = panel.child
+    require(isinstance(dialog, ModelsDialog) and
+            QTest.qWaitForWindowExposed(dialog, 5000), "Model dialog is not exposed")
+    require(not dialog.grab().isNull(), "Model dialog did not paint")
+    require(dialog.mode.currentData() == "text", "Text route was not selected")
+    text_details = dialog.details.text()
+    require(dialog.entries["text"]["repo"] in text_details, "Text model details missing")
+    QTest.keyClick(dialog.mode, Qt.Key.Key_Down)
+    image_details = dialog.details.text()
+    require(dialog.mode.currentData() == "image" and image_details != text_details and
+            dialog.entries["image"]["repo"] in image_details, "Image mode did not update")
+    require(not dialog.answer.isChecked() and not dialog.fetch.isEnabled() and
+            dialog.job is None, "The download gate must stay closed")
+    QTest.keyClick(dialog.mode, Qt.Key.Key_Up)
+    require(dialog.mode.currentData() == "text" and dialog.details.text() == text_details,
+            "Returning to text did not restore its model details")
+    QTest.mouseClick(dialog.close_button, Qt.MouseButton.LeftButton)
+    require(panel.child is None and panel.models_button.isEnabled() and
+            not panel.render_button.isEnabled(), "Model dialog did not close cleanly")
+    panel.close()
+    print(json.dumps({"schema": "hunyuan15-windows-ui-v1", "platform": app.platformName(),
+                      "modes": ["text", "image", "text"], "downloaded": False,
+                      "gpu_tested": False, "ok": True}))
+    return 0
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--runtime-root",type=Path)
@@ -184,6 +224,7 @@ def main():
     checks.add_argument("--check-media",action="store_true")
     checks.add_argument("--check-media-roundtrip",action="store_true")
     checks.add_argument("--check-windows-package",action="store_true")
+    checks.add_argument("--check-windows-ui",action="store_true")
     p.add_argument("--python",type=Path)
     p.add_argument("--ffmpeg",type=Path)
     p.add_argument("--ffprobe",type=Path)
@@ -253,6 +294,8 @@ def main():
         make_render=lambda parent:render_dialog(root,pair[0],pair[1],parent)
     panel=RuntimePanel(root,factory,check=check,make_render=make_render,discover=discover)
     panel.show()
+    if opts.check_windows_ui:
+        return check_windows_ui(panel, app)
     return app.exec()
 
 
