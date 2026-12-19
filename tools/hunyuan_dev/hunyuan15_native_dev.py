@@ -46,7 +46,13 @@ def _render_request(req, *, _torch=None, _pipeline=None, _verify=verify_snapshot
         response=pipe(prompt=req["prompt"],generator=g,output_type="np",**profile)
     if len(response.frames)!=1:
         raise ValueError("the model did not return exactly one video")
-    return response.frames[0]
+    video = response.frames[0]
+    if mode == "image":
+        w, h = canvas.size
+        shape = getattr(video, "shape", ())
+        if len(shape) != 4 or shape[1:3] != (h, w):
+            raise RenderFailure(14)
+    return video
 
 
 def render_request(req, *, _torch=None, _pipeline=None, _verify=verify_snapshot, _bucket_fn=None):

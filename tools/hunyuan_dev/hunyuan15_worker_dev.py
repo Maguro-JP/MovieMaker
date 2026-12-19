@@ -87,7 +87,7 @@ def main():
         try:
             frames = render_request(req)
         except RenderFailure as exc:
-            return exc.code if exc.code in (10, 11, 12) else 1
+            return exc.code if exc.code in (10, 11, 12, 14) else 1
         try:
             encode(req, frames)
         except (OSError, RuntimeError):
