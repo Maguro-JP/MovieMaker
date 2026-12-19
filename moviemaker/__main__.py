@@ -29,6 +29,26 @@ def _load_file_frames(paths: list[str], width=None, height=None):
     return load_original_frames(paths, width, height)
 
 
+def _check_output_path(path: str, option: str) -> None:
+    """書き出し先が使えるかを、生成を始める前に確かめる。
+
+    確かめないと、キーフレームと補完を全部作り終えた後で ffmpeg が
+    英語の途中で切れた文（"Error opening output ..."）を出して失敗し、
+    何を直せばよいか分からない。ここでは「フォルダーを指している」
+    「入れるフォルダーが無い」の 2 つだけを見る。書き込み権限は
+    Windows の読み取り専用属性などで誤判定しやすいため見ない。
+    """
+    if os.path.isdir(path):
+        raise ValueError(
+            f"{option} にフォルダーが指定されています: {path}\n"
+            f"ファイル名まで指定してください（例: {os.path.join(path, 'movie.mp4')}）")
+    folder = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(folder):
+        raise ValueError(
+            f"{option} の保存先フォルダーがありません: {folder}\n"
+            f"先にフォルダーを作るか、{option} に既にあるフォルダーを指定してください")
+
+
 def _native_size(path: str) -> tuple[int, int]:
     w, h, _rgb = read_png(path)
     return w, h
@@ -79,13 +99,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--motion-radius", type=int, default=None,
                         help="動き推定の探索半径。既定は従来どおり（6）。"
                              "12 にすると実の動きのある区間で中間フレームの"
-                             "誤差が 12〜15% 減る代わりに、推定が約 2 倍の"
+                             "誤差が 12〜15%% 減る代わりに、推定が約 2 倍の"
                              "時間になる（第3班の実測）")
     parser.add_argument("--ai-manifest", default=None, metavar="パス",
                         help="--ai で実際にモデルへ渡した内容（生成記録）を JSON で書く先")
     parser.add_argument("--no-flicker-fix", action="store_true",
                         help="ちらつき補正（フレーム平均のゲイン補正）をかけない。"
-                             "既定は補正あり（実測で全体・色のちらつき −50〜−64%、"
+                             "既定は補正あり（実測で全体・色のちらつき −50〜−64%%、"
                              "鮮明度の低下なし）")
     args = parser.parse_args(argv)
     from .presets import DEFAULT_PRESET, resolve_preset, resolve_subject_profile
@@ -109,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
                                            ("--ai", args.ai)) if value]
         if len(chosen) > 1:
             raise ValueError(f"{' と '.join(chosen)} は同時に指定できません")
+        _check_output_path(args.output, "-o")
+        if args.ai_manifest:
+            _check_output_path(args.ai_manifest, "--ai-manifest")
         if args.frames:
             paths = list(args.frames)
             if len(paths) < 2:
