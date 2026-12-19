@@ -197,12 +197,32 @@ def check_windows_ui(panel, app):
     require(dialog.mode.currentData() == "text", "Text route was not selected")
     text_details = dialog.details.text()
     require(dialog.entries["text"]["repo"] in text_details, "Text model details missing")
+    # This is synthetic UI consent only. Fail closed even if a regression
+    # mistakenly starts an acquisition while changing the controls.
+    attempted_downloads = []
+
+    def refuse_test_download(*args, **kwargs):
+        attempted_downloads.append(True)
+        raise RuntimeError("Downloads are forbidden in the UI smoke")
+
+    dialog.acquire = refuse_test_download
+    require(not dialog.answer.isChecked() and not dialog.fetch.isEnabled() and
+            not dialog.repair.isChecked() and not dialog.repair.isEnabled() and
+            dialog.job is None, "Repair must default off with the download gate closed")
+    dialog.answer.setText("Synthetic test only (no network or provider consent)")
+    QTest.keyClick(dialog.answer, Qt.Key.Key_Space)
+    require(dialog.answer.isChecked() and dialog.repair.isEnabled(),
+            "Synthetic intent did not enable the repair option")
+    QTest.keyClick(dialog.repair, Qt.Key.Key_Space)
+    require(dialog.repair.isChecked() and dialog.job is None and not attempted_downloads,
+            "Repair intent must not start a download")
     QTest.keyClick(dialog.mode, Qt.Key.Key_Down)
     image_details = dialog.details.text()
     require(dialog.mode.currentData() == "image" and image_details != text_details and
             dialog.entries["image"]["repo"] in image_details, "Image mode did not update")
     require(not dialog.answer.isChecked() and not dialog.fetch.isEnabled() and
-            dialog.job is None, "The download gate must stay closed")
+            not dialog.repair.isEnabled() and not dialog.repair.isChecked() and
+            dialog.job is None and not attempted_downloads, "Changing modes must reset repair and consent")
     QTest.keyClick(dialog.mode, Qt.Key.Key_Up)
     require(dialog.mode.currentData() == "text" and dialog.details.text() == text_details,
             "Returning to text did not restore its model details")
@@ -212,6 +232,7 @@ def check_windows_ui(panel, app):
     panel.close()
     print(json.dumps({"schema": "hunyuan15-windows-ui-v1", "platform": app.platformName(),
                       "modes": ["text", "image", "text"], "downloaded": False,
+                      "repair_gate_verified": True,
                       "gpu_tested": False, "ok": True}))
     return 0
 

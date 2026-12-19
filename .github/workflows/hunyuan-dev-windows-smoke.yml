@@ -177,7 +177,7 @@ jobs:
             $uiDoc = ($ui -join "`n") | ConvertFrom-Json
             if ($uiDoc.schema -ne 'hunyuan15-windows-ui-v1' -or $uiDoc.ok -ne $true -or
                 $uiDoc.platform -ne 'windows' -or ($uiDoc.modes -join ',') -ne 'text,image,text' -or
-                $uiDoc.downloaded -ne $false -or $uiDoc.gpu_tested -ne $false) {
+                $uiDoc.downloaded -ne $false -or $uiDoc.repair_gate_verified -ne $true -or $uiDoc.gpu_tested -ne $false) {
               throw "Invalid Windows UI evidence: $ui"
             }
             Write-Host "Installed Dev native Qt UI verified: $ui"
