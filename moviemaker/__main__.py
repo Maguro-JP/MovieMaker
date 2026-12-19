@@ -29,6 +29,26 @@ def _load_file_frames(paths: list[str], width=None, height=None):
     return load_original_frames(paths, width, height)
 
 
+def _check_output_path(path: str, option: str) -> None:
+    """書き出し先が使えるかを、生成を始める前に確かめる。
+
+    確かめないと、キーフレームと補完を全部作り終えた後で ffmpeg が
+    英語の途中で切れた文（"Error opening output ..."）を出して失敗し、
+    何を直せばよいか分からない。ここでは「フォルダーを指している」
+    「入れるフォルダーが無い」の 2 つだけを見る。書き込み権限は
+    Windows の読み取り専用属性などで誤判定しやすいため見ない。
+    """
+    if os.path.isdir(path):
+        raise ValueError(
+            f"{option} にフォルダーが指定されています: {path}\n"
+            f"ファイル名まで指定してください（例: {os.path.join(path, 'movie.mp4')}）")
+    folder = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(folder):
+        raise ValueError(
+            f"{option} の保存先フォルダーがありません: {folder}\n"
+            f"先にフォルダーを作るか、{option} に既にあるフォルダーを指定してください")
+
+
 def _native_size(path: str) -> tuple[int, int]:
     w, h, _rgb = read_png(path)
     return w, h
@@ -109,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
                                            ("--ai", args.ai)) if value]
         if len(chosen) > 1:
             raise ValueError(f"{' と '.join(chosen)} は同時に指定できません")
+        _check_output_path(args.output, "-o")
+        if args.ai_manifest:
+            _check_output_path(args.ai_manifest, "--ai-manifest")
         if args.frames:
             paths = list(args.frames)
             if len(paths) < 2:

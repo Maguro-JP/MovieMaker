@@ -98,5 +98,73 @@ class AiOnlyOptionsTest(unittest.TestCase):
                       err.getvalue())
 
 
+class OutputPathCheckTest(unittest.TestCase):
+    """書き出し先の誤りは、生成を始める前に原因と次の一手を出して止める。"""
+
+    def _run(self, argv):
+        err = io.StringIO()
+        made = mock.Mock(side_effect=AssertionError("生成まで進んではいけない"))
+        with mock.patch.object(mm_main, "make_animation", made), \
+                mock.patch.object(mm_main, "make_from_keyframes", made), \
+                contextlib.redirect_stderr(err):
+            rc = mm_main.main(argv)
+        return rc, err.getvalue(), made
+
+    def test_missing_output_folder_stops_before_generating(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = os.path.join(td, "まだ無い")
+            rc, err, made = self._run(["指示の文", "-o", os.path.join(folder, "v.mp4")])
+        self.assertEqual(rc, 1)
+        made.assert_not_called()
+        self.assertIn("-o の保存先フォルダーがありません", err)
+        self.assertIn(folder, err)
+        self.assertIn("先にフォルダーを作るか", err)
+        self.assertNotIn("ffmpeg", err)
+
+    def test_output_that_is_a_folder_asks_for_a_file_name(self):
+        with tempfile.TemporaryDirectory() as td:
+            rc, err, made = self._run(["指示の文", "-o", td])
+        self.assertEqual(rc, 1)
+        made.assert_not_called()
+        self.assertIn("-o にフォルダーが指定されています", err)
+        self.assertIn(os.path.join(td, "movie.mp4"), err)
+
+    def test_frames_route_does_not_read_images_when_output_folder_is_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(mm_main, "_load_file_frames") as load:
+                rc, err, _made = self._run(
+                    ["--frames", "a.png", "b.png",
+                     "-o", os.path.join(td, "無い", "v.mp4")])
+        self.assertEqual(rc, 1)
+        load.assert_not_called()
+        self.assertIn("保存先フォルダーがありません", err)
+
+    def test_missing_manifest_folder_stops_before_loading_the_model(self):
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch("moviemaker.ai_provider.DiffusersProvider") as provider:
+                rc, err, made = self._run(
+                    ["指示の文", "--ai", "-o", os.path.join(td, "v.mp4"),
+                     "--ai-manifest", os.path.join(td, "無い", "m.json")])
+        self.assertEqual(rc, 1)
+        provider.assert_not_called()
+        made.assert_not_called()
+        self.assertIn("--ai-manifest の保存先フォルダーがありません", err)
+
+    def test_existing_folder_and_bare_file_name_still_generate(self):
+        class Result:
+            stages = []
+            video_path = "v.mp4"
+            total_frames = 0
+
+        with tempfile.TemporaryDirectory() as td:
+            for out in (os.path.join(td, "v.mp4"), "movie.mp4"):
+                made = mock.Mock(return_value=Result())
+                with mock.patch.object(mm_main, "make_animation", made), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    rc = mm_main.main(["指示の文", "-o", out])
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(made.call_args.args[1], out)
+
+
 if __name__ == "__main__":
     unittest.main()
