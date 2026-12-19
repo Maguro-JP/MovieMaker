@@ -1,0 +1,58 @@
+name: GPU setup readiness regression
+on:
+  pull_request:
+    paths:
+      - Setup-GPU.cmd
+      - .github/workflows/gpu-setup-readiness.yml
+permissions:
+  contents: read
+jobs:
+  readiness:
+    if: github.event.pull_request.head.ref == 'dot/gpu-setup-readiness-60' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject stale readiness after failed GPU preflight
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $fixture = Join-Path $env:RUNNER_TEMP ('gpu setup ' + [guid]::NewGuid().ToString('N'))
+          $localData = Join-Path $fixture 'LocalAppData'
+          $gpu = Join-Path $localData 'MovieMaker/gpu-1.4'
+          $scripts = Join-Path $gpu 'Scripts'
+          New-Item -ItemType Directory -Path $scripts -Force | Out-Null
+          Copy-Item ./Setup-GPU.cmd (Join-Path $fixture 'Setup-GPU.cmd')
+          $ready = Join-Path $gpu 'ready'
+          $python = Join-Path $scripts 'python.exe'
+          $keep = Join-Path $gpu 'existing-sentinel'
+          Set-Content $ready 'OK'
+          Set-Content $python 'fake python must never execute'
+          Set-Content $keep 'existing data must be kept'
+          $before = (Get-FileHash $python).Hash + (Get-FileHash $keep).Hash
+          $oldPath = $env:PATH
+          $oldLocal = $env:LOCALAPPDATA
+          Push-Location $fixture
+          try {
+            $env:PATH = "$env:SystemRoot\System32"
+            $env:LOCALAPPDATA = $localData
+            where.exe nvidia-smi *> $null
+            if ($LASTEXITCODE -ne 1) { throw 'Fixture requires nvidia-smi lookup to fail' }
+            $output = & $env:ComSpec /d /c 'call Setup-GPU.cmd < NUL' 2>&1
+            $rc = $LASTEXITCODE
+            $output | Write-Host
+            if ($rc -ne 1) { throw "Expected GPU preflight to fail with exit 1, got $rc" }
+            if (Test-Path $ready) { throw 'Stale ready marker survived failed setup' }
+            if (($output -join ' ') -match 'GPU setup complete') { throw 'Setup incorrectly printed success' }
+            if (((Get-FileHash $python).Hash + (Get-FileHash $keep).Hash) -ne $before) {
+              throw 'Existing files changed during failed setup'
+            }
+            Write-Host 'Verified: failed native cmd preflight removed the stale marker and preserved existing files.'
+          } finally {
+            $env:PATH = $oldPath
+            $env:LOCALAPPDATA = $oldLocal
+            Pop-Location
+            Remove-Item -LiteralPath $fixture -Recurse -Force
+          }
+          # The Actions pwsh wrapper otherwise returns the tested failure code.
+          $global:LASTEXITCODE = 0
