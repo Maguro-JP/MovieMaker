@@ -17,7 +17,7 @@ class DeviceCheck(QThread):
 
 
 class ModelCatalogView(QDialog):
-    def __init__(self, parent):
+    def __init__(self, parent, select=None):
         super().__init__(parent)
         self.setWindowTitle("モデル一覧  |  MovieMaker")
         self.resize(610, 400)
@@ -65,7 +65,8 @@ class ModelCatalogView(QDialog):
         self.translator.clicked.connect(self.open_translator)
         root.addWidget(self.translator)
         self.entries.currentRowChanged.connect(self.select)
-        self.entries.setCurrentRow(0)
+        rows = [i for i, e in enumerate(ENTRIES) if e.model_id == select]
+        self.entries.setCurrentRow(rows[0] if rows else 0)
 
     def inspect_device(self):
         if self.worker is not None:

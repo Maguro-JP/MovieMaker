@@ -204,6 +204,8 @@ class Editor(QMainWindow):
         self.video_folder_action = project_menu.addAction("動画の既定の保存先…", self.choose_video_folder)
         window_menu = self.menuBar().addMenu("ウィンドウ")
         help_menu = self.menuBar().addMenu("ヘルプ")
+        self.guide_action = help_menu.addAction("はじめに・使い方…")
+        self.guide_action.triggered.connect(self.show_guide)
         self.model_location_action = help_menu.addAction("モデルの保存先")
         self.model_location_action.triggered.connect(self.show_model_location)
         self.model_catalog_action = help_menu.addAction("モデル一覧…")
@@ -258,6 +260,9 @@ class Editor(QMainWindow):
         self.start_frames.clicked.connect(self.import_action.trigger)
         shortcuts.addWidget(self.start_frames)
         actions.addLayout(shortcuts)
+        self.start_guide = QPushButton("はじめに（AI 動画の準備）")
+        self.start_guide.clicked.connect(self.show_guide)
+        actions.addWidget(self.start_guide)
         preview_layout = QVBoxLayout(self.preview)
         preview_layout.addWidget(self.start_actions, alignment=Qt.AlignmentFlag.AlignCenter)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -996,12 +1001,20 @@ class Editor(QMainWindow):
             self.start_studio.setText("動画を取り込んで編集" if obj.width()>=224 else "動画を編集")
             self.start_prompt.setText("指示から作成" if obj.width()>=224 else "指示")
             self.start_frames.setText("PNG を追加" if obj.width()>=224 else "PNG")
+            self.start_guide.setText("はじめに（AI 動画の準備）" if obj.width()>=224 else "はじめに")
             if hasattr(self, "timeline"):
                 self._render_preview(self.timeline.currentRow())
         return super().eventFilter(obj, event)
 
-    def show_model_catalog(self):
-        ModelCatalogView(self).exec()
+    def show_model_catalog(self, select=None):
+        ModelCatalogView(self, select=select if isinstance(select, str) else None).exec()
+
+    def show_guide(self):
+        from .getting_started import GettingStarted, SETTING
+        from .model_download_view import ModelDownloadView, translator_profile
+        self._settings.setValue(SETTING, True)
+        GettingStarted(self, open_models=self.show_model_catalog,
+                       open_translator=lambda: ModelDownloadView(self, profile=translator_profile()).exec()).exec()
 
     def show_model_location(self):
         shared = shared_hub_dir()
@@ -1596,6 +1609,10 @@ def main() -> int:
             return result
     window = Editor()
     window.show()
+    from .getting_started import should_show
+    if should_show(window._settings):
+        # 初めて開いた人に、AI 動画の準備と使い方を先に見せる。
+        QTimer.singleShot(0, window.show_guide)
     return app.exec()
 
 
