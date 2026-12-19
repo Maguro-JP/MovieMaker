@@ -81,3 +81,93 @@ jobs:
           Write-Host "Incomplete media override rejected: $bad"
           # Actions otherwise propagates the expected nonzero native exit at the end of the step.
           exit 0
+      - name: Install Dev onedir and verify the installed executable
+        shell: pwsh
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw "ISCC unavailable: $iscc" }
+          $dist = Join-Path $env:RUNNER_TEMP 'hunyuan-dev-dist/MovieMaker-Hunyuan-Dev'
+          $output = Join-Path $env:RUNNER_TEMP 'hunyuan-dev-ci-installer'
+          $dir = Join-Path $env:RUNNER_TEMP ('Hunyuan Dev install ' + [guid]::NewGuid().ToString('N'))
+          $log = Join-Path $env:RUNNER_TEMP 'hunyuan-dev-ci-install.log'
+          $name = 'MovieMaker-Hunyuan-Dev.exe'
+          $iss = Join-Path $env:RUNNER_TEMP 'MovieMaker-Hunyuan-Dev-CI.iss'
+          @'
+          ; CI-only installer. Do not publish its output.
+          #ifndef DevDistDir
+            #error DevDistDir must name the built Hunyuan Dev onedir
+          #endif
+          #ifndef DevOutputDir
+            #error DevOutputDir must name the CI temporary output directory
+          #endif
+          
+          [Setup]
+          AppId={{A00B7F33-55B8-44DF-AD07-BB02D6716362}
+          AppName=MovieMaker Hunyuan Dev (CI)
+          AppVersion=0.0.0
+          DefaultDirName={localappdata}\MovieMaker-Hunyuan-Dev-CI
+          PrivilegesRequired=lowest
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          DisableDirPage=yes
+          DisableProgramGroupPage=yes
+          CreateUninstallRegKey=no
+          Uninstallable=yes
+          OutputDir={#DevOutputDir}
+          OutputBaseFilename=MovieMaker-Hunyuan-Dev-CI-Setup
+          Compression=lzma2/fast
+          SolidCompression=no
+          
+          [Files]
+          Source: "{#DevDistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+          '@ | Set-Content -LiteralPath $iss -Encoding utf8
+          try {
+            & $iscc "/DDevDistDir=$dist" "/DDevOutputDir=$output" $iss
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compile failed' }
+            $setup = Join-Path $output 'MovieMaker-Hunyuan-Dev-CI-Setup.exe'
+            $installer = Start-Process -FilePath $setup -ArgumentList @(
+              '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL',
+              ('/DIR="' + $dir + '"'), ('/LOG="' + $log + '"')
+            ) -PassThru
+            if (-not $installer.WaitForExit(120000)) {
+              Stop-Process -Id $installer.Id -Force -ErrorAction SilentlyContinue
+              throw 'Dev install timed out'
+            }
+            if ($installer.ExitCode -ne 0) { throw "Dev install failed: $($installer.ExitCode)" }
+            $app = Join-Path $dir $name
+            $digest = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
+            if ($digest -ne (Get-FileHash -LiteralPath (Join-Path $dist $name) -Algorithm SHA256).Hash) {
+              throw 'Installed EXE differs from validated build'
+            }
+            $basePy = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+            # No media override: the installed application must find its own tools.
+            $raw = & $app --check-windows-package --python $basePy
+            if ($LASTEXITCODE -ne 0) { throw "Installed Dev check failed: $raw" }
+            $doc = ($raw -join "`n") | ConvertFrom-Json
+            $r = $doc.media.roundtrip
+            if ($doc.schema -ne 'hunyuan15-windows-package-v1' -or $doc.ok -ne $true -or $doc.stage -ne 'done' -or
+                $doc.windows -ne $true -or $doc.frozen -ne $true -or $doc.gpu_tested -ne $false -or
+                $doc.python.ok -ne $true -or $doc.python.path -ine $basePy -or
+                $doc.media.ok -ne $true -or $doc.media.source -ne 'bundled' -or
+                $r.codec -ne 'h264' -or $r.width -ne 64 -or $r.height -ne 48 -or $r.fps -ne 5 -or
+                $r.frames -ne 6 -or $r.gpu -ne $false) { throw "Invalid installed evidence: $raw" }
+            Write-Host "Installed Dev CPU check: Commit=$env:GITHUB_SHA DevExeSHA256=$digest $raw"
+            $uninstaller = Join-Path $dir 'unins000.exe'
+            if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Dev uninstaller missing' }
+            $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @(
+              '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+            ) -PassThru
+            if (-not $uninstall.WaitForExit(120000)) {
+              Stop-Process -Id $uninstall.Id -Force -ErrorAction SilentlyContinue
+              throw 'Dev uninstall timed out'
+            }
+            if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath $app)) {
+              throw "Dev uninstall failed: $($uninstall.ExitCode)"
+            }
+            Write-Host 'Dev uninstaller exited successfully and removed the installed executable'
+          } catch {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 }
+            throw
+          } finally {
+            Remove-Item -LiteralPath $dir, $output, $iss -Recurse -Force -ErrorAction SilentlyContinue
+          }
