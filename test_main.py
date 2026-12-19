@@ -168,3 +168,14 @@ class OutputPathCheckTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HelpTextTest(unittest.TestCase):
+    """--help が落ちずに使い方を表示すること（help 文の % は %% で書く）。"""
+
+    def test_help_exits_cleanly(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:
+            mm_main.main(["--help"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn("12〜15%", out.getvalue())
