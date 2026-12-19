@@ -79,3 +79,5 @@ jobs:
           $negative = ($bad -join "`n") | ConvertFrom-Json
           if ($negative.ok -ne $false -or $negative.stage -ne 'media') { throw 'Unexpected negative evidence' }
           Write-Host "Incomplete media override rejected: $bad"
+          # Actions otherwise propagates the expected nonzero native exit at the end of the step.
+          exit 0
