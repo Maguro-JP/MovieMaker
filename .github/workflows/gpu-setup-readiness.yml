@@ -54,3 +54,5 @@ jobs:
             Pop-Location
             Remove-Item -LiteralPath $fixture -Recurse -Force
           }
+          # The Actions pwsh wrapper otherwise returns the tested failure code.
+          $global:LASTEXITCODE = 0
