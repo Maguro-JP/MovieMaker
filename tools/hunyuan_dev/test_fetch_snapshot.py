@@ -2,6 +2,8 @@ from contextlib import contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from io import BytesIO
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 from urllib.request import Request, urlopen
@@ -176,3 +178,56 @@ def test_symlinked_staging_file_is_not_read_or_overwritten(inputs):
         run(inputs, lambda *a, **k: pytest.fail("unexpected network"))
     assert victim.read_bytes() == b"keep"
     assert not (cache / "text" / REV).exists()
+
+def fake_download(payloads, calls):
+    @contextmanager
+    def get(request, *, timeout):
+        name = request.full_url.split("/resolve/")[1].split("/", 1)[1]
+        calls.append(name)
+        body = payloads[name]
+        yield SimpleNamespace(status=200, headers={"Content-Length": str(len(body))},
+                              read=BytesIO(body).read, geturl=lambda: request.full_url)
+    return get
+
+
+def test_explicit_repair_preserves_invalid_original_until_verified(inputs):
+    cache, registry = inputs
+    dest = cache / "text" / REV
+    dest.mkdir(parents=True)
+    old = dest / "model_index.json"
+    old.write_bytes(b"old")
+    get = fake_download({**GOOD, "model/model.safetensors": b"wrong"}, [])
+    with pytest.raises(ValueError, match="内容"):
+        run(inputs, get, repair=True)
+    assert old.read_bytes() == b"old"
+    assert not list(dest.parent.glob(".repair-backup-*"))
+
+    calls = []
+    assert run(inputs, fake_download(GOOD, calls), repair=True) == dest
+    assert calls == ["model/model.safetensors"]
+    assert verify_snapshot(cache, "text", _registry=registry) == dest
+    backups = list(dest.parent.glob(".repair-backup-*/" + REV))
+    assert len(backups) == 1
+    assert (backups[0] / "model_index.json").read_bytes() == b"old"
+    assert run(inputs, lambda *a, **k: pytest.fail("unexpected network"), repair=True) == dest
+    assert list(dest.parent.glob(".repair-backup-*/" + REV)) == backups
+
+def test_explicit_repair_restores_old_model_if_publish_fails(inputs, monkeypatch):
+    cache, _ = inputs
+    dest = cache / "text" / REV
+    dest.mkdir(parents=True)
+    old = dest / "model_index.json"
+    old.write_bytes(b"old")
+    stage = cache / ".acquire" / "text" / REV
+    real_rename = Path.rename
+
+    def rename(source, target):
+        if source == stage and target == dest:
+            raise PermissionError("synthetic promotion failure")
+        return real_rename(source, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    with pytest.raises(PermissionError, match="synthetic promotion failure"):
+        run(inputs, fake_download(GOOD, []), repair=True)
+    assert old.read_bytes() == b"old"
+    assert (stage / "model_index.json").read_bytes() == b"abc"

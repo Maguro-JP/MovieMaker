@@ -16,9 +16,10 @@ class ModelJob(QThread):
     progressed = Signal(object, object, str)
     result = Signal(str, str)
 
-    def __init__(self, parent, mode, download):
+    def __init__(self, parent, mode, download, repair=False):
         super().__init__(parent)
         self.mode, self.download = mode, download
+        self.repair = repair
         self.stop = Event()
         self.cache, self.acquire, self.verify = parent.cache, parent.acquire, parent.verify
 
@@ -26,10 +27,11 @@ class ModelJob(QThread):
         try:
             if self.download:
                 self.acquire(self.cache, self.mode, confirmed=True, cancel=self.stop.is_set,
-                              progress=self.progressed.emit)
+                              progress=self.progressed.emit, **({"repair": True} if self.repair else {}))
             else:
                 self.verify(self.cache, self.mode, cancel=self.stop.is_set)
-            self.result.emit("ready", "固定版モデルを確認しました。")
+            self.result.emit("ready", "固定版モデルを確認しました。"
+                             + (" 置き換えた場合、元のフォルダーは削除せず退避しました。" if self.repair else ""))
         except InterruptedError:
             self.result.emit("stopped", "中止しました。検証済みの取得済みファイルは残ります。")
         except HTTPError as e:
@@ -66,6 +68,7 @@ class ModelsDialog(QDialog):
         self.details.setOpenExternalLinks(True)
         self.details.setWordWrap(True)
         self.answer = QCheckBox("提供元の利用条件を確認し、このモデルのダウンロードを開始する")
+        self.repair = QCheckBox("既存モデルが壊れている場合、再取得を検証してから元のフォルダーを退避する")
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.bar = QProgressBar()
@@ -75,7 +78,7 @@ class ModelsDialog(QDialog):
         self.cancel = QPushButton("中止")
         self.close_button = QPushButton("閉じる")
         layout = QVBoxLayout(self)
-        for widget in (self.mode, self.details, self.answer, self.status, self.bar,
+        for widget in (self.mode, self.details, self.answer, self.repair, self.status, self.bar,
                        self.check, self.fetch, self.cancel, self.close_button):
             layout.addWidget(widget)
         self.mode.currentIndexChanged.connect(self.refresh)
@@ -94,6 +97,7 @@ class ModelsDialog(QDialog):
                              f' · <a href="https://huggingface.co/{entry["repo"]}">モデル情報・利用条件</a>')
         self.status.setText(self.states.get(mode, ("pending", "未確認です。"))[1])
         self.answer.setChecked(False)
+        self.repair.setChecked(False)
         self.bar.setRange(0, 1000)
         self.bar.setValue(1000 if self.states.get(mode, ("pending",))[0] == "ready" else 0)
         self.buttons()
@@ -102,6 +106,7 @@ class ModelsDialog(QDialog):
         idle = self.job is None
         self.mode.setEnabled(idle)
         self.answer.setEnabled(idle)
+        self.repair.setEnabled(idle and self.answer.isChecked())
         self.check.setEnabled(idle)
         self.fetch.setEnabled(idle and self.answer.isChecked())
         self.cancel.setEnabled(not idle and not self.job.stop.is_set())
@@ -112,7 +117,7 @@ class ModelsDialog(QDialog):
             return
         self.bar.setRange(0, 0)
         self.status.setText("準備しています…" if download else "ローカルモデルを照合しています…")
-        self.job = ModelJob(self, self.mode.currentData(), download)
+        self.job = ModelJob(self, self.mode.currentData(), download, download and self.repair.isChecked())
         self.job.progressed.connect(self.report_progress)
         self.job.result.connect(self.report_result)
         self.job.finished.connect(self.job_finished)

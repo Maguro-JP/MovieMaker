@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 from time import monotonic
+from uuid import uuid4
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -129,7 +130,7 @@ def _inventory(root):
     return result
 
 
-def acquire_snapshot(cache, mode, *, confirmed=False, cancel=None, progress=None,
+def acquire_snapshot(cache, mode, *, confirmed=False, repair=False, cancel=None, progress=None,
                      _registry=REGISTRY, _open=None, _disk=shutil.disk_usage):
     """Keep verified completed files on cancel; never admit a partial snapshot."""
     if confirmed is not True:
@@ -144,15 +145,21 @@ def acquire_snapshot(cache, mode, *, confirmed=False, cancel=None, progress=None
     url_base = f"https://{ORIGIN}/{repo}/resolve/{revision}/"
     get = _open or build_opener(_Redirects()).open
     with _lease(dest.with_name(f".{revision}.lock")):
+        replace_existing = False
         if _kind(dest) is not None:
-            if (_kind(dest) != stat.S_IFDIR or _inventory(dest) != set(files)
-                    or not all(_matches(dest / name, info, cancel) for name, info in files.items())):
+            if _kind(dest) != stat.S_IFDIR:
+                raise ValueError("モデルの保存先がフォルダではありません。")
+            if (_inventory(dest) == set(files)
+                    and all(_matches(dest / name, info, cancel) for name, info in files.items())):
+                _interrupt(cancel)
+                if progress:
+                    total = sum(info["bytes"] for info in files.values())
+                    progress(total, total, "")
+                return dest
+            if repair is not True:
                 raise ValueError("既存モデルが固定版と一致しません。上書きは行いません。")
-            _interrupt(cancel)
-            if progress:
-                total = sum(info["bytes"] for info in files.values())
-                progress(total, total, "")
-            return dest
+            before = dest.stat()
+            replace_existing = True
         stage_home = _directory(cache / ".acquire")
         stage = _directory(_directory(stage_home / mode) / revision)
         # A single scratch file is never treated as a completed staged file.
@@ -212,7 +219,22 @@ def acquire_snapshot(cache, mode, *, confirmed=False, cancel=None, progress=None
         # Check the complete on-disk set again before an atomic directory rename.
         verify_snapshot(stage_home, mode, _registry=_registry, cancel=cancel)
         _interrupt(cancel)
-        if _kind(dest) is not None:
-            raise FileExistsError("取得中に保存先が作成されました。既存モデルは変更しません。")
-        stage.rename(dest)
+        if replace_existing:
+            if _kind(dest) != stat.S_IFDIR or not os.path.samestat(dest.stat(), before):
+                raise FileExistsError("取得中に保存先が変わりました。既存モデルは変更しません。")
+            # Preserve the entire old directory in a unique container on the same volume.
+            backup = dest.with_name(f".repair-backup-{uuid4().hex}")
+            backup.mkdir()
+            original = backup / revision
+            dest.rename(original)
+            try:
+                stage.rename(dest)
+            except OSError:
+                if _kind(dest) is None:
+                    original.rename(dest)
+                raise
+        else:
+            if _kind(dest) is not None:
+                raise FileExistsError("取得中に保存先が作成されました。既存モデルは変更しません。")
+            stage.rename(dest)
         return dest

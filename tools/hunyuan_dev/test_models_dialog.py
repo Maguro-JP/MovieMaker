@@ -122,3 +122,32 @@ def test_render_readiness_uses_mode_and_never_hashes_on_check(tmp_path, inputs):
     wait_for(lambda: dlg.job is None)
     assert len(errors) == 1 and not (tmp_path / "未保存.mp4").exists()
     dlg.close()
+
+
+def test_model_repair_requires_explicit_choice_and_resets_on_mode_change(tmp_path, inputs):
+    app = QApplication.instance() or QApplication([])
+    cache, registry = inputs
+    calls = []
+
+    def acquire(root, mode, *, confirmed, cancel, progress, repair=False):
+        calls.append((root, mode, confirmed, repair))
+
+    dlg = ModelsDialog(tmp_path, acquire=acquire, registry=registry)
+    dlg.show()
+    assert not dlg.repair.isEnabled()
+    click(dlg.answer)
+    assert dlg.repair.isEnabled() and not dlg.repair.isChecked()
+    click(dlg.repair)
+    dlg.mode.setCurrentIndex(1)
+    assert not dlg.repair.isChecked() and not dlg.answer.isChecked()
+    click(dlg.answer)
+    click(dlg.fetch)
+    wait_for(lambda: dlg.job is None)
+    assert calls == [(cache, "image", True, False)]
+    click(dlg.answer)
+    click(dlg.repair)
+    click(dlg.fetch)
+    wait_for(lambda: dlg.job is None)
+    assert calls[-1] == (cache, "image", True, True)
+    assert not dlg.repair.isChecked() and not dlg.answer.isChecked()
+    dlg.close()
