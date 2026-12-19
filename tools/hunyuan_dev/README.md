@@ -5,7 +5,7 @@
 - ビルド: リポジトリルートで `python -m PyInstaller --noconfirm tools/hunyuan_dev/MovieMaker-Hunyuan-Dev.spec`（PyInstaller、PySide6 が必要）。
 - 配置: `dist/MovieMaker-Hunyuan-Dev` フォルダー全体が必要です。EXE だけを移動しないでください。
 - Windows 起動: バンドル一式から `MovieMaker-Hunyuan-Dev.exe` を開く。既定の保存先は `%LOCALAPPDATA%\MovieMaker-Hunyuan-Dev`。通常版とは別です。必要なら `--runtime-root` で変更できます。
-- 「準備画面を開く」で、公式CPython 3.12の登録先を現在の利用者、PC全体の順に調べ、CPython 3.12 x64として実行できるもののみ使用します。[Pythonの登録仕様](https://peps.python.org/pep-0514/)。未登録のPythonは `--python <絶対パス>` で選択できます。Python自体の自動取得、Windows以外での専用GPUセットアップは未対応です。
+- 「準備画面を開く」で、公式CPython 3.12の登録先を現在の利用者、PC全体の順に調べ、CPython 3.12 x64として実行できるもののみ使用します。[Pythonの登録仕様](https://peps.python.org/pep-0514/)。検出できない場合は画面に [Windows向け公式ガイド](https://docs.python.org/3.12/using/windows.html) を表示し、準備後に同じボタンで再確認できます。未登録のPythonは `--python <絶対パス>` で選択できます。Python自体の自動取得、Windows以外での専用GPUセットアップは未対応です。
 - モデル管理は専用ランタイム未設定でも開けます。文章用／画像用を個別に選択し、利用条件を確認してから取得します。ローカル状態の確認だけでは通信しません。
 - `--check-bundle` は同梱の固定一覧と外部ワーカーを検査するだけで、モデル・ランタイムを取得しません。
 - 正式配布前に、Windows での実インストール、NVIDIA GPU での公式重み取得、文章・画像の両経路を実生成・保存・再生まで確認してください。試験データの結果を実生成と混同しません。

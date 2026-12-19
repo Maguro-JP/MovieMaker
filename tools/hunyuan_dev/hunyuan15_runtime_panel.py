@@ -2,7 +2,7 @@
 from pathlib import Path
 import argparse, json, os, subprocess, sys
 from hunyuan15_external import run_external
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QVBoxLayout
 from hunyuan15_dev_setup_dialog import setup_dialog
 from hunyuan15_runtime_admission import selected_python, check_python
@@ -39,11 +39,12 @@ class SetupCheck(QThread):
 
 
 class RuntimePanel(QDialog):
-    def __init__(self, root, factory, *, check=check_python, make_render=None, make_models=ModelsDialog, discover=None):
+    def __init__(self, root, factory, *, check=check_python, make_render=None, make_models=ModelsDialog, discover=None, python_override=False):
         super().__init__()
         self.root,self.factory,self.check=root,factory,check
         self.job=None
         self.discover=discover
+        self.python_override=python_override
         self.child=None
         self.make_render=make_render
         self.make_models=make_models
@@ -51,6 +52,9 @@ class RuntimePanel(QDialog):
         self.setWindowTitle("MovieMaker Dev | HunyuanVideo 1.5")
         self.state=QLabel("専用環境の状態は未確認です。")
         self.state.setWordWrap(True)
+        self.state.setTextFormat(Qt.TextFormat.PlainText)
+        self.state.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                           Qt.TextInteractionFlag.TextSelectableByKeyboard)
         self.status_button=QPushButton("起動条件を確認")
         self.setup_button=QPushButton("準備画面を開く")
         self.setup_button.setEnabled(factory is not None)
@@ -131,7 +135,12 @@ class RuntimePanel(QDialog):
         base=job.path
         job.deleteLater()
         if base is None:
-            self.state.setText("Python 3.12 x64 が見つからないか、起動できません。")
+            guidance = ("Python 3.12 x64 が見つからないか、起動できません。\n"
+                        "Windows向け公式ガイド: https://docs.python.org/3.12/using/windows.html\n"
+                        "Python 3.12 (64-bit) を準備したあと、もう一度「準備画面を開く」を押してください。")
+            if self.python_override:
+                guidance += "\n起動時の --python は、パスを修正するか、指定せずに開き直してください。"
+            self.state.setText(guidance)
             self.status_button.setEnabled(True)
             self.setup_button.setEnabled(True)
             self.models_button.setEnabled(True)
@@ -176,7 +185,7 @@ def discover_windows_python(override):
     return choose_python(override,pythoncore_paths(winreg),eligible_windows_python)
 
 
-def check_windows_ui(panel, app):
+def check_windows_ui(panel, app, *, missing_python=False):
     """Verify the installed Dev UI without fetching, accepting terms or rendering."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -189,6 +198,22 @@ def check_windows_ui(panel, app):
             app.platformName() == "windows", "Native frozen Windows Qt is required")
     require(QTest.qWaitForWindowExposed(panel, 5000), "Dev panel is not exposed")
     require(not panel.grab().isNull(), "Dev panel did not paint")
+    if missing_python:
+        QTest.mouseClick(panel.setup_button, Qt.MouseButton.LeftButton)
+        for _ in range(100):
+            if panel.job is None:
+                break
+            QTest.qWait(50)
+        require(panel.job is None and panel.child is None and not panel.runtime_ready and
+                not panel.render_button.isEnabled() and panel.setup_button.isEnabled() and
+                panel.models_button.isEnabled(), "Missing Python must keep generation disabled")
+        guidance = panel.state.text()
+        require("https://docs.python.org/3.12/using/windows.html" in guidance and "3.12" in guidance and
+                "--python" in guidance, "Missing Python guidance is incomplete")
+        panel.close()
+        print(json.dumps({"schema": "hunyuan15-windows-missing-python-v1",
+                          "ok": True, "downloaded": False, "gpu_tested": False}))
+        return 0
     QTest.mouseClick(panel.models_button, Qt.MouseButton.LeftButton)
     dialog = panel.child
     require(isinstance(dialog, ModelsDialog) and
@@ -246,6 +271,7 @@ def main():
     checks.add_argument("--check-media-roundtrip",action="store_true")
     checks.add_argument("--check-windows-package",action="store_true")
     checks.add_argument("--check-windows-ui",action="store_true")
+    checks.add_argument("--check-windows-missing-python",action="store_true")
     p.add_argument("--python",type=Path)
     p.add_argument("--ffmpeg",type=Path)
     p.add_argument("--ffprobe",type=Path)
@@ -313,10 +339,11 @@ def main():
         return {"ready":False,"reason":why} if why else result
     if pair is not None:
         make_render=lambda parent:render_dialog(root,pair[0],pair[1],parent)
-    panel=RuntimePanel(root,factory,check=check,make_render=make_render,discover=discover)
+    panel=RuntimePanel(root,factory,check=check,make_render=make_render,discover=discover,
+                       python_override=opts.python is not None)
     panel.show()
-    if opts.check_windows_ui:
-        return check_windows_ui(panel, app)
+    if opts.check_windows_ui or opts.check_windows_missing_python:
+        return check_windows_ui(panel, app, missing_python=opts.check_windows_missing_python)
     return app.exec()
 
 

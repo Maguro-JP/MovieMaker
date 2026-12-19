@@ -188,6 +188,16 @@ jobs:
               throw "Invalid Windows UI evidence: $ui"
             }
             Write-Host "Installed Dev native Qt UI verified: $ui"
+            $missingPython = Join-Path $dir 'missing-cpython/python.exe'
+            if (Test-Path -LiteralPath $missingPython) { throw 'Python negative test path unexpectedly exists' }
+            $missingUI = & $app --check-windows-missing-python --runtime-root (Join-Path $dir 'smoke-missing-python') --python $missingPython
+            if ($LASTEXITCODE -ne 0) { throw "Installed Dev missing-Python UI failed: $missingUI" }
+            $missingDoc = ($missingUI -join "`n") | ConvertFrom-Json
+            if ($missingDoc.schema -ne 'hunyuan15-windows-missing-python-v1' -or $missingDoc.ok -ne $true -or
+                $missingDoc.downloaded -ne $false -or $missingDoc.gpu_tested -ne $false) {
+              throw "Invalid missing-Python evidence: $missingUI"
+            }
+            Write-Host "Installed Dev missing-Python guidance verified: $missingUI"
             $uninstaller = Join-Path $dir 'unins000.exe'
             if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Dev uninstaller missing' }
             $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @(
