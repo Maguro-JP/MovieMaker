@@ -17,6 +17,7 @@ def inspect(video, folder):
     steps = []
     with subprocess.Popen(["ffmpeg","-v","error","-xerror","-i",str(video),"-pix_fmt","rgb24",
                            "-f","rawvideo","-"],stdout=subprocess.PIPE) as proc:
+        prev = None  # 前のコマ。最初のコマ（i==0）では使わない
         for i in range(96):
             frame = np.frombuffer(proc.stdout.read(512*512*3),np.uint8).reshape(512,512,3)
             if i%8==0:

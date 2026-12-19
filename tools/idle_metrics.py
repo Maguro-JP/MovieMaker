@@ -53,6 +53,7 @@ def inspect_idle(path,folder,engine="tha3"):
     steps,eyes,feet,chest,reds = [],[],[],[],[]
     with subprocess.Popen([ffmpeg,"-v","error","-xerror","-i",str(path),"-vf","scale=512:768","-pix_fmt","rgb24",
                            "-f","rawvideo","-"],stdout=subprocess.PIPE) as proc:
+        prev = None  # 前のコマ。最初のコマ（i==0）では使わない
         for i in range(count):
             raw = proc.stdout.read(512*768*3)
             if len(raw)!=512*768*3:

@@ -20,6 +20,7 @@ def inspect_clip(path, size, folder):
     eyes = []
     with subprocess.Popen(["ffmpeg","-v","error","-xerror","-i",str(path),
                            "-pix_fmt","rgb24","-f","rawvideo","-"],stdout=subprocess.PIPE) as proc:
+        previous = None  # 前のコマ。最初のコマでは使わない
         for index in range(96):
             data = proc.stdout.read(size*size*3)
             frame = np.frombuffer(data,dtype=np.uint8).reshape(size,size,3)
