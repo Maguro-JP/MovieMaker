@@ -84,13 +84,13 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 
 ## B-006 奇数幅の素材でプロジェクト書き出しが失敗せず rc=0 になる（理由つきで失敗する想定）
 - 重さ: 重い
-- 状態: 未修正
+- 状態: 確認待ち
 - 見つけた日: 2026-12-19 09:42
 - 知った所: テスト test_project_odd_native_size_fails_with_reason
 - Issue: #52
 - 症状: 奇数幅の素材でプロジェクト書き出しが失敗せず rc=0 になる（理由つきで失敗する想定）
 - 再現の手順: python3 -m unittest test_project.CliProjectAndFramesTest.test_project_odd_native_size_fails_with_reason → AssertionError: 0 != 1
-- 直したコミット:
+- 直したコミット: ff88e4c
 - 修正版:
 - 直した日:
 - 担当: 担当-B-006（2026-12-19 09:43）
