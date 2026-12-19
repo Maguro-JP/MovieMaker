@@ -33,6 +33,7 @@ if r.get('bad'):
     sys.exit(0)
 if r.get('race'): Path(r['race']).write_bytes(b'existing')
 subprocess.run([r['ffmpeg'],'-v','error','-f','lavfi','-i','testsrc2=size=32x32:rate=5','-frames:v','5','-c:v','libx264',str(p)],check=True)
+if 'receipt' in r: p.with_suffix('.size.json').write_text(r['receipt'], encoding='utf-8')
 """,encoding="utf-8")
 
     def setUp(self):
@@ -88,3 +89,29 @@ subprocess.run([r['ffmpeg'],'-v','error','-f','lavfi','-i','testsrc2=size=32x32:
             with self.assertRaises(RenderError):
                 self.invoke(_check=lambda _:{"ready":True},**kwargs)
             self.assertFalse(self.out.exists())
+
+    def test_image_dimensions_checked_against_independent_decode(self):
+        self.req.update(mode="image", receipt="[32,32]")
+        self.assertEqual(self.invoke(expected_fps=5,_check=lambda _:{"ready":True}),5)
+        self.assertTrue(self.out.is_file())
+        self.out.unlink()
+        for receipt in ("[64,32]", "[32,64]"):
+            with self.subTest(receipt=receipt):
+                self.req["receipt"]=receipt
+                with self.assertRaisesRegex(RenderError,"動画の寸法が指定と違います"):
+                    self.invoke(expected_fps=5,_check=lambda _:{"ready":True})
+                self.assertFalse(self.out.exists())
+                self.assertEqual(list(self.root.glob(".movie-dev-*")),[])
+
+    def test_image_missing_or_malformed_dimensions_fail_closed(self):
+        self.req["mode"]="image"
+        for receipt in (None,"[true,32]","[31,32]","[1922,32]","[32,32,32]","[32,32]"+" "*40):
+            with self.subTest(receipt=receipt):
+                if receipt is None:
+                    self.req.pop("receipt",None)
+                else:
+                    self.req["receipt"]=receipt
+                with self.assertRaisesRegex(RenderError,"予定寸法を確認できません"):
+                    self.invoke(expected_fps=5,_check=lambda _:{"ready":True})
+                self.assertFalse(self.out.exists())
+                self.assertEqual(list(self.root.glob(".movie-dev-*")),[])

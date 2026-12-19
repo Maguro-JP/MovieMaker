@@ -74,6 +74,8 @@ def encode(req, frames, *, profiles=PROFILES):
             proc.wait()
             raise
 
+    return w, h
+
 
 def main():
     try:
@@ -89,7 +91,11 @@ def main():
         except RenderFailure as exc:
             return exc.code if exc.code in (10, 11, 12, 14) else 1
         try:
-            encode(req, frames)
+            size = encode(req, frames)
+            if req["mode"] == "image":
+                # Native renderer already requires these exact dimensions to match its canvas.
+                with Path(req["output"]).with_suffix(".size.json").open("xb") as receipt:
+                    receipt.write(json.dumps(size).encode("ascii"))
         except (OSError, RuntimeError):
             return 13
         except ValueError:

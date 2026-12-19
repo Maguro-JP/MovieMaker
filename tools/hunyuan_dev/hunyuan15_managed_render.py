@@ -24,6 +24,24 @@ WORKER_FAILURES = {
 }
 
 
+def read_image_size(stage):
+    receipt = stage.with_suffix(".size.json")
+    if receipt.is_symlink() or not receipt.is_file():
+        raise RenderError("画像から作った動画の予定寸法を確認できません。")
+    with receipt.open("rb") as file:
+        raw = file.read(33)
+    try:
+        if len(raw) > 32:
+            raise ValueError("oversized receipt")
+        size = json.loads(raw)
+        if (not isinstance(size, list) or len(size) != 2
+                or any(type(v) is not int or not 2 <= v <= 1920 or v % 2 for v in size)):
+            raise ValueError("invalid receipt")
+    except ValueError as exc:
+        raise RenderError("画像から作った動画の予定寸法を確認できません。") from exc
+    return tuple(size)
+
+
 def render(root, request, output, ffprobe, *, expected_frames, expected_fps=None, expected_size=None, timeout=3600, _worker=None, _check=check_python):
     """Worker receives request plus an owned stage path over stdin. Never overwrite."""
     if not isinstance(request, dict) or request.get("mode") not in ("text", "image"):
@@ -56,6 +74,11 @@ def render(root, request, output, ffprobe, *, expected_frames, expected_fps=None
                 raise RenderError(WORKER_FAILURES[done.returncode])
             if done.returncode != 0 or not stage.is_file() or stage.is_symlink():
                 raise RenderError("専用ワーカーが動画を完成できませんでした。")
+            if request["mode"] == "image":
+                image_size = read_image_size(stage)
+                if expected_size is not None and expected_size != image_size:
+                    raise RenderError("動画の予定寸法が指定と違います。")
+                expected_size = image_size
             result = run_external([str(probe), "-v", "error", "-select_streams", "v:0",
                                      "-count_frames", "-show_entries",
                                      "stream=codec_name,width,height,nb_read_frames,avg_frame_rate:format=format_name",

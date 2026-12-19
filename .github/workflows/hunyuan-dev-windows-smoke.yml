@@ -23,13 +23,25 @@ jobs:
           python-version: '3.12'
           architecture: x64
       - name: Fetch pinned Windows media executables for this job only
+        timeout-minutes: 4
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'hunyuan-ffmpeg-9.0.2.zip'
           $tree = Join-Path $env:RUNNER_TEMP 'hunyuan-ffmpeg-expanded'
           $media = Join-Path $env:RUNNER_TEMP 'hunyuan-media'
-          curl.exe --fail --location --retry 2 --connect-timeout 15 --max-time 180 --output $zip 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip'
-          if ($LASTEXITCODE -ne 0) { throw 'Pinned media download failed' }
+          # Bound retries ourselves: upstream can send Retry-After: 600 on HTTP 503.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $downloaded = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            curl.exe --disable --fail --location --connect-timeout 15 --max-time 60 --output $zip 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip'
+            if ($LASTEXITCODE -eq 0) {
+              $downloaded = $true
+              break
+            }
+            Write-Warning "Pinned media download attempt ${attempt}/3 failed (curl $LASTEXITCODE)"
+            if ($attempt -lt 3) { Start-Sleep -Seconds (5 * $attempt) }
+          }
+          if (-not $downloaded) { throw 'Pinned media download failed after 3 attempts' }
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ine '60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba') { throw 'Media archive digest mismatch' }
           Expand-Archive -LiteralPath $zip -DestinationPath $tree
           New-Item -ItemType Directory -Path $media | Out-Null
