@@ -58,6 +58,13 @@ jobs:
         run: |
           python -m unittest -v test_managed_render.ManagedRender.test_image_dimensions_checked_against_independent_decode test_managed_render.ManagedRender.test_image_missing_or_malformed_dimensions_fail_closed
           if ($LASTEXITCODE -ne 0) { throw 'I2V output dimensions check failed' }
+      - name: Check offline model repair on Windows filesystem
+        shell: pwsh
+        working-directory: tools/hunyuan_dev
+        timeout-minutes: 2
+        run: |
+          python -m unittest -v test_snapshot_repair
+          if ($LASTEXITCODE -ne 0) { throw 'Offline snapshot repair tests failed' }
       - name: Freeze and exercise the Dev executable
         shell: pwsh
         run: |
