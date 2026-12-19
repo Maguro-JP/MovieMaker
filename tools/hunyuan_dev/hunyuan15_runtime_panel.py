@@ -1,0 +1,263 @@
+"""Dev-only runtime entry. Regular MovieMaker does not import this module."""
+from pathlib import Path
+import argparse, json, os, subprocess, sys
+from hunyuan15_external import run_external
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QVBoxLayout
+from hunyuan15_dev_setup_dialog import setup_dialog
+from hunyuan15_runtime_admission import selected_python, check_python
+from hunyuan15_staged_runtime import install_verified
+from hunyuan15_render_dialog import render_dialog
+from hunyuan15_models_dialog import ModelsDialog
+from hunyuan15_media_pair import media_pair, check_media_pair
+from hunyuan15_windows_paths import default_windows_root, pythoncore_paths, choose_python
+
+
+class CheckJob(QThread):
+    ready = Signal(bool, str)
+    def __init__(self, owner, root, check):
+        super().__init__(owner)
+        self.root,self.check=root,check
+    def run(self):
+        try:
+            exe=selected_python(self.root)
+            result=self.check(exe) if exe else {"ready":False,"reason":"専用環境は未設定です。"}
+            self.ready.emit(result.get("ready") is True, str(result.get("reason","")))
+        except Exception:
+            self.ready.emit(False,"専用環境の状態を確認できませんでした。")
+
+
+class SetupCheck(QThread):
+    def __init__(self, owner, discover):
+        super().__init__(owner)
+        self.discover, self.path = discover, None
+    def run(self):
+        try:
+            self.path=self.discover()
+        except (OSError, ValueError):
+            pass
+
+
+class RuntimePanel(QDialog):
+    def __init__(self, root, factory, *, check=check_python, make_render=None, make_models=ModelsDialog, discover=None):
+        super().__init__()
+        self.root,self.factory,self.check=root,factory,check
+        self.job=None
+        self.discover=discover
+        self.child=None
+        self.make_render=make_render
+        self.make_models=make_models
+        self.runtime_ready=False
+        self.setWindowTitle("MovieMaker Dev | HunyuanVideo 1.5")
+        self.state=QLabel("専用環境の状態は未確認です。")
+        self.state.setWordWrap(True)
+        self.status_button=QPushButton("起動条件を確認")
+        self.setup_button=QPushButton("準備画面を開く")
+        self.setup_button.setEnabled(factory is not None)
+        self.models_button=QPushButton("モデル管理を開く")
+        self.render_button=QPushButton("動画生成を開く")
+        self.render_button.setEnabled(False)
+        layout=QVBoxLayout(self)
+        for w in (self.state,self.status_button,self.setup_button,self.models_button,self.render_button): layout.addWidget(w)
+        if factory is None:
+            layout.addWidget(QLabel("Windows x64と専用のPython 3.12が必要です。"))
+        self.status_button.clicked.connect(self.start_check)
+        self.setup_button.clicked.connect(self.open_setup)
+        self.models_button.clicked.connect(self.open_models)
+        self.render_button.clicked.connect(self.open_render)
+
+    def start_check(self):
+        if self.job is not None or self.child is not None: return
+        self.render_button.setEnabled(False)
+        self.status_button.setEnabled(False)
+        self.setup_button.setEnabled(False)
+        self.models_button.setEnabled(False)
+        self.state.setText("文章・画像の起動条件を確認しています。")
+        self.job=CheckJob(self,self.root,self.check)
+        self.job.ready.connect(self.show_result)
+        self.job.finished.connect(self.check_finished)
+        self.job.start()
+
+    def show_result(self,ok,why):
+        self.runtime_ready=ok
+        self.state.setText("文章・画像用ランタイムの起動条件を満たしています。"
+                           if ok else why or "専用環境を利用できません。")
+
+    def check_finished(self):
+        job,self.job=self.job,None
+        job.deleteLater()
+        self.status_button.setEnabled(True)
+        self.setup_button.setEnabled(self.factory is not None)
+        self.models_button.setEnabled(True)
+        self.render_button.setEnabled(self.runtime_ready and self.make_render is not None)
+
+    def open_models(self):
+        if self.job is not None or self.child is not None: return
+        self.child=self.make_models(self.root,self)
+        self.child.finished.connect(self.models_finished)
+        for button in (self.render_button,self.status_button,self.setup_button,self.models_button):
+            button.setEnabled(False)
+        self.child.open()
+
+    def models_finished(self,_):
+        child,self.child=self.child,None
+        child.deleteLater()
+        self.status_button.setEnabled(True)
+        self.setup_button.setEnabled(self.factory is not None)
+        self.models_button.setEnabled(True)
+        self.render_button.setEnabled(self.runtime_ready and self.make_render is not None)
+
+    def open_render(self):
+        if not self.runtime_ready or self.make_render is None or self.job is not None or self.child is not None: return
+        self.child=self.make_render(self)
+        self.child.finished.connect(self.setup_finished)
+        for button in (self.render_button,self.status_button,self.setup_button,self.models_button): button.setEnabled(False)
+        self.child.open()
+
+    def open_setup(self):
+        if self.factory is None or self.job is not None or self.child is not None: return
+        if self.discover is None:
+            self.show_setup(self.factory(self))
+            return
+        for button in (self.status_button,self.setup_button,self.models_button,self.render_button):
+            button.setEnabled(False)
+        self.state.setText("Python 3.12 x64 の起動条件を確認しています。")
+        self.job=SetupCheck(self,self.discover)
+        self.job.finished.connect(self.discovery_finished)
+        self.job.start()
+
+    def discovery_finished(self):
+        job,self.job=self.job,None
+        base=job.path
+        job.deleteLater()
+        if base is None:
+            self.state.setText("Python 3.12 x64 が見つからないか、起動できません。")
+            self.status_button.setEnabled(True)
+            self.setup_button.setEnabled(True)
+            self.models_button.setEnabled(True)
+            self.render_button.setEnabled(self.runtime_ready and self.make_render is not None)
+            return
+        self.show_setup(self.factory(self,base))
+
+    def show_setup(self, dialog):
+        self.child=dialog
+        self.child.finished.connect(self.setup_finished)
+        for button in (self.status_button,self.setup_button,self.models_button,self.render_button):
+            button.setEnabled(False)
+        self.child.open()
+
+    def setup_finished(self,_):
+        child,self.child=self.child,None
+        child.deleteLater()
+        self.start_check()
+
+    def reject(self):
+        if self.job is None and self.child is None: super().reject()
+
+    def closeEvent(self,event):
+        if self.job is not None or self.child is not None: event.ignore()
+        else: super().closeEvent(event)
+
+
+def eligible_windows_python(exe):
+    if os.name!="nt" or exe is None or not exe.is_file(): return False
+    try:
+        code="import platform,struct,sys; print(int(sys.implementation.name=='cpython' and sys.version_info[:2]==(3,12) and platform.machine().lower() in ('amd64','x86_64') and struct.calcsize('P')==8))"
+        env={k:v for k,v in os.environ.items() if not k.upper().startswith("PYTHON")}
+        r=run_external([str(exe),"-I","-B","-c",code],env=env,
+                         capture_output=True,timeout=10,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        return r.returncode==0 and r.stdout.strip()==b"1"
+    except (OSError,subprocess.TimeoutExpired):
+        return False
+
+
+def discover_windows_python(override):
+    import winreg
+    return choose_python(override,pythoncore_paths(winreg),eligible_windows_python)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--runtime-root",type=Path)
+    checks=p.add_mutually_exclusive_group()
+    checks.add_argument("--check-bundle",action="store_true")
+    checks.add_argument("--check-media",action="store_true")
+    checks.add_argument("--check-media-roundtrip",action="store_true")
+    checks.add_argument("--check-windows-package",action="store_true")
+    p.add_argument("--python",type=Path)
+    p.add_argument("--ffmpeg",type=Path)
+    p.add_argument("--ffprobe",type=Path)
+    opts=p.parse_args()
+    if opts.check_windows_package:
+        from hunyuan15_windows_package_smoke import windows_package_check
+        assets=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))
+        result, report=windows_package_check(assets,opts.python,opts.ffmpeg,opts.ffprobe,
+            discover=discover_windows_python,windows=os.name=="nt",
+            frozen=bool(getattr(sys,"frozen",False) and hasattr(sys,"_MEIPASS")))
+        print(json.dumps(report))
+        return result
+    if opts.check_media_roundtrip:
+        from hunyuan15_package_smoke import check_roundtrip, PackageSmokeError
+        assets=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))
+        try:
+            print(json.dumps(check_roundtrip(media_pair(assets,opts.ffmpeg,opts.ffprobe,windows=os.name=="nt"))))
+        except PackageSmokeError as exc:
+            print(str(exc),file=sys.stderr)
+            return 1
+        return 0
+    if opts.check_media:
+        assets=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))
+        why=check_media_pair(media_pair(assets,opts.ffmpeg,opts.ffprobe,windows=os.name=="nt"))
+        print(why or "FFmpeg and FFprobe verified.")
+        return int(bool(why))
+    if opts.check_bundle:
+        from hunyuan15_fetch_snapshot import REGISTRY, _pinned
+        assets=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))
+        cfg=[assets/name for name in ("windows_wheels.json","windows_wheel_sizes.json")]
+        wheels,sizes=(json.loads(file.read_text(encoding="utf-8")) for file in cfg)
+        if not wheels or wheels.keys()!=sizes.keys():
+            raise ValueError("専用環境のパッケージ一覧が一致しません。")
+        workers=("hunyuan15_runtime_probe.py","hunyuan15_worker_dev.py","hunyuan15_native_dev.py",
+                 "hunyuan15_condition.py","hunyuan15_snapshot_verify.py")
+        for name in workers:
+            worker=assets/name
+            compile(worker.read_bytes(),name,"exec")
+        print(json.dumps({m:len(_pinned(REGISTRY,m)[2]) for m in ("text","image")}))
+        return 0
+    assets=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))
+    pair=media_pair(assets,opts.ffmpeg,opts.ffprobe,windows=os.name=="nt")
+    default=default_windows_root(os.environ) if os.name=="nt" else None
+    if opts.runtime_root is None and default is None:
+        p.error("--runtime-root is required outside Windows or without LOCALAPPDATA")
+    root=opts.runtime_root.absolute() if opts.runtime_root else Path(default)
+    factory=discover=None
+    if os.name=="nt":
+        assets=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))
+        sources=json.loads((assets/"windows_wheels.json").read_text(encoding="utf-8"))
+        sizes=json.loads((assets/"windows_wheel_sizes.json").read_text(encoding="utf-8"))
+        def discover():
+            return discover_windows_python(opts.python)
+        def factory(parent,base):
+            return setup_dialog(root/"wheelhouse",sources,sizes,
+                       lambda wheels,lock:install_verified(root,base,wheels,lock),parent=parent)
+    app=QApplication(sys.argv[:1])
+    make_render=None
+    # Check the executables on the worker thread; Qt does not wait on them.
+    def check(exe):
+        result=check_python(exe)
+        if result.get("ready") is not True:
+            return result
+        why=check_media_pair(pair)
+        return {"ready":False,"reason":why} if why else result
+    if pair is not None:
+        make_render=lambda parent:render_dialog(root,pair[0],pair[1],parent)
+    panel=RuntimePanel(root,factory,check=check,make_render=make_render,discover=discover)
+    panel.show()
+    return app.exec()
+
+
+if __name__=="__main__":
+    sys.exit(main())
+
+
+

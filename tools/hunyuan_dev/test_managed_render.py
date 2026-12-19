@@ -1,0 +1,90 @@
+import json, os, shutil, subprocess, sys, tempfile, unittest, venv
+from pathlib import Path
+from unittest.mock import patch
+from hunyuan15_managed_render import render, RenderError
+
+class ManagedRender(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp=tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root=Path(cls.tmp.name)
+        key="a"*32
+        cls.slot=cls.root/"slots"/key
+        venv.EnvBuilder(with_pip=False).create(cls.slot)
+        (cls.root/"hunyuan15-active.json").write_text(json.dumps({"slot":key}))
+        cls.worker=cls.root/"worker.py"
+        cls.worker.write_text("""
+import json, os, sys, subprocess
+from pathlib import Path
+r=json.load(sys.stdin)
+assert sys.prefix==r['prefix'] and sys.flags.isolated and os.environ['HF_HUB_OFFLINE']=='1'
+assert sys.flags.dont_write_bytecode and r['prompt']=='全身キャラ'
+p=Path(r['output'])
+if r.get('fail'):
+    p.write_bytes(b'aborted')
+    sys.exit(1)
+if r.get('slow'):
+    import time
+    p.write_bytes(b'partial')
+    time.sleep(10)
+if r.get('bad'):
+    p.write_bytes(b'not a video')
+    sys.exit(0)
+if r.get('race'): Path(r['race']).write_bytes(b'existing')
+subprocess.run([r['ffmpeg'],'-v','error','-f','lavfi','-i','testsrc2=size=32x32:rate=5','-frames:v','5','-c:v','libx264',str(p)],check=True)
+""",encoding="utf-8")
+
+    def setUp(self):
+        self.out=self.root/"試験.mp4"
+        self.out.unlink(missing_ok=True)
+        self.req={"mode":"text","prompt":"全身キャラ","prefix":str(self.slot),"ffmpeg":shutil.which("ffmpeg")}
+        self.probe=shutil.which("ffprobe")
+
+    def invoke(self, expected_frames=5, **kwargs):
+        return render(self.root,self.req,self.out,self.probe,_worker=self.worker,expected_frames=expected_frames,**kwargs)
+
+    def test_real_venv_ffmpeg(self):
+        self.assertEqual(self.invoke(_check=lambda _:{"ready":True}),5)
+        raw=subprocess.check_output([self.req["ffmpeg"],"-v","error","-i",str(self.out),"-f","rawvideo","-pix_fmt","rgb24","-"])
+        n=32*32*3
+        self.assertEqual(len(raw),5*n)
+        self.assertNotEqual(raw[:n],raw[-n:])
+
+    def test_failed_or_invalid_never_published(self):
+        for key in ("fail","bad"):
+            self.req[key]=True
+            with self.assertRaises(RenderError):
+                self.invoke(_check=lambda _:{"ready":True})
+            del self.req[key]
+            self.assertFalse(self.out.exists())
+            self.assertEqual(list(self.root.glob(".movie-dev-*")),[])
+
+    def test_existing_race_not_overwritten(self):
+        self.req["race"]=str(self.out)
+        with self.assertRaisesRegex(RenderError,"上書きしません"):
+            self.invoke(_check=lambda _:{"ready":True})
+        self.assertEqual(self.out.read_bytes(),b"existing")
+
+    def test_bad_admission_stops(self):
+        with self.assertRaisesRegex(RenderError,"先に準備"):
+            self.invoke(_check=lambda _:{"ready":False})
+        self.assertFalse(self.out.exists())
+
+    def test_shortened_video_not_published(self):
+        with self.assertRaisesRegex(RenderError,"完成した動画"):
+            self.invoke(expected_frames=6,_check=lambda _:{"ready":True})
+        self.assertFalse(self.out.exists())
+
+    def test_timeout_cleans_stage(self):
+        self.req["slow"]=True
+        with self.assertRaisesRegex(RenderError,"時間切れ"):
+            self.invoke(timeout=0.4,_check=lambda _:{"ready":True})
+        self.assertFalse(self.out.exists())
+        self.assertEqual(list(self.root.glob(".movie-dev-*")),[])
+
+    def test_profile_mismatch_not_published(self):
+        for kwargs in ({"expected_fps":15},{"expected_size":(64,32)}):
+            with self.assertRaises(RenderError):
+                self.invoke(_check=lambda _:{"ready":True},**kwargs)
+            self.assertFalse(self.out.exists())

@@ -1,0 +1,81 @@
+name: Hunyuan Dev Windows package smoke
+on:
+  pull_request:
+    paths:
+      - 'tools/hunyuan_dev/**'
+      - '.github/workflows/hunyuan-dev-windows-smoke.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hunyuan-dev-windows-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Fetch pinned Windows media executables for this job only
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'hunyuan-ffmpeg-9.0.2.zip'
+          $tree = Join-Path $env:RUNNER_TEMP 'hunyuan-ffmpeg-expanded'
+          $media = Join-Path $env:RUNNER_TEMP 'hunyuan-media'
+          curl.exe --fail --location --retry 2 --connect-timeout 15 --max-time 180 --output $zip 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned media download failed' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ine '60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba') { throw 'Media archive digest mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $tree
+          New-Item -ItemType Directory -Path $media | Out-Null
+          foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) {
+            $hit = @(Get-ChildItem -LiteralPath $tree -Recurse -File -Filter $name)
+            if ($hit.Count -ne 1 -or $hit[0].Directory.Name -ne 'bin') { throw "Unexpected archive layout: $name" }
+            Copy-Item -LiteralPath $hit[0].FullName -Destination (Join-Path $media $name)
+          }
+          "MOVIEMAKER_DEV_MEDIA_DIR=$media" >> $env:GITHUB_ENV
+      - name: Freeze and exercise the Dev executable
+        shell: pwsh
+        run: |
+          python -m pip --disable-pip-version-check --retries 2 --timeout 30 install 'PyInstaller==6.20.0' 'PySide6-Essentials==6.12.1'
+          if ($LASTEXITCODE -ne 0) { throw 'Build dependencies failed' }
+          $dev = Join-Path $PWD 'tools/hunyuan_dev'
+          $dist = Join-Path $env:RUNNER_TEMP 'hunyuan-dev-dist'
+          $work = Join-Path $env:RUNNER_TEMP 'hunyuan-dev-work'
+          python -m PyInstaller --noconfirm --distpath $dist --workpath $work (Join-Path $dev 'MovieMaker-Hunyuan-Dev.spec')
+          if ($LASTEXITCODE -ne 0) { throw 'Freeze failed' }
+          $app = Join-Path $dist 'MovieMaker-Hunyuan-Dev/MovieMaker-Hunyuan-Dev.exe'
+          $basePy = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+          $ff = Join-Path $env:MOVIEMAKER_DEV_MEDIA_DIR 'ffmpeg.exe'
+          $probe = Join-Path $env:MOVIEMAKER_DEV_MEDIA_DIR 'ffprobe.exe'
+          $binHash = (Get-FileHash $app -Algorithm SHA256).Hash
+          Write-Host "Commit=$env:GITHUB_SHA DevExeSHA256=$binHash"
+          function Test-Gate([string]$mediaSource, [string[]]$flags) {
+            $raw = & $app @flags
+            if ($LASTEXITCODE -ne 0) { throw "Dev package check failed ($mediaSource): $raw" }
+            $doc = ($raw -join "`n") | ConvertFrom-Json
+            $roundtrip = $doc.media.roundtrip
+            if ($doc.schema -ne 'hunyuan15-windows-package-v1' -or $doc.ok -ne $true -or $doc.stage -ne 'done' -or
+                $doc.windows -ne $true -or $doc.frozen -ne $true -or $doc.gpu_tested -ne $false -or
+                $doc.python.ok -ne $true -or $doc.python.source -ne 'override' -or $doc.python.path -ine $basePy -or
+                $doc.python.version -ne '3.12' -or $doc.python.arch -ne 'x64' -or
+                $doc.media.ok -ne $true -or $doc.media.source -ne $mediaSource -or
+                $roundtrip.codec -ne 'h264' -or $roundtrip.width -ne 64 -or $roundtrip.height -ne 48 -or
+                $roundtrip.fps -ne 5 -or $roundtrip.frames -ne 6 -or $roundtrip.gpu -ne $false) {
+              throw "Invalid smoke evidence ($mediaSource): $raw"
+            }
+            Write-Host ("Verified {0}: {1}" -f $mediaSource, ($raw -join ' '))
+          }
+          Test-Gate -mediaSource 'bundled' -flags @('--check-windows-package','--python',$basePy)
+          Test-Gate -mediaSource 'override' -flags @('--check-windows-package','--python',$basePy,'--ffmpeg',$ff,'--ffprobe',$probe)
+          $PSNativeCommandUseErrorActionPreference = $false
+          $bad = & $app --check-windows-package --python $basePy --ffmpeg $ff
+          if ($LASTEXITCODE -ne 1) { throw 'Incomplete override was not rejected' }
+          $negative = ($bad -join "`n") | ConvertFrom-Json
+          if ($negative.ok -ne $false -or $negative.stage -ne 'media') { throw 'Unexpected negative evidence' }
+          Write-Host "Incomplete media override rejected: $bad"
