@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
-from hunyuan15_native_dev import render_request
+from hunyuan15_native_dev import render_request, RenderFailure
 
 class TestText(unittest.TestCase):
     def setUp(self):
@@ -27,7 +27,8 @@ class TestText(unittest.TestCase):
           {"prompt":"全身キャラ","width":832,"height":480,"num_frames":61,"num_inference_steps":30,"output_type":"np"})
     def test_failed_verification_does_not_load(self):
         self.verify.side_effect=ValueError
-        with self.assertRaises(ValueError): self.run_text()
+        with self.assertRaises(RenderFailure) as fail: self.run_text()
+        self.assertEqual(fail.exception.code,12)
         self.pipeline.from_pretrained.assert_not_called()
     def test_no_gpu_does_not_read_53gb(self):
         self.t.cuda.is_available.return_value=False

@@ -27,7 +27,7 @@ def read_request(stream):
     if output.name != "output.mp4" or not output.parent.name.startswith(".movie-dev-") or os.path.lexists(output):
         raise ValueError("invalid staging output")
     if not Path(req["ffmpeg"]).is_file():
-        raise ValueError("FFmpeg is missing")
+        raise FileNotFoundError("FFmpeg is missing")
     image = req.get("image")
     if req["mode"] == "image":
         if not isinstance(image, str) or not Path(image).is_absolute() or not Path(image).is_file():
@@ -77,14 +77,25 @@ def encode(req, frames, *, profiles=PROFILES):
 
 def main():
     try:
-        req = read_request(sys.stdin.buffer)
+        try:
+            req = read_request(sys.stdin.buffer)
+        except FileNotFoundError:
+            return 13
         # -I excludes the script directory; only the packaged location is added.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from hunyuan15_native_dev import render_request
-        encode(req, render_request(req))
+        from hunyuan15_native_dev import render_request, RenderFailure
+        try:
+            frames = render_request(req)
+        except RenderFailure as exc:
+            return exc.code if exc.code in (10, 11, 12) else 1
+        try:
+            encode(req, frames)
+        except (OSError, RuntimeError):
+            return 13
+        except ValueError:
+            return 14
         return 0
-    except Exception as exc:
-        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+    except Exception:
         return 1
 
 

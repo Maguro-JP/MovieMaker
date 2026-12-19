@@ -4,7 +4,13 @@ from hunyuan15_snapshot_verify import verify_snapshot
 from hunyuan15_condition import condition, read_rgb
 
 
-def render_request(req, *, _torch=None, _pipeline=None, _verify=verify_snapshot, _bucket_fn=None):
+class RenderFailure(RuntimeError):
+    def __init__(self, code):
+        self.code=code
+        super().__init__("Hunyuan Dev render failed")
+
+
+def _render_request(req, *, _torch=None, _pipeline=None, _verify=verify_snapshot, _bucket_fn=None):
     mode=req.get("mode")
     if mode not in ("text","image"):
         raise ValueError("invalid Hunyuan mode")
@@ -16,8 +22,11 @@ def render_request(req, *, _torch=None, _pipeline=None, _verify=verify_snapshot,
         import torch as _torch
     if not (_torch.cuda.is_available() and _torch.version.cuda
             and _torch.cuda.is_bf16_supported(including_emulation=False)):
-        raise RuntimeError("native NVIDIA CUDA BF16 is required")
-    snapshot=_verify(cache,mode)
+        raise RenderFailure(10)
+    try:
+        snapshot=_verify(cache,mode)
+    except (ValueError, OSError) as exc:
+        raise RenderFailure(12) from exc
     if _pipeline is None:
         if mode == "text":
             from diffusers import HunyuanVideo15Pipeline as _pipeline
@@ -38,3 +47,15 @@ def render_request(req, *, _torch=None, _pipeline=None, _verify=verify_snapshot,
     if len(response.frames)!=1:
         raise ValueError("the model did not return exactly one video")
     return response.frames[0]
+
+
+def render_request(req, *, _torch=None, _pipeline=None, _verify=verify_snapshot, _bucket_fn=None):
+    if _torch is None:
+        import torch as _torch
+    try:
+        return _render_request(req, _torch=_torch, _pipeline=_pipeline, _verify=_verify, _bucket_fn=_bucket_fn)
+    except Exception as exc:
+        oom = getattr(_torch.cuda, "OutOfMemoryError", None)
+        if isinstance(oom, type) and isinstance(exc, oom):
+            raise RenderFailure(11) from exc
+        raise

@@ -15,6 +15,15 @@ class RenderError(RuntimeError):
     pass
 
 
+WORKER_FAILURES = {
+    10: "CUDAとネイティブBF16を使用できません。NVIDIAドライバーと専用環境を確認してください。",
+    11: "GPUメモリが不足しました。他のGPU利用アプリを閉じてから再試行してください。",
+    12: "モデルファイルの照合に失敗しました。Devのモデル管理で選択したモデルを確認してください。",
+    13: "FFmpegで動画を保存できません。動画ツールと保存先の空き容量・権限を確認してください。",
+    14: "モデルが有効な動画フレームを返しませんでした。",
+}
+
+
 def render(root, request, output, ffprobe, *, expected_frames, expected_fps=None, expected_size=None, timeout=3600, _worker=None, _check=check_python):
     """Worker receives request plus an owned stage path over stdin. Never overwrite."""
     if not isinstance(request, dict) or request.get("mode") not in ("text", "image"):
@@ -40,10 +49,11 @@ def render(root, request, output, ffprobe, *, expected_frames, expected_fps=None
             data = json.dumps({**request, "output": str(stage)}, allow_nan=False).encode("utf-8")
             if len(data) > 256 * 1024:
                 raise ValueError("request too large")
-            with open(Path(tmp) / "worker.log", "wb") as log:
-                done = run_external([str(exe), "-I", "-B", str(worker)], cwd=worker.parent,
-                                      input=data, stdout=log, stderr=log, env=env,
-                                      timeout=timeout, creationflags=flags)
+            done = run_external([str(exe), "-I", "-B", str(worker)], cwd=worker.parent,
+                                input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env=env, timeout=timeout, creationflags=flags)
+            if done.returncode in WORKER_FAILURES:
+                raise RenderError(WORKER_FAILURES[done.returncode])
             if done.returncode != 0 or not stage.is_file() or stage.is_symlink():
                 raise RenderError("専用ワーカーが動画を完成できませんでした。")
             result = run_external([str(probe), "-v", "error", "-select_streams", "v:0",
