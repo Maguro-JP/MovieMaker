@@ -1,0 +1,89 @@
+import base64
+import io
+import os
+import json
+import tempfile
+import unittest
+from email.parser import BytesParser
+from email.policy import default
+from pathlib import Path
+from unittest.mock import patch
+from moviemaker.drawing_worker import draw
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
+
+
+@unittest.skipUnless(Image,"Needs Pillow")
+class DrawingTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.ref = self.root / "私の資料.png"
+        Image.new("RGB",(40,60),"gold").save(self.ref)
+        self.cfg = dict(provider="openai",folder=str(self.root),reference=str(self.ref),
+                        prompt="左を向いて微笑む",size=[64,64],seed=7)
+
+    def run_draw(self):
+        draw(self.cfg,lambda *_:None,None,None)
+
+    def test_multipart_contains_image_and_action(self):
+        def transport(req,timeout):
+            self.assertEqual(req.full_url,'https://api.openai.com/v1/images/edits')
+            self.assertEqual(req.get_header('Authorization'),'Bearer test-key')
+            msg = BytesParser(policy=default).parsebytes(
+                b"Content-Type: "+req.get_header('Content-type').encode()+b"\r\n\r\n"+req.data)
+            fields = {p.get_param('name',header='content-disposition'):p.get_payload(decode=True)
+                      for p in msg.iter_parts()}
+            self.assertIn(self.cfg["prompt"],fields["prompt"].decode())
+            self.assertEqual(Image.open(io.BytesIO(fields['image[]'])).getpixel((2,2)),(255,215,0))
+            self.assertNotIn(self.ref.name.encode(),req.data)
+            sheet = Image.new("RGB",(512,512))
+            for i in range(4):
+                x,y=i%2*256,i//2*256
+                sheet.paste((i*30,10,10),(x,y,x+256,y+256))
+            buf=io.BytesIO()
+            sheet.save(buf,format="PNG")
+            return io.BytesIO(json.dumps({"data":[{"b64_json":base64.b64encode(buf.getvalue()).decode()}]}).encode())
+        with patch.dict(os.environ,OPENAI_API_KEY="test-key"),patch('urllib.request.urlopen',transport):
+            self.run_draw()
+        for i in range(4):
+            with Image.open(self.root/f"key{i}.png") as im:
+                self.assertEqual(im.getpixel((0,0)),(i*30,10,10))
+        self.assertNotIn('test-key',(self.root/'request.json').read_text())
+
+    def test_missing_key_and_no_fallback(self):
+        with patch.dict(os.environ,OPENAI_API_KEY=""),patch('urllib.request.urlopen') as call:
+            with self.assertRaisesRegex(ValueError,"OPENAI_API_KEY"):
+                self.run_draw()
+            call.assert_not_called()
+        self.assertFalse((self.root/'key0.png').exists())
+
+    def test_full_body_six(self):
+        self.cfg.update(provider="openai_full",size=[64,64])
+        def transport(req,timeout):
+            msg = BytesParser(policy=default).parsebytes(
+                b"Content-Type: "+req.get_header('Content-type').encode()+b"\r\n\r\n"+req.data)
+            fields = {p.get_param('name',header='content-disposition'):p.get_payload(decode=True)
+                      for p in msg.iter_parts()}
+            self.assertEqual(fields["size"],b"1536x1024")
+            self.assertIn(b"THREE columns",fields["prompt"])
+            self.assertIn(self.cfg["prompt"].encode(),fields["prompt"])
+            self.assertEqual(Image.open(io.BytesIO(fields["image[]"])).size,(40,60))
+            sheet = Image.new("RGB",(768,512))
+            for i in range(6):
+                x,y=i%3*256,i//3*256
+                sheet.paste((i*30,10,10),(x,y,x+256,y+256))
+            buf=io.BytesIO()
+            sheet.save(buf,format="PNG")
+            return io.BytesIO(json.dumps({"data":[{"b64_json":base64.b64encode(buf.getvalue()).decode()}]}).encode())
+        with patch.dict(os.environ,OPENAI_API_KEY="test-key"),patch('urllib.request.urlopen',transport):
+            self.run_draw()
+        for i in range(6):
+            with Image.open(self.root/f"key{i}.png") as im:
+                self.assertEqual(im.getpixel((0,0)),(i*30,10,10))
+        meta=json.loads((self.root/"request.json").read_text(encoding="utf8"))
+        self.assertEqual((meta["columns"],meta["rows"]),(3,2))

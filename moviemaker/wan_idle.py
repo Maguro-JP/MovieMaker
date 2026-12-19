@@ -1,0 +1,57 @@
+"""Local, single-shot Wan 2.2 TI2V inference using the reference as frame zero."""
+import os
+from pathlib import Path
+
+MODEL = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+REVISION = "b8fff7315c768468a5333511427288870b2e9635"
+IDLE = ("Locked camera, one continuous full-body anime shot. The character breathes "
+        "gently, glances slightly left and blinks once, then looks back. The ends of "
+        "the hair and sleeves follow a light breeze. Both feet remain planted. "
+        "Return to the initial pose at the end. Preserve the original proportions, "
+        "face, hand pose, costume and background throughout.")
+FOX = IDLE + " The pair of fox ears twitch slightly and the single fluffy tail slowly swishes."
+NEGATIVE = ("static frame, zoom, camera shake, cuts, flicker, morphing, duplicate character, "
+            "extra fingers, distorted hands, extra limbs, extra tails, sliding feet, text")
+
+
+def condition(image, size):
+    from PIL import ImageOps, Image
+    return ImageOps.pad(image,size,method=Image.Resampling.LANCZOS,color=image.getpixel((0,0)))
+
+
+def sample(pipe, image, prompt, count, seed, stage):
+    import torch
+    def report(_,index,timestep,args):
+        stage("Wan 2.2",f"{index+1} / 50")
+        return args
+    frames = pipe(image=image,prompt=prompt,negative_prompt=NEGATIVE,
+                  width=image.width,height=image.height,num_frames=count,
+                  num_inference_steps=50,guidance_scale=5.0,
+                  generator=torch.Generator("cpu").manual_seed(seed),
+                  callback_on_step_end=report,output_type="pil").frames[0]
+    if len(frames)!=count:
+        raise ValueError("生成フレーム数が指定と一致しません。")
+    return frames
+
+
+def infer(config, image, stage, translate):
+    import torch
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        raise ValueError("Wan 2.2 には BF16 対応の NVIDIA GPU と CUDA 版 PyTorch が必要です。"
+                         "CPU では「表情・待機」を選んでください。")
+    from diffusers import AutoencoderKLWan, WanImageToVideoPipeline
+    local = os.environ.get("MOVIEMAKER_WAN22")
+    if local and not (Path(local)/"model_index.json").is_file():
+        raise ValueError("MOVIEMAKER_WAN22 のモデルフォルダーを確認してください。")
+    options = {"local_files_only":True} if local else {"revision":REVISION}
+    prompt = translate(config["prompt"])
+    stage("Wan 2.2","モデルを読み込んでいます。資料絵は端末内で処理します。")
+    vae = AutoencoderKLWan.from_pretrained(local or MODEL,subfolder="vae",torch_dtype=torch.float32,
+                                           use_safetensors=True,**options)
+    pipe = WanImageToVideoPipeline.from_pretrained(local or MODEL,vae=vae,torch_dtype=torch.bfloat16,
+                                                   use_safetensors=True,expand_timesteps=True,**options)
+    pipe.enable_model_cpu_offload()
+    pipe.vae.enable_tiling()
+    pipe.set_progress_bar_config(disable=True)
+    return sample(pipe,condition(image,tuple(config["size"])),prompt,
+                  config["count"],config["seed"],stage)

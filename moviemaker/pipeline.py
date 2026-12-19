@@ -121,7 +121,7 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str,
     if not frames:
         raise RuntimeError("書き出すフレームがありません")
     width, height = frames[0].width, frames[0].height
-    cmd = [ffmpeg, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+    cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
            "-x264-params", X264_PARAMS,
@@ -155,7 +155,7 @@ class _FrameSink:
         ffmpeg = find_ffmpeg()
         self.width = width
         self.height = height
-        cmd = [ffmpeg, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+        cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
                "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
                "-x264-params", X264_PARAMS,
@@ -171,14 +171,14 @@ class _FrameSink:
             self._proc.stdin.write(bytes(fr.data))
 
     def close(self) -> None:
-        self._proc.stdin.close()
         try:
-            self._proc.wait(timeout=ENCODE_TIMEOUT)
+            _, errors = self._proc.communicate(timeout=ENCODE_TIMEOUT)
         except subprocess.TimeoutExpired:
             self._proc.kill()
+            self._proc.communicate()
             raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
         if self._proc.returncode != 0:
-            tail = self._proc.stderr.read().decode("utf-8", errors="replace")[-400:]
+            tail = errors.decode("utf-8", errors="replace")[-400:]
             raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
 
 
@@ -290,7 +290,8 @@ def make_animation(instruction: str, out_path: str,
                    crf: int = DEFAULT_CRF,
                    flicker_fix: bool = True,
                    motion_radius: int | None = None,
-                   on_stage=None, *, preserve_source_size: bool = False) -> Result:
+                   on_stage=None, *, preserve_source_size: bool = False,
+                   procedural_motion: bool = False) -> Result:
     """指示から動画を作る。元絵があればその絵に合わせ、無ければサムネから。
 
     segmented=True なら区間ごとに生成して 1 本のエンコードの流れへ
@@ -377,6 +378,19 @@ def make_animation(instruction: str, out_path: str,
     report(Stage("キーフレーム", f"{len(keys)} 枚が決まりました"))
 
     total_target = max(len(keys), int(round(seconds * fps)))
+    if procedural_motion and source is None and type(provider) is ProceduralProvider:
+        # 図形の位置は式で決まるので、隣り合う画像から推定せず時刻ごとに描く。
+        sink = _open_sink(out_path, width, height, fps, crf=crf)
+        try:
+            for i in range(total_target):
+                if i % 4 == 0 or i == total_target - 1:
+                    report(Stage("補完", f"図形の動きを描画中  {i + 1} / {total_target}"))
+                sink.write([provider.scene(instruction, width, height, i / (total_target - 1))])
+        finally:
+            sink.close()
+        report(Stage("書き出し", f"{out_path}（{total_target} フレーム / {fps}fps）"))
+        return Result(out_path, width, height, fps, total_target, keys, thumbnail, stages)
+
     segments = len(keys) - 1
     # 全体が total_target 枚になるよう、補完の枚数を区間に配る（余りは最後）。
     fill_total = max(0, total_target - 1 - segments)

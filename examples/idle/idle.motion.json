@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "model_sha256": "a739183e044cb6b5f103143603ed6c93d6d0dd02c4df982c380476e3892a787e",
+  "sr_sha256": null,
+  "fps": 24,
+  "settings": {
+    "source_sha256": "5908314f0a9da45e4e9bf7463c90ee0b49bca4023530c22fd9e89ac6f23bf119",
+    "eyes": [
+      230,
+      134,
+      263,
+      132
+    ],
+    "direction": 1,
+    "smile": false,
+    "seconds": 4,
+    "full": true,
+    "nod": false,
+    "strength": 110,
+    "hd": false
+  }
+}

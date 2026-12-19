@@ -1,0 +1,414 @@
+"""動画・静止画クリップの編集データと FFmpeg 書き出し。時刻はミリ秒。"""
+from dataclasses import asdict, dataclass, replace
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QColor, QFont, QImage, QPainter
+
+from .atomic_output import atomic_output, publish_new_file
+from .media_check import require_decodable_video
+from .pipeline import find_ffmpeg
+
+EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
+           "セピア": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
+           "明るく": "eq=brightness=0.12", "ぼかし": "gblur=sigma=5",
+           "左右反転": "hflip", "シャープ": "unsharp=5:5:1.3"}
+SIZES = {"横  1280 × 720": (1280, 720), "縦  720 × 1280": (720, 1280),
+         "正方形  1080 × 1080": (1080, 1080), "横  1920 × 1080": (1920, 1080),
+         "縦  1080 × 1920": (1080, 1920)}
+COLORS = {"白": "#ffffff", "黄": "#ffe66d", "水色": "#83eaff", "桃": "#ffaccd"}
+JOINS = ("カット", "動作を合わせる", "クロスフェード")
+POSITIONS = ("下", "中央", "上")
+IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+@dataclass(frozen=True)
+class Clip:
+    path: str
+    length: int
+    end: int
+    audio: bool = False
+    start: int = 0
+    speed: float = 1
+    volume: int = 100
+    effect: str = "なし"
+    fade: bool = False
+    caption: str = ""
+    position: str = "下"
+    color: str = "白"
+    font: int = 42
+    join: str = "カット"
+    overlap_ms: int = 350
+    origin: str = "元動画"
+    direction: str = ""
+    brightness: int = 0
+    contrast: int = 100
+    saturation: int = 100
+    denoise: bool = False
+    source_size: str = ""
+    source_fps: float = 0
+
+    def filters(self):
+        chain = [EFFECTS[self.effect]]
+        if self.denoise:
+            chain.append("hqdn3d=3:2:4:3")
+        if (self.brightness, self.contrast, self.saturation) != (0,100,100):
+            chain.append(f"eq=brightness={self.brightness/100}:contrast={self.contrast/100}:saturation={self.saturation/100}")
+        return ",".join(chain)
+
+    @property
+    def still(self):
+        return Path(self.path).suffix.lower() in IMAGES
+
+    @property
+    def duration(self):
+        return (self.end - self.start) / self.speed / 1000
+
+    def split(self, point):
+        if not self.start + 50 <= point <= self.end - 50:
+            raise ValueError("両側に 0.05 秒以上残る位置を選んでください。")
+        return replace(self, end=point), replace(self, start=point, join="カット")
+
+
+@dataclass(frozen=True)
+class Movie:
+    clips: tuple = ()
+    size: str = next(iter(SIZES))
+    fps: float = 30
+    music: str = ""
+    level: int = 25
+
+    def save(self, path):
+        folder = Path(path).resolve().parent
+        def local(name):
+            source = Path(name)
+            return str(source.relative_to(folder)) if source.is_relative_to(folder) else name
+        fields = asdict(self)
+        for clip in fields["clips"]:
+            clip["path"] = local(clip["path"])
+        if self.music:
+            fields["music"] = local(self.music)
+        data = json.dumps({"movie_version": 1, **fields}, ensure_ascii=False, indent=2)
+        atomic_output(path, lambda tmp: Path(tmp).write_text(data, encoding="utf8"), ".json")
+
+    @classmethod
+    def load(cls, path):
+        data = json.loads(Path(path).read_text(encoding="utf8"))
+        if not isinstance(data, dict) or data.pop("movie_version", None) != 1:
+            raise ValueError("動画編集用のプロジェクトを選んでください。")
+        folder = Path(path).resolve().parent
+        data["clips"] = tuple(replace(Clip(**item), path=str(folder / item["path"])) for item in data["clips"])
+        if data.get("music"):
+            data["music"] = str(folder / data["music"])
+        movie = cls(**data)
+        dimensions(movie.size)
+        if type(movie.fps) not in (int,float) or not 1 <= movie.fps <= 120 or not 0 <= movie.level <= 100:
+            raise ValueError("出力設定が不正です。")
+        if movie.music and not Path(movie.music).is_file():
+            raise ValueError("BGM が見つかりません。")
+        for c in movie.clips:
+            if not (all(type(x) is int for x in (c.start, c.end, c.length, c.volume, c.font))
+                    and c.origin in ("元動画","生成","つなぎ","続き") and isinstance(c.direction,str)
+                    and c.join in JOINS and type(c.overlap_ms) is int and 50 <= c.overlap_ms <= 2000
+                    and type(c.fade) is bool and type(c.audio) is bool
+                    and Path(c.path).is_file() and 0 <= c.start < c.end <= c.length <= 86400000
+                    and c.end - c.start >= 50 and 0.5 <= c.speed <= 2 and 0 <= c.volume <= 200
+                    and all(type(x) is int for x in (c.brightness,c.contrast,c.saturation))
+                    and -100 <= c.brightness <= 100 and 0 <= c.contrast <= 200
+                    and 0 <= c.saturation <= 200 and type(c.denoise) is bool
+                    and c.effect in EFFECTS and c.position in POSITIONS and c.color in COLORS
+                    and 16 <= c.font <= 96 and isinstance(c.caption, str)):
+                raise ValueError(f"素材または設定を確認してください。{c.path}")
+        return movie
+
+
+def dimensions(size):
+    if size in SIZES:
+        return SIZES[size]
+    m = re.fullmatch(r"素材  (\d{1,4}) × (\d{1,4})",size)
+    if m and all(16 <= int(v) <= 4096 and int(v)%2 == 0 for v in m.groups()):
+        return tuple(map(int,m.groups()))
+    raise ValueError("素材サイズが不正です。")
+
+
+def source_format(info):
+    line = next((line for line in info.splitlines() if "Video:" in line),"")
+    pixels = re.search(r"\b([1-9]\d+)x([1-9]\d+)\b",line)
+    fps = re.search(r"([\d.]+) fps",line)
+    rate = float(fps.group(1)) if fps else 0
+    nominal = re.search(r"([\d.]+) tbr",line)
+    if nominal and abs(float(nominal.group(1))-rate)<.05:
+        rate = float(nominal.group(1))
+    size = ""
+    if pixels:
+        w,h = map(int,pixels.groups())
+        if re.search(r"rotation of -?(90|270)\.00",info):
+            w,h = h,w
+        if 16 <= min(w,h) and max(w,h) <= 4096:
+            size = f"素材  {w-w%2} × {h-h%2}"
+    return size,rate if 1 <= rate <= 120 else 0
+
+
+def probe(path):
+    path = str(Path(path).resolve(strict=True))
+    if Path(path).suffix.lower() in IMAGES:
+        if QImage(path).isNull():
+            raise ValueError("画像を開けません。")
+        return Clip(path, 600000, 3000)
+    result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", path],
+                            capture_output=True, timeout=15)
+    info = result.stderr.decode(errors="replace")
+    match = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info)
+    if not match or "Video:" not in info:
+        raise ValueError(f"動画を読み込めません。{path}")
+    h, m, s = map(float, match.groups())
+    length = round((3600 * h + 60 * m + s) * 1000)
+    if not 50 <= length <= 86400000:
+        raise ValueError("0.05 秒以上、24 時間以内の素材を選んでください。")
+    size,rate = source_format(info)
+    return Clip(path, length, length, "Audio:" in info,source_size=size,source_fps=rate)
+
+
+def caption_image(clip, width, height):
+    image = QImage(width, height, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        font = QFont()
+        font.setBold(True)
+        font.setPixelSize(round(clip.font * min(width, height) / 720))
+        painter.setFont(font)
+        flags = Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWrapAnywhere.value
+        bounds = painter.boundingRect(QRect(0, 0, int(width * .86), height), flags, clip.caption)
+        if bounds.height() > height * .85:
+            raise ValueError("字幕が画面に収まりません。分割するか文字を小さくしてください。")
+        y = {"上": height // 15, "中央": (height - bounds.height()) // 2,
+             "下": height - height // 15 - bounds.height()}[clip.position]
+        bounds.moveTo((width - bounds.width()) // 2, y)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 180))
+        painter.drawRoundedRect(bounds.adjusted(-12, -6, 12, 6), 7, 7)
+        painter.setPen(QColor(COLORS[clip.color]))
+        painter.drawText(bounds, flags, clip.caption)
+    finally:
+        painter.end()
+    return image
+
+
+def run_ffmpeg(args, cancelled):
+    with tempfile.TemporaryFile() as log:
+        with subprocess.Popen([find_ffmpeg(), "-nostdin", "-v", "error", "-y", *args],
+                              stdout=subprocess.DEVNULL, stderr=log,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+            while proc.poll() is None:
+                if cancelled():
+                    proc.kill()
+                    raise InterruptedError("書き出しを中止しました。")
+                try:
+                    proc.wait(.15)
+                except subprocess.TimeoutExpired:
+                    pass
+            if proc.returncode:
+                log.seek(0)
+                raise ValueError(log.read().decode(errors="replace")[:1600] or "変換に失敗しました。")
+
+
+def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, cancelled, auto=False):
+    """Write an independent, silent insert. Never modify either source file."""
+    from .ai_movie import generate
+    from .instruction import Request
+    from secrets import randbelow
+    if not 0 <= row < len(movie.clips) - int(bridge):
+        raise ValueError("つなぐ位置を選んでください。")
+    if not prompt.strip() or not 1 <= seconds <= 4 or engine not in ("vace", "vace_cpu"):
+        raise ValueError("動作、秒数、動画モデルを確認してください。")
+    def check():
+        if cancelled():
+            raise InterruptedError("生成を中止しました。")
+    with tempfile.TemporaryDirectory(prefix="motion-") as tmp:
+        if bridge and auto:
+            a, b = movie.clips[row:row+2]
+            limit = min(round(movie.fps), round(a.duration*movie.fps)//3, round(b.duration*movie.fps)//3)
+            if limit >= 3 and not (a.still or b.still):
+                progress("前後の動画に重複する動作があるか確認中")
+                def sample(clip, tail):
+                    first = (clip.end/1000-limit*clip.speed/movie.fps) if tail else clip.start/1000
+                    out = Path(tmp)/"edge.gray"
+                    run_ffmpeg(["-ss",str(max(clip.start/1000, first)),"-i",clip.path,
+                                "-vf",f"setpts=(PTS-STARTPTS)/{clip.speed},{clip.filters()},fps={movie.fps},scale=48:32:flags=area,format=gray",
+                                "-frames:v",str(limit),"-f","rawvideo",str(out)],cancelled)
+                    data = out.read_bytes()
+                    return [data[j:j+1536] for j in range(0,len(data),1536)]
+                if overlap_frames(sample(a,True),sample(b,False)):
+                    return None
+        def edge(clip, tail):
+            check()
+            n = 5 if tail else 4
+            start = max(clip.start/1000, clip.end/1000-n*clip.speed/16) if tail else clip.start/1000
+            args = [] if clip.still else ["-ss",str(start),"-t",str(clip.end/1000-start)]
+            orient = dimensions(movie.size)
+            w, h = (832,480) if orient[0]>orient[1] else (480,832) if orient[0]<orient[1] else (624,624)
+            filt = (f"setpts=(PTS-STARTPTS)/{clip.speed},{clip.filters()},"
+                    f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
+                    "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
+            pattern = str(Path(tmp)/("prev%d.png" if tail else "next%d.png"))
+            run_ffmpeg(args+["-i",clip.path,"-vf",filt,"-frames:v",str(n),pattern],cancelled)
+            paths = [pattern%i for i in range(1,n+1)]
+            if not all(Path(p).is_file() for p in paths):
+                raise ValueError("区間の端を読み込めません。開始・終了位置を調整してください。")
+            return paths
+        progress("前後の動画から動きの手がかりを抽出中")
+        context = dict(left=edge(movie.clips[row], True),
+                       right=edge(movie.clips[row+1], False) if bridge else [])
+        w, h = dimensions(movie.size)
+        size = (832,468) if w>h else (468,832) if h>w else (624,624)
+        req = Request(prompt,None,seconds,16,str(path),size=size,engine=engine,seed=randbelow(2**31))
+        def write(dest):
+            generate(req,dest,check,lambda a,b:progress(f"{a}  {b}"),context=context)
+            require_decodable_video(dest)
+            check()
+        atomic_output(path,write,".mp4",publish=publish_new_file)
+    return replace(probe(path),origin="つなぎ" if bridge else "続き",direction=prompt)
+
+
+def overlap_frames(left, right):
+    """Compare entire candidate overlaps and motion, not just the two end frames."""
+    def error(a, b):
+        return sum(abs(x-y) for x, y in zip(a, b)) / len(a)
+
+    best = None
+    for count in range(3, min(len(left), len(right)) + 1):
+        a, b = left[-count:], right[:count]
+        movement = max(error(a[0], f) for f in a)
+        if movement < 1.5:
+            continue
+        costs = [error(x, y) for x, y in zip(a, b)]
+        score = sum(costs) / count
+        if max(costs) < 14 and score < min(7, movement * .5):
+            candidate = (score, -count)
+            if best is None or candidate < best:
+                best = candidate
+    return -best[1] if best else 0
+
+
+def join_parts(movie, root, progress, cancelled, preview):
+    """Use exact frame counts and the same overlap for sound and picture."""
+    fps = movie.fps
+    lengths = [max(1, round(c.duration * fps)) for c in movie.clips]
+    overlaps = [0]
+    inputs, graph = [], []
+
+    def samples(i, first, count):
+        raw = root / "match.gray"
+        run_ffmpeg(["-ss", str(first/fps), "-i", str(root/f"part{i}.mkv"),
+                    "-frames:v", str(count), "-vf", "scale=48:32:flags=area,format=gray",
+                    "-f", "rawvideo", str(raw)], cancelled)
+        data = raw.read_bytes()
+        stride = 48*32
+        return [data[j:j+stride] for j in range(0, len(data)-stride+1, stride)]
+
+    for i, clip in enumerate(movie.clips):
+        inputs += ["-threads", "1", "-i", str(root/f"part{i}.mkv")]
+        samples_count = round(lengths[i]*48000/fps)
+        graph += [f"[{i}:v]setpts=PTS-STARTPTS,format=yuv444p,fps={fps}[v{i}]",
+                  f"[{i}:a]aformat=channel_layouts=stereo,apad,atrim=end_sample={samples_count},asetpts=PTS-STARTPTS[a{i}]"]
+        if not i:
+            continue
+        limit = min(lengths[i-1]//3, lengths[i]//3)
+        n = 0
+        if clip.join == "動作を合わせる" and limit >= 3:
+            limit = min(limit, round(fps))
+            n = overlap_frames(samples(i-1, lengths[i-1]-limit, limit), samples(i, 0, limit))
+            progress(f"つなぎ目 {i}  " + (f"重複 {n} フレーム" if n else "一致なし・カット"))
+        elif clip.join == "クロスフェード":
+            n = min(limit, round(clip.overlap_ms*fps/1000))
+        overlaps.append(n)
+    if not any(overlaps):
+        return None
+    total = lengths[0]
+    v, a = "v0", "a0"
+    for i, n in enumerate(overlaps[1:], 1):
+        if n:
+            graph += [f"[{v}][v{i}]xfade=transition=fade:duration={n/fps}:offset={(total-n)/fps}[x{i}]",
+                      f"[{a}][a{i}]acrossfade=ns={round(n*48000/fps)}[m{i}]"]
+        else:
+            graph += [f"[{v}][v{i}]concat=n=2:v=1:a=0,fps={fps}[x{i}]",
+                      f"[{a}][a{i}]concat=n=2:v=0:a=1[m{i}]"]
+        v, a = f"x{i}", f"m{i}"
+        total += lengths[i]-n
+    progress(f"映像・音声のつなぎを調整中  {total/fps:.2f} 秒")
+    joined = root / "joined.mkv"
+    run_ffmpeg(inputs + ["-filter_complex_threads","1","-filter_complex",";".join(graph),
+               "-map", f"[{v}]", "-map", f"[{a}]", "-t", str(total/fps),
+               "-c:v","libx264","-pix_fmt","yuv420p","-preset","veryfast",
+               "-crf","23" if preview else "17","-c:a","pcm_s16le",str(joined)], cancelled)
+    return joined
+
+
+def render(movie, destination, progress=lambda text: None, cancelled=lambda: False, preview=False):
+    if not movie.clips:
+        raise ValueError("素材を追加してください。")
+    w, h = dimensions(movie.size)
+    if preview:
+        scale = 640 / max(w, h)
+        w, h = (round(x * scale / 2) * 2 for x in (w, h))
+    fps = movie.fps
+    with tempfile.TemporaryDirectory(prefix="movie-cut-") as folder:
+        root = Path(folder)
+        parts = []
+        for i, c in enumerate(movie.clips):
+            if cancelled():
+                raise InterruptedError("書き出しを中止しました。")
+            progress(f"クリップ {i + 1} / {len(movie.clips)} を処理中")
+            duration = max(1, round(c.duration * fps)) / fps
+            args = (["-loop", "1", "-framerate", str(fps)] if c.still else
+                    ["-ss", str(c.start / 1000), "-t", str((c.end - c.start) / 1000)])
+            args += ["-i", str(Path(c.path).resolve(strict=True))]
+            filters = [f"setpts=(PTS-STARTPTS)/{c.speed}", c.filters(),
+                       f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                       f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={fps}",
+                       f"tpad=stop_mode=clone:stop_duration={duration}"]
+            if c.fade:
+                fade = min(.4, duration / 3)
+                filters += [f"fade=in:d={fade}", f"fade=out:st={duration-fade}:d={fade}"]
+            graph = "[0:v:0]" + ",".join(filters)
+            if c.caption.strip():
+                png = root / "caption.png"
+                if not caption_image(c, w, h).save(str(png)):
+                    raise OSError("字幕を作成できません。")
+                args += ["-i", str(png)]
+                graph += "[base];[base][1:v]overlay=0:0"
+            graph += "[v];"
+            if c.audio and not c.still:
+                graph += f"[0:a:0]asetpts=PTS-STARTPTS,atempo={c.speed},volume={c.volume/100},apad[a]"
+            else:
+                graph += "anullsrc=r=48000:cl=stereo[a]"
+            part = f"part{i}.mkv"
+            run_ffmpeg(args + ["-filter_complex_threads", "1", "-filter_complex", graph,
+                               "-map", "[v]", "-map", "[a]", "-t", str(duration),
+                               "-c:v", "libx264", "-preset", "veryfast", "-crf", "24" if preview else "18",
+                               "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                               str(root / part)], cancelled)
+            parts.append("file " + part)
+        listing = root / "clips.txt"
+        listing.write_text("\n".join(parts), encoding="ascii")
+        progress("映像と音声を結合中")
+        args = ["-f", "concat", "-i", str(listing)]
+        if any(c.join != "カット" for c in movie.clips[1:]):
+            joined = join_parts(movie, root, progress, cancelled, preview)
+            if joined:
+                args = ["-i", str(joined)]
+        if movie.music:
+            args += ["-stream_loop", "-1", "-i", str(Path(movie.music).resolve(strict=True)),
+                     "-filter_complex", f"[1:a]volume={movie.level/100}[bg];[0:a][bg]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mix]",
+                     "-map", "0:v", "-map", "[mix]"]
+        def write(tmp):
+            run_ffmpeg(args + ["-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", tmp], cancelled)
+            require_decodable_video(tmp)
+            if cancelled():
+                raise InterruptedError("書き出しを中止しました。")
+        atomic_output(destination, write, ".mp4", publish=publish_new_file)

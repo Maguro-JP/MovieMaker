@@ -144,6 +144,7 @@ class ProceduralProvider:
     """標準ライブラリだけで描く内蔵プロバイダ（実モデルではない）。"""
 
     name = "procedural"
+    scene = staticmethod(_scene)
 
     def thumbnail(self, instruction: str, width: int, height: int,
                   source: Frame | None) -> Frame:

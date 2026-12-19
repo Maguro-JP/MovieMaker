@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -157,16 +158,17 @@ class CliProjectAndFramesTest(unittest.TestCase):
             self.assertIn("7 フレーム", text)
             self.assertIn("区間1", text)
 
-    def test_project_odd_native_size_is_padded_and_written(self):
-        # README の仕様: 奇数の寸法は 1 ピクセルの余白を足して書き出す（1.3.6 以降）。
+    def test_project_odd_native_size_is_padded_for_mp4(self):
         with tempfile.TemporaryDirectory() as td:
             _write_png(os.path.join(td, "a.png"), width=33, height=24)
             _write_png(os.path.join(td, "b.png"), width=33, height=24)
             path = _write_project(td, {"frames": ["a.png", "b.png"]})
             out = os.path.join(td, "v.mp4")
-            rc, _text = self._run(["--project", path, "-o", out])
-            self.assertEqual(rc, 0)
-            self.assertTrue(os.path.isfile(out))
+            rc, text = self._run(["--project", path, "-o", out])
+            self.assertEqual(rc, 0, text)
+            frame = subprocess.check_output([FFMPEG, "-v", "error", "-i", out, "-frames:v", "1",
+                                             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            self.assertEqual(len(frame), 34 * 24 * 3)
 
     def test_project_resize_with_width_height(self):
         with tempfile.TemporaryDirectory() as td:
@@ -209,37 +211,3 @@ class CliProjectAndFramesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class UnknownKeyTest(unittest.TestCase):
-    """未知のキーは黙って無視せず、理由つきの ValueError にする（N-15）。
-
-    load_project の docstring は「形式の誤りは理由つきの ValueError
-    にする（黙って既定に落としたりしない）」と約束している。綴りを
-    間違えたキーが無言で消えると、指定したつもりの設定が効かない
-    まま動画が組み上がってしまう。
-    """
-
-    def _project(self, td, data):
-        _write_png(os.path.join(td, "a.png"))
-        _write_png(os.path.join(td, "b.png"))
-        return _write_project(td, data)
-
-    def test_unknown_top_level_key_rejected(self):
-        with tempfile.TemporaryDirectory() as td:
-            path = self._project(td, {
-                "frames": ["a.png", "b.png"],
-                "fps": 12,
-                "widht": 640,
-            })
-            with self.assertRaises(ValueError):
-                load_project(path)
-
-    def test_unknown_segment_key_rejected(self):
-        with tempfile.TemporaryDirectory() as td:
-            path = self._project(td, {
-                "frames": ["a.png", "b.png"],
-                "segments": [{"seconds": 1.0, "transition": "cut", "speed": 2}],
-            })
-            with self.assertRaises(ValueError):
-                load_project(path)

@@ -72,13 +72,13 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 
 ## B-005 python -m moviemaker --help が ValueError で落ちる（help 文の生の % が argparse の書式として解釈される）
 - 重さ: 重い
-- 状態: 未修正
+- 状態: 確認待ち
 - 見つけた日: 2026-12-19 09:42
 - 知った所: code-check C06
 - Issue: #51
 - 症状: python -m moviemaker --help が ValueError で落ちる（help 文の生の % が argparse の書式として解釈される）
 - 再現の手順: python3 -m moviemaker --help → ValueError: unsupported format character（moviemaker/__main__.py 82・88 行の「%」）
-- 直したコミット:
+- 直したコミット: 3476509
 - 修正版:
 - 直した日:
 - 担当: 担当-B-005（2026-12-19 09:43）

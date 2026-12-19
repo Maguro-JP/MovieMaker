@@ -18,3 +18,29 @@ def require_decodable_video(path):
         raise ValueError("作成した動画を確認できませんでした。") from exc
     if result.returncode != 0 or len(result.stdout) != 48 * 32 * 3:
         raise ValueError("作成した動画を再生できないため保存しませんでした。")
+
+
+def clipping_warning(path):
+    """Warn about a sharp increase in clipped channels, never reject a creative decision."""
+    try:
+        result = subprocess.run(
+            [find_ffmpeg(), "-nostdin", "-v", "error", "-i", str(path),
+             "-an", "-vf", "fps=8,scale=192:192", "-frames:v", "32",
+             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+            capture_output=True, timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    size = 192*192*3
+    if result.returncode or len(result.stdout) < size*6:
+        return ""
+    table = bytes(int(x < 5 or x > 250) for x in range(256))
+    flags = result.stdout.translate(table)
+    rates = [flags[j:j+size].count(1)/size for j in range(0,len(flags)-size+1,size)]
+    n = max(2,len(rates)//4)
+    first = sum(rates[:n])/n
+    last = sum(rates[-n:])/n
+    if last > first + .04 and last > first*1.6:
+        return "後半で白飛び・黒つぶれが増えています。元動画と比較し、必要なら元に戻して再生成してください。"
+    return ""

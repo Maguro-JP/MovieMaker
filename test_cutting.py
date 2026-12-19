@@ -1,0 +1,142 @@
+"""実ファイルでカット、字幕、音声、編集の再開を検査。"""
+from dataclasses import replace
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PySide6.QtCore import QSettings
+    from moviemaker.cutting import Movie, probe, render
+    from moviemaker.desktop import create_application
+    from moviemaker.studio import Studio
+except ModuleNotFoundError as exc:
+    if not exc.name.startswith("PySide6"):
+        raise
+    Studio = None
+
+
+@unittest.skipUnless(Studio and shutil.which("ffmpeg"), "PySide6 and ffmpeg required")
+class CuttingTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.source = self.root / "素材.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x90:r=30",
+                        "-f", "lavfi", "-i", "sine=frequency=440", "-t", "1", str(self.source)], check=True)
+
+    def test_split_paste_undo_and_resume(self):
+        d = Studio(QSettings(str(self.root / "test.ini"), QSettings.Format.IniFormat), None)
+        self.addCleanup(d.deleteLater)
+        d.add_paths([str(self.source)])
+        d.slider.setValue(400)
+        d.divide.click()
+        self.assertEqual([(c.start, c.end) for c in d.movie.clips], [(0, 400), (400, 1000)])
+        d.fields["caption"].setPlainText("見本")
+        d.fields["effect"].setCurrentText("セピア")
+        saved = d.movie
+        d.cut.click()
+        self.assertEqual(len(d.movie.clips), 1)
+        d.paste.click()
+        self.assertEqual(d.movie, saved)
+        d.undo.click()
+        self.assertEqual(len(d.movie.clips), 1)
+        d.redo.click()
+        path = self.root / "movie.json"
+        d.movie.save(path)
+        self.assertEqual(Movie.load(path), saved)
+        d.saved = d.movie
+        d.reject()
+
+    def test_render_timed_caption_effect_speed_and_audio(self):
+        a, b = probe(self.source).split(500)
+        movie = Movie((replace(a, effect="モノクロ", caption="日本語"), replace(b, speed=.5)),
+                      music=str(self.source))
+        path = self.root / "完成.mp4"
+        render(movie, path)
+        result = probe(path)
+        self.assertTrue(result.audio)
+        self.assertAlmostEqual(result.duration, 1.5, delta=.08)
+        def frame(at):
+            return subprocess.check_output(["ffmpeg", "-v", "error", "-ss", str(at), "-i", str(path),
+                                            "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+        first = frame(.2)
+        self.assertEqual(len(first), 1280 * 720 * 3)
+        self.assertLess(abs(first[0]-first[1]), 5)
+        self.assertGreater(max(first[-1280*160*3:]), 210)
+        last = frame(1.2)
+        self.assertGreater(last[0]-last[1], 170)
+        with self.assertRaises(FileExistsError):
+            render(movie, path, preview=True)
+        self.assertEqual(probe(path), result)
+        with self.assertRaises(InterruptedError):
+            render(movie, self.root / "stop.mp4", cancelled=lambda: True)
+        self.assertFalse((self.root / "stop.mp4").exists())
+
+
+@unittest.skipUnless(Studio and shutil.which("ffmpeg"), "PySide6 and ffmpeg required")
+class MotionTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "moving.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30",
+                        "-f","lavfi","-i","sine=frequency=300","-t","3",str(self.path)],check=True)
+        self.clip = probe(self.path)
+
+    def test_motion_match_and_mix(self):
+        from moviemaker.cutting import continue_movie, overlap_frames
+        self.assertEqual(overlap_frames([bytes(16)]*10,[bytes(16)]*10),0)
+        a,b = replace(self.clip,end=1700), replace(self.clip,start=1300,join="動作を合わせる")
+        m = Movie((a,b))
+        self.assertIsNone(continue_movie(m,0,self.root/"skip.mp4",True,"turn",1,"vace_cpu",
+                                         lambda _:None,lambda:False,True))
+        out = self.root/"match.mp4"
+        render(m,out,preview=True)
+        self.assertAlmostEqual(probe(out).duration,3,delta=.05)
+        self.assertTrue(probe(out).audio)
+        m = Movie((a,replace(b,join="クロスフェード",overlap_ms=300,caption="字幕"),a,
+                   replace(b,join="クロスフェード",overlap_ms=300)), music=self.clip.path)
+        out = self.root/"mix.mp4"
+        render(m,out,preview=True)
+        self.assertAlmostEqual(probe(out).duration,6.2,delta=.05)
+
+    def test_compare_and_extend(self):
+        from types import SimpleNamespace
+        d = Studio(QSettings(str(self.root/"compare.ini"),QSettings.Format.IniFormat),None)
+        self.addCleanup(d.deleteLater)
+        d.add_paths([str(self.path)])
+        for row in range(2):
+            job = SimpleNamespace(options=(row,False),movie=d.movie,
+                                  result=replace(self.clip,origin="続き",direction="笑う"))
+            d.insert_motion(job)
+            self.assertEqual(d.timeline.currentColumn(),row+1)
+            self.assertEqual(d.other_clip,d.movie.clips[row])
+            self.assertIn("続き",d.timeline.item(2,row+1).text())
+        loop_job = SimpleNamespace(options=(2,True),loop=True,movie=d.movie,
+                                   result=replace(self.clip,origin="つなぎ",direction="最初に戻る"))
+        d.insert_motion(loop_job)
+        self.assertEqual(d.movie.clips[-1].origin,"つなぎ")
+        self.assertEqual(d.timeline.currentColumn(),3)
+        d.undo.click()
+        self.assertEqual(d.timeline.rowCount(),5)
+        dest = self.root/"persist.movie.json"
+        d.movie.save(dest)
+        self.assertEqual(Movie.load(dest),d.movie)
+        d.undo.click()
+        self.assertEqual(len(d.movie.clips),2)
+        d.saved=d.movie
+        d.reject()

@@ -1,0 +1,172 @@
+"""Run local inference outside Qt, then encode the generated sequence."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from .model_paths import shared_hub_dir
+from .pipeline import find_ffmpeg
+from .frames import Frame
+from .pngcodec import read_png
+
+
+def ai_python():
+    configured = os.environ.get("MOVIEMAKER_AI_PYTHON")
+    if configured:
+        return configured
+    if getattr(sys, "frozen", False) and os.environ.get("LOCALAPPDATA"):
+        gpu = Path(os.environ["LOCALAPPDATA"]) / "MovieMaker" / "gpu-1.4"
+        executable = gpu / "Scripts" / "python.exe"
+        if (gpu / "ready").is_file() and executable.is_file():
+            return str(executable)
+    home = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+    python = home / ".venv-ai" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if python.is_file():
+        return str(python)
+    if getattr(sys, "frozen", False):
+        raise RuntimeError("AI 用 Python がありません。スタートメニューの MovieMaker GPU Setup を実行するか、MOVIEMAKER_AI_PYTHON を設定してください。")
+    return sys.executable
+
+
+def frame_count(engine, seconds, density=4):
+    if engine=="ltx":
+        if not 1 <= seconds <= 10:
+            raise ValueError("LTX-Video は1〜10秒で指定してください。")
+        return seconds*24+1
+    if engine=="wan22":
+        if not 1 <= seconds <= 5:
+            raise ValueError("Wan 2.2 は1〜5秒で指定してください。")
+        return seconds*24+1
+    if engine in ("wan", "vace", "vace_cpu"):
+        return min(81, seconds * 16 + 1)
+    if engine == "turbo":
+        return max(3, 1 + density * seconds)
+    raise ValueError("生成方式を選んでください。")
+
+
+def run_process(args, folder, check, stage, config=None):
+    log = folder / "progress.txt"
+    error = folder / "error.txt"
+    env = os.environ.copy()
+    if config:
+        env.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_XET="1",
+                   TOKENIZERS_PARALLELISM="false", HF_HUB_DISABLE_PROGRESS_BARS="1")
+        env.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
+        from .local_video import configure
+        configure(config,env)
+        if shared_hub_dir():
+            env["HF_HUB_CACHE"] = shared_hub_dir()
+    message = ""
+    with log.open("wb") as out, error.open("wb") as err, log.open("rb") as lines:
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+            try:
+                if config:
+                    proc.stdin.write(json.dumps(config).encode() + b"\n")
+                proc.stdin.close()
+                while True:
+                    check()
+                    done = proc.poll() is not None
+                    for line in lines:
+                        try:
+                            title, detail = json.loads(line)
+                        except (ValueError, TypeError):
+                            continue
+                        if title == "エラー":
+                            message = detail
+                        else:
+                            stage(title, detail)
+                    if done:
+                        break
+                    time.sleep(.15)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+    if proc.returncode:
+        tail = error.read_text(encoding="utf8", errors="replace")[-600:]
+        raise RuntimeError(message or tail or "AI 処理が中断されました。空きメモリを確認してください。")
+
+
+def generate(req, destination, check, stage, preview=None, *, context=None, drawings=None, loop=False, portrait=None, acting=None, idle=None):
+    if req.source:
+        raise ValueError("AI 動画は元絵なしで生成します。")
+    if not context and req.engine in ("wan22", "ltx", "vace", "vace_cpu"):
+        if not req.reference or not Path(req.reference).is_file():
+            raise ValueError("キャラクターの資料絵を選び直してください。")
+    if drawings and (req.engine != "rife" or context):
+        raise ValueError("中割りの設定を確認してください。")
+    count = req.seconds*req.fps if drawings or portrait else frame_count(req.engine, req.seconds, req.density)
+    if context:
+        count = req.seconds * 16
+    with tempfile.TemporaryDirectory(prefix="moviemaker-ai-") as tmp:
+        folder = Path(tmp)
+        config = dict(folder=tmp, prompt=req.prompt, size=req.size, engine=req.engine,
+                      count=count, motion=req.motion, seed=req.seed, draft=req.density == 1)
+        if getattr(req,"model_path",""):
+            config["model_path"] = req.model_path
+        if portrait:
+            config.update(reference=str(Path(req.reference).resolve()), portrait=portrait, acting=acting or {})
+        elif drawings:
+            config.update(drawings=[str(Path(f).resolve()) for f in drawings],loop=loop,idle=idle)
+        elif context:
+            config["context"] = context
+        elif req.engine in ("wan22", "ltx", "vace", "vace_cpu"):
+            config["anchor"] = getattr(req,"anchor",False)
+            config["reference"] = str(Path(req.reference).resolve())
+        stage("AI", "生成環境を起動しています。初回はモデルを取得します。")
+        worker = Path(__file__).with_name("generate_ai.py")
+        def notify(title, detail):
+            if title == "preview":
+                if preview:
+                    preview(str(folder / f"{detail:04d}.png"))
+            else:
+                stage(title, detail)
+        if req.engine == "vace_cpu":
+            for phase in ("encode", "render"):
+                check()
+                run_process([ai_python(), "-u", str(worker)], folder, check, notify,
+                            dict(config, phase=phase))
+        else:
+            run_process([ai_python(), "-u", str(worker)], folder, check, notify, config)
+        check()
+        if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
+            raise RuntimeError("生成した画像が不足しています。")
+        input_rate = f"{count if context or drawings or portrait else count-1}/{req.seconds}"
+        if not context and req.engine in ("wan22","ltx","vace","wan","vace_cpu") and req.fps*req.seconds > count-1:
+            target = req.fps * req.seconds
+            source = folder/"native"
+            source.mkdir()
+            paths = []
+            for i in range(count):
+                check()
+                frame = folder / f"{i:04d}.png"
+                paths.append(str(frame.rename(source/frame.name)))
+            stage("RIFE", f"モデル生成 {count-1} 枚＋終点 → {req.fps} fps・{target} 枚")
+            run_process([ai_python(), "-u", str(worker)], folder, check, notify,
+                        dict(engine="rife",folder=tmp,drawings=paths,size=req.size,count=target,video=True))
+            if not all((folder/f"{i:04d}.png").is_file() for i in range(target)):
+                raise RuntimeError("補間した動画のフレームが不足しています。")
+            count, input_rate = target, str(req.fps)
+        if getattr(req,"stabilize",False):
+            run_process([ai_python(), "-u", str(worker)],folder,check,notify,
+                        dict(engine="lighting",folder=tmp,count=count))
+        w, h, rgb = read_png(str(folder / "0000.png"))
+        if (w, h) != req.size:
+            raise RuntimeError("AI の出力サイズが一致しません。")
+        stage("動画化", f"{count} 枚から {req.seconds} 秒の映像を作っています。")
+        frames = req.fps * req.seconds
+        vf = f"framerate=fps={req.fps}:flags=0,tpad=stop_mode=clone:stop_duration=1"
+        if req.engine in ("wan", "wan22", "ltx", "vace", "vace_cpu", "rife", "portrait"):
+            vf = f"fps={req.fps},tpad=stop_mode=clone:stop_duration=1"
+        # Independent, constant-quantizer frames prevent a quality jump back to frame zero.
+        quality = ["-qp", "1", "-g", "1"] if portrait else ["-crf", str(req.crf)]
+        run_process([find_ffmpeg(), "-nostdin", "-v", "error", "-y",
+                     "-framerate", input_rate, "-i", str(folder / "%04d.png"),
+                     "-vf", vf, "-frames:v", str(frames), "-c:v", "libx264",
+                     *quality, "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                     str(destination)], folder, check, stage)
+        return Frame(w, h, rgb)

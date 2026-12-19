@@ -13,7 +13,7 @@ try:
     from moviemaker.desktop import Editor, create_application
     from PySide6.QtCore import Qt, QSettings
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QFileDialog
+    from PySide6.QtWidgets import QDialog, QFileDialog, QListWidget, QMessageBox, QPushButton
 except ModuleNotFoundError as exc:
     if exc.name not in ("PySide6", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets"):
         raise
@@ -61,6 +61,78 @@ class TestDesktop(unittest.TestCase):
             self.app.processEvents()
             time.sleep(0.01)
         self.assertIsNone(self.w.job)
+
+    def test_named_layout_and_theme_survive_restart(self):
+        w = self.w
+        w.instructions.prompt.setPlainText("夕焼け")
+        w._compact_workspace()
+        with patch("moviemaker.desktop.QInputDialog.getText", return_value=("編集/小", True)):
+            w._save_layout()
+        w._reset_workspace()
+        self.assertFalse(w.assets_dock.isHidden())
+        w.layouts_menu.actions()[0].trigger()
+        self.assertTrue(w.assets_dock.isHidden())
+        self.assertEqual(w.timeline.minimumHeight(), 96)
+        self.assertEqual(w.instructions.prompt.toPlainText(), "夕焼け")
+        for action in w.theme_group.actions():
+            action.trigger()
+            self.app.processEvents()
+            self.assertTrue(action.isChecked())
+        reopened = Editor()
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.styleSheet(), w.styleSheet())
+        self.assertEqual(reopened.layouts_menu.actions()[0].text(), "編集/小")
+        with patch("moviemaker.desktop.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            reopened.delete_layout_menu.actions()[0].trigger()
+        self.assertFalse(reopened.layouts_menu.isEnabled())
+
+    def test_toolbar_order_is_independent_of_file_menu(self):
+        w = self.w
+        def customize(dialog):
+            items = dialog.findChild(QListWidget)
+            items.setCurrentRow(1)
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == "上へ").click()
+            items.item(1).setCheckState(Qt.CheckState.Unchecked)
+            return 1
+        with patch.object(QDialog, "exec", customize):
+            w.toolbar_order.edit(w)
+        self.assertEqual(w.toolbar_order.widget.actions()[0].text(), "開く")
+        self.assertEqual(w.file_order.widget.actions()[0].text(), "新規")
+        reopened = Editor()
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.toolbar_order.widget.actions()[0].text(), "開く")
+        self.assertNotIn("新規", [a.text() for a in reopened.toolbar_order.widget.actions()])
+
+    def test_start_actions_follow_preview_and_open_the_right_tab(self):
+        w = self.w
+        w.resize(700, 470)
+        w.editor_dock.hide()
+        self.app.processEvents()
+        w.start_prompt.click()
+        self.app.processEvents()
+        self.assertTrue(w.instructions.prompt.hasFocus())
+        self.assertTrue(w.preview.rect().contains(w.start_actions.geometry()))
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=(self.paths, "")):
+            w.start_frames.click()
+        self.assertFalse(w.start_actions.isVisible())
+        self.assertEqual(w.edit_tabs.currentIndex(), 1)
+        self.assertTrue(w.export_button.isEnabled())
+        w.dirty = False
+        w.new_project()
+        self.assertTrue(w.start_actions.isVisible())
+
+    def test_long_reference_keeps_remove_button_visible(self):
+        w = self.w
+        w.resize(700, 470)
+        form = w.instructions
+        path = str(self.root / ("scene" * 40 + ".png"))
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(path, "")):
+            form.pick_reference.click()
+        self.app.processEvents()
+        self.assertEqual(form.source_name.toolTip(), path)
+        self.assertEqual(form.clear_reference.visibleRegion().boundingRect(), form.clear_reference.rect())
+        form.clear_reference.click()
+        self.assertTrue(form.source_name.isHidden())
 
     def test_both_mp4_dialogs_share_explicit_and_recent_folder_without_writing(self):
         from moviemaker.save_location import DEFAULT_VIDEO_FOLDER, RECENT_VIDEO_FOLDER
@@ -154,7 +226,7 @@ class TestDesktop(unittest.TestCase):
         self.assertEqual(dialog.status.text(), "既存CLI向け")
         dialog.entries.setCurrentRow(2)
         self.assertEqual(dialog.status.text(), "MovieMaker未検証")
-        self.assertIn("取得・実行は未対応", dialog.details.text())
+        self.assertIn("CUDA 版 PyTorch", dialog.details.text())
         with patch("moviemaker.model_catalog_view.QDesktopServices.openUrl") as open_url:
             self.assertFalse(open_url.called)
             dialog.source.click()

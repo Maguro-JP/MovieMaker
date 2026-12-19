@@ -1,0 +1,6 @@
+.venv-ai/
+__pycache__/
+*.py[cod]
+
+.venv-local/
+.venv-wan22/

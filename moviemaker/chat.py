@@ -1,0 +1,350 @@
+"""A conversation shared by creation, retakes and the video timeline."""
+import json
+from pathlib import Path
+import re
+import unicodedata
+from PySide6.QtCore import QObject, Signal, Qt, QProcess
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
+                               QPushButton,QTextBrowser)
+from .chat_commands import edit_movie, match, acting, describe, bounded
+from .ai_movie import ai_python
+
+
+class Conversation(QObject):
+    changed = Signal()
+
+    def __init__(self, settings):
+        super().__init__()
+        self.settings = settings
+        try:
+            entries = json.loads(settings.value("chat/messages","[]"))
+            self.entries = [m for m in entries if isinstance(m,dict) and m.get("role") in ("user","assistant")
+                            and isinstance(m.get("content"),str)][-100:]
+        except (TypeError,ValueError):
+            self.entries = []
+        self.pending = None
+        self.stopped = False
+        self.process = QProcess(self)
+        self.process.finished.connect(self.finish)
+        self.process.errorOccurred.connect(self.failed)
+
+    def post(self, text, role="assistant"):
+        if text:
+            self.entries.append(dict(role=role,content=text))
+        self.entries = self.entries[-100:]
+        self.settings.setValue("chat/messages",json.dumps(self.entries,ensure_ascii=False))
+        self.changed.emit()
+
+    def ask(self, context, studio=None):
+        if self.process.state()!=QProcess.NotRunning:
+            raise ValueError("前の応答を待つか停止してください。")
+        python = ai_python()
+        self.pending = (studio,studio.movie,studio.timeline.currentColumn()) if studio else None
+        self.stopped = False
+        history = [dict(role=m["role"],content=m["content"][:600]) for m in self.entries[-12:]]
+        history[-1]["content"] = context+"\n"+history[-1]["content"]
+        if studio:
+            history = {"messages":history}
+        self.process.start(python,["-B",str(Path(__file__).with_name("chat_worker.py"))])
+        self.process.write(json.dumps(history).encode())
+        self.process.closeWriteChannel()
+        self.changed.emit()
+
+    def failed(self, error):
+        if error == QProcess.FailedToStart:
+            self.pending = None
+            self.post("相談用のPythonが見つかりません。Start-AI.cmd から起動してください。")
+
+    def finish(self, code, status):
+        pending,self.pending = self.pending,None
+        raw = bytes(self.process.readAllStandardOutput())
+        self.process.readAllStandardError()
+        try:
+            if code:
+                raise ValueError
+            answer = json.loads(raw)
+            if pending and not self.stopped:
+                try:
+                    self.post(propose(*pending,answer))
+                except (ValueError,RuntimeError,TypeError,AttributeError):
+                    self.post("適用できる提案がありません。対象や変更したい項目を具体的に教えてください。")
+                return
+        except ValueError:
+            answer = "相談を実行できませんでした。Start-Chat.cmd と脚本モデルの設定を確認してください。"
+        self.post("相談を停止しました。" if self.stopped else "相談（編集なし）  "+answer)
+
+
+def popup(owner, handler, context):
+    if not hasattr(owner,"chat_window"):
+        win = owner.chat_window = QDialog(owner)
+        win.setWindowTitle("制作チャット")
+        win.resize(435,550)
+        session = getattr(owner.parent(),"conversation",None)
+        if session is None:
+            from PySide6.QtCore import QSettings
+            session = Conversation(getattr(owner,"settings",QSettings("Maguro-JP","MovieMaker")))
+        owner.chat_panel = Chat(session,handler,context)
+        QVBoxLayout(win).addWidget(owner.chat_panel)
+    owner.chat_window.show()
+    owner.chat_window.raise_()
+    owner.chat_panel.refresh()
+    owner.chat_panel.input.setFocus()
+
+
+class Chat(QWidget):
+    def __init__(self, conversation, handler, context):
+        super().__init__()
+        self.session,self.handler,self.context = conversation,handler,context
+        layout = QVBoxLayout(self)
+        self.title = QLabel()
+        self.title.setTextFormat(Qt.PlainText)
+        self.title.setWordWrap(True)
+        layout.addWidget(self.title)
+        self.log = QTextBrowser(objectName="messages")
+        self.log.setMinimumHeight(28)
+        self.log.setSizePolicy(self.log.sizePolicy().horizontalPolicy(), self.log.sizePolicy().Policy.Ignored)
+        self.log.setPlaceholderText("ここに制作履歴が表示されます")
+        self.log.setOpenLinks(False)
+        layout.addWidget(self.log,1)
+        self.input = QPlainTextEdit(objectName="composer")
+        self.input.setPlaceholderText("変更したい点を入力  Ctrl+Enter で送信")
+        self.input.setFixedHeight(72)
+        self.input.setMaximumBlockCount(100)
+        layout.addWidget(self.input)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        for title,fn in (("履歴消去",self.clear),("相談",self.consult),("送信",self.send)):
+            b = QPushButton(title)
+            if title=="送信":
+                b.setObjectName("export")
+            b.setAutoDefault(False)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+            if title=="相談":
+                b.setToolTip("ローカルQwenで相談します。初回はモデルの取得が必要です。処理中は停止できます。")
+                self.ask_button = b
+        QShortcut(QKeySequence("Ctrl+Return"),self.input,activated=self.send)
+        conversation.changed.connect(self.refresh)
+        self.refresh()
+
+    def clear(self):
+        if self.session.process.state()==QProcess.NotRunning:
+            self.session.entries.clear()
+            self.session.post("")
+
+    def refresh(self):
+        from html import escape
+        self.title.setText(self.context())
+        body = []
+        for msg in self.session.entries:
+            user = msg["role"]=="user"
+            who = "あなた" if user else "MovieMaker"
+            content = escape(msg["content"]).replace("\n","<br>")
+            body.append(f'<p><b style="color:{"#50adbc" if user else "#9980dc"}">{who}</b><br>{content}</p>')
+        self.log.setHtml("".join(body))
+        bar = self.log.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        self.ask_button.setText("相談を停止" if self.session.process.state()!=QProcess.NotRunning else "相談")
+
+    def consult(self):
+        if self.session.process.state()!=QProcess.NotRunning:
+            self.session.stopped = True
+            self.session.process.kill()
+        else:
+            self.send(True)
+
+    def send(self, consult=False):
+        text = self.input.toPlainText().strip()
+        if not text:
+            return
+        self.input.clear()
+        if self.session.process.state()!=QProcess.NotRunning and consult:
+            return
+        self.session.post(text,"user")
+        try:
+            if consult:
+                self.session.ask(self.context())
+            else:
+                self.session.post(self.handler(text))
+        except (ValueError,RuntimeError,OSError) as exc:
+            self.session.post(str(exc))
+        self.input.setFocus()
+
+
+def normalized(text):
+    return re.sub(r"\s+","",unicodedata.normalize("NFKC",text))
+
+
+def studio_context(studio):
+    c = studio.current()
+    if not c:
+        return "動画を追加してから変更点を送信してください。"
+    return (f"{studio.timeline.currentColumn()+1}番  {Path(c.path).name}  {c.duration:.2f}秒\n"
+            f"明るさ {c.brightness}  彩度 {c.saturation}  コントラスト {c.contrast}  {c.speed}倍\n"
+            "例：冒頭1秒カット、字幕「朝」、少し明るく ／ 試写 ／ 元に戻す")
+
+
+def propose(studio,original,row,answer):
+    if studio.movie is not original or studio.timeline.currentColumn()!=row or not studio.isVisible():
+        return "編集対象が変わったため、提案を破棄しました。"
+    obj = json.loads(re.sub(r"^```(?:json)?|```$","",answer.strip()))
+    if "answer" in obj:
+        return "相談（編集なし）  "+str(obj["answer"])
+    command = obj.get("edit","")
+    if not re.fullmatch(r"(?:(?:明るさ|音量|彩度|コントラスト)[+-]?\d+%|ノイズ軽減|モノクロ|セピア|\d+(?:\.\d+)?倍|字幕「[^」]+」)",command):
+        raise ValueError
+    movie,target = edit_movie(original,row,command)
+    if movie==original:
+        return "提案された設定はすでに適用されています。"
+    studio.proposal = original,row,movie,target
+    return f"{row+1}番に「{command}」を提案します。「それで」で反映、「取消」で破棄できます。"
+
+
+def studio_command(s, raw):
+    if s.job:
+        if normalized(raw) in ("停止","中止","止めて"):
+            s.job.requestInterruption()
+            return "停止を要求しました。"
+        raise ValueError("処理中です。完了後に送信してください。")
+    t = normalized(raw)
+    if t in ("それで","それでお願い","適用","反映","お願い","取消","取り消し") and getattr(s,"proposal",None):
+        original,row,movie,target = s.proposal
+        s.proposal = None
+        if t in ("取消","取り消し"):
+            return "提案を破棄しました。"
+        if s.movie is not original or s.timeline.currentColumn()!=row:
+            raise ValueError("編集対象が変わりました。もう一度変更点を送ってください。")
+        s.commit(movie,target)
+        return "反映しました。"+studio_context(s).split("例：")[0]
+    s.proposal = None
+    if t in ("取り込み","動画を追加","素材を追加"):
+        s.choose()
+        return studio_context(s)
+    if t in ("戻す","元に戻す","やり直し","やり直す"):
+        a,b = s.undo_stack,s.redo_stack
+        if t.startswith("やり"):
+            a,b = b,a
+        if not a:
+            return "対象の履歴がありません。"
+        s.history(a,b)
+        return studio_context(s)
+    if not s.current():
+        raise ValueError("動画を追加してください。")
+    if t in ("試写","再生","プレビュー","書き出し","書き出して"):
+        s.export(not t.startswith("書き"))
+        return "処理状況は編集画面に表示します。"
+    if t in ("複製","コピー","貼り付け"):
+        {"複製":s.duplicate_clip,"コピー":s.copy_clip,"貼り付け":s.paste_clip}[t]()
+        return studio_context(s)
+    if t.startswith(("続き","間を生成","つなぎ")):
+        n = bounded(int(match(r"(\d+)秒",t) or 2),1,4,"追加する秒数")
+        s.motion(not t.startswith("続き"),prompt=raw,seconds=n)
+        return "生成状況は編集画面で確認できます。"
+    # Keep quoted captions verbatim, including spaces and digits.
+    command = "".join(part if i%2 else normalized(part)
+                      for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',raw)))
+    if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
+        command = s.last_adjustment
+    try:
+        intent = re.sub('「[^」]*」|"[^"]*"',"",t)
+        if re.search(r"しないで|変えず|変えない|そのままに",intent):
+            raise ValueError("変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。")
+        if re.search(r"(暗くて|明るくて|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",intent):
+            raise ValueError("変更できませんでした。")
+        movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command)
+    except ValueError as exc:
+        if not str(exc).startswith("変更できませんでした") or not hasattr(s,"chat_panel"):
+            raise
+        s.chat_panel.session.ask(studio_context(s),s)
+        return "編集内容をローカルAIで確認中です。まだ変更していません。"
+    if re.fullmatch("(?:もっと|少し|もう少し)?(明るく|暗く|(?:音量|彩度|コントラスト)を?(?:上げ|下げ)て?)",command):
+        s.last_adjustment = command
+    else:
+        s.last_adjustment = None
+    if movie==s.movie:
+        s.timeline.setCurrentCell(0,row)
+        return "同じ設定です。"
+    before = s.movie
+    s.commit(movie,row)
+    if len(before.clips)!=len(movie.clips):
+        return f"区間を編集しました。現在 {len(movie.clips)} クリップです。"
+    labels = dict(brightness="明るさ",contrast="コントラスト",saturation="彩度",denoise="ノイズ軽減",
+                  speed="再生速度",volume="音量",caption="字幕",position="位置",color="色",effect="効果",
+                  fade="フェード",join="つなぎ",duration="長さ")
+    def show(key,value):
+        if isinstance(value,bool):
+            return "オン" if value else "オフ"
+        if key=="duration":
+            return f"{value:.2f}秒"
+        return str(value or "なし") if isinstance(value,str) else str(value)+("倍" if key=="speed" else "%")
+    changed = []
+    for i,(a,b) in enumerate(zip(before.clips,movie.clips)):
+        diff = [title+" "+show(key,getattr(b,key)) for key,title in labels.items()
+                if getattr(a,key)!=getattr(b,key)]
+        if diff:
+            changed.append(f"{i+1}番  "+" ・ ".join(diff))
+    return "\n".join(changed)
+
+
+def story_command(s, raw):
+    from dataclasses import replace
+    from .motion_plan import MotionPlan
+    from .story import Shot
+    from PySide6.QtGui import QPixmap
+    from hashlib import sha256
+    t = normalized(raw)
+    if s.job:
+        if t in ("停止","中止","止めて"):
+            s.cancel()
+            return "停止を要求しました。"
+        raise ValueError("生成中です。完了後に送信してください。")
+    if t in ("試写","再生") and getattr(s,"last_idle",None):
+        s.play_video(s.last_idle)
+        return "待機候補を再生しました。"
+    if t.startswith(("待機","表情")) and not getattr(s,"last_idle",None):
+        s.brief.setPlainText(raw)
+        s.portrait()
+        return s.status.text()
+    if getattr(s,"last_idle",None) and not re.search("場面|字幕|台詞|カット",t):
+        path = Path(s.last_idle)
+        ref = s.reference
+        plan = MotionPlan.load(path.with_suffix(".motion.json"),sha256(Path(ref).read_bytes()).hexdigest())
+        if t in ("設定","今の設定"):
+            return describe(plan)
+        plan = acting(plan,t)
+        for i in range(1,10000):
+            output = path.with_name(re.sub(r"-別案\d+$","",path.stem)+f"-別案{i}.mp4")
+            if not output.exists() and not output.with_suffix(".motion.json").exists():
+                break
+        label = describe(plan)
+        s.run(lambda job:plan.render(ref,output,job.check,job.message.emit),
+              lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref)))
+        return "別案を生成中  "+label
+    if t in ("脚本を作る","絵コンテを作る"):
+        s.plan()
+        return s.status.text()
+    shots = list(s.snapshot().shots)
+    if t.startswith("場面追加"):
+        shots.append(Shot(raw.split("場面追加",1)[1].strip(" ：:")))
+        row = len(shots)-1
+    else:
+        row = int(match(r"(\d+)(?:番|場面|カット)",t) or s.table.currentRow()+1)-1
+        if not 0 <= row < len(shots):
+            raise ValueError("場面を選択するか「場面追加 海辺を歩く」と送信してください。")
+        shot = shots[row]
+        changes = {}
+        if words := match("「([^」]+)」",raw):
+            changes["words" if re.search("字幕|台詞|セリフ",raw) else "action"] = words
+        if n := match(r"(\d+)秒",t):
+            changes["seconds"] = bounded(int(n),1,10,"場面の長さ")
+        if not changes:
+            raise ValueError("例：2場面目の台詞を「行こう」に、4秒")
+        if shot.source and "action" in changes:
+            raise ValueError("既存動画の動作は変更できません。別案を生成してください。")
+        shots[row] = replace(shot,**changes)
+    if not shots[row].action or len(shots)>30:
+        raise ValueError("場面の内容を入力してください。上限は30場面です。")
+    s.set_rows(tuple(shots),row,refresh=False)
+    s.set_output(None)
+    return f"{row+1}場面目を更新しました。"
