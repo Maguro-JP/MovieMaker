@@ -37,6 +37,11 @@ def gpu_ready():
         return False, str(error)
     if not Path(python).is_file():
         return False, "GPU の準備がまだです。下のボタンで準備を始めてください。"
+    if Path(python) == Path(sys.executable):
+        # 専用環境が無く、今の Python で動かす場合。PyTorch が入っていなければ準備は済んでいない。
+        import importlib.util
+        if importlib.util.find_spec("torch") is None:
+            return False, "PyTorch が入っていません。GPU の準備（requirements-ai.txt の導入）がまだです。"
     return True, "準備済みです。"
 
 
