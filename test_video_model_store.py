@@ -49,6 +49,14 @@ class StoreTest(unittest.TestCase):
         self.stream.assert_called_once_with(self.item)
         self.assertEqual(events, [(len(self.fixture), len(self.fixture))])
 
+    def test_fully_installed_download_checks_each_file_once(self):
+        self.download()
+        self.stream.reset_mock()
+        with patch.object(m, "_check", wraps=m._check) as check:
+            self.assertEqual(self.download()[0].status, "verified")
+        check.assert_called_once_with(self.root, self.item, None)
+        self.stream.assert_not_called()
+
     def test_same_length_bad_download_never_becomes_installed(self):
         self.stream.side_effect = lambda _: io.BytesIO(b"x" * len(self.fixture))
         with self.assertRaisesRegex(m.ModelStoreError, "SHA-256"):

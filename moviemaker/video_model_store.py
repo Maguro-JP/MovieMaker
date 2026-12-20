@@ -274,6 +274,9 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
     if any(s.status == "invalid" for s in states):
         raise ModelStoreError("容量または SHA-256 が異なる既存ファイルは上書きしません。")
     needed = sum(s.artifact.size for s in states if s.status == "missing")
+    if not needed:
+        _cancelled(cancel)
+        return states
     if needed:
         anchor = root
         while not anchor.exists():
