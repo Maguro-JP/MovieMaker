@@ -38,7 +38,9 @@ class GettingStartedTest(unittest.TestCase):
         view = ModelCatalogView(parent, select=getting_started.RECOMMENDED_MODEL)
         self.assertEqual(ENTRIES[view.entries.currentRow()].model_id, getting_started.RECOMMENDED_MODEL)
         self.assertTrue(view.download.isEnabled())
-        self.assertEqual(ModelCatalogView(parent).entries.currentRow(), 0)
+        plain = ModelCatalogView(parent)
+        self.assertTrue(plain.download.isEnabled())
+        self.assertIn("アプリ内で取得できます", plain.entries.currentItem().text())
 
     def test_setup_script_is_shipped(self):
         self.assertTrue(getting_started.setup_script().is_file())
