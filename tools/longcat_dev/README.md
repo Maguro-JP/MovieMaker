@@ -24,3 +24,9 @@
 LoRAも検証対象にするには `--profile with-lora`。通常版のメニューには追加しない。
 保存先と通信量を確認後にボタンを押した場合だけ取得する。「取得済みを確認」は通信しない。
 照合後も、動画生成用モデルの選択や実行はできない。
+
+## 実行環境の事前確認（Dev、重みは不要）
+
+[公式コードの確認対象](https://github.com/meituan-longcat/LongCat-Video/tree/58eb336edc5c8c63389838727e40b8c18434e54e) とその依存関係を導入済みの環境で、MovieMaker リポジトリのルートから `python -m tools.longcat_dev.runtime_probe --backend flash2` を実行。別途導入済みの場合は `--backend xformers` も選択可能。GPU番号は `--device 0` が既定。パッケージの導入、モデル取得、分散初期化は行わない。
+
+上流 Attention の読み込みと、選んだ演算器での小さい BF16 CUDA 演算を検査する。公式コードの Attention は BSA を無効にしてもモジュール読み込み時に Triton を経由する。PyTorch、CUDA、BF16、上流モジュール、演算・結果の問題を別の診断にする。成功でも、テキスト／画像条件、公式重み、VRAM、動画品質、Windows対応を確認した意味ではない。公式デモの起動には単GPUでも NCCL が必要で、[標準の Windows 版 PyTorch は NCCL 非対応](https://docs.pytorch.org/docs/2.6/distributed.html#backends-that-come-with-pytorch)。分散なしの本体起動は別途検証する。
