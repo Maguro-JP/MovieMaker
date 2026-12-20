@@ -106,6 +106,21 @@ def _atomic_project(path: str, project: Project) -> None:
 
 
 
+
+def unreadable_frame_message(path):
+    """素材にできなかった画像について、理由と次の一手を日本語で返す。"""
+    name = Path(path).name
+    suffix = Path(path).suffix.lower()
+    if not os.path.exists(path):
+        return f"素材が見つかりません: {name}\n移動または削除されていないか確かめてください。"
+    if suffix != ".png":
+        kind = suffix.lstrip(".").upper() or "拡張子なし"
+        return (f"素材に使えるのは PNG 画像だけです: {name}（{kind}）\n"
+                "画像編集アプリで PNG として書き出してから、もう一度追加してください。")
+    return (f"PNG として読めませんでした: {name}\n"
+            "ファイルが壊れているか、拡張子だけ .png に変えた別の形式の可能性があります。"
+            "画像編集アプリで開き直し、PNG として保存し直してください。")
+
 class ExportJob(QThread):
     outcome = Signal(str, str)
 
@@ -1132,7 +1147,7 @@ class Editor(QMainWindow):
             path = os.path.abspath(path)
             reader = QImageReader(path, b"png")
             if not reader.canRead() or reader.size().isEmpty():
-                raise ValueError(f"PNGを読み込めません: {Path(path).name}")
+                raise ValueError(unreadable_frame_message(path))
             validated.append(path)
         if not validated:
             return
