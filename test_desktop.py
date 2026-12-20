@@ -299,6 +299,9 @@ class TestDesktop(unittest.TestCase):
         from moviemaker.model_catalog_view import ModelCatalogView
         dialog = ModelCatalogView(self.w)
         self.addCleanup(dialog.close)
+        # 開いた直後は、アプリ内で取得できるモデルが選ばれていて、取得のボタンがすぐ押せる
+        self.assertTrue(dialog.download.isEnabled())
+        dialog.entries.setCurrentRow(0)
         self.assertEqual(dialog.status.text(), "すぐ使える")
         self.assertFalse(dialog.source.isEnabled())
         dialog.entries.setCurrentRow(1)

@@ -9,6 +9,9 @@ from .model_download_view import ModelDownloadView, ltx_profile, wan22_diffusers
 from .video_preflight import describe, inspect_nvidia
 
 
+DOWNLOADABLE = {"wan21-diffusers", "wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers"}
+
+
 class DeviceCheck(QThread):
     scanned = Signal(str)
 
@@ -28,7 +31,8 @@ class ModelCatalogView(QDialog):
         self.entries = QListWidget()
         self.entries.setMinimumHeight(150)
         for entry in ENTRIES:
-            self.entries.addItem(f"{entry.purpose}  ·  {entry.label}")
+            mark = "  ·  アプリ内で取得できます" if entry.model_id in DOWNLOADABLE else ""
+            self.entries.addItem(f"{entry.purpose}  ·  {entry.label}{mark}")
         root.addWidget(self.entries, 1)
         self.status = QLabel()
         root.addWidget(self.status)
@@ -65,7 +69,10 @@ class ModelCatalogView(QDialog):
         self.translator.clicked.connect(self.open_translator)
         root.addWidget(self.translator)
         self.entries.currentRowChanged.connect(self.select)
-        rows = [i for i, e in enumerate(ENTRIES) if e.model_id == select]
+        rows = [i for i, e in enumerate(ENTRIES) if select and e.model_id == select]
+        if not rows:
+            # 指定が無いときは、アプリ内で取得できる最初のモデルを選んでおく（取得のボタンがすぐ押せる）
+            rows = [i for i, e in enumerate(ENTRIES) if e.model_id in DOWNLOADABLE]
         self.entries.setCurrentRow(rows[0] if rows else 0)
 
     def inspect_device(self):
@@ -98,7 +105,7 @@ class ModelCatalogView(QDialog):
         self.status.setText(entry.availability)
         self.details.setText(entry.summary)
         self.source.setEnabled(entry.source is not None)
-        self.download.setEnabled(entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers"})
+        self.download.setEnabled(entry.model_id in DOWNLOADABLE)
 
     def open_translator(self):
         ModelDownloadView(self, profile=translator_profile()).exec()
