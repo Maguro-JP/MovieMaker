@@ -53,7 +53,10 @@ def read_png_bytes(data: bytes) -> tuple[int, int, bytes]:
     except ValueError:
         raise
     except (struct.error, zlib.error, IndexError, OverflowError) as exc:
-        raise ValueError(f"PNG が壊れています: {exc}") from exc
+        # zlib などの英語の説明ではなく、ありそうな原因と直し方を伝える。
+        raise ValueError(
+            "PNG が壊れていて読めません（途中で切れているか、中身が傷んでいます）。"
+            "画像編集アプリで開き直し、PNG として保存し直してください。") from exc
 
 
 def _read_png_data(data: bytes) -> tuple[int, int, bytes]:

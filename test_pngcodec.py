@@ -67,8 +67,11 @@ class BrokenPngTest(unittest.TestCase):
             with open(good, "rb") as fh:
                 data = fh.read()
             path = self._write(td, data[:len(data) // 2])   # IDAT の途中で切る
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ValueError) as cm:
                 read_png(path)
+        # 利用者に見せる文は日本語で、zlib の英語の説明を混ぜない。
+        self.assertIn("保存し直して", str(cm.exception))
+        self.assertNotIn("decompressing", str(cm.exception))
 
     def test_truncated_chunk_header_is_value_error(self):
         with tempfile.TemporaryDirectory() as td:
