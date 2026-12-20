@@ -1,0 +1,40 @@
+name: Hunyuan Dev Windows CP314 official dependency check
+on:
+  pull_request:
+    types: [edited]
+permissions:
+  contents: read
+concurrency:
+  group: hunyuan-dev-cp314-wheel-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  offline-imports:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'dot/hunyuan-dev-windows-smoke' &&
+      github.event.pull_request.number == 58 &&
+      github.event.changes.title.from != null &&
+      !contains(github.event.changes.title.from, '[CP314-WHEELS]') &&
+      contains(github.event.pull_request.title, '[CP314-WHEELS]')
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+      HF_DATASETS_OFFLINE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+      - name: Install fixed wheels and import both pipelines without GPU
+        shell: pwsh
+        working-directory: tools/hunyuan_dev
+        run: |
+          $py = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+          & $py -u hunyuan15_cp314_official_smoke.py --python $py
+          if ($LASTEXITCODE -ne 0) { throw 'Official CP314 dependencies did not pass.' }
