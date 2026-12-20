@@ -178,6 +178,11 @@ class Transfer(QThread):
                 )
             else:
                 files = self.profile.verify(self.cache, cancel=self.cancel.is_set)
+        except PermissionError as exc:
+            # 保存先に書けないとき（管理者だけが書ける場所など）は、OS の文ではなく直し方を出す
+            where = exc.filename or self.cache
+            self.result.emit(None, f"保存先に書き込めません: {where}\n"
+                                   "書き込めるディレクトリを環境変数 LLM_HOME に指定するか、AtelIer の設定でモデルの置き場を選び直してから、もう一度お試しください。")
         except Exception as exc:
             self.result.emit(None, str(exc) or type(exc).__name__)
         else:
