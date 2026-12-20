@@ -32,3 +32,16 @@ Windowsでは、配布予定と同じインストール済みファイルに対�
 PATHに別のFFmpegを置かず、引数を上書きせずに実行してください。
 
 `--check-windows-package` は Windows で作った Dev パッケージの CPU 検査です。起動に使う CPython 3.12 x64 と、FFmpeg・FFprobeによる合成動画の書き出しと読み戻しを両方確認し、結果をJSONに出します。`--python` と `--ffmpeg` / `--ffprobe` で検査対象を明示できます。公式重み、GPU推論、インストーラーはこの検査の対象外です。
+
+### CPython 3.14 の分離検査（開発用）
+
+既存の準備画面は引き続き CPython 3.12 を使用します。別に用意した
+Windows x64 の CPython 3.14 仮想環境に固定版の依存を入れた後、
+その仮想環境の Python で次を実行できます。
+
+```powershell
+& "$slot\Scripts\python.exe" -I -B tools/hunyuan_dev/hunyuan15_cp314_imports.py --slot "$slot"
+```
+
+文章用・画像用の両パイプラインをオフラインで import できるか確認します。
+GPUの検出、重みの読込、動画生成、ランタイムの選択状態の更新は行いません。
