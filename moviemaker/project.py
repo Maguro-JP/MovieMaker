@@ -69,7 +69,12 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
             "控えのファイルがあればそちらを開くか、テキストエディターでその位置を直してください。"
         ) from exc
     except UnicodeDecodeError as exc:
-        raise ValueError(f"プロジェクトは UTF-8 で書いてください: {exc}") from exc
+        # codec の英語の説明ではなく、原因と直し方を日本語で伝える。
+        raise ValueError(
+            f"プロジェクトの文字コードが UTF-8 ではないため読めません（先頭から {exc.start} バイト目）。\n"
+            "Shift_JIS などで保存し直された可能性があります。"
+            "テキストエディターで文字コードを UTF-8 にして保存し直してから、もう一度開いてください。"
+        ) from exc
     if not isinstance(data, dict):
         raise ValueError("プロジェクトは JSON のオブジェクトで書いてください")
     unknown = sorted(set(data) - {"frames", "fps", "segments"})
