@@ -5,6 +5,7 @@ from hunyuan15_external import run_external
 from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QVBoxLayout
 from hunyuan15_dev_setup_dialog import setup_dialog
+from hunyuan15_runtime_dialog import RuntimeDialog
 from hunyuan15_runtime_admission import selected_python, check_python
 from hunyuan15_staged_runtime import install_verified
 from hunyuan15_cp314_abi import verify_python_abi
@@ -210,7 +211,56 @@ def discover_windows_python(override):
     return choose_python(override,pythoncore_paths(winreg),eligible_windows_python)
 
 
-def check_windows_ui(panel, app, *, missing_python=False):
+def check_cp314_setup_screen(panel):
+    """Open the real setup screen, then close without downloading or installing."""
+    from PySide6.QtTest import QTest
+
+    def require(condition, why):
+        if not condition:
+            raise RuntimeError(why)
+
+    require(panel.cp314 and panel.python_override and not panel.root.exists(),
+            "CP314 setup smoke requires a selected interpreter and a fresh root")
+    attempts = []
+
+    def refuse(*args, **kwargs):
+        attempts.append(True)
+        raise RuntimeError("Acquisition and installation are forbidden in this smoke")
+
+    factory = panel.factory
+
+    def safe_factory(parent, base):
+        dialog = factory(parent, base)
+        dialog._fetch = dialog._install = refuse
+        return dialog
+
+    panel.factory = safe_factory
+    QTest.mouseClick(panel.setup_button, Qt.MouseButton.LeftButton)
+    for _ in range(300):
+        if panel.job is None:
+            break
+        QTest.qWait(50)
+    dialog = panel.child
+    require(isinstance(dialog, RuntimeDialog) and QTest.qWaitForWindowExposed(dialog, 5000)
+            and not dialog.grab().isNull(), "CP314 setup screen was not painted")
+    require("2.95 GB" in dialog.info.text() and "まだ取得を開始していません。" == dialog.status.text()
+            and dialog.start_button.isEnabled() and not dialog.cancel_button.isEnabled()
+            and dialog.job is None and not attempts and not panel.root.exists(),
+            "CP314 capacity or explicit download action is missing")
+    require(not panel.render_button.isEnabled(), "Uninstalled CP314 must not allow generation")
+    QTest.mouseClick(dialog.close_button, Qt.MouseButton.LeftButton)
+    for _ in range(100):
+        if panel.job is None:
+            break
+        QTest.qWait(50)
+    require(panel.job is None and panel.child is None and panel.setup_button.isEnabled()
+            and not panel.root.exists() and not panel.render_button.isEnabled() and not attempts,
+            "Closing without downloading must leave setup untouched")
+    return {"schema":"hunyuan15-windows-cp314-setup-ui-v1","profile":"cp314","capacity_gb":"2.95",
+            "downloaded":False,"gpu_tested":False,"ok":True}
+
+
+def check_windows_ui(panel, app, *, missing_python=False, cp314_setup=False):
     """Verify the installed Dev UI without fetching, accepting terms or rendering."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -223,6 +273,11 @@ def check_windows_ui(panel, app, *, missing_python=False):
             app.platformName() == "windows", "Native frozen Windows Qt is required")
     require(QTest.qWaitForWindowExposed(panel, 5000), "Dev panel is not exposed")
     require(not panel.grab().isNull(), "Dev panel did not paint")
+    if cp314_setup:
+        report = check_cp314_setup_screen(panel)
+        panel.close()
+        print(json.dumps(report))
+        return 0
     if missing_python:
         QTest.mouseClick(panel.setup_button, Qt.MouseButton.LeftButton)
         for _ in range(100):
@@ -304,6 +359,7 @@ def main():
     checks.add_argument("--check-windows-package",action="store_true")
     checks.add_argument("--check-windows-ui",action="store_true")
     checks.add_argument("--check-windows-missing-python",action="store_true")
+    checks.add_argument("--check-windows-cp314-setup",action="store_true")
     p.add_argument("--dev-cp314",action="store_true",help="Use the isolated experimental Windows Python 3.14 profile")
     p.add_argument("--python",type=Path)
     p.add_argument("--ffmpeg",type=Path)
@@ -311,6 +367,8 @@ def main():
     opts=p.parse_args()
     if opts.dev_cp314 and (os.name!="nt" or opts.check_windows_package):
         p.error("--dev-cp314 requires Windows and is separate from the 3.12 package check")
+    if opts.check_windows_cp314_setup and not (opts.dev_cp314 and opts.python):
+        p.error("--check-windows-cp314-setup requires --dev-cp314 and --python")
     if opts.check_windows_package:
         from hunyuan15_windows_package_smoke import windows_package_check
         assets=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))
@@ -393,13 +451,11 @@ def main():
     panel=RuntimePanel(root,factory,check=check,make_render=make_render,discover=discover,
                        python_override=opts.python is not None,cp314=opts.dev_cp314)
     panel.show()
-    if opts.check_windows_ui or opts.check_windows_missing_python:
-        return check_windows_ui(panel, app, missing_python=opts.check_windows_missing_python)
+    if opts.check_windows_ui or opts.check_windows_missing_python or opts.check_windows_cp314_setup:
+        return check_windows_ui(panel, app, missing_python=opts.check_windows_missing_python,
+                                cp314_setup=opts.check_windows_cp314_setup)
     return app.exec()
 
 
 if __name__=="__main__":
     sys.exit(main())
-
-
-

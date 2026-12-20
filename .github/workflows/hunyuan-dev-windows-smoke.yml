@@ -107,7 +107,15 @@ jobs:
           Write-Host "Incomplete media override rejected: $bad"
           # Actions otherwise propagates the expected nonzero native exit at the end of the step.
           exit 0
+      - uses: actions/setup-python@v5
+        id: cp314-ui
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+          update-environment: false
       - name: Install Dev onedir and verify the installed executable
+        env:
+          CP314_UI_PYTHON: ${{ steps.cp314-ui.outputs.python-path }}
         shell: pwsh
         run: |
           $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
@@ -205,6 +213,13 @@ jobs:
                 $doc314.ok -ne $true -or $doc314.fallback -ne $false -or $doc314.downloaded -ne $false -or
                 $doc314.gpu_tested -ne $false) { throw "Invalid CP314 missing-Python evidence: $missing314" }
             Write-Host "Installed Dev CP314 missing-Python guidance verified: $missing314"
+            $setup314 = & $app --dev-cp314 --check-windows-cp314-setup --runtime-root (Join-Path $dir 'smoke-setup-python314') --python $env:CP314_UI_PYTHON
+            if ($LASTEXITCODE -ne 0) { throw "Installed Dev CP314 setup screen failed: $setup314" }
+            $setup314Doc = ($setup314 -join "`n") | ConvertFrom-Json
+            if ($setup314Doc.schema -ne 'hunyuan15-windows-cp314-setup-ui-v1' -or $setup314Doc.profile -ne 'cp314' -or
+                $setup314Doc.ok -ne $true -or $setup314Doc.capacity_gb -cne '2.95' -or $setup314Doc.downloaded -ne $false -or
+                $setup314Doc.gpu_tested -ne $false) { throw "Invalid CP314 setup screen evidence: $setup314" }
+            Write-Host "Installed Dev CP314 setup screen verified: $setup314"
             $uninstaller = Join-Path $dir 'unins000.exe'
             if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Dev uninstaller missing' }
             $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @(
