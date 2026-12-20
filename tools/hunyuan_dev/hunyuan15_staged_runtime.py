@@ -6,7 +6,7 @@ from uuid import uuid4
 from hunyuan15_slot_space import preflight_slot
 from hunyuan15_runtime_admission import check_python
 
-def install_verified(root, base_python, wheelhouse, lock, *, probe=check_python, disk_usage=shutil.disk_usage):
+def install_verified(root, base_python, wheelhouse, lock, *, probe=check_python, disk_usage=shutil.disk_usage, inspect_imports=None):
     root, base_python, wheelhouse = map(Path,(root,base_python,wheelhouse))
     if not base_python.is_absolute() or not base_python.is_file() or not lock:
         raise ValueError("有効な専用Pythonと固定済み一覧が必要です。")
@@ -49,6 +49,9 @@ def install_verified(root, base_python, wheelhouse, lock, *, probe=check_python,
             "--no-cache-dir","-r",req)
         run(exe,"-I","-m","pip","--disable-pip-version-check","--isolated","check")
         shutil.rmtree(tmpdir)
+        if inspect_imports is not None:
+            passed = inspect_imports(exe, slot) is True
+            return {"ready":False, "imports_verified":passed}
         result = probe(exe)
         if not isinstance(result,dict) or result.get("ready") is not True:
             return {"ready":False,"reason":result.get("reason","起動条件を満たしていません。") if isinstance(result,dict) else "起動確認の応答が不正です。"}

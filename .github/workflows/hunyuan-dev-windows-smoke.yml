@@ -234,7 +234,7 @@ jobs:
         working-directory: tools/hunyuan_dev
         run: |
           $py = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
-          & $py -m unittest -v test_hunyuan15_cp314_profile test_hunyuan15_cp314_abi test_hunyuan15_cp314_imports test_hunyuan15_cp314_download
+          & $py -m unittest -v test_hunyuan15_cp314_profile test_hunyuan15_cp314_abi test_hunyuan15_cp314_imports test_hunyuan15_cp314_download test_hunyuan15_cp314_stage
           if ($LASTEXITCODE -ne 0) { throw 'CP314 offline tests failed' }
           $abi = & $py hunyuan15_cp314_abi.py --python $py
           if ($LASTEXITCODE -ne 0 -or ($abi -join "`n") -cne 'Python ABI verified. Dependencies and GPU not checked.') {
