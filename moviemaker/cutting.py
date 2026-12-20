@@ -109,7 +109,7 @@ class Movie:
         if type(movie.fps) not in (int,float) or not 1 <= movie.fps <= 120 or not 0 <= movie.level <= 100:
             raise ValueError("出力設定が不正です。")
         if movie.music and not Path(movie.music).is_file():
-            raise ValueError("BGM が見つかりません。")
+            raise ValueError(f"BGM のファイル「{Path(movie.music).name}」が見つかりません（探した場所: {Path(movie.music).parent}）。プロジェクトと同じフォルダーに BGM を戻すか、BGM を選び直してください。")
         for c in movie.clips:
             if not (all(type(x) is int for x in (c.start, c.end, c.length, c.volume, c.font))
                     and c.origin in ("元動画","生成","つなぎ","続き") and isinstance(c.direction,str)
