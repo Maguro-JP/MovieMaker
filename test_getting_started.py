@@ -64,6 +64,13 @@ class GettingStartedTest(unittest.TestCase):
         self.assertFalse(ready)
         self.assertIn("PyTorch", detail)
 
+    def test_lead_names_the_real_menu_item(self):
+        from PySide6.QtWidgets import QLabel
+        source = (Path(__file__).parent / "moviemaker" / "desktop.py").read_text(encoding="utf-8")
+        texts = [l.text() for l in getting_started.GettingStarted().findChildren(QLabel)]
+        self.assertIn('addAction("はじめに・使い方…")', source)
+        self.assertTrue(any("「はじめに・使い方…」" in t for t in texts))
+
 
 if __name__ == "__main__":
     unittest.main()
