@@ -57,20 +57,24 @@ def verified_root(cache=None, *, cancel=None):
             raise store.ModelStoreError(f"翻訳モデルのファイルが不足または破損しています: {artifact.path}")
     return root
 
-def configure_worker(config, env, cache=None, *, check=lambda: None):
-    """Honor an explicit translation folder; use a verified optional pack otherwise."""
+def configure_worker(config, env, cache=None, *, selected_cache=None, check=lambda: None):
+    """Check current media storage before falling back to the selected model's cache."""
     if not config.get("model_profile") or not re.search(r"[ぁ-ヿ一-鿿]", config.get("prompt", "")):
         return
     env["MOVIEMAKER_TRANSLATOR_LOCAL_ONLY"] = "1"
     if env.get("MOVIEMAKER_TRANSLATOR"):
         return
     raw = cache if cache is not None else store.shared_hub_dir()
-    if not raw:
-        return  # existing Hugging Face cache only
-    root = snapshot_root(raw)
-    if not root.exists() and not root.is_symlink():
-        return
+
     def cancelled():
         check()
         return False
-    env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(raw, cancel=cancelled))
+
+    for candidate in (raw, selected_cache):
+        if not candidate:
+            continue
+        root = snapshot_root(candidate)
+        if root.exists() or root.is_symlink():
+            # Report corrupt current packs rather than silently masking them.
+            env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(candidate, cancel=cancelled))
+            return

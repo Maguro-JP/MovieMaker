@@ -129,3 +129,5 @@ def configure(config, env):
         elif profile == "vace13-diffusers":
             env["HF_HUB_OFFLINE"] = "1"
             env["MOVIEMAKER_VACE_LOCAL_ONLY"] = "1"
+    # A managed selection stays tied to this verified layout even when the shared hub changes.
+    return root.parents[2] if profile else None

@@ -62,9 +62,9 @@ def run_process(args, folder, check, stage, config=None):
                    TOKENIZERS_PARALLELISM="false", HF_HUB_DISABLE_PROGRESS_BARS="1")
         env.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
         from .local_video import configure
-        configure(config,env)
+        selected_cache = configure(config, env)
         from .translator_model_store import configure_worker
-        configure_worker(config, env, check=check)
+        configure_worker(config, env, selected_cache=selected_cache, check=check)
         if shared_hub_dir():
             env["HF_HUB_CACHE"] = shared_hub_dir()
     message = ""
