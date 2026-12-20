@@ -84,3 +84,26 @@ class CP314Stage(unittest.TestCase):
         self.assertIn('"slot"', self.experimental.read_text())
         self.assertEqual(len(list((self.root / "slots").iterdir())), 1)
         self.assertEqual(self.marker.read_text(), "CP312 sentinel")
+
+    def test_cpu_message_cannot_pass_gpu_gate(self):
+        from hunyuan15_cp314_stage import probe_gpu, EXPECTED_GPU
+        exe = self.root / "slots" / "x" / "Scripts" / "python.exe"
+        for rc, stdout, allowed in [(0, EXPECTED, False), (2, EXPECTED_GPU, False),
+                                    (0, EXPECTED_GPU, True)]:
+            with patch("hunyuan15_cp314_stage.run_external", return_value=SimpleNamespace(returncode=rc, stdout=stdout)) as run:
+                self.assertIs(probe_gpu(exe)["ready"], allowed)
+                self.assertEqual(run.call_args.args[0][-3:], ["--slot", str(exe.parent.parent), "--gpu"])
+
+    def test_promotion_changes_only_cp314_and_only_on_success(self):
+        from hunyuan15_cp314_stage import install_gpu_cached_wheels
+        with (patch("hunyuan15_cp314_stage.wheel_manifest", return_value=self.manifest),
+              patch("hunyuan15_staged_runtime.run_external", return_value=SimpleNamespace(returncode=0))):
+            args = (self.base, self.base, self.exe)
+            denied = install_gpu_cached_wheels(*args, verify=self.verify, probe=lambda _: {"ready":False})
+            self.assertIs(denied["ready"], False)
+            self.assertEqual(self.experimental.read_text(), "Previously selected CP314 slot")
+            self.assertEqual(list((self.root / "slots").iterdir()), [])
+            ok = install_gpu_cached_wheels(*args, verify=self.verify, probe=lambda _: {"ready":True})
+        self.assertIs(ok["ready"], True)
+        self.assertIn('"slot"', self.experimental.read_text())
+        self.assertEqual(self.marker.read_text(), "CP312 sentinel")

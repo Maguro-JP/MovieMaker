@@ -57,3 +57,26 @@ class DependencyImports(unittest.TestCase):
             return self.load(name)
         with self.assertRaisesRegex(ImportError, "missing DLL"):
             self.run_check(load=fail)
+
+    def test_actual_gpu_operation_is_required(self):
+        from hunyuan15_cp314_imports import check_gpu
+        from unittest.mock import MagicMock
+        torch = MagicMock()
+        torch.cuda.is_available.return_value = False
+        with self.assertRaisesRegex(CheckError, "CUDA"):
+            check_gpu(torch)
+        torch.tensor.assert_not_called()
+        torch.cuda.is_available.return_value = True
+        torch.cuda.is_bf16_supported.return_value = False
+        with self.assertRaisesRegex(CheckError, "BF16"):
+            check_gpu(torch)
+        torch.cuda.is_bf16_supported.assert_called_with(including_emulation=False)
+        torch.tensor.assert_not_called()
+        torch.cuda.is_bf16_supported.return_value = True
+        result = torch.tensor.return_value.__mul__.return_value
+        result.item.return_value = 3.0
+        with self.assertRaisesRegex(CheckError, "unexpected result"):
+            check_gpu(torch)
+        result.item.return_value = 4.0
+        check_gpu(torch)
+        torch.tensor.assert_called_with([2.0], dtype=torch.bfloat16, device="cuda")

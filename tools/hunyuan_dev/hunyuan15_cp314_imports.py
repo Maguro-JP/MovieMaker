@@ -1,4 +1,4 @@
-"""Run inside the experimental Windows CP314 venv; no GPU or weight loading."""
+"""Run inside the experimental Windows CP314 venv; never loads model weights."""
 import argparse
 from importlib import import_module
 from importlib.metadata import version
@@ -46,20 +46,39 @@ def check(slot, *, check_venv=matching_windows_venv, metadata=version, load=impo
         if not cls.__module__.startswith(MODULE + ".") or not callable(getattr(cls, "from_pretrained", None)):
             raise CheckError(f"Could not import {name}.")
 
+    return torch
+
+
+def check_gpu(torch):
+    if not torch.cuda.is_available():
+        raise CheckError("NVIDIA CUDA is not available.")
+    if not torch.cuda.is_bf16_supported(including_emulation=False):
+        raise CheckError("Native GPU BF16 is not supported.")
+    # Using .item() synchronizes the actual device result, not just metadata.
+    vector = torch.tensor([2.0], dtype=torch.bfloat16, device="cuda")
+    if (vector * vector).item() != 4.0:
+        raise CheckError("GPU BF16 computation returned an unexpected result.")
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--slot", required=True)
+    parser.add_argument("--gpu", action="store_true", help="also require an actual CUDA BF16 operation")
     args = parser.parse_args(argv)
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_DATASETS_OFFLINE="1")
     try:
-        check(args.slot)
+        torch = check(args.slot)
+        if args.gpu:
+            check_gpu(torch)
     except Exception as exc:
         # Do not emit raw imports or filesystem paths into setup UI/logs.
         if isinstance(exc, CheckError):
             parser.exit(2, f"{exc}\n")
-        parser.exit(2, f"Dependency import check failed ({type(exc).__name__}).\n")
-    print("CP314 dependency imports verified. GPU and model inference not checked.")
+        parser.exit(2, f"Dependency or GPU check failed ({type(exc).__name__}).\n")
+    if args.gpu:
+        print("CP314 CUDA BF16 operation verified. Model inference not checked.")
+    else:
+        print("CP314 dependency imports verified. GPU and model inference not checked.")
     return 0
 
 
