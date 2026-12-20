@@ -632,9 +632,13 @@ def make_from_keyframes(keyframes: list[Frame], out_path: str, *,
     if len(keys) < 2:
         raise ValueError("キーフレームは 2 枚以上必要です")
     width, height = keys[0].width, keys[0].height
-    for fr in keys:
+    for index, fr in enumerate(keys, start=1):
         if fr.width != width or fr.height != height:
-            raise ValueError("キーフレームの大きさがそろっていません")
+            # どの絵が、どれだけずれているかを言わないと直しようがない。
+            raise ValueError(
+                f"キーフレームの大きさがそろっていません（1 枚目は {width}×{height}、"
+                f"{index} 枚目は {fr.width}×{fr.height}）。"
+                "画像編集アプリで、すべての絵を同じ大きさにそろえてから、もう一度お試しください。")
     if width < 16 or height < 16:
         raise ValueError(too_small_message(width, height))
     if width > MAX_WIDTH or height > MAX_HEIGHT:
