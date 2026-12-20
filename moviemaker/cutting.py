@@ -111,6 +111,9 @@ class Movie:
         if movie.music and not Path(movie.music).is_file():
             raise ValueError(f"BGM のファイル「{Path(movie.music).name}」が見つかりません（探した場所: {Path(movie.music).parent}）。プロジェクトと同じフォルダーに BGM を戻すか、BGM を選び直してください。")
         for c in movie.clips:
+            if not Path(c.path).is_file():
+                raise ValueError(f"動画の素材「{Path(c.path).name}」が見つかりません（探した場所: {Path(c.path).parent}）。"
+                                 "プロジェクトと同じフォルダーに素材を戻してから、もう一度開いてください。")
             if not (all(type(x) is int for x in (c.start, c.end, c.length, c.volume, c.font))
                     and c.origin in ("元動画","生成","つなぎ","続き") and isinstance(c.direction,str)
                     and c.join in JOINS and type(c.overlap_ms) is int and 50 <= c.overlap_ms <= 2000

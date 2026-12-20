@@ -155,3 +155,20 @@ class MissingMusicMessageTest(unittest.TestCase):
         self.assertIn("曲.mp3", message)
         self.assertIn(str(Path(tmp).resolve()), message)
         self.assertIn("選び直して", message)
+
+
+class MissingClipMessageTest(unittest.TestCase):
+    def test_names_missing_clip_and_where_it_was_looked_for(self):
+        import json
+        from dataclasses import asdict
+        from moviemaker.cutting import Clip, Movie
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = asdict(Clip(path="素材.mp4", start=0, end=1000, length=1000))
+            path = Path(tmp) / "movie.json"
+            path.write_text(json.dumps({"movie_version": 1, "clips": [clip]}), encoding="utf8")
+            with self.assertRaises(ValueError) as caught:
+                Movie.load(path)
+        message = str(caught.exception)
+        self.assertIn("素材.mp4", message)
+        self.assertIn(str(Path(tmp).resolve()), message)
+        self.assertIn("戻して", message)
