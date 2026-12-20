@@ -217,3 +217,31 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $dir, $output, $iss -Recurse -Force -ErrorAction SilentlyContinue
           }
+  cp314-abi:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/hunyuan-dev-windows-smoke'
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+      - name: Verify the isolated CP314 profile and native interpreter ABI
+        shell: pwsh
+        working-directory: tools/hunyuan_dev
+        run: |
+          $py = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+          & $py -m unittest -v test_hunyuan15_cp314_profile test_hunyuan15_cp314_abi
+          if ($LASTEXITCODE -ne 0) { throw 'CP314 offline tests failed' }
+          $abi = & $py hunyuan15_cp314_abi.py --python $py
+          if ($LASTEXITCODE -ne 0 -or ($abi -join "`n") -cne 'Python ABI verified. Dependencies and GPU not checked.') {
+            throw 'Native Windows CPython 3.14 ABI probe failed'
+          }
+          Write-Host $abi
+          if (Test-Path -LiteralPath 'missing-python.exe') { throw 'Invalid negative fixture' }
+          & $py hunyuan15_cp314_abi.py --python (Join-Path $PWD 'missing-python.exe')
+          if ($LASTEXITCODE -ne 2) { throw 'Missing Python was not rejected' }
+          $global:LASTEXITCODE = 0
