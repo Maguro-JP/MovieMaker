@@ -283,5 +283,26 @@ class EndToEndTest(unittest.TestCase):
             self.assertIn("10", probe.stdout)
 
 
+class ReadPackageMessageTest(unittest.TestCase):
+    def test_folder_without_manifest_explains_which_folder_to_pick(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(ValueError) as cm:
+                read_package(d)
+        message = str(cm.exception)
+        self.assertIn("manifest.json がありません", message)
+        self.assertIn("選び直してください", message)
+
+    def test_broken_manifest_names_position_without_english(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "manifest.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"format": ')
+            with self.assertRaises(ValueError) as cm:
+                read_package(d)
+        message = str(cm.exception)
+        self.assertIn("1 行目", message)
+        self.assertIn("書き出し直して", message)
+        self.assertNotIn("Expecting", message)
+
+
 if __name__ == "__main__":
     unittest.main()

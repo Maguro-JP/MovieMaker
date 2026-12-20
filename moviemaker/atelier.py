@@ -76,12 +76,19 @@ def read_package(folder: str) -> Package:
         raise ValueError(f"一式のフォルダが見つかりません: {folder}")
     mpath = os.path.join(folder, "manifest.json")
     if not os.path.isfile(mpath):
-        raise ValueError(f"一式に manifest.json がありません: {folder}")
+        # 一段上や中身の画像フォルダーを選んだ間違いが多いので、選び直し方を添える。
+        raise ValueError(
+            f"選んだフォルダーに manifest.json がありません: {folder}\n"
+            "AtelIer がキーフレーム一式を書き出したフォルダー（manifest.json と工程の PNG が並んでいる所）を選び直してください。")
     try:
         with open(mpath, encoding="utf-8") as f:
             manifest = json.load(f)
     except (OSError, ValueError) as exc:
-        raise ValueError(f"manifest.json が読めません: {exc}") from exc
+        detail = (f"{exc.lineno} 行目 {exc.colno} 文字目のあたりが壊れています"
+                  if isinstance(exc, json.JSONDecodeError) else "ファイルを開けません")
+        raise ValueError(
+            f"manifest.json を読めません（{detail}）。\n"
+            "AtelIer からキーフレーム一式を書き出し直してから、もう一度開いてください。") from exc
     if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
         raise ValueError(f"形式が違います（{FORMAT} ではありません）")
     raw = manifest.get("stages")
