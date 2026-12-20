@@ -345,3 +345,28 @@ class LtxShards(unittest.TestCase):
             (self.root/"text_encoder/model.safetensors.index.json").write_text("bad")
             self.assertEqual(identify(self.root),engine)
 
+
+
+class FriendlyErrorTest(unittest.TestCase):
+    """取得の失敗は、何が起きたかと次に何をするかを日本語で出す。"""
+
+    def test_network_failure_tells_how_to_retry(self):
+        from moviemaker import video_model_store as store
+        self.assertIn("もう一度「ダウンロード」", store.RETRY_HINT)
+
+    def test_permission_error_names_folder_and_fix(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        from moviemaker.model_download_view import Transfer, DownloadProfile
+
+        def deny(**kwargs):
+            raise PermissionError(13, "Access is denied", r"C:\LLM\huggingface\x")
+        profile = DownloadProfile("t", "d", "r", 1, 1, lambda c: c, deny, lambda c, **k: 0, "ok", None, "")
+        job = Transfer("cache", True, None, profile)
+        got = []
+        job.result.connect(lambda files, error: got.append(error))
+        job.run()
+        self.assertIn(r"C:\LLM\huggingface\x", got[0])
+        self.assertIn("LLM_HOME", got[0])

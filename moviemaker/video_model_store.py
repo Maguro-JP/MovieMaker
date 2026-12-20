@@ -24,6 +24,9 @@ CHUNK_SIZE = 1024 * 1024
 MAX_RANGE_RETRIES = 2
 
 
+RETRY_HINT = "インターネットへの接続を確かめて、もう一度「ダウンロード」を押してください。照合済みのファイルは残ります"
+
+
 class ModelStoreError(RuntimeError):
     pass
 
@@ -220,7 +223,7 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
                 if count == artifact.size:
                     break
                 if resume is None or not count or ranges >= MAX_RANGE_RETRIES:
-                    raise ModelStoreError(f"モデルの取得が途中で止まりました: {path.name}")
+                    raise ModelStoreError(f"モデルの取得が途中で止まりました: {path.name}。{RETRY_HINT}")
                 ranges += 1
             if count != artifact.size or not hmac.compare_digest(sha.hexdigest(), artifact.sha256):
                 raise ModelStoreError(f"モデルの容量または SHA-256 が一致しません: {path.name}")
@@ -235,7 +238,7 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
             if _check(root, artifact, cancel).status != "verified":
                 raise ModelStoreError(f"既存ファイルがあるため上書きしません: {path.name}") from None
     except URLError:
-        raise ModelStoreError(f"通信に失敗しました: {path.name}") from None
+        raise ModelStoreError(f"通信に失敗しました: {path.name}。{RETRY_HINT}") from None
     finally:
         with suppress(FileNotFoundError):
             tmp.unlink()
