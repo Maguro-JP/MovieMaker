@@ -385,8 +385,13 @@ class OfflinePolicyTest(unittest.TestCase):
         self.assertEqual(env["HF_HUB_DISABLE_XET"], "1")
         self.assertIs(captured["kwargs"].get("local_files_only"), True)
         # キャッシュ確認は local_files_only で、通信していない。
-        self.assertEqual(captured["hub_calls"],
-                         [(provider.model_id, {"local_files_only": True})])
+        # 共有の置き場がある環境（Windows の既定など）では、その置き場と既定の
+        # キャッシュの両方を確かめるので呼び出しが増える。どの呼び出しも
+        # local_files_only であること（通信しないこと）だけを見る。
+        self.assertTrue(captured["hub_calls"])
+        for model_id, kwargs in captured["hub_calls"]:
+            self.assertEqual(model_id, provider.model_id)
+            self.assertIs(kwargs.get("local_files_only"), True)
 
     def test_uncached_model_fetches_with_telemetry_off(self):
         captured, modules = self._modules(cached=False)
