@@ -59,7 +59,7 @@ class GettingStarted(QDialog):
         root = QVBoxLayout(self)
         root.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
         root.addWidget(QLabel("AI で動画を作るまでの準備", objectName="heading"))
-        lead = QLabel("上から順に進めてください。どの段も、あとからヘルプメニューの「はじめに…」で開き直せます。")
+        lead = QLabel("上から順に進めてください。どの段も、あとからヘルプメニューの「はじめに・使い方…」で開き直せます。")
         lead.setWordWrap(True)
         root.addWidget(lead)
 
