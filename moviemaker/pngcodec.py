@@ -61,7 +61,15 @@ def read_png_bytes(data: bytes) -> tuple[int, int, bytes]:
 
 def _read_png_data(data: bytes) -> tuple[int, int, bytes]:
     if not data.startswith(_SIGNATURE):
-        raise ValueError("PNG ではありません")
+        # JPEG などを渡した間違いが多いので、形式を言い当てて直し方を添える。
+        kind = ("JPEG" if data.startswith(b"\xff\xd8") else
+                "GIF" if data.startswith(b"GIF8") else
+                "WebP" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else
+                "BMP" if data.startswith(b"BM") else None)
+        found = f"{kind} の画像です" if kind else "画像として読めない形式です"
+        raise ValueError(
+            f"PNG ではありません（{found}）。"
+            "画像編集アプリで PNG として書き出してから、もう一度指定してください。")
     pos = len(_SIGNATURE)
     idat = bytearray()
     palette: bytes | None = None

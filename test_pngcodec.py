@@ -73,6 +73,21 @@ class BrokenPngTest(unittest.TestCase):
         self.assertIn("保存し直して", str(cm.exception))
         self.assertNotIn("decompressing", str(cm.exception))
 
+    def test_jpeg_named_and_conversion_suggested(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(td, b"\xff\xd8\xff\xe0" + b"\x00" * 32)
+            with self.assertRaises(ValueError) as cm:
+                read_png(path)
+        self.assertIn("JPEG", str(cm.exception))
+        self.assertIn("PNG として書き出して", str(cm.exception))
+
+    def test_unknown_bytes_say_unreadable(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(td, b"hello world, not an image")
+            with self.assertRaises(ValueError) as cm:
+                read_png(path)
+        self.assertIn("読めない形式", str(cm.exception))
+
     def test_truncated_chunk_header_is_value_error(self):
         with tempfile.TemporaryDirectory() as td:
             path = self._write(td, b"\x89PNG\r\n\x1a\n\x00\x00")   # チャンク頭で切れている
