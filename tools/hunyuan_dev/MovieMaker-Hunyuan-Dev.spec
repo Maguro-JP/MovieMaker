@@ -7,6 +7,7 @@ data = [
     "windows_wheels.json", "windows_wheel_sizes.json", "hunyuan15_snapshots.json",
     # These files run from external admitted Python, not the frozen interpreter.
     "hunyuan15_runtime_probe.py", "hunyuan15_worker_dev.py",
+    "windows_runtime_cp314.json", "hunyuan15_cp314_imports.py",
     "hunyuan15_native_dev.py", "hunyuan15_condition.py", "hunyuan15_snapshot_verify.py",
 ]
 # Explicit trusted build inputs. Never search PATH or the current directory.

@@ -47,6 +47,8 @@ class WorkerProcess(unittest.TestCase):
             (root/"hunyuan15_native_dev.py").write_text("""
 import numpy as np
 from PIL import Image
+class RenderFailure(RuntimeError):
+    pass
 def render_request(req):
     if req['mode']=='text':
         assert 'image' not in req

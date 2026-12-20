@@ -7,6 +7,9 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QVBoxL
 from hunyuan15_dev_setup_dialog import setup_dialog
 from hunyuan15_runtime_admission import selected_python, check_python
 from hunyuan15_staged_runtime import install_verified
+from hunyuan15_cp314_abi import verify_python_abi
+from hunyuan15_cp314_profile import profile_root, wheel_manifest
+from hunyuan15_cp314_stage import install_gpu_cached_wheels, probe_gpu
 from hunyuan15_render_dialog import render_dialog
 from hunyuan15_models_dialog import ModelsDialog
 from hunyuan15_media_pair import media_pair, check_media_pair
@@ -39,17 +42,19 @@ class SetupCheck(QThread):
 
 
 class RuntimePanel(QDialog):
-    def __init__(self, root, factory, *, check=check_python, make_render=None, make_models=ModelsDialog, discover=None, python_override=False):
+    def __init__(self, root, factory, *, check=check_python, make_render=None, make_models=ModelsDialog, discover=None, python_override=False, cp314=False):
         super().__init__()
         self.root,self.factory,self.check=root,factory,check
         self.job=None
         self.discover=discover
         self.python_override=python_override
+        self.cp314=cp314
+        self.python_version="3.14" if cp314 else "3.12"
         self.child=None
         self.make_render=make_render
         self.make_models=make_models
         self.runtime_ready=False
-        self.setWindowTitle("MovieMaker Dev | HunyuanVideo 1.5")
+        self.setWindowTitle("MovieMaker Dev | HunyuanVideo 1.5" + (" | Python 3.14 (実験用)" if cp314 else ""))
         self.state=QLabel("専用環境の状態は未確認です。")
         self.state.setWordWrap(True)
         self.state.setTextFormat(Qt.TextFormat.PlainText)
@@ -64,7 +69,7 @@ class RuntimePanel(QDialog):
         layout=QVBoxLayout(self)
         for w in (self.state,self.status_button,self.setup_button,self.models_button,self.render_button): layout.addWidget(w)
         if factory is None:
-            layout.addWidget(QLabel("Windows x64と専用のPython 3.12が必要です。"))
+            layout.addWidget(QLabel(f"Windows x64と専用のPython {self.python_version}が必要です。"))
         self.status_button.clicked.connect(self.start_check)
         self.setup_button.clicked.connect(self.open_setup)
         self.models_button.clicked.connect(self.open_models)
@@ -125,7 +130,7 @@ class RuntimePanel(QDialog):
             return
         for button in (self.status_button,self.setup_button,self.models_button,self.render_button):
             button.setEnabled(False)
-        self.state.setText("Python 3.12 x64 の起動条件を確認しています。")
+        self.state.setText(f"Python {self.python_version} x64 の起動条件を確認しています。")
         self.job=SetupCheck(self,self.discover)
         self.job.finished.connect(self.discovery_finished)
         self.job.start()
@@ -135,9 +140,12 @@ class RuntimePanel(QDialog):
         base=job.path
         job.deleteLater()
         if base is None:
-            guidance = ("Python 3.12 x64 が見つからないか、起動できません。\n"
-                        "Windows向け公式ガイド: https://docs.python.org/3.12/using/windows.html\n"
-                        "Python 3.12 (64-bit) を準備したあと、もう一度「準備画面を開く」を押してください。")
+            version = self.python_version
+            guidance = (f"Python {version} x64 が見つからないか、起動できません。\n"
+                        f"Windows向け公式ガイド: https://docs.python.org/{version}/using/windows.html\n"
+                        f"Python {version} (64-bit) を準備したあと、もう一度「準備画面を開く」を押してください。")
+            if self.cp314:
+                guidance += "\n実験用モードでは --python に 3.14 x64 の絶対パスを指定します。3.12には切り替えません。"
             if self.python_override:
                 guidance += "\n起動時の --python は、パスを修正するか、指定せずに開き直してください。"
             self.state.setText(guidance)
@@ -146,7 +154,16 @@ class RuntimePanel(QDialog):
             self.models_button.setEnabled(True)
             self.render_button.setEnabled(self.runtime_ready and self.make_render is not None)
             return
-        self.show_setup(self.factory(self,base))
+        try:
+            dialog=self.factory(self,base)
+        except (OSError,ValueError):
+            self.state.setText("専用環境の保存先または設定を利用できません。")
+            self.status_button.setEnabled(True)
+            self.setup_button.setEnabled(True)
+            self.models_button.setEnabled(True)
+            self.render_button.setEnabled(self.runtime_ready and self.make_render is not None)
+            return
+        self.show_setup(dialog)
 
     def show_setup(self, dialog):
         self.child=dialog
@@ -180,6 +197,14 @@ def eligible_windows_python(exe):
         return False
 
 
+def discover_explicit_cp314(override):
+    if override is None:
+        return None
+    # The selected version is explicit; neither registry discovery nor fallback.
+    verify_python_abi(override, launch=run_external)
+    return override
+
+
 def discover_windows_python(override):
     import winreg
     return choose_python(override,pythoncore_paths(winreg),eligible_windows_python)
@@ -208,11 +233,18 @@ def check_windows_ui(panel, app, *, missing_python=False):
                 not panel.render_button.isEnabled() and panel.setup_button.isEnabled() and
                 panel.models_button.isEnabled(), "Missing Python must keep generation disabled")
         guidance = panel.state.text()
-        require("https://docs.python.org/3.12/using/windows.html" in guidance and "3.12" in guidance and
+        require(f"https://docs.python.org/{panel.python_version}/using/windows.html" in guidance and panel.python_version in guidance and
                 "--python" in guidance, "Missing Python guidance is incomplete")
+        extra = {}
+        if panel.cp314:
+            require("Python 3.14 (実験用)" in panel.windowTitle() and "3.12には切り替えません" in guidance,
+                    "The experimental profile is not clearly isolated")
+            require(panel.root.name.endswith("-cp314-win-amd64-cu128") and not panel.root.exists(),
+                    "Invalid CP314 selection must not write its runtime root")
+            extra = {"profile":"cp314", "fallback": False}
         panel.close()
         print(json.dumps({"schema": "hunyuan15-windows-missing-python-v1",
-                          "ok": True, "downloaded": False, "gpu_tested": False}))
+                          "ok": True, "downloaded": False, "gpu_tested": False, **extra}))
         return 0
     QTest.mouseClick(panel.models_button, Qt.MouseButton.LeftButton)
     dialog = panel.child
@@ -272,10 +304,13 @@ def main():
     checks.add_argument("--check-windows-package",action="store_true")
     checks.add_argument("--check-windows-ui",action="store_true")
     checks.add_argument("--check-windows-missing-python",action="store_true")
+    p.add_argument("--dev-cp314",action="store_true",help="Use the isolated experimental Windows Python 3.14 profile")
     p.add_argument("--python",type=Path)
     p.add_argument("--ffmpeg",type=Path)
     p.add_argument("--ffprobe",type=Path)
     opts=p.parse_args()
+    if opts.dev_cp314 and (os.name!="nt" or opts.check_windows_package):
+        p.error("--dev-cp314 requires Windows and is separate from the 3.12 package check")
     if opts.check_windows_package:
         from hunyuan15_windows_package_smoke import windows_package_check
         assets=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))
@@ -305,7 +340,8 @@ def main():
         wheels,sizes=(json.loads(file.read_text(encoding="utf-8")) for file in cfg)
         if not wheels or wheels.keys()!=sizes.keys():
             raise ValueError("専用環境のパッケージ一覧が一致しません。")
-        workers=("hunyuan15_runtime_probe.py","hunyuan15_worker_dev.py","hunyuan15_native_dev.py",
+        wheel_manifest(assets)
+        workers=("hunyuan15_runtime_probe.py","hunyuan15_cp314_imports.py","hunyuan15_worker_dev.py","hunyuan15_native_dev.py",
                  "hunyuan15_condition.py","hunyuan15_snapshot_verify.py")
         for name in workers:
             worker=assets/name
@@ -319,7 +355,22 @@ def main():
         p.error("--runtime-root is required outside Windows or without LOCALAPPDATA")
     root=opts.runtime_root.absolute() if opts.runtime_root else Path(default)
     factory=discover=None
-    if os.name=="nt":
+    runtime_check=check_python
+    if opts.dev_cp314:
+        default_root=root
+        root=profile_root(default_root)
+        wheelhouse=root/"wheels"
+        sources=wheel_manifest(assets)
+        sizes={name: row["size"] for name,row in sources.items()}
+        def discover():
+            return discover_explicit_cp314(opts.python)
+        def factory(parent,base):
+            if any(k.resolve()!=k for k in (root,wheelhouse,root/"slots")):
+                raise ValueError("実験用の保存先が別のフォルダーに転送されています。")
+            return setup_dialog(wheelhouse,sources,sizes,
+                        lambda wheels,lock:install_gpu_cached_wheels(default_root,assets,base),parent=parent)
+        runtime_check=probe_gpu
+    elif os.name=="nt":
         assets=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))
         sources=json.loads((assets/"windows_wheels.json").read_text(encoding="utf-8"))
         sizes=json.loads((assets/"windows_wheel_sizes.json").read_text(encoding="utf-8"))
@@ -332,15 +383,15 @@ def main():
     make_render=None
     # Check the executables on the worker thread; Qt does not wait on them.
     def check(exe):
-        result=check_python(exe)
+        result=runtime_check(exe)
         if result.get("ready") is not True:
             return result
         why=check_media_pair(pair)
         return {"ready":False,"reason":why} if why else result
     if pair is not None:
-        make_render=lambda parent:render_dialog(root,pair[0],pair[1],parent)
+        make_render=lambda parent:render_dialog(root,pair[0],pair[1],parent,check_runtime=runtime_check)
     panel=RuntimePanel(root,factory,check=check,make_render=make_render,discover=discover,
-                       python_override=opts.python is not None)
+                       python_override=opts.python is not None,cp314=opts.dev_cp314)
     panel.show()
     if opts.check_windows_ui or opts.check_windows_missing_python:
         return check_windows_ui(panel, app, missing_python=opts.check_windows_missing_python)

@@ -89,3 +89,19 @@ class Panel(unittest.TestCase):
         self.assertTrue(d.setup_button.isEnabled())
         self.assertTrue(d.models_button.isEnabled())
         d.close()
+
+    def test_cp314_missing_selection_does_not_open_setup_or_render(self):
+        calls=[]
+        d=RuntimePanel(Path("/dev/runtime-cp314-win-amd64-cu128"),
+                       lambda *a:calls.append(a),discover=lambda:None,cp314=True,
+                       make_render=lambda *a:calls.append(a))
+        d.show()
+        QTest.mouseClick(d.setup_button,Qt.LeftButton)
+        self.spin(d)
+        self.assertIn("Python 3.14 (実験用)",d.windowTitle())
+        self.assertIn("docs.python.org/3.14/",d.state.text())
+        self.assertIn("3.12には切り替えません",d.state.text())
+        self.assertFalse(d.render_button.isEnabled())
+        self.assertTrue(d.models_button.isEnabled())
+        self.assertEqual(calls,[])
+        d.close()

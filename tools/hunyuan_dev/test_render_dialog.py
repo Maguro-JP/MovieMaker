@@ -41,6 +41,7 @@ if r['mode']=='text':
  assert 'image' not in r
 else:
  assert Path(r['image']).is_file()
+ Path(r['output']).with_suffix('.size.json').write_text('[32,32]')
 n=6 if r['mode']=='text' else 7
 subprocess.run([r['ffmpeg'],'-v','error','-f','lavfi','-i','testsrc2=size=32x32:rate=15','-frames:v',str(n),'-c:v','libx264',r['output']],check=True)
 """,encoding="utf-8")

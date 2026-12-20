@@ -198,6 +198,13 @@ jobs:
               throw "Invalid missing-Python evidence: $missingUI"
             }
             Write-Host "Installed Dev missing-Python guidance verified: $missingUI"
+            $missing314 = & $app --dev-cp314 --check-windows-missing-python --runtime-root (Join-Path $dir 'smoke-missing-python314') --python $missingPython
+            if ($LASTEXITCODE -ne 0) { throw "Installed Dev CP314 UI failed: $missing314" }
+            $doc314 = ($missing314 -join "`n") | ConvertFrom-Json
+            if ($doc314.schema -ne 'hunyuan15-windows-missing-python-v1' -or $doc314.profile -ne 'cp314' -or
+                $doc314.ok -ne $true -or $doc314.fallback -ne $false -or $doc314.downloaded -ne $false -or
+                $doc314.gpu_tested -ne $false) { throw "Invalid CP314 missing-Python evidence: $missing314" }
+            Write-Host "Installed Dev CP314 missing-Python guidance verified: $missing314"
             $uninstaller = Join-Path $dir 'unins000.exe'
             if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Dev uninstaller missing' }
             $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @(

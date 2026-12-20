@@ -160,10 +160,11 @@ class RenderDialog(QDialog):
         else: super().closeEvent(event)
 
 
-def render_dialog(root, ffmpeg, ffprobe, parent):
+def render_dialog(root, ffmpeg, ffprobe, parent, *, check_runtime=None):
     cache=Path(root)/"models"
     def run(req,path):
         frames,fps,size=(61,15,(832,480)) if req["mode"]=="text" else (121,24,None)
         return render(root,{**req,"cache":str(cache),"ffmpeg":str(ffmpeg)},path,ffprobe,
-                      expected_frames=frames,expected_fps=fps,expected_size=size)
+                      expected_frames=frames,expected_fps=fps,expected_size=size,
+                      **({"_check":check_runtime} if check_runtime is not None else {}))
     return RenderDialog(run,parent,check_model=lambda mode:check_snapshot_presence(cache,mode))
