@@ -260,6 +260,20 @@ class BrokenProjectMessageTest(unittest.TestCase):
         self.assertIn("控え", message)
         self.assertNotIn("Expecting", message)
 
+    def test_non_utf8_project_explains_encoding_fix_in_japanese(self):
+        import tempfile
+        from moviemaker.project import load_project
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sjis.json")
+            with open(path, "wb") as fh:
+                fh.write('{"fps": 30, "name": "テスト"}'.encode("shift_jis"))
+            with self.assertRaises(ValueError) as cm:
+                load_project(path, allow_incomplete=True)
+        message = str(cm.exception)
+        self.assertIn("UTF-8", message)
+        self.assertIn("保存し直して", message)
+        self.assertNotIn("codec", message)
+
 
 if __name__ == "__main__":
     unittest.main()
