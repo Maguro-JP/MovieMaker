@@ -140,3 +140,18 @@ class MotionTest(unittest.TestCase):
         self.assertEqual(len(d.movie.clips),2)
         d.saved=d.movie
         d.reject()
+
+
+class MissingMusicMessageTest(unittest.TestCase):
+    def test_names_missing_bgm_and_where_it_was_looked_for(self):
+        import json
+        from moviemaker.cutting import Movie
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "movie.json"
+            path.write_text(json.dumps({"movie_version": 1, "clips": [], "music": "曲.mp3"}), encoding="utf8")
+            with self.assertRaises(ValueError) as caught:
+                Movie.load(path)
+        message = str(caught.exception)
+        self.assertIn("曲.mp3", message)
+        self.assertIn(str(Path(tmp).resolve()), message)
+        self.assertIn("選び直して", message)
