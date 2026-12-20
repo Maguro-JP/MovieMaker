@@ -62,7 +62,12 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"プロジェクトの JSON が壊れています: {exc}") from exc
+        # json の英語の説明ではなく、壊れている位置と次の一手を日本語で伝える。
+        raise ValueError(
+            f"プロジェクトのファイルが壊れていて読めません（{exc.lineno} 行目 {exc.colno} 文字目のあたり）。\n"
+            "保存の途中で止まった、または別のアプリで書き換えた可能性があります。"
+            "控えのファイルがあればそちらを開くか、テキストエディターでその位置を直してください。"
+        ) from exc
     except UnicodeDecodeError as exc:
         raise ValueError(f"プロジェクトは UTF-8 で書いてください: {exc}") from exc
     if not isinstance(data, dict):

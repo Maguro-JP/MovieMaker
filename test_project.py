@@ -209,8 +209,6 @@ class CliProjectAndFramesTest(unittest.TestCase):
             self.assertFalse(os.path.exists(out))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class UnknownKeyTest(unittest.TestCase):
@@ -245,3 +243,23 @@ class UnknownKeyTest(unittest.TestCase):
             })
             with self.assertRaises(ValueError):
                 load_project(path)
+
+
+class BrokenProjectMessageTest(unittest.TestCase):
+    def test_broken_json_names_position_and_next_step_in_japanese(self):
+        import tempfile
+        from moviemaker.project import load_project
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "broken.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write('{"fps": 30,\n  ')
+            with self.assertRaises(ValueError) as cm:
+                load_project(path, allow_incomplete=True)
+        message = str(cm.exception)
+        self.assertIn("2 行目", message)
+        self.assertIn("控え", message)
+        self.assertNotIn("Expecting", message)
+
+
+if __name__ == "__main__":
+    unittest.main()
