@@ -71,6 +71,15 @@ X264_PARAMS = "deblock=2\\:2"
 SPLIT_THRESHOLD_BYTES = 256 * 1024 * 1024
 
 
+
+MIN_SIDE = 16
+
+
+def too_small_message(width: int, height: int) -> str:
+    """動画にできない小ささのとき、今の大きさと最小値を添えて伝える。"""
+    return (f"大きさが小さすぎます（いまは 幅 {width} × 高さ {height}）。"
+            f"幅も高さも {MIN_SIDE} ピクセル以上の大きさで作り直してください。")
+
 def find_ffmpeg() -> str:
     """書き出しに使う ffmpeg の場所を決める。
 
@@ -387,7 +396,7 @@ def make_animation(instruction: str, out_path: str,
         width, height = max(16, width + width % 2), max(16, height + height % 2)
         native_source = Frame(w, h, pixels)
     if width < 16 or height < 16:
-        raise ValueError("大きさが小さすぎます")
+        raise ValueError(too_small_message(width, height))
     if width > MAX_WIDTH or height > MAX_HEIGHT:
         raise ValueError(f"大きさは {MAX_WIDTH}x{MAX_HEIGHT} までです")
     if width % 2 or height % 2:
@@ -627,7 +636,7 @@ def make_from_keyframes(keyframes: list[Frame], out_path: str, *,
         if fr.width != width or fr.height != height:
             raise ValueError("キーフレームの大きさがそろっていません")
     if width < 16 or height < 16:
-        raise ValueError("大きさが小さすぎます")
+        raise ValueError(too_small_message(width, height))
     if width > MAX_WIDTH or height > MAX_HEIGHT:
         raise ValueError(f"大きさは {MAX_WIDTH}x{MAX_HEIGHT} までです")
     if width % 2 or height % 2:
