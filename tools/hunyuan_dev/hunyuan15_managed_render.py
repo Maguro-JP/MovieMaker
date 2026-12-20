@@ -96,7 +96,12 @@ def render(root, request, output, ffprobe, *, expected_frames, expected_fps=None
                 raise RenderError("動画のフレームレートが指定と違います。")
             if expected_size is not None and (stream["width"],stream["height"]) != expected_size:
                 raise RenderError("動画の寸法が指定と違います。")
-            os.link(stage, dest)  # atomic, never replaces an existing name
+            if os.name == "nt":
+                # The stage is under dest.parent. Windows rename refuses an
+                # existing destination, without requiring hard-link support.
+                os.rename(stage, dest)
+            else:
+                os.link(stage, dest)  # Unix rename could replace an existing name
             return frames
     except FileExistsError as exc:
         raise RenderError("同名の動画が作成されたため上書きしませんでした。") from exc

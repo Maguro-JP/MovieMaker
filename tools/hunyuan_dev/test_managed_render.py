@@ -101,6 +101,21 @@ if 'receipt' in r: p.with_suffix('.size.json').write_text(r['receipt'], encoding
             self.invoke(_check=lambda _:{"ready":True})
         self.assertEqual(self.out.read_bytes(),b"existing")
 
+    @unittest.skipUnless(os.name == "nt", "Windows rename semantics required")
+    def test_windows_publish_without_hardlink(self):
+        # Model a filesystem without hard-link support; the rename and actual
+        # encoded data below use the Windows runner's real filesystem.
+        with patch("hunyuan15_managed_render.os.link", side_effect=OSError("no hard links")) as link:
+            self.assertEqual(self.invoke(expected_fps=5, _check=lambda _:{"ready":True}), 5)
+            self.assertTrue(self.out.is_file())
+            self.out.unlink()
+            self.req["race"] = str(self.out)
+            with self.assertRaisesRegex(RenderError, "上書きしません"):
+                self.invoke(expected_fps=5, _check=lambda _:{"ready":True})
+            self.assertEqual(self.out.read_bytes(), b"existing")
+            self.assertEqual(list(self.root.glob(".movie-dev-*")), [])
+            link.assert_not_called()
+
     def test_bad_admission_stops(self):
         with self.assertRaisesRegex(RenderError,"先に準備"):
             self.invoke(_check=lambda _:{"ready":False})

@@ -51,13 +51,13 @@ jobs:
             Copy-Item -LiteralPath $hit[0].FullName -Destination (Join-Path $media $name)
           }
           "MOVIEMAKER_DEV_MEDIA_DIR=$media" >> $env:GITHUB_ENV
-      - name: Reject wrong encoded I2V dimensions before publishing
+      - name: Check I2V dimensions and no-overwrite Windows publishing
         timeout-minutes: 2
         shell: pwsh
         working-directory: tools/hunyuan_dev
         run: |
-          python -m unittest -v test_managed_render.ManagedRender.test_image_dimensions_checked_against_independent_decode test_managed_render.ManagedRender.test_image_missing_or_malformed_dimensions_fail_closed
-          if ($LASTEXITCODE -ne 0) { throw 'I2V output dimensions check failed' }
+          python -m unittest -v test_managed_render.ManagedRender.test_image_dimensions_checked_against_independent_decode test_managed_render.ManagedRender.test_image_missing_or_malformed_dimensions_fail_closed test_managed_render.ManagedRender.test_windows_publish_without_hardlink
+          if ($LASTEXITCODE -ne 0) { throw 'Validated movie publishing check failed' }
       - name: Check offline model repair on Windows filesystem
         shell: pwsh
         working-directory: tools/hunyuan_dev
