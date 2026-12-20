@@ -27,7 +27,7 @@ def ai_python():
     if python.is_file():
         return str(python)
     if getattr(sys, "frozen", False):
-        raise RuntimeError("AI 用 Python がありません。スタートメニューの MovieMaker GPU Setup を実行するか、MOVIEMAKER_AI_PYTHON を設定してください。")
+        raise RuntimeError("AI 用 Python がありません。ヘルプメニューの「はじめに・使い方…」から GPU の準備を始めるか（スタートメニューの MovieMaker GPU Setup と同じです）、MOVIEMAKER_AI_PYTHON を設定してください。")
     return sys.executable
 
 

@@ -55,6 +55,15 @@ class GettingStartedTest(unittest.TestCase):
             if old is not None:
                 os.environ["MOVIEMAKER_AI_PYTHON"] = old
 
+    def test_current_python_without_torch_is_not_ready(self):
+        from unittest import mock
+        import importlib.util
+        with mock.patch("moviemaker.ai_movie.ai_python", return_value=sys.executable), \
+             mock.patch.object(importlib.util, "find_spec", return_value=None):
+            ready, detail = getting_started.gpu_ready()
+        self.assertFalse(ready)
+        self.assertIn("PyTorch", detail)
+
 
 if __name__ == "__main__":
     unittest.main()
