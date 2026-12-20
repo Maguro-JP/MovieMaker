@@ -107,6 +107,24 @@ def _atomic_project(path: str, project: Project) -> None:
 
 
 
+def save_error_message(path, exc):
+    """保存に失敗した理由を、一時ファイル名や英語の説明ではなく日本語で返す。"""
+    folder = str(Path(path).parent)
+    if isinstance(exc, FileNotFoundError):
+        return (f"保存先のフォルダーが見つかりません: {folder}\n"
+                "フォルダーが移動・削除されていないか確かめるか、別の場所を選んで保存し直してください。")
+    if isinstance(exc, PermissionError):
+        return (f"保存先に書き込む権限がありません: {folder}\n"
+                "ドキュメントなど書き込めるフォルダーを選ぶか、ファイルを開いているほかのアプリを閉じてから保存し直してください。")
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) == 28:
+        return (f"保存先のディスクに空きがありません: {folder}\n"
+                "不要なファイルを消して空きを作るか、別のドライブを選んで保存し直してください。")
+    if isinstance(exc, OSError):
+        return (f"保存できませんでした: {Path(path).name}\n"
+                f"理由: {exc.strerror or exc}\n別の場所を選んで保存し直してください。")
+    return str(exc)
+
+
 def unreadable_frame_message(path):
     """素材にできなかった画像について、理由と次の一手を日本語で返す。"""
     name = Path(path).name
@@ -1108,7 +1126,7 @@ class Editor(QMainWindow):
         try:
             self.save_to(path if path.lower().endswith(".json") else path + ".json")
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "保存できません", str(exc))
+            QMessageBox.warning(self, "保存できません", save_error_message(path, exc))
             return False
         return True
 
