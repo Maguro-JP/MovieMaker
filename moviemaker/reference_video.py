@@ -79,7 +79,7 @@ def render(args, folder, *, desktop_size=None, progress=print):
     pipe = WanVACEPipeline(text_encoder=None, tokenizer=None, vae=vae, transformer=net, scheduler=scheduler)
     pipe.vae.enable_tiling()
     def step(pipe, i, timestep, kwargs):
-        progress(f"Step {i+1}/{args.steps}")
+        progress(f"生成の段階 {i+1}/{args.steps}")
         return kwargs
     # Diffusers 0.35.2 insists on a string prompt even with precomputed embeddings.
     # Supply the two saved UMT5 outputs at its encode_prompt boundary.
@@ -97,10 +97,10 @@ def render(args, folder, *, desktop_size=None, progress=print):
     if context:
         frames = frames[5:5+args.frames]
     if len(frames) != args.frames or len({f.tobytes() for f in frames}) < args.frames//2:
-        raise RuntimeError("Too few distinct frames")
+        raise RuntimeError("生成したコマがほとんど同じ絵になりました。指示を具体的にするか、シード値を変えてもう一度生成してください。")
     for i, frame in enumerate(frames):
         if frame.convert("L").getextrema()[1] < 5:
-            raise RuntimeError("Black frame")
+            raise RuntimeError(f"{i+1} コマ目が真っ黒になりました。メモリー不足の可能性があります。ほかのアプリを閉じるか、秒数を短くしてもう一度生成してください。")
         if desktop_size:
             frame = frame.resize(tuple(desktop_size), Image.Resampling.LANCZOS)
         frame.save(folder / f"{i:04d}.png")
@@ -128,7 +128,7 @@ def extract_context(path, following, folder, size):
                         "-vf",vf,"-frames:v",str(n),pattern], check=True)
         paths = [pattern%i for i in range(1,n+1)]
         if not all(Path(x).is_file() for x in paths):
-            raise ValueError("Clip is too short for motion context")
+            raise ValueError("つなぎ先の動画が短すぎて、動きの続きを読み取れません。1 秒以上ある動画を選んでください。")
         return paths
     return {"left":frames(path,True), "right":frames(following,False) if following else []}
 
