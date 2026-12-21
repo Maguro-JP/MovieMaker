@@ -1,0 +1,274 @@
+"""AI 動画の別プロセス（generate_ai.py）を、GPU ライブラリの代役で最後まで動かす。
+
+本物の torch・diffusers の代わりに、指定サイズの単色フレームを返すだけの小さな
+モジュールを PYTHONPATH に置く。引数の受け渡し、モデルの場所、翻訳の設定、
+コマの書き出し、ffmpeg での動画化、親への結果とエラーの報告までを通しで確かめる。
+画質や GPU での実際の推論は、この試験では確かめられない。
+"""
+import ast
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from moviemaker import ai_movie
+from moviemaker.ai_movie import generate, run_process
+from moviemaker.instruction import Request
+from moviemaker.media_check import require_decodable_video
+
+HERE = Path(__file__).resolve().parent
+RIFE_CHECKSUM = "a87479275b07bd529fcfcd3b7229f4b0504e1ea8b56b68698c00e44e82b56e1b"
+
+# 代役のモジュール群。ファイル名 → 中身。
+STUBS = {
+    "torch/__init__.py": '''
+import contextlib, os
+float16, float32, bfloat16 = "float16", "float32", "bfloat16"
+class _Cuda:
+    @staticmethod
+    def is_available(): return True
+    @staticmethod
+    def is_bf16_supported(): return True
+cuda = _Cuda()
+class OutOfMemoryError(RuntimeError): pass
+class Generator:
+    def __init__(self, device="cpu"): self.device = device
+    def manual_seed(self, seed): return self
+def set_num_threads(n): pass
+def get_num_threads(): return 8
+def randn(shape, generator=None, device=None, dtype=None):
+    import numpy as np
+    return np.zeros(shape, dtype="float32")
+inference_mode = no_grad = contextlib.nullcontext
+''',
+    "diffusers/__init__.py": '''
+import json, os
+from pathlib import Path
+from types import SimpleNamespace
+def _log(entry):
+    with open(os.environ["FAKE_LOG"], "a", encoding="utf8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\\n")
+class _Base:
+    @classmethod
+    def from_pretrained(cls, model, **kw):
+        _log({"load": cls.__name__, "model": str(model),
+              "local_files_only": kw.get("local_files_only", False)})
+        if kw.get("local_files_only") and not Path(model).is_dir():
+            raise OSError("missing local model")
+        if os.environ.get("FAKE_FAIL") == "oom":
+            import torch
+            raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        obj = cls()
+        obj.vae = SimpleNamespace(enable_tiling=lambda: None)
+        obj.unet = SimpleNamespace(config=SimpleNamespace(in_channels=4))
+        return obj
+    def enable_model_cpu_offload(self): pass
+    def set_progress_bar_config(self, **_): pass
+    def to(self, device): return self
+    def encode_prompt(self, *a, **k): return (None,)
+    def __call__(self, **kw):
+        from PIL import Image
+        _log({"call": type(self).__name__, "prompt": kw.get("prompt"),
+              "size": [kw["width"], kw["height"]], "num_frames": kw.get("num_frames")})
+        if kw.get("callback_on_step_end"):
+            kw["callback_on_step_end"](self, 0, 0, {})
+        frames = [Image.new("RGB", (kw["width"], kw["height"]), (40 + i % 100, 90, 160))
+                  for i in range(kw.get("num_frames") or 1)]
+        return SimpleNamespace(frames=[frames], images=frames)
+class StableDiffusionPipeline(_Base): pass
+class StableDiffusionImg2ImgPipeline(_Base): pass
+class WanPipeline(_Base): pass
+class WanVACEPipeline(_Base): pass
+class WanImageToVideoPipeline(_Base): pass
+class AutoencoderKLWan(_Base): pass
+class LTXImageToVideoPipeline(_Base): pass
+class LTXConditionPipeline(_Base): pass
+''',
+    "diffusers/pipelines/__init__.py": "",
+    "diffusers/pipelines/ltx/__init__.py": "",
+    "diffusers/pipelines/ltx/pipeline_ltx_condition.py": '''
+class LTXVideoCondition:
+    def __init__(self, image=None, frame_index=0): self.image, self.frame_index = image, frame_index
+''',
+    "huggingface_hub.py": '''
+import os
+from pathlib import Path
+def snapshot_download(repo, allow_patterns=None, local_files_only=False, **kw):
+    root = Path(os.environ["FAKE_HUB"]) / repo.replace("/", "--")
+    for name in allow_patterns or []:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.exists() or path.write_bytes(b"x")
+    return str(root)
+''',
+    "onnxruntime.py": '''
+import numpy as np
+def disable_telemetry_events(): pass
+class SessionOptions: pass
+class InferenceSession:
+    def __init__(self, path, *a, **k): self.path = str(path)
+    def run(self, names, feeds):
+        if "encoder" in self.path:
+            return [np.zeros((1, feeds["input_ids"].shape[1], 4), dtype=np.float32)]
+        if "decoder" in self.path:
+            n = feeds["input_ids"].shape[1]
+            logits = np.zeros((1, n, 4), dtype=np.float32)
+            logits[0, -1, 3 if n < 3 else 1] = 1.0
+            return [logits]
+        t = feeds["timestep"].reshape(())
+        return [feeds["img0"] * (1 - t) + feeds["img1"] * t]
+''',
+    "sentencepiece.py": '''
+class SentencePieceProcessor:
+    def __init__(self, model_proto=None): pass
+    def encode(self, text, out_type=str): return list(text)
+    def decode(self, pieces): return " ".join(p.strip("\\u2581") for p in pieces)
+''',
+    # 本物の RIFE の重みは持てないため、代役のファイルだけ照合を通す。
+    "sitecustomize.py": f'''
+import hashlib
+_real = hashlib.sha256
+class _Fixed:
+    def hexdigest(self): return "{RIFE_CHECKSUM}"
+def sha256(data=b"", *a, **k):
+    return _Fixed() if data == b"FAKE-RIFE" else _real(data, *a, **k)
+hashlib.sha256 = sha256
+''',
+}
+
+
+class WorkerEndToEndTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="mm 作業 ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        stubs = self.root / "stubs"
+        for name, text in STUBS.items():
+            path = stubs / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf8")
+        translator = self.root / "翻訳 モデル"
+        (translator / "onnx").mkdir(parents=True)
+        for name in ("source.spm", "target.spm", "onnx/encoder_model_quantized.onnx",
+                     "onnx/decoder_model_quantized.onnx"):
+            (translator / name).write_bytes(b"x")
+        (translator / "vocab.json").write_text(json.dumps(
+            {"<pad>": 0, "</s>": 1, "<unk>": 2, "\u2581sea": 3}), encoding="utf8")
+        rife = self.root / "rife.onnx"
+        rife.write_bytes(b"FAKE-RIFE")
+        self.log = self.root / "log.jsonl"
+        env = dict(MOVIEMAKER_AI_PYTHON=sys.executable, PYTHONPATH=str(stubs),
+                   FAKE_HUB=str(self.root / "hub"), FAKE_LOG=str(self.log),
+                   MOVIEMAKER_TRANSLATOR=str(translator), MOVIEMAKER_RIFE=str(rife))
+        patcher = patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("FAKE_FAIL", None)
+        from PIL import Image
+        self.reference = self.root / "資料 絵.png"
+        Image.new("RGBA", (512, 768), (200, 100, 50, 255)).save(self.reference)
+
+    def make(self, name, **fields):
+        destination = self.root / f"出力 {name}.mp4"
+        stages = []
+        fields.setdefault("prompt", "夕焼けの海")
+        req = Request(fields.pop("prompt"), None, fields.pop("seconds", 1), fields.pop("fps"),
+                      str(destination), **fields)
+        poster = generate(req, destination, lambda: None, lambda *a: stages.append(a))
+        require_decodable_video(destination)
+        self.assertEqual((poster.width, poster.height), req.size)
+        return stages
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text(encoding="utf8").splitlines()]
+
+    def test_each_engine_writes_a_playable_video(self):
+        cases = {
+            "turbo": dict(fps=8, size=(640, 360), engine="turbo"),
+            "wan": dict(fps=16, size=(640, 360), engine="wan"),
+            "wan_rife": dict(fps=24, size=(640, 360), engine="wan"),
+            "wan22": dict(fps=24, size=(512, 768), engine="wan22", reference=str(self.reference)),
+            "ltx": dict(fps=24, size=(512, 768), engine="ltx", reference=str(self.reference)),
+            "ltx_anchor": dict(fps=24, size=(512, 768), engine="ltx", anchor=True,
+                               reference=str(self.reference)),
+            "vace": dict(fps=16, size=(512, 768), engine="vace", reference=str(self.reference)),
+        }
+        for name, fields in cases.items():
+            with self.subTest(name):
+                stages = self.make(name, **fields)
+                # 日本語の指示は翻訳を通ってからモデルに渡る。
+                self.assertIn(("英訳", "sea sea"), stages)
+                if name == "wan_rife":
+                    self.assertTrue(any(title == "RIFE" for title, _ in stages))
+        prompts = [c["prompt"] for c in self.calls() if "call" in c and c["prompt"]]
+        self.assertTrue(prompts and all("sea" in p for p in prompts))
+
+    def test_out_of_memory_is_reported_in_japanese(self):
+        os.environ["FAKE_FAIL"] = "oom"
+        with self.assertRaises(RuntimeError) as caught:
+            self.make("oom", fps=16, size=(640, 360), engine="wan")
+        self.assertIn("GPU のメモリーが不足", str(caught.exception))
+        self.assertNotIn("CUDA out of memory", str(caught.exception))
+
+
+class FrozenLaunchTest(unittest.TestCase):
+    """配布版から AI 用 Python を起動するとき、同梱の DLL 検索先を引き継がせない。"""
+
+    def test_dll_directory_is_reset_only_while_starting_the_worker(self):
+        events = []
+        class Kernel:
+            def SetDllDirectoryW(self, path):
+                events.append(("dll", path))
+                return 1
+        import ctypes
+        real_popen = subprocess.Popen
+        def popen(args, **kwargs):
+            events.append(("start", kwargs["env"]["PATH"]))
+            return real_popen(args, **kwargs)
+        bundle = os.path.join(tempfile.gettempdir(), "MovieMaker", "_internal")
+        path = os.pathsep.join([bundle, os.path.join(bundle, "PySide6"), "/usr/bin"])
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(sys, "frozen", True, create=True), \
+                patch.object(sys, "_MEIPASS", bundle, create=True), \
+                patch.object(sys, "platform", "win32"), \
+                patch.object(ctypes, "windll", type("W", (), {"kernel32": Kernel()})(), create=True), \
+                patch.dict(os.environ, {"PATH": path}), \
+                patch.object(ai_movie.subprocess, "Popen", popen):
+            run_process([sys.executable, "-c", "pass"], Path(tmp), lambda: None, lambda *a: None)
+        self.assertEqual(events, [("dll", None), ("start", "/usr/bin"), ("dll", bundle)])
+
+    def test_development_run_leaves_environment_alone(self):
+        with patch.dict(os.environ, {"PATH": "/a" + os.pathsep + "/b"}):
+            self.assertEqual(ai_movie.without_bundle_paths(dict(os.environ))["PATH"],
+                             "/a" + os.pathsep + "/b")
+
+
+class WorkerBundleTest(unittest.TestCase):
+    """AI 用 Python が読み込む同梱のモジュールが、配布物に入っているか。"""
+
+    def test_every_worker_import_is_bundled(self):
+        spec = (HERE / "MovieMaker.spec").read_text(encoding="utf8")
+        bundled = set(re.findall(r'"moviemaker/(\w+)\.py",\s*"moviemaker"', spec))
+        local = {p.stem for p in (HERE / "moviemaker").glob("*.py")}
+        pending, seen = ["generate_ai", "chat_worker", "story_worker"], set()
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            tree = ast.parse((HERE / "moviemaker" / f"{name}.py").read_text(encoding="utf8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in local:
+                    pending.append(node.module)
+                elif isinstance(node, ast.Import):
+                    pending.extend(a.name for a in node.names if a.name in local)
+        self.assertEqual(sorted(seen - bundled), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -119,5 +119,7 @@ class GettingStarted(QDialog):
         root.addLayout(row)
 
     def run_setup(self):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(setup_script())))
+        from .ai_movie import external_launch
+        with external_launch():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(setup_script())))
         self.gpu_status.setText("準備の画面を開きました。終わったら MovieMaker を開き直してください。")
