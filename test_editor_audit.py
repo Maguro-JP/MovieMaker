@@ -86,7 +86,7 @@ class EditorAuditTest(unittest.TestCase):
 
     def test_window_size_and_position_survive_restart(self):
         self.w.resize(760, 520)
-        QWidget.move(self.w, 10, 20)
+        self.w.move(10, 20)
         self.app.processEvents()
         self.w.close()
         reopened = self._editor()
@@ -131,7 +131,7 @@ class EditorAuditTest(unittest.TestCase):
         w.add_frames(self.paths[:2])
         w.fps.setValue(30)
         w.timeline.setCurrentRow(0)
-        w.move(1)
+        w.move_frame(1)
         w.undo()
         self.assertEqual(w.paths[0], os.path.abspath(self.paths[0]))
         w.undo()
