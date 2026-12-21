@@ -155,9 +155,23 @@ class EditorAuditTest(unittest.TestCase):
         self.assertNotEqual(prompt.toPlainText(), "sunset")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
+    def test_close_waits_for_export_then_closes(self):
+        self.w.add_frames(self.paths[:2])
+        self.w.dirty = False
+        destination = self.root / "out.mp4"
+        self.w.export_error = lambda e: None
+        self.w.export_to(str(destination))
+        self.assertIsNotNone(self.w.job)
+        self.w.close()
+        self.assertTrue(self.w.isVisible())
+        self.assertIn("閉じます", self.w.statusBar().currentMessage())
+        limit = time.monotonic() + 60
+        while self.w.job is not None and time.monotonic() < limit:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.app.processEvents()
+        self.assertFalse(self.w.isVisible())
+        self.assertTrue(destination.exists())
 
 @unittest.skipIf(Editor is None, "Desktop UI requires PySide6")
 class SaveAsTest(unittest.TestCase):
@@ -194,3 +208,7 @@ class SaveAsTest(unittest.TestCase):
     def test_menu_has_save_as(self):
         titles = [a.text() for a in self.w.menuBar().actions()[0].menu().actions()]
         self.assertIn("名前を付けて保存", titles)
+
+
+if __name__ == "__main__":
+    unittest.main()
