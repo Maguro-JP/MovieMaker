@@ -7,8 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 SETTING = "guide/shown"
@@ -115,7 +114,8 @@ class GettingStarted(QDialog):
                                      detail)
         self.gpu_button = QPushButton("GPU の準備を始める")
         self.gpu_button.clicked.connect(self.run_setup)
-        self.gpu_button.setEnabled(os.name == "nt" and setup_script().is_file())
+        from .gpu_setup import available
+        self.gpu_button.setEnabled(available())
         if os.name != "nt":
             self.gpu_button.setToolTip("Windows 版だけで使えます。")
         self._buttons(root, self.gpu_button)
@@ -181,7 +181,11 @@ class GettingStarted(QDialog):
         root.addLayout(row)
 
     def run_setup(self):
-        from .ai_movie import external_launch
-        with external_launch():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(setup_script())))
-        self.gpu_status.setText("準備の画面を開きました。終わったら MovieMaker を開き直してください。")
+        """GPU の準備をアプリの中の画面で進める（別の黒い窓は開かない）。"""
+        from .gpu_setup import GpuSetupDialog
+        dialog = GpuSetupDialog(self)
+        dialog.exec()
+        if dialog.result == "ok":
+            self.gpu_status.setText("準備済みです。")
+        else:
+            self.gpu_status.setText(gpu_ready()[1])
