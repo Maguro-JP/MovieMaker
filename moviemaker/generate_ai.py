@@ -7,6 +7,12 @@ import re
 import sys
 
 TURBO = "stabilityai/sd-turbo"
+# ダウンロードする版を固定する。上流の更新で中身や形式が変わり、生成が壊れるのを防ぐ。
+HUB_REVISIONS = {
+    TURBO: "b261bac6fd2cf515557d5d0707481eafa0485ec2",
+    "Xenova/opus-mt-ja-en": "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16",
+    "Helsinki-NLP/opus-mt-ja-en": "0770961a39ba6bd66305b149c3f4110bcafca2e6",
+}
 WAN = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
 
 
@@ -16,15 +22,16 @@ def stage(name, detail):
 
 def model_dir(repo, files, *, local_only=False):
     from huggingface_hub import snapshot_download
+    pin = {"revision": HUB_REVISIONS[repo]} if repo in HUB_REVISIONS else {}
     try:
-        cached = Path(snapshot_download(repo, allow_patterns=files, local_files_only=True))
+        cached = Path(snapshot_download(repo, allow_patterns=files, local_files_only=True, **pin))
         if all((cached / file).is_file() for file in files):
             return cached
     except FileNotFoundError:
         pass
     if local_only:
         raise FileNotFoundError(f"Local files are incomplete: {repo}")
-    return Path(snapshot_download(repo, allow_patterns=files))
+    return Path(snapshot_download(repo, allow_patterns=files, **pin))
 
 
 _TRANSLATOR_WEIGHTS = ["onnx/encoder_model_quantized.onnx",
