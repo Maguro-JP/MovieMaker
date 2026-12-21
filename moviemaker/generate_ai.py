@@ -294,6 +294,30 @@ def main(config):
     stage("完了", f"{count} 枚の描画が完了しました")
 
 
+_NETWORK_ERRORS = {"ConnectionError", "ConnectTimeout", "ReadTimeout", "Timeout", "LocalEntryNotFoundError",
+                   "OfflineModeIsEnabled", "MaxRetryError", "NewConnectionError", "NameResolutionError"}
+
+
+def friendly_error(exc):
+    """よくある失敗を、利用者が次に何をすればよいか分かる日本語にする。当てはまらなければ None。"""
+    name = type(exc).__name__
+    text = str(exc).lower()
+    if name == "OutOfMemoryError" or "out of memory" in text:
+        return ("GPU のメモリーが不足しました。秒数や画面サイズを小さくするか、"
+                "ほかの GPU を使うアプリを閉じてから試してください。")
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) == 28:
+        return ("ディスクの空きが足りず、モデルや動画を保存できませんでした。"
+                "不要なファイルを消して空きを作ってから、もう一度試してください。")
+    chain, seen = exc, set()
+    while chain is not None and id(chain) not in seen:
+        seen.add(id(chain))
+        if type(chain).__name__ in _NETWORK_ERRORS:
+            return ("モデルをダウンロードできませんでした。インターネットにつながっているかを確かめてから、"
+                    "もう一度試してください。初回はモデルの取得に数 GB の通信が必要です。")
+        chain = chain.__cause__ or chain.__context__
+    return None
+
+
 if __name__ == "__main__":
     try:
         main(json.loads(sys.stdin.buffer.readline()))
@@ -301,9 +325,5 @@ if __name__ == "__main__":
         stage("エラー", f"AI 環境に {exc.name} がありません。ヘルプメニューの「はじめに・使い方…」から GPU の準備をもう一度行ってください。")
         sys.exit(1)
     except Exception as exc:
-        if type(exc).__name__ == "OutOfMemoryError" or "out of memory" in str(exc).lower():
-            stage("エラー", "GPU のメモリーが不足しました。秒数や画面サイズを小さくするか、"
-                            "ほかの GPU を使うアプリを閉じてから試してください。")
-            sys.exit(1)
-        stage("エラー", str(exc)[:700] or type(exc).__name__)
+        stage("エラー", friendly_error(exc) or str(exc)[:700] or type(exc).__name__)
         sys.exit(1)
