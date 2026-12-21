@@ -537,8 +537,8 @@ class Editor(QMainWindow):
         for button, label in ((self.prev, "左へ"), (self.next, "右へ"), (self.remove, "取り除く")):
             button.setAccessibleName(label)
             button.setToolTip(label)
-        self.prev.clicked.connect(lambda: self.move(-1))
-        self.next.clicked.connect(lambda: self.move(1))
+        self.prev.clicked.connect(lambda: self.move_frame(-1))
+        self.next.clicked.connect(lambda: self.move_frame(1))
         self.remove.clicked.connect(self.remove_current)
         for btn in (self.prev, self.next, self.remove):
             timeline_head.addWidget(btn)
@@ -1391,7 +1391,7 @@ class Editor(QMainWindow):
             self._update_timeline_meta()
             self._dirty()
 
-    def move(self, delta):
+    def move_frame(self, delta):
         row = self.timeline.currentRow()
         dest = row + delta
         if row < 0 or not 0 <= dest < len(self.paths):
