@@ -60,6 +60,7 @@ def main(argv=None, *, stdin=None, stdout=None):
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--portrait", action="store_true")
     parser.add_argument("--no-audio", action="store_true")
+    parser.add_argument("--cancel-file", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     stdin = stdin if stdin is not None else sys.stdin.buffer
     stdout = stdout if stdout is not None else sys.stdout
@@ -76,7 +77,8 @@ def main(argv=None, *, stdin=None, stdout=None):
         if len(instruction) > 65_536:
             raise ValueError("指示が長すぎます。")
         with redirect_stdout(sys.stderr):
-            run_job(args, instruction.decode("utf-8"), emit)
+            run_job(args, instruction.decode("utf-8"), emit,
+                    cancel=args.cancel_file.exists if args.cancel_file is not None else None)
     except (KeyboardInterrupt, RenderCancelled):
         emit("cancelled")
         return 130
