@@ -3,14 +3,24 @@ import json
 import os
 import sys
 
+# 既定の相談モデルは版を固定する。上流の更新で応答の形が変わるのを防ぐ。
+DEFAULT_WRITER = "Qwen/Qwen3-0.6B"
+DEFAULT_REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"
+
+
+def model_source():
+    """読み込むモデル名と、固定する版の引数を返す。利用者が指定したモデルは版を固定しない。"""
+    name = os.environ.get("MOVIEMAKER_WRITER") or DEFAULT_WRITER
+    return name, ({"revision": DEFAULT_REVISION} if name == DEFAULT_WRITER else {})
+
 
 def reply(history):
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
     torch.set_num_threads(3)
-    name = os.environ.get("MOVIEMAKER_WRITER", "Qwen/Qwen3-0.6B")
-    tokenizer = AutoTokenizer.from_pretrained(name)
-    model = AutoModelForCausalLM.from_pretrained(name, use_safetensors=True, torch_dtype=torch.float32)
+    name, pin = model_source()
+    tokenizer = AutoTokenizer.from_pretrained(name, **pin)
+    model = AutoModelForCausalLM.from_pretrained(name, use_safetensors=True, torch_dtype=torch.float32, **pin)
     messages = [dict(role="system", content="日本語で動画制作の相談に短く答えてください。待機の演技では視線、まばたき、呼吸、重心、ループの継ぎ目を意識し、質問に直接関係する具体策を提案します。操作はできません。映像を見た、変更したとは言わないでください。")]
     planning = isinstance(history,dict)
     if planning:
