@@ -1688,6 +1688,8 @@ def _desktop_smoke(app, window):
         window.instructions.prompt.setPlainText(PROMPT)
         window.instructions.seconds.setValue(1)
         window.instructions.fps.setValue(8)
+        # The smoke check decodes a small known canvas; keep it independent of the HD default.
+        window.instructions.select_canvas((320, 180))
         if not window.instructions.run_button.isEnabled():
             return 12
         # 保存ダイアログだけを省略。包装された指示欄から本番の worker を起動する。
