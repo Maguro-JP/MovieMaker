@@ -287,7 +287,7 @@ if __name__ == "__main__":
     try:
         main(json.loads(sys.stdin.buffer.readline()))
     except ModuleNotFoundError as exc:
-        stage("エラー", f"AI 環境に {exc.name} がありません。Start-AI.cmd または python setup_ai.py --launch で準備してください。")
+        stage("エラー", f"AI 環境に {exc.name} がありません。ヘルプメニューの「はじめに・使い方…」から GPU の準備をもう一度行ってください。")
         sys.exit(1)
     except Exception as exc:
         if type(exc).__name__ == "OutOfMemoryError" or "out of memory" in str(exc).lower():
