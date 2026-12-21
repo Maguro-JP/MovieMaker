@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .appearance import ActionOrder, THEMES, stylesheet
+from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
 from .atomic_output import atomic_output, publish_new_file
 from .frames import Frame
@@ -202,6 +202,7 @@ class Editor(QMainWindow):
         self.resize(1160, 760)
         self.setMinimumSize(700, 470)
         self.setStyleSheet(stylesheet(STYLE, self._settings.value("appearance/theme", "標準")))
+        apply_link_color(QApplication.instance(), self._settings.value("appearance/theme", "標準"))
 
         toolbar = self.addToolBar("プロジェクト")
         toolbar.setObjectName("movie-project-toolbar")
@@ -243,6 +244,9 @@ class Editor(QMainWindow):
         self.model_location_action.triggered.connect(self.show_model_location)
         self.model_catalog_action = help_menu.addAction("モデル一覧…")
         self.model_catalog_action.triggered.connect(self.show_model_catalog)
+        self.log_action = help_menu.addAction("ログのディレクトリを開く")
+        self.log_action.setToolTip("動かないときは、ここの moviemaker.log に原因の全文が残ります。")
+        self.log_action.triggered.connect(self.open_log_dir)
 
         area = Qt.DockWidgetArea
         self.setDockOptions(QMainWindow.DockOption.AllowTabbedDocks |
@@ -584,6 +588,7 @@ class Editor(QMainWindow):
 
     def _change_theme(self, action):
         self.setStyleSheet(stylesheet(STYLE, action.text()))
+        apply_link_color(QApplication.instance(), action.text())
         self._settings.setValue("appearance/theme", action.text())
 
     def _layout_choices(self):
@@ -1041,6 +1046,13 @@ class Editor(QMainWindow):
 
     def show_model_catalog(self, select=None):
         ModelCatalogView(self, select=select if isinstance(select, str) else None).exec()
+
+    def open_log_dir(self):
+        from . import debuglog
+        folder = debuglog.log_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def show_guide(self):
         from .getting_started import GettingStarted, SETTING
@@ -1640,6 +1652,8 @@ def main() -> int:
             result = _desktop_smoke(app, window)
             settings.sync()
             return result
+    from . import __version__, debuglog
+    debuglog.start(__version__)
     window = Editor()
     window.show()
     from .getting_started import should_show

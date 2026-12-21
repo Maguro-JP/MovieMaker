@@ -290,5 +290,9 @@ if __name__ == "__main__":
         stage("エラー", f"AI 環境に {exc.name} がありません。Start-AI.cmd または python setup_ai.py --launch で準備してください。")
         sys.exit(1)
     except Exception as exc:
+        if type(exc).__name__ == "OutOfMemoryError" or "out of memory" in str(exc).lower():
+            stage("エラー", "GPU のメモリーが不足しました。秒数や画面サイズを小さくするか、"
+                            "ほかの GPU を使うアプリを閉じてから試してください。")
+            sys.exit(1)
         stage("エラー", str(exc)[:700] or type(exc).__name__)
         sys.exit(1)

@@ -8,7 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded
-from .ai_movie import ai_python
+from .ai_movie import ai_python, external_launch, without_bundle_paths
 
 
 class Conversation(QObject):
@@ -46,7 +46,12 @@ class Conversation(QObject):
         history[-1]["content"] = context+"\n"+history[-1]["content"]
         if studio:
             history = {"messages":history}
-        self.process.start(python,["-B",str(Path(__file__).with_name("chat_worker.py"))])
+        from PySide6.QtCore import QProcessEnvironment
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("PATH", without_bundle_paths({"PATH": env.value("PATH")})["PATH"])
+        self.process.setProcessEnvironment(env)
+        with external_launch():
+            self.process.start(python,["-B",str(Path(__file__).with_name("chat_worker.py"))])
         self.process.write(json.dumps(history).encode())
         self.process.closeWriteChannel()
         self.changed.emit()
@@ -54,12 +59,17 @@ class Conversation(QObject):
     def failed(self, error):
         if error == QProcess.FailedToStart:
             self.pending = None
+            from . import debuglog
+            debuglog.write("相談の起動失敗", self.process.errorString())
             self.post("相談用のPythonが見つかりません。Start-AI.cmd から起動してください。")
 
     def finish(self, code, status):
         pending,self.pending = self.pending,None
         raw = bytes(self.process.readAllStandardOutput())
-        self.process.readAllStandardError()
+        err = bytes(self.process.readAllStandardError()).decode("utf-8", "replace")
+        if code or err.strip():
+            from . import debuglog
+            debuglog.write(f"相談の処理（終了コード {code}）", err[-20000:])
         try:
             if code:
                 raise ValueError

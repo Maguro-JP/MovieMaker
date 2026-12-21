@@ -5,13 +5,13 @@ from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
 import hmac
-from http.client import IncompleteRead
+from http.client import HTTPException, IncompleteRead
 import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import tempfile
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -25,6 +25,15 @@ MAX_RANGE_RETRIES = 2
 
 
 RETRY_HINT = "インターネットへの接続を確かめて、もう一度「ダウンロード」を押してください。照合済みのファイルは残ります"
+SPACE_HINT = ("空きを作るか、空きのあるドライブを保存先（環境変数 LLM_HOME、または AtelIer の設定のモデルの置き場）に選んでから、"
+              "もう一度「ダウンロード」を押してください。照合済みのファイルは残ります")
+
+
+def format_size(size: int) -> str:
+    """利用者に見せる容量。1 GB 未満は MB で出す（0.1 GB のような丸めを避ける）。"""
+    if size < 1e9:
+        return f"{size / 1e6:,.0f} MB"
+    return f"{size / 1e9:.1f} GB"
 
 
 class ModelStoreError(RuntimeError):
@@ -237,7 +246,15 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
         except FileExistsError:
             if _check(root, artifact, cancel).status != "verified":
                 raise ModelStoreError(f"既存ファイルがあるため上書きしません: {path.name}") from None
-    except URLError:
+    except HTTPError as exc:
+        if exc.code in (429, 503):
+            # 接続はできているが、配布元が回数制限や混雑で断っている。接続を疑わせず、待つよう伝える
+            raise ModelStoreError(f"配布元が混み合っているため、取得を断られました（HTTP {exc.code}）: {path.name}。"
+                                  "数分待ってから、もう一度「ダウンロード」を押してください。照合済みのファイルは残ります") from None
+        raise ModelStoreError(f"配布元からファイルを受け取れませんでした（HTTP {exc.code}）: {path.name}。"
+                              "時間をおいて、もう一度「ダウンロード」を押してください。照合済みのファイルは残ります") from None
+    except (URLError, TimeoutError, ConnectionError, HTTPException):
+        # 接続後の応答待ちで切れたときは URLError に包まれずに届くので、まとめて通信の失敗として扱う
         raise ModelStoreError(f"通信に失敗しました: {path.name}。{RETRY_HINT}") from None
     finally:
         with suppress(FileNotFoundError):
@@ -283,8 +300,10 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
             raise ModelStoreError(
                 "FAT32などの保存先は4 GB以上のファイルを保存できません。"
                 "モデルの保存先（LLM_HOME）にNTFSまたはexFATを指定してください。")
-        if shutil.disk_usage(anchor).free < needed:
-            raise ModelStoreError(f"共有モデルの保存先に空き容量がありません（必要: {needed:,} バイト）。")
+        free = shutil.disk_usage(anchor).free
+        if free < needed:
+            raise ModelStoreError(f"保存先の空き容量が足りません（必要: 約{format_size(needed)}・{needed:,} バイト、空き: 約{format_size(free)}・{free:,} バイト）。"
+                                  f"{SPACE_HINT}")
     if not needed:
         # Everything was already checked above; nothing was written, so a
         # second full read would only double the time on large models.

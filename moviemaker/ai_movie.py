@@ -1,4 +1,5 @@
 """Run local inference outside Qt, then encode the generated sequence."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,45 @@ def ai_python():
     return sys.executable
 
 
+def _bundle_dir():
+    """配布版（PyInstaller）の展開先。開発時は None。"""
+    meipass = getattr(sys, "_MEIPASS", None)
+    return meipass if getattr(sys, "frozen", False) and meipass else None
+
+
+def without_bundle_paths(env):
+    """子プロセス用の環境から、配布版の同梱フォルダーを指す PATH を除く。"""
+    bundle = _bundle_dir()
+    if bundle and env.get("PATH"):
+        root = os.path.normcase(os.path.abspath(bundle))
+        def inside(entry):
+            path = os.path.normcase(os.path.abspath(entry))
+            return path == root or path.startswith(root.rstrip("\\/") + os.sep)
+        env["PATH"] = os.pathsep.join(e for e in env["PATH"].split(os.pathsep) if e and not inside(e))
+    return env
+
+
+@contextmanager
+def external_launch():
+    """外部の AI 用 Python を起動する間だけ、Windows の DLL 検索先を標準に戻す。
+
+    配布版の起動部は SetDllDirectoryW で同梱フォルダーを DLL 検索先にし、これは子プロセスに
+    引き継がれる。そのままでは AI 用 Python が同梱の Qt 用ランタイム DLL を先に読み、
+    PyTorch などの読み込みに失敗することがある。
+    """
+    bundle = _bundle_dir()
+    if sys.platform != "win32" or not bundle:
+        yield
+        return
+    import ctypes
+    kernel = ctypes.windll.kernel32
+    kernel.SetDllDirectoryW(None)
+    try:
+        yield
+    finally:
+        kernel.SetDllDirectoryW(bundle)
+
+
 def frame_count(engine, seconds, density=4):
     if engine=="ltx":
         if not 1 <= seconds <= 10:
@@ -56,7 +96,7 @@ def needs_interpolation(req, count, context):
 def run_process(args, folder, check, stage, config=None):
     log = folder / "progress.txt"
     error = folder / "error.txt"
-    env = os.environ.copy()
+    env = without_bundle_paths(os.environ.copy())
     if config:
         env.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_XET="1",
                    TOKENIZERS_PARALLELISM="false", HF_HUB_DISABLE_PROGRESS_BARS="1")
@@ -69,8 +109,10 @@ def run_process(args, folder, check, stage, config=None):
             env["HF_HUB_CACHE"] = shared_hub_dir()
     message = ""
     with log.open("wb") as out, error.open("wb") as err, log.open("rb") as lines:
-        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+        with external_launch():
+            proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        with proc:
             try:
                 if config:
                     proc.stdin.write(json.dumps(config).encode() + b"\n")
@@ -95,7 +137,11 @@ def run_process(args, folder, check, stage, config=None):
                     proc.kill()
                     proc.wait()
     if proc.returncode:
-        tail = error.read_text(encoding="utf8", errors="replace")[-600:]
+        full = error.read_text(encoding="utf8", errors="replace")
+        from . import debuglog
+        debuglog.write(f"AI 処理の失敗（終了コード {proc.returncode}）",
+                       "コマンド: " + " ".join(map(str, args)) + "\n" + (message and "案内: " + message + "\n") + full[-20000:])
+        tail = full[-600:]
         raise RuntimeError(message or tail or "AI 処理が中断されました。空きメモリを確認してください。")
 
 
