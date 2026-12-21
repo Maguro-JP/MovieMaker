@@ -1,5 +1,6 @@
 """編集画面の配色と操作項目の並び。"""
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
                                QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
 
@@ -14,6 +15,24 @@ THEMES = {
     "フォレスト": ("10281e", "071b13", "204831", "427758", "f0ffeb", "b8d9c0", "b8ef77", "112410"),
     "レトロ": ("f5ead0", "fffaf0", "e9daba", "b59d74", "28251d", "59503c", "126c66", "ffffff"),
 }
+
+
+# 標準の配色のアクセント（desktop.py の STYLE の「書き出し」ボタンと同じ色）
+STANDARD_ACCENT = "#60e1c9"
+
+
+def apply_link_color(app, theme):
+    """文中のリンク（配布元の利用条件など）を配色のアクセントで描く。
+
+    Qt の既定のリンク色は濃い青で、暗い背景の上ではほとんど読めない。
+    リンクの色はスタイルシートでは変わらないため、アプリのパレットで合わせる。
+    """
+    colors = THEMES.get(theme)
+    color = QColor("#" + colors[6] if colors else STANDARD_ACCENT)
+    palette = app.palette()
+    palette.setColor(QPalette.ColorRole.Link, color)
+    palette.setColor(QPalette.ColorRole.LinkVisited, color)
+    app.setPalette(palette)
 
 
 def stylesheet(base, theme):

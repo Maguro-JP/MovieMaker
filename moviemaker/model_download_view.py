@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import errno
 import threading
 from typing import Callable
 
@@ -28,6 +29,8 @@ class DownloadProfile:
     verified_selection: Callable | None = None
     terms_url: str | None = None
     encoder_source_url: str | None = None
+    # 全ファイルを照合できたあとに続けて出す、次にすること
+    ready_note: str = "AI動画の動作確認はまだです。"
 
 
 def wan_profile():
@@ -91,6 +94,7 @@ def translator_profile():
         model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
         download, verify, "配布元・保存先・通信量を確認しました",
         terms_url=source,
+        ready_note="取得済みの動画モデルに日本語で指示を送ると、自動でこの翻訳モデルを使います。",
     )
 
 
@@ -165,6 +169,7 @@ class Transfer(QThread):
         self.profile = profile or wan_profile()
         self.selecting = selecting
         self.cancel = threading.Event()
+        self.cancelled = False
 
     def run(self):
         try:
@@ -178,11 +183,22 @@ class Transfer(QThread):
                 )
             else:
                 files = self.profile.verify(self.cache, cancel=self.cancel.is_set)
+        except store.ModelDownloadCancelled:
+            self.cancelled = True
+            self.result.emit(None, "")
         except PermissionError as exc:
             # 保存先に書けないとき（管理者だけが書ける場所など）は、OS の文ではなく直し方を出す
             where = exc.filename or self.cache
             self.result.emit(None, f"保存先に書き込めません: {where}\n"
                                    "書き込めるディレクトリを環境変数 LLM_HOME に指定するか、AtelIer の設定でモデルの置き場を選び直してから、もう一度お試しください。")
+        except OSError as exc:
+            # OS の英語の文（[Errno 28] など）をそのまま見せず、何をすればよいかを出す
+            if exc.errno == errno.ENOSPC:
+                self.result.emit(None, f"保存先の空き容量が足りなくなりました。{store.SPACE_HINT}。")
+            else:
+                where = exc.filename or self.cache
+                self.result.emit(None, f"ファイルの読み書きに失敗しました: {where}\n"
+                                       f"保存先のドライブがつながっているか確かめて、もう一度お試しください（エラー番号 {exc.errno}）。")
         except Exception as exc:
             self.result.emit(None, str(exc) or type(exc).__name__)
         else:
@@ -192,7 +208,7 @@ class Transfer(QThread):
 class ModelDownloadView(QDialog):
     def __init__(self, parent=None, *, cache=None, profile=None):
         super().__init__(parent)
-        self.setWindowTitle("動画モデルのダウンロード")
+        self.setWindowTitle("モデルの取得  |  MovieMaker")
         self.resize(560, 335)
         self.profile = profile or wan_profile()
         self.cache = cache if cache is not None else shared_hub_dir()
@@ -206,7 +222,7 @@ class ModelDownloadView(QDialog):
         description = QLabel(self.profile.description)
         description.setWordWrap(True)
         layout.addWidget(description)
-        info = QLabel(f"公式ファイル{self.profile.file_count}点・最大{self.profile.total_bytes / 1e9:.1f} GB\n"
+        info = QLabel(f"公式ファイル{self.profile.file_count}点・最大{store.format_size(self.profile.total_bytes)}\n"
                       f"保存先: {self.profile.snapshot_root(self.cache) if self.cache else '共有フォルダーが未設定'}")
         info.setTextFormat(Qt.TextFormat.PlainText)
         info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -289,7 +305,20 @@ class ModelDownloadView(QDialog):
         self.close_button.setText("閉じる")
         self.close_button.setEnabled(True)
         self.refresh_buttons()
+        if job.cancelled:
+            if job.selecting:
+                self.message.setText("選択を中止しました。")
+            elif job.download:
+                self.message.setText("取得を中止しました。照合済みのファイルは残っています。"
+                                     "もう一度「ダウンロード」を押すと、残りのファイルを取得します。")
+            else:
+                self.message.setText("確認を中止しました。")
+            return
         if error:
+            if job.selecting:
+                # 未取得のまま「このモデルを使う」を押したとき、行き止まりにしない
+                error += ("\n先に同意の欄にチェックを入れて「ダウンロード」で取得してください。"
+                          "取得の途中なら「取得済みを確認」で足りないファイルを確かめられます。")
             self.message.setText(error)
             return
         if job.selecting:
@@ -301,7 +330,8 @@ class ModelDownloadView(QDialog):
             return
         good, expected = files, self.profile.file_count
         if good == expected:
-            self.message.setText(f"{expected}点を照合済みです。AI動画の動作確認はまだです。")
+            follow = "「このモデルを使う」を押すと、チャットでこのモデルを選びます。" if self.profile.verified_selection else ""
+            self.message.setText(f"{expected}点を照合済みです。{follow}{self.profile.ready_note}")
         else:
             self.message.setText(f"{good} / {expected} 点を照合済み。未取得または照合できないファイルがあります。")
 

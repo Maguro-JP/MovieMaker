@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .appearance import ActionOrder, THEMES, stylesheet
+from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
 from .atomic_output import atomic_output, publish_new_file
 from .frames import Frame
@@ -202,6 +202,7 @@ class Editor(QMainWindow):
         self.resize(1160, 760)
         self.setMinimumSize(700, 470)
         self.setStyleSheet(stylesheet(STYLE, self._settings.value("appearance/theme", "標準")))
+        apply_link_color(QApplication.instance(), self._settings.value("appearance/theme", "標準"))
 
         toolbar = self.addToolBar("プロジェクト")
         toolbar.setObjectName("movie-project-toolbar")
@@ -584,6 +585,7 @@ class Editor(QMainWindow):
 
     def _change_theme(self, action):
         self.setStyleSheet(stylesheet(STYLE, action.text()))
+        apply_link_color(QApplication.instance(), action.text())
         self._settings.setValue("appearance/theme", action.text())
 
     def _layout_choices(self):
