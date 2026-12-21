@@ -1723,6 +1723,9 @@ class Editor(QMainWindow):
         else:
             remember_video(self._settings, path)
             self.statusBar().showMessage(f"書き出しました: {path}")
+        if getattr(self, "_close_after_export", False):
+            self._close_after_export = False
+            self.close()
 
     def preview_error(self, error):
         QMessageBox.warning(self, "プレビューを作れません", error)
@@ -1731,6 +1734,12 @@ class Editor(QMainWindow):
         QMessageBox.warning(self, "書き出しできません", error)
 
     def closeEvent(self, event):
+        if self.job is not None and self._instruction_job is None:
+            # 書き出し中に閉じると壊れた動画が残るため、終わるのを待ってから閉じる。
+            self._close_after_export = True
+            self.statusBar().showMessage("書き出しが終わったら、このウィンドウを閉じます。")
+            event.ignore()
+            return
         if self._may_replace():
             if self.conversation.process.processId():
                 self.conversation.process.kill()
