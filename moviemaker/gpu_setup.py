@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel, QPlain
 
 ENV_NAME = "gpu-1.4"  # ai_movie.ai_python() が探す場所と同じ名前
 TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cu128"]
-UV_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
+UV_URL = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip"
 CHECK = ("import torch, onnxruntime, sentencepiece; "
          "from diffusers import LTXConditionPipeline, WanImageToVideoPipeline, LTXImageToVideoPipeline, WanVACEPipeline; "
          "assert torch.cuda.is_available() and torch.cuda.is_bf16_supported()")

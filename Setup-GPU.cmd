@@ -12,7 +12,7 @@ set "UVDIR=%LOCALAPPDATA%\MovieMaker\uv"
 if exist "%UVDIR%\uv.exe" goto with_uv
 echo Python 3.12 was not found. Downloading uv to install a private Python 3.12...
 if not exist "%UVDIR%" mkdir "%UVDIR%" || goto failed
-curl.exe -fL -o "%UVDIR%\uv.zip" https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip || goto failed
+curl.exe -fL -o "%UVDIR%\uv.zip" https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip || goto failed
 tar.exe -xf "%UVDIR%\uv.zip" -C "%UVDIR%" || goto failed
 del "%UVDIR%\uv.zip"
 :with_uv
