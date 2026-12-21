@@ -83,8 +83,26 @@ class Conversation(QObject):
                     self.post("適用できる提案がありません。対象や変更したい項目を具体的に教えてください。")
                 return
         except ValueError:
-            answer = "相談を実行できませんでした。Start-Chat.cmd と脚本モデルの設定を確認してください。"
+            answer = chat_failure_message(err)
         self.post("相談を停止しました。" if self.stopped else "相談（編集なし）  "+answer)
+
+
+_LOG_HINT = "原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。"
+_NETWORK_MARKS = ("ConnectionError", "ConnectTimeout", "ReadTimeout", "LocalEntryNotFoundError",
+                  "OfflineModeIsEnabled", "NameResolutionError", "MaxRetryError")
+
+
+def chat_failure_message(stderr):
+    """相談の子プロセスが失敗したときの案内を、標準エラーの内容から選ぶ。"""
+    if "ModuleNotFoundError" in stderr:
+        return ("相談に使う部品が AI 環境に入っていません。ヘルプメニューの「はじめに・使い方…」から"
+                "GPU の準備をもう一度行ってください。" + _LOG_HINT)
+    if any(mark in stderr for mark in _NETWORK_MARKS):
+        return ("相談用のモデルをダウンロードできませんでした。インターネットにつながっているかを確かめてから、"
+                "もう一度送ってください。" + _LOG_HINT)
+    if "out of memory" in stderr.lower() or "MemoryError" in stderr:
+        return "メモリーが足りず、相談を実行できませんでした。ほかのアプリを閉じてから、もう一度送ってください。" + _LOG_HINT
+    return "相談を実行できませんでした。" + _LOG_HINT
 
 
 def popup(owner, handler, context):
