@@ -172,3 +172,19 @@ class MissingClipMessageTest(unittest.TestCase):
         self.assertIn("素材.mp4", message)
         self.assertIn(str(Path(tmp).resolve()), message)
         self.assertIn("戻して", message)
+
+    def test_lists_every_missing_clip_once(self):
+        import json
+        from dataclasses import asdict
+        from moviemaker.cutting import Clip, Movie
+        with tempfile.TemporaryDirectory() as tmp:
+            clips = [asdict(Clip(path=n, start=0, end=1000, length=1000)) for n in ("一.mp4", "二.mp4", "一.mp4")]
+            path = Path(tmp) / "movie.json"
+            path.write_text(json.dumps({"movie_version": 1, "clips": clips}), encoding="utf8")
+            with self.assertRaises(ValueError) as caught:
+                Movie.load(path)
+        message = str(caught.exception)
+        self.assertIn("2 件", message)
+        self.assertIn("「一.mp4」", message)
+        self.assertIn("「二.mp4」", message)
+        self.assertEqual(message.count("一.mp4"), 1)
