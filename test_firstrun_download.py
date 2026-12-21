@@ -118,6 +118,8 @@ class FirstRunDownloadTest(unittest.TestCase):
         # 配布元の回数制限（HTTP 429）は接続の問題ではない。「接続を確かめて」と言わず、待つよう伝える
         from urllib.error import HTTPError
         refused = HTTPError("https://example.invalid/", 429, "Too Many Requests", {}, None)
+        # 待ち直し（最大 3 回）を使い切ったあとの文を見る。実際には眠らない
+        self.enterContext(patch.object(store, "_sleep", lambda _seconds: None))
         with patch.object(store, "_official_stream", side_effect=refused):
             dialog = self.open()
             self.download(dialog)

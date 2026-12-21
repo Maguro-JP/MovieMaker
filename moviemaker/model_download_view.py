@@ -31,6 +31,8 @@ class DownloadProfile:
     encoder_source_url: str | None = None
     # 全ファイルを照合できたあとに続けて出す、次にすること
     ready_note: str = "AI動画の動作確認はまだです。"
+    # 取得済みかを容量だけで素早く見るための一覧（空なら判定しない）
+    files: tuple = ()
 
 
 def wan_profile():
@@ -50,6 +52,7 @@ def wan_profile():
         snapshot_root=store.snapshot_root,
         download=download,
         verify=verify,
+        files=store.FILES,
     )
 
 
@@ -71,7 +74,8 @@ def ltx_profile():
                            "LTX-2.5とは別の2Bモデルです。参照画像が必要です。Windows GPU生成は未検証です。",
                            ltx.REVISION, ltx.TOTAL_BYTES, len(ltx._FILES), ltx.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
-                           ltx.verified_root, terms, "https://huggingface.co/google/t5-v1_1-xxl")
+                           ltx.verified_root, terms, "https://huggingface.co/google/t5-v1_1-xxl",
+                           files=ltx._FILES)
 
 
 def translator_profile():
@@ -95,6 +99,7 @@ def translator_profile():
         download, verify, "配布元・保存先・通信量を確認しました",
         terms_url=source,
         ready_note="取得済みの動画モデルに日本語で指示を送ると、自動でこの翻訳モデルを使います。",
+        files=model._FILES,
     )
 
 
@@ -115,7 +120,7 @@ def wan21_diffusers_profile():
                            "チャットの文章→動画専用です。参照画像は不要です。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
                            model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
-                           model.verified_root, source)
+                           model.verified_root, source, files=model._FILES)
 
 
 def wan22_diffusers_profile():
@@ -135,7 +140,7 @@ def wan22_diffusers_profile():
                            "チャット用の一式です。参照画像が必要です。日本語入力には別途取得済みの翻訳モデルが必要です。GPU生成は未検証です。",
                            model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
-                           model.verified_root, source)
+                           model.verified_root, source, files=model._FILES)
 
 
 def vace_profile():
@@ -155,7 +160,7 @@ def vace_profile():
                            "チャットのNVIDIA GPU用です。CPU試作には適用されません。参照画像が必要です。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
                            model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
-                           model.verified_root, source)
+                           model.verified_root, source, files=model._FILES)
 
 
 class Transfer(QThread):
@@ -243,7 +248,7 @@ class ModelDownloadView(QDialog):
         self.progress.setRange(0, 0)
         self.progress.hide()
         layout.addWidget(self.progress)
-        self.message = QLabel("取得はボタンを押したときだけ始まります。")
+        self.message = QLabel(self.initial_message())
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
@@ -262,6 +267,23 @@ class ModelDownloadView(QDialog):
             buttons.addWidget(button)
         layout.addLayout(buttons)
         self.refresh_buttons()
+
+    def already_present(self):
+        """全ファイルがそろっているか（容量だけを見る。中身の照合はしない）。"""
+        if not self.cache or not self.profile.files:
+            return False
+        try:
+            root = self.profile.snapshot_root(self.cache)
+        except store.ModelStoreError:
+            return False
+        return store.files_present(root, self.profile.files)
+
+    def initial_message(self):
+        if self.already_present():
+            return (f"取得済みです（公式ファイル{self.profile.file_count}点がそろっています）。"
+                    "もう一度ダウンロードする必要はありません。"
+                    "中身が正しいかは「取得済みを確認」で照合できます。")
+        return "取得はボタンを押したときだけ始まります。"
 
     def refresh_buttons(self):
         available = self.cache is not None and self.worker is None

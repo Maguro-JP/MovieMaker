@@ -11,6 +11,9 @@ from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import tempfile
+import time
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -22,6 +25,13 @@ REPOSITORY = "Comfy-Org/Wan-2.2"
 REVISION = "5df3a4a3ed0628002308022198249dbbbd045d09"
 CHUNK_SIZE = 1024 * 1024
 MAX_RANGE_RETRIES = 2
+# 配布元が混雑（HTTP 429/503）で断ったときに、待ってから取り直す回数と待ち時間（秒）
+BUSY_CODES = (429, 503)
+MAX_BUSY_RETRIES = 3
+BUSY_WAIT_DEFAULT = 10
+BUSY_WAIT_MAX = 60
+_WAIT_SLICE = 0.5
+_sleep = time.sleep
 
 
 RETRY_HINT = "インターネットへの接続を確かめて、もう一度「ダウンロード」を押してください。照合済みのファイルは残ります"
@@ -134,6 +144,21 @@ def _check(root: Path, artifact: ModelFile, cancel=None) -> FileState:
     return FileState(artifact, path, "verified" if okay else "invalid")
 
 
+def files_present(root: Path, files) -> bool:
+    """全ファイルがあり、容量が合っているか。中身（SHA-256）は読まないので速い。
+
+    画面を開いたときの「取得済み／未取得」の表示用。正しさの照合は _check で行う。
+    """
+    try:
+        for artifact in files:
+            info = _location(root, artifact).lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != artifact.size:
+                return False
+    except (OSError, ModelStoreError):
+        return False
+    return True
+
+
 def verify_video_files(cache: str | Path | None = None, *, cancel=None) -> tuple[FileState, ...]:
     """Hash files entirely offline; never creates or removes any path."""
     root = snapshot_root(cache)
@@ -191,6 +216,54 @@ def _official_resume(artifact, start):
     return _request_stream(artifact, start=start)
 
 
+def _retry_after(headers) -> float:
+    """Retry-After（秒数または日時）から待つ秒数を決める。無い・読めないときは既定値。"""
+    raw = (headers.get("Retry-After") if headers is not None else None) or ""
+    raw = raw.strip()
+    wait = None
+    if raw.isdigit():
+        wait = int(raw)
+    elif raw:
+        try:
+            when = parsedate_to_datetime(raw)
+        except (TypeError, ValueError, IndexError):
+            when = None
+        if when is not None:
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            wait = (when - datetime.now(timezone.utc)).total_seconds()
+    if wait is None:
+        wait = BUSY_WAIT_DEFAULT
+    return max(0.0, min(float(wait), BUSY_WAIT_MAX))
+
+
+def _wait(seconds, cancel):
+    """少しずつ眠り、そのたびに中止を確かめる（待っている間も「中止」が効くように）。"""
+    left = seconds
+    while left > 0:
+        _cancelled(cancel)
+        step = min(_WAIT_SLICE, left)
+        _sleep(step)
+        left -= step
+    _cancelled(cancel)
+
+
+def _open_busy_aware(open_stream, cancel):
+    """配布元が混雑で断ったら（429/503）、Retry-After だけ待って最大 MAX_BUSY_RETRIES 回取り直す。"""
+    busy = 0
+    while True:
+        try:
+            return open_stream()
+        except HTTPError as exc:
+            if exc.code not in BUSY_CODES or busy >= MAX_BUSY_RETRIES:
+                raise
+            wait = _retry_after(exc.headers)
+            with suppress(Exception):
+                exc.close()
+            busy += 1
+            _wait(wait, cancel)
+
+
 def _incoming(src):
     try:
         return src.read(CHUNK_SIZE), False
@@ -215,7 +288,10 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
         with os.fdopen(fd, "wb") as dst:
             while True:
                 _cancelled(cancel)
-                with (opener(artifact) if ranges == 0 else resume(artifact, count)) as src:
+                first, start = ranges == 0, count
+                stream = _open_busy_aware(
+                    (lambda: opener(artifact)) if first else (lambda: resume(artifact, start)), cancel)
+                with stream as src:
                     while True:
                         _cancelled(cancel)
                         chunk, interrupted = _incoming(src)
@@ -321,7 +397,8 @@ def download_video_files(*, confirmed_revision: str, cache: str | Path | None = 
                          progress=None, cancel=None) -> tuple[FileState, ...]:
     """Explicitly download only this manifest; nothing is fetched at import
     time. If a transfer is interrupted, the missing part is resumed with
-    Range requests, up to MAX_RANGE_RETRIES automatic retries."""
+    Range requests, up to MAX_RANGE_RETRIES automatic retries. When the hub
+    answers 429/503, it waits (Retry-After) and retries up to MAX_BUSY_RETRIES."""
     if confirmed_revision != REVISION:
         raise ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
     return _install(snapshot_root(cache), FILES, _official_stream, progress, cancel, resume=_official_resume)

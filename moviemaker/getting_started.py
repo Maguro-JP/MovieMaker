@@ -45,13 +45,57 @@ def gpu_ready():
     return True, "準備済みです。"
 
 
+# 「はじめに」の 2 段目で取得済みかを見る、チャットで使える動画モデル（表示名, モジュール名）
+VIDEO_MODELS = (
+    ("Wan 2.1 T2V 1.3B", "wan21_model_store"),
+    ("Wan 2.2 TI2V 5B", "wan22_model_store"),
+    ("Wan VACE 1.3B", "vace_model_store"),
+    ("LTX-Video 0.9.5", "ltx_model_store"),
+)
+
+
+def _present(module, cache):
+    """モデルのファイルがそろっているか。ファイルの有無と容量だけで決める（中身は読まない）。"""
+    from . import video_model_store as store
+    try:
+        root = module.snapshot_root(cache)
+    except store.ModelStoreError:
+        return False
+    return store.files_present(root, module._FILES)
+
+
+def video_model_status(cache=None):
+    """2 段目に出す文。cache を省くと共有の保存先を見る。"""
+    import importlib
+    from .model_paths import shared_hub_dir
+    cache = cache if cache is not None else shared_hub_dir()
+    if not cache:
+        return "未取得: モデルの保存先が決まっていません。下のボタンから取得すると保存先も確かめられます。"
+    have = [name for name, module in VIDEO_MODELS
+            if _present(importlib.import_module(f"{__package__}.{module}"), cache)]
+    if have:
+        return "取得済み: " + "、".join(have)
+    return "未取得: 動画モデルはまだありません。下のボタンから取得してください。"
+
+
+def translator_status(cache=None):
+    """3 段目に出す文。cache を省くと共有の保存先を見る。"""
+    from . import translator_model_store
+    from .model_paths import shared_hub_dir
+    cache = cache if cache is not None else shared_hub_dir()
+    if cache and _present(translator_model_store, cache):
+        return "取得済み: 日本語の指示をそのまま使えます。"
+    return "未取得: 日本語で指示を書くなら、下のボタンから取得してください。"
+
+
 def should_show(settings):
     return not settings.value(SETTING, False, type=bool)
 
 
 class GettingStarted(QDialog):
-    def __init__(self, parent=None, *, open_models=None, open_translator=None):
+    def __init__(self, parent=None, *, open_models=None, open_translator=None, cache=None):
         super().__init__(parent)
+        self._cache = cache
         self.setWindowTitle("はじめに  |  MovieMaker")
         self.resize(640, 680)
         self._open_models = open_models
@@ -75,17 +119,19 @@ class GettingStarted(QDialog):
             self.gpu_button.setToolTip("Windows 版だけで使えます。")
         self._buttons(root, self.gpu_button)
 
-        self._step(root, "2. 動画モデルを取得",
+        self.model_status = self._step(root, "2. 動画モデルを取得",
                    "おすすめは「Wan 2.1 T2V 1.3B」です。文章だけで動画を作れ、資料絵は要りません。"
-                   "取得は同意してからだけ始まり、途中で止めても確認済みのファイルは残ります。")
+                   "取得は同意してからだけ始まり、途中で止めても確認済みのファイルは残ります。",
+                   video_model_status(cache))
         self.model_button = QPushButton("動画モデルを選んで取得…", objectName="export")
-        self.model_button.clicked.connect(lambda: self._open_models and self._open_models(RECOMMENDED_MODEL))
+        self.model_button.clicked.connect(self.open_models)
         self._buttons(root, self.model_button)
 
-        self._step(root, "3. 日本語の翻訳モデルを取得",
-                   "日本語で書いた指示を動画モデルに渡すために使います。英語で書くなら要りません。")
+        self.translator_status = self._step(root, "3. 日本語の翻訳モデルを取得",
+                   "日本語で書いた指示を動画モデルに渡すために使います。英語で書くなら要りません。",
+                   translator_status(cache))
         self.translator_button = QPushButton("翻訳モデルを取得…")
-        self.translator_button.clicked.connect(lambda: self._open_translator and self._open_translator())
+        self.translator_button.clicked.connect(self.open_translator)
         self._buttons(root, self.translator_button)
 
         self._step(root, "4. 使い方", USAGE)
@@ -110,6 +156,21 @@ class GettingStarted(QDialog):
         label.setTextFormat(Qt.TextFormat.PlainText)
         root.addWidget(label)
         return label
+
+    def refresh_models(self):
+        """取得の画面から戻ったときに、取得済み／未取得の表示を今の状態に合わせる。"""
+        self.model_status.setText(video_model_status(self._cache))
+        self.translator_status.setText(translator_status(self._cache))
+
+    def open_models(self):
+        if self._open_models:
+            self._open_models(RECOMMENDED_MODEL)
+            self.refresh_models()
+
+    def open_translator(self):
+        if self._open_translator:
+            self._open_translator()
+            self.refresh_models()
 
     def _buttons(self, root, *buttons):
         row = QHBoxLayout()
