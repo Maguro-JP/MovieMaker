@@ -188,3 +188,30 @@ class MissingClipMessageTest(unittest.TestCase):
         self.assertIn("「一.mp4」", message)
         self.assertIn("「二.mp4」", message)
         self.assertEqual(message.count("一.mp4"), 1)
+
+
+class OutputSettingMessageTest(unittest.TestCase):
+    def load_with(self, **fields):
+        import json
+        from moviemaker.cutting import Movie
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "movie.json"
+            path.write_text(json.dumps({"movie_version": 1, "clips": [], **fields}), encoding="utf8")
+            with self.assertRaises(ValueError) as caught:
+                Movie.load(path)
+        return str(caught.exception)
+
+    def test_bad_fps_names_value_and_range(self):
+        message = self.load_with(fps=500)
+        self.assertIn("フレームレート", message)
+        self.assertIn("500", message)
+        self.assertIn("1〜120", message)
+
+    def test_bad_music_level_names_value_and_range(self):
+        message = self.load_with(level=150)
+        self.assertIn("音量", message)
+        self.assertIn("150", message)
+        self.assertIn("0〜100", message)
+
+    def test_text_music_level_is_reported_not_crashing(self):
+        self.assertIn("音量", self.load_with(level="大"))
