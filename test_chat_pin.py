@@ -1,0 +1,26 @@
+import os
+import unittest
+from unittest import mock
+
+from moviemaker import chat_worker
+
+
+class ChatPinTest(unittest.TestCase):
+    def test_default_model_is_pinned(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MOVIEMAKER_WRITER", None)
+            name, pin = chat_worker.model_source()
+        self.assertEqual(name, "Qwen/Qwen3-0.6B")
+        self.assertEqual(len(pin["revision"]), 40)
+
+    def test_user_model_is_not_pinned(self):
+        with mock.patch.dict(os.environ, {"MOVIEMAKER_WRITER": r"C:\models\mine"}):
+            self.assertEqual(chat_worker.model_source(), (r"C:\models\mine", {}))
+
+    def test_empty_env_falls_back_to_default(self):
+        with mock.patch.dict(os.environ, {"MOVIEMAKER_WRITER": ""}):
+            self.assertEqual(chat_worker.model_source()[0], "Qwen/Qwen3-0.6B")
+
+
+if __name__ == "__main__":
+    unittest.main()
