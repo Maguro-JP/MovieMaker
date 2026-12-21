@@ -48,6 +48,8 @@ class Conversation(QObject):
             history = {"messages":history}
         from PySide6.QtCore import QProcessEnvironment
         env = QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONIOENCODING", "utf-8")  # 相談のエラーをログで読めるようにする。
+        env.insert("PYTHONUTF8", "1")
         env.insert("PATH", without_bundle_paths({"PATH": env.value("PATH")})["PATH"])
         self.process.setProcessEnvironment(env)
         with external_launch():

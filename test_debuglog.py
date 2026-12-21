@@ -25,6 +25,17 @@ class DebugLogTest(unittest.TestCase):
         self.assertIn("Traceback", text)  # 画面に出す 600 文字では切れる先頭も残る
         self.assertIn("RealCause: torch DLL", text)
 
+    def test_child_python_writes_japanese_errors_as_utf8(self):
+        from moviemaker import ai_movie, debuglog
+        folder = Path(self.dir.name) / "work2"
+        folder.mkdir()
+        code = "import sys; print('動画の生成に失敗', file=sys.stderr); sys.exit(1)"
+        with mock.patch.dict(os.environ, {"PYTHONIOENCODING": "cp932"}):
+            with self.assertRaises(RuntimeError) as caught:
+                ai_movie.run_process([sys.executable, "-c", code], folder, lambda: None, lambda *a: None)
+        self.assertIn("動画の生成に失敗", str(caught.exception))
+        self.assertIn("動画の生成に失敗", debuglog.log_file().read_text(encoding="utf-8"))
+
     def test_uncaught_exception_is_logged_and_unwritable_dir_is_harmless(self):
         from moviemaker import debuglog
         old = sys.excepthook

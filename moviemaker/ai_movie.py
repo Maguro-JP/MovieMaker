@@ -97,6 +97,10 @@ def run_process(args, folder, check, stage, config=None):
     log = folder / "progress.txt"
     error = folder / "error.txt"
     env = without_bundle_paths(os.environ.copy())
+    # Windows の子 Python は既定で cp932 で書くため、親が UTF-8 で読むと
+    # エラー文とログの日本語が化ける。子の入出力を UTF-8 にそろえる。
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     if config:
         env.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_XET="1",
                    TOKENIZERS_PARALLELISM="false", HF_HUB_DISABLE_PROGRESS_BARS="1")
