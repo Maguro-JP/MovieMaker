@@ -117,10 +117,19 @@ def audio(data):
         save(item["path"], sound)
 
 
+def failure_text(exc):
+    """失敗を利用者向けの日本語にする。AI 生成と同じ判定（ネットワーク、容量、メモリー）を使う。"""
+    try:
+        from generate_ai import friendly_error
+    except ImportError:
+        from moviemaker.generate_ai import friendly_error
+    return friendly_error(exc) or str(exc)[:700] or type(exc).__name__
+
+
 if __name__ == "__main__":
     try:
         data = json.loads(sys.stdin.buffer.readline())
         (scenario if data["task"] == "scenario" else audio)(data)
     except Exception as exc:
-        print(json.dumps(["エラー", str(exc)[:700] or type(exc).__name__]), flush=True)
+        print(json.dumps(["エラー", failure_text(exc)]), flush=True)
         sys.exit(1)
