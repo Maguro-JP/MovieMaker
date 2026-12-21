@@ -6,7 +6,8 @@ set "MOVIEMAKER_AI_PYTHON=%CD%\.venv-wan22\Scripts\python.exe"
 where nvidia-smi >nul 2>&1
 if errorlevel 1 goto failed
 if not exist "%MOVIEMAKER_AI_PYTHON%" (
-  py -3.12 -m venv .venv-wan22
+  call "%~dp0Find-Python.cmd" || goto failed
+  call "%%PY312%%" -m venv .venv-wan22
   if errorlevel 1 goto failed
 )
 "%MOVIEMAKER_AI_PYTHON%" -c "import torch, PySide6, imageio_ffmpeg, onnxruntime, sentencepiece; from diffusers import WanImageToVideoPipeline" >nul 2>&1
@@ -29,7 +30,7 @@ if /i "%~1"=="test" (
 )
 if not errorlevel 1 exit /b 0
 :failed
-echo Check the log above, Python 3.12, BF16 NVIDIA GPU and CUDA 12.8 driver support.
+echo Check the log above, the internet connection, BF16 NVIDIA GPU and CUDA 12.8 driver support.
 pause
 exit /b 1
 :missing

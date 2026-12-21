@@ -3,7 +3,8 @@ setlocal
 cd /d "%~dp0"
 set "MOVIEMAKER_AI_PYTHON=%CD%\.venv-local\Scripts\python.exe"
 if not exist "%MOVIEMAKER_AI_PYTHON%" (
-  py -3.12 -m venv .venv-local
+  call "%~dp0Find-Python.cmd" || goto failed
+  call "%%PY312%%" -m venv .venv-local
   if errorlevel 1 goto failed
 )
 "%MOVIEMAKER_AI_PYTHON%" -c "import PySide6, imageio_ffmpeg, numpy, PIL, onnxruntime, huggingface_hub" >nul 2>&1
@@ -25,6 +26,6 @@ if /i "%~1"=="test" (
 )
 if not errorlevel 1 exit /b 0
 :failed
-echo Check Python 3.12 and the setup log above.
+echo Check the setup log above and the internet connection.
 pause
 exit /b 1

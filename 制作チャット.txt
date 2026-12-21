@@ -1,6 +1,6 @@
 MovieMaker  ｜  制作チャット
 
-Windows で ZIP を展開し、Python 3.12 を用意して Start-Chat.cmd を起動します。
+Windows で ZIP を展開し、Start-Chat.cmd を起動します。
 初回はライブラリの取得にネット接続が必要です。
 
 ■ 手持ちの動画を直す
