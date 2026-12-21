@@ -149,17 +149,33 @@ class ExportJob(QThread):
 
     def run(self):
         try:
-            frames = load_original_frames(self.project.frame_paths)
+            frames = self._load_frames()
             atomic_output(self.destination, lambda tmp: make_from_keyframes(
                 frames, tmp, fps=self.project.fps, segment_seconds=self.project.segment_seconds,
                 transitions=self.project.transitions,
                 # 画面に配置した元絵をゲイン補正で塗り替えない。
                 flicker_fix=False,
             ), suffix=".mp4", publish=publish_new_file)
+        except FileExistsError as exc:
+            # 上書きしない旨の説明は atomic_output が日本語で用意している。
+            self.outcome.emit("", str(exc))
+        except OSError as exc:
+            # 英語の OS エラーや一時ファイル名ではなく、保存先と次の一手を伝える。
+            self.outcome.emit("", save_error_message(self.destination, exc))
         except Exception as exc:
             self.outcome.emit("", str(exc) or type(exc).__name__)
         else:
             self.outcome.emit(self.destination, "")
+
+    def _load_frames(self):
+        """素材を読む。追加後に移動・削除された素材は、その名前と直し方を伝える。"""
+        try:
+            return load_original_frames(self.project.frame_paths)
+        except OSError as exc:
+            missing = exc.filename if exc.filename in self.project.frame_paths else None
+            if missing is None:
+                raise
+            raise ValueError(unreadable_frame_message(missing)) from exc
 
 
 def _label(text: str, name: str = "") -> QLabel:
@@ -180,6 +196,7 @@ class Editor(QMainWindow):
     _LAYOUT_KEY = "workspace/docks-v1"
     _LAYOUT_VERSION = 1
     _DENSITY_KEY = "workspace/compact-timeline"
+    _GEOMETRY_KEY = "workspace/window-geometry"
 
     def __init__(self, settings=None):
         super().__init__()
@@ -199,6 +216,11 @@ class Editor(QMainWindow):
         self._syncing = False
         self._picture = QPixmap()
         self._created_preview = QPixmap()
+        # タイムライン編集の取り消し用。編集前の状態（素材・区間・fps・選択位置）を積む。
+        self._undo_stack = []
+        self._redo_stack = []
+        self._undo_key = None
+        self._fps_before = 24
         self.resize(1160, 760)
         self.setMinimumSize(700, 470)
         self.setStyleSheet(stylesheet(STYLE, self._settings.value("appearance/theme", "標準")))
@@ -236,6 +258,17 @@ class Editor(QMainWindow):
         project_menu.addActions([self.import_action, self.atelier_action])
         project_menu.addSeparator()
         self.video_folder_action = project_menu.addAction("動画の既定の保存先…", self.choose_video_folder)
+        edit_menu = self.menuBar().addMenu("編集")
+        self.undo_action = QAction("元に戻す", self)
+        self.undo_action.setShortcut(QKeySequence.StandardKey.Undo)
+        self.undo_action.triggered.connect(self.undo)
+        self.redo_action = QAction("やり直す", self)
+        self.redo_action.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        self.redo_action.triggered.connect(self.redo)
+        for action in (self.undo_action, self.redo_action):
+            action.setEnabled(False)
+            self.addAction(action)
+            edit_menu.addAction(action)
         window_menu = self.menuBar().addMenu("ウィンドウ")
         help_menu = self.menuBar().addMenu("ヘルプ")
         self.guide_action = help_menu.addAction("はじめに・使い方…")
@@ -549,6 +582,10 @@ class Editor(QMainWindow):
         window_menu.addAction("省スペース表示", self._compact_workspace)
         window_menu.addAction("欄の配置を初期化", self._reset_workspace)
         self._appearance_menu(toolbar, project_menu)
+        # 窓の大きさと位置を先に戻す。欄の幅は窓の大きさを前提に保存されているため。
+        geometry = self._settings.value(self._GEOMETRY_KEY, QByteArray())
+        if isinstance(geometry, QByteArray) and not geometry.isEmpty():
+            self.restoreGeometry(geometry)
         state = self._settings.value(self._LAYOUT_KEY, QByteArray())
         if not isinstance(state, QByteArray) or not state or not self.restoreState(state, self._LAYOUT_VERSION):
             QTimer.singleShot(0, self._reset_workspace)
@@ -1111,7 +1148,58 @@ class Editor(QMainWindow):
         self.fps.blockSignals(True)
         self.fps.setValue(project.fps)
         self.fps.blockSignals(False)
+        self._fps_before = project.fps
+        # 別のプロジェクトに切り替えたら、前の作品の取り消し履歴は使わない。
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._undo_key = None
+        self._update_undo_actions()
         self.refresh(0)
+
+    def _snapshot(self):
+        return (self.paths.copy(), [Segment(x.seconds, x.transition) for x in self.segments],
+                self._fps_before, self.timeline.currentRow())
+
+    def _remember(self, key=None):
+        """編集の直前に呼ぶ。同じ欄の続けての変更（数値の連続入力など）は 1 回分にまとめる。"""
+        if key is not None and key == self._undo_key and not self._redo_stack:
+            return
+        self._undo_stack.append(self._snapshot())
+        del self._undo_stack[:-100]
+        self._redo_stack.clear()
+        self._undo_key = key
+        self._update_undo_actions()
+
+    def _update_undo_actions(self):
+        self.undo_action.setEnabled(bool(self._undo_stack))
+        self.redo_action.setEnabled(bool(self._redo_stack))
+
+    def _restore(self, snapshot):
+        paths, segments, fps, row = snapshot
+        self.paths = paths.copy()
+        self.segments = [Segment(x.seconds, x.transition) for x in segments]
+        self.fps.blockSignals(True)
+        self.fps.setValue(fps)
+        self.fps.blockSignals(False)
+        self._fps_before = fps
+        self._undo_key = None
+        self._dirty()
+        self.refresh(row)
+        self._update_undo_actions()
+
+    def undo(self):
+        if not self._undo_stack or self.job is not None:
+            return
+        self._redo_stack.append(self._snapshot())
+        self._restore(self._undo_stack.pop())
+        self.statusBar().showMessage("元に戻しました。")
+
+    def redo(self):
+        if not self._redo_stack or self.job is not None:
+            return
+        self._undo_stack.append(self._snapshot())
+        self._restore(self._redo_stack.pop())
+        self.statusBar().showMessage("やり直しました。")
 
     def load_from(self, path: str):
         project = load_project(path, allow_incomplete=True)
@@ -1181,6 +1269,7 @@ class Editor(QMainWindow):
             validated.append(path)
         if not validated:
             return
+        self._remember()
         first = len(self.paths)
         for path in validated:
             if self.paths:
@@ -1220,6 +1309,8 @@ class Editor(QMainWindow):
     def select(self, row):
         if self._syncing:
             return
+        # 別の区間を選んだら、次の数値変更は新しい取り消し 1 回分として扱う。
+        self._undo_key = None
         self._syncing = True
         self.assets.setCurrentRow(row)
         self.timeline.setCurrentRow(row)
@@ -1272,6 +1363,9 @@ class Editor(QMainWindow):
         if not self._syncing and 0 <= row < len(self.segments) and self.transition.currentData():
             transition = self.transition.currentData()
             duration = self.segments[row].seconds if self.sender() is self.transition else self.seconds.value()
+            if self.segments[row] == Segment(duration, transition):
+                return
+            self._remember(("segment", row, self.sender() is self.transition))
             self.segments[row] = Segment(duration, transition)
             self.seconds.setEnabled(transition != "cut")
             self._dirty()
@@ -1286,6 +1380,8 @@ class Editor(QMainWindow):
 
     def change_fps(self, _value):
         if not self._syncing:
+            self._remember("fps")
+            self._fps_before = self.fps.value()
             self._update_timeline_meta()
             self._dirty()
 
@@ -1294,6 +1390,7 @@ class Editor(QMainWindow):
         dest = row + delta
         if row < 0 or not 0 <= dest < len(self.paths):
             return
+        self._remember()
         # 区間設定は以前の編集画面と同じくタイムライン上の位置に属する。
         self.paths[row], self.paths[dest] = self.paths[dest], self.paths[row]
         self._dirty()
@@ -1303,6 +1400,7 @@ class Editor(QMainWindow):
         row = self.timeline.currentRow()
         if row < 0:
             return
+        self._remember()
         self.paths.pop(row)
         if self.segments:
             self.segments.pop(min(row, len(self.segments) - 1))
@@ -1633,6 +1731,7 @@ class Editor(QMainWindow):
                 self.conversation.process.waitForFinished(1500)
             if self._preview_dialog is not None:
                 self._preview_dialog.reject()
+            self._settings.setValue(self._GEOMETRY_KEY, self.saveGeometry())
             self._settings.setValue(self._LAYOUT_KEY, self.saveState(self._LAYOUT_VERSION))
             self._settings.setValue(self._DENSITY_KEY, self.timeline.minimumHeight() == 96)
             event.accept()

@@ -15,3 +15,13 @@ class SetupScriptTest(unittest.TestCase):
         write = next(i for i, line in enumerate(SCRIPT) if line.startswith("echo OK>") and "\\ready" in line)
         last_check = max(i for i, line in enumerate(SCRIPT) if "goto failed" in line)
         self.assertGreater(write, last_check)
+
+
+    def test_python_312_is_not_a_prerequisite(self):
+        text = "\n".join(SCRIPT)
+        self.assertIn("goto with_py", text)
+        self.assertIn("uv-x86_64-pc-windows-msvc.zip", text)
+        self.assertRegex(text, r'uv\.exe" venv --seed --python 3\.12 .*--allow-existing "%ENVROOT%"')
+        self.assertNotIn("Requires Python 3.12", text)
+        venv_lines = [l for l in SCRIPT if " venv " in l]
+        self.assertTrue(all("goto failed" in l for l in venv_lines))
