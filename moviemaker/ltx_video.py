@@ -2,6 +2,10 @@
 import os
 from pathlib import Path
 
+# ltx_model_store と同じ版に固定する。上流の更新で中身が変わり、生成が壊れるのを防ぐ。
+HUB_REPOSITORY = "Lightricks/LTX-Video-0.9.5"
+HUB_REVISION = "e58e28c39631af4d1468ee57a853764e11c1d37e"
+
 
 def inputs(image, config):
     if not config.get("anchor"):
@@ -32,8 +36,9 @@ def infer(config,image,prompt,stage):
         raise ValueError("MOVIEMAKER_LTX に Diffusers 形式のフォルダーを指定してください。")
     stage("LTX-Video","モデルを準備しています")
     pipe = Pipeline.from_pretrained(
-        local or "Lightricks/LTX-Video", torch_dtype=torch.bfloat16,
-        use_safetensors=True,local_files_only=bool(local))
+        local or HUB_REPOSITORY, torch_dtype=torch.bfloat16,
+        use_safetensors=True,local_files_only=bool(local),
+        **({} if local else {"revision": HUB_REVISION}))
     pipe.enable_model_cpu_offload()
     pipe.vae.enable_tiling()
     pipe.set_progress_bar_config(disable=True)
