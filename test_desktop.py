@@ -540,6 +540,7 @@ class TestDesktop(unittest.TestCase):
         w.instructions.prompt.setPlainText(PROMPT)
         w.instructions.seconds.setValue(1)
         w.instructions.fps.setValue(8)
+        w.instructions.select_canvas((320, 180))
         dest = self.root / "指示結果.mp4"
         stages = []
         launched = w.start_instruction

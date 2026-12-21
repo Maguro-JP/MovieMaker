@@ -80,6 +80,18 @@ def _pick_color(instruction: str, default: tuple[int, int, int]) -> tuple[int, i
     return default
 
 
+def _shade_ellipse(frame: Frame, cx: float, cy: float, rx: float, ry: float,
+                   darkest: float) -> None:
+    """Darken an ellipse, strongest at the centre (darkest = kept brightness)."""
+    for y in range(max(0, int(cy - ry)), min(frame.height, int(cy + ry) + 1)):
+        for x in range(max(0, int(cx - rx)), min(frame.width, int(cx + rx) + 1)):
+            d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
+            if d < 1:
+                keep = darkest + (1 - darkest) * d
+                r, g, b = frame.pixel(x, y)
+                frame.set_pixel(x, y, (int(r * keep), int(g * keep), int(b * keep)))
+
+
 def _scene(instruction: str, width: int, height: int, phase: float) -> Frame:
     """指示の言葉から場面を描く。phase は 0→1 の進行度。"""
     frame = solid(width, height, (255, 255, 255))
@@ -116,7 +128,10 @@ def _scene(instruction: str, width: int, height: int, phase: float) -> Frame:
     if not night:
         cloud_y = height * 0.16
         drift = (phase - 0.5) * width * 0.06
-        for cx, cy, s in ((0.25, cloud_y, 1.0), (0.6, cloud_y * 0.6, 0.7)):
+        # Cloud puffs were sized in pixels for a 180-pixel-tall canvas; scale
+        # them with the canvas so they stay in proportion at 720p and 1080p.
+        k = height / 180
+        for cx, cy, s in ((0.25, cloud_y, k), (0.6, cloud_y * 0.6, 0.7 * k)):
             for ox, oy, r in ((-14, 0, 10), (0, -5, 13), (14, 0, 10)):
                 fill_circle(frame, width * cx + drift + ox * s, cy + oy * s,
                             max(3, int(r * s)), (255, 255, 255))
@@ -134,6 +149,11 @@ def _scene(instruction: str, width: int, height: int, phase: float) -> Frame:
         r = max(5, height // 11)
         bounce = abs(math.sin(phase * math.pi * 2)) * height * 0.18
         cy = ground_top - r - bounce
+        # A soft contact shadow ties the ball to the ground; it shrinks and
+        # fades as the ball rises.
+        lift = bounce / max(1.0, height * 0.18)
+        _shade_ellipse(frame, cx, ground_top + max(1, r * 0.12), r * (1.0 - 0.4 * lift),
+                       max(1.0, r * 0.22 * (1.0 - 0.4 * lift)), 0.55 + 0.3 * lift)
         fill_circle(frame, cx, cy, r, color)
         fill_circle(frame, cx - r * 0.3, cy - r * 0.3, max(2, int(r * 0.35)),
                     (255, 255, 255))

@@ -43,7 +43,7 @@ class AIInterfaceTest(unittest.TestCase):
 
     def test_ai_ignores_previous_reference_and_preserves_it_on_return(self):
         form = Instructions()
-        form.canvas.setCurrentIndex(3)
+        self.assertTrue(form.select_canvas((640, 360)))
         with patch.object(QFileDialog, "getOpenFileName", return_value=("ref.png", "")):
             form.choose_source()
         form.engine.setCurrentIndex(1)

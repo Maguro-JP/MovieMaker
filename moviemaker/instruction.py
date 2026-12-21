@@ -197,16 +197,18 @@ class Instructions(QWidget):
         self.fps = QSpinBox()
         self.fps.setAccessibleName("動画のフレームレート")
         self.fps.setRange(8, 30)
-        self.fps.setValue(12)
+        self.fps.setValue(24)
         self.fps.setSuffix(" fps")
         timing.addWidget(QLabel("長さ"), 0, 0)
         timing.addWidget(self.seconds, 0, 1)
         timing.addWidget(QLabel("fps"), 1, 0)
         timing.addWidget(self.fps, 1, 1)
         self.canvas = QComboBox()
-        for title, size in (("横  320 × 180", (320, 180)), ("縦  180 × 320", (180, 320)),
-                            ("正方形  320 × 320", (320, 320)), ("横  640 × 360", (640, 360)),
-                            ("縦  360 × 640", (360, 640))):
+        for title, size in (("横  1280 × 720", (1280, 720)), ("縦  720 × 1280", (720, 1280)),
+                            ("正方形  1080 × 1080", (1080, 1080)), ("横  1920 × 1080", (1920, 1080)),
+                            ("横  640 × 360", (640, 360)), ("縦  360 × 640", (360, 640)),
+                            ("横  320 × 180", (320, 180)), ("縦  180 × 320", (180, 320)),
+                            ("正方形  320 × 320", (320, 320))):
             self.canvas.addItem(title, size)
         self.quality = QComboBox()
         for title, preset in (("標準", "standard"), ("容量優先", "fast"), ("高画質", "high")):
@@ -295,6 +297,14 @@ class Instructions(QWidget):
                 if widget.itemData(i) == (tuple(value) if isinstance(value, list) else value):
                     widget.setCurrentIndex(i)
                     break
+
+    def select_canvas(self, size):
+        """Select a canvas by (width, height); returns False if it is not offered."""
+        for i in range(self.canvas.count()):
+            if self.canvas.itemData(i) == tuple(size):
+                self.canvas.setCurrentIndex(i)
+                return True
+        return False
 
     def _engine_changed(self):
         engine = self.engine.currentData()
@@ -391,6 +401,6 @@ class Instructions(QWidget):
             engine = self.engine.currentData()
             self.requested.emit(Request(prompt, self.reference if engine == "simple" else None,
                                         self.seconds.value(), self.fps.value(), path,
-                                        self.canvas.currentData() or (320, 180), self.quality.currentData(),
+                                        self.canvas.currentData() or (1280, 720), self.quality.currentData(),
                                         engine, self.seed.value(), self.motion.currentData(),
                                         self.density.currentData()))
