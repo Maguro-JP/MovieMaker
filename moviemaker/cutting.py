@@ -106,8 +106,12 @@ class Movie:
             data["music"] = str(folder / data["music"])
         movie = cls(**data)
         dimensions(movie.size)
-        if type(movie.fps) not in (int,float) or not 1 <= movie.fps <= 120 or not 0 <= movie.level <= 100:
-            raise ValueError("出力設定が不正です。")
+        if type(movie.fps) not in (int,float) or not 1 <= movie.fps <= 120:
+            raise ValueError(f"プロジェクトのフレームレート（いまは {movie.fps!r}）が使えません。"
+                             "1〜120 の数にしてください。テキストエディターで fps の値を直すか、新しく作り直してください。")
+        if type(movie.level) not in (int,float) or not 0 <= movie.level <= 100:
+            raise ValueError(f"プロジェクトの BGM の音量（いまは {movie.level!r}）が使えません。"
+                             "0〜100 の数にしてください。テキストエディターで level の値を直すか、新しく作り直してください。")
         if movie.music and not Path(movie.music).is_file():
             raise ValueError(f"BGM のファイル「{Path(movie.music).name}」が見つかりません（探した場所: {Path(movie.music).parent}）。プロジェクトと同じフォルダーに BGM を戻すか、BGM を選び直してください。")
         missing = list(dict.fromkeys(Path(c.path) for c in movie.clips if not Path(c.path).is_file()))
