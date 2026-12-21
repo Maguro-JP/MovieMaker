@@ -64,13 +64,30 @@ def configure_worker(config, env, cache=None, *, check=lambda: None):
     env["MOVIEMAKER_TRANSLATOR_LOCAL_ONLY"] = "1"
     if env.get("MOVIEMAKER_TRANSLATOR"):
         return
-    raw = cache if cache is not None else store.shared_hub_dir()
-    if not raw:
-        return  # existing Hugging Face cache only
-    root = snapshot_root(raw)
-    if not root.exists() and not root.is_symlink():
-        return
     def cancelled():
         check()
         return False
-    env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(raw, cancel=cancelled))
+    raw = cache if cache is not None else store.shared_hub_dir()
+    if raw:
+        root = snapshot_root(raw)
+        if root.exists() or root.is_symlink():
+            env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(raw, cancel=cancelled))
+            return
+    # The selected video model may still live under the previous model folder.
+    # Use a pack beside it only when every file verifies; otherwise keep the
+    # worker's usual guidance message.
+    video = config.get("model_path")
+    if not video:
+        return
+    parents = Path(video).expanduser().resolve().parents
+    if len(parents) < 3:
+        return
+    old = parents[2]
+    if raw and old == Path(raw).expanduser().resolve():
+        return
+    try:
+        env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(old, cancel=cancelled))
+    except store.ModelDownloadCancelled:
+        raise
+    except store.ModelStoreError:
+        return

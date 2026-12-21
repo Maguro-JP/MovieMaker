@@ -105,6 +105,58 @@ class TranslatorModelStoreTest(TestCase):
         with self.assertRaises(store.ModelStoreError):
             model.configure_worker(c, {}, self.cache)
 
+    def _pack_under(self, cache):
+        with patch.object(model, "_open", side_effect=self.open_fixture):
+            return model.download(confirmed_revision=model.REVISION, cache=cache)
+
+    def _issue72_config(self, video_cache):
+        # The selected video model stays under the folder it was downloaded to.
+        video = Path(video_cache) / "moviemaker-video" / "Wan-AI--Wan" / "rev"
+        return {"prompt": "一度まばたき", "model_profile": "wan21-diffusers",
+                "model_path": str(video)}
+
+    def _new_root(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name)
+
+    def test_issue72_same_root_uses_pack(self):
+        root_a = self._pack_under(self.cache)
+        env = {}
+        model.configure_worker(self._issue72_config(self.cache), env, self.cache)
+        self.assertEqual(env["MOVIEMAKER_TRANSLATOR"], str(root_a))
+
+    def test_issue72_empty_new_root_falls_back_to_video_root(self):
+        root_a = self._pack_under(self.cache)
+        env = {}
+        model.configure_worker(self._issue72_config(self.cache), env, self._new_root())
+        self.assertEqual(env["MOVIEMAKER_TRANSLATOR"], str(root_a))
+        self.assertEqual(env["MOVIEMAKER_TRANSLATOR_LOCAL_ONLY"], "1")
+
+    def test_issue72_new_root_pack_wins(self):
+        self._pack_under(self.cache)
+        root_b = self._pack_under(self._new_root())
+        env = {}
+        model.configure_worker(self._issue72_config(self.cache), env, root_b.parents[2])
+        self.assertEqual(env["MOVIEMAKER_TRANSLATOR"], str(root_b))
+
+    def test_issue72_explicit_setting_wins(self):
+        self._pack_under(self.cache)
+        env = {"MOVIEMAKER_TRANSLATOR": "/manual-override"}
+        model.configure_worker(self._issue72_config(self.cache), env, self._new_root())
+        self.assertEqual(env["MOVIEMAKER_TRANSLATOR"], "/manual-override")
+
+    def test_issue72_broken_old_pack_is_not_used(self):
+        root_a = self._pack_under(self.cache)
+        (root_a / "source.spm").write_text("damaged")
+        env = {}
+        model.configure_worker(self._issue72_config(self.cache), env, self._new_root())
+        self.assertNotIn("MOVIEMAKER_TRANSLATOR", env)
+        with patch.dict("os.environ", env, clear=True), \
+                patch.object(generate_ai, "model_dir", side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(ValueError, "翻訳モデルが見つかりません"):
+                generate_ai.translator_assets()
+
     def test_catalog_opens_optional_pack_and_download_requires_consent(self):
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication

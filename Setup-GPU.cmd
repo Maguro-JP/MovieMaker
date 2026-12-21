@@ -2,6 +2,8 @@
 setlocal
 set "ENVROOT=%LOCALAPPDATA%\MovieMaker\gpu-1.4"
 set "PY=%ENVROOT%\Scripts\python.exe"
+rem A failed or interrupted re-run must not leave the previous ready marker.
+if exist "%ENVROOT%\ready" del "%ENVROOT%\ready"
 where nvidia-smi >nul 2>&1 || goto failed
 py -3.12 -m venv "%ENVROOT%" || goto failed
 "%PY%" -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128 || goto failed

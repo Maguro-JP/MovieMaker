@@ -285,6 +285,10 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
                 "モデルの保存先（LLM_HOME）にNTFSまたはexFATを指定してください。")
         if shutil.disk_usage(anchor).free < needed:
             raise ModelStoreError(f"共有モデルの保存先に空き容量がありません（必要: {needed:,} バイト）。")
+    if not needed:
+        # Everything was already checked above; nothing was written, so a
+        # second full read would only double the time on large models.
+        return states
     for item in states:
         if item.status == "missing":
             _stage_one(root, item, opener, progress, cancel, resume)
