@@ -54,3 +54,16 @@ class LoadTests(TestCase):
             module.load_pipeline(cache="models", cancel=lambda: next(cancelled))
         self.verify.assert_called_once()
         self.load.assert_not_called()
+
+    def test_cancel_inside_integrity_scan_never_loads(self):
+        def hashing(_root, _manifest, *, check_cancel):
+            check_cancel()
+            self.cancellation = True
+            check_cancel()
+            self.fail("continued after cancellation")
+
+        self.cancellation = False
+        self.verify.side_effect = hashing
+        with self.assertRaises(RenderCancelled):
+            module.load_pipeline(cache="models", cancel=lambda: self.cancellation)
+        self.load.assert_not_called()

@@ -11,8 +11,10 @@ def inventory():
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
 
-def check_file(root, entry):
+def check_file(root, entry, *, check_cancel=None):
     """Return ready, missing or invalid; never modify the model directory."""
+    if check_cancel is not None:
+        check_cancel()
     path = root
     try:
         for part in entry["path"].split("/"):
@@ -32,7 +34,12 @@ def check_file(root, entry):
             return "invalid"
         total = 0
         with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
+            while True:
+                if check_cancel is not None:
+                    check_cancel()
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
                 total += len(chunk)
                 digest.update(chunk)
         return "ready" if total == st.st_size and digest.hexdigest() == entry["digest"] else "invalid"
@@ -42,8 +49,9 @@ def check_file(root, entry):
         return "invalid"
 
 
-def verify(root, manifest):
-    return {entry["path"]: check_file(Path(root), entry) for entry in manifest["files"]}
+def verify(root, manifest, *, check_cancel=None):
+    return {entry["path"]: check_file(Path(root), entry, check_cancel=check_cancel)
+            for entry in manifest["files"]}
 
 
 def main():

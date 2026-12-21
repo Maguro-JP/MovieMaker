@@ -38,7 +38,7 @@ def load_pipeline(*, cache, gpu_index=0, cancel=None):
         raise RuntimeError("Kandinsky Devのモデル一覧が固定版と一致しません。")
     root = snapshot_root(cache)
     check()
-    states = verify(root, manifest)
+    states = verify(root, manifest, check_cancel=check)
     check()
     if not states or any(state != "ready" for state in states.values()):
         raise RuntimeError("Kandinsky Devのモデルが未取得か破損しています。モデル管理で確認してください。")
