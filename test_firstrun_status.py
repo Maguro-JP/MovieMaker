@@ -1,6 +1,8 @@
 """初回の流れ: 取得済み／未取得の表示と、配布元の混雑（429/503）での待ち直し。
 
-本物のモデルは取得しない。容量だけ合わせた空のファイル（truncate）で「そろっている」状態を作る。
+本物のモデルは取得しない。ファイルの一覧の容量を小さく差し替え、その容量の空のファイルで
+「そろっている」状態を作る。本物の容量（数 GB）で作ると、Windows では疎なファイルにならず
+CI のディスクを使い切るため。
 """
 import io
 import os
@@ -25,8 +27,18 @@ from moviemaker import wan21_model_store as wan21  # noqa: E402
 from moviemaker.model_download_view import ModelDownloadView, translator_profile  # noqa: E402
 
 
+def small_files(test):
+    """各モデルのファイル一覧の容量を、試験の間だけ数バイトに差し替える。"""
+    import dataclasses
+    for module in (wan21, translator):
+        shrunk = tuple(dataclasses.replace(a, size=min(a.size, 7)) for a in module._FILES)
+        patcher = patch.object(module, "_FILES", shrunk)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+
+
 def fill(module, cache, size_delta=0):
-    """モデルのファイルを、容量だけ合わせて置く（中身は 0 バイトの並び）。"""
+    """モデルのファイルを、一覧の容量どおりに置く（中身は 0 バイトの並び）。"""
     root = module.snapshot_root(cache)
     for artifact in module._FILES:
         path = root.joinpath(*artifact.path.split("/"))
@@ -40,6 +52,7 @@ class GuideStatusTest(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.cache = str(Path(self.dir.name) / "huggingface")
+        small_files(self)
 
     def test_missing_models_are_shown_as_not_downloaded(self):
         view = getting_started.GettingStarted(cache=self.cache)
@@ -72,6 +85,7 @@ class DownloadViewStatusTest(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.cache = str(Path(self.dir.name) / "huggingface")
+        small_files(self)
 
     def test_reopened_completed_model_says_already_downloaded(self):
         fill(translator, self.cache)
