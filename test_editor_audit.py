@@ -157,3 +157,40 @@ class EditorAuditTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(Editor is None, "Desktop UI requires PySide6")
+class SaveAsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.w = Editor(settings=QSettings(str(self.root / "e.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(lambda: (setattr(self.w, "dirty", False), self.w.close()))
+
+    def test_save_as_writes_new_file_and_switches_target(self):
+        from unittest import mock
+        first, second = self.root / "a.json", self.root / "b"
+        self.w.save_to(str(first))
+        with mock.patch("moviemaker.desktop.QFileDialog.getSaveFileName",
+                        return_value=(str(second), "")) as dialog:
+            self.assertTrue(self.w.save_project_as())
+        dialog.assert_called_once()
+        self.assertTrue((self.root / "b.json").exists())
+        self.assertTrue(self.w.project_path.endswith("b.json"))
+
+    def test_save_as_cancel_keeps_target(self):
+        from unittest import mock
+        first = self.root / "a.json"
+        self.w.save_to(str(first))
+        with mock.patch("moviemaker.desktop.QFileDialog.getSaveFileName", return_value=("", "")):
+            self.assertFalse(self.w.save_project_as())
+        self.assertEqual(self.w.project_path, str(first))
+
+    def test_menu_has_save_as(self):
+        titles = [a.text() for a in self.w.menuBar().actions()[0].menu().actions()]
+        self.assertIn("名前を付けて保存", titles)
