@@ -107,3 +107,44 @@ class WindowTests(TestCase):
         self.run_until(lambda: win.process is None)
         self.assertIn("結果を確認できません", win.status.text())
         self.assertFalse(out.exists())
+
+    def test_qt_missing_or_unreadable_output_does_not_disable_next_job(self):
+        for error in (FileNotFoundError, PermissionError):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                win, out = self.window(root, 'import sys; sys.stdin.read(); print(\'{"event":"complete"}\')')
+
+                class OutputAtCompletion:
+                    def is_file(self):
+                        return True
+
+                    def stat(self):
+                        raise error("output changed before verification")
+
+                win.start.click()
+                marker = win._cancel_path.parent
+                win._output = OutputAtCompletion()
+                self.run_until(lambda: win.process is None)
+                self.assertTrue(win.start.isEnabled())
+                self.assertFalse(win.stop.isEnabled())
+                self.assertIn("結果を確認できません", win.status.text())
+                self.assertFalse(marker.exists())
+                self.assertFalse(out.exists())
+                win.close()
+
+    def test_qt_empty_output_and_directory_are_not_success(self):
+        for directory in (False, True):
+            with self.subTest(directory=directory), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                script = ('import argparse,sys; from pathlib import Path; '
+                          'p=argparse.ArgumentParser(); p.add_argument("--output",type=Path); '
+                          'a,_=p.parse_known_args(); sys.stdin.read(); '
+                          + ('a.output.mkdir(); ' if directory else 'a.output.touch(); ')
+                          + 'print(\'{"event":"complete"}\')')
+                win, out = self.window(root, script)
+                win.start.click()
+                self.run_until(lambda: win.process is None)
+                self.assertIn("結果を確認できません", win.status.text())
+                self.assertTrue(win.start.isEnabled())
+                self.assertTrue(out.exists())
+                win.close()

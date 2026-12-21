@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -154,8 +155,15 @@ class RenderWindow(QWidget):
             return
         self._read()
         event = (self._result or {}).get("event")
-        if (exit_status == QProcess.ExitStatus.NormalExit and code == 0 and event == "complete"
-                and self._output.is_file() and self._output.stat().st_size > 0):
+        saved = False
+        if exit_status == QProcess.ExitStatus.NormalExit and code == 0 and event == "complete":
+            try:
+                output = self._output.stat()
+            except OSError:
+                pass  # The output can disappear or become unreadable before the UI acknowledges it.
+            else:
+                saved = stat.S_ISREG(output.st_mode) and output.st_size > 0
+        if saved:
             message = f"保存しました：{self._output}"
         elif code == 130 and event == "cancelled":
             message = "中止しました。"
