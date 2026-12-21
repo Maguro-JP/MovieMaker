@@ -234,6 +234,7 @@ class Editor(QMainWindow):
             ("新規", QKeySequence.StandardKey.New, self.new_project),
             ("開く", QKeySequence.StandardKey.Open, self.open_project),
             ("保存", QKeySequence.StandardKey.Save, self.save_project),
+            ("名前を付けて保存", QKeySequence.StandardKey.SaveAs, self.save_project_as),
         ):
             action = QAction(title, self)
             action.setShortcut(shortcut)
@@ -1215,9 +1216,14 @@ class Editor(QMainWindow):
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, "プロジェクトを開けません", str(exc))
 
-    def save_project(self, _checked=False):
-        if not self.project_path:
-            path, _ = QFileDialog.getSaveFileName(self, "プロジェクトを保存", "無題.json",
+    def save_project_as(self, _checked=False):
+        """今の保存先とは別のファイルに保存し、以後はそちらを保存先にする。"""
+        return self.save_project(ask=True)
+
+    def save_project(self, _checked=False, ask=False):
+        if ask or not self.project_path:
+            start = self.project_path or "無題.json"
+            path, _ = QFileDialog.getSaveFileName(self, "プロジェクトを保存", start,
                                                  "MovieMaker プロジェクト (*.json)")
         else:
             path = self.project_path
