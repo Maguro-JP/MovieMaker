@@ -63,7 +63,7 @@ class Conversation(QObject):
             self.pending = None
             from . import debuglog
             debuglog.write("相談の起動失敗", self.process.errorString())
-            self.post("相談用のPythonが見つかりません。Start-AI.cmd から起動してください。")
+            self.post("相談用の Python を起動できませんでした。ヘルプメニューの「はじめに・使い方…」から GPU の準備をもう一度行ってください。原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
 
     def finish(self, code, status):
         pending,self.pending = self.pending,None

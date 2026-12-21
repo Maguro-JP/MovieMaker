@@ -109,7 +109,8 @@ class GettingStarted(QDialog):
 
         ready, detail = gpu_ready()
         self.gpu_status = self._step(root, "1. GPU の準備",
-                                     "NVIDIA の GPU（BF16 対応）と Python 3.12 が要ります。"
+                                     "NVIDIA の GPU（BF16 対応）とインターネット接続が要ります。"
+                                     "Python を先に入れる必要はありません（無ければ準備の中で入れます）。"
                                      "準備は 1 回だけで、数 GB のライブラリを入れます。",
                                      detail)
         self.gpu_button = QPushButton("GPU の準備を始める")

@@ -5,7 +5,22 @@ set "PY=%ENVROOT%\Scripts\python.exe"
 rem A failed or interrupted re-run must not leave the previous ready marker.
 if exist "%ENVROOT%\ready" del "%ENVROOT%\ready"
 where nvidia-smi >nul 2>&1 || goto failed
+rem Python 3.12 is not required beforehand. Use the py launcher when it has 3.12,
+rem otherwise fetch uv (a single exe) and let it download a private Python 3.12.
+py -3.12 -c "" >nul 2>&1 && goto with_py
+set "UVDIR=%LOCALAPPDATA%\MovieMaker\uv"
+if exist "%UVDIR%\uv.exe" goto with_uv
+echo Python 3.12 was not found. Downloading uv to install a private Python 3.12...
+if not exist "%UVDIR%" mkdir "%UVDIR%" || goto failed
+curl.exe -fL -o "%UVDIR%\uv.zip" https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip || goto failed
+tar.exe -xf "%UVDIR%\uv.zip" -C "%UVDIR%" || goto failed
+del "%UVDIR%\uv.zip"
+:with_uv
+"%UVDIR%\uv.exe" venv --seed --python 3.12 --python-preference only-managed --allow-existing "%ENVROOT%" || goto failed
+goto venv_ready
+:with_py
 py -3.12 -m venv "%ENVROOT%" || goto failed
+:venv_ready
 "%PY%" -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128 || goto failed
 "%PY%" -m pip install -r "%~dp0requirements-ai.txt" || goto failed
 "%PY%" -c "import torch, onnxruntime, sentencepiece; from diffusers import LTXConditionPipeline, WanImageToVideoPipeline, LTXImageToVideoPipeline, WanVACEPipeline; assert torch.cuda.is_available() and torch.cuda.is_bf16_supported()" || goto failed
@@ -14,6 +29,6 @@ echo GPU setup complete. Open MovieMaker and select a video model in Chat.
 pause
 exit /b 0
 :failed
-echo Check the errors above. Requires Python 3.12 with py launcher and BF16 NVIDIA GPU with CUDA 12.8 driver support.
+echo Check the errors above. Requires an internet connection and a BF16 NVIDIA GPU with CUDA 12.8 driver support.
 pause
 exit /b 1
