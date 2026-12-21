@@ -59,12 +59,17 @@ class Conversation(QObject):
     def failed(self, error):
         if error == QProcess.FailedToStart:
             self.pending = None
+            from . import debuglog
+            debuglog.write("相談の起動失敗", self.process.errorString())
             self.post("相談用のPythonが見つかりません。Start-AI.cmd から起動してください。")
 
     def finish(self, code, status):
         pending,self.pending = self.pending,None
         raw = bytes(self.process.readAllStandardOutput())
-        self.process.readAllStandardError()
+        err = bytes(self.process.readAllStandardError()).decode("utf-8", "replace")
+        if code or err.strip():
+            from . import debuglog
+            debuglog.write(f"相談の処理（終了コード {code}）", err[-20000:])
         try:
             if code:
                 raise ValueError

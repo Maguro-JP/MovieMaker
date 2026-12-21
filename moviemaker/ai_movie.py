@@ -137,7 +137,11 @@ def run_process(args, folder, check, stage, config=None):
                     proc.kill()
                     proc.wait()
     if proc.returncode:
-        tail = error.read_text(encoding="utf8", errors="replace")[-600:]
+        full = error.read_text(encoding="utf8", errors="replace")
+        from . import debuglog
+        debuglog.write(f"AI 処理の失敗（終了コード {proc.returncode}）",
+                       "コマンド: " + " ".join(map(str, args)) + "\n" + (message and "案内: " + message + "\n") + full[-20000:])
+        tail = full[-600:]
         raise RuntimeError(message or tail or "AI 処理が中断されました。空きメモリを確認してください。")
 
 
