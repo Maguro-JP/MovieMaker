@@ -44,3 +44,16 @@ class HubPinTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WanPinTest(unittest.TestCase):
+    def test_wan_and_vace_match_managed_stores(self):
+        from moviemaker import vace_model_store as store, wan21_model_store
+        self.assertEqual(generate_ai.HUB_REVISIONS[generate_ai.WAN], wan21_model_store.REVISION)
+        self.assertEqual(wan21_model_store.REPOSITORY, generate_ai.WAN)
+        self.assertEqual(store.REPOSITORY, generate_ai.VACE)
+        self.assertEqual(generate_ai.HUB_REVISIONS[generate_ai.VACE], store.REVISION)
+
+    def test_from_pretrained_passes_revision(self):
+        source = Path(generate_ai.__file__).read_text(encoding="utf-8")
+        self.assertIn('local["revision"] = HUB_REVISIONS[model]', source)

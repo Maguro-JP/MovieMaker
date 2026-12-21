@@ -12,6 +12,8 @@ HUB_REVISIONS = {
     TURBO: "b261bac6fd2cf515557d5d0707481eafa0485ec2",
     "Xenova/opus-mt-ja-en": "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16",
     "Helsinki-NLP/opus-mt-ja-en": "0770961a39ba6bd66305b149c3f4110bcafca2e6",
+    "Wan-AI/Wan2.1-T2V-1.3B-Diffusers": "0fad780a534b6463e45facd96134c9f345acfa5b",
+    "Wan-AI/Wan2.1-VACE-1.3B-diffusers": "ec4d2cb062b548996b179d493fdd05340de702a1",
 }
 WAN = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
 
@@ -184,6 +186,8 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     local_flag = ("MOVIEMAKER_WAN_LOCAL_ONLY" if pipeline is WanPipeline
                   else "MOVIEMAKER_VACE_LOCAL_ONLY")
     local = {"local_files_only": True} if os.environ.get(local_flag) == "1" else {}
+    if model in HUB_REVISIONS:
+        local["revision"] = HUB_REVISIONS[model]
     vae = AutoencoderKLWan.from_pretrained(model, subfolder="vae", torch_dtype=torch.float32,
                                            use_safetensors=True, **local)
     pipe = pipeline.from_pretrained(model, vae=vae, torch_dtype=torch.bfloat16,
