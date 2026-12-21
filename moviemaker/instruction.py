@@ -250,6 +250,7 @@ class Instructions(QWidget):
         self.fps.valueChanged.connect(self._estimate)
         self.default_samples = [self.samples.itemText(i) for i in range(self.samples.count())]
         self.engine.currentIndexChanged.connect(self._engine_changed)
+        self._prefer_ai_when_ready()
         self._engine_changed()
         body.addLayout(timing)
         body.addStretch()
@@ -306,6 +307,18 @@ class Instructions(QWidget):
                 return True
         return False
 
+    def _prefer_ai_when_ready(self):
+        """GPU の準備が済んでいれば、図形だけの下書きではなく AI 動画を最初から選んでおく。"""
+        try:
+            from .getting_started import gpu_ready
+            ready = gpu_ready()[0]
+        except Exception:
+            ready = False
+        if ready:
+            index = self.engine.findData("wan")
+            if index >= 0:
+                self.engine.setCurrentIndex(index)
+
     def _engine_changed(self):
         engine = self.engine.currentData()
         ai = engine != "simple"
@@ -336,7 +349,8 @@ class Instructions(QWidget):
         elif self.reference:
             hint = "元絵にパン・ズームをかけます。指示は記録用です。"
         else:
-            hint = "色や動きなどを簡易な図形で表現します。動画AI生成ではありません。"
+            hint = ("下書き用です。色と動きを図形で確かめるだけで、絵としての仕上がりはありません。"
+                    "本番の動画は「AI 動画  /  Wan 2.1」を選んでください（GPU の準備が要ります）。")
         self.explanation.setText(hint)
 
     def _sample(self, index):
