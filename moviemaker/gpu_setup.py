@@ -20,6 +20,8 @@ Setup-GPU.cmd（GPU 用だけを作る）はスタートメニューの「MovieM
 """
 import http.client
 import os
+import queue
+import socket
 import subprocess
 import sys
 import threading
@@ -213,21 +215,83 @@ class ProcessRunner:
             process.kill()
 
 
-def download(url, dest, on_progress, is_cancelled):
-    """url を dest に保存する。進み具合を 0〜100 で渡し、中止されたら途中で止める。"""
-    part = dest.with_suffix(dest.suffix + ".part")
-    with urllib.request.urlopen(url, timeout=60) as response, part.open("wb") as out:
-        total = int(response.headers.get("Content-Length") or 0)
-        done = 0
+class _Reader:
+    """url の中身を別のスレッドで読み、届いた順に渡す。
+
+    渡す物は、最初に全体の大きさ（分からなければ 0）、続けて中身、最後に空の中身。読む途中の例外も、順に渡す。
+    回線が切れずに止まると、読み込みは待ち時間（60 秒）が過ぎるまで戻らない。受け取る側が同じスレッドで読むと、
+    その間は中止に気づけないので、読む所だけを分ける。ファイルには触らない（置き去りにされても、何も壊さない）。
+    """
+
+    def __init__(self, url):
+        self._items = queue.Queue(maxsize=8)
+        self._closed = threading.Event()
+        self._response = None
+        threading.Thread(target=self._read, args=(url,), daemon=True).start()
+
+    def _read(self, url):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                self._response = response
+                self._put(int(response.headers.get("Content-Length") or 0))
+                chunk = True
+                while chunk and not self._closed.is_set():
+                    chunk = response.read(1 << 16)
+                    self._put(chunk)
+        except BaseException as error:
+            self._put(error)
+
+    def _put(self, item):
+        # 受け取る側が先にやめていたら、渡さずに終える（いっぱいの列の前で、待ち続けない）
+        while not self._closed.is_set():
+            try:
+                self._items.put(item, timeout=0.1)
+                return
+            except queue.Full:
+                pass
+
+    def take(self, is_cancelled):
+        """次の物が届くまで待って返す。待つ間に中止されたら Cancelled、読む側が失敗していたら、その例外を出す。"""
         while True:
             if is_cancelled():
                 raise Cancelled()
-            chunk = response.read(1 << 16)
-            if not chunk:
-                break
-            out.write(chunk)
-            done += len(chunk)
-            on_progress(min(99, done * 100 // total) if total else -1)
+            try:
+                item = self._items.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+    def close(self):
+        """読むのをやめさせる。止まった読み込みの中にいるスレッドは、接続を閉じて起こす。"""
+        self._closed.set()
+        try:
+            self._response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError, ValueError):
+            pass  # まだつながっていないか、もう閉じている。読む側は、待ち時間が過ぎれば自分で終わる
+
+
+def download(url, dest, on_progress, is_cancelled):
+    """url を dest に保存する。進み具合を 0〜100 で渡し、中止されたら途中で止める。
+
+    回線が止まっている間の中止でも、すぐに止まる（通信を読む所は _Reader が別のスレッドで受け持つ）。
+    """
+    part = dest.with_suffix(dest.suffix + ".part")
+    reader = _Reader(url)
+    try:
+        total = reader.take(is_cancelled)
+        with part.open("wb") as out:
+            done = 0
+            while True:
+                chunk = reader.take(is_cancelled)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                on_progress(min(99, done * 100 // total) if total else -1)
+    finally:
+        reader.close()
     part.replace(dest)
 
 

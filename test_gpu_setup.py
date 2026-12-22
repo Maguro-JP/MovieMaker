@@ -3,9 +3,11 @@
 コマンドの実行と取得は差し替えるので、Windows 以外でも、大きなファイルを作らずに試せる。
 """
 import os
+import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from http.client import IncompleteRead
@@ -61,6 +63,56 @@ class BrokenRunner(FakeRunner):
                 self.before()
             raise OSError(28, "No space left on device")
         return super().__call__(command, on_line)
+
+
+def http_reply(body, length=None):
+    """body を返す HTTP の応答。length は Content-Length に書く大きさ（False にすると、大きさを書かない）。"""
+    length = len(body) if length is None else length
+    size = "" if length is False else f"Content-Length: {length}\r\n"
+    return f"HTTP/1.1 200 OK\r\n{size}Content-Type: application/zip\r\n\r\n".encode("ascii") + body
+
+
+class LocalServer:
+    """本物の取得（download）に当てる、手元の HTTP の口。つないできた相手に reply をそのまま送る。
+
+    hold は、送ったあとも接続を閉じずに黙る（回線が切れずに止まった形）。gap は、reply を 3 つに分けて送るときの間の秒数。
+    """
+
+    def __init__(self, reply=b"", *, hold=False, gap=0.0):
+        self.reply, self.hold, self.gap = reply, hold, gap
+        self.hit, self.release = threading.Event(), threading.Event()
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}/uv.zip"
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                try:
+                    conn.recv(65536)
+                    third = max(1, len(self.reply) // 3)
+                    for start in range(0, len(self.reply), third):
+                        conn.sendall(self.reply[start:start + third])
+                        time.sleep(self.gap)
+                except OSError:
+                    pass  # 取得の側が先に閉じた
+                self.hit.set()
+                if self.hold:
+                    self.release.wait(120)
+
+    def close(self):
+        self.release.set()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)  # 待ち受けの中にいるスレッドを起こす
+        except OSError:
+            pass
+        self.sock.close()
 
 
 def fake_fetch(url, dest, on_progress, is_cancelled):
@@ -957,6 +1009,110 @@ class GpuSetupDialogTest(unittest.TestCase):
         source = (Path(__file__).parent / "moviemaker" / "getting_started.py").read_text(encoding="utf-8")
         self.assertIn("GpuSetupDialog", source)
         self.assertNotIn("QDesktopServices.openUrl", source)
+
+
+class DownloadTest(unittest.TestCase):
+    """本物の取得（download）を、手元の HTTP の口に当てる。普通の取得、途中で切れる取得、止まった回線での中止。"""
+
+    BODY = bytes(range(256)) * 800  # 204,800 バイト
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.dest = self.root / "uv.zip"
+        # 手元の口へは、プロキシを通さずにつなぐ
+        local = mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1,localhost", "NO_PROXY": "127.0.0.1,localhost"})
+        local.start()
+        self.addCleanup(local.stop)
+
+    def serve(self, *args, **options):
+        server = LocalServer(*args, **options)
+        self.addCleanup(server.close)
+        return server
+
+    def fetch(self, server, is_cancelled=lambda: False):
+        progress = []
+        gpu_setup.download(server.url, self.dest, progress.append, is_cancelled)
+        return progress
+
+    def test_download_saves_the_file_and_reports_progress(self):
+        for name, gap in (("まとめて届く", 0.0), ("少しずつ届く", 0.2)):
+            with self.subTest(arrival=name):
+                self.dest.unlink(missing_ok=True)
+                progress = self.fetch(self.serve(http_reply(self.BODY), gap=gap))
+                self.assertEqual(self.dest.read_bytes(), self.BODY)
+                self.assertFalse(self.dest.with_suffix(".zip.part").exists())
+                self.assertTrue(progress)
+                self.assertEqual(progress, sorted(progress))
+                self.assertTrue(all(0 <= pct <= 99 for pct in progress))
+                self.assertEqual(progress[-1], 99)
+
+    def test_download_without_a_length_reports_an_unknown_progress(self):
+        server = self.serve(http_reply(self.BODY, length=False))
+        self.assertEqual(set(self.fetch(server)), {-1})
+        self.assertEqual(self.dest.read_bytes(), self.BODY)
+
+    def test_download_cut_in_the_middle_raises_and_leaves_no_file(self):
+        """分けて送る形（chunked）の途中で切れた取得は、読み込みの例外になる。"""
+        server = self.serve(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/zip\r\n\r\n"
+                            b"1000\r\n" + b"P" * 0x1000 + b"\r\n2000\r\n" + b"K" * 100)
+        with self.assertRaises(IncompleteRead):
+            self.fetch(server)
+        self.assertFalse(self.dest.exists())
+
+    def test_download_from_a_port_that_does_not_answer_raises_an_os_error(self):
+        with socket.socket() as unused:  # 待ち受けていない口の番号を得る
+            unused.bind(("127.0.0.1", 0))
+            port = unused.getsockname()[1]
+        with self.assertRaises(OSError):
+            gpu_setup.download(f"http://127.0.0.1:{port}/uv.zip", self.dest, lambda pct: None, lambda: False)
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(self.dest.with_suffix(".zip.part").exists())
+
+    def test_cancel_between_the_pieces_stops_the_download(self):
+        server = self.serve(http_reply(self.BODY))
+        seen = []
+        with self.assertRaises(gpu_setup.Cancelled):
+            gpu_setup.download(server.url, self.dest, seen.append, lambda: bool(seen))
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(self.dest.exists())
+
+    def cancel_after_the_stall(self, server, cancel):
+        """口が黙り始めてから少し待って、中止する（取得が、止まった読み込みの中にいる間に届くように）。"""
+        def press():
+            server.hit.wait(10)
+            time.sleep(0.3)
+            cancel()
+        threading.Thread(target=press, daemon=True).start()
+
+    def test_download_stops_soon_when_cancelled_while_the_line_is_stalled(self):
+        """回線が切れずに止まっている間の中止でも、読み込みの待ち時間（60 秒）を待たずに止まる。"""
+        for name, reply in (("取得の途中で止まる", http_reply(b"P" * 70000, length=30_000_000)), ("応答が返らない", b"")):
+            with self.subTest(stalled=name):
+                server = self.serve(reply, hold=True)
+                cancel = threading.Event()
+                self.cancel_after_the_stall(server, cancel.set)
+                started = time.monotonic()
+                with self.assertRaises(gpu_setup.Cancelled):
+                    self.fetch(server, cancel.is_set)
+                # 待つ時間は CPU 時間では測れないので、時計で測る。直っていれば 1 秒かからず、直っていなければ 60 秒かかる
+                self.assertLess(time.monotonic() - started, 20)
+                self.assertFalse(self.dest.exists())
+
+    def test_cancel_while_the_uv_download_is_stalled_ends_as_cancelled(self):
+        server = self.serve(http_reply(b"P" * 70000, length=30_000_000), hold=True)
+        req = self.root / "requirements-ai.txt"
+        req.write_text("diffusers\n", encoding="utf-8")
+        setup = gpu_setup.GpuSetup(self.root, req, runner=FakeRunner(fail=("py -3.12",)), windows=True)
+        self.cancel_after_the_stall(server, setup.cancel)
+        lines = []
+        started = time.monotonic()
+        with mock.patch.object(gpu_setup, "UV_URL", server.url):
+            self.assertEqual(setup.run(on_line=lines.append), "cancelled")
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(lines[-1], "中止しました。")
+        self.assertFalse((self.root / "uv" / "uv.exe").exists())
 
 
 if __name__ == "__main__":
