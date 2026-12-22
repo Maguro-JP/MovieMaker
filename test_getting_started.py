@@ -267,13 +267,17 @@ class GuideLayoutTest(unittest.TestCase):
                 def fetched(*_model):
                     self.stack.enter_context(
                         mock.patch.object(getting_started, "video_model_status", return_value=grown))
+                    self.stack.enter_context(
+                        mock.patch.object(getting_started, "translator_status", return_value=self.TRANSLATOR))
                 view = getting_started.GettingStarted(self.editor, cache=str(self.root / "hub"),
                                                       open_models=fetched, open_translator=fetched)
                 self.stack.callback(view.deleteLater)
                 view.show()
+                self.assertTrue(view.translator_status.text().startswith("未取得"))
                 before = self.shrunk(view)
                 getattr(view, button)()
                 self.assertEqual(view.model_status.text(), grown)
+                self.assertEqual(view.translator_status.text(), self.TRANSLATOR)  # 翻訳モデルの文も、戻ったときに直す
                 self.assertFalse(self.check(view, 2000).isVisible())
                 self.assertGreater(view.height(), before)
 

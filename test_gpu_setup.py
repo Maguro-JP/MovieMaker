@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 import zipfile
-from http.client import IncompleteRead
+from http.client import BadStatusLine, IncompleteRead
 from unittest import mock
 from pathlib import Path
 
@@ -420,10 +420,26 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertIn("Traceback", "\n".join(setup.log))
         self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
 
+    def test_unexpected_error_that_is_not_an_os_error_also_ends_with_a_result(self):
+        """ディスクや通信の失敗（OSError）でない例外でも、同じように結果と記録を返す。"""
+        setup = self.make(BrokenRunner(error=RuntimeError("部品の中で止まった")))
+        lines = []
+        self.assertEqual(setup.run(on_line=lines.append), "error")
+        self.assertEqual(lines[-1], "想定していないエラーで止まりました: RuntimeError: 部品の中で止まった")
+        self.assertIn("Traceback", "\n".join(setup.log))
+        self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
+
     def test_unexpected_error_after_cancel_ends_as_cancelled(self):
         """中止で止めたコマンドが例外になっても、頼んだとおり「中止しました」で終える。"""
         setup = self.make(None)
         setup.runner = BrokenRunner(before=setup.cancel)
+        lines = []
+        self.assertEqual(setup.run(on_line=lines.append), "cancelled")
+        self.assertEqual(lines[-1], "中止しました。")
+
+    def test_unexpected_error_that_is_not_an_os_error_after_cancel_ends_as_cancelled(self):
+        setup = self.make(None)
+        setup.runner = BrokenRunner(before=setup.cancel, error=RuntimeError("止められたコマンドが例外になった"))
         lines = []
         self.assertEqual(setup.run(on_line=lines.append), "cancelled")
         self.assertEqual(lines[-1], "中止しました。")
@@ -436,6 +452,16 @@ class GpuSetupLogicTest(unittest.TestCase):
         lines = []
         self.assertEqual(setup.run(on_line=lines.append), "python")
         self.assertTrue(any("uv を取得できませんでした" in text for text in lines))
+
+    def test_download_cut_before_the_reply_is_reported_as_the_uv_step(self):
+        """応答の頭が壊れて届いたとき（途中で切れたのとは別の、OSError ではない例外）も、同じ手順の失敗にする。"""
+        def cut(url, dest, on_progress, is_cancelled):
+            raise BadStatusLine("")
+        setup = self.make(FakeRunner(fail=("py",)), fetch=cut)
+        lines = []
+        self.assertEqual(setup.run(on_line=lines.append), "python")
+        self.assertTrue(any("uv を取得できませんでした" in text for text in lines))
+        self.assertEqual(lines[-1], "「Python 3.12 を用意する」で止まりました。")
 
     def test_failure_text_for_an_unexpected_error_says_what_to_do(self):
         text = gpu_setup.failure_text("error")
