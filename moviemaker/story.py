@@ -1,5 +1,6 @@
 """短編の脚本、絵コンテ、差分レンダリング。"""
 from dataclasses import asdict, dataclass, replace
+from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -445,6 +446,18 @@ def visual_prompt(story, shot):
     return "。".join(part for part in (shot.action, story.cast, story.style) if part).replace("。。", "。")
 
 
+@lru_cache(maxsize=8)
+def _content_digest(path, modified, size):
+    """ファイルの中身の指紋。更新時刻と大きさが同じ間は、読み直さずに覚えた値を返す。"""
+    return sha256(Path(path).read_bytes()).hexdigest()
+
+
+def reference_digest(path):
+    """資料絵の指紋。場面の映像の名前は長さの欄を動かすたびに場面の数だけ作るので、大きな絵を毎回は読まない。"""
+    info = path.stat()
+    return _content_digest(str(path), info.st_mtime_ns, info.st_size)
+
+
 def visual_path(story, shot, folder):
     digest = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)
     if story.canvas != "横 16:9":
@@ -457,7 +470,7 @@ def visual_path(story, shot, folder):
         from .generate_ai import VACE
         ref = Path(folder) / story.reference
         try:
-            fingerprint = sha256(ref.read_bytes()).hexdigest() if story.reference else None
+            fingerprint = reference_digest(ref) if story.reference else None
         except OSError:
             fingerprint = None
         digest = key(digest, "vace2", story.anchor, fingerprint, os.getenv("MOVIEMAKER_VACE", VACE))
