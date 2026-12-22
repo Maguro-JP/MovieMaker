@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter
 
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video
-from .pipeline import find_ffmpeg
+from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 
 EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
            "セピア": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
@@ -352,9 +352,11 @@ def join_parts(movie, root, progress, cancelled, preview):
         total += lengths[i]-n
     progress(f"映像・音声のつなぎを調整中  {total/fps:.2f} 秒")
     joined = root / "joined.mkv"
+    # つないだあとも、各クリップと同じ BT.709 の色空間の情報を付ける。
+    graph.append(f"[{v}]{BT709_FILTER}[out]")
     run_ffmpeg(inputs + ["-filter_complex_threads","1","-filter_complex",";".join(graph),
-               "-map", f"[{v}]", "-map", f"[{a}]", "-t", str(total/fps),
-               "-c:v","libx264","-pix_fmt","yuv420p","-preset","veryfast",
+               "-map", "[out]", "-map", f"[{a}]", "-t", str(total/fps),
+               "-c:v","libx264","-pix_fmt","yuv420p",*BT709_TAGS,"-preset","veryfast",
                "-crf","23" if preview else "17","-c:a","pcm_s16le",str(joined)], cancelled)
     return joined
 
@@ -385,13 +387,17 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             if c.fade:
                 fade = min(.4, duration / 3)
                 filters += [f"fade=in:d={fade}", f"fade=out:st={duration-fade}:d={fade}"]
+            # 素材ごとに行列が違うと、つないだ境目で色が変わる。どのクリップも BT.709 にそろえて書き出す。
+            filters.append(BT709_FILTER)
             graph = "[0:v:0]" + ",".join(filters)
             if c.caption.strip():
                 png = root / "caption.png"
                 if not caption_image(c, w, h).save(str(png)):
                     raise OSError("字幕を作成できません。")
                 args += ["-i", str(png)]
-                graph += "[base];[base][1:v]overlay=0:0"
+                # 字幕も映像と同じ行列で変換する。既定の変換は BT.601 で、字の色がずれる。
+                graph += ("[base];[1:v]scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,"
+                          "format=yuva420p[text];[base][text]overlay=0:0")
             graph += "[v];"
             if c.audio and not c.still:
                 graph += f"[0:a:0]asetpts=PTS-STARTPTS,atempo={c.speed},volume={c.volume/100},apad[a]"
@@ -401,7 +407,7 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             run_ffmpeg(args + ["-filter_complex_threads", "1", "-filter_complex", graph,
                                "-map", "[v]", "-map", "[a]", "-t", str(duration),
                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "24" if preview else "18",
-                               "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                               "-pix_fmt", "yuv420p", *BT709_TAGS, "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
                                str(root / part)], cancelled)
             parts.append("file " + part)
         listing = root / "clips.txt"

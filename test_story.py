@@ -176,6 +176,20 @@ class StoryTest(unittest.TestCase):
             replace(story,shots=(Shot("朝", seconds=0),)).save(path)
         self.assertEqual(story, Story.load(path))
 
+    def test_turbo_scene_made_by_blending_is_not_reused(self):
+        # 前の版が絵の重ね合わせで作った SD-Turbo の場面（二重像が残る）を、使い回さない。
+        from moviemaker.story import key, visual_prompt
+        shot = Shot("海辺を歩く猫")
+        for engine in ("turbo", "standard"):
+            with self.subTest(engine=engine):
+                story = Story("test", (shot,), engine=engine)
+                old = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)
+                self.assertNotEqual(visual_path(story, shot, self.folder).name, f"scene-{old}.mp4")
+        # 作り方が変わっていない方式の場面は、今までの名前のまま再利用する。
+        story = Story("test", (shot,), engine="wan")
+        old = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)
+        self.assertEqual(visual_path(story, shot, self.folder).name, f"scene-{old}.mp4")
+
     def test_reference_shot(self):
         from moviemaker.ai_movie import frame_count
         self.assertEqual(frame_count("vace", 5), 81)

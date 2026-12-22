@@ -267,6 +267,9 @@ def visual_path(story, shot, folder):
     digest = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)
     if story.canvas != "横 16:9":
         digest = key(digest, story.canvas)
+    if story.engine in ("turbo", "standard"):
+        # コマの間を絵の重ね合わせでつないでいた頃の場面（二重像が残る）を使い回さないための印。
+        digest = key(digest, "rife1")
     if story.engine in ("vace", "vace_cpu"):
         import os
         from .generate_ai import VACE
