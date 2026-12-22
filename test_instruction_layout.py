@@ -1,8 +1,9 @@
-"""「指示」タブの、欄の下の文の長さと、キーボードでの欄の移動。
+"""「指示」タブの、欄の下の文の長さと、キーボードでの欄の移動と、押せない欄の見た目。
 
 文字の幅は PC ごとに違うので、どの PC の文字でも欄が横に並ぶ広い幅（1200）と、
 どの PC の文字でも 1 行に 1 つになる細い幅（125）で確かめる。
 """
+from collections import Counter
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
@@ -10,7 +11,9 @@ import unittest
 try:
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QComboBox, QDoubleSpinBox, QSpinBox, QVBoxLayout, QWidget
+    from moviemaker.appearance import THEMES, stylesheet
+    from moviemaker.desktop import STYLE
     from moviemaker.instruction import Instructions, subject_tooltip
 except ModuleNotFoundError as exc:
     if exc.name != "PySide6":
@@ -144,6 +147,69 @@ class KeyboardTest(unittest.TestCase):
         QTest.keyClick(self.ui.prompt, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
         self.assertIs(self.ui.focusWidget(), self.ui.engine)
         self.assertEqual(self.ui.prompt.toPlainText(), "夕焼けの空")
+
+
+def _luminance(color):
+    def linear(value):
+        value /= 255
+        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+    return sum(weight * linear(value) for weight, value in zip((0.2126, 0.7152, 0.0722), color))
+
+
+def _contrast(first, second):
+    """2 つの色の明るさの比（1 が同じ色、21 が白と黒）。"""
+    light, dark = sorted((_luminance(first), _luminance(second)), reverse=True)
+    return (light + 0.05) / (dark + 0.05)
+
+
+def _colors(widget):
+    """撮った絵から、欄の背景の色（いちばん多い色）と、文字の色（背景からいちばん離れた色）を取る。"""
+    image = widget.grab().toImage()
+    count = Counter()
+    for y in range(image.height()):
+        for x in range(image.width()):
+            color = image.pixelColor(x, y)
+            count[(color.red(), color.green(), color.blue())] += 1
+    background = count.most_common(1)[0][0]
+    return background, max(count, key=lambda color: _contrast(color, background))
+
+
+@unittest.skipIf(Instructions is None, "Desktop UI tests require PySide6")
+class DisabledLookTest(unittest.TestCase):
+    """押せない欄は、押せる欄と違う色にする。文字は、読める濃さを保つ。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _fields(self, theme):
+        panel = QWidget()
+        self.addCleanup(panel.close)
+        panel.setStyleSheet(stylesheet(STYLE, theme))
+        layout = QVBoxLayout(panel)
+        made = []
+        for kind in (QComboBox, QSpinBox, QDoubleSpinBox):
+            pair = []
+            for enabled in (True, False):
+                field = kind()
+                if kind is QComboBox:
+                    field.addItem("指定なし")
+                field.setEnabled(enabled)
+                layout.addWidget(field)
+                pair.append(field)
+            made.append(pair)
+        panel.show()
+        self.app.processEvents()
+        return made
+
+    def test_disabled_fields_look_different_and_stay_readable(self):
+        for theme in THEMES:
+            for enabled, disabled in self._fields(theme):
+                with self.subTest(theme=theme, field=type(enabled).__name__):
+                    usual, faded = _colors(enabled), _colors(disabled)
+                    self.assertNotEqual(usual[0], faded[0], "背景の色が同じ")
+                    self.assertNotEqual(usual[1], faded[1], "文字の色が同じ")
+                    self.assertGreaterEqual(_contrast(*faded), 3)
 
 
 if __name__ == "__main__":
