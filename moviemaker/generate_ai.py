@@ -154,6 +154,69 @@ _GLOSSARY = {"夕暮れ": "at dusk", "夕方": "in the evening", "夜明け": "a
              "斜め上": "diagonally above", "ローアングル": "low angle", "和風": "Japanese style", "洋風": "Western style",
              "映画風の光": "cinematic lighting"}
 
+# 立ち絵や人物に頼む、短い動作の句。主語の無い短い句は、翻訳モデルが別の語（うなずく が Lice）や別の人の動作
+# （手を振る が Shake your hands）にする。(言い切りの形, 「て」の形, 「ます」の前の形): 英語。主語のある文は、この表を通らない。
+_MOTIONS = {
+    ("うなずく", "うなずいて", "うなずき"): "nod", ("頷く", "頷いて", "頷き"): "nod",
+    ("首をかしげる", "首をかしげて", "首をかしげ"): "tilt head", ("首を傾げる", "首を傾げて", "首を傾げ"): "tilt head",
+    ("首を振る", "首を振って", "首を振り"): "shake head", ("首を横に振る", "首を横に振って", "首を横に振り"): "shake head",
+    ("首を縦に振る", "首を縦に振って", "首を縦に振り"): "nod",
+    ("手を振る", "手を振って", "手を振り"): "wave hand", ("両手を振る", "両手を振って", "両手を振り"): "wave both hands",
+    ("腕を組む", "腕を組んで", "腕を組み"): "cross arms", ("手を上げる", "手を上げて", "手を上げ"): "raise hand",
+    ("手を挙げる", "手を挙げて", "手を挙げ"): "raise hand",
+    ("肩をすくめる", "肩をすくめて", "肩をすくめ"): "shrug", ("髪をかき上げる", "髪をかき上げて", "髪をかき上げ"): "brush hair back",
+    ("微笑む", "微笑んで", "微笑み"): "smile", ("ほほえむ", "ほほえんで", "ほほえみ"): "smile", ("笑う", "笑って", "笑い"): "laugh",
+    ("ウインクする", "ウインクして", "ウインクし"): "wink", ("ウィンクする", "ウィンクして", "ウィンクし"): "wink",
+    ("まばたきする", "まばたきして", "まばたきし"): "blink", ("瞬きする", "瞬きして", "瞬きし"): "blink",
+    ("まばたきをする", "まばたきをして", "まばたきをし"): "blink", ("瞬きをする", "瞬きをして", "瞬きをし"): "blink",
+    ("目を閉じる", "目を閉じて", "目を閉じ"): "close eyes", ("目を開ける", "目を開けて", "目を開け"): "open eyes",
+    ("口を開ける", "口を開けて", "口を開け"): "open mouth",
+    ("お辞儀する", "お辞儀して", "お辞儀し"): "bow", ("お辞儀をする", "お辞儀をして", "お辞儀をし"): "bow",
+    ("あくびする", "あくびして", "あくびし"): "yawn", ("あくびをする", "あくびをして", "あくびをし"): "yawn",
+    ("深呼吸する", "深呼吸して", "深呼吸し"): "take a deep breath",
+    ("深呼吸をする", "深呼吸をして", "深呼吸をし"): "take a deep breath",
+    ("振り向く", "振り向いて", "振り向き"): "turn around", ("振り返る", "振り返って", "振り返り"): "turn around",
+    ("こちらを見る", "こちらを見て", "こちらを見"): "look at the camera", ("右を見る", "右を見て", "右を見"): "look to the right",
+    ("左を見る", "左を見て", "左を見"): "look to the left", ("上を見る", "上を見て", "上を見"): "look up",
+    ("下を見る", "下を見て", "下を見"): "look down",
+    ("体を揺らす", "体を揺らして", "体を揺らし"): "sway body", ("髪が揺れる", "髪が揺れて", "髪が揺れ"): "hair sways",
+    ("髪がなびく", "髪がなびいて", "髪がなびき"): "hair blows in the wind",
+    ("髪が風になびく", "髪が風になびいて", "髪が風になびき"): "hair blows in the wind",
+}
+_MANNERS = {"ゆっくり": "slowly", "ゆっくりと": "slowly", "少し": "slightly", "小さく": "slightly", "軽く": "lightly",
+            "静かに": "quietly", "大きく": "widely", "優しく": "gently", "やさしく": "gently", "何度も": "repeatedly", "笑顔で": "with a smile"}
+_MOTION_FORMS = {form: (english, joined) for (plain, te, masu), english in _MOTIONS.items()
+                 for form, joined in ((plain, False), (te, True), *((te + end, False) for end in ("いる", "ください", "ほしい")),
+                                      (masu + "ます", False), (masu + "ながら", True))}
+
+
+def motion(clause):
+    """句の全体が、表にある動作（続けて 3 つまで）と、その様子の語だけなら英語を返す。ほかの語があれば None。"""
+    found, rest = [], clause.rstrip("。")
+    while rest:
+        rest = rest.lstrip("、 　")
+        manner = max((m for m in _MANNERS if rest.startswith(m)), key=len, default="")
+        body = rest[len(manner):].lstrip("、 　")
+        form = max((f for f in _MOTION_FORMS if body.startswith(f)), key=len, default="")
+        rest = body[len(form):]
+        # 「て」「ながら」で終わる動作のあとにだけ、次の動作が続く。
+        if not form or len(found) == 3 or rest and not _MOTION_FORMS[form][1]:
+            return None
+        found.append(" ".join(filter(None, (_MOTION_FORMS[form][0], _MANNERS.get(manner)))))
+    return " and ".join(found) or None
+
+
+# 「Studio Ghibli風の草原」。続く語が用語集にあれば、画風と分けて書く。1 句で訳すと、画風の語に引かれて場所の語が落ちる。
+_STYLED_WORD = re.compile(r"(?P<style>[A-Za-z][A-Za-z0-9 '&\-]{0,40}[A-Za-z0-9])\s*(?:風|調|スタイル)の(?P<word>[^、。]+)")
+
+
+def fixed_words(clause):
+    """用語集にある語と、「英字の画風＋用語集の語」の英語。決めていない句は None。"""
+    styled = _STYLED_WORD.fullmatch(clause)
+    if styled and styled["word"] in _GLOSSARY:
+        return f"{_GLOSSARY[styled['word']]}, {styled['style']} style"
+    return _GLOSSARY.get(clause)
+
 
 def split_clauses(text):
     """指示を句読点で区切る。長い 1 文のまま訳すと、翻訳モデルが文の全体を取り違えるため。"""
@@ -317,7 +380,7 @@ def translation_units(text):
             group.clear()
 
     for (clause, _), following in zip(marked, (*marked[1:], None)):
-        fixed = _GLOSSARY.get(clause) or (None if _JAPANESE.search(clause) else clause)
+        fixed = fixed_words(clause) or (None if _JAPANESE.search(clause) else clause)
         if fixed:
             flush()
             units.append((clause, fixed))
@@ -474,8 +537,10 @@ def translate(text):
         known = readable(unit)[1]
         if not known:
             return ""  # 空の入力を訳すと、指示に無い文が出る
-        if known in _GLOSSARY:
-            return _GLOSSARY[known]
+        # 動作の表は、句をつないだあとの単位で引く。句ごとに引くと「少女が振り向き、微笑む」が主語と切れる。
+        fixed = fixed_words(known) or motion(known)
+        if fixed:
+            return fixed
         # 句点で終える。句点が無いと、翻訳モデルが文の途中と読み、短い句を指示に無い長い文に伸ばす。
         # 漢字だけの単位は 1 つの語で、文ではない。句点を足すと、読みをそのまま英字にすることがある（雪山 が Yukiyama になる）。
         prepared = style_suffix(unit)

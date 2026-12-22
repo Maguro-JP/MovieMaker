@@ -51,6 +51,34 @@ class _FakeTranslator(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
 
+class MotionTest(_FakeTranslator):
+    """短い動作の句は、決めた英語にする。翻訳モデルは「うなずく」を Lice、「手を振る」を Shake your hands にする。"""
+
+    TABLE = {"少女が振り向き、微笑む。": "The girl turns and smiles.", "うなずいて歩く。": "Nod and walk.", "笑う犬。": "A laughing dog.",
+             "首を振る扇風機。": "A swinging fan."}
+    EXTRA = "うなずく少し小さ首をかげる笑顔で手振っていだゆりと微笑みがら、草原風Studio Ghibli"
+
+    def test_motion_only_clauses_are_not_sent_to_the_model(self):
+        for text, expected in (("うなずく", "nod"), ("うなずく 4秒", "nod"), ("少し首をかしげる", "tilt head slightly"),
+                               ("手を振っている", "wave hand"), ("笑顔で手を振る", "wave hand with a smile"), ("手を振ってください", "wave hand"),
+                               ("手を振って微笑む", "wave hand and smile"), ("うなずいて、微笑む", "nod and smile"),
+                               ("微笑みながらゆっくりうなずく", "smile and nod slowly")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+        self.assertEqual(self.received, [])
+
+    def test_clauses_with_other_words_are_still_translated_whole(self):
+        for text in self.TABLE:
+            with self.subTest(text):
+                self.received.clear()
+                self.assertEqual(generate_ai.translate(text), self.TABLE[text].rstrip("."))
+                self.assertEqual(self.received, [text])
+
+    def test_a_place_after_an_english_style_keeps_the_place(self):
+        self.assertEqual(generate_ai.translate("Studio Ghibli風の草原"), "grassland, Studio Ghibli style")
+        self.assertEqual(self.received, [])
+
+
 class WrittenPronounTest(_FakeTranslator):
     """指示に英語で書いてある I・We・You は、絵に入れたい文字や歌詞。翻訳モデルが補った主語とは分けて残す。"""
 
@@ -58,7 +86,7 @@ class WrittenPronounTest(_FakeTranslator):
         "We Are The World と書かれた看板。": "We are The World.",
         "I love you と書いた手紙。": "I love you.",
         "You と書かれたTシャツの少年。": "You and the T-shirt boy.",
-        "手を振る。": "I'll wave.",
+        "旗を振る。": "I'll wave.",
         "AIのロボットが歩く。": "I see an AI robot walking.",
         "Weekly と書かれた雑誌を読む。": "We read a magazine that says Weekly.",
     }
@@ -72,7 +100,7 @@ class WrittenPronounTest(_FakeTranslator):
 
     def test_pronouns_added_by_the_model_are_still_dropped(self):
         # 英字の語の一部（AI の I、Weekly の We）は、利用者が書いた I・We ではない。
-        for text, expected in (("手を振る", "wave"), ("AIのロボットが歩く", "see an AI robot walking"),
+        for text, expected in (("旗を振る", "wave"), ("AIのロボットが歩く", "see an AI robot walking"),
                                ("Weekly と書かれた雑誌を読む", "read a magazine that says Weekly")):
             with self.subTest(text):
                 self.assertEqual(generate_ai.translate(text), expected)
