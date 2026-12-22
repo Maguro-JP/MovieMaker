@@ -533,8 +533,12 @@ _CASE = frozenset("がをはも")
 _REASON = frozenset(("ので","から","けど","んだけど","んですが","のですが"))
 # 変化の説明で終わる文（スピードが上がる、色が反転する、字幕が上から下へ）。困りごと（音量が大きすぎる）は入れない。
 _DESCRIBED = re.compile("(?<!すぎ)(?<!られ)(?<!でき)(?<!見え)(?<!気にな)る$|反転$|モノクロ$|へ$")
-# 絵の移り変わりの説明（最初はモノクロ、最後は鮮やか／前半は暗く、後半は明るく／モノクロから鮮やかに）
+# 絵の移り変わりの説明（最初はモノクロ、最後は鮮やか／前半は晴れ、後半は雨／モノクロから鮮やかに）
 _SHIFT = re.compile("最初は.*最後は|前半は.*後半は|^(?:モノクロ|白黒|セピア|鮮やか|白|黒|カラー)(?:色)?から")
+# 前半と後半に、別々の頼みを書いた文
+_HALVES = re.compile("前半は.+後半は.")
+HALVES_NOTICE = ("「前半は…、後半は…」の形では、前半と後半を分けて変更できません。何も変更していません。"
+                 "「0秒から{half:g}秒を暗く」のように、区間ごとに送ってください。")
 # 時間をかけた変化（夜明け、だんだん明るく）は、絵の中の変化の説明として読む。編集では、動画の途中から少しずつ変えられない。
 _GRADUAL = re.compile("(?:だんだん|徐々に|次第に|じわじわ)と?[^、。]{0,6}$")
 # 判定する文の長さの上限。長い文は情景の説明として扱う。判定の時間は、文字数に比例する。
@@ -668,14 +672,19 @@ def edit_reading(text):
     if len(t) > _EDIT_LIMIT:
         return ""
     found,known = _words(t)
-    if not _CORE.intersection(w for _,_,w in found) or _SHIFT.search(t):
+    if not _CORE.intersection(w for _,_,w in found):
+        return ""
+    # 絵の移り変わりの説明は、新しい動画にする。「前半は暗く、後半は明るく」のように編集の語だけでできた文は、
+    # 前の動画への頼みとして編集に回す（編集の画面が、区間で指定する言い方を返す）。
+    halves = _HALVES.search(t)
+    if _SHIFT.search(t) and not (halves and sum(known) == len(t)):
         return ""
     if sum(known) == len(t) and not any(clause.endswith(_EDIT_SUBJECT+_MUSIC_WORDS) for clause in re.split("[、。,!?]",t)):
         clause = max(t.rfind("、"),t.rfind("。"))+1
         if not (_subject_is_told(t,found,clause) and _DESCRIBED.search(re.sub(r"\W+$","",t))):
             return "exact"
         return ""
-    return ("","exact","loose")[_asks(t)]
+    return "" if halves else ("","exact","loose")[_asks(t)]
 
 
 # 書き出しだけを頼む文（MP4で書き出して、この動画を書き出してください）。ほかの頼みが混ざる文は、編集の指示として読む。
@@ -759,6 +768,16 @@ def takes_back(text):
     """直前の変更を取り消す頼みか。「やめて」だけの文は、何をやめるのかが分からないので、当てない。"""
     m = _TAKE_BACK.fullmatch(re.sub(r"\s+","",unicodedata.normalize("NFKC",text)))
     return bool(m and m["lead"])
+
+
+def halves_apart(text):
+    """前半と後半に別々の頼みを書いた、編集の文か（前半は暗く、後半は明るく）。
+
+    編集の画面は、1 つの文で前半と後半を分けて変えられない。前半か後半を切る頼み（前半はカット、後半は残して）は、
+    そのまま読めるので当てない。編集の語が無い文も当てない。
+    """
+    t = _QUOTED.sub("",text)
+    return bool(_HALVES.search(t) and _CORE_WORD.search(t) and not re.search("(?:前半|後半)(?:を|は|だけ)*"+_CUT_VERB,t))
 
 
 def is_edit_request(text):

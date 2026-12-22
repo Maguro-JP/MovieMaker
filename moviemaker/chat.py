@@ -290,6 +290,10 @@ def studio_command(s, raw):
             return "対象の履歴がありません。"
         s.history(s.undo_stack,s.redo_stack)
         return studio_context(s)
+    # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
+    from .chat_commands import halves_apart, HALVES_NOTICE
+    if halves_apart(t):
+        raise ValueError(HALVES_NOTICE.format(half=max(round(s.current().duration/2,1),.1)))
     # 打ち消しの頼み（暗くするな、上げないで、明るくするのはやめて）は、逆に掛けず、何も変えない。
     # ほかの頼みが続く文（字幕は消さないで明るくして）は、打ち消しの句だけを外して、残りの頼みを読む。
     kept = "変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。"

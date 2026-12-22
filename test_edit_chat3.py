@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 from PySide6.QtCore import QSettings
 from moviemaker.chat import studio_command
+from moviemaker.chat_commands import edit_reading
 from moviemaker.cutting import Movie, Clip
 from moviemaker.desktop import create_application, Editor
 from moviemaker.studio import Studio
@@ -118,6 +119,52 @@ class TakeBackTests(StudioChatCase):
                 studio_command(self.studio,"明るくして")
                 studio_command(self.studio,text)
                 self.assertEqual(self.changed(),dict(brightness=25,**expected))
+
+
+HALVES = ("前半は暗く、後半は明るく","前半は明るく、後半は暗く","前半は暗くして、後半は明るくして","前半は暗く、後半は明るくしてください",
+          "前半は暗く後半は明るく","前半はモノクロ、後半は鮮やか","前半はセピア、後半はモノクロにして","前半は無音、後半は音あり",
+          "前半は音量を下げて、後半は上げて","前半は2倍速、後半はそのまま","前半はゆっくり、後半は速く","前半は字幕なし、後半は字幕あり",
+          "前半は暗めに、後半は明るめにして","前半は彩度を下げて、後半は彩度を上げて")
+
+
+class HalvesTests(StudioChatCase):
+    def test_entrance_reads_halves_made_only_of_edit_words_as_an_edit(self):
+        for text in HALVES:
+            with self.subTest(text):
+                self.assertEqual(edit_reading(text),"exact")
+
+    def test_entrance_still_reads_a_scene_told_by_halves_as_a_new_video(self):
+        for text in ("前半は晴れ、後半は雨","前半は昼の街、後半は夜の街","前半は猫が歩き、後半は猫が眠る","前半は静かな森、後半は嵐",
+                     "前半は笑顔、後半は泣き顔","前半は暗い森、後半は明るい海","前半は暗い画面、後半は明るい画面",
+                     "前半はモノクロの映像、後半は鮮やかな映像","前半は暗く沈む海、後半は明るく輝く星",
+                     "最初はモノクロ、最後は鮮やか","最初は暗く、最後は明るく","モノクロから鮮やかに"):
+            with self.subTest(text):
+                self.assertEqual(edit_reading(text),"")
+
+    def test_studio_changes_nothing_and_tells_how_to_name_a_span(self):
+        for text in HALVES:
+            with self.subTest(text):
+                with self.assertRaises(ValueError) as caught:
+                    self.sent(text)
+                self.assertEqual(str(caught.exception),"「前半は…、後半は…」の形では、前半と後半を分けて変更できません。何も変更していません。"
+                                                       "「0秒から2.5秒を暗く」のように、区間ごとに送ってください。")
+                self.assertEqual(self.studio.movie.clips,(self.start,))
+        # 案内に出す言い方は、そのまま送ると、その区間だけが変わる。
+        self.reset()
+        studio_command(self.studio,"0秒から2.5秒を暗く")
+        self.assertEqual([(c.start,c.end,c.brightness) for c in self.studio.movie.clips],[(0,2500,15),(2500,5000,20)])
+
+    def test_example_span_follows_the_length_of_the_selected_clip(self):
+        self.reset()
+        self.studio.commit(Movie((replace(self.start,end=3000),)),0)
+        with self.assertRaisesRegex(ValueError,"「0秒から1.5秒を暗く」のように"):
+            studio_command(self.studio,"前半は暗く、後半は明るく")
+
+    def test_cutting_one_half_and_one_half_alone_are_still_read(self):
+        for text,expected in (("前半はカット、後半は残して",dict(start=2500)),("前半をカット",dict(start=2500)),
+                              ("前半は暗くして",dict(brightness=15)),("前半は明るく、後半はカット",dict(brightness=25,end=2500))):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
 
 
 if __name__ == "__main__":
