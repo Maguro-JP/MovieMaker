@@ -160,6 +160,7 @@ class RefusedByTheEntryTests(Case):
         scenes = [("wan", "", "")] + [(engine, artwork, chosen) for engine in ("wan22", "vace", "ltx")
                                       for artwork, chosen in ((STILL, ""), ("", ""), ("", STILL))]
         closed = 0
+        s = self.studio()
         for engine, artwork, chosen in scenes:
             for text in texts:
                 with self.subTest(engine=engine, artwork=artwork, chosen=chosen, text=text), \
@@ -168,12 +169,11 @@ class RefusedByTheEntryTests(Case):
                     entry = (self.send_to_entry(text), self.replies(), picker.call_count)
                     picker.reset_mock()
                     self.choose(engine, artwork)
-                    s = self.studio()
+                    if not s.isVisible():  # 閉じたときだけ、開き直す
+                        s = self.studio()
                     self.assertEqual((self.send(s, text), self.replies(), picker.call_count), entry)
                     self.assertEqual(s.isVisible(), not entry[0])
                     closed += not s.isVisible()
-                    s.saved = s.movie
-                    s.reject()
         self.assertGreater(closed, 30)
 
 
