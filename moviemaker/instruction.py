@@ -163,10 +163,11 @@ class Instructions(QWidget):
         super().__init__()
         self.output_suggestion = output_suggestion or (lambda: "MovieMaker.mp4")
         self.reference = None
+        self._paired = None  # 短い欄を 2 つずつ横に並べているか（_arrange が決める）
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        scroll = QScrollArea()
+        self._scroll = scroll = QScrollArea()
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -217,7 +218,7 @@ class Instructions(QWidget):
         body.addWidget(self.source_name)
         body.addWidget(self.explanation)
         body.addWidget(self.samples)
-        timing = QGridLayout()
+        self._grid = timing = QGridLayout()
         self.seconds = QSpinBox()
         self.seconds.setAccessibleName("動画の長さ")
         self.seconds.setRange(1, 10)
@@ -228,10 +229,6 @@ class Instructions(QWidget):
         self.fps.setRange(8, 30)
         self.fps.setValue(24)
         self.fps.setSuffix(" fps")
-        timing.addWidget(QLabel("長さ"), 0, 0)
-        timing.addWidget(self.seconds, 0, 1)
-        timing.addWidget(QLabel("fps"), 1, 0)
-        timing.addWidget(self.fps, 1, 1)
         self.canvas = QComboBox()
         for title, size in (("横  1280 × 720", (1280, 720)), ("縦  720 × 1280", (720, 1280)),
                             ("正方形  1080 × 1080", (1080, 1080)), ("横  1920 × 1080", (1920, 1080)),
@@ -242,10 +239,8 @@ class Instructions(QWidget):
         self.quality = QComboBox()
         for title, preset in (("標準", "standard"), ("容量優先", "fast"), ("高画質", "high")):
             self.quality.addItem(title, resolve_preset(preset)["crf"])
-        for row, (title, box) in enumerate((("画面", self.canvas), ("画質", self.quality)), 2):
+        for title, box in (("画面", self.canvas), ("画質", self.quality)):
             box.setAccessibleName(title)
-            timing.addWidget(QLabel(title), row, 0)
-            timing.addWidget(box, row, 1)
         self.subject = QComboBox()
         self.subject.setAccessibleName("題材")
         self.subject.setToolTip("人物を選ぶと、生成サイズの長辺が題材プロファイルに合います。")
@@ -253,8 +248,6 @@ class Instructions(QWidget):
         for name in subject_profile_names():
             self.subject.addItem(SUBJECT_LABELS.get(name, name), name)
         self.subject_label = QLabel("題材")
-        timing.addWidget(self.subject_label, 4, 0)
-        timing.addWidget(self.subject, 4, 1)
         self.seed = QSpinBox()
         self.seed.setRange(0, 2147483647)
         self.seed.setValue(41)
@@ -267,10 +260,6 @@ class Instructions(QWidget):
         self.motion.setCurrentIndex(1)
         self.seed_label = QLabel("シード")
         self.motion_label = QLabel("変化")
-        timing.addWidget(self.seed_label, 5, 0)
-        timing.addWidget(self.seed, 5, 1)
-        timing.addWidget(self.motion_label, 6, 0)
-        timing.addWidget(self.motion, 6, 1)
         self.density = QComboBox()
         self.density.setAccessibleName("作画の密度")
         self.density.addItem("下書き・低解像度", 1)
@@ -278,11 +267,13 @@ class Instructions(QWidget):
         self.density.addItem("滑らか・毎秒 8 枚", 8)
         self.density.setCurrentIndex(1)
         self.density_label = QLabel("作画")
-        timing.addWidget(self.density_label, 7, 0)
-        timing.addWidget(self.density, 7, 1)
         self.estimate = QLabel(objectName="muted")
         self.estimate.setWordWrap(True)
-        timing.addWidget(self.estimate, 8, 0, 1, 2)
+        # 欄を、上から並ぶ順に持つ。置き場所は _arrange が決める。
+        self._fields = ((QLabel("長さ"), self.seconds), (QLabel("fps"), self.fps),
+                        (QLabel("画面"), self.canvas), (QLabel("画質"), self.quality),
+                        (self.subject_label, self.subject), (self.seed_label, self.seed),
+                        (self.motion_label, self.motion), (self.density_label, self.density))
         self.density.currentIndexChanged.connect(self._estimate)
         self.seconds.valueChanged.connect(self._limit_seconds)
         self.seconds.valueChanged.connect(self._estimate)
@@ -292,6 +283,7 @@ class Instructions(QWidget):
         self.engine.currentIndexChanged.connect(self._engine_changed)
         # 表示を切り替える前に、欄を画面に入れる。親の無い部品を表示にすると、単独の窓として出る。
         body.addLayout(timing)
+        self._arrange(True)
         self._prefer_ai_when_ready()
         self._engine_changed()
         body.addStretch()
@@ -341,6 +333,45 @@ class Instructions(QWidget):
                 text += "\n" + turbo_size_text(size, self.density.currentData() == 1)
             self.estimate.setText(text)
         self.estimate.setVisible(engine != "simple")
+
+    def _arrange(self, paired):
+        """欄を置く。paired のときは、短い欄を 2 つずつ横に並べる（そうでなければ、1 行に 1 つ）。"""
+        if paired == self._paired:
+            return
+        self._paired = paired
+        # 題材（簡易アニメ）とシード（AI）は同時に出ないので、横に並べるときは「画質」の右の同じ場所に置く。
+        places = ((0, 0), (0, 2), (1, 0), (2, 0), (2, 2), (2, 2), (3, 0), (3, 2)) if paired else (
+            tuple((row, 0) for row in range(len(self._fields))))
+        columns = 4 if paired else 2
+        for (label, field), (row, column) in zip(self._fields, places):
+            # 選択肢の文が長い「画面」の欄は、横に並べるときも 1 行を使う。
+            for widget, at, span in ((label, column, 1), (field, column + 1, columns - 1 if field is self.canvas else 1)):
+                self._grid.removeWidget(widget)
+                self._grid.addWidget(widget, row, at, 1, span)
+        for row, note in enumerate((self.estimate,), places[-1][0] + 1):
+            self._grid.removeWidget(note)
+            self._grid.addWidget(note, row, 0, 1, columns)
+        for column in (1, 3):
+            # 横に並べるときは、余った幅を左右の欄に分ける。
+            self._grid.setColumnStretch(column, 1 if paired else 0)
+
+    def _fit_rows(self):
+        """既定の窓の高さに全部の行が入るように、短い欄を 2 つずつ横に並べる。
+
+        並べるのは、欄の中身が切れない幅があるときだけにする。パネルを細くしたときは 1 行に 1 つに戻し、
+        中身が右にはみ出さないようにする。幅は、縦のスクロールバーが出たときの分を、いつも引いて比べる
+        （バーの出入りで並びが行き来しないようにする）。
+        """
+        self._arrange(True)
+        margins = self._grid.parentWidget().layout().contentsMargins()
+        room = (self._scroll.width() - self._scroll.verticalScrollBar().sizeHint().width()
+                - margins.left() - margins.right())
+        if self._grid.minimumSize().width() > room:
+            self._arrange(False)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_rows()
 
     def restore_ai(self, entry):
         index = self.engine.findData(entry.get("engine"))
@@ -405,6 +436,7 @@ class Instructions(QWidget):
         self._estimate()
         for widget in (self.motion, self.motion_label, self.density, self.density_label):
             widget.setVisible(engine == "turbo")
+        self._fit_rows()
         self.samples.clear()
         self.samples.addItems([self.default_samples[0], "夕暮れ、海岸の灯台に大きな波が打ち寄せる",
                                "星空の下、雪山の上に緑のオーロラが揺れる",
