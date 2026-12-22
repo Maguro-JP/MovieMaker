@@ -1,0 +1,137 @@
+"""動画編集のチャットの読み取り（理由の句に番号や「全部」を書いた頼み）。"""
+import os
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+import unittest
+import tempfile
+from pathlib import Path
+from PySide6.QtCore import QSettings
+from moviemaker.chat import studio_command
+from moviemaker.cutting import Movie, Clip
+from moviemaker.desktop import create_application, Editor
+from moviemaker.studio import Studio
+
+
+PLAIN = Clip("a.mp4",5000,5000,True)
+FIELDS = ("brightness","volume","saturation","contrast","speed","effect","fade","start","caption")
+
+
+class StudioCase(unittest.TestCase):
+    """3 クリップを並べ、1 番を選んだまま、編集画面のチャットと同じ入口（studio_command）に文を送る。"""
+    clips = (PLAIN,PLAIN,PLAIN)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        settings = QSettings(str(Path(temp.name)/"app.ini"),QSettings.IniFormat)
+        editor = Editor(settings)
+        self.addCleanup(editor.deleteLater)
+        self.studio = Studio(settings,editor)
+        self.addCleanup(self.studio.deleteLater)
+
+    def sent(self,text,movie=None):
+        """最初の状態に戻してから文を送り、変わった所を {番号: {項目: 値}} で返す。"""
+        s = self.studio
+        start = movie or Movie(self.clips)
+        s.commit(Movie(start.clips[:1]),0)
+        s.commit(start,0)
+        s.timeline.setCurrentCell(0,0)
+        s.last_adjustment = None
+        studio_command(s,text)
+        self.assertEqual(len(s.movie.clips),len(start.clips))
+        changed = {}
+        for i,(before,after) in enumerate(zip(start.clips,s.movie.clips),1):
+            if diff := {key:getattr(after,key) for key in FIELDS if getattr(after,key) != getattr(before,key)}:
+                changed[i] = diff
+        return changed
+
+    def unread(self,text):
+        """読み取れない文として扱われ（相談に回り）、何も変わらないことを確かめる。"""
+        with self.assertRaisesRegex(ValueError,"^変更できませんでした"):
+            self.sent(text)
+        self.assertEqual(self.studio.movie.clips,self.clips)
+
+
+BRIGHTER,DARKER = dict(brightness=5),dict(brightness=-5)
+
+
+class ReasonTargetTests(StudioCase):
+    def test_number_named_in_the_reason_is_the_clip_that_changes(self):
+        for text,expected in (
+                ("3番が暗すぎるので明るくして",{3:BRIGHTER}),
+                ("2番目が速すぎるからゆっくりにして",{2:dict(speed=.75)}),
+                ("二番目が暗すぎるので明るくして",{2:BRIGHTER}),
+                ("3本目が遅すぎるので速くして",{3:dict(speed=1.25)}),
+                ("3番は暗くて見づらいので明るくして",{3:BRIGHTER}),
+                ("3番の音量が大きすぎるから下げて",{3:dict(volume=90)}),
+                ("1番と2番が暗すぎるので明るくして",{1:BRIGHTER,2:BRIGHTER}),
+                ("1番から3番が暗すぎるので明るくして",{1:BRIGHTER,2:BRIGHTER,3:BRIGHTER}),
+                ("3番が暗すぎるので明るくできますか",{3:BRIGHTER}),
+                ("3番が暗すぎるので明るくして、2番も",{2:BRIGHTER,3:BRIGHTER})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def test_all_clips_named_in_the_reason_all_change(self):
+        everything = {1:BRIGHTER,2:BRIGHTER,3:BRIGHTER}
+        for text,expected in (
+                ("全部暗すぎるので明るくして",everything),
+                ("全体が暗すぎるから明るくして",everything),
+                ("全クリップが暗すぎるので明るくして",everything),
+                ("暗すぎるから、全部明るくして",everything),
+                ("すべて速すぎるのでゆっくりにして",{i:dict(speed=.75) for i in (1,2,3)}),
+                ("全部の音量が大きすぎるから下げて",{i:dict(volume=90) for i in (1,2,3)})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def test_request_written_before_the_reason_is_kept(self):
+        for text,expected in (
+                ("音を消して、暗すぎるので明るくして",{1:dict(volume=0,brightness=5)}),
+                ("モノクロにして、暗すぎるので明るくして",{1:dict(effect="モノクロ",brightness=5)}),
+                ("冒頭1秒カットして、暗すぎるので明るくして",{1:dict(start=1000,brightness=5)}),
+                ("2番を暗くして、3番は暗すぎるので明るくして",{2:DARKER,3:BRIGHTER}),
+                ("音量が大きすぎるから下げて、暗すぎるので明るくして",{1:dict(volume=90,brightness=5)}),
+                ("暗すぎるので明るくして、音を消して",{1:dict(volume=0,brightness=5)})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def test_each_reason_keeps_its_own_number(self):
+        for text,expected in (
+                ("1番は明るすぎるから暗くして、2番は明るくして",{1:DARKER,2:BRIGHTER}),
+                ("1番は明るすぎるから暗くして、2番は暗すぎるから明るくして",{1:DARKER,2:BRIGHTER}),
+                ("1番が暗すぎるので明るくして、2番はモノクロに",{1:BRIGHTER,2:dict(effect="モノクロ")}),
+                ("1番は暗すぎるので明るくして、2番は明るすぎるので暗くして、3番はモノクロにして",
+                 {1:BRIGHTER,2:DARKER,3:dict(effect="モノクロ")})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def test_number_in_the_request_wins_over_the_number_in_the_reason(self):
+        for text,expected in (
+                ("3番が暗すぎるので3番を明るくして",{3:BRIGHTER}),
+                ("3番が暗すぎるので1番を明るくして",{1:BRIGHTER}),
+                ("3番が暗すぎるので全部明るくして",{1:BRIGHTER,2:BRIGHTER,3:BRIGHTER}),
+                ("2番が暗すぎるので2番だけ明るくして",{2:BRIGHTER}),
+                ("1番が暗すぎるので1番と2番を明るくして",{1:BRIGHTER,2:BRIGHTER})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def test_words_before_the_reason_that_only_tell_the_state_are_not_read_as_a_request(self):
+        for text,expected in (
+                ("暗くて、見づらいので明るくして",{1:BRIGHTER}),
+                ("すみません、暗すぎるので明るくして",{1:BRIGHTER}),
+                ("1番は明るくしたけど、2番が暗すぎるので明るくして",{2:BRIGHTER}),
+                ("夜の場面は、暗すぎるので明るくして",{1:BRIGHTER})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def test_reason_without_a_request_still_changes_nothing(self):
+        for text in ("3番が暗すぎる","3番が暗すぎるので","全部暗すぎるのでどうすればいいですか","音を消したら、暗すぎるし",
+                     "音量を上げたら、大きすぎるので下げて"):
+            with self.subTest(text):
+                self.unread(text)
+
+
+if __name__ == "__main__":
+    unittest.main()

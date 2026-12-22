@@ -727,12 +727,53 @@ def asks_export(text):
 
 # 今の様子を言う語。あとに理由のつなぎ（ので、から）と頼みが続く文は、頼みの部分だけを読む。
 _TOLD = "(?:すぎる|過ぎる|暗くて|明るくて|見えない|見づらい)"
-_REASON_PART = re.compile('^[^「"]*'+_TOLD+"(?:ので|から|んで|ため|し)[、,]?")
+_REASON_END = re.compile(_TOLD+"(?:ので|から|んで|ため|し)[、,]?")
+# 理由の句の前にあって、頼みではなく、様子や経緯を言う句の終わり（暗くて、／明るくしたけど、／上げたら、）。理由と一緒に外す。
+_CONTEXT_END = re.compile("(?:くて|たら|けど|けれど|のに|ても)[、,]$")
+# 理由の中で名指しした対象（3番が、1番と2番が、全部）。頼みの側に対象が無ければ、頼みの対象として引き継ぐ。
+_ROW_NAME = r"\d+(?:番目?|本目|カット目|つ目|個目)"
+_ALL_CLIPS = "全部|全体|すべて|全クリップ"
+_REASON_TARGET = re.compile("(?:"+_ROW_NAME+"(?:(?:と|や|・|から|〜|~|～|-)"+_ROW_NAME+")*|"+_ALL_CLIPS+")")
+# 比べる相手として書いた番号（2番より、2番と同じくらい）に続く語。その番号は、頼みの対象ではない。
+_COMPARED = "(?:より|と同じ|と一緒|みたい|のよう|くらい|ぐらい|に合わせ)"
+_OWN_TARGET = re.compile(_ROW_NAME+"(?!目|"+_COMPARED+")|"+_ALL_CLIPS)
 # できるかを聞く形の頼み（明るくできますか、暗くしてもらうことってできますか）の、聞く部分。
 _CAN_YOU = re.compile("(?:(?:もらう|いただく|頂く|くれる)?こと(?:って|は|が|も)?)?"
                       "でき(?:ますか|ませんか|ますでしょうか|る|ない|ないですか|ないでしょうか)[?？]*$")
 # 頼む形のあとの「?」（明るくして?、明るくしてくれる?）。「これでいい?」のような質問の「?」は外さない。
 _ASKED_MARK = re.compile("((?:て|で)(?:(?:もらえ|くれ|いただけ|頂け)(?:ますか|ませんか|る|ない|ん)|ください|下さい)?|お願い(?:します)?)[?？]+$")
+
+
+def _without_reasons(head, reasons):
+    """理由の句（3番が暗すぎるので）を外し、句の中で名指しした対象と項目を、すぐあとの頼みに引き継ぐ。
+
+    理由の句は、読点で区切った 1 つの句だけ。句の前に書いた頼み（音を消して、暗すぎるので明るくして）は残す。
+    残さないと、頼みが知らせなしで消える。対象を引き継がないと、選んでいるクリップが代わりに変わる。
+    """
+    spans,floor = [],0
+    for m in reasons:
+        start = clause = max(max(head.rfind(mark,floor,m.start()) for mark in "、。,")+1,floor)
+        while _CONTEXT_END.search(head[max(floor,start-4):start]):
+            start = max(max(head.rfind(mark,floor,start-1) for mark in "、。,")+1,floor)
+        spans.append((start,clause,m.end()))
+        floor = m.end()
+    parts,told = [head[:spans[0][0]]],""
+    for i,(_,clause,end) in enumerate(spans):
+        told += _ordinals(head[clause:end])
+        ask = head[end:spans[i+1][0]] if i+1 < len(spans) else head[end:]
+        if not ask and i+1 < len(spans):
+            continue
+        # 理由の中で名指しした項目（音量が大きすぎるから下げて）は、頼みの対象として引き継ぐ。
+        item = match("(明るさ|彩度|コントラスト|音量)(?:が|は)",told)
+        if item and not re.search("明るさ|彩度|コントラスト|音量",ask):
+            ask = item+"を"+ask
+        # 番号と「全部」も引き継ぐ。頼みの側に自分の対象（1番を、全部）があるときは、そちらに従う。
+        target = _REASON_TARGET.search(told)
+        if target and not _OWN_TARGET.search(_ordinals(re.split("[、。,]",ask,maxsplit=1)[0])):
+            ask = target.group()+"を"+ask
+        parts.append(ask)
+        told = ""
+    return "".join(parts)
 
 
 def request_part(command):
@@ -742,13 +783,11 @@ def request_part(command):
     """
     if re.search("どうすれば|どうしたら|どうやって|なぜ|なんで",re.sub('「[^」]*」|"[^"]*"',"",command)):
         return command
-    if (reason := _REASON_PART.match(command)) and reason.end() < len(command):
-        rest = command[reason.end():]
-        # 理由の中で名指しした項目（音量が大きすぎるから下げて）は、頼みの対象として引き継ぐ。
-        item = match("(明るさ|彩度|コントラスト|音量)(?:が|は)",reason.group())
-        if item and not re.search("明るさ|彩度|コントラスト|音量",rest):
-            rest = item+"を"+rest
-        command = rest
+    quote = re.search('[「"]',command)
+    head,tail = (command[:quote.start()],command[quote.start():]) if quote else (command,"")
+    reasons = list(_REASON_END.finditer(head))
+    if reasons and reasons[-1].end() < len(command):
+        command = _without_reasons(head,reasons)+tail
     command = _ASKED_MARK.sub(r"\1",command)
     return _CAN_YOU.sub("",command) or command
 
