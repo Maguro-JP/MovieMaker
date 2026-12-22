@@ -16,7 +16,7 @@ except ModuleNotFoundError as exc:
 class ChatFailureMessageTest(unittest.TestCase):
     def test_missing_module_points_to_gpu_setup(self):
         message = chat_failure_message("ModuleNotFoundError: No module named 'transformers'")
-        self.assertIn("GPU の準備", message)
+        self.assertIn("AI の準備", message)
 
     def test_offline_points_to_internet(self):
         message = chat_failure_message("requests.exceptions.ConnectionError: Max retries exceeded")

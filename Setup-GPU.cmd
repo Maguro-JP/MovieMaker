@@ -4,7 +4,7 @@ set "ENVROOT=%LOCALAPPDATA%\MovieMaker\gpu-1.4"
 set "PY=%ENVROOT%\Scripts\python.exe"
 rem A failed or interrupted re-run must not leave the previous ready marker.
 if exist "%ENVROOT%\ready" del "%ENVROOT%\ready"
-where nvidia-smi >nul 2>&1 || goto failed
+where nvidia-smi >nul 2>&1 || goto no_gpu
 rem Python 3.12 is not required beforehand. Use the py launcher when it has 3.12,
 rem otherwise fetch uv (a single exe) and let it download a private Python 3.12.
 py -3.12 -c "" >nul 2>&1 && goto with_py
@@ -28,6 +28,12 @@ echo OK>"%ENVROOT%\ready"
 echo GPU setup complete. Open MovieMaker and select a video model in Chat.
 pause
 exit /b 0
+:no_gpu
+echo No NVIDIA GPU was found: nvidia-smi is missing. This script sets up the GPU environment only.
+echo On a PC without an NVIDIA GPU, open MovieMaker and use the first item of the Help menu.
+echo Its first button sets up a CPU environment instead: idle motion, AI drawing and chat work there.
+pause
+exit /b 1
 :failed
 echo Check the errors above. Requires an internet connection and a BF16 NVIDIA GPU with CUDA 12.8 driver support.
 pause

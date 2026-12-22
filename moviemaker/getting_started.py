@@ -1,14 +1,15 @@
 """初めて開いた人向けの「はじめに」画面。
 
-AI 動画に要る準備（GPU 環境、動画モデル、日本語の翻訳モデル）と基本の操作を、
+AI 動画に要る準備（AI 用の環境、動画モデル、日本語の翻訳モデル）と基本の操作を、
 1 つの画面に順番で並べる。各段のボタンから、その準備の画面を直接開く。
 """
 import os
+import re
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
 
 SETTING = "guide/shown"
 RECOMMENDED_MODEL = "wan21-diffusers"
@@ -27,21 +28,116 @@ def setup_script():
     return base / "Setup-GPU.cmd"
 
 
-def gpu_ready():
-    """AI 用の Python が見つかるか。見つからないときは理由の文を返す。"""
-    from .ai_movie import ai_python
+NOT_READY = "AI の準備がまだです。下のボタンで準備を始めてください。"
+CPU_NOTE = "立ち絵の待機・AI 作画・相談が使えます。Wan や LTX などの動画モデルは、NVIDIA の GPU がある PC で使えます。"
+CPU_MODEL_NOTE = ("この PC の AI 用の環境は CPU 用です。動画モデルは NVIDIA の GPU がある PC で使えます"
+                  "（「AI 作画 / SD-Turbo」は、この PC でも使えます）。")
+SETUP_LATER = ("AI の準備がまだのため、作成していません。"
+               "ヘルプメニューの「はじめに・使い方…」から、いつでも準備を始められます。")
+SETUP_UNFINISHED = ("AI の準備が終わらなかったため、作成していません。"
+                    "もう一度作成すると、入れ終わった部品を使い回して準備の続きから始められます。")
+
+
+def torch_build(python):
+    """その Python に入っている PyTorch の種類を、ファイルを読むだけで見る（Python は起動しない）。
+
+    "cuda"（CUDA 版）・"cpu"（CPU 版）・""（PyTorch が無い、または種類が分からない）を返す。
+    """
+    python = Path(python)
+    if python == Path(sys.executable):
+        import importlib.util
+        spec = importlib.util.find_spec("torch")
+        folders = [Path(spec.origin).parent] if spec and spec.origin else []
+    else:
+        env = python.parent.parent  # Scripts/python.exe・bin/python の 2 つ上が環境のフォルダー
+        sites = [env / "Lib" / "site-packages", *sorted(env.glob("lib/python3*/site-packages"))]
+        folders = [site / "torch" for site in sites]
+    for folder in folders:
+        try:
+            text = (folder / "version.py").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        found = re.search(r"^cuda\b[^=\n]*=\s*(\S+)", text, re.M)  # torch.version.cuda と同じ値
+        if found:
+            return "cpu" if found.group(1) == "None" else "cuda"
+    return ""
+
+
+def ai_state():
+    """AI 用の環境で何が使えるかと、画面に出す説明の文。
+
+    "gpu"（動画モデルまで使える）・"cpu"（CPU で動く機能だけ使える）・""（まだ使えない）を返す。
+    """
+    from . import ai_movie
+    configured = os.environ.get("MOVIEMAKER_AI_PYTHON")
+    if configured and not Path(configured).is_file():
+        return "", f"MOVIEMAKER_AI_PYTHON に指定した Python が見つかりません（{configured}）。"
+    if not configured:
+        python, kind = ai_movie.managed_python()
+        if python:
+            return kind, "準備済みです（GPU 用）。" if kind == "gpu" else "準備済みです（CPU 用）。" + CPU_NOTE
     try:
-        python = ai_python()
-    except RuntimeError as error:
-        return False, str(error)
+        python = ai_movie.ai_python()
+    except RuntimeError:
+        return "", NOT_READY
     if not Path(python).is_file():
-        return False, "GPU の準備がまだです。下のボタンで準備を始めてください。"
+        return "", NOT_READY
     if Path(python) == Path(sys.executable):
         # 専用環境が無く、今の Python で動かす場合。PyTorch が入っていなければ準備は済んでいない。
         import importlib.util
         if importlib.util.find_spec("torch") is None:
-            return False, "PyTorch が入っていません。GPU の準備（requirements-ai.txt の導入）がまだです。"
-    return True, "準備済みです。"
+            return "", "PyTorch が入っていません。" + NOT_READY
+    if torch_build(python) == "cpu":
+        return "cpu", "準備済みです（CPU 版の PyTorch）。" + CPU_NOTE
+    return "gpu", "準備済みです。"
+
+
+def gpu_ready():
+    """動画モデル（Wan・LTX）まで使える準備が済んでいるか。済んでいないときは、今の状態の文を返す。"""
+    kind, detail = ai_state()
+    return kind == "gpu", detail
+
+
+def needs_setup():
+    """AI 用の環境がまだ無く、アプリの中で準備を始められる所か。"""
+    from . import gpu_setup
+    return not ai_state()[0] and gpu_setup.available()
+
+
+def offer_setup(parent, proceed, declined):
+    """AI 用の環境が無いまま AI の処理を頼まれたときに、準備を今から始めるかを聞く。
+
+    準備が成功で終わったら proceed() を呼ぶ。断ったとき・準備が終わらなかったときは、
+    理由の文を付けて declined(文) を呼ぶ。聞く窓も準備の画面も処理を止めない（open で出す）。
+    """
+    from . import gpu_setup
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle("AI の準備  |  MovieMaker")
+    box.setText("AI の準備がまだです。今から準備を始めますか?")
+    box.setInformativeText("この機能は、AI を動かす部品が要ります。準備は初回だけで、回線によって 10〜30 分かかります。"
+                           "NVIDIA の GPU が無い PC でも準備できます。準備が終わると、続きから作成します。")
+    start = box.addButton("準備を始める", QMessageBox.ButtonRole.AcceptRole)
+    box.addButton("あとで", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(start)
+
+    def answered(_code):
+        if box.clickedButton() is not start:
+            declined(SETUP_LATER)
+            return
+        dialog = gpu_setup.GpuSetupDialog(parent)
+        box.setup_dialog = dialog  # 準備の画面を、閉じるまで手放さない
+
+        def finished(_result):
+            if dialog.result == "ok" and ai_state()[0]:
+                proceed()
+            else:
+                declined(SETUP_UNFINISHED)
+        dialog.finished.connect(finished)
+        dialog.open()
+    box.finished.connect(answered)
+    box.open()
+    return box
 
 
 # 「はじめに」の 2 段目で取得済みかを見る、チャットで使える動画モデル（表示名, モジュール名）
@@ -106,13 +202,14 @@ class GettingStarted(QDialog):
         lead.setWordWrap(True)
         root.addWidget(lead)
 
-        ready, detail = gpu_ready()
-        self.gpu_status = self._step(root, "1. GPU の準備",
-                                     "NVIDIA の GPU（BF16 対応）とインターネット接続が要ります。"
+        self.gpu_status = self._step(root, "1. AI の準備",
+                                     "AI の機能を動かす部品を入れます（インターネット接続が要ります）。"
+                                     "NVIDIA の GPU（BF16 対応）がある PC では動画モデルまで、"
+                                     "無い PC では立ち絵の待機・AI 作画・相談が使えます。"
                                      "Python を先に入れる必要はありません（無ければ準備の中で入れます）。"
                                      "準備は 1 回だけで、数 GB のライブラリを入れます。",
-                                     detail)
-        self.gpu_button = QPushButton("GPU の準備を始める")
+                                     ai_state()[1])
+        self.gpu_button = QPushButton("AI の準備を始める")
         self.gpu_button.clicked.connect(self.run_setup)
         from .gpu_setup import available
         self.gpu_button.setEnabled(available())
@@ -123,7 +220,7 @@ class GettingStarted(QDialog):
         self.model_status = self._step(root, "2. 動画モデルを取得",
                    "おすすめは「Wan 2.1 T2V 1.3B」です。文章だけで動画を作れ、資料絵は要りません。"
                    "取得は同意してからだけ始まり、途中で止めても確認済みのファイルは残ります。",
-                   video_model_status(cache))
+                   self._video_status())
         self.model_button = QPushButton("動画モデルを選んで取得…", objectName="export")
         self.model_button.clicked.connect(self.open_models)
         self._buttons(root, self.model_button)
@@ -158,9 +255,14 @@ class GettingStarted(QDialog):
         root.addWidget(label)
         return label
 
+    def _video_status(self):
+        """2 段目の文。CPU 用の環境では、動画モデルを取得しても使えないことを先に知らせる。"""
+        text = video_model_status(self._cache)
+        return text + "\n" + CPU_MODEL_NOTE if ai_state()[0] == "cpu" else text
+
     def refresh_models(self):
         """取得の画面から戻ったときに、取得済み／未取得の表示を今の状態に合わせる。"""
-        self.model_status.setText(video_model_status(self._cache))
+        self.model_status.setText(self._video_status())
         self.translator_status.setText(translator_status(self._cache))
 
     def open_models(self):
@@ -181,11 +283,9 @@ class GettingStarted(QDialog):
         root.addLayout(row)
 
     def run_setup(self):
-        """GPU の準備をアプリの中の画面で進める（別の黒い窓は開かない）。"""
+        """AI の準備をアプリの中の画面で進める（別の黒い窓は開かない）。"""
         from .gpu_setup import GpuSetupDialog
-        dialog = GpuSetupDialog(self)
-        dialog.exec()
-        if dialog.result == "ok":
-            self.gpu_status.setText("準備済みです。")
-        else:
-            self.gpu_status.setText(gpu_ready()[1])
+        GpuSetupDialog(self).exec()
+        # 終わり方にかかわらず、実際に使える環境を見直して出す（GPU 用か CPU 用かも、ここで変わる）
+        self.gpu_status.setText(ai_state()[1])
+        self.model_status.setText(self._video_status())

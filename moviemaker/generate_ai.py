@@ -388,7 +388,7 @@ if __name__ == "__main__":
     try:
         main(json.loads(sys.stdin.buffer.readline()))
     except ModuleNotFoundError as exc:
-        stage("エラー", f"AI 環境に {exc.name} がありません。ヘルプメニューの「はじめに・使い方…」から GPU の準備をもう一度行ってください。")
+        stage("エラー", f"AI 環境に {exc.name} がありません。ヘルプメニューの「はじめに・使い方…」から AI の準備をもう一度行ってください。")
         sys.exit(1)
     except Exception as exc:
         stage("エラー", friendly_error(exc) or str(exc)[:700] or type(exc).__name__)

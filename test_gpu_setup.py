@@ -1,4 +1,4 @@
-"""アプリ内の GPU の準備: 手順の順番、py と uv の分かれ、準備済みの印、中止、日本語の失敗文。
+"""アプリ内の AI の準備: 手順の順番、GPU 用と CPU 用の分かれ、py と uv の分かれ、準備済みの印、中止、日本語の失敗文。
 
 コマンドの実行と取得は差し替えるので、Windows 以外でも、大きなファイルを作らずに試せる。
 """
@@ -125,11 +125,82 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertFalse((env / "ready").exists())
 
     def test_each_failure_stops_at_its_step(self):
-        for needle, key in (("nvidia-smi", "gpu"), ("-m venv", "venv"), ("cu128", "torch"), ("-r ", "libs")):
+        for needle, key in (("-m venv", "venv"), ("cu128", "torch"), ("-r ", "libs")):
             with self.subTest(key=key):
                 runner = FakeRunner(fail=(needle,))
                 self.assertEqual(self.make(runner).run(), key)
                 self.assertNotIn("import torch", " ".join(runner.calls[-1]))
+
+    def test_cpu_environment_is_built_when_nvidia_gpu_is_missing(self):
+        """NVIDIA の GPU が無い PC では、失敗で終えずに CPU 用の環境を作る。"""
+        runner = FakeRunner(fail=("nvidia-smi",))
+        setup = self.make(runner)
+        modes, lines = [], []
+        self.assertEqual(setup.run(on_line=lines.append, on_mode=modes.append), "ok")
+        self.assertEqual(modes, ["cpu"])
+        python = str(self.root / "cpu-1.4" / "Scripts" / "python.exe")
+        self.assertEqual([c[:3] for c in runner.calls], [
+            ["nvidia-smi", "-L"],
+            ["py", "-3.12", "-c"],
+            ["py", "-3.12", "-m"],
+            [python, "-m", "pip"],
+            [python, "-m", "pip"],
+            [python, "-c", gpu_setup.CPU_CHECK],
+        ])
+        self.assertEqual(runner.calls[2][-1], str(self.root / "cpu-1.4"))
+        self.assertIn("https://download.pytorch.org/whl/cpu", runner.calls[3])
+        self.assertIn(str(self.req), runner.calls[4])
+        self.assertNotIn("cuda", gpu_setup.CPU_CHECK)
+        self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+        self.assertFalse((self.root / "gpu-1.4").exists())
+        self.assertTrue(any("CPU 用の環境を作ります" in text for text in lines))
+
+    def test_gpu_environment_is_built_when_nvidia_gpu_is_present(self):
+        modes = []
+        self.assertEqual(self.make(FakeRunner()).run(on_mode=modes.append), "ok")
+        self.assertEqual(modes, ["gpu"])
+        self.assertTrue((self.root / "gpu-1.4" / "ready").is_file())
+        self.assertFalse((self.root / "cpu-1.4").exists())
+
+    def test_cpu_rerun_leaves_no_old_marker_until_final_check(self):
+        for name in ("gpu-1.4", "cpu-1.4"):
+            (self.root / name).mkdir()
+            (self.root / name / "ready").write_text("OK", encoding="ascii")
+        seen = []
+        runner = FakeRunner(fail=("nvidia-smi", "import torch"),
+                            on_call=lambda c: seen.append((self.root / "cpu-1.4" / "ready").exists()))
+        self.assertEqual(self.make(runner).run(), "check")
+        self.assertEqual(seen[1:], [False] * (len(runner.calls) - 1))  # GPU が無いと分かったあとは、CPU 用の古い印も無い
+        self.assertFalse((self.root / "cpu-1.4" / "ready").exists())
+        self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
+
+    def test_cpu_failure_stops_at_its_step(self):
+        runner = FakeRunner(fail=("nvidia-smi", "whl/cpu"))
+        self.assertEqual(self.make(runner).run(), "torch")
+        self.assertFalse((self.root / "cpu-1.4" / "ready").exists())
+
+    def test_cpu_failure_text_does_not_blame_the_gpu_driver(self):
+        for key in ("torch", "check"):
+            with self.subTest(key=key):
+                text = gpu_setup.failure_text(key, "cpu")
+                self.assertIn("次にすること: ", text)
+                self.assertNotIn("ドライバー", text)
+                self.assertNotIn("CUDA", text)
+                self.assertNotEqual(text, gpu_setup.failure_text(key))
+        self.assertEqual(gpu_setup.failure_text("libs", "cpu"), gpu_setup.failure_text("libs"))
+
+    def test_cpu_step_names(self):
+        names = dict(gpu_setup.steps("cpu"))
+        self.assertEqual(list(names), [k for k, _ in gpu_setup.STEPS])
+        self.assertIn("CPU 版", names["torch"])
+        self.assertNotIn("GPU", names["check"])
+        self.assertEqual(gpu_setup.steps("gpu"), gpu_setup.STEPS)
+
+    def test_setup_cmd_points_a_pc_without_nvidia_gpu_to_the_in_app_setup(self):
+        text = (Path(__file__).parent / "Setup-GPU.cmd").read_text(encoding="ascii")
+        self.assertIn("where nvidia-smi >nul 2>&1 || goto no_gpu", text)
+        self.assertIn(":no_gpu", text)
+        self.assertIn("CPU environment", text)
 
     def test_download_failure_is_python_step(self):
         def broken(*args):
@@ -207,7 +278,7 @@ class GpuSetupDialogTest(unittest.TestCase):
         self.assertFalse(dialog.cancel_button.isEnabled())
         self.assertIn("output of", dialog.output.toPlainText())
         log = (self.root / "logs" / "moviemaker.log").read_text(encoding="utf-8")
-        self.assertIn("GPU の準備: torch", log)
+        self.assertIn("AI の準備: torch", log)
         self.assertIn("cu128", log)
 
     def test_success_marks_all_steps(self):
@@ -215,6 +286,27 @@ class GpuSetupDialogTest(unittest.TestCase):
         self.assertEqual(dialog.result, "ok")
         self.assertEqual([m.text() for m in dialog.marks], ["✓"] * len(gpu_setup.STEPS))
         self.assertTrue((self.root / "gpu-1.4" / "ready").is_file())
+
+    def test_cpu_setup_shows_cpu_steps_and_what_can_be_used(self):
+        dialog = self.run_dialog(FakeRunner(fail=("nvidia-smi",)))
+        self.assertEqual(dialog.result, "ok")
+        self.assertEqual([m.text() for m in dialog.marks], ["✓"] * len(gpu_setup.STEPS))
+        self.assertIn("CPU 版", dialog.names[3].text())
+        self.assertIn("CPU 用", dialog.message.text())
+        self.assertIn("動画モデル", dialog.message.text())
+        self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+
+    def test_cpu_setup_failure_names_the_cpu_build(self):
+        dialog = self.run_dialog(FakeRunner(fail=("nvidia-smi", "whl/cpu")))
+        self.assertEqual(dialog.result, "torch")
+        self.assertIn("PyTorch（CPU 版）を入れられませんでした", dialog.message.text())
+        self.assertEqual(dialog.marks[3].text(), "×")
+
+    def test_gpu_setup_keeps_gpu_step_names_and_message(self):
+        dialog = self.run_dialog(FakeRunner())
+        self.assertEqual([n.text() for n in dialog.names],
+                         [f"{i + 1}. {name}" for i, (_, name) in enumerate(gpu_setup.STEPS)])
+        self.assertIn("GPU 用", dialog.message.text())
 
     def test_cancel_button_cancels_running_step(self):
         import threading

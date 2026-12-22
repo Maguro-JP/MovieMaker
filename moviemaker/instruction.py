@@ -308,7 +308,7 @@ class Instructions(QWidget):
         return False
 
     def _prefer_ai_when_ready(self):
-        """GPU の準備が済んでいれば、図形だけの下書きではなく AI 動画を最初から選んでおく。"""
+        """動画モデルまで使える準備（GPU 用の環境）が済んでいれば、図形だけの下書きではなく AI 動画を最初から選んでおく。"""
         try:
             from .getting_started import gpu_ready
             ready = gpu_ready()[0]
@@ -350,7 +350,7 @@ class Instructions(QWidget):
             hint = "元絵にパン・ズームをかけます。指示は記録用です。"
         else:
             hint = ("下書き用です。色と動きを図形で確かめるだけで、絵としての仕上がりはありません。"
-                    "本番の動画は「AI 動画  /  Wan 2.1」を選んでください（GPU の準備が要ります）。")
+                    "本番の動画は「AI 動画  /  Wan 2.1」を選んでください（NVIDIA の GPU と、AI の準備が要ります）。")
         self.explanation.setText(hint)
 
     def _sample(self, index):

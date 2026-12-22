@@ -1,18 +1,19 @@
-"""GPU の準備（AI 用の Python 環境づくり）を、アプリの中で進める。
+"""AI の準備（AI 用の Python 環境づくり）を、アプリの中で進める。
 
 これまでは Setup-GPU.cmd を別の黒い窓で開いていたため、英語の出力しか出ず、
 失敗しても何をすればよいかが分からなかった。ここでは同じ手順をアプリの中で動かし、
 手順ごとの進み具合、出力の末尾、失敗の理由と次にすることを日本語で出す。
 
-手順（Setup-GPU.cmd と同じ）:
-  1. nvidia-smi で NVIDIA の GPU を確かめる
+手順:
+  1. nvidia-smi で NVIDIA の GPU を確かめる。見つからなければ CPU 用の環境を作る
+     （立ち絵の待機、AI 作画、相談は CPU でも動くため、GPU の無い PC でも準備できるようにする）
   2. py -3.12 があれば使い、無ければ uv（1 つの exe）を取得して専用の Python 3.12 を入れる
-  3. 専用の環境（venv）を作る
-  4. PyTorch（CUDA 12.8 版）を入れる
+  3. 専用の環境（venv）を作る。GPU 用は gpu-1.4、CPU 用は cpu-1.4
+  4. PyTorch を入れる（GPU 用は CUDA 12.8 版、CPU 用は CPU 版）
   5. requirements-ai.txt の部品を入れる
-  6. GPU で動くかを確かめ、通ったときだけ準備済みの印（ready）を書く
+  6. 動くかを確かめ、通ったときだけ準備済みの印（ready）を書く
 
-Setup-GPU.cmd はスタートメニューの「MovieMaker GPU Setup」から使うので残す。
+Setup-GPU.cmd（GPU 用だけを作る）はスタートメニューの「MovieMaker GPU Setup」から使うので残す。
 コマンドの実行（runner）とファイルの取得（download）は差し替えられ、Windows 以外でも試験できる。
 """
 import os
@@ -28,28 +29,44 @@ from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
                                QPushButton, QVBoxLayout)
 
-ENV_NAME = "gpu-1.4"  # ai_movie.ai_python() が探す場所と同じ名前
+# 環境の名前は ai_movie.AI_ENVS（ai_python() が探す場所）と同じにする
+ENV_NAME = "gpu-1.4"      # NVIDIA の GPU がある PC の環境
+CPU_ENV_NAME = "cpu-1.4"  # NVIDIA の GPU が無い PC の環境
 TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cu128"]
+CPU_TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cpu"]
 UV_URL = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip"
-CHECK = ("import torch, onnxruntime, sentencepiece; "
-         "from diffusers import LTXConditionPipeline, WanImageToVideoPipeline, LTXImageToVideoPipeline, WanVACEPipeline; "
-         "assert torch.cuda.is_available() and torch.cuda.is_bf16_supported()")
+IMPORTS = ("import torch, onnxruntime, sentencepiece; "
+           "from diffusers import LTXConditionPipeline, WanImageToVideoPipeline, LTXImageToVideoPipeline, WanVACEPipeline")
+CHECK = IMPORTS + "; assert torch.cuda.is_available() and torch.cuda.is_bf16_supported()"
+# CPU 用は GPU を求めない。CPU で動かす AI 作画と相談の部品が読めて、計算が 1 回通ることを見る
+CPU_CHECK = (IMPORTS + "; from diffusers import StableDiffusionPipeline; "
+             "from transformers import AutoModelForCausalLM; assert float(torch.ones(2).sum()) == 2.0")
 PIP = ["-m", "pip", "install", "--disable-pip-version-check"]
 
-# 画面に出す手順の名前（キー, 表示名）
+# 画面に出す手順の名前（キー, 表示名）。GPU 用の並び
 STEPS = (
     ("gpu", "NVIDIA の GPU を確かめる"),
     ("python", "Python 3.12 を用意する"),
     ("venv", "専用の環境を作る"),
-    ("torch", "PyTorch を入れる（約 3 GB）"),
+    ("torch", "PyTorch を入れる（約 3.5 GB）"),
     ("libs", "動画づくりの部品を入れる"),
     ("check", "GPU で動くか確かめる"),
 )
+# CPU 用の環境を作るときに名前が変わる手順
+CPU_STEP_NAMES = {"torch": "PyTorch（CPU 版）を入れる（約 0.6 GB）", "check": "動くか確かめる"}
 
-# 失敗したときの理由と次にすること（キーは手順のキー）
+
+def steps(mode="gpu"):
+    """その種類（"gpu"・"cpu"）の環境を作るときの手順（キー, 表示名）。"""
+    if mode == "cpu":
+        return tuple((key, CPU_STEP_NAMES.get(key, name)) for key, name in STEPS)
+    return STEPS
+
+
+# 失敗したときの理由と次にすること（キーは手順のキー）。GPU が見つからないときは失敗にせず、CPU 用を作る
 FAILURES = {
-    "gpu": ("NVIDIA の GPU が見つかりませんでした（nvidia-smi を実行できません）。",
-            "NVIDIA の GPU を積んだ PC で、NVIDIA の最新のドライバーを入れてから、もう一度試してください。"),
+    "gpu": ("NVIDIA の GPU を確かめる途中で止まりました。",
+            "もう一度試してください。直らないときは、下の「詳しい記録」のファイルに原因が残っています。"),
     "python": ("Python 3.12 を入れるための uv を取得できませんでした。",
                "インターネットにつながっているかを確かめて、もう一度試してください。"),
     "venv": ("専用の Python 3.12 の環境を作れませんでした。",
@@ -61,6 +78,19 @@ FAILURES = {
     "check": ("部品は入りましたが、GPU で動かせませんでした。",
               "BF16 に対応した NVIDIA の GPU と、CUDA 12.8 に対応したドライバーが要ります。"
               "ドライバーを最新にしてから、もう一度試してください。"),
+}
+# CPU 用の環境を作るときに文が変わる失敗
+CPU_FAILURES = {
+    "torch": ("PyTorch（CPU 版）を入れられませんでした。",
+              "インターネット接続と、ディスクの空き（5 GB 以上）を確かめて、もう一度試してください。"),
+    "check": ("部品は入りましたが、動かせませんでした。",
+              "ディスクの空きを確かめて、もう一度試してください。直らないときは、下の「詳しい記録」のファイルに原因が残っています。"),
+}
+# 準備が終わったときに出す文（種類ごと）
+DONE = {
+    "gpu": "AI の準備が終わりました（GPU 用）。チャットで動画モデルを選んで動画を作れます。",
+    "cpu": ("AI の準備が終わりました（CPU 用）。立ち絵の待機・AI 作画・相談が使えます。"
+            "Wan や LTX などの動画モデルは、NVIDIA の GPU がある PC で使えます。"),
 }
 CANCELLED = ("中止しました。", "もう一度試すと、入れ終わった部品は使い回して続きから進めます。")
 UNSUPPORTED = ("この準備は Windows 版だけで使えます。",
@@ -94,9 +124,14 @@ class Failed(Exception):
         self.key = key
 
 
-def failure_text(key):
-    """失敗の理由と次にすることを、画面に出す 2 行の日本語にする。"""
-    reason, action = CANCELLED if key == "cancelled" else UNSUPPORTED if key == "unsupported" else FAILURES[key]
+def failure_text(key, mode="gpu"):
+    """失敗の理由と次にすることを、画面に出す 2 行の日本語にする。mode は作っていた環境の種類。"""
+    if key == "cancelled":
+        reason, action = CANCELLED
+    elif key == "unsupported":
+        reason, action = UNSUPPORTED
+    else:
+        reason, action = (CPU_FAILURES.get(key) if mode == "cpu" else None) or FAILURES[key]
     return f"{reason}\n次にすること: {action}"
 
 
@@ -177,11 +212,14 @@ def extract_uv(archive, folder):
 
 
 class GpuSetup:
-    """Setup-GPU.cmd と同じ手順を順に進める。画面とは切り離し、通知は関数で受け取る。"""
+    """AI 用の環境を作る手順を順に進める。画面とは切り離し、通知は関数で受け取る。
+
+    NVIDIA の GPU があれば GPU 用（gpu-1.4）、無ければ CPU 用（cpu-1.4）を作る。
+    """
 
     def __init__(self, root, requirements, *, runner=None, fetch=download, windows=None):
         self.root = Path(root)
-        self.env = self.root / ENV_NAME
+        self.mode = "gpu"  # run() が nvidia-smi の結果で決め直す
         self.uv_dir = self.root / "uv"
         self.requirements = Path(requirements)
         self.runner = runner or ProcessRunner()
@@ -189,6 +227,10 @@ class GpuSetup:
         self.windows = os.name == "nt" if windows is None else windows
         self.cancelled = False
         self.log = []
+
+    @property
+    def env(self):
+        return self.root / (CPU_ENV_NAME if self.mode == "cpu" else ENV_NAME)
 
     @property
     def python(self):
@@ -204,8 +246,12 @@ class GpuSetup:
         if cancel:
             cancel()
 
-    def run(self, on_step=lambda index: None, on_line=lambda text: None, on_progress=lambda pct: None):
-        """全手順を進め、"ok" か失敗のキー（"cancelled"、手順のキー）を返す。"""
+    def run(self, on_step=lambda index: None, on_line=lambda text: None, on_progress=lambda pct: None,
+            on_mode=lambda mode: None):
+        """全手順を進め、"ok" か失敗のキー（"cancelled"、手順のキー）を返す。
+
+        on_mode には、作る環境の種類（"gpu"・"cpu"）が決まったときに 1 回知らせる。
+        """
         def line(text):
             self.log.append(text)
             on_line(text)
@@ -213,10 +259,12 @@ class GpuSetup:
         self.key = None
         self.cancelled = False
         self.log = []
+        self.mode = "gpu"
 
         def step(index):
-            self.key = STEPS[index][0]
-            line(f"== {STEPS[index][1]} ==")
+            key, name = steps(self.mode)[index]
+            self.key = key
+            line(f"== {name} ==")
             on_step(index)
             on_progress(-1)
 
@@ -224,7 +272,12 @@ class GpuSetup:
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             self.ready_marker.unlink(missing_ok=True)
             step(0)
-            self._call(["nvidia-smi", "-L"], line)
+            if self._try(["nvidia-smi", "-L"], line) != 0:
+                self.mode = "cpu"
+                self.ready_marker.unlink(missing_ok=True)  # ここから作り直す CPU 用の印も、同じ理由で消す
+                line("NVIDIA の GPU が見つかりませんでした。CPU 用の環境を作ります。")
+                line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。Wan や LTX などの動画モデルは使えません。")
+            on_mode(self.mode)
             step(1)
             use_py = self._try(["py", "-3.12", "-c", ""], line) == 0
             if use_py:
@@ -239,19 +292,19 @@ class GpuSetup:
                 self._call([str(self.uv_dir / "uv.exe"), "venv", "--seed", "--python", "3.12",
                             "--python-preference", "only-managed", "--allow-existing", str(self.env)], line)
             step(3)
-            self._call([str(self.python), *PIP, *TORCH], line)
+            self._call([str(self.python), *PIP, *(CPU_TORCH if self.mode == "cpu" else TORCH)], line)
             step(4)
             self._call([str(self.python), *PIP, "-r", str(self.requirements)], line)
             step(5)
-            self._call([str(self.python), "-c", CHECK], line)
+            self._call([str(self.python), "-c", CPU_CHECK if self.mode == "cpu" else CHECK], line)
             self.ready_marker.write_text("OK\n", encoding="ascii")
-            line("GPU の準備が終わりました。")
+            line(DONE[self.mode])
             return "ok"
         except Cancelled:
             line("中止しました。")
             return "cancelled"
         except Failed as error:
-            name = dict(STEPS).get(error.key, error.key)
+            name = dict(steps(self.mode)).get(error.key, error.key)
             line(f"「{name}」で止まりました。")
             return error.key
 
@@ -292,6 +345,7 @@ class SetupThread(QThread):
     step = Signal(int)
     line = Signal(str)
     progress = Signal(int)
+    mode = Signal(str)
     done = Signal(str)
 
     def __init__(self, setup, parent=None):
@@ -299,18 +353,18 @@ class SetupThread(QThread):
         self.setup = setup
 
     def run(self):
-        result = self.setup.run(self.step.emit, self.line.emit, self.progress.emit)
+        result = self.setup.run(self.step.emit, self.line.emit, self.progress.emit, self.mode.emit)
         self.done.emit(result)
 
 
 class GpuSetupDialog(QDialog):
-    """GPU の準備を進める画面。手順ごとの進み具合、出力の末尾、中止、失敗の理由を出す。"""
+    """AI の準備を進める画面。手順ごとの進み具合、出力の末尾、中止、失敗の理由を出す。"""
 
     finished_with = Signal(str)
 
     def __init__(self, parent=None, *, setup=None, autostart=True):
         super().__init__(parent)
-        self.setWindowTitle("GPU の準備  |  MovieMaker")
+        self.setWindowTitle("AI の準備  |  MovieMaker")
         self.resize(680, 600)
         self._make_setup = (lambda: setup) if setup else self._default_setup
         self.thread = None
@@ -319,9 +373,10 @@ class GpuSetupDialog(QDialog):
         self._current = -1
 
         root = QVBoxLayout(self)
-        root.addWidget(QLabel("GPU の準備", objectName="heading"))
-        lead = QLabel("NVIDIA の GPU で動画を作るための部品を入れます。回線によって 10〜30 分かかります。"
-                      "終わるまでこの画面を開いたままにしてください。")
+        root.addWidget(QLabel("AI の準備", objectName="heading"))
+        lead = QLabel("AI の機能（立ち絵の待機、AI 作画、相談、動画モデル）を動かす部品を入れます。"
+                      "NVIDIA の GPU がある PC では GPU 用、無い PC では CPU 用の環境を作ります。"
+                      "回線によって 10〜30 分かかります。終わるまでこの画面を開いたままにしてください。")
         lead.setWordWrap(True)
         root.addWidget(lead)
 
@@ -397,6 +452,7 @@ class GpuSetupDialog(QDialog):
         for mark, bar in zip(self.marks, self.bars):
             mark.setText("○")
             bar.setValue(0)
+        self._on_mode("gpu")
         self._current = -1
         if not available() and self._make_setup == self._default_setup:
             self._finish("unsupported")
@@ -406,6 +462,7 @@ class GpuSetupDialog(QDialog):
         self.thread.step.connect(self._on_step)
         self.thread.line.connect(self.output.appendPlainText)
         self.thread.progress.connect(self._on_progress)
+        self.thread.mode.connect(self._on_mode)
         self.thread.done.connect(self._finish)
         self.thread.start()
 
@@ -421,6 +478,11 @@ class GpuSetupDialog(QDialog):
             self.bars[self._current].setValue(100)
         self._current = index
         self.marks[index].setText("▶")
+
+    def _on_mode(self, mode):
+        """作る環境の種類が決まったら、手順の名前をその種類の物にする。"""
+        for row, (_, name) in enumerate(steps(mode)):
+            self.names[row].setText(f"{row + 1}. {name}")
 
     def _on_progress(self, pct):
         if self._current < 0:
@@ -442,17 +504,18 @@ class GpuSetupDialog(QDialog):
         self.result = result
         if self.thread is not None:
             self.thread.wait()
-            debuglog.write(f"GPU の準備: {result}", "\n".join(self.setup.log))
+            debuglog.write(f"AI の準備: {result}", "\n".join(self.setup.log))
+        mode = getattr(getattr(self, "setup", None), "mode", "gpu")
         if result == "ok":
             for mark, bar in zip(self.marks, self.bars):
                 mark.setText("✓")
                 bar.setValue(100)
-            self.message.setText("GPU の準備が終わりました。チャットで動画モデルを選んで動画を作れます。")
+            self.message.setText(DONE[mode])
         else:
             if 0 <= self._current < len(self.marks):
                 self.marks[self._current].setText("×")
             log = debuglog.log_file()
-            self.message.setText(f"{failure_text(result)}\n詳しい記録: {log}")
+            self.message.setText(f"{failure_text(result, mode)}\n詳しい記録: {log}")
             self.retry_button.setVisible(result != "unsupported")
         self.cancel_button.setEnabled(False)
         self.close_button.setEnabled(True)

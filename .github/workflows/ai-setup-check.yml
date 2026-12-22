@@ -1,0 +1,44 @@
+# 「AI の準備」を、NVIDIA の GPU が無い Windows で最後まで実際に動かして確かめる。
+# py ランチャー・uv.exe・cmd のスクリプトは手元の Linux で動かせないため、ここが実機に近い唯一の確認になる。
+# 準備に関わるファイルを変えた PR でだけ走る。1 回 約 6〜8 分（Windows は 2 倍で数えられ、12〜16 分ぶん）。
+name: AI setup check
+
+on:
+  pull_request:
+    paths:
+      - 'moviemaker/gpu_setup.py'
+      - 'moviemaker/ai_movie.py'
+      - 'moviemaker/getting_started.py'
+      - 'requirements-ai.txt'
+      - 'Find-Python.cmd'
+      - 'tools/ai_setup_check.py'
+      - '.github/workflows/ai-setup-check.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-setup-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cpu-setup:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PySide6
+      - name: AI の準備を実際に動かす（CPU 用。uv で専用の Python 3.12 を入れる道）
+        run: python tools/ai_setup_check.py
+      - name: Find-Python.cmd が Python 3.12 を返す
+        shell: cmd
+        run: |
+          call Find-Python.cmd
+          if not defined PY312 exit /b 1
+          "%PY312%" -c "import sys; assert sys.version_info[:2] == (3, 12), sys.version"

@@ -27,7 +27,7 @@ class NoPythonPrerequisiteTest(unittest.TestCase):
     def test_worker_message_points_to_in_app_setup(self):
         text = (ROOT / "moviemaker" / "generate_ai.py").read_text(encoding="utf8")
         self.assertNotIn("Start-AI.cmd", text)
-        self.assertIn("GPU の準備", text)
+        self.assertIn("AI の準備", text)
 
 
 if __name__ == "__main__":

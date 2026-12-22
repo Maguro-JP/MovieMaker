@@ -982,6 +982,11 @@ class Editor(QMainWindow):
             self.open_studio(paths=[self.last_video],chat=True,command="" if t in ("編集","動画編集") else raw)
         return ""
 
+    def _setup_declined(self, text):
+        """AI の準備を始めなかった・終わらなかったときに、作成していない理由をチャットに残す。"""
+        self._show_editor_tab(2)
+        self.conversation.post(text)
+
     def start_idle_request(self, request, reference):
         self._show_editor_tab(2)
         self.conversation.post(request,"user")
@@ -1525,6 +1530,13 @@ class Editor(QMainWindow):
         if self._instruction_job is not None or self.job is not None:
             self.statusBar().showMessage("進行中の作成・書き出しが終わるまでお待ちください。")
             return
+        if req.engine != "simple":
+            from . import getting_started
+            if getting_started.needs_setup():
+                # AI 用の環境がまだ無い。エラーで終わらせず、準備を始めるかを聞き、準備が済んだら続きから作る
+                self._setup_offer = getting_started.offer_setup(
+                    self, lambda: self.start_instruction(req), self._setup_declined)
+                return
         self._instruction_result = ("", "", False)
         self._show_editor_tab(2)
         already_sent = self.conversation.entries and self.conversation.entries[-1]==dict(role="user",content=req.prompt)

@@ -14,21 +14,39 @@ from .frames import Frame
 from .pngcodec import read_png
 
 
+# アプリの「AI の準備」が作る環境（%LOCALAPPDATA%\\MovieMaker の下）。GPU 用を先に探す。
+# 名前は gpu_setup.ENV_NAME・CPU_ENV_NAME と同じ。
+AI_ENVS = ("gpu-1.4", "cpu-1.4")
+NO_AI_PYTHON = ("AI の準備がまだです。ヘルプメニューの「はじめに・使い方…」を開き、1 段目の「AI の準備を始める」を"
+                "押してください（NVIDIA の GPU が無い PC でも準備できます）。")
+
+
+def managed_python():
+    """「AI の準備」が作った環境の Python と種類（"gpu"・"cpu"）。準備済みの物が無ければ (None, None)。"""
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        for name in AI_ENVS:
+            env = Path(local) / "MovieMaker" / name
+            executable = env / "Scripts" / "python.exe"
+            if (env / "ready").is_file() and executable.is_file():
+                return str(executable), name.split("-")[0]
+    return None, None
+
+
 def ai_python():
     configured = os.environ.get("MOVIEMAKER_AI_PYTHON")
     if configured:
         return configured
-    if getattr(sys, "frozen", False) and os.environ.get("LOCALAPPDATA"):
-        gpu = Path(os.environ["LOCALAPPDATA"]) / "MovieMaker" / "gpu-1.4"
-        executable = gpu / "Scripts" / "python.exe"
-        if (gpu / "ready").is_file() and executable.is_file():
-            return str(executable)
+    # 準備済みの印がある環境は、配布版でもソースからの起動でも使う（準備が成功したのに使われない、を防ぐ）
+    managed, _ = managed_python()
+    if managed:
+        return managed
     home = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
     python = home / ".venv-ai" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if python.is_file():
         return str(python)
     if getattr(sys, "frozen", False):
-        raise RuntimeError("AI 用 Python がありません。ヘルプメニューの「はじめに・使い方…」から GPU の準備を始めるか（スタートメニューの MovieMaker GPU Setup と同じです）、MOVIEMAKER_AI_PYTHON を設定してください。")
+        raise RuntimeError(NO_AI_PYTHON)
     return sys.executable
 
 
@@ -161,7 +179,7 @@ def crash_message(returncode, stderr):
                 "ほかのアプリを閉じてから試してください。" + _LOG_HINT)
     if "ModuleNotFoundError" in stderr or "ImportError" in stderr or "DLL load failed" in stderr:
         return ("AI 環境の部品が足りないか壊れています。ヘルプメニューの「はじめに・使い方…」から"
-                "GPU の準備をもう一度行ってください。" + _LOG_HINT)
+                "AI の準備をもう一度行ってください。" + _LOG_HINT)
     # 子が日本語で理由を書いていれば、その最後の行を見せる（例: ValueError の日本語の説明）。
     lines = [line.strip() for line in stderr.splitlines() if line.strip()]
     last = lines[-1] if lines else ""
