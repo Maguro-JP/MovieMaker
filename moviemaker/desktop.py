@@ -1119,7 +1119,8 @@ class Editor(QMainWindow):
                 self.conversation.post(story_command(dialog,raw))
                 QTimer.singleShot(0,dialog.open_chat)
                 dialog.exec()
-                if dialog.last_idle != before:  # 別案を作ったときだけ、未保存にする。
+                # 別案を作ったときだけ、動画を替えて未保存にする（資料絵を選び直しただけのときは、動画が空になっている）。
+                if dialog.last_idle and dialog.last_idle != before:
                     self.last_video = str(dialog.last_idle)
                     self._dirty()
             finally:
