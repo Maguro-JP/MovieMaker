@@ -170,6 +170,28 @@ class ReasonTargetTests(StudioCase):
             with self.subTest(name):
                 self.assertEqual(self.sent(name+"暗すぎるので明るくして"),{2:BRIGHTER})
 
+    def test_reason_about_the_music_changes_the_music(self):
+        """BGM がうるさいと書いた文で、クリップの音を下げると、頼まれていない動画の音が変わる。"""
+        clips = tuple(Clip(Path(f"{i}.mp4"),0,1000,1000) for i in range(3))
+        movie = Movie(clips=clips,music="song.wav",level=40)
+        for text,level in (("BGMがうるさすぎるので音量を下げて",30),("BGMの音量が大きすぎるので下げて",30),
+                           ("音楽が大きすぎるので小さくして",30),("BGMが大きすぎるので音量を20にして",20)):
+            with self.subTest(text):
+                edited = edit_movie(movie,0,request_part(text))[0]
+                self.assertEqual((edited.level,edited.clips),(level,clips))
+        for text in ("BGMが暗すぎるので明るくして","2番のBGMが大きすぎるので音量を下げて","BGMより声が小さすぎるので音量を上げて"):
+            with self.subTest(text):
+                self.unread(text)
+
+    def test_reason_that_compares_with_a_numbered_clip_changes_nothing(self):
+        for text in ("2番に比べて暗すぎるので明るくして","2番に合わせると暗すぎるので明るくして","2番に近いクリップが暗すぎるので明るくして"):
+            with self.subTest(text):
+                self.unread(text)
+
+    def test_one_item_of_a_clip_left_alone_can_still_be_changed(self):
+        self.assertEqual(self.sent("2番はそのままで、明るさだけ上げて"),{2:dict(brightness=10)})
+        self.assertEqual(self.sent("2番はいい感じだけど、もう少し明るくして"),{2:BRIGHTER})
+
     def test_reason_followed_by_two_requests_that_cannot_be_told_apart_changes_nothing(self):
         for text in ("2番が暗すぎるので明るくしつつ3番の音を消して","2番がうるさすぎるので音量を下げ3番を明るくして",
                      "2番が暗すぎるので明るく3番は暗くして","暗すぎるので明るくして、3番を暗くして","2番が暗すぎるので3番と一緒に明るくして"):
