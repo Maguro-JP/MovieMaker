@@ -7,6 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 from PySide6.QtCore import QSettings
+from moviemaker.chat_commands import request_part
 from moviemaker.chat import studio_command
 from moviemaker.chat_commands import edit_movie, is_edit_request
 from moviemaker.cutting import Movie, Clip
@@ -161,6 +162,28 @@ class ReasonTargetTests(StudioCase):
             with self.subTest(text):
                 self.assertEqual(self.sent(text),changed)
 
+    def test_reason_about_something_next_to_a_numbered_clip_changes_nothing(self):
+        for name in ("2番の手前が","2番の左が","2番の直前が","2番の右側が","2番に続くクリップが","2番と違うクリップが","2番でないほうが","2番抜きだと"):
+            with self.subTest(name):
+                self.unread(name+"暗すぎるので明るくして")
+        for name in ("2番が","2番の画面が","2番のクリップが","2番だけ","2番がちょっと","2つ目のカットの映像が"):
+            with self.subTest(name):
+                self.assertEqual(self.sent(name+"暗すぎるので明るくして"),{2:BRIGHTER})
+
+    def test_reason_followed_by_two_requests_that_cannot_be_told_apart_changes_nothing(self):
+        for text in ("2番が暗すぎるので明るくしつつ3番の音を消して","2番がうるさすぎるので音量を下げ3番を明るくして",
+                     "2番が暗すぎるので明るく3番は暗くして","暗すぎるので明るくして、3番を暗くして","2番が暗すぎるので3番と一緒に明るくして"):
+            with self.subTest(text):
+                self.unread(text)
+
+    def test_long_reason_that_repeats_a_word_is_read_quickly(self):
+        """繰り返しの読み方が 2 通りある正規表現だと、118 字の文で 60 秒たっても返事が出ない。"""
+        for words in ("この動画"*400,"この動画の"*400,"今の映像が"*400,"画面が"*400+"前より"*400):
+            with self.subTest(words[:5]):
+                began = time.process_time()
+                request_part(words+"友達が暗すぎるので明るくして")
+                self.assertLess(time.process_time()-began,2)
+
     def test_reason_with_words_that_only_look_like_a_clip_name_is_still_read(self):
         for text,changed in (("一番暗いので明るくして",{1:BRIGHTER}),("前の動画より暗いので明るくして",{1:BRIGHTER}),
                              ("最初に明るくしすぎたので暗くして",{1:DARKER}),("3番だけ暗すぎるので明るくして",{3:BRIGHTER}),
@@ -222,7 +245,9 @@ class ComparedNumberTests(StudioCase):
 
     def test_all_clips_except_the_ones_left_alone_changes_nothing(self):
         """「全部」と、変えない番号を並べた文は、全部に掛けると、そのままと書いたクリップまで変わる。"""
-        for text in ("全部暗すぎるので明るくして、3番はそのまま","全部明るくして、3番はそのままで","3番はそのまま、全部明るくして"):
+        for text in ("全部暗すぎるので明るくして、3番はそのまま","全部明るくして、3番はそのままで","3番はそのまま、全部明るくして",
+                     "全部明るくして、3番のクリップはそのまま","全部明るくして、3番だけはそのまま","全部明るくして、3番はいい感じ",
+                     "全部明るくして、3番は除いて","全部明るくして、3番以外","2番と3番はそのまま、明るくして","2つ目のクリップはそのまま、明るくして"):
             with self.subTest(text):
                 self.unread(text)
         self.assertEqual(self.sent("全部明るくして"),{1:BRIGHTER,2:BRIGHTER,3:BRIGHTER})
