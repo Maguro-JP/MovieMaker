@@ -255,9 +255,30 @@ def content_clauses(text):
     return [clause for clause, _ in _marked_clauses(text)]
 
 
+# 絵の内容にならない絵文字。顔・手ぶり・ハート・音符・きらめき・囲み文字・ボタンや図形の記号。頼む言い方に添える飾りとして使われる。
+_DECORATIVE = re.compile("[\U0001F600-\U0001F64F\U0001F910-\U0001F92F\U0001F970-\U0001F97A\U0001F9D0\U0001FAE0-\U0001FAE8"  # 顔
+                         "\U0001F440-\U0001F450\U0001F4AA\U0001F590-\U0001F596\U0001F90C-\U0001F90F\U0001FAF0-\U0001FAF8"  # 手ぶり
+                         "\U0001F493-\U0001F49F\U0001F5A4\U0001F9E1\U0001FA75-\U0001FA77"  # ハート
+                         "\U0001F31F\U0001F3B5\U0001F3B6\U0001F4A2\U0001F4AB-\U0001F4AD\U0001F4AF"  # きらめき・音符・吹き出し
+                         "\U0001F100-\U0001F1E5\U0001F200-\U0001F251\U0001F500-\U0001F524\U0001F532-\U0001F53D"
+                         "\U0001F780-\U0001F7FF]")  # 囲み文字・ボタン・図形
+# BMP の記号（★ ♪ © ✨ ☆ ♡ →）は飾りとして読む。物や天気の絵になっている字だけを、絵の内容として読む。
+_BMP_PICTURES = frozenset("☀☁☂☃☄☔☕☘⚡⚽⚾⛄⛅⛰⛱⛲⛳⛴⛵⛺✈❄")
+
+
+def _is_picture(char):
+    """絵の内容になる絵文字か（🐈、🌸、⛄）。"""
+    if char < "\U0001F000":
+        return char in _BMP_PICTURES
+    return unicodedata.category(char) == "So" and not _DECORATIVE.match(char)
+
+
 def picture_clauses(text):
-    """絵文字などの記号だけが残る句の一覧。訳す句が無い指示（🐈 4秒）で、絵文字をそのまま渡すために使う。"""
-    return [clause for clause, _ in _marked_clauses(text, lambda c: unicodedata.category(c) == "So")]
+    """物や生き物の絵文字が残る句の一覧。訳す句が無い指示（🐈 4秒）で、絵文字をそのまま渡すために使う。
+
+    飾りの記号や絵文字だけの句（✨、★、👍）は拾わない。拾うと、頼む言い方に添えた記号 1 つを指示にして作り始める。
+    """
+    return [clause for clause, _ in _marked_clauses(text, _is_picture)]
 
 
 # 句の終わりが助詞・て形なら、次の句と同じ述語に掛かる（犬が、川沿いの道を、走る）。

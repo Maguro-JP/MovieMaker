@@ -217,5 +217,30 @@ class ContentNumberTest(unittest.TestCase):
                 self.assertEqual(generate_ai.content_clauses(text), expected)
 
 
+class DecorationTest(unittest.TestCase):
+    """設定の語と頼む言い方に付いた飾りの記号や絵文字は、絵の内容ではない。記号だけで作り始めずに、何を書けばよいかを伝える。"""
+
+    def translate(self, text):
+        # 訳す物が無い指示は、翻訳モデルを読み込まずに決まる。
+        with patch.object(generate_ai, "translator_assets", side_effect=AssertionError("model loaded")):
+            return generate_ai.translate(text)
+
+    def test_decorations_alone_are_refused(self):
+        for text in ("4秒でお願いします！✨", "4秒 ★", "♪ 4秒", "4秒 👍", "© 4秒", "4秒でお願いします。🙏", "4秒 ❤", "4秒 💕", "🎵 4秒",
+                     "4秒 ☆", "4秒 😊", "4秒でお願いします！！🙇", "4秒 ⭐", "4秒 💯", "4秒 🆗", "4秒 ▶", "※ 4秒", "4秒 →"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.picture_clauses(text), [])
+                with self.assertRaises(ValueError) as caught:
+                    self.translate(text)
+                self.assertEqual(str(caught.exception), "絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。")
+
+    def test_emoji_of_things_are_still_passed(self):
+        for text, expected in (("🐈 4秒", "🐈"), ("4秒 🌸", "🌸"), ("🌸、60fps 4秒", "🌸"), ("🐈✨ 4秒でお願いします", "🐈✨"),
+                               ("🌊、🐬 5秒", "🌊, 🐬"), ("⛄ 4秒", "⛄"), ("🚗 4秒でお願いします！✨", "🚗"), ("🍜 4秒", "🍜"),
+                               ("🔥 4秒", "🔥"), ("4秒 🏯 👍", "🏯 👍"), ("☀️ 4秒", "☀️"), ("👻 4秒", "👻")):
+            with self.subTest(text):
+                self.assertEqual(self.translate(text), expected)
+
+
 if __name__ == "__main__":
     unittest.main()
