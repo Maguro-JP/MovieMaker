@@ -11,6 +11,15 @@ from unittest.mock import Mock, patch
 from moviemaker import generate_ai, local_video, wan21_model_store as store
 
 
+def _index_payloads(files):
+    """分割された重みのインデックスの中身。登録のときに読まれるので、同じフォルダーの分割を指す、読める中身にする。"""
+    paths = [item.path for item in files]
+    return {path: json.dumps({"metadata": {}, "weight_map": {
+                str(i): Path(shard).name for i, shard in enumerate(
+                    p for p in paths if p.startswith(path.split("/")[0] + "/") and "-of-" in p)}}).encode()
+            for path in paths if path.endswith(".safetensors.index.json")}
+
+
 class Wan21ManagedTests(unittest.TestCase):
     def test_manifest_roles_and_total(self):
         self.assertEqual(len(store._FILES), 19)
@@ -29,7 +38,8 @@ class Wan21ManagedTests(unittest.TestCase):
             root = store.snapshot_root(temp)
             payload = {"model_index.json": json.dumps({"_class_name":"WanPipeline"}).encode(),
                        "transformer/config.json": json.dumps(
-                           {"_class_name":"WanTransformer3DModel","in_channels":16}).encode()}
+                           {"_class_name":"WanTransformer3DModel","in_channels":16}).encode(),
+                       **_index_payloads(store._FILES)}
             parts = [store._Artifact(a.path, len(data := payload.get(a.path, b"test")),
                                     hashlib.sha256(data).hexdigest()) for a in store._FILES]
             for item in parts:
@@ -56,7 +66,8 @@ class Wan21ManagedTests(unittest.TestCase):
             root = store.snapshot_root(temp)
             good = {"model_index.json": json.dumps({"_class_name":"WanPipeline"}).encode(),
                     "transformer/config.json": json.dumps(
-                        {"_class_name":"WanTransformer3DModel","in_channels":16}).encode()}
+                        {"_class_name":"WanTransformer3DModel","in_channels":16}).encode(),
+                    **_index_payloads(store._FILES)}
             parts = [store._Artifact(a.path, len(data := good.get(a.path, b"test")),
                                     hashlib.sha256(data).hexdigest()) for a in store._FILES]
             managed = {"engine":"wan", "model_path":str(root), "model_profile":"wan21-diffusers"}
@@ -106,7 +117,7 @@ class Wan21ManagedTests(unittest.TestCase):
             if item.path.endswith(".safetensors.index.json"):
                 shards = [a.path for a in module._FILES
                           if a.path.startswith(item.path.split("/")[0] + "/") and "-of-" in a.path]
-                config[item.path] = {"weight_map": {str(i): Path(p).name for i, p in enumerate(shards)}}
+                config[item.path] = {"metadata": {}, "weight_map": {str(i): Path(p).name for i, p in enumerate(shards)}}
         payload = {a.path: json.dumps(config[a.path]).encode() if a.path in config else b"fixture"
                    for a in module._FILES}
         files = [module._Artifact(p, len(data), hashlib.sha256(data).hexdigest())
@@ -283,6 +294,7 @@ class Wan21CatalogTests(unittest.TestCase):
                   "transformer/config.json": {"_class_name":"WanTransformer3DModel","in_channels":16}}
         payload = {f.path: json.dumps(config[f.path]).encode() if f.path in config else b"fixture"
                    for f in store._FILES}
+        payload.update(_index_payloads(store._FILES))
         files = [store._Artifact(p, len(data), hashlib.sha256(data).hexdigest())
                  for p, data in payload.items()]
         with TemporaryDirectory() as d, patch.object(store, "_FILES", files), patch.object(

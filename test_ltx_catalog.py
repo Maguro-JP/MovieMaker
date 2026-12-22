@@ -61,7 +61,7 @@ class LtxCatalogTest(unittest.TestCase):
             folder, stem = path.rsplit("/", 1)[0], path.rsplit("/", 1)[1][:-len(".safetensors.index.json")]
             shards = sorted(q.rsplit("/", 1)[1] for q in payload
                             if q.startswith(folder + "/" + stem + "-") and q.endswith(".safetensors"))
-            payload[path] = json.dumps({"weight_map": {f"w{i}": n for i, n in enumerate(shards)}}).encode()
+            payload[path] = json.dumps({"metadata": {}, "weight_map": {f"w{i}": n for i, n in enumerate(shards)}}).encode()
         files = tuple(ltx._Artifact(p,len(b),hashlib.sha256(b).hexdigest()) for p,b in payload.items())
         self.assertEqual(len(files), 16)
 

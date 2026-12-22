@@ -741,7 +741,7 @@ class LtxShards(unittest.TestCase):
         names=[f"{stem}-{i:05}-of-{count:05}.safetensors" for i in range(1,count+1)]
         for n in names: (folder/n).write_bytes(b"x")
         index=folder/(stem+".safetensors.index.json")
-        index.write_text(json.dumps({"weight_map":dict(zip(map(str,range(count)),names))}))
+        index.write_text(json.dumps({"metadata":{},"weight_map":dict(zip(map(str,range(count)),names))}))
         return folder,index,names
 
     def test_unsharded_and_worker_env(self):
