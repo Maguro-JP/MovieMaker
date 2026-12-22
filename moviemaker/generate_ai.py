@@ -605,7 +605,12 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     pipe = pipeline.from_pretrained(model, vae=vae, torch_dtype=torch.bfloat16,
                                     use_safetensors=True, **local)
     pipe.enable_model_cpu_offload()
-    pipe.vae.enable_tiling()
+    # MOVIEMAKER_WAN には Wan 2.2 のモデルの場所も指定できるので、VAE の種類に合うタイル処理を選ぶ。
+    try:
+        from wan_idle import RETRY, enable_tiling
+    except ImportError:
+        from moviemaker.wan_idle import RETRY, enable_tiling
+    enable_tiling(pipe.vae, lambda: stage("動画生成", RETRY))
     pipe.set_progress_bar_config(disable=True)
     def step(_pipe, i, t, args):
         stage("動画生成", f"{i + 1} / 30 ステップ")
