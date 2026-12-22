@@ -414,6 +414,18 @@ def visual(story, shot, folder, check, progress):
     return path
 
 
+def voice_path(story, shot, folder):
+    voice = shot.words if story.voice else ""
+    # "speed" は話速で長さを合わせる方式の印。波形を縮めた以前の音声を再利用しない
+    return Path(folder)/"素材"/f"voice-{key(voice,shot.fx,shot.seconds,*(['speed'] if voice else []))}.wav"
+
+
+def silent_scenes(story, folder):
+    """台詞を読み上げられず、無音にした場面の番号。音声のワーカーが、音声の隣に印（.silent）を残す。"""
+    return [i for i, shot in enumerate(story.shots, 1)
+            if story.voice and shot.words and voice_path(story, shot, folder).with_suffix(".silent").is_file()]
+
+
 def produce(story, folder, check, progress, selected=None, ready=lambda *_: None):
     story.validate()
     if not story.shots:
@@ -439,8 +451,7 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     materials = []
     for i, shot in enumerate(story.shots):
         voice = shot.words if story.voice else ""
-        # "speed" は話速で長さを合わせる方式の印。波形を縮めた以前の音声を再利用しない
-        path = assets/f"voice-{key(voice,shot.fx,shot.seconds,*(['speed'] if voice else []))}.wav"
+        path = voice_path(story, shot, folder)
         tracks.append(path)
         if not path.is_file():
             materials.append(dict(index=i+1, path=str(path), seconds=shot.seconds, voice=voice, fx=shot.fx))
@@ -452,7 +463,7 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
             worker(dict(task="audio", seconds=total, mood=story.mood, items=pending,
                         score=str(Path(temp)/score.name) if make_score else ""), check, progress)
             check()
-            for file in Path(temp).glob("*.wav"):
+            for file in sorted(Path(temp).iterdir(), key=lambda file: file.suffix):  # 印（.silent）を音声より先に置く
                 file.replace(assets/file.name)
     sources = []
     for i, shot in enumerate(story.shots):

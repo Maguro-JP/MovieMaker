@@ -57,7 +57,7 @@ def narrate(words, seconds):
     """場面の秒数に収まる読み上げを (波形, サンプリング周波数) で返す。
 
     波形を縮めると声が高くなるので、長い文は話速を上げて合成し直す。
-    読める文字が無ければ空の波形、最も速くしても収まらなければ波形の代わりに None を返す。
+    読める文字が無いか、合成が壊れたら空の波形、最も速くしても収まらなければ波形の代わりに None を返す。
     """
     import numpy as np
     import pyopenjtalk
@@ -65,11 +65,15 @@ def narrate(words, seconds):
     while True:
         voice, sr = pyopenjtalk.tts(words, speed=speed)
         voice = np.asarray(voice, dtype=float)
-        if not len(voice) or not np.max(abs(voice)):
+        peak = np.max(abs(voice)) if len(voice) else 0
+        loud = np.flatnonzero(abs(voice) > .01*peak)
+        # 伸ばす音が続く文（「ぎゃああああ」など）は、一瞬だけけた違いに大きい値が出て、声がその陰に隠れる
+        # （通常の最大は 16 bit の幅の 4 倍まで）。声として使えないので、読める文字が無い文と同じに扱う
+        strong = np.flatnonzero(abs(voice) > .1*peak)
+        if not len(loud) or peak > 5*32768 and strong[-1]-strong[0] < .25*len(voice):
             return voice[:0], sr
         if len(voice) > seconds*sr:
             # 合成した声の前後には約 0.3 秒ずつ無音が付く。話速を上げる前に、30 ミリ秒を残して除く
-            loud = np.flatnonzero(abs(voice) > .01*np.max(abs(voice)))
             margin = round(.03*sr)
             voice = voice[max(0, loud[0]-margin):loud[-1]+margin+1]
         if len(voice) <= seconds*sr:
@@ -132,6 +136,8 @@ def audio(data):
                 too_long.append(str(item["index"]))
             elif not len(voice):
                 progress(f"場面 {item['index']} の台詞は読み上げられないため、無音にします")
+                # 進行の文はすぐ次の文に変わる。書き出しの終わりにも知らせられるよう、音声の隣に印を残す
+                Path(item["path"]).with_suffix(".silent").touch()
             else:
                 voice *= .72/np.max(abs(voice))
                 count = min(round(len(voice)*rate/sr), len(sound))

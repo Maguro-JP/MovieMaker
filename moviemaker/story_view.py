@@ -17,7 +17,7 @@ from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
 from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, direction, duration, finished_movie,
-                    produce, scene_limit, shared_design, visual_path, write_plan)
+                    produce, scene_limit, shared_design, silent_scenes, visual_path, write_plan)
 
 
 class ProductionJob(QThread):
@@ -1187,7 +1187,9 @@ class StoryView(QDialog):
         def finish(path):
             if not single:
                 self.set_output(path)
-            self.status.setText(f"書き出しました。顔・衣装・動作をご確認ください。  {path}")
+            silent = "、".join(map(str, silent_scenes(story, folder))) if not single else ""
+            note = f"場面 {silent} の台詞は読み上げられないため、無音です。" if silent else ""
+            self.status.setText(f"書き出しました。{note}顔・衣装・動作をご確認ください。  {path}")
         self.run(lambda job: produce(story, folder, job.check, job.message.emit, row, job.board), finish)
 
     def refresh_boards(self):

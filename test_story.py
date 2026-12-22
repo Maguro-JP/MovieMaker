@@ -616,6 +616,31 @@ class StoryTest(unittest.TestCase):
         view = self.open_story(path)
         self.assertEqual(view.output, latest)
 
+    def test_export_tells_which_scenes_are_silent(self):
+        """読み上げられない台詞を無音にしたことを、書き出しの終わりの文にも出す。作り直さない音声でも同じ。"""
+        story = replace(self.short_story(), shots=(Shot("青", "……", 1, source="元.mp4"), Shot("青", "おはよう", 1, source="元.mp4"),
+                                                   Shot("青", "！？", 1, source="元.mp4")), voice=True)
+        def worker(config, check, progress):
+            for item in config["items"]:
+                with wave.open(item["path"], "wb") as sound:
+                    sound.setparams((1, 2, 48000, 0, "NONE", ""))
+                    sound.writeframes(bytes(96000 * item["seconds"]))
+                if item["voice"] and not item["voice"].strip("…！？"):
+                    Path(item["path"]).with_suffix(".silent").touch()
+        path = self.folder/"短編.story.json"
+        story.save(path)
+        view = self.open_story(path)
+        with patch("moviemaker.story.worker", worker):
+            self.export(view)
+            self.assertIn("書き出しました。場面 1、3 の台詞は読み上げられないため、無音です。", view.status.text())
+            self.export(view)
+            self.assertIn("場面 1、3 の台詞は読み上げられないため、無音です。", view.status.text())
+            # 読み上げを使わない書き出しと、読める台詞だけの書き出しには、添えない
+            view.voice.setChecked(False)
+            self.export(view)
+            self.assertNotIn("無音", view.status.text())
+            self.assertIn("書き出しました。", view.status.text())
+
     def plan(self, view, brief, answer, auto=False):
         """「AI で脚本を作成」（auto なら「依頼から一括制作」）を、脚本のモデルの代役で動かす。"""
         def worker(config, check, progress):
