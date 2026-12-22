@@ -107,15 +107,18 @@ class Story:
 
 MEDIA_WORD = r"(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)"
 NUMBER = r"\d+(?:[.．]\d+)?"
-KANJI = r"(?<![数何幾])[一二三四五六七八九十百]+"  # 「数十秒」「何十分」は決まった長さではない
+DIGIT = "一二三四五六七八九十百"
+# 「数十秒」「何十分」「二、三秒」は決まった長さではない。数の途中からは読まない。
+KANJI = rf"(?<![数何幾{DIGIT}])(?<![{DIGIT}][、,・〜～])[{DIGIT}]+"
 # 長さの指定（1分30秒、2分半、1.5分、30秒、一分半、三十秒）。「5分後」「3分の1」「5分咲き」は長さではない。
 # 漢数字は「十分に」「五分五分」「一秒でも早く」のように長さでない語にも使うので、長さと分かる形だけを読む。
 # 分だけの語は「間」か映像の語が続くとき、秒は文の区切りか「くらい」などが続くとき。
-LENGTH = (rf"(?:(?P<minutes>{NUMBER})\s*分(?:\s*(?P<extra>\d+)\s*秒|(?P<half>半))?"
+# 「あと10秒の命」「残り3秒」は残りの時間、「1分1秒を争う」「1秒でも早く」は言い回しで、動画の長さではない。
+LENGTH = (rf"(?<!あと)(?<!残り)(?<![\d.．])(?:(?P<minutes>{NUMBER})\s*分(?:\s*(?P<extra>\d+)\s*秒|(?P<half>半))?"
           rf"|(?P<kminutes>{KANJI})分(?:(?P<kextra>{KANJI}|\d+)秒|(?P<khalf>半)|(?=間|の?{MEDIA_WORD}))"
           rf"|(?P<seconds>{NUMBER})\s*秒"
           rf"|(?P<kseconds>{KANJI})秒(?=間|の?{MEDIA_WORD}|くらい|ぐらい|ほど|程度|以内|で(?:作|お願)|[。、\s]|$)"
-          r")(?!後|前|遅|ごと|咲|の\d|\s*\d+\s*秒)")
+          r")(?!後|前|遅|ごと|咲|の\d|の命|を(?:争|惜|大切|数|刻)|でも(?:早|速|長|遅|惜)|\s*\d+\s*秒)")
 # 長さに続く「の動画を作って」などの言い回しと、取り除いたあとに残る助詞。
 LENGTH_PHRASE = re.compile(
     r"(?:(?:長さ|尺|時間)(?:は|を|が)?\s*)?(?:約|およそ|合計)?" + LENGTH +
@@ -209,6 +212,11 @@ def conflict(brief, text):
     return False
 
 
+def joined_revision(scene, note):
+    """修正依頼で脚本のモデルの行を使えないときの案。元の映像の指示に、修正内容をつなぐ。"""
+    return f"{scene.rstrip('。 ')}。{note.strip()}"
+
+
 def parse_plan(answer, brief, seconds, count):
     answer = answer.rsplit("</think>", 1)[-1].strip()
     if "<think>" in answer:
@@ -238,7 +246,7 @@ def parse_plan(answer, brief, seconds, count):
         if not rows:
             # 使える行が無くても、待たせたあとで断らない。元の映像に修正内容をつないだ案を出し、台詞は元のままにする。
             scene, note = brief.split("元の映像：", 1)[1].rsplit("。台詞：", 1)[0].split("。修正内容：", 1)
-            rows = [(f"{scene.rstrip('。 ')}。{note.strip()}", "")]
+            rows = [(joined_revision(scene, note), "")]
     parts = anchors(brief)
     angles = ("遠景", "横からの構図", "クローズアップ", "俯瞰", "正面", "広角")
     shots = []
@@ -269,10 +277,11 @@ WORD = r"[一-龥ァ-ヶーA-Za-z0-9]+"
 # 「白い灯台」「銀髪のアンドロイド」「森の中」のような、修飾の付いた名詞。
 NAME = rf"(?:{WORD}(?:の|[しきさか]?[いな]))*{WORD}"
 # 「黒猫が」「少年は」「少女と」「狼に出会う」の、助詞の前の名詞。「上がる」などの送り仮名は助詞ではない。
-WHO = re.compile(rf"({NAME})(?:が(?![るっりられ])|は|と|に(?=出会|会[ういっ]|再会))")
+# 「手がかり」は 1 語。「チャイムが鳴る」「足音が響く」の主語は音で、映す人物ではない。
+WHO = re.compile(rf"({NAME})(?:が(?![るっりられ響]|かり|鳴[るりっ])|は|と|に(?=出会|会[ういっ]|再会))")
 # 登場人物にしない語: 時や天気、依頼の言い回し、代名詞、「キラキラと」「パッと」の類。
 NOT_CAST = re.compile(r"最後|最初|次|今|今日|明日|後|前|時|中|間|上|下|舞台|場所|背景|雰囲気|物語|映像|動画|画面|音|声|"
-                      r"雨|雪|風|霧|雷|嵐|日|陽|夕日|朝日|月|星|空|雲|夜|朝|昼|夕方|春|夏|秋|冬|光|影|"
+                      r"雨|雪|風|霧|雷|嵐|台風|波|日|陽|夕日|朝日|月|星|空|雲|夜|朝|昼|夕方|春|夏|秋|冬|光|影|"
                       r"自然|意外|不思議|二度|彼|彼女|私|僕|誰|何|([ァ-ヶー]{2,3})\1|.*ッ")
 # 場所の語の終わり。「自転車で」「笑顔で」のような手段や様子を、舞台にしない。
 PLACE = re.compile(r"(?:中|上|下|前|奥|裏|外|辺|街|町|村|森|林|山|海|川|湖|池|空|駅|店|部屋|家|城|公園|学校|教室|屋上|宇宙|島|国|"
@@ -280,10 +289,44 @@ PLACE = re.compile(r"(?:中|上|下|前|奥|裏|外|辺|街|町|村|森|林|山|
 # 「路地裏を歩く」「港を船が進む」の通る場所と、「森の中で」の居る場所。
 WHERE = re.compile(rf"({NAME})を(?:{NAME}[がは])?(?:歩[くきい]|走[るりっ]|進[むみん]|飛[ぶびん]|泳[ぐぎい]|旅[すし]|散歩|駆け|"
                    rf"渡[るりっ]|通[るりっ]|巡[るりっ]|登[るりっ]|さまよ[うい]|漂[うい]|横切)|({NAME})で(?![すしもはき])")
-# 画風の語。「田園風景」「台風」は画風ではない。
-LOOK = re.compile(r"[一-龥ァ-ヶー]{2,}風(?=[のでにな、。\s]|アニメ|$)|アニメ調|水彩調|和風|洋風|実写|写実的|水彩画|水彩|油絵|"
+# 画風の語。「田園風景」「台風」と、吹く風（「ビル風の吹く交差点」）は画風ではない。
+LOOK = re.compile(r"(?!ビル風)[一-龥ァ-ヶー]{2,}風(?!の(?:吹|強|中|音))(?=[のでにな、。\s]|アニメ|$)|アニメ調|水彩調|和風|洋風|実写|写実的|水彩画|水彩|油絵|"
                   r"サイバーパンク|スチームパンク|レトロ|近未来|モノクロ|白黒|セピア|[一-龥ァ-ヶー]+な雰囲気")
 MEDIA = re.compile(r"(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)")
+# 「海へ行く」「城に着く」の行き先。場所が変わる話かどうかを数えるのに使う。
+GOES = re.compile(rf"({NAME})(?:へ|まで|に(?=行|向か|着|入|飛び込|帰|戻|出|落|到))")
+# 主語のある句。登場人物は、最初に主語が出る文で紹介されるものとして扱う。
+SUBJECT = re.compile(r"(?<!な)が(?![るっりられ]|かり)|は")
+# 話の途中から先を示す、文の始まりの語。
+LATER = re.compile(r"(?:その後|最後に|そして|次に|やがて|すると)、?$")
+# 「生き物」「乗り物」「話し手」のように、動詞に続く 1 文字は語の一部で、名詞ではない。
+STEM = "きぎしじちびみりえけげせべめれ"
+# 共通の語は、1 語ずつ英訳される。1 文字の語は別の語や読みの英字になりやすい（鯉、鶴、蛍）ので、
+# 1 語だけで正しく英訳されることを翻訳モデルで確かめた語だけを入れる。
+ALONE = "猫犬侍敵狐男女鳥馬竜龍熊船魚鹿猿兎虎亀蛙蝶蜂象豚牛羊鼠狼王姫神鬼母父兄弟姉妹娘妻夫孫僧鷹烏鳩蛇蟻鯨貝花木車針"
+# 1 語だけで英訳すると別の語になることを確かめた語（和風と洋風は読みの英字や別の国、先生は Doctor）。
+FRAGILE = ("和風", "洋風", "先生")
+# 「風」を付けると英訳が崩れ、付けなければ決まった英語になる画風の語。
+PLAIN_LOOK = ("サイバーパンク", "スチームパンク", "レトロ", "近未来")
+# 「柴犬のコロ」「白い猫のミケ」の 2 文字のカタカナは名前。名前は絵にならず、英訳で別の語になるので、種類の語だけを入れる。
+# 「森のクマ」のように、カタカナの側が種類や物の語のときは、そのまま入れる。
+PET_NAME = re.compile(rf"(.*{WORD})の(?!クマ|ネコ|イヌ|サル|トリ|ハト|カメ|ヘビ|ウシ|ウマ|ブタ|カニ|エビ|タコ|イカ|ゾウ|トラ|シカ|リス|ロボ|"
+                      r"キー|ドア|バス|ビル|ペン|パン|ママ|パパ|メカ)[ァ-ヶー]{2}")
+
+
+def clause_sentences(brief, parts):
+    """anchors の句ごとの、依頼文の何番目の文にあるかの番号と、「最後に」などで始まる文の番号の集まりを返す。"""
+    numbers, late, end = [], set(), 0
+    for part in parts:
+        at = brief.find(part, end)
+        if at < 0:  # 長さの語句を除いた句は、そのままの形では依頼文に無い
+            at = max(brief.find(part[:2], end), end)
+        number = len(re.findall(r"[。！？\n]", brief[:at]))
+        if number not in numbers and LATER.search(brief[:at]):
+            late.add(number)
+        numbers.append(number)
+        end = at + 1
+    return numbers, late
 
 
 def shared_design(brief):
@@ -292,6 +335,8 @@ def shared_design(brief):
     場面は 1 つずつ別に映像にする。どの場面にも同じ登場人物と舞台の語が同じ言い方で入っていないと、
     場面ごとに別の人・別の場所の絵になる。脚本のモデルは、舞台や人物を書かない行や崩れた行を返すことがあるので、
     その出力には頼らず、依頼文から決まった形で取り出す。指示は句読点で区切って英訳されるので、短い句を読点でつなぐ。
+    全場面に入るので、途中の文から出る人物と場所、場所が変わる話の場所、1 文字の舞台は入れない。
+    迷う語を入れなければ、その場面の指示だけで映像にするので、入れない側に倒す。
     """
     parts = [part for part in anchors(brief) if re.search(r"[ぁ-んァ-ヶ一-龥]", part) and not MEDIA.fullmatch(part)]
     text = "、".join(parts)
@@ -302,23 +347,43 @@ def shared_design(brief):
     declared = bool(stage)
     if len(parts) == 1 or len(nouns) < len(parts):  # 名詞の句だけが並ぶ依頼文は、場面の一覧
         stage += nouns[:2]
-    places = {m[1] or m[2] for m in WHERE.finditer(text) if m[1] or PLACE.search(m[2])}
+    # 最初に主語が出る文（無ければ、最初の動きの文）までが、話の始まり。
+    numbers, late = clause_sentences(brief, parts)
+    lead = next((number for number, part in zip(numbers, parts)
+                 if SUBJECT.search(part) and not re.search(r"舞台|場所", part)), None)
+    if lead is None:
+        lead = next((number for number, part in zip(numbers, parts) if part not in nouns), -1)
+    opening = "、".join(part for number, part in zip(numbers, parts) if number <= lead)
+    introduced = "" if lead in late else "、".join(part for number, part in zip(numbers, parts) if number == lead)
+
+    def find_places(source):
+        return {m[1] or m[2] for m in WHERE.finditer(source) if m[1] or PLACE.search(m[2])}
+    visited = find_places(text) | {m[1] for m in GOES.finditer(text) if PLACE.search(m[1])}
     # 舞台が明記されていれば、ほかの場所はその中の一場面。場所が 2 つ以上あれば、場面ごとに場所が変わる。
-    if not declared and len(places) == 1:
-        stage += [place for place in places if not any(place in phrase for phrase in stage)]
+    if not declared and len(visited) == 1:
+        stage += [place for place in find_places(opening) if not any(place in phrase for phrase in stage)]
     for group in WHEN:
         if len({word for word in group for phrase in stage if word in phrase}) > 1:
             stage = [phrase for phrase in stage if not any(word in phrase for word in group)]
-    stage = list(dict.fromkeys(filter(None, stage)))[:3]
-    looks = [look for look in dict.fromkeys(m[0] for m in LOOK.finditer(brief))
-             if look not in LIGHT and not any(look in phrase for phrase in stage)]
+    def plain(look):
+        return look.removesuffix("風") if look.removesuffix("風") in PLAIN_LOOK else look
+    # 1 文字の語（空、川）は、単独では別の語に英訳されやすい。
+    stage = [plain(phrase) for phrase in dict.fromkeys(stage)
+             if len(phrase) > 1 and not any(word in phrase for word in FRAGILE)][:3]
+    looks = [plain(look) for look in dict.fromkeys(m[0] for m in LOOK.finditer(brief))
+             if look not in LIGHT and look not in FRAGILE and not any(plain(look) in phrase for phrase in stage)]
     if "アニメ" in brief and not any("アニメ" in look for look in looks):
         looks.append("アニメ調")
     cast = []
-    for match in WHO.finditer(text):
+    for match in WHO.finditer(introduced):
         head = re.search(rf"{WORD}$", match[1])[0]
         name = match[1] if len(match[1]) <= 12 else head
-        if not (NOT_CAST.fullmatch(head) or any(name in other or other in name for other in cast)
+        tail = len(match[1]) == 1 and introduced[:match.start()][-1:] in tuple(STEM)
+        named = PET_NAME.fullmatch(name)
+        if named and not PLACE.search(named[1]):
+            name = named[1]
+        unsafe = name in FRAGILE or len(name) == 1 and name not in ALONE
+        if not (tail or unsafe or NOT_CAST.fullmatch(head) or any(name in other or other in name for other in cast)
                 or any(name in phrase for phrase in stage)):
             cast.append(name)
     return "、".join(cast[:3]), "、".join([*stage, *looks[:2], LIGHT])
@@ -567,6 +632,10 @@ def finished_movie(path, story):
     path = Path(path)
     def ready(video):
         return video.is_file() and video.with_suffix(".movie.json").is_file()
+    def content(story):
+        # 依頼文と台詞の前後の空白は、動画に出ない。その違いだけなら、同じ内容として比べる。
+        return replace(story, brief=story.brief.strip(),
+                       shots=tuple(replace(shot, words=shot.words.strip()) for shot in story.shots))
     video = path.with_suffix("").with_suffix(".mp4")
     if ready(video):
         return video
@@ -575,7 +644,7 @@ def finished_movie(path, story):
     for copy in path.parent.glob("作品-*.story.json"):
         video = copy.with_suffix("").with_suffix(".mp4")
         try:
-            if ready(video) and Story.load(copy) == story:
+            if ready(video) and content(Story.load(copy)) == content(story):
                 found.append((video.stat().st_mtime_ns, video.name, video))
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             continue  # 読めない写しは、この脚本の動画とは言えない

@@ -19,7 +19,8 @@ from .pipeline import find_ffmpeg
 from .playback import Playback
 from .video_model_store import format_size
 from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, direction, duration,
-                    finished_movie, produce, scene_limit, shared_design, silent_scenes, visual_path, write_plan)
+                    finished_movie, joined_revision, produce, scene_limit, shared_design, silent_scenes, visual_path,
+                    write_plan)
 
 
 class ProductionJob(QThread):
@@ -63,6 +64,7 @@ class StoryView(QDialog):
         self.typed = self.before_typed = None  # 依頼文の長さの語句から入れた秒数と、入れる前の秒数
         self.sources = []
         self.loading = False
+        self.length_notice = ""  # 状況の欄に出した「場面 N が長すぎます」の文
         root = QVBoxLayout(self)
         self.form = QWidget()
         root.addWidget(self.form, 1)
@@ -232,19 +234,42 @@ class StoryView(QDialog):
         limit = scene_limit(engine)
         tip = (f"{ENGINES[engine]} の場面は {limit} 秒までです。それより長い場面は動きが遅くなるため、作れません。"
                "長くしたいときは、場面を分けてください。") if limit < 10 else ""
+        kept = self.finished_lengths(limit)
         for i, (source, _) in enumerate(self.sources):
             box = self.table.cellWidget(i, 3)
-            box.setMaximum(10 if source else max(limit, box.value()))
+            box.setMaximum(10 if source else max(limit, box.value(), kept[i]))
             box.setToolTip("" if source else tip)
+
+    def finished_lengths(self, limit):
+        """行ごとに、映像が素材に残っている秒数のうち、生成方式の上限より長い物を返す（無ければ 0）。
+
+        作成済みの長い場面は作り直さずに書き出せる。長さの欄を下げたあとも、その秒数までは戻せるようにする。
+        """
+        if limit >= 10 or not self.path:
+            return [0] * len(self.sources)
+        story = self.snapshot()
+        return [next((seconds for seconds in range(10, limit, -1)
+                      if visual_path(story, replace(shot, seconds=seconds), self.path.parent).exists()), 0)
+                for shot in story.shots]
 
     def warn_long_scenes(self, *_):
         """生成方式を替えて作れなくなった場面を、書き出す前に、その場で知らせる。"""
         if self.loading:
             return
+        shown = self.length_notice and self.status.text() == self.length_notice
         try:
             self.snapshot().check_lengths(folder=self.path.parent if self.path else None)
+            self.length_notice = ""
         except ValueError as exc:
-            self.status.setText(str(exc))
+            self.length_notice = str(exc)
+        # 直したあとに、前の知らせを残さない。ほかの知らせは消さない。
+        if self.length_notice or shown:
+            self.status.setText(self.length_notice)
+
+    def refresh_length_notice(self):
+        """長さの知らせが出ている間は、長さや場面を直した結果に合わせる（直れば消し、残りがあれば残りを知らせる）。"""
+        if self.length_notice and self.status.text() == self.length_notice:
+            self.warn_long_scenes()
 
     def reference_info(self, *_):
         active = self.engine.currentText() in (ENGINES["vace"], ENGINES["vace_cpu"])
@@ -869,10 +894,11 @@ class StoryView(QDialog):
         default.clicked.connect(lambda:prompt.setPlainText(IDLE))
         form.addWidget(default)
         row = QHBoxLayout()
-        sizes = [(512,768),(768,512),(640,640),(704,1280),(1280,704)]
+        # 終わりの 2 つは、チャットの Wan 2.2 と同じ寸法。選べるようにするだけで、既定は前の 5 つから選ぶ。
+        sizes = [(512,768),(768,512),(640,640),(704,1280),(1280,704),(832,480),(480,832)]
         size = QComboBox()
         size.addItems([f"{w} × {h}" for w,h in sizes])
-        size.setCurrentIndex(min(range(len(sizes)),key=lambda i:abs(
+        size.setCurrentIndex(min(range(5),key=lambda i:abs(
             sizes[i][0]/sizes[i][1]-pix.width()/pix.height())))
         length = QSpinBox()
         length.setRange(1,5)
@@ -951,8 +977,9 @@ class StoryView(QDialog):
             i = item.row()
             if self.sources[i][0]:
                 self.sources[i] = ("", 0)
-                self.limit_lengths()
                 self.status.setText("映像指示の変更に伴い、この場面を AI 生成に切り替えました。元のファイルは残ります。")
+            # 指示を変えた場面は作り直す。作成済みの映像の秒数には戻せなくなる。
+            self.limit_lengths()
             self.table.cellWidget(i, 0).setText("未生成")
 
     def update_summary(self):
@@ -986,6 +1013,7 @@ class StoryView(QDialog):
         if shots:
             self.table.setCurrentCell(min(current, len(shots)-1), 1)
         self.limit_lengths()
+        self.refresh_length_notice()
         self.update_summary()
         if refresh:
             self.refresh_boards()
@@ -995,6 +1023,7 @@ class StoryView(QDialog):
             self.table.cellWidget(i, 0).setText("未生成")
         # 上限以下に直した欄は、上限より長い秒数をもう入れられないようにする。
         self.limit_lengths()
+        self.refresh_length_notice()
 
     def add(self):
         shots = self.snapshot().shots
@@ -1192,7 +1221,10 @@ class StoryView(QDialog):
         brief = f"この一場面のみを修正。元の映像：{shot.action}。修正内容：{note}。台詞：{shot.words}"
         def finish(shots):
             proposal = shots[0]
-            text = f"{proposal.action}\n\n{proposal.words}\n\nこの案を採用しますか？"
+            # AI の答えを使えずに作った案は、AI が考えた案として見せない。
+            fallback = ("AI の案を使えなかったため、元の映像の指示に修正内容を足した案です。\n\n"
+                        if proposal.action == joined_revision(shot.action, note) else "")
+            text = f"{proposal.action}\n\n{proposal.words}\n\n{fallback}この案を採用しますか？"
             if QMessageBox.question(self, "修正案", text) == QMessageBox.StandardButton.Yes:
                 changes = list(story.shots)
                 changes[i] = replace(shot, action=proposal.action, words=proposal.words,
