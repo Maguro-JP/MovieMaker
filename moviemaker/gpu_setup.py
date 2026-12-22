@@ -501,9 +501,15 @@ class SetupThread(QThread):
     def run(self):
         try:
             result = self.setup.run(self.step.emit, self.line.emit, self.progress.emit, self.mode.emit)
-        except Exception:
-            # 結果を返さずに終わると、画面は結果を待ち続ける。どんな準備（setup）でも、結果を必ず返す
-            self.setup.log.append(traceback.format_exc())
+        except BaseException:
+            # 結果を返さずに終わると、画面は結果を待ち続ける。どんな準備（setup）でも、結果を必ず返す。
+            # SystemExit もここで受ける（スレッドの外へ出すと、準備の失敗でアプリごと終わる）
+            cause = traceback.format_exc()
+            try:
+                self.setup.log.append(cause)
+            except Exception:
+                from . import debuglog
+                debuglog.write("AI の準備: 例外", cause)  # 記録の入れ物を持たない準備でも、原因を残す
             result = "error"
         self.done.emit(result)
 
@@ -676,9 +682,38 @@ class GpuSetupDialog(QDialog):
         from . import debuglog
         self._pulse.stop()
         self.result = result
-        if self.thread is not None:
-            self.thread.wait()
-            debuglog.write(f"AI の準備: {result}", "\n".join(self.setup.log))
+        try:
+            if self.thread is not None:
+                self.thread.wait()
+                self._record(result)
+            self._show_result(result)
+        except Exception:
+            # 文を組み立てられないとき（決まった結果のどれでもない、など）は、想定していないエラーの文を出す
+            debuglog.write("AI の準備: 終わりの表示を組み立てられませんでした", traceback.format_exc())
+            self.message.setText(f"{failure_text('error')}\n詳しい記録: {debuglog.log_file()}")
+            self.retry_button.setVisible(True)
+        finally:
+            # ボタンの切り替えと終わりの知らせは、上で何が起きても必ず通す。通らないと、終わった画面に
+            # 「閉じる」が出ず、閉じるのを待っている呼び出し側にも、終わったことが届かない
+            self.cancel_button.setEnabled(False)
+            self.close_button.setEnabled(True)
+            self.finished_with.emit(result)
+            if self._close_after:
+                self.close()
+
+    def _record(self, result):
+        """準備の出力を、記録のファイルに残す。書けなくても、画面の終わり方は変えない（成功を、失敗の文にしない）。"""
+        from . import debuglog
+        try:
+            # 差し替えた準備は、記録の入れ物（log）を持たないことも、文字列でない行を入れることもある
+            lines = getattr(self.setup, "log", ())
+            debuglog.write(f"AI の準備: {result}", "\n".join(str(line) for line in lines))
+        except Exception:
+            debuglog.write("AI の準備: 記録を書けませんでした", traceback.format_exc())
+
+    def _show_result(self, result):
+        """手順の印と文を、その結果の物にする。"""
+        from . import debuglog
         setup = getattr(self, "setup", None)
         mode, fallback = getattr(setup, "mode", "gpu"), getattr(setup, "fallback", False)
         if result == "ok":
@@ -692,11 +727,6 @@ class GpuSetupDialog(QDialog):
             log = debuglog.log_file()
             self.message.setText(f"{failure_text(result, mode, fallback)}\n詳しい記録: {log}")
             self.retry_button.setVisible(result != "unsupported")
-        self.cancel_button.setEnabled(False)
-        self.close_button.setEnabled(True)
-        self.finished_with.emit(result)
-        if self._close_after:
-            self.close()
 
     def _thread_ended(self):
         """結果を返さずに終わった準備を、失敗として終える（結果を待ち続けて、画面を閉じられなくしない）。
@@ -704,6 +734,9 @@ class GpuSetupDialog(QDialog):
         結果（done）は、スレッドの終わり（finished）より先に届く。終わりが届いても結果が無いなら、もう届かない。
         """
         if self.sender() is self.thread and self.result is None:
+            log = getattr(self.setup, "log", None)
+            if isinstance(log, list):
+                log.append("準備のスレッドが、結果を返さずに終わりました。")  # 記録から、終わり方を追えるように
             self._finish("error")
 
     def _cancel_before_closing(self):

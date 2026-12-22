@@ -53,15 +53,16 @@ class FakeRunner:
 class BrokenRunner(FakeRunner):
     """環境を作るコマンドで、終了コードを返さずに例外になる（空きの無いディスクなど）。"""
 
-    def __init__(self, before=None):
+    def __init__(self, before=None, error=None):
         super().__init__()
         self.before = before
+        self.error = error or OSError(28, "No space left on device")
 
     def __call__(self, command, on_line):
         if "venv" in command:
             if self.before:
                 self.before()
-            raise OSError(28, "No space left on device")
+            raise self.error
         return super().__call__(command, on_line)
 
 
@@ -1008,6 +1009,127 @@ class GpuSetupDialogTest(unittest.TestCase):
                 self.assertEqual(dialog.isVisible(), name == "中止")
                 self.assertIn("止められませんでした", self.log_text())
                 self.assertIn("Access is denied", self.log_text())
+
+    def test_setup_that_ends_with_a_system_exit_ends_as_a_failure_and_stays_in_the_log(self):
+        """SystemExit などで終わった準備も、アプリごと終わらせずに失敗として終え、原因を記録に残す。"""
+        for error in (KeyboardInterrupt(), BaseException("生の例外"), SystemExit(3)):
+            with self.subTest(error=type(error).__name__):
+                (self.root / "logs" / "moviemaker.log").unlink(missing_ok=True)
+                dialog = self.dialog(BrokenRunner(error=error), autostart=False)
+                dialog.show()
+                dialog.start()
+                dialog.thread.wait(10000)
+                APP.processEvents()
+                self.assertEqual(dialog.result, "error")
+                self.assertIn("想定していないエラーで止まりました", dialog.message.text())
+                self.assert_ended(dialog)
+                self.assertIn("AI の準備: error", self.log_text())
+                self.assertIn("Traceback", self.log_text())
+                self.assertIn(type(error).__name__, self.log_text())
+
+    def test_thread_that_ends_without_a_result_leaves_a_line_in_the_log(self):
+        class Silent(gpu_setup.SetupThread):
+            def run(self):
+                pass
+
+        with mock.patch.object(gpu_setup, "SetupThread", Silent):
+            dialog = self.dialog(autostart=False)
+            dialog.show()
+            dialog.start()
+            dialog.thread.wait(10000)
+            APP.processEvents()
+        self.assertEqual(dialog.result, "error")
+        self.assertIn("AI の準備: error", self.log_text())
+        self.assertIn("結果を返さずに終わりました", self.log_text())
+
+    def ended_dialog(self, setup):
+        dialog = gpu_setup.GpuSetupDialog(setup=setup, autostart=False)
+        self.addCleanup(lambda: dialog.thread is not None and dialog.thread.wait(10000))
+        results = []
+        dialog.finished_with.connect(results.append)
+        dialog.show()
+        dialog.start()
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        return dialog, results
+
+    def test_setup_object_without_a_log_still_ends_with_the_buttons_switched(self):
+        """記録の入れ物（log）を持たない準備が例外で終わっても、終わった画面の形にし、原因を記録に残す。"""
+        class NoLog:
+            mode, fallback = "gpu", False
+
+            def run(self, *callbacks):
+                raise RuntimeError("boom")
+
+            def cancel(self):
+                pass
+
+        dialog, results = self.ended_dialog(NoLog())
+        self.assertEqual((dialog.result, results), ("error", ["error"]))
+        self.assertIn("想定していないエラーで止まりました", dialog.message.text())
+        self.assert_ended(dialog)
+        self.assertIn("boom", self.log_text())
+        self.assertIn("AI の準備: error", self.log_text())  # 入れ物が無くても、終わり方の行は残す
+        self.assertNotIn("記録を書けませんでした", self.log_text())
+
+    def test_unknown_result_still_ends_with_the_buttons_switched(self):
+        """決まった結果のどれでもない物が返っても、理由の文を出し、終わった画面の形にする。"""
+        class Odd:
+            mode, fallback = "gpu", False
+
+            def __init__(self):
+                self.log = ["途中の出力"]
+
+            def run(self, *callbacks):
+                return "weird"
+
+            def cancel(self):
+                pass
+
+        dialog, results = self.ended_dialog(Odd())
+        self.assertEqual((dialog.result, results), ("weird", ["weird"]))
+        self.assertIn("想定していないエラーで止まりました", dialog.message.text())
+        self.assertIn("詳しい記録", dialog.message.text())
+        self.assert_ended(dialog)
+        self.assertIn("AI の準備: weird", self.log_text())
+        self.assertIn("途中の出力", self.log_text())
+
+    def test_buttons_switch_even_when_no_message_can_be_built(self):
+        """理由の文をどうしても組み立てられないときも、「閉じる」を押せるようにし、終わったことを知らせる。"""
+        seen = []
+        with mock.patch.object(gpu_setup, "failure_text", side_effect=RuntimeError("文を作れない")), \
+                mock.patch.object(sys, "excepthook", lambda *error: seen.append(error[0])):
+            dialog, results = self.ended_dialog(
+                gpu_setup.GpuSetup(self.root, self.req, runner=FakeRunner(fail=("cu128",)), fetch=fake_fetch, windows=True))
+        self.assertEqual((dialog.result, results), ("torch", ["torch"]))
+        self.assertTrue(dialog.close_button.isEnabled())
+        self.assertFalse(dialog.cancel_button.isEnabled())
+        self.assertEqual(seen, [RuntimeError])  # 握りつぶさずに、アプリの例外の受け口へ渡す
+
+    def test_output_line_that_is_not_a_string_does_not_keep_the_buttons_from_switching(self):
+        """文字列でない行が出力に混ざっても、成功した準備は、成功の文で終わる。"""
+        class Talkative(FakeRunner):
+            def __call__(self, command, on_line):
+                on_line(12345)
+                return super().__call__(command, on_line)
+
+        dialog = self.run_dialog(Talkative())
+        self.assertEqual(dialog.result, "ok")
+        self.assertEqual(dialog.message.text(), gpu_setup.DONE["gpu"])
+        self.assert_ended(dialog, retry=False)
+        self.assertIn("AI の準備: ok", self.log_text())
+        self.assertIn("12345", self.log_text())
+
+    def test_setup_whose_output_cannot_be_recorded_still_ends_with_its_own_message(self):
+        """記録のファイルに書けなくても、成功した準備を、失敗の文で終わらせない。"""
+        with mock.patch("moviemaker.debuglog.write", side_effect=[ValueError("書けない字"), None]) as write:
+            dialog = self.run_dialog(FakeRunner())
+        self.assertEqual(dialog.result, "ok")
+        self.assertEqual(dialog.message.text(), gpu_setup.DONE["gpu"])
+        self.assert_ended(dialog, retry=False)
+        self.assertEqual([call.args[0] for call in write.call_args_list],
+                         ["AI の準備: ok", "AI の準備: 記録を書けませんでした"])
+        self.assertIn("書けない字", write.call_args_list[1].args[1])
 
     def test_fallback_with_a_ready_cpu_environment_ends_like_a_fresh_fallback(self):
         env = self.root / "cpu-1.4"
