@@ -311,6 +311,20 @@ class SafetensorsEnforcementTest(unittest.TestCase):
         # trust_remote_code は渡さない（有効にしない）。
         self.assertNotIn("trust_remote_code", captured["kwargs"])
 
+    def test_default_model_is_pinned_to_a_revision(self):
+        captured, modules = self._fake_modules()
+        provider = DiffusersProvider()
+        with mock.patch.dict(sys.modules, modules):
+            provider._pipe("txt2img")
+        self.assertEqual(len(captured["kwargs"].get("revision", "")), 40)
+
+    def test_user_model_is_not_pinned(self):
+        captured, modules = self._fake_modules()
+        provider = DiffusersProvider(model_id="someone/other-model")
+        with mock.patch.dict(sys.modules, modules):
+            provider._pipe("txt2img")
+        self.assertNotIn("revision", captured["kwargs"])
+
     def test_model_without_safetensors_stops_with_load_error(self):
         from moviemaker.ai_provider import ModelLoadError
         _, modules = self._fake_modules(fail=True)

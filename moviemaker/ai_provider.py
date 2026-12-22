@@ -43,6 +43,14 @@ from .model_paths import shared_hub_dir
 from .provider import source_keyframes
 
 DEFAULT_MODEL_ID = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+# 既定のモデルは版を固定する。上流の更新で中身や形式が変わり、生成が壊れるのを防ぐ。
+# 利用者が指定したモデル（フォルダーや別の名前）は固定しない。
+PINNED_REVISIONS = {DEFAULT_MODEL_ID: "451f4fe16113bff5a5d2269ed5ad43b0592e9a14"}
+
+
+def _revision_kwargs(model_id):
+    revision = PINNED_REVISIONS.get(model_id)
+    return {"revision": revision} if revision else {}
 
 # 黒フレーム引き直しの上限（第7班の実測: 現行既定の連鎖 img2img・
 # seed 連番・strength 0.45 では、seed と strength の組み合わせで
@@ -233,7 +241,8 @@ class DiffusersProvider:
         for cache_dir in candidates:
             cache = {"cache_dir": cache_dir} if cache_dir is not None else {}
             try:
-                snapshot_download(self.model_id, local_files_only=True, **cache)
+                snapshot_download(self.model_id, local_files_only=True,
+                                  **_revision_kwargs(self.model_id), **cache)
             except (OSError, ValueError):
                 continue
             self._cached_hub_dirs.append(cache_dir)
@@ -288,7 +297,7 @@ class DiffusersProvider:
                     # trust_remote_code は渡さない。重みは safetensors のみ。
                     pipe = AutoPipelineForText2Image.from_pretrained(
                         self.model_id, torch_dtype=torch.float32, use_safetensors=True,
-                        local_files_only=local_only, **cache)
+                        local_files_only=local_only, **_revision_kwargs(self.model_id), **cache)
                 except OSError:
                     if index + 1 == len(choices):
                         raise
