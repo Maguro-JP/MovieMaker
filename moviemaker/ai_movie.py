@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from .model_paths import shared_hub_dir
-from .pipeline import find_ffmpeg
+from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 from .frames import Frame
 from .generate_ai import turbo_size
 from .pngcodec import read_png
@@ -275,13 +275,12 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         # FFmpeg の framerate フィルターは前後の絵を重ね合わせて二重像を作るため、fps で枚数だけを合わせる。
         vf = f"fps={req.fps},tpad=stop_mode=clone:stop_duration=1"
         # 無指定だと BT.601 で YUV に変換され、HD を BT.709 と見なす再生ソフトで色がずれる。先に 1 度だけ BT.709 で変換する。
-        vf = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p," + vf
+        vf = BT709_FILTER + "," + vf
         # Independent, constant-quantizer frames prevent a quality jump back to frame zero.
         quality = ["-qp", "1", "-g", "1"] if portrait else ["-crf", str(req.crf)]
         run_process([find_ffmpeg(), "-nostdin", "-v", "error", "-y",
                      "-framerate", input_rate, "-i", str(folder / "%04d.png"),
                      "-vf", vf, "-frames:v", str(frames), "-c:v", "libx264",
-                     *quality, "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                     *quality, "-pix_fmt", "yuv420p", "-movflags", "+faststart", *BT709_TAGS,
                      str(destination)], folder, check, stage)
         return Frame(w, h, rgb)
