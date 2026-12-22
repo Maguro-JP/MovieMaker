@@ -63,6 +63,7 @@ class StoryView(QDialog):
         self.typed = self.before_typed = None  # 依頼文の長さの語句から入れた秒数と、入れる前の秒数
         self.sources = []
         self.loading = False
+        self.length_notice = ""  # 状況の欄に出した「場面 N が長すぎます」の文
         root = QVBoxLayout(self)
         self.form = QWidget()
         root.addWidget(self.form, 1)
@@ -254,10 +255,20 @@ class StoryView(QDialog):
         """生成方式を替えて作れなくなった場面を、書き出す前に、その場で知らせる。"""
         if self.loading:
             return
+        shown = self.length_notice and self.status.text() == self.length_notice
         try:
             self.snapshot().check_lengths(folder=self.path.parent if self.path else None)
+            self.length_notice = ""
         except ValueError as exc:
-            self.status.setText(str(exc))
+            self.length_notice = str(exc)
+        # 直したあとに、前の知らせを残さない。ほかの知らせは消さない。
+        if self.length_notice or shown:
+            self.status.setText(self.length_notice)
+
+    def refresh_length_notice(self):
+        """長さの知らせが出ている間は、長さや場面を直した結果に合わせる（直れば消し、残りがあれば残りを知らせる）。"""
+        if self.length_notice and self.status.text() == self.length_notice:
+            self.warn_long_scenes()
 
     def reference_info(self, *_):
         active = self.engine.currentText() in (ENGINES["vace"], ENGINES["vace_cpu"])
@@ -1000,6 +1011,7 @@ class StoryView(QDialog):
         if shots:
             self.table.setCurrentCell(min(current, len(shots)-1), 1)
         self.limit_lengths()
+        self.refresh_length_notice()
         self.update_summary()
         if refresh:
             self.refresh_boards()
@@ -1009,6 +1021,7 @@ class StoryView(QDialog):
             self.table.cellWidget(i, 0).setText("未生成")
         # 上限以下に直した欄は、上限より長い秒数をもう入れられないようにする。
         self.limit_lengths()
+        self.refresh_length_notice()
 
     def add(self):
         shots = self.snapshot().shots

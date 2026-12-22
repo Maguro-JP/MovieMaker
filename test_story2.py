@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker.story import Shot, Story, anchors, duration, shared_design, visual_path
+from moviemaker.story import ENGINES, Shot, Story, anchors, duration, shared_design, visual_path
 
 try:
     from moviemaker.story_view import StoryView
@@ -188,6 +188,35 @@ class ViewTest(unittest.TestCase):
         box.setValue(8)
         self.assertEqual(box.value(), 8)
 
+    def test_length_notice_goes_away_when_it_no_longer_applies(self):
+        """「場面 N が長すぎます」は、生成方式を戻したとき、長さを直したときに消す。"""
+        view = self.story_window()
+        view.set_rows([Shot("港を船が進む", seconds=8), Shot("船が霧に消える", seconds=8)], refresh=False)
+        view.engine.setCurrentText(ENGINES["wan"])
+        self.assertIn("場面 1、2 が長すぎます。", view.status.text())
+        view.engine.setCurrentText(ENGINES["turbo"])
+        self.assertNotIn("長すぎます", view.status.text())
+        view.engine.setCurrentText(ENGINES["wan"])
+        self.assertIn("場面 1、2 が長すぎます。", view.status.text())
+        # 1 つ直したら、残りの場面だけを知らせる。全部直したら消す
+        view.table.cellWidget(0, 3).setValue(5)
+        self.assertIn("場面 2 が長すぎます。", view.status.text())
+        view.table.cellWidget(1, 3).setValue(4)
+        self.assertNotIn("長すぎます", view.status.text())
+        # 長すぎる場面を消したときも消す
+        view.set_rows([Shot("港を船が進む", seconds=5), Shot("船が霧に消える", seconds=8)], refresh=False)
+        view.engine.setCurrentText(ENGINES["turbo"])
+        view.table.cellWidget(1, 3).setValue(8)
+        view.engine.setCurrentText(ENGINES["wan"])
+        self.assertIn("場面 2 が長すぎます。", view.status.text())
+        view.table.selectRow(1)
+        view.delete()
+        self.assertNotIn("長すぎます", view.status.text())
+        # ほかの知らせは消さない
+        view.status.setText("前の文")
+        view.table.cellWidget(0, 3).setValue(4)
+        view.engine.setCurrentText(ENGINES["turbo"])
+        self.assertEqual(view.status.text(), "前の文")
 
 
 if __name__ == "__main__":
