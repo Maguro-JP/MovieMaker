@@ -315,6 +315,26 @@ class ChatTests(unittest.TestCase):
         result,row = edit_movie(Movie((plain,)),0,"2秒目から4秒目をカット")
         self.assertEqual([(c.start,c.end) for c in result.clips],[(0,2000),(4000,5000)])
 
+    def test_everyday_wording_opens_the_last_video(self):
+        from moviemaker.chat_commands import edit_reading, is_edit_request
+        for text in ("音を消して","音声を消して","この動画の音を消して","白黒にして","白黒で","全体を白黒に",
+                     "速くして","遅くして","もっと速く","少し遅くして","二番目を明るく","2つ目を暗く","三番目をカット",
+                     "冒頭の2秒をカットしていただけないでしょうか","字幕いらんから消して","最初んとこ1秒カットしといて",
+                     "うーん、微妙。もうちょい暗くしといて","暗くしてもらうことってできますか","前半をカット","後半をカット",
+                     "2秒目から4秒目をカット","もっと鮮やかにしてくれん?","とりあえずモノクロにしちゃって",
+                     "明るくしていただけないでしょうか","字幕を消していただけませんか"):
+            with self.subTest(edit=text):
+                self.assertTrue(is_edit_request(text))
+        for text in ("二番目を明るく","前半をカット","2秒目から4秒目をカット","音を消して","白黒にして","速くして"):
+            with self.subTest(exact=text):
+                self.assertEqual(edit_reading(text),"exact")
+        for text in ("速く走る馬","白黒の猫が歩く","白黒の猫","音を消して歩く忍者","二番目の子が走る","試合の後半、選手が走る",
+                     "遅くまで起きている子供","ろうそくの火を消して","足音を消して歩く猫","風が速く流れる",
+                     "雲が速く","前半は静かな海、後半は嵐","白黒映画のような街","音を消す",
+                     "白黒から鮮やかに","前半は静かに、後半は速く","前半は暗く、後半は明るく"):
+            with self.subTest(scene=text):
+                self.assertFalse(is_edit_request(text))
+
     def test_long_number_in_the_editor_chat_is_refused_in_japanese(self):
         # 動画編集のチャットまで通して測る。ほかの処理が動いている機械でも落ちないよう、CPU 時間で測る。
         import time
