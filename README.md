@@ -387,6 +387,8 @@ manifest.json と工程の絵のフォルダ）を `--atelier` で指定する�
 python -m unittest discover
 ```
 
+決めたことと理由は [docs/decisions.md](docs/decisions.md) に、見つかった不具合と直した版は [docs/reports/bugs.md](docs/reports/bugs.md) に残しています。
+
 ## 資料絵から動画を作る（Wan VACE）
 
 1. 「短編をつくる」→「資料絵を選ぶ」で PNG、JPEG、WebP を1枚選びます。AtelIer の立ち絵も使えます。仕上げ欄が「Wan VACE 資料絵」に切り替わります。
