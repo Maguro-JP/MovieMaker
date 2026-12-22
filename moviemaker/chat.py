@@ -154,6 +154,11 @@ class Chat(QWidget):
             if title=="相談":
                 b.setToolTip("ローカルQwenで相談します。初回はモデルの取得が必要です。処理中は停止できます。")
                 self.ask_button = b
+        # 返事のあとに欄の高さが変わっても（作成履歴が開いたとき）、いちばん新しい返事を見せたままにする。
+        self._at_end = True
+        bar = self.log.verticalScrollBar()
+        bar.actionTriggered.connect(lambda _:setattr(self,"_at_end",bar.sliderPosition() >= bar.maximum()))
+        bar.rangeChanged.connect(lambda _low,high:bar.setValue(high) if self._at_end else None)
         QShortcut(QKeySequence("Ctrl+Return"),self.input,activated=self.send)
         conversation.changed.connect(self.refresh)
         self.refresh()
@@ -175,6 +180,7 @@ class Chat(QWidget):
         self.log.setHtml("".join(body))
         bar = self.log.verticalScrollBar()
         bar.setValue(bar.maximum())
+        self._at_end = True
         self.ask_button.setText("相談を停止" if self.session.process.state()!=QProcess.NotRunning else "相談")
 
     def consult(self):
