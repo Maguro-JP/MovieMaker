@@ -1,4 +1,4 @@
-"""動画編集のチャットの読み取り（提案が出ているときの取り消しの言い方、取り消したときの返事）。"""
+"""動画編集のチャットの読み取り（提案が出ているときの取り消しの言い方、取り消したときの返事、「N倍の速さ」）。"""
 import os
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from dataclasses import replace
@@ -125,6 +125,26 @@ class TakeBackReplyTests(StudioChatCase):
                 self.reset()
                 self.assertEqual(studio_command(self.studio,text),"対象の履歴がありません。")
                 self.assertEqual(self.studio.movie.clips,(START,))
+
+
+class TimesOfSpeedTests(StudioChatCase):
+    def sent(self,text):
+        self.reset()
+        studio_command(self.studio,text)
+        return self.changed()
+
+    def test_times_of_the_speed_said_after_the_sound_is_the_speed(self):
+        for text,speed in (("音を2倍の速さに",2.0),("音を2倍のスピードで",2.0),("音を2倍の速さにして",2.0),("ボリュームを2倍の速さに",2.0),
+                           ("音も2倍の速さで",2.0),("音を1.5倍の速さに",1.5),("音を半分の速さに",.5),("音を半分のスピードで",.5)):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),dict(speed=speed))
+
+    def test_times_said_about_the_volume_is_still_the_volume(self):
+        # 最初の状態は 音量 80。
+        for text,expected in (("音量を2倍に",160),("音を2倍に",160),("音量を今の2倍に",160),("2倍の音量にして",160),
+                              ("ボリュームを2倍",160),("音を半分に",40)):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),dict(volume=expected))
 
 
 if __name__ == "__main__":
