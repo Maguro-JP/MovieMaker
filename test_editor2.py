@@ -407,5 +407,63 @@ class MissingFileTest(EditorCase):
         self.assertEqual(self._lasts(self._saved("新規.json")), {})
 
 
+class LaterVersionItemsTest(EditorCase):
+    """後の版が足した項目のあるプロジェクトを、開いて保存し直す。"""
+
+    LATER = {"zzz": 1, "future": {"a": [1, "二"], "場所": "素材/x.png"}}
+
+    def _later_project(self, name="後の版.json", **more):
+        dest = self.root / name
+        dest.write_text(json.dumps({"frames": [Path(f).name for f in self.frames], "fps": 24,
+                                    "segments": [{"seconds": 1.0, "transition": "inbetween"}],
+                                    **self.LATER, **more}, ensure_ascii=False), encoding="utf-8")
+        return str(dest)
+
+    def test_items_of_a_later_version_survive_open_and_save(self):
+        dest = self._later_project()
+        self.w.load_from(dest)
+        message = self.w.statusBar().currentMessage()
+        self.assertIn("この版では使わない項目があります（保存しても残ります）", message)
+        self.assertIn("future, zzz", message)
+        self.w.fps.setValue(30)
+        self.w.save_to(dest)
+        saved = json.loads(Path(dest).read_text(encoding="utf-8"))
+        self.assertEqual(saved["fps"], 30)
+        self.assertEqual({key: saved[key] for key in self.LATER}, self.LATER)
+        self.assertEqual(sorted(saved), ["fps", "frames", "future", "segments", "zzz"])
+        # 開き直しても、同じ中身のまま残る。
+        self.w.load_from(dest)
+        self.w.save_to(dest)
+        self.assertEqual(json.loads(Path(dest).read_text(encoding="utf-8")), saved)
+
+    def test_items_go_with_the_project_when_saved_under_another_name(self):
+        self.w.load_from(self._later_project())
+        other = self._saved("別名.json")
+        saved = json.loads(Path(other).read_text(encoding="utf-8"))
+        self.assertEqual({key: saved[key] for key in self.LATER}, self.LATER)
+
+    def test_items_are_not_carried_into_another_project(self):
+        self.w.load_from(self._later_project())
+        self.w.new_project()
+        self.assertEqual(sorted(json.loads(Path(self._saved("新規.json")).read_text(encoding="utf-8"))),
+                         ["fps", "frames", "segments"])
+        self.w.load_from(self._later_project("別.json"))
+        plain = self.root / "ふつう.json"
+        plain.write_text(json.dumps({"frames": [], "fps": 24, "segments": []}), encoding="utf-8")
+        self.w.load_from(str(plain))
+        self.w.save_to(str(plain))
+        self.assertEqual(sorted(json.loads(plain.read_text(encoding="utf-8"))), ["fps", "frames", "segments"])
+
+    def test_loader_returns_the_skipped_items_with_their_values(self):
+        dest = self._later_project()
+        project = load_project(dest, allow_incomplete=True)
+        self.assertEqual(project.ignored, ["future", "zzz"])
+        self.assertEqual(project.extra, self.LATER)
+        self.assertEqual(load_project(self._saved("なし.json"), allow_incomplete=True).extra, {})
+        # 動画に組み立てる側（編集画面の外）は、今までどおり、分からない項目のあるファイルを断る。
+        with self.assertRaisesRegex(ValueError, "分からない項目"):
+            load_project(dest)
+
+
 if __name__ == "__main__":
     unittest.main()

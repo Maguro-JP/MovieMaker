@@ -111,6 +111,9 @@ def _atomic_project(path: str, project: Project) -> None:
                 for key, value in project.last_request.items()}
         elif project.last_illustration:
             payload["last_illustration"] = relative(project.last_illustration)
+    # この版が使わない項目（後の版で保存した物）は、中身を変えずに書き戻す。後の版で開いたときに失わせないため。
+    for name, value in project.extra.items():
+        payload.setdefault(name, value)
     atomic_output(path, lambda tmp: Path(tmp).write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     ), suffix=".json")
@@ -1289,6 +1292,8 @@ class Editor(QMainWindow):
     # ファイルを元の場所に戻せば開き直せるよう、保存し直すときに書き戻す。
     _lost_video = ""
     _lost_art = ("", "")
+    # 開いたプロジェクトにあった、この版が使わない項目。保存し直すときに、そのまま書き戻す。
+    _later_items = {}
 
     def _project(self):
         request = getattr(self, "last_request", None)
@@ -1302,7 +1307,7 @@ class Editor(QMainWindow):
         return Project(self.paths.copy(), self.fps.value(),
                        [Segment(x.seconds, x.transition) for x in self.segments],
                        video, _request_record(request) if matched else None,
-                       last_illustration="" if matched else art)
+                       last_illustration="" if matched else art, extra=self._later_items)
 
     def _may_replace(self):
         if self.job is not None or self._instruction_job is not None:
@@ -1344,10 +1349,11 @@ class Editor(QMainWindow):
         self.last_illustration = ""
         self.__dict__.pop("last_request", None)
         self._lost_video, self._lost_art = "", ("", "")
+        self._later_items = dict(project.extra)
         self._created_preview = QPixmap()
         notes = []
         if project.ignored:
-            notes.append(f"分からない項目は読み飛ばしました: {', '.join(project.ignored)}")
+            notes.append(f"この版では使わない項目があります（保存しても残ります）: {', '.join(project.ignored)}")
         if project.last_video:
             # os.path.isfile は、長すぎる場所のように OS が断る場合も「無い」と答える。
             if not os.path.isfile(project.last_video):
