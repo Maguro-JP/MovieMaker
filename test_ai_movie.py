@@ -96,6 +96,43 @@ class AIInterfaceTest(unittest.TestCase):
         self.assertIn("不足", results[0][1])
         self.assertFalse(Path(self.path).exists())
 
+    def test_mp4_carries_bt709_and_keeps_drawn_colors(self):
+        import subprocess
+        from moviemaker import ai_movie
+        from moviemaker.pipeline import find_ffmpeg
+        from moviemaker.pngcodec import write_png
+        width, height = 1280, 720
+        colors = [(230, 40, 40), (40, 200, 60), (40, 60, 230), (240, 200, 40)]
+        rgb = b"".join(bytes(c) * (width // 4) for c in colors) * height
+        real = ai_movie.run_process
+
+        def run(command, folder, check, stage, config=None):
+            # AI の処理だけを 4 色の帯の絵に置き換え、動画への書き出しは本物の FFmpeg で行う。
+            if config is None:
+                return real(command, folder, check, stage)
+            for i in range(config["count"]):
+                write_png(str(Path(folder) / f"{i:04d}.png"), width, height, rgb)
+
+        # turbo と wan では、コマ数を合わせるフィルターが違う。
+        for engine in ("turbo", "wan"):
+            with self.subTest(engine=engine):
+                req = Request("帯", None, 1, 8, self.path, engine=engine, size=(width, height))
+                with patch.object(ai_movie, "run_process", run), \
+                        patch.object(ai_movie, "ai_python", return_value="unused"):
+                    generate(req, self.path, lambda: None, lambda *_: None)
+                info = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", self.path],
+                                      capture_output=True, encoding="utf-8", errors="replace").stderr
+                # 行列・原色・伝達特性の 3 つがそろって bt709 のとき、FFmpeg は 1 つにまとめて書く。
+                self.assertRegex(info, r"yuv420p\(tv, bt709[,)]")
+                raw = subprocess.run([find_ffmpeg(), "-v", "error", "-i", self.path,
+                                      "-vf", "scale=in_color_matrix=bt709", "-frames:v", "1",
+                                      "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                     capture_output=True, check=True).stdout
+                for k, color in enumerate(colors):
+                    at = (height // 2 * width + width // 8 + k * width // 4) * 3
+                    for got, want in zip(raw[at:at + 3], color):
+                        self.assertAlmostEqual(got, want, delta=3, msg=f"{color} -> {tuple(raw[at:at + 3])}")
+
     @unittest.skipUnless(os.getenv("MOVIEMAKER_RUN_MODEL_TEST"), "Requires local weights")
     def test_japanese_prompt_to_mp4(self):
         from moviemaker.media_check import require_decodable_video
