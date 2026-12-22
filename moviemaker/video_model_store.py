@@ -32,11 +32,21 @@ BUSY_WAIT_DEFAULT = 10
 BUSY_WAIT_MAX = 60
 _WAIT_SLICE = 0.5
 _sleep = time.sleep
+# 完成した取りかけの名前を変えられないとき（Windows で、別の画面やウイルス対策が同じファイルを開いている間）に、
+# 待ってやり直す回数と待ち時間（秒）
+PUBLISH_RETRIES = 5
+PUBLISH_WAIT = 0.2
 
 
-RETRY_HINT = "インターネットへの接続を確かめて、もう一度「ダウンロード」を押してください。照合済みのファイルも取りかけの分も残り、次は続きから取ります"
-SPACE_HINT = ("空きを作るか、空きのあるドライブを保存先（環境変数 LLM_HOME、または AtelIer の設定のモデルの置き場）に選んでから、"
-              "もう一度「ダウンロード」を押してください。照合済みのファイルも取りかけの分も残り、次は続きから取ります")
+# 失敗の文の結び。取りかけが残らない失敗で「取りかけの分も残る」と言わないように、2 つを使い分ける
+KEPT_BOTH = "照合済みのファイルも取りかけの分も残り、次は続きから取ります"
+KEPT_VERIFIED = "照合済みのファイルは残ります"
+_RETRY_LEAD = "インターネットへの接続を確かめて、もう一度「ダウンロード」を押してください。"
+_SPACE_LEAD = ("空きを作るか、空きのあるドライブを保存先（環境変数 LLM_HOME、または AtelIer の設定のモデルの置き場）に選んでから、"
+               "もう一度「ダウンロード」を押してください。")
+RETRY_HINT = _RETRY_LEAD + KEPT_BOTH
+SPACE_HINT = _SPACE_LEAD + KEPT_BOTH
+RESTART_NOTE = "配布元が続きからの取得に応じないため、最初から取得します。"
 
 
 def format_size(size: int) -> str:
@@ -294,6 +304,51 @@ def _usable_partial(part: Path, artifact) -> int:
     return info.st_size if info.st_size <= artifact.size else 0
 
 
+def _shown(root, path):
+    """保存先から見たファイルの場所。同じ名前のファイル（config.json）が、別のフォルダーにもあるため。"""
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.name
+
+
+def partial_files(root: Path, files) -> tuple[tuple[str, int], ...]:
+    """続きに使える取りかけの (保存先から見た名前, 大きさ)。中身は読まないので速い。
+
+    取りかけは完成品の一覧に出ないので、画面を開いたときと空き不足のときに、あることと場所を伝えるために使う。
+    """
+    found = []
+    for artifact in files:
+        try:
+            part = _partial_path(_location(root, artifact))
+            size = _usable_partial(part, artifact)
+        except (OSError, ModelStoreError):
+            continue
+        if size:
+            found.append((_shown(root, part), size))
+    return tuple(found)
+
+
+def partial_size_text(size: int) -> str:
+    """取りかけの大きさ。1 MB 未満は、0 MB と出さずにバイトで出す。"""
+    return f"約{format_size(size)}" if size >= 1_000_000 else f"{size:,} バイト"
+
+
+def _partial_note(partials) -> str:
+    """空き不足のときに添える、取りかけの場所と、空きを作る手段。取りかけが無ければ空。"""
+    if not partials:
+        return ""
+    name, size = partials[0]
+    more = f"、ほか {len(partials) - 1} 件" if len(partials) > 1 else ""
+    return (f"取りかけは、保存先の {name}（{partial_size_text(size)}）{more}です。"
+            "空きが要るときは、このファイルを別の場所へ移すか、消してください（消すと、次は最初から取得します）。")
+
+
+def _busy_elsewhere(part: Path) -> ModelStoreError:
+    return ModelStoreError(f"このファイルは別の画面で取得中です: {part.name.removesuffix('.part')}。"
+                           "そちらが終わってから、もう一度「ダウンロード」を押してください")
+
+
 def _lock_partial(fd) -> bool:
     """ほかの画面と同じ取りかけに混ぜて書かないための印。ファイルを閉じると外れる。"""
     try:
@@ -310,12 +365,16 @@ def _lock_partial(fd) -> bool:
     return True
 
 
-def _open_partial(part: Path, artifact):
+def _open_partial(part: Path, artifact, shown=None):
     """取りかけを（無ければ作って）開き、自分だけが書けるようにする。"""
     if not _usable_partial(part, artifact):
         # リンクなら、つながった先のファイルに触れず、リンクだけを外す
         with suppress(FileNotFoundError):
             info = part.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                # 利用者が置いた物かもしれないので、消さない。どのフォルダーかと、続け方（移す）を伝える
+                raise ModelStoreError(f"取りかけを置く場所に、同じ名前のフォルダーがあります: {shown or part.name}。"
+                                      "このフォルダーを保存先の外へ移してから、もう一度「ダウンロード」を押してください。")
             if info.st_size > artifact.size or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 part.unlink()
     fd = os.open(part, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
@@ -334,9 +393,24 @@ def _open_partial(part: Path, artifact):
         raise
     if not mine:
         dst.close()
-        raise ModelStoreError(f"このファイルは別の画面で取得中です: {part.name.removesuffix('.part')}。"
-                              "そちらが終わってから、もう一度「ダウンロード」を押してください")
+        raise _busy_elsewhere(part)
     return dst
+
+
+def _publish(tmp: Path, path: Path, cancel):
+    """照合を通った取りかけを、最終の名前にする。
+
+    Windows では、別の画面が同じ取りかけを開いている間、名前の変更が共有違反（PermissionError）で断られる。
+    相手はすぐに閉じるので、短く待ってやり直す。それでも変えられなければ、別の画面で取得中のときと同じ文にする
+    （取りかけは完成したまま残り、次は通信なしで終わる）。
+    """
+    for attempt in range(PUBLISH_RETRIES + 1):
+        try:
+            return commit_new_file(tmp, path)
+        except PermissionError:
+            if attempt == PUBLISH_RETRIES:
+                raise _busy_elsewhere(tmp) from None
+            _wait(PUBLISH_WAIT, cancel)
 
 
 def _open_from(artifact, start, opener, resume, cancel):
@@ -361,9 +435,17 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     _location(root, artifact)
     tmp = _partial_path(path)
-    dst = _open_partial(tmp, artifact)
+    dst = _open_partial(tmp, artifact, _shown(root, tmp))
     # 中身が誤りだと分かったとき、完成したとき、空のときだけ消す。それ以外は続きのために残す
     discard = False
+
+    def kept():
+        """失敗の文の結び。取りかけが残るときだけ、続きから取れると伝える。"""
+        with suppress(OSError):
+            if not discard and tmp.lstat().st_size:
+                return KEPT_BOTH
+        return KEPT_VERIFIED
+
     try:
         with dst:
             sha = hashlib.sha256()
@@ -377,11 +459,19 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
                 count += len(chunk)
             if count and progress is not None:
                 progress(artifact, count, artifact.size)
+            # 前の回の取りかけを、照合に含めているか。含めた照合が落ちたら、壊れていたのは取りかけ
+            carried = count > 0
             while count != artifact.size:
                 _cancelled(cancel)
                 stream, continued = _open_from(artifact, count, opener, resume, cancel)
                 with stream as src:
                     if not continued:
+                        if count:
+                            # 進み具合の表示が戻るので、理由を 1 回伝える
+                            note = getattr(progress, "note", None)
+                            if note is not None:
+                                note(artifact, RESTART_NOTE)
+                        carried = False
                         sha = hashlib.sha256()
                         count = 0
                     dst.seek(count)
@@ -403,10 +493,15 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
                 if count == artifact.size:
                     break
                 if resume is None or not count or ranges >= MAX_RANGE_RETRIES:
-                    raise ModelStoreError(f"モデルの取得が途中で止まりました: {path.name}。{RETRY_HINT}")
+                    raise ModelStoreError(f"モデルの取得が途中で止まりました: {path.name}。{_RETRY_LEAD}"
+                                          f"{KEPT_BOTH if count else KEPT_VERIFIED}")
                 ranges += 1
             if not hmac.compare_digest(sha.hexdigest(), artifact.sha256):
                 discard = True
+                if carried:
+                    # 配布元やモデルの誤りと読める文にしない。捨てたことと、次にすることを伝える
+                    raise ModelStoreError("取りかけが壊れていたため、捨てました。"
+                                          "もう一度「ダウンロード」を押すと、最初から取得します。")
                 raise ModelStoreError(f"モデルの容量または SHA-256 が一致しません: {path.name}")
             dst.flush()
             os.fsync(dst.fileno())
@@ -414,7 +509,7 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
         _location(root, artifact)
         # Atomic no-replace publication. If a file appeared, never replace it.
         try:
-            commit_new_file(tmp, path)
+            _publish(tmp, path, cancel)
         except FileExistsError:
             discard = True
             if _check(root, artifact, cancel).status != "verified":
@@ -424,12 +519,18 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
         if exc.code in (429, 503):
             # 接続はできているが、配布元が回数制限や混雑で断っている。接続を疑わせず、待つよう伝える
             raise ModelStoreError(f"配布元が混み合っているため、取得を断られました（HTTP {exc.code}）: {path.name}。"
-                                  "数分待ってから、もう一度「ダウンロード」を押してください。照合済みのファイルも取りかけの分も残り、次は続きから取ります") from None
+                                  f"数分待ってから、もう一度「ダウンロード」を押してください。{kept()}") from None
         raise ModelStoreError(f"配布元からファイルを受け取れませんでした（HTTP {exc.code}）: {path.name}。"
-                              "時間をおいて、もう一度「ダウンロード」を押してください。照合済みのファイルも取りかけの分も残り、次は続きから取ります") from None
+                              f"時間をおいて、もう一度「ダウンロード」を押してください。{kept()}") from None
     except (URLError, TimeoutError, ConnectionError, HTTPException):
         # 接続後の応答待ちで切れたときは URLError に包まれずに届くので、まとめて通信の失敗として扱う
-        raise ModelStoreError(f"通信に失敗しました: {path.name}。{RETRY_HINT}") from None
+        raise ModelStoreError(f"通信に失敗しました: {path.name}。{_RETRY_LEAD}{kept()}") from None
+    except OSError as exc:
+        if exc.errno != errno.ENOSPC:
+            raise
+        # 取りかけが保存先を使ったまま残るので、どこにあるかと、空きを作る手段を伝える
+        note = _partial_note(partial_files(root, (artifact,))) if kept() == KEPT_BOTH else ""
+        raise ModelStoreError(f"保存先の空き容量が足りなくなりました。{_SPACE_LEAD}{kept()}。{note}") from None
     finally:
         with suppress(FileNotFoundError):
             if discard or tmp.lstat().st_size == 0:
@@ -461,14 +562,6 @@ def _windows_volume_format(path):
 
 
 
-def _shown(root, path):
-    """保存先から見たファイルの場所。同じ名前のファイル（config.json）が、別のフォルダーにもあるため。"""
-    try:
-        return path.relative_to(root).as_posix()
-    except ValueError:
-        return path.name
-
-
 def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
     states = tuple(_check(root, item, cancel) for item in files)
     invalid = [_shown(root, s.path) for s in states if s.status == "invalid"]
@@ -489,12 +582,12 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
                 "FAT32などの保存先は4 GB以上のファイルを保存できません。"
                 "モデルの保存先（LLM_HOME）にNTFSまたはexFATを指定してください。")
         # 取りかけの分はもう保存先を使っているので、これから要る分だけを比べる
-        needed -= sum(_usable_partial(_partial_path(s.path), s.artifact)
-                      for s in states if s.status == "missing")
+        partials = partial_files(root, [s.artifact for s in states if s.status == "missing"])
+        needed -= sum(size for _, size in partials)
         free = shutil.disk_usage(anchor).free
         if free < needed:
             raise ModelStoreError(f"保存先の空き容量が足りません（必要: 約{format_size(needed)}・{needed:,} バイト、空き: 約{format_size(free)}・{free:,} バイト）。"
-                                  f"{SPACE_HINT}")
+                                  + (f"{SPACE_HINT}。{_partial_note(partials)}" if partials else f"{_SPACE_LEAD}{KEPT_VERIFIED}"))
     if not missing:
         # Everything was already checked above; nothing was written, so a
         # second full read would only double the time on large models.
