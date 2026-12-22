@@ -175,13 +175,24 @@ class ReasonTargetTests(StudioCase):
         clips = tuple(Clip(Path(f"{i}.mp4"),0,1000,1000) for i in range(3))
         movie = Movie(clips=clips,music="song.wav",level=40)
         for text,level in (("BGMがうるさすぎるので音量を下げて",30),("BGMの音量が大きすぎるので下げて",30),
-                           ("音楽が大きすぎるので小さくして",30),("BGMが大きすぎるので音量を20にして",20)):
+                           ("音楽が大きすぎるので小さくして",30),("BGMがうるさいので音量を下げて",30),("BGMが控えめなので上げて",50),
+                           ("BGMが小さいから少し大きくして",50),("BGMが大きすぎるので音量を20にして",20)):
             with self.subTest(text):
                 edited = edit_movie(movie,0,request_part(text))[0]
                 self.assertEqual((edited.level,edited.clips),(level,clips))
         for text in ("BGMが暗すぎるので明るくして","2番のBGMが大きすぎるので音量を下げて","BGMより声が小さすぎるので音量を上げて"):
             with self.subTest(text):
                 self.unread(text)
+
+    def test_music_named_only_for_comparison_is_not_changed(self):
+        """「BGMが大きくて」の「大きく」を頼みと読むと、うるさいと言われた BGM がさらに大きくなる。"""
+        movie = Movie(clips=(Clip(Path("a.mp4"),0,1000,1000),),music="song.wav",level=40)
+        for text,volume in (("BGMが大きくて声が小さいので音量を上げて",110),("BGMは大きくて音が小さいので音量を上げて",110),
+                            ("BGMが小さくて声が大きいので音量を下げて",90)):
+            with self.subTest(text):
+                edited = edit_movie(movie,0,request_part(text))[0]
+                self.assertEqual((edited.level,edited.clips[0].volume),(40,volume))
+        self.unread("BGMがうるさすぎるので30%暗くして")
 
     def test_reason_that_compares_with_a_numbered_clip_changes_nothing(self):
         for text in ("2番に比べて暗すぎるので明るくして","2番に合わせると暗すぎるので明るくして","2番に近いクリップが暗すぎるので明るくして"):
