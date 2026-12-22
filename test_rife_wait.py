@@ -179,7 +179,7 @@ class ModelPathTest(unittest.TestCase):
         self.model = self.root / "取得した物" / key_motion.FILE
         self.model.parent.mkdir()
         self.model.write_bytes(b"MODEL")
-        for target, value in (("CHECKSUM", hashlib.sha256(b"MODEL").hexdigest()),):
+        for target, value in (("CHECKSUM", hashlib.sha256(b"MODEL").hexdigest()), ("RETRY_PAUSE", 0)):
             patcher = patch.object(key_motion, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -209,14 +209,15 @@ class ModelPathTest(unittest.TestCase):
             key_motion.model_path()
 
     def test_unreachable_source_is_asked_only_once(self):
-        for answer in (ConnectionError("拒否"), OSError("名前を引けません"), 503, 500):
+        # 500 番台は、配布元の一時的な不調かもしれないので、もう 1 回だけ問い合わせる（test_rife_retry.py）。
+        for answer, asks in ((ConnectionError("拒否"), 1), (OSError("名前を引けません"), 1), (503, 2), (500, 2)):
             with self.subTest(answer=answer):
                 hub = self._hub(self.model, answer)
                 with self.assertRaises(ConnectionError) as caught:
                     key_motion.model_path()
                 self.assertTrue(is_network_error(caught.exception))
-                self.assertEqual(len(hub.heads), 1)
-                self.assertEqual(hub.heads[0][1], key_motion.PROBE_SECONDS)
+                self.assertEqual(len(hub.heads), asks)
+                self.assertEqual({timeout for _url, timeout in hub.heads}, {key_motion.PROBE_SECONDS})
                 self.assertEqual(hub.downloads, 0, "届かないと分かったら、取得の繰り返しには進みません。")
 
     def test_no_answer_gives_up_at_the_limit(self):
