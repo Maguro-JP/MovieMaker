@@ -30,11 +30,16 @@ def variant_097(folder):
         return None
     if not isinstance(index, dict) or index.get("_class_name") != "LTXConditionPipeline":
         return None
+    return "distilled" if any("distill" in name.lower() for name in _names_097(root)) else "dev"
+
+
+def _names_097(root):
+    """dev と distilled の見分けに使う、フォルダーの名前。"""
     names = [root.name]
     if root.parent.name == "snapshots":
         # Hugging Face のキャッシュでは、モデルの名前が snapshots の上のフォルダーにある
         names.append(root.parent.parent.name)
-    return "distilled" if any("distill" in name.lower() for name in names) else "dev"
+    return names
 
 
 def steps_097(variant):
@@ -49,13 +54,27 @@ def registration_note(folder):
     設定を取り違えても、作成が始まるまで気づけないので、登録の時点で、どちらの設定で使うかと、
     名前で見分けていることを伝える。
     """
-    variant = variant_097(folder)
+    try:
+        # 作成の処理は、リンクをたどった先の場所を受け取る（local_video.configure）。同じ場所で見分けて、
+        # 文と実際の設定を食い違わせない。
+        root = Path(folder).resolve()
+    except (OSError, RuntimeError):
+        return ""
+    variant = variant_097(root)
     if variant is None:
         return ""
-    other = ("dev の重みを使うときは、名前に distilled が入っていないフォルダーを選んでください。" if variant == "distilled"
+    # 選んだフォルダーの名前と、実際に見る名前が違うときは、どの名前を見るかを添える。
+    where = ""
+    if root.name.lower() != Path(folder).name.lower():
+        where += f"見分けに使うのは、リンクをたどった先のフォルダー「{root.name}」の名前です。"
+    if len(_names_097(root)) > 1:
+        where += ("Hugging Face のキャッシュの中のフォルダーでは、"
+                  f"snapshots の上のフォルダー「{root.parent.parent.name}」の名前も見ます。")
+    other = ("dev の重みを使うときは、名前に distill が入っていないフォルダーを選んでください。" if variant == "distilled"
              else "distilled の重みを使うときは、名前に distilled を入れたフォルダーを選んでください。")
     return (f"LTX-Video 0.9.7 {variant} の設定（{steps_097(variant)} ステップ）で使います。"
-            f"dev と distilled は、フォルダーの名前に distilled が入っているかで見分けます。{other}")
+            "dev と distilled は、フォルダーの名前に distill が入っているかで見分けます（大文字と小文字は区別しません）。"
+            f"{where}{other}")
 
 
 def inputs(image, config):

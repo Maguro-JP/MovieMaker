@@ -217,5 +217,114 @@ class ProgressCostTest(DownloadViewCase):
         self.assertNothingCut(dialog)
 
 
+def link_folder(link, target):
+    """フォルダーへのリンクを作る。作れない PC では None を返す。"""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        try:
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        except (ImportError, AttributeError, OSError):
+            return None
+    return link
+
+
+class LtxLinkedFolderNoteTest(unittest.TestCase):
+    """登録の文は、作成のときと同じ場所（リンクをたどった先）の名前で、dev と distilled を見分ける。"""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+
+    def model(self, name, where="登録"):
+        """登録の判定を通る、最小の LTX-Video 0.9.7 のフォルダーを置く。"""
+        folder = self.root / where / name
+        for part in ("tokenizer", "scheduler", "transformer", "vae", "text_encoder"):
+            (folder / part).mkdir(parents=True)
+        (folder / "model_index.json").write_text(json.dumps({"_class_name": "LTXConditionPipeline"}), encoding="utf8")
+        (folder / "transformer" / "config.json").write_text(
+            json.dumps({"_class_name": "LTXVideoTransformer3DModel"}), encoding="utf8")
+        for part, weight in (("transformer", "diffusion_pytorch_model"), ("vae", "diffusion_pytorch_model"),
+                             ("text_encoder", "model")):
+            (folder / part / f"{weight}.safetensors").write_bytes(b"weights")
+        return folder
+
+    def used_in_generation(self, folder):
+        """作成の処理が受け取る場所で決まる設定。"""
+        env = {}
+        configure({"engine": "ltx", "model_path": str(folder)}, env)
+        return ltx_video.variant_097(env[ENV_KEYS["ltx"]])
+
+    def linked(self, link_name, target_name):
+        target = self.model(target_name, where="実体")
+        (self.root / "リンク").mkdir(exist_ok=True)
+        link = link_folder(self.root / "リンク" / link_name, target)
+        if link is None:
+            self.skipTest("この PC では、フォルダーへのリンクを作れません")
+        return link
+
+    def test_link_named_distilled_to_a_dev_folder_is_told_as_dev(self):
+        link = self.linked("LTX-Video-0.9.7-distilled", "ltx097")
+        self.assertEqual(self.used_in_generation(link), "dev")
+        note = ltx_video.registration_note(link)
+        self.assertIn("LTX-Video 0.9.7 dev の設定（30 ステップ）で使います。", note)
+        self.assertNotIn("distilled の設定", note)
+        self.assertIn("リンクをたどった先のフォルダー「ltx097」", note)
+
+    def test_link_with_a_plain_name_to_a_distilled_folder_is_told_as_distilled(self):
+        link = self.linked("ltx097", "LTX-Video-0.9.7-distilled")
+        self.assertEqual(self.used_in_generation(link), "distilled")
+        note = ltx_video.registration_note(link)
+        self.assertIn("LTX-Video 0.9.7 distilled の設定（8 ステップ）で使います。", note)
+        self.assertNotIn("dev の設定", note)
+        self.assertIn("リンクをたどった先のフォルダー「LTX-Video-0.9.7-distilled」", note)
+
+    def test_note_agrees_with_generation_for_every_way_of_placing(self):
+        placed = [self.model("LTX-Video-0.9.7-dev"), self.model("LTX-Video-0.9.7-distilled"),
+                  self.model("LTX-Video-0.9.7-Distilled", where="大文字"), self.model("ltx-distill-test"),
+                  self.model("abc", where="hub/models--Lightricks--LTX-Video-0.9.7-distilled/snapshots"),
+                  self.model("abc", where="hub/models--Lightricks--LTX-Video-0.9.7-dev/snapshots")]
+        for link_name, target_name in (("LTX-Video-0.9.7-distilled", "plain"), ("plain2", "ltx-0.9.7-distilled")):
+            target = self.model(target_name, where="実体")
+            (self.root / "リンク").mkdir(exist_ok=True)
+            link = link_folder(self.root / "リンク" / link_name, target)
+            if link is not None:
+                placed.append(link)
+        for folder in placed:
+            with self.subTest(folder=str(folder.relative_to(self.root))):
+                variant = self.used_in_generation(folder)
+                self.assertIn(f"LTX-Video 0.9.7 {variant} の設定（{ltx_video.steps_097(variant)} ステップ）で使います。",
+                              ltx_video.registration_note(folder))
+
+    def test_note_names_the_word_that_is_looked_for(self):
+        # 実際に見ているのは distill の 5 文字までで、大文字と小文字は区別しない
+        for name in ("ltx-distill-test", "LTX-Video-0.9.7-Distilled"):
+            with self.subTest(name=name):
+                note = ltx_video.registration_note(self.model(name))
+                self.assertIn("distilled の設定（8 ステップ）", note)
+                self.assertIn("フォルダーの名前に distill が入っているかで見分けます（大文字と小文字は区別しません）。", note)
+                self.assertIn("dev の重みを使うときは、名前に distill が入っていないフォルダーを選んでください。", note)
+        note = ltx_video.registration_note(self.model("LTX-Video-0.9.7-dev"))
+        self.assertIn("フォルダーの名前に distill が入っているかで見分けます（大文字と小文字は区別しません）。", note)
+        self.assertIn("distilled の重みを使うときは、名前に distilled を入れたフォルダーを選んでください。", note)
+
+    def test_note_names_the_folder_looked_at_in_the_hub_cache(self):
+        repository = "models--Lightricks--LTX-Video-0.9.7-distilled"
+        note = ltx_video.registration_note(self.model("abc", where=f"hub/{repository}/snapshots"))
+        self.assertIn("distilled の設定（8 ステップ）", note)
+        self.assertIn(f"snapshots の上のフォルダー「{repository}」の名前も見ます。", note)
+
+    def test_plain_folder_gets_no_extra_sentence(self):
+        note = ltx_video.registration_note(self.model("LTX-Video-0.9.7-dev"))
+        self.assertNotIn("リンク", note)
+        self.assertNotIn("snapshots", note)
+
+    def test_folders_that_are_not_ltx_097_still_get_no_note(self):
+        self.assertEqual(ltx_video.registration_note(self.root / "無いフォルダー"), "")
+        other = self.model("LTX-Video-0.9.5-distilled")
+        (other / "model_index.json").write_text(json.dumps({"_class_name": "LTXPipeline"}), encoding="utf8")
+        self.assertEqual(ltx_video.registration_note(other), "")
+
+
 if __name__ == "__main__":
     unittest.main()
