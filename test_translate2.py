@@ -142,5 +142,32 @@ class StyleWordTest(unittest.TestCase):
                     self.assertEqual(generate_ai.style_suffix(word + tail), word + tail)
 
 
+class RestoreAsciiTest(unittest.TestCase):
+    """原文の英字の並びが訳に残っているかは、語の単位で見る。足し戻すのは 1 回だけにする。"""
+
+    def test_a_word_is_found_only_as_a_whole_word(self):
+        for source, out, expected in (
+                # 綴りの崩れた語（Tokyoo、Tokio）の中に同じ字の並びがあっても、残っているとは見ない。
+                ("Tokyo の夜景", "The night view of Tokyoo", "The night view of Tokyoo, Tokyo"),
+                ("AI のロボット", "A fair robot", "A fair robot, AI"),
+                ("Tokyo Tower の前で、Tokyo の夜景を見る", "looking at the night view of Tokyoo in front of Tokio Tower",
+                 "looking at the night view of Tokyoo in front of Tokio Tower, Tokyo Tower"),
+                # 複数形と、空白・横線・ピリオドの違いは、同じ語として見る。
+                ("neon の街", "A city of neons.", "A city of neons."),
+                ("Tシャツの少年", "A boy in a T-shirt", "A boy in a T-shirt"),
+                ("skateboard に乗る", "Riding a skate board", "Riding a skate board"),
+                ("R&B を歌う", "Singing R&B", "Singing R&B"),
+                ("Mt. Fuji の前を走る Shinkansen", "run a race to the front of the Mt Fuji",
+                 "run a race to the front of the Mt Fuji, Shinkansen")):
+            with self.subTest(source=source, out=out):
+                self.assertEqual(generate_ai.restore_ascii(source, out), expected)
+
+    def test_the_same_word_is_added_once(self):
+        self.assertEqual(generate_ai.restore_ascii("Tokyo から Tokyo へ走る", "Run from here to there."), "Run from here to there, Tokyo")
+        # 語が全部そろっていれば、並びの違いは見ない（Tokyo を足したあとの Tokyo Tower）。
+        self.assertEqual(generate_ai.restore_ascii("Tokyo の夜、Tokyo Tower が光る", "The tower shines at night"),
+                         "The tower shines at night, Tokyo")
+
+
 if __name__ == "__main__":
     unittest.main()

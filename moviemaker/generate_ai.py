@@ -312,18 +312,24 @@ def restore_ascii(source, translated):
     """原文の英字の並びが訳に残っていなければ、訳の後ろに読点で足す。
 
     翻訳モデルは、日本語にまじった英語の語（作品名、撮り方の語）を落としたり、別の語に変えたりする。
-    空白と - の違い、大文字と小文字の違い、語の順（in the style of Studio Ghibli）は見ない。
+    空白と - と . の違い、大文字と小文字の違い、複数形、語の順（in the style of Studio Ghibli）は見ない。
+    語の途中に同じ字の並びがあるだけの物（Tokyo に対する Tokyoo）は、残っているとは見ない。綴りが崩れた語を見逃すため。
     設定の書き方に見える並び（60fps、fps:60）は足さない。
     """
-    def flat(value):
-        return re.sub(r"[\s\-]+", "", value.lower())
+    def found(run, text):
+        letters = re.sub(r"[\s\-.]+", "", run.lower())
+        pattern = r"[\s\-.]*".join(map(re.escape, letters))
+        return bool(re.search(rf"(?<![a-z0-9]){pattern}(?:'?s|es)?(?![a-z0-9])", text.lower()))
 
-    def kept(run):
-        return flat(run) in flat(translated) or all(word in translated.lower() for word in run.lower().split())
-
-    runs = [match.group(0) for match in _ASCII_RUN.finditer(source)]
-    missing = [run for run in runs if _HAS_LETTER.search(run) and not _SETTING_LIKE.search(run) and not kept(run)]
-    return ", ".join([translated.rstrip(". "), *missing]) if missing else translated
+    result = translated
+    for match in _ASCII_RUN.finditer(source):
+        run = match.group(0)
+        if not _HAS_LETTER.search(run) or _SETTING_LIKE.search(run):
+            continue
+        # 足した語もふくめて見る。同じ語を 2 回足さない（Tokyo Tower を足したあとの Tokyo）。
+        if not found(run, result) and not all(found(word, result) for word in run.split()):
+            result = f"{result.rstrip('. ')}, {run}"
+    return result
 
 
 # 翻訳モデルが文の頭に補う主語と、物を指すだけの言い出し。動画モデルには、指示に無い人物として伝わる。
