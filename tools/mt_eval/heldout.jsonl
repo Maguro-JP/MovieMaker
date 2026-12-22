@@ -1,0 +1,70 @@
+{"id": "h001", "ja": "青い鳥が、森の枝にとまる", "kind": "scene", "must": [["blue"], ["bird"], ["forest", "wood"], ["branch", "bough", "twig"], ["perch", "sit", "sat", "rest", "land", "alight", "settl"]], "must_not": ["stop"]}
+{"id": "h002", "ja": "女性が台所でスープをかき混ぜている", "kind": "scene", "must": [["woman", "lady", "female", "women"], ["kitchen"], ["soup"], ["stir"]], "must_not": []}
+{"id": "h003", "ja": "黒い馬が、草原を駆け抜ける", "kind": "scene", "must": [["black"], ["horse", "stallion"], ["grassland", "meadow", "prairie", "field", "plain", "steppe", "grass"], ["gallop", "run", "rac", "dash", "sprint", "charg"]], "must_not": []}
+{"id": "h004", "ja": "霧のかかった湖で、小舟がゆっくり進む", "kind": "scene", "must": [["fog", "mist"], ["lake"], ["boat", "skiff", "dinghy"], ["slow", "gently", "leisurely"]], "must_not": []}
+{"id": "h005", "ja": "少年が屋上で星を眺めている", "kind": "scene", "must": [["boy"], ["roof"], ["star"], ["gaz", "look", "watch", "observ", "view", "admir", "stare"]], "must_not": []}
+{"id": "h006", "ja": "灯台の光が、嵐の海を照らす", "kind": "scene", "must": [["lighthouse"], ["storm", "tempest"], ["sea", "ocean", "water"], ["illuminat", "shin", "shone", "light up", "lights up", "lighting", "lit ", "beam", "sweep", "cast"]], "must_not": []}
+{"id": "h007", "ja": "職人が、工房で、陶器に絵付けをする", "kind": "scene", "must": [["craftsman", "artisan", "potter", "craftsperson", "craftswoman"], ["workshop", "studio", "atelier"], ["pottery", "ceramic", "porcelain"], ["paint", "decorat"]], "must_not": []}
+{"id": "h008", "ja": "落ち葉が風に乗って石畳に舞い落ちる", "kind": "scene", "must": [["leaf", "leaves"], ["wind", "breeze"], ["cobble", "stone", "paved", "flagstone", "pavement"], ["fall", "drift", "flutter", "float"]], "must_not": []}
+{"id": "h009", "ja": "祖母が、縁側で、孫に昔話を聞かせる", "kind": "scene", "must": [["grandmother", "grandma", "granny"], ["veranda", "porch", "engawa"], ["grandchild", "grandson", "granddaughter"], ["tale", "stor", "folk"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h010", "ja": "深くお辞儀をする", "kind": "motion", "must": [["bow"], ["deep", "low"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h011", "ja": "腕を組む", "kind": "motion", "must": [["arm"], ["cross", "fold"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h012", "ja": "うれしそうに拍手する", "kind": "motion", "must": [["clap", "applau"], ["happ", "joy", "glad", "delight", "cheer", "pleas"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h013", "ja": "大きなあくびをする", "kind": "motion", "must": [["yawn"], ["big", "wide", "large", "huge", "deep"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h014", "ja": "背伸びをする", "kind": "motion", "must": [["stretch", "tiptoe"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h015", "ja": "その場にしゃがむ", "kind": "motion", "must": [["crouch", "squat", "duck"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h016", "ja": "遠くを指さす", "kind": "motion", "must": [["point"], ["distan", "far", "away"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h017", "ja": "片目でウインクする", "kind": "motion", "must": [["wink"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h018", "ja": "空を見上げる", "kind": "motion", "must": [["look", "gaz", "glanc", "star"], ["up"], ["sky"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h019", "ja": "素早くズームアウト", "kind": "camera", "must": [["zoom"], ["out"], ["quick", "fast", "rapid", "swift"]], "must_not": []}
+{"id": "h020", "ja": "カメラを下から上へティルト", "kind": "camera", "must": [["tilt"], ["up", "top"]], "must_not": []}
+{"id": "h021", "ja": "真上からのアングルで食卓を映す", "kind": "camera", "must": [["overhead", "top-down", "top down", "directly above", "bird", "from above", "straight down"], ["table"]], "must_not": []}
+{"id": "h022", "ja": "ハイアングルから広場の群衆を捉える", "kind": "camera", "must": [["high angle", "high-angle", "from above", "elevated"], ["crowd"], ["square", "plaza", "piazza"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h023", "ja": "主人公を後ろから追いかけるトラッキングショット", "kind": "camera", "must": [["track", "follow"], ["behind", "back", "rear"], ["protagonist", "main character", "hero", "lead"]], "must_not": []}
+{"id": "h024", "ja": "一人称視点で森の中を進む", "kind": "camera", "must": [["first-person", "first person", "pov", "point of view", "point-of-view"], ["forest", "wood"], ["mov", "advanc", "walk", "travel", "head", "proceed", "go", "mak", "push", "ventur"]], "must_not": []}
+{"id": "h025", "ja": "スローモーションで水しぶきを映す", "kind": "camera", "must": [["slow motion", "slow-motion", "slow-mo", "slo-mo"], ["splash", "spray", "droplet"]], "must_not": []}
+{"id": "h026", "ja": "広角レンズで部屋全体を撮る", "kind": "camera", "must": [["wide-angle", "wide angle", "wide lens", "wide shot", "wide"], ["room"], ["whole", "entire", "full"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h027", "ja": "ピントを手前の花から奥の人物へ移す", "kind": "camera", "must": [["focus"], ["flower"], ["foreground", "front", "near"], ["background", "behind", "back", "far", "distan", "rear"], ["person", "figure", "people", "character", "subject", "man", "woman"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h028", "ja": "鉛筆スケッチ風", "kind": "style", "must": [["pencil"], ["sketch", "drawing"]], "must_not": []}
+{"id": "h029", "ja": "ピクセルアート調の城", "kind": "style", "must": [["pixel"], ["castle"]], "must_not": []}
+{"id": "h030", "ja": "スチームパンクの飛行船", "kind": "style", "must": [["steampunk"], ["airship", "zeppelin", "dirigible", "blimp"]], "must_not": ["airplane", "aeroplane"]}
+{"id": "h031", "ja": "写実的でリアルな質感", "kind": "style", "must": [["photoreal", "real", "lifelike"], ["textur", "look", "feel", "detail", "quality"]], "must_not": []}
+{"id": "h032", "ja": "レトロな8ミリフィルム風の色あせた映像", "kind": "style", "must": [["8mm", "8 mm", "super 8", "8-mm", "eight"], ["fade", "washed", "desaturat", "discolor"], ["retro", "vintage"]], "must_not": []}
+{"id": "h033", "ja": "水墨画風の竹林", "kind": "style", "must": [["ink", "sumi"], ["bamboo"]], "must_not": ["watercolo"]}
+{"id": "h034", "ja": "粘土で作ったようなストップモーション風", "kind": "style", "must": [["clay"], ["stop motion", "stop-motion"]], "must_not": []}
+{"id": "h035", "ja": "セピア色でノスタルジックに", "kind": "style", "must": [["sepia"], ["nostalg"]], "must_not": []}
+{"id": "h036", "ja": "ネオンカラーの鮮やかなポップアート", "kind": "style", "must": [["neon"], ["pop art", "pop-art"], ["vivid", "vibrant", "bright", "bold", "brilliant", "colorful", "colourful"]], "must_not": []}
+{"id": "h037", "ja": "Unreal Engine風の宇宙船、星の間を飛ぶ", "kind": "mixed", "must": [["unreal engine"], ["spaceship", "spacecraft", "starship"], ["stars", "star "], ["fly", "flies", "flew", "soar", "travel", "cruis", "glid"]], "must_not": []}
+{"id": "h038", "ja": "volumetric fog の森に立つ騎士", "kind": "mixed", "must": [["volumetric fog"], ["forest", "wood"], ["knight"], ["stand"]], "must_not": []}
+{"id": "h039", "ja": "HDRで撮ったような鮮やかな夕焼け", "kind": "mixed", "must": [["hdr"], ["sunset", "sundown", "evening sky", "dusk", "afterglow"], ["vivid", "vibrant", "bright", "brilliant", "colorful", "colourful"]], "must_not": []}
+{"id": "h040", "ja": "isometric な小さな部屋とランプ", "kind": "mixed", "must": [["isometric"], ["room"], ["lamp"], ["small", "tiny", "little"]], "must_not": []}
+{"id": "h041", "ja": "雪が積もる New York の交差点", "kind": "mixed", "must": [["new york"], ["snow"], ["intersection", "crossing", "crossroad"]], "must_not": []}
+{"id": "h042", "ja": "time lapse で雲が流れる", "kind": "mixed", "must": [["time lapse", "time-lapse", "timelapse"], ["cloud"], ["drift", "flow", "mov", "pass", "roll", "stream", "rac"]], "must_not": []}
+{"id": "h043", "ja": "Disney風のお姫様が踊る", "kind": "mixed", "must": [["disney"], ["princess"], ["danc"]], "must_not": []}
+{"id": "h044", "ja": "lens flare の入った砂漠を進むバイク", "kind": "mixed", "must": [["lens flare"], ["desert"], ["motorcycle", "motorbike", "bike"]], "must_not": ["bicycle"]}
+{"id": "h045", "ja": "全体は film noir、窓際にたたずむ探偵", "kind": "mixed", "must": [["film noir"], ["detective", "investigator"], ["window"]], "must_not": []}
+{"id": "h046", "ja": "3秒間、ろうそくの炎が揺れる", "kind": "settings", "must": [["candle"], ["flame", "fire"], ["flicker", "sway", "waver", "danc", "quiver", "trembl"]], "must_not": []}
+{"id": "h047", "ja": "花火が上がる夏祭りの夜空、30fps", "kind": "settings", "must": [["firework"], ["summer"], ["festival"], ["night", "sky"]], "must_not": []}
+{"id": "h048", "ja": "5つ数えてから飛び込む少年", "kind": "settings", "must": [["boy"], ["count"], ["five", "5"], ["jump", "div", "dove", "leap", "plung"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h049", "ja": "氷の上を滑るペンギンを1280x720で生成して", "kind": "settings", "must": [["penguin"], ["ice"], ["slid", "glid", "skat", "slip"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h050", "ja": "横長のワイド画面で、砂丘を進むラクダの列", "kind": "settings", "must": [["camel"], ["dune"], ["line", "caravan", "row", "train", "procession", "string", "file"]], "must_not": []}
+{"id": "h051", "ja": "紅茶にミルクを注ぐ手元、秒数は4秒", "kind": "settings", "must": [["tea"], ["milk"], ["pour"], ["hand", "close"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h052", "ja": "12fpsのコマ撮り風に、粘土のカタツムリが這う", "kind": "settings", "must": [["snail"], ["clay"], ["crawl", "creep", "inch", "slither", "mov"]], "must_not": []}
+{"id": "h053", "ja": "四羽の白鳥が湖面を泳ぐ映像を、6秒で", "kind": "settings", "must": [["four", "4 "], ["swan"], ["lake"], ["swim", "swam", "glid", "float"]], "must_not": ["six swan", "6 swan", "white bird"]}
+{"id": "h054", "ja": "サイズは1024x576、夕立のあとの虹と田んぼ", "kind": "settings", "must": [["rainbow"], ["rice", "paddy", "paddies"], ["shower", "rain", "downpour", "storm"]], "must_not": []}
+{"id": "h055", "ja": "真夜中の遊園地で、止まっていた観覧車がひとりでに回り始め、色とりどりの電球が順番に灯り、誰もいないメリーゴーラウンドから古いオルゴールの音が流れる、少し不気味な雰囲気", "kind": "long", "must": [["midnight", "middle of the night", "dead of night"], ["amusement park", "theme park", "fairground", "funfair", "carnival"], ["ferris wheel", "big wheel"], ["bulb", "light"], ["merry-go-round", "carousel"], ["music box", "music-box"], ["eerie", "creepy", "spooky", "unsettling", "uncanny", "ominous", "sinister"]], "must_not": ["orgel"]}
+{"id": "h056", "ja": "春の小川のほとりで、麦わら帽子の少年が釣り糸を垂らし、足元では子犬が水面に映る雲を不思議そうにのぞき込んでいる、絵本の挿絵のようなやさしいタッチ", "kind": "long", "must": [["spring"], ["stream", "brook", "creek"], ["straw hat"], ["boy"], ["fish"], ["puppy", "pup"], ["cloud"], ["picture book", "picture-book", "storybook", "children's book"]], "must_not": []}
+{"id": "h057", "ja": "火山の噴火口の縁に立つ探検家が、赤く煮えたぎる溶岩を見下ろし、熱気で空気がゆらめき、背後では灰色の噴煙が空高く立ちのぼる、迫力のある広角のローアングル", "kind": "long", "must": [["volcan"], ["crater"], ["explorer", "adventurer"], ["lava", "magma"], ["heat", "hot"], ["ash", "smoke", "plume", "gray", "grey"], ["wide"], ["low angle", "low-angle"]], "must_not": []}
+{"id": "h058", "ja": "雪の降る北国の駅に、古い蒸気機関車が白い煙を吐きながらゆっくり入ってきて、ホームで待つ人々のコートに雪が積もっていく、モノクロ映画のような映像", "kind": "long", "must": [["snow"], ["station"], ["steam locomotive", "steam train", "steam engine"], ["smoke", "puff", "billow", "plume", "belch"], ["platform"], ["coat"], ["black and white", "black-and-white", "monochrome"]], "must_not": ["home"]}
+{"id": "h059", "ja": "海底の沈没船のまわりを、光るクラゲの群れがゆっくり漂い、割れた窓から小さな魚が出入りし、上からは青い光の筋がゆらゆらと差し込む、神秘的な水中の世界", "kind": "long", "must": [["shipwreck", "sunken", "wreck"], ["jellyfish"], ["glow", "luminous", "lumines", "shining", "radiant", "lit"], ["small fish", "little fish", "tiny fish", "fishes", "fish "], ["window", "porthole"], ["blue"], ["underwater", "undersea", "beneath the sea", "under the sea"]], "must_not": []}
+{"id": "h060", "ja": "屋根裏部屋の机の上で、ぜんまい仕掛けの小さなロボットが目を覚まし、歯車をきしませながら立ち上がって、ランプの光の方へ一歩ずつ歩き出す、ストップモーション風", "kind": "long", "must": [["attic", "loft"], ["desk", "table"], ["wind-up", "windup", "clockwork", "wind up"], ["robot"], ["gear", "cog"], ["lamp"], ["stop motion", "stop-motion"]], "must_not": []}
+{"id": "h061", "ja": "満開の桜並木の下を、着物姿の女性が和傘をさして歩いていき、花びらが川面に落ちて流れていく様子を、カメラが横からゆっくり追う、やわらかい春の光の映像", "kind": "long", "must": [["cherry", "sakura"], ["kimono"], ["woman", "lady"], ["umbrella", "parasol", "wagasa"], ["petal"], ["river", "water", "stream"], ["spring"]], "must_not": []}
+{"id": "h062", "ja": "高原の牧場で、羊の群れを追う牧羊犬が丘を駆け上がり、遠くで雷雲が広がり始める中、羊飼いが口笛を吹いて合図を送る、彩度を抑えた落ち着いた色の実写風", "kind": "long", "must": [["ranch", "farm", "pasture"], ["sheep"], ["sheepdog", "herding dog", "shepherd dog", "collie", "dog"], ["hill", "slope"], ["thunder", "storm"], ["shepherd"], ["whistl"]], "must_not": []}
+{"id": "h063", "ja": "紅葉", "kind": "short", "must": [["autumn", "fall", "maple", "foliage", "red leaves"]], "must_not": []}
+{"id": "h064", "ja": "朝の森", "kind": "short", "must": [["morning"], ["forest", "wood"]], "must_not": []}
+{"id": "h065", "ja": "泳ぐ魚", "kind": "short", "must": [["fish"], ["swim"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h066", "ja": "流れ星", "kind": "short", "must": [["shooting star", "meteor", "falling star"]], "must_not": ["flowing"]}
+{"id": "h067", "ja": "砂漠", "kind": "short", "must": [["desert"]], "must_not": ["dessert"]}
+{"id": "h068", "ja": "笑う赤ちゃん", "kind": "short", "must": [["laugh", "smil", "giggl"], ["baby", "infant"]], "must_not": ["i ", "we ", "you "]}
+{"id": "h069", "ja": "赤い風船", "kind": "short", "must": [["red"], ["balloon"]], "must_not": []}
+{"id": "h070", "ja": "雨", "kind": "short", "must": [["rain"]], "must_not": []}
