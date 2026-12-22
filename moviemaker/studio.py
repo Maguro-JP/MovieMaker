@@ -290,7 +290,8 @@ class Studio(QDialog):
             QShortcut(QKeySequence(key), self, activated=action.click)
         self.refresh(0)
 
-    def open_chat(self, command=""):
+    def open_chat(self, command="", note=""):
+        """Open the chat and run the command that opened this screen. The note is added after its reply."""
         from .chat import popup,studio_context,studio_command
         popup(self,lambda raw:studio_command(self,raw),lambda:studio_context(self))
         if command:
@@ -298,7 +299,7 @@ class Studio(QDialog):
                 result = studio_command(self,command)
             except (ValueError,OSError,RuntimeError) as exc:
                 result = str(exc)
-            self.chat_panel.session.post(result)
+            self.chat_panel.session.post("\n".join(filter(None,(result,note))))
 
     def current(self):
         i = self.timeline.currentColumn()

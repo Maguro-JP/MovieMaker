@@ -939,7 +939,7 @@ class Editor(QMainWindow):
 
     def chat_command(self, raw):
         from .chat import normalized
-        from .chat_commands import is_edit_request
+        from .chat_commands import edit_reading, has_edit_word, LOOSE_EDIT_NOTICE, NEW_VIDEO_NOTICE
         t = normalized(raw)
         if self._instruction_job:
             if t in ("停止","中止","止めて"):
@@ -958,13 +958,18 @@ class Editor(QMainWindow):
         mode,model_path = self.video_backend()
         if self.video_draft and t in ("再生成","同じ依頼で生成","同じ条件で生成","モデルを替えて再生成"):
             return self.retry_video()
-        edit = is_edit_request(raw)
+        reading = edit_reading(raw)
+        edit = bool(reading)
         if t in ("試写","再生","編集","動画編集") and not self.last_video:
             raise ValueError("先に動画を生成するか取り込んでください。")
         if mode!="portrait" and (not self.last_video or t.startswith(("生成:","動画生成","動画を作","生成して"))):
             edit = False
         if not edit and self.job is not None:
             raise ValueError("プレビュー・書き出しが終わってから生成してください。")
+        # 編集の言葉が入った文を新しい動画として作り始めるときは、前の動画の直し方を返事にする。
+        # 編集のつもりの文が生成に回っても、利用者が気付いて言い直せる。新しい動画と決めて送った文には出さない。
+        chosen = t.startswith(("生成:","動画生成","動画を作","生成して","再生成","別案","作り直し"))
+        notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and has_edit_word(t) else ""
         if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
             from .chat_video import output_fps, video_prompt
             seconds, prompt = video_prompt(raw, 5)
@@ -972,7 +977,7 @@ class Editor(QMainWindow):
                                            size=(640,360),engine="wan",model_path=model_path,
                                            model_profile=self._model_profile(mode, model_path),
                                            stabilize=self.stabilize.isChecked()))
-            return ""
+            return notice
         # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
         remake = (t.startswith(("再生成","別案","作り直し")) and not self.artwork
                   and hasattr(self,"last_request") and not self.last_request.reference)
@@ -980,7 +985,7 @@ class Editor(QMainWindow):
             if not self.artwork:
                 self.choose_art()
             if self.artwork:
-                return self.create_from_art(raw)
+                return self.create_from_art(raw) or notice
             return "資料絵を選んでから送信してください。"
         if t.startswith(("再生成","別案","作り直し")):
             from dataclasses import replace
@@ -1027,7 +1032,9 @@ class Editor(QMainWindow):
         if t in ("試写","再生"):
             self._show_playback(self.last_video,temporary=False)
         else:
-            self.open_studio(paths=[self.last_video],chat=True,command="" if t in ("編集","動画編集") else raw)
+            # 一覧に無い語が残ったまま編集として読んだ文は、編集の返事のあとに、新しい動画の作り方を足す。
+            note = {"note":LOOSE_EDIT_NOTICE} if reading == "loose" else {}
+            self.open_studio(paths=[self.last_video],chat=True,command="" if t in ("編集","動画編集") else raw,**note)
         return ""
 
     def _setup_declined(self, text):
@@ -1061,13 +1068,13 @@ class Editor(QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
-    def open_studio(self, _checked=False, *, paths=(), chat=False, command=""):
+    def open_studio(self, _checked=False, *, paths=(), chat=False, command="", note=""):
         from .studio import Studio
         dialog = Studio(self._settings, self)
         if paths:
             dialog.add_paths(paths)
         if chat:
-            QTimer.singleShot(0,lambda:dialog.open_chat(command))
+            QTimer.singleShot(0,lambda:dialog.open_chat(command,note))
         dialog.exec()
         dialog.deleteLater()
 
