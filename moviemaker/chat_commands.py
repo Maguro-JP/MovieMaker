@@ -95,7 +95,7 @@ _KEPT = re.compile("(?:は|も|が|だけ)*(?:今のまま|このまま|その�
 # 変えないと書いた番号のあと（2番はそのまま、3番のクリップだけはそのままに、2番以外）。この番号しか無い文では、どれを変えるのか決められない。
 _LEFT_ALONE = re.compile("目?(?:の?(?:クリップ|カット|場面|シーン|動画|映像|やつ))?(?:だけ|は|も|を|、|,)*(?:"
                          "(?:今|こ|そ)のまま(?:で|に(?:して|しといて|しておいて)?)?(?:[、。,!\\s]+|$)|"
-                         "(?:いい感じ|ちょうどいい|大丈夫|問題ない)(?:です|だ|で)?(?:から|ので|けど)?(?:[、。,!\\s]+|$)|除|のぞい|以外|抜き)")
+                         "(?:いい感じ|ちょうどいい|大丈夫|問題ない)(?:です|だ|で)?(?:から|ので)?(?:[、。,!\\s]+|$)|除|のぞい|以外|抜き)")
 _RANGE = r"(\d+(?:\.\d+)?)(?:秒目?)?(?:から|〜|~|～|-)(\d+(?:\.\d+)?)秒目?"
 
 
@@ -414,7 +414,9 @@ def _edit_clips(movie, row, text):
     all_clips = bool(re.search("全部|全体|すべて|全クリップ",command))
     # 番号が 2 つ以上ある文だけを、番号ごとに分ける。
     rows = list(re.finditer(_ROW,command))
-    if (all_clips or len(rows) == 1) and any(_LEFT_ALONE.match(command,row.end()) for row in rows):
+    alone = [m for row in rows if (m := _LEFT_ALONE.match(command,row.end()))]
+    # 「2番はそのままで、明るさだけ上げて」は、2 番の 1 つの項目への頼み。
+    if alone and (all_clips or len(rows) == 1 and "だけ" not in command[alone[0].end():]):
         raise _LeftAlone
     numbered = None if all_clips or len(rows) < 2 else _numbered(text)
     if numbered and re.search(_RANGE,command):
@@ -821,7 +823,7 @@ _UNREAD_NAME = re.compile(
 # 番号の無い理由の句は、主語がここにある語（画面、音、背景、選んでいるクリップ）か、主語が無いときだけ、選んでいるクリップの話として読む。
 # クリップの呼び方は並べ切れない（右のクリップ、夜のクリップ、ふたつ目）ので、知らない主語は、頼みとして読まない。
 # 語は前から 1 つずつ読む。1 つの正規表現の繰り返しにすると、同じ語を並べた文で、時間が字数の指数で延びる。
-_TOLD_THING = ("(?:画面|映像|動画|画|絵|全体的?|背景|人物?|顔|色|文字|字幕|音量?|声|BGM|音楽|明るさ|彩度|コントラスト|"
+_TOLD_THING = ("(?:画面|映像|動画|画|絵|全体的?|背景|人物?|顔|色|文字|字幕|音量?|声|明るさ|彩度|コントラスト|"
           "再生速度|速度|速さ|スピード|動き|テンポ|長さ)")
 _TOLD_SUBJECT = re.compile("(?:(?:この|今の|いまの|選んだ|選択中の)(?:"+_CLIP_WORD+"|動画|映像|の)?|"+_TOLD_THING+r"|\d+(?:\.\d+)?(?:秒|倍|%|人)?)"
                       "(?:の(?!"+_CLIP_WORD+")|[がはもにで]|だと)*",re.I)
@@ -829,7 +831,9 @@ _TOLD_THAN = re.compile("(?:前|元|もと|さっき|思った|思ってた|思�
 _TOLD_DEGREE = re.compile("(?:ちょっと|少し|かなり|とても|すごく|まだ|やや|だいぶ|さすがに|なんか|一番|暗|明る|うるさ|大き|小さ|速|早|遅|長|短|薄|濃|"
                      "まぶし|派手|地味|強|弱|高|低|重|く|て|い|し|[、,])+")
 # 名指しした番号のすぐあとに来てよい語。ほか（2番じゃないほう、2番の手前、2番に続く）は、別のクリップの話かもしれないので読まない。
-_NAMED_AS_IS = re.compile("(?:まで|め)?(?:(?:の?"+_CLIP_WORD+")?(?:の"+_TOLD_THING+")*(?:だけ|だと|って|[がはも、,])|的?に(?!続|つづ)|"+_TOLD_DEGREE.pattern+"|"+_TOLD+")",re.I)
+_NAMED_AS_IS = re.compile("(?:まで|め)?(?:(?:の?"+_CLIP_WORD+")?(?:の"+_TOLD_THING+")*(?:だけ|だと|って|[がはも、,])|には|にしては|的?に(?="+_TOLD_DEGREE.pattern+"|"+_TOLD+")|"+_TOLD_DEGREE.pattern+"|"+_TOLD+")",re.I)
+# BGM が主語の理由の句（BGMがうるさすぎるので）。頼みは、クリップの音ではなく BGM に掛ける。
+_TOLD_MUSIC = re.compile("(?:この|今の|いまの)?(?:BGM|音楽)(?:の(?:音量|音|ボリューム))?(?:だけ|って|[がはも、,])*(?:"+_TOLD_DEGREE.pattern+")?"+_TOLD,re.I)
 # 頼みの側の番号のあとが、ほかの番号と一緒の頼み（3番と一緒に明るくして）のとき。
 _TOGETHER = re.compile(_ROW_NAME+"と(?:一緒|いっしょ|同時|共|とも)")
 # 番号より前にある頼み（明るくして3番の音を消して）。
@@ -878,6 +882,12 @@ def _without_reasons(head, reasons):
             ask = item+"を"+ask
         # 番号と「全部」も引き継ぐ。頼みの側に自分の対象（1番を、全部）があるときは、そちらに従う。
         first = _ordinals(re.split("[、。,]",ask,maxsplit=1)[0])
+        if _MUSIC_WORD.search(told) and not _MUSIC_WORD.search(first):
+            if not _TOLD_MUSIC.match(told) or not re.match("音|ボリューム|下げ|上げ|小さく|大きく|弱く|強く|控えめ|消し|止め|少し|ちょっと|もう少し|もっと|半分|\\d",first) or _OWN_TARGET.search(first):
+                return head
+            parts.append(("BGMの" if re.match("音|ボリューム",ask) else "BGMを")+ask)
+            told = ""
+            continue
         if _TOGETHER.search(first):
             return head
         if own := _OWN_TARGET.search(first):
