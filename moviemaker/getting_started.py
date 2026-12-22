@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
+                               QVBoxLayout, QWidget)
 
 SETTING = "guide/shown"
 RECOMMENDED_MODEL = "wan21-diffusers"
@@ -196,6 +197,16 @@ def should_show(settings):
     return not settings.value(SETTING, False, type=bool)
 
 
+# タイトルバーと枠の高さの見込み。窓の中身の高さを決めるときに、画面の使える高さから引く
+FRAME_HEIGHT = 40
+
+
+def available_area(widget):
+    """その窓が出る画面の、使える範囲（タスクバーなどを除く）。出る前は、親の窓がある画面で見る。"""
+    shown = widget if widget.isVisible() or not widget.parentWidget() else widget.parentWidget()
+    return shown.screen().availableGeometry()
+
+
 class GettingStarted(QDialog):
     def __init__(self, parent=None, *, open_models=None, open_translator=None, cache=None):
         super().__init__(parent)
@@ -204,8 +215,21 @@ class GettingStarted(QDialog):
         self.resize(640, 680)
         self._open_models = open_models
         self._open_translator = open_translator
-        root = QVBoxLayout(self)
-        root.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        outer = QVBoxLayout(self)
+        outer.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        # 「閉じる」より上は、スクロールできる入れ物に入れる。状態の文が長いときや、画面の低い PC で、
+        # 窓に入り切らない文が切れたままにならないようにする（入り切るときは、スクロールバーは出ない）。
+        # 入れ物を先に窓へ入れてから中身を作る（中身の大きさを、初めからアプリのスタイルで測らせるため）
+        scroll = QScrollArea()
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        # 開いたときのフォーカスを、今までどおり最初のボタンに置く（キーボードでは PageUp・PageDown でスクロールできる）
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        outer.addWidget(scroll, 1)
+        steps = QWidget()
+        scroll.setWidget(steps)
+        root = self._steps = QVBoxLayout(steps)
+        root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(QLabel("AI で動画を作るまでの準備", objectName="heading"))
         lead = QLabel("上から順に進めてください。どの段も、あとからヘルプメニューの「はじめに・使い方…」で開き直せます。")
         lead.setWordWrap(True)
@@ -245,7 +269,8 @@ class GettingStarted(QDialog):
         root.addStretch(1)
         close = QPushButton("閉じる")
         close.clicked.connect(self.accept)
-        self._buttons(root, close)
+        self._close_row = self._buttons(outer, close)
+        self._fit_height()
 
     def _step(self, root, title, body, status=None):
         line = QFrame()
@@ -269,10 +294,29 @@ class GettingStarted(QDialog):
         text = video_model_status(self._cache)
         return text + "\n" + CPU_MODEL_NOTE if ai_state()[0] == "cpu" else text
 
+    def _fit_height(self):
+        """文が全部入る高さまで、窓を広げる。画面の使える高さを超える分は、スクロールして読む。"""
+        self.ensurePolished()  # アプリのスタイル（文字の大きさ、ボタンの余白）を当ててから測る
+        outer = self.layout()
+        margins = outer.contentsMargins()
+        width = self.width() - margins.left() - margins.right()
+        needed = (margins.top() + self._steps.totalHeightForWidth(width) + outer.spacing()
+                  + self._close_row.sizeHint().height() + margins.bottom())
+        area = available_area(self)
+        limit = area.height() - FRAME_HEIGHT
+        if not self.isVisible():
+            self.resize(self.width(), min(max(self.height(), needed), limit))
+        elif min(needed, limit) > self.height():  # 出たあとは、広げるだけにする（人が決めた大きさを縮めない）
+            self.resize(self.width(), min(needed, limit))
+            overflow = self.frameGeometry().bottom() - area.bottom()
+            if overflow > 0:  # 下に伸びた分が画面の外に出るときは、その分だけ上へ寄せる
+                self.move(self.x(), max(area.top(), self.y() - overflow))
+
     def refresh_models(self):
         """取得の画面から戻ったときに、取得済み／未取得の表示を今の状態に合わせる。"""
         self.model_status.setText(self._video_status())
         self.translator_status.setText(translator_status(self._cache))
+        self._fit_height()
 
     def open_models(self):
         if self._open_models:
@@ -290,6 +334,7 @@ class GettingStarted(QDialog):
         for button in buttons:
             row.addWidget(button)
         root.addLayout(row)
+        return row
 
     def run_setup(self):
         """AI の準備をアプリの中の画面で進める（別の黒い窓は開かない）。"""
@@ -298,3 +343,4 @@ class GettingStarted(QDialog):
         # 終わり方にかかわらず、実際に使える環境を見直して出す（GPU 用か CPU 用かも、ここで変わる）
         self.gpu_status.setText(ai_state()[1])
         self.model_status.setText(self._video_status())
+        self._fit_height()

@@ -1,4 +1,5 @@
 """「はじめに」画面: 初回だけ出ること、各段のボタンが準備の画面につながること、AI 用の環境の見分け。"""
+import contextlib
 import os
 import sys
 import tempfile
@@ -7,7 +8,8 @@ from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel
 
 from moviemaker import ai_movie, getting_started, gpu_setup
@@ -115,6 +117,133 @@ class GettingStartedTest(unittest.TestCase):
         texts = [l.text() for l in view.findChildren(QLabel)]
         self.assertIn('addAction("はじめに・使い方…")', source)
         self.assertTrue(any("「はじめに・使い方…」" in t for t in texts))
+
+
+class GuideLayoutTest(unittest.TestCase):
+    """「はじめに」の文が、どの状態でも切れずに読めること。画面の低い PC では、スクロールして読めること。"""
+
+    ALL_MODELS = "取得済み: " + "、".join(name for name, _ in getting_started.VIDEO_MODELS)
+    TRANSLATOR = "取得済み: 日本語の指示をそのまま使えます。"
+    # AI の準備の状態。準備の画面が作る環境の名前か、MOVIEMAKER_AI_PYTHON に指定する物
+    AI_STATES = ("まだ", "gpu-1.4", "cpu-1.4", "指定: CUDA 版", "指定: CPU 版", "指定: 無いファイル", "指定: PATH の上の名前")
+
+    @classmethod
+    def setUpClass(cls):
+        from moviemaker.desktop import Editor
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        # アプリから開いたときと同じ見た目（文字の大きさ、ボタンの余白）で測るための親
+        cls.editor = Editor(QSettings(str(Path(cls.temp.name) / "app.ini"), QSettings.Format.IniFormat))
+        cls.addClassCleanup(cls.editor.deleteLater)
+
+    @contextlib.contextmanager
+    def pc(self, screen_height):
+        """AI の準備がまだで、使える高さが screen_height の画面の PC。出るまでに作った物は、抜けるときに片付ける。"""
+        from PySide6.QtCore import QRect
+        self.root = Path(tempfile.mkdtemp(dir=self.temp.name))
+        with contextlib.ExitStack() as self.stack:
+            self.stack.enter_context(mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.root)}))
+            os.environ.pop("MOVIEMAKER_AI_PYTHON", None)
+            self.stack.enter_context(mock.patch.object(sys, "frozen", True, create=True))  # 配布版と同じ探し方にする
+            self.stack.enter_context(mock.patch.object(getting_started, "available_area",
+                                                       return_value=QRect(0, 0, 1366, screen_height)))
+            yield
+
+    def prepare(self, state, models=False, translator=False):
+        """PC をその状態にする。モデルの取得済みは、画面に出る文だけを差し替える。"""
+        if state.endswith("-1.4"):
+            AiEnvironmentTest.env(self, state)
+        elif state == "指定: 無いファイル":
+            os.environ["MOVIEMAKER_AI_PYTHON"] = r"D:\tools\ai-env\Scripts\python.exe"
+        elif state == "指定: PATH の上の名前":
+            os.environ["MOVIEMAKER_AI_PYTHON"] = "python3"
+        elif state.startswith("指定"):
+            os.environ["MOVIEMAKER_AI_PYTHON"] = AiEnvironmentTest.custom(
+                self, "windows", "'12.8'" if "CUDA" in state else "None")
+        if models:
+            self.stack.enter_context(
+                mock.patch.object(getting_started, "video_model_status", return_value=self.ALL_MODELS))
+        if translator:
+            self.stack.enter_context(
+                mock.patch.object(getting_started, "translator_status", return_value=self.TRANSLATOR))
+
+    def open(self, parent=None):
+        view = getting_started.GettingStarted(parent, cache=str(self.root / "hub"))
+        self.stack.callback(view.deleteLater)
+        view.show()
+        return view
+
+    def check(self, view, screen_height):
+        """文が 1 つも切れていないこと、窓が画面に収まること、「閉じる」がいつも見えること。"""
+        from PySide6.QtWidgets import QPushButton, QScrollArea
+        APP.processEvents()
+        cut = [(label.text()[:12], label.height(), label.heightForWidth(label.width()))
+               for label in view.findChildren(QLabel)
+               if label.wordWrap() and label.height() < label.heightForWidth(label.width())]
+        self.assertEqual(cut, [])  # （文の頭, 今の高さ, 要る高さ）
+        self.assertLessEqual(view.height() + getting_started.FRAME_HEIGHT, screen_height)
+        scroll = view.findChild(QScrollArea)
+        close = next(b for b in view.findChildren(QPushButton) if b.text() == "閉じる")
+        self.assertFalse(scroll.isAncestorOf(close))  # スクロールしても動かない所に置く
+        self.assertEqual(close.visibleRegion().boundingRect(), close.rect())
+        return scroll.verticalScrollBar()
+
+    def test_no_text_is_cut_in_any_state(self):
+        for state in self.AI_STATES:
+            for models in (False, True):
+                for translator in (False, True):
+                    for parent in (None, self.editor):
+                        with self.subTest(state=state, models=models, translator=translator,
+                                          app=parent is not None), self.pc(1040):
+                            self.prepare(state, models, translator)
+                            bar = self.check(self.open(parent), 1040)
+                            self.assertFalse(bar.isVisible())  # 入り切るときは、スクロールバーを出さない
+
+    def test_low_screen_scrolls_instead_of_cutting_or_leaving_the_screen(self):
+        for state in self.AI_STATES:
+            for parent in (None, self.editor):
+                with self.subTest(state=state, app=parent is not None), self.pc(700):
+                    self.prepare(state, models=True, translator=True)
+                    view = self.open(parent)
+                    bar = self.check(view, 700)
+                    usage = next(l for l in view.findChildren(QLabel) if l.text() == getting_started.USAGE)
+                    if usage.visibleRegion().boundingRect() != usage.rect():
+                        self.assertTrue(bar.isVisible())  # 入り切らない分は、スクロールして読む
+                        QTest.keyClick(view.focusWidget(), Qt.Key.Key_PageDown)  # キーボードでも動かせる
+                        self.assertGreater(bar.value(), 0)
+                        bar.setValue(bar.maximum())
+                        APP.processEvents()
+                        self.assertEqual(usage.visibleRegion().boundingRect(), usage.rect())
+
+    def test_text_stays_readable_after_the_status_gets_longer(self):
+        """準備やモデルの取得から戻って文が伸びたあとも、切れない。"""
+        for screen_height in (1040, 700):
+            for parent in (None, self.editor):
+                with self.subTest(screen_height=screen_height, app=parent is not None), self.pc(screen_height):
+                    view = self.open(parent)
+                    self.check(view, screen_height)
+                    self.prepare("cpu-1.4", models=True, translator=True)
+                    with mock.patch.object(gpu_setup, "GpuSetupDialog"):
+                        view.run_setup()
+                    view.refresh_models()
+                    self.assertIn("CPU 用", view.gpu_status.text())
+                    self.assertIn(getting_started.CPU_MODEL_NOTE, view.model_status.text())
+                    bar = self.check(view, screen_height)
+                    if screen_height == 1040:
+                        self.assertFalse(bar.isVisible())
+
+    def test_window_that_grows_after_it_is_shown_stays_on_the_screen(self):
+        with self.pc(2000):
+            view = self.open(self.editor)
+            APP.processEvents()
+            before = view.height()
+            view.move(view.x(), 2000 - before)  # 画面の下の端まで下げておく
+            self.prepare("cpu-1.4")
+            with mock.patch.object(gpu_setup, "GpuSetupDialog"):
+                view.run_setup()
+            self.check(view, 2000)
+            self.assertGreater(view.height(), before)
+            self.assertLessEqual(view.frameGeometry().bottom(), 1999)
 
 
 class AiEnvironmentTest(unittest.TestCase):

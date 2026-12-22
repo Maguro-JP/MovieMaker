@@ -13,7 +13,7 @@
   5. requirements-ai.txt の部品を入れる
   6. 動くかを確かめ、通ったときだけ準備済みの印（ready）を書く
      GPU はあるのに PyTorch から使えないとき（6 だけが通らないとき）は、続けて CPU 用の環境を作る
-     （CPU で動く機能まで使えないままにしない）
+     （CPU で動く機能まで使えないままにしない）。準備済みの CPU 用の環境があれば、作り直さずに使う
 
 Setup-GPU.cmd（GPU 用だけを作る）はスタートメニューの「MovieMaker GPU Setup」から使うので残す。
 コマンドの実行（runner）とファイルの取得（download）は差し替えられ、Windows 以外でも試験できる。
@@ -102,6 +102,9 @@ DONE = {
 FALLBACK_LINES = ("NVIDIA の GPU は見つかりましたが、PyTorch から使えませんでした。CPU 用の環境を作ります。",
                   "CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。GPU のドライバーを最新にしてから"
                   "「AI の準備」をやり直すと、Wan や LTX などの動画モデルも使えるようになります。")
+# 同じ場面で、準備済みの CPU 用の環境が既にあるときに、出力に出す文
+FALLBACK_KEPT_LINE = ("NVIDIA の GPU は見つかりましたが、PyTorch から使えませんでした。"
+                      "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
 FALLBACK_REASON = "NVIDIA の GPU は見つかりましたが、PyTorch から使えなかったため、CPU 用の環境を作っていました。"
 CANCELLED = ("中止しました。", "もう一度試すと、入れ終わった部品は使い回して続きから進めます。")
 UNSUPPORTED = ("この準備は Windows 版だけで使えます。",
@@ -238,6 +241,7 @@ class GpuSetup:
 
     NVIDIA の GPU があれば GPU 用（gpu-1.4）、無ければ CPU 用（cpu-1.4）を作る。
     GPU はあるが PyTorch から使えないときは、GPU 用の確認のあとに CPU 用を作る（fallback が True になる）。
+    そのときに準備済みの CPU 用の環境があれば、作り直さずにそのまま使う。
     """
 
     def __init__(self, root, requirements, *, runner=None, fetch=download, windows=None):
@@ -275,7 +279,8 @@ class GpuSetup:
         """全手順を進め、"ok" か失敗のキー（"cancelled"、手順のキー）を返す。
 
         on_mode には、作る環境の種類（"gpu"・"cpu"）が決まったときに知らせる。
-        GPU 用の確認が通らずに CPU 用へ切り替えたときは、もう 1 回知らせ、手順 2（環境づくり）からやり直す。
+        GPU 用の確認が通らずに CPU 用へ切り替えたときは、もう 1 回知らせ、手順 2（環境づくり）からやり直す
+        （準備済みの CPU 用の環境があるときは、やり直さずに終える）。
         """
         def line(text):
             self.log.append(text)
@@ -337,11 +342,17 @@ class GpuSetup:
                 # 同じ所で止まり、CPU で動く機能も使えないままになるので、CPU 用の環境まで作る
                 self.fallback = True
                 self.mode = "cpu"
-                self.ready_marker.unlink(missing_ok=True)  # ここから作り直す CPU 用の印も、前回の物を残さない
-                for text in FALLBACK_LINES:
-                    line(text)
-                on_mode(self.mode)
-                build()
+                if self.ready_marker.is_file() and self.python.is_file():
+                    # 準備済みの CPU 用の環境は、作り直さずにそのまま使う。作り直すと、その途中の中止や失敗で、
+                    # それまで使えていた CPU の機能（立ち絵の待機・AI 作画・相談）まで使えなくなる
+                    line(FALLBACK_KEPT_LINE)
+                    on_mode(self.mode)
+                else:
+                    self.ready_marker.unlink(missing_ok=True)  # ここから作り直す CPU 用の印も、前回の物を残さない
+                    for text in FALLBACK_LINES:
+                        line(text)
+                    on_mode(self.mode)
+                    build()
             line(done_text(self.mode, self.fallback))
             return "ok"
         except Cancelled:
@@ -416,6 +427,7 @@ class GpuSetupDialog(QDialog):
         self.thread = None
         self.result = None
         self._close_after = False
+        self._closed = False
         self._current = -1
 
         root = QVBoxLayout(self)
@@ -471,13 +483,19 @@ class GpuSetupDialog(QDialog):
         for button in (self.cancel_button, self.retry_button, self.close_button):
             row.addWidget(button)
         root.addLayout(row)
+        # Enter で押される既定のボタンを「閉じる」にし、「中止」は Enter では押されないようにする。動いている間は
+        # 「閉じる」を押せないので、Enter では何も起きない（前の窓を Enter で進めた人が続けて Enter を押しても、
+        # 始まった準備を中止にしない）。終わったあとは、Enter で閉じられる
+        self.cancel_button.setAutoDefault(False)
+        self.close_button.setDefault(True)
 
         # 進み具合の分からない手順（pip など）は棒を往復させ、止まって見えないようにする
         self._pulse = QTimer(self, interval=60)
         self._pulse_at = 0
         self._pulse.timeout.connect(self._tick)
         if autostart:
-            QTimer.singleShot(0, self.start)
+            self.close_button.setEnabled(False)  # 始まるまでの一瞬に届いた Enter でも、閉じない
+            QTimer.singleShot(0, self._autostart)
 
     @staticmethod
     def _default_setup():
@@ -485,6 +503,11 @@ class GpuSetupDialog(QDialog):
 
     def running(self):
         return self.thread is not None and self.thread.isRunning()
+
+    def _autostart(self):
+        # 開いた直後に閉じられた画面では始めない（見えない画面のまま、準備を動かさない）
+        if not self._closed:
+            self.start()
 
     def start(self):
         if self.running():
@@ -576,11 +599,15 @@ class GpuSetupDialog(QDialog):
             self.close()
 
     def _cancel_before_closing(self):
-        """動いている間に閉じようとされたら、止めてから閉じる（入れかけのまま裏に残さない）。止めたら True。"""
-        if not self.running():
+        """結果がまだ届いていない間に閉じようとされたら、閉じるのを結果が届くまで待たせる。待たせたら True。
+
+        動いている途中なら、止めてから閉じる（入れかけのまま裏に残さない）。スレッドが終わった直後で、
+        結果が画面に届く前なら、届くのを待つ（成功した準備を、終わらなかった扱いにしない）。
+        """
+        if self.thread is None or self.result is not None:
             return False
         self._close_after = True
-        self.cancel()
+        self.cancel()  # 動いている間だけ効く
         return True
 
     def closeEvent(self, event):
@@ -593,3 +620,7 @@ class GpuSetupDialog(QDialog):
         # Esc も「閉じる」と同じ扱いにする（画面だけ消えて、準備が裏で動き続けないように）
         if not self._cancel_before_closing():
             super().reject()
+
+    def done(self, code):
+        self._closed = True  # 閉じたあとに、自動の開始（_autostart）を動かさないための印
+        super().done(code)

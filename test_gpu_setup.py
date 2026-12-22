@@ -11,6 +11,8 @@ from pathlib import Path
 
 sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from moviemaker import gpu_setup
@@ -265,6 +267,50 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertEqual((setup.mode, setup.fallback), ("gpu", False))
         self.assertTrue((self.root / "gpu-1.4" / "ready").is_file())
 
+    def ready_cpu_environment(self, python=True):
+        """前の準備でできた、準備済みの印がある CPU 用の環境。"""
+        env = self.root / "cpu-1.4"
+        (env / "Scripts").mkdir(parents=True)
+        if python:
+            (env / "Scripts" / "python.exe").write_bytes(b"")
+        (env / "ready").write_text("OK\n", encoding="ascii")
+        return env
+
+    def test_fallback_keeps_a_cpu_environment_that_is_already_ready(self):
+        """切り替えのやり直しでは、動いている CPU 用の環境を作り直さない（途中で止まっても、使える物を失わないように）。"""
+        env = self.ready_cpu_environment()
+        seen = []
+        runner = FakeRunner(fail=("is_available",), on_call=lambda c: seen.append((env / "ready").is_file()))
+        setup = self.make(runner)
+        modes, lines = [], []
+        self.assertEqual(setup.run(on_line=lines.append, on_mode=modes.append), "ok")
+        self.assertEqual((setup.mode, setup.fallback), ("cpu", True))
+        self.assertEqual(modes, ["gpu", "cpu"])
+        gpu = str(self.root / "gpu-1.4" / "Scripts" / "python.exe")
+        self.assertEqual([c[:3] for c in runner.calls], [  # GPU 用の 6 本だけで、CPU 用を作るコマンドは無い
+            ["nvidia-smi", "-L"],
+            ["py", "-3.12", "-c"],
+            ["py", "-3.12", "-m"],
+            [gpu, "-m", "pip"],
+            [gpu, "-m", "pip"],
+            [gpu, "-c", gpu_setup.CHECK],
+        ])
+        self.assertFalse(any("cpu-1.4" in " ".join(c) or "whl/cpu" in " ".join(c) for c in runner.calls))
+        self.assertEqual(seen, [True] * 6)  # CPU 用の印は、一度も消えない
+        self.assertTrue((env / "ready").is_file())
+        self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
+        self.assertTrue(any("PyTorch から使えませんでした" in text and "そのまま使います" in text for text in lines))
+        self.assertFalse(any("CPU 用の環境を作ります" in text for text in lines))
+        self.assertEqual(lines[-1], gpu_setup.done_text("cpu", True))  # 終わりの文は、切り替えで作ったときと同じ
+
+    def test_fallback_rebuilds_a_cpu_environment_whose_python_is_gone(self):
+        env = self.ready_cpu_environment(python=False)
+        runner = FakeRunner(fail=("is_available",))
+        self.assertEqual(self.make(runner).run(), "ok")
+        self.assertEqual(len(runner.calls), 10)
+        self.assertEqual([c[-1] for c in runner.calls if "venv" in c], [str(self.root / "gpu-1.4"), str(env)])
+        self.assertTrue((env / "ready").is_file())
+
     def test_done_text_after_fallback_says_what_happened_and_what_to_do(self):
         text = gpu_setup.done_text("cpu", True)
         self.assertIn("NVIDIA の GPU は見つかりましたが、PyTorch から使えませんでした", text)  # 何が起きたか
@@ -454,6 +500,8 @@ class GpuSetupDialogTest(unittest.TestCase):
         dialog = gpu_setup.GpuSetupDialog(setup=gpu_setup.GpuSetup(self.root, self.req, runner=runner,
                                                                    fetch=fake_fetch, windows=True),
                                           autostart=False, **options)
+        # 試験が途中で落ちても、止めたままのスレッドを残して画面を捨てない（片付けは、足した順の逆に動く）
+        self.addCleanup(lambda: dialog.thread.wait(10000))
         self.addCleanup(released.set)
         dialog.start()
         self.assertTrue(started.wait(10))
@@ -490,6 +538,137 @@ class GpuSetupDialogTest(unittest.TestCase):
         self.assertEqual(len(closed), 1)
         self.assertFalse(dialog.isVisible())
         self.assertEqual(dialog.result, "ok")
+
+    def dialog(self, runner=None, **options):
+        setup = gpu_setup.GpuSetup(self.root, self.req, runner=runner or FakeRunner(), fetch=fake_fetch, windows=True)
+        dialog = gpu_setup.GpuSetupDialog(setup=setup, **options)
+        # 試験が途中で落ちても、動いているスレッドを残したまま画面を捨てない
+        self.addCleanup(lambda: dialog.thread is not None and dialog.thread.wait(10000))
+        return dialog
+
+    def enter_keys(self, dialog):
+        """Enter（文字の側とテンキーの側）を、フォーカスのある所・画面・出力の欄に送る。"""
+        for target in {dialog.focusWidget() or dialog, dialog, dialog.output}:
+            QTest.keyClick(target, Qt.Key.Key_Return)
+            QTest.keyClick(target, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
+
+    def test_enter_while_running_does_not_cancel(self):
+        """作成の前に聞く窓を Enter で進めた人が、続けて Enter を押しても、始まった準備を止めない。"""
+        dialog, runner = self.blocking_dialog()
+        dialog.show()
+        self.enter_keys(dialog)
+        QTest.keyClick(dialog.cancel_button, Qt.Key.Key_Return)  # Tab で「中止」に移っていても、Enter では止めない
+        self.assertFalse(runner.cancelled)
+        self.assertTrue(dialog.cancel_button.isEnabled())
+        self.assertEqual(dialog.message.text(), "")
+        self.assertTrue(dialog.isVisible())
+        dialog.cancel_button.click()  # 「中止」は、押せば今までどおり効く
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertEqual(dialog.result, "cancelled")
+
+    def test_enter_after_the_setup_ended_closes(self):
+        for fail, result in (((), "ok"), (("cu128",), "torch")):
+            with self.subTest(result=result):
+                runner = FakeRunner(fail=fail)
+                dialog = self.dialog(runner, autostart=False)
+                closed = []
+                dialog.finished.connect(closed.append)
+                dialog.show()
+                dialog.start()
+                dialog.thread.wait(10000)
+                APP.processEvents()
+                self.assertEqual(dialog.result, result)
+                calls = len(runner.calls)
+                QTest.keyClick(dialog.focusWidget() or dialog, Qt.Key.Key_Return)
+                self.assertEqual(len(closed), 1)
+                self.assertFalse(dialog.isVisible())
+                self.assertEqual(len(runner.calls), calls)  # 閉じるだけで、やり直しは始めない
+
+    def test_enter_on_the_retry_button_retries(self):
+        runner = FakeRunner(fail=("cu128",))
+        dialog = self.dialog(runner, autostart=False)
+        dialog.show()
+        dialog.start()
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        dialog.retry_button.setFocus()
+        calls = len(runner.calls)
+        QTest.keyClick(dialog.retry_button, Qt.Key.Key_Return)
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(len(runner.calls), calls * 2)
+
+    def fire_pending_timers(self):
+        """ここまでに予約された 0 ミリ秒のタイマーを、動かし切る（あとから予約した印が鳴るまで回す）。"""
+        fired = []
+        QTimer.singleShot(0, lambda: fired.append(True))
+        while not fired:
+            APP.processEvents()
+
+    def test_setup_starts_by_itself_in_an_open_screen(self):
+        runner = FakeRunner()
+        dialog = self.dialog(runner)
+        dialog.open()
+        self.enter_keys(dialog)  # 始まる前に届いた Enter でも、閉じない
+        self.assertTrue(dialog.isVisible())
+        self.fire_pending_timers()
+        self.assertIsNotNone(dialog.thread)
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertEqual(dialog.result, "ok")
+        self.assertEqual(len(runner.calls), 6)
+
+    def test_setup_does_not_start_in_a_screen_closed_before_the_start(self):
+        """開いた直後に Esc・×で閉じた画面では、準備を始めない（見えない画面のまま動かさない）。"""
+        for name, close in (("Esc", lambda d: QTest.keyClick(d, Qt.Key.Key_Escape)), ("×", lambda d: d.close())):
+            with self.subTest(close=name):
+                runner = FakeRunner()
+                dialog = self.dialog(runner)
+                closed = []
+                dialog.finished.connect(closed.append)
+                dialog.open()
+                close(dialog)
+                self.assertEqual(len(closed), 1)
+                self.fire_pending_timers()
+                self.assertIsNone(dialog.thread)
+                self.assertFalse(dialog.running())
+                self.assertEqual(runner.calls, [])
+
+    def test_closing_before_the_result_arrives_waits_for_the_result(self):
+        """準備のスレッドが終わった瞬間（結果が画面に届く前）に閉じても、成功を「終わらなかった」にしない。"""
+        for name, close in (("Esc", lambda d: QTest.keyClick(d, Qt.Key.Key_Escape)), ("×", lambda d: d.close())):
+            with self.subTest(close=name):
+                dialog = self.dialog(autostart=False)
+                seen = []
+                dialog.finished.connect(lambda _code, dialog=dialog, seen=seen: seen.append(dialog.result))
+                dialog.show()
+                dialog.start()
+                dialog.thread.wait(10000)  # スレッドは終わったが、イベントを回していないので、結果はまだ届いていない
+                self.assertFalse(dialog.running())
+                self.assertIsNone(dialog.result)
+                close(dialog)
+                self.assertEqual(seen, [])  # 結果が届くまでは、閉じたことにしない
+                self.assertTrue(dialog.isVisible())
+                APP.processEvents()
+                self.assertEqual(seen, ["ok"])
+                self.assertFalse(dialog.isVisible())
+
+    def test_fallback_with_a_ready_cpu_environment_ends_like_a_fresh_fallback(self):
+        env = self.root / "cpu-1.4"
+        (env / "Scripts").mkdir(parents=True)
+        (env / "Scripts" / "python.exe").write_bytes(b"")
+        (env / "ready").write_text("OK\n", encoding="ascii")
+        runner = FakeRunner(fail=("is_available",))
+        dialog = self.run_dialog(runner)
+        self.assertEqual(dialog.result, "ok")
+        self.assertEqual(len(runner.calls), 6)
+        self.assertEqual([m.text() for m in dialog.marks], ["✓"] * len(gpu_setup.STEPS))
+        self.assertEqual([b.value() for b in dialog.bars], [100] * len(gpu_setup.STEPS))
+        self.assertIn("CPU 版", dialog.names[3].text())
+        self.assertEqual(dialog.message.text(), gpu_setup.done_text("cpu", True))
+        self.assertTrue((env / "ready").is_file())
 
     def test_done_note_is_added_only_to_the_success_message(self):
         note = "「閉じる」を押すと、続きから作成します。"
