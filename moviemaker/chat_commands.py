@@ -338,7 +338,8 @@ _MUSIC_OFF = ("(?:いら(?:ない|ん)|要ら(?:ない|ん)|不要|やめ|止め
               "|ミュート|無音|なくし|無くし|なくす|無くす)")
 _MUSIC_PICK = "(?:入れ|いれ|追加|付け|つけ|足し|選|変え|変更|替え|差し替え|かけ|あり|オン)"
 _MUSIC_RAISE = _RAISE+("大きめ",)
-_MUSIC_MOVE = "("+"|".join(_MUSIC_RAISE+("下げ","弱く","小さく","低く","小さめ","控えめ","絞っ","落とし","抑え"))+")(?!すぎ|過ぎ)"
+# 「BGMが大きくて声が小さいので」「控えめなので」は、今の様子なので、頼みとして読まない。
+_MUSIC_MOVE = "("+"|".join(_MUSIC_RAISE+("下げ","弱く","小さく","低く","小さめ","控えめ","絞っ","落とし","抑え"))+")(?!すぎ|過ぎ|(?<=く)て|(?<=め)(?:なの|なん|だ))"
 _SOFTLY = "(?:もっと|もう少し|もうちょっと|少し|すこし|ちょっと|ちょい|かなり|さらに|だいぶ|ぐっと)?(?:だけ)?"
 _MUSIC_WORD = re.compile("BGM|音楽",re.I)
 NO_MUSIC = "BGM は入っていません。何も変更していません。動画そのものの音を変えるときは、「音量を下げて」「音を消して」と送ってください。"
@@ -830,6 +831,12 @@ _TOLD_SUBJECT = re.compile("(?:(?:この|今の|いまの|選んだ|選択中の
 _TOLD_THAN = re.compile("(?:前|元|もと|さっき|思った|思ってた|思っていた|周り|まわり)(?:の(?:動画|映像|画面|もの|やつ))?より(?:も)?[、,]?")
 _TOLD_DEGREE = re.compile("(?:ちょっと|少し|かなり|とても|すごく|まだ|やや|だいぶ|さすがに|なんか|一番|暗|明る|うるさ|大き|小さ|速|早|遅|長|短|薄|濃|"
                      "まぶし|派手|地味|強|弱|高|低|重|く|て|い|し|[、,])+")
+# BGM の音量への頼みの始まり（音量を下げて、少し下げて、20にして）。
+_MUSIC_ASK = re.compile("音|ボリューム|(?:もう少し|少し|ちょっと|もっと)?(?:下げ|上げ|小さく|大きく|弱く|強く|控えめ|消し|止め|半分(?!の))|"
+                        r"\d+%?(?:に|だけ|ほど|くらい|ぐらい)?(?:し|下げ|上げ|絞|落と)")
+# 「すぎる」の無い理由（BGMがうるさいので）。
+_PLAIN_MUSIC = re.compile("(?:この|今の|いまの)?(?:BGM|音楽)(?:の(?:音量|音|ボリューム))?(?:って|[がはも、,])*(?:ちょっと|少し|かなり|とても|すごく|まだ)?"
+                          "(?:うるさい|大きい|でかい|小さい|控えめな)(?:ので|から|んで)[、,]?",re.I)
 # 名指しした番号のすぐあとに来てよい語。ほか（2番じゃないほう、2番の手前、2番に続く）は、別のクリップの話かもしれないので読まない。
 _NAMED_AS_IS = re.compile("(?:まで|め)?(?:(?:の?"+_CLIP_WORD+")?(?:の"+_TOLD_THING+")*(?:だけ|だと|って|[がはも、,])|には|にしては|的?に(?="+_TOLD_DEGREE.pattern+"|"+_TOLD+")|"+_TOLD_DEGREE.pattern+"|"+_TOLD+")",re.I)
 # BGM が主語の理由の句（BGMがうるさすぎるので）。頼みは、クリップの音ではなく BGM に掛ける。
@@ -854,6 +861,10 @@ def _about_chosen(told):
         while m := words.match(told,pos,end):
             pos = m.end()
     return pos == end
+
+
+def _to_music(ask):
+    return ("BGMの" if re.match("音|ボリューム",ask) else "BGMを")+ask
 
 
 def _without_reasons(head, reasons):
@@ -883,9 +894,9 @@ def _without_reasons(head, reasons):
         # 番号と「全部」も引き継ぐ。頼みの側に自分の対象（1番を、全部）があるときは、そちらに従う。
         first = _ordinals(re.split("[、。,]",ask,maxsplit=1)[0])
         if _MUSIC_WORD.search(told) and not _MUSIC_WORD.search(first):
-            if not _TOLD_MUSIC.match(told) or not re.match("音|ボリューム|下げ|上げ|小さく|大きく|弱く|強く|控えめ|消し|止め|少し|ちょっと|もう少し|もっと|半分|\\d",first) or _OWN_TARGET.search(first):
+            if not _TOLD_MUSIC.match(told) or not _MUSIC_ASK.match(first) or _OWN_TARGET.search(first):
                 return head
-            parts.append(("BGMの" if re.match("音|ボリューム",ask) else "BGMを")+ask)
+            parts.append(_to_music(ask))
             told = ""
             continue
         if _TOGETHER.search(first):
@@ -924,6 +935,11 @@ def request_part(command):
         return command
     quote = re.search('[「"]',command)
     head,tail = (command[:quote.start()],command[quote.start():]) if quote else (command,"")
+    if plain := _PLAIN_MUSIC.match(head):
+        first = _ordinals(re.split("[、。,]",head[plain.end():],maxsplit=1)[0])
+        if _MUSIC_ASK.match(first) and not _MUSIC_WORD.search(first) and not _OWN_TARGET.search(first):
+            head = _to_music(head[plain.end():])
+            command = head+tail
     reasons = list(_REASON_END.finditer(head))
     if reasons and reasons[-1].end() < len(command):
         command = _without_reasons(head,reasons)+tail
