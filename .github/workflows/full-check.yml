@@ -1,0 +1,47 @@
+# インストーラーで入れたアプリに、「AI の準備」から AI 作画の動画ができるまでを通させる。
+# 部品ごとの試験では、配布した物で動画が 1 本できることまでは分からないため。
+# 重みの取得も利用者と同じ道を通すので、キャッシュは使わない。NVIDIA の GPU が無い PC の道だけを確かめる。
+# 1 回 約 20〜30 分の見込み（Windows は 2 倍で数えられ、40〜60 分ぶん）。配布と準備に関わるファイルを変えた PR でだけ走る。
+name: Full check (installed app)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'moviemaker/full_check.py'
+      - 'moviemaker/gpu_setup.py'
+      - 'requirements-ai.txt'
+      - 'MovieMaker.spec'
+      - 'installer/**'
+      - 'tools/full_check.ps1'
+      - '.github/workflows/full-check.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installed-app:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PySide6 pyinstaller imageio-ffmpeg
+      - run: python -m PyInstaller --noconfirm MovieMaker.spec
+      - name: インストールして、AI の準備から動画ができるまでを通す
+        shell: pwsh
+        run: ./tools/full_check.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-check
+          path: full-check
+          retention-days: 7
