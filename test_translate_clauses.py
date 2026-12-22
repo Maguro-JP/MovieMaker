@@ -3,6 +3,7 @@ import json
 import math
 import sys
 import tempfile
+import time
 import unittest
 from hashlib import sha256
 from io import BytesIO
@@ -88,6 +89,145 @@ class ClauseTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(generate_ai.content_clauses(text), [text])
 
+    def test_scene_verbs_after_setting_words_are_kept(self):
+        # 主語や目的語に続く「N秒で作って」「N秒にして」は、情景の動詞。頼む言い方として消すと、句が「〜を」で切れる。
+        for text, expected in (
+                ("ロボットがケーキを5秒で作って、少女が食べる", ["ロボットがケーキを作って", "少女が食べる"]),
+                ("シェフがパスタを60秒で作って、客に出す", ["シェフがパスタを作って", "客に出す"]),
+                ("魔法使いが杖を振り、城を3秒で作って", ["魔法使いが杖を振り", "城を作って"]),
+                ("子供が砂の城を10秒で作って", ["子供が砂の城を作って"]),
+                ("子供が砂の城を10秒でつくって", ["子供が砂の城をつくって"]),
+                ("職人が椅子を24フレームで作って", ["職人が椅子を作って"]),
+                ("ロボットが絵を10秒で生成して", ["ロボットが絵を生成して"]),
+                ("学者が地図を30秒で作成して", ["学者が地図を作成して"]),
+                ("母親が弁当を30秒で作ってください", ["母親が弁当を作ってください"]),
+                ("雪だるまを10秒で作ってください", ["雪だるまを作ってください"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+        # 「〜を N秒にして・に設定して」の数字は、絵の内容。句をそのまま残す。
+        for text in ("タイマーを3秒に設定して", "時計を5秒にして", "少女が砂時計を30秒にする", "カメラが60フレームにする",
+                     "少年がタイマーを5秒に設定してください"):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), [text])
+        self.assertEqual(generate_ai.content_clauses("少女が目覚まし時計を5秒にして、布団にもぐる"),
+                         ["少女が目覚まし時計を5秒にして", "布団にもぐる"])
+
+    def test_requests_about_the_video_itself_are_removed(self):
+        # 動画そのものを作る・設定する言い方（前に何も無い、前が「動画を」「長さを」、設定の語が「の動画」）は、頼む言い方。
+        for text, expected in (
+                ("4秒にして", []),
+                ("4秒で作ってください", []),
+                ("長さを5秒にして", []),
+                ("尺は5秒にしてください", []),
+                ("時間は5秒にして", []),
+                ("猫が歩く 4秒に設定して", ["猫が歩く"]),
+                ("猫が歩く 4秒にする", ["猫が歩く"]),
+                ("桜の花びらを 4秒で作って", ["桜の花びらを"]),
+                ("この絵を5秒の動画にして", ["この絵を"]),
+                ("猫が歩く 4秒で生成して", ["猫が歩く"]),
+                ("海の映像を5秒で生成してください", ["海の映像を"]),
+                ("猫が歩くムービーを4秒でつくって", ["猫が歩くムービーを"]),
+                ("猫が歩くアニメを4秒で作成して", ["猫が歩くアニメを"]),
+                ("猫が歩く様子を4秒で作って", ["猫が歩く様子を"]),
+                ("猫が歩くシーンを4秒で作って", ["猫が歩くシーンを"]),
+                ("猫が歩くのを4秒で作って", ["猫が歩くのを"]),
+                ("街の夜景の動画は5秒にしてください", ["街の夜景の動画は"]),
+                ("猫が歩くところを5秒で作ってください", ["猫が歩くところを"]),
+                ("猫が歩く場面を5秒で作って", ["猫が歩く場面を"]),
+                ("猫が歩く 4秒の動画を作成", ["猫が歩く"]),
+                ("猫が歩く 4秒の映像を生成お願いします", ["猫が歩く"]),
+                # 前が主語や目的語で終わらない物は、動詞に受ける語が無いので、頼む言い方として読む。
+                ("雨が降って5秒で作って", ["雨が降って"]),
+                ("猫が歩く4秒にして", ["猫が歩く"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+
+    def test_more_request_words_and_degree_words_are_removed(self):
+        for tail in ("5秒でよろしく", "5秒でよろしくお願いします", "5秒がいい", "5秒がいいです", "5秒がいいな", "5秒でいいです",
+                     "5秒希望", "5秒を希望します", "5秒でほしい", "5秒の動画がほしい", "5秒の動画が欲しいです", "5秒の動画をください",
+                     "5秒ください", "5秒でお願いできますか", "5秒でお願いしたいです", "5秒でおねがい", "5秒で頼む", "5秒で頼みます",
+                     "5秒でお願いいたします", "5秒でお願い致します", "5秒で作って下さい", "5秒でお願いしますね", "5秒でお願いしますよ",
+                     "5秒です", "5秒程度", "5秒前後", "5秒位", "5秒ぐらい", "5秒程度で", "5秒位で", "5秒ぐらいで",
+                     "約5秒程度の動画で", "5秒前後でお願いします", "5秒 お願いします", "5秒で 60fpsで お願いします"):
+            with self.subTest(tail=tail):
+                self.assertEqual(generate_ai.content_clauses("猫が歩く " + tail), ["猫が歩く"])
+        self.assertEqual(generate_ai.content_clauses("猫が歩く。長さは4秒です"), ["猫が歩く"])
+        # 後ろに語が続く物は、絵の内容として残す。
+        for text in ("5秒がいいと言う少女", "10秒くださいと叫ぶ男", "5秒ぐらい歩く猫", "3秒程度の沈黙が流れる",
+                     "5秒前後で走る選手", "4秒ですべてが変わる街", "10秒希望の光が差す",
+                     # 区切られていない「N秒です」は、絵の内容を言い切る文として残す。
+                     "待ち時間は3秒です", "記録は9.58秒です"):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), [text])
+
+    def test_joined_setting_words_and_their_labels_are_removed(self):
+        for tail in ("3秒から5秒", "3秒か4秒", "5秒×60fps", "5秒x60fps", "5秒@60fps", "4秒と60fps", "4秒かつ60fps",
+                     "60fpsの4秒の動画", "（3秒から5秒）", "尺は5秒で", "尺5秒", "長さ5秒", "長さ:5秒", "長さは5秒でお願いします",
+                     "時間は5秒", "動画の長さは5秒", "動画の長さを5秒に設定してください", "長さを5秒にして", "- 5秒", "-5秒",
+                     "— 5秒"):
+            with self.subTest(tail=tail):
+                self.assertEqual(generate_ai.content_clauses("猫が歩く " + tail), ["猫が歩く"])
+        self.assertEqual(generate_ai.content_clauses("長さ5秒 猫が歩く"), ["猫が歩く"])
+        self.assertEqual(generate_ai.content_clauses("長さ4秒"), [])
+        # 後ろに語が続く物と、ほかの語の一部になっている見出しの語は、残す。
+        for text, expected in (("3秒から5秒かけて振り向く", ["3秒から5秒かけて振り向く"]),
+                               ("髪の長さ 4秒", ["髪の長さ"]), ("待ち時間は5秒", ["待ち時間は"]),
+                               ("縮尺 5秒", ["縮尺"]), ("カウント T-4秒", ["カウント T-"]), ("長さ5秒のリボン", ["長さ5秒のリボン"])):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+
+    def test_numbers_counted_up_to_something_are_kept(self):
+        for text in ("発射まで10秒", "爆発まで3秒", "ロケットの発射まで10秒のカウントダウン"):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), [text])
+        # 空白で区切った秒数は、チャットが長さとして受け取る書き方なので、設定の語として外す。
+        self.assertEqual(generate_ai.content_clauses("少女が駅まで走る 4秒"), ["少女が駅まで走る"])
+        self.assertEqual(generate_ai.content_clauses("少女が走る 駅まで 4秒"), ["少女が走る 駅まで"])
+
+    def test_long_inputs_finish_quickly(self):
+        """どんな入力でも、設定の語を外す処理がすぐ終わる。終わらないと、ワーカーが翻訳の準備のまま止まって見える。"""
+        size = 30000
+
+        def fill(unit):
+            return (unit * (size // len(unit) + 1))[:size]
+        cases = {
+            "数字だけ": "1" * size, "数字と空白": fill("1 "), "秒の連続": fill("4秒"), "秒と空白": fill("4秒 "),
+            "約の連続": fill("約"), "およそと空白": "およそ" + " " * size, "約と空白と数字": fill("約 1"),
+            "数字と空白だけ": "1" + " " * size + "x", "開き括弧": "(" * size, "括弧と空白": fill("( "),
+            "括弧と区切り": "(" + "・" * size, "括弧の中の秒（閉じない）": "(" + fill("4秒"),
+            "括弧の中の秒ほど（閉じない）": "(" + fill("4秒ほど"), "括弧の中の秒くらい（閉じない）": "(" + fill("4秒くらい "),
+            "括弧の中の秒で（閉じない）": "(" + fill("4秒の動画で、"), "全角括弧と秒ほど": "（" + fill("約4秒ほど・"),
+            "頼む言い方の連続": "4秒" + fill("ください"), "頼む言い方の連続2": "4秒でお願い" + fill("ですねよ") + "x",
+            "4秒にして の連続": fill("4秒にして"), "4秒でお願いします の連続": fill("4秒でお願いします "),
+            "句点だけ": "。" * size, "ピリオド": "." * size, "数字とピリオド": fill("1."), "英字とピリオド空白": fill("a. "),
+            "数字とカンマ": fill("1,"), "区切りの字": fill("・:/"), "残りの連続": fill("残り10秒"), "空白だけ": " " * size,
+            "絵文字": "🌸" * size, "改行": "\n" * size, "長い文（句点なし）": fill("猫が歩く"),
+            "長い文と末尾の秒": fill("猫が歩く") + " 4秒", "fps の連続": fill("60fps"), "fpsa": fill("60fpsa "),
+            "小数の連続": fill("1.5"), "小数と秒": fill("1.5秒"), "時分秒": fill("12時5分3秒"),
+            "秒間くらいほど": fill("4秒間くらいの映像ほど"),
+            "混ぜた文": fill("夕暮れの海岸に白い波が打ち寄せる 4秒、60fps。猫が歩く(5秒)でお願いします\n"),
+            # 閉じていない括弧のあとに、後ろの語の付いた設定の語が並ぶ形（内容が続く物も）。
+            "閉じない括弧と内容": "猫が歩く（" + fill("4秒ほど") + "猫が歩く", "閉じない括弧と程度": "(" + fill("4秒程度"),
+            "閉じない括弧と前後": "（" + fill("約4秒前後・"), "閉じない括弧とぐらいで": "(" + fill("4秒ぐらいの動画で"),
+            "閉じない括弧とつなぎ": "(" + fill("4秒から"), "閉じない括弧とつなぎ2": "(" + fill("4秒ほどの"),
+            # つなぎ、見出しの語、頼む言い方、残す数字が並ぶ形。
+            "つなぎの連続": fill("4秒と"), "つなぎと fps": fill("4秒×60fps"), "見出しの連続": fill("長さ"),
+            "見出しと秒": fill("長さ4秒 "), "見出しと残す秒": fill("長さ10秒数える"), "残す秒の連続": fill("10秒数える"),
+            "ハイフンと秒": fill(" - 4秒"), "までの連続": fill("まで4秒"), "情景の動詞の連続": fill("城を4秒で作って"),
+            "よろしくの連続": fill("4秒でよろしく"), "お願いの連続": "4秒" + fill("お願い"), "いいですの連続": fill("4秒がいいです "),
+            "希望の連続": "猫 4秒" + fill("を希望"), "動画をの連続": fill("動画を4秒で作成"),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                # 短い入力から少しずつ長くして測る。当て方が倍々に増える式は 3 万字では終わらないので、短いうちに落とす。
+                for length in (*range(40, 201, 8), len(text)):
+                    for function in (generate_ai.content_clauses, generate_ai.strip_settings, generate_ai.split_clauses):
+                        started = time.process_time()  # ほかの処理に待たされた時間を含めないよう、CPU 時間で測る
+                        function(text[:length])
+                        self.assertLess(time.process_time() - started, 0.5, (function.__name__, length))
+
     def test_numbers_that_are_part_of_the_picture_are_kept(self):
         for text in ("10秒数える子供", "5秒で消える花火", "3秒後に爆発する", "1.5倍速で走る車",
                      "24フレーム目でジャンプする", "時計が12時5秒を指している", "60fpsで滑らかに歩く",
@@ -138,7 +278,7 @@ class TranslateTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         folder = Path(temp.name)
-        known = "▁桜ロボットが踊る猫歩く犬走滑らかにを秒数え子供時計指しているフレーム目でジャンプする倍速車fps0123456789.夕暮れ"
+        known = "▁桜ロボットが踊る猫歩く犬走滑らかにを秒数え子供時計指しているフレーム目でジャンプする倍速車fps0123456789.夕暮れ作って"
         vocab = {t: i for i, t in enumerate(["</s>", "<unk>", "<pad>", *dict.fromkeys(known)])}
         (folder / "vocab.json").write_text(json.dumps(vocab), encoding="utf8")
         for name in ("source.spm", "target.spm"):
@@ -183,6 +323,24 @@ class TranslateTest(unittest.TestCase):
         for text in ("4秒", "4秒の動画で、", "🌸、60fps 4秒"):
             with self.subTest(text), self.assertRaises(ValueError):
                 self.translate(text)
+
+    def test_prompt_without_picture_content_asks_for_it(self):
+        # 設定の語と頼む言い方だけの指示は、訳す物が無い。英語で書き直しても通らないので、足りない物を伝える。
+        for text in ("4秒", "4秒でお願いします", "4秒の動画を作ってください", "（4秒）", "約4秒", "長さは4秒です", "4秒 🌸"):
+            with self.subTest(text):
+                with self.assertRaises(ValueError) as caught:
+                    self.translate(text)
+                self.assertEqual(str(caught.exception),
+                                 "絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。")
+        self.assertEqual(self.sessions, [])  # 訳す物が無いときは、翻訳モデルを読み込まない
+
+    def test_clause_the_model_cannot_read_still_reports_translation_failure(self):
+        with self.assertRaises(ValueError) as caught:
+            self.translate("鬱")  # 語彙に無い字だけ
+        self.assertEqual(str(caught.exception), "翻訳できませんでした。英語の指示を試してください。")
+
+    def test_scene_verb_reaches_the_model(self):
+        self.assertEqual(self.translate("ロボットが桜を5秒で作って"), "ロボットが桜を作って")
 
     def test_setting_words_inside_a_clause_are_kept(self):
         for text in ("10秒数える子供", "24フレーム目でジャンプする", "時計が12時5秒を指している", "60fpsで滑らかに歩く"):
