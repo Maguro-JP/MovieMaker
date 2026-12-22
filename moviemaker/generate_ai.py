@@ -603,10 +603,46 @@ def turbo_size(size, draft=False):
     return tuple(round(side * scale / 8) * 8 for side in size)
 
 
-def turbo_frames(prompt, size, count, seed, motion, draft=False):
+REFINE_LONG, REFINE_AREA = 1024, 1024 * 576
+REFINE_STEP = 250  # 描き足しで戻すノイズの段（0〜999）。小さいと元の絵のぼやけが残り、大きいと構図が変わる
+
+
+def turbo_refined_size(size, draft=False):
+    """GPU で描き足したあとの寸法。描き足さないとき（下書き、小さい出力）は turbo_size と同じ。画面の表示にも使う。"""
+    if draft or max(size) <= 512:
+        return turbo_size(size, draft)
+    scale = min(1, REFINE_LONG / max(size), math.sqrt(REFINE_AREA / (size[0] * size[1])))
+    return tuple(int(side * scale / 8) * 8 for side in size)
+
+
+def turbo_refine(pipe, embed, image, size, noise):
+    """小さく描いた絵を拡大し、弱いノイズを足して描き直す。輪郭と細部が、拡大だけのときより出る。
+
+    ノイズは全部のコマで同じ物を渡す。コマごとに変えると、細部がちらつく。"""
+    from PIL import Image
+    scale = pipe.vae.config.scaling_factor
+    pixels = pipe.image_processor.preprocess(image.resize(size, Image.Resampling.LANCZOS))
+    clean = pipe.vae.encode(pixels.to(noise.device, noise.dtype)).latent_dist.mode() * scale
+    keep = float(pipe.scheduler.alphas_cumprod[REFINE_STEP])
+    noisy = math.sqrt(keep) * clean + math.sqrt(1 - keep) * noise
+    predicted = pipe.unet(noisy, REFINE_STEP, encoder_hidden_states=embed).sample
+    clean = (noisy - math.sqrt(1 - keep) * predicted) / math.sqrt(keep)
+    decoded = pipe.vae.decode(clean / scale).sample
+    if not bool(decoded.isfinite().all()):
+        raise ArithmeticError("描き足した絵の値が壊れました。")
+    return pipe.image_processor.postprocess(decoded)[0]
+
+
+def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
+    """refine は描き足しをするかどうか。None なら GPU のときだけする（CPU では 1 枚の時間が5 倍以上になるため）。"""
     import torch
     pipe, device, dtype = turbo_model()
     width, height = turbo_size(size, draft)
+    large = turbo_refined_size(size, draft)
+    refine = (device == "cuda" if refine is None else refine) and large != (width, height)
+    if refine:
+        detail = torch.randn((1, pipe.unet.config.in_channels, large[1] // 8, large[0] // 8),
+                             generator=torch.Generator(device=device).manual_seed(seed + 2), device=device, dtype=dtype)
     generator = torch.Generator(device=device).manual_seed(seed)
     shape = (1, pipe.unet.config.in_channels, height // 8, width // 8)
     # Reuse the composition while varying the noise field smoothly in time.
@@ -621,6 +657,16 @@ def turbo_frames(prompt, size, count, seed, motion, draft=False):
             image = pipe(prompt_embeds=embed, latents=noise, width=width, height=height,
                          generator=torch.Generator(device=device).manual_seed(seed),
                          num_inference_steps=1, guidance_scale=0.0).images[0]
+            if refine:
+                try:
+                    image = turbo_refine(pipe, embed, image, large, detail)
+                except Exception as exc:
+                    # 途中のコマで切り替えると、そこから絵の細かさが変わる。やめるのは最初の 1 枚のときだけにする。
+                    if index or type(exc).__name__ not in ("OutOfMemoryError", "ArithmeticError"):
+                        raise
+                    refine = False
+                    torch.cuda.empty_cache()
+                    stage("AI作画", f"GPU のメモリーが足りないなどの理由で描き足せないため、{width}×{height} の絵を拡大して作ります。")
             yield image
 
 

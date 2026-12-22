@@ -36,6 +36,8 @@ class _Cuda:
     def is_available(): return True
     @staticmethod
     def is_bf16_supported(): return True
+    @staticmethod
+    def empty_cache(): pass
 cuda = _Cuda()
 class OutOfMemoryError(RuntimeError): pass
 class Generator:
@@ -44,8 +46,14 @@ class Generator:
 def set_num_threads(n): pass
 def get_num_threads(): return 8
 def randn(shape, generator=None, device=None, dtype=None):
-    import numpy as np
-    return np.zeros(shape, dtype="float32")
+    return Tensor(shape)
+class Tensor:
+    # 描き足し（VAE と UNet の往復）の計算を通すための、大きさだけを持つ代役
+    dtype = device = None
+    def __init__(self, shape): self.shape = tuple(shape)
+    def _same(self, *_): return self
+    __add__ = __radd__ = __sub__ = __mul__ = __rmul__ = __truediv__ = to = isfinite = _same
+    def all(self): return True
 inference_mode = no_grad = contextlib.nullcontext
 ''',
     "diffusers/__init__.py": '''
@@ -68,7 +76,26 @@ class _Base:
         obj = cls()
         obj.vae = SimpleNamespace(enable_tiling=lambda: None, config=SimpleNamespace(patch_size=None))
         obj.unet = SimpleNamespace(config=SimpleNamespace(in_channels=4))
+        if cls.__name__ == "StableDiffusionPipeline":
+            obj._add_detail_parts()
         return obj
+    def _add_detail_parts(self):
+        from PIL import Image
+        from torch import OutOfMemoryError, Tensor
+        def encode(pixels):
+            if os.environ.get("FAKE_FAIL") == "detail":
+                raise OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+            h, w = pixels.shape
+            return SimpleNamespace(latent_dist=SimpleNamespace(mode=lambda: Tensor((1, 4, h // 8, w // 8))))
+        def unet(noisy, step, encoder_hidden_states=None): return SimpleNamespace(sample=noisy)
+        unet.config = SimpleNamespace(in_channels=4)
+        self.unet = unet
+        self.vae = SimpleNamespace(config=SimpleNamespace(scaling_factor=.18), encode=encode,
+                                   decode=lambda z: SimpleNamespace(sample=Tensor((z.shape[2] * 8, z.shape[3] * 8))))
+        self.scheduler = SimpleNamespace(alphas_cumprod=[.5] * 1000)
+        self.image_processor = SimpleNamespace(
+            preprocess=lambda image: Tensor(image.size[::-1]),
+            postprocess=lambda t: [Image.new("RGB", t.shape[::-1], (40, 90, 160))])
     def enable_model_cpu_offload(self): pass
     def set_progress_bar_config(self, **_): pass
     def to(self, device): return self
@@ -225,10 +252,15 @@ class WorkerEndToEndTest(unittest.TestCase):
         self.assertTrue(prompts and all("sea" in p for p in prompts))
 
     def test_turbo_interpolates_at_drawn_size(self):
-        # 1280x720 の出力でも、補間は作画の寸法（512x288 を 64 の倍数にそろえた 512x320）で動く。
-        self.make("turbo 1280", fps=24, size=(1280, 720), engine="turbo")
-        shapes = {tuple(c["rife"]) for c in self.calls() if "rife" in c}
-        self.assertEqual(shapes, {(1, 3, 320, 512)})
+        # 1280x720 の出力でも、補間は作画の寸法を 64 の倍数にそろえた大きさで動く。
+        # GPU で描き足した 1024x576 はそのまま、描き足せないときの 512x288 は 512x320 になる。
+        for failure, expected in (("", (1, 3, 576, 1024)), ("detail", (1, 3, 320, 512))):
+            with self.subTest(failure=failure):
+                os.environ["FAKE_FAIL"] = failure
+                self.log.write_text("", encoding="utf8")
+                self.make(f"turbo 1280 {failure}", fps=24, size=(1280, 720), engine="turbo")
+                shapes = {tuple(c["rife"]) for c in self.calls() if "rife" in c}
+                self.assertEqual(shapes, {expected})
 
     def test_turbo_without_rife_model_still_makes_a_video(self):
         # 補間モデルが手元に無く、取得もできない PC でも、SD-Turbo の動画は作れる。

@@ -48,6 +48,53 @@ class GenerationOptionsTest(unittest.TestCase):
             args = pipe.call_args.kwargs
             self.assertEqual((args["width"], args["height"]), generate_ai.turbo_size((1920, 1080), draft))
 
+    def test_refined_size_keeps_the_shape_and_the_limit(self):
+        from moviemaker.generate_ai import REFINE_AREA, turbo_refined_size, turbo_size
+        self.assertEqual(turbo_refined_size((1280, 720)), (1024, 576))
+        self.assertEqual(turbo_refined_size((1920, 1080)), (1024, 576))
+        self.assertEqual(turbo_refined_size((720, 1280)), (576, 1024))
+        self.assertEqual(turbo_refined_size((1080, 1080)), (768, 768))
+        self.assertEqual(turbo_refined_size((640, 360)), (640, 360))
+        for size in ((1280, 720), (1080, 1080), (1080, 1920), (320, 320), (512, 512)):
+            self.assertEqual(turbo_refined_size(size, draft=True), turbo_size(size, draft=True))
+            width, height = turbo_refined_size(size)
+            self.assertEqual((width % 8, height % 8), (0, 0))
+            self.assertLessEqual(width * height, REFINE_AREA)
+        self.assertEqual(turbo_refined_size((320, 320)), turbo_size((320, 320)))
+
+    def _frames(self, device, refined, **options):
+        """作画（"small"）と描き足し（refined の結果）を差し替えて、出てくる絵と知らせを返す。"""
+        from moviemaker import generate_ai
+        pipe, notes = MagicMock(), []
+        pipe.return_value.images = ["small"]
+        with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage", side_effect=lambda *a: notes.append(a[1])),
+              patch.object(generate_ai, "turbo_model", return_value=(pipe, device, None)),
+              patch.object(generate_ai, "turbo_refine", side_effect=refined) as refine):
+            frames = list(generate_ai.turbo_frames("sea", [1280, 720], 3, 41, .55, **options))
+        return frames, notes, refine
+
+    def test_only_a_gpu_adds_detail_with_the_same_noise_for_every_frame(self):
+        frames, _, refine = self._frames("cuda", ["large"] * 3)
+        self.assertEqual(frames, ["large"] * 3)
+        self.assertEqual({call.args[3] for call in refine.call_args_list}, {(1024, 576)})
+        self.assertEqual(len({id(call.args[4]) for call in refine.call_args_list}), 1)
+        for device, options in (("cpu", {}), ("cuda", {"draft": True})):
+            frames, _, refine = self._frames(device, ["large"] * 3, **options)
+            self.assertEqual((frames, refine.call_count), (["small"] * 3, 0))
+
+    def test_without_enough_memory_every_frame_stays_small(self):
+        for error in (type("OutOfMemoryError", (RuntimeError,), {})("CUDA out of memory"), ArithmeticError("nan")):
+            frames, notes, refine = self._frames("cuda", [error])
+            self.assertEqual((frames, refine.call_count), (["small"] * 3, 1))
+            self.assertEqual(len([note for note in notes if "描き足せない" in note]), 1)
+
+    def test_a_later_failure_does_not_mix_two_kinds_of_frames(self):
+        error = type("OutOfMemoryError", (RuntimeError,), {})
+        with self.assertRaises(error):
+            self._frames("cuda", ["large", error("CUDA out of memory")])
+        with self.assertRaises(ValueError):
+            self._frames("cuda", [ValueError("別の失敗")])
+
 
 @unittest.skipUnless(Instructions, "PySide6 required")
 class AIInterfaceTest(unittest.TestCase):
@@ -85,7 +132,7 @@ class AIInterfaceTest(unittest.TestCase):
         form = Instructions()
         form.engine.setCurrentIndex(form.engine.findData("turbo"))
         form.select_canvas((1280, 720))
-        self.assertIn("作画 512×288 → 出力 1280×720 に拡大", form.estimate.text())
+        self.assertIn("作画 1024×576（GPU が無い PC では 512×288） → 出力 1280×720 に拡大", form.estimate.text())
         form.density.setCurrentIndex(form.density.findData(1))
         self.assertIn("作画 320×176 → 出力 1280×720 に拡大", form.estimate.text())
         form.select_canvas((1080, 1080))

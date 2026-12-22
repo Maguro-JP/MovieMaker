@@ -343,7 +343,7 @@ class StoryTest(unittest.TestCase):
         d.canvas.setCurrentText("縦 9:16")
         self.assertIn("作画 176×320 → 出力 720×1280 に拡大", d.engine_info.text())
         d.engine.setCurrentText(ENGINES["standard"])
-        self.assertIn("作画 288×512 → 出力 720×1280 に拡大", d.engine_info.text())
+        self.assertIn("作画 576×1024（GPU が無い PC では 288×512） → 出力 720×1280 に拡大", d.engine_info.text())
         self.assertNotIn("確認用", d.engine_info.text())
         d.engine.setCurrentText(ENGINES["wan"])
         self.assertTrue(d.engine_info.isHidden())

@@ -110,9 +110,13 @@ class RifePreflightTest(unittest.TestCase):
 
     def test_turbo_interpolates_at_drawn_size_then_enlarges(self):
         """補間は作画の寸法で行い、出力の寸法への拡大はそのあとにする（補間の時間は画素数に比例する）。"""
-        size = (1280, 720)
-        drawn = turbo_size(size)
-        self.assertEqual(drawn, (512, 288))
+        self.assertEqual(turbo_size((1280, 720)), (512, 288))
+        # 作画の寸法は、GPU で描き足したかどうかで変わる。どちらでも、描かれた絵の寸法で補間する。
+        for drawn in ((512, 288), (1024, 576)):
+            with self.subTest(drawn=drawn):
+                self._interpolates_at(drawn, (1280, 720))
+
+    def _interpolates_at(self, drawn, size):
         req = Request("海", None, 1, 24, self.out, size=size, engine="turbo")
         configs = []
         def fake(args, folder, check, stage, config=None):
