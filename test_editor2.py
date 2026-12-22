@@ -261,5 +261,66 @@ class JapaneseWordsTest(EditorCase):
         self.assertIsNone(words.translate("Editor", "Save"))
 
 
+class VideoLinkTest(EditorCase):
+    """プロジェクトが覚える、動画と資料絵の場所。"""
+
+    def _import(self, video):
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=([str(video)], "")), \
+                patch.object(self.w, "open_studio"):
+            self.assertEqual(self.w.chat_command("動画を追加"), "")
+
+    def _lasts(self, path):
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return {key: value for key, value in data.items() if key.startswith("last")}
+
+    def test_idle_view_closed_after_choosing_other_art_keeps_the_video(self):
+        from moviemaker.story_view import StoryView
+        video = self._idle()
+        Path(video).with_suffix(".motion.json").write_text("{}", encoding="utf-8")
+        dest = self._saved()
+        self.w.video_mode.setCurrentIndex(self.w.video_mode.findData("portrait"))
+
+        def choose_again(dialog):  # 資料絵を選び直し、何も作らずに閉じる
+            dialog.set_reference(self.frames[1])
+            return 0
+
+        with patch.object(StoryView, "exec", choose_again), patch.object(StoryView, "open_chat", lambda *a: None), \
+                patch("moviemaker.chat.story_command", return_value="別案を作成中"):
+            self.assertEqual(self.w.chat_command("右を見て"), "")
+        self.assertEqual(self.w.last_video, video)
+        self.assertFalse(self.w.dirty)
+        self.w.save_to(dest)
+        self.assertEqual(self._lasts(dest), {"last_video": "待機.mp4", "last_illustration": "素材0.png"})
+
+    def test_imported_video_is_not_saved_with_the_art_of_the_previous_video(self):
+        self._idle()
+        self.assertEqual(self.w.last_illustration, self.frames[0])
+        other = self.root / "取り込み.mp4"
+        other.touch()
+        self._import(other)
+        self.assertEqual(self.w.last_illustration, "")
+        self.assertEqual(self._lasts(self._saved()), {"last_video": "取り込み.mp4"})
+
+    def test_imported_video_is_not_saved_with_the_art_of_the_previous_request(self):
+        made = self.root / "作成.mp4"
+        made.touch()
+        self.w.last_video = str(made)
+        self.w.last_request = Request("海辺", None, 2, 16, str(made), engine="wan22", reference=self.frames[0])
+        self.w.last_illustration = self.w.artwork = self.frames[0]
+        other = self.root / "取り込み.mp4"
+        other.touch()
+        self._import(other)
+        self.assertEqual(self._lasts(self._saved()), {"last_video": "取り込み.mp4"})
+
+    def test_importing_the_same_video_again_keeps_its_art(self):
+        video = self._idle()
+        dest = self._saved()
+        self._import(video)
+        self.assertEqual(self.w.last_illustration, self.frames[0])
+        self.assertFalse(self.w.dirty)
+        self.w.save_to(dest)
+        self.assertEqual(self._lasts(dest), {"last_video": "待機.mp4", "last_illustration": "素材0.png"})
+
+
 if __name__ == "__main__":
     unittest.main()

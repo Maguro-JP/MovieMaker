@@ -1043,6 +1043,9 @@ class Editor(QMainWindow):
                 same = bool(self.last_video) and os.path.normpath(paths[0]) == os.path.normpath(self.last_video)
                 if self.project_path and not same:
                     self._dirty()
+                if not same:
+                    # 前の動画の資料絵を、取り込んだ動画の物として保存しない。
+                    self.last_illustration = ""
                 self.last_video = paths[0]
                 self.open_studio(paths=paths,chat=True)
                 self.chat.refresh()
