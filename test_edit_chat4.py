@@ -143,6 +143,24 @@ class ReasonTargetTests(StudioCase):
         # 頼みの側で名指ししていれば、そのクリップだけを変える。
         self.assertEqual(self.sent("最後のクリップが明るすぎるので、2番を明るくして"),{2:BRIGHTER})
 
+    def test_reason_about_something_the_app_does_not_know_changes_nothing(self):
+        for name in ("右のクリップが","夜のクリップが","次が","隣が","後半のクリップが","ほかのが","もう一つのクリップが","ぜんぶ","全カットが","ふたつ目が",
+                     "第3カットが","2クリップ目が","2ばんが","(2)が","奇数番が","2番じゃないほうが","2番以上が","字幕のないクリップが"):
+            with self.subTest(name):
+                self.unread(name+"暗すぎるので明るくして")
+        for text in ("画面が暗すぎるので明るくして","背景が暗すぎるので明るくして","このクリップが暗すぎるので明るくして","ちょっと暗すぎるので明るくして"):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),{1:BRIGHTER})
+
+    def test_reason_number_goes_to_the_first_request_when_a_second_number_follows(self):
+        """2 つ目の頼みの番号に 1 つ目の頼みを掛けると、頼みと違うクリップが変わる。"""
+        for text,changed in (("2番が暗すぎるから明るくして3番は暗くして",{2:BRIGHTER,3:DARKER}),
+                             ("2番が暗すぎるので明るくして3番の音を消して",{2:BRIGHTER,3:dict(volume=0)}),
+                             ("2番が暗すぎるので明るくして3番はそのまま",{2:BRIGHTER}),
+                             ("1番が明るすぎるので暗くして2番と3番は明るくして",{1:DARKER,2:BRIGHTER,3:BRIGHTER})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),changed)
+
     def test_reason_with_words_that_only_look_like_a_clip_name_is_still_read(self):
         for text,changed in (("一番暗いので明るくして",{1:BRIGHTER}),("前の動画より暗いので明るくして",{1:BRIGHTER}),
                              ("最初に明るくしすぎたので暗くして",{1:DARKER}),("3番だけ暗すぎるので明るくして",{3:BRIGHTER}),
