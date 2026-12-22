@@ -1,10 +1,13 @@
 """日本語の指示を英訳する前後の、モデルに依らない部分の試験。"""
+import json
 import math
+import sys
 import tempfile
 import unittest
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from moviemaker import generate_ai, translator_model_store as model, video_model_store as store
@@ -19,13 +22,97 @@ class ClauseTest(unittest.TestCase):
         self.assertEqual(generate_ai.join_clauses(["Under the stars.", "", "A green aurora sways. "]),
                          "Under the stars, A green aurora sways")
 
-    def test_setting_words_are_not_sent_to_the_translator(self):
-        text = generate_ai._SETTING_WORDS.sub("", "白い船が霧の中に消える10秒の映像。60fps、4 秒")
-        self.assertEqual(generate_ai.split_clauses(text), ["白い船が霧の中に消える"])
+    def test_numbers_and_abbreviations_are_not_split(self):
+        for text in ("1.5倍速で走る車", "1．5倍速で走る車", "1,000人の行進", "Mt. Fuji と桜"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.split_clauses(text), [text])
+        self.assertEqual(generate_ai.split_clauses("女性が歩く...ゆっくりと.終わり"), ["女性が歩く", "ゆっくりと", "終わり"])
+        self.assertEqual(generate_ai.split_clauses("猫が歩く, cinematic lighting. Slow"),
+                         ["猫が歩く", "cinematic lighting. Slow"])
 
     def test_translate_uses_glossary_and_keeps_english_without_loading_a_model(self):
         with patch.object(generate_ai, "translator_assets", side_effect=AssertionError("model loaded")):
             self.assertEqual(generate_ai.translate("A red car, cinematic"), "A red car, cinematic")
+
+
+class _FakePieces:
+    """1 文字を 1 ピースとして扱う、SentencePiece の代わり。"""
+
+    def encode(self, clause, out_type=str):
+        return ["▁", *clause]
+
+    def decode(self, pieces):
+        return "".join(pieces)
+
+
+class TranslateTest(unittest.TestCase):
+    """本物の translate を、翻訳モデルの読み込みだけ偽物にして動かす。
+
+    偽の翻訳モデルは、受け取ったピースの列をそのまま訳として返す。
+    """
+
+    def setUp(self):
+        import numpy as np
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        folder = Path(temp.name)
+        known = "▁桜ロボットが踊る猫歩く犬走滑らかにを秒数え子供時計指しているフレーム目でジャンプする倍速車fps0123456789.夕暮れ"
+        vocab = {t: i for i, t in enumerate(["</s>", "<unk>", "<pad>", *dict.fromkeys(known)])}
+        (folder / "vocab.json").write_text(json.dumps(vocab), encoding="utf8")
+        for name in ("source.spm", "target.spm"):
+            (folder / name).write_bytes(b"")
+        self.sessions = []
+
+        def session(path, options, providers):
+            self.sessions.append(Path(path).name)
+
+            def run(outputs, feeds):
+                if "encoder_hidden_states" not in feeds:
+                    return [feeds["input_ids"]]
+                logits = np.zeros((1, 1, len(vocab)))
+                source, at = feeds["encoder_hidden_states"][0], feeds["input_ids"].shape[1] - 1
+                logits[0, 0, source[min(at, len(source) - 1)]] = 50
+                return [logits]
+            return SimpleNamespace(run=run)
+        fakes = {"onnxruntime": SimpleNamespace(disable_telemetry_events=lambda: None, InferenceSession=session,
+                                                SessionOptions=SimpleNamespace),
+                 "sentencepiece": SimpleNamespace(SentencePieceProcessor=lambda model_proto: _FakePieces())}
+        for patcher in (patch.dict(sys.modules, fakes), patch.object(generate_ai, "stage"),
+                        patch.object(generate_ai, "translator_assets", return_value=(folder, folder))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def translate(self, text):
+        return generate_ai.translate(text).replace("▁", "")
+
+    def test_clause_made_only_of_setting_words_is_dropped(self):
+        for text in ("4秒の動画で、猫が歩く", "4秒で、猫が歩く", "4秒くらい、猫が歩く", "2.5秒、猫が歩く",
+                     "30fps・4秒間の映像で、猫が歩く", "猫が歩く。60FPS、4 秒"):
+            with self.subTest(text):
+                self.assertEqual(self.translate(text), "猫が歩く")
+
+    def test_setting_words_inside_a_clause_are_kept(self):
+        for text in ("10秒数える子供", "24フレーム目でジャンプする", "時計が12時5秒を指している", "60fpsで滑らかに歩く"):
+            with self.subTest(text):
+                self.assertEqual(self.translate(text), text)
+
+    def test_decimal_reaches_the_model_in_one_piece(self):
+        self.assertEqual(self.translate("1.5倍速で走る車"), "1.5倍速で走る車")
+
+    def test_emoji_does_not_change_the_translation(self):
+        for text, plain in (("桜🌸", "桜"), ("☀️桜", "桜"), ("ロボットが踊る🤖✨", "ロボットが踊る"), ("夕暮れ✨", "夕暮れ")):
+            with self.subTest(text):
+                self.assertEqual(self.translate(text), self.translate(plain))
+
+    def test_clause_that_becomes_empty_is_skipped(self):
+        self.assertEqual(self.translate("桜、🌸"), "桜")
+        self.assertEqual(self.translate("🌸✨、桜"), "桜")
+        self.assertEqual(self.translate("桜、鬱"), "桜")  # 語彙に無い字だけの句
+
+    def test_model_is_loaded_once_per_process(self):
+        self.translate("桜")
+        self.translate("猫が歩く")
+        self.assertEqual(len(self.sessions), 2)  # エンコーダーとデコーダーを 1 回ずつ
 
 
 class BeamSearchTest(unittest.TestCase):

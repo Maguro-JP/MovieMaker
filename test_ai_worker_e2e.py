@@ -126,7 +126,8 @@ class InferenceSession:
     "sentencepiece.py": '''
 class SentencePieceProcessor:
     def __init__(self, model_proto=None): pass
-    def encode(self, text, out_type=str): return list(text)
+    # 語彙に無いピースは捨てられるので、語彙（vocab.json）にあるピースを返す。
+    def encode(self, text, out_type=str): return ["\\u2581sea"] * len(text)
     def decode(self, pieces): return " ".join(p.strip("\\u2581") for p in pieces)
 ''',
     # 本物の RIFE の重みは持てないため、代役のファイルだけ照合を通す。

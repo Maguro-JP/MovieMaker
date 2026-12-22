@@ -1,4 +1,5 @@
 """Separate Python worker for local text-to-video inference. No Qt dependency."""
+from functools import lru_cache
 import json
 import math
 import os
@@ -71,8 +72,13 @@ def translator_assets():
 
 
 _JAPANESE = re.compile(r"[ぁ-ヿ一-鿿]")
-# 「4秒」「60fps」のような設定の語は、絵の内容ではないので英訳に混ぜない。
-_SETTING_WORDS = re.compile(r"\d+\s*(?:秒間?|fps|フレーム)(?:の(?:映像|動画))?", re.IGNORECASE)
+# 「4秒の動画で」「60fps」のように、設定の語だけでできた句は、絵の内容ではないので英訳に混ぜない。
+# 句の全体に当てる（fullmatch）。文の途中の「10秒数える」などは絵の内容なので消さない。
+_SETTING_WORDS = re.compile(r"(?:\d+(?:[.．]\d+)?\s*(?:秒間?|fps|フレーム)(?:の(?:映像|動画))?[・\s]*)+(?:で|くらい|ほど)?",
+                            re.IGNORECASE)
+# 句の区切り。数字の間の . , ．（1.5倍）と、英字と「空白＋英字」の間の半角の . ,（Mt. Fuji）では区切らない。
+# 「猫が歩く, cinematic」は区切る。日本語と英語を 1 句で訳すと、英語の語が消えるため。
+_CLAUSE_BREAK = re.compile(r"(?:[、。，;；！!？?\n]|(?!(?<=\d)[.,．]\d)(?!(?<=[A-Za-z])[.,] +[A-Za-z])[.,．])+")
 
 
 # 訳し分けが決まっている短い語。翻訳モデルは 1 語だけの句を取り違えやすい。
@@ -86,7 +92,7 @@ _GLOSSARY = {"夕暮れ": "at dusk", "夕方": "in the evening", "夜明け": "a
 
 def split_clauses(text):
     """指示を句読点で区切る。長い 1 文のまま訳すと、翻訳モデルが文の全体を取り違えるため。"""
-    return [part.strip() for part in re.split(r"[、。，．,.;；！!？?\n]+", text) if part.strip()]
+    return [part.strip() for part in _CLAUSE_BREAK.split(text) if part.strip()]
 
 
 def join_clauses(parts):
@@ -123,12 +129,9 @@ def beam_search(step, start, end, *, beams=2, limit=128, length_penalty=1.0):
     return max(done, key=lambda item: item[0])[1]
 
 
-def translate(text):
-    if not _JAPANESE.search(text):
-        return text
-    stage("日本語", "翻訳モデルを準備しています")
-    weights, vocab_dir = translator_assets()
-    import numpy as np
+@lru_cache(maxsize=1)
+def _load_translator(weights, vocab_dir):
+    """翻訳モデルを読む。読み込みに時間がかかるので、同じフォルダーなら 1 プロセスで 1 回だけにする。"""
     import onnxruntime as ort
     import sentencepiece as sp
     ort.disable_telemetry_events()
@@ -142,13 +145,27 @@ def translate(text):
         options.intra_op_num_threads = 2
         return ort.InferenceSession(str(weights / "onnx" / f"{kind}_model{suffix}.onnx"),
                                     options, providers=["CPUExecutionProvider"])
-    encoder, decoder = session("encoder"), session("decoder")
+    return vocab, tokens, source, target, session("encoder"), session("decoder")
+
+
+def translate(text):
+    if not _JAPANESE.search(text):
+        return text
+    stage("日本語", "翻訳モデルを準備しています")
+    import numpy as np
+    vocab, tokens, source, target, encoder, decoder = _load_translator(*translator_assets())
 
     def one(clause):
-        pieces = source.encode(clause, out_type=str)
+        # 絵文字など語彙に無いピースは捨てる。<unk> のまま渡すと、翻訳モデルが文の全体を取り違える。
+        pieces = [p for p in source.encode(clause, out_type=str) if p in vocab]
+        known = "".join(pieces).replace("▁", " ").strip()  # ▁ は SentencePiece が使う空白の印
+        if not known:
+            return ""  # 空の入力を訳すと、指示に無い文が出る
+        if known in _GLOSSARY:
+            return _GLOSSARY[known]
         if len(pieces) > 480:
             raise ValueError("日本語の指示を短くしてください。")
-        ids = np.array([[vocab.get(p, vocab["<unk>"]) for p in pieces] + [vocab["</s>"]]], dtype=np.int64)
+        ids = np.array([[vocab[p] for p in pieces] + [vocab["</s>"]]], dtype=np.int64)
         mask = np.ones_like(ids)
         hidden = encoder.run(None, {"input_ids": ids, "attention_mask": mask})[0]
         def step(prefix):
@@ -162,7 +179,10 @@ def translate(text):
         return target.decode([tokens[i] for i in result]).strip()
 
     parts = []
-    for clause in split_clauses(_SETTING_WORDS.sub("", text)):
+    for clause in split_clauses(text):
+        # 設定の語だけの句と、文字も数字も無い句（絵文字だけなど）は訳すものが無い。
+        if _SETTING_WORDS.fullmatch(clause) or not any(c.isalnum() for c in clause):
+            continue
         parts.append(_GLOSSARY.get(clause) or (one(clause) if _JAPANESE.search(clause) else clause))
     translated = join_clauses(parts)
     if not translated:
