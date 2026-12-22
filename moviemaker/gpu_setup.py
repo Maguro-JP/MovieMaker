@@ -12,6 +12,8 @@
   4. PyTorch を入れる（GPU 用は CUDA 12.8 版、CPU 用は CPU 版）
   5. requirements-ai.txt の部品を入れる
   6. 動くかを確かめ、通ったときだけ準備済みの印（ready）を書く
+     GPU はあるのに PyTorch から使えないとき（6 だけが通らないとき）は、続けて CPU 用の環境を作る
+     （CPU で動く機能まで使えないままにしない）。準備済みの CPU 用の環境があれば、作り直さずに使う
 
 Setup-GPU.cmd（GPU 用だけを作る）はスタートメニューの「MovieMaker GPU Setup」から使うので残す。
 コマンドの実行（runner）とファイルの取得（download）は差し替えられ、Windows 以外でも試験できる。
@@ -86,12 +88,24 @@ CPU_FAILURES = {
     "check": ("部品は入りましたが、動かせませんでした。",
               "ディスクの空きを確かめて、もう一度試してください。直らないときは、下の「詳しい記録」のファイルに原因が残っています。"),
 }
-# 準備が終わったときに出す文（種類ごと）
+# 準備が終わったときに出す文（種類ごと）。"fallback" は、GPU はあるが PyTorch から使えず、CPU 用を作ったとき
 DONE = {
     "gpu": "AI の準備が終わりました（GPU 用）。チャットで動画モデルを選んで動画を作れます。",
     "cpu": ("AI の準備が終わりました（CPU 用）。立ち絵の待機・AI 作画・相談が使えます。"
             "Wan や LTX などの動画モデルは、NVIDIA の GPU がある PC で使えます。"),
+    "fallback": ("AI の準備が終わりました（CPU 用）。NVIDIA の GPU は見つかりましたが、PyTorch から使えませんでした。"
+                 "今は、CPU で動く立ち絵の待機・AI 作画・相談が使えます。"
+                 "GPU のドライバーを最新にしてから「AI の準備」をやり直すと、Wan や LTX などの動画モデルも使えるようになります"
+                 "（BF16 に対応した NVIDIA の GPU が要ります）。"),
 }
+# GPU 用の確認が通らず CPU 用を作るときに、出力に出す文と、その先で止まったときに理由の前に付ける文
+FALLBACK_LINES = ("NVIDIA の GPU は見つかりましたが、PyTorch から使えませんでした。CPU 用の環境を作ります。",
+                  "CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。GPU のドライバーを最新にしてから"
+                  "「AI の準備」をやり直すと、Wan や LTX などの動画モデルも使えるようになります。")
+# 同じ場面で、準備済みの CPU 用の環境が既にあるときに、出力に出す文
+FALLBACK_KEPT_LINE = ("NVIDIA の GPU は見つかりましたが、PyTorch から使えませんでした。"
+                      "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
+FALLBACK_REASON = "NVIDIA の GPU は見つかりましたが、PyTorch から使えなかったため、CPU 用の環境を作っていました。"
 CANCELLED = ("中止しました。", "もう一度試すと、入れ終わった部品は使い回して続きから進めます。")
 UNSUPPORTED = ("この準備は Windows 版だけで使えます。",
                "Windows 以外では requirements-ai.txt を自分の Python に入れ、MOVIEMAKER_AI_PYTHON を設定してください。")
@@ -124,15 +138,26 @@ class Failed(Exception):
         self.key = key
 
 
-def failure_text(key, mode="gpu"):
-    """失敗の理由と次にすることを、画面に出す 2 行の日本語にする。mode は作っていた環境の種類。"""
+def failure_text(key, mode="gpu", fallback=False):
+    """失敗の理由と次にすることを、画面に出す 2 行の日本語にする。
+
+    mode は作っていた環境の種類。fallback は、GPU 用の確認が通らずに CPU 用を作っていたとき。
+    """
     if key == "cancelled":
         reason, action = CANCELLED
     elif key == "unsupported":
         reason, action = UNSUPPORTED
     else:
         reason, action = (CPU_FAILURES.get(key) if mode == "cpu" else None) or FAILURES[key]
+        if fallback:
+            # GPU のある PC で CPU 用の失敗だけを見せると、なぜ CPU 用なのかが分からない
+            reason = FALLBACK_REASON + reason
     return f"{reason}\n次にすること: {action}"
+
+
+def done_text(mode="gpu", fallback=False):
+    """準備が終わったときに画面に出す文。引数は failure_text と同じ。"""
+    return DONE["fallback" if fallback else mode]
 
 
 class ProcessRunner:
@@ -215,11 +240,14 @@ class GpuSetup:
     """AI 用の環境を作る手順を順に進める。画面とは切り離し、通知は関数で受け取る。
 
     NVIDIA の GPU があれば GPU 用（gpu-1.4）、無ければ CPU 用（cpu-1.4）を作る。
+    GPU はあるが PyTorch から使えないときは、GPU 用の確認のあとに CPU 用を作る（fallback が True になる）。
+    そのときに準備済みの CPU 用の環境があれば、作り直さずにそのまま使う。
     """
 
     def __init__(self, root, requirements, *, runner=None, fetch=download, windows=None):
         self.root = Path(root)
         self.mode = "gpu"  # run() が nvidia-smi の結果で決め直す
+        self.fallback = False  # GPU 用の確認が通らず、CPU 用に切り替えたか
         self.uv_dir = self.root / "uv"
         self.requirements = Path(requirements)
         self.runner = runner or ProcessRunner()
@@ -250,7 +278,9 @@ class GpuSetup:
             on_mode=lambda mode: None):
         """全手順を進め、"ok" か失敗のキー（"cancelled"、手順のキー）を返す。
 
-        on_mode には、作る環境の種類（"gpu"・"cpu"）が決まったときに 1 回知らせる。
+        on_mode には、作る環境の種類（"gpu"・"cpu"）が決まったときに知らせる。
+        GPU 用の確認が通らずに CPU 用へ切り替えたときは、もう 1 回知らせ、手順 2（環境づくり）からやり直す
+        （準備済みの CPU 用の環境があるときは、やり直さずに終える）。
         """
         def line(text):
             self.log.append(text)
@@ -260,6 +290,7 @@ class GpuSetup:
         self.cancelled = False
         self.log = []
         self.mode = "gpu"
+        self.fallback = False
 
         def step(index):
             key, name = steps(self.mode)[index]
@@ -285,20 +316,44 @@ class GpuSetup:
             else:
                 line("Python 3.12 が見つかりません。uv で専用の Python 3.12 を入れます。")
                 self._ensure_uv(line, on_progress)
-            step(2)
-            if use_py:
-                self._call(["py", "-3.12", "-m", "venv", str(self.env)], line)
-            else:
-                self._call([str(self.uv_dir / "uv.exe"), "venv", "--seed", "--python", "3.12",
-                            "--python-preference", "only-managed", "--allow-existing", str(self.env)], line)
-            step(3)
-            self._call([str(self.python), *PIP, *(CPU_TORCH if self.mode == "cpu" else TORCH)], line)
-            step(4)
-            self._call([str(self.python), *PIP, "-r", str(self.requirements)], line)
-            step(5)
-            self._call([str(self.python), "-c", CPU_CHECK if self.mode == "cpu" else CHECK], line)
-            self.ready_marker.write_text("OK\n", encoding="ascii")
-            line(DONE[self.mode])
+
+            def build():
+                """今の種類（self.mode）の環境を作り、動くと確かめられたら準備済みの印を書く。"""
+                step(2)
+                if use_py:
+                    self._call(["py", "-3.12", "-m", "venv", str(self.env)], line)
+                else:
+                    self._call([str(self.uv_dir / "uv.exe"), "venv", "--seed", "--python", "3.12",
+                                "--python-preference", "only-managed", "--allow-existing", str(self.env)], line)
+                step(3)
+                self._call([str(self.python), *PIP, *(CPU_TORCH if self.mode == "cpu" else TORCH)], line)
+                step(4)
+                self._call([str(self.python), *PIP, "-r", str(self.requirements)], line)
+                step(5)
+                self._call([str(self.python), "-c", CPU_CHECK if self.mode == "cpu" else CHECK], line)
+                self.ready_marker.write_text("OK\n", encoding="ascii")
+
+            try:
+                build()
+            except Failed as error:
+                if self.mode != "gpu" or error.key != "check":
+                    raise
+                # GPU はあるが PyTorch から使えない（古いドライバーなど）。ここで止めると、準備のたびに
+                # 同じ所で止まり、CPU で動く機能も使えないままになるので、CPU 用の環境まで作る
+                self.fallback = True
+                self.mode = "cpu"
+                if self.ready_marker.is_file() and self.python.is_file():
+                    # 準備済みの CPU 用の環境は、作り直さずにそのまま使う。作り直すと、その途中の中止や失敗で、
+                    # それまで使えていた CPU の機能（立ち絵の待機・AI 作画・相談）まで使えなくなる
+                    line(FALLBACK_KEPT_LINE)
+                    on_mode(self.mode)
+                else:
+                    self.ready_marker.unlink(missing_ok=True)  # ここから作り直す CPU 用の印も、前回の物を残さない
+                    for text in FALLBACK_LINES:
+                        line(text)
+                    on_mode(self.mode)
+                    build()
+            line(done_text(self.mode, self.fallback))
             return "ok"
         except Cancelled:
             line("中止しました。")
@@ -362,14 +417,17 @@ class GpuSetupDialog(QDialog):
 
     finished_with = Signal(str)
 
-    def __init__(self, parent=None, *, setup=None, autostart=True):
+    def __init__(self, parent=None, *, setup=None, autostart=True, done_note=""):
+        """done_note は、準備が成功したときの文の最後に足す 1 文（閉じたあとに続く動きがある所から開くとき）。"""
         super().__init__(parent)
         self.setWindowTitle("AI の準備  |  MovieMaker")
         self.resize(680, 600)
+        self.done_note = done_note
         self._make_setup = (lambda: setup) if setup else self._default_setup
         self.thread = None
         self.result = None
         self._close_after = False
+        self._closed = False
         self._current = -1
 
         root = QVBoxLayout(self)
@@ -425,13 +483,19 @@ class GpuSetupDialog(QDialog):
         for button in (self.cancel_button, self.retry_button, self.close_button):
             row.addWidget(button)
         root.addLayout(row)
+        # Enter で押される既定のボタンを「閉じる」にし、「中止」は Enter では押されないようにする。動いている間は
+        # 「閉じる」を押せないので、Enter では何も起きない（前の窓を Enter で進めた人が続けて Enter を押しても、
+        # 始まった準備を中止にしない）。終わったあとは、Enter で閉じられる
+        self.cancel_button.setAutoDefault(False)
+        self.close_button.setDefault(True)
 
         # 進み具合の分からない手順（pip など）は棒を往復させ、止まって見えないようにする
         self._pulse = QTimer(self, interval=60)
         self._pulse_at = 0
         self._pulse.timeout.connect(self._tick)
         if autostart:
-            QTimer.singleShot(0, self.start)
+            self.close_button.setEnabled(False)  # 始まるまでの一瞬に届いた Enter でも、閉じない
+            QTimer.singleShot(0, self._autostart)
 
     @staticmethod
     def _default_setup():
@@ -439,6 +503,11 @@ class GpuSetupDialog(QDialog):
 
     def running(self):
         return self.thread is not None and self.thread.isRunning()
+
+    def _autostart(self):
+        # 開いた直後に閉じられた画面では始めない（見えない画面のまま、準備を動かさない）
+        if not self._closed:
+            self.start()
 
     def start(self):
         if self.running():
@@ -473,7 +542,12 @@ class GpuSetupDialog(QDialog):
             self.setup.cancel()
 
     def _on_step(self, index):
-        if 0 <= self._current < len(self.bars):
+        if index <= self._current:
+            # CPU 用を作り直すために手順が戻ったときは、戻った先から後ろを、まだの表示に戻す
+            for mark, bar in zip(self.marks[index:], self.bars[index:]):
+                mark.setText("○")
+                bar.setValue(0)
+        elif 0 <= self._current < len(self.bars):
             self.marks[self._current].setText("✓")
             self.bars[self._current].setValue(100)
         self._current = index
@@ -505,17 +579,18 @@ class GpuSetupDialog(QDialog):
         if self.thread is not None:
             self.thread.wait()
             debuglog.write(f"AI の準備: {result}", "\n".join(self.setup.log))
-        mode = getattr(getattr(self, "setup", None), "mode", "gpu")
+        setup = getattr(self, "setup", None)
+        mode, fallback = getattr(setup, "mode", "gpu"), getattr(setup, "fallback", False)
         if result == "ok":
             for mark, bar in zip(self.marks, self.bars):
                 mark.setText("✓")
                 bar.setValue(100)
-            self.message.setText(DONE[mode])
+            self.message.setText(done_text(mode, fallback) + ("\n" + self.done_note if self.done_note else ""))
         else:
             if 0 <= self._current < len(self.marks):
                 self.marks[self._current].setText("×")
             log = debuglog.log_file()
-            self.message.setText(f"{failure_text(result, mode)}\n詳しい記録: {log}")
+            self.message.setText(f"{failure_text(result, mode, fallback)}\n詳しい記録: {log}")
             self.retry_button.setVisible(result != "unsupported")
         self.cancel_button.setEnabled(False)
         self.close_button.setEnabled(True)
@@ -523,11 +598,29 @@ class GpuSetupDialog(QDialog):
         if self._close_after:
             self.close()
 
+    def _cancel_before_closing(self):
+        """結果がまだ届いていない間に閉じようとされたら、閉じるのを結果が届くまで待たせる。待たせたら True。
+
+        動いている途中なら、止めてから閉じる（入れかけのまま裏に残さない）。スレッドが終わった直後で、
+        結果が画面に届く前なら、届くのを待つ（成功した準備を、終わらなかった扱いにしない）。
+        """
+        if self.thread is None or self.result is not None:
+            return False
+        self._close_after = True
+        self.cancel()  # 動いている間だけ効く
+        return True
+
     def closeEvent(self, event):
-        if self.running():
-            # 動いている間は、止めてから閉じる（入れかけのまま裏に残さない）
-            self._close_after = True
-            self.cancel()
+        if self._cancel_before_closing():
             event.ignore()
             return
         super().closeEvent(event)
+
+    def reject(self):
+        # Esc も「閉じる」と同じ扱いにする（画面だけ消えて、準備が裏で動き続けないように）
+        if not self._cancel_before_closing():
+            super().reject()
+
+    def done(self, code):
+        self._closed = True  # 閉じたあとに、自動の開始（_autostart）を動かさないための印
+        super().done(code)

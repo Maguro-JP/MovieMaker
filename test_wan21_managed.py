@@ -50,6 +50,35 @@ class Wan21ManagedTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "model-00005"):
                     local_video.configure(managed, {})
 
+    def test_broken_downloaded_snapshot_asks_to_download_again(self):
+        """取得済みの保存先が同じ大きさのまま壊れたら、フォルダー選びではなく取得し直しを案内する。"""
+        with TemporaryDirectory() as temp:
+            root = store.snapshot_root(temp)
+            good = {"model_index.json": json.dumps({"_class_name":"WanPipeline"}).encode(),
+                    "transformer/config.json": json.dumps(
+                        {"_class_name":"WanTransformer3DModel","in_channels":16}).encode()}
+            parts = [store._Artifact(a.path, len(data := good.get(a.path, b"test")),
+                                    hashlib.sha256(data).hexdigest()) for a in store._FILES]
+            managed = {"engine":"wan", "model_path":str(root), "model_profile":"wan21-diffusers"}
+            for broken in ({"model_index.json": b"#" * len(good["model_index.json"])},
+                           {"transformer/config.json": b"#" * len(good["transformer/config.json"])},
+                           # 読めても、別の種類のモデルの設定に変わっている
+                           {"transformer/config.json": json.dumps(
+                               {"_class_name":"WanTransformer3DModel","in_channels":48}).encode()}):
+                with self.subTest(broken=sorted(broken)), patch.object(store, "_FILES", parts):
+                    for item in parts:
+                        p = root/item.path
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(broken.get(item.path, good.get(item.path, b"test")))
+                        self.assertEqual(p.stat().st_size, item.size)
+                    with self.assertRaises(ValueError) as caught:
+                        local_video.configure(managed, {})
+                    self.assertEqual(str(caught.exception),
+                                     "取得済みのモデルが壊れています。ヘルプメニューの「モデル一覧…」で取得し直してください。")
+                    # 利用者が自分で登録したフォルダーは、選び直しの案内のまま
+                    with self.assertRaisesRegex(ValueError, "選んでください|登録し直してください|対応していません"):
+                        local_video.configure(dict(managed, model_profile=""), {})
+
     def _builtin_video_request(self, engine, *, remove=None, override=None):
         """取得済みの保存先を作り、最初からある項目で送ったときの依頼と環境変数を返す。"""
         import importlib
@@ -114,6 +143,22 @@ class Wan21ManagedTests(unittest.TestCase):
                 req, env, root = self._builtin_video_request(engine)
                 self.assertEqual((req.engine, req.model_path, req.model_profile), (engine, root, profile))
                 self.assertEqual(env, {local_video.ENV_KEYS[engine]: root, **extra})
+
+    def test_builtin_item_is_announced_by_its_method_name(self):
+        """取得済みの保存先を使う依頼でも、「作成中」の行には保存先のフォルダー名を出さない。"""
+        from PySide6.QtCore import QSettings
+        from moviemaker.desktop import Editor
+        req, _, root = self._builtin_video_request("wan")
+        with TemporaryDirectory() as temp:
+            editor = Editor(QSettings(str(Path(temp)/"settings.ini"), QSettings.IniFormat))
+            self.addCleanup(editor.deleteLater)
+            with patch("moviemaker.desktop.InstructionJob"), \
+                    patch("moviemaker.getting_started.needs_setup", return_value=False):
+                editor.start_instruction(req)
+            editor._instruction_job = None
+            posted = [e["content"] for e in editor.conversation.entries]
+            self.assertIn(f"作成中  wan  {req.seconds}秒  シード {req.seed}", posted)
+            self.assertFalse([line for line in posted if Path(root).name in line])
 
     def test_builtin_item_keeps_hub_loading_while_snapshot_is_incomplete(self):
         req, env, _ = self._builtin_video_request("wan", remove="vae/config.json")

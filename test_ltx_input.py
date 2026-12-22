@@ -32,6 +32,10 @@ class LtxInputTest(unittest.TestCase):
                 with self.subTest(source=source):
                     Image.new("RGB",source).save(p)
                     self.assertEqual(request(p,"1秒","out.mp4",engine="ltx").size,expected)
+            # 上限を超える絵でも、ほかのモデルの寸法の決め方は変わらない。
+            Image.new("RGB",(900,1100)).save(p)
+            self.assertEqual(request(p,"1秒","out.mp4",engine="ltx").size,(544,640))
+            self.assertEqual(request(p,"1秒","out.mp4",engine="wan22").size,(512,768))
 
     def test_worker_shrinks_oversize_without_distortion_or_crop(self):
         # 四隅まで赤い絵の中央に青い正方形を置き、切り取りと縦横比の崩れを見分ける。

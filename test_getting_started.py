@@ -1,4 +1,5 @@
 """「はじめに」画面: 初回だけ出ること、各段のボタンが準備の画面につながること、AI 用の環境の見分け。"""
+import contextlib
 import os
 import sys
 import tempfile
@@ -7,7 +8,8 @@ from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel
 
 from moviemaker import ai_movie, getting_started, gpu_setup
@@ -117,6 +119,133 @@ class GettingStartedTest(unittest.TestCase):
         self.assertTrue(any("「はじめに・使い方…」" in t for t in texts))
 
 
+class GuideLayoutTest(unittest.TestCase):
+    """「はじめに」の文が、どの状態でも切れずに読めること。画面の低い PC では、スクロールして読めること。"""
+
+    ALL_MODELS = "取得済み: " + "、".join(name for name, _ in getting_started.VIDEO_MODELS)
+    TRANSLATOR = "取得済み: 日本語の指示をそのまま使えます。"
+    # AI の準備の状態。準備の画面が作る環境の名前か、MOVIEMAKER_AI_PYTHON に指定する物
+    AI_STATES = ("まだ", "gpu-1.4", "cpu-1.4", "指定: CUDA 版", "指定: CPU 版", "指定: 無いファイル", "指定: PATH の上の名前")
+
+    @classmethod
+    def setUpClass(cls):
+        from moviemaker.desktop import Editor
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        # アプリから開いたときと同じ見た目（文字の大きさ、ボタンの余白）で測るための親
+        cls.editor = Editor(QSettings(str(Path(cls.temp.name) / "app.ini"), QSettings.Format.IniFormat))
+        cls.addClassCleanup(cls.editor.deleteLater)
+
+    @contextlib.contextmanager
+    def pc(self, screen_height):
+        """AI の準備がまだで、使える高さが screen_height の画面の PC。出るまでに作った物は、抜けるときに片付ける。"""
+        from PySide6.QtCore import QRect
+        self.root = Path(tempfile.mkdtemp(dir=self.temp.name))
+        with contextlib.ExitStack() as self.stack:
+            self.stack.enter_context(mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.root)}))
+            os.environ.pop("MOVIEMAKER_AI_PYTHON", None)
+            self.stack.enter_context(mock.patch.object(sys, "frozen", True, create=True))  # 配布版と同じ探し方にする
+            self.stack.enter_context(mock.patch.object(getting_started, "available_area",
+                                                       return_value=QRect(0, 0, 1366, screen_height)))
+            yield
+
+    def prepare(self, state, models=False, translator=False):
+        """PC をその状態にする。モデルの取得済みは、画面に出る文だけを差し替える。"""
+        if state.endswith("-1.4"):
+            AiEnvironmentTest.env(self, state)
+        elif state == "指定: 無いファイル":
+            os.environ["MOVIEMAKER_AI_PYTHON"] = r"D:\tools\ai-env\Scripts\python.exe"
+        elif state == "指定: PATH の上の名前":
+            os.environ["MOVIEMAKER_AI_PYTHON"] = "python3"
+        elif state.startswith("指定"):
+            os.environ["MOVIEMAKER_AI_PYTHON"] = AiEnvironmentTest.custom(
+                self, "windows", "'12.8'" if "CUDA" in state else "None")
+        if models:
+            self.stack.enter_context(
+                mock.patch.object(getting_started, "video_model_status", return_value=self.ALL_MODELS))
+        if translator:
+            self.stack.enter_context(
+                mock.patch.object(getting_started, "translator_status", return_value=self.TRANSLATOR))
+
+    def open(self, parent=None):
+        view = getting_started.GettingStarted(parent, cache=str(self.root / "hub"))
+        self.stack.callback(view.deleteLater)
+        view.show()
+        return view
+
+    def check(self, view, screen_height):
+        """文が 1 つも切れていないこと、窓が画面に収まること、「閉じる」がいつも見えること。"""
+        from PySide6.QtWidgets import QPushButton, QScrollArea
+        APP.processEvents()
+        cut = [(label.text()[:12], label.height(), label.heightForWidth(label.width()))
+               for label in view.findChildren(QLabel)
+               if label.wordWrap() and label.height() < label.heightForWidth(label.width())]
+        self.assertEqual(cut, [])  # （文の頭, 今の高さ, 要る高さ）
+        self.assertLessEqual(view.height() + getting_started.FRAME_HEIGHT, screen_height)
+        scroll = view.findChild(QScrollArea)
+        close = next(b for b in view.findChildren(QPushButton) if b.text() == "閉じる")
+        self.assertFalse(scroll.isAncestorOf(close))  # スクロールしても動かない所に置く
+        self.assertEqual(close.visibleRegion().boundingRect(), close.rect())
+        return scroll.verticalScrollBar()
+
+    def test_no_text_is_cut_in_any_state(self):
+        for state in self.AI_STATES:
+            for models in (False, True):
+                for translator in (False, True):
+                    for parent in (None, self.editor):
+                        with self.subTest(state=state, models=models, translator=translator,
+                                          app=parent is not None), self.pc(1040):
+                            self.prepare(state, models, translator)
+                            bar = self.check(self.open(parent), 1040)
+                            self.assertFalse(bar.isVisible())  # 入り切るときは、スクロールバーを出さない
+
+    def test_low_screen_scrolls_instead_of_cutting_or_leaving_the_screen(self):
+        for state in self.AI_STATES:
+            for parent in (None, self.editor):
+                with self.subTest(state=state, app=parent is not None), self.pc(700):
+                    self.prepare(state, models=True, translator=True)
+                    view = self.open(parent)
+                    bar = self.check(view, 700)
+                    usage = next(l for l in view.findChildren(QLabel) if l.text() == getting_started.USAGE)
+                    if usage.visibleRegion().boundingRect() != usage.rect():
+                        self.assertTrue(bar.isVisible())  # 入り切らない分は、スクロールして読む
+                        QTest.keyClick(view.focusWidget(), Qt.Key.Key_PageDown)  # キーボードでも動かせる
+                        self.assertGreater(bar.value(), 0)
+                        bar.setValue(bar.maximum())
+                        APP.processEvents()
+                        self.assertEqual(usage.visibleRegion().boundingRect(), usage.rect())
+
+    def test_text_stays_readable_after_the_status_gets_longer(self):
+        """準備やモデルの取得から戻って文が伸びたあとも、切れない。"""
+        for screen_height in (1040, 700):
+            for parent in (None, self.editor):
+                with self.subTest(screen_height=screen_height, app=parent is not None), self.pc(screen_height):
+                    view = self.open(parent)
+                    self.check(view, screen_height)
+                    self.prepare("cpu-1.4", models=True, translator=True)
+                    with mock.patch.object(gpu_setup, "GpuSetupDialog"):
+                        view.run_setup()
+                    view.refresh_models()
+                    self.assertIn("CPU 用", view.gpu_status.text())
+                    self.assertIn(getting_started.CPU_MODEL_NOTE, view.model_status.text())
+                    bar = self.check(view, screen_height)
+                    if screen_height == 1040:
+                        self.assertFalse(bar.isVisible())
+
+    def test_window_that_grows_after_it_is_shown_stays_on_the_screen(self):
+        with self.pc(2000):
+            view = self.open(self.editor)
+            APP.processEvents()
+            before = view.height()
+            view.move(view.x(), 2000 - before)  # 画面の下の端まで下げておく
+            self.prepare("cpu-1.4")
+            with mock.patch.object(gpu_setup, "GpuSetupDialog"):
+                view.run_setup()
+            self.check(view, 2000)
+            self.assertGreater(view.height(), before)
+            self.assertLessEqual(view.frameGeometry().bottom(), 1999)
+
+
 class AiEnvironmentTest(unittest.TestCase):
     """「AI の準備」が作った環境の見つけ方と、GPU 用・CPU 用・まだ、の見分け。"""
 
@@ -142,9 +271,9 @@ class AiEnvironmentTest(unittest.TestCase):
     def custom(self, layout, cuda):
         """自分で用意した Python の形。PyTorch は、版の印（version.py）だけを置く。"""
         base = Path(tempfile.mkdtemp(dir=self.root))
-        python = base / ("Scripts/python.exe" if layout == "windows" else "bin/python")
-        site = base / ("Lib/site-packages" if layout == "windows" else "lib/python3.12/site-packages")
-        python.parent.mkdir(parents=True)
+        python = base / {"windows": "Scripts/python.exe", "windows-install": "python.exe"}.get(layout, "bin/python")
+        site = base / ("lib/python3.12/site-packages" if layout == "posix" else "Lib/site-packages")
+        python.parent.mkdir(parents=True, exist_ok=True)
         python.write_bytes(b"")
         (site / "torch").mkdir(parents=True)
         (site / "torch" / "version.py").write_text(
@@ -191,7 +320,7 @@ class AiEnvironmentTest(unittest.TestCase):
         self.assertIn("CPU 用", detail)
 
     def test_configured_python_with_cpu_torch_is_reported_as_cpu(self):
-        for layout in ("windows", "posix"):
+        for layout in ("windows", "windows-install", "posix"):
             with self.subTest(layout=layout), \
                  mock.patch.dict(os.environ, {"MOVIEMAKER_AI_PYTHON": self.custom(layout, "None")}):
                 self.assertEqual(getting_started.torch_build(os.environ["MOVIEMAKER_AI_PYTHON"]), "cpu")
@@ -201,7 +330,7 @@ class AiEnvironmentTest(unittest.TestCase):
                 self.assertEqual(getting_started.ai_state()[0], "cpu")
 
     def test_configured_python_with_cuda_torch_is_ready_for_video_models(self):
-        for layout in ("windows", "posix"):
+        for layout in ("windows", "windows-install", "posix"):
             with self.subTest(layout=layout), \
                  mock.patch.dict(os.environ, {"MOVIEMAKER_AI_PYTHON": self.custom(layout, "'12.8'")}):
                 self.assertEqual(getting_started.torch_build(os.environ["MOVIEMAKER_AI_PYTHON"]), "cuda")
@@ -221,9 +350,12 @@ class SetupOfferTest(unittest.TestCase):
     def offer(self, click, result="ok", state=("gpu", "準備済みです（GPU 用）。")):
         events = []
 
+        self.options = options = []
+
         class FakeDialog(QDialog):
-            def __init__(self, parent=None):
+            def __init__(self, parent=None, **more):
                 super().__init__(parent)
+                options.append(more)
                 self.result = result
 
             def open(self):
@@ -235,6 +367,7 @@ class SetupOfferTest(unittest.TestCase):
             box = getting_started.offer_setup(None, lambda: events.append("proceed"), events.append)
             self.assertEqual(events, [])  # 聞いただけでは、準備も作成も始めない
             self.assertIn("今から準備を始めますか", box.text())
+            self.informative = box.informativeText()
             next(b for b in box.buttons() if b.text() == click).click()
             APP.processEvents()
         return events
@@ -256,9 +389,81 @@ class SetupOfferTest(unittest.TestCase):
         for state, available, expected in ((("", "x"), True, True), (("cpu", "x"), True, False),
                                            (("gpu", "x"), True, False), (("", "x"), False, False)):
             with self.subTest(state=state, available=available), \
+                 mock.patch.dict(os.environ), \
                  mock.patch.object(getting_started, "ai_state", return_value=state), \
                  mock.patch.object(gpu_setup, "available", return_value=available):
+                os.environ.pop("MOVIEMAKER_AI_PYTHON", None)
                 self.assertEqual(getting_started.needs_setup(), expected)
+
+    def test_setup_is_not_offered_when_the_python_is_configured_by_hand(self):
+        """MOVIEMAKER_AI_PYTHON が先に使われるので、準備をしても直らない。勧めずに、指定の誤りを伝える。"""
+        missing = str(Path(tempfile.gettempdir()) / "missing-python")
+        with mock.patch.dict(os.environ, {"MOVIEMAKER_AI_PYTHON": missing}), \
+             mock.patch.object(gpu_setup, "available", return_value=True):
+            self.assertFalse(getting_started.needs_setup())
+            kind, detail = getting_started.ai_state()
+        self.assertEqual(kind, "")
+        self.assertIn("MOVIEMAKER_AI_PYTHON", detail)
+        self.assertIn(missing, detail)
+        self.assertIn("環境変数", detail)
+        self.assertRegex(detail, "直すか、.*外して")  # 次にすることまで書く
+
+    def test_offer_from_the_creation_flow_says_closing_the_setup_screen_continues(self):
+        self.assertEqual(self.offer("準備を始める"), ["setup", "proceed"])
+        self.assertEqual(self.options, [dict(done_note=getting_started.CONTINUE_NOTE)])
+        self.assertIn("「閉じる」を押すと、続きから作成します。", getting_started.CONTINUE_NOTE)
+        self.assertIn("準備の画面を閉じると、続きから作成します。", self.informative)
+        self.assertNotIn("準備が終わると、続きから作成します", self.informative)
+
+    def test_setup_opened_from_getting_started_has_no_continue_note(self):
+        with mock.patch.object(gpu_setup, "GpuSetupDialog") as dialog:
+            view = getting_started.GettingStarted()
+            view.run_setup()
+        dialog.assert_called_once_with(view)
+
+    def test_escape_during_the_setup_does_not_let_a_second_setup_start(self):
+        """Esc で閉じても、準備が止まり切るまでは「終わらなかった」と知らせない（次の準備と重ならない）。"""
+        import threading
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        started, released = threading.Event(), threading.Event()
+        self.addCleanup(released.set)
+        calls, dialogs, events = [], [], []
+
+        class Runner:
+            def __call__(self, command, on_line):
+                calls.append(command)
+                if command[0] == "nvidia-smi":  # 最初の手順で止まったままにする
+                    started.set()
+                    released.wait(10)
+                return 0
+
+            def cancel(self):
+                released.set()
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        real = gpu_setup.GpuSetupDialog
+
+        def make(parent, **options):
+            setup = gpu_setup.GpuSetup(temp.name, Path(temp.name) / "requirements-ai.txt", runner=Runner(),
+                                       windows=True)
+            dialogs.append(real(parent, setup=setup, **options))
+            return dialogs[-1]
+        with mock.patch.object(gpu_setup, "GpuSetupDialog", make), \
+             mock.patch.object(getting_started, "ai_state", return_value=("", getting_started.NOT_READY)), \
+             mock.patch("moviemaker.debuglog.write"):
+            box = getting_started.offer_setup(None, lambda: events.append("proceed"),
+                                              lambda text: events.append((text, dialogs[0].running())))
+            next(b for b in box.buttons() if b.text() == "準備を始める").click()
+            APP.processEvents()
+            self.assertTrue(started.wait(10))
+            QTest.keyClick(dialogs[0], Qt.Key.Key_Escape)
+            self.assertEqual(events, [])
+            dialogs[0].thread.wait(10000)
+            APP.processEvents()
+        self.assertEqual(events, [(getting_started.SETUP_UNFINISHED, False)])
+        self.assertEqual(len(calls), 1)
 
 
 class SetupOfferInEditorTest(unittest.TestCase):

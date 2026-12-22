@@ -37,7 +37,7 @@ def main():
     setup = gpu_setup.GpuSetup(gpu_setup.data_root(), gpu_setup.requirements_file(), runner=NoPyLauncher())
     result = setup.run(on_line=lambda text: print(text, flush=True))
     if result != "ok":
-        raise SystemExit(f"AI の準備が「{result}」で止まりました。\n{gpu_setup.failure_text(result, setup.mode)}")
+        raise SystemExit(f"AI の準備が「{result}」で止まりました。\n{gpu_setup.failure_text(result, setup.mode, setup.fallback)}")
     if setup.mode != "cpu":
         raise SystemExit("NVIDIA の GPU が無いランナーなのに、GPU 用の環境になりました。")
     python, kind = ai_movie.managed_python()

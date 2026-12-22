@@ -117,9 +117,15 @@ def configure(config, env):
         except (OSError, RuntimeError) as exc:
             raise ValueError(str(exc)) from exc
     if path:
-        engine = identify(path)
-        if engine != config["engine"]:
-            raise ValueError("選択したモデルの種類が変わっています。登録し直してください。")
+        try:
+            engine = identify(path)
+            if engine != config["engine"]:
+                raise ValueError("選択したモデルの種類が変わっています。登録し直してください。")
+        except ValueError as exc:
+            if not profile:
+                raise
+            # 取得済みの公式モデルは利用者が選んだフォルダーではないので、選び直しではなく取得し直しを案内する。
+            raise ValueError("取得済みのモデルが壊れています。ヘルプメニューの「モデル一覧…」で取得し直してください。") from exc
         env[ENV_KEYS[engine]] = str(Path(path).resolve())
         if profile == "wan22-diffusers":
             env["HF_HUB_OFFLINE"] = "1"

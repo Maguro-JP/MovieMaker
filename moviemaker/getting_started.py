@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
+                               QVBoxLayout, QWidget)
 
 SETTING = "guide/shown"
 RECOMMENDED_MODEL = "wan21-diffusers"
@@ -36,6 +37,8 @@ SETUP_LATER = ("AI の準備がまだのため、作成していません。"
                "ヘルプメニューの「はじめに・使い方…」から、いつでも準備を始められます。")
 SETUP_UNFINISHED = ("AI の準備が終わらなかったため、作成していません。"
                     "もう一度作成すると、入れ終わった部品を使い回して準備の続きから始められます。")
+# 作成の流れから開いた準備の画面で、成功の文の最後に足す 1 文（作成は、画面を閉じたあとに始まる）
+CONTINUE_NOTE = "「閉じる」を押すと、続きから作成します。"
 
 
 def torch_build(python):
@@ -50,7 +53,9 @@ def torch_build(python):
         folders = [Path(spec.origin).parent] if spec and spec.origin else []
     else:
         env = python.parent.parent  # Scripts/python.exe・bin/python の 2 つ上が環境のフォルダー
-        sites = [env / "Lib" / "site-packages", *sorted(env.glob("lib/python3*/site-packages"))]
+        # Windows に普通に入れた Python は、python.exe の隣に Lib がある
+        sites = [env / "Lib" / "site-packages", *sorted(env.glob("lib/python3*/site-packages")),
+                 python.parent / "Lib" / "site-packages"]
         folders = [site / "torch" for site in sites]
     for folder in folders:
         try:
@@ -71,7 +76,8 @@ def ai_state():
     from . import ai_movie
     configured = os.environ.get("MOVIEMAKER_AI_PYTHON")
     if configured and not Path(configured).is_file():
-        return "", f"MOVIEMAKER_AI_PYTHON に指定した Python が見つかりません（{configured}）。"
+        return "", (f"MOVIEMAKER_AI_PYTHON に指定した Python が見つかりません（{configured}）。"
+                    "環境変数 MOVIEMAKER_AI_PYTHON を正しい場所に直すか、外してから、MovieMaker を開き直してください。")
     if not configured:
         python, kind = ai_movie.managed_python()
         if python:
@@ -99,15 +105,18 @@ def gpu_ready():
 
 
 def needs_setup():
-    """AI 用の環境がまだ無く、アプリの中で準備を始められる所か。"""
+    """AI 用の環境がまだ無く、アプリの中で準備を始めれば使えるようになる所か。"""
     from . import gpu_setup
+    if os.environ.get("MOVIEMAKER_AI_PYTHON"):
+        # 自分で指定した Python が先に使われる。準備で作る環境は使われないので、準備を勧めても直らない
+        return False
     return not ai_state()[0] and gpu_setup.available()
 
 
 def offer_setup(parent, proceed, declined):
     """AI 用の環境が無いまま AI の処理を頼まれたときに、準備を今から始めるかを聞く。
 
-    準備が成功で終わったら proceed() を呼ぶ。断ったとき・準備が終わらなかったときは、
+    準備が成功で終わり、準備の画面が閉じたら proceed() を呼ぶ。断ったとき・準備が終わらなかったときは、
     理由の文を付けて declined(文) を呼ぶ。聞く窓も準備の画面も処理を止めない（open で出す）。
     """
     from . import gpu_setup
@@ -116,7 +125,8 @@ def offer_setup(parent, proceed, declined):
     box.setWindowTitle("AI の準備  |  MovieMaker")
     box.setText("AI の準備がまだです。今から準備を始めますか?")
     box.setInformativeText("この機能は、AI を動かす部品が要ります。準備は初回だけで、回線によって 10〜30 分かかります。"
-                           "NVIDIA の GPU が無い PC でも準備できます。準備が終わると、続きから作成します。")
+                           "NVIDIA の GPU が無い PC でも準備できます。"
+                           "準備が終わったあと、準備の画面を閉じると、続きから作成します。")
     start = box.addButton("準備を始める", QMessageBox.ButtonRole.AcceptRole)
     box.addButton("あとで", QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(start)
@@ -125,7 +135,7 @@ def offer_setup(parent, proceed, declined):
         if box.clickedButton() is not start:
             declined(SETUP_LATER)
             return
-        dialog = gpu_setup.GpuSetupDialog(parent)
+        dialog = gpu_setup.GpuSetupDialog(parent, done_note=CONTINUE_NOTE)
         box.setup_dialog = dialog  # 準備の画面を、閉じるまで手放さない
 
         def finished(_result):
@@ -187,6 +197,16 @@ def should_show(settings):
     return not settings.value(SETTING, False, type=bool)
 
 
+# タイトルバーと枠の高さの見込み。窓の中身の高さを決めるときに、画面の使える高さから引く
+FRAME_HEIGHT = 40
+
+
+def available_area(widget):
+    """その窓が出る画面の、使える範囲（タスクバーなどを除く）。出る前は、親の窓がある画面で見る。"""
+    shown = widget if widget.isVisible() or not widget.parentWidget() else widget.parentWidget()
+    return shown.screen().availableGeometry()
+
+
 class GettingStarted(QDialog):
     def __init__(self, parent=None, *, open_models=None, open_translator=None, cache=None):
         super().__init__(parent)
@@ -195,8 +215,21 @@ class GettingStarted(QDialog):
         self.resize(640, 680)
         self._open_models = open_models
         self._open_translator = open_translator
-        root = QVBoxLayout(self)
-        root.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        outer = QVBoxLayout(self)
+        outer.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        # 「閉じる」より上は、スクロールできる入れ物に入れる。状態の文が長いときや、画面の低い PC で、
+        # 窓に入り切らない文が切れたままにならないようにする（入り切るときは、スクロールバーは出ない）。
+        # 入れ物を先に窓へ入れてから中身を作る（中身の大きさを、初めからアプリのスタイルで測らせるため）
+        scroll = QScrollArea()
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        # 開いたときのフォーカスを、今までどおり最初のボタンに置く（キーボードでは PageUp・PageDown でスクロールできる）
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        outer.addWidget(scroll, 1)
+        steps = QWidget()
+        scroll.setWidget(steps)
+        root = self._steps = QVBoxLayout(steps)
+        root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(QLabel("AI で動画を作るまでの準備", objectName="heading"))
         lead = QLabel("上から順に進めてください。どの段も、あとからヘルプメニューの「はじめに・使い方…」で開き直せます。")
         lead.setWordWrap(True)
@@ -207,7 +240,7 @@ class GettingStarted(QDialog):
                                      "NVIDIA の GPU（BF16 対応）がある PC では動画モデルまで、"
                                      "無い PC では立ち絵の待機・AI 作画・相談が使えます。"
                                      "Python を先に入れる必要はありません（無ければ準備の中で入れます）。"
-                                     "準備は 1 回だけで、数 GB のライブラリを入れます。",
+                                     "準備は 1 回だけで、数 GB のライブラリーを入れます。",
                                      ai_state()[1])
         self.gpu_button = QPushButton("AI の準備を始める")
         self.gpu_button.clicked.connect(self.run_setup)
@@ -236,7 +269,8 @@ class GettingStarted(QDialog):
         root.addStretch(1)
         close = QPushButton("閉じる")
         close.clicked.connect(self.accept)
-        self._buttons(root, close)
+        self._close_row = self._buttons(outer, close)
+        self._fit_height()
 
     def _step(self, root, title, body, status=None):
         line = QFrame()
@@ -260,10 +294,29 @@ class GettingStarted(QDialog):
         text = video_model_status(self._cache)
         return text + "\n" + CPU_MODEL_NOTE if ai_state()[0] == "cpu" else text
 
+    def _fit_height(self):
+        """文が全部入る高さまで、窓を広げる。画面の使える高さを超える分は、スクロールして読む。"""
+        self.ensurePolished()  # アプリのスタイル（文字の大きさ、ボタンの余白）を当ててから測る
+        outer = self.layout()
+        margins = outer.contentsMargins()
+        width = self.width() - margins.left() - margins.right()
+        needed = (margins.top() + self._steps.totalHeightForWidth(width) + outer.spacing()
+                  + self._close_row.sizeHint().height() + margins.bottom())
+        area = available_area(self)
+        limit = area.height() - FRAME_HEIGHT
+        if not self.isVisible():
+            self.resize(self.width(), min(max(self.height(), needed), limit))
+        elif min(needed, limit) > self.height():  # 出たあとは、広げるだけにする（人が決めた大きさを縮めない）
+            self.resize(self.width(), min(needed, limit))
+            overflow = self.frameGeometry().bottom() - area.bottom()
+            if overflow > 0:  # 下に伸びた分が画面の外に出るときは、その分だけ上へ寄せる
+                self.move(self.x(), max(area.top(), self.y() - overflow))
+
     def refresh_models(self):
         """取得の画面から戻ったときに、取得済み／未取得の表示を今の状態に合わせる。"""
         self.model_status.setText(self._video_status())
         self.translator_status.setText(translator_status(self._cache))
+        self._fit_height()
 
     def open_models(self):
         if self._open_models:
@@ -281,6 +334,7 @@ class GettingStarted(QDialog):
         for button in buttons:
             row.addWidget(button)
         root.addLayout(row)
+        return row
 
     def run_setup(self):
         """AI の準備をアプリの中の画面で進める（別の黒い窓は開かない）。"""
@@ -289,3 +343,4 @@ class GettingStarted(QDialog):
         # 終わり方にかかわらず、実際に使える環境を見直して出す（GPU 用か CPU 用かも、ここで変わる）
         self.gpu_status.setText(ai_state()[1])
         self.model_status.setText(self._video_status())
+        self._fit_height()

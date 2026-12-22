@@ -461,10 +461,22 @@ def _windows_volume_format(path):
 
 
 
+def _shown(root, path):
+    """保存先から見たファイルの場所。同じ名前のファイル（config.json）が、別のフォルダーにもあるため。"""
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.name
+
+
 def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
     states = tuple(_check(root, item, cancel) for item in files)
-    if any(s.status == "invalid" for s in states):
-        raise ModelStoreError("容量または SHA-256 が異なる既存ファイルは上書きしません。")
+    invalid = [_shown(root, s.path) for s in states if s.status == "invalid"]
+    if invalid:
+        more = f"（ほか {len(invalid) - 1} 件）" if len(invalid) > 1 else ""
+        # 利用者が置いたファイルかもしれないので、消さない。どのファイルかと、続け方（移す）を伝える。
+        raise ModelStoreError(f"容量または SHA-256 が異なる既存ファイルは上書きしません: {invalid[0]}{more}。"
+                              "このファイルを保存先のフォルダーの外へ移してから、もう一度「ダウンロード」を押してください。")
     needed = sum(s.artifact.size for s in states if s.status == "missing")
     missing = needed > 0
     if missing:

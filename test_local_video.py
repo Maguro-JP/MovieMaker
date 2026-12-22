@@ -54,6 +54,18 @@ class NativeVideo(unittest.TestCase):
             with self.subTest(pipeline=pipeline,transformer=transformer),self.assertRaises(ValueError):
                 self.model(pipeline,transformer,128)
 
+    def test_broken_folder_chosen_by_the_user_still_asks_to_choose_a_folder(self):
+        self.model("WanPipeline","WanTransformer3DModel",16)
+        (self.root/"model_index.json").write_text("#"*20)
+        with self.assertRaises(ValueError) as caught:
+            configure(dict(model_path=str(self.root),engine="wan"),{})
+        self.assertEqual(str(caught.exception),
+                         "model_index.json と transformer/config.json のある Diffusers フォルダーを選んでください。")
+        self.model("LTXPipeline","LTXVideoTransformer3DModel",128)
+        with self.assertRaises(ValueError) as caught:
+            configure(dict(model_path=str(self.root),engine="wan"),{})
+        self.assertEqual(str(caught.exception),"選択したモデルの種類が変わっています。登録し直してください。")
+
     def test_same_request(self):
         self.model("LTXPipeline","LTXVideoTransformer3DModel",128)
         settings=QSettings(str(self.root/"test.ini"),QSettings.IniFormat)
