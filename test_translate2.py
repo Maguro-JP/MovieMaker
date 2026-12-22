@@ -1,0 +1,246 @@
+"""日本語の指示の英訳（moviemaker/generate_ai.py）のうち、訳の前後の手入れの細かい決まり。"""
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from moviemaker import generate_ai
+
+
+class _FakeTranslator(unittest.TestCase):
+    """偽の翻訳モデル。TABLE のとおりに訳し、受け取った原文を received に控える。表に無い原文は、そのまま返す。"""
+
+    TABLE = {}
+    EXTRA = ""  # TABLE に無い字で、語彙に入れておく字
+
+    def setUp(self):
+        import numpy as np
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        folder = Path(temp.name)
+        letters = dict.fromkeys("".join((*self.TABLE, *self.TABLE.values(), self.EXTRA)))
+        vocab = {t: i for i, t in enumerate(["</s>", "<unk>", "<pad>", *letters])}
+        tokens = {i: t for t, i in vocab.items()}
+        (folder / "vocab.json").write_text(json.dumps(vocab), encoding="utf8")
+        for name in ("source.spm", "target.spm"):
+            (folder / name).write_bytes(b"")
+        self.received = []
+
+        def session(path, options, providers):
+            def run(outputs, feeds):
+                if "encoder_hidden_states" not in feeds:
+                    self.received.append("".join(tokens[i] for i in feeds["input_ids"][0][:-1]))
+                    return [feeds["input_ids"]]
+                source = "".join(tokens[i] for i in feeds["encoder_hidden_states"][0][:-1])
+                answer, at = self.TABLE.get(source, source), feeds["input_ids"].shape[1] - 1
+                logits = np.zeros((1, 1, len(vocab)))
+                logits[0, 0, vocab[answer[at]] if at < len(answer) else vocab["</s>"]] = 50
+                return [logits]
+            return SimpleNamespace(run=run)
+        pieces = SimpleNamespace(encode=lambda clause, out_type=str: list(clause), decode="".join)
+        fakes = {"onnxruntime": SimpleNamespace(disable_telemetry_events=lambda: None, InferenceSession=session,
+                                                SessionOptions=SimpleNamespace),
+                 "sentencepiece": SimpleNamespace(SentencePieceProcessor=lambda model_proto: pieces)}
+        for patcher in (patch.dict(sys.modules, fakes), patch.object(generate_ai, "stage"),
+                        patch.object(generate_ai, "translator_assets", return_value=(folder, folder))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+
+class WrittenPronounTest(_FakeTranslator):
+    """指示に英語で書いてある I・We・You は、絵に入れたい文字や歌詞。翻訳モデルが補った主語とは分けて残す。"""
+
+    TABLE = {
+        "We Are The World と書かれた看板。": "We are The World.",
+        "I love you と書いた手紙。": "I love you.",
+        "You と書かれたTシャツの少年。": "You and the T-shirt boy.",
+        "手を振る。": "I'll wave.",
+        "AIのロボットが歩く。": "I see an AI robot walking.",
+        "Weekly と書かれた雑誌を読む。": "We read a magazine that says Weekly.",
+    }
+
+    def test_pronouns_written_in_english_are_kept(self):
+        for text, expected in (("We Are The World と書かれた看板", "We are The World"),
+                               ("I love you と書いた手紙", "I love you"),
+                               ("You と書かれたTシャツの少年", "You and the T-shirt boy")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+
+    def test_pronouns_added_by_the_model_are_still_dropped(self):
+        # 英字の語の一部（AI の I、Weekly の We）は、利用者が書いた I・We ではない。
+        for text, expected in (("手を振る", "wave"), ("AIのロボットが歩く", "see an AI robot walking"),
+                               ("Weekly と書かれた雑誌を読む", "read a magazine that says Weekly")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+
+
+class LongInputTest(_FakeTranslator):
+    """区切りの無い長い入力でも、画風の語の書き直しがすぐ終わる。終わらないと、長すぎる指示を断るまでワーカーが止まって見える。"""
+
+    SIZE = 30000
+    EXTRA = "abc def猫"
+
+    def cases(self):
+        def fill(unit):
+            return (unit * (self.SIZE // len(unit) + 1))[:self.SIZE]
+        return {"英字の語の連続": fill("abc def "), "英字だけ": "a" * self.SIZE, "英字と空白": fill("a "),
+                "英字と空白 2 つ": fill("ab  "), "英字と記号": fill("a'"), "英字と横線": fill("a-b&c "),
+                "漢字だけ": "山" * self.SIZE, "カタカナだけ": "カ" * self.SIZE, "長音だけ": "ー" * self.SIZE,
+                "漢字と空白": fill("山川 "), "漢字と風": fill("山風"), "英字と風": fill("ab風"), "風だけ": "風" * self.SIZE,
+                "調だけ": "調" * self.SIZE, "漢字のあとに英字": "山" * (self.SIZE // 2) + "a" * (self.SIZE // 2)}
+
+    def test_style_rewrite_takes_time_in_proportion_to_the_length(self):
+        for name, text in self.cases().items():
+            with self.subTest(name):
+                started = time.process_time()  # ほかの処理に待たされた時間を含めないよう、CPU 時間で測る
+                generate_ai.style_suffix(text)
+                self.assertLess(time.process_time() - started, 0.5)
+
+    def test_too_long_instruction_is_refused_quickly(self):
+        started = time.process_time()
+        with self.assertRaisesRegex(ValueError, "日本語の指示を短くしてください。"):
+            generate_ai.translate("abc def " * 2000 + "猫")
+        self.assertLess(time.process_time() - started, 1.0)
+
+    def test_long_names_are_still_rewritten(self):
+        # X の長さに上限を付けても、長い作品名のあとの「風」は書き直す。
+        name = "The Legend of the Seven Golden Mountains and the Silver River of Stars"
+        self.assertEqual(generate_ai.style_suffix(f"{name}風の草原"), f"{name} styleの草原")
+        self.assertEqual(generate_ai.style_suffix("超巨大宇宙戦艦銀河鉄道大冒険活劇浪漫時代絵巻風の街"), "超巨大宇宙戦艦銀河鉄道大冒険活劇浪漫時代絵巻スタイルの街")
+
+
+class StyleWordTest(unittest.TestCase):
+    """「風」「調」で終わる語のうち、画風の語だけを「スタイル」に書き直す。風の名前や調子の語は、そのまま訳に回す。"""
+
+    STYLE = ("アニメ風 水彩画風 油絵風 漫画風 映画風 劇画風 版画風 浮世絵風 水墨画風 絵本風 鉛筆画風 サイバーパンク風 "
+             "スチームパンク風 レトロ風 ゴシック風 ファンタジー風 ドット絵風 ピクセルアート風 中国風 中華風 西洋風 東洋風 "
+             "北欧風 地中海風 関西風 関東風 昭和風 平成風 大正風 江戸時代風 古代風 現代風 未来風 近未来風 古民家風 神社風 "
+             "学校風 舞台風 横浜風 歌舞伎風 時代劇風 特撮風 少女漫画風 少年漫画風 絵画風 写真風 実写風 人形劇風 紙芝居風 "
+             "墨絵風 新聞風 雑誌風 ポスター風 ミニチュア風 ジオラマ風 クレヨン風 パステル風 ネオン風 ホラー風 ノワール風 "
+             "ドキュメンタリー風 ミュージカル風 "
+             "アニメ調 パステル調 セピア調 モノクロ調 レトロ調 水彩調 油絵調 劇画調 漫画調 絵本調 民謡調 演歌調 歌謡曲調 "
+             "物語調 落語調 復古調 ゴシック調 アンティーク調 クラシック調 モダン調 メルヘン調 ファンタジー調 写真調 絵画調").split()
+    NOT_STYLE = ("ビル風 季節風 偏西風 貿易風 太陽風 海陸風 大型台風 超大型台風 巨大台風 金屏風 銀屏風 猛烈強風 暴風 台風 強風 "
+                 "春風 潮風 北風 突風 屏風 古風 和風 洋風 "
+                 "絶好調 絶不調 エンジン不調 業績好調 売上順調 国際協調 不協調 栄養失調 自律神経失調 全館空調 命令口調 "
+                 "演説口調 白基調 黒基調 ハ長調 ト短調 変ロ長調 暖色調 寒色調 体調 色調 順調 協調 口調 長調 短調 単調 強調 空調").split()
+
+    def test_style_words_are_rewritten(self):
+        for word in self.STYLE:
+            for tail in ("の街", "な街", "に描く", "で描く", "", "、街"):
+                with self.subTest(word + tail):
+                    self.assertEqual(generate_ai.style_suffix(word + tail), word[:-1] + "スタイル" + tail)
+
+    def test_words_that_are_not_styles_are_left_as_they_are(self):
+        for word in self.NOT_STYLE:
+            for tail in ("の街", "な街", "に揺れる旗", "で走る", "", "、街"):
+                with self.subTest(word + tail):
+                    self.assertEqual(generate_ai.style_suffix(word + tail), word + tail)
+
+
+class RestoreAsciiTest(unittest.TestCase):
+    """原文の英字の並びが訳に残っているかは、語の単位で見る。足し戻すのは 1 回だけにする。"""
+
+    def test_a_word_is_found_only_as_a_whole_word(self):
+        for source, out, expected in (
+                # 綴りの崩れた語（Tokyoo、Tokio）の中に同じ字の並びがあっても、残っているとは見ない。
+                ("Tokyo の夜景", "The night view of Tokyoo", "The night view of Tokyoo, Tokyo"),
+                ("AI のロボット", "A fair robot", "A fair robot, AI"),
+                ("Tokyo Tower の前で、Tokyo の夜景を見る", "looking at the night view of Tokyoo in front of Tokio Tower",
+                 "looking at the night view of Tokyoo in front of Tokio Tower, Tokyo Tower"),
+                # 複数形と、空白・横線・ピリオドの違いは、同じ語として見る。
+                ("neon の街", "A city of neons.", "A city of neons."),
+                ("Tシャツの少年", "A boy in a T-shirt", "A boy in a T-shirt"),
+                ("skateboard に乗る", "Riding a skate board", "Riding a skate board"),
+                ("R&B を歌う", "Singing R&B", "Singing R&B"),
+                ("Mt. Fuji の前を走る Shinkansen", "run a race to the front of the Mt Fuji",
+                 "run a race to the front of the Mt Fuji, Shinkansen")):
+            with self.subTest(source=source, out=out):
+                self.assertEqual(generate_ai.restore_ascii(source, out), expected)
+
+    def test_the_same_word_is_added_once(self):
+        self.assertEqual(generate_ai.restore_ascii("Tokyo から Tokyo へ走る", "Run from here to there."), "Run from here to there, Tokyo")
+        # 語が全部そろっていれば、並びの違いは見ない（Tokyo を足したあとの Tokyo Tower）。
+        self.assertEqual(generate_ai.restore_ascii("Tokyo の夜、Tokyo Tower が光る", "The tower shines at night"),
+                         "The tower shines at night, Tokyo")
+
+
+class SingleWordTest(_FakeTranslator):
+    """1 語だけの単位は、翻訳モデルが取り違えやすい（空 が Empty、俯瞰 が sorry）。語の対応表で訳し、翻訳モデルに回さない。
+
+    短編は、人物・舞台・構図の語を 1 語の単位で渡す。
+    """
+
+    WORDS = {"空": "sky", "先生": "teacher", "和風": "Japanese style", "鯉": "koi fish", "チャイム": "chime", "俯瞰": "overhead view",
+             "遠景": "distant view", "正面": "front view", "横からの構図": "side view", "映画風の光": "cinematic lighting",
+             "箒": "broom", "庭": "garden", "道": "road", "谷": "valley", "田んぼ": "rice paddy", "夕焼け": "sunset glow",
+             "三日月": "crescent moon", "黄昏": "twilight", "女王": "queen", "勇者": "hero", "主人公": "main character",
+             "柴犬": "Shiba Inu dog", "蛍": "fireflies", "空撮": "aerial shot", "接写": "macro shot", "望遠": "telephoto",
+             "ローアングル": "low angle", "手持ちカメラ": "handheld camera", "アップ": "close-up", "洋風": "Western style"}
+
+    def test_single_words_are_translated_from_the_table(self):
+        for word, english in self.WORDS.items():
+            with self.subTest(word):
+                self.assertEqual(generate_ai.translate(word), english)
+        self.assertEqual(generate_ai.translate("遠景。空、映画風の光。俯瞰"), "distant view, sky, cinematic lighting, overhead view")
+        self.assertEqual(self.received, [])
+
+    def test_the_same_word_inside_a_sentence_goes_to_the_model(self):
+        for text in ("魔女が箒で空を飛ぶ", "先生が黒板に字を書く", "和風の庭で鯉が泳ぐ", "空を見上げる少女"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translation_units(text), [(text, None)])
+
+
+class ContentNumberTest(unittest.TestCase):
+    """秒数のあとに頼む言い方と同じ語が続いても、数字が絵の内容の文は、数字も動詞も残す。"""
+
+    def test_numbers_and_verbs_of_the_picture_are_kept(self):
+        for text in ("体力は 10秒で十分", "記録は 9秒で良い", "息は 30秒で大丈夫", "猫が 3秒の長さで鳴く", "5sec と書かれた看板",
+                     "5秒 と書かれた看板", "「3秒」 という文字が光る", "少年が友達に宿題を5秒で頼んだ"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.content_clauses(text), [text])
+
+    def test_request_tails_are_still_removed(self):
+        for text, expected in (("長さは 10秒で十分", []), ("動画は 5秒で良い", ["動画は"]), ("時間は 10秒で大丈夫です", []),
+                               ("猫が歩く 10秒で十分", ["猫が歩く"]), ("猫が歩く 9秒で良いです", ["猫が歩く"]),
+                               ("猫が歩く動画は 9秒で十分", ["猫が歩く動画は"]),
+                               ("4秒の長さで猫が歩く", ["猫が歩く"]), ("猫が歩く 4秒の長さで", ["猫が歩く"]),
+                               ("猫が歩く様子を 4秒の長さで", ["猫が歩く様子を"]),
+                               ("白い犬が草原を走る 6秒で頼んだ", ["白い犬が草原を走る"]), ("白い犬が草原を走る 6秒でたのむ", ["白い犬が草原を走る"]),
+                               ("桜の花びらを 4秒で頼む", ["桜の花びらを"]), ("猫が歩く動画を5秒で頼んだ", ["猫が歩く動画を"]),
+                               ("5sec 猫が歩く", ["猫が歩く"]), ("猫が歩く 5sec", ["猫が歩く"])):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+
+
+class DecorationTest(unittest.TestCase):
+    """設定の語と頼む言い方に付いた飾りの記号や絵文字は、絵の内容ではない。記号だけで作り始めずに、何を書けばよいかを伝える。"""
+
+    def translate(self, text):
+        # 訳す物が無い指示は、翻訳モデルを読み込まずに決まる。
+        with patch.object(generate_ai, "translator_assets", side_effect=AssertionError("model loaded")):
+            return generate_ai.translate(text)
+
+    def test_decorations_alone_are_refused(self):
+        for text in ("4秒でお願いします！✨", "4秒 ★", "♪ 4秒", "4秒 👍", "© 4秒", "4秒でお願いします。🙏", "4秒 ❤", "4秒 💕", "🎵 4秒",
+                     "4秒 ☆", "4秒 😊", "4秒でお願いします！！🙇", "4秒 ⭐", "4秒 💯", "4秒 🆗", "4秒 ▶", "※ 4秒", "4秒 →"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.picture_clauses(text), [])
+                with self.assertRaises(ValueError) as caught:
+                    self.translate(text)
+                self.assertEqual(str(caught.exception), "絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。")
+
+    def test_emoji_of_things_are_still_passed(self):
+        for text, expected in (("🐈 4秒", "🐈"), ("4秒 🌸", "🌸"), ("🌸、60fps 4秒", "🌸"), ("🐈✨ 4秒でお願いします", "🐈✨"),
+                               ("🌊、🐬 5秒", "🌊, 🐬"), ("⛄ 4秒", "⛄"), ("🚗 4秒でお願いします！✨", "🚗"), ("🍜 4秒", "🍜"),
+                               ("🔥 4秒", "🔥"), ("4秒 🏯 👍", "🏯 👍"), ("☀️ 4秒", "☀️"), ("👻 4秒", "👻")):
+            with self.subTest(text):
+                self.assertEqual(self.translate(text), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

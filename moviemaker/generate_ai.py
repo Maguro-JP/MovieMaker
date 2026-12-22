@@ -108,6 +108,15 @@ _TAIL = re.compile("(?:(?P<asking>[をでに]?(?:お願い|おねがい|頼む|�
                    "|(?P<adjusting>に(?:して|する|設定して|変更して|変えて|しといて|しておいて)))"
                    "(?:お願い|おねがい|ください|下さい|します|いたします|致します|できますでしょうか|できますか|したい|ほしい|欲しい"
                    "|です|ね|よ|な|くれますか|くれる|くれ|もらえますか|もらえる|みて)*")
+# 主語を受けると、その主語についての言い切りになる語（体力は 10秒で十分、記録は 9秒で良い）。数字は絵の内容なので残す。
+_JUDGING = re.compile("[がで]?(?:良い|よい|[Oo][Kk]|オーケー|大丈夫|十分|構いません|かまいません)")
+# 人が人に物を頼んだ場面の言い方（少年が友達に宿題を5秒で頼んだ）。動作の主と目的語があるときは、情景の動詞として残す。
+_REQUESTED = re.compile("[をでに]?頼んだ")
+# 設定の語を引用する言い方（5sec と書かれた看板）。数字は絵の中の文字なので残す。
+_QUOTING = ("と書", "という", "と表示", "の文字")
+# 主語と述語の間にあると、動作の長さと読める言い方（猫が 3秒の長さで鳴く）。
+_LENGTH_OF = ("の長さで", "の尺で")
+_SUBJECT_MARKS = ("は", "が")
 _ARGUMENT_MARKS = ("を", "が", "は", "も")  # 主語や目的語の終わりの字
 # この語を受ける「N秒で作って」「N秒にして」は、動画そのものを作る・設定する言い方。
 _VIDEO_WORDS = (*(noun + mark for noun in ("動画", "映像", "ムービー", "アニメ", "長さ", "尺") for mark in "をは"),
@@ -128,7 +137,22 @@ _GLOSSARY = {"夕暮れ": "at dusk", "夕方": "in the evening", "夜明け": "a
              "写実的": "photorealistic", "水彩画": "watercolor painting", "水彩": "watercolor", "油絵": "oil painting",
              "サイバーパンク": "cyberpunk", "スチームパンク": "steampunk", "レトロ": "retro", "近未来": "near future",
              "映画風": "cinematic", "映画のような": "cinematic", "高画質": "high quality", "柔らかい光": "soft light",
-             "逆光": "backlit", "全身": "full body", "待機モーション": "idle motion", "全身の待機モーション": "full body idle motion"}
+             "逆光": "backlit", "全身": "full body", "待機モーション": "idle motion", "全身の待機モーション": "full body idle motion",
+             # 短編が 1 語の単位で渡す、人物・舞台・構図の語。1 語だけで訳すと別の語になる物（空 が Empty、俯瞰 が sorry）。
+             # 文の中の同じ語（魔女が箒で空を飛ぶ）は、この表を通らずに翻訳モデルが訳す。
+             "先生": "teacher", "女王": "queen", "勇者": "hero", "料理人": "chef", "漁師": "fisherman", "恋人": "lovers",
+             "主人公": "main character", "鯉": "koi fish", "蛍": "fireflies", "鷹": "hawk", "柴犬": "Shiba Inu dog", "子猫": "kitten",
+             "空": "sky", "庭": "garden", "道": "road", "畑": "farm field", "草原": "grassland", "海辺": "seaside", "路地": "alley",
+             "交差点": "intersection", "谷": "valley", "田んぼ": "rice paddy", "家": "house",
+             "夕焼け": "sunset glow", "朝焼け": "morning glow", "星空": "starry sky", "三日月": "crescent moon", "黄昏": "twilight",
+             "夕立": "evening shower", "秋": "autumn", "昼": "daytime",
+             "箒": "broom", "提灯": "paper lantern", "机": "desk", "チャイム": "chime", "焚き火": "bonfire", "刀": "katana",
+             "遠景": "distant view", "俯瞰": "overhead view", "煽り": "low angle shot", "アップ": "close-up", "クローズアップ": "close-up",
+             "ロングショット": "long shot", "正面": "front view", "横からの構図": "side view", "横顔": "side profile",
+             "後ろ姿": "view from behind", "引き": "wide shot", "寄り": "close shot", "手持ちカメラ": "handheld camera",
+             "望遠": "telephoto", "順光": "front lighting", "接写": "macro shot", "空撮": "aerial shot", "真上": "directly above",
+             "斜め上": "diagonally above", "ローアングル": "low angle", "和風": "Japanese style", "洋風": "Western style",
+             "映画風の光": "cinematic lighting"}
 
 
 def split_clauses(text):
@@ -170,13 +194,18 @@ def strip_settings(clause, before=""):
         while right < size and gap(clause[right]):
             right += 1
         # 「まで」は、直に続く数だけを内容として読む。空白で区切った秒数は、チャットが長さとして受け取る書き方。
-        if clause.endswith(_QUANTITY_WORDS, 0, left) or clause.endswith("まで", 0, start):
+        if clause.endswith(_QUANTITY_WORDS, 0, left) or clause.endswith("まで", 0, start) or clause.startswith(_QUOTING, right):
             continue
         opened = left < start or start == done or clause[start - 1] in "(（"
         chained = following is not None and following.start() == end
         closed = right > end or end == size or clause[end] in ")）" or chained
         tail = None if chained or right == size else _TAIL.fullmatch(clause, right)
         kind = tail.lastgroup if tail else ""
+        subject = clause[:left]
+        if tail and before_label(left) == left and not subject.endswith(_VIDEO_WORDS) and (
+                (_JUDGING.match(clause, right) and subject.endswith(_SUBJECT_MARKS))
+                or (_REQUESTED.match(clause, right) and _ACTED_OBJECT.search(subject))):
+            continue
         if kind == "asking" or (kind == "stating" and (opened or before_label(left) < left)):
             closed, right = True, size
         elif kind in ("making", "adjusting") and right == end:
@@ -193,6 +222,8 @@ def strip_settings(clause, before=""):
                 kept.append(clause[done:left] + clause[end:])
                 done = size
                 break
+        if not closed and right < size and match.group().endswith(_LENGTH_OF) and subject.endswith(_SUBJECT_MARKS):
+            continue
         if closed or (opened and _VIDEO_OF.search(match.group())):
             left = before_gaps(before_label(left))
             if left > done and clause[left - 1] in _DASHES and (left - 1 == done or clause[left - 2].isspace()):
@@ -224,9 +255,30 @@ def content_clauses(text):
     return [clause for clause, _ in _marked_clauses(text)]
 
 
+# 絵の内容にならない絵文字。顔・手ぶり・ハート・音符・きらめき・囲み文字・ボタンや図形の記号。頼む言い方に添える飾りとして使われる。
+_DECORATIVE = re.compile("[\U0001F600-\U0001F64F\U0001F910-\U0001F92F\U0001F970-\U0001F97A\U0001F9D0\U0001FAE0-\U0001FAE8"  # 顔
+                         "\U0001F440-\U0001F450\U0001F4AA\U0001F590-\U0001F596\U0001F90C-\U0001F90F\U0001FAF0-\U0001FAF8"  # 手ぶり
+                         "\U0001F493-\U0001F49F\U0001F5A4\U0001F9E1\U0001FA75-\U0001FA77"  # ハート
+                         "\U0001F31F\U0001F3B5\U0001F3B6\U0001F4A2\U0001F4AB-\U0001F4AD\U0001F4AF"  # きらめき・音符・吹き出し
+                         "\U0001F100-\U0001F1E5\U0001F200-\U0001F251\U0001F500-\U0001F524\U0001F532-\U0001F53D"
+                         "\U0001F780-\U0001F7FF]")  # 囲み文字・ボタン・図形
+# BMP の記号（★ ♪ © ✨ ☆ ♡ →）は飾りとして読む。物や天気の絵になっている字だけを、絵の内容として読む。
+_BMP_PICTURES = frozenset("☀☁☂☃☄☔☕☘⚡⚽⚾⛄⛅⛰⛱⛲⛳⛴⛵⛺✈❄")
+
+
+def _is_picture(char):
+    """絵の内容になる絵文字か（🐈、🌸、⛄）。"""
+    if char < "\U0001F000":
+        return char in _BMP_PICTURES
+    return unicodedata.category(char) == "So" and not _DECORATIVE.match(char)
+
+
 def picture_clauses(text):
-    """絵文字などの記号だけが残る句の一覧。訳す句が無い指示（🐈 4秒）で、絵文字をそのまま渡すために使う。"""
-    return [clause for clause, _ in _marked_clauses(text, lambda c: unicodedata.category(c) == "So")]
+    """物や生き物の絵文字が残る句の一覧。訳す句が無い指示（🐈 4秒）で、絵文字をそのまま渡すために使う。
+
+    飾りの記号や絵文字だけの句（✨、★、👍）は拾わない。拾うと、頼む言い方に添えた記号 1 つを指示にして作り始める。
+    """
+    return [clause for clause, _ in _marked_clauses(text, _is_picture)]
 
 
 # 句の終わりが助詞・て形なら、次の句と同じ述語に掛かる（犬が、川沿いの道を、走る）。
@@ -284,9 +336,15 @@ _HAS_LETTER = re.compile(r"[A-Za-z]")
 _SETTING_LIKE = re.compile(r"fps|\d\s*(?:sec|seconds?|frames?)\b", re.IGNORECASE)
 # 「X風」「X調」。X は英字の並びか、2 字以上の漢字・カタカナの語（水彩画、サイバーパンク、手持ちカメラ）。
 # 強風・台風・色調・体調は X が 1 字なので当たらない。X が 2 字以上で画風でない語は _NOT_STYLE で外す。
-_STYLE_SUFFIX = re.compile(r"(?P<x>[A-Za-z][A-Za-z0-9 '&\-]*[A-Za-z0-9]|[一-鿿々ァ-ヶー]{2,})\s*(?P<s>風|調)"
+# X の長さには上限を付ける。上限が無いと、区切りの無い長い入力で、当て直す回数が字数の 2 乗になる。
+# 書き直すのは「風」「調」の所だけなので、X が上限より長くても結果は変わらない。
+_STYLE_SUFFIX = re.compile(r"(?P<x>[A-Za-z][A-Za-z0-9 '&\-]{0,40}[A-Za-z0-9]|[一-鿿々ァ-ヶー]{2,20})\s*(?P<s>風|調)"
                            r"(?=の|な|に|で|$|[、。，,\s])")
-_NOT_STYLE = ("季節風", "偏西風", "貿易風", "失調", "不協調")
+# 風の名前と、調子・音楽の語。前に語が付いても画風ではない（大型台風、絶好調、命令口調、ハ長調、白基調）。
+# 画風の語の終わりと重なる語（画風、家風、海風、語調、曲調）は入れない。漫画風、古民家風、地中海風、物語調、歌謡曲調が書き直せなくなる。
+_NOT_STYLE = ("ビル風", "季節風", "偏西風", "偏東風", "貿易風", "太陽風", "海陸風", "型台風", "大台風", "屏風", "強風", "暴風", "突風",
+              "烈風", "疾風", "旋風", "潮風",
+              "好調", "不調", "順調", "快調", "低調", "協調", "失調", "空調", "口調", "基調", "長調", "短調", "色調")
 
 
 def style_suffix(text):
@@ -306,23 +364,32 @@ def restore_ascii(source, translated):
     """原文の英字の並びが訳に残っていなければ、訳の後ろに読点で足す。
 
     翻訳モデルは、日本語にまじった英語の語（作品名、撮り方の語）を落としたり、別の語に変えたりする。
-    空白と - の違い、大文字と小文字の違い、語の順（in the style of Studio Ghibli）は見ない。
+    空白と - と . の違い、大文字と小文字の違い、複数形、語の順（in the style of Studio Ghibli）は見ない。
+    語の途中に同じ字の並びがあるだけの物（Tokyo に対する Tokyoo）は、残っているとは見ない。綴りが崩れた語を見逃すため。
     設定の書き方に見える並び（60fps、fps:60）は足さない。
     """
-    def flat(value):
-        return re.sub(r"[\s\-]+", "", value.lower())
+    def found(run, text):
+        letters = re.sub(r"[\s\-.]+", "", run.lower())
+        pattern = r"[\s\-.]*".join(map(re.escape, letters))
+        return bool(re.search(rf"(?<![a-z0-9]){pattern}(?:'?s|es)?(?![a-z0-9])", text.lower()))
 
-    def kept(run):
-        return flat(run) in flat(translated) or all(word in translated.lower() for word in run.lower().split())
-
-    runs = [match.group(0) for match in _ASCII_RUN.finditer(source)]
-    missing = [run for run in runs if _HAS_LETTER.search(run) and not _SETTING_LIKE.search(run) and not kept(run)]
-    return ", ".join([translated.rstrip(". "), *missing]) if missing else translated
+    result = translated
+    for match in _ASCII_RUN.finditer(source):
+        run = match.group(0)
+        if not _HAS_LETTER.search(run) or _SETTING_LIKE.search(run):
+            continue
+        # 足した語もふくめて見る。同じ語を 2 回足さない（Tokyo Tower を足したあとの Tokyo）。
+        if not found(run, result) and not all(found(word, result) for word in run.split()):
+            result = f"{result.rstrip('. ')}, {run}"
+    return result
 
 
 # 翻訳モデルが文の頭に補う主語と、物を指すだけの言い出し。動画モデルには、指示に無い人物として伝わる。
 _PRONOUN = re.compile(r"^(?:(?:Then|And|So|Now),?\s+)?(?:I|We|You|i|we|you)(?:'m|'re|'ll|'ve|'d| am| are| will| have| would)?\s+"
                       r"(?:(?:gonna|going to)\s+)?|^(?:It is|It's|This is|There is|There's|There are)\s+")
+# 指示に英語で書いてある I・We・You（I love you と書いた手紙）。絵に入れたい文字や歌詞なので、補われた主語として落とさない。
+# 英字の語の一部（AI、Weekly）は当てない。
+_WRITTEN_PRONOUN = re.compile(r"(?<![A-Za-z0-9'])(?:I|We|You)(?![A-Za-z0-9])", re.IGNORECASE)
 
 
 def drop_pronoun(translated):
@@ -427,7 +494,8 @@ def translate(text):
             return logits - (peak + np.log(np.exp(logits - peak).sum()))
         result = beam_search(step, vocab["<pad>"], vocab["</s>"])
         translated = target.decode([tokens[i] for i in result]).strip()
-        return drop_pronoun(restore_ascii(prepared, translated))
+        translated = restore_ascii(prepared, translated)
+        return translated if _WRITTEN_PRONOUN.search(prepared) else drop_pronoun(translated)
 
     translated = join_clauses(fixed or one(unit) for unit, fixed in units)
     if not translated:
@@ -537,7 +605,12 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     pipe = pipeline.from_pretrained(model, vae=vae, torch_dtype=torch.bfloat16,
                                     use_safetensors=True, **local)
     pipe.enable_model_cpu_offload()
-    pipe.vae.enable_tiling()
+    # MOVIEMAKER_WAN には Wan 2.2 のモデルの場所も指定できるので、VAE の種類に合うタイル処理を選ぶ。
+    try:
+        from wan_idle import RETRY, enable_tiling
+    except ImportError:
+        from moviemaker.wan_idle import RETRY, enable_tiling
+    enable_tiling(pipe.vae, lambda: stage("動画生成", RETRY))
     pipe.set_progress_bar_config(disable=True)
     def step(_pipe, i, t, args):
         stage("動画生成", f"{i + 1} / 30 ステップ")
