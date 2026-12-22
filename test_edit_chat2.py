@@ -3,8 +3,14 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from dataclasses import replace
 import unittest
-from moviemaker.chat_commands import edit_movie
+import tempfile
+from pathlib import Path
+from PySide6.QtCore import QSettings
+from moviemaker.chat import studio_command
+from moviemaker.chat_commands import edit_movie, edit_reading, has_edit_word, is_edit_request, NO_MUSIC, PICK_MUSIC
 from moviemaker.cutting import Movie, Clip
+from moviemaker.desktop import create_application, Editor
+from moviemaker.studio import Studio
 
 
 PLAIN = Clip("a.mp4",5000,5000,True)
@@ -96,6 +102,107 @@ class SeveralClipsTests(unittest.TestCase):
         # どの番号の指示も読めない文は、今までどおり、読み取れなかった文として扱う（相談に回る）。
         with self.assertRaisesRegex(ValueError,"^変更できませんでした"):
             edit_movie(self.movie,0,"1番を2番の後ろに")
+
+
+class MusicTests(unittest.TestCase):
+    def setUp(self):
+        self.movie = Movie((PLAIN,PLAIN),music="song.wav",level=40)
+
+    def test_request_about_the_music_changes_the_music_not_the_clip_volume(self):
+        for text,music,level in (
+                ("BGMを消して","",40),
+                ("bgmを消して","",40),
+                ("BGMを外して","",40),
+                ("BGMなし","",40),
+                ("BGMをオフ","",40),
+                ("BGMをミュート","",40),
+                ("BGMはいらない","",40),
+                ("音楽を消して","",40),
+                ("BGMを下げて","song.wav",30),
+                ("BGMを小さくして","song.wav",30),
+                ("BGMをもう少し下げて","song.wav",30),
+                ("BGMの音量を下げて","song.wav",30),
+                ("音楽を小さく","song.wav",30),
+                ("BGMを上げて","song.wav",50),
+                ("BGMを20下げて","song.wav",20),
+                ("BGMの音量を半分に","song.wav",20),
+                ("BGMを半分に","song.wav",20),
+                ("BGMを2倍","song.wav",80),
+                ("BGMの音量を15に","song.wav",15),
+                ("BGM音量70%","song.wav",70)):
+            with self.subTest(text):
+                movie,row = edit_movie(self.movie,1,text)
+                self.assertEqual((movie.music,movie.level),(music,level))
+                self.assertEqual(movie.clips,self.movie.clips)
+                self.assertEqual(row,1)
+
+    def test_other_requests_in_the_same_sentence_are_still_applied(self):
+        movie,_ = edit_movie(self.movie,0,"BGMを消して明るく")
+        self.assertEqual((movie.music,[c.brightness for c in movie.clips]),("",[5,0]))
+        movie,_ = edit_movie(self.movie,0,"BGMを下げて、音量を上げて")
+        self.assertEqual((movie.level,[c.volume for c in movie.clips]),(30,[110,100]))
+        movie,_ = edit_movie(self.movie,0,"字幕「BGMを消して」")
+        self.assertEqual((movie.music,movie.clips[0].caption),("song.wav","BGMを消して"))
+        # クリップの音量の頼みは、今までどおりクリップに掛かる。
+        movie,_ = edit_movie(self.movie,0,"音量を下げて")
+        self.assertEqual((movie.level,movie.clips[0].volume),(40,90))
+
+    def test_request_that_cannot_be_applied_changes_nothing_and_says_what_can_be_done(self):
+        silent = Movie((PLAIN,))
+        for text in ("BGMを消して","BGMを下げて","BGMの音量を半分に","BGMをミュート","音楽を消して"):
+            with self.subTest(text), self.assertRaises(ValueError) as caught:
+                edit_movie(silent,0,text)
+            self.assertEqual(str(caught.exception),NO_MUSIC)
+        for text in ("BGMを入れて","BGMを追加して","BGMを変えて","BGMあり"):
+            with self.subTest(text), self.assertRaises(ValueError) as caught:
+                edit_movie(silent,0,text)
+            self.assertEqual(str(caught.exception),PICK_MUSIC)
+        with self.assertRaisesRegex(ValueError,"BGM の音量は 0〜100 で指定してください。"):
+            edit_movie(self.movie,0,"BGMを3倍")
+        # 今の様子を言う文は、頼みとして読まない。
+        with self.assertRaisesRegex(ValueError,"^変更できませんでした"):
+            edit_movie(self.movie,0,"BGMが大きい")
+
+    def test_entrance_reads_a_request_about_the_music_as_an_edit(self):
+        for text in ("BGMを消して","BGMを下げて","BGMの音量を半分に","ＢＧＭを消して","bgmを消して","BGMを小さくして",
+                     "BGMをもう少し下げてください","音楽を消して","音楽を下げて","BGMなし"):
+            with self.subTest(edit=text):
+                self.assertEqual(edit_reading(text),"exact")
+        for text in ("BGMが流れるカフェ","静かなBGMが流れるバーのカウンター","音楽に合わせて踊る少女","音楽を消して眠る子ども",
+                     "BGMを消して静まり返る店内","ラジオの音楽を下げて窓の外を見る老人","音楽が大きくなるにつれて盛り上がる会場",
+                     "明るい音楽","静かなBGM","暗い森のBGM","音楽が流れる","BGMが小さく流れる本屋","音楽を流して","カフェのBGM"):
+            with self.subTest(scene=text):
+                self.assertFalse(is_edit_request(text))
+                # 情景の文に、前の動画の直し方の案内を出さない。
+                self.assertFalse(has_edit_word(text))
+
+
+class MusicReplyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def test_reply_names_the_music_setting_and_the_panel_follows(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        settings = QSettings(str(Path(temp.name)/"app.ini"),QSettings.IniFormat)
+        editor = Editor(settings)
+        self.addCleanup(editor.deleteLater)
+        s = Studio(settings,editor)
+        self.addCleanup(s.deleteLater)
+        s.commit(Movie((PLAIN,PLAIN),music=str(Path(temp.name)/"song.wav"),level=40),0)
+        self.assertEqual(studio_command(s,"BGMを下げて"),"BGM 音量 30%")
+        self.assertEqual((s.movie.level,s.level.value(),s.movie.clips[0].volume),(30,30,100))
+        self.assertEqual(studio_command(s,"BGMを消して、1番を明るく"),"BGM なし\n1番  明るさ 5%")
+        self.assertEqual((s.movie.music,s.track.text()),("","未選択"))
+        with self.assertRaises(ValueError) as caught:
+            studio_command(s,"BGMを下げて")
+        self.assertEqual(str(caught.exception),NO_MUSIC)
+        self.assertEqual(s.movie.clips[0].volume,100)
+        studio_command(s,"元に戻す")
+        self.assertTrue(s.movie.music.endswith("song.wav"))
+        # 全角で書いた文と、空白の入った文も、同じに読む。
+        self.assertEqual(studio_command(s,"ＢＧＭ の音量を 半分に"),"BGM 音量 15%")
 
 
 if __name__ == "__main__":

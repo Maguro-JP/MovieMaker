@@ -259,8 +259,59 @@ def _edit_numbered(movie, first, plan):
     return replace(movie,clips=clips),first
 
 
+# BGM は、クリップではなく動画全体の設定。編集画面の「BGM」の「外す」と「BGM 音量」と同じ物を変える。
+# クリップの音量として読むと、頼まれていない動画の音が変わるので、BGM の語に続く頼みはここで読み切る。
+_MUSIC = re.compile('「[^」]*」|"[^"]*"|((?:BGM|音楽)(?:の?(?:音量|音|ボリューム))?(?:を|は|も(?!う|っと)|が|:|に|だけ)*)',re.I)
+_MUSIC_OFF = ("(?:いら(?:ない|ん)|要ら(?:ない|ん)|不要|やめ|止め|とめ|なし|無し|外し|外す|オフ|off|解除|削除|消(?!さ)"
+              "|ミュート|無音|なくし|無くし|なくす|無くす)")
+_MUSIC_PICK = "(?:入れ|いれ|追加|付け|つけ|足し|選|変え|変更|替え|差し替え|かけ|あり|オン)"
+_MUSIC_RAISE = _RAISE+("大きめ",)
+_MUSIC_MOVE = "("+"|".join(_MUSIC_RAISE+("下げ","弱く","小さく","低く","小さめ","控えめ","絞っ","落とし","抑え"))+")(?!すぎ|過ぎ)"
+_SOFTLY = "(?:もっと|もう少し|もうちょっと|少し|すこし|ちょっと|ちょい|かなり|さらに|だいぶ|ぐっと)?(?:だけ)?"
+NO_MUSIC = "BGM は入っていません。何も変更していません。動画そのものの音を変えるときは、「音量を下げて」「音を消して」と送ってください。"
+PICK_MUSIC = "BGM の音楽は、編集画面の右にある「BGM」の「音楽を選ぶ…」から選んでください。"
+
+
+def edit_music(movie, text):
+    """BGM への頼み（BGMを消して、BGMを下げて、BGMの音量を半分に）を読み、(変えた Movie, その頼みを外した文) を返す。
+
+    BGM への頼みが無い文は None。BGM が入っていない動画では、何も変えずに、動画そのものの音の変え方を伝える。
+    """
+    m = next((m for m in _MUSIC.finditer(text) if m.group(1)),None)
+    if not m:
+        return None
+    tail = text[m.end():]
+    level = None
+    if act := re.match(_MUSIC_OFF,tail,re.I):
+        pass
+    elif act := re.match(r"(?:(\d+(?:\.\d+)?)?倍(?!速)|半分)",tail):
+        level = round(movie.level*(.5 if act.group().endswith("半分") else float(act.group(1) or 2)))
+    elif act := re.match(r"[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?"+_MUSIC_MOVE,tail):
+        level = movie.level+(int(act.group(1)) if act.group(2) in _MUSIC_RAISE else -int(act.group(1)))
+    elif act := re.match(r"([+-]?\d+)%?",tail):
+        level = int(act.group(1))
+    elif act := re.match(_SOFTLY+_MUSIC_MOVE,tail):
+        level = movie.level+(10 if act.group(1) in _MUSIC_RAISE else -10)
+    elif re.match(_SOFTLY+_MUSIC_PICK,tail):
+        raise ValueError(PICK_MUSIC)
+    else:
+        return None
+    if not movie.music:
+        raise ValueError(NO_MUSIC)
+    changed = replace(movie,music="") if level is None else replace(movie,level=bounded(level,0,100,"BGM の音量"))
+    return changed,text[:m.start()]+"、"+tail[act.end():]
+
+
 def edit_movie(movie, row, text):
     text = _short_numbers(text)
+    if music := edit_music(movie,text):
+        # 同じ文のほかの頼み（BGMを消して明るく）も掛ける。ほかに頼みが無ければ、BGM だけを変える。
+        try:
+            return edit_movie(music[0],row,music[1])
+        except ValueError as exc:
+            if not str(exc).startswith("変更できませんでした"):
+                raise
+            return music[0],row
     command = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
     all_clips = bool(re.search("全部|全体|すべて|全クリップ",command))
     numbered = None if all_clips else _numbered(text)
@@ -397,7 +448,7 @@ _EDIT_PARTICLE = (
 # 長い語から先に試す（「カット目」を「カット」と「目」に分けない）。文末に付く「ね・よ・か・な・ー」などは、
 # 句の終わりにあるときだけ取り除く（文の途中の「かに」「なか」を、助詞の並びとして消さない）。
 _EDIT_WORD = re.compile("|".join(map(re.escape,sorted(
-    _EDIT_CORE+_EDIT_TARGET+_EDIT_VALUE+_EDIT_DEGREE+_EDIT_VERB+_EDIT_PARTICLE,key=len,reverse=True)))
+    _EDIT_CORE+_EDIT_TARGET+_EDIT_VALUE+_EDIT_DEGREE+_EDIT_VERB+_EDIT_PARTICLE+("bgm","音楽"),key=len,reverse=True)))
     + r"|[\W_]|\d(?:つ(?!目))?|[ねよかなわーw](?=[ねよかなわーw]*(?:\W|$))")
 # 対象の名詞で終わる句（「分割した画面」「モノクロの映像」）は、絵の説明であって、指示ではない。
 _EDIT_SUBJECT = ("動画","映像","画面","背景","顔","クリップ","素材")
@@ -445,7 +496,10 @@ _LOOK = frozenset(("モノクロ","白黒","セピア","鮮やか","ぼかし","
 _ASK_LOOK = frozenset(("モノクロ","白黒","セピア","ぼかし","反転","シャープ","クロスフェード","フェード"))
 # 値を持つ項目。あとに一覧に無い短い値（右上、赤、太く）が続いてもよい。
 _SETTING = frozenset(("明るさ","彩度","コントラスト","音量","字幕","速度","スピード"))
-_CORE = frozenset(_EDIT_CORE)
+# BGM への頼み（BGMを消して、BGMを下げて）も、前の動画の編集として読む。情景の文（BGMが流れるカフェ）に
+# 前の動画の直し方の案内を出さないよう、has_edit_word が探す語（_CORE_WORD）には入れない。
+_MUSIC_WORDS = ("BGM","bgm","音楽")
+_CORE = frozenset(_EDIT_CORE+_MUSIC_WORDS)
 _CORE_WORD = re.compile("|".join(map(re.escape,_EDIT_CORE)))
 _VERB = frozenset(_EDIT_VERB)
 # 一覧に無い短い値のあとに続いてよい語（右「上に」、青「色に」、30「くらいに」）
@@ -592,7 +646,7 @@ def edit_reading(text):
     found,known = _words(t)
     if not _CORE.intersection(w for _,_,w in found) or _SHIFT.search(t):
         return ""
-    if sum(known) == len(t) and not any(clause.endswith(_EDIT_SUBJECT) for clause in re.split("[、。,!?]",t)):
+    if sum(known) == len(t) and not any(clause.endswith(_EDIT_SUBJECT+_MUSIC_WORDS) for clause in re.split("[、。,!?]",t)):
         clause = max(t.rfind("、"),t.rfind("。"))+1
         if not (_subject_is_told(t,found,clause) and _DESCRIBED.search(re.sub(r"\W+$","",t))):
             return "exact"

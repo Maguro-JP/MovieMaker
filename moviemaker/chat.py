@@ -322,6 +322,11 @@ def studio_command(s, raw):
             return f"{value:.2f}秒"
         return str(value or "なし") if isinstance(value,str) else str(value)+("倍" if key=="speed" else "%")
     changed = []
+    # BGM は動画全体の設定なので、クリップの番号を付けずに伝える。
+    if before.music != movie.music:
+        changed.append("BGM "+(Path(movie.music).name or "なし"))
+    if before.level != movie.level:
+        changed.append(f"BGM 音量 {movie.level}%")
     for i,(a,b) in enumerate(zip(before.clips,movie.clips)):
         diff = [title+" "+show(key,getattr(b,key)) for key,title in labels.items()
                 if getattr(a,key)!=getattr(b,key)]
