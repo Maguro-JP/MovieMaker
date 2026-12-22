@@ -160,6 +160,30 @@ class ClauseTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(generate_ai.content_clauses(text), [text])
 
+    def test_scene_verbs_after_a_gap_or_a_comma_are_kept(self):
+        # 目的語と秒数の間に空白や読点があっても、動作の主や手段のある句の「作って」「設定して」は、情景の動詞。
+        for text, expected in (
+                ("粘土で犬を 5秒で作って", ["粘土で犬を作って"]),
+                ("シェフがオムレツを 30秒で作って、皿に盛る", ["シェフがオムレツを作って", "皿に盛る"]),
+                ("シェフがパスタを、60秒で作って", ["シェフがパスタを", "作って"]),
+                ("少年がタイマーを 3秒に設定して", ["少年がタイマーを 3秒に設定して"]),
+                ("少女がタイマーを、3秒にして、待つ", ["少女がタイマーを", "3秒にして", "待つ"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+        # 目的語だけに続く物、動画を受ける物、文をまたぐ物は、動画そのものを作る・設定する頼み方。
+        for text, expected in (
+                ("桜の花びらを 4秒で作って", ["桜の花びらを"]),
+                ("桜の花びらを、4秒で作って", ["桜の花びらを"]),
+                ("猫が歩く動画を 4秒で作って", ["猫が歩く動画を"]),
+                ("猫が歩く動画を、4秒で作って", ["猫が歩く動画を"]),
+                ("シェフがパスタを運ぶ、60秒で作って", ["シェフがパスタを運ぶ"]),
+                ("シェフがパスタを。60秒で作って", ["シェフがパスタを"]),
+                ("猫が歩く、4秒にして", ["猫が歩く"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+
     def test_more_request_words_and_degree_words_are_removed(self):
         for tail in ("5秒でよろしく", "5秒でよろしくお願いします", "5秒がいい", "5秒がいいです", "5秒がいいな", "5秒でいいです",
                      "5秒希望", "5秒を希望します", "5秒でほしい", "5秒の動画がほしい", "5秒の動画が欲しいです", "5秒の動画をください",

@@ -111,9 +111,14 @@ _ARGUMENT_MARKS = ("を", "が", "は", "も")  # 主語や目的語の終わり
 # この語を受ける「N秒で作って」「N秒にして」は、動画そのものを作る・設定する言い方。
 _VIDEO_WORDS = (*(noun + mark for noun in ("動画", "映像", "ムービー", "アニメ", "長さ", "尺") for mark in "をは"),
                 "様子を", "ところを", "シーンを", "場面を", "のを")
+# 空白か読点をはさんで「N秒で作って」に続く語が、情景の動詞の目的語と読める形。動作の主か手段がある（シェフがパスタを、粘土で犬を）。
+# 目的語だけの物（桜の花びらを 4秒で作って）は、チャットが長さを受け取る書き方なので、動画を作る頼み方として読む。
+_ACTED_OBJECT = re.compile(r"[がはで].*[をがはも]$")
 # 句の区切り。数字の間の . , ．（1.5倍）と、英字と「空白＋英字」の間の半角の . ,（Mt. Fuji）では区切らない。
 # 「猫が歩く, cinematic」は区切る。日本語と英語を 1 句で訳すと、英語の語が消えるため。
 _CLAUSE_BREAK = re.compile(r"(?:[、。，;；！!？?\n]|(?!(?<=\d)[.,．]\d)(?!(?<=[A-Za-z])[.,] +[A-Za-z])[.,．])+")
+_CLAUSE_SPLIT = re.compile(f"({_CLAUSE_BREAK.pattern})")  # 区切りの字も取り出す形
+_COMMAS = "、，,"  # 文の途中の区切り。これだけで区切られた句は、同じ文の続き
 
 
 # 訳し分けが決まっている短い語。翻訳モデルは 1 語だけの句を取り違えやすい。
@@ -130,8 +135,8 @@ def split_clauses(text):
     return [part.strip() for part in _CLAUSE_BREAK.split(text) if part.strip()]
 
 
-def strip_settings(clause):
-    """句から設定の語を外す。
+def strip_settings(clause, before=""):
+    """句から設定の語を外す。before は、読点だけをはさんだ前の句（無ければ空）。
 
     外すのは、句の端か、空白などで区切られた所にある設定の語（猫が歩く 4秒、4秒 猫が歩く、猫が歩く4秒）。
     後ろに語が直に続くもの（10秒数える子供）と、数量を受ける語に続くもの（残り10秒、発射まで10秒）は、絵の内容なので残す。
@@ -175,8 +180,10 @@ def strip_settings(clause):
             closed, right = True, size
         elif kind in ("making", "adjusting") and right == end:
             word = match.group()
-            if (opened or "の動画" in word or "の映像" in word or before_label(left) < left
-                    or clause.endswith(_VIDEO_WORDS, 0, left) or not clause.endswith(_ARGUMENT_MARKS, 0, left)):
+            head = clause[:left] if left else before  # 動詞が受ける語。句の頭の設定の語は、前の句を受ける
+            if ("の動画" in word or "の映像" in word or before_label(left) < left
+                    or head.endswith(_VIDEO_WORDS) or not head.endswith(_ARGUMENT_MARKS)
+                    or (opened and not _ACTED_OBJECT.search(head))):
                 closed, right = True, size
             elif kind == "adjusting":
                 continue  # 数字が絵の内容（タイマーを3秒に設定して）
@@ -196,10 +203,24 @@ def strip_settings(clause):
     return " ".join(part for part in (*kept, clause[done:]) if part)
 
 
+def _marked_clauses(text):
+    """(句, 前の句と読点だけで区切られているか) の一覧。設定の語を外し、訳すものが残らない句は飛ばす。"""
+    pieces = _CLAUSE_SPLIT.split(_BRACKETED_SETTINGS.sub(" ", text))
+    marked, comma_only = [], True
+    for index, piece in enumerate(pieces[::2]):
+        if index and pieces[2 * index - 1].strip(_COMMAS):
+            comma_only = False  # 句点・改行など、文の終わり
+        joined = comma_only and bool(marked)
+        clause = strip_settings(piece.strip(), marked[-1][0] if joined else "")
+        if any(c.isalnum() for c in clause):
+            marked.append((clause, joined))
+            comma_only = True
+    return marked
+
+
 def content_clauses(text):
     """訳す句の一覧。設定の語を外し、訳すものが残らない句（設定の語だけ、絵文字だけ）は飛ばす。"""
-    clauses = (strip_settings(clause) for clause in split_clauses(_BRACKETED_SETTINGS.sub(" ", text)))
-    return [clause for clause in clauses if any(c.isalnum() for c in clause)]
+    return [clause for clause, _ in _marked_clauses(text)]
 
 
 def join_clauses(parts):
