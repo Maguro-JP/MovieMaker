@@ -465,5 +465,76 @@ class LaterVersionItemsTest(EditorCase):
             load_project(dest)
 
 
+class OpenNoticeTest(EditorCase):
+    """プロジェクトを開いたときの知らせを、幅 1100 の窓で最後まで読める。"""
+
+    REQUEST = {"prompt": "海", "source": None, "seconds": 4, "fps": 24, "size": [640, 360], "crf": 18,
+               "engine": "vace", "seed": 41, "motion": 0.55, "density": 4, "anchor": False, "plan": None,
+               "reference": "素材/立ち絵_正面_最終版.png", "model_path": "", "model_profile": "", "stabilize": False}
+
+    def setUp(self):
+        super().setUp()
+        self.w.resize(1100, 700)
+        self.app.processEvents()
+        # 利用者のフォルダーによくある深さの場所に、プロジェクトを置く。
+        self.deep = self.root / "Users" / "yamada" / "Documents" / "MovieMaker" / "プロジェクト" / \
+            "2026年12月の作品" / "海辺のボールの動画（依頼主に見せる版）" / "書き出しの前の作業用のフォルダー"
+        self.deep.mkdir(parents=True)
+
+    def _open(self, **items):
+        dest = self.deep / "作品.json"
+        dest.write_text(json.dumps({"frames": [], "fps": 24, "segments": [], **items}, ensure_ascii=False),
+                        encoding="utf-8")
+        self.w.load_from(str(dest))
+        self.app.processEvents()
+        bar = self.w.statusBar()
+        message = bar.currentMessage()
+        # 状態の欄は、収まらない文を右端で切る。欄の幅に収まっていることを確かめる。
+        self.assertLessEqual(bar.fontMetrics().horizontalAdvance(message), bar.width() - 20, message)
+        # 知らせの窓は、閉じると無くなる。残した窓は、編集画面を閉じるときに一緒に閉じる。
+        return message, [box for box in self.w.findChildren(QMessageBox) if box.isVisible()]
+
+    def test_one_notice_shows_the_file_name_first_in_the_status_bar(self):
+        message, boxes = self._open(last_video="書き出し/海辺のボール_第2案.mp4")
+        self.assertEqual(boxes, [])
+        self.assertTrue(message.startswith("作成した動画が見つかりません: 海辺のボール_第2案.mp4（場所: "), message)
+        self.assertTrue(message.endswith("書き出し）"), message)
+
+    def test_short_place_is_shown_whole(self):
+        dest = self.root / "作品.json"
+        dest.write_text(json.dumps({"frames": [], "fps": 24, "segments": [], "last_video": "b.mp4"}), encoding="utf-8")
+        self.w.load_from(str(dest))
+        self.assertEqual(self.w.statusBar().currentMessage(), f"作成した動画が見つかりません: b.mp4（場所: {self.root}）")
+
+    def test_two_or_three_notices_are_listed_in_a_window(self):
+        for count, items in ((2, {}), (3, {"future_item": 1})):
+            with self.subTest(count=count):
+                message, boxes = self._open(last_video="書き出し/海辺のボール_第2案.mp4",
+                                            last_request=self.REQUEST, **items)
+                self.assertIn(f"{count} 件", message)
+                self.assertEqual(len(boxes), 1)
+                lines = boxes[0].text().split("\n")
+                heads = [line for line in lines if line.startswith("・")]
+                self.assertEqual(len(heads), count, lines)
+                self.assertIn("・作成した動画が見つかりません: 海辺のボール_第2案.mp4", heads)
+                self.assertIn("・資料絵が見つかりません: 立ち絵_正面_最終版.png", heads)
+                if count == 3:
+                    self.assertIn("・この版では使わない項目があります（保存しても残ります）: future_item", heads)
+                # 窓は、幅 1100 の窓からはみ出さない。
+                self.assertLessEqual(boxes[0].sizeHint().width(), 1100)
+                boxes[0].close()
+
+    def test_notice_window_does_not_stop_the_opening(self):
+        """知らせの窓が出ていても、開く処理は最後まで進む（窓を閉じるまで待たない）。"""
+        self._open(last_video="無い.mp4", last_illustration="無い.png")
+        self.assertEqual(self.w.project_path, str(self.deep / "作品.json"))
+        self.assertFalse(self.w.dirty)
+
+    def test_very_long_name_does_not_run_off_the_status_bar(self):
+        message, boxes = self._open(last_video="長い" * 2500 + ".mp4")
+        self.assertEqual(boxes, [])
+        self.assertTrue(message.startswith("作成した動画が見つかりません: 長い長い"), message[:40])
+
+
 if __name__ == "__main__":
     unittest.main()

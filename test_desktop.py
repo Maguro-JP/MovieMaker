@@ -859,7 +859,8 @@ class TestDesktop(unittest.TestCase):
         self.assertEqual(other.last_video, "")
         self.assertTrue(other._created_preview.isNull())
         self.assertIn("見つかりません", other.statusBar().currentMessage())
-        self.assertIn(video, other.statusBar().currentMessage())
+        # 知らせは、ファイル名を先に、フォルダーを後ろに書く（長い場所でファイル名が隠れないように）。
+        self.assertIn(f"{Path(video).name}（場所: {Path(video).parent}）", other.statusBar().currentMessage())
         # 動画の無い間に保存し直しても、場所と指示は失わない。
         other.save_to(dest)
         saved = load_project(dest, allow_incomplete=True)
@@ -902,8 +903,11 @@ class TestDesktop(unittest.TestCase):
         self.assertEqual(other.paths, self.paths[:1])
         self.assertEqual(other.last_video, str(video))
         self.assertFalse(hasattr(other, "last_request"))
-        self.assertIn("future", other.statusBar().currentMessage())
-        self.assertIn("指示", other.statusBar().currentMessage())
+        # 知らせが 2 つ以上のときは、状態の欄に件数を出し、窓に 1 つずつ出す。
+        self.assertIn("2 件", other.statusBar().currentMessage())
+        notice = other.findChild(QMessageBox).text()
+        self.assertIn("future", notice)
+        self.assertIn("指示", notice)
 
     def test_settings_only_project_is_saved(self):
         """コマも動画も無いプロジェクトも、設定（fps）だけを保存できる。"""
@@ -1101,7 +1105,7 @@ class TestDesktop(unittest.TestCase):
         self.assertEqual(other.last_video, "")
         self.assertTrue(other._created_preview.isNull())
         self.assertIn("作成した動画を読み込めません", other.statusBar().currentMessage())
-        self.assertIn(str(text), other.statusBar().currentMessage())
+        self.assertIn(f"{text.name}（場所: {text.parent}）", other.statusBar().currentMessage())
 
     def test_request_outside_the_ranges_of_the_screen_is_not_restored(self):
         video = self._real_video()
@@ -1133,7 +1137,7 @@ class TestDesktop(unittest.TestCase):
         self.assertEqual(other.artwork, "")
         self.assertEqual(other.art_button.text(), "＋ 資料絵を選ぶ")
         self.assertIn("資料絵が見つかりません", other.statusBar().currentMessage())
-        self.assertIn(str(missing), other.statusBar().currentMessage())
+        self.assertIn(f"{missing.name}（場所: {missing.parent}）", other.statusBar().currentMessage())
         # 資料絵の無い間に保存し直しても、指示に書いた場所は失わない。
         other.save_to(dest)
         self.assertEqual(load_project(dest, allow_incomplete=True).last_request["reference"], str(missing))

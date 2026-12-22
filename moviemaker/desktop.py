@@ -1353,12 +1353,12 @@ class Editor(QMainWindow):
         self._created_preview = QPixmap()
         notes = []
         if project.ignored:
-            notes.append(f"この版では使わない項目があります（保存しても残ります）: {', '.join(project.ignored)}")
+            notes.append((f"この版では使わない項目があります（保存しても残ります）: {', '.join(project.ignored)}", ""))
         if project.last_video:
             # os.path.isfile は、長すぎる場所のように OS が断る場合も「無い」と答える。
             if not os.path.isfile(project.last_video):
                 self._lost_video = project.last_video
-                notes.append(f"作成した動画が見つかりません: {project.last_video}")
+                notes.append(self._file_note("作成した動画が見つかりません", project.last_video))
             else:
                 png = first_frame_png(project.last_video)
                 # 1 枚も取り出せないファイルは、動画として扱わない（ffmpeg が無く確かめられないときは通す）。
@@ -1366,12 +1366,12 @@ class Editor(QMainWindow):
                     self.last_video = project.last_video
                     self._created_preview.loadFromData(png)
                 else:
-                    notes.append(f"作成した動画を読み込めません: {project.last_video}")
+                    notes.append(self._file_note("作成した動画を読み込めません", project.last_video))
             if project.last_request:
                 try:
                     note = self._restore_request(_request_from_record(project.last_request, project.last_video))
                 except ValueError:
-                    note = "動画の指示は読み取れませんでした。"
+                    note = ("動画の指示は読み取れませんでした。", "")
                 if note:
                     notes.append(note)
             elif project.last_illustration:
@@ -1379,10 +1379,55 @@ class Editor(QMainWindow):
                     self.last_illustration = project.last_illustration
                 else:
                     self._lost_art = (project.last_illustration, project.last_video)
-                    notes.append(f"資料絵が見つかりません: {project.last_illustration}")
+                    notes.append(self._file_note("資料絵が見つかりません", project.last_illustration))
         self.chat.refresh()
         if notes:
-            self.statusBar().showMessage("  ".join(notes))
+            self._show_open_notes(notes)
+
+    @staticmethod
+    def _file_note(what, path):
+        """知らせを（文, フォルダー）に分ける。知りたいファイル名を先に置き、長いフォルダーの名前で隠さないため。"""
+        return f"{what}: {os.path.basename(path)}", os.path.dirname(path)
+
+    def _show_open_notes(self, notes):
+        """開いたときの知らせを出す。状態の欄は 1 行で、収まらない文を右端で切るため、収まる形にして出す。
+
+        1 つのときは状態の欄に出し、フォルダーの名前を欄の幅に合わせて途中で省く。
+        2 つ以上のときは 1 行に並べず、窓に 1 つずつ出して、状態の欄には件数を出す。
+        """
+        bar = self.statusBar()
+        metrics = bar.fontMetrics()
+
+        def fitted(text, folder, room):
+            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, room)
+            frame = "（場所: {}）"
+            left = room - metrics.horizontalAdvance(text + frame.format(""))
+            # フォルダーの名前を出す余地がほとんど無いときは、文だけを出す。
+            if not folder or left < 80:
+                return text, ""
+            return text, frame.format(metrics.elidedText(folder, Qt.TextElideMode.ElideMiddle, left))
+
+        if len(notes) == 1:
+            # 欄の右端にある、窓の大きさを変えるつまみの分を空ける。
+            bar.showMessage("".join(fitted(*notes[0], max(bar.width() - 40, 400))))
+            return
+        bar.showMessage(f"プロジェクトを開きました。知らせが {len(notes)} 件あります。")
+        lines = []
+        for text, folder in notes:
+            # 窓では、フォルダーを次の行に分ける。窓が画面より広がらないよう、どちらの行も幅を決めて省く。
+            lines.append("・" + metrics.elidedText(text, Qt.TextElideMode.ElideRight, 640))
+            if folder:
+                lines.append("　場所: " + metrics.elidedText(folder, Qt.TextElideMode.ElideMiddle, 640))
+        box = QMessageBox(QMessageBox.Icon.Information, "プロジェクトを開いたときの知らせ", "\n".join(lines),
+                          QMessageBox.StandardButton.Ok, self)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        # QMessageBox は長い文を既定の幅で折り返し、ファイル名の途中で行が替わる。いちばん長い行が入る幅を確保する。
+        from PySide6.QtWidgets import QSpacerItem
+        widest = max(metrics.horizontalAdvance(line) for line in lines)
+        box.layout().addItem(QSpacerItem(min(widest + 110, 860), 0), box.layout().rowCount(), 0,
+                             1, box.layout().columnCount())
+        # 開く処理を止めずに出す（残りの画面の更新を、窓を閉じるまで待たせない）。
+        box.open()
 
     def _restore_request(self, request):
         from dataclasses import replace
@@ -1396,7 +1441,7 @@ class Editor(QMainWindow):
         self.last_illustration = self.artwork = art
         self.art_button.setText("資料絵  "+Path(self.artwork).name if self.artwork else "＋ 資料絵を選ぶ")
         self.video_draft = request if request.engine in ("wan22", "ltx", "vace") else None
-        return "" if art == request.reference else f"資料絵が見つかりません: {request.reference}"
+        return None if art == request.reference else self._file_note("資料絵が見つかりません", request.reference)
 
     def _snapshot(self):
         return (self.paths.copy(), [Segment(x.seconds, x.transition) for x in self.segments],
