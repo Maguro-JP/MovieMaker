@@ -84,5 +84,41 @@ class KeptPartTests(StudioChatCase):
             self.assertEqual(self.studio.movie.clips,(self.start,))
 
 
+class TakeBackTests(StudioChatCase):
+    def test_taking_back_the_last_change_undoes_one_step(self):
+        s = self.studio
+        for text in ("今のやめて","さっきのはやめて","今のなし","やっぱりやめて","さっきのを取り消して","今のをやめて","さっきのやめて",
+                     "今のは無しで","やっぱやめて","今の取り消して","さっきのなし","今の変更はやめて","やっぱり今のなしにして",
+                     "さっきのを元に戻して","今のやめてください"):
+            with self.subTest(text):
+                self.reset()
+                studio_command(s,"明るくして")
+                studio_command(s,"音量を下げて")
+                self.assertEqual(self.changed(),dict(brightness=25,volume=70))
+                reply = studio_command(s,text)
+                self.assertEqual(self.changed(),dict(brightness=25))
+                self.assertNotIn("変更しない箇所",reply)
+                # 「元に戻す」と同じ扱いなので、「やり直す」で取り消しを戻せる。
+                studio_command(s,"やり直す")
+                self.assertEqual(self.changed(),dict(brightness=25,volume=70))
+
+    def test_nothing_to_take_back_is_said_and_nothing_changes(self):
+        for text in ("今のやめて","さっきのはやめて","今のなし","やっぱりやめて","さっきのを取り消して"):
+            with self.subTest(text):
+                self.reset()
+                self.assertEqual(studio_command(self.studio,text),studio_command(self.studio,"元に戻す"))
+                self.assertEqual(studio_command(self.studio,text),"対象の履歴がありません。")
+                self.assertEqual(self.studio.movie.clips,(self.start,))
+
+    def test_naming_an_item_to_stop_still_removes_that_item(self):
+        for text,expected in (("フェードはやめて",dict(fade=False)),("モノクロはやめて",dict(effect="なし")),
+                              ("今のフェードはやめて",dict(fade=False)),("字幕はなしで",dict(caption=""))):
+            with self.subTest(text):
+                self.reset()
+                studio_command(self.studio,"明るくして")
+                studio_command(self.studio,text)
+                self.assertEqual(self.changed(),dict(brightness=25,**expected))
+
+
 if __name__ == "__main__":
     unittest.main()

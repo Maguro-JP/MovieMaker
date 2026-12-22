@@ -283,6 +283,13 @@ def studio_command(s, raw):
                       for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',raw)))
     if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
         command = s.last_adjustment
+    # 「今のやめて」「さっきのを取り消して」は、「元に戻す」と同じに、直前の変更を 1 段戻す。
+    from .chat_commands import takes_back
+    if takes_back(t):
+        if not s.undo_stack:
+            return "対象の履歴がありません。"
+        s.history(s.undo_stack,s.redo_stack)
+        return studio_context(s)
     # 打ち消しの頼み（暗くするな、上げないで、明るくするのはやめて）は、逆に掛けず、何も変えない。
     # ほかの頼みが続く文（字幕は消さないで明るくして）は、打ち消しの句だけを外して、残りの頼みを読む。
     kept = "変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。"

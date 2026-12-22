@@ -748,6 +748,19 @@ def without_kept(command):
     return rest.strip("、。,!")
 
 
+# 直前の変更を取り消す言い方（今のやめて、さっきのを取り消して、やっぱりやめて）。
+# 「フェードはやめて」「今のフェードはやめて」のように項目を名指しした文は、その項目を外す頼みなので、当てない。
+_TAKE_BACK = re.compile("(?P<lead>(?:(?:やっぱり?|やはり)、?)?(?:(?:今|いま|さっき|さきほど|先ほど|先程|直前)の(?:変更|編集|操作|指示|やつ)?(?:は|を|も)?)?)"
+                        "(?:やめ|止め|なし|無し|取り消し?|取消し?|キャンセル|元に戻|戻)"
+                        "(?:て|で|に|し|す|る|と|い|お|く)*(?:ください|下さい|ほしい|欲しい|お願い(?:します)?)?[。!]*")
+
+
+def takes_back(text):
+    """直前の変更を取り消す頼みか。「やめて」だけの文は、何をやめるのかが分からないので、当てない。"""
+    m = _TAKE_BACK.fullmatch(re.sub(r"\s+","",unicodedata.normalize("NFKC",text)))
+    return bool(m and m["lead"])
+
+
 def is_edit_request(text):
     """Whether the text asks to edit the last video, not to generate a new one."""
     return bool(edit_reading(text))
