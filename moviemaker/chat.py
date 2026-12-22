@@ -7,8 +7,8 @@ from PySide6.QtCore import QObject, Signal, Qt, QProcess
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
-from .chat_commands import edit_movie, match, acting, describe, bounded
-from .ai_movie import ai_python, external_launch, without_bundle_paths
+from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
+from .ai_movie import ai_python, external_launch, without_bundle_paths, NO_AI_PYTHON
 
 
 class Conversation(QObject):
@@ -231,6 +231,9 @@ def propose(studio,original,row,answer):
     return f"{row+1}番に「{command}」を提案します。「それで」で反映、「取消」で破棄できます。"
 
 
+UNREAD_EDIT = "この指示は読み取れませんでした。例：冒頭1秒カット、少し明るく、字幕「こんにちは」、書き出し"
+
+
 def studio_command(s, raw):
     if s.job:
         if normalized(raw) in ("停止","中止","止めて"):
@@ -261,8 +264,8 @@ def studio_command(s, raw):
         return studio_context(s)
     if not s.current():
         raise ValueError("動画を追加してください。")
-    if t in ("試写","再生","プレビュー","書き出し","書き出して"):
-        s.export(not t.startswith("書き"))
+    if t in ("試写","再生","プレビュー") or asks_export(t):
+        s.export(t in ("試写","再生","プレビュー"))
         return "処理状況は編集画面に表示します。"
     if t in ("複製","コピー","貼り付け"):
         {"複製":s.duplicate_clip,"コピー":s.copy_clip,"貼り付け":s.paste_clip}[t]()
@@ -278,7 +281,11 @@ def studio_command(s, raw):
         command = s.last_adjustment
     try:
         intent = re.sub('「[^」]*」|"[^"]*"',"",t)
-        if re.search(r"しないで|変えず|変えない|そのままに",intent):
+        # 打ち消しの頼み（暗くするな、上げないで、明るくするのはやめて）は、逆に掛けず、何も変えない。
+        # 「つないで」「止め絵」と、丁寧に頼む「〜ていただけないでしょうか」「〜できないですか」は、打ち消しではない。
+        # 「モノクロはやめて」のように項目を外す頼みは、編集として読む。
+        if re.search(r"変えず|変えない|そのままに|(?<!つ)ないで(?!しょう|す)|(?:の|こと)(?:(?:は|を|も)?やめ|(?:は|を|も)止め)"
+                     r"|(?:する|上げる|下げる|消す|入れる|付ける|つける|かける|切る|変える|外す)な(?:よ|って)?(?:$|[、。!])",intent):
             raise ValueError("変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。")
         if re.search(r"(暗くて|明るくて|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",intent):
             raise ValueError("変更できませんでした。")
@@ -286,7 +293,13 @@ def studio_command(s, raw):
     except ValueError as exc:
         if not str(exc).startswith("変更できませんでした") or not hasattr(s,"chat_panel"):
             raise
-        s.chat_panel.session.ask(studio_context(s),s)
+        try:
+            s.chat_panel.session.ask(studio_context(s),s)
+        except RuntimeError as missing:
+            if str(missing) != NO_AI_PYTHON:
+                raise
+            # AI に相談できない PC でも、読み取れなかったことと、通る言い方が先に分かるようにする。
+            raise ValueError(UNREAD_EDIT+"\n"+NO_AI_PYTHON) from None
         return "編集内容をローカルAIで確認中です。まだ変更していません。"
     if re.fullmatch("(?:もっと|少し|もう少し)?(明るく|暗く|(?:音量|彩度|コントラスト)を?(?:上げ|下げ)て?)",command):
         s.last_adjustment = command
