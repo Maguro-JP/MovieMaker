@@ -113,5 +113,34 @@ class LongInputTest(_FakeTranslator):
         self.assertEqual(generate_ai.style_suffix("超巨大宇宙戦艦銀河鉄道大冒険活劇浪漫時代絵巻風の街"), "超巨大宇宙戦艦銀河鉄道大冒険活劇浪漫時代絵巻スタイルの街")
 
 
+class StyleWordTest(unittest.TestCase):
+    """「風」「調」で終わる語のうち、画風の語だけを「スタイル」に書き直す。風の名前や調子の語は、そのまま訳に回す。"""
+
+    STYLE = ("アニメ風 水彩画風 油絵風 漫画風 映画風 劇画風 版画風 浮世絵風 水墨画風 絵本風 鉛筆画風 サイバーパンク風 "
+             "スチームパンク風 レトロ風 ゴシック風 ファンタジー風 ドット絵風 ピクセルアート風 中国風 中華風 西洋風 東洋風 "
+             "北欧風 地中海風 関西風 関東風 昭和風 平成風 大正風 江戸時代風 古代風 現代風 未来風 近未来風 古民家風 神社風 "
+             "学校風 舞台風 横浜風 歌舞伎風 時代劇風 特撮風 少女漫画風 少年漫画風 絵画風 写真風 実写風 人形劇風 紙芝居風 "
+             "墨絵風 新聞風 雑誌風 ポスター風 ミニチュア風 ジオラマ風 クレヨン風 パステル風 ネオン風 ホラー風 ノワール風 "
+             "ドキュメンタリー風 ミュージカル風 "
+             "アニメ調 パステル調 セピア調 モノクロ調 レトロ調 水彩調 油絵調 劇画調 漫画調 絵本調 民謡調 演歌調 歌謡曲調 "
+             "物語調 落語調 復古調 ゴシック調 アンティーク調 クラシック調 モダン調 メルヘン調 ファンタジー調 写真調 絵画調").split()
+    NOT_STYLE = ("ビル風 季節風 偏西風 貿易風 太陽風 海陸風 大型台風 超大型台風 巨大台風 金屏風 銀屏風 猛烈強風 暴風 台風 強風 "
+                 "春風 潮風 北風 突風 屏風 古風 和風 洋風 "
+                 "絶好調 絶不調 エンジン不調 業績好調 売上順調 国際協調 不協調 栄養失調 自律神経失調 全館空調 命令口調 "
+                 "演説口調 白基調 黒基調 ハ長調 ト短調 変ロ長調 暖色調 寒色調 体調 色調 順調 協調 口調 長調 短調 単調 強調 空調").split()
+
+    def test_style_words_are_rewritten(self):
+        for word in self.STYLE:
+            for tail in ("の街", "な街", "に描く", "で描く", "", "、街"):
+                with self.subTest(word + tail):
+                    self.assertEqual(generate_ai.style_suffix(word + tail), word[:-1] + "スタイル" + tail)
+
+    def test_words_that_are_not_styles_are_left_as_they_are(self):
+        for word in self.NOT_STYLE:
+            for tail in ("の街", "な街", "に揺れる旗", "で走る", "", "、街"):
+                with self.subTest(word + tail):
+                    self.assertEqual(generate_ai.style_suffix(word + tail), word + tail)
+
+
 if __name__ == "__main__":
     unittest.main()
