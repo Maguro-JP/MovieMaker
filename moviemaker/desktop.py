@@ -2289,6 +2289,10 @@ def _desktop_smoke(app, window):
 def create_application():
     from . import qt_japanese
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    # 見た目の設定は 1 回だけ。setStyle は、そのとき残っている部品を全部描き直すので、試験のように何度も呼ぶと、呼ぶたびに遅くなる。
+    if app.property("moviemakerReady"):
+        return app
+    app.setProperty("moviemakerReady", True)
     # 窓を 1 つも作らないうちに入れる。あとから入れると、もう作ったボタンの文字は変わらない。
     qt_japanese.install(app)
     app.setApplicationName("MovieMaker")

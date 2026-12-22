@@ -181,10 +181,14 @@ class JapaneseWordsTest(EditorCase):
     def _box(self, act):
         """次に開く確認の窓のボタンの文字を控え、act(窓) で答える。"""
         seen = {}
+        until = time.monotonic() + 30
 
         def look():
             boxes = [x for x in QApplication.topLevelWidgets() if isinstance(x, QMessageBox) and x.isVisible()]
             if not boxes:
+                # 遅い PC では、窓が出るまでに 100 ミリ秒より長くかかる。1 回であきらめると、窓に答える物が無くなり、試験が終わらない。
+                if time.monotonic() < until:
+                    QTimer.singleShot(50, look)
                 return
             seen["texts"] = {boxes[0].standardButton(b).name: b.text() for b in boxes[0].buttons()}
             act(boxes[0])
