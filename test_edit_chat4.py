@@ -195,6 +195,13 @@ class ComparedNumberTests(StudioCase):
         # 並べた番号への頼みは、今までどおり全部に掛ける。
         self.assertEqual(self.sent("1番と2番を明るくして、3番はそのまま"),{1:BRIGHTER,2:BRIGHTER})
 
+    def test_only_number_that_is_left_alone_is_not_changed(self):
+        """変えないと書いた番号しか無い文では、どのクリップへの頼みかが分からない。書いたクリップを変えない。"""
+        for text in ("2番はそのまま、明るくして","2番はそのまま、暗すぎるので明るくして","2番は今のままで、明るくして"):
+            with self.subTest(text):
+                self.unread(text)
+        self.assertEqual(self.sent("2番はそのまま明るくして"),{2:BRIGHTER})
+
     def test_number_with_a_request_that_cannot_be_read_still_stops_the_whole_sentence(self):
         for text in ("1番を明るくして2番を踊らせて","1番を明るくして、2番はそのまま、3番は踊らせて"):
             with self.subTest(text), self.assertRaisesRegex(ValueError,"への指示を読み取れなかったため、何も変更していません。"):

@@ -92,6 +92,8 @@ _COMPARED = "(?:より|と同じ|と一緒|みたい|のよう|くらい|ぐら�
 # 変えないと書いた番号（2番はそのまま、2番はいい感じ）に続く語。その番号には、何も掛けない。
 _KEPT = re.compile("(?:は|も|が|だけ)*(?:今のまま|このまま|そのまま|いい感じ|ちょうどいい|大丈夫|問題ない|OK|ok|いい|良い)"
                    "(?:です|だ|で)?(?:いい|OK|大丈夫)?(?:です)?[よね]?[、。,!]*")
+# 変えないと書いた番号のあとに、別の頼みが続く文（2番はそのまま、明るくして）。
+_LEFT_ALONE = re.compile("目?(?:は|も)?(?:今|こ|そ)のまま(?:で)?[、。,](?=.)")
 _RANGE = r"(\d+(?:\.\d+)?)(?:秒目?)?(?:から|〜|~|～|-)(\d+(?:\.\d+)?)秒目?"
 
 
@@ -397,7 +399,10 @@ def _edit_clips(movie, row, text):
     command = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
     all_clips = bool(re.search("全部|全体|すべて|全クリップ",command))
     # 番号が 2 つ以上ある文だけを、番号ごとに分ける。
-    numbered = None if all_clips or len(re.findall(_ROW,command)) < 2 else _numbered(text)
+    rows = list(re.finditer(_ROW,command))
+    if not all_clips and len(rows) == 1 and _LEFT_ALONE.match(command,rows[0].end()):
+        raise ValueError("変更できませんでした。変えないクリップの番号だけが書かれています。変えるクリップの番号も書いてください。")
+    numbered = None if all_clips or len(rows) < 2 else _numbered(text)
     if numbered and re.search(_RANGE,command):
         raise ValueError("秒の範囲の指定と、番号ごとの指示は、1 つずつ送ってください。何も変更していません。")
     ranged = edit_range(movie,row,text)
