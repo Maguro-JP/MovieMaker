@@ -219,12 +219,16 @@ def turbo_model(image_input=False):
     return pipe, device, dtype
 
 
+def turbo_size(size, draft=False):
+    """SD-Turbo が実際に描く寸法。画面の表示にも使うため、ここで torch を読み込まない。"""
+    scale = (320 if draft else 512) / max(size)
+    return tuple(round(side * scale / 8) * 8 for side in size)
+
+
 def turbo_frames(prompt, size, count, seed, motion, draft=False):
     import torch
     pipe, device, dtype = turbo_model()
-    w, h = size
-    scale = (320 if draft else 512) / max(w, h)
-    width, height = [round(side * scale / 8) * 8 for side in size]
+    width, height = turbo_size(size, draft)
     generator = torch.Generator(device=device).manual_seed(seed)
     shape = (1, pipe.unet.config.in_channels, height // 8, width // 8)
     # Reuse the composition while varying the noise field smoothly in time.

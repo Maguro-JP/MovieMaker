@@ -11,6 +11,7 @@ import time
 from .model_paths import shared_hub_dir
 from .pipeline import find_ffmpeg
 from .frames import Frame
+from .generate_ai import turbo_size
 from .pngcodec import read_png
 
 
@@ -103,6 +104,14 @@ def frame_count(engine, seconds, density=4):
     if engine == "turbo":
         return max(3, 1 + density * seconds)
     raise ValueError("生成方式を選んでください。")
+
+
+def turbo_size_text(size, draft):
+    """SD-Turbo の作画の寸法と、出力の寸法への引き伸ばしを画面に示す文。"""
+    drawn, output = turbo_size(size, draft), tuple(size)
+    area, target = drawn[0] * drawn[1], output[0] * output[1]
+    change = " に拡大" if area < target else " に縮小" if area > target else ""
+    return f"作画 {drawn[0]}×{drawn[1]} → 出力 {output[0]}×{output[1]}{change}"
 
 
 def needs_interpolation(req, count, context):

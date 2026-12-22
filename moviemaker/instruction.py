@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
-from .ai_movie import frame_count, generate
+from .ai_movie import frame_count, generate, turbo_size_text
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video
 from .pipeline import make_animation
@@ -248,6 +248,7 @@ class Instructions(QWidget):
         self.density.currentIndexChanged.connect(self._estimate)
         self.seconds.valueChanged.connect(self._estimate)
         self.fps.valueChanged.connect(self._estimate)
+        self.canvas.currentIndexChanged.connect(self._estimate)
         self.default_samples = [self.samples.itemText(i) for i in range(self.samples.count())]
         self.engine.currentIndexChanged.connect(self._engine_changed)
         self._prefer_ai_when_ready()
@@ -276,7 +277,11 @@ class Instructions(QWidget):
         if engine != "simple":
             count = frame_count(engine, self.seconds.value(), self.density.currentData())
             total = self.seconds.value() * self.fps.value()
-            self.estimate.setText(f"AI 生成 {count} 枚  →  出力 {total} フレーム")
+            text = f"AI 生成 {count} 枚  →  出力 {total} フレーム"
+            if engine == "turbo":
+                size = self.canvas.currentData() or (1280, 720)
+                text += "\n" + turbo_size_text(size, self.density.currentData() == 1)
+            self.estimate.setText(text)
         self.estimate.setVisible(engine != "simple")
 
     def restore_ai(self, entry):

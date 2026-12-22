@@ -7,7 +7,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from moviemaker.story import (Story, Shot, SAMPLE, parse_plan, direction, duration, visual,
+    from moviemaker.story import (ENGINES, Story, Shot, SAMPLE, parse_plan, direction, duration, visual,
                                   visual_path, produce)
     from moviemaker.story_view import StoryView
     from moviemaker.desktop import Editor, create_application
@@ -93,6 +93,23 @@ class StoryTest(unittest.TestCase):
         dest = self.folder / "test.story.json"
         story.save(dest)
         self.assertEqual(Story.load(dest), story)
+
+    def test_turbo_drawing_size_is_shown(self):
+        w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(w.close)
+        d = StoryView(w)
+        d.engine.setCurrentText(ENGINES["turbo"])
+        self.assertFalse(d.engine_info.isHidden())
+        self.assertIn("作画 320×176 → 出力 1280×720 に拡大", d.engine_info.text())
+        self.assertIn("確認用", d.engine_info.text())
+        d.canvas.setCurrentText("縦 9:16")
+        self.assertIn("作画 176×320 → 出力 720×1280 に拡大", d.engine_info.text())
+        d.engine.setCurrentText(ENGINES["standard"])
+        self.assertIn("作画 288×512 → 出力 720×1280 に拡大", d.engine_info.text())
+        self.assertNotIn("確認用", d.engine_info.text())
+        d.engine.setCurrentText(ENGINES["wan"])
+        self.assertTrue(d.engine_info.isHidden())
+        d.saved = d.snapshot()
 
     def test_editor_rows(self):
         w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))

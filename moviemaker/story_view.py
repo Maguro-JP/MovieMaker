@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .cutting import JOINS, Movie
+from .ai_movie import turbo_size_text
+from .cutting import JOINS, SIZES, Movie
 from .pipeline import find_ffmpeg
 from .playback import Playback
 from .story import CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, direction, duration, produce, visual_path, write_plan
@@ -193,6 +194,9 @@ class StoryView(QDialog):
         self.play.setEnabled(False)
         self.edit.setEnabled(False)
         btn(sound, "全場面を書き出す", self.start_render, True)
+        self.engine_info = QLabel(objectName="muted")
+        self.engine_info.setWordWrap(True)
+        main.addWidget(self.engine_info)
         footer = QHBoxLayout()
         root.addLayout(footer)
         self.status = QLabel("AI 脚本の初回は約 1.2 GB を取得します。手動で場面を追加することもできます。")
@@ -208,6 +212,9 @@ class StoryView(QDialog):
         self.engine.currentIndexChanged.connect(self.invalidate)
         self.engine.currentIndexChanged.connect(self.reference_info)
         self.reference_info()
+        self.engine.currentIndexChanged.connect(self.drawing_info)
+        self.canvas.currentIndexChanged.connect(self.drawing_info)
+        self.drawing_info()
         self.saved = self.snapshot()
 
     def reference_info(self, *_):
@@ -218,6 +225,17 @@ class StoryView(QDialog):
             (name or "資料絵を選んでください") + (" ｜ CPU 低解像度・処理に時間がかかります" if self.engine.currentText() == ENGINES["vace_cpu"] else " ｜ 全生成場面で外見を参照・CUDA 必須")
             if active else (name + " ｜ この方式では参照しません" if name else "資料絵を選ぶと Wan VACE に切り替わります")
         )
+
+    def drawing_info(self, *_):
+        """SD-Turbo は小さく描いて引き伸ばすため、実際の作画の寸法を見せる。"""
+        engine = list(ENGINES)[self.engine.currentIndex()]
+        turbo = engine in ("turbo", "standard")
+        if turbo:
+            draft = engine == "turbo"
+            size = SIZES[CANVASES[self.canvas.currentText()][1]]
+            self.engine_info.setText(f"{ENGINES[engine]}：{turbo_size_text(size, draft)}します。"
+                                     + ("構図と流れの確認用で、細部はぼやけます。" if draft else "細部はぼやけます。"))
+        self.engine_info.setVisible(turbo)
 
     def open_chat(self):
         from .chat import popup,story_command

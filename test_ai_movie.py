@@ -1,9 +1,10 @@
 """AI 動画の画面、生成と書き出しの境界を検査する。"""
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
@@ -28,6 +29,24 @@ class GenerationOptionsTest(unittest.TestCase):
             self.assertEqual(frame_count("wan", seconds) % 4, 1)
         with self.assertRaises(ValueError):
             frame_count("unknown", 1)
+
+    def test_turbo_drawing_size(self):
+        from moviemaker.generate_ai import turbo_size
+        self.assertEqual(turbo_size((1280, 720)), (512, 288))
+        self.assertEqual(turbo_size((1080, 1080)), (512, 512))
+        self.assertEqual(turbo_size((1280, 720), draft=True), (320, 176))
+        self.assertEqual(turbo_size((720, 1280), draft=True), (176, 320))
+
+    def test_turbo_worker_draws_at_displayed_size(self):
+        # 画面に出す寸法と、ワーカーがモデルに渡す寸法が食い違わないことを確かめる。
+        from moviemaker import generate_ai
+        for draft in (False, True):
+            pipe = MagicMock()
+            with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage"),
+                  patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None))):
+                list(generate_ai.turbo_frames("sea", [1920, 1080], 3, 41, .55, draft))
+            args = pipe.call_args.kwargs
+            self.assertEqual((args["width"], args["height"]), generate_ai.turbo_size((1920, 1080), draft))
 
 
 @unittest.skipUnless(Instructions, "PySide6 required")
@@ -61,6 +80,23 @@ class AIInterfaceTest(unittest.TestCase):
         form.engine.setCurrentIndex(0)
         self.assertEqual(form.reference, "ref.png")
         self.assertFalse(form.canvas.isEnabled())
+
+    def test_turbo_estimate_shows_drawing_size(self):
+        form = Instructions()
+        form.engine.setCurrentIndex(form.engine.findData("turbo"))
+        form.select_canvas((1280, 720))
+        self.assertIn("作画 512×288 → 出力 1280×720 に拡大", form.estimate.text())
+        form.density.setCurrentIndex(form.density.findData(1))
+        self.assertIn("作画 320×176 → 出力 1280×720 に拡大", form.estimate.text())
+        form.select_canvas((1080, 1080))
+        self.assertIn("作画 320×320 → 出力 1080×1080 に拡大", form.estimate.text())
+        form.select_canvas((320, 320))
+        self.assertIn("作画 320×320 → 出力 320×320", form.estimate.text())
+        self.assertNotIn("拡大", form.estimate.text())
+        form.density.setCurrentIndex(form.density.findData(4))
+        self.assertIn("作画 512×512 → 出力 320×320 に縮小", form.estimate.text())
+        form.engine.setCurrentIndex(form.engine.findData("wan"))
+        self.assertNotIn("作画", form.estimate.text())
 
     def test_reuse_restores_seed_and_ai_settings(self):
         form = Instructions()
