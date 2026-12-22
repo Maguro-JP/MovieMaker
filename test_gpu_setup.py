@@ -5,6 +5,7 @@
 import os
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
 from http.client import IncompleteRead
@@ -423,6 +424,36 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertFalse(any("-r" in c for c in runner.calls))
         self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
 
+    def test_cancel_before_the_run_starts_ends_as_cancelled_without_starting_anything(self):
+        """始める前に届いていた中止を、始めるときに消さない（消すと、中止したのに準備が進む）。"""
+        marker = self.root / "gpu-1.4" / "ready"
+        marker.parent.mkdir()
+        marker.write_text("OK\n", encoding="ascii")
+        fetched = []
+        runner = FakeRunner(fail=("py -3.12",))
+        setup = self.make(runner, fetch=lambda *args: fetched.append(args))
+        setup.cancel()
+        lines, steps = [], []
+        self.assertEqual(setup.run(on_step=steps.append, on_line=lines.append), "cancelled")
+        self.assertEqual(lines, ["中止しました。"])
+        self.assertEqual((runner.calls, fetched, steps), ([], [], []))
+        self.assertTrue(marker.is_file())  # 何も始めていないので、前に作った環境は使えるままにする
+
+    def test_run_after_a_cancelled_run_starts_again(self):
+        """中止は、その 1 回の準備だけを止める。次に run() を呼べば、初めから進む。"""
+        for early in (True, False):
+            with self.subTest(cancelled_before_the_run=early):
+                runner = FakeRunner()
+                setup = self.make(runner)
+                if early:
+                    setup.cancel()
+                else:  # 1 つ目のコマンドの途中で中止する
+                    runner.on_call = lambda command, runner=runner, setup=setup: len(runner.calls) == 1 and setup.cancel()
+                self.assertEqual(setup.run(), "cancelled")
+                self.assertEqual(setup.run(), "ok")
+                self.assertTrue((self.root / "gpu-1.4" / "ready").is_file())
+                (self.root / "gpu-1.4" / "ready").unlink()
+
     def test_cancel_during_download(self):
         holder = {}
 
@@ -807,6 +838,64 @@ class GpuSetupDialogTest(unittest.TestCase):
         dialog.thread.wait(10000)
         APP.processEvents()
         self.assertEqual(dialog.result, "cancelled")
+
+    PRESSES = (("中止", lambda d: d.cancel_button.click()),) + CLOSINGS
+
+    def assert_ended(self, dialog, retry=True):
+        """終わった画面の形: 「閉じる」を押せて、「中止」は押せない。失敗のあとは「もう一度試す」が出る。"""
+        self.assertTrue(dialog.close_button.isEnabled())
+        self.assertFalse(dialog.cancel_button.isEnabled())
+        self.assertEqual(dialog.retry_button.isVisibleTo(dialog), retry)
+
+    def test_cancel_right_after_the_start_is_not_lost(self):
+        """スレッドが準備に入る前に押された中止（中止・Esc・×）でも、準備を進めない。"""
+        class Late(gpu_setup.GpuSetup):
+            def run(self, *callbacks):
+                self.entered.set()
+                self.gate.wait(10)  # スレッドは始まったが、準備にはまだ入っていない
+                return super().run(*callbacks)
+
+        for name, press in self.PRESSES:
+            with self.subTest(press=name):
+                entered, gate, fetched = threading.Event(), threading.Event(), []
+                runner = FakeRunner(fail=("nvidia-smi", "py -3.12"))
+                setup = Late(self.root, self.req, runner=runner, windows=True,
+                             fetch=lambda *args, fetched=fetched: fetched.append(args))
+                setup.entered, setup.gate = entered, gate
+                dialog = gpu_setup.GpuSetupDialog(setup=setup, autostart=False)
+                self.addCleanup(lambda dialog=dialog: dialog.thread.wait(10000))
+                self.addCleanup(gate.set)
+                closed = []
+                dialog.finished.connect(lambda _code, dialog=dialog, closed=closed: closed.append(dialog.result))
+                dialog.show()
+                dialog.start()
+                self.assertTrue(entered.wait(10))
+                press(dialog)
+                gate.set()
+                dialog.thread.wait(10000)
+                APP.processEvents()
+                self.assertEqual(dialog.result, "cancelled")
+                self.assertIn("中止しました", dialog.message.text())
+                self.assertEqual((runner.calls, fetched), ([], []))
+                self.assert_ended(dialog)
+                self.assertEqual(closed, [] if name == "中止" else ["cancelled"])
+
+    def test_retry_is_not_cancelled_by_a_cancel_that_arrived_after_the_end(self):
+        """終わったあとに届いた中止を、次の「もう一度試す」に持ち越さない。"""
+        runner = FakeRunner(fail=("cu128",))
+        dialog = self.dialog(runner, autostart=False)
+        dialog.show()
+        dialog.start()
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertEqual(dialog.result, "torch")
+        dialog.setup.cancel()
+        runner.fail = ()
+        dialog.retry_button.click()
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertEqual(dialog.result, "ok")
+        self.assertTrue((self.root / "gpu-1.4" / "ready").is_file())
 
     def test_fallback_with_a_ready_cpu_environment_ends_like_a_fresh_fallback(self):
         env = self.root / "cpu-1.4"

@@ -293,7 +293,6 @@ class GpuSetup:
             on_line(text)
 
         self.key = None
-        self.cancelled = False
         self.log = []
         self.mode = "gpu"
         self.fallback = False
@@ -306,6 +305,10 @@ class GpuSetup:
             on_progress(-1)
 
         try:
+            if self.cancelled:
+                # 始まる前に届いていた中止。ここで中止の印を消して進むと、中止したのに準備が進むので、
+                # 何も始めずに終える（前に作った環境にも触らない）
+                raise Cancelled()
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             self.ready_marker.unlink(missing_ok=True)
             step(0)
@@ -376,6 +379,9 @@ class GpuSetup:
             self.log.append(traceback.format_exc())
             line(f"想定していないエラーで止まりました: {type(error).__name__}: {error}")
             return "error"
+        finally:
+            # 中止は、その 1 回の準備だけを止める。続けて呼ばれた準備は、初めから進む
+            self.cancelled = False
 
     def _try(self, command, line):
         if self.cancelled:
@@ -547,6 +553,9 @@ class GpuSetupDialog(QDialog):
             self._finish("unsupported")
             return
         self.setup = self._make_setup()
+        # 前の回が終わったあとに届いた中止を、この回に持ち越さない。消すのはスレッドを始める前だけにする
+        # （始めたあとに届いた中止は、準備が入口で見て、何も始めずに終わる）
+        self.setup.cancelled = False
         self.thread = SetupThread(self.setup, self)
         self.thread.step.connect(self._on_step)
         self.thread.line.connect(self.output.appendPlainText)
