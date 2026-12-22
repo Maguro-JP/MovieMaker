@@ -294,7 +294,8 @@ def studio_command(s, raw):
         if not s.undo_stack:
             return "対象の履歴がありません。"
         s.history(s.undo_stack,s.redo_stack)
-        return studio_context(s)
+        # 今の状態の行には音量や字幕が出ないので、戻したことと、戻しすぎたときの直し方を、先に書く。
+        return "直前の変更を 1 つ元に戻しました。戻しすぎたときは「やり直す」と送ってください。\n"+studio_context(s)
     # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
     from .chat_commands import halves_apart, HALVES_NOTICE
     if halves_apart(t):
