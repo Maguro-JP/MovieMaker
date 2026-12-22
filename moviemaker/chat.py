@@ -254,6 +254,12 @@ def studio_command(s, raw):
             raise ValueError("編集対象が変わりました。もう一度変更点を送ってください。")
         s.commit(movie,target)
         return "反映しました。"+studio_context(s).split("例：")[0]
+    # 提案が出ているときの取り消しの言い方（やっぱりやめて、今のやめて）は、提案を断る返事として読む。
+    # 提案はまだ動画に入っていないので、履歴を戻すと、提案の前に入れた変更が消える。
+    from .chat_commands import takes_back
+    if getattr(s,"proposal",None) and takes_back(t):
+        s.proposal = None
+        return "提案を破棄しました。"
     s.proposal = None
     if t in ("取り込み","動画を追加","素材を追加"):
         s.choose()
@@ -284,7 +290,6 @@ def studio_command(s, raw):
     if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
         command = s.last_adjustment
     # 「今のやめて」「さっきのを取り消して」は、「元に戻す」と同じに、直前の変更を 1 段戻す。
-    from .chat_commands import takes_back
     if takes_back(t):
         if not s.undo_stack:
             return "対象の履歴がありません。"
