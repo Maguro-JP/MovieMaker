@@ -18,8 +18,10 @@ from unittest.mock import patch
 
 from moviemaker import ai_movie
 from moviemaker.ai_movie import generate, run_process
+from moviemaker.generate_ai import wan_size
 from moviemaker.instruction import Request
 from moviemaker.media_check import require_decodable_video
+from moviemaker.story import CANVASES
 
 HERE = Path(__file__).resolve().parent
 RIFE_CHECKSUM = "a87479275b07bd529fcfcd3b7229f4b0504e1ea8b56b68698c00e44e82b56e1b"
@@ -82,8 +84,14 @@ class _Base:
         return SimpleNamespace(frames=[frames], images=frames)
 class StableDiffusionPipeline(_Base): pass
 class StableDiffusionImg2ImgPipeline(_Base): pass
-class WanPipeline(_Base): pass
-class WanVACEPipeline(_Base): pass
+class _Wan(_Base):
+    # 本物の Wan 2.1 / VACE は、縦横が 16 の倍数でないと生成を始める前に止まる。
+    def __call__(self, **kw):
+        if kw["width"] % 16 or kw["height"] % 16:
+            raise ValueError(f"`height` and `width` have to be divisible by 16 but are {kw['height']} and {kw['width']}.")
+        return super().__call__(**kw)
+class WanPipeline(_Wan): pass
+class WanVACEPipeline(_Wan): pass
 class WanImageToVideoPipeline(_Base): pass
 class AutoencoderKLWan(_Base): pass
 class LTXImageToVideoPipeline(_Base): pass
@@ -208,12 +216,37 @@ class WorkerEndToEndTest(unittest.TestCase):
         prompts = [c["prompt"] for c in self.calls() if "call" in c and c["prompt"]]
         self.assertTrue(prompts and all("sea" in p for p in prompts))
 
+    def test_wan_and_vace_draw_every_story_canvas(self):
+        for name, (size, _) in CANVASES.items():
+            for engine, fields in (("wan", {}), ("vace", dict(reference=str(self.reference))),
+                                   ("vace", dict(reference=str(self.reference), anchor=True))):
+                with self.subTest(canvas=name, engine=engine, anchor="anchor" in fields):
+                    self.make(f"{engine} {size[0]}x{size[1]} {len(fields)}", fps=16, size=size,
+                              engine=engine, **fields)
+
     def test_out_of_memory_is_reported_in_japanese(self):
         os.environ["FAKE_FAIL"] = "oom"
         with self.assertRaises(RuntimeError) as caught:
             self.make("oom", fps=16, size=(640, 360), engine="wan")
         self.assertIn("GPU のメモリーが不足", str(caught.exception))
         self.assertNotIn("CUDA out of memory", str(caught.exception))
+
+
+class WanSizeTest(unittest.TestCase):
+    """Wan に渡す寸法は、短編のどの画面比率でも 16 の倍数になる。"""
+
+    def test_every_story_canvas_is_a_multiple_of_16(self):
+        for name, (size, _) in CANVASES.items():
+            for reference in (False, True):
+                with self.subTest(canvas=name, reference=reference):
+                    width, height = wan_size(size, reference)
+                    self.assertEqual((width % 16, height % 16), (0, 0))
+
+    def test_reference_size_is_rounded_up_only_when_needed(self):
+        for size, expected in (((640, 360), (640, 368)), ((360, 640), (368, 640)),
+                               ((640, 640), (640, 640)), ((512, 768), (512, 768))):
+            with self.subTest(size=size):
+                self.assertEqual(wan_size(size, True), expected)
 
 
 class FrozenLaunchTest(unittest.TestCase):

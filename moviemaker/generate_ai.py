@@ -254,6 +254,15 @@ def reference_image(path):
         return canvas
 
 
+def wan_size(size, reference):
+    """Wan 2.1 / VACE に渡す生成の寸法。モデルの作り（VAE 8 × パッチ 2）から、縦横とも 16 の倍数に限られる。"""
+    w, h = size
+    if reference:
+        # 足りない側だけ切り上げる。指定の寸法へは main が最後に縮める。
+        return math.ceil(w / 16) * 16, math.ceil(h / 16) * 16
+    return (832, 480) if w > h else (480, 832) if h > w else (624, 624)
+
+
 def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=False):
     import torch
     from diffusers import WanPipeline, AutoencoderKLWan
@@ -284,10 +293,8 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     def step(_pipe, i, t, args):
         stage("動画生成", f"{i + 1} / 30 ステップ")
         return args
-    w, h = size
-    width, height = (832, 480) if w > h else (480, 832) if h > w else (624, 624)
+    width, height = wan_size(size, bool(reference))
     if reference:
-        width, height = size
         from reference_video import reference_conditions
         options = reference_conditions(ref,count,(width,height),anchor)
     if context:
