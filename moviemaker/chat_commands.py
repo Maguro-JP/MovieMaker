@@ -61,6 +61,13 @@ _MOVE = "("+"|".join(_RAISE+("下げ","弱く","小さく","低く"))+")"
 _UNWANTED = "(?:は|を|も|が)?(?:いら(?:ない|ん)|要ら(?:ない|ん)|不要|やめ|止め|なし|無し|外し|外す|オフ|解除|削除|消(?!さ))"
 _SHARED_MOVE = ("(?:も|と|、|,|・|や)(?:(?:明るさ|彩度|コントラスト|音量)(?:も|と|、|,|・|や|を|は|だけ)*)+"
                 r"(?:[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?)?"+_MOVE+"(?!すぎ|過ぎ)")
+# 数に続いて、その分だけ動かす語（20上げて、20%増やして、10ポイント減らして）
+_STEP_RAISE = _RAISE+("増やし",)
+_STEP_MOVE = "("+"|".join(_STEP_RAISE+("下げ","弱く","小さく","低く","減らし"))+")"
+_TIMES = r"(?:\d+(?:\.\d+)?倍(?!速)|半分)"
+_TIMES_FIRST = re.compile("("+_TIMES+")の(音量|彩度|コントラスト)(?:に|へ)?")
+# 「足音」「雑音」の「音」は、ほかの語の一部なので、音量として読まない。
+_VOLUME_ALIAS = re.compile("(?:(?<![一-鿿])音|ボリューム)(?:を|は|も)?(?=(?:今の|いまの|現在の)?"+_TIMES+")")
 # 「上げすぎた」のあとに続く、同じ項目への頼み（…ので下げて、…から10下げて）。ほかの項目の語が間に入る文
 # （音量を上げすぎたので彩度を下げて）は、その項目への頼みなので当てない。
 _AFTER_OVERDONE = re.compile("(?:(?!明るさ|彩度|コントラスト|音量|字幕|速度|スピード|速さ|明るく|暗く|BGM|音楽).)*?"
@@ -124,19 +131,22 @@ def edit_clip(c, text):
             changes["color"] = color
     if "補正をリセット" in text:
         changes.update(brightness=0,contrast=100,saturation=100,denoise=False)
+    # 倍率を先に言う形（2倍の音量にして）と、音量の別の言い方（音を2倍に、ボリュームを半分）は、「音量を2倍」と同じに読む。
+    text = _TIMES_FIRST.sub(r"\2を\1",text)
+    text = _VOLUME_ALIAS.sub("音量を",text)
     for label,key,lo,hi in (("明るさ","brightness",-100,100),("彩度","saturation",0,200),
                             ("コントラスト","contrast",0,200),("音量","volume",0,200)):
         head = label+"(?:を|は|も|:|に|だけ)*"
         # 項目の語に続く「N倍」「半分」は、今の値に掛ける。速度の「N倍」として読まないよう、読んだ所は文から外す。
-        if times := re.search(head+r"(?:(\d+(?:\.\d+)?)?倍(?!速)|半分)",text):
+        if times := re.search(head+r"(?:今の|いまの|現在の)?(?:(\d+(?:\.\d+)?)?倍(?!速)|半分)",text):
             if key == "brightness":
                 raise ValueError("明るさは、倍ではなく数で指定してください。例：明るさを10上げて")
             factor = .5 if times.group().endswith("半分") else float(times.group(1) or 2)
             changes[key] = bounded(round(getattr(c,key)*factor),lo,hi,label)
             text = text[:times.start()]+"、"+text[times.end():]
         # A number directly followed by an up/down word is an amount to move by, not a value to set.
-        elif step := re.search(head+r"[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?"+_MOVE,text):
-            amount = int(step.group(1)) if step.group(2) in _RAISE else -int(step.group(1))
+        elif step := re.search(head+r"[+-]?(\d+)(?:(?:%|パーセント|ポイント)分?)?(?:だけ|ほど|くらい|ぐらい)?"+_STEP_MOVE,text):
+            amount = int(step.group(1)) if step.group(2) in _STEP_RAISE else -int(step.group(1))
             changes[key] = bounded(getattr(c,key)+amount,lo,hi,label)
         elif raw := match(head+r"([+-]?\d+)",text):
             changes[key] = bounded(int(raw),lo,hi,label)

@@ -215,5 +215,39 @@ class OverdoneThenAskedTests(StudioChatCase):
             self.assertEqual(self.studio.movie.clips,(self.start,))
 
 
+class VolumeScaleAndStepTests(StudioChatCase):
+    def test_times_said_about_the_volume_scales_the_volume_not_the_speed(self):
+        # 最初の状態は 音量 80、彩度 90。
+        for text,expected in (
+                ("音量を今の2倍に",dict(volume=160)),("2倍の音量にして",dict(volume=160)),("音を2倍に",dict(volume=160)),
+                ("ボリュームを2倍",dict(volume=160)),("音量を今の半分に",dict(volume=40)),("半分の音量にして",dict(volume=40)),
+                ("音を半分に",dict(volume=40)),("ボリュームを1.5倍にして",dict(volume=120)),("彩度を今の2倍に",dict(saturation=180)),
+                ("2倍の音量にして、速度は1.5倍",dict(volume=160,speed=1.5))):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def test_times_said_about_the_speed_is_still_the_speed(self):
+        for text in ("2倍速","速度を2倍","2倍","音を2倍速に","2倍の速度にして"):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),dict(speed=2.0))
+
+    def test_amount_with_a_unit_or_an_increase_word_moves_by_that_amount(self):
+        # 最初の状態は 明るさ 20、音量 80、彩度 90。
+        for text,expected in (
+                ("音量を20パーセント上げて",dict(volume=100)),("音量を10ポイント下げて",dict(volume=70)),
+                ("彩度を20%増やして",dict(saturation=110)),("彩度を20%減らして",dict(saturation=70)),
+                ("音量を10%分下げて",dict(volume=70)),("音量を20増やして",dict(volume=100)),("明るさを10増やして",dict(brightness=30)),
+                ("音量を20上げて",dict(volume=100)),("音量を20%下げて",dict(volume=60))):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def test_value_to_set_is_still_set(self):
+        for text,expected in (("音量を20パーセントに",dict(volume=20)),("音量を20パーセント",dict(volume=20)),
+                              ("音量を20に下げて",dict(volume=20)),("音量を50%に上げて",dict(volume=50)),
+                              ("彩度を120パーセントにして",dict(saturation=120))):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+
 if __name__ == "__main__":
     unittest.main()
