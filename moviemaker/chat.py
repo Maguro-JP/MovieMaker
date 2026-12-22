@@ -287,7 +287,11 @@ def studio_command(s, raw):
         if re.search(r"変えず|変えない|そのままに|(?<!つ)ないで(?!しょう|す)|(?:の|こと)(?:(?:は|を|も)?やめ|(?:は|を|も)止め)"
                      r"|(?:する|上げる|下げる|消す|入れる|付ける|つける|かける|切る|変える|外す)な(?:よ|って)?(?:$|[、。!])",intent):
             raise ValueError("変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。")
-        if re.search(r"(暗くて|明るくて|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",intent):
+        # 理由や、できるかを聞く言い方を添えた頼みは、頼みの部分だけを読む。頼みの無い文は、今までどおり相談に回す。
+        from .chat_commands import request_part
+        command = request_part(command)
+        if re.search(r"(暗くて|明るくて|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",
+                     re.sub('「[^」]*」|"[^"]*"',"",command)):
             raise ValueError("変更できませんでした。")
         movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command)
     except ValueError as exc:
@@ -322,6 +326,11 @@ def studio_command(s, raw):
             return f"{value:.2f}秒"
         return str(value or "なし") if isinstance(value,str) else str(value)+("倍" if key=="speed" else "%")
     changed = []
+    # BGM は動画全体の設定なので、クリップの番号を付けずに伝える。
+    if before.music != movie.music:
+        changed.append("BGM "+(Path(movie.music).name or "なし"))
+    if before.level != movie.level:
+        changed.append(f"BGM 音量 {movie.level}%")
     for i,(a,b) in enumerate(zip(before.clips,movie.clips)):
         diff = [title+" "+show(key,getattr(b,key)) for key,title in labels.items()
                 if getattr(a,key)!=getattr(b,key)]
