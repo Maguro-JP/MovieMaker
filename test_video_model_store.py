@@ -314,16 +314,13 @@ class PartialResumeTest(unittest.TestCase):
             self.download()
         self.assertEqual(list(self.cache.rglob("*.part")), [])
 
-    def test_broken_partial_is_discarded_and_next_run_starts_over(self):
+    def test_broken_partial_is_discarded_and_the_same_run_starts_over(self):
         self.leave(b"XXXXXXXX")
-        # 配布元やモデルが壊れていると読める文ではなく、取りかけを捨てたことと、次にすることを伝える
-        with self.assertRaises(m.ModelStoreError) as caught:
-            self.download()
-        self.assertEqual(str(caught.exception),
-                         "取りかけが壊れていたため、捨てました。もう一度「ダウンロード」を押すと、最初から取得します。")
+        # 壊れていたのは取りかけなので、押し直しを求めず、その場で最初から取り直す
+        self.assertEqual(self.download(), "verified")
         self.resume.assert_called_once_with(self.item, 8)
-        self.assertFalse(self.target.exists())
-        self.assertFalse(self.part.exists())
+        self.start.assert_called_once_with(self.item)
+        self.assertInstalled()
         self.assertEqual(self.download(), "verified")
         self.start.assert_called_once_with(self.item)
         self.assertInstalled()
@@ -433,12 +430,12 @@ class PartialResumeTest(unittest.TestCase):
         self.start.assert_called_once()
         self.assertInstalled()
 
-    def test_complete_but_wrong_partial_is_reported_as_a_broken_partial(self):
+    def test_complete_but_wrong_partial_is_refetched_as_a_broken_partial(self):
         self.leave(b"X" * len(self.fixture))
-        with self.assertRaisesRegex(m.ModelStoreError, "取りかけが壊れていたため、捨てました"):
-            self.download()
-        self.start.assert_not_called()
-        self.assertFalse(self.part.exists())
+        self.assertEqual(self.download(), "verified")
+        self.resume.assert_not_called()
+        self.start.assert_called_once_with(self.item)
+        self.assertInstalled()
 
     def test_install_without_resume_discards_the_partial_and_starts_over(self):
         # 続きを頼めない取得（resume なし）は、残っていた取りかけを使わず、最初から取る
