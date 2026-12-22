@@ -320,7 +320,7 @@ def studio_command(s, raw):
 def story_command(s, raw):
     from dataclasses import replace
     from .motion_plan import MotionPlan
-    from .story import Shot, scene_limit
+    from .story import ENGINES, Shot, scene_limit
     from PySide6.QtGui import QPixmap
     from hashlib import sha256
     t = normalized(raw)
@@ -367,7 +367,13 @@ def story_command(s, raw):
         if words := match("「([^」]+)」",raw):
             changes["words" if re.search("字幕|台詞|セリフ",raw) else "action"] = words
         if n := match(r"(\d+)秒",t):
-            changes["seconds"] = bounded(int(n),1,10 if shot.source else scene_limit(s.snapshot().engine),"場面の長さ")
+            engine = s.snapshot().engine
+            limit = 10 if shot.source else scene_limit(engine)
+            if limit < 10 and not 1 <= int(n) <= limit:
+                # 生成方式による上限は、理由と次の手を添えて断る。
+                raise ValueError(f"{ENGINES[engine]} の場面は {limit} 秒までです。"
+                                 f"1〜{limit} 秒で指定するか、場面を分けてください。")
+            changes["seconds"] = bounded(int(n),1,limit,"場面の長さ")
         if not changes:
             raise ValueError("例：2場面目の台詞を「行こう」に、4秒")
         if shot.source and "action" in changes:
