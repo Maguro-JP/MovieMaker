@@ -94,7 +94,7 @@ def translator_profile():
     return DownloadProfile(
         "日本語指示の翻訳モデル（OPUS-MT）",
         "日本語の指示をこのPC内で英語へ変換します。英語の指示には不要です。"
-        "動画モデルとは別に取得できます（約112 MB）。",
+        f"動画モデルとは別に取得できます（約{store.format_size(model.TOTAL_BYTES)}）。",
         model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
         download, verify, "配布元・保存先・通信量を確認しました",
         terms_url=source,
