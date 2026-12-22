@@ -553,8 +553,12 @@ _REASON = frozenset(("ので","から","けど","んだけど","んですが","�
 _DESCRIBED = re.compile("(?<!すぎ)(?<!られ)(?<!でき)(?<!見え)(?<!気にな)る$|反転$|モノクロ$|へ$")
 # 絵の移り変わりの説明（最初はモノクロ、最後は鮮やか／前半は晴れ、後半は雨／モノクロから鮮やかに）
 _SHIFT = re.compile("最初は.*最後は|前半は.*後半は|^(?:モノクロ|白黒|セピア|鮮やか|白|黒|カラー)(?:色)?から")
-# 前半と後半に、別々の頼みを書いた文
-_HALVES = re.compile("前半は.+後半は.")
+def _halves(t):
+    """前半と後半に、別々の頼みを書いた文か（前半は…後半は…）。長い文でも、文字数に比例する時間で終わる探し方にする。"""
+    a,b = t.find("前半は"),t.rfind("後半は")
+    return 0 <= a < b-3 and b+3 < len(t)
+
+
 HALVES_NOTICE = ("「前半は…、後半は…」の形では、前半と後半を分けて変更できません。何も変更していません。"
                  "「0秒から{half:g}秒を暗く」のように、区間ごとに送ってください。")
 # 時間をかけた変化（夜明け、だんだん明るく）は、絵の中の変化の説明として読む。編集では、動画の途中から少しずつ変えられない。
@@ -694,7 +698,7 @@ def edit_reading(text):
         return ""
     # 絵の移り変わりの説明は、新しい動画にする。「前半は暗く、後半は明るく」のように編集の語だけでできた文は、
     # 前の動画への頼みとして編集に回す（編集の画面が、区間で指定する言い方を返す）。
-    halves = _HALVES.search(t)
+    halves = _halves(t)
     if _SHIFT.search(t) and not (halves and sum(known) == len(t)):
         return ""
     if sum(known) == len(t) and not any(clause.endswith(_EDIT_SUBJECT+_MUSIC_WORDS) for clause in re.split("[、。,!?]",t)):
@@ -796,8 +800,10 @@ def halves_apart(text):
     編集の画面は、1 つの文で前半と後半を分けて変えられない。前半か後半を切る頼み（前半はカット、後半は残して）は、
     そのまま読めるので当てない。編集の語が無い文も当てない。
     """
+    if not _halves(text):
+        return False
     t = _QUOTED.sub("",text)
-    return bool(_HALVES.search(t) and _CORE_WORD.search(t) and not re.search("(?:前半|後半)(?:を|は|だけ)*"+_CUT_VERB,t))
+    return bool(_halves(t) and _CORE_WORD.search(t) and not re.search("(?:前半|後半)(?:を|は|だけ)*"+_CUT_VERB,t))
 
 
 def is_edit_request(text):
