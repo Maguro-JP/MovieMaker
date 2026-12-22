@@ -10,7 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from moviemaker.story import (ENGINES, Story, Shot, SAMPLE, parse_plan, direction, duration, visual,
+    from moviemaker.story import (ENGINES, Story, Shot, SAMPLE, anchors, parse_plan, direction, duration, visual,
                                   visual_path, produce, write_plan)
     from moviemaker.chat import story_command
     from moviemaker.story_view import StoryView
@@ -70,6 +70,61 @@ class StoryTest(unittest.TestCase):
         self.assertIn("夕暮れ",shots[0].action)
         self.assertIn("灯台",shots[1].action)
         self.assertTrue(all(s.words for s in shots))
+
+    def test_duration_adds_minutes_and_seconds(self):
+        for brief, seconds in (("1分30秒の動画。犬が海で遊ぶ", 90), ("１分 ３０秒の旅", 90), ("2分半のアニメ", 150),
+                               ("2分の動画", 120), ("45秒", 45), ("5分後に雨が降る10秒の動画", 10),
+                               ("1分30秒後に雨が降る20秒の動画", 20), ("旅", 30)):
+            with self.subTest(brief):
+                self.assertEqual(duration(brief), seconds)
+
+    def test_length_words_stay_out_of_scenes(self):
+        cases = {
+            "1分30秒の動画。犬が海で遊ぶ": ["犬が海で遊ぶ"],
+            "2分半のアニメを作ってください。犬が海で遊ぶ": ["犬が海で遊ぶ"],
+            "15秒で犬が走る動画を作って": ["犬が走る動画"],
+            "3分の動画 桜": ["桜"],
+            "犬が10秒間走る": ["犬が走る"],
+            "長さは30秒です。犬が走る": ["犬が走る"],
+            "犬が走る。15秒でお願いします": ["犬が走る"],
+            "海で犬が走る動画を30秒で作って": ["海で犬が走る動画"],
+            "30秒はしる犬": ["はしる犬"],
+            "5分後に雨が降る": ["5分後に雨が降る"],
+            "30秒の動画を作って": ["動画"],
+            "30秒": ["映像"],
+            SAMPLE: ["雨の降る東京を舞台に", "黒猫が路地裏を歩き", "少女と出会う"],
+        }
+        for brief, parts in cases.items():
+            with self.subTest(brief):
+                self.assertEqual(anchors(brief), parts)
+        for shot in parse_plan("承知しました。", "1分30秒の動画。犬が海で遊ぶ", 90, 18):
+            self.assertNotRegex(shot.action + shot.words, r"秒|分|動画")
+        shots = parse_plan("15秒で犬が走る | 15秒で犬が走る\n1分の動画、犬が座る | あと5分だよ",
+                           "15秒で犬が走る動画を作って", 15, 2)
+        self.assertEqual([(s.action, s.words) for s in shots],
+                         [("犬が走る", "犬が走る"), ("犬が座る", "あと5分だよ")])
+
+    def test_rows_without_words_are_kept(self):
+        shots = parse_plan("| 犬が海で遊ぶ | |\n2. 犬が砂浜で眠る |", "犬の一日", 10, 2)
+        self.assertEqual([(s.action, s.words) for s in shots], [("犬が海で遊ぶ", ""), ("犬が砂浜で眠る", "")])
+
+    def test_revision_does_not_leak_instructions(self):
+        def revise(answer, words, note="猫を白くして"):
+            brief = f"この一場面のみを修正。元の映像：夜の路地を黒猫が歩く。修正内容：{note}。台詞：{words}"
+            shot = parse_plan(answer, brief, 5, 1)[0]
+            return shot.action, shot.words
+        new = "夜の路地を白い猫が歩く"
+        long = "これは五秒の場面には長すぎるけれど利用者が自分で書いた大切な台詞なので残す"
+        self.assertEqual(revise(new + " |", ""), (new, ""))
+        self.assertEqual(revise(new + " |", "静かな夜"), (new, "静かな夜"))
+        self.assertEqual(revise(new + " |", long), (new, long))
+        self.assertEqual(revise(new + " | あと5分だ", "あと5分だ"), (new, "あと5分だ"))
+        self.assertEqual(revise(new + " | 修正内容：猫を白くして", "静かな夜"), (new, "静かな夜"))
+        # 使える案が無いときは、依頼文をつないだ案も、元のままの案も出さない。
+        for answer in ("承知しました。", "朝の路地を白い猫が歩く | おはよう",
+                       "この一場面のみを修正 | 夜", "元の映像：夜の路地 | 夜"):
+            with self.subTest(answer), self.assertRaisesRegex(ValueError, "修正案"):
+                revise(answer, "静かな夜")
 
     def test_revise_one_scene(self):
         first = Shot("東京", "朝")
