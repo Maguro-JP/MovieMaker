@@ -60,6 +60,24 @@ def video_prompt(text, limit):
     return int(value), prompt or text
 
 
+NO_PICTURE_NOTICE = "絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。"
+
+
+def require_picture(prompt, engine, marked=False):
+    """設定の語や記号しか無い依頼の文を、作成を始める前に断る。marked は、「生成: 」の印を外した文かどうか。
+
+    作成を始めてからワーカーが断ると、準備の時間を待ったあとで、エラーの窓になる。
+    読み方は、ワーカーが英訳の前に使う物（generate_ai）をそのまま使い、断る文と言葉をそろえる。
+    断るのは、ワーカーが必ず断る文（日本語の設定の語だけ）。記号や英字の設定だけの文は、ワーカーがそのまま渡して
+    作成に進むので、止めない。ただし、文章だけから作る Wan 2.1 に、新しい動画と決めて送った文は、
+    絵の内容が無ければ何も映せないので、ここで断る。"""
+    from .generate_ai import _JAPANESE, picture_clauses, translation_units
+    if translation_units(prompt) or picture_clauses(prompt):
+        return
+    if _JAPANESE.search(prompt) or (marked and engine == "wan"):
+        raise ValueError(NO_PICTURE_NOTICE)
+
+
 def shrink_notice(req):
     """LTX-Video の上限に合わせて資料絵を縮める依頼なら、利用者に知らせる 1 行を返す。"""
     if req.engine != "ltx":

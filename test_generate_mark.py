@@ -264,6 +264,117 @@ class EntryChatTests(GenerateMarkCase):
                 picker.assert_called_once()
                 self.assertEqual(self.replies(), ["資料絵を選んでから送信してください。"])
 
+    def test_text_with_only_settings_is_refused_before_starting(self):
+        """設定の語や記号しか無い文は、作成を始めてから断るのではなく、送ったときに断る。"""
+        from moviemaker.chat_video import sample
+        notice = "絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。"
+        self.addCleanup(setattr, self.editor, "artwork", "")
+
+        def outcome(engine, text):
+            self.choose(engine)
+            self.editor.artwork = "" if engine == "wan" else str(sample())
+            with patch.object(self.editor, "start_instruction") as start:
+                self.send(text)
+            requests = [call.args[0] for call in start.call_args_list]
+            return [(r.engine, r.seconds, r.fps) for r in requests], self.replies()
+
+        # 文章だけから作る Wan 2.1 は、絵の内容が無ければ何も映せない。新しい動画と決めて送った文は、記号だけでも断る
+        for text in ("生成: 4秒", "生成：4秒", "生成: 60fps", "生成: 。", "生成: 4秒 60fps", "生成: 4秒でお願いします",
+                     "4秒", "4秒でお願いします"):
+            with self.subTest(engine="wan", text=text):
+                self.assertEqual(outcome("wan", text), ([], [notice]))
+        # 印の無い文は、ワーカーが断らない物（記号や英字の設定だけ）を、今までどおり作成に渡す
+        for text in ("60fps", "。"):
+            with self.subTest(engine="wan", text=text):
+                self.assertEqual(outcome("wan", text), ([("wan", 4, 60)], []))
+        # 資料絵から作る生成モデルは、ワーカーが英訳で断る文（日本語の設定の語だけ）を断る
+        for engine in ("wan22", "vace", "ltx"):
+            for text in ("生成: 4秒", "生成: 4秒 60fps", "生成: 4秒でお願いします", "4秒"):
+                with self.subTest(engine=engine, text=text):
+                    self.assertEqual(outcome(engine, text), ([], [notice]))
+            # 資料絵だけで作れている依頼は、今までどおり作る
+            for text, fps in (("生成: 60fps", 60), ("生成: 。", None), ("60fps", 60)):
+                with self.subTest(engine=engine, text=text):
+                    started, replies = outcome(engine, text)
+                    self.assertEqual([r[:2] for r in started], [(engine, 4)])
+                    self.assertEqual(replies, [])
+                    if fps:
+                        self.assertEqual(started[0][2], fps)
+        # 立ち絵の待機は、秒数だけで待機の動画を作る
+        for text in ("生成: 4秒", "4秒"):
+            with self.subTest(engine="portrait", text=text):
+                self.assertEqual(outcome("portrait", text), ([("portrait", 4, 24)], []))
+        # 秒数と fps の断りは、今までどおり先に出る
+        for text, reply in (("生成: 9秒", "この方式は1〜5秒で指定してください。"), ("生成: 2.5秒", "秒数は整数で指定してください。"),
+                            ("生成: 25fps", "出力は24、30、48、60、120 fpsから指定してください。")):
+            with self.subTest(text=text):
+                self.assertEqual(outcome("wan", text), ([], [reply]))
+        # 絵の内容がある文と、絵文字だけの文は、今までどおり作る
+        for engine in ("wan", "wan22", "vace", "ltx"):
+            for text in ("生成: 猫が歩く 4秒", "生成: 🐈 4秒", "生成: a cat walks", "猫が歩く。4秒", "生成: 48fps 猫が歩く"):
+                with self.subTest(engine=engine, text=text):
+                    started, replies = outcome(engine, text)
+                    self.assertEqual(([r[:2] for r in started], replies), ([(engine, 4)], []))
+
+    def test_refusal_matches_what_the_worker_refuses(self):
+        """作成の前の断りは、ワーカーが英訳で断る文と同じ文に、同じ言葉で出す。"""
+        from moviemaker import generate_ai
+        from moviemaker.chat_video import require_picture
+
+        class Reached(Exception):
+            """翻訳モデルの読み込みまで進んだ（絵の内容がある）。"""
+
+        def worker(text):
+            try:
+                with patch.object(generate_ai, "translator_assets", side_effect=Reached), \
+                        patch.object(generate_ai, "stage"):
+                    generate_ai.translate(text)
+            except Reached:
+                return ""
+            except ValueError as refused:
+                return str(refused)
+            return ""
+
+        def entry(text, engine, marked=False):
+            try:
+                require_picture(text, engine, marked)
+            except ValueError as refused:
+                return str(refused)
+            return ""
+
+        self.assertTrue(worker("4秒").startswith("絵の内容が書かれていません"))
+        for text in ("4秒", "4秒 60fps", "4秒でお願いします", "5秒で作って", "60fps", "。", "...", "24 fps", "猫が歩く 4秒", "🐈 4秒", "🐈",
+                     "a cat walks", "夕暮れ", "4秒。全身の待機モーション。", "待機", "生成", "お願いします"):
+            with self.subTest(text=text):
+                for engine in ("wan", "wan22", "vace", "ltx"):
+                    self.assertEqual(entry(text, engine), worker(text))
+                for engine in ("wan22", "vace", "ltx"):
+                    self.assertEqual(entry(text, engine, True), worker(text))
+                # Wan 2.1 に「生成: 」を付けて送った文は、ワーカーが断る文に加えて、訳す物も絵文字も無い文を断る
+                bare = not generate_ai.translation_units(text) and not generate_ai.picture_clauses(text)
+                self.assertEqual(bool(entry(text, "wan", True)), bare)
+                if worker(text):
+                    self.assertEqual(entry(text, "wan", True), worker(text))
+
+    def test_reading_the_text_does_not_load_ai_libraries(self):
+        """判定は AI 用のスクリプトの読み方を使う。画面の側で、AI のライブラリーを読み込まない。"""
+        import subprocess
+        import sys
+        code = ("import sys\n"
+                "from moviemaker.chat_video import require_picture\n"
+                "for text in ('猫が歩く 4秒', '🐈'):\n"
+                "    require_picture(text, 'wan')\n"
+                "try:\n"
+                "    require_picture('4秒', 'ltx')\n"
+                "except ValueError:\n"
+                "    pass\n"
+                "else:\n"
+                "    raise SystemExit('4秒 を断っていません')\n"
+                "heavy = ('torch', 'numpy', 'onnxruntime', 'diffusers', 'transformers', 'huggingface_hub', 'sentencepiece', 'PIL')\n"
+                "print(sorted(name for name in sys.modules if name.split('.')[0] in heavy))\n")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "[]"), done.stderr[-2000:])
+
     def test_request_from_the_instruction_tab_is_still_listed(self):
         """チャットから送っていない依頼（「指示」タブ）は、今までどおり、依頼の文を並べる。"""
         from moviemaker.instruction import Request

@@ -1006,6 +1006,8 @@ class Editor(QMainWindow):
             from dataclasses import replace
             req = replace(req, model_profile=self._model_profile(engine,model_path))
         if engine in ("wan22","ltx","vace"):
+            from .chat_video import require_picture
+            require_picture(req.prompt, engine)  # 秒数と fps の断りを先に出す
             self.video_draft = req
         if req is None:
             from .story_view import StoryView
@@ -1063,13 +1065,15 @@ class Editor(QMainWindow):
         chosen = t.startswith(("生成:","動画生成","動画を作","生成して","再生成","別案","作り直し"))
         notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and has_edit_word(t) else ""
         if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
-            from .chat_video import output_fps, video_prompt
+            from .chat_video import output_fps, require_picture, video_prompt
             content = without_generate_mark(raw)
             seconds, prompt = video_prompt(content, 5)
-            self.start_instruction(Request(prompt,None,seconds,output_fps(content,self._video_fps()),save_suggestion(self._settings),
-                                           size=(640,360),engine="wan",model_path=model_path,
-                                           model_profile=self._model_profile(mode, model_path),
-                                           stabilize=self.stabilize.isChecked()))
+            req = Request(prompt,None,seconds,output_fps(content,self._video_fps()),save_suggestion(self._settings),
+                          size=(640,360),engine="wan",model_path=model_path,
+                          model_profile=self._model_profile(mode, model_path),
+                          stabilize=self.stabilize.isChecked())
+            require_picture(prompt, mode, marked=content != raw)  # 秒数と fps の断りを先に出す
+            self.start_instruction(req)
             return notice
         # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
         remake = (t.startswith(("再生成","別案","作り直し")) and not self.artwork
