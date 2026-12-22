@@ -197,6 +197,18 @@ class StoryTest(unittest.TestCase):
         story.save(dest)
         self.assertEqual(Story.load(dest), story)
 
+    def test_first_download_size_of_the_script_model_comes_from_its_definition(self):
+        from moviemaker import chat_worker
+        from moviemaker.video_model_store import format_size
+        d = StoryView(None)
+        self.addCleanup(d.deleteLater)
+        self.assertIn(f"AI 脚本の初回は約 {format_size(chat_worker.DEFAULT_BYTES)} を取得します。", d.status.text())
+        self.assertIn("約 1.5 GB", d.status.text())
+        with patch.object(chat_worker, "DEFAULT_BYTES", 2_600_000_000):
+            other = StoryView(None)
+            self.addCleanup(other.deleteLater)
+            self.assertIn("約 2.6 GB", other.status.text())
+
     def test_turbo_drawing_size_is_shown(self):
         w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
         self.addCleanup(w.close)

@@ -232,6 +232,55 @@ class GuideLayoutTest(unittest.TestCase):
                     if screen_height == 1040:
                         self.assertFalse(bar.isVisible())
 
+    def test_long_place_name_wraps_instead_of_widening_the_page(self):
+        """空白の無い長い語（場所の名前）が状態の文に入っても、横スクロールのバーを出さず、文も切らない。
+
+        語の途中で折り返せないと、中身の全体が窓より広くなり、ほかの文とボタンが右へはみ出す。
+        文字の幅は PC ごとに違うので、どの PC でも窓の幅に入らない長さ（600 文字の 1 語）で確かめる。
+        """
+        from PySide6.QtWidgets import QPushButton, QScrollArea
+        place = "D:\\tools\\" + "a" * 600 + "\\Scripts\\python.exe"
+        state = ("", f"MOVIEMAKER_AI_PYTHON に指定した Python が見つかりません（{place}）。")
+        for screen_height in (1040, 594):
+            for parent in (None, self.editor):
+                for late in (False, True):
+                    with self.subTest(screen_height=screen_height, app=parent is not None, late=late), \
+                            self.pc(screen_height):
+                        if not late:
+                            self.stack.enter_context(mock.patch.object(getting_started, "ai_state", return_value=state))
+                        view = self.open(parent)
+                        if late:  # 開いたあとで、準備の画面から戻って文が変わった場合
+                            self.stack.enter_context(mock.patch.object(getting_started, "ai_state", return_value=state))
+                            with mock.patch.object(gpu_setup, "GpuSetupDialog"):
+                                view.run_setup()
+                        self.check(view, screen_height)
+                        self.assertIn(place, view.gpu_status.text())  # 文そのものは、変えない
+                        scroll = view.findChild(QScrollArea)
+                        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+                        inside = scroll.viewport().width()
+                        for widget in (*scroll.findChildren(QLabel), *scroll.findChildren(QPushButton)):
+                            right = widget.mapTo(scroll.viewport(), widget.rect().topRight()).x()
+                            self.assertLess(right, inside, widget.text()[:12])
+
+    def test_ordinary_words_are_not_split(self):
+        """短い語（環境変数の名前、普通の長さの場所）は、今までどおり語の切れ目で折り返す。"""
+        self.assertEqual(getting_started.wrappable(getting_started.NOT_READY), getting_started.NOT_READY)
+        text = "MOVIEMAKER_AI_PYTHON に指定した Python が見つかりません（python3）。"
+        self.assertEqual(getting_started.wrappable(text), text)
+        # 区切り（\ と /）の後ろでは折り返せる。区切りの間の普通の長さの名前は、割らない
+        place = r"D:\tools\Programs\Python\Python312\envs\movie\Scripts\python.exe"
+        marked = getting_started.wrappable(place)
+        self.assertEqual(marked.replace("\u200b", ""), place)
+        self.assertEqual(marked.split("\u200b"), ["D:\\", "tools\\", "Programs\\", "Python\\", "Python312\\", "envs\\",
+                                                  "movie\\", "Scripts\\", "python.exe"])
+        # 半角でない字（アクセントの付いた字など）が混ざった長い名前も、折り返せる
+        name = "é" * 40
+        self.assertEqual(getting_started.wrappable(name).replace("\u200b", ""), name)
+        self.assertEqual(len(getting_started.wrappable(name).split("\u200b")), 40)
+        # 日本語の字は、もともとどの字の間でも折り返せるので、印を入れない
+        name = "とても長い名前のフォルダー" * 5
+        self.assertEqual(getting_started.wrappable(name), name)
+
     def shrunk(self, view):
         """窓を、今の文が入り切らない高さまで縮めて、その高さを返す。
 
