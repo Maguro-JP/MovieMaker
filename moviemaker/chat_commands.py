@@ -614,7 +614,9 @@ def _edge_range(movie, row, text):
     plain = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",wanted))
     keeps = apart or _KEEP.match(clean[edge.end():]) and not _TRIM_OBJECT.search(clean[:edge.start()])
     if not keeps and (not re.sub("(?:"+_ROW+")|[をはのだけ、。]","",plain) or _trims(plain) or re.search("音声?(?:が|も)?(?:(?:入って|出て|鳴って)い?|聞こえ)?[無な]い(?:ので|から|んで)",clean) and _trims(clean)):
-        return text
+        # 「最後の2秒は暗くなるので消して」の理由の句は、残りへの頼みではない。
+        reason = re.compile("("+re.escape(edge.group())+")(?:は|が)[^、。「」]*?(?:ので|から|んで)、?(?="+_TRIM.pattern+")",re.I)
+        return reason.sub(r"\1を",text)
     if re.search("BGM|音楽",plain,re.I):
         raise ValueError("BGM は、秒の範囲を決めて変えられません。BGM と秒の指定は、別々に送ってください。何も変更していません。")
     if chosen := match(_ROW,clean):
