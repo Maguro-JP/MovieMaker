@@ -806,6 +806,19 @@ _UNREAD_NAME = re.compile(
     +_ROW_NAME+r"(?:以外|以降|以前|以後|の(?:次|前|後|隣|あと|となり))|(?<!から)(?<!\d)\d+番まで|"
     r"(?:\d+|[一二三四五六七八九十]+)枚目|"+_TWO_OR_MORE+"番(?!目)|一番[がはも]|"
     +_CLIP_WORD+r"\d+|(?:[#＃]|[Nn][Oo]\.?)\d+|\d+(?:と|や|・|〜|~|～|-)\d+(?:番|[がはも])|^\d+[がはも]")
+# 番号の無い理由の句は、主語がここにある語（画面、音、背景、選んでいるクリップ）か、主語が無いときだけ、選んでいるクリップの話として読む。
+# クリップの呼び方は並べ切れない（右のクリップ、夜のクリップ、ふたつ目）ので、知らない主語は、頼みとして読まない。
+_KNOWN_SUBJECT = re.compile(
+    "(?:(?:(?:この|今の|いまの|選んだ|選択中の)(?:クリップ|カット|場面|シーン|動画|映像|の)?|画面|映像|動画|画|絵|全体的?|背景|人物?|顔|色|"
+    "文字|字幕|音量?|声|BGM|音楽|明るさ|彩度|コントラスト|再生速度|速度|速さ|スピード|動き|テンポ|長さ|"
+    r"(?<!\d)\d+(?!\d)(?:\.\d+)?(?:秒|倍|%|人)?)"
+    "(?:の(?!クリップ|カット|場面|シーン)|[がはもにで]|だと)*)*(?:.*より)?"
+    "(?:ちょっと|少し|かなり|とても|すごく|まだ|やや|だいぶ|さすがに|なんか|一番|暗|明る|うるさ|大き|小さ|速|早|遅|長|短|薄|濃|"
+    "まぶし|派手|地味|強|弱|高|低|重|く|て|い|し|[、,])*",re.I)
+# 名指しした番号を、そのあとで外したり広げたりする語（2番じゃないほう、2番を除いて、2番以上）。
+_NAMED_BUT_NOT_IT = re.compile("じゃ|では|を除|以上|以下|より")
+# 番号より前にある頼み（明るくして3番の音を消して）。
+_ASKED_BEFORE = re.compile("[しくけげめ]て|[んい]で|たいし")
 # できるかを聞く形の頼み（明るくできますか、暗くしてもらうことってできますか）の、聞く部分。
 _CAN_YOU = re.compile("(?:(?:もらう|いただく|頂く|くれる)?こと(?:って|は|が|も)?)?"
                       "でき(?:ますか|ませんか|ますでしょうか|る|ない|ないですか|ないでしょうか)[?？]*$")
@@ -842,11 +855,17 @@ def _without_reasons(head, reasons):
         if own := _OWN_TARGET.search(first):
             if _ANOTHER_REASON.search(first,own.end()):
                 return head
-        else:
-            targets = _REASON_TARGET.findall(told)
+        # 頼みの側の番号が 2 つ目の頼みの物（2番が暗すぎるので明るくして3番の音を消して）なら、1 つ目の頼みには理由の番号を付ける。
+        if not own or _ASKED_BEFORE.search(first,0,own.start()):
+            targets = list(_REASON_TARGET.finditer(told))
             if len(targets) > 1 or _UNREAD_NAME.search(told):
                 return head
-            ask = "".join(target+"を" for target in targets)+ask
+            if targets:
+                if _NAMED_BUT_NOT_IT.match(told,targets[0].end()):
+                    return head
+                ask = targets[0].group()+"を"+ask
+            elif not _KNOWN_SUBJECT.fullmatch(told,0,_REASON_END.search(told).start()):
+                return head
         parts.append(ask)
         told = ""
     return "".join(parts)
