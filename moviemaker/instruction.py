@@ -345,7 +345,7 @@ class Instructions(QWidget):
         if engine == "wan":
             hint = "動画専用モデル。BF16 対応の NVIDIA GPU が必要です。初回は大容量モデルを取得します。"
         elif engine == "turbo":
-            hint = "元絵不要。日本語を自動英訳し、AI 作画の変化を補間します。初回は約 2.7 GB を取得します。"
+            hint = "元絵不要。日本語を自動英訳し、AI 作画の変化を補間します。初回は約 3 GB を取得します。"
         elif self.reference:
             hint = "元絵にパン・ズームをかけます。指示は記録用です。"
         else:
