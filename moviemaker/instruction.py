@@ -335,19 +335,28 @@ class Instructions(QWidget):
     def _estimate(self):
         engine = self.engine.currentData()
         if self._too_long():
-            self.estimate.setText(f"AI 動画  /  Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
-                                  f"長さを {WAN_SECONDS} 秒以下にしてください。")
+            text = short = (f"AI 動画  /  Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
+                            f"長さを {WAN_SECONDS} 秒以下にしてください。")
         elif engine != "simple":
             count = frame_count(engine, self.seconds.value(), self.density.currentData())
             total = self.seconds.value() * self.fps.value()
             timing = SimpleNamespace(engine=engine, seconds=self.seconds.value(), fps=self.fps.value())
             # 補間の分だけ時間がかかるので、足りないコマを補間で作るときは、行に書いて先に伝える。
-            middle = "補間  →  " if needs_interpolation(timing, count, None) else ""
-            text = f"AI 生成 {count} 枚  →  {middle}出力 {total} フレーム"
+            steps = ["補間"] if needs_interpolation(timing, count, None) else []
+            middle = "補間  →  " if steps else ""
+            text = short = f"AI 生成 {count} 枚  →  {middle}出力 {total} フレーム"
             if engine == "turbo":
                 size = self.canvas.currentData() or (1280, 720)
-                text += "\n" + turbo_size_text(size, self.density.currentData() == 1)
-            self.estimate.setText(text)
+                drawing = turbo_size_text(size, self.density.currentData() == 1)
+                text += "\n" + drawing
+                steps += [change for change in ("拡大", "縮小") if drawing.endswith(change)]
+            if steps:
+                # 細いパネルの文は、作る枚数と出力の間に入る処理の名前だけを 1 行に並べる。大きさは、ツールチップで読める。
+                short = f"{count} 枚 → {'・'.join(steps)} → {total} フレーム"
+        if engine != "simple":
+            self._notes[self.estimate] = (text, short)
+            self._show_notes()
+            self.estimate.setToolTip(text if short != text else "")
         self.estimate.setVisible(engine != "simple")
 
     def _arrange(self, paired):

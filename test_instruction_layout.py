@@ -67,6 +67,46 @@ class NarrowNotesTest(unittest.TestCase):
                 self._width(width)
                 self.assertEqual(self.ui.output_size.toolTip(), subject_tooltip("person"))
 
+    def test_estimate_is_one_line_in_narrow_panel(self):
+        """補間が入ることと、拡大されることは残したまま、1 行の短い文にする。"""
+        self._engine("turbo")
+        self.ui.seconds.setValue(3)
+        self.ui.fps.setValue(24)
+        self.ui.density.setCurrentIndex(self.ui.density.findData(4))
+        self.ui.select_canvas((1280, 720))
+        full = "AI 生成 13 枚  →  補間  →  出力 72 フレーム\n作画 512×288 → 出力 1280×720 に拡大"
+        self.assertEqual(self.ui.estimate.text(), full)
+        self._width(NARROW)
+        self.assertEqual(self.ui.estimate.text(), "13 枚 → 補間・拡大 → 72 フレーム")
+        # 作画と出力の大きさは、ツールチップで読める
+        self.assertEqual(self.ui.estimate.toolTip(), full)
+        # 細いパネルのまま欄を変えても、短い文のままにする
+        self.ui.select_canvas((320, 320))
+        self.assertEqual(self.ui.estimate.text(), "13 枚 → 補間・縮小 → 72 フレーム")
+        self.ui.density.setCurrentIndex(self.ui.density.findData(1))
+        self.assertEqual(self.ui.estimate.text(), "4 枚 → 補間 → 72 フレーム")
+        self._engine("wan")
+        self.assertEqual(self.ui.estimate.text(), "49 枚 → 補間 → 72 フレーム")
+        self._width(WIDE)
+        self.assertEqual(self.ui.estimate.text(), "AI 生成 49 枚  →  補間  →  出力 72 フレーム")
+
+    def test_narrow_estimate_without_extra_steps_keeps_the_plain_line(self):
+        """補間も拡大も無いときは、間に書く物が無いので、枚数とフレーム数の文をそのまま出す。"""
+        self._engine("wan")
+        self.ui.seconds.setValue(3)
+        self.ui.fps.setValue(8)
+        self._width(NARROW)
+        self.assertEqual(self.ui.estimate.text(), "AI 生成 49 枚  →  出力 24 フレーム")
+
+    def test_narrow_panel_keeps_the_length_warning(self):
+        self._engine("wan")
+        self.ui.seconds.setMaximum(10)
+        self.ui.seconds.setValue(8)
+        warning = self.ui.estimate.text()
+        self.assertIn("秒までです", warning)
+        self._width(NARROW)
+        self.assertEqual(self.ui.estimate.text(), warning)
+
 
 if __name__ == "__main__":
     unittest.main()
