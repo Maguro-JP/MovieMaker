@@ -298,6 +298,10 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             # SD-Turbo は補間が無くても動画にできる。作れなくなるより、前後の絵の重ね合わせでつなぐ。
             interpolate = rife_ready(folder, check, stage, optional=req.engine == "turbo")
             blend = not interpolate
+        elif drawings:
+            # 原画の間は補間モデルだけで作る。取得できないときは、足りない物（補間モデル、約 19 MB）が分かる文で止める。
+            check()
+            rife_ready(folder, check, stage, optional=False)
         # 補間の時間は画素数に比例する。SD-Turbo は作画の寸法のまま補間し、そのあと出力の寸法へ拡大する。
         drawn = turbo_size(req.size, req.density == 1) if interpolate and req.engine == "turbo" else None
         if drawn:

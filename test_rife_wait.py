@@ -344,5 +344,51 @@ class BlendedSceneTest(unittest.TestCase):
         self.assertEqual(blended.read_bytes(), self.movie)
 
 
+class InbetweenMessageTest(unittest.TestCase):
+    """自分の原画の間を作るとき、補間モデルを取得できなければ、足りない物が分かる文で止める。"""
+
+    def test_inbetween_checks_the_model_first_and_names_what_is_missing(self):
+        from moviemaker.generate_ai import RIFE_UNAVAILABLE
+        with tempfile.TemporaryDirectory() as tmp:
+            keys = [os.path.join(tmp, f"原画{i}.png") for i in range(2)]
+            for path in keys:
+                _png(path)
+            out = os.path.join(tmp, "out.mp4")
+            req = Request("", None, 1, 24, out, size=(64, 64), engine="rife")
+            configs = []
+            def fake(args, folder, check, stage, config=None):
+                configs.append(config)
+                if config["engine"] == "rife_check":
+                    raise RuntimeError(RIFE_UNAVAILABLE)  # worker が、取得できないときに出す文
+            ai_movie.forget_rife_failure()
+            with patch("moviemaker.ai_movie.run_process", side_effect=fake):
+                with self.assertRaises(RuntimeError) as caught:
+                    generate(req, out, lambda: None, lambda *_: None, drawings=keys)
+        self.assertEqual([(c["engine"], bool(c.get("optional"))) for c in configs], [("rife_check", False)])
+        self.assertIn("補間モデル", str(caught.exception))
+        self.assertIn("約 19 MB", str(caught.exception))
+        self.assertNotIn("数 GB", str(caught.exception))
+
+    def test_inbetween_runs_after_the_check_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            keys = [os.path.join(tmp, f"原画{i}.png") for i in range(2)]
+            for path in keys:
+                _png(path)
+            out = os.path.join(tmp, "out.mp4")
+            req = Request("", None, 1, 24, out, size=(64, 64), engine="rife")
+            engines = []
+            def fake(args, folder, check, stage, config=None):
+                if config is None:
+                    return run_process(args, folder, check, stage)
+                engines.append(config["engine"])
+                if config["engine"] == "rife":
+                    for i in range(config["count"]):
+                        _png(folder / f"{i:04d}.png")
+            with patch("moviemaker.ai_movie.run_process", side_effect=fake):
+                generate(req, out, lambda: None, lambda *_: None, drawings=keys)
+            self.assertEqual(engines, ["rife_check", "rife"])
+            self.assertTrue(Path(out).is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
