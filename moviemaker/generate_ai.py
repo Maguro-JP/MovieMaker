@@ -615,13 +615,24 @@ def turbo_refined_size(size, draft=False):
     return tuple(int(side * scale / 8) * 8 for side in size)
 
 
+def keep_colors(image, original):
+    """image の細部を残したまま、大まかな色と明るさを original に合わせる。描き足すと、色が少し薄くなるため。"""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    blur = ImageFilter.GaussianBlur(max(image.size) / 42)
+    drawn, now, before = (np.asarray(picture, dtype=np.float32) for picture in
+                          (image, image.filter(blur), original.filter(blur)))
+    return Image.fromarray((drawn + before - now).clip(0, 255).round().astype(np.uint8))
+
+
 def turbo_refine(pipe, embed, image, size, noise):
     """小さく描いた絵を拡大し、弱いノイズを足して描き直す。輪郭と細部が、拡大だけのときより出る。
 
     ノイズは全部のコマで同じ物を渡す。コマごとに変えると、細部がちらつく。"""
     from PIL import Image
     scale = pipe.vae.config.scaling_factor
-    pixels = pipe.image_processor.preprocess(image.resize(size, Image.Resampling.LANCZOS))
+    enlarged = image.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+    pixels = pipe.image_processor.preprocess(enlarged)
     clean = pipe.vae.encode(pixels.to(noise.device, noise.dtype)).latent_dist.mode() * scale
     keep = float(pipe.scheduler.alphas_cumprod[REFINE_STEP])
     noisy = math.sqrt(keep) * clean + math.sqrt(1 - keep) * noise
@@ -630,7 +641,7 @@ def turbo_refine(pipe, embed, image, size, noise):
     decoded = pipe.vae.decode(clean / scale).sample
     if not bool(decoded.isfinite().all()):
         raise ArithmeticError("描き足した絵の値が壊れました。")
-    return pipe.image_processor.postprocess(decoded)[0]
+    return keep_colors(pipe.image_processor.postprocess(decoded)[0].convert("RGB"), enlarged)
 
 
 def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):

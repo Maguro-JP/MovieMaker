@@ -62,6 +62,16 @@ class GenerationOptionsTest(unittest.TestCase):
             self.assertLessEqual(width * height, REFINE_AREA)
         self.assertEqual(turbo_refined_size((320, 320)), turbo_size((320, 320)))
 
+    def test_refining_keeps_the_colors_and_the_new_detail(self):
+        from PIL import Image, ImageDraw
+        from moviemaker.generate_ai import keep_colors
+        original = Image.new("RGB", (512, 288), (200, 60, 40))
+        paler = Image.new("RGB", (512, 288), (170, 90, 80))
+        ImageDraw.Draw(paler).line((256, 0, 256, 288), fill=(20, 20, 20))
+        fixed = keep_colors(paler, original)
+        self.assertEqual(fixed.getpixel((40, 144)), (200, 60, 40))
+        self.assertLess(fixed.getpixel((256, 144))[0], 60)
+
     def _frames(self, device, refined, **options):
         """作画（"small"）と描き足し（refined の結果）を差し替えて、出てくる絵と知らせを返す。"""
         from moviemaker import generate_ai
