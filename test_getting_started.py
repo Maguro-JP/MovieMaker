@@ -232,11 +232,23 @@ class GuideLayoutTest(unittest.TestCase):
                     if screen_height == 1040:
                         self.assertFalse(bar.isVisible())
 
+    def shrunk(self, view):
+        """窓を、今の文が入り切らない高さまで縮めて、その高さを返す。
+
+        文字の幅と高さは PC ごとに違い、Windows では、開いたときの高さに余りがある。余りがあると、文が伸びても
+        窓を広げる必要が無く、広げ方を確かめられない。入り切らない所から始めれば、どの PC でも必ず広げることになる。
+        """
+        from PySide6.QtWidgets import QScrollArea
+        APP.processEvents()
+        view.resize(view.width(), view.height() // 2)
+        APP.processEvents()
+        self.assertTrue(view.findChild(QScrollArea).verticalScrollBar().isVisible())
+        return view.height()
+
     def test_window_that_grows_after_it_is_shown_stays_on_the_screen(self):
         with self.pc(2000):
             view = self.open(self.editor)
-            APP.processEvents()
-            before = view.height()
+            before = self.shrunk(view)
             view.move(view.x(), 2000 - before)  # 画面の下の端まで下げておく
             self.prepare("cpu-1.4")
             with mock.patch.object(gpu_setup, "GpuSetupDialog"):
@@ -259,8 +271,7 @@ class GuideLayoutTest(unittest.TestCase):
                                                       open_models=fetched, open_translator=fetched)
                 self.stack.callback(view.deleteLater)
                 view.show()
-                APP.processEvents()
-                before = view.height()
+                before = self.shrunk(view)
                 getattr(view, button)()
                 self.assertEqual(view.model_status.text(), grown)
                 self.assertFalse(self.check(view, 2000).isVisible())

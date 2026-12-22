@@ -69,7 +69,10 @@ class LtxInputTest(unittest.TestCase):
                     Image.new("RGB",size).save(p)
                     req=request(p,"1秒",Path(d)/"out.mp4",engine=engine)
                     before=len(window.conversation.entries)
-                    with patch("moviemaker.desktop.InstructionJob") as job:
+                    # AI の準備がまだの Windows では、作成の代わりに準備を勧める窓が出る。ここで確かめるのは
+                    # 作成を始めたあとの文なので、準備の状態は、この PC に任せずに「済み」に決める
+                    with patch("moviemaker.desktop.InstructionJob") as job, \
+                            patch("moviemaker.getting_started.needs_setup", return_value=False):
                         window.start_instruction(req)
                         window._instruction_job=None
                     posts=[e["content"] for e in window.conversation.entries[before:]]

@@ -117,6 +117,7 @@ Windows 向けの動画作成アプリ。Python と PySide6 で書き、PyInstal
 - 直しは、先に落ちる試験を書いてから直す。既存の試験を消さない、弱めない。期待を変えるときは、理由をコミットメッセージに書く。
 - 新しい試験のファイルは、`.github/workflows/editor-check.yml` の一覧の最後に足す（`test_ci_coverage.py` が確かめる）。
 - 見た目の不具合は、画面を実際に撮って測ってから直す。
+- 試験を、動かす PC の状態に頼らせない。Windows の検査は、文字の幅と AI の準備の有無が手元と違う。Editor から作成を始める試験は `getting_started.needs_setup` を差し替える（`test_ci_coverage.py` が確かめる）。
 - Windows の実機と GPU では確かめられない。確かめていない物は、報告にそう書く。
 
 ## 版と配布
