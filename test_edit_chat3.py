@@ -5,6 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from dataclasses import replace
 import unittest
 import tempfile
+from unittest.mock import patch
 from pathlib import Path
 from PySide6.QtCore import QSettings
 from moviemaker.chat import studio_command
@@ -165,6 +166,25 @@ class HalvesTests(StudioChatCase):
                               ("前半は暗くして",dict(brightness=15)),("前半は明るく、後半はカット",dict(brightness=25,end=2500))):
             with self.subTest(text):
                 self.assertEqual(self.sent(text),expected)
+
+
+class HurriedExportTests(StudioChatCase):
+    def test_export_asked_in_a_hurry_starts_the_export_and_keeps_the_speed(self):
+        for text in ("速く書き出して","早く書き出して","速く書き出してください","もっと速く書き出して","この動画を早く書き出して",
+                     "速くMP4で書き出して"):
+            with self.subTest(text):
+                self.reset()
+                with patch.object(self.studio,"export") as export:
+                    studio_command(self.studio,text)
+                export.assert_called_once_with(False)
+                self.assertEqual(self.changed(),{})
+
+    def test_speed_request_without_an_export_word_still_changes_the_speed(self):
+        for text in ("速く","速くして","もっと速く","再生を速く"):
+            with self.subTest(text):
+                with patch.object(self.studio,"export") as export:
+                    self.assertEqual(self.sent(text),dict(speed=1.25))
+                export.assert_not_called()
 
 
 if __name__ == "__main__":
