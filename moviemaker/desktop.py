@@ -1175,6 +1175,12 @@ class Editor(QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
+    def can_generate_from_studio(self):
+        """編集画面を閉じて「生成: 」の文を chat_command に渡したとき、作成の経路に進むかどうか。
+
+        立ち絵の待機は、印の付いた文も編集画面に回すことがある。渡すと、閉じた編集画面が開き直すので、渡さない。"""
+        return self._instruction_job is None and self.job is None and self.video_backend()[0] != "portrait"
+
     def _focus_chat(self):
         self._show_editor_tab(2)
         self.chat.input.setFocus()

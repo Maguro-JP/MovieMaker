@@ -1,0 +1,182 @@
+"""チャットの「生成: 」の印（新しい動画と決めて送る文）の動きを確かめる。"""
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from PySide6.QtCore import QSettings
+from moviemaker import chat as chat_module
+from moviemaker.chat import studio_command
+from moviemaker.chat_video import video_prompt
+from moviemaker.desktop import create_application, Editor
+from moviemaker.studio import Studio
+
+SCENE = "夕焼けの砂浜を犬が走る"
+STILL = "examples/idle/03-fox.png"
+
+
+class GenerateMarkCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.settings = QSettings(str(self.root / "app.ini"), QSettings.IniFormat)
+        self.editor = Editor(self.settings)
+        self.addCleanup(self.editor.deleteLater)
+        # 生成モデルの選択を、動かす PC の環境変数に頼らせない
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("MOVIEMAKER_WAN", "MOVIEMAKER_WAN22", "MOVIEMAKER_VACE", "MOVIEMAKER_LTX", "MOVIEMAKER_VIDEO_MODE"):
+            os.environ.pop(name, None)
+
+    def choose(self, engine):
+        self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData(engine))
+        self.assertEqual(self.editor.video_mode.currentData(), engine)
+
+    def replies(self):
+        return [m["content"] for m in self.editor.conversation.entries if m["role"] == "assistant"]
+
+    def sent(self):
+        return [m["content"] for m in self.editor.conversation.entries if m["role"] == "user"]
+
+
+class StudioChatTests(GenerateMarkCase):
+    """編集画面の「制作チャット」に届いた「生成: 」の文。"""
+
+    def studio(self, parent=True):
+        s = Studio(self.settings, self.editor if parent else None)
+        self.addCleanup(s.deleteLater)
+        s.add_paths([STILL], initial=True)
+        s.show()
+        s.open_chat()
+        return s
+
+    def send(self, s, text):
+        s.chat_panel.session.entries.clear()
+        s.chat_panel.input.setPlainText(text)
+        s.chat_panel.send()
+
+    def test_marked_text_closes_the_studio_and_starts_a_new_video(self):
+        self.choose("wan")
+        for text in ("生成: " + SCENE, "生成：" + SCENE, " 生成 :" + SCENE):
+            with self.subTest(text=text), patch.object(self.editor, "start_instruction") as start:
+                s = self.studio()
+                self.send(s, text)
+                start.assert_called_once()
+                request = start.call_args[0][0]
+                self.assertEqual((request.seconds, request.prompt, request.engine), (*video_prompt(SCENE, 5), "wan"))
+                self.assertFalse(s.isVisible())
+                self.assertEqual(self.replies(), [])
+
+    def test_unsaved_edits_keep_the_studio_open_and_say_what_to_do(self):
+        self.choose("wan")
+        s = self.studio()
+        studio_command(s, "明るさを10上げて")
+        edited = s.movie
+        with patch.object(self.editor, "start_instruction") as start, \
+                patch("moviemaker.studio.QMessageBox.question") as confirm:
+            self.send(s, "生成: " + SCENE)
+            start.assert_not_called()
+            confirm.assert_not_called()
+        self.assertTrue(s.isVisible())
+        self.assertIs(s.movie, edited)
+        self.assertEqual(len(self.replies()), 1)
+        self.assertIn("保存していない編集", self.replies()[0])
+        self.assertIn("編集画面を閉じてから、チャットに「生成: 」に続けて", self.replies()[0])
+        # 編集を取り消して、失われる物が無くなれば、そのまま作成に進む
+        studio_command(s, "元に戻す")
+        with patch.object(self.editor, "start_instruction") as start:
+            self.send(s, "生成: " + SCENE)
+            start.assert_called_once()
+        self.assertFalse(s.isVisible())
+
+    def test_mark_alone_asks_for_the_content_without_closing(self):
+        self.choose("wan")
+        s = self.studio()
+        for text in ("生成:", "生成： "):
+            with self.subTest(text=text), patch.object(self.editor, "start_instruction") as start:
+                self.send(s, text)
+                start.assert_not_called()
+                self.assertTrue(s.isVisible())
+                self.assertEqual(len(self.replies()), 1)
+                self.assertIn("「生成: 」に続けて", self.replies()[0])
+
+    def test_studio_stays_open_when_the_entry_cannot_start(self):
+        notice = "新しい動画を作るときは、編集画面を閉じてから、チャットに「生成: 」に続けて指示を送ってください。"
+        s = self.studio()
+        with patch.object(self.editor, "start_instruction") as start, patch.object(self.editor, "open_studio") as reopened:
+            # 立ち絵の待機は、印の付いた文も編集画面に回すことがある。閉じて渡すと、編集画面が開き直す
+            self.choose("portrait")
+            self.send(s, "生成: " + SCENE)
+            self.assertEqual(self.replies(), [notice])
+            # 入口が書き出しや作成の途中のときも、閉じない
+            self.choose("wan")
+            for name in ("job", "_instruction_job"):
+                with self.subTest(busy=name), patch.object(self.editor, name, object()):
+                    self.send(s, "生成: " + SCENE)
+                    self.assertEqual(self.replies(), [notice])
+            start.assert_not_called()
+            reopened.assert_not_called()
+        self.assertTrue(s.isVisible())
+        # 入口のチャットを持たない編集画面（単体で開いた画面）でも、同じ案内を返す
+        alone = self.studio(parent=False)
+        self.assertEqual(studio_command(alone, "生成: " + SCENE), notice)
+        self.assertTrue(alone.isVisible())
+
+    def test_running_studio_job_is_reported_first(self):
+        self.choose("wan")
+        s = self.studio()
+        with patch.object(s, "job", object()), patch.object(self.editor, "start_instruction") as start:
+            with self.assertRaisesRegex(ValueError, "処理中です"):
+                studio_command(s, "生成: " + SCENE)
+            start.assert_not_called()
+        self.assertTrue(s.isVisible())
+
+    def test_text_without_the_mark_is_still_read_as_an_edit(self):
+        self.choose("wan")
+        s = self.studio()
+        asked = []
+        with patch.object(self.editor, "start_instruction") as start, \
+                patch.object(chat_module.Conversation, "ask", lambda *a, **k: asked.append(1)):
+            self.assertEqual(studio_command(s, "明るさを10上げて"), "1番  明るさ 10%")
+            for text in (SCENE, "動画生成: " + SCENE, "生成して: " + SCENE, "再生成"):
+                with self.subTest(text=text):
+                    before = len(asked)
+                    studio_command(s, text)
+                    self.assertEqual(len(asked), before + 1)
+            start.assert_not_called()
+        self.assertTrue(s.isVisible())
+        self.assertEqual(s.current().brightness, 10)
+
+    def test_marked_text_typed_into_the_studio_opened_from_the_entry_chat(self):
+        """入口のチャットから開いた編集画面で、案内どおり「生成: 」を送る。"""
+        self.choose("wan")
+        self.editor.last_video = STILL
+        self.addCleanup(setattr, self.editor, "last_video", "")
+        seen = []
+
+        def shown(dialog):
+            for _ in range(5):
+                self.app.processEvents()
+            dialog.show()
+            dialog.chat_panel.input.setPlainText("生成: " + SCENE)
+            dialog.chat_panel.send()
+            seen.append(dialog.isVisible())
+            return 0
+        with patch.object(Studio, "exec", shown), patch.object(self.editor, "start_instruction") as start:
+            self.editor.chat.input.setPlainText("編集")
+            self.editor.chat.send()
+            start.assert_called_once()
+            self.assertEqual(start.call_args[0][0].prompt, video_prompt(SCENE, 5)[1])
+        self.assertEqual(seen, [False])
+        self.assertEqual(self.sent(), ["編集", "生成: " + SCENE])
+
+
+if __name__ == "__main__":
+    unittest.main()
