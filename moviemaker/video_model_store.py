@@ -428,7 +428,8 @@ def _open_from(artifact, start, opener, resume, cancel):
         except HTTPError as exc:
             if exc.code != 416:
                 raise
-            with suppress(Exception):
+            # 断られた応答の後始末。通信の失敗と、中身の無い応答（閉じる物が無い）だけを見逃す。
+            with suppress(OSError, HTTPException, AttributeError, KeyError):
                 exc.close()
     return _open_busy_aware(lambda: opener(artifact), cancel), False
 
