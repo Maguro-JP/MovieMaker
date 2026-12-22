@@ -1110,6 +1110,8 @@ class Editor(QMainWindow):
                 self.stop_instruction()
                 return self.work_stage.text()
             raise ValueError("作成中です。停止する場合は「停止」と入力してください。")
+        if self.job is not None and (takes_back(raw) or asks_stop(raw)):
+            raise ValueError("プレビューか書き出しの途中です。途中では止められないので、終わるまでお待ちください。")
         if takes_back(raw) or asks_stop(raw) or t in ("元に戻す","戻す"):
             # 取り消しの言い方を、新しい動画の指示にしない。編集の履歴は、編集画面を閉じると残らない。
             return ("いま作成している動画は無いので、何も変更していません。\n"
@@ -1823,9 +1825,16 @@ class Editor(QMainWindow):
                 and isinstance(x.get("path"), str) and isinstance(x.get("prompt"), str)]
 
     def _show_history(self, visible):
+        opening = visible and self.history_dock.isHidden()
         self.history_dock.setVisible(visible)
         if visible:
-            self.resizeDocks([self.editor_dock, self.history_dock], [1000, 1], Qt.Orientation.Vertical)
+            # 制作の欄のすぐ下に初めて出すときだけ、チャットの返事に高さを残す。出ている間や、ほかの場所に
+            # 移してあるときに変えると、利用者の決めた大きさが、作成のたびに戻ってしまう。
+            area = self.dockWidgetArea(self.history_dock)
+            if (opening and area == self.dockWidgetArea(self.editor_dock) == Qt.DockWidgetArea.RightDockWidgetArea
+                    and not self.history_dock.isFloating() and not self.editor_dock.isFloating()
+                    and self.history_dock not in self.tabifiedDockWidgets(self.editor_dock)):
+                self.resizeDocks([self.editor_dock, self.history_dock], [1000, 1], Qt.Orientation.Vertical)
             self.history_dock.raise_()
 
     def _history_panel(self):

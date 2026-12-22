@@ -274,7 +274,9 @@ def studio_command(s, raw):
         return "反映しました。"+studio_context(s).split("例：")[0]
     # 提案が出ているときの取り消しの言い方（やっぱりやめて、今のやめて）は、提案を断る返事として読む。
     # 提案はまだ動画に入っていないので、履歴を戻すと、提案の前に入れた変更が消える。
-    from .chat_commands import takes_back
+    from .chat_commands import asks_stop, takes_back
+    if asks_stop(t) and stop_consulting(s):
+        return ""
     if takes_back(t):
         if getattr(s,"proposal",None):
             s.proposal = None
@@ -295,6 +297,14 @@ def studio_command(s, raw):
             return "対象の履歴がありません。"
         s.history(a,b)
         return studio_context(s)
+    # 「今のやめて」「さっきのを取り消して」は、「元に戻す」と同じに、直前の変更を 1 段戻す。
+    # クリップを全部消したあとでも戻せるよう、動画があるかを見る前に読む。
+    if takes_back(t):
+        if not s.undo_stack:
+            return "対象の履歴がありません。"
+        s.history(s.undo_stack,s.redo_stack)
+        # 今の状態の行には音量や字幕が出ないので、戻したことと、戻しすぎたときの直し方を、先に書く。
+        return "直前の変更を 1 つ元に戻しました。戻しすぎたときは「やり直す」と送ってください。\n"+studio_context(s)
     if not s.current():
         raise ValueError("動画を追加してください。")
     if t in ("試写","再生","プレビュー") or asks_export(t):
@@ -312,13 +322,6 @@ def studio_command(s, raw):
                       for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',raw)))
     if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
         command = s.last_adjustment
-    # 「今のやめて」「さっきのを取り消して」は、「元に戻す」と同じに、直前の変更を 1 段戻す。
-    if takes_back(t):
-        if not s.undo_stack:
-            return "対象の履歴がありません。"
-        s.history(s.undo_stack,s.redo_stack)
-        # 今の状態の行には音量や字幕が出ないので、戻したことと、戻しすぎたときの直し方を、先に書く。
-        return "直前の変更を 1 つ元に戻しました。戻しすぎたときは「やり直す」と送ってください。\n"+studio_context(s)
     # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
     from .chat_commands import halves_apart, HALVES_NOTICE
     if halves_apart(t):
@@ -396,7 +399,8 @@ def story_command(s, raw):
     from hashlib import sha256
     t = normalized(raw)
     if s.job:
-        if t in ("停止","中止","止めて"):
+        from .chat_commands import asks_stop
+        if asks_stop(raw):
             s.cancel()
             return "停止を要求しました。"
         raise ValueError("生成中です。完了後に送信してください。")

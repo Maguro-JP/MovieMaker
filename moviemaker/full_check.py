@@ -7,6 +7,7 @@
 import json
 import shutil
 import subprocess
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -57,6 +58,22 @@ class FullCheck:
         self.setup_limit, self.movie_limit = setup_limit, movie_limit
         self.movie = self.folder / "movie.mp4"
         self.record = {"ok": False, "steps": [], "error": ""}
+        self.troubles = []  # 出てきた警告の窓の文と、画面の処理の中で起きた例外
+
+    def warned(self, _parent, title, text, *_args):
+        """警告の窓の代わり。本物は誰かが閉じるまで待つので、上限の時間も効かずに止まる。"""
+        from PySide6.QtWidgets import QMessageBox
+        self.troubles.append(f"「{title}」の窓が出ました: {text}")
+        return QMessageBox.StandardButton.Ok
+
+    def crashed(self, kind, value, trace):
+        """画面の処理の中の例外は、呼び出し元に届かない。拾わないと、画面が壊れていても通ったことになる。"""
+        self.troubles.append("".join(traceback.format_exception(kind, value, trace)))
+        self.hook(kind, value, trace)
+
+    def look_for_trouble(self):
+        if self.troubles:
+            raise CheckFailed("\n".join(self.troubles))
 
     def save(self):
         (self.folder / "result.json").write_text(json.dumps(self.record, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -69,6 +86,7 @@ class FullCheck:
         limit = time.monotonic() + seconds
         while time.monotonic() < limit:
             self.app.processEvents()
+            self.look_for_trouble()
             found = check()
             if found:
                 return found
@@ -78,6 +96,8 @@ class FullCheck:
     def step(self, name, action):
         begun = time.monotonic()
         detail = action()
+        self.app.processEvents()
+        self.look_for_trouble()
         self.record["steps"].append({"name": name, "seconds": round(time.monotonic() - begun, 1), **(detail or {})})
         self.save()
 
@@ -140,6 +160,8 @@ class FullCheck:
             self.wait(lambda: window._instruction_job is None, self.movie_limit, "立ち絵の待機の作成")
         finally:
             self.shot(window, "5-idle")
+            if window._preview_dialog is not None:
+                window._preview_dialog.reject()
         path, error, _stopped = window._instruction_result
         if error or not path:
             raise CheckFailed(f"立ち絵の待機が止まりました: {error or '保存先がありません'}")
@@ -149,6 +171,7 @@ class FullCheck:
     def consult(self):
         """チャットに書いて「相談」を押し、返事が来るまでを見る。"""
         from PySide6.QtCore import QProcess
+        from .chat import _LOG_HINT
         chat, talk = self.window.chat, self.window.conversation
         self.window._show_editor_tab(2)
         chat.input.setPlainText("夕焼けの海の動画に合う字幕を 1 つ考えてください。")
@@ -161,7 +184,9 @@ class FullCheck:
         finally:
             self.shot(self.window, "7-consult")
         reply = talk.entries[-1]
-        if talk.process.exitCode() or reply["role"] != "assistant" or not reply["content"].strip():
+        # 失敗の案内も、返事と同じ並びに出る。案内は、必ずログの場所の文で終わる。
+        words = reply["content"].removeprefix("相談（編集なし）").strip()
+        if talk.process.exitCode() or reply["role"] != "assistant" or not words or words.endswith(_LOG_HINT):
             raise CheckFailed("相談の返事がありません: " + reply["content"])
         return {"reply": reply["content"]}
 
@@ -176,6 +201,9 @@ class FullCheck:
             studio.show()
             for text in ("少し明るくして", "字幕「夕焼け」", "スローにして"):
                 studio_command(studio, text)
+            clip = studio.movie.clips[0]
+            if clip.brightness <= 0 or clip.caption != "夕焼け" or clip.speed >= 1:
+                raise CheckFailed(f"チャットの直しが動画に入っていません: {clip}")
             seconds = sum(clip.duration for clip in studio.movie.clips)
             output = self.folder / "edited.mp4"
             with patch("moviemaker.studio.QFileDialog.getSaveFileName", return_value=(str(output), "")):
@@ -188,13 +216,30 @@ class FullCheck:
                 self.shot(studio, "6-edit")
             if not output.is_file():
                 raise CheckFailed(f"書き出しが止まりました: {studio.status.text()}")
-            return {"length": round(seconds, 2), **look(output, None)}
+            seen = look(output, None)
+            if abs(seen["frames"] / self.fps - seconds) > .2:
+                raise CheckFailed(f"書き出した動画の長さが違います: {seen['frames']} 枚（正しくは {seconds:.2f} 秒）")
+            return {"length": round(seconds, 2), **seen}
         finally:
+            # 画面を閉じる操作で終える。閉じないと、再生の部品が動画を開いたままになり、Windows では消せない。
+            studio.saved = studio.movie
+            studio.reject()
             studio.deleteLater()
 
     def run(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
         self.folder.mkdir(parents=True, exist_ok=True)
+        self.hook = sys.excepthook
+        with (patch.object(sys, "excepthook", self.crashed), patch.object(QMessageBox, "warning", self.warned),
+              patch.object(QMessageBox, "critical", self.warned)):
+            return self.run_steps()
+
+    def run_steps(self):
+        self.save()  # 途中で落ちたときに、前の回の結果を残さない
         try:
+            if self.movie.exists():
+                raise CheckFailed(f"前の回の動画が残っています。結果を置く場所を、新しいディレクトリにしてください: {self.folder}")
             self.step("指示を書いて作成を押す", self.ask)
             self.step("AI の準備", self.prepare)
             self.step("動画の作成", self.make)

@@ -1,0 +1,141 @@
+"""動画編集のチャットで、頼みと違う編集をしないこと（様子や打ち消しの文、並べた頼み）と、止める言い方を確かめる。"""
+import os
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import patch
+import unittest
+from PySide6.QtCore import QProcess
+from moviemaker.chat import story_command, studio_command
+from moviemaker.chat_commands import asks_stop, edit_reading, takes_back
+from moviemaker.cutting import Movie
+from test_edit_chat5 import START, StudioChatCase as _StudioChatCase
+
+
+class ReadingTests(_StudioChatCase):
+    def sent(self,text,**start):
+        self.reset()
+        s = self.studio
+        s.commit(Movie((replace(START,**start),),music="b.mp3",level=30),0)
+        studio_command(s,text)
+        clip = s.movie.clips[0]
+        changed = {key:getattr(clip,key) for key in ("brightness","volume","saturation","contrast","speed")
+                   if getattr(clip,key) != getattr(START,key)}
+        return changed | ({"bgm":s.movie.level} if s.movie.level != 30 else {})
+
+    def check(self,cases):
+        for text,expected in cases:
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def left_alone(self,*texts):
+        for text in texts:
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"^(?:変更できませんでした|BGM だけの速さ)"):
+                self.sent(text)
+
+    def test_stopping_slow_motion_returns_to_the_normal_speed(self):
+        for text in ("スロー再生をやめて","スロー再生はやめて","スロー再生を解除して","スロー再生なし","スローモーション、やめて","ゆっくり再生をやめて"):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),{})
+                self.assertEqual(self.sent(text,speed=.5),{})
+
+    def test_slow_as_a_name_or_an_impression_is_not_a_request(self):
+        self.check((("スロー再生のところを明るくして",dict(brightness=25)),("スロー再生の部分を速くして",dict(speed=1.25)),
+                    ("スローに見えるので速くして",dict(speed=1.25)),("遅く見えるので速くして",dict(speed=1.25)),
+                    ("スローにしたい",dict(speed=.75)),("スロー再生お願いします",dict(speed=.75)),("ゆっくり再生して",dict(speed=.75))))
+        self.left_alone("スローに見える","スローにするか迷う","スローにする方法を教えて","スローにしなくていい","切り替えをスローにして","BGMをスローにして",
+                        "BGMをゆっくりにして")
+
+    def test_items_listed_with_a_little_all_change(self):
+        self.check((("明るさと彩度を少し上げて",dict(brightness=30,saturation=100)),("彩度も明るさも少し上げて",dict(brightness=30,saturation=100)),
+                    ("明るさと音量をもっと上げて",dict(brightness=30,volume=90)),("音量と明るさを少しだけ上げて",dict(brightness=30,volume=90)),
+                    ("彩度、明るさをもう少し下げて",dict(brightness=10,saturation=80))))
+
+    def test_the_music_and_the_sound_listed_together_both_change(self):
+        self.check((("BGMと音を小さくして",dict(volume=70,bgm=20)),("BGMも音も小さくして",dict(volume=70,bgm=20)),
+                    ("音とBGMを大きくして",dict(volume=90,bgm=40)),("BGMの音を小さく、動画の音を大きく",dict(volume=90,bgm=20))))
+        self.reset()
+        studio_command(self.studio,"字幕「BGMと音を小さく」")
+        self.assertEqual(self.changed(),dict(caption="BGMと音を小さく"))
+
+    def test_sounds_that_cannot_be_changed_apart_are_not_half_done(self):
+        self.left_alone("音を大きく、でも足音は小さく","音を大きくして足音を小さくして","雨の音は大きく、車の音は小さく","音を小さく、声を大きく")
+
+    def test_words_that_deny_or_tell_do_not_move_the_value(self):
+        self.left_alone("音を大きくしなくていい","音は大きくなくていい","音は小さくしたくない","音を大きくする必要はない","音を大きくしたのに聞こえない",
+                        "音を大きくしたら割れたので戻して","音量を上げなくていい","明るくしなくていい","速くしなくていい","BGMを大きくしなくていい")
+        self.check((("音を下げずに明るくして",dict(brightness=25)),("音を大きくしたのを戻して",dict(volume=70)),
+                    ("音量を少し上げたのを戻して",dict(volume=70)),("音量を上げたい",dict(volume=90)),("音量を上げた方がいい",dict(volume=90)),
+                    ("音量を上げないと",dict(volume=90)),("明るくしたい",dict(brightness=25))))
+
+
+class StopWordTests(_StudioChatCase):
+    STOP = ("止めてください","ストップして","停止して","中止して","作成をやめて","生成を止めて","もうやめて","やめてね","やめて…","キャンセルします",
+            "キャンセルしたい","キャンセルお願いします")
+    BACK = ("ごめん、戻して","もとに戻して","元に戻してもらえますか")
+
+    def test_other_ways_to_stop_and_to_undo_are_read(self):
+        for text in self.STOP:
+            with self.subTest(text):
+                self.assertTrue(asks_stop(text))
+        for text in self.BACK:
+            with self.subTest(text):
+                self.assertEqual((takes_back(text),asks_stop(text)),(True,False))
+        for text in ("車を止めて","やめてほしくない","喧嘩をやめて","明るくして","もう一度","本を棚に戻してください"):
+            with self.subTest(text):
+                self.assertFalse(takes_back(text) or asks_stop(text))
+
+    def test_the_entry_chat_does_not_start_a_movie_from_them(self):
+        editor = self.studio.parent()
+        for text in self.STOP+self.BACK:
+            with self.subTest(text), patch.object(editor,"start_instruction") as start:
+                self.assertIn("いま作成している動画は無い",editor.chat_command(text))
+                start.assert_not_called()
+
+    def test_the_entry_chat_tells_that_an_export_is_running(self):
+        editor = self.studio.parent()
+        self.addCleanup(setattr,editor,"job",None)
+        editor.job = SimpleNamespace()
+        with self.assertRaisesRegex(ValueError,"プレビューか書き出しの途中"):
+            editor.chat_command("停止")
+
+    def test_edits_named_by_everyday_words_go_to_the_editor(self):
+        for text in ("スローにして","音を大きくして","音が大きすぎるので下げて","彩度を増やして","2番をスローにして","速さを上げて","ボリューム上げて"):
+            with self.subTest(text):
+                self.assertTrue(edit_reading(text))
+        for text in ("ラジオの音を大きくして踊る少年","水滴が落ちる様子をスローで","スローモーションで走る犬","スローライフを楽しむ人"):
+            with self.subTest(text):
+                self.assertFalse(edit_reading(text))
+
+    def test_undo_brings_back_the_last_clip_that_was_removed(self):
+        s = self.studio
+        for text in ("元に戻して","やめて"):
+            with self.subTest(text):
+                self.reset()
+                s.commit(Movie(()),0)
+                studio_command(s,text)
+                self.assertEqual(len(s.movie.clips),1)
+
+    def test_stop_words_stop_the_assistant_that_is_thinking(self):
+        s = self.studio
+        self.reset()
+        for text in ("止めて","停止","ストップ"):
+            with self.subTest(text):
+                killed = []
+                session = SimpleNamespace(process=SimpleNamespace(state=lambda:QProcess.Running,kill=lambda:killed.append(1)),
+                                          stopped=False,pending=(s,s.movie,0))
+                with patch.object(s,"chat_panel",SimpleNamespace(session=session,refresh=lambda:None),create=True):
+                    self.assertEqual(studio_command(s,text),"")
+                self.assertEqual((killed,session.stopped),([1],True))
+
+    def test_stop_words_stop_a_short_story_job(self):
+        for text in ("やめて","キャンセル","ストップ","止めて"):
+            with self.subTest(text):
+                stopped = []
+                story = SimpleNamespace(job=object(),cancel=lambda:stopped.append(1))
+                self.assertEqual(story_command(story,text),"停止を要求しました。")
+                self.assertEqual(stopped,[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

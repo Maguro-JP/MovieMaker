@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSettings
+from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtWidgets import QPushButton
 from moviemaker.desktop import Editor, _model_label, create_application
 
@@ -61,6 +61,28 @@ class ResultLayoutTests(unittest.TestCase):
         self.window._show_history(True)
         self.settle()
         self.assertEqual(bar.value(), 0)
+
+    def test_a_history_the_user_made_taller_keeps_its_height_when_a_movie_is_made(self):
+        window = self.window
+        window.resize(1600, 1000)
+        self.settle()
+        window.resizeDocks([window.editor_dock, window.history_dock], [300, 500], Qt.Orientation.Vertical)
+        self.settle()
+        before = window.history_dock.height()
+        window._show_history(True)
+        self.settle()
+        self.assertEqual(window.history_dock.height(), before)
+
+    def test_a_chat_moved_to_the_bottom_does_not_squeeze_the_preview(self):
+        window = self.window
+        window._show_history(False)
+        window.resize(1600, 1000)
+        window._move_panel(window.editor_dock, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.settle()
+        before = window.editor_dock.height()
+        window._show_history(True)
+        self.settle()
+        self.assertLessEqual(window.editor_dock.height(), before + 60)
 
     def test_the_history_names_the_way_it_was_made_in_screen_words(self):
         self.assertIn("AI 作画", self.window.history_list.item(0).text())
