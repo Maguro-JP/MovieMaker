@@ -11,8 +11,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from moviemaker.desktop import Editor, create_application
     from moviemaker.instruction import Request
-    from PySide6.QtCore import QSettings
-    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from PySide6.QtCore import QLibraryInfo, QSettings, Qt, QTimer, QTranslator
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import (QApplication, QDialogButtonBox, QFileDialog, QLineEdit, QMessageBox,
+                                   QPlainTextEdit)
 except ModuleNotFoundError as exc:
     if exc.name not in ("PySide6", "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets"):
         raise
@@ -156,6 +158,107 @@ class CloseQuestionTest(EditorCase):
         self._create()
         self.assertFalse(self.w.dirty)
         self.assertEqual(self._close(), (True, 0))
+
+
+class JapaneseWordsTest(EditorCase):
+    """Qt が自分で出す文（確認の窓のボタン、入力欄の右クリックのメニュー）が日本語で出る。"""
+
+    B = QMessageBox.StandardButton if Editor is not None else None
+
+    def _box(self, act):
+        """次に開く確認の窓のボタンの文字を控え、act(窓) で答える。"""
+        seen = {}
+
+        def look():
+            boxes = [x for x in QApplication.topLevelWidgets() if isinstance(x, QMessageBox) and x.isVisible()]
+            if not boxes:
+                return
+            seen["texts"] = {boxes[0].standardButton(b).name: b.text() for b in boxes[0].buttons()}
+            act(boxes[0])
+            if boxes[0].isVisible():  # act が答えられなかったときに、試験を止めたままにしない。
+                seen["stuck"] = True
+                boxes[0].reject()
+
+        QTimer.singleShot(100, look)
+        return seen
+
+    def test_save_question_shows_japanese_buttons_and_escape_cancels(self):
+        self.w.add_frames(self.frames)
+        seen = self._box(lambda box: QTest.keyClick(box, Qt.Key.Key_Escape))
+        self.assertFalse(self.w._may_replace())
+        self.assertEqual(seen, {"texts": {"Save": "保存", "Discard": "保存しない", "Cancel": "キャンセル"}})
+        self.assertTrue(self.w.dirty)
+
+    def test_enter_takes_the_default_button(self):
+        self.w.add_frames(self.frames)
+        seen = self._box(lambda box: QTest.keyClick(box, Qt.Key.Key_Return))
+        # 既定のボタンは「キャンセル」。Enter で、保存も破棄もせずに戻る。
+        self.assertFalse(self.w._may_replace())
+        self.assertNotIn("stuck", seen)
+        seen = self._box(lambda box: QTest.keyClick(box, Qt.Key.Key_Return))
+        answer = QMessageBox.question(self.w, "確認", "続けますか？", self.B.Yes | self.B.No, self.B.Yes)
+        self.assertEqual((answer, seen), (self.B.Yes, {"texts": {"Yes": "はい(&Y)", "No": "いいえ(&N)"}}))
+
+    def test_alt_and_letter_shortcuts_are_kept(self):
+        """「はい」「いいえ」は、英語のときと同じ Alt+Y・Alt+N で選べる。"""
+        box = QMessageBox()
+        box.setStandardButtons(self.B.Yes | self.B.No | self.B.YesToAll | self.B.NoToAll)
+        keys = {box.standardButton(b).name: b.shortcut().toString() for b in box.buttons()}
+        self.assertEqual(keys, {"Yes": "Alt+Y", "No": "Alt+N", "YesToAll": "Alt+A", "NoToAll": "Alt+O"})
+        # 右クリックのメニューも、元の文と同じ文字で選べる。
+        from moviemaker.qt_japanese import WORDS
+        for context, words in WORDS.items():
+            for source, text in words.items():
+                if "&" in source and context != "QAbstractSpinBox":
+                    letter = source[source.index("&") + 1].upper()
+                    self.assertTrue(text.endswith(f"(&{letter})"), (context, source, text))
+
+    def test_warning_and_dialog_buttons_are_japanese(self):
+        seen = self._box(lambda box: QTest.keyClick(box, Qt.Key.Key_Return))
+        QMessageBox.warning(self.w, "保存できません", "保存先のフォルダーに書き込めません。")
+        self.assertEqual(seen, {"texts": {"Ok": "OK"}})
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel |
+                                   QDialogButtonBox.StandardButton.Close | QDialogButtonBox.StandardButton.Apply)
+        self.assertEqual(sorted(b.text() for b in buttons.buttons()), sorted(["OK", "キャンセル", "閉じる", "適用"]))
+
+    def test_right_click_menu_of_input_fields_is_japanese(self):
+        expected = ["元に戻す(&U)", "やり直す(&R)", "切り取り(&T)", "コピー(&C)", "貼り付け(&P)", "削除", "すべて選択"]
+        fields = [QLineEdit("海辺"), QPlainTextEdit("海辺"), self.w.chat.input]
+        for field in fields:
+            with self.subTest(field=type(field).__name__):
+                menu = field.createStandardContextMenu()
+                # ショートカットの表示（タブのあと）は Qt に任せ、項目の名前だけを比べる。
+                names = [a.text().split("\t")[0] for a in menu.actions() if not a.isSeparator()]
+                self.assertEqual(names, expected)
+
+    def test_words_do_not_need_qt_translation_files(self):
+        """配布物に Qt の翻訳ファイルが無くても、同じ言葉が出る。"""
+        from moviemaker import qt_japanese
+        installed = self.app.findChild(qt_japanese.JapaneseWords)
+        self.assertIsNotNone(installed)
+        self.app.removeTranslator(installed)
+        installed.setParent(None)
+        self.addCleanup(qt_japanese.install, self.app)
+        box = QMessageBox()
+        box.setStandardButtons(self.B.Save | self.B.Cancel)
+        self.assertEqual(sorted(b.text() for b in box.buttons()), ["Cancel", "Save"])
+        with patch.object(QLibraryInfo, "path", return_value=str(self.root / "無い")), \
+                patch.object(QTranslator, "load", side_effect=AssertionError("翻訳ファイルを読もうとしました")):
+            qt_japanese.install(self.app)
+            qt_japanese.install(self.app)  # 2 回呼んでも 1 つだけ入る
+        self.assertEqual(len(self.app.findChildren(qt_japanese.JapaneseWords)), 1)
+        box = QMessageBox()
+        box.setStandardButtons(self.B.Save | self.B.Discard | self.B.Cancel)
+        self.assertEqual(sorted(b.text() for b in box.buttons()), sorted(["保存", "保存しない", "キャンセル"]))
+
+    def test_text_without_an_entry_is_left_to_qt(self):
+        from moviemaker.qt_japanese import JapaneseWords
+        words = JapaneseWords()
+        self.assertFalse(words.isEmpty())
+        self.assertEqual(words.translate("QPlatformTheme", "Save"), "保存")
+        # 空の文字列を返すと、Qt は「訳がある」と受け取り、空の文字で表示する。
+        self.assertIsNone(words.translate("QPlatformTheme", "この文は持っていません"))
+        self.assertIsNone(words.translate("Editor", "Save"))
 
 
 if __name__ == "__main__":

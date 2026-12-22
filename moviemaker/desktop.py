@@ -2114,7 +2114,10 @@ def _desktop_smoke(app, window):
 
 
 def create_application():
+    from . import qt_japanese
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    # 窓を 1 つも作らないうちに入れる。あとから入れると、もう作ったボタンの文字は変わらない。
+    qt_japanese.install(app)
     app.setApplicationName("MovieMaker")
     app.setStyle("Fusion")
     palette = app.palette()
