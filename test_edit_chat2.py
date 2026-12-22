@@ -205,5 +205,72 @@ class MusicReplyTests(unittest.TestCase):
         self.assertEqual(studio_command(s,"ＢＧＭ の音量を 半分に"),"BGM 音量 15%")
 
 
+class RequestPartTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        settings = QSettings(str(Path(temp.name)/"app.ini"),QSettings.IniFormat)
+        editor = Editor(settings)
+        self.addCleanup(editor.deleteLater)
+        self.studio = Studio(settings,editor)
+        self.addCleanup(self.studio.deleteLater)
+        self.start = replace(PLAIN,brightness=20,volume=80,saturation=90)
+
+    def sent(self,text):
+        """最初の状態に戻してから文を送り、1 番のクリップの変わった所を返す。"""
+        s = self.studio
+        s.commit(Movie((self.start,self.start)),0)
+        s.commit(Movie((self.start,)),0)
+        s.last_adjustment = None
+        studio_command(s,text)
+        clip = s.movie.clips[0]
+        return {key:getattr(clip,key) for key in ("brightness","volume","saturation","contrast","speed","effect","start","caption")
+                if getattr(clip,key) != getattr(self.start,key)}
+
+    def test_request_with_a_reason_or_a_polite_question_is_read_by_its_request(self):
+        for text,expected in (
+                ("速すぎるからゆっくりにして",dict(speed=.75)),
+                ("暗すぎるので明るくして",dict(brightness=25)),
+                ("明るすぎるので暗くして",dict(brightness=15)),
+                ("明るくて見づらいので暗くして",dict(brightness=15)),
+                ("暗くて見えないから明るくして",dict(brightness=25)),
+                ("遅すぎるから速くして",dict(speed=1.25)),
+                ("音量が大きすぎるから下げて",dict(volume=70)),
+                ("うるさすぎるので音量を下げて",dict(volume=70)),
+                ("暗くしてもらうことってできますか",dict(brightness=15)),
+                ("明るくできますか",dict(brightness=25)),
+                ("明るくできますか?",dict(brightness=25)),
+                ("明るくできる?",dict(brightness=25)),
+                ("もっと明るくできない?",dict(brightness=25)),
+                ("明るくしてもらえますか?",dict(brightness=25)),
+                ("明るくしてくれる?",dict(brightness=25)),
+                ("字幕を消すことってできますか",{}),
+                ("冒頭1秒カットできますか",dict(start=1000)),
+                ("音量を下げることはできますか",dict(volume=70)),
+                ("モノクロにできますか?",dict(effect="モノクロ")),
+                ("ゆっくりにして",dict(speed=.75)),
+                ("明るさも彩度も上げて",dict(brightness=30,saturation=100)),
+                ("明るさと彩度を下げて",dict(brightness=10,saturation=80)),
+                ("明るさも彩度も5上げて",dict(brightness=25,saturation=95)),
+                ("彩度もコントラストも音量も上げて",dict(saturation=100,contrast=110,volume=90)),
+                ("明るくして、ついでに音量も上げて",dict(brightness=25,volume=90)),
+                ("暗くして、彩度も下げて",dict(brightness=15,saturation=80)),
+                ("字幕「明るくできますか?」",dict(caption="明るくできますか?"))):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def test_sentence_without_a_request_is_still_left_to_the_assistant(self):
+        for text in ("明るくしすぎた","暗すぎる","速すぎる","暗くて見づらい","明るすぎない?","どうすれば明るくなりますか",
+                     "どうしたら明るくできますか","モノクロって何?","字幕は「朝」でいい?","書き出しできる?","ゆっくりになった",
+                     "ゆっくりすぎる","音が大きすぎるので下げて"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"^変更できませんでした"):
+                self.sent(text)
+            self.assertEqual(self.studio.movie.clips,(self.start,))
+
+
 if __name__ == "__main__":
     unittest.main()

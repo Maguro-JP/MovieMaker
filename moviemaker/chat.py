@@ -287,7 +287,11 @@ def studio_command(s, raw):
         if re.search(r"変えず|変えない|そのままに|(?<!つ)ないで(?!しょう|す)|(?:の|こと)(?:(?:は|を|も)?やめ|(?:は|を|も)止め)"
                      r"|(?:する|上げる|下げる|消す|入れる|付ける|つける|かける|切る|変える|外す)な(?:よ|って)?(?:$|[、。!])",intent):
             raise ValueError("変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。")
-        if re.search(r"(暗くて|明るくて|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",intent):
+        # 理由や、できるかを聞く言い方を添えた頼みは、頼みの部分だけを読む。頼みの無い文は、今までどおり相談に回す。
+        from .chat_commands import request_part
+        command = request_part(command)
+        if re.search(r"(暗くて|明るくて|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",
+                     re.sub('「[^」]*」|"[^"]*"',"",command)):
             raise ValueError("変更できませんでした。")
         movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command)
     except ValueError as exc:

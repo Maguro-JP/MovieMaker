@@ -259,7 +259,7 @@ class ChatTests(unittest.TestCase):
             ask.assert_called_once()
         # AI の準備が無い PC では、読み取れなかったことと通る言い方を先に伝え、AI の準備の案内をそのあとに付ける。
         with patch("moviemaker.chat.ai_python",side_effect=RuntimeError(NO_AI_PYTHON)):
-            for text in ("真ん中で分割","ここでカット","暗くて見づらい","明るくできる?"):
+            for text in ("真ん中で分割","ここでカット","暗くて見づらい","明るすぎない?"):
                 with self.subTest(text), self.assertRaises(ValueError) as caught:
                     studio_command(s,text)
                 self.assertEqual(str(caught.exception),

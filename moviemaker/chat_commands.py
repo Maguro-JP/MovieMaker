@@ -59,6 +59,8 @@ _MOVE = "("+"|".join(_RAISE+("下げ","弱く","小さく","低く"))+")"
 # 項目の語のあとに続いて、その項目が要らないことを言う語（フェードはいらない、モノクロはやめて、字幕を外して）。
 # 「消さずに」は、消さない頼みなので入れない。
 _UNWANTED = "(?:は|を|も|が)?(?:いら(?:ない|ん)|要ら(?:ない|ん)|不要|やめ|止め|なし|無し|外し|外す|オフ|解除|削除|消(?!さ))"
+_SHARED_MOVE = ("(?:も|と|、|,|・|や)(?:(?:明るさ|彩度|コントラスト|音量)(?:も|と|、|,|・|や|を|は|だけ)*)+"
+                r"(?:[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?)?"+_MOVE+"(?!すぎ|過ぎ)")
 _KANJI_DIGIT = {c:i for i,c in enumerate("一二三四五六七八九",1)}
 _ORDINAL = re.compile("([一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=番目|本目|つ目|個目|カット目)")
 _ROW = r"(\d+)(?:番|本目|カット目|つ目|個目)"
@@ -134,7 +136,11 @@ def edit_clip(c, text):
             changes[key] = bounded(getattr(c,key)+amount,lo,hi,label)
         elif raw := match(head+r"([+-]?\d+)",text):
             changes[key] = bounded(int(raw),lo,hi,label)
-        elif m := re.search(label+"(?:を|だけ)*"+_MOVE+"(すぎ|過ぎ)?",text):
+        # 項目を並べた頼み（明るさも彩度も上げて、明るさと彩度を5下げて）は、あとに続く上げ下げを、並べた項目の全部に掛ける。
+        elif shared := re.search(label+_SHARED_MOVE,text):
+            amount = int(shared.group(1) or 10)
+            changes[key] = bounded(getattr(c,key)+(amount if shared.group(2) in _RAISE else -amount),lo,hi,label)
+        elif m := re.search(label+"(?:を|も|だけ)*"+_MOVE+"(すぎ|過ぎ)?",text):
             amount = 10 if m.group(1) in _RAISE else -10
             # 「上げすぎた」は今の状態を言う理由で、頼みではない。「戻して」が続くときだけ、逆の向きに 1 段戻す。
             if not m.group(2):
@@ -164,7 +170,7 @@ def edit_clip(c, text):
         changes["speed"] = .5
     # 「速くて…」「遅くなった」「速くしすぎた」は、今の様子を言う文なので、頼みとして読まない（速くなるように、は頼み）。
     elif pace := re.search("(?:速度|スピード|速さ)(?:を|は|も|だけ)*(上げ|下げ|落とし)(?!すぎ|過ぎ)"
-                           "|(速く|遅く)(?!て|な(?!るよう)|し?(?:すぎ|過ぎ))",text):
+                           "|(速く|遅く|ゆっくり)(?!て|に?な(?!るよう)|し?(?:すぎ|過ぎ))",text):
         faster = (pace.group(1) or pace.group(2)) in ("上げ","速く")
         changes["speed"] = bounded(round(c.speed+(.25 if faster else -.25),2),.5,2,"速度")
     # 効果は、要らないと書かれた物を外し、付けると書かれた物を付ける。掛かっていない効果を「やめて」と
@@ -665,6 +671,34 @@ def asks_export(text):
     t = re.sub(r"\s+","",unicodedata.normalize("NFKC",text))
     # 「書き出しできる?」は、できるかどうかの質問なので、書き出しを始めない。
     return "でき" not in t and bool(_EXPORT.fullmatch(t[:len(t)-_ASK_TAIL.match(t[::-1]).end()]))
+
+
+# 今の様子を言う語。あとに理由のつなぎ（ので、から）と頼みが続く文は、頼みの部分だけを読む。
+_TOLD = "(?:すぎる|過ぎる|暗くて|明るくて|見えない|見づらい)"
+_REASON_PART = re.compile('^[^「"]*'+_TOLD+"(?:ので|から|んで|ため|し)[、,]?")
+# できるかを聞く形の頼み（明るくできますか、暗くしてもらうことってできますか）の、聞く部分。
+_CAN_YOU = re.compile("(?:(?:もらう|いただく|頂く|くれる)?こと(?:って|は|が|も)?)?"
+                      "でき(?:ますか|ませんか|ますでしょうか|る|ない|ないですか|ないでしょうか)[?？]*$")
+# 頼む形のあとの「?」（明るくして?、明るくしてくれる?）。「これでいい?」のような質問の「?」は外さない。
+_ASKED_MARK = re.compile("((?:て|で)(?:(?:もらえ|くれ|いただけ|頂け)(?:ますか|ませんか|る|ない|ん)|ください|下さい)?|お願い(?:します)?)[?？]+$")
+
+
+def request_part(command):
+    """理由や、できるかを聞く言い方を添えた頼み（速すぎるからゆっくりにして、明るくできますか）から、頼みの部分を返す。
+
+    頼みの部分が無い文（暗すぎる、どうすれば明るくなりますか）は、そのまま返す。字幕の文の中は見ない。
+    """
+    if re.search("どうすれば|どうしたら|どうやって|なぜ|なんで",re.sub('「[^」]*」|"[^"]*"',"",command)):
+        return command
+    if (reason := _REASON_PART.match(command)) and reason.end() < len(command):
+        rest = command[reason.end():]
+        # 理由の中で名指しした項目（音量が大きすぎるから下げて）は、頼みの対象として引き継ぐ。
+        item = match("(明るさ|彩度|コントラスト|音量)(?:が|は)",reason.group())
+        if item and not re.search("明るさ|彩度|コントラスト|音量",rest):
+            rest = item+"を"+rest
+        command = rest
+    command = _ASKED_MARK.sub(r"\1",command)
+    return _CAN_YOU.sub("",command) or command
 
 
 def is_edit_request(text):
