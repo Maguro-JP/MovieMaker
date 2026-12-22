@@ -1,0 +1,70 @@
+{"id": "d001", "ja": "赤い車が、夜の街を走る。", "kind": "scene", "must": [["red"], ["car", "vehicle"], ["night"], ["city", "street", "town"], ["driv", "run", "rac", "speed", "cruis", "mov"]], "must_not": []}
+{"id": "d002", "ja": "老人が公園のベンチで新聞を読んでいる", "kind": "scene", "must": [["old", "elderly", "senior"], ["park"], ["bench"], ["newspaper", "paper"], ["read"]], "must_not": []}
+{"id": "d003", "ja": "白い猫が、窓辺で眠っている", "kind": "scene", "must": [["white"], ["cat", "kitten"], ["window"], ["sleep", "nap", "doz", "asleep", "slumber"]], "must_not": []}
+{"id": "d004", "ja": "雨の降る駅のホームで、少女が傘をさして電車を待つ", "kind": "scene", "must": [["rain"], ["station", "platform"], ["girl"], ["umbrella"], ["train"], ["wait"]], "must_not": ["home"]}
+{"id": "d005", "ja": "子供たちが砂浜で凧を揚げる", "kind": "scene", "must": [["child", "kid"], ["beach", "sand", "shore"], ["kite"], ["fly", "flies", "flew"]], "must_not": ["octopus", "fry"]}
+{"id": "d006", "ja": "雪の積もった山小屋から、煙が立ちのぼる", "kind": "scene", "must": [["snow"], ["cabin", "hut", "lodge", "cottage", "chalet"], ["smoke"], ["ris", "rose", "billow", "drift", "curl", "waft", "climb"]], "must_not": []}
+{"id": "d007", "ja": "漁師が、夜明けの海で、網を引き上げる", "kind": "scene", "must": [["fisherman", "fishermen", "fisher"], ["dawn", "daybreak", "sunrise", "early morning", "first light"], ["sea", "ocean"], ["net"], ["pull", "haul", "hoist", "lift", "rais", "draw", "heav"]], "must_not": []}
+{"id": "d008", "ja": "蝶が花畑の上をひらひらと舞う", "kind": "scene", "must": [["butterfl"], ["flower"], ["flutter", "danc", "fly", "flies", "flit"]], "must_not": []}
+{"id": "d009", "ja": "犬が、川沿いの道を、飼い主と散歩している", "kind": "scene", "must": [["dog"], ["river"], ["owner", "master"], ["walk", "stroll"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d010", "ja": "ゆっくりうなずく", "kind": "motion", "must": [["nod"], ["slow"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d011", "ja": "少し首をかしげる", "kind": "motion", "must": [["tilt", "cock"], ["head"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d012", "ja": "笑顔で手を振る", "kind": "motion", "must": [["smil", "grin"], ["wav"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d013", "ja": "こちらを振り向く", "kind": "motion", "must": [["turn", "look", "glanc"], ["around", "back", "shoulder", "behind", "toward", "this way", "camera", "face"]], "must_not": ["i ", "we "]}
+{"id": "d014", "ja": "静かに微笑む", "kind": "motion", "must": [["smil"], ["quiet", "gentl", "soft", "calm", "silent", "serene"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d015", "ja": "二回まばたきをする", "kind": "motion", "must": [["blink"], ["twice", "two", "2"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d016", "ja": "肩をすくめる", "kind": "motion", "must": [["shrug"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d017", "ja": "髪をかき上げる", "kind": "motion", "must": [["hair"], ["brush", "sweep", "swept", "push", "run", "ran", "rak", "comb", "flip", "tuck", "pull", "strok", "toss", "smooth"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d018", "ja": "深呼吸する", "kind": "motion", "must": [["breath"], ["deep"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d019", "ja": "ゆっくりズームイン", "kind": "camera", "must": [["zoom"], ["slow", "gradual"]], "must_not": []}
+{"id": "d020", "ja": "左から右へパン", "kind": "camera", "must": [["pan"], ["left"], ["right"]], "must_not": ["bread"]}
+{"id": "d021", "ja": "俯瞰で街を見下ろす", "kind": "camera", "must": [["bird", "overhead", "aerial", "top-down", "top down", "high angle", "high-angle", "from above"], ["city", "town", "street"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d022", "ja": "ローアングルから巨大なロボットを見上げる", "kind": "camera", "must": [["low angle", "low-angle"], ["robot"], ["giant", "huge", "massive", "enormous", "gigantic", "colossal", "towering"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d023", "ja": "手持ちカメラ風の揺れる映像", "kind": "camera", "must": [["handheld", "hand-held", "hand held"], ["shak", "shaky", "wobbl", "jitter", "unstead", "sway"]], "must_not": []}
+{"id": "d024", "ja": "被写体の周りをカメラが一周する", "kind": "camera", "must": [["orbit", "circl", "around", "360", "revolv", "rotat"], ["subject"]], "must_not": []}
+{"id": "d025", "ja": "ドローンで海岸線を空撮", "kind": "camera", "must": [["drone"], ["coast", "shore"]], "must_not": []}
+{"id": "d026", "ja": "背景をぼかして人物の顔にクローズアップ", "kind": "camera", "must": [["close-up", "close up", "closeup"], ["face"], ["blur", "bokeh", "shallow depth", "out of focus", "defocus", "soft"], ["background"]], "must_not": []}
+{"id": "d027", "ja": "カメラが後ろへ引いて全景を映す", "kind": "camera", "must": [["pull", "dolly", "zoom", "back", "retreat", "track"], ["wide", "whole", "entire", "full", "panoram"]], "must_not": []}
+{"id": "d028", "ja": "水彩画風", "kind": "style", "must": [["watercolor", "watercolour"]], "must_not": ["oil"]}
+{"id": "d029", "ja": "アニメ調の女の子", "kind": "style", "must": [["anime"], ["girl"]], "must_not": []}
+{"id": "d030", "ja": "サイバーパンクな夜の都市", "kind": "style", "must": [["cyberpunk"], ["night"], ["city", "metropolis", "urban", "cities"]], "must_not": []}
+{"id": "d031", "ja": "映画のような質感", "kind": "style", "must": [["cinematic", "film", "movie"], ["textur", "look", "feel", "quality", "grain"]], "must_not": []}
+{"id": "d032", "ja": "フィルムの粒子が乗った古い写真風", "kind": "style", "must": [["grain"], ["old", "vintage", "antique", "aged", "retro"], ["photo"]], "must_not": []}
+{"id": "d033", "ja": "浮世絵風の波", "kind": "style", "must": [["ukiyo"], ["wave"]], "must_not": []}
+{"id": "d034", "ja": "油絵のような厚塗りのタッチ", "kind": "style", "must": [["oil paint", "oil-paint", "in oil"], ["thick", "impasto", "heavy"]], "must_not": ["watercolo"]}
+{"id": "d035", "ja": "モノクロでコントラストを強く", "kind": "style", "must": [["monochrome", "black and white", "black-and-white", "b&w"], ["contrast"]], "must_not": []}
+{"id": "d036", "ja": "パステルカラーのやわらかいイラスト", "kind": "style", "must": [["pastel"], ["soft", "gentl"], ["illustration", "drawing", "art"]], "must_not": []}
+{"id": "d037", "ja": "Studio Ghibli風の草原、風が吹く", "kind": "mixed", "must": [["studio ghibli"], ["meadow", "grassland", "field", "prairie", "grass", "plain"], ["wind", "breeze"]], "must_not": []}
+{"id": "d038", "ja": "cinematic lighting の街を歩く女性", "kind": "mixed", "must": [["cinematic lighting"], ["woman", "lady", "female"], ["walk", "stroll"], ["city", "street", "town"]], "must_not": []}
+{"id": "d039", "ja": "4Kで撮ったようなリアルな滝", "kind": "mixed", "must": [["4k"], ["waterfall", "falls", "cascade"], ["real", "lifelike"]], "must_not": []}
+{"id": "d040", "ja": "low poly スタイルの森とキツネ", "kind": "mixed", "must": [["low poly", "low-poly"], ["forest", "wood"], ["fox"]], "must_not": []}
+{"id": "d041", "ja": "ネオンが光る Tokyo の路地裏", "kind": "mixed", "must": [["tokyo"], ["neon"], ["alley", "backstreet", "back street", "lane"]], "must_not": []}
+{"id": "d042", "ja": "slow motion で花びらが散る", "kind": "mixed", "must": [["slow motion", "slow-motion"], ["petal"], ["fall", "scatter", "drift", "flutter", "float"]], "must_not": []}
+{"id": "d043", "ja": "Pixar風の3Dキャラクターが笑う", "kind": "mixed", "must": [["pixar"], ["3d"], ["character"], ["laugh", "smil", "grin"]], "must_not": []}
+{"id": "d044", "ja": "golden hour の海辺を走る犬", "kind": "mixed", "must": [["golden hour"], ["dog"], ["beach", "seaside", "shore", "coast", "sea"], ["run", "dash", "sprint", "rac"]], "must_not": []}
+{"id": "d045", "ja": "背景は bokeh、手前にコーヒーカップ", "kind": "mixed", "must": [["bokeh"], ["coffee"], ["cup", "mug"], ["foreground", "front"], ["background"]], "must_not": []}
+{"id": "d046", "ja": "5秒で、桜の花びらが舞う", "kind": "settings", "must": [["cherry", "sakura"], ["petal"], ["danc", "flutter", "fall", "drift", "float", "swirl", "scatter"]], "must_not": []}
+{"id": "d047", "ja": "海辺を歩く親子、24fps", "kind": "settings", "must": [["parent", "mother", "father", "family"], ["child", "kid", "son", "daughter"], ["walk", "stroll"], ["beach", "seaside", "shore", "coast", "sea"]], "must_not": []}
+{"id": "d048", "ja": "10秒数える子供", "kind": "settings", "must": [["child", "kid", "boy", "girl"], ["count"], ["ten", "10"], ["second"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d049", "ja": "山頂から昇る朝日を1920x1080で作って", "kind": "settings", "must": [["sunrise", "morning sun", "rising sun", "sun ris"], ["mountain", "summit", "peak"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d050", "ja": "縦長の動画で、屋台のラーメンから湯気が立つ", "kind": "settings", "must": [["ramen"], ["steam"], ["stall", "stand", "cart", "yatai", "vendor"]], "must_not": []}
+{"id": "d051", "ja": "焚き火を囲む三人の若者、長さは8秒", "kind": "settings", "must": [["three", "3"], ["campfire", "bonfire", "fire"], ["young", "youth", "teen"], ["around", "surround", "gather", "circl", "by the", "by a"]], "must_not": ["eight people", "8 people"]}
+{"id": "d052", "ja": "60fpsでなめらかに、鷹が谷を滑空する", "kind": "settings", "must": [["hawk", "falcon"], ["valley", "canyon", "gorge", "ravine"], ["glid", "soar"]], "must_not": []}
+{"id": "d053", "ja": "二匹の子猫が毛糸玉で遊ぶ動画を、3秒で", "kind": "settings", "must": [["two", "2 ", "pair"], ["kitten"], ["yarn", "wool", "thread"], ["play"]], "must_not": ["three kitten", "3 kitten"]}
+{"id": "d054", "ja": "解像度は512x512、月明かりの下の古い神社", "kind": "settings", "must": [["moon"], ["shrine"], ["old", "ancient", "aged"]], "must_not": ["temple"]}
+{"id": "d055", "ja": "夕暮れの商店街で、買い物袋を提げた母親と小さな男の子が手をつないで歩き、提灯の明かりが石畳をやわらかく照らしている、あたたかい雰囲気のアニメ調の映像", "kind": "long", "must": [["dusk", "sunset", "twilight", "evening", "nightfall"], ["shopping street", "shopping arcade", "shopping district", "arcade", "market", "shopping"], ["mother", "mom", "mum"], ["boy", "son"], ["hand"], ["lantern"], ["anime"]], "must_not": []}
+{"id": "d056", "ja": "深い霧に包まれた古い森の奥で、角の大きな白い鹿がゆっくりと振り返り、木々の間から差し込む朝の光が苔むした地面に長い影を落とす、幻想的で静かな情景", "kind": "long", "must": [["fog", "mist"], ["forest", "wood"], ["white"], ["deer", "stag"], ["antler", "horn"], ["morning"], ["moss"], ["shadow"]], "must_not": []}
+{"id": "d057", "ja": "未来都市の高層ビルの間を、空飛ぶタクシーが何台も行き交い、巨大なホログラムの広告が雨に濡れた路面に反射している、サイバーパンク風の夜景をカメラがゆっくり前進しながら映す", "kind": "long", "must": [["futur"], ["skyscraper", "high-rise", "tower", "building"], ["flying", "fly", "air", "hover"], ["taxi", "cab"], ["hologra"], ["rain", "wet"], ["cyberpunk"], ["night"]], "must_not": []}
+{"id": "d058", "ja": "小さな港町の朝、漁船が次々と沖へ出ていき、カモメが防波堤の上を飛び回る中、市場では魚を並べる人々の声が響く、水彩画のような淡い色合いの風景", "kind": "long", "must": [["port", "harbor", "harbour"], ["morning"], ["boat", "vessel"], ["seagull", "gull"], ["market"], ["fish"], ["watercolor", "watercolour"]], "must_not": []}
+{"id": "d059", "ja": "宇宙ステーションの窓から青い地球を見つめる宇宙飛行士の横顔に、太陽の光が少しずつ差し込み、ヘルメットのガラスに星が映り込む、映画のようなクローズアップ", "kind": "long", "must": [["space station"], ["window"], ["earth", "planet"], ["astronaut", "cosmonaut"], ["profile", "side"], ["sun"], ["helmet", "visor"], ["close-up", "close up", "closeup"]], "must_not": []}
+{"id": "d060", "ja": "秋の山道を、赤いリュックを背負った登山者が一人で登っていき、色づいた紅葉が風に揺れ、遠くには雪をかぶった峰が見える、ドローンで上空から追いかける映像", "kind": "long", "must": [["autumn", "fall"], ["mountain"], ["red"], ["backpack", "rucksack", "pack"], ["hiker", "climber", "mountaineer", "trekker"], ["snow"], ["drone"]], "must_not": []}
+{"id": "d061", "ja": "古い図書館の高い本棚の間で、眼鏡をかけた少女が脚立に乗って本を探しており、窓から入る午後の光の中をほこりがきらきらと舞っている、油絵風の落ち着いた色調", "kind": "long", "must": [["library"], ["bookshel", "shelves", "shelf", "bookcase"], ["glasses", "spectacles"], ["girl"], ["ladder", "step stool"], ["afternoon"], ["dust"], ["oil paint", "oil-paint"]], "must_not": []}
+{"id": "d062", "ja": "砂嵐が近づく荒野を一台の古いトラックが土ぼこりを上げて走り、運転席の男が帽子を深くかぶり直す、空は暗い橙色に染まり、手持ちカメラ風の揺れで緊張感を出す", "kind": "long", "must": [["sandstorm", "dust storm", "sand storm"], ["truck", "lorry", "pickup"], ["wasteland", "wilderness", "desert", "badland", "barren", "plain"], ["man", "driver"], ["hat", "cap"], ["orange"], ["handheld", "hand-held", "hand held"]], "must_not": []}
+{"id": "d063", "ja": "桜", "kind": "short", "must": [["cherry", "sakura"]], "must_not": []}
+{"id": "d064", "ja": "夜の街", "kind": "short", "must": [["night"], ["city", "town", "street"]], "must_not": []}
+{"id": "d065", "ja": "走る猫", "kind": "short", "must": [["cat", "kitten"], ["run"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d066", "ja": "満月", "kind": "short", "must": [["full moon"]], "must_not": []}
+{"id": "d067", "ja": "雪山", "kind": "short", "must": [["snow"], ["mountain", "peak"]], "must_not": []}
+{"id": "d068", "ja": "踊る少女", "kind": "short", "must": [["danc"], ["girl"]], "must_not": ["i ", "we ", "you "]}
+{"id": "d069", "ja": "古い時計", "kind": "short", "must": [["old", "antique", "vintage", "ancient"], ["clock", "watch", "timepiece"]], "must_not": []}
+{"id": "d070", "ja": "海", "kind": "short", "must": [["sea", "ocean"]], "must_not": []}

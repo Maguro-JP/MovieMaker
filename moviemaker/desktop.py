@@ -1,6 +1,7 @@
 """MovieMaker の単体デスクトップ編集画面。CLI と同じ素材・工程を使う。"""
 from __future__ import annotations
 
+from dataclasses import asdict, fields
 import json
 import os
 from pathlib import Path
@@ -22,16 +23,19 @@ from .atelier import read_package
 from .atomic_output import atomic_output, publish_new_file
 from .frames import Frame
 from .instruction import InstructionJob, Instructions, Request
+from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
 from .model_paths import shared_hub_dir
-from .pipeline import MAX_FPS, make_from_keyframes
+from .pipeline import MAX_FPS, find_ffmpeg, make_from_keyframes
 from .playback import Playback
 from .pngcodec import read_png, write_png
-from .project import Project, Segment, load_project
+from .project import REQUEST_PATHS, Project, Segment, load_project
 from .provider import load_original_frames
 from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, remember_video,
                             save_suggestion, selected_mp4, video_folder)
 
+# 資料絵と文から動画を作る生成モデル
+PICTURE_ENGINES = ("wan22", "ltx", "vace")
 TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
 
 STYLE = """
@@ -50,6 +54,7 @@ QPushButton#export { font-weight:bold; }
 QPlainTextEdit#instruction:focus, QPushButton:focus, QSpinBox:focus,
 QDoubleSpinBox:focus, QComboBox:focus { border-color:#bbb5ff; }
 QPushButton:disabled, QPushButton#export:disabled { color:#8992a5; background:#1a202b; border-color:#252c39; }
+QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled { color:#8992a5; background:#1a202b; border-color:#252c39; }
 QLabel#eyebrow { color:#68dfcd; font-weight:bold; }
 QLabel#heading { font-size:15px; font-weight:bold; }
 QLabel#muted, QLabel#meta { color:#aeb9ce; }
@@ -90,18 +95,95 @@ QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transpar
 
 def _atomic_project(path: str, project: Project) -> None:
     destination = Path(path)
-    frames = []
-    for source in project.frame_paths:
+
+    def relative(source):
         try:
-            frames.append(os.path.relpath(source, destination.parent))
+            return os.path.relpath(source, destination.parent)
         except ValueError:  # Windows の別ドライブ
-            frames.append(source)
-    payload = {"frames": frames, "fps": project.fps,
+            return source
+
+    payload = {"frames": [relative(source) for source in project.frame_paths], "fps": project.fps,
                "segments": [{"seconds": s.seconds, "transition": s.transition}
                             for s in project.segments]}
+    # 動画が無いときは項目ごと書かず、今までの版でも開ける形のままにする。
+    if project.last_video:
+        payload["last_video"] = relative(project.last_video)
+        if project.last_request:
+            payload["last_request"] = {
+                key: relative(value) if key in REQUEST_PATHS and value else value
+                for key, value in project.last_request.items()}
+        elif project.last_illustration:
+            payload["last_illustration"] = relative(project.last_illustration)
+    # この版が使わない項目（後の版で保存した物）は、中身を変えずに書き戻す。後の版で開いたときに失わせないため。
+    for name, value in project.extra.items():
+        payload.setdefault(name, value)
     atomic_output(path, lambda tmp: Path(tmp).write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     ), suffix=".json")
+
+
+# 編集画面から作成を頼める方式と、寸法の 1 辺の上限。保存した指示を戻すときの検査に使う。
+REQUEST_ENGINES = ("simple", "turbo", "wan", "wan22", "ltx", "vace", "portrait")
+MAX_REQUEST_SIDE = 4096
+
+
+# 画像の拡張子。ffmpeg は画像からも 1 枚取り出せるので、動画かどうかを拡張子でも見分ける。
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff")
+
+
+def _readable_picture(path):
+    """資料絵として読める画像かを、大きさだけを読んで確かめる（大きなファイルの全体は読まない）。"""
+    reader = QImageReader(path)
+    return reader.canRead() and reader.size().isValid()
+
+
+def _ffmpeg_found():
+    try:
+        find_ffmpeg()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _request_record(request):
+    """指示を JSON に書ける形にする。動画の場所は last_video が持つので含めない。"""
+    record = asdict(request)
+    del record["destination"]
+    return record
+
+
+def _request_from_record(record, destination):
+    """保存した指示を Request に戻す。使えない値があれば ValueError にする。"""
+    from .motion_plan import MotionPlan
+    values = {}
+    for item in fields(Request):
+        if item.name in record:
+            values[item.name] = record[item.name]
+    values["destination"] = destination
+    values.setdefault("source", None)
+    if isinstance(values.get("size"), list):
+        values["size"] = tuple(values["size"])
+    plan = values.get("plan")
+    try:
+        if isinstance(plan, dict):
+            values["plan"] = MotionPlan(**{**plan, "eyes": tuple(plan["eyes"])})
+        request = Request(**values)
+    except (KeyError, TypeError) as exc:
+        raise ValueError("指示の項目が足りません。") from exc
+    # 数の範囲は、画面で選べる値に合わせる。手で書き換えた大きな値のまま、作り直しを始めないため。
+    size = request.size if isinstance(request.size, tuple) and len(request.size) == 2 else (0, 0)
+    whole = ((request.seconds, 1, 10), (request.fps, 8, 120), (request.crf, 0, 51),
+             (request.seed, 0, 2147483647), (request.density, 1, 8),
+             (size[0], 1, MAX_REQUEST_SIDE), (size[1], 1, MAX_REQUEST_SIDE))
+    texts = (request.prompt, request.engine, request.reference, request.model_path, request.model_profile)
+    if (any(type(v) is not int or not low <= v <= high for v, low, high in whole)
+            or any(not isinstance(v, str) for v in texts) or request.engine not in REQUEST_ENGINES
+            or not (request.source is None or isinstance(request.source, str))
+            or type(request.motion) not in (int, float) or not 0 <= request.motion <= 2
+            or type(request.anchor) is not bool or type(request.stabilize) is not bool
+            or isinstance(request.plan, MotionPlan) != (request.engine == "portrait")):
+        raise ValueError("指示の値を読めません。")
+    return request
 
 
 
@@ -435,7 +517,7 @@ class Editor(QMainWindow):
         inspector_layout.addWidget(action_row)
         self.instructions = Instructions(output_suggestion=lambda: save_suggestion(self._settings))
         self.instructions.save_error.connect(self.export_error)
-        self.instructions.requested.connect(self.start_instruction)
+        self.instructions.requested.connect(self.start_tab_instruction)
         self.instructions.idle_requested.connect(self.start_idle_request)
         self.instructions.stop_requested.connect(self.stop_instruction)
         self.edit_tabs = QTabWidget()
@@ -788,7 +870,24 @@ class Editor(QMainWindow):
         self.video_mode.setCurrentIndex(self.video_mode.findData(key))
         self._settings.setValue("video/nativeSelected",key)
         self._settings.setValue("video/nativeFolders",[e+"|"+p for e,p in self.video_folders.values()])
-        self.conversation.post("モデルを選択しました。"+self.video_mode.currentText())
+        selected = "モデルを選択しました。"+self.video_mode.currentText()
+        self.conversation.post(selected)
+        # 前の登録で出した設定の知らせは、選んだモデルが替わると合わなくなるので、閉じる。
+        for earlier in self.findChildren(QMessageBox, "ltxSettingNote"):
+            earlier.close()
+        if engine == "ltx" and not self._model_profile(engine, path):
+            # 利用者が登録した LTX-Video 0.9.7 は、フォルダーの名前で dev と distilled の設定を決める。
+            # 取り違えると作成が始まるまで気づけないので、登録の時点で、どちらの設定で使うかを知らせる。
+            from .ltx_video import registration_note
+            note = registration_note(path)
+            if note:
+                # 会話の欄は数行しか見えず、この長さの文は切れる。全部を読める窓に出し、登録は止めない。
+                box = QMessageBox(QMessageBox.Icon.Information, "LTX-Video 0.9.7 の設定", selected+"\n\n"+note,
+                                  QMessageBox.StandardButton.Ok, self)
+                box.setObjectName("ltxSettingNote")
+                box.setTextFormat(Qt.TextFormat.PlainText)
+                box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+                box.open()
         return True
 
     def _select_from_verified_dialog(self, dialog, expected_engine, profile):
@@ -814,15 +913,57 @@ class Editor(QMainWindow):
         if req is None:
             raise ValueError("資料絵と依頼文を送ると、モデルを替えて同じ条件で生成できます。")
         engine,model_path = self.video_backend()
-        if engine not in ("ltx","vace","wan22"):
+        if engine not in PICTURE_ENGINES:
             raise ValueError("資料絵を受け取れる動画モデルを選んでください。")
-        if engine in ("wan22","vace") and req.seconds>5:
-            raise ValueError("このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
+        from .chat_video import require_length, video_size
+        require_length(engine,req.seconds)
         if not Path(req.reference).is_file():
             raise ValueError("前回の資料絵が見つかりません。")
-        new = replace(req,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),fps=self._video_fps(),stabilize=self.stabilize.isChecked(),destination=save_suggestion(self._settings))
+        # 寸法の決まりは生成モデルごとに違うので、前の寸法を持ち越さず、選択中のモデルで資料絵から選び直す。
+        new = replace(req,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),fps=self._video_fps(),stabilize=self.stabilize.isChecked(),destination=save_suggestion(self._settings),
+                      size=video_size(req.reference,engine))
         self.video_draft = new
         self.start_instruction(new)
+        return ""
+
+    def _previous_request(self):
+        """最後に頼んだ依頼。停止や失敗で終わった物も入る。まだ無ければ None。"""
+        return self._last_order or getattr(self,"last_request",None)
+
+    def create_variant(self, previous, change):
+        """前の依頼 previous の文に change を足して、選んでいる資料絵と生成モデルで作り直す。"""
+        if self.job is not None:
+            raise ValueError("プレビュー・書き出しが終わってから生成してください。")
+        from dataclasses import replace
+        from .chat_video import variant
+        if not self.artwork:
+            self.choose_art()
+        if not self.artwork:
+            return "資料絵を選んでから送信してください。"
+        engine,model_path = self.video_backend()
+        new = replace(variant(previous,change,self.artwork,save_suggestion(self._settings),engine=engine,fps=self._video_fps()),
+                      model_path=model_path,model_profile=self._model_profile(engine,model_path),stabilize=self.stabilize.isChecked())
+        self.video_draft = new
+        self.start_instruction(new)
+        return ""
+
+    def repeat_text_video(self):
+        """前の依頼を、文章だけから作る選択中の生成モデルで、同じ条件（シードも同じ）のまま作り直す。"""
+        if self.job is not None:
+            raise ValueError("プレビュー・書き出しが終わってから生成してください。")
+        from dataclasses import replace
+        from .chat_video import require_length
+        previous = self._previous_request()
+        if previous is None:
+            raise ValueError("作り直す前の依頼がまだ無いため、まず作りたい動画の内容を書いて送信してください（例: 猫が歩く 4秒）。")
+        if previous.reference:
+            raise ValueError("資料絵を受け取れる動画モデルを選んでください。")
+        engine,model_path = self.video_backend()
+        require_length(engine,previous.seconds)
+        # 簡易アニメの寸法、元絵、題材は、この生成モデルでは使わない。
+        self.start_instruction(replace(previous,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),
+                                       size=previous.size if previous.engine==engine else (640,360),source=None,subject=None,
+                                       fps=self._video_fps(),stabilize=self.stabilize.isChecked(),destination=save_suggestion(self._settings)))
         return ""
 
     def _rate_changed(self):
@@ -880,6 +1021,24 @@ class Editor(QMainWindow):
             return self.video_folders[mode]
         return mode, _downloaded_video_folder(mode)
 
+    def start_tab_instruction(self, req):
+        """「指示」タブの AI 動画にも、チャットの「生成モデル」と同じ決め方で読み込み元を付けて作成する。
+
+        「生成モデル」で同じ種類のモデルを選んでいればその読み込み元、
+        ほかの種類を選んでいれば取得済みの保存先を使う。
+        どちらも無いときは空文字のままで、ワーカーは Hub の ID で読み込む。
+        """
+        profile = _MANAGED_VIDEO_PROFILES.get(req.engine)
+        if profile is not None:
+            from dataclasses import replace
+            engine, path = self.video_backend()
+            if engine == req.engine:
+                req = replace(req, model_path=path, model_profile=self._model_profile(engine, path))
+            else:
+                path = _downloaded_video_folder(req.engine)
+                req = replace(req, model_path=path, model_profile=profile[0] if path else "")
+        self.start_instruction(req)
+
     def choose_art(self):
         if self._instruction_job:
             return
@@ -919,6 +1078,8 @@ class Editor(QMainWindow):
             from dataclasses import replace
             req = replace(req, model_profile=self._model_profile(engine,model_path))
         if engine in ("wan22","ltx","vace"):
+            from .chat_video import require_picture
+            require_picture(req.prompt, engine)  # 秒数と fps の断りを先に出す
             self.video_draft = req
         if req is None:
             from .story_view import StoryView
@@ -934,7 +1095,7 @@ class Editor(QMainWindow):
                               engine="portrait",reference=self.artwork,plan=plan)
             finally:
                 dialog.deleteLater()
-        self.start_instruction(req)
+        self.start_instruction(req, listed=True)
         return ""
 
     def chat_command(self, raw):
@@ -951,13 +1112,38 @@ class Editor(QMainWindow):
             if paths:
                 self.artwork = ""
                 self.art_button.setText("＋ 資料絵を選ぶ")
+                # 保存済みのプロジェクトが前の動画を指したまま閉じないよう、動画が替わったら未保存にする。
+                # 保存先の無いプロジェクトでは、取り込んだだけで閉じるときの確認を増やさない。
+                same = bool(self.last_video) and os.path.normpath(paths[0]) == os.path.normpath(self.last_video)
+                if self.project_path and not same:
+                    self._dirty()
+                if not same:
+                    # 前の動画の資料絵を、取り込んだ動画の物として保存しない。
+                    self.last_illustration = ""
                 self.last_video = paths[0]
                 self.open_studio(paths=paths,chat=True)
                 self.chat.refresh()
             return ""
         mode,model_path = self.video_backend()
-        if self.video_draft and t in ("再生成","同じ依頼で生成","同じ条件で生成","モデルを替えて再生成"):
+        same = t in ("同じ依頼で生成","同じ条件で生成","モデルを替えて再生成")
+        if same and mode=="wan":
+            return self.repeat_text_video()
+        if (self.video_draft and (same or t=="再生成")) or (same and mode in PICTURE_ENGINES):
             return self.retry_video()
+        if mode in PICTURE_ENGINES and (self.artwork or not hasattr(self,"last_request") or self.last_request.reference):
+            # 資料絵から作る生成モデルの「別案」「作り直し」。言葉そのものを、作る絵の依頼にしない。
+            from .chat_video import variant_change
+            change, previous = variant_change(raw), self._previous_request()
+            if previous is not None and previous.engine not in PICTURE_ENGINES:
+                # 間に資料絵を使わない依頼（Wan 2.1 など）を挟んでも、前の資料絵の依頼は作り直せる。
+                last = getattr(self,"last_request",None)
+                previous = last if last is not None and last.engine in PICTURE_ENGINES else previous
+            if change is not None:
+                # 文章だけの依頼は絵全体の説明で、選んだ資料絵と合うとは限らない。長く待つ作成を、推測で始めない。
+                if previous is None or previous.engine not in PICTURE_ENGINES:
+                    raise ValueError("選択中の生成モデルで作り直せる依頼がまだ無いため、"
+                                     "まず資料絵の動きを書いて送信してください（例: ゆっくり手を振る 4秒）。")
+                return self.create_variant(previous,change)
         reading = edit_reading(raw)
         edit = bool(reading)
         if t in ("試写","再生","編集","動画編集") and not self.last_video:
@@ -971,19 +1157,21 @@ class Editor(QMainWindow):
         chosen = t.startswith(("生成:","動画生成","動画を作","生成して","再生成","別案","作り直し"))
         notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and has_edit_word(t) else ""
         if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
-            from .chat_video import output_fps, video_prompt
+            from .chat_video import output_fps, require_picture, video_prompt
             content = without_generate_mark(raw)
             seconds, prompt = video_prompt(content, 5)
-            self.start_instruction(Request(prompt,None,seconds,output_fps(content,self._video_fps()),save_suggestion(self._settings),
-                                           size=(640,360),engine="wan",model_path=model_path,
-                                           model_profile=self._model_profile(mode, model_path),
-                                           stabilize=self.stabilize.isChecked()))
+            req = Request(prompt,None,seconds,output_fps(content,self._video_fps()),save_suggestion(self._settings),
+                          size=(640,360),engine="wan",model_path=model_path,
+                          model_profile=self._model_profile(mode, model_path),
+                          stabilize=self.stabilize.isChecked())
+            require_picture(prompt, mode, marked=content != raw)  # 秒数と fps の断りを先に出す
+            self.start_instruction(req, listed=True)
             return notice
         # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
         remake = (t.startswith(("再生成","別案","作り直し")) and not self.artwork
                   and hasattr(self,"last_request") and not self.last_request.reference)
         if not edit and not remake and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
-            content = without_generate_mark(raw)
+            content = without_generate_mark(raw, mode)
             if not self.artwork:
                 self.choose_art()
             if self.artwork:
@@ -1022,12 +1210,15 @@ class Editor(QMainWindow):
             from .chat import story_command
             dialog = StoryView(self)
             dialog.set_reference(self.last_illustration)
-            dialog.last_idle = Path(self.last_video)
+            before = dialog.last_idle = Path(self.last_video)
             try:
                 self.conversation.post(story_command(dialog,raw))
                 QTimer.singleShot(0,dialog.open_chat)
                 dialog.exec()
-                self.last_video = str(dialog.last_idle)
+                # 別案を作ったときだけ、動画を替えて未保存にする（資料絵を選び直しただけのときは、動画が空になっている）。
+                if dialog.last_idle and dialog.last_idle != before:
+                    self.last_video = str(dialog.last_idle)
+                    self._dirty()
             finally:
                 dialog.deleteLater()
             return ""
@@ -1061,6 +1252,7 @@ class Editor(QMainWindow):
         if getattr(dialog,"last_idle",None):
             self.last_video = str(dialog.last_idle)
             self.last_illustration = dialog.reference
+            self._dirty()
             self.chat.refresh()
         dialog.deleteLater()
 
@@ -1074,11 +1266,17 @@ class Editor(QMainWindow):
         from .studio import Studio
         dialog = Studio(self._settings, self)
         if paths:
-            dialog.add_paths(paths)
+            dialog.add_paths(paths, initial=True)
         if chat:
             QTimer.singleShot(0,lambda:dialog.open_chat(command,note))
         dialog.exec()
         dialog.deleteLater()
+
+    def can_generate_from_studio(self):
+        """編集画面を閉じて「生成: 」の文を chat_command に渡したとき、作成の経路に進むかどうか。
+
+        立ち絵の待機は、印の付いた文も編集画面に回すことがある。渡すと、閉じた編集画面が開き直すので、渡さない。"""
+        return self._instruction_job is None and self.job is None and self.video_backend()[0] != "portrait"
 
     def _focus_chat(self):
         self._show_editor_tab(2)
@@ -1179,12 +1377,35 @@ class Editor(QMainWindow):
         self.setWindowTitle(f"{name}{' *' if self.dirty else ''}  |  MovieMaker")
 
     def _dirty(self):
-        self.dirty = True
+        # 保存先のまだ無いプロジェクトで、動画を作った・取り込んだだけのときは、未保存にしない。
+        # 動画は作った場所に残っていて、閉じても失う物が無いため。
+        # コマ・区間・fps の編集は必ず取り消しの履歴に残るので、履歴の有無で編集があったかを見分ける。
+        if self.project_path or self._undo_stack or self._redo_stack:
+            self.dirty = True
         self._name()
 
+    # チャットの「別案」などで作り直す、最後に頼んだ依頼。last_request は、作成できた物だけを持つ。
+    _last_order = None
+    # 開いたときに見つからなかった動画の場所と、見つからなかった資料絵の（場所, それが付いていた動画の場所）。
+    # ファイルを元の場所に戻せば開き直せるよう、保存し直すときに書き戻す。
+    _lost_video = ""
+    _lost_art = ("", "")
+    # 開いたプロジェクトにあった、この版が使わない項目。保存し直すときに、そのまま書き戻す。
+    _later_items = {}
+
     def _project(self):
+        request = getattr(self, "last_request", None)
+        # 開いたときに動画が見つからなかった場合も、場所は指示の出力先か、開いたときの控えに残っている。
+        video = self.last_video or (request.destination if request else "") or self._lost_video
+        # 取り込んだ動画など、最後の指示で作った物でないときは指示を添えない。
+        matched = request is not None and request.destination == video
+        # 待機の画面で作った動画は指示を持たないので、別案を頼むのに要る資料絵の場所だけを添える。
+        # 開いたときに資料絵が見つからなかった場合は、同じ動画のままのときだけ、控えの場所を書き戻す。
+        art = self.last_illustration or (self._lost_art[0] if video == self._lost_art[1] else "")
         return Project(self.paths.copy(), self.fps.value(),
-                       [Segment(x.seconds, x.transition) for x in self.segments])
+                       [Segment(x.seconds, x.transition) for x in self.segments],
+                       video, _request_record(request) if matched else None,
+                       last_illustration="" if matched else art, extra=self._later_items)
 
     def _may_replace(self):
         if self.job is not None or self._instruction_job is not None:
@@ -1217,7 +1438,115 @@ class Editor(QMainWindow):
         self._redo_stack.clear()
         self._undo_key = None
         self._update_undo_actions()
+        self._restore_video(project)
         self.refresh(0)
+
+    def _restore_video(self, project):
+        """最後に作った動画・指示・サムネイルを、開いたプロジェクトの物に替える。"""
+        self.last_video = ""
+        self.last_illustration = ""
+        self.__dict__.pop("last_request", None)
+        self._last_order = None
+        self._lost_video, self._lost_art = "", ("", "")
+        self._later_items = dict(project.extra)
+        self._created_preview = QPixmap()
+        notes = []
+        if project.ignored:
+            notes.append((f"この版では使わない項目があります（保存しても残ります）: {', '.join(project.ignored)}", ""))
+        if project.last_video:
+            # os.path.isfile は、長すぎる場所のように OS が断る場合も「無い」と答える。
+            if not os.path.isfile(project.last_video):
+                self._lost_video = project.last_video
+                notes.append(self._file_note("作成した動画が見つかりません", project.last_video))
+            else:
+                picture = project.last_video.lower().endswith(IMAGE_SUFFIXES)
+                png = b"" if picture else first_frame_png(project.last_video)
+                # 1 枚も取り出せないファイルは、動画として扱わない（ffmpeg が無く確かめられないときは通す）。
+                if not picture and (png or not _ffmpeg_found()):
+                    self.last_video = project.last_video
+                    self._created_preview.loadFromData(png)
+                else:
+                    notes.append(self._file_note("作成した動画を読み込めません", project.last_video))
+            if project.last_request:
+                try:
+                    note = self._restore_request(_request_from_record(project.last_request, project.last_video))
+                except ValueError:
+                    note = ("動画の指示は読み取れませんでした。", "")
+                if note:
+                    notes.append(note)
+            elif project.last_illustration:
+                if not os.path.isfile(project.last_illustration):
+                    self._lost_art = (project.last_illustration, project.last_video)
+                    notes.append(self._file_note("資料絵が見つかりません", project.last_illustration))
+                elif _readable_picture(project.last_illustration):
+                    self.last_illustration = project.last_illustration
+                else:
+                    notes.append(self._file_note("資料絵を読み込めません", project.last_illustration))
+        self.chat.refresh()
+        if notes:
+            self._show_open_notes(notes)
+
+    @staticmethod
+    def _file_note(what, path):
+        """知らせを（文, フォルダー）に分ける。知りたいファイル名を先に置き、長いフォルダーの名前で隠さないため。"""
+        return f"{what}: {os.path.basename(path)}", os.path.dirname(path)
+
+    def _show_open_notes(self, notes):
+        """開いたときの知らせを出す。状態の欄は 1 行で、収まらない文を右端で切るため、収まる形にして出す。
+
+        1 つのときは状態の欄に出し、フォルダーの名前を欄の幅に合わせて途中で省く。
+        2 つ以上のときは 1 行に並べず、窓に 1 つずつ出して、状態の欄には件数を出す。
+        """
+        bar = self.statusBar()
+        metrics = bar.fontMetrics()
+
+        def fitted(text, folder, room):
+            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, room)
+            frame = "（場所: {}）"
+            left = room - metrics.horizontalAdvance(text + frame.format(""))
+            # フォルダーの名前を出す余地がほとんど無いときは、文だけを出す。
+            if not folder or left < 80:
+                return text, ""
+            return text, frame.format(metrics.elidedText(folder, Qt.TextElideMode.ElideMiddle, left))
+
+        if len(notes) == 1:
+            # 欄の右端にある、窓の大きさを変えるつまみの分を空ける。
+            bar.showMessage("".join(fitted(*notes[0], max(bar.width() - 40, 400))))
+            return
+        bar.showMessage(f"プロジェクトを開きました。知らせが {len(notes)} 件あります。")
+        lines = []
+        for text, folder in notes:
+            # 窓では、フォルダーを次の行に分ける。窓が画面より広がらないよう、どちらの行も幅を決めて省く。
+            lines.append("・" + metrics.elidedText(text, Qt.TextElideMode.ElideRight, 640))
+            if folder:
+                lines.append("　場所: " + metrics.elidedText(folder, Qt.TextElideMode.ElideMiddle, 640))
+        box = QMessageBox(QMessageBox.Icon.Information, "プロジェクトを開いたときの知らせ", "\n".join(lines),
+                          QMessageBox.StandardButton.Ok, self)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        # QMessageBox は長い文を既定の幅で折り返し、ファイル名の途中で行が替わる。いちばん長い行が入る幅を確保する。
+        from PySide6.QtWidgets import QSpacerItem
+        widest = max(metrics.horizontalAdvance(line) for line in lines)
+        box.layout().addItem(QSpacerItem(min(widest + 110, 860), 0), box.layout().rowCount(), 0,
+                             1, box.layout().columnCount())
+        # 開く処理を止めずに出す（残りの画面の更新を、窓を閉じるまで待たせない）。
+        box.open()
+
+    def _restore_request(self, request):
+        from dataclasses import replace
+        # モデルの場所は、この PC で利用者が選んだフォルダーだけを使う（ファイルの記述だけでは読み込まない）。
+        known = (request.engine, request.model_path) in self.video_folders.values()
+        request = replace(request, model_path=request.model_path if known else "",
+                          model_profile=self._model_profile(request.engine, request.model_path) if known else "")
+        self.last_request = request
+        # 資料絵のファイルが無い・画像として読めないときは選択に入れない。場所は指示に残るので、保存し直しても失わない。
+        found = os.path.isfile(request.reference)
+        art = request.reference if found and _readable_picture(request.reference) else ""
+        self.last_illustration = self.artwork = art
+        self.art_button.setText("資料絵  "+Path(self.artwork).name if self.artwork else "＋ 資料絵を選ぶ")
+        self.video_draft = request if request.engine in ("wan22", "ltx", "vace") else None
+        if art == request.reference:
+            return None
+        return self._file_note("資料絵を読み込めません" if found else "資料絵が見つかりません", request.reference)
 
     def _snapshot(self):
         return (self.paths.copy(), [Segment(x.seconds, x.transition) for x in self.segments],
@@ -1583,21 +1912,24 @@ class Editor(QMainWindow):
         self.statusBar().showMessage("動画プレビュー")
         dialog.open()
 
-    def start_instruction(self, req):
+    def start_instruction(self, req, *, listed=False):
+        """req の作成を始める。listed は、頼んだ文がチャットに利用者の文としてもう並んでいるかどうか。"""
         if self._instruction_job is not None or self.job is not None:
             self.statusBar().showMessage("進行中の作成・書き出しが終わるまでお待ちください。")
             return
+        self._last_order = req
         if req.engine != "simple":
             from . import getting_started
             if getting_started.needs_setup():
                 # AI 用の環境がまだ無い。エラーで終わらせず、準備を始めるかを聞き、準備が済んだら続きから作る
                 self._setup_offer = getting_started.offer_setup(
-                    self, lambda: self.start_instruction(req), self._setup_declined)
+                    self, lambda: self.start_instruction(req, listed=listed), self._setup_declined)
                 return
         self._instruction_result = ("", "", False)
         self._show_editor_tab(2)
-        already_sent = self.conversation.entries and self.conversation.entries[-1]==dict(role="user",content=req.prompt)
-        if not already_sent and req.engine!="portrait":
+        # チャットから送った文は、もう利用者の文として並んでいる。依頼の文は、そこから「生成: 」の印や秒数を
+        # 外した物なので、同じ頼みを 2 つ並べない。チャットを通らない依頼（「指示」タブ）は、ここで並べる。
+        if not listed and req.engine!="portrait":
             self.conversation.post(req.prompt,"user")
         model = _model_label(req.engine, req.model_path, req.model_profile)
         self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}")
@@ -1682,6 +2014,7 @@ class Editor(QMainWindow):
         if path and not (error or stopped):
             self.last_video = path
             self.last_request = job.request
+            self._dirty()
             self.last_illustration = job.request.reference
             self.artwork = job.request.reference
             self.art_button.setText("資料絵  "+Path(self.artwork).name if self.artwork else "＋ 資料絵を選ぶ")
@@ -1954,7 +2287,14 @@ def _desktop_smoke(app, window):
 
 
 def create_application():
+    from . import qt_japanese
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    # 見た目の設定は 1 回だけ。setStyle は、そのとき残っている部品を全部描き直すので、試験のように何度も呼ぶと、呼ぶたびに遅くなる。
+    if app.property("moviemakerReady"):
+        return app
+    app.setProperty("moviemakerReady", True)
+    # 窓を 1 つも作らないうちに入れる。あとから入れると、もう作ったボタンの文字は変わらない。
+    qt_japanese.install(app)
     app.setApplicationName("MovieMaker")
     app.setStyle("Fusion")
     palette = app.palette()

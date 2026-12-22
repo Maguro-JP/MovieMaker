@@ -53,12 +53,98 @@ def describe(plan):
                      f"{plan.seconds}秒",f"風{plan.breeze}%",f"動き{plan.strength}%"])
 
 
+# 上げ下げの語。数が付けばその分だけ、付かなければ決まった幅で動かす。
+_RAISE = ("上げ","強く","大きく","高く")
+_MOVE = "("+"|".join(_RAISE+("下げ","弱く","小さく","低く"))+")"
+# 項目の語のあとに続いて、その項目が要らないことを言う語（フェードはいらない、モノクロはやめて、字幕を外して）。
+# 「消さずに」は、消さない頼みなので入れない。
+_UNWANTED = "(?:は|を|も|が)?(?:いら(?:ない|ん)|要ら(?:ない|ん)|不要|やめ|止め|なし|無し|外し|外す|オフ|解除|削除|消(?!さ))"
+# 続く項目は 3 つまで（項目は 4 つしか無い）。数を限らないと、項目の名前を並べた長い文で、読む時間が文字数の 2 乗で増える。
+_SHARED_MOVE = ("(?:も|と|、|,|・|や)(?:(?:明るさ|彩度|コントラスト|音量)(?:も|と|、|,|・|や|を|は|だけ)*){1,3}"
+                r"(?:[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?)?"+_MOVE+"(?!すぎ|過ぎ)")
+# 数に続いて、その分だけ動かす語（20上げて、20%増やして、10ポイント減らして）
+_STEP_RAISE = _RAISE+("増やし",)
+_STEP_MOVE = "("+"|".join(_STEP_RAISE+("下げ","弱く","小さく","低く","減らし"))+")"
+# 「2倍の速さ」「半分のスピード」「2倍の再生速度」は再生速度の言い方なので、音量などの倍率として読まない。
+_OF_SPEED = "の(?:再生)?(?:速|早|はや|スピード|テンポ|倍速)"
+_TIMES = r"(?:\d+(?:\.\d+)?倍(?!速)|半分)(?!"+_OF_SPEED+")"
+_TIMES_FIRST = re.compile("("+_TIMES+")の(音量|彩度|コントラスト)(?:に|へ)?")
+# 「足音」「雑音」の「音」は、ほかの語の一部なので、音量として読まない。
+_VOLUME_ALIAS = re.compile("(?:(?<![一-鿿])音|ボリューム)(?:を|は|も)?(?=(?:今の|いまの|現在の)?"+_TIMES+")")
+# 「上げすぎた」のあとに続く、同じ項目への頼み（…ので下げて、…から10下げて）。ほかの項目の語が間に入る文
+# （音量を上げすぎたので彩度を下げて）は、その項目への頼みなので当てない。
+_AFTER_OVERDONE = re.compile("(?:(?!明るさ|彩度|コントラスト|音量|字幕|速度|スピード|速さ|明るく|暗く|BGM|音楽).)*?"
+                             r"(?:[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?)?"+_MOVE+"(?!すぎ|過ぎ)",re.I)
+_KANJI_DIGIT = {c:i for i,c in enumerate("一二三四五六七八九",1)}
+_ORDINAL = re.compile("([一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=番目|本目|つ目|個目|カット目)")
+_ROW = r"(\d+)(?:番|本目|カット目|つ目|個目)"
+_CUT_VERB = "(?:カット|削除|切り取|切っ|切る|削っ|削る)"
+# 字幕の文を名指しして、その字幕が要らないと言う頼み（字幕の「朝」を消して、「朝」の字幕はいらない）。
+# 字幕にする文としては読まない。字幕はクリップごとに 1 つなので、名指しした文は、消す字幕を探す手がかりに使う。
+_NAMED_CAPTION = re.compile('(?:「([^」]*)」|"([^"]*)")(?:(?:の|という)(?:字幕|テロップ))?'+_UNWANTED)
+# 名指しした字幕をやめて、別の文にする頼みの続き（「朝」をやめて「夜」にして）。消さずに、その文に書き換える。
+_RENAMED = re.compile('(?:して|て|で)?[、,。]?(?:(?:字幕|テロップ)(?:を|は)?)?(?:「([^」]*)」|"([^"]*)")(?:に|へ)')
+# 番号を並べるつなぎ（1番と2番、1番、3番）と、番号の範囲のつなぎ（1番から3番）
+_ROW_LIST = re.compile("(?:と|、|,|・|や|も|および|及び)*")
+_ROW_SPAN = re.compile("から|〜|~|～|-")
+# 比べる相手として書いた番号（2番より、2番と同じくらい）に続く語。その番号は、頼みの対象ではない。
+_COMPARED = "(?:より|と同じ|と一緒|みたい|のよう|くらい|ぐらい|に合わせ)"
+# 変えないと書いた番号（2番はそのまま、2番はいい感じ）に続く語。その番号には、何も掛けない。
+_KEPT = re.compile("(?:は|も|が|だけ)*(?:今のまま|このまま|そのまま|いい感じ|ちょうどいい|大丈夫|問題ない|OK|ok|いい|良い)"
+                   "(?:です|だ|で)?(?:いい|OK|大丈夫)?(?:です)?[よね]?[、。,!]*")
+# 変えないと書いた番号のあと（2番はそのまま、3番のクリップだけはそのままに、2番以外）。この番号しか無い文では、どれを変えるのか決められない。
+_LEFT_ALONE = re.compile("目?(?:の?(?:クリップ|カット|場面|シーン|動画|映像|やつ))?(?:だけ|は|も|を|、|,)*(?:"
+                         "(?:今|こ|そ)のまま(?:で|に(?:して|しといて|しておいて)?)?(?:[、。,!\\s]+|$)|"
+                         "(?:いい感じ|ちょうどいい|大丈夫|問題ない)(?:です|だ|で)?(?:から|ので)?(?:[、。,!\\s]+|$)|除|のぞい|以外|抜き)")
+_RANGE = r"(\d+(?:\.\d+)?)(?:秒目?)?(?:から|〜|~|～|-)(\d+(?:\.\d+)?)秒目?"
+
+
+class _LeftAlone(ValueError):
+    """変えないと書いた番号しか無く、変えるクリップを決められない。BGM の頼みと同じ文でも、一部だけを変えずに断る。"""
+
+    def __init__(self):
+        super().__init__("変更できませんでした。変えないクリップの番号だけが書かれています。変えるクリップの番号も書いてください。")
+
+
+def _ordinals(text):
+    """漢数字で書いた順番（二番目、三つ目）を数字に直す。「一番明るく」の「一番」は、程度の語なので直さない。"""
+    def number(m):
+        tens,_,ones = m.group(1).rpartition("十")
+        if "十" not in m.group(1):
+            return str(_KANJI_DIGIT[ones])
+        return str(_KANJI_DIGIT.get(tens,1)*10+_KANJI_DIGIT.get(ones,0))
+    return _ORDINAL.sub(number,text)
+
+
+def _short_numbers(text):
+    """字幕の外の長い数字の並びを、7 桁の数に縮める。小数点のあとは、8 桁目から先を落とす。
+
+    どの項目でも範囲の外になる大きさは変わらないので、返事は、大きすぎる数を書いたときの断りの文になる。
+    縮めないと、数に直すところで英語の例外の文が出て、数字の並びを読む時間が文字数の 2 乗で増える。
+    """
+    def shorten(m):
+        if m.string[max(m.start()-1,0):m.start()] == ".":
+            return m.group()[:7]
+        digits = m.group().lstrip("0") or "0"
+        return digits if len(digits) <= 7 else "9"*7
+    if not re.search(r"\d{8}",text):
+        return text
+    return "".join(part if i%2 else re.sub(r"\d{8,}",shorten,part)
+                   for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',text)))
+
+
 def edit_clip(c, text):
     changes = {}
-    if caption := re.search('「([^」]*)」|"([^"]*)"',text):
+    if named := _named_caption(text):
+        if _named(named) not in c.caption:
+            raise ValueError(_no_caption(_named(named)))
+        renamed = _RENAMED.match(text,named.end())
+        changes["caption"] = _named(renamed) if renamed else ""
+        text = text[:named.start()]+text[(renamed or named).end():]
+    elif caption := re.search('「([^」]*)」|"([^"]*)"',text):
         changes["caption"] = caption.group(1) or caption.group(2) or ""
         text = text[:caption.start()]+text[caption.end():]
-    elif re.search("字幕を?(消|削除|なし|外)",text):
+    elif re.search("字幕"+_UNWANTED,text):
         changes["caption"] = ""
     if "字幕" in text:
         if pos := match("字幕[^、。]{0,5}(上|下|中央)",text):
@@ -67,34 +153,91 @@ def edit_clip(c, text):
             changes["color"] = color
     if "補正をリセット" in text:
         changes.update(brightness=0,contrast=100,saturation=100,denoise=False)
+    # 倍率を先に言う形（2倍の音量にして）と、音量の別の言い方（音を2倍に、ボリュームを半分）は、「音量を2倍」と同じに読む。
+    text = _TIMES_FIRST.sub(r"\2を\1",text)
+    text = _VOLUME_ALIAS.sub("音量を",text)
     for label,key,lo,hi in (("明るさ","brightness",-100,100),("彩度","saturation",0,200),
                             ("コントラスト","contrast",0,200),("音量","volume",0,200)):
-        if raw := match(label+r"(?:を|は|:|に|だけ)*([+-]?\d+)",text):
+        head = label+"(?:を|は|も|:|に|だけ)*"
+        # 項目の語に続く「N倍」「半分」は、今の値に掛ける。速度の「N倍」として読まないよう、読んだ所は文から外す。
+        if times := re.search(head+r"(?:今の|いまの|現在の)?(?:(\d+(?:\.\d+)?)?倍(?!速)|半分)",text):
+            if key == "brightness":
+                raise ValueError("明るさは、倍ではなく数で指定してください。例：明るさを10上げて")
+            factor = .5 if times.group().endswith("半分") else float(times.group(1) or 2)
+            changes[key] = bounded(round(getattr(c,key)*factor),lo,hi,label)
+            text = text[:times.start()]+"、"+text[times.end():]
+        # A number directly followed by an up/down word is an amount to move by, not a value to set.
+        elif step := re.search(head+r"[+-]?(\d+)(?:(?:%|パーセント|ポイント)分?)?(?:だけ|ほど|くらい|ぐらい)?"+_STEP_MOVE,text):
+            amount = int(step.group(1)) if step.group(2) in _STEP_RAISE else -int(step.group(1))
+            changes[key] = bounded(getattr(c,key)+amount,lo,hi,label)
+        elif raw := match(head+r"([+-]?\d+)",text):
             changes[key] = bounded(int(raw),lo,hi,label)
-        elif m := match(label+"(?:を|だけ)*(上げ|下げ|強く|弱く)",text):
-            changes[key] = bounded(getattr(c,key)+(10 if m in ("上げ","強く") else -10),lo,hi,label)
-    if "明るく" in text or "暗く" in text:
-        changes["brightness"] = bounded(c.brightness+(5 if "明るく" in text else -5),-100,100,"明るさ")
+        # 項目を並べた頼み（明るさも彩度も上げて、明るさと彩度を5下げて）は、あとに続く上げ下げを、並べた項目の全部に掛ける。
+        elif shared := re.search(label+_SHARED_MOVE,text):
+            amount = int(shared.group(1) or 10)
+            changes[key] = bounded(getattr(c,key)+(amount if shared.group(2) in _RAISE else -amount),lo,hi,label)
+        elif m := re.search(label+"(?:を|も|だけ)*"+_MOVE+"(すぎ|過ぎ)?",text):
+            amount = 10 if m.group(1) in _RAISE else -10
+            # 「上げすぎた」は今の状態を言う理由で、頼みではない。「戻して」が続くときだけ、逆の向きに 1 段戻す。
+            if not m.group(2):
+                changes[key] = bounded(getattr(c,key)+amount,lo,hi,label)
+            elif "戻" in text:
+                changes[key] = bounded(getattr(c,key)-amount,lo,hi,label)
+            # 「上げすぎたので下げて」のように、同じ項目への上げ下げが続くときは、その頼みを読む。
+            elif asked := _AFTER_OVERDONE.match(text,m.end()):
+                amount = int(asked.group(1) or 10)
+                changes[key] = bounded(getattr(c,key)+(amount if asked.group(2) in _RAISE else -amount),lo,hi,label)
+    # 「明るくしすぎた」も理由なので、向きを決める語から外す。「明るくではなく」も、頼んでいない向きなので外す。
+    overdone = re.compile("(明るく|暗く)(?:(?:し|なり)?(?:すぎ|過ぎ)|(?:では|じゃ)な[くい])")
+    if tone := re.findall("明るく|暗く",overdone.sub("",text)):
+        amount = 5 if "明るく" in tone else -5
+        if re.search("(?:明るく|暗く)した(?:の|分)?(?:を|は)?(?:元に)?戻",text):
+            amount = -amount
+        changes["brightness"] = bounded(c.brightness+amount,-100,100,"明るさ")
+    elif (over := re.search("(明るく|暗く)(?:し|なり)?(?:すぎ|過ぎ)",text)) and "戻" in text:
+        changes["brightness"] = bounded(c.brightness+(-5 if over.group(1) == "明るく" else 5),-100,100,"明るさ")
     if "ノイズ" in text:
-        changes["denoise"] = not re.search("ノイズ(軽減|除去|補正)を?(オフ|解除|なし)",text)
-    if "無音" in text or "ミュート" in text:
+        # 「ノイズなし」「ノイズを消して」は、ノイズを減らす頼みなので、オンにする。
+        changes["denoise"] = not re.search("ノイズ(?:軽減|除去|補正)"+_UNWANTED,text)
+    # 「雑音を消して」「足音を消して」の「音」は、ほかの語の一部なので、音を消す頼みとして読まない。
+    if "無音" in text or "ミュート" in text or re.search("(?<![一-鿿])(?:音|音声)を?(?:消し|消す|なくし|無くし|なくす|無くす)",text):
         changes["volume"] = 100 if "解除" in text else 0
     if "volume" in changes and not c.audio:
         raise ValueError("音声のない素材です。音量の指定を外してください。")
     if speed := match(r"(\d+(?:\.\d+)?)倍",text):
         changes["speed"] = bounded(float(speed),.5,2,"速度")
+    elif re.search("(?:速度|スピード|速さ)(?:を|は)?半分|半分"+_OF_SPEED,text):
+        changes["speed"] = .5
+    # 「速くて…」「遅くなった」「速くしすぎた」は、今の様子を言う文なので、頼みとして読まない（速くなるように、は頼み）。
+    # 「速く書き出して」「速く保存して」は、作業を急ぐ言い方なので、再生速度の頼みとして読まない。
+    # 「ゆっくり」は、ほかの頼みの添え言葉（ゆっくりフェードアウトして）や感想（ゆっくりでいいよ）にも使うので、
+    # 速さを頼む形（ゆっくりに、ゆっくりして、ゆっくりで、文や句の終わり）のときだけ読む。
+    elif pace := re.search("(?:速度|スピード|速さ)(?:を|は|も|だけ)*(上げ|下げ|落とし)(?!すぎ|過ぎ)"
+                           "|(速く|遅く)(?!て|に?な(?!るよう)|し?(?:すぎ|過ぎ)|書き出|保存|エクスポート|出力)"
+                           "|ゆっくり[め目]?(?=$|[、。,!]|に(?!な(?!るよう)|し(?:すぎ|過ぎ|た(?!い)))|して|再生|お願い|ください"
+                           "|で(?:$|[、。,!]|お願い))",text):
+        faster = (pace.group(1) or pace.group(2)) in ("上げ","速く")
+        changes["speed"] = bounded(round(c.speed+(.25 if faster else -.25),2),.5,2,"速度")
+    # 効果は、要らないと書かれた物を外し、付けると書かれた物を付ける。掛かっていない効果を「やめて」と
+    # 言われたときは、ほかの効果を残す（何も変えない）。
+    look = text.replace("白黒","モノクロ")
     for effect in EFFECTS:
-        if effect not in ("なし","明るく") and effect in text:
-            changes["effect"] = effect
-    if re.search("(効果|エフェクト)を?(なし|外|解除)",text):
+        if effect not in ("なし","明るく") and effect in look:
+            if not re.search(effect+_UNWANTED,look):
+                changes["effect"] = effect
+            elif changes.setdefault("effect",c.effect) == effect:
+                changes["effect"] = "なし"
+    if re.search("(?:効果|エフェクト)"+_UNWANTED,text):
         changes["effect"] = "なし"
     if "クロスフェード" in text:
         changes["join"] = "クロスフェード"
     elif "フェード" in text:
-        changes["fade"] = "なし" not in text
+        changes["fade"] = "なし" not in text and not re.search("フェード(?:イン|アウト)?"+_UNWANTED,text)
     for label,key,sign in (("冒頭|最初|先頭","start",1),("末尾|最後","end",-1)):
-        if n := match(r"(?:"+label+r")(?:の|を)?(\d+(?:\.\d+)?)秒",text):
+        if n := match(r"(?:"+label+r")(?:の|を|んとこ|のとこ|のところ)?(\d+(?:\.\d+)?)秒",text):
             changes[key] = getattr(c,key)+sign*round(float(n)*1000)
+    if half := match("(前半|後半)(?:を|は|だけ)*"+_CUT_VERB,text):
+        changes["start" if half == "前半" else "end"] = (c.start+c.end)//2
     revised = replace(c,**changes)
     if revised.end-revised.start < 50:
         raise ValueError("カット後に0.05秒以上残してください。")
@@ -105,19 +248,205 @@ def edit_clip(c, text):
     return (revised,)
 
 
+def _named_caption(text):
+    """消す字幕を名指しした所を探す。閉じた引用が無い文では探さない（閉じていない「 が並ぶ長い文で、時間を使わないため）。"""
+    if "」" not in text and text.count('"') < 2:
+        return None
+    return _NAMED_CAPTION.search(text)
+
+
+def _named(m):
+    return m.group(1) or m.group(2) or ""
+
+
+def _no_caption(words):
+    return f"「{words}」という字幕は見つかりませんでした。何も変更していません。今の字幕を消すときは、「字幕を消して」と送ってください。"
+
+
+def _numbered(text):
+    """番号つきの頼みが 2 つ以上ある文（1番を明るくして2番を暗く）を、(行, その番号への頼みの文) の並びに分ける。
+
+    番号が 1 つ以下の文は None。番号を並べただけの所（1番と2番を、1番から3番を）は、あとに続く頼みを分け合う。
+    頼みが無いまま終わる番号（…2番も）は、前の番号と同じ頼みにする。
+    比べる相手の番号（1番を2番より明るく）と、変えないと書いた番号（2番はそのまま）は、頼みの対象から外す。
+    """
+    text = "".join(part if i%2 else _ordinals(part) for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',text)))
+    marks = [m for m in re.finditer('「[^」]*」|"[^"]*"|'+_ROW,text)
+             if m.group(1) and not re.match("目?"+_COMPARED,text[m.end():m.end()+6])]
+    if len(marks) < 2:
+        # 残った番号が 1 つなら、文の全部をその番号への頼みとして読む。
+        return (int(marks[0].group(1))-1,[(int(marks[0].group(1))-1,text)]) if marks else None
+    ends = [m.start() for m in marks[1:]]+[len(text)]
+    rows = [int(m.group(1))-1 for m in marks]
+    # 最初の番号の前に書いた語（まず、）は、最初の頼みに付ける。
+    asks = [text[0 if i == 0 else m.start():end] for i,(m,end) in enumerate(zip(marks,ends))]
+    rest = [text[m.end():end].removeprefix("目") for m,end in zip(marks,ends)]
+    # 自分の頼みを持つ番号。持たない番号は、あとに続く頼みを使い、あとに無ければ前の頼みを使う。
+    kept = [bool(_KEPT.fullmatch(words)) for words in rest]
+    # 並べて書いた番号（1番と2番はそのまま）は、最後の番号と同じ扱いにする。
+    for i in range(len(rest)-2,-1,-1):
+        if kept[i+1] and (_ROW_LIST.fullmatch(rest[i]) or _ROW_SPAN.fullmatch(rest[i])):
+            kept[i] = True
+    own = [i for i,words in enumerate(rest)
+           if not kept[i] and not _ROW_LIST.fullmatch(words) and not _ROW_SPAN.fullmatch(words)]
+    # 変えないと書いた番号のすぐあとに頼みが続くとき（2番と3番はそのまま、明るくして）は、どれへの頼みか決められない。
+    if any(kept) and not own or any(not kept[i] and _LEFT_ALONE.match(words+" ") for i,words in enumerate(rest)):
+        raise _LeftAlone
+    if not own:
+        return None
+    plan = []
+    for i,row in enumerate(rows):
+        if kept[i]:
+            continue
+        ask = asks[next((j for j in own if j >= i),own[-1])]
+        plan.append((row,ask))
+        if i+1 < len(rows) and _ROW_SPAN.fullmatch(rest[i]):
+            plan += [(between,ask) for between in range(min(row,rows[i+1])+1,max(row,rows[i+1]))]
+    return plan[0][0],plan
+
+
+def _edit_numbered(movie, first, plan):
+    """番号ごとの頼みを全部掛ける。1 つでも掛けられないときは、何も変えずに、どの番号かを伝える。"""
+    asks = {}
+    for row,ask in plan:
+        if not 0 <= row < len(movie.clips):
+            raise ValueError(f"{row+1}番のクリップはありません。何も変更していません。")
+        if ask not in asks.setdefault(row,[]):
+            asks[row].append(ask)
+    edited,unread = {},[]
+    for row in sorted(asks):
+        try:
+            edited[row] = edit_clip(movie.clips[row],"、".join(asks[row]))
+        except ValueError as exc:
+            if not str(exc).startswith("変更できませんでした"):
+                raise
+            unread.append((row,exc))
+    if len(unread) == len(asks):
+        raise unread[0][1]
+    if unread:
+        # 片方だけを掛けると、もう片方が捨てられたことに気付けない。
+        raise ValueError("・".join(f"{row+1}番" for row,_ in unread)+"への指示を読み取れなかったため、何も変更していません。"
+                         "番号ごとの指示は、「1番を明るく、2番を暗く」のように送ってください。")
+    clips = tuple(c for i,clip in enumerate(movie.clips) for c in edited.get(i,(clip,)))
+    return replace(movie,clips=clips),first
+
+
+# BGM は、クリップではなく動画全体の設定。編集画面の「BGM」の「外す」と「BGM 音量」と同じ物を変える。
+# クリップの音量として読むと、頼まれていない動画の音が変わるので、BGM の語に続く頼みはここで読み切る。
+_MUSIC = re.compile('「[^」]*」|"[^"]*"|((?:BGM|音楽)(?:の?(?:音量|音|ボリューム))?(?:を|は|も(?!う|っと)|が|:|に|だけ)*)',re.I)
+_MUSIC_OFF = ("(?:いら(?:ない|ん)|要ら(?:ない|ん)|不要|やめ|止め|とめ|なし|無し|外し|外す|オフ|off|解除|削除|消(?!さ)"
+              "|ミュート|無音|なくし|無くし|なくす|無くす)")
+_MUSIC_PICK = "(?:入れ|いれ|追加|付け|つけ|足し|選|変え|変更|替え|差し替え|かけ|あり|オン)"
+_MUSIC_RAISE = _RAISE+("大きめ",)
+# 「BGMが大きくて声が小さいので」「控えめなので」は、今の様子なので、頼みとして読まない。
+_MUSIC_MOVE = "("+"|".join(_MUSIC_RAISE+("下げ","弱く","小さく","低く","小さめ","控えめ","絞っ","落とし","抑え"))+")(?!すぎ|過ぎ|(?<=く)て|(?<=め)(?:なの|なん|だ))"
+_SOFTLY = "(?:もっと|もう少し|もうちょっと|少し|すこし|ちょっと|ちょい|かなり|さらに|だいぶ|ぐっと)?(?:だけ)?"
+_MUSIC_WORD = re.compile("BGM|音楽",re.I)
+NO_MUSIC = "BGM は入っていません。何も変更していません。動画そのものの音を変えるときは、「音量を下げて」「音を消して」と送ってください。"
+PICK_MUSIC = "BGM の音楽は、編集画面の右にある「BGM」の「音楽を選ぶ…」から選んでください。"
+MUSIC_SPEED = ("BGM だけの速さは変えられません。何も変更していません。"
+               "クリップの速さを変えるときは、「2倍の速さにして」と送ってください。")
+
+
+def edit_music(movie, text):
+    """BGM への頼み（BGMを消して、BGMを下げて、BGMの音量を半分に）を読み、(変えた Movie, その頼みを外した文) を返す。
+
+    BGM への頼みが無い文は None。BGM が入っていない動画では、何も変えずに、動画そのものの音の変え方を伝える。
+    頼みが並んでいれば、あるだけ読み切る。読んだ所から先だけを探すので、何千も並べた文でも、時間は文字数に比例する。
+    """
+    read,start = None,0
+    while found := _music_request(movie,text,start):
+        movie,text,start = found
+        read = movie,text
+    return read
+
+
+def _music_request(movie, text, start):
+    """start から先の最初の BGM への頼みを読み、(変えた Movie, その頼みを外した文, 続きを探す位置) を返す。無ければ None。"""
+    if not _MUSIC_WORD.search(text,start):
+        return None
+    m = next((m for m in _MUSIC.finditer(text,start) if m.group(1)),None)
+    if not m:
+        return None
+    tail = text[m.end():]
+    level = None
+    if act := re.match(_MUSIC_OFF,tail,re.I):
+        pass
+    elif re.match(r"(?:今の|いまの|現在の)?(?:\d+(?:\.\d+)?倍|半分)(?:速|"+_OF_SPEED+")",tail):
+        raise ValueError(MUSIC_SPEED)
+    elif act := re.match(r"(?:(\d+(?:\.\d+)?)?倍(?!速)|半分)",tail):
+        level = round(movie.level*(.5 if act.group().endswith("半分") else float(act.group(1) or 2)))
+    elif act := re.match(r"[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?"+_MUSIC_MOVE,tail):
+        level = movie.level+(int(act.group(1)) if act.group(2) in _MUSIC_RAISE else -int(act.group(1)))
+    # 秒や番号の付いた数（BGMを3秒から、BGMを2番に）は、音量ではない。BGM の始まりや場所は、ここでは変えられない。
+    elif act := re.match(r"([+-]?\d+)(?![\d.]|秒|番|本目|つ目|個|曲|倍速|カット目|分|フレーム|回)%?",tail):
+        level = int(act.group(1))
+    elif act := re.match(_SOFTLY+_MUSIC_MOVE,tail):
+        level = movie.level+(10 if act.group(1) in _MUSIC_RAISE else -10)
+    elif re.match(_SOFTLY+_MUSIC_PICK,tail):
+        raise ValueError(PICK_MUSIC)
+    else:
+        return None
+    if not movie.music:
+        raise ValueError(NO_MUSIC)
+    changed = replace(movie,music="") if level is None else replace(movie,level=bounded(level,0,100,"BGM の音量"))
+    return changed,text[:m.start()]+"、"+tail[act.end():],m.start()+1
+
+
 def edit_movie(movie, row, text):
+    text = _short_numbers(text)
+    # BGM への頼みは、先に読み切る（1 つ読むたびに自分を呼び直すと、頼みを何百も並べた文で、呼び出しの深さの上限に当たる）。
+    if music := edit_music(movie,text):
+        # 同じ文のほかの頼み（BGMを消して明るく）も掛ける。ほかに頼みが無ければ、BGM だけを変える。
+        try:
+            return _edit_clips(music[0],row,music[1])
+        except _LeftAlone:
+            raise
+        except ValueError as exc:
+            if not str(exc).startswith("変更できませんでした"):
+                raise
+            return music[0],row
+    return _edit_clips(movie,row,text)
+
+
+def _edit_clips(movie, row, text):
+    """BGM への頼みを外したあとの文を、クリップへの頼みとして読む。"""
+    command = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
+    all_clips = bool(re.search("全部|全体|すべて|全クリップ",command))
+    # 番号が 2 つ以上ある文だけを、番号ごとに分ける。
+    rows = list(re.finditer(_ROW,command))
+    alone = [m for row in rows if (m := _LEFT_ALONE.match(command,row.end()))]
+    # 「2番はそのままで、明るさだけ上げて」は、2 番の 1 つの項目への頼み。
+    if alone and (all_clips or len(rows) == 1 and "だけ" not in command[alone[0].end():]):
+        raise _LeftAlone
+    numbered = None if all_clips or len(rows) < 2 else _numbered(text)
+    if numbered and re.search(_RANGE,command):
+        raise ValueError("秒の範囲の指定と、番号ごとの指示は、1 つずつ送ってください。何も変更していません。")
     ranged = edit_range(movie,row,text)
     if ranged is not None:
         return ranged
-    command = re.sub('「[^」]*」|"[^"]*"',"",text)
-    if n := match(r"(\d+)(?:番|本目|カット目)",command):
-        row = int(n)-1
+    if numbered:
+        return _edit_numbered(movie,*numbered)
+    chosen = match(_ROW,command)
+    if chosen:
+        row = int(chosen)-1
     if not 0 <= row < len(movie.clips):
         raise ValueError("対象のクリップを選択してください。")
-    all_clips = bool(re.search("全部|全体|すべて|全クリップ",command))
+    targets = set(range(len(movie.clips))) if all_clips else {row}
+    if named := _named_caption(text):
+        # 番号も「全部」も書いていないときは、選んでいるクリップにその字幕が無ければ、その字幕のあるクリップから消す。
+        # 同じ文の字幕があれば、その字幕だけを対象にする（「朝」で「朝の散歩」まで消さない）。無ければ、その文を含む字幕を探す。
+        name,scope = _named(named),(targets if chosen or all_clips else range(len(movie.clips)))
+        holders = ({i for i in scope if name and movie.clips[i].caption == name}
+                   or {i for i in scope if name in movie.clips[i].caption})
+        targets = holders if chosen or all_clips or row not in holders else {row}
+        if not targets:
+            raise ValueError(_no_caption(_named(named)))
+        if row not in targets:
+            row = min(targets)
     result = []
     for i,clip in enumerate(movie.clips):
-        if row == i or all_clips:
+        if i in targets:
             result.extend(edit_clip(clip,text))
         else:
             result.append(clip)
@@ -127,10 +456,10 @@ def edit_movie(movie, row, text):
 def edit_range(movie,row,command):
     """Apply an edit only between two playback times within one clip."""
     clean = re.sub('「[^」]*」|"[^"]*"',"",command)
-    m = re.search(r"(\d+(?:\.\d+)?)秒?(?:から|〜|~|～|-)(\d+(?:\.\d+)?)秒",clean)
+    m = re.search(_RANGE,clean)
     if not m:
         return None
-    if n := match(r"(\d+)(?:番|本目|カット目)",clean):
+    if n := match(_ROW,_ordinals(clean)):
         row = int(n)-1
     if not 0 <= row < len(movie.clips):
         raise ValueError("対象のクリップを選択してください。")
@@ -166,14 +495,22 @@ NEW_VIDEO_NOTICE = "新しい動画として作ります。前の動画を直す
 LOOSE_EDIT_NOTICE = "新しい動画を作るときは、「生成: 」に続けて指示を送ってください。"
 # 「生成: 」は、新しい動画と決めて送る印。絵の内容ではないので、作成に渡す文からは外す（残すと、英訳に混ざる）
 GENERATE_MARK = re.compile(r"^\s*生成\s*[:：]\s*")
+# 編集画面の「制作チャット」に印の付いた文が届いたのに、編集画面を閉じて作成に渡せないときの案内。
+STUDIO_GENERATE_NOTICE = "新しい動画を作るときは、編集画面を閉じてから、チャットに「生成: 」に続けて指示を送ってください。"
+UNSAVED_EDIT_NOTICE = "保存していない編集があるため、編集画面は開いたままにしています。"
+# 印だけの文に返す案内。例文は、そのまま送ると、選んでいる生成モデルで作成が始まる文にする。
 EMPTY_GENERATE_NOTICE = "「生成: 」に続けて、作りたい動画の内容を書いてください。例: 生成: 夕暮れの海岸に白い波が打ち寄せる"
+# 立ち絵の待機は、情景の文では作れない。資料絵の動きの頼み方を例にする。
+EMPTY_PORTRAIT_NOTICE = "「生成: 」に続けて、立ち絵の動きを書いてください。例: 生成: 微笑んで右を見る"
 
 
-def without_generate_mark(text):
-    """文の頭の「生成: 」を外して返す。印だけで内容が無いときは、何を書けばよいかを伝える。"""
+def without_generate_mark(text, engine=""):
+    """文の頭の「生成: 」を外して返す。印だけで内容が無いときは、何を書けばよいかを伝える。
+
+    engine は選んでいる生成モデル。案内の例文を選ぶのに使う。"""
     content, marked = GENERATE_MARK.subn("", text, count=1)
     if marked and not content.strip():
-        raise ValueError(EMPTY_GENERATE_NOTICE)
+        raise ValueError(EMPTY_PORTRAIT_NOTICE if engine == "portrait" else EMPTY_GENERATE_NOTICE)
     return content
 
 
@@ -183,17 +520,19 @@ _EDIT_CORE = (
     "カット","削除","切り取り","切り取って","切り取る","切って","切る","削って","削る","分割","補正","ノイズ",
     "モノクロ","セピア","鮮やか","ぼかし","反転","シャープ","効果","エフェクト","クロスフェード","フェード",
     "無音","ミュート","速度","スピード","倍速","倍","書き出し","書き出して","書き出す","続き","つなぎ","間を生成",
+    # 編集の画面が読める日常の言い方。「消して」だけでは絵の中の物（火を消して）と区別できないので、「音を」と組で持つ。
+    "音を消し","音声を消し","音をなくし","音を無くし","白黒","速く","遅く","速すぎ","遅すぎ",
 )
 # 何を・どこを変えるか
 _EDIT_TARGET = (
     "全体","全部","すべて","全て","全クリップ","動画","映像","画面","クリップ","素材","背景","顔","BGM","音声","音","声",
     "番目","番","本目","カット目","冒頭","先頭","最初","始め","はじめ","頭","末尾","最後","終わり","後ろ","お尻","ラスト",
     "前後","真ん中","前","今","さっき","この","ここ","これ","それ","あれ","へん","あたり","ところ","所","地点","部分","間",
-    "以外","以降","シーン","場面","ファイル","MP4","mp4",
+    "以外","以降","シーン","場面","ファイル","MP4","mp4","前半","後半","つ目","個目","んとこ","とこ",
 )
 # 値の単位と、字幕の位置・色（数字と記号は、_EDIT_WORD が 1 文字ずつ取り除く）
 _EDIT_VALUE = (
-    "秒","秒間","パーセント","半分","最大","最小","ゼロ","元","上","下","中央","白","白く","黄","黄色","黄色く","水色",
+    "秒","秒間","秒目","パーセント","半分","最大","最小","ゼロ","元","上","下","中央","白","白く","黄","黄色","黄色く","水色",
     "桃","桃色","ピンク","色","色味","位置","文字","左右","イン","アウト","オン","オフ","アップ","ダウン","なし","無し","あり",
     "プラス","マイナス","ON","OFF","UP","DOWN","on","off","up","down",
 )
@@ -208,11 +547,11 @@ _EDIT_DEGREE = (
 _EDIT_VERB = (
     "する","して","した","したい","します","しました","しましょう","しよう","しない","したら","すれば","しといて","させ",
     "上げ","下げ","あげ","さげ","入れ","付け","つけ","かけ","消し","消す","消さ","外し","外す","変え","変えず","戻し","戻す",
-    "やめ","落とし","抑え","絞って","絞る","動かし","なくし","取って","取り除い","減らし","足し","伸ばし","見せ","教え",
+    "やめ","止め","落とし","抑え","絞って","絞る","動かし","なくし","取って","取り除い","減らし","足し","伸ばし","見せ","教え",
     "移動","変更","追加","表示","非表示","再生","生成","作成","作って","作る","つくって","つくる","保存","やり直し",
     "リセット","解除","軽減","除去","消去","取り消し","つなぐ","つないで","つなげ","でき","られ",
     "なるよう","ならない","なります","なりません","なりすぎ","なってほしい","なって欲しい",
-    "おいて","みて","やる","お願い","ください","下さい","ほしい","欲しい","くれ","もらえ","いらない","不要",
+    "おいて","みて","やる","お願い","ください","下さい","ほしい","欲しい","くれ","もらえ","いらない","いらん","不要",
     "です","ですか","ます","ますか","ました","ません","ない","ないで","たい","よう","んです","んですが","んだけど","のですが","けど",
     "って","そのまま","どう","何","何も","いい","仕方","て","た","る",
 )
@@ -225,8 +564,8 @@ _EDIT_PARTICLE = (
 # 長い語から先に試す（「カット目」を「カット」と「目」に分けない）。文末に付く「ね・よ・か・な・ー」などは、
 # 句の終わりにあるときだけ取り除く（文の途中の「かに」「なか」を、助詞の並びとして消さない）。
 _EDIT_WORD = re.compile("|".join(map(re.escape,sorted(
-    _EDIT_CORE+_EDIT_TARGET+_EDIT_VALUE+_EDIT_DEGREE+_EDIT_VERB+_EDIT_PARTICLE,key=len,reverse=True)))
-    + r"|[\W_]|\dつ?|[ねよかなわーw](?=[ねよかなわーw]*(?:\W|$))")
+    _EDIT_CORE+_EDIT_TARGET+_EDIT_VALUE+_EDIT_DEGREE+_EDIT_VERB+_EDIT_PARTICLE+("bgm","音楽"),key=len,reverse=True)))
+    + r"|[\W_]|\d(?:つ(?!目))?|[ねよかなわーw](?=[ねよかなわーw]*(?:\W|$))")
 # 対象の名詞で終わる句（「分割した画面」「モノクロの映像」）は、絵の説明であって、指示ではない。
 _EDIT_SUBJECT = ("動画","映像","画面","背景","顔","クリップ","素材")
 # 字幕の文。中に「を許さないので、閉じていない「が何万個あっても、文字数に比例する時間で終わる。
@@ -240,7 +579,8 @@ _JOIN = re.compile(r"続き(?=$|[\s\d、。:]|を(?:生成|作|\d))|(?:(?:前|�
 _ASK_POLITE = (
     "ください","下さい","くださいませ","くださ","くだされ","ちょうだい","頂戴","ほしい","欲しい","お願い","おねがい",
     "します","いたします","致します","いただけ","頂け","いただける","頂ける","いただき","頂き","いただきたい","頂きたい",
-    "もらえ","もらえる","もらえない","もらって","もろて","くれ","くれる","くれない","くんない","くれたら","くれれば",
+    "いただけない","頂けない","もらえ","もらえる","もらえない","もらって","もろて","もらう","こと","ことって",
+    "くれ","くれる","くれない","くんない","くれん","くれたら","くれれば",
     "でき","できる","できない","ます","ません","です","でしょう","いい","良い","よい","大丈夫","助かり","助かる",
     "嬉しい","うれしい","ありがたい","よろしく","頼む","頼み","たのむ","希望","でいこう","の方がいい","のほうがいい","がいい",
     "か","ね","よ","な","わ","や","っす","笑","w","plz","pls","please","Please","thx","thanks","ありがとう",
@@ -263,16 +603,19 @@ _ASK_COMMAND = frozenset(("カット","分割","削除","切り取り","消去",
 _ASK_VERB = re.compile("(?:(?P<stem>"+"|".join(sorted((
     "し","入れ","いれ","付け","つけ","かけ","消し","外し","変え","戻し","上げ","下げ","あげ","さげ","落とし","抑え","絞っ",
     "切っ","削っ","取っ","切り取っ","取り除い","なくし","減らし","足し","伸ばし","動かし","見せ","教え","作っ","つくっ",
-    "書き出し","つなげ","やめ","させ","出し","直し","取り消し"),key=len,reverse=True))+")(?:て|たい)|つないで|しろ|し?ないで|し?なくて)$")
+    "書き出し","つなげ","やめ","止め","させ","出し","直し","取り消し"),key=len,reverse=True))+")(?:て|たい|といて|ちゃって)|つないで|しろ|し?ないで|し?なくて)$")
 # 絵の中の物を切る・絵の調子を言う文（森をカット、夜の街をモノクロで）は、対象が一覧に無い語なら情景として読む。
 _CUT = frozenset(("カット","削除","切り取り","切り取って","切り取る","切って","切る","削って","削る","分割"))
-_LOOK = frozenset(("モノクロ","セピア","鮮やか","ぼかし","反転","シャープ","効果","エフェクト","クロスフェード","フェード",
+_LOOK = frozenset(("モノクロ","白黒","セピア","鮮やか","ぼかし","反転","シャープ","効果","エフェクト","クロスフェード","フェード",
                    "ノイズ","補正"))
 # 名詞止めで頼む形になる効果の名前（全体をモノクロ、最後はフェードアウト）
-_ASK_LOOK = frozenset(("モノクロ","セピア","ぼかし","反転","シャープ","クロスフェード","フェード"))
+_ASK_LOOK = frozenset(("モノクロ","白黒","セピア","ぼかし","反転","シャープ","クロスフェード","フェード"))
 # 値を持つ項目。あとに一覧に無い短い値（右上、赤、太く）が続いてもよい。
 _SETTING = frozenset(("明るさ","彩度","コントラスト","音量","字幕","速度","スピード"))
-_CORE = frozenset(_EDIT_CORE)
+# BGM への頼み（BGMを消して、BGMを下げて）も、前の動画の編集として読む。情景の文（BGMが流れるカフェ）に
+# 前の動画の直し方の案内を出さないよう、has_edit_word が探す語（_CORE_WORD）には入れない。
+_MUSIC_WORDS = ("BGM","bgm","音楽")
+_CORE = frozenset(_EDIT_CORE+_MUSIC_WORDS)
 _CORE_WORD = re.compile("|".join(map(re.escape,_EDIT_CORE)))
 _VERB = frozenset(_EDIT_VERB)
 # 一覧に無い短い値のあとに続いてよい語（右「上に」、青「色に」、30「くらいに」）
@@ -282,8 +625,16 @@ _CASE = frozenset("がをはも")
 _REASON = frozenset(("ので","から","けど","んだけど","んですが","のですが"))
 # 変化の説明で終わる文（スピードが上がる、色が反転する、字幕が上から下へ）。困りごと（音量が大きすぎる）は入れない。
 _DESCRIBED = re.compile("(?<!すぎ)(?<!られ)(?<!でき)(?<!見え)(?<!気にな)る$|反転$|モノクロ$|へ$")
-# 絵の移り変わりの説明（最初はモノクロ、最後は鮮やか／モノクロから鮮やかに）
-_SHIFT = re.compile("最初は.*最後は|^(?:モノクロ|セピア|鮮やか|白|黒|カラー)(?:色)?から")
+# 絵の移り変わりの説明（最初はモノクロ、最後は鮮やか／前半は晴れ、後半は雨／モノクロから鮮やかに）
+_SHIFT = re.compile("最初は.*最後は|前半は.*後半は|^(?:モノクロ|白黒|セピア|鮮やか|白|黒|カラー)(?:色)?から")
+def _halves(t):
+    """前半と後半に、別々の頼みを書いた文か（前半は…後半は…）。長い文でも、文字数に比例する時間で終わる探し方にする。"""
+    a,b = t.find("前半は"),t.rfind("後半は")
+    return 0 <= a < b-3 and b+3 < len(t)
+
+
+HALVES_NOTICE = ("「前半は…、後半は…」の形では、前半と後半を分けて変更できません。何も変更していません。"
+                 "「0秒から{half:g}秒を暗く」のように、区間ごとに送ってください。")
 # 時間をかけた変化（夜明け、だんだん明るく）は、絵の中の変化の説明として読む。編集では、動画の途中から少しずつ変えられない。
 _GRADUAL = re.compile("(?:だんだん|徐々に|次第に|じわじわ)と?[^、。]{0,6}$")
 # 判定する文の長さの上限。長い文は情景の説明として扱う。判定の時間は、文字数に比例する。
@@ -409,7 +760,7 @@ def edit_reading(text):
     """Classify the text: "" for a new video, "exact" for an edit made only of edit words,
     "loose" for an edit that still has other words but ends by asking for an edit."""
     text = unicodedata.normalize("NFKC",text).strip()
-    t = re.sub(r"\s+","",text)
+    t = _ordinals(re.sub(r"\s+","",text))
     if t in ("試写","再生","編集","動画編集") or _JOIN.match(text):
         return "exact"
     # 字幕の文は自由な文なので、中身を判定に使わない。
@@ -417,14 +768,237 @@ def edit_reading(text):
     if len(t) > _EDIT_LIMIT:
         return ""
     found,known = _words(t)
-    if not _CORE.intersection(w for _,_,w in found) or _SHIFT.search(t):
+    if not _CORE.intersection(w for _,_,w in found):
         return ""
-    if sum(known) == len(t) and not any(clause.endswith(_EDIT_SUBJECT) for clause in re.split("[、。,!?]",t)):
+    # 絵の移り変わりの説明は、新しい動画にする。「前半は暗く、後半は明るく」のように編集の語だけでできた文は、
+    # 前の動画への頼みとして編集に回す（編集の画面が、区間で指定する言い方を返す）。
+    halves = _halves(t)
+    if _SHIFT.search(t) and not (halves and sum(known) == len(t)):
+        return ""
+    if sum(known) == len(t) and not any(clause.endswith(_EDIT_SUBJECT+_MUSIC_WORDS) for clause in re.split("[、。,!?]",t)):
         clause = max(t.rfind("、"),t.rfind("。"))+1
         if not (_subject_is_told(t,found,clause) and _DESCRIBED.search(re.sub(r"\W+$","",t))):
             return "exact"
         return ""
-    return ("","exact","loose")[_asks(t)]
+    return "" if halves else ("","exact","loose")[_asks(t)]
+
+
+# 書き出しだけを頼む文（MP4で書き出して、この動画を書き出してください）。ほかの頼みが混ざる文は、編集の指示として読む。
+# 書き出しを急ぐ「速く・早く」（速く書き出して）は、再生速度の頼みではないので、書き出しの文に含める。
+_HURRY = "(?:(?:もっと)?(?:速く|早く))?"
+_EXPORT = re.compile(r"(?:じゃあ?|では|それでは|よし|ok|オーケー)?、?"+_HURRY+r"(?:(?:この|今の|前の|さっきの)?(?:動画|映像)|これ|それ)?(?:を|は)?"
+                     r"(?:(?:mp4|動画|ファイル)(?:形式|ファイル)?(?:で|に|として))?(?:(?:動画|映像)を)?"+_HURRY+
+                     r"書き出(?:し(?:を(?:開始|実行)?)?|す|して|したい|しましょう|そう)?",re.I)
+
+
+def asks_export(text):
+    """Whether the text only asks to export the movie, however politely it is worded."""
+    t = re.sub(r"\s+","",unicodedata.normalize("NFKC",text))
+    # 「書き出しできる?」は、できるかどうかの質問なので、書き出しを始めない。
+    return "でき" not in t and bool(_EXPORT.fullmatch(t[:len(t)-_ASK_TAIL.match(t[::-1]).end()]))
+
+
+# 今の様子を言う語。あとに理由のつなぎ（ので、から）と頼みが続く文は、頼みの部分だけを読む。
+_TOLD = "(?:すぎる|過ぎる|暗くて|明るくて|見えない|見づらい)"
+_REASON_END = re.compile(_TOLD+"(?:ので|から|んで|ため|し)[、,]?")
+# 理由の句の前にあって、頼みではなく、様子や経緯を言う句の終わり（暗くて、／明るくしたけど、／上げたら、）。理由と一緒に外す。
+_CONTEXT_END = re.compile("(?:くて|たら|けど|けれど|のに|ても)[、,]$")
+# 理由の中で名指しした対象（3番が、1番と2番が、全部）。頼みの側に対象が無ければ、頼みの対象として引き継ぐ。
+_ROW_NAME = r"\d+(?:番目?|本目|カット目|つ目|個目)"
+_ALL_CLIPS = "全部|全体|すべて|全クリップ"
+_REASON_TARGET = re.compile("(?:"+_ROW_NAME+"(?:(?:と|や|・|から|〜|~|～|-)"+_ROW_NAME+")*|"+_ALL_CLIPS+")")
+_OWN_TARGET = re.compile(_ROW_NAME+"(?!目|"+_COMPARED+")|"+_ALL_CLIPS)
+# 頼みの側に書いたように見える番号のあとが、まだ理由の続き（2番が暗すぎるし3番もうるさいので）のとき。
+_ANOTHER_REASON = re.compile("[いるた](?:ので|から|んで|ため)|[いた]し")
+# 理由の句の中の、クリップを名指ししているのに、番号として読めない呼び方（最後のクリップ、三番、3枚目、3番以外、残り）。
+# 「一番暗い」は程度の語、「前の動画より」「最初に」は名指しではないので、当てない。
+_CLIP_WORD = "(?:クリップ|カット|場面|シーン)"
+_TWO_OR_MORE = "(?:[二三四五六七八九]?十[一二三四五六七八九]?|[二三四五六七八九])"
+_UNREAD_NAME = re.compile(
+    "(?:最後|最初|先頭|末尾|ラスト|真ん中|まんなか)(?!に)|"
+    "(?:次|前|後ろ|うしろ|隣|となり|他|ほか|別|残り|どの|各)の?(?:"+_CLIP_WORD+r"|\d+(?:つ|本|個))|(?:他|ほか|残り)[がはも]|"
+    r"みんな|全て|両方|どちらも|どっちも|どれも|いずれも|それぞれ|(?:\d+|"+_TWO_OR_MORE+")(?:つ|本|個)とも|"
+    +_ROW_NAME+r"(?:以外|以降|以前|以後|の(?:次|前|後|隣|あと|となり))|(?<!から)(?<!\d)\d+番まで|"
+    r"(?:\d+|[一二三四五六七八九十]+)枚目|"+_TWO_OR_MORE+"番(?!目)|一番[がはも]|"
+    +_CLIP_WORD+r"\d+|(?:[#＃]|[Nn][Oo]\.?)\d+|\d+(?:と|や|・|〜|~|～|-)\d+(?:番|[がはも])|^\d+[がはも]")
+# 番号の無い理由の句は、主語がここにある語（画面、音、背景、選んでいるクリップ）か、主語が無いときだけ、選んでいるクリップの話として読む。
+# クリップの呼び方は並べ切れない（右のクリップ、夜のクリップ、ふたつ目）ので、知らない主語は、頼みとして読まない。
+# 語は前から 1 つずつ読む。1 つの正規表現の繰り返しにすると、同じ語を並べた文で、時間が字数の指数で延びる。
+_TOLD_THING = ("(?:画面|映像|動画|画|絵|全体的?|背景|人物?|顔|色|文字|字幕|音量?|声|明るさ|彩度|コントラスト|"
+          "再生速度|速度|速さ|スピード|動き|テンポ|長さ)")
+_TOLD_SUBJECT = re.compile("(?:(?:この|今の|いまの|選んだ|選択中の)(?:"+_CLIP_WORD+"|動画|映像|の)?|"+_TOLD_THING+r"|\d+(?:\.\d+)?(?:秒|倍|%|人)?)"
+                      "(?:の(?!"+_CLIP_WORD+")|[がはもにで]|だと)*",re.I)
+_TOLD_THAN = re.compile("(?:前|元|もと|さっき|思った|思ってた|思っていた|周り|まわり)(?:の(?:動画|映像|画面|もの|やつ))?より(?:も)?[、,]?")
+_TOLD_DEGREE = re.compile("(?:ちょっと|少し|かなり|とても|すごく|まだ|やや|だいぶ|さすがに|なんか|一番|暗|明る|うるさ|大き|小さ|速|早|遅|長|短|薄|濃|"
+                     "まぶし|派手|地味|強|弱|高|低|重|く|て|い|し|[、,])+")
+# BGM の音量への頼みの始まり（音量を下げて、少し下げて、20にして）。
+_MUSIC_ASK = re.compile("音|ボリューム|(?:もう少し|少し|ちょっと|もっと)?(?:下げ|上げ|小さく|大きく|弱く|強く|控えめ|消し|止め|半分(?!の))|"
+                        r"\d+%?(?:に|だけ|ほど|くらい|ぐらい)?(?:し|下げ|上げ|絞|落と)")
+# 「すぎる」の無い理由（BGMがうるさいので）。
+_PLAIN_MUSIC = re.compile("(?:この|今の|いまの)?(?:BGM|音楽)(?:の(?:音量|音|ボリューム))?(?:って|[がはも、,])*(?:ちょっと|少し|かなり|とても|すごく|まだ)?"
+                          "(?:うるさい|大きい|でかい|小さい|控えめな)(?:ので|から|んで)[、,]?",re.I)
+# 名指しした番号のすぐあとに来てよい語。ほか（2番じゃないほう、2番の手前、2番に続く）は、別のクリップの話かもしれないので読まない。
+_NAMED_AS_IS = re.compile("(?:まで|め)?(?:(?:の?"+_CLIP_WORD+")?(?:の"+_TOLD_THING+")*(?:だけ|だと|って|[がはも、,])|には|にしては|的?に(?="+_TOLD_DEGREE.pattern+"|"+_TOLD+")|"+_TOLD_DEGREE.pattern+"|"+_TOLD+")",re.I)
+# BGM が主語の理由の句（BGMがうるさすぎるので）。頼みは、クリップの音ではなく BGM に掛ける。
+_TOLD_MUSIC = re.compile("(?:この|今の|いまの)?(?:BGM|音楽)(?:の(?:音量|音|ボリューム))?(?:だけ|って|[がはも、,])*(?:"+_TOLD_DEGREE.pattern+")?"+_TOLD,re.I)
+# 頼みの側の番号のあとが、ほかの番号と一緒の頼み（3番と一緒に明るくして）のとき。
+_TOGETHER = re.compile(_ROW_NAME+"と(?:一緒|いっしょ|同時|共|とも)")
+# 番号より前にある頼み（明るくして3番の音を消して）。
+_ASKED_BEFORE = re.compile("[しくけげめ]て|[んい]で|たいし")
+# 番号より前にあっても、頼みではない語（もう少し3番を明るくして）。
+_NO_REQUEST = re.compile("(?:もう少し|もうちょっと|もっと|少し|ちょっと|代わりに|かわりに|まず|先に|次に|やっぱり?|できれば|ぜひ)*")
+# できるかを聞く形の頼み（明るくできますか、暗くしてもらうことってできますか）の、聞く部分。
+_CAN_YOU = re.compile("(?:(?:もらう|いただく|頂く|くれる)?こと(?:って|は|が|も)?)?"
+                      "でき(?:ますか|ませんか|ますでしょうか|る|ない|ないですか|ないでしょうか)[?？]*$")
+# 頼む形のあとの「?」（明るくして?、明るくしてくれる?）。「これでいい?」のような質問の「?」は外さない。
+_ASKED_MARK = re.compile("((?:て|で)(?:(?:もらえ|くれ|いただけ|頂け)(?:ますか|ませんか|る|ない|ん)|ください|下さい)?|お願い(?:します)?)[?？]+$")
+
+
+def _about_chosen(told):
+    """番号の無い理由の句が、選んでいるクリップの話か（画面が前より暗すぎるので）。"""
+    pos,end = 0,_REASON_END.search(told).start()
+    for words in (_TOLD_SUBJECT,_TOLD_THAN,_TOLD_SUBJECT,_TOLD_DEGREE):
+        while m := words.match(told,pos,end):
+            pos = m.end()
+    return pos == end
+
+
+def _to_music(ask):
+    return ("BGMの" if re.match("音|ボリューム",ask) else "BGMを")+ask
+
+
+def _without_reasons(head, reasons):
+    """理由の句（3番が暗すぎるので）を外し、句の中で名指しした対象と項目を、すぐあとの頼みに引き継ぐ。
+
+    理由の句は、読点で区切った 1 つの句だけ。句の前に書いた頼み（音を消して、暗すぎるので明るくして）は残す。
+    残さないと、頼みが知らせなしで消える。対象を引き継がないと、選んでいるクリップが代わりに変わる。
+    どのクリップの話かを決められない理由（2番より3番が、最後のクリップが）は、句を外さずに文をそのまま返す。
+    """
+    spans,floor = [],0
+    for m in reasons:
+        start = clause = max(max(head.rfind(mark,floor,m.start()) for mark in "、。,")+1,floor)
+        while _CONTEXT_END.search(head[max(floor,start-4):start]):
+            start = max(max(head.rfind(mark,floor,start-1) for mark in "、。,")+1,floor)
+        spans.append((start,clause,m.end()))
+        floor = m.end()
+    parts,told,chosen = [head[:spans[0][0]]],"",False
+    for i,(_,clause,end) in enumerate(spans):
+        told += _ordinals(head[clause:end])
+        ask = head[end:spans[i+1][0]] if i+1 < len(spans) else head[end:]
+        if not ask and i+1 < len(spans):
+            continue
+        # 理由の中で名指しした項目（音量が大きすぎるから下げて）は、頼みの対象として引き継ぐ。
+        item = match("(明るさ|彩度|コントラスト|音量)(?:が|は)",told)
+        if item and not re.search("明るさ|彩度|コントラスト|音量",ask):
+            ask = item+"を"+ask
+        # 番号と「全部」も引き継ぐ。頼みの側に自分の対象（1番を、全部）があるときは、そちらに従う。
+        first = _ordinals(re.split("[、。,]",ask,maxsplit=1)[0])
+        if _MUSIC_WORD.search(told) and not _MUSIC_WORD.search(first):
+            if not _TOLD_MUSIC.match(told) or not _MUSIC_ASK.match(first) or _OWN_TARGET.search(first):
+                return head
+            parts.append(_to_music(ask))
+            told = ""
+            continue
+        if _TOGETHER.search(first):
+            return head
+        if own := _OWN_TARGET.search(first):
+            if _ANOTHER_REASON.search(first,own.end()):
+                return head
+        before = first[:own.start()] if own else ""
+        # 頼みの側の番号が 2 つ目の頼みの物（2番が暗すぎるので明るくして3番の音を消して）なら、1 つ目の頼みには理由の番号を付ける。
+        if not own or not _NO_REQUEST.fullmatch(before):
+            targets = list(_REASON_TARGET.finditer(told))
+            if len(targets) > 1 or _UNREAD_NAME.search(told) or before and not (targets and _ASKED_BEFORE.search(before)):
+                return head
+            if targets:
+                if not _NAMED_AS_IS.match(told,targets[0].end()):
+                    return head
+                ask = targets[0].group()+"を"+ask
+            elif not _about_chosen(told):
+                return head
+            else:
+                chosen = True
+        parts.append(ask)
+        told = ""
+    # 選んでいるクリップへの頼みのあとに番号がある文（暗すぎるので明るくして、3番を暗くして）は、全部がその番号に掛かるので読まない。
+    if chosen and _OWN_TARGET.search(_ordinals("".join(parts[1:]))):
+        return head
+    return "".join(parts)
+
+
+def request_part(command):
+    """理由や、できるかを聞く言い方を添えた頼み（速すぎるからゆっくりにして、明るくできますか）から、頼みの部分を返す。
+
+    頼みの部分が無い文（暗すぎる、どうすれば明るくなりますか）は、そのまま返す。字幕の文の中は見ない。
+    """
+    if re.search("どうすれば|どうしたら|どうやって|なぜ|なんで",re.sub('「[^」]*」|"[^"]*"',"",command)):
+        return command
+    quote = re.search('[「"]',command)
+    head,tail = (command[:quote.start()],command[quote.start():]) if quote else (command,"")
+    if plain := _PLAIN_MUSIC.match(head):
+        first = _ordinals(re.split("[、。,]",head[plain.end():],maxsplit=1)[0])
+        if _MUSIC_ASK.match(first) and not _MUSIC_WORD.search(first) and not _OWN_TARGET.search(first):
+            head = _to_music(head[plain.end():])
+            command = head+tail
+    reasons = list(_REASON_END.finditer(head))
+    if reasons and reasons[-1].end() < len(command):
+        command = _without_reasons(head,reasons)+tail
+    command = _ASKED_MARK.sub(r"\1",command)
+    return _CAN_YOU.sub("",command) or command
+
+
+# 打ち消しの語（消さないで、上げるのはやめて、暗くするな）。「つないで」と、丁寧に頼む「〜ていただけないでしょうか」
+# 「〜できないですか」は、打ち消しではない。「モノクロはやめて」のように項目を外す頼みは、編集として読む。
+_KEEP_WORD = ("(?:(?<!つ)ないで(?!しょう|す)(?:も?(?:いい|良い|よい)(?:から|ので|けど)?|ください|下さい|ほしい(?:です)?|欲しい(?:です)?|ね|よ)?"
+              "|(?:の|こと)(?:(?:は|を|も)?やめ|(?:は|を|も)止め)(?:て(?:ください|下さい|ほしい|欲しい)?)?"
+              "|(?:する|上げる|下げる|消す|入れる|付ける|つける|かける|切る|変える|外す)な(?:よ|って)?(?=$|[、。!]))")
+# 打ち消しの句は、句の頭（文の頭か、読点のあと）から打ち消しの語まで。打ち消した項目が残りの頼みに混ざらないよう、句ごと外す。
+_KEEP_PART = re.compile("(?:^|(?<=[、。,]))[^、。,]*"+_KEEP_WORD+"[、。,!]*")
+_KEEP_FOUND = re.compile(_KEEP_WORD)
+_QUOTED = re.compile('「[^」]*」|"[^"]*"')
+
+
+def without_kept(command):
+    """打ち消しの句（字幕は消さないで、暗くするな）を外した、残りの頼みを返す。打ち消しの句が無ければ、そのまま返す。
+
+    打ち消しだけの文は、空の文になる。字幕の文の中は見ない。
+    """
+    if not _KEEP_FOUND.search(command) or "\ue000" in command:
+        return command
+    # 字幕の文を印に置き換えてから句を外し、残った印を字幕の文に戻す。
+    held = _QUOTED.findall(command) if "」" in command or command.count('"') > 1 else []
+    order = iter(range(len(held)))
+    marked = _QUOTED.sub(lambda m:f"\ue000{next(order)}\ue001",command) if held else command
+    rest = _KEEP_PART.sub("",marked)
+    if rest == marked:
+        return command
+    rest = re.sub("\ue000(\\d+)\ue001",lambda m:held[int(m.group(1))],rest)
+    return rest.strip("、。,!")
+
+
+# 直前の変更を取り消す言い方（今のやめて、さっきのを取り消して、やっぱりやめて）。
+# 「フェードはやめて」「今のフェードはやめて」のように項目を名指しした文は、その項目を外す頼みなので、当てない。
+_TAKE_BACK = re.compile("(?P<lead>(?:(?:やっぱり?|やはり)、?)?(?:(?:今|いま|さっき|さきほど|先ほど|先程|直前)の(?:変更|編集|操作|指示|やつ)?(?:は|を|も)?)?)"
+                        "(?:やめ|止め|なし|無し|取り消し?|取消し?|キャンセル|元に戻|戻)"
+                        "(?:て|で|に|し|す|る|と|い|お|く)*(?:ください|下さい|ほしい|欲しい|お願い(?:します)?)?[。!]*")
+
+
+def takes_back(text):
+    """直前の変更を取り消す頼みか。「やめて」だけの文は、何をやめるのかが分からないので、当てない。"""
+    m = _TAKE_BACK.fullmatch(re.sub(r"\s+","",unicodedata.normalize("NFKC",text)))
+    return bool(m and m["lead"])
+
+
+def halves_apart(text):
+    """前半と後半に別々の頼みを書いた、編集の文か（前半は暗く、後半は明るく）。
+
+    編集の画面は、1 つの文で前半と後半を分けて変えられない。前半か後半を切る頼み（前半はカット、後半は残して）は、
+    そのまま読めるので当てない。編集の語が無い文も当てない。
+    """
+    if not _halves(text):
+        return False
+    t = _QUOTED.sub("",text)
+    return bool(_halves(t) and _CORE_WORD.search(t) and not re.search("(?:前半|後半)(?:を|は|だけ)*"+_CUT_VERB,t))
 
 
 def is_edit_request(text):

@@ -56,6 +56,35 @@ class CuttingTest(unittest.TestCase):
         d.saved = d.movie
         d.reject()
 
+    def test_opened_material_is_not_an_unsaved_edit(self):
+        # 素材を開いただけなら確認なしで閉じ、そのあとの編集では確認を出す（B-016）。
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        from moviemaker.desktop import Editor
+        editor = Editor(QSettings(str(self.root / "open.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(editor.deleteLater)
+        edits = {"なし": None,
+                 "字幕": lambda d: d.fields["caption"].setPlainText("見本"),
+                 "素材の追加": lambda d: d.add_paths([str(self.source)])}
+        for name, edit in edits.items():
+            seen = []
+
+            def closed(dialog):
+                dialog.show()
+                self.assertEqual(len(dialog.movie.clips), 1)
+                if edit:
+                    edit(dialog)
+                dialog.reject()
+                seen.append((question.call_count, dialog.isVisible(),
+                             "*" in dialog.windowTitle(), dialog.undo.isEnabled()))
+                dialog.hide()
+
+            with self.subTest(edit=name), patch.object(Studio, "exec", closed), \
+                    patch.object(QMessageBox, "question",
+                                 return_value=QMessageBox.StandardButton.Cancel) as question:
+                editor.open_studio(paths=[str(self.source)])
+                self.assertEqual(seen, [(1, True, True, True) if edit else (0, False, False, False)])
+
     def test_render_timed_caption_effect_speed_and_audio(self):
         a, b = probe(self.source).split(500)
         movie = Movie((replace(a, effect="モノクロ", caption="日本語"), replace(b, speed=.5)),

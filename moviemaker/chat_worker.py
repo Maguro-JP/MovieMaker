@@ -6,6 +6,17 @@ import sys
 # 既定の相談モデルは版を固定する。上流の更新で応答の形が変わるのを防ぐ。
 DEFAULT_WRITER = "Qwen/Qwen3-0.6B"
 DEFAULT_REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"
+# 初回に取得するファイルと大きさ（固定した版の一覧による）。画面に出す取得量は、この合計から出す。
+DEFAULT_FILES = {
+    "model.safetensors": 1_503_300_328,
+    "tokenizer.json": 11_422_654,
+    "vocab.json": 2_776_833,
+    "merges.txt": 1_671_853,
+    "tokenizer_config.json": 9_732,
+    "config.json": 726,
+    "generation_config.json": 239,
+}
+DEFAULT_BYTES = sum(DEFAULT_FILES.values())
 
 
 def model_source():

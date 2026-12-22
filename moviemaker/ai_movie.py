@@ -9,8 +9,9 @@ import tempfile
 import time
 
 from .model_paths import shared_hub_dir
-from .pipeline import find_ffmpeg
+from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 from .frames import Frame
+from .generate_ai import turbo_size
 from .pngcodec import read_png
 
 
@@ -105,9 +106,75 @@ def frame_count(engine, seconds, density=4):
     raise ValueError("生成方式を選んでください。")
 
 
+def turbo_size_text(size, draft):
+    """SD-Turbo の作画の寸法と、出力の寸法への引き伸ばしを画面に示す文。"""
+    drawn, output = turbo_size(size, draft), tuple(size)
+    area, target = drawn[0] * drawn[1], output[0] * output[1]
+    change = " に拡大" if area < target else " に縮小" if area > target else ""
+    return f"作画 {drawn[0]}×{drawn[1]} → 出力 {output[0]}×{output[1]}{change}"
+
+
+RIFE_FALLBACK = ("補間モデル（RIFE 4.22 Lite、約 19 MB）を取得できないため、今回はコマの間を前後の絵の重ね合わせでつなぎます。"
+                 "インターネットにつながる所で作ると、補間でつなぎます。")
+# 補間モデルを取得できなかったことを覚えておく時間（秒）。この間の SD-Turbo の生成は、確認をせずに重ね合わせへ進む
+# （短編で、場面ごとに確認を待たせない）。時間を区切るのは、インターネットにつながったあと、
+# アプリを開いたままでも補間に戻れるようにするため。
+RIFE_RETRY_SECONDS = 600
+RIFE_CHECKING = ("補間モデル（RIFE 4.22 Lite、約 19 MB）を確認しています（手元に無ければ取得します）。"
+                 "取得できないときは、補間を使わずに続けます。")
+# 作成中の文は 1 行で出る。幅 1280 px の窓で、補間に戻す手順（文の終わり）まで読める長さにする。
+RIFE_FALLBACK_AGAIN = ("補間モデル（約 19 MB）を少し前に取得できなかったため、絵の重ね合わせでつなぎます。"
+                       f"インターネットにつないで {RIFE_RETRY_SECONDS // 60} 分待つか、アプリを開き直すと、補間でつなぎます。")
+# 重ね合わせで作ったことの知らせ。短編は、これを受けた場面を、補間で作った場面と分けて保存する。
+BLEND_NOTICES = (RIFE_FALLBACK, RIFE_FALLBACK_AGAIN)
+_rife_failed_at = None
+
+
+def _now():
+    return time.monotonic()
+
+
+def rife_recently_missing():
+    """少し前の確認で補間モデルを取得できず、まだ確認し直す時期でないかどうか。"""
+    return _rife_failed_at is not None and _now() - _rife_failed_at < RIFE_RETRY_SECONDS
+
+
+def forget_rife_failure():
+    """補間モデルを取得できなかった記憶を消す（次の生成で確認し直す）。"""
+    global _rife_failed_at
+    _rife_failed_at = None
+
+
+def rife_ready(folder, check, stage, optional):
+    """補間モデルを使えるかを確かめる。使えるなら True、補間なしで続けるなら False。
+
+    optional が偽の方式は、取得できないと例外で止まる（worker が分かる文を出す）。
+    """
+    global _rife_failed_at
+    if optional and rife_recently_missing():
+        stage("補間", RIFE_FALLBACK_AGAIN)
+        return False
+    missing = False
+    def notify(title, detail):
+        nonlocal missing
+        if title == "rife_missing":
+            missing = True
+        elif not (optional and title == "RIFE"):
+            # 補間なしで続けられる方式では、続け方まで書いた文を出したままにする（worker の短い文で上書きしない）。
+            stage(title, detail)
+    if optional:
+        stage("補間", RIFE_CHECKING)
+    run_process([ai_python(), "-u", str(Path(__file__).with_name("generate_ai.py"))], Path(folder), check, notify,
+                dict(engine="rife_check", folder=str(folder), optional=optional))
+    _rife_failed_at = _now() if missing else None
+    if missing:
+        stage("補間", RIFE_FALLBACK)
+    return not missing
+
+
 def needs_interpolation(req, count, context):
     """本生成のコマを RIFE で目標の fps まで補間するかどうか。"""
-    return (not context and req.engine in ("wan22", "ltx", "vace", "wan", "vace_cpu")
+    return (not context and req.engine in ("turbo", "wan22", "ltx", "vace", "wan", "vace_cpu")
             and req.fps * req.seconds > count - 1)
 
 
@@ -218,17 +285,28 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             config["reference"] = str(Path(req.reference).resolve())
         stage("AI", "生成環境を起動しています。初回はモデルを取得します。")
         worker = Path(__file__).with_name("generate_ai.py")
+        blend = False
         def notify(title, detail):
             if title == "preview":
                 if preview:
                     preview(str(folder / f"{detail:04d}.png"))
             else:
                 stage(title, detail)
-        if needs_interpolation(req, count, context):
+        interpolate = needs_interpolation(req, count, context)
+        if interpolate:
             # 補間モデルが取れないと、長い本生成のあとで失敗して生成済みのコマを失う。先に確かめる。
             check()
-            run_process([ai_python(), "-u", str(worker)], folder, check, notify,
-                        dict(engine="rife_check", folder=tmp))
+            # SD-Turbo は補間が無くても動画にできる。作れなくなるより、前後の絵の重ね合わせでつなぐ。
+            interpolate = rife_ready(folder, check, stage, optional=req.engine == "turbo")
+            blend = not interpolate
+        elif drawings:
+            # 原画の間は補間モデルだけで作る。取得できないときは、足りない物（補間モデル、約 19 MB）が分かる文で止める。
+            check()
+            rife_ready(folder, check, stage, optional=False)
+        # 補間の時間は画素数に比例する。SD-Turbo は作画の寸法のまま補間し、そのあと出力の寸法へ拡大する。
+        drawn = turbo_size(req.size, req.density == 1) if interpolate and req.engine == "turbo" else None
+        if drawn:
+            config["drawn_size"] = True
         if req.engine == "vace_cpu":
             for phase in ("encode", "render"):
                 check()
@@ -240,7 +318,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
             raise RuntimeError("生成した画像が不足しています。")
         input_rate = f"{count if context or drawings or portrait else count-1}/{req.seconds}"
-        if needs_interpolation(req, count, context):
+        if interpolate:
             target = req.fps * req.seconds
             source = folder/"native"
             source.mkdir()
@@ -250,8 +328,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 frame = folder / f"{i:04d}.png"
                 paths.append(str(frame.rename(source/frame.name)))
             stage("RIFE", f"モデル生成 {count-1} 枚＋終点 → {req.fps} fps・{target} 枚")
+            sizes = dict(size=drawn, output=req.size) if drawn else dict(size=req.size)
             run_process([ai_python(), "-u", str(worker)], folder, check, notify,
-                        dict(engine="rife",folder=tmp,drawings=paths,size=req.size,count=target,video=True))
+                        dict(engine="rife",folder=tmp,drawings=paths,count=target,video=True,**sizes))
             if not all((folder/f"{i:04d}.png").is_file() for i in range(target)):
                 raise RuntimeError("補間した動画のフレームが不足しています。")
             count, input_rate = target, str(req.fps)
@@ -263,14 +342,18 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             raise RuntimeError("AI の出力サイズが一致しません。")
         stage("動画化", f"{count} 枚から {req.seconds} 秒の映像を作っています。")
         frames = req.fps * req.seconds
-        vf = f"framerate=fps={req.fps}:flags=0,tpad=stop_mode=clone:stop_duration=1"
-        if req.engine in ("wan", "wan22", "ltx", "vace", "vace_cpu", "rife", "portrait"):
-            vf = f"fps={req.fps},tpad=stop_mode=clone:stop_duration=1"
+        # FFmpeg の framerate フィルターは前後の絵を重ね合わせて二重像を作るため、fps で枚数だけを合わせる。
+        vf = f"fps={req.fps},tpad=stop_mode=clone:stop_duration=1"
+        if blend:
+            # 補間モデルが無いときだけ、コマの間を重ね合わせで埋める。
+            vf = f"framerate=fps={req.fps}:flags=0,tpad=stop_mode=clone:stop_duration=1"
+        # 無指定だと BT.601 で YUV に変換され、HD を BT.709 と見なす再生ソフトで色がずれる。先に 1 度だけ BT.709 で変換する。
+        vf = BT709_FILTER + "," + vf
         # Independent, constant-quantizer frames prevent a quality jump back to frame zero.
         quality = ["-qp", "1", "-g", "1"] if portrait else ["-crf", str(req.crf)]
         run_process([find_ffmpeg(), "-nostdin", "-v", "error", "-y",
                      "-framerate", input_rate, "-i", str(folder / "%04d.png"),
                      "-vf", vf, "-frames:v", str(frames), "-c:v", "libx264",
-                     *quality, "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                     *quality, "-pix_fmt", "yuv420p", "-movflags", "+faststart", *BT709_TAGS,
                      str(destination)], folder, check, stage)
         return Frame(w, h, rgb)

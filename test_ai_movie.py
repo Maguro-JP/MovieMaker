@@ -1,9 +1,10 @@
 """AI 動画の画面、生成と書き出しの境界を検査する。"""
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
@@ -28,6 +29,24 @@ class GenerationOptionsTest(unittest.TestCase):
             self.assertEqual(frame_count("wan", seconds) % 4, 1)
         with self.assertRaises(ValueError):
             frame_count("unknown", 1)
+
+    def test_turbo_drawing_size(self):
+        from moviemaker.generate_ai import turbo_size
+        self.assertEqual(turbo_size((1280, 720)), (512, 288))
+        self.assertEqual(turbo_size((1080, 1080)), (512, 512))
+        self.assertEqual(turbo_size((1280, 720), draft=True), (320, 176))
+        self.assertEqual(turbo_size((720, 1280), draft=True), (176, 320))
+
+    def test_turbo_worker_draws_at_displayed_size(self):
+        # 画面に出す寸法と、ワーカーがモデルに渡す寸法が食い違わないことを確かめる。
+        from moviemaker import generate_ai
+        for draft in (False, True):
+            pipe = MagicMock()
+            with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage"),
+                  patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None))):
+                list(generate_ai.turbo_frames("sea", [1920, 1080], 3, 41, .55, draft))
+            args = pipe.call_args.kwargs
+            self.assertEqual((args["width"], args["height"]), generate_ai.turbo_size((1920, 1080), draft))
 
 
 @unittest.skipUnless(Instructions, "PySide6 required")
@@ -62,6 +81,39 @@ class AIInterfaceTest(unittest.TestCase):
         self.assertEqual(form.reference, "ref.png")
         self.assertFalse(form.canvas.isEnabled())
 
+    def test_turbo_estimate_shows_drawing_size(self):
+        form = Instructions()
+        form.engine.setCurrentIndex(form.engine.findData("turbo"))
+        form.select_canvas((1280, 720))
+        self.assertIn("作画 512×288 → 出力 1280×720 に拡大", form.estimate.text())
+        form.density.setCurrentIndex(form.density.findData(1))
+        self.assertIn("作画 320×176 → 出力 1280×720 に拡大", form.estimate.text())
+        form.select_canvas((1080, 1080))
+        self.assertIn("作画 320×320 → 出力 1080×1080 に拡大", form.estimate.text())
+        form.select_canvas((320, 320))
+        self.assertIn("作画 320×320 → 出力 320×320", form.estimate.text())
+        self.assertNotIn("拡大", form.estimate.text())
+        form.density.setCurrentIndex(form.density.findData(4))
+        self.assertIn("作画 512×512 → 出力 320×320 に縮小", form.estimate.text())
+        form.engine.setCurrentIndex(form.engine.findData("wan"))
+        self.assertNotIn("作画", form.estimate.text())
+
+    def test_estimate_says_when_frames_are_interpolated(self):
+        form = Instructions()
+        form.engine.setCurrentIndex(form.engine.findData("turbo"))
+        form.seconds.setValue(3)
+        form.fps.setValue(24)
+        form.density.setCurrentIndex(form.density.findData(4))
+        self.assertIn("AI 生成 13 枚  →  補間  →  出力 72 フレーム", form.estimate.text())
+        # 作画の枚数が出力の枚数に足りるときは補間を通らないので、書かない。
+        form.fps.setValue(8)
+        form.density.setCurrentIndex(form.density.findData(8))
+        self.assertIn("AI 生成 25 枚  →  出力 24 フレーム", form.estimate.text())
+        self.assertNotIn("補間", form.estimate.text())
+        form.engine.setCurrentIndex(form.engine.findData("wan"))
+        form.fps.setValue(24)
+        self.assertIn("AI 生成 49 枚  →  補間  →  出力 72 フレーム", form.estimate.text())
+
     def test_reuse_restores_seed_and_ai_settings(self):
         form = Instructions()
         form.restore_ai({"prompt": "夕暮れ", "engine": "turbo", "seed": 97, "density": 1,
@@ -95,6 +147,44 @@ class AIInterfaceTest(unittest.TestCase):
         simple.assert_not_called()
         self.assertIn("不足", results[0][1])
         self.assertFalse(Path(self.path).exists())
+
+    def test_mp4_carries_bt709_and_keeps_drawn_colors(self):
+        import subprocess
+        from moviemaker import ai_movie
+        from moviemaker.pipeline import find_ffmpeg
+        from moviemaker.pngcodec import write_png
+        width, height = 1280, 720
+        colors = [(230, 40, 40), (40, 200, 60), (40, 60, 230), (240, 200, 40)]
+        rgb = b"".join(bytes(c) * (width // 4) for c in colors) * height
+        real = ai_movie.run_process
+
+        def run(command, folder, check, stage, config=None):
+            # AI の処理だけを 4 色の帯の絵に置き換え、動画への書き出しは本物の FFmpeg で行う。
+            if config is None:
+                return real(command, folder, check, stage)
+            # 補間モデルの確認（rife_check）は枚数を持たないので、何も書かない。
+            for i in range(config.get("count", 0)):
+                write_png(str(Path(folder) / f"{i:04d}.png"), width, height, rgb)
+
+        # turbo は RIFE の補間を通ってから、wan は補間なしで動画になる。
+        for engine in ("turbo", "wan"):
+            with self.subTest(engine=engine):
+                req = Request("帯", None, 1, 8, self.path, engine=engine, size=(width, height))
+                with patch.object(ai_movie, "run_process", run), \
+                        patch.object(ai_movie, "ai_python", return_value="unused"):
+                    generate(req, self.path, lambda: None, lambda *_: None)
+                info = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", self.path],
+                                      capture_output=True, encoding="utf-8", errors="replace").stderr
+                # 行列・原色・伝達特性の 3 つがそろって bt709 のとき、FFmpeg は 1 つにまとめて書く。
+                self.assertRegex(info, r"yuv420p\(tv, bt709[,)]")
+                raw = subprocess.run([find_ffmpeg(), "-v", "error", "-i", self.path,
+                                      "-vf", "scale=in_color_matrix=bt709", "-frames:v", "1",
+                                      "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                     capture_output=True, check=True).stdout
+                for k, color in enumerate(colors):
+                    at = (height // 2 * width + width // 8 + k * width // 4) * 3
+                    for got, want in zip(raw[at:at + 3], color):
+                        self.assertAlmostEqual(got, want, delta=3, msg=f"{color} -> {tuple(raw[at:at + 3])}")
 
     @unittest.skipUnless(os.getenv("MOVIEMAKER_RUN_MODEL_TEST"), "Requires local weights")
     def test_japanese_prompt_to_mp4(self):

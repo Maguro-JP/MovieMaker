@@ -11,10 +11,16 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .cutting import JOINS, Movie
+from . import chat_worker
+from .ai_movie import turbo_size_text
+from .cutting import JOINS, SIZES, Movie
+from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
-from .story import CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, direction, duration, produce, visual_path, write_plan
+from .video_model_store import format_size
+from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, direction, duration,
+                    finished_movie, joined_revision, produce, scene_limit, shared_design, silent_scenes, visual_path,
+                    write_plan)
 
 
 class ProductionJob(QThread):
@@ -54,7 +60,11 @@ class StoryView(QDialog):
         self.resize(1160, 790)
         self.job = self.path = self.output = None
         self.saved = None
+        self.shared = ("", LIGHT)  # 依頼文から「人物・衣装」「背景・画風」の欄に入れた文
+        self.typed = self.before_typed = None  # 依頼文の長さの語句から入れた秒数と、入れる前の秒数
         self.sources = []
+        self.loading = False
+        self.length_notice = ""  # 状況の欄に出した「場面 N が長すぎます」の文
         root = QVBoxLayout(self)
         self.form = QWidget()
         root.addWidget(self.form, 1)
@@ -113,7 +123,7 @@ class StoryView(QDialog):
         self.cast.setPlaceholderText("全場面で統一する特徴や衣装")
         design.addWidget(self.cast, 1)
         design.addWidget(QLabel("背景・画風"))
-        self.style = QLineEdit("映画風の光")
+        self.style = QLineEdit(LIGHT)
         design.addWidget(self.style, 1)
         self.canvas = combo(CANVASES)
         self.canvas.setAccessibleName("画面の比率")
@@ -193,9 +203,12 @@ class StoryView(QDialog):
         self.play.setEnabled(False)
         self.edit.setEnabled(False)
         btn(sound, "全場面を書き出す", self.start_render, True)
+        self.engine_info = QLabel(objectName="muted")
+        self.engine_info.setWordWrap(True)
+        main.addWidget(self.engine_info)
         footer = QHBoxLayout()
         root.addLayout(footer)
-        self.status = QLabel("AI 脚本の初回は約 1.2 GB を取得します。手動で場面を追加することもできます。")
+        self.status = QLabel(f"AI 脚本の初回は約 {format_size(chat_worker.DEFAULT_BYTES)} を取得します。手動で場面を追加することもできます。")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         footer.addWidget(self.status, 1)
@@ -207,8 +220,56 @@ class StoryView(QDialog):
         self.seed.valueChanged.connect(self.invalidate)
         self.engine.currentIndexChanged.connect(self.invalidate)
         self.engine.currentIndexChanged.connect(self.reference_info)
+        self.engine.currentIndexChanged.connect(self.limit_lengths)
+        self.engine.currentIndexChanged.connect(self.warn_long_scenes)
         self.reference_info()
+        self.engine.currentIndexChanged.connect(self.drawing_info)
+        self.canvas.currentIndexChanged.connect(self.drawing_info)
+        self.drawing_info()
         self.saved = self.snapshot()
+
+    def limit_lengths(self, *_):
+        """長さの欄の上限を生成方式に合わせる。入力済みの長い秒数は黙って縮めず、書き出すときに断る。"""
+        engine = list(ENGINES)[self.engine.currentIndex()]
+        limit = scene_limit(engine)
+        tip = (f"{ENGINES[engine]} の場面は {limit} 秒までです。それより長い場面は動きが遅くなるため、作れません。"
+               "長くしたいときは、場面を分けてください。") if limit < 10 else ""
+        kept = self.finished_lengths(limit)
+        for i, (source, _) in enumerate(self.sources):
+            box = self.table.cellWidget(i, 3)
+            box.setMaximum(10 if source else max(limit, box.value(), kept[i]))
+            box.setToolTip("" if source else tip)
+
+    def finished_lengths(self, limit):
+        """行ごとに、映像が素材に残っている秒数のうち、生成方式の上限より長い物を返す（無ければ 0）。
+
+        作成済みの長い場面は作り直さずに書き出せる。長さの欄を下げたあとも、その秒数までは戻せるようにする。
+        """
+        if limit >= 10 or not self.path:
+            return [0] * len(self.sources)
+        story = self.snapshot()
+        return [next((seconds for seconds in range(10, limit, -1)
+                      if visual_path(story, replace(shot, seconds=seconds), self.path.parent).exists()), 0)
+                for shot in story.shots]
+
+    def warn_long_scenes(self, *_):
+        """生成方式を替えて作れなくなった場面を、書き出す前に、その場で知らせる。"""
+        if self.loading:
+            return
+        shown = self.length_notice and self.status.text() == self.length_notice
+        try:
+            self.snapshot().check_lengths(folder=self.path.parent if self.path else None)
+            self.length_notice = ""
+        except ValueError as exc:
+            self.length_notice = str(exc)
+        # 直したあとに、前の知らせを残さない。ほかの知らせは消さない。
+        if self.length_notice or shown:
+            self.status.setText(self.length_notice)
+
+    def refresh_length_notice(self):
+        """長さの知らせが出ている間は、長さや場面を直した結果に合わせる（直れば消し、残りがあれば残りを知らせる）。"""
+        if self.length_notice and self.status.text() == self.length_notice:
+            self.warn_long_scenes()
 
     def reference_info(self, *_):
         active = self.engine.currentText() in (ENGINES["vace"], ENGINES["vace_cpu"])
@@ -218,6 +279,17 @@ class StoryView(QDialog):
             (name or "資料絵を選んでください") + (" ｜ CPU 低解像度・処理に時間がかかります" if self.engine.currentText() == ENGINES["vace_cpu"] else " ｜ 全生成場面で外見を参照・CUDA 必須")
             if active else (name + " ｜ この方式では参照しません" if name else "資料絵を選ぶと Wan VACE に切り替わります")
         )
+
+    def drawing_info(self, *_):
+        """SD-Turbo は小さく描いて引き伸ばすため、実際の作画の寸法を見せる。"""
+        engine = list(ENGINES)[self.engine.currentIndex()]
+        turbo = engine in ("turbo", "standard")
+        if turbo:
+            draft = engine == "turbo"
+            size = SIZES[CANVASES[self.canvas.currentText()][1]]
+            self.engine_info.setText(f"{ENGINES[engine]}：{turbo_size_text(size, draft)}します。"
+                                     + ("構図と流れの確認用で、細部はぼやけます。" if draft else "細部はぼやけます。"))
+        self.engine_info.setVisible(turbo)
 
     def open_chat(self):
         from .chat import popup,story_command
@@ -822,10 +894,11 @@ class StoryView(QDialog):
         default.clicked.connect(lambda:prompt.setPlainText(IDLE))
         form.addWidget(default)
         row = QHBoxLayout()
-        sizes = [(512,768),(768,512),(640,640),(704,1280),(1280,704)]
+        # 終わりの 2 つは、チャットの Wan 2.2 と同じ寸法。選べるようにするだけで、既定は前の 5 つから選ぶ。
+        sizes = [(512,768),(768,512),(640,640),(704,1280),(1280,704),(832,480),(480,832)]
         size = QComboBox()
         size.addItems([f"{w} × {h}" for w,h in sizes])
-        size.setCurrentIndex(min(range(len(sizes)),key=lambda i:abs(
+        size.setCurrentIndex(min(range(5),key=lambda i:abs(
             sizes[i][0]/sizes[i][1]-pix.width()/pix.height())))
         length = QSpinBox()
         length.setRange(1,5)
@@ -872,7 +945,17 @@ class StoryView(QDialog):
         self.start_render()
 
     def sync_duration(self):
-        self.duration.setValue(duration(self.brief.toPlainText(), self.duration.value()))
+        found = duration(self.brief.toPlainText(), None)
+        if found is not None:
+            if self.typed is None:
+                self.before_typed = self.duration.value()
+            self.typed = found
+            self.duration.setValue(found)
+        elif self.typed is not None:
+            # 「5分後」のように、打っている途中だけ長さに見えた語句で変えた秒数は、元に戻す。欄で直した秒数は変えない
+            if self.duration.value() == self.typed:
+                self.duration.setValue(self.before_typed)
+            self.typed = None
 
     def snapshot(self):
         shots = []
@@ -895,6 +978,8 @@ class StoryView(QDialog):
             if self.sources[i][0]:
                 self.sources[i] = ("", 0)
                 self.status.setText("映像指示の変更に伴い、この場面を AI 生成に切り替えました。元のファイルは残ります。")
+            # 指示を変えた場面は作り直す。作成済みの映像の秒数には戻せなくなる。
+            self.limit_lengths()
             self.table.cellWidget(i, 0).setText("未生成")
 
     def update_summary(self):
@@ -927,6 +1012,8 @@ class StoryView(QDialog):
         self.table.blockSignals(False)
         if shots:
             self.table.setCurrentCell(min(current, len(shots)-1), 1)
+        self.limit_lengths()
+        self.refresh_length_notice()
         self.update_summary()
         if refresh:
             self.refresh_boards()
@@ -934,6 +1021,9 @@ class StoryView(QDialog):
     def duration_changed(self, i):
         if not self.sources[i][0]:
             self.table.cellWidget(i, 0).setText("未生成")
+        # 上限以下に直した欄は、上限より長い秒数をもう入れられないようにする。
+        self.limit_lengths()
+        self.refresh_length_notice()
 
     def add(self):
         shots = self.snapshot().shots
@@ -959,7 +1049,13 @@ class StoryView(QDialog):
         if i >= 0:
             path, _ = QFileDialog.getOpenFileName(self, "映像を選ぶ", filter="動画 (*.mp4 *.mov *.mkv *.webm)")
             if path:
+                try:
+                    source_codec(path)
+                except (ValueError, RuntimeError) as exc:
+                    self.status.setText(str(exc))
+                    return
                 self.sources[i] = (path, 0)
+                self.limit_lengths()
                 self.refresh_boards()
 
     def location(self, i):
@@ -1009,16 +1105,23 @@ class StoryView(QDialog):
             return
         try:
             story = Story.load(path)
+            output = finished_movie(path, story)
         except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
             self.status.setText(str(exc))
             return
         self.path = Path(path)
         self.brief.setPlainText(story.brief)
+        self.shared = shared_design(story.brief)
         self.cast.setText(story.cast)
         self.style.setText(story.style)
         self.mood.setCurrentText(story.mood)
-        self.set_reference(str((self.path.parent / story.reference).resolve()) if story.reference else "")
-        self.engine.setCurrentText(ENGINES[story.engine])
+        # 生成方式を戻す間は、前の脚本の場面が表に残っている。その場面の長さを知らせない。
+        self.loading = True
+        try:
+            self.set_reference(str((self.path.parent / story.reference).resolve()) if story.reference else "")
+            self.engine.setCurrentText(ENGINES[story.engine])
+        finally:
+            self.loading = False
         self.anchor.setChecked(story.anchor)
         self.join.setCurrentText(story.join)
         self.canvas.setCurrentText(story.canvas)
@@ -1027,10 +1130,11 @@ class StoryView(QDialog):
         self.subtitles.setChecked(story.subtitles)
         self.set_rows(story.shots)
         self.saved = self.snapshot()
-        output = self.path.with_suffix("").with_suffix(".mp4")
-        if self.path.name == "雨宿り.story.json":
+        if output is None and self.path.name == "雨宿り.story.json":
             output = self.path.parent / "作品-01.mp4"
-        self.set_output(output if output.is_file() and output.with_suffix(".movie.json").is_file() else None)
+            if not (output.is_file() and output.with_suffix(".movie.json").is_file()):
+                output = None
+        self.set_output(output)
 
     def choose_path(self):
         name, _ = QFileDialog.getSaveFileName(self, "脚本と素材の保存場所", "短編.story.json", "脚本 (*.story.json)")
@@ -1066,8 +1170,15 @@ class StoryView(QDialog):
     def plan(self, auto=False):
         brief = self.brief.toPlainText().strip()
         seconds = self.duration.value()
+        engine = list(ENGINES)[self.engine.currentIndex()]
         if not brief:
             self.status.setText("制作依頼を入力してください。")
+            return
+        try:
+            # 作れない長さは、置き換えの確認や保存先を聞く前に断る。
+            check_plan_length(seconds, engine)
+        except ValueError as exc:
+            self.status.setText(str(exc))
             return
         if self.sources and QMessageBox.question(self, "脚本を作り直す", "現在の場面を新しい案に置き換えますか？") != QMessageBox.StandardButton.Yes:
             return
@@ -1083,13 +1194,20 @@ class StoryView(QDialog):
                 self.voice.setChecked(options["voice"])
             if "subtitles" in options:
                 self.subtitles.setChecked(options["subtitles"])
+            # 依頼文の登場人物と舞台を、全場面に共通の欄に入れる。利用者が書いた欄は変えない。
+            # 入れ替えるのは、初期値のままの欄と、前の依頼文から入れた文のままの欄だけ。
+            design = shared_design(brief)
+            for field, initial, before, text in zip((self.cast, self.style), ("", LIGHT), self.shared, design):
+                if field.text().strip() in ("", initial, before):
+                    field.setText(text)
+            self.shared = design
             self.set_output(None)
             self.set_rows(shots, refresh=not auto)
             self.hint.setText("AI 脚本の不足部分には依頼文を使います。台詞や共通の外見は必要に応じて調整してください。")
             self.status.setText("脚本案を作成しました。各場面の指示や台詞を確認してください。")
             if auto:
                 self.start_render()
-        self.run(lambda job: write_plan(brief, seconds, job.check, job.message.emit), finish)
+        self.run(lambda job: write_plan(brief, seconds, job.check, job.message.emit, engine=engine), finish)
 
     def revise(self):
         i = self.table.currentRow()
@@ -1103,7 +1221,10 @@ class StoryView(QDialog):
         brief = f"この一場面のみを修正。元の映像：{shot.action}。修正内容：{note}。台詞：{shot.words}"
         def finish(shots):
             proposal = shots[0]
-            text = f"{proposal.action}\n\n{proposal.words}\n\nこの案を採用しますか？"
+            # AI の答えを使えずに作った案は、AI が考えた案として見せない。
+            fallback = ("AI の案を使えなかったため、元の映像の指示に修正内容を足した案です。\n\n"
+                        if proposal.action == joined_revision(shot.action, note) else "")
+            text = f"{proposal.action}\n\n{proposal.words}\n\n{fallback}この案を採用しますか？"
             if QMessageBox.question(self, "修正案", text) == QMessageBox.StandardButton.Yes:
                 changes = list(story.shots)
                 changes[i] = replace(shot, action=proposal.action, words=proposal.words,
@@ -1128,7 +1249,9 @@ class StoryView(QDialog):
         def finish(path):
             if not single:
                 self.set_output(path)
-            self.status.setText(f"書き出しました。顔・衣装・動作をご確認ください。  {path}")
+            silent = "、".join(map(str, silent_scenes(story, folder))) if not single else ""
+            note = f"場面 {silent} の台詞は読み上げられないため、無音です。" if silent else ""
+            self.status.setText(f"書き出しました。{note}顔・衣装・動作をご確認ください。  {path}")
         self.run(lambda job: produce(story, folder, job.check, job.message.emit, row, job.board), finish)
 
     def refresh_boards(self):

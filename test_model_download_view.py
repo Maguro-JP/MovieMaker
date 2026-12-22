@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -90,6 +91,117 @@ class TestModelDownload(unittest.TestCase):
         self.assertEqual(list(self.root.rglob("*.safetensors")), [])
         self.assertEqual(list(self.root.rglob("*.part")), [])
 
+    def leave_partial(self, index, size):
+        path, data = list(self.payload.items())[index]
+        part = store.snapshot_root(self.root) / (path + ".part")
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(data[:size])
+        return part
+
+    def reopen(self):
+        dialog = ModelDownloadView(cache=self.root)
+        self.addCleanup(dialog.close)
+        return dialog
+
+    def test_opening_with_a_partial_tells_its_size_and_how_to_continue(self):
+        self.assertEqual(self.dialog.message.text(), "取得はボタンを押したときだけ始まります。")
+        self.leave_partial(0, 5)
+        self.leave_partial(2, 7)
+        text = self.reopen().message.text()
+        self.assertIn("取りかけ", text)
+        self.assertIn("2 点", text)
+        self.assertIn("12 バイト", text)
+        self.assertIn("「ダウンロード」で続きから取得します", text)
+        self.assertIn("取得はボタンを押したときだけ始まります。", text)
+        self.net.assert_not_called()
+
+    def test_large_partial_is_shown_in_the_same_unit_as_the_model(self):
+        with patch.object(store, "partial_files", return_value=(("split_files/vae/test-0.safetensors.part", 4_194_304_000),)):
+            self.assertIn("約4.2 GB", self.reopen().message.text())
+
+    def test_cancel_says_the_same_before_and_after_the_job_stops(self):
+        import threading
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(item):
+            entered.set()
+            release.wait(5)
+            return io.BytesIO(self.payload[item.path])
+        self.net.side_effect = slow
+        d = self.dialog
+        d.consent.setChecked(True)
+        d.download.click()
+        self.addCleanup(release.set)
+        self.assertTrue(entered.wait(5))
+        d.reject()
+        # 1 バイトも取れていないので、取りかけには触れない
+        self.assertEqual(d.message.text(), "中止を受け付けました。照合済みのファイルは残ります。")
+        release.set()
+        self.wait_transfer()
+        self.assertIn("取得を中止しました。照合済みのファイルは残ります。", d.message.text())
+
+    def test_cancel_of_a_check_does_not_talk_about_partials(self):
+        import threading
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(cache, **kwargs):
+            entered.set()
+            release.wait(5)
+            raise store.ModelDownloadCancelled("中止")
+        d = self.dialog
+        with patch.object(store, "verify_video_files", side_effect=slow):
+            d.verify.click()
+            self.addCleanup(release.set)
+            self.assertTrue(entered.wait(5))
+            d.reject()
+            self.assertEqual(d.message.text(), "中止を受け付けました。")
+            release.set()
+            self.wait_transfer()
+        self.assertEqual(d.message.text(), "確認を中止しました。")
+
+    def test_starting_over_is_explained_under_the_progress_of_that_file(self):
+        from urllib.error import HTTPError
+        self.leave_partial(0, 5)
+        refused = HTTPError("https://huggingface.co/x", 416, "Range Not Satisfiable", {}, None)
+        shown = []
+        show = ModelDownloadView.show_progress
+
+        def record(view, name, done, size):
+            show(view, name, done, size)
+            shown.append((name, view.message.text()))
+        d = self.dialog
+        with patch.object(store, "_official_resume", side_effect=refused), \
+                patch.object(ModelDownloadView, "show_progress", record):
+            d.consent.setChecked(True)
+            d.download.click()
+            self.wait_transfer()
+        self.assertIn("3点を照合済み", d.message.text())
+        note = "配布元が続きからの取得に応じないため、最初から取得します。"
+        first = [text for name, text in shown if name == "split_files/vae/test-0.safetensors"]
+        # 取りかけを読み終えた時点（続きを頼む前）には出さず、取り直しが始まってから出す
+        self.assertNotIn(note, first[0])
+        self.assertIn(note, first[-1])
+        self.assertIn("17 / 17 バイト", first[-1])
+        others = [text for name, text in shown if name != "split_files/vae/test-0.safetensors"]
+        self.assertTrue(others)
+        for text in others:
+            self.assertNotIn(note, text)
+
+    def test_long_failure_text_is_not_cut_off(self):
+        # 空き不足の文は、取りかけの場所と空きの作り方まで入るので長い。窓に収まらない分は、窓を広げて見せる。
+        # 文字の幅は PC ごとに違うので、どの PC でも最初の窓に収まらない長さの文で確かめる
+        from PySide6.QtWidgets import QLabel
+        d = self.dialog
+        d.consent.setChecked(True)
+        with patch.object(store, "_official_stream", side_effect=store.ModelStoreError("空きが足りません。" * 60)):
+            d.download.click()
+            self.wait_transfer()
+        QTest.qWait(50)
+        self.assertEqual(d.message.text(), "空きが足りません。" * 60)
+        for label in d.findChildren(QLabel):
+            if label.wordWrap():
+                self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text()[:20])
+
     def test_catalog_does_not_offer_unintegrated_downloads(self):
         catalog = ModelCatalogView(None)
         self.addCleanup(catalog.close)
@@ -103,6 +215,17 @@ class TestModelDownload(unittest.TestCase):
             expected.assert_called_once_with(catalog)
             expected.return_value.exec.assert_called_once()
         self.net.assert_not_called()
+
+    def test_catalog_summaries_name_buttons_the_window_has(self):
+        """説明が入口として挙げるボタンは、今の画面にある名前で書く（無い名前だと、入口を探せない）。"""
+        source = (Path(__file__).parent / "moviemaker" / "desktop.py").read_text(encoding="utf-8")
+        buttons = set(re.findall(r'QPushButton\("([^"]+)"', source))
+        named = [(entry.label, name) for entry in ENTRIES
+                 for name in re.findall(r"「([^」]+)」から利用できます", entry.summary)]
+        self.assertTrue(named, "入口のボタンを挙げる説明が 1 つも無い")
+        for label, name in named:
+            with self.subTest(model=label):
+                self.assertIn(name, buttons)
 
 # Exercise the VACE profile in the existing Windows CI test entry point.
 from test_vace_catalog import VaceCatalogTest  # noqa: E402,F401

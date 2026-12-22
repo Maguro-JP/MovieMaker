@@ -43,14 +43,17 @@ _DURATION_LAST = re.compile(r"(?<!\d)" + _SEPARATOR + r"\s{0,20}" + _CONTROL + r
 _DURATION_ANYWHERE = re.compile(_DURATION + r"\s*秒")
 
 
-def video_prompt(text, limit):
+def video_prompt(text, limit, default=4):
+    """文から秒数を読み、（秒数, 依頼の文）を返す。秒数が書かれていなければ default を使う。"""
     edge = _DURATION_FIRST.match(text) or _DURATION_LAST.search(text)
     legacy = _DURATION_ANYWHERE.search(text)
     if edge and legacy and legacy.start(1) < edge.start(1):
         edge = None
     amount = edge or legacy
-    value = amount[1] if amount else "4"
-    if amount and _cut_number(text, amount):
+    if not amount:
+        return default, text
+    value = amount[1]
+    if _cut_number(text, amount):
         raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
     if "." in value or "．" in value:
         raise ValueError("秒数は整数で指定してください。")
@@ -58,6 +61,24 @@ def video_prompt(text, limit):
         raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
     prompt = (text[:edge.start()] + text[edge.end():]).strip() if edge else text
     return int(value), prompt or text
+
+
+NO_PICTURE_NOTICE = "絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。"
+
+
+def require_picture(prompt, engine, marked=False):
+    """設定の語や記号しか無い依頼の文を、作成を始める前に断る。marked は、「生成: 」の印を外した文かどうか。
+
+    作成を始めてからワーカーが断ると、準備の時間を待ったあとで、エラーの窓になる。
+    読み方は、ワーカーが英訳の前に使う物（generate_ai）をそのまま使い、断る文と言葉をそろえる。
+    断るのは、ワーカーが必ず断る文（日本語の設定の語だけ）。記号や英字の設定だけの文は、ワーカーがそのまま渡して
+    作成に進むので、止めない。ただし、文章だけから作る Wan 2.1 に、新しい動画と決めて送った文は、
+    絵の内容が無ければ何も映せないので、ここで断る。"""
+    from .generate_ai import _JAPANESE, picture_clauses, translation_units
+    if translation_units(prompt) or picture_clauses(prompt):
+        return
+    if _JAPANESE.search(prompt) or (marked and engine == "wan"):
+        raise ValueError(NO_PICTURE_NOTICE)
 
 
 def shrink_notice(req):
@@ -76,24 +97,81 @@ def shrink_notice(req):
     return f"資料絵（{width}×{height}）は LTX-Video の上限を超えるため、縦横比を保って {w}×{h} に縮小して使います。"
 
 
-def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
+# 横長・縦長の資料絵に使う寸法。Wan 2.2 は 32 の倍数、VACE は 16 の倍数に限られる。
+# Wan 2.2 は、画素数を 768x512 とほぼ同じにして、GPU のメモリーと作成の時間を増やさない。
+_WIDE = {"wan22": ((832,480),(480,832)), "vace": ((768,432),(432,768))}
+
+
+def video_size(reference, engine):
+    """資料絵から、生成モデル engine で作る動画の寸法を選ぶ。
+
+    寸法の決まりは生成モデルごとに違う。あるモデルで選んだ寸法は、ほかのモデルでは作れないことがあるので、
+    モデルを替えたら持ち越さずに選び直す。
+    """
+    from PySide6.QtGui import QImageReader
+    reader = QImageReader(str(reference))
+    reader.setAutoTransform(True)
+    image = reader.read()
+    if image.isNull():
+        raise ValueError("資料絵を読めません。")
+    if engine == "ltx":
+        from .ltx_input import reference_size
+        return reference_size(image.width(), image.height())
+    # 縦横比がいちばん近い寸法にして、足す帯と切り落とす端を少なくする。
+    return min(((512,768),(768,512),(640,640),*_WIDE[engine]),key=lambda s:abs(s[0]/s[1]-image.width()/image.height()))
+
+
+def require_reference(reference):
     reference = Path(reference)
     if not reference.is_file():
         raise ValueError("資料絵を選び直してください。")
+    return reference
+
+
+def require_length(engine, seconds):
+    """前の依頼の秒数が、選択中の生成モデルの上限を超えるときは、短くして作らずに断る。"""
+    if engine in ("wan","wan22","vace") and seconds>5:
+        raise ValueError("このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
+
+
+# 前の依頼を作り直す頼み方。「別案の衣装を着た人が歩く」のような普通の依頼を取り違えないよう、
+# 言葉のあとが、頼む言い方か、空白か、句読点の物だけを読む。
+_VARIANT = re.compile(r"\s*(?:再生成|別案|作り直し)(?:[をでも]?(?:作って|出して|(?:作成|生成)(?:して)?|お願い(?:します)?)?|し?て)"
+                      r"(?:ください|下さい|ほしい|欲しい)?(?:[\s：:、,。．.！!？?]+(?!と[言い書]|という|と、|され)(.*))?", re.S)
+
+
+def variant_change(text):
+    """前の依頼を作り直す文なら、足す変更（無ければ空の文字列）を返す。作り直す文でなければ None を返す。"""
+    match = _VARIANT.fullmatch(text)
+    return (match[1] or "").strip() if match else None
+
+
+def variant(previous, change, reference, output, *, engine, fps):
+    """前の依頼 previous の文に change を足し、資料絵 reference と生成モデル engine で作り直す依頼を返す。
+
+    前と同じ動画にならないよう、シードを変える。変更に秒数と fps が書かれていれば、初めての依頼と同じ読み方で使う。"""
+    require_reference(reference)
+    seconds, change = video_prompt(change, 10 if engine=="ltx" else 5, None)
+    if seconds is None:
+        seconds = previous.seconds
+        require_length(engine, seconds)
+    return replace(previous, prompt=previous.prompt+("。"+change if change else ""), seconds=seconds,
+                   fps=output_fps(change,output_fps(previous.prompt,fps)), destination=str(output), size=video_size(reference,engine),
+                   anchor=previous.anchor or _anchored(change), engine=engine, reference=str(reference),
+                   seed=(previous.seed+1)%2147483648)
+
+
+def _anchored(text):
+    return bool(re.search(r"待機|元の姿勢に戻|\bidle\b", text, re.I))
+
+
+def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
+    reference = require_reference(reference)
     engine = engine or ("wan22" if wan else "portrait")
     if engine in ("wan22","ltx","vace"):
-        from PySide6.QtGui import QImageReader
-        reader = QImageReader(str(reference))
-        reader.setAutoTransform(True)
-        image = reader.read()
-        if image.isNull():
-            raise ValueError("資料絵を読めません。")
-        size = min(((512,768),(768,512),(640,640)),key=lambda s:abs(s[0]/s[1]-image.width()/image.height()))
-        if engine == "ltx":
-            from .ltx_input import reference_size
-            size = reference_size(image.width(), image.height())
+        size = video_size(reference, engine)
         seconds, prompt = video_prompt(text, 10 if engine=="ltx" else 5)
-        anchor = bool(re.search(r"待機|元の姿勢に戻|\bidle\b", text, re.I))
+        anchor = _anchored(text)
         return Request(prompt,None,seconds,output_fps(text,fps),str(output),stabilize=stabilize,size=size,anchor=anchor,engine=engine,reference=str(reference),model_path=model_path,seed=seed)
     if re.search("歩[くきい]|走[るりっ]|踊|ジャンプ|飛び|振り向|手を振|回転|ダンス|立ち上が",text):
         raise ValueError("待機モデルではその全身動作を生成できません。Wan 2.2 を選んでください。")
