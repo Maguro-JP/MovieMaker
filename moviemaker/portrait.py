@@ -212,26 +212,39 @@ def draw(config, stage):
         stage("THA3", f"{i+1} / {count} 枚")
 
 
-def anime_detail():
-    """Real-ESRGAN animevideov3 compact residual network, 4x inference, 2x output."""
+# Real-ESRGAN の小さい超解像モデル（4 倍）。名前、畳み込みの層の数、照合の値。
+# anime は輪郭の線、general は質感のある絵（風景、写真風）に向く。
+SR_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"
+SR_MODELS = {"anime": ("realesr-animevideov3.pth", 17, "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"),
+             "general": ("realesr-general-x4v3.pth", 33, "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292")}
+
+SR_HASH = SR_MODELS["anime"][2]
+
+def enlarger(kind, threads=2):
+    """超解像モデルを用意し、絵を指定の寸法へ拡大する関数を返す。モデルが手元に無ければ取得する。"""
+    import socket
     import torch
     from torch import nn
     import numpy as np
     from PIL import Image
-    name = "realesr-animevideov3.pth"
+    name, depth, digest = SR_MODELS[kind]
     path = Path(__file__).with_name(name)
     if not path.exists():
         path = Path(torch.hub.get_dir()) / "checkpoints" / name
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            torch.hub.download_url_to_file(
-                "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"+name,
-                str(path), hash_prefix=SR_HASH, progress=False)
-    if hashlib.sha256(path.read_bytes()).hexdigest() != SR_HASH:
+            # 取得の部品には待つ時間の上限が無い。返事の無い回線で、作成が止まったままになるのを防ぐ。
+            before = socket.getdefaulttimeout()
+            socket.setdefaulttimeout(15)
+            try:
+                torch.hub.download_url_to_file(SR_URL+name, str(path), hash_prefix=digest, progress=False)
+            finally:
+                socket.setdefaulttimeout(before)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise ValueError("超解像モデルが一致しません。")
-    torch.set_num_threads(2)
+    torch.set_num_threads(threads)
     layers = []
-    for i in range(17):
+    for i in range(depth):
         layers.extend([nn.Conv2d(64 if i else 3,64,3,padding=1),nn.PReLU(64)])
     layers.append(nn.Conv2d(64,48,3,padding=1))
     model = nn.Sequential(*layers).eval()
@@ -241,12 +254,14 @@ def anime_detail():
     model.to(device, memory_format=torch.channels_last)
 
     @torch.inference_mode()
-    def enhance(frame):
+    def enlarge(frame, size):
         x = torch.from_numpy(np.array(frame)).to(device).float().permute(2,0,1)[None]/255
         result = nn.functional.pixel_shuffle(model(x),4) + nn.functional.interpolate(x,scale_factor=4)
         rgb = (result[0].clamp(0,1)*255).round().byte().permute(1,2,0).cpu().numpy()
-        return Image.fromarray(rgb).resize((1024,1024),Image.Resampling.LANCZOS)
-    return enhance
+        return Image.fromarray(rgb).resize(tuple(size),Image.Resampling.LANCZOS)
+    return enlarge
 
 
-SR_HASH = "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"
+def anime_detail():
+    enlarge = enlarger("anime")
+    return lambda frame: enlarge(frame, (1024,1024))

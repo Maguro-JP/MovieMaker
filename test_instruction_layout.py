@@ -79,7 +79,7 @@ class NarrowNotesTest(unittest.TestCase):
         self.ui.fps.setValue(24)
         self.ui.density.setCurrentIndex(self.ui.density.findData(4))
         self.ui.select_canvas((1280, 720))
-        full = "AI 生成 13 枚  →  補間  →  出力 72 フレーム\n作画 1024×576（GPU が無い PC では 512×288） → 出力 1280×720 に拡大"
+        full = "AI 生成 13 枚  →  補間  →  出力 72 フレーム\n作画 1024×576 → 出力 1280×720 に拡大"
         self.assertEqual(self.ui.estimate.text(), full)
         self._width(NARROW)
         self.assertEqual(self.ui.estimate.text(), "13 枚 → 補間・拡大 → 72 フレーム")

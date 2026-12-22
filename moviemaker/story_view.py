@@ -288,7 +288,7 @@ class StoryView(QDialog):
             draft = engine == "turbo"
             size = SIZES[CANVASES[self.canvas.currentText()][1]]
             self.engine_info.setText(f"{ENGINES[engine]}：{turbo_size_text(size, draft)}します。"
-                                     + ("構図と流れの確認用で、細部はぼやけます。" if draft else "GPU が無い PC では、細部がぼやけます。"))
+                                     + ("構図と流れの確認用で、細部はぼやけます。" if draft else "GPU がある PC では、細部をもう一度描き足します。"))
         self.engine_info.setVisible(turbo)
 
     def open_chat(self):

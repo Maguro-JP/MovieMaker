@@ -10,8 +10,9 @@ import time
 
 from .model_paths import shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
+from .camera import boxes, plan
 from .frames import Frame
-from .generate_ai import turbo_refined_size, turbo_size
+from .generate_ai import turbo_refined_size
 from .pngcodec import read_png
 
 
@@ -108,12 +109,10 @@ def frame_count(engine, seconds, density=4):
 
 def turbo_size_text(size, draft):
     """SD-Turbo の作画の寸法と、出力の寸法への引き伸ばしを画面に示す文。"""
-    small, drawn, output = turbo_size(size, draft), turbo_refined_size(size, draft), tuple(size)
+    drawn, output = turbo_refined_size(size, draft), tuple(size)
     area, target = drawn[0] * drawn[1], output[0] * output[1]
     change = " に拡大" if area < target else " に縮小" if area > target else ""
-    # 描き足しは GPU でだけする。CPU では時間がかかりすぎるので、小さい絵を拡大する。
-    without = "" if small == drawn else f"（GPU が無い PC では {small[0]}×{small[1]}）"
-    return f"作画 {drawn[0]}×{drawn[1]}{without} → 出力 {output[0]}×{output[1]}{change}"
+    return f"作画 {drawn[0]}×{drawn[1]} → 出力 {output[0]}×{output[1]}{change}"
 
 
 RIFE_FALLBACK = ("補間モデル（RIFE 4.22 Lite、約 19 MB）を取得できないため、今回はコマの間を前後の絵の重ね合わせでつなぎます。"
@@ -272,6 +271,10 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         folder = Path(tmp)
         config = dict(folder=tmp, prompt=req.prompt, size=req.size, engine=req.engine,
                       count=count, motion=req.motion, seed=req.seed, draft=req.density == 1)
+        camera = None
+        if req.engine == "turbo":
+            # カメラの言葉は絵の指示から外し、できたコマの切り取る枠を動かして表す。
+            camera, config["prompt"] = plan(req.prompt)
         if getattr(req,"model_path",""):
             config["model_path"] = req.model_path
         if getattr(req,"model_profile",""):
@@ -332,9 +335,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             stage("RIFE", f"モデル生成 {count-1} 枚＋終点 → {req.fps} fps・{target} 枚")
             sizes = dict(size=req.size)
             if drawn:
-                # 作画の寸法は、GPU があるか、描き足せたかで変わる。描かれた絵から読む。
+                # 作画の寸法は、描き足しか超解像を使えたかで変わる。描かれた絵から読む。
                 width, height, _ = read_png(paths[0])
-                sizes = dict(size=(width, height), output=req.size)
+                sizes = dict(size=(width, height), output=req.size, boxes=list(boxes(camera, (width, height), target)))
             run_process([ai_python(), "-u", str(worker)], folder, check, notify,
                         dict(engine="rife",folder=tmp,drawings=paths,count=target,video=True,**sizes))
             if not all((folder/f"{i:04d}.png").is_file() for i in range(target)):
