@@ -121,7 +121,7 @@ Windows 向けの動画作成アプリ。Python と PySide6 で書き、PyInstal
 
 ## 版と配布
 
-- `VERSION` と `moviemaker/__init__.py` の `__version__` を同じ値にする。
+- `VERSION` と `moviemaker/__init__.py` の `__version__` と、README の「現在の版は … です」を同じ値にする（`test_version.py` が確かめる）。
 - main の `VERSION` が変わると、リリースのワークフローがインストーラーを作る。
 - 利用者に届く変更は、`CHANGELOG.md` に、画面に出る言葉で 1 行書く。
 - 開いている PR がある間は、新しい PR を作らない。push はまとめて 1 回にする。
