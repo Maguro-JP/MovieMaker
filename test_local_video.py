@@ -42,6 +42,18 @@ class NativeVideo(unittest.TestCase):
         with self.assertRaises(ValueError):
             identify(self.root)
 
+    def test_detect_ltx_condition(self):
+        # LTX-Video 0.9.7 系の model_index.json は LTXConditionPipeline を指す。
+        self.assertEqual(self.model("LTXConditionPipeline","LTXVideoTransformer3DModel",128),"ltx")
+        env={}
+        configure(dict(model_path=str(self.root),engine="ltx"),env)
+        self.assertEqual(env,{"MOVIEMAKER_LTX":str(self.root)})
+        # 部品の構成が違い、ワーカーが読めないものは通さない。
+        for pipeline,transformer in (("LTXConditionPipeline","WanTransformer3DModel"),
+                                     ("LTXLatentUpsamplePipeline","LTXVideoTransformer3DModel")):
+            with self.subTest(pipeline=pipeline,transformer=transformer),self.assertRaises(ValueError):
+                self.model(pipeline,transformer,128)
+
     def test_same_request(self):
         self.model("LTXPipeline","LTXVideoTransformer3DModel",128)
         settings=QSettings(str(self.root/"test.ini"),QSettings.IniFormat)

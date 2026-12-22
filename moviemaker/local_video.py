@@ -67,7 +67,7 @@ def identify(folder):
         raise ValueError("モデルの設定ファイルを確認してください。")
     pipeline = index.get("_class_name")
     transformer = cfg.get("_class_name")
-    if pipeline in ("LTXPipeline","LTXImageToVideoPipeline") and transformer=="LTXVideoTransformer3DModel":
+    if pipeline in ("LTXPipeline","LTXImageToVideoPipeline","LTXConditionPipeline") and transformer=="LTXVideoTransformer3DModel":
         engine = "ltx"
     elif pipeline=="WanVACEPipeline" and transformer=="WanVACETransformer3DModel":
         engine = "vace"
