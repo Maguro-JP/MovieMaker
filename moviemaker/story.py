@@ -99,23 +99,50 @@ class Story:
         return story
 
 
-# 長さの指定（1分30秒、2分半、30秒）。「5分後」「3分の1」「5分咲き」は長さではない。
-LENGTH = r"(?:(?P<minutes>\d+)\s*分(?:\s*(?P<extra>\d+)\s*秒|(?P<half>半))?|(?P<seconds>\d+)\s*秒)(?!後|前|遅|ごと|咲|の\d|\s*\d+\s*秒)"
+MEDIA_WORD = r"(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)"
+NUMBER = r"\d+(?:[.．]\d+)?"
+KANJI = r"(?<![数何幾])[一二三四五六七八九十百]+"  # 「数十秒」「何十分」は決まった長さではない
+# 長さの指定（1分30秒、2分半、1.5分、30秒、一分半、三十秒）。「5分後」「3分の1」「5分咲き」は長さではない。
+# 漢数字は「十分に」「五分五分」「一秒でも早く」のように長さでない語にも使うので、長さと分かる形だけを読む。
+# 分だけの語は「間」か映像の語が続くとき、秒は文の区切りか「くらい」などが続くとき。
+LENGTH = (rf"(?:(?P<minutes>{NUMBER})\s*分(?:\s*(?P<extra>\d+)\s*秒|(?P<half>半))?"
+          rf"|(?P<kminutes>{KANJI})分(?:(?P<kextra>{KANJI}|\d+)秒|(?P<khalf>半)|(?=間|の?{MEDIA_WORD}))"
+          rf"|(?P<seconds>{NUMBER})\s*秒"
+          rf"|(?P<kseconds>{KANJI})秒(?=間|の?{MEDIA_WORD}|くらい|ぐらい|ほど|程度|以内|で(?:作|お願)|[。、\s]|$)"
+          r")(?!後|前|遅|ごと|咲|の\d|\s*\d+\s*秒)")
 # 長さに続く「の動画を作って」などの言い回しと、取り除いたあとに残る助詞。
 LENGTH_PHRASE = re.compile(
     r"(?:(?:長さ|尺|時間)(?:は|を|が)?\s*)?(?:約|およそ|合計)?" + LENGTH +
     r"(?:間|ほど|くらい|ぐらい|程度|以内)?"
-    r"(?P<media>の?(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)(?!風|館))?"
+    rf"(?P<media>の?{MEDIA_WORD}(?!風|館))?"
     r"(?:です|の(?!ん)|で|[をにはがと](?![ぁ-ん])|(?=[をに](?:作|し|お願)))?"
     r"(?:[をに]?(?:作って|作成して|作成|お願いします|お願い|して)(?:ください)?)?")
+
+
+def number(text):
+    """「90」「1.5」「三十」「百二十」を数にする。"""
+    if not text:
+        return 0
+    if not re.fullmatch(KANJI, text):
+        return float(text.replace("．", "."))
+    total = digit = 0
+    for char in text:
+        if char in "十百":
+            total += (digit or 1) * (10 if char == "十" else 100)
+            digit = 0
+        else:
+            digit = "一二三四五六七八九".index(char) + 1
+    return total + digit
 
 
 def duration(brief, default=30):
     match = re.search(LENGTH, brief)
     if not match:
         return default
-    total = int(match["minutes"] or 0)*60 + int(match["extra"] or match["seconds"] or 0) + (30 if match["half"] else 0)
-    return min(180, max(3, total))
+    total = (number(match["minutes"] or match["kminutes"])*60
+             + number(match["extra"] or match["kextra"] or match["seconds"] or match["kseconds"])
+             + (30 if match["half"] or match["khalf"] else 0))
+    return min(180, max(3, round(total)))
 
 
 def effect(text):
@@ -135,7 +162,10 @@ def anchors(brief):
     visual = LENGTH_PHRASE.sub("", visual)
     visual = re.split(r"ナレーション|BGM|効果音|字幕", visual, maxsplit=1, flags=re.I)[0]
     visual = re.sub(r"(?:を作って|を作成|。$|、$)", "", visual)
-    parts = [re.sub(r"[をの]$", "", part.strip(" 、。")) for part in re.split(r"[。！？\n]|、(?:その後|最後に|そして|次に)?", visual)]
+    parts = [re.sub(r"[をの]$", "", part.strip(" 、。"))
+             for part in re.split(r"(?:[。！？\n]|、)(?:(?:その後|最後に|そして|次に)、?)?", visual)]
+    # 「軽快な音楽を付けて」は音の指定で、場面ではない。
+    parts = [part for part in parts if not re.search(r"(?:音楽|曲)を(?:付け|つけ|入れ)", part)]
     if any(parts):
         return [part for part in parts if part]
     if re.search(LENGTH, brief):
@@ -145,11 +175,20 @@ def anchors(brief):
 
 
 def without_length(text, brief):
-    """モデルの行から、依頼文の長さの写しと「30秒の動画」の類を除く。「あと5分」などの台詞は残す。"""
+    """モデルの行から、依頼文の長さの写しと「30秒の動画」の類を除く。「あと10秒で発射」などの台詞の数字は残す。"""
     requested = {match[0] for match in re.finditer(LENGTH, brief)}
     def remove(match):
-        return "" if match["media"] or re.search(LENGTH, match[0])[0] in requested else match[0]
-    return LENGTH_PHRASE.sub(remove, text).strip(" 、")
+        if match["media"]:
+            return ""
+        if re.search(LENGTH, match[0])[0] not in requested:
+            return match[0]
+        # 依頼文の写しなら、前後の字ごと依頼文にある。行が長さの語句だけのときも、写しとして除く。
+        around = text[max(0, match.start()-2):match.end()+2]
+        return "" if around in brief or not text.replace(match[0], "").strip(" 、。") else match[0]
+    cleaned = LENGTH_PHRASE.sub(remove, text)
+    if cleaned != text:  # 除いた跡に「。」を残さない
+        cleaned = re.sub(r"^[ 、。]+|(?<=。)[ 、。]+", "", cleaned)
+    return cleaned.strip(" 、")
 
 
 # 時刻・季節・天気の語の組。1 つの依頼文に同じ組の語が 2 つ以上あれば、場面ごとに変わるものとして扱う。
@@ -191,7 +230,9 @@ def parse_plan(answer, brief, seconds, count):
         original = brief.rsplit("。台詞：", 1)[-1]
         rows = [row for row in rows if not conflict(brief, row[0])]
         if not rows:
-            raise ValueError("修正案を作れませんでした。変更したい内容を具体的に書くか、場面の映像と台詞を直接書き換えてください。")
+            # 使える行が無くても、待たせたあとで断らない。元の映像に修正内容をつないだ案を出し、台詞は元のままにする。
+            scene, note = brief.split("元の映像：", 1)[1].rsplit("。台詞：", 1)[0].split("。修正内容：", 1)
+            rows = [(f"{scene.rstrip('。 ')}。{note.strip()}", "")]
     parts = anchors(brief)
     angles = ("遠景", "横からの構図", "クローズアップ", "俯瞰", "正面", "広角")
     shots = []

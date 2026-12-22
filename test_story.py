@@ -83,9 +83,35 @@ class StoryTest(unittest.TestCase):
     def test_duration_adds_minutes_and_seconds(self):
         for brief, seconds in (("1分30秒の動画。犬が海で遊ぶ", 90), ("１分 ３０秒の旅", 90), ("2分半のアニメ", 150),
                                ("2分の動画", 120), ("45秒", 45), ("5分後に雨が降る10秒の動画", 10),
-                               ("1分30秒後に雨が降る20秒の動画", 20), ("旅", 30)):
+                               ("1分30秒後に雨が降る20秒の動画", 20), ("旅", 30),
+                               ("1.5分の動画", 90), ("0.5分", 30), ("2.5分のアニメ", 150), ("１．５分の旅", 90),
+                               ("一分半の動画", 90), ("四十五秒", 45), ("二分三十秒のアニメ", 150), ("二分の動画", 120),
+                               ("百二十秒", 120), ("十五秒間の映像", 15), ("一分30秒", 90), ("三分間の旅", 180),
+                               ("長さは四十五秒くらいで、犬が走る", 45),
+                               # 「十分に」「五分五分」「三分の一」「一秒でも」は長さではない
+                               ("十分に遊んだ犬", 30), ("これで十分。", 30), ("勝負は五分五分", 30), ("三分の一の確率", 30),
+                               ("十秒後に光る", 30), ("一秒でも早く走る犬", 30), ("数十秒の動画", 30)):
             with self.subTest(brief):
                 self.assertEqual(duration(brief), seconds)
+
+    def test_typing_a_length_that_is_not_a_length_restores_seconds(self):
+        view = self.story_window()
+        def type_in(text):
+            for end in range(1, len(text) + 1):
+                view.brief.setPlainText(text[:end])
+            return view.duration.value()
+        self.assertEqual(type_in("ロボットが5分後に起動する"), 30)
+        self.assertEqual(type_in("犬が走る1分の動画"), 60)
+        self.assertEqual(type_in("犬が走る1分30秒の動画"), 90)
+        # 長さの語句を消したら、語句を打つ前の秒数に戻す
+        self.assertEqual(type_in("犬が走る"), 30)
+        # 利用者が欄で決めた秒数は、長さの無い依頼文では変えない
+        view.duration.setValue(45)
+        self.assertEqual(type_in("猫が3分の1だけ振り向く"), 45)
+        self.assertEqual(type_in("猫が歩く20秒の動画"), 20)
+        view.duration.setValue(50)
+        self.assertEqual(type_in("猫が歩く"), 50)
+        view.saved = view.snapshot()
 
     def test_length_words_stay_out_of_scenes(self):
         cases = {
@@ -101,17 +127,49 @@ class StoryTest(unittest.TestCase):
             "5分後に雨が降る": ["5分後に雨が降る"],
             "30秒の動画を作って": ["動画"],
             "30秒": ["映像"],
+            "1.5分の動画。犬が海で遊ぶ": ["犬が海で遊ぶ"],
+            "一分半のアニメを作って。犬が海で遊ぶ": ["犬が海で遊ぶ"],
+            "犬が十分に遊ぶ": ["犬が十分に遊ぶ"],
             SAMPLE: ["雨の降る東京を舞台に", "黒猫が路地裏を歩き", "少女と出会う"],
         }
         for brief, parts in cases.items():
             with self.subTest(brief):
                 self.assertEqual(anchors(brief), parts)
+        # 音の指定と、つなぎの語だけの区切りは、場面にしない
+        long = ("雪の積もった北国の小さな駅が舞台。駅員のケンジが朝のホームで雪かきをしている。"
+                "その後、ユキは手を振って町へ歩いていき、最後にケンジが空を見上げると雪がやんで朝日が差す。"
+                "長さは45秒くらいで、軽快な音楽を付けて、字幕は不要。")
+        self.assertEqual(anchors(long), ["雪の積もった北国の小さな駅が舞台", "駅員のケンジが朝のホームで雪かきをしている",
+                                         "ユキは手を振って町へ歩いていき", "ケンジが空を見上げると雪がやんで朝日が差す"])
+        self.assertEqual(anchors("音楽室で少女がピアノを弾く。そして、窓の外で雪が降る"),
+                         ["音楽室で少女がピアノを弾く", "窓の外で雪が降る"])
         for shot in parse_plan("承知しました。", "1分30秒の動画。犬が海で遊ぶ", 90, 18):
             self.assertNotRegex(shot.action + shot.words, r"秒|分|動画")
         shots = parse_plan("15秒で犬が走る | 15秒で犬が走る\n1分の動画、犬が座る | あと5分だよ",
                            "15秒で犬が走る動画を作って", 15, 2)
         self.assertEqual([(s.action, s.words) for s in shots],
                          [("犬が走る", "犬が走る"), ("犬が座る", "あと5分だよ")])
+
+    def test_numbers_in_lines_are_kept(self):
+        """依頼文の長さと同じ数字でも、台詞や場面の中の数字は消さない。消すのは依頼文の写しだけ。"""
+        cases = (
+            ("10秒の動画。ロケットの発射", "カウントダウンが進む | あと10秒で発射！", ("カウントダウンが進む", "あと10秒で発射！")),
+            ("30秒の動画。走る少年", "少年が走る | 30秒しかない！", ("少年が走る", "30秒しかない！")),
+            ("1分30秒の動画。待つ犬", "犬が待つ | もう1分30秒たった", ("犬が待つ", "もう1分30秒たった")),
+            ("60秒の動画。爆弾", "時計が進む | 残り60秒！", ("時計が進む", "残り60秒！")),
+            ("5秒の動画。発射", "ロケットが揺れる | あと5秒", ("ロケットが揺れる", "あと5秒")),
+            ("30秒の動画。時計", "時計が30秒を指す | 静かだ", ("時計が30秒を指す", "静かだ")),
+            ("1分の動画。少年", "少年が1分走る | 速い", ("少年が1分走る", "速い")),
+            # 依頼文をそのまま返した行からは、長さを除く。前後に「。」を残さない
+            ("1分30秒の動画。犬が海で遊ぶ", "1分30秒の動画。犬が海で遊ぶ | 犬が海で遊ぶ", ("犬が海で遊ぶ", "犬が海で遊ぶ")),
+            ("犬が海で遊ぶ。1分30秒の動画。夕方まで", "犬が海で遊ぶ。1分30秒の動画。夕方まで | わん", ("犬が海で遊ぶ。夕方まで", "わん")),
+            ("犬が10秒間走る", "犬が10秒間走る | 犬が10秒間走る", ("犬が走る", "犬が走る")),
+            ("30秒の動画。犬", "犬が歩く | 30秒", ("犬が歩く", "")),
+        )
+        for brief, answer, expected in cases:
+            with self.subTest(answer):
+                shot = parse_plan(answer, brief, 20, 2)[0]
+                self.assertEqual((shot.action, shot.words), expected)
 
     def test_rows_without_words_are_kept(self):
         shots = parse_plan("| 犬が海で遊ぶ | |\n2. 犬が砂浜で眠る |", "犬の一日", 10, 2)
@@ -129,11 +187,52 @@ class StoryTest(unittest.TestCase):
         self.assertEqual(revise(new + " |", long), (new, long))
         self.assertEqual(revise(new + " | あと5分だ", "あと5分だ"), (new, "あと5分だ"))
         self.assertEqual(revise(new + " | 修正内容：猫を白くして", "静かな夜"), (new, "静かな夜"))
-        # 使える案が無いときは、依頼文をつないだ案も、元のままの案も出さない。
+        # 使える行が無いときは、待たせたあとで断らず、元の映像に修正内容をつないだ案を出す。台詞は元のまま。
         for answer in ("承知しました。", "朝の路地を白い猫が歩く | おはよう",
                        "この一場面のみを修正 | 夜", "元の映像：夜の路地 | 夜"):
-            with self.subTest(answer), self.assertRaisesRegex(ValueError, "修正案"):
-                revise(answer, "静かな夜")
+            with self.subTest(answer):
+                self.assertEqual(revise(answer, "静かな夜"), ("夜の路地を黒猫が歩く。猫を白くして", "静かな夜"))
+                self.assertEqual(revise(answer, ""), ("夜の路地を黒猫が歩く。猫を白くして", ""))
+                self.assertEqual(revise(answer, long), ("夜の路地を黒猫が歩く。猫を白くして", long))
+
+    def test_revision_without_usable_rows_joins_scene_and_note(self):
+        """脚本のモデルが実際に返した、| の行が無い答え。"""
+        cases = (
+            ("犬が海で遊ぶ。遠景", "もっと明るく", "犬が海で遊ぶ",
+             "画面：海の広がりが明るく見える。犬が海の上で遊ぶ。  \n2. 画面：海の上に犬がいて、天気が明るく見える。"),
+            ("雨の降る東京を舞台に。遠景", "傘をさした少女を入れて", "雨の降る東京を舞台に",
+             "画面：雨の降る東京の街を描写。  \n映像の描写 | 雨の降る東京の街を描写。  \n\n2. 画面：東京"),
+            ("猫が寝る。クローズアップ", "猫を起こして伸びをさせる", "",
+             "画面：猫が寝る。  \n映像の描写 | 短い台詞  \n猫が寝る"),
+            ("白い灯台が光る。", "空を暗くして", "きれい。", "わかりました。"),
+        )
+        for action, note, words, answer in cases:
+            with self.subTest(action):
+                brief = f"この一場面のみを修正。元の映像：{action}。修正内容：{note}。台詞：{words}"
+                shot, = parse_plan(answer, brief, 5, 1)
+                self.assertEqual((shot.action, shot.words), (action.rstrip("。") + "。" + note, words))
+                self.assertNotRegex(shot.action + shot.words, "この一場面|元の映像|修正内容|台詞：")
+
+    def test_revise_button_offers_a_proposal_when_model_has_no_rows(self):
+        view = self.story_window()
+        view.set_rows((Shot("犬が海で遊ぶ。遠景", "犬が海で遊ぶ", 5),), refresh=False)
+        asked = []
+        def worker(config, check, progress):
+            Path(config["output"]).write_text("画面：海の広がりが明るく見える。犬が海の上で遊ぶ。", encoding="utf8")
+        def question(parent, title, text, *args):
+            asked.append(text)
+            return QMessageBox.StandardButton.Yes
+        with patch("moviemaker.story.worker", worker), patch.object(view, "refresh_boards"), \
+                patch("moviemaker.story_view.QInputDialog.getText", return_value=("もっと明るく", True)), \
+                patch("moviemaker.story_view.QMessageBox.question", question):
+            view.revise()
+            self.wait(view)
+        self.assertEqual(len(asked), 1, view.status.text())
+        self.assertIn("犬が海で遊ぶ。遠景。もっと明るく", asked[0])
+        shot, = view.snapshot().shots
+        self.assertEqual((shot.action, shot.words), ("犬が海で遊ぶ。遠景。もっと明るく", "犬が海で遊ぶ"))
+        self.assertIn("修正案を反映しました", view.status.text())
+        view.saved = view.snapshot()
 
     def test_revise_one_scene(self):
         first = Shot("東京", "朝")

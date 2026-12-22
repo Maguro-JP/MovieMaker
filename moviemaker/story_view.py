@@ -58,6 +58,7 @@ class StoryView(QDialog):
         self.job = self.path = self.output = None
         self.saved = None
         self.shared = ("", LIGHT)  # 依頼文から「人物・衣装」「背景・画風」の欄に入れた文
+        self.typed = self.before_typed = None  # 依頼文の長さの語句から入れた秒数と、入れる前の秒数
         self.sources = []
         root = QVBoxLayout(self)
         self.form = QWidget()
@@ -901,7 +902,17 @@ class StoryView(QDialog):
         self.start_render()
 
     def sync_duration(self):
-        self.duration.setValue(duration(self.brief.toPlainText(), self.duration.value()))
+        found = duration(self.brief.toPlainText(), None)
+        if found is not None:
+            if self.typed is None:
+                self.before_typed = self.duration.value()
+            self.typed = found
+            self.duration.setValue(found)
+        elif self.typed is not None:
+            # 「5分後」のように、打っている途中だけ長さに見えた語句で変えた秒数は、元に戻す。欄で直した秒数は変えない
+            if self.duration.value() == self.typed:
+                self.duration.setValue(self.before_typed)
+            self.typed = None
 
     def snapshot(self):
         shots = []
