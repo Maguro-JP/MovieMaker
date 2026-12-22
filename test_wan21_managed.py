@@ -223,6 +223,22 @@ class Wan21ManagedTests(unittest.TestCase):
         self.assertEqual((req.engine, req.model_path, req.model_profile), ("wan", own, ""))
         self.assertEqual(env, {"MOVIEMAKER_WAN": own})
 
+    def test_instruction_tab_is_announced_by_its_method_name(self):
+        """「指示」タブから作った依頼でも、「作成中」の行には方式の名前を出し、保存先のフォルダー名を出さない。"""
+        from PySide6.QtCore import QSettings
+        from moviemaker.desktop import Editor
+        req, _, root = self._builtin_video_request("wan", tab=True)
+        with TemporaryDirectory() as temp:
+            editor = Editor(QSettings(str(Path(temp)/"settings.ini"), QSettings.IniFormat))
+            self.addCleanup(editor.deleteLater)
+            with patch("moviemaker.desktop.InstructionJob"), \
+                    patch("moviemaker.getting_started.needs_setup", return_value=False):
+                editor.start_instruction(req)
+            editor._instruction_job = None
+            posted = [e["content"] for e in editor.conversation.entries]
+            self.assertIn(f"作成中  wan  {req.seconds}秒  シード {req.seed}", posted)
+            self.assertFalse([line for line in posted if Path(root).name in line])
+
     def test_managed_t2v_loaders_both_use_only_local_snapshot(self):
         vae = Mock()
         pipeline = Mock()
