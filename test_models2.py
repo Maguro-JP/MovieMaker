@@ -1,6 +1,7 @@
 """取得の取り直し、モデルフォルダーの登録、取得の画面の文と高さ（1.5.23 の直し）。"""
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from moviemaker import video_model_store as m
+from moviemaker.local_video import identify
 
 
 class BrokenPartialRefetchTest(unittest.TestCase):
@@ -87,6 +89,140 @@ class BrokenPartialRefetchTest(unittest.TestCase):
             self.download()
         self.assertEqual(self.part.read_bytes(), self.fixture[:5])
         self.start.assert_called_once_with(self.item)
+
+
+class EmptyWeightBesideTest(unittest.TestCase):
+    """登録で断るのは、生成のときに読み込む重みが空のときだけ。横にある空のファイルでは断らない。"""
+    STEMS = {"transformer": "diffusion_pytorch_model", "vae": "diffusion_pytorch_model", "text_encoder": "model"}
+    KINDS = (("LTXConditionPipeline", "LTXVideoTransformer3DModel", 128, "ltx"),
+             ("LTXPipeline", "LTXVideoTransformer3DModel", 128, "ltx"),
+             ("WanPipeline", "WanTransformer3DModel", 48, "wan22"),
+             ("WanPipeline", "WanTransformer3DModel", 16, "wan"),
+             ("WanVACEPipeline", "WanVACETransformer3DModel", 16, "vace"))
+
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        for name in ("tokenizer", "scheduler", "text_encoder", "transformer", "vae"):
+            (self.root / name).mkdir()
+        for name, stem in self.STEMS.items():
+            (self.root / name / f"{stem}.safetensors").write_bytes(b"x")
+        self.kind(*self.KINDS[0][:3])
+
+    def kind(self, pipeline, transformer, channels):
+        (self.root / "model_index.json").write_text(json.dumps(dict(_class_name=pipeline)))
+        (self.root / "transformer/config.json").write_text(
+            json.dumps(dict(_class_name=transformer, in_channels=channels)))
+
+    def weight(self, name):
+        return self.root / name / f"{self.STEMS[name]}.safetensors"
+
+    def split(self, name, sizes=(1, 1)):
+        """単体の重みを、索引つきの分割された重みに置き換える。"""
+        stem = self.STEMS[name]
+        self.weight(name).unlink()
+        names = [f"{stem}-{i + 1:05d}-of-{len(sizes):05d}.safetensors" for i in range(len(sizes))]
+        for shard, size in zip(names, sizes):
+            (self.root / name / shard).write_bytes(b"x" * size)
+        (self.root / name / f"{stem}.safetensors.index.json").write_text(
+            json.dumps({"metadata": {}, "weight_map": {f"k{i}": shard for i, shard in enumerate(names)}}))
+        return names
+
+    def refused(self):
+        with self.assertRaises(ValueError) as caught:
+            identify(self.root)
+        return str(caught.exception)
+
+    def test_empty_file_beside_a_valid_weight_is_accepted(self):
+        for pipeline, transformer, channels, engine in self.KINDS:
+            self.kind(pipeline, transformer, channels)
+            for name in self.STEMS:
+                for extra in (f"{self.STEMS[name]}.fp16.safetensors", "old.safetensors"):
+                    with self.subTest(pipeline=pipeline, channels=channels, component=name, extra=extra):
+                        beside = self.root / name / extra
+                        beside.write_bytes(b"")
+                        self.assertEqual(identify(self.root), engine)
+                        beside.unlink()
+
+    def test_broken_link_beside_a_valid_weight_is_accepted(self):
+        beside = self.root / "vae" / "old.safetensors"
+        try:
+            os.symlink(self.root / "nowhere", beside)
+        except (OSError, NotImplementedError):
+            self.skipTest("リンクを作れない環境")
+        self.assertEqual(identify(self.root), "ltx")
+
+    def test_empty_loaded_weight_is_refused_with_its_name(self):
+        for pipeline, transformer, channels, _ in self.KINDS:
+            self.kind(pipeline, transformer, channels)
+            for name in self.STEMS:
+                with self.subTest(pipeline=pipeline, channels=channels, component=name):
+                    self.weight(name).write_bytes(b"")
+                    # 横に中身のある別の名前の重みがあっても、読み込む重みが空なら断る
+                    (self.root / name / "old.safetensors").write_bytes(b"x")
+                    message = self.refused()
+                    self.assertIn(f"{name} の重み {self.weight(name).name} が空（0 バイト）です。", message)
+                    self.assertIn("取得し直してください", message)
+                    self.assertNotIn("old.safetensors", message)
+                    self.weight(name).write_bytes(b"x")
+                    (self.root / name / "old.safetensors").unlink()
+                    self.assertTrue(identify(self.root))
+
+    def test_every_weight_empty_is_refused_with_the_names(self):
+        # 読み込む名前の重みが無い置き方（variant だけ）でも、全部が空なら断る
+        self.weight("vae").unlink()
+        for extra in ("diffusion_pytorch_model.fp16.safetensors", "old.safetensors"):
+            (self.root / "vae" / extra).write_bytes(b"")
+        message = self.refused()
+        self.assertIn("vae の重み", message)
+        self.assertIn("diffusion_pytorch_model.fp16.safetensors", message)
+        self.assertIn("old.safetensors", message)
+        self.assertIn("0 バイト", message)
+        (self.root / "vae" / "old.safetensors").write_bytes(b"x")
+        self.assertEqual(identify(self.root), "ltx")
+
+    def test_broken_link_weight_is_refused_as_a_missing_target(self):
+        target = self.weight("transformer")
+        target.unlink()
+        try:
+            os.symlink(self.root / "nowhere", target)
+        except (OSError, NotImplementedError):
+            self.skipTest("リンクを作れない環境")
+        message = self.refused()
+        self.assertIn("transformer の重み diffusion_pytorch_model.safetensors のリンク先がありません。", message)
+        self.assertNotIn("0 バイト", message)
+
+    def test_split_weights_follow_the_index(self):
+        self.kind("WanPipeline", "WanTransformer3DModel", 16)
+        names = self.split("transformer")
+        self.assertEqual(identify(self.root), "wan")
+        # 索引に無い空のファイルは読み込まれないので、断らない
+        (self.root / "transformer" / "diffusion_pytorch_model.safetensors.tmp.safetensors").write_bytes(b"")
+        self.assertEqual(identify(self.root), "wan")
+        (self.root / "transformer" / names[1]).write_bytes(b"")
+        message = self.refused()
+        self.assertIn(f"transformer の重み {names[1]} が空（0 バイト）です。", message)
+        self.assertNotIn(names[0], message)
+
+    def test_empty_shard_without_an_index_is_refused_with_its_name(self):
+        self.kind("WanPipeline", "WanTransformer3DModel", 16)
+        names = self.split("transformer", sizes=(1, 0))
+        (self.root / "transformer" / "diffusion_pytorch_model.safetensors.index.json").unlink()
+        self.assertIn(f"transformer の重み {names[1]} が空（0 バイト）です。", self.refused())
+
+    def test_text_encoder_prefers_the_single_file_over_the_index(self):
+        # transformers は単体の重みを先に読む。使われない分割が空でも断らない
+        self.kind("WanPipeline", "WanTransformer3DModel", 16)
+        names = self.split("text_encoder", sizes=(1, 0))
+        self.assertIn(f"text_encoder の重み {names[1]} が空", self.refused())
+        self.weight("text_encoder").write_bytes(b"x")
+        self.assertEqual(identify(self.root), "wan")
+
+    def test_diffusers_part_prefers_the_index_over_the_single_file(self):
+        # diffusers は索引があれば分割を読む。使われない単体の重みが空でも断らない
+        self.kind("WanPipeline", "WanTransformer3DModel", 16)
+        self.split("vae")
+        self.weight("vae").write_bytes(b"")
+        self.assertEqual(identify(self.root), "wan")
 
 
 if __name__ == "__main__":
