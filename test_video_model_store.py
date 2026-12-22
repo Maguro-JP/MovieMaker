@@ -443,11 +443,11 @@ class PartialResumeTest(unittest.TestCase):
         root = m.snapshot_root(self.cache)
         opened = []
         def opener(item):
-            opened.append(self.part.read_bytes())
+            opened.append(self.part.stat().st_size)  # Windows では、取得中の取りかけの中身を、ほかから読めない
             return io.BytesIO(self.fixture)
         states = m._install(root, (self.item,), opener)
         self.assertEqual(states[0].status, "verified")
-        self.assertEqual(opened, [b""])
+        self.assertEqual(opened, [0])
         self.assertInstalled()
 
     def test_starting_over_cuts_the_old_tail_of_the_partial(self):

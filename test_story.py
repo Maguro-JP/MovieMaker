@@ -62,7 +62,7 @@ class StoryTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.folder = Path(temp.name)
+        self.folder = Path(temp.name).resolve()  # Windows では、短い名前（RUNNER~1）で返ることがある
 
     def test_script_timing(self):
         shots = parse_plan("|猫が歩く | 雨だ。|\n2. 猫が止まる｜誰だろう。", SAMPLE, 9, 2)
@@ -421,7 +421,8 @@ class StoryTest(unittest.TestCase):
     @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
     def test_one_pixel_replacement_can_be_exported(self):
         for name, codec, size in (("dot.mov", ("-c:v", "mjpeg", "-pix_fmt", "yuvj420p"), "1x1"),
-                                  ("line.mkv", ("-c:v", "ffv1"), "1x16"), ("bar.mkv", ("-c:v", "ffv1"), "16x1")):
+                                  ("line.mkv", ("-c:v", "ffv1", "-level", "1"), "1x16"),  # ffmpeg 9 の ffv1 は、既定の版だと幅 1 を断る
+                                  ("bar.mkv", ("-c:v", "ffv1", "-level", "1"), "16x1")):
             with self.subTest(name), patch("moviemaker.story.worker", silent_worker):
                 source = self.make_source(name, codec, size)
                 story = Story("test", (Shot("a", seconds=1, source=str(source)),), mood="なし", voice=False)

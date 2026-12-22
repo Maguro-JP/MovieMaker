@@ -149,7 +149,7 @@ class Wan21ManagedTests(unittest.TestCase):
             editor = Editor(QSettings(str(Path(temp)/"settings.ini"), QSettings.IniFormat))
             self.addCleanup(editor.deleteLater)
             if own_payload is not None:
-                root = Path(temp)/"own-model"
+                root = (Path(temp)/"own-model").resolve()  # Windows では、temp が短い名前（RUNNER~1）で返ることがある
                 for path, data in own_payload.items():
                     (root/path).parent.mkdir(parents=True, exist_ok=True)
                     (root/path).write_bytes(data)

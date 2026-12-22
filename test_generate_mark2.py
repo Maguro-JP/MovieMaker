@@ -124,7 +124,7 @@ class RefusedByTheEntryTests(Case):
                 s = self.studio()
                 started = self.send(s, "生成: " + SCENE + "。3秒")
                 picker.assert_called_once()  # 入口で、もう一度は聞かない
-                self.assertEqual([(r[0], r[1], r[3], r[4]) for r in started], [(engine, 3, SCENE, STILL)])
+                self.assertEqual([(r[0], r[1], r[3], Path(r[4])) for r in started], [(engine, 3, SCENE, Path(STILL))])
                 self.assertEqual(self.replies(), [])
                 self.assertFalse(s.isVisible())
                 self.assertEqual(self.editor.art_button.text(), "資料絵  03-fox.png")

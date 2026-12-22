@@ -350,11 +350,11 @@ class DownloadViewTestCase(unittest.TestCase):
         return part
 
     def wait_transfer(self, dialog):
-        for _ in range(300):
+        for _ in range(3000):
             if dialog.worker is None:
                 return
             QTest.qWait(10)
-        self.fail("取得の処理が 3 秒で終わりませんでした")
+        self.fail("取得の処理が 30 秒で終わりませんでした")
 
 
 class DownloadViewHeightTest(DownloadViewTestCase):

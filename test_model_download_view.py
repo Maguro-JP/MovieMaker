@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -47,11 +48,12 @@ class TestModelDownload(unittest.TestCase):
 
     def wait_transfer(self):
         self.assertIsNotNone(self.dialog.worker)
-        for _ in range(300):
+        until = time.monotonic() + 60  # Windows の検査では、1 ファイルに 1 秒ほどかかる
+        while time.monotonic() < until:
             if self.dialog.worker is None:
                 return
             QTest.qWait(10)
-        self.fail("Model worker did not finish within three seconds")
+        self.fail("Model worker did not finish within 60 seconds")
 
     def test_download_only_after_click_and_offline_verify(self):
         d = self.dialog

@@ -61,11 +61,11 @@ class FirstRunDownloadTest(unittest.TestCase):
         self.wait(dialog)
 
     def wait(self, dialog):
-        for _ in range(500):
+        for _ in range(3000):
             if dialog.worker is None:
                 return
             QTest.qWait(10)
-        self.fail("取得が 5 秒で終わりませんでした")
+        self.fail("取得が 30 秒で終わりませんでした")
 
     def assertJapaneseWithNextStep(self, text):
         self.assertNotIn("Errno", text)

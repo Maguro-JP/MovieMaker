@@ -70,12 +70,11 @@ class DownloadViewCase(unittest.TestCase):
             dialog = self.open()
             dialog.consent.setChecked(True)
             dialog.download.click()
-            for _ in range(300):
-                if dialog.worker is None:
-                    break
+            until = time.monotonic() + 60  # Windows の検査では、1 ファイルに 1 秒ほどかかる
+            while dialog.worker is not None:
+                if time.monotonic() > until:
+                    self.fail("取得の処理が 60 秒で終わりませんでした")
                 QTest.qWait(10)
-            else:
-                self.fail("取得の処理が 3 秒で終わりませんでした")
         self.assertIn(f"{len(self.payload)}点を照合済み", dialog.message.text())
         for path, data in self.payload.items():
             self.assertEqual((m.snapshot_root(self.root) / path).read_bytes(), data)
@@ -192,7 +191,7 @@ class ProgressCostTest(DownloadViewCase):
         with patch.object(dialog, "grow_to_message", wraps=dialog.grow_to_message) as grow:
             dialog.consent.setChecked(True)
             dialog.download.click()
-            for _ in range(300):
+            for _ in range(3000):
                 if dialog.worker is None:
                     break
                 QTest.qWait(10)
