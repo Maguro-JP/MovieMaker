@@ -208,6 +208,8 @@ class Instructions(QWidget):
         self.prompt.setAccessibleName("動画の指示")
         self.prompt.setMinimumHeight(70)
         self.prompt.setMaximumHeight(92)
+        # Tab は次の欄への移動に使う（文字として受けると、キーボードだけでは入力欄から出られない）。
+        self.prompt.setTabChangesFocus(True)
         body.addWidget(self.prompt)
         self.explanation = QLabel("色や動きなどを簡易な図形で表現します。動画AI生成ではありません。", objectName="muted")
         self.explanation.setWordWrap(True)

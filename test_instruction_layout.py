@@ -1,4 +1,4 @@
-"""「指示」タブの、欄の下の文の長さ。
+"""「指示」タブの、欄の下の文の長さと、キーボードでの欄の移動。
 
 文字の幅は PC ごとに違うので、どの PC の文字でも欄が横に並ぶ広い幅（1200）と、
 どの PC の文字でも 1 行に 1 つになる細い幅（125）で確かめる。
@@ -8,6 +8,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
 
 try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     from moviemaker.instruction import Instructions, subject_tooltip
 except ModuleNotFoundError as exc:
@@ -106,6 +108,42 @@ class NarrowNotesTest(unittest.TestCase):
         self.assertIn("秒までです", warning)
         self._width(NARROW)
         self.assertEqual(self.ui.estimate.text(), warning)
+
+
+@unittest.skipIf(Instructions is None, "Desktop UI tests require PySide6")
+class KeyboardTest(unittest.TestCase):
+    """キーボードだけで、指示の入力欄から前後の欄へ移れる。
+
+    窓が前面に出ているかどうかは PC ごとに違うので、前面のときに焦点を受ける部品（focusWidget）で確かめる。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.ui = Instructions()
+        self.addCleanup(self.ui.close)
+        self.ui.engine.setCurrentIndex(self.ui.engine.findData("simple"))
+        self.ui.resize(WIDE, 620)
+        self.ui.show()
+        self.ui.prompt.setPlainText("夕焼けの空")
+        self.ui.prompt.setFocus()
+
+    def test_tab_leaves_the_prompt_for_the_next_field(self):
+        self.assertIs(self.ui.focusWidget(), self.ui.prompt)
+        QTest.keyClick(self.ui.prompt, Qt.Key.Key_Tab)
+        self.assertIs(self.ui.focusWidget(), self.ui.pick_reference)
+        # Tab は移動に使うので、指示の文には入らない
+        self.assertEqual(self.ui.prompt.toPlainText(), "夕焼けの空")
+
+    def test_shift_tab_comes_back_and_goes_on_to_the_previous_field(self):
+        QTest.keyClick(self.ui.prompt, Qt.Key.Key_Tab)
+        QTest.keyClick(self.ui.focusWidget(), Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+        self.assertIs(self.ui.focusWidget(), self.ui.prompt)
+        QTest.keyClick(self.ui.prompt, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+        self.assertIs(self.ui.focusWidget(), self.ui.engine)
+        self.assertEqual(self.ui.prompt.toPlainText(), "夕焼けの空")
 
 
 if __name__ == "__main__":
