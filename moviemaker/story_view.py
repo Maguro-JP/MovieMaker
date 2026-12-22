@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from .ai_movie import turbo_size_text
 from .cutting import JOINS, SIZES, Movie
+from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
 from .story import CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, direction, duration, produce, visual_path, write_plan
@@ -977,6 +978,11 @@ class StoryView(QDialog):
         if i >= 0:
             path, _ = QFileDialog.getOpenFileName(self, "映像を選ぶ", filter="動画 (*.mp4 *.mov *.mkv *.webm)")
             if path:
+                try:
+                    source_codec(path)
+                except (ValueError, RuntimeError) as exc:
+                    self.status.setText(str(exc))
+                    return
                 self.sources[i] = (path, 0)
                 self.refresh_boards()
 

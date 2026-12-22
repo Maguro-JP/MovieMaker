@@ -10,7 +10,7 @@ from .ai_movie import ai_python, generate, run_process
 from .atomic_output import atomic_output, publish_new_file
 from .cutting import JOINS, Clip, Movie, run_ffmpeg
 from .instruction import Request
-from .media_check import require_decodable_video
+from .media_check import require_decodable_video, source_codec
 from .pipeline import find_ffmpeg
 
 CANVASES = {
@@ -251,6 +251,9 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     folder = Path(folder).resolve()
     assets = folder/"素材"
     assets.mkdir(exist_ok=True, parents=True)
+    # 差し替え素材は、時間のかかる生成を始める前に確かめる
+    codecs = {i: source_codec(visual(story, shot, folder, check, progress))
+              for i, shot in enumerate(story.shots) if shot.source and selected in (None, i)}
     sources = []
     for i, shot in enumerate(story.shots):
         if selected is not None and selected != i:
@@ -289,10 +292,15 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
         progress(f"映像と音声を同期中  {i+1} / {len(sources)}")
         path = assets/f"clip-{key(str(src),src.stat().st_mtime_ns,sound.name,shot.seconds)}.mp4"
         if not path.exists():
+            # mp4 に入らない形式（VP8、ProRes など）があるため、H.264 / HEVC 以外は H.264 に変換する。
+            # yuv420p は奇数の寸法を扱えないので、偶数にそろえる
+            video = (["-c:v", "copy"] if codecs.get(i, "h264") in ("h264", "hevc") else
+                     ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264",
+                      "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p"])
             def mux(tmp):
                 args = ["-stream_loop", "-1", "-i", str(src), "-i", str(sound),
-                        "-map", "0:v:0", "-map", "1:a:0", "-t", str(shot.seconds),
-                        "-c:v", "copy", "-c:a", "aac", "-ar", "48000", tmp]
+                        "-map", "0:V:0", "-map", "1:a:0", "-t", str(shot.seconds),
+                        *video, "-c:a", "aac", "-ar", "48000", tmp]
                 run_ffmpeg(args, lambda: check() or False)
                 require_decodable_video(tmp)
             atomic_output(path, mux, ".mp4", publish=publish_new_file)

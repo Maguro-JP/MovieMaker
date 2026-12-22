@@ -1,7 +1,9 @@
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+import wave
 from dataclasses import replace
 from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -16,6 +18,27 @@ except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
         raise
     Story = None
+
+from moviemaker.pipeline import find_ffmpeg
+
+try:
+    FFMPEG = find_ffmpeg()
+except RuntimeError:
+    FFMPEG = None
+
+
+def ffmpeg(*args):
+    subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-y", *map(str, args)], check=True)
+
+
+def silent_worker(config, check, progress):
+    """音声の AI 処理の代わりに、指定の長さの無音を書く。"""
+    for item in config["items"]:
+        with wave.open(item["path"], "wb") as f:
+            f.setnchannels(2)
+            f.setsampwidth(2)
+            f.setframerate(48000)
+            f.writeframes(bytes(4 * 48000 * item["seconds"]))
 
 
 @unittest.skipUnless(Story, "Needs PySide6")
@@ -123,5 +146,62 @@ class StoryTest(unittest.TestCase):
         d.delete()
         d.add()
         self.assertEqual(d.summary.text(), "2 場面  /  10 秒")
+        d.saved = d.snapshot()
+        d.reject()
+
+    def make_source(self, name, codec, size="320x180"):
+        path = self.folder/name
+        ffmpeg("-f", "lavfi", "-i", f"testsrc=size={size}:rate=24:duration=0.5", *codec, path)
+        return path
+
+    @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
+    def test_replacement_formats_can_be_exported(self):
+        # 選択画面で選べる形式は、どれも最後まで書き出せる
+        cases = (
+            ("vp8.webm", ("-c:v", "libvpx", "-pix_fmt", "yuv420p"), "320x180"),
+            ("prores.mov", ("-c:v", "prores_ks"), "320x180"),
+            ("theora.mkv", ("-c:v", "libtheora", "-pix_fmt", "yuv420p"), "320x180"),
+            ("h264.mp4", ("-c:v", "libx264", "-pix_fmt", "yuv420p"), "320x180"),
+            ("odd.webm", ("-c:v", "libvpx", "-pix_fmt", "yuv420p"), "321x181"),
+        )
+        for name, codec, size in cases:
+            with self.subTest(name), patch("moviemaker.story.worker", silent_worker):
+                source = self.make_source(name, codec, size)
+                story = Story("test", (Shot("a", seconds=1, source=str(source)),), mood="なし", voice=False)
+                output = produce(story, self.folder/source.stem, lambda: None, lambda _: None)
+                # 1 秒 × 24 コマ。素材は 0.5 秒なので、繰り返しも確かめる
+                raw = subprocess.run([FFMPEG, "-v", "error", "-i", str(output), "-map", "0:v:0", "-map", "0:a:0",
+                                      "-f", "framecrc", "-"], capture_output=True, text=True, check=True).stdout
+                frames = [line for line in raw.splitlines() if line.startswith("0,")]
+                self.assertEqual(len(frames), 24)
+                self.assertIn("\n1,", raw)
+
+    @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
+    def test_replacement_without_video_stops_before_generating(self):
+        audio = self.folder/"音声だけ.mp4"
+        ffmpeg("-f", "lavfi", "-i", "sine=duration=0.5", "-c:a", "aac", audio)
+        story = Story("test", (Shot("a", seconds=1), Shot("b", seconds=1, source=str(audio))),
+                      mood="なし", voice=False)
+        with patch("moviemaker.story.generate", side_effect=AssertionError("生成を始めた")), \
+                patch("moviemaker.story.worker", silent_worker):
+            with self.assertRaisesRegex(ValueError, "音声だけ.mp4.*映像"):
+                produce(story, self.folder/"out", lambda: None, lambda _: None)
+
+    @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
+    def test_pick_refuses_file_without_video(self):
+        audio = self.folder/"音声だけ.mp4"
+        ffmpeg("-f", "lavfi", "-i", "sine=duration=0.5", "-c:a", "aac", audio)
+        video = self.make_source("vp8.webm", ("-c:v", "libvpx", "-pix_fmt", "yuv420p"))
+        w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(w.close)
+        d = StoryView(w)
+        d.set_rows([Shot("沖縄")])
+        with patch("moviemaker.story_view.QFileDialog.getOpenFileName", return_value=(str(audio), "")):
+            d.pick()
+        self.assertEqual(d.sources[0], ("", 0))
+        self.assertIn("映像", d.status.text())
+        with patch("moviemaker.story_view.QFileDialog.getOpenFileName", return_value=(str(video), "")):
+            d.pick()
+        self.assertEqual(d.sources[0], (str(video), 0))
         d.saved = d.snapshot()
         d.reject()

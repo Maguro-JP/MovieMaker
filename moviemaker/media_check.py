@@ -1,5 +1,7 @@
 """実ファイルから映像を読めるか、保存確定の前に確認する。"""
+import re
 import subprocess
+from pathlib import Path
 
 from .pipeline import find_ffmpeg
 
@@ -33,6 +35,32 @@ def first_frame_png(path):
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return b""
     return result.stdout if result.returncode == 0 else b""
+
+
+def source_codec(path):
+    """差し替え素材の映像コーデック名を返す。映像を読めないファイルは日本語で断る。
+
+    ffprobe は同梱していないため、ffmpeg で 1 枚デコードし、入力の情報も同時に読む。
+    0:V は、音楽ファイルのジャケット画像を除いた映像を指す。
+    """
+    name = Path(path).name
+    try:
+        result = subprocess.run(
+            [find_ffmpeg(), "-nostdin", "-hide_banner", "-i", str(path),
+             "-map", "0:V:0", "-vf", "scale=48:32", "-frames:v", "1",
+             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+            capture_output=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"{name} を確認できませんでした。別の動画を選んでください。") from exc
+    if result.returncode != 0 or len(result.stdout) != 48 * 32 * 3:
+        raise ValueError(f"{name} から映像を読み込めません。映像の入った動画を選んでください。")
+    for line in result.stderr.decode(errors="replace").splitlines():
+        found = re.match(r"\s*Stream #0:.*?: Video: (\w+)", line)
+        if found and "(attached pic)" not in line:
+            return found.group(1)
+    return ""
 
 
 def clipping_warning(path):
