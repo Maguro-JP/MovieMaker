@@ -213,6 +213,29 @@ class PortraitTests(Case):
                 self.assertTrue(s.isVisible())
 
 
+class CannotStartTests(Case):
+    """入口が作成に進めないときは、編集画面を閉じず、入口にも渡さない。"""
+
+    def test_entry_that_cannot_start_is_not_asked(self):
+        from moviemaker.chat_video import sample
+        s = self.studio()
+        with patch.object(self.editor, "chat_command", return_value="") as handed, \
+                patch.object(self.editor, "open_studio") as reopened:
+            for artwork, last_video in ((str(sample()), STILL), (str(sample()), ""), ("", "")):
+                with self.subTest(engine="portrait", artwork=artwork, last_video=last_video):
+                    self.choose("portrait", artwork, last_video)
+                    self.send(s, "生成: 微笑んで右を見る")
+                    self.assertEqual(self.replies(), [CLOSE_AND_SEND])
+            self.choose("wan")
+            for name in ("job", "_instruction_job"):
+                with self.subTest(busy=name), patch.object(self.editor, name, object()):
+                    self.send(s, "生成: " + SCENE)
+                    self.assertEqual(self.replies(), [CLOSE_AND_SEND])
+            handed.assert_not_called()
+            reopened.assert_not_called()
+        self.assertTrue(s.isVisible())
+
+
 class ListedRequestTests(Case):
     """作成を始めるときに、依頼の文を利用者の文として並べるかどうか。"""
 
