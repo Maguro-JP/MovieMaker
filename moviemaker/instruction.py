@@ -174,6 +174,7 @@ class Instructions(QWidget):
         self.reference = None
         self._subject_index = None  # 元絵がある間だけ、選んでいた題材の位置を覚える
         self._paired = None  # 短い欄を 2 つずつ横に並べているか（_arrange が決める）
+        self._notes = {}  # 欄の下の文。部品ごとに（広いパネルの文, 細いパネルの短い文）を持つ
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -383,6 +384,15 @@ class Instructions(QWidget):
                 - margins.left() - margins.right())
         if self._grid.minimumSize().width() > room:
             self._arrange(False)
+        self._show_notes()
+
+    def _show_notes(self):
+        """欄の下の文を、今の並びに合う長さで出す。
+
+        欄が 1 行に 1 つになる細いパネルでは、長い文が折り返して行が増えるので、短い文にする。
+        """
+        for label, (full, short) in self._notes.items():
+            label.setText(full if self._paired else short)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -404,8 +414,11 @@ class Instructions(QWidget):
         subject = self._active_subject()
         if subject:
             width, height = self._output_size()
-            self.output_size.setText(
-                f"作成する大きさ: {width} × {height}（題材: {SUBJECT_LABELS.get(subject, subject)}）")
+            short = f"作成する大きさ: {width} × {height}"
+            self._notes[self.output_size] = (f"{short}（題材: {SUBJECT_LABELS.get(subject, subject)}）", short)
+            self._show_notes()
+            # 短い文には理由が出ないので、大きさが変わる理由を、行のツールチップでも読めるようにする。
+            self.output_size.setToolTip(subject_tooltip(subject))
         self.output_size.setVisible(bool(subject))
 
     def restore_ai(self, entry):
