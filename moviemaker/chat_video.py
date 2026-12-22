@@ -43,14 +43,17 @@ _DURATION_LAST = re.compile(r"(?<!\d)" + _SEPARATOR + r"\s{0,20}" + _CONTROL + r
 _DURATION_ANYWHERE = re.compile(_DURATION + r"\s*秒")
 
 
-def video_prompt(text, limit):
+def video_prompt(text, limit, default=4):
+    """文から秒数を読み、（秒数, 依頼の文）を返す。秒数が書かれていなければ default を使う。"""
     edge = _DURATION_FIRST.match(text) or _DURATION_LAST.search(text)
     legacy = _DURATION_ANYWHERE.search(text)
     if edge and legacy and legacy.start(1) < edge.start(1):
         edge = None
     amount = edge or legacy
-    value = amount[1] if amount else "4"
-    if amount and _cut_number(text, amount):
+    if not amount:
+        return default, text
+    value = amount[1]
+    if _cut_number(text, amount):
         raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
     if "." in value or "．" in value:
         raise ValueError("秒数は整数で指定してください。")
@@ -118,15 +121,57 @@ def video_size(reference, engine):
     return min(((512,768),(768,512),(640,640),*_WIDE[engine]),key=lambda s:abs(s[0]/s[1]-image.width()/image.height()))
 
 
-def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
+def require_reference(reference):
     reference = Path(reference)
     if not reference.is_file():
         raise ValueError("資料絵を選び直してください。")
+    return reference
+
+
+def require_length(engine, seconds):
+    """前の依頼の秒数が、選択中の生成モデルの上限を超えるときは、短くして作らずに断る。"""
+    if engine in ("wan","wan22","vace") and seconds>5:
+        raise ValueError("このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
+
+
+# 前の依頼を作り直す頼み方。「別案の衣装を着た人が歩く」のような普通の依頼を取り違えないよう、
+# 言葉のあとが、頼む言い方か、空白か、句読点の物だけを読む。
+_VARIANT = re.compile(r"\s*(?:再生成|別案|作り直し)(?:[をでも]?(?:作って|出して|(?:作成|生成)(?:して)?|お願い(?:します)?)?|し?て)"
+                      r"(?:ください|下さい|ほしい|欲しい)?(?:[\s：:、,。．.！!？?]+(.*))?", re.S)
+
+
+def variant_change(text):
+    """前の依頼を作り直す文なら、足す変更（無ければ空の文字列）を返す。作り直す文でなければ None を返す。"""
+    match = _VARIANT.fullmatch(text)
+    return (match[1] or "").strip() if match else None
+
+
+def variant(previous, change, reference, output, *, engine, fps):
+    """前の依頼 previous の文に change を足し、資料絵 reference と生成モデル engine で作り直す依頼を返す。
+
+    前と同じ動画にならないよう、シードを変える。変更に秒数と fps が書かれていれば、初めての依頼と同じ読み方で使う。"""
+    require_reference(reference)
+    seconds, change = video_prompt(change, 10 if engine=="ltx" else 5, None)
+    if seconds is None:
+        seconds = previous.seconds
+        require_length(engine, seconds)
+    return replace(previous, prompt=previous.prompt+("。"+change if change else ""), seconds=seconds,
+                   fps=output_fps(change,fps), destination=str(output), size=video_size(reference,engine),
+                   anchor=previous.anchor or _anchored(change), engine=engine, reference=str(reference),
+                   seed=(previous.seed+1)%2147483648)
+
+
+def _anchored(text):
+    return bool(re.search(r"待機|元の姿勢に戻|\bidle\b", text, re.I))
+
+
+def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
+    reference = require_reference(reference)
     engine = engine or ("wan22" if wan else "portrait")
     if engine in ("wan22","ltx","vace"):
         size = video_size(reference, engine)
         seconds, prompt = video_prompt(text, 10 if engine=="ltx" else 5)
-        anchor = bool(re.search(r"待機|元の姿勢に戻|\bidle\b", text, re.I))
+        anchor = _anchored(text)
         return Request(prompt,None,seconds,output_fps(text,fps),str(output),stabilize=stabilize,size=size,anchor=anchor,engine=engine,reference=str(reference),model_path=model_path,seed=seed)
     if re.search("歩[くきい]|走[るりっ]|踊|ジャンプ|飛び|振り向|手を振|回転|ダンス|立ち上が",text):
         raise ValueError("待機モデルではその全身動作を生成できません。Wan 2.2 を選んでください。")

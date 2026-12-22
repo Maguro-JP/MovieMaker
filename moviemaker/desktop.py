@@ -34,6 +34,8 @@ from .provider import load_original_frames
 from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, remember_video,
                             save_suggestion, selected_mp4, video_folder)
 
+# 資料絵と文から動画を作る生成モデル
+PICTURE_ENGINES = ("wan22", "ltx", "vace")
 TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
 
 STYLE = """
@@ -911,16 +913,36 @@ class Editor(QMainWindow):
         if req is None:
             raise ValueError("資料絵と依頼文を送ると、モデルを替えて同じ条件で生成できます。")
         engine,model_path = self.video_backend()
-        if engine not in ("ltx","vace","wan22"):
+        if engine not in PICTURE_ENGINES:
             raise ValueError("資料絵を受け取れる動画モデルを選んでください。")
-        if engine in ("wan22","vace") and req.seconds>5:
-            raise ValueError("このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
+        from .chat_video import require_length, video_size
+        require_length(engine,req.seconds)
         if not Path(req.reference).is_file():
             raise ValueError("前回の資料絵が見つかりません。")
-        from .chat_video import video_size
         # 寸法の決まりは生成モデルごとに違うので、前の寸法を持ち越さず、選択中のモデルで資料絵から選び直す。
         new = replace(req,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),fps=self._video_fps(),stabilize=self.stabilize.isChecked(),destination=save_suggestion(self._settings),
                       size=video_size(req.reference,engine))
+        self.video_draft = new
+        self.start_instruction(new)
+        return ""
+
+    def _previous_request(self):
+        """最後に頼んだ依頼。停止や失敗で終わった物も入る。まだ無ければ None。"""
+        return self._last_order or getattr(self,"last_request",None)
+
+    def create_variant(self, previous, change):
+        """前の依頼 previous の文に change を足して、選んでいる資料絵と生成モデルで作り直す。"""
+        if self.job is not None:
+            raise ValueError("プレビュー・書き出しが終わってから生成してください。")
+        from dataclasses import replace
+        from .chat_video import variant
+        if not self.artwork:
+            self.choose_art()
+        if not self.artwork:
+            return "資料絵を選んでから送信してください。"
+        engine,model_path = self.video_backend()
+        new = replace(variant(previous,change,self.artwork,save_suggestion(self._settings),engine=engine,fps=self._video_fps()),
+                      model_path=model_path,model_profile=self._model_profile(engine,model_path),stabilize=self.stabilize.isChecked())
         self.video_draft = new
         self.start_instruction(new)
         return ""
@@ -1086,6 +1108,12 @@ class Editor(QMainWindow):
         mode,model_path = self.video_backend()
         if self.video_draft and t in ("再生成","同じ依頼で生成","同じ条件で生成","モデルを替えて再生成"):
             return self.retry_video()
+        if mode in PICTURE_ENGINES and (self.artwork or not hasattr(self,"last_request") or self.last_request.reference):
+            # 資料絵から作る生成モデルの「別案」「作り直し」。言葉そのものを、作る絵の依頼にしない。
+            from .chat_video import variant_change
+            change, previous = variant_change(raw), self._previous_request()
+            if change is not None and previous is not None and previous.engine in PICTURE_ENGINES:
+                return self.create_variant(previous,change)
         reading = edit_reading(raw)
         edit = bool(reading)
         if t in ("試写","再生","編集","動画編集") and not self.last_video:
@@ -1326,6 +1354,8 @@ class Editor(QMainWindow):
             self.dirty = True
         self._name()
 
+    # チャットの「別案」などで作り直す、最後に頼んだ依頼。last_request は、作成できた物だけを持つ。
+    _last_order = None
     # 開いたときに見つからなかった動画の場所と、見つからなかった資料絵の（場所, それが付いていた動画の場所）。
     # ファイルを元の場所に戻せば開き直せるよう、保存し直すときに書き戻す。
     _lost_video = ""
@@ -1386,6 +1416,7 @@ class Editor(QMainWindow):
         self.last_video = ""
         self.last_illustration = ""
         self.__dict__.pop("last_request", None)
+        self._last_order = None
         self._lost_video, self._lost_art = "", ("", "")
         self._later_items = dict(project.extra)
         self._created_preview = QPixmap()
@@ -1856,6 +1887,7 @@ class Editor(QMainWindow):
         if self._instruction_job is not None or self.job is not None:
             self.statusBar().showMessage("進行中の作成・書き出しが終わるまでお待ちください。")
             return
+        self._last_order = req
         if req.engine != "simple":
             from . import getting_started
             if getting_started.needs_setup():

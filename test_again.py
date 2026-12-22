@@ -1,0 +1,220 @@
+"""チャットの「別案」「作り直し」「同じ条件で生成」が、その言葉ではなく、前の依頼の文で作ることを確かめる。"""
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+from PySide6.QtCore import QSettings
+from PySide6.QtGui import QColor, QImage
+from PySide6.QtWidgets import QFileDialog
+from moviemaker.chat_video import video_size
+from moviemaker.desktop import create_application, Editor
+from moviemaker.instruction import Request
+from moviemaker.project import Project
+
+PICTURE_ENGINES = ("wan22", "ltx", "vace")
+WALK = "猫が歩く"
+
+
+class Case(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        # 生成モデルの選択と、取得済みのモデルの有無を、動かす PC に頼らせない
+        environment = patch.dict(os.environ, {"LLM_HOME": str(self.root / "models")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("MOVIEMAKER_WAN", "MOVIEMAKER_WAN22", "MOVIEMAKER_VACE", "MOVIEMAKER_LTX", "MOVIEMAKER_VIDEO_MODE"):
+            os.environ.pop(name, None)
+        self.w = Editor(QSettings(str(self.root / "app.ini"), QSettings.IniFormat))
+        self.addCleanup(self.w.deleteLater)
+        self.jobs = []
+        # 作成のジョブだけを差し替え、start_instruction は本物を通す（前の依頼を覚える所も確かめるため）。
+        # 待ち続ける窓は、開いたら落とす。止まる試験は、原因を追いにくい
+        for blocked in (
+                patch("moviemaker.desktop.InstructionJob", side_effect=self._job),
+                patch("moviemaker.getting_started.needs_setup", return_value=False),
+                patch.object(self.w, "_show_playback"),
+                patch.object(self.w, "_preview_dialog", MagicMock()),
+                patch.object(QFileDialog, "getOpenFileName", side_effect=AssertionError("資料絵を選ぶ窓が開きました")),
+                patch.object(QFileDialog, "getSaveFileName", side_effect=AssertionError("保存先を選ぶ窓が開きました"))):
+            blocked.start()
+            self.addCleanup(blocked.stop)
+        self.art = self._picture("art.png", 768, 512)
+
+    def _job(self, request, _owner):
+        self.jobs.append(request)
+        return MagicMock(request=request)
+
+    def _picture(self, name, width, height):
+        path = self.root / name
+        image = QImage(width, height, QImage.Format.Format_RGB32)
+        image.fill(QColor(120, 160, 200))
+        image.save(str(path))
+        return str(path)
+
+    def choose(self, engine):
+        self.w.video_mode.setCurrentIndex(self.w.video_mode.findData(engine))
+        self.assertEqual(self.w.video_mode.currentData(), engine)
+
+    def send(self, text):
+        """文を送り、作成に渡った依頼を返す。作成が始まらなければ None。"""
+        before = len(self.jobs)
+        self.w.chat.input.setPlainText(text)
+        self.w.chat.send()
+        self.assertLessEqual(len(self.jobs), before + 1)
+        return self.jobs[-1] if len(self.jobs) > before else None
+
+    def finish(self, error="", stopped=False):
+        """始まっている作成を終える（映像は作らない）。"""
+        path = "" if error or stopped else self.jobs[-1].destination
+        self.w._instruction_result = (path, error, stopped)
+        with patch.object(self.w, "export_error"):
+            self.w._instruction_finished()
+
+    def make(self, engine, text=WALK, art=None):
+        """text で 1 本作り終えた状態にして、その依頼を返す。"""
+        self.choose(engine)
+        if art is not None:
+            self.w.artwork = art
+        request = self.send(text)
+        self.assertIsNotNone(request, self.reply())
+        self.finish()
+        return request
+
+    def reply(self):
+        return self.w.conversation.entries[-1]["content"]
+
+
+class TestVariantWithPicture(Case):
+    def test_word_alone_makes_the_previous_request_with_another_seed(self):
+        for engine in PICTURE_ENGINES:
+            for text in ("別案", "作り直し", " 別案。", "作り直して", "作り直してください", "別案を作って", "別案お願いします", "別案をください"):
+                with self.subTest(engine=engine, text=text):
+                    first = self.make(engine, WALK + " 3秒", self.art)
+                    again = self.send(text)
+                    self.assertIsNotNone(again, self.reply())
+                    self.finish()
+                    self.assertEqual((again.prompt, again.seconds, again.engine, again.reference, again.size, again.fps),
+                                     (first.prompt, 3, engine, self.art, first.size, first.fps))
+                    self.assertEqual(again.seed, first.seed + 1)
+
+    def test_change_is_added_to_the_previous_request(self):
+        for engine in PICTURE_ENGINES:
+            for text in ("別案 夜にして", "作り直し 夜にして", "再生成 夜にして", "再生成：夜にして", "別案、夜にして", "別案で 夜にして", "作り直して 夜にして"):
+                with self.subTest(engine=engine, text=text):
+                    first = self.make(engine, WALK, self.art)
+                    again = self.send(text)
+                    self.assertIsNotNone(again, self.reply())
+                    self.finish()
+                    self.assertEqual((again.prompt, again.seed, again.reference),
+                                     (WALK + "。夜にして", first.seed + 1, self.art))
+
+    def test_changes_and_seeds_pile_up(self):
+        first = self.make("wan22", WALK, self.art)
+        for number, (text, prompt) in enumerate((("別案", WALK), ("別案 夜にして", WALK + "。夜にして"),
+                                                 ("別案 雪を降らせて", WALK + "。夜にして。雪を降らせて")), 1):
+            again = self.send(text)
+            self.finish()
+            self.assertEqual((again.prompt, again.seed), (prompt, first.seed + number))
+        # 「再生成」だけの文は、いちばん新しい依頼を同じ条件で作る
+        same = self.send("再生成")
+        self.assertEqual((same.prompt, same.seed), (again.prompt, again.seed))
+
+    def test_current_picture_model_rate_and_size_are_used(self):
+        self.make("wan22", WALK, self.art)
+        tall = self._picture("tall.png", 1080, 1920)
+        for engine in PICTURE_ENGINES:
+            with self.subTest(engine=engine):
+                self.choose(engine)
+                self.w.artwork = tall
+                self.w.output_rate.setCurrentIndex(self.w.output_rate.findData(48))
+                self.w.stabilize.setChecked(True)
+                again = self.send("別案")
+                self.finish()
+                self.assertEqual((again.prompt, again.engine, again.reference, again.size, again.fps, again.stabilize),
+                                 (WALK, engine, tall, video_size(tall, engine), 48, True))
+
+    def test_words_about_color_do_not_go_back_to_the_previous_model(self):
+        # 「明るくして」は動画編集の言葉でもある。前の動画があっても、今選んでいる生成モデルで作り直す。
+        self.make("wan22", WALK, self.art)
+        self.choose("ltx")
+        again = self.send("別案 明るくして")
+        self.assertIsNotNone(again, self.reply())
+        self.assertEqual((again.prompt, again.engine), (WALK + "。明るくして", "ltx"))
+
+    def test_length_and_rate_written_in_the_change_are_used(self):
+        self.make("wan22", WALK + " 3秒", self.art)
+        again = self.send("別案 夜にして 5秒 30fps")
+        self.finish()
+        self.assertEqual((again.seconds, again.fps), (5, 30))
+        self.assertIsNone(self.send("別案 夜にして 6秒"))
+        self.assertIn("1〜5秒", self.reply())
+
+    def test_too_long_request_is_refused_as_in_the_same_condition(self):
+        self.make("ltx", WALK + " 8秒", self.art)
+        for engine in ("wan22", "vace"):
+            self.choose(engine)
+            for text in ("再生成", "別案", "別案 夜にして"):
+                with self.subTest(engine=engine, text=text):
+                    self.assertIsNone(self.send(text))
+                    self.assertEqual(self.reply(), "このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
+        self.assertEqual(self.send("別案 夜にして 5秒").seconds, 5)
+
+    def test_stopped_or_failed_request_is_the_previous_one(self):
+        for end in (dict(stopped=True), dict(error="メモリーが足りません。")):
+            with self.subTest(end=end):
+                self.make("wan22", WALK, self.art)
+                stopped = self.send("犬が走る")
+                self.finish(**end)
+                again = self.send("別案")
+                self.finish()
+                self.assertEqual((again.prompt, again.seed), ("犬が走る", stopped.seed + 1))
+
+    def test_request_waiting_for_the_setup_is_the_previous_one(self):
+        self.choose("wan22")
+        self.w.artwork = self.art
+        with patch("moviemaker.getting_started.needs_setup", return_value=True), \
+                patch("moviemaker.getting_started.offer_setup") as offer:
+            self.assertIsNone(self.send(WALK))
+            offer.assert_called_once()
+        self.assertEqual(self.send("別案").prompt, WALK)
+
+    def test_reopened_project_keeps_the_previous_request(self):
+        made = self.root / "made.mp4"
+        made.write_bytes(b"video")
+        self.choose("wan22")
+        request = Request(WALK, None, 4, 24, str(made), size=(768, 512), engine="wan22", reference=self.art, seed=7)
+        from moviemaker.desktop import _request_record
+        with patch("moviemaker.desktop.first_frame_png", return_value=b"png"):
+            self.w.set_project(Project([], last_video=str(made), last_request=_request_record(request)))
+        again = self.send("別案")
+        self.assertIsNotNone(again, self.reply())
+        self.assertEqual((again.prompt, again.seed, again.reference), (WALK, 8, self.art))
+
+    def test_exporting_or_missing_picture_does_not_start(self):
+        self.make("wan22", WALK, self.art)
+        with patch.object(self.w, "job", object()):
+            self.assertIsNone(self.send("別案"))
+            self.assertIn("書き出しが終わってから", self.reply())
+        Path(self.art).unlink()
+        self.assertIsNone(self.send("別案"))
+        self.assertEqual(self.reply(), "資料絵を選び直してください。")
+
+    def test_ordinary_requests_are_still_sent_as_written(self):
+        self.make("wan22", WALK, self.art)
+        for text in ("別案の衣装を着た女の人が歩く", "作り直した家の前で手を振る", "再生成された森が広がる"):
+            with self.subTest(text=text):
+                request = self.send(text)
+                self.finish()
+                self.assertEqual((request.prompt, request.seed), (text, self.w.instructions.seed.value()))
+
+
+if __name__ == "__main__":
+    unittest.main()
