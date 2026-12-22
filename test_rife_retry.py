@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest.mock import patch
@@ -151,6 +152,39 @@ class LimitTest(_SourceTest):
             generate_ai.main(dict(engine="rife_check"))
             generate_ai.main(dict(engine="rife_check", optional=True))   # SD-Turbo
         self.assertEqual(asked, [True, True, False])
+
+
+class JoinLimitTest(_SourceTest):
+    """問い合わせのスレッドを待つ時間を、こちらで区切っていること（返事をしない配布元で、作成を止めない）。
+
+    返事をする配布元で動かし、join に渡した上限の値を見る。区切りを外しても、試験は止まらずに落ちる。
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.limits = []
+        joined = threading.Thread.join
+        def join(thread, timeout=None):
+            self.limits.append(timeout)
+            return joined(thread, timeout)
+        patcher = patch.object(threading.Thread, "join", join)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_wait_for_the_answer_is_limited(self):
+        self._hub(200)
+        key_motion.model_path()
+        self.assertEqual(self.limits, [key_motion.PROBE_SECONDS])
+
+    def test_patient_wait_is_limited_to_the_downloader_limit(self):
+        self._hub(200)
+        key_motion.model_path(patient=True)
+        self.assertEqual(self.limits, [10])
+
+    def test_second_ask_is_limited_too(self):
+        self._hub(503, 200)
+        key_motion.model_path()
+        self.assertEqual(self.limits, [key_motion.PROBE_SECONDS] * 2)
 
 
 if __name__ == "__main__":
