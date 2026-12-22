@@ -125,7 +125,9 @@ class LengthTest(unittest.TestCase):
         for brief, seconds in (("30秒", 30), ("1分30秒", 90), ("2分半", 150), ("1.5分", 90), ("約20秒", 20), ("長さは45秒", 45),
                                ("一分半", 90), ("十秒間", 10), ("九十秒", 90), ("二分三十秒", 150), ("百二十秒くらい", 120),
                                ("五秒で作って", 5), ("１分３０秒", 90), ("猫が歩く。15秒", 15), ("十五秒ほど", 15), ("6秒", 6),
-                               ("10秒でも20秒でもよい", 10), ("最後まで10秒の動画", 10)):
+                               ("10秒でも20秒でもよい", 10), ("最後まで10秒の動画", 10),
+                               # 算用数字の分に漢数字の秒が続くときは、秒だけを長さとして読まない
+                               ("1分三十秒", 60), ("2分三十秒", 120)):
             with self.subTest(brief):
                 self.assertEqual(duration(brief), seconds)
 
@@ -216,6 +218,49 @@ class ViewTest(unittest.TestCase):
         view.table.item(0, 1).setText("歩く")
         box.setValue(8)
         self.assertEqual(box.value(), 8)
+
+    def test_changing_a_length_does_not_read_the_reference_again(self):
+        """資料絵が大きいと、長さの欄を 1 つ動かすたびに場面の数だけ読み直すことになり、画面が止まる。"""
+        picture = self.folder/"資料絵.png"
+        picture.write_bytes(b"picture" * 1000)
+        shots = tuple(Shot(f"歩く{n}", seconds=5) for n in range(6))
+        story = Story("旅", shots, engine="vace", reference=picture.name, mood="なし", voice=False)
+        path = self.folder/"旅.story.json"
+        story.save(path)
+        reads = []
+        original = Path.read_bytes
+
+        def counted(file):
+            if file.name == picture.name:
+                reads.append(file)
+            return original(file)
+
+        with patch.object(Path, "read_bytes", counted):
+            view = self.open_story(path)
+            box = view.table.cellWidget(0, 3)
+            for seconds in (4, 3, 4, 5):
+                box.setValue(seconds)
+        self.assertLessEqual(len(reads), 1)
+
+    def test_replaced_reference_is_a_different_scene(self):
+        """指紋を覚えていても、資料絵を差し替えたら、前の絵で作った映像を使わない。大きさが同じ絵でも見分ける。"""
+        picture = self.folder/"資料絵.png"
+        picture.write_bytes(b"first!")
+        os.utime(picture, ns=(10**18, 10**18))
+        story = Story("旅", (Shot("歩く", seconds=5),), engine="vace", reference=picture.name)
+        first = visual_path(story, story.shots[0], self.folder)
+        self.assertEqual(visual_path(story, story.shots[0], self.folder), first)
+        picture.write_bytes(b"second")
+        os.utime(picture, ns=(2 * 10**18, 2 * 10**18))
+        second = visual_path(story, story.shots[0], self.folder)
+        self.assertNotEqual(second, first)
+        # 元の絵に戻せば、元の映像の名前に戻る
+        picture.write_bytes(b"first!")
+        os.utime(picture, ns=(3 * 10**18, 3 * 10**18))
+        self.assertEqual(visual_path(story, story.shots[0], self.folder), first)
+        # 資料絵が無くなったら、どちらの映像とも別の名前にする
+        picture.unlink()
+        self.assertNotIn(visual_path(story, story.shots[0], self.folder), (first, second))
 
     def test_length_notice_goes_away_when_it_no_longer_applies(self):
         """「場面 N が長すぎます」は、生成方式を戻したとき、長さを直したときに消す。"""
