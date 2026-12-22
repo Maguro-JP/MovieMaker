@@ -28,9 +28,12 @@ from moviemaker.project import load_project
 
 @unittest.skipIf(Editor is None, "Desktop UI requires PySide6")
 class EditorCase(unittest.TestCase):
+    app = None
+
     @classmethod
     def setUpClass(cls):
-        cls.app = create_application()
+        # アプリの見た目は 1 回だけ当てる（当て直すたびに、前の試験の窓の数だけ時間が掛かる）。
+        EditorCase.app = EditorCase.app or create_application()
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
