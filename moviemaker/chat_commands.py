@@ -164,6 +164,18 @@ def edit_range(movie,row,command):
 # 回り先を間違えたときのために、入口のチャットは下の 2 つの案内を出す。
 NEW_VIDEO_NOTICE = "新しい動画として作ります。前の動画を直すときは、「編集」と送ってから指示してください。"
 LOOSE_EDIT_NOTICE = "新しい動画を作るときは、「生成: 」に続けて指示を送ってください。"
+# 「生成: 」は、新しい動画と決めて送る印。絵の内容ではないので、作成に渡す文からは外す（残すと、英訳に混ざる）
+GENERATE_MARK = re.compile(r"^\s*生成\s*[:：]\s*")
+EMPTY_GENERATE_NOTICE = "「生成: 」に続けて、作りたい動画の内容を書いてください。例: 生成: 夕暮れの海岸に白い波が打ち寄せる"
+
+
+def without_generate_mark(text):
+    """文の頭の「生成: 」を外して返す。印だけで内容が無いときは、何を書けばよいかを伝える。"""
+    content, marked = GENERATE_MARK.subn("", text, count=1)
+    if marked and not content.strip():
+        raise ValueError(EMPTY_GENERATE_NOTICE)
+    return content
+
 
 # 編集の指示の核になる語。1 つも無い文は編集にしない（助詞や数字だけでできた文を、編集にしないため）。
 _EDIT_CORE = (

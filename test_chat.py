@@ -420,6 +420,39 @@ class ChatTests(unittest.TestCase):
             start.assert_called_once()
             self.assertEqual([m["content"] for m in self.editor.conversation.entries[1:]],[notice])
 
+    def test_generate_mark_is_not_sent_as_the_picture(self):
+        """「生成: 」は、新しい動画と決めて送る印。絵の内容として英訳に回さない。"""
+        from moviemaker.chat_video import video_prompt
+        scene = "夕暮れの海岸に白い波が打ち寄せる"
+        for name in ("last_video", "artwork"):
+            self.addCleanup(setattr, self.editor, name, getattr(self.editor, name))
+        self.editor.last_video = "examples/idle/03-fox.png"
+        self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan"))
+        for text in ("生成: " + scene, "生成：" + scene, "生成:" + scene):
+            with self.subTest(text=text), patch.object(self.editor, "start_instruction") as start:
+                self.editor.conversation.entries.clear()
+                self.editor.chat.input.setPlainText(text)
+                self.editor.chat.send()
+                start.assert_called_once()
+                request = start.call_args[0][0]
+                self.assertEqual((request.seconds, request.prompt), video_prompt(scene, 5))
+        # 印だけで内容が無いときは、作成を始めずに、何を書けばよいかを返す
+        for text in ("生成:", "生成： "):
+            with self.subTest(text=text), patch.object(self.editor, "start_instruction") as start:
+                self.editor.conversation.entries.clear()
+                self.editor.chat.input.setPlainText(text)
+                self.editor.chat.send()
+                start.assert_not_called()
+                self.assertIn("「生成: 」に続けて", self.editor.conversation.entries[-1]["content"])
+        # 資料絵から作る生成モデルにも、印を外した文を渡す
+        self.editor.artwork = "examples/idle/03-fox.png"
+        with patch.object(self.editor, "video_backend", return_value=("vace", "")), \
+                patch.object(self.editor, "create_from_art", return_value="") as create:
+            self.editor.conversation.entries.clear()
+            self.editor.chat.input.setPlainText("生成：" + scene)
+            self.editor.chat.send()
+            create.assert_called_once_with(scene)
+
     def test_edit_with_other_words_says_how_to_generate(self):
         notice = "新しい動画を作るときは、「生成: 」に続けて指示を送ってください。"
         self.editor.last_video = "examples/idle/03-fox.png"
