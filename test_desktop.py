@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from moviemaker.desktop import Editor, create_application
+    from moviemaker.instruction import Request
     from PySide6.QtCore import Qt, QSettings
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QDialog, QFileDialog, QListWidget, QMessageBox, QPushButton
@@ -773,6 +774,113 @@ class TestDesktop(unittest.TestCase):
         self.assertFalse(self.w.export_button.isEnabled())
         with self.assertRaisesRegex(ValueError, "2 枚以上"):
             load_project(dest)
+
+    def _create_simple_video(self, name="作成.mp4", prompt="海辺で緑のボールが跳ねる"):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        dest = str(self.root / name)
+        self.w.start_instruction(Request(prompt, None, 1, 8, dest, seed=73))
+        self._wait_for(lambda: self.w._instruction_job is None)
+        self.assertEqual(self.w._instruction_result, (dest, "", False))
+        return dest
+
+    def _reopen(self, path):
+        other = Editor()
+        self.addCleanup(lambda: (setattr(other, "dirty", False), other.close()))
+        other.show()
+        other.load_from(path)
+        self.app.processEvents()
+        return other
+
+    def test_created_video_and_its_request_survive_save_and_reopen(self):
+        video = self._create_simple_video()
+        self.assertTrue(self.w.dirty)
+        self.assertIn("*", self.w.windowTitle())
+        dest = str(self.root / "作品.json")
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(dest, "")):
+            self.assertTrue(self.w.save_project())
+        self.assertFalse(self.w.dirty)
+
+        other = self._reopen(dest)
+        self.assertEqual(other.last_video, video)
+        self.assertEqual(other.last_request, self.w.last_request)
+        self.assertFalse(other._created_preview.isNull())
+        self.assertFalse(other.preview.pixmap().isNull())
+        self.assertFalse(other.start_actions.isVisible())
+        self.assertIn("作成.mp4", other.chat.title.text())
+        self.assertFalse(other.dirty)
+
+        # 新規にしたら、前の作品の動画を次の保存へ持ち込まない。
+        other.new_project()
+        self.assertEqual(other.last_video, "")
+        self.assertFalse(hasattr(other, "last_request"))
+        self.assertTrue(other.start_actions.isVisible())
+
+    def test_missing_video_is_reported_and_its_request_is_kept(self):
+        video = self._create_simple_video()
+        dest = str(self.root / "作品.json")
+        self.w.save_to(dest)
+        os.remove(video)
+        other = self._reopen(dest)
+        self.assertEqual(other.last_video, "")
+        self.assertTrue(other._created_preview.isNull())
+        self.assertIn("見つかりません", other.statusBar().currentMessage())
+        self.assertIn(video, other.statusBar().currentMessage())
+        # 動画の無い間に保存し直しても、場所と指示は失わない。
+        other.save_to(dest)
+        saved = load_project(dest, allow_incomplete=True)
+        self.assertEqual(saved.last_video, video)
+        self.assertEqual(saved.last_request["prompt"], "海辺で緑のボールが跳ねる")
+
+    def test_portrait_plan_is_restored_with_the_request(self):
+        from moviemaker.motion_plan import MotionPlan
+        video = self.root / "待機.mp4"
+        video.touch()
+        self.w.last_video = str(video)
+        self.w.last_request = Request(
+            "待機", None, 4, 24, str(video), engine="portrait", reference=self.paths[0],
+            plan=MotionPlan("0" * 64, (1, 2, 3, 4), 1, True, 4))
+        dest = str(self.root / "待機.json")
+        self.w.save_to(dest)
+        other = self._reopen(dest)
+        self.assertEqual(other.last_request, self.w.last_request)
+        self.assertEqual(other.artwork, self.paths[0])
+
+    def test_unregistered_model_folder_is_not_restored(self):
+        video = self.root / "動画.mp4"
+        video.touch()
+        self.w.last_video = str(video)
+        self.w.last_request = Request("海", None, 4, 24, str(video), engine="wan",
+                                      model_path="/somewhere/model", model_profile="wan21-diffusers")
+        dest = str(self.root / "動画.json")
+        self.w.save_to(dest)
+        request = self._reopen(dest).last_request
+        self.assertEqual((request.model_path, request.model_profile), ("", ""))
+
+    def test_unusable_request_and_unknown_items_do_not_block_opening(self):
+        video = self.root / "動画.mp4"
+        video.touch()
+        dest = self.root / "後の版.json"
+        dest.write_text(json.dumps({
+            "frames": [Path(self.paths[0]).name], "fps": 24, "segments": [],
+            "last_video": video.name, "last_request": {"prompt": 5}, "future": 1,
+        }), encoding="utf-8")
+        other = self._reopen(str(dest))
+        self.assertEqual(other.paths, self.paths[:1])
+        self.assertEqual(other.last_video, str(video))
+        self.assertFalse(hasattr(other, "last_request"))
+        self.assertIn("future", other.statusBar().currentMessage())
+        self.assertIn("指示", other.statusBar().currentMessage())
+
+    def test_empty_project_is_not_reported_as_saved(self):
+        dest = self.root / "空.json"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(dest), "")) as dialog:
+            self.assertFalse(self.w.save_project())
+        dialog.assert_not_called()
+        self.assertFalse(dest.exists())
+        self.assertIn("保存する内容がありません", self.w.statusBar().currentMessage())
 
     def _wait_for(self, check):
         deadline = time.monotonic() + 12

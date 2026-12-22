@@ -13,6 +13,10 @@
 frames はプロジェクトファイルからの相対パスでも書ける。segments を
 省略した区間は既定（1.0 秒・inbetween）。大きさは frames の実寸から
 決まるため、ここには持たない（CLI 側で読み取る）。
+
+編集画面は、最後に作った動画があるときだけ次の 2 つを足す（どちらも任意）:
+  "last_video": 動画のパス
+  "last_request": その動画の指示（指示文・方式・秒数・シードなど）
 """
 from __future__ import annotations
 
@@ -26,6 +30,8 @@ from .pipeline import TRANSITIONS
 DEFAULT_FPS = 24
 DEFAULT_SECONDS = 1.0
 DEFAULT_TRANSITION = "inbetween"
+KNOWN_ITEMS = ("frames", "fps", "segments", "last_video", "last_request")
+REQUEST_PATHS = ("source", "reference")  # last_request の中で画像の場所を表す項目
 
 
 @dataclass
@@ -39,6 +45,10 @@ class Project:
     frame_paths: list[str]  # プロジェクトファイルの場所で解決した絶対パス
     fps: int = DEFAULT_FPS
     segments: list[Segment] = field(default_factory=list)
+    # 以下は編集内容ではないため、「編集が変わったか」の比較には含めない。
+    last_video: str = field(default="", compare=False)
+    last_request: dict | None = field(default=None, compare=False)
+    ignored: list[str] = field(default_factory=list, compare=False)  # 読み飛ばした項目の名前
 
     @property
     def segment_seconds(self) -> list[float]:
@@ -55,6 +65,7 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
     形式の誤り・存在しないフレーム・不正な数値は、理由つきの
     ValueError にする（黙って既定に落としたりしない）。
     編集画面だけは allow_incomplete で 0〜1 枚の編集中作品を再開できる。
+    このときは後の版が足した項目があっても開き、名前を ignored で返す。
     """
     if not os.path.isfile(path):
         raise ValueError(f"プロジェクトが見つかりません: {path}")
@@ -77,11 +88,11 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
         ) from exc
     if not isinstance(data, dict):
         raise ValueError("プロジェクトは JSON のオブジェクトで書いてください")
-    unknown = sorted(set(data) - {"frames", "fps", "segments"})
-    if unknown:
+    ignored = sorted(set(data) - set(KNOWN_ITEMS))
+    if ignored and not allow_incomplete:
         raise ValueError(
-            f"プロジェクトに分からない項目があります: {', '.join(unknown)}"
-            "（使えるのは frames / fps / segments です）")
+            f"プロジェクトに分からない項目があります: {', '.join(ignored)}"
+            f"（使えるのは {' / '.join(KNOWN_ITEMS)} です）")
 
     base = os.path.dirname(os.path.abspath(path))
     raw_frames = data.get("frames")
@@ -137,4 +148,19 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
                     f"区間 {i + 1} の transition が分かりません: {how!r}"
                     f"（使えるのは {' / '.join(TRANSITIONS)} です）")
             segments.append(Segment(float(sec), how))
-    return Project(frame_paths, fps, segments)
+
+    # 動画が今あるかは調べない。無くても編集内容は使えるため、扱いは呼ぶ側が決める。
+    last_video = data.get("last_video", "")
+    if not isinstance(last_video, str):
+        raise ValueError("last_video は動画のパスで指定してください")
+    last_request = data.get("last_request")
+    if last_request is not None:
+        if not isinstance(last_request, dict):
+            raise ValueError("last_request はオブジェクトで指定してください")
+        last_request = dict(last_request)
+        for key in REQUEST_PATHS:
+            if last_request.get(key) and isinstance(last_request[key], str):
+                last_request[key] = os.path.normpath(os.path.join(base, last_request[key]))
+    return Project(frame_paths, fps, segments,
+                   os.path.normpath(os.path.join(base, last_video)) if last_video else "",
+                   last_request, ignored)

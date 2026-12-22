@@ -186,9 +186,16 @@ class SaveAsTest(unittest.TestCase):
         self.w = Editor(settings=QSettings(str(self.root / "e.ini"), QSettings.Format.IniFormat))
         self.addCleanup(lambda: (setattr(self.w, "dirty", False), self.w.close()))
 
+    def _add_frame(self):
+        from moviemaker.pngcodec import write_png
+        path = self.root / "frame.png"
+        write_png(str(path), 4, 4, bytes(48))
+        self.w.add_frames([str(path)])
+
     def test_save_as_writes_new_file_and_switches_target(self):
         from unittest import mock
         first, second = self.root / "a.json", self.root / "b"
+        self._add_frame()  # 空のプロジェクトは保存しないため、1 枚入れておく。
         self.w.save_to(str(first))
         with mock.patch("moviemaker.desktop.QFileDialog.getSaveFileName",
                         return_value=(str(second), "")) as dialog:
@@ -200,6 +207,7 @@ class SaveAsTest(unittest.TestCase):
     def test_save_as_cancel_keeps_target(self):
         from unittest import mock
         first = self.root / "a.json"
+        self._add_frame()
         self.w.save_to(str(first))
         with mock.patch("moviemaker.desktop.QFileDialog.getSaveFileName", return_value=("", "")):
             self.assertFalse(self.w.save_project_as())

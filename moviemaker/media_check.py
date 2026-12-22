@@ -20,6 +20,21 @@ def require_decodable_video(path):
         raise ValueError("作成した動画を再生できないため保存しませんでした。")
 
 
+def first_frame_png(path):
+    """サムネイル用に最初の 1 枚を PNG で返す。読めないときは空を返す。"""
+    try:
+        result = subprocess.run(
+            [find_ffmpeg(), "-nostdin", "-v", "error", "-i", str(path),
+             "-map", "0:v:0", "-an", "-frames:v", "1",
+             "-f", "image2pipe", "-c:v", "png", "pipe:1"],
+            capture_output=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return b""
+    return result.stdout if result.returncode == 0 else b""
+
+
 def clipping_warning(path):
     """Warn about a sharp increase in clipped channels, never reject a creative decision."""
     try:
