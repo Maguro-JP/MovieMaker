@@ -1075,7 +1075,7 @@ class Editor(QMainWindow):
         remake = (t.startswith(("再生成","別案","作り直し")) and not self.artwork
                   and hasattr(self,"last_request") and not self.last_request.reference)
         if not edit and not remake and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
-            content = without_generate_mark(raw)
+            content = without_generate_mark(raw, mode)
             if not self.artwork:
                 self.choose_art()
             if self.artwork:

@@ -307,10 +307,11 @@ class Studio(QDialog):
         作成は入口のチャットの役目なので、編集画面を閉じてから文を渡す。閉じると失われる編集があるときと、
         入口が作成に進めないときは、閉じずに、次にすることを返す（保存の確認の窓を、頼まれていないのに出さないため）。"""
         from .chat_commands import without_generate_mark, STUDIO_GENERATE_NOTICE, UNSAVED_EDIT_NOTICE
-        without_generate_mark(raw)  # 印だけの文は、何を書けばよいかの案内になる
+        owner = self.parent()
+        engine = owner.video_backend()[0] if hasattr(owner, "video_backend") else ""
+        without_generate_mark(raw, engine)  # 印だけの文は、何を書けばよいかの案内になる
         if self.movie != self.saved:
             return UNSAVED_EDIT_NOTICE + STUDIO_GENERATE_NOTICE
-        owner = self.parent()
         if not getattr(owner, "can_generate_from_studio", lambda: False)():
             return STUDIO_GENERATE_NOTICE
         self.reject()

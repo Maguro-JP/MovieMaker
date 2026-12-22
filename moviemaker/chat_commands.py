@@ -250,14 +250,19 @@ GENERATE_MARK = re.compile(r"^\s*生成\s*[:：]\s*")
 # 編集画面の「制作チャット」に印の付いた文が届いたのに、編集画面を閉じて作成に渡せないときの案内。
 STUDIO_GENERATE_NOTICE = "新しい動画を作るときは、編集画面を閉じてから、チャットに「生成: 」に続けて指示を送ってください。"
 UNSAVED_EDIT_NOTICE = "保存していない編集があるため、編集画面は開いたままにしています。"
+# 印だけの文に返す案内。例文は、そのまま送ると、選んでいる生成モデルで作成が始まる文にする。
 EMPTY_GENERATE_NOTICE = "「生成: 」に続けて、作りたい動画の内容を書いてください。例: 生成: 夕暮れの海岸に白い波が打ち寄せる"
+# 立ち絵の待機は、情景の文では作れない。資料絵の動きの頼み方を例にする。
+EMPTY_PORTRAIT_NOTICE = "「生成: 」に続けて、立ち絵の動きを書いてください。例: 生成: 微笑んで右を見る"
 
 
-def without_generate_mark(text):
-    """文の頭の「生成: 」を外して返す。印だけで内容が無いときは、何を書けばよいかを伝える。"""
+def without_generate_mark(text, engine=""):
+    """文の頭の「生成: 」を外して返す。印だけで内容が無いときは、何を書けばよいかを伝える。
+
+    engine は選んでいる生成モデル。案内の例文を選ぶのに使う。"""
     content, marked = GENERATE_MARK.subn("", text, count=1)
     if marked and not content.strip():
-        raise ValueError(EMPTY_GENERATE_NOTICE)
+        raise ValueError(EMPTY_PORTRAIT_NOTICE if engine == "portrait" else EMPTY_GENERATE_NOTICE)
     return content
 
 

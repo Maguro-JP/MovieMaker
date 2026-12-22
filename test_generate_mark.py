@@ -107,6 +107,16 @@ class StudioChatTests(GenerateMarkCase):
                 self.assertEqual(len(self.replies()), 1)
                 self.assertIn("「生成: 」に続けて", self.replies()[0])
 
+    def test_mark_alone_in_the_studio_shows_the_example_for_the_engine(self):
+        s = self.studio()
+        for engine, example in (("wan", "例: 生成: 夕暮れの海岸に白い波が打ち寄せる"), ("portrait", "例: 生成: 微笑んで右を見る")):
+            with self.subTest(engine=engine):
+                self.choose(engine)
+                self.send(s, "生成:")
+                self.assertEqual(len(self.replies()), 1)
+                self.assertTrue(self.replies()[0].endswith(example), self.replies()[0])
+        self.assertTrue(s.isVisible())
+
     def test_studio_stays_open_when_the_entry_cannot_start(self):
         notice = "新しい動画を作るときは、編集画面を閉じてから、チャットに「生成: 」に続けて指示を送ってください。"
         s = self.studio()
@@ -214,6 +224,45 @@ class EntryChatTests(GenerateMarkCase):
                     requests = self.started(text)
                     self.assertEqual([r.prompt for r in requests], [SCENE])
                     self.assertEqual(self.sent(), [text])
+
+    def test_example_in_the_notice_starts_a_video_with_every_engine(self):
+        """印だけの文に返す例文は、選んでいる生成モデルで、そのまま送ると作成が始まる。"""
+        import re
+        from moviemaker.chat_video import sample
+        engines = [self.editor.video_mode.itemData(i) for i in range(self.editor.video_mode.count())]
+        self.assertEqual(sorted(engines), ["ltx", "portrait", "vace", "wan", "wan22"])
+        self.addCleanup(setattr, self.editor, "artwork", "")
+        for engine in engines:
+            for mark in ("生成:", "生成： "):
+                with self.subTest(engine=engine, mark=mark), patch.object(self.editor, "start_instruction") as start:
+                    self.choose(engine)
+                    self.editor.artwork = "" if engine == "wan" else str(sample())
+                    self.send(mark)
+                    start.assert_not_called()
+                    self.assertEqual(len(self.replies()), 1)
+                    example = re.search(r"例: (生成: .+)$", self.replies()[0])
+                    self.assertIsNotNone(example, self.replies()[0])
+                    self.send(example[1])
+                    start.assert_called_once()
+                    self.assertEqual(start.call_args[0][0].engine, engine)
+                    self.assertEqual(self.replies(), [])
+
+    def test_mark_alone_does_not_open_the_picture_dialog(self):
+        """資料絵から作る生成モデルで資料絵が無くても、印だけの文では、資料絵を選ぶ窓を開かない。"""
+        self.editor.artwork = ""
+        for engine in ("wan22", "vace", "ltx", "portrait"):
+            with self.subTest(engine=engine), patch.object(self.editor, "start_instruction") as start, \
+                    patch("moviemaker.desktop.QFileDialog.getOpenFileName", return_value=("", "")) as picker:
+                self.choose(engine)
+                self.send("生成:")
+                picker.assert_not_called()
+                start.assert_not_called()
+                self.assertEqual(len(self.replies()), 1)
+                self.assertIn("「生成: 」に続けて", self.replies()[0])
+                # 内容のある文では、今までどおり、資料絵を選ぶ窓を開く
+                self.send("生成: " + SCENE)
+                picker.assert_called_once()
+                self.assertEqual(self.replies(), ["資料絵を選んでから送信してください。"])
 
     def test_request_from_the_instruction_tab_is_still_listed(self):
         """チャットから送っていない依頼（「指示」タブ）は、今までどおり、依頼の文を並べる。"""
