@@ -86,7 +86,18 @@ def _pick_color(instruction: str, default: tuple[int, int, int]) -> tuple[int, i
 _CHANGE = "。変更："
 _COLOR_WORD = "(?:" + "|".join(_COLORS) + ")"
 # 「赤を青に」「夜から夕方に」の「赤」「夜」は、変える前の言葉なので読まない。
-_OLD_WORD = r"(?:色|い)?(?:を|から|(?:では?|じゃ)なく|は?やめ)"
+_OLD_WORD = r"(?:色|い)?(?:%s|から|(?:では?|じゃ)なく|は?やめ)"
+_OLD_COLOR = _COLOR_WORD + _OLD_WORD % "を"
+# 形と背景の「を」は、後ろに変えた先の言葉が続くとき（「四角をボールに」「夜を昼に」）と
+# 「をやめ」だけが、変える前の言葉。「黒い四角を左向きに」「雪を降らせて」は、その形と背景にする指示。
+_SHAPE = "(?:四角|しかく|ボール|丸)"
+_OLD_SHAPE = _SHAPE + _OLD_WORD % f"を(?=やめ|.*{_SHAPE})"
+_SCENE = "(?:夜|夕(?:方|暮れ|焼け|日)?|雪|海|昼)"
+# 「海を背景に」「夜を舞台に」「雪を降らせて」は、後ろに別の背景の言葉があっても、その背景にする指示。
+_OLD_SCENE = _SCENE + _OLD_WORD % f"を(?!背景|舞台|バック|降ら|積も)(?=やめ|.*(?:{_SCENE}|青空|晴れ))"
+# 向きの言葉。「から」が付くと出発する側、それ以外は進む先。
+# 「右側の雲」は場所、「左右に」は両方向なので、向きとして読まない。
+_TURN = "(?<![右左])([右左])(?:(?:側|方向)?(から)|向き|側(?!の)|方向|[へに])"
 # 「青空」「白い雪」「空を赤く」の色は背景の色で、主役の色ではない。
 _BACKDROP = "(?:空|海|雪|雲|夜|夕|背景|地面)"
 _BACKDROP_COLOR = (f"{_COLOR_WORD}(?:色の|い|の)?{_BACKDROP}"
@@ -109,20 +120,21 @@ def read_scene(instruction: str) -> tuple:
     right_to_left = "右から左" in base
     square = "四角" in base or "しかく" in base
     for change in changes:
-        words = re.sub(f"(?:夜|夕(?:方|暮れ|焼け|日)?|雪|海|昼){_OLD_WORD}", "", change)
+        words = re.sub(_OLD_SCENE, "", change, flags=re.S)
         backdrop = next((w for w in ("夜", "夕", "雪", "海") if w in words),
                         "昼" if re.search("昼|青空|晴れ", words) else backdrop)
         words = re.sub(_BACKDROP_COLOR, "", change)
-        words = re.sub(_COLOR_WORD + _OLD_WORD, "", words)
+        words = re.sub(_OLD_COLOR, "", words)
         named = re.findall(_COLOR_WORD, words)
         if named:
             color = _COLORS[named[-1]]
-        turns = re.findall("右から|左から|右向き|左向き|右[へに]|左[へに]", change)
+        turns = re.findall(_TURN, change)
         if turns:
-            right_to_left = turns[-1] in ("右から", "左向き", "左へ", "左に")
+            side, leaving = turns[-1]
+            right_to_left = (side == "右") == bool(leaving)
         elif re.search("逆|反対", change):
             right_to_left = not right_to_left
-        words = re.sub(f"(?:四角|しかく|ボール|丸){_OLD_WORD}", "", change)
+        words = re.sub(_OLD_SHAPE, "", change, flags=re.S)
         if "四角" in words or "しかく" in words:
             square = True
         elif "ボール" in words or "丸" in words:

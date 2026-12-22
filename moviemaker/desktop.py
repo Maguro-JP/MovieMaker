@@ -212,6 +212,15 @@ def _downloaded_video_folder(engine):
     return str(root)
 
 
+def _model_label(engine, model_path, model_profile):
+    """「作成中」の行と作成履歴に出すモデルの名前。
+
+    取得済みの公式モデルの保存先は、最後のフォルダー名が版を表す英数字なので、方式の名前を出す。
+    利用者が登録したフォルダーは、どれを使ったか見分けられるように、フォルダーの名前を出す。
+    """
+    return Path(model_path).stem if model_path and not model_profile else engine
+
+
 class Editor(QMainWindow):
     _LAYOUT_KEY = "workspace/docks-v1"
     _LAYOUT_VERSION = 1
@@ -1502,7 +1511,7 @@ class Editor(QMainWindow):
         for entry in self._history_records:
             filename = Path(entry["path"]).name
             short = " ".join(entry["prompt"].split())[:56]
-            model = Path(entry.get("model_path") or "").stem or entry.get("engine","")
+            model = _model_label(entry.get("engine",""), entry.get("model_path"), entry.get("model_profile"))
             item = QListWidgetItem(f"{filename}  ·  {model}  {short}" if model else f"{filename}  ·  {short}")
             item.setToolTip(entry["prompt"] + "\n" + entry["path"])
             self.history_list.addItem(item)
@@ -1581,7 +1590,7 @@ class Editor(QMainWindow):
         already_sent = self.conversation.entries and self.conversation.entries[-1]==dict(role="user",content=req.prompt)
         if not already_sent and req.engine!="portrait":
             self.conversation.post(req.prompt,"user")
-        model = Path(req.model_path).stem if req.model_path else req.engine
+        model = _model_label(req.engine, req.model_path, req.model_profile)
         self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}")
         self._instruction_job = InstructionJob(req, self)
         if req.engine in ("wan","vace","wan22","ltx"):
@@ -1683,6 +1692,8 @@ class Editor(QMainWindow):
         elif path:
             remember_video(self._settings, path)
             entry = {"path": path, "prompt": prompt,"model_path":job.request.model_path,"reference":job.request.reference}
+            if job.request.model_profile:
+                entry["model_profile"] = job.request.model_profile
             if job.request.engine != "simple":
                 for key in ("engine", "seconds", "fps", "size", "motion", "density", "crf", "seed"):
                     entry[key] = getattr(job.request, key)

@@ -691,6 +691,37 @@ class TestDesktop(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "同梱"):
             require_bundled_ffmpeg(self.root, runner)
 
+    def _finish_fake_job(self, req):
+        """ワーカーを動かさずに、作成の開始から完了までの画面の処理を通す。"""
+        with patch("moviemaker.desktop.InstructionJob", side_effect=lambda req, _: MagicMock(request=req)), \
+                patch("moviemaker.getting_started.needs_setup", return_value=False):
+            self.w.start_instruction(req)
+        self.w._instruction_result = (req.destination, "", False)
+        with patch.object(self.w, "_show_playback"), \
+                patch.object(self.w, "_preview_dialog", MagicMock()):
+            self.w._instruction_finished()
+
+    def test_downloaded_model_is_named_by_its_method_not_by_its_snapshot_folder(self):
+        from moviemaker.instruction import Request
+        snapshot = self.root / "models--Wan-AI" / "snapshots" / ("0123456789abcdef" * 3)[:40]
+        own = self.root / "my-wan-folder"
+        for path, profile, name in ((snapshot, "wan21-diffusers", "wan"), (own, "", "my-wan-folder")):
+            with self.subTest(profile=profile):
+                dest = self.root / f"{name}.mp4"
+                dest.write_bytes(b"video")
+                req = Request("波が打ち寄せる", None, 4, 16, str(dest), size=(640, 360), engine="wan",
+                              model_path=str(path), model_profile=profile)
+                self._finish_fake_job(req)
+                started = [e["content"] for e in self.w.conversation.entries
+                           if e["content"].startswith("作成中")][-1]
+                self.assertEqual(started, f"作成中  {name}  4秒  シード {req.seed}")
+                self.assertEqual(self.w.history_list.item(0).text(),
+                                 f"{dest.name}  ·  {name}  波が打ち寄せる")
+                reopened = Editor()
+                self.addCleanup(reopened.close)
+                self.assertEqual(reopened.history_list.item(0).text(),
+                                 f"{dest.name}  ·  {name}  波が打ち寄せる")
+
     def test_stop_instruction_keeps_previous_file(self):
         from moviemaker.instruction import Request
         from moviemaker.pipeline import Stage
