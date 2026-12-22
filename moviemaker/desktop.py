@@ -124,6 +124,16 @@ REQUEST_ENGINES = ("simple", "turbo", "wan", "wan22", "ltx", "vace", "portrait")
 MAX_REQUEST_SIDE = 4096
 
 
+# 画像の拡張子。ffmpeg は画像からも 1 枚取り出せるので、動画かどうかを拡張子でも見分ける。
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff")
+
+
+def _readable_picture(path):
+    """資料絵として読める画像かを、大きさだけを読んで確かめる（大きなファイルの全体は読まない）。"""
+    reader = QImageReader(path)
+    return reader.canRead() and reader.size().isValid()
+
+
 def _ffmpeg_found():
     try:
         find_ffmpeg()
@@ -1360,9 +1370,10 @@ class Editor(QMainWindow):
                 self._lost_video = project.last_video
                 notes.append(self._file_note("作成した動画が見つかりません", project.last_video))
             else:
-                png = first_frame_png(project.last_video)
+                picture = project.last_video.lower().endswith(IMAGE_SUFFIXES)
+                png = b"" if picture else first_frame_png(project.last_video)
                 # 1 枚も取り出せないファイルは、動画として扱わない（ffmpeg が無く確かめられないときは通す）。
-                if png or not _ffmpeg_found():
+                if not picture and (png or not _ffmpeg_found()):
                     self.last_video = project.last_video
                     self._created_preview.loadFromData(png)
                 else:
@@ -1375,11 +1386,13 @@ class Editor(QMainWindow):
                 if note:
                     notes.append(note)
             elif project.last_illustration:
-                if os.path.isfile(project.last_illustration):
-                    self.last_illustration = project.last_illustration
-                else:
+                if not os.path.isfile(project.last_illustration):
                     self._lost_art = (project.last_illustration, project.last_video)
                     notes.append(self._file_note("資料絵が見つかりません", project.last_illustration))
+                elif _readable_picture(project.last_illustration):
+                    self.last_illustration = project.last_illustration
+                else:
+                    notes.append(self._file_note("資料絵を読み込めません", project.last_illustration))
         self.chat.refresh()
         if notes:
             self._show_open_notes(notes)
@@ -1436,12 +1449,15 @@ class Editor(QMainWindow):
         request = replace(request, model_path=request.model_path if known else "",
                           model_profile=self._model_profile(request.engine, request.model_path) if known else "")
         self.last_request = request
-        # 資料絵のファイルが無いときは選択に入れない。場所は指示に残るので、保存し直しても失わない。
-        art = request.reference if os.path.isfile(request.reference) else ""
+        # 資料絵のファイルが無い・画像として読めないときは選択に入れない。場所は指示に残るので、保存し直しても失わない。
+        found = os.path.isfile(request.reference)
+        art = request.reference if found and _readable_picture(request.reference) else ""
         self.last_illustration = self.artwork = art
         self.art_button.setText("資料絵  "+Path(self.artwork).name if self.artwork else "＋ 資料絵を選ぶ")
         self.video_draft = request if request.engine in ("wan22", "ltx", "vace") else None
-        return None if art == request.reference else self._file_note("資料絵が見つかりません", request.reference)
+        if art == request.reference:
+            return None
+        return self._file_note("資料絵を読み込めません" if found else "資料絵が見つかりません", request.reference)
 
     def _snapshot(self):
         return (self.paths.copy(), [Segment(x.seconds, x.transition) for x in self.segments],

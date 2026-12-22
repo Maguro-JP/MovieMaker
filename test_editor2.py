@@ -536,5 +536,74 @@ class OpenNoticeTest(EditorCase):
         self.assertTrue(message.startswith("作成した動画が見つかりません: 長い長い"), message[:40])
 
 
+class PlaceCheckTest(EditorCase):
+    """手で書き換えたプロジェクトの場所が、動画・資料絵として読める物だけを受け入れる。"""
+
+    REQUEST = {"prompt": "海", "source": None, "seconds": 4, "fps": 24, "size": [640, 360], "crf": 18,
+               "engine": "vace", "seed": 41, "motion": 0.55, "density": 4, "anchor": False, "plan": None,
+               "reference": "", "model_path": "", "model_profile": "", "stabilize": False}
+
+    def _open(self, **items):
+        dest = self.root / "手書き.json"
+        dest.write_text(json.dumps({"frames": [], "fps": 24, "segments": [], **items}, ensure_ascii=False),
+                        encoding="utf-8")
+        self.w.load_from(str(dest))
+        self.app.processEvents()
+        boxes = [box for box in self.w.findChildren(QMessageBox) if box.isVisible()]
+        notice = self.w.statusBar().currentMessage() + "".join(box.text() for box in boxes)
+        for box in boxes:
+            box.close()
+        return notice
+
+    def _video(self):
+        """動画として読めるファイル。この試験は ffmpeg の有無に頼らないよう、中身の確認を通す。"""
+        video = self.root / "動画.mp4"
+        video.touch()
+        self.enterContext(patch("moviemaker.desktop.first_frame_png", return_value=b""))
+        self.enterContext(patch("moviemaker.desktop._ffmpeg_found", return_value=False))
+        return video
+
+    def test_picture_is_not_taken_as_the_created_video(self):
+        for name in ("絵.png", "絵.JPG", "絵.webp"):
+            with self.subTest(name=name):
+                shutil.copy(self.frames[0], self.root / name)
+                notice = self._open(last_video=name)
+                self.assertEqual(self.w.last_video, "")
+                self.assertTrue(self.w._created_preview.isNull())
+                self.assertIn(f"作成した動画を読み込めません: {name}", notice)
+
+    def test_file_that_is_not_a_picture_is_not_taken_as_reference_art(self):
+        video = self._video()
+        text = self.root / "メモ.png"
+        text.write_text("絵ではありません", encoding="utf-8")
+        notice = self._open(last_video=video.name, last_illustration=text.name)
+        self.assertEqual((self.w.last_video, self.w.last_illustration), (str(video), ""))
+        self.assertIn("資料絵を読み込めません: メモ.png", notice)
+
+        notice = self._open(last_video=video.name, last_request={**self.REQUEST, "reference": text.name})
+        self.assertEqual((self.w.artwork, self.w.last_illustration), ("", ""))
+        self.assertEqual(self.w.art_button.text(), "＋ 資料絵を選ぶ")
+        self.assertIn("資料絵を読み込めません: メモ.png", notice)
+
+    def test_real_picture_is_still_taken_as_reference_art(self):
+        video = self._video()
+        self.assertNotIn("資料絵", self._open(last_video=video.name, last_illustration=Path(self.frames[0]).name))
+        self.assertEqual(self.w.last_illustration, self.frames[0])
+        self._open(last_video=video.name, last_request={**self.REQUEST, "reference": Path(self.frames[1]).name})
+        self.assertEqual(self.w.artwork, self.frames[1])
+
+    def test_reference_art_is_checked_without_reading_the_whole_file(self):
+        """大きさだけを読む。とても大きいファイルを指されても、全体を読み込まない。"""
+        video = self._video()
+        big = self.root / "大きい.png"
+        with open(big, "wb") as handle:
+            handle.truncate(3 * 1024 ** 3)  # 中身の無い 3 GB（ディスクは使わない）
+        started = time.monotonic()
+        notice = self._open(last_video=video.name, last_illustration=big.name)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(self.w.last_illustration, "")
+        self.assertIn("資料絵を読み込めません: 大きい.png", notice)
+
+
 if __name__ == "__main__":
     unittest.main()
