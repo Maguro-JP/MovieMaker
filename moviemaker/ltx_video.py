@@ -37,6 +37,27 @@ def variant_097(folder):
     return "distilled" if any("distill" in name.lower() for name in names) else "dev"
 
 
+def steps_097(variant):
+    """0.9.7 系の設定のステップ数。timesteps を渡す設定では、その長さで決まる。"""
+    preset = PRESETS_097[variant]
+    return len(preset["timesteps"]) if "timesteps" in preset else preset["num_inference_steps"]
+
+
+def registration_note(folder):
+    """0.9.7 系のフォルダーを登録したときに添える文。それ以外のフォルダーでは空。
+
+    設定を取り違えても、作成が始まるまで気づけないので、登録の時点で、どちらの設定で使うかと、
+    名前で見分けていることを伝える。
+    """
+    variant = variant_097(folder)
+    if variant is None:
+        return ""
+    other = ("dev の重みを使うときは、名前に distilled が入っていないフォルダーを選んでください。" if variant == "distilled"
+             else "distilled の重みを使うときは、名前に distilled を入れたフォルダーを選んでください。")
+    return (f"LTX-Video 0.9.7 {variant} の設定（{steps_097(variant)} ステップ）で使います。"
+            f"dev と distilled は、フォルダーの名前に distilled が入っているかで見分けます。{other}")
+
+
 def inputs(image, config):
     if not config.get("anchor"):
         return {"image": image}

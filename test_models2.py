@@ -141,6 +141,46 @@ class RefusedRenameTextTest(unittest.TestCase):
                 self.download()
 
 
+class LtxRegistrationNoteTest(unittest.TestCase):
+    """LTX-Video 0.9.7 を登録したときに添える、どちらの設定で使うかの文。"""
+
+    def folder(self, name, pipeline="LTXConditionPipeline"):
+        root = Path(self.enterContext(TemporaryDirectory())) / name
+        root.mkdir()
+        (root / "model_index.json").write_text(json.dumps(dict(_class_name=pipeline)))
+        return root
+
+    def test_dev_folder_tells_the_setting_and_how_distilled_is_told_apart(self):
+        from moviemaker.ltx_video import registration_note
+        for name in ("LTX-Video-0.9.7-dev", "ltx097"):
+            with self.subTest(name=name):
+                note = registration_note(self.folder(name))
+                self.assertIn("0.9.7 dev の設定（30 ステップ）で使います。", note)
+                self.assertIn("フォルダーの名前に distilled が入っているか", note)
+                self.assertIn("distilled の重みを使うときは、名前に distilled を入れたフォルダー", note)
+
+    def test_distilled_folder_tells_the_setting_and_how_dev_is_told_apart(self):
+        from moviemaker.ltx_video import registration_note
+        note = registration_note(self.folder("LTX-Video-0.9.7-distilled"))
+        self.assertIn("0.9.7 distilled の設定（8 ステップ）で使います。", note)
+        self.assertIn("フォルダーの名前に distilled が入っているか", note)
+        self.assertIn("dev の重みを使うときは、名前に distilled が入っていないフォルダー", note)
+
+    def test_other_ltx_folders_get_no_note(self):
+        from moviemaker.ltx_video import registration_note
+        for pipeline in ("LTXPipeline", "LTXImageToVideoPipeline"):
+            self.assertEqual(registration_note(self.folder("LTX-Video-0.9.5-distilled", pipeline)), "")
+        self.assertEqual(registration_note(Path(self.enterContext(TemporaryDirectory())) / "none"), "")
+
+    def test_note_and_the_worker_agree_on_the_steps(self):
+        from moviemaker import ltx_video
+        for name, variant in (("LTX-Video-0.9.7-dev", "dev"), ("LTX-Video-0.9.7-distilled", "distilled")):
+            root = self.folder(name)
+            self.assertEqual(ltx_video.variant_097(root), variant)
+            self.assertIn(f"{ltx_video.steps_097(variant)} ステップ", ltx_video.registration_note(root))
+        self.assertEqual((ltx_video.steps_097("dev"), ltx_video.steps_097("distilled")), (30, 8))
+
+
 class EmptyWeightBesideTest(unittest.TestCase):
     """登録で断るのは、生成のときに読み込む重みが空のときだけ。横にある空のファイルでは断らない。"""
     STEMS = {"transformer": "diffusion_pytorch_model", "vae": "diffusion_pytorch_model", "text_encoder": "model"}
