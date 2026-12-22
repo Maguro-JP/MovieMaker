@@ -48,6 +48,55 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(m.clips[0],c)
         self.assertEqual(len(edit_movie(m,1,"2秒で分割")[0].clips),3)
 
+    def test_number_with_direction_changes_by_that_amount(self):
+        # 数のあとに上げ下げの語が続く文は、今の値からその分だけ動かす。
+        movie = Movie((Clip("a.mp4",5000,5000,True,volume=80,brightness=20),))
+        def edited(text):
+            return edit_movie(movie,0,text)[0].clips[0]
+        for text,key,expected in (
+                ("音量を20%下げて","volume",60),
+                ("音量を20下げる","volume",60),
+                ("音量を20%だけ下げて","volume",60),
+                ("明るさを10上げて","brightness",30),
+                ("明るさを+10上げて","brightness",30),
+                ("彩度を30%上げる","saturation",130),
+                ("コントラストを5強く","contrast",105),
+                ("コントラストを5弱く","contrast",95)):
+            with self.subTest(text):
+                self.assertEqual(getattr(edited(text),key),expected)
+        both = edited("音量を20%下げて、明るさを50に")
+        self.assertEqual((both.volume,both.brightness),(60,50))
+        # 上げ下げの語が無い文と、「〜に」「〜まで」で行き先を示す文は、その値にする。
+        for text,key,expected in (
+                ("音量を20%に","volume",20),
+                ("音量を20%にして","volume",20),
+                ("音量20","volume",20),
+                ("音量を20%に下げて","volume",20),
+                ("音量を20%まで下げて","volume",20),
+                ("明るさ:-10","brightness",-10),
+                ("明るさを+10","brightness",10)):
+            with self.subTest(text):
+                self.assertEqual(getattr(edited(text),key),expected)
+        # 数の無い言い方は、決まった幅で動かす。
+        self.assertEqual(edited("音量を上げて").volume,90)
+        self.assertEqual(edited("明るさを下げて").brightness,10)
+        # 動かした先が範囲を出るときは、変更せずに知らせる。
+        with self.assertRaisesRegex(ValueError,"音量は 0〜200"):
+            edited("音量を90下げて")
+        with self.assertRaisesRegex(ValueError,"明るさは -100〜100"):
+            edited("明るさを90上げて")
+
+    def test_reply_shows_the_value_after_a_relative_change(self):
+        s = Studio(self.settings,self.editor)
+        self.addCleanup(s.deleteLater)
+        s.add_paths(["examples/idle/03-fox.png"])
+        s.open_chat()
+        self.assertEqual(studio_command(s,"明るさを10上げて"),"1番  明るさ 10%")
+        self.assertEqual(studio_command(s,"明るさを 10 上げて"),"1番  明るさ 20%")
+        self.assertEqual(s.current().brightness,20)
+        self.assertEqual(studio_command(s,"彩度を30%下げて"),"1番  彩度 70%")
+        self.assertEqual(s.current().saturation,70)
+
     def test_chat_ui(self):
         s = Studio(self.settings,self.editor)
         self.addCleanup(s.deleteLater)

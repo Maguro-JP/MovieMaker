@@ -69,7 +69,11 @@ def edit_clip(c, text):
         changes.update(brightness=0,contrast=100,saturation=100,denoise=False)
     for label,key,lo,hi in (("明るさ","brightness",-100,100),("彩度","saturation",0,200),
                             ("コントラスト","contrast",0,200),("音量","volume",0,200)):
-        if raw := match(label+r"(?:を|は|:|に|だけ)*([+-]?\d+)",text):
+        # A number directly followed by an up/down word is an amount to move by, not a value to set.
+        if step := re.search(label+r"(?:を|は|:|に|だけ)*[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?(上げ|下げ|強く|弱く)",text):
+            amount = int(step.group(1)) if step.group(2) in ("上げ","強く") else -int(step.group(1))
+            changes[key] = bounded(getattr(c,key)+amount,lo,hi,label)
+        elif raw := match(label+r"(?:を|は|:|に|だけ)*([+-]?\d+)",text):
             changes[key] = bounded(int(raw),lo,hi,label)
         elif m := match(label+"(?:を|だけ)*(上げ|下げ|強く|弱く)",text):
             changes[key] = bounded(getattr(c,key)+(10 if m in ("上げ","強く") else -10),lo,hi,label)
