@@ -365,6 +365,42 @@ class StoryTest(unittest.TestCase):
                 self.assertIn("\n1,", raw)
 
     @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
+    def test_only_formats_mp4_cannot_hold_are_converted(self):
+        """mp4 に入る形式は写すだけにする。変換は場面の秒数ぶんの符号化で、大きい素材では十数秒かかる。"""
+        from moviemaker.cutting import run_ffmpeg
+        cases = (
+            ("vp9.webm", ("-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p"), "copy"),
+            ("mjpeg.mov", ("-c:v", "mjpeg", "-pix_fmt", "yuvj420p"), "copy"),
+            ("mpeg4.mp4", ("-c:v", "mpeg4",), "copy"),
+            ("h264.mp4", ("-c:v", "libx264", "-pix_fmt", "yuv420p"), "copy"),
+            ("vp8.webm", ("-c:v", "libvpx", "-pix_fmt", "yuv420p"), "libx264"),
+            ("theora.mkv", ("-c:v", "libtheora", "-pix_fmt", "yuv420p"), "libx264"),
+        )
+        calls = []
+        def spy(args, *rest):
+            calls.append(args)
+            return run_ffmpeg(args, *rest)
+        for name, codec, expected in cases:
+            calls.clear()
+            with self.subTest(name), patch("moviemaker.story.worker", silent_worker), \
+                    patch("moviemaker.story.run_ffmpeg", spy):
+                source = self.make_source(name, codec)
+                story = Story("test", (Shot("a", seconds=1, source=str(source)),), mood="なし", voice=False)
+                output = produce(story, self.folder/source.stem, lambda: None, lambda _: None)
+                self.assertTrue(output.is_file())
+                mux, = calls
+                self.assertEqual(mux[mux.index("-c:v") + 1], expected)
+
+    @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
+    def test_one_pixel_replacement_can_be_exported(self):
+        for name, codec, size in (("dot.mov", ("-c:v", "mjpeg", "-pix_fmt", "yuvj420p"), "1x1"),
+                                  ("line.mkv", ("-c:v", "ffv1"), "1x16"), ("bar.mkv", ("-c:v", "ffv1"), "16x1")):
+            with self.subTest(name), patch("moviemaker.story.worker", silent_worker):
+                source = self.make_source(name, codec, size)
+                story = Story("test", (Shot("a", seconds=1, source=str(source)),), mood="なし", voice=False)
+                self.assertTrue(produce(story, self.folder/source.stem, lambda: None, lambda _: None).is_file())
+
+    @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
     def test_replacement_without_video_stops_before_generating(self):
         audio = self.folder/"音声だけ.mp4"
         ffmpeg("-f", "lavfi", "-i", "sine=duration=0.5", "-c:a", "aac", audio)

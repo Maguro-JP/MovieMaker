@@ -23,6 +23,8 @@ MOODS = ("幻想的", "静か", "軽快", "なし")
 ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
 # 1 場面の長さの上限。Wan 2.1 系は 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
 SCENE_LIMITS = {"wan": 5, "vace": 5, "vace_cpu": 5}
+# 差し替え素材のうち、写すだけで mp4 に入る映像の形式。ほかの形式（VP8、ProRes、Theora など）は H.264 に変換する。
+MP4_VIDEO = ("h264", "hevc", "vp9", "av1", "mpeg4", "mjpeg", "mpeg2video", "mpeg1video", "png", "jpeg2000")
 SAMPLE = "雨の降る東京を舞台に、黒猫が路地裏を歩き、最後に少女と出会う30秒のアニメを作って。幻想的な雰囲気で、BGMと効果音も付けて。"
 
 
@@ -466,10 +468,10 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
         progress(f"映像と音声を同期中  {i+1} / {len(sources)}")
         path = assets/f"clip-{key(str(src),src.stat().st_mtime_ns,sound.name,shot.seconds)}.mp4"
         if not path.exists():
-            # mp4 に入らない形式（VP8、ProRes など）があるため、H.264 / HEVC 以外は H.264 に変換する。
-            # yuv420p は奇数の寸法を扱えないので、偶数にそろえる
-            video = (["-c:v", "copy"] if codecs.get(i, "h264") in ("h264", "hevc") else
-                     ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264",
+            # 変換は場面の秒数ぶんの符号化で時間がかかるので、mp4 に入らない形式だけにする。
+            # yuv420p は奇数の寸法を扱えないので、偶数にそろえる。1 px の辺は 2 px にする
+            video = (["-c:v", "copy"] if codecs.get(i, "h264") in MP4_VIDEO else
+                     ["-vf", r"scale=max(2\,trunc(iw/2)*2):max(2\,trunc(ih/2)*2)", "-c:v", "libx264",
                       "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p"])
             def mux(tmp):
                 args = ["-stream_loop", "-1", "-i", str(src), "-i", str(sound),
