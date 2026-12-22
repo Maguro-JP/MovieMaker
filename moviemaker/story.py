@@ -254,17 +254,13 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     # 差し替え素材は、時間のかかる生成を始める前に確かめる
     codecs = {i: source_codec(visual(story, shot, folder, check, progress))
               for i, shot in enumerate(story.shots) if shot.source and selected in (None, i)}
-    sources = []
-    for i, shot in enumerate(story.shots):
-        if selected is not None and selected != i:
-            continue
+    if selected is not None:
         check()
-        progress(f"場面 {i+1} / {len(story.shots)}")
-        src = visual(story, shot, folder, check, progress)
-        ready(i, str(src))
-        if selected is not None:
-            return src
-        sources.append(src)
+        progress(f"場面 {selected+1} / {len(story.shots)}")
+        src = visual(story, story.shots[selected], folder, check, progress)
+        ready(selected, str(src))
+        return src
+    # 台詞の長さは合成して初めて分かる。時間のかかる映像より先に確かめる
     check()
     total = sum(s.seconds for s in story.shots)
     score = assets/f"music-{key(story.mood,total)}.wav" if story.mood != "なし" else None
@@ -272,7 +268,8 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     materials = []
     for i, shot in enumerate(story.shots):
         voice = shot.words if story.voice else ""
-        path = assets/f"voice-{key(voice,shot.fx,shot.seconds)}.wav"
+        # "speed" は話速で長さを合わせる方式の印。波形を縮めた以前の音声を再利用しない
+        path = assets/f"voice-{key(voice,shot.fx,shot.seconds,*(['speed'] if voice else []))}.wav"
         tracks.append(path)
         if not path.is_file():
             materials.append(dict(index=i+1, path=str(path), seconds=shot.seconds, voice=voice, fx=shot.fx))
@@ -286,6 +283,13 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
             check()
             for file in Path(temp).glob("*.wav"):
                 file.replace(assets/file.name)
+    sources = []
+    for i, shot in enumerate(story.shots):
+        check()
+        progress(f"場面 {i+1} / {len(story.shots)}")
+        src = visual(story, shot, folder, check, progress)
+        ready(i, str(src))
+        sources.append(src)
     clips = []
     for i, (shot, src, sound) in enumerate(zip(story.shots, sources, tracks)):
         check()

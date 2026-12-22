@@ -87,6 +87,29 @@ class StoryTest(unittest.TestCase):
             self.assertNotEqual(a[1],b[1])
             self.assertTrue(a[1].exists())
 
+    def test_narration_is_checked_before_visuals(self):
+        story = Story("旅", (Shot("東京", "長い台詞", 1),))
+        called = []
+        def worker(config, check, progress):
+            called.append("音声")
+            raise ValueError("場面 1 の読み上げが長すぎます。")
+        with patch("moviemaker.story.worker", worker), \
+                patch("moviemaker.story.visual", lambda *_: called.append("映像") or self.folder):
+            with self.assertRaisesRegex(ValueError, "場面 1"):
+                produce(story, self.folder, lambda: None, lambda _: None)
+        self.assertEqual(called, ["音声"])
+
+    def test_old_sped_up_narration_is_not_reused(self):
+        from moviemaker.story import key
+        shot = Shot("東京", "長い台詞", 1)
+        (self.folder/"素材").mkdir()
+        (self.folder/"素材"/f"voice-{key(shot.words, shot.fx, shot.seconds)}.wav").write_bytes(b"old")
+        with patch("moviemaker.story.worker", side_effect=RuntimeError("合成")) as worker, \
+                patch("moviemaker.story.visual", return_value=self.folder):
+            with self.assertRaisesRegex(RuntimeError, "合成"):
+                produce(Story("旅", (shot,), mood="なし"), self.folder, lambda: None, lambda _: None)
+        self.assertEqual(len(worker.call_args.args[0]["items"]), 1)
+
     def test_story_roundtrip_and_invalid_duration(self):
         story = Story(SAMPLE,(Shot("夜"),))
         path = self.folder/"短編.story.json"
