@@ -117,6 +117,19 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(list(self.cache.rglob("*.part")), [])
         self.assertEqual(legacy.read_bytes(), b"untouched")
 
+    def test_refusal_names_the_file_and_says_to_move_it(self):
+        # 同じ名前のファイルが別のフォルダーにもあるので、保存先から見た場所で伝える。
+        # 利用者が置いたファイルかもしれないので、消すのではなく、移すよう案内する。
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b"x" * len(self.fixture))
+        with self.assertRaises(m.ModelStoreError) as caught:
+            self.download()
+        message = str(caught.exception)
+        self.assertIn(self.target.relative_to(self.root).as_posix(), message)
+        self.assertIn("外へ移してから", message)
+        for word in ("削除", "消して"):
+            self.assertNotIn(word, message)
+
     def test_concurrent_arrival_is_not_replaced(self):
         @contextmanager
         def competing(_):

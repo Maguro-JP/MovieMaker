@@ -34,6 +34,18 @@ def sample(pipe, image, prompt, count, seed, stage):
     return frames
 
 
+def enable_tiling(vae):
+    """Wan 用の VAE（AutoencoderKLWan）をタイルに分けて処理させ、メモリーを節約する。分けると落ちる VAE では何もしない。
+
+    config の patch_size で見分けるので、ほかの種類の VAE には使わない（LTX-Video の VAE は、patch_size があってもタイル処理が通る）。
+    """
+    # Wan 2.2 用の VAE（config に patch_size がある物）は、requirements-ai.txt で固定している
+    # diffusers のタイル処理が patch への畳み込みと展開を通さないため、有効にすると encode も
+    # decode も例外になる。メモリーの節約より、生成が始まることを優先する。
+    if getattr(vae.config, "patch_size", None) is None:
+        vae.enable_tiling()
+
+
 def infer(config, image, stage, translate):
     import torch
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
@@ -51,7 +63,7 @@ def infer(config, image, stage, translate):
     pipe = WanImageToVideoPipeline.from_pretrained(local or MODEL,vae=vae,torch_dtype=torch.bfloat16,
                                                    use_safetensors=True,expand_timesteps=True,**options)
     pipe.enable_model_cpu_offload()
-    pipe.vae.enable_tiling()
+    enable_tiling(pipe.vae)
     pipe.set_progress_bar_config(disable=True)
     return sample(pipe,condition(image,tuple(config["size"])),prompt,
                   config["count"],config["seed"],stage)

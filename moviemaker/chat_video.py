@@ -12,37 +12,68 @@ def sample():
     return Path(__file__).resolve().parents[1]/"examples"/"idle"/"03-fox.png"
 
 
+# 数は 6 桁まで、区切りのあとの空白は 20 文字までで区切って読む。区切らないと、数字や改行の長い並びに、
+# 文字数の 2 乗の時間が掛かり、チャットが止まる。
+_DIGITS = r"\d{1,6}"
+_FPS = re.compile(r"(" + _DIGITS + r"(?:\." + _DIGITS + r")?)\s*(?:fps|コマ毎秒)", re.I)
+
+
+def _cut_number(text, match):
+    """6 桁を超える数の、後ろの桁だけを読んだか。その数は、どの上限も超えているので通さない。"""
+    start = match.start(1)
+    return start > 0 and text[start].isdigit() and text[start-1].isdigit()
+
+
 def output_fps(text, default=60):
-    rates = re.findall(r"(\d+(?:\.\d+)?)\s*(?:fps|コマ毎秒)",text,re.I)
+    rates = list(_FPS.finditer(text))
     if not rates:
         return default
-    rate = float(rates[-1])
-    if rate not in (24,30,48,60,120):
+    rate = float(rates[-1][1])
+    if rate not in (24,30,48,60,120) or _cut_number(text, rates[-1]):
         raise ValueError("出力は24、30、48、60、120 fpsから指定してください。")
     return int(rate)
 
 
 # Strip only a standalone duration at an edge, not prose such as "hold for 2 seconds".
-_DURATION = r"((?:[-−－]\s*)?\d+(?:[.．]\d+)?)"
+_DURATION = r"((?:[-−－]\s*)?" + _DIGITS + r"(?:[.．]" + _DIGITS + r")?)"
 _CONTROL = _DURATION + r"[ \t]*(?:秒|secs?\b|seconds?\b)"
 _SEPARATOR = r"[。．.!！:：,、，;；\n]"
 _DURATION_FIRST = re.compile(r"^\s*" + _CONTROL + r"[ \t]*" + _SEPARATOR + r"\s*", re.I)
-_DURATION_LAST = re.compile(r"(?<!\d)" + _SEPARATOR + r"\s*" + _CONTROL + r"[ \t]*[。.!！]?\s*$", re.I)
+_DURATION_LAST = re.compile(r"(?<!\d)" + _SEPARATOR + r"\s{0,20}" + _CONTROL + r"[ \t]*[。.!！]?\s*$", re.I)
+_DURATION_ANYWHERE = re.compile(_DURATION + r"\s*秒")
 
 
 def video_prompt(text, limit):
     edge = _DURATION_FIRST.match(text) or _DURATION_LAST.search(text)
-    legacy = re.search(_DURATION + r"\s*秒", text)
+    legacy = _DURATION_ANYWHERE.search(text)
     if edge and legacy and legacy.start(1) < edge.start(1):
         edge = None
     amount = edge or legacy
     value = amount[1] if amount else "4"
+    if amount and _cut_number(text, amount):
+        raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
     if "." in value or "．" in value:
         raise ValueError("秒数は整数で指定してください。")
     if value.startswith(("-", "−", "－")) or not 1 <= int(value) <= limit:
         raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
     prompt = (text[:edge.start()] + text[edge.end():]).strip() if edge else text
     return int(value), prompt or text
+
+
+def shrink_notice(req):
+    """LTX-Video の上限に合わせて資料絵を縮める依頼なら、利用者に知らせる 1 行を返す。"""
+    if req.engine != "ltx":
+        return ""
+    from PySide6.QtGui import QImageReader
+    from .ltx_input import oversize, shrunk_size
+    reader = QImageReader(str(req.reference))
+    reader.setAutoTransform(True)
+    image = reader.read()
+    width, height = image.width(), image.height()
+    if image.isNull() or not oversize(width, height):
+        return ""
+    w, h = shrunk_size(width, height, req.size)
+    return f"資料絵（{width}×{height}）は LTX-Video の上限を超えるため、縦横比を保って {w}×{h} に縮小して使います。"
 
 
 def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
@@ -75,7 +106,7 @@ def request(reference,text,output,previous=None,wan=False,*,engine=None,model_pa
         plan = replace(plan,breeze=45)
     from .chat import normalized
     prompt = normalized(text)
-    if re.search(r"\d+\.\d+秒",prompt):
+    if re.search(r"\d\.\d+秒",prompt):
         raise ValueError("秒数は整数で指定してください。")
     try:
         plan = acting(plan,prompt)

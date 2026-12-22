@@ -7,7 +7,8 @@ import unittest
 from email.parser import BytesParser
 from email.policy import default
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from moviemaker import generate_ai
 from moviemaker.drawing_worker import draw
 
 try:
@@ -87,3 +88,27 @@ class DrawingTest(unittest.TestCase):
                 self.assertEqual(im.getpixel((0,0)),(i*30,10,10))
         meta=json.loads((self.root/"request.json").read_text(encoding="utf8"))
         self.assertEqual((meta["columns"],meta["rows"]),(3,2))
+
+    def test_local_translates_whole_prompt_once(self):
+        """設定の語だけの文（4秒）があっても失敗せず、翻訳モデルの読み込みは 1 回で済む。"""
+        self.cfg.update(provider="local",prompt="手を振る。4秒\nうなずく 4秒")
+        english = {"手を振る":"Wave a hand","うなずく":"Nod"}
+        received, prompts = [], []
+        def translate(text):
+            # 句の切り方と設定の語の除き方は本物を使い、モデルの推論だけを差し替える。
+            received.append(text)
+            clauses = generate_ai.content_clauses(text)
+            result = generate_ai.join_clauses([english[c] for c in clauses])
+            if not result:
+                raise ValueError("翻訳できませんでした。英語の指示を試してください。")
+            return result
+        def pipe(prompt,image,**_):
+            prompts.append(prompt)
+            frame = Image.new("RGB",image.size,(len(prompts)*30,10,10))
+            return MagicMock(images=[frame])
+        with patch.dict("sys.modules",torch=MagicMock()):
+            draw(self.cfg,lambda *_:None,translate,lambda image_input:(pipe,"cpu",None))
+        self.assertEqual(received,[self.cfg["prompt"]])
+        self.assertEqual(len(prompts),4)
+        for text in prompts:
+            self.assertTrue(text.endswith("same character and clothing, Wave a hand, Nod"),text)

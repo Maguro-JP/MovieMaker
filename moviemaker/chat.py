@@ -63,7 +63,7 @@ class Conversation(QObject):
             self.pending = None
             from . import debuglog
             debuglog.write("相談の起動失敗", self.process.errorString())
-            self.post("相談用の Python を起動できませんでした。ヘルプメニューの「はじめに・使い方…」から GPU の準備をもう一度行ってください。原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
+            self.post("相談用の Python を起動できませんでした。ヘルプメニューの「はじめに・使い方…」から AI の準備をもう一度行ってください。原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
 
     def finish(self, code, status):
         pending,self.pending = self.pending,None
@@ -96,7 +96,7 @@ def chat_failure_message(stderr):
     """相談の子プロセスが失敗したときの案内を、標準エラーの内容から選ぶ。"""
     if "ModuleNotFoundError" in stderr:
         return ("相談に使う部品が AI 環境に入っていません。ヘルプメニューの「はじめに・使い方…」から"
-                "GPU の準備をもう一度行ってください。" + _LOG_HINT)
+                "AI の準備をもう一度行ってください。" + _LOG_HINT)
     if any(mark in stderr for mark in _NETWORK_MARKS):
         return ("相談用のモデルをダウンロードできませんでした。インターネットにつながっているかを確かめてから、"
                 "もう一度送ってください。" + _LOG_HINT)

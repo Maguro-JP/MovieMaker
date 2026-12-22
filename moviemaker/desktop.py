@@ -192,6 +192,35 @@ _MANAGED_VIDEO_PROFILES = {
 }
 
 
+def _downloaded_video_folder(engine):
+    """取得の画面でそろえた公式モデルの保存先。無い、または足りないときは空文字。
+
+    空文字なら、ワーカーはこれまでどおり Hub の ID で読み込む。環境変数で
+    モデルのフォルダーを指定しているときは、その指定を優先する。
+    """
+    from importlib import import_module
+    from .local_video import ENV_KEYS
+    name = {"wan": "wan21", "ltx": "ltx", "wan22": "wan22", "vace": "vace"}.get(engine)
+    if name is None or os.environ.get(ENV_KEYS[engine]):
+        return ""
+    store = import_module(f"{__package__}.{name}_model_store")
+    try:
+        root = store.snapshot_root()
+        store.require_complete(root)
+    except (OSError, RuntimeError):
+        return ""
+    return str(root)
+
+
+def _model_label(engine, model_path, model_profile):
+    """「作成中」の行と作成履歴に出すモデルの名前。
+
+    取得済みの公式モデルの保存先は、最後のフォルダー名が版を表す英数字なので、方式の名前を出す。
+    利用者が登録したフォルダーは、どれを使ったか見分けられるように、フォルダーの名前を出す。
+    """
+    return Path(model_path).stem if model_path and not model_profile else engine
+
+
 class Editor(QMainWindow):
     _LAYOUT_KEY = "workspace/docks-v1"
     _LAYOUT_VERSION = 1
@@ -841,11 +870,15 @@ class Editor(QMainWindow):
 
     def _model_profile(self, engine, path):
         profile, setting = _MANAGED_VIDEO_PROFILES.get(engine, ("", None))
+        if path and self.video_mode.currentData() == engine:
+            return profile  # 最初からある項目にパスが付くのは、取得済みの保存先を使うときだけ。
         return profile if setting and path in self._settings.value(setting, [], type=list) else ""
 
     def video_backend(self):
         mode = self.video_mode.currentData()
-        return self.video_folders.get(mode,(mode,""))
+        if mode in self.video_folders:
+            return self.video_folders[mode]
+        return mode, _downloaded_video_folder(mode)
 
     def choose_art(self):
         if self._instruction_job:
@@ -906,6 +939,7 @@ class Editor(QMainWindow):
 
     def chat_command(self, raw):
         from .chat import normalized
+        from .chat_commands import edit_reading, has_edit_word, without_generate_mark, LOOSE_EDIT_NOTICE, NEW_VIDEO_NOTICE
         t = normalized(raw)
         if self._instruction_job:
             if t in ("停止","中止","止めて"):
@@ -924,27 +958,36 @@ class Editor(QMainWindow):
         mode,model_path = self.video_backend()
         if self.video_draft and t in ("再生成","同じ依頼で生成","同じ条件で生成","モデルを替えて再生成"):
             return self.retry_video()
-        edit = t in ("試写","再生","編集","動画編集") or any(
-            w in t for w in ("字幕","カット","分割","音量","明るさ","彩度","補正","書き出し","続き","つなぎ","倍速","間を生成","明るく","暗く"))
+        reading = edit_reading(raw)
+        edit = bool(reading)
         if t in ("試写","再生","編集","動画編集") and not self.last_video:
             raise ValueError("先に動画を生成するか取り込んでください。")
         if mode!="portrait" and (not self.last_video or t.startswith(("生成:","動画生成","動画を作","生成して"))):
             edit = False
         if not edit and self.job is not None:
             raise ValueError("プレビュー・書き出しが終わってから生成してください。")
+        # 編集の言葉が入った文を新しい動画として作り始めるときは、前の動画の直し方を返事にする。
+        # 編集のつもりの文が生成に回っても、利用者が気付いて言い直せる。新しい動画と決めて送った文には出さない。
+        chosen = t.startswith(("生成:","動画生成","動画を作","生成して","再生成","別案","作り直し"))
+        notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and has_edit_word(t) else ""
         if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
             from .chat_video import output_fps, video_prompt
-            seconds, prompt = video_prompt(raw, 5)
-            self.start_instruction(Request(prompt,None,seconds,output_fps(raw,self._video_fps()),save_suggestion(self._settings),
+            content = without_generate_mark(raw)
+            seconds, prompt = video_prompt(content, 5)
+            self.start_instruction(Request(prompt,None,seconds,output_fps(content,self._video_fps()),save_suggestion(self._settings),
                                            size=(640,360),engine="wan",model_path=model_path,
                                            model_profile=self._model_profile(mode, model_path),
                                            stabilize=self.stabilize.isChecked()))
-            return ""
-        if not edit and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
+            return notice
+        # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
+        remake = (t.startswith(("再生成","別案","作り直し")) and not self.artwork
+                  and hasattr(self,"last_request") and not self.last_request.reference)
+        if not edit and not remake and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
+            content = without_generate_mark(raw)
             if not self.artwork:
                 self.choose_art()
             if self.artwork:
-                return self.create_from_art(raw)
+                return self.create_from_art(content) or notice
             return "資料絵を選んでから送信してください。"
         if t.startswith(("再生成","別案","作り直し")):
             from dataclasses import replace
@@ -953,10 +996,22 @@ class Editor(QMainWindow):
                 raise ValueError("まず「指示」から作成してください。")
             req = self.last_request
             change = raw.lstrip()[3:].lstrip(" ：:") if t.startswith("再生成") else raw.lstrip()[2 if t.startswith("別案") else 4:].lstrip(" ：:")
+            prompt = req.prompt+("。"+change if change else "")
+            if req.engine=="simple":
+                from .provider import apply_change, read_scene
+                prompt = apply_change(req.prompt,change)
+                if req.source:
+                    return ("元絵を使う簡易アニメは、指示を変えても同じ動画になるため、作成していません。"
+                            "元絵や長さは「指示」タブで変えられます。")
+                if read_scene(prompt)==read_scene(req.prompt):
+                    return ("このままでは前と同じ動画になるため、作成していません。\n"
+                            "簡易アニメで変えられるのは、色（赤・青・緑・黄・ピンク・オレンジ・紫・黒・白）、"
+                            "向き（左へ・右へ）、背景（昼・夕方・夜・雪・海）、形（ボール・四角）です。\n"
+                            "例：「再生成 ボールを青にして左へ」")
             path,_ = QFileDialog.getSaveFileName(self,"別案を保存","別案.mp4","MP4 (*.mp4)")
             if path:
                 self.start_instruction(replace(req,destination=selected_mp4(path),
-                    prompt=req.prompt+("。"+change if change else ""),seed=(req.seed+1)%2147483648))
+                    prompt=prompt,seed=(req.seed+1)%2147483648))
             return ""
         if not self.last_video:
             raise ValueError("「動画を追加」で素材を取り込むか、最初の依頼から作成してください。")
@@ -979,8 +1034,15 @@ class Editor(QMainWindow):
         if t in ("試写","再生"):
             self._show_playback(self.last_video,temporary=False)
         else:
-            self.open_studio(paths=[self.last_video],chat=True,command="" if t in ("編集","動画編集") else raw)
+            # 一覧に無い語が残ったまま編集として読んだ文は、編集の返事のあとに、新しい動画の作り方を足す。
+            note = {"note":LOOSE_EDIT_NOTICE} if reading == "loose" else {}
+            self.open_studio(paths=[self.last_video],chat=True,command="" if t in ("編集","動画編集") else raw,**note)
         return ""
+
+    def _setup_declined(self, text):
+        """AI の準備を始めなかった・終わらなかったときに、作成していない理由をチャットに残す。"""
+        self._show_editor_tab(2)
+        self.conversation.post(text)
 
     def start_idle_request(self, request, reference):
         self._show_editor_tab(2)
@@ -1008,13 +1070,13 @@ class Editor(QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
-    def open_studio(self, _checked=False, *, paths=(), chat=False, command=""):
+    def open_studio(self, _checked=False, *, paths=(), chat=False, command="", note=""):
         from .studio import Studio
         dialog = Studio(self._settings, self)
         if paths:
             dialog.add_paths(paths)
         if chat:
-            QTimer.singleShot(0,lambda:dialog.open_chat(command))
+            QTimer.singleShot(0,lambda:dialog.open_chat(command,note))
         dialog.exec()
         dialog.deleteLater()
 
@@ -1458,7 +1520,7 @@ class Editor(QMainWindow):
         for entry in self._history_records:
             filename = Path(entry["path"]).name
             short = " ".join(entry["prompt"].split())[:56]
-            model = Path(entry.get("model_path") or "").stem or entry.get("engine","")
+            model = _model_label(entry.get("engine",""), entry.get("model_path"), entry.get("model_profile"))
             item = QListWidgetItem(f"{filename}  ·  {model}  {short}" if model else f"{filename}  ·  {short}")
             item.setToolTip(entry["prompt"] + "\n" + entry["path"])
             self.history_list.addItem(item)
@@ -1525,18 +1587,29 @@ class Editor(QMainWindow):
         if self._instruction_job is not None or self.job is not None:
             self.statusBar().showMessage("進行中の作成・書き出しが終わるまでお待ちください。")
             return
+        if req.engine != "simple":
+            from . import getting_started
+            if getting_started.needs_setup():
+                # AI 用の環境がまだ無い。エラーで終わらせず、準備を始めるかを聞き、準備が済んだら続きから作る
+                self._setup_offer = getting_started.offer_setup(
+                    self, lambda: self.start_instruction(req), self._setup_declined)
+                return
         self._instruction_result = ("", "", False)
         self._show_editor_tab(2)
         already_sent = self.conversation.entries and self.conversation.entries[-1]==dict(role="user",content=req.prompt)
         if not already_sent and req.engine!="portrait":
             self.conversation.post(req.prompt,"user")
-        model = Path(req.model_path).stem if req.model_path else req.engine
+        model = _model_label(req.engine, req.model_path, req.model_profile)
         self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}")
         self._instruction_job = InstructionJob(req, self)
         if req.engine in ("wan","vace","wan22","ltx"):
             native = 16 if req.engine in ("wan","vace") else 24
             mode = "（RIFEで中間フレームを生成）" if req.fps>native else ""
             self.conversation.post(f"モデル生成 {native} fps → 出力 {req.fps} fps・{req.seconds*req.fps} 枚"+mode)
+            from .chat_video import shrink_notice
+            notice = shrink_notice(req)
+            if notice:
+                self.conversation.post(notice)
         self._idle_warning = ""
         self._instruction_job.stage.connect(self._instruction_stage)
         self._instruction_job.poster.connect(self._instruction_poster)
@@ -1583,6 +1656,18 @@ class Editor(QMainWindow):
     def _instruction_outcome(self, path, error, stopped):
         self._instruction_result = (path, error, stopped)
 
+    def _next_step(self, req):
+        """作成が終わったときの案内。その方式で実際に効く操作だけを書く。"""
+        if req.engine=="portrait":
+            return "作り直すときは変更点を送信、仕上げは「編集」です。"
+        if req.reference:
+            return "作り直すときは指示の全文を送信、仕上げは「編集」です。"
+        new = ("新しく作るときは、そのまま指示を送信してください。" if self.video_backend()[0]=="wan"
+               else "新しく作るときは「指示」タブを使います。")
+        if req.engine=="simple" and req.source:
+            return "仕上げは「編集」です。"+new
+        return "作り直すときは「再生成 <変更点>」、仕上げは「編集」です。"+new
+
     def _instruction_finished(self):
         job, self._instruction_job = self._instruction_job, None
         prompt = job.request.prompt
@@ -1603,7 +1688,7 @@ class Editor(QMainWindow):
             if self._idle_warning:
                 self.conversation.post("試写用に保存しました  "+Path(path).name+"\n"+self._idle_warning)
             else:
-                self.conversation.post("作成しました  "+Path(path).name+"\n変更点を送信してください。")
+                self.conversation.post("作成しました  "+Path(path).name+"\n"+self._next_step(job.request))
         else:
             self.conversation.post(error or "作成を停止しました。")
         if (error or stopped) and self.timeline.currentRow() < 0:
@@ -1616,6 +1701,8 @@ class Editor(QMainWindow):
         elif path:
             remember_video(self._settings, path)
             entry = {"path": path, "prompt": prompt,"model_path":job.request.model_path,"reference":job.request.reference}
+            if job.request.model_profile:
+                entry["model_profile"] = job.request.model_profile
             if job.request.engine != "simple":
                 for key in ("engine", "seconds", "fps", "size", "motion", "density", "crf", "seed"):
                     entry[key] = getattr(job.request, key)

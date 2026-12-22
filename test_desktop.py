@@ -1,12 +1,14 @@
 """単体編集画面の操作・既存形式との互換・実 MP4 の確認。"""
+from hashlib import md5
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
@@ -124,6 +126,85 @@ class TestDesktop(unittest.TestCase):
             self.w.chat.send()
             req = start.call_args.args[0]
             self.assertEqual((req.seconds,req.prompt),(4,"hold for 2 seconds, then blink"))
+
+    def _finish_request(self, **changes):
+        """作成が終わった直後の画面を作る（生成そのものは動かさない）。"""
+        from moviemaker.instruction import Request
+        values = dict(prompt="夕焼けの空で赤いボールが右へ進む", source=None, seconds=1, fps=8,
+                      destination=str(self.root / "orig.mp4"))
+        values.update(changes)
+        req = Request(**values)
+        job = SimpleNamespace(request=req, deleteLater=lambda: None)
+        self.w._instruction_job = job
+        self.w._idle_warning = ""
+        self.w._instruction_result = (req.destination, "", False)
+        with patch.object(self.w, "_show_playback"), \
+                patch.object(self.w, "_preview_dialog", MagicMock()):
+            self.w._instruction_finished()
+        return req
+
+    def _send_chat(self, text):
+        self.w.chat.input.setPlainText(text)
+        with patch.object(self.w, "start_instruction") as start, \
+                patch.object(QFileDialog, "getOpenFileName", return_value=("", "")), \
+                patch.object(QFileDialog, "getSaveFileName",
+                             return_value=(str(self.root / "alt.mp4"), "")) as save:
+            self.w.chat.send()
+        return start, save
+
+    def test_simple_remake_applies_the_change(self):
+        from moviemaker.provider import ProceduralProvider
+        def frames(prompt):
+            return [md5(x.data).hexdigest() for x in ProceduralProvider().keyframes(prompt, 3, 96, 64, None)]
+        for mode in ("portrait", "wan", "ltx"):
+            with self.subTest(mode=mode):
+                self.w.video_mode.setCurrentIndex(self.w.video_mode.findData(mode))
+                self._finish_request()
+                start, _ = self._send_chat("再生成 ボールを青にして左へ")
+                start.assert_called_once()
+                self.assertEqual(frames(start.call_args.args[0].prompt),
+                                 frames("夕焼けの空で青いボールが右から左へ進む"))
+
+    def test_simple_remake_without_effect_is_not_saved_again(self):
+        for text in ("再生成", "別案", "再生成 もっと面白く", "再生成 ボールを赤に"):
+            with self.subTest(text=text):
+                self._finish_request()
+                start, save = self._send_chat(text)
+                start.assert_not_called()
+                save.assert_not_called()
+                reply = self.w.conversation.entries[-1]["content"]
+                for word in ("同じ動画", "色", "向き", "背景"):
+                    self.assertIn(word, reply)
+        self._finish_request(source=self.paths[0])
+        start, save = self._send_chat("再生成 青にして左へ")
+        start.assert_not_called()
+        save.assert_not_called()
+        self.assertIn("元絵", self.w.conversation.entries[-1]["content"])
+
+    def test_ai_remake_keeps_the_prompt_and_changes_the_seed(self):
+        self.w.video_mode.setCurrentIndex(self.w.video_mode.findData("wan"))
+        self._finish_request(engine="wan", prompt="海辺の灯台")
+        start, _ = self._send_chat("再生成 夕暮れに")
+        start.assert_called_once()
+        req = start.call_args.args[0]
+        self.assertEqual((req.prompt, req.seed), ("海辺の灯台。夕暮れに", 42))
+
+    def test_completion_message_only_offers_what_works(self):
+        for mode, changes, expected, absent in (
+                ("portrait", {}, ("「再生成 <変更点>」", "「編集」", "「指示」タブ"), ()),
+                ("wan", dict(engine="wan"), ("「再生成 <変更点>」", "「編集」", "そのまま指示"), ()),
+                ("portrait", dict(source=self.paths[0]), ("「編集」", "「指示」タブ"), ("再生成",)),
+                ("ltx", dict(engine="ltx", reference=self.paths[0]), ("指示の全文", "「編集」"), ("再生成",)),
+                ("portrait", dict(engine="portrait", reference=self.paths[0]), ("変更点を送信", "「編集」"), ("再生成",))):
+            with self.subTest(mode=mode, changes=changes):
+                self.w.video_mode.setCurrentIndex(self.w.video_mode.findData(mode))
+                self._finish_request(**changes)
+                text = next(x["content"] for x in reversed(self.w.conversation.entries)
+                            if x["content"].startswith("作成しました"))
+                for word in expected:
+                    self.assertIn(word, text)
+                for word in absent:
+                    self.assertNotIn(word, text)
 
     def _close(self):
         self.w.dirty = False
@@ -609,6 +690,37 @@ class TestDesktop(unittest.TestCase):
         self.assertEqual(require_bundled_ffmpeg(self.root, bundled), str(bundled.resolve()))
         with self.assertRaisesRegex(RuntimeError, "同梱"):
             require_bundled_ffmpeg(self.root, runner)
+
+    def _finish_fake_job(self, req):
+        """ワーカーを動かさずに、作成の開始から完了までの画面の処理を通す。"""
+        with patch("moviemaker.desktop.InstructionJob", side_effect=lambda req, _: MagicMock(request=req)), \
+                patch("moviemaker.getting_started.needs_setup", return_value=False):
+            self.w.start_instruction(req)
+        self.w._instruction_result = (req.destination, "", False)
+        with patch.object(self.w, "_show_playback"), \
+                patch.object(self.w, "_preview_dialog", MagicMock()):
+            self.w._instruction_finished()
+
+    def test_downloaded_model_is_named_by_its_method_not_by_its_snapshot_folder(self):
+        from moviemaker.instruction import Request
+        snapshot = self.root / "models--Wan-AI" / "snapshots" / ("0123456789abcdef" * 3)[:40]
+        own = self.root / "my-wan-folder"
+        for path, profile, name in ((snapshot, "wan21-diffusers", "wan"), (own, "", "my-wan-folder")):
+            with self.subTest(profile=profile):
+                dest = self.root / f"{name}.mp4"
+                dest.write_bytes(b"video")
+                req = Request("波が打ち寄せる", None, 4, 16, str(dest), size=(640, 360), engine="wan",
+                              model_path=str(path), model_profile=profile)
+                self._finish_fake_job(req)
+                started = [e["content"] for e in self.w.conversation.entries
+                           if e["content"].startswith("作成中")][-1]
+                self.assertEqual(started, f"作成中  {name}  4秒  シード {req.seed}")
+                self.assertEqual(self.w.history_list.item(0).text(),
+                                 f"{dest.name}  ·  {name}  波が打ち寄せる")
+                reopened = Editor()
+                self.addCleanup(reopened.close)
+                self.assertEqual(reopened.history_list.item(0).text(),
+                                 f"{dest.name}  ·  {name}  波が打ち寄せる")
 
     def test_stop_instruction_keeps_previous_file(self):
         from moviemaker.instruction import Request

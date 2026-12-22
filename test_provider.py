@@ -1,3 +1,4 @@
+from hashlib import md5
 import os
 import tempfile
 import unittest
@@ -31,6 +32,109 @@ class ProceduralProviderTest(unittest.TestCase):
         keys = self.provider.keyframes("赤いボールが右から左へ転がる", 2, 96, 64, None)
         xs = [color_centroid(k, RED)[0] for k in keys]
         self.assertGreater(xs[0], xs[1])
+
+    def test_later_change_overrides_the_original_words(self):
+        base = "夕焼けの空で赤いボールが右へ進む"
+        def look(text):
+            return [md5(k.data).hexdigest() for k in self.provider.keyframes(text, 3, 96, 64, None)]
+        for changes, same_as in (
+                (("ボールを青に",), "夕方、青いボール"),
+                (("赤を青に",), "夕方、青いボール"),
+                (("青に", "左へ"), "夕方、青いボールが右から左へ"),
+                (("左へ", "左から右へ"), "夕方、赤いボール"),
+                (("向きを逆に",), "夕方、赤いボールが右から左へ"),
+                (("海にして",), "海、赤いボール"),
+                (("青空にして",), "昼、赤いボール"),
+                (("背景を雪に", "海を夕暮れに"), "夕方、赤いボール"),
+                (("四角にして",), "夕方、赤い四角"),
+                (("四角にして", "四角をボールに"), "夕方、赤いボール"),
+                (("もっと面白く",), base)):
+            with self.subTest(changes=changes):
+                self.assertEqual(look("。変更：".join((base,) + changes)), look(same_as))
+
+    def test_change_sentences_are_read_as_written(self):
+        """「再生成 <変更>」の文から読み取る (背景, 色, 右から左か, 四角か)。"""
+        ball = "夕焼けの空で赤いボールが右へ進む"   # 夕・赤・左から右・ボール
+        box = "夜、青い四角が右から左へ進む"         # 夜・青・右から左・四角
+        snow = "雪の中の赤いボール"                  # 雪・赤・左から右・ボール
+        for base, change, expected in (
+                # 「<形>を」は、後ろに別の形が続くときだけ、変える前の言葉
+                (ball, "黒い四角を左向きに", ("夕", "黒", True, True)),
+                (box, "紫の丸を右向きに", ("夜", "紫", False, False)),
+                (box, "四角を青に", ("夜", "青", True, True)),
+                (ball, "ボールを青に", ("夕", "青", False, False)),
+                (box, "四角をボールに", ("夜", "青", True, False)),
+                (ball, "丸を四角に", ("夕", "赤", False, True)),
+                (ball, "ボールを四角に", ("夕", "赤", False, True)),
+                (box, "四角を丸く", ("夜", "青", True, False)),
+                (box, "四角をやめて丸に", ("夜", "青", True, False)),
+                (box, "四角をやめて", ("夜", "青", True, True)),
+                (box, "四角ではなくボール", ("夜", "青", True, False)),
+                (box, "四角からボールに", ("夜", "青", True, False)),
+                (ball, "ボールはやめて四角に", ("夕", "赤", False, True)),
+                (ball, "四角にして", ("夕", "赤", False, True)),
+                (ball, "左向きの緑の四角", ("夕", "緑", True, True)),
+                # 「<背景>を」は、後ろに別の背景が続くときだけ、変える前の言葉
+                (ball, "海を背景に青いボール", ("海", "青", False, False)),
+                (ball, "雪を降らせて", ("雪", "赤", False, False)),
+                (ball, "夜を舞台に", ("夜", "赤", False, False)),
+                (ball, "海をバックに緑の四角", ("海", "緑", False, True)),
+                (ball, "雪を背景に白いボール", ("雪", "白", False, False)),
+                (ball, "白い雪を降らせて", ("雪", "赤", False, False)),
+                (ball, "海を進む緑のボール", ("海", "緑", False, False)),
+                (ball, "夜を背景に、雪を降らせて", ("夜", "赤", False, False)),
+                (ball, "夜を背景に海を進む", ("夜", "赤", False, False)),
+                (box, "夜を昼に", ("昼", "青", True, True)),
+                (box, "夜を海に", ("海", "青", True, True)),
+                (box, "夜から夕方に", ("夕", "青", True, True)),
+                (box, "夜をやめて海に", ("海", "青", True, True)),
+                (box, "夜ではなく雪に", ("雪", "青", True, True)),
+                (snow, "雪をやめて", ("雪", "赤", False, False)),
+                (snow, "雪を夕暮れに", ("夕", "赤", False, False)),
+                (ball, "青空にして", ("昼", "赤", False, False)),
+                (ball, "青い海にして", ("海", "赤", False, False)),
+                (box, "空を赤く", ("夜", "青", True, True)),
+                (ball, "黄色い四角を雪の中で左側へ", ("雪", "黄", True, True)),
+                (box, "オレンジのボールを海で右方向へ", ("海", "オレンジ", False, False)),
+                # 向き
+                (ball, "左側へ", ("夕", "赤", True, False)),
+                (ball, "左方向に進ませて", ("夕", "赤", True, False)),
+                (ball, "左へ", ("夕", "赤", True, False)),
+                (ball, "左向きに", ("夕", "赤", True, False)),
+                (ball, "右から左へ", ("夕", "赤", True, False)),
+                (ball, "右側から", ("夕", "赤", True, False)),
+                (ball, "右側から左側へ", ("夕", "赤", True, False)),
+                (ball, "右方向から左方向へ", ("夕", "赤", True, False)),
+                (ball, "向きを逆に", ("夕", "赤", True, False)),
+                (box, "右側へ", ("夜", "青", False, True)),
+                (box, "右方向に進ませて", ("夜", "青", False, True)),
+                (box, "右へ", ("夜", "青", False, True)),
+                (box, "左から右へ", ("夜", "青", False, True)),
+                (box, "左側から", ("夜", "青", False, True)),
+                (box, "左側から右側へ", ("夜", "青", False, True)),
+                (box, "反対向きに", ("夜", "青", False, True)),
+                (box, "左向きをやめて右向きに", ("夜", "青", False, True)),
+                (ball, "右向きではなく左向きに", ("夕", "赤", True, False)),
+                (box, "右側の雲を消して", ("夜", "青", True, True)),
+                (box, "左右に揺らして", ("夜", "青", True, True)),
+                (box, "左右逆に", ("夜", "青", False, True)),
+                # 色
+                (ball, "赤を青に", ("夕", "青", False, False)),
+                (ball, "赤から緑に", ("夕", "緑", False, False)),
+                (ball, "赤ではなく黄色に", ("夕", "黄", False, False)),
+                (ball, "ピンクに", ("夕", "ピンク", False, False)),
+                (ball, "もっと面白く", ("夕", "赤", False, False))):
+            with self.subTest(base=base, change=change):
+                backdrop, color, right_to_left, square = expected
+                self.assertEqual(
+                    provider_mod.read_scene(provider_mod.apply_change(base, change)),
+                    (backdrop, provider_mod._COLORS[color], right_to_left, square))
+
+    def test_words_in_one_instruction_keep_their_meaning(self):
+        def look(text):
+            return [md5(k.data).hexdigest() for k in self.provider.keyframes(text, 3, 96, 64, None)]
+        self.assertEqual(look("赤いボールが青空の下を進む"), look("赤いボール"))
+        self.assertEqual(look("夕焼けの海で緑のボール"), look("夕方、緑のボール"))
 
     def test_source_keyframes_end_exactly_on_source(self):
         source = solid(96, 64, (200, 210, 220))

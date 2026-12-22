@@ -13,7 +13,7 @@ class CrashMessageTest(unittest.TestCase):
         self.assertIn("メモリー", crash_message(1, "torch.OutOfMemoryError: CUDA out of memory"))
 
     def test_broken_environment(self):
-        self.assertIn("GPU の準備", crash_message(1, "ImportError: DLL load failed while importing _C"))
+        self.assertIn("AI の準備", crash_message(1, "ImportError: DLL load failed while importing _C"))
 
     def test_unknown_crash_is_japanese_with_log_hint(self):
         message = crash_message(1, "Traceback (most recent call last):\n  File x\nKeyError: 'y'")

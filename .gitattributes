@@ -1,0 +1,3 @@
+# .cmd の一部は行末が CRLF です。行末の CR を、空白の誤りとして数えません（git diff --check）。
+# 改行そのものは変えません。
+*.cmd whitespace=cr-at-eol

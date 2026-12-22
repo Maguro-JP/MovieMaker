@@ -1,4 +1,5 @@
 """Separate Python worker for local text-to-video inference. No Qt dependency."""
+from functools import lru_cache
 import json
 import math
 import os
@@ -71,8 +72,45 @@ def translator_assets():
 
 
 _JAPANESE = re.compile(r"[ぁ-ヿ一-鿿]")
-# 「4秒」「60fps」のような設定の語は、絵の内容ではないので英訳に混ぜない。
-_SETTING_WORDS = re.compile(r"\d+\s*(?:秒間?|fps|フレーム)(?:の(?:映像|動画))?", re.IGNORECASE)
+# 設定の語（秒数・fps）。「4秒の動画で」「60fps」は絵の内容ではないので、英訳に混ぜない。
+# 「約」は「予約」などの語の終わりでもあるので、漢字の後ろでは設定の語に含めない。
+# 後ろの語（ほど、の動画、で）は、同じ字に 2 通りの当たり方ができない形で書く。
+# 2 通りあると、閉じていない括弧のあとに設定の語が並ぶ入力で、括弧の式が 2 の n 乗通りを試して終わらない。
+# 「です」の「で」は後ろの語に含めない（4秒です は、設定の語と文の終わりの語）。
+_ABOUT = "くらい|ぐらい|ほど|程度|前後|位"
+_OF_VIDEO = "の(?:映像|動画)"
+_SETTING = (r"(?:(?:(?<![一-鿿])約|およそ)\s*)?\d+(?:[.．]\d+)?\s*(?:秒間?|fps(?![A-Za-z])|フレーム)"
+            rf"(?:(?:(?:{_ABOUT})(?:{_OF_VIDEO})?|{_OF_VIDEO})(?:で(?!す)|くらい|ほど)?|で(?!す))?")
+# つなぎの語をはさんで並ぶ設定の語（3秒から5秒、5秒×60fps、60fpsの4秒の動画）は、1 つの設定の語として扱う。
+_SETTINGS = rf"{_SETTING}(?:(?:から|かつ|か|と|の|[×x@＠]){_SETTING})*"
+# 「12時5秒」のように、別の数の続きになっている数は、設定の語として読まない。
+_SETTING_WORDS = re.compile(rf"(?<![\d.．,，時分]){_SETTINGS}", re.IGNORECASE)
+_GAPS = "・:：/／"  # 空白のほかに、1 句の中で語と語を分ける字
+_BRACKETED_SETTINGS = re.compile(rf"[(（](?:[\s{_GAPS}、,，]*{_SETTINGS})+[\s{_GAPS}]*[)）]", re.IGNORECASE)
+_VIDEO_OF = re.compile(r"の(?:映像|動画)で$")
+# この語に続く秒数・コマ数は、絵の内容として残す（残り10秒のカウントダウン）。
+_QUANTITY_WORDS = ("残り", "のこり", "あと", "最初の", "最後の", "ラスト", "毎秒")
+# 設定の語の見出しの語（長さは5秒、尺 5秒）と、その前に残る横線（猫が歩く - 5秒）。設定の語と一緒に外す。
+_LABELS = ("動画の長さは", "動画の長さを", "長さは", "長さを", "長さ", "尺は", "尺を", "尺", "時間は")
+_DASHES = "-－–—―"
+# 設定の語に続いて句を終える言い方。
+# asking: 頼むだけの言い方（4秒でお願いします、5秒がいいです）。設定の語ごと外す。訳に入ると、秒数が絵の内容として動画モデルに伝わる。
+# stating: 言い切り（4秒です）。区切られた設定の語か、見出しの語に続くときだけ外す（記録は9秒です は絵の内容）。
+# making・adjusting: 作る・設定する言い方（4秒で作って、4秒にして）。動画そのものを作る・設定するときだけ、設定の語ごと外す。
+# 主語や目的語を受けるとき（シェフがパスタを60秒で作って、タイマーを3秒に設定して）は、情景の動詞なので残す。
+_TAIL = re.compile("(?:(?P<asking>[をでに]?(?:お願い|おねがい|頼む|頼みます)|で?よろしく|を?(?:ください|下さい)|[がで]?いい|を?希望"
+                   "|[がで]?(?:ほしい|欲しい))"
+                   "|(?P<stating>です)"
+                   "|(?P<making>[をで]?(?:作って|つくって|作成して|生成して|作成|生成))"
+                   "|(?P<adjusting>に(?:して|する|設定して)))"
+                   "(?:お願い|おねがい|ください|下さい|します|いたします|致します|できますか|したい|ほしい|欲しい|です|ね|よ|な)*")
+_ARGUMENT_MARKS = ("を", "が", "は", "も")  # 主語や目的語の終わりの字
+# この語を受ける「N秒で作って」「N秒にして」は、動画そのものを作る・設定する言い方。
+_VIDEO_WORDS = (*(noun + mark for noun in ("動画", "映像", "ムービー", "アニメ", "長さ", "尺") for mark in "をは"),
+                "様子を", "ところを", "シーンを", "場面を", "のを")
+# 句の区切り。数字の間の . , ．（1.5倍）と、英字と「空白＋英字」の間の半角の . ,（Mt. Fuji）では区切らない。
+# 「猫が歩く, cinematic」は区切る。日本語と英語を 1 句で訳すと、英語の語が消えるため。
+_CLAUSE_BREAK = re.compile(r"(?:[、。，;；！!？?\n]|(?!(?<=\d)[.,．]\d)(?!(?<=[A-Za-z])[.,] +[A-Za-z])[.,．])+")
 
 
 # 訳し分けが決まっている短い語。翻訳モデルは 1 語だけの句を取り違えやすい。
@@ -86,7 +124,79 @@ _GLOSSARY = {"夕暮れ": "at dusk", "夕方": "in the evening", "夜明け": "a
 
 def split_clauses(text):
     """指示を句読点で区切る。長い 1 文のまま訳すと、翻訳モデルが文の全体を取り違えるため。"""
-    return [part.strip() for part in re.split(r"[、。，．,.;；！!？?\n]+", text) if part.strip()]
+    return [part.strip() for part in _CLAUSE_BREAK.split(text) if part.strip()]
+
+
+def strip_settings(clause):
+    """句から設定の語を外す。
+
+    外すのは、句の端か、空白などで区切られた所にある設定の語（猫が歩く 4秒、4秒 猫が歩く、猫が歩く4秒）。
+    後ろに語が直に続くもの（10秒数える子供）と、数量を受ける語に続くもの（残り10秒、発射まで10秒）は、絵の内容なので残す。
+    「4秒の動画で猫が歩く」は、後ろに語が続いても設定と読める。
+    後ろが頼む言い方だけのもの（4秒でお願いします）は、頼む言い方ごと外す。
+    見出しの語（長さは5秒）は、設定の語と一緒に外す。
+    """
+    def gap(char):
+        return char.isspace() or char in _GAPS
+
+    def before_gaps(at):
+        while at > done and gap(clause[at - 1]):
+            at -= 1
+        return at
+
+    def before_label(at):
+        # 「髪の長さ 4秒」の「長さ」のように、ほかの語の一部になっている物は、見出しの語として読まない。
+        if clause.endswith(_LABELS, done, at):
+            for label in _LABELS:
+                head = at - len(label)
+                if head >= done and clause.endswith(label, head, at) and (head == done or gap(clause[head - 1])):
+                    return head
+        return at
+
+    kept, done, size = [], 0, len(clause)
+    matches = list(_SETTING_WORDS.finditer(clause))
+    for match, following in zip(matches, (*matches[1:], None)):
+        start, end = match.span()
+        left, right = before_gaps(start), end
+        while right < size and gap(clause[right]):
+            right += 1
+        # 「まで」は、直に続く数だけを内容として読む。空白で区切った秒数は、チャットが長さとして受け取る書き方。
+        if clause.endswith(_QUANTITY_WORDS, 0, left) or clause.endswith("まで", 0, start):
+            continue
+        opened = left < start or start == done or clause[start - 1] in "(（"
+        chained = following is not None and following.start() == end
+        closed = right > end or end == size or clause[end] in ")）" or chained
+        tail = None if chained or right == size else _TAIL.fullmatch(clause, right)
+        kind = tail.lastgroup if tail else ""
+        if kind == "asking" or (kind == "stating" and (opened or before_label(left) < left)):
+            closed, right = True, size
+        elif kind in ("making", "adjusting") and right == end:
+            word = match.group()
+            if (opened or "の動画" in word or "の映像" in word or before_label(left) < left
+                    or clause.endswith(_VIDEO_WORDS, 0, left) or not clause.endswith(_ARGUMENT_MARKS, 0, left)):
+                closed, right = True, size
+            elif kind == "adjusting":
+                continue  # 数字が絵の内容（タイマーを3秒に設定して）
+            else:
+                # 秒数だけを外し、動詞は前の語に続けて残す（シェフがパスタを作って）。
+                kept.append(clause[done:left] + clause[end:])
+                done = size
+                break
+        if closed or (opened and _VIDEO_OF.search(match.group())):
+            left = before_gaps(before_label(left))
+            if left > done and clause[left - 1] in _DASHES and (left - 1 == done or clause[left - 2].isspace()):
+                left = before_gaps(left - 1)
+            kept.append(clause[done:left])
+            done = right
+    if not done:
+        return clause
+    return " ".join(part for part in (*kept, clause[done:]) if part)
+
+
+def content_clauses(text):
+    """訳す句の一覧。設定の語を外し、訳すものが残らない句（設定の語だけ、絵文字だけ）は飛ばす。"""
+    clauses = (strip_settings(clause) for clause in split_clauses(_BRACKETED_SETTINGS.sub(" ", text)))
+    return [clause for clause in clauses if any(c.isalnum() for c in clause)]
 
 
 def join_clauses(parts):
@@ -123,12 +233,9 @@ def beam_search(step, start, end, *, beams=2, limit=128, length_penalty=1.0):
     return max(done, key=lambda item: item[0])[1]
 
 
-def translate(text):
-    if not _JAPANESE.search(text):
-        return text
-    stage("日本語", "翻訳モデルを準備しています")
-    weights, vocab_dir = translator_assets()
-    import numpy as np
+@lru_cache(maxsize=1)
+def _load_translator(weights, vocab_dir):
+    """翻訳モデルを読む。読み込みに時間がかかるので、同じフォルダーなら 1 プロセスで 1 回だけにする。"""
     import onnxruntime as ort
     import sentencepiece as sp
     ort.disable_telemetry_events()
@@ -142,13 +249,31 @@ def translate(text):
         options.intra_op_num_threads = 2
         return ort.InferenceSession(str(weights / "onnx" / f"{kind}_model{suffix}.onnx"),
                                     options, providers=["CPUExecutionProvider"])
-    encoder, decoder = session("encoder"), session("decoder")
+    return vocab, tokens, source, target, session("encoder"), session("decoder")
+
+
+def translate(text):
+    if not _JAPANESE.search(text):
+        return text
+    clauses = content_clauses(text)
+    if not clauses:
+        # 設定の語と頼む言い方だけの指示。英語で書き直しても通らないので、足りない物を伝える。
+        raise ValueError("絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。")
+    stage("日本語", "翻訳モデルを準備しています")
+    import numpy as np
+    vocab, tokens, source, target, encoder, decoder = _load_translator(*translator_assets())
 
     def one(clause):
-        pieces = source.encode(clause, out_type=str)
+        # 絵文字など語彙に無いピースは捨てる。<unk> のまま渡すと、翻訳モデルが文の全体を取り違える。
+        pieces = [p for p in source.encode(clause, out_type=str) if p in vocab]
+        known = "".join(pieces).replace("▁", " ").strip()  # ▁ は SentencePiece が使う空白の印
+        if not known:
+            return ""  # 空の入力を訳すと、指示に無い文が出る
+        if known in _GLOSSARY:
+            return _GLOSSARY[known]
         if len(pieces) > 480:
             raise ValueError("日本語の指示を短くしてください。")
-        ids = np.array([[vocab.get(p, vocab["<unk>"]) for p in pieces] + [vocab["</s>"]]], dtype=np.int64)
+        ids = np.array([[vocab[p] for p in pieces] + [vocab["</s>"]]], dtype=np.int64)
         mask = np.ones_like(ids)
         hidden = encoder.run(None, {"input_ids": ids, "attention_mask": mask})[0]
         def step(prefix):
@@ -162,7 +287,7 @@ def translate(text):
         return target.decode([tokens[i] for i in result]).strip()
 
     parts = []
-    for clause in split_clauses(_SETTING_WORDS.sub("", text)):
+    for clause in clauses:
         parts.append(_GLOSSARY.get(clause) or (one(clause) if _JAPANESE.search(clause) else clause))
     translated = join_clauses(parts)
     if not translated:
@@ -234,6 +359,15 @@ def reference_image(path):
         return canvas
 
 
+def wan_size(size, reference):
+    """Wan 2.1 / VACE に渡す生成の寸法。モデルの作り（VAE 8 × パッチ 2）から、縦横とも 16 の倍数に限られる。"""
+    w, h = size
+    if reference:
+        # 足りない側だけ切り上げる。指定の寸法へは main が最後に縮める。
+        return math.ceil(w / 16) * 16, math.ceil(h / 16) * 16
+    return (832, 480) if w > h else (480, 832) if h > w else (624, 624)
+
+
 def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=False):
     import torch
     from diffusers import WanPipeline, AutoencoderKLWan
@@ -264,10 +398,8 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     def step(_pipe, i, t, args):
         stage("動画生成", f"{i + 1} / 30 ステップ")
         return args
-    w, h = size
-    width, height = (832, 480) if w > h else (480, 832) if h > w else (624, 624)
+    width, height = wan_size(size, bool(reference))
     if reference:
-        width, height = size
         from reference_video import reference_conditions
         options = reference_conditions(ref,count,(width,height),anchor)
     if context:
@@ -388,7 +520,7 @@ if __name__ == "__main__":
     try:
         main(json.loads(sys.stdin.buffer.readline()))
     except ModuleNotFoundError as exc:
-        stage("エラー", f"AI 環境に {exc.name} がありません。ヘルプメニューの「はじめに・使い方…」から GPU の準備をもう一度行ってください。")
+        stage("エラー", f"AI 環境に {exc.name} がありません。ヘルプメニューの「はじめに・使い方…」から AI の準備をもう一度行ってください。")
         sys.exit(1)
     except Exception as exc:
         stage("エラー", friendly_error(exc) or str(exc)[:700] or type(exc).__name__)

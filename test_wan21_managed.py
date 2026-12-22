@@ -50,6 +50,126 @@ class Wan21ManagedTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "model-00005"):
                     local_video.configure(managed, {})
 
+    def test_broken_downloaded_snapshot_asks_to_download_again(self):
+        """取得済みの保存先が同じ大きさのまま壊れたら、フォルダー選びではなく取得し直しを案内する。"""
+        with TemporaryDirectory() as temp:
+            root = store.snapshot_root(temp)
+            good = {"model_index.json": json.dumps({"_class_name":"WanPipeline"}).encode(),
+                    "transformer/config.json": json.dumps(
+                        {"_class_name":"WanTransformer3DModel","in_channels":16}).encode()}
+            parts = [store._Artifact(a.path, len(data := good.get(a.path, b"test")),
+                                    hashlib.sha256(data).hexdigest()) for a in store._FILES]
+            managed = {"engine":"wan", "model_path":str(root), "model_profile":"wan21-diffusers"}
+            for broken in ({"model_index.json": b"#" * len(good["model_index.json"])},
+                           {"transformer/config.json": b"#" * len(good["transformer/config.json"])},
+                           # 読めても、別の種類のモデルの設定に変わっている
+                           {"transformer/config.json": json.dumps(
+                               {"_class_name":"WanTransformer3DModel","in_channels":48}).encode()}):
+                with self.subTest(broken=sorted(broken)), patch.object(store, "_FILES", parts):
+                    for item in parts:
+                        p = root/item.path
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(broken.get(item.path, good.get(item.path, b"test")))
+                        self.assertEqual(p.stat().st_size, item.size)
+                    with self.assertRaises(ValueError) as caught:
+                        local_video.configure(managed, {})
+                    self.assertEqual(str(caught.exception),
+                                     "取得済みのモデルが壊れています。ヘルプメニューの「モデル一覧…」で取得し直してください。")
+                    # 利用者が自分で登録したフォルダーは、選び直しの案内のまま
+                    with self.assertRaisesRegex(ValueError, "選んでください|登録し直してください|対応していません"):
+                        local_video.configure(dict(managed, model_profile=""), {})
+
+    def _builtin_video_request(self, engine, *, remove=None, override=None):
+        """取得済みの保存先を作り、最初からある項目で送ったときの依頼と環境変数を返す。"""
+        import importlib
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication
+        from moviemaker.desktop import Editor
+        from moviemaker.pngcodec import write_png
+
+        QApplication.instance() or QApplication([])
+        name, pipeline, transformer, channels = {
+            "wan": ("wan21", "WanPipeline", "WanTransformer3DModel", 16),
+            "wan22": ("wan22", "WanPipeline", "WanTransformer3DModel", 48),
+            "vace": ("vace", "WanVACEPipeline", "WanVACETransformer3DModel", 96),
+            "ltx": ("ltx", "LTXPipeline", "LTXVideoTransformer3DModel", 128),
+        }[engine]
+        module = importlib.import_module(f"moviemaker.{name}_model_store")
+        config = {"model_index.json": {"_class_name": pipeline},
+                  "transformer/config.json": {"_class_name": transformer, "in_channels": channels}}
+        for item in module._FILES:
+            if item.path.endswith(".safetensors.index.json"):
+                shards = [a.path for a in module._FILES
+                          if a.path.startswith(item.path.split("/")[0] + "/") and "-of-" in a.path]
+                config[item.path] = {"weight_map": {str(i): Path(p).name for i, p in enumerate(shards)}}
+        payload = {a.path: json.dumps(config[a.path]).encode() if a.path in config else b"fixture"
+                   for a in module._FILES}
+        files = [module._Artifact(p, len(data), hashlib.sha256(data).hexdigest())
+                 for p, data in payload.items()]
+        keys = tuple(local_video.ENV_KEYS.values())
+        clean = {k: v for k, v in os.environ.items() if k not in keys + ("ATELIER_HOME",)}
+        with TemporaryDirectory() as temp:
+            clean.update({"LLM_HOME": temp}, **(override or {}))
+            with patch.dict(os.environ, clean, clear=True), patch.object(module, "_FILES", files):
+                root = module.snapshot_root()
+                for path, data in payload.items():
+                    (root/path).parent.mkdir(parents=True, exist_ok=True)
+                    (root/path).write_bytes(data)
+                self.assertEqual(module.verified_root(), root)
+                if remove:
+                    (root/remove).unlink()
+                editor = Editor(QSettings(str(Path(temp)/"settings.ini"), QSettings.IniFormat))
+                self.addCleanup(editor.deleteLater)
+                editor.video_mode.setCurrentIndex(editor.video_mode.findData(engine))
+                if engine != "wan":
+                    editor.artwork = str(Path(temp)/"art.png")
+                    write_png(editor.artwork, 64, 96, bytes((90, 120, 150)) * (64 * 96))
+                with patch.object(editor, "start_instruction") as run:
+                    editor.chat_command("夕暮れの海岸に白い波が打ち寄せる 4秒")
+                req = run.call_args.args[0]
+                env = {}
+                local_video.configure(vars(req), env)
+                return req, env, str(root)
+
+    def test_builtin_items_use_the_downloaded_snapshot(self):
+        for engine, profile, extra in (
+            ("wan", "wan21-diffusers", {"HF_HUB_OFFLINE": "1", "MOVIEMAKER_WAN_LOCAL_ONLY": "1"}),
+            ("wan22", "wan22-diffusers", {"HF_HUB_OFFLINE": "1"}),
+            ("vace", "vace13-diffusers", {"HF_HUB_OFFLINE": "1", "MOVIEMAKER_VACE_LOCAL_ONLY": "1"}),
+            ("ltx", "ltx-0.9.5", {}),
+        ):
+            with self.subTest(engine=engine):
+                req, env, root = self._builtin_video_request(engine)
+                self.assertEqual((req.engine, req.model_path, req.model_profile), (engine, root, profile))
+                self.assertEqual(env, {local_video.ENV_KEYS[engine]: root, **extra})
+
+    def test_builtin_item_is_announced_by_its_method_name(self):
+        """取得済みの保存先を使う依頼でも、「作成中」の行には保存先のフォルダー名を出さない。"""
+        from PySide6.QtCore import QSettings
+        from moviemaker.desktop import Editor
+        req, _, root = self._builtin_video_request("wan")
+        with TemporaryDirectory() as temp:
+            editor = Editor(QSettings(str(Path(temp)/"settings.ini"), QSettings.IniFormat))
+            self.addCleanup(editor.deleteLater)
+            with patch("moviemaker.desktop.InstructionJob"), \
+                    patch("moviemaker.getting_started.needs_setup", return_value=False):
+                editor.start_instruction(req)
+            editor._instruction_job = None
+            posted = [e["content"] for e in editor.conversation.entries]
+            self.assertIn(f"作成中  wan  {req.seconds}秒  シード {req.seed}", posted)
+            self.assertFalse([line for line in posted if Path(root).name in line])
+
+    def test_builtin_item_keeps_hub_loading_while_snapshot_is_incomplete(self):
+        req, env, _ = self._builtin_video_request("wan", remove="vae/config.json")
+        self.assertEqual((req.engine, req.model_path, req.model_profile), ("wan", "", ""))
+        self.assertEqual(env, {})
+
+    def test_builtin_item_respects_folder_given_by_environment(self):
+        req, env, _ = self._builtin_video_request("wan", override={"MOVIEMAKER_WAN": "/manual"})
+        self.assertEqual((req.model_path, req.model_profile), ("", ""))
+        self.assertEqual(env, {})
+
     def test_managed_t2v_loaders_both_use_only_local_snapshot(self):
         vae = Mock()
         pipeline = Mock()

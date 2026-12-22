@@ -12,8 +12,8 @@ def resized(pic, size):
 def local_frames(source, cfg, stage, translate, turbo_model):
     import torch
     torch.set_num_threads(2)
-    import re
-    prompt = " ".join(translate(item) for item in re.split(r"[。\n]+",cfg["prompt"]) if item.strip())
+    # 文に切るのは translate の役目。ここで切ると、「4秒」だけの文で失敗し、文ごとにモデルを読み直す。
+    prompt = translate(cfg["prompt"])
     pipe, device, _ = turbo_model(image_input=True)
     w,h = cfg["size"]
     size = tuple(max(64,round(x*512/max(w,h)/8)*8) for x in (w,h))

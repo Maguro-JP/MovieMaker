@@ -182,6 +182,378 @@ class ChatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.editor.chat_command("3秒歩いて")
 
+    def test_scene_with_edit_words_starts_a_new_video(self):
+        from moviemaker.chat_video import sample
+        self.editor.last_video = str(self.root/"first.mp4")
+        with patch.object(self.editor,"start_instruction") as start, \
+                patch.object(self.editor,"open_studio") as studio:
+            self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan"))
+            for text in ("暗くなった森を猫が歩く、4秒","夕暮れの海、明るく輝く波",
+                         "物語の続きで少女が走り出す","カットされたケーキが皿の上で回る"):
+                with self.subTest(text=text):
+                    start.reset_mock()
+                    studio.reset_mock()
+                    self.editor.chat_command(text)
+                    studio.assert_not_called()
+                    start.assert_called_once()
+                    self.assertEqual(start.call_args.args[0].engine,"wan")
+            self.editor.artwork = str(sample())
+            for mode in ("wan22","portrait"):
+                with self.subTest(mode=mode), patch.object(self.editor,"create_from_art",return_value="") as create:
+                    studio.reset_mock()
+                    self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData(mode))
+                    self.editor.chat_command("明るく笑って、4秒")
+                    studio.assert_not_called()
+                    create.assert_called_once_with("明るく笑って、4秒")
+
+    def test_edit_instruction_still_opens_the_last_video(self):
+        self.editor.last_video = str(self.root/"first.mp4")
+        with patch.object(self.editor,"start_instruction") as start, \
+                patch.object(self.editor,"open_studio") as studio:
+            self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan"))
+            for text in ("もっと明るく","字幕「おはよう」","冒頭2秒をカット","コントラスト102%","続き 2秒 振り向く"):
+                with self.subTest(text=text):
+                    start.reset_mock()
+                    studio.reset_mock()
+                    self.editor.chat_command(text)
+                    start.assert_not_called()
+                    studio.assert_called_once_with(paths=[self.editor.last_video],chat=True,command=text)
+
+    def test_reworded_edit_instruction_opens_the_last_video(self):
+        self.editor.last_video = str(self.root/"first.mp4")
+        with patch.object(self.editor,"start_instruction") as start, \
+                patch.object(self.editor,"open_studio") as studio:
+            self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan"))
+            for text in ("明るくしてほしいです","1.5倍速で","字幕を入れて「こんにちは」","音量を上げる","続きをお願い"):
+                with self.subTest(text=text):
+                    start.reset_mock()
+                    studio.reset_mock()
+                    self.editor.chat_command(text)
+                    start.assert_not_called()
+                    studio.assert_called_once_with(paths=[self.editor.last_video],chat=True,command=text)
+
+    def test_is_edit_request(self):
+        from moviemaker.chat_commands import is_edit_request
+        for text in ("試写","再生","編集","動画編集","書き出し","書き出して",
+                     "もっと明るく","少し暗くして","少しだけ明るく","もっと明るくできますか？","暗くして","動画をもう少し明るくしてください","暗く",
+                     "明るさ+5%","明るさ＋３％","音量60%","音量を60%","音量を上げて","コントラスト102%",
+                     "彩度110%、ノイズ軽減","明るさ+3% 彩度110%","1.2倍速","1.5倍","2番目の音量70%、1.2倍",
+                     "冒頭2秒をカット","冒頭0.5秒カット、末尾0.5秒カット","2秒で分割","1〜3秒カット",
+                     "1秒から3秒だけ字幕「おかえり」","1秒から3秒だけ明るく","2番目をカット",
+                     "字幕「おはよう」","字幕「海、4秒。猫が歩く」","字幕を消して","字幕を下に","字幕「朝」を黄色で下に",
+                     "全体をモノクロ","セピアにして","左右反転","クロスフェード","フェードなし","無音","ミュート解除",
+                     "補正をリセット","続き 2秒 振り向く","続きを生成","間を生成 1秒 歩みを止める","つなぎ 1秒",
+                     "暗くて顔がよく見えないから見やすくして"):
+            with self.subTest(edit=text):
+                self.assertTrue(is_edit_request(text))
+        for text in ("","暗くなった森を猫が歩く、4秒","夕暮れの海、明るく輝く波","物語の続きで少女が走り出す",
+                     "続きの部屋へ猫が入る","続きを描いた絵本を少女が読む","カットされたケーキが皿の上で回る","ショートカットの少女が振り向く、3秒",
+                     "明るく笑って手を振る、3秒","明るく笑って、4秒","つなぎの服を着た男が歩く","倍速で走る猫",
+                     "字幕のない古い映画のような海","モノクロの街を男が歩く","部屋が暗くなる","画面を分割して二人が話す",
+                     "看板に「字幕」と書いてある店","雪原を白い狐が走る、3秒"):
+            with self.subTest(scene=text):
+                self.assertFalse(is_edit_request(text))
+
+    def test_reworded_edit_instructions_are_edits(self):
+        from moviemaker.chat_commands import is_edit_request
+        for text in ("彩度を上げる","明るさを下げる","音量を上げる","全体的に明るくして","やっぱり暗くして",
+                     "ちょっと暗すぎるので明るくして","明るくね","字幕を入れて「こんにちは」","彩度あげて",
+                     "明るくしてほしいです","明るくしたい","明るくしてね","すこし暗く","もうちょい明るく",
+                     "ほんの少し明るく","全体的に明るく","1.5倍速で","全体を1.5倍速で","0.5倍速でお願いします",
+                     "明るさを上げる","音量を50%に下げて","音量を上げてほしいです","BGMの音量を下げて",
+                     "字幕を上に移動","字幕:「おはよう」","字幕を入れて「おはよう」","冒頭1秒と末尾1秒をカット",
+                     "1番目の2秒から4秒をカット","明るくして、字幕も消して","続きをお願い","暗くて見づらい",
+                     # 字幕の文は、長くても、情景の文でも、判定に使わない
+                     "字幕「暗くなった森を猫が歩く、4秒」","字幕「"+"あ"*300+"」を下に",'字幕 "walking cat"',
+                     "「おはよう」と字幕を入れて","「おはよう」という字幕を入れて","字幕を「おはよう」にして、少し明るく",
+                     "明るくしてくれる?","明るくなるように","暗くしすぎたので明るく","明るめに","暗めにして",
+                     "2倍速にして","速度を1.5倍に","音量を半分に","音量大きめ","音量を2倍","声の音量を上げて",
+                     "彩度を強く","コントラストを上げて","字幕の色を水色にして","字幕は白","字幕を外してください",
+                     "色補正をリセット","ノイズを軽減して","ノイズ除去をなしに","色を鮮やかに","ぼかしを入れて",
+                     "効果を外してください","エフェクトを解除","つなぎをクロスフェードに","フェードアウトさせて",
+                     "ミュートを解除して","最後の1秒を削除","最初の2秒を削って","末尾の1.5秒をカットして",
+                     "冒頭1秒カットして明るく","3秒のところで分割して","真ん中で分割","2秒から4秒の間を暗く",
+                     "2-4秒を明るく","ここでカット","このへんをカット","カットしてつなぐ","書き出しお願いします",
+                     "MP4で書き出して","動画を書き出して","動画を2倍速で再生","前の動画の続き","続きが見たい",
+                     "1と2の間を生成","前の動画を明るく","画面を明るく","映像を少し暗く","背景を暗く","顔を明るく",
+                     "明るさを上げて彩度を下げて","明るく鮮やかに","少し暗くしてフェード","明るくて見づらい、見やすく",
+                     "明るくしてみて","明るくしたいんだけど","明るくしてくれませんか","あと少し明るく","めっちゃ明るく",
+                     "暗いので明るくして","明るくー","明るさを元に戻して","明るさアップ","彩度を落として","音量を絞って",
+                     "音量が大きすぎる","字幕いらない","字幕を非表示","字幕をピンクに","頭を1秒カット","ラスト1秒カット",
+                     "最初の1秒を切って","2つに分割","続きをつくって","続きを見せて","保存して書き出し",
+                     "明るくならない?","どうすれば明るくなりますか","カットの仕方を教えて","字幕は消さないで"):
+            with self.subTest(edit=text):
+                self.assertTrue(is_edit_request(text))
+
+    def test_scenes_that_use_edit_words_are_not_edits(self):
+        from moviemaker.chat_commands import is_edit_request
+        for text in ("明るい日差しの中を犬が走る","明るく輝く朝日","明るく照らされた街を歩く","顔を明るく照らす焚き火",
+                     "明るくなる空を鳥が飛ぶ","明るくて広い草原を走る馬","明るさを増していく朝焼け","明るさを抑えた夜のカフェ",
+                     "明るさを上げていく照明","明るく笑う少女の顔","3秒から5秒まで明るく光る星",
+                     "暗くなる空に花火","暗く沈んだ海の底を泳ぐ魚","暗く長い廊下を歩く","暗くて狭い路地を歩く猫",
+                     "暗くて静かな森、月明かりで見やすく","背景を暗くした舞台で踊るダンサー","暗くした部屋で映画を見る家族",
+                     "彩度の高い花畑","彩度の低い冬の海","コントラストの強い白黒の路地",
+                     "音量を上げたラジオの前で踊る","音量メーターが揺れるスタジオ","音量の大きなスピーカーの前で踊る人",
+                     "音量を上げるDJ","音量を下げた部屋",
+                     "字幕付きの古い映画を見る老人","字幕のない外国映画のような雨の街","字幕付きの映画館のスクリーン",
+                     "字幕を読む子供","字幕「夕暮れの海、4秒」を入れたポスター",
+                     "カットしたスイカを食べる子供","映画のカットのような街並み","ケーキをカットする手元","髪をカットする美容師",
+                     "最後の花火をカットイン","冒頭の1秒をカットする編集者","削除されたファイルを探す男","野菜を切る料理人",
+                     "分割された画面に二人","細胞が分割する様子","2秒で分割される氷","視力を補正する眼鏡をかけた少年",
+                     "ノイズの走るテレビ画面","ノイズ混じりの古いフィルム",
+                     "モノクロの街を歩く女性","夜の街をモノクロで","セピア色の古い写真のような港","セピアの港",
+                     "鮮やかな紅葉の山道","鮮やかな花","ぼかしのかかった背景の前に立つ少女","左右反転した鏡の世界","シャープな氷の結晶",
+                     "効果音が鳴る舞台","光のエフェクトが舞う夜空",
+                     "フェードする夕日","フェードインする朝の光","フェードアウトしていく夕日","クロスフェードする二つの月",
+                     "無音の雪原","無音の雪原に立つ鹿","ミュートの街",
+                     "倍速で流れる雲","2倍速で走る電車","スピード感のある車","速度を上げる新幹線","2倍の大きさになった月",
+                     "書き出しに悩む作家の机","続きを待つ観客","続きは明日、と書かれた黒板","つなぎを着た整備士が車を直す",
+                     # 「暗くなる」は絵の中の変化の説明。対象の名詞で終わる句も、絵の説明として読む
+                     "明るくなる","画面が暗くなる","だんだん明るくなる空","最後は暗くなって終わる",
+                     "分割した画面","モノクロの映像","ぼかした背景","暗くなる画面",
+                     # 字幕の中の語と、核の語が無い文
+                     "「明るく」","「明るく」と書かれた看板","1番目","4秒","もっと","全体を"):
+            with self.subTest(scene=text):
+                self.assertFalse(is_edit_request(text))
+
+    def test_requests_with_other_words_are_edits(self):
+        # 一覧に無い語（この動画、猫を、もう一度、いただけますか）が残っていても、編集の言葉を使った頼む形で終われば編集。
+        # 編集は一瞬で終わり「元に戻す」で戻せるが、生成は数分かかるので、迷う文は編集に倒す。
+        from moviemaker.chat_commands import is_edit_request
+        for text in ("もう少し明るくしていただけますか","字幕「こんにちは」を入れていただけますか","最初の1秒をカットしていただけますか",
+                     "明るくしてちょうだい","明るくしてもらえると助かります","暗くできますでしょうか","明るく頼む","暗くしろ",
+                     "この動画、明るくして","さっきの動画、暗いので明るくしてください","前の動画、字幕「朝」を入れて",
+                     "さっきの動画。字幕を消して","OKです。字幕を消して","ありがとう、あと少し明るく",
+                     "もう一度明るくして","次は暗くして","今度は暗くして","じゃあ暗くして","さっきより明るく","ほんのり明るく",
+                     "猫を明るく","空をもっと明るく","このシーンを明るく","夜のシーンを明るくして","犬が走る場面を明るくして",
+                     "猫の鳴き声の音量を上げて","猫が歩くシーンを2倍速に","海のシーンに字幕「夏」","猫が出るところをカット",
+                     "了解、じゃあ末尾1秒カット","3秒目で分割","まず明るくして、次にカット","後半だけ暗く",
+                     "明るさ30くらい","彩度を30くらいに","字幕を消去","字幕を右上に","字幕を赤に","字幕を太くして","明るさを調整して","字幕を隠して",
+                     "字幕『おはよう』","字幕が読みにくいので白にして","色が薄いから鮮やかにして","猫を鮮やかに","猫をぼかして",
+                     "これ以上明るくしないで","明るくではなく暗く","字幕は消さずに明るく","じゃあモノクロで","夜の街をモノクロにして",
+                     # 途中の句が名詞で終わっても、最後の句が頼む形なら編集
+                     "分割した画面、暗く","この映像、音量を下げて","背景、もう少し暗く",
+                     # 情景のあとに頼む形の句が続く文も、最後の句で決める
+                     "猫が歩く。明るく","海、暗く"):
+            with self.subTest(edit=text):
+                self.assertTrue(is_edit_request(text))
+
+    def test_scenes_with_other_words_are_not_edits(self):
+        from moviemaker.chat_commands import is_edit_request
+        for text in ("暗い森を歩く猫","明るく照らして","森を明るく照らして","暗くなった森で猫がジャンプして","朝日が部屋を明るくしていく",
+                     "女性が部屋を暗くする","りんごを切って皿に並べる","明るく元気に","字幕付きで","音量を上げるDJに","字幕を読む、3秒で","コントラストを活かして","字幕を取り入れて",
+                     "暗い部屋で勉強して","夕焼けを鮮やかに表現して",
+                     # 絵の中の物を切る文と、絵の調子を言う文
+                     "森をカット","髪をカット","木を切って","猫をカットして","海、カット","ヘアカット","次のカット","小説の書き出し",
+                     "特殊効果","夜の街を少しモノクロで",
+                     # 主語の様子や、時間をかけた変化を言う文
+                     "森が暗く","大きさが2倍","猫が2倍速で","夜明け、だんだん明るく","鮮やかな色からモノクロに",
+                     # 最後の句が名詞で終わる文
+                     "暗く、分割した画面","明るくして、モノクロの映像"):
+            with self.subTest(scene=text):
+                self.assertFalse(is_edit_request(text))
+
+    def test_descriptions_made_of_edit_words_are_not_edits(self):
+        # 編集の言葉だけでできていても、変化の説明で終わる文は情景として読む。1 語の文は編集のまま。
+        from moviemaker.chat_commands import is_edit_request
+        for text in ("スピードが上がる","色が反転する","コントラストが上がる","音量が下がる","画面が反転する","字幕が上から下へ",
+                     "最初はモノクロ、最後は鮮やか","最初は暗く、最後は明るく","モノクロから鮮やかに","白からセピアに"):
+            with self.subTest(scene=text):
+                self.assertFalse(is_edit_request(text))
+        for text in ("モノクロ","セピア調で","フェードアウト","音量が大きすぎる","顔が暗いので明るく","字幕を白から黄色に",
+                     "2秒から4秒をカット","最初は字幕なし"):
+            with self.subTest(edit=text):
+                self.assertTrue(is_edit_request(text))
+
+    def test_full_and_half_width_edits_are_edits(self):
+        from moviemaker.chat_commands import is_edit_request
+        for text in ("１．５倍速","ｶｯﾄ","字幕｢おはよう｣","明るさ＋１０","音量を５０％に","ﾓﾉｸﾛにして","冒頭２秒をｶｯﾄ","明るく　して"):
+            with self.subTest(edit=text):
+                self.assertTrue(is_edit_request(text))
+
+    def test_edit_length_limit(self):
+        # 編集の指示は 400 字まで読む。それより長い文は、情景の説明として扱う。
+        from moviemaker.chat_commands import is_edit_request
+        parts = ("冒頭0.5秒カット","末尾0.5秒カット","明るさ+3%","彩度110%","コントラスト102%","ノイズ軽減","音量を80%に",
+                 "字幕を下に","字幕の色を白に","少し明るく","1.2倍速","フェードなし","クロスフェード","補正をリセット","最後の1秒をカットして")
+        edits = ("、".join(parts[:4]),"、".join(parts[:9]),"、".join(parts),"、".join(parts+parts[:6]),"明るくして、"*19,
+                 "明るくして、"*21,"この動画、"+"明るくして、"*60+"暗くして","明るくして、"*66+"暗く")
+        self.assertEqual([len(text) for text in edits],[33,72,119,170,114,126,369,398])
+        for text in edits:
+            with self.subTest(edit=len(text)):
+                self.assertTrue(is_edit_request(text))
+        for text in ("明るくして、"*67,"この動画、"+"明るくして、"*70):
+            with self.subTest(scene=len(text)):
+                self.assertFalse(is_edit_request(text))
+
+    def test_new_video_with_edit_words_says_how_to_edit(self):
+        notice = "新しい動画として作ります。前の動画を直すときは、「編集」と送ってから指示してください。"
+        self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan"))
+        with patch.object(self.editor,"start_instruction") as start, patch.object(self.editor,"open_studio") as studio:
+            def send(text):
+                start.reset_mock()
+                self.editor.conversation.entries.clear()
+                self.editor.chat.input.setPlainText(text)
+                self.editor.chat.send()
+                return [m["content"] for m in self.editor.conversation.entries[1:]]
+            # 前の動画が無いときは、直す物が無いので出さない
+            self.assertEqual(send("暗くなった森を猫が歩く、4秒"),[])
+            start.assert_called_once()
+            self.editor.last_video = str(self.root/"first.mp4")
+            for text in ("暗くなった森を猫が歩く、4秒","森をカット","スピードが上がる","明るくして、"*67):
+                with self.subTest(text=text[:20]):
+                    self.assertEqual(send(text),[notice])
+                    start.assert_called_once()
+            # 編集の言葉が無い文、字幕の中だけにある文、「生成:」で新しい動画と決めた文には出さない
+            for text in ("雪原を白い狐が走る、3秒","看板に「明るく」と書いてある店","看板に『カット』と書いた店","生成: 森を明るく照らす月"):
+                with self.subTest(text=text):
+                    self.assertEqual(send(text),[])
+                    start.assert_called_once()
+            studio.assert_not_called()
+        from moviemaker.chat_video import sample
+        self.editor.artwork = str(sample())
+        self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan22"))
+        with patch.object(self.editor,"start_instruction") as start:
+            self.editor.conversation.entries.clear()
+            self.editor.chat.input.setPlainText("明るく笑って、4秒")
+            self.editor.chat.send()
+            start.assert_called_once()
+            self.assertEqual([m["content"] for m in self.editor.conversation.entries[1:]],[notice])
+
+    def test_generate_mark_is_not_sent_as_the_picture(self):
+        """「生成: 」は、新しい動画と決めて送る印。絵の内容として英訳に回さない。"""
+        from moviemaker.chat_video import video_prompt
+        scene = "夕暮れの海岸に白い波が打ち寄せる"
+        for name in ("last_video", "artwork"):
+            self.addCleanup(setattr, self.editor, name, getattr(self.editor, name))
+        self.editor.last_video = "examples/idle/03-fox.png"
+        self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan"))
+        for text in ("生成: " + scene, "生成：" + scene, "生成:" + scene):
+            with self.subTest(text=text), patch.object(self.editor, "start_instruction") as start:
+                self.editor.conversation.entries.clear()
+                self.editor.chat.input.setPlainText(text)
+                self.editor.chat.send()
+                start.assert_called_once()
+                request = start.call_args[0][0]
+                self.assertEqual((request.seconds, request.prompt), video_prompt(scene, 5))
+        # 印だけで内容が無いときは、作成を始めずに、何を書けばよいかを返す
+        for text in ("生成:", "生成： "):
+            with self.subTest(text=text), patch.object(self.editor, "start_instruction") as start:
+                self.editor.conversation.entries.clear()
+                self.editor.chat.input.setPlainText(text)
+                self.editor.chat.send()
+                start.assert_not_called()
+                self.assertIn("「生成: 」に続けて", self.editor.conversation.entries[-1]["content"])
+        # 資料絵から作る生成モデルにも、印を外した文を渡す
+        self.editor.artwork = "examples/idle/03-fox.png"
+        with patch.object(self.editor, "video_backend", return_value=("vace", "")), \
+                patch.object(self.editor, "create_from_art", return_value="") as create:
+            self.editor.conversation.entries.clear()
+            self.editor.chat.input.setPlainText("生成：" + scene)
+            self.editor.chat.send()
+            create.assert_called_once_with(scene)
+
+    def test_edit_with_other_words_says_how_to_generate(self):
+        notice = "新しい動画を作るときは、「生成: 」に続けて指示を送ってください。"
+        self.editor.last_video = "examples/idle/03-fox.png"
+        self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan"))
+
+        def shown(dialog):
+            # 編集画面は開いたまま操作を待つ。試験では、開いた直後に届く指示だけを処理して閉じる。
+            for _ in range(5):
+                self.app.processEvents()
+            brightness.append(dialog.current().brightness)
+            return 0
+        with patch.object(Studio,"exec",shown), patch.object(self.editor,"start_instruction") as start:
+            for text,value,noted in (("じゃあ暗くして",-5,True),("猫を明るく",5,True),("もう一度明るくしていただけますか",5,True),
+                                     ("暗くして",-5,False),("この動画、明るくして",5,False),("明るくしていただけますか",5,False)):
+                with self.subTest(text=text):
+                    brightness = []
+                    self.editor.conversation.entries.clear()
+                    self.editor.chat.input.setPlainText(text)
+                    self.editor.chat.send()
+                    self.assertEqual(brightness,[value])
+                    replies = [m["content"] for m in self.editor.conversation.entries[1:]]
+                    self.assertEqual(len(replies),1)
+                    self.assertIn(f"明るさ {value}%",replies[0])
+                    self.assertEqual(replies[0].endswith("\n"+notice),noted)
+                    self.assertEqual(notice in replies[0],noted)
+            start.assert_not_called()
+
+    def test_long_digits_and_newlines_return_quickly(self):
+        # 入口（chat_command）まで通して測る。ほかの処理が動いている機械でも落ちないよう、CPU 時間で測る。
+        import time
+        from moviemaker.chat_video import output_fps, video_prompt
+        self.editor.last_video = str(self.root/"first.mp4")
+        self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan"))
+        refusal = "この方式は1〜5秒で指定してください。"
+        with patch.object(self.editor,"start_instruction") as start, patch.object(self.editor,"open_studio") as studio:
+            for name,text,error in (("数字","1"*10000,""),("全角の数字","１"*10000,""),("改行","\n"*10000,""),
+                                    ("改行と文字","猫\n"*5000,""),("空白と数字","1 "*5000,""),("小数","1."*5000,""),
+                                    ("明るさと数字","明るさ"+"1"*10000,""),("数字と倍速","1"*10000+"倍速",""),
+                                    ("数字と秒","猫が歩く "+"1"*5000+"秒",refusal),("数字と秒だけ","1"*10000+"秒",refusal),
+                                    ("句点と数字と秒","猫が歩く。"+"1"*10000+"秒",refusal),
+                                    ("数字とfps","猫が歩く "+"1"*10000+"fps","出力は24、30、48、60、120 fpsから指定してください。")):
+                with self.subTest(text=name):
+                    start.reset_mock()
+                    started = time.process_time()
+                    try:
+                        reply = self.editor.chat_command(text)
+                    except ValueError as exc:
+                        reply = str(exc)
+                    self.assertLess(time.process_time()-started,.2)
+                    if error:
+                        self.assertEqual(reply,error)
+                        start.assert_not_called()
+                    else:
+                        start.assert_called_once()
+            studio.assert_not_called()
+        # 立ち絵の待機（資料絵あり）の入口も、同じ入力で止まらず、日本語の断りの文を返す
+        from moviemaker.chat_video import sample
+        self.editor.artwork = str(sample())
+        self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("portrait"))
+        with patch.object(self.editor,"start_instruction") as start:
+            for name,text,error in (("数字","1"*10000,"例：視線を右に、風を弱く、動き80%、5秒、微笑んで"),
+                                    ("数字と秒","猫 "+"1"*5000+"秒","待機時間は 3〜6 で指定してください。"),
+                                    ("風と数字","風"+"1"*5000,"風は 0〜100 で指定してください。"),
+                                    ("小数の秒","1."+"5"*9000+"秒","秒数は整数で指定してください。")):
+                with self.subTest(idle=name):
+                    started = time.process_time()
+                    with self.assertRaises(ValueError) as caught:
+                        self.editor.chat_command(text)
+                    self.assertLess(time.process_time()-started,.2)
+                    self.assertEqual(str(caught.exception),error)
+            start.assert_not_called()
+            self.editor.chat_command("風45%、4秒")
+            self.assertEqual((start.call_args.args[0].plan.breeze,start.call_args.args[0].seconds),(45,4))
+        # 6 桁を超える数は、後ろの桁だけを読んで通さない
+        for text,message in (("猫が歩く、10000004秒",refusal),("10000004秒。猫が歩く",refusal),("猫が歩く 10000004秒",refusal)):
+            with self.subTest(text=text), self.assertRaises(ValueError) as caught:
+                video_prompt(text,5)
+            self.assertEqual(str(caught.exception),message)
+        with self.assertRaises(ValueError):
+            output_fps("猫が歩く 10000060fps")
+        self.assertEqual(video_prompt("猫が歩く、4秒",5),(4,"猫が歩く"))
+        self.assertEqual(video_prompt("3秒。猫が歩く",5),(3,"猫が歩く"))
+        self.assertEqual(video_prompt("猫が歩く\n\n\n2秒",5),(2,"猫が歩く"))
+        self.assertEqual(video_prompt("猫が2秒歩く",5),(2,"猫が2秒歩く"))
+        self.assertEqual(video_prompt("猫が歩く",5),(4,"猫が歩く"))
+        self.assertEqual((output_fps("猫が歩く 30fps"),output_fps("24 コマ毎秒"),output_fps("猫が歩く",48)),(30,24,48))
+
+    def test_long_input_is_decided_quickly(self):
+        import random
+        import time
+        from moviemaker.chat_commands import is_edit_request
+        random.seed(1)
+        letters = "明るく暗字幕カット続きをにの、。「」\"1秒倍 猫森歩くabc%+-"
+        for name,text in (("閉じていない「","「"*100000),("閉じていない「と文字","「あ"*50000),
+                          ('閉じていない"','"'*100001),("明るく","明るく"*5000),("数字","1"*20000),
+                          ("乱数","".join(random.choice(letters) for _ in range(40000)))):
+            with self.subTest(text=name):
+                started = time.perf_counter()
+                self.assertFalse(is_edit_request(text))
+                self.assertLess(time.perf_counter()-started,.2)
+
     def test_video_modes(self):
         from moviemaker.chat_video import sample
         with patch.object(self.editor,"start_instruction") as start:
