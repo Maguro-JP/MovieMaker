@@ -465,5 +465,32 @@ class CancelTextTest(DownloadViewTestCase):
         self.assertIn("照合済みのファイルも取りかけの分も残り、次は続きから取ります。", text)
 
 
+class RefetchNoticeOnScreenTest(DownloadViewTestCase):
+    """壊れた取りかけを取り直している間、取得の画面の文でそのことを伝える。"""
+
+    def test_notice_is_shown_under_the_progress_of_that_file_only(self):
+        self.leave_partial(0, 5).write_bytes(b"XXXXX")
+        seen = []
+        show = ModelDownloadView.show_progress
+
+        def record(view, name, done, size):
+            show(view, name, done, size)
+            seen.append(view.message.text())
+        with patch.object(ModelDownloadView, "show_progress", record):
+            dialog = self.open()
+            dialog.consent.setChecked(True)
+            dialog.download.click()
+            self.wait_transfer(dialog)
+        # 押し直しなしで、1 回で終わる
+        self.assertIn("3点を照合済み", dialog.message.text())
+        self.resume.assert_called_once()
+        self.assertEqual(self.net.call_count, 3)
+        self.assertIn(f"取得中: test-0.safetensors\n0 / 17 バイト\n{m.REFETCH_NOTE}", seen)
+        self.assertIn(f"取得中: test-0.safetensors\n17 / 17 バイト\n{m.REFETCH_NOTE}", seen)
+        self.assertEqual([text for text in seen if m.REFETCH_NOTE in text and "test-0" not in text], [])
+        for path, data in self.payload.items():
+            self.assertEqual((m.snapshot_root(self.root) / path).read_bytes(), data)
+
+
 if __name__ == "__main__":
     unittest.main()
