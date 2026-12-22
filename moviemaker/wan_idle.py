@@ -16,6 +16,10 @@ NEGATIVE = ("static frame, zoom, camera shake, cuts, flicker, morphing, duplicat
 
 def condition(image, size):
     from PIL import ImageOps, Image
+    ratio = image.width*size[1]/(image.height*size[0])
+    if max(ratio,1/ratio) <= 1.03:
+        # 16:9 と 1280x704 のようなわずかな比の差は、細い帯を足さずに端を切って合わせる。
+        return ImageOps.fit(image,size,method=Image.Resampling.LANCZOS)
     return ImageOps.pad(image,size,method=Image.Resampling.LANCZOS,color=image.getpixel((0,0)))
 
 

@@ -73,7 +73,9 @@ def request(reference,text,output,previous=None,wan=False,*,engine=None,model_pa
         image = reader.read()
         if image.isNull():
             raise ValueError("資料絵を読めません。")
-        size = min(((512,768),(768,512),(640,640)),key=lambda s:abs(s[0]/s[1]-image.width()/image.height()))
+        # 16:9 と 9:16 の寸法。Wan 2.2 は 32 の倍数（wan_idle_take と同じ）、VACE は 16 の倍数に限られる。
+        wide = ((768,432),(432,768)) if engine == "vace" else ((1280,704),(704,1280))
+        size = min(((512,768),(768,512),(640,640),*wide),key=lambda s:abs(s[0]/s[1]-image.width()/image.height()))
         if engine == "ltx":
             from .ltx_input import reference_size
             size = reference_size(image.width(), image.height())
