@@ -184,7 +184,8 @@ class JapaneseWordsTest(EditorCase):
         until = time.monotonic() + 30
 
         def look():
-            boxes = [x for x in QApplication.topLevelWidgets() if isinstance(x, QMessageBox) and x.isVisible()]
+            # ほかの試験が残した窓に答えると、いま開いた窓に答える物が無くなり、試験が終わらない。
+            boxes = [x for x in (QApplication.activeModalWidget(),) if isinstance(x, QMessageBox)]
             if not boxes:
                 # 遅い PC では、窓が出るまでに 100 ミリ秒より長くかかる。1 回であきらめると、窓に答える物が無くなり、試験が終わらない。
                 if time.monotonic() < until:

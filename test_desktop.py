@@ -208,6 +208,9 @@ class TestDesktop(unittest.TestCase):
                     self.assertNotIn(word, text)
 
     def _close(self):
+        # 開いたときの知らせの窓を残すと、あとの試験が、自分の窓と取り違える。
+        for box in self.w.findChildren(QMessageBox):
+            box.close()
         self.w.dirty = False
         self.w.close()
 
