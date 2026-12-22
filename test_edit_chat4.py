@@ -120,6 +120,36 @@ class ReasonTargetTests(StudioCase):
             with self.subTest(text):
                 self.assertEqual(self.sent(text),expected)
 
+    def test_reason_that_names_two_clips_changes_neither_on_its_own(self):
+        """どちらのクリップへの頼みかを番号だけでは決められない。最初の番号を取ると、比べる相手や「いい」と書いた側が変わる。"""
+        for text in ("2番より3番が暗すぎるので明るくして","2番はいいけど3番が暗すぎるので明るくして",
+                     "2番は明るいのに3番が暗すぎるので明るくして","2番じゃなくて3番が暗すぎるので明るくして",
+                     "2番が暗すぎるし3番もうるさいので、明るくして","2番が暗すぎるし3番が見づらいので明るくして"):
+            with self.subTest(text):
+                self.unread(text)
+        # 並べて書いた番号は 1 つのまとまり、頼みの側に書いた番号は頼みの対象として、今までどおり読む。
+        self.assertEqual(self.sent("2番と3番が暗すぎるので明るくして"),{2:BRIGHTER,3:BRIGHTER})
+        self.assertEqual(self.sent("2番から3番までが暗すぎるので明るくして"),{2:BRIGHTER,3:BRIGHTER})
+        self.assertEqual(self.sent("2番より3番が暗すぎるので3番を明るくして"),{3:BRIGHTER})
+
+    def test_reason_that_names_a_clip_in_words_the_app_cannot_read_changes_nothing(self):
+        """読めない呼び方のまま理由の句を外すと、名指しされていない、選んでいるクリップが変わる。"""
+        for name in ("最後のクリップが","最初のクリップが","最後が","次のクリップが","真ん中のクリップが","ラストが","三番が","十二番が",
+                     "3枚目が","三枚目が","クリップ3が","カット3が","#3が","No.3が","3が","2と3が","2〜3番が","3番以外が","2番以降が",
+                     "3番の次が","みんな","3つとも","両方","どのクリップも","どれも","他のクリップが","ほかが","残りが","残りのクリップが",
+                     "全てが","後ろの2つが","それぞれ","各クリップが"):
+            with self.subTest(name):
+                self.unread(name+"暗すぎるので明るくして")
+        # 頼みの側で名指ししていれば、そのクリップだけを変える。
+        self.assertEqual(self.sent("最後のクリップが明るすぎるので、2番を明るくして"),{2:BRIGHTER})
+
+    def test_reason_with_words_that_only_look_like_a_clip_name_is_still_read(self):
+        for text,changed in (("一番暗いので明るくして",{1:BRIGHTER}),("前の動画より暗いので明るくして",{1:BRIGHTER}),
+                             ("最初に明るくしすぎたので暗くして",{1:DARKER}),("3番だけ暗すぎるので明るくして",{3:BRIGHTER}),
+                             ("音量が大きすぎるので30にして",{1:dict(volume=30)}),("音量が100は大きすぎるので50にして",{1:dict(volume=50)})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),changed)
+
     def test_words_before_the_reason_that_only_tell_the_state_are_not_read_as_a_request(self):
         for text,expected in (
                 ("暗くて、見づらいので明るくして",{1:BRIGHTER}),
@@ -153,6 +183,17 @@ class ComparedNumberTests(StudioCase):
             with self.subTest(text):
                 self.assertEqual(self.sent(text),expected)
                 self.assertEqual(self.studio.timeline.currentColumn()+1,min(expected))
+
+    def test_every_number_in_a_list_that_is_left_alone_stays(self):
+        """「1番と2番はそのまま」の 1 番は、あとに「と」しか無い。ほかの番号の頼みを掛けると、そのままと書いたクリップが変わる。"""
+        for text,changed in (("3番を明るくして、1番と2番はそのまま",{3:BRIGHTER}),("2番を暗くして、1番と3番はそのまま",{2:DARKER}),
+                             ("1番を明るくして、2番と3番はそのまま",{1:BRIGHTER}),("3番を明るくして、1番、2番はそのままで",{3:BRIGHTER}),
+                             ("3番を明るくして、1番や2番はそのままで",{3:BRIGHTER}),("3番を明るくして、1番から2番はそのまま",{3:BRIGHTER}),
+                             ("1番と2番はそのままで、3番を明るくして",{3:BRIGHTER})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),changed)
+        # 並べた番号への頼みは、今までどおり全部に掛ける。
+        self.assertEqual(self.sent("1番と2番を明るくして、3番はそのまま"),{1:BRIGHTER,2:BRIGHTER})
 
     def test_number_with_a_request_that_cannot_be_read_still_stops_the_whole_sentence(self):
         for text in ("1番を明るくして2番を踊らせて","1番を明るくして、2番はそのまま、3番は踊らせて"):

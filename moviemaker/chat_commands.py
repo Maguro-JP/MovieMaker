@@ -65,8 +65,9 @@ _SHARED_MOVE = ("(?:も|と|、|,|・|や)(?:(?:明るさ|彩度|コントラス
 # 数に続いて、その分だけ動かす語（20上げて、20%増やして、10ポイント減らして）
 _STEP_RAISE = _RAISE+("増やし",)
 _STEP_MOVE = "("+"|".join(_STEP_RAISE+("下げ","弱く","小さく","低く","減らし"))+")"
-# 「2倍の速さ」「半分のスピード」は再生速度の言い方なので、音量などの倍率として読まない。
-_TIMES = r"(?:\d+(?:\.\d+)?倍(?!速)|半分)(?!の(?:速|スピード))"
+# 「2倍の速さ」「半分のスピード」「2倍の再生速度」は再生速度の言い方なので、音量などの倍率として読まない。
+_OF_SPEED = "の(?:再生)?(?:速|早|はや|スピード|テンポ|倍速)"
+_TIMES = r"(?:\d+(?:\.\d+)?倍(?!速)|半分)(?!"+_OF_SPEED+")"
 _TIMES_FIRST = re.compile("("+_TIMES+")の(音量|彩度|コントラスト)(?:に|へ)?")
 # 「足音」「雑音」の「音」は、ほかの語の一部なので、音量として読まない。
 _VOLUME_ALIAS = re.compile("(?:(?<![一-鿿])音|ボリューム)(?:を|は|も)?(?=(?:今の|いまの|現在の)?"+_TIMES+")")
@@ -194,7 +195,7 @@ def edit_clip(c, text):
         raise ValueError("音声のない素材です。音量の指定を外してください。")
     if speed := match(r"(\d+(?:\.\d+)?)倍",text):
         changes["speed"] = bounded(float(speed),.5,2,"速度")
-    elif re.search("(?:速度|スピード|速さ)(?:を|は)?半分|半分の(?:速度|スピード|速さ)",text):
+    elif re.search("(?:速度|スピード|速さ)(?:を|は)?半分|半分"+_OF_SPEED,text):
         changes["speed"] = .5
     # 「速くて…」「遅くなった」「速くしすぎた」は、今の様子を言う文なので、頼みとして読まない（速くなるように、は頼み）。
     # 「速く書き出して」「速く保存して」は、作業を急ぐ言い方なので、再生速度の頼みとして読まない。
@@ -271,6 +272,10 @@ def _numbered(text):
     rest = [text[m.end():end].removeprefix("目") for m,end in zip(marks,ends)]
     # 自分の頼みを持つ番号。持たない番号は、あとに続く頼みを使い、あとに無ければ前の頼みを使う。
     kept = [bool(_KEPT.fullmatch(words)) for words in rest]
+    # 並べて書いた番号（1番と2番はそのまま）は、最後の番号と同じ扱いにする。
+    for i in range(len(rest)-2,-1,-1):
+        if kept[i+1] and (_ROW_LIST.fullmatch(rest[i]) or _ROW_SPAN.fullmatch(rest[i])):
+            kept[i] = True
     own = [i for i,words in enumerate(rest)
            if not kept[i] and not _ROW_LIST.fullmatch(words) and not _ROW_SPAN.fullmatch(words)]
     if not own:
@@ -324,6 +329,8 @@ _SOFTLY = "(?:もっと|もう少し|もうちょっと|少し|すこし|ちょ�
 _MUSIC_WORD = re.compile("BGM|音楽",re.I)
 NO_MUSIC = "BGM は入っていません。何も変更していません。動画そのものの音を変えるときは、「音量を下げて」「音を消して」と送ってください。"
 PICK_MUSIC = "BGM の音楽は、編集画面の右にある「BGM」の「音楽を選ぶ…」から選んでください。"
+MUSIC_SPEED = ("BGM だけの速さは変えられません。何も変更していません。"
+               "クリップの速さを変えるときは、「2倍の速さにして」と送ってください。")
 
 
 def edit_music(movie, text):
@@ -350,6 +357,8 @@ def _music_request(movie, text, start):
     level = None
     if act := re.match(_MUSIC_OFF,tail,re.I):
         pass
+    elif re.match(r"(?:今の|いまの|現在の)?(?:\d+(?:\.\d+)?倍|半分)(?:速|"+_OF_SPEED+")",tail):
+        raise ValueError(MUSIC_SPEED)
     elif act := re.match(r"(?:(\d+(?:\.\d+)?)?倍(?!速)|半分)",tail):
         level = round(movie.level*(.5 if act.group().endswith("半分") else float(act.group(1) or 2)))
     elif act := re.match(r"[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?"+_MUSIC_MOVE,tail):
@@ -777,6 +786,19 @@ _ROW_NAME = r"\d+(?:番目?|本目|カット目|つ目|個目)"
 _ALL_CLIPS = "全部|全体|すべて|全クリップ"
 _REASON_TARGET = re.compile("(?:"+_ROW_NAME+"(?:(?:と|や|・|から|〜|~|～|-)"+_ROW_NAME+")*|"+_ALL_CLIPS+")")
 _OWN_TARGET = re.compile(_ROW_NAME+"(?!目|"+_COMPARED+")|"+_ALL_CLIPS)
+# 頼みの側に書いたように見える番号のあとが、まだ理由の続き（2番が暗すぎるし3番もうるさいので）のとき。
+_ANOTHER_REASON = re.compile("[いるた](?:ので|から|んで|ため)|[いた]し")
+# 理由の句の中の、クリップを名指ししているのに、番号として読めない呼び方（最後のクリップ、三番、3枚目、3番以外、残り）。
+# 「一番暗い」は程度の語、「前の動画より」「最初に」は名指しではないので、当てない。
+_CLIP_WORD = "(?:クリップ|カット|場面|シーン)"
+_TWO_OR_MORE = "(?:[二三四五六七八九]?十[一二三四五六七八九]?|[二三四五六七八九])"
+_UNREAD_NAME = re.compile(
+    "(?:最後|最初|先頭|末尾|ラスト|真ん中|まんなか)(?!に)|"
+    "(?:次|前|後ろ|うしろ|隣|となり|他|ほか|別|残り|どの|各)の?(?:"+_CLIP_WORD+r"|\d+(?:つ|本|個))|(?:他|ほか|残り)[がはも]|"
+    r"みんな|全て|両方|どちらも|どっちも|どれも|いずれも|それぞれ|(?:\d+|"+_TWO_OR_MORE+")(?:つ|本|個)とも|"
+    +_ROW_NAME+r"(?:以外|以降|以前|以後|の(?:次|前|後|隣|あと|となり))|(?<!から)(?<!\d)\d+番まで|"
+    r"(?:\d+|[一二三四五六七八九十]+)枚目|"+_TWO_OR_MORE+"番(?!目)|一番[がはも]|"
+    +_CLIP_WORD+r"\d+|(?:[#＃]|[Nn][Oo]\.?)\d+|\d+(?:と|や|・|〜|~|～|-)\d+(?:番|[がはも])|^\d+[がはも]")
 # できるかを聞く形の頼み（明るくできますか、暗くしてもらうことってできますか）の、聞く部分。
 _CAN_YOU = re.compile("(?:(?:もらう|いただく|頂く|くれる)?こと(?:って|は|が|も)?)?"
                       "でき(?:ますか|ませんか|ますでしょうか|る|ない|ないですか|ないでしょうか)[?？]*$")
@@ -789,6 +811,7 @@ def _without_reasons(head, reasons):
 
     理由の句は、読点で区切った 1 つの句だけ。句の前に書いた頼み（音を消して、暗すぎるので明るくして）は残す。
     残さないと、頼みが知らせなしで消える。対象を引き継がないと、選んでいるクリップが代わりに変わる。
+    どのクリップの話かを決められない理由（2番より3番が、最後のクリップが）は、句を外さずに文をそのまま返す。
     """
     spans,floor = [],0
     for m in reasons:
@@ -808,9 +831,15 @@ def _without_reasons(head, reasons):
         if item and not re.search("明るさ|彩度|コントラスト|音量",ask):
             ask = item+"を"+ask
         # 番号と「全部」も引き継ぐ。頼みの側に自分の対象（1番を、全部）があるときは、そちらに従う。
-        target = _REASON_TARGET.search(told)
-        if target and not _OWN_TARGET.search(_ordinals(re.split("[、。,]",ask,maxsplit=1)[0])):
-            ask = target.group()+"を"+ask
+        first = _ordinals(re.split("[、。,]",ask,maxsplit=1)[0])
+        if own := _OWN_TARGET.search(first):
+            if _ANOTHER_REASON.search(first,own.end()):
+                return head
+        else:
+            targets = _REASON_TARGET.findall(told)
+            if len(targets) > 1 or _UNREAD_NAME.search(told):
+                return head
+            ask = "".join(target+"を" for target in targets)+ask
         parts.append(ask)
         told = ""
     return "".join(parts)
