@@ -16,8 +16,8 @@ from .cutting import JOINS, SIZES, Movie
 from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
-from .story import (CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, direction, duration, finished_movie, produce,
-                    scene_limit, visual_path, write_plan)
+from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, direction, duration, finished_movie,
+                    produce, scene_limit, shared_design, visual_path, write_plan)
 
 
 class ProductionJob(QThread):
@@ -57,6 +57,7 @@ class StoryView(QDialog):
         self.resize(1160, 790)
         self.job = self.path = self.output = None
         self.saved = None
+        self.shared = ("", LIGHT)  # 依頼文から「人物・衣装」「背景・画風」の欄に入れた文
         self.sources = []
         root = QVBoxLayout(self)
         self.form = QWidget()
@@ -116,7 +117,7 @@ class StoryView(QDialog):
         self.cast.setPlaceholderText("全場面で統一する特徴や衣装")
         design.addWidget(self.cast, 1)
         design.addWidget(QLabel("背景・画風"))
-        self.style = QLineEdit("映画風の光")
+        self.style = QLineEdit(LIGHT)
         design.addWidget(self.style, 1)
         self.canvas = combo(CANVASES)
         self.canvas.setAccessibleName("画面の比率")
@@ -1051,6 +1052,7 @@ class StoryView(QDialog):
             return
         self.path = Path(path)
         self.brief.setPlainText(story.brief)
+        self.shared = shared_design(story.brief)
         self.cast.setText(story.cast)
         self.style.setText(story.style)
         self.mood.setCurrentText(story.mood)
@@ -1122,6 +1124,13 @@ class StoryView(QDialog):
                 self.voice.setChecked(options["voice"])
             if "subtitles" in options:
                 self.subtitles.setChecked(options["subtitles"])
+            # 依頼文の登場人物と舞台を、全場面に共通の欄に入れる。利用者が書いた欄は変えない。
+            # 入れ替えるのは、初期値のままの欄と、前の依頼文から入れた文のままの欄だけ。
+            design = shared_design(brief)
+            for field, initial, before, text in zip((self.cast, self.style), ("", LIGHT), self.shared, design):
+                if field.text().strip() in ("", initial, before):
+                    field.setText(text)
+            self.shared = design
             self.set_output(None)
             self.set_rows(shots, refresh=not auto)
             self.hint.setText("AI 脚本の不足部分には依頼文を使います。台詞や共通の外見は必要に応じて調整してください。")

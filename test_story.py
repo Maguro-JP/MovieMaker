@@ -11,16 +11,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
     from moviemaker.story import (ENGINES, Story, Shot, SAMPLE, anchors, parse_plan, direction, duration, visual,
-                                  visual_path, produce, write_plan)
+                                  shared_design, visual_path, visual_prompt, produce, write_plan)
     from moviemaker.chat import story_command
     from moviemaker.story_view import StoryView
     from moviemaker.desktop import Editor, create_application
     from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QMessageBox
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
         raise
     Story = None
 
+from moviemaker.generate_ai import split_clauses
 from moviemaker.pipeline import find_ffmpeg
 
 try:
@@ -41,6 +43,13 @@ def silent_worker(config, check, progress):
             f.setsampwidth(2)
             f.setframerate(48000)
             f.writeframes(bytes(4 * 48000 * item["seconds"]))
+
+
+BRIEF = "雨の降る東京を舞台に、黒猫が路地裏を歩き、最後に少女と出会う10秒のアニメを作って。"
+# 脚本のモデルの代役が返す文
+WRITERS = {"まともな出力": "黒猫が濡れた路地裏を歩く | 雨だ。\n傘を差した少女が立ち止まる | だれ？",
+           "舞台や人物を書かない出力": "ゆっくりと歩いていく | 静かだ。\nふと立ち止まって見上げる | あ。",
+           "形式が崩れた出力": "はい、台本を書きます。\nカット1\nカット2"}
 
 
 @unittest.skipUnless(Story, "Needs PySide6")
@@ -453,3 +462,96 @@ class StoryTest(unittest.TestCase):
         (self.folder/"作品-09.story.json").write_text("壊れた脚本", encoding="utf8")
         view = self.open_story(path)
         self.assertEqual(view.output, latest)
+
+    def plan(self, view, brief, answer, auto=False):
+        """「AI で脚本を作成」（auto なら「依頼から一括制作」）を、脚本のモデルの代役で動かす。"""
+        def worker(config, check, progress):
+            Path(config["output"]).write_text(answer, encoding="utf8")
+        view.brief.setPlainText(brief)
+        yes = QMessageBox.StandardButton.Yes
+        with patch("moviemaker.story.worker", worker), patch.object(view, "refresh_boards"), \
+                patch("moviemaker.story_view.QMessageBox.question", return_value=yes):
+            view.plan(auto)
+            self.wait(view)
+        return view.snapshot()
+
+    def shared_words(self, story):
+        """各場面の指示のうち、場面の文のあとに付く共通の部分。"""
+        return [visual_prompt(story, shot).removeprefix(shot.action) for shot in story.shots]
+
+    def test_plan_carries_setting_and_cast_into_every_scene(self):
+        for name, answer in WRITERS.items():
+            with self.subTest(name):
+                story = self.plan(self.story_window(), BRIEF, answer)
+                shared = self.shared_words(story)
+                self.assertEqual(len(shared), 2)
+                for word in ("雨の降る東京", "黒猫", "少女"):
+                    self.assertIn(word, shared[0])
+                # どの場面にも、同じ語が同じ言い方で入る
+                self.assertEqual(shared[0], shared[1])
+                path = self.folder/f"{name}.story.json"
+                story.save(path)
+                reopened = self.open_story(path).snapshot()
+                self.assertEqual([visual_prompt(reopened, shot) for shot in reopened.shots],
+                                 [visual_prompt(story, shot) for shot in story.shots])
+
+    def test_one_step_production_renders_with_shared_words(self):
+        view = self.story_window()
+        rendered = []
+        with patch.object(view, "choose_path", return_value=self.folder/"短編.story.json"), \
+                patch.object(view, "start_render", lambda: rendered.append(view.snapshot())):
+            self.plan(view, BRIEF, WRITERS["舞台や人物を書かない出力"], auto=True)
+        self.assertEqual(len(rendered), 1)
+        for shared in self.shared_words(rendered[0]):
+            self.assertEqual(shared, "。黒猫、少女。雨の降る東京、アニメ調、映画風の光")
+
+    def test_plan_keeps_what_the_user_wrote(self):
+        view = self.story_window()
+        story = self.plan(view, BRIEF, WRITERS["まともな出力"])
+        shared = self.shared_words(story)[0]
+        self.assertIn("雨の降る東京", shared)
+        # 書き直した場面の指示は、その文のまま渡る。共通の語は 1 回だけ付く
+        view.table.item(1, 1).setText("雨の降る東京で、少女が黒猫を抱き上げる")
+        edited = view.snapshot()
+        self.assertEqual(visual_prompt(edited, edited.shots[1]), "雨の降る東京で、少女が黒猫を抱き上げる" + shared)
+        # 同じ依頼文で作り直しても、共通の語は重ならない
+        again = self.plan(view, BRIEF, WRITERS["舞台や人物を書かない出力"])
+        self.assertEqual((again.cast, again.style), (story.cast, story.style))
+        # 依頼文を変えて作り直すと、前の依頼文の語を残さない
+        sea = self.plan(view, "夕暮れの海。白い灯台が光る8秒の映像。", "灯台が光る | きれい。\n波が寄せる | 静かだ。")
+        self.assertIn("夕暮れの海", sea.style)
+        self.assertIn("白い灯台", sea.cast)
+        self.assertNotRegex(sea.cast + sea.style, "黒猫|少女|東京")
+        # 開き直した脚本でも、前の依頼文の語を残さない
+        path = self.folder/"海.story.json"
+        sea.save(path)
+        reopened = self.open_story(path)
+        city = self.plan(reopened, BRIEF, WRITERS["形式が崩れた出力"])
+        self.assertEqual((city.cast, city.style), (story.cast, story.style))
+        # 利用者が書いた欄は、作り直しても変えない
+        view.cast.setText("青い目の白猫")
+        view.style.setText("水彩画")
+        kept = self.plan(view, BRIEF, WRITERS["まともな出力"])
+        self.assertEqual((kept.cast, kept.style), ("青い目の白猫", "水彩画"))
+
+    def test_shared_words_come_from_the_brief(self):
+        """登場人物と舞台は、脚本のモデルの出力ではなく、依頼文から決まった形で取り出す。"""
+        for brief, cast, style in (
+                (SAMPLE, "黒猫、少女", "雨の降る東京、幻想的な雰囲気、アニメ調、映画風の光"),
+                ("夕暮れの海。白い灯台が光る4秒の映像。", "白い灯台", "夕暮れの海、映画風の光"),
+                ("森の中で赤いずきんの少女が狼と出会う20秒の絵本風アニメ", "少女、狼", "森の中、絵本風、アニメ調、映画風の光"),
+                ("冬の朝、駅のホームで高校生の二人が電車を待つ。雪が降り始める。", "高校生の二人", "冬の朝、駅のホーム、映画風の光"),
+                ("宇宙飛行士が月面を歩き、地球を見上げる15秒の動画。実写風で。", "宇宙飛行士", "月面、実写風、映画風の光"),
+                ("舞台は江戸の城下町。侍が橋を渡り、団子屋で休む12秒の動画", "侍", "江戸の城下町、映画風の光"),
+                # 場面ごとに場所や時刻が変わる依頼文では、場所と時刻を共通にしない
+                ("朝の駅で少年が出発し、夜の海で少女と出会う", "少年、少女", "映画風の光"),
+                ("朝の公園、昼の海、夜の街", "", "映画風の光"),
+                # 手段、様子、擬音、送り仮名、風景は、人物や舞台や画風ではない
+                ("歩きながら空を見上げる。キラキラと星が光る。", "", "映画風の光"),
+                ("田園風景の中を自転車で走る。水位が上がる。笑顔で手を振る。", "水位", "映画風の光"),
+                ("30秒のアニメ", "", "アニメ調、映画風の光"),
+                ("A black cat walks", "", "映画風の光")):
+            with self.subTest(brief):
+                self.assertEqual(shared_design(brief), (cast, style))
+                # 英訳は句ごとなので、足す句を短く保つ
+                self.assertLessEqual(max(map(len, split_clauses(cast + "、" + style))), 16)

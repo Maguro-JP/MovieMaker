@@ -152,8 +152,12 @@ def without_length(text, brief):
     return LENGTH_PHRASE.sub(remove, text).strip(" 、")
 
 
+# 時刻・季節・天気の語の組。1 つの依頼文に同じ組の語が 2 つ以上あれば、場面ごとに変わるものとして扱う。
+WHEN = (("朝", "昼", "夕", "夜"), ("冬", "夏", "秋", "春"), ("雨", "晴れ", "雪"))
+
+
 def conflict(brief, text):
-    for group in (("朝", "昼", "夕", "夜"), ("冬", "夏", "秋", "春"), ("雨", "晴れ", "雪")):
+    for group in WHEN:
         requested = [word for word in group if word in brief]
         if len(requested) == 1 and any(word in text and word not in requested for word in group):
             return True
@@ -211,6 +215,66 @@ def parse_plan(answer, brief, seconds, count):
         sound = "なし" if "無音" in brief or re.search(r"効果音(?:は)?(?:なし|不要)", brief) else effect(action+" "+brief)
         shots.append(Shot(action, words, length, sound))
     return tuple(shots)
+
+
+LIGHT = "映画風の光"  # 「背景・画風」の欄の初期値
+WORD = r"[一-龥ァ-ヶーA-Za-z0-9]+"
+# 「白い灯台」「銀髪のアンドロイド」「森の中」のような、修飾の付いた名詞。
+NAME = rf"(?:{WORD}(?:の|[しきさか]?[いな]))*{WORD}"
+# 「黒猫が」「少年は」「少女と」「狼に出会う」の、助詞の前の名詞。「上がる」などの送り仮名は助詞ではない。
+WHO = re.compile(rf"({NAME})(?:が(?![るっりられ])|は|と|に(?=出会|会[ういっ]|再会))")
+# 登場人物にしない語: 時や天気、依頼の言い回し、代名詞、「キラキラと」「パッと」の類。
+NOT_CAST = re.compile(r"最後|最初|次|今|今日|明日|後|前|時|中|間|上|下|舞台|場所|背景|雰囲気|物語|映像|動画|画面|音|声|"
+                      r"雨|雪|風|霧|雷|嵐|日|陽|夕日|朝日|月|星|空|雲|夜|朝|昼|夕方|春|夏|秋|冬|光|影|"
+                      r"自然|意外|不思議|二度|彼|彼女|私|僕|誰|何|([ァ-ヶー]{2,3})\1|.*ッ")
+# 場所の語の終わり。「自転車で」「笑顔で」のような手段や様子を、舞台にしない。
+PLACE = re.compile(r"(?:中|上|下|前|奥|裏|外|辺|街|町|村|森|林|山|海|川|湖|池|空|駅|店|部屋|家|城|公園|学校|教室|屋上|宇宙|島|国|"
+                   r"京|都|阪|県|市|橋|道|畑|庭|浜|岸|港|谷|丘|原|館|室|屋|場|園|通り|路地|寺|神社|砂漠|ホーム|カフェ|ビル)$")
+# 「路地裏を歩く」「港を船が進む」の通る場所と、「森の中で」の居る場所。
+WHERE = re.compile(rf"({NAME})を(?:{NAME}[がは])?(?:歩[くきい]|走[るりっ]|進[むみん]|飛[ぶびん]|泳[ぐぎい]|旅[すし]|散歩|駆け|"
+                   rf"渡[るりっ]|通[るりっ]|巡[るりっ]|登[るりっ]|さまよ[うい]|漂[うい]|横切)|({NAME})で(?![すしもはき])")
+# 画風の語。「田園風景」「台風」は画風ではない。
+LOOK = re.compile(r"[一-龥ァ-ヶー]{2,}風(?=[のでにな、。\s]|アニメ|$)|アニメ調|水彩調|和風|洋風|実写|写実的|水彩画|水彩|油絵|"
+                  r"サイバーパンク|スチームパンク|レトロ|近未来|モノクロ|白黒|セピア|[一-龥ァ-ヶー]+な雰囲気")
+MEDIA = re.compile(r"(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)")
+
+
+def shared_design(brief):
+    """依頼文から、全場面の指示に足す（「人物・衣装」の文, 「背景・画風」の文）を取り出す。
+
+    場面は 1 つずつ別に映像にする。どの場面にも同じ登場人物と舞台の語が同じ言い方で入っていないと、
+    場面ごとに別の人・別の場所の絵になる。脚本のモデルは、舞台や人物を書かない行や崩れた行を返すことがあるので、
+    その出力には頼らず、依頼文から決まった形で取り出す。指示は句読点で区切って英訳されるので、短い句を読点でつなぐ。
+    """
+    parts = [part for part in anchors(brief) if re.search(r"[ぁ-んァ-ヶ一-龥]", part) and not MEDIA.fullmatch(part)]
+    text = "、".join(parts)
+    stage = [m[1] or m[2] for m in re.finditer(r"([^、]+?)[をが]舞台|(?:舞台|場所)は([^、]+?)(?:です|で)?(?=、|$)", text)]
+    # 長い句は英訳が崩れるので、終わりの名詞の句だけにする。
+    stage = [phrase if len(phrase) <= 16 else re.search(rf"(?:{NAME})?$", phrase)[0] for phrase in stage]
+    nouns = [part for part in parts if len(part) <= 14 and re.fullmatch(rf"[^がをはにでへと]*{WORD}", part)]
+    declared = bool(stage)
+    if len(parts) == 1 or len(nouns) < len(parts):  # 名詞の句だけが並ぶ依頼文は、場面の一覧
+        stage += nouns[:2]
+    places = {m[1] or m[2] for m in WHERE.finditer(text) if m[1] or PLACE.search(m[2])}
+    # 舞台が明記されていれば、ほかの場所はその中の一場面。場所が 2 つ以上あれば、場面ごとに場所が変わる。
+    if not declared and len(places) == 1:
+        stage += [place for place in places if not any(place in phrase for phrase in stage)]
+    for group in WHEN:
+        if len({word for word in group for phrase in stage if word in phrase}) > 1:
+            stage = [phrase for phrase in stage if not any(word in phrase for word in group)]
+    stage = list(dict.fromkeys(filter(None, stage)))[:3]
+    looks = [look for look in dict.fromkeys(m[0] for m in LOOK.finditer(brief))
+             if look not in LIGHT and not any(look in phrase for phrase in stage)]
+    if "アニメ" in brief and not any("アニメ" in look for look in looks):
+        looks.append("アニメ調")
+    cast = []
+    for match in WHO.finditer(text):
+        head = re.search(rf"{WORD}$", match[1])[0]
+        name = match[1] if len(match[1]) <= 12 else head
+        if not (NOT_CAST.fullmatch(head) or any(name in other or other in name for other in cast)
+                or any(name in phrase for phrase in stage)):
+            cast.append(name)
+    return "、".join(cast[:3]), "、".join([*stage, *looks[:2], LIGHT])
 
 
 def direction(brief):
