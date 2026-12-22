@@ -1849,7 +1849,7 @@ class Editor(QMainWindow):
         self.history_list.currentRowChanged.connect(self._update_history_buttons)
         # 縦に 4 つ並べると、低い画面で、すぐ上のチャットの返事が読めない高さまで縮む。
         buttons = QGridLayout()
-        for place, button in enumerate((self.history_button, self.history_edit, self.history_reuse, self.history_folder_button)):
+        for place, button in enumerate((self.history_button, self.history_edit, self.history_folder_button, self.history_reuse)):
             buttons.addWidget(button, place // 2, place % 2)
         layout.addLayout(buttons)
         self._refresh_history()

@@ -1,10 +1,11 @@
-"""配布したアプリの画面を順に操作し、「AI の準備」から AI 作画の動画ができるまでを通して確かめる。
+"""配布したアプリの画面を順に操作し、「AI の準備」、AI 作画、動画編集の書き出し、立ち絵の待機、相談までを通して確かめる。
 
 利用者の PC と同じ物（インストールした exe）で通すため、アプリ自身に持たせる。普段の起動では動かない。
 使い方: MovieMaker.exe --full-check 結果を置くディレクトリ
 結果: result.json（段階ごとの秒数と、止まった理由）、画面の PNG、できた動画。終了コードは、通れば 0。
 """
 import json
+import shutil
 import subprocess
 import time
 import traceback
@@ -21,10 +22,10 @@ class CheckFailed(Exception):
     pass
 
 
-def look(path, frames):
-    """動画を 1 枚ずつ読み、枚数と絵の中身を確かめる。戻り値は、枚数、明るさの幅、最初と最後の差。
+def look(path, frames, least=1.0):
+    """動画を 1 枚ずつ読み、枚数と絵の中身を確かめる。戻り値は、枚数、明るさの幅、最初の絵との差の最大。
 
-    1 色で塗っただけの絵と、最初から最後まで同じ絵を、できた動画として数えない。
+    1 色で塗っただけの絵と、動かない動画を、できた動画として数えない。
     """
     from .pipeline import find_ffmpeg
     width, height = SAMPLE
@@ -36,15 +37,17 @@ def look(path, frames):
         raise CheckFailed("できた動画を読めません: " + done.stderr.decode("utf-8", errors="replace")[-300:])
     size = width * height
     count = len(done.stdout) // size
-    if count != frames:
+    if not count or frames is not None and count != frames:
         raise CheckFailed(f"動画の枚数が違います: {count} 枚（正しくは {frames} 枚）")
-    first, last = done.stdout[:size], done.stdout[-size:]
+    first = done.stdout[:size]
     spread = max(first) - min(first)
-    change = sum(abs(a - b) for a, b in zip(first, last)) / size
+    # 待機の動画は最初の絵に戻って終わるので、最後の絵だけとは比べない。
+    change = max(sum(abs(a - b) for a, b in zip(first, done.stdout[at:at + size])) / size
+                 for at in range(0, len(done.stdout), size))
     if spread < 40:
         raise CheckFailed(f"絵がほぼ 1 色です（明るさの幅 {spread}）")
-    if change < 1:
-        raise CheckFailed(f"最初と最後の絵が同じです（差 {change:.2f}）")
+    if change < least:
+        raise CheckFailed(f"絵が動いていません（差 {change:.2f}）")
     return {"frames": count, "spread": spread, "change": round(change, 2)}
 
 
@@ -124,12 +127,80 @@ class FullCheck:
             raise CheckFailed(f"動画の作成が止まりました: {error or '保存先がありません'}")
         return look(path, SECONDS * self.fps)
 
+    def idle(self):
+        """チャットの見本のボタンと「送信」で、立ち絵の待機を作る。"""
+        window = self.window
+        window._show_editor_tab(2)
+        window.video_mode.setCurrentIndex(window.video_mode.findData("portrait"))
+        window.sample_idle()
+        window.chat.send()
+        job = self.wait(lambda: window._instruction_job, 30, "立ち絵の待機を始める操作")
+        frames = job.request.seconds * job.request.fps
+        try:
+            self.wait(lambda: window._instruction_job is None, self.movie_limit, "立ち絵の待機の作成")
+        finally:
+            self.shot(window, "5-idle")
+        path, error, _stopped = window._instruction_result
+        if error or not path:
+            raise CheckFailed(f"立ち絵の待機が止まりました: {error or '保存先がありません'}")
+        shutil.copyfile(path, self.folder / "idle.mp4")
+        return look(path, frames, least=.1)  # 体の一部だけが動くので、画面全体の差は小さい
+
+    def consult(self):
+        """チャットに書いて「相談」を押し、返事が来るまでを見る。"""
+        from PySide6.QtCore import QProcess
+        chat, talk = self.window.chat, self.window.conversation
+        self.window._show_editor_tab(2)
+        chat.input.setPlainText("夕焼けの海の動画に合う字幕を 1 つ考えてください。")
+        chat.ask_button.click()
+        if talk.process.state() == QProcess.ProcessState.NotRunning:
+            raise CheckFailed("相談が始まりません: " + talk.entries[-1]["content"])
+        try:
+            self.wait(lambda: talk.process.state() == QProcess.ProcessState.NotRunning, self.movie_limit, "相談の返事")
+            self.app.processEvents()
+        finally:
+            self.shot(self.window, "7-consult")
+        reply = talk.entries[-1]
+        if talk.process.exitCode() or reply["role"] != "assistant" or not reply["content"].strip():
+            raise CheckFailed("相談の返事がありません: " + reply["content"])
+        return {"reply": reply["content"]}
+
+    def edit(self):
+        """AI 作画の動画を動画編集で開き、チャットで直して書き出す。"""
+        from unittest.mock import patch
+        from .chat import studio_command
+        from .studio import Studio
+        studio = Studio(self.window._settings, self.window)
+        try:
+            studio.add_paths([str(self.movie)], initial=True)
+            studio.show()
+            for text in ("少し明るくして", "字幕「夕焼け」", "スローにして"):
+                studio_command(studio, text)
+            seconds = sum(clip.duration for clip in studio.movie.clips)
+            output = self.folder / "edited.mp4"
+            with patch("moviemaker.studio.QFileDialog.getSaveFileName", return_value=(str(output), "")):
+                studio.export_button.click()
+            if studio.job is None:
+                raise CheckFailed(f"書き出しが始まりません: {studio.status.text()}")
+            try:
+                self.wait(lambda: studio.job is None, 300, "書き出し")
+            finally:
+                self.shot(studio, "6-edit")
+            if not output.is_file():
+                raise CheckFailed(f"書き出しが止まりました: {studio.status.text()}")
+            return {"length": round(seconds, 2), **look(output, None)}
+        finally:
+            studio.deleteLater()
+
     def run(self):
         self.folder.mkdir(parents=True, exist_ok=True)
         try:
             self.step("指示を書いて作成を押す", self.ask)
             self.step("AI の準備", self.prepare)
             self.step("動画の作成", self.make)
+            self.step("動画編集と書き出し", self.edit)
+            self.step("立ち絵の待機", self.idle)
+            self.step("相談", self.consult)
             self.record["ok"] = True
         except Exception as error:  # 画面の部品のどこで止まっても、理由を結果に残す
             self.record["error"] = str(error) if isinstance(error, CheckFailed) else traceback.format_exc()

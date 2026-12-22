@@ -67,6 +67,31 @@ class ResultLayoutTests(unittest.TestCase):
         self.assertEqual(_model_label("simple", "", ""), "簡易アニメ")
         self.assertEqual(_model_label("wan", "/models/My.wan-v1", ""), "My.wan-v1")
 
+    def test_an_idle_movie_replaces_the_picture_of_the_movie_before(self):
+        """待機の動画は途中の絵を持たないので、前に作った動画の絵が、真ん中に残っていた。"""
+        import subprocess
+        from types import SimpleNamespace
+        from PySide6.QtGui import QColor, QPixmap
+        from moviemaker.instruction import InstructionJob, Request
+        from moviemaker.pipeline import find_ffmpeg
+
+        def render(_reference, destination, _check, _stage, publish=None):
+            subprocess.run([find_ffmpeg(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=blue:size=64x96:rate=24",
+                            "-frames:v", "4", "-pix_fmt", "yuv420p", destination], check=True, timeout=60)
+
+        before = QPixmap(64, 36)
+        before.fill(QColor("red"))
+        self.window._created_preview = before
+        with tempfile.TemporaryDirectory() as root:
+            request = Request("左を見る", None, 4, 24, str(Path(root) / "idle.mp4"), engine="portrait",
+                              reference="fox.png", plan=SimpleNamespace(render=render))
+            job = InstructionJob(request, self.window)
+            job.poster.connect(self.window._instruction_poster)
+            job.run()
+        picture = self.window._created_preview.toImage()
+        self.assertEqual((picture.width(), picture.height()), (64, 96))
+        self.assertGreater(picture.pixelColor(30, 40).blue(), 200)
+
 
 if __name__ == "__main__":
     unittest.main()

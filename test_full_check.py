@@ -3,6 +3,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,7 +64,9 @@ class FullCheckTests(unittest.TestCase):
         FakeSetupDialog.outcome = outcome
         with (patch.object(getting_started, "needs_setup", lambda: not ready),
               patch.object(getting_started, "ai_state", lambda: ready.append(1) or ("cpu", "")),
-              patch.object(gpu_setup, "GpuSetupDialog", FakeSetupDialog), patch("moviemaker.desktop.InstructionJob", Job)):
+              patch.object(gpu_setup, "GpuSetupDialog", FakeSetupDialog), patch("moviemaker.desktop.InstructionJob", Job),
+              patch.object(full_check.FullCheck, "consult", lambda _self: {"reply": "返事"}),
+              patch("moviemaker.desktop.save_suggestion", lambda _settings: str(self.root / "idle-made.mp4"))):
             code = full_check.FullCheck(self.app, self.window, self.root / "out", setup_limit=10, movie_limit=30).run()
         return code, json.loads((self.root / "out" / "result.json").read_text(encoding="utf-8"))
 
@@ -72,6 +75,10 @@ class FullCheckTests(unittest.TestCase):
         self.assertEqual((code, record["ok"], record["error"]), (0, True, ""))
         self.assertEqual(record["steps"][1]["mode"], "cpu")
         self.assertEqual(record["steps"][2]["frames"], full_check.SECONDS * self.window.instructions.fps.value())
+        self.assertEqual([step["name"] for step in record["steps"][3:]], ["動画編集と書き出し", "立ち絵の待機", "相談"])
+        self.assertAlmostEqual(record["steps"][3]["length"], full_check.SECONDS / .75, delta=.05)  # 「スローにして」が効いた長さ
+        for name in ("movie.mp4", "edited.mp4", "idle.mp4", "4-made.png", "5-idle.png", "6-edit.png"):
+            self.assertTrue((self.root / "out" / name).is_file(), name)
 
     def test_a_setup_that_stops_is_reported_with_its_message(self):
         code, record = self.run_check("network")
@@ -79,8 +86,18 @@ class FullCheckTests(unittest.TestCase):
         self.assertIn("回線を確かめてください", record["error"])
         self.assertEqual(len(record["steps"]), 1)
 
+    def test_a_consultation_that_ends_with_an_error_does_not_pass(self):
+        stub = self.root / "stub"
+        stub.mkdir()
+        for name in ("torch", "transformers"):
+            (stub / f"{name}.py").write_text("raise ModuleNotFoundError('No module named torch')", encoding="utf-8")
+        check = full_check.FullCheck(self.app, self.window, self.root, movie_limit=60)
+        with (patch("moviemaker.chat.ai_python", lambda: sys.executable), patch.dict(os.environ, PYTHONPATH=str(stub)),
+              self.assertRaisesRegex(full_check.CheckFailed, "相談に使う部品が AI 環境に入っていません")):
+            check.consult()
+
     def test_a_plain_or_still_movie_does_not_pass(self):
-        for source, reason in (("color=red:size=320x180:rate=24", "ほぼ 1 色"), ("smptebars=size=320x180:rate=24", "同じです")):
+        for source, reason in (("color=red:size=320x180:rate=24", "ほぼ 1 色"), ("smptebars=size=320x180:rate=24", "動いていません")):
             with self.subTest(source):
                 movie(self.root / "a.mp4", source)
                 with self.assertRaisesRegex(full_check.CheckFailed, reason):
