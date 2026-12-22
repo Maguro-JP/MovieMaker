@@ -13,7 +13,7 @@ from .ai_movie import frame_count, generate
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video
 from .pipeline import make_animation
-from .presets import resolve_preset
+from .presets import resolve_preset, resolve_subject_profile, subject_profile_names
 from .save_location import selected_mp4
 
 
@@ -36,6 +36,30 @@ class Request:
     model_path: str = ""
     model_profile: str = ""
     stabilize: bool = False
+    subject: str | None = None
+
+
+# 題材の表示名。プロファイルの名前そのものは presets.py が正で、
+# ここは画面に出す言葉だけを持つ。
+SUBJECT_LABELS = {"person": "人物"}
+
+
+def size_for_subject(size, subject):
+    """題材プロファイルの生成長辺に合わせ、画角を保って偶数寸法にする。
+
+    題材未指定なら寸法はそのまま。簡易アニメ経路では steps /
+    guidance / negative の効き先が無いため、題材が効くのは
+    gen_long_side による生成サイズだけ（CLI・サーバ経路では
+    プロファイル全体が効く）。AI 作画・AI 動画経路はモデル側の
+    寸法制約があるため、この画面では題材欄自体を出さない。
+    """
+    if not subject:
+        return tuple(size)
+    long_side = resolve_subject_profile(subject)["gen_long_side"]
+    width, height = size
+    scale = long_side / max(width, height)
+    scaled = (round(width * scale), round(height * scale))
+    return scaled[0] - scaled[0] % 2, scaled[1] - scaled[1] % 2
 
 
 class Stopped(Exception):
@@ -217,6 +241,15 @@ class Instructions(QWidget):
             box.setAccessibleName(title)
             timing.addWidget(QLabel(title), row, 0)
             timing.addWidget(box, row, 1)
+        self.subject = QComboBox()
+        self.subject.setAccessibleName("題材")
+        self.subject.setToolTip("人物を選ぶと、生成サイズの長辺が題材プロファイルに合います。")
+        self.subject.addItem("指定なし", None)
+        for name in subject_profile_names():
+            self.subject.addItem(SUBJECT_LABELS.get(name, name), name)
+        self.subject_label = QLabel("題材")
+        timing.addWidget(self.subject_label, 4, 0)
+        timing.addWidget(self.subject, 4, 1)
         self.seed = QSpinBox()
         self.seed.setRange(0, 2147483647)
         self.seed.setValue(41)
@@ -229,10 +262,10 @@ class Instructions(QWidget):
         self.motion.setCurrentIndex(1)
         self.seed_label = QLabel("シード")
         self.motion_label = QLabel("変化")
-        timing.addWidget(self.seed_label, 4, 0)
-        timing.addWidget(self.seed, 4, 1)
-        timing.addWidget(self.motion_label, 5, 0)
-        timing.addWidget(self.motion, 5, 1)
+        timing.addWidget(self.seed_label, 5, 0)
+        timing.addWidget(self.seed, 5, 1)
+        timing.addWidget(self.motion_label, 6, 0)
+        timing.addWidget(self.motion, 6, 1)
         self.density = QComboBox()
         self.density.setAccessibleName("作画の密度")
         self.density.addItem("下書き・低解像度", 1)
@@ -240,11 +273,11 @@ class Instructions(QWidget):
         self.density.addItem("滑らか・毎秒 8 枚", 8)
         self.density.setCurrentIndex(1)
         self.density_label = QLabel("作画")
-        timing.addWidget(self.density_label, 6, 0)
-        timing.addWidget(self.density, 6, 1)
+        timing.addWidget(self.density_label, 7, 0)
+        timing.addWidget(self.density, 7, 1)
         self.estimate = QLabel(objectName="muted")
         self.estimate.setWordWrap(True)
-        timing.addWidget(self.estimate, 7, 0, 1, 2)
+        timing.addWidget(self.estimate, 8, 0, 1, 2)
         self.density.currentIndexChanged.connect(self._estimate)
         self.seconds.valueChanged.connect(self._estimate)
         self.fps.valueChanged.connect(self._estimate)
@@ -332,6 +365,9 @@ class Instructions(QWidget):
             self.canvas.setCurrentIndex(-1)
         for widget in (self.seed, self.seed_label):
             widget.setVisible(ai)
+        for widget in (self.subject, self.subject_label):
+            widget.setVisible(not ai)
+        self.subject.setEnabled(not self.reference)
         self._estimate()
         for widget in (self.motion, self.motion_label, self.density, self.density_label):
             widget.setVisible(engine == "turbo")
@@ -345,7 +381,7 @@ class Instructions(QWidget):
         if engine == "wan":
             hint = "動画専用モデル。BF16 対応の NVIDIA GPU が必要です。初回は大容量モデルを取得します。"
         elif engine == "turbo":
-            hint = "元絵不要。日本語を自動英訳し、AI 作画の変化を補間します。初回は約 3 GB を取得します。"
+            hint = "元絵不要。日本語を自動英訳し、AI 作画の変化を補間します。初回は約 2.7 GB を取得します。"
         elif self.reference:
             hint = "元絵にパン・ズームをかけます。指示は記録用です。"
         else:
@@ -413,8 +449,12 @@ class Instructions(QWidget):
                 self.save_error.emit(str(exc))
                 return
             engine = self.engine.currentData()
+            size = self.canvas.currentData() or (1280, 720)
+            subject = self.subject.currentData() if engine == "simple" else None
+            if subject and not self.reference:
+                size = size_for_subject(size, subject)
             self.requested.emit(Request(prompt, self.reference if engine == "simple" else None,
                                         self.seconds.value(), self.fps.value(), path,
-                                        self.canvas.currentData() or (1280, 720), self.quality.currentData(),
+                                        size, self.quality.currentData(),
                                         engine, self.seed.value(), self.motion.currentData(),
-                                        self.density.currentData()))
+                                        self.density.currentData(), subject=subject))
