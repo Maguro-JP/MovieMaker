@@ -163,6 +163,7 @@ class Instructions(QWidget):
         super().__init__()
         self.output_suggestion = output_suggestion or (lambda: "MovieMaker.mp4")
         self.reference = None
+        self._subject_index = None  # 元絵がある間だけ、選んでいた題材の位置を覚える
         self._paired = None  # 短い欄を 2 つずつ横に並べているか（_arrange が決める）
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -373,6 +374,18 @@ class Instructions(QWidget):
         super().resizeEvent(event)
         self._fit_rows()
 
+    def _active_subject(self):
+        """作成に効く題材。AI の作り方と、元絵があるときは、題材を使わない。"""
+        if self.engine.currentData() != "simple" or self.reference:
+            return None
+        return self.subject.currentData()
+
+    def _output_size(self):
+        """作成する動画の大きさ。画面に出す文と、作成の依頼が、同じ値を使う。"""
+        size = self.canvas.currentData() or (1280, 720)
+        subject = self._active_subject()
+        return size_for_subject(size, subject) if subject else size
+
     def restore_ai(self, entry):
         index = self.engine.findData(entry.get("engine"))
         if index < 1:
@@ -432,6 +445,13 @@ class Instructions(QWidget):
             widget.setVisible(ai)
         for widget in (self.subject, self.subject_label):
             widget.setVisible(not ai)
+        # 元絵があるときは題材が効かないので、欄も「指定なし」にする。選んでいた題材は、元絵を外したときに戻す。
+        if self.reference and self._subject_index is None:
+            self._subject_index = self.subject.currentIndex()
+            self.subject.setCurrentIndex(self.subject.findData(None))
+        elif not self.reference and self._subject_index is not None:
+            self.subject.setCurrentIndex(self._subject_index)
+            self._subject_index = None
         self.subject.setEnabled(not self.reference)
         self._estimate()
         for widget in (self.motion, self.motion_label, self.density, self.density_label):
@@ -516,10 +536,8 @@ class Instructions(QWidget):
                 self.save_error.emit(str(exc))
                 return
             engine = self.engine.currentData()
-            size = self.canvas.currentData() or (1280, 720)
-            subject = self.subject.currentData() if engine == "simple" else None
-            if subject and not self.reference:
-                size = size_for_subject(size, subject)
+            size = self._output_size()
+            subject = self._active_subject()
             self.requested.emit(Request(prompt, self.reference if engine == "simple" else None,
                                         self.seconds.value(), self.fps.value(), path,
                                         size, self.quality.currentData(),

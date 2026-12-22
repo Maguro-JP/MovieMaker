@@ -76,6 +76,43 @@ class SubjectUiTest(unittest.TestCase):
         req = Request("指示", None, 3, 24, "out.mp4")
         self.assertIsNone(req.subject)
 
+    def _pick_reference(self):
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("ref.png", "")):
+            self.ui.choose_source()
+
+    def test_reference_image_clears_the_subject(self):
+        """元絵があるときは題材が効かないので、欄の表示も、作成の依頼も「指定なし」にする。"""
+        self.ui.subject.setCurrentIndex(self.ui.subject.findData("person"))
+        self._pick_reference()
+        self.assertEqual(self.ui.subject.currentText(), "指定なし")
+        self.assertFalse(self.ui.subject.isEnabled())
+        req = self._choose()
+        self.assertIsNone(req.subject)
+        self.assertEqual(req.size, (1280, 720))
+        self.assertEqual(req.source, "ref.png")
+
+    def test_subject_comes_back_when_the_reference_image_is_dropped(self):
+        """「画面」と同じく、元絵を外したら、前に選んでいた題材に戻す。"""
+        self.ui.subject.setCurrentIndex(self.ui.subject.findData("person"))
+        self._pick_reference()
+        self._pick_reference()  # 元絵を選び直しても、覚えた題材を失わない
+        self.ui.engine.setCurrentIndex(self.ui.engine.findData("turbo"))
+        self.ui.engine.setCurrentIndex(self.ui.engine.findData("simple"))
+        self.assertEqual(self.ui.subject.currentText(), "指定なし")
+        self.ui.drop_source()
+        self.assertEqual(self.ui.subject.currentText(), "人物")
+        self.assertTrue(self.ui.subject.isEnabled())
+        req = self._choose()
+        self.assertEqual(req.subject, "person")
+        self.assertEqual(req.size, (768, 432))
+
+    def test_no_subject_stays_none_through_a_reference_image(self):
+        self._pick_reference()
+        self.ui.drop_source()
+        self.assertEqual(self.ui.subject.currentText(), "指定なし")
+        self.assertTrue(self.ui.subject.isEnabled())
+        self.assertIsNone(self._choose().subject)
+
 
 @unittest.skipIf(Instructions is None, "Desktop UI tests require PySide6")
 class SubjectRowTest(unittest.TestCase):
