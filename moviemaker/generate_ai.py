@@ -128,7 +128,22 @@ _GLOSSARY = {"夕暮れ": "at dusk", "夕方": "in the evening", "夜明け": "a
              "写実的": "photorealistic", "水彩画": "watercolor painting", "水彩": "watercolor", "油絵": "oil painting",
              "サイバーパンク": "cyberpunk", "スチームパンク": "steampunk", "レトロ": "retro", "近未来": "near future",
              "映画風": "cinematic", "映画のような": "cinematic", "高画質": "high quality", "柔らかい光": "soft light",
-             "逆光": "backlit", "全身": "full body", "待機モーション": "idle motion", "全身の待機モーション": "full body idle motion"}
+             "逆光": "backlit", "全身": "full body", "待機モーション": "idle motion", "全身の待機モーション": "full body idle motion",
+             # 短編が 1 語の単位で渡す、人物・舞台・構図の語。1 語だけで訳すと別の語になる物（空 が Empty、俯瞰 が sorry）。
+             # 文の中の同じ語（魔女が箒で空を飛ぶ）は、この表を通らずに翻訳モデルが訳す。
+             "先生": "teacher", "女王": "queen", "勇者": "hero", "料理人": "chef", "漁師": "fisherman", "恋人": "lovers",
+             "主人公": "main character", "鯉": "koi fish", "蛍": "fireflies", "鷹": "hawk", "柴犬": "Shiba Inu dog", "子猫": "kitten",
+             "空": "sky", "庭": "garden", "道": "road", "畑": "farm field", "草原": "grassland", "海辺": "seaside", "路地": "alley",
+             "交差点": "intersection", "谷": "valley", "田んぼ": "rice paddy", "家": "house",
+             "夕焼け": "sunset glow", "朝焼け": "morning glow", "星空": "starry sky", "三日月": "crescent moon", "黄昏": "twilight",
+             "夕立": "evening shower", "秋": "autumn", "昼": "daytime",
+             "箒": "broom", "提灯": "paper lantern", "机": "desk", "チャイム": "chime", "焚き火": "bonfire", "刀": "katana",
+             "遠景": "distant view", "俯瞰": "overhead view", "煽り": "low angle shot", "アップ": "close-up", "クローズアップ": "close-up",
+             "ロングショット": "long shot", "正面": "front view", "横からの構図": "side view", "横顔": "side profile",
+             "後ろ姿": "view from behind", "引き": "wide shot", "寄り": "close shot", "手持ちカメラ": "handheld camera",
+             "望遠": "telephoto", "順光": "front lighting", "接写": "macro shot", "空撮": "aerial shot", "真上": "directly above",
+             "斜め上": "diagonally above", "ローアングル": "low angle", "和風": "Japanese style", "洋風": "Western style",
+             "映画風の光": "cinematic lighting"}
 
 
 def split_clauses(text):

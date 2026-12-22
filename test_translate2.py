@@ -169,5 +169,31 @@ class RestoreAsciiTest(unittest.TestCase):
                          "The tower shines at night, Tokyo")
 
 
+class SingleWordTest(_FakeTranslator):
+    """1 語だけの単位は、翻訳モデルが取り違えやすい（空 が Empty、俯瞰 が sorry）。語の対応表で訳し、翻訳モデルに回さない。
+
+    短編は、人物・舞台・構図の語を 1 語の単位で渡す。
+    """
+
+    WORDS = {"空": "sky", "先生": "teacher", "和風": "Japanese style", "鯉": "koi fish", "チャイム": "chime", "俯瞰": "overhead view",
+             "遠景": "distant view", "正面": "front view", "横からの構図": "side view", "映画風の光": "cinematic lighting",
+             "箒": "broom", "庭": "garden", "道": "road", "谷": "valley", "田んぼ": "rice paddy", "夕焼け": "sunset glow",
+             "三日月": "crescent moon", "黄昏": "twilight", "女王": "queen", "勇者": "hero", "主人公": "main character",
+             "柴犬": "Shiba Inu dog", "蛍": "fireflies", "空撮": "aerial shot", "接写": "macro shot", "望遠": "telephoto",
+             "ローアングル": "low angle", "手持ちカメラ": "handheld camera", "アップ": "close-up", "洋風": "Western style"}
+
+    def test_single_words_are_translated_from_the_table(self):
+        for word, english in self.WORDS.items():
+            with self.subTest(word):
+                self.assertEqual(generate_ai.translate(word), english)
+        self.assertEqual(generate_ai.translate("遠景。空、映画風の光。俯瞰"), "distant view, sky, cinematic lighting, overhead view")
+        self.assertEqual(self.received, [])
+
+    def test_the_same_word_inside_a_sentence_goes_to_the_model(self):
+        for text in ("魔女が箒で空を飛ぶ", "先生が黒板に字を書く", "和風の庭で鯉が泳ぐ", "空を見上げる少女"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translation_units(text), [(text, None)])
+
+
 if __name__ == "__main__":
     unittest.main()
