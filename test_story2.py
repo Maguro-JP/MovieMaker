@@ -3,7 +3,7 @@ import os
 import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker.story import shared_design
+from moviemaker.story import anchors, duration, shared_design
 
 
 class SharedDesignTest(unittest.TestCase):
@@ -83,6 +83,32 @@ class SharedDesignTest(unittest.TestCase):
             ("銀髪のアンドロイドが歩く。", "銀髪のアンドロイド", "映画風の光"),
             # 「風」を付けない形なら、決まった英語になる
             ("スチームパンク風。飛行船が飛ぶ。", "飛行船", "スチームパンク、映画風の光")))
+
+
+class LengthTest(unittest.TestCase):
+    """依頼文の長さは、長さを指定した言い方だけから読む。"""
+
+    def test_figures_of_speech_are_not_lengths(self):
+        for brief in ("二、三秒", "二、三秒。", "二〜三秒", "1分1秒を争う", "1分1秒を争うレース", "一分一秒を大切に", "1分1秒を惜しむ",
+                      "1秒でも早く", "1秒でも速く走る", "あと10秒の命", "あと10秒の命のロボット", "あと5秒で爆発する",
+                      "残り3秒でシュートを決める", "あと1分で電車が出る", "残り1分の攻防", "あと三十秒。",
+                      "数十二秒。", "10秒を数える子ども"):
+            with self.subTest(brief):
+                self.assertEqual(duration(brief), 30)
+                # 長さとして読まない数字は、場面の文に残る
+                self.assertEqual("、".join(anchors(brief)), brief.strip("。"))
+
+    def test_length_is_read_after_a_figure_of_speech(self):
+        self.assertEqual(duration("あと10秒で発射するロケット。20秒の動画"), 20)
+        self.assertEqual(duration("1分1秒を争うレースの45秒のアニメ"), 45)
+
+    def test_lengths_are_still_read(self):
+        for brief, seconds in (("30秒", 30), ("1分30秒", 90), ("2分半", 150), ("1.5分", 90), ("約20秒", 20), ("長さは45秒", 45),
+                               ("一分半", 90), ("十秒間", 10), ("九十秒", 90), ("二分三十秒", 150), ("百二十秒くらい", 120),
+                               ("五秒で作って", 5), ("１分３０秒", 90), ("猫が歩く。15秒", 15), ("十五秒ほど", 15), ("6秒", 6),
+                               ("10秒でも20秒でもよい", 10), ("最後まで10秒の動画", 10)):
+            with self.subTest(brief):
+                self.assertEqual(duration(brief), seconds)
 
 
 if __name__ == "__main__":
