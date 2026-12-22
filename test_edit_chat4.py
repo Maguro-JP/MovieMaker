@@ -161,5 +161,32 @@ class ComparedNumberTests(StudioCase):
                 self.unread(text)
 
 
+class SlowlyTests(StudioCase):
+    def test_slowly_said_about_another_request_does_not_change_the_speed(self):
+        for text,expected in (
+                ("ゆっくりフェードアウトして",{1:dict(fade=True)}),
+                ("ゆっくり明るくして",{1:BRIGHTER}),
+                ("ゆっくり暗くなるようにして",{1:DARKER})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+        for text in ("音量をゆっくり下げて","ゆっくりでいいよ","もう少しゆっくりのほうがよかったかも","ゆっくりにしすぎた",
+                     "ゆっくりにしたのは失敗だった"):
+            with self.subTest(text):
+                self.unread(text)
+
+    def test_asking_for_slow_playback_still_lowers_the_speed(self):
+        slower = {1:dict(speed=.75)}
+        for text,expected in (
+                ("ゆっくりにして",slower),("もっとゆっくり",slower),("ゆっくり",slower),("速すぎるからゆっくりにして",slower),
+                ("ゆっくりしてください",slower),("もう少しゆっくりで",slower),("ゆっくりめに",slower),("ゆっくり再生して",slower),
+                ("ゆっくりにできますか",slower),("もっとゆっくりお願いします",slower),("ゆっくりになるようにして",slower),
+                ("ゆっくりにしたい",slower),("ゆっくりにして、明るくして",{1:dict(speed=.75,brightness=5)}),
+                ("2番をゆっくりに",{2:dict(speed=.75)}),
+                ("1番をゆっくり、2番を速く",{1:dict(speed=.75),2:dict(speed=1.25)}),
+                ("速くして",{1:dict(speed=1.25)}),("遅くして",slower)):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+
 if __name__ == "__main__":
     unittest.main()
