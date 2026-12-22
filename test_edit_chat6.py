@@ -58,8 +58,35 @@ class ReadingTests(_StudioChatCase):
         studio_command(self.studio,"字幕「BGMと音を小さく」")
         self.assertEqual(self.changed(),dict(caption="BGMと音を小さく"))
 
+    def test_the_music_and_the_sound_said_to_be_too_much_both_go_the_asked_way(self):
+        self.check((("BGMと音を大きくしすぎたので下げて",dict(volume=70,bgm=20)),("BGMと音を大きくしすぎたので戻して",dict(volume=70,bgm=20)),
+                    ("BGMも音も小さくしすぎたので戻して",dict(volume=90,bgm=40)),("BGMと音を下げたのを戻して",dict(volume=90,bgm=40)),
+                    ("BGMを大きくしたのを戻して",dict(bgm=20))))
+        self.left_alone("BGMと音量を上げすぎた")
+
+    def test_a_sound_named_as_a_reason_does_not_hide_the_request(self):
+        self.check((("声が小さいので音を大きくして、明るくして",dict(volume=90,brightness=25)),("足音がうるさいので音を下げて、暗くして",dict(volume=70,brightness=15)),
+                    ("BGMはそのままで音を大きくして明るくして",dict(volume=90,brightness=25)),("BGMを下げて、声が小さいので音を大きくして",dict(volume=90,bgm=20)),
+                    ("BGMに負けないように音を大きくして",dict(volume=90))))
+
+    def test_ordinary_requests_are_not_dropped_beside_another_one(self):
+        """読めない頼みが黙って消えると気付けない。言い方を 1 つずつ、ほかの頼みと並べて確かめる。"""
+        for words in ("スローに変えて","スロー再生に変えて","スローにしといて","スロー再生をお願いします","スローに変更して","スローに切り替えて","スローにします",
+                      "スローにしましょう","スローにしなきゃ","スロー再生したい","スロー再生がいい","スロー再生をかけて","スローモーションに変えて","ゆっくりに変えて",
+                      "ゆっくりに見えるようにして","遅く見えるようにして"):
+            with self.subTest(words):
+                self.assertEqual(self.sent(words+"、明るくして"),dict(speed=.75,brightness=25))
+        self.check((("彩度を上げた感じにして、音量を下げて",dict(saturation=100,volume=70)),("音量を下げた状態で明るくして",dict(volume=70,brightness=25)),
+                    ("速く見えるようにして、明るくして",dict(speed=1.25,brightness=25)),("明るくなってほしいし音量も下げて",dict(brightness=25,volume=70)),
+                    ("音量を上げる必要があるのと、明るくして",dict(volume=90,brightness=25)),("明るくする必要があります",dict(brightness=25)),
+                    ("音量を上げたら、次に明るくして",dict(volume=90,brightness=25)),("明るさを上げたら音量を下げて",dict(brightness=30,volume=70)),
+                    ("BGMを下げたら明るくして",dict(bgm=20,brightness=25))))
+
     def test_sounds_that_cannot_be_changed_apart_are_not_half_done(self):
-        self.left_alone("音を大きく、でも足音は小さく","音を大きくして足音を小さくして","雨の音は大きく、車の音は小さく","音を小さく、声を大きく")
+        for text in ("音を大きく、でも足音は小さく","音を大きくして足音を小さくして","雨の音は大きく、車の音は小さく","音を小さく、声を大きく",
+                     "音を大きくして足音を小さくして、明るくして"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"^動画の中の音"):
+                self.sent(text)
 
     def test_words_that_deny_or_tell_do_not_move_the_value(self):
         self.left_alone("音を大きくしなくていい","音は大きくなくていい","音は小さくしたくない","音を大きくする必要はない","音を大きくしたのに聞こえない",
@@ -100,7 +127,8 @@ class StopWordTests(_StudioChatCase):
             editor.chat_command("停止")
 
     def test_edits_named_by_everyday_words_go_to_the_editor(self):
-        for text in ("スローにして","音を大きくして","音が大きすぎるので下げて","彩度を増やして","2番をスローにして","速さを上げて","ボリューム上げて"):
+        for text in ("スローにして","音を大きくして","音が大きすぎるので下げて","彩度を増やして","2番をスローにして","速さを上げて","ボリューム上げて",
+                     "音を少し大きくして","音をもっと小さく"):
             with self.subTest(text):
                 self.assertTrue(edit_reading(text))
         for text in ("ラジオの音を大きくして踊る少年","水滴が落ちる様子をスローで","スローモーションで走る犬","スローライフを楽しむ人"):

@@ -1831,7 +1831,8 @@ class Editor(QMainWindow):
             # 制作の欄のすぐ下に初めて出すときだけ、チャットの返事に高さを残す。出ている間や、ほかの場所に
             # 移してあるときに変えると、利用者の決めた大きさが、作成のたびに戻ってしまう。
             area = self.dockWidgetArea(self.history_dock)
-            if (opening and area == self.dockWidgetArea(self.editor_dock) == Qt.DockWidgetArea.RightDockWidgetArea
+            if (opening and area == self.dockWidgetArea(self.editor_dock)
+                    and area in (Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea)
                     and not self.history_dock.isFloating() and not self.editor_dock.isFloating()
                     and self.history_dock not in self.tabifiedDockWidgets(self.editor_dock)):
                 self.resizeDocks([self.editor_dock, self.history_dock], [1000, 1], Qt.Orientation.Vertical)

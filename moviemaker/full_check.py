@@ -222,6 +222,11 @@ class FullCheck:
             return {"length": round(seconds, 2), **seen}
         finally:
             # 画面を閉じる操作で終える。閉じないと、再生の部品が動画を開いたままになり、Windows では消せない。
+            if studio.job is not None:
+                # 動いたままの処理を残すと、終了コードを返す前に、アプリごと異常終了する。
+                studio.job.requestInterruption()
+                studio.job.wait(20000)
+                self.app.processEvents()
             studio.saved = studio.movie
             studio.reject()
             studio.deleteLater()

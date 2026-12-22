@@ -56,10 +56,14 @@ def describe(plan):
 # 上げ下げの語。数が付けばその分だけ、付かなければ決まった幅で動かす。
 _RAISE = ("上げ","強く","大きく","高く","増やし")
 # 動かす語に続いて、頼みではないことを示す語（大きくしなくていい、下げずに、上げたら割れた、大きくしたのに）。
-# 「上げなくちゃ」「上げないと」「上げたい」「上げた方が」「上げたあと」は、頼みなので当てない。
-_DENIED = ("し?な(?:い(?!と)|く(?!ちゃ|ては))|(?:し|くし)?たくな|せ?ず|する(?:必要|前|方法|か)|る(?:必要|前|方法)"
-           "|し?て(?:ほし|欲し)くな|な(?:った|って|りすぎ|り過ぎ)")
-_NOT_ASKED = "(?!"+_DENIED+"|し?たら|し?た(?!い|く|方|ほう|あと|後|上で|り))"
+# ふつうの頼み（上げなくちゃ、上げないと、上げたい、上げた感じにして、上げる必要がある、上げたら明るくして）を
+# 黙って捨てると気付けないので、打ち消しと経緯だと分かる形だけを当てる。
+_NEEDLESS = "必要(?:は|が|も)?(?:な[いく]|無[いく]|ありません)"
+_DENIED = ("し?な(?:い(?!と)|く(?!ちゃ|ては))|(?:し|くし)?たくな|せ?ず|する(?:"+_NEEDLESS+"|前|方法|か)|る(?:"+_NEEDLESS+"|前|方法)"
+           "|し?て(?:ほし|欲し)くな|な(?:った(?!ら)|って(?!ほし|欲し|もら)|りすぎ|り過ぎ)")
+_TOLD_DONE = ("し?た(?:(?=$|[、。,!]|の|けど|が|から|せい|ため|ん[だで])"
+              "|ら(?:どう|$|(?=[^、。]{0,20}(?:た|すぎる|過ぎる)(?:ので|から|けど|ん[だで]|[、。]|$))))")
+_NOT_ASKED = "(?!"+_DENIED+"|"+_TOLD_DONE+")"
 _MOVE_WORD = "("+"|".join(_RAISE+("下げ","弱く","小さく","低く","減らし"))+")"
 _MOVE = _MOVE_WORD+_NOT_ASKED
 # 「音を大きくしたのを戻して」は、逆の向きに 1 段戻す頼み。
@@ -80,18 +84,22 @@ _TIMES = r"(?:\d+(?:\.\d+)?倍(?!速)|半分)(?!"+_OF_SPEED+")"
 _TIMES_FIRST = re.compile("("+_TIMES+")の(音量|彩度|コントラスト)(?:に|へ)?")
 # 「足音」「雑音」の「音」は、ほかの語の一部なので、音量として読まない。
 _VOLUME_ALIAS = re.compile("(?:(?<![一-鿿])音|ボリューム)(?:を|は|も)?(?=(?:今の|いまの|現在の)?"+_TIMES+"|"+_MORE+"?(?:"+_MOVE+"|"+_MOVED_BACK+"))")
-# 文の中の音の呼び名。動画の音のほかに、足音・雨の音・声・BGM も書いた文は、「音」の頼みだけを掛けると、残りが黙って消える。
+# 上げ下げや消す頼みの付いた、音の呼び名。動画の音のほかに、足音や声への頼みもある文は、片方だけを掛けると、残りが黙って消える。
+# 理由や「そのまま」の相手として書いた音（声が小さいので音を大きく）は、数えない。
 _SOUND = re.compile("(?:([一-鿿ァ-ヶー]{1,12})の?)?(?:音声|音(?!楽)|ボリューム)|(声|BGM|音楽)",re.I)
+_SOUND_ASKED = re.compile("(?:を|は|も|だけ)*(?:"+_MORE+"?"+_MOVE+"|(?:今の|いまの|現在の)?"+_TIMES+"|消[しす]|なくし|無くし)")
 _WHOLE_SOUND = re.compile("(?:.*(?:番目?|本目|つ目|個目|カット目|動画|映像|クリップ|素材|全体|全部|今|現在|大|小|最大|最小))?")
+APART_SOUNDS = ("動画の中の音（足音、声など）は、1 つずつ分けて変えられません。何も変更していません。"
+                "動画の音の全体と BGM は、「音を大きくして、BGMを下げて」のように変えられます。")
 # 再生速度を下げる頼みの「スロー」「ゆっくり」。様子（スローに見える）、迷い（スローにするか迷う）、
 # 名指し（スロー再生のところ）、打ち消し（スロー再生をやめて）では、速さを変えない。
 _SLOW_OFF = "[、,]?"+_UNWANTED
-_SLOWLY = ("スロー(?:モーション)?(?:再生)?(?:(?=$|[、。,!])(?!"+_SLOW_OFF+")"
-           "|に(?=$|[、。,!]|して(?!ほしくな|欲しくな)|したい|する(?:$|[、。,!])|しよう|しろ|しつつ|なるよう|お願い|再生)"
-           "|で(?=$|[、。,!]|お願い|再生|して)|(?=お願い|して|する(?:$|[、。,!])))"
-           "|ゆっくり[め目]?(?:(?=$|[、。,!])(?!"+_SLOW_OFF+")"
-           "|(?=に(?!な(?!るよう)|見え|感じ|聞こえ|する(?:か|前|方法|必要)|し(?:すぎ|過ぎ|な(?:い(?!と)|く(?!ちゃ|ては))|たくな|た(?!い))))"
-           "|(?=再生(?!"+_SLOW_OFF+"|[のがは]))|(?=して(?!ほしくな|欲しくな)|お願い|ください|で(?:$|[、。,!]|お願い)))")
+_SEEN = "見え(?!るよう)|聞こえ(?!るよう)|感じ(?=る|た|ま)"
+_SLOW_TOLD = ("(?!"+_SEEN+"|フェード|な(?!るよう|ってほし|って欲し)|する(?:か|前|方法|な(?!る)|"+_NEEDLESS+")"
+              "|し(?:すぎ|過ぎ|な(?:い(?!と)|く(?!ちゃ|ては))|たくな|て(?:ほし|欲し)くな|"+_TOLD_DONE.removeprefix("し?")+"))")
+_SLOWLY = ("(?:スロー(?:モーション)?|ゆっくり[め目]?)(?:再生)?(?!"+_SLOW_OFF+")(?:(?=$|[、。,!・]|お願い|ください|がいい|が良い)"
+           "|(?="+_SLOW_TOLD+"(?:し|する))|(?=に"+_SLOW_TOLD+")|(?=で(?:$|[、。,!]|お願い|再生|して|流))"
+           "|(?=を(?:お願い|かけ|掛け|追加|入れ|付け|つけ|して|したい)))")
 _NOT_SLOWLY = re.compile("(?:スロー(?:モーション)?|ゆっくり)(?:再生)?"+_SLOW_OFF)
 # フェードや切り替えの速さは、クリップの再生速度ではない。
 _OTHER_PACE = re.compile("(?:フェード(?:イン|アウト)?|切り替え|ズーム|つなぎ)(?:を|は|も)*"+_MORE+"?$")
@@ -179,9 +187,11 @@ def edit_clip(c, text):
         changes.update(brightness=0,contrast=100,saturation=100,denoise=False)
     # 倍率を先に言う形（2倍の音量にして）と、音量の別の言い方（音を2倍に、ボリュームを半分）は、「音量を2倍」と同じに読む。
     text = _TIMES_FIRST.sub(r"\2を\1",text)
-    sounds = {m.group(2) or ("" if _WHOLE_SOUND.fullmatch(m.group(1) or "") else m.group(1)) for m in _SOUND.finditer(text)}
-    if len(sounds) < 2:
-        text = _VOLUME_ALIAS.sub("音量を",text)
+    sounds = {m.group(2) or ("" if _WHOLE_SOUND.fullmatch(m.group(1) or "") else m.group(1))
+              for m in _SOUND.finditer(text) if _SOUND_ASKED.match(text,m.end())}
+    if len(sounds) > 1:
+        raise ValueError(APART_SOUNDS)
+    text = _VOLUME_ALIAS.sub("音量を",text)
     for label,key,lo,hi in (("明るさ","brightness",-100,100),("彩度","saturation",0,200),
                             ("コントラスト","contrast",0,200),("音量","volume",0,200)):
         head = label+"(?:を|は|も|:|に|だけ)*"
@@ -241,7 +251,7 @@ def edit_clip(c, text):
     # 「ゆっくり」は、ほかの頼みの添え言葉（ゆっくりフェードアウトして）や感想（ゆっくりでいいよ）にも使うので、
     # 速さを頼む形（ゆっくりに、ゆっくりして、ゆっくりで、文や句の終わり）のときだけ読む。
     elif pace := re.search("(?:速度|スピード|速さ)(?:を|は|も|だけ)*(上げ|下げ|落とし)(?!すぎ|過ぎ)"
-                           "|(速く|遅く)(?!て|に?な(?!るよう)|し?(?:すぎ|過ぎ)|書き出|保存|エクスポート|出力|見え|感じ|聞こえ|"+_DENIED+")"
+                           "|(速く|遅く)(?!て|に?な(?!るよう)|し?(?:すぎ|過ぎ)|書き出|保存|エクスポート|出力|"+_SEEN+"|"+_DENIED+")"
                            "|"+_SLOWLY,text):
         if pace.group(1) or pace.group(2) or not _OTHER_PACE.search(text[:pace.start()]):
             faster = (pace.group(1) or pace.group(2)) in ("上げ","速く")
@@ -415,6 +425,8 @@ def _music_request(movie, text, start):
         level = int(act.group(1))
     elif act := re.match(_SOFTLY+_MUSIC_MOVE,tail):
         level = movie.level+(10 if act.group(1) in _MUSIC_RAISE else -10)
+    elif act := re.match(_SOFTLY+_MOVED_BACK,tail):
+        level = movie.level+(-10 if act.group(1) in _RAISE else 10)
     elif re.match(_SOFTLY+_MUSIC_PICK,tail):
         raise ValueError(PICK_MUSIC)
     else:
@@ -426,14 +438,23 @@ def _music_request(movie, text, start):
 
 
 # BGM と動画の音を並べた頼み（BGMと音を小さくして、音もBGMも下げて）
-_BOTH_SOUNDS = re.compile("(?<![一-鿿の])(?:(BGM|音楽)(?:の?(?:音量|音))?(?:と|も|や|、)+(?:動画の)?(?:音量|音(?![声楽])|ボリューム)"
-                          "|(?:動画の)?(?:音量|音(?![声楽])|ボリューム)(?:と|も|や|、)+(BGM|音楽)(?:の?(?:音量|音))?)"
-                          "(?:を|も|は|の|両方|とも)*("+_MORE+"?"+_MOVE+")",re.I)
+_BOTH_NAMES = ("(?<![一-鿿の])(?:(BGM|音楽)(?:の?(?:音量|音))?(?:と|も|や|、)+(?:動画の)?(?:音量|音(?![声楽])|ボリューム)"
+               "|(?:動画の)?(?:音量|音(?![声楽])|ボリューム)(?:と|も|や|、)+(BGM|音楽)(?:の?(?:音量|音))?)"
+               "(?:を|も|は|の|が|両方|とも)*")
+_BOTH_SOUNDS = re.compile(_BOTH_NAMES+"("+_MORE+"?(?:"+_MOVE+"(?!し?(?:すぎ|過ぎ))|"+_MOVED_BACK+"))",re.I)
+# 「上げすぎたので下げて」「大きくしすぎたので戻して」は、あとの頼みだけを、両方に掛ける。
+_BOTH_OVERDONE = re.compile(_BOTH_NAMES+_MOVE_WORD+"し?(?:すぎ|過ぎ)(?:て(?:る|いる|た|いた)|た|る)?(?:ので|から|んで)?[、,]?(?:もとに|元に)?"
+                            "(?:"+_MORE+"?"+_MOVE+"|戻)",re.I)
 
 
 def _split_sounds(text):
     """BGM と動画の音を並べた頼みを、2 つの頼みに書き直す。片方だけを読むと、もう片方が黙って消える。字幕の文は変えない。"""
-    return "".join(part if i%2 else _BOTH_SOUNDS.sub(lambda m:f"{m[1] or m[2]}を{m[3]}、音量を{m[3]}",part)
+    def both(m,move):
+        return f"{m[1] or m[2]}を{move}、音量を{move}"
+
+    def undone(m):
+        return both(m,m[4] or ("下げ" if m[3] in _RAISE else "上げ"))
+    return "".join(part if i%2 else _BOTH_SOUNDS.sub(lambda m:both(m,m[3]),_BOTH_OVERDONE.sub(undone,part))
                    for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',text)))
 
 
@@ -802,6 +823,9 @@ def _asks(t):
     return 2 if known.count(0) else 1
 
 
+_SOFT_SOUND = re.compile("音[をもは]"+_MORE+"?(?=大きく|小さく|上げ|下げ)")
+
+
 def edit_reading(text):
     """Classify the text: "" for a new video, "exact" for an edit made only of edit words,
     "loose" for an edit that still has other words but ends by asking for an edit."""
@@ -813,6 +837,8 @@ def edit_reading(text):
     t = _CAPTION.sub("「」",t)
     if len(t) > _EDIT_LIMIT:
         return ""
+    # 「音を少し大きくして」は、「音を大きくして」と同じに読む。
+    t = _SOFT_SOUND.sub("音を",t)
     found,known = _words(t)
     if not _CORE.intersection(w for _,_,w in found):
         return ""
