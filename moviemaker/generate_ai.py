@@ -229,6 +229,108 @@ def picture_clauses(text):
     return [clause for clause, _ in _marked_clauses(text, lambda c: unicodedata.category(c) == "So")]
 
 
+# 句の終わりが助詞・て形なら、次の句と同じ述語に掛かる（犬が、川沿いの道を、走る）。
+_PARTICLE_END = re.compile(r"(?:[がをにへとはもでのてや]|から|まで|より|ながら|つつ|たり|だり|ば|たら|だら)$")
+_SUBJECT = re.compile(r"[がは]")
+_HIRAGANA_END = re.compile(r"[ぁ-ん]$")
+_KANJI_ONLY = re.compile(r"[一-鿿々]+")
+# つないで 1 つの単位にする長さの上限（字）。長い単位は、翻訳モデルが途中の句を落としたり、同じ語をくり返したりする。
+_UNIT_LIMIT = 80
+
+
+def joins_next(clause, following):
+    """読点の前後を、1 つの単位のまま訳すか。
+
+    読点で切って別々に訳すと、主語と述語が離れ、主語が消えたり、翻訳モデルが別の主語（I、We）を補ったりする。
+    前の句が助詞・て形で終わるとき、または、後ろの句に主語（が・は）が無くひらがなで終わる
+    （前の句と主語を分け合う述語）ときは、切らない。
+    """
+    if _PARTICLE_END.search(clause):
+        return True
+    return not _SUBJECT.search(following) and bool(_HIRAGANA_END.search(following))
+
+
+def translation_units(text):
+    """訳す単位の一覧。(原文, そのまま使う英語 または None) の組。
+
+    用語集に当たる句と、日本語をふくまない句は、訳さずにそのまま使う。
+    残りの句は、同じ述語に掛かる句を読点でつないで、1 つの単位にする（_UNIT_LIMIT 字まで）。
+    """
+    marked = _marked_clauses(text)
+    units, group = [], []
+
+    def flush():
+        if group:
+            units.append(("、".join(group), None))
+            group.clear()
+
+    for (clause, _), following in zip(marked, (*marked[1:], None)):
+        fixed = _GLOSSARY.get(clause) or (None if _JAPANESE.search(clause) else clause)
+        if fixed:
+            flush()
+            units.append((clause, fixed))
+            continue
+        group.append(clause)
+        if (following is None or not following[1] or not joins_next(clause, following[0])
+                or sum(map(len, group)) + len(following[0]) > _UNIT_LIMIT):
+            flush()
+    return units
+
+
+# 英字を 1 つ以上ふくむ半角の並び（Studio Ghibli、cinematic lighting、4K、3D）。数字だけの並びは取らない。
+_ASCII_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '&+\-/.:]*[A-Za-z0-9]|[A-Za-z]")
+_HAS_LETTER = re.compile(r"[A-Za-z]")
+# 設定の書き方に見える英字の並び（60fps、fps:60、5 seconds）。訳から落ちていても、足し戻さない。
+_SETTING_LIKE = re.compile(r"fps|\d\s*(?:sec|seconds?|frames?)\b", re.IGNORECASE)
+# 「X風」「X調」。X は英字の並びか、2 字以上の漢字・カタカナの語（水彩画、サイバーパンク、手持ちカメラ）。
+# 強風・台風・色調・体調は X が 1 字なので当たらない。X が 2 字以上で画風でない語は _NOT_STYLE で外す。
+_STYLE_SUFFIX = re.compile(r"(?P<x>[A-Za-z][A-Za-z0-9 '&\-]*[A-Za-z0-9]|[一-鿿々ァ-ヶー]{2,})\s*(?P<s>風|調)"
+                           r"(?=の|な|に|で|$|[、。，,\s])")
+_NOT_STYLE = ("季節風", "偏西風", "貿易風", "失調", "不協調")
+
+
+def style_suffix(text):
+    """「X風」「X調」を「Xスタイル」に書き直す。英字の X は「X style」にする。
+
+    そのままだと、翻訳モデルが「風」を wind と訳したり、落としたりする。
+    """
+    def rewrite(match):
+        x = match.group("x")
+        if (x + match.group("s")).endswith(_NOT_STYLE):
+            return match.group(0)
+        return f"{x} style" if _HAS_LETTER.search(x) else f"{x}スタイル"
+    return _STYLE_SUFFIX.sub(rewrite, text)
+
+
+def restore_ascii(source, translated):
+    """原文の英字の並びが訳に残っていなければ、訳の後ろに読点で足す。
+
+    翻訳モデルは、日本語にまじった英語の語（作品名、撮り方の語）を落としたり、別の語に変えたりする。
+    空白と - の違い、大文字と小文字の違い、語の順（in the style of Studio Ghibli）は見ない。
+    設定の書き方に見える並び（60fps、fps:60）は足さない。
+    """
+    def flat(value):
+        return re.sub(r"[\s\-]+", "", value.lower())
+
+    def kept(run):
+        return flat(run) in flat(translated) or all(word in translated.lower() for word in run.lower().split())
+
+    runs = [match.group(0) for match in _ASCII_RUN.finditer(source)]
+    missing = [run for run in runs if _HAS_LETTER.search(run) and not _SETTING_LIKE.search(run) and not kept(run)]
+    return ", ".join([translated.rstrip(". "), *missing]) if missing else translated
+
+
+# 翻訳モデルが文の頭に補う主語と、物を指すだけの言い出し。動画モデルには、指示に無い人物として伝わる。
+_PRONOUN = re.compile(r"^(?:(?:Then|And|So|Now),?\s+)?(?:I|We|You|i|we|you)(?:'m|'re|'ll|'ve|'d| am| are| will| have| would)?\s+"
+                      r"(?:(?:gonna|going to)\s+)?|^(?:It is|It's|This is|There is|There's|There are)\s+")
+
+
+def drop_pronoun(translated):
+    """訳の各文の頭から、翻訳モデルが補った主語（I、We、You）と、It is・There is を落とす。"""
+    sentences = re.split(r"(?<=[.!?])\s+", translated.strip())
+    return " ".join(part for part in (_PRONOUN.sub("", sentence) for sentence in sentences) if part)
+
+
 def join_clauses(parts):
     """区切って訳した英文を、画像モデル向けに読点でつなぐ。"""
     cleaned = [part.strip().rstrip(".!?。 ").strip() for part in parts]
@@ -285,8 +387,8 @@ def _load_translator(weights, vocab_dir):
 def translate(text):
     if not _JAPANESE.search(text):
         return text
-    clauses = content_clauses(text)
-    if not clauses:
+    units = translation_units(text)
+    if not units:
         pictures = picture_clauses(text)
         if pictures:
             return join_clauses(pictures)  # 絵文字だけの内容。絵文字だけの指示と同じく、訳さずに渡す
@@ -296,14 +398,21 @@ def translate(text):
     import numpy as np
     vocab, tokens, source, target, encoder, decoder = _load_translator(*translator_assets())
 
-    def one(clause):
+    def readable(clause):
         # 絵文字など語彙に無いピースは捨てる。<unk> のまま渡すと、翻訳モデルが文の全体を取り違える。
         pieces = [p for p in source.encode(clause, out_type=str) if p in vocab]
-        known = "".join(pieces).replace("▁", " ").strip()  # ▁ は SentencePiece が使う空白の印
+        return pieces, "".join(pieces).replace("▁", " ").strip()  # ▁ は SentencePiece が使う空白の印
+
+    def one(unit):
+        known = readable(unit)[1]
         if not known:
             return ""  # 空の入力を訳すと、指示に無い文が出る
         if known in _GLOSSARY:
             return _GLOSSARY[known]
+        # 句点で終える。句点が無いと、翻訳モデルが文の途中と読み、短い句を指示に無い長い文に伸ばす。
+        # 漢字だけの単位は 1 つの語で、文ではない。句点を足すと、読みをそのまま英字にすることがある（雪山 が Yukiyama になる）。
+        prepared = style_suffix(unit)
+        pieces = readable(prepared if _KANJI_ONLY.fullmatch(prepared) else prepared + "。")[0]
         if len(pieces) > 480:
             raise ValueError("日本語の指示を短くしてください。")
         ids = np.array([[vocab[p] for p in pieces] + [vocab["</s>"]]], dtype=np.int64)
@@ -317,12 +426,10 @@ def translate(text):
             peak = logits.max()
             return logits - (peak + np.log(np.exp(logits - peak).sum()))
         result = beam_search(step, vocab["<pad>"], vocab["</s>"])
-        return target.decode([tokens[i] for i in result]).strip()
+        translated = target.decode([tokens[i] for i in result]).strip()
+        return drop_pronoun(restore_ascii(prepared, translated))
 
-    parts = []
-    for clause in clauses:
-        parts.append(_GLOSSARY.get(clause) or (one(clause) if _JAPANESE.search(clause) else clause))
-    translated = join_clauses(parts)
+    translated = join_clauses(fixed or one(unit) for unit, fixed in units)
     if not translated:
         raise ValueError("翻訳できませんでした。英語の指示を試してください。")
     stage("英訳", translated)
