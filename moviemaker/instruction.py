@@ -350,6 +350,7 @@ class Instructions(QWidget):
     def _engine_changed(self):
         engine = self.engine.currentData()
         ai = engine != "simple"
+        self._limit_seconds()
         self.pick_reference.setVisible(not ai)
         self.clear_reference.setVisible(not ai)
         self.source_name.setVisible(not ai and bool(self.reference))
@@ -360,7 +361,6 @@ class Instructions(QWidget):
             self.canvas.setCurrentIndex(-1)
         for widget in (self.seed, self.seed_label):
             widget.setVisible(ai)
-        self._limit_seconds()
         self._estimate()
         for widget in (self.motion, self.motion_label, self.density, self.density_label):
             widget.setVisible(engine == "turbo")
