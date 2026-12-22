@@ -69,11 +69,32 @@ class ReadingTests(_StudioChatCase):
                     ("BGMはそのままで音を大きくして明るくして",dict(volume=90,brightness=25)),("BGMを下げて、声が小さいので音を大きくして",dict(volume=90,bgm=20)),
                     ("BGMに負けないように音を大きくして",dict(volume=90))))
 
+    def test_what_is_told_before_the_request_does_not_turn_it_around(self):
+        """理由や経緯に書いた「小さくて」「スローに見える」を頼みとして読むと、頼みと逆に動く。"""
+        for told in ("スローに飽きたので","ゆっくりした動きなので","スローで流れているので","スロー再生をしているので","スローに違和感があるので","ゆっくりしているので"):
+            with self.subTest(told):
+                self.assertEqual(self.sent(told+"速くして"),dict(speed=1.25))
+        for told in ("スローにせずに","スローに変えなくていいので","スローに変えたので","ゆっくりを入れずに","スローにした部分を","ゆっくりした場面を"):
+            with self.subTest(told):
+                self.assertEqual(self.sent(told+"明るくして"),dict(brightness=25))
+        self.check((("BGMと音が小さくて聞こえないので上げて",dict(volume=90,bgm=40)),("BGMと音が大きくてうるさいので下げて",dict(volume=70,bgm=20)),
+                    ("音量を上げたけど足りないのでもっと上げて、明るくして",dict(volume=90,brightness=25)),
+                    ("BGMを下げたのにまだうるさいから下げて、明るくして",dict(bgm=20,brightness=25)),("足音を消したので音を大きくして",dict(volume=90)),
+                    ("声を大きくしたいので音を大きくして、明るくして",dict(volume=90,brightness=25)),("1番は声が小さいので音を上げて",dict(volume=90)),
+                    ("BGMと音を大きくしすぎたので、BGMだけ下げて、明るくして",dict(bgm=20,brightness=25)),
+                    ("BGMと音を大きくしすぎたので音だけ下げて",dict(volume=70)),("音量を20上げたので戻して",dict(volume=60)),("音量を上げすぎたので5下げて",dict(volume=75))))
+
+    def test_requests_joined_by_other_words_are_both_read(self):
+        self.check((("明るくするかわりに彩度を下げて",dict(brightness=25,saturation=80)),("明るくするからBGMを下げて",dict(brightness=25,bgm=20)),
+                    ("スローにするなら音量も下げて",dict(speed=.75,volume=70)),("明るくしたいけど音量は下げて",dict(brightness=25,volume=70)),
+                    ("明るくなった感じにして、音量を下げて",dict(brightness=25,volume=70)),("ゆっくりした感じにして",dict(speed=.75))))
+
     def test_ordinary_requests_are_not_dropped_beside_another_one(self):
         """読めない頼みが黙って消えると気付けない。言い方を 1 つずつ、ほかの頼みと並べて確かめる。"""
         for words in ("スローに変えて","スロー再生に変えて","スローにしといて","スロー再生をお願いします","スローに変更して","スローに切り替えて","スローにします",
                       "スローにしましょう","スローにしなきゃ","スロー再生したい","スロー再生がいい","スロー再生をかけて","スローモーションに変えて","ゆっくりに変えて",
-                      "ゆっくりに見えるようにして","遅く見えるようにして"):
+                      "ゆっくりに見えるようにして","遅く見えるようにして","遅く感じるようにして","スローに感じるようにして","ゆっくり再生の方がいい",
+                      "スロー再生を頼む","スロー再生希望"):
             with self.subTest(words):
                 self.assertEqual(self.sent(words+"、明るくして"),dict(speed=.75,brightness=25))
         self.check((("彩度を上げた感じにして、音量を下げて",dict(saturation=100,volume=70)),("音量を下げた状態で明るくして",dict(volume=70,brightness=25)),
@@ -90,8 +111,10 @@ class ReadingTests(_StudioChatCase):
 
     def test_words_that_deny_or_tell_do_not_move_the_value(self):
         self.left_alone("音を大きくしなくていい","音は大きくなくていい","音は小さくしたくない","音を大きくする必要はない","音を大きくしたのに聞こえない",
-                        "音を大きくしたら割れたので戻して","音量を上げなくていい","明るくしなくていい","速くしなくていい","BGMを大きくしなくていい")
+                        "音量を20上げたのに小さい","音量を20上げなくていい","音とBGMが大きくてうるさい","スロー再生を入れたのを戻して","音量を上げなくていい","明るくしなくていい","速くしなくていい","BGMを大きくしなくていい")
         self.check((("音を下げずに明るくして",dict(brightness=25)),("音を大きくしたのを戻して",dict(volume=70)),
+                    ("音を大きくしたら割れたので戻して",dict(volume=70)),("音量を10上げたのを戻して",dict(volume=70)),
+                    ("明るさと彩度を上げたのを戻して",dict(brightness=10,saturation=80)),("音量を20下げなくていいから明るくして",dict(brightness=25)),
                     ("音量を少し上げたのを戻して",dict(volume=70)),("音量を上げたい",dict(volume=90)),("音量を上げた方がいい",dict(volume=90)),
                     ("音量を上げないと",dict(volume=90)),("明るくしたい",dict(brightness=25))))
 

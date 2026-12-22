@@ -194,6 +194,7 @@ class FullCheck:
         """AI 作画の動画を動画編集で開き、チャットで直して書き出す。"""
         from unittest.mock import patch
         from .chat import studio_command
+        from PySide6.QtMultimedia import QMediaPlayer
         from .studio import Studio
         studio = Studio(self.window._settings, self.window)
         try:
@@ -227,6 +228,11 @@ class FullCheck:
                 studio.job.requestInterruption()
                 studio.job.wait(20000)
                 self.app.processEvents()
+            # 読み込みの途中で閉じても、裏の読み込みが終わるまで動画は開いたままになる。
+            until = time.monotonic() + 20
+            while studio.player.mediaStatus() == QMediaPlayer.MediaStatus.LoadingMedia and time.monotonic() < until:
+                self.app.processEvents()
+                time.sleep(.01)
             studio.saved = studio.movie
             studio.reject()
             studio.deleteLater()

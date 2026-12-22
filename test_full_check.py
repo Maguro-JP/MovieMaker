@@ -15,6 +15,7 @@ from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import QDialog, QLabel, QPlainTextEdit, QPushButton
 from moviemaker import full_check, getting_started, gpu_setup
 from moviemaker.desktop import Editor, create_application
+from moviemaker.studio import Studio
 from moviemaker.pipeline import find_ffmpeg
 
 
@@ -71,6 +72,9 @@ class FullCheckTests(unittest.TestCase):
               patch.object(full_check.FullCheck, "consult", lambda _self: {"reply": "返事"}),
               patch("moviemaker.desktop.save_suggestion", lambda _settings: str(self.root / "idle-made.mp4"))):
             code = full_check.FullCheck(self.app, self.window, self.root / "out", setup_limit=10, movie_limit=30).run()
+        # 開いたままの再生の部品が残ると、Windows では動画を消せない
+        players = [player for player in self.window.findChildren(QMediaPlayer) if not player.source().isEmpty()]
+        self.assertEqual(players, [])
         return code, json.loads((self.root / "out" / "result.json").read_text(encoding="utf-8"))
 
     def test_setup_and_movie_pass_through_the_real_screens(self):
@@ -80,9 +84,6 @@ class FullCheckTests(unittest.TestCase):
         self.assertEqual(record["steps"][2]["frames"], full_check.SECONDS * self.window.instructions.fps.value())
         self.assertEqual([step["name"] for step in record["steps"][3:]], ["動画編集と書き出し", "立ち絵の待機", "相談"])
         self.assertAlmostEqual(record["steps"][3]["length"], full_check.SECONDS / .75, delta=.05)  # 「スローにして」が効いた長さ
-        # 開いたままの再生の部品が残ると、Windows では動画を消せない
-        players = [player for player in self.window.findChildren(QMediaPlayer) if not player.source().isEmpty()]
-        self.assertEqual(players, [])
         for name in ("movie.mp4", "edited.mp4", "idle.mp4", "4-made.png", "5-idle.png", "6-edit.png"):
             self.assertTrue((self.root / "out" / name).is_file(), name)
 
@@ -107,8 +108,16 @@ class FullCheckTests(unittest.TestCase):
             self.assertIn("履歴を書けない", self.failed_run())
 
     def test_edits_that_do_nothing_do_not_pass(self):
-        with patch("moviemaker.chat.studio_command", lambda *_args: ""):
+        states, reject = [], Studio.reject
+
+        def closed(studio):
+            states.append(studio.player.mediaStatus())
+            reject(studio)
+        with patch("moviemaker.chat.studio_command", lambda *_args: ""), patch.object(Studio, "reject", closed):
             self.assertIn("直しが動画に入っていません", self.failed_run())
+        # 読み込みの途中で閉じると、裏の読み込みが動画を開いたまま残り、Windows では動画を消せない
+        self.assertEqual(len(states), 1)
+        self.assertNotEqual(states[0], QMediaPlayer.MediaStatus.LoadingMedia)
 
     def test_a_folder_with_an_old_result_is_refused_and_the_old_result_is_replaced(self):
         self.assertEqual(self.run_check()[0], 0)
