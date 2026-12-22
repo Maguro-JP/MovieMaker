@@ -267,5 +267,67 @@ class TestNothingToRemake(Case):
         self.assertEqual(self.send("ゆっくり手を振る 4秒").seconds, 4)
 
 
+class TestSameConditionWithoutPicture(Case):
+    WORDS = ("同じ条件で生成", "同じ依頼で生成", "モデルを替えて再生成")
+
+    def test_previous_request_is_made_again(self):
+        for text in self.WORDS:
+            with self.subTest(text=text):
+                first = self.make("wan", "生成: " + WALK + "。3秒")
+                again = self.send(text)
+                self.assertIsNotNone(again, self.reply())
+                self.finish()
+                self.assertEqual((again.prompt, again.seconds, again.seed, again.engine, again.reference, again.size, again.fps),
+                                 (WALK, 3, first.seed, "wan", "", first.size, first.fps))
+        # 変えた条件（シードと寸法）も持ち越し、fps は今選んでいる物を使う
+        self.w.start_tab_instruction(Request("灯台", None, 5, 16, str(self.root / "t.mp4"), size=(480, 832), engine="wan", seed=77))
+        self.finish()
+        self.w.output_rate.setCurrentIndex(self.w.output_rate.findData(30))
+        again = self.send("同じ条件で生成")
+        self.assertEqual((again.prompt, again.seconds, again.seed, again.size, again.fps), ("灯台", 5, 77, (480, 832), 30))
+
+    def test_older_request_with_a_picture_does_not_get_in_the_way(self):
+        self.make("wan22", "手を振る", self.art)
+        self.make("wan", WALK)
+        self.assertEqual(self.send("同じ条件で生成").prompt, WALK)
+
+    def test_simple_animation_is_made_with_the_chosen_model(self):
+        self.choose("wan")
+        self.w.start_tab_instruction(Request("赤いボールが右へ", self.art, 3, 30, str(self.root / "s.mp4"), seed=7, subject="person"))
+        self.finish()
+        again = self.send("モデルを替えて再生成")
+        self.assertEqual((again.prompt, again.seconds, again.seed, again.engine, again.size, again.source, again.subject),
+                         ("赤いボールが右へ", 3, 7, "wan", (640, 360), None, None))
+
+    def test_nothing_to_make_again(self):
+        self.choose("wan")
+        for text in self.WORDS:
+            with self.subTest(text=text):
+                self.assertIsNone(self.send(text))
+                self.assertEqual(self.reply(), "作り直す前の依頼がまだ無いため、まず作りたい動画の内容を書いて送信してください（例: 猫が歩く 4秒）。")
+
+    def test_refusals(self):
+        first = self.make("ltx", WALK + " 8秒", self.art)
+        self.choose("wan")
+        for text in self.WORDS:
+            self.assertIsNone(self.send(text))
+            self.assertEqual(self.reply(), "資料絵を受け取れる動画モデルを選んでください。")
+        self.w.start_tab_instruction(Request(WALK, None, first.seconds, 30, str(self.root / "s.mp4")))
+        self.finish()
+        self.assertIsNone(self.send("同じ条件で生成"))
+        self.assertIn("5秒まで", self.reply())
+        with patch.object(self.w, "job", object()):
+            self.assertIsNone(self.send("同じ条件で生成"))
+            self.assertIn("書き出しが終わってから", self.reply())
+
+    def test_variant_words_keep_their_way(self):
+        first = self.make("wan", WALK)
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.root / "alt.mp4"), "")):
+            for number, (text, prompt) in enumerate((("再生成", WALK), ("別案", WALK), ("作り直し 夜にして", WALK + "。夜にして")), 1):
+                again = self.send(text)
+                self.finish()
+                self.assertEqual((again.prompt, again.seed), (prompt, first.seed + number))
+
+
 if __name__ == "__main__":
     unittest.main()

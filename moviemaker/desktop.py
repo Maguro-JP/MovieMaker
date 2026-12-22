@@ -947,6 +947,25 @@ class Editor(QMainWindow):
         self.start_instruction(new)
         return ""
 
+    def repeat_text_video(self):
+        """前の依頼を、文章だけから作る選択中の生成モデルで、同じ条件（シードも同じ）のまま作り直す。"""
+        if self.job is not None:
+            raise ValueError("プレビュー・書き出しが終わってから生成してください。")
+        from dataclasses import replace
+        from .chat_video import require_length
+        previous = self._previous_request()
+        if previous is None:
+            raise ValueError("作り直す前の依頼がまだ無いため、まず作りたい動画の内容を書いて送信してください（例: 猫が歩く 4秒）。")
+        if previous.reference:
+            raise ValueError("資料絵を受け取れる動画モデルを選んでください。")
+        engine,model_path = self.video_backend()
+        require_length(engine,previous.seconds)
+        # 簡易アニメの寸法、元絵、題材は、この生成モデルでは使わない。
+        self.start_instruction(replace(previous,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),
+                                       size=previous.size if previous.engine==engine else (640,360),source=None,subject=None,
+                                       fps=self._video_fps(),stabilize=self.stabilize.isChecked(),destination=save_suggestion(self._settings)))
+        return ""
+
     def _rate_changed(self):
         self._settings.setValue("video/outputRate",self.output_rate.currentData())
         self._update_rate()
@@ -1107,6 +1126,8 @@ class Editor(QMainWindow):
             return ""
         mode,model_path = self.video_backend()
         same = t in ("同じ依頼で生成","同じ条件で生成","モデルを替えて再生成")
+        if same and mode=="wan":
+            return self.repeat_text_video()
         if (self.video_draft and (same or t=="再生成")) or (same and mode in PICTURE_ENGINES):
             return self.retry_video()
         if mode in PICTURE_ENGINES and (self.artwork or not hasattr(self,"last_request") or self.last_request.reference):
