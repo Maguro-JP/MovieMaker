@@ -187,5 +187,33 @@ class HurriedExportTests(StudioChatCase):
                 export.assert_not_called()
 
 
+class OverdoneThenAskedTests(StudioChatCase):
+    def test_request_after_saying_it_went_too_far_is_read(self):
+        # 最初の状態は 明るさ 20、音量 80、彩度 90、コントラスト 100。
+        for text,expected in (
+                ("音量を上げすぎたので下げて",dict(volume=70)),
+                ("音量を下げすぎたので上げて",dict(volume=90)),
+                ("音量を上げすぎたから下げて",dict(volume=70)),
+                ("音量を上げ過ぎたので、少し下げてください",dict(volume=70)),
+                ("音量を上げすぎたので10下げて",dict(volume=70)),
+                ("音量を上げすぎたので5下げて",dict(volume=75)),
+                ("彩度を上げすぎたので下げて",dict(saturation=80)),
+                ("コントラストを上げすぎたので下げて",dict(contrast=90)),
+                ("明るさを上げすぎたので下げて",dict(brightness=10)),
+                ("音量を上げすぎたので戻して",dict(volume=70)),
+                ("明るくしすぎたので暗くして",dict(brightness=15)),
+                # ほかの項目への頼みは、その項目だけに掛ける。
+                ("音量を上げすぎたので彩度を下げて",dict(saturation=80)),
+                ("音量を上げすぎたので暗くして",dict(brightness=15))):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+
+    def test_saying_only_that_it_went_too_far_is_still_left_to_the_assistant(self):
+        for text in ("音量を上げすぎた","音量を下げすぎた","彩度を上げすぎました","音量を上げすぎたかも"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"^変更できませんでした"):
+                self.sent(text)
+            self.assertEqual(self.studio.movie.clips,(self.start,))
+
+
 if __name__ == "__main__":
     unittest.main()

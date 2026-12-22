@@ -61,6 +61,10 @@ _MOVE = "("+"|".join(_RAISE+("下げ","弱く","小さく","低く"))+")"
 _UNWANTED = "(?:は|を|も|が)?(?:いら(?:ない|ん)|要ら(?:ない|ん)|不要|やめ|止め|なし|無し|外し|外す|オフ|解除|削除|消(?!さ))"
 _SHARED_MOVE = ("(?:も|と|、|,|・|や)(?:(?:明るさ|彩度|コントラスト|音量)(?:も|と|、|,|・|や|を|は|だけ)*)+"
                 r"(?:[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?)?"+_MOVE+"(?!すぎ|過ぎ)")
+# 「上げすぎた」のあとに続く、同じ項目への頼み（…ので下げて、…から10下げて）。ほかの項目の語が間に入る文
+# （音量を上げすぎたので彩度を下げて）は、その項目への頼みなので当てない。
+_AFTER_OVERDONE = re.compile("(?:(?!明るさ|彩度|コントラスト|音量|字幕|速度|スピード|速さ|明るく|暗く|BGM|音楽).)*?"
+                             r"(?:[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?)?"+_MOVE+"(?!すぎ|過ぎ)",re.I)
 _KANJI_DIGIT = {c:i for i,c in enumerate("一二三四五六七八九",1)}
 _ORDINAL = re.compile("([一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=番目|本目|つ目|個目|カット目)")
 _ROW = r"(\d+)(?:番|本目|カット目|つ目|個目)"
@@ -147,6 +151,10 @@ def edit_clip(c, text):
                 changes[key] = bounded(getattr(c,key)+amount,lo,hi,label)
             elif "戻" in text:
                 changes[key] = bounded(getattr(c,key)-amount,lo,hi,label)
+            # 「上げすぎたので下げて」のように、同じ項目への上げ下げが続くときは、その頼みを読む。
+            elif asked := _AFTER_OVERDONE.match(text,m.end()):
+                amount = int(asked.group(1) or 10)
+                changes[key] = bounded(getattr(c,key)+(amount if asked.group(2) in _RAISE else -amount),lo,hi,label)
     # 「明るくしすぎた」も理由なので、向きを決める語から外す。「明るくではなく」も、頼んでいない向きなので外す。
     overdone = re.compile("(明るく|暗く)(?:(?:し|なり)?(?:すぎ|過ぎ)|(?:では|じゃ)な[くい])")
     if tone := re.findall("明るく|暗く",overdone.sub("",text)):
