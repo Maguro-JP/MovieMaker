@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from .ai_movie import ai_python, generate, run_process
+from .ai_movie import BLEND_NOTICES, RIFE_CHECKING, ai_python, generate, rife_ready, run_process
 from .atomic_output import atomic_output, publish_new_file
 from .cutting import JOINS, Clip, Movie, run_ffmpeg
 from .instruction import Request
@@ -396,7 +396,31 @@ def visual_path(story, shot, folder):
         except OSError:
             fingerprint = None
         digest = key(digest, "vace2", story.anchor, fingerprint, os.getenv("MOVIEMAKER_VACE", VACE))
-    return Path(folder) / "素材" / f"scene-{digest}.mp4"
+    path = Path(folder) / "素材" / f"scene-{digest}.mp4"
+    # 重ね合わせで作った物しか無い間は、それを場面の映像として扱う（再生と、長さの確認のため）。
+    blended = blended_path(path)
+    return blended if blended.exists() and not path.exists() else path
+
+
+BLENDED = "-blend"
+
+
+def blended_path(path):
+    """補間モデルを取得できず、絵の重ね合わせで作った場面の保存先。補間で作った場面（path）と分ける。"""
+    return path.with_name(path.stem + BLENDED + path.suffix)
+
+
+def interpolation_ready(check, progress):
+    """重ね合わせで作った場面を、補間で作り直せるかどうか。確かめられないときは、作り直さない。"""
+    def note(name, detail):
+        if detail == RIFE_CHECKING:
+            progress(f"{name}  {detail}")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            return rife_ready(tmp, check, note, optional=True)
+    except Exception:
+        check()  # 中止は、そのまま伝える
+        return False
 
 
 def visual(story, shot, folder, check, progress):
@@ -413,16 +437,30 @@ def visual(story, shot, folder, check, progress):
         reference = str(ref.resolve())
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
+    if path.stem.endswith(BLENDED) and interpolation_ready(check, progress):
+        # 重ね合わせで作った場面は、補間モデルを使えるようになったら作り直す。使えない間は、そのまま使う。
+        path = path.with_name(path.stem[:-len(BLENDED)] + path.suffix)
     if not path.exists():
         req = Request(visual_prompt(story, shot), None, shot.seconds, 24, str(path),
                       size=CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan", "vace", "vace_cpu") else "turbo",
                       reference=reference, anchor=story.anchor,
                       seed=story.seed + shot.take, density=1 if story.engine=="turbo" else 4)
+        blended = []
+        def note(name, detail):
+            if detail in BLEND_NOTICES:
+                blended.append(detail)
+            progress(f"{name}  {detail}")
         def build(tmp):
-            generate(req, tmp, check, lambda name, detail: progress(f"{name}  {detail}"))
+            generate(req, tmp, check, note)
             require_decodable_video(tmp)
             check()
-        atomic_output(path, build, ".mp4", publish=publish_new_file)
+        def publish(tmp, destination):
+            if blended and blended_path(destination).exists():
+                return  # 重ね合わせの映像がすでにある。同じ作り方なので、上書きせずにそれを使う。
+            publish_new_file(tmp, blended_path(destination) if blended else destination)
+        atomic_output(path, build, ".mp4", publish=publish)
+        if blended:
+            path = blended_path(path)
     else:
         progress("作成済みの映像を再利用します")
     return path

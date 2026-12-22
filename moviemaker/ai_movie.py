@@ -116,6 +116,60 @@ def turbo_size_text(size, draft):
 
 RIFE_FALLBACK = ("補間モデル（RIFE 4.22 Lite、約 19 MB）を取得できないため、今回はコマの間を前後の絵の重ね合わせでつなぎます。"
                  "インターネットにつながる所で作ると、補間でつなぎます。")
+# 補間モデルを取得できなかったことを覚えておく時間（秒）。この間の SD-Turbo の生成は、確認をせずに重ね合わせへ進む
+# （短編で、場面ごとに確認を待たせない）。時間を区切るのは、インターネットにつながったあと、
+# アプリを開いたままでも補間に戻れるようにするため。
+RIFE_RETRY_SECONDS = 600
+RIFE_CHECKING = ("補間モデル（RIFE 4.22 Lite、約 19 MB）を確認しています（手元に無ければ取得します）。"
+                 "取得できないときは、補間を使わずに続けます。")
+# 作成中の文は 1 行で出る。幅 1280 px の窓で、補間に戻す手順（文の終わり）まで読める長さにする。
+RIFE_FALLBACK_AGAIN = ("補間モデル（約 19 MB）を少し前に取得できなかったため、絵の重ね合わせでつなぎます。"
+                       f"インターネットにつないで {RIFE_RETRY_SECONDS // 60} 分待つか、アプリを開き直すと、補間でつなぎます。")
+# 重ね合わせで作ったことの知らせ。短編は、これを受けた場面を、補間で作った場面と分けて保存する。
+BLEND_NOTICES = (RIFE_FALLBACK, RIFE_FALLBACK_AGAIN)
+_rife_failed_at = None
+
+
+def _now():
+    return time.monotonic()
+
+
+def rife_recently_missing():
+    """少し前の確認で補間モデルを取得できず、まだ確認し直す時期でないかどうか。"""
+    return _rife_failed_at is not None and _now() - _rife_failed_at < RIFE_RETRY_SECONDS
+
+
+def forget_rife_failure():
+    """補間モデルを取得できなかった記憶を消す（次の生成で確認し直す）。"""
+    global _rife_failed_at
+    _rife_failed_at = None
+
+
+def rife_ready(folder, check, stage, optional):
+    """補間モデルを使えるかを確かめる。使えるなら True、補間なしで続けるなら False。
+
+    optional が偽の方式は、取得できないと例外で止まる（worker が分かる文を出す）。
+    """
+    global _rife_failed_at
+    if optional and rife_recently_missing():
+        stage("補間", RIFE_FALLBACK_AGAIN)
+        return False
+    missing = False
+    def notify(title, detail):
+        nonlocal missing
+        if title == "rife_missing":
+            missing = True
+        elif not (optional and title == "RIFE"):
+            # 補間なしで続けられる方式では、続け方まで書いた文を出したままにする（worker の短い文で上書きしない）。
+            stage(title, detail)
+    if optional:
+        stage("補間", RIFE_CHECKING)
+    run_process([ai_python(), "-u", str(Path(__file__).with_name("generate_ai.py"))], Path(folder), check, notify,
+                dict(engine="rife_check", folder=str(folder), optional=optional))
+    _rife_failed_at = _now() if missing else None
+    if missing:
+        stage("補間", RIFE_FALLBACK)
+    return not missing
 
 
 def needs_interpolation(req, count, context):
@@ -233,24 +287,22 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         worker = Path(__file__).with_name("generate_ai.py")
         blend = False
         def notify(title, detail):
-            nonlocal blend
             if title == "preview":
                 if preview:
                     preview(str(folder / f"{detail:04d}.png"))
-            elif title == "rife_missing":
-                blend = True
             else:
                 stage(title, detail)
         interpolate = needs_interpolation(req, count, context)
         if interpolate:
             # 補間モデルが取れないと、長い本生成のあとで失敗して生成済みのコマを失う。先に確かめる。
             check()
-            run_process([ai_python(), "-u", str(worker)], folder, check, notify,
-                        dict(engine="rife_check", folder=tmp, optional=req.engine == "turbo"))
-            if blend:
-                # SD-Turbo は補間が無くても動画にできる。作れなくなるより、前後の絵の重ね合わせでつなぐ。
-                interpolate = False
-                stage("補間", RIFE_FALLBACK)
+            # SD-Turbo は補間が無くても動画にできる。作れなくなるより、前後の絵の重ね合わせでつなぐ。
+            interpolate = rife_ready(folder, check, stage, optional=req.engine == "turbo")
+            blend = not interpolate
+        elif drawings:
+            # 原画の間は補間モデルだけで作る。取得できないときは、足りない物（補間モデル、約 19 MB）が分かる文で止める。
+            check()
+            rife_ready(folder, check, stage, optional=False)
         # 補間の時間は画素数に比例する。SD-Turbo は作画の寸法のまま補間し、そのあと出力の寸法へ拡大する。
         drawn = turbo_size(req.size, req.density == 1) if interpolate and req.engine == "turbo" else None
         if drawn:
