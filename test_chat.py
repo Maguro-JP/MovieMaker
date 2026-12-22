@@ -866,9 +866,9 @@ class ChatTests(unittest.TestCase):
                           ('閉じていない"','"'*100001),("明るく","明るく"*5000),("数字","1"*20000),
                           ("乱数","".join(random.choice(letters) for _ in range(40000)))):
             with self.subTest(text=name):
-                started = time.perf_counter()
+                started = time.process_time()  # ほかの処理に待たされた時間を含めないよう、CPU 時間で測る
                 self.assertFalse(is_edit_request(text))
-                self.assertLess(time.perf_counter()-started,.2)
+                self.assertLess(time.process_time()-started,.2)
 
     def test_video_modes(self):
         from moviemaker.chat_video import sample
