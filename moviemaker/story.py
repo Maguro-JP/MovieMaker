@@ -468,6 +468,8 @@ def visual_path(story, shot, folder):
 
 
 BLENDED = "-blend"
+# 重ね合わせで作った場面を使うときの知らせ。あとで作画からやり直すことを、先に伝えておく。
+BLEND_REUSED = "重ね合わせで作った映像を再利用します。補間モデルを使えるようになると、補間で作り直します。"
 
 
 def blended_path(path):
@@ -526,6 +528,8 @@ def visual(story, shot, folder, check, progress):
         atomic_output(path, build, ".mp4", publish=publish)
         if blended:
             path = blended_path(path)
+    elif path.stem.endswith(BLENDED):
+        progress(BLEND_REUSED)
     else:
         progress("作成済みの映像を再利用します")
     return path

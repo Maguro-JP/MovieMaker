@@ -302,7 +302,8 @@ class BlendedSceneTest(unittest.TestCase):
         self.assertEqual(again, first)
         self.assertEqual(self.generated, ["重ね合わせ"], "補間モデルを使えない間は、作り直しません。")
         self.assertEqual(self.asked, [True])
-        self.assertIn("作成済みの映像を再利用します", self.progress)
+        from moviemaker.story import BLEND_REUSED
+        self.assertIn(BLEND_REUSED, self.progress)  # 文の中身は test_rife_retry.py で確かめる
 
     def test_blended_scene_is_remade_once_the_model_is_available(self):
         from moviemaker.story import visual_path

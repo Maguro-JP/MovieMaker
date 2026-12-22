@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker import generate_ai, key_motion
+from moviemaker import ai_movie, generate_ai, key_motion
 from moviemaker.generate_ai import is_network_error
 
 
@@ -185,6 +185,79 @@ class JoinLimitTest(_SourceTest):
         self._hub(503, 200)
         key_motion.model_path()
         self.assertEqual(self.limits, [key_motion.PROBE_SECONDS] * 2)
+
+
+class _SceneTest(unittest.TestCase):
+    """短編の場面を、代役の作画（補間モデルを使えなければ重ね合わせ）で作る。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+        from moviemaker.pipeline import find_ffmpeg
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "sample.mp4"
+            subprocess.run([find_ffmpeg(), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=gray:s=64x64:r=24:d=1",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(sample)], check=True)
+            cls.movie = sample.read_bytes()
+
+    def setUp(self):
+        from moviemaker.story import Shot, Story
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.shot = Shot("海辺を歩く猫")
+        self.story = Story("test", (self.shot,), engine="turbo")
+        self.ready = False   # 補間モデルを使えるか
+        self.fail = None     # 作画の途中で出す失敗
+        self.generated, self.progress = [], []
+
+    def _generate(self, req, destination, check, stage, *args, **kw):
+        if req.engine == "turbo":
+            stage("補間", ai_movie.RIFE_CHECKING)  # 作る側も、作画の前に補間モデルを確かめる
+        self.generated.append("補間" if self.ready or req.engine != "turbo" else "重ね合わせ")
+        if self.generated[-1] == "重ね合わせ":
+            stage("補間", ai_movie.RIFE_FALLBACK)
+        stage("作画", "1/3")
+        if self.fail:
+            raise self.fail
+        Path(destination).write_bytes(self.movie)
+
+    def _visual(self, story=None):
+        from moviemaker.story import visual
+        self.progress.clear()
+        with patch("moviemaker.story.generate", side_effect=self._generate), \
+             patch("moviemaker.story.rife_ready", side_effect=lambda *a, **kw: self.ready):
+            return visual(story or self.story, self.shot, self.folder, lambda: None, self.progress.append)
+
+
+class ReusedSceneTextTest(_SceneTest):
+    """作成済みの場面を使うときの文: 重ね合わせの場面は、あとで作り直すことまで伝える。"""
+
+    PLAIN = "作成済みの映像を再利用します"
+
+    def test_blended_scene_says_it_will_be_remade(self):
+        from moviemaker import story
+        self._visual()
+        self._visual()
+        self.assertEqual(self.generated, ["重ね合わせ"])
+        self.assertEqual(self.progress, [story.BLEND_REUSED], "知らせは 1 行だけ出します。")
+        self.assertNotIn("\n", story.BLEND_REUSED)
+        for word in ("重ね合わせ", "再利用します", "補間モデルを使えるようになると", "作り直します"):
+            self.assertIn(word, story.BLEND_REUSED)
+        self.assertNotIn("**", story.BLEND_REUSED)
+
+    def test_interpolated_scene_keeps_the_plain_text(self):
+        self.ready = True
+        self._visual()
+        self._visual()
+        self.assertEqual((self.generated, self.progress), (["補間"], [self.PLAIN]))
+
+    def test_other_engines_keep_the_plain_text(self):
+        from moviemaker.story import Story
+        wan = Story("test", (self.shot,), engine="wan")
+        self._visual(wan)
+        self._visual(wan)
+        self.assertEqual((self.generated, self.progress), (["補間"], [self.PLAIN]))
 
 
 if __name__ == "__main__":
