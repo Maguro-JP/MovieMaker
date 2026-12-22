@@ -290,9 +290,10 @@ class Instructions(QWidget):
         self.canvas.currentIndexChanged.connect(self._estimate)
         self.default_samples = [self.samples.itemText(i) for i in range(self.samples.count())]
         self.engine.currentIndexChanged.connect(self._engine_changed)
+        # 表示を切り替える前に、欄を画面に入れる。親の無い部品を表示にすると、単独の窓として出る。
+        body.addLayout(timing)
         self._prefer_ai_when_ready()
         self._engine_changed()
-        body.addLayout(timing)
         body.addStretch()
         scroll.setWidget(contents)
         outer.addWidget(scroll, 1)

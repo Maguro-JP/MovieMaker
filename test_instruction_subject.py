@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 try:
-    from PySide6.QtWidgets import QApplication, QFileDialog
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
     from moviemaker.instruction import Instructions, Request, size_for_subject
 except ModuleNotFoundError as exc:
     if exc.name != "PySide6":
@@ -74,6 +75,39 @@ class SubjectUiTest(unittest.TestCase):
     def test_request_subject_defaults_to_none(self):
         req = Request("指示", None, 3, 24, "out.mp4")
         self.assertIsNone(req.subject)
+
+
+@unittest.skipIf(Instructions is None, "Desktop UI tests require PySide6")
+class BuildTest(unittest.TestCase):
+    """作っている途中の部品を、親の無い単独の窓として表示しない（起動のときに、小さな窓がちらつく）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_no_field_is_shown_as_its_own_window_while_building(self):
+        class Watch(QObject):
+            def __init__(self):
+                super().__init__()
+                self.shown = []
+
+            def eventFilter(self, obj, event):
+                if event.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow():
+                    self.shown.append(f"{type(obj).__name__} {obj.accessibleName()}".strip())
+                return False
+
+        for ready, engine in ((False, "simple"), (True, "wan")):
+            with self.subTest(engine=engine):
+                watch = Watch()
+                self.app.installEventFilter(watch)
+                try:
+                    with patch("moviemaker.getting_started.gpu_ready", return_value=(ready, "")):
+                        ui = Instructions()
+                finally:
+                    self.app.removeEventFilter(watch)
+                self.assertEqual(ui.engine.currentData(), engine)
+                self.assertEqual(watch.shown, [])
+                ui.deleteLater()
 
 
 if __name__ == "__main__":
