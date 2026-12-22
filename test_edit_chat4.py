@@ -188,5 +188,28 @@ class SlowlyTests(StudioCase):
                 self.assertEqual(self.sent(text),expected)
 
 
+class MusicNumberTests(StudioCase):
+    def setUp(self):
+        super().setUp()
+        self.music = Movie(self.clips,music="song.wav",level=40)
+
+    def test_seconds_and_clip_numbers_after_the_music_word_are_not_its_volume(self):
+        for text in ("BGMを3秒から入れて","BGMを2番に入れて","BGMを5秒遅らせて","BGMを1番だけ消して","BGMを2曲目に","音楽を3秒後から"):
+            with self.subTest(text):
+                with self.assertRaisesRegex(ValueError,"^変更できませんでした"):
+                    self.sent(text,self.music)
+                self.assertEqual(self.studio.movie,self.music)
+        # 秒の付いた数は BGM の音量にせず、同じ文のほかの頼み（フェード）だけを掛ける。
+        self.assertEqual(self.sent("BGMを10秒でフェードアウト",self.music),{1:dict(fade=True)})
+        self.assertEqual((self.studio.movie.music,self.studio.movie.level),("song.wav",40))
+
+    def test_plain_number_after_the_music_word_is_still_its_volume(self):
+        for text,level in (("BGMを50に",50),("BGMの音量を15に",15),("BGMを30%に",30),("BGM 20",20),("BGMを20下げて",20),
+                           ("BGMを5上げて",45),("音楽を10に",10)):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text,self.music),{})
+                self.assertEqual((self.studio.movie.music,self.studio.movie.level),("song.wav",level))
+
+
 if __name__ == "__main__":
     unittest.main()

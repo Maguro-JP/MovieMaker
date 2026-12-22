@@ -338,7 +338,8 @@ def edit_music(movie, text):
         level = round(movie.level*(.5 if act.group().endswith("半分") else float(act.group(1) or 2)))
     elif act := re.match(r"[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?"+_MUSIC_MOVE,tail):
         level = movie.level+(int(act.group(1)) if act.group(2) in _MUSIC_RAISE else -int(act.group(1)))
-    elif act := re.match(r"([+-]?\d+)%?",tail):
+    # 秒や番号の付いた数（BGMを3秒から、BGMを2番に）は、音量ではない。BGM の始まりや場所は、ここでは変えられない。
+    elif act := re.match(r"([+-]?\d+)(?![\d.]|秒|番|本目|つ目|個|曲|倍速|カット目|分|フレーム|回)%?",tail):
         level = int(act.group(1))
     elif act := re.match(_SOFTLY+_MUSIC_MOVE,tail):
         level = movie.level+(10 if act.group(1) in _MUSIC_RAISE else -10)
