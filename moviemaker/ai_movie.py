@@ -145,8 +145,29 @@ def run_process(args, folder, check, stage, config=None):
         from . import debuglog
         debuglog.write(f"AI 処理の失敗（終了コード {proc.returncode}）",
                        "コマンド: " + " ".join(map(str, args)) + "\n" + (message and "案内: " + message + "\n") + full[-20000:])
-        tail = full[-600:]
-        raise RuntimeError(message or tail or "AI 処理が中断されました。空きメモリを確認してください。")
+        raise RuntimeError(message or crash_message(proc.returncode, full))
+
+
+_LOG_HINT = "原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。"
+
+
+def crash_message(returncode, stderr):
+    """子が案内を出さずに落ちたとき、英語のトレースバックの代わりに日本語で状況と次の一手を返す。"""
+    code = returncode & 0xFFFFFFFF if isinstance(returncode, int) else returncode
+    if code in (0xC0000005, 0xC0000409) or returncode in (-11, -6):
+        return ("AI の処理が異常終了しました。GPU のドライバーを最新にしてから、もう一度試してください。" + _LOG_HINT)
+    if code in (0xC0000017, 0xC000012D) or returncode == -9 or "MemoryError" in stderr or "out of memory" in stderr.lower():
+        return ("メモリーが足りず、AI の処理が止まりました。秒数や画面サイズを小さくするか、"
+                "ほかのアプリを閉じてから試してください。" + _LOG_HINT)
+    if "ModuleNotFoundError" in stderr or "ImportError" in stderr or "DLL load failed" in stderr:
+        return ("AI 環境の部品が足りないか壊れています。ヘルプメニューの「はじめに・使い方…」から"
+                "GPU の準備をもう一度行ってください。" + _LOG_HINT)
+    # 子が日本語で理由を書いていれば、その最後の行を見せる（例: ValueError の日本語の説明）。
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    last = lines[-1] if lines else ""
+    if any(ord(ch) > 0x2E7F for ch in last):
+        return last[-300:] + "\n" + _LOG_HINT
+    return "AI の処理が途中で止まりました。" + _LOG_HINT
 
 
 def generate(req, destination, check, stage, preview=None, *, context=None, drawings=None, loop=False, portrait=None, acting=None, idle=None):
