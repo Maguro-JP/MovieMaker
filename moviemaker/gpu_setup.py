@@ -339,10 +339,16 @@ class GpuSetup:
         return self.env / "ready"
 
     def cancel(self):
+        """今の準備を止める。準備（run）がまだ始まっていなければ、次に始まる準備を、何も進めずに終わらせる。"""
         self.cancelled = True
         cancel = getattr(self.runner, "cancel", None)
         if cancel:
-            cancel()
+            try:
+                cancel()
+            except Exception as error:
+                # 止める処理の失敗で、中止の操作（中止・Esc・×）を途切れさせない。中止は覚えたままにするので、
+                # 止められなかったコマンドが終わった所で、準備は止まる
+                self.log.append(f"動いているコマンドを止められませんでした: {type(error).__name__}: {error}")
 
     def run(self, on_step=lambda index: None, on_line=lambda text: None, on_progress=lambda pct: None,
             on_mode=lambda mode: None):

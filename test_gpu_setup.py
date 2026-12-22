@@ -65,6 +65,25 @@ class BrokenRunner(FakeRunner):
         return super().__call__(command, on_line)
 
 
+class StuckRunner(FakeRunner):
+    """PyTorch を入れるコマンドで止まったままになる。release を立てるまで戻らず、cancel() は例外になる。"""
+
+    def __init__(self):
+        super().__init__()
+        self.started, self.release = threading.Event(), threading.Event()
+
+    def __call__(self, command, on_line):
+        if "cu128" in " ".join(command):
+            self.started.set()
+            self.release.wait(10)
+            return -1
+        return super().__call__(command, on_line)
+
+    def cancel(self):
+        super().cancel()
+        raise PermissionError(13, "Access is denied")
+
+
 def http_reply(body, length=None):
     """body を返す HTTP の応答。length は Content-Length に書く大きさ（False にすると、大きさを書かない）。"""
     length = len(body) if length is None else length
@@ -506,6 +525,18 @@ class GpuSetupLogicTest(unittest.TestCase):
                 self.assertTrue((self.root / "gpu-1.4" / "ready").is_file())
                 (self.root / "gpu-1.4" / "ready").unlink()
 
+    def test_cancel_that_cannot_stop_the_command_keeps_the_cancel_and_leaves_a_line_in_the_log(self):
+        """動いているコマンドを止める処理が失敗しても、中止の操作を例外で途切れさせず、中止は覚えておく。"""
+        runner = StuckRunner()
+        setup = self.make(runner)
+        setup.cancel()
+        self.assertTrue(setup.cancelled)
+        self.assertTrue(runner.cancelled)
+        self.assertEqual(len(setup.log), 1)
+        self.assertIn("止められませんでした", setup.log[0])
+        self.assertIn("PermissionError", setup.log[0])
+        self.assertIn("Access is denied", setup.log[0])
+
     def test_cancel_during_download(self):
         holder = {}
 
@@ -893,6 +924,9 @@ class GpuSetupDialogTest(unittest.TestCase):
 
     PRESSES = (("中止", lambda d: d.cancel_button.click()),) + CLOSINGS
 
+    def log_text(self):
+        return (self.root / "logs" / "moviemaker.log").read_text(encoding="utf-8")
+
     def assert_ended(self, dialog, retry=True):
         """終わった画面の形: 「閉じる」を押せて、「中止」は押せない。失敗のあとは「もう一度試す」が出る。"""
         self.assertTrue(dialog.close_button.isEnabled())
@@ -948,6 +982,32 @@ class GpuSetupDialogTest(unittest.TestCase):
         APP.processEvents()
         self.assertEqual(dialog.result, "ok")
         self.assertTrue((self.root / "gpu-1.4" / "ready").is_file())
+
+    def test_cancel_that_cannot_stop_the_command_waits_for_the_end_and_closes_with_a_result(self):
+        """止める処理が失敗しても、中止・Esc・× を例外で途切れさせない。コマンドが終わったら、結果を知らせて閉じる。"""
+        for name, press in self.PRESSES:
+            with self.subTest(press=name):
+                (self.root / "logs" / "moviemaker.log").unlink(missing_ok=True)
+                runner = StuckRunner()
+                dialog = self.dialog(runner, autostart=False)
+                self.addCleanup(runner.release.set)
+                closed = []
+                dialog.finished.connect(lambda _code, dialog=dialog, closed=closed: closed.append(dialog.result))
+                dialog.show()
+                dialog.start()
+                self.assertTrue(runner.started.wait(10))
+                press(dialog)
+                self.assertTrue(dialog.isVisible())  # 止まり切るまでは、閉じたことにしない
+                self.assertEqual(closed, [])
+                self.assertEqual(dialog.message.text(), "中止しています…")
+                runner.release.set()  # 止められなかったコマンドが、自分で終わる
+                dialog.thread.wait(10000)
+                APP.processEvents()
+                self.assertEqual(dialog.result, "cancelled")
+                self.assertEqual(closed, [] if name == "中止" else ["cancelled"])
+                self.assertEqual(dialog.isVisible(), name == "中止")
+                self.assertIn("止められませんでした", self.log_text())
+                self.assertIn("Access is denied", self.log_text())
 
     def test_fallback_with_a_ready_cpu_environment_ends_like_a_fresh_fallback(self):
         env = self.root / "cpu-1.4"
