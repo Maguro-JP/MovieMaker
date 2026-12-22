@@ -78,5 +78,40 @@ class WrittenPronounTest(_FakeTranslator):
                 self.assertEqual(generate_ai.translate(text), expected)
 
 
+class LongInputTest(_FakeTranslator):
+    """区切りの無い長い入力でも、画風の語の書き直しがすぐ終わる。終わらないと、長すぎる指示を断るまでワーカーが止まって見える。"""
+
+    SIZE = 30000
+    EXTRA = "abc def猫"
+
+    def cases(self):
+        def fill(unit):
+            return (unit * (self.SIZE // len(unit) + 1))[:self.SIZE]
+        return {"英字の語の連続": fill("abc def "), "英字だけ": "a" * self.SIZE, "英字と空白": fill("a "),
+                "英字と空白 2 つ": fill("ab  "), "英字と記号": fill("a'"), "英字と横線": fill("a-b&c "),
+                "漢字だけ": "山" * self.SIZE, "カタカナだけ": "カ" * self.SIZE, "長音だけ": "ー" * self.SIZE,
+                "漢字と空白": fill("山川 "), "漢字と風": fill("山風"), "英字と風": fill("ab風"), "風だけ": "風" * self.SIZE,
+                "調だけ": "調" * self.SIZE, "漢字のあとに英字": "山" * (self.SIZE // 2) + "a" * (self.SIZE // 2)}
+
+    def test_style_rewrite_takes_time_in_proportion_to_the_length(self):
+        for name, text in self.cases().items():
+            with self.subTest(name):
+                started = time.process_time()  # ほかの処理に待たされた時間を含めないよう、CPU 時間で測る
+                generate_ai.style_suffix(text)
+                self.assertLess(time.process_time() - started, 0.5)
+
+    def test_too_long_instruction_is_refused_quickly(self):
+        started = time.process_time()
+        with self.assertRaisesRegex(ValueError, "日本語の指示を短くしてください。"):
+            generate_ai.translate("abc def " * 2000 + "猫")
+        self.assertLess(time.process_time() - started, 1.0)
+
+    def test_long_names_are_still_rewritten(self):
+        # X の長さに上限を付けても、長い作品名のあとの「風」は書き直す。
+        name = "The Legend of the Seven Golden Mountains and the Silver River of Stars"
+        self.assertEqual(generate_ai.style_suffix(f"{name}風の草原"), f"{name} styleの草原")
+        self.assertEqual(generate_ai.style_suffix("超巨大宇宙戦艦銀河鉄道大冒険活劇浪漫時代絵巻風の街"), "超巨大宇宙戦艦銀河鉄道大冒険活劇浪漫時代絵巻スタイルの街")
+
+
 if __name__ == "__main__":
     unittest.main()
