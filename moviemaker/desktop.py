@@ -1006,6 +1006,8 @@ class Editor(QMainWindow):
             from dataclasses import replace
             req = replace(req, model_profile=self._model_profile(engine,model_path))
         if engine in ("wan22","ltx","vace"):
+            from .chat_video import require_picture
+            require_picture(req.prompt, engine)  # 秒数と fps の断りを先に出す
             self.video_draft = req
         if req is None:
             from .story_view import StoryView
@@ -1063,19 +1065,21 @@ class Editor(QMainWindow):
         chosen = t.startswith(("生成:","動画生成","動画を作","生成して","再生成","別案","作り直し"))
         notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and has_edit_word(t) else ""
         if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
-            from .chat_video import output_fps, video_prompt
+            from .chat_video import output_fps, require_picture, video_prompt
             content = without_generate_mark(raw)
             seconds, prompt = video_prompt(content, 5)
-            self.start_instruction(Request(prompt,None,seconds,output_fps(content,self._video_fps()),save_suggestion(self._settings),
-                                           size=(640,360),engine="wan",model_path=model_path,
-                                           model_profile=self._model_profile(mode, model_path),
-                                           stabilize=self.stabilize.isChecked()))
+            req = Request(prompt,None,seconds,output_fps(content,self._video_fps()),save_suggestion(self._settings),
+                          size=(640,360),engine="wan",model_path=model_path,
+                          model_profile=self._model_profile(mode, model_path),
+                          stabilize=self.stabilize.isChecked())
+            require_picture(prompt, mode, marked=content != raw)  # 秒数と fps の断りを先に出す
+            self.start_instruction(req)
             return notice
         # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
         remake = (t.startswith(("再生成","別案","作り直し")) and not self.artwork
                   and hasattr(self,"last_request") and not self.last_request.reference)
         if not edit and not remake and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
-            content = without_generate_mark(raw)
+            content = without_generate_mark(raw, mode)
             if not self.artwork:
                 self.choose_art()
             if self.artwork:
@@ -1174,6 +1178,12 @@ class Editor(QMainWindow):
             QTimer.singleShot(0,lambda:dialog.open_chat(command,note))
         dialog.exec()
         dialog.deleteLater()
+
+    def can_generate_from_studio(self):
+        """編集画面を閉じて「生成: 」の文を chat_command に渡したとき、作成の経路に進むかどうか。
+
+        立ち絵の待機は、印の付いた文も編集画面に回すことがある。渡すと、閉じた編集画面が開き直すので、渡さない。"""
+        return self._instruction_job is None and self.job is None and self.video_backend()[0] != "portrait"
 
     def _focus_chat(self):
         self._show_editor_tab(2)
@@ -1751,7 +1761,10 @@ class Editor(QMainWindow):
                 return
         self._instruction_result = ("", "", False)
         self._show_editor_tab(2)
-        already_sent = self.conversation.entries and self.conversation.entries[-1]==dict(role="user",content=req.prompt)
+        # チャットから送った文は、もう利用者の文として並んでいる。依頼の文は、そこから「生成: 」の印や秒数を
+        # 外した物なので、同じ頼みを 2 つ並べない。
+        last = self.conversation.entries[-1] if self.conversation.entries else {}
+        already_sent = last.get("role")=="user" and req.prompt in last["content"]
         if not already_sent and req.engine!="portrait":
             self.conversation.post(req.prompt,"user")
         model = _model_label(req.engine, req.model_path, req.model_profile)

@@ -240,6 +240,10 @@ def studio_command(s, raw):
             s.job.requestInterruption()
             return "停止を要求しました。"
         raise ValueError("処理中です。完了後に送信してください。")
+    from .chat_commands import GENERATE_MARK
+    if GENERATE_MARK.match(raw):
+        # 「生成: 」は新しい動画と決めて送る印。編集の指示として読まず、作成に回す。
+        return s.generate_from_chat(raw)
     t = normalized(raw)
     if t in ("それで","それでお願い","適用","反映","お願い","取消","取り消し") and getattr(s,"proposal",None):
         original,row,movie,target = s.proposal
