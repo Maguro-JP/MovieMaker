@@ -541,49 +541,80 @@ def edit_movie(movie, row, text):
 
 # 最初や最後の秒数（冒頭1秒、最後の2秒間）
 _EDGE = re.compile(r"(冒頭|最初|先頭|末尾|最後)(?:の|を|んとこ|のとこ|のところ)?(\d+(?:\.\d+)?)秒(?:間|ぶん|分(?!割))?")
+_KANJI_EDGE = re.compile("((?:冒頭|最初|先頭|末尾|最後)の?)([一二三四五六七八九十])(?=秒)")
+# 区間を切り取る言い方。音や字幕が相手のとき（音を消して、字幕を外して）は、切り取りではない。
+_TRIM = re.compile("("+_CUT_VERB+")|[消省][しくいす]|捨て|いら|要ら|不要|飛ば|とばし|スキップ|取り除|除い|抜[いく]|外[しす]|なく[しす]|無く[しす]|詰め|縮め|短く|落と|トリム|トリミング|取って|取り去|から(?:始|スタート)")
+_TRIM_OBJECT = re.compile("(?:(音|音声)|字幕|テロップ|声|BGM|音楽|ノイズ|効果|フェード|色)(?:を|は|が|も|だけ|全部|全て|すべて)*$",re.I)
+_KEEP = re.compile("だけ(?:を|に)?(?:残|し|使)|(?:を|は)残|切り出|抜き出")
+_SILENCE = re.compile("(?<![一-鿿])(?:音声?)(?:を|は|も|が|だけ|全部|全て|すべて)*(?:消(?!音)|カット|いら(?:ない|ん)|要らない|なくし|無くし)[しくす]?(?:て)?|消音(?:に?して)?|静かにして")
+
+
+def _trims(text):
+    """区間を切り取る頼みがあるか。すぐ前に書いた相手（音を、字幕だけ）を見て、その相手を消す頼みと分ける。"""
+    for verb in _TRIM.finditer(text):
+        about = _TRIM_OBJECT.search(text[max(0,verb.start()-20):verb.start()])
+        if not about or verb[1] and not about[1]:
+            return True
+    return False
 
 
 def _edge_range(movie, row, text):
     """最後の2秒の音や明るさへの頼みを、同じ区間を「3秒から5秒」と書いた文に直す。切り取る頼みは、そのまま返す。
 
     最初や最後の秒数は切り取る長さとしても読むので、直さずに渡すと、音を消す頼みで動画が短くなる。
+    切り取る言葉も、読める頼みも無いときは、切り取らずに断る。
     """
+    parts = re.split('(「[^」]*」|"[^"]*")',text)
+    text = "".join(part if i%2 else _KANJI_EDGE.sub(lambda m:m[1]+str("一二三四五六七八九十".index(m[2])+1),part) for i,part in enumerate(parts))
     clean = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
     edges = list(_EDGE.finditer(clean))
-    if len(edges) != 1 or re.match("(?:を|は|も|だけ|、)*(?:"+_CUT_VERB+"|消[しす]|いら|要ら|不要|捨て|省)",clean[edges[0].end():]) or re.search(_RANGE,clean):
+    if not edges or re.search(_RANGE,clean):
         return text
+    if len(edges) > 1:
+        ends = [edge.start() for edge in edges[1:]]+[len(clean)]
+        asks = [clean[edge.end():end] for edge,end in zip(edges,ends)]
+        if all(re.fullmatch("[と、,・や]*",ask) or _trims(ask) for ask in asks):
+            return text
+        raise ValueError("最初や最後の秒の指定は、1 つずつ送ってください。何も変更していません。")
     edge = edges[0]
-    if re.match("(?:の|は|で|だけ|、)*(?:BGM|音楽)",clean[edge.end():],re.I):
-        raise ValueError("BGM は、秒の範囲を決めて変えられません。何も変更していません。")
+    wanted = without_story(text.replace(edge.group(),"",1))
+    plain = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",wanted))
+    if not re.sub("(?:"+_ROW+")|[をはのだけ、。]","",plain) or _trims(plain):
+        return text
+    if re.search("BGM|音楽",plain,re.I):
+        raise ValueError("BGM は、秒の範囲を決めて変えられません。BGM と秒の指定は、別々に送ってください。何も変更していません。")
     if chosen := match(_ROW,clean):
         row = int(chosen)-1
     if not 0 <= row < len(movie.clips):
-        return text
+        raise ValueError("対象のクリップを選択してください。")
     clip = movie.clips[row]
-    wanted = without_story(text.replace(edge.group(),"",1))
+    long,seconds = clip.duration,float(edge[2])
+    at_end = edge[1] in ("末尾","最後")
+    if not 0 < seconds <= long:
+        raise ValueError(f"選択したクリップは {long:.3f} 秒です。秒数を確認してください。何も変更していません。")
+    wanted = _SILENCE.sub("音を消して",wanted)
+    if re.search("全部|全体|すべて|全クリップ",re.sub('「[^」]*」|"[^"]*"',"",wanted)):
+        raise ValueError("最初や最後の秒の指定は、クリップを 1 つずつ送ってください。何も変更していません。")
+    kept = _KEEP.search(plain[max(0,edge.start()-1):])
+    if kept and not _TRIM_OBJECT.search(plain[:max(0,edge.start()-1)+kept.start()]):
+        rest = f"{'冒頭' if at_end else '末尾'}{(long-seconds)*clip.speed:.3f}秒カット"
+        try:
+            edit_clip(clip,wanted)
+        except ValueError:
+            pass
+        else:
+            raise ValueError("残す秒の指定と、ほかの頼みは、1 つずつ送ってください。何も変更していません。")
+        return (f"{chosen}番の" if chosen else "")+rest if seconds < long else text.replace(edge.group(),"",1)
+    edit_clip(clip,wanted)  # 読めない頼みは、ここで断る
     try:
-        edit_clip(clip,wanted)
-    except ValueError as exc:
-        if str(exc).startswith("変更できませんでした"):
-            return text
-        raise
-    before = clean[:edge.start()]
-    try:
-        edit_clip(clip,before)
+        edit_clip(clip,clean[:edge.start()])
     except ValueError:
         pass
     else:
         raise ValueError("最初や最後の秒の指定と、ほかの頼みは、1 つずつ送ってください。何も変更していません。")
-    if "フェード" in clean:
+    if "フェード" in clean or seconds == long:
         return wanted  # フェードはクリップの端に掛かるので、区間に分けない
-    if re.search("全部|全体|すべて|全クリップ",clean):
-        raise ValueError("最初や最後の秒の指定は、クリップを 1 つずつ送ってください。何も変更していません。")
-    long,seconds = clip.duration,float(edge[2])
-    first,last = (long-seconds,long) if edge[1] in ("末尾","最後") else (0,seconds)
-    if not 0 <= first < last <= long:
-        raise ValueError(f"選択したクリップは {long:.3f} 秒です。秒数を確認してください。何も変更していません。")
-    if (first,last) == (0,long):
-        return wanted
+    first,last = (long-seconds,long) if at_end else (0,seconds)
     return f"{first:.3f}秒から{last:.3f}秒"+wanted
 
 
