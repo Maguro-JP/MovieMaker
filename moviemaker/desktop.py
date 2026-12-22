@@ -868,7 +868,24 @@ class Editor(QMainWindow):
         self.video_mode.setCurrentIndex(self.video_mode.findData(key))
         self._settings.setValue("video/nativeSelected",key)
         self._settings.setValue("video/nativeFolders",[e+"|"+p for e,p in self.video_folders.values()])
-        self.conversation.post("モデルを選択しました。"+self.video_mode.currentText())
+        selected = "モデルを選択しました。"+self.video_mode.currentText()
+        self.conversation.post(selected)
+        # 前の登録で出した設定の知らせは、選んだモデルが替わると合わなくなるので、閉じる。
+        for earlier in self.findChildren(QMessageBox, "ltxSettingNote"):
+            earlier.close()
+        if engine == "ltx" and not self._model_profile(engine, path):
+            # 利用者が登録した LTX-Video 0.9.7 は、フォルダーの名前で dev と distilled の設定を決める。
+            # 取り違えると作成が始まるまで気づけないので、登録の時点で、どちらの設定で使うかを知らせる。
+            from .ltx_video import registration_note
+            note = registration_note(path)
+            if note:
+                # 会話の欄は数行しか見えず、この長さの文は切れる。全部を読める窓に出し、登録は止めない。
+                box = QMessageBox(QMessageBox.Icon.Information, "LTX-Video 0.9.7 の設定", selected+"\n\n"+note,
+                                  QMessageBox.StandardButton.Ok, self)
+                box.setObjectName("ltxSettingNote")
+                box.setTextFormat(Qt.TextFormat.PlainText)
+                box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+                box.open()
         return True
 
     def _select_from_verified_dialog(self, dialog, expected_engine, profile):
