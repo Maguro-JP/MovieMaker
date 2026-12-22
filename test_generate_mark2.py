@@ -14,6 +14,8 @@ from moviemaker.studio import Studio
 SCENE = "夕焼けの砂浜を犬が走る"
 STILL = "examples/idle/03-fox.png"
 CLOSE_AND_SEND = "新しい動画を作るときは、編集画面を閉じてから、チャットに「生成: 」に続けて指示を送ってください。"
+PICTURE_FIRST = ("立ち絵の待機で新しい動画を作るときは、編集画面を閉じて、資料絵を選んでから、"
+                 "チャットに「生成: 」に続けて指示を送ってください。")
 UNSAVED = "保存していない編集があるため、編集画面は開いたままにしています。"
 NO_PICTURE = "絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。"
 NO_ARTWORK = "資料絵を選んでから送信してください。"
@@ -172,6 +174,42 @@ class RefusedByTheEntryTests(Case):
                     s.saved = s.movie
                     s.reject()
         self.assertGreater(closed, 30)
+
+
+class PortraitTests(Case):
+    """立ち絵の待機を選んでいるときに、編集画面から送った「生成: 」の文。"""
+
+    def test_notice_says_to_choose_the_picture_first(self):
+        """前の動画があって資料絵が無いと、入口は「生成: 」の文も編集画面に回す。閉じて送り直す案内は出さない。"""
+        from moviemaker.chat_video import sample
+        self.choose("portrait", "", STILL)
+        s = self.studio()
+        for text in ("生成: 微笑んで右を見る", "生成: " + SCENE):
+            with self.subTest(text=text):
+                self.assertEqual(self.send(s, text), [])
+                self.assertEqual(self.replies(), [PICTURE_FIRST])
+                self.assertTrue(s.isVisible())
+        studio_command(s, "明るさを10上げて")
+        self.assertEqual(self.send(s, "生成: 微笑んで右を見る"), [])
+        self.assertEqual(self.replies(), [UNSAVED + PICTURE_FIRST])
+        self.assertTrue(s.isVisible())
+        # 案内のとおりに、資料絵を選んでから入口のチャットに送ると、作成が始まる
+        with patch.object(self.editor, "open_studio") as reopened:
+            self.choose("portrait", str(sample()), STILL)
+            started = self.send_to_entry("生成: 微笑んで右を見る")
+            reopened.assert_not_called()
+        self.assertEqual([r[0] for r in started], ["portrait"])
+
+    def test_other_states_keep_the_notice_that_works(self):
+        """資料絵を選んであるとき・前の動画が無いときは、閉じて送り直せば入口が作成に進むので、今までの案内を返す。"""
+        from moviemaker.chat_video import sample
+        s = self.studio()
+        for artwork, last_video in ((str(sample()), STILL), (str(sample()), ""), ("", "")):
+            with self.subTest(artwork=artwork, last_video=last_video):
+                self.choose("portrait", artwork, last_video)
+                self.assertEqual(self.send(s, "生成: 微笑んで右を見る"), [])
+                self.assertEqual(self.replies(), [CLOSE_AND_SEND])
+                self.assertTrue(s.isVisible())
 
 
 if __name__ == "__main__":

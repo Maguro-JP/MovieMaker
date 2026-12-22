@@ -20,6 +20,9 @@ from .playback import Playback
 from .save_location import remember_video, save_suggestion, selected_mp4
 
 
+# 立ち絵の待機で、前の動画があり資料絵が無いときに、編集画面の「制作チャット」に「生成: 」の文が届いたときの案内。
+PORTRAIT_PICTURE_NOTICE = ("立ち絵の待機で新しい動画を作るときは、編集画面を閉じて、資料絵を選んでから、"
+                           "チャットに「生成: 」に続けて指示を送ってください。")
 # 資料絵を選ぶ窓を取り消したときの返事。入口のチャットと同じ言葉にする。
 NO_ARTWORK_NOTICE = "資料絵を選んでから送信してください。"
 
@@ -315,7 +318,10 @@ class Studio(QDialog):
         owner = self.parent()
         engine = owner.video_backend()[0] if hasattr(owner, "video_backend") else ""
         content = without_generate_mark(raw, engine)  # 印だけの文は、何を書けばよいかの案内になる
-        notice = STUDIO_GENERATE_NOTICE
+        # 立ち絵の待機は、前の動画があって資料絵が無いと、入口が「生成: 」の文も編集画面に回す。
+        # 閉じて送り直しても同じ所に戻るので、先に資料絵を選ぶように伝える。
+        returns_here = engine == "portrait" and getattr(owner, "last_video", "") and not getattr(owner, "artwork", "")
+        notice = PORTRAIT_PICTURE_NOTICE if returns_here else STUDIO_GENERATE_NOTICE
         if self.movie != self.saved:
             return UNSAVED_EDIT_NOTICE + notice
         if not getattr(owner, "can_generate_from_studio", lambda: False)():
