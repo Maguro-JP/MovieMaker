@@ -51,6 +51,7 @@ class Project:
     last_request: dict | None = field(default=None, compare=False)
     ignored: list[str] = field(default_factory=list, compare=False)  # 読み飛ばした項目の名前
     last_illustration: str = field(default="", compare=False)
+    extra: dict = field(default_factory=dict, compare=False)  # 読み飛ばした項目の中身。保存し直すときに書き戻す
 
     @property
     def segment_seconds(self) -> list[float]:
@@ -67,7 +68,7 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
     形式の誤り・存在しないフレーム・不正な数値は、理由つきの
     ValueError にする（黙って既定に落としたりしない）。
     編集画面だけは allow_incomplete で 0〜1 枚の編集中作品を再開できる。
-    このときは後の版が足した項目があっても開き、名前を ignored で返す。
+    このときは後の版が足した項目があっても開き、名前を ignored、中身を extra で返す。
     """
     if not os.path.isfile(path):
         raise ValueError(f"プロジェクトが見つかりません: {path}")
@@ -169,4 +170,5 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
     return Project(frame_paths, fps, segments,
                    os.path.normpath(os.path.join(base, last_video)) if last_video else "",
                    last_request, ignored,
-                   os.path.normpath(os.path.join(base, last_illustration)) if last_illustration else "")
+                   os.path.normpath(os.path.join(base, last_illustration)) if last_illustration else "",
+                   {name: data[name] for name in ignored})
