@@ -245,6 +245,27 @@ class GuideLayoutTest(unittest.TestCase):
             self.assertGreater(view.height(), before)
             self.assertLessEqual(view.frameGeometry().bottom(), 1999)
 
+    def test_window_grows_after_returning_from_the_model_list(self):
+        """取得の画面から戻って、取得済みの文が伸びたときも、窓を広げる（スクロールしないと読めない形にしない）。"""
+        for button in ("open_models", "open_translator"):
+            with self.subTest(button=button), self.pc(2000):
+                # 取得の画面で取得して戻ってきた。モデルが増えて、取得済みの文が 1 行に入らなくなった
+                grown = "取得済み: " + "、".join(name for name, _ in getting_started.VIDEO_MODELS * 4)
+
+                def fetched(*_model):
+                    self.stack.enter_context(
+                        mock.patch.object(getting_started, "video_model_status", return_value=grown))
+                view = getting_started.GettingStarted(self.editor, cache=str(self.root / "hub"),
+                                                      open_models=fetched, open_translator=fetched)
+                self.stack.callback(view.deleteLater)
+                view.show()
+                APP.processEvents()
+                before = view.height()
+                getattr(view, button)()
+                self.assertEqual(view.model_status.text(), grown)
+                self.assertFalse(self.check(view, 2000).isVisible())
+                self.assertGreater(view.height(), before)
+
 
 class AiEnvironmentTest(unittest.TestCase):
     """「AI の準備」が作った環境の見つけ方と、GPU 用・CPU 用・まだ、の見分け。"""
