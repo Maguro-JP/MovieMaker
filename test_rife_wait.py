@@ -248,5 +248,101 @@ class ModelPathTest(unittest.TestCase):
         self.assertEqual((hub.heads, hub.downloads), ([], 0))
 
 
+class BlendedSceneTest(unittest.TestCase):
+    """短編で、重ね合わせで作った SD-Turbo の場面は、補間モデルを使えるようになったら作り直す。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+        from moviemaker.pipeline import find_ffmpeg
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "sample.mp4"
+            subprocess.run([find_ffmpeg(), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=gray:s=64x64:r=24:d=1",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(sample)], check=True)
+            cls.movie = sample.read_bytes()
+
+    def setUp(self):
+        from moviemaker.story import Shot, Story
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.shot = Shot("海辺を歩く猫")
+        self.story = Story("test", (self.shot,), engine="turbo")
+        self.ready = False   # 補間モデルを使えるか
+        self.generated, self.asked, self.progress = [], [], []
+
+    def _generate(self, req, destination, check, stage, *args, **kw):
+        blend = not self.ready
+        self.generated.append("重ね合わせ" if blend else "補間")
+        if blend:
+            stage("補間", ai_movie.RIFE_FALLBACK_AGAIN if len(self.generated) > 1 else ai_movie.RIFE_FALLBACK)
+        Path(destination).write_bytes(self.movie)
+
+    def _rife_ready(self, folder, check, stage, optional):
+        self.asked.append(optional)
+        return self.ready
+
+    def _visual(self, story=None):
+        from moviemaker.story import visual
+        with patch("moviemaker.story.generate", side_effect=self._generate), \
+             patch("moviemaker.story.rife_ready", side_effect=self._rife_ready):
+            return visual(story or self.story, self.shot, self.folder, lambda: None, self.progress.append)
+
+    def test_blended_scene_is_kept_apart_and_reused_while_the_model_is_unavailable(self):
+        from moviemaker.story import visual_path
+        planned = visual_path(self.story, self.shot, self.folder)
+        first = self._visual()
+        self.assertNotEqual(first, planned, "重ね合わせで作った場面は、補間で作った場面と別の名前で保存します。")
+        self.assertTrue(first.is_file())
+        self.assertFalse(planned.exists())
+        self.assertEqual(visual_path(self.story, self.shot, self.folder), first, "再生と長さの確認は、今ある映像を見ます。")
+        self.assertEqual(self.asked, [], "初めて作るときは、作る側の確認だけで足ります。")
+        again = self._visual()
+        self.assertEqual(again, first)
+        self.assertEqual(self.generated, ["重ね合わせ"], "補間モデルを使えない間は、作り直しません。")
+        self.assertEqual(self.asked, [True])
+        self.assertIn("作成済みの映像を再利用します", self.progress)
+
+    def test_blended_scene_is_remade_once_the_model_is_available(self):
+        from moviemaker.story import visual_path
+        planned = visual_path(self.story, self.shot, self.folder)
+        blended = self._visual()
+        self.ready = True
+        remade = self._visual()
+        self.assertEqual(self.generated, ["重ね合わせ", "補間"])
+        self.assertEqual(remade, planned)
+        self.assertTrue(remade.is_file())
+        self.assertEqual(visual_path(self.story, self.shot, self.folder), planned)
+        self.assertTrue(blended.is_file(), "前の映像は消しません。")
+        # 補間で作った場面は、補間モデルを使えなくなっても、重ね合わせで作り直さない。
+        self.ready = False
+        self.asked.clear()
+        self.assertEqual(self._visual(), planned)
+        self.assertEqual(self.generated, ["重ね合わせ", "補間"])
+        self.assertEqual(self.asked, [], "補間で作った場面があれば、確認もしません。")
+
+    def test_scene_made_with_interpolation_keeps_its_name(self):
+        from moviemaker.story import visual_path
+        self.ready = True
+        planned = visual_path(self.story, self.shot, self.folder)
+        self.assertEqual(self._visual(), planned)
+        self.assertEqual(self._visual(), planned)
+        self.assertEqual((self.generated, self.asked), (["補間"], []))
+
+    def test_remaking_falls_back_to_the_blended_scene_when_the_check_fails(self):
+        blended = self._visual()
+        with patch.object(self, "_rife_ready", side_effect=RuntimeError("AI の準備がまだです。")):
+            self.assertEqual(self._visual(), blended)
+        self.assertEqual(self.generated, ["重ね合わせ"])
+
+    def test_blending_again_keeps_the_existing_blended_scene(self):
+        # 確認では使えたのに、作るときに取得できなかった場合。同じ作り方の映像を、上書きせずに使う。
+        blended = self._visual()
+        with patch.object(self, "_rife_ready", return_value=True):
+            self.assertEqual(self._visual(), blended)
+        self.assertEqual(self.generated, ["重ね合わせ", "重ね合わせ"])
+        self.assertEqual(blended.read_bytes(), self.movie)
+
+
 if __name__ == "__main__":
     unittest.main()

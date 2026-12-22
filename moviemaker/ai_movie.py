@@ -124,6 +124,8 @@ RIFE_CHECKING = "補間モデル（RIFE 4.22 Lite、約 19 MB）を確認して�
 RIFE_FALLBACK_AGAIN = ("少し前に補間モデル（RIFE 4.22 Lite、約 19 MB）を取得できなかったため、今回は確認を省き、"
                        "コマの間を前後の絵の重ね合わせでつなぎます。インターネットにつないだあとは、"
                        f"{RIFE_RETRY_SECONDS // 60} 分ほど待つか、アプリを開き直すと、補間でつなぎます。")
+# 重ね合わせで作ったことの知らせ。短編は、これを受けた場面を、補間で作った場面と分けて保存する。
+BLEND_NOTICES = (RIFE_FALLBACK, RIFE_FALLBACK_AGAIN)
 _rife_failed_at = None
 
 
