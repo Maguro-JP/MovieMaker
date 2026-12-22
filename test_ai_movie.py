@@ -116,6 +116,19 @@ class GenerationOptionsTest(unittest.TestCase):
         self.assertEqual(frames, ["small"] * 3)
         self.assertEqual(len([note for note in notes if "超解像モデル" in note]), 1)
 
+    def test_an_enlarger_that_breaks_midway_keeps_one_size(self):
+        small = MagicMock()
+        small.resize.side_effect = lambda size, _: ("plain", size)
+        calls = [("sharp", (1024, 576)), RuntimeError("メモリー不足")]
+        from moviemaker import generate_ai
+        pipe = MagicMock()
+        pipe.return_value.images = [small]
+        with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage"),
+              patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None)),
+              patch.object(generate_ai, "turbo_enlarger", return_value=MagicMock(side_effect=calls))):
+            frames = list(generate_ai.turbo_frames("sea", [1280, 720], 3, 41, .55))
+        self.assertEqual(frames, [("sharp", (1024, 576)), ("plain", (1024, 576)), ("plain", (1024, 576))])
+
     def test_a_missing_model_is_told_and_does_not_stop_the_movie(self):
         from moviemaker import generate_ai
         notes = []

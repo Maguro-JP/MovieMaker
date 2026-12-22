@@ -11,7 +11,9 @@ class PlanTests(unittest.TestCase):
                 ("固定カメラで猫が寝ている", "still", "猫が寝ている"), ("カメラは固定。猫", "still", "猫"),
                 ("カメラを動かさないで、猫が寝ている", "still", "猫が寝ている"),
                 ("ズームアウトしながら街を映す", "out", "街を映す"), ("カメラが引いていく、山の鉄橋", "out", "山の鉄橋"),
-                ("カメラがゆっくり街に寄っていく。雨の街", "in", "雨の街"), ("カメラを上に振る。塔", "up", "塔")):
+                ("カメラが左から右にゆっくり移動する。森", "right", "森"), ("右方向にパン。海", "right", "海"),
+                ("カメラが上昇する。塔", "up", "塔"), ("カメラが後ろに下がる。街", "out", "街"), ("カメラの位置を固定。海", "still", "海"),
+                ("カメラを上に振る。塔", "up", "塔")):
             with self.subTest(text):
                 self.assertEqual(plan(text), (move, rest))
 
@@ -20,6 +22,32 @@ class PlanTests(unittest.TestCase):
                      "カメラから遠ざかる少女", "カメラに向かって走る犬"):
             with self.subTest(text):
                 self.assertEqual(plan(text), (DEFAULT, text))
+
+    def test_the_subject_in_the_same_clause_is_not_lost(self):
+        for text, move, rest in (
+                ("赤いマントの少女。カメラが右に動いて夕焼けの海と灯台が見える。映画風", "right", "赤いマントの少女。夕焼けの海と灯台が見える。映画風"),
+                ("カメラを引いて街全体を映す", "out", "街全体を映す"), ("カメラが右に動きながら海を映す", "right", "海を映す"),
+                ("カメラを動かさずに海を映す", "still", "海を映す"), ("固定カメラから見た海", "still", "海")):
+            with self.subTest(text):
+                self.assertEqual(plan(text), (move, rest))
+
+    def test_bread_pandas_and_cameras_in_the_picture_are_kept(self):
+        for text in ("皿の上にパンが並ぶ", "木の上にパンダが座る", "左にパン、右にコーヒーが置かれた朝食", "左にパン屋がある商店街",
+                     "防犯カメラが右に動く", "カメラマンが左に動く", "三脚にカメラを固定する写真家", "固定カメラのある廊下",
+                     "カメラを持った少年が猫に近づく", "カメラの前を右に流れる川", "少女がいる、カメラに近づく", "カメラがねこに寄る。公園"):
+            with self.subTest(text):
+                self.assertEqual(plan(text), (DEFAULT, text))
+
+    def test_a_refused_move_is_not_made(self):
+        for text, move in (("カメラは右に動かさない。海", "still"), ("右にパンしない。海", "still"), ("ズームアウトしない。海", "still"),
+                           ("ズームインもズームアウトもしない。海", "still"), ("カメラは動かない。海", "still"), ("カメラの動きなし。海", "still"),
+                           ("ズームアウトではなく右にパン。海", "right"), ("ズームインせず、カメラを右に動かす。海", "right"),
+                           ("カメラは固定しないで右に動かす。海", "right")):
+            with self.subTest(text):
+                self.assertEqual(plan(text), (move, "海"))
+
+    def test_only_the_length_left_is_not_a_picture(self):
+        self.assertEqual(plan("カメラが右に動く。5秒、24fps"), ("right", "カメラが右に動く。5秒、24fps"))
 
     def test_only_camera_words_still_leave_something_to_draw(self):
         self.assertEqual(plan("カメラが右に動く"), ("right", "カメラが右に動く"))

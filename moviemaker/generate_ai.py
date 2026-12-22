@@ -645,7 +645,12 @@ def turbo_refine(pipe, embed, image, size, noise):
 
 
 SHARPEN_UNAVAILABLE = ("超解像モデル（約 5 MB）を使えないため、{}×{} の絵をそのまま拡大して作ります。細部は少しぼやけます。"
-                       "インターネットにつながる所で作ると、次から輪郭がはっきり出ます。")
+                       "インターネットにつながる所で作り直すと、輪郭がはっきり出ます。")
+
+
+def plain_enlarge(image, size):
+    from PIL import Image
+    return image.resize(size, Image.Resampling.LANCZOS)
 
 
 def turbo_enlarger(small):
@@ -705,10 +710,12 @@ def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
                 try:
                     image = enlarge(image, large)
                 except Exception:
-                    if index:
-                        raise
-                    enlarge = None
                     stage("AI作画", SHARPEN_UNAVAILABLE.format(width, height))
+                    enlarge = None
+                    if index:
+                        # 途中で使えなくなっても作成を止めず、大きさの違う絵も混ぜない。
+                        enlarge = plain_enlarge
+                        image = enlarge(image, large)
             yield image
 
 

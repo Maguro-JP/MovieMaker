@@ -229,9 +229,13 @@ def enlarger(kind, threads=2):
     from PIL import Image
     name, depth, digest = SR_MODELS[kind]
     path = Path(__file__).with_name(name)
+    def intact():
+        return path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
     if not path.exists():
         path = Path(torch.hub.get_dir()) / "checkpoints" / name
-        if not path.exists():
+        # 壊れたファイルが残っていると、つながっていてもずっと使えない。照合が合わなければ取り直す。
+        if not intact():
             path.parent.mkdir(parents=True, exist_ok=True)
             # 取得の部品には待つ時間の上限が無い。返事の無い回線で、作成が止まったままになるのを防ぐ。
             before = socket.getdefaulttimeout()
@@ -240,7 +244,7 @@ def enlarger(kind, threads=2):
                 torch.hub.download_url_to_file(SR_URL+name, str(path), hash_prefix=digest, progress=False)
             finally:
                 socket.setdefaulttimeout(before)
-    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+    if not intact():
         raise ValueError("超解像モデルが一致しません。")
     torch.set_num_threads(threads)
     layers = []

@@ -14,32 +14,87 @@ MOVES = {
 # 言葉が無いときの動き。形の変化だけの映像は、止め絵が崩れていくように見えるため、ゆっくり寄る。
 DEFAULT = "in"
 
-_WAY = {"右": "right", "左": "left", "上": "up", "下": "down"}
-_VERB = "(?:パン|動|移動|振|向|流)[^、。\n]*"
-_PHRASES = [(re.compile(pattern), name) for pattern, name in (
-    ("(?:カメラ(?:は|を|の位置は)?(?:動かさ[^、。\n]*|固定(?:して|した(?:まま)?|で)?)|固定カメラ(?:で|の)?|カメラワーク(?:は)?(?:なし|無し)[^、。\n]*)", "still"),
-    ("(?:カメラ(?:が|は|を)?[^、。\n]{0,8})?ズームアウト(?:しながら|して(?:いく)?|する|で)?", "out"),
-    ("(?:カメラ(?:が|は|を)?[^、。\n]{0,8})?ズーム(?:イン|アップ)(?:しながら|して(?:いく)?|する|で)?|カメラ(?:が|は|を)?[^、。\n]{0,8}(?:寄|近づ)[^、。\n]*", "in"),
-)]
-_ASIDE = re.compile(f"カメラ(?:が|は|を)?[^、。\n右左上下]{{0,6}}([右左上下])(?:側|方向)?(?:に|へ)?{_VERB}|([右左上下])(?:に|へ)?(?:ゆっくり)?パン[^、。\n]*")
-_AWAY = re.compile("カメラ[^、。\n]*(?:引|遠ざか|離れ)[^、。\n]*")
+_WAYS = {"右": "right", "左": "left", "上": "up", "下": "down", "前": "in", "後ろ": "out", "後方": "out"}
+_NAMES = "カメラワーク|カメラ|ズーム(?:イン|アウト|アップ)?|ティルト(?:アップ|ダウン)?|パン"
+# カメラの言葉だけでできた区切りを見分けるための語。ここに無い語があれば、被写体が書かれているとみなす。
+_WORDS = (f"(?:{_NAMES}|後ろ|後方|上昇|下降|移動|固定|静止|位置|方向|遠ざ|近づ|徐々|滑らか|無[しい]"
+          "|[左右上下前側方動振向寄引離降進止少静大速早]|[いうえかがきくけげこさしすせただちっつてでとながにのはへほまもゆよらりるれをんずじ])")
+_ONLY = re.compile(_WORDS + "+")
+# 「カメラが右に動いて夕焼けが見える」の「〜て」までのように、カメラの言葉から始まる区切りの前半。
+_HEAD = re.compile(f"((?:{_WORDS})+(?:て|ながら|つつ|ずに|ないで|と)|固定(?:した)?カメラ(?:で|から見た))(?=[^ぁ-ん])")
+# 被写体から見たカメラ（カメラに近づく）と、物としてのカメラ（カメラの前）。
+_THING = re.compile("カメラ(?:に|から|と|の(?!位置|動き|向き))")
+_PAN = re.compile("[左右上下](?:側|方向|の方)?(?:に|へ)(?:ゆっくり)?と?パン(?:$|し|す|させ|で$)")
+
+
+def _move(words):
+    """カメラの言葉だけの文から、動きの名前を読む。打ち消しだけなら "stop"、カメラの頼みでなければ None。"""
+    if _THING.search(words) or "左右" in words or "上下" in words:
+        return None
+    if not re.search("カメラ|ズーム|ティルト", words) and not _PAN.search(words):
+        return None
+    if "なく" in words:  # 「A ではなく B」は B を読む
+        words = re.split("(?:では|じゃ)?なく(?:て)?", words)[-1]
+        if not words:
+            return "stop"
+    stopped = False
+    for part in re.split("(?<=ないで)|(?<=[かさせらけ]ずに)|(?<=[かさせらけ]ず)(?!に)", words):
+        if re.search("ない|なし|無[しい]|[かさせらけ]ず|ません", part):
+            stopped = stopped or "固定" not in part
+            continue
+        if re.search("固定|静止|止", part):
+            return "still"
+        if "ズーム" in part:
+            return "out" if "アウト" in part else "in"
+        if "ティルト" in part:
+            return "down" if "ダウン" in part else "up"
+        toward = re.findall("(後ろ|後方|[左右上下前])(?:側|方向|の方)?(?:に|へ)", part)
+        if toward and re.search("動|振|向|パン|進|寄|上|下|降", part):
+            return _WAYS[toward[-1]]
+        if re.search("引|遠ざ|離", part):
+            return "out"
+        if re.search("寄|近づ|進", part):
+            return "in"
+        if re.search("上昇|上が|上げ", part):
+            return "up"
+        if re.search("下降|下が|下げ|降", part):
+            return "down"
+    return "stop" if stopped else None
 
 
 def plan(text):
     """指示の文から、カメラの動きの名前と、カメラの言葉を除いた文を返す。
 
-    カメラの言葉を残すと、絵の中にカメラが描かれることがある。残りが空になるときは、元の文を返す。
+    カメラの言葉を残すと、絵の中にカメラが描かれることがある。ただし被写体を消すほうが困るので、
+    カメラの言葉だけでできた区切りと、「〜て」「〜ながら」までの前半だけを除く。迷う文には触らない。
     """
-    found = None
-    for pattern, name in _PHRASES + [(_ASIDE, None), (_AWAY, "out")]:
-        # 「カメラから遠ざかる少女」は被写体の動きなので、カメラの言葉として読まない。
-        for match in pattern.finditer(text):
-            if re.match("カメラ(?:から|に向|目線)", match.group()):
-                continue
-            found = name or _WAY[match.group(1) or match.group(2)]
-            rest = re.sub("[、。\\s]*[、。](?=[、。])|^[、。\\s]+", "", text[:match.start()] + text[match.end():])
-            return found, rest.strip(" 　、") if re.search(r"\w", rest) else text
-    return DEFAULT, text
+    pieces = re.split("([、。，,！!\n])", text)
+    found, kept = [], []
+    for i in range(0, len(pieces), 2):
+        clause, mark = pieces[i], "".join(pieces[i + 1:i + 2])
+        words = clause.strip()
+        move = _move(words) if _ONLY.fullmatch(words) else None
+        # 「左にパン、右にコーヒー」は、物の置き場所を並べた文。
+        if move and words.endswith("パン") and "カメラ" not in words and re.match(r"\s*[左右中手奥].{0,3}に", "".join(pieces[i + 2:i + 3])):
+            move = None
+        if move:
+            found.append(move)
+            continue
+        head = _HEAD.match(words)
+        move = "still" if head and head.group().startswith("固定") else head and _move(head.group())
+        if move:
+            clause = words[head.end():]
+        elif re.search("ズームアウト(?:する|して(?:いく)?)?$", words):
+            move = "out"
+        if move:
+            found.append(move)
+        kept.append(clause + mark)
+    if not found:
+        return DEFAULT, text
+    move = next((name for name in found if name != "stop"), "still")
+    rest = "".join(kept).strip(" 　、，,\n")
+    # 秒数だけが残ると、絵の内容が無い指示になる。
+    return move, rest if re.search(r"\w", re.sub(r"[\d.０-９]+\s*(?:秒|分|コマ|fps|FPS)(?:間)?", "", rest)) else text
 
 
 def boxes(name, size, count):
