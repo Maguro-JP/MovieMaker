@@ -69,6 +69,25 @@ class ClauseTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(generate_ai.content_clauses(text), expected)
 
+    def test_request_words_after_setting_words_are_removed_with_them(self):
+        # 「4秒でお願いします」は設定の頼み方で、絵の内容ではない。訳に入ると、秒数が絵の指示として伝わる。
+        for text, expected in (
+                ("猫が歩く 4秒でお願いします", ["猫が歩く"]),
+                ("猫が歩く動画を4秒で作って", ["猫が歩く動画を"]),
+                ("猫が歩く4秒の動画を作ってください", ["猫が歩く"]),
+                ("夕暮れの海岸、4秒でお願いします", ["夕暮れの海岸"]),
+                ("猫が歩く。60fpsにして", ["猫が歩く"]),
+                ("猫が歩く、5秒くらいでお願い", ["猫が歩く"]),
+                ("猫が歩く 4秒にしてほしいです", ["猫が歩く"]),
+                ("5秒の動画をお願いします。猫が歩く", ["猫が歩く"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+        # 頼む言い方で終わらない物と、数量を受ける語に続く物は、絵の内容として残す。
+        for text in ("4秒にして走り出す猫", "深呼吸を10秒して", "残り4秒でお願いします", "10秒お願いした人"):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), [text])
+
     def test_numbers_that_are_part_of_the_picture_are_kept(self):
         for text in ("10秒数える子供", "5秒で消える花火", "3秒後に爆発する", "1.5倍速で走る車",
                      "24フレーム目でジャンプする", "時計が12時5秒を指している", "60fpsで滑らかに歩く",

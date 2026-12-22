@@ -216,7 +216,7 @@ class GettingStarted(QDialog):
                                      "NVIDIA の GPU（BF16 対応）がある PC では動画モデルまで、"
                                      "無い PC では立ち絵の待機・AI 作画・相談が使えます。"
                                      "Python を先に入れる必要はありません（無ければ準備の中で入れます）。"
-                                     "準備は 1 回だけで、数 GB のライブラリを入れます。",
+                                     "準備は 1 回だけで、数 GB のライブラリーを入れます。",
                                      ai_state()[1])
         self.gpu_button = QPushButton("AI の準備を始める")
         self.gpu_button.clicked.connect(self.run_setup)

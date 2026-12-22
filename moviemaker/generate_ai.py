@@ -83,6 +83,10 @@ _BRACKETED_SETTINGS = re.compile(rf"[(（](?:[\s{_GAPS}、,，]*{_SETTING})+[\s{
 _VIDEO_OF = re.compile(r"の(?:映像|動画)で$")
 # この語に続く秒数・コマ数は、絵の内容として残す（残り10秒のカウントダウン）。
 _QUANTITY_WORDS = ("残り", "のこり", "あと", "最初の", "最後の", "ラスト", "毎秒")
+# 設定の語のあとが、頼む言い方だけで終わる句（4秒でお願いします、4秒の動画を作って、4秒にして）。
+# 頼む言い方ごと外す。訳に入ると、秒数が絵の内容として動画モデルに伝わる。
+_REQUEST_TAIL = re.compile(r"(?:[をで]?(?:お願い|おねがい|作って|つくって|作成して|生成して|頼む|頼みます)|に(?:して|する|設定して))"
+                           r"(?:ください|下さい|します|いたします|致します|ほしい|欲しい|です|ね|よ)*")
 # 句の区切り。数字の間の . , ．（1.5倍）と、英字と「空白＋英字」の間の半角の . ,（Mt. Fuji）では区切らない。
 # 「猫が歩く, cinematic」は区切る。日本語と英語を 1 句で訳すと、英語の語が消えるため。
 _CLAUSE_BREAK = re.compile(r"(?:[、。，;；！!？?\n]|(?!(?<=\d)[.,．]\d)(?!(?<=[A-Za-z])[.,] +[A-Za-z])[.,．])+")
@@ -108,6 +112,7 @@ def strip_settings(clause):
     外すのは、句の端か、空白などで区切られた所にある設定の語（猫が歩く 4秒、4秒 猫が歩く、猫が歩く4秒）。
     後ろに語が直に続くもの（10秒数える子供）と、数量を受ける語に続くもの（残り10秒）は、絵の内容なので残す。
     「4秒の動画で猫が歩く」は、後ろに語が続いても設定と読める。
+    後ろが頼む言い方だけのもの（4秒でお願いします）は、頼む言い方ごと外す。
     """
     def gap(char):
         return char.isspace() or char in _GAPS
@@ -124,6 +129,8 @@ def strip_settings(clause):
         opened = left < start or start == done or clause[start - 1] in "(（"
         closed = (right > end or end == len(clause) or clause[end] in ")）"
                   or _SETTING_WORDS.match(clause, end))
+        if _REQUEST_TAIL.fullmatch(clause, end):
+            closed, right = True, len(clause)
         if closed or (opened and _VIDEO_OF.search(match.group())):
             kept.append(clause[done:left])
             done = right
