@@ -323,6 +323,9 @@ def restore_ascii(source, translated):
 # 翻訳モデルが文の頭に補う主語と、物を指すだけの言い出し。動画モデルには、指示に無い人物として伝わる。
 _PRONOUN = re.compile(r"^(?:(?:Then|And|So|Now),?\s+)?(?:I|We|You|i|we|you)(?:'m|'re|'ll|'ve|'d| am| are| will| have| would)?\s+"
                       r"(?:(?:gonna|going to)\s+)?|^(?:It is|It's|This is|There is|There's|There are)\s+")
+# 指示に英語で書いてある I・We・You（I love you と書いた手紙）。絵に入れたい文字や歌詞なので、補われた主語として落とさない。
+# 英字の語の一部（AI、Weekly）は当てない。
+_WRITTEN_PRONOUN = re.compile(r"(?<![A-Za-z0-9'])(?:I|We|You)(?![A-Za-z0-9])", re.IGNORECASE)
 
 
 def drop_pronoun(translated):
@@ -427,7 +430,8 @@ def translate(text):
             return logits - (peak + np.log(np.exp(logits - peak).sum()))
         result = beam_search(step, vocab["<pad>"], vocab["</s>"])
         translated = target.decode([tokens[i] for i in result]).strip()
-        return drop_pronoun(restore_ascii(prepared, translated))
+        translated = restore_ascii(prepared, translated)
+        return translated if _WRITTEN_PRONOUN.search(prepared) else drop_pronoun(translated)
 
     translated = join_clauses(fixed or one(unit) for unit, fixed in units)
     if not translated:
