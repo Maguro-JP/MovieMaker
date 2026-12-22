@@ -163,6 +163,16 @@ def vace_profile():
                            model.verified_root, source, files=model._FILES)
 
 
+def _partials(profile, cache):
+    """前の取得の中止・失敗で残った取りかけ（容量だけを見る。中身は読まない）。"""
+    if not cache or not profile.files:
+        return ()
+    try:
+        return store.partial_files(profile.snapshot_root(cache), profile.files)
+    except (OSError, store.ModelStoreError):
+        return ()
+
+
 class Transfer(QThread):
     progress = Signal(str, object, object)
     # 取得の途中で、進み具合に添えて伝えること（ファイルの名前、文）
@@ -203,7 +213,9 @@ class Transfer(QThread):
         except OSError as exc:
             # OS の英語の文（[Errno 28] など）をそのまま見せず、何をすればよいかを出す
             if exc.errno == errno.ENOSPC:
-                self.result.emit(None, f"保存先の空き容量が足りなくなりました。{store.SPACE_HINT}。")
+                # 取りかけが残っているときだけ、続きから取れると伝える
+                kept = store.KEPT_BOTH if _partials(self.profile, self.cache) else store.KEPT_VERIFIED
+                self.result.emit(None, f"保存先の空き容量が足りなくなりました。{store._SPACE_LEAD}{kept}。")
             else:
                 where = exc.filename or self.cache
                 self.result.emit(None, f"ファイルの読み書きに失敗しました: {where}\n"
@@ -297,13 +309,7 @@ class ModelDownloadView(QDialog):
         return "取得はボタンを押したときだけ始まります。"
 
     def partials(self):
-        """前の取得の中止・失敗で残った取りかけ（容量だけを見る。中身は読まない）。"""
-        if not self.cache or not self.profile.files:
-            return ()
-        try:
-            return store.partial_files(self.profile.snapshot_root(self.cache), self.profile.files)
-        except (OSError, store.ModelStoreError):
-            return ()
+        return _partials(self.profile, self.cache)
 
     def refresh_buttons(self):
         available = self.cache is not None and self.worker is None
@@ -330,6 +336,7 @@ class ModelDownloadView(QDialog):
         self.progress.setRange(0, 0)
         self.progress.show()
         self.refresh_buttons()
+        self.grow_to_message()
         job.start()
 
     def keep_note(self, name, text):
@@ -338,7 +345,7 @@ class ModelDownloadView(QDialog):
 
     def show_progress(self, name, done, size):
         note = self._notes.get(name)
-        self.message.setText(f"取得中: {name}\n{done:,} / {size:,} バイト" + (f"\n{note}" if note else ""))
+        self.say(f"取得中: {name}\n{done:,} / {size:,} バイト" + (f"\n{note}" if note else ""))
         self.progress.setRange(0, 100)
         self.progress.setValue(min(100, done * 100 // size))
 
@@ -356,37 +363,51 @@ class ModelDownloadView(QDialog):
         self.refresh_buttons()
         if job.cancelled:
             if job.selecting:
-                self.message.setText("選択を中止しました。")
+                self.say("選択を中止しました。")
             elif job.download:
-                self.message.setText("取得を中止しました。照合済みのファイルも取りかけの分も残ります。"
-                                     "もう一度「ダウンロード」を押すと、続きから取得します。")
+                # 取りかけが 1 バイトも無いときに、残る・続きから取ると言わない
+                if self.partials():
+                    self.say("取得を中止しました。照合済みのファイルも取りかけの分も残ります。"
+                             "もう一度「ダウンロード」を押すと、続きから取得します。")
+                else:
+                    self.say("取得を中止しました。照合済みのファイルは残ります。"
+                             "もう一度「ダウンロード」を押すと、残りを取得します。")
             else:
-                self.message.setText("確認を中止しました。")
+                self.say("確認を中止しました。")
             return
         if error:
             if job.selecting:
                 # 未取得のまま「このモデルを使う」を押したとき、行き止まりにしない
                 error += ("\n先に同意の欄にチェックを入れて「ダウンロード」で取得してください。"
                           "取得の途中なら「取得済みを確認」で足りないファイルを確かめられます。")
-            self.message.setText(error)
-            self.grow_to_message()
+            self.say(error)
             return
         if job.selecting:
             if selecting:
                 self.selected_folder = files
                 self.accept()
             else:
-                self.message.setText("選択を中止しました。")
+                self.say("選択を中止しました。")
             return
         good, expected = files, self.profile.file_count
         if good == expected:
             follow = "「このモデルを使う」を押すと、チャットでこのモデルを選びます。" if self.profile.verified_selection else ""
-            self.message.setText(f"{expected}点を照合済みです。{follow}{self.profile.ready_note}")
+            self.say(f"{expected}点を照合済みです。{follow}{self.profile.ready_note}")
         else:
-            self.message.setText(f"{good} / {expected} 点を照合済み。未取得または照合できないファイルがあります。")
+            self.say(f"{good} / {expected} 点を照合済み。未取得または照合できないファイルがあります。")
+
+    def say(self, text):
+        """文を入れ、窓の高さを合わせる。"""
+        self.message.setText(text)
+        self.grow_to_message()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 取りかけの案内と長い保存先で行が増えるので、開いた直後の高さも合わせる
+        self.grow_to_message()
 
     def grow_to_message(self):
-        """失敗の文が窓に収まらないときは、文を切らずに、窓を縦に広げる。"""
+        """文と保存先の行が窓に収まらないときは、切らずに、窓を縦に広げる（進み具合に添える知らせ、失敗の文、取りかけの案内）。"""
         needed = self.layout().totalHeightForWidth(self.width())
         if needed > self.height():
             self.resize(self.width(), needed)
@@ -397,6 +418,8 @@ class ModelDownloadView(QDialog):
         else:
             self.worker.cancel.set()
             # 止まったあとの文（finished_job）と同じ言い方にする。照合と選択では、取りかけは関係しない
-            kept = "照合済みのファイルも取りかけの分も残ります。" if self.worker.download else ""
-            self.message.setText(f"中止を受け付けました。{kept}")
+            kept = ""
+            if self.worker.download:
+                kept = "照合済みのファイルも取りかけの分も残ります。" if self.partials() else "照合済みのファイルは残ります。"
+            self.say(f"中止を受け付けました。{kept}")
             self.close_button.setEnabled(False)

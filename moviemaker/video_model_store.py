@@ -47,6 +47,7 @@ _SPACE_LEAD = ("空きを作るか、空きのあるドライブを保存先（�
 RETRY_HINT = _RETRY_LEAD + KEPT_BOTH
 SPACE_HINT = _SPACE_LEAD + KEPT_BOTH
 RESTART_NOTE = "配布元が続きからの取得に応じないため、最初から取得します。"
+REFETCH_NOTE = "取りかけが壊れていたため、このファイルを最初から取り直しています。"
 
 
 def format_size(size: int) -> str:
@@ -400,16 +401,20 @@ def _open_partial(part: Path, artifact, shown=None):
 def _publish(tmp: Path, path: Path, cancel):
     """照合を通った取りかけを、最終の名前にする。
 
-    Windows では、別の画面が同じ取りかけを開いている間、名前の変更が共有違反（PermissionError）で断られる。
-    相手はすぐに閉じるので、短く待ってやり直す。それでも変えられなければ、別の画面で取得中のときと同じ文にする
-    （取りかけは完成したまま残り、次は通信なしで終わる）。
+    Windows では、別の画面、ウイルス対策、検索の索引が同じ取りかけを開いている間、名前の変更が
+    共有違反（PermissionError）で断られる。相手はすぐに閉じるので、短く待ってやり直す。
+    それでも変えられないときは、誰が開いているかは分からないので、原因を 1 つに決めずに、
+    取得した分が残ることと、次にすることを伝える（取りかけは完成したまま残り、次は通信なしで終わる）。
     """
     for attempt in range(PUBLISH_RETRIES + 1):
         try:
             return commit_new_file(tmp, path)
         except PermissionError:
             if attempt == PUBLISH_RETRIES:
-                raise _busy_elsewhere(tmp) from None
+                raise ModelStoreError(
+                    "このファイルを、別の画面かほかのアプリ（ウイルス対策など）が使っているため、保存を終えられませんでした: "
+                    f"{path.name}。取得した分は残っています。"
+                    "少し待ってから、もう一度「ダウンロード」を押してください。") from None
             _wait(PUBLISH_WAIT, cancel)
 
 
@@ -461,48 +466,59 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
                 progress(artifact, count, artifact.size)
             # 前の回の取りかけを、照合に含めているか。含めた照合が落ちたら、壊れていたのは取りかけ
             carried = count > 0
-            while count != artifact.size:
-                _cancelled(cancel)
-                stream, continued = _open_from(artifact, count, opener, resume, cancel)
-                with stream as src:
-                    if not continued:
-                        if count:
-                            # 進み具合の表示が戻るので、理由を 1 回伝える
-                            note = getattr(progress, "note", None)
-                            if note is not None:
-                                note(artifact, RESTART_NOTE)
-                        carried = False
-                        sha = hashlib.sha256()
-                        count = 0
-                    dst.seek(count)
-                    dst.truncate()
-                    while True:
-                        _cancelled(cancel)
-                        chunk, interrupted = _incoming(src)
-                        if chunk:
-                            count += len(chunk)
-                            if count > artifact.size:
-                                discard = True
-                                raise ModelStoreError(f"モデルの容量が一致しません: {path.name}")
-                            dst.write(chunk)
-                            sha.update(chunk)
-                            if progress is not None:
-                                progress(artifact, count, artifact.size)
-                        if interrupted or not chunk:
-                            break
-                if count == artifact.size:
+            while True:
+                while count != artifact.size:
+                    _cancelled(cancel)
+                    stream, continued = _open_from(artifact, count, opener, resume, cancel)
+                    with stream as src:
+                        if not continued:
+                            if count:
+                                # 進み具合の表示が戻るので、理由を 1 回伝える
+                                note = getattr(progress, "note", None)
+                                if note is not None:
+                                    note(artifact, RESTART_NOTE)
+                            carried = False
+                            sha = hashlib.sha256()
+                            count = 0
+                        dst.seek(count)
+                        dst.truncate()
+                        while True:
+                            _cancelled(cancel)
+                            chunk, interrupted = _incoming(src)
+                            if chunk:
+                                count += len(chunk)
+                                if count > artifact.size:
+                                    discard = True
+                                    raise ModelStoreError(f"モデルの容量が一致しません: {path.name}")
+                                dst.write(chunk)
+                                sha.update(chunk)
+                                if progress is not None:
+                                    progress(artifact, count, artifact.size)
+                            if interrupted or not chunk:
+                                break
+                    if count == artifact.size:
+                        break
+                    if resume is None or not count or ranges >= MAX_RANGE_RETRIES:
+                        raise ModelStoreError(f"モデルの取得が途中で止まりました: {path.name}。{_RETRY_LEAD}"
+                                              f"{KEPT_BOTH if count else KEPT_VERIFIED}")
+                    ranges += 1
+                if hmac.compare_digest(sha.hexdigest(), artifact.sha256):
                     break
-                if resume is None or not count or ranges >= MAX_RANGE_RETRIES:
-                    raise ModelStoreError(f"モデルの取得が途中で止まりました: {path.name}。{_RETRY_LEAD}"
-                                          f"{KEPT_BOTH if count else KEPT_VERIFIED}")
-                ranges += 1
-            if not hmac.compare_digest(sha.hexdigest(), artifact.sha256):
-                discard = True
-                if carried:
-                    # 配布元やモデルの誤りと読める文にしない。捨てたことと、次にすることを伝える
-                    raise ModelStoreError("取りかけが壊れていたため、捨てました。"
-                                          "もう一度「ダウンロード」を押すと、最初から取得します。")
-                raise ModelStoreError(f"モデルの容量または SHA-256 が一致しません: {path.name}")
+                if not carried:
+                    discard = True
+                    raise ModelStoreError(f"モデルの容量または SHA-256 が一致しません: {path.name}")
+                # 壊れていたのは取りかけなので、押し直しを求めず、このファイルだけを最初から取り直す。
+                # carried を下ろすので、取り直した物の照合が落ちたら、繰り返さずに失敗で返る
+                carried = False
+                sha = hashlib.sha256()
+                count = ranges = 0
+                dst.seek(0)
+                dst.truncate()
+                note = getattr(progress, "note", None)
+                if note is not None:
+                    note(artifact, REFETCH_NOTE)
+                if progress is not None:
+                    progress(artifact, 0, artifact.size)
             dst.flush()
             os.fsync(dst.fileno())
         _cancelled(cancel)

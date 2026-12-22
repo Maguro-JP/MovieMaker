@@ -314,16 +314,13 @@ class PartialResumeTest(unittest.TestCase):
             self.download()
         self.assertEqual(list(self.cache.rglob("*.part")), [])
 
-    def test_broken_partial_is_discarded_and_next_run_starts_over(self):
+    def test_broken_partial_is_discarded_and_the_same_run_starts_over(self):
         self.leave(b"XXXXXXXX")
-        # 配布元やモデルが壊れていると読める文ではなく、取りかけを捨てたことと、次にすることを伝える
-        with self.assertRaises(m.ModelStoreError) as caught:
-            self.download()
-        self.assertEqual(str(caught.exception),
-                         "取りかけが壊れていたため、捨てました。もう一度「ダウンロード」を押すと、最初から取得します。")
+        # 壊れていたのは取りかけなので、押し直しを求めず、その場で最初から取り直す
+        self.assertEqual(self.download(), "verified")
         self.resume.assert_called_once_with(self.item, 8)
-        self.assertFalse(self.target.exists())
-        self.assertFalse(self.part.exists())
+        self.start.assert_called_once_with(self.item)
+        self.assertInstalled()
         self.assertEqual(self.download(), "verified")
         self.start.assert_called_once_with(self.item)
         self.assertInstalled()
@@ -433,12 +430,12 @@ class PartialResumeTest(unittest.TestCase):
         self.start.assert_called_once()
         self.assertInstalled()
 
-    def test_complete_but_wrong_partial_is_reported_as_a_broken_partial(self):
+    def test_complete_but_wrong_partial_is_refetched_as_a_broken_partial(self):
         self.leave(b"X" * len(self.fixture))
-        with self.assertRaisesRegex(m.ModelStoreError, "取りかけが壊れていたため、捨てました"):
-            self.download()
-        self.start.assert_not_called()
-        self.assertFalse(self.part.exists())
+        self.assertEqual(self.download(), "verified")
+        self.resume.assert_not_called()
+        self.start.assert_called_once_with(self.item)
+        self.assertInstalled()
 
     def test_install_without_resume_discards_the_partial_and_starts_over(self):
         # 続きを頼めない取得（resume なし）は、残っていた取りかけを使わず、最初から取る
@@ -599,13 +596,16 @@ class PartialResumeTest(unittest.TestCase):
         self.assertTrue(sleep.called)
         self.assertInstalled()
 
-    def test_publication_that_stays_refused_reads_like_a_download_in_another_window(self):
+    def test_publication_that_stays_refused_tells_what_stays_and_what_to_do(self):
         with patch.object(m, "commit_new_file", side_effect=PermissionError(13, "sharing violation")) as publish, \
                 patch.object(m, "_sleep"):
             with self.assertRaises(m.ModelStoreError) as caught:
                 self.download()
         self.assertEqual(publish.call_count, m.PUBLISH_RETRIES + 1)
-        self.assertIn("このファイルは別の画面で取得中です: partial.safetensors。", str(caught.exception))
+        # 別の画面のほかに、ウイルス対策や索引が開いていても起きるので、原因を 1 つに決めない
+        self.assertIn("別の画面かほかのアプリ（ウイルス対策など）が使っているため、保存を終えられませんでした: partial.safetensors。",
+                      str(caught.exception))
+        self.assertIn("取得した分は残っています。", str(caught.exception))
         self.assertIn("もう一度「ダウンロード」を押してください", str(caught.exception))
         # 完成した取りかけは残り、次は通信なしで完了する
         self.assertEqual(self.part.read_bytes(), self.fixture)

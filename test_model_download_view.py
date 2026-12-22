@@ -133,10 +133,11 @@ class TestModelDownload(unittest.TestCase):
         self.addCleanup(release.set)
         self.assertTrue(entered.wait(5))
         d.reject()
-        self.assertEqual(d.message.text(), "中止を受け付けました。照合済みのファイルも取りかけの分も残ります。")
+        # 1 バイトも取れていないので、取りかけには触れない
+        self.assertEqual(d.message.text(), "中止を受け付けました。照合済みのファイルは残ります。")
         release.set()
         self.wait_transfer()
-        self.assertIn("取得を中止しました。照合済みのファイルも取りかけの分も残ります。", d.message.text())
+        self.assertIn("取得を中止しました。照合済みのファイルは残ります。", d.message.text())
 
     def test_cancel_of_a_check_does_not_talk_about_partials(self):
         import threading

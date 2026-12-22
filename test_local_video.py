@@ -72,10 +72,9 @@ class NativeVideo(unittest.TestCase):
                     self.assertIn("0 バイト",str(caught.exception))
                     weight.write_bytes(b"x")
                     self.assertTrue(self.model(pipeline,transformer,channels))
-        # 中身のある重みの横に、空の重みが 1 つでもあれば断る
+        # 中身のある重みの横に空の重みがあっても、読み込める重みがあれば断らない
         (self.root/"vae/extra.safetensors").write_bytes(b"")
-        with self.assertRaisesRegex(ValueError,"vae"):
-            self.model("LTXConditionPipeline","LTXVideoTransformer3DModel",128)
+        self.assertEqual(self.model("LTXConditionPipeline","LTXVideoTransformer3DModel",128),"ltx")
 
     def test_broken_folder_chosen_by_the_user_still_asks_to_choose_a_folder(self):
         self.model("WanPipeline","WanTransformer3DModel",16)
