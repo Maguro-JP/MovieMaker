@@ -154,8 +154,7 @@ class WorkerEndToEndTest(unittest.TestCase):
             path.write_text(text, encoding="utf8")
         translator = self.root / "翻訳 モデル"
         (translator / "onnx").mkdir(parents=True)
-        for name in ("source.spm", "target.spm", "onnx/encoder_model_quantized.onnx",
-                     "onnx/decoder_model_quantized.onnx"):
+        for name in ("source.spm", "target.spm", "onnx/encoder_model.onnx", "onnx/decoder_model.onnx"):
             (translator / name).write_bytes(b"x")
         (translator / "vocab.json").write_text(json.dumps(
             {"<pad>": 0, "</s>": 1, "<unk>": 2, "\u2581sea": 3}), encoding="utf8")

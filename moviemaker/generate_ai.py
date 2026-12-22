@@ -36,9 +36,14 @@ def model_dir(repo, files, *, local_only=False):
     return Path(snapshot_download(repo, allow_patterns=files, **pin))
 
 
-_TRANSLATOR_WEIGHTS = ["onnx/encoder_model_quantized.onnx",
-                       "onnx/decoder_model_quantized.onnx"]
+# 量子化なしの重みを使う。量子化版は「夕暮れ」「オーロラ」のような語を取り違え、指示と違う絵になっていた。
+_TRANSLATOR_WEIGHTS = ["onnx/encoder_model.onnx", "onnx/decoder_model.onnx"]
+_TRANSLATOR_LEGACY_WEIGHTS = ["onnx/encoder_model_quantized.onnx", "onnx/decoder_model_quantized.onnx"]
 _TRANSLATOR_VOCAB = ["source.spm", "target.spm", "vocab.json"]
+
+
+def _has(folder, files):
+    return all((Path(folder) / f).is_file() for f in files)
 
 
 def translator_assets():
@@ -48,8 +53,9 @@ def translator_assets():
     try:
         if folder:
             weights = vocab_dir = Path(folder)
-            if local_only and not all((weights / f).is_file()
-                                      for f in _TRANSLATOR_WEIGHTS + _TRANSLATOR_VOCAB):
+            # 以前の版で取得した量子化版だけのフォルダーも、そのまま使えるようにする。
+            if local_only and not (_has(weights, _TRANSLATOR_VOCAB) and
+                                   (_has(weights, _TRANSLATOR_WEIGHTS) or _has(weights, _TRANSLATOR_LEGACY_WEIGHTS))):
                 raise FileNotFoundError(folder)
         else:
             weights = model_dir("Xenova/opus-mt-ja-en", _TRANSLATOR_WEIGHTS,
@@ -64,8 +70,61 @@ def translator_assets():
     return weights, vocab_dir
 
 
+_JAPANESE = re.compile(r"[ぁ-ヿ一-鿿]")
+# 「4秒」「60fps」のような設定の語は、絵の内容ではないので英訳に混ぜない。
+_SETTING_WORDS = re.compile(r"\d+\s*(?:秒間?|fps|フレーム)(?:の(?:映像|動画))?", re.IGNORECASE)
+
+
+# 訳し分けが決まっている短い語。翻訳モデルは 1 語だけの句を取り違えやすい。
+_GLOSSARY = {"夕暮れ": "at dusk", "夕方": "in the evening", "夜明け": "at dawn", "朝": "in the morning", "夜": "at night",
+             "アニメ調": "anime style", "アニメ風": "anime style", "実写": "photorealistic", "実写風": "photorealistic",
+             "写実的": "photorealistic", "水彩画": "watercolor painting", "水彩": "watercolor", "油絵": "oil painting",
+             "サイバーパンク": "cyberpunk", "スチームパンク": "steampunk", "レトロ": "retro", "近未来": "near future",
+             "映画風": "cinematic", "映画のような": "cinematic", "高画質": "high quality", "柔らかい光": "soft light",
+             "逆光": "backlit", "全身": "full body", "待機モーション": "idle motion", "全身の待機モーション": "full body idle motion"}
+
+
+def split_clauses(text):
+    """指示を句読点で区切る。長い 1 文のまま訳すと、翻訳モデルが文の全体を取り違えるため。"""
+    return [part.strip() for part in re.split(r"[、。，．,.;；！!？?\n]+", text) if part.strip()]
+
+
+def join_clauses(parts):
+    """区切って訳した英文を、画像モデル向けに読点でつなぐ。"""
+    cleaned = [part.strip().rstrip(".!?。 ").strip() for part in parts]
+    return ", ".join(part for part in cleaned if part)
+
+
+def beam_search(step, start, end, *, beams=2, limit=128, length_penalty=1.0):
+    """step(ids) が次の語の対数確率（1 次元）を返す。最も確からしい列（start と end を除く）を返す。
+
+    1 語ずつ最も確からしい語だけを選ぶ方法では、最初の語を誤ると文の全体が外れる。
+    候補を beams 本だけ残して比べる。
+    """
+    import numpy as np
+    live, done = [(0.0, [start])], []
+    for _ in range(limit):
+        candidates = []
+        for score, ids in live:
+            logp = step(ids)
+            for token in np.argsort(logp)[-beams:]:
+                candidates.append((score + float(logp[token]), ids + [int(token)]))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        live = []
+        for score, ids in candidates[:beams]:
+            if ids[-1] == end:
+                done.append((score / (len(ids) - 1) ** length_penalty, ids[1:-1]))
+            else:
+                live.append((score, ids))
+        if not live or len(done) >= beams:
+            break
+    if not done:
+        done = [(score / max(1, len(ids) - 1) ** length_penalty, ids[1:]) for score, ids in live]
+    return max(done, key=lambda item: item[0])[1]
+
+
 def translate(text):
-    if not re.search(r"[ぁ-ヿ一-鿿]", text):
+    if not _JAPANESE.search(text):
         return text
     stage("日本語", "翻訳モデルを準備しています")
     weights, vocab_dir = translator_assets()
@@ -77,28 +136,35 @@ def translate(text):
     tokens = {v: k for k, v in vocab.items()}
     source = sp.SentencePieceProcessor(model_proto=(vocab_dir / "source.spm").read_bytes())
     target = sp.SentencePieceProcessor(model_proto=(vocab_dir / "target.spm").read_bytes())
-    pieces = source.encode(text, out_type=str)
-    if len(pieces) > 480:
-        raise ValueError("日本語の指示を短くしてください。")
-    ids = np.array([[vocab.get(p, vocab["<unk>"]) for p in pieces] + [vocab["</s>"]]], dtype=np.int64)
-    mask = np.ones_like(ids)
+    suffix = "" if _has(weights, _TRANSLATOR_WEIGHTS) else "_quantized"
     def session(kind):
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
-        return ort.InferenceSession(str(weights / "onnx" / f"{kind}_model_quantized.onnx"),
+        return ort.InferenceSession(str(weights / "onnx" / f"{kind}_model{suffix}.onnx"),
                                     options, providers=["CPUExecutionProvider"])
-    hidden = session("encoder").run(None, {"input_ids": ids, "attention_mask": mask})[0]
-    decoder = session("decoder")
-    result = [vocab["<pad>"]]
-    for _ in range(128):
-        logits = decoder.run(["logits"], {"input_ids": np.array([result], dtype=np.int64),
-                             "encoder_attention_mask": mask, "encoder_hidden_states": hidden})[0]
-        logits[0, -1, vocab["<pad>"]] = -np.inf
-        token = int(logits[0, -1].argmax())
-        if token == vocab["</s>"]:
-            break
-        result.append(token)
-    translated = target.decode([tokens[i] for i in result[1:]]).strip()
+    encoder, decoder = session("encoder"), session("decoder")
+
+    def one(clause):
+        pieces = source.encode(clause, out_type=str)
+        if len(pieces) > 480:
+            raise ValueError("日本語の指示を短くしてください。")
+        ids = np.array([[vocab.get(p, vocab["<unk>"]) for p in pieces] + [vocab["</s>"]]], dtype=np.int64)
+        mask = np.ones_like(ids)
+        hidden = encoder.run(None, {"input_ids": ids, "attention_mask": mask})[0]
+        def step(prefix):
+            logits = decoder.run(["logits"], {"input_ids": np.array([prefix], dtype=np.int64),
+                                 "encoder_attention_mask": mask, "encoder_hidden_states": hidden})[0][0, -1]
+            logits = logits.astype(np.float64)
+            logits[vocab["<pad>"]] = -np.inf
+            peak = logits.max()
+            return logits - (peak + np.log(np.exp(logits - peak).sum()))
+        result = beam_search(step, vocab["<pad>"], vocab["</s>"])
+        return target.decode([tokens[i] for i in result]).strip()
+
+    parts = []
+    for clause in split_clauses(_SETTING_WORDS.sub("", text)):
+        parts.append(_GLOSSARY.get(clause) or (one(clause) if _JAPANESE.search(clause) else clause))
+    translated = join_clauses(parts)
     if not translated:
         raise ValueError("翻訳できませんでした。英語の指示を試してください。")
     stage("英訳", translated)
