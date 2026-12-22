@@ -1,12 +1,14 @@
-"""動画編集のチャットの読み取り（理由の句に番号や「全部」を書いた頼み）。"""
+"""動画編集のチャットの読み取り（理由の句の番号、比べる相手の番号、「ゆっくり」、BGM の数、長い文、名指しした字幕）。"""
 import os
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+from dataclasses import replace
 import unittest
 import tempfile
 import time
 from pathlib import Path
 from PySide6.QtCore import QSettings
 from moviemaker.chat import studio_command
+from moviemaker.chat_commands import edit_movie
 from moviemaker.cutting import Movie, Clip
 from moviemaker.desktop import create_application, Editor
 from moviemaker.studio import Studio
@@ -243,6 +245,50 @@ class LongTextTests(StudioCase):
         # ほかの頼みが続く文も、今までどおり、BGM とクリップの両方に掛ける。
         self.assertEqual(self.sent("BGMを30に、"*300+"2番を明るく",music),{2:BRIGHTER})
         self.assertEqual(self.studio.movie.level,30)
+
+
+def captioned(*captions):
+    return Movie(tuple(replace(PLAIN,caption=words) for words in captions))
+
+
+def captions(movie):
+    return [c.caption for c in movie.clips]
+
+
+class NamedCaptionTests(unittest.TestCase):
+    def test_caption_with_exactly_the_named_words_is_the_only_one_removed(self):
+        movie = captioned("朝","夜","朝の散歩")
+        for row in (0,1,2):
+            with self.subTest(row):
+                result,focus = edit_movie(movie,row,"字幕の「朝」を消して")
+                self.assertEqual((captions(result),focus),(["","夜","朝の散歩"],0))
+        self.assertEqual(captions(edit_movie(movie,1,"全部の字幕の「朝」を消して")[0]),["","夜","朝の散歩"])
+        self.assertEqual(captions(edit_movie(movie,1,"「朝」の字幕はいらない、明るく")[0]),["","夜","朝の散歩"])
+        self.assertEqual([c.brightness for c in edit_movie(movie,1,"「朝」の字幕はいらない、明るく")[0].clips],[5,0,0])
+        # 番号を書いたときは、そのクリップの字幕が名指しした文を含んでいれば消す。
+        self.assertEqual(captions(edit_movie(movie,0,"3番の字幕の「朝」を消して")[0]),["朝","夜",""])
+
+    def test_without_an_exact_caption_the_ones_that_contain_the_words_are_removed(self):
+        movie = captioned("夜","朝の光","朝の散歩")
+        result,focus = edit_movie(movie,0,"字幕の「朝」を消して")
+        self.assertEqual((captions(result),focus),(["夜","",""],1))
+        # 選んでいるクリップの字幕が名指しした文を含むときは、そのクリップだけ。
+        self.assertEqual(captions(edit_movie(movie,2,"字幕の「朝」を消して")[0]),["夜","朝の光",""])
+        with self.assertRaisesRegex(ValueError,"「海」という字幕は見つかりませんでした"):
+            edit_movie(movie,0,"字幕の「海」を消して")
+
+    def test_dropping_a_named_caption_for_another_one_rewrites_it(self):
+        movie = captioned("朝","昼","朝の散歩")
+        for text in ("「朝」をやめて「夜」にして","字幕の「朝」を消して「夜」に","字幕の「朝」をやめて、「夜」に変えて",
+                     "「朝」の字幕を外して、字幕を「夜」にしてください",'"朝"をやめて"夜"にして'):
+            for row in (0,1):
+                with self.subTest(text,row=row):
+                    result,focus = edit_movie(movie,row,text)
+                    self.assertEqual((captions(result),focus),(["夜","昼","朝の散歩"],0))
+        with self.assertRaisesRegex(ValueError,"「海」という字幕は見つかりませんでした"):
+            edit_movie(movie,0,"「海」をやめて「夜」にして")
+        # 別の文にする頼みが続かなければ、今までどおり消す。
+        self.assertEqual(captions(edit_movie(movie,0,"「朝」をやめて")[0]),["","昼","朝の散歩"])
 
 
 if __name__ == "__main__":

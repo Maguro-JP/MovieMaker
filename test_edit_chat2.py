@@ -33,15 +33,16 @@ class NamedCaptionTests(unittest.TestCase):
     def test_named_caption_is_removed_from_the_clip_that_has_it(self):
         # 字幕はクリップごとに 1 つなので、名指しした文で、消す字幕のあるクリップが決まる。
         movie = Movie((replace(PLAIN,caption="夜"),replace(PLAIN,caption="朝の光"),replace(PLAIN,caption="朝")))
+        # 同じ文の字幕があるときは、その字幕だけを消す（「朝」で「朝の光」まで消さない）。
         result,row = edit_movie(movie,0,"字幕の「朝」を消して")
-        self.assertEqual(captions(result),["夜","",""])
-        self.assertEqual(row,1)
+        self.assertEqual(captions(result),["夜","朝の光",""])
+        self.assertEqual(row,2)
         # 番号を書いたときは、そのクリップだけを見る。
         result,row = edit_movie(movie,0,"3番の字幕の「朝」を消して")
         self.assertEqual(captions(result),["夜","朝の光",""])
         self.assertEqual(row,2)
         result,_ = edit_movie(movie,0,"字幕の「朝」を消して、明るく")
-        self.assertEqual([(c.caption,c.brightness) for c in result.clips],[("夜",0),("",5),("",5)])
+        self.assertEqual([(c.caption,c.brightness) for c in result.clips],[("夜",0),("朝の光",0),("",5)])
 
     def test_named_caption_that_does_not_exist_changes_nothing(self):
         movie = Movie((replace(PLAIN,caption="夜"),PLAIN))

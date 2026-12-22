@@ -80,6 +80,8 @@ _CUT_VERB = "(?:カット|削除|切り取|切っ|切る|削っ|削る)"
 # 字幕の文を名指しして、その字幕が要らないと言う頼み（字幕の「朝」を消して、「朝」の字幕はいらない）。
 # 字幕にする文としては読まない。字幕はクリップごとに 1 つなので、名指しした文は、消す字幕を探す手がかりに使う。
 _NAMED_CAPTION = re.compile('(?:「([^」]*)」|"([^"]*)")(?:(?:の|という)(?:字幕|テロップ))?'+_UNWANTED)
+# 名指しした字幕をやめて、別の文にする頼みの続き（「朝」をやめて「夜」にして）。消さずに、その文に書き換える。
+_RENAMED = re.compile('(?:して|て|で)?[、,。]?(?:(?:字幕|テロップ)(?:を|は)?)?(?:「([^」]*)」|"([^"]*)")(?:に|へ)')
 # 番号を並べるつなぎ（1番と2番、1番、3番）と、番号の範囲のつなぎ（1番から3番）
 _ROW_LIST = re.compile("(?:と|、|,|・|や|も|および|及び)*")
 _ROW_SPAN = re.compile("から|〜|~|～|-")
@@ -123,8 +125,9 @@ def edit_clip(c, text):
     if named := _named_caption(text):
         if _named(named) not in c.caption:
             raise ValueError(_no_caption(_named(named)))
-        changes["caption"] = ""
-        text = text[:named.start()]+text[named.end():]
+        renamed = _RENAMED.match(text,named.end())
+        changes["caption"] = _named(renamed) if renamed else ""
+        text = text[:named.start()]+text[(renamed or named).end():]
     elif caption := re.search('「([^」]*)」|"([^"]*)"',text):
         changes["caption"] = caption.group(1) or caption.group(2) or ""
         text = text[:caption.start()]+text[caption.end():]
@@ -400,8 +403,11 @@ def _edit_clips(movie, row, text):
     targets = set(range(len(movie.clips))) if all_clips else {row}
     if named := _named_caption(text):
         # 番号も「全部」も書いていないときは、選んでいるクリップにその字幕が無ければ、その字幕のあるクリップから消す。
-        holders = {i for i,clip in enumerate(movie.clips) if _named(named) in clip.caption}
-        targets = targets & holders if chosen or all_clips or row in holders else holders
+        # 同じ文の字幕があれば、その字幕だけを対象にする（「朝」で「朝の散歩」まで消さない）。無ければ、その文を含む字幕を探す。
+        name,scope = _named(named),(targets if chosen or all_clips else range(len(movie.clips)))
+        holders = ({i for i in scope if name and movie.clips[i].caption == name}
+                   or {i for i in scope if name in movie.clips[i].caption})
+        targets = holders if chosen or all_clips or row not in holders else {row}
         if not targets:
             raise ValueError(_no_caption(_named(named)))
         if row not in targets:
