@@ -144,6 +144,46 @@ class ClauseTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(generate_ai.content_clauses(text), expected)
 
+    def test_request_tails_in_other_wordings_are_removed(self):
+        # 頼む言い方は言い回しが多い。秒数ごと外さないと、秒数が絵の内容として訳に残る。
+        for tail in ("6秒でたのむ", "6秒で頼んだ", "6秒にしてくれ", "6秒にしてくれる", "6秒にしてもらえますか", "6秒で仕上げて",
+                     "6秒で出力して", "6秒で作ってくれ", "6秒で作ってくれますか", "6秒で作ってもらえますか", "6秒で作ってみて",
+                     "6秒に変更して", "6秒に変えて", "6秒にしといて", "6秒でお願いできますでしょうか", "6秒が良いです",
+                     "6秒でオーケー", "6秒でOK", "6秒で大丈夫です", "6秒で十分です", "6秒で構いません", "6秒でいこう",
+                     "6秒以内", "6秒以内で", "6秒ちょうど", "6秒ちょうどで", "6秒の長さで", "6秒の尺で", "6sec", "6 sec", "6SEC"):
+            with self.subTest(tail=tail):
+                self.assertEqual(generate_ai.content_clauses("白い犬が草原を走る " + tail), ["白い犬が草原を走る"])
+        self.assertEqual(generate_ai.content_clauses("6秒の長さで白い犬が走る"), ["白い犬が走る"])
+        # 後ろに語が続く物と、区切られていない言い切りは、絵の内容として残す。
+        for text in ("5秒以内に逃げる泥棒", "6秒の長さのロープ", "6秒でたのむと叫ぶ男", "体力は10秒で十分です", "6secondsと書いた看板",
+                     "坂道は5秒で大丈夫", "3秒ちょうどに鐘が鳴る"):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), [text])
+
+    def test_scene_verbs_after_a_gap_or_a_comma_are_kept(self):
+        # 目的語と秒数の間に空白や読点があっても、動作の主や手段のある句の「作って」「設定して」は、情景の動詞。
+        for text, expected in (
+                ("粘土で犬を 5秒で作って", ["粘土で犬を作って"]),
+                ("シェフがオムレツを 30秒で作って、皿に盛る", ["シェフがオムレツを作って", "皿に盛る"]),
+                ("シェフがパスタを、60秒で作って", ["シェフがパスタを", "作って"]),
+                ("少年がタイマーを 3秒に設定して", ["少年がタイマーを 3秒に設定して"]),
+                ("少女がタイマーを、3秒にして、待つ", ["少女がタイマーを", "3秒にして", "待つ"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+        # 目的語だけに続く物、動画を受ける物、文をまたぐ物は、動画そのものを作る・設定する頼み方。
+        for text, expected in (
+                ("桜の花びらを 4秒で作って", ["桜の花びらを"]),
+                ("桜の花びらを、4秒で作って", ["桜の花びらを"]),
+                ("猫が歩く動画を 4秒で作って", ["猫が歩く動画を"]),
+                ("猫が歩く動画を、4秒で作って", ["猫が歩く動画を"]),
+                ("シェフがパスタを運ぶ、60秒で作って", ["シェフがパスタを運ぶ"]),
+                ("シェフがパスタを。60秒で作って", ["シェフがパスタを"]),
+                ("猫が歩く、4秒にして", ["猫が歩く"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+
     def test_more_request_words_and_degree_words_are_removed(self):
         for tail in ("5秒でよろしく", "5秒でよろしくお願いします", "5秒がいい", "5秒がいいです", "5秒がいいな", "5秒でいいです",
                      "5秒希望", "5秒を希望します", "5秒でほしい", "5秒の動画がほしい", "5秒の動画が欲しいです", "5秒の動画をください",
@@ -320,19 +360,27 @@ class TranslateTest(unittest.TestCase):
                 self.assertEqual(self.translate(text), "猫が歩く")
 
     def test_only_setting_words_cannot_be_translated(self):
-        for text in ("4秒", "4秒の動画で、", "🌸、60fps 4秒"):
+        for text in ("4秒", "4秒の動画で、", "、60fps 4秒"):
             with self.subTest(text), self.assertRaises(ValueError):
                 self.translate(text)
 
     def test_prompt_without_picture_content_asks_for_it(self):
         # 設定の語と頼む言い方だけの指示は、訳す物が無い。英語で書き直しても通らないので、足りない物を伝える。
-        for text in ("4秒", "4秒でお願いします", "4秒の動画を作ってください", "（4秒）", "約4秒", "長さは4秒です", "4秒 🌸"):
+        for text in ("4秒", "4秒でお願いします", "4秒の動画を作ってください", "（4秒）", "約4秒", "長さは4秒です", "4秒 ！"):
             with self.subTest(text):
                 with self.assertRaises(ValueError) as caught:
                     self.translate(text)
                 self.assertEqual(str(caught.exception),
                                  "絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。")
         self.assertEqual(self.sessions, [])  # 訳す物が無いときは、翻訳モデルを読み込まない
+
+    def test_emoji_only_content_is_passed_as_it_is(self):
+        # 絵文字だけの指示（🐈）は訳さずに渡している。秒数を付けても、同じ絵文字を渡す。
+        for text, expected in (("🐈 4秒", "🐈"), ("4秒 🌸", "🌸"), ("🌸、60fps 4秒", "🌸"), ("🐈✨ 4秒でお願いします", "🐈✨"),
+                               ("🌊、🐬 5秒", "🌊, 🐬")):
+            with self.subTest(text):
+                self.assertEqual(self.translate(text), expected)
+        self.assertEqual(self.sessions, [])  # 訳す物が無いので、翻訳モデルを読み込まない
 
     def test_clause_the_model_cannot_read_still_reports_translation_failure(self):
         with self.assertRaises(ValueError) as caught:
@@ -364,6 +412,172 @@ class TranslateTest(unittest.TestCase):
         self.translate("桜")
         self.translate("猫が歩く")
         self.assertEqual(len(self.sessions), 2)  # エンコーダーとデコーダーを 1 回ずつ
+
+
+class FlowTest(unittest.TestCase):
+    """訳す単位の作り方と、訳の前後の手入れ。偽の翻訳モデルは、決めた表のとおりに訳し、受け取った原文を控える。"""
+
+    TABLE = {
+        "赤い車が、夜の街を走る。": "There's a red car driving through the city at night.",
+        "猫が歩く。": "The cat walks.",
+        "犬が走る。": "The dog runs.",
+        "手を振る。": "I'll wave.",
+        "笑顔で手を振る。": "We're gonna wave with a smile.",
+        "うなずく。": "You nod.",
+        "雪だるま。": "It's a snowman.",
+        "海辺の灯台。": "This is a lighthouse by the sea. I'm watching it.",
+        "私は歩く。": "I walk.",
+        "Studio Ghibli styleの草原。": "A meadow.",
+        "風が吹く。": "The wind blows.",
+        "4Kの夜景。": "A night view in 4K.",
+        "cinematic lightingの部屋。": "A room.",
+        "60fpsで滑らかに歩く。": "Walk smoothly.",
+        "水彩画スタイルの猫。": "A watercolor cat.",
+        "手持ちカメラスタイルで、街を歩く。": "Walking through the city, handheld.",
+        "強風の中を歩く。": "Walking in a strong wind.",
+        "季節風が吹く。": "The monsoon blows.",
+        "色調を変える。": "Change the tone.",
+    }
+    # (指示, 翻訳モデルに渡る単位)
+    UNITS = (
+        ("犬が、川沿いの道を、走る", ["犬が、川沿いの道を、走る。"]),  # 助詞で終わる句は、次の句に掛かる
+        ("猫が歩いて、止まる", ["猫が歩いて、止まる。"]),  # て形
+        ("少女が振り向き、微笑む", ["少女が振り向き、微笑む。"]),  # 後ろに主語が無く、ひらがなで終わる
+        ("猫が歩く、犬が走る", ["猫が歩く。", "犬が走る。"]),  # 後ろに主語がある
+        ("猫が歩く、青い空", ["猫が歩く。", "青い空。"]),  # 後ろが名詞で終わる
+        ("猫が歩いて。止まる", ["猫が歩いて。", "止まる。"]),  # 文の終わりはまたがない
+        ("猫が歩いて\n止まる", ["猫が歩いて。", "止まる。"]),
+        ("猫が歩いて！止まる", ["猫が歩いて。", "止まる。"]),
+        ("猫が歩いて、4秒、止まる", ["猫が歩いて、止まる。"]),  # 設定の語だけの句は、間に無い物として扱う
+        ("シェフがパスタを、60秒で作って", ["シェフがパスタを、作って。"]),
+    )
+
+    def setUp(self):
+        import numpy as np
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        folder = Path(temp.name)
+        texts = (*self.TABLE, *self.TABLE.values(), *(unit for _, units in self.UNITS for unit in units), "あて雪山桜満月ズームイン")
+        letters = dict.fromkeys("".join(texts))
+        vocab = {t: i for i, t in enumerate(["</s>", "<unk>", "<pad>", *letters])}
+        tokens = {i: t for t, i in vocab.items()}
+        (folder / "vocab.json").write_text(json.dumps(vocab), encoding="utf8")
+        for name in ("source.spm", "target.spm"):
+            (folder / name).write_bytes(b"")
+        self.received = []
+
+        def session(path, options, providers):
+            def run(outputs, feeds):
+                if "encoder_hidden_states" not in feeds:
+                    self.received.append("".join(tokens[i] for i in feeds["input_ids"][0][:-1]))
+                    return [feeds["input_ids"]]
+                source = "".join(tokens[i] for i in feeds["encoder_hidden_states"][0][:-1])
+                answer, at = self.TABLE.get(source, source), feeds["input_ids"].shape[1] - 1
+                logits = np.zeros((1, 1, len(vocab)))
+                logits[0, 0, vocab[answer[at]] if at < len(answer) else vocab["</s>"]] = 50
+                return [logits]
+            return SimpleNamespace(run=run)
+        pieces = SimpleNamespace(encode=lambda clause, out_type=str: list(clause), decode="".join)
+        fakes = {"onnxruntime": SimpleNamespace(disable_telemetry_events=lambda: None, InferenceSession=session,
+                                                SessionOptions=SimpleNamespace),
+                 "sentencepiece": SimpleNamespace(SentencePieceProcessor=lambda model_proto: pieces)}
+        for patcher in (patch.dict(sys.modules, fakes), patch.object(generate_ai, "stage"),
+                        patch.object(generate_ai, "translator_assets", return_value=(folder, folder))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_clauses_that_share_a_predicate_are_translated_together(self):
+        # 読点で切ると、主語と述語が別々に訳され、主語が消えたり別の主語が出たりする。
+        self.assertEqual(generate_ai.translate("赤い車が、夜の街を走る"), "a red car driving through the city at night")
+        self.assertEqual(self.received, ["赤い車が、夜の街を走る。"])
+
+    def test_which_commas_keep_a_sentence_together(self):
+        for text, units in self.UNITS:
+            with self.subTest(text):
+                self.received.clear()
+                generate_ai.translate(text)
+                self.assertEqual(self.received, units)
+
+    def test_a_word_written_only_in_kanji_is_sent_without_a_period(self):
+        # 漢字だけの単位は 1 つの語。句点を足すと、翻訳モデルが読みをそのまま英字にすることがある。
+        for text, units in (("雪山", ["雪山"]), ("桜、満月", ["桜", "満月"]), ("雪の山", ["雪の山。"]), ("ズームイン", ["ズームイン。"])):
+            with self.subTest(text):
+                self.received.clear()
+                generate_ai.translate(text)
+                self.assertEqual(self.received, units)
+
+    def test_glossary_and_english_clauses_are_not_sent_to_the_model(self):
+        self.assertEqual(generate_ai.translate("夕暮れ、猫が歩く、cinematic lighting"), "at dusk, The cat walks, cinematic lighting")
+        self.assertEqual(self.received, ["猫が歩く。"])
+        # 助詞で終わる句の次が用語集の語でも、用語集の語は訳に回さない。
+        self.received.clear()
+        self.assertEqual(generate_ai.translate("猫が歩いて、夕暮れ"), "猫が歩いて, at dusk")
+        self.assertEqual(self.received, ["猫が歩いて。"])
+
+    def test_subjects_the_model_invents_are_dropped(self):
+        for text, expected in (("手を振る", "wave"), ("笑顔で手を振る", "wave with a smile"), ("うなずく", "nod"),
+                               ("雪だるま", "a snowman"), ("海辺の灯台", "a lighthouse by the sea. watching it"),
+                               ("猫が歩く", "The cat walks")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+
+    def test_drop_pronoun(self):
+        for text, expected in (("I'm going to show you a cat", "show you a cat"), ("And we will run", "run"),
+                               ("You are walking", "walking"), ("There are two dogs.", "two dogs."),
+                               ("It is raining. I see a dog.", "raining. see a dog."),
+                               ("Ice melts", "Ice melts"), ("Iron gate", "Iron gate"), ("A girl says I love you", "A girl says I love you"),
+                               ("Weather is nice", "Weather is nice"), ("Young man", "Young man"), ("I", "I")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.drop_pronoun(text), expected)
+
+    def test_english_words_lost_in_translation_are_added_back(self):
+        # 翻訳モデルは、日本語にまじった英語の語（作品名、撮り方の語）を落としたり、別の語に変えたりする。
+        self.assertEqual(generate_ai.translate("Studio Ghibli風の草原、風が吹く"), "A meadow, Studio Ghibli style, The wind blows")
+        self.assertEqual(self.received, ["Studio Ghibli styleの草原。", "風が吹く。"])
+        self.assertEqual(generate_ai.translate("cinematic lightingの部屋"), "A room, cinematic lighting")
+        self.assertEqual(generate_ai.translate("4Kの夜景"), "A night view in 4K")  # 訳に残っていれば、足さない
+
+    def test_restore_ascii(self):
+        for source, out, expected in (
+                ("Studio Ghibli styleの草原", "A meadow in the style of Studio Ghibli.", "A meadow in the style of Studio Ghibli."),
+                ("Studio Ghibli styleの草原", "A meadow.", "A meadow, Studio Ghibli style"),
+                ("slow-motionで走る", "Running in slow motion", "Running in slow motion"),  # 空白と - の違いは見ない
+                ("4Kと3Dの映像", "A 4k image", "A 4k image, 3D"),
+                ("16:9 の画面で猫が歩く", "A cat walks", "A cat walks"),              # 数字だけの並びは足さない
+                ("60fpsで滑らかに歩く", "Walk smoothly", "Walk smoothly"),            # 設定の書き方に見える英字は足さない
+                ("少女が歩く fps:60", "A girl walks", "A girl walks"),
+                ("少女が歩く 5 seconds", "A girl walks", "A girl walks"),
+                ("猫が歩く", "The cat walks", "The cat walks")):
+            with self.subTest(source=source, out=out):
+                self.assertEqual(generate_ai.restore_ascii(source, out), expected)
+
+    def test_style_words_are_rewritten_before_translation(self):
+        # 「X風」「X調」のままだと、翻訳モデルが wind（風）と訳したり、落としたりする。
+        for text, unit in (("水彩画風の猫", "水彩画スタイルの猫。"), ("手持ちカメラ風で、街を歩く", "手持ちカメラスタイルで、街を歩く。"),
+                           ("強風の中を歩く", "強風の中を歩く。"), ("季節風が吹く", "季節風が吹く。"), ("色調を変える", "色調を変える。")):
+            with self.subTest(text):
+                self.received.clear()
+                generate_ai.translate(text)
+                self.assertEqual(self.received, [unit])
+        for text, expected in (("浮世絵風", "浮世絵スタイル"), ("パステル調のイラスト", "パステルスタイルのイラスト"),
+                               ("Pixar風", "Pixar style"), ("80s anime 調で", "80s anime styleで"),
+                               ("台風が来る", "台風が来る"), ("そよ風", "そよ風"), ("偏西風に乗る", "偏西風に乗る"), ("体調が悪い", "体調が悪い")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.style_suffix(text), expected)
+
+    def test_long_sentences_are_not_joined_into_one_unit(self):
+        # 読点の多い長い 1 文を全部つなぐと、翻訳モデルが途中の句を落とす。つなぐのは 80 字まで。
+        clause = "あ" * 29 + "て"
+        generate_ai.translate("、".join([clause] * 5))
+        self.assertEqual(self.received, [f"{clause}、{clause}。", f"{clause}、{clause}。", f"{clause}。"])
+        # 1 句が長いだけの指示は、前の版と同じく句ごとに訳す。長さで断るのは、1 句が翻訳モデルの上限を超えるときだけ。
+        self.received.clear()
+        long_clause = "あ" * 200 + "て"
+        generate_ai.translate("、".join([long_clause] * 3))
+        self.assertEqual(self.received, [long_clause + "。"] * 3)
+        with self.assertRaises(ValueError) as caught:
+            generate_ai.translate("あ" * 500)
+        self.assertEqual(str(caught.exception), "日本語の指示を短くしてください。")
 
 
 class BeamSearchTest(unittest.TestCase):
