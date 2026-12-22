@@ -179,8 +179,15 @@ class HurriedExportTests(StudioChatCase):
                 export.assert_called_once_with(False)
                 self.assertEqual(self.changed(),{})
 
+    def test_hurrying_a_save_is_not_read_as_a_speed_request(self):
+        # 保存やエクスポートは、編集のチャットが読む言い方ではないので、今までどおり相談に回す。再生速度は変えない。
+        for text in ("速く保存して","速くエクスポートして","速く書き出しといて"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"^変更できませんでした"):
+                self.sent(text)
+            self.assertEqual(self.studio.movie.clips,(self.start,))
+
     def test_speed_request_without_an_export_word_still_changes_the_speed(self):
-        for text in ("速く","速くして","もっと速く","再生を速く"):
+        for text in ("速く","速くして","もっと速く","再生を速く","速くして書き出して"):
             with self.subTest(text):
                 with patch.object(self.studio,"export") as export:
                     self.assertEqual(self.sent(text),dict(speed=1.25))
