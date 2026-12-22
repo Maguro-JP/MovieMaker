@@ -543,8 +543,8 @@ def edit_movie(movie, row, text):
 _EDGE = re.compile(r"(冒頭|最初|先頭|末尾|最後)(?:の|を|も|んとこ|のとこ|のところ)?(\d+(?:\.\d+)?)秒(?:間|ぶん|分(?!割))?")
 _KANJI_EDGE = re.compile("((?:冒頭|最初|先頭|末尾|最後)の?)([一二三四五六七八九十])(?=秒)")
 # 区間を切り取る言い方。音や字幕が相手のとき（音を消して、字幕を外して）は、切り取りではない。
-_TRIM = re.compile("("+_CUT_VERB+")|[消省][しくいす]|捨て|いら|要ら|不要|飛ば|とばし|スキップ|取り除|除い|抜[いく]|外[しす]|なく[しす]|無く[しす]|詰め|縮め|短く|落と|トリム|トリミング|取って|取っ払|取り去|除去|消去|切除|デリート|cut|けし[てた]|消え|きって|きり(?:とっ|取っ)て|けずっ|とって|はぶい|すてて|使わな|必要な|[な無]し[でに]|いりま|要りま|消そ|取り払|不必要|排除|[バば]っ?[サさ][リり]|から(?:始|スタート)",re.I)
-_OTHER_CLIP = re.compile("(?:最後|最初|先頭|末尾|冒頭|次|前|後ろ|真ん中|それぞれ|各|ほか|他)の?(?:クリップ|カット(?=の))")
+_TRIM = re.compile("("+_CUT_VERB+")|[消省][しくいす]|捨て|いら|要ら|不要|飛ば|とばし|スキップ|取り除|除い|抜[いく]|外[しす]|なく[しす]|無く[しす]|詰め|縮め|短く|落と|トリム|トリミング|取って|取っ払|取り去|除去|消去|切除|デリート|cut|けし[てた]|消え|きって|きり(?:とっ|取っ)て|けずっ|とって|はぶい|すてて|使わな|必要な|[な無]し[でに]|いりま|要りま|消そ|取り払|(?<!区)(?<!横)切[りろれ](?!替|かえ)|削[りろれ]|省略|どけて|どかし|のけて|破棄|没に|なかったこと|不必要|排除|[バば]っ?[サさ][リり]|から(?:始|スタート)",re.I)
+_OTHER_CLIP = re.compile("(?:最後|最初|先頭|末尾|冒頭|次|前|後ろ|真ん中|それぞれ|各|ほか|他)の?(?:クリップ(?=[のをはも、最冒末先])|カット(?=の))")
 _TRIM_OBJECT = re.compile("(?:(音|音声)|字幕|テロップ|声|BGM|音楽|ノイズ|効果|フェード(?:アウト|イン)?|色)(?:を|は|が|も|だけ|全部|全て|すべて)*$",re.I)
 _KEEP = re.compile("(?:の?(?:部分|ところ|区間))?(?:だけ(?:を|に)?(?:残|し|使|切り出|抜き出)|(?:を|は)(?:残|切り出|抜き出))")
 # 同じ意味の言い方を、上の読み方にそろえる。
@@ -553,7 +553,8 @@ _EDGE_WORDS = [(re.compile(pattern),new) for pattern,new in (
     ("(?:始め|はじめ|出だし|(?<!先)(?<!冒)頭)の?(?=[\\d一二三四五六七八九十][\\d.]*秒)","最初の"),
     ("(冒頭|最初|先頭)と(末尾|最後)の?((?:[\\d.]+|[一二三四五六七八九十])秒)",r"\1の\3と\2の\3"),
     ("(?:映像|画面|動画)(?:も|と|や)音声?(?:も|を)?(?="+_CUT_VERB+"|消)",""),
-    ("(?<=て)、?音(?:声)?も(?=消)","、音を"))]
+    ("(?:(?<=て)|(?<=ください))[、。]?音(?:声)?も(?=消)","、音を"),
+    ("クリップ([0-9]+)(?=[のはを、])",r"\1番"))]
 _END_CLIP = re.compile("(?:(最初|先頭)|最後|末尾)のクリップ")
 _SILENCE = re.compile("(?<![一-鿿])(?:音声?)(?:を|は|も|が|だけ|全部|全て|すべて)*(?:消(?!音)|カット|いら(?:ない|ん)|要らない|なくし|無くし)[しくす]?(?:て)?|消音(?:に?して)?|静かにして")
 
@@ -590,7 +591,7 @@ def _edge_range(movie, row, text):
     if len(edges) > 1:
         ends = [edge.start() for edge in edges[1:]]+[len(clean)]
         asks = [clean[edge.end():end] for edge,end in zip(edges,ends)]
-        if all(re.fullmatch("[と、,・やの]*",re.sub(_ROW,"",ask)) or _trims(ask) for ask in asks):
+        if all(re.fullmatch("[と、,・やの]*",re.sub("(?:"+_ROW+")目?","",ask)) or _trims(ask) for ask in asks):
             return text
         raise ValueError("最初や最後の秒の指定は、1 つずつ送ってください。何も変更していません。")
     edge = edges[0]
@@ -598,18 +599,21 @@ def _edge_range(movie, row, text):
         # 番号の無い呼び方は選んでいるクリップと、後ろの番号は秒数の頼みと、取り違える。
         raise ValueError("どのクリップの秒数かを決められません。「3番の最後の2秒を消して」のように、番号を先に書いてください。何も変更していません。")
     at_end = edge[1] in ("末尾","最後")
-    after = "以外|以降|以後|より?(?:後|あと)" if not at_end else "以外|以前|より?(?:前|まえ)"
+    after = "以外|以降|以後|(?:の|より)?(?:後|あと)" if not at_end else "以外|以前|より(?:前|まえ)"
     apart = re.match("(?:"+after+")ろ?(?:から|を|は|の|も|全部|全て|すべて)*",clean[edge.end():])
     if apart and not _trims(clean[edge.end()+apart.end():]):
         raise ValueError("「以外」や「以降」の頼みは読めません。「0秒から3秒の音を消して」のように、変える区間を送ってください。何も変更していません。")
-    if re.match("以外|以降|以後|以前|より|後|あと|前|まえ",clean[edge.end():]) and not apart:
+    if re.match("以外|以降|以後|以前|より|の?(?:後|あと|前|まえ)|を?過ぎ",clean[edge.end():]) and not apart:
         raise ValueError("どこからどこまでかを決められません。「0秒から3秒の音を消して」のように、変える区間を送ってください。何も変更していません。")
     if re.match("[とや]",clean[edge.end():]) and _TRIM.search(clean[edge.end():]):
         return text  # 「冒頭1秒と音を消して」は、区間と音の両方を消す頼み
+    every = "全部|全体|すべて|全クリップ"
+    if re.search("て、?[^て]*(?:"+every+")",clean[edge.end():]) and not re.search(every,clean[:edge.start()]):
+        raise ValueError("最初や最後の秒の指定と、全部のクリップへの頼みは、1 つずつ送ってください。何も変更していません。")
     wanted = without_story(text.replace(edge.group(),"",1))
     plain = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",wanted))
     keeps = apart or _KEEP.match(clean[edge.end():]) and not _TRIM_OBJECT.search(clean[:edge.start()])
-    if not keeps and (not re.sub("(?:"+_ROW+")|[をはのだけ、。]","",plain) or _trims(plain) or re.search("音声?(?:が|も)?[無な]い(?:ので|から|んで)",clean) and _trims(clean)):
+    if not keeps and (not re.sub("(?:"+_ROW+")|[をはのだけ、。]","",plain) or _trims(plain) or re.search("音声?(?:が|も)?(?:(?:入って|出て|鳴って)い?|聞こえ)?[無な]い(?:ので|から|んで)",clean) and _trims(clean)):
         return text
     if re.search("BGM|音楽",plain,re.I):
         raise ValueError("BGM は、秒の範囲を決めて変えられません。BGM と秒の指定は、別々に送ってください。何も変更していません。")
@@ -633,7 +637,9 @@ def _edge_range(movie, row, text):
         else:
             raise ValueError("残す秒の指定と、ほかの頼みは、1 つずつ送ってください。何も変更していません。")
         return (f"{chosen}番の" if chosen else "")+rest if seconds < long else text.replace(edge.group(),"",1)
-    edit_clip(clip,wanted)  # 読めない頼みは、ここで断る
+    changed = edit_clip(clip,wanted)[0]  # 読めない頼みは、ここで断る
+    if "フェード" in clean and replace(changed,fade=clip.fade,join=clip.join) != clip:
+        raise ValueError("フェードと、ほかの頼みは、1 つずつ送ってください。何も変更していません。")
     try:
         edit_clip(clip,clean[:edge.start()])
     except ValueError:
