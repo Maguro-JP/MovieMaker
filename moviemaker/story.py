@@ -21,7 +21,13 @@ CANVASES = {
 FX = ("なし", "雨", "雨と足音", "足音", "波", "風", "鈴")
 MOODS = ("幻想的", "静か", "軽快", "なし")
 ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
+# 1 場面の長さの上限。Wan 2.1 系は 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
+SCENE_LIMITS = {"wan": 5, "vace": 5, "vace_cpu": 5}
 SAMPLE = "雨の降る東京を舞台に、黒猫が路地裏を歩き、最後に少女と出会う30秒のアニメを作って。幻想的な雰囲気で、BGMと効果音も付けて。"
+
+
+def scene_limit(engine):
+    return SCENE_LIMITS.get(engine, 10)
 
 
 @dataclass(frozen=True)
@@ -64,6 +70,15 @@ class Story:
                 raise ValueError(f"場面 {i} の映像、長さ（1〜10秒）、効果音を確認してください。")
             if not isinstance(shot.words, str) or type(shot.take) != int or not 0 <= shot.take <= 9999:
                 raise ValueError("台詞かテイク番号が不正です。")
+
+    def check_lengths(self, selected=None):
+        """作る場面が生成方式の上限を超えていれば断る。以前の脚本を開いて直せるよう、保存と読み込みでは見ない。"""
+        limit = scene_limit(self.engine)
+        over = [str(i+1) for i, shot in enumerate(self.shots)
+                if not shot.source and shot.seconds > limit and selected in (None, i)]
+        if over:
+            raise ValueError(f"場面 {'、'.join(over)} が長すぎます。{ENGINES[self.engine]} の場面は {limit} 秒までです。"
+                             "長さを短くするか、場面を分けてください。")
 
     def save(self, path):
         self.validate()
@@ -177,10 +192,14 @@ def worker(config, check, progress):
                     Path(temp), check, lambda _name, msg: progress(msg), config)
 
 
-def write_plan(brief, seconds, check, progress, count=None):
+def write_plan(brief, seconds, check, progress, count=None, engine="turbo"):
     if not brief.strip():
         raise ValueError("作りたい映像を入力してください。")
-    count = count or min(30, seconds, max(2, round(seconds / 5)))
+    if count is None:
+        limit = scene_limit(engine)
+        if seconds > 30*limit:
+            raise ValueError(f"{ENGINES[engine]} の短編は {30*limit} 秒までです（{limit} 秒 × 30 場面）。長さを短くしてください。")
+        count = min(30, seconds, max(2, round(seconds / 5), -(-seconds // limit)))
     with tempfile.TemporaryDirectory() as temp:
         output = Path(temp) / "scenario.txt"
         worker(dict(task="scenario", brief=brief, count=count, output=str(output)), check, progress)
@@ -248,6 +267,7 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     story.validate()
     if not story.shots:
         raise ValueError("場面を追加してください。")
+    story.check_lengths(selected)
     folder = Path(folder).resolve()
     assets = folder/"素材"
     assets.mkdir(exist_ok=True, parents=True)

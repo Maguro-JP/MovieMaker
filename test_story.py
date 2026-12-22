@@ -10,7 +10,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
     from moviemaker.story import (ENGINES, Story, Shot, SAMPLE, parse_plan, direction, duration, visual,
-                                  visual_path, produce)
+                                  visual_path, produce, write_plan)
+    from moviemaker.chat import story_command
     from moviemaker.story_view import StoryView
     from moviemaker.desktop import Editor, create_application
     from PySide6.QtCore import QSettings
@@ -226,5 +227,76 @@ class StoryTest(unittest.TestCase):
         with patch("moviemaker.story_view.QFileDialog.getOpenFileName", return_value=(str(video), "")):
             d.pick()
         self.assertEqual(d.sources[0], (str(video), 0))
+
+
+    def test_wan_scene_over_five_seconds_is_refused_before_work(self):
+        """81 コマ（16 fps で 5 秒分）を超える場面は、引き伸ばさずに断る。"""
+        (self.folder/"資料.png").write_bytes(b"ref")
+        shots = (Shot("歩く"), Shot("走る", seconds=6), Shot("跳ぶ", seconds=10))
+        started = AssertionError("生成が始まりました")
+        for engine in ("wan", "vace", "vace_cpu"):
+            with self.subTest(engine=engine), patch("moviemaker.story.generate", side_effect=started) as gen:
+                story = Story("旅", shots, engine=engine, reference=str(self.folder/"資料.png"))
+                with self.assertRaisesRegex(ValueError, "場面 2、3 .*5 秒まで"):
+                    produce(story, self.folder/"out", lambda: None, lambda _: None)
+                with self.assertRaisesRegex(ValueError, "場面 2 .*5 秒まで"):
+                    produce(story, self.folder/"out", lambda: None, lambda _: None, selected=1)
+                gen.assert_not_called()
+                # 以前に保存した長い場面の脚本は、直せるように開ける
+                path = self.folder/f"{engine}.story.json"
+                story.save(path)
+                self.assertEqual(Story.load(path), story)
+
+    def test_scene_length_limit_keeps_allowed_scenes(self):
+        source = self.folder/"素材.mp4"
+        source.write_bytes(b"fixture")
+        def generate(req, filename, check, stage):
+            Path(filename).write_bytes(b"fixture")
+        with patch("moviemaker.story.generate", generate), patch("moviemaker.story.require_decodable_video"), \
+                patch("moviemaker.story.source_codec", return_value="h264"):
+            for engine, shot in (("wan", Shot("歩く")), ("turbo", Shot("歩く", seconds=10)),
+                                 ("standard", Shot("歩く", seconds=10)),
+                                 ("wan", Shot("歩く", seconds=10, source=str(source)))):
+                with self.subTest(engine=engine, seconds=shot.seconds):
+                    # 長い場面がほかにあっても、選んだ場面だけを作れる
+                    story = Story("旅", (shot, Shot("走る", seconds=8)), engine=engine)
+                    self.assertTrue(produce(story, self.folder, lambda: None, lambda _: None, selected=0).is_file())
+
+    def test_plan_splits_scenes_to_fit_engine(self):
+        def worker(config, check, progress):
+            Path(config["output"]).write_text("港を船が進む | 朝です", encoding="utf8")
+        with patch("moviemaker.story.worker", side_effect=worker) as run:
+            def lengths(seconds, engine):
+                return [s.seconds for s in write_plan("港を船が進む", seconds, lambda: None, lambda _: None, engine=engine)]
+            for seconds in range(3, 151):
+                plan = lengths(seconds, "wan")
+                self.assertEqual((sum(plan), max(plan) <= 5, len(plan) <= 30), (seconds, True, True))
+            self.assertEqual(lengths(12, "turbo"), [6, 6])
+            run.reset_mock()
+            with self.assertRaisesRegex(ValueError, "150 秒まで"):
+                lengths(151, "wan")
+            run.assert_not_called()
+
+    def test_view_limits_scene_length_by_engine(self):
+        w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(w.close)
+        d = StoryView(w)
+        d.set_rows([Shot("沖縄"), Shot("東京", seconds=8), Shot("京都", seconds=8, source="a.mp4")], refresh=False)
+        def limits():
+            return [d.table.cellWidget(i, 3).maximum() for i in range(3)]
+        self.assertEqual(limits(), [10, 10, 10])
+        d.engine.setCurrentText(ENGINES["wan"])
+        # 入力済みの秒数は、黙って縮めない
+        self.assertEqual(limits(), [5, 8, 10])
+        self.assertEqual([s.seconds for s in d.snapshot().shots], [5, 8, 8])
+        with self.assertRaisesRegex(ValueError, "1〜5"):
+            story_command(d, "1場面目を6秒")
+        with patch.object(d, "refresh_boards"), patch("moviemaker.story_view.source_codec", return_value="h264"), \
+                patch("moviemaker.story_view.QFileDialog.getOpenFileName", return_value=("b.mp4", "")):
+            d.table.setCurrentCell(0, 1)
+            d.pick()
+        self.assertEqual(limits(), [10, 8, 10])
+        d.engine.setCurrentText(ENGINES["turbo"])
+        self.assertEqual(limits(), [10, 10, 10])
         d.saved = d.snapshot()
         d.reject()

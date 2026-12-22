@@ -16,7 +16,7 @@ from .cutting import JOINS, SIZES, Movie
 from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
-from .story import CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, direction, duration, produce, visual_path, write_plan
+from .story import CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, direction, duration, produce, scene_limit, visual_path, write_plan
 
 
 class ProductionJob(QThread):
@@ -212,11 +212,19 @@ class StoryView(QDialog):
         self.seed.valueChanged.connect(self.invalidate)
         self.engine.currentIndexChanged.connect(self.invalidate)
         self.engine.currentIndexChanged.connect(self.reference_info)
+        self.engine.currentIndexChanged.connect(self.limit_lengths)
         self.reference_info()
         self.engine.currentIndexChanged.connect(self.drawing_info)
         self.canvas.currentIndexChanged.connect(self.drawing_info)
         self.drawing_info()
         self.saved = self.snapshot()
+
+    def limit_lengths(self, *_):
+        """長さの欄の上限を生成方式に合わせる。入力済みの長い秒数は黙って縮めず、書き出すときに断る。"""
+        limit = scene_limit(list(ENGINES)[self.engine.currentIndex()])
+        for i, (source, _) in enumerate(self.sources):
+            box = self.table.cellWidget(i, 3)
+            box.setMaximum(10 if source else max(limit, box.value()))
 
     def reference_info(self, *_):
         active = self.engine.currentText() in (ENGINES["vace"], ENGINES["vace_cpu"])
@@ -913,6 +921,7 @@ class StoryView(QDialog):
             i = item.row()
             if self.sources[i][0]:
                 self.sources[i] = ("", 0)
+                self.limit_lengths()
                 self.status.setText("映像指示の変更に伴い、この場面を AI 生成に切り替えました。元のファイルは残ります。")
             self.table.cellWidget(i, 0).setText("未生成")
 
@@ -946,6 +955,7 @@ class StoryView(QDialog):
         self.table.blockSignals(False)
         if shots:
             self.table.setCurrentCell(min(current, len(shots)-1), 1)
+        self.limit_lengths()
         self.update_summary()
         if refresh:
             self.refresh_boards()
@@ -984,6 +994,7 @@ class StoryView(QDialog):
                     self.status.setText(str(exc))
                     return
                 self.sources[i] = (path, 0)
+                self.limit_lengths()
                 self.refresh_boards()
 
     def location(self, i):
@@ -1090,6 +1101,7 @@ class StoryView(QDialog):
     def plan(self, auto=False):
         brief = self.brief.toPlainText().strip()
         seconds = self.duration.value()
+        engine = list(ENGINES)[self.engine.currentIndex()]
         if not brief:
             self.status.setText("制作依頼を入力してください。")
             return
@@ -1113,7 +1125,7 @@ class StoryView(QDialog):
             self.status.setText("脚本案を作成しました。各場面の指示や台詞を確認してください。")
             if auto:
                 self.start_render()
-        self.run(lambda job: write_plan(brief, seconds, job.check, job.message.emit), finish)
+        self.run(lambda job: write_plan(brief, seconds, job.check, job.message.emit, engine=engine), finish)
 
     def revise(self):
         i = self.table.currentRow()
