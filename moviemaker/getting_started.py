@@ -36,6 +36,8 @@ SETUP_LATER = ("AI の準備がまだのため、作成していません。"
                "ヘルプメニューの「はじめに・使い方…」から、いつでも準備を始められます。")
 SETUP_UNFINISHED = ("AI の準備が終わらなかったため、作成していません。"
                     "もう一度作成すると、入れ終わった部品を使い回して準備の続きから始められます。")
+# 作成の流れから開いた準備の画面で、成功の文の最後に足す 1 文（作成は、画面を閉じたあとに始まる）
+CONTINUE_NOTE = "「閉じる」を押すと、続きから作成します。"
 
 
 def torch_build(python):
@@ -50,7 +52,9 @@ def torch_build(python):
         folders = [Path(spec.origin).parent] if spec and spec.origin else []
     else:
         env = python.parent.parent  # Scripts/python.exe・bin/python の 2 つ上が環境のフォルダー
-        sites = [env / "Lib" / "site-packages", *sorted(env.glob("lib/python3*/site-packages"))]
+        # Windows に普通に入れた Python は、python.exe の隣に Lib がある
+        sites = [env / "Lib" / "site-packages", *sorted(env.glob("lib/python3*/site-packages")),
+                 python.parent / "Lib" / "site-packages"]
         folders = [site / "torch" for site in sites]
     for folder in folders:
         try:
@@ -71,7 +75,8 @@ def ai_state():
     from . import ai_movie
     configured = os.environ.get("MOVIEMAKER_AI_PYTHON")
     if configured and not Path(configured).is_file():
-        return "", f"MOVIEMAKER_AI_PYTHON に指定した Python が見つかりません（{configured}）。"
+        return "", (f"MOVIEMAKER_AI_PYTHON に指定した Python が見つかりません（{configured}）。"
+                    "環境変数 MOVIEMAKER_AI_PYTHON を正しい場所に直すか、外してから、MovieMaker を開き直してください。")
     if not configured:
         python, kind = ai_movie.managed_python()
         if python:
@@ -99,15 +104,18 @@ def gpu_ready():
 
 
 def needs_setup():
-    """AI 用の環境がまだ無く、アプリの中で準備を始められる所か。"""
+    """AI 用の環境がまだ無く、アプリの中で準備を始めれば使えるようになる所か。"""
     from . import gpu_setup
+    if os.environ.get("MOVIEMAKER_AI_PYTHON"):
+        # 自分で指定した Python が先に使われる。準備で作る環境は使われないので、準備を勧めても直らない
+        return False
     return not ai_state()[0] and gpu_setup.available()
 
 
 def offer_setup(parent, proceed, declined):
     """AI 用の環境が無いまま AI の処理を頼まれたときに、準備を今から始めるかを聞く。
 
-    準備が成功で終わったら proceed() を呼ぶ。断ったとき・準備が終わらなかったときは、
+    準備が成功で終わり、準備の画面が閉じたら proceed() を呼ぶ。断ったとき・準備が終わらなかったときは、
     理由の文を付けて declined(文) を呼ぶ。聞く窓も準備の画面も処理を止めない（open で出す）。
     """
     from . import gpu_setup
@@ -116,7 +124,8 @@ def offer_setup(parent, proceed, declined):
     box.setWindowTitle("AI の準備  |  MovieMaker")
     box.setText("AI の準備がまだです。今から準備を始めますか?")
     box.setInformativeText("この機能は、AI を動かす部品が要ります。準備は初回だけで、回線によって 10〜30 分かかります。"
-                           "NVIDIA の GPU が無い PC でも準備できます。準備が終わると、続きから作成します。")
+                           "NVIDIA の GPU が無い PC でも準備できます。"
+                           "準備が終わったあと、準備の画面を閉じると、続きから作成します。")
     start = box.addButton("準備を始める", QMessageBox.ButtonRole.AcceptRole)
     box.addButton("あとで", QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(start)
@@ -125,7 +134,7 @@ def offer_setup(parent, proceed, declined):
         if box.clickedButton() is not start:
             declined(SETUP_LATER)
             return
-        dialog = gpu_setup.GpuSetupDialog(parent)
+        dialog = gpu_setup.GpuSetupDialog(parent, done_note=CONTINUE_NOTE)
         box.setup_dialog = dialog  # 準備の画面を、閉じるまで手放さない
 
         def finished(_result):

@@ -142,9 +142,9 @@ class AiEnvironmentTest(unittest.TestCase):
     def custom(self, layout, cuda):
         """自分で用意した Python の形。PyTorch は、版の印（version.py）だけを置く。"""
         base = Path(tempfile.mkdtemp(dir=self.root))
-        python = base / ("Scripts/python.exe" if layout == "windows" else "bin/python")
-        site = base / ("Lib/site-packages" if layout == "windows" else "lib/python3.12/site-packages")
-        python.parent.mkdir(parents=True)
+        python = base / {"windows": "Scripts/python.exe", "windows-install": "python.exe"}.get(layout, "bin/python")
+        site = base / ("lib/python3.12/site-packages" if layout == "posix" else "Lib/site-packages")
+        python.parent.mkdir(parents=True, exist_ok=True)
         python.write_bytes(b"")
         (site / "torch").mkdir(parents=True)
         (site / "torch" / "version.py").write_text(
@@ -191,7 +191,7 @@ class AiEnvironmentTest(unittest.TestCase):
         self.assertIn("CPU 用", detail)
 
     def test_configured_python_with_cpu_torch_is_reported_as_cpu(self):
-        for layout in ("windows", "posix"):
+        for layout in ("windows", "windows-install", "posix"):
             with self.subTest(layout=layout), \
                  mock.patch.dict(os.environ, {"MOVIEMAKER_AI_PYTHON": self.custom(layout, "None")}):
                 self.assertEqual(getting_started.torch_build(os.environ["MOVIEMAKER_AI_PYTHON"]), "cpu")
@@ -201,7 +201,7 @@ class AiEnvironmentTest(unittest.TestCase):
                 self.assertEqual(getting_started.ai_state()[0], "cpu")
 
     def test_configured_python_with_cuda_torch_is_ready_for_video_models(self):
-        for layout in ("windows", "posix"):
+        for layout in ("windows", "windows-install", "posix"):
             with self.subTest(layout=layout), \
                  mock.patch.dict(os.environ, {"MOVIEMAKER_AI_PYTHON": self.custom(layout, "'12.8'")}):
                 self.assertEqual(getting_started.torch_build(os.environ["MOVIEMAKER_AI_PYTHON"]), "cuda")
@@ -221,9 +221,12 @@ class SetupOfferTest(unittest.TestCase):
     def offer(self, click, result="ok", state=("gpu", "準備済みです（GPU 用）。")):
         events = []
 
+        self.options = options = []
+
         class FakeDialog(QDialog):
-            def __init__(self, parent=None):
+            def __init__(self, parent=None, **more):
                 super().__init__(parent)
+                options.append(more)
                 self.result = result
 
             def open(self):
@@ -235,6 +238,7 @@ class SetupOfferTest(unittest.TestCase):
             box = getting_started.offer_setup(None, lambda: events.append("proceed"), events.append)
             self.assertEqual(events, [])  # 聞いただけでは、準備も作成も始めない
             self.assertIn("今から準備を始めますか", box.text())
+            self.informative = box.informativeText()
             next(b for b in box.buttons() if b.text() == click).click()
             APP.processEvents()
         return events
@@ -256,9 +260,81 @@ class SetupOfferTest(unittest.TestCase):
         for state, available, expected in ((("", "x"), True, True), (("cpu", "x"), True, False),
                                            (("gpu", "x"), True, False), (("", "x"), False, False)):
             with self.subTest(state=state, available=available), \
+                 mock.patch.dict(os.environ), \
                  mock.patch.object(getting_started, "ai_state", return_value=state), \
                  mock.patch.object(gpu_setup, "available", return_value=available):
+                os.environ.pop("MOVIEMAKER_AI_PYTHON", None)
                 self.assertEqual(getting_started.needs_setup(), expected)
+
+    def test_setup_is_not_offered_when_the_python_is_configured_by_hand(self):
+        """MOVIEMAKER_AI_PYTHON が先に使われるので、準備をしても直らない。勧めずに、指定の誤りを伝える。"""
+        missing = str(Path(tempfile.gettempdir()) / "missing-python")
+        with mock.patch.dict(os.environ, {"MOVIEMAKER_AI_PYTHON": missing}), \
+             mock.patch.object(gpu_setup, "available", return_value=True):
+            self.assertFalse(getting_started.needs_setup())
+            kind, detail = getting_started.ai_state()
+        self.assertEqual(kind, "")
+        self.assertIn("MOVIEMAKER_AI_PYTHON", detail)
+        self.assertIn(missing, detail)
+        self.assertIn("環境変数", detail)
+        self.assertRegex(detail, "直すか、.*外して")  # 次にすることまで書く
+
+    def test_offer_from_the_creation_flow_says_closing_the_setup_screen_continues(self):
+        self.assertEqual(self.offer("準備を始める"), ["setup", "proceed"])
+        self.assertEqual(self.options, [dict(done_note=getting_started.CONTINUE_NOTE)])
+        self.assertIn("「閉じる」を押すと、続きから作成します。", getting_started.CONTINUE_NOTE)
+        self.assertIn("準備の画面を閉じると、続きから作成します。", self.informative)
+        self.assertNotIn("準備が終わると、続きから作成します", self.informative)
+
+    def test_setup_opened_from_getting_started_has_no_continue_note(self):
+        with mock.patch.object(gpu_setup, "GpuSetupDialog") as dialog:
+            view = getting_started.GettingStarted()
+            view.run_setup()
+        dialog.assert_called_once_with(view)
+
+    def test_escape_during_the_setup_does_not_let_a_second_setup_start(self):
+        """Esc で閉じても、準備が止まり切るまでは「終わらなかった」と知らせない（次の準備と重ならない）。"""
+        import threading
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        started, released = threading.Event(), threading.Event()
+        self.addCleanup(released.set)
+        calls, dialogs, events = [], [], []
+
+        class Runner:
+            def __call__(self, command, on_line):
+                calls.append(command)
+                if command[0] == "nvidia-smi":  # 最初の手順で止まったままにする
+                    started.set()
+                    released.wait(10)
+                return 0
+
+            def cancel(self):
+                released.set()
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        real = gpu_setup.GpuSetupDialog
+
+        def make(parent, **options):
+            setup = gpu_setup.GpuSetup(temp.name, Path(temp.name) / "requirements-ai.txt", runner=Runner(),
+                                       windows=True)
+            dialogs.append(real(parent, setup=setup, **options))
+            return dialogs[-1]
+        with mock.patch.object(gpu_setup, "GpuSetupDialog", make), \
+             mock.patch.object(getting_started, "ai_state", return_value=("", getting_started.NOT_READY)), \
+             mock.patch("moviemaker.debuglog.write"):
+            box = getting_started.offer_setup(None, lambda: events.append("proceed"),
+                                              lambda text: events.append((text, dialogs[0].running())))
+            next(b for b in box.buttons() if b.text() == "準備を始める").click()
+            APP.processEvents()
+            self.assertTrue(started.wait(10))
+            QTest.keyClick(dialogs[0], Qt.Key.Key_Escape)
+            self.assertEqual(events, [])
+            dialogs[0].thread.wait(10000)
+            APP.processEvents()
+        self.assertEqual(events, [(getting_started.SETUP_UNFINISHED, False)])
+        self.assertEqual(len(calls), 1)
 
 
 class SetupOfferInEditorTest(unittest.TestCase):

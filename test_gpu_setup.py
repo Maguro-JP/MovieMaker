@@ -179,6 +179,103 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertEqual(self.make(runner).run(), "torch")
         self.assertFalse((self.root / "cpu-1.4" / "ready").exists())
 
+    def test_gpu_that_pytorch_cannot_use_falls_back_to_the_cpu_environment(self):
+        """NVIDIA の GPU はあるが PyTorch から使えない PC では、止まらずに CPU 用の環境まで作る。"""
+        runner = FakeRunner(fail=("is_available",))
+        setup = self.make(runner)
+        steps, modes, lines = [], [], []
+        self.assertEqual(setup.run(on_step=steps.append, on_line=lines.append, on_mode=modes.append), "ok")
+        self.assertEqual(modes, ["gpu", "cpu"])
+        self.assertEqual(steps, [0, 1, 2, 3, 4, 5, 2, 3, 4, 5])  # Python の用意までは使い回し、環境づくりからやり直す
+        gpu = str(self.root / "gpu-1.4" / "Scripts" / "python.exe")
+        cpu = str(self.root / "cpu-1.4" / "Scripts" / "python.exe")
+        self.assertEqual([c[:3] for c in runner.calls], [
+            ["nvidia-smi", "-L"],
+            ["py", "-3.12", "-c"],
+            ["py", "-3.12", "-m"],
+            [gpu, "-m", "pip"],
+            [gpu, "-m", "pip"],
+            [gpu, "-c", gpu_setup.CHECK],
+            ["py", "-3.12", "-m"],
+            [cpu, "-m", "pip"],
+            [cpu, "-m", "pip"],
+            [cpu, "-c", gpu_setup.CPU_CHECK],
+        ])
+        self.assertEqual(runner.calls[6][-1], str(self.root / "cpu-1.4"))
+        self.assertIn("https://download.pytorch.org/whl/cpu", runner.calls[7])
+        self.assertEqual((setup.mode, setup.fallback), ("cpu", True))
+        self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+        self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
+        self.assertTrue(any("PyTorch から使えませんでした" in text and "CPU 用の環境を作ります" in text for text in lines))
+        self.assertEqual(lines[-1], gpu_setup.done_text("cpu", True))
+
+    def test_fallback_reuses_the_uv_python(self):
+        fetched = []
+
+        def fetch(*args):
+            fetched.append(args[0])
+            fake_fetch(*args)
+        runner = FakeRunner(fail=("py -3.12 -c", "is_available"))
+        self.assertEqual(self.make(runner, fetch=fetch).run(), "ok")
+        self.assertEqual(len(fetched), 1)
+        venvs = [c for c in runner.calls if "venv" in c]
+        self.assertEqual([c[-1] for c in venvs], [str(self.root / "gpu-1.4"), str(self.root / "cpu-1.4")])
+        self.assertTrue(all(c[0] == str(self.root / "uv" / "uv.exe") for c in venvs))
+
+    def test_failures_before_the_gpu_check_do_not_fall_back(self):
+        for needle, key in (("-m venv", "venv"), ("cu128", "torch"), ("-r ", "libs")):
+            with self.subTest(key=key):
+                runner = FakeRunner(fail=(needle,))
+                setup = self.make(runner)
+                modes = []
+                self.assertEqual(setup.run(on_mode=modes.append), key)
+                self.assertEqual(modes, ["gpu"])
+                self.assertFalse(setup.fallback)
+                self.assertFalse(any("cpu-1.4" in " ".join(c) for c in runner.calls))
+
+    def test_cancel_during_the_gpu_check_does_not_fall_back(self):
+        holder = {}
+
+        def on_call(command):
+            if "is_available" in " ".join(command):
+                holder["setup"].cancel()
+        runner = FakeRunner(fail=("is_available",), on_call=on_call)
+        setup = holder["setup"] = self.make(runner)
+        self.assertEqual(setup.run(), "cancelled")
+        self.assertFalse(any("cpu-1.4" in " ".join(c) for c in runner.calls))
+        self.assertFalse((self.root / "cpu-1.4").exists())
+
+    def test_fallback_failure_stops_at_its_step_and_says_why_the_cpu_build_was_made(self):
+        runner = FakeRunner(fail=("is_available", "whl/cpu"))
+        setup = self.make(runner)
+        self.assertEqual(setup.run(), "torch")
+        self.assertEqual((setup.mode, setup.fallback), ("cpu", True))
+        self.assertFalse((self.root / "cpu-1.4" / "ready").exists())
+        self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
+        text = gpu_setup.failure_text("torch", "cpu", True)
+        self.assertIn("PyTorch から使えなかった", text)
+        self.assertIn("PyTorch（CPU 版）を入れられませんでした", text)
+        self.assertIn("次にすること: ", text)
+        self.assertEqual(gpu_setup.failure_text("cancelled", "cpu", True), gpu_setup.failure_text("cancelled"))
+
+    def test_rerun_after_the_driver_is_fixed_builds_the_gpu_environment(self):
+        self.assertEqual(self.make(FakeRunner(fail=("is_available",))).run(), "ok")
+        setup = self.make(FakeRunner())
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual((setup.mode, setup.fallback), ("gpu", False))
+        self.assertTrue((self.root / "gpu-1.4" / "ready").is_file())
+
+    def test_done_text_after_fallback_says_what_happened_and_what_to_do(self):
+        text = gpu_setup.done_text("cpu", True)
+        self.assertIn("NVIDIA の GPU は見つかりましたが、PyTorch から使えませんでした", text)  # 何が起きたか
+        self.assertRegex(text, r"ドライバーを.+「AI の準備」をやり直すと、.*動画モデルも使えるようになります")  # 次にすること
+        self.assertIn("Wan", text)
+        self.assertIn("LTX", text)
+        self.assertIn("立ち絵の待機・AI 作画・相談が使えます", text)  # 今使える物
+        self.assertEqual(gpu_setup.done_text("cpu"), gpu_setup.DONE["cpu"])
+        self.assertEqual(gpu_setup.done_text("gpu"), gpu_setup.DONE["gpu"])
+        self.assertNotIn("PyTorch から使えません", gpu_setup.DONE["cpu"])
+
     def test_cpu_failure_text_does_not_blame_the_gpu_driver(self):
         for key in ("torch", "check"):
             with self.subTest(key=key):
@@ -336,6 +433,104 @@ class GpuSetupDialogTest(unittest.TestCase):
         self.assertEqual(dialog.result, "cancelled")
         self.assertIn("中止しました", dialog.message.text())
         self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
+
+    def blocking_dialog(self, **options):
+        """PyTorch を入れている途中で止まったままの準備の画面。中止されると先へ進む。"""
+        import threading
+        started, released = threading.Event(), threading.Event()
+
+        class Blocking(FakeRunner):
+            def __call__(self, command, on_line):
+                if "cu128" in " ".join(command):
+                    started.set()
+                    released.wait(10)
+                    return -1
+                return super().__call__(command, on_line)
+
+            def cancel(self):
+                super().cancel()
+                released.set()
+        runner = Blocking()
+        dialog = gpu_setup.GpuSetupDialog(setup=gpu_setup.GpuSetup(self.root, self.req, runner=runner,
+                                                                   fetch=fake_fetch, windows=True),
+                                          autostart=False, **options)
+        self.addCleanup(released.set)
+        dialog.start()
+        self.assertTrue(started.wait(10))
+        return dialog, runner
+
+    def test_escape_while_running_cancels_before_closing(self):
+        """Esc で閉じても、準備を裏に残さない（残すと、次の準備が同じ環境に対して同時に動く）。"""
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        dialog, runner = self.blocking_dialog()
+        closed = []
+        dialog.finished.connect(lambda _code: closed.append(dialog.running()))
+        dialog.show()
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        self.assertEqual(closed, [])  # 動いている間は、閉じたことにしない
+        self.assertTrue(dialog.isVisible())
+        self.assertTrue(runner.cancelled)
+        dialog.start()  # 止まり切る前にもう一度始めようとしても、2 本目は動かない
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertEqual(closed, [False])  # 閉じたと知らせるのは、準備が止まり切ったあと
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(dialog.result, "cancelled")
+        self.assertEqual(sum(c[0] == "nvidia-smi" for c in runner.calls), 1)
+
+    def test_escape_after_the_setup_ended_closes_at_once(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        dialog = self.run_dialog(FakeRunner())
+        closed = []
+        dialog.finished.connect(closed.append)
+        dialog.show()
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        self.assertEqual(len(closed), 1)
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(dialog.result, "ok")
+
+    def test_done_note_is_added_only_to_the_success_message(self):
+        note = "「閉じる」を押すと、続きから作成します。"
+
+        def run(runner, **options):
+            setup = gpu_setup.GpuSetup(self.root, self.req, runner=runner, fetch=fake_fetch, windows=True)
+            dialog = gpu_setup.GpuSetupDialog(setup=setup, autostart=False, **options)
+            dialog.start()
+            dialog.thread.wait(10000)
+            APP.processEvents()
+            return dialog.message.text()
+        self.assertTrue(run(FakeRunner(), done_note=note).endswith(note))
+        self.assertIn(gpu_setup.DONE["gpu"], run(FakeRunner(), done_note=note))
+        self.assertNotIn(note, run(FakeRunner(fail=("cu128",)), done_note=note))
+        self.assertEqual(run(FakeRunner()), gpu_setup.DONE["gpu"])
+
+    def test_gpu_that_pytorch_cannot_use_ends_with_the_cpu_message(self):
+        dialog = self.run_dialog(FakeRunner(fail=("is_available",)))
+        self.assertEqual(dialog.result, "ok")
+        self.assertEqual([m.text() for m in dialog.marks], ["✓"] * len(gpu_setup.STEPS))
+        self.assertIn("CPU 版", dialog.names[3].text())
+        self.assertEqual(dialog.message.text(), gpu_setup.done_text("cpu", True))
+        self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+
+    def test_failure_after_fallback_says_why_the_cpu_build_was_made(self):
+        dialog = self.run_dialog(FakeRunner(fail=("is_available", "whl/cpu")))
+        self.assertEqual(dialog.result, "torch")
+        self.assertIn("PyTorch から使えなかった", dialog.message.text())
+        self.assertIn("PyTorch（CPU 版）を入れられませんでした", dialog.message.text())
+        self.assertEqual([m.text() for m in dialog.marks], ["✓", "✓", "✓", "×", "○", "○"])
+
+    def test_marks_are_cleared_when_the_steps_go_back_for_the_cpu_build(self):
+        dialog = gpu_setup.GpuSetupDialog(autostart=False)
+        for index in range(len(gpu_setup.STEPS)):
+            dialog._on_step(index)
+        dialog._on_mode("cpu")
+        dialog._on_step(2)
+        self.assertEqual([m.text() for m in dialog.marks], ["✓", "✓", "▶", "○", "○", "○"])
+        self.assertEqual([b.value() for b in dialog.bars[2:]], [0, 0, 0, 0])
+        dialog._on_step(3)
+        self.assertEqual([m.text() for m in dialog.marks], ["✓", "✓", "✓", "▶", "○", "○"])
 
     def test_getting_started_no_longer_opens_external_window(self):
         source = (Path(__file__).parent / "moviemaker" / "getting_started.py").read_text(encoding="utf-8")
