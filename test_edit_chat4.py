@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from PySide6.QtCore import QSettings
 from moviemaker.chat import studio_command
-from moviemaker.chat_commands import edit_movie
+from moviemaker.chat_commands import edit_movie, is_edit_request
 from moviemaker.cutting import Movie, Clip
 from moviemaker.desktop import create_application, Editor
 from moviemaker.studio import Studio
@@ -289,6 +289,20 @@ class NamedCaptionTests(unittest.TestCase):
             edit_movie(movie,0,"「海」をやめて「夜」にして")
         # 別の文にする頼みが続かなければ、今までどおり消す。
         self.assertEqual(captions(edit_movie(movie,0,"「朝」をやめて")[0]),["","昼","朝の散歩"])
+
+
+class EntryMusicTests(unittest.TestCase):
+    def test_asking_to_stop_the_music_is_an_edit_of_the_last_video(self):
+        # 編集画面は「音楽を止めて」を BGM を外す頼みとして読むので、入口のチャットも編集に回す。
+        for text in ("音楽を止めて","BGMを止めて","音楽止めて","BGMを止めてください","bgmを止めて","音楽を止めて、明るく"):
+            with self.subTest(text):
+                self.assertTrue(is_edit_request(text))
+
+    def test_scene_that_tells_of_stopping_something_is_still_a_new_video(self):
+        for text in ("音楽を止めて振り返るDJ","音楽を止めて踊る人","BGMを止めて走る","音楽が止まる部屋","車を止めて","足を止めて空を見上げる人",
+                     "音楽を受け止めて","受け止めて","動画を止めて","再生を止めて","音を止めて","倍速で走る車を止めて"):
+            with self.subTest(text):
+                self.assertFalse(is_edit_request(text))
 
 
 if __name__ == "__main__":
