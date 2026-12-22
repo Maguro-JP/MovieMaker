@@ -35,7 +35,8 @@ class TilingChoiceTest(unittest.TestCase):
 
     def infer_with(self, vae_config):
         calls = []
-        vae = SimpleNamespace(config=vae_config, enable_tiling=lambda: calls.append("tiling"))
+        vae = SimpleNamespace(config=vae_config, enable_tiling=lambda: calls.append("tiling"),
+                              decode=lambda *args, **kwargs: None)
 
         class Vae:
             @classmethod

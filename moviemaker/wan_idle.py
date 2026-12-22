@@ -38,16 +38,121 @@ def sample(pipe, image, prompt, count, seed, stage):
     return frames
 
 
-def enable_tiling(vae):
-    """Wan 用の VAE（AutoencoderKLWan）をタイルに分けて処理させ、メモリーを節約する。分けると落ちる VAE では何もしない。
+# Wan 2.2 用の VAE の decode を分ける区画の、一辺の上限（潜在のマスの数。1 マスは 16 画素）。
+# decode が使うメモリーは区画の広さに比例するので、メモリー不足のときは、次に小さい値でやり直す。
+TILE_LIMITS = (24, 16, 12)
+# 隣り合う区画を重ねる幅（潜在のマスの数）。重なりの中で線形に混ぜて、境目に段差を残さない。
+TILE_OVERLAP = 4
+RETRY = "GPU のメモリーが足りないため、映像を小さい区画に分けてやり直しています。"
+
+
+def tile_spans(length, limit, overlap=TILE_OVERLAP):
+    """長さ length を、一辺が limit 以下で、隣と overlap 以上重なる、同じ大きさの区画に分ける。(始まり, 終わり) を並べて返す。"""
+    if length <= limit:
+        return [(0, length)]
+    count = -(-(length - overlap) // (limit - overlap))
+    # 端に細い区画を残さないように、必要な数の区画で、全体を均等に覆う。
+    side = -(-(length + (count - 1) * overlap) // count)
+    starts = [index * (length - side) // (count - 1) for index in range(count)]
+    return [(start, start + side) for start in starts]
+
+
+def tile_weight(spans, index, scale):
+    """区画 index の画素ごとの重み（1 方向）。隣の区画と重なる所は、端へ向かって線形に下げる。"""
+    import torch
+    start, end = spans[index]
+    weight = torch.ones((end - start) * scale)
+    if index:
+        width = (spans[index - 1][1] - start) * scale
+        weight[:width] *= torch.arange(1, width + 1) / (width + 1)
+    if index + 1 < len(spans):
+        width = (end - spans[index + 1][0]) * scale
+        weight[-width:] *= torch.arange(width, 0, -1) / (width + 1)
+    return weight
+
+
+def decode_in_tiles(decode, latents, limit):
+    """潜在を重なりのある区画に分け、区画ごとに decode して、重なりを線形に混ぜた映像を返す。
+
+    GPU に同時に載るのは 1 区画ぶんなので、最大のメモリーは、映像の寸法ではなく区画の広さで決まる。
+    混ぜた結果は CPU に置く。パイプラインは、このあとコマを CPU で画像にする。
+    """
+    import torch
+    rows = tile_spans(latents.shape[-2], limit)
+    columns = tile_spans(latents.shape[-1], limit)
+    if len(rows) == len(columns) == 1:
+        return decode(latents)
+    video = total = None
+    for row, (top, bottom) in enumerate(rows):
+        for column, (left, right) in enumerate(columns):
+            tile = decode(latents[..., top:bottom, left:right]).cpu()
+            scale = tile.shape[-1] // (right - left)
+            if video is None:
+                height, width = latents.shape[-2] * scale, latents.shape[-1] * scale
+                video = torch.zeros(*tile.shape[:-2], height, width)
+                total = torch.zeros(height, width)
+            weight = tile_weight(rows, row, scale)[:, None] * tile_weight(columns, column, scale)[None, :]
+            area = (slice(top * scale, bottom * scale), slice(left * scale, right * scale))
+            video[(..., *area)] += tile * weight
+            total[area] += weight
+    # 重みの合計で割るので、3 つ以上の区画が重なる所でも、明るさは変わらない。
+    video /= total
+    return video
+
+
+def out_of_memory(error):
+    return type(error).__name__ == "OutOfMemoryError" or (
+        isinstance(error, RuntimeError) and "out of memory" in str(error).lower())
+
+
+def split_decode(vae, notify=lambda: None):
+    """vae.decode を、区画に分けて行う物に差し替える。メモリー不足のときは、区画を小さくしてやり直す。
+
+    区画ごとの decode には、VAE の元の decode（タイル処理なし）をそのまま使うので、
+    ライブラリーの版が変わっても、VAE の中の作りに合わせ直さずに済む。
+    """
+    whole = vae.decode
+
+    def sample(latents):
+        return whole(latents, return_dict=False)[0]
+
+    def decode(latents, return_dict=True):
+        for attempt, limit in enumerate(TILE_LIMITS):
+            try:
+                video = decode_in_tiles(sample, latents, limit)
+            except Exception as error:
+                if not out_of_memory(error) or attempt + 1 == len(TILE_LIMITS):
+                    raise
+            else:
+                break
+            # 例外を持っている間は、失敗した区画のテンソルが GPU に残る。except を抜けてから手放す。
+            import gc
+            import torch
+            vae.clear_cache()
+            gc.collect()
+            torch.cuda.empty_cache()
+            notify()
+        if not return_dict:
+            return (video,)
+        from diffusers.models.autoencoders.vae import DecoderOutput
+        return DecoderOutput(sample=video)
+
+    vae.decode = decode
+
+
+def enable_tiling(vae, notify=lambda: None):
+    """Wan 用の VAE（AutoencoderKLWan）をタイルに分けて処理させ、メモリーを節約する。
 
     config の patch_size で見分けるので、ほかの種類の VAE には使わない（LTX-Video の VAE は、patch_size があってもタイル処理が通る）。
+    notify は、メモリー不足で区画を小さくしてやり直すときに呼ぶ。
     """
-    # Wan 2.2 用の VAE（config に patch_size がある物）は、requirements-ai.txt で固定している
-    # diffusers のタイル処理が patch への畳み込みと展開を通さないため、有効にすると encode も
-    # decode も例外になる。メモリーの節約より、生成が始まることを優先する。
     if getattr(vae.config, "patch_size", None) is None:
         vae.enable_tiling()
+        return
+    # Wan 2.2 用の VAE（config に patch_size がある物）は、requirements-ai.txt で固定している
+    # diffusers のタイル処理が patch への畳み込みと展開を通さないため、有効にすると encode も
+    # decode も例外になる。メモリーを多く使う decode だけを、こちらで区画に分ける。
+    split_decode(vae, notify)
 
 
 def infer(config, image, stage, translate):
@@ -67,7 +172,7 @@ def infer(config, image, stage, translate):
     pipe = WanImageToVideoPipeline.from_pretrained(local or MODEL,vae=vae,torch_dtype=torch.bfloat16,
                                                    use_safetensors=True,expand_timesteps=True,**options)
     pipe.enable_model_cpu_offload()
-    enable_tiling(pipe.vae)
+    enable_tiling(pipe.vae, lambda: stage("Wan 2.2", RETRY))
     pipe.set_progress_bar_config(disable=True)
     return sample(pipe,condition(image,tuple(config["size"])),prompt,
                   config["count"],config["seed"],stage)
