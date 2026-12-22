@@ -594,6 +594,10 @@ def finished_movie(path, story):
     path = Path(path)
     def ready(video):
         return video.is_file() and video.with_suffix(".movie.json").is_file()
+    def content(story):
+        # 依頼文と台詞の前後の空白は、動画に出ない。その違いだけなら、同じ内容として比べる。
+        return replace(story, brief=story.brief.strip(),
+                       shots=tuple(replace(shot, words=shot.words.strip()) for shot in story.shots))
     video = path.with_suffix("").with_suffix(".mp4")
     if ready(video):
         return video
@@ -602,7 +606,7 @@ def finished_movie(path, story):
     for copy in path.parent.glob("作品-*.story.json"):
         video = copy.with_suffix("").with_suffix(".mp4")
         try:
-            if ready(video) and Story.load(copy) == story:
+            if ready(video) and content(Story.load(copy)) == content(story):
                 found.append((video.stat().st_mtime_ns, video.name, video))
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             continue  # 読めない写しは、この脚本の動画とは言えない

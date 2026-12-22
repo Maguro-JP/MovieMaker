@@ -1,4 +1,5 @@
 """短編の、全場面に入る共通の語・長さの読み・長さの欄・知らせ・完成版の確かめ。"""
+from dataclasses import replace
 import os
 from pathlib import Path
 import tempfile
@@ -7,7 +8,7 @@ import unittest
 from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker.story import ENGINES, Shot, Story, anchors, duration, shared_design, visual_path
+from moviemaker.story import ENGINES, Shot, Story, anchors, duration, finished_movie, shared_design, visual_path
 
 try:
     from moviemaker.story_view import StoryView
@@ -123,6 +124,29 @@ class LengthTest(unittest.TestCase):
                                ("10秒でも20秒でもよい", 10), ("最後まで10秒の動画", 10)):
             with self.subTest(brief):
                 self.assertEqual(duration(brief), seconds)
+
+
+class FinishedMovieTest(unittest.TestCase):
+    def test_spaces_around_the_brief_and_lines_do_not_hide_the_movie(self):
+        """依頼文と台詞の前後の空白は動画に出ない。その違いだけの脚本には、書き出した動画を完成版として出す。"""
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            story = Story("青い画面", (Shot("青い空", "青です", seconds=1, source="青.mp4"), Shot("赤い空", seconds=1, source="赤.mp4")),
+                          mood="なし", voice=False)
+            story.save(folder/"作品-01.story.json")
+            for name in ("作品-01.mp4", "作品-01.movie.json"):
+                (folder/name).write_bytes(b"x")
+            path = folder/"短編.story.json"
+            lines = lambda *words: replace(story, shots=tuple(replace(shot, words=text) for shot, text in zip(story.shots, words)))
+            for same in (story, replace(story, brief="青い画面 "), replace(story, brief="\n　青い画面\n"),
+                         lines("青です ", ""), lines(" 青です", "　")):
+                with self.subTest(same=same):
+                    self.assertEqual(finished_movie(path, same), folder/"作品-01.mp4")
+            # 中身が違う脚本、途中の空白が違う脚本、映像の指示が違う脚本には出さない
+            for other in (replace(story, brief="赤い画面"), replace(story, brief="青い 画面"), lines("青 です", ""), lines("青です", "赤です"),
+                          replace(story, shots=(replace(story.shots[0], action="青い空 "), story.shots[1])), replace(story, seed=story.seed+1)):
+                with self.subTest(other=other):
+                    self.assertIsNone(finished_movie(path, other))
 
 
 @unittest.skipIf(StoryView is None, "PySide6 がありません")
