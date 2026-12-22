@@ -20,6 +20,8 @@ Setup-GPU.cmd（GPU 用だけを作る）はスタートメニューの「MovieM
 """
 import http.client
 import os
+import queue
+import socket
 import subprocess
 import sys
 import threading
@@ -213,21 +215,83 @@ class ProcessRunner:
             process.kill()
 
 
-def download(url, dest, on_progress, is_cancelled):
-    """url を dest に保存する。進み具合を 0〜100 で渡し、中止されたら途中で止める。"""
-    part = dest.with_suffix(dest.suffix + ".part")
-    with urllib.request.urlopen(url, timeout=60) as response, part.open("wb") as out:
-        total = int(response.headers.get("Content-Length") or 0)
-        done = 0
+class _Reader:
+    """url の中身を別のスレッドで読み、届いた順に渡す。
+
+    渡す物は、最初に全体の大きさ（分からなければ 0）、続けて中身、最後に空の中身。読む途中の例外も、順に渡す。
+    回線が切れずに止まると、読み込みは待ち時間（60 秒）が過ぎるまで戻らない。受け取る側が同じスレッドで読むと、
+    その間は中止に気づけないので、読む所だけを分ける。ファイルには触らない（置き去りにされても、何も壊さない）。
+    """
+
+    def __init__(self, url):
+        self._items = queue.Queue(maxsize=8)
+        self._closed = threading.Event()
+        self._response = None
+        threading.Thread(target=self._read, args=(url,), daemon=True).start()
+
+    def _read(self, url):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                self._response = response
+                self._put(int(response.headers.get("Content-Length") or 0))
+                chunk = True
+                while chunk and not self._closed.is_set():
+                    chunk = response.read(1 << 16)
+                    self._put(chunk)
+        except BaseException as error:
+            self._put(error)
+
+    def _put(self, item):
+        # 受け取る側が先にやめていたら、渡さずに終える（いっぱいの列の前で、待ち続けない）
+        while not self._closed.is_set():
+            try:
+                self._items.put(item, timeout=0.1)
+                return
+            except queue.Full:
+                pass
+
+    def take(self, is_cancelled):
+        """次の物が届くまで待って返す。待つ間に中止されたら Cancelled、読む側が失敗していたら、その例外を出す。"""
         while True:
             if is_cancelled():
                 raise Cancelled()
-            chunk = response.read(1 << 16)
-            if not chunk:
-                break
-            out.write(chunk)
-            done += len(chunk)
-            on_progress(min(99, done * 100 // total) if total else -1)
+            try:
+                item = self._items.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+    def close(self):
+        """読むのをやめさせる。止まった読み込みの中にいるスレッドは、接続を閉じて起こす。"""
+        self._closed.set()
+        try:
+            self._response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError, ValueError):
+            pass  # まだつながっていないか、もう閉じている。読む側は、待ち時間が過ぎれば自分で終わる
+
+
+def download(url, dest, on_progress, is_cancelled):
+    """url を dest に保存する。進み具合を 0〜100 で渡し、中止されたら途中で止める。
+
+    回線が止まっている間の中止でも、すぐに止まる（通信を読む所は _Reader が別のスレッドで受け持つ）。
+    """
+    part = dest.with_suffix(dest.suffix + ".part")
+    reader = _Reader(url)
+    try:
+        total = reader.take(is_cancelled)
+        with part.open("wb") as out:
+            done = 0
+            while True:
+                chunk = reader.take(is_cancelled)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                on_progress(min(99, done * 100 // total) if total else -1)
+    finally:
+        reader.close()
     part.replace(dest)
 
 
@@ -275,10 +339,16 @@ class GpuSetup:
         return self.env / "ready"
 
     def cancel(self):
+        """今の準備を止める。準備（run）がまだ始まっていなければ、次に始まる準備を、何も進めずに終わらせる。"""
         self.cancelled = True
         cancel = getattr(self.runner, "cancel", None)
         if cancel:
-            cancel()
+            try:
+                cancel()
+            except Exception as error:
+                # 止める処理の失敗で、中止の操作（中止・Esc・×）を途切れさせない。中止は覚えたままにするので、
+                # 止められなかったコマンドが終わった所で、準備は止まる
+                self.log.append(f"動いているコマンドを止められませんでした: {type(error).__name__}: {error}")
 
     def run(self, on_step=lambda index: None, on_line=lambda text: None, on_progress=lambda pct: None,
             on_mode=lambda mode: None):
@@ -293,7 +363,6 @@ class GpuSetup:
             on_line(text)
 
         self.key = None
-        self.cancelled = False
         self.log = []
         self.mode = "gpu"
         self.fallback = False
@@ -306,6 +375,10 @@ class GpuSetup:
             on_progress(-1)
 
         try:
+            if self.cancelled:
+                # 始まる前に届いていた中止。ここで中止の印を消して進むと、中止したのに準備が進むので、
+                # 何も始めずに終える（前に作った環境にも触らない）
+                raise Cancelled()
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             self.ready_marker.unlink(missing_ok=True)
             step(0)
@@ -376,6 +449,9 @@ class GpuSetup:
             self.log.append(traceback.format_exc())
             line(f"想定していないエラーで止まりました: {type(error).__name__}: {error}")
             return "error"
+        finally:
+            # 中止は、その 1 回の準備だけを止める。続けて呼ばれた準備は、初めから進む
+            self.cancelled = False
 
     def _try(self, command, line):
         if self.cancelled:
@@ -425,9 +501,15 @@ class SetupThread(QThread):
     def run(self):
         try:
             result = self.setup.run(self.step.emit, self.line.emit, self.progress.emit, self.mode.emit)
-        except Exception:
-            # 結果を返さずに終わると、画面は結果を待ち続ける。どんな準備（setup）でも、結果を必ず返す
-            self.setup.log.append(traceback.format_exc())
+        except BaseException:
+            # 結果を返さずに終わると、画面は結果を待ち続ける。どんな準備（setup）でも、結果を必ず返す。
+            # SystemExit もここで受ける（スレッドの外へ出すと、準備の失敗でアプリごと終わる）
+            cause = traceback.format_exc()
+            try:
+                self.setup.log.append(cause)
+            except Exception:
+                from . import debuglog
+                debuglog.write("AI の準備: 例外", cause)  # 記録の入れ物を持たない準備でも、原因を残す
             result = "error"
         self.done.emit(result)
 
@@ -547,6 +629,9 @@ class GpuSetupDialog(QDialog):
             self._finish("unsupported")
             return
         self.setup = self._make_setup()
+        # 前の回が終わったあとに届いた中止を、この回に持ち越さない。消すのはスレッドを始める前だけにする
+        # （始めたあとに届いた中止は、準備が入口で見て、何も始めずに終わる）
+        self.setup.cancelled = False
         self.thread = SetupThread(self.setup, self)
         self.thread.step.connect(self._on_step)
         self.thread.line.connect(self.output.appendPlainText)
@@ -597,9 +682,38 @@ class GpuSetupDialog(QDialog):
         from . import debuglog
         self._pulse.stop()
         self.result = result
-        if self.thread is not None:
-            self.thread.wait()
-            debuglog.write(f"AI の準備: {result}", "\n".join(self.setup.log))
+        try:
+            if self.thread is not None:
+                self.thread.wait()
+                self._record(result)
+            self._show_result(result)
+        except Exception:
+            # 文を組み立てられないとき（決まった結果のどれでもない、など）は、想定していないエラーの文を出す
+            debuglog.write("AI の準備: 終わりの表示を組み立てられませんでした", traceback.format_exc())
+            self.message.setText(f"{failure_text('error')}\n詳しい記録: {debuglog.log_file()}")
+            self.retry_button.setVisible(True)
+        finally:
+            # ボタンの切り替えと終わりの知らせは、上で何が起きても必ず通す。通らないと、終わった画面に
+            # 「閉じる」が出ず、閉じるのを待っている呼び出し側にも、終わったことが届かない
+            self.cancel_button.setEnabled(False)
+            self.close_button.setEnabled(True)
+            self.finished_with.emit(result)
+            if self._close_after:
+                self.close()
+
+    def _record(self, result):
+        """準備の出力を、記録のファイルに残す。書けなくても、画面の終わり方は変えない（成功を、失敗の文にしない）。"""
+        from . import debuglog
+        try:
+            # 差し替えた準備は、記録の入れ物（log）を持たないことも、文字列でない行を入れることもある
+            lines = getattr(self.setup, "log", ())
+            debuglog.write(f"AI の準備: {result}", "\n".join(str(line) for line in lines))
+        except Exception:
+            debuglog.write("AI の準備: 記録を書けませんでした", traceback.format_exc())
+
+    def _show_result(self, result):
+        """手順の印と文を、その結果の物にする。"""
+        from . import debuglog
         setup = getattr(self, "setup", None)
         mode, fallback = getattr(setup, "mode", "gpu"), getattr(setup, "fallback", False)
         if result == "ok":
@@ -613,11 +727,6 @@ class GpuSetupDialog(QDialog):
             log = debuglog.log_file()
             self.message.setText(f"{failure_text(result, mode, fallback)}\n詳しい記録: {log}")
             self.retry_button.setVisible(result != "unsupported")
-        self.cancel_button.setEnabled(False)
-        self.close_button.setEnabled(True)
-        self.finished_with.emit(result)
-        if self._close_after:
-            self.close()
 
     def _thread_ended(self):
         """結果を返さずに終わった準備を、失敗として終える（結果を待ち続けて、画面を閉じられなくしない）。
@@ -625,6 +734,9 @@ class GpuSetupDialog(QDialog):
         結果（done）は、スレッドの終わり（finished）より先に届く。終わりが届いても結果が無いなら、もう届かない。
         """
         if self.sender() is self.thread and self.result is None:
+            log = getattr(self.setup, "log", None)
+            if isinstance(log, list):
+                log.append("準備のスレッドが、結果を返さずに終わりました。")  # 記録から、終わり方を追えるように
             self._finish("error")
 
     def _cancel_before_closing(self):
