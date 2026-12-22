@@ -283,14 +283,16 @@ def studio_command(s, raw):
                       for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',raw)))
     if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
         command = s.last_adjustment
+    # 打ち消しの頼み（暗くするな、上げないで、明るくするのはやめて）は、逆に掛けず、何も変えない。
+    # ほかの頼みが続く文（字幕は消さないで明るくして）は、打ち消しの句だけを外して、残りの頼みを読む。
+    kept = "変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。"
+    from .chat_commands import without_kept
+    wanted = without_kept(command)
+    negated = wanted != command
     try:
-        intent = re.sub('「[^」]*」|"[^"]*"',"",t)
-        # 打ち消しの頼み（暗くするな、上げないで、明るくするのはやめて）は、逆に掛けず、何も変えない。
-        # 「つないで」「止め絵」と、丁寧に頼む「〜ていただけないでしょうか」「〜できないですか」は、打ち消しではない。
-        # 「モノクロはやめて」のように項目を外す頼みは、編集として読む。
-        if re.search(r"変えず|変えない|そのままに|(?<!つ)ないで(?!しょう|す)|(?:の|こと)(?:(?:は|を|も)?やめ|(?:は|を|も)止め)"
-                     r"|(?:する|上げる|下げる|消す|入れる|付ける|つける|かける|切る|変える|外す)な(?:よ|って)?(?:$|[、。!])",intent):
-            raise ValueError("変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。")
+        if re.search("変えず|変えない|そのままに",re.sub('「[^」]*」|"[^"]*"',"",t)) or not wanted:
+            raise ValueError(kept)
+        command = wanted
         # 理由や、できるかを聞く言い方を添えた頼みは、頼みの部分だけを読む。頼みの無い文は、今までどおり相談に回す。
         from .chat_commands import request_part
         command = request_part(command)
@@ -299,6 +301,9 @@ def studio_command(s, raw):
             raise ValueError("変更できませんでした。")
         movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command)
     except ValueError as exc:
+        if negated and str(exc).startswith("変更できませんでした"):
+            # 残りが読めない文は、相談に回さず、打ち消しだけの文と同じに断る。
+            raise ValueError(kept) from None
         if not str(exc).startswith("変更できませんでした") or not hasattr(s,"chat_panel"):
             raise
         try:

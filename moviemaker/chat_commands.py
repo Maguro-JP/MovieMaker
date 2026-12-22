@@ -719,6 +719,35 @@ def request_part(command):
     return _CAN_YOU.sub("",command) or command
 
 
+# 打ち消しの語（消さないで、上げるのはやめて、暗くするな）。「つないで」と、丁寧に頼む「〜ていただけないでしょうか」
+# 「〜できないですか」は、打ち消しではない。「モノクロはやめて」のように項目を外す頼みは、編集として読む。
+_KEEP_WORD = ("(?:(?<!つ)ないで(?!しょう|す)(?:も?(?:いい|良い|よい)(?:から|ので|けど)?|ください|下さい|ほしい(?:です)?|欲しい(?:です)?|ね|よ)?"
+              "|(?:の|こと)(?:(?:は|を|も)?やめ|(?:は|を|も)止め)(?:て(?:ください|下さい|ほしい|欲しい)?)?"
+              "|(?:する|上げる|下げる|消す|入れる|付ける|つける|かける|切る|変える|外す)な(?:よ|って)?(?=$|[、。!]))")
+# 打ち消しの句は、句の頭（文の頭か、読点のあと）から打ち消しの語まで。打ち消した項目が残りの頼みに混ざらないよう、句ごと外す。
+_KEEP_PART = re.compile("(?:^|(?<=[、。,]))[^、。,]*"+_KEEP_WORD+"[、。,!]*")
+_KEEP_FOUND = re.compile(_KEEP_WORD)
+_QUOTED = re.compile('「[^」]*」|"[^"]*"')
+
+
+def without_kept(command):
+    """打ち消しの句（字幕は消さないで、暗くするな）を外した、残りの頼みを返す。打ち消しの句が無ければ、そのまま返す。
+
+    打ち消しだけの文は、空の文になる。字幕の文の中は見ない。
+    """
+    if not _KEEP_FOUND.search(command) or "\ue000" in command:
+        return command
+    # 字幕の文を印に置き換えてから句を外し、残った印を字幕の文に戻す。
+    held = _QUOTED.findall(command) if "」" in command or command.count('"') > 1 else []
+    order = iter(range(len(held)))
+    marked = _QUOTED.sub(lambda m:f"\ue000{next(order)}\ue001",command) if held else command
+    rest = _KEEP_PART.sub("",marked)
+    if rest == marked:
+        return command
+    rest = re.sub("\ue000(\\d+)\ue001",lambda m:held[int(m.group(1))],rest)
+    return rest.strip("、。,!")
+
+
 def is_edit_request(text):
     """Whether the text asks to edit the last video, not to generate a new one."""
     return bool(edit_reading(text))
