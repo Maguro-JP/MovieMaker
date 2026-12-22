@@ -22,6 +22,69 @@ class ClauseTest(unittest.TestCase):
         self.assertEqual(generate_ai.join_clauses(["Under the stars.", "", "A green aurora sways. "]),
                          "Under the stars, A green aurora sways")
 
+    def test_setting_words_are_not_sent_to_the_translator(self):
+        self.assertEqual(generate_ai.content_clauses("白い船が霧の中に消える10秒の映像。60fps、4 秒"),
+                         ["白い船が霧の中に消える"])
+
+    def test_setting_words_at_the_edges_of_a_clause_are_removed(self):
+        """チャットは「文、空白、秒数」の形で長さを受け取り、文はそのまま翻訳に渡る。"""
+        for text, expected in (
+                ("夕暮れの海岸に白い波が打ち寄せる 4秒", ["夕暮れの海岸に白い波が打ち寄せる"]),
+                ("猫が歩く 4秒 60fps", ["猫が歩く"]),
+                ("猫が歩く4秒", ["猫が歩く"]),
+                ("猫が歩く4秒60FPS", ["猫が歩く"]),
+                ("白い船が霧の中に消える10秒の映像", ["白い船が霧の中に消える"]),
+                ("猫が歩く4秒の動画", ["猫が歩く"]),
+                ("星空の下で踊る少女\u3000６秒", ["星空の下で踊る少女"]),
+                ("雪の降る街を歩く人々 5秒くらい", ["雪の降る街を歩く人々"]),
+                ("海辺を走る犬 3秒間", ["海辺を走る犬"]),
+                ("湖に映る月2.5秒", ["湖に映る月"]),
+                ("花火が夜空に上がる 120フレーム", ["花火が夜空に上がる"]),
+                ("猫が歩く 4秒で", ["猫が歩く"]),
+                ("4秒 猫が歩く", ["猫が歩く"]),
+                ("4秒間の動画 猫が歩く", ["猫が歩く"]),
+                ("30fps 花びらが舞う", ["花びらが舞う"]),
+                ("4秒の動画で猫が歩く", ["猫が歩く"]),
+                ("10秒の映像で花が咲く", ["花が咲く"]),
+                ("4秒くらいの動画で猫が歩く", ["猫が歩く"]),
+                ("猫が 4秒 歩く", ["猫が 歩く"]),
+                ("5秒：少女が微笑む", ["少女が微笑む"]),
+                ("少女が微笑む/5秒", ["少女が微笑む"]),
+                ("少女が微笑む 5秒・24fps", ["少女が微笑む"]),
+                ("3秒・24fps・馬が走る", ["馬が走る"]),
+                ("猫が歩く（4秒）", ["猫が歩く"]),
+                ("猫が歩く (4秒, 60fps)", ["猫が歩く"]),
+                ("a cat walking 4秒", ["a cat walking"]),
+                ("猫が歩く, cinematic 60fps", ["猫が歩く", "cinematic"]),
+                ("赤い風船が空へ飛ぶ 4秒、青い空 60fps", ["赤い風船が空へ飛ぶ", "青い空"]),
+                ("４秒 猫が歩く", ["猫が歩く"]),
+                ("猫が歩く\n4秒", ["猫が歩く"]),
+                ("猫が歩く 60fps4秒", ["猫が歩く"]),
+                ("（猫が歩く 4秒）", ["（猫が歩く ）"]),
+                ("猫が歩く 4秒 10秒数える子供", ["猫が歩く 10秒数える子供"]),
+                ("約4秒の動画で、猫が歩く", ["猫が歩く"]),
+                ("猫が歩く およそ4秒", ["猫が歩く"]),
+                ("猫の予約 4秒", ["猫の予約"]),
+                ("夕暮れ 4秒", ["夕暮れ"])):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+
+    def test_numbers_that_are_part_of_the_picture_are_kept(self):
+        for text in ("10秒数える子供", "5秒で消える花火", "3秒後に爆発する", "1.5倍速で走る車",
+                     "24フレーム目でジャンプする", "時計が12時5秒を指している", "60fpsで滑らかに歩く",
+                     "タイマーが10秒を表示する", "秒速5センチメートルで落ちる桜", "1秒ごとに色が変わるネオン",
+                     "残り10秒のカウントダウン", "最後の3秒で振り向く", "最初の 2秒", "あと5秒", "ラスト3秒",
+                     "約10秒のカウントダウン", "毎秒60フレーム", "5秒ほど歩く猫", "時計は12時5秒", "16:9 の画面で猫が歩く"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.content_clauses(text), [text])
+        self.assertEqual(generate_ai.content_clauses("カウントダウン、残り10秒"), ["カウントダウン", "残り10秒"])
+        self.assertEqual(generate_ai.content_clauses("10秒数える子供 4秒"), ["10秒数える子供"])
+
+    def test_clause_without_content_is_skipped(self):
+        for text in ("4秒", "4秒の動画で", "60fps、4 秒", "120フレーム", "4秒 60fps", "約4秒", "（4秒）", "🌸、4秒"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.content_clauses(text), [])
+
     def test_numbers_and_abbreviations_are_not_split(self):
         for text in ("1.5倍速で走る車", "1．5倍速で走る車", "1,000人の行進", "Mt. Fuji と桜"):
             with self.subTest(text):
@@ -90,6 +153,17 @@ class TranslateTest(unittest.TestCase):
                      "30fps・4秒間の映像で、猫が歩く", "猫が歩く。60FPS、4 秒"):
             with self.subTest(text):
                 self.assertEqual(self.translate(text), "猫が歩く")
+
+    def test_setting_words_beside_the_content_are_not_translated(self):
+        for text in ("猫が歩く 4秒", "猫が歩く 4秒 60fps", "猫が歩く4秒", "猫が歩く4秒の動画", "4秒 猫が歩く",
+                     "4秒の動画で猫が歩く", "猫が歩く/4秒", "猫が歩く。4秒で。", "猫が歩く（4秒）"):
+            with self.subTest(text):
+                self.assertEqual(self.translate(text), "猫が歩く")
+
+    def test_only_setting_words_cannot_be_translated(self):
+        for text in ("4秒", "4秒の動画で、", "🌸、60fps 4秒"):
+            with self.subTest(text), self.assertRaises(ValueError):
+                self.translate(text)
 
     def test_setting_words_inside_a_clause_are_kept(self):
         for text in ("10秒数える子供", "24フレーム目でジャンプする", "時計が12時5秒を指している", "60fpsで滑らかに歩く"):

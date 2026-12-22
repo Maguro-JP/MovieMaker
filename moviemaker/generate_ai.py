@@ -72,10 +72,17 @@ def translator_assets():
 
 
 _JAPANESE = re.compile(r"[ぁ-ヿ一-鿿]")
-# 「4秒の動画で」「60fps」のように、設定の語だけでできた句は、絵の内容ではないので英訳に混ぜない。
-# 句の全体に当てる（fullmatch）。文の途中の「10秒数える」などは絵の内容なので消さない。
-_SETTING_WORDS = re.compile(r"(?:\d+(?:[.．]\d+)?\s*(?:秒間?|fps|フレーム)(?:の(?:映像|動画))?[・\s]*)+(?:で|くらい|ほど)?",
-                            re.IGNORECASE)
+# 設定の語（秒数・fps）。「4秒の動画で」「60fps」は絵の内容ではないので、英訳に混ぜない。
+# 「約」は「予約」などの語の終わりでもあるので、漢字の後ろでは設定の語に含めない。
+_SETTING = (r"(?:(?:(?<![一-鿿])約|およそ)\s*)?\d+(?:[.．]\d+)?\s*(?:秒間?|fps(?![A-Za-z])|フレーム)"
+            r"(?:くらい|ほど)?(?:の(?:映像|動画))?(?:で|くらい|ほど)?")
+# 「12時5秒」のように、別の数の続きになっている数は、設定の語として読まない。
+_SETTING_WORDS = re.compile(rf"(?<![\d.．,，時分]){_SETTING}", re.IGNORECASE)
+_GAPS = "・:：/／"  # 空白のほかに、1 句の中で語と語を分ける字
+_BRACKETED_SETTINGS = re.compile(rf"[(（](?:[\s{_GAPS}、,，]*{_SETTING})+[\s{_GAPS}]*[)）]", re.IGNORECASE)
+_VIDEO_OF = re.compile(r"の(?:映像|動画)で$")
+# この語に続く秒数・コマ数は、絵の内容として残す（残り10秒のカウントダウン）。
+_QUANTITY_WORDS = ("残り", "のこり", "あと", "最初の", "最後の", "ラスト", "毎秒")
 # 句の区切り。数字の間の . , ．（1.5倍）と、英字と「空白＋英字」の間の半角の . ,（Mt. Fuji）では区切らない。
 # 「猫が歩く, cinematic」は区切る。日本語と英語を 1 句で訳すと、英語の語が消えるため。
 _CLAUSE_BREAK = re.compile(r"(?:[、。，;；！!？?\n]|(?!(?<=\d)[.,．]\d)(?!(?<=[A-Za-z])[.,] +[A-Za-z])[.,．])+")
@@ -93,6 +100,42 @@ _GLOSSARY = {"夕暮れ": "at dusk", "夕方": "in the evening", "夜明け": "a
 def split_clauses(text):
     """指示を句読点で区切る。長い 1 文のまま訳すと、翻訳モデルが文の全体を取り違えるため。"""
     return [part.strip() for part in _CLAUSE_BREAK.split(text) if part.strip()]
+
+
+def strip_settings(clause):
+    """句から設定の語を外す。
+
+    外すのは、句の端か、空白などで区切られた所にある設定の語（猫が歩く 4秒、4秒 猫が歩く、猫が歩く4秒）。
+    後ろに語が直に続くもの（10秒数える子供）と、数量を受ける語に続くもの（残り10秒）は、絵の内容なので残す。
+    「4秒の動画で猫が歩く」は、後ろに語が続いても設定と読める。
+    """
+    def gap(char):
+        return char.isspace() or char in _GAPS
+    kept, done = [], 0
+    for match in _SETTING_WORDS.finditer(clause):
+        start, end = match.span()
+        left, right = start, end
+        while left > done and gap(clause[left - 1]):
+            left -= 1
+        while right < len(clause) and gap(clause[right]):
+            right += 1
+        if clause.endswith(_QUANTITY_WORDS, 0, left):
+            continue
+        opened = left < start or start == done or clause[start - 1] in "(（"
+        closed = (right > end or end == len(clause) or clause[end] in ")）"
+                  or _SETTING_WORDS.match(clause, end))
+        if closed or (opened and _VIDEO_OF.search(match.group())):
+            kept.append(clause[done:left])
+            done = right
+    if not done:
+        return clause
+    return " ".join(part for part in (*kept, clause[done:]) if part)
+
+
+def content_clauses(text):
+    """訳す句の一覧。設定の語を外し、訳すものが残らない句（設定の語だけ、絵文字だけ）は飛ばす。"""
+    clauses = (strip_settings(clause) for clause in split_clauses(_BRACKETED_SETTINGS.sub(" ", text)))
+    return [clause for clause in clauses if any(c.isalnum() for c in clause)]
 
 
 def join_clauses(parts):
@@ -179,10 +222,7 @@ def translate(text):
         return target.decode([tokens[i] for i in result]).strip()
 
     parts = []
-    for clause in split_clauses(text):
-        # 設定の語だけの句と、文字も数字も無い句（絵文字だけなど）は訳すものが無い。
-        if _SETTING_WORDS.fullmatch(clause) or not any(c.isalnum() for c in clause):
-            continue
+    for clause in content_clauses(text):
         parts.append(_GLOSSARY.get(clause) or (one(clause) if _JAPANESE.search(clause) else clause))
     translated = join_clauses(parts)
     if not translated:

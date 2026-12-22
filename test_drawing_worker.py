@@ -91,13 +91,13 @@ class DrawingTest(unittest.TestCase):
 
     def test_local_translates_whole_prompt_once(self):
         """設定の語だけの文（4秒）があっても失敗せず、翻訳モデルの読み込みは 1 回で済む。"""
-        self.cfg.update(provider="local",prompt="手を振る。4秒\nうなずく。")
+        self.cfg.update(provider="local",prompt="手を振る。4秒\nうなずく 4秒")
         english = {"手を振る":"Wave a hand","うなずく":"Nod"}
         received, prompts = [], []
         def translate(text):
             # 句の切り方と設定の語の除き方は本物を使い、モデルの推論だけを差し替える。
             received.append(text)
-            clauses = generate_ai.split_clauses(generate_ai._SETTING_WORDS.sub("",text))
+            clauses = generate_ai.content_clauses(text)
             result = generate_ai.join_clauses([english[c] for c in clauses])
             if not result:
                 raise ValueError("翻訳できませんでした。英語の指示を試してください。")
