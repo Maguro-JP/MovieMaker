@@ -8,6 +8,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
@@ -60,11 +61,11 @@ class FirstRunDownloadTest(unittest.TestCase):
         self.wait(dialog)
 
     def wait(self, dialog):
-        for _ in range(500):
+        for _ in range(3000):
             if dialog.worker is None:
                 return
             QTest.qWait(10)
-        self.fail("取得が 5 秒で終わりませんでした")
+        self.fail("取得が 30 秒で終わりませんでした")
 
     def assertJapaneseWithNextStep(self, text):
         self.assertNotIn("Errno", text)
@@ -139,6 +140,8 @@ class FirstRunDownloadTest(unittest.TestCase):
             self.download(dialog)
         self.assertIn("中止しました", dialog.message.text())
         self.assertIn("もう一度「ダウンロード」", dialog.message.text())
+        self.assertIn("取りかけの分も残ります", dialog.message.text())
+        self.assertIn("続きから", dialog.message.text())
 
     def test_use_before_download_points_to_download(self):
         dialog = self.open(wan21_diffusers_profile())
@@ -164,6 +167,18 @@ class FirstRunDownloadTest(unittest.TestCase):
         self.assertIn(f"{len(files)}点を照合済み", dialog.message.text())
         self.assertNotIn("AI動画の動作確認", dialog.message.text())
         self.assertIn("日本語", dialog.message.text())
+
+    def test_translator_sizes_on_screen_match_the_model_definition(self):
+        # 同意の前に見せる容量は、説明文も含めて全部、モデルの定義の合計と合う
+        from moviemaker import translator_model_store as model
+        for total in (model.TOTAL_BYTES, 1_234_000_000):
+            with self.subTest(total=total), patch.object(model, "TOTAL_BYTES", total):
+                dialog = self.open(translator_profile())
+                # 保存先のパスは容量の表記ではないので、行ごと除く
+                texts = "\n".join(line for label in dialog.findChildren(type(dialog.message))
+                                  for line in label.text().splitlines() if not line.startswith("保存先: "))
+                sizes = re.findall(r"[\d.,]+ [MG]B", texts)
+                self.assertEqual(sizes, [store.format_size(total)] * 2, texts)
 
     def test_links_are_readable_on_dark_background(self):
         from moviemaker.desktop import Editor

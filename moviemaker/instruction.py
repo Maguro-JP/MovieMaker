@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QImage
@@ -9,12 +10,16 @@ from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
-from .ai_movie import frame_count, generate
+from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_text
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video
 from .pipeline import make_animation
 from .presets import resolve_preset, resolve_subject_profile, subject_profile_names
 from .save_location import selected_mp4
+
+# 「AI 動画 / Wan 2.1」で作れる長さ。16 fps・81 コマ（5 秒分）までしか作れず、それより長い動画は動きが遅くなる。
+# 短編の場面の上限（story.SCENE_LIMITS）と同じ値にする。
+WAN_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -60,6 +65,15 @@ def size_for_subject(size, subject):
     scale = long_side / max(width, height)
     scaled = (round(width * scale), round(height * scale))
     return scaled[0] - scaled[0] % 2, scaled[1] - scaled[1] % 2
+
+
+def subject_tooltip(subject="person"):
+    """題材の欄の説明。大きさは題材の決まりから作り、決まりを変えたときに文だけが古くならないようにする。"""
+    long_side = resolve_subject_profile(subject)["gen_long_side"]
+    width, height = size_for_subject((1280, 720), subject)
+    return (f"{SUBJECT_LABELS.get(subject, subject)}を選ぶと、「画面」の大きさにかかわらず、動画の長い辺が {long_side} になります。\n"
+            f"（1280 × 720 も 320 × 180 も、{width} × {height} になります）\n"
+            "絵の内容は変わりません。元絵があるときは、元絵の大きさで作るので選べません。")
 
 
 class Stopped(Exception):
@@ -158,10 +172,13 @@ class Instructions(QWidget):
         super().__init__()
         self.output_suggestion = output_suggestion or (lambda: "MovieMaker.mp4")
         self.reference = None
+        self._subject_index = None  # 元絵がある間だけ、選んでいた題材の位置を覚える
+        self._paired = None  # 短い欄を 2 つずつ横に並べているか（_arrange が決める）
+        self._notes = {}  # 欄の下の文。部品ごとに（広いパネルの文, 細いパネルの短い文）を持つ
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        scroll = QScrollArea()
+        self._scroll = scroll = QScrollArea()
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -191,6 +208,8 @@ class Instructions(QWidget):
         self.prompt.setAccessibleName("動画の指示")
         self.prompt.setMinimumHeight(70)
         self.prompt.setMaximumHeight(92)
+        # Tab は次の欄への移動に使う（文字として受けると、キーボードだけでは入力欄から出られない）。
+        self.prompt.setTabChangesFocus(True)
         body.addWidget(self.prompt)
         self.explanation = QLabel("色や動きなどを簡易な図形で表現します。動画AI生成ではありません。", objectName="muted")
         self.explanation.setWordWrap(True)
@@ -212,7 +231,7 @@ class Instructions(QWidget):
         body.addWidget(self.source_name)
         body.addWidget(self.explanation)
         body.addWidget(self.samples)
-        timing = QGridLayout()
+        self._grid = timing = QGridLayout()
         self.seconds = QSpinBox()
         self.seconds.setAccessibleName("動画の長さ")
         self.seconds.setRange(1, 10)
@@ -223,10 +242,6 @@ class Instructions(QWidget):
         self.fps.setRange(8, 30)
         self.fps.setValue(24)
         self.fps.setSuffix(" fps")
-        timing.addWidget(QLabel("長さ"), 0, 0)
-        timing.addWidget(self.seconds, 0, 1)
-        timing.addWidget(QLabel("fps"), 1, 0)
-        timing.addWidget(self.fps, 1, 1)
         self.canvas = QComboBox()
         for title, size in (("横  1280 × 720", (1280, 720)), ("縦  720 × 1280", (720, 1280)),
                             ("正方形  1080 × 1080", (1080, 1080)), ("横  1920 × 1080", (1920, 1080)),
@@ -237,19 +252,15 @@ class Instructions(QWidget):
         self.quality = QComboBox()
         for title, preset in (("標準", "standard"), ("容量優先", "fast"), ("高画質", "high")):
             self.quality.addItem(title, resolve_preset(preset)["crf"])
-        for row, (title, box) in enumerate((("画面", self.canvas), ("画質", self.quality)), 2):
+        for title, box in (("画面", self.canvas), ("画質", self.quality)):
             box.setAccessibleName(title)
-            timing.addWidget(QLabel(title), row, 0)
-            timing.addWidget(box, row, 1)
         self.subject = QComboBox()
         self.subject.setAccessibleName("題材")
-        self.subject.setToolTip("人物を選ぶと、生成サイズの長辺が題材プロファイルに合います。")
+        self.subject.setToolTip(subject_tooltip())
         self.subject.addItem("指定なし", None)
         for name in subject_profile_names():
             self.subject.addItem(SUBJECT_LABELS.get(name, name), name)
         self.subject_label = QLabel("題材")
-        timing.addWidget(self.subject_label, 4, 0)
-        timing.addWidget(self.subject, 4, 1)
         self.seed = QSpinBox()
         self.seed.setRange(0, 2147483647)
         self.seed.setValue(41)
@@ -262,10 +273,6 @@ class Instructions(QWidget):
         self.motion.setCurrentIndex(1)
         self.seed_label = QLabel("シード")
         self.motion_label = QLabel("変化")
-        timing.addWidget(self.seed_label, 5, 0)
-        timing.addWidget(self.seed, 5, 1)
-        timing.addWidget(self.motion_label, 6, 0)
-        timing.addWidget(self.motion, 6, 1)
         self.density = QComboBox()
         self.density.setAccessibleName("作画の密度")
         self.density.addItem("下書き・低解像度", 1)
@@ -273,19 +280,30 @@ class Instructions(QWidget):
         self.density.addItem("滑らか・毎秒 8 枚", 8)
         self.density.setCurrentIndex(1)
         self.density_label = QLabel("作画")
-        timing.addWidget(self.density_label, 7, 0)
-        timing.addWidget(self.density, 7, 1)
+        # 「画面」の表示は選んだままなので、題材で変わったあとの大きさを、題材の行の下に出す。
+        self.output_size = QLabel(objectName="muted")
+        self.output_size.setWordWrap(True)
         self.estimate = QLabel(objectName="muted")
         self.estimate.setWordWrap(True)
-        timing.addWidget(self.estimate, 8, 0, 1, 2)
+        # 欄を、上から並ぶ順に持つ。置き場所は _arrange が決める。
+        self._fields = ((QLabel("長さ"), self.seconds), (QLabel("fps"), self.fps),
+                        (QLabel("画面"), self.canvas), (QLabel("画質"), self.quality),
+                        (self.subject_label, self.subject), (self.seed_label, self.seed),
+                        (self.motion_label, self.motion), (self.density_label, self.density))
         self.density.currentIndexChanged.connect(self._estimate)
+        self.seconds.valueChanged.connect(self._limit_seconds)
         self.seconds.valueChanged.connect(self._estimate)
         self.fps.valueChanged.connect(self._estimate)
+        self.canvas.currentIndexChanged.connect(self._estimate)
+        self.canvas.currentIndexChanged.connect(self._show_output_size)
+        self.subject.currentIndexChanged.connect(self._show_output_size)
         self.default_samples = [self.samples.itemText(i) for i in range(self.samples.count())]
         self.engine.currentIndexChanged.connect(self._engine_changed)
+        # 表示を切り替える前に、欄を画面に入れる。親の無い部品を表示にすると、単独の窓として出る。
+        body.addLayout(timing)
+        self._arrange(True)
         self._prefer_ai_when_ready()
         self._engine_changed()
-        body.addLayout(timing)
         body.addStretch()
         scroll.setWidget(contents)
         outer.addWidget(scroll, 1)
@@ -299,18 +317,120 @@ class Instructions(QWidget):
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop_requested.emit)
         self.prompt.textChanged.connect(self.update_ready)
+        self.seconds.valueChanged.connect(self.update_ready)
+        self.engine.currentIndexChanged.connect(self.update_ready)
         self.running = False
         footer.addWidget(self.run_button, 1)
         footer.addWidget(self.stop_button)
         outer.addLayout(footer)
 
+    def _too_long(self):
+        return self.engine.currentData() == "wan" and self.seconds.value() > WAN_SECONDS
+
+    def _limit_seconds(self, *_):
+        """長さの欄の上限を生成方式に合わせる。入力済みの長い秒数は黙って縮めず、理由を見せて作成を止める。"""
+        wan = self.engine.currentData() == "wan"
+        self.seconds.setMaximum(max(WAN_SECONDS, self.seconds.value()) if wan else 10)
+        self.seconds.setToolTip(f"AI 動画  /  Wan 2.1 は {WAN_SECONDS} 秒までです。"
+                                "それより長い動画は動きが遅くなるため、作れません。" if wan else "")
+
     def _estimate(self):
         engine = self.engine.currentData()
-        if engine != "simple":
+        if self._too_long():
+            text = short = (f"AI 動画  /  Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
+                            f"長さを {WAN_SECONDS} 秒以下にしてください。")
+        elif engine != "simple":
             count = frame_count(engine, self.seconds.value(), self.density.currentData())
             total = self.seconds.value() * self.fps.value()
-            self.estimate.setText(f"AI 生成 {count} 枚  →  出力 {total} フレーム")
+            timing = SimpleNamespace(engine=engine, seconds=self.seconds.value(), fps=self.fps.value())
+            # 補間の分だけ時間がかかるので、足りないコマを補間で作るときは、行に書いて先に伝える。
+            steps = ["補間"] if needs_interpolation(timing, count, None) else []
+            middle = "補間  →  " if steps else ""
+            text = short = f"AI 生成 {count} 枚  →  {middle}出力 {total} フレーム"
+            if engine == "turbo":
+                size = self.canvas.currentData() or (1280, 720)
+                drawing = turbo_size_text(size, self.density.currentData() == 1)
+                text += "\n" + drawing
+                steps += [change for change in ("拡大", "縮小") if drawing.endswith(change)]
+            if steps:
+                # 細いパネルの文は、作る枚数と出力の間に入る処理の名前だけを 1 行に並べる。大きさは、ツールチップで読める。
+                short = f"{count} 枚 → {'・'.join(steps)} → {total} フレーム"
+        if engine != "simple":
+            self._notes[self.estimate] = (text, short)
+            self._show_notes()
+            self.estimate.setToolTip(text if short != text else "")
         self.estimate.setVisible(engine != "simple")
+
+    def _arrange(self, paired):
+        """欄を置く。paired のときは、短い欄を 2 つずつ横に並べる（そうでなければ、1 行に 1 つ）。"""
+        if paired == self._paired:
+            return
+        self._paired = paired
+        # 題材（簡易アニメ）とシード（AI）は同時に出ないので、横に並べるときは「画質」の右の同じ場所に置く。
+        places = ((0, 0), (0, 2), (1, 0), (2, 0), (2, 2), (2, 2), (3, 0), (3, 2)) if paired else (
+            tuple((row, 0) for row in range(len(self._fields))))
+        columns = 4 if paired else 2
+        for (label, field), (row, column) in zip(self._fields, places):
+            # 選択肢の文が長い「画面」の欄は、横に並べるときも 1 行を使う。
+            for widget, at, span in ((label, column, 1), (field, column + 1, columns - 1 if field is self.canvas else 1)):
+                self._grid.removeWidget(widget)
+                self._grid.addWidget(widget, row, at, 1, span)
+        for row, note in enumerate((self.output_size, self.estimate), places[-1][0] + 1):
+            self._grid.removeWidget(note)
+            self._grid.addWidget(note, row, 0, 1, columns)
+        for column in (1, 3):
+            # 横に並べるときは、余った幅を左右の欄に分ける。
+            self._grid.setColumnStretch(column, 1 if paired else 0)
+
+    def _fit_rows(self):
+        """既定の窓の高さに全部の行が入るように、短い欄を 2 つずつ横に並べる。
+
+        並べるのは、欄の中身が切れない幅があるときだけにする。パネルを細くしたときは 1 行に 1 つに戻し、
+        中身が右にはみ出さないようにする。幅は、縦のスクロールバーが出たときの分を、いつも引いて比べる
+        （バーの出入りで並びが行き来しないようにする）。
+        """
+        self._arrange(True)
+        margins = self._grid.parentWidget().layout().contentsMargins()
+        room = (self._scroll.width() - self._scroll.verticalScrollBar().sizeHint().width()
+                - margins.left() - margins.right())
+        if self._grid.minimumSize().width() > room:
+            self._arrange(False)
+        self._show_notes()
+
+    def _show_notes(self):
+        """欄の下の文を、今の並びに合う長さで出す。
+
+        欄が 1 行に 1 つになる細いパネルでは、長い文が折り返して行が増えるので、短い文にする。
+        """
+        for label, (full, short) in self._notes.items():
+            label.setText(full if self._paired else short)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_rows()
+
+    def _active_subject(self):
+        """作成に効く題材。AI の作り方と、元絵があるときは、題材を使わない。"""
+        if self.engine.currentData() != "simple" or self.reference:
+            return None
+        return self.subject.currentData()
+
+    def _output_size(self):
+        """作成する動画の大きさ。画面に出す文と、作成の依頼が、同じ値を使う。"""
+        size = self.canvas.currentData() or (1280, 720)
+        subject = self._active_subject()
+        return size_for_subject(size, subject) if subject else size
+
+    def _show_output_size(self):
+        subject = self._active_subject()
+        if subject:
+            width, height = self._output_size()
+            short = f"作成する大きさ: {width} × {height}"
+            self._notes[self.output_size] = (f"{short}（題材: {SUBJECT_LABELS.get(subject, subject)}）", short)
+            self._show_notes()
+            # 短い文には理由が出ないので、大きさが変わる理由を、行のツールチップでも読めるようにする。
+            self.output_size.setToolTip(subject_tooltip(subject))
+        self.output_size.setVisible(bool(subject))
 
     def restore_ai(self, entry):
         index = self.engine.findData(entry.get("engine"))
@@ -319,11 +439,14 @@ class Instructions(QWidget):
         self.engine.setCurrentIndex(index)
         self.prompt.selectAll()
         self.prompt.insertPlainText(entry["prompt"])
+        # 以前の指示は、今の上限より長くても記録のとおりに戻す。上限は、戻したあとで掛け直す。
+        self.seconds.setMaximum(10)
         for key in ("seed", "seconds", "fps"):
             widget = getattr(self, key)
             value = entry.get(key)
             if type(value) is int and widget.minimum() <= value <= widget.maximum():
                 widget.setValue(value)
+        self._limit_seconds()
         for key, widget in (("size", self.canvas), ("motion", self.motion),
                             ("density", self.density), ("crf", self.quality)):
             value = entry.get(key)
@@ -355,6 +478,7 @@ class Instructions(QWidget):
     def _engine_changed(self):
         engine = self.engine.currentData()
         ai = engine != "simple"
+        self._limit_seconds()
         self.pick_reference.setVisible(not ai)
         self.clear_reference.setVisible(not ai)
         self.source_name.setVisible(not ai and bool(self.reference))
@@ -367,10 +491,19 @@ class Instructions(QWidget):
             widget.setVisible(ai)
         for widget in (self.subject, self.subject_label):
             widget.setVisible(not ai)
+        # 元絵があるときは題材が効かないので、欄も「指定なし」にする。選んでいた題材は、元絵を外したときに戻す。
+        if self.reference and self._subject_index is None:
+            self._subject_index = self.subject.currentIndex()
+            self.subject.setCurrentIndex(self.subject.findData(None))
+        elif not self.reference and self._subject_index is not None:
+            self.subject.setCurrentIndex(self._subject_index)
+            self._subject_index = None
         self.subject.setEnabled(not self.reference)
+        self._show_output_size()
         self._estimate()
         for widget in (self.motion, self.motion_label, self.density, self.density_label):
             widget.setVisible(engine == "turbo")
+        self._fit_rows()
         self.samples.clear()
         self.samples.addItems([self.default_samples[0], "夕暮れ、海岸の灯台に大きな波が打ち寄せる",
                                "星空の下、雪山の上に緑のオーロラが揺れる",
@@ -402,7 +535,8 @@ class Instructions(QWidget):
         self.update_ready()
 
     def update_ready(self):
-        self.run_button.setEnabled(bool(self.prompt.toPlainText().strip()) and not self.running)
+        self.run_button.setEnabled(bool(self.prompt.toPlainText().strip()) and not self.running
+                                   and not self._too_long())
 
     def choose_source(self):
         path, _ = QFileDialog.getOpenFileName(self, "カメラを動かす元絵", filter="PNG 画像 (*.png)")
@@ -435,7 +569,7 @@ class Instructions(QWidget):
 
     def choose_output(self):
         prompt = self.prompt.toPlainText().strip()
-        if not prompt or self.running:
+        if not prompt or self.running or self._too_long():
             return
         if "待機モーション" in prompt or "待機アニメ" in prompt:
             self.idle_requested.emit(prompt,self.reference if self.engine.currentData()=="simple" and self.reference else "")
@@ -449,10 +583,8 @@ class Instructions(QWidget):
                 self.save_error.emit(str(exc))
                 return
             engine = self.engine.currentData()
-            size = self.canvas.currentData() or (1280, 720)
-            subject = self.subject.currentData() if engine == "simple" else None
-            if subject and not self.reference:
-                size = size_for_subject(size, subject)
+            size = self._output_size()
+            subject = self._active_subject()
             self.requested.emit(Request(prompt, self.reference if engine == "simple" else None,
                                         self.seconds.value(), self.fps.value(), path,
                                         size, self.quality.currentData(),

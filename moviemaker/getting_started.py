@@ -200,6 +200,40 @@ def should_show(settings):
 # タイトルバーと枠の高さの見込み。窓の中身の高さを決めるときに、画面の使える高さから引く
 FRAME_HEIGHT = 40
 
+# 空白も日本語の字（かな・漢字・全角の記号）も挟まない字の並び（場所の名前など）。ラベルは語の切れ目でしか
+# 折り返さないので、窓の幅より長い語が 1 つあると、中身の全体が窓より広くなり、ほかの文とボタンまで右へはみ出す
+_LONG_WORD = re.compile(r"[^\s\u3000-\u9fff\uff00-\uffef]{25,}")
+_BREAK = "\u200b"  # 幅の無い、折り返してよい位置の印
+
+
+def wrappable(text):
+    """長い語の中に、折り返してよい位置の印を入れた文を返す（見える字は変えない）。
+
+    場所の名前は、区切り（\\ と /）の後ろで折り返せるようにする。区切りの間がまだ長い名前は、どの字の間でも
+    折り返せるようにする。短い語（環境変数の名前など）は、割らない。
+    """
+    def mark(found):
+        parts = re.split(r"(?<=[\\/])", found.group())
+        return _BREAK.join(_BREAK.join(part) if len(part) >= 25 else part for part in parts if part)
+    return _LONG_WORD.sub(mark, text)
+
+
+class _StatusLabel(QLabel):
+    """状態の文。PC ごとに変わる長い語が入っても、窓の幅で折り返す。text() は、印を入れる前の文を返す。"""
+
+    def __init__(self, text):
+        super().__init__(objectName="muted")
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setText(text)
+
+    def setText(self, text):
+        self._plain = text
+        super().setText(wrappable(text))
+
+    def text(self):
+        return self._plain
+
 
 def available_area(widget):
     """その窓が出る画面の、使える範囲（タスクバーなどを除く）。出る前は、親の窓がある画面で見る。"""
@@ -283,9 +317,7 @@ class GettingStarted(QDialog):
         root.addWidget(text)
         if status is None:
             return None
-        label = QLabel(status, objectName="muted")
-        label.setWordWrap(True)
-        label.setTextFormat(Qt.TextFormat.PlainText)
+        label = _StatusLabel(status)
         root.addWidget(label)
         return label
 

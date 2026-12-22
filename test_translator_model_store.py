@@ -73,7 +73,8 @@ class TranslatorModelStoreTest(TestCase):
                                progress=progress, cancel=cancel.is_set)
         with self.assertRaises(store.ModelStoreError):
             model.verified_root(self.cache)
-        self.assertFalse(list(self.root.rglob("*.part")))
+        # 取りかけは別の名前（.part）で残り、完成品の名前では置かれない
+        self.assertEqual([p.suffix for p in self.root.rglob("*") if p.is_file()], [".part"])
 
     def test_english_and_manual_video_never_verify_pack(self):
         with patch.object(model, "verified_root") as verify:

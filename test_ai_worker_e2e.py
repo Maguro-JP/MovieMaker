@@ -106,6 +106,10 @@ class LTXVideoCondition:
     "huggingface_hub.py": '''
 import os
 from pathlib import Path
+class LocalEntryNotFoundError(Exception): pass
+def hf_hub_download(repo, name, **kw):
+    # 補間モデルが手元に無く、配布元にも届かないときの失敗
+    raise LocalEntryNotFoundError("outgoing traffic has been disabled")
 def snapshot_download(repo, allow_patterns=None, local_files_only=False, **kw):
     root = Path(os.environ["FAKE_HUB"]) / repo.replace("/", "--")
     for name in allow_patterns or []:
@@ -129,6 +133,9 @@ class InferenceSession:
             logits[0, -1, 3 if n < 3 else 1] = 1.0
             return [logits]
         t = feeds["timestep"].reshape(())
+        import json, os
+        with open(os.environ["FAKE_LOG"], "a", encoding="utf8") as f:
+            f.write(json.dumps({"rife": list(feeds["img0"].shape)}) + "\\n")
         return [feeds["img0"] * (1 - t) + feeds["img1"] * t]
 ''',
     "sentencepiece.py": '''
@@ -198,6 +205,7 @@ class WorkerEndToEndTest(unittest.TestCase):
     def test_each_engine_writes_a_playable_video(self):
         cases = {
             "turbo": dict(fps=8, size=(640, 360), engine="turbo"),
+            "turbo_rife": dict(fps=24, size=(640, 360), engine="turbo"),
             "wan": dict(fps=16, size=(640, 360), engine="wan"),
             "wan_rife": dict(fps=24, size=(640, 360), engine="wan"),
             "wan22": dict(fps=24, size=(512, 768), engine="wan22", reference=str(self.reference)),
@@ -211,10 +219,35 @@ class WorkerEndToEndTest(unittest.TestCase):
                 stages = self.make(name, **fields)
                 # 日本語の指示は翻訳を通ってからモデルに渡る。
                 self.assertIn(("英訳", "sea sea"), stages)
-                if name == "wan_rife":
+                if name in ("turbo_rife", "wan_rife"):
                     self.assertTrue(any(title == "RIFE" for title, _ in stages))
         prompts = [c["prompt"] for c in self.calls() if "call" in c and c["prompt"]]
         self.assertTrue(prompts and all("sea" in p for p in prompts))
+
+    def test_turbo_interpolates_at_drawn_size(self):
+        # 1280x720 の出力でも、補間は作画の寸法（512x288 を 64 の倍数にそろえた 512x320）で動く。
+        self.make("turbo 1280", fps=24, size=(1280, 720), engine="turbo")
+        shapes = {tuple(c["rife"]) for c in self.calls() if "rife" in c}
+        self.assertEqual(shapes, {(1, 3, 320, 512)})
+
+    def test_turbo_without_rife_model_still_makes_a_video(self):
+        # 補間モデルが手元に無く、取得もできない PC でも、SD-Turbo の動画は作れる。
+        os.environ.pop("MOVIEMAKER_RIFE")
+        self.addCleanup(ai_movie.forget_rife_failure)  # 取得できなかった記憶を、ほかの試験に持ち越さない
+        stages = self.make("turbo offline", fps=24, size=(640, 360), engine="turbo")
+        notices = [detail for _, detail in stages if "重ね合わせ" in str(detail)]
+        self.assertEqual(len(notices), 1, stages)
+        self.assertIn("補間モデル", notices[0])
+        self.assertFalse([c for c in self.calls() if "rife" in c])
+
+    def test_other_engines_name_the_missing_rife_model(self):
+        # 補間が欠かせない方式は止まる。足りない物が補間モデル（約 19 MB）だと分かる文にする。
+        os.environ.pop("MOVIEMAKER_RIFE")
+        with self.assertRaises(RuntimeError) as caught:
+            self.make("wan offline", fps=24, size=(640, 360), engine="wan")
+        self.assertIn("補間モデル", str(caught.exception))
+        self.assertIn("約 19 MB", str(caught.exception))
+        self.assertNotIn("数 GB", str(caught.exception))
 
     def test_wan_and_vace_draw_every_story_canvas(self):
         for name, (size, _) in CANVASES.items():

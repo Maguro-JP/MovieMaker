@@ -79,8 +79,12 @@ class Wan21ManagedTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "選んでください|登録し直してください|対応していません"):
                         local_video.configure(dict(managed, model_profile=""), {})
 
-    def _builtin_video_request(self, engine, *, remove=None, override=None):
-        """取得済みの保存先を作り、最初からある項目で送ったときの依頼と環境変数を返す。"""
+    def _builtin_video_request(self, engine, *, remove=None, override=None, tab=False, registered=False):
+        """取得済みの保存先を作り、最初からある項目で送ったときの依頼と環境変数を返す。
+
+        tab=True のときは、チャットではなく「指示」タブの AI 動画の項目から作成する。
+        registered=True のときは、利用者が登録した別のフォルダーを「生成モデル」で選んでおく。
+        """
         import importlib
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtCore import QSettings
@@ -119,6 +123,11 @@ class Wan21ManagedTests(unittest.TestCase):
                 self.assertEqual(module.verified_root(), root)
                 if remove:
                     (root/remove).unlink()
+                if tab:
+                    req, root = self._tab_request(Editor, engine, temp, root, payload if registered else None)
+                    env = {}
+                    local_video.configure(vars(req), env)
+                    return req, env, str(root)
                 editor = Editor(QSettings(str(Path(temp)/"settings.ini"), QSettings.IniFormat))
                 self.addCleanup(editor.deleteLater)
                 editor.video_mode.setCurrentIndex(editor.video_mode.findData(engine))
@@ -131,6 +140,30 @@ class Wan21ManagedTests(unittest.TestCase):
                 env = {}
                 local_video.configure(vars(req), env)
                 return req, env, str(root)
+
+    def _tab_request(self, Editor, engine, temp, root, own_payload):
+        """「指示」タブで AI 動画を選んで作成したときの依頼と、読み込むはずの保存先を返す。"""
+        from PySide6.QtCore import QSettings
+        # 作成の開始だけを差し替え、タブの「動画を作成…」から開始までの経路はそのまま通す。
+        with patch.object(Editor, "start_instruction") as run:
+            editor = Editor(QSettings(str(Path(temp)/"settings.ini"), QSettings.IniFormat))
+            self.addCleanup(editor.deleteLater)
+            if own_payload is not None:
+                root = (Path(temp)/"own-model").resolve()  # Windows では、temp が短い名前（RUNNER~1）で返ることがある
+                for path, data in own_payload.items():
+                    (root/path).parent.mkdir(parents=True, exist_ok=True)
+                    (root/path).write_bytes(data)
+                editor.add_native_option(engine, str(root))
+                editor.video_mode.setCurrentIndex(editor.video_mode.findData("native:" + str(root)))
+                self.assertEqual(editor.video_backend(), (engine, str(root)))
+            tab = editor.instructions
+            tab.engine.setCurrentIndex(tab.engine.findData(engine))
+            tab.prompt.setPlainText("夕暮れ、海岸の灯台に大きな波が打ち寄せる")
+            with patch("moviemaker.instruction.QFileDialog.getSaveFileName",
+                       return_value=(str(Path(temp)/"out.mp4"), "")):
+                tab.choose_output()
+        run.assert_called_once()
+        return run.call_args.args[0], root
 
     def test_builtin_items_use_the_downloaded_snapshot(self):
         for engine, profile, extra in (
@@ -169,6 +202,42 @@ class Wan21ManagedTests(unittest.TestCase):
         req, env, _ = self._builtin_video_request("wan", override={"MOVIEMAKER_WAN": "/manual"})
         self.assertEqual((req.model_path, req.model_profile), ("", ""))
         self.assertEqual(env, {})
+
+    def test_instruction_tab_uses_the_downloaded_snapshot(self):
+        req, env, root = self._builtin_video_request("wan", tab=True)
+        self.assertEqual((req.engine, req.model_path, req.model_profile), ("wan", root, "wan21-diffusers"))
+        self.assertEqual(env, {"MOVIEMAKER_WAN": root, "HF_HUB_OFFLINE": "1", "MOVIEMAKER_WAN_LOCAL_ONLY": "1"})
+
+    def test_instruction_tab_keeps_hub_loading_while_snapshot_is_incomplete(self):
+        req, env, _ = self._builtin_video_request("wan", tab=True, remove="vae/config.json")
+        self.assertEqual((req.engine, req.model_path, req.model_profile), ("wan", "", ""))
+        self.assertEqual(env, {})
+
+    def test_instruction_tab_respects_folder_given_by_environment(self):
+        req, env, _ = self._builtin_video_request("wan", tab=True, override={"MOVIEMAKER_WAN": "/manual"})
+        self.assertEqual((req.model_path, req.model_profile), ("", ""))
+        self.assertEqual(env, {})
+
+    def test_instruction_tab_uses_the_registered_folder_selected_in_chat(self):
+        req, env, own = self._builtin_video_request("wan", tab=True, registered=True)
+        self.assertEqual((req.engine, req.model_path, req.model_profile), ("wan", own, ""))
+        self.assertEqual(env, {"MOVIEMAKER_WAN": own})
+
+    def test_instruction_tab_is_announced_by_its_method_name(self):
+        """「指示」タブから作った依頼でも、「作成中」の行には方式の名前を出し、保存先のフォルダー名を出さない。"""
+        from PySide6.QtCore import QSettings
+        from moviemaker.desktop import Editor
+        req, _, root = self._builtin_video_request("wan", tab=True)
+        with TemporaryDirectory() as temp:
+            editor = Editor(QSettings(str(Path(temp)/"settings.ini"), QSettings.IniFormat))
+            self.addCleanup(editor.deleteLater)
+            with patch("moviemaker.desktop.InstructionJob"), \
+                    patch("moviemaker.getting_started.needs_setup", return_value=False):
+                editor.start_instruction(req)
+            editor._instruction_job = None
+            posted = [e["content"] for e in editor.conversation.entries]
+            self.assertIn(f"作成中  wan  {req.seconds}秒  シード {req.seed}", posted)
+            self.assertFalse([line for line in posted if Path(root).name in line])
 
     def test_managed_t2v_loaders_both_use_only_local_snapshot(self):
         vae = Mock()

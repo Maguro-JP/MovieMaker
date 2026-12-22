@@ -82,3 +82,79 @@ class LtxInputTest(unittest.TestCase):
                         self.assertIn("1920×1080",notes[0])
                         self.assertIn("768×432",notes[0])
                     job.return_value.start.assert_called_once_with()
+
+    def test_wide_and_tall_references_are_not_letterboxed(self):
+        # 1 コマ目に渡る絵に、余白の帯（左上の画素の色の行・列）が入らないこと。
+        from moviemaker.reference_video import reference_conditions
+        from moviemaker.wan_idle import condition
+        create_application()
+        with TemporaryDirectory() as d:
+            p=Path(d)/"reference.png"
+            for w,h in ((1920,1080),(1080,1920),(1280,720),(720,1280)):
+                source=Image.new("RGB",(w,h),(200,200,200))
+                source.putpixel((0,0),(0,0,0))
+                source.save(p)
+                for engine,step in (("wan22",32),("vace",16)):
+                    with self.subTest(size=(w,h),engine=engine):
+                        size=request(p,"4秒。手を振る","out.mp4",engine=engine).size
+                        self.assertEqual((size[0]%step,size[1]%step),(0,0))
+                        frame=(condition(source,size) if engine=="wan22"
+                               else reference_conditions(source,17,size,True)["video"][0])
+                        self.assertEqual(frame.size,size)
+                        # 各辺の中央が元の絵の色なら、その辺に帯は無い。
+                        x,y=size[0]//2,size[1]//2
+                        edges=[frame.getpixel(at) for at in ((x,0),(x,size[1]-1),(0,y),(size[0]-1,y))]
+                        self.assertEqual(edges,[(200,200,200)]*4)
+
+    def test_chat_wan22_sizes_are_accepted_by_the_idle_take(self):
+        from unittest.mock import patch
+        from moviemaker.story import wan_idle_take
+        create_application()
+        with TemporaryDirectory() as d:
+            p=Path(d)/"reference.png"
+            for wh in ((1920,1080),(1080,1920),(1024,1024),(768,512),(512,768)):
+                with self.subTest(size=wh):
+                    Image.new("RGB",wh).save(p)
+                    size=request(p,"4秒。手を振る","out.mp4",engine="wan22").size
+                    with patch("moviemaker.story.generate",side_effect=RuntimeError("reached")):
+                        with self.assertRaisesRegex(RuntimeError,"reached"):
+                            wan_idle_take(str(p),"blink",4,41,size,Path(d)/"a.mp4",lambda:None,print)
+
+    def test_wan22_keeps_whole_picture_when_the_ratio_is_far(self):
+        # 縦横比が大きく違う絵は、切り落とさずに余白で補う（従来の動作）。
+        from moviemaker.wan_idle import condition
+        source=Image.new("RGB",(1200,1600),(200,200,200))
+        source.putpixel((0,0),(0,0,0))
+        frame=condition(source,(512,768))
+        self.assertEqual(frame.getpixel((256,0)),(0,0,0))
+
+    def test_wan22_wide_and_tall_sizes_keep_the_pixel_count(self):
+        # 横長・縦長の資料絵でも、Wan 2.2 の画素数（VRAM と時間）を 768x512 から増やさない。
+        create_application()
+        base=768*512
+        with TemporaryDirectory() as d:
+            p=Path(d)/"reference.png"
+            for wh,expected in (((1920,1080),(832,480)),((1280,720),(832,480)),((1080,1920),(480,832)),
+                                ((2520,1080),(832,480)),((1500,900),(832,480)),((1000,2000),(480,832)),
+                                ((1920,1200),(768,512)),((1600,1200),(768,512)),((1024,1024),(640,640))):
+                with self.subTest(size=wh):
+                    Image.new("RGB",wh).save(p)
+                    size=request(p,"4秒。手を振る","out.mp4",engine="wan22").size
+                    self.assertEqual(size,expected)
+                    self.assertEqual((size[0]%32,size[1]%32),(0,0))
+                    self.assertLessEqual(size[0]*size[1],base*1.05)
+
+    def test_size_is_chosen_per_model_from_the_reference(self):
+        # 寸法の決まりは生成モデルごとに違う。同じ資料絵でも、モデルごとに選ぶ。
+        from moviemaker.chat_video import video_size
+        create_application()
+        with TemporaryDirectory() as d:
+            p=Path(d)/"reference.png"
+            Image.new("RGB",(1920,1080)).save(p)
+            self.assertEqual([video_size(p,engine) for engine in ("wan22","vace","ltx")],
+                             [(832,480),(768,432),(768,448)])
+            for engine in ("wan22","vace","ltx"):
+                self.assertEqual(request(p,"1秒","out.mp4",engine=engine).size,video_size(p,engine))
+            p.write_bytes(b"not an image")
+            with self.assertRaisesRegex(ValueError,"資料絵を読めません。"):
+                video_size(p,"wan22")

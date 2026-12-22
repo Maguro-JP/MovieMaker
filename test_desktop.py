@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from moviemaker.desktop import Editor, create_application
+    from moviemaker.instruction import Request
     from PySide6.QtCore import Qt, QSettings
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QDialog, QFileDialog, QListWidget, QMessageBox, QPushButton
@@ -207,6 +208,9 @@ class TestDesktop(unittest.TestCase):
                     self.assertNotIn(word, text)
 
     def _close(self):
+        # 開いたときの知らせの窓を残すと、あとの試験が、自分の窓と取り違える。
+        for box in self.w.findChildren(QMessageBox):
+            box.close()
         self.w.dirty = False
         self.w.close()
 
@@ -804,6 +808,342 @@ class TestDesktop(unittest.TestCase):
         self.assertFalse(self.w.export_button.isEnabled())
         with self.assertRaisesRegex(ValueError, "2 枚以上"):
             load_project(dest)
+
+    def _create_simple_video(self, name="作成.mp4", prompt="海辺で緑のボールが跳ねる"):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        dest = str(self.root / name)
+        self.w.start_instruction(Request(prompt, None, 1, 8, dest, seed=73))
+        self._wait_for(lambda: self.w._instruction_job is None)
+        self.assertEqual(self.w._instruction_result, (dest, "", False))
+        return dest
+
+    def _reopen(self, path):
+        other = Editor()
+        self.addCleanup(lambda: (setattr(other, "dirty", False), other.close()))
+        other.show()
+        other.load_from(path)
+        self.app.processEvents()
+        return other
+
+    def test_created_video_and_its_request_survive_save_and_reopen(self):
+        video = self._create_simple_video()
+        # 保存先の無いプロジェクトでは、動画を作っただけで未保存の印を付けない（動画は作った場所に残る）。
+        self.assertFalse(self.w.dirty)
+        self.assertNotIn("*", self.w.windowTitle())
+        dest = str(self.root / "作品.json")
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(dest, "")):
+            self.assertTrue(self.w.save_project())
+        self.assertFalse(self.w.dirty)
+
+        other = self._reopen(dest)
+        self.assertEqual(other.last_video, video)
+        self.assertEqual(other.last_request, self.w.last_request)
+        self.assertFalse(other._created_preview.isNull())
+        self.assertFalse(other.preview.pixmap().isNull())
+        self.assertFalse(other.start_actions.isVisible())
+        self.assertIn("作成.mp4", other.chat.title.text())
+        self.assertFalse(other.dirty)
+
+        # 新規にしたら、前の作品の動画を次の保存へ持ち込まない。
+        other.new_project()
+        self.assertEqual(other.last_video, "")
+        self.assertFalse(hasattr(other, "last_request"))
+        self.assertTrue(other.start_actions.isVisible())
+
+    def test_missing_video_is_reported_and_its_request_is_kept(self):
+        video = self._create_simple_video()
+        dest = str(self.root / "作品.json")
+        self.w.save_to(dest)
+        os.remove(video)
+        other = self._reopen(dest)
+        self.assertEqual(other.last_video, "")
+        self.assertTrue(other._created_preview.isNull())
+        self.assertIn("見つかりません", other.statusBar().currentMessage())
+        # 知らせは、ファイル名を先に、フォルダーを後ろに書く（長い場所でファイル名が隠れないように）。
+        self.assertIn(f"{Path(video).name}（場所: {Path(video).parent}）", other.statusBar().currentMessage())
+        # 動画の無い間に保存し直しても、場所と指示は失わない。
+        other.save_to(dest)
+        saved = load_project(dest, allow_incomplete=True)
+        self.assertEqual(saved.last_video, video)
+        self.assertEqual(saved.last_request["prompt"], "海辺で緑のボールが跳ねる")
+
+    def test_portrait_plan_is_restored_with_the_request(self):
+        from moviemaker.motion_plan import MotionPlan
+        video = self.root / "待機.mp4"
+        video.touch()
+        self.w.last_video = str(video)
+        self.w.last_request = Request(
+            "待機", None, 4, 24, str(video), engine="portrait", reference=self.paths[0],
+            plan=MotionPlan("0" * 64, (1, 2, 3, 4), 1, True, 4))
+        dest = str(self.root / "待機.json")
+        self.w.save_to(dest)
+        other = self._reopen(dest)
+        self.assertEqual(other.last_request, self.w.last_request)
+        self.assertEqual(other.artwork, self.paths[0])
+
+    def test_unregistered_model_folder_is_not_restored(self):
+        video = self.root / "動画.mp4"
+        video.touch()
+        self.w.last_video = str(video)
+        self.w.last_request = Request("海", None, 4, 24, str(video), engine="wan",
+                                      model_path="/somewhere/model", model_profile="wan21-diffusers")
+        dest = str(self.root / "動画.json")
+        self.w.save_to(dest)
+        request = self._reopen(dest).last_request
+        self.assertEqual((request.model_path, request.model_profile), ("", ""))
+
+    def test_unusable_request_and_unknown_items_do_not_block_opening(self):
+        video = self._real_video()  # 中身を確かめて戻すので、本物の動画を置く。
+        dest = self.root / "後の版.json"
+        dest.write_text(json.dumps({
+            "frames": [Path(self.paths[0]).name], "fps": 24, "segments": [],
+            "last_video": video.name, "last_request": {"prompt": 5}, "future": 1,
+        }), encoding="utf-8")
+        other = self._reopen(str(dest))
+        self.assertEqual(other.paths, self.paths[:1])
+        self.assertEqual(other.last_video, str(video))
+        self.assertFalse(hasattr(other, "last_request"))
+        # 知らせが 2 つ以上のときは、状態の欄に件数を出し、窓に 1 つずつ出す。
+        self.assertIn("2 件", other.statusBar().currentMessage())
+        notice = other.findChild(QMessageBox).text()
+        self.assertIn("future", notice)
+        self.assertIn("指示", notice)
+
+    def test_settings_only_project_is_saved(self):
+        """コマも動画も無いプロジェクトも、設定（fps）だけを保存できる。"""
+        self.w.fps.setValue(30)
+        self.assertTrue(self.w.dirty)
+        dest = self.root / "空.json"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(dest), "")) as dialog:
+            self.assertTrue(self.w.save_project())
+        dialog.assert_called_once()
+        self.assertEqual(json.loads(dest.read_text(encoding="utf-8")),
+                         {"frames": [], "fps": 30, "segments": []})
+        self.assertFalse(self.w.dirty)
+        self.assertIn("保存しました", self.w.statusBar().currentMessage())
+
+    def test_project_can_be_saved_over_after_removing_every_frame(self):
+        self.w.add_frames(self.paths[:2])
+        dest = self.root / "二枚.json"
+        self.w.save_to(str(dest))
+        for _ in range(2):
+            self.w.select(0)
+            QTest.mouseClick(self.w.remove, Qt.MouseButton.LeftButton)
+        self.assertEqual(self.w.paths, [])
+        self.assertTrue(self.w.dirty)
+        with patch.object(QFileDialog, "getSaveFileName") as dialog:
+            self.assertTrue(self.w.save_project())
+        dialog.assert_not_called()
+        self.assertEqual(json.loads(dest.read_text(encoding="utf-8"))["frames"], [])
+        self.assertFalse(self.w.dirty)
+
+    def test_closing_empty_changed_project_with_save_stores_it_and_closes(self):
+        """閉じるときの確認で「保存」を選んだら、空のプロジェクトでも保存先を聞いて閉じる。"""
+        self.w.fps.setValue(30)
+        dest = self.root / "閉じる前.json"
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.Save) as question, \
+                patch.object(QFileDialog, "getSaveFileName", return_value=(str(dest), "")) as dialog:
+            self.assertTrue(self.w.close())
+        question.assert_called_once()
+        dialog.assert_called_once()
+        self.assertFalse(self.w.isVisible())
+        self.assertEqual(json.loads(dest.read_text(encoding="utf-8"))["fps"], 30)
+
+    def _idle_view(self, made=None, reference=""):
+        """待機の画面の代わり。開いている間に made の動画を作ったことにする。"""
+        class View:
+            def __init__(self, parent=None):
+                self.last_idle, self.reference, self.brief = None, reference, MagicMock()
+
+            def set_reference(self, path):
+                self.reference = path
+
+            def portrait(self, *args, **kwargs):
+                return None
+
+            def open_chat(self):
+                return None
+
+            def exec(self):
+                if made is not None:
+                    self.last_idle = Path(made)
+
+            def deleteLater(self):
+                return None
+
+        return patch("moviemaker.story_view.StoryView", View)
+
+    def test_idle_made_in_the_idle_view_marks_the_project_changed(self):
+        with self._idle_view():  # 作らずに閉じた
+            self.w.open_idle("待機", self.paths[0])
+        self.assertFalse(self.w.dirty)
+        # 未保存の印が付くのは、保存先のあるプロジェクト（保存先が無いときは、閉じても失う物が無い）。
+        self.w.save_to(str(self.root / "待機.json"))
+        made = self.root / "待機.mp4"
+        made.touch()
+        with self._idle_view(made, self.paths[0]):
+            self.w.open_idle("待機", self.paths[0])
+        self.assertEqual(self.w.last_video, str(made))
+        self.assertTrue(self.w.dirty)
+        self.assertIn("*", self.w.windowTitle())
+
+    def test_idle_variant_from_the_idle_view_marks_the_saved_project_changed(self):
+        first, variant = self.root / "待機.mp4", self.root / "待機-別案1.mp4"
+        for video in (first, variant):
+            video.touch()
+        first.with_suffix(".motion.json").write_text("{}", encoding="utf-8")
+        self.w.video_mode.setCurrentIndex(self.w.video_mode.findData("portrait"))
+        self.w.last_video, self.w.last_illustration = str(first), self.paths[0]
+        dest = str(self.root / "待機.json")
+        self.w.save_to(dest)
+        with patch("moviemaker.chat.story_command", return_value="作成しました。"):
+            with self._idle_view(first):  # 別案を作らずに閉じた
+                self.assertEqual(self.w.chat_command("右を見て"), "")
+            self.assertFalse(self.w.dirty)
+            with self._idle_view(variant):
+                self.assertEqual(self.w.chat_command("右を見て"), "")
+        self.assertEqual(self.w.last_video, str(variant))
+        self.assertTrue(self.w.dirty)
+        self.assertIn("*", self.w.windowTitle())
+        self.w.save_to(dest)
+        self.assertEqual(load_project(dest, allow_incomplete=True).last_video, str(variant))
+
+    def test_reference_art_of_the_idle_view_survives_save_and_reopen(self):
+        """待機の画面で作った動画は指示を持たないので、資料絵の場所を別に保存し、開き直しても別案を頼める。"""
+        made = self._real_video("待機.mp4")
+        made.with_suffix(".motion.json").write_text("{}", encoding="utf-8")
+        with self._idle_view(made, self.paths[0]):
+            self.w.open_idle("待機", self.paths[0])
+        dest = self.root / "待機.json"
+        self.w.save_to(str(dest))
+        self.assertEqual(json.loads(dest.read_text(encoding="utf-8"))["last_illustration"],
+                         Path(self.paths[0]).name)
+        other = self._reopen(str(dest))
+        self.assertEqual((other.last_video, other.last_illustration, other.artwork),
+                         (str(made), self.paths[0], ""))
+        other.video_mode.setCurrentIndex(other.video_mode.findData("portrait"))
+        seen = []
+        with patch("moviemaker.chat.story_command",
+                   side_effect=lambda view, raw: seen.append((view.reference, view.last_idle)) or "生成中"), \
+                self._idle_view(), patch.object(other, "open_studio") as studio:
+            self.assertEqual(other.chat_command("右を見て"), "")
+        self.assertEqual(seen, [(self.paths[0], made)])
+        studio.assert_not_called()
+        self.assertFalse(other.dirty)
+
+        os.remove(self.paths[0])
+        other = self._reopen(str(dest))
+        self.assertEqual((other.last_video, other.last_illustration), (str(made), ""))
+        self.assertIn("資料絵が見つかりません", other.statusBar().currentMessage())
+
+    def test_importing_a_video_marks_the_saved_project_changed(self):
+        first, second = self.root / "前の動画.mp4", self.root / "取り込み.mp4"
+        for video in (first, second):
+            video.touch()
+        self.w.last_video = str(first)
+        dest = str(self.root / "作品.json")
+        self.w.save_to(dest)
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=([str(second)], "")), \
+                patch.object(self.w, "open_studio") as studio:
+            self.assertEqual(self.w.chat_command("動画を追加"), "")
+        studio.assert_called_once()
+        self.assertEqual(self.w.last_video, str(second))
+        self.assertTrue(self.w.dirty)
+        self.assertIn("*", self.w.windowTitle())
+        self.w.save_to(dest)
+        self.assertEqual(load_project(dest, allow_incomplete=True).last_video, str(second))
+        # 同じ動画を取り込み直しただけなら、保存した中身と変わらない。
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=([str(second)], "")), \
+                patch.object(self.w, "open_studio"):
+            self.w.chat_command("動画を追加")
+        self.assertFalse(self.w.dirty)
+
+    def test_importing_a_video_into_a_new_project_does_not_ask_to_save(self):
+        """保存先の無い空のプロジェクトでは、取り込んだだけで閉じるときの確認を出さない。"""
+        video = self.root / "取り込み.mp4"
+        video.touch()
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=([str(video)], "")), \
+                patch.object(self.w, "open_studio"):
+            self.w.chat_command("動画を追加")
+        self.assertEqual(self.w.last_video, str(video))
+        self.assertFalse(self.w.dirty)
+
+    def _project_file(self, name="手書き.json", **items):
+        dest = self.root / name
+        dest.write_text(json.dumps({"frames": [], "fps": 24, "segments": [], **items}), encoding="utf-8")
+        return str(dest)
+
+    def _real_video(self, name="動画.mp4"):
+        """1 枚だけの本物の MP4。ffmpeg が無い環境では中身の確認ができないので、空のファイルにする。"""
+        video = self.root / name
+        try:
+            subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=32x32:d=0.2",
+                            "-frames:v", "1", "-pix_fmt", "yuv420p", str(video)], check=True)
+        except RuntimeError:
+            video.touch()
+        return video
+
+    def test_overlong_video_path_is_reported_in_japanese(self):
+        dest = self._project_file(last_video="長い" * 2500 + ".mp4")
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(dest, "")), \
+                patch.object(QMessageBox, "warning") as warning:
+            self.w.open_project()
+        warning.assert_not_called()
+        self.assertEqual(self.w.project_path, dest)
+        self.assertEqual(self.w.last_video, "")
+        self.assertIn("作成した動画が見つかりません", self.w.statusBar().currentMessage())
+
+    def test_file_that_is_not_a_video_is_not_taken_as_the_created_video(self):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("ffmpeg missing")
+        text = self.root / "メモ.mp4"
+        text.write_text("動画ではありません", encoding="utf-8")
+        other = self._reopen(self._project_file(last_video=text.name))
+        self.assertEqual(other.last_video, "")
+        self.assertTrue(other._created_preview.isNull())
+        self.assertIn("作成した動画を読み込めません", other.statusBar().currentMessage())
+        self.assertIn(f"{text.name}（場所: {text.parent}）", other.statusBar().currentMessage())
+
+    def test_request_outside_the_ranges_of_the_screen_is_not_restored(self):
+        video = self._real_video()
+        good = {"prompt": "海", "source": None, "seconds": 4, "fps": 24, "size": [640, 360], "crf": 18,
+                "engine": "wan", "seed": 41, "motion": 0.55, "density": 4, "reference": "", "anchor": False,
+                "plan": None, "model_path": "", "model_profile": "", "stabilize": False}
+        other = self._reopen(self._project_file("良い.json", last_video=video.name, last_request=good))
+        self.assertEqual(other.last_request.seconds, 4)
+        self.assertNotIn("読み取れません", other.statusBar().currentMessage())
+        for index, change in enumerate((
+                {"seconds": 10 ** 12}, {"seconds": 11}, {"fps": 7}, {"fps": 1000}, {"engine": "知らない方式"},
+                {"motion": float("nan")}, {"motion": float("inf")}, {"motion": -1}, {"motion": 1e9},
+                {"size": [10 ** 9, 360]}, {"seed": 2 ** 31}, {"crf": 52}, {"density": 0}, {"density": 10 ** 6})):
+            with self.subTest(change=change):
+                other = self._reopen(self._project_file(
+                    f"範囲外{index}.json", last_video=video.name, last_request={**good, **change}))
+                self.assertFalse(hasattr(other, "last_request"))
+                self.assertEqual(other.last_video, str(video))
+                self.assertIn("動画の指示は読み取れませんでした", other.statusBar().currentMessage())
+
+    def test_missing_reference_art_is_reported_and_not_selected(self):
+        video = self._real_video()
+        missing = self.root / "無い.png"
+        self.w.last_video = str(video)
+        self.w.last_request = Request("海", None, 4, 24, str(video), engine="vace", reference=str(missing))
+        dest = str(self.root / "資料絵.json")
+        self.w.save_to(dest)
+        other = self._reopen(dest)
+        self.assertEqual(other.artwork, "")
+        self.assertEqual(other.art_button.text(), "＋ 資料絵を選ぶ")
+        self.assertIn("資料絵が見つかりません", other.statusBar().currentMessage())
+        self.assertIn(f"{missing.name}（場所: {missing.parent}）", other.statusBar().currentMessage())
+        # 資料絵の無い間に保存し直しても、指示に書いた場所は失わない。
+        other.save_to(dest)
+        self.assertEqual(load_project(dest, allow_incomplete=True).last_request["reference"], str(missing))
 
     def _wait_for(self, check):
         deadline = time.monotonic() + 12

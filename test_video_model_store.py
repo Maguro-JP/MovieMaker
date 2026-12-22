@@ -85,7 +85,7 @@ class StoreTest(unittest.TestCase):
                 self.download()
         self.assertEqual(retry.call_count, m.MAX_RANGE_RETRIES)
         self.assertFalse(self.target.exists())
-        self.assertEqual(list(self.cache.rglob("*.part")), [])
+        self.assertEqual(self.target.with_name(self.target.name + ".part").read_bytes(), self.fixture[:5])
 
     def test_rejoined_incorrect_data_is_not_installed(self):
         self.stream.side_effect = lambda _: io.BytesIO(self.fixture[:5])
@@ -104,7 +104,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b"x" * len(self.fixture))
         self.stream.assert_not_called()
 
-    def test_cancellation_mid_file_leaves_only_other_app_data(self):
+    def test_cancellation_mid_file_leaves_only_partial_and_other_app_data(self):
         legacy = self.cache / "models--another--app" / "record"
         legacy.parent.mkdir(parents=True)
         legacy.write_bytes(b"untouched")
@@ -114,7 +114,8 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(m.ModelDownloadCancelled):
             self.download(progress=progress, cancel=lambda: state["stop"])
         self.assertFalse(self.target.exists())
-        self.assertEqual(list(self.cache.rglob("*.part")), [])
+        self.assertEqual([p for p in self.root.rglob("*") if p.is_file()],
+                         [self.target.with_name(self.target.name + ".part")])
         self.assertEqual(legacy.read_bytes(), b"untouched")
 
     def test_refusal_names_the_file_and_says_to_move_it(self):
@@ -240,6 +241,435 @@ class WireResumeTest(unittest.TestCase):
             finally:
                 local.shutdown()
                 job.join(2)
+
+
+class PartialResumeTest(unittest.TestCase):
+    """中止・失敗で残った取りかけ（.part）は、次の取得で続きから使う（B-019）。"""
+    fixture = b"0123456789abcdefghij"
+    item = m.ModelFile("split_files/vae/partial.safetensors", len(fixture),
+                       hashlib.sha256(fixture).hexdigest())
+
+    def setUp(self):
+        self.dir = self.enterContext(TemporaryDirectory())
+        self.cache = Path(self.dir) / "hub"
+        self.target = m.snapshot_root(self.cache) / self.item.path
+        self.part = self.target.with_name(self.target.name + ".part")
+        self.enterContext(patch.object(m, "FILES", (self.item,)))
+        self.start = self.enterContext(patch.object(
+            m, "_official_stream", side_effect=lambda _: io.BytesIO(self.fixture)))
+        self.resume = self.enterContext(patch.object(
+            m, "_official_resume", side_effect=lambda _, at: io.BytesIO(self.fixture[at:])))
+
+    def download(self, **options):
+        return m.download_video_files(confirmed_revision=m.REVISION, cache=self.cache, **options)[0].status
+
+    def leave(self, data):
+        self.part.parent.mkdir(parents=True, exist_ok=True)
+        self.part.write_bytes(data)
+
+    def interrupt(self, size=8):
+        """size バイトまで受け取ったところで「中止」を押す。"""
+        self.start.side_effect = lambda _: io.BytesIO(self.fixture[:size])
+        stop = []
+        with self.assertRaises(m.ModelDownloadCancelled):
+            self.download(progress=lambda *_: stop.append(1), cancel=lambda: bool(stop))
+        self.start.side_effect = lambda _: io.BytesIO(self.fixture)
+        self.start.reset_mock()
+
+    def assertInstalled(self):
+        self.assertEqual(self.target.read_bytes(), self.fixture)
+        self.assertEqual(list(self.cache.rglob("*.part")), [])
+
+    def test_cancel_then_download_continues_from_the_partial(self):
+        self.interrupt()
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.part.read_bytes(), self.fixture[:8])
+        reports = []
+        self.assertEqual(self.download(progress=lambda _, n, total: reports.append(n)), "verified")
+        self.start.assert_not_called()
+        self.resume.assert_called_once_with(self.item, 8)
+        self.assertEqual(reports, [8, len(self.fixture)])
+        self.assertInstalled()
+
+    def test_network_failure_then_download_continues_from_the_partial(self):
+        from urllib.error import URLError
+        self.start.side_effect = lambda _: io.BytesIO(self.fixture[:8])
+        self.resume.side_effect = URLError("down")
+        with self.assertRaisesRegex(m.ModelStoreError, "取りかけの分も残り"):
+            self.download()
+        # 続きを開けない失敗を重ねても、取りかけは減らない
+        with self.assertRaises(m.ModelStoreError):
+            self.download()
+        self.assertEqual(self.part.read_bytes(), self.fixture[:8])
+        self.start.assert_called_once()
+        self.resume.side_effect = lambda _, at: io.BytesIO(self.fixture[at:])
+        self.assertEqual(self.download(), "verified")
+        self.resume.assert_called_with(self.item, 8)
+        self.start.assert_called_once()
+        self.assertInstalled()
+
+    def test_failure_before_first_byte_leaves_no_empty_partial(self):
+        self.start.side_effect = TimeoutError("timed out")
+        with self.assertRaises(m.ModelStoreError):
+            self.download()
+        self.assertEqual(list(self.cache.rglob("*.part")), [])
+
+    def test_broken_partial_is_discarded_and_the_same_run_starts_over(self):
+        self.leave(b"XXXXXXXX")
+        # 壊れていたのは取りかけなので、押し直しを求めず、その場で最初から取り直す
+        self.assertEqual(self.download(), "verified")
+        self.resume.assert_called_once_with(self.item, 8)
+        self.start.assert_called_once_with(self.item)
+        self.assertInstalled()
+        self.assertEqual(self.download(), "verified")
+        self.start.assert_called_once_with(self.item)
+        self.assertInstalled()
+
+    def test_too_long_answer_is_discarded(self):
+        self.leave(self.fixture[:8])
+        self.resume.side_effect = lambda _, at: io.BytesIO(self.fixture[at:] + b"extra")
+        with self.assertRaisesRegex(m.ModelStoreError, "容量"):
+            self.download()
+        self.assertFalse(self.part.exists())
+        self.assertFalse(self.target.exists())
+
+    def test_too_long_partial_starts_over(self):
+        self.leave(self.fixture + b"extra")
+        self.assertEqual(self.download(), "verified")
+        self.start.assert_called_once_with(self.item)
+        self.resume.assert_not_called()
+        self.assertInstalled()
+
+    def test_complete_partial_is_checked_and_published_without_network(self):
+        self.leave(self.fixture)
+        self.assertEqual(self.download(), "verified")
+        self.start.assert_not_called()
+        self.resume.assert_not_called()
+        self.assertInstalled()
+
+    def test_server_without_range_support_starts_over(self):
+        from unittest.mock import Mock
+        from urllib.error import HTTPError
+        # 実際の _request_stream が、Range を無視した 200 と長さ違いを断るところから通す
+        def answer(status, content_range):
+            reply = Mock(status=status)
+            reply.headers = {"Content-Range": content_range}
+            reply.geturl.return_value = "https://huggingface.co/fixture"
+            return reply
+        size = len(self.fixture)
+        cases = {"200": answer(200, ""), "size": answer(206, f"bytes 8-{size}/{size + 1}"),
+                 "416": HTTPError("https://huggingface.co/x", 416, "Range Not Satisfiable", {}, None)}
+        for name, reply in cases.items():
+            with self.subTest(name):
+                self.start.reset_mock()
+                self.leave(b"XXXXXXXX")
+                self.resume.side_effect = lambda item, at: m._request_stream(item, start=at)
+                with patch.object(m, "build_opener") as factory:
+                    factory.return_value.open.side_effect = [reply]
+                    self.assertEqual(self.download(), "verified")
+                self.start.assert_called_once_with(self.item)
+                self.assertInstalled()
+                self.target.unlink()
+
+    def test_partial_survives_when_starting_over_cannot_connect(self):
+        from urllib.error import HTTPError, URLError
+        self.leave(self.fixture[:8])
+        self.resume.side_effect = HTTPError("https://huggingface.co/x", 416, "no", {}, None)
+        self.start.side_effect = URLError("down")
+        with self.assertRaisesRegex(m.ModelStoreError, "通信"):
+            self.download()
+        self.assertEqual(self.part.read_bytes(), self.fixture[:8])
+
+    def test_cancel_while_reading_the_partial_keeps_it(self):
+        self.leave(self.fixture[:8])
+        with patch.object(m, "CHUNK_SIZE", 2):
+            calls = []
+            with self.assertRaises(m.ModelDownloadCancelled):
+                self.download(cancel=lambda: calls.append(1) or len(calls) > 4)
+        self.assertEqual(self.part.read_bytes(), self.fixture[:8])
+        self.resume.assert_not_called()
+
+    def test_free_space_counts_only_the_remaining_bytes(self):
+        self.leave(self.fixture[:8])
+        usage = m.shutil.disk_usage(self.dir)
+        with patch.object(m.shutil, "disk_usage", return_value=usage._replace(free=11)):
+            with self.assertRaisesRegex(m.ModelStoreError, "空き容量"):
+                self.download()
+        with patch.object(m.shutil, "disk_usage", return_value=usage._replace(free=12)):
+            self.assertEqual(self.download(), "verified")
+
+    def test_linked_partial_never_touches_the_other_file(self):
+        other = Path(self.dir) / "other.bin"
+        for make in ("symlink_to", "hardlink_to"):
+            with self.subTest(make):
+                other.write_bytes(self.fixture[:8])
+                self.part.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    getattr(self.part, make)(other)
+                except OSError:
+                    self.skipTest("links unavailable")
+                self.assertEqual(self.download(), "verified")
+                self.assertEqual(other.read_bytes(), self.fixture[:8])
+                self.assertInstalled()
+                self.target.unlink()
+
+    def test_second_download_of_the_same_file_is_refused(self):
+        # 2 つの窓から同時に取っても、同じ取りかけに混ぜて書かない
+        errors = []
+        @contextmanager
+        def slow(_):
+            try:
+                self.download()
+            except m.ModelStoreError as exc:
+                errors.append(str(exc))
+            yield io.BytesIO(self.fixture)
+        self.start.side_effect = slow
+        self.assertEqual(self.download(), "verified")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("別の画面", errors[0])
+        self.start.assert_called_once()
+        self.assertInstalled()
+
+    def test_complete_but_wrong_partial_is_refetched_as_a_broken_partial(self):
+        self.leave(b"X" * len(self.fixture))
+        self.assertEqual(self.download(), "verified")
+        self.resume.assert_not_called()
+        self.start.assert_called_once_with(self.item)
+        self.assertInstalled()
+
+    def test_install_without_resume_discards_the_partial_and_starts_over(self):
+        # 続きを頼めない取得（resume なし）は、残っていた取りかけを使わず、最初から取る
+        self.leave(b"XXXXXXXX")
+        root = m.snapshot_root(self.cache)
+        opened = []
+        def opener(item):
+            opened.append(self.part.stat().st_size)  # Windows では、取得中の取りかけの中身を、ほかから読めない
+            return io.BytesIO(self.fixture)
+        states = m._install(root, (self.item,), opener)
+        self.assertEqual(states[0].status, "verified")
+        self.assertEqual(opened, [0])
+        self.assertInstalled()
+
+    def test_starting_over_cuts_the_old_tail_of_the_partial(self):
+        from urllib.error import HTTPError
+        # 取りかけ 15 バイトで続きを断られ、最初から 5 バイト取ったところで中止する
+        self.leave(b"X" * 15)
+        self.resume.side_effect = HTTPError("https://huggingface.co/x", 416, "no", {}, None)
+        reports = []
+        with patch.object(m, "CHUNK_SIZE", 5):
+            with self.assertRaises(m.ModelDownloadCancelled):
+                self.download(progress=lambda _, n, total: reports.append(n),
+                              cancel=lambda: len(reports) >= 2)
+        self.assertEqual(reports, [15, 5])
+        # 古い中身が後ろに残ると、次の続きで、誤った中身を正しい分として数える
+        self.assertEqual(self.part.read_bytes(), self.fixture[:5])
+        self.resume.side_effect = lambda _, at: io.BytesIO(self.fixture[at:])
+        self.assertEqual(self.download(), "verified")
+        self.resume.assert_called_with(self.item, 5)
+        self.assertInstalled()
+
+    @unittest.skipIf(os.name == "nt", "Windows では、開いているファイルの名前を変えられず、この競争を作れない")
+    def test_partial_published_by_another_window_before_the_lock_is_not_written(self):
+        # 取りかけを開いてから印を取るまでの間に、別の画面が完成させ、3 つ目の画面が新しい取りかけを作った場合
+        self.leave(self.fixture)
+        taken = m._lock_partial
+        def lock_after_the_other_window_finished(fd):
+            self.part.rename(self.target)
+            self.part.write_bytes(b"third")
+            return taken(fd)
+        with patch.object(m, "_lock_partial", side_effect=lock_after_the_other_window_finished):
+            with self.assertRaisesRegex(m.ModelStoreError, "別の画面"):
+                m._stage_one(m.snapshot_root(self.cache), m.FileState(self.item, self.target, "missing"),
+                             self.start, None, None, self.resume)
+        self.assertEqual(self.target.read_bytes(), self.fixture)
+        self.assertEqual(self.part.read_bytes(), b"third")
+        self.start.assert_not_called()
+        self.resume.assert_not_called()
+
+    def shown_part(self):
+        return self.item.path + ".part"
+
+    def test_space_shortage_names_the_partial_and_how_to_free_it(self):
+        self.leave(self.fixture[:8])
+        usage = m.shutil.disk_usage(self.dir)
+        with patch.object(m.shutil, "disk_usage", return_value=usage._replace(free=11)):
+            with self.assertRaises(m.ModelStoreError) as caught:
+                self.download()
+        message = str(caught.exception)
+        self.assertIn(f"保存先の {self.shown_part()}（8 バイト）", message)
+        self.assertIn("空きが要るときは、このファイルを別の場所へ移すか、消してください（消すと、次は最初から取得します）", message)
+        self.assertIn("取りかけの分も残り", message)
+        self.assertEqual(self.part.read_bytes(), self.fixture[:8])
+
+    def test_space_shortage_without_a_partial_does_not_mention_one(self):
+        usage = m.shutil.disk_usage(self.dir)
+        with patch.object(m.shutil, "disk_usage", return_value=usage._replace(free=0)):
+            with self.assertRaises(m.ModelStoreError) as caught:
+                self.download()
+        self.assertIn("空き容量が足りません", str(caught.exception))
+        self.assertIn("照合済みのファイルは残ります", str(caught.exception))
+        self.assertNotIn("取りかけ", str(caught.exception))
+
+    def full_disk_after(self, size):
+        """size バイトを受け取ったところで、保存先がいっぱいになる。"""
+        import errno
+        class Full(io.BytesIO):
+            def read(self, n=-1):
+                chunk = super().read(n)
+                if not chunk:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                return chunk
+        self.start.side_effect = lambda _: Full(self.fixture[:size])
+
+    def test_disk_full_mid_download_names_the_partial_and_how_to_free_it(self):
+        self.full_disk_after(8)
+        with self.assertRaises(m.ModelStoreError) as caught:
+            self.download()
+        message = str(caught.exception)
+        self.assertIn("保存先の空き容量が足りなくなりました", message)
+        self.assertIn(f"保存先の {self.shown_part()}（8 バイト）", message)
+        self.assertIn("空きが要るときは、このファイルを別の場所へ移すか、消してください（消すと、次は最初から取得します）", message)
+        self.assertEqual(self.part.read_bytes(), self.fixture[:8])
+        # 空きを作って押し直すと、続きから取る
+        self.assertEqual(self.download(), "verified")
+        self.resume.assert_called_once_with(self.item, 8)
+        self.assertInstalled()
+
+    def test_disk_full_before_the_first_byte_does_not_mention_a_partial(self):
+        self.full_disk_after(0)
+        with self.assertRaises(m.ModelStoreError) as caught:
+            self.download()
+        self.assertIn("保存先の空き容量が足りなくなりました", str(caught.exception))
+        self.assertNotIn("取りかけ", str(caught.exception))
+        self.assertEqual(list(self.cache.rglob("*.part")), [])
+
+    def test_other_os_errors_are_not_reported_as_a_full_disk(self):
+        import errno
+        class Broken(io.BytesIO):
+            def read(self, n=-1):
+                raise OSError(errno.EIO, "I/O error")
+        self.start.side_effect = lambda _: Broken()
+        with self.assertRaises(OSError) as caught:
+            self.download()
+        self.assertEqual(caught.exception.errno, errno.EIO)
+
+    def test_failure_text_promises_a_partial_only_when_one_remains(self):
+        from urllib.error import HTTPError, URLError
+        def refused(code):
+            return HTTPError("https://huggingface.co/x", code, "no", {}, None)
+        with patch.object(m, "_sleep"):
+            for error in (refused(404), refused(429), URLError("down"), TimeoutError("timed out")):
+                with self.subTest(error=repr(error), partial=False):
+                    self.start.side_effect = error
+                    with self.assertRaises(m.ModelStoreError) as caught:
+                        self.download()
+                    self.assertIn("照合済みのファイルは残ります", str(caught.exception))
+                    self.assertNotIn("取りかけ", str(caught.exception))
+                    self.assertNotIn("続きから", str(caught.exception))
+                with self.subTest(error=repr(error), partial=True):
+                    self.leave(self.fixture[:8])
+                    self.resume.side_effect = error
+                    with self.assertRaises(m.ModelStoreError) as caught:
+                        self.download()
+                    self.assertIn("照合済みのファイルも取りかけの分も残り、次は続きから取ります", str(caught.exception))
+                    self.part.unlink()
+
+    def test_stall_before_the_first_byte_does_not_promise_a_partial(self):
+        self.start.side_effect = lambda _: io.BytesIO()
+        with self.assertRaisesRegex(m.ModelStoreError, "途中で止まりました") as caught:
+            self.download()
+        self.assertNotIn("取りかけ", str(caught.exception))
+        self.assertIn("照合済みのファイルは残ります", str(caught.exception))
+
+    def test_publication_waits_while_another_window_holds_the_partial(self):
+        # Windows では、別の画面が同じ取りかけを開いている間、名前の変更が共有違反で断られる
+        publish = m.commit_new_file
+        answers = [PermissionError(13, "sharing violation"), PermissionError(13, "sharing violation"), None]
+        def held(source, destination):
+            answer = answers.pop(0)
+            if answer is not None:
+                raise answer
+            return publish(source, destination)
+        with patch.object(m, "commit_new_file", side_effect=held), patch.object(m, "_sleep") as sleep:
+            self.assertEqual(self.download(), "verified")
+        self.assertEqual(answers, [])
+        self.assertTrue(sleep.called)
+        self.assertInstalled()
+
+    def test_publication_that_stays_refused_tells_what_stays_and_what_to_do(self):
+        with patch.object(m, "commit_new_file", side_effect=PermissionError(13, "sharing violation")) as publish, \
+                patch.object(m, "_sleep"):
+            with self.assertRaises(m.ModelStoreError) as caught:
+                self.download()
+        self.assertEqual(publish.call_count, m.PUBLISH_RETRIES + 1)
+        # 別の画面のほかに、ウイルス対策や索引が開いていても起きるので、原因を 1 つに決めない
+        self.assertIn("別の画面かほかのアプリ（ウイルス対策など）が使っているため、保存を終えられませんでした: partial.safetensors。",
+                      str(caught.exception))
+        self.assertIn("取得した分は残っています。", str(caught.exception))
+        self.assertIn("もう一度「ダウンロード」を押してください", str(caught.exception))
+        # 完成した取りかけは残り、次は通信なしで完了する
+        self.assertEqual(self.part.read_bytes(), self.fixture)
+        self.start.reset_mock()
+        self.assertEqual(self.download(), "verified")
+        self.start.assert_not_called()
+        self.resume.assert_not_called()
+        self.assertInstalled()
+
+    def test_cancel_while_waiting_to_publish_keeps_the_partial(self):
+        waits = []
+        with patch.object(m, "commit_new_file", side_effect=PermissionError(13, "sharing violation")), \
+                patch.object(m, "_sleep", side_effect=waits.append):
+            with self.assertRaises(m.ModelDownloadCancelled):
+                self.download(cancel=lambda: bool(waits))
+        self.assertEqual(self.part.read_bytes(), self.fixture)
+
+    def test_folder_at_the_partial_name_is_reported_and_left_alone(self):
+        self.part.mkdir(parents=True)
+        (self.part / "note.txt").write_bytes(b"mine")
+        with self.assertRaises(m.ModelStoreError) as caught:
+            self.download()
+        message = str(caught.exception)
+        self.assertIn(self.shown_part(), message)
+        self.assertIn("フォルダー", message)
+        self.assertIn("保存先の外へ移してから", message)
+        for word in ("削除", "消して"):
+            self.assertNotIn(word, message)
+        self.assertEqual((self.part / "note.txt").read_bytes(), b"mine")
+        self.start.assert_not_called()
+
+    def notes_during_download(self):
+        notes = []
+        def progress(*_):
+            pass
+        progress.note = lambda item, text: notes.append((item, text))
+        self.assertEqual(self.download(progress=progress), "verified")
+        return notes
+
+    def test_starting_over_is_announced_once(self):
+        from urllib.error import HTTPError
+        self.leave(self.fixture[:8])
+        self.resume.side_effect = HTTPError("https://huggingface.co/x", 416, "no", {}, None)
+        self.assertEqual(self.notes_during_download(),
+                         [(self.item, "配布元が続きからの取得に応じないため、最初から取得します。")])
+        self.assertInstalled()
+
+    def test_nothing_is_announced_when_the_source_continues_or_starts_fresh(self):
+        self.assertEqual(self.notes_during_download(), [])
+        self.target.unlink()
+        self.leave(self.fixture[:8])
+        self.assertEqual(self.notes_during_download(), [])
+
+    def test_partials_are_listed_for_the_download_screen(self):
+        root = m.snapshot_root(self.cache)
+        self.assertEqual(m.partial_files(root, m.FILES), ())
+        self.leave(self.fixture[:8])
+        self.assertEqual(m.partial_files(root, m.FILES), ((self.shown_part(), 8),))
+        # 続きに使えない物（大きすぎる、フォルダー）は、取りかけとして数えない
+        self.leave(self.fixture + b"extra")
+        self.assertEqual(m.partial_files(root, m.FILES), ())
+        self.part.unlink()
+        self.part.mkdir()
+        self.assertEqual(m.partial_files(root, m.FILES), ())
 
 
 class ManifestTest(unittest.TestCase):

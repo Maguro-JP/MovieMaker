@@ -13,6 +13,12 @@ class ChatPinTest(unittest.TestCase):
         self.assertEqual(name, "Qwen/Qwen3-0.6B")
         self.assertEqual(len(pin["revision"]), 40)
 
+    def test_first_download_size_is_defined_with_the_pin(self):
+        # 画面に出す「初回の取得量」の元。固定した版のファイルの大きさの合計
+        self.assertEqual(chat_worker.DEFAULT_BYTES, sum(chat_worker.DEFAULT_FILES.values()))
+        self.assertEqual(chat_worker.DEFAULT_BYTES, 1_519_182_365)
+        self.assertEqual(chat_worker.DEFAULT_FILES["model.safetensors"], 1_503_300_328)
+
     def test_user_model_is_not_pinned(self):
         with mock.patch.dict(os.environ, {"MOVIEMAKER_WRITER": r"C:\models\mine"}):
             self.assertEqual(chat_worker.model_source(), (r"C:\models\mine", {}))

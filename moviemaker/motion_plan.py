@@ -65,17 +65,25 @@ class MotionPlan:
         if sha256(data).hexdigest()!=self.source_sha256:
             raise ValueError("資料絵が変更されました。開き直してください。")
         sidecar = output.with_suffix(".motion.json")
-        if sidecar.exists():
-            if self.load(sidecar,self.source_sha256)!=self:
-                raise FileExistsError("異なる動作設定があります。別名で保存してください。")
-        else:
+        created = not sidecar.exists()
+        if created:
             self.save(sidecar)
-        progress(f"動作設定を保存しました  {sidecar}")
-        with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp)/"reference"
-            source.write_bytes(data)
-            settings = dict(full=self.full,strength=self.strength,nod=self.nod)
-            if self.breeze:
-                settings["breeze"] = self.breeze
-            return portrait_take(source,self.eyes,self.direction,self.smile,self.seconds,output,
-                                 check,progress,hd=self.hd,acting=settings,**({"publish":publish} if publish else {}))
+        elif self.load(sidecar,self.source_sha256)!=self:
+            raise FileExistsError("異なる動作設定があります。別名で保存してください。")
+        finished = False
+        try:
+            progress(f"動作設定を保存しました  {sidecar}")
+            with tempfile.TemporaryDirectory() as tmp:
+                source = Path(tmp)/"reference"
+                source.write_bytes(data)
+                settings = dict(full=self.full,strength=self.strength,nod=self.nod)
+                if self.breeze:
+                    settings["breeze"] = self.breeze
+                result = portrait_take(source,self.eyes,self.direction,self.smile,self.seconds,output,
+                                       check,progress,hd=self.hd,acting=settings,**({"publish":publish} if publish else {}))
+                finished = True
+                return result
+        finally:
+            # 停止も例外で届く。動画が無いまま残さないよう、今回作った設定だけを消す。
+            if created and not finished:
+                sidecar.unlink(missing_ok=True)

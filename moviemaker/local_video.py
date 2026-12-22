@@ -56,6 +56,64 @@ def _validate_ltx_shards(root):
             raise ValueError(error) from exc
 
 
+def _empty(path):
+    try:
+        return path.stat().st_size == 0
+    except OSError:
+        return True
+
+
+# 部品ごとの、重みのファイルの名前（拡張子の前まで）
+_WEIGHT_STEMS = {"transformer": "diffusion_pytorch_model", "vae": "diffusion_pytorch_model", "text_encoder": "model"}
+
+
+def _loaded_weights(component, name):
+    """生成のときに読み込まれる重みのファイル。名前が決まりと違って決められないときは空。
+
+    生成は variant を指定せず、safetensors だけを読む。そのとき diffusers の部品（transformer、vae）は、
+    索引（….safetensors.index.json）があれば分割された重みを、無ければ単体の重みを読む。
+    transformers の部品（text_encoder）は、単体の重みがあればそれを、無ければ索引の分割を読む。
+    横にある別の名前のファイル（variant つき、古い重み）は読まれないので、ここには入れない。
+    """
+    stem = _WEIGHT_STEMS[name]
+    single = component / f"{stem}.safetensors"
+    index = component / f"{stem}.safetensors.index.json"
+    for path in ((single, index) if name == "text_encoder" else (index, single)):
+        if not path.is_file():
+            continue
+        if path is single:
+            return [single]
+        try:
+            shards = set(json.loads(index.read_text(encoding="utf8"))["weight_map"].values())
+            return sorted(component / shard for shard in shards
+                          if isinstance(shard, str) and Path(shard).name == shard
+                          and ((component / shard).is_symlink() or (component / shard).exists()))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return []
+    # リンク先の無い単体の重みは、ファイルとして見えないが、読み込みではこの名前が使われる
+    if single.is_symlink():
+        return [single]
+    # 索引の無い分割は、取得が途中で止まった跡として、空の物があれば断る
+    return sorted(component.glob(f"{stem}-[0-9]*-of-[0-9]*.safetensors"))
+
+
+def _unusable_weights(component, name, weights):
+    """読み込めない重み（0 バイト、リンク先が無い）。読み込める重みがあって登録できるときは空。"""
+    loaded = _loaded_weights(component, name)
+    if loaded:
+        return [path for path in loaded if _empty(path)]
+    # どれを読むか決められない置き方では、中身のある重みが 1 つも無いときだけ断る
+    return list(weights) if all(_empty(path) for path in weights) else []
+
+
+def _unusable_text(name, paths):
+    names = "、".join(path.name for path in sorted(paths)[:3])
+    more = f"、ほか {len(paths) - 3} 件" if len(paths) > 3 else ""
+    if all(path.is_symlink() and not path.exists() for path in paths):
+        return f"{name} の重み {names}{more} のリンク先がありません。モデル一式を取得し直してください。"
+    return f"{name} の重み {names}{more} が空（0 バイト）です。モデル一式を取得し直してください。"
+
+
 def identify(folder):
     root = Path(folder)
     try:
@@ -67,7 +125,7 @@ def identify(folder):
         raise ValueError("モデルの設定ファイルを確認してください。")
     pipeline = index.get("_class_name")
     transformer = cfg.get("_class_name")
-    if pipeline in ("LTXPipeline","LTXImageToVideoPipeline") and transformer=="LTXVideoTransformer3DModel":
+    if pipeline in ("LTXPipeline","LTXImageToVideoPipeline","LTXConditionPipeline") and transformer=="LTXVideoTransformer3DModel":
         engine = "ltx"
     elif pipeline=="WanVACEPipeline" and transformer=="WanVACETransformer3DModel":
         engine = "vace"
@@ -82,9 +140,14 @@ def identify(folder):
         raise ValueError("この動画モデルの構成には対応していません。")
     for name in ("tokenizer","scheduler","transformer","vae","text_encoder"):
         component = root/name
-        if not component.is_dir() or (name in ("transformer","vae","text_encoder")
-                and not any(component.glob("*.safetensors"))):
+        weights = list(component.glob("*.safetensors")) if name in ("transformer","vae","text_encoder") else None
+        if not component.is_dir() or weights == []:
             raise ValueError(f"{name} が不足しています。モデル一式を確認してください。")
+        # 取得が途中で止まった空の重みは、生成の読み込みまで持ち越さず、登録で断る。
+        # 読み込まれないファイルが空なだけでは断らない（消しても取得し直しても、利用者には直せないため）
+        unusable = _unusable_weights(component, name, weights) if weights else ()
+        if unusable:
+            raise ValueError(_unusable_text(name, unusable))
     if engine == "ltx":
         _validate_ltx_shards(root)
     return engine

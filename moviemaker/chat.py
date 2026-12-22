@@ -7,8 +7,8 @@ from PySide6.QtCore import QObject, Signal, Qt, QProcess
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
-from .chat_commands import edit_movie, match, acting, describe, bounded
-from .ai_movie import ai_python, external_launch, without_bundle_paths
+from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
+from .ai_movie import ai_python, external_launch, without_bundle_paths, NO_AI_PYTHON
 
 
 class Conversation(QObject):
@@ -231,12 +231,30 @@ def propose(studio,original,row,answer):
     return f"{row+1}番に「{command}」を提案します。「それで」で反映、「取消」で破棄できます。"
 
 
+UNREAD_EDIT = "この指示は読み取れませんでした。例：冒頭1秒カット、少し明るく、字幕「こんにちは」、書き出し"
+
+
+def stop_consulting(s):
+    """編集画面 s の変更を考えている相談を止める。止めたら True。動画を変えない相談（「相談」ボタン）は止めない。"""
+    session = getattr(getattr(s,"chat_panel",None),"session",None)
+    if (session is None or session.process.state()==QProcess.NotRunning
+            or not session.pending or session.pending[0] is not s):
+        return False
+    session.stopped = True
+    session.process.kill()
+    return True
+
+
 def studio_command(s, raw):
     if s.job:
         if normalized(raw) in ("停止","中止","止めて"):
             s.job.requestInterruption()
             return "停止を要求しました。"
         raise ValueError("処理中です。完了後に送信してください。")
+    from .chat_commands import GENERATE_MARK
+    if GENERATE_MARK.match(raw):
+        # 「生成: 」は新しい動画と決めて送る印。編集の指示として読まず、作成に回す。
+        return s.generate_from_chat(raw)
     t = normalized(raw)
     if t in ("それで","それでお願い","適用","反映","お願い","取消","取り消し") and getattr(s,"proposal",None):
         original,row,movie,target = s.proposal
@@ -247,6 +265,17 @@ def studio_command(s, raw):
             raise ValueError("編集対象が変わりました。もう一度変更点を送ってください。")
         s.commit(movie,target)
         return "反映しました。"+studio_context(s).split("例：")[0]
+    # 提案が出ているときの取り消しの言い方（やっぱりやめて、今のやめて）は、提案を断る返事として読む。
+    # 提案はまだ動画に入っていないので、履歴を戻すと、提案の前に入れた変更が消える。
+    from .chat_commands import takes_back
+    if takes_back(t):
+        if getattr(s,"proposal",None):
+            s.proposal = None
+            return "提案を破棄しました。"
+        # 相談の AI が考えている間は、いまの頼みを断る返事として読む。履歴を戻すと、その頼みの前に入れた変更が消え、
+        # 断ったはずの提案があとから届く。止めたことは、相談の終わりの処理（Conversation.finish）が返す。
+        if stop_consulting(s):
+            return ""
     s.proposal = None
     if t in ("取り込み","動画を追加","素材を追加"):
         s.choose()
@@ -261,8 +290,8 @@ def studio_command(s, raw):
         return studio_context(s)
     if not s.current():
         raise ValueError("動画を追加してください。")
-    if t in ("試写","再生","プレビュー","書き出し","書き出して"):
-        s.export(not t.startswith("書き"))
+    if t in ("試写","再生","プレビュー") or asks_export(t):
+        s.export(t in ("試写","再生","プレビュー"))
         return "処理状況は編集画面に表示します。"
     if t in ("複製","コピー","貼り付け"):
         {"複製":s.duplicate_clip,"コピー":s.copy_clip,"貼り付け":s.paste_clip}[t]()
@@ -276,17 +305,47 @@ def studio_command(s, raw):
                       for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',raw)))
     if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
         command = s.last_adjustment
+    # 「今のやめて」「さっきのを取り消して」は、「元に戻す」と同じに、直前の変更を 1 段戻す。
+    if takes_back(t):
+        if not s.undo_stack:
+            return "対象の履歴がありません。"
+        s.history(s.undo_stack,s.redo_stack)
+        # 今の状態の行には音量や字幕が出ないので、戻したことと、戻しすぎたときの直し方を、先に書く。
+        return "直前の変更を 1 つ元に戻しました。戻しすぎたときは「やり直す」と送ってください。\n"+studio_context(s)
+    # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
+    from .chat_commands import halves_apart, HALVES_NOTICE
+    if halves_apart(t):
+        raise ValueError(HALVES_NOTICE.format(half=max(round(s.current().duration/2,1),.1)))
+    # 打ち消しの頼み（暗くするな、上げないで、明るくするのはやめて）は、逆に掛けず、何も変えない。
+    # ほかの頼みが続く文（字幕は消さないで明るくして）は、打ち消しの句だけを外して、残りの頼みを読む。
+    kept = "変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。"
+    from .chat_commands import without_kept
+    wanted = without_kept(command)
+    negated = wanted != command
     try:
-        intent = re.sub('「[^」]*」|"[^"]*"',"",t)
-        if re.search(r"しないで|変えず|変えない|そのままに",intent):
-            raise ValueError("変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。")
-        if re.search(r"(暗くて|明るくて|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",intent):
+        if re.search("変えず|変えない|そのままに",re.sub('「[^」]*」|"[^"]*"',"",t)) or not wanted:
+            raise ValueError(kept)
+        command = wanted
+        # 理由や、できるかを聞く言い方を添えた頼みは、頼みの部分だけを読む。頼みの無い文は、今までどおり相談に回す。
+        from .chat_commands import request_part
+        command = request_part(command)
+        if re.search(r"(暗くて|明るくて|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",
+                     re.sub('「[^」]*」|"[^"]*"',"",command)):
             raise ValueError("変更できませんでした。")
         movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command)
     except ValueError as exc:
+        if negated and str(exc).startswith("変更できませんでした"):
+            # 残りが読めない文は、相談に回さず、打ち消しだけの文と同じに断る。
+            raise ValueError(kept) from None
         if not str(exc).startswith("変更できませんでした") or not hasattr(s,"chat_panel"):
             raise
-        s.chat_panel.session.ask(studio_context(s),s)
+        try:
+            s.chat_panel.session.ask(studio_context(s),s)
+        except RuntimeError as missing:
+            if str(missing) != NO_AI_PYTHON:
+                raise
+            # AI に相談できない PC でも、読み取れなかったことと、通る言い方が先に分かるようにする。
+            raise ValueError(UNREAD_EDIT+"\n"+NO_AI_PYTHON) from None
         return "編集内容をローカルAIで確認中です。まだ変更していません。"
     if re.fullmatch("(?:もっと|少し|もう少し)?(明るく|暗く|(?:音量|彩度|コントラスト)を?(?:上げ|下げ)て?)",command):
         s.last_adjustment = command
@@ -309,6 +368,11 @@ def studio_command(s, raw):
             return f"{value:.2f}秒"
         return str(value or "なし") if isinstance(value,str) else str(value)+("倍" if key=="speed" else "%")
     changed = []
+    # BGM は動画全体の設定なので、クリップの番号を付けずに伝える。
+    if before.music != movie.music:
+        changed.append("BGM "+(Path(movie.music).name or "なし"))
+    if before.level != movie.level:
+        changed.append(f"BGM 音量 {movie.level}%")
     for i,(a,b) in enumerate(zip(before.clips,movie.clips)):
         diff = [title+" "+show(key,getattr(b,key)) for key,title in labels.items()
                 if getattr(a,key)!=getattr(b,key)]
@@ -320,7 +384,7 @@ def studio_command(s, raw):
 def story_command(s, raw):
     from dataclasses import replace
     from .motion_plan import MotionPlan
-    from .story import Shot
+    from .story import ENGINES, Shot, scene_limit
     from PySide6.QtGui import QPixmap
     from hashlib import sha256
     t = normalized(raw)
@@ -367,7 +431,13 @@ def story_command(s, raw):
         if words := match("「([^」]+)」",raw):
             changes["words" if re.search("字幕|台詞|セリフ",raw) else "action"] = words
         if n := match(r"(\d+)秒",t):
-            changes["seconds"] = bounded(int(n),1,10,"場面の長さ")
+            engine = s.snapshot().engine
+            limit = 10 if shot.source else scene_limit(engine)
+            if limit < 10 and not 1 <= int(n) <= limit:
+                # 生成方式による上限は、理由と次の手を添えて断る。
+                raise ValueError(f"{ENGINES[engine]} の場面は {limit} 秒までです。"
+                                 f"1〜{limit} 秒で指定するか、場面を分けてください。")
+            changes["seconds"] = bounded(int(n),1,limit,"場面の長さ")
         if not changes:
             raise ValueError("例：2場面目の台詞を「行こう」に、4秒")
         if shot.source and "action" in changes:

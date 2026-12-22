@@ -48,6 +48,322 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(m.clips[0],c)
         self.assertEqual(len(edit_movie(m,1,"2秒で分割")[0].clips),3)
 
+    def test_number_with_direction_changes_by_that_amount(self):
+        # 数のあとに上げ下げの語が続く文は、今の値からその分だけ動かす。
+        movie = Movie((Clip("a.mp4",5000,5000,True,volume=80,brightness=20),))
+        def edited(text):
+            return edit_movie(movie,0,text)[0].clips[0]
+        for text,key,expected in (
+                ("音量を20%下げて","volume",60),
+                ("音量を20下げる","volume",60),
+                ("音量を20%だけ下げて","volume",60),
+                ("明るさを10上げて","brightness",30),
+                ("明るさを+10上げて","brightness",30),
+                ("彩度を30%上げる","saturation",130),
+                ("コントラストを5強く","contrast",105),
+                ("コントラストを5弱く","contrast",95)):
+            with self.subTest(text):
+                self.assertEqual(getattr(edited(text),key),expected)
+        both = edited("音量を20%下げて、明るさを50に")
+        self.assertEqual((both.volume,both.brightness),(60,50))
+        # 上げ下げの語が無い文と、「〜に」「〜まで」で行き先を示す文は、その値にする。
+        for text,key,expected in (
+                ("音量を20%に","volume",20),
+                ("音量を20%にして","volume",20),
+                ("音量20","volume",20),
+                ("音量を20%に下げて","volume",20),
+                ("音量を20%まで下げて","volume",20),
+                ("明るさ:-10","brightness",-10),
+                ("明るさを+10","brightness",10)):
+            with self.subTest(text):
+                self.assertEqual(getattr(edited(text),key),expected)
+        # 数の無い言い方は、決まった幅で動かす。
+        self.assertEqual(edited("音量を上げて").volume,90)
+        self.assertEqual(edited("明るさを下げて").brightness,10)
+        # 動かした先が範囲を出るときは、変更せずに知らせる。
+        with self.assertRaisesRegex(ValueError,"音量は 0〜200"):
+            edited("音量を90下げて")
+        with self.assertRaisesRegex(ValueError,"明るさは -100〜100"):
+            edited("明るさを90上げて")
+
+    def test_reply_shows_the_value_after_a_relative_change(self):
+        s = Studio(self.settings,self.editor)
+        self.addCleanup(s.deleteLater)
+        s.add_paths(["examples/idle/03-fox.png"])
+        s.open_chat()
+        self.assertEqual(studio_command(s,"明るさを10上げて"),"1番  明るさ 10%")
+        self.assertEqual(studio_command(s,"明るさを 10 上げて"),"1番  明るさ 20%")
+        self.assertEqual(s.current().brightness,20)
+        self.assertEqual(studio_command(s,"彩度を30%下げて"),"1番  彩度 70%")
+        self.assertEqual(s.current().saturation,70)
+
+    def test_times_after_a_setting_scales_that_setting_not_the_speed(self):
+        # 項目の語に続く「N倍」「半分」は、その項目の今の値に掛ける。再生速度は変えない。
+        movie = Movie((Clip("a.mp4",5000,5000,True,volume=80),))
+        def edited(text):
+            return edit_movie(movie,0,text)[0].clips[0]
+        for text,volume,speed in (
+                ("音量を2倍",160,1),
+                ("音量を2倍にして",160,1),
+                ("音量を1.5倍",120,1),
+                ("音量を倍に",160,1),
+                ("音量を半分に",40,1),
+                ("2倍速",80,2),
+                ("2倍",80,2),
+                ("速度を2倍",80,2),
+                ("速度を半分に",80,.5),
+                ("1.5倍速で音量を2倍",160,1.5),
+                ("音量2倍で2倍速",160,2),
+                ("2倍速で音量も2倍",160,2),
+                ("音量を2倍にして、速度は1.5倍",160,1.5)):
+            with self.subTest(text):
+                clip = edited(text)
+                self.assertEqual((clip.volume,clip.speed),(volume,speed))
+        for text,key,expected in (("彩度を2倍","saturation",200),("コントラストを半分に","contrast",50),
+                                  ("コントラストを1.5倍に","contrast",150)):
+            with self.subTest(text):
+                clip = edited(text)
+                self.assertEqual((getattr(clip,key),clip.speed),(expected,1))
+        # 掛けた先が範囲を出るときは、変更せずに知らせる。
+        with self.assertRaisesRegex(ValueError,"音量は 0〜200"):
+            edited("音量を3倍")
+        # 明るさは、元の絵が 0 の値なので、倍では指定できない。
+        with self.assertRaisesRegex(ValueError,"明るさは、倍ではなく数で指定してください"):
+            edited("明るさを2倍")
+
+    def test_number_with_larger_or_smaller_changes_by_that_amount(self):
+        movie = Movie((Clip("a.mp4",5000,5000,True,volume=80),))
+        def edited(text):
+            return edit_movie(movie,0,text)[0].clips[0]
+        for text,key,expected in (
+                ("音量を20%大きく","volume",100),
+                ("音量を20%小さく","volume",60),
+                ("音量を20大きくして","volume",100),
+                ("明るさを10高く","brightness",10),
+                ("彩度を10低く","saturation",90),
+                ("音量を大きく","volume",90),
+                ("音量を小さくして","volume",70)):
+            with self.subTest(text):
+                self.assertEqual(getattr(edited(text),key),expected)
+
+    def test_reply_to_times_names_the_setting(self):
+        s = Studio(self.settings,self.editor)
+        self.addCleanup(s.deleteLater)
+        s.add_paths(["examples/idle/03-fox.png"])
+        s.open_chat()
+        self.assertEqual(studio_command(s,"彩度を半分に"),"1番  彩度 50%")
+        self.assertEqual(studio_command(s,"彩度を2倍"),"1番  彩度 100%")
+        self.assertEqual(s.current().speed,1)
+
+    def test_item_that_is_not_wanted_is_turned_off(self):
+        # 項目の語のあとに「いらない・不要・やめ・なし・外して」が続く文は、その項目を外す。
+        on = Clip("a.mp4",5000,5000,True,effect="モノクロ",fade=True,denoise=True,caption="朝")
+        off = Clip("a.mp4",5000,5000,True,effect="セピア")
+        def edited(clip,text):
+            return edit_movie(Movie((clip,)),0,text)[0].clips[0]
+        for text,key,expected in (
+                ("フェードはいらない","fade",False),
+                ("フェードは不要です","fade",False),
+                ("フェードを外して","fade",False),
+                ("フェードなし","fade",False),
+                ("フェードはやめて","fade",False),
+                ("ノイズ軽減はいらない","denoise",False),
+                ("ノイズ軽減を外して","denoise",False),
+                ("モノクロはやめて","effect","なし"),
+                ("モノクロをやめて","effect","なし"),
+                ("モノクロはいらない","effect","なし"),
+                ("白黒はやめて","effect","なし"),
+                ("効果はいらない","effect","なし"),
+                ("エフェクトは不要です","effect","なし"),
+                ("モノクロはやめてセピアに","effect","セピア"),
+                ("セピアにして、モノクロはやめて","effect","セピア"),
+                ("字幕はいらない","caption",""),
+                ("字幕いらんから消して","caption","")):
+            with self.subTest(text):
+                self.assertEqual(getattr(edited(on,text),key),expected)
+        # 掛かっていない項目を外す文は、何も変えない。ほかの効果も残す。
+        for text in ("フェードはいらない","フェードは不要です","ノイズ軽減はいらない","モノクロはやめて","セピアをやめて"):
+            with self.subTest(unchanged=text):
+                self.assertEqual(edited(Clip("a.mp4",5000,5000,True),text),Clip("a.mp4",5000,5000,True))
+        self.assertEqual(edited(off,"モノクロはやめて"),off)
+        self.assertEqual(edited(off,"モノクロにして、セピアはやめて").effect,"モノクロ")
+        # 付ける文と、ノイズそのものを消す文は、これまでどおり。
+        plain = Clip("a.mp4",5000,5000,True)
+        self.assertTrue(edited(plain,"フェードを付けて").fade)
+        self.assertTrue(edited(plain,"フェードイン").fade)
+        self.assertEqual(edited(plain,"モノクロにして").effect,"モノクロ")
+        self.assertTrue(edited(plain,"ノイズを消して").denoise)
+        self.assertTrue(edited(plain,"ノイズ軽減").denoise)
+        self.assertEqual(edited(on,"字幕は消さずに明るく").caption,"朝")
+
+    def test_instruction_not_to_change_is_refused_and_overdone_change_is_undone(self):
+        s = Studio(self.settings,self.editor)
+        self.addCleanup(s.deleteLater)
+        s.add_paths(["examples/idle/03-fox.png"])
+        s.open_chat()
+        refusal = "変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。"
+        for text in ("暗くするな","暗くするなよ","音量を上げないで","明るくしすぎないで","明るくするのはやめて",
+                     "明るくするのをやめて","彩度を上げるな","明るくしないで","カットしないで"):
+            with self.subTest(text), self.assertRaises(ValueError) as caught:
+                studio_command(s,text)
+            self.assertEqual(str(caught.exception),refusal)
+            self.assertEqual(s.movie.clips,(Clip(s.current().path,s.current().length,s.current().end),))
+        # 「しすぎたので戻して」「したのを戻して」は、逆の向きに 1 段戻す。
+        self.assertEqual(studio_command(s,"明るくして"),"1番  明るさ 5%")
+        self.assertEqual(studio_command(s,"明るくしすぎたので戻して"),"1番  明るさ 0%")
+        self.assertEqual(studio_command(s,"暗くしすぎたので戻して"),"1番  明るさ 5%")
+        self.assertEqual(studio_command(s,"明るくしたのを戻して"),"1番  明るさ 0%")
+        self.assertEqual(studio_command(s,"彩度を上げすぎたので戻して"),"1番  彩度 90%")
+        # 理由として書いた向きではなく、頼んだ向きに動かす。
+        self.assertEqual(studio_command(s,"暗くしすぎたので明るく"),"1番  明るさ 5%")
+        self.assertEqual(studio_command(s,"明るくしすぎたので暗く"),"1番  明るさ 0%")
+        self.assertEqual(studio_command(s,"明るくではなく暗く"),"1番  明るさ -5%")
+        self.assertEqual(studio_command(s,"暗くじゃなくて明るく"),"1番  明るさ 0%")
+        # 「つないで」と、丁寧に頼む「〜ないでしょうか」「〜ないですか」は、打ち消しの「ないで」ではない。
+        with patch.object(self.editor.conversation,"ask") as ask:
+            studio_command(s,"カットしてつないで")
+            ask.assert_called_once()
+        self.assertEqual(studio_command(s,"冒頭の1秒をカットしていただけないでしょうか"),"1番  長さ 2.00秒")
+        self.assertEqual(studio_command(s,"もう少し暗くしてもらえないですか"),"1番  明るさ -5%")
+        # 「止め絵」は、やめる頼みではない。
+        self.assertEqual(studio_command(s,"最後の止め絵を明るく"),"1番  明るさ 0%")
+
+    def test_export_is_read_without_asking_the_assistant(self):
+        from moviemaker.ai_movie import NO_AI_PYTHON
+        s = Studio(self.settings,self.editor)
+        self.addCleanup(s.deleteLater)
+        s.add_paths(["examples/idle/03-fox.png"])
+        s.open_chat()
+        asked = ("書き出し","書き出して","書き出す","MP4で書き出して","mp4 で書き出してください","書き出していただけますか",
+                 "書き出しをお願いします","この動画を書き出して","書き出しを開始","書き出します","書き出したい")
+        with patch.object(s,"export") as export, patch.object(self.editor.conversation,"ask") as ask:
+            for text in asked:
+                with self.subTest(text):
+                    export.reset_mock()
+                    self.assertEqual(studio_command(s,text),"処理状況は編集画面に表示します。")
+                    export.assert_called_once_with(False)
+            export.reset_mock()
+            studio_command(s,"試写")
+            export.assert_called_once_with(True)
+            export.reset_mock()
+            # 字幕の中身と、書き出しのほかにも頼みがある文は、書き出しにしない。
+            studio_command(s,"字幕「書き出して」")
+            self.assertEqual(s.current().caption,"書き出して")
+            studio_command(s,"書き出しの前に明るくして")
+            self.assertEqual(s.current().brightness,5)
+            export.assert_not_called()
+            ask.assert_not_called()
+            # できるかどうかの質問は、書き出しを始めずに、相談に回す。
+            studio_command(s,"書き出しできる?")
+            export.assert_not_called()
+            ask.assert_called_once()
+        # AI の準備が無い PC では、読み取れなかったことと通る言い方を先に伝え、AI の準備の案内をそのあとに付ける。
+        with patch("moviemaker.chat.ai_python",side_effect=RuntimeError(NO_AI_PYTHON)):
+            for text in ("真ん中で分割","ここでカット","暗くて見づらい","明るすぎない?"):
+                with self.subTest(text), self.assertRaises(ValueError) as caught:
+                    studio_command(s,text)
+                self.assertEqual(str(caught.exception),
+                                 "この指示は読み取れませんでした。例：冒頭1秒カット、少し明るく、字幕「こんにちは」、書き出し\n"
+                                 +NO_AI_PYTHON)
+        self.assertEqual(s.current().brightness,5)
+
+    def test_everyday_wording_is_read_by_the_editor(self):
+        # 入口が編集に回す言い方は、編集の画面でも読める。
+        plain = Clip("a.mp4",5000,5000,True)
+        def edited(text,clip=plain):
+            return edit_movie(Movie((clip,)),0,text)[0].clips[0]
+        for text,key,expected in (
+                ("音を消して","volume",0),
+                ("音声を消して","volume",0),
+                ("この動画の音を消して","volume",0),
+                ("音をなくして","volume",0),
+                ("白黒にして","effect","モノクロ"),
+                ("白黒で","effect","モノクロ"),
+                ("速くして","speed",1.25),
+                ("もっと速く","speed",1.25),
+                ("遅くして","speed",.75),
+                ("少し遅く","speed",.75),
+                ("速度を上げて","speed",1.25),
+                ("スピードを下げて","speed",.75),
+                ("速度を落として","speed",.75),
+                ("最初んとこ1秒カットしといて","start",1000),
+                ("前半をカット","start",2500),
+                ("後半をカット","end",2500)):
+            with self.subTest(text):
+                self.assertEqual(getattr(edited(text),key),expected)
+        self.assertEqual(edited("音を消さずに明るく").volume,100)
+        self.assertEqual(edited("速くなるようにして").speed,1.25)
+        # 今の様子を言う文（速くてついていけない、遅くなった）と、ほかの語の一部（雑音を消して）は、頼みとして読まない。
+        for text in ("速くてついていけない","動画が遅くなった","雑音を消して","足音を消して"):
+            with self.subTest(told=text), self.assertRaisesRegex(ValueError,"変更できませんでした"):
+                edited(text)
+        with self.assertRaisesRegex(ValueError,"速度は 0.5〜2"):
+            edited("速くして",Clip("a.mp4",5000,5000,True,speed=2))
+        with self.assertRaisesRegex(ValueError,"音声のない素材です"):
+            edited("音を消して",Clip("a.mp4",5000,5000))
+        # 漢数字の「N番目」と「Nつ目」は、そのクリップを選ぶ。
+        movie = Movie((plain,plain,plain))
+        for text,target in (("二番目を明るく",1),("三番目を明るく",2),("2つ目を明るく",1),("二つ目を明るく",1),("3個目を明るく",2)):
+            with self.subTest(text):
+                result,row = edit_movie(movie,0,text)
+                self.assertEqual(row,target)
+                self.assertEqual([c.brightness for c in result.clips],[5 if i == target else 0 for i in range(3)])
+        with self.assertRaisesRegex(ValueError,"対象のクリップを選択してください"):
+            edit_movie(movie,0,"十番目を明るく")
+        self.assertEqual(edit_movie(movie,0,"一番明るく")[1],0)
+        # 「N秒目からM秒目」は、その区間。
+        result,row = edit_movie(Movie((plain,)),0,"2秒目から4秒目をカット")
+        self.assertEqual([(c.start,c.end) for c in result.clips],[(0,2000),(4000,5000)])
+
+    def test_everyday_wording_opens_the_last_video(self):
+        from moviemaker.chat_commands import edit_reading, is_edit_request
+        for text in ("音を消して","音声を消して","この動画の音を消して","白黒にして","白黒で","全体を白黒に",
+                     "速くして","遅くして","もっと速く","少し遅くして","二番目を明るく","2つ目を暗く","三番目をカット",
+                     "冒頭の2秒をカットしていただけないでしょうか","字幕いらんから消して","最初んとこ1秒カットしといて",
+                     "うーん、微妙。もうちょい暗くしといて","暗くしてもらうことってできますか","前半をカット","後半をカット",
+                     "2秒目から4秒目をカット","もっと鮮やかにしてくれん?","とりあえずモノクロにしちゃって",
+                     "明るくしていただけないでしょうか","字幕を消していただけませんか"):
+            with self.subTest(edit=text):
+                self.assertTrue(is_edit_request(text))
+        for text in ("二番目を明るく","前半をカット","2秒目から4秒目をカット","音を消して","白黒にして","速くして"):
+            with self.subTest(exact=text):
+                self.assertEqual(edit_reading(text),"exact")
+        for text in ("速く走る馬","白黒の猫が歩く","白黒の猫","音を消して歩く忍者","二番目の子が走る","試合の後半、選手が走る",
+                     "遅くまで起きている子供","ろうそくの火を消して","足音を消して歩く猫","風が速く流れる",
+                     "雲が速く","前半は静かな海、後半は嵐","白黒映画のような街","音を消す",
+                     "白黒から鮮やかに","前半は静かに、後半は速く","前半は暗い森、後半は明るい海"):
+            with self.subTest(scene=text):
+                self.assertFalse(is_edit_request(text))
+
+    def test_long_number_in_the_editor_chat_is_refused_in_japanese(self):
+        # 動画編集のチャットまで通して測る。ほかの処理が動いている機械でも落ちないよう、CPU 時間で測る。
+        import time
+        s = Studio(self.settings,self.editor)
+        self.addCleanup(s.deleteLater)
+        s.add_paths(["examples/idle/03-fox.png"])
+        s.open_chat()
+        digits = "9"*20000
+        for name,text,message in (
+                ("明るさと数字","明るさ"+digits,"明るさは -100〜100 で指定してください。"),
+                ("全角の数字","彩度を"+"９"*20000,"彩度は 0〜200 で指定してください。"),
+                ("数字と倍",digits+"倍","速度は 0.5〜2 で指定してください。"),
+                ("数字と番",digits+"番を明るく","対象のクリップを選択してください。"),
+                ("冒頭と数字","冒頭"+digits+"秒カット","カット後に0.05秒以上残してください。"),
+                ("数字で分割",digits+"秒で分割","両側に 0.05 秒以上残る位置を選んでください。"),
+                ("数字の区間",digits+"秒から"+digits+"秒をカット","選択した区間は 3.000 秒です。範囲を確認してください。")):
+            with self.subTest(text=name):
+                started = time.process_time()
+                with self.assertRaises(ValueError) as caught:
+                    studio_command(s,text)
+                self.assertLess(time.process_time()-started,2)
+                self.assertEqual(str(caught.exception),message)
+        self.assertEqual(s.movie.clips,(Clip(s.current().path,s.current().length,s.current().end),))
+        # 字幕の中の数字は、長くてもそのまま字幕にする。先頭に 0 が並ぶ数は、その数として読む。
+        studio_command(s,"字幕「"+digits+"」")
+        self.assertEqual(s.current().caption,digits)
+        self.assertEqual(studio_command(s,"明るさを000000000012"),"1番  明るさ 12%")
+        self.assertEqual(studio_command(s,"1.2500000000001倍"),"1番  再生速度 1.25倍 ・ 長さ 2.40秒")
+
     def test_chat_ui(self):
         s = Studio(self.settings,self.editor)
         self.addCleanup(s.deleteLater)
@@ -550,9 +866,9 @@ class ChatTests(unittest.TestCase):
                           ('閉じていない"','"'*100001),("明るく","明るく"*5000),("数字","1"*20000),
                           ("乱数","".join(random.choice(letters) for _ in range(40000)))):
             with self.subTest(text=name):
-                started = time.perf_counter()
+                started = time.process_time()  # ほかの処理に待たされた時間を含めないよう、CPU 時間で測る
                 self.assertFalse(is_edit_request(text))
-                self.assertLess(time.perf_counter()-started,.2)
+                self.assertLess(time.process_time()-started,.2)
 
     def test_video_modes(self):
         from moviemaker.chat_video import sample

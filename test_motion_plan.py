@@ -46,6 +46,40 @@ class MotionPlanTests(unittest.TestCase):
                 self.plan.render(self.src,self.root/"local.mp4",lambda:None,print)
             self.assertEqual(render.call_count,2)
 
+    def test_failed_or_stopped_render_removes_only_its_own_settings(self):
+        class Stopped(Exception):
+            pass
+        output = self.root/"local.mp4"
+        before = sorted(p.name for p in self.root.iterdir())
+        for error in (RuntimeError("failed"),Stopped()):
+            with self.subTest(type(error).__name__):
+                def interrupted(*args,**options):
+                    self.assertTrue(self.path.exists())
+                    raise error
+                with patch("moviemaker.story.portrait_take",side_effect=interrupted):
+                    with self.assertRaises(type(error)):
+                        self.plan.render(self.src,output,lambda:None,lambda msg:None)
+                self.assertEqual(sorted(p.name for p in self.root.iterdir()),before)
+        with self.subTest("progress"):
+            def progress(msg):
+                raise Stopped
+            with self.assertRaises(Stopped):
+                self.plan.render(self.src,output,lambda:None,progress)
+            self.assertEqual(sorted(p.name for p in self.root.iterdir()),before)
+
+    def test_failed_render_keeps_existing_settings(self):
+        self.plan.save(self.path)
+        saved = self.path.read_bytes()
+        with patch("moviemaker.story.portrait_take",side_effect=RuntimeError("failed")):
+            with self.assertRaises(RuntimeError):
+                self.plan.render(self.src,self.root/"local.mp4",lambda:None,lambda msg:None)
+        self.assertEqual(self.path.read_bytes(),saved)
+
+    def test_successful_render_keeps_new_settings(self):
+        with patch("moviemaker.story.portrait_take"):
+            self.plan.render(self.src,self.root/"local.mp4",lambda:None,lambda msg:None)
+        self.assertEqual(MotionPlan.load(self.path,self.digest),self.plan)
+
     def test_strength_and_timing(self):
         settings = dict(nod=True,strength=140)
         def at(t):

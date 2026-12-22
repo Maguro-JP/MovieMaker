@@ -3,11 +3,14 @@
 コマンドの実行と取得は差し替えるので、Windows 以外でも、大きなファイルを作らずに試せる。
 """
 import os
+import socket
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
-from http.client import IncompleteRead
+from http.client import BadStatusLine, IncompleteRead
 from unittest import mock
 from pathlib import Path
 
@@ -50,16 +53,86 @@ class FakeRunner:
 class BrokenRunner(FakeRunner):
     """環境を作るコマンドで、終了コードを返さずに例外になる（空きの無いディスクなど）。"""
 
-    def __init__(self, before=None):
+    def __init__(self, before=None, error=None):
         super().__init__()
         self.before = before
+        self.error = error or OSError(28, "No space left on device")
 
     def __call__(self, command, on_line):
         if "venv" in command:
             if self.before:
                 self.before()
-            raise OSError(28, "No space left on device")
+            raise self.error
         return super().__call__(command, on_line)
+
+
+class StuckRunner(FakeRunner):
+    """PyTorch を入れるコマンドで止まったままになる。release を立てるまで戻らず、cancel() は例外になる。"""
+
+    def __init__(self):
+        super().__init__()
+        self.started, self.release = threading.Event(), threading.Event()
+
+    def __call__(self, command, on_line):
+        if "cu128" in " ".join(command):
+            self.started.set()
+            self.release.wait(10)
+            return -1
+        return super().__call__(command, on_line)
+
+    def cancel(self):
+        super().cancel()
+        raise PermissionError(13, "Access is denied")
+
+
+def http_reply(body, length=None):
+    """body を返す HTTP の応答。length は Content-Length に書く大きさ（False にすると、大きさを書かない）。"""
+    length = len(body) if length is None else length
+    size = "" if length is False else f"Content-Length: {length}\r\n"
+    return f"HTTP/1.1 200 OK\r\n{size}Content-Type: application/zip\r\n\r\n".encode("ascii") + body
+
+
+class LocalServer:
+    """本物の取得（download）に当てる、手元の HTTP の口。つないできた相手に reply をそのまま送る。
+
+    hold は、送ったあとも接続を閉じずに黙る（回線が切れずに止まった形）。gap は、reply を 3 つに分けて送るときの間の秒数。
+    """
+
+    def __init__(self, reply=b"", *, hold=False, gap=0.0):
+        self.reply, self.hold, self.gap = reply, hold, gap
+        self.hit, self.release = threading.Event(), threading.Event()
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}/uv.zip"
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                try:
+                    conn.recv(65536)
+                    third = max(1, len(self.reply) // 3)
+                    for start in range(0, len(self.reply), third):
+                        conn.sendall(self.reply[start:start + third])
+                        time.sleep(self.gap)
+                except OSError:
+                    pass  # 取得の側が先に閉じた
+                self.hit.set()
+                if self.hold:
+                    self.release.wait(120)
+
+    def close(self):
+        self.release.set()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)  # 待ち受けの中にいるスレッドを起こす
+        except OSError:
+            pass
+        self.sock.close()
 
 
 def fake_fetch(url, dest, on_progress, is_cancelled):
@@ -347,10 +420,26 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertIn("Traceback", "\n".join(setup.log))
         self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
 
+    def test_unexpected_error_that_is_not_an_os_error_also_ends_with_a_result(self):
+        """ディスクや通信の失敗（OSError）でない例外でも、同じように結果と記録を返す。"""
+        setup = self.make(BrokenRunner(error=RuntimeError("部品の中で止まった")))
+        lines = []
+        self.assertEqual(setup.run(on_line=lines.append), "error")
+        self.assertEqual(lines[-1], "想定していないエラーで止まりました: RuntimeError: 部品の中で止まった")
+        self.assertIn("Traceback", "\n".join(setup.log))
+        self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
+
     def test_unexpected_error_after_cancel_ends_as_cancelled(self):
         """中止で止めたコマンドが例外になっても、頼んだとおり「中止しました」で終える。"""
         setup = self.make(None)
         setup.runner = BrokenRunner(before=setup.cancel)
+        lines = []
+        self.assertEqual(setup.run(on_line=lines.append), "cancelled")
+        self.assertEqual(lines[-1], "中止しました。")
+
+    def test_unexpected_error_that_is_not_an_os_error_after_cancel_ends_as_cancelled(self):
+        setup = self.make(None)
+        setup.runner = BrokenRunner(before=setup.cancel, error=RuntimeError("止められたコマンドが例外になった"))
         lines = []
         self.assertEqual(setup.run(on_line=lines.append), "cancelled")
         self.assertEqual(lines[-1], "中止しました。")
@@ -363,6 +452,16 @@ class GpuSetupLogicTest(unittest.TestCase):
         lines = []
         self.assertEqual(setup.run(on_line=lines.append), "python")
         self.assertTrue(any("uv を取得できませんでした" in text for text in lines))
+
+    def test_download_cut_before_the_reply_is_reported_as_the_uv_step(self):
+        """応答の頭が壊れて届いたとき（途中で切れたのとは別の、OSError ではない例外）も、同じ手順の失敗にする。"""
+        def cut(url, dest, on_progress, is_cancelled):
+            raise BadStatusLine("")
+        setup = self.make(FakeRunner(fail=("py",)), fetch=cut)
+        lines = []
+        self.assertEqual(setup.run(on_line=lines.append), "python")
+        self.assertTrue(any("uv を取得できませんでした" in text for text in lines))
+        self.assertEqual(lines[-1], "「Python 3.12 を用意する」で止まりました。")
 
     def test_failure_text_for_an_unexpected_error_says_what_to_do(self):
         text = gpu_setup.failure_text("error")
@@ -422,6 +521,48 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertTrue(runner.cancelled)
         self.assertFalse(any("-r" in c for c in runner.calls))
         self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
+
+    def test_cancel_before_the_run_starts_ends_as_cancelled_without_starting_anything(self):
+        """始める前に届いていた中止を、始めるときに消さない（消すと、中止したのに準備が進む）。"""
+        marker = self.root / "gpu-1.4" / "ready"
+        marker.parent.mkdir()
+        marker.write_text("OK\n", encoding="ascii")
+        fetched = []
+        runner = FakeRunner(fail=("py -3.12",))
+        setup = self.make(runner, fetch=lambda *args: fetched.append(args))
+        setup.cancel()
+        lines, steps = [], []
+        self.assertEqual(setup.run(on_step=steps.append, on_line=lines.append), "cancelled")
+        self.assertEqual(lines, ["中止しました。"])
+        self.assertEqual((runner.calls, fetched, steps), ([], [], []))
+        self.assertTrue(marker.is_file())  # 何も始めていないので、前に作った環境は使えるままにする
+
+    def test_run_after_a_cancelled_run_starts_again(self):
+        """中止は、その 1 回の準備だけを止める。次に run() を呼べば、初めから進む。"""
+        for early in (True, False):
+            with self.subTest(cancelled_before_the_run=early):
+                runner = FakeRunner()
+                setup = self.make(runner)
+                if early:
+                    setup.cancel()
+                else:  # 1 つ目のコマンドの途中で中止する
+                    runner.on_call = lambda command, runner=runner, setup=setup: len(runner.calls) == 1 and setup.cancel()
+                self.assertEqual(setup.run(), "cancelled")
+                self.assertEqual(setup.run(), "ok")
+                self.assertTrue((self.root / "gpu-1.4" / "ready").is_file())
+                (self.root / "gpu-1.4" / "ready").unlink()
+
+    def test_cancel_that_cannot_stop_the_command_keeps_the_cancel_and_leaves_a_line_in_the_log(self):
+        """動いているコマンドを止める処理が失敗しても、中止の操作を例外で途切れさせず、中止は覚えておく。"""
+        runner = StuckRunner()
+        setup = self.make(runner)
+        setup.cancel()
+        self.assertTrue(setup.cancelled)
+        self.assertTrue(runner.cancelled)
+        self.assertEqual(len(setup.log), 1)
+        self.assertIn("止められませんでした", setup.log[0])
+        self.assertIn("PermissionError", setup.log[0])
+        self.assertIn("Access is denied", setup.log[0])
 
     def test_cancel_during_download(self):
         holder = {}
@@ -808,6 +949,214 @@ class GpuSetupDialogTest(unittest.TestCase):
         APP.processEvents()
         self.assertEqual(dialog.result, "cancelled")
 
+    PRESSES = (("中止", lambda d: d.cancel_button.click()),) + CLOSINGS
+
+    def log_text(self):
+        return (self.root / "logs" / "moviemaker.log").read_text(encoding="utf-8")
+
+    def assert_ended(self, dialog, retry=True):
+        """終わった画面の形: 「閉じる」を押せて、「中止」は押せない。失敗のあとは「もう一度試す」が出る。"""
+        self.assertTrue(dialog.close_button.isEnabled())
+        self.assertFalse(dialog.cancel_button.isEnabled())
+        self.assertEqual(dialog.retry_button.isVisibleTo(dialog), retry)
+
+    def test_cancel_right_after_the_start_is_not_lost(self):
+        """スレッドが準備に入る前に押された中止（中止・Esc・×）でも、準備を進めない。"""
+        class Late(gpu_setup.GpuSetup):
+            def run(self, *callbacks):
+                self.entered.set()
+                self.gate.wait(10)  # スレッドは始まったが、準備にはまだ入っていない
+                return super().run(*callbacks)
+
+        for name, press in self.PRESSES:
+            with self.subTest(press=name):
+                entered, gate, fetched = threading.Event(), threading.Event(), []
+                runner = FakeRunner(fail=("nvidia-smi", "py -3.12"))
+                setup = Late(self.root, self.req, runner=runner, windows=True,
+                             fetch=lambda *args, fetched=fetched: fetched.append(args))
+                setup.entered, setup.gate = entered, gate
+                dialog = gpu_setup.GpuSetupDialog(setup=setup, autostart=False)
+                self.addCleanup(lambda dialog=dialog: dialog.thread.wait(10000))
+                self.addCleanup(gate.set)
+                closed = []
+                dialog.finished.connect(lambda _code, dialog=dialog, closed=closed: closed.append(dialog.result))
+                dialog.show()
+                dialog.start()
+                self.assertTrue(entered.wait(10))
+                press(dialog)
+                gate.set()
+                dialog.thread.wait(10000)
+                APP.processEvents()
+                self.assertEqual(dialog.result, "cancelled")
+                self.assertIn("中止しました", dialog.message.text())
+                self.assertEqual((runner.calls, fetched), ([], []))
+                self.assert_ended(dialog)
+                self.assertEqual(closed, [] if name == "中止" else ["cancelled"])
+
+    def test_retry_is_not_cancelled_by_a_cancel_that_arrived_after_the_end(self):
+        """終わったあとに届いた中止を、次の「もう一度試す」に持ち越さない。"""
+        runner = FakeRunner(fail=("cu128",))
+        dialog = self.dialog(runner, autostart=False)
+        dialog.show()
+        dialog.start()
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertEqual(dialog.result, "torch")
+        dialog.setup.cancel()
+        runner.fail = ()
+        dialog.retry_button.click()
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertEqual(dialog.result, "ok")
+        self.assertTrue((self.root / "gpu-1.4" / "ready").is_file())
+
+    def test_cancel_that_cannot_stop_the_command_waits_for_the_end_and_closes_with_a_result(self):
+        """止める処理が失敗しても、中止・Esc・× を例外で途切れさせない。コマンドが終わったら、結果を知らせて閉じる。"""
+        for name, press in self.PRESSES:
+            with self.subTest(press=name):
+                (self.root / "logs" / "moviemaker.log").unlink(missing_ok=True)
+                runner = StuckRunner()
+                dialog = self.dialog(runner, autostart=False)
+                self.addCleanup(runner.release.set)
+                closed = []
+                dialog.finished.connect(lambda _code, dialog=dialog, closed=closed: closed.append(dialog.result))
+                dialog.show()
+                dialog.start()
+                self.assertTrue(runner.started.wait(10))
+                press(dialog)
+                self.assertTrue(dialog.isVisible())  # 止まり切るまでは、閉じたことにしない
+                self.assertEqual(closed, [])
+                self.assertEqual(dialog.message.text(), "中止しています…")
+                runner.release.set()  # 止められなかったコマンドが、自分で終わる
+                dialog.thread.wait(10000)
+                APP.processEvents()
+                self.assertEqual(dialog.result, "cancelled")
+                self.assertEqual(closed, [] if name == "中止" else ["cancelled"])
+                self.assertEqual(dialog.isVisible(), name == "中止")
+                self.assertIn("止められませんでした", self.log_text())
+                self.assertIn("Access is denied", self.log_text())
+
+    def test_setup_that_ends_with_a_system_exit_ends_as_a_failure_and_stays_in_the_log(self):
+        """SystemExit などで終わった準備も、アプリごと終わらせずに失敗として終え、原因を記録に残す。"""
+        for error in (KeyboardInterrupt(), BaseException("生の例外"), SystemExit(3)):
+            with self.subTest(error=type(error).__name__):
+                (self.root / "logs" / "moviemaker.log").unlink(missing_ok=True)
+                dialog = self.dialog(BrokenRunner(error=error), autostart=False)
+                dialog.show()
+                dialog.start()
+                dialog.thread.wait(10000)
+                APP.processEvents()
+                self.assertEqual(dialog.result, "error")
+                self.assertIn("想定していないエラーで止まりました", dialog.message.text())
+                self.assert_ended(dialog)
+                self.assertIn("AI の準備: error", self.log_text())
+                self.assertIn("Traceback", self.log_text())
+                self.assertIn(type(error).__name__, self.log_text())
+
+    def test_thread_that_ends_without_a_result_leaves_a_line_in_the_log(self):
+        class Silent(gpu_setup.SetupThread):
+            def run(self):
+                pass
+
+        with mock.patch.object(gpu_setup, "SetupThread", Silent):
+            dialog = self.dialog(autostart=False)
+            dialog.show()
+            dialog.start()
+            dialog.thread.wait(10000)
+            APP.processEvents()
+        self.assertEqual(dialog.result, "error")
+        self.assertIn("AI の準備: error", self.log_text())
+        self.assertIn("結果を返さずに終わりました", self.log_text())
+
+    def ended_dialog(self, setup):
+        dialog = gpu_setup.GpuSetupDialog(setup=setup, autostart=False)
+        self.addCleanup(lambda: dialog.thread is not None and dialog.thread.wait(10000))
+        results = []
+        dialog.finished_with.connect(results.append)
+        dialog.show()
+        dialog.start()
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        return dialog, results
+
+    def test_setup_object_without_a_log_still_ends_with_the_buttons_switched(self):
+        """記録の入れ物（log）を持たない準備が例外で終わっても、終わった画面の形にし、原因を記録に残す。"""
+        class NoLog:
+            mode, fallback = "gpu", False
+
+            def run(self, *callbacks):
+                raise RuntimeError("boom")
+
+            def cancel(self):
+                pass
+
+        dialog, results = self.ended_dialog(NoLog())
+        self.assertEqual((dialog.result, results), ("error", ["error"]))
+        self.assertIn("想定していないエラーで止まりました", dialog.message.text())
+        self.assert_ended(dialog)
+        self.assertIn("boom", self.log_text())
+        self.assertIn("AI の準備: error", self.log_text())  # 入れ物が無くても、終わり方の行は残す
+        self.assertNotIn("記録を書けませんでした", self.log_text())
+
+    def test_unknown_result_still_ends_with_the_buttons_switched(self):
+        """決まった結果のどれでもない物が返っても、理由の文を出し、終わった画面の形にする。"""
+        class Odd:
+            mode, fallback = "gpu", False
+
+            def __init__(self):
+                self.log = ["途中の出力"]
+
+            def run(self, *callbacks):
+                return "weird"
+
+            def cancel(self):
+                pass
+
+        dialog, results = self.ended_dialog(Odd())
+        self.assertEqual((dialog.result, results), ("weird", ["weird"]))
+        self.assertIn("想定していないエラーで止まりました", dialog.message.text())
+        self.assertIn("詳しい記録", dialog.message.text())
+        self.assert_ended(dialog)
+        self.assertIn("AI の準備: weird", self.log_text())
+        self.assertIn("途中の出力", self.log_text())
+
+    def test_buttons_switch_even_when_no_message_can_be_built(self):
+        """理由の文をどうしても組み立てられないときも、「閉じる」を押せるようにし、終わったことを知らせる。"""
+        seen = []
+        with mock.patch.object(gpu_setup, "failure_text", side_effect=RuntimeError("文を作れない")), \
+                mock.patch.object(sys, "excepthook", lambda *error: seen.append(error[0])):
+            dialog, results = self.ended_dialog(
+                gpu_setup.GpuSetup(self.root, self.req, runner=FakeRunner(fail=("cu128",)), fetch=fake_fetch, windows=True))
+        self.assertEqual((dialog.result, results), ("torch", ["torch"]))
+        self.assertTrue(dialog.close_button.isEnabled())
+        self.assertFalse(dialog.cancel_button.isEnabled())
+        self.assertEqual(seen, [RuntimeError])  # 握りつぶさずに、アプリの例外の受け口へ渡す
+
+    def test_output_line_that_is_not_a_string_does_not_keep_the_buttons_from_switching(self):
+        """文字列でない行が出力に混ざっても、成功した準備は、成功の文で終わる。"""
+        class Talkative(FakeRunner):
+            def __call__(self, command, on_line):
+                on_line(12345)
+                return super().__call__(command, on_line)
+
+        dialog = self.run_dialog(Talkative())
+        self.assertEqual(dialog.result, "ok")
+        self.assertEqual(dialog.message.text(), gpu_setup.DONE["gpu"])
+        self.assert_ended(dialog, retry=False)
+        self.assertIn("AI の準備: ok", self.log_text())
+        self.assertIn("12345", self.log_text())
+
+    def test_setup_whose_output_cannot_be_recorded_still_ends_with_its_own_message(self):
+        """記録のファイルに書けなくても、成功した準備を、失敗の文で終わらせない。"""
+        with mock.patch("moviemaker.debuglog.write", side_effect=[ValueError("書けない字"), None]) as write:
+            dialog = self.run_dialog(FakeRunner())
+        self.assertEqual(dialog.result, "ok")
+        self.assertEqual(dialog.message.text(), gpu_setup.DONE["gpu"])
+        self.assert_ended(dialog, retry=False)
+        self.assertEqual([call.args[0] for call in write.call_args_list],
+                         ["AI の準備: ok", "AI の準備: 記録を書けませんでした"])
+        self.assertIn("書けない字", write.call_args_list[1].args[1])
+
     def test_fallback_with_a_ready_cpu_environment_ends_like_a_fresh_fallback(self):
         env = self.root / "cpu-1.4"
         (env / "Scripts").mkdir(parents=True)
@@ -868,6 +1217,110 @@ class GpuSetupDialogTest(unittest.TestCase):
         source = (Path(__file__).parent / "moviemaker" / "getting_started.py").read_text(encoding="utf-8")
         self.assertIn("GpuSetupDialog", source)
         self.assertNotIn("QDesktopServices.openUrl", source)
+
+
+class DownloadTest(unittest.TestCase):
+    """本物の取得（download）を、手元の HTTP の口に当てる。普通の取得、途中で切れる取得、止まった回線での中止。"""
+
+    BODY = bytes(range(256)) * 800  # 204,800 バイト
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.dest = self.root / "uv.zip"
+        # 手元の口へは、プロキシを通さずにつなぐ
+        local = mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1,localhost", "NO_PROXY": "127.0.0.1,localhost"})
+        local.start()
+        self.addCleanup(local.stop)
+
+    def serve(self, *args, **options):
+        server = LocalServer(*args, **options)
+        self.addCleanup(server.close)
+        return server
+
+    def fetch(self, server, is_cancelled=lambda: False):
+        progress = []
+        gpu_setup.download(server.url, self.dest, progress.append, is_cancelled)
+        return progress
+
+    def test_download_saves_the_file_and_reports_progress(self):
+        for name, gap in (("まとめて届く", 0.0), ("少しずつ届く", 0.2)):
+            with self.subTest(arrival=name):
+                self.dest.unlink(missing_ok=True)
+                progress = self.fetch(self.serve(http_reply(self.BODY), gap=gap))
+                self.assertEqual(self.dest.read_bytes(), self.BODY)
+                self.assertFalse(self.dest.with_suffix(".zip.part").exists())
+                self.assertTrue(progress)
+                self.assertEqual(progress, sorted(progress))
+                self.assertTrue(all(0 <= pct <= 99 for pct in progress))
+                self.assertEqual(progress[-1], 99)
+
+    def test_download_without_a_length_reports_an_unknown_progress(self):
+        server = self.serve(http_reply(self.BODY, length=False))
+        self.assertEqual(set(self.fetch(server)), {-1})
+        self.assertEqual(self.dest.read_bytes(), self.BODY)
+
+    def test_download_cut_in_the_middle_raises_and_leaves_no_file(self):
+        """分けて送る形（chunked）の途中で切れた取得は、読み込みの例外になる。"""
+        server = self.serve(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/zip\r\n\r\n"
+                            b"1000\r\n" + b"P" * 0x1000 + b"\r\n2000\r\n" + b"K" * 100)
+        with self.assertRaises(IncompleteRead):
+            self.fetch(server)
+        self.assertFalse(self.dest.exists())
+
+    def test_download_from_a_port_that_does_not_answer_raises_an_os_error(self):
+        with socket.socket() as unused:  # 待ち受けていない口の番号を得る
+            unused.bind(("127.0.0.1", 0))
+            port = unused.getsockname()[1]
+        with self.assertRaises(OSError):
+            gpu_setup.download(f"http://127.0.0.1:{port}/uv.zip", self.dest, lambda pct: None, lambda: False)
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(self.dest.with_suffix(".zip.part").exists())
+
+    def test_cancel_between_the_pieces_stops_the_download(self):
+        server = self.serve(http_reply(self.BODY))
+        seen = []
+        with self.assertRaises(gpu_setup.Cancelled):
+            gpu_setup.download(server.url, self.dest, seen.append, lambda: bool(seen))
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(self.dest.exists())
+
+    def cancel_after_the_stall(self, server, cancel):
+        """口が黙り始めてから少し待って、中止する（取得が、止まった読み込みの中にいる間に届くように）。"""
+        def press():
+            server.hit.wait(10)
+            time.sleep(0.3)
+            cancel()
+        threading.Thread(target=press, daemon=True).start()
+
+    def test_download_stops_soon_when_cancelled_while_the_line_is_stalled(self):
+        """回線が切れずに止まっている間の中止でも、読み込みの待ち時間（60 秒）を待たずに止まる。"""
+        for name, reply in (("取得の途中で止まる", http_reply(b"P" * 70000, length=30_000_000)), ("応答が返らない", b"")):
+            with self.subTest(stalled=name):
+                server = self.serve(reply, hold=True)
+                cancel = threading.Event()
+                self.cancel_after_the_stall(server, cancel.set)
+                started = time.monotonic()
+                with self.assertRaises(gpu_setup.Cancelled):
+                    self.fetch(server, cancel.is_set)
+                # 待つ時間は CPU 時間では測れないので、時計で測る。直っていれば 1 秒かからず、直っていなければ 60 秒かかる
+                self.assertLess(time.monotonic() - started, 20)
+                self.assertFalse(self.dest.exists())
+
+    def test_cancel_while_the_uv_download_is_stalled_ends_as_cancelled(self):
+        server = self.serve(http_reply(b"P" * 70000, length=30_000_000), hold=True)
+        req = self.root / "requirements-ai.txt"
+        req.write_text("diffusers\n", encoding="utf-8")
+        setup = gpu_setup.GpuSetup(self.root, req, runner=FakeRunner(fail=("py -3.12",)), windows=True)
+        self.cancel_after_the_stall(server, setup.cancel)
+        lines = []
+        started = time.monotonic()
+        with mock.patch.object(gpu_setup, "UV_URL", server.url):
+            self.assertEqual(setup.run(on_line=lines.append), "cancelled")
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(lines[-1], "中止しました。")
+        self.assertFalse((self.root / "uv" / "uv.exe").exists())
 
 
 if __name__ == "__main__":
