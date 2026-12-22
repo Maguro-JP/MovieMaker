@@ -89,6 +89,59 @@ class NativeVideo(unittest.TestCase):
             self.addCleanup(reopened.deleteLater)
             self.assertEqual(reopened.video_backend(),("ltx",str(self.root)))
 
+    def test_switching_models_picks_the_size_again(self):
+        # 寸法の決まりは生成モデルごとに違う（Wan 2.2 は 32 の倍数、VACE は 16 の倍数、LTX-Video は資料絵に合わせる）。
+        # 前のモデルの寸法を持ち越さず、替えた先のモデルで作れる寸法になること。
+        from PIL import Image
+        from moviemaker.chat_video import request
+        from moviemaker.generate_ai import wan_size
+        from moviemaker.ltx_input import pad_reference
+        w=Editor(QSettings(str(self.root/"switch.ini"),QSettings.IniFormat))
+        self.addCleanup(w.deleteLater)
+        def select(engine):
+            w.video_mode.setCurrentIndex(w.video_mode.findData(engine))
+            self.assertEqual(w.video_backend()[0],engine)
+        engines=("wan22","vace","ltx")
+        with patch.object(w,"start_instruction") as run:
+            for dims in ((1920,1080),(1080,1920),(1024,1024),(1600,1200),(520,640)):
+                ref=self.root/f"{dims[0]}x{dims[1]}.png"
+                Image.new("RGB",dims,(90,120,150)).save(ref)
+                for first in engines:
+                    for second in engines:
+                        for command in ("モデルを替えて再生成","再生成","同じ条件で生成"):
+                            with self.subTest(dims=dims,first=first,second=second,command=command):
+                                w.video_draft=None
+                                w.artwork=str(ref)
+                                select(first)
+                                w.create_from_art("手を振る。3秒")
+                                select(second)
+                                w.chat_command(command)
+                                new=run.call_args.args[0]
+                                self.assertEqual(new.engine,second)
+                                self.assertEqual(new.size,request(ref,"手を振る。3秒","out.mp4",engine=second).size)
+                                if second=="wan22":
+                                    self.assertEqual((new.size[0]%32,new.size[1]%32),(0,0))
+                                elif second=="vace":
+                                    self.assertEqual(wan_size(new.size,True),tuple(new.size))
+                                else:
+                                    self.assertEqual(pad_reference(Image.open(ref).convert("RGB"),new.size).size,new.size)
+
+    def test_retry_explains_an_unreadable_reference(self):
+        from PIL import Image
+        w=Editor(QSettings(str(self.root/"broken.ini"),QSettings.IniFormat))
+        self.addCleanup(w.deleteLater)
+        ref=self.root/"reference.png"
+        Image.new("RGB",(1920,1080)).save(ref)
+        with patch.object(w,"start_instruction") as run:
+            w.artwork=str(ref)
+            w.video_mode.setCurrentIndex(w.video_mode.findData("vace"))
+            w.create_from_art("手を振る。3秒")
+            ref.write_bytes(b"not an image")
+            run.reset_mock()
+            with self.assertRaisesRegex(ValueError,"資料絵を読めません。"):
+                w.retry_video()
+            run.assert_not_called()
+
     def test_idle_request(self):
         from moviemaker.chat_video import request, sample
         from moviemaker.ai_movie import frame_count

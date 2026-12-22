@@ -869,7 +869,10 @@ class Editor(QMainWindow):
             raise ValueError("このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
         if not Path(req.reference).is_file():
             raise ValueError("前回の資料絵が見つかりません。")
-        new = replace(req,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),fps=self._video_fps(),stabilize=self.stabilize.isChecked(),destination=save_suggestion(self._settings))
+        from .chat_video import video_size
+        # 寸法の決まりは生成モデルごとに違うので、前の寸法を持ち越さず、選択中のモデルで資料絵から選び直す。
+        new = replace(req,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),fps=self._video_fps(),stabilize=self.stabilize.isChecked(),destination=save_suggestion(self._settings),
+                      size=video_size(req.reference,engine))
         self.video_draft = new
         self.start_instruction(new)
         return ""

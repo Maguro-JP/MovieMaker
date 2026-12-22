@@ -76,24 +76,37 @@ def shrink_notice(req):
     return f"資料絵（{width}×{height}）は LTX-Video の上限を超えるため、縦横比を保って {w}×{h} に縮小して使います。"
 
 
+# 横長・縦長の資料絵に使う寸法。Wan 2.2 は 32 の倍数、VACE は 16 の倍数に限られる。
+# Wan 2.2 は、画素数を 768x512 とほぼ同じにして、GPU のメモリーと作成の時間を増やさない。
+_WIDE = {"wan22": ((832,480),(480,832)), "vace": ((768,432),(432,768))}
+
+
+def video_size(reference, engine):
+    """資料絵から、生成モデル engine で作る動画の寸法を選ぶ。
+
+    寸法の決まりは生成モデルごとに違う。あるモデルで選んだ寸法は、ほかのモデルでは作れないことがあるので、
+    モデルを替えたら持ち越さずに選び直す。
+    """
+    from PySide6.QtGui import QImageReader
+    reader = QImageReader(str(reference))
+    reader.setAutoTransform(True)
+    image = reader.read()
+    if image.isNull():
+        raise ValueError("資料絵を読めません。")
+    if engine == "ltx":
+        from .ltx_input import reference_size
+        return reference_size(image.width(), image.height())
+    # 縦横比がいちばん近い寸法にして、足す帯と切り落とす端を少なくする。
+    return min(((512,768),(768,512),(640,640),*_WIDE[engine]),key=lambda s:abs(s[0]/s[1]-image.width()/image.height()))
+
+
 def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
     reference = Path(reference)
     if not reference.is_file():
         raise ValueError("資料絵を選び直してください。")
     engine = engine or ("wan22" if wan else "portrait")
     if engine in ("wan22","ltx","vace"):
-        from PySide6.QtGui import QImageReader
-        reader = QImageReader(str(reference))
-        reader.setAutoTransform(True)
-        image = reader.read()
-        if image.isNull():
-            raise ValueError("資料絵を読めません。")
-        # 16:9 と 9:16 の寸法。Wan 2.2 は 32 の倍数（wan_idle_take と同じ）、VACE は 16 の倍数に限られる。
-        wide = ((768,432),(432,768)) if engine == "vace" else ((1280,704),(704,1280))
-        size = min(((512,768),(768,512),(640,640),*wide),key=lambda s:abs(s[0]/s[1]-image.width()/image.height()))
-        if engine == "ltx":
-            from .ltx_input import reference_size
-            size = reference_size(image.width(), image.height())
+        size = video_size(reference, engine)
         seconds, prompt = video_prompt(text, 10 if engine=="ltx" else 5)
         anchor = bool(re.search(r"待機|元の姿勢に戻|\bidle\b", text, re.I))
         return Request(prompt,None,seconds,output_fps(text,fps),str(output),stabilize=stabilize,size=size,anchor=anchor,engine=engine,reference=str(reference),model_path=model_path,seed=seed)

@@ -473,7 +473,7 @@ def portrait_take(reference, eyes, direction, smile, seconds, output, check, pro
 
 
 def wan_idle_take(reference,prompt,seconds,seed,size,output,check,progress):
-    if not prompt.strip() or size not in ((512,768),(768,512),(640,640),(704,1280),(1280,704)):
+    if not prompt.strip() or size not in ((512,768),(768,512),(640,640),(704,1280),(1280,704),(832,480),(480,832)):
         raise ValueError("動作と出力サイズを指定してください。")
     req = Request(prompt,None,seconds,24,str(output),size=size,engine="wan22",seed=seed,
                   crf=14,reference=str(reference))
