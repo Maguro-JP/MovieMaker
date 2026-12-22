@@ -1,3 +1,4 @@
+from hashlib import md5
 import os
 import tempfile
 import unittest
@@ -31,6 +32,31 @@ class ProceduralProviderTest(unittest.TestCase):
         keys = self.provider.keyframes("赤いボールが右から左へ転がる", 2, 96, 64, None)
         xs = [color_centroid(k, RED)[0] for k in keys]
         self.assertGreater(xs[0], xs[1])
+
+    def test_later_change_overrides_the_original_words(self):
+        base = "夕焼けの空で赤いボールが右へ進む"
+        def look(text):
+            return [md5(k.data).hexdigest() for k in self.provider.keyframes(text, 3, 96, 64, None)]
+        for changes, same_as in (
+                (("ボールを青に",), "夕方、青いボール"),
+                (("赤を青に",), "夕方、青いボール"),
+                (("青に", "左へ"), "夕方、青いボールが右から左へ"),
+                (("左へ", "左から右へ"), "夕方、赤いボール"),
+                (("向きを逆に",), "夕方、赤いボールが右から左へ"),
+                (("海にして",), "海、赤いボール"),
+                (("青空にして",), "昼、赤いボール"),
+                (("背景を雪に", "海を夕暮れに"), "夕方、赤いボール"),
+                (("四角にして",), "夕方、赤い四角"),
+                (("四角にして", "四角をボールに"), "夕方、赤いボール"),
+                (("もっと面白く",), base)):
+            with self.subTest(changes=changes):
+                self.assertEqual(look("。変更：".join((base,) + changes)), look(same_as))
+
+    def test_words_in_one_instruction_keep_their_meaning(self):
+        def look(text):
+            return [md5(k.data).hexdigest() for k in self.provider.keyframes(text, 3, 96, 64, None)]
+        self.assertEqual(look("赤いボールが青空の下を進む"), look("赤いボール"))
+        self.assertEqual(look("夕焼けの海で緑のボール"), look("夕方、緑のボール"))
 
     def test_source_keyframes_end_exactly_on_source(self):
         source = solid(96, 64, (200, 210, 220))

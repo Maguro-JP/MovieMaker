@@ -964,7 +964,10 @@ class Editor(QMainWindow):
                                            model_profile=self._model_profile(mode, model_path),
                                            stabilize=self.stabilize.isChecked()))
             return ""
-        if not edit and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
+        # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
+        remake = (t.startswith(("再生成","別案","作り直し")) and not self.artwork
+                  and hasattr(self,"last_request") and not self.last_request.reference)
+        if not edit and not remake and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
             if not self.artwork:
                 self.choose_art()
             if self.artwork:
@@ -977,10 +980,22 @@ class Editor(QMainWindow):
                 raise ValueError("まず「指示」から作成してください。")
             req = self.last_request
             change = raw.lstrip()[3:].lstrip(" ：:") if t.startswith("再生成") else raw.lstrip()[2 if t.startswith("別案") else 4:].lstrip(" ：:")
+            prompt = req.prompt+("。"+change if change else "")
+            if req.engine=="simple":
+                from .provider import apply_change, read_scene
+                prompt = apply_change(req.prompt,change)
+                if req.source:
+                    return ("元絵を使う簡易アニメは、指示を変えても同じ動画になるため、作成していません。"
+                            "元絵や長さは「指示」タブで変えられます。")
+                if read_scene(prompt)==read_scene(req.prompt):
+                    return ("このままでは前と同じ動画になるため、作成していません。\n"
+                            "簡易アニメで変えられるのは、色（赤・青・緑・黄・ピンク・オレンジ・紫・黒・白）、"
+                            "向き（左へ・右へ）、背景（昼・夕方・夜・雪・海）、形（ボール・四角）です。\n"
+                            "例：「再生成 ボールを青にして左へ」")
             path,_ = QFileDialog.getSaveFileName(self,"別案を保存","別案.mp4","MP4 (*.mp4)")
             if path:
                 self.start_instruction(replace(req,destination=selected_mp4(path),
-                    prompt=req.prompt+("。"+change if change else ""),seed=(req.seed+1)%2147483648))
+                    prompt=prompt,seed=(req.seed+1)%2147483648))
             return ""
         if not self.last_video:
             raise ValueError("「動画を追加」で素材を取り込むか、最初の依頼から作成してください。")
@@ -1619,6 +1634,18 @@ class Editor(QMainWindow):
     def _instruction_outcome(self, path, error, stopped):
         self._instruction_result = (path, error, stopped)
 
+    def _next_step(self, req):
+        """作成が終わったときの案内。その方式で実際に効く操作だけを書く。"""
+        if req.engine=="portrait":
+            return "作り直すときは変更点を送信、仕上げは「編集」です。"
+        if req.reference:
+            return "作り直すときは指示の全文を送信、仕上げは「編集」です。"
+        new = ("新しく作るときは、そのまま指示を送信してください。" if self.video_backend()[0]=="wan"
+               else "新しく作るときは「指示」タブを使います。")
+        if req.engine=="simple" and req.source:
+            return "仕上げは「編集」です。"+new
+        return "作り直すときは「再生成 <変更点>」、仕上げは「編集」です。"+new
+
     def _instruction_finished(self):
         job, self._instruction_job = self._instruction_job, None
         prompt = job.request.prompt
@@ -1639,7 +1666,7 @@ class Editor(QMainWindow):
             if self._idle_warning:
                 self.conversation.post("試写用に保存しました  "+Path(path).name+"\n"+self._idle_warning)
             else:
-                self.conversation.post("作成しました  "+Path(path).name+"\n変更点を送信してください。")
+                self.conversation.post("作成しました  "+Path(path).name+"\n"+self._next_step(job.request))
         else:
             self.conversation.post(error or "作成を停止しました。")
         if (error or stopped) and self.timeline.currentRow() < 0:

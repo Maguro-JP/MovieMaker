@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import math
 import random
+import re
 from typing import Protocol
 
 from .frames import (Frame, contain, pad_original, fill_circle, fill_rect, solid,
@@ -80,6 +81,55 @@ def _pick_color(instruction: str, default: tuple[int, int, int]) -> tuple[int, i
     return default
 
 
+# 作り直しの指示は「元の指示。変更：変更の文」の形で重ねる。
+# 後ろの変更の文に書いた項目だけを上書きし、書いていない項目は元のまま残す。
+_CHANGE = "。変更："
+_COLOR_WORD = "(?:" + "|".join(_COLORS) + ")"
+# 「赤を青に」「夜から夕方に」の「赤」「夜」は、変える前の言葉なので読まない。
+_OLD_WORD = r"(?:色|い)?(?:を|から|(?:では?|じゃ)なく|は?やめ)"
+# 「青空」「白い雪」「空を赤く」の色は背景の色で、主役の色ではない。
+_BACKDROP = "(?:空|海|雪|雲|夜|夕|背景|地面)"
+_BACKDROP_COLOR = (f"{_COLOR_WORD}(?:色の|い|の)?{_BACKDROP}"
+                   f"|{_BACKDROP}(?:の色)?[をはも]{_COLOR_WORD}|面白")
+
+
+def apply_change(instruction: str, change: str) -> str:
+    """元の指示に、変更の文を上書きとして重ねた指示を返す。"""
+    return instruction + _CHANGE + change
+
+
+def read_scene(instruction: str) -> tuple:
+    """指示から読み取れた (背景, 主役の色, 右から左か, 四角か)。
+
+    同じ値になる指示は、内蔵の簡易アニメでは同じ内容の動画になる。
+    """
+    base, *changes = instruction.split(_CHANGE)
+    backdrop = next((w for w in ("夜", "夕", "雪", "海") if w in base), "昼")
+    color = _pick_color(base, _COLORS["赤"])
+    right_to_left = "右から左" in base
+    square = "四角" in base or "しかく" in base
+    for change in changes:
+        words = re.sub(f"(?:夜|夕(?:方|暮れ|焼け|日)?|雪|海|昼){_OLD_WORD}", "", change)
+        backdrop = next((w for w in ("夜", "夕", "雪", "海") if w in words),
+                        "昼" if re.search("昼|青空|晴れ", words) else backdrop)
+        words = re.sub(_BACKDROP_COLOR, "", change)
+        words = re.sub(_COLOR_WORD + _OLD_WORD, "", words)
+        named = re.findall(_COLOR_WORD, words)
+        if named:
+            color = _COLORS[named[-1]]
+        turns = re.findall("右から|左から|右向き|左向き|右[へに]|左[へに]", change)
+        if turns:
+            right_to_left = turns[-1] in ("右から", "左向き", "左へ", "左に")
+        elif re.search("逆|反対", change):
+            right_to_left = not right_to_left
+        words = re.sub(f"(?:四角|しかく|ボール|丸){_OLD_WORD}", "", change)
+        if "四角" in words or "しかく" in words:
+            square = True
+        elif "ボール" in words or "丸" in words:
+            square = False
+    return backdrop, color, right_to_left, square
+
+
 def _shade_ellipse(frame: Frame, cx: float, cy: float, rx: float, ry: float,
                    darkest: float) -> None:
     """Darken an ellipse, strongest at the centre (darkest = kept brightness)."""
@@ -96,8 +146,9 @@ def _scene(instruction: str, width: int, height: int, phase: float) -> Frame:
     """指示の言葉から場面を描く。phase は 0→1 の進行度。"""
     frame = solid(width, height, (255, 255, 255))
     ground_top = int(height * 0.75)
-    night = "夜" in instruction
-    sunset = "夕" in instruction
+    backdrop, color, right_to_left, square = read_scene(instruction)
+    night = backdrop == "夜"
+    sunset = backdrop == "夕"
     if night:
         vertical_gradient(frame, (8, 10, 45), (45, 45, 95), 0, ground_top)
         seed = int(hashlib.md5(instruction.encode("utf-8")).hexdigest()[:8], 16)
@@ -110,12 +161,12 @@ def _scene(instruction: str, width: int, height: int, phase: float) -> Frame:
     elif sunset:
         vertical_gradient(frame, (95, 60, 145), (255, 165, 80), 0, ground_top)
         vertical_gradient(frame, (120, 85, 55), (80, 58, 40), ground_top, height)
-    elif "雪" in instruction:
+    elif backdrop == "雪":
         vertical_gradient(frame, (150, 190, 235), (225, 240, 250), 0, ground_top)
         vertical_gradient(frame, (250, 250, 252), (215, 225, 235), ground_top, height)
     else:
         vertical_gradient(frame, (90, 160, 240), (205, 232, 255), 0, ground_top)
-        if "海" in instruction:
+        if backdrop == "海":
             vertical_gradient(frame, (30, 110, 190), (25, 80, 160), ground_top, height)
         else:
             vertical_gradient(frame, (95, 185, 95), (58, 138, 58), ground_top, height)
@@ -136,11 +187,9 @@ def _scene(instruction: str, width: int, height: int, phase: float) -> Frame:
                 fill_circle(frame, width * cx + drift + ox * s, cy + oy * s,
                             max(3, int(r * s)), (255, 255, 255))
     # 主役: 四角かボール。色は指示の色の言葉、無ければ赤。
-    color = _pick_color(instruction, _COLORS["赤"])
-    right_to_left = "右から左" in instruction
     start, end = (0.88, 0.12) if right_to_left else (0.12, 0.88)
     cx = width * (start + (end - start) * phase)
-    if "四角" in instruction or "しかく" in instruction:
+    if square:
         half = max(5, height // 12)
         cy = ground_top - half
         fill_rect(frame, int(cx - half), int(cy - half),
