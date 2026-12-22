@@ -23,6 +23,8 @@ MOODS = ("幻想的", "静か", "軽快", "なし")
 ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
 # 1 場面の長さの上限。Wan 2.1 系は 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
 SCENE_LIMITS = {"wan": 5, "vace": 5, "vace_cpu": 5}
+# 差し替え素材のうち、写すだけで mp4 に入る映像の形式。ほかの形式（VP8、ProRes、Theora など）は H.264 に変換する。
+MP4_VIDEO = ("h264", "hevc", "vp9", "av1", "mpeg4", "mjpeg", "mpeg2video", "mpeg1video", "png", "jpeg2000")
 SAMPLE = "雨の降る東京を舞台に、黒猫が路地裏を歩き、最後に少女と出会う30秒のアニメを作って。幻想的な雰囲気で、BGMと効果音も付けて。"
 
 
@@ -85,11 +87,10 @@ class Story:
             raise ValueError(f"場面 {'、'.join(over)} が長すぎます。{ENGINES[self.engine]} の場面は {limit} 秒までです。"
                              "長さを短くするか、場面を分けてください。")
 
-    def save(self, path, output=""):
-        """output は、この脚本から作った最新の完成動画のファイル名（同じフォルダー）。"""
+    def save(self, path):
+        # 項目を足すと、前の版はその脚本を開けない。完成動画は、書き出したときの写しから探す（finished_movie）
         self.validate()
-        record = {"output": output} if output else {}
-        data = json.dumps({"story_version": 1, **record, **asdict(self)}, ensure_ascii=False, indent=2)
+        data = json.dumps({"story_version": 1, **asdict(self)}, ensure_ascii=False, indent=2)
         atomic_output(path, lambda p: Path(p).write_text(data, encoding="utf8"), ".json")
 
     @classmethod
@@ -97,30 +98,57 @@ class Story:
         data = json.loads(Path(path).read_text(encoding="utf8"))
         if not isinstance(data, dict) or data.pop("story_version", None) != 1:
             raise ValueError("脚本ファイルを選んでください。")
-        data.pop("output", None)  # 完成動画の記録は finished_movie() が読む
+        data.pop("output", None)  # 完成動画の名前が入った脚本も開く。名前は使わない
         data["shots"] = tuple(Shot(**item) for item in data["shots"])
         story = cls(**data)
         story.validate()
         return story
 
 
-# 長さの指定（1分30秒、2分半、30秒）。「5分後」「3分の1」「5分咲き」は長さではない。
-LENGTH = r"(?:(?P<minutes>\d+)\s*分(?:\s*(?P<extra>\d+)\s*秒|(?P<half>半))?|(?P<seconds>\d+)\s*秒)(?!後|前|遅|ごと|咲|の\d|\s*\d+\s*秒)"
+MEDIA_WORD = r"(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)"
+NUMBER = r"\d+(?:[.．]\d+)?"
+KANJI = r"(?<![数何幾])[一二三四五六七八九十百]+"  # 「数十秒」「何十分」は決まった長さではない
+# 長さの指定（1分30秒、2分半、1.5分、30秒、一分半、三十秒）。「5分後」「3分の1」「5分咲き」は長さではない。
+# 漢数字は「十分に」「五分五分」「一秒でも早く」のように長さでない語にも使うので、長さと分かる形だけを読む。
+# 分だけの語は「間」か映像の語が続くとき、秒は文の区切りか「くらい」などが続くとき。
+LENGTH = (rf"(?:(?P<minutes>{NUMBER})\s*分(?:\s*(?P<extra>\d+)\s*秒|(?P<half>半))?"
+          rf"|(?P<kminutes>{KANJI})分(?:(?P<kextra>{KANJI}|\d+)秒|(?P<khalf>半)|(?=間|の?{MEDIA_WORD}))"
+          rf"|(?P<seconds>{NUMBER})\s*秒"
+          rf"|(?P<kseconds>{KANJI})秒(?=間|の?{MEDIA_WORD}|くらい|ぐらい|ほど|程度|以内|で(?:作|お願)|[。、\s]|$)"
+          r")(?!後|前|遅|ごと|咲|の\d|\s*\d+\s*秒)")
 # 長さに続く「の動画を作って」などの言い回しと、取り除いたあとに残る助詞。
 LENGTH_PHRASE = re.compile(
     r"(?:(?:長さ|尺|時間)(?:は|を|が)?\s*)?(?:約|およそ|合計)?" + LENGTH +
     r"(?:間|ほど|くらい|ぐらい|程度|以内)?"
-    r"(?P<media>の?(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)(?!風|館))?"
+    rf"(?P<media>の?{MEDIA_WORD}(?!風|館))?"
     r"(?:です|の(?!ん)|で|[をにはがと](?![ぁ-ん])|(?=[をに](?:作|し|お願)))?"
     r"(?:[をに]?(?:作って|作成して|作成|お願いします|お願い|して)(?:ください)?)?")
+
+
+def number(text):
+    """「90」「1.5」「三十」「百二十」を数にする。"""
+    if not text:
+        return 0
+    if not re.fullmatch(KANJI, text):
+        return float(text.replace("．", "."))
+    total = digit = 0
+    for char in text:
+        if char in "十百":
+            total += (digit or 1) * (10 if char == "十" else 100)
+            digit = 0
+        else:
+            digit = "一二三四五六七八九".index(char) + 1
+    return total + digit
 
 
 def duration(brief, default=30):
     match = re.search(LENGTH, brief)
     if not match:
         return default
-    total = int(match["minutes"] or 0)*60 + int(match["extra"] or match["seconds"] or 0) + (30 if match["half"] else 0)
-    return min(180, max(3, total))
+    total = (number(match["minutes"] or match["kminutes"])*60
+             + number(match["extra"] or match["kextra"] or match["seconds"] or match["kseconds"])
+             + (30 if match["half"] or match["khalf"] else 0))
+    return min(180, max(3, round(total)))
 
 
 def effect(text):
@@ -140,7 +168,10 @@ def anchors(brief):
     visual = LENGTH_PHRASE.sub("", visual)
     visual = re.split(r"ナレーション|BGM|効果音|字幕", visual, maxsplit=1, flags=re.I)[0]
     visual = re.sub(r"(?:を作って|を作成|。$|、$)", "", visual)
-    parts = [re.sub(r"[をの]$", "", part.strip(" 、。")) for part in re.split(r"[。！？\n]|、(?:その後|最後に|そして|次に)?", visual)]
+    parts = [re.sub(r"[をの]$", "", part.strip(" 、。"))
+             for part in re.split(r"(?:[。！？\n]|、)(?:(?:その後|最後に|そして|次に)、?)?", visual)]
+    # 「軽快な音楽を付けて」は音の指定で、場面ではない。
+    parts = [part for part in parts if not re.search(r"(?:音楽|曲)を(?:付け|つけ|入れ)", part)]
     if any(parts):
         return [part for part in parts if part]
     if re.search(LENGTH, brief):
@@ -150,15 +181,28 @@ def anchors(brief):
 
 
 def without_length(text, brief):
-    """モデルの行から、依頼文の長さの写しと「30秒の動画」の類を除く。「あと5分」などの台詞は残す。"""
+    """モデルの行から、依頼文の長さの写しと「30秒の動画」の類を除く。「あと10秒で発射」などの台詞の数字は残す。"""
     requested = {match[0] for match in re.finditer(LENGTH, brief)}
     def remove(match):
-        return "" if match["media"] or re.search(LENGTH, match[0])[0] in requested else match[0]
-    return LENGTH_PHRASE.sub(remove, text).strip(" 、")
+        if match["media"]:
+            return ""
+        if re.search(LENGTH, match[0])[0] not in requested:
+            return match[0]
+        # 依頼文の写しなら、前後の字ごと依頼文にある。行が長さの語句だけのときも、写しとして除く。
+        around = text[max(0, match.start()-2):match.end()+2]
+        return "" if around in brief or not text.replace(match[0], "").strip(" 、。") else match[0]
+    cleaned = LENGTH_PHRASE.sub(remove, text)
+    if cleaned != text:  # 除いた跡に「。」を残さない
+        cleaned = re.sub(r"^[ 、。]+|(?<=。)[ 、。]+", "", cleaned)
+    return cleaned.strip(" 、")
+
+
+# 時刻・季節・天気の語の組。1 つの依頼文に同じ組の語が 2 つ以上あれば、場面ごとに変わるものとして扱う。
+WHEN = (("朝", "昼", "夕", "夜"), ("冬", "夏", "秋", "春"), ("雨", "晴れ", "雪"))
 
 
 def conflict(brief, text):
-    for group in (("朝", "昼", "夕", "夜"), ("冬", "夏", "秋", "春"), ("雨", "晴れ", "雪")):
+    for group in WHEN:
         requested = [word for word in group if word in brief]
         if len(requested) == 1 and any(word in text and word not in requested for word in group):
             return True
@@ -192,7 +236,9 @@ def parse_plan(answer, brief, seconds, count):
         original = brief.rsplit("。台詞：", 1)[-1]
         rows = [row for row in rows if not conflict(brief, row[0])]
         if not rows:
-            raise ValueError("修正案を作れませんでした。変更したい内容を具体的に書くか、場面の映像と台詞を直接書き換えてください。")
+            # 使える行が無くても、待たせたあとで断らない。元の映像に修正内容をつないだ案を出し、台詞は元のままにする。
+            scene, note = brief.split("元の映像：", 1)[1].rsplit("。台詞：", 1)[0].split("。修正内容：", 1)
+            rows = [(f"{scene.rstrip('。 ')}。{note.strip()}", "")]
     parts = anchors(brief)
     angles = ("遠景", "横からの構図", "クローズアップ", "俯瞰", "正面", "広角")
     shots = []
@@ -216,6 +262,66 @@ def parse_plan(answer, brief, seconds, count):
         sound = "なし" if "無音" in brief or re.search(r"効果音(?:は)?(?:なし|不要)", brief) else effect(action+" "+brief)
         shots.append(Shot(action, words, length, sound))
     return tuple(shots)
+
+
+LIGHT = "映画風の光"  # 「背景・画風」の欄の初期値
+WORD = r"[一-龥ァ-ヶーA-Za-z0-9]+"
+# 「白い灯台」「銀髪のアンドロイド」「森の中」のような、修飾の付いた名詞。
+NAME = rf"(?:{WORD}(?:の|[しきさか]?[いな]))*{WORD}"
+# 「黒猫が」「少年は」「少女と」「狼に出会う」の、助詞の前の名詞。「上がる」などの送り仮名は助詞ではない。
+WHO = re.compile(rf"({NAME})(?:が(?![るっりられ])|は|と|に(?=出会|会[ういっ]|再会))")
+# 登場人物にしない語: 時や天気、依頼の言い回し、代名詞、「キラキラと」「パッと」の類。
+NOT_CAST = re.compile(r"最後|最初|次|今|今日|明日|後|前|時|中|間|上|下|舞台|場所|背景|雰囲気|物語|映像|動画|画面|音|声|"
+                      r"雨|雪|風|霧|雷|嵐|日|陽|夕日|朝日|月|星|空|雲|夜|朝|昼|夕方|春|夏|秋|冬|光|影|"
+                      r"自然|意外|不思議|二度|彼|彼女|私|僕|誰|何|([ァ-ヶー]{2,3})\1|.*ッ")
+# 場所の語の終わり。「自転車で」「笑顔で」のような手段や様子を、舞台にしない。
+PLACE = re.compile(r"(?:中|上|下|前|奥|裏|外|辺|街|町|村|森|林|山|海|川|湖|池|空|駅|店|部屋|家|城|公園|学校|教室|屋上|宇宙|島|国|"
+                   r"京|都|阪|県|市|橋|道|畑|庭|浜|岸|港|谷|丘|原|館|室|屋|場|園|通り|路地|寺|神社|砂漠|ホーム|カフェ|ビル)$")
+# 「路地裏を歩く」「港を船が進む」の通る場所と、「森の中で」の居る場所。
+WHERE = re.compile(rf"({NAME})を(?:{NAME}[がは])?(?:歩[くきい]|走[るりっ]|進[むみん]|飛[ぶびん]|泳[ぐぎい]|旅[すし]|散歩|駆け|"
+                   rf"渡[るりっ]|通[るりっ]|巡[るりっ]|登[るりっ]|さまよ[うい]|漂[うい]|横切)|({NAME})で(?![すしもはき])")
+# 画風の語。「田園風景」「台風」は画風ではない。
+LOOK = re.compile(r"[一-龥ァ-ヶー]{2,}風(?=[のでにな、。\s]|アニメ|$)|アニメ調|水彩調|和風|洋風|実写|写実的|水彩画|水彩|油絵|"
+                  r"サイバーパンク|スチームパンク|レトロ|近未来|モノクロ|白黒|セピア|[一-龥ァ-ヶー]+な雰囲気")
+MEDIA = re.compile(r"(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)")
+
+
+def shared_design(brief):
+    """依頼文から、全場面の指示に足す（「人物・衣装」の文, 「背景・画風」の文）を取り出す。
+
+    場面は 1 つずつ別に映像にする。どの場面にも同じ登場人物と舞台の語が同じ言い方で入っていないと、
+    場面ごとに別の人・別の場所の絵になる。脚本のモデルは、舞台や人物を書かない行や崩れた行を返すことがあるので、
+    その出力には頼らず、依頼文から決まった形で取り出す。指示は句読点で区切って英訳されるので、短い句を読点でつなぐ。
+    """
+    parts = [part for part in anchors(brief) if re.search(r"[ぁ-んァ-ヶ一-龥]", part) and not MEDIA.fullmatch(part)]
+    text = "、".join(parts)
+    stage = [m[1] or m[2] for m in re.finditer(r"([^、]+?)[をが]舞台|(?:舞台|場所)は([^、]+?)(?:です|で)?(?=、|$)", text)]
+    # 長い句は英訳が崩れるので、終わりの名詞の句だけにする。
+    stage = [phrase if len(phrase) <= 16 else re.search(rf"(?:{NAME})?$", phrase)[0] for phrase in stage]
+    nouns = [part for part in parts if len(part) <= 14 and re.fullmatch(rf"[^がをはにでへと]*{WORD}", part)]
+    declared = bool(stage)
+    if len(parts) == 1 or len(nouns) < len(parts):  # 名詞の句だけが並ぶ依頼文は、場面の一覧
+        stage += nouns[:2]
+    places = {m[1] or m[2] for m in WHERE.finditer(text) if m[1] or PLACE.search(m[2])}
+    # 舞台が明記されていれば、ほかの場所はその中の一場面。場所が 2 つ以上あれば、場面ごとに場所が変わる。
+    if not declared and len(places) == 1:
+        stage += [place for place in places if not any(place in phrase for phrase in stage)]
+    for group in WHEN:
+        if len({word for word in group for phrase in stage if word in phrase}) > 1:
+            stage = [phrase for phrase in stage if not any(word in phrase for word in group)]
+    stage = list(dict.fromkeys(filter(None, stage)))[:3]
+    looks = [look for look in dict.fromkeys(m[0] for m in LOOK.finditer(brief))
+             if look not in LIGHT and not any(look in phrase for phrase in stage)]
+    if "アニメ" in brief and not any("アニメ" in look for look in looks):
+        looks.append("アニメ調")
+    cast = []
+    for match in WHO.finditer(text):
+        head = re.search(rf"{WORD}$", match[1])[0]
+        name = match[1] if len(match[1]) <= 12 else head
+        if not (NOT_CAST.fullmatch(head) or any(name in other or other in name for other in cast)
+                or any(name in phrase for phrase in stage)):
+            cast.append(name)
+    return "、".join(cast[:3]), "、".join([*stage, *looks[:2], LIGHT])
 
 
 def direction(brief):
@@ -322,6 +428,18 @@ def visual(story, shot, folder, check, progress):
     return path
 
 
+def voice_path(story, shot, folder):
+    voice = shot.words if story.voice else ""
+    # "speed" は話速で長さを合わせる方式の印。波形を縮めた以前の音声を再利用しない
+    return Path(folder)/"素材"/f"voice-{key(voice,shot.fx,shot.seconds,*(['speed'] if voice else []))}.wav"
+
+
+def silent_scenes(story, folder):
+    """台詞を読み上げられず、無音にした場面の番号。音声のワーカーが、音声の隣に印（.silent）を残す。"""
+    return [i for i, shot in enumerate(story.shots, 1)
+            if story.voice and shot.words and voice_path(story, shot, folder).with_suffix(".silent").is_file()]
+
+
 def produce(story, folder, check, progress, selected=None, ready=lambda *_: None):
     story.validate()
     if not story.shots:
@@ -347,8 +465,7 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     materials = []
     for i, shot in enumerate(story.shots):
         voice = shot.words if story.voice else ""
-        # "speed" は話速で長さを合わせる方式の印。波形を縮めた以前の音声を再利用しない
-        path = assets/f"voice-{key(voice,shot.fx,shot.seconds,*(['speed'] if voice else []))}.wav"
+        path = voice_path(story, shot, folder)
         tracks.append(path)
         if not path.is_file():
             materials.append(dict(index=i+1, path=str(path), seconds=shot.seconds, voice=voice, fx=shot.fx))
@@ -360,7 +477,7 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
             worker(dict(task="audio", seconds=total, mood=story.mood, items=pending,
                         score=str(Path(temp)/score.name) if make_score else ""), check, progress)
             check()
-            for file in Path(temp).glob("*.wav"):
+            for file in sorted(Path(temp).iterdir(), key=lambda file: file.suffix):  # 印（.silent）を音声より先に置く
                 file.replace(assets/file.name)
     sources = []
     for i, shot in enumerate(story.shots):
@@ -375,10 +492,10 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
         progress(f"映像と音声を同期中  {i+1} / {len(sources)}")
         path = assets/f"clip-{key(str(src),src.stat().st_mtime_ns,sound.name,shot.seconds)}.mp4"
         if not path.exists():
-            # mp4 に入らない形式（VP8、ProRes など）があるため、H.264 / HEVC 以外は H.264 に変換する。
-            # yuv420p は奇数の寸法を扱えないので、偶数にそろえる
-            video = (["-c:v", "copy"] if codecs.get(i, "h264") in ("h264", "hevc") else
-                     ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264",
+            # 変換は場面の秒数ぶんの符号化で時間がかかるので、mp4 に入らない形式だけにする。
+            # yuv420p は奇数の寸法を扱えないので、偶数にそろえる。1 px の辺は 2 px にする
+            video = (["-c:v", "copy"] if codecs.get(i, "h264") in MP4_VIDEO else
+                     ["-vf", r"scale=max(2\,trunc(iw/2)*2):max(2\,trunc(ih/2)*2)", "-c:v", "libx264",
                       "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p"])
             def mux(tmp):
                 args = ["-stream_loop", "-1", "-i", str(src), "-i", str(sound),
@@ -405,17 +522,17 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
 
 
 def finished_movie(path, story):
-    """脚本 path から作った最新の完成動画。編集用の .movie.json と揃っている物だけを返す。"""
+    """脚本 path の今の内容から作った最新の完成動画。編集用の .movie.json と揃っている物だけを返す。
+
+    書き出したあとに直した脚本には、直す前の内容の動画を完成版として出さない。
+    """
     path = Path(path)
     def ready(video):
         return video.is_file() and video.with_suffix(".movie.json").is_file()
-    name = json.loads(path.read_text(encoding="utf8")).get("output")
-    if isinstance(name, str) and name and Path(name).name == name and ready(path.parent/name):
-        return path.parent/name
     video = path.with_suffix("").with_suffix(".mp4")
     if ready(video):
         return video
-    # 記録の無い脚本は、書き出したときの写し（作品-NN.story.json）が同じ内容の動画を探す。
+    # 書き出したときの写し（作品-NN.story.json）が、今の脚本と同じ内容の動画を探す。
     found = []
     for copy in path.parent.glob("作品-*.story.json"):
         video = copy.with_suffix("").with_suffix(".mp4")

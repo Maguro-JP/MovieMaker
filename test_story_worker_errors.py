@@ -37,7 +37,10 @@ def fake_tts(text, speed=1.0):
         return np.zeros(0), rate
     t = np.arange(int(rate*.2*len(text)/speed))/rate
     quiet = np.zeros(int(rate*.3/speed))
-    return np.concatenate([quiet, 9000*np.sin(2*np.pi*200*t), quiet]), rate
+    voice = 9000*np.sin(2*np.pi*200*t)
+    if "ー"*20 in text:  # 本物は、伸ばす音が 20 字ほど続くと、一瞬だけけた違いに大きい値の出る波形を返す
+        voice[len(voice)//2:len(voice)//2 + rate//50] *= 2000
+    return np.concatenate([quiet, voice, quiet]), rate
 
 
 class NarrationTest(unittest.TestCase):
@@ -78,6 +81,16 @@ class NarrationTest(unittest.TestCase):
         messages = [json.loads(line)[1] for line in self.out.getvalue().splitlines()]
         self.assertEqual([m for m in messages if "無音" in m],
                          ["場面 1 の台詞は読み上げられないため、無音にします"])
+        # 作り直さない音声でも無音にしたことを知らせられるよう、印を残す
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["1.silent", "1.wav", "2.wav"])
+
+    def test_broken_waveform_is_silent(self):
+        """合成が壊れた波形は、場面より長くても雑音のまま通さず、読み上げられない台詞として扱う。"""
+        for seconds in (2, 10):
+            quiet, = self.speak(("わ" + "ー"*24, seconds))
+            self.assertEqual((len(quiet), np.max(np.abs(quiet))), (24000*seconds, 0))
+            self.assertEqual([json.loads(line)[1] for line in self.out.getvalue().splitlines()][-1],
+                             "場面 1 の台詞は読み上げられないため、無音にします")
 
     def test_all_too_long_scenes_are_named(self):
         with self.assertRaisesRegex(ValueError, "場面 1、3 の読み上げが長すぎます"):

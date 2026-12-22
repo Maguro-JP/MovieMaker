@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,16 +12,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
     from moviemaker.story import (ENGINES, Story, Shot, SAMPLE, anchors, parse_plan, direction, duration, visual,
-                                  visual_path, produce, write_plan)
+                                  shared_design, visual_path, visual_prompt, produce, write_plan)
     from moviemaker.chat import story_command
     from moviemaker.story_view import StoryView
     from moviemaker.desktop import Editor, create_application
     from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QMessageBox
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
         raise
     Story = None
 
+from moviemaker.generate_ai import split_clauses
 from moviemaker.pipeline import find_ffmpeg
 
 try:
@@ -41,6 +44,13 @@ def silent_worker(config, check, progress):
             f.setsampwidth(2)
             f.setframerate(48000)
             f.writeframes(bytes(4 * 48000 * item["seconds"]))
+
+
+BRIEF = "雨の降る東京を舞台に、黒猫が路地裏を歩き、最後に少女と出会う10秒のアニメを作って。"
+# 脚本のモデルの代役が返す文
+WRITERS = {"まともな出力": "黒猫が濡れた路地裏を歩く | 雨だ。\n傘を差した少女が立ち止まる | だれ？",
+           "舞台や人物を書かない出力": "ゆっくりと歩いていく | 静かだ。\nふと立ち止まって見上げる | あ。",
+           "形式が崩れた出力": "はい、台本を書きます。\nカット1\nカット2"}
 
 
 @unittest.skipUnless(Story, "Needs PySide6")
@@ -74,9 +84,35 @@ class StoryTest(unittest.TestCase):
     def test_duration_adds_minutes_and_seconds(self):
         for brief, seconds in (("1分30秒の動画。犬が海で遊ぶ", 90), ("１分 ３０秒の旅", 90), ("2分半のアニメ", 150),
                                ("2分の動画", 120), ("45秒", 45), ("5分後に雨が降る10秒の動画", 10),
-                               ("1分30秒後に雨が降る20秒の動画", 20), ("旅", 30)):
+                               ("1分30秒後に雨が降る20秒の動画", 20), ("旅", 30),
+                               ("1.5分の動画", 90), ("0.5分", 30), ("2.5分のアニメ", 150), ("１．５分の旅", 90),
+                               ("一分半の動画", 90), ("四十五秒", 45), ("二分三十秒のアニメ", 150), ("二分の動画", 120),
+                               ("百二十秒", 120), ("十五秒間の映像", 15), ("一分30秒", 90), ("三分間の旅", 180),
+                               ("長さは四十五秒くらいで、犬が走る", 45),
+                               # 「十分に」「五分五分」「三分の一」「一秒でも」は長さではない
+                               ("十分に遊んだ犬", 30), ("これで十分。", 30), ("勝負は五分五分", 30), ("三分の一の確率", 30),
+                               ("十秒後に光る", 30), ("一秒でも早く走る犬", 30), ("数十秒の動画", 30)):
             with self.subTest(brief):
                 self.assertEqual(duration(brief), seconds)
+
+    def test_typing_a_length_that_is_not_a_length_restores_seconds(self):
+        view = self.story_window()
+        def type_in(text):
+            for end in range(1, len(text) + 1):
+                view.brief.setPlainText(text[:end])
+            return view.duration.value()
+        self.assertEqual(type_in("ロボットが5分後に起動する"), 30)
+        self.assertEqual(type_in("犬が走る1分の動画"), 60)
+        self.assertEqual(type_in("犬が走る1分30秒の動画"), 90)
+        # 長さの語句を消したら、語句を打つ前の秒数に戻す
+        self.assertEqual(type_in("犬が走る"), 30)
+        # 利用者が欄で決めた秒数は、長さの無い依頼文では変えない
+        view.duration.setValue(45)
+        self.assertEqual(type_in("猫が3分の1だけ振り向く"), 45)
+        self.assertEqual(type_in("猫が歩く20秒の動画"), 20)
+        view.duration.setValue(50)
+        self.assertEqual(type_in("猫が歩く"), 50)
+        view.saved = view.snapshot()
 
     def test_length_words_stay_out_of_scenes(self):
         cases = {
@@ -92,17 +128,49 @@ class StoryTest(unittest.TestCase):
             "5分後に雨が降る": ["5分後に雨が降る"],
             "30秒の動画を作って": ["動画"],
             "30秒": ["映像"],
+            "1.5分の動画。犬が海で遊ぶ": ["犬が海で遊ぶ"],
+            "一分半のアニメを作って。犬が海で遊ぶ": ["犬が海で遊ぶ"],
+            "犬が十分に遊ぶ": ["犬が十分に遊ぶ"],
             SAMPLE: ["雨の降る東京を舞台に", "黒猫が路地裏を歩き", "少女と出会う"],
         }
         for brief, parts in cases.items():
             with self.subTest(brief):
                 self.assertEqual(anchors(brief), parts)
+        # 音の指定と、つなぎの語だけの区切りは、場面にしない
+        long = ("雪の積もった北国の小さな駅が舞台。駅員のケンジが朝のホームで雪かきをしている。"
+                "その後、ユキは手を振って町へ歩いていき、最後にケンジが空を見上げると雪がやんで朝日が差す。"
+                "長さは45秒くらいで、軽快な音楽を付けて、字幕は不要。")
+        self.assertEqual(anchors(long), ["雪の積もった北国の小さな駅が舞台", "駅員のケンジが朝のホームで雪かきをしている",
+                                         "ユキは手を振って町へ歩いていき", "ケンジが空を見上げると雪がやんで朝日が差す"])
+        self.assertEqual(anchors("音楽室で少女がピアノを弾く。そして、窓の外で雪が降る"),
+                         ["音楽室で少女がピアノを弾く", "窓の外で雪が降る"])
         for shot in parse_plan("承知しました。", "1分30秒の動画。犬が海で遊ぶ", 90, 18):
             self.assertNotRegex(shot.action + shot.words, r"秒|分|動画")
         shots = parse_plan("15秒で犬が走る | 15秒で犬が走る\n1分の動画、犬が座る | あと5分だよ",
                            "15秒で犬が走る動画を作って", 15, 2)
         self.assertEqual([(s.action, s.words) for s in shots],
                          [("犬が走る", "犬が走る"), ("犬が座る", "あと5分だよ")])
+
+    def test_numbers_in_lines_are_kept(self):
+        """依頼文の長さと同じ数字でも、台詞や場面の中の数字は消さない。消すのは依頼文の写しだけ。"""
+        cases = (
+            ("10秒の動画。ロケットの発射", "カウントダウンが進む | あと10秒で発射！", ("カウントダウンが進む", "あと10秒で発射！")),
+            ("30秒の動画。走る少年", "少年が走る | 30秒しかない！", ("少年が走る", "30秒しかない！")),
+            ("1分30秒の動画。待つ犬", "犬が待つ | もう1分30秒たった", ("犬が待つ", "もう1分30秒たった")),
+            ("60秒の動画。爆弾", "時計が進む | 残り60秒！", ("時計が進む", "残り60秒！")),
+            ("5秒の動画。発射", "ロケットが揺れる | あと5秒", ("ロケットが揺れる", "あと5秒")),
+            ("30秒の動画。時計", "時計が30秒を指す | 静かだ", ("時計が30秒を指す", "静かだ")),
+            ("1分の動画。少年", "少年が1分走る | 速い", ("少年が1分走る", "速い")),
+            # 依頼文をそのまま返した行からは、長さを除く。前後に「。」を残さない
+            ("1分30秒の動画。犬が海で遊ぶ", "1分30秒の動画。犬が海で遊ぶ | 犬が海で遊ぶ", ("犬が海で遊ぶ", "犬が海で遊ぶ")),
+            ("犬が海で遊ぶ。1分30秒の動画。夕方まで", "犬が海で遊ぶ。1分30秒の動画。夕方まで | わん", ("犬が海で遊ぶ。夕方まで", "わん")),
+            ("犬が10秒間走る", "犬が10秒間走る | 犬が10秒間走る", ("犬が走る", "犬が走る")),
+            ("30秒の動画。犬", "犬が歩く | 30秒", ("犬が歩く", "")),
+        )
+        for brief, answer, expected in cases:
+            with self.subTest(answer):
+                shot = parse_plan(answer, brief, 20, 2)[0]
+                self.assertEqual((shot.action, shot.words), expected)
 
     def test_rows_without_words_are_kept(self):
         shots = parse_plan("| 犬が海で遊ぶ | |\n2. 犬が砂浜で眠る |", "犬の一日", 10, 2)
@@ -120,11 +188,52 @@ class StoryTest(unittest.TestCase):
         self.assertEqual(revise(new + " |", long), (new, long))
         self.assertEqual(revise(new + " | あと5分だ", "あと5分だ"), (new, "あと5分だ"))
         self.assertEqual(revise(new + " | 修正内容：猫を白くして", "静かな夜"), (new, "静かな夜"))
-        # 使える案が無いときは、依頼文をつないだ案も、元のままの案も出さない。
+        # 使える行が無いときは、待たせたあとで断らず、元の映像に修正内容をつないだ案を出す。台詞は元のまま。
         for answer in ("承知しました。", "朝の路地を白い猫が歩く | おはよう",
                        "この一場面のみを修正 | 夜", "元の映像：夜の路地 | 夜"):
-            with self.subTest(answer), self.assertRaisesRegex(ValueError, "修正案"):
-                revise(answer, "静かな夜")
+            with self.subTest(answer):
+                self.assertEqual(revise(answer, "静かな夜"), ("夜の路地を黒猫が歩く。猫を白くして", "静かな夜"))
+                self.assertEqual(revise(answer, ""), ("夜の路地を黒猫が歩く。猫を白くして", ""))
+                self.assertEqual(revise(answer, long), ("夜の路地を黒猫が歩く。猫を白くして", long))
+
+    def test_revision_without_usable_rows_joins_scene_and_note(self):
+        """脚本のモデルが実際に返した、| の行が無い答え。"""
+        cases = (
+            ("犬が海で遊ぶ。遠景", "もっと明るく", "犬が海で遊ぶ",
+             "画面：海の広がりが明るく見える。犬が海の上で遊ぶ。  \n2. 画面：海の上に犬がいて、天気が明るく見える。"),
+            ("雨の降る東京を舞台に。遠景", "傘をさした少女を入れて", "雨の降る東京を舞台に",
+             "画面：雨の降る東京の街を描写。  \n映像の描写 | 雨の降る東京の街を描写。  \n\n2. 画面：東京"),
+            ("猫が寝る。クローズアップ", "猫を起こして伸びをさせる", "",
+             "画面：猫が寝る。  \n映像の描写 | 短い台詞  \n猫が寝る"),
+            ("白い灯台が光る。", "空を暗くして", "きれい。", "わかりました。"),
+        )
+        for action, note, words, answer in cases:
+            with self.subTest(action):
+                brief = f"この一場面のみを修正。元の映像：{action}。修正内容：{note}。台詞：{words}"
+                shot, = parse_plan(answer, brief, 5, 1)
+                self.assertEqual((shot.action, shot.words), (action.rstrip("。") + "。" + note, words))
+                self.assertNotRegex(shot.action + shot.words, "この一場面|元の映像|修正内容|台詞：")
+
+    def test_revise_button_offers_a_proposal_when_model_has_no_rows(self):
+        view = self.story_window()
+        view.set_rows((Shot("犬が海で遊ぶ。遠景", "犬が海で遊ぶ", 5),), refresh=False)
+        asked = []
+        def worker(config, check, progress):
+            Path(config["output"]).write_text("画面：海の広がりが明るく見える。犬が海の上で遊ぶ。", encoding="utf8")
+        def question(parent, title, text, *args):
+            asked.append(text)
+            return QMessageBox.StandardButton.Yes
+        with patch("moviemaker.story.worker", worker), patch.object(view, "refresh_boards"), \
+                patch("moviemaker.story_view.QInputDialog.getText", return_value=("もっと明るく", True)), \
+                patch("moviemaker.story_view.QMessageBox.question", question):
+            view.revise()
+            self.wait(view)
+        self.assertEqual(len(asked), 1, view.status.text())
+        self.assertIn("犬が海で遊ぶ。遠景。もっと明るく", asked[0])
+        shot, = view.snapshot().shots
+        self.assertEqual((shot.action, shot.words), ("犬が海で遊ぶ。遠景。もっと明るく", "犬が海で遊ぶ"))
+        self.assertIn("修正案を反映しました", view.status.text())
+        view.saved = view.snapshot()
 
     def test_revise_one_scene(self):
         first = Shot("東京", "朝")
@@ -281,6 +390,42 @@ class StoryTest(unittest.TestCase):
                 frames = [line for line in raw.splitlines() if line.startswith("0,")]
                 self.assertEqual(len(frames), 24)
                 self.assertIn("\n1,", raw)
+
+    @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
+    def test_only_formats_mp4_cannot_hold_are_converted(self):
+        """mp4 に入る形式は写すだけにする。変換は場面の秒数ぶんの符号化で、大きい素材では十数秒かかる。"""
+        from moviemaker.cutting import run_ffmpeg
+        cases = (
+            ("vp9.webm", ("-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p"), "copy"),
+            ("mjpeg.mov", ("-c:v", "mjpeg", "-pix_fmt", "yuvj420p"), "copy"),
+            ("mpeg4.mp4", ("-c:v", "mpeg4",), "copy"),
+            ("h264.mp4", ("-c:v", "libx264", "-pix_fmt", "yuv420p"), "copy"),
+            ("vp8.webm", ("-c:v", "libvpx", "-pix_fmt", "yuv420p"), "libx264"),
+            ("theora.mkv", ("-c:v", "libtheora", "-pix_fmt", "yuv420p"), "libx264"),
+        )
+        calls = []
+        def spy(args, *rest):
+            calls.append(args)
+            return run_ffmpeg(args, *rest)
+        for name, codec, expected in cases:
+            calls.clear()
+            with self.subTest(name), patch("moviemaker.story.worker", silent_worker), \
+                    patch("moviemaker.story.run_ffmpeg", spy):
+                source = self.make_source(name, codec)
+                story = Story("test", (Shot("a", seconds=1, source=str(source)),), mood="なし", voice=False)
+                output = produce(story, self.folder/source.stem, lambda: None, lambda _: None)
+                self.assertTrue(output.is_file())
+                mux, = calls
+                self.assertEqual(mux[mux.index("-c:v") + 1], expected)
+
+    @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
+    def test_one_pixel_replacement_can_be_exported(self):
+        for name, codec, size in (("dot.mov", ("-c:v", "mjpeg", "-pix_fmt", "yuvj420p"), "1x1"),
+                                  ("line.mkv", ("-c:v", "ffv1"), "1x16"), ("bar.mkv", ("-c:v", "ffv1"), "16x1")):
+            with self.subTest(name), patch("moviemaker.story.worker", silent_worker):
+                source = self.make_source(name, codec, size)
+                story = Story("test", (Shot("a", seconds=1, source=str(source)),), mood="なし", voice=False)
+                self.assertTrue(produce(story, self.folder/source.stem, lambda: None, lambda _: None).is_file())
 
     @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
     def test_replacement_without_video_stops_before_generating(self):
@@ -579,8 +724,25 @@ class StoryTest(unittest.TestCase):
             self.assertEqual(other.edit.isEnabled(), other.output is not None)
             return other.output
         self.assertEqual(reopen(), self.folder/"作品-02.mp4")
-        # 書き出したあとに脚本を直して保存しても、その脚本の完成動画は見つかる
+        # 書き出した脚本は、前の版でも開ける形のままにする（知らない項目があると、前の版は開けない）
+        saved = json.loads(path.read_text(encoding="utf8"))
+        self.assertEqual(list(saved), ["story_version", "brief", "shots", "style", "cast", "mood", "engine", "seed",
+                                       "voice", "subtitles", "reference", "join", "canvas", "anchor"])
+        # 完成動画の名前が入った脚本も開ける。名前は使わず、内容が同じ写しの動画を出す
+        named = self.folder/"名前入り.story.json"
+        named.write_text(json.dumps({**saved, "output": "作品-01.mp4"}, ensure_ascii=False), encoding="utf8")
+        self.assertEqual(reopen(named), self.folder/"作品-02.mp4")
+        # 書き出したあとに脚本を直して保存したら、直す前の内容の動画を完成版として出さない
+        style = view.style.text()
         view.style.setText("水彩")
+        self.assertTrue(view.save())
+        self.assertIsNone(reopen())
+        # 直した脚本を書き出せば、その動画が完成版になる
+        edited = self.open_story(path)
+        self.export(edited)
+        self.assertEqual(reopen(), self.folder/"作品-03.mp4")
+        # 元の内容に戻して保存すれば、その内容で書き出した動画が完成版になる
+        view.style.setText(style)
         self.assertTrue(view.save())
         self.assertEqual(reopen(), self.folder/"作品-02.mp4")
         # 同じフォルダーにある別の脚本には、ほかの脚本の動画を出さない
@@ -588,7 +750,7 @@ class StoryTest(unittest.TestCase):
         replace(Story.load(path), brief="別の話").save(other)
         self.assertIsNone(reopen(other))
         # 動画が無くなっていれば、押せないままにする
-        for name in ("作品-01.mp4", "作品-02.mp4"):
+        for name in ("作品-01.mp4", "作品-02.mp4", "作品-03.mp4"):
             (self.folder/name).unlink()
         self.assertIsNone(reopen())
 
@@ -602,3 +764,121 @@ class StoryTest(unittest.TestCase):
         (self.folder/"作品-09.story.json").write_text("壊れた脚本", encoding="utf8")
         view = self.open_story(path)
         self.assertEqual(view.output, latest)
+
+    def test_export_tells_which_scenes_are_silent(self):
+        """読み上げられない台詞を無音にしたことを、書き出しの終わりの文にも出す。作り直さない音声でも同じ。"""
+        story = replace(self.short_story(), shots=(Shot("青", "……", 1, source="元.mp4"), Shot("青", "おはよう", 1, source="元.mp4"),
+                                                   Shot("青", "！？", 1, source="元.mp4")), voice=True)
+        def worker(config, check, progress):
+            for item in config["items"]:
+                with wave.open(item["path"], "wb") as sound:
+                    sound.setparams((1, 2, 48000, 0, "NONE", ""))
+                    sound.writeframes(bytes(96000 * item["seconds"]))
+                if item["voice"] and not item["voice"].strip("…！？"):
+                    Path(item["path"]).with_suffix(".silent").touch()
+        path = self.folder/"短編.story.json"
+        story.save(path)
+        view = self.open_story(path)
+        with patch("moviemaker.story.worker", worker):
+            self.export(view)
+            self.assertIn("書き出しました。場面 1、3 の台詞は読み上げられないため、無音です。", view.status.text())
+            self.export(view)
+            self.assertIn("場面 1、3 の台詞は読み上げられないため、無音です。", view.status.text())
+            # 読み上げを使わない書き出しと、読める台詞だけの書き出しには、添えない
+            view.voice.setChecked(False)
+            self.export(view)
+            self.assertNotIn("無音", view.status.text())
+            self.assertIn("書き出しました。", view.status.text())
+
+    def plan(self, view, brief, answer, auto=False):
+        """「AI で脚本を作成」（auto なら「依頼から一括制作」）を、脚本のモデルの代役で動かす。"""
+        def worker(config, check, progress):
+            Path(config["output"]).write_text(answer, encoding="utf8")
+        view.brief.setPlainText(brief)
+        yes = QMessageBox.StandardButton.Yes
+        with patch("moviemaker.story.worker", worker), patch.object(view, "refresh_boards"), \
+                patch("moviemaker.story_view.QMessageBox.question", return_value=yes):
+            view.plan(auto)
+            self.wait(view)
+        return view.snapshot()
+
+    def shared_words(self, story):
+        """各場面の指示のうち、場面の文のあとに付く共通の部分。"""
+        return [visual_prompt(story, shot).removeprefix(shot.action) for shot in story.shots]
+
+    def test_plan_carries_setting_and_cast_into_every_scene(self):
+        for name, answer in WRITERS.items():
+            with self.subTest(name):
+                story = self.plan(self.story_window(), BRIEF, answer)
+                shared = self.shared_words(story)
+                self.assertEqual(len(shared), 2)
+                for word in ("雨の降る東京", "黒猫", "少女"):
+                    self.assertIn(word, shared[0])
+                # どの場面にも、同じ語が同じ言い方で入る
+                self.assertEqual(shared[0], shared[1])
+                path = self.folder/f"{name}.story.json"
+                story.save(path)
+                reopened = self.open_story(path).snapshot()
+                self.assertEqual([visual_prompt(reopened, shot) for shot in reopened.shots],
+                                 [visual_prompt(story, shot) for shot in story.shots])
+
+    def test_one_step_production_renders_with_shared_words(self):
+        view = self.story_window()
+        rendered = []
+        with patch.object(view, "choose_path", return_value=self.folder/"短編.story.json"), \
+                patch.object(view, "start_render", lambda: rendered.append(view.snapshot())):
+            self.plan(view, BRIEF, WRITERS["舞台や人物を書かない出力"], auto=True)
+        self.assertEqual(len(rendered), 1)
+        for shared in self.shared_words(rendered[0]):
+            self.assertEqual(shared, "。黒猫、少女。雨の降る東京、アニメ調、映画風の光")
+
+    def test_plan_keeps_what_the_user_wrote(self):
+        view = self.story_window()
+        story = self.plan(view, BRIEF, WRITERS["まともな出力"])
+        shared = self.shared_words(story)[0]
+        self.assertIn("雨の降る東京", shared)
+        # 書き直した場面の指示は、その文のまま渡る。共通の語は 1 回だけ付く
+        view.table.item(1, 1).setText("雨の降る東京で、少女が黒猫を抱き上げる")
+        edited = view.snapshot()
+        self.assertEqual(visual_prompt(edited, edited.shots[1]), "雨の降る東京で、少女が黒猫を抱き上げる" + shared)
+        # 同じ依頼文で作り直しても、共通の語は重ならない
+        again = self.plan(view, BRIEF, WRITERS["舞台や人物を書かない出力"])
+        self.assertEqual((again.cast, again.style), (story.cast, story.style))
+        # 依頼文を変えて作り直すと、前の依頼文の語を残さない
+        sea = self.plan(view, "夕暮れの海。白い灯台が光る8秒の映像。", "灯台が光る | きれい。\n波が寄せる | 静かだ。")
+        self.assertIn("夕暮れの海", sea.style)
+        self.assertIn("白い灯台", sea.cast)
+        self.assertNotRegex(sea.cast + sea.style, "黒猫|少女|東京")
+        # 開き直した脚本でも、前の依頼文の語を残さない
+        path = self.folder/"海.story.json"
+        sea.save(path)
+        reopened = self.open_story(path)
+        city = self.plan(reopened, BRIEF, WRITERS["形式が崩れた出力"])
+        self.assertEqual((city.cast, city.style), (story.cast, story.style))
+        # 利用者が書いた欄は、作り直しても変えない
+        view.cast.setText("青い目の白猫")
+        view.style.setText("水彩画")
+        kept = self.plan(view, BRIEF, WRITERS["まともな出力"])
+        self.assertEqual((kept.cast, kept.style), ("青い目の白猫", "水彩画"))
+
+    def test_shared_words_come_from_the_brief(self):
+        """登場人物と舞台は、脚本のモデルの出力ではなく、依頼文から決まった形で取り出す。"""
+        for brief, cast, style in (
+                (SAMPLE, "黒猫、少女", "雨の降る東京、幻想的な雰囲気、アニメ調、映画風の光"),
+                ("夕暮れの海。白い灯台が光る4秒の映像。", "白い灯台", "夕暮れの海、映画風の光"),
+                ("森の中で赤いずきんの少女が狼と出会う20秒の絵本風アニメ", "少女、狼", "森の中、絵本風、アニメ調、映画風の光"),
+                ("冬の朝、駅のホームで高校生の二人が電車を待つ。雪が降り始める。", "高校生の二人", "冬の朝、駅のホーム、映画風の光"),
+                ("宇宙飛行士が月面を歩き、地球を見上げる15秒の動画。実写風で。", "宇宙飛行士", "月面、実写風、映画風の光"),
+                ("舞台は江戸の城下町。侍が橋を渡り、団子屋で休む12秒の動画", "侍", "江戸の城下町、映画風の光"),
+                # 場面ごとに場所や時刻が変わる依頼文では、場所と時刻を共通にしない
+                ("朝の駅で少年が出発し、夜の海で少女と出会う", "少年、少女", "映画風の光"),
+                ("朝の公園、昼の海、夜の街", "", "映画風の光"),
+                # 手段、様子、擬音、送り仮名、風景は、人物や舞台や画風ではない
+                ("歩きながら空を見上げる。キラキラと星が光る。", "", "映画風の光"),
+                ("田園風景の中を自転車で走る。水位が上がる。笑顔で手を振る。", "水位", "映画風の光"),
+                ("30秒のアニメ", "", "アニメ調、映画風の光"),
+                ("A black cat walks", "", "映画風の光")):
+            with self.subTest(brief):
+                self.assertEqual(shared_design(brief), (cast, style))
+                # 英訳は句ごとなので、足す句を短く保つ
+                self.assertLessEqual(max(map(len, split_clauses(cast + "、" + style))), 16)

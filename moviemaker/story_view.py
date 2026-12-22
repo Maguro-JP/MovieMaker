@@ -18,8 +18,8 @@ from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
 from .video_model_store import format_size
-from .story import (CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, check_plan_length, direction, duration,
-                    finished_movie, produce, scene_limit, visual_path, write_plan)
+from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, direction, duration,
+                    finished_movie, produce, scene_limit, shared_design, silent_scenes, visual_path, write_plan)
 
 
 class ProductionJob(QThread):
@@ -59,6 +59,8 @@ class StoryView(QDialog):
         self.resize(1160, 790)
         self.job = self.path = self.output = None
         self.saved = None
+        self.shared = ("", LIGHT)  # 依頼文から「人物・衣装」「背景・画風」の欄に入れた文
+        self.typed = self.before_typed = None  # 依頼文の長さの語句から入れた秒数と、入れる前の秒数
         self.sources = []
         self.loading = False
         root = QVBoxLayout(self)
@@ -119,7 +121,7 @@ class StoryView(QDialog):
         self.cast.setPlaceholderText("全場面で統一する特徴や衣装")
         design.addWidget(self.cast, 1)
         design.addWidget(QLabel("背景・画風"))
-        self.style = QLineEdit("映画風の光")
+        self.style = QLineEdit(LIGHT)
         design.addWidget(self.style, 1)
         self.canvas = combo(CANVASES)
         self.canvas.setAccessibleName("画面の比率")
@@ -917,7 +919,17 @@ class StoryView(QDialog):
         self.start_render()
 
     def sync_duration(self):
-        self.duration.setValue(duration(self.brief.toPlainText(), self.duration.value()))
+        found = duration(self.brief.toPlainText(), None)
+        if found is not None:
+            if self.typed is None:
+                self.before_typed = self.duration.value()
+            self.typed = found
+            self.duration.setValue(found)
+        elif self.typed is not None:
+            # 「5分後」のように、打っている途中だけ長さに見えた語句で変えた秒数は、元に戻す。欄で直した秒数は変えない
+            if self.duration.value() == self.typed:
+                self.duration.setValue(self.before_typed)
+            self.typed = None
 
     def snapshot(self):
         shots = []
@@ -1070,6 +1082,7 @@ class StoryView(QDialog):
             return
         self.path = Path(path)
         self.brief.setPlainText(story.brief)
+        self.shared = shared_design(story.brief)
         self.cast.setText(story.cast)
         self.style.setText(story.style)
         self.mood.setCurrentText(story.mood)
@@ -1115,7 +1128,7 @@ class StoryView(QDialog):
                 story = replace(story, shots=tuple(replace(s, source=str(self.path.parent/s.source))
                                                     if s.source else s for s in story.shots))
         try:
-            story.save(path, self.output.name if self.output and self.output.parent.resolve() == path.parent.resolve() else "")
+            story.save(path)
         except (OSError, ValueError) as exc:
             self.status.setText(str(exc))
             return False
@@ -1152,6 +1165,13 @@ class StoryView(QDialog):
                 self.voice.setChecked(options["voice"])
             if "subtitles" in options:
                 self.subtitles.setChecked(options["subtitles"])
+            # 依頼文の登場人物と舞台を、全場面に共通の欄に入れる。利用者が書いた欄は変えない。
+            # 入れ替えるのは、初期値のままの欄と、前の依頼文から入れた文のままの欄だけ。
+            design = shared_design(brief)
+            for field, initial, before, text in zip((self.cast, self.style), ("", LIGHT), self.shared, design):
+                if field.text().strip() in ("", initial, before):
+                    field.setText(text)
+            self.shared = design
             self.set_output(None)
             self.set_rows(shots, refresh=not auto)
             self.hint.setText("AI 脚本の不足部分には依頼文を使います。台詞や共通の外見は必要に応じて調整してください。")
@@ -1197,13 +1217,9 @@ class StoryView(QDialog):
         def finish(path):
             if not single:
                 self.set_output(path)
-                try:
-                    # 開き直したときに見つけられるよう、完成動画の名前を脚本に残す。
-                    story.save(self.path, path.name)
-                except OSError as exc:
-                    self.status.setText(f"書き出しましたが、脚本に完成動画の名前を記録できませんでした。{exc}  {path}")
-                    return
-            self.status.setText(f"書き出しました。顔・衣装・動作をご確認ください。  {path}")
+            silent = "、".join(map(str, silent_scenes(story, folder))) if not single else ""
+            note = f"場面 {silent} の台詞は読み上げられないため、無音です。" if silent else ""
+            self.status.setText(f"書き出しました。{note}顔・衣装・動作をご確認ください。  {path}")
         self.run(lambda job: produce(story, folder, job.check, job.message.emit, row, job.board), finish)
 
     def refresh_boards(self):
