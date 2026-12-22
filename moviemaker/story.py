@@ -118,7 +118,7 @@ LENGTH = (rf"(?<!あと)(?<!残り)(?<![\d.．])(?:(?P<minutes>{NUMBER})\s*分(?
           rf"|(?P<kminutes>{KANJI})分(?:(?P<kextra>{KANJI}|\d+)秒|(?P<khalf>半)|(?=間|の?{MEDIA_WORD}))"
           rf"|(?P<seconds>{NUMBER})\s*秒"
           rf"|(?P<kseconds>{KANJI})秒(?=間|の?{MEDIA_WORD}|くらい|ぐらい|ほど|程度|以内|で(?:作|お願)|[。、\s]|$)"
-          rf")(?!後|前|遅|ごと|咲|の\d|の命|を(?:争|惜|大切|数|刻)|でも(?:早|速|長|遅|惜)|\s*(?:\d+|[{DIGIT}]+)\s*秒)")
+          r")(?!後|前|遅|ごと|咲|の\d|の命|を(?:争|惜|大切|数|刻)|でも(?:早|速|長|遅|惜)|\s*\d+\s*秒)")
 # 長さに続く「の動画を作って」などの言い回しと、取り除いたあとに残る助詞。
 LENGTH_PHRASE = re.compile(
     r"(?:(?:長さ|尺|時間)(?:は|を|が)?\s*)?(?:約|およそ|合計)?" + LENGTH +
@@ -365,9 +365,9 @@ def shared_design(brief):
     for group in WHEN:
         if len({word for word in group for phrase in stage if word in phrase}) > 1:
             stage = [phrase for phrase in stage if not any(word in phrase for word in group)]
-    # 1 文字の語（空、川）は、単独では別の語に英訳されやすい。
     def plain(look):
         return look.removesuffix("風") if look.removesuffix("風") in PLAIN_LOOK else look
+    # 1 文字の語（空、川）は、単独では別の語に英訳されやすい。
     stage = [plain(phrase) for phrase in dict.fromkeys(stage)
              if len(phrase) > 1 and not any(word in phrase for word in FRAGILE)][:3]
     looks = [plain(look) for look in dict.fromkeys(m[0] for m in LOOK.finditer(brief))
