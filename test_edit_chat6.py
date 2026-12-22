@@ -109,6 +109,35 @@ class ReadingTests(_StudioChatCase):
                 movie = edit_movie(Movie((Clip("a",5000,5000,True),),music="b",level=30),0,text)[0]
                 self.assertEqual((movie.music,movie.clips[0].brightness),("",5))
 
+    def edges(self,text):
+        """5 秒のクリップへの頼みの結果を、区間ごとの（始まり、終わり、音量、明るさ）で返す。"""
+        movie = edit_movie(Movie((Clip("a",5000,5000,True),),music="b",level=30),0,text)[0]
+        return [(c.start,c.end,c.volume,c.brightness) for c in movie.clips]
+
+    def test_the_first_or_last_seconds_are_changed_without_being_cut(self):
+        """最後の2秒の音や明るさへの頼みで、動画の最後の 2 秒を切り取らない。"""
+        silent = [(0,3000,100,0),(3000,5000,0,0)]
+        for text in ("最後の2秒の音を消して","最後の2秒は音を消して","最後の2秒は音がうるさいので消して","最後の2秒間は無音にして","1番の最後の2秒の音を消して"):
+            with self.subTest(text):
+                self.assertEqual(self.edges(text),silent)
+        for text,expected in (("最後の2秒を明るくして",[(0,3000,100,0),(3000,5000,100,5)]),("冒頭の1秒だけ暗くして",[(0,1000,100,-5),(1000,5000,100,0)]),
+                              ("最後の2秒でフェードアウト",[(0,5000,100,0)])):
+            with self.subTest(text):
+                self.assertEqual(self.edges(text),expected)
+
+    def test_the_first_or_last_seconds_are_still_cut_when_asked(self):
+        for text in ("最後の2秒を消して","最後2秒カット","最後の2秒は要らないので消して","最後の2秒は暗いので消して","最後の2秒を削除","末尾2秒"):
+            with self.subTest(text):
+                self.assertEqual(self.edges(text),[(0,3000,100,0)])
+        self.assertEqual(self.edges("最後の2秒をカットして明るくして"),[(0,3000,100,5)])
+        self.assertEqual(self.edges("明るくして最後の2秒を消して"),[(0,3000,100,5)])
+        self.assertEqual(self.edges("冒頭1秒と末尾1秒をカット"),[(1000,4000,100,0)])
+
+    def test_seconds_that_cannot_be_changed_apart_are_refused(self):
+        for text in ("最後の2秒のBGMを消して","最後の2秒は音楽を下げて","音を下げて、最後の2秒を明るくして","全部の最後の2秒を明るくして"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません"):
+                self.edges(text)
+
     def test_requests_joined_by_other_words_are_both_read(self):
         self.check((("明るくするかわりに彩度を下げて",dict(brightness=25,saturation=80)),("明るくするからBGMを下げて",dict(brightness=25,bgm=20)),
                     ("スローにするなら音量も下げて",dict(speed=.75,volume=70)),("明るくしたいけど音量は下げて",dict(brightness=25,volume=70)),

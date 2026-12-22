@@ -524,7 +524,7 @@ def _split_sounds(text):
 
 
 def edit_movie(movie, row, text):
-    text = _split_sounds(without_story(_short_numbers(text)))
+    text = _edge_range(movie,row,_split_sounds(without_story(_short_numbers(text))))
     # BGM への頼みは、先に読み切る（1 つ読むたびに自分を呼び直すと、頼みを何百も並べた文で、呼び出しの深さの上限に当たる）。
     if music := edit_music(movie,text):
         # 同じ文のほかの頼み（BGMを消して明るく）も掛ける。ほかに頼みが無ければ、BGM だけを変える。
@@ -537,6 +537,54 @@ def edit_movie(movie, row, text):
                 raise
             return music[0],row
     return _edit_clips(movie,row,text)
+
+
+# 最初や最後の秒数（冒頭1秒、最後の2秒間）
+_EDGE = re.compile(r"(冒頭|最初|先頭|末尾|最後)(?:の|を|んとこ|のとこ|のところ)?(\d+(?:\.\d+)?)秒(?:間|ぶん|分(?!割))?")
+
+
+def _edge_range(movie, row, text):
+    """最後の2秒の音や明るさへの頼みを、同じ区間を「3秒から5秒」と書いた文に直す。切り取る頼みは、そのまま返す。
+
+    最初や最後の秒数は切り取る長さとしても読むので、直さずに渡すと、音を消す頼みで動画が短くなる。
+    """
+    clean = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
+    edges = list(_EDGE.finditer(clean))
+    if len(edges) != 1 or re.match("(?:を|は|も|だけ|、)*(?:"+_CUT_VERB+"|消[しす]|いら|要ら|不要|捨て|省)",clean[edges[0].end():]) or re.search(_RANGE,clean):
+        return text
+    edge = edges[0]
+    if re.match("(?:の|は|で|だけ|、)*(?:BGM|音楽)",clean[edge.end():],re.I):
+        raise ValueError("BGM は、秒の範囲を決めて変えられません。何も変更していません。")
+    if chosen := match(_ROW,clean):
+        row = int(chosen)-1
+    if not 0 <= row < len(movie.clips):
+        return text
+    clip = movie.clips[row]
+    wanted = without_story(text.replace(edge.group(),"",1))
+    try:
+        edit_clip(clip,wanted)
+    except ValueError as exc:
+        if str(exc).startswith("変更できませんでした"):
+            return text
+        raise
+    before = clean[:edge.start()]
+    try:
+        edit_clip(clip,before)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("最初や最後の秒の指定と、ほかの頼みは、1 つずつ送ってください。何も変更していません。")
+    if "フェード" in clean:
+        return wanted  # フェードはクリップの端に掛かるので、区間に分けない
+    if re.search("全部|全体|すべて|全クリップ",clean):
+        raise ValueError("最初や最後の秒の指定は、クリップを 1 つずつ送ってください。何も変更していません。")
+    long,seconds = clip.duration,float(edge[2])
+    first,last = (long-seconds,long) if edge[1] in ("末尾","最後") else (0,seconds)
+    if not 0 <= first < last <= long:
+        raise ValueError(f"選択したクリップは {long:.3f} 秒です。秒数を確認してください。何も変更していません。")
+    if (first,last) == (0,long):
+        return wanted
+    return f"{first:.3f}秒から{last:.3f}秒"+wanted
 
 
 def _edit_clips(movie, row, text):
