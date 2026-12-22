@@ -5,7 +5,8 @@ from dataclasses import replace
 import unittest
 import tempfile
 from pathlib import Path
-from PySide6.QtCore import QSettings
+from types import SimpleNamespace
+from PySide6.QtCore import QProcess, QSettings
 from moviemaker.chat import studio_command, studio_context
 from moviemaker.cutting import Movie, Clip
 from moviemaker.desktop import create_application, Editor
@@ -93,6 +94,55 @@ class PendingProposalTests(StudioChatCase):
                 self.assertEqual(self.changed(),expected)
 
 
+class TakeBackWhileConsultingTests(StudioChatCase):
+    """相談の AI が考えている間の取り消しの言い方は、いま頼んだことを断る返事として読む。
+
+    履歴を戻すと、その頼みの前に入れた変更が消え、断ったはずの提案があとから届く。
+    """
+    def consult(self,owner=None):
+        """相談の AI が動いている状態を作る。owner は、提案を待っている編集画面（None なら「相談」ボタンの相談）。"""
+        s = self.studio
+        self.killed = []
+        process = SimpleNamespace(state=lambda:QProcess.Running,kill=lambda:self.killed.append(True))
+        session = SimpleNamespace(process=process,stopped=False,pending=(owner,s.movie,0) if owner else None)
+        s.chat_panel = SimpleNamespace(session=session,refresh=lambda:None)
+        self.addCleanup(lambda:s.__dict__.pop("chat_panel",None))
+        return session
+
+    def test_taking_back_while_the_ai_is_thinking_stops_the_ai_and_keeps_the_last_change(self):
+        s = self.studio
+        for text in TAKE_BACK:
+            with self.subTest(text):
+                self.reset()
+                studio_command(s,"明るくして")
+                session = self.consult(s)
+                # 止めたことは、相談の終わりの処理（Conversation.finish）が「相談を停止しました。」と返す。
+                self.assertEqual(studio_command(s,text),"")
+                self.assertTrue(session.stopped)
+                self.assertEqual(self.killed,[True])
+                self.assertEqual(self.changed(),dict(brightness=25))
+                self.assertEqual((len(s.undo_stack),len(s.redo_stack)),(1,0))
+
+    def test_plain_undo_words_still_undo_while_the_ai_is_thinking(self):
+        s = self.studio
+        self.reset()
+        studio_command(s,"明るくして")
+        session = self.consult(s)
+        self.assertEqual(studio_command(s,"元に戻す"),studio_context(s))
+        self.assertFalse(session.stopped)
+        self.assertEqual(self.changed(),{})
+
+    def test_taking_back_during_a_talk_that_changes_nothing_undoes_the_last_change(self):
+        """「相談」ボタンの相談は、動画を変えない。取り消しの言い方は、直前の変更への返事として読む。"""
+        s = self.studio
+        self.reset()
+        studio_command(s,"明るくして")
+        session = self.consult()
+        self.assertEqual(studio_command(s,"やっぱりやめて"),UNDONE+studio_context(s))
+        self.assertFalse(session.stopped)
+        self.assertEqual(self.changed(),{})
+
+
 class TakeBackReplyTests(StudioChatCase):
     def test_reply_says_one_change_was_undone_and_how_to_redo(self):
         s = self.studio
@@ -135,7 +185,9 @@ class TimesOfSpeedTests(StudioChatCase):
 
     def test_times_of_the_speed_said_after_the_sound_is_the_speed(self):
         for text,speed in (("音を2倍の速さに",2.0),("音を2倍のスピードで",2.0),("音を2倍の速さにして",2.0),("ボリュームを2倍の速さに",2.0),
-                           ("音も2倍の速さで",2.0),("音を1.5倍の速さに",1.5),("音を半分の速さに",.5),("音を半分のスピードで",.5)):
+                           ("音も2倍の速さで",2.0),("音を1.5倍の速さに",1.5),("音を半分の速さに",.5),("音を半分のスピードで",.5),
+                           ("音を2倍の早さに",2.0),("音を2倍のはやさに",2.0),("音を2倍のテンポで",2.0),
+                           ("音を2倍の再生速度に",2.0),("音を2倍の倍速に",2.0),("音を半分のテンポで",.5)):
             with self.subTest(text):
                 self.assertEqual(self.sent(text),dict(speed=speed))
 
@@ -145,6 +197,22 @@ class TimesOfSpeedTests(StudioChatCase):
                               ("ボリュームを2倍",160),("音を半分に",40)):
             with self.subTest(text):
                 self.assertEqual(self.sent(text),dict(volume=expected))
+
+    def test_speed_of_the_music_alone_is_refused(self):
+        """BGM だけの速さを変える機能は無い。音量や、クリップの速さを代わりに変えない。"""
+        movie = Movie((START,),music="song.wav",level=40)
+        for text in ("BGMを2倍の速さに","BGMを半分の速さに","BGMを2倍のテンポで","BGMを1.5倍の再生速度に","BGMを2倍速に","音楽を2倍速で"):
+            with self.subTest(text):
+                self.reset()
+                self.studio.commit(movie,0)
+                with self.assertRaisesRegex(ValueError,"BGM だけの速さ"):
+                    studio_command(self.studio,text)
+                self.assertEqual(self.studio.movie,movie)
+        for text,level in (("BGMを2倍に",80),("BGMの音量を半分に",20),("BGMを1.5倍に",60)):
+            with self.subTest(text):
+                self.studio.commit(movie,0)
+                studio_command(self.studio,text)
+                self.assertEqual((self.studio.movie.level,self.studio.movie.clips),(level,(START,)))
 
 
 if __name__ == "__main__":

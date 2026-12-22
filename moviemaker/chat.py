@@ -234,6 +234,17 @@ def propose(studio,original,row,answer):
 UNREAD_EDIT = "この指示は読み取れませんでした。例：冒頭1秒カット、少し明るく、字幕「こんにちは」、書き出し"
 
 
+def stop_consulting(s):
+    """編集画面 s の変更を考えている相談を止める。止めたら True。動画を変えない相談（「相談」ボタン）は止めない。"""
+    session = getattr(getattr(s,"chat_panel",None),"session",None)
+    if (session is None or session.process.state()==QProcess.NotRunning
+            or not session.pending or session.pending[0] is not s):
+        return False
+    session.stopped = True
+    session.process.kill()
+    return True
+
+
 def studio_command(s, raw):
     if s.job:
         if normalized(raw) in ("停止","中止","止めて"):
@@ -257,9 +268,14 @@ def studio_command(s, raw):
     # 提案が出ているときの取り消しの言い方（やっぱりやめて、今のやめて）は、提案を断る返事として読む。
     # 提案はまだ動画に入っていないので、履歴を戻すと、提案の前に入れた変更が消える。
     from .chat_commands import takes_back
-    if getattr(s,"proposal",None) and takes_back(t):
-        s.proposal = None
-        return "提案を破棄しました。"
+    if takes_back(t):
+        if getattr(s,"proposal",None):
+            s.proposal = None
+            return "提案を破棄しました。"
+        # 相談の AI が考えている間は、いまの頼みを断る返事として読む。履歴を戻すと、その頼みの前に入れた変更が消え、
+        # 断ったはずの提案があとから届く。止めたことは、相談の終わりの処理（Conversation.finish）が返す。
+        if stop_consulting(s):
+            return ""
     s.proposal = None
     if t in ("取り込み","動画を追加","素材を追加"):
         s.choose()
