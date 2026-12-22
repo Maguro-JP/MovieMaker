@@ -59,7 +59,8 @@ _MOVE = "("+"|".join(_RAISE+("下げ","弱く","小さく","低く"))+")"
 # 項目の語のあとに続いて、その項目が要らないことを言う語（フェードはいらない、モノクロはやめて、字幕を外して）。
 # 「消さずに」は、消さない頼みなので入れない。
 _UNWANTED = "(?:は|を|も|が)?(?:いら(?:ない|ん)|要ら(?:ない|ん)|不要|やめ|止め|なし|無し|外し|外す|オフ|解除|削除|消(?!さ))"
-_SHARED_MOVE = ("(?:も|と|、|,|・|や)(?:(?:明るさ|彩度|コントラスト|音量)(?:も|と|、|,|・|や|を|は|だけ)*)+"
+# 続く項目は 3 つまで（項目は 4 つしか無い）。数を限らないと、項目の名前を並べた長い文で、読む時間が文字数の 2 乗で増える。
+_SHARED_MOVE = ("(?:も|と|、|,|・|や)(?:(?:明るさ|彩度|コントラスト|音量)(?:も|と|、|,|・|や|を|は|だけ)*){1,3}"
                 r"(?:[+-]?(\d+)%?(?:だけ|ほど|くらい|ぐらい)?)?"+_MOVE+"(?!すぎ|過ぎ)")
 # 数に続いて、その分だけ動かす語（20上げて、20%増やして、10ポイント減らして）
 _STEP_RAISE = _RAISE+("増やし",)
@@ -316,6 +317,7 @@ _MUSIC_PICK = "(?:入れ|いれ|追加|付け|つけ|足し|選|変え|変更|�
 _MUSIC_RAISE = _RAISE+("大きめ",)
 _MUSIC_MOVE = "("+"|".join(_MUSIC_RAISE+("下げ","弱く","小さく","低く","小さめ","控えめ","絞っ","落とし","抑え"))+")(?!すぎ|過ぎ)"
 _SOFTLY = "(?:もっと|もう少し|もうちょっと|少し|すこし|ちょっと|ちょい|かなり|さらに|だいぶ|ぐっと)?(?:だけ)?"
+_MUSIC_WORD = re.compile("BGM|音楽",re.I)
 NO_MUSIC = "BGM は入っていません。何も変更していません。動画そのものの音を変えるときは、「音量を下げて」「音を消して」と送ってください。"
 PICK_MUSIC = "BGM の音楽は、編集画面の右にある「BGM」の「音楽を選ぶ…」から選んでください。"
 
@@ -324,10 +326,20 @@ def edit_music(movie, text):
     """BGM への頼み（BGMを消して、BGMを下げて、BGMの音量を半分に）を読み、(変えた Movie, その頼みを外した文) を返す。
 
     BGM への頼みが無い文は None。BGM が入っていない動画では、何も変えずに、動画そのものの音の変え方を伝える。
+    頼みが並んでいれば、あるだけ読み切る。読んだ所から先だけを探すので、何千も並べた文でも、時間は文字数に比例する。
     """
-    if not re.search("BGM|音楽",text,re.I):
+    read,start = None,0
+    while found := _music_request(movie,text,start):
+        movie,text,start = found
+        read = movie,text
+    return read
+
+
+def _music_request(movie, text, start):
+    """start から先の最初の BGM への頼みを読み、(変えた Movie, その頼みを外した文, 続きを探す位置) を返す。無ければ None。"""
+    if not _MUSIC_WORD.search(text,start):
         return None
-    m = next((m for m in _MUSIC.finditer(text) if m.group(1)),None)
+    m = next((m for m in _MUSIC.finditer(text,start) if m.group(1)),None)
     if not m:
         return None
     tail = text[m.end():]
@@ -350,19 +362,25 @@ def edit_music(movie, text):
     if not movie.music:
         raise ValueError(NO_MUSIC)
     changed = replace(movie,music="") if level is None else replace(movie,level=bounded(level,0,100,"BGM の音量"))
-    return changed,text[:m.start()]+"、"+tail[act.end():]
+    return changed,text[:m.start()]+"、"+tail[act.end():],m.start()+1
 
 
 def edit_movie(movie, row, text):
     text = _short_numbers(text)
+    # BGM への頼みは、先に読み切る（1 つ読むたびに自分を呼び直すと、頼みを何百も並べた文で、呼び出しの深さの上限に当たる）。
     if music := edit_music(movie,text):
         # 同じ文のほかの頼み（BGMを消して明るく）も掛ける。ほかに頼みが無ければ、BGM だけを変える。
         try:
-            return edit_movie(music[0],row,music[1])
+            return _edit_clips(music[0],row,music[1])
         except ValueError as exc:
             if not str(exc).startswith("変更できませんでした"):
                 raise
             return music[0],row
+    return _edit_clips(movie,row,text)
+
+
+def _edit_clips(movie, row, text):
+    """BGM への頼みを外したあとの文を、クリップへの頼みとして読む。"""
     command = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
     all_clips = bool(re.search("全部|全体|すべて|全クリップ",command))
     # 番号が 2 つ以上ある文だけを、番号ごとに分ける。

@@ -3,6 +3,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 import unittest
 import tempfile
+import time
 from pathlib import Path
 from PySide6.QtCore import QSettings
 from moviemaker.chat import studio_command
@@ -209,6 +210,39 @@ class MusicNumberTests(StudioCase):
             with self.subTest(text):
                 self.assertEqual(self.sent(text,self.music),{})
                 self.assertEqual((self.studio.movie.music,self.studio.movie.level),("song.wav",level))
+
+
+class LongTextTests(StudioCase):
+    def seconds(self,text,movie=None):
+        """文を送って返るまでの CPU 時間（秒）と、返事を返す。読み取れない文の返事は None。"""
+        started = time.process_time()
+        try:
+            self.sent(text,movie)
+            reply = "ok"
+        except ValueError as exc:
+            self.assertRegex(str(exc),"^変更できませんでした")
+            reply = None
+        return time.process_time()-started,reply
+
+    def test_item_names_repeated_thousands_of_times_do_not_freeze_the_chat(self):
+        # 項目の名前の並びを読む時間が、文の長さの 2 乗で増えないこと。2 乗で増えると、5000 回で 20 秒を超える。
+        for text in ("明るさと彩度と"*5000,"音量も"*20000,"コントラストや彩度、"*5000):
+            with self.subTest(text[:12]):
+                spent,reply = self.seconds(text)
+                self.assertIsNone(reply)
+                self.assertLess(spent,5)
+
+    def test_many_requests_about_the_music_are_read_without_an_error_in_english(self):
+        music = Movie(self.clips,music="song.wav",level=40)
+        for count in (1000,5000):
+            with self.subTest(count):
+                spent,reply = self.seconds("BGMを50に"*count,music)
+                self.assertEqual(reply,"ok")
+                self.assertEqual((self.studio.movie.music,self.studio.movie.level),("song.wav",50))
+                self.assertLess(spent,5)
+        # ほかの頼みが続く文も、今までどおり、BGM とクリップの両方に掛ける。
+        self.assertEqual(self.sent("BGMを30に、"*300+"2番を明るく",music),{2:BRIGHTER})
+        self.assertEqual(self.studio.movie.level,30)
 
 
 if __name__ == "__main__":
