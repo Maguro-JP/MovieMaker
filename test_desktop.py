@@ -827,8 +827,9 @@ class TestDesktop(unittest.TestCase):
 
     def test_created_video_and_its_request_survive_save_and_reopen(self):
         video = self._create_simple_video()
-        self.assertTrue(self.w.dirty)
-        self.assertIn("*", self.w.windowTitle())
+        # 保存先の無いプロジェクトでは、動画を作っただけで未保存の印を付けない（動画は作った場所に残る）。
+        self.assertFalse(self.w.dirty)
+        self.assertNotIn("*", self.w.windowTitle())
         dest = str(self.root / "作品.json")
         with patch.object(QFileDialog, "getSaveFileName", return_value=(dest, "")):
             self.assertTrue(self.w.save_project())
@@ -973,6 +974,8 @@ class TestDesktop(unittest.TestCase):
         with self._idle_view():  # 作らずに閉じた
             self.w.open_idle("待機", self.paths[0])
         self.assertFalse(self.w.dirty)
+        # 未保存の印が付くのは、保存先のあるプロジェクト（保存先が無いときは、閉じても失う物が無い）。
+        self.w.save_to(str(self.root / "待機.json"))
         made = self.root / "待機.mp4"
         made.touch()
         with self._idle_view(made, self.paths[0]):

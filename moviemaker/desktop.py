@@ -1274,7 +1274,11 @@ class Editor(QMainWindow):
         self.setWindowTitle(f"{name}{' *' if self.dirty else ''}  |  MovieMaker")
 
     def _dirty(self):
-        self.dirty = True
+        # 保存先のまだ無いプロジェクトで、動画を作った・取り込んだだけのときは、未保存にしない。
+        # 動画は作った場所に残っていて、閉じても失う物が無いため。
+        # コマ・区間・fps の編集は必ず取り消しの履歴に残るので、履歴の有無で編集があったかを見分ける。
+        if self.project_path or self._undo_stack or self._redo_stack:
+            self.dirty = True
         self._name()
 
     def _project(self):
