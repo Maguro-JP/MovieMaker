@@ -1,0 +1,140 @@
+"""配布したアプリの画面を順に操作し、「AI の準備」から AI 作画の動画ができるまでを通して確かめる。
+
+利用者の PC と同じ物（インストールした exe）で通すため、アプリ自身に持たせる。普段の起動では動かない。
+使い方: MovieMaker.exe --full-check 結果を置くディレクトリ
+結果: result.json（段階ごとの秒数と、止まった理由）、画面の PNG、できた動画。終了コードは、通れば 0。
+"""
+import json
+import subprocess
+import time
+import traceback
+from pathlib import Path
+
+PROMPT = "夕焼けの砂浜を犬が走る"
+SECONDS = 2
+SETUP_LIMIT = 40 * 60   # 「AI の準備」の上限（秒）
+MOVIE_LIMIT = 40 * 60   # 初回の取得と作画の上限（秒）
+SAMPLE = (64, 36)
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def look(path, frames):
+    """動画を 1 枚ずつ読み、枚数と絵の中身を確かめる。戻り値は、枚数、明るさの幅、最初と最後の差。
+
+    1 色で塗っただけの絵と、最初から最後まで同じ絵を、できた動画として数えない。
+    """
+    from .pipeline import find_ffmpeg
+    width, height = SAMPLE
+    done = subprocess.run([find_ffmpeg(), "-nostdin", "-loglevel", "error", "-i", str(path), "-an",
+                           "-vf", f"scale={width}:{height}", "-fps_mode", "passthrough",
+                           "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+                          capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if done.returncode:
+        raise CheckFailed("できた動画を読めません: " + done.stderr.decode("utf-8", errors="replace")[-300:])
+    size = width * height
+    count = len(done.stdout) // size
+    if count != frames:
+        raise CheckFailed(f"動画の枚数が違います: {count} 枚（正しくは {frames} 枚）")
+    first, last = done.stdout[:size], done.stdout[-size:]
+    spread = max(first) - min(first)
+    change = sum(abs(a - b) for a, b in zip(first, last)) / size
+    if spread < 40:
+        raise CheckFailed(f"絵がほぼ 1 色です（明るさの幅 {spread}）")
+    if change < 1:
+        raise CheckFailed(f"最初と最後の絵が同じです（差 {change:.2f}）")
+    return {"frames": count, "spread": spread, "change": round(change, 2)}
+
+
+class FullCheck:
+    def __init__(self, app, window, folder, *, setup_limit=SETUP_LIMIT, movie_limit=MOVIE_LIMIT):
+        self.app, self.window, self.folder = app, window, Path(folder)
+        self.setup_limit, self.movie_limit = setup_limit, movie_limit
+        self.movie = self.folder / "movie.mp4"
+        self.record = {"ok": False, "steps": [], "error": ""}
+
+    def save(self):
+        (self.folder / "result.json").write_text(json.dumps(self.record, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def shot(self, widget, name):
+        self.app.processEvents()
+        widget.grab().save(str(self.folder / f"{name}.png"))
+
+    def wait(self, check, seconds, what):
+        limit = time.monotonic() + seconds
+        while time.monotonic() < limit:
+            self.app.processEvents()
+            found = check()
+            if found:
+                return found
+            time.sleep(.02)
+        raise CheckFailed(f"{what}が {seconds} 秒で終わりませんでした")
+
+    def step(self, name, action):
+        begun = time.monotonic()
+        detail = action()
+        self.record["steps"].append({"name": name, "seconds": round(time.monotonic() - begun, 1), **(detail or {})})
+        self.save()
+
+    def ask(self):
+        """「指示」タブに書いて「動画を作成」を押す。保存先を選ぶ窓だけは、決めた場所を選んだことにする。"""
+        from unittest.mock import patch
+        panel = self.window.instructions
+        panel.prompt.setPlainText(PROMPT)
+        panel.engine.setCurrentIndex(panel.engine.findData("turbo"))
+        panel.seconds.setValue(SECONDS)
+        if not panel.run_button.isEnabled():
+            raise CheckFailed("指示を書いても、作成のボタンを押せません")
+        self.fps = panel.fps.value()
+        self.shot(self.window, "1-ask")
+        with patch("moviemaker.instruction.QFileDialog.getSaveFileName", return_value=(str(self.movie), "")):
+            panel.run_button.click()
+
+    def prepare(self):
+        """AI の準備がまだなら、出てきた窓で準備を始め、終わったら閉じる。"""
+        from PySide6.QtWidgets import QMessageBox
+        if self.window._instruction_job is not None:
+            return {"skipped": True}
+        box = getattr(self.window, "_setup_offer", None)
+        if not isinstance(box, QMessageBox):
+            raise CheckFailed("作成が始まらず、AI の準備の案内も出ません")
+        self.shot(box, "2-offer")
+        box.defaultButton().click()
+        dialog = self.wait(lambda: getattr(box, "setup_dialog", None), 30, "準備の画面を開く操作")
+        try:
+            result = self.wait(lambda: dialog.result if not dialog.running() else None, self.setup_limit, "AI の準備")
+        finally:
+            self.shot(dialog, "3-setup")
+            (self.folder / "setup.log").write_text(dialog.output.toPlainText(), encoding="utf-8")
+        if result != "ok":
+            raise CheckFailed(f"AI の準備が「{result}」で止まりました: {dialog.message.text()}")
+        dialog.close_button.click()
+        self.wait(lambda: self.window._instruction_job, 30, "準備のあとに作成を続ける動き")
+        return {"mode": dialog.setup.mode}
+
+    def make(self):
+        try:
+            self.wait(lambda: self.window._instruction_job is None, self.movie_limit, "動画の作成")
+        finally:
+            self.shot(self.window, "4-made")
+        path, error, _stopped = self.window._instruction_result
+        if error or not path:
+            raise CheckFailed(f"動画の作成が止まりました: {error or '保存先がありません'}")
+        return look(path, SECONDS * self.fps)
+
+    def run(self):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            self.step("指示を書いて作成を押す", self.ask)
+            self.step("AI の準備", self.prepare)
+            self.step("動画の作成", self.make)
+            self.record["ok"] = True
+        except Exception as error:  # 画面の部品のどこで止まっても、理由を結果に残す
+            self.record["error"] = str(error) if isinstance(error, CheckFailed) else traceback.format_exc()
+        if self.window._instruction_job is not None:
+            self.window.stop_instruction()
+            self.window._instruction_job.wait(20000)
+        self.save()
+        return 0 if self.record["ok"] else 1

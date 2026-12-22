@@ -2194,6 +2194,14 @@ def main() -> int:
             return result
     from . import __version__, debuglog
     debuglog.start(__version__)
+    if "--full-check" in sys.argv[1:-1]:
+        # 配布した物で、AI の準備から動画ができるまでを通す確認。普段の設定と履歴は使わない。
+        from .full_check import FullCheck
+        folder = Path(sys.argv[sys.argv.index("--full-check") + 1]).resolve()
+        with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
+            window = Editor(settings=QSettings(str(Path(directory) / "check.ini"), QSettings.Format.IniFormat))
+            window.show()
+            return FullCheck(app, window, folder).run()
     window = Editor()
     window.show()
     from .getting_started import should_show
