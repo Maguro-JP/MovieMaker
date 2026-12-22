@@ -13,6 +13,7 @@ try:
     from moviemaker.story_view import StoryView
     from moviemaker.desktop import Editor, create_application
     from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QMessageBox
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
         raise
@@ -217,6 +218,36 @@ class ViewTest(unittest.TestCase):
         view.table.cellWidget(0, 3).setValue(4)
         view.engine.setCurrentText(ENGINES["turbo"])
         self.assertEqual(view.status.text(), "前の文")
+
+    def revise(self, answer, note="もっと明るく"):
+        """「AI に修正依頼」を、脚本のモデルの代役で動かし、確認の窓の文を返す。"""
+        view = self.story_window()
+        view.set_rows((Shot("犬が海で遊ぶ。遠景", "犬が海で遊ぶ", 5),), refresh=False)
+        asked = []
+        def worker(config, check, progress):
+            Path(config["output"]).write_text(answer, encoding="utf8")
+        def question(parent, title, text, *args):
+            asked.append(text)
+            return QMessageBox.StandardButton.No
+        with patch("moviemaker.story.worker", worker), patch.object(view, "refresh_boards"), \
+                patch("moviemaker.story_view.QInputDialog.getText", return_value=(note, True)), \
+                patch("moviemaker.story_view.QMessageBox.question", question):
+            view.revise()
+            limit = time.monotonic() + 60
+            while view.job and time.monotonic() < limit:
+                self.app.processEvents()
+                time.sleep(.01)
+        self.assertEqual(len(asked), 1, view.status.text())
+        return asked[0]
+
+    def test_revision_tells_when_the_proposal_is_not_from_the_model(self):
+        """AI の答えを使えずに、元の指示に修正内容をつないだ案は、そのことを確認の窓で伝える。"""
+        joined = self.revise("画面：海の広がりが明るく見える。犬が海の上で遊ぶ。")
+        self.assertEqual(joined, "犬が海で遊ぶ。遠景。もっと明るく\n\n犬が海で遊ぶ\n\n"
+                                 "AI の案を使えなかったため、元の映像の指示に修正内容を足した案です。\n\nこの案を採用しますか？")
+        # AI の案を使えたときは、添えない
+        written = self.revise("犬が朝日の海で遊ぶ | 楽しいね")
+        self.assertEqual(written, "犬が朝日の海で遊ぶ\n\n楽しいね\n\nこの案を採用しますか？")
 
 
 if __name__ == "__main__":

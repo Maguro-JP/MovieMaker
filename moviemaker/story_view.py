@@ -19,7 +19,8 @@ from .pipeline import find_ffmpeg
 from .playback import Playback
 from .video_model_store import format_size
 from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, direction, duration,
-                    finished_movie, produce, scene_limit, shared_design, silent_scenes, visual_path, write_plan)
+                    finished_movie, joined_revision, produce, scene_limit, shared_design, silent_scenes, visual_path,
+                    write_plan)
 
 
 class ProductionJob(QThread):
@@ -1219,7 +1220,10 @@ class StoryView(QDialog):
         brief = f"この一場面のみを修正。元の映像：{shot.action}。修正内容：{note}。台詞：{shot.words}"
         def finish(shots):
             proposal = shots[0]
-            text = f"{proposal.action}\n\n{proposal.words}\n\nこの案を採用しますか？"
+            # AI の答えを使えずに作った案は、AI が考えた案として見せない。
+            fallback = ("AI の案を使えなかったため、元の映像の指示に修正内容を足した案です。\n\n"
+                        if proposal.action == joined_revision(shot.action, note) else "")
+            text = f"{proposal.action}\n\n{proposal.words}\n\n{fallback}この案を採用しますか？"
             if QMessageBox.question(self, "修正案", text) == QMessageBox.StandardButton.Yes:
                 changes = list(story.shots)
                 changes[i] = replace(shot, action=proposal.action, words=proposal.words,

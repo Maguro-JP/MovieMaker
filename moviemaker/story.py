@@ -212,6 +212,11 @@ def conflict(brief, text):
     return False
 
 
+def joined_revision(scene, note):
+    """修正依頼で脚本のモデルの行を使えないときの案。元の映像の指示に、修正内容をつなぐ。"""
+    return f"{scene.rstrip('。 ')}。{note.strip()}"
+
+
 def parse_plan(answer, brief, seconds, count):
     answer = answer.rsplit("</think>", 1)[-1].strip()
     if "<think>" in answer:
@@ -241,7 +246,7 @@ def parse_plan(answer, brief, seconds, count):
         if not rows:
             # 使える行が無くても、待たせたあとで断らない。元の映像に修正内容をつないだ案を出し、台詞は元のままにする。
             scene, note = brief.split("元の映像：", 1)[1].rsplit("。台詞：", 1)[0].split("。修正内容：", 1)
-            rows = [(f"{scene.rstrip('。 ')}。{note.strip()}", "")]
+            rows = [(joined_revision(scene, note), "")]
     parts = anchors(brief)
     angles = ("遠景", "横からの構図", "クローズアップ", "俯瞰", "正面", "広角")
     shots = []
