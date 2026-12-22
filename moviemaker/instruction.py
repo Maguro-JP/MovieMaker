@@ -174,6 +174,7 @@ class Instructions(QWidget):
         self.reference = None
         self._subject_index = None  # 元絵がある間だけ、選んでいた題材の位置を覚える
         self._paired = None  # 短い欄を 2 つずつ横に並べているか（_arrange が決める）
+        self._notes = {}  # 欄の下の文。部品ごとに（広いパネルの文, 細いパネルの短い文）を持つ
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -207,6 +208,8 @@ class Instructions(QWidget):
         self.prompt.setAccessibleName("動画の指示")
         self.prompt.setMinimumHeight(70)
         self.prompt.setMaximumHeight(92)
+        # Tab は次の欄への移動に使う（文字として受けると、キーボードだけでは入力欄から出られない）。
+        self.prompt.setTabChangesFocus(True)
         body.addWidget(self.prompt)
         self.explanation = QLabel("色や動きなどを簡易な図形で表現します。動画AI生成ではありません。", objectName="muted")
         self.explanation.setWordWrap(True)
@@ -334,19 +337,28 @@ class Instructions(QWidget):
     def _estimate(self):
         engine = self.engine.currentData()
         if self._too_long():
-            self.estimate.setText(f"AI 動画  /  Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
-                                  f"長さを {WAN_SECONDS} 秒以下にしてください。")
+            text = short = (f"AI 動画  /  Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
+                            f"長さを {WAN_SECONDS} 秒以下にしてください。")
         elif engine != "simple":
             count = frame_count(engine, self.seconds.value(), self.density.currentData())
             total = self.seconds.value() * self.fps.value()
             timing = SimpleNamespace(engine=engine, seconds=self.seconds.value(), fps=self.fps.value())
             # 補間の分だけ時間がかかるので、足りないコマを補間で作るときは、行に書いて先に伝える。
-            middle = "補間  →  " if needs_interpolation(timing, count, None) else ""
-            text = f"AI 生成 {count} 枚  →  {middle}出力 {total} フレーム"
+            steps = ["補間"] if needs_interpolation(timing, count, None) else []
+            middle = "補間  →  " if steps else ""
+            text = short = f"AI 生成 {count} 枚  →  {middle}出力 {total} フレーム"
             if engine == "turbo":
                 size = self.canvas.currentData() or (1280, 720)
-                text += "\n" + turbo_size_text(size, self.density.currentData() == 1)
-            self.estimate.setText(text)
+                drawing = turbo_size_text(size, self.density.currentData() == 1)
+                text += "\n" + drawing
+                steps += [change for change in ("拡大", "縮小") if drawing.endswith(change)]
+            if steps:
+                # 細いパネルの文は、作る枚数と出力の間に入る処理の名前だけを 1 行に並べる。大きさは、ツールチップで読める。
+                short = f"{count} 枚 → {'・'.join(steps)} → {total} フレーム"
+        if engine != "simple":
+            self._notes[self.estimate] = (text, short)
+            self._show_notes()
+            self.estimate.setToolTip(text if short != text else "")
         self.estimate.setVisible(engine != "simple")
 
     def _arrange(self, paired):
@@ -383,6 +395,15 @@ class Instructions(QWidget):
                 - margins.left() - margins.right())
         if self._grid.minimumSize().width() > room:
             self._arrange(False)
+        self._show_notes()
+
+    def _show_notes(self):
+        """欄の下の文を、今の並びに合う長さで出す。
+
+        欄が 1 行に 1 つになる細いパネルでは、長い文が折り返して行が増えるので、短い文にする。
+        """
+        for label, (full, short) in self._notes.items():
+            label.setText(full if self._paired else short)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -404,8 +425,11 @@ class Instructions(QWidget):
         subject = self._active_subject()
         if subject:
             width, height = self._output_size()
-            self.output_size.setText(
-                f"作成する大きさ: {width} × {height}（題材: {SUBJECT_LABELS.get(subject, subject)}）")
+            short = f"作成する大きさ: {width} × {height}"
+            self._notes[self.output_size] = (f"{short}（題材: {SUBJECT_LABELS.get(subject, subject)}）", short)
+            self._show_notes()
+            # 短い文には理由が出ないので、大きさが変わる理由を、行のツールチップでも読めるようにする。
+            self.output_size.setToolTip(subject_tooltip(subject))
         self.output_size.setVisible(bool(subject))
 
     def restore_ai(self, entry):

@@ -52,7 +52,8 @@ def stylesheet(base, theme):
         background:{field}; color:{text}; border-color:{line};
         selection-background-color:{accent}; selection-color:{ink};
     }}
-    QLabel#muted, QLabel#meta, QPushButton:disabled, QPushButton#export:disabled {{
+    QLabel#muted, QLabel#meta, QPushButton:disabled, QPushButton#export:disabled,
+    QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
         color:{muted}; background:{bg}; border-color:{line};
     }}
     QLabel#eyebrow {{ color:{accent}; }}

@@ -52,6 +52,7 @@ QPushButton#export { font-weight:bold; }
 QPlainTextEdit#instruction:focus, QPushButton:focus, QSpinBox:focus,
 QDoubleSpinBox:focus, QComboBox:focus { border-color:#bbb5ff; }
 QPushButton:disabled, QPushButton#export:disabled { color:#8992a5; background:#1a202b; border-color:#252c39; }
+QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled { color:#8992a5; background:#1a202b; border-color:#252c39; }
 QLabel#eyebrow { color:#68dfcd; font-weight:bold; }
 QLabel#heading { font-size:15px; font-weight:bold; }
 QLabel#muted, QLabel#meta { color:#aeb9ce; }
