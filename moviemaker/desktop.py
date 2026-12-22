@@ -297,10 +297,12 @@ def _downloaded_video_folder(engine):
 def _model_label(engine, model_path, model_profile):
     """「作成中」の行と作成履歴に出すモデルの名前。
 
-    取得済みの公式モデルの保存先は、最後のフォルダー名が版を表す英数字なので、方式の名前を出す。
+    取得済みの公式モデルの保存先は、最後のフォルダー名が版を表す英数字なので、方式の、画面で使う名前を出す。
     利用者が登録したフォルダーは、どれを使ったか見分けられるように、フォルダーの名前を出す。
     """
-    return Path(model_path).stem if model_path and not model_profile else engine
+    from .local_video import NAMES
+    names = {**NAMES, "wan": "Wan 2.1", "turbo": "AI 作画", "simple": "簡易アニメ", "portrait": "立ち絵の待機"}
+    return Path(model_path).name if model_path and not model_profile else names.get(engine, engine)
 
 
 class Editor(QMainWindow):
@@ -605,9 +607,9 @@ class Editor(QMainWindow):
         scroll.setFrameShape(QScrollArea.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setWidget(tools)
-        scroll.setMinimumHeight(104)
+        scroll.setMinimumHeight(78)  # 低い画面でも「生成モデル」までは見え、残りの高さを返事の欄に回す
         scroll.setMaximumHeight(tools.sizeHint().height()+24)
-        self.chat.layout().insertWidget(1,scroll,2)
+        self.chat.layout().insertWidget(1,scroll,1)
         self.chat.input.setPlaceholderText("例　全身を映し、静かに呼吸する、4秒\nCtrl + Enter で送信")
         self.chat_stop = QPushButton("動画作成を停止")
         self.chat_stop.clicked.connect(self.stop_instruction)
@@ -1823,6 +1825,7 @@ class Editor(QMainWindow):
     def _show_history(self, visible):
         self.history_dock.setVisible(visible)
         if visible:
+            self.resizeDocks([self.editor_dock, self.history_dock], [1000, 1], Qt.Orientation.Vertical)
             self.history_dock.raise_()
 
     def _history_panel(self):
@@ -1834,19 +1837,21 @@ class Editor(QMainWindow):
         self.history_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.history_list.setMinimumHeight(58)
         layout.addWidget(self.history_list, 1)
-        self.history_button = QPushButton("選んだ動画を再生")
+        self.history_button = QPushButton("再生")
         self.history_button.clicked.connect(self.play_history)
-        self.history_reuse = QPushButton("AI の指示と設定を再利用")
+        self.history_reuse = QPushButton("指示を再利用")
+        self.history_reuse.setToolTip("選んだ動画を作ったときの、AI の指示と設定を「指示」タブに戻します。")
         self.history_reuse.clicked.connect(self._reuse_history)
         self.history_edit = QPushButton("動画編集で開く")
         self.history_edit.clicked.connect(self._edit_history)
-        self.history_folder_button = QPushButton("選んだ動画の保存先を開く")
+        self.history_folder_button = QPushButton("保存先を開く")
         self.history_folder_button.clicked.connect(self.open_history_folder)
         self.history_list.currentRowChanged.connect(self._update_history_buttons)
-        layout.addWidget(self.history_button)
-        layout.addWidget(self.history_edit)
-        layout.addWidget(self.history_reuse)
-        layout.addWidget(self.history_folder_button)
+        # 縦に 4 つ並べると、低い画面で、すぐ上のチャットの返事が読めない高さまで縮む。
+        buttons = QGridLayout()
+        for place, button in enumerate((self.history_button, self.history_edit, self.history_reuse, self.history_folder_button)):
+            buttons.addWidget(button, place // 2, place % 2)
+        layout.addLayout(buttons)
         self._refresh_history()
         return widget
 

@@ -201,7 +201,7 @@ class Wan21ManagedTests(unittest.TestCase):
                 editor.start_instruction(req)
             editor._instruction_job = None
             posted = [e["content"] for e in editor.conversation.entries]
-            self.assertIn(f"作成中  wan  {req.seconds}秒  シード {req.seed}", posted)
+            self.assertIn(f"作成中  Wan 2.1  {req.seconds}秒  シード {req.seed}", posted)
             self.assertFalse([line for line in posted if Path(root).name in line])
 
     def test_builtin_item_keeps_hub_loading_while_snapshot_is_incomplete(self):
@@ -247,7 +247,7 @@ class Wan21ManagedTests(unittest.TestCase):
                 editor.start_instruction(req)
             editor._instruction_job = None
             posted = [e["content"] for e in editor.conversation.entries]
-            self.assertIn(f"作成中  wan  {req.seconds}秒  シード {req.seed}", posted)
+            self.assertIn(f"作成中  Wan 2.1  {req.seconds}秒  シード {req.seed}", posted)
             self.assertFalse([line for line in posted if Path(root).name in line])
 
     def test_managed_t2v_loaders_both_use_only_local_snapshot(self):

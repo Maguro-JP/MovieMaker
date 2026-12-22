@@ -709,7 +709,7 @@ class TestDesktop(unittest.TestCase):
         from moviemaker.instruction import Request
         snapshot = self.root / "models--Wan-AI" / "snapshots" / ("0123456789abcdef" * 3)[:40]
         own = self.root / "my-wan-folder"
-        for path, profile, name in ((snapshot, "wan21-diffusers", "wan"), (own, "", "my-wan-folder")):
+        for path, profile, name in ((snapshot, "wan21-diffusers", "Wan 2.1"), (own, "", "my-wan-folder")):
             with self.subTest(profile=profile):
                 dest = self.root / f"{name}.mp4"
                 dest.write_bytes(b"video")
