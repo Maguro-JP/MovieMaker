@@ -45,6 +45,22 @@ def video_prompt(text, limit):
     return int(value), prompt or text
 
 
+def shrink_notice(req):
+    """LTX-Video の上限に合わせて資料絵を縮める依頼なら、利用者に知らせる 1 行を返す。"""
+    if req.engine != "ltx":
+        return ""
+    from PySide6.QtGui import QImageReader
+    from .ltx_input import oversize, shrunk_size
+    reader = QImageReader(str(req.reference))
+    reader.setAutoTransform(True)
+    image = reader.read()
+    width, height = image.width(), image.height()
+    if image.isNull() or not oversize(width, height):
+        return ""
+    w, h = shrunk_size(width, height, req.size)
+    return f"資料絵（{width}×{height}）は LTX-Video の上限を超えるため、縦横比を保って {w}×{h} に縮小して使います。"
+
+
 def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
     reference = Path(reference)
     if not reference.is_file():

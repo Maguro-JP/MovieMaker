@@ -1588,6 +1588,10 @@ class Editor(QMainWindow):
             native = 16 if req.engine in ("wan","vace") else 24
             mode = "（RIFEで中間フレームを生成）" if req.fps>native else ""
             self.conversation.post(f"モデル生成 {native} fps → 出力 {req.fps} fps・{req.seconds*req.fps} 枚"+mode)
+            from .chat_video import shrink_notice
+            notice = shrink_notice(req)
+            if notice:
+                self.conversation.post(notice)
         self._idle_warning = ""
         self._instruction_job.stage.connect(self._instruction_stage)
         self._instruction_job.poster.connect(self._instruction_poster)
