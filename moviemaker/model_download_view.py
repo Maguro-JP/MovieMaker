@@ -331,8 +331,8 @@ class ModelDownloadView(QDialog):
             if job.selecting:
                 self.message.setText("選択を中止しました。")
             elif job.download:
-                self.message.setText("取得を中止しました。照合済みのファイルは残っています。"
-                                     "もう一度「ダウンロード」を押すと、残りのファイルを取得します。")
+                self.message.setText("取得を中止しました。照合済みのファイルも取りかけの分も残ります。"
+                                     "もう一度「ダウンロード」を押すと、続きから取得します。")
             else:
                 self.message.setText("確認を中止しました。")
             return

@@ -140,6 +140,8 @@ class FirstRunDownloadTest(unittest.TestCase):
             self.download(dialog)
         self.assertIn("中止しました", dialog.message.text())
         self.assertIn("もう一度「ダウンロード」", dialog.message.text())
+        self.assertIn("取りかけの分も残ります", dialog.message.text())
+        self.assertIn("続きから", dialog.message.text())
 
     def test_use_before_download_points_to_download(self):
         dialog = self.open(wan21_diffusers_profile())

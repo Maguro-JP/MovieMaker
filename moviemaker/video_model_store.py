@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 from dataclasses import dataclass
+import errno
 import hashlib
 import hmac
 from http.client import HTTPException, IncompleteRead
@@ -10,7 +11,6 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
-import tempfile
 import time
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
@@ -34,9 +34,9 @@ _WAIT_SLICE = 0.5
 _sleep = time.sleep
 
 
-RETRY_HINT = "インターネットへの接続を確かめて、もう一度「ダウンロード」を押してください。照合済みのファイルは残ります"
+RETRY_HINT = "インターネットへの接続を確かめて、もう一度「ダウンロード」を押してください。照合済みのファイルも取りかけの分も残り、次は続きから取ります"
 SPACE_HINT = ("空きを作るか、空きのあるドライブを保存先（環境変数 LLM_HOME、または AtelIer の設定のモデルの置き場）に選んでから、"
-              "もう一度「ダウンロード」を押してください。照合済みのファイルは残ります")
+              "もう一度「ダウンロード」を押してください。照合済みのファイルも取りかけの分も残り、次は続きから取ります")
 
 
 def format_size(size: int) -> str:
@@ -52,6 +52,10 @@ class ModelStoreError(RuntimeError):
 
 class ModelDownloadCancelled(ModelStoreError):
     pass
+
+
+class ModelRangeError(ModelStoreError):
+    """配布元が、頼んだ続きの範囲（Range）どおりに答えなかった。"""
 
 
 @dataclass(frozen=True)
@@ -202,7 +206,7 @@ def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISI
             or (start and (stream.status != 206 or not ranged))
             or (not start and stream.status != 200)):
         stream.close()
-        raise ModelStoreError("配布元の応答とモデルの範囲が一致しません。")
+        raise (ModelRangeError if start else ModelStoreError)("配布元の応答とモデルの範囲が一致しません。")
     return stream
 
 
@@ -273,31 +277,122 @@ def _incoming(src):
         return b"", True
 
 
+def _partial_path(path: Path) -> Path:
+    """取りかけの置き場。照合を通るまで最終の名前にせず、中止・失敗のあとも残して次に続きから使う。"""
+    return path.with_name(path.name + ".part")
+
+
+def _usable_partial(part: Path, artifact) -> int:
+    """続きに使える取りかけの長さ。無い・大きすぎる・リンクなど、使えないときは 0。"""
+    try:
+        info = part.lstat()
+    except FileNotFoundError:
+        return 0
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or (getattr(info, "st_file_attributes", 0) & 0x400)):
+        return 0
+    return info.st_size if info.st_size <= artifact.size else 0
+
+
+def _lock_partial(fd) -> bool:
+    """ほかの画面と同じ取りかけに混ぜて書かないための印。ファイルを閉じると外れる。"""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        # 印の仕組みが無い保存先（一部のネットワークドライブ）では、印なしで続ける。
+        # 混ざっても、最後の SHA-256 の照合で落ちる
+        return exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK)
+    return True
+
+
+def _open_partial(part: Path, artifact):
+    """取りかけを（無ければ作って）開き、自分だけが書けるようにする。"""
+    if not _usable_partial(part, artifact):
+        # リンクなら、つながった先のファイルに触れず、リンクだけを外す
+        with suppress(FileNotFoundError):
+            info = part.lstat()
+            if info.st_size > artifact.size or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                part.unlink()
+    fd = os.open(part, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    dst = os.fdopen(fd, "r+b")
+    try:
+        mine = _lock_partial(fd)
+        if mine:
+            # 印を取るまでの間に、ほかの画面が完成させて片付けていないか
+            now, current = os.fstat(fd), part.lstat()
+            mine = os.path.samestat(now, current) and now.st_nlink == 1
+    except FileNotFoundError:
+        mine = False
+    except BaseException:
+        dst.close()
+        raise
+    if not mine:
+        dst.close()
+        raise ModelStoreError(f"このファイルは別の画面で取得中です: {part.name.removesuffix('.part')}。"
+                              "そちらが終わってから、もう一度「ダウンロード」を押してください")
+    return dst
+
+
+def _open_from(artifact, start, opener, resume, cancel):
+    """start からの続きを開く。(応答, 続きか) を返し、配布元が Range に応じなければ最初から開く。"""
+    if start:
+        try:
+            return _open_busy_aware(lambda: resume(artifact, start), cancel), True
+        except ModelRangeError:
+            pass
+        except HTTPError as exc:
+            if exc.code != 416:
+                raise
+            with suppress(Exception):
+                exc.close()
+    return _open_busy_aware(lambda: opener(artifact), cancel), False
+
+
 def _stage_one(root, state, opener, progress, cancel, resume=None):
     path = state.path
     artifact = state.artifact
     _cancelled(cancel)
     path.parent.mkdir(parents=True, exist_ok=True)
     _location(root, artifact)
-    fd, name = tempfile.mkstemp(prefix=".moviemaker-download-", suffix=".part", dir=path.parent)
-    tmp = Path(name)
+    tmp = _partial_path(path)
+    dst = _open_partial(tmp, artifact)
+    # 中身が誤りだと分かったとき、完成したとき、空のときだけ消す。それ以外は続きのために残す
+    discard = False
     try:
-        sha = hashlib.sha256()
-        count = 0
-        ranges = 0
-        with os.fdopen(fd, "wb") as dst:
-            while True:
+        with dst:
+            sha = hashlib.sha256()
+            count = 0
+            ranges = 0
+            if resume is None:
+                dst.truncate(0)
+            while chunk := dst.read(CHUNK_SIZE):
                 _cancelled(cancel)
-                first, start = ranges == 0, count
-                stream = _open_busy_aware(
-                    (lambda: opener(artifact)) if first else (lambda: resume(artifact, start)), cancel)
+                sha.update(chunk)
+                count += len(chunk)
+            if count and progress is not None:
+                progress(artifact, count, artifact.size)
+            while count != artifact.size:
+                _cancelled(cancel)
+                stream, continued = _open_from(artifact, count, opener, resume, cancel)
                 with stream as src:
+                    if not continued:
+                        sha = hashlib.sha256()
+                        count = 0
+                    dst.seek(count)
+                    dst.truncate()
                     while True:
                         _cancelled(cancel)
                         chunk, interrupted = _incoming(src)
                         if chunk:
                             count += len(chunk)
                             if count > artifact.size:
+                                discard = True
                                 raise ModelStoreError(f"モデルの容量が一致しません: {path.name}")
                             dst.write(chunk)
                             sha.update(chunk)
@@ -310,7 +405,8 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
                 if resume is None or not count or ranges >= MAX_RANGE_RETRIES:
                     raise ModelStoreError(f"モデルの取得が途中で止まりました: {path.name}。{RETRY_HINT}")
                 ranges += 1
-            if count != artifact.size or not hmac.compare_digest(sha.hexdigest(), artifact.sha256):
+            if not hmac.compare_digest(sha.hexdigest(), artifact.sha256):
+                discard = True
                 raise ModelStoreError(f"モデルの容量または SHA-256 が一致しません: {path.name}")
             dst.flush()
             os.fsync(dst.fileno())
@@ -320,21 +416,24 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
         try:
             commit_new_file(tmp, path)
         except FileExistsError:
+            discard = True
             if _check(root, artifact, cancel).status != "verified":
                 raise ModelStoreError(f"既存ファイルがあるため上書きしません: {path.name}") from None
+        discard = True
     except HTTPError as exc:
         if exc.code in (429, 503):
             # 接続はできているが、配布元が回数制限や混雑で断っている。接続を疑わせず、待つよう伝える
             raise ModelStoreError(f"配布元が混み合っているため、取得を断られました（HTTP {exc.code}）: {path.name}。"
-                                  "数分待ってから、もう一度「ダウンロード」を押してください。照合済みのファイルは残ります") from None
+                                  "数分待ってから、もう一度「ダウンロード」を押してください。照合済みのファイルも取りかけの分も残り、次は続きから取ります") from None
         raise ModelStoreError(f"配布元からファイルを受け取れませんでした（HTTP {exc.code}）: {path.name}。"
-                              "時間をおいて、もう一度「ダウンロード」を押してください。照合済みのファイルは残ります") from None
+                              "時間をおいて、もう一度「ダウンロード」を押してください。照合済みのファイルも取りかけの分も残り、次は続きから取ります") from None
     except (URLError, TimeoutError, ConnectionError, HTTPException):
         # 接続後の応答待ちで切れたときは URLError に包まれずに届くので、まとめて通信の失敗として扱う
         raise ModelStoreError(f"通信に失敗しました: {path.name}。{RETRY_HINT}") from None
     finally:
         with suppress(FileNotFoundError):
-            tmp.unlink()
+            if discard or tmp.lstat().st_size == 0:
+                tmp.unlink()
 
 
 def _windows_volume_format(path):
@@ -367,7 +466,8 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
     if any(s.status == "invalid" for s in states):
         raise ModelStoreError("容量または SHA-256 が異なる既存ファイルは上書きしません。")
     needed = sum(s.artifact.size for s in states if s.status == "missing")
-    if needed:
+    missing = needed > 0
+    if missing:
         anchor = root
         while not anchor.exists():
             anchor = anchor.parent
@@ -376,11 +476,14 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
             raise ModelStoreError(
                 "FAT32などの保存先は4 GB以上のファイルを保存できません。"
                 "モデルの保存先（LLM_HOME）にNTFSまたはexFATを指定してください。")
+        # 取りかけの分はもう保存先を使っているので、これから要る分だけを比べる
+        needed -= sum(_usable_partial(_partial_path(s.path), s.artifact)
+                      for s in states if s.status == "missing")
         free = shutil.disk_usage(anchor).free
         if free < needed:
             raise ModelStoreError(f"保存先の空き容量が足りません（必要: 約{format_size(needed)}・{needed:,} バイト、空き: 約{format_size(free)}・{free:,} バイト）。"
                                   f"{SPACE_HINT}")
-    if not needed:
+    if not missing:
         # Everything was already checked above; nothing was written, so a
         # second full read would only double the time on large models.
         return states
@@ -397,7 +500,9 @@ def download_video_files(*, confirmed_revision: str, cache: str | Path | None = 
                          progress=None, cancel=None) -> tuple[FileState, ...]:
     """Explicitly download only this manifest; nothing is fetched at import
     time. If a transfer is interrupted, the missing part is resumed with
-    Range requests, up to MAX_RANGE_RETRIES automatic retries. When the hub
+    Range requests, up to MAX_RANGE_RETRIES automatic retries. After a failure
+    or a cancel the ".part" file stays, and the next call continues from it; it
+    is published only after its full SHA-256 matches. When the hub
     answers 429/503, it waits (Retry-After) and retries up to MAX_BUSY_RETRIES."""
     if confirmed_revision != REVISION:
         raise ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
