@@ -98,6 +98,22 @@ class AIInterfaceTest(unittest.TestCase):
         form.engine.setCurrentIndex(form.engine.findData("wan"))
         self.assertNotIn("作画", form.estimate.text())
 
+    def test_estimate_says_when_frames_are_interpolated(self):
+        form = Instructions()
+        form.engine.setCurrentIndex(form.engine.findData("turbo"))
+        form.seconds.setValue(3)
+        form.fps.setValue(24)
+        form.density.setCurrentIndex(form.density.findData(4))
+        self.assertIn("AI 生成 13 枚  →  補間  →  出力 72 フレーム", form.estimate.text())
+        # 作画の枚数が出力の枚数に足りるときは補間を通らないので、書かない。
+        form.fps.setValue(8)
+        form.density.setCurrentIndex(form.density.findData(8))
+        self.assertIn("AI 生成 25 枚  →  出力 24 フレーム", form.estimate.text())
+        self.assertNotIn("補間", form.estimate.text())
+        form.engine.setCurrentIndex(form.engine.findData("wan"))
+        form.fps.setValue(24)
+        self.assertIn("AI 生成 49 枚  →  補間  →  出力 72 フレーム", form.estimate.text())
+
     def test_reuse_restores_seed_and_ai_settings(self):
         form = Instructions()
         form.restore_ai({"prompt": "夕暮れ", "engine": "turbo", "seed": 97, "density": 1,

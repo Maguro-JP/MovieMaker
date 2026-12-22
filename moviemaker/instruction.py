@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QImage
@@ -9,7 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
-from .ai_movie import frame_count, generate, turbo_size_text
+from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_text
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video
 from .pipeline import make_animation
@@ -277,7 +278,10 @@ class Instructions(QWidget):
         if engine != "simple":
             count = frame_count(engine, self.seconds.value(), self.density.currentData())
             total = self.seconds.value() * self.fps.value()
-            text = f"AI 生成 {count} 枚  →  出力 {total} フレーム"
+            timing = SimpleNamespace(engine=engine, seconds=self.seconds.value(), fps=self.fps.value())
+            # 補間の分だけ時間がかかるので、足りないコマを補間で作るときは、行に書いて先に伝える。
+            middle = "補間  →  " if needs_interpolation(timing, count, None) else ""
+            text = f"AI 生成 {count} 枚  →  {middle}出力 {total} フレーム"
             if engine == "turbo":
                 size = self.canvas.currentData() or (1280, 720)
                 text += "\n" + turbo_size_text(size, self.density.currentData() == 1)

@@ -91,6 +91,8 @@ def draw(config, stage):
     paths = config["drawings"]
     count = config["count"]
     w,h = config["size"]
+    # output があるときは、size の寸法で補間してから、1 枚ずつ output の寸法へ拡大して書く。
+    output = tuple(config["output"]) if config.get("output") else None
     width,height = ((x+63)//64*64 for x in (w,h))
     stage("原画", "RIFE 4.22 Lite を準備中")
     opts = ort.SessionOptions()
@@ -132,5 +134,8 @@ def draw(config, stage):
     else:
         sequence = (render(j,t) for j,t in timing(count,len(paths),config["loop"]))
     for i,image in enumerate(sequence):
-        Image.fromarray(image).save(Path(config["folder"])/f"{i:04d}.png",compress_level=2)
+        picture = Image.fromarray(image)
+        if output and output != picture.size:
+            picture = picture.resize(output, Image.Resampling.LANCZOS)
+        picture.save(Path(config["folder"])/f"{i:04d}.png",compress_level=2)
         stage("中割り",f"{i+1} / {count}")

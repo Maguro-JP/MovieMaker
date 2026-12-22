@@ -11,6 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from moviemaker.ai_movie import generate, needs_interpolation, run_process
+from moviemaker.generate_ai import turbo_size
 from moviemaker.instruction import Request
 from moviemaker.pipeline import find_ffmpeg
 
@@ -103,6 +104,98 @@ class RifePreflightTest(unittest.TestCase):
         self.assertEqual(len(means), 24)
         mixed = [round(m) for m in means if 60 < m < 180]
         self.assertEqual(mixed, [], "前後の絵を重ね合わせたコマがあります。")
+
+    def test_turbo_interpolates_at_drawn_size_then_enlarges(self):
+        """補間は作画の寸法で行い、出力の寸法への拡大はそのあとにする（補間の時間は画素数に比例する）。"""
+        size = (1280, 720)
+        drawn = turbo_size(size)
+        self.assertEqual(drawn, (512, 288))
+        req = Request("海", None, 1, 24, self.out, size=size, engine="turbo")
+        configs = []
+        def fake(args, folder, check, stage, config=None):
+            if config is None:
+                return run_process(args, folder, check, stage)
+            configs.append(config)
+            if config["engine"] == "turbo":
+                for i in range(config["count"]):
+                    _png(folder / f"{i:04d}.png", *drawn)
+            elif config["engine"] == "rife":
+                for i in range(config["count"]):
+                    _png(folder / f"{i:04d}.png", *config["output"])
+        with patch("moviemaker.ai_movie.run_process", side_effect=fake):
+            poster = generate(req, self.out, lambda: None, lambda *_: None)
+        by_engine = {c["engine"]: c for c in configs}
+        self.assertTrue(by_engine["turbo"]["drawn_size"])
+        self.assertEqual(tuple(by_engine["rife"]["size"]), drawn)
+        self.assertEqual(tuple(by_engine["rife"]["output"]), size)
+        self.assertEqual((poster.width, poster.height), size)
+
+    def test_other_engines_keep_interpolating_at_output_size(self):
+        req = Request("海", None, 1, 24, self.out, size=(640, 360), engine="wan")
+        configs = []
+        def fake(args, folder, check, stage, config=None):
+            if config is None:
+                return run_process(args, folder, check, stage)
+            configs.append(config)
+            if config["engine"] in ("wan", "rife"):
+                for i in range(config["count"]):
+                    _png(folder / f"{i:04d}.png", 640, 360)
+        with patch("moviemaker.ai_movie.run_process", side_effect=fake):
+            generate(req, self.out, lambda: None, lambda *_: None)
+        by_engine = {c["engine"]: c for c in configs}
+        self.assertNotIn("drawn_size", by_engine["wan"])
+        self.assertEqual(tuple(by_engine["rife"]["size"]), (640, 360))
+        self.assertNotIn("output", by_engine["rife"])
+        self.assertFalse(by_engine["rife_check"].get("optional"))
+
+    def test_turbo_blends_when_rife_cannot_be_downloaded(self):
+        """補間モデルが手元に無く取得もできないとき、SD-Turbo は絵の重ね合わせで作り、その旨を 1 回知らせる。"""
+        w, h = 64, 64
+        req = Request("海", None, 1, 24, self.out, size=(w, h), engine="turbo")
+        configs, commands, stages = [], [], []
+        def fake(args, folder, check, stage, config=None):
+            if config is None:
+                commands.append(args)
+                return run_process(args, folder, check, stage)
+            configs.append(config)
+            if config["engine"] == "rife_check":
+                self.assertTrue(config["optional"])
+                stage("rife_missing", "")  # worker が「取得できない」と知らせる
+            elif config["engine"] == "turbo":
+                for i in range(config["count"]):
+                    _png(folder / f"{i:04d}.png", w, h, 200 if i % 2 else 40)
+        with patch("moviemaker.ai_movie.run_process", side_effect=fake):
+            poster = generate(req, self.out, lambda: None, lambda *a: stages.append(a))
+        self.assertEqual([c["engine"] for c in configs], ["rife_check", "turbo"])
+        self.assertFalse(configs[1].get("drawn_size"), "補間を通らないときは、出力の寸法で受け取る")
+        self.assertEqual((poster.width, poster.height), (w, h))
+        notices = [detail for title, detail in stages if "補間モデル" in str(detail) and "重ね合わせ" in str(detail)]
+        self.assertEqual(len(notices), 1, stages)
+        self.assertIn("約 19 MB", notices[0])
+        self.assertNotIn("rife_missing", [title for title, _ in stages])
+        vf = commands[0][commands[0].index("-vf") + 1]
+        self.assertIn("framerate=fps=24", vf)
+        raw = subprocess.run([find_ffmpeg(), "-v", "error", "-i", self.out, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             check=True, capture_output=True).stdout
+        self.assertEqual(len(raw), 24 * w * h * 3)
+        info = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", self.out],
+                              capture_output=True, encoding="utf-8", errors="replace").stderr
+        self.assertRegex(info, r"yuv420p\(tv, bt709[,)]")
+
+    def test_turbo_with_rife_does_not_mention_blending(self):
+        req = Request("海", None, 1, 24, self.out, size=(64, 64), engine="turbo")
+        commands, stages = [], []
+        def fake(args, folder, check, stage, config=None):
+            if config is None:
+                commands.append(args)
+                return run_process(args, folder, check, stage)
+            if config["engine"] in ("turbo", "rife"):
+                for i in range(config["count"]):
+                    _png(folder / f"{i:04d}.png", 64, 64)
+        with patch("moviemaker.ai_movie.run_process", side_effect=fake):
+            generate(req, self.out, lambda: None, lambda *a: stages.append(a))
+        self.assertFalse([s for s in stages if "重ね合わせ" in str(s[1])])
+        self.assertNotIn("framerate=", commands[0][commands[0].index("-vf") + 1])
 
 
 if __name__ == "__main__":

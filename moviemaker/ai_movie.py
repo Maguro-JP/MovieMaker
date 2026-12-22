@@ -114,6 +114,10 @@ def turbo_size_text(size, draft):
     return f"作画 {drawn[0]}×{drawn[1]} → 出力 {output[0]}×{output[1]}{change}"
 
 
+RIFE_FALLBACK = ("補間モデル（RIFE 4.22 Lite、約 19 MB）を取得できないため、今回はコマの間を前後の絵の重ね合わせでつなぎます。"
+                 "インターネットにつながる所で作ると、補間でつなぎます。")
+
+
 def needs_interpolation(req, count, context):
     """本生成のコマを RIFE で目標の fps まで補間するかどうか。"""
     return (not context and req.engine in ("turbo", "wan22", "ltx", "vace", "wan", "vace_cpu")
@@ -227,17 +231,30 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             config["reference"] = str(Path(req.reference).resolve())
         stage("AI", "生成環境を起動しています。初回はモデルを取得します。")
         worker = Path(__file__).with_name("generate_ai.py")
+        blend = False
         def notify(title, detail):
+            nonlocal blend
             if title == "preview":
                 if preview:
                     preview(str(folder / f"{detail:04d}.png"))
+            elif title == "rife_missing":
+                blend = True
             else:
                 stage(title, detail)
-        if needs_interpolation(req, count, context):
+        interpolate = needs_interpolation(req, count, context)
+        if interpolate:
             # 補間モデルが取れないと、長い本生成のあとで失敗して生成済みのコマを失う。先に確かめる。
             check()
             run_process([ai_python(), "-u", str(worker)], folder, check, notify,
-                        dict(engine="rife_check", folder=tmp))
+                        dict(engine="rife_check", folder=tmp, optional=req.engine == "turbo"))
+            if blend:
+                # SD-Turbo は補間が無くても動画にできる。作れなくなるより、前後の絵の重ね合わせでつなぐ。
+                interpolate = False
+                stage("補間", RIFE_FALLBACK)
+        # 補間の時間は画素数に比例する。SD-Turbo は作画の寸法のまま補間し、そのあと出力の寸法へ拡大する。
+        drawn = turbo_size(req.size, req.density == 1) if interpolate and req.engine == "turbo" else None
+        if drawn:
+            config["drawn_size"] = True
         if req.engine == "vace_cpu":
             for phase in ("encode", "render"):
                 check()
@@ -249,7 +266,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
             raise RuntimeError("生成した画像が不足しています。")
         input_rate = f"{count if context or drawings or portrait else count-1}/{req.seconds}"
-        if needs_interpolation(req, count, context):
+        if interpolate:
             target = req.fps * req.seconds
             source = folder/"native"
             source.mkdir()
@@ -259,8 +276,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 frame = folder / f"{i:04d}.png"
                 paths.append(str(frame.rename(source/frame.name)))
             stage("RIFE", f"モデル生成 {count-1} 枚＋終点 → {req.fps} fps・{target} 枚")
+            sizes = dict(size=drawn, output=req.size) if drawn else dict(size=req.size)
             run_process([ai_python(), "-u", str(worker)], folder, check, notify,
-                        dict(engine="rife",folder=tmp,drawings=paths,size=req.size,count=target,video=True))
+                        dict(engine="rife",folder=tmp,drawings=paths,count=target,video=True,**sizes))
             if not all((folder/f"{i:04d}.png").is_file() for i in range(target)):
                 raise RuntimeError("補間した動画のフレームが不足しています。")
             count, input_rate = target, str(req.fps)
@@ -274,6 +292,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         frames = req.fps * req.seconds
         # FFmpeg の framerate フィルターは前後の絵を重ね合わせて二重像を作るため、fps で枚数だけを合わせる。
         vf = f"fps={req.fps},tpad=stop_mode=clone:stop_duration=1"
+        if blend:
+            # 補間モデルが無いときだけ、コマの間を重ね合わせで埋める。
+            vf = f"framerate=fps={req.fps}:flags=0,tpad=stop_mode=clone:stop_duration=1"
         # 無指定だと BT.601 で YUV に変換され、HD を BT.709 と見なす再生ソフトで色がずれる。先に 1 度だけ BT.709 で変換する。
         vf = BT709_FILTER + "," + vf
         # Independent, constant-quantizer frames prevent a quality jump back to frame zero.

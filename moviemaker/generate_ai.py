@@ -432,7 +432,18 @@ def main(config):
         # 本生成の前に補間モデルを取得・照合し、失敗なら長い生成を始めない。
         from key_motion import model_path
         stage("RIFE", "補間モデルを確認しています。")
-        model_path()
+        missing = False
+        try:
+            model_path()
+        except Exception as exc:
+            if not is_network_error(exc):
+                raise
+            missing = True
+        if missing and config.get("optional"):
+            # 補間が無くても作れる方式は、止めずに親へ知らせる。親が作り方を切り替える。
+            stage("rife_missing", "")
+        elif missing:
+            raise ValueError(RIFE_UNAVAILABLE)
         return
     if config["engine"] == "rife":
         from key_motion import draw
@@ -482,7 +493,8 @@ def main(config):
         if config["engine"] == "ltx":
             if image.size != tuple(size):
                 raise ValueError("LTX の出力サイズが指定と一致しないため、拡縮せず停止しました。")
-        else:
+        elif not config.get("drawn_size"):
+            # drawn_size のときは、作画の寸法のまま補間へ渡す（出力の寸法への拡大は補間のあと）。
             image = image.resize(tuple(size), Image.Resampling.LANCZOS)
         if review and i < count-1:
             review.add(image, i)
@@ -500,6 +512,21 @@ _NETWORK_ERRORS = {"ConnectionError", "ConnectTimeout", "ReadTimeout", "Timeout"
                    "OfflineModeIsEnabled", "MaxRetryError", "NewConnectionError", "NameResolutionError"}
 
 
+RIFE_UNAVAILABLE = ("補間モデル（RIFE 4.22 Lite、約 19 MB）を取得できませんでした。"
+                    "インターネットにつながっているかを確かめてから、もう一度試してください。")
+
+
+def is_network_error(exc):
+    """モデルを取得できなかった（オフライン、配布元に届かない）失敗かどうか。原因の連鎖もたどる。"""
+    chain, seen = exc, set()
+    while chain is not None and id(chain) not in seen:
+        seen.add(id(chain))
+        if type(chain).__name__ in _NETWORK_ERRORS:
+            return True
+        chain = chain.__cause__ or chain.__context__
+    return False
+
+
 def friendly_error(exc):
     """よくある失敗を、利用者が次に何をすればよいか分かる日本語にする。当てはまらなければ None。"""
     name = type(exc).__name__
@@ -510,13 +537,9 @@ def friendly_error(exc):
     if isinstance(exc, OSError) and getattr(exc, "errno", None) == 28:
         return ("ディスクの空きが足りず、モデルや動画を保存できませんでした。"
                 "不要なファイルを消して空きを作ってから、もう一度試してください。")
-    chain, seen = exc, set()
-    while chain is not None and id(chain) not in seen:
-        seen.add(id(chain))
-        if type(chain).__name__ in _NETWORK_ERRORS:
-            return ("モデルをダウンロードできませんでした。インターネットにつながっているかを確かめてから、"
-                    "もう一度試してください。初回はモデルの取得に数 GB の通信が必要です。")
-        chain = chain.__cause__ or chain.__context__
+    if is_network_error(exc):
+        return ("モデルをダウンロードできませんでした。インターネットにつながっているかを確かめてから、"
+                "もう一度試してください。初回はモデルの取得に数 GB の通信が必要です。")
     return None
 
 
