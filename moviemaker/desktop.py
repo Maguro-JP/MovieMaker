@@ -988,7 +988,7 @@ class Editor(QMainWindow):
 
     def chat_command(self, raw):
         from .chat import normalized
-        from .chat_commands import edit_reading, has_edit_word, LOOSE_EDIT_NOTICE, NEW_VIDEO_NOTICE
+        from .chat_commands import edit_reading, has_edit_word, without_generate_mark, LOOSE_EDIT_NOTICE, NEW_VIDEO_NOTICE
         t = normalized(raw)
         if self._instruction_job:
             if t in ("停止","中止","止めて"):
@@ -1021,8 +1021,9 @@ class Editor(QMainWindow):
         notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and has_edit_word(t) else ""
         if not edit and mode=="wan" and not t.startswith(("再生成","別案","作り直し")):
             from .chat_video import output_fps, video_prompt
-            seconds, prompt = video_prompt(raw, 5)
-            self.start_instruction(Request(prompt,None,seconds,output_fps(raw,self._video_fps()),save_suggestion(self._settings),
+            content = without_generate_mark(raw)
+            seconds, prompt = video_prompt(content, 5)
+            self.start_instruction(Request(prompt,None,seconds,output_fps(content,self._video_fps()),save_suggestion(self._settings),
                                            size=(640,360),engine="wan",model_path=model_path,
                                            model_profile=self._model_profile(mode, model_path),
                                            stabilize=self.stabilize.isChecked()))
@@ -1031,10 +1032,11 @@ class Editor(QMainWindow):
         remake = (t.startswith(("再生成","別案","作り直し")) and not self.artwork
                   and hasattr(self,"last_request") and not self.last_request.reference)
         if not edit and not remake and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
+            content = without_generate_mark(raw)
             if not self.artwork:
                 self.choose_art()
             if self.artwork:
-                return self.create_from_art(raw) or notice
+                return self.create_from_art(content) or notice
             return "資料絵を選んでから送信してください。"
         if t.startswith(("再生成","別案","作り直し")):
             from dataclasses import replace
