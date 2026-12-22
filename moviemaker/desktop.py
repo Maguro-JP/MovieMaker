@@ -192,6 +192,26 @@ _MANAGED_VIDEO_PROFILES = {
 }
 
 
+def _downloaded_video_folder(engine):
+    """取得の画面でそろえた公式モデルの保存先。無い、または足りないときは空文字。
+
+    空文字なら、ワーカーはこれまでどおり Hub の ID で読み込む。環境変数で
+    モデルのフォルダーを指定しているときは、その指定を優先する。
+    """
+    from importlib import import_module
+    from .local_video import ENV_KEYS
+    name = {"wan": "wan21", "ltx": "ltx", "wan22": "wan22", "vace": "vace"}.get(engine)
+    if name is None or os.environ.get(ENV_KEYS[engine]):
+        return ""
+    store = import_module(f"{__package__}.{name}_model_store")
+    try:
+        root = store.snapshot_root()
+        store.require_complete(root)
+    except (OSError, RuntimeError):
+        return ""
+    return str(root)
+
+
 class Editor(QMainWindow):
     _LAYOUT_KEY = "workspace/docks-v1"
     _LAYOUT_VERSION = 1
@@ -841,11 +861,15 @@ class Editor(QMainWindow):
 
     def _model_profile(self, engine, path):
         profile, setting = _MANAGED_VIDEO_PROFILES.get(engine, ("", None))
+        if path and self.video_mode.currentData() == engine:
+            return profile  # 最初からある項目にパスが付くのは、取得済みの保存先を使うときだけ。
         return profile if setting and path in self._settings.value(setting, [], type=list) else ""
 
     def video_backend(self):
         mode = self.video_mode.currentData()
-        return self.video_folders.get(mode,(mode,""))
+        if mode in self.video_folders:
+            return self.video_folders[mode]
+        return mode, _downloaded_video_folder(mode)
 
     def choose_art(self):
         if self._instruction_job:

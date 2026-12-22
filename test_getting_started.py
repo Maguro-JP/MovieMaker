@@ -43,6 +43,15 @@ class GettingStartedTest(unittest.TestCase):
         self.assertTrue(plain.download.isEnabled())
         self.assertIn("アプリ内で取得できます", plain.entries.currentItem().text())
 
+    def test_usage_names_the_mode_that_accepts_text_only(self):
+        from moviemaker.desktop import Editor
+        with tempfile.TemporaryDirectory() as root:
+            editor = Editor(QSettings(str(Path(root) / "s.ini"), QSettings.Format.IniFormat))
+            self.addCleanup(editor.deleteLater)
+            label = editor.video_mode.itemText(editor.video_mode.findData("wan"))
+        name = " / ".join(part.strip() for part in label.split("・")[0].split("/"))
+        self.assertIn(f"「生成モデル」で「{name}」を選び", getting_started.USAGE)
+
     def test_setup_script_is_shipped(self):
         self.assertTrue(getting_started.setup_script().is_file())
 
