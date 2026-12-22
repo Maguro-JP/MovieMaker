@@ -20,6 +20,13 @@ from .playback import Playback
 from .save_location import remember_video, save_suggestion, selected_mp4
 
 
+# 立ち絵の待機で、前の動画があり資料絵が無いときに、編集画面の「制作チャット」に「生成: 」の文が届いたときの案内。
+PORTRAIT_PICTURE_NOTICE = ("立ち絵の待機で新しい動画を作るときは、編集画面を閉じて、資料絵を選んでから、"
+                           "チャットに「生成: 」に続けて指示を送ってください。")
+# 資料絵を選ぶ窓を取り消したときの返事。入口のチャットと同じ言葉にする。
+NO_ARTWORK_NOTICE = "資料絵を選んでから送信してください。"
+
+
 def clock(ms):
     minutes, rest = divmod(round(ms), 60000)
     return f"{minutes:02d}:{rest / 1000:05.2f}"
@@ -305,17 +312,49 @@ class Studio(QDialog):
         """制作チャットに届いた「生成: 」の文で、新しい動画の作成を始める。
 
         作成は入口のチャットの役目なので、編集画面を閉じてから文を渡す。閉じると失われる編集があるときと、
-        入口が作成に進めないときは、閉じずに、次にすることを返す（保存の確認の窓を、頼まれていないのに出さないため）。"""
+        入口が作成に進めないとき・その文を断るときは、閉じずに、次にすることを返す（保存の確認の窓を、頼まれていないのに
+        出さないため。作成が始まらないのに、編集画面と、元に戻す操作の履歴だけが無くなるのを避けるため）。"""
         from .chat_commands import without_generate_mark, STUDIO_GENERATE_NOTICE, UNSAVED_EDIT_NOTICE
         owner = self.parent()
         engine = owner.video_backend()[0] if hasattr(owner, "video_backend") else ""
-        without_generate_mark(raw, engine)  # 印だけの文は、何を書けばよいかの案内になる
+        content = without_generate_mark(raw, engine)  # 印だけの文は、何を書けばよいかの案内になる
+        # 立ち絵の待機は、前の動画があって資料絵が無いと、入口が「生成: 」の文も編集画面に回す。
+        # 閉じて送り直しても同じ所に戻るので、先に資料絵を選ぶように伝える。
+        returns_here = engine == "portrait" and getattr(owner, "last_video", "") and not getattr(owner, "artwork", "")
+        notice = PORTRAIT_PICTURE_NOTICE if returns_here else STUDIO_GENERATE_NOTICE
         if self.movie != self.saved:
-            return UNSAVED_EDIT_NOTICE + STUDIO_GENERATE_NOTICE
+            return UNSAVED_EDIT_NOTICE + notice
         if not getattr(owner, "can_generate_from_studio", lambda: False)():
-            return STUDIO_GENERATE_NOTICE
+            return notice
+        self._require_entry_start(owner, engine, content, notice)
+        if self.movie != self.saved:  # 資料絵を選んでいる間に、編集画面で編集した
+            return UNSAVED_EDIT_NOTICE + notice
         self.reject()
         return owner.chat_command(raw)
+
+    def _require_entry_start(self, owner, engine, content, notice):
+        """入口のチャットが content で作成を始めることを、編集画面を閉じる前に確かめる。始めないときは、その理由で断る。
+
+        入口と同じ順（資料絵、秒数と fps、絵の内容）に、入口と同じ読み方で確かめ、同じ言葉で断る。
+        入口が始めると確かめられない生成モデルでは、閉じずに notice を返す。"""
+        from .chat_video import output_fps, request, require_picture, video_prompt
+        if engine == "wan":
+            prompt = video_prompt(content, 5)[1]
+            output_fps(content, owner._video_fps())
+            require_picture(prompt, engine, marked=True)
+            return
+        if engine not in ("wan22", "vace", "ltx"):
+            raise ValueError(notice)
+        if not owner.artwork:
+            # 窓の持ち主は制作チャットにする。入口の窓を持ち主にすると、選んでいる間も制作チャットから次の文を送れる。
+            chat = getattr(self, "chat_window", None)
+            front = chat if chat is not None and chat.isVisible() else self
+            path, _ = QFileDialog.getOpenFileName(front, "資料絵を選ぶ", filter="画像 (*.png *.webp *.jpg *.jpeg)")
+            if not path:
+                raise ValueError(NO_ARTWORK_NOTICE)
+            owner.artwork = path
+            owner.art_button.setText("資料絵  " + Path(path).name)
+        require_picture(request(owner.artwork, content, "", engine=engine, fps=owner._video_fps()).prompt, engine)
 
     def current(self):
         i = self.timeline.currentColumn()
