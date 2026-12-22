@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -574,8 +575,25 @@ class StoryTest(unittest.TestCase):
             self.assertEqual(other.edit.isEnabled(), other.output is not None)
             return other.output
         self.assertEqual(reopen(), self.folder/"作品-02.mp4")
-        # 書き出したあとに脚本を直して保存しても、その脚本の完成動画は見つかる
+        # 書き出した脚本は、前の版でも開ける形のままにする（知らない項目があると、前の版は開けない）
+        saved = json.loads(path.read_text(encoding="utf8"))
+        self.assertEqual(list(saved), ["story_version", "brief", "shots", "style", "cast", "mood", "engine", "seed",
+                                       "voice", "subtitles", "reference", "join", "canvas", "anchor"])
+        # 完成動画の名前が入った脚本も開ける。名前は使わず、内容が同じ写しの動画を出す
+        named = self.folder/"名前入り.story.json"
+        named.write_text(json.dumps({**saved, "output": "作品-01.mp4"}, ensure_ascii=False), encoding="utf8")
+        self.assertEqual(reopen(named), self.folder/"作品-02.mp4")
+        # 書き出したあとに脚本を直して保存したら、直す前の内容の動画を完成版として出さない
+        style = view.style.text()
         view.style.setText("水彩")
+        self.assertTrue(view.save())
+        self.assertIsNone(reopen())
+        # 直した脚本を書き出せば、その動画が完成版になる
+        edited = self.open_story(path)
+        self.export(edited)
+        self.assertEqual(reopen(), self.folder/"作品-03.mp4")
+        # 元の内容に戻して保存すれば、その内容で書き出した動画が完成版になる
+        view.style.setText(style)
         self.assertTrue(view.save())
         self.assertEqual(reopen(), self.folder/"作品-02.mp4")
         # 同じフォルダーにある別の脚本には、ほかの脚本の動画を出さない
@@ -583,7 +601,7 @@ class StoryTest(unittest.TestCase):
         replace(Story.load(path), brief="別の話").save(other)
         self.assertIsNone(reopen(other))
         # 動画が無くなっていれば、押せないままにする
-        for name in ("作品-01.mp4", "作品-02.mp4"):
+        for name in ("作品-01.mp4", "作品-02.mp4", "作品-03.mp4"):
             (self.folder/name).unlink()
         self.assertIsNone(reopen())
 

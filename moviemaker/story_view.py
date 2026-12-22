@@ -1104,7 +1104,7 @@ class StoryView(QDialog):
                 story = replace(story, shots=tuple(replace(s, source=str(self.path.parent/s.source))
                                                     if s.source else s for s in story.shots))
         try:
-            story.save(path, self.output.name if self.output and self.output.parent.resolve() == path.parent.resolve() else "")
+            story.save(path)
         except (OSError, ValueError) as exc:
             self.status.setText(str(exc))
             return False
@@ -1187,12 +1187,6 @@ class StoryView(QDialog):
         def finish(path):
             if not single:
                 self.set_output(path)
-                try:
-                    # 開き直したときに見つけられるよう、完成動画の名前を脚本に残す。
-                    story.save(self.path, path.name)
-                except OSError as exc:
-                    self.status.setText(f"書き出しましたが、脚本に完成動画の名前を記録できませんでした。{exc}  {path}")
-                    return
             self.status.setText(f"書き出しました。顔・衣装・動作をご確認ください。  {path}")
         self.run(lambda job: produce(story, folder, job.check, job.message.emit, row, job.board), finish)
 

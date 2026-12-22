@@ -82,11 +82,10 @@ class Story:
             raise ValueError(f"場面 {'、'.join(over)} が長すぎます。{ENGINES[self.engine]} の場面は {limit} 秒までです。"
                              "長さを短くするか、場面を分けてください。")
 
-    def save(self, path, output=""):
-        """output は、この脚本から作った最新の完成動画のファイル名（同じフォルダー）。"""
+    def save(self, path):
+        # 項目を足すと、前の版はその脚本を開けない。完成動画は、書き出したときの写しから探す（finished_movie）
         self.validate()
-        record = {"output": output} if output else {}
-        data = json.dumps({"story_version": 1, **record, **asdict(self)}, ensure_ascii=False, indent=2)
+        data = json.dumps({"story_version": 1, **asdict(self)}, ensure_ascii=False, indent=2)
         atomic_output(path, lambda p: Path(p).write_text(data, encoding="utf8"), ".json")
 
     @classmethod
@@ -94,7 +93,7 @@ class Story:
         data = json.loads(Path(path).read_text(encoding="utf8"))
         if not isinstance(data, dict) or data.pop("story_version", None) != 1:
             raise ValueError("脚本ファイルを選んでください。")
-        data.pop("output", None)  # 完成動画の記録は finished_movie() が読む
+        data.pop("output", None)  # 完成動画の名前が入った脚本も開く。名前は使わない
         data["shots"] = tuple(Shot(**item) for item in data["shots"])
         story = cls(**data)
         story.validate()
@@ -498,17 +497,17 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
 
 
 def finished_movie(path, story):
-    """脚本 path から作った最新の完成動画。編集用の .movie.json と揃っている物だけを返す。"""
+    """脚本 path の今の内容から作った最新の完成動画。編集用の .movie.json と揃っている物だけを返す。
+
+    書き出したあとに直した脚本には、直す前の内容の動画を完成版として出さない。
+    """
     path = Path(path)
     def ready(video):
         return video.is_file() and video.with_suffix(".movie.json").is_file()
-    name = json.loads(path.read_text(encoding="utf8")).get("output")
-    if isinstance(name, str) and name and Path(name).name == name and ready(path.parent/name):
-        return path.parent/name
     video = path.with_suffix("").with_suffix(".mp4")
     if ready(video):
         return video
-    # 記録の無い脚本は、書き出したときの写し（作品-NN.story.json）が同じ内容の動画を探す。
+    # 書き出したときの写し（作品-NN.story.json）が、今の脚本と同じ内容の動画を探す。
     found = []
     for copy in path.parent.glob("作品-*.story.json"):
         video = copy.with_suffix("").with_suffix(".mp4")
