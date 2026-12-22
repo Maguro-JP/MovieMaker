@@ -11,11 +11,13 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from . import chat_worker
 from .ai_movie import turbo_size_text
 from .cutting import JOINS, SIZES, Movie
 from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
+from .video_model_store import format_size
 from .story import (CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, direction, duration, finished_movie, produce,
                     scene_limit, visual_path, write_plan)
 
@@ -201,7 +203,7 @@ class StoryView(QDialog):
         main.addWidget(self.engine_info)
         footer = QHBoxLayout()
         root.addLayout(footer)
-        self.status = QLabel("AI 脚本の初回は約 1.2 GB を取得します。手動で場面を追加することもできます。")
+        self.status = QLabel(f"AI 脚本の初回は約 {format_size(chat_worker.DEFAULT_BYTES)} を取得します。手動で場面を追加することもできます。")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         footer.addWidget(self.status, 1)
