@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import os
+import time
 
 REPO = "square-zero-labs/rife-onnx"
 REVISION = "3e37ca8a1cece12c13111d66533f11d569d231a7"
@@ -9,36 +10,54 @@ CHECKSUM = "a87479275b07bd529fcfcd3b7229f4b0504e1ea8b56b68698c00e44e82b56e1b"
 FILE = "rife422lite_fp32.onnx"
 # 配布元に届くかを確かめる時間の上限（秒）。届かない PC で、作画の前に長く待たせないための値。
 PROBE_SECONDS = 5
+# 配布元が一時的な不調（500 番台）を返したときに、問い合わせ直すまで待つ時間（秒）。
+RETRY_PAUSE = 1
 
 
-def reach_source():
-    """配布元に届くかを、時間を区切って 1 回だけ確かめる。届かなければ ConnectionError を出す。
+def download_seconds():
+    """取得の部品が、配布元の最初の返事を待つ上限（秒）。設定（HF_HUB_ETAG_TIMEOUT）があれば、それに従う。"""
+    try:
+        from huggingface_hub import constants
+        return constants.HF_HUB_ETAG_TIMEOUT
+    except (ImportError, AttributeError):
+        return 10
+
+
+def reach_source(seconds=PROBE_SECONDS):
+    """配布元に届くかを、時間を区切って確かめる。届かなければ ConnectionError を出す。
 
     取得の部品は、届かない配布元に 20 秒あまり問い合わせを繰り返す。先に届くことを確かめておけば、
     届かない PC では短く切り上げられ、遅いが届く回線での取得は途中で打ち切らずに済む。
+    問い合わせは 1 回。配布元の一時的な不調（500 番台）のときだけ、少し待ってもう 1 回問い合わせる。
     """
     try:
         from huggingface_hub import get_session, hf_hub_url
     except ImportError:
         return  # 問い合わせの部品が無い版では、取得の部品の判断に任せる
     import threading
-    answer = []
-    def ask():
+    def ask(answer):
         try:
             answer.append(get_session().head(hf_hub_url(REPO, FILE, revision=REVISION),
-                                             timeout=PROBE_SECONDS).status_code)
+                                             timeout=seconds).status_code)
         except Exception as exc:
             answer.append(exc)
-    # 名前を引く処理は timeout で切れないことがあるため、別のスレッドで問い合わせ、待つ時間をこちらで区切る。
-    asker = threading.Thread(target=ask, daemon=True)
-    asker.start()
-    asker.join(PROBE_SECONDS)
-    result = answer[0] if answer else None
-    if result is None or isinstance(result, OSError) or (isinstance(result, int) and result >= 500):
+    for last in (False, True):
+        answer = []
+        # 名前を引く処理は timeout で切れないことがあるため、別のスレッドで問い合わせ、待つ時間をこちらで区切る。
+        asker = threading.Thread(target=ask, args=(answer,), daemon=True)
+        asker.start()
+        asker.join(seconds)
+        result = answer[0] if answer else None
+        busy = isinstance(result, int) and result >= 500
+        if last or not busy:
+            break
+        time.sleep(RETRY_PAUSE)
+    if result is None or isinstance(result, OSError) or busy:
         raise ConnectionError("補間モデルの配布元に届きません。") from (result if isinstance(result, OSError) else None)
 
 
-def model_path():
+def model_path(patient=False):
+    """補間モデルの場所。patient は、取得できないと作成が止まる呼び方で、取得の部品と同じ長さまで返事を待つ。"""
     path = os.getenv("MOVIEMAKER_RIFE")
     if not path:
         from huggingface_hub import hf_hub_download
@@ -46,7 +65,7 @@ def model_path():
             # 取得済みの物があれば、配布元に問い合わせずに使う。
             path = hf_hub_download(REPO, FILE, revision=REVISION, local_files_only=True)
         except Exception:
-            reach_source()
+            reach_source(download_seconds() if patient else PROBE_SECONDS)
             path = hf_hub_download(REPO, FILE, revision=REVISION)
     if hashlib.sha256(Path(path).read_bytes()).hexdigest() != CHECKSUM:
         raise ValueError("RIFE 4.22 Lite のモデルが一致しません。")

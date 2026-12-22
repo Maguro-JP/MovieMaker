@@ -481,6 +481,10 @@ def visual_path(story, shot, folder):
 
 
 BLENDED = "-blend"
+# 重ね合わせで作った場面を使うときの知らせ。あとで作画からやり直すことを、先に伝えておく。
+BLEND_REUSED = "重ね合わせで作った映像を再利用します。補間モデルを使えるようになると、補間で作り直します。"
+# 重ね合わせで作った場面を作り直す前の知らせ。字幕や音楽だけを変えた仕上げ直しでも、作画が始まる理由を伝える。
+BLEND_REMAKE = "補間モデルを使えるようになったため、重ね合わせで作った場面を、補間で作り直します。"
 
 
 def blended_path(path):
@@ -515,9 +519,11 @@ def visual(story, shot, folder, check, progress):
         reference = str(ref.resolve())
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
-    if path.stem.endswith(BLENDED) and interpolation_ready(check, progress):
+    remaking = path.stem.endswith(BLENDED) and interpolation_ready(check, progress)
+    if remaking:
         # 重ね合わせで作った場面は、補間モデルを使えるようになったら作り直す。使えない間は、そのまま使う。
         path = path.with_name(path.stem[:-len(BLENDED)] + path.suffix)
+        progress(BLEND_REMAKE)
     if not path.exists():
         req = Request(visual_prompt(story, shot), None, shot.seconds, 24, str(path),
                       size=CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan", "vace", "vace_cpu") else "turbo",
@@ -527,6 +533,10 @@ def visual(story, shot, folder, check, progress):
         def note(name, detail):
             if detail in BLEND_NOTICES:
                 blended.append(detail)
+            if remaking and detail == RIFE_CHECKING:
+                # 確認は済んでいる。同じ確認の文の代わりに、作り直す理由を、作画が始まるまで出しておく。
+                progress(BLEND_REMAKE)
+                return
             progress(f"{name}  {detail}")
         def build(tmp):
             generate(req, tmp, check, note)
@@ -539,6 +549,8 @@ def visual(story, shot, folder, check, progress):
         atomic_output(path, build, ".mp4", publish=publish)
         if blended:
             path = blended_path(path)
+    elif path.stem.endswith(BLENDED):
+        progress(BLEND_REUSED)
     else:
         progress("作成済みの映像を再利用します")
     return path

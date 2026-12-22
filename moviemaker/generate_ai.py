@@ -647,7 +647,8 @@ def main(config):
         stage("RIFE", "補間モデルを確認しています。")
         missing = False
         try:
-            model_path()
+            # 補間が無いと作成が止まる方式は、遅い回線でも取得できるように、返事を長く待つ。
+            model_path(patient=not config.get("optional"))
         except Exception as exc:
             if not is_network_error(exc):
                 raise
