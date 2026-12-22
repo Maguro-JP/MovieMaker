@@ -582,7 +582,7 @@ class Studio(QDialog):
         paths, _ = QFileDialog.getOpenFileNames(self, "素材を追加", filter="素材 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.png *.jpg *.jpeg *.webp)")
         self.add_paths(paths)
 
-    def add_paths(self, paths):
+    def add_paths(self, paths, *, initial=False):
         try:
             clips = tuple(probe(path) for path in paths)
             movie = self.movie
@@ -590,6 +590,10 @@ class Studio(QDialog):
                 movie = replace(movie,size=clips[0].source_size or movie.size,
                                 fps=clips[0].source_fps or movie.fps)
             self.commit(replace(movie, clips=movie.clips + clips), len(movie.clips))
+            if initial:  # 開いた直後の状態を保存済みの基準にし、未保存の確認を出さない
+                self.saved = self.movie
+                self.undo_stack.clear()
+                self.update_labels()
         except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             QMessageBox.warning(self, "素材を追加できません", str(exc))
 

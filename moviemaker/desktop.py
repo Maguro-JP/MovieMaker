@@ -1056,7 +1056,7 @@ class Editor(QMainWindow):
         from .studio import Studio
         dialog = Studio(self._settings, self)
         if paths:
-            dialog.add_paths(paths)
+            dialog.add_paths(paths, initial=True)
         if chat:
             QTimer.singleShot(0,lambda:dialog.open_chat(command))
         dialog.exec()
