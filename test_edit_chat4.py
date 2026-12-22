@@ -202,6 +202,13 @@ class ComparedNumberTests(StudioCase):
                 self.unread(text)
         self.assertEqual(self.sent("2番はそのまま明るくして"),{2:BRIGHTER})
 
+    def test_all_clips_except_the_ones_left_alone_changes_nothing(self):
+        """「全部」と、変えない番号を並べた文は、全部に掛けると、そのままと書いたクリップまで変わる。"""
+        for text in ("全部暗すぎるので明るくして、3番はそのまま","全部明るくして、3番はそのままで","3番はそのまま、全部明るくして"):
+            with self.subTest(text):
+                self.unread(text)
+        self.assertEqual(self.sent("全部明るくして"),{1:BRIGHTER,2:BRIGHTER,3:BRIGHTER})
+
     def test_number_with_a_request_that_cannot_be_read_still_stops_the_whole_sentence(self):
         for text in ("1番を明るくして2番を踊らせて","1番を明るくして、2番はそのまま、3番は踊らせて"):
             with self.subTest(text), self.assertRaisesRegex(ValueError,"への指示を読み取れなかったため、何も変更していません。"):

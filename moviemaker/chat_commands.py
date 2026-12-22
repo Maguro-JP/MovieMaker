@@ -402,6 +402,8 @@ def _edit_clips(movie, row, text):
     rows = list(re.finditer(_ROW,command))
     if not all_clips and len(rows) == 1 and _LEFT_ALONE.match(command,rows[0].end()):
         raise ValueError("変更できませんでした。変えないクリップの番号だけが書かれています。変えるクリップの番号も書いてください。")
+    if all_clips and any(_LEFT_ALONE.match(command+"。。",row.end()) for row in rows):
+        raise ValueError("変更できませんでした。「全部」と、変えないクリップの番号が両方書かれています。変えるクリップの番号を書いてください。")
     numbered = None if all_clips or len(rows) < 2 else _numbered(text)
     if numbered and re.search(_RANGE,command):
         raise ValueError("秒の範囲の指定と、番号ごとの指示は、1 つずつ送ってください。何も変更していません。")
