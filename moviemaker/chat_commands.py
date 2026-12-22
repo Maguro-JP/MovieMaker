@@ -82,6 +82,11 @@ _NAMED_CAPTION = re.compile('(?:「([^」]*)」|"([^"]*)")(?:(?:の|という)(?
 # 番号を並べるつなぎ（1番と2番、1番、3番）と、番号の範囲のつなぎ（1番から3番）
 _ROW_LIST = re.compile("(?:と|、|,|・|や|も|および|及び)*")
 _ROW_SPAN = re.compile("から|〜|~|～|-")
+# 比べる相手として書いた番号（2番より、2番と同じくらい）に続く語。その番号は、頼みの対象ではない。
+_COMPARED = "(?:より|と同じ|と一緒|みたい|のよう|くらい|ぐらい|に合わせ)"
+# 変えないと書いた番号（2番はそのまま、2番はいい感じ）に続く語。その番号には、何も掛けない。
+_KEPT = re.compile("(?:は|も|が|だけ)*(?:今のまま|このまま|そのまま|いい感じ|ちょうどいい|大丈夫|問題ない|OK|ok|いい|良い)"
+                   "(?:です|だ|で)?(?:いい|OK|大丈夫)?(?:です)?[よね]?[、。,!]*")
 _RANGE = r"(\d+(?:\.\d+)?)(?:秒目?)?(?:から|〜|~|～|-)(\d+(?:\.\d+)?)秒目?"
 
 
@@ -242,27 +247,34 @@ def _numbered(text):
 
     番号が 1 つ以下の文は None。番号を並べただけの所（1番と2番を、1番から3番を）は、あとに続く頼みを分け合う。
     頼みが無いまま終わる番号（…2番も）は、前の番号と同じ頼みにする。
+    比べる相手の番号（1番を2番より明るく）と、変えないと書いた番号（2番はそのまま）は、頼みの対象から外す。
     """
     text = "".join(part if i%2 else _ordinals(part) for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',text)))
-    marks = [m for m in re.finditer('「[^」]*」|"[^"]*"|'+_ROW,text) if m.group(1)]
+    marks = [m for m in re.finditer('「[^」]*」|"[^"]*"|'+_ROW,text)
+             if m.group(1) and not re.match("目?"+_COMPARED,text[m.end():m.end()+6])]
     if len(marks) < 2:
-        return None
+        # 残った番号が 1 つなら、文の全部をその番号への頼みとして読む。
+        return (int(marks[0].group(1))-1,[(int(marks[0].group(1))-1,text)]) if marks else None
     ends = [m.start() for m in marks[1:]]+[len(text)]
     rows = [int(m.group(1))-1 for m in marks]
     # 最初の番号の前に書いた語（まず、）は、最初の頼みに付ける。
     asks = [text[0 if i == 0 else m.start():end] for i,(m,end) in enumerate(zip(marks,ends))]
     rest = [text[m.end():end].removeprefix("目") for m,end in zip(marks,ends)]
     # 自分の頼みを持つ番号。持たない番号は、あとに続く頼みを使い、あとに無ければ前の頼みを使う。
-    own = [i for i,words in enumerate(rest) if not _ROW_LIST.fullmatch(words) and not _ROW_SPAN.fullmatch(words)]
+    kept = [bool(_KEPT.fullmatch(words)) for words in rest]
+    own = [i for i,words in enumerate(rest)
+           if not kept[i] and not _ROW_LIST.fullmatch(words) and not _ROW_SPAN.fullmatch(words)]
     if not own:
         return None
     plan = []
     for i,row in enumerate(rows):
+        if kept[i]:
+            continue
         ask = asks[next((j for j in own if j >= i),own[-1])]
         plan.append((row,ask))
         if i+1 < len(rows) and _ROW_SPAN.fullmatch(rest[i]):
             plan += [(between,ask) for between in range(min(row,rows[i+1])+1,max(row,rows[i+1]))]
-    return rows[0],plan
+    return plan[0][0],plan
 
 
 def _edit_numbered(movie, first, plan):
@@ -734,8 +746,6 @@ _CONTEXT_END = re.compile("(?:くて|たら|けど|けれど|のに|ても)[、,
 _ROW_NAME = r"\d+(?:番目?|本目|カット目|つ目|個目)"
 _ALL_CLIPS = "全部|全体|すべて|全クリップ"
 _REASON_TARGET = re.compile("(?:"+_ROW_NAME+"(?:(?:と|や|・|から|〜|~|～|-)"+_ROW_NAME+")*|"+_ALL_CLIPS+")")
-# 比べる相手として書いた番号（2番より、2番と同じくらい）に続く語。その番号は、頼みの対象ではない。
-_COMPARED = "(?:より|と同じ|と一緒|みたい|のよう|くらい|ぐらい|に合わせ)"
 _OWN_TARGET = re.compile(_ROW_NAME+"(?!目|"+_COMPARED+")|"+_ALL_CLIPS)
 # できるかを聞く形の頼み（明るくできますか、暗くしてもらうことってできますか）の、聞く部分。
 _CAN_YOU = re.compile("(?:(?:もらう|いただく|頂く|くれる)?こと(?:って|は|が|も)?)?"

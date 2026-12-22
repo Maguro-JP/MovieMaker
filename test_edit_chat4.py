@@ -133,5 +133,33 @@ class ReasonTargetTests(StudioCase):
                 self.unread(text)
 
 
+class ComparedNumberTests(StudioCase):
+    def test_number_written_to_compare_with_or_to_leave_alone_is_not_a_target(self):
+        for text,expected in (
+                ("1番を明るくして、2番はそのまま",{1:BRIGHTER}),
+                ("1番を2番より明るく",{1:BRIGHTER}),
+                ("1番を2番と同じくらい暗く",{1:DARKER}),
+                ("1番を明るく。2番はいい感じ",{1:BRIGHTER}),
+                ("2番はそのままで、3番を明るくして",{3:BRIGHTER}),
+                ("3番を2番より暗くして",{3:DARKER}),
+                ("2番より3番を明るく",{3:BRIGHTER}),
+                ("2番を1番みたいに明るく",{2:BRIGHTER}),
+                ("1番を明るくして、2番はそのまま、3番は暗く",{1:BRIGHTER,3:DARKER}),
+                ("1番が暗すぎるので2番と同じくらい明るくして",{1:BRIGHTER}),
+                ("2番が暗すぎるので1番より明るくして",{2:BRIGHTER})):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),expected)
+                self.assertEqual(self.studio.timeline.currentColumn()+1,min(expected))
+
+    def test_number_with_a_request_that_cannot_be_read_still_stops_the_whole_sentence(self):
+        for text in ("1番を明るくして2番を踊らせて","1番を明るくして、2番はそのまま、3番は踊らせて"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"への指示を読み取れなかったため、何も変更していません。"):
+                self.sent(text)
+            self.assertEqual(self.studio.movie.clips,self.clips)
+        for text in ("1番を2番の後ろに","2番はそのまま","1番より2番より"):
+            with self.subTest(text):
+                self.unread(text)
+
+
 if __name__ == "__main__":
     unittest.main()
