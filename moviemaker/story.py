@@ -80,9 +80,11 @@ class Story:
             raise ValueError(f"場面 {'、'.join(over)} が長すぎます。{ENGINES[self.engine]} の場面は {limit} 秒までです。"
                              "長さを短くするか、場面を分けてください。")
 
-    def save(self, path):
+    def save(self, path, output=""):
+        """output は、この脚本から作った最新の完成動画のファイル名（同じフォルダー）。"""
         self.validate()
-        data = json.dumps({"story_version": 1, **asdict(self)}, ensure_ascii=False, indent=2)
+        record = {"output": output} if output else {}
+        data = json.dumps({"story_version": 1, **record, **asdict(self)}, ensure_ascii=False, indent=2)
         atomic_output(path, lambda p: Path(p).write_text(data, encoding="utf8"), ".json")
 
     @classmethod
@@ -90,6 +92,7 @@ class Story:
         data = json.loads(Path(path).read_text(encoding="utf8"))
         if not isinstance(data, dict) or data.pop("story_version", None) != 1:
             raise ValueError("脚本ファイルを選んでください。")
+        data.pop("output", None)  # 完成動画の記録は finished_movie() が読む
         data["shots"] = tuple(Shot(**item) for item in data["shots"])
         story = cls(**data)
         story.validate()
@@ -336,12 +339,36 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     while any((folder/f"作品-{number:02d}{ext}").exists() for ext in (".movie.json",".mp4",".story.json")):
         number += 1
     stem = folder/f"作品-{number:02d}"
-    story.save(str(stem)+".story.json")
-    movie.save(str(stem)+".movie.json")
     from .cutting import render
     output = stem.with_suffix(".mp4")
     render(movie, output, progress, lambda: check() or False)
+    # 中止や失敗で動画の無い json を残さないよう、動画が確定してから書く。
+    movie.save(str(stem)+".movie.json")
+    story.save(str(stem)+".story.json")
     return output
+
+
+def finished_movie(path, story):
+    """脚本 path から作った最新の完成動画。編集用の .movie.json と揃っている物だけを返す。"""
+    path = Path(path)
+    def ready(video):
+        return video.is_file() and video.with_suffix(".movie.json").is_file()
+    name = json.loads(path.read_text(encoding="utf8")).get("output")
+    if isinstance(name, str) and name and Path(name).name == name and ready(path.parent/name):
+        return path.parent/name
+    video = path.with_suffix("").with_suffix(".mp4")
+    if ready(video):
+        return video
+    # 記録の無い脚本は、書き出したときの写し（作品-NN.story.json）が同じ内容の動画を探す。
+    found = []
+    for copy in path.parent.glob("作品-*.story.json"):
+        video = copy.with_suffix("").with_suffix(".mp4")
+        try:
+            if ready(video) and Story.load(copy) == story:
+                found.append((video.stat().st_mtime_ns, video.name, video))
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            continue  # 読めない写しは、この脚本の動画とは言えない
+    return max(found)[2] if found else None
 
 
 def correct_motion(drawings, seconds, canvas, output, loop, check, progress, idle=None):

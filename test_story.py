@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 import wave
 from dataclasses import replace
@@ -300,3 +301,100 @@ class StoryTest(unittest.TestCase):
         self.assertEqual(limits(), [10, 10, 10])
         d.saved = d.snapshot()
         d.reject()
+
+
+    def short_story(self):
+        """差し替え素材 1 つだけの、AI を使わずに書き出せる 1 秒の脚本。"""
+        from moviemaker.pipeline import find_ffmpeg
+        subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64:r=24:d=1",
+                        "-pix_fmt", "yuv420p", str(self.folder/"元.mp4")], check=True)
+        def silence(config, check, progress):
+            for item in config["items"]:
+                with wave.open(item["path"], "wb") as sound:
+                    sound.setparams((1, 2, 48000, 0, "NONE", ""))
+                    sound.writeframes(bytes(96000 * item["seconds"]))
+        mock = patch("moviemaker.story.worker", silence)
+        mock.start()
+        self.addCleanup(mock.stop)
+        return Story("青い画面", (Shot("青", seconds=1, source="元.mp4"),), mood="なし", voice=False)
+
+    def works(self):
+        return sorted(p.name for p in self.folder.glob("作品-*"))
+
+    def test_cancelled_export_leaves_no_project_files(self):
+        story = self.short_story()
+        stopped = []
+        def progress(text):
+            if text.startswith("クリップ"):
+                stopped.append(text)
+        def check():
+            if stopped:
+                raise InterruptedError("中止")
+        with self.assertRaisesRegex(InterruptedError, "中止"):
+            produce(story, self.folder, check, progress)
+        self.assertTrue(stopped)
+        self.assertEqual(self.works(), [])
+        output = produce(story, self.folder, lambda: None, lambda _: None)
+        self.assertEqual(output.name, "作品-01.mp4")
+        self.assertEqual(self.works(), ["作品-01.movie.json", "作品-01.mp4", "作品-01.story.json"])
+
+    def story_window(self):
+        w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(w.close)
+        return StoryView(w)
+
+    def wait(self, view):
+        limit = time.monotonic() + 60
+        while view.job and time.monotonic() < limit:
+            self.app.processEvents()
+            time.sleep(.01)
+        self.assertIsNone(view.job)
+
+    def open_story(self, path):
+        view = self.story_window()
+        view.open_file(path)
+        self.wait(view)  # 絵コンテの読み込み
+        return view
+
+    def export(self, view):
+        view.start_render()
+        self.wait(view)
+
+    def test_reopened_story_finds_its_latest_movie(self):
+        path = self.folder/"短編.story.json"
+        self.short_story().save(path)
+        view = self.open_story(path)
+        self.assertIsNone(view.output)
+        self.export(view)
+        self.export(view)
+        self.assertEqual(view.output, self.folder/"作品-02.mp4", view.status.text())
+
+        def reopen(name=path):
+            other = self.open_story(name)
+            self.assertEqual(other.play.isEnabled(), other.output is not None)
+            self.assertEqual(other.edit.isEnabled(), other.output is not None)
+            return other.output
+        self.assertEqual(reopen(), self.folder/"作品-02.mp4")
+        # 書き出したあとに脚本を直して保存しても、その脚本の完成動画は見つかる
+        view.style.setText("水彩")
+        self.assertTrue(view.save())
+        self.assertEqual(reopen(), self.folder/"作品-02.mp4")
+        # 同じフォルダーにある別の脚本には、ほかの脚本の動画を出さない
+        other = self.folder/"別.story.json"
+        replace(Story.load(path), brief="別の話").save(other)
+        self.assertIsNone(reopen(other))
+        # 動画が無くなっていれば、押せないままにする
+        for name in ("作品-01.mp4", "作品-02.mp4"):
+            (self.folder/name).unlink()
+        self.assertIsNone(reopen())
+
+    def test_reopened_story_without_record_uses_matching_copy(self):
+        story = self.short_story()
+        path = self.folder/"短編.story.json"
+        story.save(path)
+        produce(story, self.folder, lambda: None, lambda _: None)
+        latest = produce(story, self.folder, lambda: None, lambda _: None)
+        produce(replace(story, brief="別の話"), self.folder, lambda: None, lambda _: None)
+        (self.folder/"作品-09.story.json").write_text("壊れた脚本", encoding="utf8")
+        view = self.open_story(path)
+        self.assertEqual(view.output, latest)

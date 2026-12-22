@@ -16,7 +16,8 @@ from .cutting import JOINS, SIZES, Movie
 from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
-from .story import CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, direction, duration, produce, scene_limit, visual_path, write_plan
+from .story import (CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, direction, duration, finished_movie, produce,
+                    scene_limit, visual_path, write_plan)
 
 
 class ProductionJob(QThread):
@@ -1044,6 +1045,7 @@ class StoryView(QDialog):
             return
         try:
             story = Story.load(path)
+            output = finished_movie(path, story)
         except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
             self.status.setText(str(exc))
             return
@@ -1062,10 +1064,11 @@ class StoryView(QDialog):
         self.subtitles.setChecked(story.subtitles)
         self.set_rows(story.shots)
         self.saved = self.snapshot()
-        output = self.path.with_suffix("").with_suffix(".mp4")
-        if self.path.name == "雨宿り.story.json":
+        if output is None and self.path.name == "雨宿り.story.json":
             output = self.path.parent / "作品-01.mp4"
-        self.set_output(output if output.is_file() and output.with_suffix(".movie.json").is_file() else None)
+            if not (output.is_file() and output.with_suffix(".movie.json").is_file()):
+                output = None
+        self.set_output(output)
 
     def choose_path(self):
         name, _ = QFileDialog.getSaveFileName(self, "脚本と素材の保存場所", "短編.story.json", "脚本 (*.story.json)")
@@ -1088,7 +1091,7 @@ class StoryView(QDialog):
                 story = replace(story, shots=tuple(replace(s, source=str(self.path.parent/s.source))
                                                     if s.source else s for s in story.shots))
         try:
-            story.save(path)
+            story.save(path, self.output.name if self.output and self.output.parent.resolve() == path.parent.resolve() else "")
         except (OSError, ValueError) as exc:
             self.status.setText(str(exc))
             return False
@@ -1164,6 +1167,12 @@ class StoryView(QDialog):
         def finish(path):
             if not single:
                 self.set_output(path)
+                try:
+                    # 開き直したときに見つけられるよう、完成動画の名前を脚本に残す。
+                    story.save(self.path, path.name)
+                except OSError as exc:
+                    self.status.setText(f"書き出しましたが、脚本に完成動画の名前を記録できませんでした。{exc}  {path}")
+                    return
             self.status.setText(f"書き出しました。顔・衣装・動作をご確認ください。  {path}")
         self.run(lambda job: produce(story, folder, job.check, job.message.emit, row, job.board), finish)
 
