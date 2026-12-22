@@ -110,10 +110,11 @@ class AIInterfaceTest(unittest.TestCase):
             # AI の処理だけを 4 色の帯の絵に置き換え、動画への書き出しは本物の FFmpeg で行う。
             if config is None:
                 return real(command, folder, check, stage)
-            for i in range(config["count"]):
+            # 補間モデルの確認（rife_check）は枚数を持たないので、何も書かない。
+            for i in range(config.get("count", 0)):
                 write_png(str(Path(folder) / f"{i:04d}.png"), width, height, rgb)
 
-        # turbo と wan では、コマ数を合わせるフィルターが違う。
+        # turbo は RIFE の補間を通ってから、wan は補間なしで動画になる。
         for engine in ("turbo", "wan"):
             with self.subTest(engine=engine):
                 req = Request("帯", None, 1, 8, self.path, engine=engine, size=(width, height))

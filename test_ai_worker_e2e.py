@@ -198,6 +198,7 @@ class WorkerEndToEndTest(unittest.TestCase):
     def test_each_engine_writes_a_playable_video(self):
         cases = {
             "turbo": dict(fps=8, size=(640, 360), engine="turbo"),
+            "turbo_rife": dict(fps=24, size=(640, 360), engine="turbo"),
             "wan": dict(fps=16, size=(640, 360), engine="wan"),
             "wan_rife": dict(fps=24, size=(640, 360), engine="wan"),
             "wan22": dict(fps=24, size=(512, 768), engine="wan22", reference=str(self.reference)),
@@ -211,7 +212,7 @@ class WorkerEndToEndTest(unittest.TestCase):
                 stages = self.make(name, **fields)
                 # 日本語の指示は翻訳を通ってからモデルに渡る。
                 self.assertIn(("英訳", "sea sea"), stages)
-                if name == "wan_rife":
+                if name in ("turbo_rife", "wan_rife"):
                     self.assertTrue(any(title == "RIFE" for title, _ in stages))
         prompts = [c["prompt"] for c in self.calls() if "call" in c and c["prompt"]]
         self.assertTrue(prompts and all("sea" in p for p in prompts))

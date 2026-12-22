@@ -107,7 +107,7 @@ def frame_count(engine, seconds, density=4):
 
 def needs_interpolation(req, count, context):
     """本生成のコマを RIFE で目標の fps まで補間するかどうか。"""
-    return (not context and req.engine in ("wan22", "ltx", "vace", "wan", "vace_cpu")
+    return (not context and req.engine in ("turbo", "wan22", "ltx", "vace", "wan", "vace_cpu")
             and req.fps * req.seconds > count - 1)
 
 
@@ -263,9 +263,8 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             raise RuntimeError("AI の出力サイズが一致しません。")
         stage("動画化", f"{count} 枚から {req.seconds} 秒の映像を作っています。")
         frames = req.fps * req.seconds
-        vf = f"framerate=fps={req.fps}:flags=0,tpad=stop_mode=clone:stop_duration=1"
-        if req.engine in ("wan", "wan22", "ltx", "vace", "vace_cpu", "rife", "portrait"):
-            vf = f"fps={req.fps},tpad=stop_mode=clone:stop_duration=1"
+        # FFmpeg の framerate フィルターは前後の絵を重ね合わせて二重像を作るため、fps で枚数だけを合わせる。
+        vf = f"fps={req.fps},tpad=stop_mode=clone:stop_duration=1"
         # 無指定だと BT.601 で YUV に変換され、HD を BT.709 と見なす再生ソフトで色がずれる。先に 1 度だけ BT.709 で変換する。
         vf = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p," + vf
         # Independent, constant-quantizer frames prevent a quality jump back to frame zero.
