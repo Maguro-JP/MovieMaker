@@ -360,19 +360,27 @@ class TranslateTest(unittest.TestCase):
                 self.assertEqual(self.translate(text), "猫が歩く")
 
     def test_only_setting_words_cannot_be_translated(self):
-        for text in ("4秒", "4秒の動画で、", "🌸、60fps 4秒"):
+        for text in ("4秒", "4秒の動画で、", "、60fps 4秒"):
             with self.subTest(text), self.assertRaises(ValueError):
                 self.translate(text)
 
     def test_prompt_without_picture_content_asks_for_it(self):
         # 設定の語と頼む言い方だけの指示は、訳す物が無い。英語で書き直しても通らないので、足りない物を伝える。
-        for text in ("4秒", "4秒でお願いします", "4秒の動画を作ってください", "（4秒）", "約4秒", "長さは4秒です", "4秒 🌸"):
+        for text in ("4秒", "4秒でお願いします", "4秒の動画を作ってください", "（4秒）", "約4秒", "長さは4秒です", "4秒 ！"):
             with self.subTest(text):
                 with self.assertRaises(ValueError) as caught:
                     self.translate(text)
                 self.assertEqual(str(caught.exception),
                                  "絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。")
         self.assertEqual(self.sessions, [])  # 訳す物が無いときは、翻訳モデルを読み込まない
+
+    def test_emoji_only_content_is_passed_as_it_is(self):
+        # 絵文字だけの指示（🐈）は訳さずに渡している。秒数を付けても、同じ絵文字を渡す。
+        for text, expected in (("🐈 4秒", "🐈"), ("4秒 🌸", "🌸"), ("🌸、60fps 4秒", "🌸"), ("🐈✨ 4秒でお願いします", "🐈✨"),
+                               ("🌊、🐬 5秒", "🌊, 🐬")):
+            with self.subTest(text):
+                self.assertEqual(self.translate(text), expected)
+        self.assertEqual(self.sessions, [])  # 訳す物が無いので、翻訳モデルを読み込まない
 
     def test_clause_the_model_cannot_read_still_reports_translation_failure(self):
         with self.assertRaises(ValueError) as caught:

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import unicodedata
 
 TURBO = "stabilityai/sd-turbo"
 # ダウンロードする版を固定する。上流の更新で中身や形式が変わり、生成が壊れるのを防ぐ。
@@ -203,8 +204,8 @@ def strip_settings(clause, before=""):
     return " ".join(part for part in (*kept, clause[done:]) if part)
 
 
-def _marked_clauses(text):
-    """(句, 前の句と読点だけで区切られているか) の一覧。設定の語を外し、訳すものが残らない句は飛ばす。"""
+def _marked_clauses(text, keep=str.isalnum):
+    """(句, 前の句と読点だけで区切られているか) の一覧。設定の語を外し、keep に当たる字が残らない句は飛ばす。"""
     pieces = _CLAUSE_SPLIT.split(_BRACKETED_SETTINGS.sub(" ", text))
     marked, comma_only = [], True
     for index, piece in enumerate(pieces[::2]):
@@ -212,7 +213,7 @@ def _marked_clauses(text):
             comma_only = False  # 句点・改行など、文の終わり
         joined = comma_only and bool(marked)
         clause = strip_settings(piece.strip(), marked[-1][0] if joined else "")
-        if any(c.isalnum() for c in clause):
+        if any(keep(c) for c in clause):
             marked.append((clause, joined))
             comma_only = True
     return marked
@@ -221,6 +222,11 @@ def _marked_clauses(text):
 def content_clauses(text):
     """訳す句の一覧。設定の語を外し、訳すものが残らない句（設定の語だけ、絵文字だけ）は飛ばす。"""
     return [clause for clause, _ in _marked_clauses(text)]
+
+
+def picture_clauses(text):
+    """絵文字などの記号だけが残る句の一覧。訳す句が無い指示（🐈 4秒）で、絵文字をそのまま渡すために使う。"""
+    return [clause for clause, _ in _marked_clauses(text, lambda c: unicodedata.category(c) == "So")]
 
 
 def join_clauses(parts):
@@ -281,6 +287,9 @@ def translate(text):
         return text
     clauses = content_clauses(text)
     if not clauses:
+        pictures = picture_clauses(text)
+        if pictures:
+            return join_clauses(pictures)  # 絵文字だけの内容。絵文字だけの指示と同じく、訳さずに渡す
         # 設定の語と頼む言い方だけの指示。英語で書き直しても通らないので、足りない物を伝える。
         raise ValueError("絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。")
     stage("日本語", "翻訳モデルを準備しています")
