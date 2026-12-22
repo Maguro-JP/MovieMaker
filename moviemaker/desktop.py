@@ -1023,7 +1023,7 @@ class Editor(QMainWindow):
                               engine="portrait",reference=self.artwork,plan=plan)
             finally:
                 dialog.deleteLater()
-        self.start_instruction(req)
+        self.start_instruction(req, listed=True)
         return ""
 
     def chat_command(self, raw):
@@ -1073,7 +1073,7 @@ class Editor(QMainWindow):
                           model_profile=self._model_profile(mode, model_path),
                           stabilize=self.stabilize.isChecked())
             require_picture(prompt, mode, marked=content != raw)  # 秒数と fps の断りを先に出す
-            self.start_instruction(req)
+            self.start_instruction(req, listed=True)
             return notice
         # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
         remake = (t.startswith(("再生成","別案","作り直し")) and not self.artwork
@@ -1748,7 +1748,8 @@ class Editor(QMainWindow):
         self.statusBar().showMessage("動画プレビュー")
         dialog.open()
 
-    def start_instruction(self, req):
+    def start_instruction(self, req, *, listed=False):
+        """req の作成を始める。listed は、頼んだ文がチャットに利用者の文としてもう並んでいるかどうか。"""
         if self._instruction_job is not None or self.job is not None:
             self.statusBar().showMessage("進行中の作成・書き出しが終わるまでお待ちください。")
             return
@@ -1757,15 +1758,13 @@ class Editor(QMainWindow):
             if getting_started.needs_setup():
                 # AI 用の環境がまだ無い。エラーで終わらせず、準備を始めるかを聞き、準備が済んだら続きから作る
                 self._setup_offer = getting_started.offer_setup(
-                    self, lambda: self.start_instruction(req), self._setup_declined)
+                    self, lambda: self.start_instruction(req, listed=listed), self._setup_declined)
                 return
         self._instruction_result = ("", "", False)
         self._show_editor_tab(2)
         # チャットから送った文は、もう利用者の文として並んでいる。依頼の文は、そこから「生成: 」の印や秒数を
-        # 外した物なので、同じ頼みを 2 つ並べない。
-        last = self.conversation.entries[-1] if self.conversation.entries else {}
-        already_sent = last.get("role")=="user" and req.prompt in last["content"]
-        if not already_sent and req.engine!="portrait":
+        # 外した物なので、同じ頼みを 2 つ並べない。チャットを通らない依頼（「指示」タブ）は、ここで並べる。
+        if not listed and req.engine!="portrait":
             self.conversation.post(req.prompt,"user")
         model = _model_label(req.engine, req.model_path, req.model_profile)
         self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}")

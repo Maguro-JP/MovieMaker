@@ -4,11 +4,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QFileDialog
 from moviemaker.chat import studio_command
 from moviemaker.desktop import create_application, Editor
+from moviemaker.instruction import Request
 from moviemaker.studio import Studio
 
 SCENE = "夕焼けの砂浜を犬が走る"
@@ -210,6 +211,55 @@ class PortraitTests(Case):
                 self.assertEqual(self.send(s, "生成: 微笑んで右を見る"), [])
                 self.assertEqual(self.replies(), [CLOSE_AND_SEND])
                 self.assertTrue(s.isVisible())
+
+
+class ListedRequestTests(Case):
+    """作成を始めるときに、依頼の文を利用者の文として並べるかどうか。"""
+
+    def jobs(self, needs_setup=False):
+        return (patch("moviemaker.desktop.InstructionJob", side_effect=lambda req, _: MagicMock(request=req)),
+                patch("moviemaker.getting_started.needs_setup", return_value=needs_setup))
+
+    def test_request_from_the_instruction_tab_is_listed_after_an_unanswered_text(self):
+        """「指示」タブの依頼は、チャットの最後の行が何であっても並べる。"""
+        job, setup = self.jobs()
+        with job, setup:
+            for last in ("猫が歩く動画を作りたいのですが、どう書けばよいですか", "猫が歩く", "生成: 猫が歩く"):
+                with self.subTest(last=last):
+                    self.editor.conversation.entries[:] = [dict(role="user", content=last)]
+                    self.editor.start_tab_instruction(Request("猫が歩く", None, 4, 60, str(self.root / "a.mp4"), engine="wan"))
+                    self.editor._instruction_job = None
+                    self.assertEqual(self.sent(), [last, "猫が歩く"])
+
+    def test_text_sent_from_the_chat_is_listed_once(self):
+        job, setup = self.jobs()
+        for engine, artwork in (("wan", ""), ("wan22", STILL), ("vace", STILL), ("ltx", STILL)):
+            for text in ("生成: " + SCENE, SCENE + "。3秒", "2秒、" + SCENE):
+                with self.subTest(engine=engine, text=text), job as started, setup:
+                    self.choose(engine, artwork)
+                    self.editor.conversation.entries.clear()
+                    self.editor.chat.input.setPlainText(text)
+                    self.editor.chat.send()
+                    self.editor._instruction_job = None
+                    self.assertEqual([c.args[0].prompt for c in started.call_args_list], [SCENE])
+                    self.assertEqual(self.sent(), [text])
+
+    def test_text_sent_from_the_chat_is_listed_once_after_the_setup(self):
+        """AI の準備を挟んで作成が始まるときも、チャットから送った文を、もう一度は並べない。"""
+        self.choose("wan")
+        proceed = []
+        job, _ = self.jobs()
+        with job as started, patch("moviemaker.getting_started.needs_setup", side_effect=[True, False]), \
+                patch("moviemaker.getting_started.offer_setup", side_effect=lambda parent, go, declined: proceed.append(go)):
+            self.editor.conversation.entries.clear()
+            self.editor.chat.input.setPlainText("生成: " + SCENE)
+            self.editor.chat.send()
+            started.assert_not_called()
+            self.editor.conversation.post("AI の準備が終わりました。")
+            proceed[0]()
+            started.assert_called_once()
+        self.editor._instruction_job = None
+        self.assertEqual(self.sent(), ["生成: " + SCENE])
 
 
 if __name__ == "__main__":
