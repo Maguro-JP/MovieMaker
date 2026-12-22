@@ -216,5 +216,56 @@ class TestVariantWithPicture(Case):
                 self.assertEqual((request.prompt, request.seed), (text, self.w.instructions.seed.value()))
 
 
+NOTHING_YET = "選択中の生成モデルで作り直せる依頼がまだ無いため、まず資料絵の動きを書いて送信してください（例: ゆっくり手を振る 4秒）。"
+
+
+class TestNothingToRemake(Case):
+    WORDS = ("別案", "作り直し", "別案 夜にして", "作り直し: 夜にして", "再生成", "再生成 夜にして")
+
+    def check(self, words=WORDS, reply=NOTHING_YET):
+        for engine in PICTURE_ENGINES:
+            self.choose(engine)
+            for text in words:
+                with self.subTest(engine=engine, text=text):
+                    self.assertIsNone(self.send(text))
+                    self.assertEqual(self.reply(), reply)
+
+    def test_first_message(self):
+        self.w.artwork = self.art
+        self.check()
+        # 資料絵を選んでいなくても、選ぶ窓を開かずに伝える
+        self.w.artwork = ""
+        self.check()
+
+    def test_same_condition_without_a_previous_request(self):
+        self.w.artwork = self.art
+        self.check(("同じ条件で生成", "同じ依頼で生成", "モデルを替えて再生成"),
+                   "資料絵と依頼文を送ると、モデルを替えて同じ条件で生成できます。")
+
+    def test_after_a_new_project(self):
+        self.make("wan22", WALK, self.art)
+        self.w.set_project(Project([]))
+        self.assertEqual(self.w.artwork, self.art)
+        # 「再生成」だけの文は、資料絵を使った最後の依頼を作り直す今の動きのまま
+        self.check(tuple(x for x in self.WORDS if x != "再生成"))
+
+    def test_after_a_video_made_without_a_picture(self):
+        self.make("wan", "夕暮れの海岸に波が寄せる")
+        self.w.artwork = self.art
+        self.check()
+
+    def test_after_a_portrait(self):
+        self.make("wan22", WALK, self.art)
+        self.w.start_instruction(Request("左を見る", None, 4, 24, str(self.root / "p.mp4"),
+                                         engine="portrait", reference=self.art, plan=object()))
+        self.finish()
+        self.check(("別案", "作り直し", "別案 夜にして"))
+
+    def test_the_reply_tells_what_works(self):
+        self.w.artwork = self.art
+        self.choose("wan22")
+        self.assertEqual(self.send("ゆっくり手を振る 4秒").seconds, 4)
+
+
 if __name__ == "__main__":
     unittest.main()

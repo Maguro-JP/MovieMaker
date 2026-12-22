@@ -1106,13 +1106,18 @@ class Editor(QMainWindow):
                 self.chat.refresh()
             return ""
         mode,model_path = self.video_backend()
-        if self.video_draft and t in ("再生成","同じ依頼で生成","同じ条件で生成","モデルを替えて再生成"):
+        same = t in ("同じ依頼で生成","同じ条件で生成","モデルを替えて再生成")
+        if (self.video_draft and (same or t=="再生成")) or (same and mode in PICTURE_ENGINES):
             return self.retry_video()
         if mode in PICTURE_ENGINES and (self.artwork or not hasattr(self,"last_request") or self.last_request.reference):
             # 資料絵から作る生成モデルの「別案」「作り直し」。言葉そのものを、作る絵の依頼にしない。
             from .chat_video import variant_change
             change, previous = variant_change(raw), self._previous_request()
-            if change is not None and previous is not None and previous.engine in PICTURE_ENGINES:
+            if change is not None:
+                # 文章だけの依頼は絵全体の説明で、選んだ資料絵と合うとは限らない。長く待つ作成を、推測で始めない。
+                if previous is None or previous.engine not in PICTURE_ENGINES:
+                    raise ValueError("選択中の生成モデルで作り直せる依頼がまだ無いため、"
+                                     "まず資料絵の動きを書いて送信してください（例: ゆっくり手を振る 4秒）。")
                 return self.create_variant(previous,change)
         reading = edit_reading(raw)
         edit = bool(reading)
