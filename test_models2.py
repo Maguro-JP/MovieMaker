@@ -11,6 +11,14 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from moviemaker import video_model_store as m
 from moviemaker.local_video import identify
+try:
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QLabel
+    from moviemaker.model_download_view import ModelDownloadView
+except ModuleNotFoundError as exc:
+    if exc.name != "PySide6":
+        raise
+    QApplication = None
 
 
 class BrokenPartialRefetchTest(unittest.TestCase):
@@ -223,6 +231,87 @@ class EmptyWeightBesideTest(unittest.TestCase):
         self.split("vae")
         self.weight("vae").write_bytes(b"")
         self.assertEqual(identify(self.root), "wan")
+
+
+@unittest.skipIf(QApplication is None, "Desktop UI requires PySide6")
+class DownloadViewTestCase(unittest.TestCase):
+    """小さいファイルで、取得の画面を実際に動かす土台。保存先は、何行にも折り返す長い場所にする。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        temp = Path(self.enterContext(TemporaryDirectory()))
+        self.root = temp.joinpath(*["とても長い名前のフォルダー" * 2] * 12, "hub")
+        self.payload = {f"split_files/vae/test-{i}.safetensors": bytes([i + 1]) * 17 for i in range(3)}
+        self.entries = tuple(m.ModelFile(p, len(b), hashlib.sha256(b).hexdigest())
+                             for p, b in self.payload.items())
+        self.enterContext(patch.object(m, "FILES", self.entries))
+        self.net = self.enterContext(patch.object(
+            m, "_official_stream", side_effect=lambda f: io.BytesIO(self.payload[f.path])))
+        self.resume = self.enterContext(patch.object(
+            m, "_official_resume", side_effect=lambda f, at: io.BytesIO(self.payload[f.path][at:])))
+
+    def open(self):
+        dialog = ModelDownloadView(cache=self.root)
+        dialog.show()
+        self.addCleanup(dialog.close)
+        QTest.qWait(20)
+        return dialog
+
+    def leave_partial(self, index, size):
+        path, data = list(self.payload.items())[index]
+        part = m.snapshot_root(self.root) / (path + ".part")
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(data[:size])
+        return part
+
+    def wait_transfer(self, dialog):
+        for _ in range(300):
+            if dialog.worker is None:
+                return
+            QTest.qWait(10)
+        self.fail("取得の処理が 3 秒で終わりませんでした")
+
+
+class DownloadViewHeightTest(DownloadViewTestCase):
+    """文が増えても、保存先の行と文が切れないように、窓の高さを文に合わせる。"""
+
+    def assertNothingCut(self, dialog):
+        QTest.qWait(20)
+        self.assertGreaterEqual(dialog.height(), dialog.layout().totalHeightForWidth(dialog.width()))
+        for label in dialog.findChildren(QLabel):
+            if label.isVisible() and label.wordWrap():
+                self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text()[:20])
+
+    def test_window_fits_right_after_opening_with_partials(self):
+        self.leave_partial(0, 5)
+        self.leave_partial(2, 7)
+        dialog = self.open()
+        self.assertIn("取りかけ", dialog.message.text())
+        self.assertNothingCut(dialog)
+
+    def test_window_fits_while_a_note_is_shown_under_the_progress(self):
+        dialog = self.open()
+        name = "test-0.safetensors"
+        dialog.progress.show()
+        for note in (m.RESTART_NOTE, m.REFETCH_NOTE):
+            with self.subTest(note=note):
+                dialog.keep_note(name, note)
+                dialog.show_progress(name, 0, 17)
+                self.assertIn(note, dialog.message.text())
+                self.assertNothingCut(dialog)
+
+    def test_window_fits_after_the_job_starts_and_ends(self):
+        self.leave_partial(0, 5)
+        dialog = self.open()
+        dialog.consent.setChecked(True)
+        dialog.download.click()
+        self.assertNothingCut(dialog)
+        self.wait_transfer(dialog)
+        self.assertIn("3点を照合済み", dialog.message.text())
+        self.assertNothingCut(dialog)
 
 
 if __name__ == "__main__":
