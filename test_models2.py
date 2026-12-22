@@ -267,7 +267,10 @@ class EmptyWeightBesideTest(unittest.TestCase):
         self.assertIn("diffusion_pytorch_model.fp16.safetensors", message)
         self.assertIn("old.safetensors", message)
         self.assertIn("0 バイト", message)
+        # 別の名前の重みに中身があっても、決まった名前の重みが無ければ、生成で読み込めないので断る
         (self.root / "vae" / "old.safetensors").write_bytes(b"x")
+        self.assertIn("vae/diffusion_pytorch_model.safetensors がありません。", self.refused())
+        (self.root / "vae" / "diffusion_pytorch_model.safetensors").write_bytes(b"x")
         self.assertEqual(identify(self.root), "ltx")
 
     def test_broken_link_weight_is_refused_as_a_missing_target(self):

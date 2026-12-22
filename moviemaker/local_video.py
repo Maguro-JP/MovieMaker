@@ -1,5 +1,6 @@
 """Recognize native Diffusers video folders without loading tensors or executing code."""
 import json
+import os
 import re
 from pathlib import Path
 
@@ -114,6 +115,52 @@ def _unusable_text(name, paths):
     return f"{name} の重み {names}{more} が空（0 バイト）です。モデル一式を取得し直してください。"
 
 
+_RESELECT = "そろったモデルフォルダーを選び直すか、ヘルプメニューの「モデル一覧…」で取得してください。"
+
+
+def _listed(names):
+    return "、".join(names[:3]) + (f"、ほか {len(names) - 3} 件" if len(names) > 3 else "")
+
+
+def _missing_text(component, name):
+    """生成の読み込みが、ファイルが足りずに止まる置き方の、断る文。読み込みに進める置き方では空。
+
+    読み込みは、決まった名前の単体の重みか、索引と、そこに書かれた分割の全部を求める（順は _loaded_weights と同じ）。
+    別の名前（variant つき）の重みだけ、索引の無い分割だけ、読めない索引、欠けた分割では、登録できても
+    生成のたびに止まるので、足りないファイルの場所（モデルフォルダーから見た場所）を添えて、登録で断る。
+    """
+    stem = _WEIGHT_STEMS[name]
+    single = component / f"{stem}.safetensors"
+    index = component / f"{stem}.safetensors.index.json"
+    if name == "text_encoder":
+        # transformers は、設定の transformers_weights に書かれた名前の重みを、決まった名前より先に読む
+        try:
+            config = json.loads((component / "config.json").read_text(encoding="utf8"))
+        except (OSError, ValueError):
+            config = None
+        if isinstance(config, dict) and config.get("transformers_weights") is not None:
+            return ""
+    if index.is_file() and not (name == "text_encoder" and single.is_file()):
+        try:
+            listed = json.loads(index.read_text(encoding="utf8"))
+            shards = sorted(set(listed["weight_map"].values()))
+            # 読み込みは、metadata と weight_map を辞書として、分割の名前を文字列として使う
+            if not (isinstance(listed["metadata"], dict) and isinstance(listed["weight_map"], dict)
+                    and all(isinstance(shard, str) for shard in shards)):
+                raise TypeError("unusable model index")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return f"{name} の重みのインデックス {name}/{index.name} を読めません。{_RESELECT}"
+        missing = [f"{name}/{shard}" for shard in shards if not os.path.exists(component / shard)]
+        return f"{name} の重み {_listed(missing)} がありません。{_RESELECT}" if missing else ""
+    if single.is_file():
+        return ""
+    if any(component.glob(f"{stem}-[0-9]*-of-[0-9]*.safetensors")):
+        return f"{name} の分割された重みのインデックス {name}/{index.name} がありません。{_RESELECT}"
+    others = sorted(path.name for path in component.glob("*.safetensors") if path != single)
+    other = f"別の名前の重み（{_listed(others)}）は読み込めません。" if others else ""
+    return f"{name} の重み {name}/{single.name} がありません。{other}{_RESELECT}"
+
+
 def identify(folder):
     root = Path(folder)
     try:
@@ -150,6 +197,10 @@ def identify(folder):
             raise ValueError(_unusable_text(name, unusable))
     if engine == "ltx":
         _validate_ltx_shards(root)
+    for name in _WEIGHT_STEMS:
+        missing = _missing_text(root/name, name)
+        if missing:
+            raise ValueError(missing)
     return engine
 
 

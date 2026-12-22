@@ -421,13 +421,13 @@ class FlowTest(unittest.TestCase):
         "赤い車が、夜の街を走る。": "There's a red car driving through the city at night.",
         "猫が歩く。": "The cat walks.",
         "犬が走る。": "The dog runs.",
-        "手を振る。": "I'll wave.",
-        "笑顔で手を振る。": "We're gonna wave with a smile.",
+        "旗を振る。": "I'll wave.",
+        "笑顔で旗を振る。": "We're gonna wave with a smile.",
         "うなずく。": "You nod.",
         "雪だるま。": "It's a snowman.",
         "海辺の灯台。": "This is a lighthouse by the sea. I'm watching it.",
         "私は歩く。": "I walk.",
-        "Studio Ghibli styleの草原。": "A meadow.",
+        "Studio Ghibli styleの牧草地。": "A meadow.",
         "風が吹く。": "The wind blows.",
         "4Kの夜景。": "A night view in 4K.",
         "cinematic lightingの部屋。": "A room.",
@@ -515,7 +515,7 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(self.received, ["猫が歩いて。"])
 
     def test_subjects_the_model_invents_are_dropped(self):
-        for text, expected in (("手を振る", "wave"), ("笑顔で手を振る", "wave with a smile"), ("うなずく", "nod"),
+        for text, expected in (("旗を振る", "wave"), ("笑顔で旗を振る", "wave with a smile"), ("うなずく", "nod"),
                                ("雪だるま", "a snowman"), ("海辺の灯台", "a lighthouse by the sea. watching it"),
                                ("猫が歩く", "The cat walks")):
             with self.subTest(text):
@@ -532,8 +532,8 @@ class FlowTest(unittest.TestCase):
 
     def test_english_words_lost_in_translation_are_added_back(self):
         # 翻訳モデルは、日本語にまじった英語の語（作品名、撮り方の語）を落としたり、別の語に変えたりする。
-        self.assertEqual(generate_ai.translate("Studio Ghibli風の草原、風が吹く"), "A meadow, Studio Ghibli style, The wind blows")
-        self.assertEqual(self.received, ["Studio Ghibli styleの草原。", "風が吹く。"])
+        self.assertEqual(generate_ai.translate("Studio Ghibli風の牧草地、風が吹く"), "A meadow, Studio Ghibli style, The wind blows")
+        self.assertEqual(self.received, ["Studio Ghibli styleの牧草地。", "風が吹く。"])
         self.assertEqual(generate_ai.translate("cinematic lightingの部屋"), "A room, cinematic lighting")
         self.assertEqual(generate_ai.translate("4Kの夜景"), "A night view in 4K")  # 訳に残っていれば、足さない
 

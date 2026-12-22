@@ -12,6 +12,11 @@ from moviemaker.desktop import Editor, create_application
 from moviemaker.local_video import identify,configure
 
 
+# 生成が読み込む重みの名前。別の名前だけのフォルダーは登録で断る
+WEIGHTS={"text_encoder":"model.safetensors","transformer":"diffusion_pytorch_model.safetensors",
+         "vae":"diffusion_pytorch_model.safetensors"}
+
+
 class NativeVideo(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -25,7 +30,7 @@ class NativeVideo(unittest.TestCase):
             (self.root/name).mkdir()
             if name not in ("scheduler","tokenizer"):
                 # 空（0 バイト）の重みは登録で断るので、中身のあるファイルを置く
-                (self.root/name/"model.safetensors").write_bytes(b"x")
+                (self.root/name/WEIGHTS[name]).write_bytes(b"x")
 
     def model(self,pipeline,transformer,channels):
         (self.root/"model_index.json").write_text(json.dumps(dict(_class_name=pipeline)))
@@ -39,7 +44,7 @@ class NativeVideo(unittest.TestCase):
         self.assertEqual(self.model("WanVACEPipeline","WanVACETransformer3DModel",16),"vace")
         with self.assertRaises(ValueError):
             configure(dict(model_path=str(self.root),engine="wan22"),{})
-        (self.root/"vae/model.safetensors").unlink()
+        (self.root/"vae"/WEIGHTS["vae"]).unlink()
         with self.assertRaises(ValueError):
             identify(self.root)
 
@@ -64,7 +69,7 @@ class NativeVideo(unittest.TestCase):
                                               ("WanVACEPipeline","WanVACETransformer3DModel",16)):
             for component in ("transformer","vae","text_encoder"):
                 with self.subTest(pipeline=pipeline,channels=channels,component=component):
-                    weight=self.root/component/"model.safetensors"
+                    weight=self.root/component/WEIGHTS[component]
                     weight.write_bytes(b"")
                     with self.assertRaises(ValueError) as caught:
                         self.model(pipeline,transformer,channels)
