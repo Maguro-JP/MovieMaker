@@ -273,8 +273,10 @@ class LastVideoTest(unittest.TestCase):
 
     def test_wrong_types_are_rejected_with_reason(self):
         with tempfile.TemporaryDirectory() as td:
-            for item in ({"last_video": 3}, {"last_request": "海"}):
-                with self.subTest(item=item), self.assertRaisesRegex(ValueError, next(iter(item))):
+            # 項目の名前だけでなく直し方まで確かめる（「分からない項目」の文にも名前は入るため）。
+            for item, reason in (({"last_video": 3}, "last_video は動画のパスで指定"),
+                                 ({"last_request": "海"}, "last_request はオブジェクトで指定")):
+                with self.subTest(item=item), self.assertRaisesRegex(ValueError, reason):
                     load_project(_write_project(td, {"frames": [], **item}), allow_incomplete=True)
 
 

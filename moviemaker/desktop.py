@@ -26,7 +26,7 @@ from .instruction import InstructionJob, Instructions, Request
 from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
 from .model_paths import shared_hub_dir
-from .pipeline import MAX_FPS, make_from_keyframes
+from .pipeline import MAX_FPS, find_ffmpeg, make_from_keyframes
 from .playback import Playback
 from .pngcodec import read_png, write_png
 from .project import REQUEST_PATHS, Project, Segment, load_project
@@ -114,6 +114,19 @@ def _atomic_project(path: str, project: Project) -> None:
     ), suffix=".json")
 
 
+# 編集画面から作成を頼める方式と、寸法の 1 辺の上限。保存した指示を戻すときの検査に使う。
+REQUEST_ENGINES = ("simple", "turbo", "wan", "wan22", "ltx", "vace", "portrait")
+MAX_REQUEST_SIDE = 4096
+
+
+def _ffmpeg_found():
+    try:
+        find_ffmpeg()
+    except RuntimeError:
+        return False
+    return True
+
+
 def _request_record(request):
     """指示を JSON に書ける形にする。動画の場所は last_video が持つので含めない。"""
     record = asdict(request)
@@ -139,14 +152,16 @@ def _request_from_record(record, destination):
         request = Request(**values)
     except (KeyError, TypeError) as exc:
         raise ValueError("指示の項目が足りません。") from exc
-    whole = (request.seconds, request.fps, request.crf, request.seed, request.density)
+    # 数の範囲は、画面で選べる値に合わせる。手で書き換えた大きな値のまま、作り直しを始めないため。
+    size = request.size if isinstance(request.size, tuple) and len(request.size) == 2 else (0, 0)
+    whole = ((request.seconds, 1, 10), (request.fps, 8, 120), (request.crf, 0, 51),
+             (request.seed, 0, 2147483647), (request.density, 1, 8),
+             (size[0], 1, MAX_REQUEST_SIDE), (size[1], 1, MAX_REQUEST_SIDE))
     texts = (request.prompt, request.engine, request.reference, request.model_path, request.model_profile)
-    if (any(type(v) is not int or v < 0 for v in whole) or not request.seconds or not request.fps
-            or any(not isinstance(v, str) for v in texts)
+    if (any(type(v) is not int or not low <= v <= high for v, low, high in whole)
+            or any(not isinstance(v, str) for v in texts) or request.engine not in REQUEST_ENGINES
             or not (request.source is None or isinstance(request.source, str))
-            or not isinstance(request.size, tuple) or len(request.size) != 2
-            or any(type(v) is not int or v <= 0 for v in request.size)
-            or type(request.motion) not in (int, float)
+            or type(request.motion) not in (int, float) or not 0 <= request.motion <= 2
             or type(request.anchor) is not bool or type(request.stabilize) is not bool
             or isinstance(request.plan, MotionPlan) != (request.engine == "portrait")):
         raise ValueError("指示の値を読めません。")
@@ -1000,6 +1015,11 @@ class Editor(QMainWindow):
             if paths:
                 self.artwork = ""
                 self.art_button.setText("＋ 資料絵を選ぶ")
+                # 保存済みのプロジェクトが前の動画を指したまま閉じないよう、動画が替わったら未保存にする。
+                # 保存先の無いプロジェクトでは、取り込んだだけで閉じるときの確認を増やさない。
+                same = bool(self.last_video) and os.path.normpath(paths[0]) == os.path.normpath(self.last_video)
+                if self.project_path and not same:
+                    self._dirty()
                 self.last_video = paths[0]
                 self.open_studio(paths=paths,chat=True)
                 self.chat.refresh()
@@ -1069,12 +1089,14 @@ class Editor(QMainWindow):
             from .chat import story_command
             dialog = StoryView(self)
             dialog.set_reference(self.last_illustration)
-            dialog.last_idle = Path(self.last_video)
+            before = dialog.last_idle = Path(self.last_video)
             try:
                 self.conversation.post(story_command(dialog,raw))
                 QTimer.singleShot(0,dialog.open_chat)
                 dialog.exec()
-                self.last_video = str(dialog.last_idle)
+                if dialog.last_idle != before:  # 別案を作ったときだけ、未保存にする。
+                    self.last_video = str(dialog.last_idle)
+                    self._dirty()
             finally:
                 dialog.deleteLater()
             return ""
@@ -1284,16 +1306,24 @@ class Editor(QMainWindow):
         if project.ignored:
             notes.append(f"分からない項目は読み飛ばしました: {', '.join(project.ignored)}")
         if project.last_video:
-            if Path(project.last_video).is_file():
-                self.last_video = project.last_video
-                self._created_preview.loadFromData(first_frame_png(project.last_video))
-            else:
+            # os.path.isfile は、長すぎる場所のように OS が断る場合も「無い」と答える。
+            if not os.path.isfile(project.last_video):
                 notes.append(f"作成した動画が見つかりません: {project.last_video}")
+            else:
+                png = first_frame_png(project.last_video)
+                # 1 枚も取り出せないファイルは、動画として扱わない（ffmpeg が無く確かめられないときは通す）。
+                if png or not _ffmpeg_found():
+                    self.last_video = project.last_video
+                    self._created_preview.loadFromData(png)
+                else:
+                    notes.append(f"作成した動画を読み込めません: {project.last_video}")
             if project.last_request:
                 try:
-                    self._restore_request(_request_from_record(project.last_request, project.last_video))
+                    note = self._restore_request(_request_from_record(project.last_request, project.last_video))
                 except ValueError:
-                    notes.append("動画の指示は読み取れませんでした。")
+                    note = "動画の指示は読み取れませんでした。"
+                if note:
+                    notes.append(note)
         self.chat.refresh()
         if notes:
             self.statusBar().showMessage("  ".join(notes))
@@ -1305,9 +1335,12 @@ class Editor(QMainWindow):
         request = replace(request, model_path=request.model_path if known else "",
                           model_profile=self._model_profile(request.engine, request.model_path) if known else "")
         self.last_request = request
-        self.last_illustration = self.artwork = request.reference
+        # 資料絵のファイルが無いときは選択に入れない。場所は指示に残るので、保存し直しても失わない。
+        art = request.reference if os.path.isfile(request.reference) else ""
+        self.last_illustration = self.artwork = art
         self.art_button.setText("資料絵  "+Path(self.artwork).name if self.artwork else "＋ 資料絵を選ぶ")
         self.video_draft = request if request.engine in ("wan22", "ltx", "vace") else None
+        return "" if art == request.reference else f"資料絵が見つかりません: {request.reference}"
 
     def _snapshot(self):
         return (self.paths.copy(), [Segment(x.seconds, x.transition) for x in self.segments],
@@ -1373,11 +1406,6 @@ class Editor(QMainWindow):
         return self.save_project(ask=True)
 
     def save_project(self, _checked=False, ask=False):
-        project = self._project()
-        if not project.frame_paths and not project.last_video:
-            self.statusBar().showMessage(
-                "保存する内容がありません。キーフレームを追加するか、動画を作成してから保存してください。")
-            return False
         if ask or not self.project_path:
             start = self.project_path or "無題.json"
             path, _ = QFileDialog.getSaveFileName(self, "プロジェクトを保存", start,
