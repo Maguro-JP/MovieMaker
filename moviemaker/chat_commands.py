@@ -63,6 +63,13 @@ _KANJI_DIGIT = {c:i for i,c in enumerate("一二三四五六七八九",1)}
 _ORDINAL = re.compile("([一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=番目|本目|つ目|個目|カット目)")
 _ROW = r"(\d+)(?:番|本目|カット目|つ目|個目)"
 _CUT_VERB = "(?:カット|削除|切り取|切っ|切る|削っ|削る)"
+# 字幕の文を名指しして、その字幕が要らないと言う頼み（字幕の「朝」を消して、「朝」の字幕はいらない）。
+# 字幕にする文としては読まない。字幕はクリップごとに 1 つなので、名指しした文は、消す字幕を探す手がかりに使う。
+_NAMED_CAPTION = re.compile('(?:「([^」]*)」|"([^"]*)")(?:(?:の|という)(?:字幕|テロップ))?'+_UNWANTED)
+# 番号を並べるつなぎ（1番と2番、1番、3番）と、番号の範囲のつなぎ（1番から3番）
+_ROW_LIST = re.compile("(?:と|、|,|・|や|も|および|及び)*")
+_ROW_SPAN = re.compile("から|〜|~|～|-")
+_RANGE = r"(\d+(?:\.\d+)?)(?:秒目?)?(?:から|〜|~|～|-)(\d+(?:\.\d+)?)秒目?"
 
 
 def _ordinals(text):
@@ -94,7 +101,12 @@ def _short_numbers(text):
 
 def edit_clip(c, text):
     changes = {}
-    if caption := re.search('「([^」]*)」|"([^"]*)"',text):
+    if named := _NAMED_CAPTION.search(text):
+        if _named(named) not in c.caption:
+            raise ValueError(_no_caption(_named(named)))
+        changes["caption"] = ""
+        text = text[:named.start()]+text[named.end():]
+    elif caption := re.search('「([^」]*)」|"([^"]*)"',text):
         changes["caption"] = caption.group(1) or caption.group(2) or ""
         text = text[:caption.start()]+text[caption.end():]
     elif re.search("字幕"+_UNWANTED,text):
@@ -185,20 +197,97 @@ def edit_clip(c, text):
     return (revised,)
 
 
+def _named(m):
+    return m.group(1) or m.group(2) or ""
+
+
+def _no_caption(words):
+    return f"「{words}」という字幕は見つかりませんでした。何も変更していません。今の字幕を消すときは、「字幕を消して」と送ってください。"
+
+
+def _numbered(text):
+    """番号つきの頼みが 2 つ以上ある文（1番を明るくして2番を暗く）を、(行, その番号への頼みの文) の並びに分ける。
+
+    番号が 1 つ以下の文は None。番号を並べただけの所（1番と2番を、1番から3番を）は、あとに続く頼みを分け合う。
+    頼みが無いまま終わる番号（…2番も）は、前の番号と同じ頼みにする。
+    """
+    text = "".join(part if i%2 else _ordinals(part) for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',text)))
+    marks = [m for m in re.finditer('「[^」]*」|"[^"]*"|'+_ROW,text) if m.group(1)]
+    if len(marks) < 2:
+        return None
+    ends = [m.start() for m in marks[1:]]+[len(text)]
+    rows = [int(m.group(1))-1 for m in marks]
+    # 最初の番号の前に書いた語（まず、）は、最初の頼みに付ける。
+    asks = [text[0 if i == 0 else m.start():end] for i,(m,end) in enumerate(zip(marks,ends))]
+    rest = [text[m.end():end].removeprefix("目") for m,end in zip(marks,ends)]
+    # 自分の頼みを持つ番号。持たない番号は、あとに続く頼みを使い、あとに無ければ前の頼みを使う。
+    own = [i for i,words in enumerate(rest) if not _ROW_LIST.fullmatch(words) and not _ROW_SPAN.fullmatch(words)]
+    if not own:
+        return None
+    plan = []
+    for i,row in enumerate(rows):
+        ask = asks[next((j for j in own if j >= i),own[-1])]
+        plan.append((row,ask))
+        if i+1 < len(rows) and _ROW_SPAN.fullmatch(rest[i]):
+            plan += [(between,ask) for between in range(min(row,rows[i+1])+1,max(row,rows[i+1]))]
+    return rows[0],plan
+
+
+def _edit_numbered(movie, first, plan):
+    """番号ごとの頼みを全部掛ける。1 つでも掛けられないときは、何も変えずに、どの番号かを伝える。"""
+    asks = {}
+    for row,ask in plan:
+        if not 0 <= row < len(movie.clips):
+            raise ValueError(f"{row+1}番のクリップはありません。何も変更していません。")
+        if ask not in asks.setdefault(row,[]):
+            asks[row].append(ask)
+    edited,unread = {},[]
+    for row in sorted(asks):
+        try:
+            edited[row] = edit_clip(movie.clips[row],"、".join(asks[row]))
+        except ValueError as exc:
+            if not str(exc).startswith("変更できませんでした"):
+                raise
+            unread.append((row,exc))
+    if len(unread) == len(asks):
+        raise unread[0][1]
+    if unread:
+        # 片方だけを掛けると、もう片方が捨てられたことに気付けない。
+        raise ValueError("・".join(f"{row+1}番" for row,_ in unread)+"への指示を読み取れなかったため、何も変更していません。"
+                         "番号ごとの指示は、「1番を明るく、2番を暗く」のように送ってください。")
+    clips = tuple(c for i,clip in enumerate(movie.clips) for c in edited.get(i,(clip,)))
+    return replace(movie,clips=clips),first
+
+
 def edit_movie(movie, row, text):
     text = _short_numbers(text)
+    command = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
+    all_clips = bool(re.search("全部|全体|すべて|全クリップ",command))
+    numbered = None if all_clips else _numbered(text)
+    if numbered and re.search(_RANGE,command):
+        raise ValueError("秒の範囲の指定と、番号ごとの指示は、1 つずつ送ってください。何も変更していません。")
     ranged = edit_range(movie,row,text)
     if ranged is not None:
         return ranged
-    command = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
-    if n := match(_ROW,command):
-        row = int(n)-1
+    if numbered:
+        return _edit_numbered(movie,*numbered)
+    chosen = match(_ROW,command)
+    if chosen:
+        row = int(chosen)-1
     if not 0 <= row < len(movie.clips):
         raise ValueError("対象のクリップを選択してください。")
-    all_clips = bool(re.search("全部|全体|すべて|全クリップ",command))
+    targets = set(range(len(movie.clips))) if all_clips else {row}
+    if named := _NAMED_CAPTION.search(text):
+        # 番号も「全部」も書いていないときは、選んでいるクリップにその字幕が無ければ、その字幕のあるクリップから消す。
+        holders = {i for i,clip in enumerate(movie.clips) if _named(named) in clip.caption}
+        targets = targets & holders if chosen or all_clips or row in holders else holders
+        if not targets:
+            raise ValueError(_no_caption(_named(named)))
+        if row not in targets:
+            row = min(targets)
     result = []
     for i,clip in enumerate(movie.clips):
-        if row == i or all_clips:
+        if i in targets:
             result.extend(edit_clip(clip,text))
         else:
             result.append(clip)
@@ -208,7 +297,7 @@ def edit_movie(movie, row, text):
 def edit_range(movie,row,command):
     """Apply an edit only between two playback times within one clip."""
     clean = re.sub('「[^」]*」|"[^"]*"',"",command)
-    m = re.search(r"(\d+(?:\.\d+)?)(?:秒目?)?(?:から|〜|~|～|-)(\d+(?:\.\d+)?)秒目?",clean)
+    m = re.search(_RANGE,clean)
     if not m:
         return None
     if n := match(_ROW,_ordinals(clean)):
