@@ -24,7 +24,8 @@ class NativeVideo(unittest.TestCase):
         for name in ("tokenizer","scheduler","text_encoder","transformer","vae"):
             (self.root/name).mkdir()
             if name not in ("scheduler","tokenizer"):
-                (self.root/name/"model.safetensors").touch()
+                # 空（0 バイト）の重みは登録で断るので、中身のあるファイルを置く
+                (self.root/name/"model.safetensors").write_bytes(b"x")
 
     def model(self,pipeline,transformer,channels):
         (self.root/"model_index.json").write_text(json.dumps(dict(_class_name=pipeline)))
@@ -53,6 +54,28 @@ class NativeVideo(unittest.TestCase):
                                      ("LTXLatentUpsamplePipeline","LTXVideoTransformer3DModel")):
             with self.subTest(pipeline=pipeline,transformer=transformer),self.assertRaises(ValueError):
                 self.model(pipeline,transformer,128)
+
+    def test_empty_weights_are_refused(self):
+        # 取得が途中で止まった 0 バイトの重みを、生成の読み込みまで持ち越さない
+        for pipeline,transformer,channels in (("LTXConditionPipeline","LTXVideoTransformer3DModel",128),
+                                              ("LTXPipeline","LTXVideoTransformer3DModel",128),
+                                              ("WanPipeline","WanTransformer3DModel",48),
+                                              ("WanPipeline","WanTransformer3DModel",16),
+                                              ("WanVACEPipeline","WanVACETransformer3DModel",16)):
+            for component in ("transformer","vae","text_encoder"):
+                with self.subTest(pipeline=pipeline,channels=channels,component=component):
+                    weight=self.root/component/"model.safetensors"
+                    weight.write_bytes(b"")
+                    with self.assertRaises(ValueError) as caught:
+                        self.model(pipeline,transformer,channels)
+                    self.assertIn(component,str(caught.exception))
+                    self.assertIn("0 バイト",str(caught.exception))
+                    weight.write_bytes(b"x")
+                    self.assertTrue(self.model(pipeline,transformer,channels))
+        # 中身のある重みの横に、空の重みが 1 つでもあれば断る
+        (self.root/"vae/extra.safetensors").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError,"vae"):
+            self.model("LTXConditionPipeline","LTXVideoTransformer3DModel",128)
 
     def test_broken_folder_chosen_by_the_user_still_asks_to_choose_a_folder(self):
         self.model("WanPipeline","WanTransformer3DModel",16)

@@ -56,6 +56,13 @@ def _validate_ltx_shards(root):
             raise ValueError(error) from exc
 
 
+def _empty(path):
+    try:
+        return path.stat().st_size == 0
+    except OSError:
+        return True
+
+
 def identify(folder):
     root = Path(folder)
     try:
@@ -82,9 +89,12 @@ def identify(folder):
         raise ValueError("この動画モデルの構成には対応していません。")
     for name in ("tokenizer","scheduler","transformer","vae","text_encoder"):
         component = root/name
-        if not component.is_dir() or (name in ("transformer","vae","text_encoder")
-                and not any(component.glob("*.safetensors"))):
+        weights = list(component.glob("*.safetensors")) if name in ("transformer","vae","text_encoder") else None
+        if not component.is_dir() or weights == []:
             raise ValueError(f"{name} が不足しています。モデル一式を確認してください。")
+        # 取得が途中で止まった空の重みは、生成の読み込みまで持ち越さず、登録で断る
+        if any(_empty(path) for path in weights or ()):
+            raise ValueError(f"{name} の重みが空（0 バイト）です。モデル一式を取得し直してください。")
     if engine == "ltx":
         _validate_ltx_shards(root)
     return engine
