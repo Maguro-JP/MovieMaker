@@ -894,10 +894,11 @@ class StoryView(QDialog):
         default.clicked.connect(lambda:prompt.setPlainText(IDLE))
         form.addWidget(default)
         row = QHBoxLayout()
-        sizes = [(512,768),(768,512),(640,640),(704,1280),(1280,704)]
+        # 終わりの 2 つは、チャットの Wan 2.2 と同じ寸法。選べるようにするだけで、既定は前の 5 つから選ぶ。
+        sizes = [(512,768),(768,512),(640,640),(704,1280),(1280,704),(832,480),(480,832)]
         size = QComboBox()
         size.addItems([f"{w} × {h}" for w,h in sizes])
-        size.setCurrentIndex(min(range(len(sizes)),key=lambda i:abs(
+        size.setCurrentIndex(min(range(5),key=lambda i:abs(
             sizes[i][0]/sizes[i][1]-pix.width()/pix.height())))
         length = QSpinBox()
         length.setRange(1,5)

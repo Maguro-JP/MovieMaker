@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -14,7 +15,8 @@ try:
     from moviemaker.story_view import StoryView
     from moviemaker.desktop import Editor, create_application
     from PySide6.QtCore import QSettings
-    from PySide6.QtWidgets import QMessageBox
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QComboBox, QDialog, QMessageBox
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
         raise
@@ -272,6 +274,43 @@ class ViewTest(unittest.TestCase):
         # AI の案を使えたときは、添えない
         written = self.revise("犬が朝日の海で遊ぶ | 楽しいね")
         self.assertEqual(written, "犬が朝日の海で遊ぶ\n\n楽しいね\n\nこの案を採用しますか？")
+
+    def idle_sizes(self, width, height, choose=None):
+        """「全身の待機モーション（Wan 2.2）」の窓を開き、寸法の選択肢・既定・生成に渡す寸法を返す。"""
+        image = self.folder/f"{width}x{height}.png"
+        QImage(width, height, QImage.Format.Format_RGB32).save(str(image))
+        view = self.story_window()
+        view.set_reference(str(image))
+        seen = {}
+
+        class Window(QDialog):
+            def exec(window):
+                box = window.findChild(QComboBox)
+                seen["items"] = [box.itemText(i) for i in range(box.count())]
+                seen["default"] = box.currentText()
+                if choose:
+                    box.setCurrentText(choose)
+                return True
+        def take(reference, prompt, seconds, seed, size, output, check, progress):
+            seen["size"] = size
+        job = SimpleNamespace(check=None, message=SimpleNamespace(emit=None))
+        with patch("moviemaker.story_view.QDialog", Window), patch("moviemaker.story.wan_idle_take", take), \
+                patch("moviemaker.story_view.QFileDialog.getSaveFileName", return_value=(str(self.folder/"待機.mp4"), "")), \
+                patch.object(view, "run", lambda work, finish: work(job)):
+            view.wan_idle()
+        return seen
+
+    def test_idle_motion_offers_the_chat_sizes(self):
+        """チャットの Wan 2.2 と同じ 832×480 / 480×832 を選べる。既定の寸法は変えない。"""
+        seen = self.idle_sizes(1920, 1080)
+        self.assertEqual(seen["items"], ["512 × 768", "768 × 512", "640 × 640", "704 × 1280", "1280 × 704", "832 × 480", "480 × 832"])
+        self.assertEqual((seen["default"], seen["size"]), ("1280 × 704", (1280, 704)))
+        for (width, height), default in (((1080, 1920), "704 × 1280"), ((1000, 600), "1280 × 704"), ((600, 1000), "704 × 1280"),
+                                         ((900, 600), "768 × 512"), ((640, 640), "640 × 640")):
+            with self.subTest(width=width, height=height):
+                self.assertEqual(self.idle_sizes(width, height)["default"], default)
+        self.assertEqual(self.idle_sizes(1920, 1080, "832 × 480")["size"], (832, 480))
+        self.assertEqual(self.idle_sizes(1080, 1920, "480 × 832")["size"], (480, 832))
 
 
 if __name__ == "__main__":
