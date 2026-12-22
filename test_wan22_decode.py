@@ -3,9 +3,11 @@
 Wan 2.2 用の VAE は、映像をまるごと decode すると、寸法に比例して GPU のメモリーを使う。
 ワーカーは、潜在を重なりのある区画に分け、区画ごとに decode して、重なりを線形に混ぜる。
 メモリー不足のときは、区画を小さくしてやり直す。ここでは、分け方、混ぜ方、やり直し方、
-ワーカーの入口（wan_idle.infer）がこの処理を通ることを見る。
+ワーカーの 2 つの入口（wan_idle.infer と generate_ai.wan_frames）がこの処理を通ることを見る。
 """
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -266,7 +268,7 @@ class Pipe:
 
 
 class WorkerRouteTest(unittest.TestCase):
-    """ワーカーの入口が、VAE の種類に合ったタイル処理を選ぶことを見る。"""
+    """ワーカーの 2 つの入口が、VAE の種類に合ったタイル処理を選ぶことを見る。"""
 
     def modules(self, vae, stages):
         diffusers = ModuleType("diffusers")
@@ -289,6 +291,28 @@ class WorkerRouteTest(unittest.TestCase):
         retries = [detail for name, detail in stages if "やり直して" in detail]
         self.assertEqual(len(retries), 1, stages)
         self.assertIn("GPU のメモリー", retries[0])
+
+    def run_wan_frames(self, vae):
+        with patch.dict(sys.modules, self.modules(vae, [])), patch.object(sys, "path", [str(WORKER_DIR), *sys.path]), \
+                patch.dict("os.environ", {"MOVIEMAKER_WAN": "local-model", "MOVIEMAKER_WAN_LOCAL_ONLY": "1"}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return list(load_worker("generate_ai").wan_frames("a cat walks", (832, 480), 5, 1))
+
+    def test_wan22_model_given_by_the_environment_variable_is_decoded_in_tiles(self):
+        # MOVIEMAKER_WAN に Wan 2.2 のモデルの場所を指定した場合。ライブラリーのタイル処理は、この VAE では例外になる。
+        vae = Vae()
+        frames = self.run_wan_frames(vae)
+        self.assertEqual(len(frames), 5)
+        self.assertNotIn("library_tiling", vae.events)
+        self.assertEqual(len(vae.tiles), 6)
+
+    def test_wan21_model_keeps_the_library_tiling(self):
+        vae = Vae(patch_size=None)
+        frames = self.run_wan_frames(vae)
+        self.assertEqual(len(frames), 5)
+        self.assertEqual(vae.events, ["library_tiling"])
+        # decode は差し替えず、まるごと 1 回だけ呼ばれる（分けるのはライブラリーの側）。
+        self.assertEqual(vae.tiles, [Pipe.latent_size])
 
 
 try:
