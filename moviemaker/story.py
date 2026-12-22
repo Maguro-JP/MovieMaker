@@ -71,11 +71,16 @@ class Story:
             if not isinstance(shot.words, str) or type(shot.take) != int or not 0 <= shot.take <= 9999:
                 raise ValueError("台詞かテイク番号が不正です。")
 
-    def check_lengths(self, selected=None):
-        """作る場面が生成方式の上限を超えていれば断る。以前の脚本を開いて直せるよう、保存と読み込みでは見ない。"""
+    def check_lengths(self, selected=None, folder=None):
+        """これから生成する場面が生成方式の上限を超えていれば断る。以前の脚本を開いて直せるよう、保存と読み込みでは見ない。
+
+        folder を渡すと、映像が素材に残っている場面は見ない。その場面は作り直さないので、長さが上限を
+        超えていても、字幕・音楽・つなぎだけを変えて書き出せる。
+        """
         limit = scene_limit(self.engine)
         over = [str(i+1) for i, shot in enumerate(self.shots)
-                if not shot.source and shot.seconds > limit and selected in (None, i)]
+                if not shot.source and shot.seconds > limit and selected in (None, i)
+                and not (folder and visual_path(self, shot, folder).exists())]
         if over:
             raise ValueError(f"場面 {'、'.join(over)} が長すぎます。{ENGINES[self.engine]} の場面は {limit} 秒までです。"
                              "長さを短くするか、場面を分けてください。")
@@ -237,13 +242,19 @@ def worker(config, check, progress):
                     Path(temp), check, lambda _name, msg: progress(msg), config)
 
 
+def check_plan_length(seconds, engine):
+    """自動の脚本で作れる長さ（1 場面の上限 × 30 場面）を超えていれば断る。"""
+    limit = scene_limit(engine)
+    if seconds > 30*limit:
+        raise ValueError(f"{ENGINES[engine]} の短編は {30*limit} 秒までです（{limit} 秒 × 30 場面）。長さを短くしてください。")
+
+
 def write_plan(brief, seconds, check, progress, count=None, engine="turbo"):
     if not brief.strip():
         raise ValueError("作りたい映像を入力してください。")
     if count is None:
+        check_plan_length(seconds, engine)
         limit = scene_limit(engine)
-        if seconds > 30*limit:
-            raise ValueError(f"{ENGINES[engine]} の短編は {30*limit} 秒までです（{limit} 秒 × 30 場面）。長さを短くしてください。")
         count = min(30, seconds, max(2, round(seconds / 5), -(-seconds // limit)))
     with tempfile.TemporaryDirectory() as temp:
         output = Path(temp) / "scenario.txt"
@@ -315,8 +326,8 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     story.validate()
     if not story.shots:
         raise ValueError("場面を追加してください。")
-    story.check_lengths(selected)
     folder = Path(folder).resolve()
+    story.check_lengths(selected, folder)
     assets = folder/"素材"
     assets.mkdir(exist_ok=True, parents=True)
     # 差し替え素材は、時間のかかる生成を始める前に確かめる
@@ -476,7 +487,7 @@ def portrait_take(reference, eyes, direction, smile, seconds, output, check, pro
 
 
 def wan_idle_take(reference,prompt,seconds,seed,size,output,check,progress):
-    if not prompt.strip() or size not in ((512,768),(768,512),(640,640),(704,1280),(1280,704)):
+    if not prompt.strip() or size not in ((512,768),(768,512),(640,640),(704,1280),(1280,704),(832,480),(480,832)):
         raise ValueError("動作と出力サイズを指定してください。")
     req = Request(prompt,None,seconds,24,str(output),size=size,engine="wan22",seed=seed,
                   crf=14,reference=str(reference))

@@ -127,3 +127,34 @@ class LtxInputTest(unittest.TestCase):
         source.putpixel((0,0),(0,0,0))
         frame=condition(source,(512,768))
         self.assertEqual(frame.getpixel((256,0)),(0,0,0))
+
+    def test_wan22_wide_and_tall_sizes_keep_the_pixel_count(self):
+        # 横長・縦長の資料絵でも、Wan 2.2 の画素数（VRAM と時間）を 768x512 から増やさない。
+        create_application()
+        base=768*512
+        with TemporaryDirectory() as d:
+            p=Path(d)/"reference.png"
+            for wh,expected in (((1920,1080),(832,480)),((1280,720),(832,480)),((1080,1920),(480,832)),
+                                ((2520,1080),(832,480)),((1500,900),(832,480)),((1000,2000),(480,832)),
+                                ((1920,1200),(768,512)),((1600,1200),(768,512)),((1024,1024),(640,640))):
+                with self.subTest(size=wh):
+                    Image.new("RGB",wh).save(p)
+                    size=request(p,"4秒。手を振る","out.mp4",engine="wan22").size
+                    self.assertEqual(size,expected)
+                    self.assertEqual((size[0]%32,size[1]%32),(0,0))
+                    self.assertLessEqual(size[0]*size[1],base*1.05)
+
+    def test_size_is_chosen_per_model_from_the_reference(self):
+        # 寸法の決まりは生成モデルごとに違う。同じ資料絵でも、モデルごとに選ぶ。
+        from moviemaker.chat_video import video_size
+        create_application()
+        with TemporaryDirectory() as d:
+            p=Path(d)/"reference.png"
+            Image.new("RGB",(1920,1080)).save(p)
+            self.assertEqual([video_size(p,engine) for engine in ("wan22","vace","ltx")],
+                             [(832,480),(768,432),(768,448)])
+            for engine in ("wan22","vace","ltx"):
+                self.assertEqual(request(p,"1秒","out.mp4",engine=engine).size,video_size(p,engine))
+            p.write_bytes(b"not an image")
+            with self.assertRaisesRegex(ValueError,"資料絵を読めません。"):
+                video_size(p,"wan22")

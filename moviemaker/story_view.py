@@ -18,8 +18,8 @@ from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
 from .video_model_store import format_size
-from .story import (CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, direction, duration, finished_movie, produce,
-                    scene_limit, visual_path, write_plan)
+from .story import (CANVASES, ENGINES, FX, MOODS, SAMPLE, Shot, Story, check_plan_length, direction, duration,
+                    finished_movie, produce, scene_limit, visual_path, write_plan)
 
 
 class ProductionJob(QThread):
@@ -60,6 +60,7 @@ class StoryView(QDialog):
         self.job = self.path = self.output = None
         self.saved = None
         self.sources = []
+        self.loading = False
         root = QVBoxLayout(self)
         self.form = QWidget()
         root.addWidget(self.form, 1)
@@ -216,6 +217,7 @@ class StoryView(QDialog):
         self.engine.currentIndexChanged.connect(self.invalidate)
         self.engine.currentIndexChanged.connect(self.reference_info)
         self.engine.currentIndexChanged.connect(self.limit_lengths)
+        self.engine.currentIndexChanged.connect(self.warn_long_scenes)
         self.reference_info()
         self.engine.currentIndexChanged.connect(self.drawing_info)
         self.canvas.currentIndexChanged.connect(self.drawing_info)
@@ -224,10 +226,23 @@ class StoryView(QDialog):
 
     def limit_lengths(self, *_):
         """長さの欄の上限を生成方式に合わせる。入力済みの長い秒数は黙って縮めず、書き出すときに断る。"""
-        limit = scene_limit(list(ENGINES)[self.engine.currentIndex()])
+        engine = list(ENGINES)[self.engine.currentIndex()]
+        limit = scene_limit(engine)
+        tip = (f"{ENGINES[engine]} の場面は {limit} 秒までです。それより長い場面は動きが遅くなるため、作れません。"
+               "長くしたいときは、場面を分けてください。") if limit < 10 else ""
         for i, (source, _) in enumerate(self.sources):
             box = self.table.cellWidget(i, 3)
             box.setMaximum(10 if source else max(limit, box.value()))
+            box.setToolTip("" if source else tip)
+
+    def warn_long_scenes(self, *_):
+        """生成方式を替えて作れなくなった場面を、書き出す前に、その場で知らせる。"""
+        if self.loading:
+            return
+        try:
+            self.snapshot().check_lengths(folder=self.path.parent if self.path else None)
+        except ValueError as exc:
+            self.status.setText(str(exc))
 
     def reference_info(self, *_):
         active = self.engine.currentText() in (ENGINES["vace"], ENGINES["vace_cpu"])
@@ -966,6 +981,8 @@ class StoryView(QDialog):
     def duration_changed(self, i):
         if not self.sources[i][0]:
             self.table.cellWidget(i, 0).setText("未生成")
+        # 上限以下に直した欄は、上限より長い秒数をもう入れられないようにする。
+        self.limit_lengths()
 
     def add(self):
         shots = self.snapshot().shots
@@ -1056,8 +1073,13 @@ class StoryView(QDialog):
         self.cast.setText(story.cast)
         self.style.setText(story.style)
         self.mood.setCurrentText(story.mood)
-        self.set_reference(str((self.path.parent / story.reference).resolve()) if story.reference else "")
-        self.engine.setCurrentText(ENGINES[story.engine])
+        # 生成方式を戻す間は、前の脚本の場面が表に残っている。その場面の長さを知らせない。
+        self.loading = True
+        try:
+            self.set_reference(str((self.path.parent / story.reference).resolve()) if story.reference else "")
+            self.engine.setCurrentText(ENGINES[story.engine])
+        finally:
+            self.loading = False
         self.anchor.setChecked(story.anchor)
         self.join.setCurrentText(story.join)
         self.canvas.setCurrentText(story.canvas)
@@ -1109,6 +1131,12 @@ class StoryView(QDialog):
         engine = list(ENGINES)[self.engine.currentIndex()]
         if not brief:
             self.status.setText("制作依頼を入力してください。")
+            return
+        try:
+            # 作れない長さは、置き換えの確認や保存先を聞く前に断る。
+            check_plan_length(seconds, engine)
+        except ValueError as exc:
+            self.status.setText(str(exc))
             return
         if self.sources and QMessageBox.question(self, "脚本を作り直す", "現在の場面を新しい案に置き換えますか？") != QMessageBox.StandardButton.Yes:
             return

@@ -17,6 +17,10 @@ from .pipeline import make_animation
 from .presets import resolve_preset, resolve_subject_profile, subject_profile_names
 from .save_location import selected_mp4
 
+# 「AI 動画 / Wan 2.1」で作れる長さ。16 fps・81 コマ（5 秒分）までしか作れず、それより長い動画は動きが遅くなる。
+# 短編の場面の上限（story.SCENE_LIMITS）と同じ値にする。
+WAN_SECONDS = 5
+
 
 @dataclass(frozen=True)
 class Request:
@@ -280,6 +284,7 @@ class Instructions(QWidget):
         self.estimate.setWordWrap(True)
         timing.addWidget(self.estimate, 8, 0, 1, 2)
         self.density.currentIndexChanged.connect(self._estimate)
+        self.seconds.valueChanged.connect(self._limit_seconds)
         self.seconds.valueChanged.connect(self._estimate)
         self.fps.valueChanged.connect(self._estimate)
         self.canvas.currentIndexChanged.connect(self._estimate)
@@ -301,14 +306,29 @@ class Instructions(QWidget):
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop_requested.emit)
         self.prompt.textChanged.connect(self.update_ready)
+        self.seconds.valueChanged.connect(self.update_ready)
+        self.engine.currentIndexChanged.connect(self.update_ready)
         self.running = False
         footer.addWidget(self.run_button, 1)
         footer.addWidget(self.stop_button)
         outer.addLayout(footer)
 
+    def _too_long(self):
+        return self.engine.currentData() == "wan" and self.seconds.value() > WAN_SECONDS
+
+    def _limit_seconds(self, *_):
+        """長さの欄の上限を生成方式に合わせる。入力済みの長い秒数は黙って縮めず、理由を見せて作成を止める。"""
+        wan = self.engine.currentData() == "wan"
+        self.seconds.setMaximum(max(WAN_SECONDS, self.seconds.value()) if wan else 10)
+        self.seconds.setToolTip(f"AI 動画  /  Wan 2.1 は {WAN_SECONDS} 秒までです。"
+                                "それより長い動画は動きが遅くなるため、作れません。" if wan else "")
+
     def _estimate(self):
         engine = self.engine.currentData()
-        if engine != "simple":
+        if self._too_long():
+            self.estimate.setText(f"AI 動画  /  Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
+                                  f"長さを {WAN_SECONDS} 秒以下にしてください。")
+        elif engine != "simple":
             count = frame_count(engine, self.seconds.value(), self.density.currentData())
             total = self.seconds.value() * self.fps.value()
             timing = SimpleNamespace(engine=engine, seconds=self.seconds.value(), fps=self.fps.value())
@@ -328,11 +348,14 @@ class Instructions(QWidget):
         self.engine.setCurrentIndex(index)
         self.prompt.selectAll()
         self.prompt.insertPlainText(entry["prompt"])
+        # 以前の指示は、今の上限より長くても記録のとおりに戻す。上限は、戻したあとで掛け直す。
+        self.seconds.setMaximum(10)
         for key in ("seed", "seconds", "fps"):
             widget = getattr(self, key)
             value = entry.get(key)
             if type(value) is int and widget.minimum() <= value <= widget.maximum():
                 widget.setValue(value)
+        self._limit_seconds()
         for key, widget in (("size", self.canvas), ("motion", self.motion),
                             ("density", self.density), ("crf", self.quality)):
             value = entry.get(key)
@@ -364,6 +387,7 @@ class Instructions(QWidget):
     def _engine_changed(self):
         engine = self.engine.currentData()
         ai = engine != "simple"
+        self._limit_seconds()
         self.pick_reference.setVisible(not ai)
         self.clear_reference.setVisible(not ai)
         self.source_name.setVisible(not ai and bool(self.reference))
@@ -411,7 +435,8 @@ class Instructions(QWidget):
         self.update_ready()
 
     def update_ready(self):
-        self.run_button.setEnabled(bool(self.prompt.toPlainText().strip()) and not self.running)
+        self.run_button.setEnabled(bool(self.prompt.toPlainText().strip()) and not self.running
+                                   and not self._too_long())
 
     def choose_source(self):
         path, _ = QFileDialog.getOpenFileName(self, "カメラを動かす元絵", filter="PNG 画像 (*.png)")
@@ -444,7 +469,7 @@ class Instructions(QWidget):
 
     def choose_output(self):
         prompt = self.prompt.toPlainText().strip()
-        if not prompt or self.running:
+        if not prompt or self.running or self._too_long():
             return
         if "待機モーション" in prompt or "待機アニメ" in prompt:
             self.idle_requested.emit(prompt,self.reference if self.engine.currentData()=="simple" and self.reference else "")

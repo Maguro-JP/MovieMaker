@@ -344,6 +344,35 @@ class StoryTest(unittest.TestCase):
                     story = Story("旅", (shot, Shot("走る", seconds=8)), engine=engine)
                     self.assertTrue(produce(story, self.folder, lambda: None, lambda _: None, selected=0).is_file())
 
+    @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
+    def test_finished_long_scenes_can_be_exported_again(self):
+        """映像が素材に残っている場面は作り直さないので、上限より長くても書き出せる。"""
+        started = AssertionError("生成が始まりました")
+        for engine in ("wan", "vace"):
+            folder = self.folder/engine
+            folder.mkdir()
+            (folder/"資料.png").write_bytes(b"ref")
+            story = Story("旅", (Shot("歩く", "行こう", seconds=8), Shot("走る", seconds=5)), engine=engine,
+                          reference="資料.png", mood="なし", voice=False)
+            made = [visual_path(story, shot, folder) for shot in story.shots]
+            for shot, path in zip(story.shots, made):
+                path.parent.mkdir(exist_ok=True)
+                ffmpeg("-f", "lavfi", "-i", f"color=blue:s=64x64:r=24:d={shot.seconds}", "-pix_fmt", "yuv420p", path)
+            with self.subTest(engine=engine), patch("moviemaker.story.generate", side_effect=started) as gen, \
+                    patch("moviemaker.story.worker", silent_worker):
+                # 字幕・つなぎだけを変えた書き出し直し
+                for changed in (story, replace(story, subtitles=False), replace(story, join="クロスフェード")):
+                    output = produce(changed, folder, lambda: None, lambda _: None)
+                    self.assertTrue(output.is_file())
+                # 「この場面を生成」は、作成済みの映像をそのまま返す
+                self.assertEqual(produce(story, folder, lambda: None, lambda _: None, selected=0), made[0].resolve())
+                # 映像がまだ無い長い場面（テイクを替えた場面）は、作り始める前に断る
+                retake = replace(story, shots=(replace(story.shots[0], take=1), story.shots[1]))
+                for selected in (None, 0):
+                    with self.assertRaisesRegex(ValueError, "場面 1 .*5 秒まで"):
+                        produce(retake, folder, lambda: None, lambda _: None, selected=selected)
+                gen.assert_not_called()
+
     def test_plan_splits_scenes_to_fit_engine(self):
         def worker(config, check, progress):
             Path(config["output"]).write_text("港を船が進む | 朝です", encoding="utf8")
@@ -383,6 +412,100 @@ class StoryTest(unittest.TestCase):
         d.saved = d.snapshot()
         d.reject()
 
+
+    def test_view_tells_the_scene_length_limit_when_the_engine_changes(self):
+        from PySide6.QtGui import QImage
+        w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(w.close)
+        d = StoryView(w)
+        d.set_rows([Shot("沖縄"), Shot("東京", seconds=8), Shot("京都", seconds=8, source="a.mp4")], refresh=False)
+        box = d.table.cellWidget(1, 3)
+        self.assertEqual(box.toolTip(), "")
+        d.engine.setCurrentText(ENGINES["wan"])
+        # 替えたその場で、どの場面が、なぜ作れないか、次に何をすればよいかを知らせる
+        self.assertRegex(d.status.text(), "場面 2 が長すぎます。Wan 2.1 動画 の場面は 5 秒までです。.*短くするか、場面を分けて")
+        self.assertIn("5 秒まで", box.toolTip())
+        self.assertEqual(d.table.cellWidget(2, 3).toolTip(), "")
+        # 上限以下に直したら、長い秒数をまた入れられないようにする
+        box.setValue(7)
+        self.assertEqual(box.maximum(), 7)
+        box.setValue(5)
+        self.assertEqual(box.maximum(), 5)
+        box.setValue(8)
+        self.assertEqual(box.value(), 5)
+        with self.assertRaisesRegex(ValueError, "Wan 2.1 動画 の場面は 5 秒までです。.*1〜5 秒"):
+            story_command(d, "2場面目を8秒")
+        self.assertEqual(story_command(d, "2場面目を4秒"), "2場面目を更新しました。")
+        # 上限を超える場面が無ければ、状況の文を変えない
+        d.engine.setCurrentText(ENGINES["turbo"])
+        d.status.setText("前の文")
+        d.engine.setCurrentText(ENGINES["wan"])
+        self.assertEqual(d.status.text(), "前の文")
+        # 資料絵を選んで生成方式が替わるときも知らせる
+        d.engine.setCurrentText(ENGINES["turbo"])
+        d.table.cellWidget(0, 3).setValue(9)
+        QImage(8, 8, QImage.Format.Format_RGB32).save(str(self.folder/"資料.png"))
+        d.set_reference(str(self.folder/"資料.png"))
+        self.assertEqual(d.engine.currentText(), ENGINES["vace"])
+        self.assertRegex(d.status.text(), "場面 1 が長すぎます。Wan VACE 資料絵 の場面は 5 秒までです。")
+        d.saved = d.snapshot()
+        d.reject()
+
+    def test_opening_a_story_does_not_warn_about_the_previous_rows(self):
+        w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(w.close)
+        d = StoryView(w)
+        d.set_rows([Shot("東京", seconds=8)], refresh=False)
+        d.saved = d.snapshot()
+        Story("旅", (Shot("歩く", seconds=4),), engine="wan").save(self.folder/"旅.story.json")
+        d.status.setText("")
+        with patch.object(d, "refresh_boards"):
+            d.open_file(str(self.folder/"旅.story.json"))
+        self.assertEqual(d.status.text(), "")
+        d.reject()
+
+    def test_view_refuses_a_too_long_plan_before_asking(self):
+        w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(w.close)
+        d = StoryView(w)
+        d.set_rows([Shot("沖縄")], refresh=False)
+        d.engine.setCurrentText(ENGINES["wan"])
+        d.brief.setPlainText("港を船が進む")
+        d.duration.setValue(160)
+        with patch("moviemaker.story_view.QMessageBox.question") as ask, patch.object(d, "run") as run, \
+                patch.object(d, "choose_path") as where:
+            for auto in (False, True):
+                d.status.setText("")
+                d.plan(auto)
+                self.assertIn("150 秒までです", d.status.text())
+            ask.assert_not_called()
+            where.assert_not_called()
+            run.assert_not_called()
+        d.saved = d.snapshot()
+        d.reject()
+
+    def test_view_plan_splits_scenes_for_the_selected_engine(self):
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QMessageBox
+        def worker(config, check, progress):
+            Path(config["output"]).write_text("港を船が進む | 朝です", encoding="utf8")
+        w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(w.close)
+        d = StoryView(w)
+        d.brief.setPlainText("港を船が進む")
+        d.duration.setValue(12)
+        job = SimpleNamespace(check=lambda: None, message=SimpleNamespace(emit=lambda *_: None))
+        with patch("moviemaker.story.worker", side_effect=worker), patch.object(d, "refresh_boards"), \
+                patch.object(d, "run", side_effect=lambda fn, done: done(fn(job))), \
+                patch("moviemaker.story_view.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            for engine, expected in (("wan", [4, 4, 4]), ("vace", [4, 4, 4]), ("vace_cpu", [4, 4, 4]),
+                                     ("turbo", [6, 6]), ("standard", [6, 6])):
+                with self.subTest(engine=engine):
+                    d.engine.setCurrentText(ENGINES[engine])
+                    d.plan()
+                    self.assertEqual([s.seconds for s in d.snapshot().shots], expected)
+        d.saved = d.snapshot()
+        d.reject()
 
     def short_story(self):
         """差し替え素材 1 つだけの、AI を使わずに書き出せる 1 秒の脚本。"""
