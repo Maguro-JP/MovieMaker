@@ -136,5 +136,86 @@ class SameNameNoticeTest(DownloadViewCase):
         self.assertEqual(dialog.message.text(), f"取得中: model.safetensors\n0 / 9 バイト\n{m.REFETCH_NOTE}")
 
 
+class ProgressCostTest(DownloadViewCase):
+    """数字だけが変わる進み具合の更新では、窓の高さを計算し直さない。行が増えるときは、今までどおり窓を広げる。"""
+    payload = {"transformer/diffusion_pytorch_model-00001-of-00005.safetensors": b"\x01" * 17}
+    first = "transformer/diffusion_pytorch_model-00001-of-00005.safetensors"
+    second = "vae/diffusion_pytorch_model.safetensors"
+
+    def progressing(self):
+        dialog = self.open()
+        dialog.progress.show()
+        return dialog
+
+    def test_height_is_computed_only_when_the_file_or_the_note_changes(self):
+        dialog = self.progressing()
+        size = 2000 * 1048576
+        with patch.object(dialog, "grow_to_message", wraps=dialog.grow_to_message) as grow:
+            dialog.show_progress(self.first, 0, size)
+            self.assertEqual(grow.call_count, 1)
+            for i in range(1, 2000):
+                dialog.show_progress(self.first, i * 1048576, size)
+            self.assertEqual(grow.call_count, 1)
+            self.assertEqual(dialog.message.text(), f"取得中: diffusion_pytorch_model-00001-of-00005.safetensors\n"
+                                                    f"{1999 * 1048576:,} / {size:,} バイト")
+            self.assertEqual(dialog.progress.value(), 99)
+            # 知らせが付くと行が増える
+            dialog.keep_note(self.first, m.REFETCH_NOTE)
+            dialog.show_progress(self.first, 0, size)
+            self.assertEqual(grow.call_count, 2)
+            dialog.show_progress(self.first, 1048576, size)
+            self.assertEqual(grow.call_count, 2)
+            # 次のファイルに替わる
+            dialog.show_progress(self.second, 0, 17)
+            self.assertEqual(grow.call_count, 3)
+
+    def test_nothing_is_cut_when_a_note_appears_in_the_middle_of_a_file(self):
+        dialog = self.progressing()
+        size = 34 * 1024 ** 3
+        for done in (0, 1048576, size // 2):
+            dialog.show_progress(self.first, done, size)
+        self.assertNothingCut(dialog)
+        for note in (m.RESTART_NOTE, m.REFETCH_NOTE):
+            with self.subTest(note=note):
+                dialog.keep_note(self.first, note)
+                dialog.show_progress(self.first, 0, size)
+                self.assertIn(note, dialog.message.text())
+                self.assertNothingCut(dialog)
+                dialog.show_progress(self.first, size, size)
+                self.assertNothingCut(dialog)
+
+    def test_height_is_computed_again_after_a_new_start(self):
+        # 取得を始め直すと、間に別の文や取りかけの案内が出ているので、同じファイルの続きでも高さを合わせ直す
+        dialog = self.progressing()
+        dialog.show_progress(self.first, 5, 17)
+        dialog.progress.hide()
+        with patch.object(dialog, "grow_to_message", wraps=dialog.grow_to_message) as grow:
+            dialog.consent.setChecked(True)
+            dialog.download.click()
+            for _ in range(300):
+                if dialog.worker is None:
+                    break
+                QTest.qWait(10)
+            # 始めたとき、最初の進み具合、終わったときの 3 回
+            self.assertEqual(grow.call_count, 3)
+        self.assertIn("1点を照合済み", dialog.message.text())
+        self.assertNothingCut(dialog)
+
+    def test_updates_cost_little_cpu_time(self):
+        dialog = self.progressing()
+        count = 5000
+        size = count * 1048576
+        dialog.show_progress(self.first, 0, size)
+        started = time.process_time()
+        for i in range(count):
+            dialog.show_progress(self.first, i * 1048576, size)
+            if i % 50 == 0:
+                self.app.processEvents()
+        spent = time.process_time() - started
+        # 高さを毎回計算すると 5,000 回で 4 秒前後、文の差し替えだけなら 0.1 秒前後。遅い PC でも通る上限にする
+        self.assertLess(spent, 1.5, f"進み具合の更新 {count:,} 回に CPU 時間を {spent:.2f} 秒使いました")
+        self.assertNothingCut(dialog)
+
+
 if __name__ == "__main__":
     unittest.main()

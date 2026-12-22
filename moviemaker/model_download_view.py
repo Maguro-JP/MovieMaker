@@ -238,6 +238,7 @@ class ModelDownloadView(QDialog):
         self.state = (None, "")
         self._selecting = False
         self._notes = {}
+        self._progress_lines = None
         self.selected_folder = None
         layout = QVBoxLayout(self)
         title = QLabel(self.profile.title, objectName="heading")
@@ -327,6 +328,7 @@ class ModelDownloadView(QDialog):
         self._selecting = selecting
         self.state = (None, "")
         self._notes = {}
+        self._progress_lines = None
         job = self.worker = Transfer(self.cache, download, self, self.profile, selecting)
         job.progress.connect(self.show_progress)
         job.note.connect(self.keep_note)
@@ -348,7 +350,14 @@ class ModelDownloadView(QDialog):
         note = self._notes.get(path)
         # 画面に出すのは名前だけにする。場所は、同じ名前のファイルの知らせを取り違えないために使う
         name = path.rsplit("/", 1)[-1]
-        self.say(f"取得中: {name}\n{done:,} / {size:,} バイト" + (f"\n{note}" if note else ""))
+        text = f"取得中: {name}\n{done:,} / {size:,} バイト" + (f"\n{note}" if note else "")
+        # 窓の高さの計算は、文の差し替えよりずっと重く、大きいモデルでは何万回も呼ばれる。
+        # 行が増えるのは、ファイルか知らせが替わったときだけなので、数字だけが変わる回は文だけを替える
+        if self._progress_lines == (path, note):
+            self.message.setText(text)
+        else:
+            self._progress_lines = (path, note)
+            self.say(text)
         self.progress.setRange(0, 100)
         self.progress.setValue(min(100, done * 100 // size))
 
