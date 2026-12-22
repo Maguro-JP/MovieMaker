@@ -314,5 +314,74 @@ class DownloadViewHeightTest(DownloadViewTestCase):
         self.assertNothingCut(dialog)
 
 
+class CancelTextTest(DownloadViewTestCase):
+    """中止と空き不足の文は、取りかけが残っているときだけ、取りかけと続きからの取得に触れる。"""
+
+    def cancel_while(self, stream):
+        """取得の途中（stream が呼ばれたところ）で「中止」を押し、(受け付けた直後の文, 止まったあとの文) を返す。"""
+        import threading
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(item, *rest):
+            entered.set()
+            release.wait(5)
+            return stream(item, *rest)
+        self.net.side_effect = slow
+        self.resume.side_effect = slow
+        dialog = self.open()
+        dialog.consent.setChecked(True)
+        dialog.download.click()
+        self.addCleanup(release.set)
+        self.assertTrue(entered.wait(5))
+        dialog.reject()
+        accepted = dialog.message.text()
+        release.set()
+        self.wait_transfer(dialog)
+        return accepted, dialog.message.text()
+
+    def test_cancel_without_a_partial_does_not_mention_one(self):
+        accepted, stopped = self.cancel_while(lambda item: io.BytesIO(self.payload[item.path]))
+        self.assertEqual(list(self.root.rglob("*.part")), [])
+        self.assertEqual(accepted, "中止を受け付けました。照合済みのファイルは残ります。")
+        self.assertEqual(stopped, "取得を中止しました。照合済みのファイルは残ります。"
+                                  "もう一度「ダウンロード」を押すと、残りを取得します。")
+        for text in (accepted, stopped):
+            self.assertNotIn("取りかけ", text)
+            self.assertNotIn("続きから", text)
+
+    def test_cancel_with_a_partial_tells_it_stays_and_continues(self):
+        part = self.leave_partial(0, 5)
+        accepted, stopped = self.cancel_while(lambda item, at: io.BytesIO(self.payload[item.path][at:]))
+        self.assertEqual(part.read_bytes(), self.payload["split_files/vae/test-0.safetensors"][:5])
+        self.assertEqual(accepted, "中止を受け付けました。照合済みのファイルも取りかけの分も残ります。")
+        self.assertEqual(stopped, "取得を中止しました。照合済みのファイルも取りかけの分も残ります。"
+                                  "もう一度「ダウンロード」を押すと、続きから取得します。")
+
+    def out_of_space_text(self):
+        def full(**_):
+            raise OSError(28, "No space left on device")
+        import dataclasses
+        from moviemaker.model_download_view import wan_profile
+        dialog = ModelDownloadView(cache=self.root, profile=dataclasses.replace(wan_profile(), download=full))
+        self.addCleanup(dialog.close)
+        dialog.consent.setChecked(True)
+        dialog.download.click()
+        self.wait_transfer(dialog)
+        return dialog.message.text()
+
+    def test_out_of_space_without_a_partial_does_not_mention_one(self):
+        text = self.out_of_space_text()
+        self.assertIn("保存先の空き容量が足りなくなりました。", text)
+        self.assertIn("もう一度「ダウンロード」を押してください。照合済みのファイルは残ります。", text)
+        self.assertNotIn("取りかけ", text)
+        self.assertNotIn("続きから", text)
+
+    def test_out_of_space_with_a_partial_tells_it_stays_and_continues(self):
+        self.leave_partial(1, 9)
+        text = self.out_of_space_text()
+        self.assertIn("保存先の空き容量が足りなくなりました。", text)
+        self.assertIn("照合済みのファイルも取りかけの分も残り、次は続きから取ります。", text)
+
+
 if __name__ == "__main__":
     unittest.main()

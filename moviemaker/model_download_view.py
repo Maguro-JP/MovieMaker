@@ -163,6 +163,16 @@ def vace_profile():
                            model.verified_root, source, files=model._FILES)
 
 
+def _partials(profile, cache):
+    """前の取得の中止・失敗で残った取りかけ（容量だけを見る。中身は読まない）。"""
+    if not cache or not profile.files:
+        return ()
+    try:
+        return store.partial_files(profile.snapshot_root(cache), profile.files)
+    except (OSError, store.ModelStoreError):
+        return ()
+
+
 class Transfer(QThread):
     progress = Signal(str, object, object)
     # 取得の途中で、進み具合に添えて伝えること（ファイルの名前、文）
@@ -203,7 +213,9 @@ class Transfer(QThread):
         except OSError as exc:
             # OS の英語の文（[Errno 28] など）をそのまま見せず、何をすればよいかを出す
             if exc.errno == errno.ENOSPC:
-                self.result.emit(None, f"保存先の空き容量が足りなくなりました。{store.SPACE_HINT}。")
+                # 取りかけが残っているときだけ、続きから取れると伝える
+                kept = store.KEPT_BOTH if _partials(self.profile, self.cache) else store.KEPT_VERIFIED
+                self.result.emit(None, f"保存先の空き容量が足りなくなりました。{store._SPACE_LEAD}{kept}。")
             else:
                 where = exc.filename or self.cache
                 self.result.emit(None, f"ファイルの読み書きに失敗しました: {where}\n"
@@ -297,13 +309,7 @@ class ModelDownloadView(QDialog):
         return "取得はボタンを押したときだけ始まります。"
 
     def partials(self):
-        """前の取得の中止・失敗で残った取りかけ（容量だけを見る。中身は読まない）。"""
-        if not self.cache or not self.profile.files:
-            return ()
-        try:
-            return store.partial_files(self.profile.snapshot_root(self.cache), self.profile.files)
-        except (OSError, store.ModelStoreError):
-            return ()
+        return _partials(self.profile, self.cache)
 
     def refresh_buttons(self):
         available = self.cache is not None and self.worker is None
@@ -359,8 +365,13 @@ class ModelDownloadView(QDialog):
             if job.selecting:
                 self.say("選択を中止しました。")
             elif job.download:
-                self.say("取得を中止しました。照合済みのファイルも取りかけの分も残ります。"
-                                     "もう一度「ダウンロード」を押すと、続きから取得します。")
+                # 取りかけが 1 バイトも無いときに、残る・続きから取ると言わない
+                if self.partials():
+                    self.say("取得を中止しました。照合済みのファイルも取りかけの分も残ります。"
+                             "もう一度「ダウンロード」を押すと、続きから取得します。")
+                else:
+                    self.say("取得を中止しました。照合済みのファイルは残ります。"
+                             "もう一度「ダウンロード」を押すと、残りを取得します。")
             else:
                 self.say("確認を中止しました。")
             return
@@ -407,6 +418,8 @@ class ModelDownloadView(QDialog):
         else:
             self.worker.cancel.set()
             # 止まったあとの文（finished_job）と同じ言い方にする。照合と選択では、取りかけは関係しない
-            kept = "照合済みのファイルも取りかけの分も残ります。" if self.worker.download else ""
+            kept = ""
+            if self.worker.download:
+                kept = "照合済みのファイルも取りかけの分も残ります。" if self.partials() else "照合済みのファイルは残ります。"
             self.say(f"中止を受け付けました。{kept}")
             self.close_button.setEnabled(False)
