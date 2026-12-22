@@ -7,8 +7,8 @@ from unittest.mock import patch
 import unittest
 from PySide6.QtCore import QProcess
 from moviemaker.chat import story_command, studio_command
-from moviemaker.chat_commands import asks_stop, edit_reading, takes_back
-from moviemaker.cutting import Movie
+from moviemaker.chat_commands import asks_stop, edit_movie, edit_reading, takes_back
+from moviemaker.cutting import Clip, Movie
 from test_edit_chat5 import START, StudioChatCase as _StudioChatCase
 
 
@@ -84,6 +84,31 @@ class ReadingTests(_StudioChatCase):
                     ("BGMと音を大きくしすぎたので、BGMだけ下げて、明るくして",dict(bgm=20,brightness=25)),
                     ("BGMと音を大きくしすぎたので音だけ下げて",dict(volume=70)),("音量を20上げたので戻して",dict(volume=60)),("音量を上げすぎたので5下げて",dict(volume=75))))
 
+    def test_only_the_last_reason_gives_the_item(self):
+        """句の中の項目を全部引き継ぐと、小さいと言った音まで下がる。"""
+        self.check((("音はいいけどBGMがうるさいので下げて",dict(bgm=20)),("音が小さくてBGMが大きいので下げて",dict(bgm=20)),
+                    ("BGMが大きくて音が小さいので上げて",dict(volume=90)),("BGMはそのままで音が小さいので上げて",dict(volume=90)),
+                    ("BGMを下げたけど音が小さいので上げて",dict(volume=90)),("音量を上げたけどBGMが大きいので下げて",dict(bgm=20)),
+                    ("明るさを上げたけど彩度が低いので上げて",dict(saturation=100)),("彩度が高いので80にして",dict(saturation=80)),
+                    ("音が小さいので2倍にして",dict(volume=160)),("音量が大きいので50にしてください",dict(volume=50)),
+                    ("彩度を上げたいので20上げて",dict(saturation=110)),
+                    ("音はいいけど動きが遅いので2倍にして",dict(speed=2.0)),("音がないので2倍にして",dict(speed=2.0)),
+                    ("音がBGMより小さいので上げて",dict(volume=90)),("音を下げてと言われたので50にして",dict(volume=50)),
+                    ("音量を下げたのに大きいのでさらに下げて",dict(volume=70)),("彩度を上げたけど足りないのでもう一段上げて",dict(saturation=100))))
+
+    def test_requests_that_end_like_a_reason_are_kept(self):
+        """「20でいいので」「したいんだけど」は、句そのものが頼み。外すと、片方だけが黙って消える。"""
+        self.check((("もう少し明るくしたいんだけど、音は下げて",dict(brightness=25,volume=70)),("BGMは20でいいので明るくして",dict(bgm=20,brightness=25)),
+                    ("音量は50で十分なので明るくして",dict(volume=50,brightness=25)),("BGMは10が好みなので明るくして",dict(bgm=10,brightness=25)),
+                    ("BGMは下げていいので音量を上げて",dict(bgm=20,volume=90)),("無音でいいから明るくして",dict(volume=0,brightness=25)),
+                    ("明るくしないといけないので音量も下げて",dict(brightness=25,volume=70)),("明るくお願いしますから音も下げて",dict(brightness=25,volume=70)),
+                    ("スローにしてさっき入れた字幕を消して",dict(speed=.75)),("もっと明るくて見やすい感じにして",dict(brightness=25)),
+                    ("もう少し明るくてもいいです",dict(brightness=25)),("スローにした動画がいい",dict(speed=.75))))
+        for text in ("BGMはいらないので明るくして","BGMは不要なので、明るくして","BGMは消していいので明るくして","BGMを消すから明るくして"):
+            with self.subTest(text):
+                movie = edit_movie(Movie((Clip("a",5000,5000,True),),music="b",level=30),0,text)[0]
+                self.assertEqual((movie.music,movie.clips[0].brightness),("",5))
+
     def test_requests_joined_by_other_words_are_both_read(self):
         self.check((("明るくするかわりに彩度を下げて",dict(brightness=25,saturation=80)),("明るくするからBGMを下げて",dict(brightness=25,bgm=20)),
                     ("スローにするなら音量も下げて",dict(speed=.75,volume=70)),("明るくしたいけど音量は下げて",dict(brightness=25,volume=70)),
@@ -111,7 +136,7 @@ class ReadingTests(_StudioChatCase):
 
     def test_words_that_deny_or_tell_do_not_move_the_value(self):
         self.left_alone("音を大きくしなくていい","音は大きくなくていい","音は小さくしたくない","音を大きくする必要はない","音を大きくしたのに聞こえない",
-                        "音量を20上げたのに小さい","音量を20上げなくていい","音とBGMが大きくてうるさい","スロー再生を入れたのを戻して","音量を上げなくていい","明るくしなくていい","速くしなくていい","BGMを大きくしなくていい")
+                        "音量を20上げたのに小さい","音量を20上げなくていい","音とBGMが大きくてうるさい","明るくて安っぽい感じになるので暗くして","音はいいけど暗いから上げて","BGMより声が小さいので上げて","スロー再生を入れたのを戻して","音量を上げなくていい","明るくしなくていい","速くしなくていい","BGMを大きくしなくていい")
         self.check((("音を下げずに明るくして",dict(brightness=25)),("音を大きくしたのを戻して",dict(volume=70)),
                     ("音を大きくしたら割れたので戻して",dict(volume=70)),("音量を10上げたのを戻して",dict(volume=70)),
                     ("明るさと彩度を上げたのを戻して",dict(brightness=10,saturation=80)),("音量を20下げなくていいから明るくして",dict(brightness=25)),

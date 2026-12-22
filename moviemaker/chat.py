@@ -339,7 +339,7 @@ def studio_command(s, raw):
         # 理由や、できるかを聞く言い方を添えた頼みは、頼みの部分だけを読む。頼みの無い文は、今までどおり相談に回す。
         from .chat_commands import request_part
         command = request_part(command)
-        if re.search(r"(暗くて|明るくて|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",
+        if re.search(r"([暗明]る?くて(?!も?(?:いい|良い)(?!感じ|雰囲気|ところ|所)|[^、。,]{0,10}(?:感じ|雰囲気)に(?!な))|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",
                      re.sub('「[^」]*」|"[^"]*"',"",command)):
             raise ValueError("変更できませんでした。")
         movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command)
