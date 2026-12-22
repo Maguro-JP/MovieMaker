@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -214,6 +215,17 @@ class TestModelDownload(unittest.TestCase):
             expected.assert_called_once_with(catalog)
             expected.return_value.exec.assert_called_once()
         self.net.assert_not_called()
+
+    def test_catalog_summaries_name_buttons_the_window_has(self):
+        """説明が入口として挙げるボタンは、今の画面にある名前で書く（無い名前だと、入口を探せない）。"""
+        source = (Path(__file__).parent / "moviemaker" / "desktop.py").read_text(encoding="utf-8")
+        buttons = set(re.findall(r'QPushButton\("([^"]+)"', source))
+        named = [(entry.label, name) for entry in ENTRIES
+                 for name in re.findall(r"「([^」]+)」から利用できます", entry.summary)]
+        self.assertTrue(named, "入口のボタンを挙げる説明が 1 つも無い")
+        for label, name in named:
+            with self.subTest(model=label):
+                self.assertIn(name, buttons)
 
 # Exercise the VACE profile in the existing Windows CI test entry point.
 from test_vace_catalog import VaceCatalogTest  # noqa: E402,F401
