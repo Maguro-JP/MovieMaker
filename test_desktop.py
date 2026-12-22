@@ -1002,6 +1002,34 @@ class TestDesktop(unittest.TestCase):
         self.w.save_to(dest)
         self.assertEqual(load_project(dest, allow_incomplete=True).last_video, str(variant))
 
+    def test_reference_art_of_the_idle_view_survives_save_and_reopen(self):
+        """待機の画面で作った動画は指示を持たないので、資料絵の場所を別に保存し、開き直しても別案を頼める。"""
+        made = self._real_video("待機.mp4")
+        made.with_suffix(".motion.json").write_text("{}", encoding="utf-8")
+        with self._idle_view(made, self.paths[0]):
+            self.w.open_idle("待機", self.paths[0])
+        dest = self.root / "待機.json"
+        self.w.save_to(str(dest))
+        self.assertEqual(json.loads(dest.read_text(encoding="utf-8"))["last_illustration"],
+                         Path(self.paths[0]).name)
+        other = self._reopen(str(dest))
+        self.assertEqual((other.last_video, other.last_illustration, other.artwork),
+                         (str(made), self.paths[0], ""))
+        other.video_mode.setCurrentIndex(other.video_mode.findData("portrait"))
+        seen = []
+        with patch("moviemaker.chat.story_command",
+                   side_effect=lambda view, raw: seen.append((view.reference, view.last_idle)) or "生成中"), \
+                self._idle_view(), patch.object(other, "open_studio") as studio:
+            self.assertEqual(other.chat_command("右を見て"), "")
+        self.assertEqual(seen, [(self.paths[0], made)])
+        studio.assert_not_called()
+        self.assertFalse(other.dirty)
+
+        os.remove(self.paths[0])
+        other = self._reopen(str(dest))
+        self.assertEqual((other.last_video, other.last_illustration), (str(made), ""))
+        self.assertIn("資料絵が見つかりません", other.statusBar().currentMessage())
+
     def test_importing_a_video_marks_the_saved_project_changed(self):
         first, second = self.root / "前の動画.mp4", self.root / "取り込み.mp4"
         for video in (first, second):

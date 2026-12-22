@@ -271,6 +271,18 @@ class LastVideoTest(unittest.TestCase):
             self.assertEqual(project.last_video, os.path.join(td, "v.mp4"))
             self.assertEqual(project.last_request["reference"], os.path.join(td, "a.png"))
 
+    def test_reference_art_path_is_resolved_and_checked(self):
+        with tempfile.TemporaryDirectory() as td:
+            _write_png(os.path.join(td, "a.png"))
+            _write_png(os.path.join(td, "b.png"))
+            project = load_project(_write_project(td, {
+                "frames": ["a.png", "b.png"], "last_video": "v.mp4", "last_illustration": "a.png"}))
+            self.assertEqual(project.last_illustration, os.path.join(td, "a.png"))
+            self.assertEqual(load_project(_write_project(td, {"frames": ["a.png", "b.png"]})).last_illustration, "")
+            with self.assertRaisesRegex(ValueError, "last_illustration は資料絵のパスで指定"):
+                load_project(_write_project(td, {"frames": [], "last_illustration": ["a.png"]}),
+                             allow_incomplete=True)
+
     def test_wrong_types_are_rejected_with_reason(self):
         with tempfile.TemporaryDirectory() as td:
             # 項目の名前だけでなく直し方まで確かめる（「分からない項目」の文にも名前は入るため）。

@@ -109,6 +109,8 @@ def _atomic_project(path: str, project: Project) -> None:
             payload["last_request"] = {
                 key: relative(value) if key in REQUEST_PATHS and value else value
                 for key, value in project.last_request.items()}
+        elif project.last_illustration:
+            payload["last_illustration"] = relative(project.last_illustration)
     atomic_output(path, lambda tmp: Path(tmp).write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     ), suffix=".json")
@@ -1258,9 +1260,11 @@ class Editor(QMainWindow):
         video = self.last_video or (request.destination if request else "")
         # 取り込んだ動画など、最後の指示で作った物でないときは指示を添えない。
         matched = request is not None and request.destination == video
+        # 待機の画面で作った動画は指示を持たないので、別案を頼むのに要る資料絵の場所だけを添える。
         return Project(self.paths.copy(), self.fps.value(),
                        [Segment(x.seconds, x.transition) for x in self.segments],
-                       video, _request_record(request) if matched else None)
+                       video, _request_record(request) if matched else None,
+                       last_illustration="" if matched else self.last_illustration)
 
     def _may_replace(self):
         if self.job is not None or self._instruction_job is not None:
@@ -1324,6 +1328,11 @@ class Editor(QMainWindow):
                     note = "動画の指示は読み取れませんでした。"
                 if note:
                     notes.append(note)
+            elif project.last_illustration:
+                if os.path.isfile(project.last_illustration):
+                    self.last_illustration = project.last_illustration
+                else:
+                    notes.append(f"資料絵が見つかりません: {project.last_illustration}")
         self.chat.refresh()
         if notes:
             self.statusBar().showMessage("  ".join(notes))
