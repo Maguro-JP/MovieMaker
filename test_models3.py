@@ -1,0 +1,140 @@
+"""取得の画面の知らせと進み具合、LTX-Video 0.9.7 の登録の文（1.5.23 の直し）。"""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from moviemaker import ltx_video
+from moviemaker import video_model_store as m
+from moviemaker.local_video import ENV_KEYS, configure
+try:
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QLabel
+    from moviemaker.model_download_view import ModelDownloadView
+except ModuleNotFoundError as exc:
+    if exc.name != "PySide6":
+        raise
+    QApplication = None
+
+
+@unittest.skipIf(QApplication is None, "Desktop UI requires PySide6")
+class DownloadViewCase(unittest.TestCase):
+    """同じ名前のファイルが別のフォルダーにある一覧で、取得の画面を実際に動かす土台。"""
+    payload = {}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        temp = Path(self.enterContext(TemporaryDirectory()))
+        # 保存先の行が何行にも折り返す、長い場所にする
+        self.root = temp.joinpath(*["とても長い名前のフォルダー" * 2] * 12, "hub")
+        self.entries = tuple(m.ModelFile(p, len(b), hashlib.sha256(b).hexdigest())
+                             for p, b in self.payload.items())
+        self.enterContext(patch.object(m, "FILES", self.entries))
+        self.net = self.enterContext(patch.object(
+            m, "_official_stream", side_effect=lambda f: io.BytesIO(self.payload[f.path])))
+        self.resume = self.enterContext(patch.object(
+            m, "_official_resume", side_effect=lambda f, at: io.BytesIO(self.payload[f.path][at:])))
+
+    def open(self):
+        dialog = ModelDownloadView(cache=self.root)
+        dialog.show()
+        self.addCleanup(dialog.close)
+        QTest.qWait(20)
+        return dialog
+
+    def leave_partial(self, path, data):
+        part = m.snapshot_root(self.root) / (path + ".part")
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(data)
+        return part
+
+    def download_and_record(self):
+        """取得を最後まで動かし、進み具合の更新のたびに画面に出た文を返す。"""
+        seen = []
+        show = ModelDownloadView.show_progress
+
+        def record(view, *args):
+            show(view, *args)
+            seen.append(view.message.text())
+        with patch.object(ModelDownloadView, "show_progress", record):
+            dialog = self.open()
+            dialog.consent.setChecked(True)
+            dialog.download.click()
+            for _ in range(300):
+                if dialog.worker is None:
+                    break
+                QTest.qWait(10)
+            else:
+                self.fail("取得の処理が 3 秒で終わりませんでした")
+        self.assertIn(f"{len(self.payload)}点を照合済み", dialog.message.text())
+        for path, data in self.payload.items():
+            self.assertEqual((m.snapshot_root(self.root) / path).read_bytes(), data)
+        return seen
+
+    def assertNothingCut(self, dialog):
+        QTest.qWait(20)
+        self.assertGreaterEqual(dialog.height(), dialog.layout().totalHeightForWidth(dialog.width()))
+        for label in dialog.findChildren(QLabel):
+            if label.isVisible() and label.wordWrap():
+                self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text()[:20])
+
+
+class SameNameNoticeTest(DownloadViewCase):
+    """取り直しの知らせは、そのファイルの進み具合にだけ出す。別のフォルダーの、同じ名前のファイルには出さない。"""
+    # 大きさを変えて、画面の文から、どちらのファイルの進み具合かを見分ける
+    payload = {"vae/diffusion_pytorch_model.safetensors": b"\x01" * 17,
+               "transformer/diffusion_pytorch_model.safetensors": b"\x02" * 23,
+               "vae/model.safetensors": b"\x03" * 9,
+               "transformer/model.safetensors": b"\x04" * 11,
+               "text_encoder/model.safetensors": b"\x05" * 13}
+
+    def texts_of(self, seen, size):
+        return [text for text in seen if f"/ {size} バイト" in text]
+
+    def test_refetch_notice_stays_with_the_broken_file(self):
+        self.leave_partial("vae/diffusion_pytorch_model.safetensors", b"XXXXX")
+        seen = self.download_and_record()
+        broken, same_name = self.texts_of(seen, 17), self.texts_of(seen, 23)
+        self.assertIn(f"取得中: diffusion_pytorch_model.safetensors\n17 / 17 バイト\n{m.REFETCH_NOTE}", broken)
+        self.assertTrue(same_name)
+        self.assertEqual([text for text in same_name if m.REFETCH_NOTE in text], [])
+        # 知らせが出るのは、壊れていた 1 つのファイルの進み具合だけ
+        self.assertEqual([text for text in seen if m.REFETCH_NOTE in text and text not in broken], [])
+
+    def test_restart_notice_stays_with_the_refused_file(self):
+        self.leave_partial("transformer/model.safetensors", self.payload["transformer/model.safetensors"][:4])
+        self.resume.side_effect = HTTPError("https://huggingface.co/x", 416, "Range Not Satisfiable", {}, None)
+        seen = self.download_and_record()
+        refused = self.texts_of(seen, 11)
+        self.assertIn(f"取得中: model.safetensors\n11 / 11 バイト\n{m.RESTART_NOTE}", refused)
+        self.assertEqual([text for text in seen if m.RESTART_NOTE in text and text not in refused], [])
+        for size in (9, 13):
+            self.assertTrue(self.texts_of(seen, size))
+
+    def test_screen_shows_only_the_last_part_of_the_place(self):
+        seen = self.download_and_record()
+        self.assertEqual({text.split("\n")[0] for text in seen},
+                         {"取得中: diffusion_pytorch_model.safetensors", "取得中: model.safetensors"})
+
+    def test_note_is_kept_by_the_place_under_the_destination(self):
+        dialog = self.open()
+        dialog.progress.show()
+        dialog.keep_note("vae/model.safetensors", m.REFETCH_NOTE)
+        dialog.show_progress("transformer/model.safetensors", 3, 11)
+        self.assertEqual(dialog.message.text(), "取得中: model.safetensors\n3 / 11 バイト")
+        dialog.show_progress("vae/model.safetensors", 0, 9)
+        self.assertEqual(dialog.message.text(), f"取得中: model.safetensors\n0 / 9 バイト\n{m.REFETCH_NOTE}")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -176,12 +176,12 @@ class TestModelDownload(unittest.TestCase):
             self.wait_transfer()
         self.assertIn("3点を照合済み", d.message.text())
         note = "配布元が続きからの取得に応じないため、最初から取得します。"
-        first = [text for name, text in shown if name == "test-0.safetensors"]
+        first = [text for name, text in shown if name == "split_files/vae/test-0.safetensors"]
         # 取りかけを読み終えた時点（続きを頼む前）には出さず、取り直しが始まってから出す
         self.assertNotIn(note, first[0])
         self.assertIn(note, first[-1])
         self.assertIn("17 / 17 バイト", first[-1])
-        others = [text for name, text in shown if name != "test-0.safetensors"]
+        others = [text for name, text in shown if name != "split_files/vae/test-0.safetensors"]
         self.assertTrue(others)
         for text in others:
             self.assertNotIn(note, text)

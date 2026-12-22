@@ -174,8 +174,9 @@ def _partials(profile, cache):
 
 
 class Transfer(QThread):
+    # どちらも、ファイルは保存先から見た場所（フォルダーを含む）で渡す。一覧には、フォルダーだけが違う同じ名前のファイルがある
     progress = Signal(str, object, object)
-    # 取得の途中で、進み具合に添えて伝えること（ファイルの名前、文）
+    # 取得の途中で、進み具合に添えて伝えること（ファイルの場所、文）
     note = Signal(str, str)
     result = Signal(object, str)
 
@@ -194,8 +195,8 @@ class Transfer(QThread):
                 files = self.profile.verified_selection(self.cache, cancel=self.cancel.is_set)
             elif self.download:
                 def report(entry, done, total):
-                    self.progress.emit(entry.path.rsplit("/", 1)[-1], done, total)
-                report.note = lambda entry, text: self.note.emit(entry.path.rsplit("/", 1)[-1], text)
+                    self.progress.emit(entry.path, done, total)
+                report.note = lambda entry, text: self.note.emit(entry.path, text)
                 files = self.profile.download(
                     confirmed_revision=self.profile.revision, cache=self.cache, cancel=self.cancel.is_set,
                     progress=report,
@@ -339,12 +340,14 @@ class ModelDownloadView(QDialog):
         self.grow_to_message()
         job.start()
 
-    def keep_note(self, name, text):
+    def keep_note(self, path, text):
         """そのファイルの進み具合の下に、取得が終わるまで出しておく文。"""
-        self._notes[name] = text
+        self._notes[path] = text
 
-    def show_progress(self, name, done, size):
-        note = self._notes.get(name)
+    def show_progress(self, path, done, size):
+        note = self._notes.get(path)
+        # 画面に出すのは名前だけにする。場所は、同じ名前のファイルの知らせを取り違えないために使う
+        name = path.rsplit("/", 1)[-1]
         self.say(f"取得中: {name}\n{done:,} / {size:,} バイト" + (f"\n{note}" if note else ""))
         self.progress.setRange(0, 100)
         self.progress.setValue(min(100, done * 100 // size))
