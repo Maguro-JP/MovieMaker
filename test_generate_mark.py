@@ -4,7 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from PySide6.QtCore import QSettings
 from moviemaker import chat as chat_module
 from moviemaker.chat import studio_command
@@ -176,6 +176,58 @@ class StudioChatTests(GenerateMarkCase):
             self.assertEqual(start.call_args[0][0].prompt, video_prompt(SCENE, 5)[1])
         self.assertEqual(seen, [False])
         self.assertEqual(self.sent(), ["編集", "生成: " + SCENE])
+
+
+class EntryChatTests(GenerateMarkCase):
+    """入口のチャットに届いた「生成: 」の文。"""
+
+    def send(self, text):
+        self.editor.conversation.entries.clear()
+        self.editor.chat.input.setPlainText(text)
+        self.editor.chat.send()
+
+    def started(self, text):
+        """文を送り、作成のジョブに渡った依頼を返す（ジョブは動かさない）。"""
+        with patch("moviemaker.desktop.InstructionJob", side_effect=lambda req, _: MagicMock(request=req)) as job, \
+                patch("moviemaker.getting_started.needs_setup", return_value=False):
+            self.send(text)
+        self.editor._instruction_job = None
+        return [call.args[0] for call in job.call_args_list]
+
+    def test_sent_text_is_listed_once(self):
+        """依頼の文は、送った文から印や秒数を外した物。利用者の文として、もう一度は並べない。"""
+        self.choose("wan")
+        for text, seconds in (("生成: " + SCENE, 4), ("生成：" + SCENE, 4), (SCENE, 4),
+                              (SCENE + "。3秒", 3), ("生成: " + SCENE + "。3秒", 3), ("2秒、" + SCENE, 2)):
+            with self.subTest(text=text):
+                requests = self.started(text)
+                self.assertEqual([(r.prompt, r.seconds) for r in requests], [(SCENE, seconds)])
+                self.assertEqual(self.sent(), [text])
+                self.assertTrue(self.replies()[0].startswith("作成中"))
+        # 資料絵から作る生成モデルでも同じ
+        self.editor.artwork = STILL
+        self.addCleanup(setattr, self.editor, "artwork", "")
+        for engine in ("wan22", "vace", "ltx"):
+            for text in ("生成: " + SCENE, SCENE + "。3秒"):
+                with self.subTest(engine=engine, text=text):
+                    self.choose(engine)
+                    requests = self.started(text)
+                    self.assertEqual([r.prompt for r in requests], [SCENE])
+                    self.assertEqual(self.sent(), [text])
+
+    def test_request_from_the_instruction_tab_is_still_listed(self):
+        """チャットから送っていない依頼（「指示」タブ）は、今までどおり、依頼の文を並べる。"""
+        from moviemaker.instruction import Request
+        with patch("moviemaker.desktop.InstructionJob", side_effect=lambda req, _: MagicMock(request=req)), \
+                patch("moviemaker.getting_started.needs_setup", return_value=False):
+            for before in ([], [dict(role="user", content="編集")],
+                           [dict(role="user", content=SCENE), dict(role="assistant", content="作成しました")]):
+                with self.subTest(before=before):
+                    self.editor.conversation.entries[:] = before
+                    self.editor.start_instruction(Request(SCENE, None, 4, 60, str(self.root / "a.mp4"), engine="wan"))
+                    self.editor._instruction_job = None
+                    self.assertEqual(self.sent()[-1], SCENE)
+                    self.assertEqual(len(self.sent()), 1 + sum(m["role"] == "user" for m in before))
 
 
 if __name__ == "__main__":

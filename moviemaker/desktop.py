@@ -1757,7 +1757,10 @@ class Editor(QMainWindow):
                 return
         self._instruction_result = ("", "", False)
         self._show_editor_tab(2)
-        already_sent = self.conversation.entries and self.conversation.entries[-1]==dict(role="user",content=req.prompt)
+        # チャットから送った文は、もう利用者の文として並んでいる。依頼の文は、そこから「生成: 」の印や秒数を
+        # 外した物なので、同じ頼みを 2 つ並べない。
+        last = self.conversation.entries[-1] if self.conversation.entries else {}
+        already_sent = last.get("role")=="user" and req.prompt in last["content"]
         if not already_sent and req.engine!="portrait":
             self.conversation.post(req.prompt,"user")
         model = _model_label(req.engine, req.model_path, req.model_profile)
