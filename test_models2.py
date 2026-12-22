@@ -156,15 +156,15 @@ class LtxRegistrationNoteTest(unittest.TestCase):
             with self.subTest(name=name):
                 note = registration_note(self.folder(name))
                 self.assertIn("0.9.7 dev の設定（30 ステップ）で使います。", note)
-                self.assertIn("フォルダーの名前に distilled が入っているか", note)
+                self.assertIn("フォルダーの名前に distill が入っているか", note)
                 self.assertIn("distilled の重みを使うときは、名前に distilled を入れたフォルダー", note)
 
     def test_distilled_folder_tells_the_setting_and_how_dev_is_told_apart(self):
         from moviemaker.ltx_video import registration_note
         note = registration_note(self.folder("LTX-Video-0.9.7-distilled"))
         self.assertIn("0.9.7 distilled の設定（8 ステップ）で使います。", note)
-        self.assertIn("フォルダーの名前に distilled が入っているか", note)
-        self.assertIn("dev の重みを使うときは、名前に distilled が入っていないフォルダー", note)
+        self.assertIn("フォルダーの名前に distill が入っているか", note)
+        self.assertIn("dev の重みを使うときは、名前に distill が入っていないフォルダー", note)
 
     def test_other_ltx_folders_get_no_note(self):
         from moviemaker.ltx_video import registration_note

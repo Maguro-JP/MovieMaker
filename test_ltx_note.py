@@ -74,7 +74,7 @@ class LtxNoteOnRegistrationTest(unittest.TestCase):
                 self.assertEqual(len(boxes), 1)
                 self.assertEqual(boxes[0].text(), selected + "\n\n" + registration_note(folder))
                 self.assertIn(setting, boxes[0].text())
-                self.assertIn("フォルダーの名前に distilled が入っているかで見分けます。", boxes[0].text())
+                self.assertIn("フォルダーの名前に distill が入っているかで見分けます（大文字と小文字は区別しません）。", boxes[0].text())
                 boxes[0].close()
 
     def test_folder_in_the_hub_cache_is_told_by_the_repository_name(self):
