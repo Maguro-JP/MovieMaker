@@ -1100,13 +1100,19 @@ class Editor(QMainWindow):
 
     def chat_command(self, raw):
         from .chat import normalized
-        from .chat_commands import edit_reading, has_edit_word, without_generate_mark, LOOSE_EDIT_NOTICE, NEW_VIDEO_NOTICE
+        from .chat_commands import (asks_stop, edit_reading, has_edit_word, takes_back, without_generate_mark,
+                                    LOOSE_EDIT_NOTICE, NEW_VIDEO_NOTICE)
         t = normalized(raw)
         if self._instruction_job:
-            if t in ("停止","中止","止めて"):
+            if asks_stop(raw):
                 self.stop_instruction()
                 return self.work_stage.text()
             raise ValueError("作成中です。停止する場合は「停止」と入力してください。")
+        if takes_back(raw) or asks_stop(raw) or t in ("元に戻す","戻す"):
+            # 取り消しの言い方を、新しい動画の指示にしない。編集の履歴は、編集画面を閉じると残らない。
+            return ("いま作成している動画は無いので、何も変更していません。\n"
+                    "前の動画を直すときは、直したい所を送ってください（例: 少し明るく）。"
+                    if self.last_video else "いま作成している動画は無いので、止める物はありません。")
         if t in ("動画を追加","取り込み","動画を取り込む"):
             paths,_ = QFileDialog.getOpenFileNames(self,"動画を取り込む",filter="動画 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
             if paths:

@@ -247,7 +247,8 @@ def stop_consulting(s):
 
 def studio_command(s, raw):
     if s.job:
-        if normalized(raw) in ("停止","中止","止めて"):
+        from .chat_commands import asks_stop
+        if asks_stop(raw):
             s.job.requestInterruption()
             return "停止を要求しました。"
         raise ValueError("処理中です。完了後に送信してください。")
