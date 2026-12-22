@@ -232,10 +232,23 @@ class StoryView(QDialog):
         limit = scene_limit(engine)
         tip = (f"{ENGINES[engine]} の場面は {limit} 秒までです。それより長い場面は動きが遅くなるため、作れません。"
                "長くしたいときは、場面を分けてください。") if limit < 10 else ""
+        kept = self.finished_lengths(limit)
         for i, (source, _) in enumerate(self.sources):
             box = self.table.cellWidget(i, 3)
-            box.setMaximum(10 if source else max(limit, box.value()))
+            box.setMaximum(10 if source else max(limit, box.value(), kept[i]))
             box.setToolTip("" if source else tip)
+
+    def finished_lengths(self, limit):
+        """行ごとに、映像が素材に残っている秒数のうち、生成方式の上限より長い物を返す（無ければ 0）。
+
+        作成済みの長い場面は作り直さずに書き出せる。長さの欄を下げたあとも、その秒数までは戻せるようにする。
+        """
+        if limit >= 10 or not self.path:
+            return [0] * len(self.sources)
+        story = self.snapshot()
+        return [next((seconds for seconds in range(10, limit, -1)
+                      if visual_path(story, replace(shot, seconds=seconds), self.path.parent).exists()), 0)
+                for shot in story.shots]
 
     def warn_long_scenes(self, *_):
         """生成方式を替えて作れなくなった場面を、書き出す前に、その場で知らせる。"""
@@ -951,8 +964,9 @@ class StoryView(QDialog):
             i = item.row()
             if self.sources[i][0]:
                 self.sources[i] = ("", 0)
-                self.limit_lengths()
                 self.status.setText("映像指示の変更に伴い、この場面を AI 生成に切り替えました。元のファイルは残ります。")
+            # 指示を変えた場面は作り直す。作成済みの映像の秒数には戻せなくなる。
+            self.limit_lengths()
             self.table.cellWidget(i, 0).setText("未生成")
 
     def update_summary(self):

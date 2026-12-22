@@ -1,9 +1,22 @@
 """短編の、全場面に入る共通の語・長さの読み・長さの欄・知らせ・完成版の確かめ。"""
 import os
+from pathlib import Path
+import tempfile
+import time
 import unittest
+from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker.story import anchors, duration, shared_design
+from moviemaker.story import Shot, Story, anchors, duration, shared_design, visual_path
+
+try:
+    from moviemaker.story_view import StoryView
+    from moviemaker.desktop import Editor, create_application
+    from PySide6.QtCore import QSettings
+except ModuleNotFoundError as exc:
+    if not exc.name.startswith("PySide6"):
+        raise
+    StoryView = None
 
 
 class SharedDesignTest(unittest.TestCase):
@@ -109,6 +122,72 @@ class LengthTest(unittest.TestCase):
                                ("10秒でも20秒でもよい", 10), ("最後まで10秒の動画", 10)):
             with self.subTest(brief):
                 self.assertEqual(duration(brief), seconds)
+
+
+@unittest.skipIf(StoryView is None, "PySide6 がありません")
+class ViewTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+
+    def story_window(self):
+        w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(w.close)
+        view = StoryView(w)
+        self.addCleanup(lambda: (setattr(view, "saved", view.snapshot()), view.reject()))
+        return view
+
+    def open_story(self, path):
+        view = self.story_window()
+        with patch.object(view, "refresh_boards"):
+            view.open_file(str(path))
+        limit = time.monotonic() + 60
+        while view.job and time.monotonic() < limit:
+            self.app.processEvents()
+            time.sleep(.01)
+        return view
+
+    def test_finished_long_scene_can_return_to_its_length(self):
+        """映像が素材に残っている長い場面は作り直さないので、長さの欄を下げたあとも、その秒数までは戻せる。"""
+        story = Story("旅", (Shot("歩く", "行こう", seconds=8), Shot("走る", seconds=8)), engine="wan", mood="なし", voice=False)
+        made = visual_path(story, story.shots[0], self.folder)
+        made.parent.mkdir(exist_ok=True)
+        made.write_bytes(b"video")
+        path = self.folder/"旅.story.json"
+        story.save(path)
+        view = self.open_story(path)
+        box = view.table.cellWidget(0, 3)
+        self.assertEqual((box.value(), box.maximum()), (8, 8))
+        box.stepDown()
+        self.assertEqual(box.value(), 7)
+        box.stepUp()
+        self.assertEqual(box.value(), 8)
+        box.setValue(3)
+        box.setValue(8)
+        self.assertEqual(box.value(), 8)
+        # 映像が残っている秒数より長くはできない
+        box.setValue(9)
+        self.assertEqual(box.value(), 8)
+        # 映像がまだ無い場面は、上限以下に直したら、長い秒数をまた入れられない
+        other = view.table.cellWidget(1, 3)
+        other.setValue(6)
+        other.setValue(8)
+        self.assertEqual((other.value(), other.maximum()), (6, 6))
+        # 指示を変えた場面は作り直すので、長い秒数に戻せない
+        box.setValue(5)
+        view.table.item(0, 1).setText("泳ぐ")
+        box.setValue(8)
+        self.assertEqual(box.value(), 5)
+        # 指示を元に戻せば、作成済みの映像の秒数に戻せる
+        view.table.item(0, 1).setText("歩く")
+        box.setValue(8)
+        self.assertEqual(box.value(), 8)
+
 
 
 if __name__ == "__main__":
