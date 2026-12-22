@@ -144,6 +144,22 @@ class ClauseTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(generate_ai.content_clauses(text), expected)
 
+    def test_request_tails_in_other_wordings_are_removed(self):
+        # 頼む言い方は言い回しが多い。秒数ごと外さないと、秒数が絵の内容として訳に残る。
+        for tail in ("6秒でたのむ", "6秒で頼んだ", "6秒にしてくれ", "6秒にしてくれる", "6秒にしてもらえますか", "6秒で仕上げて",
+                     "6秒で出力して", "6秒で作ってくれ", "6秒で作ってくれますか", "6秒で作ってもらえますか", "6秒で作ってみて",
+                     "6秒に変更して", "6秒に変えて", "6秒にしといて", "6秒でお願いできますでしょうか", "6秒が良いです",
+                     "6秒でオーケー", "6秒でOK", "6秒で大丈夫です", "6秒で十分です", "6秒で構いません", "6秒でいこう",
+                     "6秒以内", "6秒以内で", "6秒ちょうど", "6秒ちょうどで", "6秒の長さで", "6秒の尺で", "6sec", "6 sec", "6SEC"):
+            with self.subTest(tail=tail):
+                self.assertEqual(generate_ai.content_clauses("白い犬が草原を走る " + tail), ["白い犬が草原を走る"])
+        self.assertEqual(generate_ai.content_clauses("6秒の長さで白い犬が走る"), ["白い犬が走る"])
+        # 後ろに語が続く物と、区切られていない言い切りは、絵の内容として残す。
+        for text in ("5秒以内に逃げる泥棒", "6秒の長さのロープ", "6秒でたのむと叫ぶ男", "体力は10秒で十分です", "6secondsと書いた看板",
+                     "坂道は5秒で大丈夫", "3秒ちょうどに鐘が鳴る"):
+            with self.subTest(text=text):
+                self.assertEqual(generate_ai.content_clauses(text), [text])
+
     def test_more_request_words_and_degree_words_are_removed(self):
         for tail in ("5秒でよろしく", "5秒でよろしくお願いします", "5秒がいい", "5秒がいいです", "5秒がいいな", "5秒でいいです",
                      "5秒希望", "5秒を希望します", "5秒でほしい", "5秒の動画がほしい", "5秒の動画が欲しいです", "5秒の動画をください",
