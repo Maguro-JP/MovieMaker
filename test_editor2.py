@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import time
 import unittest
@@ -107,6 +108,15 @@ class EditorCase(unittest.TestCase):
         dest = str(self.root / name)
         self.w.save_to(dest)
         return dest
+
+    def _import(self, video):
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=([str(video)], "")), \
+                patch.object(self.w, "open_studio"):
+            self.assertEqual(self.w.chat_command("動画を追加"), "")
+
+    def _lasts(self, path):
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return {key: value for key, value in data.items() if key.startswith("last")}
 
 
 class CloseQuestionTest(EditorCase):
@@ -264,15 +274,6 @@ class JapaneseWordsTest(EditorCase):
 class VideoLinkTest(EditorCase):
     """プロジェクトが覚える、動画と資料絵の場所。"""
 
-    def _import(self, video):
-        with patch.object(QFileDialog, "getOpenFileNames", return_value=([str(video)], "")), \
-                patch.object(self.w, "open_studio"):
-            self.assertEqual(self.w.chat_command("動画を追加"), "")
-
-    def _lasts(self, path):
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return {key: value for key, value in data.items() if key.startswith("last")}
-
     def test_idle_view_closed_after_choosing_other_art_keeps_the_video(self):
         from moviemaker.story_view import StoryView
         video = self._idle()
@@ -320,6 +321,90 @@ class VideoLinkTest(EditorCase):
         self.assertFalse(self.w.dirty)
         self.w.save_to(dest)
         self.assertEqual(self._lasts(dest), {"last_video": "待機.mp4", "last_illustration": "素材0.png"})
+
+
+class MissingFileTest(EditorCase):
+    """動画や資料絵が見つからないまま保存し直しても、場所を失わない。"""
+
+    def _idle_project(self):
+        """動画として読める待機の動画と、その資料絵を持つプロジェクトを保存する。"""
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        video = folder / "待機.mp4"
+        shutil.copy(self._create(f"{folder.name}.mp4"), video)
+        art = str(folder / "立ち絵.png")
+        shutil.copy(self.frames[0], art)
+        self.w.dirty = False  # 前の作品の「保存しますか」を出さずに、新しい作品を始める。
+        self.w.new_project()
+        self.w.add_frames(self.frames)
+        self.w.last_video, self.w.last_illustration = str(video), art
+        dest = str(folder / "作品.json")
+        self.w.save_to(dest)
+        return dest, str(video), art
+
+    def _open_without(self, dest, *files):
+        away = Path(dest).parent / "退避"
+        away.mkdir()
+        for file in files:
+            shutil.move(file, away / Path(file).name)
+        self.w.load_from(dest)
+        self.app.processEvents()
+
+    def _edit_and_save(self, dest):
+        self.w.timeline.setCurrentRow(0)
+        self.w.remove_current()
+        self.w.save_to(dest)
+        return self._lasts(dest)
+
+    def test_missing_imported_video_keeps_its_place(self):
+        video = self.root / "取り込み.mp4"
+        video.touch()
+        self.w.add_frames(self.frames)
+        self._import(video)
+        dest = self._saved()
+        self._open_without(dest, video)
+        self.assertEqual(self.w.last_video, "")
+        self.assertFalse(self.w.dirty)
+        self.assertEqual(self._edit_and_save(dest), {"last_video": "取り込み.mp4"})
+
+    def test_missing_idle_video_or_art_keeps_both_places(self):
+        for gone in ("動画", "資料絵", "両方"):
+            with self.subTest(gone=gone):
+                dest, video, art = self._idle_project()
+                before = self._lasts(dest)
+                self.assertEqual(before, {"last_video": "待機.mp4", "last_illustration": "立ち絵.png"})
+                self._open_without(dest, *{"動画": [video], "資料絵": [art], "両方": [video, art]}[gone])
+                self.assertEqual(self._edit_and_save(dest), before)
+                # ファイルを戻して開き直すと、動画と資料絵が戻る。
+                for file in (Path(dest).parent / "退避").iterdir():
+                    shutil.move(file, Path(dest).parent / file.name)
+                self.w.load_from(dest)
+                self.assertEqual((self.w.last_video, self.w.last_illustration), (video, art))
+                self.w.new_project()
+
+    def test_new_video_replaces_the_missing_one(self):
+        dest, video, art = self._idle_project()
+        self._open_without(dest, video, art)
+        other = Path(dest).parent / "取り込み.mp4"
+        other.touch()
+        self._import(other)
+        self.w.save_to(dest)
+        self.assertEqual(self._lasts(dest), {"last_video": "取り込み.mp4"})
+
+    def test_missing_art_is_not_attached_to_another_video(self):
+        dest, video, art = self._idle_project()
+        self._open_without(dest, art)
+        self.assertEqual(self.w.last_video, video)
+        other = Path(dest).parent / "取り込み.mp4"
+        other.touch()
+        self._import(other)
+        self.w.save_to(dest)
+        self.assertEqual(self._lasts(dest), {"last_video": "取り込み.mp4"})
+
+    def test_missing_places_are_not_carried_into_a_new_project(self):
+        dest, video, art = self._idle_project()
+        self._open_without(dest, video, art)
+        self.w.new_project()
+        self.assertEqual(self._lasts(self._saved("新規.json")), {})
 
 
 if __name__ == "__main__":

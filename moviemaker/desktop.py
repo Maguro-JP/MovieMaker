@@ -1285,17 +1285,24 @@ class Editor(QMainWindow):
             self.dirty = True
         self._name()
 
+    # 開いたときに見つからなかった動画の場所と、見つからなかった資料絵の（場所, それが付いていた動画の場所）。
+    # ファイルを元の場所に戻せば開き直せるよう、保存し直すときに書き戻す。
+    _lost_video = ""
+    _lost_art = ("", "")
+
     def _project(self):
         request = getattr(self, "last_request", None)
-        # 開いたときに動画が見つからなかった場合も、場所は指示の出力先に残っている。
-        video = self.last_video or (request.destination if request else "")
+        # 開いたときに動画が見つからなかった場合も、場所は指示の出力先か、開いたときの控えに残っている。
+        video = self.last_video or (request.destination if request else "") or self._lost_video
         # 取り込んだ動画など、最後の指示で作った物でないときは指示を添えない。
         matched = request is not None and request.destination == video
         # 待機の画面で作った動画は指示を持たないので、別案を頼むのに要る資料絵の場所だけを添える。
+        # 開いたときに資料絵が見つからなかった場合は、同じ動画のままのときだけ、控えの場所を書き戻す。
+        art = self.last_illustration or (self._lost_art[0] if video == self._lost_art[1] else "")
         return Project(self.paths.copy(), self.fps.value(),
                        [Segment(x.seconds, x.transition) for x in self.segments],
                        video, _request_record(request) if matched else None,
-                       last_illustration="" if matched else self.last_illustration)
+                       last_illustration="" if matched else art)
 
     def _may_replace(self):
         if self.job is not None or self._instruction_job is not None:
@@ -1336,6 +1343,7 @@ class Editor(QMainWindow):
         self.last_video = ""
         self.last_illustration = ""
         self.__dict__.pop("last_request", None)
+        self._lost_video, self._lost_art = "", ("", "")
         self._created_preview = QPixmap()
         notes = []
         if project.ignored:
@@ -1343,6 +1351,7 @@ class Editor(QMainWindow):
         if project.last_video:
             # os.path.isfile は、長すぎる場所のように OS が断る場合も「無い」と答える。
             if not os.path.isfile(project.last_video):
+                self._lost_video = project.last_video
                 notes.append(f"作成した動画が見つかりません: {project.last_video}")
             else:
                 png = first_frame_png(project.last_video)
@@ -1363,6 +1372,7 @@ class Editor(QMainWindow):
                 if os.path.isfile(project.last_illustration):
                     self.last_illustration = project.last_illustration
                 else:
+                    self._lost_art = (project.last_illustration, project.last_video)
                     notes.append(f"資料絵が見つかりません: {project.last_illustration}")
         self.chat.refresh()
         if notes:
