@@ -103,7 +103,7 @@ def _short_numbers(text):
 
 def edit_clip(c, text):
     changes = {}
-    if named := _NAMED_CAPTION.search(text):
+    if named := _named_caption(text):
         if _named(named) not in c.caption:
             raise ValueError(_no_caption(_named(named)))
         changes["caption"] = ""
@@ -203,6 +203,13 @@ def edit_clip(c, text):
     return (revised,)
 
 
+def _named_caption(text):
+    """消す字幕を名指しした所を探す。閉じた引用が無い文では探さない（閉じていない「 が並ぶ長い文で、時間を使わないため）。"""
+    if "」" not in text and text.count('"') < 2:
+        return None
+    return _NAMED_CAPTION.search(text)
+
+
 def _named(m):
     return m.group(1) or m.group(2) or ""
 
@@ -283,6 +290,8 @@ def edit_music(movie, text):
 
     BGM への頼みが無い文は None。BGM が入っていない動画では、何も変えずに、動画そのものの音の変え方を伝える。
     """
+    if not re.search("BGM|音楽",text,re.I):
+        return None
     m = next((m for m in _MUSIC.finditer(text) if m.group(1)),None)
     if not m:
         return None
@@ -320,7 +329,8 @@ def edit_movie(movie, row, text):
             return music[0],row
     command = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
     all_clips = bool(re.search("全部|全体|すべて|全クリップ",command))
-    numbered = None if all_clips else _numbered(text)
+    # 番号が 2 つ以上ある文だけを、番号ごとに分ける。
+    numbered = None if all_clips or len(re.findall(_ROW,command)) < 2 else _numbered(text)
     if numbered and re.search(_RANGE,command):
         raise ValueError("秒の範囲の指定と、番号ごとの指示は、1 つずつ送ってください。何も変更していません。")
     ranged = edit_range(movie,row,text)
@@ -334,7 +344,7 @@ def edit_movie(movie, row, text):
     if not 0 <= row < len(movie.clips):
         raise ValueError("対象のクリップを選択してください。")
     targets = set(range(len(movie.clips))) if all_clips else {row}
-    if named := _NAMED_CAPTION.search(text):
+    if named := _named_caption(text):
         # 番号も「全部」も書いていないときは、選んでいるクリップにその字幕が無ければ、その字幕のあるクリップから消す。
         holders = {i for i,clip in enumerate(movie.clips) if _named(named) in clip.caption}
         targets = targets & holders if chosen or all_clips or row in holders else holders
