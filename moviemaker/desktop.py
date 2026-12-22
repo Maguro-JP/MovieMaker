@@ -906,6 +906,7 @@ class Editor(QMainWindow):
 
     def chat_command(self, raw):
         from .chat import normalized
+        from .chat_commands import is_edit_request
         t = normalized(raw)
         if self._instruction_job:
             if t in ("停止","中止","止めて"):
@@ -924,8 +925,7 @@ class Editor(QMainWindow):
         mode,model_path = self.video_backend()
         if self.video_draft and t in ("再生成","同じ依頼で生成","同じ条件で生成","モデルを替えて再生成"):
             return self.retry_video()
-        edit = t in ("試写","再生","編集","動画編集") or any(
-            w in t for w in ("字幕","カット","分割","音量","明るさ","彩度","補正","書き出し","続き","つなぎ","倍速","間を生成","明るく","暗く"))
+        edit = is_edit_request(raw)
         if t in ("試写","再生","編集","動画編集") and not self.last_video:
             raise ValueError("先に動画を生成するか取り込んでください。")
         if mode!="portrait" and (not self.last_video or t.startswith(("生成:","動画生成","動画を作","生成して"))):

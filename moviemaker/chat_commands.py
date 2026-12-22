@@ -1,6 +1,7 @@
 """Typed, reversible changes. No model-generated code or shell commands."""
 from dataclasses import replace
 import re
+import unicodedata
 from .cutting import EFFECTS
 
 
@@ -152,3 +153,53 @@ def edit_range(movie,row,command):
         middle = edit_clip(c,action)
     clips = movie.clips[:row]+prefix+middle+suffix+movie.clips[row+1:]
     return replace(movie,clips=clips),min(row+len(prefix),len(clips)-1)
+
+
+# The grammar of one edit instruction, matched as a whole. A word such as "明るく" or
+# "カット" inside a scene description must not turn a new video into an edit.
+_DEGREE = "(?:もっと|もう少し|もうちょっと|少し|ちょっと|さらに|やや|かなり)?(?:だけ)?"
+_TARGET = ("(?:(?:\\d+(?:番目?|本目|カット目)|全体|全部|すべて|全クリップ|(?:前|今|さっき|この)の?動画|"
+           "動画|映像|画面|クリップ|背景|顔)(?:だけ)?(?:の|を|は)?){0,2}")
+_RANGE = r"(?:\d+(?:\.\d+)?秒?(?:から|〜|~|～|-)\d+(?:\.\d+)?秒(?:の?間)?(?:まで)?(?:だけ)?(?:を|の|は|に)?)?"
+_END = "(?:に|を)?(?:して|する|お願い(?:します)?)?(?:ください|下さい|ほしい|欲しい|できますか|できる)?"
+_OFF = "(?:を|は)?(?:オン|オフ|解除|なし|外して|消して|やめて)?"
+_CUT = "(?:カット|削除|切り取(?:って|り|る))"
+_UNIT = "(?:" + "|".join((
+    "(?:明るく|暗く)",
+    r"(?:明るさ|彩度|コントラスト|音量)(?:を|は|:|に|だけ)*" + _DEGREE +
+    r"(?:[+-]?\d+%?(?:まで)?(?:上げ|下げ)?て?|(?:上げ|下げ)て?|強く|弱く|高く|低く|大きく|小さく)",
+    "字幕(?:を|は|に|の)?「」(?:と|を|に|で|の|は|位置|色|文字|上|下|中央|白|黄|水色|桃|入れ|付け|つけ|表示|変え|変更|追加|て)*",
+    "「」(?:と|の)(?:いう)?字幕を?(?:入れ|付け|つけ|表示|追加)?て?",
+    "字幕(?:を|は|の)?(?:消して|消す|削除|なし|外して|外す|入れて|付けて|つけて)",
+    "字幕(?:を|は|の)?(?:位置|色)?(?:を|は)?(?:上|下|中央|白|黄|水色|桃)色?",
+    "色?補正(?:を|は)?(?:リセット|解除|なし)?",
+    "ノイズ(?:軽減|除去|補正)?" + _OFF,
+    "(?:モノクロ|セピア|鮮やか|ぼかし|左右反転|シャープ)",
+    "(?:効果|エフェクト)(?:を|は)?(?:なし|外して|解除)",
+    "(?:つなぎ(?:を|は))?クロスフェード",
+    "フェード(?:イン|アウト)?" + _OFF,
+    "(?:無音|ミュート)" + _OFF,
+    r"(?:再生速度|速度|スピード)?(?:を|は)?(?:\d+(?:\.\d+)?倍速?|倍速)(?:で再生)?",
+    r"(?:冒頭|最初|先頭|末尾|最後)(?:の|を)?(?:\d+(?:\.\d+)?秒)?(?:間|だけ)?を?" + _CUT,
+    _CUT,
+    r"(?:\d+(?:\.\d+)?秒(?:の所|のところ)?で)?分割",
+    "書き出(?:し|して|す)",
+)) + ")"
+_EDIT = re.compile("(?:" + _RANGE + _TARGET + _DEGREE + _UNIT + _END + "と?){1,8}")
+# These open the inbetween generator, which reads the rest of the text as its prompt.
+_JOIN = re.compile(r"続き(?=$|[\s\d、。:]|を(?:生成|作|\d))|(?:(?:前|今|さっき|この)の?)?動画の続きを(?:生成|作)|"
+                   r"間を生成|つなぎ(?=$|[\s\d、。:]|を(?:生成|作|\d))")
+
+
+def is_edit_request(text):
+    """Whether the text clearly asks to edit the last video, not to generate a new one."""
+    text = unicodedata.normalize("NFKC",text).strip()
+    t = re.sub(r"\s+","",text)
+    if t in ("試写","再生","編集","動画編集") or _JOIN.match(text):
+        return True
+    # A caption is free text; its contents must not affect the decision.
+    t = re.sub('「[^」]*」|"[^"]*"',"「」",t)
+    if re.fullmatch("(?:暗くて|明るくて).*見やすく"+_END,t):
+        return True
+    clauses = [clause for clause in re.split("[、。,!?]",t) if clause]
+    return bool(clauses) and all(_EDIT.fullmatch(clause) for clause in clauses)
