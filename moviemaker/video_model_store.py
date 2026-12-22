@@ -401,16 +401,20 @@ def _open_partial(part: Path, artifact, shown=None):
 def _publish(tmp: Path, path: Path, cancel):
     """照合を通った取りかけを、最終の名前にする。
 
-    Windows では、別の画面が同じ取りかけを開いている間、名前の変更が共有違反（PermissionError）で断られる。
-    相手はすぐに閉じるので、短く待ってやり直す。それでも変えられなければ、別の画面で取得中のときと同じ文にする
-    （取りかけは完成したまま残り、次は通信なしで終わる）。
+    Windows では、別の画面、ウイルス対策、検索の索引が同じ取りかけを開いている間、名前の変更が
+    共有違反（PermissionError）で断られる。相手はすぐに閉じるので、短く待ってやり直す。
+    それでも変えられないときは、誰が開いているかは分からないので、原因を 1 つに決めずに、
+    取得した分が残ることと、次にすることを伝える（取りかけは完成したまま残り、次は通信なしで終わる）。
     """
     for attempt in range(PUBLISH_RETRIES + 1):
         try:
             return commit_new_file(tmp, path)
         except PermissionError:
             if attempt == PUBLISH_RETRIES:
-                raise _busy_elsewhere(tmp) from None
+                raise ModelStoreError(
+                    "このファイルを、別の画面かほかのアプリ（ウイルス対策など）が使っているため、保存を終えられませんでした: "
+                    f"{path.name}。取得した分は残っています。"
+                    "少し待ってから、もう一度「ダウンロード」を押してください。") from None
             _wait(PUBLISH_WAIT, cancel)
 
 

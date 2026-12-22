@@ -596,13 +596,16 @@ class PartialResumeTest(unittest.TestCase):
         self.assertTrue(sleep.called)
         self.assertInstalled()
 
-    def test_publication_that_stays_refused_reads_like_a_download_in_another_window(self):
+    def test_publication_that_stays_refused_tells_what_stays_and_what_to_do(self):
         with patch.object(m, "commit_new_file", side_effect=PermissionError(13, "sharing violation")) as publish, \
                 patch.object(m, "_sleep"):
             with self.assertRaises(m.ModelStoreError) as caught:
                 self.download()
         self.assertEqual(publish.call_count, m.PUBLISH_RETRIES + 1)
-        self.assertIn("このファイルは別の画面で取得中です: partial.safetensors。", str(caught.exception))
+        # 別の画面のほかに、ウイルス対策や索引が開いていても起きるので、原因を 1 つに決めない
+        self.assertIn("別の画面かほかのアプリ（ウイルス対策など）が使っているため、保存を終えられませんでした: partial.safetensors。",
+                      str(caught.exception))
+        self.assertIn("取得した分は残っています。", str(caught.exception))
         self.assertIn("もう一度「ダウンロード」を押してください", str(caught.exception))
         # 完成した取りかけは残り、次は通信なしで完了する
         self.assertEqual(self.part.read_bytes(), self.fixture)

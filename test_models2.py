@@ -99,6 +99,48 @@ class BrokenPartialRefetchTest(unittest.TestCase):
         self.start.assert_called_once_with(self.item)
 
 
+class RefusedRenameTextTest(unittest.TestCase):
+    """完成した取りかけの名前を変えられないときの文は、原因を 1 つに決めない。"""
+    fixture = b"0123456789abcdefghij"
+    item = m.ModelFile("split_files/vae/partial.safetensors", len(fixture),
+                       hashlib.sha256(fixture).hexdigest())
+
+    def setUp(self):
+        self.cache = Path(self.enterContext(TemporaryDirectory())) / "hub"
+        self.target = m.snapshot_root(self.cache) / self.item.path
+        self.part = self.target.with_name(self.target.name + ".part")
+        self.enterContext(patch.object(m, "FILES", (self.item,)))
+        self.start = self.enterContext(patch.object(
+            m, "_official_stream", side_effect=lambda _: io.BytesIO(self.fixture)))
+        self.enterContext(patch.object(m, "_official_resume", side_effect=AssertionError("続きは頼まない")))
+        self.enterContext(patch.object(m, "_sleep"))
+
+    def download(self):
+        return m.download_video_files(confirmed_revision=m.REVISION, cache=self.cache)[0].status
+
+    def test_text_names_no_single_cause_and_tells_what_stays_and_what_to_do(self):
+        with patch.object(m, "commit_new_file", side_effect=PermissionError(13, "sharing violation")):
+            with self.assertRaises(m.ModelStoreError) as caught:
+                self.download()
+        message = str(caught.exception)
+        self.assertNotIn("別の画面で取得中", message)
+        self.assertIn("別の画面かほかのアプリ（ウイルス対策など）", message)
+        self.assertIn("partial.safetensors", message)
+        self.assertIn("取得した分は残っています。", message)
+        self.assertIn("少し待ってから、もう一度「ダウンロード」を押してください。", message)
+        # 言ったとおり、取得した分は残り、次は通信なしで終わる
+        self.assertEqual(self.part.read_bytes(), self.fixture)
+        self.start.reset_mock()
+        self.assertEqual(self.download(), "verified")
+        self.start.assert_not_called()
+
+    def test_a_download_in_another_window_is_still_named_as_such(self):
+        # 同じ取りかけを別の画面が取得している（印を取れない）ときは、原因が分かっているので、そう伝える
+        with patch.object(m, "_lock_partial", return_value=False):
+            with self.assertRaisesRegex(m.ModelStoreError, "このファイルは別の画面で取得中です: partial.safetensors。"):
+                self.download()
+
+
 class EmptyWeightBesideTest(unittest.TestCase):
     """登録で断るのは、生成のときに読み込む重みが空のときだけ。横にある空のファイルでは断らない。"""
     STEMS = {"transformer": "diffusion_pytorch_model", "vae": "diffusion_pytorch_model", "text_encoder": "model"}
