@@ -1134,6 +1134,10 @@ class Editor(QMainWindow):
             # 資料絵から作る生成モデルの「別案」「作り直し」。言葉そのものを、作る絵の依頼にしない。
             from .chat_video import variant_change
             change, previous = variant_change(raw), self._previous_request()
+            if previous is not None and previous.engine not in PICTURE_ENGINES:
+                # 間に資料絵を使わない依頼（Wan 2.1 など）を挟んでも、前の資料絵の依頼は作り直せる。
+                last = getattr(self,"last_request",None)
+                previous = last if last is not None and last.engine in PICTURE_ENGINES else previous
             if change is not None:
                 # 文章だけの依頼は絵全体の説明で、選んだ資料絵と合うとは限らない。長く待つ作成を、推測で始めない。
                 if previous is None or previous.engine not in PICTURE_ENGINES:

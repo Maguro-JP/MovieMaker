@@ -93,6 +93,14 @@ class Case(unittest.TestCase):
 
 
 class TestVariantWithPicture(Case):
+    def test_words_shown_in_the_picture_are_an_ordinary_request(self):
+        self.make("wan22", WALK, self.art)
+        for text in ("別案、という文字の看板が光る", "別案 と書かれた紙を持つ人が歩く", "作り直し、と言って紙を破る", "再生成 された森が広がる"):
+            with self.subTest(text):
+                request = self.send(text)
+                self.finish()
+                self.assertEqual(request.prompt, text)
+
     def test_word_alone_makes_the_previous_request_with_another_seed(self):
         for engine in PICTURE_ENGINES:
             for text in ("別案", "作り直し", " 別案。", "作り直して", "作り直してください", "別案を作って", "別案お願いします", "別案をください"):
@@ -156,6 +164,29 @@ class TestVariantWithPicture(Case):
         self.assertEqual((again.seconds, again.fps), (5, 30))
         self.assertIsNone(self.send("別案 夜にして 6秒"))
         self.assertIn("1〜5秒", self.reply())
+
+    def test_rate_written_in_the_previous_request_is_kept(self):
+        self.make("wan22", WALK + " 3秒 30fps", self.art)
+        for text, fps in (("別案", 30), ("別案 夜にして", 30), ("別案 24fpsで", 24)):
+            with self.subTest(text):
+                again = self.send(text)
+                self.finish()
+                self.assertEqual((again.seconds, again.fps), (3, fps))
+
+    def test_picture_request_is_remembered_over_a_stopped_text_request(self):
+        first = self.make("wan22", "手を振る 3秒", self.art)
+        self.choose("wan")
+        self.w.artwork = None
+        self.assertIsNotNone(self.send("森に雨が降る"), self.reply())
+        self.finish(stopped=True)
+        self.choose("wan22")
+        self.w.artwork = self.art
+        for text in ("別案 明るくして", "再生成 明るく"):
+            with self.subTest(text):
+                again = self.send(text)
+                self.assertIsNotNone(again, self.reply())
+                self.finish()
+                self.assertTrue(again.prompt.startswith(first.prompt), again.prompt)
 
     def test_too_long_request_is_refused_as_in_the_same_condition(self):
         self.make("ltx", WALK + " 8秒", self.art)

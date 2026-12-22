@@ -137,7 +137,7 @@ def require_length(engine, seconds):
 # 前の依頼を作り直す頼み方。「別案の衣装を着た人が歩く」のような普通の依頼を取り違えないよう、
 # 言葉のあとが、頼む言い方か、空白か、句読点の物だけを読む。
 _VARIANT = re.compile(r"\s*(?:再生成|別案|作り直し)(?:[をでも]?(?:作って|出して|(?:作成|生成)(?:して)?|お願い(?:します)?)?|し?て)"
-                      r"(?:ください|下さい|ほしい|欲しい)?(?:[\s：:、,。．.！!？?]+(.*))?", re.S)
+                      r"(?:ください|下さい|ほしい|欲しい)?(?:[\s：:、,。．.！!？?]+(?!と[言い書]|という|と、|され)(.*))?", re.S)
 
 
 def variant_change(text):
@@ -156,7 +156,7 @@ def variant(previous, change, reference, output, *, engine, fps):
         seconds = previous.seconds
         require_length(engine, seconds)
     return replace(previous, prompt=previous.prompt+("。"+change if change else ""), seconds=seconds,
-                   fps=output_fps(change,fps), destination=str(output), size=video_size(reference,engine),
+                   fps=output_fps(change,output_fps(previous.prompt,fps)), destination=str(output), size=video_size(reference,engine),
                    anchor=previous.anchor or _anchored(change), engine=engine, reference=str(reference),
                    seed=(previous.seed+1)%2147483648)
 
