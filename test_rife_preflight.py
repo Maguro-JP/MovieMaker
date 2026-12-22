@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker.ai_movie import generate, needs_interpolation, run_process
+from moviemaker.ai_movie import forget_rife_failure, generate, needs_interpolation, run_process
 from moviemaker.generate_ai import turbo_size
 from moviemaker.instruction import Request
 from moviemaker.pipeline import find_ffmpeg
@@ -30,6 +30,9 @@ class RifePreflightTest(unittest.TestCase):
         self.ref = os.path.join(self.tmp.name, "ref.png")
         _png(self.ref)
         self.out = os.path.join(self.tmp.name, "out.mp4")
+        # 補間モデルを取得できなかった記憶は、同じプロセスの次の生成に効く。試験どうしで持ち越さない。
+        forget_rife_failure()
+        self.addCleanup(forget_rife_failure)
 
     def tearDown(self):
         self.tmp.cleanup()

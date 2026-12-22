@@ -233,6 +233,7 @@ class WorkerEndToEndTest(unittest.TestCase):
     def test_turbo_without_rife_model_still_makes_a_video(self):
         # 補間モデルが手元に無く、取得もできない PC でも、SD-Turbo の動画は作れる。
         os.environ.pop("MOVIEMAKER_RIFE")
+        self.addCleanup(ai_movie.forget_rife_failure)  # 取得できなかった記憶を、ほかの試験に持ち越さない
         stages = self.make("turbo offline", fps=24, size=(640, 360), engine="turbo")
         notices = [detail for _, detail in stages if "重ね合わせ" in str(detail)]
         self.assertEqual(len(notices), 1, stages)
