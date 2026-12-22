@@ -14,9 +14,10 @@ frames はプロジェクトファイルからの相対パスでも書ける。s
 省略した区間は既定（1.0 秒・inbetween）。大きさは frames の実寸から
 決まるため、ここには持たない（CLI 側で読み取る）。
 
-編集画面は、最後に作った動画があるときだけ次の 2 つを足す（どちらも任意）:
+編集画面は、最後に作った動画があるときだけ次の項目を足す（どれも任意）:
   "last_video": 動画のパス
   "last_request": その動画の指示（指示文・方式・秒数・シードなど）
+  "last_illustration": 指示を持たない動画（待機の画面で作った物）の資料絵のパス
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ from .pipeline import TRANSITIONS
 DEFAULT_FPS = 24
 DEFAULT_SECONDS = 1.0
 DEFAULT_TRANSITION = "inbetween"
-KNOWN_ITEMS = ("frames", "fps", "segments", "last_video", "last_request")
+KNOWN_ITEMS = ("frames", "fps", "segments", "last_video", "last_request", "last_illustration")
 REQUEST_PATHS = ("source", "reference")  # last_request の中で画像の場所を表す項目
 
 
@@ -49,6 +50,7 @@ class Project:
     last_video: str = field(default="", compare=False)
     last_request: dict | None = field(default=None, compare=False)
     ignored: list[str] = field(default_factory=list, compare=False)  # 読み飛ばした項目の名前
+    last_illustration: str = field(default="", compare=False)
 
     @property
     def segment_seconds(self) -> list[float]:
@@ -153,6 +155,9 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
     last_video = data.get("last_video", "")
     if not isinstance(last_video, str):
         raise ValueError("last_video は動画のパスで指定してください")
+    last_illustration = data.get("last_illustration", "")
+    if not isinstance(last_illustration, str):
+        raise ValueError("last_illustration は資料絵のパスで指定してください")
     last_request = data.get("last_request")
     if last_request is not None:
         if not isinstance(last_request, dict):
@@ -163,4 +168,5 @@ def load_project(path: str, *, allow_incomplete: bool = False) -> Project:
                 last_request[key] = os.path.normpath(os.path.join(base, last_request[key]))
     return Project(frame_paths, fps, segments,
                    os.path.normpath(os.path.join(base, last_video)) if last_video else "",
-                   last_request, ignored)
+                   last_request, ignored,
+                   os.path.normpath(os.path.join(base, last_illustration)) if last_illustration else "")
