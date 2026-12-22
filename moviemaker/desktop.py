@@ -501,7 +501,7 @@ class Editor(QMainWindow):
         inspector_layout.addWidget(action_row)
         self.instructions = Instructions(output_suggestion=lambda: save_suggestion(self._settings))
         self.instructions.save_error.connect(self.export_error)
-        self.instructions.requested.connect(self.start_instruction)
+        self.instructions.requested.connect(self.start_tab_instruction)
         self.instructions.idle_requested.connect(self.start_idle_request)
         self.instructions.stop_requested.connect(self.stop_instruction)
         self.edit_tabs = QTabWidget()
@@ -948,6 +948,24 @@ class Editor(QMainWindow):
         if mode in self.video_folders:
             return self.video_folders[mode]
         return mode, _downloaded_video_folder(mode)
+
+    def start_tab_instruction(self, req):
+        """「指示」タブの AI 動画にも、チャットの「生成モデル」と同じ決め方で読み込み元を付けて作成する。
+
+        「生成モデル」で同じ種類のモデルを選んでいればその読み込み元、
+        ほかの種類を選んでいれば取得済みの保存先を使う。
+        どちらも無いときは空文字のままで、ワーカーは Hub の ID で読み込む。
+        """
+        profile = _MANAGED_VIDEO_PROFILES.get(req.engine)
+        if profile is not None:
+            from dataclasses import replace
+            engine, path = self.video_backend()
+            if engine == req.engine:
+                req = replace(req, model_path=path, model_profile=self._model_profile(engine, path))
+            else:
+                path = _downloaded_video_folder(req.engine)
+                req = replace(req, model_path=path, model_profile=profile[0] if path else "")
+        self.start_instruction(req)
 
     def choose_art(self):
         if self._instruction_job:
