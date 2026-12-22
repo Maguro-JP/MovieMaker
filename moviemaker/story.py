@@ -293,6 +293,17 @@ SUBJECT = re.compile(r"(?<!な)が(?![るっりられ]|かり)|は")
 LATER = re.compile(r"(?:その後|最後に|そして|次に|やがて|すると)、?$")
 # 「生き物」「乗り物」「話し手」のように、動詞に続く 1 文字は語の一部で、名詞ではない。
 STEM = "きぎしじちびみりえけげせべめれ"
+# 共通の語は、1 語ずつ英訳される。1 文字の語は別の語や読みの英字になりやすい（鯉、鶴、蛍）ので、
+# 1 語だけで正しく英訳されることを翻訳モデルで確かめた語だけを入れる。
+ALONE = "猫犬侍敵狐男女鳥馬竜龍熊船魚鹿猿兎虎亀蛙蝶蜂象豚牛羊鼠狼王姫神鬼母父兄弟姉妹娘妻夫孫僧鷹烏鳩蛇蟻鯨貝花木車針"
+# 1 語だけで英訳すると別の語になることを確かめた語（和風と洋風は読みの英字や別の国、先生は Doctor）。
+FRAGILE = ("和風", "洋風", "先生")
+# 「風」を付けると英訳が崩れ、付けなければ決まった英語になる画風の語。
+PLAIN_LOOK = ("サイバーパンク", "スチームパンク", "レトロ", "近未来")
+# 「柴犬のコロ」「白い猫のミケ」の短いカタカナは名前。名前は絵にならず、英訳で別の語になるので、種類の語だけを入れる。
+# 「森のクマ」のように、カタカナの側が種類の語のときは、そのまま入れる。
+PET_NAME = re.compile(rf"(.*{WORD})の(?!(?:クマ|ネコ|イヌ|サル|トリ|ハト|カメ|ヘビ|ウシ|ウマ|ブタ|カニ|エビ|タコ|イカ|ゾウ|トラ|シカ|リス|ロボ|パンダ|コアラ|"
+                      r"キリン|ウサギ|キツネ|タヌキ|ネズミ|カラス|スズメ|カエル|イルカ|クジラ|ヒヨコ|アヒル)$)[ァ-ヶー]{2,3}")
 
 
 def clause_sentences(brief, parts):
@@ -347,9 +358,12 @@ def shared_design(brief):
         if len({word for word in group for phrase in stage if word in phrase}) > 1:
             stage = [phrase for phrase in stage if not any(word in phrase for word in group)]
     # 1 文字の語（空、川）は、単独では別の語に英訳されやすい。
-    stage = [phrase for phrase in dict.fromkeys(stage) if len(phrase) > 1][:3]
-    looks = [look for look in dict.fromkeys(m[0] for m in LOOK.finditer(brief))
-             if look not in LIGHT and not any(look in phrase for phrase in stage)]
+    def plain(look):
+        return look.removesuffix("風") if look.removesuffix("風") in PLAIN_LOOK else look
+    stage = [plain(phrase) for phrase in dict.fromkeys(stage)
+             if len(phrase) > 1 and not any(word in phrase for word in FRAGILE)][:3]
+    looks = [plain(look) for look in dict.fromkeys(m[0] for m in LOOK.finditer(brief))
+             if look not in LIGHT and look not in FRAGILE and not any(plain(look) in phrase for phrase in stage)]
     if "アニメ" in brief and not any("アニメ" in look for look in looks):
         looks.append("アニメ調")
     cast = []
@@ -357,7 +371,11 @@ def shared_design(brief):
         head = re.search(rf"{WORD}$", match[1])[0]
         name = match[1] if len(match[1]) <= 12 else head
         tail = len(match[1]) == 1 and introduced[:match.start()][-1:] in tuple(STEM)
-        if not (tail or NOT_CAST.fullmatch(head) or any(name in other or other in name for other in cast)
+        named = PET_NAME.fullmatch(name)
+        if named and not PLACE.search(named[1]):
+            name = named[1]
+        unsafe = name in FRAGILE or len(name) == 1 and name not in ALONE
+        if not (tail or unsafe or NOT_CAST.fullmatch(head) or any(name in other or other in name for other in cast)
                 or any(name in phrase for phrase in stage)):
             cast.append(name)
     return "、".join(cast[:3]), "、".join([*stage, *looks[:2], LIGHT])
