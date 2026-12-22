@@ -71,11 +71,16 @@ class Story:
             if not isinstance(shot.words, str) or type(shot.take) != int or not 0 <= shot.take <= 9999:
                 raise ValueError("台詞かテイク番号が不正です。")
 
-    def check_lengths(self, selected=None):
-        """作る場面が生成方式の上限を超えていれば断る。以前の脚本を開いて直せるよう、保存と読み込みでは見ない。"""
+    def check_lengths(self, selected=None, folder=None):
+        """これから生成する場面が生成方式の上限を超えていれば断る。以前の脚本を開いて直せるよう、保存と読み込みでは見ない。
+
+        folder を渡すと、映像が素材に残っている場面は見ない。その場面は作り直さないので、長さが上限を
+        超えていても、字幕・音楽・つなぎだけを変えて書き出せる。
+        """
         limit = scene_limit(self.engine)
         over = [str(i+1) for i, shot in enumerate(self.shots)
-                if not shot.source and shot.seconds > limit and selected in (None, i)]
+                if not shot.source and shot.seconds > limit and selected in (None, i)
+                and not (folder and visual_path(self, shot, folder).exists())]
         if over:
             raise ValueError(f"場面 {'、'.join(over)} が長すぎます。{ENGINES[self.engine]} の場面は {limit} 秒までです。"
                              "長さを短くするか、場面を分けてください。")
@@ -312,8 +317,8 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     story.validate()
     if not story.shots:
         raise ValueError("場面を追加してください。")
-    story.check_lengths(selected)
     folder = Path(folder).resolve()
+    story.check_lengths(selected, folder)
     assets = folder/"素材"
     assets.mkdir(exist_ok=True, parents=True)
     # 差し替え素材は、時間のかかる生成を始める前に確かめる

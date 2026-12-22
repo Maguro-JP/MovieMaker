@@ -318,6 +318,35 @@ class StoryTest(unittest.TestCase):
                     story = Story("旅", (shot, Shot("走る", seconds=8)), engine=engine)
                     self.assertTrue(produce(story, self.folder, lambda: None, lambda _: None, selected=0).is_file())
 
+    @unittest.skipUnless(FFMPEG, "ffmpeg が必要")
+    def test_finished_long_scenes_can_be_exported_again(self):
+        """映像が素材に残っている場面は作り直さないので、上限より長くても書き出せる。"""
+        started = AssertionError("生成が始まりました")
+        for engine in ("wan", "vace"):
+            folder = self.folder/engine
+            folder.mkdir()
+            (folder/"資料.png").write_bytes(b"ref")
+            story = Story("旅", (Shot("歩く", "行こう", seconds=8), Shot("走る", seconds=5)), engine=engine,
+                          reference="資料.png", mood="なし", voice=False)
+            made = [visual_path(story, shot, folder) for shot in story.shots]
+            for shot, path in zip(story.shots, made):
+                path.parent.mkdir(exist_ok=True)
+                ffmpeg("-f", "lavfi", "-i", f"color=blue:s=64x64:r=24:d={shot.seconds}", "-pix_fmt", "yuv420p", path)
+            with self.subTest(engine=engine), patch("moviemaker.story.generate", side_effect=started) as gen, \
+                    patch("moviemaker.story.worker", silent_worker):
+                # 字幕・つなぎだけを変えた書き出し直し
+                for changed in (story, replace(story, subtitles=False), replace(story, join="クロスフェード")):
+                    output = produce(changed, folder, lambda: None, lambda _: None)
+                    self.assertTrue(output.is_file())
+                # 「この場面を生成」は、作成済みの映像をそのまま返す
+                self.assertEqual(produce(story, folder, lambda: None, lambda _: None, selected=0), made[0].resolve())
+                # 映像がまだ無い長い場面（テイクを替えた場面）は、作り始める前に断る
+                retake = replace(story, shots=(replace(story.shots[0], take=1), story.shots[1]))
+                for selected in (None, 0):
+                    with self.assertRaisesRegex(ValueError, "場面 1 .*5 秒まで"):
+                        produce(retake, folder, lambda: None, lambda _: None, selected=selected)
+                gen.assert_not_called()
+
     def test_plan_splits_scenes_to_fit_engine(self):
         def worker(config, check, progress):
             Path(config["output"]).write_text("港を船が進む | 朝です", encoding="utf8")
