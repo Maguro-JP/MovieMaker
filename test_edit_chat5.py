@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from PySide6.QtCore import QProcess, QSettings
 from moviemaker.chat import studio_command, studio_context
+from moviemaker.chat_commands import takes_back
 from moviemaker.cutting import Movie, Clip
 from moviemaker.desktop import create_application, Editor
 from moviemaker.studio import Studio
@@ -175,6 +176,64 @@ class TakeBackReplyTests(StudioChatCase):
                 self.reset()
                 self.assertEqual(studio_command(self.studio,text),"対象の履歴がありません。")
                 self.assertEqual(self.studio.movie.clips,(START,))
+
+
+BARE = ("元に戻して","取り消して","やめて","やめてください","キャンセル","戻して","1つ戻して","ひとつ前に戻して","取り消し")
+
+
+class BareTakeBackTests(StudioChatCase):
+    """何をやめるのかを書かない言い方も、「今のやめて」と同じに、直前の変更を 1 段戻す。"""
+    def test_bare_words_undo_one_step_and_say_how_to_redo(self):
+        s = self.studio
+        for text in BARE:
+            with self.subTest(text):
+                self.reset()
+                studio_command(s,"明るくして")
+                studio_command(s,"音量を下げて")
+                self.assertEqual(studio_command(s,text),UNDONE+studio_context(s))
+                self.assertEqual(self.changed(),dict(brightness=25))
+
+    def test_bare_words_only_drop_a_proposal_that_is_shown(self):
+        s = self.studio
+        for text in BARE:
+            with self.subTest(text):
+                self.reset()
+                studio_command(s,"明るくして")
+                self.propose()
+                self.assertEqual(studio_command(s,text),"提案を破棄しました。")
+                self.assertEqual(self.changed(),dict(brightness=25))
+
+    def test_words_with_another_meaning_are_not_undo(self):
+        for text in ("止めて","停止","明るさを元に戻して","字幕をやめて","戻してから明るくして","やめてほしくない","2つ戻して"):
+            with self.subTest(text):
+                self.assertFalse(takes_back(text))
+
+    def test_stop_words_stop_a_running_export_and_undo_words_do_not(self):
+        s = self.studio
+        self.addCleanup(setattr,s,"job",None)
+        for text in ("停止","中止","止めて","やめて","やっぱりやめて","キャンセル","取り消して"):
+            with self.subTest(text):
+                stopped = []
+                s.job = SimpleNamespace(requestInterruption=lambda:stopped.append(True))
+                self.assertEqual(studio_command(s,text),"停止を要求しました。")
+                self.assertEqual(stopped,[True])
+        for text in ("元に戻して","明るくして"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"処理中"):
+                studio_command(s,text)
+
+
+class MoreWaysToAskTests(StudioChatCase):
+    def test_slow_volume_and_saturation_words(self):
+        for text,expected in (("スローにして",dict(speed=.75)),("スローモーションで",dict(speed=.75)),("スローで再生して",dict(speed=.75)),
+                              ("音を大きく",dict(volume=90)),("音をもっと大きくして",dict(volume=90)),("音を少し下げて",dict(volume=70)),
+                              ("音量をもっと上げて",dict(volume=90)),("音が大きすぎるので下げて",dict(volume=70)),
+                              ("音が小さすぎるから上げて",dict(volume=90)),("音が大きすぎるので消して",dict(volume=0)),
+                              ("彩度を増やして",dict(saturation=100)),("彩度を減らして",dict(saturation=80)),
+                              ("彩度を減らしすぎたので増やして",dict(saturation=100))):
+            with self.subTest(text):
+                self.reset()
+                studio_command(self.studio,text)
+                self.assertEqual(self.changed(),expected)
 
 
 class TimesOfSpeedTests(StudioChatCase):

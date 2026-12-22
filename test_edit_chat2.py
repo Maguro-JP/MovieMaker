@@ -267,7 +267,7 @@ class RequestPartTests(unittest.TestCase):
     def test_sentence_without_a_request_is_still_left_to_the_assistant(self):
         for text in ("明るくしすぎた","暗すぎる","速すぎる","暗くて見づらい","明るすぎない?","どうすれば明るくなりますか",
                      "どうしたら明るくできますか","モノクロって何?","字幕は「朝」でいい?","書き出しできる?","ゆっくりになった",
-                     "ゆっくりすぎる","音が大きすぎるので下げて"):
+                     "ゆっくりすぎる","音が大きすぎる","スローすぎる","音を大きくしすぎた","足音が大きすぎるので下げて"):
             with self.subTest(text), self.assertRaisesRegex(ValueError,"^変更できませんでした"):
                 self.sent(text)
             self.assertEqual(self.studio.movie.clips,(self.start,))

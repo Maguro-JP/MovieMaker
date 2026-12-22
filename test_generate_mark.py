@@ -46,6 +46,35 @@ class GenerateMarkCase(unittest.TestCase):
         return [m["content"] for m in self.editor.conversation.entries if m["role"] == "user"]
 
 
+class TakeBackInTheFirstChatTests(GenerateMarkCase):
+    """入口のチャットの取り消しの言い方は、新しい動画の指示にしない。"""
+    WORDS = ("今のやめて","やっぱりやめて","さっきのを取り消して","元に戻して","元に戻す","やめて","キャンセル","停止")
+
+    def test_no_video_is_started(self):
+        for engine in ("wan", "wan22", "portrait"):
+            for video in ("", STILL):
+                self.choose(engine)
+                self.editor.last_video = video
+                for text in self.WORDS:
+                    with (self.subTest(text, engine=engine, video=video), patch.object(self.editor, "start_instruction") as start,
+                          patch.object(self.editor, "choose_art") as art, patch.object(self.editor, "open_studio") as studio):
+                        self.assertIn("いま作成している動画は無い", self.editor.chat_command(text))
+                        for called in (start, art, studio):
+                            called.assert_not_called()
+
+    def test_the_words_stop_a_video_being_made(self):
+        self.addCleanup(setattr, self.editor, "_instruction_job", None)
+        self.editor._instruction_job = object()
+        with patch.object(self.editor, "stop_instruction") as stop:
+            for text in ("停止", "やめて", "やっぱりやめて", "キャンセル"):
+                self.editor.chat_command(text)
+            self.assertEqual(stop.call_count, 4)
+            for text in ("元に戻して", "猫が歩く"):
+                with self.assertRaisesRegex(ValueError, "作成中です"):
+                    self.editor.chat_command(text)
+            self.assertEqual(stop.call_count, 4)
+
+
 class StudioChatTests(GenerateMarkCase):
     """編集画面の「制作チャット」に届いた「生成: 」の文。"""
 
