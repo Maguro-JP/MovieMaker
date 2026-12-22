@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from http.client import IncompleteRead
+from unittest import mock
 from pathlib import Path
 
 sys.argv = ["mm"]
@@ -43,6 +45,21 @@ class FakeRunner:
 
     def cancel(self):
         self.cancelled = True
+
+
+class BrokenRunner(FakeRunner):
+    """環境を作るコマンドで、終了コードを返さずに例外になる（空きの無いディスクなど）。"""
+
+    def __init__(self, before=None):
+        super().__init__()
+        self.before = before
+
+    def __call__(self, command, on_line):
+        if "venv" in command:
+            if self.before:
+                self.before()
+            raise OSError(28, "No space left on device")
+        return super().__call__(command, on_line)
 
 
 def fake_fetch(url, dest, on_progress, is_cancelled):
@@ -310,6 +327,49 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertEqual(len(runner.calls), 10)
         self.assertEqual([c[-1] for c in runner.calls if "venv" in c], [str(self.root / "gpu-1.4"), str(env)])
         self.assertTrue((env / "ready").is_file())
+
+    def test_fallback_rebuilds_a_cpu_environment_without_the_ready_mark(self):
+        """Python はあるが準備済みの印が無い（前の準備が途中で止まった）CPU 用の環境は、そのまま使わず作り直す。"""
+        env = self.ready_cpu_environment()
+        (env / "ready").unlink()
+        runner = FakeRunner(fail=("is_available",))
+        self.assertEqual(self.make(runner).run(), "ok")
+        self.assertEqual(len(runner.calls), 10)
+        self.assertTrue((env / "ready").is_file())
+
+    def test_unexpected_error_ends_with_a_result_and_stays_in_the_log(self):
+        """手順のどれでもない所（空きの無いディスクなど）で止まっても、例外で抜けずに、結果と記録を返す。"""
+        setup = self.make(BrokenRunner())
+        lines = []
+        self.assertEqual(setup.run(on_line=lines.append), "error")
+        self.assertIn("想定していないエラーで止まりました", lines[-1])
+        self.assertIn("No space left on device", lines[-1])
+        self.assertIn("Traceback", "\n".join(setup.log))
+        self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
+
+    def test_unexpected_error_after_cancel_ends_as_cancelled(self):
+        """中止で止めたコマンドが例外になっても、頼んだとおり「中止しました」で終える。"""
+        setup = self.make(None)
+        setup.runner = BrokenRunner(before=setup.cancel)
+        lines = []
+        self.assertEqual(setup.run(on_line=lines.append), "cancelled")
+        self.assertEqual(lines[-1], "中止しました。")
+
+    def test_download_cut_in_the_middle_is_reported_as_the_uv_step(self):
+        """uv の取得の途中で通信が切れたとき（OSError ではない例外）も、どの手順で止まったかを返す。"""
+        def cut(url, dest, on_progress, is_cancelled):
+            raise IncompleteRead(b"x" * 10, 90)
+        setup = self.make(FakeRunner(fail=("py",)), fetch=cut)
+        lines = []
+        self.assertEqual(setup.run(on_line=lines.append), "python")
+        self.assertTrue(any("uv を取得できませんでした" in text for text in lines))
+
+    def test_failure_text_for_an_unexpected_error_says_what_to_do(self):
+        text = gpu_setup.failure_text("error")
+        self.assertIn("想定していないエラーで止まりました", text)
+        self.assertIn("次にすること", text)
+        self.assertIn("詳しい記録", text)
+        self.assertIn("CPU 用の環境を作っていました", gpu_setup.failure_text("error", "cpu", True))
 
     def test_done_text_after_fallback_says_what_happened_and_what_to_do(self):
         text = gpu_setup.done_text("cpu", True)
@@ -654,6 +714,99 @@ class GpuSetupDialogTest(unittest.TestCase):
                 APP.processEvents()
                 self.assertEqual(seen, ["ok"])
                 self.assertFalse(dialog.isVisible())
+
+    CLOSINGS = (("Esc", lambda d: QTest.keyClick(d, Qt.Key.Key_Escape)), ("×", lambda d: d.close()))
+
+    def test_unexpected_error_shows_a_reason_and_the_screen_can_be_closed(self):
+        """手順の外で止まっても、理由と次にすることを出し、もう一度試すことも、閉じることもできる。"""
+        for name, close in self.CLOSINGS:
+            with self.subTest(close=name):
+                dialog = self.dialog(BrokenRunner(), autostart=False)
+                dialog.show()
+                dialog.start()
+                dialog.thread.wait(10000)
+                APP.processEvents()
+                self.assertEqual(dialog.result, "error")
+                self.assertIn("想定していないエラーで止まりました", dialog.message.text())
+                self.assertIn("次にすること", dialog.message.text())
+                self.assertEqual(dialog.marks[2].text(), "×")
+                self.assertTrue(dialog.retry_button.isVisibleTo(dialog))
+                self.assertTrue(dialog.close_button.isEnabled())
+                self.assertFalse(dialog.cancel_button.isEnabled())
+                log = (self.root / "logs" / "moviemaker.log").read_text(encoding="utf-8")
+                self.assertIn("AI の準備: error", log)
+                self.assertIn("No space left on device", log)
+                close(dialog)
+                self.assertFalse(dialog.isVisible())
+
+    def test_setup_object_that_raises_still_ends_with_a_result(self):
+        """GpuSetup 以外の準備（差し替えた物）が例外で終わっても、画面には結果が届く。"""
+        class Raising:
+            log, mode, fallback = [], "gpu", False
+
+            def run(self, *callbacks):
+                raise RuntimeError("boom")
+
+            def cancel(self):
+                pass
+
+        dialog = gpu_setup.GpuSetupDialog(setup=Raising(), autostart=False)
+        self.addCleanup(lambda: dialog.thread is not None and dialog.thread.wait(10000))
+        dialog.start()
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertEqual(dialog.result, "error")
+        self.assertIn("boom", (self.root / "logs" / "moviemaker.log").read_text(encoding="utf-8"))
+
+    def test_thread_that_ends_without_a_result_does_not_lock_the_screen(self):
+        """結果を返さずに終わったスレッドを待ち続けない。失敗として終え、閉じられるようにする。"""
+        class Silent(gpu_setup.SetupThread):
+            def run(self):
+                pass
+
+        for name, close in self.CLOSINGS:
+            with self.subTest(close=name), mock.patch.object(gpu_setup, "SetupThread", Silent):
+                dialog = self.dialog(autostart=False)
+                closed = []
+                dialog.finished.connect(closed.append)
+                dialog.show()
+                dialog.start()
+                dialog.thread.wait(10000)
+                close(dialog)  # 結果が届く前。成功の結果が届くかもしれないので、ここではまだ閉じない
+                self.assertTrue(dialog.isVisible())
+                APP.processEvents()
+                self.assertEqual(dialog.result, "error")
+                self.assertEqual(len(closed), 1)
+                self.assertFalse(dialog.isVisible())
+        with mock.patch.object(gpu_setup, "SetupThread", Silent):
+            dialog = self.dialog(autostart=False)
+            dialog.show()
+            dialog.start()
+            dialog.thread.wait(10000)
+            APP.processEvents()
+        self.assertEqual(dialog.result, "error")
+        self.assertIn("想定していないエラーで止まりました", dialog.message.text())
+        self.assertTrue(dialog.close_button.isEnabled())
+        self.assertTrue(dialog.retry_button.isVisibleTo(dialog))
+
+    def test_end_of_an_earlier_thread_does_not_end_the_running_setup(self):
+        """やり直しの前のスレッドが終わった知らせで、今動いている準備を失敗にしない。"""
+        class Idle(gpu_setup.SetupThread):
+            def run(self):
+                pass
+
+        dialog, _runner = self.blocking_dialog()
+        earlier = Idle(dialog.setup, dialog)
+        earlier.finished.connect(dialog._thread_ended)
+        earlier.start()
+        earlier.wait(10000)
+        APP.processEvents()
+        self.assertIsNone(dialog.result)
+        self.assertTrue(dialog.running())
+        dialog.cancel()
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertEqual(dialog.result, "cancelled")
 
     def test_fallback_with_a_ready_cpu_environment_ends_like_a_fresh_fallback(self):
         env = self.root / "cpu-1.4"
