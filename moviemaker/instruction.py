@@ -67,6 +67,15 @@ def size_for_subject(size, subject):
     return scaled[0] - scaled[0] % 2, scaled[1] - scaled[1] % 2
 
 
+def subject_tooltip(subject="person"):
+    """題材の欄の説明。大きさは題材の決まりから作り、決まりを変えたときに文だけが古くならないようにする。"""
+    long_side = resolve_subject_profile(subject)["gen_long_side"]
+    width, height = size_for_subject((1280, 720), subject)
+    return (f"{SUBJECT_LABELS.get(subject, subject)}を選ぶと、「画面」の大きさにかかわらず、動画の長い辺が {long_side} になります。\n"
+            f"（1280 × 720 も 320 × 180 も、{width} × {height} になります）\n"
+            "絵の内容は変わりません。元絵があるときは、元絵の大きさで作るので選べません。")
+
+
 class Stopped(Exception):
     pass
 
@@ -244,7 +253,7 @@ class Instructions(QWidget):
             box.setAccessibleName(title)
         self.subject = QComboBox()
         self.subject.setAccessibleName("題材")
-        self.subject.setToolTip("人物を選ぶと、生成サイズの長辺が題材プロファイルに合います。")
+        self.subject.setToolTip(subject_tooltip())
         self.subject.addItem("指定なし", None)
         for name in subject_profile_names():
             self.subject.addItem(SUBJECT_LABELS.get(name, name), name)
@@ -268,6 +277,9 @@ class Instructions(QWidget):
         self.density.addItem("滑らか・毎秒 8 枚", 8)
         self.density.setCurrentIndex(1)
         self.density_label = QLabel("作画")
+        # 「画面」の表示は選んだままなので、題材で変わったあとの大きさを、題材の行の下に出す。
+        self.output_size = QLabel(objectName="muted")
+        self.output_size.setWordWrap(True)
         self.estimate = QLabel(objectName="muted")
         self.estimate.setWordWrap(True)
         # 欄を、上から並ぶ順に持つ。置き場所は _arrange が決める。
@@ -280,6 +292,8 @@ class Instructions(QWidget):
         self.seconds.valueChanged.connect(self._estimate)
         self.fps.valueChanged.connect(self._estimate)
         self.canvas.currentIndexChanged.connect(self._estimate)
+        self.canvas.currentIndexChanged.connect(self._show_output_size)
+        self.subject.currentIndexChanged.connect(self._show_output_size)
         self.default_samples = [self.samples.itemText(i) for i in range(self.samples.count())]
         self.engine.currentIndexChanged.connect(self._engine_changed)
         # 表示を切り替える前に、欄を画面に入れる。親の無い部品を表示にすると、単独の窓として出る。
@@ -349,7 +363,7 @@ class Instructions(QWidget):
             for widget, at, span in ((label, column, 1), (field, column + 1, columns - 1 if field is self.canvas else 1)):
                 self._grid.removeWidget(widget)
                 self._grid.addWidget(widget, row, at, 1, span)
-        for row, note in enumerate((self.estimate,), places[-1][0] + 1):
+        for row, note in enumerate((self.output_size, self.estimate), places[-1][0] + 1):
             self._grid.removeWidget(note)
             self._grid.addWidget(note, row, 0, 1, columns)
         for column in (1, 3):
@@ -385,6 +399,14 @@ class Instructions(QWidget):
         size = self.canvas.currentData() or (1280, 720)
         subject = self._active_subject()
         return size_for_subject(size, subject) if subject else size
+
+    def _show_output_size(self):
+        subject = self._active_subject()
+        if subject:
+            width, height = self._output_size()
+            self.output_size.setText(
+                f"作成する大きさ: {width} × {height}（題材: {SUBJECT_LABELS.get(subject, subject)}）")
+        self.output_size.setVisible(bool(subject))
 
     def restore_ai(self, entry):
         index = self.engine.findData(entry.get("engine"))
@@ -453,6 +475,7 @@ class Instructions(QWidget):
             self.subject.setCurrentIndex(self._subject_index)
             self._subject_index = None
         self.subject.setEnabled(not self.reference)
+        self._show_output_size()
         self._estimate()
         for widget in (self.motion, self.motion_label, self.density, self.density_label):
             widget.setVisible(engine == "turbo")

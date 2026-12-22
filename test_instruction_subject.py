@@ -80,6 +80,43 @@ class SubjectUiTest(unittest.TestCase):
         with patch.object(QFileDialog, "getOpenFileName", return_value=("ref.png", "")):
             self.ui.choose_source()
 
+    def test_person_shows_the_size_that_will_be_created(self):
+        """「画面」の表示は選んだままなので、題材で変わったあとの大きさを、欄の下に出す。"""
+        self.ui.show()
+        self.assertFalse(self.ui.output_size.isVisible())
+        self.ui.subject.setCurrentIndex(self.ui.subject.findData("person"))
+        self.assertTrue(self.ui.output_size.isVisible())
+        self.assertIn("作成する大きさ: 768 × 432", self.ui.output_size.text())
+        self.assertIn("人物", self.ui.output_size.text())
+        # 大きい画面も小さい画面も、長い辺が 768 になる。出した大きさは、作成に渡る大きさと同じ
+        for canvas, shown in (((1920, 1080), "768 × 432"), ((320, 180), "768 × 432"),
+                              ((720, 1280), "432 × 768"), ((320, 320), "768 × 768")):
+            with self.subTest(canvas=canvas):
+                self.assertTrue(self.ui.select_canvas(canvas))
+                self.assertIn(f"作成する大きさ: {shown}", self.ui.output_size.text())
+                self.requests.clear()
+                width, height = self._choose().size
+                self.assertEqual(f"{width} × {height}", shown)
+        self.ui.subject.setCurrentIndex(self.ui.subject.findData(None))
+        self.assertFalse(self.ui.output_size.isVisible())
+
+    def test_created_size_is_shown_only_while_the_subject_takes_effect(self):
+        self.ui.show()
+        self.ui.subject.setCurrentIndex(self.ui.subject.findData("person"))
+        self.ui.engine.setCurrentIndex(self.ui.engine.findData("wan"))
+        self.assertFalse(self.ui.output_size.isVisible())
+        self.ui.engine.setCurrentIndex(self.ui.engine.findData("simple"))
+        self.assertTrue(self.ui.output_size.isVisible())
+        self._pick_reference()
+        self.assertFalse(self.ui.output_size.isVisible())
+
+    def test_tooltip_tells_the_size_in_the_words_on_the_screen(self):
+        tip = self.ui.subject.toolTip()
+        for word in ("画面", "長い辺が 768", "768 × 432", "絵の内容は変わりません", "元絵"):
+            self.assertIn(word, tip)
+        for word in ("生成サイズ", "長辺", "プロファイル"):
+            self.assertNotIn(word, tip)
+
     def test_reference_image_clears_the_subject(self):
         """元絵があるときは題材が効かないので、欄の表示も、作成の依頼も「指定なし」にする。"""
         self.ui.subject.setCurrentIndex(self.ui.subject.findData("person"))
