@@ -66,7 +66,7 @@ class _Base:
             import torch
             raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
         obj = cls()
-        obj.vae = SimpleNamespace(enable_tiling=lambda: None)
+        obj.vae = SimpleNamespace(enable_tiling=lambda: None, config=SimpleNamespace(patch_size=None))
         obj.unet = SimpleNamespace(config=SimpleNamespace(in_channels=4))
         return obj
     def enable_model_cpu_offload(self): pass

@@ -18,10 +18,12 @@
 Setup-GPU.cmd（GPU 用だけを作る）はスタートメニューの「MovieMaker GPU Setup」から使うので残す。
 コマンドの実行（runner）とファイルの取得（download）は差し替えられ、Windows 以外でも試験できる。
 """
+import http.client
 import os
 import subprocess
 import sys
 import threading
+import traceback
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -80,6 +82,10 @@ FAILURES = {
     "check": ("部品は入りましたが、GPU で動かせませんでした。",
               "BF16 に対応した NVIDIA の GPU と、CUDA 12.8 に対応したドライバーが要ります。"
               "ドライバーを最新にしてから、もう一度試してください。"),
+    # 手順のどれでもない所で止まったとき（空きの無いディスク、書き込めないフォルダーなど）
+    "error": ("AI の準備が、想定していないエラーで止まりました。",
+              "ディスクの空きを確かめて、もう一度試してください。"
+              "直らないときは、下の「詳しい記録」のファイルに原因が残っています。"),
 }
 # CPU 用の環境を作るときに文が変わる失敗
 CPU_FAILURES = {
@@ -362,6 +368,14 @@ class GpuSetup:
             name = dict(steps(self.mode)).get(error.key, error.key)
             line(f"「{name}」で止まりました。")
             return error.key
+        except Exception as error:
+            # 手順の外の失敗も、結果として返す。例外のまま抜けると、画面に結果が届かず、理由も出ない
+            if self.cancelled:
+                line("中止しました。")
+                return "cancelled"
+            self.log.append(traceback.format_exc())
+            line(f"想定していないエラーで止まりました: {type(error).__name__}: {error}")
+            return "error"
 
     def _try(self, command, line):
         if self.cancelled:
@@ -390,7 +404,8 @@ class GpuSetup:
             archive.unlink(missing_ok=True)
         except Cancelled:
             raise
-        except (OSError, zipfile.BadZipFile) as error:  # urllib の失敗（URLError）も OSError
+        # urllib の失敗（URLError）も OSError。取得の途中で通信が切れたとき（IncompleteRead）は HTTPException
+        except (OSError, zipfile.BadZipFile, http.client.HTTPException) as error:
             line(f"uv を取得できませんでした: {error}")
             raise Failed("python") from error
         on_progress(100)
@@ -408,7 +423,12 @@ class SetupThread(QThread):
         self.setup = setup
 
     def run(self):
-        result = self.setup.run(self.step.emit, self.line.emit, self.progress.emit, self.mode.emit)
+        try:
+            result = self.setup.run(self.step.emit, self.line.emit, self.progress.emit, self.mode.emit)
+        except Exception:
+            # 結果を返さずに終わると、画面は結果を待ち続ける。どんな準備（setup）でも、結果を必ず返す
+            self.setup.log.append(traceback.format_exc())
+            result = "error"
         self.done.emit(result)
 
 
@@ -533,6 +553,7 @@ class GpuSetupDialog(QDialog):
         self.thread.progress.connect(self._on_progress)
         self.thread.mode.connect(self._on_mode)
         self.thread.done.connect(self._finish)
+        self.thread.finished.connect(self._thread_ended)
         self.thread.start()
 
     def cancel(self):
@@ -597,6 +618,14 @@ class GpuSetupDialog(QDialog):
         self.finished_with.emit(result)
         if self._close_after:
             self.close()
+
+    def _thread_ended(self):
+        """結果を返さずに終わった準備を、失敗として終える（結果を待ち続けて、画面を閉じられなくしない）。
+
+        結果（done）は、スレッドの終わり（finished）より先に届く。終わりが届いても結果が無いなら、もう届かない。
+        """
+        if self.sender() is self.thread and self.result is None:
+            self._finish("error")
 
     def _cancel_before_closing(self):
         """結果がまだ届いていない間に閉じようとされたら、閉じるのを結果が届くまで待たせる。待たせたら True。
