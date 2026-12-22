@@ -195,5 +195,27 @@ class SingleWordTest(_FakeTranslator):
                 self.assertEqual(generate_ai.translation_units(text), [(text, None)])
 
 
+class ContentNumberTest(unittest.TestCase):
+    """秒数のあとに頼む言い方と同じ語が続いても、数字が絵の内容の文は、数字も動詞も残す。"""
+
+    def test_numbers_and_verbs_of_the_picture_are_kept(self):
+        for text in ("体力は 10秒で十分", "記録は 9秒で良い", "息は 30秒で大丈夫", "猫が 3秒の長さで鳴く", "5sec と書かれた看板",
+                     "5秒 と書かれた看板", "「3秒」 という文字が光る", "少年が友達に宿題を5秒で頼んだ"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.content_clauses(text), [text])
+
+    def test_request_tails_are_still_removed(self):
+        for text, expected in (("長さは 10秒で十分", []), ("動画は 5秒で良い", ["動画は"]), ("時間は 10秒で大丈夫です", []),
+                               ("猫が歩く 10秒で十分", ["猫が歩く"]), ("猫が歩く 9秒で良いです", ["猫が歩く"]),
+                               ("猫が歩く動画は 9秒で十分", ["猫が歩く動画は"]),
+                               ("4秒の長さで猫が歩く", ["猫が歩く"]), ("猫が歩く 4秒の長さで", ["猫が歩く"]),
+                               ("猫が歩く様子を 4秒の長さで", ["猫が歩く様子を"]),
+                               ("白い犬が草原を走る 6秒で頼んだ", ["白い犬が草原を走る"]), ("白い犬が草原を走る 6秒でたのむ", ["白い犬が草原を走る"]),
+                               ("桜の花びらを 4秒で頼む", ["桜の花びらを"]), ("猫が歩く動画を5秒で頼んだ", ["猫が歩く動画を"]),
+                               ("5sec 猫が歩く", ["猫が歩く"]), ("猫が歩く 5sec", ["猫が歩く"])):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.content_clauses(text), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -108,6 +108,15 @@ _TAIL = re.compile("(?:(?P<asking>[をでに]?(?:お願い|おねがい|頼む|�
                    "|(?P<adjusting>に(?:して|する|設定して|変更して|変えて|しといて|しておいて)))"
                    "(?:お願い|おねがい|ください|下さい|します|いたします|致します|できますでしょうか|できますか|したい|ほしい|欲しい"
                    "|です|ね|よ|な|くれますか|くれる|くれ|もらえますか|もらえる|みて)*")
+# 主語を受けると、その主語についての言い切りになる語（体力は 10秒で十分、記録は 9秒で良い）。数字は絵の内容なので残す。
+_JUDGING = re.compile("[がで]?(?:良い|よい|[Oo][Kk]|オーケー|大丈夫|十分|構いません|かまいません)")
+# 人が人に物を頼んだ場面の言い方（少年が友達に宿題を5秒で頼んだ）。動作の主と目的語があるときは、情景の動詞として残す。
+_REQUESTED = re.compile("[をでに]?頼んだ")
+# 設定の語を引用する言い方（5sec と書かれた看板）。数字は絵の中の文字なので残す。
+_QUOTING = ("と書", "という", "と表示", "の文字")
+# 主語と述語の間にあると、動作の長さと読める言い方（猫が 3秒の長さで鳴く）。
+_LENGTH_OF = ("の長さで", "の尺で")
+_SUBJECT_MARKS = ("は", "が")
 _ARGUMENT_MARKS = ("を", "が", "は", "も")  # 主語や目的語の終わりの字
 # この語を受ける「N秒で作って」「N秒にして」は、動画そのものを作る・設定する言い方。
 _VIDEO_WORDS = (*(noun + mark for noun in ("動画", "映像", "ムービー", "アニメ", "長さ", "尺") for mark in "をは"),
@@ -185,13 +194,18 @@ def strip_settings(clause, before=""):
         while right < size and gap(clause[right]):
             right += 1
         # 「まで」は、直に続く数だけを内容として読む。空白で区切った秒数は、チャットが長さとして受け取る書き方。
-        if clause.endswith(_QUANTITY_WORDS, 0, left) or clause.endswith("まで", 0, start):
+        if clause.endswith(_QUANTITY_WORDS, 0, left) or clause.endswith("まで", 0, start) or clause.startswith(_QUOTING, right):
             continue
         opened = left < start or start == done or clause[start - 1] in "(（"
         chained = following is not None and following.start() == end
         closed = right > end or end == size or clause[end] in ")）" or chained
         tail = None if chained or right == size else _TAIL.fullmatch(clause, right)
         kind = tail.lastgroup if tail else ""
+        subject = clause[:left]
+        if tail and before_label(left) == left and not subject.endswith(_VIDEO_WORDS) and (
+                (_JUDGING.match(clause, right) and subject.endswith(_SUBJECT_MARKS))
+                or (_REQUESTED.match(clause, right) and _ACTED_OBJECT.search(subject))):
+            continue
         if kind == "asking" or (kind == "stating" and (opened or before_label(left) < left)):
             closed, right = True, size
         elif kind in ("making", "adjusting") and right == end:
@@ -208,6 +222,8 @@ def strip_settings(clause, before=""):
                 kept.append(clause[done:left] + clause[end:])
                 done = size
                 break
+        if not closed and right < size and match.group().endswith(_LENGTH_OF) and subject.endswith(_SUBJECT_MARKS):
+            continue
         if closed or (opened and _VIDEO_OF.search(match.group())):
             left = before_gaps(before_label(left))
             if left > done and clause[left - 1] in _DASHES and (left - 1 == done or clause[left - 2].isspace()):
