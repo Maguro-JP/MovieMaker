@@ -34,6 +34,11 @@ class GenerateMarkCase(unittest.TestCase):
         self.addCleanup(environment.stop)
         for name in ("MOVIEMAKER_WAN", "MOVIEMAKER_WAN22", "MOVIEMAKER_VACE", "MOVIEMAKER_LTX", "MOVIEMAKER_VIDEO_MODE"):
             os.environ.pop(name, None)
+        # この PC の GPU と取得済みのモデルの有無で、作成の前の案内に分かれないようにする
+        for name, value in (("video_model_blocked", ""), ("wan_download", None)):
+            ready = patch(f"moviemaker.getting_started.{name}", return_value=value)
+            ready.start()
+            self.addCleanup(ready.stop)
 
     def choose(self, engine):
         self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData(engine))

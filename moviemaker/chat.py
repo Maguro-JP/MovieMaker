@@ -8,7 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
-from .ai_movie import ai_python, external_launch, without_bundle_paths, NO_AI_PYTHON
+from .ai_movie import ai_python, external_launch, without_bundle_paths
 
 
 class Conversation(QObject):
@@ -123,6 +123,8 @@ def popup(owner, handler, context):
 
 
 class Chat(QWidget):
+    setup_ended = Signal(bool)  # 相談から始めた AI の準備が済んだか（断ったとき、終わらなかったときは False）
+
     def __init__(self, conversation, handler, context):
         super().__init__()
         self.session,self.handler,self.context = conversation,handler,context
@@ -140,6 +142,7 @@ class Chat(QWidget):
         self.input = QPlainTextEdit(objectName="composer")
         self.input.setPlaceholderText("変更したい点を入力  Ctrl+Enter で送信")
         self.input.setFixedHeight(72)
+        self.input.setTabChangesFocus(True)  # Tab で「送信」などのボタンへ進む
         self.input.setMaximumBlockCount(100)
         layout.addWidget(self.input)
         row = QHBoxLayout()
@@ -155,6 +158,9 @@ class Chat(QWidget):
             if title=="相談":
                 b.setToolTip("ローカルQwenで相談します。初回はモデルの取得が必要です。処理中は停止できます。")
                 self.ask_button = b
+            if title=="履歴消去":
+                erase = b
+        self.setTabOrder(b,erase)  # 入力欄から Tab を 1 回押した先を、戻せない「履歴消去」にしない
         # 返事のあとに欄の高さが変わっても（作成履歴が開いたとき）、いちばん新しい返事を見せたままにする。
         self._at_end = True
         bar = self.log.verticalScrollBar()
@@ -199,18 +205,45 @@ class Chat(QWidget):
         if self.session.process.state()!=QProcess.NotRunning and consult:
             return
         self.session.post(text,"user")
+        if not (consult and self._setup_offered(text)):
+            self._answer(text,consult)
+        self.input.setFocus()
+
+    def _answer(self, text, consult):
         try:
             if consult:
                 self.session.ask(self.context())
             else:
                 self.session.post(self.handler(text))
         except (ValueError,RuntimeError,OSError) as exc:
-            self.session.post(str(exc))
-            if not self.input.toPlainText():
-                # 断った文は、直して送り直せるように入力欄へ戻す。
-                self.input.setPlainText(text)
-                self.input.moveCursor(QTextCursor.MoveOperation.End)
-        self.input.setFocus()
+            self._refuse(text,str(exc))
+
+    def _refuse(self, text, reason):
+        self.session.post(reason)
+        if not self.input.toPlainText():
+            # 断った文は、直して送り直せるように入力欄へ戻す。
+            self.input.setPlainText(text)
+            self.input.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _setup_offered(self, text):
+        """AI の準備がまだなら、作成と同じ窓で準備を聞いて True を返す。済んだら、送った文の相談を続ける。"""
+        from . import getting_started
+        if not getting_started.needs_setup():
+            return False
+        sent = dict(role="user",content=text)
+        def proceed():
+            self.setup_ended.emit(True)
+            if self.session.entries[-1:] != [sent]:
+                self.session.post(text,"user")  # 準備の間に別の知らせが並んだ。相談は、最後の文への返事になる
+            self._answer(text,True)
+        def declined(reason):
+            if reason == getting_started.SETUP_LATER.replace("作成","相談"):
+                # 編集画面と短編のチャットにはヘルプメニューが無いので、ここから始める方法を伝える。
+                reason = "AI の準備がまだのため、相談していません。もう一度「相談」を押すと、準備を始められます。"
+            self._refuse(text,reason)
+            self.setup_ended.emit(False)
+        self._setup_offer = getting_started.offer_setup(self.window(),proceed,declined,work="相談")
+        return True
 
 
 def normalized(text):
@@ -357,10 +390,8 @@ def studio_command(s, raw):
         try:
             s.chat_panel.session.ask(studio_context(s),s)
         except RuntimeError as missing:
-            if str(missing) != NO_AI_PYTHON:
-                raise
             # AI に相談できない PC でも、読み取れなかったことと、通る言い方が先に分かるようにする。
-            raise ValueError(UNREAD_EDIT+"\n"+NO_AI_PYTHON) from None
+            raise ValueError(f"{UNREAD_EDIT}\n{missing}") from None
         return "編集内容をローカルAIで確認中です。まだ変更していません。"
     if re.fullmatch("(?:もっと|少し|もう少し)?(明るく|暗く|(?:音量|彩度|コントラスト)を?(?:上げ|下げ)て?)",command):
         s.last_adjustment = command
@@ -414,7 +445,7 @@ def story_command(s, raw):
         return "待機候補を再生しました。"
     if t.startswith(("待機","表情")) and not getattr(s,"last_idle",None):
         s.brief.setPlainText(raw)
-        s.portrait()
+        s.portrait(from_chat=True)
         return s.status.text()
     if getattr(s,"last_idle",None) and not re.search("場面|字幕|台詞|カット",t):
         path = Path(s.last_idle)
@@ -428,9 +459,13 @@ def story_command(s, raw):
             if not output.exists() and not output.with_suffix(".motion.json").exists():
                 break
         label = describe(plan)
-        s.run(lambda job:plan.render(ref,output,job.check,job.message.emit),
-              lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref)))
-        return "別案を生成中  "+label
+        def make():
+            s.run(lambda job:plan.render(ref,output,job.check,job.message.emit),
+                  lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref)))
+            return "別案を生成中  "+label
+        if s.setup_offered(lambda:s.tell_chat(make()),from_chat=True):
+            return s.status.text()
+        return make()
     if t in ("脚本を作る","絵コンテを作る"):
         s.plan()
         return s.status.text()

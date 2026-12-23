@@ -197,7 +197,8 @@ class Wan21ManagedTests(unittest.TestCase):
             editor = Editor(QSettings(str(Path(temp)/"settings.ini"), QSettings.IniFormat))
             self.addCleanup(editor.deleteLater)
             with patch("moviemaker.desktop.InstructionJob"), \
-                    patch("moviemaker.getting_started.needs_setup", return_value=False):
+                    patch("moviemaker.getting_started.needs_setup", return_value=False), \
+                    patch("moviemaker.getting_started.video_model_blocked", return_value=""):
                 editor.start_instruction(req)
             editor._instruction_job = None
             posted = [e["content"] for e in editor.conversation.entries]
@@ -243,7 +244,8 @@ class Wan21ManagedTests(unittest.TestCase):
             editor = Editor(QSettings(str(Path(temp)/"settings.ini"), QSettings.IniFormat))
             self.addCleanup(editor.deleteLater)
             with patch("moviemaker.desktop.InstructionJob"), \
-                    patch("moviemaker.getting_started.needs_setup", return_value=False):
+                    patch("moviemaker.getting_started.needs_setup", return_value=False), \
+                    patch("moviemaker.getting_started.video_model_blocked", return_value=""):
                 editor.start_instruction(req)
             editor._instruction_job = None
             posted = [e["content"] for e in editor.conversation.entries]

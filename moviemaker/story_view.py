@@ -35,7 +35,13 @@ ONE_CUT = (
     None,
     ("動画モデル（有料・Google に送信）", "omni_take"),
 )
+# AI の準備を聞く窓を出したときの文。チャットには、答えたあとの結果を続けて出す
+SETUP_ASKED = "AI の準備がまだです。出ている窓で、準備を始めるかを選んでください。"
 CLOSE_NOTE = "作成中です。閉じるには、先に「中止」を押してください。"
+# GPU の無い PC で、GPU の要る生成モデルを選んだときに、代わりに選べる物
+OTHER_ENGINE = f"「生成モデル」を「{ENGINES['turbo']}」か「{ENGINES['standard']}」に替えると、この PC で作れます。"
+# 資料絵から 1 場面を作る操作で、GPU の無い PC でも選べる物
+OTHER_SINGLE = f"「生成モデル」を「{ENGINES['vace_cpu']}」に替えると、この PC でも試せます（時間がかかります）。"
 STALE = "書き出したあとの変更は、まだ動画に入っていません。「全場面を書き出す」で、変えた内容の動画を作れます。"
 
 
@@ -138,6 +144,7 @@ class StoryView(QDialog):
         self.brief = QPlainTextEdit(objectName="instruction")
         self.brief.setPlaceholderText("例：" + SAMPLE)
         self.brief.setAccessibleName("制作依頼")
+        self.brief.setTabChangesFocus(True)  # Tab で次の欄へ進む
         self.brief.setFixedHeight(76)
         self.brief.textChanged.connect(self.sync_duration)
         brief.addWidget(self.brief, 1)
@@ -320,12 +327,30 @@ class StoryView(QDialog):
         if self.done_text and self.status.text() == (STALE if current else self.done_text):
             self.status.setText(self.done_text if current else STALE)
 
-    def setup_offered(self, proceed):
+    def tell_chat(self, text):
+        """制作チャットに返事を足す（チャットを開いていないときは、親の画面と共通の会話に足す）。"""
+        session = getattr(getattr(self, "chat_panel", None), "session", None) or getattr(self.parent(), "conversation", None)
+        if session is not None:
+            session.post(text)
+
+    def needs_gpu(self):
+        """選んでいる生成モデルが、NVIDIA の GPU を使うか。"""
+        from . import getting_started
+        return list(ENGINES)[self.engine.currentIndex()] in getting_started.GPU_ENGINES
+
+    def setup_offered(self, proceed, *, gpu="", from_chat=False):
         """AI の準備がまだなら、準備を始めるかを聞いて True を返す。済んだら proceed() で続ける。
 
         資料絵や保存先を選んだあとに断ると手間が無駄になるので、ほかのことを聞く前に呼ぶ。
+        gpu は、NVIDIA の GPU が要る作り方のときに渡す、GPU の無い PC で代わりに使える作り方の文。
+        その PC では作れないと分かっているときは、準備を聞かずにこの文を出して True を返す。
+        from_chat は、チャットで頼まれたか。準備を始めなかった結果を、チャットにも出す。
         """
         from . import getting_started
+        reason = getting_started.video_model_blocked() if gpu else ""
+        if reason:
+            self.status.setText(reason + gpu)
+            return True
         if not getting_started.needs_setup():
             return False
         def declined(text):
@@ -333,8 +358,10 @@ class StoryView(QDialog):
             if text == getting_started.SETUP_LATER:
                 text = "AI の準備がまだのため、作成していません。もう一度作成を始めると、準備を始められます。"
             self.status.setText(text)
-        self.status.setText("AI の準備がまだです。出ている窓で、準備を始めるかを選んでください。")
-        self._setup_offer = getting_started.offer_setup(self, proceed, declined)
+            if from_chat:
+                self.tell_chat(text)
+        self.status.setText(SETUP_ASKED)
+        self._setup_offer = getting_started.offer_setup(self, proceed, declined, gpu=bool(gpu))
         return True
 
     def limit_lengths(self, *_):
@@ -422,14 +449,14 @@ class StoryView(QDialog):
         self.reference_info()
         self.invalidate()
 
-    def portrait(self, previous=None, *, plan_only=False):
+    def portrait(self, previous=None, *, plan_only=False, from_chat=False):
         from .motion_plan import MotionPlan
         from hashlib import sha256
         from PySide6.QtCore import QPointF
         from .save_location import selected_mp4
         from PySide6.QtGui import QImageReader, QPainter, QPen
         # 目の位置だけを決める呼び方では何も作らない。準備は、作成を始める側が確かめる
-        if not plan_only and self.setup_offered(lambda: self.portrait(previous)):
+        if not plan_only and self.setup_offered(lambda: self.portrait(previous), from_chat=from_chat):
             return
         if not self.reference:
             self.choose_reference()
@@ -696,6 +723,7 @@ class StoryView(QDialog):
         preview.setPixmap(image.scaled(440,230,Qt.KeepAspectRatio,Qt.SmoothTransformation))
         form.addWidget(preview,0,Qt.AlignCenter)
         prompt = QPlainTextEdit()
+        prompt.setTabChangesFocus(True)
         prompt.setPlainText(self.brief.toPlainText().strip() or
             "この絵をキャラクター資料として、全身の待機アニメを描いてください。"
             "顔・衣装・手指の形を保ち、足の位置とカメラは固定。"
@@ -759,6 +787,7 @@ class StoryView(QDialog):
         form.addWidget(reference)
         form.addWidget(QLabel("モデルに渡す指示  ｜  動作・表情・画角・衣装"))
         prompt = QPlainTextEdit()
+        prompt.setTabChangesFocus(True)
         action = story.shots[i].action if i >= 0 else story.brief
         if action == "新しい場面":
             action = story.brief
@@ -989,7 +1018,7 @@ class StoryView(QDialog):
         from .story import wan_idle_take
         from .save_location import selected_mp4
         from PySide6.QtGui import QImageReader
-        if self.setup_offered(self.wan_idle):
+        if self.setup_offered(self.wan_idle, gpu="「1 カットだけ作る」の「表情・待機」は、この PC でも使えます。"):
             return
         if not self.reference:
             self.choose_reference()
@@ -1010,6 +1039,7 @@ class StoryView(QDialog):
         form.addWidget(preview,0,Qt.AlignCenter)
         form.addWidget(QLabel("資料絵を開始フレームとして使います。動作は自由に編集できます。"))
         prompt = QPlainTextEdit()
+        prompt.setTabChangesFocus(True)
         prompt.setPlainText(self.brief.toPlainText().strip() or IDLE)
         form.addWidget(prompt)
         default = QPushButton("待機の例文を使う（呼吸・視線・まばたき・風）")
@@ -1056,7 +1086,7 @@ class StoryView(QDialog):
         if not text or not self.reference or self.engine.currentText() not in (ENGINES["vace"], ENGINES["vace_cpu"]):
             self.status.setText("資料絵と Wan VACE を選び、依頼欄に動作を入力してください。")
             return
-        if self.setup_offered(self.single_take):
+        if self.setup_offered(self.single_take, gpu=OTHER_SINGLE if self.needs_gpu() else ""):
             return
         if self.sources and QMessageBox.question(self, "1カット制作", "絵コンテを1場面に置き換えますか？") != QMessageBox.StandardButton.Yes:
             return
@@ -1417,7 +1447,8 @@ class StoryView(QDialog):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
-        if self.setup_offered(lambda: self.plan(auto)):
+        # 脚本だけなら GPU は要らない。続けて書き出すときは、脚本を作る前に、映像まで作れるかを見る
+        if self.setup_offered(lambda: self.plan(auto), gpu=OTHER_ENGINE if auto and self.needs_gpu() else ""):
             return
         if self.sources and QMessageBox.question(
                 self, "脚本を作り直す", "現在の場面を新しい案に置き換えますか？\n\n"
@@ -1495,13 +1526,20 @@ class StoryView(QDialog):
         self.edit.setEnabled(bool(path))
         self.refresh_steps()
 
-    def render_needs_ai(self, row):
-        """書き出しに AI を使うか。映像も音もそろっている脚本は、AI の準備が無くても書き出せる。"""
+    def render_needs_visuals(self, row):
+        """書き出しで、生成モデルに映像を作らせる場面があるか。"""
         story = self.snapshot()
         folder = self.path.parent if self.path else None
         shots = story.shots if row is None else story.shots[row:row+1]
-        if any(not shot.source and not (folder and visual_path(story, shot, folder).exists()) for shot in shots):
+        return any(not shot.source and not (folder and visual_path(story, shot, folder).exists()) for shot in shots)
+
+    def render_needs_ai(self, row):
+        """書き出しに AI を使うか。映像も音もそろっている脚本は、AI の準備が無くても書き出せる。"""
+        if self.render_needs_visuals(row):
             return True
+        story = self.snapshot()
+        folder = self.path.parent if self.path else None
+        shots = story.shots if row is None else story.shots[row:row+1]
         if row is not None:
             return False
         if not folder or not all(voice_path(story, shot, folder).is_file() for shot in shots):
@@ -1514,7 +1552,8 @@ class StoryView(QDialog):
         if row == -1 or not self.sources:
             self.status.setText("先に場面を追加してください。")
             return
-        if self.render_needs_ai(row) and self.setup_offered(lambda: self.start_render(single)):
+        gpu = OTHER_ENGINE if self.needs_gpu() and self.render_needs_visuals(row) else ""
+        if self.render_needs_ai(row) and self.setup_offered(lambda: self.start_render(single), gpu=gpu):
             return
         if not self.save():
             return

@@ -32,8 +32,19 @@ def clock(ms):
     return f"{minutes:02d}:{rest / 1000:05.2f}"
 
 
+class Button(QPushButton):
+    """マウスで押されたことも知らせるボタン。clicked は、キーで押したときとの区別が付かない。"""
+    mouse_clicked = Signal()
+
+    def mouseReleaseEvent(self, event):
+        inside = event.button() == Qt.MouseButton.LeftButton and self.isDown()  # 押したまま外へ出て離したときは、押したことにならない
+        super().mouseReleaseEvent(event)
+        if inside:
+            self.mouse_clicked.emit()
+
+
 def button(layout, title, callback, primary=False):
-    control = QPushButton(title, objectName="export" if primary else "")
+    control = Button(title, objectName="export" if primary else "")
     control.setAutoDefault(False)
     control.clicked.connect(callback)
     layout.addWidget(control)
@@ -268,6 +279,7 @@ class Studio(QDialog):
         field("volume", "音量", number(0, 200, " %"))
         page("字幕")
         caption = QPlainTextEdit(objectName="instruction")
+        caption.setTabChangesFocus(True)  # Tab で次の欄へ進む。字幕に、タブの文字は要らない
         caption.setPlaceholderText("この区間に表示するテキスト")
         caption.setFixedHeight(76)
         # 高さは決まっているので、余った高さを取らせない。取らせると、下の欄との間が大きく空く。
@@ -346,6 +358,7 @@ class Studio(QDialog):
         self.timeline.setIconSize(QSize(48,30))
         self.timeline.verticalHeader().setDefaultSectionSize(32)
         self.timeline.horizontalHeader().setDefaultSectionSize(214)
+        self.timeline.setTabKeyNavigation(False)  # 区間の移動は矢印キー。Tab は、次のボタンへ進むのに使う
         self.timeline.currentCellChanged.connect(self.select)
         main.addWidget(self.timeline)
         footer = QHBoxLayout()
@@ -367,6 +380,10 @@ class Studio(QDialog):
                             ("Ctrl+D", self.duplicate), ("Delete", self.delete)):
             QShortcut(QKeySequence(key), self, activated=action.click)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self.divide_by_key)
+        # マウスで押したあとは、続けて矢印キーで区間を選べるようにする。キーで押したときは、続けて押せるように動かさない。
+        for control in (self.undo, self.redo, self.trim_in, self.trim_out, self.divide, self.before, self.after,
+                        self.cut, self.copy, self.paste, self.duplicate, self.delete):
+            control.mouse_clicked.connect(self.timeline.setFocus)
         self.names = [
             (self.open_edit, "保存した編集を開く", "編集を開く"),
             (self.save_edit, "編集の途中を保存", "途中を保存"),
@@ -518,6 +535,7 @@ class Studio(QDialog):
             self.refresh(row)
 
     def refresh(self, row):
+        focused = self.focusWidget()
         self.syncing = True
         self.timeline.clearContents()
         self.timeline.setColumnCount(len(self.movie.clips))
@@ -556,6 +574,9 @@ class Studio(QDialog):
         self.select()
         self.update_labels()
         self.fit_names()  # 行の数と、大きさの選択欄の幅が変わる
+        # 使っていたボタンや欄が無効になると、入力の位置は、並びで次にある関係のない物へ移る。
+        if focused is not None and self.focusWidget() is not focused:
+            self.timeline.setFocus()
 
     @staticmethod
     def lane(clip):
@@ -940,6 +961,7 @@ class Studio(QDialog):
         dialog.setWindowTitle("末尾から先頭へ戻る動画を生成" if loop else "間の動画を生成" if bridge else "続きを生成")
         form = QFormLayout(dialog)
         text = QPlainTextEdit()
+        text.setTabChangesFocus(True)
         text.setPlaceholderText("例：ゆっくり振り向き、目を閉じて微笑む")
         form.addRow("動きの指示", text)
         length = number(1,4," 秒")

@@ -60,6 +60,21 @@ def inspect_nvidia() -> tuple[NvidiaDevice, ...]:
     return parse_devices(process.stdout) if process.returncode == 0 else ()
 
 
+def nvidia_absent() -> bool:
+    """NVIDIA の GPU が無いと言い切れるか。「AI の準備」と同じ問い合わせ（nvidia-smi -L）で見る。
+
+    答えが遅いときや、起動できないときは、分からないので False を返す（GPU のある PC を止めない）。
+    """
+    exe = _driver_tool() or shutil.which("nvidia-smi")
+    if not exe:
+        return True
+    try:
+        return subprocess.run([exe, "-L"], capture_output=True, timeout=3,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode != 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def describe(devices: tuple[NvidiaDevice, ...]) -> str:
     if not devices:
         return "NVIDIA GPUを確認できませんでした。動画生成モデルは自動取得しません。素材編集はそのまま使えます。"

@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,9 +36,18 @@ def managed_python():
     return None, None
 
 
+def missing_python_text(configured):
+    """MOVIEMAKER_AI_PYTHON の指定が原因だと分かり、直し方まで書いた文。"""
+    return (f"MOVIEMAKER_AI_PYTHON に指定した Python が見つかりません（{configured}）。"
+            "環境変数 MOVIEMAKER_AI_PYTHON を正しい場所に直すか、外してから、MovieMaker を開き直してください。")
+
+
 def ai_python():
     configured = os.environ.get("MOVIEMAKER_AI_PYTHON")
     if configured:
+        # 場所でなく、PATH から見つかる名前（python3 など）の指定も、そのまま使える
+        if not Path(configured).is_file() and not shutil.which(configured):
+            raise RuntimeError(missing_python_text(configured))
         return configured
     # 準備済みの印がある環境は、配布版でもソースからの起動でも使う（準備が成功したのに使われない、を防ぐ）
     managed, _ = managed_python()

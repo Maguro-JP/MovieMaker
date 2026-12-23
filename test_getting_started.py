@@ -568,7 +568,7 @@ class SetupOfferInEditorTest(unittest.TestCase):
         asked = []
         with mock.patch.object(getting_started, "needs_setup", return_value=True), \
              mock.patch.object(getting_started, "offer_setup",
-                               side_effect=lambda parent, proceed, declined: asked.append(declined)):
+                               side_effect=lambda parent, proceed, declined, **_: asked.append(declined)):
             self.editor.start_instruction(self.request(engine="turbo"))
         self.assertEqual(len(asked), 1)
         self.assertIsNone(self.editor._instruction_job)  # 準備が済むまで、作成は始めない

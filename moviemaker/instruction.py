@@ -527,7 +527,9 @@ class Instructions(QWidget):
         self.samples.setVisible(ai or not self.reference)
         self.prompt.setPlaceholderText("例：雪山の上に緑のオーロラが揺れる" if ai else "例：夕焼けの空で赤いボールが右へ進む")
         if engine == "wan":
-            hint = "動画専用モデル。BF16 対応の NVIDIA GPU が必要です。初回は大容量モデルを取得します。"
+            from .video_model_store import format_size
+            from .wan21_model_store import TOTAL_BYTES
+            hint = f"動画専用モデル。BF16 対応の NVIDIA GPU が必要です。初回は約 {format_size(TOTAL_BYTES)} を取得します。"
         elif engine == "turbo":
             hint = "元絵不要。日本語を自動英訳し、AI 作画の変化を補間します。初回は約 3 GB を取得します。"
         elif self.reference:
