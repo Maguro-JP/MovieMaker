@@ -204,10 +204,13 @@ class Chat(QWidget):
         self.input.clear()
         if self.session.process.state()!=QProcess.NotRunning and consult:
             return
-        self.session.post(text,"user")
-        if not (consult and self._setup_offered(text)):
-            self._answer(text,consult)
+        self.submit(text,consult)
         self.input.setFocus()
+
+    def submit(self, text, consult=False):
+        """text を、この欄から送ったのと同じに扱う。入力欄の書きかけの文には触らない。断ったら False を返す。"""
+        self.session.post(text,"user")
+        return True if consult and self._setup_offered(text) else self._answer(text,consult)
 
     def _answer(self, text, consult):
         try:
@@ -217,6 +220,8 @@ class Chat(QWidget):
                 self.session.post(self.handler(text))
         except (ValueError,RuntimeError,OSError) as exc:
             self._refuse(text,str(exc))
+            return False
+        return True
 
     def _refuse(self, text, reason):
         self.session.post(reason)

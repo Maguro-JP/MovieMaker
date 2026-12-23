@@ -292,11 +292,13 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
             editor._setup_changed()
         self.assertFalse(form.explanation.text().startswith("AI の準備が要ります"))
 
-    def test_start_screen_offers_the_short_film_above_the_smaller_entries(self):
+    def test_start_screen_offers_the_short_film_first_among_the_smaller_entries(self):
         editor = self.editor("gpu")
         layout = editor.start_actions.layout()
         order = [layout.itemAt(i).widget() for i in range(layout.count())]
-        self.assertLess(order.index(editor.start_story), order.index(None))  # None は、横に 2 つ並ぶ行
+        # 大きなボタンは「動画を作る」だけ。ほかの入口は、その下の 1 つの並びにあり、短編が先頭に来る
+        self.assertLess(order.index(editor.start_chat), order.index(editor.start_story.parentWidget()))
+        self.assertIs(editor.start_story.parentWidget().layout().itemAt(0).widget(), editor.start_story)
         self.assertIn("短編をつくる", editor.start_story.text())
         with patch.object(editor, "open_story") as story:
             editor.start_story.click()

@@ -104,6 +104,7 @@ class FullCheck:
     def ask(self):
         """「指示」タブに書いて「動画を作成」を押す。保存先を選ぶ窓だけは、決めた場所を選んだことにする。"""
         from unittest.mock import patch
+        self.window._show_editor_tab(0)  # 最初の画面では、まだ出ていない
         panel = self.window.instructions
         panel.prompt.setPlainText(PROMPT)
         panel.engine.setCurrentIndex(panel.engine.findData("turbo"))
