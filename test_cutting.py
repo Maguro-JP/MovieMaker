@@ -237,7 +237,7 @@ class CuttingTest(unittest.TestCase):
                          "-f", "lavfi", "-i", "sine=d=6", "-c:v", "libx264", "-g", "30", "-c:a", "aac")
         args, timing, _ = reading(clip, 4.1, 16)
         out = self.root / "edge.gray"
-        run_ffmpeg([*args, "-i", clip.path, "-vf", timing + ",format=gray", "-frames:v", "1", "-f", "rawvideo", str(out), *WITH_SOUND], lambda: False)
+        run_ffmpeg([*args, "-i", clip.path, *WITH_SOUND, "-vf", timing + ",format=gray", "-frames:v", "1", "-f", "rawvideo", str(out)], lambda: False)
         self.assertAlmostEqual(out.read_bytes()[0], (30 * 4.1) * 255 / 219, delta=8)
 
     def test_an_flv_keeps_its_beginning(self):

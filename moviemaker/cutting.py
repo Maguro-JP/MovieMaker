@@ -374,9 +374,9 @@ def same_motion(movie, row, progress, cancelled):
             first = (clip.end/1000-limit*clip.speed/movie.fps) if tail else clip.start/1000
             out = Path(tmp)/"edge.gray"
             args, timing, _ = reading(clip, max(clip.start/1000, first), movie.fps)
-            run_ffmpeg([*args,"-i",clip.path,
+            run_ffmpeg([*args,"-i",clip.path,*WITH_SOUND,
                         "-vf",f"{timing},{clip.filters()},scale=48:32:flags=area,format=gray",
-                        "-frames:v",str(limit),"-f","rawvideo",str(out),*WITH_SOUND],cancelled)
+                        "-frames:v",str(limit),"-f","rawvideo",str(out)],cancelled)
             data = out.read_bytes()
             return [data[j:j+1536] for j in range(0,len(data),1536)]
         return bool(overlap_frames(sample(a,True),sample(b,False)))
@@ -413,7 +413,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
                     f"scale={fit}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
                     "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
             pattern = str(Path(tmp)/("prev%d.png" if tail else "next%d.png"))
-            run_ffmpeg(args+["-i",clip.path,"-vf",filt,"-frames:v",str(n),pattern,*WITH_SOUND],cancelled)
+            run_ffmpeg(args+["-i",clip.path,*WITH_SOUND,"-vf",filt,"-frames:v",str(n),pattern],cancelled)
             paths = [pattern%i for i in range(1,n+1)]
             if not all(Path(p).is_file() for p in paths):
                 raise ValueError("区間の端を読み込めません。開始・終了位置を調整してください。")
