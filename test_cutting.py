@@ -6,13 +6,19 @@ import re
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtCore import QSettings
-    from moviemaker.cutting import Movie, both_sides, probe, render
-    from moviemaker.desktop import create_application
+    from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+    from PySide6.QtGui import QFontMetrics, QPixmap, QShortcut
+    from PySide6.QtMultimedia import QMediaPlayer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QWidget
+    from moviemaker.cutting import Clip, Movie, both_sides, probe, render
+    from moviemaker.desktop import Editor, create_application
     from moviemaker.studio import Studio
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
@@ -193,6 +199,345 @@ class MotionTest(unittest.TestCase):
         self.assertEqual(len(d.movie.clips),2)
         d.saved=d.movie
         d.reject()
+
+
+@unittest.skipUnless(Studio, "PySide6 required")
+class FirstTimeEditingTest(unittest.TestCase):
+    """初めて動画編集を開いた人が、名前と見た目だけで、次にすることを選べるか。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.d = Studio(QSettings(str(self.root / "ease.ini"), QSettings.Format.IniFormat), None)
+        self.addCleanup(self.d.deleteLater)
+        self.d.resize(1280, 800)
+        self.d.show()
+        self.addCleanup(self.d.hide)
+        self.app.processEvents()
+
+    def clips(self, *origins, **fields):
+        """静止画の区間を並べる。静止画は、再生の準備を待たずに位置を動かせる。"""
+        picture = self.root / "絵.png"
+        if not picture.exists():
+            pixmap = QPixmap(64, 36)
+            pixmap.fill("red")
+            pixmap.save(str(picture))
+        clips = tuple(Clip(str(picture), 3000, 3000, audio=True, origin=origin) for origin in origins)
+        self.d.commit(Movie(clips, **fields), 0)
+        self.app.processEvents()
+
+    def button(self, text):
+        found = [b for b in self.d.findChildren(QPushButton) if b.text() == text]
+        self.assertEqual(len(found), 1, text)
+        return found[0]
+
+    def shown(self, widget):
+        """欄を下へ送らなくても、全体が見えているか。"""
+        self.app.processEvents()
+        return widget.isVisible() and widget.visibleRegion().boundingRect().size() == widget.size()
+
+    def test_caption_and_music_are_named_on_the_first_screen(self):
+        bar = self.d.tabs.tabBar()
+        names = [bar.tabText(i) for i in range(bar.count())]
+        for name in ("字幕", "BGM"):
+            self.assertIn(name, names)
+        for width, height in ((1130, 770), (1280, 800), (1366, 768)):
+            self.d.resize(width, height)
+            self.app.processEvents()
+            # タブが入り切らないと、送る矢印の先に名前が隠れる
+            self.assertGreaterEqual(bar.width(), bar.sizeHint().width())
+            self.d.tabs.setCurrentIndex(names.index("字幕"))
+            self.assertTrue(self.shown(self.d.fields["caption"]), (width, height))
+            self.d.tabs.setCurrentIndex(names.index("BGM"))
+            self.assertTrue(self.shown(self.button("音楽を選ぶ…")), (width, height))
+
+    def test_every_setting_is_still_reachable(self):
+        self.clips("元動画", "元動画", music="曲.wav")
+        reached = set()
+        for i in range(self.d.tabs.count()):
+            self.d.tabs.setCurrentIndex(i)
+            self.app.processEvents()
+            reached |= {name for name, widget in self.d.fields.items() if widget.isVisible()}
+            reached |= {b.text() for b in self.d.findChildren(QPushButton) if b.isVisible()}
+        self.assertLessEqual({*self.d.fields, "次との間を生成", "続きを生成", "末尾から先頭へ戻る動画を生成",
+                              "つなぎ方を全区間に適用", "効果・速度・音量を全区間に適用", "音楽を選ぶ…", "外す"}, reached)
+
+    def test_saving_the_work_and_making_the_video_are_told_apart(self):
+        self.assertIn("動画はできません", self.button("編集の途中を保存").toolTip())
+        self.assertTrue(self.button("保存した編集を開く").toolTip())
+        self.assertIn("MP4", self.button("動画（MP4）を書き出す").toolTip())
+        self.clips("元動画")
+        with patch("moviemaker.studio.QFileDialog.getSaveFileName", return_value=(str(self.root / "途中"), "")):
+            self.assertTrue(self.d.save())
+        self.assertIn("「動画（MP4）を書き出す」", self.d.status.text())
+
+    def test_cutting_buttons_say_which_side_goes_and_stop_at_the_ends(self):
+        self.clips("元動画")
+        front, back, half = map(self.button, ("ここより前を削る", "ここより後を削る", "ここで2つに分ける"))
+        self.button("区間を切り取り")
+        # 先頭と末尾、残りが 0.05 秒より短くなる位置では、押しても何も変わらないので、押せなくする
+        for at, expected in ((0, (False, False, False)), (20, (True, False, False)), (1500, (True, True, True)),
+                             (2980, (False, True, False)), (3000, (False, False, False))):
+            with self.subTest(at):
+                self.d.slider.setValue(at)
+                self.assertEqual((front.isEnabled(), back.isEnabled(), half.isEnabled()), expected)
+                for control in (front, back, half):
+                    self.assertEqual("先に" in control.toolTip(), not control.isEnabled())
+        self.d.slider.setValue(1000)
+        front.click()
+        self.assertEqual((self.d.movie.clips[0].start, front.isEnabled()), (1000, False))
+        self.d.slider.setValue(2000)
+        back.click()
+        self.assertEqual(self.d.movie.clips[0].end, 2000)
+
+    def test_dividing_with_the_keyboard_at_an_end_says_why_nothing_happened(self):
+        self.clips("元動画")
+        shortcut = next(k for k in self.d.findChildren(QShortcut) if k.key().toString() == "Ctrl+B")
+        shortcut.activated.emit()
+        self.assertEqual(len(self.d.movie.clips), 1)
+        self.assertIn("0.05 秒以上", self.d.status.text())
+        self.d.slider.setValue(1500)
+        shortcut.activated.emit()
+        self.assertEqual(len(self.d.movie.clips), 2)
+
+    def test_the_note_about_the_plain_preview_stays(self):
+        self.clips("元動画")
+        self.d.status.setText("ほかの操作の文")
+        note = next(l for l in self.d.findChildren(QLabel) if "元の映像" in l.text())
+        self.assertTrue(self.shown(note))
+        self.assertIn("「完成プレビュー」", note.text())
+        play, whole = self.button("この区間を再生"), self.button("完成プレビュー")
+        self.assertIs(play.parent(), whole.parent())
+        self.assertEqual(play.y(), whole.y())
+        self.d.player.playbackStateChanged.emit(QMediaPlayer.PlaybackState.PausedState)
+        self.assertEqual(self.d.play.text(), "この区間を再生")
+
+    def test_buttons_that_need_material_wait_for_it(self):
+        generate = [self.button(t) for t in ("次との間を生成", "続きを生成", "末尾から先頭へ戻る動画を生成")]
+        everywhere = [self.button(t) for t in ("つなぎ方を全区間に適用", "効果・速度・音量を全区間に適用")]
+        remove = self.button("外す")
+        for control in (*generate, *everywhere, remove):
+            self.assertFalse(control.isEnabled(), control.text())
+        self.assertNotEqual(generate[1].objectName(), "export")
+        self.clips("元動画", "元動画")
+        for control in (*generate, *everywhere):
+            self.assertTrue(control.isEnabled(), control.text())
+        self.d.timeline.setCurrentCell(0, 1)
+        self.assertEqual([b.isEnabled() for b in generate], [False, True, True])
+        self.clips("元動画", music="曲.wav")
+        self.assertTrue(remove.isEnabled())
+        remove.click()
+        self.assertEqual((self.d.movie.music, remove.isEnabled()), ("", False))
+
+    def exported(self):
+        """書き出しの終わりだけを起こす。"""
+        path = self.root / "完成.mp4"
+        path.write_bytes(b"0")
+        self.d.job = SimpleNamespace(deleteLater=lambda: None, error="", preview=False, path=str(path), movie=self.d.movie)
+        self.d.finished_export()
+        return str(path)
+
+    def test_the_finished_video_can_be_played_and_found_at_once(self):
+        self.clips("元動画")
+        play, folder = self.button("書き出した動画を再生"), self.button("フォルダーを開く")
+        self.assertFalse(play.isVisible() or folder.isVisible())
+        path = self.exported()
+        self.assertTrue(play.isVisible() and folder.isVisible())
+        with patch("moviemaker.studio.Playback") as playback:
+            play.click()
+        self.assertEqual(playback.call_args.args[0], path)
+        with patch("moviemaker.studio.QDesktopServices.openUrl", return_value=True) as opened:
+            folder.click()
+        self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), self.root)
+        Path(path).unlink()
+        with patch("moviemaker.studio.Playback") as playback:
+            play.click()
+        playback.assert_not_called()
+        self.assertIn("見つかりません", self.d.status.text())
+
+    def test_closing_after_the_export_says_the_video_is_done(self):
+        self.clips("元動画")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as question:
+            self.d.reject()
+            self.assertNotIn("書き出し済み", question.call_args.args[2])
+            self.exported()
+            self.d.reject()
+            self.assertIn("書き出し済み", question.call_args.args[2])
+            self.d.fields["caption"].setPlainText("書き出しの後に足した字幕")
+            self.d.reject()
+            self.assertNotIn("書き出し済み", question.call_args.args[2])
+
+    def test_the_wheel_scrolls_instead_of_changing_a_value_not_chosen(self):
+        self.clips("元動画")
+        self.d.activateWindow()
+
+        def wheel(widget):
+            # 窓に届けると、受け取らない欄からスクロールの欄へ渡る、実際のマウスと同じ経路を通る
+            self.app.processEvents()
+            QTest.wheelEvent(self.d.windowHandle(), QPointF(widget.mapTo(self.d, widget.rect().center())), QPoint(0, -120))
+            self.app.processEvents()
+        self.d.resize(1130, 620)
+        for name in ("speed", "volume", "effect", "font", "brightness"):
+            with self.subTest(name):
+                field = self.d.fields[name]
+                page = next(i for i in range(self.d.tabs.count()) if self.d.tabs.widget(i).isAncestorOf(field))
+                self.d.tabs.setCurrentIndex(page)
+                self.d.tabs.widget(page).verticalScrollBar().setValue(0)  # 欄がタブの見出しの下に隠れない位置にする
+                self.d.timeline.setFocus()
+                before = self.d.movie
+                wheel(field)
+                self.assertEqual(self.d.movie, before)
+                self.assertFalse(field.hasFocus())
+                self.assertEqual(self.d.tabs.currentIndex(), page)
+        bar = self.d.tabs.widget(page).verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        self.assertGreater(bar.value(), 0)
+        bar.setValue(0)
+        self.d.fields["brightness"].setFocus()
+        wheel(self.d.fields["brightness"])
+        self.assertNotEqual(self.d.movie, before)
+
+    def test_the_window_shrinks_as_far_as_before_with_every_part_usable(self):
+        # 配色で部品の幅が変わるので、利用者と同じく、入口の画面から開いた形で測る
+        editor = Editor(self.d.settings)
+        self.addCleanup(editor.deleteLater)
+        self.d = Studio(self.d.settings, editor)
+        self.d.show()
+        for _ in range(5):  # 人が素材を足すのは、画面が落ち着いたあと
+            self.app.processEvents()
+        self.clips("元動画", "生成", "続き", music="曲.wav")
+        for control in (self.d.stop, self.d.play_result, self.d.open_result):
+            control.show()
+        wide = {b.text() for b in self.d.findChildren(QPushButton)}
+        self.d.resize(1, 1)
+        self.app.processEvents()
+        # 前の版の下限は 820。文字の幅は PC で違うので、820 を測った文字の幅との比で広げる
+        letters = QFontMetrics(self.d.play.font()).horizontalAdvance("動画編集の区間を再生")  # 820 のときは 130
+        self.assertLessEqual(self.d.width(), 820 * max(1, letters / 130))
+        bar = self.d.tabs.tabBar()
+        self.assertGreaterEqual(bar.width(), bar.sizeHint().width())
+        for i in range(self.d.tabs.count()):
+            self.d.tabs.setCurrentIndex(i)
+            self.app.processEvents()
+            self.assertEqual(self.d.tabs.widget(i).horizontalScrollBar().maximum(), 0, bar.tabText(i))
+            for control in self.d.findChildren(QWidget):
+                if not control.isVisible() or not isinstance(control, (QPushButton, type(self.d.rate))):
+                    continue
+                name = control.text() if isinstance(control, QPushButton) else control.accessibleName()
+                if control is not self.d.compare_box:  # 前の版から、長い素材の名前は末尾を省く
+                    self.assertGreaterEqual(control.width(), control.minimumSizeHint().width(), name)
+                left = control.mapTo(self.d, QPoint(0, 0)).x()
+                self.assertGreaterEqual(left, 0, name)
+                self.assertLessEqual(left + control.width(), self.d.width(), name)
+        self.d.player.playbackStateChanged.emit(QMediaPlayer.PlaybackState.PausedState)
+        self.assertEqual(self.d.play.text(), "区間を再生")
+        # 広げると、元の名前に戻る
+        self.d.resize(1280, 800)
+        self.app.processEvents()
+        self.assertEqual({b.text() for b in self.d.findChildren(QPushButton)}, wide)
+        self.assertIn("効果・つなぎ", [bar.tabText(i) for i in range(bar.count())])
+
+    def test_names_are_never_cut_at_any_width_after_the_list_changes(self):
+        editor = Editor(self.d.settings)
+        self.addCleanup(editor.deleteLater)
+        self.d = Studio(self.d.settings, editor)
+        self.d.show()
+        for clips in ((), ("元動画",), ("元動画", "生成")):
+            self.clips(*clips)
+            for width in (820, 900, 960, 990, 1000, 1010, 1130):
+                self.d.resize(width, 700)
+                for _ in range(5):
+                    self.app.processEvents()
+                self.d.refresh(0)
+                self.app.processEvents()
+                with self.subTest(clips=len(clips), width=width):
+                    cut = [b.text() for b in self.d.findChildren(QPushButton)
+                           if b.isVisible() and b.width() < b.minimumSizeHint().width()]
+                    self.assertEqual(cut, [])
+
+    def test_opening_another_edit_forgets_the_exported_video(self):
+        self.clips("元動画")
+        self.exported()
+        other = self.root / "別.movie.json"
+        self.d.movie.save(str(other))
+        with patch("moviemaker.studio.QFileDialog.getOpenFileName", return_value=(str(other), "")):
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
+                self.d.load()
+            self.assertTrue(self.d.play_result.isVisible())  # 開くのをやめたら、そのまま
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
+                self.d.load()
+        self.assertFalse(self.d.play_result.isVisible() or self.d.open_result.isVisible())
+        self.assertIsNone(self.d.exported)
+
+    def test_coming_back_to_a_tab_does_not_choose_the_field_again(self):
+        self.clips("元動画")
+        self.d.activateWindow()
+        field, tabs = self.d.fields["brightness"], self.d.tabs
+        page = next(i for i in range(tabs.count()) if tabs.widget(i).isAncestorOf(field))
+        tabs.setCurrentIndex(page)
+        self.app.processEvents()
+        QTest.mouseClick(field, Qt.MouseButton.LeftButton)
+        self.assertTrue(field.hasFocus())
+        for i in (0, page):
+            QTest.mouseClick(tabs.tabBar(), Qt.MouseButton.LeftButton, pos=tabs.tabBar().tabRect(i).center())
+            self.app.processEvents()
+        self.assertEqual(tabs.currentIndex(), page)
+        self.assertFalse(field.hasFocus())
+        before = self.d.movie
+        QTest.wheelEvent(self.d.windowHandle(), QPointF(field.mapTo(self.d, field.rect().center())), QPoint(0, -120))
+        self.assertEqual(self.d.movie, before)
+
+    def test_the_production_chat_starts_ai_drawing_like_wan(self):
+        started = []
+        owner = QWidget()
+        self.addCleanup(owner.deleteLater)
+        owner.video_backend = lambda: ("turbo", "")
+        owner._video_fps = lambda: 24
+        owner.can_generate_from_studio = lambda: True
+        owner.chat_command = lambda raw: started.append(raw) or ""
+        for text, refusal in (("生成: 猫が歩く 11秒", "1〜10秒"), ("生成: 猫が歩く 25fps", "fpsから"), ("生成: 4秒", "絵の内容"),
+                              ("生成: 猫が歩く 10秒", "")):
+            with self.subTest(text):
+                studio = Studio(self.d.settings, owner)
+                studio.show()
+                if refusal:
+                    with self.assertRaisesRegex(ValueError, refusal):
+                        studio.generate_from_chat(text)
+                    self.assertEqual((studio.isVisible(), started), (True, []))
+                    studio.hide()
+                else:
+                    studio.generate_from_chat(text)
+                    self.assertEqual((studio.isVisible(), started), (False, [text]))
+
+    def test_only_the_rows_and_boxes_in_use_are_shown(self):
+        def rows():
+            return [not self.d.timeline.isRowHidden(i) for i in range(5)]
+        self.assertEqual((rows(), self.d.compare_box.isVisible()), ([True, False, False, True, True], False))
+        self.clips("元動画")
+        self.assertFalse(self.d.compare_box.isVisible())
+        self.clips("元動画", "生成")
+        self.assertEqual((rows(), self.d.compare_box.isVisible()), ([True, True, False, True, True], True))
+        self.clips("元動画", "続き")
+        self.assertEqual(rows(), [True, False, True, True, True])
+        self.d.undo.click()
+        self.assertEqual(rows(), [True, True, False, True, True])
+
+    def test_the_frame_rate_reads_whole_and_keeps_its_exact_value(self):
+        self.clips("元動画", fps=24.0)
+        self.assertEqual(self.d.rate.currentText(), "24 fps")
+        self.assertGreaterEqual(self.d.rate.width(), self.d.rate.sizeHint().width())
+        exact = 30000 / 1001
+        self.clips("元動画", fps=exact)
+        self.assertEqual(self.d.rate.currentText(), "29.97 fps")
+        self.d.size_box.setCurrentIndex((self.d.size_box.currentIndex() + 1) % self.d.size_box.count())
+        self.assertEqual(self.d.movie.fps, exact)
+        self.d.rate.setCurrentIndex(self.d.rate.findText("60 fps"))
+        self.assertEqual(self.d.movie.fps, 60)
 
 
 class MissingMusicMessageTest(unittest.TestCase):

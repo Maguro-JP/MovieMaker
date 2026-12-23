@@ -53,6 +53,7 @@ class TestDesktop(unittest.TestCase):
         self.w.artwork = self.paths[0]
         for engine, limit in (("wan",5),("wan22",5),("vace",5),("ltx",10)):
             self.w.video_mode.setCurrentIndex(self.w.video_mode.findData(engine))
+            self.w.video_mode.activated.emit(self.w.video_mode.currentIndex())  # 画面で選んだときと同じに、選んだ物を覚えさせる
             for prompt, expected in (
                 ("待機 -2秒",None), ("待機 − 2秒",None), ("待機 －２秒",None),
                 ("待機 2.5秒",None), ("待機 ２．５秒",None),

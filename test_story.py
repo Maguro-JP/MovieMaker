@@ -63,6 +63,10 @@ class StoryTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name).resolve()  # Windows では、短い名前（RUNNER~1）で返ることがある
+        # この PC の AI の準備の有無に、試験の結果を左右させない
+        setup = patch("moviemaker.getting_started.needs_setup", return_value=False)
+        setup.start()
+        self.addCleanup(setup.stop)
 
     def test_script_timing(self):
         shots = parse_plan("|猫が歩く | 雨だ。|\n2. 猫が止まる｜誰だろう。", SAMPLE, 9, 2)

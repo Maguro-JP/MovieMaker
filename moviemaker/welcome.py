@@ -4,6 +4,11 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QLinearGradient,
 from PySide6.QtWidgets import QLabel
 
 
+def roomy(canvas):
+    """ロゴと名前を、入口のボタンの上に重ならずに置ける広さか。ボタンの置き方も、同じ値で決める。"""
+    return canvas.height()>=350 and canvas.width()>=295
+
+
 class Canvas(QLabel):
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -26,8 +31,8 @@ class Canvas(QLabel):
             curve.cubicTo(.25*w,h*(.22+i*.023),.64*w,h*(1.32-i*.016),w,h*(.61+i*.01))
             p.drawPath(curve)
         p.setOpacity(1)
-        if h>=310 and w>=295:
-            p.translate(w/2,h/2-108)
+        if roomy(self):
+            p.translate(w/2,h/2-130)
             p.setPen(Qt.NoPen)
             p.setBrush(gradient.stops()[0][1])
             p.rotate(-12)

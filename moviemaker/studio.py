@@ -6,18 +6,18 @@ import tempfile
 
 from PySide6.QtGui import QGuiApplication, QColor
 from PySide6.QtCore import Qt, QThread, QUrl, Signal, QSize
-from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QAbstractItemView, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QSizePolicy,
-    QVBoxLayout, QWidget,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe, render, continue_movie
 from .playback import Playback
-from .save_location import remember_video, save_suggestion, selected_mp4
+from .save_location import existing_folder, remember_video, save_suggestion, selected_mp4
 
 
 # 立ち絵の待機で、前の動画があり資料絵が無いときに、編集画面の「制作チャット」に「生成: 」の文が届いたときの案内。
@@ -40,14 +40,43 @@ def button(layout, title, callback, primary=False):
     return control
 
 
+class ChosenWheel:
+    """クリックして選んでいるときだけ、マウスのホイールで値を変える欄。
+
+    選んでいないときは、欄全体のスクロールに回す。下へ送る途中で、気付かないうちに値が変わるのを防ぐ。"""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        # 標準のままだと、ホイールを回しただけで選んだことになる
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def wheelEvent(self, event):
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
+class Choice(ChosenWheel, QComboBox):
+    pass
+
+
+class Whole(ChosenWheel, QSpinBox):
+    pass
+
+
+class Decimal(ChosenWheel, QDoubleSpinBox):
+    pass
+
+
 def choices(values):
-    box = QComboBox()
+    box = Choice()
     box.addItems(list(values))
     return box
 
 
 def number(low, high, suffix="", decimals=0):
-    box = QDoubleSpinBox() if decimals else QSpinBox()
+    box = Decimal() if decimals else Whole()
     if decimals:
         box.setDecimals(decimals)
         box.setSingleStep(.05)
@@ -97,7 +126,10 @@ class Studio(QDialog):
         self.movie = self.saved = Movie()
         self.undo_stack, self.redo_stack = [], []
         self.job = self.temp = self.clipboard = None
+        self.exported = None  # 最後に書き出した編集と、その動画の場所
         self.syncing = False
+        self.names = []  # 窓が狭いときに、短い名前に替える物
+        self.narrow = False
         self.setWindowTitle("動画編集  |  MovieMaker")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
         self.resize(1130, 770)
@@ -109,16 +141,27 @@ class Studio(QDialog):
         main.setContentsMargins(4, 4, 4, 0)
         top = QHBoxLayout()
         main.addLayout(top)
-        top.addWidget(QLabel("動画編集", objectName="heading"))
+        self.heading = QLabel("動画編集", objectName="heading")
+        top.addWidget(self.heading)
         button(top, "＋ 素材を追加", self.choose, True)
         button(top, "チャット", lambda:self.open_chat())
-        button(top, "開く", self.load)
-        button(top, "編集を保存", self.save)
+        self.open_edit = button(top, "保存した編集を開く", self.load)
+        self.open_edit.setToolTip("「編集の途中を保存」で保存したファイルを開き、続きから編集します。")
+        self.save_edit = button(top, "編集の途中を保存", self.save)
+        self.save_edit.setToolTip(
+            "あとで続きから編集するためのファイルを保存します。動画はできません。\n"
+            "動画にするには、右下の「動画（MP4）を書き出す」を押します。")
         top.addStretch()
         self.undo = button(top, "元に戻す", lambda: self.history(self.undo_stack, self.redo_stack))
         self.redo = button(top, "やり直す", lambda: self.history(self.redo_stack, self.undo_stack))
         self.size_box = choices(SIZES)
-        self.rate = choices(["24 fps", "25 fps", "30 fps", "60 fps"])
+        self.rate = choices([])
+        for fps in (24, 25, 30, 60):
+            self.rate.addItem(f"{fps} fps", float(fps))
+        self.size_box.setToolTip("書き出す動画の大きさ")
+        self.rate.setToolTip("書き出す動画の、1 秒あたりのコマ数")
+        for box in (self.size_box, self.rate):  # 素材に合わせて項目が増えても、文字が切れないようにする
+            box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         top.addWidget(self.size_box)
         top.addWidget(self.rate)
         split = QSplitter()
@@ -132,18 +175,22 @@ class Studio(QDialog):
         self.source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         labels = QHBoxLayout()
         left.addLayout(labels)
-        self.compare_box = QComboBox()
+        self.compare_label = QLabel("並べて比べる")
+        labels.addWidget(self.compare_label)
+        self.compare_box = choices([])
         self.compare_box.setAccessibleName("左側に比較する区間")
         self.compare_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         labels.addWidget(self.compare_box,1)
         labels.addWidget(self.source,1)
         self.compare_box.currentIndexChanged.connect(self.compare)
+        # 下の案内の行は、ほかの操作の文に替わる。字幕や音が付いていないと迷わせないよう、替わらない所に置く。
+        left.addWidget(QLabel("元の映像です。字幕・効果・BGM は「完成プレビュー」で確認できます。", objectName="muted"))
         self.thumbs = {}
         self.picture = QPixmap()
         self.image = QLabel(objectName="preview")
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.image.setMinimumSize(260, 150)
+        self.image.setMinimumSize(260, 138)  # 案内の行を足した分を譲り、窓の最小の高さを前と同じに保つ
         panes = QHBoxLayout()
         left.addLayout(panes, 1)
         self.other_clip = None
@@ -166,27 +213,41 @@ class Studio(QDialog):
         self.player.setVideoSink(self.video)
         self.player.positionChanged.connect(self.position)
         self.player.errorOccurred.connect(lambda code, text: self.status.setText(text))
-        self.player.playbackStateChanged.connect(lambda state: self.play.setText(
-            "一時停止" if state == QMediaPlayer.PlaybackState.PlayingState else "再生"))
+        self.player.playbackStateChanged.connect(lambda state: self.name_play())
         self.player.mediaStatusChanged.connect(self.loaded)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setAccessibleName("素材の再生位置")
         self.slider.valueChanged.connect(self.seek)
-        left.addWidget(self.slider)
+        seekbar = QHBoxLayout()
+        left.addLayout(seekbar)
+        seekbar.addWidget(self.slider, 1)
+        self.time = QLabel()
+        seekbar.addWidget(self.time)
         controls = QHBoxLayout()
         left.addLayout(controls)
-        self.play = button(controls, "再生", self.toggle)
-        self.time = QLabel()
-        controls.addWidget(self.time)
+        self.play = button(controls, "この区間を再生", self.toggle)
+        self.play.setToolTip("選んでいる区間の、元の映像だけを再生します。")
+        self.preview = button(controls, "完成プレビュー", lambda: self.export(True))
+        self.preview.setToolTip("全部の区間をつなぎ、字幕・効果・BGM を付けて再生します。")
         controls.addStretch()
-        self.trim_in = button(controls, "ここから", lambda: self.trim(True))
-        self.trim_out = button(controls, "ここまで", lambda: self.trim(False))
-        self.divide = button(controls, "分割", self.divide_here, True)
-        form_body = QWidget()
-        form = QFormLayout(form_body)
-        form.setSpacing(9)
+        self.trim_in = button(controls, "ここより前を削る", lambda: self.trim(True))
+        self.trim_out = button(controls, "ここより後を削る", lambda: self.trim(False))
+        self.divide = button(controls, "ここで2つに分ける", self.divide_here, True)
+        self.tabs = QTabWidget()
         self.fields = {}
-        form.addRow(QLabel("クリップ", objectName="heading"))
+
+        def page(name):
+            """見出しをいつも見せるため、設定を下へ並べ続けずに、タブに分ける。"""
+            nonlocal form
+            body = QWidget()
+            form = QFormLayout(body)
+            form.setSpacing(9)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(body)
+            self.tabs.addTab(scroll, name)
+
+        form = None
         def field(name, label, widget):
             self.fields[name] = widget
             widget.setAccessibleName(label)
@@ -200,18 +261,33 @@ class Studio(QDialog):
             else:
                 signal = widget.valueChanged
             signal.connect(self.edit)
-        generate = QHBoxLayout()
-        button(generate, "次との間を生成", lambda: self.motion(True))
-        button(generate, "続きを生成", lambda: self.motion(False), True)
-        form.addRow(generate)
-        loop_button = QPushButton("末尾から先頭へ戻る動画を生成")
-        loop_button.setAutoDefault(False)
-        loop_button.clicked.connect(lambda: self.motion(True, loop=True))
-        form.addRow(loop_button)
+        page("区間")
         field("start", "開始", number(0, 86400, " 秒", 3))
         field("end", "終了", number(0, 86400, " 秒", 3))
         field("speed", "速度", number(.5, 2, " 倍", 2))
         field("volume", "音量", number(0, 200, " %"))
+        page("字幕")
+        caption = QPlainTextEdit(objectName="instruction")
+        caption.setPlaceholderText("この区間に表示するテキスト")
+        caption.setFixedHeight(76)
+        # 高さは決まっているので、余った高さを取らせない。取らせると、下の欄との間が大きく空く。
+        caption.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        field("caption", "本文", caption)
+        field("position", "位置", choices(POSITIONS))
+        field("color", "文字色", choices(COLORS))
+        field("font", "サイズ", number(16, 96))
+        page("BGM")
+        music = QHBoxLayout()
+        button(music, "音楽を選ぶ…", self.music)
+        self.no_music = button(music, "外す", lambda: self.commit(replace(self.movie, music="")))
+        form.addRow(music)
+        self.track = QLabel()
+        self.track.setWordWrap(True)
+        self.track.setTextFormat(Qt.TextFormat.PlainText)
+        form.addRow(self.track)
+        self.level = number(0, 100, " %")
+        form.addRow("BGM 音量", self.level)
+        page("効果・つなぎ")
         field("effect", "エフェクト", choices(EFFECTS))
         field("brightness", "明るさ", number(-100, 100, " %"))
         field("contrast", "コントラスト", number(0, 200, " %"))
@@ -221,38 +297,29 @@ class Studio(QDialog):
         field("join", "前の動画とのつなぎ", choices(JOINS))
         field("overlap_ms", "重ねる長さ", number(50, 2000, " ms"))
         self.fields["overlap_ms"].setToolTip("クロスフェード用。前後の短い方の1/3が上限。動作合わせは最大1秒を自動検出。")
-        button_row = QPushButton("つなぎ方を全区間に適用")
-        button_row.setAutoDefault(False)
-        button_row.clicked.connect(self.apply_joins)
-        form.addRow(button_row)
-        apply = QPushButton("効果・速度・音量を全区間に適用")
-        apply.setAutoDefault(False)
-        apply.clicked.connect(self.apply_all)
-        form.addRow(apply)
-        form.addRow(QLabel("字幕", objectName="heading"))
-        caption = QPlainTextEdit(objectName="instruction")
-        caption.setPlaceholderText("この区間に表示するテキスト")
-        caption.setFixedHeight(76)
-        field("caption", "本文", caption)
-        field("position", "位置", choices(POSITIONS))
-        field("color", "文字色", choices(COLORS))
-        field("font", "サイズ", number(16, 96))
-        form.addRow(QLabel("BGM", objectName="heading"))
-        music = QHBoxLayout()
-        button(music, "音楽を選ぶ…", self.music)
-        button(music, "外す", lambda: self.commit(replace(self.movie, music="")))
-        form.addRow(music)
-        self.track = QLabel()
-        self.track.setWordWrap(True)
-        self.track.setTextFormat(Qt.TextFormat.PlainText)
-        form.addRow(self.track)
-        self.level = number(0, 100, " %")
-        form.addRow("BGM 音量", self.level)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(295)
-        scroll.setWidget(form_body)
-        split.addWidget(scroll)
+        self.apply_joins_button = QPushButton("つなぎ方を全区間に適用")
+        self.apply_joins_button.setAutoDefault(False)
+        self.apply_joins_button.clicked.connect(self.apply_joins)
+        form.addRow(self.apply_joins_button)
+        self.apply_all_button = QPushButton("効果・速度・音量を全区間に適用")
+        self.apply_all_button.setAutoDefault(False)
+        self.apply_all_button.clicked.connect(self.apply_all)
+        form.addRow(self.apply_all_button)
+        page("AI で生成")
+        about = QLabel("選んでいる区間の映像の続きや、次の区間との間を、AI で作って足します。"
+                       "「次との間」は、右に区間があるときに使えます。", objectName="muted")
+        about.setWordWrap(True)
+        form.addRow(about)
+        self.generate_between = QPushButton("次との間を生成")
+        self.generate_next = QPushButton("続きを生成")
+        self.generate_loop = QPushButton("末尾から先頭へ戻る動画を生成")
+        for control, options in ((self.generate_between, (True,)), (self.generate_next, (False,)),
+                                 (self.generate_loop, (True, True))):
+            control.setAutoDefault(False)
+            control.clicked.connect(lambda _checked=False, options=options: self.motion(*options))
+            form.addRow(control)
+        self.tabs.currentChanged.connect(self.leave_field)
+        split.addWidget(self.tabs)
         split.setSizes([790, 310])
         split.setChildrenCollapsible(False)
         self.size_box.currentTextChanged.connect(self.output_settings)
@@ -264,7 +331,8 @@ class Studio(QDialog):
         tools.addWidget(self.summary, 1)
         self.before = button(tools, "← 左へ", lambda: self.move_clip(-1))
         self.after = button(tools, "右へ →", lambda: self.move_clip(1))
-        self.cut = button(tools, "切り取り", lambda: self.remove(True))
+        self.cut = button(tools, "区間を切り取り", lambda: self.remove(True))
+        self.cut.setToolTip("選んでいる区間を丸ごと外します。「貼り付け」で別の場所に入れられます。")
         self.copy = button(tools, "コピー", self.copy_clip)
         self.paste = button(tools, "貼り付け", self.paste_clip)
         self.duplicate = button(tools, "複製", self.duplicate_clip)
@@ -275,7 +343,6 @@ class Studio(QDialog):
         self.timeline.setSelectionBehavior(QAbstractItemView.SelectColumns)
         self.timeline.setSelectionMode(QAbstractItemView.SingleSelection)
         self.timeline.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.timeline.setFixedHeight(216)
         self.timeline.setIconSize(QSize(48,30))
         self.timeline.verticalHeader().setDefaultSectionSize(32)
         self.timeline.horizontalHeader().setDefaultSectionSize(214)
@@ -283,19 +350,85 @@ class Studio(QDialog):
         main.addWidget(self.timeline)
         footer = QHBoxLayout()
         root.addLayout(footer)
-        self.status = QLabel("素材プレビューは元映像です。字幕・効果・音は「完成プレビュー」で確認できます。", objectName="muted")
+        self.status = QLabel("動画や画像を追加して編集し、最後に「動画（MP4）を書き出す」を押すと、動画ができます。", objectName="muted")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         footer.addWidget(self.status, 1)
         self.stop = button(footer, "中止", lambda: self.job.requestInterruption())
         self.stop.hide()
-        self.preview = button(footer, "完成プレビュー", lambda: self.export(True))
-        self.export_button = button(footer, "MP4を書き出す", lambda: self.export(False), True)
+        self.play_result = button(footer, "書き出した動画を再生", self.play_exported)
+        self.open_result = button(footer, "フォルダーを開く", self.open_exported)
+        self.play_result.hide()
+        self.open_result.hide()
+        self.export_button = button(footer, "動画（MP4）を書き出す", lambda: self.export(False), True)
+        self.export_button.setToolTip("字幕・効果・BGM を付けて、再生や投稿に使える MP4 の動画を作ります。")
         for key, action in (("Ctrl+Z", self.undo), ("Ctrl+Y", self.redo),
                             ("Ctrl+X", self.cut), ("Ctrl+C", self.copy), ("Ctrl+V", self.paste),
-                            ("Ctrl+D", self.duplicate), ("Delete", self.delete), ("Ctrl+B", self.divide)):
+                            ("Ctrl+D", self.duplicate), ("Delete", self.delete)):
             QShortcut(QKeySequence(key), self, activated=action.click)
+        QShortcut(QKeySequence("Ctrl+B"), self, activated=self.divide_by_key)
+        self.names = [
+            (self.open_edit, "保存した編集を開く", "編集を開く"),
+            (self.save_edit, "編集の途中を保存", "途中を保存"),
+            (self.trim_in, "ここより前を削る", "前を削る"),
+            (self.trim_out, "ここより後を削る", "後を削る"),
+            (self.divide, "ここで2つに分ける", "2つに分ける"),
+        ]
+        # 最小の幅を部品に決めさせると、長い名前の分より狭くできない。短い名前で要る幅を、fit_names で決める。
+        root.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
         self.refresh(0)
+
+    def name_play(self):
+        playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        self.play.setText("一時停止" if playing else "区間を再生" if self.narrow else "この区間を再生")
+
+    def show_names(self, narrow):
+        """名前を長い方か短い方にそろえ、その名前で部品が全部入る窓の大きさを返す。"""
+        self.narrow = narrow
+        self.heading.setHidden(narrow)  # 窓の題名と同じ文なので、狭いときは場所を譲る
+        for control, full, short in self.names:
+            control.setText(short if narrow else full)
+            control.setAccessibleName(full)
+        self.name_play()
+        bar = self.tabs.tabBar()
+        for i, (full, short) in enumerate((("区間", "区間"), ("字幕", "字幕"), ("BGM", "BGM"),
+                                          ("効果・つなぎ", "効果"), ("AI で生成", "生成"))):
+            self.tabs.setTabText(i, short if narrow else full)
+            self.tabs.setTabToolTip(i, full if narrow else "")
+        # 名前が全部見える幅を割らせない。割ると、入り切らないタブが矢印の先に隠れる。
+        self.tabs.setMinimumWidth(max(295, bar.sizeHint().width()))
+        # 名前を替えた知らせは後で届く。いまの名前で測るために、内側から順に計算し直させる。
+        # 左右の欄の仕切りは、測った大きさを覚えている。忘れさせないと、2 回目からは長い名前の幅のまま残る。
+        split = self.tabs.parentWidget()
+        left = split.widget(0)
+        for inner in (left.layout(), self.workspace.layout(), self.layout()):
+            inner.invalidate()
+            inner.activate()
+            if inner is left.layout():
+                left.updateGeometry()
+                split.refresh()
+                split.updateGeometry()
+        return self.layout().minimumSize()
+
+    def fit_names(self):
+        """長い名前が入らない幅では短い名前にして、前から使えた狭い幅でも、部品を全部使えるようにする。"""
+        self.setMinimumSize(self.show_names(True))
+        self.wide = self.show_names(False).width()
+        self.narrow_if_needed()
+
+    def narrow_if_needed(self):
+        narrow = self.width() < self.wide
+        if narrow != self.narrow:
+            self.show_names(narrow)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.fit_names()  # 配色と文字の大きさは、表示するときに決まる
+
+    def leave_field(self, _index):
+        """タブを替えると、前に選んだ欄へ入力の位置が戻る。選び直すまでは、ホイールで値を変えさせない。"""
+        if isinstance(self.focusWidget(), ChosenWheel):
+            self.tabs.tabBar().setFocus()
 
     def open_chat(self, command="", note=""):
         """Open the chat and run the command that opened this screen. The note is added after its reply."""
@@ -338,8 +471,8 @@ class Studio(QDialog):
         入口と同じ順（資料絵、秒数と fps、絵の内容）に、入口と同じ読み方で確かめ、同じ言葉で断る。
         入口が始めると確かめられない生成モデルでは、閉じずに notice を返す。"""
         from .chat_video import output_fps, request, require_picture, video_prompt
-        if engine == "wan":
-            prompt = video_prompt(content, 5)[1]
+        if engine in ("wan", "turbo"):
+            prompt = video_prompt(content, 10 if engine == "turbo" else 5)[1]
             output_fps(content, owner._video_fps())
             require_picture(prompt, engine, marked=True)
             return
@@ -395,21 +528,29 @@ class Studio(QDialog):
             if c.path in self.thumbs:
                 self.timeline.item(self.lane(c),i).setIcon(self.thumbs[c.path])
         self.compare_box.blockSignals(False)
+        for control in (self.compare_label, self.compare_box):  # 比べる相手が無い間は、埋める欄に見えないようにする
+            control.setVisible(len(self.movie.clips) > 1)
+        used = {self.lane(c) for c in self.movie.clips}
+        for lane in (1, 2):
+            self.timeline.setRowHidden(lane, lane not in used)
+        self.timeline.setFixedHeight(56 + 32 * (3 + len(used & {1, 2})))
         if self.movie.clips:
             pos = max(0,min(row,len(self.movie.clips)-1))
             self.timeline.setCurrentCell(self.lane(self.movie.clips[pos]),pos)
         if self.size_box.findText(self.movie.size)<0:
             self.size_box.addItem(self.movie.size)
-        if self.rate.findText(f"{self.movie.fps} fps")<0:
-            self.rate.addItem(f"{self.movie.fps} fps")
+        # 29.97 fps などの端数は、短く見せて、正しい値は項目に持たせる
+        if self.rate.findData(float(self.movie.fps))<0:
+            self.rate.addItem(f"{self.movie.fps:.5g} fps", float(self.movie.fps))
         self.size_box.setCurrentText(self.movie.size)
-        self.rate.setCurrentText(f"{self.movie.fps} fps")
+        self.rate.setCurrentIndex(self.rate.findData(float(self.movie.fps)))
         self.level.setValue(self.movie.level)
         self.track.setText(Path(self.movie.music).name or "未選択")
         self.track.setToolTip(self.movie.music)
         self.syncing = False
         self.select()
         self.update_labels()
+        self.fit_names()  # 行の数と、大きさの選択欄の幅が変わる
 
     @staticmethod
     def lane(clip):
@@ -423,6 +564,7 @@ class Studio(QDialog):
         self.summary.setText(f"タイムライン   {len(self.movie.clips)} 本   /   {estimate}{clock(duration * 1000)}")
         self.undo.setEnabled(bool(self.undo_stack))
         self.redo.setEnabled(bool(self.redo_stack))
+        self.no_music.setEnabled(bool(self.movie.music))
         for i, c in enumerate(self.movie.clips):
             self.timeline.setHorizontalHeaderItem(i,QTableWidgetItem(f"{i+1:02d}    {c.duration:.2f} 秒    {c.join if i else ''}"))
             lane = self.lane(c)
@@ -445,12 +587,14 @@ class Studio(QDialog):
         self.compare(self.compare_box.currentIndex())
         self.player.stop()
         self.player.setSource(QUrl())
-        for control in (self.trim_in, self.trim_out, self.divide, self.slider, self.cut, self.copy,
-                        self.duplicate, self.delete, self.preview, self.export_button, *self.fields.values()):
+        for control in (self.slider, self.cut, self.copy, self.duplicate, self.delete, self.preview, self.export_button,
+                        self.apply_joins_button, self.apply_all_button, self.generate_next, self.generate_loop,
+                        *self.fields.values()):
             control.setEnabled(bool(c))
         self.play.setEnabled(bool(c and not c.still))
         self.before.setEnabled(row > 0)
         self.after.setEnabled(0 <= row < len(self.movie.clips)-1)
+        self.generate_between.setEnabled(0 <= row < len(self.movie.clips)-1)
         self.paste.setEnabled(self.clipboard is not None)
         self.picture = QPixmap()
         self.image.setText("動画・画像をドロップ\nまたは「＋ 素材を追加」から開始")
@@ -480,6 +624,7 @@ class Studio(QDialog):
                 else:
                     widget.setValue(value / 1000 if key in ("start", "end") else value)
             self.fields["volume"].setEnabled(c.audio)
+        self.update_cuts()
         if hasattr(self,"chat_panel"):
             self.chat_panel.refresh()
         self.syncing = False
@@ -488,6 +633,19 @@ class Studio(QDialog):
         self.fields["start"].setMaximum((c.end - 50) / 1000)
         self.fields["end"].setRange((c.start + 50) / 1000, c.length / 1000)
         self.slider.setRange(c.start, c.end)
+        self.update_cuts()
+
+    def update_cuts(self):
+        """押しても何も変わらない位置では、区間を切るボタンを無効にし、先にすることを説明に出す。"""
+        c, at = self.current(), self.slider.value()
+        before, after = bool(c and at >= c.start + 50), bool(c and at <= c.end - 50)
+        for control, usable, effect in (
+                (self.trim_in, bool(c) and after and at > c.start, "いまの再生位置より前を、この区間から外します。"),
+                (self.trim_out, bool(c) and before and at < c.end, "いまの再生位置より後を、この区間から外します。"),
+                (self.divide, before and after, "いまの再生位置で、区間を 2 つに分けます（Ctrl+B）。")):
+            control.setEnabled(usable)
+            control.setToolTip(effect if usable else effect + "\n先に、上のつまみで再生位置を動かしてください。" if c
+                               else effect + "\n先に、動画や画像を追加してください。")
 
     def show_picture(self, pixmap):
         self.picture = pixmap
@@ -511,6 +669,8 @@ class Studio(QDialog):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if self.names:
+            self.narrow_if_needed()
         self.fit_picture()
 
     def video_frame(self, frame):
@@ -534,12 +694,14 @@ class Studio(QDialog):
         self.slider.setValue(value)
         self.slider.blockSignals(False)
         self.time.setText(clock(self.slider.value()))
+        self.update_cuts()
         self.sync_compare(value)
 
     def seek(self, value):
         if self.syncing:
             return
         self.time.setText(clock(value))
+        self.update_cuts()
         self.sync_compare(value)
         if self.current() and not self.current().still:
             self.player.pause()
@@ -574,7 +736,7 @@ class Studio(QDialog):
     def output_settings(self, *_):
         if not self.syncing:
             self.commit(replace(self.movie, size=self.size_box.currentText(), level=self.level.value(),
-                                fps=float(self.rate.currentText().split()[0])), inline=True)
+                                fps=self.rate.currentData()), inline=True)
 
     def splice(self, count, new, offset=0, inline=False):
         i = max(0, self.timeline.currentColumn())
@@ -594,6 +756,11 @@ class Studio(QDialog):
             self.splice(1, self.current().split(self.slider.value()), 1)
         except ValueError as exc:
             self.status.setText(str(exc))
+
+    def divide_by_key(self):
+        """キーボードからは無効のボタンと説明が目に入らないので、分けられない理由を下の行に出す。"""
+        if self.current() and not self.job:
+            self.divide_here()
 
     def apply_joins(self):
         c = self.current()
@@ -667,7 +834,7 @@ class Studio(QDialog):
             self.commit(replace(self.movie, music=path))
 
     def save(self):
-        path, _ = QFileDialog.getSaveFileName(self, "編集を保存", "動画編集.movie.json", "動画編集 (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, "編集の途中を保存", "動画編集.movie.json", "動画編集 (*.json)")
         if not path:
             return False
         try:
@@ -677,19 +844,23 @@ class Studio(QDialog):
             return False
         self.saved = self.movie
         self.update_labels()
-        self.status.setText("編集を保存しました。元の素材は移動せずに保管してください。")
+        self.status.setText("編集の途中を保存しました。動画にするには「動画（MP4）を書き出す」を押します。"
+                            "元の素材は、移動せずに保管してください。")
         return True
 
     def may_replace(self):
         if self.movie == self.saved:
             return True
         buttons = QMessageBox.StandardButton
-        answer = QMessageBox.question(self, "未保存の編集", "編集を保存しますか？",
+        done = self.exported and self.exported[0] == self.movie
+        answer = QMessageBox.question(self, "未保存の編集",
+                                      "動画は書き出し済みです。あとで編集を続けるために、編集の途中も保存しますか？" if done
+                                      else "編集の途中を保存しますか？",
                                       buttons.Save | buttons.Discard | buttons.Cancel, buttons.Cancel)
         return answer == buttons.Discard or (answer == buttons.Save and self.save())
 
     def load(self):
-        path, _ = QFileDialog.getOpenFileName(self, "編集を開く", filter="動画編集 (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "保存した編集を開く", filter="動画編集 (*.json)")
         if path:
             try:
                 movie = Movie.load(path)
@@ -700,6 +871,10 @@ class Studio(QDialog):
                 self.movie = self.saved = movie
                 self.undo_stack.clear()
                 self.redo_stack.clear()
+                # 書き出した動画は、前の編集の物。残すと、いま開いた編集の動画に見える。
+                self.exported = None
+                self.play_result.hide()
+                self.open_result.hide()
                 self.refresh(0)
 
     def export(self, preview):
@@ -801,6 +976,8 @@ class Studio(QDialog):
         self.preview.setEnabled(False)
         self.export_button.setEnabled(False)
         self.stop.show()
+        self.play_result.hide()
+        self.open_result.hide()
         self.job = job
         job.stage.connect(self.status.setText)
         job.finished.connect(self.finished_export)
@@ -839,12 +1016,30 @@ class Studio(QDialog):
             dialog.deleteLater()
         else:
             remember_video(self.settings, job.path)
+            self.exported = job.movie, job.path
+            self.play_result.show()
+            self.open_result.show()
             self.status.setText("書き出しました  " + job.path)
         if hasattr(self,"chat_panel"):
             self.chat_panel.session.post(self.status.text())
         if self.temp:
             self.temp.cleanup()
             self.temp = None
+
+    def play_exported(self):
+        path = self.exported[1]
+        if not Path(path).is_file():
+            self.status.setText("書き出した動画が見つかりません。移動か削除をしていないか確かめてください  " + path)
+            return
+        self.player.pause()
+        dialog = Playback(path, self, temporary=False)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def open_exported(self):
+        folder = existing_folder(Path(self.exported[1]).parent)
+        if folder is None or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self.status.setText("保存先のフォルダーを開けませんでした。")
 
     def reject(self):
         if not self.job and self.may_replace():

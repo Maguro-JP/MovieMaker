@@ -36,7 +36,7 @@ ENTRIES = (
                  "https://huggingface.co/Wan-AI/Wan2.1-VACE-1.3B-diffusers/tree/ec4d2cb062b548996b179d493fdd05340de702a1",
                  "ec4d2cb062b548996b179d493fdd05340de702a1", "vace13-diffusers"),
     CatalogEntry("AI 作画と補間", "SD-Turbo", "CPU で生成可能",
-                 "「指示から作成」から利用できます。初回は日本語の翻訳モデルを含め約 3 GB。構図の変化を滑らかにつなぎます。",
+                 "「設定を選んで作成」から利用できます。チャットの生成モデル「AI 作画」でも使います。初回は日本語の翻訳モデルを含め約 3 GB。構図の変化を滑らかにつなぎます。",
                  "https://huggingface.co/stabilityai/sd-turbo"),
     CatalogEntry("動画生成（テキスト／画像→動画）", "LTX-2.5", "新しい候補・MovieMaker未検証",
                  "2026年8月公開。メーカーのWindows用ランタイムではFP8対応GPUでVRAM約9 GiBからですが、約72 GBのモデル一式と別の条件があります。配布元の利用条件への同意が必要です。",

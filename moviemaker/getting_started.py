@@ -18,7 +18,8 @@ RECOMMENDED_MODEL = "wan21-diffusers"
 USAGE = (
     "1. 右の「制作」欄の「チャット」タブを開きます（中央の「チャットで動画を作る」でも開きます）。\n"
     "2. 「生成モデル」で「文章から動画 / Wan 2.1」を選び、「夕暮れの海岸に白い波が打ち寄せる 4秒」のように日本語で書いて送ります。\n"
-    "3. できた動画は作成履歴から再生できます。字幕や BGM は「動画編集」で足せます。\n"
+    "   NVIDIA の GPU が無い PC では、「文章から動画 / AI 作画」を選ぶと、同じように文章だけで作れます。\n"
+    "3. できた動画は、その場で再生されます。もう一度見るときは、作成履歴から再生できます。字幕や BGM は「動画編集」で足せます。\n"
     "モデルなしでも、「指示」タブの簡易アニメと、PNG・動画の編集と書き出しは使えます。"
 )
 
@@ -254,7 +255,7 @@ class GettingStarted(QDialog):
         # 「閉じる」より上は、スクロールできる入れ物に入れる。状態の文が長いときや、画面の低い PC で、
         # 窓に入り切らない文が切れたままにならないようにする（入り切るときは、スクロールバーは出ない）。
         # 入れ物を先に窓へ入れてから中身を作る（中身の大きさを、初めからアプリのスタイルで測らせるため）
-        scroll = QScrollArea()
+        scroll = self._scroll = QScrollArea()
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         # 開いたときのフォーカスを、今までどおり最初のボタンに置く（キーボードでは PageUp・PageDown でスクロールできる）
@@ -340,6 +341,10 @@ class GettingStarted(QDialog):
             self.resize(self.width(), min(max(self.height(), needed), limit))
         elif min(needed, limit) > self.height():  # 出たあとは、広げるだけにする（人が決めた大きさを縮めない）
             self.resize(self.width(), min(needed, limit))
+            # 広げる前に出たスクロールバーは、欄を狭めて文の行を増やし、広げたあとも残る。一度隠して測り直させる。
+            self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self._steps.activate()
+            self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             overflow = self.frameGeometry().bottom() - area.bottom()
             if overflow > 0:  # 下に伸びた分が画面の外に出るときは、その分だけ上へ寄せる
                 self.move(self.x(), max(area.top(), self.y() - overflow))

@@ -147,11 +147,12 @@ class LtxNoteOnRegistrationTest(unittest.TestCase):
                  (self.root / "無い", {}, "model_index.json と transformer/config.json のある Diffusers フォルダーを選んでください。"))
         for folder, how, text in cases:
             with self.subTest(text=text):
+                chosen = self.w.video_mode.currentData()  # 初期値は PC の準備の状態で変わる
                 result, posted, boxes = self.register(folder, **how)
                 self.assertFalse(result)
                 self.assertEqual(posted, [text])
                 self.assertEqual(boxes, [])
-                self.assertEqual(self.w.video_mode.currentData(), "portrait")
+                self.assertEqual(self.w.video_mode.currentData(), chosen)
 
     def test_nothing_is_said_while_a_movie_is_being_made(self):
         folder = self.model("LTX-Video-0.9.7-dev")
