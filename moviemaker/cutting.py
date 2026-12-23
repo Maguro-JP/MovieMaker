@@ -357,11 +357,6 @@ def run_ffmpeg(args, cancelled):
                 raise ValueError(text or "変換に失敗しました。")
 
 
-# 映像だけを読むと、音が先に始まる .ts や .mpg で、ffmpeg が時刻の始まりを映像に合わせ直し、書き出しと違うコマになる。
-# 捨てる出力で音も読み、書き出しと同じ時刻にする。
-WITH_SOUND = ["-map", "0:v:0", "-map", "0:a:0?", "-frames:v", "1", "-frames:a", "1", "-f", "null", "-"]
-
-
 def same_motion(movie, row, progress, cancelled):
     """row 番目（0 から）の終わりと次のクリップの始まりに、重なる動きがあるか。AI も GPU も使わない。"""
     a, b = movie.clips[row:row+2]
@@ -373,8 +368,8 @@ def same_motion(movie, row, progress, cancelled):
         def sample(clip, tail):
             first = (clip.end/1000-limit*clip.speed/movie.fps) if tail else clip.start/1000
             out = Path(tmp)/"edge.gray"
-            args, timing, _ = reading(clip, max(clip.start/1000, first), movie.fps)
-            run_ffmpeg([*args,"-i",clip.path,*WITH_SOUND,
+            args, timing, _ = reading(clip, max(clip.start/1000, first), movie.fps, alone=True)
+            run_ffmpeg([*args,"-i",clip.path,
                         "-vf",f"{timing},{clip.filters()},scale=48:32:flags=area,format=gray",
                         "-frames:v",str(limit),"-f","rawvideo",str(out)],cancelled)
             data = out.read_bytes()
@@ -403,7 +398,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             check()
             n = 5 if tail else 4
             start = max(clip.start/1000, clip.end/1000-n*clip.speed/16) if tail else clip.start/1000
-            args, timing, _ = reading(clip, start, 16)
+            args, timing, _ = reading(clip, start, 16, alone=True)
             orient = dimensions(movie.size)
             w, h = (832,480) if orient[0]>orient[1] else (480,832) if orient[0]<orient[1] else (624,624)
             # できる動画（下の size）は、このコマの中央に重なる。その中に収めておくと、余白だけが切り落とされる。
@@ -413,7 +408,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
                     f"scale={fit}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
                     "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
             pattern = str(Path(tmp)/("prev%d.png" if tail else "next%d.png"))
-            run_ffmpeg(args+["-i",clip.path,*WITH_SOUND,"-vf",filt,"-frames:v",str(n),pattern],cancelled)
+            run_ffmpeg(args+["-i",clip.path,"-vf",filt,"-frames:v",str(n),pattern],cancelled)
             paths = [pattern%i for i in range(1,n+1)]
             if not all(Path(p).is_file() for p in paths):
                 raise ValueError("区間の端を読み込めません。開始・終了位置を調整してください。")
@@ -541,6 +536,11 @@ def both_sides(path):
     return ",pan=stereo|c0=c0|c1=c0" if sound and re.search(r"Hz, (?:mono|1 channels)\b", sound[1]) else ""
 
 
+# コマの時刻を、読み始めからではなく、ファイルの始まりからの秒にする。付けないと、音が先に始まる .ts や .mpg で映像だけを読んだときに、
+# ffmpeg が時刻の始まりを映像に合わせ直し、音も読む書き出しと違うコマになる。
+FROM_START = ["-copyts", "-start_at_zero"]
+
+
 def reading_point(path, start):
     """start 秒に映っているコマから読めるように、ffmpeg に渡す読み始めの秒を返す。
 
@@ -550,30 +550,33 @@ def reading_point(path, start):
     at = start
     while at > 0:
         try:
-            result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-noaccurate_seek", "-ss", f"{at:.6f}", "-i", str(path),
-                                     "-map", "0:v:0", "-map", "0:a:0?", "-vf", "showinfo", "-frames:v", "1", "-frames:a", "1", "-f", "null", "-"],
+            result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", *FROM_START, "-noaccurate_seek", "-ss", f"{at:.6f}", "-i", str(path),
+                                     "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-"],
                                     capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
             return at  # 遅い保存先。書き出しは続ける
         first = re.search(r"pts_time:\s*(-?[\d.]+)", result.stderr.decode(errors="replace"))
         # 終わりの近くでは、読めるコマが無いこともある。そのときも、手前へ戻る
-        if first and at + float(first[1]) <= start + .05:
+        if first and float(first[1]) <= start + .05:
             return at
         at = max(0, start - back)
         back *= 2
     return 0
 
 
-def reading(clip, start, fps):
+def reading(clip, start, fps, alone=False):
     """クリップの start 秒から終わりまでを読む（ffmpeg に渡す読み始め, 時刻を直すフィルター, 読み始めから start までの秒）を返す。
 
-    書き出しと、「続き」「間」の手がかりのコマが、同じ時刻に同じ絵になるよう、どちらもこれを使う。"""
+    書き出しと、「続き」「間」の手がかりのコマが、同じ時刻に同じ絵になるよう、どちらもこれを使う。
+    alone は、音を読まずに映像だけを読むときに付ける。"""
     if clip.still:
         return [], f"setpts=(PTS-STARTPTS)/{clip.speed}", 0
     begin = reading_point(clip.path, start)
     lead = start - begin
     # 先頭から読むときは飛ばさない。「-ss 0」でも、flv は次のキーフレームまで飛び、先頭が欠ける。
     args = ["-noaccurate_seek", "-ss", f"{begin:.6f}"] if begin else []
+    if alone:
+        args, lead = FROM_START + args, start
     # start を時刻 0 にする。最初のコマや音がそれより後にあっても、0 へ詰めない（詰めると、映像と音がずれる）。
     # 手前から読んだコマのうち、start に映っている 1 枚は残す（映像が先に終わっていれば、最後のコマを続ける）。
     # 終わりより先のコマは、次のクリップの分なので使わない。

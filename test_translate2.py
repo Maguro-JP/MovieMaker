@@ -298,6 +298,7 @@ class PictureWordingTest(_FakeTranslator):
              "カフェで話す2人。": "The two we talk to at the cafe.", "カフェの二人。": "The two at the cafe.",
              "音楽を聴く二人。": "Two listening to music.", "恋する二人。": "We are two lovers.", "カフェで話す。": "We'll talk at the cafe.",
              "Weと歌う二人。": "We sing.",
+             "朝日が昇るチューリップ畑。": "The tulip fields will rise in the morning.", "朝日が昇る菜の花畑。": "The flower garden where the morning sun rises.",
              "笑う女の子二人。": "Two smiling girls.", "眠る猫二人。": "Two sleeping cats.",
              "チューリップとバラの上に月が昇った。": "The moon rose on the tulips and roses.",
              "チューリップと菜の花の上に月が昇った。": "The moon has risen on the tulips and flowers.",
@@ -349,6 +350,9 @@ class PictureWordingTest(_FakeTranslator):
     def test_a_moon_that_rose_and_asked_roses_are_not_rapeseed(self):
         self.expect(("チューリップと菜の花の上に月が昇った", "The moon has risen on the tulips and flowers"),
                     ("チューリップと菜の花と白い薔薇", "Tulips, flowers and white roses"))
+
+    def test_the_morning_sun_is_not_lost_for_the_flowers(self):
+        self.expect(("朝日が昇る菜の花畑", "The flower garden where the morning sun rises"))
 
     def test_rapeseed_flowers_are_not_vegetables(self):
         self.expect(("青い空と菜の花畑", "The blue sky and the rapeseed flower field"), ("菜の花が咲いている", "The rapeseed flowers are in bloom"),

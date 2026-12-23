@@ -122,6 +122,15 @@ def chat_failure_message(stderr):
     return "相談を実行できませんでした。" + _LOG_HINT
 
 
+def window(owner, panel):
+    """panel を入れた、別の窓。owner の中央に出て、Esc で閉じる。"""
+    win = QDialog(owner)
+    win.setWindowTitle("制作チャット")
+    win.resize(435,550)
+    QVBoxLayout(win).addWidget(panel)
+    return win
+
+
 def popup(owner, handler, context, place=None, screen=chat_guide.MAIN):
     """owner の制作チャットを出す。place は、チャットを別の窓にせずに owner の中へ置く関数で、置いた部品を返す。
 
@@ -135,10 +144,7 @@ def popup(owner, handler, context, place=None, screen=chat_guide.MAIN):
         if place:
             owner.chat_window = place(owner.chat_panel)
         else:
-            win = owner.chat_window = QDialog(owner)
-            win.setWindowTitle("制作チャット")
-            win.resize(435,550)
-            QVBoxLayout(win).addWidget(owner.chat_panel)
+            owner.chat_window = window(owner,owner.chat_panel)
     if owner.chat_window.isWindow():
         owner.chat_window.show()
         owner.chat_window.raise_()
@@ -661,7 +667,8 @@ def story_command(s, raw):
     s.set_rows(tuple(shots),row,refresh=False)
     s.set_output(None)
     done = f"{row+1}場面目を更新しました。"
-    s.status.setText(done)
+    if "「チャット」を押して" in s.status.text():  # もう開いているので、前の案内を残さない
+        s.status.setText(done)
     if s.only_idle:
         s.show_story()
         s.status.setText(done+"続けて送るときは「チャット」を押してください。")

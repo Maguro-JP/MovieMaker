@@ -232,13 +232,28 @@ class CuttingTest(unittest.TestCase):
         self.assertLessEqual(len(text.splitlines()), 14)
 
     def test_a_ts_is_read_at_the_same_time_with_and_without_sound(self):
-        from moviemaker.cutting import WITH_SOUND, reading, run_ffmpeg
+        from moviemaker.cutting import reading, run_ffmpeg
         clip = self.make("放送.ts", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=6,geq=lum='16+T*30':cb=128:cr=128",
                          "-f", "lavfi", "-i", "sine=d=6", "-c:v", "libx264", "-g", "30", "-c:a", "aac")
-        args, timing, _ = reading(clip, 4.1, 16)
+        args, timing, _ = reading(clip, 4.1, 16, alone=True)
         out = self.root / "edge.gray"
-        run_ffmpeg([*args, "-i", clip.path, *WITH_SOUND, "-vf", timing + ",format=gray", "-frames:v", "1", "-f", "rawvideo", str(out)], lambda: False)
+        run_ffmpeg([*args, "-i", clip.path, "-vf", timing + ",format=gray", "-frames:v", "1", "-f", "rawvideo", str(out)], lambda: False)
         self.assertAlmostEqual(out.read_bytes()[0], (30 * 4.1) * 255 / 219, delta=8)
+
+    def test_a_clip_after_its_sound_ended_is_not_read_to_the_end(self):
+        # 使わない音を待つと、音が先に終わる長い動画を最後まで読み、何十秒も止まる。
+        from moviemaker import cutting
+        clip = self.make("音が短い.mp4", "-f", "lavfi", "-i", "color=gray:s=64x36:r=30:d=20", "-f", "lavfi", "-i", "sine=d=1",
+                         "-c:v", "libx264", "-g", "30", "-c:a", "aac")
+        seen = []
+        run = subprocess.run
+        def watch(args, **kwargs):
+            seen.extend(args)
+            return run(args, **kwargs)
+        with patch.object(cutting.subprocess, "run", watch):
+            self.assertAlmostEqual(cutting.reading_point(clip.path, 5), 5, delta=1.1)
+        self.assertIn("0:v:0", seen)
+        self.assertFalse([item for item in seen if str(item).startswith("0:a")])
 
     def test_an_flv_keeps_its_beginning(self):
         # 2 秒ごとにキーフレームがある flv。先頭から読むのに「-ss 0」を渡すと、次のキーフレームまで飛ぶ。

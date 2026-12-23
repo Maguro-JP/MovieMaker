@@ -468,6 +468,7 @@ _KANA_NAMES = {
 _SUNFLOWER = re.compile(r"(?<![一-鿿])(?:ひまわり|ヒマワリ|向日葵)")
 # ひらがなやカタカナのままだと、花が訳に出ない。「嫌なのはなぜ」「好きなのはなに」のような並びは、花ではないので直さない。
 _RAPESEED = re.compile(r"(?:^|(?<=[、。，,\s])|(?<=[のとやい]))なのはな(?=畑|ばたけ|[がとのをやはも]|に(?!か)|[、。，,\s]|$)|ナノハナ")
+_RISING = re.compile("(?:朝日|太陽|月)が昇")
 _ROSE = re.compile("バラ|ばら|薔薇|[昇登起]|上[がるっ]|のぼ|あが")
 # 動詞や助詞の並びにも同じ字が出る語（家にかえる、写真をとりに、人がいるか、目の下のくま）。前後の字を狭く見る。
 _KANA_SHORT = {"くま": "熊", "りす": "リス", "ぞう": "象", "かめ": "亀", "とり": "鳥", "ぶた": "豚",
@@ -768,6 +769,8 @@ def translate(text):
         text = sunflower(prepared) if "太陽花" in prepared else decode(prepared)[1]
         if not english:
             return text
+        if _RISING.search(prepared) and not re.search(r"\b(?:sun\w*|moon\w*|dawn)\b", text, re.IGNORECASE):
+            return decode(prepared.replace(flower, "菜の花"))[1]  # 花の名前を直すと、朝日が消えて花畑が昇る文になる
         text = re.sub(rf"\b{english}(?= flower)", "rapeseed", text, flags=re.IGNORECASE)
         return re.sub(rf"\b{english}(?=s?\b)", "rapeseed flower", text, flags=re.IGNORECASE)
 

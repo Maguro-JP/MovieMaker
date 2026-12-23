@@ -367,12 +367,8 @@ class StoryView(QDialog):
             return
         self.pick_button.hide()
         self.setWindowTitle("短編をつくる  |  MovieMaker")
-        self.chat_window.setParent(self, Qt.WindowType.Dialog)
-        self.chat_window.hide()  # 窓に置いた直後だと、Qt があとから表示し直して、短編の画面に重なる
-        self.chat_window.setWindowTitle("制作チャット")
-        self.chat_window.resize(435, 550)
-        # 待機の窓の中に置いたときの位置を忘れさせる。残すと、画面の左上の端に出る
-        self.chat_window.setAttribute(Qt.WidgetAttribute.WA_Moved, False)
+        from .chat import window
+        self.chat_window = window(self, self.chat_panel)
         self.form.show()
         from .getting_started import FRAME_HEIGHT, available_area
         area = available_area(self)

@@ -14,6 +14,7 @@ sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPointF, QProcess, QRect, QSettings, Qt, QTimer
 from PySide6.QtGui import QPixmap
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
 
 APP = QApplication.instance() or QApplication(["mm"])
@@ -704,7 +705,9 @@ class IdleWindowTest(Case):
         self.assertEqual(len(view.snapshot().shots), 1)
         view.open_chat()
         self.assertTrue(view.chat_window.isWindow() and view.chat_window.isVisible())
-        self.assertTrue(view.geometry().contains(view.chat_window.geometry().center()))  # 画面の端ではなく、短編の画面の上に出る
+        self.assertTrue(view.geometry().contains(view.chat_window.geometry()))  # 画面の端ではなく、短編の画面の上に出る
+        QTest.keyClick(view.chat_window, Qt.Key.Key_Escape)
+        self.assertFalse(view.chat_window.isVisible())
         self.question.return_value = QMessageBox.StandardButton.Discard
         view.reject()
         self.question.assert_called_once()  # 足した場面は、確かめずに捨てない
