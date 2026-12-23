@@ -374,7 +374,8 @@ class ViewTest(unittest.TestCase):
                 view.brief.setPlainText("港を船が進む")
                 view.set_rows([Shot("港を船が進む")], refresh=False)
                 if name == "single_take":
-                    view.reference = "資料.png"
+                    view.reference = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "資料.png")
+                    Path(view.reference).write_bytes(b"png")
                     view.engine.setCurrentText(ENGINES["vace"])
                 self.needs_setup.return_value = True
                 start = {"auto": lambda: view.plan(True), "render": view.start_render}.get(name) or getattr(view, name)

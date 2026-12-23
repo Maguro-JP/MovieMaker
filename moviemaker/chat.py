@@ -236,8 +236,17 @@ class Chat(QWidget):
             self.input.setPlainText(text)
             self.input.moveCursor(QTextCursor.MoveOperation.End)
 
-    def _setup_offered(self, text):
-        """AI の準備か相談のモデルがまだなら、作成と同じ窓で聞いて True を返す。済んだら、送った文の相談を続ける。"""
+    def offer_reading(self, text):
+        """編集の頼み text を AI に読ませる前に、相談のモデルがまだなら、大きさを見せて聞いて True を返す。
+
+        AI の準備がまだの PC では聞かない。その場合は、読み取れなかったことと準備の入口を、頼みの返事で伝える。"""
+        from . import getting_started
+        return not getting_started.needs_setup() and self._setup_offered(text,reading=True)
+
+    def _setup_offered(self, text, reading=False):
+        """AI の準備か相談のモデルがまだなら、作成と同じ窓で聞いて True を返す。済んだら、送った文の相談を続ける。
+
+        reading は、動画を変えない相談ではなく、編集の頼みの読み取りか。"""
         from . import getting_started
         from .first_setup import Plan
         plan = Plan(writer=True)
@@ -248,14 +257,20 @@ class Chat(QWidget):
             self.setup_ended.emit(True)
             if self.session.entries[-1:] != [sent]:
                 self.session.post(text,"user")  # 準備の間に別の知らせが並んだ。相談は、最後の文への返事になる
-            self._answer(text,True)
+            self._answer(text,not reading)
         def declined(reason):
-            if reason == getting_started.SETUP_LATER.replace("作成","相談"):
+            if reading:
+                if reason == getting_started.MODELS_LATER.replace("作成","相談"):
+                    reason = "相談用のモデルを取得しなかったため、AI には聞いていません。"
+                reason = UNREAD_EDIT+"\n"+reason
+            elif reason == getting_started.SETUP_LATER.replace("作成","相談"):
                 # 編集画面と短編のチャットにはヘルプメニューが無いので、ここから始める方法を伝える。
                 reason = "AI の準備がまだのため、相談していません。もう一度「相談」を押すと、準備を始められます。"
             self._refuse(text,reason)
             self.setup_ended.emit(False)
-        self._setup_offer = getting_started.offer_setup(self.window(),proceed,declined,work="相談",plan=plan,again="「相談」")
+        words = (dict(again="「送信」",after="続けて、送った文を AI が読み取ります。") if reading else dict(again="「相談」"))
+        self._setup_offer = getting_started.offer_setup(self.window(),proceed,declined,work="相談",plan=plan,
+                                                        **words)
         return True
 
 
@@ -409,6 +424,9 @@ def studio_command(s, raw):
             raise ValueError(kept) from None
         if not str(exc).startswith("変更できませんでした") or not hasattr(s,"chat_panel"):
             raise
+        # 相談用のモデルは大きいので、断りなく取りに行かない
+        if s.chat_panel.offer_reading(raw):
+            return ""
         try:
             s.chat_panel.session.ask(studio_context(s),s)
         except RuntimeError as missing:

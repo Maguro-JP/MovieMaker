@@ -213,6 +213,7 @@ class StoryDownloadTest(Case):
     def test_every_way_to_make_tells_its_own_model(self):
         """SD-Turbo や VACE でも、断りなしに数 GB の取得を始めない。"""
         self.view.reference = str(self.root / "資料.png")
+        Path(self.view.reference).write_bytes(b"png")
         for engine, size in (("turbo", "2.6 GB"), ("standard", "2.6 GB"), ("vace", "19.0 GB"), ("vace_cpu", "19.0 GB")):
             with self.subTest(engine):
                 self.view.engine.setCurrentText(ENGINES[engine])
@@ -228,6 +229,57 @@ class StoryDownloadTest(Case):
             box, text = self.ask(self.view.model_drawings)
             self.assertIn("2.6 GB", text)
             press(box, "あとで")
+
+    def test_missing_picture_is_refused_before_asking(self):
+        """資料絵の要る作り方で、取得と脚本のあとに断られないように。"""
+        self.view.table.setCurrentCell(0, 1)
+        for engine in ("vace", "vace_cpu"):
+            for reference in ("", str(self.root / "消した絵.png")):
+                self.view.set_reference(reference)
+                self.view.engine.setCurrentText(ENGINES[engine])
+                for name, start in self.starts():
+                    with self.subTest(engine, reference=reference, start=name):
+                        self.view._setup_offer = None
+                        self.view.status.setText("")
+                        start()
+                        self.assertIsNone(self.view._setup_offer)
+                        self.assertIn("「資料絵を選ぶ」", self.view.status.text())
+                        self.run_job.assert_not_called()
+                        self.where.assert_not_called()
+        # 用意した映像だけの脚本は、資料絵が無くても書き出せる
+        (self.root / "素材.mp4").write_bytes(b"x")
+        self.have = {"vace_cpu"}
+        self.view.set_rows([Shot("港", seconds=4, source=str(self.root / "素材.mp4"))], refresh=False)
+        self.view.start_render()
+        self.run_job.assert_called_once()
+
+    def test_drawings_tell_the_translator_in_the_first_window(self):
+        """指示は窓のあとで書く。日本語で書いてから、もう 1 度聞かない。"""
+        self.translator.return_value = False
+        for field in (self.view.style, self.view.cast):
+            field.setText("")
+        self.view.brief.setPlainText("")
+        self.view.set_rows([Shot("a cat walks", seconds=4)], refresh=False)
+        box, _ = self.ask(self.view.model_drawings)
+        self.assertIn("日本語を読むための翻訳モデル", [item.name for item in box.plan.items])
+        press(box, "あとで")
+
+    def test_idle_window_does_not_announce_a_fetch_that_is_done(self):
+        from PySide6.QtGui import QPixmap
+        picture = QPixmap(64, 64)
+        picture.fill()
+        picture.save(str(self.root / "絵.png"))
+        self.have = {"wan22"}
+        self.view.reference = str(self.root / "絵.png")
+        seen = []
+        def look():
+            dialog = QApplication.activeModalWidget()
+            seen.append("".join(label.text() for label in dialog.findChildren(QLabel)))
+            dialog.reject()
+        QTimer.singleShot(0, look)
+        self.view.wan_idle()
+        self.assertIn("24 fps", seen[0])
+        self.assertNotIn("取得", seen[0])
 
     def test_paid_service_does_not_need_the_local_model_until_it_is_chosen(self):
         os.environ["OPENAI_API_KEY"] = "test"
@@ -277,6 +329,8 @@ class StoryDownloadTest(Case):
             start()
             self.assertIsNone(self.view._setup_offer)
             self.run_job.assert_called_once()
+        self.view.reference = str(self.root / "資料.png")
+        Path(self.view.reference).write_bytes(b"png")
         for engine in ("turbo", "vace"):
             self.have = {engine}
             self.view.engine.setCurrentText(ENGINES[engine])
@@ -531,6 +585,65 @@ class MotionSetupTest(Case):
     def test_ready_pc_goes_on_as_before(self):
         self.motion(self.generate)
         self.jobs.assert_called_once()
+
+
+class ReadingTest(Case):
+    """動画編集のチャットの、決まった言い方で読めない頼み。"""
+
+    TEXT = "この動画をもっとエモくして"
+
+    def setUp(self):
+        super().setUp()
+        self.writer.return_value = False
+        self.studio = Studio(self.settings, None)
+        self.addCleanup(self.studio.deleteLater)
+        self.studio.commit(Movie((Clip(str(self.root / "前.mp4"), 0, 2000),)), 0)
+        self.studio.open_chat()
+        self.addCleanup(self.studio.chat_window.close)
+        self.chat = self.studio.chat_panel
+        self.asked = self.pin(patch.object(self.chat.session, "ask"))
+
+    def send(self):
+        self.chat._setup_offer = None
+        self.chat.input.setPlainText(self.TEXT)
+        self.chat.send()
+        return self.chat._setup_offer
+
+    def replies(self):
+        return [e["content"] for e in self.chat.session.entries if e["role"] == "assistant"]
+
+    def test_the_size_is_told_before_the_model_is_fetched(self):
+        box = self.send()
+        self.asked.assert_not_called()
+        self.assertIn("1.5 GB", self.told_by(box))
+        def install(dialog):
+            self.writer.return_value = True
+            dialog.outcome = "ok"
+            dialog.accept()
+        with patch.object(first_setup.FirstSetup, "_next", install):
+            press(box, "まとめて準備して相談する")
+        self.asked.assert_called_once()
+        self.assertIs(self.asked.call_args.args[1], self.studio)  # 相談ではなく、この動画の編集として読ませる
+        self.assertIn("まだ変更していません", self.replies()[-1])
+        self.assertEqual(self.chat.session.entries[-2], dict(role="user", content=self.TEXT))
+
+    def test_declining_tells_what_can_be_read(self):
+        press(self.send(), "あとで")
+        self.asked.assert_not_called()
+        self.assertIn("読み取れませんでした", self.replies()[-1])
+        self.assertIn("少し明るく", self.replies()[-1])
+        self.assertIn("相談用のモデルを取得しなかった", self.replies()[-1])
+        self.assertEqual(self.chat.input.toPlainText(), self.TEXT)
+
+    def test_nothing_is_asked_when_the_model_is_here_or_the_text_is_read(self):
+        self.writer.return_value = True
+        self.assertIsNone(self.send())
+        self.asked.assert_called_once()
+        self.asked.reset_mock()
+        self.writer.return_value = False
+        self.TEXT = "少し明るく"
+        self.assertIsNone(self.send())
+        self.asked.assert_not_called()
 
 
 if __name__ == "__main__":

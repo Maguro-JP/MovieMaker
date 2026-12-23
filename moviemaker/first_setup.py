@@ -28,7 +28,8 @@ MODELS = {"wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", 
           "ltx": "ltx_profile", "turbo": "turbo_profile", "standard": "turbo_profile", "vace_cpu": "vace_profile"}
 SAME_MODEL = {"standard": "turbo", "vace_cpu": "vace"}
 # 作成の処理が前に自分で取得した物も使える生成モデル（取得の一覧のモジュール, 生成モデル）
-SHARED_MODELS = {"wan21_model_store": "wan", "vace_model_store": "vace", "turbo_model_store": "turbo"}
+SHARED_MODELS = {"wan21_model_store": "wan", "wan22_model_store": "wan22", "vace_model_store": "vace",
+                 "ltx_model_store": "ltx", "turbo_model_store": "turbo"}
 WAN_SECONDS = 5  # Wan 2.1 で作れる秒数の上限（chat_video.require_length と同じ）
 RESUME = "続きから準備する"
 CHECK_SPACE = "空き容量をもう一度調べる"
@@ -75,10 +76,10 @@ def model_ready(engine):
     if engine == "turbo":
         from . import turbo_model_store as turbo
         return _hub_has(turbo, turbo._FILES)
-    if engine == "vace":
-        from . import vace_model_store as vace
-        return _hub_has(vace, [item for item in vace._FILES if item.path.endswith(".safetensors")])
-    return False  # Wan 2.2 と LTX-Video は、取得の画面でそろえた物だけを使える
+    # 作成の処理は、設定の小さなファイルのうち使わない物を取らないので、重みだけを見る
+    from importlib import import_module
+    module = import_module("." + next(name for name, owner in SHARED_MODELS.items() if owner == engine), __package__)
+    return _hub_has(module, [item for item in module._FILES if item.path.endswith(".safetensors")])
 
 
 def translator_ready():
@@ -152,21 +153,12 @@ class Plan:
         items = []
         if self.writer and not writer_ready():
             items.append(_model_item("脚本・相談用のモデル（Qwen3 0.6B）", model_download_view.writer_profile()))
-        if self.engine in MODELS and not self.model_path and not self._ready():
+        if self.engine in MODELS and not self.model_path and not model_ready(self.engine):
             profile = getattr(model_download_view, MODELS[self.engine])()
             items.append(_model_item(f"動画を作るモデル（{profile.title.replace(' (Diffusers)', '')}）", profile))
         if self.engine in MODELS and self.japanese and not translator_ready():
             items.append(_model_item("日本語を読むための翻訳モデル", model_download_view.translator_profile()))
         return items
-
-    def _ready(self):
-        if model_ready(self.engine):
-            return True
-        if self.engine != "wan22" or self.swap:
-            return False
-        # 短編の待機は、作成の処理が前に自分で取得した物も使える（チャットは、取得の画面でそろえた物だけを使う）
-        from . import wan22_model_store as wan22
-        return _hub_has(wan22, [item for item in wan22._FILES if item.path.endswith(".safetensors")])
 
     def settle(self, kind):
         """AI の準備の結果に合わせる。CPU 用になったら、GPU の要るモデルを取りに行かない。
@@ -334,7 +326,8 @@ class Facts(QFrame):
         root.addWidget(self.warning)
         self.refresh()
 
-    def refresh(self):
+    def refresh(self, checked=False):
+        """いまの状態に合わせる。checked は、利用者が空き容量を調べ直したか。"""
         plan = self.plan
         for label, text in zip(self.values, (time_text(plan), places_text(plan), space_text(plan))):
             label.setText(text)
@@ -344,7 +337,9 @@ class Facts(QFrame):
         self.links.setText("配布元と利用条件: " + "、".join(f'<a href="{escape(url)}">{escape(title)}</a>' for title, url in links))
         self.links.setVisible(bool(links))
         short = plan.shortage()
-        self.warning.setText("\n".join(f"空き容量が {store.format_size(lack)} 足りません（{folder.anchor or folder}）。"
+        # 調べ直しても足りないときに文が同じだと、ボタンが効いていないように見えるので、調べた時刻を添える
+        again = f"調べ直しましたが、まだ足りません（{time.strftime('%H:%M:%S')}）。\n" if checked and short else ""
+        self.warning.setText(again + "\n".join(f"空き容量が {store.format_size(lack)} 足りません（{folder.anchor or folder}）。"
                                        for folder, lack in short)
                              + ("\n不要なファイルを消すなどして空きを作ると、始められます。" if short else ""))
         self.warning.setVisible(bool(short))
@@ -404,6 +399,8 @@ class FirstSetup(QDialog):
         self.start_button.clicked.connect(self._pressed)
         for button in (self.later_button, self.cancel_button, self.start_button):
             row.addWidget(button)
+        # 低い画面でも、始められない理由がいつも見えるように、スクロールの外の、ボタンのすぐ上に出す
+        outer.addWidget(self.facts.warning)
         outer.addLayout(row)
         for widget in (self.bar, self.message, self.cancel_button):
             widget.hide()
@@ -424,16 +421,16 @@ class FirstSetup(QDialog):
             after += "この作り方には NVIDIA の GPU が要ります。使えない PC だと分かったときは、作らずにお知らせします。"
         return f"次の物をこの PC に入れます。押すのは 1 回だけです。入れ終わると、{after}"
 
-    def _offer(self):
+    def _offer(self, checked=False):
         """始める前の見せ方。空きが足りなければ、始める代わりに、調べ直すボタンにする。"""
-        fits = self.facts.refresh()
+        fits = self.facts.refresh(checked)
         self.start_button.setText(START.get(self.work, START_ONLY) if fits else CHECK_SPACE)
         self.start_button.setDefault(True)
         self.start_button.setFocus()  # スペースキーでも、並び順で先の「あとで」にならない
 
     def _pressed(self):
         if self.outcome == "later" and (self.start_button.text() == CHECK_SPACE or self.plan.shortage()):
-            self._offer()  # 調べ直すだけにする。空きができても、押した言葉と違うことは始めない
+            self._offer(checked=self.start_button.text() == CHECK_SPACE)  # 調べ直すだけにする。空きができても、押した言葉と違うことは始めない
             self._fit()
         else:
             self._begin()
@@ -448,6 +445,7 @@ class FirstSetup(QDialog):
         self.heading.setText("準備しています")
         self.lead.setText("このままお待ちください。全部済むと、この画面は自分で閉じます。")
         self.facts.hide()
+        self.facts.warning.hide()
         self.later_button.hide()
         self.start_button.hide()
         self.start_button.setDefault(False)
@@ -686,6 +684,8 @@ class FirstSetup(QDialog):
         width = self.width() - margins.left() - margins.right()
         needed = (margins.top() + self._root.totalHeightForWidth(width) + outer.spacing()
                   + self._buttons.sizeHint().height() + margins.bottom())
+        if not self.facts.warning.isHidden():
+            needed += self.facts.warning.heightForWidth(width) + outer.spacing()
         self.resize(self.width(), min(max(needed, 300), area.height() - getting_started.FRAME_HEIGHT))
         self._fit_bar()
         overflow = self.frameGeometry().bottom() - area.bottom()

@@ -141,7 +141,8 @@ class NoGpuTest(Case):
         self.addCleanup(lambda: (setattr(view, "saved", view.snapshot()), view.reject()))
         view.brief.setPlainText("港を船が進む")
         view.set_rows([Shot("港を船が進む")], refresh=False)
-        view.reference = "資料.png"
+        view.reference = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "資料.png")
+        Path(view.reference).write_bytes(b"png")
         for name, engine, start in (("render", "wan", view.start_render), ("render", "vace", view.start_render),
                                     ("auto", "wan", lambda: view.plan(True)), ("single_take", "vace", view.single_take)):
             with self.subTest(name, engine=engine), patch.object(view, "run") as run, \

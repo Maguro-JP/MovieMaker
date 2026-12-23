@@ -5,6 +5,7 @@ GPU の有無、AI の準備、取得済みのモデルは、動かす PC に任
 """
 import dataclasses
 import hashlib
+import importlib
 import io
 import os
 import sys
@@ -93,9 +94,8 @@ class Case(unittest.TestCase):
         self.pin(patch.object(getting_started, "ai_state", side_effect=state))
         self.pin(patch.object(getting_started, "needs_setup", side_effect=lambda: not getting_started.ai_state()[0]))
         self.pin(patch("moviemaker.debuglog.write"))
-        # 空き容量も決めておく（動かす PC のディスクが少ないと、同意の窓が「足りない」に変わるため）
-        self.pin(patch.object(first_setup.shutil, "disk_usage",
-                              return_value=SimpleNamespace(free=500 * 1024 ** 3)))
+        # 空き容量も、動かす PC に任せない。足りない PC では、同意のボタンが「調べる」に替わる
+        self.pin(patch.object(first_setup.shutil, "disk_usage", return_value=SimpleNamespace(free=123_400_000_000)))
         self.job = self.pin(patch("moviemaker.desktop.InstructionJob",
                                   side_effect=lambda req, _: MagicMock(request=req)))
         self.fetched = []
@@ -734,6 +734,65 @@ class LayoutTest(Case):
                     last = dialog.facts.warning if size == GB else dialog.facts.links
                     self.assertEqual(last.visibleRegion().boundingRect(), last.rect())  # いちばん下の文まで読める
                     dialog.reject()
+
+
+class SpaceWarningTest(Case):
+    """空き容量が足りないことが、低い画面でも、開いたときから見えること。"""
+
+    def test_the_shortage_is_in_sight_without_scrolling(self):
+        self.pc(gpu=True)
+        editor = self.editor()
+        with patch.object(getting_started, "available_area", return_value=QRect(0, 0, 911, 472)), \
+                patch.object(first_setup.shutil, "disk_usage", return_value=SimpleNamespace(free=GB)):
+            for plan in (first_setup.Plan(None), first_setup.Plan("wan", writer=True)):
+                dialog = first_setup.FirstSetup(editor, plan, work="作成")
+                dialog.show()
+                APP.processEvents()
+                warning = dialog.facts.warning
+                self.assertEqual(dialog._scroll.verticalScrollBar().value(), 0)
+                self.assertIn("足りません", warning.text())
+                self.assertEqual(warning.visibleRegion().boundingRect(), warning.rect())
+                self.assertGreaterEqual(warning.height(), warning.heightForWidth(warning.width()))
+                before = warning.text()
+                self.assertEqual(dialog.start_button.text(), first_setup.CHECK_SPACE)
+                dialog.start_button.click()
+                APP.processEvents()
+                self.assertNotEqual(warning.text(), before)  # 押したことと、変わらなかったことが分かる
+                self.assertIn("調べ直しましたが、まだ足りません", warning.text())
+                self.assertEqual(warning.visibleRegion().boundingRect(), warning.rect())
+                with patch.object(first_setup.shutil, "disk_usage", return_value=SimpleNamespace(free=100 * GB)):
+                    dialog.start_button.click()
+                    APP.processEvents()
+                    self.assertFalse(warning.isVisible())
+                    self.assertEqual(dialog.start_button.text(), "まとめて準備して作る")
+                dialog.reject()
+
+
+class FetchedBeforeTest(Case):
+    """作成の処理が、前に Hugging Face の置き場へ取得した物を、取り直させないこと。"""
+
+    def test_every_model_in_the_shared_place_is_used(self):
+        self.pc(gpu=True)
+        self.pin(patch.object(getting_started, "ai_state", return_value=("gpu", "")))
+        self.pin(patch.object(first_setup, "translator_ready", return_value=True))
+        for engine, name in (("wan", "wan21_model_store"), ("wan22", "wan22_model_store"), ("vace", "vace_model_store"),
+                             ("ltx", "ltx_model_store"), ("turbo", "turbo_model_store")):
+            module = importlib.import_module(f"moviemaker.{name}")
+            files = tuple(dataclasses.replace(item, size=5) for item in module._FILES)
+            # SD-Turbo は全部のファイルを使う。ほかは、作成の処理が取らない設定のファイルがある
+            weights = [item for item in files if engine == "turbo" or item.path.endswith(".safetensors")]
+            with self.subTest(engine), patch.object(module, "_FILES", files):
+                self.assertTrue(first_setup.Plan(engine).items)
+                root = (first_setup.hub_folder() / ("models--" + module.REPOSITORY.replace("/", "--"))
+                        / "snapshots" / module.REVISION)
+                for item in weights:
+                    (root / item.path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / item.path).write_bytes(b"12345")
+                self.assertEqual(first_setup.Plan(engine).items, [])
+                title = next(t for t, m in getting_started.VIDEO_MODELS if m == name)
+                self.assertIn(title, getting_started.video_model_status())
+                (root / weights[-1].path).write_bytes(b"1")  # 途中までの物は、数えない
+                self.assertTrue(first_setup.Plan(engine).items)
 
 
 if __name__ == "__main__":

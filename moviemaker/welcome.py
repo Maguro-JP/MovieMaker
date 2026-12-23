@@ -71,6 +71,7 @@ EXAMPLES = (
 FIRST_NOTE = "はじめての方も、文を書いて押すだけです。準備が要るときは、その場で案内します。"
 NOTE = "Ctrl + Enter でも作れます。できた動画は、その場で再生します。"
 EMPTY_NOTE = "作りたい動画を、上の欄に書いてください。下の例文を押しても入ります。"
+EMPTY_ONLY = "作りたい動画を、上の欄に書いてください。"  # 例文が入らない大きさのとき
 AGAIN_NOTE = "まだ動画はできていません。文は残してあり、もう一度押せます。理由は「チャット」にあります。"
 
 
@@ -157,6 +158,8 @@ class Start(QWidget):
     def fit(self, area):
         """area に入る分だけを見せる。欄と「動画を作る」を残し、無くても作れる物から順に隠す。"""
         self._area = area
+        if self.note.text() == EMPTY_ONLY:
+            self.note.setText(EMPTY_NOTE)
         width = min(max(140,area.width()-12),620)
         self.setFixedWidth(width)
         self.input.setFixedHeight(76 if area.height()>=330 else 48)
@@ -181,3 +184,6 @@ class Start(QWidget):
                 break
             for widget in widgets:
                 widget.hide()
+        if self.note.text() == EMPTY_NOTE and self.examples[0].isHidden():
+            self.note.setText(EMPTY_ONLY)  # 見えていない例文を案内しない
+            self.note.setFixedHeight(self.note.heightForWidth(width))

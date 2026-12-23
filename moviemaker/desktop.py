@@ -14,7 +14,7 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QGridLayout,
     QHBoxLayout, QInputDialog, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -569,7 +569,7 @@ class Editor(QMainWindow):
                 engine,path = entry.split("|",1)
                 self.add_native_option(engine,path)
         self._pick_default_model()
-        self.video_mode.activated.connect(lambda _:self._settings.setValue("video/nativeSelected",self.video_mode.currentData()))
+        self.video_mode.activated.connect(self._choose_model)
         self.video_mode.setMinimumContentsLength(12)
         self.video_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.video_mode.setToolTip("PC 内で直接推論します。Wan と LTX は BF16 対応 NVIDIA GPU が必要です。")
@@ -746,6 +746,7 @@ class Editor(QMainWindow):
             self._rest_panels()
             QTimer.singleShot(0, self._first_workspace)
         else:
+            self._history_tabbed = self._settings.value("workspace/historyTabbed", False, type=bool)
             self._rest_panels()
             self._set_timeline_density(self._settings.value(self._DENSITY_KEY, False, type=bool))
             QTimer.singleShot(0, self._recover_floating_panels)
@@ -823,6 +824,8 @@ class Editor(QMainWindow):
         self._pinned = {dock for dock in self._work_docks if not dock.isHidden()}
         self._set_timeline_density(self._settings.value(prefix + "/compact", False, type=bool))
         self._recover_floating_panels()
+        self._history_tabbed = False
+        QTimer.singleShot(0, self._fit_panels)
 
     def _delete_layout(self, key):
         if QMessageBox.question(self, "配置の削除", "この配置を削除しますか？") == QMessageBox.StandardButton.Yes:
@@ -869,6 +872,7 @@ class Editor(QMainWindow):
                 dock.show()
                 if dock is self.editor_dock and not self.history_dock.isHidden():
                     self._give_chat_room()  # 隠している間は、履歴が高さを全部使っている
+                    QTimer.singleShot(0, self._fit_panels)
 
     def _pin(self, dock):
         """利用者が自分で開いた欄。次に開いたときも出しておく。"""
@@ -916,9 +920,11 @@ class Editor(QMainWindow):
 
     def _pick_default_model(self):
         """「生成モデル」に、前に選んだ物を出す。まだ選んでいない人には、文章だけで作れる物を、この PC に合わせて選ぶ。"""
-        from .getting_started import gpu_ready
-        index = self._chosen_model()
-        if index < 0:
+        from .getting_started import gpu_ready, video_model_blocked
+        index, lent = self._chosen_model(), self._lent
+        if self._lent and self._engine_of(self._lent) in TEXT_ENGINES and not video_model_blocked():
+            self._lent = ""  # 選んであった物が、使えるようになった
+        if index < 0 or self._lent:
             try:
                 ready = gpu_ready()[0]
             except Exception:  # 準備の状態を読めなくても、画面は開けるようにする
@@ -926,6 +932,33 @@ class Editor(QMainWindow):
             self._default_model = "wan" if ready else "turbo"
             index = self.video_mode.findData(self._default_model)
         self.video_mode.setCurrentIndex(index)
+        if lent:
+            self._model_changed()
+
+    def _engine_of(self, key):
+        return self.video_folders.get(key,(key,))[0]
+
+    def _choose_model(self, _index=0):
+        """利用者が「生成モデル」を選んだ。"""
+        self._lent = ""
+        self._settings.setValue("video/nativeSelected",self.video_mode.currentData())
+        self._model_changed()
+
+    def _lend_model(self, engine):
+        """最初の画面の文のために替えた作り方を、「生成モデル」にも出す。選んであった物は、設定に残す。
+
+        出さないと、続けてチャットから送った文だけが、選んであった作り方で断られる。"""
+        if self.video_mode.currentData() != engine:
+            self._lent = self._lent or self.video_mode.currentData()
+            self.video_mode.setCurrentIndex(self.video_mode.findData(engine))
+            self._model_changed()
+
+    def _return_model(self):
+        """選んであった生成モデルに戻す。作っている間は、いまの作り方と表示が食い違うので、戻さない。"""
+        if self._lent and self._instruction_job is None:
+            key, self._lent = self._lent, ""
+            self.video_mode.setCurrentIndex(self.video_mode.findData(key))
+            self._model_changed()
 
     def _chosen_model(self):
         """利用者が選んだ生成モデルの、一覧での位置。まだ選んでいなければ -1。"""
@@ -935,15 +968,20 @@ class Editor(QMainWindow):
         """選んだ生成モデルで要る物だけを見せ、入力の例を、そのまま送れる文にする。"""
         engine = self.video_backend()[0]
         picture = engine not in TEXT_ENGINES
-        self.art_button.setVisible(picture)
+        waiting = bool(self._lent) and self._engine_of(self._lent) not in TEXT_ENGINES  # 資料絵を選ぶと、選んであった物に戻る
+        self.art_button.setVisible(picture or waiting)
         self.sample_button.setVisible(picture)
         self.model_note.setText(("資料絵が要ります。" if picture else "文章だけで作れます。") +
-                                ("GPU が無い PC でも動きます。" if engine in ("portrait","turbo") else "NVIDIA の GPU が要ります。"))
+                                ("GPU が無い PC でも動きます。" if engine in ("portrait","turbo") else "NVIDIA の GPU が要ります。") +
+                                (f"資料絵を選ぶと「{self._model_name(self._lent)}」に戻ります。" if waiting else ""))
         self.chat.input.setPlaceholderText(
             "例　夕暮れの海岸に白い波が打ち寄せる 4秒\nCtrl + Enter で送信" if not picture else
             "資料絵を選んでから、動きを書きます\n例　"+("微笑んで右を見る 4秒" if engine=="portrait" else "ゆっくり手を振る 4秒"))
         self._update_repeat()
         self._fit_chat_tools()
+
+    def _model_name(self, key):
+        return " ".join(self.video_mode.itemText(self.video_mode.findData(key)).split())
 
     def _update_repeat(self):
         """「同じ依頼で生成」は、選んでいる生成モデルで作り直せる依頼があるときだけ押せるようにする。"""
@@ -984,7 +1022,11 @@ class Editor(QMainWindow):
         low = self.model_heading.isHidden()  # 低い窓では、生成モデルと資料絵の 2 段だけを見せる
         # 部品の高さは PC の文字で変わるので、測って決める
         two = self.video_mode.sizeHint().height()+tools.layout().spacing()+self.art_button.sizeHint().height()
-        self.chat_tools.setMinimumHeight(max(78,two) if low else 78)
+        if low and not self.setup_button.isHidden():
+            two = self.video_mode.sizeHint().height()  # 「まとめて準備する」の分を譲り、「送信」が欄の下に切れないようにする
+        self.chat_tools.setMinimumHeight((two if not self.setup_button.isHidden() else max(78,two)) if low else 78)
+        # 作っている間は、どの設定も選べない。低い窓では、停止のボタンに場所を譲る
+        self.chat_tools.setVisible(not low or self.chat_stop.isHidden())
         self.chat_tools.setMaximumHeight(self.chat_tools.minimumHeight() if low and not self.details_action.isChecked()
                                          else tools.sizeHint().height()+24)
 
@@ -1003,7 +1045,11 @@ class Editor(QMainWindow):
         self.instructions._engine_changed()
         self._note_missing_setup()
         if not getting_started.needs_setup():
-            self.setup_button.hide()
+            self._show_setup_button(False)
+
+    def _show_setup_button(self, shown):
+        self.setup_button.setVisible(shown)
+        self._fit_chat_tools()
 
     def _start_setup(self):
         """「まとめて準備する」。入力欄に戻した文を送る人には、そのまま続けて作れる窓を出す。"""
@@ -1063,6 +1109,7 @@ class Editor(QMainWindow):
                     managed.discard(path)
                 self._settings.setValue(setting, sorted(managed))
         key = "native:"+path
+        self._lent = ""
         self.video_mode.setCurrentIndex(self.video_mode.findData(key))
         self._settings.setValue("video/nativeSelected",key)
         self._settings.setValue("video/nativeFolders",[e+"|"+p for e,p in self.video_folders.values()])
@@ -1266,6 +1313,7 @@ class Editor(QMainWindow):
         path,_ = QFileDialog.getOpenFileName(self,"資料絵を選ぶ",filter="画像 (*.png *.webp *.jpg *.jpeg)")
         if path:
             self.artwork = path
+            self._return_model()
             self.art_button.setText("資料絵  "+Path(path).name)
             self.chat.input.setFocus()
 
@@ -1337,6 +1385,7 @@ class Editor(QMainWindow):
         self._late_notice = ""
         if self._instruction_job is None:
             self._sent_text, self._from_start = raw, self._starting
+            self._sent_text_only = bool(self._text_only)
         if self._instruction_job:
             if asks_stop(raw):
                 self.stop_instruction()
@@ -1372,7 +1421,7 @@ class Editor(QMainWindow):
             return ""
         mode,model_path = self.video_backend()
         same = t in ("同じ依頼で生成","同じ条件で生成","モデルを替えて再生成")
-        default = bool(self._text_only) or self._chosen_model() < 0 and self.video_mode.currentData() == self._default_model
+        default = bool(self._text_only or self._lent) or self._chosen_model() < 0 and self.video_mode.currentData() == self._default_model
         idle = bool(getattr(self,"last_illustration","") and self.last_video and Path(self.last_video).with_suffix(".motion.json").exists())
         # 生成モデルを自分で選んでいない人が、手元の動画への直しを送ったら、新しい動画を作り始めない。
         # 立ち絵の待機を選んでいるときと同じに読み、立ち絵の別案か編集画面へ進める。
@@ -1525,7 +1574,7 @@ class Editor(QMainWindow):
             text += "\n準備なしで試すなら、「指示」タブの「簡易アニメ・元絵」で、図形の下書き動画を作れます。"
             self._show_editor_tab(2)
             self._return_text()
-        self.setup_button.show()
+        self._show_setup_button(True)
         self.conversation.post(text)
         self.statusBar().showMessage(text.split("\n")[0])
         self._setup_changed()
@@ -1554,7 +1603,7 @@ class Editor(QMainWindow):
 
     def _consult_setup_ended(self, ready):
         if not ready:
-            self.setup_button.show()
+            self._show_setup_button(True)
         self._setup_changed()
 
     def _start_holds_text(self):
@@ -1624,7 +1673,7 @@ class Editor(QMainWindow):
             return
         if not text:
             self.start_actions.say(EMPTY_NOTE)
-            self.statusBar().showMessage(EMPTY_NOTE)
+            self.statusBar().showMessage(self.start_actions.note.text())
             self.start_input.setFocus()
             return
         self._reset_start_note()
@@ -1652,23 +1701,24 @@ class Editor(QMainWindow):
         """最初の画面の文を、選んである生成モデルの代わりに作る（作り方, 伝える文）。そのまま作れるときは空。
 
         この画面には生成モデルも資料絵も出ない。前に資料絵の要る物を選んだ人が、理由も分からず毎回断られないように、
-        文章だけの作り方で作る。選んである物は変えない。資料絵を選んであるときは、選んである作り方で作る。"""
+        文章だけの作り方に替えて作る。選んである物は設定に残し、資料絵を選ぶと戻る。資料絵を選んであるときは、選んである作り方で作る。"""
         from . import getting_started
         from .chat import normalized
         engine = self.video_backend()[0]
         again = ("再生成","別案","作り直し","同じ依頼で生成","同じ条件で生成","モデルを替えて再生成")
         if normalized(text).startswith(again):
             return "", ""  # 前の依頼を作り直す言葉は、前の依頼と、選んである作り方で読む
-        name = " ".join(self.video_mode.currentText().split())
+        name = self._model_name(self.video_mode.currentData())
         if engine not in TEXT_ENGINES and not self.artwork:
             reason = f"選んである「{name}」は資料絵が要るので"
             ready = getting_started.gpu_ready()[0]
+            back = "資料絵を選ぶと、選んであった作り方に戻ります。"
         elif engine == "wan" and self._chosen_model() >= 0 and getting_started.video_model_blocked():
             reason = f"選んである「{name}」は NVIDIA の GPU が要り、この PC では使えないので"
-            ready = False
+            ready, back = False, "「生成モデル」で選び直せます。"
         else:
             return "", ""
-        return "wan" if ready else "turbo", reason + "、この文は、文章だけで作れる作り方で作ります。「生成モデル」の選択は変えていません。"
+        return "wan" if ready else "turbo", reason + "、文章だけで作れる作り方に替えて作ります。" + back
 
     def _start_not_made(self):
         """最初の画面の文で動画を作れなかったことを、その欄のすぐ下に出す。"""
@@ -1715,6 +1765,70 @@ class Editor(QMainWindow):
         for dock in waiting:
             dock.hide()
 
+    def _history_beside_chat(self):
+        """作成履歴が、制作の欄と同じ側に、タブではなく上下に並んでいるか。"""
+        area = self.dockWidgetArea(self.history_dock)
+        return (area == self.dockWidgetArea(self.editor_dock)
+                and area in (Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea)
+                and not self.history_dock.isFloating() and not self.editor_dock.isFloating()
+                and self.history_dock not in self.tabifiedDockWidgets(self.editor_dock))
+
+    def _chat_has_room(self, history, progress=False):
+        """チャットの入力欄と「送信」が全部見える高さがあるか。
+
+        history は、制作の欄の下に作成履歴を並べるか。progress は、上に「進み」の欄を足すか（出ていれば、もう引かれている）。"""
+        chat, box = self.chat, self.chat.layout()
+        margins = box.contentsMargins()
+        line = chat.title.fontMetrics().height()
+        # 作っている間だけ出る停止のボタンの分も足す。始めと終わりに、欄の並びを変えないため
+        parts = (line, 78, self.chat_stop.sizeHint().height(), chat.log.minimumHeight(), 72, chat.ask_button.sizeHint().height())
+        room = sum(parts) + self._chat_spacing * (len(parts) - 1) + margins.top() + margins.bottom()
+        frame = self.editor_dock.minimumSizeHint().height() - self.edit_tabs.minimumSizeHint().height()
+        need = room + self.edit_tabs.tabBar().sizeHint().height() + frame
+        handle = self.style().pixelMetric(QStyle.PixelMetric.PM_DockWidgetSeparatorExtent, None, self)
+        if history:
+            need += self.history_dock.minimumSizeHint().height() + handle
+        if progress and self.work_progress.isHidden():
+            need += self.work_progress.sizeHint().height() + handle
+        bottom = self.statusBar().y()
+        if (self.dockWidgetArea(self.editor_dock) == Qt.DockWidgetArea.LeftDockWidgetArea and self.timeline_dock.isVisible()
+                and not self.timeline_dock.isFloating()):
+            bottom = min(bottom, self.timeline_dock.y())  # 左の欄は、タイムラインの上までしか使えない
+        return bottom - self.editor_dock.y() >= need
+
+    def _fit_history(self):
+        """低い窓では、作成履歴を制作の欄とタブで重ねる。上下に並べると、チャットの入力欄と「送信」が隠れるため。
+
+        高さが戻ったら、上下に戻す。利用者が自分で重ねた欄は、離さない。"""
+        if self.history_dock.isHidden() or self.editor_dock.isHidden() or not self.isVisible():
+            return
+        if self._history_beside_chat():
+            self._history_tabbed = False
+            if not self._chat_has_room(True):
+                self.tabifyDockWidget(self.editor_dock, self.history_dock)
+                self.editor_dock.raise_()
+                self._history_tabbed = True
+        elif self._history_tabbed:
+            if self.history_dock not in self.tabifiedDockWidgets(self.editor_dock):
+                self._history_tabbed = False  # 利用者が別の所へ動かした
+            elif self._chat_has_room(True):
+                self._history_tabbed = False
+                # 一度重ねた欄は splitDockWidget では上下に分かれないので、同じ側の下に置き直す
+                area = self.dockWidgetArea(self.editor_dock)
+                self.removeDockWidget(self.history_dock)
+                self.addDockWidget(area, self.history_dock, Qt.Orientation.Vertical)
+                self.history_dock.show()
+                self._give_chat_room()
+
+    def _fit_panels(self):
+        """窓の高さに合わせて、チャットの上と下の欄を出し入れする。"""
+        if self._instruction_job is not None and not self.work_progress.isFloating() and self.isVisible():
+            # 低い窓では「進み」の欄を出さない。同じ文は、窓のいちばん下の行にも出る
+            top = self.dockWidgetArea(self.work_progress) == Qt.DockWidgetArea.TopDockWidgetArea
+            self.work_progress.setVisible(not top or self.editor_dock.isHidden() or self.editor_dock.isFloating()
+                                          or self._chat_has_room(self._history_beside_chat() and not self.history_dock.isHidden(), True))
+        self._fit_history()
+
     def _open_workspace(self, arrange=None):
         """メニューから配置を戻す。利用者が自分で出した欄なので、次に開いたときも出しておく。"""
         (arrange or self._reset_workspace)()
@@ -1725,6 +1839,7 @@ class Editor(QMainWindow):
     def _reset_workspace(self):
         """欄を標準の場所と大きさに戻し、全部出す。"""
         self._waiting, self._pinned = set(), set()
+        self._history_tabbed = False
         toolbar = self.toolbar_order.widget
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
         toolbar.show()
@@ -1821,6 +1936,9 @@ class Editor(QMainWindow):
     _start_kept = False  # 用事を途中でやめたので、最初の画面の文を残すか
     _text_only = ""  # 選んである生成モデルの代わりに、いまの文だけに使う作り方
     _text_only_note = ""  # それを伝える文
+    _sent_text_only = False  # 最後に送った文に、選んである生成モデルの代わりの作り方を使ったか
+    _lent = ""  # 代わりの作り方を「生成モデル」に出している間の、利用者が選んであった物
+    _history_tabbed = False  # 窓が低いので、作成履歴を制作の欄とタブで重ねてあるか
     _default_model = None  # 利用者がまだ選んでいないときに、アプリが選んだ生成モデル
     _from_chat = False  # 進行中の作成を、チャットから頼んだか
     _handling_chat = False  # チャットの文かボタンに、いま答えている途中か
@@ -1883,6 +2001,7 @@ class Editor(QMainWindow):
 
     def _restore_video(self, project):
         """最後に作った動画・指示・サムネイルを、開いたプロジェクトの物に替える。"""
+        self._return_model()
         self.last_video = ""
         self.last_illustration = ""
         self.__dict__.pop("last_request", None)
@@ -2206,6 +2325,7 @@ class Editor(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._render_preview(self.timeline.currentRow())
+        QTimer.singleShot(0, self._fit_panels)  # 欄の並べ直しが済んだ高さで決める
 
     def change_segment(self, _value):
         row = self.timeline.currentRow()
@@ -2274,15 +2394,14 @@ class Editor(QMainWindow):
             # 作成のたびに戻ってしまう。
             if opening:
                 self._give_chat_room()
-            self.history_dock.raise_()
+            self._fit_history()
+            if not self._history_tabbed:
+                self.history_dock.raise_()
+            QTimer.singleShot(0, self._fit_panels)
 
     def _give_chat_room(self):
         """作成履歴が制作の欄のすぐ下にあるときは、履歴を低くして、チャットの返事に高さを回す。ほかの場所なら変えない。"""
-        area = self.dockWidgetArea(self.history_dock)
-        if (area == self.dockWidgetArea(self.editor_dock)
-                and area in (Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea)
-                and not self.history_dock.isFloating() and not self.editor_dock.isFloating()
-                and self.history_dock not in self.tabifiedDockWidgets(self.editor_dock)):
+        if self._history_beside_chat():
             self.resizeDocks([self.editor_dock, self.history_dock], [1000, 1], Qt.Orientation.Vertical)
 
     def _history_panel(self):
@@ -2401,7 +2520,7 @@ class Editor(QMainWindow):
                 self._not_started(reason, req.engine, from_chat)
                 return
             setup = getting_started.needs_setup()
-            chosen = not self._handling_chat or not self._text_only and (
+            chosen = not self._handling_chat or not (self._text_only or self._lent) and (
                 self._chosen_model() >= 0 or req.engine != self._default_model)
             plan = None if download_ok else getting_started.request_plan(req, chosen=chosen)
             if setup or plan is not None and plan.items:
@@ -2409,10 +2528,12 @@ class Editor(QMainWindow):
                 def proceed():
                     # 準備が済んだので、断ったときの入口と「まだです」の文を片付け、生成モデルの初期値を決め直す。
                     self._pick_default_model()
-                    self.setup_button.hide()
+                    self._show_setup_button(False)
                     self.instructions._engine_changed()
-                    self.start_instruction(self._prepared_request(req, plan), listed=listed, from_chat=from_chat,
+                    self.start_instruction(self._prepared_request(req, plan, from_chat), listed=listed, from_chat=from_chat,
                                            download_ok=True)
+                    if from_chat and self._instruction_job is not None:
+                        self.chat.input.setFocus()  # 窓を通らずに始まったときと同じに、すぐ次の文を書けるようにする
 
                 def declined(text):
                     if setup:
@@ -2428,6 +2549,8 @@ class Editor(QMainWindow):
                 return
         self._instruction_result = ("", "", False)
         self._from_chat = from_chat
+        if from_chat and self._from_start and self._sent_text_only and req.engine in TEXT_ENGINES:
+            self._lend_model(req.engine)
         if notice := getattr(self,"_late_notice",""):
             self._late_notice = ""
             self.conversation.post(notice)
@@ -2458,15 +2581,21 @@ class Editor(QMainWindow):
         self.video_mode.setEnabled(False)
         self._update_repeat()
         self.chat_stop.show()
+        self._fit_chat_tools()
         self.instructions.set_busy(True)
         self._output_controls()
         self.work_stage.setText("始めています…")
         self._render_preview(self.timeline.currentRow())
+        self.statusBar().showMessage(self.work_stage.text())
         self.work_progress.show()
+        self._fit_panels()
+        QTimer.singleShot(0, self._fit_panels)  # いま出した欄の場所が決まってから、もう一度合わせる
         self._instruction_job.start()
 
-    def _prepared_request(self, req, plan):
-        """準備のあとに作る依頼。準備の結果で作り方が替わったときは、その作り方の寸法にして、替えたことを伝える。"""
+    def _prepared_request(self, req, plan, from_chat=True):
+        """準備のあとに作る依頼。準備の結果で作り方が替わったときは、その作り方の寸法と fps にして、替えたことを伝える。
+
+        fps は、文に書いた値と、「指示」タブで決めた値を変えない。"""
         from dataclasses import replace
         engine = plan.engine if plan is not None and plan.engine in TEXT_ENGINES else req.engine
         changed = engine != req.engine
@@ -2474,6 +2603,9 @@ class Editor(QMainWindow):
             drawing = engine == "turbo"
             req = replace(req, engine=engine, model_path="", model_profile="", size=(1280,720) if drawing else (640,360),
                           stabilize=not drawing and self.stabilize.isChecked())
+            if from_chat:
+                from .chat_video import output_fps
+                req = replace(req, fps=output_fps(req.prompt, 24 if drawing else self.output_rate.currentData() or 16))
             if self._chosen_model() >= 0 and drawing and self.video_backend()[0] == "wan":
                 self._settings.setValue("video/nativeSelected","turbo")  # 選んでいた物は、この PC では使えない
                 self._pick_default_model()
@@ -2548,6 +2680,7 @@ class Editor(QMainWindow):
         self.video_mode.setEnabled(True)
         self._update_rate()
         self.chat_stop.hide()
+        self._fit_chat_tools()
         failed = bool(self._instruction_result[1])
         if failed and self._from_chat:
             self._return_text()
@@ -2748,6 +2881,7 @@ class Editor(QMainWindow):
             self._settings.setValue(self._GEOMETRY_KEY, self.saveGeometry())
             self._settings.setValue(self._LAYOUT_KEY, self.saveState(self._LAYOUT_VERSION))
             self._settings.setValue(self._DENSITY_KEY, self.timeline.minimumHeight() == 96)
+            self._settings.setValue("workspace/historyTabbed", self._history_tabbed)
             self._settings.setValue("workspace/waiting", self._names(self._waiting))
             self._settings.setValue("workspace/pinned", self._names(d for d in self._pinned if not d.isHidden()))
             event.accept()

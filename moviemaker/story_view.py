@@ -21,7 +21,7 @@ from .playback import Playback
 from .video_model_store import format_size
 from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
                     duration,
-                    finished_movie, joined_revision, key, produce, scene_limit, shared_design, silent_scenes, visual_path,
+                    finished_movie, joined_revision, key, picture_file, produce, scene_limit, shared_design, silent_scenes, visual_path,
                     voice_path, write_plan)
 
 # 1 カットだけを作る道具。短編の手順とは別の入口なので、1 つのメニューにまとめる
@@ -784,7 +784,8 @@ class StoryView(QDialog):
         from .story import generate_drawings
         import os
         # 有料の外部サービスを使えない人は、必ず端末のモデルで作る。使える人には、選んだあとに聞く
-        if self.setup_offered(self.model_drawings, "" if os.getenv("OPENAI_API_KEY", "").strip() else "turbo"):
+        # 指示はこのあとの窓で書くので、日本語の翻訳も、書いてから聞き直さずに、ここでまとめて伝える
+        if self.setup_offered(self.model_drawings, "" if os.getenv("OPENAI_API_KEY", "").strip() else "turbo", japanese=True):
             return
         if not self.reference or not Path(self.reference).is_file():
             self.choose_reference()
@@ -1079,7 +1080,7 @@ class StoryView(QDialog):
             row.addWidget(control)
         form.addLayout(row)
         form.addWidget(QLabel("端末内で推論。BF16対応 NVIDIA GPU と CUDA 版 PyTorch が必要です。\n"
-                              "初回はモデル取得に最大約35 GB。出力は24 fps、無音です。"))
+                              "出力は24 fps、無音です。"))
         ok = QPushButton("保存先を選んで生成")
         ok.clicked.connect(dialog.accept)
         form.addWidget(ok)
@@ -1104,6 +1105,11 @@ class StoryView(QDialog):
         text = self.brief.toPlainText().strip()
         if not text or not self.reference or self.engine.currentText() not in (ENGINES["vace"], ENGINES["vace_cpu"]):
             self.status.setText("資料絵と Wan VACE を選び、依頼欄に動作を入力してください。")
+            return
+        try:
+            self.check_picture(list(ENGINES)[self.engine.currentIndex()])
+        except ValueError as exc:
+            self.status.setText(str(exc))
             return
         if self.setup_offered(self.single_take, list(ENGINES)[self.engine.currentIndex()],
                               gpu=OTHER_SINGLE if self.needs_gpu() else "", after=MAKE_MOVIE):
@@ -1453,6 +1459,14 @@ class StoryView(QDialog):
         self.status.setText(f"保存しました  {path}")
         return True
 
+    def check_picture(self, engine, folder=""):
+        """資料絵が要る作り方で資料絵が無ければ、大きな取得に同意してもらう前に断る。
+
+        この PC で動かない作り方なら、絵を選んでも作れないので、何も言わずに、その理由を伝える側に任せる。"""
+        from . import getting_started
+        if not (engine in getting_started.GPU_ENGINES and getting_started.video_model_blocked()):
+            picture_file(engine, self.reference, folder)
+
     def plan(self, auto=False):
         """依頼文から脚本を作る。auto は続けて書き出すか。"""
         brief = self.brief.toPlainText().strip()
@@ -1465,6 +1479,8 @@ class StoryView(QDialog):
         try:
             # 作れない長さは、置き換えの確認や保存先を聞く前に断る。
             check_plan_length(seconds, engine)
+            if auto:
+                self.check_picture(engine)
         except ValueError as exc:
             self.status.setText(str(exc))
             return
@@ -1581,7 +1597,10 @@ class StoryView(QDialog):
             # 作れない場面は、準備や大きな取得に同意してもらう前に断る。
             story = self.snapshot()
             story.validate()
-            story.check_lengths(row, self.path.parent if self.path else None)
+            folder = self.path.parent if self.path else ""
+            story.check_lengths(row, folder or None)
+            if any(not shot.source for shot in (story.shots if row is None else story.shots[row:row+1])):
+                self.check_picture(story.engine, folder)
         except ValueError as exc:
             self.status.setText(str(exc))
             return

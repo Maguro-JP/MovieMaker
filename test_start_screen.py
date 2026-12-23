@@ -391,12 +391,75 @@ class ChosenModelTest(Case):
                     editor.start_chat.click()
                     self.job.assert_called_once()
                     self.assertEqual(self.job.call_args.args[0].engine, "wan" if ready else "turbo")
-                    self.assertEqual(editor.video_mode.currentData(), engine)
+                    # 画面の「生成モデル」は、いま使う作り方と同じ物を出す。選んだ物は設定に残り、資料絵を選ぶと戻る
+                    self.assertEqual(editor.video_mode.currentData(), "wan" if ready else "turbo")
+                    self.assertEqual(editor.video_backend()[0], editor.video_mode.currentData())
                     self.assertEqual(editor._settings.value("video/nativeSelected"), engine)
-                    self.assertEqual(editor.video_backend()[0], engine)
-                    told = [r for r in self.replies(editor)[before:] if "資料絵が要る" in r and "選択は変えていません" in r]
+                    told = [r for r in self.replies(editor)[before:] if "資料絵が要る" in r and "戻ります" in r]
                     self.assertEqual(len(told), 1)
+                    editor._instruction_job = None
+                    with patch.object(QFileDialog, "getOpenFileName", return_value=(self.png("絵"), "")):
+                        editor.art_button.click()
+                    self.assertEqual(editor.video_mode.currentData(), engine)
+                    self.assertEqual(editor.video_backend()[0], engine)
                     self.shut(editor)
+
+    def test_the_next_text_in_the_chat_is_made_the_same_way(self):
+        for ready in (False, True):
+            for engine in ("portrait", "wan22", "ltx", "vace") + (() if ready else ("wan",)):
+                with self.subTest(engine, ready=ready):
+                    self.gpu.return_value = (ready, "")
+                    self.state.return_value = ("gpu" if ready else "cpu", "")
+                    self.job.reset_mock()
+                    editor = self.editor()
+                    editor._settings.setValue("video/nativeSelected", engine)
+                    editor._pick_default_model()
+                    editor.start_input.setPlainText(TEXT)
+                    editor.start_chat.click()
+                    with patch.object(editor, "_show_playback", side_effect=lambda *_a, **_k: setattr(editor, "_preview_dialog", MagicMock())):
+                        self.finish(editor, str(self.root / "1.mp4"))
+                    editor._preview_dialog = None
+                    self.assertNotIn("「指示」タブを使います", self.replies(editor)[-1])
+                    self.assertEqual(editor.art_button.isVisible(), engine != "wan")
+                    editor._setup_changed()  # 「はじめに」を開いて閉じても変わらない
+                    with patch.object(editor, "open_studio") as studio:
+                        editor.chat.input.setPlainText("雪の森を小さなキツネが歩く 4秒")
+                        editor.chat.send()
+                    studio.assert_not_called()
+                    self.assertEqual(self.job.call_count, 2)
+                    made = self.job.call_args.args[0]
+                    self.assertEqual((made.engine, made.reference), ("wan" if ready else "turbo", ""))
+                    self.assertEqual(editor.video_mode.currentData(), made.engine)
+                    self.assertEqual(editor._settings.value("video/nativeSelected"), engine)
+                    editor._instruction_job = None
+                    editor.new_project()  # 新しく始めるときは、選んだ物に戻る
+                    self.assertEqual(editor.video_mode.currentData(), engine)
+                    self.shut(editor)
+                    (self.root / "app.ini").unlink(missing_ok=True)
+
+    def test_a_choice_made_after_the_first_movie_is_kept(self):
+        editor = self.editor()
+        editor._settings.setValue("video/nativeSelected", "vace")
+        editor._pick_default_model()
+        editor.start_input.setPlainText(TEXT)
+        editor.start_chat.click()
+        editor._instruction_job = None
+        editor.video_mode.activated.emit(editor.video_mode.currentIndex())  # 出ている物を、自分で選ぶ
+        self.assertEqual(editor._settings.value("video/nativeSelected"), "turbo")
+        self.assertFalse(editor.art_button.isVisible())
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(self.png("絵"), "")):
+            editor.choose_art()
+        self.assertEqual(editor.video_mode.currentData(), "turbo")
+
+    def test_a_declined_text_leaves_the_choice_shown(self):
+        self.needs.return_value = True
+        editor = self.editor()
+        editor._settings.setValue("video/nativeSelected", "ltx")
+        editor._pick_default_model()
+        editor.start_input.setPlainText(TEXT)
+        editor.start_chat.click()
+        self.offer.call_args.args[2](getting_started.SETUP_LATER)
+        self.assertEqual(editor.video_mode.currentData(), "ltx")
 
     def test_chosen_picture_uses_the_chosen_way(self):
         editor = self.editor(prepare=lambda e: e.video_mode.setCurrentIndex(e.video_mode.findData("vace")))
@@ -560,6 +623,60 @@ class PanelTest(Case):
         again.layouts_menu.actions()[0].trigger()
         self.settle()
         self.assertEqual(self.panels(again), {"素材", "制作", "タイムライン"})
+
+
+class AfterSetupTest(Case):
+    """準備の窓を通ったあとの 1 本目も、続けて作る 2 本目と同じに扱う。"""
+
+    def start(self, text, asked="wan"):
+        self.needs.return_value = True
+        editor = self.editor()
+        editor.start_input.setPlainText(text)
+        editor.start_chat.click()
+        self.assertEqual(self.offer.call_args.kwargs["plan"].asked, asked)
+        self.needs.return_value = False
+        self.gpu.return_value, self.state.return_value = (True, ""), ("gpu", "")
+        self.offer.call_args.args[1]()
+        self.settle()
+        return editor
+
+    def setUp(self):
+        super().setUp()
+        self.state.return_value = ("", "")
+
+    def test_first_and_second_movies_have_the_same_rate(self):
+        editor = self.start(TEXT)
+        first = self.job.call_args.args[0]
+        editor._instruction_job = None
+        editor.chat.input.setPlainText(TEXT)
+        editor.chat.send()
+        second = self.job.call_args.args[0]
+        self.assertEqual((first.engine, first.fps), ("wan", 60))
+        self.assertEqual((first.fps, first.size), (second.fps, second.size))
+
+    def test_the_rate_written_in_the_text_is_kept(self):
+        self.start("雪の森を小さなキツネが歩く 30fps 4秒")
+        self.assertEqual(self.job.call_args.args[0].fps, 30)
+
+    def test_the_cursor_goes_to_the_chat(self):
+        editor = self.start(TEXT)
+        self.assertIs(editor.focusWidget(), editor.chat.input)
+
+
+class EmptyTextTest(Case):
+    def test_examples_are_named_only_when_they_are_shown(self):
+        editor = self.editor()
+        for size in ((1280, 800), (911, 472), (700, 470), (1280, 800)):
+            with self.subTest(size=size):
+                editor.resize(*size)
+                self.settle()
+                editor.start_chat.click()
+                self.settle()
+                note = editor.start_actions.note
+                self.assertTrue(note.isVisible())
+                self.assertIn("書いてください", note.text())
+                self.assertEqual("例文" in note.text(), editor.start_examples[0].isVisible())
+                self.assertEqual("例文" in editor.statusBar().currentMessage(), editor.start_examples[0].isVisible())
 
 
 if __name__ == "__main__":

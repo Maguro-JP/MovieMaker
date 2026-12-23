@@ -4,10 +4,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtWidgets import QPushButton
 from moviemaker.desktop import Editor, _model_label, create_application
+from moviemaker.instruction import Request
 
 REPLY = "作成しました movie.mp4\n作り直すときは「再生成 <変更点>」、仕上げは「編集」です。新しく作るときは「指示」タブを使います。"
 
@@ -113,6 +115,115 @@ class ResultLayoutTests(unittest.TestCase):
         picture = self.window._created_preview.toImage()
         self.assertEqual((picture.width(), picture.height()), (64, 96))
         self.assertGreater(picture.pixelColor(30, 40).blue(), 200)
+
+
+class LowWindowTests(unittest.TestCase):
+    """低い窓でも、作成履歴がチャットの入力欄と「送信」を隠さないこと。"""
+
+    def setUp(self):
+        self.app = create_application()
+        self.enterContext(patch("moviemaker.getting_started.needs_setup", return_value=False))
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.ini = str(Path(temp.name) / "app.ini")
+
+    def settle(self):
+        for _ in range(30):
+            self.app.processEvents()
+
+    def window(self, size):
+        window = Editor(QSettings(self.ini, QSettings.Format.IniFormat))
+        self.addCleanup(window.deleteLater)
+        window._history_records = [{"path": "movie.mp4", "prompt": "夕焼けの砂浜を犬が走る", "engine": "turbo"}]
+        window._refresh_history()
+        window.resize(*size)
+        window.show()
+        self.settle()
+        window._show_editor_tab(2)
+        self.settle()
+        return window
+
+    def assertChatUsable(self, window):
+        chat, dock = window.chat, window.editor_dock
+        self.assertFalse(dock.visibleRegion().isEmpty())
+        if not window.history_dock.isHidden():
+            self.assertFalse(dock.geometry().intersects(window.history_dock.geometry()))
+        self.assertLessEqual(dock.geometry().bottom(), window.statusBar().y())
+        for part in (chat.input, *(b for b in chat.findChildren(QPushButton) if b.text() in ("履歴消去", "相談", "送信"))):
+            self.assertLessEqual(part.mapTo(window, QPoint(0, part.height())).y(), dock.geometry().bottom() + 1)
+            self.assertEqual(part.visibleRegion().boundingRect().size(), part.size())
+
+    def test_chat_stays_usable_at_every_height(self):
+        for size in ((1280, 800), (1024, 700), (1000, 660), (911, 600), (911, 472), (700, 470)):
+            with self.subTest(size=size):
+                window = self.window(size)
+                window._show_history(True)
+                self.settle()
+                self.assertChatUsable(window)
+                for button in (window.chat_stop, window.setup_button):  # 作成中と、準備を断ったあと
+                    button.show()
+                    window._fit_chat_tools()
+                    self.settle()
+                    self.assertChatUsable(window)
+                    button.hide()
+                    window._fit_chat_tools()
+                window.close()
+                Path(self.ini).unlink(missing_ok=True)
+
+    def test_chat_stays_usable_while_a_movie_is_made(self):
+        for size in ((1280, 800), (1160, 760), (1024, 700), (911, 600), (911, 472), (700, 470)):
+            for history in (False, True):
+                with self.subTest(size=size, history=history), patch("moviemaker.desktop.InstructionJob"):
+                    window = self.window(size)
+                    window._show_history(history)
+                    self.settle()
+                    window.start_instruction(Request("雪の森", None, 4, 24, "movie.mp4", engine="simple"), from_chat=True)
+                    self.settle()
+                    self.assertChatUsable(window)
+                    self.assertTrue(window.chat_stop.isVisible())
+                    self.assertIn("始めています", window.statusBar().currentMessage())
+                    if size == (1280, 800):
+                        self.assertTrue(window.work_progress.isVisible())
+                    window._instruction_job = None
+                    window.dirty = False
+                    window.close()
+                    Path(self.ini).unlink(missing_ok=True)
+
+    def test_the_history_can_be_opened_from_its_tab_and_comes_back_beside_the_chat(self):
+        window = self.window((911, 472))
+        window._show_history(True)
+        self.settle()
+        self.assertIn(window.history_dock, window.tabifiedDockWidgets(window.editor_dock))
+        window.history_action.trigger()
+        self.settle()
+        self.assertFalse(window.history_dock.visibleRegion().isEmpty())
+        window.resize(1280, 800)
+        self.settle()
+        self.assertEqual(window.tabifiedDockWidgets(window.editor_dock), [])
+        self.assertGreater(window.history_dock.y(), window.editor_dock.y())
+        self.assertChatUsable(window)
+
+    def test_the_arrangement_comes_back_in_a_taller_window_after_a_restart(self):
+        window = self.window((911, 472))
+        window._show_history(True)
+        self.settle()
+        window.close()
+        again = self.window((911, 472))
+        self.assertChatUsable(again)
+        again.resize(1280, 800)
+        self.settle()
+        self.assertEqual(again.tabifiedDockWidgets(again.editor_dock), [])
+        self.assertChatUsable(again)
+
+    def test_tabs_the_user_made_are_left_alone(self):
+        window = self.window((911, 472))
+        window._show_history(True)
+        window.resize(1280, 800)
+        self.settle()
+        window.tabifyDockWidget(window.editor_dock, window.history_dock)
+        window.resize(1300, 820)
+        self.settle()
+        self.assertIn(window.history_dock, window.tabifiedDockWidgets(window.editor_dock))
 
 
 if __name__ == "__main__":
