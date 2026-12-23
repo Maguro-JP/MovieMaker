@@ -783,9 +783,17 @@ def wan_size(size, reference):
     """Wan 2.1 / VACE に渡す生成の寸法。モデルの作り（VAE 8 × パッチ 2）から、縦横とも 16 の倍数に限られる。"""
     w, h = size
     if reference:
-        # 足りない側だけ切り上げる。指定の寸法へは main が最後に縮める。
+        # 足りない側だけ切り上げる。指定の寸法へは main が最後に合わせる（fit_frame）。
         return math.ceil(w / 16) * 16, math.ceil(h / 16) * 16
     return (832, 480) if w > h else (480, 832) if h > w else (624, 624)
+
+
+def fit_frame(image, size):
+    """作った絵を、縦横の比を変えずに size に合わせる。比が違う分は、はみ出す端を両側から同じだけ切る。
+
+    モデルが作れる寸法は 16 の倍数などに限られ、頼まれた寸法と比が少し違う。そのまま縮めると、人や円がつぶれる。"""
+    from PIL import Image, ImageOps
+    return ImageOps.fit(image, tuple(size), method=Image.Resampling.LANCZOS)
 
 
 def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=False):
@@ -826,7 +834,7 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     width, height = wan_size(size, bool(reference))
     if reference:
         from reference_video import reference_conditions
-        options = reference_conditions(ref,count,(width,height),anchor)
+        options = reference_conditions(ref,count,(width,height),anchor,size)
     if context:
         from reference_video import video_conditions
         options = video_conditions(context,count,(width,height))
@@ -872,7 +880,6 @@ def main(config):
         draw(config, stage)
         return
     import torch
-    from PIL import Image
     torch.set_num_threads(min(4, torch.get_num_threads()))
     if config["engine"] in ("wan", "vace") and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
         raise ValueError("Wan 2.1 には BF16 対応の NVIDIA GPU と CUDA 版 PyTorch が必要です。")
@@ -917,7 +924,7 @@ def main(config):
                 raise ValueError("LTX の出力サイズが指定と一致しないため、拡縮せず停止しました。")
         elif not config.get("drawn_size"):
             # drawn_size のときは、作画の寸法のまま補間へ渡す（出力の寸法への拡大は補間のあと）。
-            image = image.resize(tuple(size), Image.Resampling.LANCZOS)
+            image = fit_frame(image, size)
         if review and i < count-1:
             review.add(image, i)
         if image.convert("L").getextrema()[1] < 4:

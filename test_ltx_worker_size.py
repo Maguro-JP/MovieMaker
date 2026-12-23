@@ -7,7 +7,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 from moviemaker.chat_video import request
 from moviemaker.desktop import create_application
 
@@ -102,3 +102,79 @@ class LtxWorkerSizeTest(unittest.TestCase):
     def test_managed_rotated_jpeg_start_and_end(self): self.check_path(True, True, managed=True)
     def test_managed_transparent_png(self): self.check_path(False, False, managed=True)
     def test_managed_wrong_shape(self): self.check_path(False, False, True, True)
+
+
+class VaceShapeTest(unittest.TestCase):
+    """VACE は 16 の倍数の寸法で作る。頼まれた寸法に合わせるときに、絵の縦横の比を変えない。"""
+
+    def frames(self, size, picture, **options):
+        """picture(幅, 高さ, 生成に渡った引数) を生成の結果にして、ワーカーが書いた 1 枚目を返す。"""
+        class Vae:
+            config = SimpleNamespace(patch_size=None)
+            @classmethod
+            def from_pretrained(cls,*args,**kwargs): return cls()
+            def enable_tiling(self): pass
+        class Pipe:
+            vae = Vae()
+            @classmethod
+            def from_pretrained(cls,*args,**kwargs): return cls()
+            def enable_model_cpu_offload(self): pass
+            def set_progress_bar_config(self,**_): pass
+            def __call__(self,**kwargs):
+                frame = picture(kwargs["width"],kwargs["height"],kwargs)
+                return SimpleNamespace(frames=[[frame]*kwargs["num_frames"]])
+        torch = SimpleNamespace(bfloat16=object(),float32=object(),cuda=SimpleNamespace(
+            is_available=lambda: True,is_bf16_supported=lambda: True),get_num_threads=lambda: 1,
+            set_num_threads=lambda _: None,Generator=lambda _: SimpleNamespace(manual_seed=lambda _: object()))
+        modules = {"idle_review":SimpleNamespace(sample_check=lambda _: None,warning=lambda *_: ""),"torch":torch,
+                   "diffusers":SimpleNamespace(WanPipeline=Pipe,WanVACEPipeline=Pipe,AutoencoderKLWan=Vae)}
+        with TemporaryDirectory() as d:
+            if "reference" in options:
+                options["reference"].save(Path(d)/"reference.png")
+                options["reference"] = str(Path(d)/"reference.png")
+            with temporary_modules(modules), patch.object(sys,"path",[str(Path(__file__).parent/"moviemaker"),*sys.path]):
+                worker = importlib.import_module("moviemaker.generate_ai")
+                with patch.object(worker,"stage"), patch.object(worker,"translate",lambda text: text):
+                    worker.main(dict(dict(engine="vace",size=size,count=5,seed=3,prompt="walk",folder=d),**options))
+            with Image.open(Path(d)/"0000.png") as first:
+                return first.convert("RGB")
+
+    @staticmethod
+    def circle(width, height, _=None):
+        frame = Image.new("RGB",(width,height),"black")
+        x,y = width//2,height//2
+        ImageDraw.Draw(frame).ellipse((x-100,y-100,x+99,y+99),fill="white")
+        return frame
+
+    @staticmethod
+    def extent(frame):
+        left,top,right,bottom = frame.convert("L").point(lambda v: 255*(v>127)).getbbox()
+        return right-left,bottom-top
+
+    def test_circle_stays_round_in_every_canvas(self):
+        reference = Image.new("RGB",(320,480),"gray")
+        for size in ((640,360),(360,640),(640,640),(768,432),(512,768)):
+            with self.subTest(size=size):
+                frame = self.frames(size,self.circle,reference=reference)
+                self.assertEqual(frame.size,size)
+                self.assertEqual(self.extent(frame),(200,200))
+
+    def test_idle_keeps_the_whole_reference(self):
+        # 始めと終わりの姿勢に使う資料絵は、切り落とす端に掛からないように置く。
+        for size in ((640,360),(360,640)):
+            with self.subTest(size=size):
+                art = self.circle(*size)
+                ImageDraw.Draw(art).rectangle((0,0,size[0]-1,size[1]-1),outline="red")
+                frame = self.frames(size,lambda w,h,sent: sent["video"][0],reference=art,anchor=True)
+                self.assertEqual(frame.tobytes(),art.tobytes())
+
+    def test_joined_clip_drops_the_padding_of_the_edges(self):
+        # 動画編集の「つなぎ」は、832x468 の映像に帯を足した 832x480 のコマを手掛かりに渡す。
+        with TemporaryDirectory() as d:
+            edge = Path(d)/"edge.png"
+            clip = Image.new("RGB",(832,480),"black")
+            clip.paste(ImageOps.expand(self.circle(830,466),1,"white"),(0,6))
+            clip.save(edge)
+            frame = self.frames((832,468),lambda w,h,sent: sent["video"][0],count=4,
+                                context=dict(left=[str(edge)]*5,right=[]))
+        self.assertEqual(frame.tobytes(),clip.crop((0,6,832,474)).tobytes())

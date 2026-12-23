@@ -28,12 +28,22 @@ def encode(prompt, output):
     save_file({"states": states.contiguous()}, str(output))
 
 
-def reference_conditions(ref, count, size, anchor):
-    """In idle mode condition the denoising process on both endpoint poses."""
+def reference_conditions(ref, count, size, anchor, visible=None):
+    """In idle mode condition the denoising process on both endpoint poses.
+
+    visible は、size で作ったあとに、真ん中から切り出して使う寸法（size 以下）。
+    資料絵をその範囲の中に置き、切り落とす端に絵が掛からないようにする。
+    """
     from PIL import Image, ImageOps
     if not anchor:
         return {"reference_images": [ref]}
-    frame = ImageOps.pad(ref, size, color=ref.getpixel((0,0)), method=Image.Resampling.LANCZOS)
+    color = ref.getpixel((0,0))
+    inner = tuple(visible or size)
+    frame = ImageOps.pad(ref, inner, color=color, method=Image.Resampling.LANCZOS)
+    if inner != tuple(size):
+        framed = Image.new("RGB", size, color)
+        framed.paste(frame, ((size[0]-inner[0])//2, (size[1]-inner[1])//2))
+        frame = framed
     keep = Image.new("RGB", size, "black")
     fill = Image.new("RGB", size, "white")
     gray = Image.new("RGB", size, "gray")
