@@ -280,6 +280,12 @@ NAME = rf"(?:{WORD}(?:の|[しきさか]?[いな]))*{WORD}"
 # 「黒猫が」「少年は」「少女と」「狼に出会う」の、助詞の前の名詞。「上がる」などの送り仮名は助詞ではない。
 # 「手がかり」は 1 語。「チャイムが鳴る」「足音が響く」の主語は音で、映す人物ではない。
 WHO = re.compile(rf"({NAME})(?:が(?![るっりられ響]|かり|鳴[るりっ])|は|と|に(?=出会|会[ういっ]|再会))")
+# ひらがなを含む名前の登場人物。ひらがなの並びは名詞かどうかを形で見分けられないので、決まった語だけを読む。
+# どれも 1 語だけで正しく英訳されることを、翻訳モデルで確かめた（動物の書き方は generate_ai.kana_names が直す）。
+KANA_WHO = ("おばあさん|おじいさん|お(?:母|父|姉|兄)さん|おばさん|おじさん|赤ちゃん|女の[子人]|男の[子人]|お(?:姫|ひめ)さま|お姫様|お巡りさん|"
+            "うさぎ|ねずみ|こねこ|ねこ|こいぬ|いぬ|きつね|たぬき|ひつじ|しろくま|くま|ことり|ひよこ|ぺんぎん|らいおん|ぱんだ|おばけ")
+KANA_CAST = (rf"(?:(?<![ぁ-ん])|(?<=[とやの]))(?:[白黒赤青]い|[小大]さな|大きな)?(?:{KANA_WHO})(?:の(?:親子|兄弟|家族))?"
+             r"(?=が|は(?!し)|と|も(?!い[なぬ])|に(?:出会|会|再会))")
 # 登場人物にしない語: 時や天気、依頼の言い回し、代名詞、「キラキラと」「パッと」の類。
 NOT_CAST = re.compile(r"最後|最初|次|今|今日|明日|後|前|時|中|間|上|下|舞台|場所|背景|雰囲気|物語|映像|動画|画面|音|声|"
                       r"雨|雪|風|霧|雷|嵐|台風|波|日|陽|夕日|朝日|月|星|空|雲|夜|朝|昼|夕方|春|夏|秋|冬|光|影|"
@@ -376,10 +382,18 @@ def shared_design(brief):
     if "アニメ" in brief and not any("アニメ" in look for look in looks):
         looks.append("アニメ調")
     cast = []
-    for match in WHO.finditer(introduced):
-        head = re.search(rf"{WORD}$", match[1])[0]
-        name = match[1] if len(match[1]) <= 12 else head
-        tail = len(match[1]) == 1 and introduced[:match.start()][-1:] in tuple(STEM)
+    for match in re.finditer(rf"(?P<kana>{KANA_CAST})|{WHO.pattern}", introduced):
+        if match["kana"]:
+            # 目のまわりの「くま」、「ことりと音がする」、「くまもと」は、動物ではない
+            shadow = match["kana"].endswith("くま") and re.search("目|まぶた|顔|寝不足|徹夜|眠れ|化粧|疲れ|濃い|ひどい|くまができ", introduced)
+            other_word = re.match("くまもと|ことりと|いぬがみ", introduced[match.end() - len(match["kana"]):])
+            if not shadow and not other_word and not any(match["kana"] in other for other in cast):
+                cast.append(match["kana"])
+            continue
+        who = match[2]
+        head = re.search(rf"{WORD}$", who)[0]
+        name = who if len(who) <= 12 else head
+        tail = len(who) == 1 and introduced[:match.start()][-1:] in tuple(STEM)
         named = PET_NAME.fullmatch(name)
         if named and not PLACE.search(named[1]):
             name = named[1]
@@ -649,6 +663,12 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     return output
 
 
+def content(story):
+    """動画に出る内容だけで比べるための脚本。依頼文と台詞の前後の空白は、動画に出ないので落とす。"""
+    return replace(story, brief=story.brief.strip(),
+                   shots=tuple(replace(shot, words=shot.words.strip()) for shot in story.shots))
+
+
 def finished_movie(path, story):
     """脚本 path の今の内容から作った最新の完成動画。編集用の .movie.json と揃っている物だけを返す。
 
@@ -657,10 +677,6 @@ def finished_movie(path, story):
     path = Path(path)
     def ready(video):
         return video.is_file() and video.with_suffix(".movie.json").is_file()
-    def content(story):
-        # 依頼文と台詞の前後の空白は、動画に出ない。その違いだけなら、同じ内容として比べる。
-        return replace(story, brief=story.brief.strip(),
-                       shots=tuple(replace(shot, words=shot.words.strip()) for shot in story.shots))
     video = path.with_suffix("").with_suffix(".mp4")
     if ready(video):
         return video

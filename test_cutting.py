@@ -2,6 +2,7 @@
 from dataclasses import replace
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -10,7 +11,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QSettings
-    from moviemaker.cutting import Movie, probe, render
+    from moviemaker.cutting import Movie, both_sides, probe, render
     from moviemaker.desktop import create_application
     from moviemaker.studio import Studio
 except ModuleNotFoundError as exc:
@@ -32,6 +33,29 @@ class CuttingTest(unittest.TestCase):
         self.source = self.root / "素材.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x90:r=30",
                         "-f", "lavfi", "-i", "sine=frequency=440", "-t", "1", str(self.source)], check=True)
+
+    def test_mono_sound_and_music_keep_their_loudness(self):
+        # 左右に分けるのを ffmpeg に任せると、モノラルの音は約 3 dB 小さくなる。
+        def level(path):
+            done = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-vn", "-af", "volumedetect", "-f", "null", "-"],
+                                  capture_output=True, text=True, errors="replace", check=True)
+            return float(re.search(r"mean_volume: ([-\d.]+) dB", done.stderr)[1])
+        stereo = self.root / "stereo.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.source), "-c:v", "copy", "-af", "pan=stereo|c0=c0|c1=c0", str(stereo)], check=True)
+        # 題名や説明に書いた「mono」は、音の形として読まない
+        right = self.root / "right.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.source), "-c:v", "copy", "-af", "pan=stereo|c0=0*c0|c1=c0",
+                        "-metadata", "comment=Audio: aac, 48000 Hz, mono", str(right)], check=True)
+        self.assertEqual(both_sides(right), "")
+        named = self.root / "named.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.source), "-c", "copy", "-metadata", "comment=Audio: Book", str(named)], check=True)
+        silent = self.root / "silent.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.source), "-c", "copy", "-an", str(silent)], check=True)
+        for name, clip, music in (("mono", self.source, ""), ("named", named, ""), ("stereo", stereo, ""), ("music", silent, str(self.source))):
+            with self.subTest(name):
+                out = self.root / f"{name}-out.mp4"
+                render(Movie((probe(clip),), music=music, level=100), out)
+                self.assertAlmostEqual(level(out), level(self.source), delta=.7)
 
     def test_split_paste_undo_and_resume(self):
         d = Studio(QSettings(str(self.root / "test.ini"), QSettings.Format.IniFormat), None)

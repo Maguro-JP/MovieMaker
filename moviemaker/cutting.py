@@ -361,6 +361,19 @@ def join_parts(movie, root, progress, cancelled, preview):
     return joined
 
 
+def both_sides(path):
+    """音がモノラルなら、左右に同じ大きさで置くフィルターを返す。
+
+    ffmpeg に任せて 2 チャンネルにすると、音が約 3 dB 小さくなる。"""
+    try:
+        result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return ""  # 遅い保存先。音が小さくなるだけなので、書き出しは続ける
+    # 題名や説明にも「Audio:」や「mono」と書けるので、音の流れを表す行だけを読む
+    sound = re.search(r"^\s*Stream #\d+:\d+[^\n]*?: Audio: ([^\n]*)", result.stderr.decode(errors="replace"), re.M)
+    return ",pan=stereo|c0=c0|c1=c0" if sound and re.search(r"Hz, (?:mono|1 channels)\b", sound[1]) else ""
+
+
 def render(movie, destination, progress=lambda text: None, cancelled=lambda: False, preview=False):
     if not movie.clips:
         raise ValueError("素材を追加してください。")
@@ -400,7 +413,7 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                           "format=yuva420p[text];[base][text]overlay=0:0")
             graph += "[v];"
             if c.audio and not c.still:
-                graph += f"[0:a:0]asetpts=PTS-STARTPTS,atempo={c.speed},volume={c.volume/100},apad[a]"
+                graph += f"[0:a:0]asetpts=PTS-STARTPTS,atempo={c.speed},volume={c.volume/100}{both_sides(c.path)},apad[a]"
             else:
                 graph += "anullsrc=r=48000:cl=stereo[a]"
             part = f"part{i}.mkv"
@@ -420,7 +433,7 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                 args = ["-i", str(joined)]
         if movie.music:
             args += ["-stream_loop", "-1", "-i", str(Path(movie.music).resolve(strict=True)),
-                     "-filter_complex", f"[1:a]volume={movie.level/100}[bg];[0:a][bg]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mix]",
+                     "-filter_complex", f"[1:a]volume={movie.level/100}{both_sides(movie.music)}[bg];[0:a][bg]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mix]",
                      "-map", "0:v", "-map", "[mix]"]
         def write(tmp):
             run_ffmpeg(args + ["-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", tmp], cancelled)

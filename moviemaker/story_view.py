@@ -18,7 +18,8 @@ from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
 from .video_model_store import format_size
-from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, direction, duration,
+from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
+                    duration,
                     finished_movie, joined_revision, produce, scene_limit, shared_design, silent_scenes, visual_path,
                     write_plan)
 
@@ -198,7 +199,7 @@ class StoryView(QDialog):
             option.setChecked(True)
             sound.addWidget(option)
         sound.addStretch()
-        self.play = btn(sound, "完成版を再生", lambda: self.play_video(self.output))
+        self.play = btn(sound, "完成版を再生", self.play_finished)
         self.edit = btn(sound, "動画編集で開く", self.edit_movie)
         self.play.setEnabled(False)
         self.edit.setEnabled(False)
@@ -1068,6 +1069,28 @@ class StoryView(QDialog):
         if column == 0:
             self.play_video(self.location(row))
 
+    def movie_content(self, story):
+        """動画に出る内容。別のフォルダーに保存しても変わらないよう、素材と資料絵の場所は絶対パスにして比べる。"""
+        def full(name):
+            return str((self.path.parent / name).resolve()) if name and self.path else name
+        return replace(content(story), reference=full(story.reference),
+                       shots=tuple(replace(shot, source=full(shot.source)) for shot in content(story).shots))
+
+    def finished_is_wanted(self):
+        """書き出したあとに内容を変えていたら、変える前の動画だと伝えて、開くかどうかを聞く。"""
+        if self.movie_content(self.snapshot()) == self.made:
+            return True
+        b = QMessageBox.StandardButton
+        return QMessageBox.question(
+            self, "変える前の動画です",
+            "書き出したあとに、脚本や設定を変えています。\nこの動画に、変えた内容は入っていません。\n\n"
+            "変えた内容の動画は「全場面を書き出す」で作れます。変える前の動画を開きますか？",
+            b.Yes | b.No, b.No) == b.Yes
+
+    def play_finished(self):
+        if self.finished_is_wanted():
+            self.play_video(self.output)
+
     def play_video(self, path):
         if path and path.is_file():
             Playback(str(path), self, temporary=False).exec()
@@ -1075,6 +1098,8 @@ class StoryView(QDialog):
             self.status.setText("この場面はまだ生成されていません。")
 
     def edit_movie(self):
+        if not self.finished_is_wanted():
+            return
         from .studio import Studio
         dialog = Studio(self.parent()._settings, self)
         try:
@@ -1233,8 +1258,9 @@ class StoryView(QDialog):
                 self.status.setText("修正案を反映しました。「この場面を生成」で確認できます。")
         self.run(lambda job: write_plan(brief, shot.seconds, job.check, job.message.emit, count=1), finish)
 
-    def set_output(self, path):
+    def set_output(self, path, story=None):
         self.output = path
+        self.made = self.movie_content(story or self.snapshot()) if path else None  # 動画を作ったときの内容
         self.play.setEnabled(bool(path))
         self.edit.setEnabled(bool(path))
 
@@ -1248,7 +1274,7 @@ class StoryView(QDialog):
         story, folder = self.snapshot(), self.path.parent
         def finish(path):
             if not single:
-                self.set_output(path)
+                self.set_output(path, story)
             silent = "、".join(map(str, silent_scenes(story, folder))) if not single else ""
             note = f"場面 {silent} の台詞は読み上げられないため、無音です。" if silent else ""
             self.status.setText(f"書き出しました。{note}顔・衣装・動作をご確認ください。  {path}")
