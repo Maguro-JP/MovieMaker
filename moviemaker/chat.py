@@ -551,18 +551,23 @@ def story_command(s, raw):
     if t in ("試写","再生") and getattr(s,"last_idle",None):
         s.play_video(s.last_idle)
         return "待機候補を再生しました。"
-    if (t.startswith(("待機","表情")) or s.only_idle) and not getattr(s,"last_idle",None):
+    scene = re.search("場面|字幕|台詞|カット",t)
+    script = t in ("脚本を作る","絵コンテを作る")
+    if (t.startswith(("待機","表情")) or s.only_idle and not scene and not script) and not getattr(s,"last_idle",None):
         s.brief.setPlainText(raw)
         s.portrait(from_chat=True)
-        return s.status.text()
-    if getattr(s,"last_idle",None) and not re.search("場面|字幕|台詞|カット",t):
+        return s.status.plain()
+    if getattr(s,"last_idle",None) and not scene:
         path = Path(s.last_idle)
         ref = s.reference
         try:
             digest = sha256(Path(ref).read_bytes()).hexdigest()
         except OSError:
-            raise ValueError(f"この動画の資料絵を開けないため、別案を作れません: {ref}\n"
-                             "「資料絵を選ぶ」で元の絵を選び直してから、もう一度送信してください。") from None
+            why = f"この動画の資料絵を開けないため、別案を作れません: {ref}\n"
+            if s.only_idle and s.isVisible():
+                s.brief.setPlainText(raw)  # 選び直したあと、この頼みのまま続ける
+                raise ValueError(why+"「資料絵を選ぶ」で元の絵を選び直すと、続きを作れます。") from None
+            raise ValueError(why+f"「{s.picture_button()}」で元の絵を選び直してから、もう一度送信してください。") from None
         plan = MotionPlan.load(path.with_suffix(".motion.json"),digest)
         if t in ("設定","今の設定"):
             return describe(plan)
@@ -578,11 +583,12 @@ def story_command(s, raw):
                   lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref)))
             return "別案を生成中  "+label
         if s.setup_offered(lambda:s.tell_chat(make()),from_chat=True):
-            return s.status.text()
+            return s.status.plain()
         return make()
-    if t in ("脚本を作る","絵コンテを作る"):
+    if script:
+        s.show_story()
         s.plan()
-        return s.status.text()
+        return s.status.plain()
     shots = list(s.snapshot().shots)
     if t.startswith("場面追加"):
         shots.append(Shot(raw.split("場面追加",1)[1].strip(" ：:")))
@@ -590,6 +596,8 @@ def story_command(s, raw):
     else:
         row = int(match(r"(\d+)(?:番|場面|カット)",t) or s.table.currentRow()+1)-1
         if not 0 <= row < len(shots):
+            if not shots:
+                raise ValueError("場面がまだありません。「場面追加 海辺を歩く」のように送信すると、場面を作れます。")
             raise ValueError("場面を選択するか「場面追加 海辺を歩く」と送信してください。")
         shot = shots[row]
         changes = {}
@@ -612,4 +620,8 @@ def story_command(s, raw):
         raise ValueError("場面の内容を入力してください。上限は30場面です。")
     s.set_rows(tuple(shots),row,refresh=False)
     s.set_output(None)
-    return f"{row+1}場面目を更新しました。"
+    done = f"{row+1}場面目を更新しました。"
+    if s.only_idle:
+        s.show_story()
+        s.status.setText(done+"続けて送るときは「チャット」を押してください。")
+    return done

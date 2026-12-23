@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+    from PySide6.QtCore import QPoint, QPointF, QRect, QSettings, Qt
     from PySide6.QtGui import QFontMetrics, QPixmap, QShortcut
     from PySide6.QtMultimedia import QMediaPlayer
     from PySide6.QtTest import QTest
@@ -235,6 +235,10 @@ class FirstTimeEditingTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        # 開いたときの幅と名前の長さは、画面の広さで変わる。動かす PC の画面に頼らず、広い画面で測る
+        screen = patch("moviemaker.getting_started.available_area", return_value=QRect(0, 0, 1920, 1040))
+        screen.start()
+        self.addCleanup(screen.stop)
         self.d = Studio(QSettings(str(self.root / "ease.ini"), QSettings.Format.IniFormat), None)
         self.addCleanup(self.d.deleteLater)
         self.d.resize(1280, 800)

@@ -164,7 +164,10 @@ class Studio(QDialog):
         self.narrow = False
         self.setWindowTitle("動画編集  |  MovieMaker")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
-        self.resize(1130, 770)
+        # 画面より大きいと、下の書き出すボタンが画面の外に出る
+        from .getting_started import FRAME_HEIGHT, available_area
+        area = available_area(self)
+        self.resize(min(1130, area.width()), min(770, area.height() - FRAME_HEIGHT))
         self.setAcceptDrops(True)
         root = QVBoxLayout(self)
         self.workspace = QWidget()

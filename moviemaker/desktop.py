@@ -1631,7 +1631,8 @@ class Editor(QMainWindow):
             try:
                 self.conversation.post(story_command(dialog,raw))
                 def open_chat():
-                    dialog.open_chat()
+                    if dialog.only_idle:  # 場面を足して短編の画面になったときは、チャットの窓を重ねない
+                        dialog.open_chat()
                     # AI の準備を聞く窓は、先に開いている。チャットの後ろに隠れると、答えられない。
                     for box in dialog.findChildren(QMessageBox):
                         if box.isVisible():
