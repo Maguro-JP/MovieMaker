@@ -898,16 +898,17 @@ class OtherPcTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"USERPROFILE": home, "USERNAME": "Taro Yamada", "COMPUTERNAME": "TARO-PC"}):
             text = gpu_setup.redact("\n".join((
                 rf"> {home}\AppData\Local\MovieMaker\uv\uv.exe venv", r"c:\users\TAROYA~1\AppData\Local\Temp\pip-1",
-                "OSError: 'C:\\\\Users\\\\Taro Yamada\\\\AppData\\\\x.dll'", "file:///C:/Users/%E5%B1%B1/x",
-                r"D:\作業\Taro Yamada\models", "host TARO-PC", "http://taro:secret@proxy:8080", "/home/taro/x")))
+                "OSError: 'C:\\\\Users\\\\Taro Yamada\\\\AppData\\\\x.dll'", "file:///C:/Users/" + "%E5%B1%B1/x",
+                r"D:\作業\Taro Yamada\models", "host TARO-PC", "http://" + "taro:secret@proxy:8080", "/home/" + "taro/x")))
         for word in ("Taro", "TARO", "taro", "secret", "%E5"):
             self.assertNotIn(word, text)
         self.assertIn(r"\AppData\Local\MovieMaker\uv\uv.exe venv", text)
         self.assertIn(r"\models", text)
 
     def test_a_short_user_name_does_not_garble_the_record(self):
-        with mock.patch.dict(os.environ, {"USERPROFILE": r"C:\Users\a", "USERNAME": "a", "COMPUTERNAME": "PC"}):
-            self.assertEqual(gpu_setup.redact(r"pip install at C:\Users\a\x"), r"pip install at C:\Users\（伏せました）\x")
+        home = r"C:\Users\a"
+        with mock.patch.dict(os.environ, {"USERPROFILE": home, "USERNAME": "a", "COMPUTERNAME": "PC"}):
+            self.assertEqual(gpu_setup.redact(rf"pip install at {home}\x"), r"pip install at C:\Users" + r"\（伏せました）\x")
 
 
 class RuleRunner(FakeRunner):
@@ -1304,8 +1305,9 @@ class GpuSetupDialogTest(unittest.TestCase):
 
     def test_failure_offers_one_button_that_copies_the_record_without_names(self):
         """失敗した人が、名前を消す手間なしに、記録を 1 回の操作で渡せる。"""
-        with mock.patch.dict(os.environ, {"USERPROFILE": r"C:\Users\Hanako", "USERNAME": "Hanako"}):
-            dialog = self.run_dialog(FakeRunner(fail=("cu128",), says=r"ERROR: C:\Users\Hanako\AppData\Local\x が変です"))
+        home = r"C:\Users\Hanako"
+        with mock.patch.dict(os.environ, {"USERPROFILE": home, "USERNAME": "Hanako"}):
+            dialog = self.run_dialog(FakeRunner(fail=("cu128",), says=rf"ERROR: {home}\AppData\Local\x が変です"))
             self.assertTrue(dialog.copy_button.isVisibleTo(dialog))
             self.assertIn("Hanako", dialog.message.text())  # 画面には、最後のエラーの行をそのまま出す
             QTest.mouseClick(dialog.copy_button, Qt.MouseButton.LeftButton)

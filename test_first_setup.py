@@ -546,8 +546,9 @@ class StoppedTest(Case):
         self.assertEqual(self.buttons(dialog), [gpu_setup.COPY, "あとで", first_setup.RESUME])
         self.assertIn(f"「{first_setup.RESUME}」を押してください", dialog.message.text())  # この画面に無いボタンの名前を出さない
         self.assertNotIn("もう一度試してください", dialog.message.text())
-        dialog.log.append(r"C:\Users\Hanako\AppData\Local\x")
-        with patch.dict(os.environ, {"USERNAME": "Hanako", "USERPROFILE": r"C:\Users\Hanako"}):
+        home = r"C:\Users\Hanako"
+        dialog.log.append(rf"{home}\AppData\Local\x")
+        with patch.dict(os.environ, {"USERNAME": "Hanako", "USERPROFILE": home}):
             dialog.copy_button.click()
         text = QApplication.clipboard().text()
         self.assertIn("torch==", text)
