@@ -543,7 +543,7 @@ WRITTEN_TIME = ["-copyts"]
 
 def begins_at(header):
     """ffmpeg の出した説明 header から、ファイルの始まりの時刻（音と映像の早いほう、秒）を返す。"""
-    found = re.search(r"Duration:[^\n]*?start: (-?[\d.]+)", header)
+    found = re.search(r"^\s*Duration:[^\n]*?start: (-?[\d.]+)", header, re.M)  # 題名にも同じ字を書ける
     return float(found[1]) if found else 0
 
 

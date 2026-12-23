@@ -256,6 +256,11 @@ class CuttingTest(unittest.TestCase):
                     self.assertAlmostEqual(frames[0], right, delta=8)
                     self.assertGreater(frames[12], frames[0] + 4)  # 始めが止まった絵にならない
 
+    def test_a_title_is_not_read_as_the_beginning(self):
+        from moviemaker.cutting import begins_at
+        header = "    title           : Duration: 1 start: 5\n  Duration: 00:00:10.00, start: 1.400000, bitrate: 9 kb/s\n"
+        self.assertEqual(begins_at(header), 1.4)
+
     def test_a_clip_after_its_sound_ended_is_not_read_to_the_end(self):
         # 使わない音を待つと、音が先に終わる長い動画を最後まで読み、何十秒も止まる。
         from moviemaker import cutting
