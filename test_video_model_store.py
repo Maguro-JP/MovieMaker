@@ -1,5 +1,5 @@
 """End-to-end cache installation with tiny streams; never downloads production models."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import io
@@ -625,14 +625,28 @@ class PartialResumeTest(unittest.TestCase):
         self.assertInstalled()
 
     def test_a_partial_that_another_window_finishes_while_it_is_opened_is_used(self):
-        def other(fd):
+        def finished(*_):
             self.target.write_bytes(self.fixture)
             self.part.unlink()
             return True
-        with patch.object(m, "_lock_partial", side_effect=other):
-            self.assertEqual(self.download(), "verified")
-        self.start.assert_not_called()
-        self.assertInstalled()
+        busy = m._busy_elsewhere
+
+        def closed(part):
+            finished()
+            return busy(part)
+        # 相手が印を持っていて、こちらが閉じたあとに完成させる（どの OS でも起きる）
+        cases = {"閉じたあと": (patch.object(m, "_lock_partial", return_value=False),
+                             patch.object(m, "_busy_elsewhere", side_effect=closed))}
+        if os.name != "nt":  # Windows は、開いているファイルの名前を外せないので、この順番にならない
+            cases["開いている間"] = (patch.object(m, "_lock_partial", side_effect=finished),)
+        for moment, changes in cases.items():
+            with self.subTest(moment), ExitStack() as stack:
+                self.target.unlink(missing_ok=True)
+                for change in changes:
+                    stack.enter_context(change)
+                self.assertEqual(self.download(), "verified")
+                self.start.assert_not_called()
+                self.assertInstalled()
 
     def test_a_partial_that_disappears_is_still_an_error(self):
         def gone(source, destination):
