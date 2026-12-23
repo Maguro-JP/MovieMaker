@@ -357,6 +357,11 @@ def run_ffmpeg(args, cancelled):
                 raise ValueError(text or "変換に失敗しました。")
 
 
+# 映像だけを読むと、音が先に始まる .ts や .mpg で、ffmpeg が時刻の始まりを映像に合わせ直し、書き出しと違うコマになる。
+# 捨てる出力で音も読み、書き出しと同じ時刻にする。
+WITH_SOUND = ["-map", "0:v:0", "-map", "0:a:0?", "-frames:v", "1", "-frames:a", "1", "-f", "null", "-"]
+
+
 def same_motion(movie, row, progress, cancelled):
     """row 番目（0 から）の終わりと次のクリップの始まりに、重なる動きがあるか。AI も GPU も使わない。"""
     a, b = movie.clips[row:row+2]
@@ -371,7 +376,7 @@ def same_motion(movie, row, progress, cancelled):
             args, timing, _ = reading(clip, max(clip.start/1000, first), movie.fps)
             run_ffmpeg([*args,"-i",clip.path,
                         "-vf",f"{timing},{clip.filters()},scale=48:32:flags=area,format=gray",
-                        "-frames:v",str(limit),"-f","rawvideo",str(out)],cancelled)
+                        "-frames:v",str(limit),"-f","rawvideo",str(out),*WITH_SOUND],cancelled)
             data = out.read_bytes()
             return [data[j:j+1536] for j in range(0,len(data),1536)]
         return bool(overlap_frames(sample(a,True),sample(b,False)))
@@ -408,7 +413,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
                     f"scale={fit}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
                     "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
             pattern = str(Path(tmp)/("prev%d.png" if tail else "next%d.png"))
-            run_ffmpeg(args+["-i",clip.path,"-vf",filt,"-frames:v",str(n),pattern],cancelled)
+            run_ffmpeg(args+["-i",clip.path,"-vf",filt,"-frames:v",str(n),pattern,*WITH_SOUND],cancelled)
             paths = [pattern%i for i in range(1,n+1)]
             if not all(Path(p).is_file() for p in paths):
                 raise ValueError("区間の端を読み込めません。開始・終了位置を調整してください。")
@@ -546,7 +551,7 @@ def reading_point(path, start):
     while at > 0:
         try:
             result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-noaccurate_seek", "-ss", f"{at:.6f}", "-i", str(path),
-                                     "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-"],
+                                     "-map", "0:v:0", "-map", "0:a:0?", "-vf", "showinfo", "-frames:v", "1", "-frames:a", "1", "-f", "null", "-"],
                                     capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
             return at  # 遅い保存先。書き出しは続ける

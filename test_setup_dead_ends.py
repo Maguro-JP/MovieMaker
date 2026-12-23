@@ -704,9 +704,21 @@ class IdleWindowTest(Case):
         self.assertEqual(len(view.snapshot().shots), 1)
         view.open_chat()
         self.assertTrue(view.chat_window.isWindow() and view.chat_window.isVisible())
+        self.assertTrue(view.geometry().contains(view.chat_window.geometry().center()))  # 画面の端ではなく、短編の画面の上に出る
         self.question.return_value = QMessageBox.StandardButton.Discard
         view.reject()
         self.question.assert_called_once()  # 足した場面は、確かめずに捨てない
+
+    def test_the_status_follows_the_last_scene_asked(self):
+        view = StoryView(self.window)
+        self.addCleanup(view.deleteLater)
+        view.only_idle = True
+        view.show()
+        chat.story_command(view, "場面追加 朝のあいさつ")
+        self.assertIn("「チャット」を押して", view.status.text())
+        chat.story_command(view, "場面追加 夜")
+        self.assertIn("2場面目を更新しました。", view.status.text())
+        self.assertNotIn("「チャット」を押して", view.status.text())
 
     def test_the_eyes_are_kept_for_the_next_try(self):
         view = StoryView(self.window)

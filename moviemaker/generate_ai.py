@@ -468,6 +468,7 @@ _KANA_NAMES = {
 _SUNFLOWER = re.compile(r"(?<![一-鿿])(?:ひまわり|ヒマワリ|向日葵)")
 # ひらがなやカタカナのままだと、花が訳に出ない。「嫌なのはなぜ」「好きなのはなに」のような並びは、花ではないので直さない。
 _RAPESEED = re.compile(r"(?:^|(?<=[、。，,\s])|(?<=[のとやい]))なのはな(?=畑|ばたけ|[がとのをやはも]|に(?!か)|[、。，,\s]|$)|ナノハナ")
+_ROSE = re.compile("バラ|ばら|薔薇|[昇登起]|上[がるっ]|のぼ|あが")
 # 動詞や助詞の並びにも同じ字が出る語（家にかえる、写真をとりに、人がいるか、目の下のくま）。前後の字を狭く見る。
 _KANA_SHORT = {"くま": "熊", "りす": "リス", "ぞう": "象", "かめ": "亀", "とり": "鳥", "ぶた": "豚",
                "うし": "牛", "うま": "馬", "とら": "虎", "ちょう": "蝶", "ふね": "船", "おに": "鬼"}
@@ -621,7 +622,10 @@ _SHAKE_HAND = re.compile(r"\b(?P<verb>shakes?|shaking|shook)(?=(?: \w+)? hands?\
 _WAVE_FORMS = {"shake": "wave", "shakes": "waves", "shaking": "waving", "shook": "waved"}
 _ANIME_STYLE = re.compile(r"\b(?:animat(?:ed|ing|ion)|cartoon)(?:(?P<space>[ -])style\b)|\banimated\b", re.IGNORECASE)
 _TWO = ("二人", "ふたり", "2人", "２人")
-_THE_TWO = re.compile(r"^(?:The two|Both) of (?:us|them|you)\b|^The two(?= (?:who|that|we|at|in|on)\b)|^Two(?= [a-z]+ing\b)")
+_THE_TWO = re.compile(r"^(?:The two|Both) of (?:us|them|you)\b|^The two(?= (?:who|that|we|at|in|on)\b)")
+_TWO_DOING = re.compile(r"^Two(?= [a-z]+ing\b)")
+# 「笑う二人」は動きの語のすぐあとに「二人」が来る。「笑う女の子二人」の Two smiling girls は、直さなくても正しい。
+_DOING_TWO = re.compile(r"[うくぐすつぬぶむるただ](?:二人|ふたり|2人|２人)$")
 _THEY = re.compile(r"^(?:We|They)(?P<verb>'re|'ve|'ll)?(?= )")
 _THEY_FORMS = {None: "", "'re": " are", "'ve": " have", "'ll": ""}
 
@@ -641,6 +645,8 @@ def picture_words(source, translated):
         translated = re.sub(r"\bof anime style\b", "in anime style", re.sub(r"\b([Aa]) (?=anime\b)", r"\1n ", translated), flags=re.IGNORECASE)
     if source.endswith(_TWO):
         translated = _THE_TWO.sub("Two people", translated)
+        if _DOING_TWO.search(source):
+            translated = _TWO_DOING.sub("Two people", translated)
         if not _WRITTEN_PRONOUN.search(source) and not re.search(r"\b(?:two|couple|both|pair)\b", translated, re.IGNORECASE):
             translated = _THEY.sub(lambda match: "Two people" + _THEY_FORMS[match["verb"]], translated)
     return translated
@@ -754,7 +760,10 @@ def translate(text):
 
         置き換える花は、原文に無い物を選ぶ。どちらもあるときは、置き換えずに訳す。
         """
-        flower, english = next((pair for pair in (("チューリップ", "tulip"), ("バラ", "rose")) if pair[0] not in prepared), ("菜の花", None))
+        flower, english = "チューリップ", "tulip"
+        if flower in prepared:
+            # rose は「昇った」の訳でもある。バラや、上へ動く物が原文にあるときは、見分けられないので置き換えない
+            flower, english = ("菜の花", None) if _ROSE.search(prepared) else ("バラ", "rose")
         prepared = prepared.replace("菜の花", flower)
         text = sunflower(prepared) if "太陽花" in prepared else decode(prepared)[1]
         if not english:

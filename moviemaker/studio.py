@@ -883,7 +883,13 @@ class Studio(QDialog):
             QMessageBox.warning(self, "素材を追加できません", str(exc))
             return
         if failed:
-            lines = [f"「{Path(path).name}」  {reason}" for path, reason in failed[:8]]
+            # 同じ理由の物をまとめ、場所を省く。1 件ずつ並べると、低い画面で「OK」が外に出る
+            reasons = {}
+            for path, reason in failed[:8]:
+                name = Path(path).name
+                name = name if len(name) <= 40 else f"{name[:24]}…{name[-12:]}"
+                reasons.setdefault(reason.replace(str(path), "").strip(" :：\n"), []).append(f"「{name}」")
+            lines = ["\n".join([*names, reason]) for reason, names in reasons.items()]
             if len(failed) > 8:
                 lines.append(f"ほか {len(failed) - 8} 件")
             if clips:

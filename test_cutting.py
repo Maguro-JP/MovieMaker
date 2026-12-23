@@ -217,6 +217,29 @@ class CuttingTest(unittest.TestCase):
         self.assertEqual(len(d.movie.clips), 1)
         self.assertNotIn("追加しました", warning.call_args.args[2])
 
+    def test_many_broken_files_fit_a_low_screen(self):
+        dialog = self.studio()
+        paths = []
+        for number in range(12):
+            paths.append(self.root / f"MovieMaker_20261224_1020{number:02d}.mp4")
+            paths[-1].write_bytes(b"x")
+        with patch.object(QMessageBox, "warning") as warning:
+            dialog.add_paths([str(path) for path in paths])
+        text = warning.call_args.args[2]
+        self.assertIn(paths[0].name, text)
+        self.assertIn("ほか 4 件", text)
+        self.assertNotIn(str(self.root), text)
+        self.assertLessEqual(len(text.splitlines()), 14)
+
+    def test_a_ts_is_read_at_the_same_time_with_and_without_sound(self):
+        from moviemaker.cutting import WITH_SOUND, reading, run_ffmpeg
+        clip = self.make("放送.ts", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=6,geq=lum='16+T*30':cb=128:cr=128",
+                         "-f", "lavfi", "-i", "sine=d=6", "-c:v", "libx264", "-g", "30", "-c:a", "aac")
+        args, timing, _ = reading(clip, 4.1, 16)
+        out = self.root / "edge.gray"
+        run_ffmpeg([*args, "-i", clip.path, "-vf", timing + ",format=gray", "-frames:v", "1", "-f", "rawvideo", str(out), *WITH_SOUND], lambda: False)
+        self.assertAlmostEqual(out.read_bytes()[0], (30 * 4.1) * 255 / 219, delta=8)
+
     def test_an_flv_keeps_its_beginning(self):
         # 2 秒ごとにキーフレームがある flv。先頭から読むのに「-ss 0」を渡すと、次のキーフレームまで飛ぶ。
         clip = self.make("配信.flv", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=5,geq=lum='16+T*40':cb=128:cr=128",

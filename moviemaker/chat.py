@@ -38,17 +38,17 @@ class Conversation(QObject):
         self.settings.setValue("chat/messages",json.dumps(self.entries,ensure_ascii=False))
         self.changed.emit()
 
-    def ask(self, context, studio=None):
-        """最後の文を相談のモデルに渡す。studio は、動画の直しの頼みとして読ませる編集画面。"""
+    def ask(self, context, studio=None, editing=False):
+        """最後の文を相談のモデルに渡す。studio は、動画の直しの頼みとして読ませる編集画面。editing は、動画編集の画面からの相談か。"""
         if self.process.state()!=QProcess.NotRunning:
             raise ValueError("前の応答を待つか停止してください。")
         python = ai_python()
         self.asked = self.entries[-1]["content"]
         self.pending = (studio,studio.movie,studio.timeline.currentColumn()) if studio else None
         self.stopped = False
-        history = [dict(role=m["role"],content=m["content"][:600]) for m in self.entries[-12:]]
-        if studio or re.search("この|今の|いまの|現在|何秒",self.asked):
-            # 開いている動画に触れない相談には付けない。「新しい動画」などの語や数字が、答えに混ざるため
+        history = [dict(role=m["role"],content=m["content"][:600]) for m in chat_guide.worth_reading(self.entries)[-12:]]
+        if studio or editing or re.search("この|今の|いまの|現在|何秒",self.asked):
+            # 動画編集のほかの画面では、開いている動画に触れない相談に付けない。「新しい動画」などの語や数字が、答えに混ざるため
             history[-1]["content"] = context+"\n"+history[-1]["content"]
         if studio:
             history = {"messages":history}
@@ -258,7 +258,10 @@ class Chat(QWidget):
     def _answer(self, text, consult, keep=True):
         try:
             if consult:
-                self.session.ask(self.context())
+                if self.screen==chat_guide.STUDIO:
+                    self.session.ask(self.context(),editing=True)
+                else:
+                    self.session.ask(self.context())
             else:
                 self.session.post(self.handler(text))
         except (ValueError,RuntimeError,OSError) as exc:
@@ -658,6 +661,7 @@ def story_command(s, raw):
     s.set_rows(tuple(shots),row,refresh=False)
     s.set_output(None)
     done = f"{row+1}場面目を更新しました。"
+    s.status.setText(done)
     if s.only_idle:
         s.show_story()
         s.status.setText(done+"続けて送るときは「チャット」を押してください。")

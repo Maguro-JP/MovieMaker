@@ -953,6 +953,30 @@ class GuideTests(unittest.TestCase):
             ask.assert_not_called()
             offered.assert_not_called()
 
+    def test_help_on_other_screens_names_only_their_buttons(self):
+        for screen in ("studio","story"):
+            for text in ("書き出しが遅い","作成が終わらない","顔が崩れる"):
+                with self.subTest(screen=screen,text=text):
+                    panel = self.panel(screen)
+                    self.assertTrue(panel.submit(text,True))
+                    said = panel.session.entries[-1]["content"]
+                    self.assertNotIn("動画作成を停止",said)
+                    self.assertFalse("「別案」" in said and "最初の画面" not in said.split("「別案」")[0])
+
+    def test_the_model_does_not_read_the_fixed_answers(self):
+        from moviemaker import chat_guide
+        said = [dict(role="user",content="字幕の入れ方"),dict(role="assistant",content="相談（編集なし）  "+chat_guide.answer("字幕の入れ方")),
+                dict(role="user",content="海の案を考えて"),dict(role="assistant",content="相談（編集なし）  "+chat_guide.lead("海")+"朝の海です。"),
+                dict(role="user",content="ほかには?")]
+        self.assertEqual([m["content"] for m in chat_guide.worth_reading(said)],["海の案を考えて","相談（編集なし）  朝の海です。","ほかには?"])
+
+    def test_a_question_in_the_editor_comes_with_the_movie(self):
+        from moviemaker.chat import Conversation
+        for screen,told in (("studio",dict(editing=True)),("main",{})):
+            with self.subTest(screen), patch.object(Conversation,"ask") as ask, patch("moviemaker.chat.Chat._setup_offered",return_value=False):
+                self.panel(screen).submit("明るさはいくつ?",True)
+                ask.assert_called_once_with("新しい動画",**told)
+
     def test_unlisted_questions_about_the_use_come_with_where_to_look(self):
         """一覧に無い使い方の質問はモデルが答えるので、正しい案内の場所を、答えの前に付ける。"""
         for text in ("Macでも使える?","会員登録は必要?","緑の背景を抜ける?","作成ボタンを押しても反応しない","フェードアウトのやり方","AIの準備って何?",

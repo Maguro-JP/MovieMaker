@@ -297,7 +297,12 @@ class PictureWordingTest(_FakeTranslator):
              "カフェで話す二人。": "We'll talk at the cafe.", "砂浜で遊ぶ二人。": "They play on the beach.", "笑う二人。": "They're laughing.",
              "カフェで話す2人。": "The two we talk to at the cafe.", "カフェの二人。": "The two at the cafe.",
              "音楽を聴く二人。": "Two listening to music.", "恋する二人。": "We are two lovers.", "カフェで話す。": "We'll talk at the cafe.",
-             "Weと歌う二人。": "We sing."}
+             "Weと歌う二人。": "We sing.",
+             "笑う女の子二人。": "Two smiling girls.", "眠る猫二人。": "Two sleeping cats.",
+             "チューリップとバラの上に月が昇った。": "The moon rose on the tulips and roses.",
+             "チューリップと菜の花の上に月が昇った。": "The moon has risen on the tulips and flowers.",
+             "チューリップとバラと白い薔薇。": "Tulips, roses and white roses.",
+             "チューリップと菜の花と白い薔薇。": "Tulips, flowers and white roses."}
     EXTRA = "風調畑ひまわりなのはナノハ"
 
     def expect(self, *cases):
@@ -337,6 +342,13 @@ class PictureWordingTest(_FakeTranslator):
 
     def test_two_people_are_not_added_twice_or_without_being_asked(self):
         self.expect(("恋する二人", "two lovers"), ("カフェで話す", "talk at the cafe"), ("二人が踊る", "They dance"), ("Weと歌う二人", "We sing"))
+
+    def test_two_of_something_else_stay_as_they_are(self):
+        self.expect(("笑う女の子二人", "Two smiling girls"), ("眠る猫二人", "Two sleeping cats"))
+
+    def test_a_moon_that_rose_and_asked_roses_are_not_rapeseed(self):
+        self.expect(("チューリップと菜の花の上に月が昇った", "The moon has risen on the tulips and flowers"),
+                    ("チューリップと菜の花と白い薔薇", "Tulips, flowers and white roses"))
 
     def test_rapeseed_flowers_are_not_vegetables(self):
         self.expect(("青い空と菜の花畑", "The blue sky and the rapeseed flower field"), ("菜の花が咲いている", "The rapeseed flowers are in bloom"),
