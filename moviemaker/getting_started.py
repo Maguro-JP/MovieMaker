@@ -41,6 +41,8 @@ CPU_MODEL_NOTE = ("この PC の AI 用の環境は CPU 用です。動画モデ
 # NVIDIA の GPU はあるのに使えなかった PC で、CPU_MODEL_NOTE の代わりに出す文
 GPU_UNUSED_NOTE = ("この PC の AI 用の環境は CPU 用なので、動画モデルは使えません（「AI 作画 / SD-Turbo」は使えます）。"
                    "NVIDIA の GPU を使えなかった理由は、上の「AI の準備」に出ています。")
+# 残した理由は前の準備のときの GPU の物なので、GPU を替えた人には、やり直せば使えることを伝える
+GPU_CHANGED = "GPU を替えたときは、「AI の準備」をやり直してください。"
 SETUP_LATER = ("AI の準備がまだのため、作成していません。"
                "ヘルプメニューの「はじめに・使い方…」から、いつでも準備を始められます。")
 # ヘルプメニューの無い画面（短編、動画編集）で、SETUP_LATER の代わりに出す文
@@ -92,9 +94,7 @@ def _cpu_note():
     if not cause:
         return CPU_NOTE
     text = CPU_CAN + "".join(fallback_text(cause))
-    if cause == "gpu_model":  # 理由は前の準備のときの物なので、GPU を替えた人には、やり直せば使えることを伝える
-        text += "GPU を替えたときは、「AI の準備」をやり直してください。"
-    return text
+    return text + GPU_CHANGED if cause == "gpu_model" else text
 
 
 def ai_state():
@@ -176,10 +176,13 @@ def video_model_blocked():
     from . import video_preflight
     kind = ai_state()[0]
     cause = video_preflight.known_blocked() if kind == "cpu" or needs_setup() else ""
-    if not cause and kind == "cpu":
+    kept = not cause and kind == "cpu"
+    if kept:
         cause = gpu_unused_cause()
     if cause:
         reason, action = gpu_advice(cause)
+        if kept and cause == "gpu_model":
+            action += GPU_CHANGED.replace("「AI の準備」", "「はじめに・使い方…」から「AI の準備」")
         return f"{reason}そのため、選んだ動画モデルは使えません。{action}"
     if kind == "cpu":
         return ("この PC の AI 用の環境は CPU 用のため、選んだ動画モデルは使えません（NVIDIA の GPU が要ります）。"

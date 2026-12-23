@@ -423,6 +423,12 @@ class AiEnvironmentTest(unittest.TestCase):
                 self.assertEqual(view.gpu_status.text(), detail)
                 self.assertIn(getting_started.GPU_UNUSED_NOTE, view.model_status.text())
                 self.assertNotIn(getting_started.CPU_MODEL_NOTE, view.model_status.text())
+        # 残した理由は、前に準備したときの GPU の物。替えた人が、断りの文だけを見ても、やり直せばよいと分かる
+        (env / gpu_setup.GPU_UNUSED).write_text("gpu_model", encoding="utf-8")
+        with mock.patch.object(video_preflight, "known_blocked", return_value=""):
+            self.assertIn("GPU を替えたときは、「はじめに・使い方…」から「AI の準備」をやり直してください。", getting_started.video_model_blocked())
+        with mock.patch.object(video_preflight, "known_blocked", return_value="gpu_model"):  # いまの GPU が使えない
+            self.assertNotIn("やり直して", getting_started.video_model_blocked())
         # GPU 用の環境ができたら、CPU 用に残った理由は使わない
         self.env("gpu-1.4")
         self.assertEqual(getting_started.ai_state(), ("gpu", "準備済みです（GPU 用）。"))
