@@ -31,6 +31,9 @@ class NativeVideo(unittest.TestCase):
             if name not in ("scheduler","tokenizer"):
                 # 空（0 バイト）の重みは登録で断るので、中身のあるファイルを置く
                 (self.root/name/WEIGHTS[name]).write_bytes(b"x")
+        # 語彙と設定の無いフォルダーは登録で断るので、置いておく
+        (self.root/"tokenizer/spiece.model").write_bytes(b"x")
+        (self.root/"scheduler/scheduler_config.json").write_text("{}")
 
     def model(self,pipeline,transformer,channels):
         (self.root/"model_index.json").write_text(json.dumps(dict(_class_name=pipeline)))

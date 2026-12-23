@@ -161,6 +161,25 @@ def _missing_text(component, name):
     return f"{name} の重み {name}/{single.name} がありません。{other}{_RESELECT}"
 
 
+def _unready_part_text(root):
+    """tokenizer の語彙か、scheduler の設定が無いか空のときの、断る文。読み込みに進めるときは空。
+
+    どちらもフォルダーだけがあると登録でき、作成のたびに、モデルの読み込みで英語のエラーになる。
+    語彙は、決まった名前のほかの置き方（版の付いた名前など）も読み込めるので、語彙らしいファイルが 1 つでもあれば断らない。
+    """
+    vocabulary = [path for path in (root/"tokenizer").iterdir()
+                  if path.suffix == ".model" or path.name.startswith("vocab")
+                  or path.name.startswith("tokenizer") and path.suffix == ".json" and path.name != "tokenizer_config.json"]
+    settings = root/"scheduler"/"scheduler_config.json"
+    for text, paths in (("tokenizer の語彙のファイル（tokenizer/spiece.model か tokenizer/tokenizer.json）", vocabulary),
+                        ("scheduler の設定 scheduler/scheduler_config.json ", [settings] if settings.is_file() else [])):
+        if not paths:
+            return f"{text}がありません。{_RESELECT}"
+        if all(_empty(path) for path in paths):
+            return f"{text}が空（0 バイト）です。{_RESELECT}"
+    return ""
+
+
 def identify(folder):
     root = Path(folder)
     try:
@@ -201,6 +220,9 @@ def identify(folder):
         missing = _missing_text(root/name, name)
         if missing:
             raise ValueError(missing)
+    unready = _unready_part_text(root)
+    if unready:
+        raise ValueError(unready)
     return engine
 
 

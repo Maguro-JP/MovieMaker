@@ -25,6 +25,8 @@ class FolderTestCase(unittest.TestCase):
             (self.root / name).mkdir()
         for name, stem in STEMS.items():
             (self.root / name / f"{stem}.safetensors").write_bytes(b"x")
+        (self.root / "tokenizer/spiece.model").write_bytes(b"x")
+        (self.root / "scheduler/scheduler_config.json").write_text("{}")
         self.kind(*KINDS[0][:3])
 
     def kind(self, pipeline, transformer, channels):
@@ -313,6 +315,48 @@ class FetchedShapeTest(unittest.TestCase):
                 shard.unlink()
                 with self.assertRaisesRegex(ValueError, "text_encoder"):
                     identify(root)
+
+
+class EmptyPartTest(FolderTestCase):
+    """tokenizer と scheduler は、フォルダーがあるだけでは足りない。読み込みに要るファイルが無ければ、登録で断る。"""
+
+    VOCABULARY = "tokenizer の語彙のファイル（tokenizer/spiece.model か tokenizer/tokenizer.json）が"
+    SETTINGS = "scheduler の設定 scheduler/scheduler_config.json が"
+
+    def test_missing_or_empty_file_is_refused_with_its_name(self):
+        vocabulary, settings = self.root / "tokenizer/spiece.model", self.root / "scheduler/scheduler_config.json"
+        # 語彙でないファイルだけが残っていても、読み込めない
+        (self.root / "tokenizer/tokenizer_config.json").write_text("{}")
+        (self.root / "tokenizer/special_tokens_map.json").write_text("{}")
+        for pipeline, transformer, channels, engine in KINDS:
+            self.kind(pipeline, transformer, channels)
+            for path, text in ((vocabulary, self.VOCABULARY), (settings, self.SETTINGS)):
+                with self.subTest(engine=engine, part=path.parent.name):
+                    content = path.read_bytes()
+                    path.unlink()
+                    message = self.refused()
+                    self.assertTrue(message.startswith(text + "ありません。"), message)
+                    self.assertTellsWhatToDo(message)
+                    path.write_bytes(b"")
+                    message = self.refused()
+                    self.assertTrue(message.startswith(text + "空（0 バイト）です。"), message)
+                    self.assertTellsWhatToDo(message)
+                    path.write_bytes(content)
+                    self.assertEqual(identify(self.root), engine)
+
+    def test_either_vocabulary_file_is_enough(self):
+        (self.root / "tokenizer/spiece.model").rename(self.root / "tokenizer/tokenizer.json")
+        self.assertEqual(identify(self.root), "ltx")
+        (self.root / "tokenizer/spiece.model").write_bytes(b"")  # 使わないほうが空でも断らない
+        self.assertEqual(identify(self.root), "ltx")
+
+    def test_other_vocabulary_layouts_are_accepted(self):
+        for name in ("tokenizer.4.0.0.json", "sentencepiece.bpe.model", "vocab.json"):
+            with self.subTest(name=name):
+                (self.root / "tokenizer/spiece.model").unlink(missing_ok=True)
+                (self.root / "tokenizer" / name).write_bytes(b"x")
+                self.assertEqual(identify(self.root), "ltx")
+                (self.root / "tokenizer" / name).unlink()
 
 
 if __name__ == "__main__":

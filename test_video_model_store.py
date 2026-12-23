@@ -730,6 +730,8 @@ class LtxShards(unittest.TestCase):
         self.kind("LTXPipeline","LTXVideoTransformer3DModel")
         for c,s in (("transformer","diffusion_pytorch_model"),("text_encoder","model"),("vae","diffusion_pytorch_model")):
             (self.root/c/(s+".safetensors")).write_bytes(b"x")
+        (self.root/"tokenizer/spiece.model").write_bytes(b"x")
+        (self.root/"scheduler/scheduler_config.json").write_text("{}")
 
     def kind(self,p,t):
         (self.root/"model_index.json").write_text(json.dumps({"_class_name":p}))
