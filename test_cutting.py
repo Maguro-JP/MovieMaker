@@ -404,6 +404,22 @@ class FirstTimeEditingTest(unittest.TestCase):
         wheel(self.d.fields["brightness"])
         self.assertNotEqual(self.d.movie, before)
 
+    def test_fields_wider_than_the_tab_names_are_not_cut(self):
+        """文字の幅は PC で違う。欄がタブの名前の並びより広い PC でも、欄の右の端を横へ送った先に隠さない。"""
+        for name in ("speed", "font", "effect", "brightness"):
+            with self.subTest(name):
+                field = self.d.fields[name]
+                before = field.minimumWidth()
+                field.setMinimumWidth(330)
+                self.d.fit_names()
+                self.d.resize(1, 620)
+                for i in range(self.d.tabs.count()):
+                    self.d.tabs.setCurrentIndex(i)
+                    self.app.processEvents()
+                    page = self.d.tabs.widget(i)
+                    self.assertEqual(page.horizontalScrollBar().maximum(), 0, self.d.tabs.tabText(i))
+                field.setMinimumWidth(before)
+
     def test_the_window_shrinks_as_far_as_before_with_every_part_usable(self):
         # 配色で部品の幅が変わるので、利用者と同じく、入口の画面から開いた形で測る
         editor = Editor(self.d.settings)

@@ -396,7 +396,12 @@ class Studio(QDialog):
             self.tabs.setTabText(i, short if narrow else full)
             self.tabs.setTabToolTip(i, full if narrow else "")
         # 名前が全部見える幅を割らせない。割ると、入り切らないタブが矢印の先に隠れる。
-        self.tabs.setMinimumWidth(max(295, bar.sizeHint().width()))
+        # 欄の幅は文字の幅で決まる。足りないと、欄の右の端が横へ送った先に隠れる。
+        for page in (self.tabs.widget(i) for i in range(self.tabs.count())):
+            page.widget().layout().activate()
+            page.setMinimumWidth(page.widget().minimumSizeHint().width() + 2 * page.frameWidth()
+                                 + page.verticalScrollBar().sizeHint().width())
+        self.tabs.setMinimumWidth(max(295, bar.sizeHint().width(), self.tabs.minimumSizeHint().width()))
         # 名前を替えた知らせは後で届く。いまの名前で測るために、内側から順に計算し直させる。
         # 左右の欄の仕切りは、測った大きさを覚えている。忘れさせないと、2 回目からは長い名前の幅のまま残る。
         split = self.tabs.parentWidget()

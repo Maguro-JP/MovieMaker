@@ -64,6 +64,14 @@ class EditorCase(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(check())
 
+    def _close_playback(self, window):
+        """できた動画はその場で再生される。閉じてファイルを放させる。Windows では、開いたままのファイルを消せない。
+
+        読み込みの途中で閉じると、ファイルは少しあとまで開いたままなので、読み込みが済んでから閉じる。"""
+        player = window._preview_dialog.player
+        self._wait_for(lambda: player.mediaStatus() != player.MediaStatus.LoadingMedia)
+        window._preview_dialog.reject()
+
     def _create(self, name="作成.mp4", **options):
         try:
             find_ffmpeg()
@@ -73,7 +81,7 @@ class EditorCase(unittest.TestCase):
         self.w.start_instruction(Request("海辺で緑のボールが跳ねる", None, 1, 8, dest, seed=73, **options))
         self._wait_for(lambda: self.w._instruction_job is None)
         self.assertEqual(self.w._instruction_result, (dest, "", False))
-        self.w._preview_dialog.reject()  # できた動画はその場で再生される。Windows では、閉じるまでファイルを消せない
+        self._close_playback(self.w)
         return dest
 
     def _idle(self, name="待機.mp4", reference=None):
