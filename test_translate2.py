@@ -106,6 +106,99 @@ class WrittenPronounTest(_FakeTranslator):
                 self.assertEqual(generate_ai.translate(text), expected)
 
 
+class SpellingTest(_FakeTranslator):
+    """原文から綴りが決まる語は、訳の綴りが崩れていれば直す。崩れた語を残したまま、後ろに正しい語を足さない。"""
+
+    TABLE = {
+        "Tokyo Tower の前で、Tokyo の夜景を見る。": "I'm looking at the night view of Tokyoo in front of Tokio Tower.",
+        "Kyoto の寺。": "Koyoto's temple.",
+        "Tokyo の街を走る Shinkansen。": "Sinkanten running through Tokyo city.",
+        "サイバーパンクスタイルの街を走るバイク。": "The bike that runs on the city of cyber-bunk style.",
+        "パステルカラーのやわらかいイラスト。": "Passer Color's soft illustration.",
+        "パステルスタイルの、部屋。": "Passer style, a room.", "サイバーパンクスタイルの市。": "A cyberpunk city.",
+        "パステルカラーの花畑。": "Pastel-color flower garden.",
+        "Paint の缶と、Dance する Flowers。": "A painting can and a dancing flower.",
+        "メトロの駅、Shop の前。": "The metro station, in front of a ship.",
+        "Tokyo の橋。": "A bridge in a town.",
+    }
+
+    def test_broken_spellings_are_replaced_in_place(self):
+        for text, expected in (
+                ("Tokyo Tower の前で、Tokyo の夜景を見る", "looking at the night view of Tokyo in front of Tokyo Tower"),
+                ("Kyoto の寺", "Kyoto's temple"), ("Tokyo の街を走る Shinkansen", "Shinkansen running through Tokyo city"),
+                ("サイバーパンク風の街を走るバイク", "The bike that runs on the city of cyberpunk style"),
+                ("パステル調の、部屋", "pastel style, a room"), ("サイバーパンク風の市", "A cyberpunk city"),
+                ("パステルカラーのやわらかいイラスト", "pastel color's soft illustration")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+
+    def test_correct_words_are_left_alone(self):
+        source = "Paint の缶と、Dance する Flowers。"
+        self.assertEqual(generate_ai.repair_spelling(source, self.TABLE[source]), self.TABLE[source])
+        self.assertEqual(generate_ai.translate("パステルカラーの花畑"), "Pastel-color flower garden")
+        self.assertEqual(generate_ai.repair_spelling("メトロの駅", "The metro station."), "The metro station.")
+        # 訳に落ちた語（Light）と綴りが近くても、翻訳モデルが 1 つの語として持つ語（night）は、正しい別の語。
+        vocab = {"▁neon": 3, "▁night": 4, "▁at": 5}
+        self.assertEqual(generate_ai.repair_spelling("Light のある夜", "neon at night.", vocab), "neon at night.")
+        # 近い綴りの語が無ければ、今までどおり後ろに足す。
+        self.assertEqual(generate_ai.translate("Tokyo の橋"), "A bridge in a town, Tokyo")
+
+
+class LookClauseTest(_FakeTranslator):
+    """「油絵風の、」は、後ろの句とつないで訳す。後ろの句が用語集に当たって離れたときは、決めた英語にする。"""
+
+    TABLE = {"古い時計塔。": "An old clock tower.", "映画スタイルの、古い時計塔。": "An old clock tower in the movie style.", "ビル風の、街。": "A windy city.", "太陽花の畑を走る少女。": "A girl running through a solar-flower field.",
+             "風に揺れる太陽花。": "Sun flowers swaying in the wind.", "黄色い車。": "A yellow car."}
+    EXTRA = "油絵サイバーパンク映画水彩画"
+
+    def test_look_clause_is_fixed_and_separate(self):
+        for text, expected in (("油絵風の、ひまわり畑", "oil painting style, sunflower field"),
+                               ("サイバーパンク風の、雨の街", "cyberpunk style, rainy city"),
+                               ("映画風の、古い時計塔", "An old clock tower in the movie style"), ("映画風の、雨の街", "cinematic, rainy city"),
+                               ("水彩画風、古い時計塔", "watercolor painting style, An old clock tower")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+
+    def test_winds_are_not_looks(self):
+        for word in ("ビル風の", "空調の", "台風の", "古い車風の"):
+            with self.subTest(word):
+                self.assertIsNone(generate_ai.fixed_words(word))
+        self.assertEqual(generate_ai.translate("ビル風の、街"), "A windy city")
+
+    def test_sunflowers_are_passed_in_a_form_the_model_reads(self):
+        for text, expected in (("ひまわり畑を走る少女", "A girl running through a sunflower field"),
+                               ("風に揺れるヒマワリ", "sunflowers swaying in the wind"), ("向日葵", "sunflower")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+
+
+class StateEndTest(_FakeTranslator):
+    """「市場はにぎやか」は、句点だけを付けると、終わりの「か」が問いかけに読まれて疑問文になる。"""
+
+    TABLE = {"市場はにぎやかだ。": "The market is busy.", "通りはしずかだ。": "The street is empty.", "誰かが来るか。": "Is someone coming?",
+             "にぎやかな市場。": "A busy market.", "あれは鳥か。": "Is that a bird?"}
+
+    def test_plain_states_become_statements(self):
+        for text in self.TABLE:
+            with self.subTest(text):
+                self.received.clear()
+                generate_ai.translate(text.rstrip("。").removesuffix("だ"))
+                self.assertEqual(self.received, [text])
+
+
+class SharedWordTest(_FakeTranslator):
+    """短編の全場面の指示に入る共通の語は、1 語だけで訳される。意味が変わる語は、決めた英語にする。"""
+
+    EXTRA = "雪原舞妓雨の街"
+
+    def test_words_the_model_mistakes_are_fixed(self):
+        for word, english in (("雪原", "snowfield"), ("舞妓", "maiko"), ("雨の街", "rainy city"), ("浮世絵風", "ukiyo-e style"),
+                              ("駅のホーム", "train station platform"), ("パステル調", "pastel style")):
+            with self.subTest(word):
+                self.assertEqual(generate_ai.translate(word), english)
+        self.assertEqual(self.received, [])
+
+
 class LongInputTest(_FakeTranslator):
     """区切りの無い長い入力でも、画風の語の書き直しがすぐ終わる。終わらないと、長すぎる指示を断るまでワーカーが止まって見える。"""
 
