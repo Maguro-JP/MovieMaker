@@ -48,6 +48,14 @@ class GenerationOptionsTest(unittest.TestCase):
             args = pipe.call_args.kwargs
             self.assertEqual((args["width"], args["height"]), generate_ai.turbo_size((1920, 1080), draft))
 
+    def test_the_standard_change_keeps_the_same_scene(self):
+        # ノイズの離れ具合が 0.2 ラジアンを超えると、途中で別の絵になる。画面の「標準」はその手前にとどめる。
+        from moviemaker.generate_ai import TURBO_CHANGE
+        from moviemaker.instruction import Request
+        self.assertLess(Request("海", None, 3, 24, "").motion * TURBO_CHANGE, .15)
+        self.assertGreater(1.1 * TURBO_CHANGE, .2)  # 「大きく」は、はっきり変わる
+        self.assertEqual([frame_count("turbo", 3, density) for density in (1, 4, 8)], [4, 7, 13])
+
     def test_refined_size_keeps_the_shape_and_the_limit(self):
         from moviemaker.generate_ai import REFINE_AREA, turbo_refined_size, turbo_size
         self.assertEqual(turbo_refined_size((1280, 720)), (1024, 576))
@@ -200,11 +208,12 @@ class AIInterfaceTest(unittest.TestCase):
         form.seconds.setValue(3)
         form.fps.setValue(24)
         form.density.setCurrentIndex(form.density.findData(4))
-        self.assertIn("AI 生成 13 枚  →  補間  →  出力 72 フレーム", form.estimate.text())
+        self.assertIn("AI 生成 7 枚  →  補間  →  出力 72 フレーム", form.estimate.text())
         # 作画の枚数が出力の枚数に足りるときは補間を通らないので、書かない。
-        form.fps.setValue(8)
+        form.fps.setRange(4, 30)
+        form.fps.setValue(4)
         form.density.setCurrentIndex(form.density.findData(8))
-        self.assertIn("AI 生成 25 枚  →  出力 24 フレーム", form.estimate.text())
+        self.assertIn("AI 生成 13 枚  →  出力 12 フレーム", form.estimate.text())
         self.assertNotIn("補間", form.estimate.text())
         form.engine.setCurrentIndex(form.engine.findData("wan"))
         form.fps.setValue(24)

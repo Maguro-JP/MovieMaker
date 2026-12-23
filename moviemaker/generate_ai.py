@@ -644,6 +644,10 @@ def turbo_refine(pipe, embed, image, size, noise):
     return keep_colors(pipe.image_processor.postprocess(decoded)[0].convert("RGB"), enlarged)
 
 
+# 画面の「変化」の値（標準は .55）に掛けて、始めと終わりのノイズの離れ具合（ラジアン）にする割合。
+# 0.2 ラジアンを超えると、空が現れる、人の服の前後が入れ替わるなど、途中で別の絵になる。
+TURBO_CHANGE = .2
+
 SHARPEN_UNAVAILABLE = ("超解像モデル（約 5 MB）を使えないため、{}×{} の絵をそのまま拡大して作ります。細部は少しぼやけます。"
                        "インターネットにつながる所で作り直すと、輪郭がはっきり出ます。")
 
@@ -689,7 +693,7 @@ def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
         embed = pipe.encode_prompt(prompt, device, 1, False)[0]
         for index in range(count):
             phase = index / (count - 1)
-            angle = phase * motion
+            angle = phase * motion * TURBO_CHANGE
             noise = math.cos(angle) * base + math.sin(angle) * change
             stage("AI作画", f"{index + 1} / {count} 枚")
             image = pipe(prompt_embeds=embed, latents=noise, width=width, height=height,
