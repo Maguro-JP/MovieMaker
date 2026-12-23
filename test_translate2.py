@@ -271,6 +271,50 @@ class SharedWordTest(_FakeTranslator):
         self.assertIsNone(generate_ai.fixed_words("坊主"))
 
 
+class PictureWordingTest(_FakeTranslator):
+    """翻訳モデルが取り違え、絵が頼んだ物と違ってしまう言い方（握手の絵、熊の絵、野菜畑の絵）を直す。"""
+
+    TABLE = {"女の子が手を振る。": "The girl shakes her hand.", "お母さんが笑顔で手を振る。": "Your mother shook her hand with a smile.",
+             "おばあちゃんと孫が手を振る。": "Grandma and grandson shake hands.", "少年が手を振っている。": "The boy is waving.",
+             "握手する人が手を振る。": "A person shaking hands.", "彼が手を振りほどく。": "He shakes off her hand.",
+             "犬が首を振り、手を振る。": "The dog shakes his head and shakes his hand.", "二人が握手をする。": "Two people shake hands.",
+             "アニメスタイルの女の子。": "A girl in an animated style.", "アニメスタイルの猫が寝ている。": "an animated cat sleeping.",
+             "アニメスタイルの街。": "The city in the animation style.", "動く絵本。": "An animated picture book.",
+             "花火を見る二人。": "The two who watch the fireworks.", "ベンチに座る二人。": "The two of us sitting on the bench.",
+             "話す二人。": "Both of us talk.", "踊る二人の女の子。": "The two girls who dance.", "二人が踊る。": "They dance.",
+             "手をつなぐ二人。": "Two people holding hands.",
+             "青い空と菜の花畑。": "The blue sky and vegetable garden.", "青い空とチューリップ畑。": "The blue sky and the tulip field.",
+             "菜の花が咲いている。": "The flowers of Nanaka are blooming.", "チューリップが咲いている。": "The tulips are in bloom.",
+             "チューリップと菜の花。": "Tulips and flowers."}
+    EXTRA = "風調畑"
+
+    def expect(self, *cases):
+        for text, expected in cases:
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+
+    def test_waving_is_not_a_handshake(self):
+        self.expect(("女の子が手を振る", "The girl waves her hand"), ("お母さんが笑顔で手を振る", "Your mother waved her hand with a smile"),
+                    ("おばあちゃんと孫が手を振る", "Grandma and grandson wave hands"), ("少年が手を振っている", "The boy is waving"),
+                    ("犬が首を振り、手を振る", "The dog shakes his head and waves his hand"))
+
+    def test_handshakes_and_shaking_off_are_kept(self):
+        self.expect(("二人が握手をする", "Two people shake hands"), ("握手する人が手を振る", "A person shaking hands"),
+                    ("彼が手を振りほどく", "He shakes off her hand"))
+
+    def test_anime_style_is_called_anime(self):
+        self.expect(("アニメ風の女の子", "A girl in an anime style"), ("アニメ調の猫が寝ている", "an anime cat sleeping"),
+                    ("アニメ風の街", "The city in the anime style"), ("動く絵本", "An animated picture book"))
+
+    def test_two_people_are_called_people(self):
+        self.expect(("花火を見る二人", "Two people who watch the fireworks"), ("ベンチに座る二人", "Two people sitting on the bench"),
+                    ("話す二人", "Two people talk"), ("踊る二人の女の子", "The two girls who dance"), ("手をつなぐ二人", "Two people holding hands"))
+
+    def test_rapeseed_flowers_are_not_vegetables(self):
+        self.expect(("青い空と菜の花畑", "The blue sky and the rapeseed flower field"), ("菜の花が咲いている", "The rapeseed flowers are in bloom"),
+                    ("菜の花", "rapeseed flowers"), ("菜の花畑", "rapeseed flower field"), ("チューリップと菜の花", "Tulips and flowers"))
+
+
 class LongInputTest(_FakeTranslator):
     """区切りの無い長い入力でも、画風の語の書き直しがすぐ終わる。終わらないと、長すぎる指示を断るまでワーカーが止まって見える。"""
 

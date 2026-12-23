@@ -163,6 +163,7 @@ _LONE_WORDS = {
     "雪原": "snowfield", "雨の街": "rainy city", "富士山": "Mount Fuji", "銭湯": "Japanese public bathhouse",
     "縁側": "veranda of a Japanese house", "砂浜": "sandy beach", "駅のホーム": "train station platform",
     "太陽花": "sunflower", "太陽花畑": "sunflower field",  # kana_names が直した「ひまわり」
+    "菜の花": "rapeseed flowers", "菜の花畑": "rapeseed flower field",
     "浮世絵": "ukiyo-e", "絵本": "picture book", "劇画": "gekiga manga", "ドット絵": "pixel art", "水墨画": "ink wash painting",
     "パステル": "pastel", "パステルカラー": "pastel color"}
 
@@ -613,6 +614,26 @@ def drop_pronoun(translated):
     return " ".join(part for part in (_PRONOUN.sub("", sentence) for sentence in sentences) if part)
 
 
+_WAVE = re.compile(r"手を振(?!り(?:ほど|払|切))")
+_SHAKE_HAND = re.compile(r"\b(?P<verb>shakes?|shaking|shook)(?=(?: \w+)? hands?\b)", re.IGNORECASE)
+_WAVE_FORMS = {"shake": "wave", "shakes": "waves", "shaking": "waving", "shook": "waved"}
+
+
+def picture_words(source, translated):
+    """訳した 1 単位のうち、絵が頼んだ物と違ってしまう語を、原文を見て直す。
+
+    「手を振る」が shake her hand だと握手の絵、「花火を見る二人」が The two だと人でない物（熊、犬）の絵になる。
+    「アニメ風」の animated は、アニメではなく海外の漫画の絵になる。
+    """
+    if _WAVE.search(source) and "握手" not in source:
+        translated = _SHAKE_HAND.sub(lambda match: _WAVE_FORMS[match["verb"].lower()], translated)
+    if "アニメスタイル" in source:
+        translated = re.sub(r"\banimated\b|\banimation(?= style)", "anime", translated)
+    if source.endswith(("二人", "ふたり", "2人", "２人")):
+        translated = re.sub(r"^(?:The two|Both) of (?:us|them|you)\b|^The two(?= who\b)", "Two people", translated)
+    return translated
+
+
 def join_clauses(parts):
     """区切って訳した英文を、画像モデル向けに読点でつなぐ。"""
     cleaned = [part.strip().rstrip(".!?。 ").strip() for part in parts]
@@ -716,6 +737,12 @@ def translate(text):
             found.append((score, re.sub("tulip", "sunflower", text.replace("Tulip", "Sunflower"), flags=re.IGNORECASE)))
         return max(found, key=lambda item: ("sunflower" in item[1].lower(), item[0]))[1]
 
+    def rapeseed(prepared):
+        """「菜の花」のある単位の訳。そのままだと vegetable や Nanaka になるので、よく知られた花の名前で訳して戻す。"""
+        text = decode(prepared.replace("菜の花畑", "チューリップ畑").replace("菜の花", "チューリップ"))[1]
+        return re.sub("tulip(?! flower)", "rapeseed flower", re.sub("tulip(?= flower)", "rapeseed", text, flags=re.IGNORECASE),
+                      flags=re.IGNORECASE)
+
     def run(sentence):
         pieces = readable(sentence)[0]
         if len(pieces) > 480:
@@ -742,7 +769,13 @@ def translate(text):
         if fixed:
             return fixed
         prepared = style_suffix(unit)
-        translated = sunflower(prepared) if "太陽花" in prepared else decode(prepared)[1]
+        if "太陽花" in prepared:
+            translated = sunflower(prepared)
+        elif "菜の花" in prepared and "チューリップ" not in prepared:
+            translated = rapeseed(prepared)
+        else:
+            translated = decode(prepared)[1]
+        translated = picture_words(prepared, translated)
         translated = restore_ascii(prepared, repair_spelling(prepared, translated, vocab), translated)
         return translated if _WRITTEN_PRONOUN.search(prepared) else drop_pronoun(translated)
 
