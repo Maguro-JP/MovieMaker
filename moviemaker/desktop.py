@@ -340,6 +340,7 @@ class Editor(QMainWindow):
         self._syncing = False
         self._picture = QPixmap()
         self._created_preview = QPixmap()
+        self._created_video = ""  # _created_preview の絵が、どの動画の物か
         # タイムライン編集の取り消し用。編集前の状態（素材・区間・fps・選択位置）を積む。
         self._undo_stack = []
         self._redo_stack = []
@@ -1573,7 +1574,6 @@ class Editor(QMainWindow):
             return self.create_from_art(content,**backend) or self._start_reply(notice)
         if t.startswith(("再生成","別案","作り直し")):
             from dataclasses import replace
-            from .save_location import selected_mp4
             if not hasattr(self,"last_request"):
                 raise ValueError("まず「指示」から作成してください。")
             req = self.last_request
@@ -1605,12 +1605,9 @@ class Editor(QMainWindow):
                             "簡易アニメで変えられるのは、色（赤・青・緑・黄・ピンク・オレンジ・紫・黒・白）、"
                             "向き（左へ・右へ）、背景（昼・夕方・夜・雪・海）、形（ボール・四角）です。\n"
                             "例：「再生成 ボールを青にして左へ」")
-            path,_ = QFileDialog.getSaveFileName(self,"別案を保存","別案.mp4","MP4 (*.mp4)")
-            if path:
-                self.start_instruction(replace(req,destination=selected_mp4(path),
-                    prompt=prompt,seed=(req.seed+1)%2147483648))
-            else:
-                self._return_text()
+            # 保存先は、最初の動画や資料絵の別案と同じに、重ならない名前で決める。前の動画は残る
+            self.start_instruction(replace(req,destination=save_suggestion(self._settings),
+                prompt=prompt,seed=(req.seed+1)%2147483648))
             return ""
         if not self.last_video:
             raise ValueError("「動画を追加」で素材を取り込むか、最初の依頼から作成してください。")
@@ -2021,6 +2018,10 @@ class Editor(QMainWindow):
             self.start_actions.fit(obj.size())
             if hasattr(self, "timeline"):
                 self._render_preview(self.timeline.currentRow())
+        if (obj is getattr(self, "preview", None) and event.type() == QEvent.Type.MouseButtonRelease
+                and event.button() == Qt.MouseButton.LeftButton and self._picture_plays()):
+            self._play_file(self._created_video)
+            return True
         return super().eventFilter(obj, event)
 
     def show_model_catalog(self, select=None):
@@ -2124,6 +2125,7 @@ class Editor(QMainWindow):
     def new_project(self):
         if self._may_replace():
             self._created_preview = QPixmap()
+            self._created_video = ""
             self.set_project(Project([]))
 
     def set_project(self, project: Project, path=""):
@@ -2153,6 +2155,7 @@ class Editor(QMainWindow):
         self._later_items = dict(project.extra)
         self.video_draft = None
         self._created_preview = QPixmap()
+        self._created_video = ""
         notes = []
         if project.ignored:
             notes.append((f"この版では使わない項目があります（保存しても残ります）: {', '.join(project.ignored)}", ""))
@@ -2166,7 +2169,7 @@ class Editor(QMainWindow):
                 png = b"" if picture else first_frame_png(project.last_video)
                 # 1 枚も取り出せないファイルは、動画として扱わない（ffmpeg が無く確かめられないときは通す）。
                 if not picture and (png or not _ffmpeg_found()):
-                    self.last_video = project.last_video
+                    self.last_video = self._created_video = project.last_video
                     self._created_preview.loadFromData(png)
                 else:
                     self._lost_video = project.last_video
@@ -2450,6 +2453,10 @@ class Editor(QMainWindow):
         self._render_preview(row)
         self._syncing = False
 
+    def _picture_plays(self):
+        """真ん中の絵が、できた動画の物か。素材の絵と、作成中の下書きでは、押しても何も再生しない。"""
+        return bool(self._created_video) and self._picture is self._created_preview and not self._picture.isNull()
+
     def _render_preview(self, row):
         empty = row < 0 and self._picture.isNull()
         making = empty and self._instruction_job is not None
@@ -2464,6 +2471,13 @@ class Editor(QMainWindow):
             self.preview.setPixmap(self._picture.scaled(self.preview.size() - QSize(14, 14),
                                                          Qt.AspectRatioMode.KeepAspectRatio,
                                                          Qt.TransformationMode.SmoothTransformation))
+        # 大きな絵は、押せば動くと思われる。押せるときだけ、指の形と説明で伝える
+        if self._picture_plays():
+            self.preview.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.preview.setToolTip("押すと再生します。")
+        else:
+            self.preview.unsetCursor()
+            self.preview.setToolTip("")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2615,9 +2629,12 @@ class Editor(QMainWindow):
 
     def play_history(self):
         row = self.history_list.currentRow()
-        if row < 0 or self._preview_dialog is not None:
+        if row >= 0:
+            self._play_file(self._history_records[row]["path"])
+
+    def _play_file(self, path):
+        if self._preview_dialog is not None:
             return
-        path = self._history_records[row]["path"]
         if not Path(path).is_file():
             self.preview_error("ファイルが見つかりません: " + path)
             return
@@ -2837,14 +2854,14 @@ class Editor(QMainWindow):
 
     def _how_to_go_on(self, req):
         if req.engine=="portrait":
-            return "作り直すときは変更点を送信、仕上げは「編集」です。"
+            return "作り直すときは変更点を送信、仕上げは「動画編集で開く」です。"
         if req.reference:
-            return "作り直すときは指示の全文を送信、仕上げは「編集」です。"
+            return "作り直すときは指示の全文を送信、仕上げは「動画編集で開く」です。"
         new = ("新しく作るときは、そのまま指示を送信してください。" if self.video_backend()[0] in TEXT_ENGINES
                else "新しく作るときは「指示」タブを使います。")
         if req.engine=="simple" and req.source:
-            return "仕上げは「編集」です。"+new
-        return "作り直すときは「再生成 <変更点>」、仕上げは「編集」です。"+new
+            return "仕上げは「動画編集で開く」です。"+new
+        return "直すときは「少し明るく」、作り直すときは「再生成 夜にして」のように送信、仕上げは「動画編集で開く」です。"+new
 
     def _instruction_finished(self):
         job, self._instruction_job = self._instruction_job, None
@@ -2858,15 +2875,14 @@ class Editor(QMainWindow):
         self._update_rate()
         self.chat_stop.hide()
         self._fit_chat_tools()
-        failed = bool(self._instruction_result[1])
-        if failed and self._from_chat:
-            self._return_text()
+        if (self._instruction_result[1] or self._instruction_result[2]) and self._from_chat:
+            self._return_text()  # 失敗したときも、止めたときも、打ち直させない
         self.instructions.set_busy(False)
         self._output_controls()
         self.work_progress.hide()
         path, error, stopped = self._instruction_result
         if path and not (error or stopped):
-            self.last_video = path
+            self.last_video = self._created_video = path
             self._new_text = ""
             self.last_request = job.request
             self._dirty()

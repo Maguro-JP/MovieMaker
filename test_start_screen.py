@@ -897,6 +897,110 @@ class PlaybackClosedTest(Case):
                 self.assertEqual(editor.statusBar().currentMessage(), "")
 
 
+class AfterFirstMovieTest(Case):
+    """1 本できたあとに、見る・少し直す・作り直す・止めてからやり直す、を迷わずにできること。"""
+
+    def made(self, name="a.mp4", size=(1366, 698)):
+        editor = self.editor(size)
+        editor.start_input.setPlainText(TEXT)
+        editor.start_chat.click()
+        movie = self.root / name
+        movie.write_bytes(b"mp4")
+        with patch.object(editor, "_show_playback", side_effect=lambda *_a, **_k: setattr(
+                editor, "_preview_dialog", MagicMock())):
+            editor._instruction_poster(QImage(self.png("poster")))
+            self.finish(editor, str(movie))
+        editor._preview_dialog = None
+        return editor, str(movie)
+
+    def send(self, editor, text):
+        self.job.reset_mock()
+        editor.chat.input.setPlainText(text)
+        editor.chat.send()
+        self.settle()
+
+    def test_a_stopped_text_from_the_chat_can_be_sent_again(self):
+        editor, _ = self.made()
+        self.send(editor, "雪の森を小さなキツネが歩く 4秒")
+        self.job.assert_called_once()
+        self.assertEqual(editor.chat.input.toPlainText(), "")
+        self.finish(editor, stopped=True)
+        self.assertEqual(editor.chat.input.toPlainText(), "雪の森を小さなキツネが歩く 4秒")
+        self.job.reset_mock()
+        editor.chat.send()
+        self.assertEqual(self.job.call_args.args[0].prompt, "雪の森を小さなキツネが歩く 4秒")
+
+    def test_a_text_written_while_making_is_not_replaced_by_the_stopped_one(self):
+        editor, _ = self.made()
+        self.send(editor, "雪の森を小さなキツネが歩く 4秒")
+        editor.chat.input.setPlainText("夜の街")
+        self.finish(editor, stopped=True)
+        self.assertEqual(editor.chat.input.toPlainText(), "夜の街")
+
+    def test_the_big_picture_plays_the_movie(self):
+        editor, movie = self.made()
+        with patch.object(editor, "_show_playback") as play:
+            QTest.mouseClick(editor.preview, Qt.MouseButton.RightButton)
+            play.assert_not_called()
+            QTest.mouseClick(editor.preview, Qt.MouseButton.LeftButton)
+        play.assert_called_once_with(movie, temporary=False)
+        self.assertIn("押すと再生", editor.preview.toolTip())
+        self.assertEqual(editor.preview.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+
+    def test_a_picture_that_is_not_the_movie_does_not_play(self):
+        editor, _ = self.made()
+        with patch.object(editor, "_show_playback") as play:
+            self.send(editor, "雪の森を小さなキツネが歩く 4秒")
+            editor._instruction_draft(QImage(self.png("draft")))
+            QTest.mouseClick(editor.preview, Qt.MouseButton.LeftButton)
+            self.finish(editor, stopped=True)
+            editor.add_frames([self.png("one"), self.png("two")])
+            self.settle()
+            QTest.mouseClick(editor.preview, Qt.MouseButton.LeftButton)
+            self.assertNotEqual(editor.preview.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+            editor.dirty = False
+            editor.new_project()
+            self.settle()
+            QTest.mouseClick(editor.preview, Qt.MouseButton.LeftButton)
+        play.assert_not_called()
+        self.assertTrue(editor.start_actions.isVisible())
+        self.assertNotEqual(editor.start_input.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+
+    def test_a_movie_that_was_moved_away_is_told(self):
+        editor, _ = self.made()
+        editor._created_video = str(self.root / "moved.mp4")
+        with patch.object(editor, "preview_error") as told, patch.object(editor, "_show_playback") as play:
+            QTest.mouseClick(editor.preview, Qt.MouseButton.LeftButton)
+        told.assert_called_once()
+        play.assert_not_called()
+
+    def test_remaking_goes_on_without_asking_for_a_file_name(self):
+        editor, movie = self.made()
+        with patch.object(QFileDialog, "getSaveFileName", side_effect=AssertionError("保存先を選ぶ窓が開きました")), \
+                patch.object(desktop, "save_suggestion", return_value=str(self.root / "next.mp4")):
+            self.send(editor, "再生成 夜にして")
+        request = self.job.call_args.args[0]
+        self.assertEqual(request.prompt, TEXT + "。夜にして")
+        self.assertEqual(request.destination, str(self.root / "next.mp4"))
+        self.assertNotEqual(request.destination, movie)
+
+    def test_every_example_in_the_reply_works_as_it_is(self):
+        import re
+        editor, movie = self.made()
+        reply = self.replies(editor)[-1]
+        self.assertTrue(reply.startswith("作成しました"))
+        self.assertNotIn("<", reply)  # 記号ごと送ると、記号が依頼の文に入る
+        self.assertIn(editor.history_edit.text(), reply)
+        examples = [text for text in re.findall("「(.+?)」", reply) if text != editor.history_edit.text()]
+        self.assertEqual(len(examples), 2)
+        with patch.object(editor, "open_studio") as studio:
+            self.send(editor, examples[0])
+        self.assertEqual((studio.call_args.kwargs["paths"], studio.call_args.kwargs["command"]), ([movie], examples[0]))
+        self.job.assert_not_called()
+        self.send(editor, examples[1])
+        self.job.assert_called_once()
+
+
 class FetchNoteTest(Case):
     """「指示」タブの、取得の量の文。"""
 
