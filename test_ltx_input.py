@@ -245,3 +245,23 @@ class LtxInputTest(unittest.TestCase):
             p=Path(d)/"plain.png"
             Image.new("RGB",(70,50)).save(p)
             self.assertEqual((exif_orientation(p),load(p).size().toTuple()),(1,(70,50)))
+
+    def test_too_large_picture_says_so(self):
+        # 読める大きさの上限を下げて、小さい絵で確かめる（大きい絵を作ると、試験の PC のメモリーに頼るため）。
+        from PySide6.QtGui import QImageReader
+        create_application()
+        limit=QImageReader.allocationLimit()
+        self.addCleanup(QImageReader.setAllocationLimit,limit)
+        with TemporaryDirectory() as d:
+            for suffix in (".png",".jpg",".webp"):
+                with self.subTest(suffix=suffix):
+                    p=Path(d)/("large"+suffix)
+                    Image.new("RGB",(1000,500)).save(p)
+                    QImageReader.setAllocationLimit(1)
+                    with self.assertRaisesRegex(ValueError,r"資料絵（1000×500）が大きすぎて読めません。.*720×360 以下"):
+                        request(p,"手を振る","out.mp4",engine="wan22")
+                    Image.new("RGB",(720,360)).save(p)  # 案内した大きさなら読める
+                    self.assertEqual(request(p,"手を振る","out.mp4",engine="wan22").size,(832,480))
+                    p.write_bytes(b"not an image")
+                    with self.assertRaisesRegex(ValueError,"^資料絵を読めません。$"):
+                        request(p,"手を振る","out.mp4",engine="wan22")
