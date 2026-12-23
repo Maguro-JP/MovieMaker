@@ -1367,6 +1367,65 @@ class KeepWhatWorksTest(unittest.TestCase):
         self.assertFalse((env / "ready").exists())
         self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
 
+    def cancelled_at(self, needle, name, says="", then=None, before=lambda command: None):
+        """name の環境のやり直しを、needle を含むコマンドの途中で中止する。says はそのコマンドの出力、then はその間に起きる事。"""
+        holder = {}
+
+        def rule(command):
+            if name == "cpu-1.4" and "nvidia-smi" in command:
+                return 1, ""
+            if needle in command:
+                if then:
+                    then()
+                holder["setup"].cancel()
+                return -1, says
+            return before(command)
+        setup = holder["setup"] = self.make(rule)
+        self.assertEqual(setup.run(), "cancelled")
+        return setup
+
+    def test_a_cancel_before_pip_changes_anything_keeps_the_environment_ready(self):
+        """入っている部品を確かめているだけの間の中止では、使えていた環境を「まだ」に戻さない。"""
+        for name, needle in (("cpu-1.4", "whl/cpu"), ("cpu-1.4", "-r "), ("cpu-1.4", "import torch"),
+                             ("gpu-1.4", "whl/cu128"), ("gpu-1.4", "is_available"), ("cpu-1.4", "pip --version")):
+            with self.subTest(name=name, needle=needle):
+                env = self.ready_env(name)
+                setup = self.cancelled_at(needle, name, "Requirement already satisfied: torch==2.8.0")
+                self.assertTrue((env / "ready").is_file())
+                self.assertTrue(setup.kept)
+                shutil.rmtree(env)
+
+    def test_a_cancel_while_pip_changes_the_parts_does_not_call_the_environment_ready(self):
+        def replace(env):
+            site = env / "Lib" / "site-packages"
+            (site / "torch").rename(site / "~orch")
+        for says, change in (("Installing collected packages: torch", None), ("", replace)):
+            with self.subTest(says=says):
+                env = self.ready_env("cpu-1.4")
+                setup = self.cancelled_at("whl/cpu", "cpu-1.4", says, change and (lambda: change(env)))
+                self.assertFalse((env / "ready").exists())
+                self.assertFalse(setup.kept)
+                shutil.rmtree(env)
+
+    def test_a_cancel_while_the_kept_environment_is_checked_keeps_it_ready(self):
+        """取得に失敗したあとの、前の環境が使えるかの確認を中止しても、部品が前のままなら、使える物を失わせない。"""
+        env = self.ready_env("cpu-1.4")
+        holder = {}
+
+        def rule(command):
+            if "import torch" in command:
+                holder["setup"].cancel()
+                return -1, ""
+            return ("nvidia-smi" in command and (1, "")) or ("-r " in command and (1, "Read timed out."))
+        setup = holder["setup"] = self.make(rule)
+        self.assertEqual(setup.run(), "libs:network")
+        self.assertTrue((env / "ready").is_file())
+
+    def test_a_cancel_while_a_broken_python_is_repaired_does_not_call_the_environment_ready(self):
+        env = self.ready_env("cpu-1.4")
+        self.cancelled_at("--reinstall", "cpu-1.4", before=lambda command: "pip --version" in command and (106, "No Python"))
+        self.assertFalse((env / "ready").exists())
+
     def test_the_screen_says_that_the_earlier_environment_still_works(self):
         self.ready_env()
         setup = self.make(lambda command: "uv.exe venv" in command and (2, "  Caused by: dns error: (os error 11001)"))

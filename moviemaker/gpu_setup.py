@@ -583,6 +583,7 @@ class GpuSetup:
         self._was_ready = {}  # この回が始まるまで準備済みだった環境と、そのときの _stamp
         self._fresh = False
         self._touched, self._failed_check = set(), set()  # この回に手を付けた環境と、確認が通らなかった環境
+        self._parts = {}  # Python をつなぎ直しただけで、部品はまだ変えていない、準備済みだった環境と、そのときの _part_names
         self.uv_dir = self.root / "uv"
         self.uv = self.uv_dir / "uv.exe"
         self.python_dir = self.root / "python"  # 専用の Python。uv の既定の場所に置くと、ほかの用途の uv の操作で消える
@@ -623,6 +624,14 @@ class GpuSetup:
                 found.append(None)
         return found
 
+    def _part_names(self, env):
+        """環境に入っている部品の名前の一覧。pip が部品を入れ替えると、途中でも変わる。"""
+        folder = next(iter(env.glob("Lib/site-packages" if self.windows else "lib/python*/site-packages")), None)
+        try:
+            return sorted(os.listdir(folder)) if folder else None
+        except OSError:
+            return None
+
     def _unready(self):
         """今の種類の環境から、準備済みの印を外す。途中で止まった環境を、使える物として扱わせない。"""
         if self.ready_marker.is_file():
@@ -633,10 +642,13 @@ class GpuSetup:
         """止まったあと、前から準備済みだった環境のうち、今も動く物を準備済みに戻す。
 
         手を付けていない環境は、そのまま戻す。手を付けた環境と、GPU が見つからなかった PC の GPU 用は、
-        最後の確認をもう一度通してから戻す（中止のときは、待たせないように確かめず、戻さない）。
+        最後の確認をもう一度通してから戻す。中止のときは、待たせないように確かめない。そのかわり、部品がどれも
+        前のままだと分かる環境（_parts）だけを戻す。部品を入れ替える途中だった環境は、使える物として扱わない。
         """
         for env, stamp in self._was_ready.items():
             untouched = env not in self._touched and stamp == self._stamp(env)
+            if cancelled and self._parts.get(env):
+                untouched = self._parts[env] == self._part_names(env)
             gpu = env.name == ENV_NAME
             if env in self._failed_check or not self._python_of(env).is_file():
                 continue
@@ -655,9 +667,10 @@ class GpuSetup:
     def _ended(self, result, line):
         """止まった結果を返す。その前に、使えていた環境を準備済みに戻す。戻せなくても、結果は変えない。"""
         try:
-            self._restore_ready(line, result == "cancelled")
-        except Cancelled:
-            pass
+            try:
+                self._restore_ready(line, result == "cancelled")
+            except Cancelled:  # 確かめている間の中止。確かめずに分かる物だけを戻す
+                self._restore_ready(line, True)
         except Exception:
             self.log.append(traceback.format_exc())
         return result
@@ -692,7 +705,7 @@ class GpuSetup:
         self.log = []
         self.mode = "gpu"
         self.fallback = self.kept = False
-        self._was_ready, self._touched, self._failed_check = {}, set(), set()
+        self._was_ready, self._touched, self._failed_check, self._parts = {}, set(), set(), {}
         self._fresh = False
 
         def step(index):
@@ -823,6 +836,8 @@ class GpuSetup:
         self._output = output = []
 
         def keep(text):
+            if str(text).startswith("Installing collected packages"):
+                self._parts.pop(self.env, None)  # pip は、この行を出してから、部品を消したり入れたりする
             output.append(text)
             del output[:-400]  # 原因を読むのは終わりのほうだけ
             line(text)
@@ -965,11 +980,13 @@ class GpuSetup:
 
     def _venv(self, line):
         """専用の Python を入れ、環境を作る。前の環境があるときは、入っている部品を残したまま、Python だけをつなぎ直す。"""
-        before = self._stamp(self.env)
+        before, first = self._stamp(self.env), self.env not in self._touched
         try:
             self._call([str(self.uv), "venv", "--seed", "--python", MANAGED_PYTHON, "--python-preference", "only-managed",
                         *(["--no-cache"] if self._fresh else []), "--allow-existing", str(self.env)], line)
             self._touched.add(self.env)
+            if first and self.env in self._was_ready:
+                self._parts[self.env] = self._part_names(self.env)
         finally:
             if self._stamp(self.env) != before:
                 self._touched.add(self.env)
@@ -980,6 +997,7 @@ class GpuSetup:
             self._call([str(self.python), "-m", "pip", "--version"], line)
         except Failed as error:
             self._touched.add(self.env)  # 動かなかった環境は、もう一度動くと確かめるまで、準備済みに戻さない
+            self._parts.pop(self.env, None)
             return error
         return None
 
@@ -1031,6 +1049,7 @@ class GpuSetup:
 
     def _reinstall_python(self, line):
         """専用の Python を入れ直す。GPU 用と CPU 用で共有しているので、消えた Visual C++ の DLL を、すぐに戻す。"""
+        self._parts.clear()  # 途中で中止されると、Python が動くかどうかが分からない
         try:
             self._call([str(self.uv), "python", "install", "--reinstall", MANAGED_PYTHON], line)
         finally:
