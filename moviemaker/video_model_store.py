@@ -476,7 +476,13 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     _location(root, artifact)
     tmp = _partial_path(path)
-    dst = _open_partial(tmp, artifact, _shown(root, tmp))
+    try:
+        dst = _open_partial(tmp, artifact, _shown(root, tmp))
+    except ModelStoreError:
+        # 取りかけが残っていれば、別の画面がまだ使っている
+        if os.path.lexists(tmp) or _check(root, artifact, cancel).status != "verified":
+            raise
+        return  # 開くまでの間に、別の画面が完成させた
     # 中身が誤りだと分かったとき、完成したとき、空のときだけ消す。それ以外は続きのために残す
     discard = False
 
@@ -562,6 +568,10 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
         # Atomic no-replace publication. If a file appeared, never replace it.
         try:
             _publish(tmp, path, cancel)
+        except FileNotFoundError:
+            # 照合のために閉じてから名前を変えるまでの間に、別の画面が同じ取りかけを完成させると、取りかけは無くなる
+            if _check(root, artifact, cancel).status != "verified":
+                raise
         except FileExistsError:
             discard = True
             if _check(root, artifact, cancel).status != "verified":

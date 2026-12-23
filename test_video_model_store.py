@@ -615,6 +615,34 @@ class PartialResumeTest(unittest.TestCase):
         self.resume.assert_not_called()
         self.assertInstalled()
 
+    def test_a_file_that_another_window_finishes_first_is_used(self):
+        """別の画面が、同じ取りかけを先に完成の名前へ変えた。もうある物なので、読み書きの失敗として止めない。"""
+        def other(source, destination):
+            os.rename(source, destination)
+            raise FileNotFoundError(2, "gone", str(source))
+        with patch.object(m, "commit_new_file", side_effect=other):
+            self.assertEqual(self.download(), "verified")
+        self.assertInstalled()
+
+    def test_a_partial_that_another_window_finishes_while_it_is_opened_is_used(self):
+        def other(fd):
+            self.target.write_bytes(self.fixture)
+            self.part.unlink()
+            return True
+        with patch.object(m, "_lock_partial", side_effect=other):
+            self.assertEqual(self.download(), "verified")
+        self.start.assert_not_called()
+        self.assertInstalled()
+
+    def test_a_partial_that_disappears_is_still_an_error(self):
+        def gone(source, destination):
+            os.unlink(source)
+            raise FileNotFoundError(2, "gone", str(source))
+        with patch.object(m, "commit_new_file", side_effect=gone):
+            with self.assertRaises(FileNotFoundError):
+                self.download()
+        self.assertFalse(self.target.exists())
+
     def test_cancel_while_waiting_to_publish_keeps_the_partial(self):
         waits = []
         with patch.object(m, "commit_new_file", side_effect=PermissionError(13, "sharing violation")), \
