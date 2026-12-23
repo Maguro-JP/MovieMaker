@@ -153,6 +153,18 @@ def idle_sequence(render, count, width, height, settings, stage):
         yield np.rint(frame).astype("uint8")
 
 
+def same_shape(box, size):
+    """枠 box を、中央をそろえたまま、size と同じ縦横の比まで狭める。比の違う枠を size に広げると、人や円がつぶれる。"""
+    left, top, right, bottom = box
+    width, height = right-left, bottom-top
+    scale = min(width/size[0], height/size[1])
+    across, down = (width-size[0]*scale)/2, (height-size[1]*scale)/2
+    # 比が合っているときの計算の誤差では、枠を動かさない。
+    if max(across, down) < 1e-6:
+        return box
+    return left+across, top+down, right-across, bottom-down
+
+
 def draw(config, stage):
     import numpy as np
     import onnxruntime as ort
@@ -208,6 +220,7 @@ def draw(config, stage):
         picture = Image.fromarray(image)
         box = config["boxes"][i] if config.get("boxes") else None
         if output and (box or output != picture.size):
+            box = same_shape(box or (0, 0, *picture.size), output)
             # 枠は小数のまま渡す。整数に丸めると、ゆっくりした動きが 1 画素ずつがたつく。
             picture = picture.resize(output, Image.Resampling.LANCZOS, box=box)
         picture.save(Path(config["folder"])/f"{i:04d}.png",compress_level=2)

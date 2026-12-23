@@ -178,3 +178,49 @@ class VaceShapeTest(unittest.TestCase):
             frame = self.frames((832,468),lambda w,h,sent: sent["video"][0],count=4,
                                 context=dict(left=[str(edge)]*5,right=[]))
         self.assertEqual(frame.tobytes(),clip.crop((0,6,832,474)).tobytes())
+
+
+class InterpolatedShapeTest(unittest.TestCase):
+    """AI 作画の補間は、作画の寸法のまま行い、そのあと頼まれた寸法へ拡大する。拡大で縦横の比を変えない。"""
+
+    def frames(self, drawn, output, move):
+        import numpy as np
+        from moviemaker import key_motion
+        from moviemaker.camera import boxes
+        class Session:
+            def __init__(self,*args,**kwargs): pass
+            def run(self,names,sent): return [np.maximum(sent["img0"],sent["img1"])]
+        runtime = SimpleNamespace(SessionOptions=SimpleNamespace,InferenceSession=Session)
+        with TemporaryDirectory() as d:
+            art = Path(d)/"art.png"
+            picture = Image.new("RGB",drawn,"black")
+            x,y = drawn[0]//2,drawn[1]//2
+            ImageDraw.Draw(picture).ellipse((x-60,y-60,x+59,y+59),fill="white")
+            picture.save(art)
+            with temporary_modules({"onnxruntime":runtime}), patch.object(key_motion,"model_path",return_value="m"):
+                key_motion.draw(dict(drawings=[str(art)]*2,count=4,size=drawn,output=output,video=True,folder=d,
+                                     boxes=list(boxes(move,drawn,4)) if move else None),lambda *_: None)
+            for index in range(4):
+                with Image.open(Path(d)/f"{index:04d}.png") as frame:
+                    yield frame.convert("RGB")
+
+    def test_circle_stays_round(self):
+        # 下書き（320x176）と標準（512x288、1024x576）を、横、縦、正方形に拡大する。
+        for drawn,output in (((320,176),(640,360)),((320,176),(1280,720)),((176,320),(360,640)),
+                             ((320,320),(640,640)),((512,288),(640,360)),((1024,576),(1280,720))):
+            for move in (None,"still","right","up","in","out"):
+                with self.subTest(drawn=drawn,output=output,move=move):
+                    for frame in self.frames(drawn,output,move):
+                        self.assertEqual(frame.size,output)
+                        across,down = VaceShapeTest.extent(frame)
+                        # 円の端の測り方で、元の 1 画素（1% 未満）までは違って出る。
+                        self.assertAlmostEqual(across/down,1,delta=.01)
+
+    def test_only_the_side_that_does_not_fit_is_cut(self):
+        from moviemaker.key_motion import same_shape
+        left,top,right,bottom = same_shape((0,0,320,176),(640,360))
+        self.assertEqual((top,bottom),(0,176))
+        self.assertAlmostEqual(left,320-right)
+        self.assertLess(left,3.6)  # 片側 1.1%
+        for box,output in (((0,0,512,288),(640,360)),((10.5,7.25,330.5,187.25),(1280,720))):
+            self.assertEqual(same_shape(box,output),box)  # 比が合う枠は、少しも動かさない
