@@ -285,8 +285,20 @@ class PictureWordingTest(_FakeTranslator):
              "手をつなぐ二人。": "Two people holding hands.",
              "青い空と菜の花畑。": "The blue sky and vegetable garden.", "青い空とチューリップ畑。": "The blue sky and the tulip field.",
              "菜の花が咲いている。": "The flowers of Nanaka are blooming.", "チューリップが咲いている。": "The tulips are in bloom.",
-             "チューリップと菜の花。": "Tulips and flowers."}
-    EXTRA = "風調畑"
+             "チューリップと菜の花。": "Tulips and flowers.", "チューリップとバラ。": "Tulips and roses.",
+             "バラ畑とチューリップ。": "Rose field and tulips.",
+             "太陽花と菜の花。": "Sunflower and vegetable flowers.", "太陽花とチューリップ。": "Sunflowers and Tulips.",
+             "太陽花とバラ。": "Sunflowers and roses.", "チューリップと菜の花とバラ。": "Tulips, flowers, and roses.",
+             "一面のチューリップ。": "A full tulip.", "嫌なのはなぜ。": "Why don't you like it?",
+             "アニメスタイルの犬。": "Animating-style dog.", "アニメスタイルの海。": "Sea of Animation Style.",
+             "アニメスタイルの教室。": "The animation-style classroom.", "アニメスタイルの夕焼け。": "The cartoon style sunset.",
+             "アニメスタイルの城。": "The castle of animation.", "アニメスタイルに描いた犬。": "The dog you painted in a cartoon style.",
+             "漫画の犬。": "A cartoon-style dog.", "カートゥーンとアニメスタイルの犬。": "Cartoon-style and anime-style dogs.",
+             "カフェで話す二人。": "We'll talk at the cafe.", "砂浜で遊ぶ二人。": "They play on the beach.", "笑う二人。": "They're laughing.",
+             "カフェで話す2人。": "The two we talk to at the cafe.", "カフェの二人。": "The two at the cafe.",
+             "音楽を聴く二人。": "Two listening to music.", "恋する二人。": "We are two lovers.", "カフェで話す。": "We'll talk at the cafe.",
+             "Weと歌う二人。": "We sing."}
+    EXTRA = "風調畑ひまわりなのはナノハ"
 
     def expect(self, *cases):
         for text, expected in cases:
@@ -306,13 +318,38 @@ class PictureWordingTest(_FakeTranslator):
         self.expect(("アニメ風の女の子", "A girl in an anime style"), ("アニメ調の猫が寝ている", "an anime cat sleeping"),
                     ("アニメ風の街", "The city in the anime style"), ("動く絵本", "An animated picture book"))
 
+    def test_other_wordings_of_anime_style(self):
+        self.expect(("アニメ風の犬", "anime-style dog"), ("アニメ風の海", "Sea in anime style"), ("アニメ調の教室", "The anime-style classroom"),
+                    ("アニメ風の夕焼け", "The anime style sunset"), ("アニメ風の城", "The castle in anime style"),
+                    ("アニメ風に描いた犬", "The dog you painted in an anime style"))
+
+    def test_cartoons_are_kept_when_they_were_asked_for(self):
+        self.expect(("漫画の犬", "A cartoon-style dog"), ("カートゥーンとアニメ風の犬", "Cartoon-style and anime-style dogs"))
+
     def test_two_people_are_called_people(self):
         self.expect(("花火を見る二人", "Two people who watch the fireworks"), ("ベンチに座る二人", "Two people sitting on the bench"),
                     ("話す二人", "Two people talk"), ("踊る二人の女の子", "The two girls who dance"), ("手をつなぐ二人", "Two people holding hands"))
 
+    def test_two_people_are_named_when_the_subject_is_lost(self):
+        self.expect(("カフェで話す二人", "Two people talk at the cafe"), ("砂浜で遊ぶ二人", "Two people play on the beach"),
+                    ("笑う二人", "Two people are laughing"), ("カフェで話す2人", "Two people we talk to at the cafe"),
+                    ("カフェの二人", "Two people at the cafe"), ("音楽を聴く二人", "Two people listening to music"))
+
+    def test_two_people_are_not_added_twice_or_without_being_asked(self):
+        self.expect(("恋する二人", "two lovers"), ("カフェで話す", "talk at the cafe"), ("二人が踊る", "They dance"), ("Weと歌う二人", "We sing"))
+
     def test_rapeseed_flowers_are_not_vegetables(self):
         self.expect(("青い空と菜の花畑", "The blue sky and the rapeseed flower field"), ("菜の花が咲いている", "The rapeseed flowers are in bloom"),
-                    ("菜の花", "rapeseed flowers"), ("菜の花畑", "rapeseed flower field"), ("チューリップと菜の花", "Tulips and flowers"))
+                    ("菜の花", "rapeseed flowers"), ("菜の花畑", "rapeseed flower field"), ("チューリップと菜の花", "Tulips and rapeseed flowers"))
+
+    def test_rapeseed_flowers_next_to_other_flowers(self):
+        self.expect(("ひまわりと菜の花", "Sunflowers and rapeseed flowers"), ("菜の花畑とチューリップ", "rapeseed flower field and tulips"),
+                    ("チューリップと菜の花とバラ", "Tulips, flowers, and roses"))
+
+    def test_rapeseed_flowers_in_kana(self):
+        self.expect(("なのはな", "rapeseed flowers"), ("ナノハナ畑", "rapeseed flower field"), ("なのはなが咲いている", "The rapeseed flowers are in bloom"),
+                    ("青い空となのはな畑", "The blue sky and the rapeseed flower field"), ("一面のなのはな", "A full rapeseed flower"),
+                    ("嫌なのはなぜ", "Why don't you like it"))
 
 
 class LongInputTest(_FakeTranslator):
