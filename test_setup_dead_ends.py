@@ -11,11 +11,11 @@ from unittest.mock import MagicMock, patch
 sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QProcess, QSettings
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 
 APP = QApplication.instance() or QApplication(["mm"])
 
-from moviemaker import ai_movie, chat, getting_started, gpu_setup, video_preflight  # noqa: E402
+from moviemaker import ai_movie, chat, first_setup, getting_started, video_preflight  # noqa: E402
 from moviemaker import wan21_model_store  # noqa: E402
 from moviemaker.desktop import Editor  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
@@ -50,6 +50,8 @@ class Case(unittest.TestCase):
         self.no_gpu = self.pin(patch.object(video_preflight, "nvidia_absent", return_value=no_gpu))
         self.offer = self.pin(patch.object(getting_started, "offer_setup"))
         self.job = self.pin(patch("moviemaker.desktop.InstructionJob"))
+        self.models = [self.pin(patch.object(first_setup, name, return_value=True))
+                       for name in ("model_ready", "translator_ready")]
 
     def editor(self):
         editor = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
@@ -125,18 +127,13 @@ class NoGpuTest(Case):
                 self.job.assert_called_once()
                 editor._instruction_job = None
 
-    def test_setup_that_ended_for_the_cpu_does_not_promise_to_continue(self):
-        """GPU があっても準備が CPU 用で終わることがある。続きは作れないので、「続きから作成します」と言わない。"""
-        self.pin(patch.object(gpu_setup.GpuSetupDialog, "_autostart"))
-        for mode, shown in (("gpu", True), ("cpu", False)):
-            with self.subTest(mode), patch.object(getting_started, "ai_state", return_value=(mode, "")):
-                box = getting_started.offer_setup(None, lambda: None, lambda text: None, gpu=True)
-                next(b for b in box.buttons() if b.text() == "準備を始める").click()
-                dialog = box.setup_dialog
-                dialog.setup = SimpleNamespace(mode=mode, fallback=mode == "cpu", log=[])
-                dialog._show_result("ok")
-                self.assertEqual(getting_started.CONTINUE_NOTE in dialog.message.text(), shown)
-                dialog.close()
+    def test_way_that_needs_a_gpu_does_not_promise_to_continue(self):
+        """GPU があっても準備が CPU 用で終わることがある。GPU の要る作り方では、作れない場合があると先に伝える。"""
+        self.pc(needs_setup=True)
+        for gpu in (True, False):
+            with self.subTest(gpu=gpu):
+                dialog = first_setup.FirstSetup(None, first_setup.Plan(), work="作成", gpu=gpu)
+                self.assertEqual("作らずにお知らせします" in dialog.lead.text(), gpu)
 
     def test_story_tells_before_the_setup(self):
         self.pc(needs_setup=True, no_gpu=True)
@@ -264,17 +261,26 @@ class WanDownloadTest(Case):
         files = [wan21_model_store._Artifact(f.path, min(f.size, 2_000_000), f.sha256) for f in wan21_model_store._FILES]
         self.pin(patch.object(wan21_model_store, "_FILES", files))
 
+    def pc(self, *args, **more):
+        """「Wan 2.1 だけが無い PC」。取得済みかは、本物の見方で決める。"""
+        ready = first_setup.model_ready
+        super().pc(*args, **more)
+        self.models[0].side_effect = ready
+        self.offer.side_effect = self.real_offer
+
+    real_offer = staticmethod(getting_started.offer_setup)
+
     def free(self, size):
         return self.pin(patch.object(getting_started.shutil, "disk_usage", return_value=SimpleNamespace(free=size)))
 
     def ask(self, editor, start):
         start()
         box = editor._setup_offer
-        self.assertIsInstance(box, QMessageBox)
-        return box, (box.text() + box.informativeText()).replace("\u200b", "")
+        self.assertIsInstance(box, first_setup.FirstSetup)
+        return box, "\n".join(label.text() for label in box.findChildren(QLabel)).replace("\u200b", "")
 
     def click(self, box, title):
-        next(b for b in box.buttons() if b.text() == title).click()
+        next(b for b in box.findChildren(QPushButton) if b.text() == title).click()
         APP.processEvents()
 
     def test_both_entries_tell_the_size_and_the_free_space_first(self):
@@ -291,7 +297,9 @@ class WanDownloadTest(Case):
                 self.assertIn("28.9 GB", text)
                 self.assertIn("100.0 GB", text)
                 self.assertIn(str(self.root / "models" / "huggingface"), text)
-                self.click(box, "取得して作成する")
+                with patch.object(first_setup.FirstSetup, "_next",
+                                  lambda dialog: (setattr(dialog, "outcome", "ok"), dialog.accept())):  # 取得が済んだ
+                    self.click(box, "まとめて準備して作る")
                 self.job.assert_called_once()
                 editor._instruction_job = None
 
@@ -301,7 +309,7 @@ class WanDownloadTest(Case):
         editor = self.editor()
         self.choose(editor, "wan")
         box, _ = self.ask(editor, lambda: self.send(editor))
-        self.click(box, "やめる")
+        self.click(box, "あとで")
         self.job.assert_not_called()
         self.assertEqual(editor.chat.input.toPlainText(), TEXT)
         self.assertIn(DRAWING, editor.conversation.entries[-1]["content"])
@@ -311,12 +319,14 @@ class WanDownloadTest(Case):
         self.free(10 * GB)
         editor = self.editor()
         self.choose(editor, "wan")
-        reply = self.send(editor)
+        box, text = self.ask(editor, lambda: self.send(editor))
+        self.assertIn("28.9 GB", text)
+        self.assertIn("10.0 GB", text)
+        self.assertIn("空き容量が 18.9 GB 足りません", text)
+        self.click(box, first_setup.CHECK_SPACE)  # 足りないままでは、始めるボタンが出ない
+        self.assertFalse(box.running())
+        self.click(box, "あとで")
         self.job.assert_not_called()
-        self.assertIsNone(getattr(editor, "_setup_offer", None))
-        self.assertIn("28.9 GB", reply)
-        self.assertIn("10.0 GB", reply)
-        self.assertIn("空き", reply)
         self.assertEqual(editor.chat.input.toPlainText(), TEXT)
 
     def test_unreadable_free_space_still_tells_the_size(self):
@@ -417,25 +427,21 @@ class ConsultTest(Case):
         self.assertTrue(editor.setup_button.isHidden())
 
     def test_words_in_the_setup_window_match_the_work(self):
-        class Setup(QDialog):
-            def __init__(self, parent=None, *, done_note=""):
-                super().__init__(parent)
-                notes.append(done_note)
-                self.result = "cancelled"
-
-            def open(self):
-                self.done(0)
-        notes, told = [], []
-        with patch.object(gpu_setup, "GpuSetupDialog", Setup):
-            for title in ("あとで", "準備を始める"):
-                box = getting_started.offer_setup(None, lambda: None, told.append, work="相談")
-                self.assertIn("続きから相談します", box.informativeText())
-                next(b for b in box.buttons() if b.text() == title).click()
+        told, shown = [], []
+        with patch.object(first_setup, "make_setup", return_value=None):  # 始めても、すぐに止まる
+            for title in ("あとで", "まとめて準備して相談する"):
+                dialog = getting_started.offer_setup(None, lambda: None, told.append, work="相談")
+                shown.append(dialog.lead.text())
+                self.assertIn("続けて相談を始めます", shown[-1])
+                next(b for b in dialog.findChildren(QPushButton) if b.text() == title).click()
                 APP.processEvents()
+                dialog.reject()
         self.assertEqual(len(told), 2)
-        for text in (*told, *notes):
+        for text in told:
             self.assertNotIn("作成", text)
             self.assertIn("相談", text)
+        for text in shown:
+            self.assertNotIn("動画を作ります", text)
 
 
 class StoryChatIdleTest(Case):

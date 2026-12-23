@@ -41,7 +41,7 @@ class Case(unittest.TestCase):
                 patch("moviemaker.desktop.InstructionJob", side_effect=self._job),
                 patch("moviemaker.getting_started.needs_setup", return_value=False),
                 patch("moviemaker.getting_started.video_model_blocked", return_value=""),
-                patch("moviemaker.getting_started.wan_download", return_value=None),
+                patch("moviemaker.first_setup.model_ready", return_value=True), patch("moviemaker.first_setup.translator_ready", return_value=True),
                 patch.object(self.w, "_show_playback"),
                 patch.object(self.w, "_preview_dialog", MagicMock()),
                 patch.object(QFileDialog, "getOpenFileName", side_effect=AssertionError("資料絵を選ぶ窓が開きました")),

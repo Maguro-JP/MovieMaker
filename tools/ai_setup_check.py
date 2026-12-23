@@ -47,7 +47,7 @@ def main():
         raise SystemExit(f"AI 用の Python が、作った環境になりません: {ai_movie.ai_python()!r}")
     state = getting_started.ai_state()
     if state[0] != "cpu":
-        raise SystemExit(f"「はじめに」の 1 段目が CPU 用の準備済みになりません: {state!r}")
+        raise SystemExit(f"「はじめに」の「AI の準備」が CPU 用の準備済みになりません: {state!r}")
     workers = ROOT / "moviemaker"
     code = "import sys; sys.path.insert(0, sys.argv[1]); " + "; ".join(f"import {name}" for name in IMPORTABLE)
     subprocess.run([python, "-c", code, str(workers)], check=True)

@@ -73,6 +73,7 @@ class LtxInputTest(unittest.TestCase):
                     # 作成を始めたあとの文なので、準備の状態は、この PC に任せずに「済み」に決める
                     with patch("moviemaker.desktop.InstructionJob") as job, \
                             patch("moviemaker.getting_started.needs_setup", return_value=False), \
+                            patch("moviemaker.first_setup.model_ready", return_value=True), \
                             patch("moviemaker.getting_started.video_model_blocked", return_value=""):
                         window.start_instruction(req)
                         window._instruction_job=None

@@ -122,6 +122,10 @@ class ChatFirstMovieBase(unittest.TestCase):
             fixed = patch.object(getting_started, name, return_value=value)
             fixed.start()
             self.addCleanup(fixed.stop)
+        for name in ("model_ready", "translator_ready"):  # 取得済みのモデルの有無も、動かす PC に任せない
+            fixed = patch(f"moviemaker.first_setup.{name}", return_value=True)
+            fixed.start()
+            self.addCleanup(fixed.stop)
         editor = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
         self.addCleanup(editor.deleteLater)
         return editor

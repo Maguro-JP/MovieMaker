@@ -285,12 +285,13 @@ def _downloaded_video_folder(engine):
     """
     from importlib import import_module
     from .local_video import ENV_KEYS
+    from .model_paths import hub_folder
     name = {"wan": "wan21", "ltx": "ltx", "wan22": "wan22", "vace": "vace"}.get(engine)
     if name is None or os.environ.get(ENV_KEYS[engine]):
         return ""
     store = import_module(f"{__package__}.{name}_model_store")
     try:
-        root = store.snapshot_root()
+        root = store.snapshot_root(hub_folder())
         store.require_complete(root)
     except (OSError, RuntimeError):
         return ""
@@ -645,7 +646,7 @@ class Editor(QMainWindow):
         self.chat_stop.hide()
         self.chat.layout().insertWidget(2,self.chat_stop)
         # 準備を断ったあとの続きの入口。動画があると中央のボタンが消えるので、断った返事のすぐ下に出す。
-        self.setup_button = QPushButton("AI の準備を始める")
+        self.setup_button = QPushButton("まとめて準備する")
         self.setup_button.clicked.connect(self._start_setup)
         self.setup_button.hide()
         self.chat.layout().insertWidget(self.chat.layout().indexOf(self.chat.log)+1,self.setup_button)
@@ -1005,8 +1006,13 @@ class Editor(QMainWindow):
             self.setup_button.hide()
 
     def _start_setup(self):
-        from .gpu_setup import GpuSetupDialog
-        dialog = self._setup_dialog = GpuSetupDialog(self)  # 閉じるまで手放さない
+        """「まとめて準備する」。入力欄に戻した文を送る人には、そのまま続けて作れる窓を出す。"""
+        from .first_setup import FirstSetup, Plan
+        text = self.chat.input.toPlainText()
+        if text.strip() and text == getattr(self,"_sent_text",""):
+            self.chat.send()
+            return
+        dialog = self._setup_dialog = FirstSetup(self, Plan(None))  # 閉じるまで手放さない
         dialog.finished.connect(lambda _result:self._setup_changed())
         dialog.open()
 
@@ -1502,7 +1508,10 @@ class Editor(QMainWindow):
 
         from_chat は、チャットから頼んだかどうか。「指示」タブで頼んだときは、書いた文と設定のある所に留める。"""
         self._late_notice = ""
-        if from_chat:
+        if from_chat and "止まった段" in text:
+            self._show_editor_tab(2)
+            self._return_text()
+        elif from_chat:
             text += "\n準備なしで試すなら、「指示」タブの「簡易アニメ・元絵」で、図形の下書き動画を作れます。"
             self._show_editor_tab(2)
             self._return_text()
@@ -1515,7 +1524,12 @@ class Editor(QMainWindow):
         """この PC やモデルの都合で始めなかった理由と、選び直せる生成モデルを、頼んだ所に出す。"""
         self._refused = True
         self._late_notice = ""
-        if from_chat:
+        if engine == "turbo" or "止まった段" in reason:
+            text = reason  # 別の作り方は勧めない（AI 作画がその作り方で、止まったときは続きから進めばよい）
+            if from_chat:
+                self._show_editor_tab(2)
+                self._return_text()
+        elif from_chat:
             text = reason + "\n「生成モデル」で「文章から動画 / AI 作画」を選ぶと、文章だけで作れます。"
             if engine in PICTURE_ENGINES:
                 text += "資料絵を動かすなら「立ち絵の待機」が使えます。"
@@ -1705,9 +1719,12 @@ class Editor(QMainWindow):
         from .getting_started import GettingStarted, SETTING
         from .model_download_view import ModelDownloadView, translator_profile
         self._settings.setValue(SETTING, True)
-        GettingStarted(self, open_models=self.show_model_catalog,
-                       open_translator=lambda: ModelDownloadView(self, profile=translator_profile()).exec()).exec()
+        guide = GettingStarted(self, open_models=self.show_model_catalog,
+                               open_translator=lambda: ModelDownloadView(self, profile=translator_profile()).exec())
+        guide.exec()
         self._setup_changed()
+        if guide.to_chat:
+            self._focus_chat()  # 準備が済んだ人は、そのまま書き始められる
 
     def show_model_location(self):
         shared = shared_hub_dir()
@@ -2314,29 +2331,27 @@ class Editor(QMainWindow):
             if reason:
                 self._not_started(reason, req.engine, from_chat)
                 return
-            if getting_started.needs_setup():
-                # AI 用の環境がまだ無い。エラーで終わらせず、準備を始めるかを聞き、準備が済んだら続きから作る
+            setup = getting_started.needs_setup()
+            chosen = not self._handling_chat or self._chosen_model() >= 0 or req.engine != self._default_model
+            plan = None if download_ok else getting_started.request_plan(req, chosen=chosen)
+            if setup or plan is not None and plan.items:
+                # 足りない物がある。エラーで終わらせず、全部を 1 つの窓で見せ、同意をもらって入れてから、続きを作る
                 def proceed():
                     # 準備が済んだので、断ったときの入口と「まだです」の文を片付け、生成モデルの初期値を決め直す。
                     self._pick_default_model()
                     self.setup_button.hide()
                     self.instructions._engine_changed()
-                    self.start_instruction(req, listed=listed, from_chat=from_chat)
+                    self.start_instruction(self._prepared_request(req, plan), listed=listed, from_chat=from_chat,
+                                           download_ok=True)
+
+                def declined(text):
+                    if setup:
+                        self._setup_declined(text, from_chat)
+                    else:
+                        self._not_started(text, req.engine, from_chat)
                 self._update_repeat()
                 self._asking = True  # 答えを待つ間は、まだ作り始めていない
-                self._setup_offer = getting_started.offer_setup(
-                    self, proceed, lambda text: self._setup_declined(text, from_chat), gpu=gpu)
-                return
-            # 読み込み元の無い Wan 2.1 は、作成の中でモデルを取りに行く。量と空き容量を、始める前に伝える
-            download = (getting_started.wan_download()
-                        if req.engine == "wan" and not req.model_path and not download_ok else None)
-            if download:
-                self._update_repeat()
-                self._asking = True
-                self._setup_offer = getting_started.offer_wan_download(
-                    self, download,
-                    lambda: self.start_instruction(req, listed=listed, from_chat=from_chat, download_ok=True),
-                    lambda text: self._not_started(text, req.engine, from_chat))
+                self._setup_offer = getting_started.offer_setup(self, proceed, declined, plan=plan)
                 return
         self._instruction_result = ("", "", False)
         self._from_chat = from_chat
@@ -2376,6 +2391,24 @@ class Editor(QMainWindow):
         self._render_preview(self.timeline.currentRow())
         self.work_progress.show()
         self._instruction_job.start()
+
+    def _prepared_request(self, req, plan):
+        """準備のあとに作る依頼。準備の結果で作り方が替わったときは、その作り方の寸法にして、替えたことを伝える。"""
+        from dataclasses import replace
+        engine = plan.engine if plan is not None and plan.engine in TEXT_ENGINES else req.engine
+        if engine != req.engine:
+            drawing = engine == "turbo"
+            req = replace(req, engine=engine, model_path="", model_profile="", size=(1280,720) if drawing else (640,360),
+                          stabilize=not drawing and self.stabilize.isChecked())
+            if self._chosen_model() >= 0 and drawing:
+                self._settings.setValue("video/nativeSelected","turbo")  # 選んでいた物は、この PC では使えない
+                self._pick_default_model()
+            reason = ("NVIDIA の GPU を使えなかったため、" if drawing else "NVIDIA の GPU を使えるので、")
+            self.conversation.post(reason + "「文章から動画 / " + ("AI 作画" if drawing else "Wan 2.1") + "」で作ります。")
+        if not req.model_path and engine in _MANAGED_VIDEO_PROFILES:
+            path = _downloaded_video_folder(engine)
+            req = replace(req, model_path=path, model_profile=_MANAGED_VIDEO_PROFILES[engine][0] if path else "")
+        return req
 
     def _instruction_stage(self, title, detail):
         if title == "要確認":

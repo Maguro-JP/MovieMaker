@@ -14,8 +14,8 @@ from pathlib import Path
 
 PROMPT = "夕焼けの砂浜を犬が走る"
 SECONDS = 2
-SETUP_LIMIT = 40 * 60   # 「AI の準備」の上限（秒）
-MOVIE_LIMIT = 40 * 60   # 初回の取得と作画の上限（秒）
+SETUP_LIMIT = 40 * 60   # 「AI の準備」とモデルの取得の上限（秒）
+MOVIE_LIMIT = 40 * 60   # 作画の上限（秒）
 SAMPLE = (64, 36)
 
 
@@ -117,26 +117,26 @@ class FullCheck:
             panel.run_button.click()
 
     def prepare(self):
-        """AI の準備がまだなら、出てきた窓で準備を始め、終わったら閉じる。"""
-        from PySide6.QtWidgets import QMessageBox
+        """要る物がまだなら、出てきた窓で「まとめて準備して作る」を押し、窓が自分で閉じて作成が続くまでを見る。"""
+        from .first_setup import FirstSetup
         if self.window._instruction_job is not None:
             return {"skipped": True}
         box = getattr(self.window, "_setup_offer", None)
-        if not isinstance(box, QMessageBox):
+        if not isinstance(box, FirstSetup):
             raise CheckFailed("作成が始まらず、AI の準備の案内も出ません")
         self.shot(box, "2-offer")
-        box.defaultButton().click()
-        dialog = self.wait(lambda: getattr(box, "setup_dialog", None), 30, "準備の画面を開く操作")
+        if box.plan.shortage():
+            raise CheckFailed("空き容量が足りません: " + box.facts.warning.text())
+        box.start_button.click()
         try:
-            result = self.wait(lambda: dialog.result if not dialog.running() else None, self.setup_limit, "AI の準備")
+            self.wait(lambda: not box.running(), self.setup_limit, "AI の準備")
         finally:
-            self.shot(dialog, "3-setup")
-            (self.folder / "setup.log").write_text(dialog.output.toPlainText(), encoding="utf-8")
-        if result != "ok":
-            raise CheckFailed(f"AI の準備が「{result}」で止まりました: {dialog.message.text()}")
-        dialog.close_button.click()
+            self.shot(box, "3-setup")
+            (self.folder / "setup.log").write_text("\n".join(box.log), encoding="utf-8")
+        if box.outcome != "ok":
+            raise CheckFailed(f"AI の準備が「{box.stopped_at}」で止まりました: {box.message.text()}")
         self.wait(lambda: self.window._instruction_job, 30, "準備のあとに作成を続ける動き")
-        return {"mode": dialog.setup.mode}
+        return {"mode": box.plan.kind}
 
     def make(self):
         try:

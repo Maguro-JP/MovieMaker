@@ -40,6 +40,9 @@ ENV_NAME = "gpu-1.4"      # NVIDIA の GPU がある PC の環境
 CPU_ENV_NAME = "cpu-1.4"  # NVIDIA の GPU が無い PC の環境
 TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cu128"]
 CPU_TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cpu"]
+# 上の版の、Windows の Python 3.12 用のファイルの大きさ（配布元の値）。取得する大きさと、展開したあとの大きさ。
+# ほかの部品は、入れるときに合う版が決まるので、大きさを書けない
+TORCH_SIZES = {"gpu": (3_461_384_651, 7_387_551_278), "cpu": (619_352_539, 3_145_679_901)}
 UV_URL = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip"
 IMPORTS = ("import torch, onnxruntime, sentencepiece; "
            "from diffusers import LTXConditionPipeline, WanImageToVideoPipeline, LTXImageToVideoPipeline, WanVACEPipeline")
@@ -47,6 +50,18 @@ CHECK = IMPORTS + "; assert torch.cuda.is_available() and torch.cuda.is_bf16_sup
 # CPU 用は GPU を求めない。CPU で動かす AI 作画と相談の部品が読めて、計算が 1 回通ることを見る
 CPU_CHECK = (IMPORTS + "; from diffusers import StableDiffusionPipeline; "
              "from transformers import AutoModelForCausalLM; assert float(torch.ones(2).sum()) == 2.0")
+
+
+def torch_bytes(mode):
+    """（取得する大きさ, 入れる間に要る空き）。pip は、取得した物を作業用と控えの 2 か所に置いてから展開する。"""
+    wheel, unpacked = TORCH_SIZES[mode]
+    return wheel, wheel * 2 + unpacked
+
+
+def _space_text(mode):
+    return f"{-(-torch_bytes(mode)[1] // 10 ** 9)} GB 以上"
+
+
 PIP = ["-m", "pip", "install", "--disable-pip-version-check"]
 
 # 画面に出す手順の名前（キー, 表示名）。GPU 用の並び
@@ -78,7 +93,7 @@ FAILURES = {
     "venv": ("専用の Python 3.12 の環境を作れませんでした。",
              "インターネット接続とディスクの空きを確かめて、もう一度試してください。"),
     "torch": ("PyTorch を入れられませんでした。",
-              "インターネット接続と、ディスクの空き（10 GB 以上）を確かめて、もう一度試してください。"),
+              f"インターネット接続と、ディスクの空き（{_space_text('gpu')}）を確かめて、もう一度試してください。"),
     "libs": ("動画づくりの部品（requirements-ai.txt）を入れられませんでした。",
              "インターネット接続とディスクの空きを確かめて、もう一度試してください。"),
     "check": ("部品は入りましたが、GPU で動かせませんでした。",
@@ -92,7 +107,7 @@ FAILURES = {
 # CPU 用の環境を作るときに文が変わる失敗
 CPU_FAILURES = {
     "torch": ("PyTorch（CPU 版）を入れられませんでした。",
-              "インターネット接続と、ディスクの空き（5 GB 以上）を確かめて、もう一度試してください。"),
+              f"インターネット接続と、ディスクの空き（{_space_text('cpu')}）を確かめて、もう一度試してください。"),
     "check": ("部品は入りましたが、動かせませんでした。",
               "ディスクの空きを確かめて、もう一度試してください。直らないときは、下の「詳しい記録」のファイルに原因が残っています。"),
 }

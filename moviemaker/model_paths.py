@@ -12,6 +12,13 @@ import os
 from pathlib import Path, PureWindowsPath
 
 
+def hub_folder(env=None) -> Path:
+    """モデルを置く所。共有の保存先が決まっていなければ、Hugging Face の標準の場所。"""
+    env = os.environ if env is None else env
+    home = env.get("HF_HOME") or Path.home() / ".cache" / "huggingface"
+    return Path(shared_hub_dir(env) or env.get("HF_HUB_CACHE") or Path(home) / "hub")
+
+
 def _places_file(env, windows):
     """AtelIer の設定ファイル（places.json）の場所。AtelIer の data_home と同じ決め方。
 

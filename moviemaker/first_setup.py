@@ -1,0 +1,632 @@
+"""動画を作るまでに要る物を、1 回の同意でまとめて入れる。
+
+AI の準備、動画モデル、翻訳モデルを別々の窓で聞くと、初めての人は、どれが要るのかを自分で判断することになり、
+途中で止まったままになる。ここでは、この PC と頼まれた作り方から要る物を決め、大きさ・保存先・空き容量を
+最初に 1 回だけ見せる。同意のあとは、聞かずに最後まで進める。
+
+Plan は何を入れるかを決める所（画面を使わない）、FirstSetup はそれを見せて順に進める画面。
+"""
+from dataclasses import dataclass
+from html import escape
+import os
+from pathlib import Path
+import shutil
+import time
+import traceback
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtWidgets import QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
+
+from . import getting_started, gpu_setup, model_download_view
+from . import video_model_store as store
+from .local_video import ENV_KEYS
+from .model_paths import hub_folder
+
+ENGINE_NAMES = {"wan": "文章から動画 / Wan 2.1", "turbo": "文章から動画 / AI 作画"}
+MODELS = {"wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", "vace": "vace_profile",
+          "ltx": "ltx_profile", "turbo": "turbo_profile"}
+WAN_SECONDS = 5  # Wan 2.1 で作れる秒数の上限（chat_video.require_length と同じ）
+RESUME = "続きから準備する"
+CHECK_SPACE = "空き容量をもう一度調べる"
+START = {"作成": "まとめて準備して作る", "相談": "まとめて準備して相談する"}
+START_ONLY = "まとめて準備する"
+
+
+@dataclass
+class Item:
+    """入れる物の 1 つ。profile が無い物は、AI の準備。"""
+    name: str
+    size: int      # これから取得する大きさ
+    space: int     # 入れるのに要る空き容量
+    folder: Path
+    profile: object = None
+    done: bool = False
+
+
+def _hub_has(module, files):
+    """作成の処理が前に取得した物（Hugging Face の置き場）が、大きさまでそろっているか。"""
+    root = hub_folder() / ("models--" + module.REPOSITORY.replace("/", "--")) / "snapshots" / module.REVISION
+    try:
+        return all((root / item.path).stat().st_size == item.size for item in files)
+    except OSError:
+        return False
+
+
+def _managed(profile):
+    try:
+        return store.files_present(profile.snapshot_root(hub_folder()), profile.files)
+    except store.ModelStoreError:
+        return False
+
+
+def model_ready(engine):
+    """その生成モデルのファイルが、もうこの PC にあるか。"""
+    if engine not in MODELS:
+        return True
+    if os.environ.get(ENV_KEYS.get(engine, "MOVIEMAKER_TURBO")) or _managed(getattr(model_download_view, MODELS[engine])()):
+        return True
+    if engine == "wan":
+        return getting_started.wan_download() is None
+    if engine == "turbo":
+        from . import turbo_model_store as turbo
+        return _hub_has(turbo, turbo._FILES)
+    if engine == "vace":
+        from . import vace_model_store as vace
+        return _hub_has(vace, [item for item in vace._FILES if item.path.endswith(".safetensors")])
+    return False  # Wan 2.2 と LTX-Video は、取得の画面でそろえた物だけを使える
+
+
+def translator_ready():
+    from types import SimpleNamespace
+    from . import translator_model_store as model
+    if os.environ.get("MOVIEMAKER_TRANSLATOR"):
+        return True
+    root = model.snapshot_root(hub_folder())
+    if any(store.files_present(root, files) for files in (model._FILES, model._LEGACY_FILES)):
+        return True
+    # 作成の処理は、重みと語彙を別の配布元から取る。語彙の版は、作成の処理と同じ物を見る
+    from .generate_ai import HUB_REVISIONS
+    name = "Helsinki-NLP/opus-mt-ja-en"
+    return (_hub_has(model, [item for item in model._FILES if item.path.startswith("onnx/")])
+            and _hub_has(SimpleNamespace(REPOSITORY=name, REVISION=HUB_REVISIONS[name]), model._VOCAB))
+
+
+def total(profile):
+    return sum(item.size for item in profile.files)
+
+
+def _model_item(name, profile):
+    left = total(profile)
+    try:
+        root = profile.snapshot_root(hub_folder())
+        left -= sum(item.size for item in profile.files if store.files_present(root, (item,)))
+        left -= sum(size for _, size in store.partial_files(root, profile.files))
+    except (OSError, store.ModelStoreError):
+        pass
+    return Item(name, max(0, left), max(0, left), hub_folder(), profile)
+
+
+def _ai_item(kind):
+    size, space = gpu_setup.torch_bytes(kind)
+    root = gpu_setup.data_root() or Path.home()
+    env = root / (gpu_setup.CPU_ENV_NAME if kind == "cpu" else gpu_setup.ENV_NAME)
+    if getting_started.torch_build(env / "Scripts" / "python.exe") == ("cpu" if kind == "cpu" else "cuda"):
+        size = space = 0  # 前の回の途中で、いちばん大きい部品まで入っている
+    return Item("AI を動かす部品", size, space, root)
+
+
+class Plan:
+    """この PC と作り方から決めた、これから入れる物。もう入っている物は並べない。
+
+    engine は頼まれた生成モデル。None なら、この PC で最初に選ばれる物。"" なら、AI の準備だけ。
+    """
+
+    def __init__(self, engine="", *, japanese=True, model_path=""):
+        from . import video_preflight
+        ready = getting_started.ai_state()[0]
+        self.setup = getting_started.needs_setup()
+        self.kind = ready or ("cpu" if video_preflight.nvidia_absent() else "gpu")
+        self.engine = ("wan" if self.kind == "gpu" else "turbo") if engine is None else engine
+        self.japanese, self.model_path = japanese, model_path
+        self.items = [_ai_item(self.kind)] if self.setup else []
+        self.items += self._models()
+
+    def _models(self):
+        items = []
+        if self.engine in MODELS and not self.model_path and not model_ready(self.engine):
+            profile = getattr(model_download_view, MODELS[self.engine])()
+            items.append(_model_item(f"動画を作るモデル（{profile.title.replace(' (Diffusers)', '')}）", profile))
+        if self.engine in MODELS and self.japanese and not translator_ready():
+            items.append(_model_item("日本語を読むための翻訳モデル", model_download_view.translator_profile()))
+        return items
+
+    def settle(self, kind):
+        """AI の準備の結果に合わせる。CPU 用になったら、GPU の要るモデルを取りに行かない。
+
+        逆（GPU を使えると分かったとき）には替えない。大きさを見せていない物を、黙って取らないため。"""
+        self.kind = kind
+        if kind == "cpu" and self.engine in getting_started.GPU_ENGINES:
+            # 資料絵の要る作り方は、文章だけの作り方に置き換えられない。モデルは取らず、作成の入口で理由を伝える
+            self.engine = "turbo" if self.engine == "wan" else ""
+            self.model_path = ""
+            self.items = [item for item in self.items if item.profile is None] + self._models()
+
+    @property
+    def size(self):
+        return sum(item.size for item in self.items if not item.done)
+
+    def space(self):
+        """ドライブごとの（保存先, 要る空き, いまの空き）。空きを読めないときは None。"""
+        drives = {}
+        for item in self.items:
+            if item.done:
+                continue
+            anchor = item.folder.absolute()
+            while not anchor.exists() and anchor != anchor.parent:
+                anchor = anchor.parent
+            try:
+                key, free = os.stat(anchor).st_dev, shutil.disk_usage(anchor).free
+            except OSError:
+                key, free = str(anchor), None
+            folder, need, _ = drives.get(key, (item.folder, 0, free))
+            drives[key] = (folder, need + item.space, free)
+        return list(drives.values())
+
+    def shortage(self):
+        """空きの足りないドライブの、（保存先, 足りない大きさ）。"""
+        return [(folder, need - free) for folder, need, free in self.space() if free is not None and free < need]
+
+
+def make_setup():
+    """AI の準備の手順。この PC では準備できないときは None。"""
+    if not gpu_setup.available():
+        return None
+    return gpu_setup.GpuSetup(gpu_setup.data_root(), gpu_setup.requirements_file())
+
+
+def minutes(size, megabits=100):
+    return max(1, round(size * 8 / (megabits * 1e6) / 60))
+
+
+def time_text(size):
+    left = minutes(size)
+    span = f"{left} 分" if left < 60 else f"{left // 60} 時間 {left % 60} 分"
+    return f"取得に {span}（100 Mbps の回線のとき）。部品を入れる時間が、ほかにかかります。"
+
+
+def space_text(plan):
+    rows = []
+    for folder, need, free in plan.space():
+        have = "空きを読めませんでした" if free is None else f"いまの空き {store.format_size(free)}"
+        rows.append(f"{store.format_size(need)}（{have}）" + (f"  {folder.anchor or folder}" if len(plan.space()) > 1 else ""))
+    return "\n".join(rows)
+
+
+def places_text(plan):
+    return "\n".join(dict.fromkeys(str(item.folder) for item in plan.items if not item.done))
+
+
+def notes(plan):
+    """大きさの表に出せない物の説明。"""
+    from .key_motion import SIZE as rife
+    from .portrait import SR_BYTES
+    lines = []
+    if plan.setup:
+        lines.append("AI を動かす部品のうち、いちばん大きい PyTorch の大きさです。ほかの部品の大きさは、入れるときに決まります。")
+    if plan.setup and plan.engine == "wan":
+        cpu, turbo = gpu_setup.torch_bytes("cpu")[0], _model_item("", model_download_view.turbo_profile()).size
+        lines.append(f"GPU を使えないと分かったときは、動画モデルの代わりに、CPU 用の部品（{store.format_size(cpu)}）と "
+                     f"SD-Turbo（{store.format_size(turbo)}）を入れて、AI 作画で作ります。")
+    if plan.engine in MODELS:
+        later = rife + (SR_BYTES if plan.engine == "turbo" else 0)
+        lines.append(f"動きをなめらかにする小さなモデル（{store.format_size(later)}）は、作成の中で取得します。")
+    elif plan.setup:
+        lines.append("モデルの取得が要る機能では、使い始めるときに取得します。")
+    return "\n".join(lines)
+
+
+def _label(text="", name="", *, wrap=True):
+    label = getting_started._StatusLabel(text)
+    label.setObjectName(name)
+    label.setWordWrap(wrap)
+    return label
+
+
+class PlanTable(QFrame):
+    """入れる物の表。始めたあとは、同じ行に、済んだ印と進みを出す。"""
+
+    def __init__(self, plan):
+        super().__init__()
+        self.plan = plan
+        grid = self.grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        self.rows = []
+        self.total = None
+        self.fill()
+
+    def fill(self, started=False):
+        while self.grid.count():
+            old = self.grid.takeAt(0).widget()
+            old.hide()  # 消えるまでの間、新しい行の下に透けて見えないようにする
+            old.deleteLater()
+        self.rows = []
+        for row, item in enumerate(self.plan.items):
+            mark, name = QLabel("✓" if item.done else "○"), _label(item.name)
+            detail = QLabel("済み" if item.done else store.format_size(item.size) if item.size else "残りを入れます")
+            mark.setVisible(started)
+            detail.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            for column, label in enumerate((mark, name, detail)):
+                self.grid.addWidget(label, row, column)
+            self.rows.append((mark, name, detail))
+        self.total = QLabel(store.format_size(self.plan.size), objectName="heading")
+        self.total.setAlignment(Qt.AlignmentFlag.AlignRight)
+        title = QLabel("合計", objectName="heading")
+        for column, label in ((1, title), (2, self.total)):
+            self.grid.addWidget(label, len(self.plan.items), column)
+            label.setVisible(not started)
+
+
+class Facts(QFrame):
+    """時間の目安、保存先、要る空き容量と、足りないときの知らせ。"""
+
+    def __init__(self, plan):
+        super().__init__()
+        self.plan = plan
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        self.values = []
+        for row, title in enumerate(("時間の目安", "保存先", "要る空き容量")):
+            head, value = QLabel(title, objectName="muted"), _label()
+            head.setAlignment(Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(head, row, 0)
+            grid.addWidget(value, row, 1)
+            self.values.append(value)
+        root.addLayout(grid)
+        self.note = _label(name="muted")
+        root.addWidget(self.note)
+        self.links = QLabel()
+        self.links.setWordWrap(True)
+        self.links.setOpenExternalLinks(True)
+        root.addWidget(self.links)
+        self.warning = _label(name="heading")
+        root.addWidget(self.warning)
+        self.refresh()
+
+    def refresh(self):
+        plan = self.plan
+        for label, text in zip(self.values, (time_text(plan.size), places_text(plan), space_text(plan))):
+            label.setText(text)
+        self.note.setText(notes(plan))
+        links = [(item.profile.title.replace(" (Diffusers)", ""), item.profile.terms_url)
+                 for item in plan.items if item.profile and item.profile.terms_url]
+        self.links.setText("配布元と利用条件: " + "、".join(f'<a href="{escape(url)}">{escape(title)}</a>' for title, url in links))
+        self.links.setVisible(bool(links))
+        short = plan.shortage()
+        self.warning.setText("\n".join(f"空き容量が {store.format_size(lack)} 足りません（{folder.anchor or folder}）。"
+                                       for folder, lack in short)
+                             + ("\n不要なファイルを消すなどして空きを作ると、始められます。" if short else ""))
+        self.warning.setVisible(bool(short))
+        return not short
+
+
+class FirstSetup(QDialog):
+    """要る物を 1 回だけ見せ、同意のあとは最後まで順に入れる画面。全部済むと、自分で閉じる。
+
+    閉じたときの outcome は、"ok"（全部済んだ）、"later"（始めなかった）、"stopped"（途中で止まった）。
+    """
+
+    def __init__(self, parent, plan, *, work="", gpu=False, started=False):
+        super().__init__(parent)
+        self.plan, self.work = plan, work
+        self.outcome, self.stopped_at, self.log = "later", "", []
+        self.job = None
+        self._current = None
+        self._closing = False
+        self._error = ""
+        self.setWindowTitle("まとめて準備  |  MovieMaker")
+        self.resize(600, 300)
+        root = self._root = QVBoxLayout(self)
+        root.setSpacing(12)
+        self.heading = QLabel("最初の 1 回だけ、準備が要ります" if plan.setup else "モデルの取得が要ります", objectName="heading")
+        root.addWidget(self.heading)
+        self.lead = _label(self._lead(gpu))
+        root.addWidget(self.lead)
+        self.table = PlanTable(plan)
+        root.addWidget(self.table)
+        self.facts = Facts(plan)
+        root.addWidget(self.facts)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(10)
+        root.addWidget(self.bar)
+        self.message = _label()
+        self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        root.addWidget(self.message)
+        root.addStretch(1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.later_button = QPushButton("あとで")
+        self.later_button.clicked.connect(self.reject)
+        self.cancel_button = QPushButton("中止")
+        self.cancel_button.clicked.connect(self.cancel)
+        self.start_button = QPushButton(objectName="export")
+        self.start_button.clicked.connect(self._pressed)
+        for button in (self.later_button, self.cancel_button, self.start_button):
+            row.addWidget(button)
+        root.addLayout(row)
+        for widget in (self.bar, self.message, self.cancel_button):
+            widget.hide()
+        self.cancel_button.setAutoDefault(False)  # 続けて Enter を押した人の準備を、中止にしない
+        self.later_button.setAutoDefault(False)
+        self._offer()
+        # 棒の動かない部品の取り込みでも、止まって見えないように、かかった時間を進める
+        self._clock = QTimer(self, interval=1000)
+        self._clock.timeout.connect(self._tell_progress)
+        if started and not plan.shortage():
+            QTimer.singleShot(0, self._begin)
+
+    def _lead(self, gpu):
+        name = ENGINE_NAMES.get(self.plan.engine)
+        after = {"作成": f"続けて「{name}」で動画を作ります。" if name else "続けて動画を作ります。",
+                 "相談": "続けて相談を始めます。"}.get(self.work, "チャットに文を書くだけで、動画を作れます。" if name else "AI の機能を使えます。")
+        if gpu:
+            after += "この作り方には NVIDIA の GPU が要ります。使えない PC だと分かったときは、作らずにお知らせします。"
+        return f"次の物をこの PC に入れます。押すのは 1 回だけです。入れ終わると、{after}"
+
+    def _offer(self):
+        """始める前の見せ方。空きが足りなければ、始める代わりに、調べ直すボタンにする。"""
+        fits = self.facts.refresh()
+        self.start_button.setText(START.get(self.work, START_ONLY) if fits else CHECK_SPACE)
+        self.start_button.setDefault(True)
+        self.start_button.setFocus()  # スペースキーでも、並び順で先の「あとで」にならない
+
+    def _pressed(self):
+        if self.outcome == "later" and (self.start_button.text() == CHECK_SPACE or self.plan.shortage()):
+            self._offer()  # 調べ直すだけにする。空きができても、押した言葉と違うことは始めない
+            self._fit()
+        else:
+            self._begin()
+
+    def running(self):
+        return self.job is not None
+
+    def _begin(self):
+        if self.running() or self._closing or self.result():
+            return
+        self.outcome, self._error = "stopped", ""
+        self.heading.setText("準備しています")
+        self.lead.setText("このままお待ちください。全部済むと、この画面は自分で閉じます。")
+        self.facts.hide()
+        self.later_button.hide()
+        self.start_button.hide()
+        self.start_button.setDefault(False)
+        self.cancel_button.setEnabled(True)
+        self.message.setObjectName("")
+        for widget in (self.bar, self.message, self.cancel_button):
+            widget.show()
+        self._clock.start()
+        self._next()
+
+    def _next(self):
+        """まだの段を 1 つ始める。無ければ、画面を閉じて続きへ進む。"""
+        self.table.fill(started=True)
+        self._current = next((item for item in self.plan.items if not item.done), None)
+        if self._current is None:
+            self._clock.stop()
+            self.outcome = "ok"
+            self.accept()
+            return
+        self.stopped_at = self._current.name
+        mark = self.table.rows[self.plan.items.index(self._current)][0]
+        mark.setText("▶")
+        self._began, self._note, self._step = time.monotonic(), "", ""
+        self._seen, self._start_bytes = {}, None
+        self._cancelled = False
+        self.bar.setRange(0, 0)
+        try:
+            job = self._fetch() if self._current.profile else self._prepare()
+        except Exception:
+            self._record("始められませんでした", traceback.format_exc())
+            job = None
+        if job is None:
+            self._stop(self._setup_failure("error" if self._current.profile or gpu_setup.available() else "unsupported"))
+            return
+        self.job = job
+        job.finished.connect(self._ended)
+        self._tell_progress()
+        self._fit()
+        job.start()
+
+    def _prepare(self):
+        setup = self.setup = make_setup()
+        if setup is None:
+            return None
+        job = gpu_setup.SetupThread(setup, self)
+        self._result = None
+        job.step.connect(self._on_step)
+        job.done.connect(self._on_result)
+        return job
+
+    def _on_step(self, index):
+        names = gpu_setup.steps(self.setup.mode)
+        self._step = f"手順 {index + 1} / {len(names)}　{names[index][1]}"
+        self._detail(f"{index + 1} / {len(names)}")
+        self._tell_progress()
+
+    def _on_result(self, result):
+        self._result = result
+
+    def _fetch(self):
+        job = model_download_view.Transfer(hub_folder(), True, self, self._current.profile)
+        self._result = None
+        job.progress.connect(self._on_bytes)
+        job.note.connect(self._on_note)
+        job.result.connect(self._on_fetched)
+        return job
+
+    def _on_fetched(self, files, error):
+        self._result = "ok" if files == self._current.profile.file_count else "error"
+        self._error = error
+
+    def _on_note(self, _path, text):
+        self._note = text
+
+    def _on_bytes(self, path, done, _size):
+        """ファイルごとの進みを、段の全体の進みにする。"""
+        self._seen[path] = done
+        profile, item = self._current.profile, self._current
+        if self._start_bytes is None:
+            self._start_bytes, self._began = total(profile) - item.size, time.monotonic()
+            self._ready = {f.path: f.size for f in profile.files
+                           if store.files_present(profile.snapshot_root(hub_folder()), (f,))}
+        whole = total(profile)
+        have = min(whole, sum({**self._ready, **self._seen}.values()))
+        percent = have * 100 // whole
+        self._have = have
+        if self.bar.maximum() != 100 or self.bar.value() != percent:
+            self.bar.setRange(0, 100)
+            self.bar.setValue(percent)
+            self._detail(f"{store.format_size(have)} / {store.format_size(whole)}")
+
+    def _detail(self, text):
+        self.table.rows[self.plan.items.index(self._current)][2].setText(text)
+
+    def _tell_progress(self):
+        if self._current is None or self._cancelled:
+            return
+        place = f"{self.plan.items.index(self._current) + 1} / {len(self.plan.items)} 段目　{self._current.name}"
+        spent = time.monotonic() - self._began
+        lines = [place, self._step] if self._step else [place]
+        if self._start_bytes is not None:
+            left, moved = total(self._current.profile) - self._have, self._have - self._start_bytes
+            if left <= 0:
+                lines.append("取得した物が正しいかを確かめています。")
+            elif spent > 10 and moved > 0:
+                rest = max(1, round(left / (moved / spent) / 60))
+                lines.append(f"この段の残り時間の目安　{rest} 分" if rest < 60 else f"この段の残り時間の目安　{rest // 60} 時間 {rest % 60} 分")
+        else:
+            lines.append(f"この段を始めてから　{int(spent // 60)} 分 {int(spent % 60)} 秒")
+        if self._note:
+            lines.append(self._note)
+        before = self.message.text().count("\n")
+        self.message.setText("\n".join(lines))
+        if len(lines) - 1 > before:
+            self._fit()
+
+    def _ended(self):
+        """1 つの段の処理が終わった。結果を見て、次の段へ進むか、止まった所を伝える。"""
+        job, self.job = self.job, None
+        if job is None:
+            return
+        job.wait()
+        job.deleteLater()
+        item, result = self._current, self._result or "error"
+        if item.profile is None:
+            self._record(result, "\n".join(map(str, getattr(self.setup, "log", ()))))
+        elif result != "ok":
+            self._record("取得が止まりました", self._error or "中止")
+        if result == "ok" and item.profile is None:
+            kind = getting_started.ai_state()[0]
+            if kind:
+                self.plan.settle(kind)
+            else:
+                result = "error"
+        if result == "ok":
+            item.done = True
+            if not self._cancelled:
+                self._next()
+                return
+        if self._cancelled:
+            self._stop("中止しました。済んだ分は残っています。")
+        elif item.profile is None:
+            mode, fallback = getattr(self.setup, "mode", "gpu"), getattr(self.setup, "fallback", False)
+            self._stop(self._setup_failure(result, mode, fallback))
+        else:
+            # 取得の部品の文は、別の画面のボタンの名前で次の操作を案内している
+            self._stop((self._error or "モデルを取得できませんでした。インターネットへの接続を確かめてください。")
+                       .replace("もう一度「ダウンロード」", f"「{RESUME}」").replace("「ダウンロード」", f"「{RESUME}」"))
+
+    def _setup_failure(self, result, mode="gpu", fallback=False):
+        """AI の準備が止まった理由。文が案内している「詳しい記録」の場所も、下に添える。"""
+        from . import debuglog
+        try:
+            text = gpu_setup.failure_text(result, mode, fallback)
+        except KeyError:  # 決まった結果のどれでもないときも、止まったことを必ず伝える
+            text = gpu_setup.failure_text("error")
+        return f"{text}\n詳しい記録: {debuglog.log_file()}"
+
+    def _stop(self, reason):
+        self._clock.stop()
+        self.bar.hide()
+        self.cancel_button.hide()
+        item = self._current
+        if not item.done:
+            mark, _, detail = self.table.rows[self.plan.items.index(item)]
+            mark.setText("×")
+            detail.setText("止まりました")
+        self.heading.setText(f"「{item.name}」で止まりました")
+        self.lead.setText(f"「{RESUME}」を押すと、済んだ段はやり直さずに、続きから進みます。")
+        self.message.setText(reason)
+        self.later_button.setText("あとで")
+        self.later_button.show()
+        self.start_button.setText(RESUME)
+        self.start_button.show()
+        self.start_button.setDefault(True)
+        self.start_button.setFocus()
+        self._fit()
+        if self._closing:
+            super().reject()
+
+    def _record(self, title, text):
+        from . import debuglog
+        self.log.append(text)
+        try:
+            debuglog.write(f"まとめて準備: {self.stopped_at}: {title}", text)
+        except Exception:
+            pass  # 記録を書けなくても、準備の結果は変えない
+
+    def cancel(self):
+        if not self.running() or self._cancelled:
+            return
+        self._cancelled = True
+        self.cancel_button.setEnabled(False)
+        self.message.setText("中止しています…")
+        if self._current.profile is None:
+            self.setup.cancel()
+        else:
+            self.job.cancel.set()
+
+    def reject(self):
+        """「あとで」・Esc・×。動いている間は、中止して、止まり切ってから閉じる（裏で動かしたままにしない）。"""
+        if self.running():
+            self._closing = True
+            self.cancel()
+            return
+        super().reject()
+
+    def closeEvent(self, event):
+        if self.running():
+            event.ignore()
+            self.reject()
+            return
+        super().closeEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit()
+
+    def _fit(self):
+        """いまの文が全部入る高さにする。画面から、はみ出させない。"""
+        for widget in (self, *self.findChildren(QWidget)):
+            widget.ensurePolished()
+        self._root.activate()
+        area = getting_started.available_area(self)
+        needed = self._root.totalHeightForWidth(self.width())
+        self.resize(self.width(), min(max(needed, 300), area.height() - getting_started.FRAME_HEIGHT))
+        overflow = self.frameGeometry().bottom() - area.bottom()
+        if self.isVisible() and overflow > 0:
+            self.move(self.x(), max(area.top(), self.y() - overflow))

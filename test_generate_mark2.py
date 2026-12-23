@@ -41,8 +41,9 @@ class Case(unittest.TestCase):
         for name in ("MOVIEMAKER_WAN", "MOVIEMAKER_WAN22", "MOVIEMAKER_VACE", "MOVIEMAKER_LTX", "MOVIEMAKER_VIDEO_MODE"):
             os.environ.pop(name, None)
         # この PC の GPU と取得済みのモデルの有無で、作成の前の案内に分かれないようにする
-        for name, value in (("video_model_blocked", ""), ("wan_download", None)):
-            ready = patch(f"moviemaker.getting_started.{name}", return_value=value)
+        for name, value in (("getting_started.video_model_blocked", ""), ("first_setup.model_ready", True),
+                            ("first_setup.translator_ready", True)):
+            ready = patch(f"moviemaker.{name}", return_value=value)
             ready.start()
             self.addCleanup(ready.stop)
         # 待ち続ける窓（資料絵を選ぶ窓、開き直した編集画面）は、開いたら落とす。止まる試験は、原因を追いにくい
@@ -277,13 +278,14 @@ class ListedRequestTests(Case):
         self.choose("wan")
         proceed = []
         job, _ = self.jobs()
-        with job as started, patch("moviemaker.getting_started.needs_setup", side_effect=[True, False]), \
+        with job as started, patch("moviemaker.getting_started.needs_setup", return_value=True) as needs, \
                 patch("moviemaker.getting_started.offer_setup", side_effect=lambda parent, go, declined, **_: proceed.append(go)):
             self.editor.conversation.entries.clear()
             self.editor.chat.input.setPlainText("生成: " + SCENE)
             self.editor.chat.send()
             started.assert_not_called()
             self.editor.conversation.post("AI の準備が終わりました。")
+            needs.return_value = False
             proceed[0]()
             started.assert_called_once()
         self.editor._instruction_job = None

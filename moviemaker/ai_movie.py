@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from .model_paths import shared_hub_dir
+from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 from .camera import boxes, plan
 from .frames import Frame
@@ -20,7 +20,7 @@ from .pngcodec import read_png
 # アプリの「AI の準備」が作る環境（%LOCALAPPDATA%\\MovieMaker の下）。GPU 用を先に探す。
 # 名前は gpu_setup.ENV_NAME・CPU_ENV_NAME と同じ。
 AI_ENVS = ("gpu-1.4", "cpu-1.4")
-NO_AI_PYTHON = ("AI の準備がまだです。ヘルプメニューの「はじめに・使い方…」を開き、1 段目の「AI の準備を始める」を"
+NO_AI_PYTHON = ("AI の準備がまだです。ヘルプメニューの「はじめに・使い方…」を開き、「まとめて準備する」を"
                 "押してください（NVIDIA の GPU が無い PC でも準備できます）。")
 
 
@@ -206,6 +206,8 @@ def run_process(args, folder, check, stage, config=None):
         configure(config,env)
         from .translator_model_store import configure_worker
         configure_worker(config, env, check=check)
+        from . import turbo_model_store
+        turbo_model_store.configure_worker(config, env, hub_folder())
         if shared_hub_dir():
             env["HF_HUB_CACHE"] = shared_hub_dir()
     message = ""
