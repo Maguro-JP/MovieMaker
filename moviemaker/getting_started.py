@@ -34,9 +34,13 @@ def setup_script():
 
 
 NOT_READY = "AI の準備がまだです。"
-CPU_NOTE = "立ち絵の待機・AI 作画・相談が使えます。Wan や LTX などの動画モデルは、NVIDIA の GPU がある PC で使えます。"
+CPU_CAN = "立ち絵の待機・AI 作画・相談が使えます。"
+CPU_NOTE = CPU_CAN + "Wan や LTX などの動画モデルは、NVIDIA の GPU がある PC で使えます。"
 CPU_MODEL_NOTE = ("この PC の AI 用の環境は CPU 用です。動画モデルは NVIDIA の GPU がある PC で使えます"
                   "（「AI 作画 / SD-Turbo」は、この PC でも使えます）。")
+# NVIDIA の GPU はあるのに使えなかった PC で、CPU_MODEL_NOTE の代わりに出す文
+GPU_UNUSED_NOTE = ("この PC の AI 用の環境は CPU 用なので、動画モデルは使えません（「AI 作画 / SD-Turbo」は使えます）。"
+                   "NVIDIA の GPU を使えなかった理由は、上の「AI の準備」に出ています。")
 SETUP_LATER = ("AI の準備がまだのため、作成していません。"
                "ヘルプメニューの「はじめに・使い方…」から、いつでも準備を始められます。")
 # ヘルプメニューの無い画面（短編、動画編集）で、SETUP_LATER の代わりに出す文
@@ -72,6 +76,27 @@ def torch_build(python):
     return ""
 
 
+def gpu_unused_cause():
+    """「AI の準備」が、NVIDIA の GPU を使えずに CPU 用へ切り替えた理由（gpu_advice に渡す値）。切り替えていなければ空。"""
+    from . import ai_movie, gpu_setup
+    if os.environ.get("MOVIEMAKER_AI_PYTHON"):
+        return ""
+    python, kind = ai_movie.managed_python()
+    return gpu_setup.gpu_unused(Path(python).parent.parent) if kind == "cpu" else ""
+
+
+def _cpu_note():
+    """CPU 用の環境で使える物と、動画モデルを使うためにすること。"""
+    from .gpu_setup import fallback_text
+    cause = gpu_unused_cause()
+    if not cause:
+        return CPU_NOTE
+    text = CPU_CAN + "".join(fallback_text(cause))
+    if cause == "gpu_model":  # 理由は前の準備のときの物なので、GPU を替えた人には、やり直せば使えることを伝える
+        text += "GPU を替えたときは、「AI の準備」をやり直してください。"
+    return text
+
+
 def ai_state():
     """AI 用の環境で何が使えるかと、画面に出す説明の文。
 
@@ -84,7 +109,7 @@ def ai_state():
     if not configured:
         python, kind = ai_movie.managed_python()
         if python:
-            return kind, "準備済みです（GPU 用）。" if kind == "gpu" else "準備済みです（CPU 用）。" + CPU_NOTE
+            return kind, "準備済みです（GPU 用）。" if kind == "gpu" else "準備済みです（CPU 用）。" + _cpu_note()
     try:
         python = ai_movie.ai_python()
     except RuntimeError:
@@ -151,6 +176,8 @@ def video_model_blocked():
     from . import video_preflight
     kind = ai_state()[0]
     cause = video_preflight.known_blocked() if kind == "cpu" or needs_setup() else ""
+    if not cause and kind == "cpu":
+        cause = gpu_unused_cause()
     if cause:
         reason, action = gpu_advice(cause)
         return f"{reason}そのため、選んだ動画モデルは使えません。{action}"
@@ -509,7 +536,9 @@ class GettingStarted(QDialog):
     def _video_status(self):
         """動画モデルの行の文。CPU 用の環境では、動画モデルを取得しても使えないことを先に知らせる。"""
         text = video_model_status(self._cache)
-        return text + "\n" + CPU_MODEL_NOTE if ai_state()[0] == "cpu" else text
+        if ai_state()[0] != "cpu":
+            return text
+        return text + "\n" + (GPU_UNUSED_NOTE if gpu_unused_cause() else CPU_MODEL_NOTE)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

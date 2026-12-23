@@ -323,6 +323,21 @@ FALLBACK_REASON = "NVIDIA の GPU は見つかりましたが、PyTorch から�
 KEPT = "前に準備した環境は、そのまま使えます。"
 
 
+# GPU はあるのに使えず、CPU 用の環境を使うことにした理由（GpuSetup.fallback）を残す、CPU 用の環境の中のファイルの名前。
+# 準備の画面を閉じたあとも、「はじめに」で、GPU を使うためにすることを伝えるための物
+GPU_UNUSED = "gpu-unused.txt"
+_REFUSED = "refused"  # fallback が True（GPU の側が断った）のときに書く語
+
+
+def gpu_unused(env):
+    """CPU 用の環境 env に残した、GPU を使えなかった理由（値は GpuSetup.fallback）。残っていなければ空。"""
+    try:
+        cause = (Path(env) / GPU_UNUSED).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return True if cause == _REFUSED else cause
+
+
 def fallback_text(fallback):
     """GPU 用の確認が通らず、CPU 用に移った理由と、GPU を使うためにすること。
 
@@ -664,6 +679,20 @@ class GpuSetup:
             self.kept = True
             line(KEPT)
 
+    def _ready(self, line):
+        """準備が済んだ結果を返す。CPU 用のときは、GPU を使えなかった理由を残すか、前の理由を消す。"""
+        if self.mode == "cpu":
+            note = self.env / GPU_UNUSED
+            try:
+                if self.fallback:
+                    note.write_text(_REFUSED if self.fallback is True else self.fallback, encoding="utf-8")
+                else:
+                    note.unlink(missing_ok=True)
+            except OSError as error:
+                self.log.append(f"GPU を使えなかった理由を残せませんでした: {type(error).__name__}: {error}")  # 環境は使える
+        line(done_text(self.mode, self.fallback))
+        return "ok"
+
     def _ended(self, result, line):
         """止まった結果を返す。その前に、使えていた環境を準備済みに戻す。戻せなくても、結果は変えない。"""
         try:
@@ -747,8 +776,7 @@ class GpuSetup:
             else:
                 blocked = self._gpu_blocked(line)
                 if blocked and not to_cpu(blocked):
-                    line(done_text(self.mode, self.fallback))
-                    return "ok"
+                    return self._ready(line)
             if not self.fallback:  # CPU 用に移ったときは、to_cpu が知らせている
                 on_mode(self.mode)
             step(1)
@@ -807,8 +835,7 @@ class GpuSetup:
                 gpu_side = not error.cause or error.cause not in CAUSES and _GPU_REFUSED.search(error.cause)
                 if to_cpu(True if gpu_side else error.cause):
                     build()
-            line(done_text(self.mode, self.fallback))
-            return "ok"
+            return self._ready(line)
         except Cancelled:
             line("中止しました。")
             return self._ended("cancelled", line)

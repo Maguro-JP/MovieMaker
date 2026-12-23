@@ -1426,6 +1426,17 @@ class KeepWhatWorksTest(unittest.TestCase):
         self.cancelled_at("--reinstall", "cpu-1.4", before=lambda command: "pip --version" in command and (106, "No Python"))
         self.assertFalse((env / "ready").exists())
 
+    def test_the_reason_the_gpu_was_not_used_is_kept_beside_the_cpu_environment(self):
+        note = self.root / "cpu-1.4" / gpu_setup.GPU_UNUSED
+        for text, cause in (("AssertionError", True), ("MemoryError", "memory"), ("ValueError: 新しい", "ValueError: 新しい")):
+            with self.subTest(text=text):
+                self.assertEqual(self.make(lambda command: "is_available" in command and (1, text)).run(), "ok")
+                self.assertEqual(gpu_setup.gpu_unused(note.parent), cause)
+        # GPU の無い PC として作り直したら、前の理由を残さない
+        self.assertEqual(self.make(lambda command: "nvidia-smi" in command and (1, "")).run(), "ok")
+        self.assertFalse(note.exists())
+        self.assertEqual(gpu_setup.gpu_unused(note.parent), "")
+
     def test_the_screen_says_that_the_earlier_environment_still_works(self):
         self.ready_env()
         setup = self.make(lambda command: "uv.exe venv" in command and (2, "  Caused by: dns error: (os error 11001)"))

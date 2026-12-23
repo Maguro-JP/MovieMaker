@@ -14,7 +14,7 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
-from moviemaker import ai_movie, first_setup, getting_started, gpu_setup
+from moviemaker import ai_movie, first_setup, getting_started, gpu_setup, video_preflight
 from moviemaker.model_catalog import ENTRIES
 
 APP = QApplication.instance() or QApplication([])
@@ -101,7 +101,8 @@ class GettingStartedTest(unittest.TestCase):
         self.assertTrue(view.prepare_button.isDefault())
 
     def test_cpu_environment_says_video_models_need_a_gpu(self):
-        with mock.patch.object(getting_started, "ai_state", return_value=("cpu", "準備済みです（CPU 用）。")):
+        with mock.patch.object(getting_started, "ai_state", return_value=("cpu", "準備済みです（CPU 用）。")), \
+             mock.patch.object(getting_started, "gpu_unused_cause", return_value=""):
             view = getting_started.GettingStarted()
             self.assertIn(getting_started.CPU_MODEL_NOTE, view.model_status.text())
             view.refresh_models()
@@ -113,6 +114,7 @@ class GettingStartedTest(unittest.TestCase):
     def test_status_is_read_again_after_the_setup_screen_closes(self):
         state = [("", getting_started.NOT_READY)]
         with mock.patch.object(getting_started, "ai_state", side_effect=lambda: state[0]), \
+             mock.patch.object(getting_started, "gpu_unused_cause", return_value=""), \
              mock.patch.object(gpu_setup, "GpuSetupDialog") as dialog:
             dialog.return_value.exec.side_effect = lambda: state.__setitem__(0, ("cpu", "準備済みです（CPU 用）。"))
             view = getting_started.GettingStarted()
@@ -137,7 +139,7 @@ class GuideLayoutTest(unittest.TestCase):
     ALL_MODELS = "取得済み: " + "、".join(name for name, _ in getting_started.VIDEO_MODELS)
     TRANSLATOR = "取得済み: 日本語の指示をそのまま使えます。"
     # AI の準備の状態。準備の画面が作る環境の名前か、MOVIEMAKER_AI_PYTHON に指定する物
-    AI_STATES = ("まだ", "gpu-1.4", "cpu-1.4", "指定: CUDA 版", "指定: CPU 版", "指定: 無いファイル", "指定: PATH の上の名前")
+    AI_STATES = ("まだ", "gpu-1.4", "cpu-1.4", "GPU を使えない", "指定: CUDA 版", "指定: CPU 版", "指定: 無いファイル", "指定: PATH の上の名前")
 
     @classmethod
     def setUpClass(cls):
@@ -165,6 +167,9 @@ class GuideLayoutTest(unittest.TestCase):
         """PC をその状態にする。モデルの取得済みは、画面に出る文だけを差し替える。"""
         if state.endswith("-1.4"):
             AiEnvironmentTest.env(self, state)
+        elif state == "GPU を使えない":
+            env = Path(AiEnvironmentTest.env(self, "cpu-1.4")).parent.parent
+            (env / gpu_setup.GPU_UNUSED).write_text("dll", encoding="utf-8")  # いちばん長い案内の 1 つ
         elif state == "指定: 無いファイル":
             os.environ["MOVIEMAKER_AI_PYTHON"] = r"D:\tools\ai-env\Scripts\python.exe"
         elif state == "指定: PATH の上の名前":
@@ -397,6 +402,31 @@ class AiEnvironmentTest(unittest.TestCase):
         self.assertEqual(kind, "cpu")
         self.assertIn("CPU 用", detail)
         self.assertIn("動画モデル", detail)
+
+    def test_a_gpu_that_could_not_be_used_is_told_with_what_to_do(self):
+        """GPU はあるのに CPU 用へ切り替えた PC で、「GPU がある PC で使えます」とだけ伝えない。"""
+        env = Path(self.env("cpu-1.4")).parent.parent
+        for cause, told in (("refused", "ドライバーを最新に"), ("old_driver", "ドライバーを最新に"),
+                            ("gpu_model", "GPU を替えたときは"), ("memory", "メモリーが足りず"),
+                            ("ValueError: 新しい", "ValueError: 新しい")):
+            with self.subTest(cause=cause), \
+                    mock.patch.object(video_preflight, "known_blocked", return_value=""):
+                (env / gpu_setup.GPU_UNUSED).write_text(cause, encoding="utf-8")
+                kind, detail = getting_started.ai_state()
+                self.assertEqual(kind, "cpu")
+                for text in (detail, getting_started.video_model_blocked()):
+                    self.assertIn("NVIDIA の GPU は見つかりましたが", text)
+                    self.assertNotIn("GPU がある PC", text)
+                self.assertIn(told, detail)
+                self.assertIn("立ち絵の待機・AI 作画・相談が使えます", detail)
+                view = getting_started.GettingStarted()
+                self.assertEqual(view.gpu_status.text(), detail)
+                self.assertIn(getting_started.GPU_UNUSED_NOTE, view.model_status.text())
+                self.assertNotIn(getting_started.CPU_MODEL_NOTE, view.model_status.text())
+        # GPU 用の環境ができたら、CPU 用に残った理由は使わない
+        self.env("gpu-1.4")
+        self.assertEqual(getting_started.ai_state(), ("gpu", "準備済みです（GPU 用）。"))
+        self.assertEqual(getting_started.gpu_unused_cause(), "")
 
     def test_gpu_environment_wins_over_the_cpu_one(self):
         self.env("cpu-1.4")

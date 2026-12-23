@@ -38,6 +38,7 @@ class Case(unittest.TestCase):
         for name in ("MOVIEMAKER_VIDEO_MODE", "MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN", "ATELIER_HOME"):
             os.environ.pop(name, None)
         os.environ["LLM_HOME"] = str(self.root / "models")
+        os.environ["LOCALAPPDATA"] = str(self.root / "local")
 
     def pin(self, fixed):
         value = fixed.start()
