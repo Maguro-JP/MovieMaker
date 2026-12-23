@@ -203,6 +203,18 @@ class LowWindowTests(unittest.TestCase):
         self.assertGreater(window.history_dock.y(), window.editor_dock.y())
         self.assertChatUsable(window)
 
+    def test_the_history_opened_from_the_menu_does_not_cover_the_chat(self):
+        window = self.window((911, 472))
+        window.history_dock.hide()
+        self.settle()
+        window.history_action.trigger()
+        self.settle()
+        self.assertIn(window.history_dock, window.tabifiedDockWidgets(window.editor_dock))
+        self.assertFalse(window.history_dock.visibleRegion().isEmpty())  # 頼んだ欄が、前に出ている
+        window.editor_dock.raise_()
+        self.settle()
+        self.assertChatUsable(window)
+
     def test_the_arrangement_comes_back_in_a_taller_window_after_a_restart(self):
         window = self.window((911, 472))
         window._show_history(True)

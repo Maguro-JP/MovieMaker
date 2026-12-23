@@ -888,7 +888,14 @@ class Editor(QMainWindow):
             dock.show()
             dock.raise_()
             self._pin(dock)
+            QTimer.singleShot(0, lambda: self._show_fitted(dock))
         self.panel_actions[dock].setChecked(not dock.isHidden())
+
+    def _show_fitted(self, dock):
+        """メニューから出した欄を窓の高さに合わせる。欄をタブで重ねたときも、いま出した欄を前に出す。"""
+        self._fit_panels()
+        if not dock.isHidden():
+            dock.raise_()
 
     def _move_panel(self, dock, area):
         dock.setFloating(False)
