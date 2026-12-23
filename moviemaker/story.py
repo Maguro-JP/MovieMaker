@@ -763,7 +763,8 @@ def has_movie(video):
 def original_path(video):
     """書き出したときの写し（作品-NN.story.json）を直接開いて変えたときに、元の内容を取っておく場所。
 
-    同じ番号の動画がほかから上書きされたら、前の動画の控えを当てはめない。それで、動画の中身から名前を決める。
+    同じ番号の動画がほかから上書きされたら、前の動画の控えを当てはめない。それで、動画の名前と中身から名前を決める
+    （内容の同じ短編を 2 本書き出すと、中身だけでは見分けられない）。
     大きい動画を読み切らないよう、大きさと、両端の 64KB で見分ける。
     """
     edge = 65536
@@ -772,7 +773,7 @@ def original_path(video):
         file.seek(0)
         head = file.read(edge)
         file.seek(max(0, size-edge))
-        digest = sha256(str(size).encode()+b"/"+head+file.read(edge)).hexdigest()[:16]
+        digest = sha256(video.name.encode()+b"/"+str(size).encode()+b"/"+head+file.read(edge)).hexdigest()[:16]
     return video.parent/"素材"/f"元の脚本-{digest}.story.json"
 
 

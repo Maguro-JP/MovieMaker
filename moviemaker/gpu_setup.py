@@ -1086,6 +1086,7 @@ class GpuSetup:
     def _reinstall_python(self, line):
         """専用の Python を入れ直す。GPU 用と CPU 用で共有しているので、消えた Visual C++ の DLL を、すぐに戻す。"""
         self._parts.clear()  # 途中で中止されると、Python が動くかどうかが分からない
+        self._touched.add(self.env)  # 入れ直すほど動かなかった環境は、つなぎ直せても、最後の確認まで準備済みに戻さない
         try:
             self._call([str(self.uv), "python", "install", "--reinstall", MANAGED_PYTHON], line)
         finally:

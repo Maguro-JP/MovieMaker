@@ -205,6 +205,21 @@ class FinishedMovieTest(unittest.TestCase):
             story.save(copy)
             self.assertEqual(finished_movie(copy, Story.load(copy)), video)
 
+    def test_editing_one_copy_does_not_hide_another_movie_with_the_same_picture(self):
+        """映像の同じ短編を 2 本書き出して、片方の写しだけを変えても、もう片方は完成版として出す。"""
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            first, second = (Story(brief, (Shot("猫が歩く"),)) for brief in ("猫", "散歩"))
+            self.export(first, folder)
+            for name in ("mp4", "movie.json"):
+                (folder/f"作品-02.{name}").write_bytes((folder/f"作品-01.{name}").read_bytes())
+            second.save(folder/"作品-02.story.json")
+            replace(first, style="水彩画").save(folder/"作品-01.story.json")
+            copy = folder/"作品-02.story.json"
+            self.assertEqual(finished_movie(copy, Story.load(copy)), folder/"作品-02.mp4")
+            copy = folder/"作品-01.story.json"
+            self.assertIsNone(finished_movie(copy, Story.load(copy)))
+
     def test_replacing_the_edited_set_offers_the_new_movie(self):
         """写しを変えたあとに、揃った別の 3 つのファイルで上書きしたら、上書きした動画を完成版として出す。"""
         for style in ("水彩画", "油絵"):

@@ -1468,6 +1468,30 @@ class KeepWhatWorksTest(unittest.TestCase):
         self.cancelled_at("--reinstall", "cpu-1.4", before=lambda command: "pip --version" in command and (106, "No Python"))
         self.assertFalse((env / "ready").exists())
 
+    def test_a_cancel_after_a_repair_does_not_restore_an_environment_that_misses_a_part(self):
+        """つなぎ直しに失敗し、部品の欠けも見つけた環境は、Python を入れ直したあとに中止しても、準備済みに戻さない。"""
+        for moment in ("pip --version", "whl/cpu"):
+            with self.subTest(moment=moment):
+                env = self.ready_env("cpu-1.4", ("torch/gone.py,sha256=x,5",))
+                seen = []
+
+                def fails(command):
+                    if "nvidia-smi" in command:
+                        return 1, ""
+                    if "--reinstall" in command:
+                        seen.append(command)
+                    elif "uv.exe venv" in command and not seen:
+                        return 2, "ERROR: 分からない失敗"
+                    elif moment in command and seen:
+                        setup.cancel()
+                    return None
+                setup = self.make(fails)
+                self.assertEqual(setup.run(), "cancelled")
+                self.assertTrue(seen)
+                self.assertFalse((env / "ready").exists())
+                self.assertFalse(setup.kept)
+                shutil.rmtree(env)
+
     def test_the_reason_the_gpu_was_not_used_is_kept_beside_the_cpu_environment(self):
         note = self.root / "cpu-1.4" / gpu_setup.GPU_UNUSED
         for text, cause in (("AssertionError", True), ("MemoryError", "memory"), ("ValueError: 新しい", "ValueError: 新しい")):
