@@ -213,6 +213,11 @@ def conflict(brief, text):
     return False
 
 
+# 「5秒のカット」「10秒の短い映像」のように、秒数で場面そのものを説明した行。描く中身が無いので、場面にしない。
+# 「10秒の命」「30秒の砂時計」は物語の中の秒数なので、当てはめない。
+LENGTH_ONLY = rf"秒の[^\s、。]{{0,3}}?(?:{MEDIA_WORD}|カット|シーン|場面|台本|脚本|長さ|尺)"
+
+
 def joined_revision(scene, note):
     """修正依頼で脚本のモデルの行を使えないときの案。元の映像の指示に、修正内容をつなぐ。"""
     return f"{scene.rstrip('。 ')}。{note.strip()}"
@@ -235,7 +240,8 @@ def parse_plan(answer, brief, seconds, count):
             action, words = without_length(action, brief), without_length(words, brief)
         elif re.search(internal, action):
             continue
-        if not sep or len(action) < 3 or re.search(r"描写|台詞|カット数|ナレーション|音楽|秒の|^映像$|^説明|^---", action):
+        if (not sep or len(action) < 3 or re.search(LENGTH_ONLY, action)
+                or re.search(r"描写|台詞|カット数|ナレーション|音楽|^映像$|^説明|^---", action)):
             continue
         if action not in [row[0] for row in rows]:
             rows.append((action, words))

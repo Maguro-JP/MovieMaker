@@ -187,6 +187,23 @@ class StoryTest(unittest.TestCase):
                 shot = parse_plan(answer, brief, 20, 2)[0]
                 self.assertEqual((shot.action, shot.words), expected)
 
+    def test_scenes_with_seconds_in_the_story_are_kept(self):
+        """「あと10秒の命」のような、動画の長さではない秒数のある場面は捨てない。長さだけの行は、場面にしない。"""
+        cases = (("あと10秒の命と知った少年が走る話", "あと10秒の命と知った少年が走る"),
+                 ("砂時計を見つめる少女", "30秒の砂時計が机で光る"),
+                 ("短距離走の選手", "選手が10秒の壁を破って両手を上げる"),
+                 ("爆弾を止める刑事", "残り5秒のタイマーを刑事が見つめる"),
+                 ("静かな決闘", "3秒の沈黙のあと、侍が刀を抜く"),
+                 ("20秒の動画。電話を待つ女", "女が5秒の着信に気づいて振り向く"))
+        for brief, action in cases:
+            with self.subTest(action):
+                shots = parse_plan(f"{action} | 行くぞ\n空を見上げる | 静かだ", brief, 10, 2)
+                self.assertEqual([(s.action, s.words) for s in shots], [(action, "行くぞ"), ("空を見上げる", "静かだ")])
+        for line in ("5秒のカット", "各5秒の場面", "30秒のアニメ", "10秒の短い映像", "5秒の長さ", "合計30秒の台本"):
+            with self.subTest(line):
+                shots = parse_plan(f"{line} | 台本\n犬が走る | わん\n犬が眠る | すう", "犬の一日", 10, 2)
+                self.assertEqual([s.action for s in shots], ["犬が走る", "犬が眠る"])
+
     def test_rows_without_words_are_kept(self):
         shots = parse_plan("| 犬が海で遊ぶ | |\n2. 犬が砂浜で眠る |", "犬の一日", 10, 2)
         self.assertEqual([(s.action, s.words) for s in shots], [("犬が海で遊ぶ", ""), ("犬が砂浜で眠る", "")])
