@@ -147,23 +147,30 @@ class HalvesTests(StudioChatCase):
             with self.subTest(text):
                 with self.assertRaises(ValueError) as caught:
                     self.sent(text)
+                first,second = ("明るく","暗く") if text == "前半は明るく、後半は暗く" else ("暗く","明るく")
                 self.assertEqual(str(caught.exception),"「前半は…、後半は…」の形では、前半と後半を分けて変更できません。何も変更していません。"
-                                                       "「0秒から2.5秒を暗く」のように、区間ごとに送ってください。")
+                                                       f"「前半だけ{first}して」と送り、続けて「後半だけ{second}して」と送ってください。")
                 self.assertEqual(self.studio.movie.clips,(self.start,))
         # 案内に出す言い方は、そのまま送ると、その区間だけが変わる。
         self.reset()
         studio_command(self.studio,"0秒から2.5秒を暗く")
         self.assertEqual([(c.start,c.end,c.brightness) for c in self.studio.movie.clips],[(0,2500,15),(2500,5000,20)])
 
-    def test_example_span_follows_the_length_of_the_selected_clip(self):
+    def test_example_follows_for_a_clip_of_any_length(self):
+        """案内のとおりに 2 回送ると、クリップの長さによらず、前半と後半が分かれて変わる。"""
         self.reset()
         self.studio.commit(Movie((replace(self.start,end=3000),)),0)
-        with self.assertRaisesRegex(ValueError,"「0秒から1.5秒を暗く」のように"):
+        with self.assertRaises(ValueError) as caught:
             studio_command(self.studio,"前半は暗く、後半は明るく")
+        for text in ("前半だけ暗くして","後半だけ明るくして"):
+            self.assertIn(f"「{text}」",str(caught.exception))
+            studio_command(self.studio,text)
+        self.assertEqual([(c.start,c.end,c.brightness) for c in self.studio.movie.clips],[(0,1500,15),(1500,3000,25)])
 
     def test_cutting_one_half_and_one_half_alone_are_still_read(self):
+        # 「前半は暗くして」は、前半だけを暗くする。全体が暗くなると、頼んでいない後半まで変わる。
         for text,expected in (("前半はカット、後半は残して",dict(start=2500)),("前半をカット",dict(start=2500)),
-                              ("前半は暗くして",dict(brightness=15)),("前半は明るく、後半はカット",dict(brightness=25,end=2500))):
+                              ("前半は暗くして",dict(brightness=15,end=2500)),("前半は明るく、後半はカット",dict(brightness=25,end=2500))):
             with self.subTest(text):
                 self.assertEqual(self.sent(text),expected)
 

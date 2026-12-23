@@ -64,6 +64,9 @@ class StoryTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name).resolve()  # Windows では、短い名前（RUNNER~1）で返ることがある
         # この PC の AI の準備の有無に、試験の結果を左右させない
+        gpu = patch("moviemaker.getting_started.video_model_blocked", return_value="")
+        gpu.start()
+        self.addCleanup(gpu.stop)
         setup = patch("moviemaker.getting_started.needs_setup", return_value=False)
         setup.start()
         self.addCleanup(setup.stop)

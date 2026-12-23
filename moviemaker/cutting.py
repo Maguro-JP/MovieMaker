@@ -51,6 +51,10 @@ class Clip:
     denoise: bool = False
     source_size: str = ""
     source_fps: float = 0
+    # チャットの頼みで、前のクリップから分けた続きか。フェードは分ける前の始めと終わりにだけ掛け、つなぎ目には掛けない。
+    fade_through: bool = False
+    # チャットで前半と後半に分けた組の印（chat_commands.Halves が書いて読む）。クリップに持たせ、元に戻す・保存・開き直しに付いていくようにする。
+    halves: str = ""
 
     def filters(self):
         chain = [EFFECTS[self.effect]]
@@ -71,7 +75,8 @@ class Clip:
     def split(self, point):
         if not self.start + 50 <= point <= self.end - 50:
             raise ValueError("両側に 0.05 秒以上残る位置を選んでください。")
-        return replace(self, end=point), replace(self, start=point, join="カット")
+        whole = replace(self, halves="")  # 前半と後半の組の印は、分けた物に写さない
+        return replace(whole, end=point), replace(whole, start=point, join="カット", fade_through=False)
 
 
 @dataclass(frozen=True)
@@ -82,6 +87,13 @@ class Movie:
     music: str = ""
     level: int = 25
 
+    def fades_through(self, i):
+        """i 番目（0 から）のクリップと前のクリップのつなぎ目が、フェードを掛けない所か。間を切ったり並べ替えたりしたあとは掛ける。"""
+        if not 0 < i < len(self.clips):
+            return False
+        a, b = self.clips[i-1:i+1]
+        return b.fade_through and a.fade and b.fade and (a.path, a.end) == (b.path, b.start)
+
     def save(self, path):
         folder = Path(path).resolve().parent
         def local(name):
@@ -90,6 +102,9 @@ class Movie:
         fields = asdict(self)
         for clip in fields["clips"]:
             clip["path"] = local(clip["path"])
+            for key in ("fade_through","halves"):
+                if not clip[key]:
+                    del clip[key]  # 使っていない編集は、この項目を知らない版でも開けるようにする
         if self.music:
             fields["music"] = local(self.music)
         data = json.dumps({"movie_version": 1, **fields}, ensure_ascii=False, indent=2)
@@ -124,7 +139,7 @@ class Movie:
             if not (all(type(x) is int for x in (c.start, c.end, c.length, c.volume, c.font))
                     and c.origin in ("元動画","生成","つなぎ","続き") and isinstance(c.direction,str)
                     and c.join in JOINS and type(c.overlap_ms) is int and 50 <= c.overlap_ms <= 2000
-                    and type(c.fade) is bool and type(c.audio) is bool
+                    and type(c.fade) is bool and type(c.fade_through) is bool and isinstance(c.halves,str) and type(c.audio) is bool
                     and Path(c.path).is_file() and 0 <= c.start < c.end <= c.length <= 86400000
                     and c.end - c.start >= 50 and 0.5 <= c.speed <= 2 and 0 <= c.volume <= 200
                     and all(type(x) is int for x in (c.brightness,c.contrast,c.saturation))
@@ -399,7 +414,10 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                        f"tpad=stop_mode=clone:stop_duration={duration}"]
             if c.fade:
                 fade = min(.4, duration / 3)
-                filters += [f"fade=in:d={fade}", f"fade=out:st={duration-fade}:d={fade}"]
+                if not movie.fades_through(i):
+                    filters.append(f"fade=in:d={fade}")
+                if not movie.fades_through(i + 1):
+                    filters.append(f"fade=out:st={duration-fade}:d={fade}")
             # 素材ごとに行列が違うと、つないだ境目で色が変わる。どのクリップも BT.709 にそろえて書き出す。
             filters.append(BT709_FILTER)
             graph = "[0:v:0]" + ",".join(filters)

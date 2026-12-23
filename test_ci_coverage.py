@@ -23,6 +23,17 @@ class CiCoverageTest(unittest.TestCase):
     def test_pull_request_paths_cover_all_test_files(self):
         self.assertIn("'test_*.py'", WORKFLOW.read_text(encoding="utf-8"))
 
+    def test_tests_of_a_consultation_pin_the_ai_setup_state(self):
+        """「相談」も、AI の準備がまだの Windows では、始める代わりに準備を勧める。相談を始める試験は、その試験の中で状態を決める。"""
+        loose = []
+        for path in ROOT.glob("test_*.py"):
+            text = path.read_text(encoding="utf-8")
+            pinned = any("needs_setup" in part for part in re.split(r"(?m)^    def ", text) if part.startswith("setUp("))
+            for test in re.split(r"(?m)^    def (?=test_)", text)[1:]:
+                if re.search(r"(?<!self)\.consult\(\)|ask_button\.click\(", test) and not re.search(r"needs_setup|self\.pc\(|MOVIEMAKER_AI_PYTHON", test) and not pinned:
+                    loose.append(f"{path.name}: {test.split('(')[0]}")
+        self.assertEqual(sorted(loose), [], f"getting_started.needs_setup を差し替えてください: {sorted(loose)}")
+
     def test_tests_starting_a_job_from_the_editor_pin_the_ai_setup_state(self):
         """Editor.start_instruction は、AI の準備がまだの Windows では、作成の代わりに準備を勧める。
 

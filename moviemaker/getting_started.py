@@ -5,8 +5,10 @@ AI 動画に要る準備（AI 用の環境、動画モデル、日本語の翻�
 """
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
@@ -77,8 +79,7 @@ def ai_state():
     from . import ai_movie
     configured = os.environ.get("MOVIEMAKER_AI_PYTHON")
     if configured and not Path(configured).is_file():
-        return "", (f"MOVIEMAKER_AI_PYTHON に指定した Python が見つかりません（{configured}）。"
-                    "環境変数 MOVIEMAKER_AI_PYTHON を正しい場所に直すか、外してから、MovieMaker を開き直してください。")
+        return "", ai_movie.missing_python_text(configured)
     if not configured:
         python, kind = ai_movie.managed_python()
         if python:
@@ -114,8 +115,92 @@ def needs_setup():
     return not ai_state()[0] and gpu_setup.available()
 
 
-def offer_setup(parent, proceed, declined):
+# NVIDIA の GPU が無いと動かない生成モデル（短編の「VACE CPU 試作」は CPU で動くので入れない）
+GPU_ENGINES = ("wan", "wan22", "vace", "ltx")
+
+
+def video_model_blocked():
+    """動画モデルがこの PC で動かないと分かっているときの理由の文。動くか、分からないときは空。
+
+    準備やモデルの取得（数 GB）を終えてから「使えない」と伝えないように、それらを始める前に見る。
+    """
+    if ai_state()[0] == "cpu":
+        return ("この PC の AI 用の環境は CPU 用のため、選んだ動画モデルは使えません（NVIDIA の GPU が要ります）。"
+                "NVIDIA の GPU がある PC なら、「はじめに・使い方…」から「AI の準備」をやり直してください。")
+    if needs_setup():
+        from . import video_preflight
+        if video_preflight.nvidia_absent():
+            return "この PC には NVIDIA の GPU が見つからないため、選んだ動画モデルは使えません。"
+    return ""
+
+
+class WanDownload(NamedTuple):
+    needed: int       # これから取得する大きさ
+    free: int | None  # 保存先の空き。読めないときは None
+    folder: Path
+
+
+def wan_download():
+    """取得済みの保存先を使わずに Wan 2.1 を作成すると、これから取得する量。取得済みなら None。
+
+    作成のプロセスは、共有の保存先（決まっていなければ Hugging Face の標準の場所）へ取得する。
+    """
+    from . import wan21_model_store as wan
+    from .model_paths import shared_hub_dir
+    if os.environ.get("MOVIEMAKER_WAN"):
+        return None
+    home = os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface"
+    folder = Path(shared_hub_dir() or os.environ.get("HF_HUB_CACHE") or Path(home) / "hub")
+    root = folder / ("models--" + wan.REPOSITORY.replace("/", "--")) / "snapshots" / wan.REVISION
+
+    def missing(item):
+        try:
+            return (root / item.path).stat().st_size != item.size
+        except OSError:
+            return True
+    # 重みだけを数える。設定の小さなファイルは、作成に使わない物が取得されず、残り続けることがある
+    needed = sum(item.size for item in wan._FILES if item.path.endswith(".safetensors") and missing(item))
+    if not needed:
+        return None
+    free = None
+    try:
+        anchor = folder.absolute()
+        while not anchor.exists() and anchor != anchor.parent:
+            anchor = anchor.parent
+        free = shutil.disk_usage(anchor).free
+    except OSError:
+        pass
+    return WanDownload(needed, free, folder)
+
+
+def offer_wan_download(parent, download, proceed, declined):
+    """Wan 2.1 の取得の量と空き容量を伝え、取得して作成するかを聞く。空きが足りなければ、聞かずに断る。"""
+    from .video_model_store import format_size
+    size = f"約 {format_size(download.needed)}"
+    if download.free is not None and download.free < download.needed:
+        declined(f"Wan 2.1 のモデルの取得に{size} が要りますが、保存先の空きは約 {format_size(download.free)} のため、"
+                 f"作成していません（保存先: {download.folder}）。空きを作ってから、もう一度作成してください。")
+        return None
+    free = f"保存先の空きは約 {format_size(download.free)} です。" if download.free is not None else ""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle("モデルの取得  |  MovieMaker")
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(f"Wan 2.1 のモデルがまだありません。{size} を取得してから作成しますか?")
+    box.setInformativeText(f"{free}取得は初回だけで、回線によっては長くかかります。\n保存先: {wrappable(str(download.folder))}")
+    start = box.addButton("取得して作成する", QMessageBox.ButtonRole.AcceptRole)
+    box.setEscapeButton(box.addButton("やめる", QMessageBox.ButtonRole.RejectRole))
+    box.setDefaultButton(start)
+    box.finished.connect(lambda _code: proceed() if box.clickedButton() is start
+                         else declined("Wan 2.1 のモデルを取得しなかったため、作成していません。"))
+    box.open()
+    return box
+
+
+def offer_setup(parent, proceed, declined, *, work="作成", gpu=False):
     """AI 用の環境が無いまま AI の処理を頼まれたときに、準備を今から始めるかを聞く。
+
+    work は、準備のあとに続ける事の名前（文に出す）。gpu は、続ける事に NVIDIA の GPU が要るか。
 
     準備が成功で終わり、準備の画面が閉じたら proceed() を呼ぶ。断ったとき・準備が終わらなかったときは、
     理由の文を付けて declined(文) を呼ぶ。聞く窓も準備の画面も処理を止めない（open で出す）。
@@ -127,23 +212,26 @@ def offer_setup(parent, proceed, declined):
     box.setText("AI の準備がまだです。今から準備を始めますか?")
     box.setInformativeText("この機能は、AI を動かす部品が要ります。準備は初回だけで、回線によって 10〜30 分かかります。"
                            "NVIDIA の GPU が無い PC でも準備できます。"
-                           "準備が終わったあと、準備の画面を閉じると、続きから作成します。")
+                           f"準備が終わったあと、準備の画面を閉じると、続きから{work}します。")
     start = box.addButton("準備を始める", QMessageBox.ButtonRole.AcceptRole)
     box.addButton("あとで", QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(start)
 
     def answered(_code):
         if box.clickedButton() is not start:
-            declined(SETUP_LATER)
+            declined(SETUP_LATER.replace("作成", work))
             return
-        dialog = gpu_setup.GpuSetupDialog(parent, done_note=CONTINUE_NOTE)
+        note = CONTINUE_NOTE.replace("作成", work)
+        # GPU の要る作成は、準備が CPU 用で終わると続けられない。続くと約束しない
+        dialog = gpu_setup.GpuSetupDialog(
+            parent, done_note=(lambda mode: note if mode == "gpu" else "") if gpu else note)
         box.setup_dialog = dialog  # 準備の画面を、閉じるまで手放さない
 
         def finished(_result):
             if dialog.result == "ok" and ai_state()[0]:
                 proceed()
             else:
-                declined(SETUP_UNFINISHED)
+                declined(SETUP_UNFINISHED.replace("作成", work))
         dialog.finished.connect(finished)
         dialog.open()
     box.finished.connect(answered)

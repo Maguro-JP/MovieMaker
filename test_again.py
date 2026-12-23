@@ -40,6 +40,8 @@ class Case(unittest.TestCase):
         for blocked in (
                 patch("moviemaker.desktop.InstructionJob", side_effect=self._job),
                 patch("moviemaker.getting_started.needs_setup", return_value=False),
+                patch("moviemaker.getting_started.video_model_blocked", return_value=""),
+                patch("moviemaker.getting_started.wan_download", return_value=None),
                 patch.object(self.w, "_show_playback"),
                 patch.object(self.w, "_preview_dialog", MagicMock()),
                 patch.object(QFileDialog, "getOpenFileName", side_effect=AssertionError("資料絵を選ぶ窓が開きました")),

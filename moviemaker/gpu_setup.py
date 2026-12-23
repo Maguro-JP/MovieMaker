@@ -520,7 +520,9 @@ class GpuSetupDialog(QDialog):
     finished_with = Signal(str)
 
     def __init__(self, parent=None, *, setup=None, autostart=True, done_note=""):
-        """done_note は、準備が成功したときの文の最後に足す 1 文（閉じたあとに続く動きがある所から開くとき）。"""
+        """done_note は、準備が成功したときの文の最後に足す 1 文（閉じたあとに続く動きがある所から開くとき）。
+
+        できた環境の種類（"gpu"・"cpu"）で文を変えるときは、種類を受け取って文を返す関数を渡す。"""
         super().__init__(parent)
         self.setWindowTitle("AI の準備  |  MovieMaker")
         self.resize(680, 600)
@@ -720,7 +722,8 @@ class GpuSetupDialog(QDialog):
             for mark, bar in zip(self.marks, self.bars):
                 mark.setText("✓")
                 bar.setValue(100)
-            self.message.setText(done_text(mode, fallback) + ("\n" + self.done_note if self.done_note else ""))
+            note = self.done_note(mode) if callable(self.done_note) else self.done_note
+            self.message.setText(done_text(mode, fallback) + ("\n" + note if note else ""))
         else:
             if 0 <= self._current < len(self.marks):
                 self.marks[self._current].setText("×")

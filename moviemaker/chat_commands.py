@@ -1,5 +1,5 @@
 """Typed, reversible changes. No model-generated code or shell commands."""
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import re
 import unicodedata
 from .cutting import EFFECTS
@@ -81,7 +81,9 @@ _OF_SPEED = "の(?:再生)?(?:速|早|はや|スピード|テンポ|倍速)"
 _TIMES = r"(?:\d+(?:\.\d+)?倍(?!速)|半分)(?!"+_OF_SPEED+")"
 _TIMES_FIRST = re.compile("("+_TIMES+")の(音量|彩度|コントラスト)(?:に|へ)?")
 # 「足音」「雑音」の「音」は、ほかの語の一部なので、音量として読まない。
-_VOLUME_ALIAS = re.compile("(?:(?<![一-鿿])音|ボリューム)(?:を|は|も|だけ)*(?=(?:今の|いまの|現在の)?"+_TIMES+"|"+_MORE+"?"+_MOVE+")")
+_VOLUME_ALIAS = re.compile("(?:(?<![一-鿿])音|ボリューム)(?:を|は|も|だけ)*(?=(?:今の|いまの|現在の)?"+_TIMES+"|"+_MORE+r"?(?:\d+(?:%|パーセント|ポイント)(?:だけ|ほど|くらい|ぐらい)?)?"+_MOVE+")")
+# 「音の大きさ」「BGMの大きさ」は音量の言い換え。「声の大きさ」「足音の大きさ」は、分けて変えられない音なので直さない。
+_LOUDNESS = re.compile("(?:(?<![一-鿿])音|(BGM|音楽)(?:の音)?)の(?:大きさ|ボリューム)",re.I)
 # 上げ下げや消す頼みの付いた、音の呼び名。動画の音のほかに、足音や声への頼みもある文は、片方だけを掛けると、残りが黙って消える。
 # 理由や「そのまま」の相手として書いた音（声が小さいので音を大きく）は、数えない。
 _SOUND = re.compile("(?:([一-鿿ァ-ヶー]{1,12})の?)?(?:音声|音(?!楽)|ボリューム)|(声|BGM|音楽)",re.I)
@@ -115,7 +117,11 @@ _ROW = r"(\d+)(?:番|本目|カット目|つ目|個目)"
 _CUT_VERB = "(?:カット|削除|切り取|切っ|切る|削っ|削る)"
 # 字幕の文を名指しして、その字幕が要らないと言う頼み（字幕の「朝」を消して、「朝」の字幕はいらない）。
 # 字幕にする文としては読まない。字幕はクリップごとに 1 つなので、名指しした文は、消す字幕を探す手がかりに使う。
-_NAMED_CAPTION = re.compile('(?:「([^」]*)」|"([^"]*)")(?:(?:の|という)(?:字幕|テロップ))?'+_UNWANTED)
+# 引用の中に「 を許さないので、「 を何千個も並べた文でも、文字数に比例する時間で終わる。
+_NAMED_CAPTION = re.compile('(?:「([^「」]*)」|"([^"]*)")(?:(?:の|という)(?:字幕|テロップ))?'+_UNWANTED)
+# 今の字幕と新しい字幕を並べた頼み（「朝」を「夜」に変えて、「朝」じゃなくて「夜」にして）。はじめの引用は、変える前の字幕。
+_SWAPPED = re.compile('(?:「([^「」]*)」|"([^"]*)")(?:(?:の|という)?(?:字幕|テロップ|文字|部分|ところ))?'
+                      '(?:を|から|は|(では|じゃ)な(?:くて?|い)|(でなく))、?(?:「([^「」]*)」|"([^"]*)")(?:に|へ)')
 # 名指しした字幕をやめて、別の文にする頼みの続き（「朝」をやめて「夜」にして）。消さずに、その文に書き換える。
 _RENAMED = re.compile('(?:して|て|で)?[、,。]?(?:(?:字幕|テロップ)(?:を|は)?)?(?:「([^」]*)」|"([^"]*)")(?:に|へ)')
 # 番号を並べるつなぎ（1番と2番、1番、3番）と、番号の範囲のつなぎ（1番から3番）
@@ -150,6 +156,15 @@ def _ordinals(text):
     return _ORDINAL.sub(number,text)
 
 
+def closed_quotes(text):
+    """最後の 」 よりあとの、閉じていない「 を 1 つに減らす。どれも字幕にはならず、並んだ数の 2 乗で読む時間が増えるため。"""
+    end = text.rfind("」")+1
+    if text.count("「",end) < 2:
+        return text
+    first = text.index("「",end)+1
+    return text[:first]+text[first:].replace("「","")
+
+
 def _short_numbers(text):
     """字幕の外の長い数字の並びを、7 桁の数に縮める。小数点のあとは、8 桁目から先を落とす。
 
@@ -167,19 +182,167 @@ def _short_numbers(text):
                    for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',text)))
 
 
+# 漢数字で書いた量（二倍、音量を二十上げて）。「数十%」「二、三倍」「二点五倍」は、1 つの数に決まらないので読まない。
+_KANJI_AMOUNT = re.compile("((?:明るさ|彩度|コントラスト|音量|ボリューム|BGM|音楽)(?:の(?:音量|音))?(?:を|は|も|に)?)?"
+                           "(?<![一二三四五六七八九十百千万数何幾点・、,.0-9])([一二三四五六七八九十百]+)"
+                           "(?:(?=倍|割(?![りっれるろ引])|%|パーセント|ポイント)|(?=(だけ|ほど|くらい|ぐらい)?"+_MOVE_WORD+"|に(?!つ))|(?=明るく|暗く))",re.I)
+_KANJI_VALUE = re.compile("(?:([二三四五六七八九]?)(百))?(?:([二三四五六七八九]?)(十))?([一二三四五六七八九]?)")
+# 項目より前に書いた量（20%音量を上げて）。前の項目の値（彩度80%、音量を上げて）は当てない。
+_AMOUNT_FIRST = re.compile(r"(?<![\d.~〜-])(\d+(?:%|パーセント|ポイント))(?:分|だけ|ほど|くらい|ぐらい)?(明るさ|彩度|コントラスト|音量|(?<![一-鿿])音(?![声楽])|ボリューム)(?:を|も)(?="+_MOVE+")")
+# 割合の別の書き方（2割、20%増しで、20%アップ）。「上げて」「下げて」と、%の数にそろえる。
+_TENTHS = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d)?)割(?:(\d)分)?(?![りっれるろ引])")
+_GAIN = re.compile(r"(?<![\d.])(\d+(?:%|パーセント|ポイント)?)(?:(増(?:し|加)?(?![やえ])|アップ|UP)|減少?(?![らっり衰速点])|ダウン|DOWN)"
+                   "(?:[でに]?(?=明るく|暗く)|[でに](?=明るさ|彩度|コントラスト|音|ボリューム|BGM)|(?:に|で)?(?:する|(?:し|させ)(?=[てた]))?)",re.I)
+_AFTER_ITEM = re.compile("(?:明るさ|彩度|コントラスト|音量?|ボリューム|BGM|音楽)(?:の音量)?(?:を|は|も|に)?$",re.I)
+
+
+def _written_numbers(text):
+    """量の書き方を、数字が項目のあとに来る形にそろえる。字幕の文は変えない。"""
+    def digits(m):
+        value = _KANJI_VALUE.fullmatch(m[2])
+        after = m.string[m.end():m.end()+5]
+        # 「音量を」が無い「二に」「三上げて」は、量かどうかが分からない。
+        if not value or not (m[1] or re.match("倍|割|%|パーセント|ポイント",after) or "十" in m[2] and re.match("明るく|暗く",after)):
+            return m.group()
+        hundred,ten = (_KANJI_DIGIT.get(value[i],1) if value[i+1] else 0 for i in (1,3))
+        return (m[1] or "")+str(hundred*100+ten*10+_KANJI_DIGIT.get(value[5],0))
+    def amount(m):
+        return m.group() if re.search("(?:明るさ|彩度|コントラスト|音量|BGM|音楽)(?:を|は|も|に)?$",m.string[max(0,m.start()-8):m.start()],re.I) else m[2]+"を"+m[1]
+    def tenths(m):
+        return f"{round(float(m[1])*10)+int(m[2] or 0)}%"
+    def gain(m):
+        after = m.string[m.end():m.end()+6]
+        if (re.search("(?:増[し加]?|アップ|UP|減少?|ダウン|DOWN)[でに]?$",m.group(),re.I) and not _AFTER_ITEM.search(m.string[max(0,m.start()-10):m.start()])
+                and re.match("明るく|暗く|明るさ|彩度|コントラスト|音|ボリューム|BGM",after,re.I)):
+            return m[1]  # 「20%増しで明るく」は、20%明るく
+        return m[1]+("上げ" if m[2] else "下げ")+("" if after[:1] in ("て","た") else "て")
+    parts = re.split('(「[^」]*」|"[^"]*")',text)
+    for i in range(0,len(parts),2):
+        parts[i] = _GAIN.sub(gain,_TENTHS.sub(tenths,_KANJI_AMOUNT.sub(digits,_LOUDNESS.sub(lambda m:(m[1]+"の" if m[1] else "")+"音量",parts[i]))))
+        parts[i] = _AMOUNT_FIRST.sub(amount,re.sub(r"(?<![\d.])(\d+)倍半",r"\1.5倍",parts[i]))
+    return "".join(parts)
+
+
+# 項目を並べて、同じ値にする・同じだけ掛ける・まとめて消す頼み（明るさと彩度を10に、音と字幕を消して）
+# 「2倍の速度、音量を50に」の速度は、前の倍率の頼みの続きなので、並びには入れない。
+_SPEED = "(?<!倍)(?<!倍の)(?<!半分の)(?<!再生)(?:再生)?(?:速度|スピード|速さ)"
+_LEVELS = "(?:"+_SPEED+"|明るさ|彩度|コントラスト|音量|ボリューム|(?<![一-鿿])音(?![声楽])|(?:BGM|音楽)(?:の?(?:音量|音))?)"
+_THINGS = "(?:(?<![一-鿿])音声?(?![楽量])|(?<![声音]の)音量|ボリューム|(?:BGM|音楽)(?:の?(?:音量|音))?|字幕)"
+_LOOKS = "(?:"+_THINGS+"|フェード(?:イン|アウト)?|モノクロ|白黒|セピア|ぼかし|シャープ|効果|ノイズ(?:軽減|除去|補正)?)"
+_LISTED = "(?:(?:も|と|や|は|、|,|・|および)+"
+_ALL_OF = "(?:を|も|は|に|の|両方|どちらも|とも|全部)*"
+_SAME_VALUE = re.compile("("+_LEVELS+_LISTED+_LEVELS+"){1,4})"+_ALL_OF+
+                         r"((?:今の|いまの|現在の)?(?:[+-]?\d+(?:\.\d+)?(?:%|パーセント|ポイント)?(?:に|へ|で|まで|$|(?=[、。,]))|(?:\d+(?:\.\d+)?)?倍(?!速|"+_OF_SPEED+")|半分(?!"+_OF_SPEED+")))",re.I)
+_SAME_MOVE = re.compile("("+_LEVELS+_LISTED+_LEVELS+"){1,4})"+_ALL_OF+"("+_MORE+r"?(?:\d+(?:%|パーセント|ポイント)?(?:だけ|ほど|くらい|ぐらい)?)?"+_MOVE+")(?!し?(?:すぎ|過ぎ))",re.I)
+_SAME_PACE = re.compile("((?:"+_LEVELS+"(?:と|も|や)+"+_SPEED+"|"+_SPEED+"(?:と|も|や)+"+_LEVELS+")(?:を|も|は|に|両方|とも)*"+r"(?:\d+(?:\.\d+)?)?倍)速",re.I)
+SPEED_AMOUNT = "再生速度は、「1.2倍速」のように倍で送ってください。何も変更していません。"
+_AND = _LISTED.replace("|、|,","")
+_ALL_OFF = [re.compile("("+thing+_AND+thing+"){1,3})"+_ALL_OF+"("+off+")",re.I) for thing,off in (
+    (_LOOKS,"消し|消す|外し|外す|なくし|無くし|やめ|いらない|要らない|不要|オフ|解除|削除"),(_THINGS,"なし|無し"))]
+
+
+def spread(text):
+    """並べた項目の 1 つずつに、同じ頼みを付け直す。最後の項目だけを読むと、残りが黙って消える。字幕の文は変えない。"""
+    def names(m,pattern):
+        return list(dict.fromkeys(n.group() for n in re.finditer(pattern,m[1],re.I)))
+    def level(m):
+        items = names(m,_LEVELS)
+        asks = []
+        for item in items:
+            value = m[2]
+            if re.fullmatch(_SPEED,item):
+                value = re.sub("^"+_MORE,"",value)
+                if not re.search("倍|半分|^(?:上げ|下げ)$",value):
+                    raise ValueError(SPEED_AMOUNT)
+                value = re.sub("^倍","2倍",value)
+            asks.append(("音量" if item in ("音","ボリューム") else item)+"を"+value)
+        return "、".join(asks)
+    def move(m):
+        # BGM と速度が混ざらない並びは、edit_clip がまとめて読む。
+        return level(m) if _MUSIC_WORD.search(m[1]) or re.search(_SPEED,m[1]) else m.group()
+    def off(m):
+        sounds = ("音","音声","音量","ボリューム")
+        return "、".join("音を消して" if item in sounds else item+("を消し" if _MUSIC_WORD.search(item) or item == "字幕" else "を外し")
+                        for item in names(m,_LOOKS))+("、" if m[1].endswith(sounds) else "")
+    parts = re.split('(「[^」]*」|"[^"]*")',text)
+    for i in range(0,len(parts),2):
+        part = _SAME_MOVE.sub(move,_SAME_VALUE.sub(level,_SAME_PACE.sub(r"\1",parts[i])))
+        for pattern in _ALL_OFF:
+            part = pattern.sub(off,part)
+        parts[i] = part
+    return "".join(parts)
+
+
+# 「N倍」のすぐ前に書いた相手（足音を2倍に）と、すぐあとの語（2倍明るく、2倍の大きさに）。再生の速さの話でなければ、速度として読まない。
+_TIMES_OF = re.compile("(?:[一-鿿ァ-ヶー]+の)?([一-鿿ァ-ヶーA-Za-z]+さ?|[一-鿿ァ-ヶー]*[ぁ-ん]{0,3}さ)(?:(?:を|は|も|が|だけ)+|(?<=さ)|(?<=サイズ))(?:今の|いまの|現在の|もう|あと)?$")
+# 倍にすると言っても、再生の速さのことではない物。ここに無い物（授業を2倍に）は、その動画の速さの頼みとして読む。
+# 1 文字の語は、ほかの語の一部（撮影、景色、算数、録音）を当てないように、前に漢字が無いときだけ読む。
+_NOT_SPEED_WORD = ("(?:(?<![一-鿿])(?:音|声|歌|色|影|光|数|量|幅|尺|縦|横)|[足雑騒物水風]音|歌声|話し声|音声|BGM|ボリューム|音圧|ピッチ|エコー|ナレーション|セリフ|台詞|拍手|マイク"
+                   "|字幕|テロップ|文字|タイトル|キャプション|テキスト|見出し|フォント|ロゴ|スタンプ|写真|画像|画面|長さ|時間|高さ|大きさ|太さ|サイズ|面積|余白|間隔|距離|角度"
+                   "|ズーム|拡大率|倍率|ぼかし|ボケ|モザイク|ノイズ|シャープネス|明るさ|暗さ|濃さ|鮮やかさ|明度|輝度|露出|濃度|透明度|彩度|色味|色温度|コントラスト|効果|エフェクト|フェード"
+                   "|枚数|本数|人数|回数|音量|分量|解像度|画質|fps|フレームレート|ビットレート)")
+_NOT_SPEED = re.compile(_NOT_SPEED_WORD+"$",re.I)
+_NOT_PLAYED = re.compile("に?(?:明るく|暗く|遅く|ゆっくり|スロー|長く|短く|伸ば|延ば|引き伸|引き延|拡大|縮小|ズーム|大きく|小さく|太く|細く|広く|狭く|濃く|薄く|鮮やか|高く|低く|強く|弱く|静か|うるさ|増や|減ら|ぼか)"
+                         "|の(?:明る|暗|遅|長|短|大き|小さ|濃|薄|高(?!速)|低|"+_NOT_SPEED_WORD+")",re.I)
+_LOOKED = re.compile("(?:明るく|暗く|大きく|小さく|長く|短く|太く|濃く|薄く)$")  # 「明るく2倍」
+_PACE_WORD = re.compile("(?:速度|スピード|速さ|テンポ)$")
+_TONE_STEP = re.compile(r"(\d+(?:\.\d+)?)(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く)")
+_UNREAD_TONE = re.compile(r"\d(?:%|パーセント|ポイント)?(?:くらい|ぐらい|ほど)?まで(?:明るく|暗く)|\d(?:%|パーセント|ポイント)に(?:明るく|暗く)"
+                          r"|(?:[-−]|マイナス)\d+(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く)"
+                          r"|\d+(?:%|秒|番)?[~〜]\d+(?:\.\d+)?(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く)|(?:明るく|暗く)\d+(?:%|パーセント|ポイント)")
+
+
+def _unread_times(phrase):
+    return (f"「{phrase}」は読み取れませんでした。何も変更していません。倍で変えられるのは、再生速度、音量、彩度、コントラストです。"
+            "例：2倍速、音量を2倍、明るさを10上げて")
+
+
+def _check_amounts(text):
+    """書いた数のとおりに変えられない頼みは、近い値や別の項目に掛けずに断る。"""
+    if m := re.search(r"(明るさ|彩度|コントラスト|音量)(?:を|は|も|:|に|だけ)*(?:今の|いまの|現在の)?\d+(?:\.\d+)?倍(?:速|"+_OF_SPEED+")",text):
+        raise ValueError(f"「{m.group()}」は、{m[1]}と再生速度のどちらの頼みかを決められません。何も変更していません。"
+                         f"再生速度は「2倍速」、{m[1]}は「{m[1]}を50に」のように送ってください。")
+    if m := (re.search(r"(明るさ|彩度|コントラスト|音量)(?:を|は|も|:|に|だけ)*[+-]?\d+\.\d+(?![\d.]|倍)",text)
+             or re.search(r"\d+\.\d+(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(明る|暗)く",text)):
+        label = m[1] if len(m[1]) > 1 and m[1] != "明る" else "明るさ"
+        raise ValueError(f"「{m.group()}」は読み取れませんでした。{label}は、整数で指定してください。何も変更していません。例：{label}を10上げて")
+    if m := _UNREAD_TONE.search(text):
+        raise ValueError(f"「{m.group()}」は読み取れませんでした。何も変更していません。「明るさを20上げて」か「明るさを20に」のように送ってください。")
+    if m := re.search(r"(明るさ|彩度|コントラスト|音量)(?:を|は|も|:|に|だけ)*[-−]\d+(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:"+"|".join(_RAISE)+")",text):
+        raise ValueError(f"「{m.group()}」は、上げるのか下げるのかを決められません。何も変更していません。「{m[1]}を20下げて」のように送ってください。")
+    if m := re.search("(?:ぼかし|シャープ|セピア|モノクロ|フェード|ノイズ)(?:を|は|も)+(?:"+_TIMES+")",text):
+        raise ValueError(_unread_times(m.group()))
+    if m := re.search(r"\d+(?:\.\d+)?(?:%|パーセント|ポイント)(?:だけ|ほど|くらい|ぐらい)?(?:速|早|遅)く",text):
+        raise ValueError(f"「{m.group()}」は読み取れませんでした。何も変更していません。再生速度は「1.2倍速」のように、倍で送ってください。")
+
+
 def edit_clip(c, text):
     changes = {}
-    if named := _named_caption(text):
+    if swapped := _swapped_caption(text):
+        old,new = _named(swapped),swapped.group(5) or swapped.group(6) or ""
+        if old and old in c.caption:
+            changes["caption"] = c.caption.replace(old,new)
+        elif swapped.group(3) or swapped.group(4):
+            changes["caption"] = new  # 「朝」じゃなくて「夜」に、は、新しい字幕だけを決める頼み
+        else:
+            raise ValueError(_no_caption_to_change(old))
+        text = text[:swapped.start()]+text[swapped.end():]
+    elif named := _named_caption(text):
         if _named(named) not in c.caption:
             raise ValueError(_no_caption(_named(named)))
         renamed = _RENAMED.match(text,named.end())
         changes["caption"] = _named(renamed) if renamed else ""
         text = text[:named.start()]+text[(renamed or named).end():]
+    elif (bare := _bare_swap(text)) and (bare[4] or (bare[1] or bare[2]) and (bare[1] or bare[2]) in c.caption):
+        old = bare[1] or bare[2] or ""
+        raise ValueError(f"新しい字幕の文を決められません。何も変更していません。「{old}」を「{bare[3]}」に変えて、のように、新しい文も「」で囲んで送ってください。")
     elif caption := re.search('「([^」]*)」|"([^"]*)"',text):
         changes["caption"] = caption.group(1) or caption.group(2) or ""
         text = text[:caption.start()]+text[caption.end():]
     elif re.search("字幕"+_UNWANTED,text):
         changes["caption"] = ""
+    if "caption" in changes and re.search('「[^」]+」|"[^"]+"',text):
+        raise ValueError("「」で書いた文が 2 つ以上あり、どれを字幕にするか決められません。何も変更していません。字幕「こんにちは」のように、1 つだけ書いてください。")
     if "字幕" in text:
         if pos := match("字幕[^、。]{0,5}(上|下|中央)",text):
             changes["position"] = pos
@@ -194,6 +357,7 @@ def edit_clip(c, text):
     if len(sounds) > 1:
         raise ValueError(APART_SOUNDS)
     text = _VOLUME_ALIAS.sub("音量を",text)
+    _check_amounts(text)
     for label,key,lo,hi in (("明るさ","brightness",-100,100),("彩度","saturation",0,200),
                             ("コントラスト","contrast",0,200),("音量","volume",0,200)):
         head = label+"(?:を|は|も|:|に|だけ)*"
@@ -208,7 +372,7 @@ def edit_clip(c, text):
         elif step := re.search(head+r"[+-]?(\d+)(?:(?:%|パーセント|ポイント)分?)?(?:だけ|ほど|くらい|ぐらい)?"+_STEP_MOVE,text):
             amount = int(step.group(1)) if step.group(2) in _STEP_RAISE else -int(step.group(1))
             changes[key] = bounded(getattr(c,key)+amount,lo,hi,label)
-        elif raw := match(head+r"([+-]?\d+)(?!\d|(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?"+_MOVE_WORD+")",text):
+        elif raw := match(head+r"([+-]?\d+)(?!\d|番|本目|つ目|個目|カット目|秒|倍|(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?"+_MOVE_WORD+")",text):
             changes[key] = bounded(int(raw),lo,hi,label)
         # 項目を並べた頼み（明るさも彩度も上げて、明るさと彩度を5下げて）は、あとに続く上げ下げを、並べた項目の全部に掛ける。
         elif shared := re.search(label+_SHARED_MOVE,text):
@@ -229,21 +393,39 @@ def edit_clip(c, text):
     overdone = re.compile("(明るく|暗く)(?:(?:し|なり)?(?:すぎ|過ぎ)|(?:では|じゃ)な[くい]|"+_DENIED+")")
     if tone := re.findall("明るく|暗く",overdone.sub("",text)):
         amount = 5 if "明るく" in tone else -5
+        steps = list(_TONE_STEP.finditer(overdone.sub("",text)))
+        valued = "brightness" in changes and re.search(r"明るさ(?:を|は|も|:|に|だけ)*[+-]?\d+(?!\d|(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く))",text)
+        same = len(set(tone)) == 1 and (changes.get("brightness",0)-c.brightness)*amount >= 0
+        if steps and (len(steps) > 1 or len(set(tone)) > 1) or valued and (steps or not same):
+            raise ValueError("明るさへの頼みが 2 つ以上あり、どれだけ変えるかを決められません。何も変更していません。「明るさを10上げて」のように、1 つにまとめて送ってください。")
+        if steps:
+            amount = int(steps[0][1])*(1 if amount > 0 else -1)
         if re.search("(?:明るく|暗く)した(?:の|分)?(?:を|は)?(?:元に)?戻",text):
             amount = -amount
-        changes["brightness"] = bounded(c.brightness+amount,-100,100,"明るさ")
+        if not valued:  # 「明るさを20上げて明るくして」の量は、書いた数で決まる
+            changes["brightness"] = bounded(c.brightness+amount,-100,100,"明るさ")
     elif (over := re.search("(明るく|暗く)(?:し|なり)?(?:すぎ|過ぎ)",text)) and "戻" in text:
         changes["brightness"] = bounded(c.brightness+(-5 if over.group(1) == "明るく" else 5),-100,100,"明るさ")
     if "ノイズ" in text:
         # 「ノイズなし」「ノイズを消して」は、ノイズを減らす頼みなので、オンにする。
         changes["denoise"] = not re.search("ノイズ(?:軽減|除去|補正)"+_UNWANTED,text)
     # 「雑音を消して」「足音を消して」の「音」は、ほかの語の一部なので、音を消す頼みとして読まない。
-    if "無音" in text or "ミュート" in text or re.search("(?<![一-鿿])(?:音|音声)を?(?:消し|消す|なくし|無くし|なくす|無くす)",text):
+    if "無音" in text or "ミュート" in text or re.search("(?<![一-鿿])(?:音|音声)[をも]?(?:消し|消す|なくし|無くし|なくす|無くす)",text):
         changes["volume"] = 100 if "解除" in text else 0
     if "volume" in changes and not c.audio:
         raise ValueError("音声のない素材です。音量の指定を外してください。")
-    if speed := match(r"(\d+(?:\.\d+)?)倍",text):
-        changes["speed"] = bounded(float(speed),.5,2,"速度")
+    if speed := re.search(r"(\d+(?:\.\d+)?)倍",text):
+        about = _TIMES_OF.search(text[max(0,speed.start()-24):speed.start()])
+        told = _NOT_PLAYED.match(text,speed.end())
+        if told and float(speed[1]) < 1 and re.match("に?(?:遅く|ゆっくり|スロー)",told.group()):
+            told = None  # 「0.5倍スローに」は、遅くする頼みとして数と向きが合う
+        before = text[:speed.start()]
+        # 速さだと書いてある頼み（2倍速、2倍の速さ、2倍で再生、速度を2倍）は、ほかの語が並んでいても速度として読む。
+        paced = re.match("速|の高速|で(?:再生|流し)|"+_OF_SPEED,text[speed.end():]) or about and _PACE_WORD.search(about[1])
+        if not paced and (told or _LOOKED.search(before) or _NOT_SPEED.search(about[1] if about else before)):
+            end = re.match("[^、。,!「\"]{0,12}",text[speed.end():]).end()
+            raise ValueError(_unread_times((about.group() if about else "")+text[speed.start():speed.end()+end]))
+        changes["speed"] = bounded(float(speed[1]),.5,2,"速度")
     elif re.search("(?:速度|スピード|速さ)(?:を|は)?半分|半分"+_OF_SPEED,text):
         changes["speed"] = .5
     # 「速くて…」「遅くなった」「速くしすぎた」は、今の様子を言う文なので、頼みとして読まない（速くなるように、は頼み）。
@@ -295,12 +477,36 @@ def _named_caption(text):
     return _NAMED_CAPTION.search(text)
 
 
+def _swapped_caption(text):
+    """字幕の書き換えを頼む所を探す。"""
+    if text.count("」") < 2 and text.count('"') < 2:
+        return None
+    return _SWAPPED.search(text)
+
+
+# 新しい字幕を「」で囲まずに書いた、字幕の書き換え（「朝」を夜に変えて）。色や位置の頼み（「朝」を黄色に）は当てない。
+_BARE_SWAP = re.compile('(?:「([^「」]*)」|"([^"]*)")(?:(?:の|という)?(?:字幕|テロップ|部分|ところ))?(?:を|から|は)、?([^、。,!「」"]{1,20}?)(?:に|へ)'
+                        '(?:((?:書き|差し)?[変替換]え|変更|直し)|し(?=[てた])|(?=$|[、。,]))')
+_NOT_WORDS = re.compile("字|テロップ|タイトル|見出し|フォント|上|下|左|右|中央|真ん中|色|[白黄桃赤青緑黒紫]$|ピンク|大き|小さ|太|細|明る|暗|表示|番|最初|最後|冒頭|末尾|前半|後半|全|元|[0-9]")
+
+
+def _bare_swap(text):
+    if "」" not in text and text.count('"') < 2:
+        return None
+    m = _BARE_SWAP.search(text)
+    return m if m and not _NOT_WORDS.search(m[3]) else None
+
+
 def _named(m):
     return m.group(1) or m.group(2) or ""
 
 
 def _no_caption(words):
     return f"「{words}」という字幕は見つかりませんでした。何も変更していません。今の字幕を消すときは、「字幕を消して」と送ってください。"
+
+
+def _no_caption_to_change(words):
+    return f"「{words}」という字幕は見つかりませんでした。何も変更していません。字幕を決めるときは、字幕「こんにちは」のように送ってください。"
 
 
 def _numbered(text):
@@ -523,8 +729,376 @@ def _split_sounds(text):
                    for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',text)))
 
 
-def edit_movie(movie, row, text):
-    text = _edge_range(movie,row,_split_sounds(without_story(_short_numbers(text))))
+_HALF = re.compile("(前半|後半)(?:部分?|分)?")
+_CUT_HALF = re.compile("(前半|後半)(?:部分?|分)?(?:を|は|だけ)*"+_CUT_VERB+"(?:し(?=て))?(?:て)?")
+_BOTH_HALVES = re.compile("(?:前半|後半)(?:も|と|、|,|・|や)+(?:前半|後半)")
+# 選んでいるクリップだけを名指しする言い方。「この動画」「このシーン」は、前半と後半に分ける前の全体を指すので含めない。
+_CHOSEN_WORDS = ("(?:(?:この|その|今の|いまの|現在の)(?:クリップ|カット)"
+                 "|(?:選んだ|選んでいる|選んでる|選択中の?|選択した|選択している|選択してる|選択されている|選択された|選択)(?:クリップ|カット|動画|映像|シーン|場面|素材)?)")
+_CHOSEN_CLIP = re.compile(_CHOSEN_WORDS+"(?:の|は|を|で|、|,)*(?:うち)?$")
+_BEFORE_REASON = re.compile(".*(?:ので|から|ため|けど|けれど|のに)(?:、|,)?")
+# クリップを丸ごと切り取る頼み（2番をカット）
+_CUT_CLIP = re.compile(r"(\d{1,4})番目?(?:のクリップ)?(?:を|は)?(?:丸ごと|まるごと|全部)?"+_CUT_VERB+"(?:し|て|って)?(?:て|たい|といて|ておいて)?(?:ください|下さい|ほしい|欲しい|くれ|ね|もらえますか|お願い|お願いします)?(?:です)?[。!?]*")
+_CUT_CLIP_ALONG = re.compile(r"(?:^|[、。,]|(?<=て))\d{1,4}番目?(?:のクリップ)?(?:を|は|も)?(?:丸ごと|まるごと|全部)?(?:カット|削除)(?:して|[、。,]|$)")
+_OTHER_HALF = re.compile("^(?:残り(?:の(?:半分|部分|ほう|方))?|もう半分|もう片方|もう一方|反対側)(?=[をはもにの])(?!の(?:BGM|音楽))",re.I)
+# 触らない側を書いた句（後半はそのままで明るくして）。書いた側だけを変えると、頼みと逆になる。「前半をそのまま2倍速に」は当てない。
+_KEPT_HALF = re.compile("(前半|後半)(?:の?(?:部分?|分|ほう|方|ところ|所|クリップ|シーン|動画|映像|パート|箇所)|側)?(?:だけ|のみ)?(?:については|には|[はもを])?、?"
+                        "(?:何も|一切|全く|まったく|やっぱり|やはり|もう|特に|ちょうど|十分|これで|このままで)*(?:今の|いまの|元の|もとの|現状の|この|その)?"
+                        "(?:まま(?=[でに残が、。]|$)(?:で(?:いい|良い|よい|OK|大丈夫)|にして(?:おいて)?|残して|でお願いします|で|に)?|(?:触ら|さわら|いじら|変え)(?:ずに?|ないで|な(?:くて|い)(?:で)?(?:いい|良い|よい|OK)?(?=ので|から|けど|です|、|。|$))|(?:キープ|(?:現状)?維持)(?:して|で)|(?:いい|良い|よい|OK|オーケー|大丈夫|問題ない|問題無い|問題ありません)(?:です|な)?(?=ので|から|けど|、|。|$))"
+                        "(?:です)?(?:ので|から|けど)?[、。]?",re.I)
+# 前半・後半が、理由の句にだけある文（後半が長いので最後の1秒をカット）
+_HALF_REASON = re.compile("^(?:(?!して|くて)[^、。])*(?:前半|後半)(?:(?!して|くて)[^、。])*(?:ので|ため|けど|けれど|のに)、?")
+_ALL = "全部|全体|すべて|全て|全クリップ"
+_SPLIT_ALL = re.compile(r"(?:"+_ALL+r")(?:のクリップ)?(?:を|は)?[\d.]+秒(?:で|に)?分割(?:して|したい)?(?:です|ください|下さい|ほしい|欲しい|ほしいです|お願いします)?[。!]*")
+_END_HALF = re.compile(r"(?:一番|1番|いちばん)?(最初|先頭|最後|末尾|最終|ラスト)の(?:クリップ|動画|映像|素材|カット)の?(?=前半|後半|[\d.]+秒)")
+# 端の秒を切るだけの文。「だけにして」「以外をカット」のように、残す側を頼む文は当てない。
+_OUTER_CUT = re.compile(r"(?:(?:この|その)?(?:動画|映像)の?)?(?:最初|冒頭|先頭|始め|はじめ|頭|出だし|最後|終わり|おわり|ラスト|末尾|お尻)(?:の|を|から)?[\d.一二三四五六七八九十]+秒(?:間|ぶん|分)?"
+                        "(?:の?(?:部分|ところ))?(?:を|は|だけ)*"+_CUT_VERB+"(?:し|て|って)?(?:て|たい|といて)?(?:ください|下さい|ほしい|欲しい|お願いします)?[。!]*")
+_WHICH_PIECE = ("前半（{a}番）と後半（{b}番）に分けてあるため、どこを変えるかを決められません。何も変更していません。"
+                "「{b}番をカット」「{b}番の最後の1秒をカット」のように、番号で送ってください。秒は、その番号のクリップの始まりから数えます。")
+# 選んでいるクリップとは別の物や、2 つ以上を指す言い方。ほかの語（動画が長いので）は、どのクリップかを変えない。
+_NAMES_CLIP = re.compile(r"(?:最後|最初|最終|先頭|末尾|次|前|後ろ|隣|となり|もう(?:一|1|ひと)つ|\d+(?:つ|本)|[二三四五]つ)の(?:クリップ|動画|映像|素材|カット|シーン|場面)"
+                         r"|両(?:方|者|クリップ|動画)|いずれ|どれ|各々|おのおの|(?:一|1|ひと)(?:つ|本)ずつ|(?:つ|本)とも|全員|毎回|[A-Za-z0-9]\.[A-Za-z0-9]{2,4}の")
+# 後半の最後、前半の最初は、クリップの終わりと始めの頼みと同じ
+_HALF_SECONDS = re.compile(r"(?:前半|後半)(?:部分?|分)?の?(?=(?:最後|終わり|おわり|ラスト|末尾|お尻|冒頭|最初|先頭|始め|はじめ|頭|出だし)(?:の|を)?[\d.一二三四五六七八九十]+秒|[\d.]+秒(?:目|間)?(?:から|まで|以降|以前|より|[~〜]))")
+_HALF_EDGE = re.compile(r"後半の?(?:最後|終わり|おわり|ラスト|末尾)(?:の|を)?\d|前半の?(?:冒頭|最初|先頭|始め|はじめ|頭)(?:の|を)?\d")
+_WHICH_CLIP = "どのクリップの前半と後半かを決められません。何も変更していません。「2番の後半を暗くして」のように、番号で 1 つずつ送ってください。"
+# どのクリップの前半と後半かを、選んでいる 1 つに決められない言い方。「前半も後半もそれぞれ」のように、半分を受ける物は当てない。
+_EACH = re.compile("各(?=[一-鿿ァ-ヶー])|それぞれの?(?=クリップ|動画|映像|素材|カット|シーン|場面|区間|ビデオ|ムービー|前半|後半)|(?:クリップ|動画|映像|素材|カット|シーン|場面|区間|ビデオ|ムービー)(?:ごと|毎)|全ての?(?=クリップ|動画|映像|素材|カット|シーン|場面|区間|ビデオ|ムービー|前半|後半)"
+                   "|(?:両方|他|ほか|別|残り)の(?=クリップ|動画|映像|素材|カット|シーン|場面|区間|ビデオ|ムービー|前半|後半)|(?:どれ|どちら)も(?=前半|後半)|どの[^、。]{1,6}も|みんな")
+_HALF_ONLY = "前半だけ、後半だけの頼みは、ほかの頼みや、秒、「全部」の指定と一緒には読み取れません。何も変更していません。「前半だけ暗くして」のように、1 つずつ送ってください。"
+
+
+@dataclass
+class Halves:
+    """前半と後半に分けたクリップの組。続けて送った「後半だけ明るく」で、分けた物をさらに半分にしないために使う。
+
+    組の印（Clip.halves）には、分けたときの始まり、分かれ目、終わり、速度と、「1番の前半」のように番号を書いて分けたかを書く。
+    2 つが並んでいて、どちらも印の範囲の中にあるときだけ組とする（端を切ったあとも組のまま）。手で分けた、範囲を広げた、間に入れたあとは使われない。
+    """
+    place: str = ""      # 返事に書く、どこに掛けたかの文
+
+    @staticmethod
+    def mark(first, second, named):
+        """分けたばかりの 2 つに、組の印を付ける。"""
+        text = f"{first.start}|{first.end}|{second.end}|{first.speed}|{int(named)}"
+        return replace(first,halves=text),replace(second,halves=text)
+
+    @staticmethod
+    def read(movie, front):
+        """front 番目（0 から）と次が組なら、(番号を書いて分けたか, 分ける前の速度, 始まり, 分かれ目, 終わり)。違えば None。"""
+        if not 0 <= front < len(movie.clips)-1:
+            return None
+        a,b = movie.clips[front:front+2]
+        found = re.fullmatch(r"(\d+)\|(\d+)\|(\d+)\|(\d(?:\.\d+)?)\|([01])",a.halves)
+        if not found or a.halves != b.halves or a.path != b.path or not .5 <= float(found[4]) <= 2:
+            return None
+        start,middle,end = (int(found[i]) for i in (1,2,3))
+        if not (start <= a.start < a.end <= middle <= b.start < b.end <= end):
+            return None
+        return found[5] == "1",float(found[4]),start,middle,end
+
+    def named(self, movie, front):
+        return (self.read(movie,front) or (False,))[0]
+
+    def find(self, movie, row):
+        """選んでいるクリップ row を含む組の、前半の番号（0 から）。無ければ None。"""
+        return next((front for front in (row,row-1) if self.read(movie,front)),None)
+
+    def tell(self, movie, front, sides, again, done="に掛けました。"):
+        """sides（0 が前半、1 が後半）に掛けたことを、番号と、分ける前のクリップでの秒の範囲で書く。"""
+        _,speed,start,middle,end = self.read(movie,front)
+        a,b = (middle-start)/speed/1000,(end-middle)/speed/1000
+        spans = ((0,a),(a,a+b))
+        self.place = ("先に分けた" if again else "")+"と".join(
+            f"{'前後'[side]}半（{front+side+1}番、分ける前のクリップの {spans[side][0]:.2f}〜{spans[side][1]:.2f} 秒）" for side in sides)+done
+
+
+def halves_notice(movie, row, text, halves=None):
+    """前半と後半への頼みを 1 つの文に書いたときの断り。例の向きは、頼まれた向き（text）に合わせる。"""
+    asked = [re.search(side+"[^、。前後]{0,8}(明る|暗)",text) for side in ("前半","後半")]
+    first,second = (m[1]+"く" if m else "" for m in asked)
+    first = first or ("暗く" if second != "暗く" else "明るく")
+    second = second or ("明るく" if first == "暗く" else "暗く")
+    rows = re.findall(_ROW,_ordinals(text))
+    if len(set(rows)) > 1:
+        return _WHICH_CLIP
+    number = f"{rows[0]}番の" if len(set(rows)) == 1 else ""
+    if halves and halves.find(movie,row) is not None:
+        return "前半と後半は、1 つずつ送ってください。何も変更していません。"\
+               f"「{number}前半だけ{first}して」のあとに「{number}後半だけ{second}して」のように送れます。"
+    return HALVES_NOTICE.format(number=number,first=first,second=second)
+
+
+def _cut_split_half(movie, front, text, clean, halves):
+    """先に分けた前半か後半の、片方のクリップを切り取る。"""
+    sides = {m[1] for m in _CUT_HALF.finditer(clean)}
+    rest = re.sub("(?:前半|後半)(?:を|は|だけ)*残し","",_CUT_HALF.sub("",clean))
+    if len(sides) > 1:
+        raise ValueError("前半と後半の両方を切り取ると、クリップが残りません。何も変更していません。")
+    if _HALF.search(rest) or re.search(r"全部|全体|すべて|全クリップ|\d秒",rest) or re.search('[「"]',text) or _reads(movie.clips[front],rest):
+        raise ValueError(_HALF_ONLY)
+    side = int(sides == {"後半"})
+    halves.tell(movie,front,(side,),True,"を切り取りました。")
+    left = movie.clips[front+1-side]
+    if not side:  # 残る後半は、前のクリップとのつなぎ方を引き継ぐ
+        left = replace(left,join=movie.clips[front].join,overlap_ms=movie.clips[front].overlap_ms)
+    return replace(movie,clips=movie.clips[:front]+(left,)+movie.clips[front+2:]),front
+
+
+def _set_pair_fade(movie, front, fade, halves):
+    """分けたあとも、フェードは分ける前のクリップの始めと終わりに掛ける。"""
+    first,second = movie.clips[front:front+2]
+    halves.tell(movie,front,(0,1),True)
+    pieces = replace(first,fade=fade),replace(second,fade=fade,fade_through=True)
+    return replace(movie,clips=movie.clips[:front]+pieces+movie.clips[front+2:])
+
+
+def _edit_in_half(movie, row, text, halves):
+    """先に分けた組への「後半の最後の1秒をカット」を、その側のクリップの中の秒として掛ける。当てはまらない文は None。"""
+    clean = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
+    front = halves.find(movie,row)
+    sides = _HALF.findall(clean)
+    if front is None or len(sides) != 1 or re.search(_ROW,clean) or not (found := _HALF_SECONDS.search(_QUOTED.sub(lambda m:"「"*len(m[0]),text))):
+        return None
+    told = _BEFORE_REASON.sub("",clean[:clean.index(sides[0])])
+    if not re.fullmatch("(?:(?:この|その)?(?:動画|映像|シーン|場面|素材|ビデオ|ムービー|クリップ)の?)?",told) or re.search("全部|全体|すべて|全て|全クリップ",clean) or _EACH.search(clean):
+        return None
+    return _edit_whole(movie,front+int(sides[0] == "後半"),text[:found.start()]+text[found.end():])
+
+
+def _pair_notice(front):
+    return _WHICH_PIECE.format(a=front+1,b=front+2)
+
+
+def _keep_pair(before, result, row, text, halves):
+    """先に分けた組を選んだままの頼み（result）で、動画の途中が切れたり暗くなったりしないようにする。
+
+    分けたことを忘れて送った頼み（最後の1秒をカット、3秒から4秒を暗く）は、分ける前の動画の秒のつもりかもしれない。
+    番号も前半・後半も書かずに組の範囲を変える頼みは断り、フェードは組の両方に掛ける。
+    """
+    movie,chosen = result
+    clean = _ordinals(_QUOTED.sub("",text))
+    front = halves.find(before,row)
+    if front is None and re.search(_ALL,clean) and not _SPLIT_ALL.fullmatch(clean) and movie != before:
+        # 全部のクリップの端を切ると、組のつなぎ目の側も切れて、元は 1 本の動画の途中が抜ける。
+        for at in range(len(before.clips)-1):
+            old = [(c.path,c.start,c.end) for c in before.clips[at:at+2]]
+            if halves.read(before,at) and not any([(c.path,c.start,c.end) for c in movie.clips[i:i+2]] == old for i in range(len(movie.clips)-1)):
+                raise ValueError(_pair_notice(at))
+    if front is None or movie == before or re.search(_ROW+"(?!目?(?:最初|冒頭|先頭|始め|はじめ|頭|出だし|最後|終わり|おわり|ラスト|末尾|お尻))",clean):  # 「1番最後の1秒」は、一番最後の変換違いかもしれない
+        return result
+    old = before.clips[front:front+2]
+    spans = lambda clips:[(c.path,c.start,c.end) for c in clips]
+    # 後ろのクリップだけを切った、分けた頼みは、組に関わらない。前のクリップの数が変わったときは、その分ずらして比べる。
+    places = [i for i in range(len(movie.clips)-1) if spans(movie.clips[i:i+2]) == spans(old)]
+    if not places:
+        side = row-front
+        new = movie.clips[front:front+2]
+        outer = (len(movie.clips) == len(before.clips) and _OUTER_CUT.fullmatch(_BEFORE_REASON.sub("",clean))
+                 and spans(new)[1-side] == spans(old)[1-side]
+                 and (new[0].end == old[0].end if side == 0 else new[1].start == old[1].start))
+        if not outer:
+            raise ValueError(_pair_notice(front))
+        return result
+    if re.search(_CHOSEN_WORDS+"|全部|全体|すべて|全て|全クリップ",clean):
+        return result
+    at = places[0]
+    fade = movie.clips[at+row-front].fade
+    if "フェード" in clean and fade != before.clips[row].fade and fade != movie.clips[at+front+1-row].fade:
+        return _set_pair_fade(movie,at,fade,halves),chosen
+    if movie.clips[at+row-front] != before.clips[row] and movie.clips[at+front+1-row] == before.clips[2*front+1-row]:
+        halves.tell(movie,at,(row-front,),True)
+    return result
+
+
+def _edit_half(movie, row, text, halves):
+    """「前半だけ暗く」のように、クリップの前半か後半だけへの頼みを掛ける。前半と後半の頼みが無い文は None。
+
+    全体に掛けると、頼んでいない側まで変わる。どちらか片方だと決められない文は、何も変えずに断る。
+    分けたばかりの 2 つのクリップがあれば、分け直さずに、その前と後ろに掛ける。
+    """
+    clean = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
+    found = list(_HALF.finditer(clean))
+    if not found:
+        return None
+    rows = re.findall(_ROW,clean)
+    if chosen := rows[0] if len(rows) == 1 and re.search(_ROW,clean[:found[0].start()]) else None:
+        row = int(chosen)-1
+    if chosen:
+        front = row if halves.named(movie,row) else None
+    else:
+        front = None if rows else halves.find(movie,row)
+        if front is not None and _CHOSEN_CLIP.search(clean[:found[0].start()]) and _reads(movie.clips[row],text):
+            # 選んでいる片方をさらに半分にするのか、分ける前のクリップの半分なのかを決められない。
+            raise ValueError(_pair_notice(front))
+    told = _BEFORE_REASON.sub("",clean[:found[0].start()])  # 理由の句（次の動画につなげたいので）の語は、どのクリップかを変えない
+    if len(movie.clips) > 1 and 0 <= row < len(movie.clips) and _reads(movie.clips[row],text):
+        if _EACH.search(told+clean[found[0].start():]):
+            raise ValueError(_WHICH_CLIP)
+        # 「全部のクリップの後半をカット」は、edit_clip の側が全部に掛ける。
+        if not (chosen or rows or _CHOSEN_CLIP.search(told) or re.search("全部|全体|すべて|全クリップ",told)) and _NAMES_CLIP.search(told):
+            raise ValueError(_WHICH_CLIP)
+    if front is None and _HALF_EDGE.search(clean):
+        return None
+    if (reason := _HALF_REASON.match(clean)) and re.search(r"\d秒",clean[reason.end():]) and not _HALF.search(clean[reason.end():]):
+        return None
+    if _CUT_HALF.search(clean) and (re.search("BGM|音楽",clean,re.I) or re.search(_ALL,clean) and re.search(r"\d秒",clean)):
+        raise ValueError(_HALF_ONLY)  # 半分のカットを読むと、BGM と秒への頼みが掛からない
+    if _CUT_HALF.search(clean) and re.search(_ALL,clean[found[0].end():]):
+        if len(movie.clips) == 1:
+            return None  # クリップが 1 つなら、「全部」がどこに掛かっても同じになる
+        raise ValueError(_HALF_ONLY)  # 「全部明るく」の全部が、カットにも掛かってしまう
+    if front is None and 0 <= row < len(movie.clips) and len(found) == 1 and _HALF_SECONDS.search(_QUOTED.sub("",text)):
+        try:
+            _edit_whole(movie,row,text)
+        except ValueError as exc:
+            if str(exc).startswith("変更できませんでした"):
+                return None
+        long = movie.clips[row].duration
+        span = re.search(_RANGE,clean)
+        if found[0][1] == "前半" and span and float(span[2]) <= long/2:
+            return _edit_whole(movie,row,_HALF_SECONDS.sub("",text,count=1))  # 前半の秒は、クリップの始まりから数えた秒と同じ
+        raise ValueError(f"半分の中の秒は、そのままでは読み取れません。何も変更していません。{row+1}番の前半は 0〜{long/2:.2f} 秒、後半は {long/2:.2f}〜{long:.2f} 秒です。"
+                         f"「{row+1}番の0.5秒から1.5秒をカット」のように、クリップの始まりから数えた秒で送ってください。")
+    if _CUT_HALF.search(clean):
+        # 分けていないクリップの前半か後半を切る頼みは、edit_clip が読む。
+        return None if front is None else _cut_split_half(movie,front,text,clean,halves)
+    if not 0 <= row < len(movie.clips):
+        raise ValueError("対象のクリップを選択してください。")
+    # 分けた組があるときは、頼まれた側のクリップで読む。前半の値（音量 0 など）で、後半への頼みを断らない。
+    clip = movie.clips[row if front is None else front+all(m[1] == "後半" for m in found)]
+    if edit_music(movie,text):
+        raise ValueError("BGM は、前半だけ、後半だけのように分けて変えられません。BGM の頼みは、別に送ってください。何も変更していません。")
+    if not _reads(clip,text):
+        return None  # 情景の文（前半は晴れ、後半は雨）は、読めない文として扱う
+    both = len({m[1] for m in found}) > 1
+    if both:
+        if not _BOTH_HALVES.search(clean):
+            raise ValueError(halves_notice(movie,row,clean,halves if front is not None else None))
+        if front is None:
+            return None  # 前半も後半も、は、クリップの全体への頼み
+    places = [m for m in re.finditer('「[^」]*」|"[^"]*"|(前半|後半)(?:部分?|分)?',text) if m[1]]
+    place = places[0]
+    if both:
+        text = text[:place.start()]+text[places[-1].start():]
+        place = _HALF.search(text,place.start())
+    before,action = text[:place.start()],text[place.end():]
+    changed = edit_clip(clip,spread(action))  # 読めない頼みは、ここで断る
+    if re.match("(?:だけ|のみ)?(?:と(?:同じ|一緒)|より|みたい|のよう|くらい|ぐらい|に(?:合わせ|向|かけ)|から|まで|以外|(?:で|じゃ)(?:は)?な)",action):
+        raise ValueError("前半と後半のどちらを変えるかを決められません。何も変更していません。「前半だけ暗くして」のように送ってください。")
+    if front is not None and re.search(r"\d秒",clean) and not rows:
+        raise ValueError(_pair_notice(front))
+    if len(rows) > bool(chosen) or re.search(r"全部|全体|すべて|全クリップ|\d秒",clean):
+        raise ValueError(_HALF_ONLY)
+    if "フェード" in clean and len(changed) == 1 and replace(changed[0],fade=clip.fade,join=clip.join) == clip:
+        if front is None or "クロス" in clean:
+            return None  # フェードはクリップの端に掛かるので、区間に分けない
+        return _set_pair_fade(movie,front,changed[0].fade,halves),row
+    wanted = re.sub("^(?:を|は|も|だけ|の)*","",action)
+    # 2 つ目の頼みがある文（前半を暗くして音を消して）は、2 つ目も同じ側だけなのか、全体なのかを決められない。
+    several = sum(_reads(clip,ask) for ask in re.split("[、。,]|(?<=て)",wanted)) > 1
+    if "フェード" in clean or len(changed) > 1 or _TRIM.match(wanted) or re.match("残し",wanted) or several or _reads(clip,before):
+        raise ValueError(_HALF_ONLY)
+    again = front is not None
+    front = front if again else row
+    pieces = list(movie.clips[front:front+2] if again
+                  else Halves.mark(*split_through(clip,(clip.start+clip.end)//2),bool(chosen)))
+    old,sides = tuple(pieces),(0,1) if both else (int(place[1] == "後半"),)
+    for side in sides:
+        pieces[side] = edit_clip(pieces[side],spread(action))[0]
+    if tuple(pieces) == old:
+        return movie,front+sides[0] if again else row  # 値が同じなら、分けただけの変更を残さない
+    split = replace(movie,clips=movie.clips[:front]+old+movie.clips[front+1+again:])
+    halves.tell(split,front,sides,again)
+    return replace(split,clips=split.clips[:front]+tuple(pieces)+split.clips[front+2:]),front+sides[0]
+
+
+def split_through(clip, point):
+    """clip を分ける。フェードは、あとから付けたときも、分ける前の始めと終わりにだけ掛かるようにする。"""
+    first,second = clip.split(point)
+    return first,replace(second,fade_through=True)
+
+
+def _reads(clip, ask):
+    """ask だけを送ったときに、クリップへの頼みとして読めるか。値が範囲の外でも、読めたと数える。"""
+    try:
+        edit_clip(clip,ask)
+    except ValueError as exc:
+        return not str(exc).startswith("変更できませんでした")
+    return True
+
+
+def plain_words(text):
+    """数と理由の句、BGM と音の並びの書き方を、edit_clip と edit_music が読む形にそろえる。"""
+    text = "".join(part if i%2 else re.sub("(前|後ろ)の?半分(?!の?(?:音|明|彩|コン|速))",lambda m:"前半" if m[1] == "前" else "後半",part)
+                   for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',closed_quotes(text))))
+    return _split_sounds(without_story(_written_numbers(_short_numbers(text))))
+
+
+def edit_movie(movie, row, text, halves=None):
+    """text の頼みを掛けた (Movie, 選ぶクリップ) を返す。halves には、前半と後半に分けた組と、掛けた所を書き込む。"""
+    text = plain_words(text)
+    halves = halves or Halves()
+    if whole := _CUT_CLIP.fullmatch(text):
+        place = int(whole[1])-1
+        if not 0 <= place < len(movie.clips):
+            raise ValueError(f"{whole[1]}番のクリップはありません。いまは {len(movie.clips)} 番までです。何も変更していません。")
+        if len(movie.clips) == 1:
+            raise ValueError("クリップは 1 つだけなので、切り取ると動画が残りません。何も変更していません。")
+        halves.place = f"{whole[1]}番のクリップを切り取りました。"
+        left = movie.clips[:place]+movie.clips[place+1:]
+        if row == place:  # 選んでいたクリップを切り取ったときは、同じ動画の残りを選ぶ
+            same = [i for i in (place-1,place) if 0 <= i < len(left) and left[i].path == movie.clips[place].path]
+            return replace(movie,clips=left),same[0] if same else min(place,len(left)-1)
+        return replace(movie,clips=left),row-(row > place)
+    if _CUT_CLIP_ALONG.search(_ordinals(_QUOTED.sub("",text))):
+        raise ValueError("番号のクリップの切り取りと、ほかの頼みは、1 つずつ送ってください。何も変更していません。「2番をカット」とだけ送ると、2番を切り取ります。")
+    if (front := halves.find(movie,row)) is not None:
+        # 分けたあとの「残りを明るく」は、選んでいない側のこと
+        text = _OTHER_HALF.sub("後半" if row == front else "前半",text)
+    bare = _ordinals(_QUOTED.sub("",text))
+    kept = _KEPT_HALF.search(bare)
+    if kept:  # 触らない側が書いてある
+        rest = text.replace(kept[0],"",1)
+        if kept[0] in text and not _BOTH_HALVES.search(bare) and {m[1] for m in _HALF.finditer(_QUOTED.sub("",rest))} == {"前半" if kept[1] == "後半" else "後半"}:
+            return edit_movie(movie,row,rest.strip("、。"),halves)  # 前半はそのままで後半をカット
+        raise ValueError("「そのまま」の付いた頼みは読み取れません。何も変更していません。変えたい側だけを「前半だけ明るくして」のように送ってください。")
+    if keeps := re.search(_RANGE+"(?:の?(?:部分|ところ|区間|間|あいだ))?だけ(?:を|は)?残",bare):
+        if not _KEEPS_RANGE.search(bare) or not _BEFORE_KEEPS.fullmatch(bare[:keeps.start()]) or _QUOTED.search(text) or len(movie.clips) > 1 and re.search(_ALL,bare):
+            raise ValueError("区間だけを残す頼みは、ほかの頼みと分けて「1秒から2秒だけ残して」のように 1 つずつ送ってください。何も変更していません。")
+    if re.search(_RANGE+"(?:の?(?:間|区間|部分|ところ))?以外",bare) and not re.search(_CUT_VERB+"|消して|いら|要ら|不要",re.sub("[音字色].{0,4}消して","",bare)):
+        raise ValueError("「以外」の付いた秒の頼みは読み取れません。何も変更していません。変えたい区間を「0秒から1秒を暗く」のように、1 つずつ送ってください。")
+    if re.search(_RANGE+"(?:の?(?:間|区間|部分|ところ))?(?:以外|(?:を|は|だけ)*残し.{0,4}"+_CUT_VERB+")",bare):
+        raise ValueError("「以外」の付いた秒の頼みは読み取れません。何も変更していません。残したい区間を「1秒から2秒だけ残して」のように送ってください。")
+    # 「最後のクリップの後半」は、1 つに決まるので、そのクリップへの頼みとして読む。先に分けた組の片方のときは、番号で聞き直す。
+    end = _END_HALF.match(text)
+    if end and len(movie.clips) > 1:
+        rest = _QUOTED.sub("",text[end.end():])
+        if len(_HALF.findall(rest)) > 1 or "クリップ" in rest or re.search(_ROW,rest):
+            raise ValueError(_WHICH_CLIP)
+        place = 0 if end[1] in ("最初","先頭") else len(movie.clips)-1
+        if (front := halves.find(movie,place)) is not None:
+            raise ValueError(_pair_notice(front))
+        return edit_movie(movie,place,text[end.end():],halves)
+    if half := _edit_in_half(movie,row,text,halves) or _edit_half(movie,row,text,halves):
+        return half
+    try:
+        result = _edit_whole(movie,row,text)
+    except ValueError as exc:
+        front = halves.find(movie,row)
+        if front is not None and re.search("範囲を確認|秒数を確認|秒以上残して",str(exc)) and not re.search(_ROW,_ordinals(_QUOTED.sub("",text))):
+            raise ValueError(_pair_notice(front)) from None
+        raise
+    return _keep_pair(movie,result,row,text,halves)
+
+
+def _edit_whole(movie, row, text):
+    """前半だけ、後半だけではない頼みを掛けた (Movie, 選ぶクリップ) を返す。"""
+    text = spread(text)
+    if m := re.search(_RANGE+"(?:の(?:間の?)?|は)?(?:BGM|音楽)",_QUOTED.sub("",text),re.I):
+        raise ValueError("BGM は、秒の範囲を決めて変えられません。BGM と秒の指定は、別々に送ってください。何も変更していません。")
+    text = _edge_range(movie,row,text)
     # BGM への頼みは、先に読み切る（1 つ読むたびに自分を呼び直すと、頼みを何百も並べた文で、呼び出しの深さの上限に当たる）。
     if music := edit_music(movie,text):
         # 同じ文のほかの頼み（BGMを消して明るく）も掛ける。ほかに頼みが無ければ、BGM だけを変える。
@@ -574,6 +1148,11 @@ def _trims(text):
     return False
 
 
+def _digit_edges(text):
+    """「最後の一秒」の漢数字を、算用数字に直す。"""
+    return _KANJI_EDGE.sub(lambda m:m[1]+str("一二三四五六七八九十".index(m[2])+1),text)
+
+
 def _edge_range(movie, row, text):
     """最後の2秒の音や明るさへの頼みを、同じ区間を「3秒から5秒」と書いた文に直す。切り取る頼みは、そのまま返す。
 
@@ -582,7 +1161,7 @@ def _edge_range(movie, row, text):
     """
     parts = re.split('(「[^」]*」|"[^"]*")',text)
     asked = text
-    text = "".join(part if i%2 else _END_CLIP.sub(lambda m:f"{1 if m[1] else len(movie.clips)}番",_KANJI_EDGE.sub(lambda m:m[1]+str("一二三四五六七八九十".index(m[2])+1),_same_words(part))) for i,part in enumerate(parts))
+    text = "".join(part if i%2 else _END_CLIP.sub(lambda m:f"{1 if m[1] else len(movie.clips)}番",_digit_edges(_same_words(part))) for i,part in enumerate(parts))
     clean = _ordinals(re.sub('「[^」]*」|"[^"]*"',"",text))
     clean = re.sub("(?:ほか|他)のクリップ(?:は|を)?(?:その|この|元の)まま(?:で|にして)?、?","",clean)
     edges = list(_EDGE.finditer(clean))
@@ -678,13 +1257,17 @@ def _edit_clips(movie, row, text):
     if not 0 <= row < len(movie.clips):
         raise ValueError("対象のクリップを選択してください。")
     targets = set(range(len(movie.clips))) if all_clips else {row}
-    if named := _named_caption(text):
+    if named := _swapped_caption(text) or _named_caption(text):
         # 番号も「全部」も書いていないときは、選んでいるクリップにその字幕が無ければ、その字幕のあるクリップから消す。
         # 同じ文の字幕があれば、その字幕だけを対象にする（「朝」で「朝の散歩」まで消さない）。無ければ、その文を含む字幕を探す。
         name,scope = _named(named),(targets if chosen or all_clips else range(len(movie.clips)))
         holders = ({i for i in scope if name and movie.clips[i].caption == name}
                    or {i for i in scope if name in movie.clips[i].caption})
         targets = holders if chosen or all_clips or row not in holders else {row}
+        if not targets and named.re is _SWAPPED:
+            if not (named.group(3) or named.group(4)):
+                raise ValueError(_no_caption_to_change(name))
+            targets = {row}
         if not targets:
             raise ValueError(_no_caption(_named(named)))
         if row not in targets:
@@ -698,12 +1281,26 @@ def _edit_clips(movie, row, text):
     return replace(movie,clips=tuple(result)),row
 
 
+# 書いた区間を、そのまま切り取る頼み（3秒から5秒をカットして…）
+_CUTS_RANGE = re.compile(_RANGE+"(?:の?(?:部分|ところ|区間|間|あいだ))?(?:を|は|も|だけ)*"+_CUT_VERB)
+
+# 書いた区間だけを残す頼み（1秒から2秒だけ残して）
+_KEEPS_RANGE = re.compile(_RANGE+"(?:の?(?:部分|ところ|区間|間|あいだ))?だけ(?:を|は)?残(?:し|す)(?:て|といて|ておいて|たい)?(?:ください|下さい|ほしい|欲しい|くれ|くれる|くれますか|もらえますか|もらえる|ね|くださいね|下さいね|お願いします)?(?:です)?[。!?]*$")
+# 残す区間の前に書いてよい物。前置き、「長いので」、どのクリップか。
+# ほかの理由の句は、ほかのクリップの話（前のカットは長いので）と区別できず、違うクリップを切ってしまうので断る。
+_BEFORE_KEEPS = re.compile(r"(?:(?:すみません|すいません|ごめん(?:なさい)?|お願いします|えっと|あの|では|じゃあ|やっぱり|やっぱ|まず(?:は)?|とりあえず)、?)?"
+                           r"(?:(?:この|その)?(?:動画|映像|クリップ)?[がは]?(?:ちょっと|少し)?長(?:い(?:ので|から|ため)|くて|すぎて|過ぎて|すぎるので|過ぎるので)、?)?"
+                           r"(?:\d+番目?の?|"+_CHOSEN_WORDS+"|"+_ALL+r"|(?:この|その)?(?:動画|映像|クリップ|シーン))?(?:のクリップ)?(?:(?:の?(?:前半|後半)(?:部分?|分)?の)|[のはを]?、?)")
+
+
 def edit_range(movie,row,command):
     """Apply an edit only between two playback times within one clip."""
     clean = re.sub('「[^」]*」|"[^"]*"',"",command)
     m = re.search(_RANGE,clean)
     if not m:
         return None
+    if re.search(_RANGE,clean[m.end():]):
+        raise ValueError("秒の範囲の指定は、1 つずつ送ってください。何も変更していません。")
     if n := match(_ROW,_ordinals(clean)):
         row = int(n)-1
     if not 0 <= row < len(movie.clips):
@@ -714,18 +1311,22 @@ def edit_range(movie,row,command):
         raise ValueError(f"選択した区間は {c.duration:.3f} 秒です。範囲を確認してください。")
     prefix = suffix = ()
     if a>c.start:
-        left,c = c.split(a)
+        left,c = split_through(c,a)
         prefix = (left,)
     if b<c.end:
-        c,right = c.split(b)
+        c,right = split_through(c,b)
         suffix = (right,)
+    if _KEEPS_RANGE.search(clean):
+        return replace(movie,clips=movie.clips[:row]+(c,)+movie.clips[row+1:]),row
     action = command.replace(m.group(), "",1)
-    if re.search("カット|削除|切り取",re.sub('「[^」]*」|"[^"]*"',"",action)) and "字幕" not in action:
+    if re.search("カット|削除|切り取",re.sub('「[^」]*」|"[^"]*"',"",action)) and "字幕" not in action or _CUTS_RANGE.search(clean):
         middle = ()
         if not prefix and not suffix:
             raise ValueError("クリップ全体を削除する範囲です。")
     else:
         middle = edit_clip(c,action)
+        if middle == (c,):
+            return movie,row  # 値が同じなら、分けただけの変更を残さない
     clips = movie.clips[:row]+prefix+middle+suffix+movie.clips[row+1:]
     return replace(movie,clips=clips),min(row+len(prefix),len(clips)-1)
 
@@ -847,10 +1448,11 @@ _ASK_VALUE_TO = frozenset(("元","上","下","中央","白","黄","黄色","水�
 _ASK_COMMAND = frozenset(("カット","分割","削除","切り取り","消去","ミュート","無音","リセット","解除","非表示","書き出し",
                           "取り消し","やり直し","移動","変更","追加","軽減","除去"))
 # 編集の動詞の頼む形（〜して、入れて、消さないで）
-_ASK_VERB = re.compile("(?:(?P<stem>"+"|".join(sorted((
+_ASK_STEM = "(?:"+"|".join(sorted((
     "し","入れ","いれ","付け","つけ","かけ","消し","外し","変え","戻し","上げ","下げ","あげ","さげ","落とし","抑え","絞っ",
     "切っ","削っ","取っ","切り取っ","取り除い","なくし","減らし","増やし","足し","伸ばし","動かし","見せ","教え","作っ","つくっ",
-    "書き出し","つなげ","やめ","止め","させ","出し","直し","取り消し"),key=len,reverse=True))+")(?:て|たい|といて|ちゃって)|つないで|しろ|し?ないで|し?なくて)$")
+    "書き出し","つなげ","やめ","止め","させ","出し","直し","取り消し"),key=len,reverse=True))+")"
+_ASK_VERB = re.compile("(?:(?P<stem>"+_ASK_STEM+")(?:て|たい|といて|ちゃって)|つないで|しろ|し?ないで|し?なくて)$")
 # 絵の中の物を切る・絵の調子を言う文（森をカット、夜の街をモノクロで）は、対象が一覧に無い語なら情景として読む。
 _CUT = frozenset(("カット","削除","切り取り","切り取って","切り取る","切って","切る","削って","削る","分割"))
 _LOOK = frozenset(("モノクロ","白黒","セピア","鮮やか","ぼかし","反転","シャープ","効果","エフェクト","クロスフェード","フェード",
@@ -881,7 +1483,7 @@ def _halves(t):
 
 
 HALVES_NOTICE = ("「前半は…、後半は…」の形では、前半と後半を分けて変更できません。何も変更していません。"
-                 "「0秒から{half:g}秒を暗く」のように、区間ごとに送ってください。")
+                 "「{number}前半だけ{first}して」と送り、続けて「{number}後半だけ{second}して」と送ってください。")
 # 時間をかけた変化（夜明け、だんだん明るく）は、絵の中の変化の説明として読む。編集では、動画の途中から少しずつ変えられない。
 _GRADUAL = re.compile("(?:だんだん|徐々に|次第に|じわじわ)と?[^、。]{0,6}$")
 # 判定する文の長さの上限。長い文は情景の説明として扱う。判定の時間は、文字数に比例する。
@@ -1213,6 +1815,23 @@ _KEEP_FOUND = re.compile(_KEEP_WORD)
 _QUOTED = re.compile('「[^」]*」|"[^"]*"')
 
 
+# 読点の無い「明るくして字幕は消さないで」の、頼みと打ち消しの境目。打ち消しは、前の頼みにも掛かって読めることがある
+# （消してしまわないで、音を消して字幕も消さないで）。「項目は」で話が変わる所だけを、境目にする。
+_KEEP_STARTS = re.compile(_ASK_STEM+"て(?=(?:字幕|テロップ|音量?|音声|ボリューム|BGM|音楽|明るさ|彩度|"
+                          "コントラスト|色|速度|速さ|スピード|長さ|フェード|モノクロ|セピア|効果|ノイズ|映像|動画|画面)(?:の(?:音量?|色|位置|大きさ|長さ|速さ|明るさ))?(?:だけ)?は)")
+
+
+def _asked_before_kept(part):
+    """打ち消しの句 part のうち、打ち消しの前に書いた頼み（明るくして）を返す。無ければ空の文。"""
+    asked,start = "",0
+    for kept in _KEEP_FOUND.finditer(part):
+        words = part[start:kept.start()]
+        if ends := [m.end() for m in _KEEP_STARTS.finditer(words)]:
+            asked += words[:ends[-1]]+"、"
+        start = kept.end()
+    return asked
+
+
 def without_kept(command):
     """打ち消しの句（字幕は消さないで、暗くするな）を外した、残りの頼みを返す。打ち消しの句が無ければ、そのまま返す。
 
@@ -1224,7 +1843,7 @@ def without_kept(command):
     held = _QUOTED.findall(command) if "」" in command or command.count('"') > 1 else []
     order = iter(range(len(held)))
     marked = _QUOTED.sub(lambda m:f"\ue000{next(order)}\ue001",command) if held else command
-    rest = _KEEP_PART.sub("",marked)
+    rest = _KEEP_PART.sub(lambda m:_asked_before_kept(m.group()),marked)
     if rest == marked:
         return command
     rest = re.sub("\ue000(\\d+)\ue001",lambda m:held[int(m.group(1))],rest)

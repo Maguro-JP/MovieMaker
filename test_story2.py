@@ -183,6 +183,9 @@ class ViewTest(unittest.TestCase):
         setup = patch("moviemaker.getting_started.needs_setup", return_value=False)
         self.needs_setup = setup.start()
         self.addCleanup(setup.stop)
+        gpu = patch("moviemaker.getting_started.video_model_blocked", return_value="")
+        gpu.start()
+        self.addCleanup(gpu.stop)
 
     def story_window(self):
         w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))

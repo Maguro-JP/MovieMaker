@@ -547,6 +547,7 @@ class Editor(QMainWindow):
         self.last_illustration = ""
         self.chat = Chat(self.conversation,self.chat_command,
                          lambda: Path(self.last_video).name if self.last_video else "新しい動画")
+        self.chat.setup_ended.connect(self._consult_setup_ended)
         attach = QPushButton("＋ 動画を編集")
         attach.clicked.connect(lambda:self.chat_command("動画を追加") if not self._instruction_job else None)
         tools = QWidget()
@@ -1273,6 +1274,8 @@ class Editor(QMainWindow):
         from .chat_commands import (asks_change, asks_stop, edit_reading, has_edit_word, takes_back, without_generate_mark,
                                     LOOSE_EDIT_NOTICE, NEW_VIDEO_NOTICE)
         t = normalized(raw)
+        self._refused = self._asking = False
+        self._late_notice = ""
         if self._instruction_job is None:
             self._sent_text = raw
         if self._instruction_job:
@@ -1358,7 +1361,7 @@ class Editor(QMainWindow):
                           stabilize=not drawing and self.stabilize.isChecked())
             require_picture(prompt, mode, marked=content != raw)  # 秒数と fps の断りを先に出す
             self.start_instruction(req, listed=True)
-            return notice
+            return self._start_reply(notice)
         # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
         again = t.startswith(("再生成","別案","作り直し"))
         remake = (again and (not self.artwork or mode in TEXT_ENGINES)
@@ -1376,7 +1379,7 @@ class Editor(QMainWindow):
             if not self.artwork:
                 raise ValueError(self._picture_needed())
             backend = {"backend":(mode,model_path)} if change_only else {}
-            return self.create_from_art(content,**backend) or notice
+            return self.create_from_art(content,**backend) or self._start_reply(notice)
         if t.startswith(("再生成","別案","作り直し")):
             from dataclasses import replace
             from .save_location import selected_mp4
@@ -1416,7 +1419,14 @@ class Editor(QMainWindow):
             before = dialog.last_idle = Path(self.last_video)
             try:
                 self.conversation.post(story_command(dialog,raw))
-                QTimer.singleShot(0,dialog.open_chat)
+                def open_chat():
+                    dialog.open_chat()
+                    # AI の準備を聞く窓は、先に開いている。チャットの後ろに隠れると、答えられない。
+                    for box in dialog.findChildren(QMessageBox):
+                        if box.isVisible():
+                            box.raise_()
+                            box.activateWindow()
+                QTimer.singleShot(0,open_chat)
                 dialog.exec()
                 # 別案を作ったときだけ、動画を替えて未保存にする（資料絵を選び直しただけのときは、動画が空になっている）。
                 if dialog.last_idle and dialog.last_idle != before:
@@ -1433,10 +1443,16 @@ class Editor(QMainWindow):
             self.open_studio(paths=[self.last_video],chat=True,command="" if t in ("編集","動画編集") else raw,**note)
         return ""
 
+    def _start_reply(self, notice):
+        """作成を頼んだあとの返事。断ったときは空にし、窓の答えを待つ間は、始まるときまで notice を取っておく。"""
+        self._late_notice = notice if self._asking and not self._refused else ""
+        return "" if self._refused or self._asking else notice
+
     def _setup_declined(self, text, from_chat=False):
         """AI の準備を始めなかった・終わらなかったときに、作成していない理由をチャットに残す。
 
         from_chat は、チャットから頼んだかどうか。「指示」タブで頼んだときは、書いた文と設定のある所に留める。"""
+        self._late_notice = ""
         if from_chat:
             text += "\n準備なしで試すなら、「指示」タブの「簡易アニメ・元絵」で、図形の下書き動画を作れます。"
             self._show_editor_tab(2)
@@ -1444,6 +1460,28 @@ class Editor(QMainWindow):
         self.setup_button.show()
         self.conversation.post(text)
         self.statusBar().showMessage(text.split("\n")[0])
+        self._setup_changed()
+
+    def _not_started(self, reason, engine, from_chat):
+        """この PC やモデルの都合で始めなかった理由と、選び直せる生成モデルを、頼んだ所に出す。"""
+        self._refused = True
+        self._late_notice = ""
+        if from_chat:
+            text = reason + "\n「生成モデル」で「文章から動画 / AI 作画」を選ぶと、文章だけで作れます。"
+            if engine in PICTURE_ENGINES:
+                text += "資料絵を動かすなら「立ち絵の待機」が使えます。"
+            self._show_editor_tab(2)
+            self._return_text()
+        else:
+            text = reason + "\n上の欄で「AI 作画 / SD-Turbo」を選ぶと、文章だけで作れます。"
+            self.instructions.explanation.setText(text)
+        self.conversation.post(text)
+        self.statusBar().showMessage(reason)
+        self._update_repeat()
+
+    def _consult_setup_ended(self, ready):
+        if not ready:
+            self.setup_button.show()
         self._setup_changed()
 
     def _return_text(self):
@@ -2159,11 +2197,12 @@ class Editor(QMainWindow):
         self.statusBar().showMessage("動画プレビュー")
         dialog.open()
 
-    def start_instruction(self, req, *, listed=False, from_chat=None):
+    def start_instruction(self, req, *, listed=False, from_chat=None, download_ok=False):
         """req の作成を始める。listed は、頼んだ文がチャットに利用者の文としてもう並んでいるかどうか。
 
         from_chat は、チャットから頼んだかどうか。作れなかったときに、送った文を入力欄へ戻すのに使う。
-        省くと、いまチャットに答えている途中かどうかで決める（準備のあとの続きだけは、呼ぶ側が渡す）。"""
+        省くと、いまチャットに答えている途中かどうかで決める（準備のあとの続きだけは、呼ぶ側が渡す）。
+        download_ok は、モデルの取得の量を伝えて、同意をもらったあとかどうか。"""
         if from_chat is None:
             from_chat = listed or self._handling_chat
         if self._instruction_job is not None or self.job is not None:
@@ -2172,6 +2211,11 @@ class Editor(QMainWindow):
         self._last_order = req
         if req.engine != "simple":
             from . import getting_started
+            gpu = req.engine in getting_started.GPU_ENGINES
+            reason = getting_started.video_model_blocked() if gpu else ""
+            if reason:
+                self._not_started(reason, req.engine, from_chat)
+                return
             if getting_started.needs_setup():
                 # AI 用の環境がまだ無い。エラーで終わらせず、準備を始めるかを聞き、準備が済んだら続きから作る
                 def proceed():
@@ -2181,11 +2225,26 @@ class Editor(QMainWindow):
                     self.instructions._engine_changed()
                     self.start_instruction(req, listed=listed, from_chat=from_chat)
                 self._update_repeat()
+                self._asking = True  # 答えを待つ間は、まだ作り始めていない
                 self._setup_offer = getting_started.offer_setup(
-                    self, proceed, lambda text: self._setup_declined(text, from_chat))
+                    self, proceed, lambda text: self._setup_declined(text, from_chat), gpu=gpu)
+                return
+            # 読み込み元の無い Wan 2.1 は、作成の中でモデルを取りに行く。量と空き容量を、始める前に伝える
+            download = (getting_started.wan_download()
+                        if req.engine == "wan" and not req.model_path and not download_ok else None)
+            if download:
+                self._update_repeat()
+                self._asking = True
+                self._setup_offer = getting_started.offer_wan_download(
+                    self, download,
+                    lambda: self.start_instruction(req, listed=listed, from_chat=from_chat, download_ok=True),
+                    lambda text: self._not_started(text, req.engine, from_chat))
                 return
         self._instruction_result = ("", "", False)
         self._from_chat = from_chat
+        if notice := getattr(self,"_late_notice",""):
+            self._late_notice = ""
+            self.conversation.post(notice)
         self._show_editor_tab(2)
         # チャットから送った文は、もう利用者の文として並んでいる。依頼の文は、そこから「生成: 」の印や秒数を
         # 外した物なので、同じ頼みを 2 つ並べない。チャットを通らない依頼（「指示」タブ）は、ここで並べる。

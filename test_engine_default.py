@@ -117,7 +117,8 @@ class ChatFirstMovieBase(unittest.TestCase):
     def editor(self, kind="", needs_setup=False):
         from PySide6.QtCore import QSettings
         from moviemaker.desktop import Editor
-        for name, value in (("ai_state", (kind, "")), ("needs_setup", needs_setup)):
+        for name, value in (("ai_state", (kind, "")), ("needs_setup", needs_setup),
+                            ("video_model_blocked", ""), ("wan_download", None)):
             fixed = patch.object(getting_started, name, return_value=value)
             fixed.start()
             self.addCleanup(fixed.stop)
@@ -205,7 +206,7 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
     def test_text_comes_back_when_nothing_was_made(self):
         editor = self.editor("", needs_setup=True)
         with patch.object(getting_started, "offer_setup",
-                          side_effect=lambda parent, proceed, declined: declined(getting_started.SETUP_LATER)):
+                          side_effect=lambda parent, proceed, declined, **_: declined(getting_started.SETUP_LATER)):
             reply = self.send(editor)
         self.assertEqual(editor.chat.input.toPlainText(), self.TEXT)
         self.assertIn(getting_started.SETUP_LATER, reply)
@@ -284,7 +285,7 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
         self.assertTrue(form.explanation.text().startswith("AI の準備が要ります（まだです）。"))
         from moviemaker.instruction import Request
         with patch.object(getting_started, "offer_setup",
-                          side_effect=lambda parent, proceed, declined: declined(getting_started.SETUP_LATER)):
+                          side_effect=lambda parent, proceed, declined, **_: declined(getting_started.SETUP_LATER)):
             editor.start_tab_instruction(Request("猫", None, 1, 24, str(self.root / "b.mp4"), engine="turbo"))
         self.assertEqual(editor.edit_tabs.tabText(editor.edit_tabs.currentIndex()), "指示")
         with patch.object(getting_started, "needs_setup", return_value=False):
@@ -536,7 +537,7 @@ class ChatWithMovieTest(ChatFirstMovieBase):
         editor = self.editor("", needs_setup=True)
         self.retake(editor)
         with patch.object(getting_started, "offer_setup",
-                          side_effect=lambda parent, proceed, declined: declined(getting_started.SETUP_LATER)), \
+                          side_effect=lambda parent, proceed, declined, **_: declined(getting_started.SETUP_LATER)), \
                 patch("moviemaker.desktop.QFileDialog.getSaveFileName", return_value=(str(self.root / "b.mp4"), "")):
             reply = self.send(editor, text)
         self.assertEqual(editor.chat.input.toPlainText(), text)

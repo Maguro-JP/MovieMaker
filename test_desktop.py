@@ -701,7 +701,8 @@ class TestDesktop(unittest.TestCase):
     def _finish_fake_job(self, req):
         """ワーカーを動かさずに、作成の開始から完了までの画面の処理を通す。"""
         with patch("moviemaker.desktop.InstructionJob", side_effect=lambda req, _: MagicMock(request=req)), \
-                patch("moviemaker.getting_started.needs_setup", return_value=False):
+                patch("moviemaker.getting_started.needs_setup", return_value=False), \
+                patch("moviemaker.getting_started.video_model_blocked", return_value=""):
             self.w.start_instruction(req)
         self.w._instruction_result = (req.destination, "", False)
         with patch.object(self.w, "_show_playback"), \
@@ -971,6 +972,9 @@ class TestDesktop(unittest.TestCase):
 
             def open_chat(self):
                 return None
+
+            def findChildren(self, kind):
+                return []
 
             def exec(self):
                 if made is not None:

@@ -8,7 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
-from .ai_movie import ai_python, external_launch, without_bundle_paths, NO_AI_PYTHON
+from .ai_movie import ai_python, external_launch, without_bundle_paths
 
 
 class Conversation(QObject):
@@ -123,6 +123,8 @@ def popup(owner, handler, context):
 
 
 class Chat(QWidget):
+    setup_ended = Signal(bool)  # 相談から始めた AI の準備が済んだか（断ったとき、終わらなかったときは False）
+
     def __init__(self, conversation, handler, context):
         super().__init__()
         self.session,self.handler,self.context = conversation,handler,context
@@ -140,6 +142,7 @@ class Chat(QWidget):
         self.input = QPlainTextEdit(objectName="composer")
         self.input.setPlaceholderText("変更したい点を入力  Ctrl+Enter で送信")
         self.input.setFixedHeight(72)
+        self.input.setTabChangesFocus(True)  # Tab で「送信」などのボタンへ進む
         self.input.setMaximumBlockCount(100)
         layout.addWidget(self.input)
         row = QHBoxLayout()
@@ -155,6 +158,9 @@ class Chat(QWidget):
             if title=="相談":
                 b.setToolTip("ローカルQwenで相談します。初回はモデルの取得が必要です。処理中は停止できます。")
                 self.ask_button = b
+            if title=="履歴消去":
+                erase = b
+        self.setTabOrder(b,erase)  # 入力欄から Tab を 1 回押した先を、戻せない「履歴消去」にしない
         # 返事のあとに欄の高さが変わっても（作成履歴が開いたとき）、いちばん新しい返事を見せたままにする。
         self._at_end = True
         bar = self.log.verticalScrollBar()
@@ -199,18 +205,45 @@ class Chat(QWidget):
         if self.session.process.state()!=QProcess.NotRunning and consult:
             return
         self.session.post(text,"user")
+        if not (consult and self._setup_offered(text)):
+            self._answer(text,consult)
+        self.input.setFocus()
+
+    def _answer(self, text, consult):
         try:
             if consult:
                 self.session.ask(self.context())
             else:
                 self.session.post(self.handler(text))
         except (ValueError,RuntimeError,OSError) as exc:
-            self.session.post(str(exc))
-            if not self.input.toPlainText():
-                # 断った文は、直して送り直せるように入力欄へ戻す。
-                self.input.setPlainText(text)
-                self.input.moveCursor(QTextCursor.MoveOperation.End)
-        self.input.setFocus()
+            self._refuse(text,str(exc))
+
+    def _refuse(self, text, reason):
+        self.session.post(reason)
+        if not self.input.toPlainText():
+            # 断った文は、直して送り直せるように入力欄へ戻す。
+            self.input.setPlainText(text)
+            self.input.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _setup_offered(self, text):
+        """AI の準備がまだなら、作成と同じ窓で準備を聞いて True を返す。済んだら、送った文の相談を続ける。"""
+        from . import getting_started
+        if not getting_started.needs_setup():
+            return False
+        sent = dict(role="user",content=text)
+        def proceed():
+            self.setup_ended.emit(True)
+            if self.session.entries[-1:] != [sent]:
+                self.session.post(text,"user")  # 準備の間に別の知らせが並んだ。相談は、最後の文への返事になる
+            self._answer(text,True)
+        def declined(reason):
+            if reason == getting_started.SETUP_LATER.replace("作成","相談"):
+                # 編集画面と短編のチャットにはヘルプメニューが無いので、ここから始める方法を伝える。
+                reason = "AI の準備がまだのため、相談していません。もう一度「相談」を押すと、準備を始められます。"
+            self._refuse(text,reason)
+            self.setup_ended.emit(False)
+        self._setup_offer = getting_started.offer_setup(self.window(),proceed,declined,work="相談")
+        return True
 
 
 def normalized(text):
@@ -323,14 +356,16 @@ def studio_command(s, raw):
         s.motion(not t.startswith("続き"),prompt=raw,seconds=n)
         return "生成状況は編集画面で確認できます。"
     # Keep quoted captions verbatim, including spaces and digits.
+    from .chat_commands import closed_quotes
     command = "".join(part if i%2 else normalized(part)
-                      for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',raw)))
+                      for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',closed_quotes(raw))))
     if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
         command = s.last_adjustment
     # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
-    from .chat_commands import halves_apart, HALVES_NOTICE
+    from .chat_commands import halves_apart, halves_notice, Halves
+    halves = Halves()
     if halves_apart(t):
-        raise ValueError(HALVES_NOTICE.format(half=max(round(s.current().duration/2,1),.1)))
+        raise ValueError(halves_notice(s.movie,s.timeline.currentColumn(),t,halves))
     # 打ち消しの頼み（暗くするな、上げないで、明るくするのはやめて）は、逆に掛けず、何も変えない。
     # ほかの頼みが続く文（字幕は消さないで明るくして）は、打ち消しの句だけを外して、残りの頼みを読む。
     kept = "変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。"
@@ -347,7 +382,7 @@ def studio_command(s, raw):
         if re.search(r"([暗明]る?くて(?!も?(?:いい|良い)(?!感じ|雰囲気|ところ|所)|[^、。,]{0,10}(?:感じ|雰囲気)に(?!な))|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",
                      re.sub('「[^」]*」|"[^"]*"',"",command)):
             raise ValueError("変更できませんでした。")
-        movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command)
+        movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command,halves)
     except ValueError as exc:
         if negated and str(exc).startswith("変更できませんでした"):
             # 残りが読めない文は、相談に回さず、打ち消しだけの文と同じに断る。
@@ -357,22 +392,23 @@ def studio_command(s, raw):
         try:
             s.chat_panel.session.ask(studio_context(s),s)
         except RuntimeError as missing:
-            if str(missing) != NO_AI_PYTHON:
-                raise
             # AI に相談できない PC でも、読み取れなかったことと、通る言い方が先に分かるようにする。
-            raise ValueError(UNREAD_EDIT+"\n"+NO_AI_PYTHON) from None
+            raise ValueError(f"{UNREAD_EDIT}\n{missing}") from None
         return "編集内容をローカルAIで確認中です。まだ変更していません。"
     if re.fullmatch("(?:もっと|少し|もう少し)?(明るく|暗く|(?:音量|彩度|コントラスト)を?(?:上げ|下げ)て?)",command):
         s.last_adjustment = command
     else:
         s.last_adjustment = None
+    # 掛けられなかった頼みは、掛けた分の返事のあとに必ず書く。黙っていると、全部できたように見える。
+    from .chat_leftover import leftover_note
+    note = leftover_note(command)
     if movie==s.movie:
         s.timeline.setCurrentCell(0,row)
-        return "同じ設定です。"
+        return "同じ設定です。"+note
     before = s.movie
     s.commit(movie,row)
-    if len(before.clips)!=len(movie.clips):
-        return f"区間を編集しました。現在 {len(movie.clips)} クリップです。"
+    if halves.place:
+        note = "\n"+halves.place+note
     labels = dict(brightness="明るさ",contrast="コントラスト",saturation="彩度",denoise="ノイズ軽減",
                   speed="再生速度",volume="音量",caption="字幕",position="位置",color="色",effect="効果",
                   fade="フェード",join="つなぎ",duration="長さ")
@@ -382,6 +418,20 @@ def studio_command(s, raw):
         if key=="duration":
             return f"{value:.2f}秒"
         return str(value or "なし") if isinstance(value,str) else str(value)+("倍" if key=="speed" else "%")
+    def difference(i,a,b,skip=()):
+        diff = [title+" "+show(key,getattr(b,key)) for key,title in labels.items()
+                if key not in skip and getattr(a,key)!=getattr(b,key)]
+        return [f"{i+1}番  "+" ・ ".join(diff)] if diff else []
+    if len(before.clips)!=len(movie.clips):
+        changed = [f"区間を編集しました。現在 {len(movie.clips)} クリップです。"]
+        # 1 つのクリップが分かれたときは、そのクリップと比べて、変わった所を書く。前後の変わっていないクリップは除く。
+        old,new = before.clips,movie.clips
+        head = next((i for i,(a,b) in enumerate(zip(old,new)) if a!=b),min(len(old),len(new)))
+        tail = next((i for i,(a,b) in enumerate(zip(old[head:][::-1],new[head:][::-1])) if a!=b),min(len(old),len(new))-head)
+        if len(old)-head-tail == 1:
+            for i in range(head,len(new)-tail):
+                changed += difference(i,old[head],new[i],("duration","join"))
+        return "\n".join(changed)+note
     changed = []
     # BGM は動画全体の設定なので、クリップの番号を付けずに伝える。
     if before.music != movie.music:
@@ -389,11 +439,10 @@ def studio_command(s, raw):
     if before.level != movie.level:
         changed.append(f"BGM 音量 {movie.level}%")
     for i,(a,b) in enumerate(zip(before.clips,movie.clips)):
-        diff = [title+" "+show(key,getattr(b,key)) for key,title in labels.items()
-                if getattr(a,key)!=getattr(b,key)]
-        if diff:
-            changed.append(f"{i+1}番  "+" ・ ".join(diff))
-    return "\n".join(changed)
+        changed += difference(i,a,b)
+    if not changed:  # つなぎ目の扱いだけが変わった
+        changed = ["フェードは、分ける前の始めと終わりにだけ掛かります。"]
+    return "\n".join(changed)+note
 
 
 def story_command(s, raw):
@@ -414,7 +463,7 @@ def story_command(s, raw):
         return "待機候補を再生しました。"
     if t.startswith(("待機","表情")) and not getattr(s,"last_idle",None):
         s.brief.setPlainText(raw)
-        s.portrait()
+        s.portrait(from_chat=True)
         return s.status.text()
     if getattr(s,"last_idle",None) and not re.search("場面|字幕|台詞|カット",t):
         path = Path(s.last_idle)
@@ -428,9 +477,13 @@ def story_command(s, raw):
             if not output.exists() and not output.with_suffix(".motion.json").exists():
                 break
         label = describe(plan)
-        s.run(lambda job:plan.render(ref,output,job.check,job.message.emit),
-              lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref)))
-        return "別案を生成中  "+label
+        def make():
+            s.run(lambda job:plan.render(ref,output,job.check,job.message.emit),
+                  lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref)))
+            return "別案を生成中  "+label
+        if s.setup_offered(lambda:s.tell_chat(make()),from_chat=True):
+            return s.status.text()
+        return make()
     if t in ("脚本を作る","絵コンテを作る"):
         s.plan()
         return s.status.text()

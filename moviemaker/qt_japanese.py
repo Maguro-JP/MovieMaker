@@ -1,4 +1,4 @@
-"""Qt が自分で出す文（確認の窓のボタン、入力欄の右クリックのメニュー）を日本語にする。
+"""Qt が自分で出す文（確認の窓のボタン、入力欄・リンク・スクロールバーの右クリックのメニュー）を日本語にする。
 
 配布物に Qt の翻訳ファイルが入っているかどうかに左右されないよう、要る文だけをここに持つ。
 """
@@ -39,12 +39,29 @@ WORDS = {
         "Restore Defaults": "既定に戻す",
     },
     "QLineEdit": _EDIT_MENU,
-    "QWidgetTextControl": _EDIT_MENU,
+    # リンクの上で右クリックすると、コピーの項目が 1 つ増える。
+    "QWidgetTextControl": {**_EDIT_MENU, "Copy &Link Location": "リンクの URL をコピー(&L)"},
     # 数を入れる欄の右クリックのメニュー
     "QAbstractSpinBox": {
         "&Select All": "すべて選択(&S)",
         "&Step up": "1 つ上げる(&U)",
         "Step &down": "1 つ下げる(&D)",
+    },
+    # スクロールバーの右クリックのメニュー
+    "QScrollBar": {
+        "Scroll here": "ここまでスクロール",
+        "Top": "いちばん上",
+        "Bottom": "いちばん下",
+        "Left edge": "左端",
+        "Right edge": "右端",
+        "Page up": "1 画面上へ",
+        "Page down": "1 画面下へ",
+        "Page left": "1 画面左へ",
+        "Page right": "1 画面右へ",
+        "Scroll up": "上へスクロール",
+        "Scroll down": "下へスクロール",
+        "Scroll left": "左へスクロール",
+        "Scroll right": "右へスクロール",
     },
 }
 

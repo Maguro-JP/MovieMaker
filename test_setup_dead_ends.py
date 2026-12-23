@@ -1,0 +1,517 @@
+"""「AI の準備」のまわりで、始めたあとに行き止まりにならないこと。"""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+sys.argv = ["mm"]
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QProcess, QSettings
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+
+APP = QApplication.instance() or QApplication(["mm"])
+
+from moviemaker import ai_movie, chat, getting_started, gpu_setup, video_preflight  # noqa: E402
+from moviemaker import wan21_model_store  # noqa: E402
+from moviemaker.desktop import Editor  # noqa: E402
+from moviemaker.instruction import Request  # noqa: E402
+from moviemaker.story import ENGINES, Shot  # noqa: E402
+from moviemaker.story_view import StoryView  # noqa: E402
+
+TEXT = "夕暮れの海岸に白い波が打ち寄せる 4秒"
+DRAWING = "文章から動画 / AI 作画"
+GB = 10 ** 9
+
+
+class Case(unittest.TestCase):
+    """AI の準備、GPU、取得済みのモデルの有無を、動かす PC に任せずに決める。"""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.pin(patch.dict(os.environ))
+        for name in ("MOVIEMAKER_VIDEO_MODE", "MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN", "ATELIER_HOME"):
+            os.environ.pop(name, None)
+        os.environ["LLM_HOME"] = str(self.root / "models")
+
+    def pin(self, fixed):
+        value = fixed.start()
+        self.addCleanup(fixed.stop)
+        return value
+
+    def pc(self, kind="", needs_setup=False, no_gpu=False):
+        self.state = self.pin(patch.object(getting_started, "ai_state", return_value=(kind, "")))
+        self.needs = self.pin(patch.object(getting_started, "needs_setup", return_value=needs_setup))
+        self.no_gpu = self.pin(patch.object(video_preflight, "nvidia_absent", return_value=no_gpu))
+        self.offer = self.pin(patch.object(getting_started, "offer_setup"))
+        self.job = self.pin(patch("moviemaker.desktop.InstructionJob"))
+
+    def editor(self):
+        editor = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(editor.deleteLater)
+        return editor
+
+    def choose(self, editor, engine):
+        editor.video_mode.setCurrentIndex(editor.video_mode.findData(engine))
+
+    def send(self, editor, text=TEXT):
+        editor.chat.input.setPlainText(text)
+        editor.chat.send()
+        return editor.conversation.entries[-1]["content"]
+
+    def request(self, engine="wan", **more):
+        return Request("猫が歩く", None, 1, 8, str(self.root / "a.mp4"), engine=engine, **more)
+
+
+class NoGpuTest(Case):
+    """NVIDIA の GPU が無い PC で、動画モデルを選んで始めたとき（B-056）。"""
+
+    def test_chat_tells_before_the_setup_and_the_text_can_be_sent_again(self):
+        self.pc(needs_setup=True, no_gpu=True)
+        editor = self.editor()
+        self.choose(editor, "wan")
+        reply = self.send(editor)
+        self.offer.assert_not_called()
+        self.job.assert_not_called()
+        self.assertIn("この PC", reply)
+        self.assertIn("NVIDIA の GPU", reply)
+        self.assertIn(DRAWING, reply)
+        self.assertEqual(editor.chat.input.toPlainText(), TEXT)
+        self.assertTrue(editor.video_mode.isEnabled())
+        # 案内のとおりに選び直すと、準備を聞く所へ進む
+        self.choose(editor, "turbo")
+        editor.chat.send()
+        self.offer.assert_called_once()
+
+    def test_every_video_model_is_told_with_a_cpu_environment(self):
+        self.pc("cpu")
+        editor = self.editor()
+        for engine in ("wan", "wan22", "vace", "ltx"):
+            with self.subTest(engine):
+                editor.start_instruction(self.request(engine), from_chat=True)
+                self.job.assert_not_called()
+                self.assertIn(DRAWING, editor.conversation.entries[-1]["content"])
+        for engine in ("turbo", "portrait"):
+            with self.subTest(engine):
+                editor.start_instruction(self.request(engine), from_chat=True)
+                editor._instruction_job = None
+        self.assertEqual(self.job.call_count, 2)
+
+    def test_instruction_tab_tells_beside_the_choice(self):
+        self.pc("cpu")
+        editor = self.editor()
+        editor._show_editor_tab(0)
+        editor.start_tab_instruction(self.request())
+        self.job.assert_not_called()
+        self.assertEqual(editor.edit_tabs.currentIndex(), 0)
+        self.assertIn("AI 作画 / SD-Turbo", editor.instructions.explanation.text())
+
+    def test_gpu_or_unknown_pc_goes_on_as_before(self):
+        self.pc(needs_setup=True, no_gpu=False)
+        editor = self.editor()
+        editor.start_instruction(self.request(model_path="x"))
+        self.offer.assert_called_once()
+        self.needs.return_value = False
+        for kind in ("gpu", ""):
+            with self.subTest(kind):
+                self.state.return_value = (kind, "")
+                self.job.reset_mock()
+                editor.start_instruction(self.request(model_path="x"))
+                self.job.assert_called_once()
+                editor._instruction_job = None
+
+    def test_setup_that_ended_for_the_cpu_does_not_promise_to_continue(self):
+        """GPU があっても準備が CPU 用で終わることがある。続きは作れないので、「続きから作成します」と言わない。"""
+        self.pin(patch.object(gpu_setup.GpuSetupDialog, "_autostart"))
+        for mode, shown in (("gpu", True), ("cpu", False)):
+            with self.subTest(mode), patch.object(getting_started, "ai_state", return_value=(mode, "")):
+                box = getting_started.offer_setup(None, lambda: None, lambda text: None, gpu=True)
+                next(b for b in box.buttons() if b.text() == "準備を始める").click()
+                dialog = box.setup_dialog
+                dialog.setup = SimpleNamespace(mode=mode, fallback=mode == "cpu", log=[])
+                dialog._show_result("ok")
+                self.assertEqual(getting_started.CONTINUE_NOTE in dialog.message.text(), shown)
+                dialog.close()
+
+    def test_story_tells_before_the_setup(self):
+        self.pc(needs_setup=True, no_gpu=True)
+        view = StoryView(self.editor())
+        self.addCleanup(lambda: (setattr(view, "saved", view.snapshot()), view.reject()))
+        view.brief.setPlainText("港を船が進む")
+        view.set_rows([Shot("港を船が進む")], refresh=False)
+        view.reference = "資料.png"
+        for name, engine, start in (("render", "wan", view.start_render), ("render", "vace", view.start_render),
+                                    ("auto", "wan", lambda: view.plan(True)), ("single_take", "vace", view.single_take)):
+            with self.subTest(name, engine=engine), patch.object(view, "run") as run, \
+                    patch.object(view, "choose_path", return_value=None) as where:
+                view.engine.setCurrentText(ENGINES[engine])
+                view.status.setText("")
+                start()
+                run.assert_not_called()
+                where.assert_not_called()
+                self.assertIn("NVIDIA の GPU", view.status.text())
+                # 1 場面の置き換えは、資料絵から動かせる生成モデルでだけ使える
+                self.assertIn(ENGINES["vace_cpu" if name == "single_take" else "turbo"], view.status.text())
+        view.engine.setCurrentText(ENGINES["vace_cpu"])
+        view.single_take()
+        self.assertEqual(self.offer.call_count, 1)  # 案内のとおりに替えると、先へ進む
+        self.offer.reset_mock()
+        view.wan_idle()
+        self.assertIn("表情・待機", view.status.text())
+        self.offer.assert_not_called()
+        # GPU を使わない作り方は、今までどおり準備を聞く
+        for engine in ("turbo", "vace_cpu"):
+            view.engine.setCurrentText(ENGINES[engine])
+            view.start_render()
+        view.plan()
+        self.assertEqual(self.offer.call_count, 3)
+
+
+    def test_refused_text_is_not_said_to_be_made(self):
+        self.pc(needs_setup=True, no_gpu=True)
+        editor = self.editor()
+        editor.last_video = str(self.root / "前.mp4")
+        self.choose(editor, "wan")
+        reply = self.send(editor, "字幕を読む猫が走る 4秒")
+        self.job.assert_not_called()
+        self.assertIn("NVIDIA の GPU", reply)
+        self.assertNotIn("新しい動画として作ります", "".join(e["content"] for e in editor.conversation.entries))
+
+
+class WaitingAnswerTest(Case):
+    """AI の準備を聞く窓に答えるまでの、チャットの返事と、窓の重なり。"""
+    def test_nothing_is_said_to_be_made_before_the_answer(self):
+        self.pc(needs_setup=True)
+        editor = self.editor()
+        editor.last_video = str(self.root / "前.mp4")
+        self.choose(editor, "wan")
+        self.send(editor, "字幕を読む猫が走る 4秒")
+        self.job.assert_not_called()
+        self.assertNotIn("新しい動画として作ります", "".join(e["content"] for e in editor.conversation.entries))
+
+    def test_the_way_to_edit_is_told_when_the_making_starts(self):
+        self.pc(needs_setup=True)
+        editor = self.editor()
+        editor.last_video = str(self.root / "前.mp4")
+        self.choose(editor, "turbo")
+        self.send(editor, "字幕を読む猫が走る 4秒")
+        self.needs.return_value = False
+        self.offer.call_args.args[1]()  # 準備が済んだ
+        self.job.assert_called_once()
+        told = [e["content"] for e in editor.conversation.entries]
+        self.assertEqual(sum("新しい動画として作ります" in text for text in told), 1)
+
+    def test_question_comes_in_front_of_the_story_chat(self):
+        self.pc(needs_setup=True)
+        editor = self.editor()
+        order = []
+
+        def asks(dialog, raw):
+            box = QMessageBox(dialog)
+            box.open()
+            return "AI の準備がまだです。"
+
+        def shown(dialog):
+            QApplication.processEvents()
+            for box in dialog.findChildren(QMessageBox):
+                box.close()
+        editor.last_video = str(self.root / "前.mp4")
+        Path(editor.last_video).write_bytes(b"")
+        Path(editor.last_video).with_suffix(".motion.json").write_text("{}", encoding="utf-8")
+        editor.last_illustration = str(self.root / "絵.png")
+        with patch("moviemaker.chat.story_command", asks), \
+                patch.object(StoryView, "exec", shown), \
+                patch.object(StoryView, "open_chat", lambda view: order.append("チャット")), \
+                patch.object(QMessageBox, "raise_", lambda box: order.append("準備を聞く窓")):
+            self.send(editor, "右を見て微笑む")
+        self.assertEqual(order, ["チャット", "準備を聞く窓"])
+
+
+class NvidiaAbsentTest(unittest.TestCase):
+    def absent(self, tool, **run):
+        with patch.object(video_preflight, "_driver_tool", return_value=tool), \
+                patch.object(video_preflight.shutil, "which", return_value=None), \
+                patch.object(video_preflight.subprocess, "run", **run):
+            return video_preflight.nvidia_absent()
+
+    def test_only_a_clear_answer_counts_as_no_gpu(self):
+        self.assertTrue(self.absent(None))
+        self.assertTrue(self.absent("smi", return_value=SimpleNamespace(returncode=9)))
+        self.assertFalse(self.absent("smi", return_value=SimpleNamespace(returncode=0)))
+        # 答えが遅い PC や、起動できなかったときは、GPU が無いと決めない
+        self.assertFalse(self.absent("smi", side_effect=subprocess.TimeoutExpired("smi", 3)))
+        self.assertFalse(self.absent("smi", side_effect=PermissionError()))
+
+
+class WanDownloadTest(Case):
+    """Wan 2.1 を取得していないときに、取得量と空き容量を伝えてから始める（B-110）。"""
+
+    def hub(self, *whole):
+        """ワーカーが Hub から取得したときと同じ場所に、ファイルを置く。whole の物だけ、大きさをそろえる。"""
+        root = (self.root / "models" / "huggingface" / "models--Wan-AI--Wan2.1-T2V-1.3B-Diffusers"
+                / "snapshots" / wan21_model_store.REVISION)
+        for item in wan21_model_store._FILES:
+            path = root / item.path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"0" * (item.size if item.path in whole else 1))
+
+    def small(self):
+        files = [wan21_model_store._Artifact(f.path, min(f.size, 2_000_000), f.sha256) for f in wan21_model_store._FILES]
+        self.pin(patch.object(wan21_model_store, "_FILES", files))
+
+    def free(self, size):
+        return self.pin(patch.object(getting_started.shutil, "disk_usage", return_value=SimpleNamespace(free=size)))
+
+    def ask(self, editor, start):
+        start()
+        box = editor._setup_offer
+        self.assertIsInstance(box, QMessageBox)
+        return box, (box.text() + box.informativeText()).replace("\u200b", "")
+
+    def click(self, box, title):
+        next(b for b in box.buttons() if b.text() == title).click()
+        APP.processEvents()
+
+    def test_both_entries_tell_the_size_and_the_free_space_first(self):
+        self.pc("gpu")
+        self.free(100 * GB)
+        editor = self.editor()
+        self.choose(editor, "wan")
+        for name, start in (("指示", lambda: editor.start_tab_instruction(self.request())),
+                            ("チャット", lambda: self.send(editor))):
+            with self.subTest(name):
+                self.job.reset_mock()
+                box, text = self.ask(editor, start)
+                self.job.assert_not_called()
+                self.assertIn("28.9 GB", text)
+                self.assertIn("100.0 GB", text)
+                self.assertIn(str(self.root / "models" / "huggingface"), text)
+                self.click(box, "取得して作成する")
+                self.job.assert_called_once()
+                editor._instruction_job = None
+
+    def test_declining_keeps_the_text_and_names_another_way(self):
+        self.pc("gpu")
+        self.free(100 * GB)
+        editor = self.editor()
+        self.choose(editor, "wan")
+        box, _ = self.ask(editor, lambda: self.send(editor))
+        self.click(box, "やめる")
+        self.job.assert_not_called()
+        self.assertEqual(editor.chat.input.toPlainText(), TEXT)
+        self.assertIn(DRAWING, editor.conversation.entries[-1]["content"])
+
+    def test_not_enough_space_does_not_start(self):
+        self.pc("gpu")
+        self.free(10 * GB)
+        editor = self.editor()
+        self.choose(editor, "wan")
+        reply = self.send(editor)
+        self.job.assert_not_called()
+        self.assertIsNone(getattr(editor, "_setup_offer", None))
+        self.assertIn("28.9 GB", reply)
+        self.assertIn("10.0 GB", reply)
+        self.assertIn("空き", reply)
+        self.assertEqual(editor.chat.input.toPlainText(), TEXT)
+
+    def test_unreadable_free_space_still_tells_the_size(self):
+        self.pc("gpu")
+        self.pin(patch.object(getting_started.shutil, "disk_usage", side_effect=OSError()))
+        editor = self.editor()
+        _, text = self.ask(editor, lambda: editor.start_instruction(self.request()))
+        self.assertIn("28.9 GB", text)
+        self.assertNotIn("None", text)
+
+    def test_nothing_is_asked_when_no_download_follows(self):
+        self.pc("gpu")
+        self.free(100 * GB)
+        self.small()
+        editor = self.editor()
+        def starts(request):
+            self.job.reset_mock()
+            editor.start_instruction(request)
+            editor._instruction_job = None
+            return self.job.called
+        self.assertTrue(starts(self.request(model_path="x")))          # 取得済みか、自分で選んだフォルダー
+        with patch.dict(os.environ, {"MOVIEMAKER_WAN": "/manual"}):
+            self.assertTrue(starts(self.request()))
+        self.hub()
+        self.assertIsNotNone(getting_started.wan_download())           # 大きさの違うファイルは、取得済みと数えない
+        self.hub(*(item.path for item in wan21_model_store._FILES))    # 前に作成したときに取得した物
+        self.assertIsNone(getting_started.wan_download())
+        self.assertTrue(starts(self.request()))
+
+    def test_only_the_missing_part_is_counted(self):
+        self.small()
+        self.free(100 * GB)
+        self.hub()
+        whole = getting_started.wan_download().needed
+        item = next(f for f in wan21_model_store._FILES if f.path.startswith("vae/diffusion"))
+        self.hub(item.path)
+        self.assertEqual(getting_started.wan_download().needed, whole - item.size)
+
+    def test_instruction_tab_states_the_size_when_chosen(self):
+        self.pc("gpu")
+        form = self.editor().instructions
+        form.engine.setCurrentIndex(form.engine.findData("wan"))
+        self.assertIn("28.9 GB", form.explanation.text())
+
+
+class ConsultTest(Case):
+    """「相談」も、準備がまだなら、その場で準備を聞く（B-038）。"""
+
+    def panel(self):
+        session = chat.Conversation(QSettings(str(self.root / "chat.ini"), QSettings.Format.IniFormat))
+        panel = chat.Chat(session, lambda text: "", lambda: "場面")
+        self.addCleanup(panel.deleteLater)
+        return panel
+
+    def test_consult_offers_the_setup_and_continues(self):
+        self.pc(needs_setup=True)
+        panel = self.panel()
+        ended = []
+        panel.setup_ended.connect(ended.append)
+        panel.input.setPlainText("字幕を考えて")
+        with patch.object(panel.session, "ask") as ask:
+            panel.consult()
+            ask.assert_not_called()
+            parent, proceed, declined = self.offer.call_args.args
+            self.assertIs(parent, panel.window())
+            self.assertEqual(self.offer.call_args.kwargs, {"work": "相談"})
+            proceed()
+            ask.assert_called_once_with("場面")
+            self.assertEqual(ended, [True])
+            self.assertEqual([m["content"] for m in panel.session.entries], ["字幕を考えて"])
+            declined(getting_started.SETUP_LATER.replace("作成", "相談"))
+        self.assertEqual(ended, [True, False])
+        reply = panel.session.entries[-1]["content"]
+        self.assertIn("相談", reply)
+        self.assertNotIn("作成", reply)
+        self.assertNotIn("ヘルプメニュー", reply)  # 編集画面と短編のチャットには無い
+        self.assertEqual(panel.input.toPlainText(), "字幕を考えて")
+
+    def test_consult_starts_at_once_when_ready(self):
+        self.pc("cpu")
+        panel = self.panel()
+        panel.input.setPlainText("字幕を考えて")
+        with patch.object(panel.session, "ask") as ask:
+            panel.consult()
+        ask.assert_called_once_with("場面")
+        self.offer.assert_not_called()
+
+    def test_editor_keeps_the_way_to_the_setup(self):
+        self.pc(needs_setup=True)
+        editor = self.editor()
+        editor.chat.input.setPlainText("字幕を考えて")
+        editor.chat.consult()
+        self.offer.call_args.args[2](getting_started.SETUP_LATER)
+        self.assertFalse(editor.setup_button.isHidden())
+        self.needs.return_value = False
+        with patch.object(editor.conversation, "ask"):
+            self.offer.call_args.args[1]()
+        self.assertTrue(editor.setup_button.isHidden())
+
+    def test_words_in_the_setup_window_match_the_work(self):
+        class Setup(QDialog):
+            def __init__(self, parent=None, *, done_note=""):
+                super().__init__(parent)
+                notes.append(done_note)
+                self.result = "cancelled"
+
+            def open(self):
+                self.done(0)
+        notes, told = [], []
+        with patch.object(gpu_setup, "GpuSetupDialog", Setup):
+            for title in ("あとで", "準備を始める"):
+                box = getting_started.offer_setup(None, lambda: None, told.append, work="相談")
+                self.assertIn("続きから相談します", box.informativeText())
+                next(b for b in box.buttons() if b.text() == title).click()
+                APP.processEvents()
+        self.assertEqual(len(told), 2)
+        for text in (*told, *notes):
+            self.assertNotIn("作成", text)
+            self.assertIn("相談", text)
+
+
+class StoryChatIdleTest(Case):
+    """短編のチャットからの待機も、準備がまだなら、作り始める前に準備を聞く（B-038）。"""
+
+    def view(self):
+        editor = self.editor()
+        view = StoryView(editor)
+        self.addCleanup(lambda: (setattr(view, "saved", view.snapshot()), view.reject()))
+        view.reference = str(self.root / "a.png")
+        Path(view.reference).write_bytes(b"x")
+        view.last_idle = self.root / "待機.mp4"
+        return editor, view
+
+    def test_another_take_offers_the_setup_and_continues(self):
+        self.pc(needs_setup=True)
+        editor, view = self.view()
+        plan = MagicMock(seconds=4)
+        with patch("moviemaker.motion_plan.MotionPlan.load"), patch.object(chat, "acting", return_value=plan), \
+                patch.object(chat, "describe", return_value="左を見る"), patch.object(view, "run") as run:
+            editor.conversation.post(chat.story_command(view, "左を見る"))
+            self.offer.assert_called_once()
+            run.assert_not_called()
+            _, proceed, declined = self.offer.call_args.args
+            declined(getting_started.SETUP_LATER)
+            self.assertIn("作成していません", editor.conversation.entries[-1]["content"])
+            self.needs.return_value = False
+            proceed()
+            run.assert_called_once()
+            self.assertIn("別案を生成中", editor.conversation.entries[-1]["content"])
+            self.assertEqual(chat.story_command(view, "左を見る"), "別案を生成中  左を見る")
+
+    def test_declined_idle_is_answered_in_the_chat(self):
+        self.pc(needs_setup=True)
+        editor, view = self.view()
+        view.last_idle = None
+        editor.conversation.post(chat.story_command(view, "待機"))
+        self.assertIn("出ている窓", editor.conversation.entries[-1]["content"])
+        self.offer.call_args.args[2](getting_started.SETUP_LATER)
+        self.assertEqual(editor.conversation.entries[-1]["content"], view.status.text())
+        self.assertIn("作成していません", view.status.text())
+
+
+class MissingPythonTest(Case):
+    """MOVIEMAKER_AI_PYTHON の場所に Python が無いとき（B-048）。"""
+
+    def test_the_variable_and_the_place_are_named(self):
+        missing = str(self.root / "無い" / "python.exe")
+        os.environ["MOVIEMAKER_AI_PYTHON"] = missing
+        with self.assertRaises(RuntimeError) as caught:
+            ai_movie.ai_python()
+        text = str(caught.exception)
+        for part in ("MOVIEMAKER_AI_PYTHON", missing, "環境変数"):
+            self.assertIn(part, text)
+        self.assertEqual(getting_started.ai_state(), ("", text))  # 「はじめに」と同じ文
+
+    def test_a_real_file_and_a_name_on_the_path_still_work(self):
+        os.environ["MOVIEMAKER_AI_PYTHON"] = sys.executable
+        self.assertEqual(ai_movie.ai_python(), sys.executable)
+        tool = self.root / ("mm-python.exe" if os.name == "nt" else "mm-python")
+        tool.write_bytes(b"")
+        tool.chmod(0o755)
+        os.environ["PATH"] = str(self.root) + os.pathsep + os.environ.get("PATH", "")
+        os.environ["MOVIEMAKER_AI_PYTHON"] = "mm-python"
+        self.assertEqual(ai_movie.ai_python(), "mm-python")
+
+    def test_consult_and_edit_chat_name_the_variable(self):
+        os.environ["MOVIEMAKER_AI_PYTHON"] = str(self.root / "python.exe")
+        session = chat.Conversation(QSettings(str(self.root / "chat.ini"), QSettings.Format.IniFormat))
+        panel = chat.Chat(session, lambda text: "", lambda: "場面")
+        self.addCleanup(panel.deleteLater)
+        panel.input.setPlainText("字幕を考えて")
+        panel.consult()
+        self.assertEqual(session.process.state(), QProcess.ProcessState.NotRunning)
+        self.assertIn("MOVIEMAKER_AI_PYTHON", session.entries[-1]["content"])
+
+
+if __name__ == "__main__":
+    unittest.main()
