@@ -870,7 +870,7 @@ class StoryTest(unittest.TestCase):
         view = self.story_window()
         rendered = []
         with patch.object(view, "choose_path", return_value=self.folder/"短編.story.json"), \
-                patch.object(view, "start_render", lambda: rendered.append(view.snapshot())):
+                patch.object(view, "start_render", lambda **_: rendered.append(view.snapshot())):
             self.plan(view, BRIEF, WRITERS["舞台や人物を書かない出力"], auto=True)
         self.assertEqual(len(rendered), 1)
         for shared in self.shared_words(rendered[0]):

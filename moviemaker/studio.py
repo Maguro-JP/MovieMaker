@@ -25,6 +25,11 @@ PORTRAIT_PICTURE_NOTICE = ("立ち絵の待機で新しい動画を作るとき�
                            "チャットに「生成: 」に続けて指示を送ってください。")
 # 資料絵を選ぶ窓を取り消したときの返事。入口のチャットと同じ言葉にする。
 NO_ARTWORK_NOTICE = "資料絵を選んでから送信してください。"
+# 「続き」「間」を作る窓のモデル（画面の名前, 生成モデル）
+MOTION_MODELS = (("Wan VACE / CUDA", "vace"), ("Wan VACE / CPU 試作", "vace_cpu"))
+MOTION_NOTE = "生成区間は無音です。初回は約19 GBのモデルを取得します。"
+# GPU の無い PC で、代わりに選べる物
+OTHER_MOTION = f"「モデル」を「{MOTION_MODELS[1][0]}」に替えると、この PC でも試せます（時間がかかります）。"
 
 
 def clock(ms):
@@ -965,21 +970,24 @@ class Studio(QDialog):
         text.setPlaceholderText("例：ゆっくり振り向き、目を閉じて微笑む")
         form.addRow("動きの指示", text)
         length = number(1,4," 秒")
-        machine = choices(["Wan VACE / CUDA","Wan VACE / CPU 試作"])
+        machine = choices([name for name, _ in MOTION_MODELS])
         form.addRow("追加する長さ", length)
         form.addRow("モデル",machine)
         auto = QCheckBox("重複する動作が見つかれば生成せず、合わせる")
         if bridge and not loop:
             auto.setChecked(True)
             form.addRow(auto)
-        form.addRow(QLabel("生成区間は無音です。初回は約19 GBのモデルを取得します。"))
+        note = QLabel(MOTION_NOTE)
+        note.setWordWrap(True)
+        machine.currentIndexChanged.connect(lambda: note.setText(MOTION_NOTE))
+        form.addRow(note)
         ok = QPushButton("保存先を選んで生成")
         form.addRow(ok)
         ok.setEnabled(False)
         text.textChanged.connect(lambda: ok.setEnabled(bool(text.toPlainText().strip())))
         text.setPlainText(prompt)
         length.setValue(seconds)
-        ok.clicked.connect(dialog.accept)
+        ok.clicked.connect(lambda: self.check_motion(dialog, MOTION_MODELS[machine.currentIndex()][1], note))
         if not dialog.exec():
             return
         path, _ = QFileDialog.getSaveFileName(self, "新しい動画を保存", "つなぎ.mp4" if bridge else "続き.mp4", "MP4 (*.mp4)",
@@ -995,8 +1003,27 @@ class Studio(QDialog):
         job = MotionJob(self.movie, path, False, self)
         job.loop = loop
         job.options = (row, bridge, text.toPlainText().strip(), length.value(),
-                       "vace_cpu" if machine.currentIndex() else "vace", auto.isChecked())
+                       MOTION_MODELS[machine.currentIndex()][1], auto.isChecked())
         self.start_job(job)
+
+    def check_motion(self, dialog, engine, note):
+        """選んだモデルを使えるなら、入力の窓を閉じて保存先へ進む。使えないときは、理由か準備の窓を出す。
+
+        断ったり、別のモデルに替えたりするときに指示を打ち直さなくて済むよう、使えると分かるまで窓を閉じない。
+        """
+        from . import getting_started
+        gpu = engine in getting_started.GPU_ENGINES
+        reason = getting_started.video_model_blocked() if gpu else ""
+        if reason:
+            note.setText(reason + OTHER_MOTION)
+        elif getting_started.needs_setup():
+            def declined(text):
+                note.setText(getting_started.SETUP_AGAIN if text == getting_started.SETUP_LATER else text)
+            # 準備が CPU 用で終わることもあるので、済んだあとにもう一度見る
+            self._setup_offer = getting_started.offer_setup(
+                dialog, lambda: self.check_motion(dialog, engine, note), declined, gpu=gpu)
+        else:
+            dialog.accept()
 
     def start_job(self, job):
         self.workspace.setEnabled(False)
