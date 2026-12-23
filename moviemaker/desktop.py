@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
-from .atomic_output import atomic_output, publish_new_file
+from .atomic_output import atomic_output, clear_unfinished_later, publish_new_file
 from .frames import Frame
 from .instruction import InstructionJob, Instructions, Request
 from .media_check import first_frame_png
@@ -3068,6 +3068,7 @@ def main() -> int:
             return result
     from . import __version__, debuglog
     debuglog.start(__version__)
+    clear_unfinished_later()
     if "--full-check" in sys.argv[1:-1]:
         # 配布した物で、AI の準備から動画ができるまでを通す確認。普段の設定と履歴は使わない。
         from .full_check import FullCheck

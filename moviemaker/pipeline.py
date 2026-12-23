@@ -14,6 +14,7 @@ import tempfile
 from dataclasses import dataclass, field
 
 from . import colorgrade, flicker, inbetween
+from .atomic_output import discard, temporary_beside
 from .frames import Frame, pad_original
 from .pngcodec import read_png
 from .presets import DEFAULT_PRESET, resolve_preset
@@ -131,12 +132,9 @@ def _sibling_tmp(out_path: str) -> str:
     ffmpeg を出力先へ直接書かせると、失敗やタイムアウトのときに
     既存の動画が書きかけで上書きされる。一時ファイルへ書き、完成
     したときだけ os.replace で差し替える（同じフォルダなので、
-    差し替えは途中の状態を見せない）。
+    差し替えは途中の状態を見せない）。使い終えたら discard に渡す。
     """
-    folder = os.path.dirname(os.path.abspath(out_path))
-    fd, tmp = tempfile.mkstemp(prefix=".moviemaker-", suffix=".mp4", dir=folder)
-    os.close(fd)
-    return tmp
+    return temporary_beside(out_path, ".mp4")
 
 
 def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str,
@@ -174,8 +172,7 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str,
         os.replace(tmp, out_path)
     finally:
         # 成功時は差し替え済みで残っていない。失敗時は書きかけを消す。
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        discard(tmp)
 
 
 class _FrameSink:
@@ -209,7 +206,7 @@ class _FrameSink:
                                           stdout=subprocess.DEVNULL,
                                           stderr=subprocess.PIPE)
         except BaseException:
-            os.unlink(self._tmp)
+            discard(self._tmp)
             raise
 
     def write(self, frames: list[Frame]) -> None:
@@ -232,8 +229,7 @@ class _FrameSink:
                 raise RuntimeError(f"ffmpeg が失敗しました: {tail}")
             os.replace(self._tmp, self._out_path)
         finally:
-            if os.path.exists(self._tmp):
-                os.unlink(self._tmp)
+            discard(self._tmp)
 
     def abort(self) -> None:
         """途中で失敗したとき、書きかけを捨てて出力先に手を付けない。"""
@@ -246,8 +242,7 @@ class _FrameSink:
                 except OSError:
                     pass
         finally:
-            if os.path.exists(self._tmp):
-                os.unlink(self._tmp)
+            discard(self._tmp)
 
 
 def _open_sink(out_path: str, width: int, height: int, fps: int,

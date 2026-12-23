@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from .atomic_output import atomic_output, publish_new_file
+from .atomic_output import atomic_output, mark_unfinished, publish_new_file, unmark_unfinished
 from .portrait import CHECKSUM, SR_HASH
 
 
@@ -68,6 +68,7 @@ class MotionPlan:
         created = not sidecar.exists()
         if created:
             self.save(sidecar)
+            mark_unfinished(sidecar,video=output)
         elif self.load(sidecar,self.source_sha256)!=self:
             raise FileExistsError("異なる動作設定があります。別名で保存してください。")
         finished = False
@@ -87,3 +88,4 @@ class MotionPlan:
             # 停止も例外で届く。動画が無いまま残さないよう、今回作った設定だけを消す。
             if created and not finished:
                 sidecar.unlink(missing_ok=True)
+            unmark_unfinished(sidecar)
