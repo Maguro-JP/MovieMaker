@@ -153,15 +153,18 @@ _GLOSSARY = {"夕暮れ": "at dusk", "夕方": "in the evening", "夜明け": "a
              "後ろ姿": "view from behind", "引き": "wide shot", "寄り": "close shot", "手持ちカメラ": "handheld camera",
              "望遠": "telephoto", "順光": "front lighting", "接写": "macro shot", "空撮": "aerial shot", "真上": "directly above",
              "斜め上": "diagonally above", "ローアングル": "low angle", "和風": "Japanese style", "洋風": "Western style",
-             "映画風の光": "cinematic lighting",
-             # 短編の共通の語（人物・舞台・画風）を 1 語ずつ翻訳モデルで訳し、意味が変わるか、字が崩れた語。
-             "舞妓": "maiko", "巫女": "shrine maiden", "天狗": "tengu", "雪女": "yuki-onna snow woman", "座敷童": "zashiki-warashi child spirit",
-             "花魁": "oiran courtesan", "坊主": "Buddhist monk", "錦鯉": "koi carp",
-             "雪原": "snowfield", "雨の街": "rainy city", "富士山": "Mount Fuji", "銭湯": "Japanese public bathhouse",
-             "縁側": "veranda of a Japanese house", "砂浜": "sandy beach", "駅のホーム": "train station platform",
-             "太陽花": "sunflower", "太陽花の畑": "sunflower field",  # kana_names が直した「ひまわり」
-             "浮世絵": "ukiyo-e", "絵本": "picture book", "劇画": "gekiga manga", "ドット絵": "pixel art", "水墨画": "ink wash painting",
-             "パステル": "pastel", "パステルカラー": "pastel color"}
+             "映画風の光": "cinematic lighting"}
+# つないだあとの単位の全体がこの語のときだけ使う、用語集の続き。句の時点で切り離すと、「冬の、富士山」の「冬の」や
+# 「舞妓、踊る」の「踊る」だけが翻訳モデルに渡り、I'm sorry などの別の文になる。
+_LONE_WORDS = {
+    # 短編の共通の語（人物・舞台・画風）を 1 語ずつ翻訳モデルで訳し、意味が変わるか、字が崩れた語。
+    "舞妓": "maiko", "巫女": "shrine maiden", "天狗": "tengu", "雪女": "yuki-onna snow woman", "座敷童": "zashiki-warashi child spirit",
+    "花魁": "oiran courtesan", "錦鯉": "koi carp",
+    "雪原": "snowfield", "雨の街": "rainy city", "富士山": "Mount Fuji", "銭湯": "Japanese public bathhouse",
+    "縁側": "veranda of a Japanese house", "砂浜": "sandy beach", "駅のホーム": "train station platform",
+    "太陽花": "sunflower", "太陽花畑": "sunflower field",  # kana_names が直した「ひまわり」
+    "浮世絵": "ukiyo-e", "絵本": "picture book", "劇画": "gekiga manga", "ドット絵": "pixel art", "水墨画": "ink wash painting",
+    "パステル": "pastel", "パステルカラー": "pastel color"}
 
 # 立ち絵や人物に頼む、短い動作の句。主語の無い短い句は、翻訳モデルが別の語（うなずく が Lice）や別の人の動作
 # （手を振る が Shake your hands）にする。(言い切りの形, 「て」の形, 「ます」の前の形): 英語。主語のある文は、この表を通らない。
@@ -219,21 +222,27 @@ def motion(clause):
 _STYLED_WORD = re.compile(r"(?P<style>[A-Za-z][A-Za-z0-9 '&\-]{0,40}[A-Za-z0-9])\s*(?:風|調|スタイル)の(?P<word>[^、。]+)")
 
 
-# 句の全体が「油絵風」「油絵風の」。「の」が付くのは、「油絵風の、ひまわり畑」のように、後ろの句が用語集に当たって離れたとき。
-_LOOK_CLAUSE = re.compile(r"(?P<name>(?P<x>[^、。\s]{2,20})(?:風|調))の?")
+# 句の全体が「油絵風」。1 字の語（夜風、秋風）は風の名前なので当てない。
+_LOOK_CLAUSE = re.compile(r"(?P<x>[^、。\s]{2,20})(?:風|調)")
 
 
-def fixed_words(clause):
-    """用語集にある語、「用語集の語＋風」、「英字の画風＋用語集の語」の英語。決めていない句は None。"""
+def clause_words(clause):
+    """前後の句から切り離してよい句（用語集にある語と、「英字の画風＋用語集の語」）の英語。ほかの句は None。"""
     styled = _STYLED_WORD.fullmatch(clause)
     if styled and styled["word"] in _GLOSSARY:
         return f"{_GLOSSARY[styled['word']]}, {styled['style']} style"
-    look = _LOOK_CLAUSE.fullmatch(clause)
-    if look and look["name"] in _GLOSSARY:
-        return _GLOSSARY[look["name"]]
-    if look and look["x"] in _GLOSSARY and not look["name"].endswith(_NOT_STYLE):
-        return f"{_GLOSSARY[look['x']]} style"
     return _GLOSSARY.get(clause)
+
+
+def fixed_words(unit):
+    """決めた英語がある単位の英語。clause_words の句に、「用語集の語＋風」「用語集の語＋の」と _LONE_WORDS を加える。"""
+    known = {**_GLOSSARY, **_LONE_WORDS}
+    word = unit.removesuffix("の")
+    fixed = clause_words(unit) or known.get(word)
+    look = _LOOK_CLAUSE.fullmatch(word)
+    if fixed or not look or look["x"] not in known or word.endswith(_NOT_STYLE):
+        return fixed
+    return f"{known[look['x']]} style"
 
 
 def split_clauses(text):
@@ -367,7 +376,7 @@ _PARTICLE_END = re.compile(r"(?:[がをにへとはもでのてや]|から|ま�
 _SUBJECT = re.compile(r"[がは]")
 _HIRAGANA_END = re.compile(r"[ぁ-ん]$")
 # 主語のあとの、「だ」を付けずに終わる様子の語（市場はにぎやか、通りはしずか）。
-_STATE_END = re.compile(r"(?:[やら]|静|しず)か$")
+_STATE_END = re.compile(r"(?:や|静|しず)か$")
 _KATAKANA = re.compile(r"[ァ-ヶー]+")
 _KANJI_ONLY = re.compile(r"[一-鿿々]+")
 # つないで 1 つの単位にする長さの上限（字）。長い単位は、翻訳モデルが途中の句を落としたり、同じ語をくり返したりする。
@@ -391,18 +400,19 @@ def translation_units(text):
 
     用語集に当たる句と、日本語をふくまない句は、訳さずにそのまま使う。
     残りの句は、同じ述語に掛かる句を読点でつないで、1 つの単位にする（_UNIT_LIMIT 字まで）。
+    つなぐ句がどれも決めた英語を持つとき（油絵風の、ひまわり畑）は、つながずに分ける。
     """
     marked = _marked_clauses(text)
     units, group = [], []
 
     def flush():
         if group:
-            units.append(("、".join(group), None))
+            whole = all(map(fixed_words, group))
+            units.extend((unit, None) for unit in (group if whole else ["、".join(group)]))
             group.clear()
 
     for (clause, _), following in zip(marked, (*marked[1:], None)):
-        # 「油絵風の、」は、後ろの句とつないで訳す。離れて残ったときだけ、訳すところで用語集を引く。
-        fixed = (None if clause.endswith("の") else fixed_words(clause)) or (None if _JAPANESE.search(clause) else clause)
+        fixed = clause_words(clause) or (None if _JAPANESE.search(clause) else clause)
         if fixed:
             flush()
             units.append((clause, fixed))
@@ -452,9 +462,9 @@ _KANA_NAMES = {
     "たぬき": "アライグマ", "タヌキ": "アライグマ", "狸": "アライグマ", "ぺんぎん": "ペンギン", "ひよこ": "ひな", "ヒヨコ": "ひな",
     "らいおん": "ライオン", "ぱんだ": "パンダ", "くじら": "クジラ", "さかな": "魚", "ことり": "小鳥", "ふくろう": "フクロウ",
     "からす": "カラス", "すずめ": "スズメ", "ちょうちょ": "蝶々", "とんぼ": "トンボ", "きょうりゅう": "恐竜", "おばけ": "お化け",
-    "おひめさま": "お姫様", "ゆきだるま": "雪だるま", "でんしゃ": "電車", "ひこうき": "飛行機", "くるま": "車",
-    # どの書き方でも yakuza や the Himalayas になる。畑が続くときは、間に「の」が無いと solar field になる。
-    **{name + field: "太陽花" + ("の畑" if field else "") for field in ("畑", "") for name in ("ひまわり", "ヒマワリ", "向日葵")}}
+    "おひめさま": "お姫様", "ゆきだるま": "雪だるま", "でんしゃ": "電車", "ひこうき": "飛行機", "くるま": "車"}
+# どの書き方でも yakuza や the Himalayas になる。漢字の直後の物（気象衛星ひまわり）は、花ではない名前のことがあるので直さない。
+_SUNFLOWER = re.compile(r"(?<![一-鿿])(?:ひまわり|ヒマワリ|向日葵)")
 # 動詞や助詞の並びにも同じ字が出る語（家にかえる、写真をとりに、人がいるか、目の下のくま）。前後の字を狭く見る。
 _KANA_SHORT = {"くま": "熊", "りす": "リス", "ぞう": "象", "かめ": "亀", "とり": "鳥", "ぶた": "豚",
                "うし": "牛", "うま": "馬", "とら": "虎", "ちょう": "蝶", "ふね": "船", "おに": "鬼"}
@@ -477,7 +487,8 @@ _KANA_NAME = re.compile(
 
 
 def kana_names(text):
-    """ひらがなの動物や乗り物の名前を、翻訳モデルが読める書き方に直す。"""
+    """ひらがなの動物や乗り物の名前と「ひまわり」を、翻訳モデルが読める書き方に直す。"""
+    text = _SUNFLOWER.sub("太陽花", text)
     kept = [m.span() for m in _KANA_IDIOM.finditer(text)]
 
     def rewrite(match):
@@ -504,26 +515,36 @@ def repair_spelling(source, translated, vocab=()):
     翻訳モデルの語彙（vocab）に 1 つの語として有る語（Light に近い night）は、崩れた綴りではないので置き換えない。
     """
     from difflib import SequenceMatcher
-    wanted = Counter((word,) for word in _ENGLISH_WORD.findall(source) if len(word) >= 4)
+    # 2〜4 語の名前（Coffee Shop）は、先に全体で比べる。1 語ずつだと、Coffee Sop's shop の shop を Shop が入っていると数える。
+    names = (" ".join(_ENGLISH_WORD.findall(run)) for run in _ASCII_RUN.findall(source))
+    wanted = Counter((name,) for name in names if 2 <= len(name.split()) <= 4)
+    wanted.update((word,) for word in _ENGLISH_WORD.findall(source) if len(word) >= 4)
+    terms = set()  # 用語集の語。正しい語 2 つに分かれて崩れることもある（Cyber-bunk）
     for word in _KATAKANA.findall(source):
-        english = _GLOSSARY.get(word.removesuffix("スタイル"))  # style_suffix が付けた「スタイル」は外して引く
+        english = {**_GLOSSARY, **_LONE_WORDS}.get(word.removesuffix("スタイル"))  # style_suffix が付けた「スタイル」は外して引く
         if english:
             # 短い語は崩れると遠くなる（Passer と pastel）。「スタイル」が付くときは、style までふくめても比べる。
-            wanted[(english, f"{english} style") if word.endswith("スタイル") else (english,)] += 1
+            forms = (english, f"{english} style") if word.endswith("スタイル") else (english,)
+            wanted[forms] += 1
+            terms.update(forms)
     known = {forms[0].lower() for forms in wanted}
-    fixed = {form for forms in wanted if forms[0] in _GLOSSARY.values() for form in forms}
 
     def plain(text):
         return re.sub(r"[\s\-]+", "", text).lower()
 
+    def nearness(first, second):
+        return SequenceMatcher(None, first, second).ratio()
+
     def repair(text, word, count):
         """(直した文, 語が count 回そろったか)"""
         letters, size = plain(word), len(word.split())
+        others = [plain(form) for form in known if form != word.lower()]
 
         def broken(start, end):
             words = _ENGLISH_WORD.findall(text[start:end])
-            # 用語集の語は、正しい語 2 つに分かれて崩れることもある（Cyber-bunk）。
-            return len(words) > 1 and word in fixed or any(f"▁{w}" not in vocab and f"▁{w.lower()}" not in vocab for w in words)
+            odd = [f"▁{w}" not in vocab and f"▁{w.lower()}" not in vocab for w in words]
+            # 名前より語数が多い範囲（to Koyo）は、隣の正しい語を巻き込まないように、全部の語が崩れているときだけ直す。
+            return len(words) > 1 and word in terms or (all if len(words) > size else any)(odd)
 
         def same(found):
             short, long = sorted((plain(found), letters), key=len)
@@ -537,10 +558,11 @@ def repair_spelling(source, translated, vocab=()):
             if len(right) >= count:
                 return text, True
             # 正しい綴りの語と重なる範囲（of Tokyo）と、原文のほかの語は、崩れた綴りとは見ない。
-            near = [(SequenceMatcher(None, letters, plain(text[a:b])).ratio(), a, b) for a, b in spans
+            near = [(nearness(letters, plain(text[a:b])), a, b) for a, b in spans
                     if broken(a, b) and text[a:b].lower() not in known and not any(a < y and x < b for x, y in right)]
             score, start, end = max(near, default=(0, 0, 0))
-            if score < _NEAR_SPELLING:
+            # 原文のほかの語にもっと近い綴り（Hiroshi と Hiroshima があるときの Hiroshama）は、その語が崩れた物。
+            if score < _NEAR_SPELLING or any(nearness(other, plain(text[start:end])) > score for other in others):
                 return text, False
             text = text[:start] + word + text[end:]
 
@@ -552,27 +574,28 @@ def repair_spelling(source, translated, vocab=()):
     return translated
 
 
-def restore_ascii(source, translated):
+def restore_ascii(source, translated, before=None):
     """原文の英字の並びが訳に残っていなければ、訳の後ろに読点で足す。
 
     翻訳モデルは、日本語にまじった英語の語（作品名、撮り方の語）を落としたり、別の語に変えたりする。
     空白と - と . の違い、大文字と小文字の違い、複数形、語の順（in the style of Studio Ghibli）は見ない。
     語の途中に同じ字の並びがあるだけの物（Tokyo に対する Tokyoo）は、残っているとは見ない。綴りが崩れた語を見逃すため。
     設定の書き方に見える並び（60fps、fps:60）は足さない。
+    before は、綴りを直す前の訳。何語かの並びのうち 1 語だけが直ったときに、並びの全体がそろったとは数えないために使う。
     """
     def found(run, text):
         letters = re.sub(r"[\s\-.]+", "", run.lower())
         pattern = r"[\s\-.]*".join(map(re.escape, letters))
         return bool(re.search(rf"(?<![a-z0-9]){pattern}(?:'?s|es)?(?![a-z0-9])", text.lower()))
 
-    result = translated
+    result, added = translated, ""
     for match in _ASCII_RUN.finditer(source):
         run = match.group(0)
         if not _HAS_LETTER.search(run) or _SETTING_LIKE.search(run):
             continue
         # 足した語もふくめて見る。同じ語を 2 回足さない（Tokyo Tower を足したあとの Tokyo）。
-        if not found(run, result) and not all(found(word, result) for word in run.split()):
-            result = f"{result.rstrip('. ')}, {run}"
+        if not found(run, result) and not all(found(word, (before or translated) + added) for word in run.split()):
+            result, added = f"{result.rstrip('. ')}, {run}", f"{added}, {run}"
     return result
 
 
@@ -596,8 +619,13 @@ def join_clauses(parts):
     return ", ".join(part for part in cleaned if part)
 
 
-def beam_search(step, start, end, *, beams=2, limit=128, length_penalty=1.0):
-    """step(ids) が次の語の対数確率（1 次元）を返す。最も確からしい列（start と end を除く）を返す。
+def beam_search(step, start, end, **options):
+    """scored_beam_search のうち、列だけを返す。"""
+    return scored_beam_search(step, start, end, **options)[1]
+
+
+def scored_beam_search(step, start, end, *, beams=2, limit=128, length_penalty=1.0):
+    """step(ids) が次の語の対数確率（1 次元）を返す。最も確からしい列（start と end を除く）を、(確からしさ, 列) で返す。
 
     1 語ずつ最も確からしい語だけを選ぶ方法では、最初の語を誤ると文の全体が外れる。
     候補を beams 本だけ残して比べる。
@@ -621,7 +649,7 @@ def beam_search(step, start, end, *, beams=2, limit=128, length_penalty=1.0):
             break
     if not done:
         done = [(score / max(1, len(ids) - 1) ** length_penalty, ids[1:]) for score, ids in live]
-    return max(done, key=lambda item: item[0])[1]
+    return max(done, key=lambda item: item[0])
 
 
 @lru_cache(maxsize=1)
@@ -663,20 +691,33 @@ def translate(text):
         pieces = [p for p in source.encode(clause, out_type=str) if p in vocab]
         return pieces, "".join(pieces).replace("▁", " ").strip()  # ▁ は SentencePiece が使う空白の印
 
-    def one(unit):
-        known = readable(unit)[1]
-        if not known:
-            return ""  # 空の入力を訳すと、指示に無い文が出る
-        # 動作の表は、句をつないだあとの単位で引く。句ごとに引くと「少女が振り向き、微笑む」が主語と切れる。
-        fixed = fixed_words(known) or motion(known)
-        if fixed:
-            return fixed
+    def decode(prepared):
         # 句点で終える。句点が無いと、翻訳モデルが文の途中と読み、短い句を指示に無い長い文に伸ばす。
         # 漢字だけの単位は 1 つの語で、文ではない。句点を足すと、読みをそのまま英字にすることがある（雪山 が Yukiyama になる）。
-        prepared = style_suffix(unit)
-        # 「にぎやか。」は、終わりの「か」を翻訳モデルが問いかけと読み、疑問文にする。「だ」で言い切る。
-        end = "" if _KANJI_ONLY.fullmatch(prepared) else "だ。" if _SUBJECT.search(prepared) and _STATE_END.search(prepared) else "。"
-        pieces = readable(prepared + end)[0]
+        score, translated = run(prepared if _KANJI_ONLY.fullmatch(prepared) else prepared + "。")
+        # 「にぎやか。」は、終わりの「か」を翻訳モデルが問いかけと読むことがある。疑問文になったときだけ、「だ」で言い切って訳し直す。
+        if translated.endswith("?") and _SUBJECT.search(prepared) and _STATE_END.search(prepared):
+            score, translated = run(prepared + "だ。")
+        return score, translated
+
+    def sunflower(prepared):
+        """「ひまわり」のある単位の訳。2 つの書き方で訳し、花の名前が残った物のうち、確からしい方を選ぶ。
+
+        「太陽花」のままだと「迷路」や「着ぐるみ」が、よく知られた花の名前だと「看板の店」や「きれい」が、別の語になる。
+        """
+        # 「太陽花を描く画家」は、画家が消えて Painting sunflowers になる。「の絵」があると残る。
+        score, text = decode(prepared.replace("太陽花を描", "太陽花の絵を描"))
+        text = re.sub(r"\b(?:solar|sun)[ \-]flower", "sunflower", text, flags=re.IGNORECASE)
+        if "太陽" not in prepared.replace("太陽花", "") and "ソーラー" not in prepared:
+            text = re.sub(r"\bsolar\b", "sunflower", text, flags=re.IGNORECASE)  # solar garden、solar oil
+        found = [(score, text)]
+        if "チューリップ" not in prepared:
+            score, text = decode(prepared.replace("太陽花", "チューリップ"))
+            found.append((score, re.sub("tulip", "sunflower", text.replace("Tulip", "Sunflower"), flags=re.IGNORECASE)))
+        return max(found, key=lambda item: ("sunflower" in item[1].lower(), item[0]))[1]
+
+    def run(sentence):
+        pieces = readable(sentence)[0]
         if len(pieces) > 480:
             raise ValueError("日本語の指示を短くしてください。")
         ids = np.array([[vocab[p] for p in pieces] + [vocab["</s>"]]], dtype=np.int64)
@@ -689,11 +730,20 @@ def translate(text):
             logits[vocab["<pad>"]] = -np.inf
             peak = logits.max()
             return logits - (peak + np.log(np.exp(logits - peak).sum()))
-        result = beam_search(step, vocab["<pad>"], vocab["</s>"])
-        translated = target.decode([tokens[i] for i in result]).strip()
-        if "太陽花" in prepared:  # kana_names が「ひまわり」から直した語
-            translated = re.sub(r"\b(?:solar|sun)[ \-]flower", "sunflower", translated, flags=re.IGNORECASE)
-        translated = restore_ascii(prepared, repair_spelling(prepared, translated, vocab))
+        score, result = scored_beam_search(step, vocab["<pad>"], vocab["</s>"])
+        return score, target.decode([tokens[i] for i in result]).strip()
+
+    def one(unit):
+        fixed, known = fixed_words(unit), readable(unit)[1]
+        if not known and not fixed:
+            return ""  # 空の入力を訳すと、指示に無い文が出る
+        # 動作の表は、句をつないだあとの単位で引く。句ごとに引くと「少女が振り向き、微笑む」が主語と切れる。
+        fixed = fixed or fixed_words(known) or motion(known)
+        if fixed:
+            return fixed
+        prepared = style_suffix(unit)
+        translated = sunflower(prepared) if "太陽花" in prepared else decode(prepared)[1]
+        translated = restore_ascii(prepared, repair_spelling(prepared, translated, vocab), translated)
         return translated if _WRITTEN_PRONOUN.search(prepared) else drop_pronoun(translated)
 
     translated = join_clauses(fixed or one(unit) for unit, fixed in units)

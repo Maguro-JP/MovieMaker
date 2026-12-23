@@ -120,6 +120,9 @@ class SpellingTest(_FakeTranslator):
         "Paint の缶と、Dance する Flowers。": "A painting can and a dancing flower.",
         "メトロの駅、Shop の前。": "The metro station, in front of a ship.",
         "Tokyo の橋。": "A bridge in a town.",
+        "Coffee Shop の店内。": "Coffey Sop's shop.", "Flower Shop の店先。": "The place where the Fowler Sop shop is.",
+        "Hiroshi が Hiroshima を歩く。": "Takashi walks Hiroshama.",
+        "Tokyo から Kyoto へ走る電車。": "The train running from Tokoyo to Koyo.",
     }
 
     def test_broken_spellings_are_replaced_in_place(self):
@@ -131,6 +134,25 @@ class SpellingTest(_FakeTranslator):
                 ("パステルカラーのやわらかいイラスト", "pastel color's soft illustration")):
             with self.subTest(text):
                 self.assertEqual(generate_ai.translate(text), expected)
+
+    def test_names_of_two_words_are_repaired_as_a_whole(self):
+        for text, expected in (("Coffee Shop の店内", "Coffee Shop's shop"),
+                               ("Flower Shop の店先", "The place where the Flower Shop shop is")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+        # 並びの 1 語だけが直ったときは、正しい並びを後ろに足す。
+        source, before = "Coffee Shop の店内。", "A coffe and a big shop."
+        repaired = generate_ai.repair_spelling(source, before)
+        self.assertTrue(generate_ai.restore_ascii(source, repaired, before).endswith(", Coffee Shop"), repaired)
+
+    def test_broken_word_goes_to_the_nearest_name(self):
+        self.assertEqual(generate_ai.translate("Hiroshi が Hiroshima を歩く"), "Takashi walks Hiroshima, Hiroshi")
+
+    def test_neighbouring_words_are_not_swallowed(self):
+        """「to Koyo」は、つなぐと Tokyo に近い。正しい語の to を巻き込んで Tokyo にしない。"""
+        vocab = {"▁from": 3, "▁to": 4, "▁the": 5, "▁train": 6, "▁running": 7}
+        source = "Tokyo から Kyoto へ走る電車。"
+        self.assertEqual(generate_ai.repair_spelling(source, self.TABLE[source], vocab), "The train running from Tokyo to Koyo.")
 
     def test_correct_words_are_left_alone(self):
         source = "Paint の缶と、Dance する Flowers。"
@@ -147,9 +169,9 @@ class SpellingTest(_FakeTranslator):
 class LookClauseTest(_FakeTranslator):
     """「油絵風の、」は、後ろの句とつないで訳す。後ろの句が用語集に当たって離れたときは、決めた英語にする。"""
 
-    TABLE = {"古い時計塔。": "An old clock tower.", "映画スタイルの、古い時計塔。": "An old clock tower in the movie style.", "ビル風の、街。": "A windy city.", "太陽花の畑を走る少女。": "A girl running through a solar-flower field.",
+    TABLE = {"古い時計塔。": "An old clock tower.", "映画スタイルの、古い時計塔。": "An old clock tower in the movie style.", "ビル風の、街。": "A windy city.", "太陽花畑を走る少女。": "A girl running through a solar-flower field.",
              "風に揺れる太陽花。": "Sun flowers swaying in the wind.", "黄色い車。": "A yellow car."}
-    EXTRA = "油絵サイバーパンク映画水彩画"
+    EXTRA = "油絵サイバーパンク映画水彩画洋風和富士山縁側朝庭夜砂浜冬銭湯舞妓踊る、少女が"
 
     def test_look_clause_is_fixed_and_separate(self):
         for text, expected in (("油絵風の、ひまわり畑", "oil painting style, sunflower field"),
@@ -158,6 +180,20 @@ class LookClauseTest(_FakeTranslator):
                                ("水彩画風、古い時計塔", "watercolor painting style, An old clock tower")):
             with self.subTest(text):
                 self.assertEqual(generate_ai.translate(text), expected)
+
+    def test_modifiers_are_not_sent_to_the_model_alone(self):
+        """修飾の句だけを訳すと I'm sorry などになる。決めた英語が無い句は、後ろの句とつないだまま訳す。"""
+        for text, expected in (("洋風の、富士山", "Western style, Mount Fuji"), ("和風の、縁側", "Japanese style, veranda of a Japanese house"),
+                               ("洋風の、朝", "Western style, in the morning"), ("和風の、庭", "Japanese style, garden"),
+                               ("夜の、砂浜", "at night, sandy beach"), ("富士山、砂浜", "Mount Fuji, sandy beach")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+        self.assertEqual(self.received, [])
+        for text in ("冬の、富士山", "少女が、銭湯", "舞妓、踊る"):
+            with self.subTest(text):
+                self.received.clear()
+                generate_ai.translate(text)
+                self.assertEqual(self.received, [text + "。"])
 
     def test_winds_are_not_looks(self):
         for word in ("ビル風の", "空調の", "台風の", "古い車風の"):
@@ -172,18 +208,50 @@ class LookClauseTest(_FakeTranslator):
                 self.assertEqual(generate_ai.translate(text), expected)
 
 
+class SunflowerTest(_FakeTranslator):
+    """「ひまわり」は、2 つの書き方で訳し、花の名前が残った物のうち、確からしい方を使う。"""
+
+    TABLE = {"太陽花さんと話す。": "I'll talk to Mr. Sakura.", "チューリップさんと話す。": "I'll talk to Mr Tulip.",
+             "太陽花の絵を描く画家。": "A painter who paints sunflowers.", "太陽花を描く画家。": "Painting sunflowers.",
+             "太陽花油の瓶。": "A bottle of solar oil.", "太陽花の着ぐるみ。": "It's a solar flower bed.", "チューリップの着ぐるみ。": "Tulip dress.",
+             "太陽花とチューリップ。": "Sunflowers and tulips.", "気象衛星ひまわりが地球を回る。": "The weather satellite circle goes around the earth."}
+
+    def test_other_words_are_kept(self):
+        for text, expected in (("ひまわりさんと話す", "talk to Mr Sunflower"), ("ひまわりを描く画家", "A painter who paints sunflowers"),
+                               ("ひまわり油の瓶", "A bottle of sunflower oil"), ("ひまわりとチューリップ", "Sunflowers and tulips")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+
+    def test_more_likely_translation_is_used(self):
+        search, scores = generate_ai.scored_beam_search, iter((-1.29, -1.0))
+        with patch.object(generate_ai, "scored_beam_search", side_effect=lambda *args: (next(scores), search(*args)[1])):
+            self.assertEqual(generate_ai.translate("ひまわりの着ぐるみ"), "Sunflower dress")
+
+    def test_name_after_kanji_is_not_the_flower(self):
+        text = "気象衛星ひまわりが地球を回る"
+        self.assertEqual(generate_ai.translate(text), "The weather satellite circle goes around the earth")
+        self.assertEqual(self.received, [text + "。"])
+
+
 class StateEndTest(_FakeTranslator):
     """「市場はにぎやか」は、句点だけを付けると、終わりの「か」が問いかけに読まれて疑問文になる。"""
 
-    TABLE = {"市場はにぎやかだ。": "The market is busy.", "通りはしずかだ。": "The street is empty.", "誰かが来るか。": "Is someone coming?",
-             "にぎやかな市場。": "A busy market.", "あれは鳥か。": "Is that a bird?"}
+    TABLE = {"市場はにぎやか。": "Is the market busy?", "市場はにぎやかだ。": "The market is busy.",
+             "通りはしずか。": "Is the street clear?", "通りはしずかだ。": "The street is empty.", "笑顔はにこやか。": "Smiles are sweet.", "誰かが来るか。": "Is someone coming?",
+             "にぎやかな市場。": "A busy market.", "あれは鳥か。": "Is that a bird?",
+             # 「らか」は「いくらか」「どちらか」の終わりでもあるので、言い切りに直さない。
+             "雲がいくらか。": "Some clouds.", "犯人はどちらか。": "Which one is it?"}
 
     def test_plain_states_become_statements(self):
-        for text in self.TABLE:
+        for text, english in self.TABLE.items():
             with self.subTest(text):
                 self.received.clear()
-                generate_ai.translate(text.rstrip("。").removesuffix("だ"))
-                self.assertEqual(self.received, [text])
+                source = text.rstrip("。").removesuffix("だ")
+                # 句点だけで言い切りに訳される文は、「だ」を足さない（笑顔はにこやかだ は A smile is a smile になる）。
+                stated = f"{source}だ。" in self.TABLE
+                self.assertEqual(generate_ai.translate(source), "The market is busy" if source == "市場はにぎやか" else "The street is empty"
+                                 if stated else english.rstrip(".?"))
+                self.assertEqual(self.received, [f"{source}。", f"{source}だ。"] if stated else [text])
 
 
 class SharedWordTest(_FakeTranslator):
@@ -197,6 +265,10 @@ class SharedWordTest(_FakeTranslator):
             with self.subTest(word):
                 self.assertEqual(generate_ai.translate(word), english)
         self.assertEqual(self.received, [])
+
+    def test_words_with_two_meanings_are_left_to_the_model(self):
+        """「坊主、少年」の坊主は、髪型や男の子のこと。僧侶に決めると、指示に無い人が入る。"""
+        self.assertIsNone(generate_ai.fixed_words("坊主"))
 
 
 class LongInputTest(_FakeTranslator):
