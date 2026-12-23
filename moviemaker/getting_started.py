@@ -19,8 +19,9 @@ RECOMMENDED_MODEL = "wan21-diffusers"
 
 USAGE = (
     "1. 中央の「どんな動画を作りますか」に、「夕暮れの海岸に白い波が打ち寄せる 4秒」のように書き、「動画を作る」を押します。\n"
-    "2. この PC に合う作り方は、初めから選ばれています。自分で決めるときは、「制作」欄の「チャット」タブの「生成モデル」で選びます。\n"
-    "   NVIDIA の GPU があれば「文章から動画 / Wan 2.1」、無い PC では「文章から動画 / AI 作画」が、文章だけで作れます。\n"
+    "2. この PC に合う作り方は、初めから選ばれています。自分で決めるときは、「制作」欄の「チャット」タブを使います。\n"
+    "   NVIDIA の GPU があれば、「生成モデル」で「文章から動画 / Wan 2.1」を選びます。"
+    "NVIDIA の GPU が無い PC では、「文章から動画 / AI 作画」が、文章だけで作れます。\n"
     "3. できた動画は、その場で再生されます。もう一度見るときは、作成履歴から再生できます。字幕や BGM は「動画編集」で足せます。\n"
     "モデルなしでも、「指示」タブの簡易アニメと、PNG・動画の編集と書き出しは使えます。"
 )
@@ -189,15 +190,16 @@ def request_plan(req, *, chosen=True):
     return first_setup.Plan(engine, japanese=japanese, model_path=req.model_path)
 
 
-def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=None):
+def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=None, after="", again=""):
     """要る物を 1 つの窓で見せ、同意をもらったら最後まで入れて、続きの proceed() を呼ぶ。
 
     plan は入れる物（省くと、AI の準備だけ）。work は、準備のあとに続ける事の名前（文に出す）。
-    gpu は、続ける事に NVIDIA の GPU が要るか。
+    gpu は、続ける事に NVIDIA の GPU が要るか。after は、準備のあとに起きる事の文（省くと work から決める）。
+    again は、途中で止まったときに、もう一度押すボタンの名前（省くと、名前を出さない）。
     断ったとき・途中で止まったときは、理由の文を付けて declined(文) を呼ぶ。窓は処理を止めない（open で出す）。
     """
     from . import first_setup
-    dialog = first_setup.FirstSetup(parent, plan or first_setup.Plan(), work=work, gpu=gpu)
+    dialog = first_setup.FirstSetup(parent, plan or first_setup.Plan(), work=work, gpu=gpu, after=after)
 
     def finished(_code):
         if dialog.outcome == "ok":
@@ -205,7 +207,10 @@ def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=Non
         elif dialog.outcome == "later":
             declined((SETUP_LATER if dialog.plan.setup else MODELS_LATER).replace("作成", work))
         else:
-            declined(SETUP_UNFINISHED.replace("作成", work) + f"\n止まった段: {dialog.stopped_at}")
+            text = SETUP_UNFINISHED.replace("作成", work)
+            if again:
+                text = text.replace(f"もう一度{work}すると", f"もう一度{again}を押すと")
+            declined(text + f"\n止まった段: {dialog.stopped_at}")
     dialog.finished.connect(finished)
     dialog.open()
     return dialog
@@ -217,6 +222,7 @@ VIDEO_MODELS = (
     ("Wan 2.2 TI2V 5B", "wan22_model_store"),
     ("Wan VACE 1.3B", "vace_model_store"),
     ("LTX-Video 0.9.5", "ltx_model_store"),
+    ("SD-Turbo（AI 作画）", "turbo_model_store"),
 )
 
 
@@ -233,12 +239,15 @@ def _present(module, cache):
 def video_model_status(cache=None):
     """動画モデルの行に出す文。cache を省くと共有の保存先を見る。"""
     import importlib
+    from .first_setup import SHARED_MODELS, model_ready
+    shared = cache is None  # 決まった保存先を見るときは、作成の処理が前に取得した物も数え、上の表と食い違わせない
     from .model_paths import shared_hub_dir
     cache = cache if cache is not None else shared_hub_dir()
     if not cache:
         return "未取得: モデルの保存先が決まっていません。ボタンから取得すると保存先も確かめられます。"
     have = [name for name, module in VIDEO_MODELS
-            if _present(importlib.import_module(f"{__package__}.{module}"), cache)]
+            if _present(importlib.import_module(f"{__package__}.{module}"), cache)
+            or shared and module in SHARED_MODELS and model_ready(SHARED_MODELS[module])]
     if have:
         return "取得済み: " + "、".join(have)
     return "未取得: 動画モデルはまだありません。"
@@ -246,10 +255,11 @@ def video_model_status(cache=None):
 
 def translator_status(cache=None):
     """翻訳モデルの行に出す文。cache を省くと共有の保存先を見る。"""
-    from . import translator_model_store
+    from . import first_setup, translator_model_store
     from .model_paths import shared_hub_dir
+    found = cache is None and first_setup.translator_ready()  # 作成の処理が前に取得した物も数える
     cache = cache if cache is not None else shared_hub_dir()
-    if cache and _present(translator_model_store, cache):
+    if found or cache and _present(translator_model_store, cache):
         return "取得済み: 日本語の指示をそのまま使えます。"
     return "未取得: 日本語で指示を書くなら要ります。"
 
@@ -307,6 +317,20 @@ class _Page(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.fit()
+
+
+def fit_bar(window, scroll, layout):
+    """スクロールバーを出すかを、バーが無いときの幅で決める。
+
+    Qt に任せると、バーで幅が狭まって文の行が増えるので、一度出たバーが、窓を広げても文が短くなっても残る。"""
+    layout.setContentsMargins(0, 0, 0, 0)
+    window.layout().activate()
+    fits = layout.totalHeightForWidth(scroll.width()) <= scroll.height()
+    scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff if fits
+                                      else Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+    if not fits:
+        layout.setContentsMargins(0, 0, 8, 0)  # 右端の数字とボタンが、スクロールバーに付かないようにする
+    scroll.widget().fit()
 
 
 def available_area(widget):
@@ -417,9 +441,9 @@ class GettingStarted(QDialog):
                 self._bundle.addWidget(part)
                 part.show()  # 出たあとに足した部品も、すぐに高さの計算へ入れる
         else:
-            self.lead.setText("準備は済んでいます。チャットに文を書くだけで、動画を作れます。" + menu)
+            self.lead.setText("準備は済んでいます。文を書くだけで、動画を作れます。" + menu)
         self.can_prepare = bool(self.plan.items) and not blocked
-        self.prepare_button.setText(first_setup.START_ONLY if self.can_prepare else "チャットで動画を作る")
+        self.prepare_button.setText(first_setup.START_ONLY if self.can_prepare else "動画を作り始める")
         self.prepare_button.setDefault(True)
 
     def prepare(self):
@@ -448,14 +472,7 @@ class GettingStarted(QDialog):
         self._fit_bar()
 
     def _fit_bar(self):
-        """スクロールバーを出すかを、バーが無いときの幅で決める。
-
-        Qt に任せると、バーで幅が狭まって文の行が増えるので、一度出たバーが、窓を広げても文が短くなっても残る。"""
-        self.layout().activate()
-        fits = self._steps.totalHeightForWidth(self._scroll.width()) <= self._scroll.height()
-        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff if fits
-                                                else Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self._scroll.widget().fit()
+        fit_bar(self, self._scroll, self._steps)
 
     def _fit_height(self):
         """文が全部入る高さまで、窓を広げる。画面の使える高さを超える分は、スクロールして読む。"""
@@ -486,7 +503,8 @@ class GettingStarted(QDialog):
 
     def open_models(self):
         if self._open_models:
-            self._open_models(RECOMMENDED_MODEL)
+            # GPU の無い PC では、その PC で動く物を選んだ形で開く
+            self._open_models("sd-turbo" if self.plan.kind == "cpu" else RECOMMENDED_MODEL)
             self.refresh_models()
 
     def open_translator(self):

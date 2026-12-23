@@ -97,6 +97,25 @@ def turbo_profile():
                            files=model._FILES)
 
 
+def writer_profile():
+    from . import writer_model_store as model
+
+    def download(**kwargs):
+        model.download(**kwargs)
+        return len(model._FILES)
+
+    def verify(cache, **kwargs):
+        root = model.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in model._FILES)
+
+    return DownloadProfile("Qwen3 0.6B", "短編の脚本と、チャットの「相談」で使います。GPU が無い PC でも動きます。",
+                           model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
+                           download, verify, "配布元の利用条件・保存先・通信量を確認しました",
+                           terms_url=f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}",
+                           files=model._FILES)
+
+
 def translator_profile():
     from . import translator_model_store as model
 
@@ -176,7 +195,7 @@ def vace_profile():
 
     source = f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}"
     return DownloadProfile("Wan VACE 1.3B (Diffusers)",
-                           "チャットのNVIDIA GPU用です。CPU試作には適用されません。参照画像が必要です。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
+                           "チャットではNVIDIA GPU用です。短編と動画編集のCPU試作でも使います。参照画像が必要です。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
                            model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
                            model.verified_root, source, files=model._FILES)

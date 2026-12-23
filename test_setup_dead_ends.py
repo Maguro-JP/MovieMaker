@@ -51,7 +51,7 @@ class Case(unittest.TestCase):
         self.offer = self.pin(patch.object(getting_started, "offer_setup"))
         self.job = self.pin(patch("moviemaker.desktop.InstructionJob"))
         self.models = [self.pin(patch.object(first_setup, name, return_value=True))
-                       for name in ("model_ready", "translator_ready")]
+                       for name in ("model_ready", "translator_ready", "writer_ready")]
 
     def editor(self):
         editor = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
@@ -392,7 +392,10 @@ class ConsultTest(Case):
             ask.assert_not_called()
             parent, proceed, declined = self.offer.call_args.args
             self.assertIs(parent, panel.window())
-            self.assertEqual(self.offer.call_args.kwargs, {"work": "相談"})
+            kwargs = dict(self.offer.call_args.kwargs)
+            plan = kwargs.pop("plan")
+            self.assertEqual(kwargs, {"work": "相談", "again": "「相談」"})
+            self.assertTrue(plan.setup and plan.writer)  # 相談のモデルも、同じ窓の合計に入れる
             proceed()
             ask.assert_called_once_with("場面")
             self.assertEqual(ended, [True])
@@ -428,6 +431,7 @@ class ConsultTest(Case):
 
     def test_words_in_the_setup_window_match_the_work(self):
         told, shown = [], []
+        self.pin(patch.object(getting_started, "needs_setup", return_value=True))
         with patch.object(first_setup, "make_setup", return_value=None):  # 始めても、すぐに止まる
             for title in ("あとで", "まとめて準備して相談する"):
                 dialog = getting_started.offer_setup(None, lambda: None, told.append, work="相談")
@@ -435,7 +439,8 @@ class ConsultTest(Case):
                 self.assertIn("続けて相談を始めます", shown[-1])
                 next(b for b in dialog.findChildren(QPushButton) if b.text() == title).click()
                 APP.processEvents()
-                dialog.reject()
+                if title != "あとで":  # 「あとで」は、もう閉じている
+                    dialog.reject()
         self.assertEqual(len(told), 2)
         for text in told:
             self.assertNotIn("作成", text)
@@ -510,6 +515,7 @@ class MissingPythonTest(Case):
 
     def test_consult_and_edit_chat_name_the_variable(self):
         os.environ["MOVIEMAKER_AI_PYTHON"] = str(self.root / "python.exe")
+        self.pin(patch.object(getting_started, "needs_setup", return_value=False))  # 指定した人には、準備を勧めない
         session = chat.Conversation(QSettings(str(self.root / "chat.ini"), QSettings.Format.IniFormat))
         panel = chat.Chat(session, lambda text: "", lambda: "場面")
         self.addCleanup(panel.deleteLater)

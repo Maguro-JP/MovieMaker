@@ -1,6 +1,7 @@
 """素材を切ってつなぎ、字幕と音を入れる動画編集画面。"""
 from dataclasses import replace
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -27,7 +28,7 @@ PORTRAIT_PICTURE_NOTICE = ("立ち絵の待機で新しい動画を作るとき�
 NO_ARTWORK_NOTICE = "資料絵を選んでから送信してください。"
 # 「続き」「間」を作る窓のモデル（画面の名前, 生成モデル）
 MOTION_MODELS = (("Wan VACE / CUDA", "vace"), ("Wan VACE / CPU 試作", "vace_cpu"))
-MOTION_NOTE = "生成区間は無音です。初回は約19 GBのモデルを取得します。"
+MOTION_NOTE = "生成区間は無音です。要るモデルがまだ無いときは、大きさを見せてから取得します。"
 # GPU の無い PC で、代わりに選べる物
 OTHER_MOTION = f"「モデル」を「{MOTION_MODELS[1][0]}」に替えると、この PC でも試せます（時間がかかります）。"
 
@@ -1022,7 +1023,7 @@ class Studio(QDialog):
             if checked[0].same:
                 dialog.accept()
             return checked[0].same
-        ok.clicked.connect(lambda: self.check_motion(dialog, MOTION_MODELS[machine.currentIndex()][1], note, joined))
+        ok.clicked.connect(lambda: self.check_motion(dialog, MOTION_MODELS[machine.currentIndex()][1], note, joined, text.toPlainText()))
         if not dialog.exec():
             return
         if checked and checked[0].same and auto.isChecked():
@@ -1059,7 +1060,7 @@ class Studio(QDialog):
         job.deleteLater()
         return job
 
-    def check_motion(self, dialog, engine, note, joined):
+    def check_motion(self, dialog, engine, note, joined, prompt=""):
         """選んだモデルを使えるなら、入力の窓を閉じて保存先へ進む。使えないときは、理由か準備の窓を出す。
 
         joined は、生成せずに前後の動作を合わせられたかを返す関数。合わせるだけなら AI も GPU も要らないので、
@@ -1069,9 +1070,12 @@ class Studio(QDialog):
         断ったり、別のモデルに替えたりするときに指示を打ち直さなくて済むよう、使えると分かるまで窓を閉じない。
         """
         from . import getting_started
+        from .first_setup import Plan
         gpu = engine in getting_started.GPU_ENGINES
         reason = getting_started.video_model_blocked() if gpu else ""
-        needs = not reason and getting_started.needs_setup()
+        japanese = bool(re.search(r"[ぁ-ヿ一-鿿]", prompt))
+        plan = Plan(engine if not reason else "", japanese=japanese, swap=False)
+        needs = not reason and bool(plan.items)
         if (reason or needs) and joined():
             return
         if reason:
@@ -1081,7 +1085,8 @@ class Studio(QDialog):
                 note.setText(getting_started.SETUP_AGAIN if text == getting_started.SETUP_LATER else text)
             # 準備が CPU 用で終わることもあるので、済んだあとにもう一度見る
             self._setup_offer = getting_started.offer_setup(
-                dialog, lambda: self.check_motion(dialog, engine, note, joined), declined, gpu=gpu)
+                dialog, lambda: self.check_motion(dialog, engine, note, joined, prompt), declined, gpu=gpu, plan=plan,
+                after="続けて保存先を聞き、動画を作ります。", again="「保存先を選んで生成」")
         else:
             dialog.accept()
 

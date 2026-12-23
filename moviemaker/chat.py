@@ -50,6 +50,9 @@ class Conversation(QObject):
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONIOENCODING", "utf-8")  # 相談のエラーをログで読めるようにする。
         env.insert("PYTHONUTF8", "1")
+        from . import writer_model_store
+        if folder := writer_model_store.worker_folder():
+            env.insert("MOVIEMAKER_WRITER", folder)  # 短編の脚本と同じ物を使い、取得を 1 回で済ませる
         env.insert("PATH", without_bundle_paths({"PATH": env.value("PATH")})["PATH"])
         self.process.setProcessEnvironment(env)
         with external_launch():
@@ -156,7 +159,7 @@ class Chat(QWidget):
             b.clicked.connect(fn)
             row.addWidget(b)
             if title=="相談":
-                b.setToolTip("ローカルQwenで相談します。初回はモデルの取得が必要です。処理中は停止できます。")
+                b.setToolTip("ローカルQwenで相談します。要るモデルがまだ無いときは、大きさを見せてから取得します。処理中は停止できます。")
                 self.ask_button = b
             if title=="履歴消去":
                 erase = b
@@ -166,7 +169,8 @@ class Chat(QWidget):
         bar = self.log.verticalScrollBar()
         bar.actionTriggered.connect(lambda _:setattr(self,"_at_end",bar.sliderPosition() >= bar.maximum()))
         bar.rangeChanged.connect(lambda _low,high:bar.setValue(high) if self._at_end else None)
-        QShortcut(QKeySequence("Ctrl+Return"),self.input,activated=self.send)
+        # この欄の中にいるときだけ効かせる。窓全体で受けると、最初の画面の同じキーと重なり、どちらも動かなくなる
+        QShortcut(QKeySequence("Ctrl+Return"),self,activated=self.send,context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         conversation.changed.connect(self.refresh)
         self.refresh()
 
@@ -207,33 +211,37 @@ class Chat(QWidget):
         self.submit(text,consult)
         self.input.setFocus()
 
-    def submit(self, text, consult=False):
-        """text を、この欄から送ったのと同じに扱う。入力欄の書きかけの文には触らない。断ったら False を返す。"""
-        self.session.post(text,"user")
-        return True if consult and self._setup_offered(text) else self._answer(text,consult)
+    def submit(self, text, consult=False, keep=True):
+        """text を、この欄から送ったのと同じに扱う。入力欄の書きかけの文には触らない。断ったら False を返す。
 
-    def _answer(self, text, consult):
+        keep は、断った文をこの欄に戻すか。文が送った所に残っているときは、2 か所に増やさないように False にする。"""
+        self.session.post(text,"user")
+        return True if consult and self._setup_offered(text) else self._answer(text,consult,keep)
+
+    def _answer(self, text, consult, keep=True):
         try:
             if consult:
                 self.session.ask(self.context())
             else:
                 self.session.post(self.handler(text))
         except (ValueError,RuntimeError,OSError) as exc:
-            self._refuse(text,str(exc))
+            self._refuse(text,str(exc),keep)
             return False
         return True
 
-    def _refuse(self, text, reason):
+    def _refuse(self, text, reason, keep=True):
         self.session.post(reason)
-        if not self.input.toPlainText():
+        if keep and not self.input.toPlainText():
             # 断った文は、直して送り直せるように入力欄へ戻す。
             self.input.setPlainText(text)
             self.input.moveCursor(QTextCursor.MoveOperation.End)
 
     def _setup_offered(self, text):
-        """AI の準備がまだなら、作成と同じ窓で準備を聞いて True を返す。済んだら、送った文の相談を続ける。"""
+        """AI の準備か相談のモデルがまだなら、作成と同じ窓で聞いて True を返す。済んだら、送った文の相談を続ける。"""
         from . import getting_started
-        if not getting_started.needs_setup():
+        from .first_setup import Plan
+        plan = Plan(writer=True)
+        if not plan.items:
             return False
         sent = dict(role="user",content=text)
         def proceed():
@@ -247,7 +255,7 @@ class Chat(QWidget):
                 reason = "AI の準備がまだのため、相談していません。もう一度「相談」を押すと、準備を始められます。"
             self._refuse(text,reason)
             self.setup_ended.emit(False)
-        self._setup_offer = getting_started.offer_setup(self.window(),proceed,declined,work="相談")
+        self._setup_offer = getting_started.offer_setup(self.window(),proceed,declined,work="相談",plan=plan,again="「相談」")
         return True
 
 

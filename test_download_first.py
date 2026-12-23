@@ -1,4 +1,4 @@
-"""短編の Wan 2.1 と、動画編集の「続き」「間を生成」が、始める前に準備と取得の量を伝えること。"""
+"""短編と、動画編集の「続き」「間を生成」が、要る物の全部を、始める前に 1 つの窓で 1 回だけ聞くこと。"""
 import os
 import sys
 import tempfile
@@ -15,11 +15,13 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QFile
 
 APP = QApplication.instance() or QApplication(["mm"])
 
-from moviemaker import getting_started, gpu_setup, video_preflight  # noqa: E402
+from moviemaker import first_setup, getting_started, video_preflight  # noqa: E402
+from moviemaker import writer_model_store  # noqa: E402
 from moviemaker.cutting import Clip, Movie  # noqa: E402
 from moviemaker.story import ENGINES, Shot, visual_path  # noqa: E402
 from moviemaker.story_view import StoryView  # noqa: E402
 from moviemaker.studio import Studio  # noqa: E402
+from moviemaker.video_model_store import format_size  # noqa: E402
 
 GB = 10 ** 9
 
@@ -38,7 +40,8 @@ class Case(unittest.TestCase):
         self.root = Path(temp.name)
         self.settings = QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat)
         self.pin(patch.dict(os.environ))
-        for name in ("MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN", "ATELIER_HOME"):
+        for name in ("MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN", "MOVIEMAKER_VACE", "MOVIEMAKER_WAN22", "MOVIEMAKER_TURBO",
+                     "MOVIEMAKER_WRITER", "MOVIEMAKER_TRANSLATOR", "OPENAI_API_KEY", "HF_HOME", "HF_HUB_CACHE", "ATELIER_HOME"):
             os.environ.pop(name, None)
         os.environ["LLM_HOME"] = str(self.root / "models")
         self.state = self.pin(patch.object(getting_started, "ai_state", return_value=("gpu", "")))
@@ -46,6 +49,26 @@ class Case(unittest.TestCase):
         self.no_gpu = self.pin(patch.object(video_preflight, "nvidia_absent", return_value=False))
         self.disk = self.pin(patch.object(getting_started.shutil, "disk_usage",
                                           return_value=SimpleNamespace(free=100 * GB)))
+        # 生成モデルは、取得の窓を通った物だけがある。翻訳と脚本のモデルは、確かめる試験だけで無いことにする
+        self.have = set()
+        self.pin(patch.object(first_setup, "model_ready", side_effect=lambda engine: engine in self.have or not engine))
+        self.translator = self.pin(patch.object(first_setup, "translator_ready", return_value=True))
+        self.writer = self.pin(patch.object(first_setup, "writer_ready", return_value=True))
+
+    def told_by(self, box):
+        self.assertIsInstance(box, first_setup.FirstSetup)
+        return "\n".join(label.text() for label in box.findChildren(QLabel)).replace("\u200b", "")
+
+    def agree(self, box):
+        """窓の同意のボタンを 1 回押し、並んでいた物が全部入ったことにする。"""
+        def install(dialog):
+            self.have.add(dialog.plan.engine)
+            self.needs.return_value = False
+            self.translator.return_value = self.writer.return_value = True
+            dialog.outcome = "ok"
+            dialog.accept()
+        with patch.object(first_setup.FirstSetup, "_next", install):
+            press(box, "まとめて準備して作る")
 
     def pin(self, fixed):
         value = fixed.start()
@@ -74,8 +97,7 @@ class StoryDownloadTest(Case):
         self.run_job.assert_not_called()
         self.where.assert_not_called()
         box = self.view._setup_offer
-        self.assertIsInstance(box, QMessageBox)
-        return box, box.text() + box.informativeText()
+        return box, self.told_by(box)
 
     def starts(self):
         return (("全場面", self.view.start_render), ("この場面", lambda: self.view.start_render(True)),
@@ -88,8 +110,10 @@ class StoryDownloadTest(Case):
                 box, text = self.ask(start)
                 self.assertIn("28.9 GB", text)
                 self.assertIn("100.0 GB", text)
-                press(box, "取得して作成する")
+                self.assertIn(str(self.root / "models"), text)
+                self.agree(box)
                 self.run_job.assert_called_once()
+                self.have.clear()
                 self.run_job.reset_mock()
                 self.where.reset_mock()
 
@@ -116,12 +140,12 @@ class StoryDownloadTest(Case):
         self.view.set_rows([Shot("港を船が進む", seconds=4), Shot("船が港に着く", seconds=8)], refresh=False)
         self.view.table.setCurrentCell(0, 1)
         box, _ = self.ask(lambda: self.view.start_render(True))
-        press(box, "取得して作成する")
+        self.agree(box)
         self.run_job.assert_called_once()
 
     def test_agreement_before_the_script_is_not_asked_again(self):
         box, _ = self.ask(lambda: self.view.plan(True))
-        press(box, "取得して作成する")
+        self.agree(box)
         finish = self.run_job.call_args.args[1]
         self.run_job.reset_mock()
         self.view._setup_offer = None
@@ -135,7 +159,7 @@ class StoryDownloadTest(Case):
         for name, start in self.starts():
             with self.subTest(name):
                 box, _ = self.ask(start)
-                press(box, "やめる")
+                press(box, "あとで")
                 self.run_job.assert_not_called()
                 self.where.assert_not_called()
                 self.assertEqual(self.view.snapshot(), before)
@@ -144,20 +168,107 @@ class StoryDownloadTest(Case):
 
     def test_not_enough_space_does_not_start(self):
         self.disk.return_value = SimpleNamespace(free=10 * GB)
-        self.view.start_render()
+        box, text = self.ask(self.view.start_render)
+        self.assertIn("28.9 GB", text)
+        self.assertIn("10.0 GB", text)
+        self.assertIn("足りません", text)
+        press(box, first_setup.CHECK_SPACE)
+        self.assertFalse(box.running())
+        press(box, "あとで")
         self.run_job.assert_not_called()
-        self.assertIn("28.9 GB", self.view.status.text())
-        self.assertIn("10.0 GB", self.view.status.text())
 
-    def test_setup_is_followed_by_the_size(self):
+    def test_setup_and_the_model_are_agreed_to_in_one_window(self):
+        """準備のあとに、もう 1 度聞かない。大きさは、最初の窓の合計に全部入れる。"""
         self.needs.return_value = True
-        with patch.object(getting_started, "offer_setup") as offer:
-            self.view.start_render()
-        self.needs.return_value = False
-        box, _ = self.ask(offer.call_args.args[1])
-        self.assertNotIn("AI の準備がまだ", self.view.status.text())
-        press(box, "取得して作成する")
-        self.run_job.assert_called_once()
+        self.state.return_value = ("", "")
+        self.writer.return_value = self.translator.return_value = False
+        for start, script in ((self.view.start_render, False), (lambda: self.view.plan(True), True)):
+            with self.subTest(script=script):
+                self.needs.return_value = True
+                self.writer.return_value = self.translator.return_value = False
+                self.have.clear()
+                box, text = self.ask(start)
+                names = [item.name for item in box.plan.items]
+                self.assertEqual(len(names), 4 if script else 3)
+                self.assertEqual("脚本・相談用のモデル（Qwen3 0.6B）" in names, script)
+                self.assertIn(format_size(sum(item.size for item in box.plan.items)), text)
+                self.state.return_value = ("gpu", "")
+                self.agree(box)
+                self.assertIs(self.view._setup_offer, box)
+                self.assertNotIn("AI の準備がまだ", self.view.status.text())
+                self.run_job.assert_called_once()
+                self.run_job.reset_mock()
+                self.where.reset_mock()
+                self.state.return_value = ("", "")
+
+    def test_script_alone_asks_for_the_writer_only(self):
+        self.writer.return_value = False
+        for start in (self.view.plan, self.view.revise):
+            self.view.table.setCurrentCell(0, 1)
+            box, text = self.ask(start)
+            self.assertEqual([item.size for item in box.plan.items], [writer_model_store.TOTAL_BYTES])
+            self.assertIn("1.5 GB", text)
+            press(box, "あとで")
+
+    def test_every_way_to_make_tells_its_own_model(self):
+        """SD-Turbo や VACE でも、断りなしに数 GB の取得を始めない。"""
+        self.view.reference = str(self.root / "資料.png")
+        for engine, size in (("turbo", "2.6 GB"), ("standard", "2.6 GB"), ("vace", "19.0 GB"), ("vace_cpu", "19.0 GB")):
+            with self.subTest(engine):
+                self.view.engine.setCurrentText(ENGINES[engine])
+                box, text = self.ask(self.view.start_render)
+                self.assertIn(size, text)
+                press(box, "あとで")
+        with self.subTest("全身の待機"):
+            box, text = self.ask(self.view.wan_idle)
+            self.assertIn("Wan 2.2", text)
+            press(box, "あとで")
+            self.assertIn("「表情・待機」", self.view.status.text())
+        with self.subTest("原画"):
+            box, text = self.ask(self.view.model_drawings)
+            self.assertIn("2.6 GB", text)
+            press(box, "あとで")
+
+    def test_paid_service_does_not_need_the_local_model_until_it_is_chosen(self):
+        os.environ["OPENAI_API_KEY"] = "test"
+        self.view._setup_offer = None
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")):
+            self.view.model_drawings()
+        self.assertIsNone(self.view._setup_offer)
+        self.assertIn("資料絵", self.view.status.text())
+
+    def test_a_pc_that_turns_out_to_have_no_gpu_fetches_nothing(self):
+        self.needs.return_value = True
+        self.state.return_value = ("", "")
+        self.writer.return_value = False
+        box, _ = self.ask(lambda: self.view.plan(True))
+        self.assertIn("NVIDIA の GPU が要ります", self.told_by(box))
+        box.plan.settle("cpu")
+        self.assertEqual([item.profile for item in box.plan.items], [None])
+        self.state.return_value = ("cpu", "")
+        self.agree(box)
+        self.run_job.assert_not_called()
+        self.assertIn("CPU 用", self.view.status.text())
+        self.assertIn(ENGINES["turbo"], self.view.status.text())
+
+    def test_worker_reads_what_was_agreed_to(self):
+        """同意して入れた物を、作業の処理に渡す。渡さないと、同じ物をもう 1 度取りに行く。"""
+        from moviemaker import ai_movie, vace_model_store, wan21_model_store, wan22_model_store
+        for module, engines, key in ((wan21_model_store, ("wan",), "MOVIEMAKER_WAN"),
+                                     (vace_model_store, ("vace", "vace_cpu"), "MOVIEMAKER_VACE"),
+                                     (wan22_model_store, ("wan22",), "MOVIEMAKER_WAN22")):
+            for engine in engines:
+                with self.subTest(engine), patch.object(module, "require_complete"), \
+                        patch.object(ai_movie.subprocess, "Popen", side_effect=RuntimeError("ここまで")) as start:
+                    with self.assertRaises(RuntimeError):
+                        ai_movie.run_process(["python"], self.root, lambda: None, lambda *_: None, {"engine": engine})
+                    self.assertEqual(start.call_args.kwargs["env"][key], str(module.snapshot_root()))
+                    self.assertNotIn(key, os.environ)  # 作成済みの場面の見分けを変えない
+        with patch.object(writer_model_store, "fetched_root", return_value=self.root / "qwen"), \
+                patch.object(ai_movie.subprocess, "Popen", side_effect=RuntimeError("ここまで")) as start:
+            with self.assertRaises(RuntimeError):
+                ai_movie.run_process(["python"], self.root, lambda: None, lambda *_: None, {"task": "scenario"})
+            self.assertEqual(start.call_args.kwargs["env"]["MOVIEMAKER_WRITER"], str(self.root / "qwen"))
 
     def test_nothing_is_asked_when_no_download_follows(self):
         def goes_on(start):
@@ -167,12 +278,14 @@ class StoryDownloadTest(Case):
             self.assertIsNone(self.view._setup_offer)
             self.run_job.assert_called_once()
         for engine in ("turbo", "vace"):
+            self.have = {engine}
             self.view.engine.setCurrentText(ENGINES[engine])
             goes_on(self.view.start_render)
         self.view.engine.setCurrentText(ENGINES["wan"])
         goes_on(self.view.plan)  # 脚本だけなら、動画モデルは要らない
-        with patch.object(getting_started, "wan_download", return_value=None):
-            goes_on(self.view.start_render)
+        self.have = {"wan"}
+        goes_on(self.view.start_render)
+        self.have = set()
         # 映像のそろった脚本は、モデルを使わずに書き出せる
         story = self.view.snapshot()
         made = visual_path(story, story.shots[0], self.root)
@@ -186,6 +299,7 @@ class MotionSetupTest(Case):
 
     def setUp(self):
         super().setUp()
+        self.have = {"vace", "vace_cpu"}
         self.studio = Studio(self.settings, None)
         self.addCleanup(self.studio.deleteLater)
         clips = tuple(Clip(str(self.root / name), 0, 2000) for name in ("前.mp4", "次.mp4"))
@@ -236,7 +350,8 @@ class MotionSetupTest(Case):
                         offer.assert_called_once()
                         self.where.assert_not_called()
                         self.assertIs(offer.call_args.args[0], dialog)
-                        self.assertEqual(offer.call_args.kwargs, {"gpu": gpu})
+                        self.assertEqual(offer.call_args.kwargs["gpu"], gpu)
+                        self.assertEqual(offer.call_args.kwargs["plan"].engine, ("vace", "vace_cpu")[engine])
                         self.needs.return_value = False
                         offer.call_args.args[1]()
                         self.assertFalse(dialog.isVisible())
@@ -251,7 +366,7 @@ class MotionSetupTest(Case):
 
         def act(dialog):
             self.generate(dialog)
-            press(dialog.findChildren(QMessageBox)[0], "あとで")
+            press(self.studio._setup_offer, "あとで")
             self.assertTrue(dialog.isVisible())
             self.assertEqual(dialog.findChildren(QPlainTextEdit)[0].toPlainText(), "ゆっくり振り向く")
             self.assertIn("AI の準備がまだのため", self.told(dialog))
@@ -302,19 +417,34 @@ class MotionSetupTest(Case):
     def test_real_windows_go_on_after_the_setup(self):
         """準備の画面を閉じると、入力した内容のまま保存先へ進む。"""
         self.needs.return_value = True
-        self.pin(patch.object(gpu_setup.GpuSetupDialog, "_autostart"))
+        self.have = set()
 
         def act(dialog):
             self.generate(dialog)
-            box = dialog.findChildren(QMessageBox)[0]
-            press(box, "準備を始める")
-            box.setup_dialog.result = "ok"
-            self.needs.return_value = False
-            box.setup_dialog.close()
-            APP.processEvents()
+            box = self.studio._setup_offer
+            self.assertIs(box.parent(), dialog)
+            self.assertIn("19.0 GB", self.told_by(box))
+            self.agree(box)
             self.assertFalse(dialog.isVisible())
         self.motion(act)
         self.jobs.assert_called_once()
+
+    def test_model_size_is_told_on_a_prepared_pc(self):
+        for engine in (0, 1):
+            with self.subTest(engine):
+                self.have = set()
+                self.jobs.reset_mock()
+
+                def act(dialog):
+                    self.generate(dialog, engine)
+                    self.where.assert_not_called()
+                    self.assertIn("19.0 GB", self.told_by(self.studio._setup_offer))
+                    press(self.studio._setup_offer, "あとで")
+                    self.assertTrue(dialog.isVisible())
+                    self.assertIn("取得しなかった", self.told(dialog))
+                    self.assertEqual(dialog.findChildren(QPlainTextEdit)[0].toPlainText(), "ゆっくり振り向く")
+                self.motion(act)
+                self.jobs.assert_not_called()
 
     def moving(self, same):
         """前後の動画の端のコマを決める。same は、同じ動きが重なるか。"""

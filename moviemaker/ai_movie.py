@@ -202,12 +202,17 @@ def run_process(args, folder, check, stage, config=None):
         env.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_XET="1",
                    TOKENIZERS_PARALLELISM="false", HF_HUB_DISABLE_PROGRESS_BARS="1")
         env.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
-        from .local_video import configure
+        from .local_video import configure, use_fetched
         configure(config,env)
+        use_fetched(config, env, hub_folder())
         from .translator_model_store import configure_worker
         configure_worker(config, env, check=check)
         from . import turbo_model_store
         turbo_model_store.configure_worker(config, env, hub_folder())
+        if config.get("task") == "scenario":
+            from . import writer_model_store
+            if folder_of_writer := writer_model_store.worker_folder():
+                env["MOVIEMAKER_WRITER"] = folder_of_writer
         if shared_hub_dir():
             env["HF_HUB_CACHE"] = shared_hub_dir()
     message = ""

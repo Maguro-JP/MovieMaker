@@ -42,6 +42,8 @@ class FullCheckTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        # 相談のモデルの有無を、動かす PC に任せない
+        self.writer = self.enterContext(patch.object(first_setup, "writer_ready", return_value=True))
         self.window = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
         self.addCleanup(self.window.deleteLater)
 

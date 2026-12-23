@@ -32,6 +32,14 @@ except RuntimeError:
     FFMPEG = None
 
 
+def setUpModule():
+    """取得済みのモデルの有無を、動かす PC に任せない（無い PC では、作成の代わりに取得の窓が出る）。"""
+    for name in ("model_ready", "translator_ready", "writer_ready"):
+        ready = patch(f"moviemaker.first_setup.{name}", return_value=True)
+        ready.start()
+        unittest.addModuleCleanup(ready.stop)
+
+
 def ffmpeg(*args):
     subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-y", *map(str, args)], check=True)
 

@@ -9,11 +9,11 @@ from unittest.mock import MagicMock, patch
 sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QAction, QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton
 
-from moviemaker import desktop, getting_started, video_preflight  # noqa: E402
+from moviemaker import desktop, first_setup, getting_started, video_preflight  # noqa: E402
 from moviemaker.desktop import Editor, create_application  # noqa: E402
 from moviemaker.project import Project  # noqa: E402
 
@@ -30,9 +30,10 @@ class Case(unittest.TestCase):
         for name in ("MOVIEMAKER_VIDEO_MODE", "MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN", "ATELIER_HOME"):
             os.environ.pop(name, None)
         self.gpu = self.enterContext(patch.object(getting_started, "gpu_ready", return_value=(False, "")))
-        self.enterContext(patch.object(getting_started, "ai_state", return_value=("cpu", "")))
+        self.state = self.enterContext(patch.object(getting_started, "ai_state", return_value=("cpu", "")))
         self.needs = self.enterContext(patch.object(getting_started, "needs_setup", return_value=False))
-        self.enterContext(patch.object(getting_started, "wan_download", return_value=None))
+        for name in ("model_ready", "translator_ready", "writer_ready"):
+            self.enterContext(patch.object(first_setup, name, return_value=True))
         self.enterContext(patch.object(video_preflight, "nvidia_absent", return_value=False))
         self.offer = self.enterContext(patch.object(getting_started, "offer_setup"))
         self.job = self.enterContext(patch("moviemaker.desktop.InstructionJob"))
@@ -286,7 +287,182 @@ class MakeTest(Case):
         self.job.assert_called_once()
 
 
+class BothScreensTest(Case):
+    """最初の画面とチャットが、両方見えているとき。"""
+
+    def fail(self, editor, text=TEXT):
+        editor.start_input.setPlainText(text)
+        editor.start_chat.click()
+        with patch.object(editor, "export_error"):
+            self.finish(editor, error="失敗しました")
+
+    def test_ctrl_enter_sends_the_text_where_the_cursor_is(self):
+        def failed(editor):
+            self.fail(editor)
+            editor.start_input.clear()
+
+        def renewed(editor):
+            editor._show_editor_tab(2)
+        for name, reach in (("失敗のあと", failed), ("チャットを開いたあと", renewed)):
+            for where, other in (("start_input", "chat"), ("chat", "start_input")):
+                with self.subTest(name, where=where):
+                    editor = self.editor()
+                    reach(editor)
+                    self.job.reset_mock()
+                    self.settle()
+                    boxes = {"start_input": editor.start_input, "chat": editor.chat.input}
+                    self.assertTrue(all(box.isVisible() for box in boxes.values()))
+                    boxes[where].setPlainText("雪の森を歩く 4秒")
+                    boxes[other].setPlainText("送らない文")
+                    boxes[where].setFocus()
+                    QTest.keyClick(boxes[where], Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+                    self.job.assert_called_once()
+                    self.assertEqual(self.job.call_args.args[0].prompt, "雪の森を歩く 4秒")
+                    self.assertEqual(boxes[other].toPlainText(), "送らない文")
+                    self.shut(editor)
+
+    def test_result_note_is_readable_in_narrow_windows(self):
+        for size in ((1024, 700), (911, 472), (900, 650), (800, 600), (700, 470)):
+            with self.subTest(size):
+                editor = self.editor(size)
+                self.fail(editor)
+                for words, act in (("もう一度", lambda: None), ("書いて", lambda: (editor.start_input.clear(), editor.start_chat.click()))):
+                    act()
+                    self.settle()
+                    note = editor.start_note
+                    self.assertIn(words, note.text())
+                    self.assertTrue(note.isVisible())
+                    self.assertGreaterEqual(note.height(), note.heightForWidth(note.width()))
+                    self.assertEqual(note.visibleRegion().boundingRect(), note.rect())
+                    self.assertTrue(editor.start_chat.isVisible() and editor.preview.rect().contains(editor.start_actions.geometry()))
+                self.assertIn("書いて", editor.statusBar().currentMessage())
+                self.shut(editor)
+
+    def test_failed_text_is_kept_in_one_place(self):
+        editor = self.editor()
+        self.fail(editor)
+        self.assertEqual((editor.start_input.toPlainText(), editor.chat.input.toPlainText()), (TEXT, ""))
+        self.assertTrue(editor.start_input.hasFocus())  # 文のある欄から、キーだけで送り直せる
+        editor.start_input.setPlainText("猫が歩く 60秒")
+        editor.start_chat.click()  # 始める前に断る文も、増やさない
+        self.assertEqual((editor.start_input.toPlainText(), editor.chat.input.toPlainText()), ("猫が歩く 60秒", ""))
+
+    def test_old_failed_text_goes_away_when_another_text_is_made_from_the_chat(self):
+        for draft, left in (("", ""), ("まだ送っていない文", "まだ送っていない文")):
+            with self.subTest(draft):
+                editor = self.editor()
+                self.fail(editor)
+                if draft:
+                    editor.start_input.setPlainText(draft)
+                editor.chat.input.setPlainText("雪の森を歩く 4秒")
+                editor.chat.send()
+                with patch.object(editor, "_show_playback", side_effect=lambda *_a, **_k: setattr(editor, "_preview_dialog", MagicMock())):
+                    self.finish(editor, str(self.root / "a.mp4"))
+                editor._preview_dialog = None
+                self.assertEqual(editor.start_input.toPlainText(), left)
+                self.shut(editor)
+
+    def test_setup_button_goes_on_with_the_text_of_the_first_screen(self):
+        self.needs.return_value = True
+        editor = self.editor()
+        editor.start_input.setPlainText(TEXT)
+        editor.start_chat.click()
+        self.offer.call_args.args[2](getting_started.SETUP_LATER)
+        self.assertEqual(editor.chat.input.toPlainText(), "")
+        editor.setup_button.click()
+        self.assertEqual(self.offer.call_count, 2)
+        self.assertEqual(editor.start_input.toPlainText(), TEXT)
+
+
+class ChosenModelTest(Case):
+    """前に選んだ生成モデルがある人も、文を書いて押すだけで作れる。"""
+
+    def test_text_is_made_without_a_picture_and_the_choice_stays(self):
+        for ready in (False, True):
+            for engine in ("portrait", "wan22", "ltx", "vace"):
+                with self.subTest(engine, ready=ready):
+                    self.gpu.return_value = (ready, "")
+                    self.state.return_value = ("gpu" if ready else "cpu", "")
+                    self.job.reset_mock()
+                    editor = self.editor(prepare=lambda e: e.video_mode.setCurrentIndex(e.video_mode.findData(engine)))
+                    before = len(self.replies(editor))
+                    editor._settings.setValue("video/nativeSelected", engine)
+                    editor.start_examples[0].click()
+                    editor.start_chat.click()
+                    self.job.assert_called_once()
+                    self.assertEqual(self.job.call_args.args[0].engine, "wan" if ready else "turbo")
+                    self.assertEqual(editor.video_mode.currentData(), engine)
+                    self.assertEqual(editor._settings.value("video/nativeSelected"), engine)
+                    self.assertEqual(editor.video_backend()[0], engine)
+                    told = [r for r in self.replies(editor)[before:] if "資料絵が要る" in r and "選択は変えていません" in r]
+                    self.assertEqual(len(told), 1)
+                    self.shut(editor)
+
+    def test_chosen_picture_uses_the_chosen_way(self):
+        editor = self.editor(prepare=lambda e: e.video_mode.setCurrentIndex(e.video_mode.findData("vace")))
+        editor.artwork = self.png("絵")
+        with patch.object(editor, "start_instruction") as start:
+            editor.start_input.setPlainText("ゆっくり手を振る 4秒")
+            editor.start_chat.click()
+        self.assertEqual(start.call_args.args[0].engine, "vace")
+        self.assertEqual(start.call_args.args[0].reference, editor.artwork)
+
+    def test_chosen_wan_that_this_pc_cannot_use_does_not_stop_the_text(self):
+        editor = self.editor()
+        editor._settings.setValue("video/nativeSelected", "wan")
+        editor._pick_default_model()
+        editor.start_input.setPlainText(TEXT)
+        editor.start_chat.click()
+        self.assertEqual(self.job.call_args.args[0].engine, "turbo")
+        self.assertEqual(editor._settings.value("video/nativeSelected"), "wan")
+
+    def test_setup_picks_the_way_for_the_first_movie(self):
+        self.needs.return_value = True
+        editor = self.editor(prepare=lambda e: e.video_mode.setCurrentIndex(e.video_mode.findData("portrait")))
+        editor._settings.setValue("video/nativeSelected", "portrait")
+        editor.start_input.setPlainText(TEXT)
+        editor.start_chat.click()
+        self.assertEqual(self.offer.call_args.kwargs["plan"].asked, "turbo")  # この PC は CPU 用
+        self.needs.return_value = False
+        self.offer.call_args.args[1]()
+        self.assertEqual(self.job.call_args.args[0].engine, "turbo")
+        self.assertEqual(editor._settings.value("video/nativeSelected"), "portrait")
+
+
+class ImportTest(Case):
+    def test_giving_up_the_import_keeps_the_text(self):
+        editor = self.editor()
+        editor.start_input.setPlainText("動画を追加")
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=([], "")):
+            editor.start_chat.click()
+        self.assertEqual(editor.start_input.toPlainText(), "動画を追加")
+        self.assertIn("やめました", editor.statusBar().currentMessage())
+        self.assertNotIn("まだ動画はできていません", editor.start_note.text())
+
+    def test_imported_movie_is_shown_after_the_editing_window_closes(self):
+        editor = self.editor()
+        movie = str(self.root / "旅の記録.mp4")
+        Path(movie).write_bytes(b"x")
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=([movie], "")), patch.object(editor, "open_studio"):
+            editor.start_studio.click()
+        self.settle()
+        self.assertEqual(self.panels(editor), {"制作"})
+        self.assertIs(editor.edit_tabs.currentWidget(), editor.chat)
+        self.assertIn("旅の記録", editor.chat.title.text() + editor.chat.title.toolTip())
+
+
 class PanelTest(Case):
+    def test_panels_reset_from_the_menu_stay_open(self):
+        for title in ("欄の配置を初期化", "配置を標準に戻す"):
+            with self.subTest(title):
+                editor = self.editor()
+                action = next(a for a in (*editor.findChildren(QAction), *editor.layouts_menu.actions()) if a.text() == title)
+                action.trigger()
+                self.settle()
+                self.shut(editor)
+                self.assertEqual(self.panels(self.editor()), {"素材", "制作", "タイムライン"})
+                (self.root / "app.ini").unlink()
+
     def test_panels_come_out_when_they_have_something_to_do(self):
         paths = [self.png("a"), self.png("b")]
         everything = {"素材", "制作", "タイムライン"}

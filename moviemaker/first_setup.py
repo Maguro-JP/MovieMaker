@@ -15,7 +15,7 @@ import time
 import traceback
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from . import getting_started, gpu_setup, model_download_view
 from . import video_model_store as store
@@ -23,8 +23,12 @@ from .local_video import ENV_KEYS
 from .model_paths import hub_folder
 
 ENGINE_NAMES = {"wan": "文章から動画 / Wan 2.1", "turbo": "文章から動画 / AI 作画"}
+# 生成モデルと、その取得の一覧。短編と動画編集だけにある作り方（standard、vace_cpu）は、同じモデルを使う
 MODELS = {"wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", "vace": "vace_profile",
-          "ltx": "ltx_profile", "turbo": "turbo_profile"}
+          "ltx": "ltx_profile", "turbo": "turbo_profile", "standard": "turbo_profile", "vace_cpu": "vace_profile"}
+SAME_MODEL = {"standard": "turbo", "vace_cpu": "vace"}
+# 作成の処理が前に自分で取得した物も使える生成モデル（取得の一覧のモジュール, 生成モデル）
+SHARED_MODELS = {"wan21_model_store": "wan", "vace_model_store": "vace", "turbo_model_store": "turbo"}
 WAN_SECONDS = 5  # Wan 2.1 で作れる秒数の上限（chat_video.require_length と同じ）
 RESUME = "続きから準備する"
 CHECK_SPACE = "空き容量をもう一度調べる"
@@ -63,6 +67,7 @@ def model_ready(engine):
     """その生成モデルのファイルが、もうこの PC にあるか。"""
     if engine not in MODELS:
         return True
+    engine = SAME_MODEL.get(engine, engine)
     if os.environ.get(ENV_KEYS.get(engine, "MOVIEMAKER_TURBO")) or _managed(getattr(model_download_view, MODELS[engine])()):
         return True
     if engine == "wan":
@@ -89,6 +94,12 @@ def translator_ready():
     name = "Helsinki-NLP/opus-mt-ja-en"
     return (_hub_has(model, [item for item in model._FILES if item.path.startswith("onnx/")])
             and _hub_has(SimpleNamespace(REPOSITORY=name, REVISION=HUB_REVISIONS[name]), model._VOCAB))
+
+
+def writer_ready():
+    """脚本と相談に使う文章モデルが、もうこの PC にあるか。"""
+    from . import writer_model_store
+    return bool(os.environ.get("MOVIEMAKER_WRITER") or writer_model_store.fetched_root())
 
 
 def total(profile):
@@ -118,27 +129,44 @@ def _ai_item(kind):
 class Plan:
     """この PC と作り方から決めた、これから入れる物。もう入っている物は並べない。
 
-    engine は頼まれた生成モデル。None なら、この PC で最初に選ばれる物。"" なら、AI の準備だけ。
+    engine は頼まれた生成モデル。None なら、この PC で最初に選ばれる物。"" なら、生成モデルを使わない。
+    writer は、脚本か相談の文章モデルも使うか。swap は、GPU を使えないと分かったときに、別の作り方で続けてよいか。
+    asked は最初に伝えた生成モデルで、settle のあとも変えない（替わったことを、あとで伝えるため）。
     """
 
-    def __init__(self, engine="", *, japanese=True, model_path=""):
+    def __init__(self, engine="", *, japanese=True, model_path="", writer=False, swap=True):
         from . import video_preflight
         ready = getting_started.ai_state()[0]
         self.setup = getting_started.needs_setup()
         self.kind = ready or ("cpu" if video_preflight.nvidia_absent() else "gpu")
         self.engine = ("wan" if self.kind == "gpu" else "turbo") if engine is None else engine
-        self.japanese, self.model_path = japanese, model_path
+        self.asked = self.engine
+        self.japanese, self.model_path, self.writer, self.swap = japanese, model_path, writer, swap
         self.items = [_ai_item(self.kind)] if self.setup else []
-        self.items += self._models()
+        # AI 用の Python の指定が誤っているなど、ここで準備しても直らない PC では、使えないモデルを取らせない。
+        # 理由は、作成の入口が伝える
+        if ready or self.setup:
+            self.items += self._models()
 
     def _models(self):
         items = []
-        if self.engine in MODELS and not self.model_path and not model_ready(self.engine):
+        if self.writer and not writer_ready():
+            items.append(_model_item("脚本・相談用のモデル（Qwen3 0.6B）", model_download_view.writer_profile()))
+        if self.engine in MODELS and not self.model_path and not self._ready():
             profile = getattr(model_download_view, MODELS[self.engine])()
             items.append(_model_item(f"動画を作るモデル（{profile.title.replace(' (Diffusers)', '')}）", profile))
         if self.engine in MODELS and self.japanese and not translator_ready():
             items.append(_model_item("日本語を読むための翻訳モデル", model_download_view.translator_profile()))
         return items
+
+    def _ready(self):
+        if model_ready(self.engine):
+            return True
+        if self.engine != "wan22" or self.swap:
+            return False
+        # 短編の待機は、作成の処理が前に自分で取得した物も使える（チャットは、取得の画面でそろえた物だけを使う）
+        from . import wan22_model_store as wan22
+        return _hub_has(wan22, [item for item in wan22._FILES if item.path.endswith(".safetensors")])
 
     def settle(self, kind):
         """AI の準備の結果に合わせる。CPU 用になったら、GPU の要るモデルを取りに行かない。
@@ -147,8 +175,8 @@ class Plan:
         self.kind = kind
         if kind == "cpu" and self.engine in getting_started.GPU_ENGINES:
             # 資料絵の要る作り方は、文章だけの作り方に置き換えられない。モデルは取らず、作成の入口で理由を伝える
-            self.engine = "turbo" if self.engine == "wan" else ""
-            self.model_path = ""
+            self.engine = "turbo" if self.engine == "wan" and self.swap else ""
+            self.model_path, self.writer = "", False
             self.items = [item for item in self.items if item.profile is None] + self._models()
 
     @property
@@ -188,17 +216,27 @@ def minutes(size, megabits=100):
     return max(1, round(size * 8 / (megabits * 1e6) / 60))
 
 
-def time_text(size):
-    left = minutes(size)
+REST = "残りの部品を入れます。大きさは、入れるときに決まります。"
+
+
+def time_text(plan):
+    if not plan.size:
+        return REST
+    left = minutes(plan.size)
     span = f"{left} 分" if left < 60 else f"{left // 60} 時間 {left % 60} 分"
-    return f"取得に {span}（100 Mbps の回線のとき）。部品を入れる時間が、ほかにかかります。"
+    return (f"取得に {span}（100 Mbps の回線のとき）。"
+            + ("部品を入れる時間が、ほかにかかります。" if plan.setup else ""))
 
 
 def space_text(plan):
     rows = []
     for folder, need, free in plan.space():
         have = "空きを読めませんでした" if free is None else f"いまの空き {store.format_size(free)}"
-        rows.append(f"{store.format_size(need)}（{have}）" + (f"  {folder.anchor or folder}" if len(plan.space()) > 1 else ""))
+        size = f"{store.format_size(need)}（{have}）" if need else f"残りの部品の分（{have}）"
+        rows.append(size + (f"  {folder.anchor or folder}" if len(plan.space()) > 1 else ""))
+    if plan.setup and plan.size:
+        # 部品どうしの組み合わせで決まる物なので、当て推量の数は足さず、上の数が下限だと伝える
+        rows.append("ほかの部品を入れる分が、これとは別に要ります。余裕を持って空けてください。")
     return "\n".join(rows)
 
 
@@ -211,17 +249,17 @@ def notes(plan):
     from .key_motion import SIZE as rife
     from .portrait import SR_BYTES
     lines = []
-    if plan.setup:
+    if any(item.profile is None and item.size for item in plan.items):
         lines.append("AI を動かす部品のうち、いちばん大きい PyTorch の大きさです。ほかの部品の大きさは、入れるときに決まります。")
-    if plan.setup and plan.engine == "wan":
+    if plan.setup and plan.engine == "wan" and plan.swap:
         cpu, turbo = gpu_setup.torch_bytes("cpu")[0], _model_item("", model_download_view.turbo_profile()).size
         lines.append(f"GPU を使えないと分かったときは、動画モデルの代わりに、CPU 用の部品（{store.format_size(cpu)}）と "
                      f"SD-Turbo（{store.format_size(turbo)}）を入れて、AI 作画で作ります。")
     if plan.engine in MODELS:
-        later = rife + (SR_BYTES if plan.engine == "turbo" else 0)
+        later = rife + (SR_BYTES if SAME_MODEL.get(plan.engine, plan.engine) == "turbo" else 0)
         lines.append(f"動きをなめらかにする小さなモデル（{store.format_size(later)}）は、作成の中で取得します。")
-    elif plan.setup:
-        lines.append("モデルの取得が要る機能では、使い始めるときに取得します。")
+    elif not plan.writer:
+        lines.append(f"動きや絵をなめらかにする小さなモデル（合わせて {store.format_size(rife + SR_BYTES)}）は、要るときだけ、作成の中で取得します。")
     return "\n".join(lines)
 
 
@@ -265,7 +303,7 @@ class PlanTable(QFrame):
         title = QLabel("合計", objectName="heading")
         for column, label in ((1, title), (2, self.total)):
             self.grid.addWidget(label, len(self.plan.items), column)
-            label.setVisible(not started)
+            label.setVisible(not started and bool(self.plan.size))
 
 
 class Facts(QFrame):
@@ -298,7 +336,7 @@ class Facts(QFrame):
 
     def refresh(self):
         plan = self.plan
-        for label, text in zip(self.values, (time_text(plan.size), places_text(plan), space_text(plan))):
+        for label, text in zip(self.values, (time_text(plan), places_text(plan), space_text(plan))):
             label.setText(text)
         self.note.setText(notes(plan))
         links = [(item.profile.title.replace(" (Diffusers)", ""), item.profile.terms_url)
@@ -319,7 +357,7 @@ class FirstSetup(QDialog):
     閉じたときの outcome は、"ok"（全部済んだ）、"later"（始めなかった）、"stopped"（途中で止まった）。
     """
 
-    def __init__(self, parent, plan, *, work="", gpu=False, started=False):
+    def __init__(self, parent, plan, *, work="", gpu=False, started=False, after=""):
         super().__init__(parent)
         self.plan, self.work = plan, work
         self.outcome, self.stopped_at, self.log = "later", "", []
@@ -329,11 +367,20 @@ class FirstSetup(QDialog):
         self._error = ""
         self.setWindowTitle("まとめて準備  |  MovieMaker")
         self.resize(600, 300)
-        root = self._root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        # 画面の低い PC でも、大きさ、保存先、空き容量を全部読んでから決められるように、中身をスクロールできるようにする
+        scroll = self._scroll = QScrollArea()
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        outer.addWidget(scroll, 1)
+        page = getting_started._Page()
+        scroll.setWidget(page)
+        root = self._root = QVBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
         self.heading = QLabel("最初の 1 回だけ、準備が要ります" if plan.setup else "モデルの取得が要ります", objectName="heading")
         root.addWidget(self.heading)
-        self.lead = _label(self._lead(gpu))
+        self.lead = _label(self._lead(gpu, after))
         root.addWidget(self.lead)
         self.table = PlanTable(plan)
         root.addWidget(self.table)
@@ -347,7 +394,7 @@ class FirstSetup(QDialog):
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         root.addWidget(self.message)
         root.addStretch(1)
-        row = QHBoxLayout()
+        row = self._buttons = QHBoxLayout()
         row.addStretch(1)
         self.later_button = QPushButton("あとで")
         self.later_button.clicked.connect(self.reject)
@@ -357,7 +404,7 @@ class FirstSetup(QDialog):
         self.start_button.clicked.connect(self._pressed)
         for button in (self.later_button, self.cancel_button, self.start_button):
             row.addWidget(button)
-        root.addLayout(row)
+        outer.addLayout(row)
         for widget in (self.bar, self.message, self.cancel_button):
             widget.hide()
         self.cancel_button.setAutoDefault(False)  # 続けて Enter を押した人の準備を、中止にしない
@@ -369,11 +416,11 @@ class FirstSetup(QDialog):
         if started and not plan.shortage():
             QTimer.singleShot(0, self._begin)
 
-    def _lead(self, gpu):
-        name = ENGINE_NAMES.get(self.plan.engine)
-        after = {"作成": f"続けて「{name}」で動画を作ります。" if name else "続けて動画を作ります。",
+    def _lead(self, gpu, after):
+        name = ENGINE_NAMES.get(self.plan.engine) if self.plan.swap else None
+        after = after or {"作成": f"続けて「{name}」で動画を作ります。" if name else "続けて動画を作ります。",
                  "相談": "続けて相談を始めます。"}.get(self.work, "チャットに文を書くだけで、動画を作れます。" if name else "AI の機能を使えます。")
-        if gpu:
+        if gpu and self.plan.setup:
             after += "この作り方には NVIDIA の GPU が要ります。使えない PC だと分かったときは、作らずにお知らせします。"
         return f"次の物をこの PC に入れます。押すのは 1 回だけです。入れ終わると、{after}"
 
@@ -578,6 +625,7 @@ class FirstSetup(QDialog):
         self.start_button.setDefault(True)
         self.start_button.setFocus()
         self._fit()
+        self._scroll.ensureWidgetVisible(self.message)
         if self._closing:
             super().reject()
 
@@ -619,14 +667,26 @@ class FirstSetup(QDialog):
         super().showEvent(event)
         self._fit()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_bar()
+
+    def _fit_bar(self):
+        getting_started.fit_bar(self, self._scroll, self._root)
+
     def _fit(self):
         """いまの文が全部入る高さにする。画面から、はみ出させない。"""
         for widget in (self, *self.findChildren(QWidget)):
             widget.ensurePolished()
         self._root.activate()
         area = getting_started.available_area(self)
-        needed = self._root.totalHeightForWidth(self.width())
+        outer = self.layout()
+        margins = outer.contentsMargins()
+        width = self.width() - margins.left() - margins.right()
+        needed = (margins.top() + self._root.totalHeightForWidth(width) + outer.spacing()
+                  + self._buttons.sizeHint().height() + margins.bottom())
         self.resize(self.width(), min(max(needed, 300), area.height() - getting_started.FRAME_HEIGHT))
+        self._fit_bar()
         overflow = self.frameGeometry().bottom() - area.bottom()
         if self.isVisible() and overflow > 0:
             self.move(self.x(), max(area.top(), self.y() - overflow))

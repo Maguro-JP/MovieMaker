@@ -97,9 +97,13 @@ class Start(QWidget):
         self.make = QPushButton("動画を作る",objectName="export")
         self.make.clicked.connect(self.submitted)
         column.addWidget(self.make)
-        QShortcut(QKeySequence("Ctrl+Return"),self.input,activated=self.submitted.emit)
+        # この面の中にいるときだけ効かせる。チャットの同じキーと重なると、どちらも動かなくなる
+        QShortcut(QKeySequence("Ctrl+Return"),self,activated=self.submitted.emit,
+                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.note = QLabel(NOTE,objectName="muted")
         self.note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.note.setWordWrap(True)
+        self._area = None
         column.addWidget(self.note)
         self.examples = []
         self.heading = QLabel("例文（押すと、上の欄に入ります）",objectName="muted")
@@ -119,6 +123,12 @@ class Start(QWidget):
         self._columns = 0
         self._arrange(len(entries))
         column.addWidget(self.others)
+
+    def say(self, text):
+        """案内の文を入れ替える。行が増えて入らなくなったら、無くても作れる物から隠す。"""
+        self.note.setText(text)
+        if self._area is not None:
+            self.fit(self._area)
 
     def fill(self, text):
         """例文を入れる。書きかけの文は、Ctrl+Z で戻せる。"""
@@ -146,6 +156,7 @@ class Start(QWidget):
 
     def fit(self, area):
         """area に入る分だけを見せる。欄と「動画を作る」を残し、無くても作れる物から順に隠す。"""
+        self._area = area
         width = min(max(140,area.width()-12),620)
         self.setFixedWidth(width)
         self.input.setFixedHeight(76 if area.height()>=330 else 48)
@@ -153,11 +164,14 @@ class Start(QWidget):
         if columns:
             self._arrange(columns)
         fits = lambda *widgets:all(w.sizeHint().width()<=width for w in widgets)
-        # 案内の文は入れ替わるので、いちばん長い文が入る幅のときだけ見せる
-        note = max(self.note.fontMetrics().horizontalAdvance(text) for text in (FIRST_NOTE,NOTE,EMPTY_NOTE,AGAIN_NOTE))+4
+        self.note.ensurePolished()
+        self.note.setFixedHeight(self.note.heightForWidth(width))
         groups = [((self.mark,),True),((self.others,),bool(columns)),
                   ((self.heading,*self.examples),fits(self.heading,*self.examples)),
-                  ((self.note,),note<=width),((self.title,),fits(self.title))]
+                  ((self.note,),True),((self.title,),fits(self.title))]
+        if self.note.text() in (EMPTY_NOTE,AGAIN_NOTE):
+            # 押した結果の文は、隠すとボタンが壊れて見えるので、題より後まで残す
+            groups[3:] = [groups[4],groups[3]]
         for widgets,wanted in groups:
             for widget in widgets:
                 widget.setVisible(wanted)

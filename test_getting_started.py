@@ -31,9 +31,14 @@ class GettingStartedTest(unittest.TestCase):
         calls = []
         view = getting_started.GettingStarted(open_models=calls.append,
                                               open_translator=lambda: calls.append("translator"))
-        view.model_button.click()
-        view.translator_button.click()
-        self.assertEqual(calls, [getting_started.RECOMMENDED_MODEL, "translator"])
+        for kind, model in (("gpu", getting_started.RECOMMENDED_MODEL), ("cpu", "sd-turbo")):  # その PC で動く物から
+            with self.subTest(kind):
+                calls.clear()
+                view.plan = mock.Mock(kind=kind)
+                with mock.patch.object(view, "refresh_models"):
+                    view.model_button.click()
+                    view.translator_button.click()
+                self.assertEqual(calls, [model, "translator"])
 
     def test_recommended_model_is_in_catalog_and_preselected(self):
         from moviemaker.model_catalog_view import ModelCatalogView
@@ -252,6 +257,8 @@ class GuideLayoutTest(unittest.TestCase):
                 for late in (False, True):
                     with self.subTest(screen_height=screen_height, app=parent is not None, late=late), \
                             self.pc(screen_height):
+                        # 自分で Python を指定した PC の文なので、アプリの中の準備は勧めない
+                        self.stack.enter_context(mock.patch.object(getting_started, "needs_setup", return_value=False))
                         if not late:
                             self.stack.enter_context(mock.patch.object(getting_started, "ai_state", return_value=state))
                         view = self.open(parent)

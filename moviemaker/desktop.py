@@ -734,8 +734,8 @@ class Editor(QMainWindow):
             panel_placement.addAction("別ウィンドウ", lambda d=dock: self._float_panel(d))
         self.history_action = self.panel_actions[self.history_dock]
         window_menu.addSeparator()
-        window_menu.addAction("省スペース表示", self._compact_workspace)
-        window_menu.addAction("欄の配置を初期化", self._reset_workspace)
+        window_menu.addAction("省スペース表示", lambda: self._open_workspace(self._compact_workspace))
+        window_menu.addAction("欄の配置を初期化", self._open_workspace)
         self._appearance_menu(toolbar, project_menu)
         # 窓の大きさと位置を先に戻す。欄の幅は窓の大きさを前提に保存されているため。
         geometry = self._settings.value(self._GEOMETRY_KEY, QByteArray())
@@ -779,7 +779,7 @@ class Editor(QMainWindow):
         self.layouts_menu = menu.addMenu("保存した配置を開く")
         self.delete_layout_menu = menu.addMenu("保存した配置を削除")
         self._layout_choices()
-        menu.addAction("配置を標準に戻す", self._reset_workspace)
+        menu.addAction("配置を標準に戻す", self._open_workspace)
 
     def _change_theme(self, action):
         self.setStyleSheet(stylesheet(STYLE, action.text()))
@@ -1009,7 +1009,10 @@ class Editor(QMainWindow):
         """「まとめて準備する」。入力欄に戻した文を送る人には、そのまま続けて作れる窓を出す。"""
         from .first_setup import FirstSetup, Plan
         text = self.chat.input.toPlainText()
-        if text.strip() and text == getattr(self,"_sent_text",""):
+        if self._sent_text and self._start_holds_text():
+            self.create_from_start()
+            return
+        if text.strip() and text == self._sent_text:
             self.chat.send()
             return
         dialog = self._setup_dialog = FirstSetup(self, Plan(None))  # 閉じるまで手放さない
@@ -1227,11 +1230,13 @@ class Editor(QMainWindow):
 
     def _model_profile(self, engine, path):
         profile, setting = _MANAGED_VIDEO_PROFILES.get(engine, ("", None))
-        if path and self.video_mode.currentData() == engine:
+        if path and (self._text_only or self.video_mode.currentData() == engine):
             return profile  # 最初からある項目にパスが付くのは、取得済みの保存先を使うときだけ。
         return profile if setting and path in self._settings.value(setting, [], type=list) else ""
 
     def video_backend(self):
+        if self._text_only:
+            return self._text_only, _downloaded_video_folder(self._text_only)
         mode = self.video_mode.currentData()
         if mode in self.video_folders:
             return self.video_folders[mode]
@@ -1331,7 +1336,7 @@ class Editor(QMainWindow):
         self._refused = self._asking = False
         self._late_notice = ""
         if self._instruction_job is None:
-            self._sent_text = raw
+            self._sent_text, self._from_start = raw, self._starting
         if self._instruction_job:
             if asks_stop(raw):
                 self.stop_instruction()
@@ -1358,12 +1363,16 @@ class Editor(QMainWindow):
                     # 前の動画の資料絵を、取り込んだ動画の物として保存しない。
                     self.last_illustration = ""
                 self.last_video = paths[0]
+                self._show_editor_tab(2)  # 編集画面を閉じたあとに、どの動画を持っているかが見えるようにする
                 self.open_studio(paths=paths,chat=True)
                 self.chat.refresh()
+            else:
+                self._start_kept = True
+                self.statusBar().showMessage("動画の取り込みをやめました。")
             return ""
         mode,model_path = self.video_backend()
         same = t in ("同じ依頼で生成","同じ条件で生成","モデルを替えて再生成")
-        default = self._chosen_model() < 0 and self.video_mode.currentData() == self._default_model
+        default = bool(self._text_only) or self._chosen_model() < 0 and self.video_mode.currentData() == self._default_model
         idle = bool(getattr(self,"last_illustration","") and self.last_video and Path(self.last_video).with_suffix(".motion.json").exists())
         # 生成モデルを自分で選んでいない人が、手元の動画への直しを送ったら、新しい動画を作り始めない。
         # 立ち絵の待機を選んでいるときと同じに読み、立ち絵の別案か編集画面へ進める。
@@ -1404,6 +1413,7 @@ class Editor(QMainWindow):
         # 生成モデルを選んでいない人の文は、アプリが直しか新しい動画かを推測しているので、編集の言葉が無くても出す。
         chosen = t.startswith(("生成:","動画生成","動画を作","生成して","再生成","別案","作り直し"))
         notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and (default or has_edit_word(t)) else ""
+        notice = "\n".join(filter(None, (self._text_only_note, notice)))
         if not edit and mode in TEXT_ENGINES and not t.startswith(("再生成","別案","作り直し")):
             from .chat_video import output_fps, require_picture, video_prompt
             content = without_generate_mark(raw)
@@ -1547,9 +1557,15 @@ class Editor(QMainWindow):
             self.setup_button.show()
         self._setup_changed()
 
+    def _start_holds_text(self):
+        """最後に送った文が、最初の画面から送った物で、いまもその欄に残っているか。"""
+        return self._from_start and self.start_input.toPlainText().strip() == self._sent_text.strip()
+
     def _return_text(self):
-        """作れなかった依頼の文を、入力欄に戻す（打ち直させない）。次の文を書き始めているときは、それを残す。"""
-        if not self.chat.input.toPlainText().strip():
+        """作れなかった依頼の文を、入力欄に戻す（打ち直させない）。次の文を書き始めているときは、それを残す。
+
+        最初の画面から送った文は、その欄に残っている。2 か所に入れると、片方が古い文のまま残るので、戻さない。"""
+        if not self._start_holds_text() and not self.chat.input.toPlainText().strip():
             self.chat.input.setPlainText(self._sent_text)
             self.chat.input.moveCursor(QTextCursor.MoveOperation.End)
         self._start_not_made()
@@ -1607,31 +1623,71 @@ class Editor(QMainWindow):
             self.statusBar().showMessage("作成中です。終わるまでお待ちください。")
             return
         if not text:
-            self.start_note.setText(EMPTY_NOTE)
+            self.start_actions.say(EMPTY_NOTE)
+            self.statusBar().showMessage(EMPTY_NOTE)
             self.start_input.setFocus()
             return
         self._reset_start_note()
         self._show_editor_tab(2)
         if self.chat.input.toPlainText().strip() == text:
             self.chat.input.clear()  # 前に作れなかったときに戻した、同じ文
-        accepted = self.chat.submit(text)
+        self._starting, self._start_kept = True, False
+        self._text_only, self._text_only_note = self._start_engine(text)
+        self._start_sent = text
+        try:
+            accepted = self.chat.submit(text, keep=False)
+        finally:
+            self._starting, self._text_only, self._text_only_note = False, "", ""
+            self._update_repeat()
         if self._instruction_job is not None:
             self.chat.input.setFocus()
+        elif self._start_kept:
+            self.start_input.setFocus()
         elif not accepted or self._refused or self.chat.input.toPlainText().strip() == text:
             self._start_not_made()
         elif not self._asking:
             self.start_input.clear()  # 動画の取り込みや編集など、作成のほかの用事が済んだ
 
+    def _start_engine(self, text):
+        """最初の画面の文を、選んである生成モデルの代わりに作る（作り方, 伝える文）。そのまま作れるときは空。
+
+        この画面には生成モデルも資料絵も出ない。前に資料絵の要る物を選んだ人が、理由も分からず毎回断られないように、
+        文章だけの作り方で作る。選んである物は変えない。資料絵を選んであるときは、選んである作り方で作る。"""
+        from . import getting_started
+        from .chat import normalized
+        engine = self.video_backend()[0]
+        again = ("再生成","別案","作り直し","同じ依頼で生成","同じ条件で生成","モデルを替えて再生成")
+        if normalized(text).startswith(again):
+            return "", ""  # 前の依頼を作り直す言葉は、前の依頼と、選んである作り方で読む
+        name = " ".join(self.video_mode.currentText().split())
+        if engine not in TEXT_ENGINES and not self.artwork:
+            reason = f"選んである「{name}」は資料絵が要るので"
+            ready = getting_started.gpu_ready()[0]
+        elif engine == "wan" and self._chosen_model() >= 0 and getting_started.video_model_blocked():
+            reason = f"選んである「{name}」は NVIDIA の GPU が要り、この PC では使えないので"
+            ready = False
+        else:
+            return "", ""
+        return "wan" if ready else "turbo", reason + "、この文は、文章だけで作れる作り方で作ります。「生成モデル」の選択は変えていません。"
+
     def _start_not_made(self):
         """最初の画面の文で動画を作れなかったことを、その欄のすぐ下に出す。"""
         from .welcome import AGAIN_NOTE
         if self._sent_text.strip() and self.start_input.toPlainText().strip() == self._sent_text.strip():
-            self.start_note.setText(AGAIN_NOTE)
+            self.start_actions.say(AGAIN_NOTE)
 
     def _reset_start_note(self):
         from .getting_started import should_show
         from .welcome import FIRST_NOTE, NOTE
-        self.start_note.setText(FIRST_NOTE if should_show(self._settings) else NOTE)
+        self.start_actions.say(FIRST_NOTE if should_show(self._settings) else NOTE)
+
+    def _focus_chat(self):
+        """すぐに文を書き始められる欄へ移る。最初の画面が出ていれば、その欄に、出ていなければチャットの欄に。"""
+        if self.start_actions.isVisible():
+            self.start_input.setFocus()
+        else:
+            self._show_editor_tab(2)
+            self.chat.input.setFocus()
 
     def _focus_prompt(self):
         from .getting_started import ai_state
@@ -1658,6 +1714,13 @@ class Editor(QMainWindow):
         self._waiting = waiting
         for dock in waiting:
             dock.hide()
+
+    def _open_workspace(self, arrange=None):
+        """メニューから配置を戻す。利用者が自分で出した欄なので、次に開いたときも出しておく。"""
+        (arrange or self._reset_workspace)()
+        for dock in self._work_docks:
+            if not dock.isHidden():
+                self._pin(dock)
 
     def _reset_workspace(self):
         """欄を標準の場所と大きさに戻し、全部出す。"""
@@ -1752,6 +1815,12 @@ class Editor(QMainWindow):
         self._name()
 
     _sent_text = ""  # チャットから最後に送った文
+    _starting = False  # 最初の画面の文を、いまチャットへ渡している途中か
+    _from_start = False  # 最後に送った文が、最初の画面から送った物か
+    _start_sent = ""  # 最初の画面から最後に送った文
+    _start_kept = False  # 用事を途中でやめたので、最初の画面の文を残すか
+    _text_only = ""  # 選んである生成モデルの代わりに、いまの文だけに使う作り方
+    _text_only_note = ""  # それを伝える文
     _default_model = None  # 利用者がまだ選んでいないときに、アプリが選んだ生成モデル
     _from_chat = False  # 進行中の作成を、チャットから頼んだか
     _handling_chat = False  # チャットの文かボタンに、いま答えている途中か
@@ -2332,7 +2401,8 @@ class Editor(QMainWindow):
                 self._not_started(reason, req.engine, from_chat)
                 return
             setup = getting_started.needs_setup()
-            chosen = not self._handling_chat or self._chosen_model() >= 0 or req.engine != self._default_model
+            chosen = not self._handling_chat or not self._text_only and (
+                self._chosen_model() >= 0 or req.engine != self._default_model)
             plan = None if download_ok else getting_started.request_plan(req, chosen=chosen)
             if setup or plan is not None and plan.items:
                 # 足りない物がある。エラーで終わらせず、全部を 1 つの窓で見せ、同意をもらって入れてから、続きを作る
@@ -2351,7 +2421,10 @@ class Editor(QMainWindow):
                         self._not_started(text, req.engine, from_chat)
                 self._update_repeat()
                 self._asking = True  # 答えを待つ間は、まだ作り始めていない
-                self._setup_offer = getting_started.offer_setup(self, proceed, declined, plan=plan)
+                again = "「動画を作成…」" if not from_chat else "「動画を作る」" if self._start_holds_text() else "「送信」"
+                # Wan 2.1 は、GPU を使えないときに AI 作画で作るので、作れないとは伝えない
+                self._setup_offer = getting_started.offer_setup(self, proceed, declined, plan=plan, again=again,
+                                                                gpu=setup and gpu and req.engine != "wan")
                 return
         self._instruction_result = ("", "", False)
         self._from_chat = from_chat
@@ -2396,15 +2469,17 @@ class Editor(QMainWindow):
         """準備のあとに作る依頼。準備の結果で作り方が替わったときは、その作り方の寸法にして、替えたことを伝える。"""
         from dataclasses import replace
         engine = plan.engine if plan is not None and plan.engine in TEXT_ENGINES else req.engine
-        if engine != req.engine:
+        changed = engine != req.engine
+        if changed:
             drawing = engine == "turbo"
             req = replace(req, engine=engine, model_path="", model_profile="", size=(1280,720) if drawing else (640,360),
                           stabilize=not drawing and self.stabilize.isChecked())
-            if self._chosen_model() >= 0 and drawing:
+            if self._chosen_model() >= 0 and drawing and self.video_backend()[0] == "wan":
                 self._settings.setValue("video/nativeSelected","turbo")  # 選んでいた物は、この PC では使えない
                 self._pick_default_model()
-            reason = ("NVIDIA の GPU を使えなかったため、" if drawing else "NVIDIA の GPU を使えるので、")
-            self.conversation.post(reason + "「文章から動画 / " + ("AI 作画" if drawing else "Wan 2.1") + "」で作ります。")
+        if changed or plan is not None and plan.asked == "wan" and engine == "turbo":
+            reason = ("NVIDIA の GPU を使えなかったため、" if engine == "turbo" else "NVIDIA の GPU を使えるので、")
+            self.conversation.post(reason + "「文章から動画 / " + ("AI 作画" if engine == "turbo" else "Wan 2.1") + "」で作ります。")
         if not req.model_path and engine in _MANAGED_VIDEO_PROFILES:
             path = _downloaded_video_folder(engine)
             req = replace(req, model_path=path, model_profile=_MANAGED_VIDEO_PROFILES[engine][0] if path else "")
@@ -2497,6 +2572,12 @@ class Editor(QMainWindow):
             self.select(-1)
         if stopped:
             self._start_not_made()
+        if (error or stopped) and self._from_chat and self._start_holds_text() and self.start_actions.isHidden() \
+                and not self.chat.input.toPlainText().strip():
+            self.chat.input.setPlainText(self._sent_text)  # 作っている間に素材を足して、最初の画面が出なくなった
+        elif (error or stopped) and self._from_chat and self._start_holds_text() and self.start_actions.isVisible() \
+                and not self.chat.input.toPlainText().strip():
+            self.start_input.setFocus()  # 残した文のある欄から、そのまま送り直せるように
         if stopped:
             self.statusBar().showMessage("作成を停止しました。既存ファイルは変更していません。")
         elif error:
@@ -2505,7 +2586,8 @@ class Editor(QMainWindow):
         elif path:
             from .getting_started import SETTING
             self._settings.setValue(SETTING, True)  # 1 本できた人に、初めての人への案内を続けない
-            if self._from_chat and self.start_input.toPlainText().strip() == self._sent_text.strip():
+            # できた文と、前に最初の画面から送って作れなかった文を片付ける。まだ送っていない書きかけは残す
+            if self._from_chat and self.start_input.toPlainText().strip() in (self._sent_text.strip(), self._start_sent):
                 self.start_input.clear()
             self._reset_start_note()
             self._render_preview(self.timeline.currentRow())

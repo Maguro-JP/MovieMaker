@@ -28,6 +28,18 @@ from moviemaker.project import load_project
 from moviemaker.smoke_checks import PROMPT, require_bundled_ffmpeg, verify_red_ball
 
 
+def setUpModule():
+    """取得済みのモデルの有無を、動かす PC に任せない（無い PC では、作成の代わりに取得の窓が出る）。"""
+    for name in ("model_ready", "translator_ready", "writer_ready"):
+        ready = patch(f"moviemaker.first_setup.{name}", return_value=True)
+        ready.start()
+        unittest.addModuleCleanup(ready.stop)
+    # 最初に選ばれる生成モデルは、AI の準備の結果で変わる。ここでは、まだ無い PC に決める
+    state = patch("moviemaker.getting_started.ai_state", return_value=("", "AI の準備がまだです。"))
+    state.start()
+    unittest.addModuleCleanup(state.stop)
+
+
 @unittest.skipIf(Editor is None, "Desktop UI requires PySide6")
 class TestDesktop(unittest.TestCase):
     @classmethod

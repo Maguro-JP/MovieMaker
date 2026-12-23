@@ -186,6 +186,11 @@ class ViewTest(unittest.TestCase):
         gpu = patch("moviemaker.getting_started.video_model_blocked", return_value="")
         gpu.start()
         self.addCleanup(gpu.stop)
+        # 取得済みのモデルの有無にも左右させない
+        for name in ("model_ready", "translator_ready", "writer_ready"):
+            ready = patch(f"moviemaker.first_setup.{name}", return_value=True)
+            ready.start()
+            self.addCleanup(ready.stop)
 
     def story_window(self):
         w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))

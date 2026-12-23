@@ -18,19 +18,22 @@ from unittest.mock import MagicMock, patch
 
 sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QRect, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
 APP = QApplication.instance() or QApplication(["mm"])
 
 from moviemaker import (ai_movie, first_setup, generate_ai, getting_started, gpu_setup, key_motion,  # noqa: E402
-                        translator_model_store, turbo_model_store, video_model_store, video_preflight, wan21_model_store)
+                        translator_model_store, turbo_model_store, video_model_store, video_preflight, wan21_model_store,
+                        writer_model_store)
 from moviemaker.desktop import Editor  # noqa: E402
+from moviemaker.instruction import Request  # noqa: E402
 
 TEXT = "夕暮れの海岸に白い波が打ち寄せる 4秒"
 GB = 10 ** 9
-STORES = {"wan": wan21_model_store, "turbo": turbo_model_store, "translator": translator_model_store}
+STORES = {"wan": wan21_model_store, "turbo": turbo_model_store, "translator": translator_model_store,
+          "writer": writer_model_store}
 
 
 class Runner:
@@ -75,6 +78,12 @@ class Case(unittest.TestCase):
                 os.environ.pop(name)
         os.environ.update(LLM_HOME=str(self.root / "models"), LOCALAPPDATA=str(self.root / "local"))
         self.pin(patch.object(gpu_setup, "available", return_value=True))
+        # 準備の状態は、この試験の中で作った環境だけで決める（動かす PC の PyTorch や、準備の有無を見ない）
+        def state():
+            python, kind = ai_movie.managed_python()
+            return (kind, "準備済みです。") if python else ("", getting_started.NOT_READY)
+        self.pin(patch.object(getting_started, "ai_state", side_effect=state))
+        self.pin(patch.object(getting_started, "needs_setup", side_effect=lambda: not getting_started.ai_state()[0]))
         self.pin(patch("moviemaker.debuglog.write"))
         self.job = self.pin(patch("moviemaker.desktop.InstructionJob",
                                   side_effect=lambda req, _: MagicMock(request=req)))
@@ -196,6 +205,21 @@ class OneAnswerTest(Case):
         told = [e["content"] for e in editor.conversation.entries]
         self.assertTrue(any("使えなかったため" in text and "AI 作画" in text for text in told), told)
 
+    def test_promised_way_that_changed_is_told_to_those_who_chose_nothing(self):
+        for cuda, words in ((False, "使えなかったため、「文章から動画 / AI 作画」"), (True, "使えるので、「文章から動画 / Wan 2.1」")):
+            with self.subTest(cuda=cuda):
+                self.job.reset_mock()
+                os.environ.update(LLM_HOME=str(self.root / f"{cuda}" / "models"), LOCALAPPDATA=str(self.root / f"{cuda}"))
+                self.pc(gpu=True, cuda=cuda)
+                self.small()
+                editor = self.editor()
+                dialog = self.send(editor)
+                self.assertIn("Wan 2.1", dialog.lead.text())
+                dialog.start_button.click()
+                self.until(lambda: self.job.called)
+                told = [e["content"] for e in editor.conversation.entries if words in e["content"]]
+                self.assertEqual(len(told), 1)
+
     def test_chosen_model_and_long_text_keep_their_way_on_a_gpu_pc(self):
         self.pc(gpu=True)
         self.small()
@@ -216,6 +240,60 @@ class OneAnswerTest(Case):
         self.send(editor)
         self.assertIsNone(editor._setup_offer)
         self.job.assert_called_once()
+
+    def test_first_screen_goes_from_one_sentence_to_the_playback_with_one_click(self):
+        """1 文を書いて「動画を作る」、窓で 1 回同意すると、できた動画が再生されるまで、ほかに何も聞かない。"""
+        for gpu, engine in ((True, "wan"), (False, "turbo")):
+            with self.subTest(engine):
+                self.fetched.clear()
+                self.job.reset_mock()
+                os.environ.update(LLM_HOME=str(self.root / engine / "models"), LOCALAPPDATA=str(self.root / engine / "local"))
+                self.pc(gpu=gpu)
+                self.small()
+                editor = self.editor()
+                editor.show()
+                self.addCleanup(editor.close)
+                editor.start_input.setPlainText(TEXT)
+                with patch.object(QDialog, "exec", side_effect=AssertionError("別の窓が開きました")), \
+                        patch.object(editor, "_show_playback", side_effect=lambda *_a, **_k: setattr(
+                            editor, "_preview_dialog", MagicMock())) as play:
+                    editor.start_chat.click()
+                    editor._setup_offer.start_button.click()
+                    self.until(lambda: self.job.called)
+                    request = self.job.call_args.args[0]
+                    self.assertEqual((request.engine, request.prompt), (engine, TEXT))
+                    editor._instruction_result = (request.destination, "", False)
+                    editor._instruction_finished()
+                play.assert_called_once()
+                self.assertEqual(play.call_args.args[0], request.destination)
+                editor._preview_dialog = None
+                editor.dirty = False
+                self.assertEqual({name for name, _ in self.fetched}, {engine, "translator"})
+                self.assertEqual((editor.start_input.toPlainText(), editor.chat.input.toPlainText()), ("", ""))
+
+    def test_prepared_pc_without_the_small_model_is_told_its_size_from_the_first_screen(self):
+        self.pc(gpu=False)
+        self.pin(patch.object(getting_started, "ai_state", return_value=("cpu", "")))
+        editor = self.editor()
+        editor.start_input.setPlainText(TEXT)
+        editor.start_chat.click()
+        self.job.assert_not_called()
+        words = self.words(editor._setup_offer)
+        self.assertIn(video_model_store.format_size(turbo_model_store.TOTAL_BYTES), words)
+        self.assertNotIn("部品", words)  # 部品は、もう入っている
+
+    def test_consult_is_ready_after_the_same_window(self):
+        self.pc(gpu=False)
+        self.small()
+        editor = self.editor()
+        editor.chat.input.setPlainText("字幕を考えて")
+        with patch.object(editor.conversation, "ask") as ask:
+            editor.chat.consult()
+            editor.chat._setup_offer.start_button.click()
+            self.until(lambda: ask.called)
+        self.assertEqual({name for name, _ in self.fetched}, {"writer"})
+        self.assertEqual(writer_model_store.worker_folder(), str(writer_model_store.snapshot_root()))
+        self.assertEqual(first_setup.Plan(writer=True).items, [])
 
     def test_guide_button_installs_everything_and_leads_to_the_chat(self):
         self.pc(gpu=True)
@@ -240,6 +318,35 @@ class OneAnswerTest(Case):
         self.assertIn("翻訳モデル", seen[0])
         focus.assert_called_once()
         self.assertEqual(first_setup.Plan(None).items, [])
+        editor.show()
+        self.addCleanup(editor.close)
+        editor._focus_chat()
+        self.assertIs(editor.focusWidget(), editor.start_input)  # 最初の画面が出ていれば、その欄から書ける
+        editor.start_actions.hide()
+        editor._focus_chat()
+        self.assertIs(editor.focusWidget(), editor.chat.input)
+
+    def test_guide_lists_the_small_model_and_offers_it_on_a_pc_without_a_gpu(self):
+        """全部入ったあとの「はじめに」で、上の文と、1 つずつの行が食い違わない。"""
+        self.pc(gpu=False)
+        self.small()
+        editor = self.editor()
+        opened = []
+        guide = getting_started.GettingStarted(editor, open_models=opened.append)
+        self.assertIn("未取得", guide.model_status.text())
+        guide.model_button.click()
+        self.assertEqual(opened, ["sd-turbo"])
+        self.send(editor).start_button.click()
+        self.until(lambda: self.job.called)
+        guide = getting_started.GettingStarted(editor)
+        self.assertIn("済んでいます", guide.lead.text())
+        self.assertIn("取得済み: SD-Turbo", guide.model_status.text())
+        from moviemaker import model_catalog_view
+        view = model_catalog_view.ModelCatalogView(editor, select="sd-turbo")
+        self.assertTrue(view.download.isEnabled())
+        with patch.object(model_catalog_view, "ModelDownloadView") as window:
+            view.download.click()
+        self.assertEqual(window.call_args.kwargs["profile"].revision, turbo_model_store.REVISION)
 
 
 class ShownBeforeTest(Case):
@@ -329,6 +436,52 @@ class ShownBeforeTest(Case):
         self.assertEqual(dialog.start_button.text(), "まとめて準備する")
 
 
+    def test_ways_that_need_a_gpu_say_so_before_the_consent(self):
+        """資料絵の作り方は、GPU を使えないと分かったら作れない。同意の前に伝える。"""
+        self.pc(gpu=True)
+        self.pin(patch.object(getting_started, "needs_setup", return_value=True))
+        editor = self.editor()
+        for engine, told in (("wan22", True), ("ltx", True), ("vace", True), ("wan", False), ("turbo", False), ("portrait", False)):
+            with self.subTest(engine):
+                editor.start_instruction(Request("手を振る", None, 4, 24, str(self.root / "a.mp4"), engine=engine,
+                                                 reference="絵.png"), from_chat=True)
+                self.assertEqual("作らずにお知らせします" in editor._setup_offer.lead.text(), told)
+                editor._setup_offer.reject()
+
+    def test_consult_counts_its_model_in_the_total(self):
+        self.pc(gpu=False)
+        self.free(100 * GB)
+        editor = self.editor()
+        editor.chat.input.setPlainText("字幕を考えて")
+        editor.chat.consult()
+        dialog = editor.chat._setup_offer
+        torch, space = gpu_setup.torch_bytes("cpu")
+        words = self.words(dialog)
+        for size in (writer_model_store.TOTAL_BYTES, torch + writer_model_store.TOTAL_BYTES, space + writer_model_store.TOTAL_BYTES):
+            self.assertIn(video_model_store.format_size(size), words)
+        self.assertNotIn("使い始めるときに取得", words)
+
+    def test_space_is_a_lower_bound_while_parts_are_installed(self):
+        self.free(100 * GB)
+        self.pc(gpu=True)
+        self.assertIn("別に要ります", first_setup.space_text(first_setup.Plan(None)))
+        self.pin(patch.object(getting_started, "ai_state", return_value=("gpu", "")))
+        plan = first_setup.Plan(None)
+        self.assertNotIn("別に要ります", first_setup.space_text(plan))
+        self.assertNotIn("部品", first_setup.time_text(plan))
+
+    def test_only_small_parts_left_are_told_without_a_zero(self):
+        self.pc(gpu=False)
+        site = self.root / "local" / "MovieMaker" / gpu_setup.CPU_ENV_NAME / "Lib" / "site-packages" / "torch"
+        site.mkdir(parents=True)
+        (site / "version.py").write_text("cuda: Optional[str] = None\n", encoding="utf-8")
+        dialog = first_setup.FirstSetup(None, first_setup.Plan(""), work="相談")
+        words = self.words(dialog)
+        self.assertIn(first_setup.REST, words)
+        for wrong in ("0 MB", "0 GB", "0 KB", "0 バイト", "1 分", "PyTorch"):
+            self.assertNotIn(wrong, words.replace("100 MB", ""))
+
+
 class StoppedTest(Case):
     """途中で止まったとき。どの段かと、次に押す物を 1 つだけ示し、済んだ段はやり直さない。"""
 
@@ -364,6 +517,7 @@ class StoppedTest(Case):
         self.assertEqual(editor.chat.input.toPlainText(), TEXT)
         reply = editor.conversation.entries[-1]["content"]
         self.assertIn("止まった段: AI を動かす部品", reply)
+        self.assertIn("「送信」を押すと", reply)  # 次に押す物を、画面にある名前で示す
         self.assertNotIn("簡易アニメ", reply)
         # 送り直すと、同じ窓から続けられる
         self.runner.fail = ""
@@ -383,6 +537,33 @@ class StoppedTest(Case):
         self.assertNotIn("「生成モデル」で", editor.conversation.entries[-1]["content"])
         again = self.send(editor)
         self.assertEqual([item.name for item in again.plan.items], ["日本語を読むための翻訳モデル"])
+
+    def test_every_entry_names_its_own_button_to_go_on(self):
+        self.pc(gpu=False, fail="torch==")
+        self.small()
+        editor = self.editor()
+
+        def start():
+            editor.start_input.setPlainText(TEXT)
+            editor.start_chat.click()
+            return editor._setup_offer
+
+        def tab():
+            editor.start_tab_instruction(Request("猫", None, 4, 24, str(self.root / "a.mp4"), engine="turbo"))
+            return editor._setup_offer
+
+        def consult():
+            editor.chat.input.setPlainText("字幕を考えて")
+            editor.chat.consult()
+            return editor.chat._setup_offer
+        for name, ask in (("「動画を作る」", start), ("「動画を作成…」", tab), ("「相談」", consult)):
+            with self.subTest(name):
+                dialog = ask()
+                dialog.start_button.click()
+                self.until(lambda: dialog.start_button.text() == first_setup.RESUME)
+                dialog.reject()
+                self.assertIn(f"もう一度{name}を押すと", editor.conversation.entries[-1]["content"])
+        self.assertEqual(editor.instructions.run_button.text(), "動画を作成…")
 
     def test_cancel_and_escape_wait_until_the_work_has_stopped(self):
         for way in ("中止", "Esc"):
@@ -452,6 +633,30 @@ class WorkerTest(Case):
         wanted = re.findall(r'"([\w./]+\.(?:json|txt|safetensors))"', body)
         self.assertEqual({item.path for item in turbo_model_store._FILES}, set(wanted))
 
+    def test_writer_list_is_what_the_worker_reads(self):
+        from moviemaker import chat_worker
+        self.assertEqual({item.path: item.size for item in writer_model_store._FILES}, chat_worker.DEFAULT_FILES)
+        self.assertEqual((writer_model_store.REPOSITORY, writer_model_store.REVISION),
+                         (chat_worker.DEFAULT_WRITER, chat_worker.DEFAULT_REVISION))
+
+    def test_writer_fetched_by_the_worker_itself_is_used_again(self):
+        name = Path("models--" + writer_model_store.REPOSITORY.replace("/", "--")) / "snapshots" / writer_model_store.REVISION
+        self.small()
+        for root in (self.root / "models" / "huggingface", self.root / "標準"):
+            with self.subTest(root.name), patch.dict(os.environ, HF_HUB_CACHE=str(self.root / "標準")):
+                self.assertEqual(writer_model_store.worker_folder(), "")
+                folder = root / name
+                folder.mkdir(parents=True)
+                for item in writer_model_store._FILES:
+                    (folder / item.path).write_bytes(b"writer")
+                self.assertEqual(writer_model_store.worker_folder(), str(folder.resolve()))
+                self.assertTrue(first_setup.writer_ready())
+                (folder / "config.json").unlink()
+                self.assertFalse(first_setup.writer_ready())  # 取りかけは、そろっていることにしない
+        with patch.dict(os.environ, MOVIEMAKER_WRITER="own/model"):
+            self.assertEqual(writer_model_store.worker_folder(), "")  # 自分で指定したモデルを、差し替えない
+            self.assertTrue(first_setup.writer_ready())
+
     def test_torch_size_belongs_to_the_pinned_version(self):
         for command in (gpu_setup.TORCH, gpu_setup.CPU_TORCH):
             self.assertEqual(command[0], "torch==2.8.0", "版を替えたら、TORCH_SIZES も配布元の値に直す")
@@ -493,6 +698,31 @@ class LayoutTest(Case):
                        if label.isVisible() and label.wordWrap() and label.height() < label.heightForWidth(label.width())]
                 self.assertEqual(cut, [])
                 dialog.reject()
+
+    def test_low_screen_scrolls_and_keeps_the_buttons_in_sight(self):
+        self.pc(gpu=True)
+        editor = self.editor()
+        area = QRect(0, 0, 911, 432)
+        for size in (GB, 100 * GB):
+            for plan in (first_setup.Plan(None), first_setup.Plan("wan", writer=True), first_setup.Plan("turbo")):
+                with self.subTest(size=size, plan=plan.engine), patch.object(getting_started, "available_area", return_value=area), \
+                        patch.object(first_setup.shutil, "disk_usage", return_value=SimpleNamespace(free=size)):
+                    dialog = first_setup.FirstSetup(editor, plan, work="作成")
+                    dialog.show()
+                    APP.processEvents()
+                    self.assertLessEqual(dialog.height(), area.height() - getting_started.FRAME_HEIGHT)
+                    short = [label.text()[:20] for label in dialog.findChildren(QLabel) if label.isVisible()
+                             and label.height() < (label.heightForWidth(label.width()) if label.wordWrap() else label.sizeHint().height())]
+                    self.assertEqual(short, [])
+                    for button in (dialog.later_button, dialog.start_button):
+                        self.assertEqual(button.visibleRegion().boundingRect(), button.rect())
+                    bar = dialog._scroll.verticalScrollBar()
+                    self.assertTrue(bar.isVisible())
+                    bar.setValue(bar.maximum())
+                    APP.processEvents()
+                    last = dialog.facts.warning if size == GB else dialog.facts.links
+                    self.assertEqual(last.visibleRegion().boundingRect(), last.rect())  # いちばん下の文まで読める
+                    dialog.reject()
 
 
 if __name__ == "__main__":

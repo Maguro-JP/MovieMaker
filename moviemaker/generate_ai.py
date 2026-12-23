@@ -881,7 +881,7 @@ def main(config):
         from reference_video import encode, render
         folder = Path(config["folder"])
         if config["phase"] == "encode":
-            stage("VACE CPU", "指示を解析中。初回のモデル取得には約19 GB必要です。")
+            stage("VACE CPU", "指示を解析しています。")
             if not config.get("context"):
                 reference_image(config["reference"])
             prompt = translate(config["prompt"])

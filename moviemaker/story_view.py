@@ -37,11 +37,13 @@ ONE_CUT = (
 )
 # AI の準備を聞く窓を出したときの文。チャットには、答えたあとの結果を続けて出す
 SETUP_ASKED = "AI の準備がまだです。出ている窓で、準備を始めるかを選んでください。"
+MODELS_ASKED = "モデルの取得が要ります。出ている窓で、大きさを見て、始めるかを選んでください。"
 CLOSE_NOTE = "作成中です。閉じるには、先に「中止」を押してください。"
 # GPU の無い PC で、GPU の要る生成モデルを選んだときに、代わりに選べる物
 OTHER_ENGINE = f"「生成モデル」を「{ENGINES['turbo']}」か「{ENGINES['standard']}」に替えると、この PC で作れます。"
 # 資料絵から 1 場面を作る操作で、GPU の無い PC でも選べる物
 OTHER_SINGLE = f"「生成モデル」を「{ENGINES['vace_cpu']}」に替えると、この PC でも試せます（時間がかかります）。"
+MAKE_MOVIE = "続けて動画を作ります（保存先がまだのときは、先に聞きます）。"
 STALE = "書き出したあとの変更は、まだ動画に入っていません。「全場面を書き出す」で、変えた内容の動画を作れます。"
 
 
@@ -338,44 +340,42 @@ class StoryView(QDialog):
         from . import getting_started
         return list(ENGINES)[self.engine.currentIndex()] in getting_started.GPU_ENGINES
 
-    def setup_offered(self, proceed, *, gpu="", from_chat=False):
-        """AI の準備がまだなら、準備を始めるかを聞いて True を返す。済んだら proceed() で続ける。
+    def setup_offered(self, proceed, engine="", *, writer=False, japanese=None, gpu="", after="", from_chat=False):
+        """要る物がまだなら、全部の大きさを 1 つの窓で見せて True を返す。入れ終わったら proceed() で続ける。
 
         資料絵や保存先を選んだあとに断ると手間が無駄になるので、ほかのことを聞く前に呼ぶ。
+        engine は、このあと使う生成モデル（使わないなら空）。writer は、脚本の文章モデルも使うか。
+        japanese は、日本語の翻訳が要るか（省くと、書いてある文から決める）。after は、準備のあとに起きる事の文。
         gpu は、NVIDIA の GPU が要る作り方のときに渡す、GPU の無い PC で代わりに使える作り方の文。
         その PC では作れないと分かっているときは、準備を聞かずにこの文を出して True を返す。
         from_chat は、チャットで頼まれたか。準備を始めなかった結果を、チャットにも出す。
         """
         from . import getting_started
+        from .first_setup import Plan
         reason = getting_started.video_model_blocked() if gpu else ""
         if reason:
             self.status.setText(reason + gpu)
             return True
-        if not getting_started.needs_setup():
+        if japanese is None:
+            words = (self.brief.toPlainText(), self.cast.text(), self.style.text(), *(shot.action for shot in self.snapshot().shots))
+            japanese = any(re.search(r"[ぁ-ヿ一-鿿]", text) for text in words)
+        plan = Plan(engine, japanese=japanese, writer=writer, swap=False)
+        if not plan.items:
+            if self.status.text() in (SETUP_ASKED, MODELS_ASKED):
+                self.status.setText("")  # 準備は済んだ
             return False
         def declined(text):
             # 短編の画面にはヘルプメニューが無いので、ここから準備を始める方法を伝える
             if text == getting_started.SETUP_LATER:
                 text = getting_started.SETUP_AGAIN
+            elif text == getting_started.MODELS_LATER:
+                text += gpu
             self.status.setText(text)
             if from_chat:
                 self.tell_chat(text)
-        self.status.setText(SETUP_ASKED)
-        self._setup_offer = getting_started.offer_setup(self, proceed, declined, gpu=bool(gpu))
-        return True
-
-    def download_offered(self, proceed):
-        """書き出しの中で Wan 2.1 を取りに行くなら、取得の量と空き容量を伝えて True を返す。同意したら proceed() で続ける。"""
-        from . import getting_started
-        if list(ENGINES)[self.engine.currentIndex()] != "wan":
-            return False
-        download = getting_started.wan_download()
-        if not download:
-            return False
-        if self.status.text() == SETUP_ASKED:
-            self.status.setText("")  # 準備は済んだ
-        self._setup_offer = getting_started.offer_wan_download(
-            self, download, proceed, lambda text: self.status.setText(text + OTHER_ENGINE))
+        self.status.setText(SETUP_ASKED if plan.setup else MODELS_ASKED)
+        self._setup_offer = getting_started.offer_setup(self, proceed, declined, gpu=bool(gpu), plan=plan,
+                                                        after=after or "続けて、頼んだ作業へ進みます。")
         return True
 
     def limit_lengths(self, *_):
@@ -783,7 +783,8 @@ class StoryView(QDialog):
     def model_drawings(self):
         from .story import generate_drawings
         import os
-        if self.setup_offered(self.model_drawings):
+        # 有料の外部サービスを使えない人は、必ず端末のモデルで作る。使える人には、選んだあとに聞く
+        if self.setup_offered(self.model_drawings, "" if os.getenv("OPENAI_API_KEY", "").strip() else "turbo"):
             return
         if not self.reference or not Path(self.reference).is_file():
             self.choose_reference()
@@ -844,8 +845,12 @@ class StoryView(QDialog):
                 self.sheet_keys(Path(paths[0]).parent/"sheet.png",i,seconds,text)
             else:
                 self.review_drawings(paths, i, seconds, text)
-        self.run(lambda job: generate_drawings(story.reference,text,provider,story.canvas,story.seed,
-                                               folder,job.check,job.message.emit),finish)
+        def start():
+            self.run(lambda job: generate_drawings(story.reference,text,provider,story.canvas,story.seed,
+                                                   folder,job.check,job.message.emit),finish)
+        if provider != "local" or not self.setup_offered(start, "turbo", japanese=bool(re.search(r"[ぁ-ヿ一-鿿]", text)),
+                                                         after="続けて原画を作ります。"):
+            start()
 
     def sheet_keys(self, path, index, seconds, prompt=None):
         import tempfile
@@ -1032,7 +1037,7 @@ class StoryView(QDialog):
         from .story import wan_idle_take
         from .save_location import selected_mp4
         from PySide6.QtGui import QImageReader
-        if self.setup_offered(self.wan_idle, gpu="「1 カットだけ作る」の「表情・待機」は、この PC でも使えます。"):
+        if self.setup_offered(self.wan_idle, "wan22", japanese=True, gpu="「1 カットだけ作る」の「表情・待機」は、この PC でも使えます。"):
             return
         if not self.reference:
             self.choose_reference()
@@ -1100,7 +1105,8 @@ class StoryView(QDialog):
         if not text or not self.reference or self.engine.currentText() not in (ENGINES["vace"], ENGINES["vace_cpu"]):
             self.status.setText("資料絵と Wan VACE を選び、依頼欄に動作を入力してください。")
             return
-        if self.setup_offered(self.single_take, gpu=OTHER_SINGLE if self.needs_gpu() else ""):
+        if self.setup_offered(self.single_take, list(ENGINES)[self.engine.currentIndex()],
+                              gpu=OTHER_SINGLE if self.needs_gpu() else "", after=MAKE_MOVIE):
             return
         if self.sources and QMessageBox.question(self, "1カット制作", "絵コンテを1場面に置き換えますか？") != QMessageBox.StandardButton.Yes:
             return
@@ -1447,8 +1453,8 @@ class StoryView(QDialog):
         self.status.setText(f"保存しました  {path}")
         return True
 
-    def plan(self, auto=False, download_ok=False):
-        """依頼文から脚本を作る。auto は続けて書き出すか、download_ok はモデルの取得に同意をもらったあとか。"""
+    def plan(self, auto=False):
+        """依頼文から脚本を作る。auto は続けて書き出すか。"""
         brief = self.brief.toPlainText().strip()
         seconds = self.duration.value()
         engine = list(ENGINES)[self.engine.currentIndex()]
@@ -1462,11 +1468,11 @@ class StoryView(QDialog):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
-        # 脚本だけなら GPU は要らない。続けて書き出すときは、脚本を作る前に、映像まで作れるかを見る
-        if self.setup_offered(lambda: self.plan(auto), gpu=OTHER_ENGINE if auto and self.needs_gpu() else ""):
-            return
-        # 脚本ができるまで待たせてから聞かないように、続けて書き出すときは、取得の量もここで伝える
-        if auto and not download_ok and self.download_offered(lambda: self.plan(auto, download_ok=True)):
+        # 脚本だけなら GPU は要らない。続けて書き出すときは、脚本ができるまで待たせてから聞かないように、
+        # 映像まで作れるかと、映像のモデルの大きさも、ここでまとめて伝える
+        if self.setup_offered(lambda: self.plan(auto), engine if auto else "", writer=True,
+                              gpu=OTHER_ENGINE if auto and self.needs_gpu() else "",
+                              after=MAKE_MOVIE if auto else "続けて脚本を作ります。"):
             return
         if self.sources and QMessageBox.question(
                 self, "脚本を作り直す", "現在の場面を新しい案に置き換えますか？\n\n"
@@ -1496,7 +1502,7 @@ class StoryView(QDialog):
             self.set_rows(shots, refresh=False)
             self.status.setText("脚本案を作成しました。各場面の指示や台詞を確認してください。AI の案が足りない所は、依頼文で補っています。")
             if auto:
-                self.start_render(download_ok=download_ok)
+                self.start_render()
             else:
                 self.refresh_boards(self.status.text())
         self.run(lambda job: write_plan(brief, seconds, job.check, job.message.emit, engine=engine), finish)
@@ -1505,7 +1511,7 @@ class StoryView(QDialog):
         i = self.table.currentRow()
         if i < 0:
             return
-        if self.setup_offered(self.revise):
+        if self.setup_offered(self.revise, writer=True, after="続けて、直したい内容を聞きます。"):
             return
         story = self.snapshot()
         shot = story.shots[i]
@@ -1565,8 +1571,8 @@ class StoryView(QDialog):
         score = f"music-{key(story.mood, sum(shot.seconds for shot in shots))}.wav"
         return story.mood != "なし" and not (folder/"素材"/score).exists()
 
-    def start_render(self, single=False, download_ok=False):
-        """書き出す。single は選んでいる場面だけか、download_ok はモデルの取得に同意をもらったあとか。"""
+    def start_render(self, single=False):
+        """書き出す。single は選んでいる場面だけか。"""
         row = self.table.currentRow() if single else None
         if row == -1 or not self.sources:
             self.status.setText("先に場面を追加してください。")
@@ -1581,9 +1587,9 @@ class StoryView(QDialog):
             return
         visuals = self.render_needs_visuals(row)
         gpu = OTHER_ENGINE if visuals and self.needs_gpu() else ""
-        if self.render_needs_ai(row) and self.setup_offered(lambda: self.start_render(single), gpu=gpu):
-            return
-        if visuals and not download_ok and self.download_offered(lambda: self.start_render(single, download_ok=True)):
+        engine = list(ENGINES)[self.engine.currentIndex()] if visuals else ""
+        if self.render_needs_ai(row) and self.setup_offered(lambda: self.start_render(single), engine, gpu=gpu,
+                                                            after=MAKE_MOVIE):
             return
         if not self.save():
             return

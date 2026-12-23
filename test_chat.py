@@ -14,6 +14,18 @@ from moviemaker.cutting import Movie, Clip, source_format
 from moviemaker.motion_plan import MotionPlan
 
 
+def setUpModule():
+    """取得済みのモデルの有無を、動かす PC に任せない（無い PC では、作成の代わりに取得の窓が出る）。"""
+    for name in ("model_ready", "translator_ready", "writer_ready"):
+        ready = patch(f"moviemaker.first_setup.{name}", return_value=True)
+        ready.start()
+        unittest.addModuleCleanup(ready.stop)
+    # 最初に選ばれる生成モデルは、AI の準備の結果で変わる。ここでは、まだ無い PC に決める
+    state = patch("moviemaker.getting_started.ai_state", return_value=("", "AI の準備がまだです。"))
+    state.start()
+    unittest.addModuleCleanup(state.stop)
+
+
 class ChatTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

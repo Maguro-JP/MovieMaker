@@ -124,19 +124,24 @@ class FullCheck:
         box = getattr(self.window, "_setup_offer", None)
         if not isinstance(box, FirstSetup):
             raise CheckFailed("作成が始まらず、AI の準備の案内も出ません")
-        self.shot(box, "2-offer")
+        self.agree(box, "2-offer", "3-setup")
+        self.wait(lambda: self.window._instruction_job, 30, "準備のあとに作成を続ける動き")
+        return {"mode": box.plan.kind}
+
+    def agree(self, box, before, after):
+        """出てきた窓の大きさを見て同意し、入れ終わって窓が自分で閉じるまでを見る。"""
+        self.shot(box, before)
         if box.plan.shortage():
             raise CheckFailed("空き容量が足りません: " + box.facts.warning.text())
         box.start_button.click()
         try:
             self.wait(lambda: not box.running(), self.setup_limit, "AI の準備")
         finally:
-            self.shot(box, "3-setup")
-            (self.folder / "setup.log").write_text("\n".join(box.log), encoding="utf-8")
+            self.shot(box, after)
+            with (self.folder / "setup.log").open("a", encoding="utf-8") as log:
+                log.write("\n".join([*box.log, ""]))
         if box.outcome != "ok":
             raise CheckFailed(f"AI の準備が「{box.stopped_at}」で止まりました: {box.message.text()}")
-        self.wait(lambda: self.window._instruction_job, 30, "準備のあとに作成を続ける動き")
-        return {"mode": box.plan.kind}
 
     def make(self):
         try:
@@ -173,10 +178,14 @@ class FullCheck:
         """チャットに書いて「相談」を押し、返事が来るまでを見る。"""
         from PySide6.QtCore import QProcess
         from .chat import _LOG_HINT
+        from .first_setup import FirstSetup
         chat, talk = self.window.chat, self.window.conversation
         self.window._show_editor_tab(2)
         chat.input.setPlainText("夕焼けの海の動画に合う字幕を 1 つ考えてください。")
         chat.ask_button.click()
+        box = getattr(chat, "_setup_offer", None)
+        if isinstance(box, FirstSetup) and box.isVisible():  # 相談のモデルは、ここで初めて要る
+            self.agree(box, "7-offer", "7-setup")
         if talk.process.state() == QProcess.ProcessState.NotRunning:
             raise CheckFailed("相談が始まりません: " + talk.entries[-1]["content"])
         try:

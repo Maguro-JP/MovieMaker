@@ -94,7 +94,7 @@ def configure_worker(config, env, cache=None, *, check=lambda: None):
     if not re.search(r"[ぁ-ヿ一-鿿]", config.get("prompt", "")):
         return
     if not config.get("model_profile"):
-        if config.get("engine") in ("turbo", "drawing", "wan") and not config.get("model_path"):
+        if config.get("engine") in ("turbo", "drawing", "wan", "wan22", "vace", "vace_cpu") and not config.get("model_path"):
             _use_fetched(env, cache, check)
         return
     env["MOVIEMAKER_TRANSLATOR_LOCAL_ONLY"] = "1"
