@@ -360,11 +360,24 @@ class ModelDownloadView(QDialog):
             return False
         return store.files_present(root, self.profile.files)
 
+    def broken(self):
+        """公式の物と合わないと、開いたときに分かるファイル。"""
+        if not self.cache or not self.profile.files:
+            return ()
+        try:
+            return store.broken_files(self.profile.snapshot_root(self.cache), self.profile.files)
+        except store.ModelStoreError:
+            return ()
+
     def initial_message(self):
+        broken = self.broken()
+        if broken:
+            # 「取得し直してください」と案内されて開いた人に、取得しなくてよいと言わない。上書きはしないので、移す物を全部出す
+            return (f"公式の物と合わないファイルが {len(broken)} 点あります: {'、'.join(broken)}。\n"
+                    "このファイルを保存先のフォルダーの外へ移してから「ダウンロード」を押すと、その分を取得し直します。")
         if self.already_present():
             return (f"取得済みです（公式ファイル{self.profile.file_count}点がそろっています）。"
-                    "もう一度ダウンロードする必要はありません。"
-                    "中身が正しいかは「取得済みを確認」で照合できます。")
+                    "大きなファイルの中身が正しいかは「取得済みを確認」で照合できます。")
         partials = self.partials()
         if partials:
             # 取りかけは完成品の一覧に出ないので、あることと、続きから取れることをここで伝える
