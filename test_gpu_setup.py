@@ -1139,6 +1139,39 @@ class KeepWhatWorksTest(unittest.TestCase):
         self.assertFalse((env / "ready").exists())
         self.assertFalse(setup.kept)
 
+    def test_a_standard_part_gone_from_the_shared_python_keeps_the_environment(self):
+        """pip が使わない標準の部品だけが消えると、最後の確認で初めて分かる。環境を消しても、共有の Python は直らない。"""
+        env, fixed = self.ready_env(), []
+
+        def rule(command):
+            fixed.extend(["yes"] if "--reinstall" in command else [])
+            return not fixed and "is_available" in command and (1, "ModuleNotFoundError: No module named 'unittest'")
+        setup = self.make(rule)
+        self.assertEqual((setup.run(), setup.mode), ("ok", "gpu"))
+        self.assertTrue((env / "Lib" / "site-packages" / "torch" / "version.py").is_file())
+
+    def test_an_environment_that_does_not_start_is_not_called_usable_even_if_untouched(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: ("uv.exe venv" in command and (2, "  Caused by: dns error: (os error 11001)")) or
+                          ("import sys" in command and (103, "")))
+        with mock.patch.object(gpu_setup, "RETRY_WAITS", ()):
+            self.assertEqual(setup.run(), "venv:network")
+        self.assertFalse((env / "ready").exists())
+        self.assertFalse(setup.kept)
+
+    def test_a_broken_record_is_a_broken_part(self):
+        for content in (bytes(200_000), bytes(100), b"\xff\xfe\x80", b""):
+            with self.subTest(size=len(content)):
+                env = self.ready_env()
+                (env / "Lib" / "site-packages" / "torch-2.8.0.dist-info" / "RECORD").write_bytes(content)
+                self.assertEqual(self.make().missing_part(), "torch-2.8.0.dist-info/RECORD")
+                shutil.rmtree(env)
+
+    def test_a_broken_copy_kept_by_uv_does_not_stop_the_first_setup(self):
+        setup = self.make(lambda command: "uv.exe venv" in command and "--no-cache" not in command and
+                          (2, "error: Failed to install seed packages into virtual environment"))
+        self.assertEqual(setup.run(), "ok")
+
     # 準備済みの印
     def test_an_environment_that_was_not_touched_stays_ready(self):
         def offline(*_args):

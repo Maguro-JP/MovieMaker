@@ -625,6 +625,8 @@ class GpuSetup:
                 line("前に準備した環境が、そのまま使えるかを確かめます。")
                 if self._try([str(self._python_of(env)), "-c", CHECK if gpu else CPU_CHECK], line) != 0:
                     continue
+            elif not cancelled and self._try([str(self._python_of(env)), "-c", "import sys"], line) != 0:
+                continue  # 手を付けていなくても、共有の Python が消えたり止められたりしていると動かない
             (env / "ready").write_text("OK\n", encoding="ascii")
             self.kept = True
             line(KEPT)
@@ -720,6 +722,19 @@ class GpuSetup:
                 except Failed as error:
                     if not reused or not self._broken(error, line):
                         raise
+                    if not self.missing_part(contents=True):
+                        # 入れた部品はそろっているので、壊れているのは共有の Python のほうかもしれない。
+                        # 環境を消しても直らないので、先に Python を入れ直して、もう一度試す
+                        line("入れた部品は壊れていないので、専用の Python を入れ直します。")
+                        step(2)
+                        self._reinstall_python(line)
+                        self._venv(line)
+                        try:
+                            fill()
+                            return
+                        except Failed as again:
+                            if not self._broken(again, line):
+                                raise
                     line("前の準備の残りに、欠けたり壊れたりした部品があるので、環境を作り直します。")
                     step(2)
                     self._remove_env()
@@ -852,12 +867,22 @@ class GpuSetup:
         for record in folder.glob("*.dist-info/RECORD"):
             if self.cancelled:
                 raise Cancelled()
-            with record.open(encoding="utf-8", newline="") as rows:
-                for row in csv.reader(rows):
+            listed = False
+            try:
+                rows = list(csv.reader(record.read_text(encoding="utf-8").splitlines()))
+            except (csv.Error, UnicodeDecodeError):
+                rows = []
+            except OSError:
+                continue  # 読めないだけでは、壊れているとは言えない
+            for row in rows:
+                if len(row) == 3:
+                    listed = True
                     # 大きさの無い行（あとで作られるファイル）と、環境の外から置き換わる Scripts の物は見ない
                     if len(row) == 3 and row[2].isdigit() and not row[0].startswith((".", "/")) and ":" not in row[0]:
                         sizes[row[0]] = min(int(row[2]), sizes.get(row[0], int(row[2])))
                         hashes.setdefault(row[0], set()).add(row[1])
+            if not listed:
+                return f"{record.parent.name}/{record.name}"  # 記録そのものが壊れている（記録には、少なくとも自分の名前がある）
         base = _long(folder)
         for name, size in sizes.items():
             if self.cancelled:
@@ -904,8 +929,13 @@ class GpuSetup:
         try:
             self._venv(line)
         except Failed as error:
-            if not leftovers or _known(error.cause):
+            if _known(error.cause):
                 raise
+            if not leftovers:
+                line("取得済みの控えが壊れていることがあるので、控えを使わずに、もう一度試します。")
+                self._fresh = True
+                self._venv(line)
+                return False
             unmade = error
         if not leftovers:
             return False
