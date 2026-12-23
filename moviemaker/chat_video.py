@@ -92,6 +92,17 @@ def require_picture(prompt, engine, marked=False):
         raise ValueError(NO_PICTURE_NOTICE)
 
 
+def require_startable(text, engine, fps):
+    """資料絵から作る生成モデルに送った文を、作成と同じ順（秒数、fps、絵の内容）と言葉で断る。断る所が無ければ何もしない。
+
+    資料絵を選んでもらう前に呼ぶ。選んだあとで断ると、選んだ手間が無駄になる。"""
+    if engine not in ("wan22", "vace", "ltx"):
+        return
+    prompt = video_prompt(text, 10 if engine == "ltx" else 5)[1]
+    output_fps(text, fps)
+    require_picture(prompt, engine)
+
+
 def shrink_notice(req):
     """LTX-Video の上限に合わせて資料絵を縮める依頼なら、利用者に知らせる 1 行を返す。"""
     if req.engine != "ltx":

@@ -1561,6 +1561,8 @@ class Editor(QMainWindow):
             content = without_generate_mark(raw, mode)
             if not self.artwork and (content != raw or change_only):
                 # 「生成: 」は、この生成モデルで新しく作ると決めて送る印。編集画面の「生成: 」と同じに、ここで絵を選んでもらう。
+                from .chat_video import require_startable
+                require_startable(content, mode, self._video_fps())
                 self.choose_art()
                 if not self.artwork:
                     raise ValueError("資料絵を選んでから送信してください。")
