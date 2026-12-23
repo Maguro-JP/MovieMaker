@@ -679,5 +679,90 @@ class EmptyTextTest(Case):
                 self.assertEqual("例文" in editor.statusBar().currentMessage(), editor.start_examples[0].isVisible())
 
 
+class PictureModelTest(Case):
+    """資料絵が要る生成モデルを選んだまま開き直した人の、チャットの文だけの頼み。"""
+
+    def refused(self, key="vace"):
+        editor = self.editor()
+        editor._settings.setValue("video/nativeSelected", key)
+        self.shut(editor)
+        editor = self.editor()
+        editor._show_editor_tab(2)
+        editor.chat.input.setPlainText(TEXT)
+        editor.chat.send()
+        self.settle()
+        return editor
+
+    def test_the_refusal_tells_why_and_one_press_makes_it_from_the_text(self):
+        for key, name in (("vace", "Wan VACE"), ("portrait", "立ち絵の待機"), ("wan22", "Wan 2.2")):
+            with self.subTest(key):
+                self.job.reset_mock()
+                editor = self.refused(key)
+                self.job.assert_not_called()
+                told = editor.conversation.entries[-1]["content"]
+                for words in ("作成していません", name, "資料絵が要り", "「＋ 資料絵を選ぶ」", "「文章だけで作る」", "AI 作画"):
+                    self.assertIn(words, told)
+                self.assertTrue(editor.text_button.isVisible())
+                editor.text_button.click()
+                self.job.assert_called_once()
+                self.assertEqual((self.job.call_args.args[0].engine, self.job.call_args.args[0].prompt), ("turbo", TEXT))
+                self.assertEqual(editor.video_mode.currentData(), "turbo")
+                self.assertEqual(editor.chat.input.toPlainText(), "")
+                self.assertFalse(editor.text_button.isVisible())
+                self.assertEqual(editor._settings.value("video/nativeSelected"), key)  # 選んであった物は、消さない
+                self.shut(editor)
+
+    def test_the_button_goes_away_when_it_no_longer_fits(self):
+        picture = self.root / "a.png"
+        image = QImage(64, 64, QImage.Format.Format_RGB32)
+        image.fill(QColor("red"))
+        image.save(str(picture))
+
+        def pick(editor):
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(picture), "")):
+                editor.choose_art()
+
+        def change(editor):
+            editor.video_mode.setCurrentIndex(editor.video_mode.findData("turbo"))
+        for act in (pick, change, lambda editor: editor.chat_command("停止")):
+            editor = self.refused()
+            self.assertTrue(editor.text_button.isVisible())
+            act(editor)
+            self.assertFalse(editor.text_button.isVisible())
+            self.shut(editor)
+
+
+class PlaybackClosedTest(Case):
+    def test_closing_the_playback_tells_where_the_movie_is(self):
+        editor = self.editor()
+        editor._history_records = [{"path": str(self.root / "a.mp4"), "prompt": TEXT}]
+        with patch.object(desktop, "Playback"):
+            editor._show_playback(str(self.root / "a.mp4"), temporary=False)
+            editor._clear_preview()
+        self.assertIn("「作成履歴」の「再生」", editor.statusBar().currentMessage())
+
+
+class WaitTest(Case):
+    """作っている間、止まって見えないこと。"""
+
+    def test_time_goes_on_and_the_old_picture_is_not_taken_for_the_new_one(self):
+        editor = self.editor()
+        editor._created_preview = desktop.QPixmap(64, 36)
+        editor.select(-1)
+        editor.chat.input.setPlainText(TEXT)
+        editor.chat.send()
+        self.settle()
+        self.assertTrue(editor.work_clock.isVisible())
+        self.assertIn("0 分 0 秒", editor.work_clock.text())
+        editor._work_began -= 65
+        editor._tell_time()
+        self.assertIn("1 分 5 秒", editor.work_clock.text())
+        self.assertIn("前に作成した動画", editor.metadata.text())
+        with patch.object(editor, "export_error"):
+            self.finish(editor, error="失敗しました")
+        self.assertFalse(editor.work_clock.isVisible())
+        self.assertEqual(editor.metadata.text(), "作成した動画のサムネイル")
+
+
 if __name__ == "__main__":
     unittest.main()

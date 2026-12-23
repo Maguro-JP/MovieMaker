@@ -587,6 +587,35 @@ class ShownBeforeTest(Case):
             self.assertNotIn(wrong, words.replace("100 MB", ""))
 
 
+class HintTest(Case):
+    """「指示」タブの説明の、取得の大きさ。"""
+
+    def hint(self, engine):
+        editor = self.editor()
+        form = editor.instructions
+        form.engine.setCurrentIndex(form.engine.findData("simple"))
+        form.engine.setCurrentIndex(form.engine.findData(engine))
+        return form.explanation.text()
+
+    def test_the_hint_tells_the_whole_the_rest_or_nothing_to_fetch(self):
+        self.pc(gpu=False)
+        self.pin(patch.object(getting_started, "ai_state", return_value=("cpu", "")))
+        self.assertIn("初回は約 3 GB を取得します", self.hint("turbo"))
+        self.small()
+        root = turbo_model_store.snapshot_root()
+        for item in turbo_model_store._FILES[1:]:
+            (root / item.path).parent.mkdir(parents=True, exist_ok=True)
+            (root / item.path).write_bytes(b"turbo")
+        text = self.hint("turbo")
+        self.assertNotIn("初回は", text)
+        self.assertIn("途中まで取得済みで、残りは約", text)
+        first = turbo_model_store._FILES[0]
+        (root / first.path).parent.mkdir(parents=True, exist_ok=True)
+        (root / first.path).write_bytes(b"turbo")
+        os.environ["MOVIEMAKER_TRANSLATOR"] = str(root)
+        self.assertIn("モデルは取得済みです", self.hint("turbo"))
+
+
 class StoppedTest(Case):
     """途中で止まったとき。どの段かと、次に押す物を 1 つだけ示し、済んだ段はやり直さない。"""
 
@@ -607,6 +636,50 @@ class StoppedTest(Case):
         dialog.start_button.click()
         self.until(lambda: self.job.called)
         self.assertEqual(len(self.runner.calls), done)  # 済んだ AI の準備は、やり直さない
+
+    def test_a_stopped_download_tells_and_counts_only_the_rest(self):
+        """途中まで取得して止まったら、残りの大きさを出し、続きの残り時間も、残りの分から数える。"""
+        self.pc(gpu=False)
+        self.small()
+        opened, last = turbo_model_store._open, turbo_model_store._FILES[-1].path
+
+        def cut(artifact, start=0):
+            if artifact.path == last and "turbo" in self.broken:
+                raise TimeoutError()
+            return io.BytesIO(b"turbo"[start:])
+        self.pin(patch.object(turbo_model_store, "_open", cut))
+        self.pin(patch.object(video_model_store, "format_size", lambda size: f"{size} B"))
+        self.broken.add("turbo")
+        dialog = first_setup.FirstSetup(None, first_setup.Plan("turbo", japanese=False))
+        self.addCleanup(dialog.deleteLater)
+        dialog.start_button.click()
+        self.until(lambda: dialog.start_button.text() == first_setup.RESUME)
+        self.assertIn("残り 5 バイト", dialog.table.rows[-1][2].text())
+        self.assertEqual(dialog.plan.items[-1].size, 5)
+        self.broken.clear()
+        self.pin(patch.object(turbo_model_store, "_open", opened))
+        dialog.start_button.click()
+        self.until(lambda: dialog.outcome == "ok")
+        self.assertEqual(dialog._start_bytes, 5 * (len(turbo_model_store._FILES) - 1))
+
+    def test_a_slow_download_keeps_moving_on_the_screen(self):
+        """1% 進むまでに何分もかかる回線でも、取得した量とかかった時間が進む。"""
+        self.pc(gpu=False)
+        dialog = first_setup.FirstSetup(None, first_setup.Plan("wan", japanese=False))
+        self.addCleanup(dialog.deleteLater)
+        item = dialog._current = dialog.plan.items[-1]
+        dialog._began, dialog._note, dialog._step = time.monotonic(), "", ""
+        dialog._seen, dialog._start_bytes = {}, None
+        dialog._cancelled = False
+        path = max(item.profile.files, key=lambda f: f.size).path
+        shown = []
+        for done in (20_000_000, 40_000_000):
+            dialog._on_bytes(path, done, 0)
+            shown.append(dialog.table.rows[-1][2].text())
+        self.assertNotEqual(*shown)
+        dialog._began -= 65
+        dialog._tell_progress()
+        self.assertIn("1 分 5 秒", dialog.message.text())
 
     def test_failed_setup_names_the_step_and_keeps_the_text(self):
         self.pc(gpu=False, fail="torch==")

@@ -117,6 +117,19 @@ class TestModelDownload(unittest.TestCase):
         self.assertIn("取得はボタンを押したときだけ始まります。", text)
         self.net.assert_not_called()
 
+    def test_a_partly_fetched_model_shows_only_the_rest_as_the_amount_to_fetch(self):
+        path, data = list(self.payload.items())[1]
+        done = store.snapshot_root(self.root) / path
+        done.parent.mkdir(parents=True, exist_ok=True)
+        done.write_bytes(data)
+        self.leave_partial(0, 5)
+        from PySide6.QtWidgets import QLabel
+        words = [label.text() for label in self.reopen().findChildren(QLabel)]
+        left = sum(map(len, self.payload.values())) - len(data) - 5
+        self.assertTrue(any(f"これから取得する量: 約{store.format_size(left)}" in text or
+                            f"これから取得する量: {left:,} バイト" in text for text in words), words)
+        self.assertFalse(any("最大" in text for text in words), words)
+
     def test_large_partial_is_shown_in_the_same_unit_as_the_model(self):
         with patch.object(store, "partial_files", return_value=(("split_files/vae/test-0.safetensors.part", 4_194_304_000),)):
             self.assertIn("約4.2 GB", self.reopen().message.text())

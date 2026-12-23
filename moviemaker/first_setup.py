@@ -109,14 +109,21 @@ def total(profile):
 
 
 def _model_item(name, profile):
-    left = total(profile)
-    try:
-        root = profile.snapshot_root(hub_folder())
-        left -= sum(item.size for item in profile.files if store.files_present(root, (item,)))
-        left -= sum(size for _, size in store.partial_files(root, profile.files))
-    except (OSError, store.ModelStoreError):
-        pass  # 置き場を読めないときは、全部を取得する物として、大きさを見せる
-    return Item(name, max(0, left), max(0, left), hub_folder(), profile)
+    left = model_download_view.remaining(profile, hub_folder())
+    return Item(name, left, left, hub_folder(), profile)
+
+
+def fetch_note(engine):
+    """その生成モデル（日本語の翻訳モデルを含む）を途中まで、または全部取得してあるときの文。まだ何も無ければ空。"""
+    left = whole = 0
+    for ready, profile in ((model_ready(engine), getattr(model_download_view, MODELS[engine])),
+                           (translator_ready(), model_download_view.translator_profile)):
+        profile = profile()
+        whole += total(profile)
+        left += 0 if ready else model_download_view.remaining(profile, hub_folder())
+    if not left:
+        return "モデルは取得済みです。"
+    return f"途中まで取得済みで、残りは約 {store.format_size(left)} です。" if left < whole else ""
 
 
 def _ai_item(kind):
@@ -566,6 +573,7 @@ class FirstSetup(QDialog):
         self._seen[path] = done
         profile, item = self._current.profile, self._current
         if self._start_bytes is None:
+            self._shown = ""
             self._start_bytes, self._began = total(profile) - item.size, time.monotonic()
             self._ready = {f.path: f.size for f in profile.files
                            if store.files_present(profile.snapshot_root(hub_folder()), (f,))}
@@ -576,7 +584,11 @@ class FirstSetup(QDialog):
         if self.bar.maximum() != 100 or self.bar.value() != percent:
             self.bar.setRange(0, 100)
             self.bar.setValue(percent)
-            self._detail(f"{store.format_size(have)} / {store.format_size(whole)}")
+        # 大きいモデルの 1% は数百 MB ある。棒が動かない間も、取得した量は MB の単位で進める
+        text = f"{have / 1e6:,.0f} MB / {store.format_size(whole)}" if whole >= 1e9 else f"{store.format_size(have)} / {store.format_size(whole)}"
+        if text != self._shown:
+            self._shown = text
+            self._detail(text)
 
     def _detail(self, text):
         self.table.rows[self.plan.items.index(self._current)][2].setText(text)
@@ -594,8 +606,8 @@ class FirstSetup(QDialog):
             elif spent > 10 and moved > 0:
                 rest = max(1, round(left / (moved / spent) / 60))
                 lines.append(f"この段の残り時間の目安　{rest} 分" if rest < 60 else f"この段の残り時間の目安　{rest // 60} 時間 {rest % 60} 分")
-        else:
-            lines.append(f"この段を始めてから　{int(spent // 60)} 分 {int(spent % 60)} 秒")
+        # 通信が遅い間も、止まって見えないように、いつも出す
+        lines.append(f"この段を始めてから　{int(spent // 60)} 分 {int(spent % 60)} 秒")
         if self._note:
             lines.append(self._note)
         before = self.message.text().count("\n")
@@ -657,6 +669,11 @@ class FirstSetup(QDialog):
             mark, _, detail = self.table.rows[self.plan.items.index(item)]
             mark.setText("×")
             detail.setText("止まりました")
+            if item.profile:
+                # 続きは残りだけを取得する。大きさと、続きの残り時間を、いま残っている分に合わせる
+                item.size = item.space = model_download_view.remaining(item.profile, hub_folder())
+                if item.size:
+                    detail.setText(f"止まりました（残り {store.partial_size_text(item.size)}）")
         self.heading.setText(f"「{item.name}」で止まりました")
         self.lead.setText(f"「{RESUME}」を押すと、済んだ段はやり直さずに、続きから進みます。")
         self.message.setText(reason)

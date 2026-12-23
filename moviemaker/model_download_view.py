@@ -211,6 +211,19 @@ def _partials(profile, cache):
         return ()
 
 
+def remaining(profile, cache):
+    """これから取得する量。そろったファイルと、続きに使える取りかけの分を引く。"""
+    left = sum(item.size for item in profile.files)
+    if not cache:
+        return left
+    try:
+        root = profile.snapshot_root(cache)
+        left -= sum(item.size for item in profile.files if store.files_present(root, (item,)))
+    except (OSError, store.ModelStoreError):
+        return left  # 置き場を読めないときは、全部を取得する物として、大きさを見せる
+    return max(0, left - sum(size for _, size in _partials(profile, cache)))
+
+
 class Transfer(QThread):
     # どちらも、ファイルは保存先から見た場所（フォルダーを含む）で渡す。一覧には、フォルダーだけが違う同じ名前のファイルがある
     progress = Signal(str, object, object)
@@ -284,7 +297,7 @@ class ModelDownloadView(QDialog):
         description = QLabel(self.profile.description)
         description.setWordWrap(True)
         layout.addWidget(description)
-        info = QLabel(f"公式ファイル{self.profile.file_count}点・最大{store.format_size(self.profile.total_bytes)}\n"
+        info = QLabel(f"公式ファイル{self.profile.file_count}点・{self.amount()}\n"
                       f"保存先: {self.profile.snapshot_root(self.cache) if self.cache else '共有フォルダーが未設定'}")
         info.setTextFormat(Qt.TextFormat.PlainText)
         info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -324,6 +337,14 @@ class ModelDownloadView(QDialog):
             buttons.addWidget(button)
         layout.addLayout(buttons)
         self.refresh_buttons()
+
+    def amount(self):
+        """取得する量。途中まで取得してあるときは、全部ではなく、残りの量を先に出す。"""
+        whole = store.format_size(self.profile.total_bytes)
+        left = remaining(self.profile, self.cache)
+        if not left or left == sum(item.size for item in self.profile.files):
+            return f"最大{whole}"  # そろっているときは、下の文が取得済みと伝える
+        return f"これから取得する量: {store.partial_size_text(left)}（全部で{whole}、途中まで取得済み）"
 
     def already_present(self):
         """全ファイルがそろっているか（容量だけを見る。中身の照合はしない）。"""
