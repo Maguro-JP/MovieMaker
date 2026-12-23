@@ -125,6 +125,17 @@ def shrink_notice(req):
 _WIDE = {"wan22": ((832,480),(480,832)), "vace": ((768,432),(432,768))}
 
 
+def closest_size(width, height, engine):
+    """縦横比がいちばん近い寸法を選び、足す帯と切り落とす端を少なくする。
+
+    比の差ではなく、比どうしの割合で比べる。差で比べると、縦長（比が 1 より小さい）の違いが小さく見え、
+    縦と横を入れ替えた絵に、入れ替えた寸法が選ばれない。"""
+    def kept(size):
+        across, down = size[0] * height, size[1] * width
+        return min(across, down) / max(across, down)
+    return max(((512,768),(768,512),(640,640),*_WIDE[engine]), key=kept)
+
+
 def video_size(reference, engine):
     """資料絵から、生成モデル engine で作る動画の寸法を選ぶ。
 
@@ -136,8 +147,7 @@ def video_size(reference, engine):
     if engine == "ltx":
         from .ltx_input import reference_size
         return reference_size(image.width(), image.height())
-    # 縦横比がいちばん近い寸法にして、足す帯と切り落とす端を少なくする。
-    return min(((512,768),(768,512),(640,640),*_WIDE[engine]),key=lambda s:abs(s[0]/s[1]-image.width()/image.height()))
+    return closest_size(image.width(), image.height(), engine)
 
 
 def require_reference(reference):

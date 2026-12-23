@@ -43,6 +43,8 @@ class LtxInputTest(unittest.TestCase):
             # 上限を超える絵でも、ほかのモデルの寸法の決め方は変わらない。
             Image.new("RGB",(900,1100)).save(p)
             self.assertEqual(request(p,"1秒","out.mp4",engine="ltx").size,(544,640))
+            self.assertEqual(request(p,"1秒","out.mp4",engine="wan22").size,(640,640))
+            Image.new("RGB",(900,1200)).save(p)
             self.assertEqual(request(p,"1秒","out.mp4",engine="wan22").size,(512,768))
 
     def test_worker_shrinks_oversize_without_distortion_or_crop(self):
@@ -265,3 +267,18 @@ class LtxInputTest(unittest.TestCase):
                     p.write_bytes(b"not an image")
                     with self.assertRaisesRegex(ValueError,"^資料絵を読めません。$"):
                         request(p,"手を振る","out.mp4",engine="wan22")
+
+    def test_turned_reference_picks_the_turned_size(self):
+        # 縦と横を入れ替えた絵には、縦と横を入れ替えた寸法を選び、帯と切り落としがいちばん少ない物にする。
+        from moviemaker.chat_video import closest_size, _WIDE
+        def lost(size,w,h):
+            across,down=size[0]*h,size[1]*w
+            return 1-min(across,down)/max(across,down)
+        for engine in _WIDE:
+            self.assertEqual((closest_size(1220,1000,engine),closest_size(1000,1220,engine)),((640,640),(640,640)))
+            every=((512,768),(768,512),(640,640),*_WIDE[engine])
+            for w in range(100,2100,37):
+                for h in range(100,2100,41):
+                    size=closest_size(w,h,engine)
+                    self.assertEqual(closest_size(h,w,engine),size[::-1],(engine,w,h))
+                    self.assertEqual(lost(size,w,h),min(lost(s,w,h) for s in every),(engine,w,h))
