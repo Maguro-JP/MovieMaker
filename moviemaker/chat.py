@@ -197,6 +197,17 @@ class Chat(QWidget):
         self._at_end = True
         self.ask_button.setText("相談を停止" if self.session.process.state()!=QProcess.NotRunning else "相談")
 
+    def show_reply_start(self):
+        """いちばん新しい返事が欄に収まらないときは、終わりではなく、初めの行から見せる。断った理由を隠さないため。"""
+        block, bar = self.log.document().lastBlock(), self.log.verticalScrollBar()
+        lines = block.layout()
+        if lines.lineCount() < 2:
+            return
+        top = int(self.log.document().documentLayout().blockBoundingRect(block).top() + lines.lineAt(1).y())  # 名前の行の次
+        if top < bar.value():
+            self._at_end = False
+            bar.setValue(top)
+
     def consult(self):
         if self.session.process.state()!=QProcess.NotRunning:
             self.session.stopped = True

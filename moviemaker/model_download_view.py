@@ -297,8 +297,8 @@ class ModelDownloadView(QDialog):
         description = QLabel(self.profile.description)
         description.setWordWrap(True)
         layout.addWidget(description)
-        info = QLabel(f"公式ファイル{self.profile.file_count}点・{self.amount()}\n"
-                      f"保存先: {self.profile.snapshot_root(self.cache) if self.cache else '共有フォルダーが未設定'}")
+        info = self.info = QLabel()
+        self.show_amount()
         info.setTextFormat(Qt.TextFormat.PlainText)
         info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         info.setWordWrap(True)
@@ -345,6 +345,10 @@ class ModelDownloadView(QDialog):
         if not left or left == sum(item.size for item in self.profile.files):
             return f"最大{whole}"  # そろっているときは、下の文が取得済みと伝える
         return f"これから取得する量: {store.partial_size_text(left)}（全部で{whole}、途中まで取得済み）"
+
+    def show_amount(self):
+        self.info.setText(f"公式ファイル{self.profile.file_count}点・{self.amount()}\n"
+                          f"保存先: {self.profile.snapshot_root(self.cache) if self.cache else '共有フォルダーが未設定'}")
 
     def already_present(self):
         """全ファイルがそろっているか（容量だけを見る。中身の照合はしない）。"""
@@ -429,6 +433,7 @@ class ModelDownloadView(QDialog):
         files, error = self.state
         selecting, self._selecting = self._selecting and not job.cancel.is_set(), False
         self.progress.hide()
+        self.show_amount()  # 途中で止まった窓で、続きを押す前に、残りの量が分かるように
         self.close_button.setText("閉じる")
         self.close_button.setEnabled(True)
         self.refresh_buttons()

@@ -1,4 +1,5 @@
 """Native Qt interaction through real staged-file verification (tiny fixtures)."""
+from dataclasses import replace
 import hashlib
 import io
 import os
@@ -17,7 +18,7 @@ try:
     from PySide6.QtWidgets import QApplication
     from moviemaker.model_catalog import ENTRIES
     from moviemaker.model_catalog_view import ModelCatalogView
-    from moviemaker.model_download_view import ModelDownloadView
+    from moviemaker.model_download_view import ModelDownloadView, wan_profile
     from test_ltx_catalog import LtxCatalogTest  # included by the existing desktop PR suite
     from test_wan22_catalog import WanCatalogTest
 except ModuleNotFoundError as exc:
@@ -129,6 +130,25 @@ class TestModelDownload(unittest.TestCase):
         self.assertTrue(any(f"これから取得する量: 約{store.format_size(left)}" in text or
                             f"これから取得する量: {left:,} バイト" in text for text in words), words)
         self.assertFalse(any("最大" in text for text in words), words)
+
+    def test_the_amount_follows_what_was_fetched_before_it_stopped(self):
+        """取得が途中で止まった窓を閉じずに、続きを押す人にも、残りの量を伝える。"""
+        path, data = list(self.payload.items())[0]
+
+        def stop(**_kwargs):
+            done = store.snapshot_root(self.root) / path
+            done.parent.mkdir(parents=True, exist_ok=True)
+            done.write_bytes(data)
+            raise store.ModelStoreError("通信が切れました")
+        dialog = ModelDownloadView(cache=self.root, profile=replace(wan_profile(), download=stop))
+        self.addCleanup(dialog.close)
+        self.assertIn("最大", dialog.info.text())
+        dialog.consent.setChecked(True)
+        dialog.start(True)
+        while dialog.worker is not None:
+            self.app.processEvents()
+        self.assertIn("通信が切れました", dialog.message.text())
+        self.assertIn("これから取得する量: 34 バイト", dialog.info.text())
 
     def test_large_partial_is_shown_in_the_same_unit_as_the_model(self):
         with patch.object(store, "partial_files", return_value=(("split_files/vae/test-0.safetensors.part", 4_194_304_000),)):

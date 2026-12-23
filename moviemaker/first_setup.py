@@ -123,7 +123,8 @@ def fetch_note(engine):
         left += 0 if ready else model_download_view.remaining(profile, hub_folder())
     if not left:
         return "モデルは取得済みです。"
-    return f"途中まで取得済みで、残りは約 {store.format_size(left)} です。" if left < whole else ""
+    size = store.partial_size_text(left).removeprefix("約")  # 小さいファイルだけが残ったときに、0 MB と出さない
+    return f"途中まで取得済みで、残りは約 {size} です。" if left < whole else ""
 
 
 def _ai_item(kind):

@@ -526,6 +526,11 @@ class Instructions(QWidget):
                               else self.default_samples)
         self.samples.setVisible(ai or not self.reference)
         self.prompt.setPlaceholderText("例：雪山の上に緑のオーロラが揺れる" if ai else "例：夕焼けの空で赤いボールが右へ進む")
+        self.explain_engine()
+
+    def explain_engine(self):
+        """選んである作り方の説明だけを書き直す。ほかの欄の値は変えない。"""
+        engine = self.engine.currentData()
         if engine == "wan":
             from .video_model_store import format_size
             from .wan21_model_store import TOTAL_BYTES

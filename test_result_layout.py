@@ -172,7 +172,7 @@ class LowWindowTests(unittest.TestCase):
 
     def test_the_history_is_in_sight_after_every_movie(self):
         """1 本目のあとに見えていた作成履歴が、2 本目からタブの裏に回ると、できた動画が見つからない。"""
-        for size in ((1280, 800), (1366, 728), (1024, 700)):
+        for size in ((1280, 800), (1366, 728), (1280, 720), (1024, 700), (1280, 680), (1024, 680)):
             with self.subTest(size=size), patch("moviemaker.desktop.InstructionJob"), \
                     patch.object(Editor, "_show_playback"):
                 window = self.window(size)
@@ -181,6 +181,12 @@ class LowWindowTests(unittest.TestCase):
                     window.start_instruction(request, from_chat=True)
                     self.settle()
                     self.assertChatUsable(window)
+                    # 履歴を見せるために、作成の進みを見えなくしない
+                    self.assertIn(window.work_stage.text(), window.statusBar().currentMessage())
+                    if size[1] >= 700:  # これより低いと、入るかどうかが PC の文字の高さで変わる
+                        self.assertFalse(window.work_stage.visibleRegion().isEmpty(), number)
+                    if number:  # 1 本目の前は、作成履歴をまだ出していない
+                        self.assertFalse(window.history_list.visibleRegion().isEmpty(), number)
                     window._instruction_job.request = request
                     window._instruction_result = (request.destination, "", False)
                     window._preview_dialog = object()  # 再生の窓は、別の試験で確かめる
@@ -190,6 +196,8 @@ class LowWindowTests(unittest.TestCase):
                     self.assertChatUsable(window)
                     self.assertFalse(window.history_list.visibleRegion().isEmpty(), number)
                     self.assertFalse(window.history_button.visibleRegion().isEmpty(), number)
+                    log = window.chat.log
+                    self.assertGreaterEqual(log.viewport().height(), 2 * log.fontMetrics().lineSpacing())
                 window.dirty = False
                 window.close()
                 Path(self.ini).unlink(missing_ok=True)
