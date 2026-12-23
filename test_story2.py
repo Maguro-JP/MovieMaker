@@ -185,6 +185,26 @@ class FinishedMovieTest(unittest.TestCase):
             (folder/name).write_bytes(b"x")
         story.save(folder/"作品-01.story.json")
 
+    def test_edited_copy_does_not_offer_the_old_movie(self):
+        """書き出したときの写しを直接開いて変えても、変える前の動画を完成版にしない。元の内容に戻せば、また出す。"""
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            story = Story("猫", (Shot("猫が歩く"),), reference=str(folder/"猫.png"))
+            self.export(story, folder)
+            copy, script, video = folder/"作品-01.story.json", folder/"短編.story.json", folder/"作品-01.mp4"
+            self.assertEqual(finished_movie(copy, Story.load(copy)), video)
+            # 内容が同じ保存（空白だけ、資料絵の場所の書き方だけの違い）では、変えたことにしない
+            for same in (story, replace(story, brief="猫 "), replace(story, reference="猫.png")):
+                same.save(copy)
+                self.assertEqual(finished_movie(copy, Story.load(copy)), video)
+            for changed in (replace(story, style="水彩画"), replace(story, style="油絵")):
+                changed.save(copy)
+                self.assertIsNone(finished_movie(copy, Story.load(copy)))
+                self.assertIsNone(finished_movie(script, changed))
+                self.assertEqual(finished_movie(script, story), video)
+            story.save(copy)
+            self.assertEqual(finished_movie(copy, Story.load(copy)), video)
+
 
 @unittest.skipIf(StoryView is None, "PySide6 がありません")
 class ViewTest(unittest.TestCase):
@@ -600,6 +620,22 @@ class ViewTest(unittest.TestCase):
                     self.assertTrue(view.finished_is_current())
                     view.undo()
                     self.assertEqual((view.snapshot(), view.path, view.output), (made, None, None))
+
+    def test_edited_copy_is_reopened_without_the_old_movie(self):
+        """「作品-01.story.json」を開き、変えずに保存しても完成版は残り、画風を変えて保存すると残らない。"""
+        copy = self.folder/"作品-01.story.json"
+        Story("猫", (Shot("猫が歩く"),), mood="なし", voice=False).save(copy)
+        for name in ("作品-01.mp4", "作品-01.movie.json"):
+            (self.folder/name).write_bytes(b"x")
+        for style, enabled in ((None, True), ("水彩画", False)):
+            with self.subTest(style=style):
+                view = self.open_story(copy)
+                self.assertTrue(view.play.isEnabled())
+                if style:
+                    view.style.setText(style)
+                self.assertTrue(view.save())
+                view = self.open_story(copy)
+                self.assertEqual((view.play.isEnabled(), view.edit.isEnabled()), (enabled, enabled))
 
     def test_first_script_has_nothing_to_bring_back(self):
         view = self.story_window()

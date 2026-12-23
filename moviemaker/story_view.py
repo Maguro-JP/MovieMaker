@@ -1330,10 +1330,7 @@ class StoryView(QDialog):
 
     def movie_content(self, story):
         """動画に出る内容。別のフォルダーに保存しても変わらないよう、素材と資料絵の場所は絶対パスにして比べる。"""
-        def full(name):
-            return str((self.path.parent / name).resolve()) if name and self.path else name
-        return replace(content(story), reference=full(story.reference),
-                       shots=tuple(replace(shot, source=full(shot.source)) for shot in content(story).shots))
+        return content(story, self.path and self.path.parent)
 
     def finished_is_current(self):
         """完成版があり、書き出したあとに内容を変えていないか。"""

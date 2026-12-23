@@ -91,6 +91,7 @@ class Story:
     def save(self, path):
         # 項目を足すと、前の版はその脚本を開けない。完成動画は、書き出したときの写しから探す（finished_movie）
         self.validate()
+        keep_original(Path(path), self)
         data = json.dumps({"story_version": 1, **asdict(self)}, ensure_ascii=False, indent=2)
         atomic_output(path, lambda p: Path(p).write_text(data, encoding="utf8"), ".json")
 
@@ -723,18 +724,47 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     render(movie, output, progress, lambda: check() or False)
     # 中止や失敗で動画の無い json を残さないよう、動画が確定してから書く。
     movie.save(str(stem)+".movie.json")
+    original_path(Path(str(stem)+".story.json")).unlink(missing_ok=True)  # 消した動画と同じ番号の、前の控えを残さない
     story.save(str(stem)+".story.json")
     return output
 
 
-def content(story):
+def content(story, folder=None):
     """動画に出る内容だけで比べるための脚本。
 
     依頼文と台詞の前後の空白は、動画に出ないので落とす。シードは、AI で生成する場面が無ければ、動画に出ない。
+    folder を渡すと、素材と資料絵の場所を絶対パスにそろえる。同じファイルを、書き方の違いで別の物にしないため。
     """
-    return replace(story, brief=story.brief.strip(),
+    def full(name):
+        return str((Path(folder)/name).resolve()) if name and folder else name
+    return replace(story, brief=story.brief.strip(), reference=full(story.reference),
                    seed=story.seed if any(not shot.source for shot in story.shots) else 0,
-                   shots=tuple(replace(shot, words=shot.words.strip()) for shot in story.shots))
+                   shots=tuple(replace(shot, words=shot.words.strip(), source=full(shot.source)) for shot in story.shots))
+
+
+def has_movie(video):
+    """編集用の .movie.json と揃っている完成動画か。"""
+    return video.is_file() and video.with_suffix(".movie.json").is_file()
+
+
+def original_path(copy):
+    """書き出したときの写し（作品-NN.story.json）を直接開いて変えたときに、元の内容を取っておく場所。"""
+    return copy.parent/"素材"/copy.name
+
+
+def keep_original(path, story):
+    """動画のある写しを違う内容で上書きする前に、元の内容を控える。動画が何から作られたかを、あとで確かめるため。"""
+    original = original_path(path)
+    if (not re.fullmatch(r"作品-\d+\.story\.json", path.name) or original.exists()
+            or not has_movie(path.with_suffix("").with_suffix(".mp4"))):
+        return
+    try:
+        before = Story.load(path)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return  # 読めない写しからは、元の内容が分からない
+    if content(before, path.parent) != content(story, path.parent):
+        original.parent.mkdir(exist_ok=True)
+        before.save(original)
 
 
 def finished_movie(path, story):
@@ -743,20 +773,22 @@ def finished_movie(path, story):
     書き出したあとに直した脚本には、直す前の内容の動画を完成版として出さない。
     """
     path = Path(path)
-    def ready(video):
-        return video.is_file() and video.with_suffix(".movie.json").is_file()
+    def same(copy):
+        original = original_path(copy)
+        try:
+            before = Story.load(original if original.is_file() else copy)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            return False  # 読めない写しは、この脚本の動画とは言えない
+        return content(before, path.parent) == content(story, path.parent)
     video = path.with_suffix("").with_suffix(".mp4")
-    if ready(video):
+    if has_movie(video) and (not original_path(path).is_file() or same(path)):
         return video
     # 書き出したときの写し（作品-NN.story.json）が、今の脚本と同じ内容の動画を探す。
     found = []
     for copy in path.parent.glob("作品-*.story.json"):
         video = copy.with_suffix("").with_suffix(".mp4")
-        try:
-            if ready(video) and content(Story.load(copy)) == content(story):
-                found.append((video.stat().st_mtime_ns, video.name, video))
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
-            continue  # 読めない写しは、この脚本の動画とは言えない
+        if has_movie(video) and same(copy):
+            found.append((video.stat().st_mtime_ns, video.name, video))
     return max(found)[2] if found else None
 
 
