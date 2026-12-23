@@ -473,10 +473,22 @@ class Studio(QDialog):
         if isinstance(self.focusWidget(), ChosenWheel):
             self.tabs.tabBar().setFocus()
 
+    def place_chat(self, panel):
+        """制作チャットを、設定の並びのタブにする。別の窓にすると、編集画面に重なって、動画も操作も隠れる。"""
+        page = QScrollArea()
+        page.setWidgetResizable(True)
+        page.setWidget(panel)
+        self.tabs.addTab(page, "チャット")
+        if self.isVisible():
+            self.fit_names()
+        return page
+
     def open_chat(self, command="", note=""):
         """Open the chat and run the command that opened this screen. The note is added after its reply."""
         from .chat import popup,studio_context,studio_command
-        popup(self,lambda raw:studio_command(self,raw),lambda:studio_context(self))
+        popup(self,lambda raw:studio_command(self,raw),lambda:studio_context(self),place=self.place_chat)
+        self.tabs.setCurrentWidget(self.chat_window)
+        self.chat_panel.input.setFocus()
         if command:
             try:
                 result = studio_command(self,command)

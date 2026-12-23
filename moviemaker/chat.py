@@ -111,19 +111,24 @@ def chat_failure_message(stderr):
     return "相談を実行できませんでした。" + _LOG_HINT
 
 
-def popup(owner, handler, context):
+def popup(owner, handler, context, place=None):
+    """owner の制作チャットを出す。place は、チャットを別の窓にせずに owner の中へ置く関数で、置いた部品を返す。"""
     if not hasattr(owner,"chat_window"):
-        win = owner.chat_window = QDialog(owner)
-        win.setWindowTitle("制作チャット")
-        win.resize(435,550)
         session = getattr(owner.parent(),"conversation",None)
         if session is None:
             from PySide6.QtCore import QSettings
             session = Conversation(getattr(owner,"settings",QSettings("Maguro-JP","MovieMaker")))
         owner.chat_panel = Chat(session,handler,context)
-        QVBoxLayout(win).addWidget(owner.chat_panel)
-    owner.chat_window.show()
-    owner.chat_window.raise_()
+        if place:
+            owner.chat_window = place(owner.chat_panel)
+        else:
+            win = owner.chat_window = QDialog(owner)
+            win.setWindowTitle("制作チャット")
+            win.resize(435,550)
+            QVBoxLayout(win).addWidget(owner.chat_panel)
+    if owner.chat_window.isWindow():
+        owner.chat_window.show()
+        owner.chat_window.raise_()
     owner.chat_panel.refresh()
     owner.chat_panel.input.setFocus()
 
@@ -320,6 +325,36 @@ def propose(studio,original,row,answer):
 UNREAD_EDIT = "この指示は読み取れませんでした。例：冒頭1秒カット、少し明るく、字幕「こんにちは」、書き出し"
 
 
+NO_HISTORY = "対象の履歴がありません。"
+
+
+def can_read():
+    """読み取れない編集の頼みを、何も入れずに、いますぐ AI に読ませられるか。"""
+    from . import getting_started
+    from .first_setup import Plan
+    return not getting_started.needs_setup() and not Plan(writer=True).items
+
+
+def unreadable(s, raw):
+    """編集画面 s を開く前に、頼み raw を試しに読む。AI に聞かないと読めないときは True を返す。
+
+    値の範囲や、戻す履歴が無いことなど、AI に聞いても変わらない断りは、その文の ValueError を出す。s の動画は変えず、窓も出さない。"""
+    from types import SimpleNamespace
+    def skip(*_args,**_options):
+        return ""
+    trial = SimpleNamespace(job=None,movie=s.movie,timeline=s.timeline,current=s.current,undo_stack=[],redo_stack=[],
+                            **dict.fromkeys(("commit","history","choose","export","motion","duplicate_clip","copy_clip",
+                                             "paste_clip","generate_from_chat"),skip))
+    try:
+        if studio_command(trial,raw) == NO_HISTORY:
+            raise ValueError(NO_HISTORY)
+        return False
+    except ValueError as exc:
+        if str(exc).startswith("変更できませんでした"):
+            return True
+        raise
+
+
 def stop_consulting(s):
     """編集画面 s の変更を考えている相談を止める。止めたら True。動画を変えない相談（「相談」ボタン）は止めない。"""
     session = getattr(getattr(s,"chat_panel",None),"session",None)
@@ -374,14 +409,14 @@ def studio_command(s, raw):
         if t.startswith("やり"):
             a,b = b,a
         if not a:
-            return "対象の履歴がありません。"
+            return NO_HISTORY
         s.history(a,b)
         return studio_context(s)
     # 「今のやめて」「さっきのを取り消して」は、「元に戻す」と同じに、直前の変更を 1 段戻す。
     # クリップを全部消したあとでも戻せるよう、動画があるかを見る前に読む。
     if takes_back(t):
         if not s.undo_stack:
-            return "対象の履歴がありません。"
+            return NO_HISTORY
         s.history(s.undo_stack,s.redo_stack)
         # 今の状態の行には音量や字幕が出ないので、戻したことと、戻しすぎたときの直し方を、先に書く。
         return "直前の変更を 1 つ元に戻しました。戻しすぎたときは「やり直す」と送ってください。\n"+studio_context(s)
