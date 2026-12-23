@@ -608,7 +608,7 @@ REFINE_STEP = 250  # 描き足しで戻すノイズの段（0〜999）。小さ�
 
 
 def turbo_refined_size(size, draft=False):
-    """GPU で描き足したあとの寸法。描き足さないとき（下書き、小さい出力）は turbo_size と同じ。画面の表示にも使う。"""
+    """描き足し（GPU）か超解像（CPU）のあとの寸法。どちらもしないとき（下書き、小さい出力）は turbo_size と同じ。画面の表示にも使う。"""
     if draft or max(size) <= 512:
         return turbo_size(size, draft)
     scale = min(1, REFINE_LONG / max(size), math.sqrt(REFINE_AREA / (size[0] * size[1])))
@@ -644,8 +644,34 @@ def turbo_refine(pipe, embed, image, size, noise):
     return keep_colors(pipe.image_processor.postprocess(decoded)[0].convert("RGB"), enlarged)
 
 
+SHARPEN_UNAVAILABLE = ("超解像モデル（約 5 MB）を使えないため、{}×{} の絵をそのまま拡大して作ります。細部は少しぼやけます。"
+                       "インターネットにつながる所で作り直すと、輪郭がはっきり出ます。")
+
+
+def plain_enlarge(image, size):
+    from PIL import Image
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
+def turbo_enlarger(small):
+    """描き足せないときに、小さい絵の輪郭を保って拡大する関数。モデルを用意できなければ、知らせて None を返す。"""
+    try:
+        from portrait import enlarger
+    except ImportError:
+        from moviemaker.portrait import enlarger
+    stage("SD-Turbo", "超解像モデル（約 5 MB）を準備しています")
+    try:
+        return enlarger("general", min(4, os.cpu_count() or 4))
+    except Exception:
+        # 拡大の仕上がりだけの違いなので、作成は止めない。
+        stage("AI作画", SHARPEN_UNAVAILABLE.format(*small))
+        return None
+
+
 def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
-    """refine は描き足しをするかどうか。None なら GPU のときだけする（CPU では 1 枚の時間が5 倍以上になるため）。"""
+    """refine は描き足しをするかどうか。None なら GPU のときだけする（CPU では 1 枚の時間が5 倍以上になるため）。
+
+    描き足さないときは、軽い超解像モデルで同じ寸法まで拡大する。"""
     import torch
     pipe, device, dtype = turbo_model()
     width, height = turbo_size(size, draft)
@@ -654,6 +680,7 @@ def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
     if refine:
         detail = torch.randn((1, pipe.unet.config.in_channels, large[1] // 8, large[0] // 8),
                              generator=torch.Generator(device=device).manual_seed(seed + 2), device=device, dtype=dtype)
+    enlarge = None if refine or large == (width, height) else turbo_enlarger((width, height))
     generator = torch.Generator(device=device).manual_seed(seed)
     shape = (1, pipe.unet.config.in_channels, height // 8, width // 8)
     # Reuse the composition while varying the noise field smoothly in time.
@@ -678,6 +705,17 @@ def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
                     refine = False
                     torch.cuda.empty_cache()
                     stage("AI作画", f"GPU のメモリーが足りないなどの理由で描き足せないため、{width}×{height} の絵を拡大して作ります。")
+                    enlarge = turbo_enlarger((width, height))
+            if enlarge:
+                try:
+                    image = enlarge(image, large)
+                except Exception:
+                    stage("AI作画", SHARPEN_UNAVAILABLE.format(width, height))
+                    enlarge = None
+                    if index:
+                        # 途中で使えなくなっても作成を止めず、大きさの違う絵も混ぜない。
+                        enlarge = plain_enlarge
+                        image = enlarge(image, large)
             yield image
 
 

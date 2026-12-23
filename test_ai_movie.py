@@ -72,13 +72,14 @@ class GenerationOptionsTest(unittest.TestCase):
         self.assertEqual(fixed.getpixel((40, 144)), (200, 60, 40))
         self.assertLess(fixed.getpixel((256, 144))[0], 60)
 
-    def _frames(self, device, refined, **options):
+    def _frames(self, device, refined, enlarge=None, **options):
         """作画（"small"）と描き足し（refined の結果）を差し替えて、出てくる絵と知らせを返す。"""
         from moviemaker import generate_ai
         pipe, notes = MagicMock(), []
         pipe.return_value.images = ["small"]
         with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage", side_effect=lambda *a: notes.append(a[1])),
               patch.object(generate_ai, "turbo_model", return_value=(pipe, device, None)),
+              patch.object(generate_ai, "turbo_enlarger", return_value=enlarge) as self.enlarger,
               patch.object(generate_ai, "turbo_refine", side_effect=refined) as refine):
             frames = list(generate_ai.turbo_frames("sea", [1280, 720], 3, 41, .55, **options))
         return frames, notes, refine
@@ -97,6 +98,44 @@ class GenerationOptionsTest(unittest.TestCase):
             frames, notes, refine = self._frames("cuda", [error])
             self.assertEqual((frames, refine.call_count), (["small"] * 3, 1))
             self.assertEqual(len([note for note in notes if "描き足せない" in note]), 1)
+
+    def test_without_a_gpu_every_frame_is_enlarged_by_the_sharp_model(self):
+        sharp = lambda image, size: (image, size)
+        frames, _, refine = self._frames("cpu", [], sharp)
+        self.assertEqual((frames, refine.call_count), ([("small", (1024, 576))] * 3, 0))
+        # GPU のメモリーが足りず描き足せないときも、ただの拡大に戻さない。
+        frames, _, _ = self._frames("cuda", [type("OutOfMemoryError", (RuntimeError,), {})("CUDA out of memory")], sharp)
+        self.assertEqual(frames, [("small", (1024, 576))] * 3)
+        # 下書きは速さを優先し、GPU で描き足せたときは要らないので、モデルを取りに行かない。
+        for device, options in (("cpu", {"draft": True}), ("cuda", {})):
+            self._frames(device, ["large"] * 3, sharp, **options)
+            self.enlarger.assert_not_called()
+
+    def test_a_broken_enlarger_does_not_stop_the_movie(self):
+        frames, notes, _ = self._frames("cpu", [], MagicMock(side_effect=RuntimeError("壊れた")))
+        self.assertEqual(frames, ["small"] * 3)
+        self.assertEqual(len([note for note in notes if "超解像モデル" in note]), 1)
+
+    def test_an_enlarger_that_breaks_midway_keeps_one_size(self):
+        small = MagicMock()
+        small.resize.side_effect = lambda size, _: ("plain", size)
+        calls = [("sharp", (1024, 576)), RuntimeError("メモリー不足")]
+        from moviemaker import generate_ai
+        pipe = MagicMock()
+        pipe.return_value.images = [small]
+        with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage"),
+              patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None)),
+              patch.object(generate_ai, "turbo_enlarger", return_value=MagicMock(side_effect=calls))):
+            frames = list(generate_ai.turbo_frames("sea", [1280, 720], 3, 41, .55))
+        self.assertEqual(frames, [("sharp", (1024, 576)), ("plain", (1024, 576)), ("plain", (1024, 576))])
+
+    def test_a_missing_model_is_told_and_does_not_stop_the_movie(self):
+        from moviemaker import generate_ai
+        notes = []
+        with (patch("moviemaker.portrait.enlarger", side_effect=OSError("offline")), patch.dict(sys.modules, {"portrait": None}),
+              patch.object(generate_ai, "stage", side_effect=lambda *a: notes.append(a[1]))):
+            self.assertIsNone(generate_ai.turbo_enlarger((512, 288)))
+        self.assertIn("512×288 の絵をそのまま拡大", notes[-1])
 
     def test_a_later_failure_does_not_mix_two_kinds_of_frames(self):
         error = type("OutOfMemoryError", (RuntimeError,), {})
@@ -142,7 +181,7 @@ class AIInterfaceTest(unittest.TestCase):
         form = Instructions()
         form.engine.setCurrentIndex(form.engine.findData("turbo"))
         form.select_canvas((1280, 720))
-        self.assertIn("作画 1024×576（GPU が無い PC では 512×288） → 出力 1280×720 に拡大", form.estimate.text())
+        self.assertIn("作画 1024×576 → 出力 1280×720 に拡大", form.estimate.text())
         form.density.setCurrentIndex(form.density.findData(1))
         self.assertIn("作画 320×176 → 出力 1280×720 に拡大", form.estimate.text())
         form.select_canvas((1080, 1080))

@@ -150,7 +150,8 @@ def draw(config, stage):
     width,height = ((x+63)//64*64 for x in (w,h))
     stage("原画", "RIFE 4.22 Lite を準備中")
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 2
+    # 補間は動画の作成時間の多くを占める。画面の操作のために 1 つ残して、CPU のコアを使う。
+    opts.intra_op_num_threads = max(2, min(8, (os.cpu_count() or 4)-1))
     session = ort.InferenceSession(model_path(), sess_options=opts, providers=["CPUExecutionProvider"])
     x,y = np.meshgrid(np.linspace(-1,1,width,dtype=np.float32),np.linspace(-1,1,height,dtype=np.float32))
     fixed = {"tenFlow_div":np.array([(width-1)/2,(height-1)/2],dtype=np.float32),
@@ -189,7 +190,9 @@ def draw(config, stage):
         sequence = (render(j,t) for j,t in timing(count,len(paths),config["loop"]))
     for i,image in enumerate(sequence):
         picture = Image.fromarray(image)
-        if output and output != picture.size:
-            picture = picture.resize(output, Image.Resampling.LANCZOS)
+        box = config["boxes"][i] if config.get("boxes") else None
+        if output and (box or output != picture.size):
+            # 枠は小数のまま渡す。整数に丸めると、ゆっくりした動きが 1 画素ずつがたつく。
+            picture = picture.resize(output, Image.Resampling.LANCZOS, box=box)
         picture.save(Path(config["folder"])/f"{i:04d}.png",compress_level=2)
         stage("中割り",f"{i+1} / {count}")

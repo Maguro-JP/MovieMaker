@@ -109,6 +109,56 @@ class ReadingTests(_StudioChatCase):
                 movie = edit_movie(Movie((Clip("a",5000,5000,True),),music="b",level=30),0,text)[0]
                 self.assertEqual((movie.music,movie.clips[0].brightness),("",5))
 
+    def edges(self,text):
+        """5 秒のクリップへの頼みの結果を、区間ごとの（始まり、終わり、音量、明るさ）で返す。"""
+        movie = edit_movie(Movie((Clip("a",5000,5000,True),),music="b",level=30),0,text)[0]
+        return [(c.start,c.end,c.volume,c.brightness) for c in movie.clips]
+
+    def test_the_first_or_last_seconds_are_changed_without_being_cut(self):
+        """最後の2秒の音や明るさへの頼みで、動画の最後の 2 秒を切り取らない。"""
+        silent = [(0,3000,100,0),(3000,5000,0,0)]
+        for text in ("最後の2秒の音を消して","最後の2秒は音を消して","最後の2秒は音がうるさいので消して","最後の2秒間は無音にして","最後の2秒の音だけ消して","ラスト2秒の音を消して","音を最後の2秒だけ消して","最後の2秒を消音",
+                     "最後の2秒の音を全部消して","最後の2秒の音をカットして","最後の二秒の音を消して","1番の最後の2秒の音を消して"):
+            with self.subTest(text):
+                self.assertEqual(self.edges(text),silent)
+        for text,expected in (("最後の2秒を明るくして",[(0,3000,100,0),(3000,5000,100,5)]),("冒頭の1秒だけ暗くして",[(0,1000,100,-5),(1000,5000,100,0)]),
+                              ("最後の2秒でフェードアウト",[(0,5000,100,0)])):
+            with self.subTest(text):
+                self.assertEqual(self.edges(text),expected)
+
+    def test_the_first_or_last_seconds_are_still_cut_when_asked(self):
+        for text in ("最後の2秒を消して","最後2秒カット","最後の2秒は要らないので消して","最後の2秒は暗いので消して","最後の2秒を削除","末尾2秒"):
+            with self.subTest(text):
+                self.assertEqual(self.edges(text),[(0,3000,100,0)])
+        self.assertEqual(self.edges("最後の2秒をカットして明るくして"),[(0,3000,100,5)])
+        for text in ("明るくして最後の2秒を消して","最後の2秒を飛ばして明るくして","最後の2秒くらい切って明るくして","最後の2秒の部分をカットして明るくして",
+                     "最後の2秒がいらないので消して、明るくして","最後の2秒を短くして明るくして","最後の2秒をトリミングして明るくして","最後の2秒を取って明るくして","最後の2秒をけずって明るくして","最後の2秒を切り、明るくして","明るくして、最後の2秒ぐらいカットして","最後の2秒はもういらないので、明るくだけして","最後のクリップの最後の2秒をカットして明るくして"):
+            with self.subTest(text):
+                self.assertEqual(self.edges(text),[(0,3000,100,5)])
+        for text in ("最初の3秒だけ残して","最初の3秒だけ切り出して","最初の3秒を残してあとは消して","最初の3秒以外を消して","最初の3秒以降を消して","最初の3秒より後を切って","最後の2秒はいりません","最後の2秒は無しで","最後の2秒なしで","最後の2秒は暗くなるので消して","最後の2秒は音がうるさいから切って","最後の2秒を切りたいです","最後の2秒は音が入ってないので消して","最後の2秒を省略して","次のクリップにつながるように最後の2秒を切って",
+                     "最後の2秒は音が無いから消して","最後の2秒を映像も音も消して","ラスト2秒を切って","終わりの2秒を消して","最後の2秒を除去して","最後の2秒をけずって","最後の2秒は使わない"):
+            with self.subTest(text):
+                self.assertEqual(self.edges(text),[(0,3000,100,0)])
+        self.assertEqual(self.edges("最初と最後の1秒を切って"),[(1000,4000,100,0)])
+        self.assertEqual(self.edges("冒頭1秒と音を消して"),[(1000,5000,0,0)])
+        self.assertEqual(self.edges("最後の2秒を切って音も消して"),[(0,3000,0,0)])
+        two = Movie((Clip("a",5000,5000,True),)*2)
+        self.assertEqual([c.start for c in edit_movie(two,0,"クリップ2の最初の1秒を切って")[0].clips],[0,1000])
+        self.assertEqual([(c.start,c.end) for c in edit_movie(two,0,"1番目の最後の2秒と2番目の最初の1秒を切って")[0].clips],[(0,3000),(1000,5000)])
+        self.assertEqual(self.edges("最後の1秒のフェードアウトを消して"),[(0,5000,100,0)])
+        fast = Movie((replace(Clip("a",5000,5000,True),speed=2),))
+        self.assertEqual(edit_movie(fast,0,"最後の1秒を切って")[0].clips[0].end,3000)  # 2 倍速の 1 秒は、元の 2 秒
+        self.assertEqual(self.edges("最後の2秒だけにして"),[(3000,5000,100,0)])
+        self.assertEqual(self.edges("冒頭1秒と末尾1秒をカット"),[(1000,4000,100,0)])
+
+    def test_seconds_that_cannot_be_changed_apart_are_refused(self):
+        for text in ("最後の2秒のBGMを消して","最後の2秒は音楽を下げて","音を下げて、最後の2秒を明るくして","BGMを最後の2秒だけ消して","最後の2秒の音とBGMを消して",
+                     "最初の1秒を暗くして、最後の1秒を明るくして","最初の1秒と最後の1秒の音を消して","最初の1秒を逆再生して","最後の2秒の色を薄くして",
+                     "最初の1秒を止めて","最初の1秒後から明るくして","最初の2秒の後を暗くして","最後の2秒をフェードアウトさせて音も消して","最初の1秒を過ぎてから始めて","最後の1秒前で切って","最後の2秒カットして全部明るくして","最後の2秒は音を残して","最初の2秒以外を暗くして","次のクリップの最後の2秒を消して","各クリップの最後の1秒をカット",
+                     "最後の2秒の音を消して、1番を明るくして","最初の3秒だけにして明るくして","全部の最後の2秒を明るくして"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません|変更できませんでした"):
+                self.edges(text)
+
     def test_requests_joined_by_other_words_are_both_read(self):
         self.check((("明るくするかわりに彩度を下げて",dict(brightness=25,saturation=80)),("明るくするからBGMを下げて",dict(brightness=25,bgm=20)),
                     ("スローにするなら音量も下げて",dict(speed=.75,volume=70)),("明るくしたいけど音量は下げて",dict(brightness=25,volume=70)),
