@@ -193,13 +193,15 @@ class StoryTest(unittest.TestCase):
                  ("砂時計を見つめる少女", "30秒の砂時計が机で光る"),
                  ("短距離走の選手", "選手が10秒の壁を破って両手を上げる"),
                  ("爆弾を止める刑事", "残り5秒のタイマーを刑事が見つめる"),
-                 ("静かな決闘", "3秒の沈黙のあと、侍が刀を抜く"),
+                 ("侍の静かな決闘", "3秒の沈黙のあと、侍が刀を抜く"),
                  ("20秒の動画。電話を待つ女", "女が5秒の着信に気づいて振り向く"))
         for brief, action in cases:
             with self.subTest(action):
                 shots = parse_plan(f"{action} | 行くぞ\n空を見上げる | 静かだ", brief, 10, 2)
                 self.assertEqual([(s.action, s.words) for s in shots], [(action, "行くぞ"), ("空を見上げる", "静かだ")])
-        for line in ("5秒のカット", "各5秒の場面", "30秒のアニメ", "10秒の短い映像", "5秒の長さ", "合計30秒の台本"):
+        for line in ("5秒のカット", "各5秒の場面", "30秒のアニメ", "10秒の短い映像", "5秒の長さ", "合計30秒の台本",
+                     "5秒の導入", "合計20秒の構成", "5秒のショット", "30秒のストーリー", "10秒のクリップ", "10秒のタイトル",
+                     "20秒の予告編", "20秒の縦型ショート", "犬が走る5秒の導入", "10秒のタイトルが出る", "犬が走る5秒の導入です"):
             with self.subTest(line):
                 shots = parse_plan(f"{line} | 台本\n犬が走る | わん\n犬が眠る | すう", "犬の一日", 10, 2)
                 self.assertEqual([s.action for s in shots], ["犬が走る", "犬が眠る"])
@@ -232,7 +234,7 @@ class StoryTest(unittest.TestCase):
         """脚本のモデルが実際に返した、| の行が無い答え。"""
         cases = (
             ("犬が海で遊ぶ。遠景", "もっと明るく", "犬が海で遊ぶ",
-             "画面：犬が海の上で遊ぶ。  \n2. 画面：海の上に犬がいて、天気がよい。"),
+             "画面：海の広がりが明るく見える。犬が海の上で遊ぶ。  \n2. 画面：海の上に犬がいて、天気が明るく見える。"),
             ("雨の降る東京を舞台に。遠景", "傘をさした少女を入れて", "雨の降る東京を舞台に",
              "画面：雨の降る東京の街を描写。  \n映像の描写 | 雨の降る東京の街を描写。  \n\n2. 画面：東京"),
             ("猫が寝る。クローズアップ", "猫を起こして伸びをさせる", "",
@@ -246,26 +248,29 @@ class StoryTest(unittest.TestCase):
                 self.assertEqual((shot.action, shot.words), (action.rstrip("。") + "。" + note, words))
                 self.assertNotRegex(shot.action + shot.words, "この一場面|元の映像|修正内容|台詞：")
 
+    def test_length_only_row_is_not_a_revision(self):
+        brief = "この一場面のみを修正。元の映像：犬が走る。修正内容：もっと速く。台詞：わん"
+        for answer in ("5秒の導入 | ワン", "10秒のタイトル | ワン"):
+            shot, = parse_plan(answer, brief, 5, 1)
+            self.assertEqual((shot.action, shot.words), ("犬が走る。もっと速く", "わん"))
+
     def test_revision_uses_answers_in_other_forms(self):
-        """「映像 | 台詞」の形を外した答えも、元の場面を保ち、修正内容を映している行なら案に使う。"""
+        """「映像 | 台詞」の形を外した答えも、元の場面と同じ述語で終わる一文で、修正内容を映していれば案に使う。"""
         dog = ("犬が海で遊ぶ。遠景", "もっと明るく", "楽しい")
         cat = ("夜の路地を黒猫が歩く", "猫を白くして", "静かな夜")
         bright = "犬が明るい海で遊ぶ"
         cases = (
-            # 1 件目は、脚本のモデルが実際に返した答え
-            (dog, "画面：海の広がりが明るく見える。犬が海の上で遊ぶ。  \n2. 画面：海の上に犬がいて、天気が明るく見える。",
-             "海の広がりが明るく見える。犬が海の上で遊ぶ", "楽しい"),
             (dog, bright, bright, "楽しい"),
             (dog, f"{bright}。\n", bright, "楽しい"),
             (dog, f"映像の描写：{bright} | まぶしい", bright, "まぶしい"),
             (dog, f"映像の描写 | {bright} | まぶしい", bright, "まぶしい"),
             (dog, f"映像の描写 | {bright}。", bright, "楽しい"),
             (dog, f"映像の描写 | 短い台詞\n{bright} | まぶしい", bright, "まぶしい"),
-            (dog, f"映像：{bright}\n台詞：まぶしい", bright, "まぶしい"),
+            (dog, f"映像：{bright}", bright, "楽しい"),
             (dog, f"**修正後の映像**：{bright}", bright, "楽しい"),
-            (dog, f"画面：{bright} | 台詞：まぶしい", bright, "まぶしい"),
+            (dog, "画面：波が輝く明るい海で犬が遊ぶ。", "波が輝く明るい海で犬が遊ぶ", "楽しい"),
             (dog, f"承知しました。\n\n{bright}様子を描写。", bright, "楽しい"),
-            (dog, f"{bright} ／ まぶしい", bright, "まぶしい"),
+            (dog, f"犬が海で遊ぶシーンを、もっと明るい雰囲気に仕上げました。\n{bright}", bright, "楽しい"),
             (cat, "夜の路地を白い猫が歩く", "夜の路地を白い猫が歩く", "静かな夜"),
             (("少年が走る", "もっとゆっくり", ""), "少年がゆっくり走る", "少年がゆっくり走る", ""),
         )
@@ -274,22 +279,40 @@ class StoryTest(unittest.TestCase):
                 brief = f"この一場面のみを修正。元の映像：{scene}。修正内容：{note}。台詞：{words}"
                 shot, = parse_plan(answer, brief, 5, 1)
                 self.assertEqual((shot.action, shot.words), (action, said))
-        # 修正内容を映していない、元の場面と別の話、作業の説明、台詞だけの答えは、案にしない
-        for (scene, note, words), answer in (
-                (dog, "画面：犬が海で遊ぶ。"), (dog, "映像の描写 | 犬が海で遊ぶ。"), (dog, "明るい教室で先生が話す。"),
-                (dog, "犬が海で遊ぶ場面を、もっと明るく修正しました。"), (dog, f"台詞：{bright}"),
-                (dog, "修正内容：犬が海で遊ぶ。もっと明るく"), (cat, "朝の路地を白い猫が歩く"), (cat, "猫が路地を歩く")):
+
+    def test_revision_does_not_use_answers_that_are_not_a_scene(self):
+        """断り、作業の説明、お願い、修正内容を映していない答え、台詞の混ざった行は、案にしない。"""
+        dog = ("犬が海で遊ぶ。遠景", "もっと明るく", "楽しい")
+        cat = ("夜の路地を黒猫が歩く", "猫を白くして", "静かな夜")
+        bright = "犬が明るい海で遊ぶ"
+        talk = ("犬が海で遊ぶ映像を明るくすることはできません。", "申し訳ありませんが、犬が海で遊ぶ明るい映像は作れません。",
+                "犬が海で遊ぶ映像を明るくすることはできない", "犬が海で遊ぶ場面をもっと明るくしました。", "犬が海で遊ぶ場面を明るくした",
+                "犬が海で遊ぶ場面を明るくしてください", "以下は犬が海で遊ぶ明るい場面の案です。", "犬が海で遊ぶ場面を、もっと明るく修正しました。",
+                "犬が海で遊ぶ場面をもっと明るくする", "犬が海で遊ぶ映像を明るくするのは無理がある", "明るくしました。犬が海で遊ぶ",
+                f"以下は{bright}", f"わかりました、{bright}", "明るくするなら、犬が海で遊ぶ", f"{bright}？", f"{bright}「わん」", f"{bright} - わん", f"{bright} 台詞：わん")
+        cases = [(dog, head+line) for line in talk for head in ("", "画面：", "映像の描写：", "映像の描写 | ")]
+        cases += [(("少女が考える", "もっと明るく", ""), "少女を明るくするのが難しいと考える"), (dog, "画面：犬が海で遊ぶ。"), (dog, "映像の描写 | 犬が海で遊ぶ。"), (dog, "明るい教室で先生が話す。"),
+                  (dog, f"台詞：{bright}"), (dog, "修正内容：犬が海で遊ぶ。もっと明るく"),
+                  (cat, "朝の路地を白い猫が歩く"), (cat, "猫が路地を歩く")]
+        for (scene, note, words), answer in cases:
             with self.subTest(answer):
                 brief = f"この一場面のみを修正。元の映像：{scene}。修正内容：{note}。台詞：{words}"
                 shot, = parse_plan(answer, brief, 5, 1)
                 self.assertEqual((shot.action, shot.words), (f"{scene}。{note}", words))
+
+    def test_revision_in_the_asked_form_is_not_rewritten(self):
+        for scene in ("夜の場面：犬が", "雨のシーン：犬が", "回想シーン：犬が", "画面：犬が"):
+            with self.subTest(scene):
+                brief = f"この一場面のみを修正。元の映像：{scene}走る。修正内容：もっと速く。台詞：わん"
+                shot, = parse_plan(f"{scene}全力で走る | 急げ", brief, 5, 1)
+                self.assertEqual((shot.action, shot.words), (f"{scene}全力で走る", "急げ"))
 
     def test_revise_button_offers_a_proposal_when_model_has_no_rows(self):
         view = self.story_window()
         view.set_rows((Shot("犬が海で遊ぶ。遠景", "犬が海で遊ぶ", 5),), refresh=False)
         asked = []
         def worker(config, check, progress):
-            Path(config["output"]).write_text("画面：犬が海の上で遊ぶ。", encoding="utf8")
+            Path(config["output"]).write_text("画面：海の広がりが明るく見える。犬が海の上で遊ぶ。", encoding="utf8")
         def question(parent, title, text, *args):
             asked.append(text)
             return QMessageBox.StandardButton.Yes

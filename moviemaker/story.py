@@ -214,9 +214,21 @@ def conflict(brief, text):
     return False
 
 
-# 「5秒のカット」「10秒の短い映像」のように、秒数で場面そのものを説明した行。描く中身が無いので、場面にしない。
-# 「10秒の命」「30秒の砂時計」は物語の中の秒数なので、当てはめない。
-LENGTH_ONLY = rf"秒の[^\s、。]{{0,3}}?(?:{MEDIA_WORD}|カット|シーン|場面|台本|脚本|長さ|尺)"
+def story_seconds(action, told):
+    """「秒の」のある行が、物語の場面か。「5秒の導入」のように、動画の長さだけを書いた行には描く中身が無い。
+
+    長さを表す語は数え切れないので、場面だと言い切れる形だけを通す。依頼文に出てくる人や物が主語で、動きを表す述語で終わる行。
+    主語は、秒数の後ろか（あと10秒の命と知った少年が走る）、すぐ前（選手が10秒の壁を破る）にある。
+    """
+    if not re.search(r"(?:[うくぐすつぬぶむるた]|んだ)(?<!です)(?<!ます)$", action.rstrip("。 ")):
+        return False
+    after = action.index("秒の")
+    for match in WHO.finditer(action):
+        name = re.findall(WORD, match[1])[-1]
+        if (action[match.end()-1] in "がは" and name in told and not NOT_CAST.fullmatch(name)
+                and (match.end() > after or re.match(r"、?(?:あと|残り|約)?[\d.．一二三四五六七八九十百]+\s*秒の", action[match.end():]))):
+            return True
+    return False
 
 
 def joined_revision(scene, note):
@@ -224,17 +236,16 @@ def joined_revision(scene, note):
     return f"{scene.rstrip('。 ')}。{note.strip()}"
 
 
-# 「映像：」「修正後の映像：」「映像の描写：」のような、行の見出し。
-HEADING = re.compile(r"^[^：:。、\d]{0,4}(?:映像|画面|場面|シーン|カット|描写|案)[^：:。、\d]{0,4}[：:]\s*")
+# 「映像：」「修正後の映像：」「映像の描写：」のような、行の見出し。「夜の場面：」は映像の一部なので、当てはめない。
+HEADING = r"(?:修正後の)?(?:映像|画面)(?:の(?:描写|指示))?"
+# 文の終わりの述語（「犬が海で遊ぶ」の「遊ぶ」）。
+PREDICATE = re.compile(r"[一-龥々ァ-ヶーA-Za-z0-9]*[ぁ-んー]*[うくぐすつぬぶむる]$")
 ANGLES = ("遠景", "横からの構図", "クローズアップ", "俯瞰", "正面", "広角")  # 依頼文で補った場面の、映像の指示の終わりに付ける語
 INTERNAL = r"この一場面|元の映像|修正内容"  # アプリがモデルに渡した言葉。案に写させない
 
 
 def follows_revision(action, scene, note):
-    """映像の文が、元の場面を保ったまま、修正内容を映しているか。
-
-    「映像 | 台詞」の形を外した行には、前置きや作業の説明も混ざる。語の並びで見分け、分からない行は使わない。
-    """
+    """映像の文が、元の場面を保ったまま、修正内容を映しているか。"""
     def share(words):
         return bool(words) and 2*sum(word in action for word in words) >= len(words)
     scene = re.sub(rf"。(?:{'|'.join(ANGLES)})$", "", scene)
@@ -246,29 +257,31 @@ def follows_revision(action, scene, note):
     return reflected and share(kept)
 
 
-def loose_revision(lines, scene, note):
-    """「映像 | 台詞」の形を外した答えから、案に使える（映像, 台詞）を探す。無ければ None。"""
-    found = None
+def loose_revision(lines, brief, scene, note):
+    """「映像 | 台詞」の形を外した答えから、案に使える（映像, 台詞）を探す。無ければ None。
+
+    断り、作業の説明、お願いの文も、元の場面と修正内容の語を含む。言い回しは数え切れないので除かず、
+    映像だと言い切れる形だけを使う。元の映像と同じ述語で終わる一文で、「、」などの記号や「〜は」の混ざらない物。
+    """
+    predicate = PREDICATE.search(scene.split("。")[0].strip())
+    if not predicate:
+        return None
     for line in lines:
         if re.search(INTERNAL, line):
             continue
-        spoken = re.fullmatch(r"(?:短い)?台詞[：:]\s*(.+)", line)
-        if spoken:
-            if found and not found[1]:
-                return found[0], spoken[1].strip("「」 ")
-            continue
-        cells = [cell.strip("「」 ") for cell in re.split(r"\||\s*／\s*|\s+/\s+", HEADING.sub("", line))]
+        cells = [cell.strip("「」 ") for cell in line.split("|")]
+        body = re.sub(rf"^{HEADING}[：:]\s*", "", cells[0])
         # 「映像の描写 | 犬が走る」のように、書き方の見本を 1 列目に写した行は、次の列が映像
-        if len(cells) > 1 and re.search(r"^(?:映像|画面)$|描写$", cells[0]):
+        if len(cells) > 1 and re.fullmatch(HEADING, body):
             cells = cells[1:]
-        action = re.sub(r"(?:の?(?:様子|姿))?を描写(?:する|します)?$", "", cells[0].rstrip("。 "))
-        if (found or re.search(r"台詞|カット数|ナレーション|(?:修正|変更|作成|制作|調整|反映)(?:し|する|いた)", action)
-                or not follows_revision(action, scene, note)):
-            continue
-        found = action, re.sub(r"^(?:短い)?台詞[：:]\s*", "", cells[1]) if len(cells) > 1 else ""
-        if found[1]:
-            break
-    return found
+            body = cells[0]
+        action = re.sub(r"の?(?:様子|姿)を描写(?:する|します)?$", "", body.rstrip("。 "))
+        # 「、」の前には「わかりました、」のような返事が、「と」の後ろには「難しいと考える」のような話し手の考えが付きうる
+        if (re.fullmatch(r"[一-龥々ぁ-んァ-ヶーA-Za-z0-9０-９・]+", action) and action.endswith(predicate[0])
+                and (not action.endswith("と"+predicate[0]) or "と"+predicate[0] in scene) and ("は" not in action or "は" in scene)
+                and follows_revision(action, scene, note) and not conflict(brief, action)):
+            return action, cells[1] if len(cells) > 1 else ""
+    return None
 
 
 def parse_plan(answer, brief, seconds, count):
@@ -276,13 +289,12 @@ def parse_plan(answer, brief, seconds, count):
     if "<think>" in answer:
         raise ValueError("脚本モデルの出力が完了していません。")
     revising = count == 1 and brief.startswith("この一場面のみを修正。") and "。修正内容：" in brief
+    told = brief.split("元の映像：", 1)[-1].rsplit("。台詞：", 1)[0] if revising else brief
     rows, lines = [], []
     for line in answer.replace("｜", "|").replace("黑猫", "黒猫").replace("*", "").splitlines():
         line = line.strip().lstrip(" |\t")
         line = re.sub(r"^\s*(?:[-#]+|(?:カット|シーン|場面)?\s*\d+[.、:：)])\s*", "", line).strip()
         lines.append(line)
-        if revising and not re.search(INTERNAL, line):
-            line = re.sub(r"\|\s*(?:短い)?台詞[：:]\s*", "| ", HEADING.sub("", line))
         action, sep, words = line.partition("|")
         action = action.strip("「」 ")
         words = words.split("|")[0].strip("「」 ")
@@ -290,7 +302,7 @@ def parse_plan(answer, brief, seconds, count):
             action, words = without_length(action, brief), without_length(words, brief)
         elif re.search(INTERNAL, action):
             continue
-        if (not sep or len(action) < 3 or re.search(LENGTH_ONLY, action)
+        if (not sep or len(action) < 3 or "秒の" in action and not story_seconds(action, told)
                 or re.search(r"描写|台詞|カット数|ナレーション|音楽|^映像$|^説明|^---", action)):
             continue
         if action not in [row[0] for row in rows]:
@@ -301,10 +313,10 @@ def parse_plan(answer, brief, seconds, count):
         original = brief.rsplit("。台詞：", 1)[-1]
         rows = [row for row in rows if not conflict(brief, row[0])]
         if not rows:
-            scene, note = brief.split("元の映像：", 1)[1].rsplit("。台詞：", 1)[0].split("。修正内容：", 1)
-            loose = loose_revision(lines, scene, note)
+            scene, note = told.split("。修正内容：", 1)
+            loose = loose_revision(lines, brief, scene, note)
             # 使える行が無くても、待たせたあとで断らない。元の映像に修正内容をつないだ案を出し、台詞は元のままにする。
-            rows = [loose if loose and not conflict(brief, loose[0]) else (joined_revision(scene, note), "")]
+            rows = [loose or (joined_revision(scene, note), "")]
     parts = anchors(brief)
     shots = []
     for i in range(count):
@@ -724,7 +736,8 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     render(movie, output, progress, lambda: check() or False)
     # 中止や失敗で動画の無い json を残さないよう、動画が確定してから書く。
     movie.save(str(stem)+".movie.json")
-    original_path(Path(str(stem)+".story.json")).unlink(missing_ok=True)  # 消した動画と同じ番号の、前の控えを残さない
+    if edited_since(output):
+        original_path(output).unlink()  # この動画の元の内容は、すぐあとに書く写しが持つ
     story.save(str(stem)+".story.json")
     return output
 
@@ -747,18 +760,39 @@ def has_movie(video):
     return video.is_file() and video.with_suffix(".movie.json").is_file()
 
 
-def original_path(copy):
-    """書き出したときの写し（作品-NN.story.json）を直接開いて変えたときに、元の内容を取っておく場所。"""
-    return copy.parent/"素材"/copy.name
+def original_path(video):
+    """書き出したときの写し（作品-NN.story.json）を直接開いて変えたときに、元の内容を取っておく場所。
+
+    同じ番号の動画がほかから上書きされたら、前の動画の控えを当てはめない。それで、動画の中身から名前を決める。
+    大きい動画を読み切らないよう、大きさと、両端の 64KB で見分ける。
+    """
+    edge = 65536
+    with open(video, "rb") as file:
+        size = file.seek(0, 2)
+        file.seek(0)
+        head = file.read(edge)
+        file.seek(max(0, size-edge))
+        digest = sha256(str(size).encode()+b"/"+head+file.read(edge)).hexdigest()[:16]
+    return video.parent/"素材"/f"元の脚本-{digest}.story.json"
+
+
+def edited_since(video):
+    """写しを変えたときの控えが、この動画にあるか。動画を読めないときは、無いものとして扱う。"""
+    try:
+        return original_path(video).is_file()
+    except OSError:
+        return False
 
 
 def keep_original(path, story):
     """動画のある写しを違う内容で上書きする前に、元の内容を控える。動画が何から作られたかを、あとで確かめるため。"""
-    original = original_path(path)
-    if (not re.fullmatch(r"作品-\d+\.story\.json", path.name) or original.exists()
-            or not has_movie(path.with_suffix("").with_suffix(".mp4"))):
+    video = path.with_suffix("").with_suffix(".mp4")
+    if not re.fullmatch(r"作品-\d+\.story\.json", path.name) or not has_movie(video):
         return
     try:
+        original = original_path(video)
+        if original.is_file():
+            return
         before = Story.load(path)
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return  # 読めない写しからは、元の内容が分からない
@@ -773,21 +807,20 @@ def finished_movie(path, story):
     書き出したあとに直した脚本には、直す前の内容の動画を完成版として出さない。
     """
     path = Path(path)
-    def same(copy):
-        original = original_path(copy)
+    def same(copy, video):
         try:
-            before = Story.load(original if original.is_file() else copy)
+            before = Story.load(original_path(video) if edited_since(video) else copy)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             return False  # 読めない写しは、この脚本の動画とは言えない
         return content(before, path.parent) == content(story, path.parent)
     video = path.with_suffix("").with_suffix(".mp4")
-    if has_movie(video) and (not original_path(path).is_file() or same(path)):
+    if has_movie(video) and (not edited_since(video) or same(path, video)):
         return video
     # 書き出したときの写し（作品-NN.story.json）が、今の脚本と同じ内容の動画を探す。
     found = []
     for copy in path.parent.glob("作品-*.story.json"):
         video = copy.with_suffix("").with_suffix(".mp4")
-        if has_movie(video) and same(copy):
+        if has_movie(video) and same(copy, video):
             found.append((video.stat().st_mtime_ns, video.name, video))
     return max(found)[2] if found else None
 

@@ -205,6 +205,28 @@ class FinishedMovieTest(unittest.TestCase):
             story.save(copy)
             self.assertEqual(finished_movie(copy, Story.load(copy)), video)
 
+    def test_replacing_the_edited_set_offers_the_new_movie(self):
+        """写しを変えたあとに、揃った別の 3 つのファイルで上書きしたら、上書きした動画を完成版として出す。"""
+        for style in ("水彩画", "油絵"):
+            with self.subTest(style), tempfile.TemporaryDirectory() as temp:
+                folder, other = Path(temp)/"動画", Path(temp)/"別 の"
+                story, made = Story("猫", (Shot("猫が歩く"),)), Story("猫", (Shot("猫が歩く"),), style=style)
+                for place, content, data in ((folder, story, b"old"), (other, made, b"new")):
+                    place.mkdir()
+                    self.export(content, place)
+                    (place/"作品-01.mp4").write_bytes(data)
+                copy = folder/"作品-01.story.json"
+                replace(story, style="水彩画").save(copy)
+                self.assertIsNone(finished_movie(copy, Story.load(copy)))
+                for path in other.iterdir():
+                    (folder/path.name).write_bytes(path.read_bytes())
+                self.assertEqual(finished_movie(copy, Story.load(copy)), folder/"作品-01.mp4")
+                self.assertIsNone(finished_movie(folder/"短編.story.json", story))
+                # 上書きした組を変えたときも、変える前の動画は出さない
+                replace(made, style="版画").save(copy)
+                self.assertIsNone(finished_movie(copy, Story.load(copy)))
+                self.assertEqual(finished_movie(folder/"短編.story.json", made), folder/"作品-01.mp4")
+
 
 @unittest.skipIf(StoryView is None, "PySide6 がありません")
 class ViewTest(unittest.TestCase):
@@ -379,7 +401,7 @@ class ViewTest(unittest.TestCase):
 
     def test_revision_tells_when_the_proposal_is_not_from_the_model(self):
         """AI の答えを使えずに、元の指示に修正内容をつないだ案は、そのことを確認の窓で伝える。"""
-        joined = self.revise("画面：犬が海の上で遊ぶ。")
+        joined = self.revise("画面：海の広がりが明るく見える。犬が海の上で遊ぶ。")
         self.assertEqual(joined, "場面 1 の修正案です。\n\n映像の指示\n元：犬が海で遊ぶ。遠景\n案：犬が海で遊ぶ。遠景。もっと明るく\n\n"
                                  "台詞\n変わりません：犬が海で遊ぶ\n\n"
                                  "AI の案を使えなかったため、元の映像の指示に修正内容を足した案です。\n\n"
