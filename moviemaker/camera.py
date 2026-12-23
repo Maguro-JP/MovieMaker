@@ -77,24 +77,9 @@ _OPPOSITE = (("in", re.compile(f"{_CAMERA}{_ADVERB}(?:引か|離れ)(?:ないで
              ("out", re.compile(f"{_CAMERA}{_ADVERB}(?:寄ら|近づか)(?:ないで|ずに?)"), re.compile(f"[^がはも]+から{_ADVERB}{_OUT[0]}")))
 
 
-def _instead(clauses):
-    """文の区切りの並び（最後が次の区切り）から、断った代わりに頼んだ動きの名前を返す。無ければ None。
-
-    寄る人や物が書かれた文（猫が少女に寄る）は、カメラではなく、その人や物の動き。"""
-    *before, refusal, wish = clauses
-    if any(re.search("[がはも]", clause) for clause in before):
-        return None
-    return next((name for name, refused, asked in _OPPOSITE if refused.fullmatch(refusal) and asked.fullmatch(wish)), None)
-
-
-def _carried(before, clause, after):
-    """「記者が、カメラを引いて、走り出す」のように、書かれた人が持つカメラの区切りか。
-
-    読点の無い「カメラを引いて走り出す」と同じに、映す文も、別の人や物が動く文も続かなければ、カメラの動きではない。"""
-    if not re.search(r"[^ぁ-ん\s]が$", before) or not after or "が" in after or _FILMING.search(after):
-        return False
-    return any(name != "still" and (match := pattern.match(clause + "、")) and match.end() == len(clause) and "カメラを" in clause
-               for name, pattern in _HEADS)
+def _instead(refusal, wish):
+    """断った区切り refusal のすぐあとの wish が、逆の動きを頼む区切りなら、その動きの名前を返す。無ければ None。"""
+    return next((name for name, refused, asked in _OPPOSITE if asked.fullmatch(wish) and refused.fullmatch(refusal)), None)
 
 
 def _read(clause):
@@ -123,18 +108,19 @@ def plan(text):
     """
     pieces = re.split("([、。，,！!\n])", text)
     found, kept = [], []
-    sentence = 0  # いまの文が始まる所
+    subject = False  # いまの文に、人や物の主語がもう書かれているか
+    seen = {}  # 同じ区切りの読み方は変わらないので、繰り返しの多い長い文では読み直さない
     for i in range(0, len(pieces), 2):
         clause, mark = pieces[i], "".join(pieces[i + 1:i + 2])
-        read = _read(clause.strip())
+        words = clause.strip()
+        if words not in seen:
+            seen[words] = _read(words)
+        read = seen[words]
         comma = mark in ("、", "，", ",")
-        after = pieces[i + 2].strip() if comma else ""
-        if read and i > sentence and _carried(pieces[i - 2].strip(), clause.strip(), after):
-            read = None
-        elif read == ("stop", "") and after:
-            read = _instead([piece.strip() for piece in pieces[sentence:i + 3:2]]) or "stop", ""
-        if not comma:
-            sentence = i + 2
+        # 寄る人や物が書かれた文（猫が歩く、カメラを引かず、少女に寄る）は、カメラではなく、その人や物の動き。
+        if comma and not subject and read == ("stop", "") and pieces[i + 2].strip():
+            read = _instead(words, pieces[i + 2].strip()) or "stop", ""
+        subject = comma and (subject or bool(re.search("[がはも]", clause)))
         if read is None:
             kept.append(clause + mark)
             continue

@@ -69,16 +69,15 @@ class PlanTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(plan(text), ("still", rest))
 
-    def test_a_camera_carried_by_a_person_is_kept_across_commas(self):
-        for text in ("記者が、カメラを引いて、走り出す", "夜の街。記者が、カメラを右に動かして、笑う", "記者が、カメラを引きながら、走り出す"):
-            with self.subTest(text):
-                self.assertEqual(plan(text), (DEFAULT, text))
+    def test_a_camera_move_after_the_subject_is_still_a_camera_move(self):
+        # 主語と読点のあとに書いた、普通の撮り方の指示。人が持つカメラと区別できないので、いつもカメラの動きと読む
         for text, move, rest in (
-                ("記者が、カメラを引いて、街を映す", "out", "記者が、街を映す"), ("記者が、カメラを引いて、猫が寄る", "out", "記者が、猫が寄る"),
-                ("カメラを引いて、記者が走り出す", "out", "記者が走り出す"),
-                ("記者が走り出す、カメラを引いて、夜の街", "out", "記者が走り出す、夜の街"), ("記者が走るが、カメラを引いて、夜の街", "out", "記者が走るが、夜の街"),
-                ("記者が、カメラが引いて、走り出す", "out", "記者が、走り出す"), ("少女が、カメラを動かさず、歩く", "still", "少女が、歩く"),
-                ("少女が、カメラを固定して、歩く", "still", "少女が、歩く"), ("少女が。カメラを引いて、走り出す", "out", "少女が。走り出す")):
+                ("少女が、カメラを引いて、街の全景", "out", "少女が、街の全景"), ("少女が、カメラを引いて、夕焼け", "out", "少女が、夕焼け"),
+                ("少女が、カメラを引いて、全景になる", "out", "少女が、全景になる"), ("少女が、カメラを右に動かして、海", "right", "少女が、海"),
+                ("猫が、カメラを引いて、丘の上を走る", "out", "猫が、丘の上を走る"), ("少女が、カメラを上に動かして、空を見上げる", "up", "少女が、空を見上げる"),
+                ("記者が、カメラを引いて、街を映す", "out", "記者が、街を映す"), ("記者が、カメラを引いて、走り出す", "out", "記者が、走り出す"),
+                ("カメラを引いて、記者が走り出す", "out", "記者が走り出す"), ("少女が、カメラを動かさず、歩く", "still", "少女が、歩く"),
+                ("少女が、カメラを固定して、歩く", "still", "少女が、歩く")):
             with self.subTest(text):
                 self.assertEqual(plan(text), (move, rest))
 
@@ -88,6 +87,19 @@ class PlanTests(unittest.TestCase):
         for word in ("右方向に動かして左方向に動かして", "静止", "ゆっくり", "少し", "カメラが右に", "ズームアウト", "海、", "引かず、少女に寄る、カメラを"):
             plan("カメラを" + word * 300 + "海を映す")
         self.assertLess(time.monotonic() - start, 5)
+
+    def test_the_time_grows_no_faster_than_the_text(self):
+        # 句の数の 2 乗の時間が掛かると、長い文で止まる。動かす PC の速さに頼らないよう、4 倍の長さとの比で見る
+        import time
+        def cost(count):
+            text = "".join(f"カメラを引かず、{i}番、" for i in range(count))
+            spent = []
+            for _ in range(3):
+                start = time.process_time()
+                plan(text)
+                spent.append(time.process_time() - start)
+            return min(spent)
+        self.assertLess(cost(4000), cost(1000) * 9)
 
     def test_only_the_length_left_is_not_a_picture(self):
         self.assertEqual(plan("カメラが右に動く。5秒、24fps"), ("right", "カメラが右に動く。5秒、24fps"))
