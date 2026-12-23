@@ -356,14 +356,16 @@ def studio_command(s, raw):
         s.motion(not t.startswith("続き"),prompt=raw,seconds=n)
         return "生成状況は編集画面で確認できます。"
     # Keep quoted captions verbatim, including spaces and digits.
+    from .chat_commands import closed_quotes
     command = "".join(part if i%2 else normalized(part)
-                      for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',raw)))
+                      for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',closed_quotes(raw))))
     if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
         command = s.last_adjustment
     # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
-    from .chat_commands import halves_apart, HALVES_NOTICE
+    from .chat_commands import halves_apart, halves_notice, Halves
+    halves = Halves()
     if halves_apart(t):
-        raise ValueError(HALVES_NOTICE.format(half=max(round(s.current().duration/2,1),.1)))
+        raise ValueError(halves_notice(s.movie,s.timeline.currentColumn(),t,halves))
     # 打ち消しの頼み（暗くするな、上げないで、明るくするのはやめて）は、逆に掛けず、何も変えない。
     # ほかの頼みが続く文（字幕は消さないで明るくして）は、打ち消しの句だけを外して、残りの頼みを読む。
     kept = "変更しない箇所が含まれているため、何も変更していません。変更する項目だけ送ってください。"
@@ -380,7 +382,7 @@ def studio_command(s, raw):
         if re.search(r"([暗明]る?くて(?!も?(?:いい|良い)(?!感じ|雰囲気|ところ|所)|[^、。,]{0,10}(?:感じ|雰囲気)に(?!な))|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",
                      re.sub('「[^」]*」|"[^"]*"',"",command)):
             raise ValueError("変更できませんでした。")
-        movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command)
+        movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command,halves)
     except ValueError as exc:
         if negated and str(exc).startswith("変更できませんでした"):
             # 残りが読めない文は、相談に回さず、打ち消しだけの文と同じに断る。
@@ -397,13 +399,16 @@ def studio_command(s, raw):
         s.last_adjustment = command
     else:
         s.last_adjustment = None
+    # 掛けられなかった頼みは、掛けた分の返事のあとに必ず書く。黙っていると、全部できたように見える。
+    from .chat_leftover import leftover_note
+    note = leftover_note(command)
     if movie==s.movie:
         s.timeline.setCurrentCell(0,row)
-        return "同じ設定です。"
+        return "同じ設定です。"+note
     before = s.movie
     s.commit(movie,row)
-    if len(before.clips)!=len(movie.clips):
-        return f"区間を編集しました。現在 {len(movie.clips)} クリップです。"
+    if halves.place:
+        note = "\n"+halves.place+note
     labels = dict(brightness="明るさ",contrast="コントラスト",saturation="彩度",denoise="ノイズ軽減",
                   speed="再生速度",volume="音量",caption="字幕",position="位置",color="色",effect="効果",
                   fade="フェード",join="つなぎ",duration="長さ")
@@ -413,6 +418,20 @@ def studio_command(s, raw):
         if key=="duration":
             return f"{value:.2f}秒"
         return str(value or "なし") if isinstance(value,str) else str(value)+("倍" if key=="speed" else "%")
+    def difference(i,a,b,skip=()):
+        diff = [title+" "+show(key,getattr(b,key)) for key,title in labels.items()
+                if key not in skip and getattr(a,key)!=getattr(b,key)]
+        return [f"{i+1}番  "+" ・ ".join(diff)] if diff else []
+    if len(before.clips)!=len(movie.clips):
+        changed = [f"区間を編集しました。現在 {len(movie.clips)} クリップです。"]
+        # 1 つのクリップが分かれたときは、そのクリップと比べて、変わった所を書く。前後の変わっていないクリップは除く。
+        old,new = before.clips,movie.clips
+        head = next((i for i,(a,b) in enumerate(zip(old,new)) if a!=b),min(len(old),len(new)))
+        tail = next((i for i,(a,b) in enumerate(zip(old[head:][::-1],new[head:][::-1])) if a!=b),min(len(old),len(new))-head)
+        if len(old)-head-tail == 1:
+            for i in range(head,len(new)-tail):
+                changed += difference(i,old[head],new[i],("duration","join"))
+        return "\n".join(changed)+note
     changed = []
     # BGM は動画全体の設定なので、クリップの番号を付けずに伝える。
     if before.music != movie.music:
@@ -420,11 +439,10 @@ def studio_command(s, raw):
     if before.level != movie.level:
         changed.append(f"BGM 音量 {movie.level}%")
     for i,(a,b) in enumerate(zip(before.clips,movie.clips)):
-        diff = [title+" "+show(key,getattr(b,key)) for key,title in labels.items()
-                if getattr(a,key)!=getattr(b,key)]
-        if diff:
-            changed.append(f"{i+1}番  "+" ・ ".join(diff))
-    return "\n".join(changed)
+        changed += difference(i,a,b)
+    if not changed:  # つなぎ目の扱いだけが変わった
+        changed = ["フェードは、分ける前の始めと終わりにだけ掛かります。"]
+    return "\n".join(changed)+note
 
 
 def story_command(s, raw):

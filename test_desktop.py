@@ -973,6 +973,9 @@ class TestDesktop(unittest.TestCase):
             def open_chat(self):
                 return None
 
+            def findChildren(self, kind):
+                return []
+
             def exec(self):
                 if made is not None:
                     self.last_idle = Path(made)

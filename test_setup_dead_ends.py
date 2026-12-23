@@ -183,6 +183,55 @@ class NoGpuTest(Case):
         self.assertNotIn("新しい動画として作ります", "".join(e["content"] for e in editor.conversation.entries))
 
 
+class WaitingAnswerTest(Case):
+    """AI の準備を聞く窓に答えるまでの、チャットの返事と、窓の重なり。"""
+    def test_nothing_is_said_to_be_made_before_the_answer(self):
+        self.pc(needs_setup=True)
+        editor = self.editor()
+        editor.last_video = str(self.root / "前.mp4")
+        self.choose(editor, "wan")
+        self.send(editor, "字幕を読む猫が走る 4秒")
+        self.job.assert_not_called()
+        self.assertNotIn("新しい動画として作ります", "".join(e["content"] for e in editor.conversation.entries))
+
+    def test_the_way_to_edit_is_told_when_the_making_starts(self):
+        self.pc(needs_setup=True)
+        editor = self.editor()
+        editor.last_video = str(self.root / "前.mp4")
+        self.choose(editor, "turbo")
+        self.send(editor, "字幕を読む猫が走る 4秒")
+        self.needs.return_value = False
+        self.offer.call_args.args[1]()  # 準備が済んだ
+        self.job.assert_called_once()
+        told = [e["content"] for e in editor.conversation.entries]
+        self.assertEqual(sum("新しい動画として作ります" in text for text in told), 1)
+
+    def test_question_comes_in_front_of_the_story_chat(self):
+        self.pc(needs_setup=True)
+        editor = self.editor()
+        order = []
+
+        def asks(dialog, raw):
+            box = QMessageBox(dialog)
+            box.open()
+            return "AI の準備がまだです。"
+
+        def shown(dialog):
+            QApplication.processEvents()
+            for box in dialog.findChildren(QMessageBox):
+                box.close()
+        editor.last_video = str(self.root / "前.mp4")
+        Path(editor.last_video).write_bytes(b"")
+        Path(editor.last_video).with_suffix(".motion.json").write_text("{}", encoding="utf-8")
+        editor.last_illustration = str(self.root / "絵.png")
+        with patch("moviemaker.chat.story_command", asks), \
+                patch.object(StoryView, "exec", shown), \
+                patch.object(StoryView, "open_chat", lambda view: order.append("チャット")), \
+                patch.object(QMessageBox, "raise_", lambda box: order.append("準備を聞く窓")):
+            self.send(editor, "右を見て微笑む")
+        self.assertEqual(order, ["チャット", "準備を聞く窓"])
+
+
 class NvidiaAbsentTest(unittest.TestCase):
     def absent(self, tool, **run):
         with patch.object(video_preflight, "_driver_tool", return_value=tool), \
