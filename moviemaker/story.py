@@ -728,8 +728,12 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
 
 
 def content(story):
-    """動画に出る内容だけで比べるための脚本。依頼文と台詞の前後の空白は、動画に出ないので落とす。"""
+    """動画に出る内容だけで比べるための脚本。
+
+    依頼文と台詞の前後の空白は、動画に出ないので落とす。シードは、AI で生成する場面が無ければ、動画に出ない。
+    """
     return replace(story, brief=story.brief.strip(),
+                   seed=story.seed if any(not shot.source for shot in story.shots) else 0,
                    shots=tuple(replace(shot, words=shot.words.strip()) for shot in story.shots))
 
 

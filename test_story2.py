@@ -164,9 +164,26 @@ class FinishedMovieTest(unittest.TestCase):
                     self.assertEqual(finished_movie(path, same), folder/"作品-01.mp4")
             # 中身が違う脚本、途中の空白が違う脚本、映像の指示が違う脚本には出さない
             for other in (replace(story, brief="赤い画面"), replace(story, brief="青い 画面"), lines("青 です", ""), lines("青です", "赤です"),
-                          replace(story, shots=(replace(story.shots[0], action="青い空 "), story.shots[1])), replace(story, seed=story.seed+1)):
+                          replace(story, shots=(replace(story.shots[0], action="青い空 "), story.shots[1]))):
                 with self.subTest(other=other):
                     self.assertIsNone(finished_movie(path, other))
+
+    def test_seed_matters_only_when_a_scene_is_generated(self):
+        """シードは、生成する場面だけに効く。差し替え素材だけの脚本では、変えても同じ動画になる。"""
+        placed = (Shot("青い空", seconds=1, source="青.mp4"), Shot("赤い空", seconds=1, source="赤.mp4"))
+        for shots, same in ((placed, True), ((placed[0], replace(placed[1], source="")), False)):
+            with self.subTest(same=same), tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp)
+                story = Story("空", shots, mood="なし", voice=False)
+                self.export(story, folder)
+                found = finished_movie(folder/"短編.story.json", replace(story, seed=story.seed+1))
+                self.assertEqual(found, folder/"作品-01.mp4" if same else None)
+
+    def export(self, story, folder):
+        """書き出しが残す 3 つのファイルを置く。"""
+        for name in ("作品-01.mp4", "作品-01.movie.json"):
+            (folder/name).write_bytes(b"x")
+        story.save(folder/"作品-01.story.json")
 
 
 @unittest.skipIf(StoryView is None, "PySide6 がありません")
