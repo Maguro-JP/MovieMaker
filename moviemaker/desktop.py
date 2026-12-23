@@ -34,7 +34,7 @@ from .pngcodec import read_png, write_png
 from .project import REQUEST_PATHS, Project, Segment, load_project
 from .provider import load_original_frames
 from .reference_picture import load as load_reference
-from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, project_name, remember_video,
+from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4, video_folder)
 
 # 資料絵と文から動画を作る生成モデル
@@ -1470,8 +1470,10 @@ class Editor(QMainWindow):
                     "前の動画を直すときは、直したい所を送ってください（例: 少し明るく）。"
                     if self.last_video else "いま作成している動画は無いので、止める物はありません。")
         if t in ("動画を追加","取り込み","動画を取り込む"):
-            paths,_ = QFileDialog.getOpenFileNames(self,"動画を取り込む",filter="動画 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
+            paths,_ = QFileDialog.getOpenFileNames(self,"動画を取り込む",picking_folder(self._settings,"material"),
+                                                   "動画 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
             if paths:
+                remember_picked(self._settings,"material",paths[0])
                 self.artwork = ""
                 self.art_button.setText("＋ 資料絵を選ぶ")
                 # 保存済みのプロジェクトが前の動画を指したまま閉じないよう、動画が替わったら未保存にする。
@@ -2701,10 +2703,10 @@ class Editor(QMainWindow):
             except ValueError:
                 pass  # 見比べる絵が無くても、動画は再生できる
         dialog = self._preview_dialog = Playback(path, self, temporary=temporary, reference=picture,
-                                                  in_history=bool(entry))
+                                                  in_history=bool(entry), following="" if temporary else "動画編集で開く")
         if isinstance(entry.get("warning"), str) and entry["warning"]:
             dialog.show_review_points(entry["warning"])
-        dialog.finished.connect(self._clear_preview)
+        dialog.finished.connect(lambda code: self._playback_closed(code, path))
         self._playing_listed = bool(entry)
         self._output_controls()
         self.statusBar().showMessage("動画プレビュー")
@@ -2992,11 +2994,7 @@ class Editor(QMainWindow):
                     entry[key] = getattr(job.request, key)
             if self._idle_warning:
                 entry["warning"] = self._idle_warning
-            self._history_records = [entry] + [
-                x for x in self._history_records if x["path"] != path][:29]
-            self._settings.setValue("create/history", json.dumps(self._history_records, ensure_ascii=False))
-            self._refresh_history()
-            self._show_history(True)
+            self._add_history(entry)
             self.statusBar().showMessage(self._idle_warning or f"作成しました: {path}")
             if not self._plays_when_made(job.request):
                 self._reply_from_top()  # 再生の窓が出ないので、見る方法の行を、欄の外に出さない
@@ -3005,6 +3003,16 @@ class Editor(QMainWindow):
                 self._preview_dialog.player.setLoops(-1)
 
         self._update_repeat()
+
+    def _add_history(self, entry):
+        self._history_records = [entry] + [x for x in self._history_records if x["path"] != entry["path"]][:29]
+        self._settings.setValue("create/history", json.dumps(self._history_records, ensure_ascii=False))
+        self._refresh_history()
+        self._show_history(True)
+
+    def keep_exported(self, path):
+        """動画編集で書き出した動画を、作成履歴に並べる。動画編集を閉じたあとに、見る方法が無くなるのを防ぐ。"""
+        self._add_history({"path": str(path), "prompt": "動画編集で書き出し"})
 
     def _output_controls(self):
         enabled = len(self.paths) >= 2 and self.job is None and self._instruction_job is None
@@ -3022,6 +3030,11 @@ class Editor(QMainWindow):
         self._preview_temp = temp
         self._preview_project = self._project()
         self._start_output(self._preview_project, str(Path(temp.name) / "preview.mp4"), preview=True)
+
+    def _playback_closed(self, code, path):
+        self._clear_preview()
+        if code == Playback.NEXT:
+            QTimer.singleShot(0, lambda: self.open_studio(paths=[str(path)]))  # 再生の窓が閉じ切ってから開く
 
     def _clear_preview(self):
         dialog, self._preview_dialog = self._preview_dialog, None

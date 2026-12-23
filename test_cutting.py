@@ -16,9 +16,10 @@ try:
     from PySide6.QtGui import QFontMetrics, QPixmap, QShortcut
     from PySide6.QtMultimedia import QMediaPlayer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QSplitter, QWidget
+    from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox, QPushButton, QSplitter, QWidget
     from moviemaker.cutting import Clip, Movie, both_sides, probe, render
     from moviemaker.desktop import Editor, create_application
+    from moviemaker.playback import Playback
     from moviemaker.studio import Studio
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
@@ -773,6 +774,85 @@ class FirstTimeEditingTest(unittest.TestCase):
             play.click()
         playback.assert_not_called()
         self.assertIn("見つかりません", self.d.status.text())
+
+    def test_the_timeline_leads_to_the_caption_and_the_music(self):
+        """字幕と BGM の行を押すと、その欄が開く。何も無い字幕の行なら、続けて字幕を打てる。"""
+        self.clips("元動画", "元動画")
+        captions, sounds = ([self.d.timeline.item(lane, i).text() for i in range(2)] for lane in (3, 4))
+        self.assertEqual(captions, ["＋ 字幕"] * 2)
+        self.assertTrue(all("＋ BGM" in text for text in sounds), sounds)
+
+        def press(lane, column):
+            table = self.d.timeline
+            place = table.visualItemRect(table.item(lane, column)).center()
+            QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=place)
+            self.app.processEvents()
+            return self.d.tabs.tabText(self.d.tabs.currentIndex())
+        self.assertEqual(press(3, 1), "字幕")
+        self.assertIs(self.d.focusWidget(), self.d.fields["caption"])
+        QTest.keyClicks(self.d.focusWidget(), "wave")
+        self.assertEqual([clip.caption for clip in self.d.movie.clips], ["", "wave"])
+        self.assertEqual(self.d.timeline.item(3, 1).text(), "wave")
+        self.assertEqual(press(4, 0), "BGM")
+        # 字幕のある行では、区間を選ぶだけの人のキー（矢印、Delete）を、字幕の欄に取らせない
+        self.assertEqual(press(3, 1), "字幕")
+        self.assertIs(self.d.focusWidget(), self.d.timeline)
+        self.assertEqual(press(0, 0), "字幕")  # 映像の行では、開いている欄を替えない
+        self.clips("元動画", music="曲.wav")
+        self.assertNotIn("＋", self.d.timeline.item(4, 0).text())
+
+    def test_the_finished_movie_plays_without_a_second_press(self):
+        self.clips("元動画")
+        self.exported()
+        with patch("moviemaker.studio.Playback") as playback:
+            self.d.play_result.click()
+        playback.return_value.player.play.assert_called_once_with()
+
+    def previewed(self, answer):
+        """完成プレビューの終わりだけを起こし、窓を answer で閉じる。"""
+        self.d.job = SimpleNamespace(deleteLater=lambda: None, error="", preview=True, path="preview.mp4", movie=self.d.movie)
+        with patch.object(Playback, "exec", return_value=answer) as shown, \
+                patch.object(QMediaPlayer, "play") as play, patch.object(self.d, "export") as export:
+            self.d.finished_export()
+        shown.assert_called_once_with()
+        return play, export
+
+    def test_the_preview_plays_at_once_and_leads_to_the_export(self):
+        self.clips("元動画")
+        play, export = self.previewed(Playback.NEXT)
+        play.assert_called_once_with()
+        export.assert_called_once_with(False)
+        self.assertFalse(self.previewed(0)[1].called)
+        view = Playback("none.mp4", self.d, following="動画（MP4）を書き出す")
+        view.following.click()
+        self.assertEqual(view.result(), Playback.NEXT)
+        self.assertIsNone(Playback("none.mp4", self.d).following)
+
+    def test_files_are_looked_for_where_they_are(self):
+        """素材は動画の保存先、BGM はミュージックから探し始める。次からは、前に選んだ場所から始める。"""
+        movies, tunes, other = (self.root / name for name in ("動画", "音楽", "別"))
+        for folder in (movies, tunes, other):
+            folder.mkdir()
+        self.d.settings.setValue("video/default-folder", str(movies))
+        picked = other / "曲.wav"
+        picked.write_bytes(b"0")
+
+        def started(name, press, answer):
+            with patch.object(QFileDialog, name, return_value=answer) as asked:
+                press()
+            return Path(asked.call_args.args[2])
+        with patch("moviemaker.save_location.QStandardPaths.writableLocation", return_value=str(tunes)):
+            self.assertEqual(started("getOpenFileNames", self.d.choose, ([], "")), movies)
+            self.assertEqual(started("getOpenFileName", self.d.music, ("", "")), tunes)
+            self.assertEqual(started("getOpenFileName", self.d.music, (str(picked), "")), tunes)
+            self.assertEqual(started("getOpenFileName", self.d.music, ("", "")), other)
+            self.assertEqual(started("getOpenFileNames", self.d.choose, ([], "")), movies)
+            with patch.object(self.d, "add_paths"):
+                started("getOpenFileNames", self.d.choose, ([str(picked)], ""))
+            self.assertEqual(started("getOpenFileNames", self.d.choose, ([], "")), other)
+            picked.unlink()
+            other.rmdir()  # 前の場所が無くなったら、始めの場所に戻す
+            self.assertEqual(started("getOpenFileNames", self.d.choose, ([], "")), movies)
 
     def test_closing_after_the_export_says_the_video_is_done(self):
         self.clips("元動画")
