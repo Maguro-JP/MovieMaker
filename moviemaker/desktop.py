@@ -1344,8 +1344,9 @@ class Editor(QMainWindow):
             raise ValueError("プレビュー・書き出しが終わってから生成してください。")
         # 編集の言葉が入った文を新しい動画として作り始めるときは、前の動画の直し方を返事にする。
         # 編集のつもりの文が生成に回っても、利用者が気付いて言い直せる。新しい動画と決めて送った文には出さない。
+        # 生成モデルを選んでいない人の文は、アプリが直しか新しい動画かを推測しているので、編集の言葉が無くても出す。
         chosen = t.startswith(("生成:","動画生成","動画を作","生成して","再生成","別案","作り直し"))
-        notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and has_edit_word(t) else ""
+        notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and (default or has_edit_word(t)) else ""
         if not edit and mode in TEXT_ENGINES and not t.startswith(("再生成","別案","作り直し")):
             from .chat_video import output_fps, require_picture, video_prompt
             content = without_generate_mark(raw)

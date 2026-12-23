@@ -416,16 +416,30 @@ class ChatWithMovieTest(ChatFirstMovieBase):
             editor.last_illustration = str(self.root / "art.png")
         return str(movie)
 
+    def test_a_guess_that_starts_a_new_movie_tells_how_to_edit(self):
+        """直しか新しい動画かをアプリが推測したときは、編集の言葉が無い文でも、前の動画の直し方を返事に書く。"""
+        editor = self.editor("cpu")
+        editor.last_video = str(self.root / "前.mp4")
+        with patch.object(editor, "start_instruction") as start:
+            self.assertIn("「編集」と送って", self.send(editor, "犬の足が5本ある"))
+            start.assert_called_once()
+            self.assertNotIn("「編集」と送って", self.send(editor, "生成: 犬が走る"))
+        editor.last_video = ""
+        with patch.object(editor, "start_instruction"):
+            self.assertNotIn("「編集」と送って", self.send(editor, "犬が走る"))
+
     def test_a_name_of_an_edit_alone_is_a_change(self):
         """題材の無い、直しの名前だけの文で、長く掛かる作成を始めない。題材のある文は作成に回す。"""
         from moviemaker.chat_commands import asks_change
         for text in ("スロー", "テロップ「おはよう」", "早送り", "逆再生", "回転", "ズーム", "保存", "MP4で保存する", "暗い", "画質が悪い",
                      "顔が崩れてる", "音声を差し替える", "首をかしげる", "ヘルプ", "undo", "slower", "mute", "左", "正面", "笑顔",
-                     "左右反転", "お願いします", "字幕"):
+                     "左右反転", "お願いします", "字幕", "60fps", "気に入りました", "完璧です", "ピントが合ってない", "最後が急に終わる", "足が溶けてる",
+                     "髪が不自然", "gifで保存", "too fast", "speed it up", "crop it", "I don't like it"):
             with self.subTest(text=text):
                 self.assertTrue(asks_change(text))
         for text in ("花火", "猫", "暗い森", "明るい部屋", "笑顔の少女", "回転する地球", "逆再生する滝", "顔が崩れるゾンビ", "首を振る扇風機",
-                     "白黒の猫", "スローな波", "左右に揺れるブランコ", "音楽を奏でる少女"):
+                     "白黒の猫", "スローな波", "左右に揺れるブランコ", "音楽を奏でる少女", "最高の夕日", "まぶしい太陽", "氷が溶けている", "電車が駅で止まる",
+                     "a slow river", "a flying fast car"):
             with self.subTest(text=text):
                 self.assertFalse(asks_change(text))
 

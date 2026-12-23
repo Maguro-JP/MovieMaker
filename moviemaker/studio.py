@@ -190,7 +190,7 @@ class Studio(QDialog):
         self.image = QLabel(objectName="preview")
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.image.setMinimumSize(260, 138)  # 案内の行を足した分を譲り、窓の最小の高さを前と同じに保つ
+        self.image.setMinimumSize(260, 120)  # 案内の行と区間の種類の行を足した分を譲り、窓の最小の高さを前と同じに保つ
         panes = QHBoxLayout()
         left.addLayout(panes, 1)
         self.other_clip = None

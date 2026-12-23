@@ -1310,7 +1310,7 @@ _MAKES_PICTURE = re.compile("(?:作|撮)って$|(?:作成|生成)して$|(?:描�
 _IDLE_ORDER = re.compile("^待機(?:モーション|アニメ(?:ーション)?|の?動画)?(?:を?(?:作って|作成|生成)(?:して)?)?$")
 _CHANGE_FEEDBACK = re.compile("^(?:ありがと(?:う(?:ございます)?)?|いいね?|いい感じ|すごい|ok|はい|いいえ|うん|了解|なるほど|こんにちは)(?:です)?$", re.I)
 _CHANGE_QUESTION = re.compile(r"\?$|(?:です|ます)か$|どうやって|どうすれ|どうした|なぜ|なんで|使い方|やり方")
-_CHANGE_COMPLAINT = re.compile("(?:(?<![がをはもに、])(?<!通り)(?:すぎ|過ぎ)(?:る|た|だ|です|ます)?|見づらい|見にくい|見え(?:ない|にくい)|おかしい|気になる"
+_CHANGE_COMPLAINT = re.compile("(?:(?<![がをはもに、])(?<!通り)(?:すぎ|過ぎ)(?:る|た|だ|です|ます)?|(?:合|揃|そろ)って(?:い)?ない|(?:最後|最初|途中)[がで](?:急に)?(?:終わる|止まる|切れる)|不自然|見づらい|見にくい|見え(?:ない|にくい)|おかしい|気になる"
                         "|いまいち|イマイチ|違う|変だ?|だめ|ダメ|微妙|[よ良]かった|じゃない|ではない|足りない|つまらない|いい|ぼやけて(?:い?る)?|(?:カクカク|ガタガタ|チカチカ)(?:する|して(?:い?る)?)?|いらない|不要|なし|無し"
                         "|"+_MOVIE_PART+"(?:[がは]|的に)[^、。]{0,8}い)$")
 _POLITE_END = re.compile("(?:(?:ください|下さい|[ほ欲]しい|お願い(?:します)?|もらえますか|もらえる|くれますか|くれる|くれ)(?:です|の)?)?[ねよー~!。.、,]*$")
@@ -1325,15 +1325,15 @@ _PART_ORDER = re.compile("^"+_MOVIE_PART+"(?:[はも][^、。]*|(?:を|の|だ�
 _CHANGE_NAME = re.compile(
     "(?:左|右|上|下|左右反転|上下反転|編集|再生|正面|横|笑顔|真顔|無表情|スロー(?:モーション|再生)?|早送り|倍速|逆再生|巻き戻し|回転|反転|ズーム(?:イン|アウト)?|拡大|縮小|トリミング|カット|分割|結合"
     "|フェード(?:イン|アウト)?|モザイク|ぼかし|白黒|モノクロ|セピア|無音|ミュート|暗い|明るい|遅い|速い|早い|長い|短い|小さい|大きい|うるさい|怖い|もう一回|待機|ヘルプ"
-    "|うーん|違う|ちがう|やめて|undo|redo|slower|faster|mute|unmute|reverse|brighter|darker|louder|quieter|shorter|longer|save|export|help|stop"
-    "|(?:mp4|動画|ファイル)?(?:で|に|を|として)?(?:保存|書き出し?|出力)(?:する|す)?"
+    "|うーん|(?:とても|すごく)?気に入(?:った|りました|ってい?る|ってい?ます)|最高|完璧|まぶしい|\\d+(?:\\.\\d+)?fps|違う|ちがう|やめて|undo|redo|slower|faster|mute|unmute|reverse|brighter|darker|louder|quieter|shorter|longer|save|export|help|stop"
+    "|(?:mp4|gif|webm|mov|動画|ファイル)?(?:で|に|を|として)?(?:保存|書き出し?|出力)(?:する|す)?"
     "|(?:テロップ|字幕|キャプション|タイトル|bgm|音楽|効果音|音声|曲)(?:[「『\"].*[」』\"])?(?:[をの](?:差し替え|切り替え|入れ替え|変え|付け|つけ|消|足)(?:る|す)?)?"
-    "|(?:画質|音質|テンポ|動き|顔|手|指|目|口|髪|背景|色|音|絵|映像|画面)(?:[がは])?(?:悪い|崩れ(?:てい?る|た|る)?|変|ひどい|汚い|ずれ(?:てい?る|た|る)?|乱れ(?:てい?る|た|る)?|荒い|粗い|飛(?:んでい?る|ぶ))"
+    "|(?:画質|音質|テンポ|動き|顔|手|足|指|目|口|髪|背景|色|音|絵|映像|画面)(?:[がは])?(?:悪い|不自然|(?:歪|ゆが)(?:んで(?:い?る|ます)|む)|溶けて(?:い?る|ます)|変わって(?:い?る|しまう|しまった)|崩れ(?:てい?る|た|る)?|変|ひどい|汚い|ずれ(?:てい?る|た|る)?|乱れ(?:てい?る|た|る)?|荒い|粗い|飛(?:んでい?る|ぶ))"
     "|(?:首|頭|体|身体)を(?:かしげ|傾け|振|下げ|揺ら)(?:る|す)?)", re.I)
 _CHANGE_POSE = re.compile("左|右|正面|視線|微笑|笑|まばたき|瞬き|うなず|頷|会釈|風|動き")
 _CHANGE_REASON = re.compile("[ないるただ](?:ので|から|けど|んで)")
 _CHANGE_SUBJECT = re.compile("([^、。をにでへとは]{1,12})が")
-_ENGLISH_CHANGE = re.compile(r"^\s*(?:please\s+)?(?:(?:make|turn|play)\s+(?:it|this|the)|remove|delete|cut|trim|speed\s+up|slow\s+down|change|add)\b", re.I)
+_ENGLISH_CHANGE = re.compile(r"^\s*(?:please\s+)?(?:(?:make|turn|play|speed|slow|crop|flip|rotate|mute)\s+(?:it|this|the)\b|(?:save|export)\s+(?:it|this)\b|too\s+\w+\s*$|(?:louder|quieter|faster|slower|brighter|darker)\b|i\s+(?:don't\s+|do\s+not\s+)?(?:like|love|hate)\s+(?:it|this|that)\b|remove|delete|cut|trim|speed\s+up|slow\s+down|change|add)\b", re.I)
 
 
 def asks_change(text):
@@ -1351,7 +1351,7 @@ def asks_change(text):
     body = re.sub(r"[、。,.]?\d{1,6}秒(?:間)?[。.!]*$","",t)  # 終わりに添えた長さ
     timed = body != t
     body = _POLITE_END.sub("",body,count=1)
-    if not body or _CHANGE_NAME.fullmatch(body) or _CHANGE_NAME.fullmatch(t) or _CHANGE_FEEDBACK.match(body) or _CHANGE_COMPLAINT.search(body) or body.endswith(("ように","ようにして")):
+    if not body or _CHANGE_NAME.fullmatch(body) or _CHANGE_NAME.fullmatch(t.removesuffix("です")) or _CHANGE_FEEDBACK.match(body) or _CHANGE_COMPLAINT.search(body) or body.endswith(("ように","ようにして")):
         return True
     if _MAKES_PICTURE.search(body):
         return False
