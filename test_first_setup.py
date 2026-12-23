@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -34,6 +35,13 @@ TEXT = "夕暮れの海岸に白い波が打ち寄せる 4秒"
 GB = 10 ** 9
 STORES = {"wan": wan21_model_store, "turbo": turbo_model_store, "translator": translator_model_store,
           "writer": writer_model_store}
+
+
+def fetch_uv(_url, dest, on_progress, _is_cancelled):
+    """uv の取得の代わり。試験では、本物を取りに行かない。"""
+    with zipfile.ZipFile(dest, "w") as bundle:
+        bundle.writestr("uv.exe", b"MZ")
+    on_progress(99)
 
 
 class Runner:
@@ -102,7 +110,7 @@ class Case(unittest.TestCase):
         self.pin(patch.object(video_preflight, "nvidia_absent", return_value=not gpu))
         self.pin(patch.object(first_setup, "make_setup",
                               lambda: gpu_setup.GpuSetup(gpu_setup.data_root(), self.root / "req.txt",
-                                                         runner=self.runner, windows=True)))
+                                                         runner=self.runner, fetch=fetch_uv, windows=True)))
 
     def small(self):
         """モデルの中身を数バイトに差し替え、取得の仕組み（照合、続きから）は本物を通す。"""

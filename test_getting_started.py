@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -555,7 +556,13 @@ class SetupOfferTest(unittest.TestCase):
                 released.set()
 
         def make():
-            return gpu_setup.GpuSetup(self.root, self.root / "requirements-ai.txt", runner=Runner(), windows=True)
+            def fetch_uv(_url, dest, on_progress, _is_cancelled):
+                # 本物の uv を取りに行かない
+                with zipfile.ZipFile(dest, "w") as bundle:
+                    bundle.writestr("uv.exe", b"MZ")
+                on_progress(99)
+            return gpu_setup.GpuSetup(self.root, self.root / "requirements-ai.txt", runner=Runner(), fetch=fetch_uv,
+                                      windows=True)
         with mock.patch.object(first_setup, "make_setup", make), \
              mock.patch.object(getting_started, "needs_setup", return_value=True), \
              mock.patch.object(getting_started, "ai_state", return_value=("", getting_started.NOT_READY)):
