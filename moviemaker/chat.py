@@ -8,6 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
+from . import chat_guide
 from .ai_movie import ai_python, external_launch, without_bundle_paths, without_python_settings
 
 
@@ -37,14 +38,19 @@ class Conversation(QObject):
         self.changed.emit()
 
     def ask(self, context, studio=None):
+        """最後の文を相談のモデルに渡す。studio の頼みを、モデルを使わずに読めたときは、その返事を返す。"""
         if self.process.state()!=QProcess.NotRunning:
             raise ValueError("前の応答を待つか停止してください。")
         python = ai_python()
+        if studio and (command_or_reply := read_without_model(studio,self.entries[-1]["content"])):
+            command,known = command_or_reply
+            return known or propose(studio,studio.movie,studio.timeline.currentColumn(),json.dumps(dict(edit=command)))
         self.pending = (studio,studio.movie,studio.timeline.currentColumn()) if studio else None
         self.stopped = False
         history = [dict(role=m["role"],content=m["content"][:600]) for m in self.entries[-12:]]
-        history[-1]["content"] = context+"\n"+history[-1]["content"]
         if studio:
+            # 作品の相談には付けない。ファイル名や明るさの数字は答えに要らず、「新しい動画」などの語が答えに混ざる
+            history[-1]["content"] = context+"\n"+history[-1]["content"]
             history = {"messages":history}
         from PySide6.QtCore import QProcessEnvironment
         system = QProcessEnvironment.systemEnvironment()
@@ -82,11 +88,15 @@ class Conversation(QObject):
             if code:
                 raise ValueError
             answer = json.loads(raw)
+            if not pending:
+                answer = chat_guide.checked(answer)
+                if not answer:
+                    raise ValueError
             if pending and not self.stopped:
                 try:
-                    self.post(propose(*pending,answer))
+                    self.post(propose(*pending,answer,checked=True))
                 except (ValueError,RuntimeError,TypeError,AttributeError):
-                    self.post("適用できる提案がありません。対象や変更したい項目を具体的に教えてください。")
+                    self.post(chat_guide.UNSURE_EDIT)
                 return
         except ValueError:
             answer = chat_failure_message(err)
@@ -111,14 +121,16 @@ def chat_failure_message(stderr):
     return "相談を実行できませんでした。" + _LOG_HINT
 
 
-def popup(owner, handler, context, place=None):
-    """owner の制作チャットを出す。place は、チャットを別の窓にせずに owner の中へ置く関数で、置いた部品を返す。"""
+def popup(owner, handler, context, place=None, screen=chat_guide.MAIN):
+    """owner の制作チャットを出す。place は、チャットを別の窓にせずに owner の中へ置く関数で、置いた部品を返す。
+
+    screen は、使い方の質問に、どの画面の操作で答えるか（chat_guide）。"""
     if not hasattr(owner,"chat_window"):
         session = getattr(owner.parent(),"conversation",None)
         if session is None:
             from PySide6.QtCore import QSettings
             session = Conversation(getattr(owner,"settings",QSettings("Maguro-JP","MovieMaker")))
-        owner.chat_panel = Chat(session,handler,context)
+        owner.chat_panel = Chat(session,handler,context,screen)
         if place:
             owner.chat_window = place(owner.chat_panel)
         else:
@@ -136,8 +148,9 @@ def popup(owner, handler, context, place=None):
 class Chat(QWidget):
     setup_ended = Signal(bool)  # 相談から始めた AI の準備が済んだか（断ったとき、終わらなかったときは False）
 
-    def __init__(self, conversation, handler, context):
+    def __init__(self, conversation, handler, context, screen=chat_guide.MAIN):
         super().__init__()
+        self.screen = screen
         self.session,self.handler,self.context = conversation,handler,context
         layout = QVBoxLayout(self)
         self.title = QLabel()
@@ -235,6 +248,9 @@ class Chat(QWidget):
 
         keep は、断った文をこの欄に戻すか。文が送った所に残っているときは、2 か所に増やさないように False にする。"""
         self.session.post(text,"user")
+        if consult and (known := chat_guide.answer(text,self.screen)):
+            self.session.post("相談（編集なし）  "+known)  # 使い方は、AI の準備もモデルも無いまま、すぐに答える
+            return True
         return True if consult and self._setup_offered(text) else self._answer(text,consult,keep)
 
     def _answer(self, text, consult, keep=True):
@@ -306,15 +322,26 @@ def studio_context(studio):
             "例：冒頭1秒カット、字幕「朝」、少し明るく ／ 試写 ／ 元に戻す")
 
 
-def propose(studio,original,row,answer):
+def read_without_model(studio, text):
+    """決まった言い方で読めなかった文を、相談のモデルを使わずに読む。（提案する編集の言葉, 返事）か、読めなければ None を返す。"""
+    if chat_guide.asks(text) and (known := chat_guide.answer(text,chat_guide.STUDIO)):
+        return "","相談（編集なし）  "+known
+    read = chat_guide.reading(text,studio.current())
+    return read if any(read) else None
+
+
+def propose(studio,original,row,answer,checked=False):
+    """相談の答え answer を、反映を待つ提案にする。checked は、モデルの答えなので、裏付けの無い物を外すか。"""
     if studio.movie is not original or studio.timeline.currentColumn()!=row or not studio.isVisible():
         return "編集対象が変わったため、提案を破棄しました。"
     obj = json.loads(re.sub(r"^```(?:json)?|```$","",answer.strip()))
     if "answer" in obj:
-        return "相談（編集なし）  "+str(obj["answer"])
+        return "相談（編集なし）  "+(chat_guide.checked(str(obj["answer"])) if checked else str(obj["answer"]))
     command = obj.get("edit","")
     if not re.fullmatch(r"(?:(?:明るさ|音量|彩度|コントラスト)[+-]?\d+%|ノイズ軽減|モノクロ|セピア|\d+(?:\.\d+)?倍|字幕「[^」]+」)",command):
         raise ValueError
+    if checked and not chat_guide.trusted(command):
+        return chat_guide.UNSURE_EDIT
     movie,target = edit_movie(original,row,command)
     if movie==original:
         return "提案された設定はすでに適用されています。"
@@ -450,6 +477,8 @@ def studio_command(s, raw):
     # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
     from .chat_commands import halves_apart, halves_notice, Halves
     halves = Halves()
+    if part := chat_guide.part_notice(raw):
+        raise ValueError(part)
     if halves_apart(t):
         raise ValueError(halves_notice(s.movie,s.timeline.currentColumn(),t,halves))
     # 打ち消しの頼み（暗くするな、上げないで、明るくするのはやめて）は、逆に掛けず、何も変えない。
@@ -476,15 +505,15 @@ def studio_command(s, raw):
             raise ValueError(kept) from None
         if not str(exc).startswith("変更できませんでした") or not hasattr(s,"chat_panel"):
             raise
-        # 相談用のモデルは大きいので、断りなく取りに行かない
-        if s.chat_panel.offer_reading(raw):
+        # 相談用のモデルは大きいので、断りなく取りに行かない。モデルが要らない文では、取得も聞かない
+        if not read_without_model(s,raw) and s.chat_panel.offer_reading(raw):
             return ""
         try:
-            s.chat_panel.session.ask(studio_context(s),s)
+            known = s.chat_panel.session.ask(studio_context(s),s)
         except RuntimeError as missing:
             # AI に相談できない PC でも、読み取れなかったことと、通る言い方が先に分かるようにする。
             raise ValueError(f"{UNREAD_EDIT}\n{missing}") from None
-        return "編集内容をローカルAIで確認中です。まだ変更していません。"
+        return known if isinstance(known,str) else "編集内容をローカルAIで確認中です。まだ変更していません。"
     if re.fullmatch("(?:もっと|少し|もう少し)?(明るく|暗く|(?:音量|彩度|コントラスト)を?(?:上げ|下げ)て?)",command):
         s.last_adjustment = command
     else:

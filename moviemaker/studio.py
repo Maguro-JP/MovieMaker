@@ -488,7 +488,7 @@ class Studio(QDialog):
     def open_chat(self, command="", note=""):
         """Open the chat and run the command that opened this screen. The note is added after its reply."""
         from .chat import popup,studio_context,studio_command
-        popup(self,lambda raw:studio_command(self,raw),lambda:studio_context(self),place=self.place_chat)
+        popup(self,lambda raw:studio_command(self,raw),lambda:studio_context(self),place=self.place_chat,screen="studio")
         self.tabs.setCurrentWidget(self.chat_window)
         self.chat_panel.input.setFocus()
         if command:

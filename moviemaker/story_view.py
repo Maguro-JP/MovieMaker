@@ -553,7 +553,7 @@ class StoryView(QDialog):
               lambda:"待機の別案  ｜  例：風だけ弱く、視線は右へ" if getattr(self,"last_idle",None)
               else "立ち絵の待機  ｜  例：微笑んで右を見る" if self.only_idle
               else "絵コンテ  ｜  例：2場面目の台詞を「行こう」に",
-              place=self.place_chat if self.only_idle else None)
+              place=self.place_chat if self.only_idle else None,screen="story")
 
     def place_chat(self, panel):
         self.layout().insertWidget(0, panel, 1)
