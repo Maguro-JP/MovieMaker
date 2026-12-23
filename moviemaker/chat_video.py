@@ -41,6 +41,10 @@ _SEPARATOR = r"[。．.!！:：,、，;；\n]"
 _DURATION_FIRST = re.compile(r"^\s*" + _CONTROL + r"[ \t]*" + _SEPARATOR + r"\s*", re.I)
 _DURATION_LAST = re.compile(r"(?<!\d)" + _SEPARATOR + r"\s{0,20}" + _CONTROL + r"[ \t]*[。.!！]?\s*$", re.I)
 _DURATION_ANYWHERE = re.compile(_DURATION + r"\s*秒")
+# 「10秒数える子供 4秒」のように、動作に掛かる秒数のあとに、空白で区切って終わりに書いた秒数は、長さの設定として先に使う。
+# どちらとも読める文（8秒の動画 最後 2秒）は、今までどおり、先に書いた秒数を使う。
+_COUNTED = re.compile(r"(?:間)?(?:数え|かぞえ|待[たちつっ]|歩[いかきくけ]|走[っらりる]|止ま|踊[っらりる]|眠[っらりる]|見つめ)")
+_SET_APART = re.compile(r"(?<!最初)(?<!最後)(?<!残り)(?<!途中)(?<!あと)(?<!前半)(?<!後半)(?<=[^\s、。])[ \u3000]" + _DURATION + r"\s*秒\s*$")
 
 
 def video_prompt(text, limit, default=4, fit=False):
@@ -52,6 +56,8 @@ def video_prompt(text, limit, default=4, fit=False):
     if edge and legacy and legacy.start(1) < edge.start(1):
         edge = None
     amount = edge or legacy
+    if amount and not edge and _COUNTED.match(text, amount.end()):
+        amount = _SET_APART.search(text) or amount  # 文は変えない。終わりの秒数は、英訳の前に外れる
     if not amount:
         return default, text
     value = amount[1]

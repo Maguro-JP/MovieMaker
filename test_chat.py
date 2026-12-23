@@ -761,6 +761,15 @@ class ChatTests(unittest.TestCase):
             start.assert_called_once()
             self.assertEqual([m["content"] for m in self.editor.conversation.entries[1:]],[notice])
 
+    def test_length_set_apart_at_the_end_wins_over_a_number_in_the_action(self):
+        """「10秒数える子供 4秒」は 4 秒。どちらとも読める文は、先に書いた秒数のまま。"""
+        from moviemaker.chat_video import video_prompt
+        for text, seconds in (("10秒数える子供 4秒", 4), ("10秒間待つ男　5秒", 5), ("猫が2秒歩く 4秒", 4),
+                              ("10秒数える子供", 10), ("8秒の動画 最後 2秒", 8), ("猫が8秒歩く 最後 2秒", 8),
+                              ("猫が8秒歩く、途中 3秒 止まる", 8), ("8秒の猫の動画をお願いします", 8), ("5秒で猫が歩く", 5)):
+            with self.subTest(text):
+                self.assertEqual(video_prompt(text, 10), (seconds, text))
+
     def test_generate_mark_is_not_sent_as_the_picture(self):
         """「生成: 」は、新しい動画と決めて送る印。絵の内容として英訳に回さない。"""
         from moviemaker.chat_video import video_prompt
