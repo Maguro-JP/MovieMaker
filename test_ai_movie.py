@@ -49,10 +49,10 @@ class GenerationOptionsTest(unittest.TestCase):
             self.assertEqual((args["width"], args["height"]), generate_ai.turbo_size((1920, 1080), draft))
 
     def test_the_standard_change_keeps_the_same_scene(self):
-        # ノイズの離れ具合が 0.2 ラジアンを超えると、途中で別の絵になる。画面の「標準」はその手前にとどめる。
+        # 海の絵では、ノイズの離れ具合が 0.13 ラジアンで空が現れた。画面の「標準」はその手前にとどめる。
         from moviemaker.generate_ai import TURBO_CHANGE
         from moviemaker.instruction import Request
-        self.assertLess(Request("海", None, 3, 24, "").motion * TURBO_CHANGE, .15)
+        self.assertLess(Request("海", None, 3, 24, "").motion * TURBO_CHANGE, .13)
         self.assertGreater(1.1 * TURBO_CHANGE, .2)  # 「大きく」は、はっきり変わる
         self.assertEqual([frame_count("turbo", 3, density) for density in (1, 4, 8)], [4, 7, 13])
 
