@@ -459,8 +459,28 @@ class AiEnvironmentTest(unittest.TestCase):
                 self.assertTrue(getting_started.needs_setup())
             cpu = self.env("cpu-1.4")
             self.assertEqual(ai_movie.ai_python(), cpu)  # もう一方が使えるなら、そちらを使う
-        home.mkdir(parents=True)
+        home.mkdir(parents=True)  # アンインストールのあとに、フォルダーだけが残ることがある
+        (home / "Lib").mkdir()
+        self.assertEqual(getting_started.ai_state()[0], "cpu")
+        (home / ("python.exe" if os.name == "nt" else "python3")).write_bytes(b"")
         self.assertEqual(getting_started.ai_state()[0], "gpu")
+
+    def test_environment_whose_own_python_cannot_be_looked_at_stays_ready(self):
+        """見に行けないだけ（権限、つながっていない共有フォルダー）のときは、消えたと言わない。"""
+        home = self.root / "Python312"
+        config = Path(self.env("gpu-1.4")).parent.parent / "pyvenv.cfg"
+        config.write_text(f"home = {home}\n", encoding="utf-8")
+        self.assertEqual(getting_started.ai_state()[0], "")
+        unreachable = FileNotFoundError(2, "ネットワーク パスが見つかりません。")
+        unreachable.winerror = 53
+        real = os.stat
+        for error in (PermissionError(13, "アクセスが拒否されました。"), unreachable, OSError(5, "I/O error")):
+            def look(path, *args, **kwargs):
+                if str(path).startswith(str(home)):
+                    raise error
+                return real(path, *args, **kwargs)
+            with self.subTest(error=error), mock.patch.object(ai_movie.os, "stat", look):
+                self.assertEqual(getting_started.ai_state()[0], "gpu")
 
     def test_environment_whose_settings_cannot_be_read_stays_ready(self):
         config = Path(self.env("gpu-1.4")).parent.parent / "pyvenv.cfg"

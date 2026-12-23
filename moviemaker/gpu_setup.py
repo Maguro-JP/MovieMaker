@@ -74,9 +74,10 @@ RUNTIME_DLLS = ("vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.
 # 回線の切断とファイルの使用中は、待てば直ることが多い。もう一度試す前に待つ秒数（この数だけやり直す）
 RETRY_WAITS = (5, 20)
 # 確かめるだけのコマンドを待つ長さ（秒）。ドライバーが固まると、nvidia-smi も GPU の計算も、答えを返さずに待ち続ける。
-# 部品の確認は、遅いディスクとセキュリティーソフトの検査で数分かかるので、長く待つ。取得のコマンドには付けない
-# （回線が遅いと何時間もかかり、止まっているのか進んでいるのかを、時間では見分けられない）
-DRIVER_LIMIT, QUICK_LIMIT, CHECK_LIMIT = 60, 300, 1200
+# 部品の確認は、初めて読み込むときに、遅いディスクとセキュリティーソフトの検査で数分かかるので、その倍ほど待つ。
+# 取得のコマンドには付けない（回線が遅いと何時間もかかり、止まっているのか進んでいるのかを、時間では見分けられない）
+DRIVER_LIMIT, QUICK_LIMIT, CHECK_LIMIT = 60, 300, 600
+NOTICE = 30  # 確かめるだけのコマンドが答えない間、まだ待っていることを画面に出す間隔（秒）
 GRACE = 5  # コマンドが終わったか、止めたあとに、残りの出力を待つ秒数
 TIMED_OUT = 0xC00000B5  # 待つ長さを過ぎて止めたときの終了コード（Windows の STATUS_IO_TIMEOUT）
 LOCK_NAME = "setup.lock"  # 準備が動いている間だけ、OS の印（ロック）を付けておくファイル
@@ -88,6 +89,12 @@ CHECK = (IMPORTS + "; assert torch.cuda.is_available() and torch.cuda.is_bf16_su
 # CPU 用は GPU を求めない。CPU で動かす AI 作画と相談の部品が読めて、計算が 1 回通ることを見る
 CPU_CHECK = (IMPORTS + "; from diffusers import StableDiffusionPipeline; "
              "from transformers import AutoModelForCausalLM; assert float(torch.ones(2).sum()) == 2.0")
+
+
+def _span(seconds):
+    """秒数を、画面に出す長さにする（90 なら「1 分 30 秒」）。"""
+    minutes, rest = divmod(int(seconds), 60)
+    return " ".join(([f"{minutes} 分"] if minutes else []) + ([f"{rest} 秒"] if rest or not minutes else []))
 
 
 def torch_bytes(mode):
@@ -459,6 +466,7 @@ class ProcessRunner:
 
     settings = {}  # コマンドに足して渡す環境変数（GpuSetup が決める）
     limit = None  # 次に動かすコマンドを待つ秒数（GpuSetup が決める）。None なら、終わるまで待つ
+    waiting = None  # limit のあるコマンドを待つ間、NOTICE 秒ごとに、過ぎた秒数を渡す関数（GpuSetup が決める）
 
     def __init__(self):
         self._process = None
@@ -502,6 +510,7 @@ class ProcessRunner:
             lines.put(None)
         threading.Thread(target=read, daemon=True).start()
         start, ended, stopped, reading = time.monotonic(), None, False, True
+        notice = NOTICE
         while reading or process.poll() is None:
             try:
                 raw = lines.get(timeout=0.1)
@@ -516,13 +525,19 @@ class ProcessRunner:
                     ended = ended or time.monotonic()
                     if time.monotonic() - ended > GRACE:
                         break
-            if limit and not stopped and process.poll() is None and time.monotonic() - start > limit:
+            if not limit or stopped or process.poll() is not None:
+                continue
+            passed = time.monotonic() - start
+            if passed > limit:
                 stopped = True
-                on_line(f"{limit} 秒待っても終わらないので、止めます。")
+                on_line(f"{_span(limit)}待っても終わらないので、止めます。")
                 try:
                     self._kill(process)
                 except (OSError, subprocess.SubprocessError) as error:  # 止められなくても、待つのはやめる
                     on_line(f"止められませんでした: {type(error).__name__}: {error}")
+            elif self.waiting and passed >= notice:
+                self.waiting(notice)
+                notice += NOTICE
         code = process.poll()
         return TIMED_OUT if stopped else -1 if code is None else code
 
@@ -658,6 +673,8 @@ class GpuSetup:
         self._fresh = False
         self._touched, self._failed_check = set(), set()  # この回に手を付けた環境と、確認が通らなかった環境
         self._not_running = set()  # この回に、使えるかを確かめて、動かなかった環境
+        self._no_gpu = set()  # そのうち、手を付ける前の確認で、Python は起動でき、GPU の計算だけが通らなかった環境
+        self._unanswered = set()  # 部品は入れ終わり、最後の確認の答えだけが返らなかった、準備済みだった環境
         self._claimed = None  # この準備が、ロックを付けて開いているファイル
         self._parts = {}  # Python をつなぎ直しただけで、部品はまだ変えていない、準備済みだった環境と、そのときの _part_names
         self.uv_dir = self.root / "uv"
@@ -718,13 +735,15 @@ class GpuSetup:
         """止まったあと、前から準備済みだった環境のうち、今も動く物を準備済みに戻す。
 
         手を付けていない環境は、そのまま戻す。手を付けた環境と、GPU が見つからなかった PC の GPU 用は、
-        最後の確認をもう一度通してから戻す。中止のときは、待たせないように確かめない。そのかわり、部品がどれも
+        最後の確認をもう一度通してから戻す。最後の確認の答えだけが返らなかった環境は、また固まって待たせるので、
+        確かめ直さずに戻す。中止のときは、待たせないように確かめない。そのかわり、部品がどれも
         前のままだと分かる環境（_parts）だけを戻す。部品を入れ替える途中だった環境は、使える物として扱わない。
         """
         for env, stamp in self._was_ready.items():
             untouched = env not in self._touched and stamp == self._stamp(env)
             if cancelled and self._parts.get(env):
                 untouched = self._parts[env] == self._part_names(env)
+            untouched = untouched or env in self._unanswered
             gpu = env.name == ENV_NAME
             if env in self._failed_check or cancelled and env in self._not_running or not self._python_of(env).is_file():
                 continue
@@ -732,7 +751,12 @@ class GpuSetup:
                 if cancelled:
                     continue
                 line("前に準備した環境が、そのまま使えるかを確かめます。")
-                if not self._runs(env, line):
+                runs = self._runs(env, line)
+                if not runs and gpu and self._code == TIMED_OUT:
+                    # GPU が答えないだけで部品が動くなら、再起動で戻る。GPU を使わない確認で決める
+                    line("GPU の答えが返らないので、GPU を使わずに、部品が動くかを確かめます。")
+                    runs = self._try([str(self._python_of(env)), "-c", CPU_CHECK], line, CHECK_LIMIT) == 0
+                if not runs:
                     self._not_running.add(env)
                     continue
             elif not cancelled and self._try([str(self._python_of(env)), "-c", "import sys"], line, QUICK_LIMIT) != 0:
@@ -817,6 +841,8 @@ class GpuSetup:
 
     def _ended(self, result, line):
         """止まった結果を返す。その前に、使えていた環境を準備済みに戻す。戻せなくても、結果は変えない。"""
+        if result == "cancelled":
+            self._not_running -= self._no_gpu  # 手を付けていないので、中止したあとは、始める前と同じにする
         try:
             try:
                 self._restore_ready(line, result == "cancelled")
@@ -858,7 +884,7 @@ class GpuSetup:
         self.mode = "gpu"
         self.fallback = self.kept = False
         self._was_ready, self._touched, self._failed_check, self._parts = {}, set(), set(), {}
-        self._not_running = set()
+        self._not_running, self._no_gpu, self._unanswered = set(), set(), set()
         self._fresh = False
 
         def step(index):
@@ -930,7 +956,9 @@ class GpuSetup:
                 try:
                     self._call([str(self.python), "-c", CPU_CHECK if self.mode == "cpu" else CHECK], line, CHECK_LIMIT)
                 except Failed as error:
-                    if error.cause != "gpu_memory":  # GPU が空いていないだけの環境は、使えないとは言えない
+                    if error.cause == "stuck" and self.mode == "gpu" and self.env in self._was_ready:
+                        self._unanswered.add(self.env)
+                    elif error.cause != "gpu_memory":  # GPU が空いていないだけの環境は、使えないとは言えない
                         self._failed_check.add(self.env)
                     raise
                 self.ready_marker.write_text("OK\n", encoding="ascii")
@@ -967,9 +995,9 @@ class GpuSetup:
             except Failed as error:
                 if self.mode != "gpu" or error.key != "check":
                     raise
-                if error.cause == "gpu_memory" and self.env in self._was_ready:
-                    # 使えていた GPU 用の環境は、ほかのソフトが GPU を空ければ使える。CPU 用に切り替えると、
-                    # 動画モデルが使えなくなったうえに、GPU 用に戻すには準備をやり直すことになる
+                if error.cause in ("gpu_memory", "stuck") and self.env in self._was_ready:
+                    # 使えていた GPU 用の環境は、ほかのソフトが GPU を空けるか、固まったドライバーが再起動で戻れば使える。
+                    # CPU 用に切り替えると、動画モデルが使えなくなったうえに、GPU 用に戻すには準備をやり直すことになる
                     raise
                 # GPU はあるが PyTorch から使えない（古いドライバーなど）。ここで止めると、準備のたびに
                 # 同じ所で止まり、CPU で動く機能も使えないままになるので、CPU 用の環境まで作る
@@ -1011,6 +1039,8 @@ class GpuSetup:
             del output[:-400]  # 原因を読むのは終わりのほうだけ
             line(text)
         self.runner.limit = limit
+        # 原因を読む出力（_output）には混ぜない
+        self.runner.waiting = lambda passed: line(f"まだ確かめています（{_span(passed)}たちました。長くて {_span(limit)}待ちます）。")
         self._code = self.runner(command, keep)
         if self.cancelled:
             raise Cancelled()
@@ -1057,12 +1087,20 @@ class GpuSetup:
 
         nvidia-smi は、ドライバーの更新の途中などに、一時的に失敗する。その 1 回だけで CPU 用に移ると、
         使えていた GPU 用の環境が使われなくなる。計算が通れば GPU はあるので、GPU 用のまま進める。
+        答えが返らないときは、GPU が無いとは言えない（ドライバーが固まっている）ので、環境を残して止まる。
         """
         if self.env not in self._was_ready or not self.python.is_file():
             return False
         line("nvidia-smi では GPU が見つかりませんでした。前に準備した GPU 用の環境で、GPU が動くかを確かめます。")
         if not self._runs(self.env, line):
+            if self._code == TIMED_OUT:
+                line("GPU の答えが返りません。")
+                raise Failed("gpu", "stuck")
             self._not_running.add(self.env)
+            # 起動もできない環境と、部品の欠けた環境は、このあと中止されても、準備済みに戻さない
+            broken = _BROKEN.search("\n".join(self._output))
+            if not broken and self._try([str(self.python), "-c", "import sys"], line, QUICK_LIMIT) == 0:
+                self._no_gpu.add(self.env)
             return False
         line("GPU が動いたので、GPU 用のまま進めます。")
         return True
@@ -1229,6 +1267,7 @@ class GpuSetup:
     def _reinstall_python(self, line):
         """専用の Python を入れ直す。GPU 用と CPU 用で共有しているので、消えた Visual C++ の DLL を、すぐに戻す。"""
         self._parts.clear()  # 途中で中止されると、Python が動くかどうかが分からない
+        self._no_gpu.clear()  # 起動できたのは、入れ直す前の Python
         self._touched.add(self.env)  # 入れ直すほど動かなかった環境は、つなぎ直せても、最後の確認まで準備済みに戻さない
         try:
             self._call([str(self.uv), "python", "install", "--reinstall", MANAGED_PYTHON], line)
