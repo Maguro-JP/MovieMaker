@@ -1476,6 +1476,7 @@ class Editor(QMainWindow):
                     self.last_video = project.last_video
                     self._created_preview.loadFromData(png)
                 else:
+                    self._lost_video = project.last_video
                     notes.append(self._file_note("作成した動画を読み込めません", project.last_video))
             if project.last_request:
                 try:
@@ -1491,6 +1492,7 @@ class Editor(QMainWindow):
                 elif _readable_picture(project.last_illustration):
                     self.last_illustration = project.last_illustration
                 else:
+                    self._lost_art = (project.last_illustration, project.last_video)
                     notes.append(self._file_note("資料絵を読み込めません", project.last_illustration))
         self.chat.refresh()
         if notes:

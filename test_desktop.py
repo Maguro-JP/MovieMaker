@@ -1110,6 +1110,19 @@ class TestDesktop(unittest.TestCase):
         self.assertIn("作成した動画を読み込めません", other.statusBar().currentMessage())
         self.assertIn(f"{text.name}（場所: {text.parent}）", other.statusBar().currentMessage())
 
+    def test_places_of_files_that_cannot_be_read_survive_saving(self):
+        # ファイルを直せば開き直せるよう、読めない動画と資料絵の場所を、保存し直しても残す。
+        video, art = self.root / "壊れた.mp4", self.root / "壊れた.png"
+        for path in (video, art):
+            path.write_text("壊れています", encoding="utf-8")
+        with patch("moviemaker.desktop.first_frame_png", return_value=b""), patch("moviemaker.desktop._ffmpeg_found", return_value=True):
+            other = self._reopen(self._project_file(last_video=video.name, last_illustration=art.name))
+        self.assertEqual((other.last_video, other.last_illustration), ("", ""))
+        dest = self.root / "保存し直し.json"
+        other.save_to(str(dest))
+        saved = load_project(str(dest), allow_incomplete=True)
+        self.assertEqual((saved.last_video, saved.last_illustration), (str(video), str(art)))
+
     def test_request_outside_the_ranges_of_the_screen_is_not_restored(self):
         video = self._real_video()
         good = {"prompt": "海", "source": None, "seconds": 4, "fps": 24, "size": [640, 360], "crf": 18,

@@ -710,6 +710,36 @@ class StoryTest(unittest.TestCase):
         view.start_render()
         self.wait(view)
 
+    def test_movie_made_before_an_edit_is_not_opened_as_the_present_one(self):
+        # 書き出したあとに直したら、変える前の動画だと伝えて、開くかどうかを聞く。
+        path = self.folder/"短編.story.json"
+        self.short_story().save(path)
+        view = self.open_story(path)
+        self.export(view)
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        with patch.object(view, "play_video") as play, patch.object(QMessageBox, "question", return_value=no) as ask, \
+                patch("moviemaker.studio.Studio") as studio:
+            view.play.click()
+            play.assert_called_once_with(view.output)
+            ask.assert_not_called()
+            play.reset_mock()
+            before = view.table.item(0, 2).text()
+            view.table.item(0, 2).setText("別の台詞です")
+            view.play.click()
+            view.edit.click()
+            self.assertEqual(ask.call_count, 2)
+            self.assertIn("変えた内容は入っていません", ask.call_args.args[2])
+            play.assert_not_called()
+            studio.assert_not_called()
+            ask.return_value = yes
+            view.play.click()
+            play.assert_called_once_with(view.output)
+            # 元の内容に戻したら、聞かない
+            ask.reset_mock()
+            view.table.item(0, 2).setText(before)
+            view.play.click()
+            ask.assert_not_called()
+
     def test_reopened_story_finds_its_latest_movie(self):
         path = self.folder/"短編.story.json"
         self.short_story().save(path)
