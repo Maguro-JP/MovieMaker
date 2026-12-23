@@ -236,6 +236,20 @@ class SourceWithoutColorInfoTest(ColorCase):
                 source = self.source(name, self.HD, self.TO_BT601, encoder=("-c:v", "libx264", *encoder))
                 self.assert_colors(self.rendered(source, self.HD), 0.5, *self.HD)
 
+    def test_ai_movie_saved_small_by_earlier_versions_keeps_its_colors(self):
+        # 画質「容量優先」の設定（crf 23）は、設定を選ばずに作った動画と同じ。音が無く、長さが整数の秒で、目次が先頭にあることで見分ける。
+        small = ("-c:v", "libx264", "-crf", "23", "-movflags", "+faststart")
+        source = self.source("ai-small.mp4", self.HD, self.TO_BT601, encoder=small)
+        self.assertEqual(media_check.source_color(source), "")
+        self.assert_colors(self.rendered(source, self.HD), 0.5, *self.HD)
+        sound = ("-f", "lavfi", "-i", "anullsrc", "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-shortest")
+        for name, options in (("sound.mp4", (*sound, "-c:v", "copy", "-movflags", "+faststart")),
+                              ("tail.mp4", ("-c", "copy")), ("part.mp4", ("-c", "copy", "-frames:v", "7", "-movflags", "+faststart"))):
+            with self.subTest(name):
+                other = self.root / name
+                subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-i", str(source), *options, str(other)], check=True)
+                self.assertEqual(media_check.source_color(other), "setparams=colorspace=bt709")
+
     def test_small_or_tagged_sources_are_read_as_before(self):
         tags = ("-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-color_range", "tv")
         bt601 = self.TO_BT601 + ",setparams=colorspace=smpte170m:color_primaries=smpte170m:color_trc=smpte170m"
