@@ -108,6 +108,7 @@ class Case(unittest.TestCase):
     def pc(self, *, gpu, cuda=True, fail=""):
         self.runner = Runner(gpu, cuda, fail)
         self.pin(patch.object(video_preflight, "nvidia_absent", return_value=not gpu))
+        self.pin(patch.object(video_preflight, "gpu_blocked", return_value=""))
         self.pin(patch.object(first_setup, "make_setup",
                               lambda: gpu_setup.GpuSetup(gpu_setup.data_root(), self.root / "req.txt",
                                                          runner=self.runner, fetch=fetch_uv, windows=True)))
@@ -215,6 +216,22 @@ class OneAnswerTest(Case):
         self.assertEqual(editor.video_mode.currentData(), "turbo")
         told = [e["content"] for e in editor.conversation.entries]
         self.assertTrue(any("使えなかったため" in text and "AI 作画" in text for text in told), told)
+
+    def test_what_to_do_about_the_gpu_is_told_with_the_replacement(self):
+        """まとめて準備する画面は、済むと閉じる。GPU を使うためにすることは、作り方を替えた知らせに添える。"""
+        for cause, words in (("old_driver", "ドライバーを最新にして"), ("gpu_model", "この GPU の世代は")):
+            with self.subTest(cause=cause):
+                self.job.reset_mock()
+                os.environ.update(LLM_HOME=str(self.root / cause / "models"), LOCALAPPDATA=str(self.root / cause))
+                self.pc(gpu=True)
+                self.pin(patch.object(video_preflight, "gpu_blocked", return_value=cause))
+                self.small()
+                editor = self.editor()
+                self.send(editor).start_button.click()
+                self.until(lambda: self.job.called)
+                told = [e["content"] for e in editor.conversation.entries if words in e["content"]]
+                self.assertEqual(len(told), 1)
+                self.assertIn("使えなかったため、「文章から動画 / AI 作画」", told[0])
 
     def test_promised_way_that_changed_is_told_to_those_who_chose_nothing(self):
         for cuda, words in ((False, "使えなかったため、「文章から動画 / AI 作画」"), (True, "使えるので、「文章から動画 / Wan 2.1」")):
@@ -422,7 +439,9 @@ class ShownBeforeTest(Case):
         site = self.root / "local" / "MovieMaker" / gpu_setup.CPU_ENV_NAME / "Lib" / "site-packages" / "torch"
         site.mkdir(parents=True)
         (site / "version.py").write_text("cuda: Optional[str] = None\n", encoding="utf-8")
-        self.assertEqual(first_setup.Plan("").size, 0)
+        plan = first_setup.Plan("")
+        self.assertEqual(plan.size, 0)
+        self.assertEqual([need for _, need, _ in plan.space()], [gpu_setup.OTHER_SPACE])  # 残りの部品にも、空きは要る
 
     def test_too_little_space_is_told_before_anything_starts(self):
         self.pc(gpu=True)
@@ -475,10 +494,10 @@ class ShownBeforeTest(Case):
     def test_space_is_a_lower_bound_while_parts_are_installed(self):
         self.free(100 * GB)
         self.pc(gpu=True)
-        self.assertIn("別に要ります", first_setup.space_text(first_setup.Plan(None)))
+        self.assertIn("余裕を持って", first_setup.space_text(first_setup.Plan(None)))
         self.pin(patch.object(getting_started, "ai_state", return_value=("gpu", "")))
         plan = first_setup.Plan(None)
-        self.assertNotIn("別に要ります", first_setup.space_text(plan))
+        self.assertNotIn("余裕を持って", first_setup.space_text(plan))
         self.assertNotIn("部品", first_setup.time_text(plan))
 
     def test_only_small_parts_left_are_told_without_a_zero(self):

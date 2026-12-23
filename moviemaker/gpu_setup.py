@@ -5,7 +5,8 @@
 手順ごとの進み具合、出力の末尾、失敗の理由と次にすることを日本語で出す。
 
 手順:
-  1. nvidia-smi で NVIDIA の GPU を確かめる。見つからなければ CPU 用の環境を作る
+  1. nvidia-smi で NVIDIA の GPU を確かめる。見つからないときと、入れる PyTorch が支えない世代かドライバーだと
+     言い切れるときは、CPU 用の環境を作る（GPU 用の数 GB を取得してから、使えないと伝えない）
      （立ち絵の待機、AI 作画、相談は CPU でも動くため、GPU の無い PC でも準備できるようにする）
   2. uv（1 つの exe）を取得する。PC に入っている Python は使わない。ストア版は書き込み先が別の場所へ回され、
      32 ビット版や ARM 版には PyTorch が無く、あとから消されることもあるため
@@ -56,8 +57,11 @@ CPU_ENV_NAME = "cpu-1.4"  # NVIDIA の GPU が無い PC の環境
 TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cu128"]
 CPU_TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cpu"]
 # 上の版の、Windows の Python 3.12 用のファイルの大きさ（配布元の値）。取得する大きさと、展開したあとの大きさ。
-# ほかの部品は、入れるときに合う版が決まるので、大きさを書けない
+# ほかの部品は、入れるときに合う版が決まるので、取得する大きさは書けない
 TORCH_SIZES = {"gpu": (3_461_384_651, 7_387_551_278), "cpu": (619_352_539, 3_145_679_901)}
+# PyTorch のほかに要る空き。2026-12-23 に入る版では、部品の取得 0.19 GB（作業用と控えの 2 か所）、展開 0.59 GB、
+# Python が作る .pyc 0.18 GB、専用の Python と uv 0.15 GB の、合わせて約 1.3 GB
+OTHER_SPACE = 1_300_000_000
 UV_URL = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip"
 UV_VERSION = UV_URL.split("/download/")[1].split("/")[0]
 # PyTorch の wheel がある 64 ビット版（x64）を名指しする。ARM の PC でも、x64 版は変換して動く
@@ -69,16 +73,18 @@ RUNTIME_DLLS = ("vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.
 RETRY_WAITS = (5, 20)
 IMPORTS = ("import torch, onnxruntime, sentencepiece; "
            "from diffusers import LTXConditionPipeline, WanImageToVideoPipeline, LTXImageToVideoPipeline, WanVACEPipeline")
-CHECK = IMPORTS + "; assert torch.cuda.is_available() and torch.cuda.is_bf16_supported()"
+# 支えない世代の GPU でも、2 つの問い合わせは True になる（BF16 は、値を置けるかだけを見る）。計算を 1 回通して確かめる
+CHECK = (IMPORTS + "; assert torch.cuda.is_available() and torch.cuda.is_bf16_supported(); "
+         "x = torch.ones(8, 8, device='cuda', dtype=torch.bfloat16); assert float((x @ x).sum()) == 512.0")
 # CPU 用は GPU を求めない。CPU で動かす AI 作画と相談の部品が読めて、計算が 1 回通ることを見る
 CPU_CHECK = (IMPORTS + "; from diffusers import StableDiffusionPipeline; "
              "from transformers import AutoModelForCausalLM; assert float(torch.ones(2).sum()) == 2.0")
 
 
 def torch_bytes(mode):
-    """（取得する大きさ, 入れる間に要る空き）。pip は、取得した物を作業用と控えの 2 か所に置いてから展開する。"""
+    """（PyTorch を取得する大きさ, ほかの部品も入れて、入れる間に要る空き）。pip は、取得した物を作業用と控えの 2 か所に置いてから展開する。"""
     wheel, unpacked = TORCH_SIZES[mode]
-    return wheel, wheel * 2 + unpacked
+    return wheel, wheel * 2 + unpacked + OTHER_SPACE
 
 
 def _space_text(mode):
@@ -119,6 +125,13 @@ _CAUSES = (
     ("blocked", r"(WinError|os error) (225|226|577|1260|4551)\b|Application Control policy|アプリケーション制御ポリシー",
      "Windows かセキュリティーソフトが、AI を動かす部品を止めました。",
      "Windows セキュリティの「保護の履歴」か、お使いのセキュリティーソフトの記録で、止められた物を許可してから、もう一度試してください。"),
+    # GPU の側の原因（GPU_SIDE）。video_preflight.gpu_blocked が、取得の前に見分けた物も、この文で伝える
+    ("old_driver", r"driver on your system is too old|driver version is insufficient",
+     "GPU のドライバーが古すぎます。",
+     "NVIDIA のドライバーのページ（https://www.nvidia.com/ja-jp/drivers/）からドライバーを最新にして PC を再起動してから、もう一度試してください。"),
+    ("gpu_model", r"no kernel image is available",
+     "この GPU の世代は、AI を動かす部品（PyTorch）が対応していません。",
+     "GeForce では GTX 10 シリーズから RTX 50 シリーズまでの、BF16 に対応した GPU の PC で使ってください。"),
     ("gpu_memory", r"OutOfMemoryError|CUDA out of memory",
      "GPU のメモリーが足りませんでした。",
      "ゲームや動画の編集など、GPU を使っているほかのソフトを閉じてから、もう一度試してください。"),
@@ -151,6 +164,7 @@ _CAUSES = (
     ("cpu", None, "この PC の CPU では、AI を動かす部品を使えません。",
      "もっと新しい CPU の PC で使ってください。AI を使わない編集は、この PC でもできます。"),
 )
+GPU_SIDE = ("old_driver", "gpu_model")
 CAUSES = {key: (reason, action) for key, _, reason, action in _CAUSES}
 _MARKS = tuple((key, re.compile(mark, re.IGNORECASE)) for key, mark, _, _ in _CAUSES if mark)
 # 何も出さずに終わるときの終了コード（Windows の NTSTATUS）
@@ -318,6 +332,12 @@ def fallback_text(fallback):
         return ("NVIDIA の GPU は見つかりましたが、PyTorch から使えませんでした。",
                 "GPU のドライバーを最新にしてから「AI の準備」をやり直すと、Wan や LTX などの動画モデルも使えるようになります"
                 "（BF16 に対応した NVIDIA の GPU が要ります）。")
+    if fallback in GPU_SIDE:
+        cause, action = CAUSES[fallback]
+        if fallback == "gpu_model":  # この PC で直せることは無いので、やり直しを勧めない
+            return "NVIDIA の GPU は見つかりましたが、使えません。" + cause, "Wan や LTX などの動画モデルは、" + action
+        return ("NVIDIA の GPU は見つかりましたが、使えません。" + cause,
+                "GPU も使うには、" + action.replace("もう一度試してください", "「AI の準備」をやり直してください"))
     reason = "NVIDIA の GPU は見つかりましたが、GPU 用の確認が途中で止まりました。"
     if fallback in CAUSES:
         cause, action = CAUSES[fallback]
@@ -681,6 +701,22 @@ class GpuSetup:
             on_step(index)
             on_progress(-1)
 
+        def to_cpu(cause):
+            """GPU を使えないので、CPU 用に切り替える。これから環境を作るなら True、準備済みの物を使うなら False。"""
+            self.fallback, self.mode = cause, "cpu"
+            reason, action = fallback_text(cause)
+            if self.ready_marker.is_file() and self.python.is_file():
+                # 準備済みの CPU 用の環境は、作り直さずにそのまま使う。作り直すと、その途中の中止や失敗で、
+                # それまで使えていた CPU の機能（立ち絵の待機・AI 作画・相談）まで使えなくなる
+                line(reason + "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
+                on_mode(self.mode)
+                return False
+            self.ready_marker.unlink(missing_ok=True)  # ここから作り直す CPU 用の印も、前回の物を残さない
+            line(reason + "CPU 用の環境を作ります。")
+            line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。" + action)
+            on_mode(self.mode)
+            return True
+
         try:
             if self.cancelled:
                 # 始まる前に届いていた中止。ここで中止の印を消して進むと、中止したのに準備が進むので、
@@ -694,7 +730,14 @@ class GpuSetup:
                 self._unready()  # ここから作り直す CPU 用の印も、同じ理由で外す
                 line("NVIDIA の GPU が見つかりませんでした。CPU 用の環境を作ります。")
                 line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。Wan や LTX などの動画モデルは使えません。")
-            on_mode(self.mode)
+            else:
+                from . import video_preflight
+                blocked = video_preflight.gpu_blocked()
+                if blocked and not to_cpu(blocked):
+                    line(done_text(self.mode, self.fallback))
+                    return "ok"
+            if not self.fallback:  # CPU 用に移ったときは、to_cpu が知らせている
+                on_mode(self.mode)
             step(1)
             self._ensure_uv(line, on_progress)
 
@@ -749,19 +792,7 @@ class GpuSetup:
                 # GPU はあるが PyTorch から使えない（古いドライバーなど）。ここで止めると、準備のたびに
                 # 同じ所で止まり、CPU で動く機能も使えないままになるので、CPU 用の環境まで作る
                 gpu_side = not error.cause or error.cause not in CAUSES and _GPU_REFUSED.search(error.cause)
-                self.fallback = True if gpu_side else error.cause
-                self.mode = "cpu"
-                reason, action = fallback_text(self.fallback)
-                if self.ready_marker.is_file() and self.python.is_file():
-                    # 準備済みの CPU 用の環境は、作り直さずにそのまま使う。作り直すと、その途中の中止や失敗で、
-                    # それまで使えていた CPU の機能（立ち絵の待機・AI 作画・相談）まで使えなくなる
-                    line(reason + "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
-                    on_mode(self.mode)
-                else:
-                    self.ready_marker.unlink(missing_ok=True)  # ここから作り直す CPU 用の印も、前回の物を残さない
-                    line(reason + "CPU 用の環境を作ります。")
-                    line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。" + action)
-                    on_mode(self.mode)
+                if to_cpu(True if gpu_side else error.cause):
                     build()
             line(done_text(self.mode, self.fallback))
             return "ok"

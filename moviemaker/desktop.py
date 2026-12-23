@@ -2618,7 +2618,8 @@ class Editor(QMainWindow):
                 self._pick_default_model()
         if changed or plan is not None and plan.asked == "wan" and engine == "turbo":
             reason = ("NVIDIA の GPU を使えなかったため、" if engine == "turbo" else "NVIDIA の GPU を使えるので、")
-            self.conversation.post(reason + "「文章から動画 / " + ("AI 作画" if engine == "turbo" else "Wan 2.1") + "」で作ります。")
+            self.conversation.post(reason + "「文章から動画 / " + ("AI 作画" if engine == "turbo" else "Wan 2.1") + "」で作ります。"
+                                   + (plan.gpu_note if plan is not None and engine == "turbo" else ""))
         if not req.model_path and engine in _MANAGED_VIDEO_PROFILES:
             path = _downloaded_video_folder(engine)
             req = replace(req, model_path=path, model_profile=_MANAGED_VIDEO_PROFILES[engine][0] if path else "")

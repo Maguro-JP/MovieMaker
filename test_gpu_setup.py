@@ -12,6 +12,7 @@ import time
 import unittest
 import zipfile
 from http.client import BadStatusLine, IncompleteRead
+from types import SimpleNamespace
 from unittest import mock
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from moviemaker import gpu_setup
+from moviemaker import gpu_setup, video_preflight
 
 APP = QApplication.instance() or QApplication([])
 
@@ -29,6 +30,8 @@ APP = QApplication.instance() or QApplication([])
 def setUpModule():
     """やり直しの前の待ち時間（合わせて 25 秒）を、試験では待たない。"""
     unittest.enterModuleContext(mock.patch.object(gpu_setup, "RETRY_WAITS", (0, 0)))
+    # 動かす PC の GPU とドライバーで、結果を変えない
+    unittest.enterModuleContext(mock.patch.object(video_preflight, "gpu_blocked", return_value=""))
 
 
 class FakeRunner:
@@ -506,6 +509,84 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertIn("CPU 版", names["torch"])
         self.assertNotIn("GPU", names["check"])
         self.assertEqual(gpu_setup.steps("gpu"), gpu_setup.STEPS)
+
+    # 入れる PyTorch が支えない GPU とドライバー
+    def test_a_gpu_that_cannot_work_is_told_before_the_large_download(self):
+        for cause, told, untold in (("gpu_model", "GeForce", "ドライバーを最新"), ("old_driver", "ドライバーを最新", "GeForce")):
+            with self.subTest(cause=cause), mock.patch.object(video_preflight, "gpu_blocked", return_value=cause):
+                runner, modes, lines = FakeRunner(), [], []
+                setup = self.make(runner)
+                self.assertEqual(setup.run(on_mode=modes.append, on_line=lines.append), "ok")
+                self.assertEqual((setup.mode, setup.fallback, modes), ("cpu", cause, ["cpu"]))
+                self.assertFalse(any("cu128" in " ".join(command) for command in runner.calls))
+                self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+                self.assertFalse((self.root / "gpu-1.4").exists())
+                self.assertIn(told, lines[-1])
+                self.assertNotIn(untold, lines[-1])
+                self.assertIn("使えます", lines[-1])
+                self.assertNotIn("もう一度試して", lines[-1])
+                self.assertIn(gpu_setup.CAUSES[cause][0], gpu_setup.failure_text("torch:network", "cpu", setup.fallback))
+                shutil.rmtree(self.root / "cpu-1.4")
+
+    def test_a_gpu_that_cannot_work_keeps_the_cpu_environment_that_is_ready(self):
+        env = self.ready_cpu_environment()
+        runner = FakeRunner()
+        with mock.patch.object(video_preflight, "gpu_blocked", return_value="gpu_model"):
+            self.assertEqual(self.make(runner).run(), "ok")
+        self.assertEqual(runner.calls, [["nvidia-smi", "-L"]])
+        self.assertTrue((env / "ready").is_file())
+
+    def test_the_check_tells_an_unsupported_gpu_from_an_old_driver(self):
+        """nvidia-smi で分からなかった物も、最後の確認の出力から、理由と次にすることを分けて伝える。"""
+        warning = ("C:\\x\\torch\\cuda\\__init__.py:182: UserWarning: CUDA initialization: The NVIDIA driver on your system is too old "
+                   "(found version 11080). Please update your GPU driver")
+        for output, cause in (
+                ([warning, "  return torch._C._cuda_getDeviceCount() > 0", "Traceback (most recent call last):",
+                  '  File "<string>", line 1, in <module>', "AssertionError"], "old_driver"),
+                (["Traceback (most recent call last):", "RuntimeError: CUDA error: no kernel image is available for execution on the device",
+                  "CUDA kernel errors might be asynchronously reported at some other API call"], "gpu_model")):
+            with self.subTest(cause=cause):
+                setup = self.make(FakeRunner(fail=("is_available",), says="\n".join(output)))
+                original = setup.runner
+
+                def runner(command, on_line, original=original):
+                    return original(command, lambda text: [on_line(row) for row in text.split("\n")])
+                runner.settings = {}
+                setup.runner = runner
+                self.assertEqual(setup.run(), "ok")
+                self.assertEqual(setup.fallback, cause)
+                shutil.rmtree(self.root / "gpu-1.4")
+                shutil.rmtree(self.root / "cpu-1.4")
+
+    def test_the_gpu_check_really_computes_on_the_gpu(self):
+        """支えない GPU でも is_available と is_bf16_supported は True になる。計算を通さないと、準備済みになってしまう。"""
+        ran = []
+
+        class Tensor:
+            def __matmul__(self, other):
+                raise RuntimeError("CUDA error: no kernel image is available for execution on the device")
+
+        def ones(*size, device=None, dtype=None):
+            ran.append((device, dtype))
+            return Tensor()
+        torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True, is_bf16_supported=lambda: True),
+                                ones=ones, bfloat16="bf16")
+        code = gpu_setup.CHECK.removeprefix(gpu_setup.IMPORTS + "; ")
+        with self.assertRaisesRegex(RuntimeError, "no kernel image"):
+            exec(code, {"torch": torch})
+        self.assertEqual(ran, [("cuda", "bf16")])
+
+    def test_setup_cmd_uses_the_same_check(self):
+        text = (Path(__file__).parent / "Setup-GPU.cmd").read_text(encoding="ascii")
+        self.assertIn(f'-c "{gpu_setup.CHECK}" || goto failed', text)
+
+    def test_space_covers_the_other_parts_too(self):
+        """2026-12-23 の配布元の値: ほかの部品は、取得 185 MB（作業用と控え）、展開 589 MB、.pyc 約 175 MB、Python と uv 約 150 MB。"""
+        for mode in ("gpu", "cpu"):
+            wheel, unpacked = gpu_setup.TORCH_SIZES[mode]
+            others = 184_605_750 * 2 + 588_987_846 + 175_000_000 + 150_000_000
+            self.assertGreaterEqual(gpu_setup.torch_bytes(mode)[1], unpacked + wheel + others)
+            self.assertGreaterEqual(gpu_setup.torch_bytes(mode)[1], unpacked + wheel * 2 + 150_000_000)
 
     def test_setup_cmd_points_a_pc_without_nvidia_gpu_to_the_in_app_setup(self):
         text = (Path(__file__).parent / "Setup-GPU.cmd").read_text(encoding="ascii")

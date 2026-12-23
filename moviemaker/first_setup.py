@@ -123,7 +123,7 @@ def _ai_item(kind):
     root = gpu_setup.data_root() or Path.home()
     env = root / (gpu_setup.CPU_ENV_NAME if kind == "cpu" else gpu_setup.ENV_NAME)
     if getting_started.torch_build(env / "Scripts" / "python.exe") == ("cpu" if kind == "cpu" else "cuda"):
-        size = space = 0  # 前の回の途中で、いちばん大きい部品まで入っている
+        size, space = 0, gpu_setup.OTHER_SPACE  # 前の回の途中で、いちばん大きい部品まで入っている
     return Item("AI を動かす部品", size, space, root)
 
 
@@ -142,6 +142,7 @@ class Plan:
         self.kind = ready or ("cpu" if video_preflight.nvidia_absent() else "gpu")
         self.engine = ("wan" if self.kind == "gpu" else "turbo") if engine is None else engine
         self.asked = self.engine
+        self.gpu_note = ""  # GPU はあるのに使えなかったときの、理由とすること（別の作り方に替えたことと、いっしょに伝える）
         self.japanese, self.model_path, self.writer, self.swap = japanese, model_path, writer, swap
         self.items = [_ai_item(self.kind)] if self.setup else []
         # AI 用の Python の指定が誤っているなど、ここで準備しても直らない PC では、使えないモデルを取らせない。
@@ -227,8 +228,8 @@ def space_text(plan):
         size = f"{store.format_size(need)}（{have}）" if need else f"残りの部品の分（{have}）"
         rows.append(size + (f"  {folder.anchor or folder}" if len(plan.space()) > 1 else ""))
     if plan.setup and plan.size:
-        # 部品どうしの組み合わせで決まる物なので、当て推量の数は足さず、上の数が下限だと伝える
-        rows.append("ほかの部品を入れる分が、これとは別に要ります。余裕を持って空けてください。")
+        # ほかの部品は、入れる日によって版と大きさが変わる
+        rows.append("ほかの部品の版によって、要る空きは少し変わります。余裕を持って空けてください。")
     return "\n".join(rows)
 
 
@@ -584,6 +585,8 @@ class FirstSetup(QDialog):
         if result == "ok" and item.profile is None:
             kind = getting_started.ai_state()[0]
             if kind:
+                fallback = getattr(self.setup, "fallback", False)
+                self.plan.gpu_note = "".join(gpu_setup.fallback_text(fallback)) if fallback else ""
                 self.plan.settle(kind)
             else:
                 result = "error"

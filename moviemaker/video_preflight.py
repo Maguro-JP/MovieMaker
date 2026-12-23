@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import csv
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -73,6 +74,43 @@ def nvidia_absent() -> bool:
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode != 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+# 「AI の準備」で入れる PyTorch（2.8.0 の CUDA 12.8 版、Windows 用）が支える、いちばん古い世代（compute capability）。
+# wheel に入っているのは sm_61・70・75・80・86・90・100・120
+OLDEST_GPU = (6, 1)
+# CUDA 12 を動かせる、いちばん古い Windows 用ドライバー（CUDA 12.0 GA の値）。これより古い物は CUDA 11 までしか動かせない
+OLDEST_DRIVER = (527, 41)
+
+
+def gpu_blocked() -> str:
+    """NVIDIA の GPU が、入れる PyTorch では動かないと言い切れるときの理由。言い切れないときは空。
+
+    "gpu_model" は支えない世代、"old_driver" は古すぎるドライバー（gpu_setup.CAUSES のキー）。
+    数 GB を取得する前に伝えるための物。答えが無い、読めない、知らない世代のときは止めない（最後の確認で分かる）。
+    """
+    exe = _driver_tool() or shutil.which("nvidia-smi")
+    if not exe:
+        return ""
+    for fields in ("driver_version,compute_cap", "driver_version"):  # 古い nvidia-smi は、世代（compute_cap）を答えられない
+        try:
+            process = subprocess.run([exe, f"--query-gpu={fields}", "--format=csv,noheader"], capture_output=True, text=True,
+                                     errors="replace", timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        if process.returncode == 0:
+            break
+    else:
+        return ""
+    rows = [[re.fullmatch(r"(\d+)\.(\d+)(?:\.\d+)*", value.strip()) for value in line.split(",")]
+            for line in process.stdout.splitlines() if line.strip()]
+    values = [[found and (int(found[1]), int(found[2])) for found in row] for row in rows]
+    models = [row[1] if len(row) > 1 else None for row in values]
+    if models and all(model and model < OLDEST_GPU for model in models):  # 1 枚でも使えるなら、PyTorch はそれを使う
+        return "gpu_model"
+    if values and all(row[0] and row[0] < OLDEST_DRIVER for row in values):
+        return "old_driver"
+    return ""
 
 
 def describe(devices: tuple[NvidiaDevice, ...]) -> str:
