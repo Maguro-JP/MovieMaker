@@ -3,6 +3,7 @@
 コマンドの実行と取得は差し替えるので、Windows 以外でも、大きなファイルを作らずに試せる。
 """
 import os
+import re
 import shutil
 import socket
 import sys
@@ -528,6 +529,37 @@ class GpuSetupLogicTest(unittest.TestCase):
                 self.assertIn(gpu_setup.CAUSES[cause][0], gpu_setup.failure_text("torch:network", "cpu", setup.fallback))
                 shutil.rmtree(self.root / "cpu-1.4")
 
+    def test_cancel_while_the_driver_is_asked_stops_the_setup(self):
+        """使えない GPU の PC で、ドライバーの答えを待つ間に押した「中止」を、「終わりました」にしない。"""
+        self.ready_cpu_environment()
+        gpu = self.root / "gpu-1.4"
+        (gpu / "Scripts").mkdir(parents=True)
+        (gpu / "Scripts" / "python.exe").touch()
+        (gpu / "ready").touch()
+        setup, release = self.make(FakeRunner()), threading.Event()
+        self.addCleanup(release.set)
+
+        def slow(**_):
+            setup.cancel()
+            release.wait(10)
+            return "gpu_model"
+        began = time.monotonic()
+        with mock.patch.object(video_preflight, "gpu_blocked", side_effect=slow):
+            self.assertEqual(setup.run(), "cancelled")
+        self.assertLess(time.monotonic() - began, 5)  # 答えが来るまで、中止を待たせない
+        self.assertTrue((gpu / "ready").is_file())
+        self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+
+    def test_what_the_driver_answered_stays_in_the_record(self):
+        def blocked(tell):
+            tell("475.14, GeForce GT 710")
+            return "gpu_model"
+        setup, lines = self.make(FakeRunner()), []
+        with mock.patch.object(video_preflight, "gpu_blocked", side_effect=blocked):
+            self.assertEqual(setup.run(on_line=lines.append), "ok")
+        self.assertIn("475.14, GeForce GT 710", setup.log)
+        self.assertIn("475.14, GeForce GT 710", lines)
+
     def test_a_gpu_that_cannot_work_keeps_the_cpu_environment_that_is_ready(self):
         env = self.ready_cpu_environment()
         runner = FakeRunner()
@@ -870,6 +902,17 @@ class OtherPcTest(unittest.TestCase):
         self.assertEqual(self.make(FakeRunner(on_call=elsewhere)).run(), "ok")
         self.assertEqual([p.name for p in users.iterdir()], ["vcruntime140.dll"])
         self.assertEqual((users / "vcruntime140.dll").read_bytes(), b"old")
+
+    def test_the_requirements_do_not_change_from_day_to_day(self):
+        """版を決めていない部品があると、配布元の更新だけで、ある日から準備が止まる。PyTorch は、前の手順で版を決めて入れる。"""
+        rows = [row for row in gpu_setup.requirements_file().read_text(encoding="utf-8").splitlines()
+                if row.strip() and not row.startswith("#")]
+        self.assertEqual([row for row in rows if not re.match(r"[\w-]+==[\w.]+(;|$)", row)], ["torch>=2.6,<3"])
+
+    def test_pip_can_read_the_requirements_on_a_japanese_pc(self):
+        """pip は、文字コードの印が無いと、PC の言語の文字コードで読むことがある。"""
+        first = gpu_setup.requirements_file().read_bytes().split(b"\n")[0]
+        self.assertEqual(re.search(rb"coding[:=]\s*([-\w.]+)", first)[1], b"utf-8")  # pip と同じ読み方
 
     def test_the_requirements_bring_the_visual_cpp_files(self):
         text = gpu_setup.requirements_file().read_text(encoding="utf-8")

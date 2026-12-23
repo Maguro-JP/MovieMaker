@@ -46,6 +46,7 @@ class Item:
     folder: Path
     profile: object = None
     done: bool = False
+    rough: bool = False  # space が目安か。入り終わっていることもあるので、足りなくても始めるのを止めない
 
 
 def _hub_has(module, files):
@@ -120,11 +121,12 @@ def _model_item(name, profile):
 
 def _ai_item(kind):
     size, space = gpu_setup.torch_bytes(kind)
+    rough = False
     root = gpu_setup.data_root() or Path.home()
     env = root / (gpu_setup.CPU_ENV_NAME if kind == "cpu" else gpu_setup.ENV_NAME)
     if getting_started.torch_build(env / "Scripts" / "python.exe") == ("cpu" if kind == "cpu" else "cuda"):
-        size, space = 0, gpu_setup.OTHER_SPACE  # 前の回の途中で、いちばん大きい部品まで入っている
-    return Item("AI を動かす部品", size, space, root)
+        size, space, rough = 0, gpu_setup.OTHER_SPACE, True  # 前の回の途中で、いちばん大きい部品まで入っている
+    return Item("AI を動かす部品", size, space, root, rough=rough)
 
 
 class Plan:
@@ -139,7 +141,9 @@ class Plan:
         from . import video_preflight
         ready = getting_started.ai_state()[0]
         self.setup = getting_started.needs_setup()
-        self.kind = ready or ("cpu" if video_preflight.nvidia_absent() else "gpu")
+        # GPU はあるのに使えないと分かっている理由（video_preflight.gpu_blocked の値）。画面で、その理由とすることを伝える
+        self.blocked = "" if ready else video_preflight.known_blocked()
+        self.kind = ready or ("cpu" if self.blocked or video_preflight.nvidia_absent() else "gpu")
         self.engine = ("wan" if self.kind == "gpu" else "turbo") if engine is None else engine
         self.asked = self.engine
         self.gpu_note = ""  # GPU はあるのに使えなかったときの、理由とすること（別の作り方に替えたことと、いっしょに伝える）
@@ -161,6 +165,18 @@ class Plan:
             items.append(_model_item("日本語を読むための翻訳モデル", model_download_view.translator_profile()))
         return items
 
+    def learn(self):
+        """始める前に、GPU が無いか使えないという答えが届いていたら、CPU 用に入れる物へ替えて True を返す。"""
+        from . import video_preflight
+        if not self.setup or self.kind != "gpu":
+            return False
+        self.blocked = video_preflight.known_blocked()
+        if not self.blocked and not video_preflight.nvidia_absent():
+            return False
+        self.settle("cpu")
+        self.items = [_ai_item("cpu")] + self._models()
+        return True
+
     def settle(self, kind):
         """AI の準備の結果に合わせる。CPU 用になったら、GPU の要るモデルを取りに行かない。
 
@@ -176,11 +192,11 @@ class Plan:
     def size(self):
         return sum(item.size for item in self.items if not item.done)
 
-    def space(self):
-        """ドライブごとの（保存先, 要る空き, いまの空き）。空きを読めないときは None。"""
+    def space(self, rough=True):
+        """ドライブごとの（保存先, 要る空き, いまの空き）。空きを読めないときは None。rough を外すと、目安の分を数えない。"""
         drives = {}
         for item in self.items:
-            if item.done:
+            if item.done or item.rough and not rough:
                 continue
             anchor = item.folder.absolute()
             while not anchor.exists() and anchor != anchor.parent:
@@ -195,7 +211,7 @@ class Plan:
 
     def shortage(self):
         """空きの足りないドライブの、（保存先, 足りない大きさ）。"""
-        return [(folder, need - free) for folder, need, free in self.space() if free is not None and free < need]
+        return [(folder, need - free) for folder, need, free in self.space(rough=False) if free is not None and free < need]
 
 
 def make_setup():
@@ -230,6 +246,8 @@ def space_text(plan):
     if plan.setup and plan.size:
         # ほかの部品は、入れる日によって版と大きさが変わる
         rows.append("ほかの部品の版によって、要る空きは少し変わります。余裕を持って空けてください。")
+    if not plan.shortage() and any(free is not None and free < need for _, need, free in plan.space()):
+        rows.append("残りの部品の大きさは目安です。このまま始められますが、空きが足りないと、途中で止まることがあります。")
     return "\n".join(rows)
 
 
@@ -242,6 +260,8 @@ def notes(plan):
     from .key_motion import SIZE as rife
     from .portrait import SR_BYTES
     lines = []
+    if plan.blocked and plan.setup:
+        lines.append("".join(getting_started.gpu_advice(plan.blocked)))
     if any(item.profile is None and item.size for item in plan.items):
         lines.append("AI を動かす部品のうち、いちばん大きい PyTorch の大きさです。ほかの部品の大きさは、入れるときに決まります。")
     if plan.setup and plan.engine == "wan" and plan.swap:
@@ -290,6 +310,8 @@ class PlanTable(QFrame):
             detail.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             for column, label in enumerate((mark, name, detail)):
                 self.grid.addWidget(label, row, column)
+            name.show()  # 出ている画面で行を作り直したときも、すぐに高さの計算へ入れる
+            detail.show()
             self.rows.append((mark, name, detail))
         self.total = QLabel(store.format_size(self.plan.size), objectName="heading")
         self.total.setAlignment(Qt.AlignmentFlag.AlignRight)
@@ -376,6 +398,7 @@ class FirstSetup(QDialog):
         root.setSpacing(12)
         self.heading = QLabel("最初の 1 回だけ、準備が要ります" if plan.setup else "モデルの取得が要ります", objectName="heading")
         root.addWidget(self.heading)
+        self._lead_words = gpu, after
         self.lead = _label(self._lead(gpu, after))
         root.addWidget(self.lead)
         self.table = PlanTable(plan)
@@ -417,6 +440,7 @@ class FirstSetup(QDialog):
         # 棒の動かない部品の取り込みでも、止まって見えないように、かかった時間を進める
         self._clock = QTimer(self, interval=1000)
         self._clock.timeout.connect(self._tell_progress)
+        self._gpu_watch = getting_started.watch_gpu(self, self._learned_gpu)
         if started and not plan.shortage():
             QTimer.singleShot(0, self._begin)
 
@@ -434,6 +458,15 @@ class FirstSetup(QDialog):
         self.start_button.setText(START.get(self.work, START_ONLY) if fits else CHECK_SPACE)
         self.start_button.setDefault(True)
         self.start_button.setFocus()  # スペースキーでも、並び順で先の「あとで」にならない
+
+    def _learned_gpu(self):
+        """GPU を使えないという答えが、画面を出したあとに届いた。始める前なら、入れる物を見せ直す。"""
+        if self.outcome != "later" or self._closing or self.result() or not self.plan.learn():
+            return
+        self.lead.setText(self._lead(*self._lead_words))
+        self.table.fill()
+        self._offer()
+        self._fit()
 
     def _pressed(self):
         if self.outcome == "later" and (self.start_button.text() == CHECK_SPACE or self.plan.shortage()):

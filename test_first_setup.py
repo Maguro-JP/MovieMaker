@@ -109,6 +109,8 @@ class Case(unittest.TestCase):
         self.runner = Runner(gpu, cuda, fail)
         self.pin(patch.object(video_preflight, "nvidia_absent", return_value=not gpu))
         self.pin(patch.object(video_preflight, "gpu_blocked", return_value=""))
+        self.known = self.pin(patch.object(video_preflight, "known_blocked", return_value=""))
+        self.asking = self.pin(patch.object(video_preflight, "asking", return_value=False))
         self.pin(patch.object(first_setup, "make_setup",
                               lambda: gpu_setup.GpuSetup(gpu_setup.data_root(), self.root / "req.txt",
                                                          runner=self.runner, fetch=fetch_uv, windows=True)))
@@ -442,6 +444,79 @@ class ShownBeforeTest(Case):
         plan = first_setup.Plan("")
         self.assertEqual(plan.size, 0)
         self.assertEqual([need for _, need, _ in plan.space()], [gpu_setup.OTHER_SPACE])  # 残りの部品にも、空きは要る
+
+    def test_the_rest_of_a_stopped_setup_is_not_held_back_by_an_estimate(self):
+        """残りの部品の大きさは目安で、入り終わっていることもある。空きが目安より少なくても、続きから始められる。"""
+        self.pc(gpu=False)
+        site = self.root / "local" / "MovieMaker" / gpu_setup.CPU_ENV_NAME / "Lib" / "site-packages" / "torch"
+        site.mkdir(parents=True)
+        (site / "version.py").write_text("cuda: Optional[str] = None\n", encoding="utf-8")
+        self.free(GB)
+        plan = first_setup.Plan("")
+        self.assertEqual(plan.shortage(), [])
+        dialog = first_setup.FirstSetup(None, plan, work="相談")
+        self.assertEqual(self.buttons(dialog), ["あとで", "まとめて準備して相談する"])
+        self.assertIn("途中で止まることがあります", self.words(dialog))
+        self.free(GB)
+        plan = first_setup.Plan("turbo")  # モデルの分は、大きさが決まっているので、今までどおり止める
+        models = sum(item.space for item in plan.items if item.profile)
+        self.assertEqual([lack for _, lack in plan.shortage()], [models - GB])
+        self.free(100 * GB)
+        self.assertNotIn("途中で止まることがあります", first_setup.space_text(first_setup.Plan("")))
+
+    def test_a_gpu_that_cannot_work_is_shown_as_the_cpu_way(self):
+        """使えないと分かっている GPU の PC に、使わない GPU 用の大きさを見せて、空きが足りないと断らない。"""
+        for cause, words in (("gpu_model", "この GPU の世代は"), ("old_driver", "ドライバーを最新にして")):
+            with self.subTest(cause):
+                self.pc(gpu=True)
+                self.known.return_value = cause
+                self.free(12 * GB)
+                editor = self.editor()
+                dialog = self.send(editor)
+                torch = gpu_setup.torch_bytes("cpu")[0]
+                self.assertEqual((dialog.plan.kind, dialog.plan.engine), ("cpu", "turbo"))
+                self.assertEqual(dialog.plan.size, torch + turbo_model_store.TOTAL_BYTES + translator_model_store.TOTAL_BYTES)
+                self.assertEqual(self.buttons(dialog), ["あとで", "まとめて準備して作る"])
+                shown = self.words(dialog)
+                self.assertIn(words, shown)
+                self.assertIn("AI 作画", shown)
+                self.assertNotIn("Wan 2.1", dialog.lead.text())
+
+    def test_an_answer_that_comes_after_the_screen_opened_is_shown(self):
+        self.pc(gpu=True)
+        self.asking.return_value = True
+        self.free(12 * GB)
+        editor = self.editor()
+        dialog = self.send(editor)
+        self.assertEqual(dialog.plan.kind, "gpu")
+        self.assertEqual(self.buttons(dialog), ["あとで", "空き容量をもう一度調べる"])
+        self.known.return_value, self.asking.return_value = "gpu_model", False
+        self.until(lambda: dialog.plan.kind == "cpu")
+        self.assertEqual(self.buttons(dialog), ["あとで", "まとめて準備して作る"])
+        self.assertIn("AI 作画", dialog.lead.text())
+        self.assertIn(video_model_store.format_size(turbo_model_store.TOTAL_BYTES), self.words(dialog))
+
+    def test_an_answer_does_not_change_a_setup_that_has_started(self):
+        self.pc(gpu=True)
+        self.asking.return_value = True
+        self.free(100 * GB)
+        plan = first_setup.Plan(None)
+        dialog = first_setup.FirstSetup(None, plan)
+        dialog.outcome = "stopped"  # 始めた
+        items = plan.items
+        self.known.return_value, self.asking.return_value = "gpu_model", False
+        self.until(lambda: not dialog._gpu_watch.isActive())
+        self.assertIs(plan.items, items)
+
+    def test_the_guide_follows_a_late_answer(self):
+        self.pc(gpu=True)
+        self.asking.return_value = True
+        guide = getting_started.GettingStarted(None)
+        self.addCleanup(guide.deleteLater)
+        self.assertEqual(guide.plan.kind, "gpu")
+        self.known.return_value, self.asking.return_value = "old_driver", False
+        self.until(lambda: guide.plan.kind == "cpu")
+        self.assertIn("ドライバーを最新にして", self.words(guide))
 
     def test_too_little_space_is_told_before_anything_starts(self):
         self.pc(gpu=True)

@@ -731,8 +731,7 @@ class GpuSetup:
                 line("NVIDIA の GPU が見つかりませんでした。CPU 用の環境を作ります。")
                 line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。Wan や LTX などの動画モデルは使えません。")
             else:
-                from . import video_preflight
-                blocked = video_preflight.gpu_blocked()
+                blocked = self._gpu_blocked(line)
                 if blocked and not to_cpu(blocked):
                     line(done_text(self.mode, self.fallback))
                     return "ok"
@@ -860,6 +859,22 @@ class GpuSetup:
             return True
         tool = _driver_tool()
         return bool(tool) and self._try([tool, "-L"], line) == 0
+
+    def _gpu_blocked(self, line):
+        """この GPU が、入れる PyTorch では動かないと言い切れるときの理由。答えを待つ間も、中止を受け取る。"""
+        from . import video_preflight
+        answer, told = [], []
+        thread = threading.Thread(target=lambda: answer.append(video_preflight.gpu_blocked(tell=told.append)), daemon=True)
+        thread.start()
+        while thread.is_alive():
+            thread.join(0.1)
+            if self.cancelled:
+                raise Cancelled()
+        for text in told:
+            line(text)
+        if self.cancelled:
+            raise Cancelled()
+        return answer[0] if answer else ""
 
     def _broken(self, error, line):
         """入れる途中か最後の確認での失敗が、前から残っている環境の部品の欠けや壊れのせいだと言い切れるか。
