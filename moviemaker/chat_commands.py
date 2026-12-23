@@ -1036,182 +1036,40 @@ def plain_words(text):
     return _split_sounds(without_story(_written_numbers(_short_numbers(text))))
 
 
-# 最初と最後のクリップの呼び方（最初の動画、一番最後のクリップ、最初と最後のクリップ）
-_CLIP_NOUN = "(?:クリップ|動画|映像|素材|カット|シーン|場面)"
-_END_NAME = r"(?:一番|1番|いちばん)?(?:最初|先頭|最後|末尾|最終|ラスト)の?"+_CLIP_NOUN
-_FIRST_AND_LAST = re.compile(r"(最初|先頭)[とも、,・や](最後|末尾|ラスト)も?(の"+_CLIP_NOUN+")")
-# 選んでいるクリップの呼び方（この動画、選んでいるクリップ、これ）
-_THIS_NAME = ("(?:この|今の|いまの|現在の|(?:選択中|選択|選んだ|選んでいる|選んでる|選択した|選択している|選択してる)の?)"+_CLIP_NOUN
-              +"|これ(?!から|まで|以上|以下|ら)|こっち|こちら")
-_CLIP_MARK = re.compile("(?P<end>"+_END_NAME+")|(?P<this>"+_THIS_NAME+")|"+_ROW)
-# ほかのクリップを指す言い方。変える相手がもう 1 つあるので、名指しと一緒には読まない。
-_OTHER_NAME = re.compile("(?:ほか|他|別|残り|次|前|隣|となり|真ん中|その)の"+_CLIP_NOUN+"|その"+_CLIP_NOUN+"|(?:ほか|他|残り)(?=[はもを])|それ(?=[はもを])|そっち|そちら")
-_MARK_LIST = re.compile("(?:だけ|のみ)?(?:と|や|、|,|・|も|から|まで|および|及び|[~〜～])+")
-# 名指しの前に来てよい語。文の頭か、並べた頼みの頭か、理由の句のあとだけを、変えるクリップの名指しとして読む。
-_BEFORE_NAME = re.compile("(?:^|[、。,!?]|(?<!見)て(?:から)?|く|ので|から|けど|けれど|のに|まま?で|ないで|(?:モノクロ|白黒|セピア|鮮やか|[%倍秒め])[にへ])"
-                          "(?:(?:まず|次に|つぎに|そして|それと|それから|あと|では|じゃあ|また|さらに|ついでに|すみません|すいません|えっと|できれば|やっぱり?)[、は]?)*$")
-# 名指しのあとが、比べる相手や見本なら（最初の動画より、最後の動画の明るさに合わせて）、変えるクリップではない。
-_AS_MODEL = re.compile("[をはもの]?(?:同じ|"+_COMPARED+")|の[^、。「」]{0,8}?(?:より|と同じ|と一緒|に合わせ|に近|に比べ)"
-                       "|を(?:見(?!え)|使|参考|基準|お?手本|見本|真似|まね|元に|もとに|目安|意識)")
-# 変えないと書いた名指し（最初の動画はそのままで、最初の動画はいいから、最初の動画の音は消さないで）
-_LEAVES_NAME = re.compile("(?:の[^、。]{1,6}?)?(?:は|も|が|を|だけ|、)*(?:(?:今|いま|こ|そ|元|もと)の?まま|(?:いい感じ|ちょうどいい|大丈夫|問題ない|OK|ok|いい|良い)(?!に|感じに)|不要|なし|無し|抜き|いら(?:ない|ん))"
-                          "|(?:(?!て)[^、。]){0,12}?(?:な(?:いで|くて(?:も)?(?:いい|良い|大丈夫|OK))|(?:変え|触ら|さわら|いじら|動かさ|消さ)ず)")
-_WHY_CLAUSE = re.compile(r"ので|[ただいる]んで|(?<!て)(?<!秒)(?<!\d)から|けど|けれど|のに|ため(?!し)|し、|が、|たら|れば")
-_WITHIN = re.compile("の、?$")
-_REASON_ONLY = re.compile("(?:ので|(?<!て)から|けど|けれど|のに|ため)、?$")
-_WISH_END = re.compile("(?:たい|ほしい|欲しい|ください|下さい|お願いします|もらえ(?:ます|る))(?:の|ん)?(?:です|だ)?$")
-# 様子を伝える句と、それを直す頼み（暗いので明るくして）。逆向きなら、その句の名指しを直す頼みだと言い切れる。
-_COMPLAINTS = [(re.compile(seen),re.compile(asked)) for seen,asked in (
-    ("暗","明る"),("明る|まぶし|眩し|白っぽ","暗"),("(?:音|声).{0,6}(?:大き|高)|うるさ","小さ|下げ|絞|消|半分"),("(?:音|声).{0,6}(?:小さ|低)|聞こえ(?:ない|にく|づら)","大き|上げ"),
-    ("長","縮|短|カット|切|削|秒"),("速|早","遅|ゆっくり|スロー"),("遅","速|早"))]
-_ALSO = re.compile("(?:もう少し|もっと|少し|ちょっと|もうちょっと|さらに)?も")
-_NAME_FORM = re.compile("(?:だけ|のみ)?[をはもの]|(?:だけ|のみ|[にで]|だけに)?[、:]?(?=(?:もう少し|もっと|少し|ちょっと|もうちょっと|さらに|全体的に)?"
-                        r"(?:[「\"\d]|明る|暗|音|字幕|テロップ|BGM|彩度|コントラスト|色|モノクロ|白黒|セピア|鮮やか|フェード|効果|ノイズ|ぼか|反転|シャープ|速|遅|スロー|ゆっくり|倍速|カット|削除|切|縮|短|消|無音|ミュート))")
-_BESIDE_END = re.compile("の(?:(?:1|一|ひと)つ)?(?:手前|隣|となり|次|前(?!半)|後ろ?(?!半|ろ?半分))")
-_END_SPAN = re.compile(r"の?(?:(?:前|後ろ)の?半分|前半|後半|\d+(?:\.\d+)?秒)")
-_END_SCENE_CUT = re.compile("(?:を|は|も|だけ)*(?:"+_CUT_VERB+"|消し|消す)")
-_WHICH_END = "どのクリップかを決められません。何も変更していません。「2番を明るくして」のように、番号で 1 つずつ送ってください。"
+# 最初か最後のクリップへの頼み 1 つ（最初の動画の音を消して、ラストのクリップを明るく）。
+# 句の全体がこの形に合うときだけ、名指しを変えるクリップとして読む。見本、理由、済んだこと、変えないクリップとして
+# 書いた名前は、言い方に切りが無いので、除く語を並べずに、合わない文は選んでいるクリップへの頼みのまま渡す。
+_END_REQUEST = ("(?:じゃあ|では|まず|次に|次は|あと|すみません|すいません)?、?"
+                "(?P<end>(?:最初|先頭|最後|末尾|ラスト)の(?:クリップ|動画))(?:"
+                "(?:だけ)?[をは](?:もう少し|もっと|少し|ちょっと)?(?:明る|暗)く(?:して)?"
+                "|(?:だけ)?[をは]モノクロに(?:して)?"
+                "|の明るさを(?:上げて|下げて)"
+                "|の音を(?:消して|(?:小さく|大きく)(?:して)?)"
+                "|の音量を(?:上げて|下げて)"
+                "|に字幕「[^」]*」を(?:入れて|付けて|つけて)"
+                r"|(?:の(?:最初|最後)の\d+(?:\.\d+)?秒)?を(?:カット|削除)(?:して)?)")
+_REQUEST_END = "(?:(?<=て)(?:ください|下さい|ほしい|欲しい))?"
+_END_REQUESTS = re.compile(_END_REQUEST+_REQUEST_END+"(?:[、。!]?"+_END_REQUEST.replace("<end>","<second>")+_REQUEST_END+")?[。!]?")
 
 
-def _asks_edit(movie, row, text):
-    """text だけを送ったときに、編集の頼みとして読めるか。値が範囲の外でも、読めたと数える。"""
-    try:
-        text = request_part(text.strip("、。,"))
-        shrink(movie,row,text) or edit_movie(movie,row,text)
-    except ValueError as exc:
-        return not str(exc).startswith("変更できませんでした")
-    return True
-
-
-def _name_role(movie, row, place, said, rest=""):
-    """名指しのあとの文 said から、その名指しを変えるか（True）、変えないか（False）、頼みを読めないか（None）を返す。
-
-    rest は、最後の名指しのときの、文の終わりまで。言い切れない名指しは、変えない側に倒す。
-    """
-    if _AS_MODEL.match(said) or _LEAVES_NAME.match(said):
-        return False
-    def asks(words):
-        return _asks_edit(movie,row,f"{place+1}番"+words)
-    rest = rest or said
-    if why := _WHY_CLAUSE.search(_QUOTED.sub(lambda m:"「"*len(m[0]),said)):
-        before = said[:why.start()]
-        # 頼みのあとに添えた理由（明るくして、暗いから）は、頼みを変えない
-        done = before if _WISH_END.search(before) else before[:max((m.end() for m in re.finditer("、|て(?![みいおきあ])",before)),default=0)]
-        if not done or not asks(done):
-            return _complaint(rest,why.end()) and (asks("を"+rest[why.end():].lstrip("、,")) or asks(rest) or None)
-        return True
-    if not _NAME_FORM.match(said):
-        stop = rest.find("。")
-        return stop > 0 and _complaint(rest,stop) and asks("を"+rest[stop+1:])
-    if asks(said):
-        return True
-    return None if re.search("て、?$",said) or said.startswith("を") else False
-
-
-def _complaint(rest, at):
-    """rest の at より前が様子を伝える句で、あとがそれを直す頼みか（暗いので｜明るくして）。「〜すぎる」の句は request_part が読む。"""
-    seen,asked = rest[:at],rest[at:]
-    return (bool(re.match("[はがの]",seen)) and not re.search("すぎ|過ぎ|(?:た|だった)(?:ので|から|けど|けれど|のに|ため)$|けど$|けれど$|のに$|が、$",seen)
-            and not _ALSO.match(asked) and any(a.search(seen) and b.search(asked) for a,b in _COMPLAINTS))
-
-
-def name_ends(movie, row, text):
+def name_ends(movie, text):
     """「最初の動画の音を消して」の「最初の動画」を、「1番」に直す。直さないと、選んでいるクリップに掛かる。
 
-    変えるクリップだと言い切れる名指しだけを直す。理由の句、そのままの句、「この動画の最後のシーン」のような
-    クリップの中の場面は直さず、選んでいるクリップへの頼みとして読む。
-    「この動画を明るくして最後の動画は暗く」のように、選んでいるクリップと並べた文は、両方を番号に直す。
-    前半・後半と秒の範囲が続く文は、edit_movie が読む。クリップが 1 つなら、どう呼んでも同じなので、そのまま返す。
+    文の全体が、最初か最後のクリップへの頼み 1 つか 2 つの形に合うときだけ直す。合わない文は、そのまま返す。
+    クリップが 1 つなら、どう呼んでも同じなので、そのまま返す。
     """
-    if len(movie.clips) < 2 or not 0 <= row < len(movie.clips):
+    if len(movie.clips) < 2 or not (m := _END_REQUESTS.fullmatch(text)):
         return text
-    parts = re.split('(「[^」]*」|"[^"]*")',text)
-    parts[::2] = [_ordinals(_FIRST_AND_LAST.sub(r"\1\3と\2\3",part)) for part in parts[::2]]
-    if not re.search(_END_NAME,"「」".join(parts[::2])):
-        return text
-    whole = "".join(parts)
-    # 字幕の文は、同じ長さの印に置き換えて、名指しを探す
-    clean = "".join("「"*len(part) if i%2 else part for i,part in enumerate(parts))
-    marks = list(_CLIP_MARK.finditer(clean))
-    stops = [m.start() for m in marks[1:]]+[len(clean)]
-    gaps = [clean[m.end():stop] for m,stop in zip(marks,stops)]
-    listed = [i+1 < len(marks) and bool(_MARK_LIST.fullmatch(gap)) for i,gap in enumerate(gaps)]
-    def place(m):
-        return row if m["this"] else 0 if re.search("最初|先頭",m[0]) else len(movie.clips)-1
-    # 後ろの名指しから決める。並べた名指し（最初の動画と最後の動画を）は、あとに続く頼みを分け合う。
-    roles = [False]*len(marks)
-    for i in range(len(marks)-1,-1,-1):
-        m,said = marks[i],whole[marks[i].end():stops[i]].split("。")[0]
-        if listed[i]:
-            roles[i] = roles[i+1]
-        elif i and listed[i-1] and re.match("の(?:つなぎ|境|間)",said):
-            pass  # 「この動画と最初の動画のつなぎ」は、2 つのクリップの境目のこと
-        elif not m["end"] and not m["this"]:
-            roles[i] = not (_KEPT.match(said) or _LEFT_ALONE.match(said+" ") or re.match("目?"+_COMPARED,said) or _REASON_ONLY.search(said))
-        elif m["end"] and m[0].endswith(("シーン","場面")) and _END_SCENE_CUT.match(clean,m.end()):
-            pass  # 場面は、クリップの中の一場面のこともあるので、クリップごとは切り取らない
-        else:
-            roles[i] = _name_role(movie,row,place(m),said,whole[m.end():] if i+1 == len(marks) else "")
-            if re.match("(?:以外|を?除)",gaps[i]):
-                roles[i] = True
-            elif i+1 == len(marks) and re.fullmatch("(?:を|の|だけ|も)*[。!]*",gaps[i]) and (i or _asks_edit(movie,row,whole[:m.start()])):
-                roles[i] = True  # 「この動画を明るくして、最後の動画も」「明るくして、最後の動画を」
-    # 前から見て、名指しの前の語が合わない物と、クリップの中の場面を外す。外した物に頼みがあれば、stray に書く。
-    scenes = [bool(m["end"]) and m[0].endswith(("シーン","場面")) for m in marks]
-    last = max((i for i,m in enumerate(marks) if roles[i] and m["end"] and not scenes[i]),default=-1)
-    inside,stray,seen = False,False,None  # seen は、前に書いた、場面ではない名指しの扱い
-    for i,m in enumerate(marks):
-        before = clean[max(0,m.start()-12):m.start()]
-        along = i > 0 and listed[i-1]
-        if not along:
-            # 「この動画が暗いので最初のシーンを明るく」の場面も、この動画の中のこと
-            inside = bool(_WITHIN.search(before)) or scenes[i] and (inside or seen is False)
-        head = roles[i-1] is not False if along else _BEFORE_NAME.search(before if m.start() > 12 else clean[:m.start()])
-        if inside or m.lastindex < 3 and not head:
-            stray = stray or roles[i] is True and (not inside or i < last)
-            roles[i] = False
-        elif i and roles[i] is False and roles[i-1] and m["end"] and gaps[i].startswith("も"):
-            stray = True  # この動画を明るくして、最後の動画も同じようにして
-        if not scenes[i]:
-            seen = roles[i]
-    # 「この動画を明るくしつつ最後の動画は暗く」のように、2 つ目の名指しにも頼みがあるのに、頼みの切れ目が分からない文
-    if stray and any(role and m.lastindex < 3 for role,m in zip(roles,marks)) and _asks_edit(movie,row,whole):
-        raise ValueError(_WHICH_END)
-    if not any(role and m["end"] for role,m in zip(roles,marks)):
-        return text
-    named = [(m,gap) for role,m,gap in zip(roles,marks,gaps) if role is not False]
-    # 名指しの前に、相手を書かない頼みがある文（明るくして、最後の動画は暗く）は、選んでいるクリップへの頼みと混ざる。
-    lead = whole[:marks[0].start()]
-    after = clean[marks[0].end():]
-    if music := edit_music(movie,plain_words(lead)):
-        lead = music[1].strip("、。,")  # BGM は動画全体の設定なので、クリップへの頼みとは混ざらない
-    if lead and not re.search("(?:ので|から|けど|けれど|のに|ため)、?$",lead) and not re.fullmatch("(?:を|の|だけ)*[。!]*",after) and _asks_edit(movie,row,lead):
-        raise ValueError(_WHICH_END)
-    # 「この動画は暗いので最初の動画も明るく」は、この動画も明るくする頼みか、決められない。
-    aside = any(role is False and m["this"] for role,m in zip(roles,marks)) and any(m["end"] and gap.startswith("も") for m,gap in named)
-    if aside or _OTHER_NAME.search(clean) or any(m["end"] and _BESIDE_END.match(gap) for m,gap in named):
-        raise ValueError(_WHICH_END)
-    # 「この動画を明るくして最後のシーンは暗く」の場面は、この動画の中とも、最後のクリップとも読める。
-    plain = False
-    for scene,role in zip(scenes,roles):
-        if role is False:
-            continue
-        if scene and plain:
-            raise ValueError(_WHICH_END)
-        plain = plain or not scene
-    if any(m["end"] and _END_SPAN.match(gap) for m,gap in named):
-        if len(named) > 1:
-            raise ValueError(_WHICH_END)
-        if not named[0][0].start():
-            return text
     read,start = "",0
-    for m,_ in named:
-        if m["end"] or m["this"]:
-            if m["end"] and (front := Halves().find(movie,place(m))) is not None:
+    for name in ("end","second"):
+        if m[name]:
+            place = 0 if m[name].startswith(("最初","先頭")) else len(movie.clips)-1
+            # 前半と後半に分けた組の片方は、分ける前の動画のことかもしれないので、番号で聞き直す。
+            if (front := Halves().find(movie,place)) is not None:
                 raise ValueError(_pair_notice(front))
-            read += whole[start:m.start()]+f"{place(m)+1}番"
-            start = m.end()
-    return read+whole[start:]
+            read += text[start:m.start(name)]+f"{place+1}番"
+            start = m.end(name)
+    return read+text[start:]
 
 
 def edit_movie(movie, row, text, halves=None):
