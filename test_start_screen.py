@@ -679,5 +679,305 @@ class EmptyTextTest(Case):
                 self.assertEqual("例文" in editor.statusBar().currentMessage(), editor.start_examples[0].isVisible())
 
 
+class PictureModelTest(Case):
+    """資料絵が要る生成モデルを選んだまま開き直した人の、チャットの文だけの頼み。"""
+
+    def refused(self, key="vace"):
+        editor = self.editor()
+        editor._settings.setValue("video/nativeSelected", key)
+        self.shut(editor)
+        editor = self.editor()
+        editor._show_editor_tab(2)
+        editor.chat.input.setPlainText(TEXT)
+        editor.chat.send()
+        self.settle()
+        return editor
+
+    def test_the_refusal_tells_why_and_one_press_makes_it_from_the_text(self):
+        for key, name in (("vace", "Wan VACE"), ("portrait", "立ち絵の待機"), ("wan22", "Wan 2.2")):
+            with self.subTest(key):
+                self.job.reset_mock()
+                editor = self.refused(key)
+                self.job.assert_not_called()
+                told = editor.conversation.entries[-1]["content"]
+                for words in ("作成していません", name, "資料絵が要り", "「＋ 資料絵を選ぶ」", "「文章だけで作る」", "AI 作画"):
+                    self.assertIn(words, told)
+                self.assertTrue(editor.text_button.isVisible())
+                editor.text_button.click()
+                self.job.assert_called_once()
+                self.assertEqual((self.job.call_args.args[0].engine, self.job.call_args.args[0].prompt), ("turbo", TEXT))
+                self.assertEqual(editor.video_mode.currentData(), "turbo")
+                self.assertEqual(editor.chat.input.toPlainText(), "")
+                self.assertFalse(editor.text_button.isVisible())
+                self.assertEqual(editor._settings.value("video/nativeSelected"), key)  # 選んであった物は、消さない
+                self.shut(editor)
+
+    def test_the_button_goes_away_when_it_no_longer_fits(self):
+        picture = self.root / "a.png"
+        image = QImage(64, 64, QImage.Format.Format_RGB32)
+        image.fill(QColor("red"))
+        image.save(str(picture))
+
+        def pick(editor):
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(picture), "")):
+                editor.choose_art()
+
+        def change(editor):
+            editor.video_mode.setCurrentIndex(editor.video_mode.findData("turbo"))
+        for act in (pick, change, lambda editor: editor.chat_command("停止")):
+            editor = self.refused()
+            self.assertTrue(editor.text_button.isVisible())
+            act(editor)
+            self.assertFalse(editor.text_button.isVisible())
+            self.shut(editor)
+
+    def movie(self):
+        path = self.root / "before.mp4"
+        path.write_bytes(b"movie")
+        return str(path)
+
+    def test_the_button_always_starts_a_new_movie_whatever_the_words_are(self):
+        """前の動画があると、直しや操作の言葉に読める文が、動画編集を開くだけで終わっていた。"""
+        for text in ("左を向いて", "犬が走るように", "少し明るく", "字幕「朝」", "冒頭1秒カット", "元に戻す", "停止", "再生", "編集",
+                     "動画を追加", "再生成 もっと楽しく", "別案", "同じ依頼で生成", "もっと速く", "生成: 左を向いて"):
+            for ready in (False, True):
+                with self.subTest(text, ready=ready):
+                    self.job.reset_mock()
+                    self.gpu.return_value = (ready, "")
+                    self.state.return_value = ("gpu" if ready else "cpu", "")
+                    editor = self.refused()
+                    editor.last_video = self.movie()
+                    editor.chat.input.setPlainText(text)  # 断られたあとに、文を書き直してから押しても同じ
+                    with patch.object(editor, "open_studio") as studio, \
+                            patch.object(QFileDialog, "getOpenFileNames", return_value=([], "")) as pick:
+                        editor.text_button.click()
+                    studio.assert_not_called()
+                    pick.assert_not_called()
+                    self.job.assert_called_once()
+                    request = self.job.call_args.args[0]
+                    self.assertEqual(request.engine, "wan" if ready else "turbo")
+                    self.assertEqual(request.prompt, text.removeprefix("生成: "))
+                    self.assertFalse(request.reference)
+                    self.shut(editor)
+
+    def test_a_refused_change_of_the_movie_before_is_made_by_one_press(self):
+        editor = self.editor()
+        editor._settings.setValue("video/nativeSelected", "vace")
+        self.shut(editor)
+        editor = self.editor()
+        editor.last_video = self.movie()
+        editor._show_editor_tab(2)
+        editor.chat.input.setPlainText("左を向いて")
+        editor.chat.send()
+        self.job.assert_not_called()
+        with patch.object(editor, "open_studio") as studio:
+            editor.text_button.click()
+        studio.assert_not_called()
+        self.job.assert_called_once()
+
+    def test_numbers_the_model_cannot_use_are_fitted_and_told(self):
+        for text, seconds, fps in (("犬が走る 15秒", 10, 24), ("犬が走る 0秒", 1, 24), ("犬が走る 4.6秒", 5, 24),
+                                   ("犬が走る 12345678秒", 10, 24), ("犬が走る 25fps", 4, 24), ("犬が走る −3秒", 1, 24)):
+            with self.subTest(text):
+                self.job.reset_mock()
+                editor = self.refused()
+                editor.chat.input.setPlainText(text)
+                editor.text_button.click()
+                self.job.assert_called_once()
+                request = self.job.call_args.args[0]
+                self.assertEqual((request.seconds, request.fps), (seconds, fps))
+                told = "\n".join(self.replies(editor))
+                self.assertIn(f"{fps} fps にしました" if "fps" in text else f"{seconds} 秒にしました", told)
+                self.shut(editor)
+
+    def test_the_same_words_stay_a_new_movie_until_it_is_made(self):
+        """準備を断ったあとや失敗のあとに、案内どおり「送信」を押した人の文も、前の動画への直しに読まない。"""
+        editor = self.refused()
+        editor.last_video = self.movie()
+        editor.chat.input.setPlainText("左を向いて")
+        self.needs.return_value = True
+        self.offer.side_effect = lambda _parent, _proceed, declined, **_words: declined(getting_started.SETUP_LATER)
+        with patch.object(editor, "open_studio") as studio:
+            editor.text_button.click()
+            self.job.assert_not_called()
+            self.assertEqual(editor.chat.input.toPlainText(), "左を向いて")
+            self.needs.return_value = False
+            editor.chat.send()
+            self.job.assert_called_once()
+            with patch.object(editor, "export_error"):
+                self.finish(editor, error="失敗しました")
+            self.assertEqual(editor.chat.input.toPlainText(), "左を向いて")
+            editor.chat.send()
+            self.assertEqual(self.job.call_count, 2)
+            studio.assert_not_called()
+            editor._preview_dialog = object()  # 再生の窓は、別の試験で確かめる
+            self.finish(editor, path=self.movie())
+            editor._preview_dialog = None
+            editor.chat.input.setPlainText("左を向いて")
+            editor.chat.send()  # できたあとの同じ文は、いつもの読み方に戻る
+            self.assertEqual(self.job.call_count, 2)
+            studio.assert_called_once()
+
+    def test_words_changed_a_little_after_a_failure_stay_a_new_movie(self):
+        """失敗して戻った文を少し直して送った人に、前の動画の編集画面を開かない。"""
+        editor = self.refused()
+        editor.last_video = self.movie()
+        editor.chat.input.setPlainText("犬が走るように")
+        with patch.object(editor, "open_studio") as studio, patch.object(editor, "export_error"):
+            editor.text_button.click()
+            self.finish(editor, error="失敗しました")
+            editor.chat.input.setPlainText("犬が左を向いて走るように")
+            editor.chat.send()
+            self.assertEqual(self.job.call_count, 2)
+            studio.assert_not_called()
+
+    def test_words_without_a_picture_are_not_offered_the_button(self):
+        editor = self.refused()
+        editor.chat.input.setPlainText("4秒")
+        editor.chat.send()
+        self.assertFalse(editor.text_button.isVisible())
+        self.assertIn("何を映すか", self.replies(editor)[-1])
+
+    def test_a_press_that_cannot_start_tells_why_and_keeps_the_button(self):
+        editor = self.refused()
+        editor.job = MagicMock()
+        editor.text_button.click()
+        self.job.assert_not_called()
+        self.assertIn("終わってから", self.replies(editor)[-1])
+        self.assertTrue(editor.text_button.isVisible())
+        editor.job = None
+        editor.text_button.click()
+        self.job.assert_called_once()
+
+    def test_the_refusal_is_read_from_its_first_line_in_a_low_window(self):
+        for size in ((700, 470), (1024, 700)):
+            for key in ("vace", "portrait", "wan22"):
+                with self.subTest(size=size, key=key):
+                    editor = self.editor()
+                    editor._settings.setValue("video/nativeSelected", key)
+                    editor._history_records = [{"path": "movie.mp4", "prompt": TEXT, "engine": "turbo"}]
+                    self.shut(editor)
+                    editor = self.editor(size)
+                    editor._refresh_history()
+                    editor._show_editor_tab(2)
+                    editor._show_history(True)
+                    self.settle()
+                    editor.chat.input.setPlainText(TEXT)
+                    editor.chat.send()
+                    self.settle()
+                    log = editor.chat.log
+                    block = log.document().lastBlock()
+                    top = (log.document().documentLayout().blockBoundingRect(block).top() + block.layout().lineAt(1).y()
+                           - log.verticalScrollBar().value())
+                    self.assertIn("作成していません", block.text().split("\u2028")[1])
+                    self.assertGreaterEqual(top, 0, log.toPlainText())
+                    # 断った理由（2 行）が、全部見える
+                    self.assertLessEqual(top + 2 * log.fontMetrics().lineSpacing(), log.viewport().height() + 1)
+                    self.assertTrue(editor.text_button.isVisible())
+                    self.shut(editor)
+
+
+class PlaybackClosedTest(Case):
+    def test_closing_the_playback_tells_where_the_movie_is(self):
+        editor = self.editor()
+        editor._history_records = [{"path": str(self.root / "a.mp4"), "prompt": TEXT}]
+        with patch.object(desktop, "Playback"):
+            editor._show_playback(str(self.root / "a.mp4"), temporary=False)
+            editor._clear_preview()
+        self.assertIn("「作成履歴」の「再生」", editor.statusBar().currentMessage())
+
+    def test_a_movie_that_is_not_in_the_history_is_not_said_to_be_there(self):
+        for temporary, path in ((True, "preview.mp4"), (False, "imported.mp4")):
+            with self.subTest(path):
+                editor = self.editor()
+                editor._history_records = [{"path": str(self.root / "a.mp4"), "prompt": TEXT}]
+                with patch.object(desktop, "Playback"):
+                    editor._show_playback(str(self.root / path), temporary=temporary)
+                    editor._clear_preview()
+                self.assertEqual(editor.statusBar().currentMessage(), "")
+
+
+class FetchNoteTest(Case):
+    """「指示」タブの、取得の量の文。"""
+
+    def test_it_is_told_anew_when_the_tab_opens_and_when_the_model_list_closes(self):
+        editor = self.editor()
+        form = editor.instructions
+        editor._show_editor_tab(0)
+        with patch.object(first_setup, "fetch_note", return_value="") as note:
+            form.engine.setCurrentIndex(form.engine.findData("turbo"))
+            self.assertIn("初回は約", form.explanation.text())
+            form.samples.setCurrentIndex(2)
+            editor._show_editor_tab(2)
+            note.return_value = "途中まで取得済みで、残りは約 1.0 GB です。"
+            editor._show_editor_tab(0)
+            self.assertIn("残りは約 1.0 GB", form.explanation.text())
+            self.assertEqual(form.samples.currentIndex(), 2)  # 選んである物は、そのまま
+            note.return_value = "モデルは取得済みです。"
+            with patch.object(desktop, "ModelCatalogView"):
+                editor.show_model_catalog()
+            self.assertIn("取得済みです", form.explanation.text())
+            self.assertNotIn("残りは約", form.explanation.text())
+
+    def test_it_is_told_anew_after_a_movie_fetched_the_model(self):
+        editor = self.editor()
+        form = editor.instructions
+        editor._show_editor_tab(0)
+        with patch.object(first_setup, "fetch_note", return_value="") as note:
+            form.engine.setCurrentIndex(form.engine.findData("turbo"))
+            editor.chat.input.setPlainText(TEXT)
+            editor.chat.send()
+            editor._show_editor_tab(0)
+            note.return_value = "モデルは取得済みです。"
+            with patch.object(editor, "export_error"):
+                self.finish(editor, error="失敗しました")
+            self.assertIn("取得済みです", form.explanation.text())
+
+    def test_a_small_rest_is_not_told_as_zero(self):
+        with patch.object(first_setup, "model_ready", return_value=False), \
+                patch.object(first_setup.model_download_view, "remaining", return_value=1234):
+            self.assertIn("残りは約 1,234 バイト", first_setup.fetch_note("turbo"))
+        with patch.object(first_setup, "model_ready", return_value=False), \
+                patch.object(first_setup.model_download_view, "remaining", return_value=1_200_000_000):
+            self.assertIn("残りは約 1.2 GB", first_setup.fetch_note("turbo"))
+
+
+class WaitTest(Case):
+    """作っている間、止まって見えないこと。"""
+
+    def test_time_goes_on_and_the_old_picture_is_not_taken_for_the_new_one(self):
+        editor = self.editor()
+        editor._created_preview = desktop.QPixmap(64, 36)
+        editor.select(-1)
+        editor.chat.input.setPlainText(TEXT)
+        editor.chat.send()
+        self.settle()
+        self.assertTrue(editor.work_clock.isVisible())
+        self.assertIn("0 分 0 秒", editor.work_clock.text())
+        editor._work_began -= 65
+        editor._tell_time()
+        self.assertIn("1 分 5 秒", editor.work_clock.text())
+        self.assertIn("前に作成した動画", editor.metadata.text())
+        with patch.object(editor, "export_error"):
+            self.finish(editor, error="失敗しました")
+        self.assertFalse(editor.work_clock.isVisible())
+        self.assertEqual(editor.metadata.text(), "作成した動画のサムネイル")
+
+    def test_the_time_does_not_lie_on_a_long_notice(self):
+        editor = self.editor((700, 470))
+        editor.chat.input.setPlainText(TEXT)
+        editor.chat.send()
+        self.settle()
+        bar, clock = editor.statusBar(), editor.work_clock
+        for text in ("短い知らせ", "あ" * 38, "あ" * 48, "あ" * 90, "短い知らせ"):
+            editor._instruction_stage("素材", text)
+            self.settle()
+            with self.subTest(text):
+                right = 6 + bar.fontMetrics().horizontalAdvance(bar.currentMessage())
+                self.assertTrue(clock.isHidden() or right < clock.x(), (right, clock.x(), clock.text()))
+        self.assertTrue(clock.isVisible())
+        self.assertIn("作成を始めてから", clock.text())
+
+
 if __name__ == "__main__":
     unittest.main()

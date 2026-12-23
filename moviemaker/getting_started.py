@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QVBoxLayout, QWidget)
 
@@ -120,16 +120,44 @@ def needs_setup():
 GPU_ENGINES = ("wan", "wan22", "vace", "ltx")
 
 
+def gpu_advice(cause):
+    """GPU を使えないと分かっている理由（video_preflight.known_blocked の値）の文と、次にすることの文。"""
+    from .gpu_setup import fallback_text
+    reason, action = fallback_text(cause)
+    if needs_setup():  # まだ 1 回も準備していない人に、「やり直す」とは言わない
+        action = action.replace("「AI の準備」をやり直して", "「AI の準備」をして")
+    return reason, action
+
+
+def watch_gpu(widget, learned):
+    """裏で聞いている GPU の答えが届いたら、learned() を 1 回呼ぶ。答えを待つ間も、画面は止めない。"""
+    from . import video_preflight
+    timer = QTimer(widget, interval=100)
+
+    def look():
+        if not video_preflight.asking():
+            timer.stop()
+            learned()
+    timer.timeout.connect(look)
+    timer.start()
+    return timer
+
+
 def video_model_blocked():
     """動画モデルがこの PC で動かないと分かっているときの理由の文。動くか、分からないときは空。
 
     準備やモデルの取得（数 GB）を終えてから「使えない」と伝えないように、それらを始める前に見る。
     """
-    if ai_state()[0] == "cpu":
+    from . import video_preflight
+    kind = ai_state()[0]
+    cause = video_preflight.known_blocked() if kind == "cpu" or needs_setup() else ""
+    if cause:
+        reason, action = gpu_advice(cause)
+        return f"{reason}そのため、選んだ動画モデルは使えません。{action}"
+    if kind == "cpu":
         return ("この PC の AI 用の環境は CPU 用のため、選んだ動画モデルは使えません（NVIDIA の GPU が要ります）。"
                 "NVIDIA の GPU がある PC なら、「はじめに・使い方…」から「AI の準備」をやり直してください。")
     if needs_setup():
-        from . import video_preflight
         if video_preflight.nvidia_absent():
             return "この PC には NVIDIA の GPU が見つからないため、選んだ動画モデルは使えません。"
     return ""
@@ -404,6 +432,7 @@ class GettingStarted(QDialog):
         close.clicked.connect(self.accept)
         self._close_row = self._buttons(outer, close)
         self._fit_height()
+        self._gpu_watch = watch_gpu(self, self._learned_gpu)
 
     def _line(self, root):
         line = QFrame()
@@ -446,13 +475,28 @@ class GettingStarted(QDialog):
         self.prepare_button.setText(first_setup.START_ONLY if self.can_prepare else "動画を作り始める")
         self.prepare_button.setDefault(True)
 
+    _preparing = False  # 準備の窓を開いている間
+
+    def _learned_gpu(self):
+        """GPU を使えないという答えが、画面を出したあとに届いた。表を、この PC で入れる物に替える。"""
+        if self._preparing:  # 準備の窓と同じ plan を使っている。途中で替えると、窓が、進めている物を見失う
+            return
+        if self.plan.kind == "gpu" and self.plan.learn():
+            self._show_bundle()
+            self._fit_height()
+
     def prepare(self):
         """足りない物を全部入れる。この画面で大きさと保存先を見ているので、もう一度は聞かずに始める。"""
         if self.can_prepare:
             from .first_setup import FirstSetup
-            dialog = FirstSetup(self, self.plan, started=True)
-            dialog.exec()
+            self._preparing = True
+            try:
+                dialog = FirstSetup(self, self.plan, started=True)
+                dialog.exec()
+            finally:
+                self._preparing = False
             if dialog.outcome != "ok":
+                self._learned_gpu()  # 準備の間に届いた答えを、続きを始める前に反映する
                 self._refresh_all()
                 return
         self.to_chat = True

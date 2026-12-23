@@ -1,14 +1,19 @@
+# -*- coding: utf-8 -*-（この行が無いと、日本語の Windows の pip が、下の説明を読めずに止まることがある）
+# 版は、Windows（x64）の Python 3.12 で合わせて入る組み合わせに決めてある。決めないと、配布元の更新だけで準備が止まる日が来る。
+# 替えるときは、torch==2.8.0 と書いた制約のファイルを -c で渡して、次で合わせて入ることを確かめてから、AI の準備を Windows で最後まで通す:
+#   uv pip compile requirements-ai.txt -c torch.txt --python-platform x86_64-pc-windows-msvc --python-version 3.12 --only-binary :all: --torch-backend cu128
+# PyTorch は、この一覧の前に、GPU 用か CPU 用の版を決めて入れる（gpu_setup.TORCH）。ここでは入れ替えない
 torch>=2.6,<3
 diffusers==0.35.2
 transformers==4.56.2
-accelerate>=1,<2
-huggingface-hub>=0.34,<1
-safetensors>=0.5
-onnxruntime>=1.20
-sentencepiece>=0.2
-Pillow>=10
-numpy>=1.26
-ftfy>=6.2
-protobuf>=4
+accelerate==1.16.0
+huggingface-hub==0.36.2
+safetensors==0.8.0
+onnxruntime==1.32.0
+sentencepiece==0.2.3
+Pillow==13.0.0
+numpy==2.5.5
+ftfy==6.3.1
+protobuf==7.37.1
 pyopenjtalk-plus==0.4.1.post10
 msvc-runtime==14.51.36231; sys_platform == "win32"

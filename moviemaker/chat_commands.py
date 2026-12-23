@@ -1036,6 +1036,42 @@ def plain_words(text):
     return _split_sounds(without_story(_written_numbers(_short_numbers(text))))
 
 
+# 最初か最後のクリップへの頼み 1 つ（最初の動画の音を消して、ラストのクリップを明るく）。
+# 句の全体がこの形に合うときだけ、名指しを変えるクリップとして読む。見本、理由、済んだこと、変えないクリップとして
+# 書いた名前は、言い方に切りが無いので、除く語を並べずに、合わない文は選んでいるクリップへの頼みのまま渡す。
+_END_REQUEST = ("(?:じゃあ|では|まず|次に|次は|あと|すみません|すいません)?、?"
+                "(?P<end>(?:最初|先頭|最後|末尾|ラスト)の(?:クリップ|動画))(?:"
+                "(?:だけ)?[をは](?:もう少し|もっと|少し|ちょっと)?(?:明る|暗)く(?:して)?"
+                "|(?:だけ)?[をは]モノクロに(?:して)?"
+                "|の明るさを(?:上げて|下げて)"
+                "|の音を(?:消して|(?:小さく|大きく)(?:して)?)"
+                "|の音量を(?:上げて|下げて)"
+                "|に字幕「[^」]*」を(?:入れて|付けて|つけて)"
+                r"|(?:の(?:最初|最後)の\d+(?:\.\d+)?秒)?を(?:カット|削除)(?:して)?)")
+_REQUEST_END = "(?:(?<=て)(?:ください|下さい|ほしい|欲しい))?"
+_END_REQUESTS = re.compile(_END_REQUEST+_REQUEST_END+"(?:[、。!]?"+_END_REQUEST.replace("<end>","<second>")+_REQUEST_END+")?[。!]?")
+
+
+def name_ends(movie, text):
+    """「最初の動画の音を消して」の「最初の動画」を、「1番」に直す。直さないと、選んでいるクリップに掛かる。
+
+    文の全体が、最初か最後のクリップへの頼み 1 つか 2 つの形に合うときだけ直す。合わない文は、そのまま返す。
+    クリップが 1 つなら、どう呼んでも同じなので、そのまま返す。
+    """
+    if len(movie.clips) < 2 or not (m := _END_REQUESTS.fullmatch(text)):
+        return text
+    read,start = "",0
+    for name in ("end","second"):
+        if m[name]:
+            place = 0 if m[name].startswith(("最初","先頭")) else len(movie.clips)-1
+            # 前半と後半に分けた組の片方は、分ける前の動画のことかもしれないので、番号で聞き直す。
+            if (front := Halves().find(movie,place)) is not None:
+                raise ValueError(_pair_notice(front))
+            read += text[start:m.start(name)]+f"{place+1}番"
+            start = m.end(name)
+    return read+text[start:]
+
+
 def edit_movie(movie, row, text, halves=None):
     """text の頼みを掛けた (Movie, 選ぶクリップ) を返す。halves には、前半と後半に分けた組と、掛けた所を書き込む。"""
     text = plain_words(text)

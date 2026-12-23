@@ -11,7 +11,7 @@ from .ai_movie import BLEND_NOTICES, RIFE_CHECKING, ai_python, generate, rife_re
 from .atomic_output import atomic_output, publish_new_file
 from .cutting import JOINS, Clip, Movie, run_ffmpeg
 from .instruction import Request
-from .media_check import require_decodable_video, source_codec
+from .media_check import require_decodable_video, source_codec, source_color
 from .pipeline import find_ffmpeg
 
 CANVASES = {
@@ -642,9 +642,12 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
         if not path.exists():
             # 変換は場面の秒数ぶんの符号化で時間がかかるので、mp4 に入らない形式だけにする。
             # yuv420p は奇数の寸法を扱えないので、偶数にそろえる。1 px の辺は 2 px にする
-            video = (["-c:v", "copy"] if codecs.get(i, "h264") in MP4_VIDEO else
-                     ["-vf", r"scale=max(2\,trunc(iw/2)*2):max(2\,trunc(ih/2)*2)", "-c:v", "libx264",
-                      "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p"])
+            copied = codecs.get(i, "h264") in MP4_VIDEO
+            # 変換すると、元の動画がどのソフトの物かを見分けられなくなるので、読み方をここで書き込む。
+            color = "" if copied else source_color(src)
+            video = (["-c:v", "copy"] if copied else
+                     ["-vf", (color and color + ",") + r"scale=max(2\,trunc(iw/2)*2):max(2\,trunc(ih/2)*2)", "-c:v", "libx264",
+                      "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", *(["-colorspace", "bt709"] if color else [])])
             def mux(tmp):
                 args = ["-stream_loop", "-1", "-i", str(src), "-i", str(sound),
                         "-map", "0:V:0", "-map", "1:a:0", "-t", str(shot.seconds),

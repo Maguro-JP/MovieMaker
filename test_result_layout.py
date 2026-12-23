@@ -170,6 +170,56 @@ class LowWindowTests(unittest.TestCase):
                 window.close()
                 Path(self.ini).unlink(missing_ok=True)
 
+    def test_the_history_is_in_sight_after_every_movie(self):
+        """1 本目のあとに見えていた作成履歴が、2 本目からタブの裏に回ると、できた動画が見つからない。"""
+        for size in ((1280, 800), (1366, 728), (1280, 720), (1024, 700), (1280, 680), (1024, 680)):
+            with self.subTest(size=size), patch("moviemaker.desktop.InstructionJob"), \
+                    patch.object(Editor, "_show_playback"):
+                window = self.window(size)
+                for number in range(3):
+                    request = Request("雪の森", None, 4, 24, f"movie{number}.mp4", engine="simple")
+                    window.start_instruction(request, from_chat=True)
+                    self.settle()
+                    self.assertChatUsable(window)
+                    # 履歴を見せるために、作成の進みを見えなくしない
+                    self.assertIn(window.work_stage.text(), window.statusBar().currentMessage())
+                    if size[1] >= 700:  # これより低いと、入るかどうかが PC の文字の高さで変わる
+                        self.assertFalse(window.work_stage.visibleRegion().isEmpty(), number)
+                    if number:  # 1 本目の前は、作成履歴をまだ出していない
+                        self.assertFalse(window.history_list.visibleRegion().isEmpty(), number)
+                    window._instruction_job.request = request
+                    window._instruction_result = (request.destination, "", False)
+                    window._preview_dialog = object()  # 再生の窓は、別の試験で確かめる
+                    window._instruction_finished()
+                    window._preview_dialog = None
+                    self.settle()
+                    self.assertChatUsable(window)
+                    self.assertFalse(window.history_list.visibleRegion().isEmpty(), number)
+                    self.assertFalse(window.history_button.visibleRegion().isEmpty(), number)
+                    log = window.chat.log
+                    self.assertGreaterEqual(log.viewport().height(), 2 * log.fontMetrics().lineSpacing())
+                window.dirty = False
+                window.close()
+                Path(self.ini).unlink(missing_ok=True)
+
+    def test_the_text_only_button_keeps_the_chat_usable(self):
+        for size in ((1280, 800), (1024, 700), (911, 472), (700, 470)):
+            for history in (False, True):
+                with self.subTest(size=size, history=history):
+                    window = self.window(size)
+                    window._show_history(history)
+                    window._settings.setValue("video/nativeSelected", "vace")
+                    window._pick_default_model()
+                    window._offer_text_only(True)
+                    self.settle()
+                    self.assertChatUsable(window)
+                    for button in (window.text_button, window.art_button):
+                        self.assertEqual(button.visibleRegion().boundingRect().size(), button.size())
+                    window._offer_text_only(False)
+                    self.assertTrue(window.attach_button.isVisible())
+                    window.close()
+                    Path(self.ini).unlink(missing_ok=True)
+
     def test_chat_stays_usable_while_a_movie_is_made(self):
         for size in ((1280, 800), (1160, 760), (1024, 700), (911, 600), (911, 472), (700, 470)):
             for history in (False, True):

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import asdict, fields
+from difflib import SequenceMatcher
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -14,13 +16,13 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QGridLayout,
     QHBoxLayout, QInputDialog, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabWidget,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabBar, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
 from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
-from .atomic_output import atomic_output, publish_new_file
+from .atomic_output import atomic_output, clear_unfinished_later, publish_new_file
 from .frames import Frame
 from .instruction import InstructionJob, Instructions, Request
 from .media_check import first_frame_png
@@ -549,13 +551,20 @@ class Editor(QMainWindow):
         self.chat = Chat(self.conversation,self.chat_command,
                          lambda: Path(self.last_video).name if self.last_video else "新しい動画")
         self.chat.setup_ended.connect(self._consult_setup_ended)
-        attach = QPushButton("＋ 動画を編集")
+        # 資料絵が要る生成モデルのまま、文だけを送って断られた人の、文章だけで作る入口。低い画面で入力欄を隠さないように、
+        # 行を足さず、「＋ 動画を編集」の場所に、「＋ 資料絵を選ぶ」と並べて出す
+        self.text_button = QPushButton("文章だけで作る")
+        self.text_button.setToolTip("文章だけで作れる生成モデルに替えて、入力欄の文で、新しい動画を作ります。資料絵を選ぶと、選んであった物に戻ります。")
+        self.text_button.clicked.connect(self._make_from_text)
+        self.text_button.hide()
+        attach = self.attach_button = QPushButton("＋ 動画を編集")
         attach.clicked.connect(lambda:self.chat_command("動画を追加") if not self._instruction_job else None)
         tools = QWidget()
         tool_layout = QVBoxLayout(tools)
         tool_layout.setContentsMargins(0,0,0,0)
         self.art_button = QPushButton("＋ 資料絵を選ぶ")
         self.art_button.clicked.connect(self.choose_art)
+        self.art_button.setToolTip("動画の元にする絵を選びます。選んだら、文を「送信」で送ってください。")
         self.video_mode = QComboBox()
         self.video_mode.addItem("立ち絵の待機  /  THA3・CPU","portrait")
         self.video_mode.addItem("画像から動画  /  Wan 2.2・GPU","wan22")
@@ -582,6 +591,7 @@ class Editor(QMainWindow):
         self.model_note.setWordWrap(True)
         assets = QHBoxLayout()
         assets.addWidget(self.art_button,1)
+        assets.addWidget(self.text_button,1)
         assets.addWidget(attach,1)
         tool_layout.addLayout(assets)
         tool_layout.addWidget(self.model_note)  # 低い画面で作成履歴が出ても、資料絵のボタンが切れないよう、下に置く
@@ -654,6 +664,8 @@ class Editor(QMainWindow):
         self._model_changed()
         self.instructions.engine.currentIndexChanged.connect(self._note_missing_setup)
         self.edit_tabs.addTab(self.chat,"チャット")
+        # モデルは、ほかの画面でも取得できる。「指示」タブを開くたびに、いまの残りの量で書き直す
+        self.edit_tabs.currentChanged.connect(lambda index:self._explain_engine() if index==0 else None)
         self._chat_spacing = self.chat.layout().spacing()
         self.chat.installEventFilter(self)
         self.history_panel = self._history_panel()
@@ -674,6 +686,14 @@ class Editor(QMainWindow):
         row.addWidget(self.work_stage, 1)
         self.work_progress = self._panel("進み", "movie-progress", progress_view, area.TopDockWidgetArea)
         self.work_progress.hide()
+        # 作成の知らせが何分も変わらない段でも、止まって見えないように、かかった時間を進める。低い窓でも見える所に置く
+        self.work_clock = QLabel(objectName="muted")
+        self.work_clock.hide()
+        self.statusBar().addPermanentWidget(self.work_clock)
+        self._work_began = 0.0
+        self._work_timer = QTimer(self, interval=1000)
+        self._work_timer.timeout.connect(self._tell_time)
+        self.statusBar().messageChanged.connect(self._fit_clock)
 
         bottom = QWidget()
         # The timeline must be allowed to use only the space next to the
@@ -947,7 +967,7 @@ class Editor(QMainWindow):
 
     def _choose_model(self, _index=0):
         """利用者が「生成モデル」を選んだ。"""
-        self._lent = ""
+        self._lent = self._new_text = ""
         self._settings.setValue("video/nativeSelected",self.video_mode.currentData())
         self._model_changed()
 
@@ -973,6 +993,7 @@ class Editor(QMainWindow):
 
     def _model_changed(self, _index=0):
         """選んだ生成モデルで要る物だけを見せ、入力の例を、そのまま送れる文にする。"""
+        self._offer_text_only(False)
         engine = self.video_backend()[0]
         picture = engine not in TEXT_ENGINES
         waiting = bool(self._lent) and self._engine_of(self._lent) not in TEXT_ENGINES  # 資料絵を選ぶと、選んであった物に戻る
@@ -1041,22 +1062,51 @@ class Editor(QMainWindow):
         """「指示」タブで AI の作り方を選んだときに、準備が要ることを、文を書く前に伝える。"""
         from . import getting_started
         form = self.instructions
+        if form.engine.currentData() in TEXT_ENGINES:
+            from .first_setup import fetch_note
+            if note := fetch_note(form.engine.currentData()):
+                # 途中まで・全部取得してある人に、初めから全部を取得すると伝えない
+                form.explanation.setText(re.sub(r"初回は約 .*? を取得します。", note, form.explanation.text()))
         if form.engine.currentData() != "simple" and getting_started.needs_setup():
             form.explanation.setText("AI の準備が要ります（まだです）。" + form.explanation.text())
+
+    def _explain_engine(self):
+        """「指示」タブの作り方の説明を、いまの準備と取得の状態で書き直す。"""
+        self.instructions.explain_engine()
+        self._note_missing_setup()
 
     def _setup_changed(self):
         """準備の画面を閉じたあとに、使えるようになった物を画面へ反映する。"""
         from . import getting_started
         if self._instruction_job is None:
             self._pick_default_model()
-        self.instructions._engine_changed()
-        self._note_missing_setup()
+        self._explain_engine()
         if not getting_started.needs_setup():
             self._show_setup_button(False)
 
     def _show_setup_button(self, shown):
         self.setup_button.setVisible(shown)
         self._fit_chat_tools()
+
+    def _offer_text_only(self, shown):
+        """「文章だけで作る」と「＋ 動画を編集」を入れ替える。"""
+        self.attach_button.setVisible(not shown)
+        self.text_button.setVisible(shown)
+        if shown:
+            self._refused_text = self._sent_text
+            # 返事が案内する 2 つのボタンを、欄の下に隠れたままにしない
+            QTimer.singleShot(0,lambda:self.chat_tools.ensureWidgetVisible(self.text_button,0,0))
+
+    def _make_from_text(self):
+        """入力欄の文（空なら断った文）を、文章だけで作れる生成モデルで、新しい動画にする。選んであった物は、設定に残す。
+
+        前の動画への直しや操作の言葉に読める文でも、作ると決めて押したので、読み替えない。"""
+        if self._instruction_job is not None:
+            return
+        self._lend_model("wan" if self._wan_ready() else "turbo")
+        self._new_text = self.chat.input.toPlainText().strip() or self._refused_text.strip()
+        self.chat.input.setPlainText(self._new_text)
+        self.chat.send()
 
     def _start_setup(self):
         """「まとめて準備する」。入力欄に戻した文を送る人には、そのまま続けて作れる窓を出す。"""
@@ -1194,7 +1244,7 @@ class Editor(QMainWindow):
         from dataclasses import replace
         from .chat_video import variant
         if not self.artwork:
-            raise ValueError(self._picture_needed())
+            raise ValueError("「＋ 資料絵を選ぶ」で絵を選んでから、送信し直してください。")
         engine,model_path = self.video_backend()
         new = replace(variant(previous,change,self.artwork,save_suggestion(self._settings),engine=engine,fps=self._video_fps()),
                       model_path=model_path,model_profile=self._model_profile(engine,model_path),stabilize=self.stabilize.isChecked())
@@ -1203,12 +1253,22 @@ class Editor(QMainWindow):
         return ""
 
     def _picture_needed(self):
-        """資料絵が無いまま、資料絵の要る生成モデルに送られたときの返事。文章だけで作る道も一緒に示す。
+        """資料絵が無いまま、資料絵の要る生成モデルに送られたときの返事と、文章だけで作るボタンを出す。
 
         ファイルを選ぶ窓は開かない。文章だけで作りたい人には、なぜ絵を聞かれたのかが分からないため。"""
-        text_model = "文章から動画 / Wan 2.1" if self._wan_ready() else "文章から動画 / AI 作画"
-        return ("「＋ 資料絵を選ぶ」で絵を選んでから、送信し直してください。\n"
-                f"文章だけで作るなら「{text_model}」に替えます。")
+        from .chat_video import require_picture, video_prompt
+        engine, model_path = self.video_backend()
+        name = _model_label(engine, model_path, self._model_profile(engine, model_path))
+        # 低い窓でも 1 行目から見えるように、短く書く。詳しいことは、2 つのボタンの説明に出る
+        reason = f"作成していません。「{name}」は資料絵が要ります。\n"
+        QTimer.singleShot(0,self.chat.show_reply_start)
+        try:
+            require_picture(video_prompt(self._sent_text, 10, fit=True)[1], engine)
+        except ValueError:  # 文章だけでは作れない文なので、押しても始まらないボタンを出さない
+            return reason + "「＋ 資料絵を選ぶ」で絵を選ぶか、何を映すかも書いてください（例: 猫が歩く 4秒）。"
+        self._offer_text_only(True)
+        text_model = "文章から動画 / " + ("Wan 2.1" if self._wan_ready() else "AI 作画")
+        return reason + f"「＋ 資料絵を選ぶ」か「文章だけで作る」（{text_model}）を押してください。"
 
     @staticmethod
     def _wan_ready():
@@ -1319,8 +1379,11 @@ class Editor(QMainWindow):
             return
         path,_ = QFileDialog.getOpenFileName(self,"資料絵を選ぶ",filter="画像 (*.png *.webp *.jpg *.jpeg)")
         if path:
-            self.artwork = path
+            self.artwork, self._new_text = path, ""
             self._return_model()
+            if not self.text_button.isHidden():
+                self._offer_text_only(False)
+                self.statusBar().showMessage("資料絵を選びました。「送信」を押すと、作成を始めます。")
             self.art_button.setText("資料絵  "+Path(path).name)
             self.chat.input.setFocus()
 
@@ -1390,14 +1453,25 @@ class Editor(QMainWindow):
         t = normalized(raw)
         self._refused = self._asking = False
         self._late_notice = ""
+        self._offer_text_only(False)
+        # 失敗して戻った文を少し直して送ったときも、同じ新しい動画の頼みとして扱う
+        near = bool(self._new_text) and SequenceMatcher(None, raw.strip(), self._new_text, autojunk=False).ratio() >= 0.7
+        fresh = near and self.video_backend()[0] in TEXT_ENGINES
         if self._instruction_job is None:
             self._sent_text, self._from_start = raw, self._starting
             self._sent_text_only = bool(self._text_only)
+            self._new_text = raw.strip() if fresh else ""
         if self._instruction_job:
             if asks_stop(raw):
                 self.stop_instruction()
                 return self.work_stage.text()
             raise ValueError("作成中です。停止する場合は「停止」と入力してください。")
+        if fresh:
+            try:
+                return self._make_new_text(raw)
+            except ValueError:
+                self._offer_text_only(True)  # 理由が片付いたら、もう一度押せるようにする
+                raise
         if self.job is not None and (takes_back(raw) or asks_stop(raw)):
             raise ValueError("プレビューか書き出しの途中です。途中では止められないので、終わるまでお待ちください。")
         if takes_back(raw) or asks_stop(raw) or t in ("元に戻す","戻す"):
@@ -1471,16 +1545,10 @@ class Editor(QMainWindow):
         notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and (default or has_edit_word(t)) else ""
         notice = "\n".join(filter(None, (self._text_only_note, notice)))
         if not edit and mode in TEXT_ENGINES and not t.startswith(("再生成","別案","作り直し")):
-            from .chat_video import output_fps, require_picture, video_prompt
+            from .chat_video import output_fps, video_prompt
             content = without_generate_mark(raw)
-            drawing = mode == "turbo"
-            seconds, prompt = video_prompt(content, 10 if drawing else 5)
-            req = Request(prompt,None,seconds,output_fps(content,self._video_fps()),save_suggestion(self._settings),
-                          size=(1280,720) if drawing else (640,360),engine=mode,model_path=model_path,
-                          model_profile=self._model_profile(mode, model_path),
-                          stabilize=not drawing and self.stabilize.isChecked())
-            require_picture(prompt, mode, marked=content != raw)  # 秒数と fps の断りを先に出す
-            self.start_instruction(req, listed=True)
+            seconds, prompt = video_prompt(content, 10 if mode == "turbo" else 5)
+            self._start_text(prompt, seconds, output_fps(content,self._video_fps()), marked=content != raw)
             return self._start_reply(notice)
         # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
         again = t.startswith(("再生成","別案","作り直し"))
@@ -1563,6 +1631,42 @@ class Editor(QMainWindow):
             note = {"note":LOOSE_EDIT_NOTICE} if reading == "loose" else {}
             self.open_studio(paths=[self.last_video],chat=True,command="" if t in ("編集","動画編集") else raw,**note)
         return ""
+
+    def _start_text(self, prompt, seconds, fps, *, marked):
+        """文章だけの依頼を、いまの生成モデルで始める。marked は、「生成: 」の印を外した文か。"""
+        from .chat_video import require_picture
+        engine, model_path = self.video_backend()
+        drawing = engine == "turbo"
+        req = Request(prompt,None,seconds,fps,save_suggestion(self._settings),
+                      size=(1280,720) if drawing else (640,360),engine=engine,model_path=model_path,
+                      model_profile=self._model_profile(engine, model_path),
+                      stabilize=not drawing and self.stabilize.isChecked())
+        require_picture(prompt, engine, marked=marked)  # 秒数と fps の断りを先に出す
+        self.start_instruction(req, listed=True)
+
+    def _make_new_text(self, raw):
+        """「文章だけで作る」で決めた文を、中身を読み替えずに、新しい動画にする。
+
+        使えない秒数と fps は、断らずに作れる値へ合わせて、返事で伝える。"""
+        from .chat_commands import without_generate_mark
+        from .chat_video import output_fps, video_prompt
+        if self.job is not None:
+            raise ValueError("プレビュー・書き出しが終わってから生成してください。")
+        content = without_generate_mark(raw)
+        limit = 10 if self.video_backend()[0] == "turbo" else 5
+        seconds, prompt = video_prompt(content, limit, fit=True)
+        notes = []
+        try:
+            video_prompt(content, limit)
+        except ValueError:
+            notes.append(f"作れる長さは 1〜{limit} 秒なので、{seconds} 秒にしました。")
+        try:
+            fps = output_fps(content, self._video_fps())
+        except ValueError:
+            fps = self._video_fps()
+            notes.append(f"書かれた fps では出力できないので、{fps} fps にしました。")
+        self._start_text(prompt, seconds, fps, marked=content != raw)
+        return self._start_reply("\n".join(notes))
 
     def _start_reply(self, notice):
         """作成を頼んだあとの返事。断ったときは空にし、窓の答えを待つ間は、始まるときまで notice を取っておく。"""
@@ -1781,27 +1885,38 @@ class Editor(QMainWindow):
                 and self.history_dock not in self.tabifiedDockWidgets(self.editor_dock))
 
     def _chat_has_room(self, history, progress=False):
-        """チャットの入力欄と「送信」が全部見える高さがあるか。
+        """チャットの入力欄と「送信」が全部見え、返事を 3 行は読める高さがあるか。低い窓の並び（_fit_chat_height）で数える。
 
-        history は、制作の欄の下に作成履歴を並べるか。progress は、上に「進み」の欄を足すか（出ていれば、もう引かれている）。"""
+        history は、制作の欄の下に作成履歴を並べるか。progress は、作っている間に、上へ「進み」の欄を足すか。
+        足さないときは、作り終えたあとの並びで数える。作成の始めと終わりに、履歴の場所を変えないため。"""
         chat, box = self.chat, self.chat.layout()
         margins = box.contentsMargins()
-        line = chat.title.fontMetrics().height()
-        # 作っている間だけ出る停止のボタンの分も足す。始めと終わりに、欄の並びを変えないため
-        parts = (line, 78, self.chat_stop.sizeHint().height(), chat.log.minimumHeight(), 72, chat.ask_button.sizeHint().height())
-        room = sum(parts) + self._chat_spacing * (len(parts) - 1) + margins.top() + margins.bottom()
+        tools = max(78, self.video_mode.sizeHint().height() + self.chat_tools.widget().layout().spacing() + self.art_button.sizeHint().height())
+        reply = 3 * chat.log.fontMetrics().lineSpacing() + chat.log.height() - chat.log.viewport().height()
+        # 作っている間は、選べない設定の欄の代わりに、停止のボタンが出る
+        parts = (self.chat_stop.sizeHint().height() if progress else tools, reply, 56, chat.ask_button.sizeHint().height())
+        room = sum(parts) + 4 * (len(parts) - 1) + margins.top() + margins.bottom()
         frame = self.editor_dock.minimumSizeHint().height() - self.edit_tabs.minimumSizeHint().height()
         need = room + self.edit_tabs.tabBar().sizeHint().height() + frame
         handle = self.style().pixelMetric(QStyle.PixelMetric.PM_DockWidgetSeparatorExtent, None, self)
         if history:
             need += self.history_dock.minimumSizeHint().height() + handle
-        if progress and self.work_progress.isHidden():
+        top, bottom = self.editor_dock.y(), self.statusBar().y()
+        shown = (self.work_progress.isVisible() and not self.work_progress.isFloating()
+                 and self.dockWidgetArea(self.work_progress) == Qt.DockWidgetArea.TopDockWidgetArea)
+        if progress and not shown:
             need += self.work_progress.sizeHint().height() + handle
-        bottom = self.statusBar().y()
+        elif shown and not progress:
+            top -= self.work_progress.height() + handle  # 作っている間だけの欄なので、無い物として数える
+        if self.history_dock in self.tabifiedDockWidgets(self.editor_dock):
+            # 重ねている間だけ、欄の上にタブが付く。引いたままにすると、離せば入る高さでも、重なったままになる
+            tabs = [bar.height() for bar in self.findChildren(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly) if bar.isVisible()
+                    and bar.geometry().bottom() < top and abs(bar.x() - self.editor_dock.x()) < bar.height()]
+            top -= min(tabs, default=0)
         if (self.dockWidgetArea(self.editor_dock) == Qt.DockWidgetArea.LeftDockWidgetArea and self.timeline_dock.isVisible()
                 and not self.timeline_dock.isFloating()):
             bottom = min(bottom, self.timeline_dock.y())  # 左の欄は、タイムラインの上までしか使えない
-        return bottom - self.editor_dock.y() >= need
+        return bottom - top >= need
 
     def _fit_history(self):
         """低い窓では、作成履歴を制作の欄とタブで重ねる。上下に並べると、チャットの入力欄と「送信」が隠れるため。
@@ -1829,12 +1944,14 @@ class Editor(QMainWindow):
 
     def _fit_panels(self):
         """窓の高さに合わせて、チャットの上と下の欄を出し入れする。"""
+        self._fit_clock()
+        self._fit_history()
         if self._instruction_job is not None and not self.work_progress.isFloating() and self.isVisible():
-            # 低い窓では「進み」の欄を出さない。同じ文は、窓のいちばん下の行にも出る
+            self.layout().activate()  # 履歴を置き直した分を、計算に入れる
+            # さらに低い窓では「進み」の欄を出さない。同じ文は、窓のいちばん下の行にも出る
             top = self.dockWidgetArea(self.work_progress) == Qt.DockWidgetArea.TopDockWidgetArea
             self.work_progress.setVisible(not top or self.editor_dock.isHidden() or self.editor_dock.isFloating()
                                           or self._chat_has_room(self._history_beside_chat() and not self.history_dock.isHidden(), True))
-        self._fit_history()
 
     def _open_workspace(self, arrange=None):
         """メニューから配置を戻す。利用者が自分で出した欄なので、次に開いたときも出しておく。"""
@@ -1892,6 +2009,7 @@ class Editor(QMainWindow):
 
     def show_model_catalog(self, select=None):
         ModelCatalogView(self, select=select if isinstance(select, str) else None).exec()
+        self._explain_engine()
 
     def open_log_dir(self):
         from . import debuglog
@@ -1939,6 +2057,8 @@ class Editor(QMainWindow):
     _sent_text = ""  # チャットから最後に送った文
     _starting = False  # 最初の画面の文を、いまチャットへ渡している途中か
     _from_start = False  # 最後に送った文が、最初の画面から送った物か
+    _refused_text = ""  # 「文章だけで作る」を出したときの、断った文
+    _new_text = ""  # 「文章だけで作る」で、新しい動画と決めた文。できるまでは、送り直しても、前の動画への直しに読まない
     _start_sent = ""  # 最初の画面から最後に送った文
     _start_kept = False  # 用事を途中でやめたので、最初の画面の文を残すか
     _text_only = ""  # 選んである生成モデルの代わりに、いまの文だけに使う作り方
@@ -2307,7 +2427,7 @@ class Editor(QMainWindow):
         if self._picture.isNull():
             self.metadata.clear()
         elif row < 0:
-            self.metadata.setText("作成した動画のサムネイル")
+            self._name_picture()
         else:
             self.metadata.setText(f"{row + 1:02d} / {count:02d}   ·   {self._picture.width()} × {self._picture.height()}")
         self.metadata.setToolTip(self.metadata.text())
@@ -2503,6 +2623,7 @@ class Editor(QMainWindow):
         if isinstance(entry.get("warning"), str) and entry["warning"]:
             dialog.show_review_points(entry["warning"])
         dialog.finished.connect(self._clear_preview)
+        self._playing_listed = bool(entry)
         self._output_controls()
         self.statusBar().showMessage("動画プレビュー")
         dialog.open()
@@ -2536,7 +2657,7 @@ class Editor(QMainWindow):
                     # 準備が済んだので、断ったときの入口と「まだです」の文を片付け、生成モデルの初期値を決め直す。
                     self._pick_default_model()
                     self._show_setup_button(False)
-                    self.instructions._engine_changed()
+                    self._explain_engine()
                     self.start_instruction(self._prepared_request(req, plan, from_chat), listed=listed, from_chat=from_chat,
                                            download_ok=True)
                     if from_chat and self._instruction_job is not None:
@@ -2592,11 +2713,16 @@ class Editor(QMainWindow):
         self.instructions.set_busy(True)
         self._output_controls()
         self.work_stage.setText("始めています…")
+        self._work_began = time.monotonic()
+        self._work_timer.start()
+        self._tell_time()
         self._render_preview(self.timeline.currentRow())
+        self._name_picture()
         self.statusBar().showMessage(self.work_stage.text())
         self.work_progress.show()
         self._fit_panels()
         QTimer.singleShot(0, self._fit_panels)  # いま出した欄の場所が決まってから、もう一度合わせる
+        self._offer_text_only(False)
         self._instruction_job.start()
 
     def _prepared_request(self, req, plan, from_chat=True):
@@ -2618,7 +2744,8 @@ class Editor(QMainWindow):
                 self._pick_default_model()
         if changed or plan is not None and plan.asked == "wan" and engine == "turbo":
             reason = ("NVIDIA の GPU を使えなかったため、" if engine == "turbo" else "NVIDIA の GPU を使えるので、")
-            self.conversation.post(reason + "「文章から動画 / " + ("AI 作画" if engine == "turbo" else "Wan 2.1") + "」で作ります。")
+            self.conversation.post(reason + "「文章から動画 / " + ("AI 作画" if engine == "turbo" else "Wan 2.1") + "」で作ります。"
+                                   + (plan.gpu_note if plan is not None and engine == "turbo" else ""))
         if not req.model_path and engine in _MANAGED_VIDEO_PROFILES:
             path = _downloaded_video_folder(engine)
             req = replace(req, model_path=path, model_profile=_MANAGED_VIDEO_PROFILES[engine][0] if path else "")
@@ -2631,6 +2758,30 @@ class Editor(QMainWindow):
         self.statusBar().showMessage(self.work_stage.text())
         if self._picture.isNull():
             self._render_preview(self.timeline.currentRow())
+
+    def _tell_time(self):
+        spent = int(time.monotonic() - self._work_began)
+        self._spent = f"{spent // 60} 分 {spent % 60} 秒"
+        self._fit_clock()
+
+    def _fit_clock(self, _message=""):
+        """かかった時間を、下の行の知らせに重ねない。狭ければ時間だけにし、それも入らなければ、知らせを優先して隠す。"""
+        if not self._work_timer.isActive():
+            return
+        bar, clock = self.statusBar(), self.work_clock
+        room = bar.width() - 24 - bar.fontMetrics().horizontalAdvance(bar.currentMessage())
+        for text in ("作成を始めてから　" + self._spent, self._spent):
+            clock.setText(text)
+            if clock.sizeHint().width() + 12 <= room:
+                clock.show()
+                return
+        clock.hide()
+
+    def _name_picture(self):
+        """真ん中の絵が、いま作っている動画の物か、前の動画の物かを、右上に書く。"""
+        if self.timeline.currentRow() < 0 and not self._picture.isNull():
+            self.metadata.setText("前に作成した動画（次を作成中）" if self._instruction_job is not None else "作成した動画のサムネイル")
+            self.metadata.setToolTip(self.metadata.text())
 
     def stop_instruction(self):
         if self._instruction_job is not None:
@@ -2682,6 +2833,10 @@ class Editor(QMainWindow):
 
     def _instruction_finished(self):
         job, self._instruction_job = self._instruction_job, None
+        self._work_timer.stop()
+        self.work_clock.hide()
+        self._name_picture()
+        self._explain_engine()  # 作成の中で取得したモデルの分を、「指示」タブの説明に反映する
         prompt = job.request.prompt
         job.deleteLater()
         self.video_mode.setEnabled(True)
@@ -2697,6 +2852,7 @@ class Editor(QMainWindow):
         path, error, stopped = self._instruction_result
         if path and not (error or stopped):
             self.last_video = path
+            self._new_text = ""
             self.last_request = job.request
             self._dirty()
             self.last_illustration = job.request.reference
@@ -2779,6 +2935,8 @@ class Editor(QMainWindow):
             self._preview_temp = None
         self._preview_project = None
         self._output_controls()
+        if self.statusBar().currentMessage() == "動画プレビュー":  # 閉じたあとに、再生中のような文を残さない
+            self.statusBar().showMessage("できた動画は、「作成履歴」の「再生」でもう一度見られます。" if self._playing_listed else "")
 
     def choose_video_folder(self):
         selected = QFileDialog.getExistingDirectory(self, "動画の既定の保存先", str(video_folder(self._settings)))
@@ -2910,6 +3068,7 @@ def main() -> int:
             return result
     from . import __version__, debuglog
     debuglog.start(__version__)
+    clear_unfinished_later()
     if "--full-check" in sys.argv[1:-1]:
         # 配布した物で、AI の準備から動画ができるまでを通す確認。普段の設定と履歴は使わない。
         from .full_check import FullCheck
@@ -2924,6 +3083,9 @@ def main() -> int:
         dialog = GpuSetupDialog(done_note="「閉じる」を押してから、MovieMaker を開いてください。")
         dialog.exec()
         return 0 if dialog.result == "ok" else 1
+    # GPU を使えるかの答えには数秒かかることがある。準備の画面を開くまでに分かるように、裏で聞き始める
+    from .video_preflight import known_blocked
+    known_blocked()
     window = Editor()
     window.show()
     return app.exec()

@@ -70,6 +70,30 @@ class Case(unittest.TestCase):
         return Request("猫が歩く", None, 1, 8, str(self.root / "a.mp4"), engine=engine, **more)
 
 
+class BlockedGpuTest(Case):
+    """NVIDIA の GPU はあるが、AI を動かす部品が対応しない世代か、ドライバーが古い PC。"""
+
+    def test_what_to_do_matches_why_the_gpu_cannot_be_used(self):
+        for kind, needs in (("cpu", False), ("", True)):
+            for cause, told, untold in (("gpu_model", "この GPU の世代は", "やり直して"),
+                                        ("old_driver", "ドライバーを最新にして", "GeForce では")):
+                with self.subTest(kind=kind, cause=cause):
+                    self.pc(kind, needs_setup=needs)
+                    self.no_gpu.side_effect = AssertionError("画面のスレッドで、もう一度聞いています")
+                    self.pin(patch.object(video_preflight, "known_blocked", return_value=cause))
+                    text = getting_started.video_model_blocked()
+                    self.assertIn(told, text)
+                    self.assertNotIn(untold, text)
+                    self.assertIn("選んだ動画モデルは使えません", text)
+                    self.assertNotIn("もう一度試して", text)
+
+    def test_a_ready_gpu_is_not_asked_about(self):
+        self.pc("gpu")
+        known = self.pin(patch.object(video_preflight, "known_blocked", return_value="old_driver"))
+        self.assertEqual(getting_started.video_model_blocked(), "")
+        known.assert_not_called()
+
+
 class NoGpuTest(Case):
     """NVIDIA の GPU が無い PC で、動画モデルを選んで始めたとき（B-056）。"""
 

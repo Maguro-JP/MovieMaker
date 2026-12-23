@@ -43,8 +43,10 @@ _DURATION_LAST = re.compile(r"(?<!\d)" + _SEPARATOR + r"\s{0,20}" + _CONTROL + r
 _DURATION_ANYWHERE = re.compile(_DURATION + r"\s*秒")
 
 
-def video_prompt(text, limit, default=4):
-    """文から秒数を読み、（秒数, 依頼の文）を返す。秒数が書かれていなければ default を使う。"""
+def video_prompt(text, limit, default=4, fit=False):
+    """文から秒数を読み、（秒数, 依頼の文）を返す。秒数が書かれていなければ default を使う。
+
+    fit は、使えない秒数を断らずに、作れる中でいちばん近い秒数にするか。"""
     edge = _DURATION_FIRST.match(text) or _DURATION_LAST.search(text)
     legacy = _DURATION_ANYWHERE.search(text)
     if edge and legacy and legacy.start(1) < edge.start(1):
@@ -53,13 +55,16 @@ def video_prompt(text, limit, default=4):
     if not amount:
         return default, text
     value = amount[1]
+    prompt = (text[:edge.start()] + text[edge.end():]).strip() if edge else text
+    if fit:
+        number = float(re.sub(r"\s", "", value).translate(str.maketrans("−－．", "--.")))
+        return limit if _cut_number(text, amount) else min(limit, max(1, round(number))), prompt or text
     if _cut_number(text, amount):
         raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
     if "." in value or "．" in value:
         raise ValueError("秒数は整数で指定してください。")
     if value.startswith(("-", "−", "－")) or not 1 <= int(value) <= limit:
         raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
-    prompt = (text[:edge.start()] + text[edge.end():]).strip() if edge else text
     return int(value), prompt or text
 
 

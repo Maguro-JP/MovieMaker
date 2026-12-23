@@ -452,6 +452,7 @@ class SetupOfferTest(unittest.TestCase):
         self.root = Path(temp.name)
         # 空き容量も、動かす PC に任せない。足りない PC では、同意のボタンが「調べる」に替わる
         for fixed in (mock.patch("moviemaker.video_preflight.nvidia_absent", return_value=False),
+                      mock.patch("moviemaker.video_preflight.gpu_blocked", return_value=""),
                       mock.patch("moviemaker.debuglog.write"),
                       mock.patch.object(first_setup.shutil, "disk_usage", return_value=mock.Mock(free=10 ** 11))):
             fixed.start()

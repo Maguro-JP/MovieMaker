@@ -3,6 +3,7 @@
 コマンドの実行と取得は差し替えるので、Windows 以外でも、大きなファイルを作らずに試せる。
 """
 import os
+import re
 import shutil
 import socket
 import sys
@@ -12,6 +13,7 @@ import time
 import unittest
 import zipfile
 from http.client import BadStatusLine, IncompleteRead
+from types import SimpleNamespace
 from unittest import mock
 from pathlib import Path
 
@@ -21,7 +23,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from moviemaker import gpu_setup
+from moviemaker import gpu_setup, video_preflight
 
 APP = QApplication.instance() or QApplication([])
 
@@ -29,6 +31,8 @@ APP = QApplication.instance() or QApplication([])
 def setUpModule():
     """やり直しの前の待ち時間（合わせて 25 秒）を、試験では待たない。"""
     unittest.enterModuleContext(mock.patch.object(gpu_setup, "RETRY_WAITS", (0, 0)))
+    # 動かす PC の GPU とドライバーで、結果を変えない
+    unittest.enterModuleContext(mock.patch.object(video_preflight, "gpu_blocked", return_value=""))
 
 
 class FakeRunner:
@@ -507,6 +511,115 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertNotIn("GPU", names["check"])
         self.assertEqual(gpu_setup.steps("gpu"), gpu_setup.STEPS)
 
+    # 入れる PyTorch が支えない GPU とドライバー
+    def test_a_gpu_that_cannot_work_is_told_before_the_large_download(self):
+        for cause, told, untold in (("gpu_model", "GeForce", "ドライバーを最新"), ("old_driver", "ドライバーを最新", "GeForce")):
+            with self.subTest(cause=cause), mock.patch.object(video_preflight, "gpu_blocked", return_value=cause):
+                runner, modes, lines = FakeRunner(), [], []
+                setup = self.make(runner)
+                self.assertEqual(setup.run(on_mode=modes.append, on_line=lines.append), "ok")
+                self.assertEqual((setup.mode, setup.fallback, modes), ("cpu", cause, ["cpu"]))
+                self.assertFalse(any("cu128" in " ".join(command) for command in runner.calls))
+                self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+                self.assertFalse((self.root / "gpu-1.4").exists())
+                self.assertIn(told, lines[-1])
+                self.assertNotIn(untold, lines[-1])
+                self.assertIn("使えます", lines[-1])
+                self.assertNotIn("もう一度試して", lines[-1])
+                self.assertIn(gpu_setup.CAUSES[cause][0], gpu_setup.failure_text("torch:network", "cpu", setup.fallback))
+                shutil.rmtree(self.root / "cpu-1.4")
+
+    def test_cancel_while_the_driver_is_asked_stops_the_setup(self):
+        """使えない GPU の PC で、ドライバーの答えを待つ間に押した「中止」を、「終わりました」にしない。"""
+        self.ready_cpu_environment()
+        gpu = self.root / "gpu-1.4"
+        (gpu / "Scripts").mkdir(parents=True)
+        (gpu / "Scripts" / "python.exe").touch()
+        (gpu / "ready").touch()
+        setup, release = self.make(FakeRunner()), threading.Event()
+        self.addCleanup(release.set)
+
+        def slow(**_):
+            setup.cancel()
+            release.wait(10)
+            return "gpu_model"
+        began = time.monotonic()
+        with mock.patch.object(video_preflight, "gpu_blocked", side_effect=slow):
+            self.assertEqual(setup.run(), "cancelled")
+        self.assertLess(time.monotonic() - began, 5)  # 答えが来るまで、中止を待たせない
+        self.assertTrue((gpu / "ready").is_file())
+        self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+
+    def test_what_the_driver_answered_stays_in_the_record(self):
+        def blocked(tell):
+            tell("475.14, GeForce GT 710")
+            return "gpu_model"
+        setup, lines = self.make(FakeRunner()), []
+        with mock.patch.object(video_preflight, "gpu_blocked", side_effect=blocked):
+            self.assertEqual(setup.run(on_line=lines.append), "ok")
+        self.assertIn("475.14, GeForce GT 710", setup.log)
+        self.assertIn("475.14, GeForce GT 710", lines)
+
+    def test_a_gpu_that_cannot_work_keeps_the_cpu_environment_that_is_ready(self):
+        env = self.ready_cpu_environment()
+        runner = FakeRunner()
+        with mock.patch.object(video_preflight, "gpu_blocked", return_value="gpu_model"):
+            self.assertEqual(self.make(runner).run(), "ok")
+        self.assertEqual(runner.calls, [["nvidia-smi", "-L"]])
+        self.assertTrue((env / "ready").is_file())
+
+    def test_the_check_tells_an_unsupported_gpu_from_an_old_driver(self):
+        """nvidia-smi で分からなかった物も、最後の確認の出力から、理由と次にすることを分けて伝える。"""
+        warning = ("C:\\x\\torch\\cuda\\__init__.py:182: UserWarning: CUDA initialization: The NVIDIA driver on your system is too old "
+                   "(found version 11080). Please update your GPU driver")
+        for output, cause in (
+                ([warning, "  return torch._C._cuda_getDeviceCount() > 0", "Traceback (most recent call last):",
+                  '  File "<string>", line 1, in <module>', "AssertionError"], "old_driver"),
+                (["Traceback (most recent call last):", "RuntimeError: CUDA error: no kernel image is available for execution on the device",
+                  "CUDA kernel errors might be asynchronously reported at some other API call"], "gpu_model")):
+            with self.subTest(cause=cause):
+                setup = self.make(FakeRunner(fail=("is_available",), says="\n".join(output)))
+                original = setup.runner
+
+                def runner(command, on_line, original=original):
+                    return original(command, lambda text: [on_line(row) for row in text.split("\n")])
+                runner.settings = {}
+                setup.runner = runner
+                self.assertEqual(setup.run(), "ok")
+                self.assertEqual(setup.fallback, cause)
+                shutil.rmtree(self.root / "gpu-1.4")
+                shutil.rmtree(self.root / "cpu-1.4")
+
+    def test_the_gpu_check_really_computes_on_the_gpu(self):
+        """支えない GPU でも is_available と is_bf16_supported は True になる。計算を通さないと、準備済みになってしまう。"""
+        ran = []
+
+        class Tensor:
+            def __matmul__(self, other):
+                raise RuntimeError("CUDA error: no kernel image is available for execution on the device")
+
+        def ones(*size, device=None, dtype=None):
+            ran.append((device, dtype))
+            return Tensor()
+        torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True, is_bf16_supported=lambda: True),
+                                ones=ones, bfloat16="bf16")
+        code = gpu_setup.CHECK.removeprefix(gpu_setup.IMPORTS + "; ")
+        with self.assertRaisesRegex(RuntimeError, "no kernel image"):
+            exec(code, {"torch": torch})
+        self.assertEqual(ran, [("cuda", "bf16")])
+
+    def test_setup_cmd_uses_the_same_check(self):
+        text = (Path(__file__).parent / "Setup-GPU.cmd").read_text(encoding="ascii")
+        self.assertIn(f'-c "{gpu_setup.CHECK}" || goto failed', text)
+
+    def test_space_covers_the_other_parts_too(self):
+        """2026-12-23 の配布元の値: ほかの部品は、取得 185 MB（作業用と控え）、展開 589 MB、.pyc 約 175 MB、Python と uv 約 150 MB。"""
+        for mode in ("gpu", "cpu"):
+            wheel, unpacked = gpu_setup.TORCH_SIZES[mode]
+            others = 184_605_750 * 2 + 588_987_846 + 175_000_000 + 150_000_000
+            self.assertGreaterEqual(gpu_setup.torch_bytes(mode)[1], unpacked + wheel + others)
+            self.assertGreaterEqual(gpu_setup.torch_bytes(mode)[1], unpacked + wheel * 2 + 150_000_000)
+
     def test_setup_cmd_points_a_pc_without_nvidia_gpu_to_the_in_app_setup(self):
         text = (Path(__file__).parent / "Setup-GPU.cmd").read_text(encoding="ascii")
         self.assertIn("where nvidia-smi >nul 2>&1 || goto no_gpu", text)
@@ -789,6 +902,17 @@ class OtherPcTest(unittest.TestCase):
         self.assertEqual(self.make(FakeRunner(on_call=elsewhere)).run(), "ok")
         self.assertEqual([p.name for p in users.iterdir()], ["vcruntime140.dll"])
         self.assertEqual((users / "vcruntime140.dll").read_bytes(), b"old")
+
+    def test_the_requirements_do_not_change_from_day_to_day(self):
+        """版を決めていない部品があると、配布元の更新だけで、ある日から準備が止まる。PyTorch は、前の手順で版を決めて入れる。"""
+        rows = [row for row in gpu_setup.requirements_file().read_text(encoding="utf-8").splitlines()
+                if row.strip() and not row.startswith("#")]
+        self.assertEqual([row for row in rows if not re.match(r"[\w-]+==[\w.]+(;|$)", row)], ["torch>=2.6,<3"])
+
+    def test_pip_can_read_the_requirements_on_a_japanese_pc(self):
+        """pip は、文字コードの印が無いと、PC の言語の文字コードで読むことがある。"""
+        first = gpu_setup.requirements_file().read_bytes().split(b"\n")[0]
+        self.assertEqual(re.search(rb"coding[:=]\s*([-\w.]+)", first)[1], b"utf-8")  # pip と同じ読み方
 
     def test_the_requirements_bring_the_visual_cpp_files(self):
         text = gpu_setup.requirements_file().read_text(encoding="utf-8")

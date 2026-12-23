@@ -197,6 +197,17 @@ class Chat(QWidget):
         self._at_end = True
         self.ask_button.setText("相談を停止" if self.session.process.state()!=QProcess.NotRunning else "相談")
 
+    def show_reply_start(self):
+        """いちばん新しい返事が欄に収まらないときは、終わりではなく、初めの行から見せる。断った理由を隠さないため。"""
+        block, bar = self.log.document().lastBlock(), self.log.verticalScrollBar()
+        lines = block.layout()
+        if lines.lineCount() < 2:
+            return
+        top = int(self.log.document().documentLayout().blockBoundingRect(block).top() + lines.lineAt(1).y())  # 名前の行の次
+        if top < bar.value():
+            self._at_end = False
+            bar.setValue(top)
+
     def consult(self):
         if self.session.process.state()!=QProcess.NotRunning:
             self.session.stopped = True
@@ -392,12 +403,12 @@ def studio_command(s, raw):
                       for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',closed_quotes(raw))))
     if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
         command = s.last_adjustment
-    from .chat_commands import asks_shrink, lacks_words, says_dark, short_request, shrink, NO_WORDS_NOTICE
+    from .chat_commands import asks_shrink, lacks_words, name_ends, says_dark, short_request, shrink, NO_WORDS_NOTICE
     if lacks_words(command):
         raise ValueError(NO_WORDS_NOTICE)
     # 様子だけを伝えた文（顔が暗い）には、何をしたかを返事の初めに書く。
     done = "明るくしました。\n" if says_dark(command) else ""
-    command = short_request(command)
+    command = short_request(name_ends(s.movie,command))
     # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
     from .chat_commands import halves_apart, halves_notice, Halves
     halves = Halves()

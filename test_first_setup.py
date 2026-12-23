@@ -108,6 +108,9 @@ class Case(unittest.TestCase):
     def pc(self, *, gpu, cuda=True, fail=""):
         self.runner = Runner(gpu, cuda, fail)
         self.pin(patch.object(video_preflight, "nvidia_absent", return_value=not gpu))
+        self.pin(patch.object(video_preflight, "gpu_blocked", return_value=""))
+        self.known = self.pin(patch.object(video_preflight, "known_blocked", return_value=""))
+        self.asking = self.pin(patch.object(video_preflight, "asking", return_value=False))
         self.pin(patch.object(first_setup, "make_setup",
                               lambda: gpu_setup.GpuSetup(gpu_setup.data_root(), self.root / "req.txt",
                                                          runner=self.runner, fetch=fetch_uv, windows=True)))
@@ -215,6 +218,22 @@ class OneAnswerTest(Case):
         self.assertEqual(editor.video_mode.currentData(), "turbo")
         told = [e["content"] for e in editor.conversation.entries]
         self.assertTrue(any("使えなかったため" in text and "AI 作画" in text for text in told), told)
+
+    def test_what_to_do_about_the_gpu_is_told_with_the_replacement(self):
+        """まとめて準備する画面は、済むと閉じる。GPU を使うためにすることは、作り方を替えた知らせに添える。"""
+        for cause, words in (("old_driver", "ドライバーを最新にして"), ("gpu_model", "この GPU の世代は")):
+            with self.subTest(cause=cause):
+                self.job.reset_mock()
+                os.environ.update(LLM_HOME=str(self.root / cause / "models"), LOCALAPPDATA=str(self.root / cause))
+                self.pc(gpu=True)
+                self.pin(patch.object(video_preflight, "gpu_blocked", return_value=cause))
+                self.small()
+                editor = self.editor()
+                self.send(editor).start_button.click()
+                self.until(lambda: self.job.called)
+                told = [e["content"] for e in editor.conversation.entries if words in e["content"]]
+                self.assertEqual(len(told), 1)
+                self.assertIn("使えなかったため、「文章から動画 / AI 作画」", told[0])
 
     def test_promised_way_that_changed_is_told_to_those_who_chose_nothing(self):
         for cuda, words in ((False, "使えなかったため、「文章から動画 / AI 作画」"), (True, "使えるので、「文章から動画 / Wan 2.1」")):
@@ -360,6 +379,24 @@ class OneAnswerTest(Case):
         self.assertEqual(window.call_args.kwargs["profile"].revision, turbo_model_store.REVISION)
 
 
+    def test_an_answer_about_the_gpu_does_not_change_a_setup_that_runs_from_the_guide(self):
+        """準備の途中で入れる物を替えると、窓が進めている物を見失い、止まったときにボタンの無い画面が残る。"""
+        self.pc(gpu=True)
+        self.small()
+        guide = getting_started.GettingStarted(self.editor())
+        before, seen = list(guide.plan.items), []
+
+        def run(dialog):
+            self.known.return_value = "gpu_model"
+            guide._learned_gpu()
+            seen.extend(dialog.plan.items)
+            dialog.outcome = "failed"
+        with patch.object(first_setup.FirstSetup, "exec", run):
+            guide.prepare()
+        self.assertEqual(seen, before)
+        self.assertEqual(guide.plan.kind, "cpu")  # 続きを始める前には、届いた答えに合わせる
+
+
 class ShownBeforeTest(Case):
     """同意の前に見せる大きさ、保存先、空き容量。"""
 
@@ -422,7 +459,82 @@ class ShownBeforeTest(Case):
         site = self.root / "local" / "MovieMaker" / gpu_setup.CPU_ENV_NAME / "Lib" / "site-packages" / "torch"
         site.mkdir(parents=True)
         (site / "version.py").write_text("cuda: Optional[str] = None\n", encoding="utf-8")
-        self.assertEqual(first_setup.Plan("").size, 0)
+        plan = first_setup.Plan("")
+        self.assertEqual(plan.size, 0)
+        self.assertEqual([need for _, need, _ in plan.space()], [gpu_setup.OTHER_SPACE])  # 残りの部品にも、空きは要る
+
+    def test_the_rest_of_a_stopped_setup_is_not_held_back_by_an_estimate(self):
+        """残りの部品の大きさは目安で、入り終わっていることもある。空きが目安より少なくても、続きから始められる。"""
+        self.pc(gpu=False)
+        site = self.root / "local" / "MovieMaker" / gpu_setup.CPU_ENV_NAME / "Lib" / "site-packages" / "torch"
+        site.mkdir(parents=True)
+        (site / "version.py").write_text("cuda: Optional[str] = None\n", encoding="utf-8")
+        self.free(GB)
+        plan = first_setup.Plan("")
+        self.assertEqual(plan.shortage(), [])
+        dialog = first_setup.FirstSetup(None, plan, work="相談")
+        self.assertEqual(self.buttons(dialog), ["あとで", "まとめて準備して相談する"])
+        self.assertIn("途中で止まることがあります", self.words(dialog))
+        self.free(GB)
+        plan = first_setup.Plan("turbo")  # モデルの分は、大きさが決まっているので、今までどおり止める
+        models = sum(item.space for item in plan.items if item.profile)
+        self.assertEqual([lack for _, lack in plan.shortage()], [models - GB])
+        self.free(100 * GB)
+        self.assertNotIn("途中で止まることがあります", first_setup.space_text(first_setup.Plan("")))
+
+    def test_a_gpu_that_cannot_work_is_shown_as_the_cpu_way(self):
+        """使えないと分かっている GPU の PC に、使わない GPU 用の大きさを見せて、空きが足りないと断らない。"""
+        for cause, words in (("gpu_model", "この GPU の世代は"), ("old_driver", "ドライバーを最新にして")):
+            with self.subTest(cause):
+                self.pc(gpu=True)
+                self.known.return_value = cause
+                self.free(12 * GB)
+                editor = self.editor()
+                dialog = self.send(editor)
+                torch = gpu_setup.torch_bytes("cpu")[0]
+                self.assertEqual((dialog.plan.kind, dialog.plan.engine), ("cpu", "turbo"))
+                self.assertEqual(dialog.plan.size, torch + turbo_model_store.TOTAL_BYTES + translator_model_store.TOTAL_BYTES)
+                self.assertEqual(self.buttons(dialog), ["あとで", "まとめて準備して作る"])
+                shown = self.words(dialog)
+                self.assertIn(words, shown)
+                self.assertIn("AI 作画", shown)
+                self.assertNotIn("Wan 2.1", dialog.lead.text())
+
+    def test_an_answer_that_comes_after_the_screen_opened_is_shown(self):
+        self.pc(gpu=True)
+        self.asking.return_value = True
+        self.free(12 * GB)
+        editor = self.editor()
+        dialog = self.send(editor)
+        self.assertEqual(dialog.plan.kind, "gpu")
+        self.assertEqual(self.buttons(dialog), ["あとで", "空き容量をもう一度調べる"])
+        self.known.return_value, self.asking.return_value = "gpu_model", False
+        self.until(lambda: dialog.plan.kind == "cpu")
+        self.assertEqual(self.buttons(dialog), ["あとで", "まとめて準備して作る"])
+        self.assertIn("AI 作画", dialog.lead.text())
+        self.assertIn(video_model_store.format_size(turbo_model_store.TOTAL_BYTES), self.words(dialog))
+
+    def test_an_answer_does_not_change_a_setup_that_has_started(self):
+        self.pc(gpu=True)
+        self.asking.return_value = True
+        self.free(100 * GB)
+        plan = first_setup.Plan(None)
+        dialog = first_setup.FirstSetup(None, plan)
+        dialog.outcome = "stopped"  # 始めた
+        items = plan.items
+        self.known.return_value, self.asking.return_value = "gpu_model", False
+        self.until(lambda: not dialog._gpu_watch.isActive())
+        self.assertIs(plan.items, items)
+
+    def test_the_guide_follows_a_late_answer(self):
+        self.pc(gpu=True)
+        self.asking.return_value = True
+        guide = getting_started.GettingStarted(None)
+        self.addCleanup(guide.deleteLater)
+        self.assertEqual(guide.plan.kind, "gpu")
+        self.known.return_value, self.asking.return_value = "old_driver", False
+        self.until(lambda: guide.plan.kind == "cpu")
+        self.assertIn("ドライバーを最新にして", self.words(guide))
 
     def test_too_little_space_is_told_before_anything_starts(self):
         self.pc(gpu=True)
@@ -475,10 +587,10 @@ class ShownBeforeTest(Case):
     def test_space_is_a_lower_bound_while_parts_are_installed(self):
         self.free(100 * GB)
         self.pc(gpu=True)
-        self.assertIn("別に要ります", first_setup.space_text(first_setup.Plan(None)))
+        self.assertIn("余裕を持って", first_setup.space_text(first_setup.Plan(None)))
         self.pin(patch.object(getting_started, "ai_state", return_value=("gpu", "")))
         plan = first_setup.Plan(None)
-        self.assertNotIn("別に要ります", first_setup.space_text(plan))
+        self.assertNotIn("余裕を持って", first_setup.space_text(plan))
         self.assertNotIn("部品", first_setup.time_text(plan))
 
     def test_only_small_parts_left_are_told_without_a_zero(self):
@@ -491,6 +603,35 @@ class ShownBeforeTest(Case):
         self.assertIn(first_setup.REST, words)
         for wrong in ("0 MB", "0 GB", "0 KB", "0 バイト", "1 分", "PyTorch"):
             self.assertNotIn(wrong, words.replace("100 MB", ""))
+
+
+class HintTest(Case):
+    """「指示」タブの説明の、取得の大きさ。"""
+
+    def hint(self, engine):
+        editor = self.editor()
+        form = editor.instructions
+        form.engine.setCurrentIndex(form.engine.findData("simple"))
+        form.engine.setCurrentIndex(form.engine.findData(engine))
+        return form.explanation.text()
+
+    def test_the_hint_tells_the_whole_the_rest_or_nothing_to_fetch(self):
+        self.pc(gpu=False)
+        self.pin(patch.object(getting_started, "ai_state", return_value=("cpu", "")))
+        self.assertIn("初回は約 3 GB を取得します", self.hint("turbo"))
+        self.small()
+        root = turbo_model_store.snapshot_root()
+        for item in turbo_model_store._FILES[1:]:
+            (root / item.path).parent.mkdir(parents=True, exist_ok=True)
+            (root / item.path).write_bytes(b"turbo")
+        text = self.hint("turbo")
+        self.assertNotIn("初回は", text)
+        self.assertIn("途中まで取得済みで、残りは約", text)
+        first = turbo_model_store._FILES[0]
+        (root / first.path).parent.mkdir(parents=True, exist_ok=True)
+        (root / first.path).write_bytes(b"turbo")
+        os.environ["MOVIEMAKER_TRANSLATOR"] = str(root)
+        self.assertIn("モデルは取得済みです", self.hint("turbo"))
 
 
 class StoppedTest(Case):
@@ -513,6 +654,50 @@ class StoppedTest(Case):
         dialog.start_button.click()
         self.until(lambda: self.job.called)
         self.assertEqual(len(self.runner.calls), done)  # 済んだ AI の準備は、やり直さない
+
+    def test_a_stopped_download_tells_and_counts_only_the_rest(self):
+        """途中まで取得して止まったら、残りの大きさを出し、続きの残り時間も、残りの分から数える。"""
+        self.pc(gpu=False)
+        self.small()
+        opened, last = turbo_model_store._open, turbo_model_store._FILES[-1].path
+
+        def cut(artifact, start=0):
+            if artifact.path == last and "turbo" in self.broken:
+                raise TimeoutError()
+            return io.BytesIO(b"turbo"[start:])
+        self.pin(patch.object(turbo_model_store, "_open", cut))
+        self.pin(patch.object(video_model_store, "format_size", lambda size: f"{size} B"))
+        self.broken.add("turbo")
+        dialog = first_setup.FirstSetup(None, first_setup.Plan("turbo", japanese=False))
+        self.addCleanup(dialog.deleteLater)
+        dialog.start_button.click()
+        self.until(lambda: dialog.start_button.text() == first_setup.RESUME)
+        self.assertIn("残り 5 バイト", dialog.table.rows[-1][2].text())
+        self.assertEqual(dialog.plan.items[-1].size, 5)
+        self.broken.clear()
+        self.pin(patch.object(turbo_model_store, "_open", opened))
+        dialog.start_button.click()
+        self.until(lambda: dialog.outcome == "ok")
+        self.assertEqual(dialog._start_bytes, 5 * (len(turbo_model_store._FILES) - 1))
+
+    def test_a_slow_download_keeps_moving_on_the_screen(self):
+        """1% 進むまでに何分もかかる回線でも、取得した量とかかった時間が進む。"""
+        self.pc(gpu=False)
+        dialog = first_setup.FirstSetup(None, first_setup.Plan("wan", japanese=False))
+        self.addCleanup(dialog.deleteLater)
+        item = dialog._current = dialog.plan.items[-1]
+        dialog._began, dialog._note, dialog._step = time.monotonic(), "", ""
+        dialog._seen, dialog._start_bytes = {}, None
+        dialog._cancelled = False
+        path = max(item.profile.files, key=lambda f: f.size).path
+        shown = []
+        for done in (20_000_000, 40_000_000):
+            dialog._on_bytes(path, done, 0)
+            shown.append(dialog.table.rows[-1][2].text())
+        self.assertNotEqual(*shown)
+        dialog._began -= 65
+        dialog._tell_progress()
+        self.assertIn("1 分 5 秒", dialog.message.text())
 
     def test_failed_setup_names_the_step_and_keeps_the_text(self):
         self.pc(gpu=False, fail="torch==")
