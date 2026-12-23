@@ -246,6 +246,30 @@ def use_fetched(config, env, cache):
     env[ENV_KEYS[engine]] = str(root)
 
 
+# Hugging Face のモデルの名前（作った人/モデル）。環境変数には、フォルダーのほかに、これも書ける
+_HUB_ID = re.compile(r"[A-Za-z0-9][\w.-]*/[\w.-]+")
+
+
+def _check_wan_setting(value):
+    """環境変数 MOVIEMAKER_WAN に書かれたモデルを、作成のプロセスが読み込む前に確かめる。使えなければ ValueError。
+
+    確かめずに渡すと、読み込みの部品の英語のエラーがそのまま画面に出て、どの設定を直せばよいかが分からない。
+    Wan 2.2 の場所も指定できるので、どちらの Wan も通す。
+    """
+    name = ENV_KEYS["wan"]
+    action = "正しい場所に直すか、この環境変数を消して、アプリを開き直してください。"
+    if not os.path.isdir(value):
+        if _HUB_ID.fullmatch(value):
+            return
+        raise ValueError(f"環境変数 {name} に書かれたモデルの場所「{value}」がありません。{action}")
+    try:
+        engine = identify(value)
+    except ValueError as exc:
+        raise ValueError(f"環境変数 {name} に書かれたモデル「{value}」を使えません。{exc}{action}") from exc
+    if engine not in ("wan", "wan22"):
+        raise ValueError(f"環境変数 {name} に書かれたモデル「{value}」は {NAMES[engine]} なので、Wan 2.1 の作成には使えません。{action}")
+
+
 def configure(config, env):
     path = config.get("model_path")
     profile = config.get("model_profile")
@@ -291,3 +315,5 @@ def configure(config, env):
         elif profile == "vace13-diffusers":
             env["HF_HUB_OFFLINE"] = "1"
             env["MOVIEMAKER_VACE_LOCAL_ONLY"] = "1"
+    elif config.get("engine") == "wan" and env.get(ENV_KEYS["wan"]):
+        _check_wan_setting(env[ENV_KEYS["wan"]])

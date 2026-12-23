@@ -96,6 +96,46 @@ class NativeVideo(unittest.TestCase):
             configure(dict(model_path=str(self.root),engine="wan"),{})
         self.assertEqual(str(caught.exception),"選択したモデルの種類が変わっています。登録し直してください。")
 
+    def test_folder_given_by_the_environment_variable_is_checked_before_loading(self):
+        """環境変数で指定した場所が使えないときは、英語の読み込みエラーになる前に、変数の名前と場所を出して断る。"""
+        name="MOVIEMAKER_WAN"
+        def refused(value):
+            with self.assertRaises(ValueError) as caught:
+                configure(dict(engine="wan"),{name:value})
+            return str(caught.exception)
+        gone=str(self.root/"無い場所")
+        for value in (gone,"wan-model",r"D:\models\wan"):
+            with self.subTest(value=value):
+                self.assertEqual(refused(value),f"環境変数 {name} に書かれたモデルの場所「{value}」がありません。"
+                                 "正しい場所に直すか、この環境変数を消して、アプリを開き直してください。")
+        self.model("LTXPipeline","LTXVideoTransformer3DModel",128)
+        self.assertEqual(refused(str(self.root)),f"環境変数 {name} に書かれたモデル「{self.root}」は LTX-Video なので、Wan 2.1 の作成には使えません。"
+                         "正しい場所に直すか、この環境変数を消して、アプリを開き直してください。")
+        self.model("WanPipeline","WanTransformer3DModel",16)
+        (self.root/"model_index.json").unlink()
+        message=refused(str(self.root))
+        self.assertTrue(message.startswith(f"環境変数 {name} に書かれたモデル「{self.root}」を使えません。model_index.json と"),message)
+        self.assertTrue(message.endswith("この環境変数を消して、アプリを開き直してください。"),message)
+
+    def test_usable_value_of_the_environment_variable_is_left_as_it_is(self):
+        # Wan 2.2 の場所も指定できる。Hugging Face の名前（作った人/モデル）は、フォルダーではないので調べない
+        for channels in (16,48):
+            self.model("WanPipeline","WanTransformer3DModel",channels)
+            env={"MOVIEMAKER_WAN":str(self.root)}
+            configure(dict(engine="wan"),env)
+            self.assertEqual(env,{"MOVIEMAKER_WAN":str(self.root)})
+        for value in ("","someone/some-model"):
+            env={"MOVIEMAKER_WAN":value}
+            configure(dict(engine="wan"),env)
+            self.assertEqual(env,{"MOVIEMAKER_WAN":value})
+        # ほかの作り方と、画面で選んだフォルダーでは、この環境変数を使わない
+        for engine in ("rife_check","turbo","ltx"):
+            configure(dict(engine=engine),{"MOVIEMAKER_WAN":"/無い場所"})
+        env={"MOVIEMAKER_WAN":"/無い場所"}
+        self.model("WanPipeline","WanTransformer3DModel",16)
+        configure(dict(engine="wan",model_path=str(self.root)),env)
+        self.assertEqual(env,{"MOVIEMAKER_WAN":str(self.root)})
+
     def test_same_request(self):
         self.model("LTXPipeline","LTXVideoTransformer3DModel",128)
         settings=QSettings(str(self.root/"test.ini"),QSettings.IniFormat)
