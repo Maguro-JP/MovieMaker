@@ -1173,6 +1173,15 @@ class Studio(QDialog):
         if folder is None or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
             self.status.setText("保存先のフォルダーを開けませんでした。")
 
+    def keyPressEvent(self, event):
+        # チャットの入力欄での Esc は、チャットから離れるだけにする。閉じると、書きかけの文が消える
+        panel = getattr(self, "chat_panel", None)
+        if event.key() == Qt.Key.Key_Escape and panel and panel.isAncestorOf(self.focusWidget() or self):
+            self.tabs.setCurrentIndex(0)
+            self.tabs.setFocus()
+            return
+        super().keyPressEvent(event)
+
     def reject(self):
         if not self.job and self.may_replace():
             self.other.stop()

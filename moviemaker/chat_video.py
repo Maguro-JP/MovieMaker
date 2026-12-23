@@ -84,6 +84,9 @@ _LENGTH_TAIL = re.compile(r"(?<=秒)(?:間)?(?:で|に(?:して)?)?(?:作って|
 # このあとの秒数は、動画の一部（最後の 2秒）か、数え上げ（1秒、2秒）。
 _PART_OR_COUNT = re.compile(r"(?:(?:最初|最後|残り|途中|あと|前半|後半)[のはに]?|秒)[、,，]?\s*$")
 
+# 空白のあとの秒数は、助詞のすぐあとなら、出来事の秒数（静止する時間は 2秒、赤い服で 3秒）。「長さは 3秒」は長さ。
+_OF_AN_EVENT = re.compile(_PART_OR_COUNT.pattern + r"|(?<!長さ)(?:は|を|が|の|で|まで)$")
+
 
 def added_length(text, limit):
     """作り直しに足す文から（秒数, 残りの文）を返す。長さとして書かれた秒数が無ければ（None, 元の文）を返す。
@@ -95,7 +98,7 @@ def added_length(text, limit):
     body = re.sub(r"(?<!\d)\d{7,}(?=[ \t]{0,20}秒)", "999999", body)
     body = re.sub(r"(?<!\s)[ \u3000]{2,20}(?=\S{1,16}$)", " ", body)
     match = _LENGTH_ONLY.fullmatch(body) or _DURATION_LAST.search(body) or _SET_APART.search(body)
-    if match and _PART_OR_COUNT.search(body[max(0, match.start()-20):match.start()]):
+    if match and (_OF_AN_EVENT if match.re is _SET_APART else _PART_OR_COUNT).search(body[max(0, match.start()-20):match.start()]):
         match = None
     if not match and (match := _DURATION_FIRST.match(body)) and _DURATION_ANYWHERE.match(body, match.end()):
         match = None

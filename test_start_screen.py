@@ -1129,7 +1129,11 @@ class AfterFirstMovieTest(Case):
                     self.job.assert_not_called()
                     for said in ("「同じ依頼で生成」", "「少し明るく」", "「作成履歴」の「保存先を開く」"):
                         self.assertIn(said, self.replies(editor)[-1])
+                    if text != "やり直し":  # 履歴が無いための断りは、AI に読ませても変わらない
+                        self.assertIn("「相談」", self.replies(editor)[-1])  # AI に読ませる準備の入口
                     self.assertEqual(editor.chat.input.toPlainText(), text)  # 直して送り直せる
+                    # 残した編集画面が動画を開いたままだと、Windows では、その動画を消すことも名前を変えることもできない
+                    self.assertEqual([s for s in editor.findChildren(Studio) if not s.player.source().isEmpty()], [])
         self.assertEqual(editor.history_folder_button.text(), "保存先を開く")
         self.needs.return_value = False
         self.send(editor, "同じ依頼で生成")
@@ -1146,6 +1150,28 @@ class AfterFirstMovieTest(Case):
         self.assertEqual(self.windows(editor, "いい感じにして"), ["Studio"])  # AI が読める PC では、読ませる
         self.ask.assert_called_once()
         self.assertIn("「同じ依頼で生成」", self.replies(editor)[-1])
+
+    def test_choosing_the_music_opens_the_editing_window_it_talks_about(self):
+        editor, _ = self.made()
+        editor.last_video = self.film()
+        self.assertEqual(self.windows(editor, "BGMを付けて"), ["Studio"])
+        self.assertIn("編集画面の右にある「BGM」", self.replies(editor)[-1])
+
+    def test_escape_in_the_editing_chat_leaves_the_chat_only(self):
+        studio = Studio(QSettings(str(self.root / "s.ini"), QSettings.Format.IniFormat), None)
+        self.addCleanup(studio.deleteLater)
+        studio.show()
+        studio.open_chat()
+        self.settle()
+        studio.chat_panel.input.setPlainText("書きかけ")
+        studio.chat_panel.input.setFocus()
+        QTest.keyClick(studio.chat_panel.input, Qt.Key.Key_Escape)
+        self.assertTrue(studio.isVisible())
+        self.assertIsNot(studio.tabs.currentWidget(), studio.chat_window)
+        self.assertEqual(studio.chat_panel.input.toPlainText(), "書きかけ")
+        studio.setFocus()
+        QTest.keyClick(studio, Qt.Key.Key_Escape)  # チャットの外では、今までどおり閉じる
+        self.assertFalse(studio.isVisible())
 
     def test_a_change_to_a_lost_movie_opens_no_window(self):
         editor, _ = self.made()

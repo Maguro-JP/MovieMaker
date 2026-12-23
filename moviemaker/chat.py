@@ -340,6 +340,7 @@ def unreadable(s, raw):
 
     値の範囲や、戻す履歴が無いことなど、AI に聞いても変わらない断りは、その文の ValueError を出す。s の動画は変えず、窓も出さない。"""
     from types import SimpleNamespace
+    from .chat_commands import PICK_MUSIC
     def skip(*_args,**_options):
         return ""
     trial = SimpleNamespace(job=None,movie=s.movie,timeline=s.timeline,current=s.current,undo_stack=[],redo_stack=[],
@@ -350,6 +351,8 @@ def unreadable(s, raw):
             raise ValueError(NO_HISTORY)
         return False
     except ValueError as exc:
+        if str(exc) == PICK_MUSIC:
+            return False  # 開いた編集画面で選ぶ物の案内なので、開く
         if str(exc).startswith("変更できませんでした"):
             return True
         raise

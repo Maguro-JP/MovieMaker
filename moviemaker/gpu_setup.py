@@ -1096,11 +1096,12 @@ class GpuSetup:
             if self._code == TIMED_OUT:
                 line("GPU の答えが返りません。")
                 raise Failed("gpu", "stuck")
-            self._not_running.add(self.env)
-            # 起動もできない環境と、部品の欠けた環境は、このあと中止されても、準備済みに戻さない
+            # 起動もできない環境と、部品の欠けた環境は、このあと中止されても、準備済みに戻さない。
+            # 起動の確認の間の中止では、まだ起動できないとは分からないので、印は確認のあとに付ける
             broken = _BROKEN.search("\n".join(self._output))
             if not broken and self._try([str(self.python), "-c", "import sys"], line, QUICK_LIMIT) == 0:
                 self._no_gpu.add(self.env)
+            self._not_running.add(self.env)
             return False
         line("GPU が動いたので、GPU 用のまま進めます。")
         return True

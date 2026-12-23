@@ -1801,11 +1801,15 @@ class Editor(QMainWindow):
                     raise ValueError(f"{NO_HISTORY}\n{self._instead()}" if str(exc) == NO_HISTORY else str(exc)) from None
                 if unread:
                     if not can_read():
-                        raise ValueError("直す所を読み取れなかったので、何も変更していません。\n"+self._instead())
+                        raise ValueError("直す所を読み取れなかったので、何も変更していません。\n"+self._instead()
+                                         +"「相談」を押すと、言葉を読み取る AI を準備できます。")
                     note = "\n".join(filter(None,(note,"動画の直しでないときは、動画編集を閉じて、元の画面のチャットを使います。"+self._instead())))
             if chat:
                 QTimer.singleShot(0,lambda:dialog.open_chat(command,note))
             dialog.exec()
+        except ValueError:
+            dialog.player.setSource(QUrl())  # 開かなかった画面が、動画のファイルを開いたままにしないように
+            raise
         finally:
             dialog.deleteLater()
 

@@ -93,12 +93,16 @@ class PlanTests(unittest.TestCase):
         import time
         def cost(count):
             text = "".join(f"カメラを引かず、{i}番、" for i in range(count))
-            spent = []
+            best = float("inf")
             for _ in range(3):
-                start = time.process_time()
-                plan(text)
-                spent.append(time.process_time() - start)
-            return min(spent)
+                # Windows の時計は約 16 ミリ秒ずつしか進まないので、それより十分長くなるまで繰り返す
+                start, times, spent = time.process_time(), 0, 0
+                while spent < 0.2:
+                    plan(text)
+                    times += 1
+                    spent = time.process_time() - start
+                best = min(best, spent / times)
+            return best
         self.assertLess(cost(4000), cost(1000) * 9)
 
     def test_only_the_length_left_is_not_a_picture(self):

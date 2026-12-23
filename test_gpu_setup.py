@@ -1735,6 +1735,23 @@ class StopsOnOtherPcTest(unittest.TestCase):
                 self.assertTrue(setup.kept)
                 shutil.rmtree(env)
 
+    def test_a_cancel_while_the_start_of_python_is_checked_keeps_the_untouched_environment_ready(self):
+        """起動の確認の答えを待つ間の中止では、起動できないとは分かっていない。始める前と同じにする。"""
+        env = self.ready_env()
+
+        def rule(command):
+            if "nvidia-smi" in command:
+                return 1, ""
+            if "is_available" in command:
+                return 1, "AssertionError"
+            if command.endswith("import sys"):
+                setup.cancel()
+                return -1, ""
+        setup = self.make(rule)
+        self.assertEqual(setup.run(), "cancelled")
+        self.assertTrue((env / "ready").is_file())
+        self.assertTrue(setup.kept)
+
     def test_a_cancel_while_the_shared_python_is_replaced_does_not_call_the_gpu_environment_ready(self):
         """専用の Python は GPU 用も使う。入れ直しの途中の中止では、GPU 用も動くとは言えない。"""
         env = self.ready_env()

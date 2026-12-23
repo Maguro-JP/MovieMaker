@@ -406,6 +406,8 @@ class TestSameConditionWithoutPicture(Case):
                         ("別案 10秒数える 4秒", "。10秒数える", 4), ("別案 夜にして、長さは 3秒", "。夜にして", 3),
                         # 長さの指定でない秒数と、秒数の無い文は、前の依頼の長さで、文をそのまま足す
                         ("別案 2秒後に振り向く", "。2秒後に振り向く", seconds), ("別案 10秒数える", "。10秒数える", seconds), ("別案 夜にして", "。夜にして", seconds),
+                        ("別案 静止する時間は 2秒", "。静止する時間は 2秒", seconds), ("別案 走り出すまで 3秒", "。走り出すまで 3秒", seconds),
+                        ("別案 赤い服で 2秒、青い服で 3秒", "。赤い服で 2秒、青い服で 3秒", seconds),
                         ("別案 1秒、2秒、3秒と数える", "。1秒、2秒、3秒と数える", seconds), ("再生成", "", seconds)):
                     with self.subTest(engine=engine, text=text):
                         self.w.last_request = old
