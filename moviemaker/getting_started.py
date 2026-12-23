@@ -475,8 +475,12 @@ class GettingStarted(QDialog):
         self.prepare_button.setText(first_setup.START_ONLY if self.can_prepare else "動画を作り始める")
         self.prepare_button.setDefault(True)
 
+    _preparing = False  # 準備の窓を開いている間
+
     def _learned_gpu(self):
         """GPU を使えないという答えが、画面を出したあとに届いた。表を、この PC で入れる物に替える。"""
+        if self._preparing:  # 準備の窓と同じ plan を使っている。途中で替えると、窓が、進めている物を見失う
+            return
         if self.plan.kind == "gpu" and self.plan.learn():
             self._show_bundle()
             self._fit_height()
@@ -485,9 +489,14 @@ class GettingStarted(QDialog):
         """足りない物を全部入れる。この画面で大きさと保存先を見ているので、もう一度は聞かずに始める。"""
         if self.can_prepare:
             from .first_setup import FirstSetup
-            dialog = FirstSetup(self, self.plan, started=True)
-            dialog.exec()
+            self._preparing = True
+            try:
+                dialog = FirstSetup(self, self.plan, started=True)
+                dialog.exec()
+            finally:
+                self._preparing = False
             if dialog.outcome != "ok":
+                self._learned_gpu()  # 準備の間に届いた答えを、続きを始める前に反映する
                 self._refresh_all()
                 return
         self.to_chat = True

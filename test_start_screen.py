@@ -818,6 +818,19 @@ class PictureModelTest(Case):
             self.assertEqual(self.job.call_count, 2)
             studio.assert_called_once()
 
+    def test_words_changed_a_little_after_a_failure_stay_a_new_movie(self):
+        """失敗して戻った文を少し直して送った人に、前の動画の編集画面を開かない。"""
+        editor = self.refused()
+        editor.last_video = self.movie()
+        editor.chat.input.setPlainText("犬が走るように")
+        with patch.object(editor, "open_studio") as studio, patch.object(editor, "export_error"):
+            editor.text_button.click()
+            self.finish(editor, error="失敗しました")
+            editor.chat.input.setPlainText("犬が左を向いて走るように")
+            editor.chat.send()
+            self.assertEqual(self.job.call_count, 2)
+            studio.assert_not_called()
+
     def test_words_without_a_picture_are_not_offered_the_button(self):
         editor = self.refused()
         editor.chat.input.setPlainText("4秒")

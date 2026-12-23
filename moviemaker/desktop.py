@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, fields
+from difflib import SequenceMatcher
 import json
 import os
 from pathlib import Path
@@ -1453,11 +1454,13 @@ class Editor(QMainWindow):
         self._refused = self._asking = False
         self._late_notice = ""
         self._offer_text_only(False)
-        fresh = bool(self._new_text) and raw.strip() == self._new_text and self.video_backend()[0] in TEXT_ENGINES
+        # 失敗して戻った文を少し直して送ったときも、同じ新しい動画の頼みとして扱う
+        near = bool(self._new_text) and SequenceMatcher(None, raw.strip(), self._new_text, autojunk=False).ratio() >= 0.7
+        fresh = near and self.video_backend()[0] in TEXT_ENGINES
         if self._instruction_job is None:
             self._sent_text, self._from_start = raw, self._starting
             self._sent_text_only = bool(self._text_only)
-            self._new_text = self._new_text if fresh else ""
+            self._new_text = raw.strip() if fresh else ""
         if self._instruction_job:
             if asks_stop(raw):
                 self.stop_instruction()

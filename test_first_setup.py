@@ -379,6 +379,24 @@ class OneAnswerTest(Case):
         self.assertEqual(window.call_args.kwargs["profile"].revision, turbo_model_store.REVISION)
 
 
+    def test_an_answer_about_the_gpu_does_not_change_a_setup_that_runs_from_the_guide(self):
+        """準備の途中で入れる物を替えると、窓が進めている物を見失い、止まったときにボタンの無い画面が残る。"""
+        self.pc(gpu=True)
+        self.small()
+        guide = getting_started.GettingStarted(self.editor())
+        before, seen = list(guide.plan.items), []
+
+        def run(dialog):
+            self.known.return_value = "gpu_model"
+            guide._learned_gpu()
+            seen.extend(dialog.plan.items)
+            dialog.outcome = "failed"
+        with patch.object(first_setup.FirstSetup, "exec", run):
+            guide.prepare()
+        self.assertEqual(seen, before)
+        self.assertEqual(guide.plan.kind, "cpu")  # 続きを始める前には、届いた答えに合わせる
+
+
 class ShownBeforeTest(Case):
     """同意の前に見せる大きさ、保存先、空き容量。"""
 
