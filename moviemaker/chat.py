@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import unicodedata
 from PySide6.QtCore import QObject, Signal, Qt, QProcess
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
@@ -148,6 +148,7 @@ class Chat(QWidget):
             b = QPushButton(title)
             if title=="送信":
                 b.setObjectName("export")
+                b.setToolTip("Ctrl + Enter でも送信できます。")
             b.setAutoDefault(False)
             b.clicked.connect(fn)
             row.addWidget(b)
@@ -205,6 +206,10 @@ class Chat(QWidget):
                 self.session.post(self.handler(text))
         except (ValueError,RuntimeError,OSError) as exc:
             self.session.post(str(exc))
+            if not self.input.toPlainText():
+                # 断った文は、直して送り直せるように入力欄へ戻す。
+                self.input.setPlainText(text)
+                self.input.moveCursor(QTextCursor.MoveOperation.End)
         self.input.setFocus()
 
 

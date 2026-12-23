@@ -9,14 +9,16 @@ import unittest
 from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker.story import ENGINES, Shot, Story, anchors, duration, finished_movie, shared_design, visual_path
+from moviemaker.story import ENGINES, Shot, Story, anchors, duration, finished_movie, shared_design, visual_path, voice_path
+from moviemaker import getting_started
 
 try:
     from moviemaker.story_view import StoryView
     from moviemaker.desktop import Editor, create_application
-    from PySide6.QtCore import QSettings
+    from PySide6.QtCore import QSettings, Qt
     from PySide6.QtGui import QImage
-    from PySide6.QtWidgets import QComboBox, QDialog, QMessageBox
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QMessageBox, QPushButton
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
         raise
@@ -177,6 +179,10 @@ class ViewTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
+        # この PC の AI の準備の有無に、試験の結果を左右させない
+        setup = patch("moviemaker.getting_started.needs_setup", return_value=False)
+        self.needs_setup = setup.start()
+        self.addCleanup(setup.stop)
 
     def story_window(self):
         w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
@@ -323,16 +329,410 @@ class ViewTest(unittest.TestCase):
                 self.app.processEvents()
                 time.sleep(.01)
         self.assertEqual(len(asked), 1, view.status.text())
+        self.revised = view
         return asked[0]
 
     def test_revision_tells_when_the_proposal_is_not_from_the_model(self):
         """AI の答えを使えずに、元の指示に修正内容をつないだ案は、そのことを確認の窓で伝える。"""
         joined = self.revise("画面：海の広がりが明るく見える。犬が海の上で遊ぶ。")
-        self.assertEqual(joined, "犬が海で遊ぶ。遠景。もっと明るく\n\n犬が海で遊ぶ\n\n"
-                                 "AI の案を使えなかったため、元の映像の指示に修正内容を足した案です。\n\nこの案を採用しますか？")
+        self.assertEqual(joined, "場面 1 の修正案です。\n\n映像の指示\n元：犬が海で遊ぶ。遠景\n案：犬が海で遊ぶ。遠景。もっと明るく\n\n"
+                                 "台詞\n変わりません：犬が海で遊ぶ\n\n"
+                                 "AI の案を使えなかったため、元の映像の指示に修正内容を足した案です。\n\n"
+                                 "この案を採用しますか？「いいえ」を選ぶと、元のままにします。")
         # AI の案を使えたときは、添えない
         written = self.revise("犬が朝日の海で遊ぶ | 楽しいね")
-        self.assertEqual(written, "犬が朝日の海で遊ぶ\n\n楽しいね\n\nこの案を採用しますか？")
+        self.assertEqual(written, "場面 1 の修正案です。\n\n映像の指示\n元：犬が海で遊ぶ。遠景\n案：犬が朝日の海で遊ぶ\n\n"
+                                  "台詞\n元：犬が海で遊ぶ\n案：楽しいね\n\n"
+                                  "この案を採用しますか？「いいえ」を選ぶと、元のままにします。")
+
+    def buttons(self, view):
+        return {b.text(): b for b in view.findChildren(QPushButton)}
+
+    def green(self, view):
+        return [text for text, b in self.buttons(view).items() if b.objectName() == "export"]
+
+    def wait(self, view):
+        limit = time.monotonic() + 60
+        while view.job and time.monotonic() < limit:
+            self.app.processEvents()
+            time.sleep(.01)
+        self.assertIsNone(view.job)
+
+    def test_ai_work_offers_the_setup_before_asking_anything_else(self):
+        """AI の準備がまだなら、保存先や資料絵を聞く前に準備を勧め、済んだら同じ操作を続ける。"""
+        for name in ("plan", "auto", "render", "revise", "portrait", "model_drawings", "correct", "wan_idle", "single_take"):
+            with self.subTest(name):
+                view = self.story_window()
+                view.brief.setPlainText("港を船が進む")
+                view.set_rows([Shot("港を船が進む")], refresh=False)
+                if name == "single_take":
+                    view.reference = "資料.png"
+                    view.engine.setCurrentText(ENGINES["vace"])
+                self.needs_setup.return_value = True
+                start = {"auto": lambda: view.plan(True), "render": view.start_render}.get(name) or getattr(view, name)
+                with patch("moviemaker.getting_started.offer_setup") as offer, patch.object(view, "run") as run, \
+                        patch.object(view, "choose_path", return_value=None) as where, \
+                        patch("moviemaker.story_view.QInputDialog.getText", return_value=("", False)) as note, \
+                        patch("moviemaker.story_view.QFileDialog.getOpenFileName", return_value=("", "")) as pick, \
+                        patch("moviemaker.story_view.QFileDialog.getOpenFileNames", return_value=([], "")) as picks, \
+                        patch("moviemaker.story_view.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+                    start()
+                    offer.assert_called_once()
+                    for window in (run, where, note, pick, picks, ask):
+                        window.assert_not_called()
+                    parent, proceed, declined = offer.call_args.args
+                    self.assertIs(parent, view)
+                    # 断ったら理由を残す。短編の画面には無いメニューへは案内しない
+                    declined(getting_started.SETUP_LATER)
+                    self.assertIn("AI の準備がまだのため", view.status.text())
+                    self.assertNotIn("ヘルプメニュー", view.status.text())
+                    declined(getting_started.SETUP_UNFINISHED)
+                    self.assertEqual(view.status.text(), getting_started.SETUP_UNFINISHED)
+                    # 準備が済んだら、同じ操作の続きに進む
+                    self.needs_setup.return_value = False
+                    proceed()
+                    offer.assert_called_once()
+                    self.assertTrue(any(window.called for window in (run, where, note, pick, picks, ask)))
+
+    def test_finished_materials_are_exported_without_the_setup(self):
+        """映像も音声もそろっている脚本は、AI を使わずに書き出せるので、準備を勧めない。"""
+        story = Story("旅", (Shot("歩く", seconds=1),), mood="なし", voice=False)
+        path = self.folder/"旅.story.json"
+        story.save(path)
+        view = self.open_story(path)
+        self.needs_setup.return_value = True
+        with patch("moviemaker.getting_started.offer_setup") as offer, patch.object(view, "run") as run:
+            for made, single in ((visual_path(story, story.shots[0], self.folder), True), (voice_path(story, story.shots[0], self.folder), False)):
+                view.start_render(single)
+                run.assert_not_called()
+                made.parent.mkdir(exist_ok=True)
+                made.write_bytes(b"made")
+                offer.reset_mock()
+                view.start_render(single)
+                offer.assert_not_called()
+                run.assert_called_once()
+                run.reset_mock()
+
+    def test_only_the_next_step_is_green(self):
+        view = self.story_window()
+        self.assertEqual(self.green(view), ["AI で脚本を作成"])
+        view.set_rows([Shot("歩く", seconds=1)], refresh=False)
+        self.assertEqual(self.green(view), ["全場面を書き出す"])
+        view.set_output(self.folder/"作品-01.mp4")
+        self.assertEqual(self.green(view), ["完成版を再生"])
+        view.style.setText("水彩画")
+        self.assertEqual(self.green(view), ["全場面を書き出す"])
+        view.set_rows((), refresh=False)
+        self.assertEqual(self.green(view), ["AI で脚本を作成"])
+
+    def test_one_cut_tools_are_in_one_menu(self):
+        view = self.story_window()
+        menu = self.buttons(view)["1 カットだけ作る"].menu()
+        texts = [action.text() for action in menu.actions() if not action.isSeparator()]
+        for name in ("資料絵から原画生成", "原画・待機", "表情・待機", "全身の待機モーション", "絵コンテを1場面に置換", "動画モデル（有料"):
+            self.assertEqual(len([text for text in texts if text.startswith(name)]), 1, name)
+        for slot in ("model_drawings", "correct", "portrait", "wan_idle", "single_take", "omni_take"):
+            self.assertTrue(callable(getattr(view, slot)))
+        called = []
+        with patch.object(view, "start_tool", called.append):
+            for action in menu.actions():
+                action.trigger()
+        self.assertEqual(sorted(called), sorted(["model_drawings", "correct", "portrait", "wan_idle", "single_take", "omni_take"]))
+
+    def test_buttons_that_would_do_nothing_are_disabled(self):
+        view = self.story_window()
+        names = ("↑", "↓", "削除", "映像を差し替え", "AI に修正依頼", "この場面を生成", "この場面を再生", "全場面を書き出す")
+        buttons = self.buttons(view)
+        self.assertEqual([name for name in names if buttons[name].isEnabled()], [])
+        self.assertFalse(view.empty.isHidden())
+        self.assertIn("AI で脚本を作成", view.empty.text())
+        view.set_rows([Shot("歩く"), Shot("走る")], refresh=False)
+        self.assertTrue(view.empty.isHidden())
+        self.assertEqual([name for name in names if not buttons[name].isEnabled()], ["↑", "この場面を再生"])
+        view.table.setCurrentCell(1, 1)
+        self.assertEqual([name for name in names if not buttons[name].isEnabled()], ["↓", "この場面を再生"])
+
+    def test_scene_can_be_played_with_a_button(self):
+        story = Story("旅", (Shot("歩く"), Shot("走る")), mood="なし")
+        made = visual_path(story, story.shots[1], self.folder)
+        made.parent.mkdir()
+        made.write_bytes(b"video")
+        path = self.folder/"旅.story.json"
+        story.save(path)
+        view = self.open_story(path)
+        play = self.buttons(view)["この場面を再生"]
+        self.assertFalse(play.isEnabled())
+        view.table.setCurrentCell(1, 1)
+        self.assertTrue(play.isEnabled())
+        with patch.object(view, "play_video") as video:
+            play.click()
+        video.assert_called_once_with(made)
+
+    def test_empty_brief_moves_to_the_field(self):
+        view = self.story_window()
+        view.show()
+        self.assertIs(view.focusWidget(), view.brief)
+        view.table.setFocus()
+        view.plan()
+        self.assertIs(view.focusWidget(), view.brief)
+        self.assertTrue(view.brief.placeholderText().startswith("例："))
+
+    def test_deleted_scene_can_be_brought_back(self):
+        view = self.story_window()
+        shots = (Shot("歩く"), Shot("自分で書いた指示", "台詞", 3), Shot("走る"))
+        view.set_rows(shots, refresh=False)
+        self.assertFalse(view.undo_button.isEnabled())
+        view.table.setCurrentCell(1, 1)
+        view.delete()
+        self.assertIn("場面 2 を削除しました", view.status.text())
+        view.table.item(0, 1).setText("ゆっくり歩く")
+        self.assertEqual(view.undo_button.text(), "元に戻す")
+        view.undo_button.click()
+        self.assertEqual(view.snapshot().shots, shots)
+        # 削除のあとに直した内容も、やり直せば戻る
+        self.assertEqual(view.undo_button.text(), "やり直す")
+        view.undo_button.click()
+        self.assertEqual([shot.action for shot in view.snapshot().shots], ["ゆっくり歩く", "走る"])
+
+    def test_undo_after_saving_elsewhere_keeps_the_material(self):
+        clip = self.folder/"元.mp4"
+        clip.write_bytes(b"video")
+        path = self.folder/"旅.story.json"
+        Story("旅", (Shot("歩く"), Shot("走る", source="元.mp4"))).save(path)
+        view = self.open_story(path)
+        view.table.setCurrentCell(1, 1)
+        with patch.object(view, "refresh_boards"):
+            view.delete()
+            other = self.folder/"別"/"旅.story.json"
+            other.parent.mkdir()
+            with patch.object(view, "choose_path", return_value=other):
+                self.assertTrue(view.save(copy=True))
+            view.undo()
+        self.assertEqual(view.path, other)
+        self.assertEqual(view.location(1).resolve(), clip.resolve())
+
+    def test_replaced_script_can_be_brought_back_with_its_movie(self):
+        path = self.folder/"旅.story.json"
+        Story("港を船が進む", (Shot("自分で書いた指示"),), cast="船長", mood="なし").save(path)
+        view = self.open_story(path)
+        view.set_output(self.folder/"作品-01.mp4")
+        before = view.snapshot()
+        def worker(config, check, progress):
+            Path(config["output"]).write_text("船が進む | 朝です", encoding="utf8")
+        with patch("moviemaker.story.worker", worker), patch.object(view, "refresh_boards"), \
+                patch("moviemaker.story_view.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes) as ask:
+            view.plan()
+            self.wait(view)
+            self.assertIn("元に戻す", ask.call_args.args[2])
+            self.assertIn("動画は残ります", ask.call_args.args[2])
+            self.assertIsNone(view.path)
+            made = view.snapshot()
+            view.undo()
+            self.assertEqual((view.snapshot(), view.path), (before, path))
+            self.assertEqual(view.output, self.folder/"作品-01.mp4")
+            self.assertTrue(view.finished_is_current())
+            # 作り直した案に進めたときは、前の脚本に黙って上書きしない
+            view.undo()
+            self.assertEqual((view.snapshot(), view.path, view.output), (made, None, None))
+
+    def replan(self, view, brief):
+        """依頼文を書いて、脚本を作り直す。"""
+        def worker(config, check, progress):
+            Path(config["output"]).write_text("船が進む | 朝です", encoding="utf8")
+        view.brief.setPlainText(brief)
+        with patch("moviemaker.story.worker", worker), patch.object(view, "refresh_boards"), \
+                patch("moviemaker.story_view.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            view.plan()
+            self.wait(view)
+
+    def test_script_replaced_after_deleting_every_scene_can_be_brought_back(self):
+        """場面を全部消してから作り直しても、「元に戻す」で保存先と作成済みの映像と完成版が戻る。"""
+        for elsewhere in (False, True):
+            with self.subTest(elsewhere=elsewhere):
+                clip = self.folder/"元.mp4"
+                clip.write_bytes(b"video")
+                path = self.folder/"旅.story.json"
+                Story("港を船が進む", (Shot("自分で書いた指示", source="元.mp4"),), cast="船長", mood="なし").save(path)
+                view = self.open_story(path)
+                view.set_output(self.folder/"作品-01.mp4")
+                before = view.snapshot()
+                view.delete()
+                if elsewhere:
+                    path = self.folder/"別"/"旅.story.json"
+                    path.parent.mkdir(exist_ok=True)
+                    with patch.object(view, "choose_path", return_value=path):
+                        self.assertTrue(view.save(copy=True))
+                self.replan(view, "港を船が進む")
+                self.assertIsNone(view.path)
+                made = view.snapshot()
+                with patch.object(view, "refresh_boards"):
+                    view.undo()
+                    self.assertEqual(view.path, path)
+                    self.assertEqual(view.location(0).resolve(), clip.resolve())
+                    self.assertEqual((view.snapshot().cast, view.snapshot().mood), (before.cast, before.mood))
+                    self.assertEqual(view.output, self.folder/"作品-01.mp4")
+                    self.assertTrue(view.finished_is_current())
+                    view.undo()
+                    self.assertEqual((view.snapshot(), view.path, view.output), (made, None, None))
+
+    def test_first_script_has_nothing_to_bring_back(self):
+        view = self.story_window()
+        self.replan(view, "港を船が進む")
+        self.assertFalse(view.undo_button.isEnabled())
+
+    def test_brief_comes_back_with_the_script_made_from_it(self):
+        """依頼文を変えて作り直したあとに戻すと、依頼文と長さも戻り、完成版が「変える前の動画」にならない。"""
+        path = self.folder/"旅.story.json"
+        Story("港を船が進む8秒", (Shot("自分で書いた指示"),), mood="なし").save(path)
+        for delete in (False, True):
+            with self.subTest(delete=delete):
+                view = self.open_story(path)
+                view.duration.setValue(9)
+                with patch.object(view, "refresh_boards"):
+                    self.assertTrue(view.save())
+                    view.set_output(self.folder/"作品-01.mp4")
+                    before = view.snapshot()
+                    if delete:
+                        view.delete()
+                    self.replan(view, "犬が海辺を走る12秒。音楽なし")
+                    made = view.snapshot()
+                    view.undo()
+                    self.assertEqual((view.snapshot(), view.duration.value()), (before, 9))
+                    self.assertTrue(view.finished_is_current())
+                    self.assertEqual(self.green(view), ["完成版を再生"])
+                    self.assertIn("依頼文", view.status.text())
+                    # 新しい依頼文も失わない
+                    view.undo()
+                    self.assertEqual((view.snapshot(), view.duration.value()), (made, 12))
+
+    def test_brief_written_for_handmade_scenes_is_kept(self):
+        """脚本を作る前に手で並べた場面へ戻すとき、書いた依頼文を消さない。"""
+        view = self.story_window()
+        view.set_rows([Shot("歩く")], refresh=False)
+        self.replan(view, "港を船が進む")
+        with patch.object(view, "refresh_boards"):
+            view.undo()
+        self.assertEqual(view.snapshot().shots, (Shot("歩く"),))
+        self.assertEqual(view.brief.toPlainText(), "港を船が進む")
+
+    def test_empty_table_help_fits_and_promises_only_what_the_example_has(self):
+        view = self.story_window()
+        view.show()
+        self.assertIn("「見本を開く」で場面の例を見られます", view.empty.text())
+        self.assertNotIn("完成例", view.empty.text())
+        for size in ((1280, 800), (400, 300)):  # あとの方は、開ける最小の大きさまで広がる
+            with self.subTest(size=size):
+                view.resize(*size)
+                limit = time.monotonic() + .3
+                while time.monotonic() < limit:
+                    self.app.processEvents()
+                    time.sleep(.01)
+                self.assertGreaterEqual(view.empty.height(), view.empty.heightForWidth(view.empty.width()))
+
+    def test_opening_another_script_forgets_the_previous_scenes(self):
+        view = self.story_window()
+        view.set_rows([Shot("歩く")], refresh=False)
+        view.delete()
+        view.saved = view.snapshot()
+        path = self.folder/"旅.story.json"
+        Story("旅", (Shot("走る"),)).save(path)
+        with patch.object(view, "refresh_boards"):
+            view.open_file(str(path))
+        self.assertFalse(view.undo_button.isEnabled())
+
+    def test_editing_help_stays_and_a_selected_cell_opens_with_one_click(self):
+        view = self.story_window()
+        help_text = view.hint.text()
+        def worker(config, check, progress):
+            Path(config["output"]).write_text("船が進む | 朝です", encoding="utf8")
+        view.brief.setPlainText("港を船が進む")
+        with patch("moviemaker.story.worker", worker), patch.object(view, "refresh_boards"):
+            view.plan()
+            self.wait(view)
+        self.assertEqual(view.hint.text(), help_text)
+        self.assertIn("依頼文", view.status.text())
+        view.show()
+        view.table.setCurrentCell(0, 1)
+        QTest.mouseClick(view.table.viewport(), Qt.MouseButton.LeftButton, pos=view.table.visualItemRect(view.table.item(0, 1)).center())
+        limit = time.monotonic() + 5
+        while view.table.state() != QAbstractItemView.State.EditingState and time.monotonic() < limit:
+            self.app.processEvents()
+            time.sleep(.01)
+        self.assertEqual(view.table.state(), QAbstractItemView.State.EditingState)
+
+    def test_long_work_shows_which_scene_it_is_on(self):
+        view = self.story_window()
+        view.show()
+        view.set_rows([Shot("歩く")] * 5, refresh=False)
+        seen = []
+        def look(text):
+            view.progress_message(text)
+            seen.append((view.status.text(), view.bar.value()))
+        view.run(lambda job: None, lambda _: None, scenes=5)
+        self.assertTrue(view.bar.isVisible())
+        for text in ("音楽・効果音・ナレーションを準備しています", "場面 2 / 5", "作画しています 5 / 20", "映像と音声を同期中  1 / 5"):
+            look(text)
+        self.assertEqual(seen, [("音楽・効果音・ナレーションを準備しています", 0), ("場面 2 / 5", 1),
+                                ("場面 2 / 5  作画しています 5 / 20", 1), ("映像と音声を同期中  1 / 5", 5)])
+        # 仕上げの処理が残っている間は、満杯に見せない
+        self.assertGreater(view.bar.maximum(), 5)
+        self.wait(view)
+        self.assertFalse(view.bar.isVisible())
+
+    def test_closing_during_work_tells_how(self):
+        view = self.story_window()
+        view.show()
+        going = [True]
+        view.run(lambda job: [time.sleep(.01) for _ in iter(lambda: going[0], False)], lambda _: view.status.setText("終わり"))
+        with patch("moviemaker.story_view.QMessageBox.question") as ask:
+            view.close()
+            ask.assert_not_called()
+        self.assertTrue(view.isVisible())
+        self.assertIn("「中止」", view.status.text())
+        view.progress_message("作画しています 5 / 20")
+        self.assertIn("作画しています 5 / 20", view.status.text())
+        self.assertIn("「中止」", view.status.text())
+        view.cancel()
+        self.assertIn("中止しています", view.status.text())
+        view.progress_message("作画しています 6 / 20")
+        self.assertIn("中止しています", view.status.text())
+        going[0] = False
+        self.wait(view)
+        self.assertEqual(view.status.text(), "終わり")
+
+    def test_refused_revision_says_nothing_changed(self):
+        self.revise("犬が朝日の海で遊ぶ | 楽しいね")
+        self.assertEqual(self.revised.status.text(), "修正案を使わず、元のままにしました。")
+
+    def test_one_scene_is_not_reported_as_the_finished_movie(self):
+        path = self.folder/"旅.story.json"
+        Story("旅", (Shot("歩く"), Shot("走る"))).save(path)
+        view = self.open_story(path)
+        view.table.setCurrentCell(1, 1)
+        with patch("moviemaker.story_view.produce", return_value=self.folder/"素材"/"scene-0123.mp4"):
+            view.start_render(True)
+            self.wait(view)
+        self.assertIn("場面 2 を作りました", view.status.text())
+        self.assertNotIn("書き出しました", view.status.text())
+        self.assertNotIn("scene-", view.status.text())
+        self.assertFalse(view.play.isEnabled())
+        with patch("moviemaker.story_view.produce", return_value=self.folder/"作品-01.mp4"):
+            view.start_render()
+            self.wait(view)
+        done = view.status.text()
+        self.assertIn("「完成版を再生」", done)
+        # 内容を変えたら、動画に入っていないと伝える。元に戻したら、知らせも戻す
+        style = view.style.text()
+        view.style.setText("水彩画")
+        self.assertIn("まだ動画に入っていません", view.status.text())
+        view.style.setText(style)
+        self.assertEqual(view.status.text(), done)
+        for change in (lambda: view.mood.setCurrentText("なし"), lambda: view.voice.setChecked(False),
+                       lambda: view.table.cellWidget(0, 4).setCurrentText("雨と足音")):
+            view.status.setText(done)
+            view.set_output(self.folder/"作品-01.mp4")
+            change()
+            self.assertIn("まだ動画に入っていません", view.status.text())
 
     def idle_sizes(self, width, height, choose=None):
         """「全身の待機モーション（Wan 2.2）」の窓を開き、寸法の選択肢・既定・生成に渡す寸法を返す。"""

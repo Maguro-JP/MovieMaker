@@ -259,13 +259,13 @@ class EntryChatTests(GenerateMarkCase):
         import re
         from moviemaker.chat_video import sample
         engines = [self.editor.video_mode.itemData(i) for i in range(self.editor.video_mode.count())]
-        self.assertEqual(sorted(engines), ["ltx", "portrait", "vace", "wan", "wan22"])
+        self.assertEqual(sorted(engines), ["ltx", "portrait", "turbo", "vace", "wan", "wan22"])
         self.addCleanup(setattr, self.editor, "artwork", "")
         for engine in engines:
             for mark in ("生成:", "生成： "):
                 with self.subTest(engine=engine, mark=mark), patch.object(self.editor, "start_instruction") as start:
                     self.choose(engine)
-                    self.editor.artwork = "" if engine == "wan" else str(sample())
+                    self.editor.artwork = "" if engine in ("wan", "turbo") else str(sample())
                     self.send(mark)
                     start.assert_not_called()
                     self.assertEqual(len(self.replies()), 1)
@@ -301,7 +301,7 @@ class EntryChatTests(GenerateMarkCase):
 
         def outcome(engine, text):
             self.choose(engine)
-            self.editor.artwork = "" if engine == "wan" else str(sample())
+            self.editor.artwork = "" if engine in ("wan", "turbo") else str(sample())
             with patch.object(self.editor, "start_instruction") as start:
                 self.send(text)
             requests = [call.args[0] for call in start.call_args_list]

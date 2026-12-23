@@ -480,6 +480,7 @@ class ChatTests(unittest.TestCase):
         from moviemaker.chat_video import sample
         self.editor._settings.setValue("video/default-folder",str(self.root))
         with patch.object(self.editor,"start_instruction") as start:
+            self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("portrait"))
             self.editor.chat.input.setPlainText("右を見てまばたき、うなずく、風40%、3秒")
             self.editor.sample_idle()
             first = start.call_args.args[0]

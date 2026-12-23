@@ -53,6 +53,7 @@ class TestDesktop(unittest.TestCase):
         self.w.artwork = self.paths[0]
         for engine, limit in (("wan",5),("wan22",5),("vace",5),("ltx",10)):
             self.w.video_mode.setCurrentIndex(self.w.video_mode.findData(engine))
+            self.w.video_mode.activated.emit(self.w.video_mode.currentIndex())  # 画面で選んだときと同じに、選んだ物を覚えさせる
             for prompt, expected in (
                 ("待機 -2秒",None), ("待機 − 2秒",None), ("待機 －２秒",None),
                 ("待機 2.5秒",None), ("待機 ２．５秒",None),
@@ -364,6 +365,7 @@ class TestDesktop(unittest.TestCase):
         while w._instruction_job is not None and time.monotonic() < deadline:
             QTest.qWait(20)
         self.assertIsNone(w._instruction_job)
+        self._close_playback(w)
         self.assertEqual(output.read_bytes()[4:8], b"ftyp")
         self.assertEqual(w._settings.value(RECENT_VIDEO_FOLDER, type=str), str(folder))
         self.assertIsNone(w._settings.value(DEFAULT_VIDEO_FOLDER))
@@ -640,6 +642,7 @@ class TestDesktop(unittest.TestCase):
         self.assertIsNotNone(w._instruction_job)
         self.assertTrue(w.work_progress.isVisible())
         self._wait_for(lambda: w._instruction_job is None)
+        self._close_playback(w)
         verify_red_ball(dest)
         self.assertIn("キーフレーム", stages)
         self.assertIn("補完", stages)
@@ -818,6 +821,7 @@ class TestDesktop(unittest.TestCase):
         self.w.start_instruction(Request(prompt, None, 1, 8, dest, seed=73))
         self._wait_for(lambda: self.w._instruction_job is None)
         self.assertEqual(self.w._instruction_result, (dest, "", False))
+        self._close_playback(self.w)
         return dest
 
     def _reopen(self, path):
@@ -1157,6 +1161,14 @@ class TestDesktop(unittest.TestCase):
         # 資料絵の無い間に保存し直しても、指示に書いた場所は失わない。
         other.save_to(dest)
         self.assertEqual(load_project(dest, allow_incomplete=True).last_request["reference"], str(missing))
+
+    def _close_playback(self, window):
+        """できた動画はその場で再生される。閉じてファイルを放させる。Windows では、開いたままのファイルを消せない。
+
+        読み込みの途中で閉じると、ファイルは少しあとまで開いたままなので、読み込みが済んでから閉じる。"""
+        player = window._preview_dialog.player
+        self._wait_for(lambda: player.mediaStatus() != player.MediaStatus.LoadingMedia)
+        window._preview_dialog.reject()
 
     def _wait_for(self, check):
         deadline = time.monotonic() + 12
