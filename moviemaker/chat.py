@@ -8,6 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
+from . import chat_guide
 from .ai_movie import ai_python, external_launch, without_bundle_paths, without_python_settings
 
 
@@ -24,6 +25,7 @@ class Conversation(QObject):
         except (TypeError,ValueError):
             self.entries = []
         self.pending = None
+        self.asked = ""  # モデルに渡した文
         self.stopped = False
         self.process = QProcess(self)
         self.process.finished.connect(self.finish)
@@ -36,14 +38,18 @@ class Conversation(QObject):
         self.settings.setValue("chat/messages",json.dumps(self.entries,ensure_ascii=False))
         self.changed.emit()
 
-    def ask(self, context, studio=None):
+    def ask(self, context, studio=None, editing=False):
+        """最後の文を相談のモデルに渡す。studio は、動画の直しの頼みとして読ませる編集画面。editing は、動画編集の画面からの相談か。"""
         if self.process.state()!=QProcess.NotRunning:
             raise ValueError("前の応答を待つか停止してください。")
         python = ai_python()
+        self.asked = self.entries[-1]["content"]
         self.pending = (studio,studio.movie,studio.timeline.currentColumn()) if studio else None
         self.stopped = False
-        history = [dict(role=m["role"],content=m["content"][:600]) for m in self.entries[-12:]]
-        history[-1]["content"] = context+"\n"+history[-1]["content"]
+        history = [dict(role=m["role"],content=m["content"][:600]) for m in chat_guide.worth_reading(self.entries)[-12:]]
+        if studio or editing or re.search("この|今の|いまの|現在|何秒",self.asked):
+            # 動画編集のほかの画面では、開いている動画に触れない相談に付けない。「新しい動画」などの語や数字が、答えに混ざるため
+            history[-1]["content"] = context+"\n"+history[-1]["content"]
         if studio:
             history = {"messages":history}
         from PySide6.QtCore import QProcessEnvironment
@@ -82,11 +88,16 @@ class Conversation(QObject):
             if code:
                 raise ValueError
             answer = json.loads(raw)
+            if not pending:
+                answer = chat_guide.tidied(answer)
+                if not answer:
+                    raise ValueError
+                answer = chat_guide.lead(self.asked)+answer
             if pending and not self.stopped:
                 try:
-                    self.post(propose(*pending,answer))
+                    self.post(propose(*pending,answer,self.asked))
                 except (ValueError,RuntimeError,TypeError,AttributeError):
-                    self.post("適用できる提案がありません。対象や変更したい項目を具体的に教えてください。")
+                    self.post(NOT_FOUND)
                 return
         except ValueError:
             answer = chat_failure_message(err)
@@ -111,21 +122,29 @@ def chat_failure_message(stderr):
     return "相談を実行できませんでした。" + _LOG_HINT
 
 
-def popup(owner, handler, context, place=None):
-    """owner の制作チャットを出す。place は、チャットを別の窓にせずに owner の中へ置く関数で、置いた部品を返す。"""
+def window(owner, panel):
+    """panel を入れた、別の窓。owner の中央に出て、Esc で閉じる。"""
+    win = QDialog(owner)
+    win.setWindowTitle("制作チャット")
+    win.resize(435,550)
+    QVBoxLayout(win).addWidget(panel)
+    return win
+
+
+def popup(owner, handler, context, place=None, screen=chat_guide.MAIN):
+    """owner の制作チャットを出す。place は、チャットを別の窓にせずに owner の中へ置く関数で、置いた部品を返す。
+
+    screen は、使い方の質問に、どの画面の操作で答えるか（chat_guide）。"""
     if not hasattr(owner,"chat_window"):
         session = getattr(owner.parent(),"conversation",None)
         if session is None:
             from PySide6.QtCore import QSettings
             session = Conversation(getattr(owner,"settings",QSettings("Maguro-JP","MovieMaker")))
-        owner.chat_panel = Chat(session,handler,context)
+        owner.chat_panel = Chat(session,handler,context,screen)
         if place:
             owner.chat_window = place(owner.chat_panel)
         else:
-            win = owner.chat_window = QDialog(owner)
-            win.setWindowTitle("制作チャット")
-            win.resize(435,550)
-            QVBoxLayout(win).addWidget(owner.chat_panel)
+            owner.chat_window = window(owner,owner.chat_panel)
     if owner.chat_window.isWindow():
         owner.chat_window.show()
         owner.chat_window.raise_()
@@ -136,8 +155,9 @@ def popup(owner, handler, context, place=None):
 class Chat(QWidget):
     setup_ended = Signal(bool)  # 相談から始めた AI の準備が済んだか（断ったとき、終わらなかったときは False）
 
-    def __init__(self, conversation, handler, context):
+    def __init__(self, conversation, handler, context, screen=chat_guide.MAIN):
         super().__init__()
+        self.screen = screen
         self.session,self.handler,self.context = conversation,handler,context
         layout = QVBoxLayout(self)
         self.title = QLabel()
@@ -235,12 +255,19 @@ class Chat(QWidget):
 
         keep は、断った文をこの欄に戻すか。文が送った所に残っているときは、2 か所に増やさないように False にする。"""
         self.session.post(text,"user")
+        if consult and (known := chat_guide.answer(text,self.screen)):
+            self.session.post("相談（編集なし）  "+known)  # 使い方は、AI の準備もモデルも無いまま、すぐに答える
+            self.show_reply_start()
+            return True
         return True if consult and self._setup_offered(text) else self._answer(text,consult,keep)
 
     def _answer(self, text, consult, keep=True):
         try:
             if consult:
-                self.session.ask(self.context())
+                if self.screen==chat_guide.STUDIO:
+                    self.session.ask(self.context(),editing=True)
+                else:
+                    self.session.ask(self.context())
             else:
                 self.session.post(self.handler(text))
         except (ValueError,RuntimeError,OSError) as exc:
@@ -306,16 +333,25 @@ def studio_context(studio):
             "例：冒頭1秒カット、字幕「朝」、少し明るく ／ 試写 ／ 元に戻す")
 
 
-def propose(studio,original,row,answer):
+def told_edit(studio, text):
+    """様子だけを伝えた文（色が派手すぎる）を、相談のモデルを使わずに、提案する編集の言葉に直す。読めなければ空を返す。"""
+    return chat_guide.reading(text,studio.current(),bool(studio.movie.music))
+
+
+def propose(studio,original,row,answer,asked=None):
+    """相談の答え answer を、反映を待つ提案にする。asked は、モデルに渡した頼みの文。関係を確かめられない提案は見せない。"""
     if studio.movie is not original or studio.timeline.currentColumn()!=row or not studio.isVisible():
         return "編集対象が変わったため、提案を破棄しました。"
     obj = json.loads(re.sub(r"^```(?:json)?|```$","",answer.strip()))
     if "answer" in obj:
-        return "相談（編集なし）  "+str(obj["answer"])
+        # モデルは画面を知らない。頼みへの「できます」「できません」は、当たっていても裏付けが無い
+        return NOT_FOUND if asked is not None else "相談（編集なし）  "+str(obj["answer"])
     command = obj.get("edit","")
     if not re.fullmatch(r"(?:(?:明るさ|音量|彩度|コントラスト)[+-]?\d+%|ノイズ軽減|モノクロ|セピア|\d+(?:\.\d+)?倍|字幕「[^」]+」)",command):
         raise ValueError
     movie,target = edit_movie(original,row,command)
+    if asked is not None and not chat_guide.trusted(asked,command,original.clips[row],movie.clips[target]):
+        return NOT_FOUND
     if movie==original:
         return "提案された設定はすでに適用されています。"
     studio.proposal = original,row,movie,target
@@ -323,6 +359,8 @@ def propose(studio,original,row,answer):
 
 
 UNREAD_EDIT = "この指示は読み取れませんでした。例：冒頭1秒カット、少し明るく、字幕「こんにちは」、書き出し"
+# 読めないだけで、できないとは限らない。できることを「できない」と伝えないように書く
+NOT_FOUND = UNREAD_EDIT+"\n何も変更していません。チャットで読めない直しも、画面のボタンやタブでできることがあります。"
 
 
 NO_HISTORY = "対象の履歴がありません。"
@@ -354,7 +392,7 @@ def unreadable(s, raw):
         if str(exc) == PICK_MUSIC:
             return False  # 開いた編集画面で選ぶ物の案内なので、開く
         if str(exc).startswith("変更できませんでした"):
-            return True
+            return not told_edit(s,raw)
         raise
 
 
@@ -450,6 +488,8 @@ def studio_command(s, raw):
     # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
     from .chat_commands import halves_apart, halves_notice, Halves
     halves = Halves()
+    if part := chat_guide.part_notice(raw):
+        raise ValueError(part)
     if halves_apart(t):
         raise ValueError(halves_notice(s.movie,s.timeline.currentColumn(),t,halves))
     # 打ち消しの頼み（暗くするな、上げないで、明るくするのはやめて）は、逆に掛けず、何も変えない。
@@ -476,6 +516,12 @@ def studio_command(s, raw):
             raise ValueError(kept) from None
         if not str(exc).startswith("変更できませんでした") or not hasattr(s,"chat_panel"):
             raise
+        # モデルの要らない読み取りを先に行う。AI の準備がまだの PC でも使えて、取得も待ち時間も要らない
+        if s.chat_panel.session.process.state()==QProcess.NotRunning:
+            if told := told_edit(s,raw):
+                return propose(s,s.movie,s.timeline.currentColumn(),json.dumps(dict(edit=told)))
+            if known := chat_guide.answer(raw,chat_guide.STUDIO):
+                return "相談（編集なし）  "+known
         # 相談用のモデルは大きいので、断りなく取りに行かない
         if s.chat_panel.offer_reading(raw):
             return ""
@@ -551,14 +597,24 @@ def story_command(s, raw):
     if t in ("試写","再生") and getattr(s,"last_idle",None):
         s.play_video(s.last_idle)
         return "待機候補を再生しました。"
-    if t.startswith(("待機","表情")) and not getattr(s,"last_idle",None):
+    scene = re.search("場面|字幕|台詞|カット",t)
+    script = t in ("脚本を作る","絵コンテを作る")
+    if (t.startswith(("待機","表情")) or s.only_idle and not scene and not script) and not getattr(s,"last_idle",None):
         s.brief.setPlainText(raw)
         s.portrait(from_chat=True)
-        return s.status.text()
-    if getattr(s,"last_idle",None) and not re.search("場面|字幕|台詞|カット",t):
+        return s.status.plain()
+    if getattr(s,"last_idle",None) and not scene:
         path = Path(s.last_idle)
         ref = s.reference
-        plan = MotionPlan.load(path.with_suffix(".motion.json"),sha256(Path(ref).read_bytes()).hexdigest())
+        try:
+            digest = sha256(Path(ref).read_bytes()).hexdigest()
+        except OSError:
+            why = f"この動画の資料絵を開けないため、別案を作れません: {ref}\n"
+            if s.only_idle and s.isVisible():
+                s.brief.setPlainText(raw)  # 選び直したあと、この頼みのまま続ける
+                raise ValueError(why+"「資料絵を選ぶ」で元の絵を選び直すと、続きを作れます。") from None
+            raise ValueError(why+f"「{s.picture_button()}」で元の絵を選び直してから、もう一度送信してください。") from None
+        plan = MotionPlan.load(path.with_suffix(".motion.json"),digest)
         if t in ("設定","今の設定"):
             return describe(plan)
         plan = acting(plan,t)
@@ -568,15 +624,17 @@ def story_command(s, raw):
                 break
         label = describe(plan)
         def make():
+            s.again = "同じ文をもう一度送ると、作り直せます。前の動画は、そのまま残っています。"
             s.run(lambda job:plan.render(ref,output,job.check,job.message.emit),
                   lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref)))
             return "別案を生成中  "+label
         if s.setup_offered(lambda:s.tell_chat(make()),from_chat=True):
-            return s.status.text()
+            return s.status.plain()
         return make()
-    if t in ("脚本を作る","絵コンテを作る"):
+    if script:
+        s.show_story()
         s.plan()
-        return s.status.text()
+        return s.status.plain()
     shots = list(s.snapshot().shots)
     if t.startswith("場面追加"):
         shots.append(Shot(raw.split("場面追加",1)[1].strip(" ：:")))
@@ -584,6 +642,8 @@ def story_command(s, raw):
     else:
         row = int(match(r"(\d+)(?:番|場面|カット)",t) or s.table.currentRow()+1)-1
         if not 0 <= row < len(shots):
+            if not shots:
+                raise ValueError("場面がまだありません。「場面追加 海辺を歩く」のように送信すると、場面を作れます。")
             raise ValueError("場面を選択するか「場面追加 海辺を歩く」と送信してください。")
         shot = shots[row]
         changes = {}
@@ -606,4 +666,10 @@ def story_command(s, raw):
         raise ValueError("場面の内容を入力してください。上限は30場面です。")
     s.set_rows(tuple(shots),row,refresh=False)
     s.set_output(None)
-    return f"{row+1}場面目を更新しました。"
+    done = f"{row+1}場面目を更新しました。"
+    if "「チャット」を押して" in s.status.text():  # もう開いているので、前の案内を残さない
+        s.status.setText(done)
+    if s.only_idle:
+        s.show_story()
+        s.status.setText(done+"続けて送るときは「チャット」を押してください。")
+    return done

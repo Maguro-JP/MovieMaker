@@ -4,14 +4,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from hashlib import sha256
+from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QProcess, QSettings
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
+from PySide6.QtCore import QPointF, QProcess, QRect, QSettings, Qt, QTimer
+from PySide6.QtGui import QPixmap
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
 
 APP = QApplication.instance() or QApplication(["mm"])
 
@@ -19,8 +23,10 @@ from moviemaker import ai_movie, chat, first_setup, getting_started, video_prefl
 from moviemaker import wan21_model_store  # noqa: E402
 from moviemaker.desktop import Editor  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
+from moviemaker.motion_plan import MotionPlan  # noqa: E402
 from moviemaker.story import ENGINES, Shot  # noqa: E402
 from moviemaker.story_view import StoryView  # noqa: E402
+from moviemaker.studio import Studio  # noqa: E402
 
 TEXT = "夕暮れの海岸に白い波が打ち寄せる 4秒"
 DRAWING = "文章から動画 / AI 作画"
@@ -516,6 +522,349 @@ class StoryChatIdleTest(Case):
         self.offer.call_args.args[2](getting_started.SETUP_LATER)
         self.assertEqual(editor.conversation.entries[-1]["content"], view.status.text())
         self.assertIn("作成していません", view.status.text())
+
+
+class IdleWindowTest(Case):
+    """立ち絵の待機は、短編の欄やチャットの窓を重ねずに、1 つの窓で進める。"""
+
+    def setUp(self):
+        super().setUp()
+        self.pc()
+        self.window = self.editor()
+        self.art = self.root / "立ち絵.png"
+        picture = QPixmap(600, 900)
+        picture.fill(Qt.GlobalColor.white)
+        picture.save(str(self.art))
+        self.question = self.pin(patch.object(QMessageBox, "question"))
+        self.addCleanup(lambda: [w.close() for w in APP.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible()])
+
+    def idle_movie(self):
+        movie = self.root / "待機.mp4"
+        movie.write_bytes(b"")
+        MotionPlan(sha256(self.art.read_bytes()).hexdigest(), (230, 250, 370, 250), 0, False, 4).save(
+            movie.with_suffix(".motion.json"))
+        self.window.last_video, self.window.last_illustration = str(movie), str(self.art)
+        self.choose(self.window, "portrait")
+        return movie
+
+    def test_a_change_to_an_idle_movie_opens_one_window(self):
+        self.idle_movie()
+        seen = []
+        left = [w for w in APP.topLevelWidgets() if w.isVisible()]  # 同じプロセスで先に動いた試験が残した窓は数えない
+
+        def shown(dialog):
+            dialog.show()
+            APP.processEvents()
+            seen.append(([w for w in APP.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible() and w not in left],
+                         dialog.form.isVisible(), dialog.isAncestorOf(dialog.chat_panel), dialog.chat_panel.isVisible()))
+            self.assertIs(seen[0][0][0], dialog)
+            dialog.reject()
+            self.assertFalse(dialog.isVisible())
+        with patch.object(StoryView, "run") as run, patch.object(StoryView, "exec", shown):
+            self.send(self.window, "もっと左を見て")
+        run.assert_called_once()
+        self.assertEqual((len(seen), len(seen[0][0]), *seen[0][1:]), (1, 1, False, True, True))
+        self.question.assert_not_called()  # 短編を作っていないのに、脚本を保存するかを聞かない
+
+    def test_a_lost_picture_is_told_without_opening_a_window(self):
+        self.idle_movie()
+        self.window.last_illustration = str(self.root / "移した絵.png")
+        with patch.object(StoryView, "exec") as shown:
+            told = self.send(self.window, "もっと左を見て")
+        shown.assert_not_called()
+        self.assertIn("資料絵を開けない", told)
+        self.assertIn(f"「{self.window.art_button.text()}」", told)  # 案内の名前は、いま見えているボタンの名前と同じにする
+        self.assertNotIn("Errno", told)
+
+    def idle_view(self, reference="", movie=None):
+        view = StoryView(self.window)
+        self.addCleanup(view.deleteLater)
+        view.set_reference(str(reference))
+        view.only_idle, view.last_idle = True, movie
+        view.show()
+        view.open_chat()
+        return view
+
+    def buttons(self, view):
+        return {b.text(): b for b in view.findChildren(QPushButton) if b.isVisible() and b.isEnabled()}
+
+    def test_a_scene_asked_in_the_idle_window_is_shown_and_kept(self):
+        view = self.idle_view(self.art, self.idle_movie())
+        view.chat_panel.submit("字幕「おはよう」を入れて")
+        told = self.window.conversation.entries[-1]["content"]
+        self.assertIn("場面追加", told)
+        self.assertNotIn("場面を選択", told)  # この窓には、選ぶ表が無い
+        view.chat_panel.submit("場面追加 朝のあいさつ")
+        self.assertTrue(view.isVisible() and view.table.isVisible())
+        APP.processEvents()
+        self.assertFalse(view.chat_window.isVisible())  # 場面の表に、チャットの窓を重ねない
+        self.assertEqual([shot.action for shot in view.snapshot().shots], ["朝のあいさつ"])
+        self.assertIn("1場面目", view.status.text())
+        self.assertNotIn("資料絵を選ぶ", [n for n, b in self.buttons(view).items() if b is view.pick_button])
+        self.question.return_value = QMessageBox.StandardButton.Cancel
+        view.reject()
+        self.question.assert_called_once()
+        self.assertTrue(view.isVisible())
+        self.question.return_value = QMessageBox.StandardButton.Discard
+        view.reject()
+
+    def test_a_scene_can_be_asked_before_the_first_idle_movie(self):
+        view = self.idle_view(self.art)
+        with patch.object(view, "portrait") as portrait:
+            view.chat_panel.submit("場面追加 海辺を歩く")
+            portrait.assert_not_called()
+        self.assertTrue(view.table.isVisible())
+        self.question.return_value = QMessageBox.StandardButton.Discard
+        view.reject()
+
+    def test_a_scene_asked_before_the_window_opens_starts_with_the_story(self):
+        movie = self.idle_movie()
+        view = StoryView(self.window)
+        self.addCleanup(view.deleteLater)
+        view.set_reference(str(self.art))
+        view.only_idle, view.last_idle = True, movie
+        chat.story_command(view, "場面追加 左を見る")
+        view.show()
+        self.assertTrue(view.table.isVisible())
+        self.question.return_value = QMessageBox.StandardButton.Discard
+        view.reject()
+
+    def test_a_picture_that_cannot_be_read_can_be_replaced_on_the_spot(self):
+        broken = self.root / "壊れた絵.png"
+        broken.write_bytes(b"x")
+        for lost in (self.root / "移した絵.png", broken):
+            with self.subTest(lost.name):
+                view = self.idle_view(lost)
+                view.brief.setPlainText("微笑む")
+                view.portrait()
+                self.assertTrue(view.isVisible())
+                self.assertIn("「資料絵を選ぶ」", view.status.text())
+                asked = []
+                with patch("moviemaker.story_view.QFileDialog.getOpenFileName", return_value=(str(self.art), "")), \
+                        patch.object(QDialog, "exec", lambda dialog: asked.append(dialog.windowTitle()) or 0):
+                    self.buttons(view)["資料絵を選ぶ"].click()
+                self.assertEqual(view.reference, str(self.art))
+                self.assertEqual(len(asked), 1)  # 送り直さなくても、目の位置を決める窓へ進む
+
+    def test_a_picture_lost_while_the_idle_window_is_open_names_its_own_button(self):
+        view = self.idle_view(self.root / "移した絵.png", self.idle_movie())
+        view.chat_panel.submit("右を見て")
+        self.assertIn("「資料絵を選ぶ」", self.window.conversation.entries[-1]["content"])
+        self.assertIn("資料絵を選ぶ", self.buttons(view))
+        with patch("moviemaker.story_view.QFileDialog.getOpenFileName", return_value=("", "")), \
+                patch.object(view, "portrait") as portrait:
+            view.pick_button.click()  # 選ばずに閉じたら、何も始めない
+        portrait.assert_not_called()
+        self.assertTrue(view.isVisible())
+        view.reject()
+
+    def test_a_made_movie_is_kept_when_another_picture_is_given_up(self):
+        view = self.idle_view(self.art)
+        movie = self.root / "作った.mp4"
+        with patch("moviemaker.story_view.Playback") as playback:
+            playback.return_value.review.return_value = 3
+            view.review_idle(movie, "右を見る", 4, QPixmap())
+        view.set_reference(str(self.root / "ほかの絵.png"))
+        view.reject()
+        self.assertEqual((view.last_idle, view.reference), (movie, str(self.art)))
+
+    def test_giving_up_the_picture_closes_the_window(self):
+        late = []
+        timer = QTimer(singleShot=True, interval=5000)
+        timer.timeout.connect(lambda: [late.append(w) or w.reject() for w in APP.topLevelWidgets()
+                                       if isinstance(w, StoryView) and w.isVisible()])
+        timer.start()
+        with patch.object(StoryView, "choose_reference"):
+            self.window.open_idle()
+        timer.stop()
+        self.assertEqual(late, [])
+        self.question.assert_not_called()
+        self.assertIn("作っていません", self.window.statusBar().currentMessage())
+
+    def test_declining_the_setup_closes_the_window_and_is_told_in_the_chat(self):
+        self.needs.return_value = True
+        view = StoryView(self.window)
+        self.addCleanup(view.deleteLater)
+        view.only_idle = True
+        view.show()
+        view.portrait()
+        self.offer.call_args.args[2](getting_started.SETUP_LATER)
+        self.assertFalse(view.isVisible())
+        self.assertIn("作成していません", self.window.conversation.entries[-1]["content"])
+
+    def test_a_movie_added_to_the_scenes_brings_the_story_back(self):
+        view = StoryView(self.window)
+        self.addCleanup(view.deleteLater)
+        view.only_idle = True
+        view.show()
+        self.assertFalse(view.form.isVisible())
+        with patch("moviemaker.story_view.Playback") as playback, patch.object(view, "refresh_boards"):
+            playback.return_value.review.return_value = 1
+            view.review_idle(self.root / "待機.mp4", "右を見る", 4, QPixmap())
+        self.assertTrue(view.form.isVisible())
+        self.assertEqual(len(view.snapshot().shots), 1)
+        view.open_chat()
+        self.assertTrue(view.chat_window.isWindow() and view.chat_window.isVisible())
+        self.assertTrue(view.geometry().contains(view.chat_window.geometry()))  # 画面の端ではなく、短編の画面の上に出る
+        QTest.keyClick(view.chat_window, Qt.Key.Key_Escape)
+        self.assertFalse(view.chat_window.isVisible())
+        self.question.return_value = QMessageBox.StandardButton.Discard
+        view.reject()
+        self.question.assert_called_once()  # 足した場面は、確かめずに捨てない
+
+    def test_the_status_follows_the_last_scene_asked(self):
+        view = StoryView(self.window)
+        self.addCleanup(view.deleteLater)
+        view.only_idle = True
+        view.show()
+        chat.story_command(view, "場面追加 朝のあいさつ")
+        self.assertIn("「チャット」を押して", view.status.text())
+        chat.story_command(view, "場面追加 夜")
+        self.assertIn("2場面目を更新しました。", view.status.text())
+        self.assertNotIn("「チャット」を押して", view.status.text())
+
+    def test_the_eyes_are_kept_for_the_next_try(self):
+        view = StoryView(self.window)
+        self.addCleanup(view.deleteLater)
+        view.set_reference(str(self.art))
+        view.eyes = sha256(self.art.read_bytes()).hexdigest(), [QPointF(270, 200), QPointF(330, 200)]
+        seen = []
+
+        def asked(dialog):
+            seen.append(next(b for b in dialog.findChildren(QPushButton) if "候補を作成" in b.text()).isEnabled())
+            return 0
+        with patch.object(QDialog, "exec", asked):
+            view.portrait()
+            view.eyes = "ほかの絵", view.eyes[1]
+            view.portrait()
+        self.assertEqual(seen, [True, False])
+
+
+class SmallScreenTest(Case):
+    """1366 × 768 の画面から、タスクバーを除いた広さ。"""
+
+    def setUp(self):
+        super().setUp()
+        self.pc()
+        self.view = StoryView(self.editor())
+        self.addCleanup(self.view.deleteLater)
+        self.pin(patch.object(getting_started, "available_area", return_value=QRect(0, 0, 1366, 720)))
+        self.limit = 720 - getting_started.FRAME_HEIGHT
+
+    def test_the_story_window_fits(self):
+        self.view.show()
+        APP.processEvents()
+        self.assertLessEqual(self.view.height(), self.limit)
+        for part in (self.view.export_button, self.view.status):
+            self.assertTrue(self.view.rect().contains(QRect(part.mapTo(self.view, part.rect().topLeft()), part.size())))
+        self.view.close()
+
+    def test_the_idle_settings_fit(self):
+        art = self.root / "立ち絵.png"
+        picture = QPixmap(600, 900)
+        picture.fill(Qt.GlobalColor.white)
+        picture.save(str(art))
+        self.view.set_reference(str(art))
+        heights = []
+        getting_started.available_area.return_value = QRect(0, 0, 1366, 2000)
+        with patch.object(QDialog, "exec", lambda dialog: heights.append(dialog.sizeHint().height()) or 0):
+            self.view.portrait()
+            # 文字の高さは PC ごとに違うので、絵を縮めずに要る高さから 60 だけ足りない画面にする
+            getting_started.available_area.return_value = QRect(0, 0, 1366, heights[0] + getting_started.FRAME_HEIGHT - 60)
+            self.view.portrait()
+        self.assertLessEqual(heights[1], heights[0] - 60)
+
+
+    def test_the_editing_window_fits(self):
+        editor = self.editor()
+        small = Studio(editor._settings, editor)
+        self.addCleanup(small.deleteLater)
+        # 文字の高さは PC ごとに違う。部品が要る高さより低くはならないので、入る広さの画面で比べる
+        small.show()
+        APP.processEvents()
+        self.assertLessEqual(small.height(), max(self.limit, small.minimumHeight()))
+        small.close()
+        getting_started.available_area.return_value = QRect(0, 0, 1920, 1040)
+        large = Studio(editor._settings, editor)
+        self.addCleanup(large.deleteLater)
+        self.assertEqual((large.width(), large.height()), (1130, 770))
+
+
+class StoryRetryTest(Case):
+    """短編を止めたあとと失敗したあとに、次にすることと、できた動画の場所が分かる。"""
+
+    def setUp(self):
+        super().setUp()
+        self.pc()
+        self.view = StoryView(self.editor())
+        self.addCleanup(self.view.deleteLater)
+        self.view.brief.setPlainText("雨の駅で猫と出会う")
+        self.view.set_rows((Shot("猫が歩く"), Shot("猫が座る")), refresh=False)
+        self.view.path = self.root / "短編.story.json"
+        self.pin(patch.object(self.view, "save", return_value=True))
+
+    def finished(self):
+        while self.view.job:
+            APP.processEvents()
+        return self.view.status.text()
+
+    def test_a_failure_names_the_scene_and_the_next_step(self):
+        def fails(story, folder, check, progress, *_):
+            progress("場面 2 / 2")
+            raise RuntimeError("GPU のメモリーが足りません。")
+        with patch("moviemaker.story_view.produce", fails):
+            self.view.start_render()
+            told = self.finished()
+        for part in ("場面 2 / 2 で止まりました", "GPU のメモリーが足りません。", "「全場面を書き出す」で、続きから"):
+            self.assertIn(part, told)
+
+    def test_a_stop_tells_the_button_that_starts_again(self):
+        def stopped(*_args, **_options):
+            raise InterruptedError("作成を中止しました。")
+        with patch("moviemaker.story_view.produce", stopped), patch("moviemaker.story_view.write_plan", stopped):
+            self.view.start_render()
+            self.assertIn("「全場面を書き出す」", self.finished())
+            self.view.start_render(True)
+            self.assertIn("「この場面を生成」", self.finished())
+            self.view.set_rows((), refresh=False)
+            self.view.plan()
+            told = self.finished()
+        self.assertIn("「AI で脚本を作成」", told)
+        self.assertNotIn("場面", told)  # 場面はまだ 1 つも無い
+
+    def test_the_folder_of_the_finished_movie_opens(self):
+        folder = self.root / "A & B #1"
+        folder.mkdir()
+        movie = folder / "作品-01.mp4"
+        with patch("moviemaker.story_view.produce", return_value=movie), \
+                patch("moviemaker.story_view.QDesktopServices.openUrl") as opened:
+            self.view.start_render()
+            told = self.finished()
+            self.view.status.linkActivated.emit(unescape(told.split('href="')[1].split('"')[0]))
+        self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), folder)
+        self.view.table.item(0, 2).setText("行こう")  # 変えて、戻す
+        self.assertNotIn("href", self.view.status.text())
+        self.view.table.item(0, 2).setText("")
+        self.assertEqual((self.view.status.text(), self.view.status.textFormat()), (told, Qt.TextFormat.RichText))
+        self.view.refresh_boards(self.view.status.text())
+        self.finished()
+        self.view.status.setText(self.view.status.text())  # 同じ文を残し直しても、リンクのままにする
+        self.assertEqual(self.view.status.textFormat(), Qt.TextFormat.RichText)
+        self.view.status.setText("<b>名前.mp4")  # ほかの知らせの記号は、書式にしない
+        self.assertEqual(self.view.status.textFormat(), Qt.TextFormat.PlainText)
+
+    def test_the_reply_after_the_export_has_no_markup(self):
+        folder = self.root / "作品 #1 & 日本語"
+        folder.mkdir()
+        movie = folder / "作品-01.mp4"
+        with patch("moviemaker.story_view.produce", return_value=movie):
+            self.view.start_render()
+            self.finished()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+            told = chat.story_command(self.view, "脚本を作る")
+        self.assertIn(str(movie), told)
+        for mark in ("<a", "href", "&amp;", "保存先を開く"):
+            self.assertNotIn(mark, told)
 
 
 class MissingPythonTest(Case):

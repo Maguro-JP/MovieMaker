@@ -1,11 +1,12 @@
 """依頼文から脚本、絵コンテ、音声、編集可能な短編まで。"""
 from dataclasses import replace
+from html import escape
 from pathlib import Path
 import re
 import subprocess
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
     QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
@@ -45,6 +46,7 @@ OTHER_ENGINE = f"「生成モデル」を「{ENGINES['turbo']}」か「{ENGINES[
 # 資料絵から 1 場面を作る操作で、GPU の無い PC でも選べる物
 OTHER_SINGLE = f"「生成モデル」を「{ENGINES['vace_cpu']}」に替えると、この PC でも試せます（時間がかかります）。"
 MAKE_MOVIE = "続けて動画を作ります（保存先がまだのときは、先に聞きます）。"
+IDLE_AGAIN = "動かしたい内容をもう一度送ると、作り直せます。"
 STALE = "書き出したあとの変更は、まだ動画に入っていません。「全場面を書き出す」で、変えた内容の動画を作れます。"
 
 
@@ -56,10 +58,11 @@ class ProductionJob(QThread):
         super().__init__(parent)
         self.task = task
         self.result = self.error = None
+        self.stopped = False  # 失敗ではなく、利用者が止めたか
 
     def check(self):
         if self.isInterruptionRequested():
-            raise InterruptedError("制作を中止しました。完成した場面は再利用できます。")
+            raise InterruptedError("作成を中止しました。")
 
     def board(self, index, path):
         self.check()
@@ -74,12 +77,44 @@ class ProductionJob(QThread):
         try:
             self.result = self.task(self)
         except Exception as exc:
-            self.error = str(exc) or type(exc).__name__
+            self.error, self.stopped = str(exc) or type(exc).__name__, isinstance(exc, InterruptedError)
+
+
+class Status(QLabel):
+    """状況の欄。ふつうの文は、記号を含んでいてもそのまま出し、保存先を開けるリンクは show_linked で渡した文だけに付ける。"""
+
+    def __init__(self, text):
+        super().__init__()
+        self.setWordWrap(True)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.linkActivated.connect(lambda link: QDesktopServices.openUrl(QUrl(link)))
+        self.linked = self.linked_plain = ""  # 最後に show_linked で出した文と、その書式の無い文
+        self.setText(text)
+
+    def setText(self, text):
+        # 今の文を残し直すときに、リンクの記号をそのまま見せない
+        rich = bool(text) and text == self.linked
+        self.setTextFormat(Qt.TextFormat.RichText if rich else Qt.TextFormat.PlainText)
+        super().setText(text)
+
+    def show_linked(self, text, plain):
+        self.linked, self.linked_plain = text, plain
+        self.setText(text)
+
+    def plain(self):
+        """チャットの返事に使う、書式の無い文。"""
+        return self.linked_plain if self.textFormat() == Qt.TextFormat.RichText else self.text()
 
 
 class StoryView(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
+        self.only_idle = False  # 立ち絵の待機のために開いたか（表示する前に決める）。短編の欄は出さない
+        self.placed = False  # 大きさを、画面に合わせて決めたか
+        self.last_idle = None  # 最後に作ったか、別案のもとにする待機の動画
+        self.made_idle = None  # この窓で最後に作った待機の動画と、その資料絵
+        self.again = ""  # 次の処理を止めたときと失敗したときに添える、やり直し方の文
+        self.eyes = None  # 最後に指定した両目の位置と、その資料絵の印
         self.setWindowTitle("短編をつくる  |  MovieMaker")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
         self.resize(1160, 790)
@@ -267,10 +302,10 @@ class StoryView(QDialog):
         self.export_button = btn(export, "全場面を書き出す", self.start_render)
         footer = QHBoxLayout()
         root.addLayout(footer)
-        self.status = QLabel(f"AI 脚本の初回は約 {format_size(chat_worker.DEFAULT_BYTES)} を取得します。手動で場面を追加することもできます。")
-        self.status.setWordWrap(True)
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status = Status(f"AI 脚本の初回は約 {format_size(chat_worker.DEFAULT_BYTES)} を取得します。手動で場面を追加することもできます。")
         footer.addWidget(self.status, 1)
+        self.pick_button = btn(footer, "資料絵を選ぶ", self.pick_picture)  # 立ち絵の待機だけの窓で使う
+        self.pick_button.hide()
         self.bar = QProgressBar()
         self.bar.setAccessibleName("作成の進み具合")
         self.bar.setTextVisible(False)
@@ -301,6 +336,70 @@ class StoryView(QDialog):
         self.refresh_steps()
         self.brief.setFocus()  # 開いたら、すぐに依頼を書き始められるようにする
 
+    def showEvent(self, event):
+        if not self.placed and not event.spontaneous():
+            self.placed = True
+            if self.only_idle:
+                self.show_idle()
+            # 画面より大きいと、次に押すボタン、進み具合、「中止」が画面の外に出る
+            from .getting_started import FRAME_HEIGHT, available_area
+            area = available_area(self)
+            self.resize(min(self.width(), area.width()), min(self.height(), area.height() - FRAME_HEIGHT))
+        super().showEvent(event)
+
+    def show_idle(self):
+        """立ち絵の待機だけの窓にする。使わない短編の欄を隠し、チャットは別の窓にせず、ここに置く。"""
+        self.setWindowTitle("立ち絵の待機  |  MovieMaker")
+        self.form.hide()
+        self.pick_button.show()
+        if not self.job:
+            self.status.setText("")
+        self.open_chat()
+        self.layout().activate()  # 隠した欄の幅が、窓のいちばん小さい幅に残らないようにする
+        self.resize(560, 600)
+
+    def show_story(self):
+        """場面を使い始めたので、短編の画面に戻す。チャットは、ここからは「チャット」で開く窓になる。"""
+        if not self.only_idle:
+            return
+        self.only_idle = False
+        if not self.placed:  # まだ出していない。出すときに、短編の画面の大きさになる
+            return
+        self.pick_button.hide()
+        self.setWindowTitle("短編をつくる  |  MovieMaker")
+        from .chat import window
+        self.chat_window = window(self, self.chat_panel)
+        self.form.show()
+        from .getting_started import FRAME_HEIGHT, available_area
+        area = available_area(self)
+        self.setGeometry(max(area.left(), area.center().x() - 580), area.top() + FRAME_HEIGHT,
+                         min(1160, area.width()), min(790, area.height() - FRAME_HEIGHT))
+
+    def leave_idle(self):
+        """立ち絵の待機だけの窓で、することが無くなったら閉じる。空の窓を残さず、頼んだ画面に戻す。"""
+        if self.only_idle and not self.job:
+            self.done(0)
+
+    def done(self, result):
+        if self.made_idle and not self.last_idle:
+            # 作ったあとに別の絵を選んで、作らずに閉じた。作った動画まで無かったことにしない
+            self.last_idle, self.reference = self.made_idle
+        super().done(result)
+
+    def pick_picture(self):
+        """立ち絵の待機だけの窓で資料絵を選び直し、そのまま目の位置を決める窓へ進む。"""
+        if self.choose_reference():
+            self.status.setText("")
+            self.portrait()
+
+    def picture_button(self):
+        """資料絵を選び直すボタンの名前。この窓をまだ出していないときは、頼んだ画面のボタンを案内する。"""
+        front = getattr(self.parent(), "art_button", None)
+        return front.text() if front is not None and not self.isVisible() else "資料絵を選ぶ"
+
+    def picture_error(self, text):
+        self.status.setText(text+("\n「資料絵を選ぶ」で別の絵を選ぶと、続きを作れます。" if self.only_idle else ""))
+
     def start_tool(self, name):
         getattr(self, name)()
 
@@ -328,7 +427,10 @@ class StoryView(QDialog):
                 button.style().unpolish(button)  # 名前で決まる色を、付け直した名前で選び直す
                 button.style().polish(button)
         if self.done_text and self.status.text() == (STALE if current else self.done_text):
-            self.status.setText(self.done_text if current else STALE)
+            if current:
+                self.status.setText(self.done_text)
+            else:
+                self.status.setText(STALE)
 
     def tell_chat(self, text):
         """制作チャットに返事を足す（チャットを開いていないときは、親の画面と共通の会話に足す）。"""
@@ -372,8 +474,9 @@ class StoryView(QDialog):
             elif text == getting_started.MODELS_LATER:
                 text += gpu
             self.status.setText(text)
-            if from_chat:
+            if from_chat or self.only_idle:
                 self.tell_chat(text)
+            self.leave_idle()
         self.status.setText(SETUP_ASKED if plan.setup else MODELS_ASKED)
         self._setup_offer = getting_started.offer_setup(self, proceed, declined, gpu=bool(gpu), plan=plan,
                                                         after=after or "続けて、頼んだ作業へ進みます。")
@@ -446,7 +549,13 @@ class StoryView(QDialog):
         from .chat import popup,story_command
         popup(self,lambda raw:story_command(self,raw),
               lambda:"待機の別案  ｜  例：風だけ弱く、視線は右へ" if getattr(self,"last_idle",None)
-              else "絵コンテ  ｜  例：2場面目の台詞を「行こう」に")
+              else "立ち絵の待機  ｜  例：微笑んで右を見る" if self.only_idle
+              else "絵コンテ  ｜  例：2場面目の台詞を「行こう」に",
+              place=self.place_chat if self.only_idle else None,screen="story")
+
+    def place_chat(self, panel):
+        self.layout().insertWidget(0, panel, 1)
+        return panel
 
     def set_reference(self, path):
         self.last_idle = None
@@ -476,17 +585,19 @@ class StoryView(QDialog):
         if not self.reference:
             self.choose_reference()
         if not self.reference:
+            if not self.status.text():  # 選んだ絵を読めなかった理由が出ているときは、読めるように残す
+                self.leave_idle()
             return
         reference = self.reference
         try:
             digest = sha256(Path(reference).read_bytes()).hexdigest()
         except OSError:
-            self.status.setText("資料絵を開けません。")
+            self.picture_error("資料絵を開けません。")
             return
         try:
             src = QPixmap.fromImage(load_reference(reference, "資料絵を読み込めません。"))
         except ValueError as error:
-            self.status.setText(str(error))
+            self.picture_error(str(error))
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("表情・待機  ｜  THA3")
@@ -618,6 +729,15 @@ class StoryView(QDialog):
         ok.setEnabled(False)
         ok.clicked.connect(dialog.accept)
         form.addWidget(ok)
+        # 低い画面では、絵を小さくして、下の「候補を作成」まで画面に入れる
+        from .getting_started import FRAME_HEIGHT, available_area
+        for widget in dialog.findChildren(QWidget):
+            widget.ensurePolished()
+        over = dialog.sizeHint().height() + FRAME_HEIGHT - available_area(self).height()
+        if over > 0:
+            original = original.scaled(original.width(),max(160,original.height()-over),Qt.KeepAspectRatio,Qt.SmoothTransformation)
+            guide.setFixedSize(original.size())
+            guide.setPixmap(original)
         if not previous and self.brief.toPlainText().strip():
             from .chat_commands import acting
             from .chat import normalized
@@ -640,8 +760,17 @@ class StoryView(QDialog):
             except (ValueError,OSError) as exc:
                 self.status.setText(str(exc))
                 return
+        elif self.eyes and self.eyes[0] == digest:
+            # 止めたあとや失敗したあとに、同じ絵の目をもう一度押させない
+            points[:] = [QPointF(point.x()*original.width()/src.width(), point.y()*original.height()/src.height())
+                         for point in self.eyes[1]]
+            guide.redraw()
         if not dialog.exec():
+            if not self.last_idle and not self.eyes:
+                self.leave_idle()
             return
+        self.eyes = digest, [QPointF(point.x()*src.width()/original.width(), point.y()*src.height()/original.height())
+                             for point in points]
         eyes = []
         for point in points:
             eyes.extend([round(point.x()*src.width()/original.width()),
@@ -668,6 +797,8 @@ class StoryView(QDialog):
         path, _ = QFileDialog.getSaveFileName(self,"候補を保存",suggested,"MP4 (*.mp4)",
                                               options=QFileDialog.Option.DontConfirmOverwrite)
         if not path:
+            if self.only_idle:
+                self.status.setText("保存先を選ばなかったので、作成していません。"+IDLE_AGAIN)
             return
         try:
             output = selected_mp4(path)
@@ -678,6 +809,7 @@ class StoryView(QDialog):
             action += "・うなずく"
         if plan.breeze:
             action += f"・風 {plan.breeze}%"
+        self.again = IDLE_AGAIN if self.only_idle else ""
         self.run(lambda job: plan.render(reference,output,job.check,job.message.emit),
                  lambda path: self.review_idle(path,action,length,src))
 
@@ -687,9 +819,13 @@ class StoryView(QDialog):
         result = preview.review(can_add=len(self.sources)<30)
         preview.deleteLater()
         self.last_idle = Path(path)
+        self.made_idle = self.last_idle, self.reference
         if hasattr(self.parent(),"conversation"):
-            self.parent().conversation.post("待機候補  "+Path(path).name+"  "+action)
-        if result == 3:
+            self.parent().conversation.post("待機候補  "+Path(path).name+"  "+action+(
+                f"\n保存先: {path}" if self.only_idle else ""))
+        if result == 0:
+            self.leave_idle()
+        elif result == 3:
             self.open_chat()
         elif result == 2:
             self.portrait(previous=Path(path))
@@ -697,6 +833,8 @@ class StoryView(QDialog):
             shots = self.snapshot().shots
             self.set_output(None)
             self.set_rows(shots+(Shot(action,seconds=length,source=str(path)),),len(shots))
+            if self.only_idle:
+                self.show_story()
 
     def review_take(self,path,action,length,reference=None):
         if reference is None:
@@ -1027,14 +1165,16 @@ class StoryView(QDialog):
         self.run(render_keys,finish)
 
     def choose_reference(self):
+        """資料絵を選ぶ。使える絵を選んだら True を返す。"""
         path, _ = QFileDialog.getOpenFileName(self, "キャラクターの資料絵", filter="画像 (*.png *.jpg *.jpeg *.webp)")
         if path:
             try:
                 load_reference(path, "資料絵を読み込めません。")
             except ValueError as error:
-                self.status.setText(str(error))
-                return
+                self.picture_error(str(error))
+                return False
             self.set_reference(path)
+        return bool(path)
 
     def wan_idle(self):
         from .wan_idle import IDLE
@@ -1363,17 +1503,19 @@ class StoryView(QDialog):
         from .studio import Studio
         dialog = Studio(self.parent()._settings, self)
         try:
-            dialog.movie = dialog.saved = Movie.load(self.output.with_suffix(".movie.json"))
+            movie, moved = Movie.load_moved(self.output.with_suffix(".movie.json"))
+            dialog.movie = dialog.saved = movie
         except (ValueError, TypeError, KeyError, OSError) as exc:
             self.status.setText(str(exc))
             dialog.deleteLater()
             return
         dialog.refresh(0)
+        dialog.tell_moved(moved)
         dialog.exec()
         dialog.deleteLater()
 
     def may_replace(self):
-        if self.saved == self.snapshot():
+        if self.only_idle and not self.sources or self.saved == self.snapshot():
             return True
         b = QMessageBox.StandardButton
         answer = QMessageBox.question(self, "脚本の変更", "現在の脚本を保存しますか？",
@@ -1519,6 +1661,7 @@ class StoryView(QDialog):
                 self.start_render()
             else:
                 self.refresh_boards(self.status.text())
+        self.again = f"「{'依頼から一括制作' if auto else 'AI で脚本を作成'}」で、もう一度始められます。"
         self.run(lambda job: write_plan(brief, seconds, job.check, job.message.emit, engine=engine), finish)
 
     def revise(self):
@@ -1555,6 +1698,7 @@ class StoryView(QDialog):
                 self.refresh_boards(self.status.text())
             else:
                 self.status.setText("修正案を使わず、元のままにしました。")
+        self.again = "場面は元のままです。「AI に修正依頼」で、もう一度頼めます。"
         self.run(lambda job: write_plan(brief, shot.seconds, job.check, job.message.emit, count=1), finish)
 
     def set_output(self, path, story=None):
@@ -1618,8 +1762,12 @@ class StoryView(QDialog):
             self.set_output(path, story)
             silent = "、".join(map(str, silent_scenes(story, folder)))
             note = f"場面 {silent} の台詞は読み上げられないため、無音です。" if silent else ""
-            self.done_text = f"書き出しました。{note}「完成版を再生」で、顔・衣装・動作をご確認ください。  {path}"
-            self.status.setText(self.done_text)
+            link = escape(QUrl.fromLocalFile(str(path.parent)).toString(QUrl.ComponentFormattingOption.FullyEncoded))
+            told = f"書き出しました。{note}「完成版を再生」で、顔・衣装・動作をご確認ください。  "
+            self.done_text = f'{told}<a href="{link}" style="color:#62e4c4">保存先を開く</a>  {escape(str(path))}'
+            self.status.show_linked(self.done_text, f"{told}{path}")
+        self.again = ("「この場面を生成」で、もう一度作れます。" if single
+                      else "「全場面を書き出す」で、続きから作れます。できた場面は作り直しません。")
         self.run(lambda job: produce(story, folder, job.check, job.message.emit, row, job.board), finish,
                  scenes=0 if single else len(story.shots))
 
@@ -1662,7 +1810,9 @@ class StoryView(QDialog):
         self.status.setText(f"{text}\n{CLOSE_NOTE}" if self.close_asked else text)
 
     def run(self, fn, done, scenes=0):
-        """fn を別のスレッドで動かし、終わったら done(結果) を呼ぶ。scenes は、進み具合の棒に使う場面の数。"""
+        """fn を別のスレッドで動かし、終わったら done(結果) を呼ぶ。scenes は、進み具合の棒に使う場面の数。
+
+        やり直し方を添えたい処理は、呼ぶ前に again を決める。"""
         if self.job:
             return
         self.scene_text, self.close_asked = "", False
@@ -1672,6 +1822,7 @@ class StoryView(QDialog):
         self.bar.show()
         self.status.setText("準備しています…")
         self.form.setEnabled(False)
+        self.pick_button.setEnabled(False)
         self.stop.setEnabled(True)
         self.stop.show()
         self.job = ProductionJob(fn, self)
@@ -1683,12 +1834,17 @@ class StoryView(QDialog):
 
     def finished_job(self):
         job, self.job = self.job, None
+        again, self.again = self.again, ""
         self.form.setEnabled(True)
+        self.pick_button.setEnabled(True)
         self.stop.hide()
         self.bar.hide()
         job.deleteLater()
         if job.error:
-            self.status.setText(job.error)
+            where = f"{self.scene_text} で止まりました。" if self.scene_text and not job.stopped else ""
+            self.status.setText("\n".join(filter(None, (where+job.error, again))))
+            if self.only_idle:
+                self.tell_chat(where+job.error)  # やり直し方は、この窓で送るときだけの物なので、共通の会話には書かない
         else:
             self.on_ready(job.result)
         self.refresh_steps()

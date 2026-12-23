@@ -2,7 +2,6 @@
 from dataclasses import replace
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 
 from PySide6.QtGui import QGuiApplication, QColor
@@ -16,9 +15,9 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe, render, continue_movie, same_motion
+from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
 from .playback import Playback
-from .save_location import existing_folder, remember_video, save_suggestion, selected_mp4
+from .save_location import existing_folder, project_name, remember_video, save_error_message, save_suggestion, selected_mp4
 
 
 # 立ち絵の待機で、前の動画があり資料絵が無いときに、編集画面の「制作チャット」に「生成: 」の文が届いたときの案内。
@@ -164,7 +163,10 @@ class Studio(QDialog):
         self.narrow = False
         self.setWindowTitle("動画編集  |  MovieMaker")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
-        self.resize(1130, 770)
+        # 画面より大きいと、下の書き出すボタンが画面の外に出る
+        from .getting_started import FRAME_HEIGHT, available_area
+        area = available_area(self)
+        self.resize(min(1130, area.width()), min(770, area.height() - FRAME_HEIGHT))
         self.setAcceptDrops(True)
         root = QVBoxLayout(self)
         self.workspace = QWidget()
@@ -486,7 +488,7 @@ class Studio(QDialog):
     def open_chat(self, command="", note=""):
         """Open the chat and run the command that opened this screen. The note is added after its reply."""
         from .chat import popup,studio_context,studio_command
-        popup(self,lambda raw:studio_command(self,raw),lambda:studio_context(self),place=self.place_chat)
+        popup(self,lambda raw:studio_command(self,raw),lambda:studio_context(self),place=self.place_chat,screen="studio")
         self.tabs.setCurrentWidget(self.chat_window)
         self.chat_panel.input.setFocus()
         if command:
@@ -867,7 +869,7 @@ class Studio(QDialog):
 
     def add_paths(self, paths, *, initial=False):
         try:
-            clips = tuple(probe(path) for path in paths)
+            clips, failed = probe_all(paths)
             movie = self.movie
             if clips and not movie.clips and movie==Movie() and not clips[0].still:
                 movie = replace(movie,size=clips[0].source_size or movie.size,
@@ -877,8 +879,22 @@ class Studio(QDialog):
                 self.saved = self.movie
                 self.undo_stack.clear()
                 self.update_labels()
-        except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             QMessageBox.warning(self, "素材を追加できません", str(exc))
+            return
+        if failed:
+            # 同じ理由の物をまとめ、場所を省く。1 件ずつ並べると、低い画面で「OK」が外に出る
+            reasons = {}
+            for path, reason in failed[:8]:
+                name = Path(path).name
+                name = name if len(name) <= 40 else f"{name[:24]}…{name[-12:]}"
+                reasons.setdefault(reason.replace(str(path), "").strip(" :：\n"), []).append(f"「{name}」")
+            lines = ["\n".join([*names, reason]) for reason, names in reasons.items()]
+            if len(failed) > 8:
+                lines.append(f"ほか {len(failed) - 8} 件")
+            if clips:
+                lines.insert(0, f"{len(clips)} 件を追加しました。次の {len(failed)} 件は追加していません。")
+            QMessageBox.warning(self, "追加できない素材があります" if clips else "素材を追加できません", "\n\n".join(lines))
 
     def dragEnterEvent(self, event):
         if not self.job and event.mimeData().hasUrls():
@@ -897,10 +913,13 @@ class Studio(QDialog):
         path, _ = QFileDialog.getSaveFileName(self, "編集の途中を保存", "動画編集.movie.json", "動画編集 (*.json)")
         if not path:
             return False
+        path = project_name(self, path, ".movie.json")
+        if not path:
+            return False
         try:
-            self.movie.save(path if path.lower().endswith(".json") else path + ".movie.json")
+            self.movie.save(path)
         except OSError as exc:
-            QMessageBox.warning(self, "保存できません", str(exc))
+            QMessageBox.warning(self, "保存できません", save_error_message(path, exc))
             return False
         self.saved = self.movie
         self.update_labels()
@@ -923,7 +942,7 @@ class Studio(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, "保存した編集を開く", filter="動画編集 (*.json)")
         if path:
             try:
-                movie = Movie.load(path)
+                movie, moved = Movie.load_moved(path)
             except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
                 QMessageBox.warning(self, "読み込めません", str(exc))
                 return
@@ -936,6 +955,16 @@ class Studio(QDialog):
                 self.play_result.hide()
                 self.open_result.hide()
                 self.refresh(0)
+                self.tell_moved(moved, f"「{Path(path).name}」を開きました。")
+
+    def tell_moved(self, names, otherwise=""):
+        """元の場所に無く、編集と同じフォルダーのファイルに替えた素材を、状況の欄で伝える。無ければ otherwise を出す。"""
+        shown = "、".join(f"「{name}」" for name in names[:5]) + (f" ほか {len(names) - 5} 件" if len(names) > 5 else "")
+        if names:
+            otherwise = (f"元の場所に無い {shown} は、編集と同じフォルダーにある同じ名前のファイルに替えて開きました。"
+                         "中身が違うときは、元の場所に素材を戻してから開き直してください。")
+        if otherwise:
+            self.status.setText(otherwise)
 
     def export(self, preview):
         if self.job or not self.movie.clips:

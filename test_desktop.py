@@ -363,6 +363,23 @@ class TestDesktop(unittest.TestCase):
         self.assertIsNone(self.w.job)
         self.assertEqual(target.read_bytes(), b"already here")
 
+    def test_saving_a_project_asks_before_replacing_the_name_with_the_added_ending(self):
+        # 保存の窓は、打った名前（作品）しか確かめない。拡張子を足した「作品.json」が既にあれば、上書きの前に聞く。
+        kept = self.root / "作品.json"
+        kept.write_text("前の作品", encoding="utf8")
+        buttons = QMessageBox.StandardButton
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(kept.with_suffix("")), "")), \
+                patch("moviemaker.desktop.QMessageBox.question", return_value=buttons.No) as question:
+            self.assertFalse(self.w.save_project())
+            self.assertEqual(kept.read_text(encoding="utf8"), "前の作品")
+            self.assertEqual(self.w.project_path, "")
+            question.return_value = buttons.Yes
+            self.assertTrue(self.w.save_project())
+            self.assertEqual(question.call_count, 2)
+            self.assertTrue(self.w.save_project())  # 保存先が決まったあとの保存では聞かない
+            self.assertEqual(question.call_count, 2)
+        self.assertIn("frames", kept.read_text(encoding="utf8"))
+
     def test_real_created_video_updates_recent_folder_and_history_opens_it(self):
         from moviemaker.save_location import DEFAULT_VIDEO_FOLDER, RECENT_VIDEO_FOLDER
         folder = self.root / "実際の保存先"

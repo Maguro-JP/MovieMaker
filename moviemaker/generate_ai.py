@@ -163,6 +163,7 @@ _LONE_WORDS = {
     "雪原": "snowfield", "雨の街": "rainy city", "富士山": "Mount Fuji", "銭湯": "Japanese public bathhouse",
     "縁側": "veranda of a Japanese house", "砂浜": "sandy beach", "駅のホーム": "train station platform",
     "太陽花": "sunflower", "太陽花畑": "sunflower field",  # kana_names が直した「ひまわり」
+    "菜の花": "rapeseed flowers", "菜の花畑": "rapeseed flower field",
     "浮世絵": "ukiyo-e", "絵本": "picture book", "劇画": "gekiga manga", "ドット絵": "pixel art", "水墨画": "ink wash painting",
     "パステル": "pastel", "パステルカラー": "pastel color"}
 
@@ -465,6 +466,10 @@ _KANA_NAMES = {
     "おひめさま": "お姫様", "ゆきだるま": "雪だるま", "でんしゃ": "電車", "ひこうき": "飛行機", "くるま": "車"}
 # どの書き方でも yakuza や the Himalayas になる。漢字の直後の物（気象衛星ひまわり）は、花ではない名前のことがあるので直さない。
 _SUNFLOWER = re.compile(r"(?<![一-鿿])(?:ひまわり|ヒマワリ|向日葵)")
+# ひらがなやカタカナのままだと、花が訳に出ない。「嫌なのはなぜ」「好きなのはなに」のような並びは、花ではないので直さない。
+_RAPESEED = re.compile(r"(?:^|(?<=[、。，,\s])|(?<=[のとやい]))なのはな(?=畑|ばたけ|[がとのをやはも]|に(?!か)|[、。，,\s]|$)|ナノハナ")
+_RISING = re.compile("(?:朝日|太陽|月)が昇")
+_ROSE = re.compile("バラ|ばら|薔薇|[昇登起]|上[がるっ]|のぼ|あが")
 # 動詞や助詞の並びにも同じ字が出る語（家にかえる、写真をとりに、人がいるか、目の下のくま）。前後の字を狭く見る。
 _KANA_SHORT = {"くま": "熊", "りす": "リス", "ぞう": "象", "かめ": "亀", "とり": "鳥", "ぶた": "豚",
                "うし": "牛", "うま": "馬", "とら": "虎", "ちょう": "蝶", "ふね": "船", "おに": "鬼"}
@@ -487,8 +492,8 @@ _KANA_NAME = re.compile(
 
 
 def kana_names(text):
-    """ひらがなの動物や乗り物の名前と「ひまわり」を、翻訳モデルが読める書き方に直す。"""
-    text = _SUNFLOWER.sub("太陽花", text)
+    """ひらがなの動物や乗り物の名前と「ひまわり」「なのはな」を、翻訳モデルが読める書き方に直す。"""
+    text = _RAPESEED.sub("菜の花", _SUNFLOWER.sub("太陽花", text))
     kept = [m.span() for m in _KANA_IDIOM.finditer(text)]
 
     def rewrite(match):
@@ -613,6 +618,41 @@ def drop_pronoun(translated):
     return " ".join(part for part in (_PRONOUN.sub("", sentence) for sentence in sentences) if part)
 
 
+_WAVE = re.compile(r"手を振(?!り(?:ほど|払|切))")
+_SHAKE_HAND = re.compile(r"\b(?P<verb>shakes?|shaking|shook)(?=(?: \w+)? hands?\b)", re.IGNORECASE)
+_WAVE_FORMS = {"shake": "wave", "shakes": "waves", "shaking": "waving", "shook": "waved"}
+_ANIME_STYLE = re.compile(r"\b(?:animat(?:ed|ing|ion)|cartoon)(?:(?P<space>[ -])style\b)|\banimated\b", re.IGNORECASE)
+_TWO = ("二人", "ふたり", "2人", "２人")
+_THE_TWO = re.compile(r"^(?:The two|Both) of (?:us|them|you)\b|^The two(?= (?:who|that|we|at|in|on)\b)")
+_TWO_DOING = re.compile(r"^Two(?= [a-z]+ing\b)")
+# 「笑う二人」は動きの語のすぐあとに「二人」が来る。「笑う女の子二人」の Two smiling girls は、直さなくても正しい。
+_DOING_TWO = re.compile(r"[うくぐすつぬぶむるただ](?:二人|ふたり|2人|２人)$")
+_THEY = re.compile(r"^(?:We|They)(?P<verb>'re|'ve|'ll)?(?= )")
+_THEY_FORMS = {None: "", "'re": " are", "'ve": " have", "'ll": ""}
+
+
+def picture_words(source, translated):
+    """訳した 1 単位のうち、絵が頼んだ物と違ってしまう語を、原文を見て直す。
+
+    「手を振る」が shake her hand だと握手の絵、「花火を見る二人」が The two だと人でない物（熊、犬）の絵になる。
+    「カフェで話す二人」は We'll talk と訳され、このあと主語が落ちるので、人が二人いることが絵に伝わらない。
+    「アニメ風」の animated や cartoon-style は、アニメではなく海外の漫画の絵になる。
+    """
+    if _WAVE.search(source) and "握手" not in source:
+        translated = _SHAKE_HAND.sub(lambda match: _WAVE_FORMS[match["verb"].lower()], translated)
+    if "アニメスタイル" in source and "カートゥーン" not in source:
+        translated = re.sub(r"\bof animation(?=\W*$)", "of animation style", translated)
+        translated = _ANIME_STYLE.sub(lambda match: f"anime{match['space']}style" if match["space"] else "anime", translated)
+        translated = re.sub(r"\bof anime style\b", "in anime style", re.sub(r"\b([Aa]) (?=anime\b)", r"\1n ", translated), flags=re.IGNORECASE)
+    if source.endswith(_TWO):
+        translated = _THE_TWO.sub("Two people", translated)
+        if _DOING_TWO.search(source):
+            translated = _TWO_DOING.sub("Two people", translated)
+        if not _WRITTEN_PRONOUN.search(source) and not re.search(r"\b(?:two|couple|both|pair)\b", translated, re.IGNORECASE):
+            translated = _THEY.sub(lambda match: "Two people" + _THEY_FORMS[match["verb"]], translated)
+    return translated
+
+
 def join_clauses(parts):
     """区切って訳した英文を、画像モデル向けに読点でつなぐ。"""
     cleaned = [part.strip().rstrip(".!?。 ").strip() for part in parts]
@@ -716,6 +756,24 @@ def translate(text):
             found.append((score, re.sub("tulip", "sunflower", text.replace("Tulip", "Sunflower"), flags=re.IGNORECASE)))
         return max(found, key=lambda item: ("sunflower" in item[1].lower(), item[0]))[1]
 
+    def rapeseed(prepared):
+        """「菜の花」のある単位の訳。そのままだと vegetable や Nanaka になるので、よく知られた花の名前で訳して戻す。
+
+        置き換える花は、原文に無い物を選ぶ。どちらもあるときは、置き換えずに訳す。
+        """
+        flower, english = "チューリップ", "tulip"
+        if flower in prepared:
+            # rose は「昇った」の訳でもある。バラや、上へ動く物が原文にあるときは、見分けられないので置き換えない
+            flower, english = ("菜の花", None) if _ROSE.search(prepared) else ("バラ", "rose")
+        prepared = prepared.replace("菜の花", flower)
+        text = sunflower(prepared) if "太陽花" in prepared else decode(prepared)[1]
+        if not english:
+            return text
+        if _RISING.search(prepared) and not re.search(r"\b(?:sun\w*|moon\w*|dawn)\b", text, re.IGNORECASE):
+            return decode(prepared.replace(flower, "菜の花"))[1]  # 花の名前を直すと、朝日が消えて花畑が昇る文になる
+        text = re.sub(rf"\b{english}(?= flower)", "rapeseed", text, flags=re.IGNORECASE)
+        return re.sub(rf"\b{english}(?=s?\b)", "rapeseed flower", text, flags=re.IGNORECASE)
+
     def run(sentence):
         pieces = readable(sentence)[0]
         if len(pieces) > 480:
@@ -742,7 +800,13 @@ def translate(text):
         if fixed:
             return fixed
         prepared = style_suffix(unit)
-        translated = sunflower(prepared) if "太陽花" in prepared else decode(prepared)[1]
+        if "菜の花" in prepared:
+            translated = rapeseed(prepared)
+        elif "太陽花" in prepared:
+            translated = sunflower(prepared)
+        else:
+            translated = decode(prepared)[1]
+        translated = picture_words(prepared, translated)
         translated = restore_ascii(prepared, repair_spelling(prepared, translated, vocab), translated)
         return translated if _WRITTEN_PRONOUN.search(prepared) else drop_pronoun(translated)
 

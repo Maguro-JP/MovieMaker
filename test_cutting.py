@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+    from PySide6.QtCore import QPoint, QPointF, QRect, QSettings, Qt
     from PySide6.QtGui import QFontMetrics, QPixmap, QShortcut
     from PySide6.QtMultimedia import QMediaPlayer
     from PySide6.QtTest import QTest
@@ -62,6 +62,347 @@ class CuttingTest(unittest.TestCase):
                 out = self.root / f"{name}-out.mp4"
                 render(Movie((probe(clip),), music=music, level=100), out)
                 self.assertAlmostEqual(level(out), level(self.source), delta=.7)
+
+    def seconds_of(self, movie):
+        """書き出した動画の（コマごとの明るさ, 音が鳴り始める秒）を返す。"""
+        out = self.root / f"timing-{len(list(self.root.iterdir()))}.mp4"
+        render(movie, out)
+        def raw(*args):
+            return subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), *args, "-"], capture_output=True, check=True).stdout
+        frames = raw("-map", "0:v", "-vf", "scale=4:4,format=gray", "-f", "rawvideo")
+        sound = memoryview(raw("-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "s16le")).cast("h")
+        heard = next((i / 8000 for i, value in enumerate(sound) if abs(value) > 3000), None)
+        return [frames[i] for i in range(0, len(frames), 16)], heard
+
+    def make(self, name, *args):
+        path = self.root / name
+        subprocess.run(["ffmpeg", "-v", "error", *args, str(path)], check=True)
+        return probe(path)
+
+    def test_a_cut_inside_a_long_pause_of_a_variable_rate_video_shows_the_pause(self):
+        # 画面の録画のように、コマが何秒も来ない動画。1 秒から 5 秒まで黒いまま止まり、5 秒で白くなって音が鳴る。
+        clip = self.make("録画 可変.mp4", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=7,geq=lum='if(gte(T,5),235,16)':cb=128:cr=128,"
+                         "select='lt(t,1)+gte(t,5)'", "-f", "lavfi", "-i", "aevalsrc='if(gte(t,5),sin(2*PI*1000*t)*.5,0)':d=7:s=48000",
+                         "-fps_mode", "vfr", "-c:v", "libx264", "-c:a", "aac")
+        frames, heard = self.seconds_of(Movie((replace(clip, start=3000),)))
+        self.assertEqual(len(frames), 120)
+        self.assertAlmostEqual(next(i for i, v in enumerate(frames) if v > 120) / 30, 2, delta=.07)
+        self.assertAlmostEqual(heard, 2, delta=.07)
+        # 白くなる前だけを使う区間に、区間の外の白いコマを出さない
+        frames, _ = self.seconds_of(Movie((replace(clip, start=2000, end=4000),)))
+        self.assertEqual((len(frames), max(frames) < 60), (60, True))
+        # 2 倍速でも、映像と音がそろう
+        frames, heard = self.seconds_of(Movie((replace(clip, start=3000, speed=2.0),)))
+        self.assertAlmostEqual(next(i for i, v in enumerate(frames) if v > 120) / 30, 1, delta=.07)
+        self.assertAlmostEqual(heard, 1, delta=.07)
+
+    def test_sound_that_starts_late_keeps_its_place(self):
+        clip = self.make("遅い音.mp4", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=4",
+                         "-f", "lavfi", "-i", "sine=1000:d=2,volume=6", "-filter_complex", "[1:a]asetpts=PTS+2/TB[a]",
+                         "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-c:a", "aac")
+        self.assertAlmostEqual(self.seconds_of(Movie((clip,)))[1], 2, delta=.07)
+        self.assertAlmostEqual(self.seconds_of(Movie((replace(clip, start=1000),)))[1], 1, delta=.07)
+
+    def test_a_cut_after_the_last_picture_keeps_showing_it(self):
+        # 映像が 1 コマだけで、音だけが続く動画の後ろ半分。
+        clip = self.make("一コマ.mp4", "-f", "lavfi", "-i", "color=white:s=64x36:r=30:d=0.034", "-f", "lavfi", "-i", "sine=1000:d=3",
+                         "-c:v", "libx264", "-c:a", "aac")
+        frames, _ = self.seconds_of(Movie((replace(clip, start=2000, end=3000),)))
+        self.assertEqual((len(frames), min(frames) > 200), (30, True))
+
+    def test_work_and_material_moved_together_open_again(self):
+        # 素材と編集を別々のフォルダーに置き、あとで 1 つのフォルダーへまとめて移す。
+        for name in ("素材", "編集", "移した先"):
+            (self.root / name).mkdir()
+        video, music = self.root / "素材" / "海 の動画.mp4", self.root / "素材" / "曲.wav"
+        shutil.copy(self.source, video)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine", "-t", "1", str(music)], check=True)
+        movie = Movie((replace(probe(video), end=600, caption="海"),), music=str(music))
+        movie.save(self.root / "編集" / "夏.movie.json")
+        target = (self.root / "移した先").resolve()
+        for path in (video, music, self.root / "編集" / "夏.movie.json"):
+            shutil.move(path, target)
+        opened = Movie.load(target / "夏.movie.json")
+        self.assertEqual(opened, replace(movie, clips=(replace(movie.clips[0], path=str(target / video.name)),),
+                                         music=str(target / music.name)))
+
+    def test_another_video_of_the_same_name_is_not_used_instead(self):
+        (self.root / "編集").mkdir()
+        gone = self.root / "別" / self.source.name
+        Movie((Clip(str(gone), 9000, 1000),)).save(self.root / "編集" / "a.json")
+        shutil.copy(self.source, self.root / "編集")  # 同じ名前だが、長さが違う
+        with self.assertRaisesRegex(ValueError, "見つかりません"):
+            Movie.load(self.root / "編集" / "a.json")
+        # 違うフォルダーの同じ名前が 2 つあると、どちらの素材か決められない
+        length = probe(self.source).length
+        Movie(tuple(Clip(str(self.root / name / self.source.name), length, length) for name in ("甲", "乙"))).save(
+            self.root / "編集" / "b.json")
+        with self.assertRaisesRegex(ValueError, "2 件"):
+            Movie.load(self.root / "編集" / "b.json")
+
+    def test_a_file_already_used_by_another_clip_is_not_used_twice(self):
+        # 隣の「素材.mp4」は 1 つ目のクリップの物。別のフォルダーにあった同じ名前、同じ長さの素材の代わりにはしない。
+        clip = probe(self.source)
+        gone = self.root / "外した場所" / self.source.name
+        Movie((clip, replace(clip, path=str(gone)))).save(self.root / "a.json")
+        with self.assertRaises(ValueError) as caught:
+            Movie.load(self.root / "a.json")
+        self.assertIn(str(gone.parent), str(caught.exception))
+        # 隣に同じ名前のファイルがあるので、「同じフォルダーに戻す」ではなく、元の場所に戻すよう伝える
+        self.assertIn("探した場所に戻して", str(caught.exception))
+
+    def studio(self):
+        d = Studio(QSettings(str(self.root / "studio.ini"), QSettings.Format.IniFormat), None)
+        self.addCleanup(d.deleteLater)
+        return d
+
+    def test_opening_with_a_material_found_beside_says_so_without_a_window(self):
+        d = self.studio()
+        moved = replace(probe(self.source), path=str(self.root / "前の場所" / self.source.name))
+        Movie((moved,)).save(self.root / "移した.json")
+        Movie((probe(self.source),)).save(self.root / "そのまま.json")
+        with patch.object(QMessageBox, "warning") as warning, patch.object(QMessageBox, "question") as question, \
+                patch("moviemaker.studio.QFileDialog.getOpenFileName") as chosen:
+            chosen.return_value = (str(self.root / "移した.json"), "")
+            d.load()
+            self.assertIn("「素材.mp4」", d.status.text())
+            self.assertIn("替えて", d.status.text())
+            chosen.return_value = (str(self.root / "そのまま.json"), "")
+            d.load()
+            self.assertNotIn("替えて", d.status.text())  # 前に開いた編集の知らせを残さない
+        warning.assert_not_called()
+        question.assert_not_called()
+
+    def test_a_broken_edit_says_why_and_what_to_do_in_japanese(self):
+        import json
+        from dataclasses import asdict
+        good = asdict(replace(probe(self.source), path=str(self.root / "無い" / self.source.name)))
+        def edit(*clips, **fields):
+            return json.dumps({"movie_version": 1, "clips": list(clips), **fields})
+        short = {key: value for key, value in good.items() if key != "length"}
+        cases = {"空": ("", "空のファイル"), "途中まで": ('{"movie_version": 1, "cl', "読み取れません"),
+                 "文字でない": (b"\xff\xfe\x00", "読み取れません"), "深い": ("[" * 200000, "読み取れません"),
+                 "素材の項目が無い": ('{"movie_version": 1}', "clips"), "一覧でない": ('{"movie_version": 1, "clips": 3}', "clips"),
+                 "素材が文字": (edit("a.mp4"), "1 番目の素材"), "長さが無い": (edit(short), "length"),
+                 "知らない項目": (edit(good, glow=1), "glow"), "素材の知らない項目": (edit({**good, "tilt": 1}), "tilt"),
+                 "場所が数": (edit({**good, "path": 5}), "path"), "BGM が数": (edit(music=5), "music"),
+                 "大きさが一覧": (edit(size=[1]), "size")}
+        for key, value in (("length", "abc"), ("speed", "x"), ("end", None), ("start", True), ("effect", ["a"]), ("volume", 1.5)):
+            cases[f"{key} の型"] = (edit({**good, key: value}), key)
+        path = self.root / "壊れた.json"
+        for name, (text, said) in cases.items():
+            path.write_bytes(text if isinstance(text, bytes) else text.encode())
+            with self.subTest(name):
+                with self.assertRaises(ValueError) as caught:
+                    Movie.load(path)
+                message = str(caught.exception)
+                self.assertIn(said, message)
+                self.assertIn("ください。", message)
+                self.assertNotRegex(message, "[A-Za-z]+ [a-z]+ [a-z]+")  # 英語の文を混ぜない
+
+    def test_one_broken_material_does_not_stop_the_others(self):
+        broken = self.root / "壊れた.mp4"
+        broken.write_bytes(b"x" * 100)
+        d = self.studio()
+        with patch.object(QMessageBox, "warning") as warning:
+            d.add_paths([str(broken), str(self.source), str(self.root / "無い.mp4")])
+        self.assertEqual([c.path for c in d.movie.clips], [str(self.source.resolve())])
+        warning.assert_called_once()
+        said = warning.call_args.args[2]
+        for part in ("1 件を追加しました", "「壊れた.mp4」", "「無い.mp4」", "見つかりません"):
+            self.assertIn(part, said)
+        self.assertNotIn("Errno", said)
+        with patch.object(QMessageBox, "warning") as warning:
+            d.add_paths([str(broken)])
+        self.assertEqual(len(d.movie.clips), 1)
+        self.assertNotIn("追加しました", warning.call_args.args[2])
+
+    def test_many_broken_files_fit_a_low_screen(self):
+        dialog = self.studio()
+        paths = []
+        for number in range(12):
+            paths.append(self.root / f"MovieMaker_20261224_1020{number:02d}.mp4")
+            paths[-1].write_bytes(b"x")
+        with patch.object(QMessageBox, "warning") as warning:
+            dialog.add_paths([str(path) for path in paths])
+        text = warning.call_args.args[2]
+        self.assertIn(paths[0].name, text)
+        self.assertIn("ほか 4 件", text)
+        self.assertNotIn(str(self.root), text)
+        self.assertLessEqual(len(text.splitlines()), 14)
+
+    def test_a_ts_is_read_at_the_same_time_with_and_without_sound(self):
+        from moviemaker.cutting import reading, run_ffmpeg
+        clip = self.make("放送.ts", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=6,geq=lum='16+T*30':cb=128:cr=128",
+                         "-f", "lavfi", "-i", "sine=d=6", "-c:v", "libx264", "-g", "30", "-c:a", "aac")
+        args, timing, _ = reading(clip, 4.1, 16, alone=True)
+        out = self.root / "edge.gray"
+        run_ffmpeg([*args, "-i", clip.path, "-vf", timing + ",format=gray", "-frames:v", "1", "-f", "rawvideo", str(out)], lambda: False)
+        self.assertAlmostEqual(out.read_bytes()[0], (30 * 4.1) * 255 / 219, delta=8)
+
+    def test_clues_match_the_export_when_the_sound_starts_first(self):
+        from moviemaker.cutting import reading, run_ffmpeg
+        picture = ("-itsoffset", "1", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=8,geq=lum='16+T*25':cb=128:cr=128", "-f", "lavfi", "-i", "sine=d=9")
+        for name, coder in (("放送.ts", "libx264"), ("放送.mpg", "mpeg2video")):
+            clip = self.make(name, *picture, "-c:v", coder, "-g", "150")
+            for start in (4500, 5500, 6500):
+                with self.subTest(name, start=start):
+                    frames, _heard = self.seconds_of(Movie((replace(clip, start=start, end=start + 1500),)))
+                    args, timing, _ = reading(clip, start / 1000, 30, alone=True)
+                    out = self.root / "edge.gray"
+                    run_ffmpeg([*args, "-i", clip.path, "-vf", timing + ",format=gray", "-frames:v", "1", "-f", "rawvideo", str(out)], lambda: False)
+                    right = (start / 1000 - 1) * 25 * 255 / 219
+                    self.assertAlmostEqual(out.read_bytes()[0], right, delta=8)
+                    self.assertAlmostEqual(frames[0], right, delta=8)
+                    self.assertGreater(frames[12], frames[0] + 4)  # 始めが止まった絵にならない
+
+    def test_a_clip_after_its_sound_ended_is_not_read_to_the_end(self):
+        # 使わない音を待つと、音が先に終わる長い動画を最後まで読み、何十秒も止まる。
+        from moviemaker import cutting
+        clip = self.make("音が短い.mp4", "-f", "lavfi", "-i", "color=gray:s=64x36:r=30:d=20", "-f", "lavfi", "-i", "sine=d=1",
+                         "-c:v", "libx264", "-g", "30", "-c:a", "aac")
+        seen = []
+        run = subprocess.run
+        def watch(args, **kwargs):
+            seen.extend(args)
+            return run(args, **kwargs)
+        with patch.object(cutting.subprocess, "run", watch):
+            self.assertAlmostEqual(cutting.reading_point(clip.path, 5), 5, delta=1.1)
+        self.assertIn("0:v:0", seen)
+        self.assertFalse([item for item in seen if str(item).startswith("0:a")])
+
+    def test_an_flv_keeps_its_beginning(self):
+        # 2 秒ごとにキーフレームがある flv。先頭から読むのに「-ss 0」を渡すと、次のキーフレームまで飛ぶ。
+        clip = self.make("配信.flv", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=5,geq=lum='16+T*40':cb=128:cr=128",
+                         "-f", "lavfi", "-i", "sine=1000:d=5", "-c:v", "libx264", "-g", "60", "-c:a", "aac")
+        for start in (0, 400, 1200):
+            with self.subTest(start):
+                frames, heard = self.seconds_of(Movie((replace(clip, start=start, end=start + 1500),)))
+                self.assertLess(heard, .1)
+                self.assertLess(abs(frames[0] - 40 * start / 1000), 20)  # 2 秒先の絵なら 90 ほど明るい
+                self.assertGreater(frames[-1] - frames[0], 40)
+
+    def test_a_lost_save_folder_is_told_before_and_during_the_export(self):
+        from moviemaker import cutting
+        movie = Movie((probe(self.source),))
+        folder = self.root / "外したドライブ"
+        with patch.object(cutting, "run_ffmpeg") as never, self.assertRaisesRegex(ValueError, "保存先のフォルダーが見つかりません"):
+            render(movie, folder / "a.mp4")
+        never.assert_not_called()  # 全部のクリップを処理したあとで断らない
+        real = cutting.run_ffmpeg
+        for last in (False, True):  # クリップの処理中と、最後の書き込みの途中
+            folder.mkdir()
+            def losing(args, cancelled):
+                if last == ("+faststart" in args) and folder.exists():
+                    shutil.rmtree(folder)
+                    if last:
+                        raise ValueError(f"Error opening output {args[-1]}: No such file or directory")
+                return real(args, cancelled)
+            with self.subTest(last), patch.object(cutting, "run_ffmpeg", losing), self.assertRaises(ValueError) as caught:
+                render(movie, folder / "a.mp4")
+            message = str(caught.exception)
+            self.assertIn("保存先のフォルダーが見つかりません", message)
+            self.assertIn("別の場所を選んで", message)
+            self.assertNotRegex(message, r"\.moviemaker-|No such|Errno")
+
+    def test_a_full_disk_is_told_in_japanese(self):
+        from moviemaker import cutting
+        movie = Movie((probe(self.source),))
+        real = cutting.run_ffmpeg
+        for last, preview, said in ((True, False, "保存先のディスクに空きがありません"), (False, False, "作業用のフォルダー"),
+                                    (True, True, "作業用のフォルダー")):
+            def full(args, cancelled):
+                if last == ("+faststart" in args):
+                    raise ValueError(f"[out#0/mp4] Error writing trailer of {args[-1]}: No space left on device")
+                return real(args, cancelled)
+            with self.subTest(last=last, preview=preview), patch.object(cutting, "run_ffmpeg", full), \
+                    self.assertRaises(ValueError) as caught:
+                render(movie, self.root / "a.mp4", preview=preview)
+            message = str(caught.exception)
+            self.assertIn(said, message)
+            self.assertIn("空きを作", message)
+            self.assertNotRegex(message, r"\.moviemaker-|No space|out#0")
+        self.assertFalse(list(self.root.glob("*.moviemaker-*")) + list(self.root.glob("a.mp4")))
+
+    def test_a_full_work_folder_is_told_even_when_nothing_could_be_written_there(self):
+        # 作業用のフォルダーの空きが無いと、ffmpeg の理由の文も書き残せず、空になる。
+        import errno
+        import io
+        from moviemaker import cutting
+        class Full(io.BytesIO):
+            def write(self, data):
+                raise OSError(errno.ENOSPC, "No space left on device")
+        class Failed:
+            returncode = 1
+            def __init__(self, *args, **kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def poll(self): return 1
+        for log, said in ((Full, "作業用のフォルダー.*空きがありません"), (io.BytesIO, "変換に失敗しました")):
+            with self.subTest(said), patch.object(cutting.subprocess, "Popen", Failed), \
+                    patch.object(cutting.tempfile, "TemporaryFile", log), self.assertRaisesRegex(ValueError, said):
+                cutting.run_ffmpeg([], lambda: False)
+
+    def test_other_failures_and_stopping_are_not_called_a_save_problem(self):
+        from moviemaker.save_location import saving
+        for exc in (InterruptedError("中止しました。"), ValueError("字幕が収まりません。"), FileExistsError("同名"), RuntimeError("別の失敗")):
+            with self.subTest(exc), self.assertRaises(type(exc)) as caught, saving(self.root / "a.mp4", "作業用"):
+                raise exc
+            self.assertIs(caught.exception, exc)
+
+    def test_saving_asks_before_replacing_the_name_with_the_added_ending(self):
+        d = Studio(QSettings(str(self.root / "save.ini"), QSettings.Format.IniFormat), None)
+        self.addCleanup(d.deleteLater)
+        d.add_paths([str(self.source)])
+        kept = self.root / "旅行.movie.json"
+        kept.write_text("前の編集", encoding="utf8")
+        buttons = QMessageBox.StandardButton
+        with patch("moviemaker.studio.QFileDialog.getSaveFileName", return_value=(str(self.root / "旅行"), "")), \
+                patch.object(QMessageBox, "question", return_value=buttons.No) as question:
+            self.assertFalse(d.save())
+            self.assertEqual(kept.read_text(encoding="utf8"), "前の編集")
+            self.assertNotEqual(d.movie, d.saved)
+            question.return_value = buttons.Yes
+            self.assertTrue(d.save())
+            self.assertEqual(question.call_count, 2)
+        self.assertEqual(Movie.load(kept), replace(d.movie, clips=(replace(d.movie.clips[0], path=str(self.source.resolve())),)))
+
+    def test_many_materials_are_read_side_by_side(self):
+        # 1 件ずつ待つと、30 本で画面が何秒も止まる。2 件が同時に動いていなければ、待ち合わせが時間切れになる。
+        from threading import Barrier
+        meet = Barrier(2)
+        def slow(path):
+            meet.wait(20)
+            return Clip(path, 1000, 1000)
+        d = Studio(QSettings(str(self.root / "many.ini"), QSettings.Format.IniFormat), None)
+        self.addCleanup(d.deleteLater)
+        names = [str(self.root / f"{i}.png") for i in range(8)]
+        with patch("moviemaker.cutting.probe", slow), patch("moviemaker.studio.probe", slow, create=True), \
+                patch.object(QMessageBox, "warning") as warning:
+            d.add_paths(names)
+        warning.assert_not_called()
+        self.assertEqual([c.path for c in d.movie.clips], names)  # 選んだ順に並べる
+
+    def test_many_crossfades_never_wait_in_memory_together(self):
+        # 全部のクリップを 1 回で重ねると、順番を待つコマがメモリーに溜まり、30 本ほどで書き出しが失敗する。
+        from moviemaker import cutting
+        colors = ("black", "white", "black", "white", "black")
+        clips = tuple(replace(self.make(f"{i}.mp4", "-f", "lavfi", "-i", f"color={c}:s=64x36:r=30:d=1", "-f", "lavfi", "-i", "sine=1000:d=1",
+                                        "-c:v", "libx264", "-c:a", "aac"),
+                              join="カット" if i in (0, 3) else "クロスフェード", overlap_ms=200) for i, c in enumerate(colors))
+        real, inputs = cutting.run_ffmpeg, []
+        def watched(args, cancelled):
+            if "libx264" in args:
+                inputs.append(args.count("-i"))
+            return real(args, cancelled)
+        with patch.object(cutting, "run_ffmpeg", watched):
+            frames, heard = self.seconds_of(Movie(clips, fps=29.97))
+        self.assertLessEqual(max(inputs), 2)
+        self.assertEqual(len(frames), 5 * 30 - 3 * 6)
+        self.assertLess(heard, .1)
+        # 重なる所だけが中間の明るさで、その並びは黒、白、黒、（切り替え）白、黒になる
+        shades = "".join("黒" if v < 30 else "白" if v > 225 else "間" for v in frames)
+        self.assertRegex(shades, "^黒{24,26}間{4,6}白{18,22}間{4,6}黒{24,26}白{24,26}間{4,6}黒{24,26}$")
 
     def test_split_paste_undo_and_resume(self):
         d = Studio(QSettings(str(self.root / "test.ini"), QSettings.Format.IniFormat), None)
@@ -195,6 +536,48 @@ class MotionTest(unittest.TestCase):
                 left, top = (832 - seen[0]) // 2, (480 - seen[1]) // 2
                 self.assertEqual(found, [((832, 480), (left, top, left + seen[0], top + seen[1]))] * 2)
 
+    def test_context_frames_are_the_ones_at_the_ends_of_the_clips(self):
+        # 3 秒から 8 秒までコマが来ない動画。前の区間は 6 秒で終わるので、終わりの絵は 3 秒目の物になる。
+        from PIL import Image
+        from moviemaker.cutting import continue_movie
+        path = self.root / "録画.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=11,"
+                        "geq=lum='if(gte(T,8),235,if(gte(T,1),90,16))':cb=128:cr=128,select='lt(t,3)+gte(t,8)'",
+                        "-fps_mode", "vfr", "-c:v", "libx264", str(path)], check=True)
+        clip = probe(path)
+        shades = []
+        def stop(req, dest, check, stage, context):
+            for name in context["left"] + context["right"]:
+                with Image.open(name) as frame:
+                    shades.append(frame.convert("L").getpixel((416, 240)))
+            raise InterruptedError
+        for speed in (1, 2):
+            shades.clear()
+            with self.subTest(speed), patch("moviemaker.ai_movie.generate", side_effect=stop):
+                with self.assertRaises(InterruptedError):
+                    continue_movie(Movie((replace(clip, end=6000, speed=speed), replace(clip, start=6000, speed=speed))), 0,
+                                   self.root / "new.mp4", True, "歩く", 1, "vace_cpu", lambda _: None, lambda: False)
+                self.assertEqual(len(shades), 9)
+                self.assertTrue(all(50 < v < 130 for v in shades), shades)
+
+    def test_the_same_motion_check_reads_the_ends_of_the_clips(self):
+        # 終わりの 1 秒が止まった絵の区間は、その先（区間の外）の動きを、次のクリップと比べない。
+        from moviemaker.cutting import same_motion
+        path = self.root / "止まる.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=7,select='lt(t,1)+gte(t,5)'",
+                        "-fps_mode", "vfr", "-c:v", "libx264", str(path)], check=True)
+        clip = probe(path)
+        movie = Movie((replace(clip, end=4900), replace(clip, start=5000)))
+        self.assertFalse(same_motion(movie, 0, lambda _: None, lambda: False))
+        self.assertTrue(same_motion(Movie((replace(clip, end=6000), replace(clip, start=5500))), 0, lambda _: None, lambda: False))
+
+    def test_a_lost_save_folder_is_told_before_making_the_joining_video(self):
+        from moviemaker.cutting import continue_movie
+        with patch("moviemaker.ai_movie.generate") as generate, self.assertRaisesRegex(ValueError, "保存先のフォルダーが見つかりません"):
+            continue_movie(Movie((self.clip, self.clip)), 0, self.root / "無い" / "new.mp4", True, "歩く", 1, "vace_cpu",
+                           lambda _: None, lambda: False)
+        generate.assert_not_called()
+
     def test_compare_and_extend(self):
         from types import SimpleNamespace
         d = Studio(QSettings(str(self.root/"compare.ini"),QSettings.Format.IniFormat),None)
@@ -235,6 +618,10 @@ class FirstTimeEditingTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        # 開いたときの幅と名前の長さは、画面の広さで変わる。動かす PC の画面に頼らず、広い画面で測る
+        screen = patch("moviemaker.getting_started.available_area", return_value=QRect(0, 0, 1920, 1040))
+        screen.start()
+        self.addCleanup(screen.stop)
         self.d = Studio(QSettings(str(self.root / "ease.ini"), QSettings.Format.IniFormat), None)
         self.addCleanup(self.d.deleteLater)
         self.d.resize(1280, 800)

@@ -19,6 +19,17 @@ DEFAULT_FILES = {
 DEFAULT_BYTES = sum(DEFAULT_FILES.values())
 
 
+# 使い方の質問は chat_guide が先に答える。モデルは画面を知らないので、作品の相談だけをさせる。
+# 決まった演技の語を並べると、どの質問にもその語だけを返すので、書かない。
+TALK = "短い動画の企画を手伝ってください。日本語で答えてください。"
+
+
+def whole_part(text):
+    """長さの上限で切れた答えから、終わりまで書けている所を返す。無ければ、そのまま返す。"""
+    end = max(text.rfind("\n"), text.rfind("。") + 1)
+    return text[:end].rstrip() if end > 0 else text
+
+
 def model_source():
     """読み込むモデル名と、固定する版の引数を返す。利用者が指定したモデルは版を固定しない。"""
     name = os.environ.get("MOVIEMAKER_WRITER") or DEFAULT_WRITER
@@ -32,7 +43,7 @@ def reply(history):
     name, pin = model_source()
     tokenizer = AutoTokenizer.from_pretrained(name, **pin)
     model = AutoModelForCausalLM.from_pretrained(name, use_safetensors=True, torch_dtype=torch.float32, **pin)
-    messages = [dict(role="system", content="日本語で動画制作の相談に短く答えてください。待機の演技では視線、まばたき、呼吸、重心、ループの継ぎ目を意識し、質問に直接関係する具体策を提案します。操作はできません。映像を見た、変更したとは言わないでください。")]
+    messages = [dict(role="system", content=TALK)]
     planning = isinstance(history,dict)
     if planning:
         messages[0]["content"] = (
@@ -46,8 +57,11 @@ def reply(history):
                                            enable_thinking=False)
     inputs = tokenizer(prompt, return_tensors="pt")
     with torch.inference_mode():
-        out = model.generate(**inputs, max_new_tokens=96 if planning else 240, do_sample=False)
-    return tokenizer.decode(out[0, inputs.input_ids.shape[-1]:], skip_special_tokens=True).strip()
+        limit = 96 if planning else 240
+        out = model.generate(**inputs, max_new_tokens=limit, do_sample=False)
+    made = out[0, inputs.input_ids.shape[-1]:]
+    text = tokenizer.decode(made, skip_special_tokens=True).strip()
+    return whole_part(text) if not planning and len(made) >= limit else text
 
 
 if __name__ == "__main__":

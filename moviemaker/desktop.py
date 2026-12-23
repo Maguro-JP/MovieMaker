@@ -34,8 +34,8 @@ from .pngcodec import read_png, write_png
 from .project import REQUEST_PATHS, Project, Segment, load_project
 from .provider import load_original_frames
 from .reference_picture import load as load_reference
-from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, remember_video,
-                            save_suggestion, selected_mp4, video_folder)
+from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, project_name, remember_video,
+                            save_error_message, save_suggestion, selected_mp4, video_folder)
 
 # 資料絵と文から動画を作る生成モデル
 PICTURE_ENGINES = ("wan22", "ltx", "vace")
@@ -193,24 +193,6 @@ def _request_from_record(record, destination):
 
 
 
-
-
-def save_error_message(path, exc):
-    """保存に失敗した理由を、一時ファイル名や英語の説明ではなく日本語で返す。"""
-    folder = str(Path(path).parent)
-    if isinstance(exc, FileNotFoundError):
-        return (f"保存先のフォルダーが見つかりません: {folder}\n"
-                "フォルダーが移動・削除されていないか確かめるか、別の場所を選んで保存し直してください。")
-    if isinstance(exc, PermissionError):
-        return (f"保存先に書き込む権限がありません: {folder}\n"
-                "ドキュメントなど書き込めるフォルダーを選ぶか、ファイルを開いているほかのアプリを閉じてから保存し直してください。")
-    if isinstance(exc, OSError) and getattr(exc, "errno", None) == 28:
-        return (f"保存先のディスクに空きがありません: {folder}\n"
-                "不要なファイルを消して空きを作るか、別のドライブを選んで保存し直してください。")
-    if isinstance(exc, OSError):
-        return (f"保存できませんでした: {Path(path).name}\n"
-                f"理由: {exc.strerror or exc}\n別の場所を選んで保存し直してください。")
-    return str(exc)
 
 
 def unreadable_frame_message(path):
@@ -1626,11 +1608,13 @@ class Editor(QMainWindow):
             from .chat import story_command
             dialog = StoryView(self)
             dialog.set_reference(self.last_illustration)
+            dialog.only_idle = True  # 短編の欄とチャットの窓を重ねずに、1 つの窓で進める
             before = dialog.last_idle = Path(self.last_video)
             try:
                 self.conversation.post(story_command(dialog,raw))
                 def open_chat():
-                    dialog.open_chat()
+                    if dialog.only_idle:  # 場面を足して短編の画面になったときは、チャットの窓を重ねない
+                        dialog.open_chat()
                     # AI の準備を聞く窓は、先に開いている。チャットの後ろに隠れると、答えられない。
                     for box in dialog.findChildren(QMessageBox):
                         if box.isVisible():
@@ -1642,6 +1626,7 @@ class Editor(QMainWindow):
                 if dialog.last_idle and dialog.last_idle != before:
                     self.last_video = str(dialog.last_idle)
                     self._dirty()
+                    self.statusBar().showMessage(f"待機の動画を保存しました: {self.last_video}")
             finally:
                 dialog.deleteLater()
             return ""
@@ -1759,6 +1744,7 @@ class Editor(QMainWindow):
     def open_idle(self, request=None, reference=""):
         from .story_view import StoryView
         dialog = StoryView(self)
+        dialog.only_idle = True
         if reference:
             dialog.set_reference(reference)
         if isinstance(request,str):
@@ -1770,6 +1756,13 @@ class Editor(QMainWindow):
             self.last_illustration = dialog.reference
             self._dirty()
             self.chat.refresh()
+            if self.video_backend()[0] == "portrait" or self._chosen_model() < 0 and self.video_mode.currentData() == self._default_model:
+                # ほかの生成モデルを自分で選んでいる人には、この文が新しい動画の依頼になるので、勧めない
+                self.conversation.post("動きを直すときは「もっと左を見て」のように送信してください。")
+            self._show_editor_tab(2)  # 窓が閉じたあとに、保存先と直し方が見えるようにする
+            self.statusBar().showMessage(f"待機の動画を保存しました: {self.last_video}")
+        else:
+            self.statusBar().showMessage("待機の動画は作っていません。")
         dialog.deleteLater()
 
     def open_story(self):
@@ -2380,8 +2373,11 @@ class Editor(QMainWindow):
             path = self.project_path
         if not path:
             return False
+        path = project_name(self, path, ".json")
+        if not path:
+            return False
         try:
-            self.save_to(path if path.lower().endswith(".json") else path + ".json")
+            self.save_to(path)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "保存できません", save_error_message(path, exc))
             return False
