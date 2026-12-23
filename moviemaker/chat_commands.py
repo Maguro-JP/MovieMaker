@@ -1036,6 +1036,59 @@ def plain_words(text):
     return _split_sounds(without_story(_written_numbers(_short_numbers(text))))
 
 
+# 最初と最後のクリップの呼び方（最初の動画、一番最後のクリップ、最初と最後のクリップ）
+_END_NAME = r"(?:一番|1番|いちばん)?(?:最初|先頭|最後|末尾|最終|ラスト)の?(?:クリップ|動画|映像|素材|カット|シーン|場面)"
+_FIRST_AND_LAST = re.compile(r"(最初|先頭)[とも](最後|末尾|ラスト)も?(の(?:クリップ|動画|映像|素材|カット|シーン|場面))")
+# 呼び方のあとが、比べる相手や見本（最初の動画より、最後の動画の明るさに合わせて）なら、変えるクリップの名指しではない。
+_END_TARGET = ("("+_END_NAME+")(?:"
+               "(?=(?:だけ|のみ|まで|以外|[をはも])(?!同じ|"+_COMPARED+"))"
+               "|(?=の(?!よう|[^、。「」]{0,8}?(?:より|と同じ|と一緒|に合わせ|に近|に比べ)))"
+               "|(?=(?:だけ)?に(?:字幕|テロップ|「|\"|BGM|音楽|フェード|モノクロ|白黒|セピア|効果|ノイズ|ぼかし))"
+               "|(?=(?:と|や|、|・|から|[~〜])(?:"+_END_NAME+r"|\d+番)))")
+_END_REASON = "("+_END_NAME+")(?<!シーン)(?<!場面)(?=が[^、。]{1,12}?(?:ので|から|ため))"
+_BESIDE_END = re.compile(_END_NAME+"の(?:(?:1|一|ひと)つ)?(?:手前|隣|となり|次|前(?!半)|後ろ?(?!半|ろ?半分))")
+_END_SPAN = re.compile(_END_NAME+r"の?(?:(?:前|後ろ)の?半分|前半|後半|\d+(?:\.\d+)?秒)")
+_END_SCENE_CUT = re.compile("(?:を|は|も|だけ)*(?:"+_CUT_VERB+"|消し|消す)")
+_WHICH_END = "どのクリップかを決められません。何も変更していません。「2番を明るくして」のように、番号で 1 つずつ送ってください。"
+
+
+def name_ends(movie, row, text):
+    """「最初の動画の音を消して」の「最初の動画」を、「1番」に直す。直さないと、選んでいるクリップに掛かる。
+
+    前半・後半と秒の範囲が続く文は、edit_movie が読む。クリップが 1 つなら、どう呼んでも同じなので、そのまま返す。
+    """
+    if len(movie.clips) < 2:
+        return text
+    parts = re.split('(「[^」]*」|"[^"]*")',text)
+    parts[::2] = [_FIRST_AND_LAST.sub(r"\1\3と\2\3",part) for part in parts[::2]]
+    clean = _ordinals("「」".join(parts[::2]))
+    names = re.findall(_END_NAME,clean)
+    if not names:
+        return text
+    def refuse(words):
+        # 頼みではない文は、断らずに相談へ回す
+        if 0 <= row < len(movie.clips) and _reads(movie.clips[row],text):
+            raise ValueError(words)
+        return text
+    if _BESIDE_END.search(clean):
+        return refuse(_WHICH_END)
+    if _END_SPAN.search(clean):
+        return refuse(_WHICH_END) if len(names) > 1 or re.search(_ROW,re.sub(_END_NAME,"",clean)) else text
+    # 「最後の動画が暗いので明るくして」は、理由の句だけが相手を名指ししている。「〜すぎる」の句は request_part が読む。
+    target = _END_TARGET
+    if len(names) == 1 and not re.search("すぎ|過ぎ|"+_ROW+"|"+_HALF.pattern,re.sub(_END_NAME,"",clean)):
+        target += "|"+_END_REASON
+    def number(m):
+        name = m.lastindex and m[m.lastindex]
+        if not name or name.endswith(("シーン","場面")) and _END_SCENE_CUT.match(m.string,m.end()):
+            return m[0]  # 字幕の文。場面は、クリップの中の一場面のこともあるので、クリップごとは切り取らない
+        place = 0 if re.search("最初|先頭",name) else len(movie.clips)-1
+        if (front := Halves().find(movie,place)) is not None:
+            raise ValueError(_pair_notice(front))
+        return f"{place+1}番"
+    return re.sub('「[^」]*」|"[^"]*"|'+target,number,"".join(parts))
+
+
 def edit_movie(movie, row, text, halves=None):
     """text の頼みを掛けた (Movie, 選ぶクリップ) を返す。halves には、前半と後半に分けた組と、掛けた所を書き込む。"""
     text = plain_words(text)
