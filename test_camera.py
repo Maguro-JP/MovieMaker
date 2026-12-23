@@ -52,10 +52,40 @@ class PlanTests(unittest.TestCase):
     def test_the_movement_after_a_refusal_is_kept(self):
         self.assertEqual(plan("ズームなし、右に進む、白い船"), ("still", "右に進む、白い船"))
 
+    def test_the_opposite_move_after_a_refusal_is_made(self):
+        for text, move, rest in (
+                ("カメラを引かず、少女に寄る", "in", "少女に寄る"), ("カメラは離れず、灯台にゆっくり近づいていく。夜", "in", "灯台にゆっくり近づいていく。夜"),
+                ("夕暮れの公園、カメラを引かないで、少女に寄って", "in", "夕暮れの公園、少女に寄って"),
+                ("カメラは寄らず、灯台から離れていく", "out", "灯台から離れていく")):
+            with self.subTest(text):
+                self.assertEqual(plan(text), (move, rest))
+
+    def test_the_subject_moving_after_a_refusal_does_not_move_the_camera(self):
+        for text, rest in (
+                ("カメラを引かず、猫が少女に寄る", "猫が少女に寄る"), ("カメラを引かず、少女に寄る猫", "少女に寄る猫"),
+                ("カメラを引かず。少女に寄る", "少女に寄る"), ("カメラを動かさず、窓に近づく", "窓に近づく"),
+                ("カメラを引かず、灯台から離れる", "灯台から離れる"), ("少女が走る、カメラを引かず、犬に近づく", "少女が走る、犬に近づく"),
+                ("カメラを引かず、猫が歩いて、少女に寄る", "猫が歩いて、少女に寄る")):
+            with self.subTest(text):
+                self.assertEqual(plan(text), ("still", rest))
+
+    def test_a_camera_carried_by_a_person_is_kept_across_commas(self):
+        for text in ("記者が、カメラを引いて、走り出す", "夜の街。記者が、カメラを右に動かして、笑う", "記者が、カメラを引きながら、走り出す"):
+            with self.subTest(text):
+                self.assertEqual(plan(text), (DEFAULT, text))
+        for text, move, rest in (
+                ("記者が、カメラを引いて、街を映す", "out", "記者が、街を映す"), ("記者が、カメラを引いて、猫が寄る", "out", "記者が、猫が寄る"),
+                ("カメラを引いて、記者が走り出す", "out", "記者が走り出す"),
+                ("記者が走り出す、カメラを引いて、夜の街", "out", "記者が走り出す、夜の街"), ("記者が走るが、カメラを引いて、夜の街", "out", "記者が走るが、夜の街"),
+                ("記者が、カメラが引いて、走り出す", "out", "記者が、走り出す"), ("少女が、カメラを動かさず、歩く", "still", "少女が、歩く"),
+                ("少女が、カメラを固定して、歩く", "still", "少女が、歩く"), ("少女が。カメラを引いて、走り出す", "out", "少女が。走り出す")):
+            with self.subTest(text):
+                self.assertEqual(plan(text), (move, rest))
+
     def test_long_and_repeated_words_do_not_hang(self):
         import time
         start = time.monotonic()
-        for word in ("右方向に動かして左方向に動かして", "静止", "ゆっくり", "少し", "カメラが右に", "ズームアウト", "海、"):
+        for word in ("右方向に動かして左方向に動かして", "静止", "ゆっくり", "少し", "カメラが右に", "ズームアウト", "海、", "引かず、少女に寄る、カメラを"):
             plan("カメラを" + word * 300 + "海を映す")
         self.assertLess(time.monotonic() - start, 5)
 

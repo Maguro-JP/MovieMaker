@@ -72,6 +72,30 @@ _FILMING = re.compile("(?:映|写|撮|見せ|見え|追|捉)[ぁ-ん]{0,4}$")
 _NO_MOVE = re.compile(f"{_ADVERB}{_CAMERA}{_ADVERB}(?:{_TOWARD})?{_ADVERB}{_REFUSED}|[左右上下](?:側|方向|の方)?(?:に|へ)パン(?:しない(?:で(?:ください)?)?|せずに?|するな)"
                       "|(?:ズーム(?:イン|アウト|アップ)?も?){1,2}(?:は|を)?(?:しない(?:で(?:ください)?)?|せずに?|するな|なし|無し)")
 
+# 断った向きと逆の動き。「カメラを引かず、少女に寄る」は、カメラが寄る。
+_OPPOSITE = (("in", re.compile(f"{_CAMERA}{_ADVERB}(?:引か|離れ)(?:ないで|ずに?)"), re.compile(f"[^がはも]+(?:に|へ){_ADVERB}{_IN[0]}")),
+             ("out", re.compile(f"{_CAMERA}{_ADVERB}(?:寄ら|近づか)(?:ないで|ずに?)"), re.compile(f"[^がはも]+から{_ADVERB}{_OUT[0]}")))
+
+
+def _instead(clauses):
+    """文の区切りの並び（最後が次の区切り）から、断った代わりに頼んだ動きの名前を返す。無ければ None。
+
+    寄る人や物が書かれた文（猫が少女に寄る）は、カメラではなく、その人や物の動き。"""
+    *before, refusal, wish = clauses
+    if any(re.search("[がはも]", clause) for clause in before):
+        return None
+    return next((name for name, refused, asked in _OPPOSITE if refused.fullmatch(refusal) and asked.fullmatch(wish)), None)
+
+
+def _carried(before, clause, after):
+    """「記者が、カメラを引いて、走り出す」のように、書かれた人が持つカメラの区切りか。
+
+    読点の無い「カメラを引いて走り出す」と同じに、映す文も、別の人や物が動く文も続かなければ、カメラの動きではない。"""
+    if not re.search(r"[^ぁ-ん\s]が$", before) or not after or "が" in after or _FILMING.search(after):
+        return False
+    return any(name != "still" and (match := pattern.match(clause + "、")) and match.end() == len(clause) and "カメラを" in clause
+               for name, pattern in _HEADS)
+
 
 def _read(clause):
     """区切り 1 つから（動きの名前、残す文）を返す。読めなければ None。"""
@@ -99,9 +123,18 @@ def plan(text):
     """
     pieces = re.split("([、。，,！!\n])", text)
     found, kept = [], []
+    sentence = 0  # いまの文が始まる所
     for i in range(0, len(pieces), 2):
         clause, mark = pieces[i], "".join(pieces[i + 1:i + 2])
         read = _read(clause.strip())
+        comma = mark in ("、", "，", ",")
+        after = pieces[i + 2].strip() if comma else ""
+        if read and i > sentence and _carried(pieces[i - 2].strip(), clause.strip(), after):
+            read = None
+        elif read == ("stop", "") and after:
+            read = _instead([piece.strip() for piece in pieces[sentence:i + 3:2]]) or "stop", ""
+        if not comma:
+            sentence = i + 2
         if read is None:
             kept.append(clause + mark)
             continue
