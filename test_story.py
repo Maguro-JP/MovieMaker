@@ -739,6 +739,12 @@ class StoryTest(unittest.TestCase):
             view.table.item(0, 2).setText(before)
             view.play.click()
             ask.assert_not_called()
+            # 内容を変えずに別のフォルダーに保存しても、聞かない
+            (self.folder/"別の場所").mkdir()
+            with patch.object(view, "choose_path", return_value=self.folder/"別の場所"/"短編.story.json"):
+                self.assertTrue(view.save(copy=True))
+            view.play.click()
+            ask.assert_not_called()
 
     def test_reopened_story_finds_its_latest_movie(self):
         path = self.folder/"短編.story.json"

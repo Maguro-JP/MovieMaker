@@ -1069,9 +1069,16 @@ class StoryView(QDialog):
         if column == 0:
             self.play_video(self.location(row))
 
+    def movie_content(self, story):
+        """動画に出る内容。別のフォルダーに保存しても変わらないよう、素材と資料絵の場所は絶対パスにして比べる。"""
+        def full(name):
+            return str((self.path.parent / name).resolve()) if name and self.path else name
+        return replace(content(story), reference=full(story.reference),
+                       shots=tuple(replace(shot, source=full(shot.source)) for shot in content(story).shots))
+
     def finished_is_wanted(self):
         """書き出したあとに内容を変えていたら、変える前の動画だと伝えて、開くかどうかを聞く。"""
-        if content(self.snapshot()) == self.made:
+        if self.movie_content(self.snapshot()) == self.made:
             return True
         b = QMessageBox.StandardButton
         return QMessageBox.question(
@@ -1253,7 +1260,7 @@ class StoryView(QDialog):
 
     def set_output(self, path, story=None):
         self.output = path
-        self.made = content(story or self.snapshot()) if path else None  # 動画を作ったときの内容
+        self.made = self.movie_content(story or self.snapshot()) if path else None  # 動画を作ったときの内容
         self.play.setEnabled(bool(path))
         self.edit.setEnabled(bool(path))
 
