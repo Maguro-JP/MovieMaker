@@ -1578,15 +1578,19 @@ class Editor(QMainWindow):
                 raise ValueError("まず「指示」から作成してください。")
             req = self.last_request
             change = raw.lstrip()[3:].lstrip(" ：:") if t.startswith("再生成") else raw.lstrip()[2 if t.startswith("別案") else 4:].lstrip(" ：:")
-            if req.engine=="wan" and req.seconds>WAN_SECONDS:
-                # 前の版で作った長い依頼。短くして作らず、作れる秒数を書いてもらう（「指示」タブと同じ上限）。
-                from .chat_video import video_prompt
-                seconds,change = video_prompt(change,WAN_SECONDS,None)
-                if seconds is None:
-                    raise ValueError(f"前の動画は {req.seconds} 秒ですが、AI 動画 / Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
-                                     f"「再生成 {WAN_SECONDS}秒」のように、長さを添えて送信してください。")
-                # 長さだけを書いた文は、絵の内容に足さない
-                req,change = replace(req,seconds=seconds),re.sub(r"^\s*\d+\s*秒(?:間)?(?:で|にして)?\s*$","",change)
+            if req.engine in TEXT_ENGINES:
+                from .chat_video import added_length, variant_change
+                # 前の版で作った長い依頼は、短くして作らず、作れる秒数を書いてもらう（「指示」タブと同じ上限）。
+                too_long = (f"前の動画は {req.seconds} 秒ですが、AI 動画 / Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
+                            f"「再生成 {WAN_SECONDS}秒」のように、長さを最後に添えて送信してください。") if req.engine=="wan" and req.seconds>WAN_SECONDS else ""
+                try:
+                    seconds,rest = added_length(variant_change(raw) or change, 10 if req.engine=="turbo" else WAN_SECONDS)
+                except ValueError as exc:
+                    raise ValueError("\n".join(filter(None,(str(exc),too_long)))) from exc
+                if seconds is not None:
+                    req,change = replace(req,seconds=seconds),rest
+                elif too_long:
+                    raise ValueError(too_long)
             prompt = req.prompt+("。"+change if change else "")
             if req.engine=="simple":
                 from .provider import apply_change, read_scene
