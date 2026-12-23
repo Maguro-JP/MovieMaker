@@ -220,9 +220,60 @@ SR_MODELS = {"anime": ("realesr-animevideov3.pth", 17, "b8a8376811077954d82ca3fc
 
 SR_HASH = SR_MODELS["anime"][2]
 
+SR_SECONDS = 60
+
+
+def _fetch(url, path, digest, seconds=None):
+    """超解像モデルを取得する。seconds を渡すと、その秒数で打ち切る（遅い回線で作成を止めたままにしないため）。
+
+    途中まで届いた分は path + ".part" に残し、次の作成で続きから取る。"""
+    import time
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+    left = path.with_name(path.name + ".part")
+    # 2 つの作成が同時に取っても混ざらないよう、書くファイルはプロセスごとに分ける。残りは、先に名前を変えた方だけが使う。
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
+    try:
+        os.replace(left, part)
+    except OSError:
+        pass
+    try:
+        have = part.stat().st_size if part.exists() else 0
+        deadline = time.monotonic() + seconds if seconds else None
+        try:
+            with urlopen(Request(url, headers={"Range": f"bytes={have}-"} if have else {}), timeout=15) as response:
+                if response.status != 206:
+                    have = 0  # 続きからの取得に応じない配布元からは、始めから取り直す
+                total = have + int(response.headers.get("Content-Length") or 0)
+                with part.open("ab" if have else "wb") as out:
+                    while block := response.read1(1 << 16):
+                        out.write(block)
+                        if deadline and time.monotonic() > deadline:
+                            raise TimeoutError("超解像モデルの取得に時間がかかりすぎています。")
+            if part.stat().st_size < total:
+                raise ConnectionError("超解像モデルの取得が途中で切れました。")
+        except HTTPError as exc:
+            # 416 は、残りが無いという返事。中身は下の照合で確かめる。
+            if exc.code != 416 or not have:
+                raise
+        if hashlib.sha256(part.read_bytes()).hexdigest() != digest:
+            # 長さが足りているのに合わない物は、続きを取っても直らないので捨てる。
+            part.unlink()
+            raise ValueError("超解像モデルが一致しません。")
+        try:
+            os.replace(part, path)
+        except PermissionError:
+            # Windows では、もう片方の作成が先に置いて読んでいる間は置き換えられない。中身は呼び出し元が照合する。
+            if not path.exists():
+                raise
+            part.unlink()
+    finally:
+        if part.is_file():
+            os.replace(part, left)
+
+
 def enlarger(kind, threads=2):
     """超解像モデルを用意し、絵を指定の寸法へ拡大する関数を返す。モデルが手元に無ければ取得する。"""
-    import socket
     import torch
     from torch import nn
     import numpy as np
@@ -237,13 +288,8 @@ def enlarger(kind, threads=2):
         # 壊れたファイルが残っていると、つながっていてもずっと使えない。照合が合わなければ取り直す。
         if not intact():
             path.parent.mkdir(parents=True, exist_ok=True)
-            # 取得の部品には待つ時間の上限が無い。返事の無い回線で、作成が止まったままになるのを防ぐ。
-            before = socket.getdefaulttimeout()
-            socket.setdefaulttimeout(15)
-            try:
-                torch.hub.download_url_to_file(SR_URL+name, str(path), hash_prefix=digest, progress=False)
-            finally:
-                socket.setdefaulttimeout(before)
+            # 立ち絵の仕上げには代わりの拡大が無いので、届くまで待つ。
+            _fetch(SR_URL+name, path, digest, SR_SECONDS if kind == "general" else None)
     if not intact():
         raise ValueError("超解像モデルが一致しません。")
     torch.set_num_threads(threads)

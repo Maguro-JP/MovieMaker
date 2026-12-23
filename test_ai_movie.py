@@ -43,6 +43,8 @@ class GenerationOptionsTest(unittest.TestCase):
         for draft in (False, True):
             pipe = MagicMock()
             with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage"),
+                  # 本物を呼ぶと、試験のたびに超解像モデルを取りに行き、リポジトリの直下にフォルダーが残る。
+                  patch.object(generate_ai, "turbo_enlarger", return_value=None),
                   patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None))):
                 list(generate_ai.turbo_frames("sea", [1920, 1080], 3, 41, .55, draft))
             args = pipe.call_args.kwargs
