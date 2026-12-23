@@ -1331,16 +1331,41 @@ class KeepWhatWorksTest(unittest.TestCase):
                 shutil.rmtree(env)
 
     def test_the_gpu_environment_is_not_lost_when_nvidia_smi_fails_once(self):
-        """GPU が見つからず CPU 用を作る途中で止まったら、GPU 用がまだ動くかを確かめてから、準備済みに戻す。"""
+        """GPU が見つからず CPU 用を作る途中で止まったら、GPU 用がまだ動くかを確かめてから、準備済みに戻す。
+
+        GPU 用が初めから動く PC では、CPU 用に移らない（次の試験）。ここでは、CPU 用に移ったあとで GPU が戻る。"""
         for runs in (True, False):
             with self.subTest(runs=runs):
-                env = self.ready_env()
-                setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or
-                                  ("whl/cpu" in command and (1, "Read timed out.")) or
-                                  ("is_available" in command and not runs and (1, "AssertionError")))
+                env, stopped = self.ready_env(), []
+
+                def rule(command):
+                    if "whl/cpu" in command:
+                        stopped.append(command)
+                        return 1, "Read timed out."
+                    return ("nvidia-smi" in command and (1, "")) or (
+                        "is_available" in command and not (runs and stopped) and (1, "AssertionError"))
+                setup = self.make(rule)
                 self.assertEqual(setup.run(), "torch:network")
                 self.assertEqual((env / "ready").is_file(), runs)
                 shutil.rmtree(env)
+
+    def test_a_ready_gpu_environment_that_runs_is_used_when_nvidia_smi_fails(self):
+        """nvidia-smi が答えなくても、準備済みの GPU 用で GPU の計算が通るなら、GPU はある。CPU 用に移らない。"""
+        env, modes = self.ready_env(), []
+        setup = self.make(lambda command: "nvidia-smi" in command and (1, ""))
+        self.assertEqual(setup.run(on_mode=modes.append), "ok")
+        self.assertEqual((setup.mode, modes), ("gpu", ["gpu"]))
+        self.assertTrue((env / "ready").is_file())
+        self.assertFalse((self.root / "cpu-1.4").exists())
+        self.assertEqual(setup.runner.count("whl/cpu"), 0)
+
+    def test_a_gpu_that_is_really_gone_still_gets_the_cpu_environment(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or
+                          ("is_available" in command and (1, "AssertionError")))
+        self.assertEqual((setup.run(), setup.mode), ("ok", "cpu"))
+        self.assertFalse((env / "ready").exists())
+        self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
 
     def test_the_screen_says_that_the_earlier_environment_still_works(self):
         self.ready_env()

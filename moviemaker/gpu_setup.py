@@ -8,6 +8,7 @@
   1. nvidia-smi で NVIDIA の GPU を確かめる。見つからないときと、入れる PyTorch が支えない世代かドライバーだと
      言い切れるときは、CPU 用の環境を作る（GPU 用の数 GB を取得してから、使えないと伝えない）
      （立ち絵の待機、AI 作画、相談は CPU でも動くため、GPU の無い PC でも準備できるようにする）
+     nvidia-smi が失敗しても、準備済みの GPU 用の環境で GPU の計算が通るときは、GPU 用のまま進める
   2. uv（1 つの exe）を取得する。PC に入っている Python は使わない。ストア版は書き込み先が別の場所へ回され、
      32 ビット版や ARM 版には PyTorch が無く、あとから消されることもあるため
   3. 専用の Python 3.12（python フォルダー）と、専用の環境（venv）を作る。GPU 用は gpu-1.4、CPU 用は cpu-1.4
@@ -725,7 +726,7 @@ class GpuSetup:
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             self._unready()
             step(0)
-            if not self._has_gpu(line):
+            if not self._has_gpu(line) and not self._gpu_still_runs(line):
                 self.mode = "cpu"
                 self._unready()  # ここから作り直す CPU 用の印も、同じ理由で外す
                 line("NVIDIA の GPU が見つかりませんでした。CPU 用の環境を作ります。")
@@ -859,6 +860,20 @@ class GpuSetup:
             return True
         tool = _driver_tool()
         return bool(tool) and self._try([tool, "-L"], line) == 0
+
+    def _gpu_still_runs(self, line):
+        """nvidia-smi が答えないときに、準備済みだった GPU 用の環境で、GPU の計算が今も通るか。
+
+        nvidia-smi は、ドライバーの更新の途中などに、一時的に失敗する。その 1 回だけで CPU 用に移ると、
+        使えていた GPU 用の環境が使われなくなる。計算が通れば GPU はあるので、GPU 用のまま進める。
+        """
+        if self.env not in self._was_ready or not self.python.is_file():
+            return False
+        line("nvidia-smi では GPU が見つかりませんでした。前に準備した GPU 用の環境で、GPU が動くかを確かめます。")
+        if self._try([str(self.python), "-c", CHECK], line) != 0:
+            return False
+        line("GPU が動いたので、GPU 用のまま進めます。")
+        return True
 
     def _gpu_blocked(self, line):
         """この GPU が、入れる PyTorch では動かないと言い切れるときの理由。答えを待つ間も、中止を受け取る。"""
