@@ -24,6 +24,31 @@ NO_AI_PYTHON = ("AI の準備がまだです。ヘルプメニューの「はじ
                 "押してください（NVIDIA の GPU が無い PC でも準備できます）。")
 
 
+def _base_gone(env):
+    """環境の元になった Python が、消えたと言い切れるか。
+
+    1.5.33 までの「AI の準備」は、PC に入っている Python から環境を作っていた。その Python を消すか更新すると、
+    環境の python.exe は残っていても起動できない。消したあとも、自分で入れた部品などのフォルダーは残ることがあるので、
+    フォルダーでなく、その中の Python を見る。読めないときや、分からないときは、消えたとは言わない。
+    """
+    try:
+        lines = (env / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
+        home = next((line.partition("=")[2].strip() for line in lines if line.partition("=")[0].strip() == "home"), "")
+    except (OSError, ValueError):
+        return False
+    for name in ("python.exe",) if os.name == "nt" else ("python", "python3"):
+        try:
+            os.stat(Path(home) / name)
+            return False
+        except FileNotFoundError as error:
+            # つながっていない共有フォルダーも、この例外になる。ファイル（2）かフォルダー（3）が無いときだけを、消えたと見る
+            if getattr(error, "winerror", None) not in (None, 2, 3):
+                return False
+        except (OSError, ValueError):
+            return False
+    return bool(home)
+
+
 def managed_python():
     """「AI の準備」が作った環境の Python と種類（"gpu"・"cpu"）。準備済みの物が無ければ (None, None)。"""
     local = os.environ.get("LOCALAPPDATA")
@@ -31,7 +56,7 @@ def managed_python():
         for name in AI_ENVS:
             env = Path(local) / "MovieMaker" / name
             executable = env / "Scripts" / "python.exe"
-            if (env / "ready").is_file() and executable.is_file():
+            if (env / "ready").is_file() and executable.is_file() and not _base_gone(env):
                 return str(executable), name.split("-")[0]
     return None, None
 

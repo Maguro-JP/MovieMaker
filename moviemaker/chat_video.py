@@ -65,13 +65,47 @@ def video_prompt(text, limit, default=4, fit=False):
     if fit:
         number = float(re.sub(r"\s", "", value).translate(str.maketrans("−－．", "--.")))
         return limit if _cut_number(text, amount) else min(limit, max(1, round(number))), prompt or text
-    if _cut_number(text, amount):
+    return _whole_seconds(value, limit, cut=_cut_number(text, amount)), prompt or text
+
+
+def _whole_seconds(value, limit, cut=False):
+    """書かれた秒数を整数で返す。作れない秒数は断る。cut は、桁が多すぎて、後ろの桁だけを読んだか。"""
+    if cut:
         raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
     if "." in value or "．" in value:
         raise ValueError("秒数は整数で指定してください。")
     if value.startswith(("-", "−", "－")) or not 1 <= int(value) <= limit:
         raise ValueError(f"この方式は1〜{limit}秒で指定してください。")
-    return int(value), prompt or text
+    return int(value)
+
+
+_LENGTH_ONLY = re.compile(r"\s*(?:長さ[はを]?[ \u3000]?)?" + _CONTROL + r"\s*[。.!！]?\s*", re.I)
+_LENGTH_TAIL = re.compile(r"(?<=秒)(?:間)?(?:で|に(?:して)?)?(?:作って|お願い(?:します)?)?(?:ください)?[。.!！]?$")
+# このあとの秒数は、動画の一部（最後の 2秒）か、数え上げ（1秒、2秒）。
+_PART_OR_COUNT = re.compile(r"(?:(?:最初|最後|残り|途中|あと|前半|後半)[のはに]?|秒)[、,，]?\s*$")
+
+# 空白のあとの秒数は、助詞のすぐあとなら、出来事の秒数（静止する時間は 2秒、赤い服で 3秒）。「長さは 3秒」は長さ。
+_OF_AN_EVENT = re.compile(_PART_OR_COUNT.pattern + r"|(?<!長さ)(?:は|を|が|の|で|まで)$")
+
+
+def added_length(text, limit):
+    """作り直しに足す文から（秒数, 残りの文）を返す。長さとして書かれた秒数が無ければ（None, 元の文）を返す。
+
+    長さと読むのは、句として分けて書いた秒数（3秒、夜にして 3秒、3秒。夜にして）だけ。前の動画に長さがあるので、
+    出来事の秒数（2秒後に振り向く、10秒数える）を長さと読むと、頼んでいない長さに変わる。"""
+    body = _LENGTH_TAIL.sub("", text.strip())
+    # 桁の多すぎる数も、作れない長さとして断れるように、読める桁数にそろえる
+    body = re.sub(r"(?<!\d)\d{7,}(?=[ \t]{0,20}秒)", "999999", body)
+    body = re.sub(r"(?<!\s)[ \u3000]{2,20}(?=\S{1,16}$)", " ", body)
+    match = _LENGTH_ONLY.fullmatch(body) or _DURATION_LAST.search(body) or _SET_APART.search(body)
+    if match and (_OF_AN_EVENT if match.re is _SET_APART else _PART_OR_COUNT).search(body[max(0, match.start()-20):match.start()]):
+        match = None
+    if not match and (match := _DURATION_FIRST.match(body)) and _DURATION_ANYWHERE.match(body, match.end()):
+        match = None
+    if not match:
+        return None, text
+    rest = (body[:match.start()]+body[match.end():]).strip()
+    return _whole_seconds(match[1], limit), re.sub(r"[、。,，]?[ \u3000]?長さ[はを]?$", "", rest)
 
 
 NO_PICTURE_NOTICE = "絵の内容が書かれていません。何を映すかを書いてください（例: 猫が歩く 4秒）。"

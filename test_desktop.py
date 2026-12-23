@@ -205,11 +205,11 @@ class TestDesktop(unittest.TestCase):
 
     def test_completion_message_only_offers_what_works(self):
         for mode, changes, expected, absent in (
-                ("portrait", {}, ("「再生成 <変更点>」", "「編集」", "「指示」タブ"), ()),
-                ("wan", dict(engine="wan"), ("「再生成 <変更点>」", "「編集」", "そのまま指示"), ()),
-                ("portrait", dict(source=self.paths[0]), ("「編集」", "「指示」タブ"), ("再生成",)),
-                ("ltx", dict(engine="ltx", reference=self.paths[0]), ("指示の全文", "「編集」"), ("再生成",)),
-                ("portrait", dict(engine="portrait", reference=self.paths[0]), ("変更点を送信", "「編集」"), ("再生成",))):
+                ("portrait", {}, ("「再生成 夜にして」", "「動画編集で開く」", "「指示」タブ"), ()),
+                ("wan", dict(engine="wan"), ("「再生成 夜にして」", "「動画編集で開く」", "そのまま指示"), ()),
+                ("portrait", dict(source=self.paths[0]), ("「動画編集で開く」", "「指示」タブ"), ("再生成",)),
+                ("ltx", dict(engine="ltx", reference=self.paths[0]), ("指示の全文", "「動画編集で開く」"), ("再生成",)),
+                ("portrait", dict(engine="portrait", reference=self.paths[0]), ("変更点を送信", "「動画編集で開く」"), ("再生成",))):
             with self.subTest(mode=mode, changes=changes):
                 self.w.video_mode.setCurrentIndex(self.w.video_mode.findData(mode))
                 self._finish_request(**changes)

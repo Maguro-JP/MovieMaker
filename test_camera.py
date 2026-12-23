@@ -52,12 +52,58 @@ class PlanTests(unittest.TestCase):
     def test_the_movement_after_a_refusal_is_kept(self):
         self.assertEqual(plan("ズームなし、右に進む、白い船"), ("still", "右に進む、白い船"))
 
+    def test_the_opposite_move_after_a_refusal_is_made(self):
+        for text, move, rest in (
+                ("カメラを引かず、少女に寄る", "in", "少女に寄る"), ("カメラは離れず、灯台にゆっくり近づいていく。夜", "in", "灯台にゆっくり近づいていく。夜"),
+                ("夕暮れの公園、カメラを引かないで、少女に寄って", "in", "夕暮れの公園、少女に寄って"),
+                ("カメラは寄らず、灯台から離れていく", "out", "灯台から離れていく")):
+            with self.subTest(text):
+                self.assertEqual(plan(text), (move, rest))
+
+    def test_the_subject_moving_after_a_refusal_does_not_move_the_camera(self):
+        for text, rest in (
+                ("カメラを引かず、猫が少女に寄る", "猫が少女に寄る"), ("カメラを引かず、少女に寄る猫", "少女に寄る猫"),
+                ("カメラを引かず。少女に寄る", "少女に寄る"), ("カメラを動かさず、窓に近づく", "窓に近づく"),
+                ("カメラを引かず、灯台から離れる", "灯台から離れる"), ("少女が走る、カメラを引かず、犬に近づく", "少女が走る、犬に近づく"),
+                ("カメラを引かず、猫が歩いて、少女に寄る", "猫が歩いて、少女に寄る")):
+            with self.subTest(text):
+                self.assertEqual(plan(text), ("still", rest))
+
+    def test_a_camera_move_after_the_subject_is_still_a_camera_move(self):
+        # 主語と読点のあとに書いた、普通の撮り方の指示。人が持つカメラと区別できないので、いつもカメラの動きと読む
+        for text, move, rest in (
+                ("少女が、カメラを引いて、街の全景", "out", "少女が、街の全景"), ("少女が、カメラを引いて、夕焼け", "out", "少女が、夕焼け"),
+                ("少女が、カメラを引いて、全景になる", "out", "少女が、全景になる"), ("少女が、カメラを右に動かして、海", "right", "少女が、海"),
+                ("猫が、カメラを引いて、丘の上を走る", "out", "猫が、丘の上を走る"), ("少女が、カメラを上に動かして、空を見上げる", "up", "少女が、空を見上げる"),
+                ("記者が、カメラを引いて、街を映す", "out", "記者が、街を映す"), ("記者が、カメラを引いて、走り出す", "out", "記者が、走り出す"),
+                ("カメラを引いて、記者が走り出す", "out", "記者が走り出す"), ("少女が、カメラを動かさず、歩く", "still", "少女が、歩く"),
+                ("少女が、カメラを固定して、歩く", "still", "少女が、歩く")):
+            with self.subTest(text):
+                self.assertEqual(plan(text), (move, rest))
+
     def test_long_and_repeated_words_do_not_hang(self):
         import time
         start = time.monotonic()
-        for word in ("右方向に動かして左方向に動かして", "静止", "ゆっくり", "少し", "カメラが右に", "ズームアウト", "海、"):
+        for word in ("右方向に動かして左方向に動かして", "静止", "ゆっくり", "少し", "カメラが右に", "ズームアウト", "海、", "引かず、少女に寄る、カメラを"):
             plan("カメラを" + word * 300 + "海を映す")
         self.assertLess(time.monotonic() - start, 5)
+
+    def test_the_time_grows_no_faster_than_the_text(self):
+        # 句の数の 2 乗の時間が掛かると、長い文で止まる。動かす PC の速さに頼らないよう、4 倍の長さとの比で見る
+        import time
+        def cost(count):
+            text = "".join(f"カメラを引かず、{i}番、" for i in range(count))
+            best = float("inf")
+            for _ in range(3):
+                # Windows の時計は約 16 ミリ秒ずつしか進まないので、それより十分長くなるまで繰り返す
+                start, times, spent = time.process_time(), 0, 0
+                while spent < 0.2:
+                    plan(text)
+                    times += 1
+                    spent = time.process_time() - start
+                best = min(best, spent / times)
+            return best
+        self.assertLess(cost(4000), cost(1000) * 9)
 
     def test_only_the_length_left_is_not_a_picture(self):
         self.assertEqual(plan("カメラが右に動く。5秒、24fps"), ("right", "カメラが右に動く。5秒、24fps"))

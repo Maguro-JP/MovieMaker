@@ -11,7 +11,11 @@ from PySide6.QtWidgets import QPushButton
 from moviemaker.desktop import Editor, _model_label, create_application
 from moviemaker.instruction import Request
 
-REPLY = "作成しました movie.mp4\n作り直すときは「再生成 <変更点>」、仕上げは「編集」です。新しく作るときは「指示」タブを使います。"
+
+def reply(window, engine="turbo"):
+    """動画ができたときに、アプリが実際に出す返事。"""
+    request = Request("夕焼けの砂浜を犬が走る", None, 4, 24, "movie.mp4", engine=engine)
+    return "作成しました  movie.mp4\n" + window._next_step(request)
 
 
 class ResultLayoutTests(unittest.TestCase):
@@ -26,7 +30,7 @@ class ResultLayoutTests(unittest.TestCase):
         self.settle()
         self.window._show_editor_tab(2)
         self.window.conversation.post("夕焼けの砂浜を犬が走る", "user")
-        self.window.conversation.post(REPLY)
+        self.window.conversation.post(reply(self.window))
         self.window._history_records = [{"path": "movie.mp4", "prompt": "夕焼けの砂浜を犬が走る", "engine": "turbo"}]
         self.window._refresh_history()
         self.window._show_history(True)
@@ -201,6 +205,36 @@ class LowWindowTests(unittest.TestCase):
                 window.dirty = False
                 window.close()
                 Path(self.ini).unlink(missing_ok=True)
+
+    def test_the_way_to_see_the_movie_is_read_after_the_instructions_tab(self):
+        """「指示」タブから作ると再生の窓が出ないので、見る方法の行が、返事の欄の外に出ない。"""
+        for size in ((1366, 698), (1280, 800), (1024, 700)):
+            for mode in ("turbo", "portrait"):
+                with self.subTest(size=size, mode=mode), patch("moviemaker.desktop.InstructionJob"), \
+                        patch.object(Editor, "_show_playback") as play:
+                    window = self.window(size)
+                    window.video_mode.setCurrentIndex(window.video_mode.findData(mode))
+                    window.conversation.post("前の返事\n" * 12)
+                    request = Request("雪の森", None, 4, 24, "movie.mp4", engine="turbo")
+                    window.start_instruction(request, from_chat=False, download_ok=True)
+                    self.settle()
+                    window._instruction_job.request = request
+                    window._instruction_result = (request.destination, "", False)
+                    window._instruction_finished()
+                    self.settle()
+                    play.assert_not_called()
+                    log = window.chat.log
+                    block = log.document().lastBlock()
+                    top = log.document().documentLayout().blockBoundingRect(block).top() - log.verticalScrollBar().value()
+                    begin = block.text().index("「作成履歴」の「再生」で見られます。")
+                    layout = block.layout()
+                    first = layout.lineForTextPosition(begin)
+                    last = layout.lineForTextPosition(begin + len("「作成履歴」の「再生」で見られます。") - 1)
+                    self.assertGreaterEqual(top + first.y(), 0)
+                    self.assertLessEqual(top + last.y() + last.height(), log.viewport().height() + 1)
+                    window.dirty = False
+                    window.close()
+                    Path(self.ini).unlink(missing_ok=True)
 
     def test_the_text_only_button_keeps_the_chat_usable(self):
         for size in ((1280, 800), (1024, 700), (911, 472), (700, 470)):

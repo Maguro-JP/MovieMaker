@@ -448,6 +448,47 @@ class AiEnvironmentTest(unittest.TestCase):
         self.assertIn("まとめて準備する", str(caught.exception))
         self.assertIn("GPU が無い PC でも準備できます", str(caught.exception))
 
+    def test_environment_whose_own_python_was_removed_is_not_ready(self):
+        """前の版の準備は、PC の Python を使っていた。その Python が消えると、印があっても動かないので、準備を勧める。"""
+        home = self.root / "日本 太郎" / "Python312"
+        config = Path(self.env("gpu-1.4")).parent.parent / "pyvenv.cfg"
+        config.write_text(f"home = {home}\nversion = 3.12.4\n", encoding="utf-8")
+        with mock.patch.object(sys, "frozen", True, create=True):
+            self.assertEqual(getting_started.ai_state(), ("", getting_started.NOT_READY))
+            with mock.patch.object(gpu_setup, "available", return_value=True):
+                self.assertTrue(getting_started.needs_setup())
+            cpu = self.env("cpu-1.4")
+            self.assertEqual(ai_movie.ai_python(), cpu)  # もう一方が使えるなら、そちらを使う
+        home.mkdir(parents=True)  # アンインストールのあとに、フォルダーだけが残ることがある
+        (home / "Lib").mkdir()
+        self.assertEqual(getting_started.ai_state()[0], "cpu")
+        (home / ("python.exe" if os.name == "nt" else "python3")).write_bytes(b"")
+        self.assertEqual(getting_started.ai_state()[0], "gpu")
+
+    def test_environment_whose_own_python_cannot_be_looked_at_stays_ready(self):
+        """見に行けないだけ（権限、つながっていない共有フォルダー）のときは、消えたと言わない。"""
+        home = self.root / "Python312"
+        config = Path(self.env("gpu-1.4")).parent.parent / "pyvenv.cfg"
+        config.write_text(f"home = {home}\n", encoding="utf-8")
+        self.assertEqual(getting_started.ai_state()[0], "")
+        unreachable = FileNotFoundError(2, "ネットワーク パスが見つかりません。")
+        unreachable.winerror = 53
+        real = os.stat
+        for error in (PermissionError(13, "アクセスが拒否されました。"), unreachable, OSError(5, "I/O error")):
+            def look(path, *args, **kwargs):
+                if str(path).startswith(str(home)):
+                    raise error
+                return real(path, *args, **kwargs)
+            with self.subTest(error=error), mock.patch.object(ai_movie.os, "stat", look):
+                self.assertEqual(getting_started.ai_state()[0], "gpu")
+
+    def test_environment_whose_settings_cannot_be_read_stays_ready(self):
+        config = Path(self.env("gpu-1.4")).parent.parent / "pyvenv.cfg"
+        for data in ("home = C:\\日本\n".encode("cp932"), b"", b"home =\n"):
+            with self.subTest(data=data):
+                config.write_bytes(data)
+                self.assertEqual(getting_started.ai_state()[0], "gpu")
+
     def test_cpu_environment_is_not_ready_for_video_models(self):
         self.env("cpu-1.4")
         ready, detail = getting_started.gpu_ready()

@@ -72,6 +72,15 @@ _FILMING = re.compile("(?:映|写|撮|見せ|見え|追|捉)[ぁ-ん]{0,4}$")
 _NO_MOVE = re.compile(f"{_ADVERB}{_CAMERA}{_ADVERB}(?:{_TOWARD})?{_ADVERB}{_REFUSED}|[左右上下](?:側|方向|の方)?(?:に|へ)パン(?:しない(?:で(?:ください)?)?|せずに?|するな)"
                       "|(?:ズーム(?:イン|アウト|アップ)?も?){1,2}(?:は|を)?(?:しない(?:で(?:ください)?)?|せずに?|するな|なし|無し)")
 
+# 断った向きと逆の動き。「カメラを引かず、少女に寄る」は、カメラが寄る。
+_OPPOSITE = (("in", re.compile(f"{_CAMERA}{_ADVERB}(?:引か|離れ)(?:ないで|ずに?)"), re.compile(f"[^がはも]+(?:に|へ){_ADVERB}{_IN[0]}")),
+             ("out", re.compile(f"{_CAMERA}{_ADVERB}(?:寄ら|近づか)(?:ないで|ずに?)"), re.compile(f"[^がはも]+から{_ADVERB}{_OUT[0]}")))
+
+
+def _instead(refusal, wish):
+    """断った区切り refusal のすぐあとの wish が、逆の動きを頼む区切りなら、その動きの名前を返す。無ければ None。"""
+    return next((name for name, refused, asked in _OPPOSITE if asked.fullmatch(wish) and refused.fullmatch(refusal)), None)
+
 
 def _read(clause):
     """区切り 1 つから（動きの名前、残す文）を返す。読めなければ None。"""
@@ -99,9 +108,19 @@ def plan(text):
     """
     pieces = re.split("([、。，,！!\n])", text)
     found, kept = [], []
+    subject = False  # いまの文に、人や物の主語がもう書かれているか
+    seen = {}  # 同じ区切りの読み方は変わらないので、繰り返しの多い長い文では読み直さない
     for i in range(0, len(pieces), 2):
         clause, mark = pieces[i], "".join(pieces[i + 1:i + 2])
-        read = _read(clause.strip())
+        words = clause.strip()
+        if words not in seen:
+            seen[words] = _read(words)
+        read = seen[words]
+        comma = mark in ("、", "，", ",")
+        # 寄る人や物が書かれた文（猫が歩く、カメラを引かず、少女に寄る）は、カメラではなく、その人や物の動き。
+        if comma and not subject and read == ("stop", "") and pieces[i + 2].strip():
+            read = _instead(words, pieces[i + 2].strip()) or "stop", ""
+        subject = comma and (subject or bool(re.search("[がはも]", clause)))
         if read is None:
             kept.append(clause + mark)
             continue

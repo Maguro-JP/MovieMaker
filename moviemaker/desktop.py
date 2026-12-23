@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QThread, QTimer, QUrl, Signal, QSettings
+from PySide6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal, QSettings
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QGridLayout,
@@ -24,7 +24,7 @@ from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
 from .atomic_output import atomic_output, clear_unfinished_later, publish_new_file
 from .frames import Frame
-from .instruction import InstructionJob, Instructions, Request
+from .instruction import InstructionJob, Instructions, Request, WAN_SECONDS
 from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
 from .model_paths import shared_hub_dir
@@ -340,6 +340,8 @@ class Editor(QMainWindow):
         self._syncing = False
         self._picture = QPixmap()
         self._created_preview = QPixmap()
+        self._created_video = ""  # _created_preview の絵が、どの動画の物か
+        self._picture_pressed = False  # その絵の上でボタンを押して、まだ離していないか
         # タイムライン編集の取り消し用。編集前の状態（素材・区間・fps・選択位置）を積む。
         self._undo_stack = []
         self._redo_stack = []
@@ -471,6 +473,7 @@ class Editor(QMainWindow):
         self.preview.setWordWrap(True)  # 作成中の進み具合の文が長くても、切れないようにする
         self.preview.setMinimumSize(150, 112)
         self.preview.installEventFilter(self)
+        self.preview.setMouseTracking(True)  # 押せる絵の上にいるときだけ、指の形にする
         self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         view_layout.addWidget(self.preview, 1)
         self.setCentralWidget(viewer)
@@ -1253,6 +1256,10 @@ class Editor(QMainWindow):
         self.start_instruction(new)
         return ""
 
+    def _reply_from_top(self):
+        """いちばん新しい返事を、初めの行から見せる。作成履歴が出て欄の高さが決まったあとに、もう一度合わせる。"""
+        QTimer.singleShot(0,lambda:QTimer.singleShot(0,self.chat.show_reply_start))
+
     def _picture_needed(self):
         """資料絵が無いまま、資料絵の要る生成モデルに送られたときの返事と、文章だけで作るボタンを出す。
 
@@ -1495,8 +1502,10 @@ class Editor(QMainWindow):
                     self.last_illustration = ""
                 self.last_video = paths[0]
                 self._show_editor_tab(2)  # 編集画面を閉じたあとに、どの動画を持っているかが見えるようにする
-                self.open_studio(paths=paths,chat=True)
-                self.chat.refresh()
+                try:
+                    self.open_studio(paths=paths,chat=True)
+                finally:
+                    self.chat.refresh()
             else:
                 self._start_kept = True
                 self.statusBar().showMessage("動画の取り込みをやめました。")
@@ -1573,11 +1582,23 @@ class Editor(QMainWindow):
             return self.create_from_art(content,**backend) or self._start_reply(notice)
         if t.startswith(("再生成","別案","作り直し")):
             from dataclasses import replace
-            from .save_location import selected_mp4
             if not hasattr(self,"last_request"):
                 raise ValueError("まず「指示」から作成してください。")
             req = self.last_request
             change = raw.lstrip()[3:].lstrip(" ：:") if t.startswith("再生成") else raw.lstrip()[2 if t.startswith("別案") else 4:].lstrip(" ：:")
+            if req.engine in TEXT_ENGINES:
+                from .chat_video import added_length, variant_change
+                # 前の版で作った長い依頼は、短くして作らず、作れる秒数を書いてもらう（「指示」タブと同じ上限）。
+                too_long = (f"前の動画は {req.seconds} 秒ですが、AI 動画 / Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
+                            f"「再生成 {WAN_SECONDS}秒」のように、長さを最後に添えて送信してください。") if req.engine=="wan" and req.seconds>WAN_SECONDS else ""
+                try:
+                    seconds,rest = added_length(variant_change(raw) or change, 10 if req.engine=="turbo" else WAN_SECONDS)
+                except ValueError as exc:
+                    raise ValueError("\n".join(filter(None,(str(exc),too_long)))) from exc
+                if seconds is not None:
+                    req,change = replace(req,seconds=seconds),rest
+                elif too_long:
+                    raise ValueError(too_long)
             prompt = req.prompt+("。"+change if change else "")
             if req.engine=="simple":
                 from .provider import apply_change, read_scene
@@ -1592,12 +1613,9 @@ class Editor(QMainWindow):
                             "簡易アニメで変えられるのは、色（赤・青・緑・黄・ピンク・オレンジ・紫・黒・白）、"
                             "向き（左へ・右へ）、背景（昼・夕方・夜・雪・海）、形（ボール・四角）です。\n"
                             "例：「再生成 ボールを青にして左へ」")
-            path,_ = QFileDialog.getSaveFileName(self,"別案を保存","別案.mp4","MP4 (*.mp4)")
-            if path:
-                self.start_instruction(replace(req,destination=selected_mp4(path),
-                    prompt=prompt,seed=(req.seed+1)%2147483648))
-            else:
-                self._return_text()
+            # 保存先は、最初の動画や資料絵の別案と同じに、重ならない名前で決める。前の動画は残る
+            self.start_instruction(replace(req,destination=save_suggestion(self._settings),
+                prompt=prompt,seed=(req.seed+1)%2147483648))
             return ""
         if not self.last_video:
             raise ValueError("「動画を追加」で素材を取り込むか、最初の依頼から作成してください。")
@@ -1761,14 +1779,45 @@ class Editor(QMainWindow):
         dialog.deleteLater()
 
     def open_studio(self, _checked=False, *, paths=(), chat=False, command="", note=""):
+        """動画編集を開く。chat は、入口のチャットから頼んだか。command は、開いてすぐ行う頼みの文。
+
+        チャットから頼んだときは、頼みを進められると分かってから窓を開く。開いてから断ると、何もできない窓が残り、
+        その上に、チャットと AI の準備の窓が重なるため。進められないときは、理由と次の 1 手を ValueError で返す。"""
         from .studio import Studio
+        if chat and (lost := next((path for path in paths if not Path(path).is_file()), "")):
+            raise ValueError(f"動画が見つからないため、動画編集を開いていません: {lost}\n"
+                             "「動画を追加」と送信すると、動画を選び直せます。")
         dialog = Studio(self._settings, self)
-        if paths:
-            dialog.add_paths(paths, initial=True)
-        if chat:
-            QTimer.singleShot(0,lambda:dialog.open_chat(command,note))
-        dialog.exec()
-        dialog.deleteLater()
+        try:
+            if paths:
+                dialog.add_paths(paths, initial=True)
+            if chat and paths and not dialog.current():
+                raise ValueError("動画を読み込めないため、動画編集を開いていません。\n「動画を追加」と送信すると、別の動画を選べます。")
+            if command:
+                from .chat import NO_HISTORY, can_read, unreadable
+                try:
+                    unread = unreadable(dialog,command)
+                except ValueError as exc:
+                    raise ValueError(f"{NO_HISTORY}\n{self._instead()}" if str(exc) == NO_HISTORY else str(exc)) from None
+                if unread:
+                    if not can_read():
+                        raise ValueError("直す所を読み取れなかったので、何も変更していません。\n"+self._instead()
+                                         +"「相談」を押すと、言葉を読み取る AI を準備できます。")
+                    note = "\n".join(filter(None,(note,"動画の直しでないときは、動画編集を閉じて、元の画面のチャットを使います。"+self._instead())))
+            if chat:
+                QTimer.singleShot(0,lambda:dialog.open_chat(command,note))
+            dialog.exec()
+        except ValueError:
+            dialog.player.setSource(QUrl())  # 開かなかった画面が、動画のファイルを開いたままにしないように
+            raise
+        finally:
+            dialog.deleteLater()
+
+    def _instead(self):
+        """動画の直しとして進められない文への、次の 1 手。いま実際に効く物だけを書く。"""
+        again = "同じ依頼でもう 1 本作るときは「同じ依頼で生成」、" if self.repeat_button.isEnabled() else ""
+        folder = "ファイルの場所は、「作成履歴」の「保存先を開く」で開けます。" if self._history_records else ""
+        return again+"直すときは「少し明るく」のように送信してください。"+folder
 
     def can_generate_from_studio(self):
         """編集画面を閉じて「生成: 」の文を chat_command に渡したとき、作成の経路に進むかどうか。
@@ -2008,6 +2057,19 @@ class Editor(QMainWindow):
             self.start_actions.fit(obj.size())
             if hasattr(self, "timeline"):
                 self._render_preview(self.timeline.currentRow())
+        if obj is getattr(self, "preview", None) and self._picture_plays():
+            if event.type() == QEvent.Type.MouseMove:
+                self.preview.setCursor(Qt.CursorShape.PointingHandCursor if self._over_picture(event.position())
+                                       else Qt.CursorShape.ArrowCursor)
+            elif event.type() == QEvent.Type.ToolTip and not self._over_picture(event.pos()):
+                return True  # 絵の周りの余白は、押しても再生しない
+            elif event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                self._picture_pressed = self._over_picture(event.position())
+            elif event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                pressed, self._picture_pressed = self._picture_pressed, False
+                if pressed and self._over_picture(event.position()):  # 外へずらして離したら、押すのをやめたと読む
+                    self._play_file(self._created_video)
+                return True
         return super().eventFilter(obj, event)
 
     def show_model_catalog(self, select=None):
@@ -2111,6 +2173,7 @@ class Editor(QMainWindow):
     def new_project(self):
         if self._may_replace():
             self._created_preview = QPixmap()
+            self._created_video = ""
             self.set_project(Project([]))
 
     def set_project(self, project: Project, path=""):
@@ -2140,6 +2203,7 @@ class Editor(QMainWindow):
         self._later_items = dict(project.extra)
         self.video_draft = None
         self._created_preview = QPixmap()
+        self._created_video = ""
         notes = []
         if project.ignored:
             notes.append((f"この版では使わない項目があります（保存しても残ります）: {', '.join(project.ignored)}", ""))
@@ -2153,7 +2217,7 @@ class Editor(QMainWindow):
                 png = b"" if picture else first_frame_png(project.last_video)
                 # 1 枚も取り出せないファイルは、動画として扱わない（ffmpeg が無く確かめられないときは通す）。
                 if not picture and (png or not _ffmpeg_found()):
-                    self.last_video = project.last_video
+                    self.last_video = self._created_video = project.last_video
                     self._created_preview.loadFromData(png)
                 else:
                     self._lost_video = project.last_video
@@ -2437,6 +2501,16 @@ class Editor(QMainWindow):
         self._render_preview(row)
         self._syncing = False
 
+    def _picture_plays(self):
+        """真ん中の絵が、できた動画の物か。素材の絵と、作成中の下書きでは、押しても何も再生しない。"""
+        return bool(self._created_video) and self._picture is self._created_preview and not self._picture.isNull()
+
+    def _over_picture(self, point):
+        """真ん中の欄の中の point が、絵の上か（欄は絵より広く、周りに余白がある）。"""
+        area = QRectF(QPointF(), self.preview.pixmap().deviceIndependentSize())
+        area.moveCenter(QRectF(self.preview.rect()).center())
+        return area.contains(QPointF(point))
+
     def _render_preview(self, row):
         empty = row < 0 and self._picture.isNull()
         making = empty and self._instruction_job is not None
@@ -2451,6 +2525,13 @@ class Editor(QMainWindow):
             self.preview.setPixmap(self._picture.scaled(self.preview.size() - QSize(14, 14),
                                                          Qt.AspectRatioMode.KeepAspectRatio,
                                                          Qt.TransformationMode.SmoothTransformation))
+        # 大きな絵は、押せば動くと思われる。押せるときだけ、指の形と説明で伝える
+        if self._picture_plays():
+            self.preview.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.preview.setToolTip("押すと再生します。")
+        else:
+            self.preview.unsetCursor()
+            self.preview.setToolTip("")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2602,9 +2683,12 @@ class Editor(QMainWindow):
 
     def play_history(self):
         row = self.history_list.currentRow()
-        if row < 0 or self._preview_dialog is not None:
+        if row >= 0:
+            self._play_file(self._history_records[row]["path"])
+
+    def _play_file(self, path):
+        if self._preview_dialog is not None:
             return
-        path = self._history_records[row]["path"]
         if not Path(path).is_file():
             self.preview_error("ファイルが見つかりません: " + path)
             return
@@ -2629,6 +2713,8 @@ class Editor(QMainWindow):
         self._output_controls()
         self.statusBar().showMessage("動画プレビュー")
         dialog.open()
+        if not temporary:
+            dialog.player.play()  # 「再生」や絵を押した人に、もう一度押させない
 
     def start_instruction(self, req, *, listed=False, from_chat=None, download_ok=False):
         """req の作成を始める。listed は、頼んだ文がチャットに利用者の文としてもう並んでいるかどうか。
@@ -2819,19 +2905,32 @@ class Editor(QMainWindow):
     def _next_step(self, req):
         """作成が終わったときの案内。その方式で実際に効く操作だけを書く。"""
         if not self._plays_when_made(req):
-            return "「作成履歴」の「再生」で見られます。" + self._how_to_go_on(req)
+            # 「指示」タブから作った人なので、次の動画の作り方は書かずに、見る方法を読める長さにする
+            return "「作成履歴」の「再生」で見られます。" + self._how_to_go_on(req, following=False)
         return self._how_to_go_on(req)
 
-    def _how_to_go_on(self, req):
+    def _how_to_go_on(self, req, following=True):
         if req.engine=="portrait":
-            return "作り直すときは変更点を送信、仕上げは「編集」です。"
+            return "作り直すときは変更点を送信、仕上げは「動画編集で開く」です。"
         if req.reference:
-            return "作り直すときは指示の全文を送信、仕上げは「編集」です。"
-        new = ("新しく作るときは、そのまま指示を送信してください。" if self.video_backend()[0] in TEXT_ENGINES
-               else "新しく作るときは「指示」タブを使います。")
+            return "作り直すときは指示の全文を送信、仕上げは「動画編集で開く」です。"
+        new = ("次の動画は、そのまま指示を送信します。" if self.video_backend()[0] in TEXT_ENGINES
+               else "次の動画は「指示」タブです。") if following else ""
         if req.engine=="simple" and req.source:
-            return "仕上げは「編集」です。"+new
-        return "作り直すときは「再生成 <変更点>」、仕上げは「編集」です。"+new
+            return "仕上げは「動画編集で開く」です。"+new
+        change = self._change_example(req)
+        again = f"「再生成 {change}」で作り直し、" if change else ""
+        return f"「少し明るく」で直し、{again}「動画編集で開く」で仕上げます。"+new
+
+    @staticmethod
+    def _change_example(req):
+        """作り直しの例にする変更。もう依頼に入っている物は、同じ動画や重なった文になるので、例にしない。"""
+        from .provider import apply_change, read_scene
+        for word, change in (("夜","夜にして"),("雪","雪にして"),("夕","夕方にして"),("海","海にして")):
+            if word not in req.prompt and (req.engine != "simple"
+                    or read_scene(apply_change(req.prompt,change)) != read_scene(req.prompt)):
+                return change
+        return ""
 
     def _instruction_finished(self):
         job, self._instruction_job = self._instruction_job, None
@@ -2845,15 +2944,14 @@ class Editor(QMainWindow):
         self._update_rate()
         self.chat_stop.hide()
         self._fit_chat_tools()
-        failed = bool(self._instruction_result[1])
-        if failed and self._from_chat:
-            self._return_text()
+        if (self._instruction_result[1] or self._instruction_result[2]) and self._from_chat:
+            self._return_text()  # 失敗したときも、止めたときも、打ち直させない
         self.instructions.set_busy(False)
         self._output_controls()
         self.work_progress.hide()
         path, error, stopped = self._instruction_result
         if path and not (error or stopped):
-            self.last_video = path
+            self.last_video = self._created_video = path
             self._new_text = ""
             self.last_request = job.request
             self._dirty()
@@ -2904,10 +3002,11 @@ class Editor(QMainWindow):
             self._refresh_history()
             self._show_history(True)
             self.statusBar().showMessage(self._idle_warning or f"作成しました: {path}")
-            if self._plays_when_made(job.request) and self._preview_dialog is None:
+            if not self._plays_when_made(job.request):
+                self._reply_from_top()  # 再生の窓が出ないので、見る方法の行を、欄の外に出さない
+            elif self._preview_dialog is None:
                 self._show_playback(path,temporary=False)
                 self._preview_dialog.player.setLoops(-1)
-                self._preview_dialog.player.play()
 
         self._update_repeat()
 
