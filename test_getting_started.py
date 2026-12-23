@@ -450,7 +450,10 @@ class SetupOfferTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         for fixed in (mock.patch("moviemaker.video_preflight.nvidia_absent", return_value=False),
-                      mock.patch("moviemaker.debuglog.write")):
+                      mock.patch("moviemaker.debuglog.write"),
+                      # 空き容量も決めておく（動かす PC のディスクが少ないと、案内の窓が「足りない」に変わるため）
+                      mock.patch.object(first_setup.shutil, "disk_usage",
+                                        return_value=mock.Mock(free=500 * 1024 ** 3))):
             fixed.start()
             self.addCleanup(fixed.stop)
 

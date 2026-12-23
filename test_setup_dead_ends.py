@@ -432,6 +432,8 @@ class ConsultTest(Case):
     def test_words_in_the_setup_window_match_the_work(self):
         told, shown = [], []
         self.pin(patch.object(getting_started, "needs_setup", return_value=True))
+        # 動かす PC の空きが少なくても、ボタンの名前が変わらないようにする
+        self.pin(patch.object(first_setup.shutil, "disk_usage", return_value=SimpleNamespace(free=500 * 1024 ** 3)))
         with patch.object(first_setup, "make_setup", return_value=None):  # 始めても、すぐに止まる
             for title in ("あとで", "まとめて準備して相談する"):
                 dialog = getting_started.offer_setup(None, lambda: None, told.append, work="相談")

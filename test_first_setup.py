@@ -71,7 +71,7 @@ class Case(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()  # Windows では、短い形（RUNNER~1）の場所が渡ることがある
         self.pin(patch.dict(os.environ))
         for name in list(os.environ):
             if name.startswith(("MOVIEMAKER_", "HF_")) or name == "ATELIER_HOME":
@@ -85,6 +85,9 @@ class Case(unittest.TestCase):
         self.pin(patch.object(getting_started, "ai_state", side_effect=state))
         self.pin(patch.object(getting_started, "needs_setup", side_effect=lambda: not getting_started.ai_state()[0]))
         self.pin(patch("moviemaker.debuglog.write"))
+        # 空き容量も決めておく（動かす PC のディスクが少ないと、同意の窓が「足りない」に変わるため）
+        self.pin(patch.object(first_setup.shutil, "disk_usage",
+                              return_value=SimpleNamespace(free=500 * 1024 ** 3)))
         self.job = self.pin(patch("moviemaker.desktop.InstructionJob",
                                   side_effect=lambda req, _: MagicMock(request=req)))
         self.fetched = []

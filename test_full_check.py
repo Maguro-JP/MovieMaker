@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QSettings, Signal
 from PySide6.QtMultimedia import QMediaPlayer
@@ -42,7 +42,8 @@ class FullCheckTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        # 相談のモデルの有無を、動かす PC に任せない
+        # 相談のモデルの有無と空き容量を、動かす PC に任せない
+        self.enterContext(patch.object(first_setup.shutil, "disk_usage", return_value=Mock(free=500 * 1024 ** 3)))
         self.writer = self.enterContext(patch.object(first_setup, "writer_ready", return_value=True))
         self.window = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
         self.addCleanup(self.window.deleteLater)
@@ -84,6 +85,18 @@ class FullCheckTests(unittest.TestCase):
         self.assertAlmostEqual(record["steps"][3]["length"], full_check.SECONDS / .75, delta=.05)  # 「スローにして」が効いた長さ
         for name in ("movie.mp4", "edited.mp4", "idle.mp4", "4-made.png", "5-idle.png", "6-edit.png"):
             self.assertTrue((self.root / "out" / name).is_file(), name)
+
+    def test_a_movie_that_ends_while_the_setup_window_closes_is_not_missed(self):
+        agree = full_check.FullCheck.agree
+
+        def slow(check, box, *names):
+            """準備の窓を閉じる間に、作成まで終わった場合を作る。"""
+            agree(check, box, *names)
+            check.wait(lambda: any(self.window._instruction_result) and self.window._instruction_job is None,
+                       60, "動画の作成")
+        with patch.object(full_check.FullCheck, "agree", slow):
+            code, record = self.run_check()
+        self.assertEqual((code, record["error"]), (0, ""))
 
     def test_a_setup_that_stops_is_reported_with_its_message(self):
         code, record = self.run_check("torch")

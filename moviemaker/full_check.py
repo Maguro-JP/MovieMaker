@@ -125,7 +125,9 @@ class FullCheck:
         if not isinstance(box, FirstSetup):
             raise CheckFailed("作成が始まらず、AI の準備の案内も出ません")
         self.agree(box, "2-offer", "3-setup")
-        self.wait(lambda: self.window._instruction_job, 30, "準備のあとに作成を続ける動き")
+        # 準備の窓が閉じるのを待つ間に、作成まで終わっていることがある。そのときは結果が残っている
+        self.wait(lambda: self.window._instruction_job or any(self.window._instruction_result),
+                  30, "準備のあとに作成を続ける動き")
         return {"mode": box.plan.kind}
 
     def agree(self, box, before, after):
@@ -160,7 +162,8 @@ class FullCheck:
         window.video_mode.setCurrentIndex(window.video_mode.findData("portrait"))
         window.sample_idle()
         window.chat.send()
-        job = self.wait(lambda: window._instruction_job, 30, "立ち絵の待機を始める操作")
+        # 送った時点で始まっていれば、それを見る（画面を進めると、すぐ終わる作成は見る前に終わる）
+        job = window._instruction_job or self.wait(lambda: window._instruction_job, 30, "立ち絵の待機を始める操作")
         frames = job.request.seconds * job.request.fps
         try:
             self.wait(lambda: window._instruction_job is None, self.movie_limit, "立ち絵の待機の作成")
