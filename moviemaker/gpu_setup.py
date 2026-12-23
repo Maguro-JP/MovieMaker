@@ -598,6 +598,7 @@ class GpuSetup:
         self._was_ready = {}  # この回が始まるまで準備済みだった環境と、そのときの _stamp
         self._fresh = False
         self._touched, self._failed_check = set(), set()  # この回に手を付けた環境と、確認が通らなかった環境
+        self._not_running = set()  # この回に、使えるかを確かめて、動かなかった環境
         self._parts = {}  # Python をつなぎ直しただけで、部品はまだ変えていない、準備済みだった環境と、そのときの _part_names
         self.uv_dir = self.root / "uv"
         self.uv = self.uv_dir / "uv.exe"
@@ -672,12 +673,15 @@ class GpuSetup:
                     continue
                 line("前に準備した環境が、そのまま使えるかを確かめます。")
                 if self._try([str(self._python_of(env)), "-c", CHECK if gpu else CPU_CHECK], line) != 0:
+                    self._not_running.add(env)
                     continue
             elif not cancelled and self._try([str(self._python_of(env)), "-c", "import sys"], line) != 0:
+                self._not_running.add(env)
                 continue  # 手を付けていなくても、共有の Python が消えたり止められたりしていると動かない
             (env / "ready").write_text("OK\n", encoding="ascii")
+            if not self.kept:
+                line(KEPT)
             self.kept = True
-            line(KEPT)
 
     def _ready(self, line):
         """準備が済んだ結果を返す。CPU 用のときは、GPU を使えなかった理由を残すか、前の理由を消す。"""
@@ -698,7 +702,8 @@ class GpuSetup:
         try:
             try:
                 self._restore_ready(line, result == "cancelled")
-            except Cancelled:  # 確かめている間の中止。確かめずに分かる物だけを戻す
+            except Cancelled:  # 確かめている間の中止。確かめずに分かる物だけを戻す。動かなかった物は戻さない
+                self._failed_check |= self._not_running
                 self._restore_ready(line, True)
         except Exception:
             self.log.append(traceback.format_exc())
@@ -735,6 +740,7 @@ class GpuSetup:
         self.mode = "gpu"
         self.fallback = self.kept = False
         self._was_ready, self._touched, self._failed_check, self._parts = {}, set(), set(), {}
+        self._not_running = set()
         self._fresh = False
 
         def step(index):
@@ -913,6 +919,7 @@ class GpuSetup:
             return False
         line("nvidia-smi では GPU が見つかりませんでした。前に準備した GPU 用の環境で、GPU が動くかを確かめます。")
         if self._try([str(self.python), "-c", CHECK], line) != 0:
+            self._not_running.add(self.env)
             return False
         line("GPU が動いたので、GPU 用のまま進めます。")
         return True
@@ -945,6 +952,7 @@ class GpuSetup:
         # 部品の読み込みの失敗は、包まれた形で届き、理由が次の行にあることがある
         start = max((at for at, shown in enumerate(self._output) if text and shown.strip()[:400] == text), default=0)
         if _BROKEN.search("\n".join(self._output[start:])):
+            self._parts.pop(self.env, None)  # 壊れていると分かったので、このあと中止されても、準備済みに戻さない
             return True
         if error.cause not in CAUSES and _GPU_REFUSED.search(text):
             return False
@@ -953,6 +961,7 @@ class GpuSetup:
             line("入れた部品が壊れていないかを、1 つずつ確かめます。")
         missing = self.missing_part(contents=contents)
         if missing:
+            self._parts.pop(self.env, None)
             line(f"入れたはずのファイルが、無いか壊れています: {missing}")
         return bool(missing)
 

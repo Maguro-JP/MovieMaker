@@ -1421,6 +1421,48 @@ class KeepWhatWorksTest(unittest.TestCase):
         self.assertEqual(setup.run(), "libs:network")
         self.assertTrue((env / "ready").is_file())
 
+    def test_a_cancel_during_the_last_check_does_not_restore_what_failed_in_the_same_run(self):
+        """GPU 用が動かないと分かったあとに中止しても、GPU 用を準備済みに戻さない（戻すと、動かないほうが先に使われる）。"""
+        for cancel_at in ("float(torch.ones(2)", "is_available"):  # CPU 用を確かめる間、GPU 用をもう一度確かめる間
+            with self.subTest(cancel_at=cancel_at):
+                gpu, cpu, holder, stopped = self.ready_env(), self.ready_env("cpu-1.4"), {}, []
+
+                def rule(command):
+                    if stopped and cancel_at in command:
+                        holder["setup"].cancel()
+                        return -1, ""
+                    if "whl/cpu" in command:
+                        stopped.append(command)
+                        return 1, "Read timed out."
+                    return ("nvidia-smi" in command or "is_available" in command) and (1, "AssertionError")
+                setup = holder["setup"] = self.make(rule)
+                self.assertEqual(setup.run(), "torch:network")
+                self.assertFalse((gpu / "ready").exists())
+                self.assertTrue((cpu / "ready").is_file())  # 部品は前のままで、落ちてもいない
+                self.assertEqual(setup.log.count(gpu_setup.KEPT), 1)
+                shutil.rmtree(gpu)
+                shutil.rmtree(cpu)
+
+    def test_a_cancel_does_not_restore_an_environment_that_was_found_broken(self):
+        """壊れていると分かった環境を、部品を 1 つずつ確かめている間に中止しても、「そのまま使えます」と伝えない。"""
+        for text, parts in (("ModuleNotFoundError: No module named 'pip._vendor.rich'", ()),
+                            ("ERROR: 分からない失敗", ("torch/gone.py,sha256=x,5",))):
+            with self.subTest(text=text):
+                env = self.ready_env("cpu-1.4", parts)
+                setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or
+                                  ("whl/cpu" in command and (1, text)))
+                find = setup.missing_part
+
+                def stopped(contents=False):
+                    if contents:
+                        setup.cancel()
+                    return find(contents)
+                with mock.patch.object(setup, "missing_part", stopped):
+                    self.assertEqual(setup.run(), "cancelled")
+                self.assertFalse((env / "ready").exists())
+                self.assertFalse(setup.kept)
+                shutil.rmtree(env)
+
     def test_a_cancel_while_a_broken_python_is_repaired_does_not_call_the_environment_ready(self):
         env = self.ready_env("cpu-1.4")
         self.cancelled_at("--reinstall", "cpu-1.4", before=lambda command: "pip --version" in command and (106, "No Python"))
