@@ -236,6 +236,19 @@ class _StatusLabel(QLabel):
         return self._plain
 
 
+class _Page(QWidget):
+    """スクロールする中身。いまの幅で文が全部入る高さを、下限にする。
+
+    スクロールの欄に任せると、スクロールバーで幅が狭まった分の行が、高さに入らないことがある（文の最後の行が切れる）。"""
+
+    def fit(self):
+        self.setMinimumHeight(self.layout().totalHeightForWidth(self.width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+
 def available_area(widget):
     """その窓が出る画面の、使える範囲（タスクバーなどを除く）。出る前は、親の窓がある画面で見る。"""
     shown = widget if widget.isVisible() or not widget.parentWidget() else widget.parentWidget()
@@ -261,7 +274,7 @@ class GettingStarted(QDialog):
         # 開いたときのフォーカスを、今までどおり最初のボタンに置く（キーボードでは PageUp・PageDown でスクロールできる）
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         outer.addWidget(scroll, 1)
-        steps = QWidget()
+        steps = _Page()
         scroll.setWidget(steps)
         root = self._steps = QVBoxLayout(steps)
         root.setContentsMargins(0, 0, 0, 0)
@@ -327,6 +340,20 @@ class GettingStarted(QDialog):
         text = video_model_status(self._cache)
         return text + "\n" + CPU_MODEL_NOTE if ai_state()[0] == "cpu" else text
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_bar()
+
+    def _fit_bar(self):
+        """スクロールバーを出すかを、バーが無いときの幅で決める。
+
+        Qt に任せると、バーで幅が狭まって文の行が増えるので、一度出たバーが、窓を広げても文が短くなっても残る。"""
+        self.layout().activate()
+        fits = self._steps.totalHeightForWidth(self._scroll.width()) <= self._scroll.height()
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff if fits
+                                                else Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self._scroll.widget().fit()
+
     def _fit_height(self):
         """文が全部入る高さまで、窓を広げる。画面の使える高さを超える分は、スクロールして読む。"""
         self.ensurePolished()  # アプリのスタイル（文字の大きさ、ボタンの余白）を当ててから測る
@@ -335,16 +362,13 @@ class GettingStarted(QDialog):
         width = self.width() - margins.left() - margins.right()
         needed = (margins.top() + self._steps.totalHeightForWidth(width) + outer.spacing()
                   + self._close_row.sizeHint().height() + margins.bottom())
+        self._fit_bar()  # 状態の文が変わると、同じ幅でも要る高さが変わる
         area = available_area(self)
         limit = area.height() - FRAME_HEIGHT
         if not self.isVisible():
             self.resize(self.width(), min(max(self.height(), needed), limit))
         elif min(needed, limit) > self.height():  # 出たあとは、広げるだけにする（人が決めた大きさを縮めない）
             self.resize(self.width(), min(needed, limit))
-            # 広げる前に出たスクロールバーは、欄を狭めて文の行を増やし、広げたあとも残る。一度隠して測り直させる。
-            self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            self._steps.activate()
-            self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             overflow = self.frameGeometry().bottom() - area.bottom()
             if overflow > 0:  # 下に伸びた分が画面の外に出るときは、その分だけ上へ寄せる
                 self.move(self.x(), max(area.top(), self.y() - overflow))

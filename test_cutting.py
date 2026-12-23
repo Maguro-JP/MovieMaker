@@ -16,7 +16,7 @@ try:
     from PySide6.QtGui import QFontMetrics, QPixmap, QShortcut
     from PySide6.QtMultimedia import QMediaPlayer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QWidget
+    from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QSplitter, QWidget
     from moviemaker.cutting import Clip, Movie, both_sides, probe, render
     from moviemaker.desktop import Editor, create_application
     from moviemaker.studio import Studio
@@ -382,6 +382,8 @@ class FirstTimeEditingTest(unittest.TestCase):
             QTest.wheelEvent(self.d.windowHandle(), QPointF(widget.mapTo(self.d, widget.rect().center())), QPoint(0, -120))
             self.app.processEvents()
         self.d.resize(1130, 620)
+        for i in range(self.d.tabs.count()):  # 文字の小さい PC でも、下へ送れる長さにする
+            self.d.tabs.widget(i).widget().setMinimumHeight(900)
         for name in ("speed", "volume", "effect", "font", "brightness"):
             with self.subTest(name):
                 field = self.d.fields[name]
@@ -416,9 +418,19 @@ class FirstTimeEditingTest(unittest.TestCase):
         wide = {b.text() for b in self.d.findChildren(QPushButton)}
         self.d.resize(1, 1)
         self.app.processEvents()
-        # 前の版の下限は 820。文字の幅は PC で違うので、820 を測った文字の幅との比で広げる
-        letters = QFontMetrics(self.d.play.font()).horizontalAdvance("動画編集の区間を再生")  # 820 のときは 130
-        self.assertLessEqual(self.d.width(), 820 * max(1, letters / 130))
+        for _ in range(5):
+            self.app.processEvents()
+        # 部品が要る幅より、広いままにしない。前に出していた長い名前の幅が残ると、ここで分かる
+        smallest = self.d.width()
+        rows = [(split.widget(0).minimumSizeHint().width(), split.widget(1).minimumWidth())
+                for split in self.d.findChildren(QSplitter)]
+        self.assertEqual(self.d.tabs.tabText(3), "効果")
+        needed = self.d.show_names(True).width()
+        self.assertLessEqual(smallest, needed, rows)
+        # 前の版の下限は 820。文字の幅は PC で違うので、測ったときと同じ幅の文字のときだけ比べる
+        metrics = QFontMetrics(self.d.play.font())
+        if [metrics.horizontalAdvance(text) for text in ("動画編集の区間を再生", "0123456789 MP4 fps")] == [130, 122]:
+            self.assertLessEqual(smallest, 820)
         bar = self.d.tabs.tabBar()
         self.assertGreaterEqual(bar.width(), bar.sizeHint().width())
         for i in range(self.d.tabs.count()):

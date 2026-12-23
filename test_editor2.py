@@ -73,6 +73,7 @@ class EditorCase(unittest.TestCase):
         self.w.start_instruction(Request("海辺で緑のボールが跳ねる", None, 1, 8, dest, seed=73, **options))
         self._wait_for(lambda: self.w._instruction_job is None)
         self.assertEqual(self.w._instruction_result, (dest, "", False))
+        self.w._preview_dialog.reject()  # できた動画はその場で再生される。Windows では、閉じるまでファイルを消せない
         return dest
 
     def _idle(self, name="待機.mp4", reference=None):

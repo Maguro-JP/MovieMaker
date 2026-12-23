@@ -641,6 +641,7 @@ class TestDesktop(unittest.TestCase):
         self.assertIsNotNone(w._instruction_job)
         self.assertTrue(w.work_progress.isVisible())
         self._wait_for(lambda: w._instruction_job is None)
+        w._preview_dialog.reject()  # できた動画はその場で再生される。Windows では、閉じるまでファイルを消せない
         verify_red_ball(dest)
         self.assertIn("キーフレーム", stages)
         self.assertIn("補完", stages)
@@ -819,6 +820,7 @@ class TestDesktop(unittest.TestCase):
         self.w.start_instruction(Request(prompt, None, 1, 8, dest, seed=73))
         self._wait_for(lambda: self.w._instruction_job is None)
         self.assertEqual(self.w._instruction_result, (dest, "", False))
+        self.w._preview_dialog.reject()  # できた動画はその場で再生される。Windows では、閉じるまでファイルを消せない
         return dest
 
     def _reopen(self, path):
