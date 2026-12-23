@@ -8,7 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
-from .ai_movie import ai_python, external_launch, without_bundle_paths
+from .ai_movie import ai_python, external_launch, without_bundle_paths, without_python_settings
 
 
 class Conversation(QObject):
@@ -47,9 +47,15 @@ class Conversation(QObject):
         if studio:
             history = {"messages":history}
         from PySide6.QtCore import QProcessEnvironment
-        env = QProcessEnvironment.systemEnvironment()
+        system = QProcessEnvironment.systemEnvironment()
+        env = QProcessEnvironment()
+        for name, value in without_python_settings(python, {key: system.value(key) for key in system.keys()}).items():
+            env.insert(name, value)
         env.insert("PYTHONIOENCODING", "utf-8")  # 相談のエラーをログで読めるようにする。
         env.insert("PYTHONUTF8", "1")
+        from . import writer_model_store
+        if folder := writer_model_store.worker_folder():
+            env.insert("MOVIEMAKER_WRITER", folder)  # 短編の脚本と同じ物を使い、取得を 1 回で済ませる
         env.insert("PATH", without_bundle_paths({"PATH": env.value("PATH")})["PATH"])
         self.process.setProcessEnvironment(env)
         with external_launch():
@@ -156,7 +162,7 @@ class Chat(QWidget):
             b.clicked.connect(fn)
             row.addWidget(b)
             if title=="相談":
-                b.setToolTip("ローカルQwenで相談します。初回はモデルの取得が必要です。処理中は停止できます。")
+                b.setToolTip("ローカルQwenで相談します。要るモデルがまだ無いときは、大きさを見せてから取得します。処理中は停止できます。")
                 self.ask_button = b
             if title=="履歴消去":
                 erase = b
@@ -166,7 +172,8 @@ class Chat(QWidget):
         bar = self.log.verticalScrollBar()
         bar.actionTriggered.connect(lambda _:setattr(self,"_at_end",bar.sliderPosition() >= bar.maximum()))
         bar.rangeChanged.connect(lambda _low,high:bar.setValue(high) if self._at_end else None)
-        QShortcut(QKeySequence("Ctrl+Return"),self.input,activated=self.send)
+        # この欄の中にいるときだけ効かせる。窓全体で受けると、最初の画面の同じキーと重なり、どちらも動かなくなる
+        QShortcut(QKeySequence("Ctrl+Return"),self,activated=self.send,context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         conversation.changed.connect(self.refresh)
         self.refresh()
 
@@ -204,45 +211,69 @@ class Chat(QWidget):
         self.input.clear()
         if self.session.process.state()!=QProcess.NotRunning and consult:
             return
-        self.session.post(text,"user")
-        if not (consult and self._setup_offered(text)):
-            self._answer(text,consult)
+        self.submit(text,consult)
         self.input.setFocus()
 
-    def _answer(self, text, consult):
+    def submit(self, text, consult=False, keep=True):
+        """text を、この欄から送ったのと同じに扱う。入力欄の書きかけの文には触らない。断ったら False を返す。
+
+        keep は、断った文をこの欄に戻すか。文が送った所に残っているときは、2 か所に増やさないように False にする。"""
+        self.session.post(text,"user")
+        return True if consult and self._setup_offered(text) else self._answer(text,consult,keep)
+
+    def _answer(self, text, consult, keep=True):
         try:
             if consult:
                 self.session.ask(self.context())
             else:
                 self.session.post(self.handler(text))
         except (ValueError,RuntimeError,OSError) as exc:
-            self._refuse(text,str(exc))
+            self._refuse(text,str(exc),keep)
+            return False
+        return True
 
-    def _refuse(self, text, reason):
+    def _refuse(self, text, reason, keep=True):
         self.session.post(reason)
-        if not self.input.toPlainText():
+        if keep and not self.input.toPlainText():
             # 断った文は、直して送り直せるように入力欄へ戻す。
             self.input.setPlainText(text)
             self.input.moveCursor(QTextCursor.MoveOperation.End)
 
-    def _setup_offered(self, text):
-        """AI の準備がまだなら、作成と同じ窓で準備を聞いて True を返す。済んだら、送った文の相談を続ける。"""
+    def offer_reading(self, text):
+        """編集の頼み text を AI に読ませる前に、相談のモデルがまだなら、大きさを見せて聞いて True を返す。
+
+        AI の準備がまだの PC では聞かない。その場合は、読み取れなかったことと準備の入口を、頼みの返事で伝える。"""
         from . import getting_started
-        if not getting_started.needs_setup():
+        return not getting_started.needs_setup() and self._setup_offered(text,reading=True)
+
+    def _setup_offered(self, text, reading=False):
+        """AI の準備か相談のモデルがまだなら、作成と同じ窓で聞いて True を返す。済んだら、送った文の相談を続ける。
+
+        reading は、動画を変えない相談ではなく、編集の頼みの読み取りか。"""
+        from . import getting_started
+        from .first_setup import Plan
+        plan = Plan(writer=True)
+        if not plan.items:
             return False
         sent = dict(role="user",content=text)
         def proceed():
             self.setup_ended.emit(True)
             if self.session.entries[-1:] != [sent]:
                 self.session.post(text,"user")  # 準備の間に別の知らせが並んだ。相談は、最後の文への返事になる
-            self._answer(text,True)
+            self._answer(text,not reading)
         def declined(reason):
-            if reason == getting_started.SETUP_LATER.replace("作成","相談"):
+            if reading:
+                if reason == getting_started.MODELS_LATER.replace("作成","相談"):
+                    reason = "相談用のモデルを取得しなかったため、AI には聞いていません。"
+                reason = UNREAD_EDIT+"\n"+reason
+            elif reason == getting_started.SETUP_LATER.replace("作成","相談"):
                 # 編集画面と短編のチャットにはヘルプメニューが無いので、ここから始める方法を伝える。
                 reason = "AI の準備がまだのため、相談していません。もう一度「相談」を押すと、準備を始められます。"
             self._refuse(text,reason)
             self.setup_ended.emit(False)
-        self._setup_offer = getting_started.offer_setup(self.window(),proceed,declined,work="相談")
+        words = (dict(again="「送信」",after="続けて、送った文を AI が読み取ります。") if reading else dict(again="「相談」"))
+        self._setup_offer = getting_started.offer_setup(self.window(),proceed,declined,work="相談",plan=plan,
+                                                        **words)
         return True
 
 
@@ -361,6 +392,12 @@ def studio_command(s, raw):
                       for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',closed_quotes(raw))))
     if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
         command = s.last_adjustment
+    from .chat_commands import asks_shrink, lacks_words, says_dark, short_request, shrink, NO_WORDS_NOTICE
+    if lacks_words(command):
+        raise ValueError(NO_WORDS_NOTICE)
+    # 様子だけを伝えた文（顔が暗い）には、何をしたかを返事の初めに書く。
+    done = "明るくしました。\n" if says_dark(command) else ""
+    command = short_request(command)
     # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
     from .chat_commands import halves_apart, halves_notice, Halves
     halves = Halves()
@@ -382,13 +419,17 @@ def studio_command(s, raw):
         if re.search(r"([暗明]る?くて(?!も?(?:いい|良い)(?!感じ|雰囲気|ところ|所)|[^、。,]{0,10}(?:感じ|雰囲気)に(?!な))|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",
                      re.sub('「[^」]*」|"[^"]*"',"",command)):
             raise ValueError("変更できませんでした。")
-        movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command,halves)
+        movie,row = (shrink(s.movie,s.timeline.currentColumn(),command)
+                     or edit_movie(s.movie,s.timeline.currentColumn(),command,halves))
     except ValueError as exc:
         if negated and str(exc).startswith("変更できませんでした"):
             # 残りが読めない文は、相談に回さず、打ち消しだけの文と同じに断る。
             raise ValueError(kept) from None
         if not str(exc).startswith("変更できませんでした") or not hasattr(s,"chat_panel"):
             raise
+        # 相談用のモデルは大きいので、断りなく取りに行かない
+        if s.chat_panel.offer_reading(raw):
+            return ""
         try:
             s.chat_panel.session.ask(studio_context(s),s)
         except RuntimeError as missing:
@@ -401,7 +442,7 @@ def studio_command(s, raw):
         s.last_adjustment = None
     # 掛けられなかった頼みは、掛けた分の返事のあとに必ず書く。黙っていると、全部できたように見える。
     from .chat_leftover import leftover_note
-    note = leftover_note(command)
+    note = "" if asks_shrink(command) else leftover_note(command)  # 縮める頼みは、文の全体を読んでいる
     if movie==s.movie:
         s.timeline.setCurrentCell(0,row)
         return "同じ設定です。"+note
@@ -442,7 +483,7 @@ def studio_command(s, raw):
         changed += difference(i,a,b)
     if not changed:  # つなぎ目の扱いだけが変わった
         changed = ["フェードは、分ける前の始めと終わりにだけ掛かります。"]
-    return "\n".join(changed)+note
+    return done+"\n".join(changed)+note
 
 
 def story_command(s, raw):

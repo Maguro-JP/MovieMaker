@@ -1,7 +1,7 @@
 """初めて開いた人向けの「はじめに」画面。
 
-AI 動画に要る準備（AI 用の環境、動画モデル、日本語の翻訳モデル）と基本の操作を、
-1 つの画面に順番で並べる。各段のボタンから、その準備の画面を直接開く。
+AI 動画に要る準備（AI 用の環境、動画モデル、日本語の翻訳モデル）を、1 つのボタンでまとめて入れられるようにする。
+基本の操作を続けて見せ、1 つずつ入れたい人のためのボタンは、下に小さく置く。
 """
 import os
 import re
@@ -11,16 +11,17 @@ from pathlib import Path
 from typing import NamedTuple
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QVBoxLayout, QWidget)
 
 SETTING = "guide/shown"
 RECOMMENDED_MODEL = "wan21-diffusers"
 
 USAGE = (
-    "1. 右の「制作」欄の「チャット」タブを開きます（中央の「チャットで動画を作る」でも開きます）。\n"
-    "2. 「生成モデル」で「文章から動画 / Wan 2.1」を選び、「夕暮れの海岸に白い波が打ち寄せる 4秒」のように日本語で書いて送ります。\n"
-    "   NVIDIA の GPU が無い PC では、「文章から動画 / AI 作画」を選ぶと、同じように文章だけで作れます。\n"
+    "1. 中央の「どんな動画を作りますか」に、「夕暮れの海岸に白い波が打ち寄せる 4秒」のように書き、「動画を作る」を押します。\n"
+    "2. この PC に合う作り方は、初めから選ばれています。自分で決めるときは、「制作」欄の「チャット」タブを使います。\n"
+    "   NVIDIA の GPU があれば、「生成モデル」で「文章から動画 / Wan 2.1」を選びます。"
+    "NVIDIA の GPU が無い PC では、「文章から動画 / AI 作画」が、文章だけで作れます。\n"
     "3. できた動画は、その場で再生されます。もう一度見るときは、作成履歴から再生できます。字幕や BGM は「動画編集」で足せます。\n"
     "モデルなしでも、「指示」タブの簡易アニメと、PNG・動画の編集と書き出しは使えます。"
 )
@@ -32,16 +33,16 @@ def setup_script():
     return base / "Setup-GPU.cmd"
 
 
-NOT_READY = "AI の準備がまだです。下のボタンで準備を始めてください。"
+NOT_READY = "AI の準備がまだです。"
 CPU_NOTE = "立ち絵の待機・AI 作画・相談が使えます。Wan や LTX などの動画モデルは、NVIDIA の GPU がある PC で使えます。"
 CPU_MODEL_NOTE = ("この PC の AI 用の環境は CPU 用です。動画モデルは NVIDIA の GPU がある PC で使えます"
                   "（「AI 作画 / SD-Turbo」は、この PC でも使えます）。")
 SETUP_LATER = ("AI の準備がまだのため、作成していません。"
                "ヘルプメニューの「はじめに・使い方…」から、いつでも準備を始められます。")
-SETUP_UNFINISHED = ("AI の準備が終わらなかったため、作成していません。"
-                    "もう一度作成すると、入れ終わった部品を使い回して準備の続きから始められます。")
-# 作成の流れから開いた準備の画面で、成功の文の最後に足す 1 文（作成は、画面を閉じたあとに始まる）
-CONTINUE_NOTE = "「閉じる」を押すと、続きから作成します。"
+# ヘルプメニューの無い画面（短編、動画編集）で、SETUP_LATER の代わりに出す文
+SETUP_AGAIN = "AI の準備がまだのため、作成していません。もう一度作成を始めると、準備を始められます。"
+SETUP_UNFINISHED = "準備が途中で止まったため、作成していません。もう一度作成すると、済んだ段はやり直さずに、続きから始められます。"
+MODELS_LATER = "モデルを取得しなかったため、作成していません。"
 
 
 def torch_build(python):
@@ -146,11 +147,10 @@ def wan_download():
     作成のプロセスは、共有の保存先（決まっていなければ Hugging Face の標準の場所）へ取得する。
     """
     from . import wan21_model_store as wan
-    from .model_paths import shared_hub_dir
+    from .model_paths import hub_folder
     if os.environ.get("MOVIEMAKER_WAN"):
         return None
-    home = os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface"
-    folder = Path(shared_hub_dir() or os.environ.get("HF_HUB_CACHE") or Path(home) / "hub")
+    folder = hub_folder()
     root = folder / ("models--" + wan.REPOSITORY.replace("/", "--")) / "snapshots" / wan.REVISION
 
     def missing(item):
@@ -173,78 +173,56 @@ def wan_download():
     return WanDownload(needed, free, folder)
 
 
-def offer_wan_download(parent, download, proceed, declined):
-    """Wan 2.1 の取得の量と空き容量を伝え、取得して作成するかを聞く。空きが足りなければ、聞かずに断る。"""
-    from .video_model_store import format_size
-    size = f"約 {format_size(download.needed)}"
-    if download.free is not None and download.free < download.needed:
-        declined(f"Wan 2.1 のモデルの取得に{size} が要りますが、保存先の空きは約 {format_size(download.free)} のため、"
-                 f"作成していません（保存先: {download.folder}）。空きを作ってから、もう一度作成してください。")
-        return None
-    free = f"保存先の空きは約 {format_size(download.free)} です。" if download.free is not None else ""
-    box = QMessageBox(parent)
-    box.setIcon(QMessageBox.Icon.Question)
-    box.setWindowTitle("モデルの取得  |  MovieMaker")
-    box.setTextFormat(Qt.TextFormat.PlainText)
-    box.setText(f"Wan 2.1 のモデルがまだありません。{size} を取得してから作成しますか?")
-    box.setInformativeText(f"{free}取得は初回だけで、回線によっては長くかかります。\n保存先: {wrappable(str(download.folder))}")
-    start = box.addButton("取得して作成する", QMessageBox.ButtonRole.AcceptRole)
-    box.setEscapeButton(box.addButton("やめる", QMessageBox.ButtonRole.RejectRole))
-    box.setDefaultButton(start)
-    box.finished.connect(lambda _code: proceed() if box.clickedButton() is start
-                         else declined("Wan 2.1 のモデルを取得しなかったため、作成していません。"))
-    box.open()
-    return box
+def request_plan(req, *, chosen=True):
+    """依頼 req の作成を始める前に、入れる物。chosen は、生成モデルを利用者が自分で選んだか。
 
-
-def offer_setup(parent, proceed, declined, *, work="作成", gpu=False):
-    """AI 用の環境が無いまま AI の処理を頼まれたときに、準備を今から始めるかを聞く。
-
-    work は、準備のあとに続ける事の名前（文に出す）。gpu は、続ける事に NVIDIA の GPU が要るか。
-
-    準備が成功で終わり、準備の画面が閉じたら proceed() を呼ぶ。断ったとき・準備が終わらなかったときは、
-    理由の文を付けて declined(文) を呼ぶ。聞く窓も準備の画面も処理を止めない（open で出す）。
+    選んでいない人の依頼は、準備のあとにこの PC で最初に選ばれる生成モデルで作る（準備の前は GPU の有無が
+    まだ反映されておらず、GPU のある PC でも AI 作画が出ているため）。
     """
-    from . import gpu_setup
-    box = QMessageBox(parent)
-    box.setIcon(QMessageBox.Icon.Question)
-    box.setWindowTitle("AI の準備  |  MovieMaker")
-    box.setText("AI の準備がまだです。今から準備を始めますか?")
-    box.setInformativeText("この機能は、AI を動かす部品が要ります。準備は初回だけで、回線によって 10〜30 分かかります。"
-                           "NVIDIA の GPU が無い PC でも準備できます。"
-                           f"準備が終わったあと、準備の画面を閉じると、続きから{work}します。")
-    start = box.addButton("準備を始める", QMessageBox.ButtonRole.AcceptRole)
-    box.addButton("あとで", QMessageBox.ButtonRole.RejectRole)
-    box.setDefaultButton(start)
-
-    def answered(_code):
-        if box.clickedButton() is not start:
-            declined(SETUP_LATER.replace("作成", work))
-            return
-        note = CONTINUE_NOTE.replace("作成", work)
-        # GPU の要る作成は、準備が CPU 用で終わると続けられない。続くと約束しない
-        dialog = gpu_setup.GpuSetupDialog(
-            parent, done_note=(lambda mode: note if mode == "gpu" else "") if gpu else note)
-        box.setup_dialog = dialog  # 準備の画面を、閉じるまで手放さない
-
-        def finished(_result):
-            if dialog.result == "ok" and ai_state()[0]:
-                proceed()
-            else:
-                declined(SETUP_UNFINISHED.replace("作成", work))
-        dialog.finished.connect(finished)
-        dialog.open()
-    box.finished.connect(answered)
-    box.open()
-    return box
+    from . import first_setup
+    japanese = bool(re.search(r"[ぁ-ヿ一-鿿]", req.prompt))
+    engine = req.engine
+    if not chosen and needs_setup() and req.seconds <= first_setup.WAN_SECONDS:
+        engine = None
+    if req.model_path and not req.model_profile:
+        # 自分で選んだフォルダーで作る人には、AI の準備のほかは勧めない
+        engine = ""
+    return first_setup.Plan(engine, japanese=japanese, model_path=req.model_path)
 
 
-# 「はじめに」の 2 段目で取得済みかを見る、チャットで使える動画モデル（表示名, モジュール名）
+def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=None, after="", again=""):
+    """要る物を 1 つの窓で見せ、同意をもらったら最後まで入れて、続きの proceed() を呼ぶ。
+
+    plan は入れる物（省くと、AI の準備だけ）。work は、準備のあとに続ける事の名前（文に出す）。
+    gpu は、続ける事に NVIDIA の GPU が要るか。after は、準備のあとに起きる事の文（省くと work から決める）。
+    again は、途中で止まったときに、もう一度押すボタンの名前（省くと、名前を出さない）。
+    断ったとき・途中で止まったときは、理由の文を付けて declined(文) を呼ぶ。窓は処理を止めない（open で出す）。
+    """
+    from . import first_setup
+    dialog = first_setup.FirstSetup(parent, plan or first_setup.Plan(), work=work, gpu=gpu, after=after)
+
+    def finished(_code):
+        if dialog.outcome == "ok":
+            proceed()
+        elif dialog.outcome == "later":
+            declined((SETUP_LATER if dialog.plan.setup else MODELS_LATER).replace("作成", work))
+        else:
+            text = SETUP_UNFINISHED.replace("作成", work)
+            if again:
+                text = text.replace(f"もう一度{work}すると", f"もう一度{again}を押すと")
+            declined(text + f"\n止まった段: {dialog.stopped_at}")
+    dialog.finished.connect(finished)
+    dialog.open()
+    return dialog
+
+
+# 「はじめに」の動画モデルの行で取得済みかを見る、チャットで使える動画モデル（表示名, モジュール名）
 VIDEO_MODELS = (
     ("Wan 2.1 T2V 1.3B", "wan21_model_store"),
     ("Wan 2.2 TI2V 5B", "wan22_model_store"),
     ("Wan VACE 1.3B", "vace_model_store"),
     ("LTX-Video 0.9.5", "ltx_model_store"),
+    ("SD-Turbo（AI 作画）", "turbo_model_store"),
 )
 
 
@@ -259,27 +237,31 @@ def _present(module, cache):
 
 
 def video_model_status(cache=None):
-    """2 段目に出す文。cache を省くと共有の保存先を見る。"""
+    """動画モデルの行に出す文。cache を省くと共有の保存先を見る。"""
     import importlib
+    from .first_setup import SHARED_MODELS, model_ready
+    shared = cache is None  # 決まった保存先を見るときは、作成の処理が前に取得した物も数え、上の表と食い違わせない
     from .model_paths import shared_hub_dir
     cache = cache if cache is not None else shared_hub_dir()
     if not cache:
-        return "未取得: モデルの保存先が決まっていません。下のボタンから取得すると保存先も確かめられます。"
+        return "未取得: モデルの保存先が決まっていません。ボタンから取得すると保存先も確かめられます。"
     have = [name for name, module in VIDEO_MODELS
-            if _present(importlib.import_module(f"{__package__}.{module}"), cache)]
+            if _present(importlib.import_module(f"{__package__}.{module}"), cache)
+            or shared and module in SHARED_MODELS and model_ready(SHARED_MODELS[module])]
     if have:
         return "取得済み: " + "、".join(have)
-    return "未取得: 動画モデルはまだありません。下のボタンから取得してください。"
+    return "未取得: 動画モデルはまだありません。"
 
 
 def translator_status(cache=None):
-    """3 段目に出す文。cache を省くと共有の保存先を見る。"""
-    from . import translator_model_store
+    """翻訳モデルの行に出す文。cache を省くと共有の保存先を見る。"""
+    from . import first_setup, translator_model_store
     from .model_paths import shared_hub_dir
+    found = cache is None and first_setup.translator_ready()  # 作成の処理が前に取得した物も数える
     cache = cache if cache is not None else shared_hub_dir()
-    if cache and _present(translator_model_store, cache):
+    if found or cache and _present(translator_model_store, cache):
         return "取得済み: 日本語の指示をそのまま使えます。"
-    return "未取得: 日本語で指示を書くなら、下のボタンから取得してください。"
+    return "未取得: 日本語で指示を書くなら要ります。"
 
 
 def should_show(settings):
@@ -337,6 +319,20 @@ class _Page(QWidget):
         self.fit()
 
 
+def fit_bar(window, scroll, layout):
+    """スクロールバーを出すかを、バーが無いときの幅で決める。
+
+    Qt に任せると、バーで幅が狭まって文の行が増えるので、一度出たバーが、窓を広げても文が短くなっても残る。"""
+    layout.setContentsMargins(0, 0, 0, 0)
+    window.layout().activate()
+    fits = layout.totalHeightForWidth(scroll.width()) <= scroll.height()
+    scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff if fits
+                                      else Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+    if not fits:
+        layout.setContentsMargins(0, 0, 8, 0)  # 右端の数字とボタンが、スクロールバーに付かないようにする
+    scroll.widget().fit()
+
+
 def available_area(widget):
     """その窓が出る画面の、使える範囲（タスクバーなどを除く）。出る前は、親の窓がある画面で見る。"""
     shown = widget if widget.isVisible() or not widget.parentWidget() else widget.parentWidget()
@@ -347,6 +343,7 @@ class GettingStarted(QDialog):
     def __init__(self, parent=None, *, open_models=None, open_translator=None, cache=None):
         super().__init__(parent)
         self._cache = cache
+        self.to_chat = False  # 閉じたあとに、チャットの入力欄へ進むか
         self.setWindowTitle("はじめに  |  MovieMaker")
         self.resize(640, 680)
         self._open_models = open_models
@@ -366,65 +363,107 @@ class GettingStarted(QDialog):
         scroll.setWidget(steps)
         root = self._steps = QVBoxLayout(steps)
         root.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(QLabel("AI で動画を作るまでの準備", objectName="heading"))
-        lead = QLabel("上から順に進めてください。どの段も、あとからヘルプメニューの「はじめに・使い方…」で開き直せます。")
-        lead.setWordWrap(True)
-        root.addWidget(lead)
+        root.addWidget(QLabel("動画を作る準備", objectName="heading"))
+        self.lead = QLabel()
+        self.lead.setWordWrap(True)
+        root.addWidget(self.lead)
+        # いちばん上は、この PC に要る物を全部入れるボタン 1 つにする。1 つずつの取得は、下に小さく残す
+        self._bundle = QVBoxLayout()
+        self._bundle.setSpacing(10)
+        root.addLayout(self._bundle)
+        self.prepare_button = QPushButton(objectName="export")
+        self.prepare_button.clicked.connect(self.prepare)
+        self._buttons(root, self.prepare_button)
+        self._line(root)
+        root.addWidget(QLabel("使い方", objectName="heading"))
+        usage = QLabel(USAGE)
+        usage.setWordWrap(True)
+        usage.setTextFormat(Qt.TextFormat.PlainText)
+        root.addWidget(usage)
+        self._line(root)
+        root.addWidget(QLabel("1 つずつ入れるとき（ふつうは要りません）", objectName="muted"))
 
-        self.gpu_status = self._step(root, "1. AI の準備",
-                                     "AI の機能を動かす部品を入れます（インターネット接続が要ります）。"
-                                     "NVIDIA の GPU（BF16 対応）がある PC では動画モデルまで、"
-                                     "無い PC では立ち絵の待機・AI 作画・相談が使えます。"
-                                     "Python を先に入れる必要はありません（無ければ準備の中で入れます）。"
-                                     "準備は 1 回だけで、数 GB のライブラリーを入れます。",
-                                     ai_state()[1])
         self.gpu_button = QPushButton("AI の準備を始める")
         self.gpu_button.clicked.connect(self.run_setup)
         from .gpu_setup import available
         self.gpu_button.setEnabled(available())
         if os.name != "nt":
             self.gpu_button.setToolTip("Windows 版だけで使えます。")
-        self._buttons(root, self.gpu_button)
+        self.gpu_status = self._single(root, "AI の準備", ai_state()[1], self.gpu_button)
 
-        self.model_status = self._step(root, "2. 動画モデルを取得",
-                   "おすすめは「Wan 2.1 T2V 1.3B」です。文章だけで動画を作れ、資料絵は要りません。"
-                   "取得は同意してからだけ始まり、途中で止めても確認済みのファイルは残ります。",
-                   self._video_status())
-        self.model_button = QPushButton("動画モデルを選んで取得…", objectName="export")
+        self.model_button = QPushButton("動画モデルを選んで取得…")
         self.model_button.clicked.connect(self.open_models)
-        self._buttons(root, self.model_button)
+        self.model_status = self._single(root, "動画モデル", self._video_status(), self.model_button)
 
-        self.translator_status = self._step(root, "3. 日本語の翻訳モデルを取得",
-                   "日本語で書いた指示を動画モデルに渡すために使います。英語で書くなら要りません。",
-                   translator_status(cache))
         self.translator_button = QPushButton("翻訳モデルを取得…")
         self.translator_button.clicked.connect(self.open_translator)
-        self._buttons(root, self.translator_button)
-
-        self._step(root, "4. 使い方", USAGE)
+        self.translator_status = self._single(root, "日本語の翻訳モデル", translator_status(cache), self.translator_button)
+        self._show_bundle()
         root.addStretch(1)
         close = QPushButton("閉じる")
         close.clicked.connect(self.accept)
         self._close_row = self._buttons(outer, close)
         self._fit_height()
 
-    def _step(self, root, title, body, status=None):
+    def _line(self, root):
         line = QFrame()
         line.setFrameShape(QFrame.Shape.HLine)
         root.addWidget(line)
-        root.addWidget(QLabel(title, objectName="heading"))
-        text = QLabel(body)
-        text.setWordWrap(True)
-        text.setTextFormat(Qt.TextFormat.PlainText)
-        root.addWidget(text)
-        if status is None:
-            return None
-        label = _StatusLabel(status)
-        root.addWidget(label)
+
+    def _single(self, root, title, status, button):
+        """1 つだけ入れる人のための行。状態の文を返す。"""
+        row = QHBoxLayout()
+        name, label = QLabel(title), _StatusLabel(status)
+        name.setFixedWidth(120)
+        name.setWordWrap(True)
+        button.setAutoDefault(False)  # Enter では、上の「まとめて準備する」を押せるようにする
+        row.addWidget(name)
+        row.addWidget(label, 1)
+        row.addWidget(button)
+        root.addLayout(row)
         return label
 
+    def _show_bundle(self):
+        """この PC に足りない物の表を、いまの状態で作り直す。"""
+        from . import first_setup
+        while self._bundle.count():
+            old = self._bundle.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
+        self.plan = first_setup.Plan(None)
+        blocked = not ai_state()[0] and not self.plan.setup  # アプリの中からは準備できない（指定の誤り、Windows 以外）
+        menu = "この画面は、ヘルプメニューの「はじめに・使い方…」でいつでも開き直せます。"
+        if blocked:
+            self.lead.setText("AI の動画を作る準備を、この画面からは始められません。理由は、下の「AI の準備」に出ています。" + menu)
+        elif self.plan.items:
+            self.lead.setText("ボタンを 1 回押すと、この PC で動画を作るのに要る物が全部入ります。" + menu)
+            for part in (first_setup.PlanTable(self.plan), first_setup.Facts(self.plan)):
+                self._bundle.addWidget(part)
+                part.show()  # 出たあとに足した部品も、すぐに高さの計算へ入れる
+        else:
+            self.lead.setText("準備は済んでいます。文を書くだけで、動画を作れます。" + menu)
+        self.can_prepare = bool(self.plan.items) and not blocked
+        self.prepare_button.setText(first_setup.START_ONLY if self.can_prepare else "動画を作り始める")
+        self.prepare_button.setDefault(True)
+
+    def prepare(self):
+        """足りない物を全部入れる。この画面で大きさと保存先を見ているので、もう一度は聞かずに始める。"""
+        if self.can_prepare:
+            from .first_setup import FirstSetup
+            dialog = FirstSetup(self, self.plan, started=True)
+            dialog.exec()
+            if dialog.outcome != "ok":
+                self._refresh_all()
+                return
+        self.to_chat = True
+        self.accept()
+
+    def _refresh_all(self):
+        self.gpu_status.setText(ai_state()[1])
+        self.refresh_models()
+
     def _video_status(self):
-        """2 段目の文。CPU 用の環境では、動画モデルを取得しても使えないことを先に知らせる。"""
+        """動画モデルの行の文。CPU 用の環境では、動画モデルを取得しても使えないことを先に知らせる。"""
         text = video_model_status(self._cache)
         return text + "\n" + CPU_MODEL_NOTE if ai_state()[0] == "cpu" else text
 
@@ -433,18 +472,12 @@ class GettingStarted(QDialog):
         self._fit_bar()
 
     def _fit_bar(self):
-        """スクロールバーを出すかを、バーが無いときの幅で決める。
-
-        Qt に任せると、バーで幅が狭まって文の行が増えるので、一度出たバーが、窓を広げても文が短くなっても残る。"""
-        self.layout().activate()
-        fits = self._steps.totalHeightForWidth(self._scroll.width()) <= self._scroll.height()
-        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff if fits
-                                                else Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self._scroll.widget().fit()
+        fit_bar(self, self._scroll, self._steps)
 
     def _fit_height(self):
         """文が全部入る高さまで、窓を広げる。画面の使える高さを超える分は、スクロールして読む。"""
-        self.ensurePolished()  # アプリのスタイル（文字の大きさ、ボタンの余白）を当ててから測る
+        for widget in (self, *self.findChildren(QWidget)):
+            widget.ensurePolished()  # アプリのスタイル（文字の大きさ、ボタンの余白）を当ててから測る
         outer = self.layout()
         margins = outer.contentsMargins()
         width = self.width() - margins.left() - margins.right()
@@ -465,11 +498,13 @@ class GettingStarted(QDialog):
         """取得の画面から戻ったときに、取得済み／未取得の表示を今の状態に合わせる。"""
         self.model_status.setText(self._video_status())
         self.translator_status.setText(translator_status(self._cache))
+        self._show_bundle()
         self._fit_height()
 
     def open_models(self):
         if self._open_models:
-            self._open_models(RECOMMENDED_MODEL)
+            # GPU の無い PC では、その PC で動く物を選んだ形で開く
+            self._open_models("sd-turbo" if self.plan.kind == "cpu" else RECOMMENDED_MODEL)
             self.refresh_models()
 
     def open_translator(self):
@@ -492,4 +527,5 @@ class GettingStarted(QDialog):
         # 終わり方にかかわらず、実際に使える環境を見直して出す（GPU 用か CPU 用かも、ここで変わる）
         self.gpu_status.setText(ai_state()[1])
         self.model_status.setText(self._video_status())
+        self._show_bundle()
         self._fit_height()

@@ -186,6 +186,11 @@ class ViewTest(unittest.TestCase):
         gpu = patch("moviemaker.getting_started.video_model_blocked", return_value="")
         gpu.start()
         self.addCleanup(gpu.stop)
+        # 取得済みのモデルの有無にも左右させない
+        for name in ("model_ready", "translator_ready", "writer_ready"):
+            ready = patch(f"moviemaker.first_setup.{name}", return_value=True)
+            ready.start()
+            self.addCleanup(ready.stop)
 
     def story_window(self):
         w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
@@ -369,7 +374,8 @@ class ViewTest(unittest.TestCase):
                 view.brief.setPlainText("港を船が進む")
                 view.set_rows([Shot("港を船が進む")], refresh=False)
                 if name == "single_take":
-                    view.reference = "資料.png"
+                    view.reference = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "資料.png")
+                    Path(view.reference).write_bytes(b"png")
                     view.engine.setCurrentText(ENGINES["vace"])
                 self.needs_setup.return_value = True
                 start = {"auto": lambda: view.plan(True), "render": view.start_render}.get(name) or getattr(view, name)

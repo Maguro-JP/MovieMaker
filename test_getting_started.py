@@ -3,16 +3,18 @@ import contextlib
 import os
 import sys
 import tempfile
+import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
-from moviemaker import ai_movie, getting_started, gpu_setup
+from moviemaker import ai_movie, first_setup, getting_started, gpu_setup
 from moviemaker.model_catalog import ENTRIES
 
 APP = QApplication.instance() or QApplication([])
@@ -30,9 +32,14 @@ class GettingStartedTest(unittest.TestCase):
         calls = []
         view = getting_started.GettingStarted(open_models=calls.append,
                                               open_translator=lambda: calls.append("translator"))
-        view.model_button.click()
-        view.translator_button.click()
-        self.assertEqual(calls, [getting_started.RECOMMENDED_MODEL, "translator"])
+        for kind, model in (("gpu", getting_started.RECOMMENDED_MODEL), ("cpu", "sd-turbo")):  # その PC で動く物から
+            with self.subTest(kind):
+                calls.clear()
+                view.plan = mock.Mock(kind=kind)
+                with mock.patch.object(view, "refresh_models"):
+                    view.model_button.click()
+                    view.translator_button.click()
+                self.assertEqual(calls, [model, "translator"])
 
     def test_recommended_model_is_in_catalog_and_preselected(self):
         from moviemaker.model_catalog_view import ModelCatalogView
@@ -86,8 +93,12 @@ class GettingStartedTest(unittest.TestCase):
         view = getting_started.GettingStarted()
         texts = [l.text() for l in view.findChildren(QLabel)]
         self.assertEqual(view.gpu_button.text(), "AI の準備を始める")
-        self.assertIn("1. AI の準備", texts)
-        self.assertTrue(any("無い PC では立ち絵の待機・AI 作画・相談が使えます" in t for t in texts))
+        self.assertIn("AI の準備", texts)
+        self.assertTrue(any("NVIDIA の GPU が無い PC では" in t for t in texts))
+        # いちばん目立つボタンは、全部をまとめて入れる 1 つだけ。1 つずつの取得は、その下に置く
+        from PySide6.QtWidgets import QPushButton
+        self.assertEqual([b for b in view.findChildren(QPushButton) if b.objectName() == "export"], [view.prepare_button])
+        self.assertTrue(view.prepare_button.isDefault())
 
     def test_cpu_environment_says_video_models_need_a_gpu(self):
         with mock.patch.object(getting_started, "ai_state", return_value=("cpu", "準備済みです（CPU 用）。")):
@@ -100,9 +111,10 @@ class GettingStartedTest(unittest.TestCase):
             self.assertNotIn("CPU 用", view.model_status.text())
 
     def test_status_is_read_again_after_the_setup_screen_closes(self):
-        states = iter([("", getting_started.NOT_READY)] * 2 + [("cpu", "準備済みです（CPU 用）。")] * 3)
-        with mock.patch.object(getting_started, "ai_state", side_effect=lambda: next(states)), \
+        state = [("", getting_started.NOT_READY)]
+        with mock.patch.object(getting_started, "ai_state", side_effect=lambda: state[0]), \
              mock.patch.object(gpu_setup, "GpuSetupDialog") as dialog:
+            dialog.return_value.exec.side_effect = lambda: state.__setitem__(0, ("cpu", "準備済みです（CPU 用）。"))
             view = getting_started.GettingStarted()
             self.assertEqual(view.gpu_status.text(), getting_started.NOT_READY)
             view.run_setup()
@@ -246,6 +258,8 @@ class GuideLayoutTest(unittest.TestCase):
                 for late in (False, True):
                     with self.subTest(screen_height=screen_height, app=parent is not None, late=late), \
                             self.pc(screen_height):
+                        # 自分で Python を指定した PC の文なので、アプリの中の準備は勧めない
+                        self.stack.enter_context(mock.patch.object(getting_started, "needs_setup", return_value=False))
                         if not late:
                             self.stack.enter_context(mock.patch.object(getting_started, "ai_state", return_value=state))
                         view = self.open(parent)
@@ -395,7 +409,7 @@ class AiEnvironmentTest(unittest.TestCase):
             with self.assertRaises(RuntimeError) as caught:
                 ai_movie.ai_python()
             self.assertEqual(getting_started.ai_state(), ("", getting_started.NOT_READY))
-        self.assertIn("AI の準備を始める", str(caught.exception))
+        self.assertIn("まとめて準備する", str(caught.exception))
         self.assertIn("GPU が無い PC でも準備できます", str(caught.exception))
 
     def test_cpu_environment_is_not_ready_for_video_models(self):
@@ -430,45 +444,61 @@ class AiEnvironmentTest(unittest.TestCase):
 
 
 class SetupOfferTest(unittest.TestCase):
-    """AI 用の環境が無いまま作成を頼まれたときの案内: 聞く、準備する、続きから作る。"""
+    """AI 用の環境が無いまま作成を頼まれたときの案内: 1 回聞く、準備する、窓が閉じて続きから作る。"""
 
-    def offer(self, click, result="ok", state=("gpu", "準備済みです（GPU 用）。")):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        # 空き容量も、動かす PC に任せない。足りない PC では、同意のボタンが「調べる」に替わる
+        for fixed in (mock.patch("moviemaker.video_preflight.nvidia_absent", return_value=False),
+                      mock.patch("moviemaker.debuglog.write"),
+                      mock.patch.object(first_setup.shutil, "disk_usage", return_value=mock.Mock(free=10 ** 11))):
+            fixed.start()
+            self.addCleanup(fixed.stop)
+
+    def offer(self, click, result="ok", state=("gpu", "準備済みです（GPU 用）。"), **more):
         events = []
 
-        self.options = options = []
+        class Setup:
+            """準備の手順の代わり。決めた結果で、すぐに終わる。"""
+            log, mode, fallback, cancelled = [], "gpu", False, False
 
-        class FakeDialog(QDialog):
-            def __init__(self, parent=None, **more):
-                super().__init__(parent)
-                options.append(more)
-                self.result = result
-
-            def open(self):
+            def run(self, *_reports):
                 events.append("setup")
-                self.done(0)
+                return result
 
-        with mock.patch.object(gpu_setup, "GpuSetupDialog", FakeDialog), \
-             mock.patch.object(getting_started, "ai_state", return_value=state):
-            box = getting_started.offer_setup(None, lambda: events.append("proceed"), events.append)
+        now = [("", getting_started.NOT_READY)]
+        with mock.patch.object(first_setup, "make_setup", Setup), \
+             mock.patch.object(getting_started, "needs_setup", return_value=True), \
+             mock.patch.object(getting_started, "ai_state", side_effect=lambda: now[0]):
+            dialog = getting_started.offer_setup(None, lambda: events.append("proceed"), events.append, **more)
             self.assertEqual(events, [])  # 聞いただけでは、準備も作成も始めない
-            self.assertIn("今から準備を始めますか", box.text())
-            self.informative = box.informativeText()
-            next(b for b in box.buttons() if b.text() == click).click()
-            APP.processEvents()
+            self.informative = dialog.lead.text()
+            now[0] = state
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == click).click()
+            until = time.monotonic() + 10
+            while dialog.running() and time.monotonic() < until:
+                APP.processEvents()
+            if dialog.isVisible():
+                self.assertEqual(dialog.start_button.text(), first_setup.RESUME)
+                dialog.reject()
         return events
 
     def test_accepting_runs_the_setup_and_then_proceeds(self):
-        self.assertEqual(self.offer("準備を始める"), ["setup", "proceed"])
+        self.assertEqual(self.offer("まとめて準備して作る"), ["setup", "proceed"])
 
     def test_declining_says_why_nothing_was_made(self):
         self.assertEqual(self.offer("あとで"), [getting_started.SETUP_LATER])
 
     def test_unfinished_setup_does_not_proceed(self):
-        self.assertEqual(self.offer("準備を始める", result="cancelled"), ["setup", getting_started.SETUP_UNFINISHED])
+        self.assertEqual(self.offer("まとめて準備して作る", result="cancelled"), ["setup", self.UNFINISHED])
 
     def test_setup_that_left_nothing_usable_does_not_proceed(self):
-        self.assertEqual(self.offer("準備を始める", state=("", getting_started.NOT_READY)),
-                         ["setup", getting_started.SETUP_UNFINISHED])
+        self.assertEqual(self.offer("まとめて準備して作る", state=("", getting_started.NOT_READY)),
+                         ["setup", self.UNFINISHED])
+
+    UNFINISHED = getting_started.SETUP_UNFINISHED + "\n止まった段: AI を動かす部品"
 
     def test_setup_is_offered_only_when_nothing_is_usable_and_it_can_run_here(self):
         for state, available, expected in ((("", "x"), True, True), (("cpu", "x"), True, False),
@@ -493,12 +523,10 @@ class SetupOfferTest(unittest.TestCase):
         self.assertIn("環境変数", detail)
         self.assertRegex(detail, "直すか、.*外して")  # 次にすることまで書く
 
-    def test_offer_from_the_creation_flow_says_closing_the_setup_screen_continues(self):
-        self.assertEqual(self.offer("準備を始める"), ["setup", "proceed"])
-        self.assertEqual(self.options, [dict(done_note=getting_started.CONTINUE_NOTE)])
-        self.assertIn("「閉じる」を押すと、続きから作成します。", getting_started.CONTINUE_NOTE)
-        self.assertIn("準備の画面を閉じると、続きから作成します。", self.informative)
-        self.assertNotIn("準備が終わると、続きから作成します", self.informative)
+    def test_offer_says_that_the_work_continues_by_itself(self):
+        self.assertEqual(self.offer("まとめて準備して作る"), ["setup", "proceed"])
+        self.assertIn("入れ終わると、続けて動画を作ります。", self.informative)
+        self.assertNotIn("閉じると", self.informative)  # 閉じる操作を求めない
 
     def test_setup_opened_from_getting_started_has_no_continue_note(self):
         with mock.patch.object(gpu_setup, "GpuSetupDialog") as dialog:
@@ -513,7 +541,7 @@ class SetupOfferTest(unittest.TestCase):
         from PySide6.QtTest import QTest
         started, released = threading.Event(), threading.Event()
         self.addCleanup(released.set)
-        calls, dialogs, events = [], [], []
+        calls, events = [], []
 
         class Runner:
             def __call__(self, command, on_line):
@@ -526,28 +554,26 @@ class SetupOfferTest(unittest.TestCase):
             def cancel(self):
                 released.set()
 
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        real = gpu_setup.GpuSetupDialog
-
-        def make(parent, **options):
-            setup = gpu_setup.GpuSetup(temp.name, Path(temp.name) / "requirements-ai.txt", runner=Runner(),
-                                       windows=True)
-            dialogs.append(real(parent, setup=setup, **options))
-            return dialogs[-1]
-        with mock.patch.object(gpu_setup, "GpuSetupDialog", make), \
-             mock.patch.object(getting_started, "ai_state", return_value=("", getting_started.NOT_READY)), \
-             mock.patch("moviemaker.debuglog.write"):
-            box = getting_started.offer_setup(None, lambda: events.append("proceed"),
-                                              lambda text: events.append((text, dialogs[0].running())))
-            next(b for b in box.buttons() if b.text() == "準備を始める").click()
-            APP.processEvents()
+        def make():
+            def fetch_uv(_url, dest, on_progress, _is_cancelled):
+                # 本物の uv を取りに行かない
+                with zipfile.ZipFile(dest, "w") as bundle:
+                    bundle.writestr("uv.exe", b"MZ")
+                on_progress(99)
+            return gpu_setup.GpuSetup(self.root, self.root / "requirements-ai.txt", runner=Runner(), fetch=fetch_uv,
+                                      windows=True)
+        with mock.patch.object(first_setup, "make_setup", make), \
+             mock.patch.object(getting_started, "needs_setup", return_value=True), \
+             mock.patch.object(getting_started, "ai_state", return_value=("", getting_started.NOT_READY)):
+            dialog = getting_started.offer_setup(None, lambda: events.append("proceed"),
+                                                 lambda text: events.append((text, dialog.running())))
+            dialog.start_button.click()
             self.assertTrue(started.wait(10))
-            QTest.keyClick(dialogs[0], Qt.Key.Key_Escape)
+            QTest.keyClick(dialog, Qt.Key.Key_Escape)
             self.assertEqual(events, [])
-            dialogs[0].thread.wait(10000)
+            dialog.job.wait(10000)
             APP.processEvents()
-        self.assertEqual(events, [(getting_started.SETUP_UNFINISHED, False)])
+        self.assertEqual(events, [(self.UNFINISHED, False)])
         self.assertEqual(len(calls), 1)
 
 
@@ -577,6 +603,8 @@ class SetupOfferInEditorTest(unittest.TestCase):
 
     def test_ai_request_with_environment_starts_at_once(self):
         with mock.patch.object(getting_started, "needs_setup", return_value=False), \
+             mock.patch.object(first_setup, "model_ready", return_value=True), \
+             mock.patch.object(first_setup, "translator_ready", return_value=True), \
              mock.patch.object(getting_started, "offer_setup") as offer, \
              mock.patch("moviemaker.desktop.InstructionJob") as job:
             self.editor.start_instruction(self.request(engine="turbo"))

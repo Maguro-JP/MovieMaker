@@ -11,6 +11,14 @@ from unittest.mock import Mock, patch
 from moviemaker import generate_ai, local_video, wan21_model_store as store
 
 
+def setUpModule():
+    """取得済みのモデルの有無を、動かす PC に任せない（無い PC では、作成の代わりに取得の窓が出る）。"""
+    for name in ("model_ready", "translator_ready", "writer_ready"):
+        ready = patch(f"moviemaker.first_setup.{name}", return_value=True)
+        ready.start()
+        unittest.addModuleCleanup(ready.stop)
+
+
 def _index_payloads(files):
     """分割された重みのインデックスの中身。登録のときに読まれるので、同じフォルダーの分割を指す、読める中身にする。"""
     paths = [item.path for item in files]

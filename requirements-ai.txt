@@ -11,3 +11,4 @@ numpy>=1.26
 ftfy>=6.2
 protobuf>=4
 pyopenjtalk-plus==0.4.1.post10
+msvc-runtime==14.51.36231; sys_platform == "win32"

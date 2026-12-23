@@ -1606,6 +1606,90 @@ def _asks(t):
 
 
 _SOFT_SOUND = re.compile("音[をもは]"+_MORE+"?(?=大きく|小さく|上げ|下げ)")
+# 編集の画面が読んで掛けられるのに、核の語（_EDIT_CORE）では拾えない、短い決まった言い方。
+# 「ゆっくり」「いらない」「テロップ」は情景の文（ゆっくり歩く少女、傘はいらない晴れの日）にも使うので核の語に入れず、
+# 文の全体がこの形のときだけ編集として読む。編集の画面が掛けられない言い方（短くして、テロップを消して）は、
+# 回しても何も変わらないので足さない。
+_SHORT_TARGET = r"(?:(?:(?:この|今の|前の|さっきの)?(?:動画|映像|クリップ)|全体|全部|\d+番目?)[をはも]?)?"
+# 頼む形（〜して）のあとに付く、丁寧な言い方。
+_SHORT_POLITE = "(?:(?:ください|下さい|[ほ欲]しい(?:です)?|くれる|くれますか|もらえる|もらえますか|いただけますか)?[ねよ]?)?"
+_SHORT_MORE = "(?:"+_MORE+"|もうちょい)"
+_SHORT_SLOW = (_SHORT_TARGET+"(?:"+_SHORT_MORE+"?(?:ゆっくりめ?に?|ゆっくり再生)して"+_SHORT_POLITE+"|"+_SHORT_MORE+"?ゆっくり(?:めに|に|で)|"
+               +_SHORT_MORE+"ゆっくり|"+_SHORT_MORE+"?ゆっくり(?:めに|に|で)?お願い(?:します)?)")
+_SHORT_EDGE = (r"(?:(?:この|今の|前の|さっきの)?(?:動画|映像)の)?(?:最初|冒頭|先頭|頭|最後|末尾|ラスト)の?\d+(?:\.\d+)?秒(?:間)?[をはがも]?"
+               "(?:(?:いらない|要らない|不要)(?:です)?[ねよ]?|いらん|(?:飛ばし|捨て|消し|省い)て"+_SHORT_POLITE+")")
+_SHORT_SOUND = ("音量?[がは]?"+_MORE+"?(?:(?:でか|大き|うるさ)い(?:ので|から|んで)、?(?:音を)?"+_MORE+"?(?:下げ|小さくし)"
+                "|小さい(?:ので|から|んで)、?(?:音を)?"+_MORE+"?(?:上げ|大きくし))て"+_SHORT_POLITE+"|音を?半分に(?:して"+_SHORT_POLITE+")?|音声?を?消して"+_SHORT_POLITE)
+_SHORT_CAPTION = ("(?:テロップ[をはに]?「」[をにと]?(?:入れ|付け|つけ|し|変え)|「」(?:という|と|の)テロップを?(?:入れ|付け|つけ))て"+_SHORT_POLITE)
+_SHORT_EDIT = re.compile("|".join((_SHORT_SLOW,_SHORT_EDGE,_SHORT_SOUND,_SHORT_CAPTION)))
+# 編集の画面が、同じ意味の頼みに直してから読む言い方（short_request）
+_SHORT_SILENT = re.compile("(?P<target>"+_SHORT_TARGET+")音声?[をは]?(?:なし|無し)(?:にして"+_SHORT_POLITE+"|で)")
+_SHORT_TONE = re.compile("(?P<target>"+_SHORT_TARGET+")(?P<more>"+_SHORT_MORE+"?)(?P<tone>あかるく|くらく)して"+_SHORT_POLITE)
+_SHORT_DARK = re.compile("(?:(?:顔|画面|映像|動画)が)?暗い(?:です)?[ねよ]?")
+_SHORT_SHRINK = re.compile("(?P<target>"+_SHORT_TARGET+r")(?:長さを)?(?P<seconds>\d+(?:\.\d+)?)秒(?:間)?に(?:縮め|ちぢめ)て"+_SHORT_POLITE)
+_SHORT_NO_WORDS = re.compile("(?:(?:(?:この|今の|前の|さっきの)?(?:動画|映像)|全体|全部)[にへ])?テロップを?(?:入れ|付け|つけ)て"+_SHORT_POLITE)
+NO_WORDS_NOTICE = ("入れる文が書かれていないため、何も変更していません。"
+                   "文を「」で囲んで送ってください（例: テロップ「夏の海」を入れて）。")
+
+
+def _short(text):
+    """決まった短い形と比べるために、空白、番号の書き方、文の終わりの記号をそろえる。"""
+    return re.sub("[。.!?〜~ー]+$","",_ordinals(re.sub(r"\s+","",unicodedata.normalize("NFKC",text))))
+
+
+def says_dark(text):
+    """暗いことだけを伝える文か（暗い、顔が暗い）。編集の画面は、少し明るくする頼みとして読む。
+
+    聞いているだけの文（暗い？）では、何も変えない。
+    """
+    return not text.rstrip().endswith(("?","？")) and bool(_SHORT_DARK.fullmatch(_short(text)))
+
+
+def asks_shrink(text):
+    """長さを決めた秒数に縮める頼みか（3秒に縮めて）。"""
+    return bool(_SHORT_SHRINK.fullmatch(_short(text)))
+
+
+def lacks_words(text):
+    """入れる文を書かずに、テロップを入れることだけを頼む文か。"""
+    return bool(_SHORT_NO_WORDS.fullmatch(_short(text)))
+
+
+def short_request(text):
+    """決まった短い言い方（音なしにして、あかるくして、顔が暗い）を、edit_movie が読む頼みに直す。ほかの文はそのまま返す。"""
+    t = _short(text)
+    if m := _SHORT_SILENT.fullmatch(t):
+        return re.sub("^(全部|全体)[をはも]?$",r"\1の",m["target"])+"音を消して"
+    if m := _SHORT_TONE.fullmatch(t):
+        return m["target"]+m["more"]+("明るく" if m["tone"] == "あかるく" else "暗く")+"して"
+    return "少し明るく" if says_dark(text) else text
+
+
+def shrink(movie, row, text):
+    """「3秒に縮めて」を掛けた (Movie, 選ぶクリップ) を返す。始まりは変えず、終わりを切る。この形の頼みでなければ None。"""
+    m = _SHORT_SHRINK.fullmatch(_short(text))
+    if not m:
+        return None
+    target = m["target"]
+    if number := match(r"(\d+)番",target):
+        row = int(number)-1
+        if not 0 <= row < len(movie.clips):
+            raise ValueError(f"{number}番のクリップはありません。いまは {len(movie.clips)} 番までです。何も変更していません。")
+    elif len(movie.clips) > 1 and re.search("動画|映像|全体|全部",target):
+        raise ValueError("クリップが 2 つ以上あるときは、全体の長さを決めて縮められません。何も変更していません。"
+                         "「2番を3秒に縮めて」のように、クリップの番号を書いて送ってください。")
+    if not 0 <= row < len(movie.clips):
+        raise ValueError("対象のクリップを選択してください。")
+    front = Halves().find(movie,row)
+    if front is not None and not number:
+        raise ValueError(_pair_notice(front))  # 前半だけを切ると、元は 1 本の動画の途中が抜ける
+    clip,seconds = movie.clips[row],float(m["seconds"])
+    end = clip.start+round(seconds*1000*clip.speed)  # 秒数は、画面に出る再生の長さで数える
+    if end >= clip.end:
+        raise ValueError(f"いまの長さは {clip.duration:.2f} 秒なので、{m['seconds']} 秒には縮められません。何も変更していません。")
+    if end-clip.start < 50:
+        raise ValueError("0.05 秒より短くはできません。何も変更していません。")
+    return replace(movie,clips=movie.clips[:row]+(replace(clip,end=end),)+movie.clips[row+1:]),row
 
 
 def edit_reading(text):
@@ -1619,6 +1703,10 @@ def edit_reading(text):
     t = _CAPTION.sub("「」",t)
     if len(t) > _EDIT_LIMIT:
         return ""
+    # 書き出しだけを頼む文（書き出しを開始）も、編集の画面が受ける。
+    if (_SHORT_EDIT.fullmatch(_short(t)) or short_request(t) != t or asks_shrink(t) or lacks_words(t)
+            or asks_export(t)):
+        return "exact"
     # 「音を少し大きくして」は、「音を大きくして」と同じに読む。
     t = _SOFT_SOUND.sub("音を",t)
     found,known = _words(t)

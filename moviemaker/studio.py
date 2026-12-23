@@ -1,11 +1,12 @@
 """素材を切ってつなぎ、字幕と音を入れる動画編集画面。"""
 from dataclasses import replace
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
 from PySide6.QtGui import QGuiApplication, QColor
-from PySide6.QtCore import Qt, QThread, QUrl, Signal, QSize
+from PySide6.QtCore import QEventLoop, Qt, QThread, QUrl, Signal, QSize
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe, render, continue_movie
+from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe, render, continue_movie, same_motion
 from .playback import Playback
 from .save_location import existing_folder, remember_video, save_suggestion, selected_mp4
 
@@ -25,6 +26,11 @@ PORTRAIT_PICTURE_NOTICE = ("立ち絵の待機で新しい動画を作るとき�
                            "チャットに「生成: 」に続けて指示を送ってください。")
 # 資料絵を選ぶ窓を取り消したときの返事。入口のチャットと同じ言葉にする。
 NO_ARTWORK_NOTICE = "資料絵を選んでから送信してください。"
+# 「続き」「間」を作る窓のモデル（画面の名前, 生成モデル）
+MOTION_MODELS = (("Wan VACE / CUDA", "vace"), ("Wan VACE / CPU 試作", "vace_cpu"))
+MOTION_NOTE = "生成区間は無音です。要るモデルがまだ無いときは、大きさを見せてから取得します。"
+# GPU の無い PC で、代わりに選べる物
+OTHER_MOTION = f"「モデル」を「{MOTION_MODELS[1][0]}」に替えると、この PC でも試せます（時間がかかります）。"
 
 
 def clock(ms):
@@ -126,6 +132,21 @@ class MotionJob(Encode):
             if self.result is not None:
                 from .media_check import clipping_warning
                 self.warning = clipping_warning(self.result.path)
+        except Exception as exc:
+            self.error = str(exc) or type(exc).__name__
+
+
+class SameMotionJob(Encode):
+    """前後のクリップに重なる動きがあるかだけを、画面を止めずに確かめる。結果は same に入れる。"""
+    result, same = None, False
+
+    def __init__(self, movie, row, parent):
+        super().__init__(movie, "", False, parent)
+        self.options = (row, True)
+
+    def run(self):
+        try:
+            self.same = same_motion(self.movie, self.options[0], self.stage.emit, self.isInterruptionRequested)
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 
@@ -965,22 +986,50 @@ class Studio(QDialog):
         text.setPlaceholderText("例：ゆっくり振り向き、目を閉じて微笑む")
         form.addRow("動きの指示", text)
         length = number(1,4," 秒")
-        machine = choices(["Wan VACE / CUDA","Wan VACE / CPU 試作"])
+        machine = choices([name for name, _ in MOTION_MODELS])
         form.addRow("追加する長さ", length)
         form.addRow("モデル",machine)
         auto = QCheckBox("重複する動作が見つかれば生成せず、合わせる")
         if bridge and not loop:
             auto.setChecked(True)
             form.addRow(auto)
-        form.addRow(QLabel("生成区間は無音です。初回は約19 GBのモデルを取得します。"))
+        note = QLabel(MOTION_NOTE)
+        note.setWordWrap(True)
+        machine.currentIndexChanged.connect(lambda: note.setText(MOTION_NOTE))
+        form.addRow(note)
         ok = QPushButton("保存先を選んで生成")
         form.addRow(ok)
         ok.setEnabled(False)
         text.textChanged.connect(lambda: ok.setEnabled(bool(text.toPlainText().strip())))
         text.setPlainText(prompt)
         length.setValue(seconds)
-        ok.clicked.connect(dialog.accept)
+        checked = []  # 重複を確かめた結果。窓を開いている間は動画が変わらないので、1 回だけ確かめる
+        def joined():
+            """重複する動作に合わせることを選んでいて、重複があれば True を返す。確認の途中で窓を閉じたときも True を返す。"""
+            if loop or not bridge or not auto.isChecked():
+                return False
+            if not checked:
+                fields = (text, length, machine, auto, ok)
+                for field in fields:
+                    field.setEnabled(False)
+                job = self.find_same_motion(dialog, row, note)
+                for field in fields:
+                    field.setEnabled(True)
+                ok.setFocus()
+                if not dialog.isVisible():
+                    return True
+                note.setText(MOTION_NOTE)
+                checked.append(job)
+            if checked[0].same:
+                dialog.accept()
+            return checked[0].same
+        ok.clicked.connect(lambda: self.check_motion(dialog, MOTION_MODELS[machine.currentIndex()][1], note, joined, text.toPlainText()))
         if not dialog.exec():
+            return
+        if checked and checked[0].same and auto.isChecked():
+            self.insert_motion(checked[0])
+            if hasattr(self,"chat_panel"):
+                self.chat_panel.session.post(self.status.text())
             return
         path, _ = QFileDialog.getSaveFileName(self, "新しい動画を保存", "つなぎ.mp4" if bridge else "続き.mp4", "MP4 (*.mp4)",
                                                 options=QFileDialog.Option.DontConfirmOverwrite)
@@ -995,8 +1044,51 @@ class Studio(QDialog):
         job = MotionJob(self.movie, path, False, self)
         job.loop = loop
         job.options = (row, bridge, text.toPlainText().strip(), length.value(),
-                       "vace_cpu" if machine.currentIndex() else "vace", auto.isChecked())
+                       MOTION_MODELS[machine.currentIndex()][1], auto.isChecked())
         self.start_job(job)
+
+    def find_same_motion(self, dialog, row, note):
+        """row 番目と次のクリップに重なる動きがあるかを確かめ、終わった仕事を返す。dialog を閉じると中止する。"""
+        job = SameMotionJob(self.movie, row, self)
+        wait = QEventLoop()
+        job.stage.connect(note.setText)
+        job.finished.connect(wait.quit)
+        dialog.finished.connect(job.requestInterruption)
+        job.start()
+        wait.exec()
+        job.wait()
+        job.deleteLater()
+        return job
+
+    def check_motion(self, dialog, engine, note, joined, prompt=""):
+        """選んだモデルを使えるなら、入力の窓を閉じて保存先へ進む。使えないときは、理由か準備の窓を出す。
+
+        joined は、生成せずに前後の動作を合わせられたかを返す関数。合わせるだけなら AI も GPU も要らないので、
+        モデルを使えないときは、断る前にこれを確かめる。確かめられなかったとき（素材を読めないなど）は、
+        生成が要るときと同じに進む。
+
+        断ったり、別のモデルに替えたりするときに指示を打ち直さなくて済むよう、使えると分かるまで窓を閉じない。
+        """
+        from . import getting_started
+        from .first_setup import Plan
+        gpu = engine in getting_started.GPU_ENGINES
+        reason = getting_started.video_model_blocked() if gpu else ""
+        japanese = bool(re.search(r"[ぁ-ヿ一-鿿]", prompt))
+        plan = Plan(engine if not reason else "", japanese=japanese, swap=False)
+        needs = not reason and bool(plan.items)
+        if (reason or needs) and joined():
+            return
+        if reason:
+            note.setText(reason + OTHER_MOTION)
+        elif needs:
+            def declined(text):
+                note.setText(getting_started.SETUP_AGAIN if text == getting_started.SETUP_LATER else text)
+            # 準備が CPU 用で終わることもあるので、済んだあとにもう一度見る
+            self._setup_offer = getting_started.offer_setup(
+                dialog, lambda: self.check_motion(dialog, engine, note, joined, prompt), declined, gpu=gpu, plan=plan,
+                after="続けて保存先を聞き、動画を作ります。", again="「保存先を選んで生成」")
+        else:
+            dialog.accept()
 
     def start_job(self, job):
         self.workspace.setEnabled(False)

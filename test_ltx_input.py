@@ -9,6 +9,14 @@ from moviemaker.chat_video import request
 from moviemaker.ltx_input import reference_size, pad_reference
 from moviemaker.desktop import Editor, create_application
 
+def setUpModule():
+    """取得済みのモデルの有無を、動かす PC に任せない（無い PC では、作成の代わりに取得の窓が出る）。"""
+    for name in ("model_ready", "translator_ready", "writer_ready"):
+        ready = patch(f"moviemaker.first_setup.{name}", return_value=True)
+        ready.start()
+        unittest.addModuleCleanup(ready.stop)
+
+
 class LtxInputTest(unittest.TestCase):
     def test_worker_padding_keeps_all_pixels(self):
         for w,h,expected in ((277,213,(288,224)),(257,501,(288,512)),(512,768,(512,768))):
@@ -73,6 +81,7 @@ class LtxInputTest(unittest.TestCase):
                     # 作成を始めたあとの文なので、準備の状態は、この PC に任せずに「済み」に決める
                     with patch("moviemaker.desktop.InstructionJob") as job, \
                             patch("moviemaker.getting_started.needs_setup", return_value=False), \
+                            patch("moviemaker.first_setup.model_ready", return_value=True), \
                             patch("moviemaker.getting_started.video_model_blocked", return_value=""):
                         window.start_instruction(req)
                         window._instruction_job=None

@@ -7,13 +7,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QSettings, Signal
 from PySide6.QtMultimedia import QMediaPlayer
-from PySide6.QtWidgets import QDialog, QLabel, QPlainTextEdit, QPushButton
-from moviemaker import full_check, getting_started, gpu_setup
+from moviemaker import first_setup, full_check, getting_started
 from moviemaker.desktop import Editor, create_application
 from moviemaker.studio import Studio
 from moviemaker.pipeline import find_ffmpeg
@@ -24,21 +22,18 @@ def movie(path, source, frames=48):
                     "-pix_fmt", "yuv420p", str(path)], check=True, timeout=60)
 
 
-class FakeSetupDialog(QDialog):
-    """準備の画面の代わり。outcome の結果で、すぐに終わる。"""
+class FakeSetup:
+    """AI の準備の手順の代わり。outcome の結果で、すぐに終わる。"""
     outcome = "ok"
-    finished_with = Signal(str)
+    mode, fallback, cancelled = "cpu", False, False
 
-    def __init__(self, parent=None, done_note=""):
-        super().__init__(parent)
-        self.result = self.outcome
-        self.output, self.message = QPlainTextEdit(self), QLabel("回線を確かめてください", self)
-        self.close_button = QPushButton("閉じる", self)
-        self.close_button.clicked.connect(self.close)
-        self.setup = SimpleNamespace(mode="cpu")
+    def __init__(self):
+        self.log = ["準備の記録"]
 
-    def running(self):
-        return False
+    def run(self, *_reports):
+        if self.outcome == "ok":
+            self.ready.append(1)
+        return self.outcome
 
 
 class FullCheckTests(unittest.TestCase):
@@ -47,6 +42,9 @@ class FullCheckTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        # 相談のモデルの有無と空き容量を、動かす PC に任せない
+        self.enterContext(patch.object(first_setup.shutil, "disk_usage", return_value=Mock(free=500 * 1024 ** 3)))
+        self.writer = self.enterContext(patch.object(first_setup, "writer_ready", return_value=True))
         self.window = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
         self.addCleanup(self.window.deleteLater)
 
@@ -65,10 +63,11 @@ class FullCheckTests(unittest.TestCase):
                 generate(self.request)
                 self.outcome.emit(self.request.destination, "", False)
 
-        FakeSetupDialog.outcome = outcome
+        FakeSetup.outcome, FakeSetup.ready = outcome, ready
         with (patch.object(getting_started, "needs_setup", lambda: not ready),
-              patch.object(getting_started, "ai_state", lambda: ready.append(1) or ("cpu", "")),
-              patch.object(gpu_setup, "GpuSetupDialog", FakeSetupDialog), patch("moviemaker.desktop.InstructionJob", Job),
+              patch.object(getting_started, "ai_state", lambda: ("cpu" if ready else "", "")),
+              patch.object(first_setup, "make_setup", FakeSetup), patch.object(first_setup, "model_ready", return_value=True),
+              patch.object(first_setup, "translator_ready", return_value=True), patch("moviemaker.desktop.InstructionJob", Job),
               patch.object(full_check.FullCheck, "consult", lambda _self: {"reply": "返事"}),
               patch("moviemaker.desktop.save_suggestion", lambda _settings: str(self.root / "idle-made.mp4"))):
             code = full_check.FullCheck(self.app, self.window, self.root / "out", setup_limit=10, movie_limit=30).run()
@@ -87,10 +86,22 @@ class FullCheckTests(unittest.TestCase):
         for name in ("movie.mp4", "edited.mp4", "idle.mp4", "4-made.png", "5-idle.png", "6-edit.png"):
             self.assertTrue((self.root / "out" / name).is_file(), name)
 
+    def test_a_movie_that_ends_while_the_setup_window_closes_is_not_missed(self):
+        agree = full_check.FullCheck.agree
+
+        def slow(check, box, *names):
+            """準備の窓を閉じる間に、作成まで終わった場合を作る。"""
+            agree(check, box, *names)
+            check.wait(lambda: any(self.window._instruction_result) and self.window._instruction_job is None,
+                       60, "動画の作成")
+        with patch.object(full_check.FullCheck, "agree", slow):
+            code, record = self.run_check()
+        self.assertEqual((code, record["error"]), (0, ""))
+
     def test_a_setup_that_stops_is_reported_with_its_message(self):
-        code, record = self.run_check("network")
+        code, record = self.run_check("torch")
         self.assertEqual(code, 1)
-        self.assertIn("回線を確かめてください", record["error"])
+        self.assertIn("PyTorch（CPU 版）を入れられませんでした", record["error"])
         self.assertEqual(len(record["steps"]), 1)
 
     def failed_run(self):

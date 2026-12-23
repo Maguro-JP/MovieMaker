@@ -218,6 +218,7 @@ SR_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"
 SR_MODELS = {"anime": ("realesr-animevideov3.pth", 17, "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"),
              "general": ("realesr-general-x4v3.pth", 33, "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292")}
 
+SR_BYTES = 4_885_111  # general の大きさ。画面に出す取得量に使う
 SR_HASH = SR_MODELS["anime"][2]
 
 SR_SECONDS = 60

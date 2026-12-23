@@ -66,7 +66,7 @@ Name: "{#MyWorkDir}"
 Source: "..\dist\MovieMaker\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\MovieMaker GPU Setup"; Filename: "{app}\_internal\Setup-GPU.cmd"; WorkingDir: "{#MyWorkDir}"
+Name: "{autoprograms}\MovieMaker GPU Setup"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--ai-setup"; WorkingDir: "{#MyWorkDir}"
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{#MyWorkDir}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{#MyWorkDir}"; Tasks: desktopicon
 

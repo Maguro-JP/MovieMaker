@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from .model_paths import shared_hub_dir
+from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 from .camera import boxes, plan
 from .frames import Frame
@@ -20,7 +20,7 @@ from .pngcodec import read_png
 # アプリの「AI の準備」が作る環境（%LOCALAPPDATA%\\MovieMaker の下）。GPU 用を先に探す。
 # 名前は gpu_setup.ENV_NAME・CPU_ENV_NAME と同じ。
 AI_ENVS = ("gpu-1.4", "cpu-1.4")
-NO_AI_PYTHON = ("AI の準備がまだです。ヘルプメニューの「はじめに・使い方…」を開き、1 段目の「AI の準備を始める」を"
+NO_AI_PYTHON = ("AI の準備がまだです。ヘルプメニューの「はじめに・使い方…」を開き、「まとめて準備する」を"
                 "押してください（NVIDIA の GPU が無い PC でも準備できます）。")
 
 
@@ -190,10 +190,22 @@ def needs_interpolation(req, count, context):
             and req.fps * req.seconds > count - 1)
 
 
+def without_python_settings(python, env):
+    """AI 用の Python（python）に渡す環境変数から、PC の Python のための設定（PYTHONHOME、PYTHONPATH など）を除く。
+
+    「AI の準備」は、この設定を渡さずに動く。作成のときだけ渡すと、準備は通るのに、作成が起動の所で落ちる。
+    自分で用意した Python（MOVIEMAKER_AI_PYTHON と、このアプリを動かしている Python）では、部品の場所を
+    PYTHONPATH で足していることがあるので、ほかの場所の Python を指す PYTHONHOME だけを除く。
+    """
+    own = python in (os.environ.get("MOVIEMAKER_AI_PYTHON"), sys.executable)
+    return {name: value for name, value in env.items()
+            if name.upper() != "PYTHONHOME" and (own or not name.upper().startswith("PYTHON"))}
+
+
 def run_process(args, folder, check, stage, config=None):
     log = folder / "progress.txt"
     error = folder / "error.txt"
-    env = without_bundle_paths(os.environ.copy())
+    env = without_python_settings(args[0], without_bundle_paths(os.environ.copy()))
     # Windows の子 Python は既定で cp932 で書くため、親が UTF-8 で読むと
     # エラー文とログの日本語が化ける。子の入出力を UTF-8 にそろえる。
     env["PYTHONIOENCODING"] = "utf-8"
@@ -202,10 +214,17 @@ def run_process(args, folder, check, stage, config=None):
         env.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_XET="1",
                    TOKENIZERS_PARALLELISM="false", HF_HUB_DISABLE_PROGRESS_BARS="1")
         env.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
-        from .local_video import configure
+        from .local_video import configure, use_fetched
         configure(config,env)
+        use_fetched(config, env, hub_folder())
         from .translator_model_store import configure_worker
         configure_worker(config, env, check=check)
+        from . import turbo_model_store
+        turbo_model_store.configure_worker(config, env, hub_folder())
+        if config.get("task") == "scenario":
+            from . import writer_model_store
+            if folder_of_writer := writer_model_store.worker_folder():
+                env["MOVIEMAKER_WRITER"] = folder_of_writer
         if shared_hub_dir():
             env["HF_HUB_CACHE"] = shared_hub_dir()
     message = ""

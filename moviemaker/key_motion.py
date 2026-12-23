@@ -7,6 +7,7 @@ import time
 REPO = "square-zero-labs/rife-onnx"
 REVISION = "3e37ca8a1cece12c13111d66533f11d569d231a7"
 CHECKSUM = "a87479275b07bd529fcfcd3b7229f4b0504e1ea8b56b68698c00e44e82b56e1b"
+SIZE = 19_553_943
 FILE = "rife422lite_fp32.onnx"
 # 配布元に届くかを確かめる時間の上限（秒）。届かない PC で、作画の前に長く待たせないための値。
 PROBE_SECONDS = 5

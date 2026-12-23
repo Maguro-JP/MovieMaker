@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QProcess, QSettings
 from moviemaker.desktop import create_application, Editor
 from moviemaker.studio import Studio
 from moviemaker.story_view import StoryView
@@ -12,6 +12,18 @@ from moviemaker.chat import studio_command, story_command
 from moviemaker.chat_commands import acting, edit_movie
 from moviemaker.cutting import Movie, Clip, source_format
 from moviemaker.motion_plan import MotionPlan
+
+
+def setUpModule():
+    """取得済みのモデルの有無を、動かす PC に任せない（無い PC では、作成の代わりに取得の窓が出る）。"""
+    for name in ("model_ready", "translator_ready", "writer_ready"):
+        ready = patch(f"moviemaker.first_setup.{name}", return_value=True)
+        ready.start()
+        unittest.addModuleCleanup(ready.stop)
+    # 最初に選ばれる生成モデルは、AI の準備の結果で変わる。ここでは、まだ無い PC に決める
+    state = patch("moviemaker.getting_started.ai_state", return_value=("", "AI の準備がまだです。"))
+    state.start()
+    unittest.addModuleCleanup(state.stop)
 
 
 class ChatTests(unittest.TestCase):
@@ -26,6 +38,18 @@ class ChatTests(unittest.TestCase):
         self.settings = QSettings(str(self.root/"app.ini"),QSettings.IniFormat)
         self.editor = Editor(self.settings)
         self.addCleanup(self.editor.deleteLater)
+
+    def test_the_consultation_does_not_get_the_python_settings_of_the_pc(self):
+        session = self.editor.conversation
+        session.entries.append(dict(role="user", content="相談"))
+        with patch.dict(os.environ, {"PYTHONHOME": "C:\\gone", "PYTHONPATH": "C:\\other", "MM_KEEP": "1"}), \
+                patch("moviemaker.chat.ai_python", return_value="managed-python.exe"), \
+                patch.object(session, "process") as process:
+            process.state.return_value = QProcess.NotRunning
+            session.ask("")
+        env = process.setProcessEnvironment.call_args.args[0]
+        self.assertFalse(env.contains("PYTHONHOME") or env.contains("PYTHONPATH"))
+        self.assertEqual((env.value("MM_KEEP"), env.value("PYTHONUTF8")), ("1", "1"))
 
     def test_follow_up(self):
         original = MotionPlan("a",(1,2,3,4),1,False,4,True,breeze=75)

@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 from . import video_model_store as store
+from .model_paths import hub_folder
 
 REPOSITORY = 'Xenova/opus-mt-ja-en'
 REVISION = '1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16'
@@ -70,9 +71,31 @@ def verified_root(cache=None, *, cancel=None):
             return root
     raise store.ModelStoreError(f"翻訳モデルのファイルが不足または破損しています: {missing}")
 
+def _use_fetched(env, cache, check):
+    """版の印の無い作り方でも、アプリで取得した物がそろっていれば使わせる。無ければ、今までどおりの取得に任せる。"""
+    if env.get("MOVIEMAKER_TRANSLATOR"):
+        return
+    raw = cache if cache is not None else hub_folder()
+    if not store.files_present(snapshot_root(raw), _FILES):
+        return
+    def cancelled():
+        check()
+        return False
+    try:
+        env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(raw, cancel=cancelled))
+    except store.ModelDownloadCancelled:
+        raise
+    except store.ModelStoreError:
+        return
+
+
 def configure_worker(config, env, cache=None, *, check=lambda: None):
     """Honor an explicit translation folder; use a verified optional pack otherwise."""
-    if not config.get("model_profile") or not re.search(r"[ぁ-ヿ一-鿿]", config.get("prompt", "")):
+    if not re.search(r"[ぁ-ヿ一-鿿]", config.get("prompt", "")):
+        return
+    if not config.get("model_profile"):
+        if config.get("engine") in ("turbo", "drawing", "wan", "wan22", "vace", "vace_cpu") and not config.get("model_path"):
+            _use_fetched(env, cache, check)
         return
     env["MOVIEMAKER_TRANSLATOR_LOCAL_ONLY"] = "1"
     if env.get("MOVIEMAKER_TRANSLATOR"):

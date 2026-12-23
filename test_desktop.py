@@ -28,6 +28,18 @@ from moviemaker.project import load_project
 from moviemaker.smoke_checks import PROMPT, require_bundled_ffmpeg, verify_red_ball
 
 
+def setUpModule():
+    """取得済みのモデルの有無を、動かす PC に任せない（無い PC では、作成の代わりに取得の窓が出る）。"""
+    for name in ("model_ready", "translator_ready", "writer_ready"):
+        ready = patch(f"moviemaker.first_setup.{name}", return_value=True)
+        ready.start()
+        unittest.addModuleCleanup(ready.stop)
+    # 最初に選ばれる生成モデルは、AI の準備の結果で変わる。ここでは、まだ無い PC に決める
+    state = patch("moviemaker.getting_started.ai_state", return_value=("", "AI の準備がまだです。"))
+    state.start()
+    unittest.addModuleCleanup(state.stop)
+
+
 @unittest.skipIf(Editor is None, "Desktop UI requires PySide6")
 class TestDesktop(unittest.TestCase):
     @classmethod
@@ -289,6 +301,7 @@ class TestDesktop(unittest.TestCase):
     def test_long_reference_keeps_remove_button_visible(self):
         w = self.w
         w.resize(700, 470)
+        w.start_prompt.click()  # 「指示」の欄は、使い始めたときに出る
         form = w.instructions
         path = str(self.root / ("scene" * 40 + ".png"))
         with patch.object(QFileDialog, "getOpenFileName", return_value=(path, "")):
@@ -408,6 +421,9 @@ class TestDesktop(unittest.TestCase):
     def test_workspace_docks_are_resizable_and_restore_until_reset(self):
         area = Qt.DockWidgetArea
         self.w.resize(1160, 760)
+        for dock in (self.w.assets_dock, self.w.editor_dock, self.w.timeline_dock):
+            self.assertTrue(dock.isHidden())  # 何も始めていない間は、空の欄を出さない
+            self.w.panel_actions[dock].trigger()
         for _ in range(4):
             self.app.processEvents()
         original_width = self.w.preview.width()
@@ -618,6 +634,9 @@ class TestDesktop(unittest.TestCase):
         except RuntimeError:
             self.skipTest("ffmpeg missing")
         w = self.w
+        self.assertFalse(w.instructions.prompt.isVisible())
+        w.start_prompt.click()  # 「指示」の欄は、使い始めたときに出る
+        w.instructions.engine.setCurrentIndex(w.instructions.engine.findData("simple"))  # AI の準備がある PC でも同じにする
         self.assertEqual(w.edit_tabs.tabText(w.edit_tabs.currentIndex()), "指示")
         self.assertTrue(w.instructions.prompt.isVisible())
         self.assertFalse(w.work_progress.isFloating())

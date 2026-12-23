@@ -519,18 +519,24 @@ def interpolation_ready(check, progress):
         return False
 
 
+def picture_file(engine, reference, folder):
+    """資料絵が要る生成モデルのときの、資料絵の場所。要らないときは None。見つからなければ断る。"""
+    if engine not in ("vace", "vace_cpu"):
+        return None
+    path = Path(folder) / reference
+    if not reference or not path.is_file():
+        raise ValueError("資料絵が見つかりません。「資料絵を選ぶ」で指定してください。")
+    return path
+
+
 def visual(story, shot, folder, check, progress):
     if shot.source:
         path = (Path(folder)/shot.source).resolve()
         if not path.is_file():
             raise ValueError(f"差し替え素材が見つかりません。{path.name}")
         return path
-    reference = ""
-    if story.engine in ("vace", "vace_cpu"):
-        ref = Path(folder) / story.reference
-        if not story.reference or not ref.is_file():
-            raise ValueError("資料絵が見つかりません。「資料絵を選ぶ」で指定してください。")
-        reference = str(ref.resolve())
+    picture = picture_file(story.engine, story.reference, folder)
+    reference = str(picture.resolve()) if picture else ""
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
     remaking = path.stem.endswith(BLENDED) and interpolation_ready(check, progress)

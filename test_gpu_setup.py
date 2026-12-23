@@ -3,6 +3,7 @@
 コマンドの実行と取得は差し替えるので、Windows 以外でも、大きなファイルを作らずに試せる。
 """
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -25,11 +26,20 @@ from moviemaker import gpu_setup
 APP = QApplication.instance() or QApplication([])
 
 
-class FakeRunner:
-    """呼ばれたコマンドを記録し、決めた終了コードを返す。fail はコマンドの先頭語・部分文字列で決める。"""
+def setUpModule():
+    """やり直しの前の待ち時間（合わせて 25 秒）を、試験では待たない。"""
+    unittest.enterModuleContext(mock.patch.object(gpu_setup, "RETRY_WAITS", (0, 0)))
 
-    def __init__(self, fail=(), on_call=None):
+
+class FakeRunner:
+    """呼ばれたコマンドを記録し、決めた終了コードを返す。fail はコマンドの先頭語・部分文字列で決める。
+
+    fail は、コマンドを受け取って失敗させるかを返す関数でもよい。says は、失敗したコマンド（says_for を渡したときは、
+    それを含むコマンド）が出す行。"""
+
+    def __init__(self, fail=(), on_call=None, says="", says_for=""):
         self.calls = []
+        self.says, self.says_for = says, says_for
         self.fail = fail
         self.on_call = on_call
         self.cancelled = False
@@ -40,7 +50,10 @@ class FakeRunner:
         if self.on_call:
             self.on_call(command)
         text = " ".join(command)
-        if any(f in text for f in self.fail):
+        failed = self.fail(command) if callable(self.fail) else any(f in text for f in self.fail)
+        if self.says and (self.says_for in text if self.says_for else failed):
+            on_line(self.says)
+        if failed:
             return 1
         if "venv" in command:  # 本物の venv と同じく、環境のフォルダーができる
             Path(command[-1]).mkdir(parents=True, exist_ok=True)
@@ -156,7 +169,7 @@ class GpuSetupLogicTest(unittest.TestCase):
     def make(self, runner, fetch=fake_fetch):
         return gpu_setup.GpuSetup(self.root, self.req, runner=runner, fetch=fetch, windows=True)
 
-    def test_steps_run_in_order_with_py_launcher(self):
+    def test_steps_run_in_order(self):
         runner = FakeRunner()
         setup = self.make(runner)
         steps = []
@@ -166,23 +179,22 @@ class GpuSetupLogicTest(unittest.TestCase):
         heads = [c[:3] for c in runner.calls]
         self.assertEqual(heads, [
             ["nvidia-smi", "-L"],
-            ["py", "-3.12", "-c"],
-            ["py", "-3.12", "-m"],
+            [str(self.root / "uv" / "uv.exe"), "venv", "--seed"],
             [python, "-m", "pip"],
             [python, "-m", "pip"],
             [python, "-c", gpu_setup.CHECK],
         ])
-        self.assertIn("https://download.pytorch.org/whl/cu128", runner.calls[3])
-        self.assertIn(str(self.req), runner.calls[4])
-        self.assertFalse((self.root / "uv").exists())
+        self.assertIn("https://download.pytorch.org/whl/cu128", runner.calls[2])
+        self.assertIn(str(self.req), runner.calls[3])
 
-    def test_uv_is_fetched_when_py_312_is_missing(self):
-        runner = FakeRunner(fail=("py -3.12 -c",))
+    def test_uv_is_fetched_and_builds_the_environment(self):
+        runner = FakeRunner()
         setup = self.make(runner)
         self.assertEqual(setup.run(), "ok")
         uv = str(self.root / "uv" / "uv.exe")
-        venv = runner.calls[2]
-        self.assertEqual(venv, [uv, "venv", "--seed", "--python", "3.12", "--python-preference", "only-managed",
+        venv = runner.calls[1]
+        self.assertEqual(venv, [uv, "venv", "--seed", "--python", gpu_setup.MANAGED_PYTHON,
+                                "--python-preference", "only-managed",
                                 "--allow-existing", str(self.root / "gpu-1.4")])
         self.assertTrue((self.root / "uv" / "uv.exe").is_file())
         self.assertFalse((self.root / "uv" / "uv.zip").exists())
@@ -195,7 +207,7 @@ class GpuSetupLogicTest(unittest.TestCase):
 
         def no_fetch(*args):
             raise AssertionError("取得してはいけない")
-        self.assertEqual(self.make(FakeRunner(fail=("py -3.12",)), fetch=no_fetch).run(), "ok")
+        self.assertEqual(self.make(FakeRunner(), fetch=no_fetch).run(), "ok")
 
     def test_ready_marker_only_after_final_check(self):
         env = self.root / "gpu-1.4"
@@ -217,7 +229,7 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertFalse((env / "ready").exists())
 
     def test_each_failure_stops_at_its_step(self):
-        for needle, key in (("-m venv", "venv"), ("cu128", "torch"), ("-r ", "libs")):
+        for needle, key in (("uv.exe venv", "venv"), ("cu128", "torch"), ("-r ", "libs")):
             with self.subTest(key=key):
                 runner = FakeRunner(fail=(needle,))
                 self.assertEqual(self.make(runner).run(), key)
@@ -233,15 +245,14 @@ class GpuSetupLogicTest(unittest.TestCase):
         python = str(self.root / "cpu-1.4" / "Scripts" / "python.exe")
         self.assertEqual([c[:3] for c in runner.calls], [
             ["nvidia-smi", "-L"],
-            ["py", "-3.12", "-c"],
-            ["py", "-3.12", "-m"],
+            [str(self.root / "uv" / "uv.exe"), "venv", "--seed"],
             [python, "-m", "pip"],
             [python, "-m", "pip"],
             [python, "-c", gpu_setup.CPU_CHECK],
         ])
-        self.assertEqual(runner.calls[2][-1], str(self.root / "cpu-1.4"))
-        self.assertIn("https://download.pytorch.org/whl/cpu", runner.calls[3])
-        self.assertIn(str(self.req), runner.calls[4])
+        self.assertEqual(runner.calls[1][-1], str(self.root / "cpu-1.4"))
+        self.assertIn("https://download.pytorch.org/whl/cpu", runner.calls[2])
+        self.assertIn(str(self.req), runner.calls[3])
         self.assertNotIn("cuda", gpu_setup.CPU_CHECK)
         self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
         self.assertFalse((self.root / "gpu-1.4").exists())
@@ -283,18 +294,17 @@ class GpuSetupLogicTest(unittest.TestCase):
         cpu = str(self.root / "cpu-1.4" / "Scripts" / "python.exe")
         self.assertEqual([c[:3] for c in runner.calls], [
             ["nvidia-smi", "-L"],
-            ["py", "-3.12", "-c"],
-            ["py", "-3.12", "-m"],
+            [str(self.root / "uv" / "uv.exe"), "venv", "--seed"],
             [gpu, "-m", "pip"],
             [gpu, "-m", "pip"],
             [gpu, "-c", gpu_setup.CHECK],
-            ["py", "-3.12", "-m"],
+            [str(self.root / "uv" / "uv.exe"), "venv", "--seed"],
             [cpu, "-m", "pip"],
             [cpu, "-m", "pip"],
             [cpu, "-c", gpu_setup.CPU_CHECK],
         ])
-        self.assertEqual(runner.calls[6][-1], str(self.root / "cpu-1.4"))
-        self.assertIn("https://download.pytorch.org/whl/cpu", runner.calls[7])
+        self.assertEqual(runner.calls[5][-1], str(self.root / "cpu-1.4"))
+        self.assertIn("https://download.pytorch.org/whl/cpu", runner.calls[6])
         self.assertEqual((setup.mode, setup.fallback), ("cpu", True))
         self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
         self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
@@ -307,7 +317,7 @@ class GpuSetupLogicTest(unittest.TestCase):
         def fetch(*args):
             fetched.append(args[0])
             fake_fetch(*args)
-        runner = FakeRunner(fail=("py -3.12 -c", "is_available"))
+        runner = FakeRunner(fail=("is_available",))
         self.assertEqual(self.make(runner, fetch=fetch).run(), "ok")
         self.assertEqual(len(fetched), 1)
         venvs = [c for c in runner.calls if "venv" in c]
@@ -315,7 +325,7 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertTrue(all(c[0] == str(self.root / "uv" / "uv.exe") for c in venvs))
 
     def test_failures_before_the_gpu_check_do_not_fall_back(self):
-        for needle, key in (("-m venv", "venv"), ("cu128", "torch"), ("-r ", "libs")):
+        for needle, key in (("uv.exe venv", "venv"), ("cu128", "torch"), ("-r ", "libs")):
             with self.subTest(key=key):
                 runner = FakeRunner(fail=(needle,))
                 setup = self.make(runner)
@@ -377,16 +387,15 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertEqual((setup.mode, setup.fallback), ("cpu", True))
         self.assertEqual(modes, ["gpu", "cpu"])
         gpu = str(self.root / "gpu-1.4" / "Scripts" / "python.exe")
-        self.assertEqual([c[:3] for c in runner.calls], [  # GPU 用の 6 本だけで、CPU 用を作るコマンドは無い
+        self.assertEqual([c[:3] for c in runner.calls], [  # GPU 用の 5 本だけで、CPU 用を作るコマンドは無い
             ["nvidia-smi", "-L"],
-            ["py", "-3.12", "-c"],
-            ["py", "-3.12", "-m"],
+            [str(self.root / "uv" / "uv.exe"), "venv", "--seed"],
             [gpu, "-m", "pip"],
             [gpu, "-m", "pip"],
             [gpu, "-c", gpu_setup.CHECK],
         ])
         self.assertFalse(any("cpu-1.4" in " ".join(c) or "whl/cpu" in " ".join(c) for c in runner.calls))
-        self.assertEqual(seen, [True] * 6)  # CPU 用の印は、一度も消えない
+        self.assertEqual(seen, [True] * 5)  # CPU 用の印は、一度も消えない
         self.assertTrue((env / "ready").is_file())
         self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
         self.assertTrue(any("PyTorch から使えませんでした" in text and "そのまま使います" in text for text in lines))
@@ -397,7 +406,7 @@ class GpuSetupLogicTest(unittest.TestCase):
         env = self.ready_cpu_environment(python=False)
         runner = FakeRunner(fail=("is_available",))
         self.assertEqual(self.make(runner).run(), "ok")
-        self.assertEqual(len(runner.calls), 10)
+        self.assertEqual(len(runner.calls), 10)  # GPU 用が 5 本、残っていた CPU 用の Python を確かめる 1 本、CPU 用が 4 本
         self.assertEqual([c[-1] for c in runner.calls if "venv" in c], [str(self.root / "gpu-1.4"), str(env)])
         self.assertTrue((env / "ready").is_file())
 
@@ -407,14 +416,14 @@ class GpuSetupLogicTest(unittest.TestCase):
         (env / "ready").unlink()
         runner = FakeRunner(fail=("is_available",))
         self.assertEqual(self.make(runner).run(), "ok")
-        self.assertEqual(len(runner.calls), 10)
+        self.assertEqual(len(runner.calls), 10)  # GPU 用が 5 本、残っていた CPU 用の Python を確かめる 1 本、CPU 用が 4 本
         self.assertTrue((env / "ready").is_file())
 
     def test_unexpected_error_ends_with_a_result_and_stays_in_the_log(self):
         """手順のどれでもない所（空きの無いディスクなど）で止まっても、例外で抜けずに、結果と記録を返す。"""
         setup = self.make(BrokenRunner())
         lines = []
-        self.assertEqual(setup.run(on_line=lines.append), "error")
+        self.assertEqual(setup.run(on_line=lines.append), "error:disk")
         self.assertIn("想定していないエラーで止まりました", lines[-1])
         self.assertIn("No space left on device", lines[-1])
         self.assertIn("Traceback", "\n".join(setup.log))
@@ -448,18 +457,18 @@ class GpuSetupLogicTest(unittest.TestCase):
         """uv の取得の途中で通信が切れたとき（OSError ではない例外）も、どの手順で止まったかを返す。"""
         def cut(url, dest, on_progress, is_cancelled):
             raise IncompleteRead(b"x" * 10, 90)
-        setup = self.make(FakeRunner(fail=("py",)), fetch=cut)
+        setup = self.make(FakeRunner(), fetch=cut)
         lines = []
-        self.assertEqual(setup.run(on_line=lines.append), "python")
+        self.assertEqual(setup.run(on_line=lines.append), "python:network")
         self.assertTrue(any("uv を取得できませんでした" in text for text in lines))
 
     def test_download_cut_before_the_reply_is_reported_as_the_uv_step(self):
         """応答の頭が壊れて届いたとき（途中で切れたのとは別の、OSError ではない例外）も、同じ手順の失敗にする。"""
         def cut(url, dest, on_progress, is_cancelled):
             raise BadStatusLine("")
-        setup = self.make(FakeRunner(fail=("py",)), fetch=cut)
+        setup = self.make(FakeRunner(), fetch=cut)
         lines = []
-        self.assertEqual(setup.run(on_line=lines.append), "python")
+        self.assertEqual(setup.run(on_line=lines.append), "python:network")
         self.assertTrue(any("uv を取得できませんでした" in text for text in lines))
         self.assertEqual(lines[-1], "「Python 3.12 を用意する」で止まりました。")
 
@@ -507,7 +516,7 @@ class GpuSetupLogicTest(unittest.TestCase):
     def test_download_failure_is_python_step(self):
         def broken(*args):
             raise OSError("network down")
-        self.assertEqual(self.make(FakeRunner(fail=("py -3.12",)), fetch=broken).run(), "python")
+        self.assertEqual(self.make(FakeRunner(), fetch=broken).run(), "python:OSError: network down")
 
     def test_cancel_stops_and_kills_running_command(self):
         holder = {}
@@ -528,7 +537,7 @@ class GpuSetupLogicTest(unittest.TestCase):
         marker.parent.mkdir()
         marker.write_text("OK\n", encoding="ascii")
         fetched = []
-        runner = FakeRunner(fail=("py -3.12",))
+        runner = FakeRunner()
         setup = self.make(runner, fetch=lambda *args: fetched.append(args))
         setup.cancel()
         lines, steps = [], []
@@ -571,7 +580,7 @@ class GpuSetupLogicTest(unittest.TestCase):
             holder["setup"].cancel()
             if is_cancelled():
                 raise gpu_setup.Cancelled()
-        setup = holder["setup"] = self.make(FakeRunner(fail=("py -3.12",)), fetch=fetch)
+        setup = holder["setup"] = self.make(FakeRunner(), fetch=fetch)
         self.assertEqual(setup.run(), "cancelled")
 
     def test_failure_text_is_japanese_with_next_action(self):
@@ -588,6 +597,708 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertEqual([k for k, _ in gpu_setup.STEPS], ["gpu", "python", "venv", "torch", "libs", "check"])
         for _, name in gpu_setup.STEPS:
             self.assertRegex(name, r"[ぁ-んァ-ン]")
+
+
+class OtherPcTest(unittest.TestCase):
+    """確認用の PC と違う PC（別の Python、壊れた環境、利用者の設定、切れる回線、足りない DLL）でも進めるか。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "山田 太郎" / "MovieMaker"
+        self.root.mkdir(parents=True)
+        self.req = self.root / "requirements-ai.txt"
+        self.req.write_text("diffusers\n", encoding="utf-8")
+
+    def make(self, runner, fetch=fake_fetch):
+        return gpu_setup.GpuSetup(self.root, self.req, runner=runner, fetch=fetch, windows=True)
+
+    def old_env(self, name="gpu-1.4", home=r"C:\gone\Python312"):
+        env = self.root / name
+        (env / "Scripts").mkdir(parents=True)
+        (env / "Scripts" / "python.exe").write_bytes(b"old")
+        (env / "pyvenv.cfg").write_text(f"home = {home}\n", encoding="utf-8")
+        (env / "old.txt").write_text("前の準備の残り", encoding="utf-8")
+        record = env / "Lib" / "site-packages" / "torch-2.8.0.dist-info" / "RECORD"
+        record.parent.mkdir(parents=True)
+        record.write_text("torch/lib/c10.dll,sha256=x,5\n", encoding="utf-8")  # 入れた記録だけが残り、実物が無い
+        return env
+
+    # 利用者の Python に頼らない
+    def test_the_python_on_the_pc_is_never_used(self):
+        """py が見つける Python は、ストア版・32 ビット・ARM 用のことがあり、環境が別の場所へできたり、PyTorch が無かったりする。"""
+        runner = FakeRunner()
+        self.assertEqual(self.make(runner).run(), "ok")
+        self.assertFalse([c for c in runner.calls if c[0] == "py"])
+        venv = next(c for c in runner.calls if "venv" in c)
+        self.assertEqual(venv[0], str(self.root / "uv" / "uv.exe"))
+        self.assertIn("only-managed", venv)
+        self.assertIn("x86_64", venv[venv.index("--python") + 1])
+
+    def test_the_managed_python_is_kept_in_the_folder_of_the_app(self):
+        setup = self.make(FakeRunner())
+        setup.run()
+        self.assertEqual(setup.runner.settings["UV_PYTHON_INSTALL_DIR"], str(self.root / "python"))
+
+    # 利用者の設定に引っ張られない
+    def test_settings_of_the_user_do_not_reach_the_commands(self):
+        user = {"PYTHONHOME": "C:\\x", "PYTHONPATH": "C:\\y", "PIP_INDEX_URL": "http://intra/", "PIP_USER": "1",
+                "UV_INDEX_URL": "http://intra/", "UV_PYTHON": "3.9", "UV_OFFLINE": "1", "Pythonstartup": "x.py",
+                "SSL_CERT_FILE": str(self.root / "gone.pem"), "PIP_CACHE_DIR": "D:\\pip", "SystemDrive": "C:"}
+        env = gpu_setup.isolated_env(user)
+        self.assertEqual(env["PIP_CONFIG_FILE"], os.devnull)
+        self.assertEqual(env["UV_NO_CONFIG"], "1")
+        self.assertEqual((env["PIP_CACHE_DIR"], env["SystemDrive"]), ("D:\\pip", "C:"))
+        for name in user:
+            if name not in ("PIP_CACHE_DIR", "SystemDrive"):
+                self.assertNotIn(name, env)
+
+    def test_a_certificate_file_that_exists_is_kept(self):
+        env = gpu_setup.isolated_env({"SSL_CERT_FILE": str(self.req)})
+        self.assertEqual(env["SSL_CERT_FILE"], str(self.req))
+
+    def test_the_real_runner_starts_commands_with_the_isolated_settings(self):
+        runner = gpu_setup.ProcessRunner()
+        runner.settings = {"UV_PYTHON_INSTALL_DIR": "here"}
+        lines = []
+        code = "import os; print([os.environ.get(k) for k in ('PIP_USER', 'PIP_CONFIG_FILE', 'UV_PYTHON_INSTALL_DIR')])"
+        with mock.patch.dict(os.environ, {"PIP_USER": "1", "PYTHONHOME": str(self.root)}):
+            self.assertEqual(runner([sys.executable, "-c", code], lines.append), 0, lines)
+        self.assertEqual(lines, [str([None, os.devnull, "here"])])
+
+    # 壊れた残り物を作り直す
+    def test_an_environment_whose_python_does_not_start_is_rebuilt(self):
+        env = self.old_env()
+
+        def broken(command):
+            return "pip" in command and "--version" in command and (env / "old.txt").exists()
+        runner = FakeRunner(fail=broken)
+        self.assertEqual(self.make(runner).run(), "ok")
+        self.assertFalse((env / "old.txt").exists())
+        self.assertEqual(len([c for c in runner.calls if "venv" in c]), 2)
+
+    def test_an_environment_that_uv_cannot_write_over_is_rebuilt(self):
+        env = self.old_env()
+        runner = FakeRunner(fail=lambda c: "venv" in c and (env / "old.txt").exists())
+        self.assertEqual(self.make(runner).run(), "ok")
+        self.assertFalse((env / "old.txt").exists())
+
+    def test_a_managed_python_with_missing_files_is_installed_again(self):
+        """uv は前に調べた結果を覚えているので、専用の Python のファイルが欠けていても、環境づくりまでは成功する。"""
+        for reused in (True, False):
+            with self.subTest(old_environment=reused):
+                (self.root / "python").mkdir(exist_ok=True)
+                env = self.root / "gpu-1.4"
+                if reused:
+                    self.old_env()
+                fixed = []
+
+                def broken(command):
+                    fixed.extend(["yes"] if "--reinstall" in command else [])
+                    return not fixed and "Scripts" in command[0]
+                runner = FakeRunner(fail=broken)
+                self.assertEqual(self.make(runner).run(), "ok")
+                self.assertEqual(len([c for c in runner.calls if "--reinstall" in c]), 1)
+                shutil.rmtree(env)
+
+    def test_leftovers_that_break_a_later_step_are_rebuilt_once(self):
+        for needle in ("whl/cu128", "-r ", "import torch"):
+            with self.subTest(step=needle):
+                env = self.old_env()
+                runner = FakeRunner(fail=lambda c: needle in " ".join(c) and (env / "old.txt").exists())
+                steps = []
+                self.assertEqual(self.make(runner).run(on_step=steps.append), "ok")
+                self.assertFalse((env / "old.txt").exists())
+                self.assertEqual(steps.count(2), 2)
+                shutil.rmtree(env)
+
+    def test_a_new_environment_is_not_built_twice(self):
+        runner = FakeRunner(fail=("cu128",))
+        self.assertEqual(self.make(runner).run(), "torch")
+        self.assertEqual(len([c for c in runner.calls if "venv" in c]), 1)
+
+    def test_leftovers_are_kept_when_the_cause_is_outside_the_environment(self):
+        """空きや回線のせいで止まったときに消すと、入れ終わった数 GB を取り直すことになる。"""
+        for text, cause in (("OSError: [Errno 28] No space left on device", "disk"),
+                            ("ReadTimeoutError: Read timed out.", "network"),
+                            ("[WinError 32] 使用中です", "busy")):
+            with self.subTest(cause=cause):
+                env = self.old_env()
+                self.assertEqual(self.make(FakeRunner(fail=("cu128",), says=text)).run(), f"torch:{cause}")
+                self.assertTrue((env / "old.txt").exists())
+                shutil.rmtree(env)
+
+    def test_only_the_folder_of_the_environment_is_removed(self):
+        env = self.old_env()
+        other = self.old_env("cpu-1.4")
+        models = self.root / "models"
+        models.mkdir()
+        self.make(FakeRunner(fail=lambda c: "whl/cu128" in " ".join(c) and (env / "old.txt").exists())).run()
+        self.assertTrue((other / "old.txt").exists())
+        self.assertTrue(models.is_dir())
+
+    def test_folder_that_cannot_be_removed_is_reported_as_in_use(self):
+        self.old_env()
+        with mock.patch.object(gpu_setup.shutil, "rmtree", side_effect=PermissionError(13, "Access is denied")):
+            result = self.make(FakeRunner(fail=("-r ",))).run()
+        self.assertEqual(result, "venv:busy")  # 作り直しに戻った所で止まる
+
+    def test_a_broken_or_old_uv_is_fetched_again(self):
+        for says, fails in (("uv 0.5.1 (old)", ()), ("", ("uv.exe --version",))):
+            with self.subTest(says=says):
+                (self.root / "uv").mkdir(exist_ok=True)
+                (self.root / "uv" / "uv.exe").write_bytes(b"broken")
+                self.assertEqual(self.make(FakeRunner(fail=fails, says=says, says_for="--version")).run(), "ok")
+                self.assertEqual((self.root / "uv" / "uv.exe").read_bytes(), b"MZ")
+
+    # Visual C++ の部品
+    def ready_runtime(self, version=b"new"):
+        """本物の uv と pip のように、専用の Python と、環境の Scripts の DLL を置く。"""
+        base = self.root / "python" / "cpython-3.12"
+        base.mkdir(parents=True, exist_ok=True)
+        (base / "vcruntime140.dll").write_bytes(b"old")
+
+        def on_call(command):
+            text = " ".join(command)
+            env = self.root / "gpu-1.4"
+            if "venv" in command:
+                (env / "Scripts").mkdir(parents=True, exist_ok=True)
+                (env / "pyvenv.cfg").write_text(f"home = {base}\nuv = 0.14.0\n", encoding="utf-8")
+            if "-r " in text:
+                for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll"):
+                    (env / "Scripts" / name).write_bytes(version)
+        return base, on_call
+
+    def test_the_visual_cpp_files_are_placed_beside_the_python_that_runs(self):
+        """環境の python.exe は、専用の Python を起こすだけの物。DLL は、起こされる側の隣に無いと読まれない。"""
+        base, on_call = self.ready_runtime()
+        self.assertEqual(self.make(FakeRunner(on_call=on_call)).run(), "ok")
+        self.assertEqual({p.name: p.read_bytes() for p in base.iterdir()},
+                         {"msvcp140.dll": b"new", "msvcp140_1.dll": b"new", "vcruntime140.dll": b"new"})
+
+    def test_the_visual_cpp_files_are_never_written_to_a_python_of_the_user(self):
+        base, on_call = self.ready_runtime()
+        users = Path(self.tmp.name) / "Python312"
+        base.rename(users)
+
+        def elsewhere(command):
+            base.mkdir(exist_ok=True)
+            on_call(command)
+            (self.root / "gpu-1.4").mkdir(exist_ok=True)
+            (self.root / "gpu-1.4" / "pyvenv.cfg").write_text(f"home = {users}\n", encoding="utf-8")
+        self.assertEqual(self.make(FakeRunner(on_call=elsewhere)).run(), "ok")
+        self.assertEqual([p.name for p in users.iterdir()], ["vcruntime140.dll"])
+        self.assertEqual((users / "vcruntime140.dll").read_bytes(), b"old")
+
+    def test_the_requirements_bring_the_visual_cpp_files(self):
+        text = gpu_setup.requirements_file().read_text(encoding="utf-8")
+        self.assertRegex(text, r'(?m)^msvc-runtime==\d+\.\d+\.\d+; sys_platform == "win32"$')
+
+    # 回線
+    def test_a_cut_line_is_tried_again(self):
+        for needle in ("venv", "cu128", "-r "):
+            with self.subTest(step=needle):
+                tries = []
+
+                def cut(command):
+                    if needle in " ".join(command):
+                        tries.append(command)
+                        return len(tries) < 3
+                    return False
+                runner = FakeRunner(fail=cut, says="Connection broken: ConnectionResetError(10054)")
+                self.assertEqual(self.make(runner).run(), "ok")
+                self.assertEqual(len(tries), 3)
+
+    def test_uv_is_fetched_again_after_a_cut_line(self):
+        tries = []
+
+        def fetch(*args):
+            tries.append(1)
+            if len(tries) < 3:
+                raise ConnectionResetError(10054, "reset")
+            fake_fetch(*args)
+        self.assertEqual(self.make(FakeRunner(), fetch=fetch).run(), "ok")
+        self.assertEqual(len(tries), 3)
+
+    def test_uv_is_fetched_with_the_tool_of_windows_when_the_certificate_is_not_trusted(self):
+        """Python は、Windows がまだ取り寄せていないルート証明書を知らない。curl.exe は Windows の検証を使う。"""
+        def fetch(*args):
+            raise OSError("<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed>")
+
+        def on_call(command):
+            if "curl" in command[0]:
+                fake_fetch("", Path(command[command.index("-o") + 1]), lambda pct: None, None)
+        runner = FakeRunner(on_call=on_call)
+        self.assertEqual(self.make(runner, fetch=fetch).run(), "ok")
+
+    def test_cancel_while_waiting_to_try_again_stops_at_once(self):
+        setup = self.make(FakeRunner(fail=("cu128",), says="Read timed out."))
+        with mock.patch.object(gpu_setup, "RETRY_WAITS", (30, 30)):
+            timer = threading.Timer(0.5, setup.cancel)
+            timer.start()
+            began = time.monotonic()
+            self.assertEqual(setup.run(), "cancelled")
+        self.assertLess(time.monotonic() - began, 5)
+
+    # 止まった理由
+    def test_the_cause_is_read_from_the_output(self):
+        for text, cause in (
+                ("ERROR: Could not install packages due to an OSError: [Errno 28] No space left on device", "disk"),
+                ("  Caused by: ディスクに十分な空き領域がありません。 (os error 112)", "disk"),
+                ("WARNING: Retrying (Retry(total=4)) after connection broken by 'NewConnectionError(...)'", "network"),
+                ("  Caused by: dns error: そのようなホストは不明です。 (os error 11001)", "network"),
+                ("ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE", "network"),
+                ("SSLError(SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed'))", "tls"),
+                ("  Caused by: invalid peer certificate: UnknownIssuer", "tls"),
+                ("PermissionError: [WinError 32] プロセスはファイルにアクセスできません。: 'c10.dll'", "busy"),
+                ("ERROR: Could not install packages due to an OSError: [WinError 5] アクセスが拒否されました。", "busy"),
+                ("起動できませんでした: uv.exe ([WinError 225] ウイルスまたは…)", "blocked"),
+                ("ImportError: DLL load failed while importing _C: An Application Control policy has blocked this file.", "blocked"),
+                ('OSError: [WinError 126] 指定されたモジュールが見つかりません。 Error loading "c10.dll"', "dll"),
+                ("ImportError: DLL load failed while importing onnxruntime_pybind11_state: 指定された…", "dll"),
+                ("OSError: [WinError 1455] ページング ファイルが小さすぎるため…", "memory"),
+                ("OSError: [WinError 206] ファイル名または拡張子が長すぎます。", "longpath")):
+            with self.subTest(text=text):
+                self.assertEqual(gpu_setup.find_cause(["始め", text, "ERROR: the command failed"], 1), cause)
+
+    def test_the_last_reason_wins_over_a_line_that_recovered(self):
+        lines = ["WARNING: Retrying after connection broken by 'ReadTimeoutError'",
+                 "ERROR: Could not install packages due to an OSError: [Errno 28] No space left on device"]
+        self.assertEqual(gpu_setup.find_cause(lines, 1), "disk")
+
+    def test_the_cause_is_read_from_the_exit_code(self):
+        for code, cause in ((0xC0000135, "dll"), (0xC0000005 - (1 << 32), "crash"), (0xC000001D, "cpu")):
+            self.assertEqual(gpu_setup.find_cause([], code), cause)
+
+    def test_an_unknown_reason_shows_the_last_error_line_as_it_is(self):
+        error = "ERROR: No matching distribution found for torch==2.8.0"
+        runner = FakeRunner(fail=("cu128",), says=error)
+        result = self.make(runner).run()
+        self.assertEqual(result, "torch:" + error)
+        self.assertIn(error, gpu_setup.failure_text(result))
+        self.assertIn("PyTorch を入れられませんでした", gpu_setup.failure_text(result))
+
+    def test_each_cause_has_one_reason_and_one_action(self):
+        actions = set()
+        for cause in gpu_setup.CAUSES:
+            text = gpu_setup.failure_text(f"torch:{cause}")
+            self.assertEqual(text.count("次にすること: "), 1)
+            self.assertNotEqual(text, gpu_setup.failure_text("torch"))
+            actions.add(text.split("次にすること: ")[1])
+        self.assertEqual(len(actions), len(gpu_setup.CAUSES))
+        self.assertIn("vc_redist.x64.exe", gpu_setup.failure_text("check:dll", "cpu"))
+        self.assertNotIn("インターネット", gpu_setup.failure_text("torch:disk"))
+
+    def test_a_full_disk_outside_the_commands_is_named_too(self):
+        self.assertEqual(self.make(BrokenRunner()).run(), "error:disk")
+
+    # 記録のコピー
+    def test_the_copied_record_has_no_name_of_the_user(self):
+        home = r"C:\Users\Taro Yamada"
+        with mock.patch.dict(os.environ, {"USERPROFILE": home, "USERNAME": "Taro Yamada", "COMPUTERNAME": "TARO-PC"}):
+            text = gpu_setup.redact("\n".join((
+                rf"> {home}\AppData\Local\MovieMaker\uv\uv.exe venv", r"c:\users\TAROYA~1\AppData\Local\Temp\pip-1",
+                "OSError: 'C:\\\\Users\\\\Taro Yamada\\\\AppData\\\\x.dll'", "file:///C:/Users/" + "%E5%B1%B1/x",
+                r"D:\作業\Taro Yamada\models", "host TARO-PC", "http://" + "taro:secret@proxy:8080", "/home/" + "taro/x")))
+        for word in ("Taro", "TARO", "taro", "secret", "%E5"):
+            self.assertNotIn(word, text)
+        self.assertIn(r"\AppData\Local\MovieMaker\uv\uv.exe venv", text)
+        self.assertIn(r"\models", text)
+
+    def test_a_short_user_name_does_not_garble_the_record(self):
+        home = r"C:\Users\a"
+        with mock.patch.dict(os.environ, {"USERPROFILE": home, "USERNAME": "a", "COMPUTERNAME": "PC"}):
+            self.assertEqual(gpu_setup.redact(rf"pip install at {home}\x"), r"pip install at C:\Users" + r"\（伏せました）\x")
+
+
+class RuleRunner(FakeRunner):
+    """rule がコマンドを受け取り、失敗させるときは（終了コード, 出力）を返す。uv は、環境の python.exe も作る。"""
+
+    def __init__(self, rule=lambda text: None, on_call=None):
+        super().__init__(on_call=on_call)
+        self.rule = rule
+
+    def __call__(self, command, on_line):
+        code = super().__call__(command, on_line)
+        found = self.rule(" ".join(command))
+        if found:
+            for text in found[1].splitlines():
+                on_line(text)
+            return found[0]
+        if "venv" in command:
+            python = Path(command[-1]) / "Scripts" / "python.exe"
+            python.parent.mkdir(parents=True, exist_ok=True)
+            python.write_bytes(b"new")
+        return code
+
+    def count(self, needle):
+        return len([c for c in self.calls if needle in " ".join(c)])
+
+
+REFUSED = ("ERROR: Could not find a version that satisfies the requirement msvc-runtime==14.51.36231 (from versions: none)\n"
+           "ERROR: No matching distribution found for msvc-runtime==14.51.36231")
+RETRYING = ("WARNING: Retrying (Retry(total=0, connect=None, read=None, redirect=None, status=None)) after connection broken "
+            "by 'NewConnectionError(\"HTTPSConnection(host='pypi.org', port=443): Failed to establish a new connection\")'")
+
+
+class KeepWhatWorksTest(unittest.TestCase):
+    """準備のやり直しで、使えていた環境と、取得済みの大きな部品を失わせない。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "山田 太郎" / "MovieMaker"
+        self.root.mkdir(parents=True)
+        self.req = self.root / "requirements-ai.txt"
+        self.req.write_text("diffusers\n", encoding="utf-8")
+
+    def make(self, rule=lambda text: None, fetch=fake_fetch, on_call=None):
+        return gpu_setup.GpuSetup(self.root, self.req, runner=RuleRunner(rule, on_call), fetch=fetch, windows=True)
+
+    def ready_env(self, name="gpu-1.4", parts=()):
+        """準備済みの環境。parts は、入れた記録（RECORD）にだけあって、実物が無いファイル。"""
+        env = self.root / name
+        info = env / "Lib" / "site-packages" / "torch-2.8.0.dist-info"
+        info.mkdir(parents=True)
+        (env / "Scripts").mkdir()
+        (env / "Scripts" / "python.exe").write_bytes(b"old")
+        (env / "pyvenv.cfg").write_text("home = C:\\Python312\n", encoding="utf-8")
+        torch = info.parent / "torch"
+        torch.mkdir()
+        (torch / "version.py").write_bytes(b"12345678")
+        (info / "METADATA").write_bytes(b"x")
+        (info / "RECORD").write_text("".join(f"{name}\n" for name in (
+            "torch/version.py,sha256=73l8gRjwLftklgfdXT-MdiMEjJwGPVMsyVxe16iYpk8,8", "torch/__pycache__/version.cpython-312.pyc,,", "../../Scripts/gone.exe,sha256=x,9",
+            "torch-2.8.0.dist-info/RECORD,,", *parts)), encoding="utf-8")
+        (env / "ready").write_text("OK\n", encoding="ascii")
+        return env
+
+    def assert_parts_kept(self, env, setup):
+        self.assertTrue((env / "Lib" / "site-packages" / "torch" / "version.py").is_file())
+        self.assertLessEqual(setup.runner.count("whl/cu128"), 1)
+
+    # 環境を動かす確認（pip --version）の失敗
+    def test_an_outside_cause_in_the_pip_check_keeps_the_environment(self):
+        for text, cause in (("起動できませんでした: python.exe ([WinError 225] ウイルスまたは…)", "blocked"),
+                            ("起動できませんでした: python.exe ([WinError 5] アクセスが拒否されました。)", "busy"),
+                            ("MemoryError", "memory")):
+            with self.subTest(cause=cause):
+                env = self.ready_env()
+                setup = self.make(lambda command, text=text: "pip --version" in command and (-1, text))
+                self.assertEqual(setup.run(), f"venv:{cause}")
+                self.assert_parts_kept(env, setup)
+                self.assertEqual(setup.runner.count("--reinstall"), 0)
+                shutil.rmtree(env)
+
+    def test_a_repaired_python_keeps_the_environment(self):
+        """壊れていたのが専用の Python だけなら、入れ直せば動く。環境（展開後 約 7.4 GB）は消さない。"""
+        env, fixed = self.ready_env(), []
+
+        def rule(command):
+            fixed.extend(["yes"] if "--reinstall" in command else [])
+            return not fixed and "pip --version" in command and (106, "No Python at 'python.exe'")
+        setup = self.make(rule)
+        self.assertEqual(setup.run(), "ok")
+        self.assert_parts_kept(env, setup)
+
+    def test_a_python_that_cannot_be_installed_again_keeps_the_environment(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: ("pip --version" in command and (1, "")) or
+                          ("--reinstall" in command and (2, "  Caused by: dns error: (os error 11001)")))
+        self.assertEqual(setup.run(), "venv:network")
+        self.assert_parts_kept(env, setup)
+
+    def test_uv_that_fails_for_an_unknown_reason_keeps_an_environment_that_runs(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: "uv.exe venv" in command and (2, "error: something new"))
+        self.assertEqual(setup.run(), "venv:error: something new")
+        self.assert_parts_kept(env, setup)
+
+    # 部品を入れる手順の失敗
+    def test_a_refused_download_is_told_and_keeps_the_environment(self):
+        for needle in ("whl/cu128", "-r "):
+            with self.subTest(step=needle):
+                env = self.ready_env()
+                setup = self.make(lambda command: needle in command and (1, REFUSED))
+                result = setup.run()
+                self.assert_parts_kept(env, setup)
+                self.assertEqual(setup.runner.count("uv.exe venv"), 1)
+                text = gpu_setup.failure_text(result)
+                self.assertIn("No matching distribution found for msvc-runtime", text)
+                self.assertIn("別の回線", text.split("次にすること: ")[1])
+                shutil.rmtree(env)
+
+    def test_an_unknown_failure_keeps_the_environment(self):
+        for needle, key in (("whl/cu128", "torch"), ("-r ", "libs")):
+            for says in ("", "ERROR: Could not install packages due to an OSError: [Errno 22] Invalid argument"):
+                with self.subTest(step=key, says=says):
+                    env = self.ready_env()
+                    setup = self.make(lambda command: needle in command and (1, says))
+                    self.assertEqual(setup.run(), f"{key}:{says}".rstrip(":"))
+                    self.assert_parts_kept(env, setup)
+                    shutil.rmtree(env)
+
+    def test_a_failure_on_the_side_of_the_gpu_keeps_the_environment_and_goes_to_the_cpu(self):
+        for code, text in ((1, "RuntimeError: No CUDA GPUs are available"),
+                           (1, "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 MiB."),
+                           (0xC0000005, ""), (1, "AssertionError"),
+                           (1, 'OSError: [WinError 126] 指定されたモジュールが見つかりません。 Error loading "c10.dll"'),
+                           (1, "MemoryError"), (1, "ValueError: something new")):
+            with self.subTest(text=text or hex(code)):
+                env = self.ready_env()
+                setup = self.make(lambda command: "is_available" in command and (code, text))
+                self.assertEqual(setup.run(), "ok")
+                self.assertEqual(setup.mode, "cpu")
+                self.assertTrue(setup.fallback)
+                self.assert_parts_kept(env, setup)
+                self.assertFalse((env / "ready").exists())
+                shutil.rmtree(env)
+                shutil.rmtree(self.root / "cpu-1.4")
+
+    def test_missing_parts_are_the_proof_that_rebuilds_the_environment(self):
+        """pip は、入れた記録があるだけで「もう入っている」と答える。欠けが分かったときは、作り直さないと直らない。"""
+        for parts, text in ((("torch/lib/c10.dll,sha256=x,5",), 'OSError: [WinError 126] … Error loading "c10.dll"'),
+                            (("torch/version.py,sha256=x,8", "torch/gone.py,sha256=x,5"), "RuntimeError: broken"),
+                            ((), "ModuleNotFoundError: No module named 'torch._utils'"),
+                            ((), "OSError: [WinError 193] %1 は有効な Win32 アプリケーションではありません。 Error loading \"c10.dll\"")):
+            with self.subTest(text=text):
+                env = self.ready_env(parts=parts)
+                old = env / "Lib"
+                setup = self.make(lambda command: "is_available" in command and old.exists() and (1, text))
+                self.assertEqual(setup.run(), "ok")
+                self.assertEqual(setup.mode, "gpu")
+                self.assertFalse(old.exists())
+                shutil.rmtree(env)
+
+    def test_a_file_cut_short_is_a_missing_part(self):
+        env = self.ready_env()
+        setup = self.make()
+        self.assertEqual(setup.missing_part(), "")
+        (env / "Lib" / "site-packages" / "torch" / "version.py").write_bytes(b"1234")
+        self.assertEqual(setup.missing_part(), "torch/version.py")
+
+    def test_a_python_that_does_not_start_for_an_unknown_reason_keeps_the_environment(self):
+        """ほかのソフトに止められたときなど、原因の分からない失敗で消すと、直らないうえに、入れ終わった部品も失う。"""
+        for code, text in ((1, ""), (0xC0000022, ""), (0xC0000142, ""), (1, "OSError: [Errno 22] Invalid argument")):
+            with self.subTest(code=hex(code), text=text):
+                env = self.ready_env()
+                setup = self.make(lambda command: "pip --version" in command and (code, text))
+                self.assertTrue(setup.run().startswith("venv"))
+                self.assert_parts_kept(env, setup)
+                shutil.rmtree(env)
+
+    def test_a_broken_shared_python_keeps_the_environment_even_when_uv_failed_too(self):
+        env, fixed = self.ready_env(), []
+
+        def rule(command):
+            fixed.extend(["yes"] if "--reinstall" in command else [])
+            return not fixed and ("uv.exe venv" in command or "pip --version" in command) and (1, "error: something new")
+        setup = self.make(rule)
+        self.assertEqual(setup.run(), "ok")
+        self.assert_parts_kept(env, setup)
+
+    def test_pip_that_is_gone_rebuilds_the_environment(self):
+        env = self.ready_env()
+        old = env / "Lib"
+        setup = self.make(lambda command: "pip --version" in command and old.exists() and (1, "python.exe: No module named pip"))
+        self.assertEqual(setup.run(), "ok")
+        self.assertFalse(old.exists())
+        # 控えの uv のファイルも、環境といっしょに壊れていることがある
+        self.assertIn("--no-cache", [c for c in setup.runner.calls if "venv" in c][-1])
+
+    def test_a_part_broken_without_a_change_of_size_rebuilds_the_environment(self):
+        env = self.ready_env()
+        old = env / "Lib"
+        (old / "site-packages" / "torch" / "version.py").write_bytes(bytes(8))
+        setup = self.make(lambda command: "is_available" in command and old.exists() and
+                          (1, "ImportError: DLL load failed while importing _C"))
+        self.assertEqual((setup.run(), setup.mode), ("ok", "gpu"))
+        self.assertFalse(old.exists())
+
+    def test_the_reason_on_the_line_after_the_error_is_read(self):
+        env = self.ready_env()
+        old = env / "Lib"
+        text = ("RuntimeError: Failed to import diffusers.pipelines because of the following error:\n"
+                "source code string cannot contain null bytes")
+        setup = self.make(lambda command: "is_available" in command and old.exists() and (1, text))
+        self.assertEqual((setup.run(), setup.mode), ("ok", "gpu"))
+        self.assertFalse(old.exists())
+
+    def test_a_broken_copy_kept_by_pip_is_not_used_again(self):
+        text = "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE."
+        setup = self.make(lambda command: "whl/cu128" in command and "--no-cache-dir" not in command and (1, text))
+        with mock.patch.object(gpu_setup, "RETRY_WAITS", (0, 0)):
+            self.assertEqual(setup.run(), "ok")
+
+    def test_an_environment_whose_python_did_not_start_is_not_called_ready(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: (("pip --version" in command or "is_available" in command) and (1, "")) or
+                          ("--reinstall" in command and (2, "  Caused by: dns error: (os error 11001)")))
+        with mock.patch.object(gpu_setup, "RETRY_WAITS", ()):
+            self.assertEqual(setup.run(), "venv:network")
+        self.assertFalse((env / "ready").exists())
+        self.assertFalse(setup.kept)
+
+    def test_a_standard_part_gone_from_the_shared_python_keeps_the_environment(self):
+        """pip が使わない標準の部品だけが消えると、最後の確認で初めて分かる。環境を消しても、共有の Python は直らない。"""
+        env, fixed = self.ready_env(), []
+
+        def rule(command):
+            fixed.extend(["yes"] if "--reinstall" in command else [])
+            return not fixed and "is_available" in command and (1, "ModuleNotFoundError: No module named 'unittest'")
+        setup = self.make(rule)
+        self.assertEqual((setup.run(), setup.mode), ("ok", "gpu"))
+        self.assertTrue((env / "Lib" / "site-packages" / "torch" / "version.py").is_file())
+
+    def test_an_environment_that_does_not_start_is_not_called_usable_even_if_untouched(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: ("uv.exe venv" in command and (2, "  Caused by: dns error: (os error 11001)")) or
+                          ("import sys" in command and (103, "")))
+        with mock.patch.object(gpu_setup, "RETRY_WAITS", ()):
+            self.assertEqual(setup.run(), "venv:network")
+        self.assertFalse((env / "ready").exists())
+        self.assertFalse(setup.kept)
+
+    def test_a_broken_record_is_a_broken_part(self):
+        for content in (bytes(200_000), bytes(100), b"\xff\xfe\x80", b""):
+            with self.subTest(size=len(content)):
+                env = self.ready_env()
+                (env / "Lib" / "site-packages" / "torch-2.8.0.dist-info" / "RECORD").write_bytes(content)
+                self.assertEqual(self.make().missing_part(), "torch-2.8.0.dist-info/RECORD")
+                shutil.rmtree(env)
+
+    def test_a_broken_copy_kept_by_uv_does_not_stop_the_first_setup(self):
+        setup = self.make(lambda command: "uv.exe venv" in command and "--no-cache" not in command and
+                          (2, "error: Failed to install seed packages into virtual environment"))
+        self.assertEqual(setup.run(), "ok")
+
+    # 準備済みの印
+    def test_an_environment_that_was_not_touched_stays_ready(self):
+        def offline(*_args):
+            raise OSError("<urlopen error [Errno 11001] getaddrinfo failed>")
+        for rule, fetch, result in (
+                (lambda command: "curl" in command and (6, ""), offline, "python:network"),
+                (lambda command: "uv.exe venv" in command and (2, "  Caused by: dns error: (os error 11001)"),
+                 fake_fetch, "venv:network")):
+            with self.subTest(result=result):
+                env = self.ready_env()
+                setup = self.make(rule, fetch)
+                self.assertEqual(setup.run(), result)
+                self.assertTrue((env / "ready").is_file())
+                self.assertTrue(setup.kept)
+                shutil.rmtree(self.root / "uv", ignore_errors=True)
+                shutil.rmtree(env)
+
+    def test_a_cancel_before_the_environment_is_touched_keeps_it_ready(self):
+        env, holder = self.ready_env(), {}
+        setup = holder["setup"] = self.make(on_call=lambda command: holder["setup"].cancel())
+        self.assertEqual(setup.run(), "cancelled")
+        self.assertTrue((env / "ready").is_file())
+
+    def test_a_touched_environment_is_ready_again_only_when_it_still_runs(self):
+        for runs in (True, False):
+            with self.subTest(runs=runs):
+                env = self.ready_env()
+                setup = self.make(lambda command: ("-r " in command and (1, "Connection broken: ConnectionResetError(10054)"))
+                                  or ("is_available" in command and not runs and (1, "AssertionError")))
+                self.assertEqual(setup.run(), "libs:network")
+                self.assertEqual((env / "ready").is_file(), runs)
+                self.assertEqual(setup.kept, runs)
+                shutil.rmtree(env)
+
+    def test_the_gpu_environment_is_not_lost_when_nvidia_smi_fails_once(self):
+        """GPU が見つからず CPU 用を作る途中で止まったら、GPU 用がまだ動くかを確かめてから、準備済みに戻す。"""
+        for runs in (True, False):
+            with self.subTest(runs=runs):
+                env = self.ready_env()
+                setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or
+                                  ("whl/cpu" in command and (1, "Read timed out.")) or
+                                  ("is_available" in command and not runs and (1, "AssertionError")))
+                self.assertEqual(setup.run(), "torch:network")
+                self.assertEqual((env / "ready").is_file(), runs)
+                shutil.rmtree(env)
+
+    def test_the_screen_says_that_the_earlier_environment_still_works(self):
+        self.ready_env()
+        setup = self.make(lambda command: "uv.exe venv" in command and (2, "  Caused by: dns error: (os error 11001)"))
+        with mock.patch.dict(os.environ, {"MOVIEMAKER_LOG_DIR": str(self.root / "logs")}):
+            dialog = gpu_setup.GpuSetupDialog(setup=setup, autostart=False)
+            dialog.start()
+            dialog.thread.wait(10000)
+            APP.processEvents()
+        self.assertIn(gpu_setup.KEPT, dialog.message.text())
+
+    # GPU 用と CPU 用で共有する Python
+    def test_the_visual_cpp_files_return_at_once_after_the_shared_python_is_installed_again(self):
+        """PyTorch の取得で止まっても、残っている CPU 用の環境は動くままにする。"""
+        base = self.root / "python" / "cpython-3.12"
+        base.mkdir(parents=True)
+        for name in ("gpu-1.4", "cpu-1.4"):
+            env = self.ready_env(name)
+            (env / "pyvenv.cfg").write_text(f"home = {base}\n", encoding="utf-8")
+        (env / "Scripts" / "msvcp140.dll").write_bytes(b"dll")
+        (base / "msvcp140.dll").write_bytes(b"dll")
+        seen = []
+
+        def on_call(command):
+            if "--reinstall" in command:
+                (base / "msvcp140.dll").unlink()  # 本物の uv は、フォルダーごと置き換える
+                seen.append("入れ直し")
+            elif seen:
+                seen.append((base / "msvcp140.dll").is_file())
+        setup = self.make(lambda command: ("gpu-1.4" in command and "pip --version" in command and (1, "No module named pip")) or
+                          ("whl/cu128" in command and (1, "Read timed out.")), on_call=on_call)
+        self.assertEqual(setup.run(), "torch:network")
+        self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+        self.assertEqual((base / "msvcp140.dll").read_bytes(), b"dll")
+        self.assertGreater(len(seen), 1)
+        self.assertTrue(all(seen))  # 次のコマンドが始まるときには、もう戻っている
+
+    # 止まった理由
+    def test_a_warning_that_recovered_is_not_the_cause(self):
+        warning = "WARNING: Retrying (Retry(total=7)) after connection broken by 'ReadTimeoutError(\"Read timed out.\")'"
+        for lines in ((warning, "Downloading torch.whl", "ERROR: Could not install packages due to an OSError: [Errno 22] Invalid argument"),
+                      (warning, "ERROR: Could not install packages due to an OSError: [Errno 22] Invalid argument"),
+                      (warning, "Collecting a", "ERROR: Cannot install a and b because these package versions have conflicting dependencies.")):
+            self.assertIsNone(gpu_setup.find_cause(lines, 1))
+            self.assertEqual(gpu_setup.last_error(lines), lines[-1])
+
+    def test_a_refusal_and_a_dead_line_are_told_apart(self):
+        """どちらでも、pip の最後の行は同じ「No matching distribution found」になる。"""
+        refused = REFUSED.splitlines()
+        self.assertEqual(gpu_setup.find_cause(refused, 1), "source")
+        self.assertEqual(gpu_setup.find_cause([RETRYING, *refused], 1), "network")
+        self.assertEqual(gpu_setup.find_cause([RETRYING, "Collecting numpy", *refused], 1), "source")
+        self.assertEqual(gpu_setup.find_cause(["ERROR: HTTP error 403 while getting https://x/torch.whl"], 1), "source")
+        self.assertEqual(gpu_setup.find_cause(["error: Failed to download", "  Caused by: HTTP status client error (403 Forbidden)"], 2), "source")
+        self.assertEqual(gpu_setup.find_cause(["ERROR: HTTP error 503 while getting https://x/torch.whl"], 1), "network")
+
+    # GPU を使えず CPU 用に移ったとき
+    def test_the_driver_is_blamed_only_when_the_gpu_was_refused(self):
+        for text, reason, blamed in (
+                ("AssertionError", "PyTorch から使えませんでした", True),
+                ("RuntimeError: No CUDA GPUs are available", "PyTorch から使えませんでした", True),
+                ('OSError: [WinError 126] … Error loading "c10.dll"', gpu_setup.CAUSES["dll"][0], False),
+                ("OSError: [WinError 1455] ページング ファイルが小さすぎるため…", gpu_setup.CAUSES["memory"][0], False),
+                ("torch.OutOfMemoryError: CUDA out of memory.", "GPU のメモリーが足りません", False),
+                ("ValueError: something new", "ValueError: something new", False)):
+            with self.subTest(text=text):
+                setup, lines = self.make(lambda command: "is_available" in command and (1, text)), []
+                self.assertEqual(setup.run(on_line=lines.append), "ok")
+                done = gpu_setup.done_text(setup.mode, setup.fallback)
+                stopped = gpu_setup.failure_text("torch:network", setup.mode, setup.fallback)
+                self.assertIn(reason, done)
+                self.assertIn(gpu_setup.CAUSES["network"][0], stopped)
+                self.assertIn("立ち絵の待機・AI 作画・相談が使えます", done)
+                for shown in (done, stopped, "\n".join(line for line in lines if not line.startswith((">", "output")))):
+                    self.assertEqual("ドライバー" in shown, blamed and shown is not stopped, shown)
+                shutil.rmtree(self.root / "gpu-1.4")
+                shutil.rmtree(self.root / "cpu-1.4")
+
+    def test_the_long_path_advice_shows_where_the_steps_are(self):
+        action = gpu_setup.CAUSES["longpath"][1]
+        self.assertIn("https://learn.microsoft.com/ja-jp/windows/win32/fileio/maximum-file-path-limitation", action)
+        self.assertNotIn("LongPathsEnabled", action)
 
 
 class GpuSetupDialogTest(unittest.TestCase):
@@ -624,6 +1335,26 @@ class GpuSetupDialogTest(unittest.TestCase):
         log = (self.root / "logs" / "moviemaker.log").read_text(encoding="utf-8")
         self.assertIn("AI の準備: torch", log)
         self.assertIn("cu128", log)
+
+    def test_failure_offers_one_button_that_copies_the_record_without_names(self):
+        """失敗した人が、名前を消す手間なしに、記録を 1 回の操作で渡せる。"""
+        home = r"C:\Users\Hanako"
+        with mock.patch.dict(os.environ, {"USERPROFILE": home, "USERNAME": "Hanako"}):
+            dialog = self.run_dialog(FakeRunner(fail=("cu128",), says=rf"ERROR: {home}\AppData\Local\x が変です"))
+            self.assertTrue(dialog.copy_button.isVisibleTo(dialog))
+            self.assertIn("Hanako", dialog.message.text())  # 画面には、最後のエラーの行をそのまま出す
+            QTest.mouseClick(dialog.copy_button, Qt.MouseButton.LeftButton)
+        text = QApplication.clipboard().text()
+        self.assertNotIn("Hanako", text)
+        self.assertIn("が変です", text)
+        self.assertIn("MovieMaker", text)
+        self.assertIn("cu128", text)
+        self.assertIn("コピーしました", dialog.copy_button.text())
+        dialog.setup.runner = FakeRunner()
+        dialog.start()
+        dialog.thread.wait(10000)
+        APP.processEvents()
+        self.assertFalse(dialog.copy_button.isVisibleTo(dialog))
 
     def test_success_marks_all_steps(self):
         dialog = self.run_dialog(FakeRunner())
@@ -794,12 +1525,12 @@ class GpuSetupDialogTest(unittest.TestCase):
         dialog.thread.wait(10000)
         APP.processEvents()
         dialog.retry_button.setFocus()
-        calls = len(runner.calls)
         QTest.keyClick(dialog.retry_button, Qt.Key.Key_Return)
         dialog.thread.wait(10000)
         APP.processEvents()
         self.assertTrue(dialog.isVisible())
-        self.assertEqual(len(runner.calls), calls * 2)
+        self.assertEqual([c[0] for c in runner.calls].count("nvidia-smi"), 2)  # 初めの手順から、もう 1 回
+        self.assertEqual(dialog.result, "torch")
 
     def fire_pending_timers(self):
         """ここまでに予約された 0 ミリ秒のタイマーを、動かし切る（あとから予約した印が鳴るまで回す）。"""
@@ -819,7 +1550,7 @@ class GpuSetupDialogTest(unittest.TestCase):
         dialog.thread.wait(10000)
         APP.processEvents()
         self.assertEqual(dialog.result, "ok")
-        self.assertEqual(len(runner.calls), 6)
+        self.assertEqual(len(runner.calls), 5)
 
     def test_setup_does_not_start_in_a_screen_closed_before_the_start(self):
         """開いた直後に Esc・×で閉じた画面では、準備を始めない（見えない画面のまま動かさない）。"""
@@ -867,7 +1598,7 @@ class GpuSetupDialogTest(unittest.TestCase):
                 dialog.start()
                 dialog.thread.wait(10000)
                 APP.processEvents()
-                self.assertEqual(dialog.result, "error")
+                self.assertEqual(dialog.result, "error:disk")
                 self.assertIn("想定していないエラーで止まりました", dialog.message.text())
                 self.assertIn("次にすること", dialog.message.text())
                 self.assertEqual(dialog.marks[2].text(), "×")
@@ -1165,7 +1896,7 @@ class GpuSetupDialogTest(unittest.TestCase):
         runner = FakeRunner(fail=("is_available",))
         dialog = self.run_dialog(runner)
         self.assertEqual(dialog.result, "ok")
-        self.assertEqual(len(runner.calls), 6)
+        self.assertEqual(len(runner.calls), 5)
         self.assertEqual([m.text() for m in dialog.marks], ["✓"] * len(gpu_setup.STEPS))
         self.assertEqual([b.value() for b in dialog.bars], [100] * len(gpu_setup.STEPS))
         self.assertIn("CPU 版", dialog.names[3].text())
@@ -1312,7 +2043,7 @@ class DownloadTest(unittest.TestCase):
         server = self.serve(http_reply(b"P" * 70000, length=30_000_000), hold=True)
         req = self.root / "requirements-ai.txt"
         req.write_text("diffusers\n", encoding="utf-8")
-        setup = gpu_setup.GpuSetup(self.root, req, runner=FakeRunner(fail=("py -3.12",)), windows=True)
+        setup = gpu_setup.GpuSetup(self.root, req, runner=FakeRunner(), windows=True)
         self.cancel_after_the_stall(server, setup.cancel)
         lines = []
         started = time.monotonic()

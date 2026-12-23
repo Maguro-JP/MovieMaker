@@ -14,8 +14,8 @@ from pathlib import Path
 
 PROMPT = "夕焼けの砂浜を犬が走る"
 SECONDS = 2
-SETUP_LIMIT = 40 * 60   # 「AI の準備」の上限（秒）
-MOVIE_LIMIT = 40 * 60   # 初回の取得と作画の上限（秒）
+SETUP_LIMIT = 40 * 60   # 「AI の準備」とモデルの取得の上限（秒）
+MOVIE_LIMIT = 40 * 60   # 作画の上限（秒）
 SAMPLE = (64, 36)
 
 
@@ -104,6 +104,7 @@ class FullCheck:
     def ask(self):
         """「指示」タブに書いて「動画を作成」を押す。保存先を選ぶ窓だけは、決めた場所を選んだことにする。"""
         from unittest.mock import patch
+        self.window._show_editor_tab(0)  # 最初の画面では、まだ出ていない
         panel = self.window.instructions
         panel.prompt.setPlainText(PROMPT)
         panel.engine.setCurrentIndex(panel.engine.findData("turbo"))
@@ -116,26 +117,33 @@ class FullCheck:
             panel.run_button.click()
 
     def prepare(self):
-        """AI の準備がまだなら、出てきた窓で準備を始め、終わったら閉じる。"""
-        from PySide6.QtWidgets import QMessageBox
+        """要る物がまだなら、出てきた窓で「まとめて準備して作る」を押し、窓が自分で閉じて作成が続くまでを見る。"""
+        from .first_setup import FirstSetup
         if self.window._instruction_job is not None:
             return {"skipped": True}
         box = getattr(self.window, "_setup_offer", None)
-        if not isinstance(box, QMessageBox):
+        if not isinstance(box, FirstSetup):
             raise CheckFailed("作成が始まらず、AI の準備の案内も出ません")
-        self.shot(box, "2-offer")
-        box.defaultButton().click()
-        dialog = self.wait(lambda: getattr(box, "setup_dialog", None), 30, "準備の画面を開く操作")
+        self.agree(box, "2-offer", "3-setup")
+        # 準備の窓が閉じるのを待つ間に、作成まで終わっていることがある。そのときは結果が残っている
+        self.wait(lambda: self.window._instruction_job or any(self.window._instruction_result),
+                  30, "準備のあとに作成を続ける動き")
+        return {"mode": box.plan.kind}
+
+    def agree(self, box, before, after):
+        """出てきた窓の大きさを見て同意し、入れ終わって窓が自分で閉じるまでを見る。"""
+        self.shot(box, before)
+        if box.plan.shortage():
+            raise CheckFailed("空き容量が足りません: " + box.facts.warning.text())
+        box.start_button.click()
         try:
-            result = self.wait(lambda: dialog.result if not dialog.running() else None, self.setup_limit, "AI の準備")
+            self.wait(lambda: not box.running(), self.setup_limit, "AI の準備")
         finally:
-            self.shot(dialog, "3-setup")
-            (self.folder / "setup.log").write_text(dialog.output.toPlainText(), encoding="utf-8")
-        if result != "ok":
-            raise CheckFailed(f"AI の準備が「{result}」で止まりました: {dialog.message.text()}")
-        dialog.close_button.click()
-        self.wait(lambda: self.window._instruction_job, 30, "準備のあとに作成を続ける動き")
-        return {"mode": dialog.setup.mode}
+            self.shot(box, after)
+            with (self.folder / "setup.log").open("a", encoding="utf-8") as log:
+                log.write("\n".join([*box.log, ""]))
+        if box.outcome != "ok":
+            raise CheckFailed(f"AI の準備が「{box.stopped_at}」で止まりました: {box.message.text()}")
 
     def make(self):
         try:
@@ -154,7 +162,8 @@ class FullCheck:
         window.video_mode.setCurrentIndex(window.video_mode.findData("portrait"))
         window.sample_idle()
         window.chat.send()
-        job = self.wait(lambda: window._instruction_job, 30, "立ち絵の待機を始める操作")
+        # 送った時点で始まっていれば、それを見る（画面を進めると、すぐ終わる作成は見る前に終わる）
+        job = window._instruction_job or self.wait(lambda: window._instruction_job, 30, "立ち絵の待機を始める操作")
         frames = job.request.seconds * job.request.fps
         try:
             self.wait(lambda: window._instruction_job is None, self.movie_limit, "立ち絵の待機の作成")
@@ -172,10 +181,14 @@ class FullCheck:
         """チャットに書いて「相談」を押し、返事が来るまでを見る。"""
         from PySide6.QtCore import QProcess
         from .chat import _LOG_HINT
+        from .first_setup import FirstSetup
         chat, talk = self.window.chat, self.window.conversation
         self.window._show_editor_tab(2)
         chat.input.setPlainText("夕焼けの海の動画に合う字幕を 1 つ考えてください。")
         chat.ask_button.click()
+        box = getattr(chat, "_setup_offer", None)
+        if isinstance(box, FirstSetup) and box.isVisible():  # 相談のモデルは、ここで初めて要る
+            self.agree(box, "7-offer", "7-setup")
         if talk.process.state() == QProcess.ProcessState.NotRunning:
             raise CheckFailed("相談が始まりません: " + talk.entries[-1]["content"])
         try:

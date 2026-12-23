@@ -32,6 +32,14 @@ except RuntimeError:
     FFMPEG = None
 
 
+def setUpModule():
+    """取得済みのモデルの有無を、動かす PC に任せない（無い PC では、作成の代わりに取得の窓が出る）。"""
+    for name in ("model_ready", "translator_ready", "writer_ready"):
+        ready = patch(f"moviemaker.first_setup.{name}", return_value=True)
+        ready.start()
+        unittest.addModuleCleanup(ready.stop)
+
+
 def ffmpeg(*args):
     subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-y", *map(str, args)], check=True)
 
@@ -870,7 +878,7 @@ class StoryTest(unittest.TestCase):
         view = self.story_window()
         rendered = []
         with patch.object(view, "choose_path", return_value=self.folder/"短編.story.json"), \
-                patch.object(view, "start_render", lambda: rendered.append(view.snapshot())):
+                patch.object(view, "start_render", lambda **_: rendered.append(view.snapshot())):
             self.plan(view, BRIEF, WRITERS["舞台や人物を書かない出力"], auto=True)
         self.assertEqual(len(rendered), 1)
         for shared in self.shared_words(rendered[0]):

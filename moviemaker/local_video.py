@@ -204,6 +204,26 @@ def identify(folder):
     return engine
 
 
+def use_fetched(config, env, cache):
+    """読み込み元の決まっていない作り方（短編、動画編集）に、アプリで取得した公式モデルを使わせる。
+
+    渡さないと、同意をもらって取得した物があるのに、作業の処理が同じ物をもう一度取りに行く。
+    """
+    from importlib import import_module
+    engine = config.get("engine")
+    engine = "vace" if engine == "vace_cpu" else engine
+    name = {"wan": "wan21", "wan22": "wan22", "vace": "vace"}.get(engine)
+    if name is None or config.get("model_path") or env.get(ENV_KEYS[engine]):
+        return
+    store = import_module(f"{__package__}.{name}_model_store")
+    try:
+        root = store.snapshot_root(cache)
+        store.require_complete(root)
+    except (OSError, RuntimeError):
+        return
+    env[ENV_KEYS[engine]] = str(root)
+
+
 def configure(config, env):
     path = config.get("model_path")
     profile = config.get("model_profile")
