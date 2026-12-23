@@ -18,6 +18,7 @@ from .cutting import JOINS, SIZES, Movie
 from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
+from .reference_picture import load as load_reference
 from .video_model_store import format_size
 from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
                     duration,
@@ -468,7 +469,7 @@ class StoryView(QDialog):
         from hashlib import sha256
         from PySide6.QtCore import QPointF
         from .save_location import selected_mp4
-        from PySide6.QtGui import QImageReader, QPainter, QPen
+        from PySide6.QtGui import QPainter, QPen
         # 目の位置だけを決める呼び方では何も作らない。準備は、作成を始める側が確かめる
         if not plan_only and self.setup_offered(lambda: self.portrait(previous), from_chat=from_chat):
             return
@@ -482,11 +483,10 @@ class StoryView(QDialog):
         except OSError:
             self.status.setText("資料絵を開けません。")
             return
-        reader = QImageReader(reference)
-        reader.setAutoTransform(True)
-        src = QPixmap.fromImage(reader.read())
-        if src.isNull():
-            self.status.setText("資料絵を読み込めません。")
+        try:
+            src = QPixmap.fromImage(load_reference(reference, "資料絵を読み込めません。"))
+        except ValueError as error:
+            self.status.setText(str(error))
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("表情・待機  ｜  THA3")
@@ -714,19 +714,20 @@ class StoryView(QDialog):
     def omni_take(self):
         import os
         from PySide6.QtCore import QBuffer, QIODevice
-        from PySide6.QtGui import QImageReader
         from .omni import render
         from .save_location import selected_mp4
         if not self.reference:
             self.choose_reference()
         if not self.reference:
             return
-        reader = QImageReader(self.reference)
-        reader.setAutoTransform(True)
-        image = QPixmap.fromImage(reader.read())
+        try:
+            image = QPixmap.fromImage(load_reference(self.reference, "資料絵を読み込めません。"))
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
         buf = QBuffer()
         buf.open(QIODevice.WriteOnly)
-        if image.isNull() or not image.save(buf,"PNG"):
+        if not image.save(buf,"PNG"):
             self.status.setText("資料絵を読み込めません。")
             return
         png = bytes(buf.data())
@@ -1037,7 +1038,6 @@ class StoryView(QDialog):
         from .wan_idle import IDLE
         from .story import wan_idle_take
         from .save_location import selected_mp4
-        from PySide6.QtGui import QImageReader
         if self.setup_offered(self.wan_idle, "wan22", japanese=True, gpu="「1 カットだけ作る」の「表情・待機」は、この PC でも使えます。"):
             return
         if not self.reference:
@@ -1045,11 +1045,10 @@ class StoryView(QDialog):
         if not self.reference:
             return
         ref = self.reference
-        reader = QImageReader(ref)
-        reader.setAutoTransform(True)
-        pix = QPixmap.fromImage(reader.read())
-        if pix.isNull():
-            self.status.setText("資料絵を読み込めません。")
+        try:
+            pix = QPixmap.fromImage(load_reference(ref, "資料絵を読み込めません。"))
+        except ValueError as error:
+            self.status.setText(str(error))
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("全身の待機モーション  ｜  Wan 2.2 TI2V 5B")

@@ -107,13 +107,14 @@ def shrink_notice(req):
     """LTX-Video の上限に合わせて資料絵を縮める依頼なら、利用者に知らせる 1 行を返す。"""
     if req.engine != "ltx":
         return ""
-    from PySide6.QtGui import QImageReader
     from .ltx_input import oversize, shrunk_size
-    reader = QImageReader(str(req.reference))
-    reader.setAutoTransform(True)
-    image = reader.read()
+    from .reference_picture import load
+    try:
+        image = load(req.reference)
+    except ValueError:
+        return ""
     width, height = image.width(), image.height()
-    if image.isNull() or not oversize(width, height):
+    if not oversize(width, height):
         return ""
     w, h = shrunk_size(width, height, req.size)
     return f"資料絵（{width}×{height}）は LTX-Video の上限を超えるため、縦横比を保って {w}×{h} に縮小して使います。"
@@ -130,12 +131,8 @@ def video_size(reference, engine):
     寸法の決まりは生成モデルごとに違う。あるモデルで選んだ寸法は、ほかのモデルでは作れないことがあるので、
     モデルを替えたら持ち越さずに選び直す。
     """
-    from PySide6.QtGui import QImageReader
-    reader = QImageReader(str(reference))
-    reader.setAutoTransform(True)
-    image = reader.read()
-    if image.isNull():
-        raise ValueError("資料絵を読めません。")
+    from .reference_picture import load
+    image = load(reference)
     if engine == "ltx":
         from .ltx_input import reference_size
         return reference_size(image.width(), image.height())

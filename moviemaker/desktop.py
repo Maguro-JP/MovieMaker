@@ -33,6 +33,7 @@ from .playback import Playback
 from .pngcodec import read_png, write_png
 from .project import REQUEST_PATHS, Project, Segment, load_project
 from .provider import load_original_frames
+from .reference_picture import load as load_reference
 from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, remember_video,
                             save_suggestion, selected_mp4, video_folder)
 
@@ -2615,11 +2616,10 @@ class Editor(QMainWindow):
         picture = None
         reference = entry.get("reference")
         if isinstance(reference, str) and reference and Path(reference).is_file():
-            reader = QImageReader(reference)
-            reader.setAutoTransform(True)
-            image = reader.read()
-            if not image.isNull():
-                picture = QPixmap.fromImage(image)
+            try:
+                picture = QPixmap.fromImage(load_reference(reference))
+            except ValueError:
+                pass  # 見比べる絵が無くても、動画は再生できる
         dialog = self._preview_dialog = Playback(path, self, temporary=temporary, reference=picture,
                                                   in_history=bool(entry))
         if isinstance(entry.get("warning"), str) and entry["warning"]:

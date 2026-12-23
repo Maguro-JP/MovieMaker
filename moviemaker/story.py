@@ -739,12 +739,11 @@ def generate_drawings(reference, prompt, provider, canvas, seed, folder, check, 
 
 def portrait_take(reference, eyes, direction, smile, seconds, output, check, progress, hd=False, acting=None, publish=publish_new_file):
     if acting and acting.get("full"):
-        from PySide6.QtGui import QImageReader
-        reader = QImageReader(str(reference))
-        reader.setAutoTransform(True)
-        size = reader.read().size()
-        if not size.isValid() or hd:
-            raise ValueError("元の構図を使うには有効な画像を選び超解像をオフにしてください。")
+        from .reference_picture import load
+        advice = "元の構図を使うには有効な画像を選び超解像をオフにしてください。"
+        if hd:
+            raise ValueError(advice)
+        size = load(reference, advice).size()
         dimensions = tuple(max(2,2*round(x*768/max(size.width(),size.height())/2))
                            for x in (size.width(),size.height()))
     else:
