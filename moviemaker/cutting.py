@@ -381,8 +381,7 @@ def join_parts(movie, root, progress, cancelled, preview):
     for i, clip in enumerate(movie.clips):
         inputs += ["-threads", "1", "-i", str(root/f"part{i}.mkv")]
         samples_count = round(lengths[i]*48000/fps)
-        graph += [f"[{i}:v]setpts=PTS-STARTPTS,format=yuv444p,fps={fps}[v{i}]",
-                  f"[{i}:a]aformat=channel_layouts=stereo,apad,atrim=end_sample={samples_count},asetpts=PTS-STARTPTS[a{i}]"]
+        graph += [f"[{i}:a]aformat=channel_layouts=stereo,apad,atrim=end_sample={samples_count},asetpts=PTS-STARTPTS[a{i}]"]
         if not i:
             continue
         limit = min(lengths[i-1]//3, lengths[i]//3)
@@ -397,24 +396,44 @@ def join_parts(movie, root, progress, cancelled, preview):
     if not any(overlaps):
         return None
     total = lengths[0]
-    v, a = "v0", "a0"
+    a = "a0"
     for i, n in enumerate(overlaps[1:], 1):
-        if n:
-            graph += [f"[{v}][v{i}]xfade=transition=fade:duration={n/fps}:offset={(total-n)/fps}[x{i}]",
-                      f"[{a}][a{i}]acrossfade=ns={round(n*48000/fps)}[m{i}]"]
-        else:
-            graph += [f"[{v}][v{i}]concat=n=2:v=1:a=0,fps={fps}[x{i}]",
-                      f"[{a}][a{i}]concat=n=2:v=0:a=1[m{i}]"]
-        v, a = f"x{i}", f"m{i}"
+        graph.append(f"[{a}][a{i}]" + (f"acrossfade=ns={round(n*48000/fps)}" if n else "concat=n=2:v=0:a=1") + f"[m{i}]")
+        a = f"m{i}"
         total += lengths[i]-n
-    progress(f"映像・音声のつなぎを調整中  {total/fps:.2f} 秒")
+    label = f"映像・音声のつなぎを調整中  {total/fps:.2f} 秒"
+    progress(label)
+    sound = root / "joined.wav"
+    run_ffmpeg(inputs + ["-filter_complex_threads","1","-filter_complex",";".join(graph), "-map", f"[{a}]",
+                         "-t", str(total/fps), "-c:a","pcm_s16le", "-rf64","auto", str(sound)], cancelled)
+    # 映像は、重なる所と、その間を 1 つずつ作ってからつなぐ。全部のクリップを 1 回で重ねると、
+    # 順番を待つコマがメモリーに溜まり、30 本ほどで足りなくなる。
+    pieces = []
+    def piece(parts, count):
+        """parts は（クリップの番号, 始めのコマ）。2 つなら重ねて、count コマの映像を作る。"""
+        args, chain = [], []
+        for k, (i, first) in enumerate(parts):
+            # コマの時刻は 1 ミリ秒に丸められているので、半コマ手前から読む
+            args += ["-threads","1", *(["-ss", str((first-.5)/fps)] if first else []), "-i", str(root/f"part{i}.mkv")]
+            chain.append(f"[{k}:v]setpts=PTS-STARTPTS,format=yuv444p,fps={fps},trim=end_frame={count}[p{k}]")
+        mixed = "[p0]" if len(parts) == 1 else f"[p0][p1]xfade=transition=fade:duration={count/fps}:offset=0,"
+        # つないだあとも、各クリップと同じ BT.709 の色空間の情報を付ける。
+        chain.append(f"{mixed}{BT709_FILTER}[out]")
+        name = f"piece{len(pieces)}.mkv"
+        run_ffmpeg(args + ["-filter_complex_threads","1","-filter_complex",";".join(chain), "-map","[out]",
+                           "-frames:v", str(count), "-c:v","libx264","-pix_fmt","yuv420p",*BT709_TAGS,"-preset","veryfast",
+                           "-crf","23" if preview else "17", str(root/name)], cancelled)
+        pieces.append(f"file {name}\nduration {count/fps:.6f}")
+    for i, n in enumerate(overlaps):
+        progress(f"{label}  （{i+1} / {len(lengths)}）")
+        if n:
+            piece([(i-1, lengths[i-1]-n), (i, 0)], n)
+        after = overlaps[i+1] if i+1 < len(overlaps) else 0
+        piece([(i, n)], lengths[i]-n-after)
+    listing = root / "pieces.txt"
+    listing.write_text("\n".join(pieces), encoding="ascii")
     joined = root / "joined.mkv"
-    # つないだあとも、各クリップと同じ BT.709 の色空間の情報を付ける。
-    graph.append(f"[{v}]{BT709_FILTER}[out]")
-    run_ffmpeg(inputs + ["-filter_complex_threads","1","-filter_complex",";".join(graph),
-               "-map", "[out]", "-map", f"[{a}]", "-t", str(total/fps),
-               "-c:v","libx264","-pix_fmt","yuv420p",*BT709_TAGS,"-preset","veryfast",
-               "-crf","23" if preview else "17","-c:a","pcm_s16le",str(joined)], cancelled)
+    run_ffmpeg(["-f","concat","-i",str(listing), "-i",str(sound), "-map","0:v","-map","1:a","-c","copy", str(joined)], cancelled)
     return joined
 
 

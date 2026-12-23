@@ -173,6 +173,27 @@ class CuttingTest(unittest.TestCase):
         warning.assert_not_called()
         self.assertEqual([c.path for c in d.movie.clips], names)  # 選んだ順に並べる
 
+    def test_many_crossfades_never_wait_in_memory_together(self):
+        # 全部のクリップを 1 回で重ねると、順番を待つコマがメモリーに溜まり、30 本ほどで書き出しが失敗する。
+        from moviemaker import cutting
+        colors = ("black", "white", "black", "white", "black")
+        clips = tuple(replace(self.make(f"{i}.mp4", "-f", "lavfi", "-i", f"color={c}:s=64x36:r=30:d=1", "-f", "lavfi", "-i", "sine=1000:d=1",
+                                        "-c:v", "libx264", "-c:a", "aac"),
+                              join="カット" if i in (0, 3) else "クロスフェード", overlap_ms=200) for i, c in enumerate(colors))
+        real, inputs = cutting.run_ffmpeg, []
+        def watched(args, cancelled):
+            if "libx264" in args:
+                inputs.append(args.count("-i"))
+            return real(args, cancelled)
+        with patch.object(cutting, "run_ffmpeg", watched):
+            frames, heard = self.seconds_of(Movie(clips, fps=29.97))
+        self.assertLessEqual(max(inputs), 2)
+        self.assertEqual(len(frames), 5 * 30 - 3 * 6)
+        self.assertLess(heard, .1)
+        # 重なる所だけが中間の明るさで、その並びは黒、白、黒、（切り替え）白、黒になる
+        shades = "".join("黒" if v < 30 else "白" if v > 225 else "間" for v in frames)
+        self.assertRegex(shades, "^黒{24,26}間{4,6}白{18,22}間{4,6}黒{24,26}白{24,26}間{4,6}黒{24,26}$")
+
     def test_split_paste_undo_and_resume(self):
         d = Studio(QSettings(str(self.root / "test.ini"), QSettings.Format.IniFormat), None)
         self.addCleanup(d.deleteLater)
