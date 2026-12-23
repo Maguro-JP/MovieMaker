@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import os
+import ssl
 import time
 
 REPO = "square-zero-labs/rife-onnx"
@@ -11,7 +12,7 @@ SIZE = 19_553_943
 FILE = "rife422lite_fp32.onnx"
 # 配布元に届くかを確かめる時間の上限（秒）。届かない PC で、作画の前に長く待たせないための値。
 PROBE_SECONDS = 5
-# 配布元が一時的な不調（500 番台）を返したときに、問い合わせ直すまで待つ時間（秒）。
+# 配布元が一時的な不調（500 番台）を返したときと、接続を途中で切られたときに、問い合わせ直すまで待つ時間（秒）。
 RETRY_PAUSE = 1
 
 
@@ -24,12 +25,26 @@ def download_seconds():
         return 10
 
 
+def was_cut(exc):
+    """つながったあとで接続を切られた失敗か。取得の部品は切断を別の例外で包むので、原因の連鎖をたどる。
+
+    断られた・名前を引けない・返事が無い失敗は含めない。届かない PC で問い合わせ直しても、待つ時間が延びるだけのため。
+    """
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError)):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def reach_source(seconds=PROBE_SECONDS):
     """配布元に届くかを、時間を区切って確かめる。届かなければ ConnectionError を出す。
 
     取得の部品は、届かない配布元に 20 秒あまり問い合わせを繰り返す。先に届くことを確かめておけば、
     届かない PC では短く切り上げられ、遅いが届く回線での取得は途中で打ち切らずに済む。
-    問い合わせは 1 回。配布元の一時的な不調（500 番台）のときだけ、少し待ってもう 1 回問い合わせる。
+    問い合わせは 1 回。配布元の一時的な不調（500 番台）と、接続を途中で切られたときだけ、少し待ってもう 1 回問い合わせる。
     """
     try:
         from huggingface_hub import get_session, hf_hub_url
@@ -50,7 +65,7 @@ def reach_source(seconds=PROBE_SECONDS):
         asker.join(seconds)
         result = answer[0] if answer else None
         busy = isinstance(result, int) and result >= 500
-        if last or not busy:
+        if last or not (busy or isinstance(result, Exception) and was_cut(result)):
             break
         time.sleep(RETRY_PAUSE)
     if result is None or isinstance(result, OSError) or busy:
