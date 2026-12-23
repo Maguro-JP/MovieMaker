@@ -1626,6 +1626,7 @@ class Editor(QMainWindow):
             from .chat import story_command
             dialog = StoryView(self)
             dialog.set_reference(self.last_illustration)
+            dialog.only_idle = True  # 短編の欄とチャットの窓を重ねずに、1 つの窓で進める
             before = dialog.last_idle = Path(self.last_video)
             try:
                 self.conversation.post(story_command(dialog,raw))
@@ -1642,6 +1643,7 @@ class Editor(QMainWindow):
                 if dialog.last_idle and dialog.last_idle != before:
                     self.last_video = str(dialog.last_idle)
                     self._dirty()
+                    self.statusBar().showMessage(f"待機の動画を保存しました: {self.last_video}")
             finally:
                 dialog.deleteLater()
             return ""
@@ -1759,6 +1761,7 @@ class Editor(QMainWindow):
     def open_idle(self, request=None, reference=""):
         from .story_view import StoryView
         dialog = StoryView(self)
+        dialog.only_idle = True
         if reference:
             dialog.set_reference(reference)
         if isinstance(request,str):
@@ -1770,6 +1773,13 @@ class Editor(QMainWindow):
             self.last_illustration = dialog.reference
             self._dirty()
             self.chat.refresh()
+            if self.video_backend()[0] == "portrait" or self._chosen_model() < 0 and self.video_mode.currentData() == self._default_model:
+                # ほかの生成モデルを自分で選んでいる人には、この文が新しい動画の依頼になるので、勧めない
+                self.conversation.post("動きを直すときは「もっと左を見て」のように送信してください。")
+            self._show_editor_tab(2)  # 窓が閉じたあとに、保存先と直し方が見えるようにする
+            self.statusBar().showMessage(f"待機の動画を保存しました: {self.last_video}")
+        else:
+            self.statusBar().showMessage("待機の動画は作っていません。")
         dialog.deleteLater()
 
     def open_story(self):

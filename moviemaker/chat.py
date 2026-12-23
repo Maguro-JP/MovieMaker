@@ -551,14 +551,19 @@ def story_command(s, raw):
     if t in ("試写","再生") and getattr(s,"last_idle",None):
         s.play_video(s.last_idle)
         return "待機候補を再生しました。"
-    if t.startswith(("待機","表情")) and not getattr(s,"last_idle",None):
+    if (t.startswith(("待機","表情")) or s.only_idle) and not getattr(s,"last_idle",None):
         s.brief.setPlainText(raw)
         s.portrait(from_chat=True)
         return s.status.text()
     if getattr(s,"last_idle",None) and not re.search("場面|字幕|台詞|カット",t):
         path = Path(s.last_idle)
         ref = s.reference
-        plan = MotionPlan.load(path.with_suffix(".motion.json"),sha256(Path(ref).read_bytes()).hexdigest())
+        try:
+            digest = sha256(Path(ref).read_bytes()).hexdigest()
+        except OSError:
+            raise ValueError(f"この動画の資料絵を開けないため、別案を作れません: {ref}\n"
+                             "「資料絵を選ぶ」で元の絵を選び直してから、もう一度送信してください。") from None
+        plan = MotionPlan.load(path.with_suffix(".motion.json"),digest)
         if t in ("設定","今の設定"):
             return describe(plan)
         plan = acting(plan,t)
@@ -568,6 +573,7 @@ def story_command(s, raw):
                 break
         label = describe(plan)
         def make():
+            s.again = "同じ文をもう一度送ると、作り直せます。前の動画は、そのまま残っています。"
             s.run(lambda job:plan.render(ref,output,job.check,job.message.emit),
                   lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref)))
             return "別案を生成中  "+label
