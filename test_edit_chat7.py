@@ -737,6 +737,80 @@ class HalfAgainTests(ChatCase):
                 self.assertNotIn(UNDONE,reply)
                 self.assertEqual(len(self.studio.undo_stack),1)
 
+    def assert_middle_chosen(self, cases):
+        """2 番を選んで送り、書いた番号の値だけが変わることを見る。"""
+        for text,expected in cases:
+            with self.subTest(text):
+                before = self.choose_middle()
+                reply = self.send(text)
+                self.assertEqual(self.studio.movie.clips,tuple(replace(c,**expected.get(i,{})) for i,c in enumerate(before)))
+                self.assertNotIn(UNDONE,reply)
+
+    def test_first_and_last_clip_words_that_are_not_the_target_leave_the_chosen_clip_as_the_target(self):
+        """そのままの句、理由の句、「この動画の」の中の場面にある名前は、変えるクリップの名指しではない。"""
+        bright,dark,mute = dict(brightness=25),dict(brightness=15),dict(volume=0)
+        self.assert_middle_chosen(
+            [(text,{1:bright}) for text in (
+                "最初の動画はそのままで明るくして","最初の動画はそのままでこの動画を明るくして","最初と最後の動画はそのままで明るくして",
+                "この動画を明るくして、最初の動画はそのまま","今の動画の最初のシーンを明るく","最初の動画が明るいのでこの動画も明るくして",
+                "最初の動画はいいけどこれは暗いから明るくして","最初の動画が明るいので明るくして","最初の動画は明るい。この動画も明るくして",
+                "最初の動画を明るくしてみたけど、この動画も明るくして","最初の動画はいいから2番を明るく","この動画は、最後のシーンを明るくして",
+                "最初の動画を参考に明るくして","最初の動画を見ながら明るくして","最後の動画をお手本に明るくして",
+                "この動画の最初のシーンを明るくして最後のシーンを暗くして",
+                "この動画が暗いので最初のシーンを明るくして","2番が暗いので最初のシーンを明るくして","最初の動画はいじらずに明るくして",
+                "最初の動画はなしで明るくして","最初の動画を使って明るくして","最後の動画まで明るくして")]
+            +[(text,{1:dark}) for text in (
+                "この動画の最後のシーンを暗くして","選んでいるクリップの最後のシーンを暗く","この動画の最初と最後のシーンを暗く",
+                "2番の最後のシーンを暗くして")]
+            +[("このクリップの最後のシーンの音を消して",{1:mute}),("1番の最後のシーンを暗く",{0:dark}),
+              ("2番の最後の場面に字幕「おわり」",{1:dict(caption="おわり")}),
+              ("この動画の最初のシーンに字幕「はじまり」を入れて",{1:dict(caption="はじまり")}),
+              ("この動画と最初の動画のつなぎをクロスフェードに",{1:dict(join="クロスフェード")}),
+              ("最初の動画をモノクロにしたので、これもモノクロに",{1:dict(effect="モノクロ")})])
+        self.start(START,replace(START,path="b.mp4"),row=1)
+        self.send("最初の動画はそのままで明るくして")
+        self.assertEqual([c.brightness for c in self.studio.movie.clips],[START.brightness,25])
+        before = self.choose_middle()
+        self.send("最初の動画は音が大きいので、この動画の音を小さくして")
+        self.assertEqual((self.studio.movie.clips[0],self.studio.movie.clips[2]),(before[0],before[2]))
+        self.assertLess(self.studio.movie.clips[1].volume,before[1].volume)
+
+    def test_this_clip_and_the_last_clip_get_their_own_requests(self):
+        bright,dark = dict(brightness=25),dict(brightness=15)
+        self.assert_middle_chosen((
+            ("この動画を明るくして最後の動画は暗く",{1:bright,2:dark}),("今のクリップを暗くして、最初の動画を明るく",{1:dark,0:bright}),
+            ("この動画の音を消して最後の動画を暗く",{1:dict(volume=0),2:dark}),("最後の動画を暗くして、これは明るく",{2:dark,1:bright}),
+            ("この動画と最後の動画を明るく",{1:bright,2:bright}),("最後の動画を明るくして、この動画はそのまま",{2:bright}),
+            ("最初の動画は明るいので、最後の動画を暗く",{2:dark}),
+            ("最初の動画は暗いから明るくして、最後の動画は明るいから暗くして",{0:bright,2:dark}),
+            ("最初の動画の音が大きいので小さくして、最後の動画を明るくして",{0:dict(volume=70),2:bright}),
+            ("最初の動画が暗いので明るくして、2番の音も消して",{0:bright,1:dict(volume=0)}),("最初、最後の動画を明るくして",{0:bright,2:bright})))
+        self.start(*(replace(START,path=name) for name in ("a.mp4","b.mp4","c.mp4")),row=1)
+        self.studio.commit(replace(self.studio.movie,music="song.wav"),1)
+        self.send("BGMを消して最後の動画を明るく")
+        self.assertEqual((self.studio.movie.music,[c.brightness for c in self.studio.movie.clips]),("",[20,20,25]))
+
+    def test_two_targets_that_cannot_be_told_apart_change_nothing(self):
+        for text in ("明るくして、最後の動画は暗く","全部の音を消して、最後の動画を暗く","この動画を明るくして最後のシーンは暗く",
+                     "最初の動画を明るくして、ほかの動画は暗く","明るくして、最後の動画も","この動画を明るくして最後の動画の1秒から2秒を暗く",
+                     "この動画を明るくしつつ最後の動画は暗く","最初の動画を明るくしながら最後の動画を暗く",
+                     "この動画の最初のシーンを明るくして、最後の動画を暗くして","この動画を明るくして、最後の動画も同じようにして","この動画は暗いので最初の動画も明るくして"):
+            with self.subTest(text):
+                self.choose_middle()
+                self.assertIn("番号で 1 つずつ",self.error(text))
+
+    def test_unread_request_of_a_named_clip_is_told(self):
+        self.choose_middle()
+        self.assertIn("1番への指示を読み取れなかった",self.error("最初の動画をいい感じにして最後の動画を明るく"))
+
+    def test_first_and_last_clip_words_are_read_without_a_particle(self):
+        bright = dict(brightness=25)
+        self.assert_middle_chosen((
+            ("最初の動画、明るくして",{0:bright}),("最初の動画明るくして",{0:bright}),("最後の動画、もう少し明るくして",{2:dict(brightness=25)}),
+            ("最初の動画、音を消して、明るくして",{0:dict(volume=0,brightness=25)}),("最初の動画に、字幕「あ」を入れて",{0:dict(caption="あ")}),
+            ("最初の動画が暗い。明るくして",{0:bright}),("明るくして、最後の動画を",{2:bright}),
+            ("最初の動画、いいね。この動画を明るくして",{1:bright})))
+
     def test_last_clip_is_cut_by_its_name_but_a_scene_is_not(self):
         before = self.choose_middle()
         self.send("最後のクリップをカット")
