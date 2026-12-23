@@ -361,6 +361,12 @@ def studio_command(s, raw):
                       for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',closed_quotes(raw))))
     if t in ("もっと","もう少し","もう一度","もうちょっと") and getattr(s,"last_adjustment",None):
         command = s.last_adjustment
+    from .chat_commands import asks_shrink, lacks_words, says_dark, short_request, shrink, NO_WORDS_NOTICE
+    if lacks_words(command):
+        raise ValueError(NO_WORDS_NOTICE)
+    # 様子だけを伝えた文（顔が暗い）には、何をしたかを返事の初めに書く。
+    done = "明るくしました。\n" if says_dark(command) else ""
+    command = short_request(command)
     # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
     from .chat_commands import halves_apart, halves_notice, Halves
     halves = Halves()
@@ -382,7 +388,8 @@ def studio_command(s, raw):
         if re.search(r"([暗明]る?くて(?!も?(?:いい|良い)(?!感じ|雰囲気|ところ|所)|[^、。,]{0,10}(?:感じ|雰囲気)に(?!な))|見えない|見づらい|すぎる|どうすれば|どうしたら|できますか|[?？]$)",
                      re.sub('「[^」]*」|"[^"]*"',"",command)):
             raise ValueError("変更できませんでした。")
-        movie,row = edit_movie(s.movie,s.timeline.currentColumn(),command,halves)
+        movie,row = (shrink(s.movie,s.timeline.currentColumn(),command)
+                     or edit_movie(s.movie,s.timeline.currentColumn(),command,halves))
     except ValueError as exc:
         if negated and str(exc).startswith("変更できませんでした"):
             # 残りが読めない文は、相談に回さず、打ち消しだけの文と同じに断る。
@@ -401,7 +408,7 @@ def studio_command(s, raw):
         s.last_adjustment = None
     # 掛けられなかった頼みは、掛けた分の返事のあとに必ず書く。黙っていると、全部できたように見える。
     from .chat_leftover import leftover_note
-    note = leftover_note(command)
+    note = "" if asks_shrink(command) else leftover_note(command)  # 縮める頼みは、文の全体を読んでいる
     if movie==s.movie:
         s.timeline.setCurrentCell(0,row)
         return "同じ設定です。"+note
@@ -442,7 +449,7 @@ def studio_command(s, raw):
         changed += difference(i,a,b)
     if not changed:  # つなぎ目の扱いだけが変わった
         changed = ["フェードは、分ける前の始めと終わりにだけ掛かります。"]
-    return "\n".join(changed)+note
+    return done+"\n".join(changed)+note
 
 
 def story_command(s, raw):

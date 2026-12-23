@@ -1571,6 +1571,14 @@ class StoryView(QDialog):
         if row == -1 or not self.sources:
             self.status.setText("先に場面を追加してください。")
             return
+        try:
+            # 作れない場面は、準備や大きな取得に同意してもらう前に断る。
+            story = self.snapshot()
+            story.validate()
+            story.check_lengths(row, self.path.parent if self.path else None)
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
         visuals = self.render_needs_visuals(row)
         gpu = OTHER_ENGINE if visuals and self.needs_gpu() else ""
         if self.render_needs_ai(row) and self.setup_offered(lambda: self.start_render(single), gpu=gpu):

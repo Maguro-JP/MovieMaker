@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from unittest.mock import patch
 sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings, QTimer
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QFileDialog, QLabel, QMessageBox, QPlainTextEdit, QPushButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QMessageBox, QPlainTextEdit, QPushButton
 
 APP = QApplication.instance() or QApplication(["mm"])
 
@@ -91,6 +92,32 @@ class StoryDownloadTest(Case):
                 self.run_job.assert_called_once()
                 self.run_job.reset_mock()
                 self.where.reset_mock()
+
+    def test_scenes_that_cannot_be_made_are_refused_before_asking(self):
+        """空の指示と長すぎる場面は、取得や準備をさせる前に断る。"""
+        for shots, words in (([Shot("港を船が進む", seconds=4), Shot("  ", seconds=4)], "場面 2"),
+                             ([Shot("港を船が進む", seconds=4), Shot("船が港に着く", seconds=8)], "場面 2 が長すぎます")):
+            for needs in (False, True):
+                with self.subTest(words, needs=needs), patch.object(getting_started, "offer_setup") as offer:
+                    self.needs.return_value = needs
+                    self.view.set_rows(shots, refresh=False)
+                    self.view.table.setCurrentCell(1, 1)
+                    self.view._setup_offer = None
+                    for single in (False, True):
+                        self.view.status.setText("")
+                        self.view.start_render(single)
+                        self.assertIn(words, self.view.status.text())
+                    self.assertIsNone(self.view._setup_offer)
+                    offer.assert_not_called()
+                    self.run_job.assert_not_called()
+                    self.where.assert_not_called()
+
+    def test_a_long_scene_does_not_stop_another_scene(self):
+        self.view.set_rows([Shot("港を船が進む", seconds=4), Shot("船が港に着く", seconds=8)], refresh=False)
+        self.view.table.setCurrentCell(0, 1)
+        box, _ = self.ask(lambda: self.view.start_render(True))
+        press(box, "取得して作成する")
+        self.run_job.assert_called_once()
 
     def test_agreement_before_the_script_is_not_asked_again(self):
         box, _ = self.ask(lambda: self.view.plan(True))
@@ -288,6 +315,88 @@ class MotionSetupTest(Case):
             self.assertFalse(dialog.isVisible())
         self.motion(act)
         self.jobs.assert_called_once()
+
+    def moving(self, same):
+        """前後の動画の端のコマを決める。same は、同じ動きが重なるか。"""
+        import moviemaker.cutting as cutting
+        frames = [bytes([i * 4]) * 1536 for i in range(20)]
+        shown = iter((frames, frames if same else [bytes([255 - i * 4]) * 1536 for i in range(20)]) * 5)
+
+        def write(args, cancelled):
+            Path(args[-1]).write_bytes(b"".join(next(shown)))
+        return patch.object(cutting, "run_ffmpeg", side_effect=write)
+
+    def test_the_same_motion_is_joined_without_ai_or_gpu(self):
+        for kind, needs, no_gpu in (("", True, True), ("cpu", False, True), ("", True, False)):
+            with self.subTest(kind, needs=needs, no_gpu=no_gpu), self.moving(True), \
+                    patch.object(getting_started, "offer_setup") as offer:
+                self.state.return_value = (kind, "")
+                self.needs.return_value, self.no_gpu.return_value = needs, no_gpu
+                before = self.studio.movie
+
+                def act(dialog):
+                    self.generate(dialog)
+                    self.assertFalse(dialog.isVisible())
+                self.motion(act, True)
+                offer.assert_not_called()
+                self.where.assert_not_called()  # 新しい動画は作らない
+                self.jobs.assert_not_called()
+                self.assertEqual([clip.join for clip in self.studio.movie.clips], ["カット", "動作を合わせる"])
+                self.assertIn("重複動作を検出", self.studio.status.text())
+                self.studio.commit(before, 0)
+
+    def test_setup_is_told_only_after_no_same_motion_is_found(self):
+        self.needs.return_value = True
+        with self.moving(False) as ffmpeg, patch.object(getting_started, "offer_setup") as offer:
+            def act(dialog):
+                self.generate(dialog)
+                self.assertTrue(dialog.isVisible())
+                self.assertEqual(dialog.findChildren(QPlainTextEdit)[0].toPlainText(), "ゆっくり振り向く")
+                self.assertTrue(dialog.findChildren(QPlainTextEdit)[0].isEnabled())
+                offer.assert_called_once()
+                offer.call_args.args[2](getting_started.SETUP_LATER)
+                self.assertIn("AI の準備がまだのため", self.told(dialog))
+                self.generate(dialog)
+                self.assertEqual(offer.call_count, 2)
+                self.assertEqual(ffmpeg.call_count, 2)  # 確かめるのは、前後の 1 回ずつだけ
+                self.needs.return_value = False
+                offer.call_args.args[1]()
+                self.assertFalse(dialog.isVisible())
+            self.motion(act, True)
+        self.jobs.assert_called_once()
+
+    def test_same_motion_is_not_checked_when_the_box_is_off(self):
+        self.needs.return_value = True
+        with self.moving(True) as ffmpeg, patch.object(getting_started, "offer_setup") as offer:
+            def act(dialog):
+                dialog.findChildren(QCheckBox)[0].setChecked(False)
+                self.generate(dialog)
+                offer.assert_called_once()
+            self.motion(act, True)
+        ffmpeg.assert_not_called()
+
+    def test_closing_the_window_stops_the_check(self):
+        self.needs.return_value = True
+        import moviemaker.cutting as cutting
+        stopped = []
+
+        def wait(args, cancelled):
+            limit = time.monotonic() + 10
+            while not cancelled() and time.monotonic() < limit:
+                time.sleep(.01)
+            stopped.append(cancelled())
+            raise InterruptedError("中止しました。")
+        before = self.studio.movie
+        with patch.object(cutting, "run_ffmpeg", side_effect=wait), \
+                patch.object(getting_started, "offer_setup") as offer:
+            def act(dialog):
+                QTimer.singleShot(50, dialog.reject)
+                self.generate(dialog)
+            self.motion(act, True)
+        self.assertEqual(stopped, [True])
+        offer.assert_not_called()
+        self.jobs.assert_not_called()
+        self.assertEqual(self.studio.movie, before)
 
     def test_ready_pc_goes_on_as_before(self):
         self.motion(self.generate)

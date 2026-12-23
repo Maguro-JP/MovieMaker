@@ -242,6 +242,25 @@ def run_ffmpeg(args, cancelled):
                 raise ValueError(log.read().decode(errors="replace")[:1600] or "変換に失敗しました。")
 
 
+def same_motion(movie, row, progress, cancelled):
+    """row 番目（0 から）の終わりと次のクリップの始まりに、重なる動きがあるか。AI も GPU も使わない。"""
+    a, b = movie.clips[row:row+2]
+    limit = min(round(movie.fps), round(a.duration*movie.fps)//3, round(b.duration*movie.fps)//3)
+    if limit < 3 or a.still or b.still:
+        return False
+    progress("前後の動画に重複する動作があるか確認中")
+    with tempfile.TemporaryDirectory(prefix="motion-") as tmp:
+        def sample(clip, tail):
+            first = (clip.end/1000-limit*clip.speed/movie.fps) if tail else clip.start/1000
+            out = Path(tmp)/"edge.gray"
+            run_ffmpeg(["-ss",str(max(clip.start/1000, first)),"-i",clip.path,
+                        "-vf",f"setpts=(PTS-STARTPTS)/{clip.speed},{clip.filters()},fps={movie.fps},scale=48:32:flags=area,format=gray",
+                        "-frames:v",str(limit),"-f","rawvideo",str(out)],cancelled)
+            data = out.read_bytes()
+            return [data[j:j+1536] for j in range(0,len(data),1536)]
+        return bool(overlap_frames(sample(a,True),sample(b,False)))
+
+
 def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, cancelled, auto=False):
     """Write an independent, silent insert. Never modify either source file."""
     from .ai_movie import generate
@@ -254,22 +273,9 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
     def check():
         if cancelled():
             raise InterruptedError("生成を中止しました。")
+    if bridge and auto and same_motion(movie,row,progress,cancelled):
+        return None
     with tempfile.TemporaryDirectory(prefix="motion-") as tmp:
-        if bridge and auto:
-            a, b = movie.clips[row:row+2]
-            limit = min(round(movie.fps), round(a.duration*movie.fps)//3, round(b.duration*movie.fps)//3)
-            if limit >= 3 and not (a.still or b.still):
-                progress("前後の動画に重複する動作があるか確認中")
-                def sample(clip, tail):
-                    first = (clip.end/1000-limit*clip.speed/movie.fps) if tail else clip.start/1000
-                    out = Path(tmp)/"edge.gray"
-                    run_ffmpeg(["-ss",str(max(clip.start/1000, first)),"-i",clip.path,
-                                "-vf",f"setpts=(PTS-STARTPTS)/{clip.speed},{clip.filters()},fps={movie.fps},scale=48:32:flags=area,format=gray",
-                                "-frames:v",str(limit),"-f","rawvideo",str(out)],cancelled)
-                    data = out.read_bytes()
-                    return [data[j:j+1536] for j in range(0,len(data),1536)]
-                if overlap_frames(sample(a,True),sample(b,False)):
-                    return None
         def edge(clip, tail):
             check()
             n = 5 if tail else 4

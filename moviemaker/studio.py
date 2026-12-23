@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 
 from PySide6.QtGui import QGuiApplication, QColor
-from PySide6.QtCore import Qt, QThread, QUrl, Signal, QSize
+from PySide6.QtCore import QEventLoop, Qt, QThread, QUrl, Signal, QSize
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe, render, continue_movie
+from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe, render, continue_movie, same_motion
 from .playback import Playback
 from .save_location import existing_folder, remember_video, save_suggestion, selected_mp4
 
@@ -131,6 +131,21 @@ class MotionJob(Encode):
             if self.result is not None:
                 from .media_check import clipping_warning
                 self.warning = clipping_warning(self.result.path)
+        except Exception as exc:
+            self.error = str(exc) or type(exc).__name__
+
+
+class SameMotionJob(Encode):
+    """前後のクリップに重なる動きがあるかだけを、画面を止めずに確かめる。結果は same に入れる。"""
+    result, same = None, False
+
+    def __init__(self, movie, row, parent):
+        super().__init__(movie, "", False, parent)
+        self.options = (row, True)
+
+    def run(self):
+        try:
+            self.same = same_motion(self.movie, self.options[0], self.stage.emit, self.isInterruptionRequested)
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 
@@ -987,8 +1002,33 @@ class Studio(QDialog):
         text.textChanged.connect(lambda: ok.setEnabled(bool(text.toPlainText().strip())))
         text.setPlainText(prompt)
         length.setValue(seconds)
-        ok.clicked.connect(lambda: self.check_motion(dialog, MOTION_MODELS[machine.currentIndex()][1], note))
+        checked = []  # 重複を確かめた結果。窓を開いている間は動画が変わらないので、1 回だけ確かめる
+        def joined():
+            """重複する動作に合わせることを選んでいて、重複があれば True を返す。確認の途中で窓を閉じたときも True を返す。"""
+            if loop or not bridge or not auto.isChecked():
+                return False
+            if not checked:
+                fields = (text, length, machine, auto, ok)
+                for field in fields:
+                    field.setEnabled(False)
+                job = self.find_same_motion(dialog, row, note)
+                for field in fields:
+                    field.setEnabled(True)
+                ok.setFocus()
+                if not dialog.isVisible():
+                    return True
+                note.setText(MOTION_NOTE)
+                checked.append(job)
+            if checked[0].same:
+                dialog.accept()
+            return checked[0].same
+        ok.clicked.connect(lambda: self.check_motion(dialog, MOTION_MODELS[machine.currentIndex()][1], note, joined))
         if not dialog.exec():
+            return
+        if checked and checked[0].same and auto.isChecked():
+            self.insert_motion(checked[0])
+            if hasattr(self,"chat_panel"):
+                self.chat_panel.session.post(self.status.text())
             return
         path, _ = QFileDialog.getSaveFileName(self, "新しい動画を保存", "つなぎ.mp4" if bridge else "続き.mp4", "MP4 (*.mp4)",
                                                 options=QFileDialog.Option.DontConfirmOverwrite)
@@ -1006,22 +1046,42 @@ class Studio(QDialog):
                        MOTION_MODELS[machine.currentIndex()][1], auto.isChecked())
         self.start_job(job)
 
-    def check_motion(self, dialog, engine, note):
+    def find_same_motion(self, dialog, row, note):
+        """row 番目と次のクリップに重なる動きがあるかを確かめ、終わった仕事を返す。dialog を閉じると中止する。"""
+        job = SameMotionJob(self.movie, row, self)
+        wait = QEventLoop()
+        job.stage.connect(note.setText)
+        job.finished.connect(wait.quit)
+        dialog.finished.connect(job.requestInterruption)
+        job.start()
+        wait.exec()
+        job.wait()
+        job.deleteLater()
+        return job
+
+    def check_motion(self, dialog, engine, note, joined):
         """選んだモデルを使えるなら、入力の窓を閉じて保存先へ進む。使えないときは、理由か準備の窓を出す。
+
+        joined は、生成せずに前後の動作を合わせられたかを返す関数。合わせるだけなら AI も GPU も要らないので、
+        モデルを使えないときは、断る前にこれを確かめる。確かめられなかったとき（素材を読めないなど）は、
+        生成が要るときと同じに進む。
 
         断ったり、別のモデルに替えたりするときに指示を打ち直さなくて済むよう、使えると分かるまで窓を閉じない。
         """
         from . import getting_started
         gpu = engine in getting_started.GPU_ENGINES
         reason = getting_started.video_model_blocked() if gpu else ""
+        needs = not reason and getting_started.needs_setup()
+        if (reason or needs) and joined():
+            return
         if reason:
             note.setText(reason + OTHER_MOTION)
-        elif getting_started.needs_setup():
+        elif needs:
             def declined(text):
                 note.setText(getting_started.SETUP_AGAIN if text == getting_started.SETUP_LATER else text)
             # 準備が CPU 用で終わることもあるので、済んだあとにもう一度見る
             self._setup_offer = getting_started.offer_setup(
-                dialog, lambda: self.check_motion(dialog, engine, note), declined, gpu=gpu)
+                dialog, lambda: self.check_motion(dialog, engine, note, joined), declined, gpu=gpu)
         else:
             dialog.accept()
 
