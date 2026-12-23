@@ -14,81 +14,100 @@ MOVES = {
 # 言葉が無いときの動き。形の変化だけの映像は、止め絵が崩れていくように見えるため、ゆっくり寄る。
 DEFAULT = "in"
 
-_WAYS = {"右": "right", "左": "left", "上": "up", "下": "down", "前": "in", "後ろ": "out", "後方": "out"}
-_NAMES = "カメラワーク|カメラ|ズーム(?:イン|アウト|アップ)?|ティルト(?:アップ|ダウン)?|パン"
-# カメラの言葉だけでできた区切りを見分けるための語。ここに無い語があれば、被写体が書かれているとみなす。
-_WORDS = (f"(?:{_NAMES}|後ろ|後方|上昇|下降|移動|固定|静止|位置|方向|遠ざ|近づ|徐々|滑らか|無[しい]"
-          "|[左右上下前側方動振向寄引離降進止少静大速早]|[いうえかがきくけげこさしすせただちっつてでとながにのはへほまもゆよらりるれをんずじ])")
-_ONLY = re.compile(_WORDS + "+")
-# 「カメラが右に動いて夕焼けが見える」の「〜て」までのように、カメラの言葉から始まる区切りの前半。
-_HEAD = re.compile(f"((?:{_WORDS})+(?:て|ながら|つつ|ずに|ないで|と)|固定(?:した)?カメラ(?:で|から見た))(?=[^ぁ-ん])")
-# 被写体から見たカメラ（カメラに近づく）と、物としてのカメラ（カメラの前）。
-_THING = re.compile("カメラ(?:に|から|と|の(?!位置|動き|向き))")
-_PAN = re.compile("[左右上下](?:側|方向|の方)?(?:に|へ)(?:ゆっくり)?と?パン(?:$|し|す|させ|で$)")
+_WAYS = {"右": "right", "左": "left", "上": "up", "下": "down"}
+# 読むのは、下の決まった言い方だけにする。広く読むと「木の上にパンダ」や「カメラがくじらに寄る」の
+# 被写体まで消してしまう。読めない文は、絵の指示を 1 字も変えずに DEFAULT で動かす。
+_ADVERB = "(?:ゆっくりと?|少しずつ|徐々に|静かに|滑らかに|水平に|大きく|少し|とても|だんだん){0,3}"
+_CAMERA = "カメラ(?:の?位置|の向き|ワーク)?(?:が|は|を)?"
+_TOWARD = "(?:[左右上下]から)?(?P<way>[左右上下])(?:側|方向|の方)?(?:に|へ)"
 
 
-def _move(words):
-    """カメラの言葉だけの文から、動きの名前を読む。打ち消しだけなら "stop"、カメラの頼みでなければ None。"""
-    if _THING.search(words) or "左右" in words or "上下" in words:
-        return None
-    if not re.search("カメラ|ズーム|ティルト", words) and not _PAN.search(words):
-        return None
-    if "なく" in words:  # 「A ではなく B」は B を読む
-        words = re.split("(?:では|じゃ)?なく(?:て)?", words)[-1]
-        if not words:
-            return "stop"
-    stopped = False
-    for part in re.split("(?<=ないで)|(?<=[かさせらけ]ずに)|(?<=[かさせらけ]ず)(?!に)", words):
-        if re.search("ない|なし|無[しい]|[かさせらけ]ず|ません", part):
-            stopped = stopped or "固定" not in part
-            continue
-        if re.search("固定|静止|止", part):
-            return "still"
-        if "ズーム" in part:
-            return "out" if "アウト" in part else "in"
-        if "ティルト" in part:
-            return "down" if "ダウン" in part else "up"
-        toward = re.findall("(後ろ|後方|[左右上下前])(?:側|方向|の方)?(?:に|へ)", part)
-        if toward and re.search("動|振|向|パン|進|寄|上|下|降", part):
-            return _WAYS[toward[-1]]
-        if re.search("引|遠ざ|離", part):
-            return "out"
-        if re.search("寄|近づ|進", part):
-            return "in"
-        if re.search("上昇|上が|上げ", part):
-            return "up"
-        if re.search("下降|下が|下げ|降", part):
-            return "down"
-    return "stop" if stopped else None
+def _verbs(*forms):
+    """「動く/動いて/動き」の 3 つの形から、文を結ぶ形、「て」の形、「ながら」の形を作る。"""
+    ends, joins = [], []
+    for form in forms:
+        plain, te, stem = form.split("/")
+        ends += [plain, te + "(?:いく|いき|いって|ください|ほしい|(?:静かに)?止まる)?", stem + "(?:ます)?"]
+        joins += [te + "(?:いくと|いって)?", stem + "(?:ながら|つつ)", plain + "と"]
+    return "(?:" + "|".join(ends) + ")", "(?:" + "|".join(joins) + ")"
+
+
+_SURU = "する/して/し"
+_SHIFT = _verbs("動く/動いて/動き", "動かす/動かして/動かし", "移動する/移動して/移動し", "移動させる/移動させて/移動させ", "振る/振って/振り",
+                "流れる/流れて/流れ", "進む/進んで/進み", "スライドする/スライドして/スライドし", "パンする/パンして/パンし")
+_PAN = _verbs("パンする/パンして/パンし")
+_IN = _verbs("寄る/寄って/寄り", "近づく/近づいて/近づき", "前に進む/前に進んで/前に進み")
+_OUT = _verbs("引く/引いて/引き", "遠ざかる/遠ざかって/遠ざかり", "離れる/離れて/離れ", "後ろに下がる/後ろに下がって/後ろに下がり")
+_UP = _verbs("上昇する/上昇して/上昇し", "(?:上に)?上がる/(?:上に)?上がって/(?:上に)?上がり", "上に上げる/上に上げて/上に上げ")
+_DOWN = _verbs("下降する/下降して/下降し", "(?:下に)?下がる/(?:下に)?下がって/(?:下に)?下がり",
+               "(?:下に)?降りる/(?:下に)?降りて/(?:下に)?降り", "下に下げる/下に下げて/下に下げ")
+_ZOOMS = [(name, _verbs("/".join(word + end for end in _SURU.split("/")))) for name, word in
+          (("in", "ズーム(?:イン|アップ)?"), ("out", "ズームアウト"), ("up", "ティルトアップ"), ("down", "ティルトダウン"))]
+# 断る言い方。「〜したいな」「動いてもぶれない」のような文と分けるため、動きの語のすぐ後ろだけを見る。
+_REFUSED = ("(?:(?:動か|動かさ|振ら|寄ら|引か|離れ|近づか|移動し|パンし|進ま|流さ|上げ|下げ)(?:ない(?:で(?:ください)?)?|ずに?)"
+            "|(?:移動|パン)せずに?|(?:動く|動かす|振る|寄る|引く|離れる|近づく|移動する|パンする)な)")
+_STILL = (f"(?:{_CAMERA}(?:固定|静止)(?:する|して(?:ください|ほしい)?|し|で|のまま|したまま|にして)?|(?:固定(?:した)?|定点)カメラ(?:で)?"
+          "|カメラ(?:ワーク|の動き)(?:は|が)?(?:なし|無し)|" + _CAMERA + "(?:動か(?:さ)?(?:ない(?:で)?|ずに?)|止め(?:る|て)|止まっている))")
+_STILL_HEAD = (f"(?:{_CAMERA}固定して|{_CAMERA}動かさ(?:ずに|ないで)|(?:固定(?:した)?|定点)カメラ(?:で|から見た))")
+
+
+def _phrases(part):
+    """part は 0 なら区切りの全部、1 なら文の前半（「カメラが右に動いて」まで）。"""
+    moves = [(None, f"{_ADVERB}{_CAMERA}{_ADVERB}{_TOWARD}{_ADVERB}{_SHIFT[part]}"),
+             (None, f"{_ADVERB}{_TOWARD}{_ADVERB}{_PAN[part]}"),
+             (None, f"{_TOWARD}カメラを{_ADVERB}{_SHIFT[part]}"),
+             ("still", _STILL_HEAD if part else _STILL)]
+    moves += [(name, f"{_ADVERB}{_CAMERA}{_ADVERB}{verbs[part]}") for name, verbs in
+              (("in", _IN), ("out", _OUT), ("up", _UP), ("down", _DOWN))]
+    for name, verbs in _ZOOMS:
+        word = "(?:" + verbs[part] + ("" if part else "|" + {"in": "ズーム(?:イン|アップ)?", "out": "ズームアウト", "up": "ティルトアップ", "down": "ティルトダウン"}[name]) + ")"
+        moves.append((name, f"{_ADVERB}(?:{_CAMERA})?{_ADVERB}{word}"))
+    return [(name, re.compile(pattern + ("(?=[^ぁ-ん])" if part else ""))) for name, pattern in moves]
+
+
+_WHOLE, _HEADS = _phrases(0), _phrases(1)
+_BARE = re.compile(f"{_ADVERB}{_CAMERA}{_ADVERB}{_TOWARD}{_ADVERB}(?:パン|移動)")
+# カメラを持つ人の文（カメラを固定して笑う写真家）と分けるため、「カメラを〜て」のあとは、映す文だけを読む。
+_FILMING = re.compile("(?:映|写|撮|見せ|見え|追|捉)[ぁ-ん]{0,4}$")
+_NO_MOVE = re.compile(f"{_ADVERB}{_CAMERA}{_ADVERB}(?:{_TOWARD})?{_ADVERB}{_REFUSED}|[左右上下](?:側|方向|の方)?(?:に|へ)パン(?:しない(?:で(?:ください)?)?|せずに?|するな)"
+                      "|(?:ズーム(?:イン|アウト|アップ)?も?){1,2}(?:は|を)?(?:しない(?:で(?:ください)?)?|せずに?|するな|なし|無し)")
+
+
+def _read(clause):
+    """区切り 1 つから（動きの名前、残す文）を返す。読めなければ None。"""
+    for name, pattern in _WHOLE:
+        if match := pattern.fullmatch(clause):
+            return name or _WAYS[match["way"]], ""
+    if match := _BARE.fullmatch(clause):
+        return _WAYS[match["way"]], ""
+    if _NO_MOVE.fullmatch(clause):
+        return "stop", ""
+    for name, pattern in _HEADS:
+        if match := pattern.match(clause):
+            rest = clause[match.end():]
+            if "カメラを" not in match.group() or _FILMING.search(rest):
+                return name or _WAYS[match["way"]], rest
+    if clause.endswith("ズームアウト"):
+        return "out", clause
+    return None
 
 
 def plan(text):
     """指示の文から、カメラの動きの名前と、カメラの言葉を除いた文を返す。
 
-    カメラの言葉を残すと、絵の中にカメラが描かれることがある。ただし被写体を消すほうが困るので、
-    カメラの言葉だけでできた区切りと、「〜て」「〜ながら」までの前半だけを除く。迷う文には触らない。
+    カメラの言葉を残すと、絵の中にカメラが描かれることがある。残りに絵の内容が無いときは、元の文を返す。
     """
     pieces = re.split("([、。，,！!\n])", text)
     found, kept = [], []
     for i in range(0, len(pieces), 2):
         clause, mark = pieces[i], "".join(pieces[i + 1:i + 2])
-        words = clause.strip()
-        move = _move(words) if _ONLY.fullmatch(words) else None
-        # 「左にパン、右にコーヒー」は、物の置き場所を並べた文。
-        if move and words.endswith("パン") and "カメラ" not in words and re.match(r"\s*[左右中手奥].{0,3}に", "".join(pieces[i + 2:i + 3])):
-            move = None
-        if move:
-            found.append(move)
+        read = _read(clause.strip())
+        if read is None:
+            kept.append(clause + mark)
             continue
-        head = _HEAD.match(words)
-        move = "still" if head and head.group().startswith("固定") else head and _move(head.group())
-        if move:
-            clause = words[head.end():]
-        elif re.search("ズームアウト(?:する|して(?:いく)?)?$", words):
-            move = "out"
-        if move:
-            found.append(move)
-        kept.append(clause + mark)
+        found.append(read[0])
+        if read[1]:
+            kept.append(read[1] + mark)
     if not found:
         return DEFAULT, text
     move = next((name for name in found if name != "stop"), "still")
