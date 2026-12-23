@@ -18,10 +18,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
-from moviemaker import cutting, pipeline
+from moviemaker import cutting, media_check, pipeline
 from moviemaker.frames import Frame
 from moviemaker.pipeline import find_ffmpeg
 from moviemaker.pngcodec import write_png
+from moviemaker.story import Shot, Story, produce
+from test_story import silent_worker
 
 COLORS = [(230, 40, 40), (40, 200, 60), (40, 60, 230), (128, 128, 128)]
 WIDTH, HEIGHT, FPS = 320, 180, 8
@@ -46,7 +48,7 @@ def colors_at(path, seconds, width=WIDTH, height=HEIGHT):
     return [tuple(raw[(height // 2 * width + width // 8 + k * width // 4) * 3:][:3]) for k in range(4)], raw
 
 
-class OutputColorTest(unittest.TestCase):
+class ColorCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -93,6 +95,8 @@ class OutputColorTest(unittest.TestCase):
         clips = [replace(clips[0], **first)] + [replace(c, join=join) for c in clips[1:]]
         return cutting.Movie(tuple(clips), size=size, fps=FPS)
 
+
+class OutputColorTest(ColorCase):
     def test_simple_animation_output_is_bt709(self):
         out = self.root / "simple.mp4"
         pipeline._encode([Frame(WIDTH, HEIGHT, bars())] * FPS, FPS, str(out), str(self.root))
@@ -186,6 +190,73 @@ class OutputColorTest(unittest.TestCase):
             self.assertAlmostEqual(a, b, delta=4, msg=f"字幕の黄 {yellow.name()} -> {got}")
         # 字幕の無い 2 本目は、元の色のまま。
         self.assert_colors(out, 1.5)
+
+
+
+class SourceWithoutColorInfoTest(ColorCase):
+    """色空間の情報が無い動画を、作った物に合った行列で読むこと。"""
+    HD = (1280, 720)
+    TO_BT709 = "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p"
+    TO_BT601 = "scale=out_color_matrix=bt601:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p"
+
+    def source(self, name, size, matrix, *options, encoder=("-c:v", "libx264")):
+        """4 色の帯の動画を作る。色空間の情報は、options で付けない限り入らない。"""
+        still = self.root / "source.png"
+        write_png(str(still), *size, bars(*size))
+        path = self.root / name
+        # 新しい FFmpeg は、行列を変えたコマの情報を動画に書く。情報の無い動画を作るため、消してから渡す。
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-loop", "1", "-framerate", str(FPS), "-i", str(still), "-t", "1",
+                        "-vf", matrix + ("" if options else ",setparams=colorspace=unknown:range=unknown"),
+                        *encoder, "-pix_fmt", "yuv420p", *options, str(path)], check=True)
+        if not options:
+            self.assertNotRegex(stream_line(path)[0], "bt709|bt470|smpte|unknown/")
+        return path
+
+    def rendered(self, path, size):
+        out = self.root / f"{path.stem}-{size[0]}x{size[1]}-out.mp4"
+        cutting.render(self.movie([path], size=f"素材  {size[0]} × {size[1]}"), str(out))
+        self.assert_bt709(out)
+        return out
+
+    def test_hd_from_other_software_keeps_its_colors(self):
+        for size in (self.HD, (720, 1280), (1920, 1080)):
+            for name, encoder in (("x264.mp4", ("-c:v", "libx264")), ("mpeg4.mp4", ("-c:v", "mpeg4", "-q:v", "2")),
+                                  ("slow.mp4", ("-c:v", "libx264", "-preset", "slow", "-crf", "18"))):
+                with self.subTest(size=size, name=name):
+                    source = self.source(name, size, self.TO_BT709, encoder=encoder)
+                    self.assert_colors(self.rendered(source, size), 0.5, *size)
+
+    def test_hd_written_by_earlier_versions_keeps_its_colors(self):
+        # 前の版の書き出しは、HD でも BT.601 で、色空間の情報が無い。設定は、簡易アニメ、AI の動画、立ち絵の待機、動画編集の順。
+        for name, encoder in (("drawn.mp4", ("-crf", "23", "-x264-params", pipeline.X264_PARAMS)), ("ai.mp4", ("-crf", "18")),
+                              ("ai-high.mp4", ("-crf", "14")), ("idle.mp4", ("-qp", "1", "-g", "1")),
+                              ("cut.mp4", ("-preset", "veryfast", "-crf", "18")), ("joined.mp4", ("-preset", "veryfast", "-crf", "17")),
+                              ("scene.mp4", ("-preset", "veryfast", "-crf", "16"))):
+            with self.subTest(name):
+                source = self.source(name, self.HD, self.TO_BT601, encoder=("-c:v", "libx264", *encoder))
+                self.assert_colors(self.rendered(source, self.HD), 0.5, *self.HD)
+
+    def test_small_or_tagged_sources_are_read_as_before(self):
+        tags = ("-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-color_range", "tv")
+        bt601 = self.TO_BT601 + ",setparams=colorspace=smpte170m:color_primaries=smpte170m:color_trc=smpte170m"
+        for name, size, matrix, options in (
+                ("sd.mp4", (832, 480), self.TO_BT601, ()), ("sd-tall.mp4", (480, 832), self.TO_BT601, ()),
+                ("hd601.mp4", self.HD, bt601, tags),
+                ("hd709.mp4", self.HD, pipeline.BT709_FILTER, pipeline.BT709_TAGS), ("sd709.mp4", (640, 360), pipeline.BT709_FILTER, pipeline.BT709_TAGS)):
+            with self.subTest(name):
+                source = self.source(name, size, matrix, *options)
+                self.assertEqual(media_check.source_color(source), "")
+                out = self.rendered(source, size)
+                # 原色の情報（smpte170m）は BT.709 とわずかに違うが、行列だけを変換するので、RGB の値は変わらない。
+                self.assert_colors(out, 0.5, *size)
+
+    def test_story_scene_converted_from_other_software_keeps_its_colors(self):
+        # mp4 に入らない形式の素材は、短編が一度変換する。変換した動画にも、どの行列で読むかを残す。
+        source = self.source("scene.mkv", self.HD, self.TO_BT709, encoder=("-c:v", "ffv1"))
+        scenes = Story("test", (Shot("a", seconds=1, source=str(source)),), mood="なし", voice=False)
+        with patch("moviemaker.story.worker", silent_worker):
+            out = produce(scenes, self.root / "story", lambda: None, lambda _: None)
+        self.assert_colors(out, 0.5, *self.HD)
 
 
 if __name__ == "__main__":

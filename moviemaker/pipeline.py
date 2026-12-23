@@ -81,7 +81,8 @@ def too_small_message(width: int, height: int) -> str:
             f"幅も高さも {MIN_SIDE} ピクセル以上の大きさで作り直してください。")
 
 # アプリが書き出す MP4 は、どの経路でも BT.709（範囲は tv）にそろえる。経路ごとに行列が違うと、
-# 動画編集でつないだ境目で色が変わる。色空間の情報が無い素材は、FFmpeg が BT.601 として読んで変換する。
+# 動画編集でつないだ境目で色が変わる。色空間の情報が無い素材は、FFmpeg が BT.601 として読んで変換する
+# （ほかのソフトで作った HD の動画だけは、media_check.source_color が BT.709 と伝える）。
 # 新しい FFmpeg は符号化の色の情報をフィルターの出力のコマから取るため、原色と伝達特性は setparams で付ける。
 # accurate_rnd と full_chroma_int は、YUV どうしの変換で灰色や白がずれないようにする。
 BT709_FILTER = ("scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,"

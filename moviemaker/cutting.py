@@ -10,7 +10,7 @@ from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
 
 from .atomic_output import atomic_output, publish_new_file
-from .media_check import require_decodable_video
+from .media_check import require_decodable_video, source_color
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 
 EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
@@ -283,7 +283,8 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             args = [] if clip.still else ["-ss",str(start),"-t",str(clip.end/1000-start)]
             orient = dimensions(movie.size)
             w, h = (832,480) if orient[0]>orient[1] else (480,832) if orient[0]<orient[1] else (624,624)
-            filt = (f"setpts=(PTS-STARTPTS)/{clip.speed},{clip.filters()},"
+            color = "" if clip.still else source_color(clip.path)
+            filt = (f"{color and color+','}setpts=(PTS-STARTPTS)/{clip.speed},{clip.filters()},"
                     f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
                     "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
             pattern = str(Path(tmp)/("prev%d.png" if tail else "next%d.png"))
@@ -414,7 +415,8 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             args = (["-loop", "1", "-framerate", str(fps)] if c.still else
                     ["-ss", str(c.start / 1000), "-t", str((c.end - c.start) / 1000)])
             args += ["-i", str(Path(c.path).resolve(strict=True))]
-            filters = [f"setpts=(PTS-STARTPTS)/{c.speed}", c.filters(),
+            color = "" if c.still else source_color(c.path)
+            filters = [*([color] if color else []), f"setpts=(PTS-STARTPTS)/{c.speed}", c.filters(),
                        f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2",
                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={fps}",
                        f"tpad=stop_mode=clone:stop_duration={duration}"]
