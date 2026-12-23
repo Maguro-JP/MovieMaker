@@ -342,7 +342,7 @@ class ViewTest(unittest.TestCase):
 
     def test_revision_tells_when_the_proposal_is_not_from_the_model(self):
         """AI の答えを使えずに、元の指示に修正内容をつないだ案は、そのことを確認の窓で伝える。"""
-        joined = self.revise("画面：海の広がりが明るく見える。犬が海の上で遊ぶ。")
+        joined = self.revise("画面：犬が海の上で遊ぶ。")
         self.assertEqual(joined, "場面 1 の修正案です。\n\n映像の指示\n元：犬が海で遊ぶ。遠景\n案：犬が海で遊ぶ。遠景。もっと明るく\n\n"
                                  "台詞\n変わりません：犬が海で遊ぶ\n\n"
                                  "AI の案を使えなかったため、元の映像の指示に修正内容を足した案です。\n\n"

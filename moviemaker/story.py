@@ -223,22 +223,71 @@ def joined_revision(scene, note):
     return f"{scene.rstrip('。 ')}。{note.strip()}"
 
 
+# 「映像：」「修正後の映像：」「映像の描写：」のような、行の見出し。
+HEADING = re.compile(r"^[^：:。、\d]{0,4}(?:映像|画面|場面|シーン|カット|描写|案)[^：:。、\d]{0,4}[：:]\s*")
+ANGLES = ("遠景", "横からの構図", "クローズアップ", "俯瞰", "正面", "広角")  # 依頼文で補った場面の、映像の指示の終わりに付ける語
+INTERNAL = r"この一場面|元の映像|修正内容"  # アプリがモデルに渡した言葉。案に写させない
+
+
+def follows_revision(action, scene, note):
+    """映像の文が、元の場面を保ったまま、修正内容を映しているか。
+
+    「映像 | 台詞」の形を外した行には、前置きや作業の説明も混ざる。語の並びで見分け、分からない行は使わない。
+    """
+    def share(words):
+        return bool(words) and 2*sum(word in action for word in words) >= len(words)
+    scene = re.sub(rf"。(?:{'|'.join(ANGLES)})$", "", scene)
+    kept, asked = (set(re.findall(r"[一-龥々]+|[ァ-ヶー]+|[A-Za-z0-9]+", text)) for text in (scene, note))
+    # 「ゆっくり」「きらきら」のように、ひらがなだけの修正内容は、4 文字の並びで比べる。
+    kana = {note[i:i+4] for i in range(len(note)-3) if re.fullmatch(r"[ぁ-んー]{4}", note[i:i+4])}
+    new = {word for word in asked if word not in scene}
+    reflected = share(new) if new else any(word in action and word not in scene for word in kana)
+    return reflected and share(kept)
+
+
+def loose_revision(lines, scene, note):
+    """「映像 | 台詞」の形を外した答えから、案に使える（映像, 台詞）を探す。無ければ None。"""
+    found = None
+    for line in lines:
+        if re.search(INTERNAL, line):
+            continue
+        spoken = re.fullmatch(r"(?:短い)?台詞[：:]\s*(.+)", line)
+        if spoken:
+            if found and not found[1]:
+                return found[0], spoken[1].strip("「」 ")
+            continue
+        cells = [cell.strip("「」 ") for cell in re.split(r"\||\s*／\s*|\s+/\s+", HEADING.sub("", line))]
+        # 「映像の描写 | 犬が走る」のように、書き方の見本を 1 列目に写した行は、次の列が映像
+        if len(cells) > 1 and re.search(r"^(?:映像|画面)$|描写$", cells[0]):
+            cells = cells[1:]
+        action = re.sub(r"(?:の?(?:様子|姿))?を描写(?:する|します)?$", "", cells[0].rstrip("。 "))
+        if (found or re.search(r"台詞|カット数|ナレーション|(?:修正|変更|作成|制作|調整|反映)(?:し|する|いた)", action)
+                or not follows_revision(action, scene, note)):
+            continue
+        found = action, re.sub(r"^(?:短い)?台詞[：:]\s*", "", cells[1]) if len(cells) > 1 else ""
+        if found[1]:
+            break
+    return found
+
+
 def parse_plan(answer, brief, seconds, count):
     answer = answer.rsplit("</think>", 1)[-1].strip()
     if "<think>" in answer:
         raise ValueError("脚本モデルの出力が完了していません。")
     revising = count == 1 and brief.startswith("この一場面のみを修正。") and "。修正内容：" in brief
-    internal = r"この一場面|元の映像|修正内容"
-    rows = []
+    rows, lines = [], []
     for line in answer.replace("｜", "|").replace("黑猫", "黒猫").replace("*", "").splitlines():
         line = line.strip().lstrip(" |\t")
         line = re.sub(r"^\s*(?:[-#]+|(?:カット|シーン|場面)?\s*\d+[.、:：)])\s*", "", line).strip()
+        lines.append(line)
+        if revising and not re.search(INTERNAL, line):
+            line = re.sub(r"\|\s*(?:短い)?台詞[：:]\s*", "| ", HEADING.sub("", line))
         action, sep, words = line.partition("|")
         action = action.strip("「」 ")
         words = words.split("|")[0].strip("「」 ")
         if not revising:
             action, words = without_length(action, brief), without_length(words, brief)
-        elif re.search(internal, action):
+        elif re.search(INTERNAL, action):
             continue
         if (not sep or len(action) < 3 or re.search(LENGTH_ONLY, action)
                 or re.search(r"描写|台詞|カット数|ナレーション|音楽|^映像$|^説明|^---", action)):
@@ -251,21 +300,21 @@ def parse_plan(answer, brief, seconds, count):
         original = brief.rsplit("。台詞：", 1)[-1]
         rows = [row for row in rows if not conflict(brief, row[0])]
         if not rows:
-            # 使える行が無くても、待たせたあとで断らない。元の映像に修正内容をつないだ案を出し、台詞は元のままにする。
             scene, note = brief.split("元の映像：", 1)[1].rsplit("。台詞：", 1)[0].split("。修正内容：", 1)
-            rows = [(joined_revision(scene, note), "")]
+            loose = loose_revision(lines, scene, note)
+            # 使える行が無くても、待たせたあとで断らない。元の映像に修正内容をつないだ案を出し、台詞は元のままにする。
+            rows = [loose if loose and not conflict(brief, loose[0]) else (joined_revision(scene, note), "")]
     parts = anchors(brief)
-    angles = ("遠景", "横からの構図", "クローズアップ", "俯瞰", "正面", "広角")
     shots = []
     for i in range(count):
         length = seconds//count + int(i < seconds%count)
         part = parts[round(i*(len(parts)-1)/max(1,count-1))]
         if i < len(rows) and not conflict(brief, rows[i][0]):
             action, words = rows[i]
-            if words and (conflict(brief, words) or "台詞" in words or revising and re.search(internal, words)):
+            if words and (conflict(brief, words) or "台詞" in words or revising and re.search(INTERNAL, words)):
                 words = "" if revising else part
         else:
-            action = f"{part}。{angles[i%len(angles)]}"
+            action = f"{part}。{ANGLES[i%len(ANGLES)]}"
             words = part
         if len(words) > length*5:
             phrases = re.split(r"[、。！？,.!？]", words)
@@ -453,7 +502,7 @@ def write_plan(brief, seconds, check, progress, count=None, engine="turbo"):
         worker(dict(task="scenario", brief=brief, count=count, output=str(output)), check, progress)
         answer = output.read_text(encoding="utf8")
         shots = parse_plan(answer, brief, seconds, count)
-        if any(s.action.endswith(("遠景", "横からの構図", "クローズアップ", "俯瞰", "正面", "広角")) for s in shots):
+        if any(s.action.endswith(ANGLES) for s in shots):
             progress("脚本の不足部分を依頼文の場面から補いました。")
         return shots
 
