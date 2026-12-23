@@ -1,3 +1,4 @@
+import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from pathlib import Path
@@ -283,12 +284,15 @@ class ChatTests(unittest.TestCase):
             ask.assert_called_once()
         # AI の準備が無い PC では、読み取れなかったことと通る言い方を先に伝え、AI の準備の案内をそのあとに付ける。
         with patch("moviemaker.chat.ai_python",side_effect=RuntimeError(NO_AI_PYTHON)):
-            for text in ("真ん中で分割","ここでカット","暗くて見づらい","明るすぎない?"):
+            for text in ("真ん中で分割","ここでカット","明るすぎない?"):
                 with self.subTest(text), self.assertRaises(ValueError) as caught:
                     studio_command(s,text)
                 self.assertEqual(str(caught.exception),
                                  "この指示は読み取れませんでした。例：冒頭1秒カット、少し明るく、字幕「こんにちは」、書き出し\n"
                                  +NO_AI_PYTHON)
+            # 様子だけを伝えた文は、モデルが要らない。AI の準備が無い PC でも提案し、返事があるまで動画は変えない。
+            with patch.object(s,"isVisible",return_value=True):
+                self.assertIn("「明るさ15%」を提案します",studio_command(s,"暗くて見づらい"))
         self.assertEqual(s.current().brightness,5)
 
     def test_everyday_wording_is_read_by_the_editor(self):
@@ -949,18 +953,39 @@ class GuideTests(unittest.TestCase):
             ask.assert_not_called()
             offered.assert_not_called()
 
-    def test_unlisted_questions_about_the_use_are_not_guessed(self):
-        from moviemaker.chat_guide import NOT_SURE, answer
-        for text in ("Macでも使える?","会員登録は必要?","緑の背景を抜ける?","作成ボタンを押しても反応しない","フェードアウトのやり方","AIの準備って何?"):
+    def test_unlisted_questions_about_the_use_come_with_where_to_look(self):
+        """一覧に無い使い方の質問はモデルが答えるので、正しい案内の場所を、答えの前に付ける。"""
+        for text in ("Macでも使える?","会員登録は必要?","緑の背景を抜ける?","作成ボタンを押しても反応しない","フェードアウトのやり方","AIの準備って何?",
+                     "履歴を消したい","音が出ない","途中でやめるには?","作った動画を売ってもいい?","撮った動画を編集できますか"):
             with self.subTest(text):
-                self.assertEqual(answer(text),NOT_SURE)
-        self.assertEqual(answer("桜の動画はどんな動きを入れるといい?"),"")
+                told = self.told_by_the_model(text,"はい。")
+                self.assertIn("使い方は、最初の画面のヘルプメニューの「はじめに・使い方…」",told)
+                self.assertTrue(told.endswith("\nはい。"))
+        self.assertEqual(self.told_by_the_model("海の動画のアイデアをください","波と夕日。"),"相談（編集なし）  波と夕日。")
+
+    def told_by_the_model(self, text, reply):
+        """モデルが reply と答えたときに、相談の欄に出る文。"""
+        from unittest.mock import Mock
+        panel = self.panel()
+        session = panel.session
+        session.process = Mock()
+        session.process.state.return_value = QProcess.NotRunning
+        session.process.readAllStandardOutput.return_value = json.dumps(reply).encode()
+        session.process.readAllStandardError.return_value = b""
+        with patch("moviemaker.chat.ai_python",return_value="python"), patch.object(panel,"_setup_offered",return_value=False):
+            panel.submit(text,True)
+        session.finish(0,None)
+        return session.entries[-1]["content"]
 
     def test_talks_about_the_work_go_to_the_model(self):
         from moviemaker.chat_guide import topic
         for text in ("海の動画のアイデアをください","夕焼けの海の動画に合う字幕を 1 つ考えてください。","春の公園の動画でおすすめの構図は?",
                      "暗い森を歩く場面の見せ方","猫が主人公の短い話を考えて","字幕を考えて",
                      # 使い方の語が入っていても、作品の場面を書いた文
+                     "雨が止まった瞬間をどう描く?","失敗した主人公が立ち直る話を作って","友達と共有する思い出の動画、内容どうしよう",
+                     "縦に長い塔を登る動画を作りたい","無料のコーヒーを配る店員の動画","ネットで人気の猫の動画を作りたい","夕日の色が変わっていく動画にしたい",
+                     "曲が静かに始まる冒頭にしたいけど何を映す?","怖い動画を作りたい、何を入れたらいい?","猫が寝ている絵をどう動かすと可愛い?",
+                     "マグネットの動画","字幕を入れたい場面はどこがいい?","顔が崩れるホラー演出","何を作れば喜ばれる?","保存食の紹介動画","海の動画を作りたい",
                      "暗くなる空に花火","ケーキをカットする手元","字幕付きの古い映画を見る老人","効果音が鳴る舞台","木の葉が落ちる動画"):
             with self.subTest(text):
                 self.assertEqual(topic(text),"")
@@ -984,11 +1009,20 @@ class GuideTests(unittest.TestCase):
         self.assertIn("「＋ 素材を追加」",answer("もっと長くしたい","studio"))
         self.assertIn("「＋ 場面」",answer("もっと長くしたい","story"))
 
-    def test_the_reply_of_the_model_does_not_teach_the_screen(self):
-        from moviemaker.chat_guide import NOT_SURE, checked
-        self.assertEqual(checked("画面の右上のボタンを押してください。"),NOT_SURE)
-        self.assertEqual(checked("1. **波の音**\n2. 夕日\n3. 夕日\n4. 夕日"),"1. 波の音\n2. 夕日")
-        self.assertEqual(checked(" "),"")
+    def test_the_guide_is_short_enough_to_be_read_without_scrolling(self):
+        """1366x768 の画面で、案内の初めから終わりまでが欄に収まる長さにする。文字の幅は PC で違うので、文字と行の数で確かめる。"""
+        from moviemaker import chat_guide
+        for name,_words,reply in chat_guide._TOPICS:
+            for text in reply.values() if isinstance(reply,dict) else (reply,):
+                with self.subTest(topic=name):
+                    self.assertLessEqual(len(text),180)
+                    self.assertLessEqual(text.count("\n"),4)
+
+    def test_only_a_repeated_end_is_taken_from_the_reply_of_the_model(self):
+        from moviemaker.chat_guide import tidied
+        self.assertEqual(tidied("1. **波の音**\n2. 夕日\n3. 夕日\n4. 夕日"),"1. 波の音\n2. 夕日")
+        self.assertEqual(tidied("朝\n効果\n夜\n効果"),"朝\n効果\n夜\n効果")
+        self.assertEqual(tidied(" "),"")
 
     def test_a_reply_cut_at_the_limit_ends_at_a_sentence(self):
         from moviemaker.chat_worker import whole_part
@@ -997,20 +1031,71 @@ class GuideTests(unittest.TestCase):
 
     def test_what_is_told_is_read_in_the_right_direction(self):
         from dataclasses import replace
-        from moviemaker.chat_guide import CANNOT_REDRAW, CANNOT_REVERSE, reading
+        from moviemaker.chat_guide import reading
         clip = Clip("a.mp4",5000,5000,True)
-        for text,expected in (("暗くて顔が見えない","明るさ10%"),("ちょっと眩しい","明るさ-10%"),("色が派手すぎる","彩度85%"),("もっと派手に","彩度115%"),
+        for text,expected in (("暗くて顔が見えない","明るさ10%"),("ちょっと眩しい","明るさ-10%"),("色が派手すぎる","彩度85%"),
                               ("色が薄い","彩度115%"),("声が小さくて聞こえない","音量120%"),("うるさい","音量80%"),("耳が痛いくらいの音量","音量80%"),("速すぎて目が回る","0.8倍"),
-                              ("テンポが悪い","1.25倍"),("ザラザラしてる","ノイズ軽減"),("昔の映画みたいに","セピア"),("もう少し柔らかい雰囲気に","コントラスト90%"),
-                              # 褒めた文、聞いている文、番号のある文は、選んでいるクリップへの頼みと決められない
-                              ("うるさくない?",""),("暗くていい感じ",""),("2番が暗い","")):
+                              ("テンポが悪い","1.25倍"),("ザラザラしてる","ノイズ軽減"),("昔の映画みたいに","セピア"),("もう少し柔らかい雰囲気に","コントラスト90%")):
             with self.subTest(text):
-                self.assertEqual(reading(text,clip),(expected,""))
-        for text in ("背景を消して","髪の色を青にして","女の子を笑顔にして","人を増やして"):
+                self.assertEqual(reading(text,clip),expected)
+        self.assertEqual(reading("暗い",replace(clip,brightness=95)),"明るさ100%")
+        for text in (*self.NOT_TOLD,"2番が暗い","フェードが遅い","昔の映画みたいにしないで"):
             with self.subTest(text):
-                self.assertEqual(reading(text,clip),("",CANNOT_REDRAW))
-        self.assertEqual(reading("逆再生して",clip),("",CANNOT_REVERSE))
-        self.assertEqual(reading("暗い",replace(clip,brightness=95))[0],"明るさ100%")
+                self.assertEqual(reading(text,clip),"")
+        # 音の無い動画と、BGM のある動画では、どの音を変えるか決められない
+        self.assertEqual(reading("うるさい",replace(clip,audio=False)),"")
+        self.assertEqual(reading("うるさい",clip,music=True),"")
+
+    # 様子の語が入っていても、打ち消し、別の動詞、別の対象、褒めた言い方、番号のある文
+    NOT_TOLD = ("夜っぽさをなくして","昔っぽさをなくして","派手さが足りない","くっきりしすぎ","柔らかすぎる","見えにくい所をカットして","暗い場面を消して",
+                "うるさい所をカットして","古い部分を消して","顔が見えないから大きくして","字幕が小さくて見えない","字幕が見えにくい","やさしい音にして",
+                "早口すぎて聞き取れない","うるさくない?","暗くていい感じ","背景が暗い","字幕の色が薄い","暗すぎるくらいがいい",
+                "色が派手すぎるのは嫌","明るすぎて字幕が見えない","レトロな感じはやめて")
+
+    def test_a_word_inside_another_request_does_not_decide_the_change(self):
+        s = self.studio()
+        before,session = s.movie,s.chat_panel.session
+        with patch("moviemaker.chat.ai_python",return_value="python"), patch.object(session.process,"start") as start, \
+                patch.object(s.chat_panel,"offer_reading",return_value=False):
+            for text in self.NOT_TOLD:
+                with self.subTest(text):
+                    start.reset_mock()
+                    s.chat_panel.submit(text)
+                    start.assert_called_once()  # 決めずに、モデルへ渡す
+                    self.assertIsNone(getattr(s,"proposal",None))
+        self.assertIs(s.movie,before)
+
+    def test_what_the_screen_can_do_is_not_refused_as_impossible(self):
+        s = self.studio()
+        session = s.chat_panel.session
+        with patch("moviemaker.chat.ai_python",return_value="python"), patch.object(session.process,"start") as start, \
+                patch.object(s.chat_panel,"offer_reading",return_value=False):
+            for text in ("写真を足して","素材を追加して","縦横比を変えて","サイズを変えて","タイトルを入れて","エフェクトを足して","トランジションを入れて",
+                         "尺を短くして","真ん中を消して","黒い帯を消して","背景を消して","逆再生して"):
+                with self.subTest(text):
+                    start.reset_mock()
+                    s.chat_panel.submit(text)
+                    start.assert_called_once()
+                    self.assertNotIn("できません",session.entries[-1]["content"])
+
+    def test_a_told_problem_is_read_before_the_setup_of_the_ai(self):
+        from moviemaker.ai_movie import NO_AI_PYTHON
+        s = self.studio()
+        session = s.chat_panel.session
+        with patch("moviemaker.chat.ai_python",side_effect=RuntimeError(NO_AI_PYTHON)), patch.object(s.chat_panel,"offer_reading") as offered:
+            s.chat_panel.submit("色が派手すぎる")
+            self.assertIn("彩度85%",session.entries[-1]["content"])
+            s.chat_panel.submit("それで")
+            self.assertEqual(s.current().saturation,85)
+            s.chat_panel.submit("BGMってどうやって入れるの")
+            self.assertIn("音楽を選ぶ",session.entries[-1]["content"])
+            offered.assert_not_called()
+
+    def test_the_first_screen_opens_the_editor_for_a_told_problem(self):
+        from moviemaker.chat import unreadable
+        s = self.studio()
+        self.assertFalse(unreadable(s,"色が派手すぎる"))
+        self.assertTrue(unreadable(s,"字幕が見えにくい"))
 
     def studio(self):
         from moviemaker.chat import Chat
@@ -1046,13 +1131,22 @@ class GuideTests(unittest.TestCase):
             with self.subTest(text), self.assertRaisesRegex(ValueError,"秒を付けて"):
                 studio_command(s,text)
         self.assertIs(s.movie,before)
+        # 秒の書いてある文には、秒を付けるように言わない
+        studio_command(s,"最初の1秒だけ明るく、最後だけ暗く")
+        self.assertEqual([c.brightness for c in s.movie.clips],[5,0])
+        s.commit(before,0)
+        with patch.object(s.chat_panel,"offer_reading",return_value=True):
+            self.assertEqual(studio_command(s,"最後だけ1秒カット"),"")
         studio_command(s,"最後の2秒だけゆっくり")
         self.assertEqual([c.speed for c in s.movie.clips],[1,.75])
 
     def test_a_guess_of_the_model_without_support_is_not_proposed(self):
-        from moviemaker.chat import propose
-        from moviemaker.chat_guide import UNSURE_EDIT
+        from moviemaker.chat import UNREAD_EDIT, propose
         s = self.studio()
-        self.assertEqual(propose(s,s.movie,0,'{"edit":"1.2倍"}',checked=True),UNSURE_EDIT)
-        self.assertIsNone(getattr(s,"proposal",None))
-        self.assertIn("彩度85%",propose(s,s.movie,0,'{"edit":"彩度85%"}',checked=True))
+        for asked,edit in (("背景を消して","1.2倍"),("夜っぽくして","1.2倍"),("写真を足して","音量60%"),("彩度をぐっと絞って","彩度120%"),
+                           ("明るすぎない?","明るさ5%"),("字幕を大きくして","音量120%"),("最後の音量を抑え気味に","音量60%"),("字幕を入れて","字幕「朝」")):
+            with self.subTest(asked):
+                self.assertIn(UNREAD_EDIT,propose(s,s.movie,0,json.dumps(dict(edit=edit)),asked))
+                self.assertIsNone(getattr(s,"proposal",None))
+        self.assertIn(UNREAD_EDIT,propose(s,s.movie,0,'{"answer":"字幕は入れられません。"}',"字幕を入れて"))
+        self.assertIn("彩度85%",propose(s,s.movie,0,'{"edit":"彩度85%"}',"彩度をぐっと絞って"))
