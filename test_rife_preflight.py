@@ -54,7 +54,7 @@ class RifePreflightTest(unittest.TestCase):
         self.assertFalse(Path(self.out).exists())
 
     def test_no_interpolation_skips_preflight(self):
-        req = Request("星空", None, 1, 8, self.out, engine="turbo", density=8)  # 作画の枚数＝出力の枚数
+        req = Request("星空", None, 1, 4, self.out, engine="turbo", density=8)  # 作画の枚数＝出力の枚数
         calls = []
         def fake(args, folder, check, stage, config=None):
             calls.append((args, folder, check, stage, config))

@@ -291,8 +291,8 @@ class Instructions(QWidget):
         self.density = QComboBox()
         self.density.setAccessibleName("作画の密度")
         self.density.addItem("下書き・低解像度", 1)
-        self.density.addItem("標準・毎秒 4 枚", 4)
-        self.density.addItem("滑らか・毎秒 8 枚", 8)
+        self.density.addItem("標準・毎秒 2 枚", 4)
+        self.density.addItem("滑らか・毎秒 4 枚", 8)
         self.density.setCurrentIndex(1)
         self.density_label = QLabel("作画")
         # 「画面」の表示は選んだままなので、題材で変わったあとの大きさを、題材の行の下に出す。

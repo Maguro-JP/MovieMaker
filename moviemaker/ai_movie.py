@@ -103,7 +103,8 @@ def frame_count(engine, seconds, density=4):
     if engine in ("wan", "vace", "vace_cpu"):
         return min(81, seconds * 16 + 1)
     if engine == "turbo":
-        return max(3, 1 + density * seconds)
+        # 画面の「標準」は 4、「滑らか」は 8。隣り合う絵の差が小さいので、描くのはその半分にして、間は補間で作る。
+        return max(3, 1 + (density // 2 if density > 1 else 1) * seconds)
     raise ValueError("生成方式を選んでください。")
 
 
