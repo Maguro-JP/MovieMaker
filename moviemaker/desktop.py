@@ -34,7 +34,7 @@ from .pngcodec import read_png, write_png
 from .project import REQUEST_PATHS, Project, Segment, load_project
 from .provider import load_original_frames
 from .reference_picture import load as load_reference
-from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, remember_video,
+from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, project_name, remember_video,
                             save_suggestion, selected_mp4, video_folder)
 
 # 資料絵と文から動画を作る生成モデル
@@ -2391,8 +2391,11 @@ class Editor(QMainWindow):
             path = self.project_path
         if not path:
             return False
+        path = project_name(self, path, ".json")
+        if not path:
+            return False
         try:
-            self.save_to(path if path.lower().endswith(".json") else path + ".json")
+            self.save_to(path)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "保存できません", save_error_message(path, exc))
             return False

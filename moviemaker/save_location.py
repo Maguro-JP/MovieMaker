@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths
+from PySide6.QtWidgets import QMessageBox
 
 DEFAULT_VIDEO_FOLDER = "video/default-folder"
 RECENT_VIDEO_FOLDER = "video/recent-folder"
@@ -42,6 +43,21 @@ def remember_video(settings, path):
     folder = existing_folder(Path(path).parent)
     if folder and Path(path).is_file():
         settings.setValue(RECENT_VIDEO_FOLDER, str(folder))
+
+
+def project_name(parent, path, suffix):
+    """保存の窓で決めた名前に、無ければ拡張子を足して返す。上書きしないときは空の文字列を返す。
+
+    保存の窓が上書きを確かめるのは、打った名前のファイルだけ。拡張子を足した名前が既にあれば、ここで確かめる。"""
+    if path.lower().endswith(".json"):
+        return path
+    path += suffix
+    if os.path.lexists(path) and QMessageBox.question(
+            parent, "上書きの確認", f"{Path(path).name} は既にあります。上書きしますか？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+        return ""
+    return path
 
 
 def selected_mp4(path):

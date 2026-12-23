@@ -1,4 +1,5 @@
 """動画・静止画クリップの編集データと FFmpeg 書き出し。時刻はミリ秒。"""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
@@ -116,9 +117,12 @@ class Movie:
         if not isinstance(data, dict) or data.pop("movie_version", None) != 1:
             raise ValueError("動画編集用のプロジェクトを選んでください。")
         folder = Path(path).resolve().parent
-        data["clips"] = tuple(replace(Clip(**item), path=str(folder / item["path"])) for item in data["clips"])
+        clips = [replace(Clip(**item), path=str(folder / item["path"])) for item in data["clips"]]
+        data["clips"] = moved_beside(clips, folder)
         if data.get("music"):
-            data["music"] = str(folder / data["music"])
+            music = folder / data["music"]
+            beside = folder / music.name
+            data["music"] = str(beside if not music.is_file() and beside.is_file() else music)
         movie = cls(**data)
         dimensions(movie.size)
         if type(movie.fps) not in (int,float) or not 1 <= movie.fps <= 120:
@@ -149,6 +153,26 @@ class Movie:
                     and 16 <= c.font <= 96 and isinstance(c.caption, str)):
                 raise ValueError(f"素材または設定を確認してください。{c.path}")
         return movie
+
+
+def moved_beside(clips, folder):
+    """元の場所に無い素材を、プロジェクトと同じフォルダーの同じ名前のファイルに替えて返す。
+
+    別の動画を黙って使わないよう、名前が 1 つに決まり、長さも同じときだけ替える。"""
+    missing = {c.path for c in clips if not Path(c.path).is_file()}
+    names = [Path(path).name for path in missing]
+    def look(path):
+        beside = folder / Path(path).name
+        if names.count(beside.name) > 1 or not beside.is_file():
+            return path
+        try:
+            length = probe(beside).length
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            return path
+        return str(beside) if all(abs(length - c.length) <= 100 for c in clips if c.path == path) else path
+    with ThreadPoolExecutor(8) as pool:
+        found = dict(zip(missing, pool.map(look, missing)))
+    return tuple(replace(c, path=found.get(c.path, c.path)) for c in clips)
 
 
 def dimensions(size):
@@ -185,7 +209,7 @@ def probe(path):
             raise ValueError("画像を開けません。")
         return Clip(path, 600000, 3000)
     result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", path],
-                            capture_output=True, timeout=15)
+                            capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     info = result.stderr.decode(errors="replace")
     match = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info)
     if not match or "Video:" not in info:
@@ -196,6 +220,15 @@ def probe(path):
         raise ValueError("0.05 秒以上、24 時間以内の素材を選んでください。")
     size,rate = source_format(info)
     return Clip(path, length, length, "Audio:" in info,source_size=size,source_fps=rate)
+
+
+def probe_all(paths):
+    """素材をまとめて調べる。1 件ずつ待つと、何十本も足すときに画面が何秒も止まるので、並べて調べる。"""
+    paths = list(paths)
+    if len(paths) < 2:
+        return tuple(map(probe, paths))
+    with ThreadPoolExecutor(8) as pool:
+        return tuple(pool.map(probe, paths))
 
 
 def caption_image(clip, width, height):
@@ -390,12 +423,36 @@ def both_sides(path):
 
     ffmpeg に任せて 2 チャンネルにすると、音が約 3 dB 小さくなる。"""
     try:
-        result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=15)
+        result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=15,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         return ""  # 遅い保存先。音が小さくなるだけなので、書き出しは続ける
     # 題名や説明にも「Audio:」や「mono」と書けるので、音の流れを表す行だけを読む
     sound = re.search(r"^\s*Stream #\d+:\d+[^\n]*?: Audio: ([^\n]*)", result.stderr.decode(errors="replace"), re.M)
     return ",pan=stereo|c0=c0|c1=c0" if sound and re.search(r"Hz, (?:mono|1 channels)\b", sound[1]) else ""
+
+
+def reading_point(path, start):
+    """start 秒に映っているコマから読めるように、ffmpeg に渡す読み始めの秒を返す。
+
+    コマの間が長く空く動画（画面の録画など）では、start まで飛ばすと、空いた所の先のコマから始まることがある。
+    最初のコマの時刻を見て、start より後なら、手前へ戻る。"""
+    back = 1
+    at = start
+    while at > 0:
+        try:
+            result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-noaccurate_seek", "-ss", str(at), "-i", str(path),
+                                     "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-"],
+                                    capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            return at  # 遅い保存先。書き出しは続ける
+        first = re.search(r"pts_time:\s*(-?[\d.]+)", result.stderr.decode(errors="replace"))
+        # 終わりの近くでは、読めるコマが無いこともある。そのときも、手前へ戻る
+        if first and at + float(first[1]) <= start + .05:
+            return at
+        at = max(0, start - back)
+        back *= 2
+    return 0
 
 
 def render(movie, destination, progress=lambda text: None, cancelled=lambda: False, preview=False):
@@ -414,11 +471,19 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                 raise InterruptedError("書き出しを中止しました。")
             progress(f"クリップ {i + 1} / {len(movie.clips)} を処理中")
             duration = max(1, round(c.duration * fps)) / fps
+            begin = 0 if c.still else reading_point(c.path, c.start / 1000)
+            lead = c.start / 1000 - begin  # 読み始めから、区間の始めまでの秒
             args = (["-loop", "1", "-framerate", str(fps)] if c.still else
-                    ["-ss", str(c.start / 1000), "-t", str((c.end - c.start) / 1000)])
+                    ["-noaccurate_seek", "-ss", str(begin)])
             args += ["-i", str(Path(c.path).resolve(strict=True))]
             color = "" if c.still else source_color(c.path)
-            filters = [*([color] if color else []), f"setpts=(PTS-STARTPTS)/{c.speed}", c.filters(),
+            # 区間の始めを時刻 0 にする。最初のコマや音がそれより後にあっても、0 へ詰めない（詰めると、映像と音がずれる）。
+            # 手前から読んだコマのうち、区間の始めに映っている 1 枚は残す（映像が先に終わっていれば、最後のコマを続ける）。
+            # 終わりより先のコマは、次のクリップの分なので使わない。
+            timing = ([f"setpts=(PTS-STARTPTS)/{c.speed}"] if c.still else
+                      [f"setpts=(PTS-{lead}/TB)/{c.speed}", "tpad=stop=-1:stop_mode=clone",
+                       f"fps={fps}:start_time=0", f"trim=end={c.duration}"])
+            filters = [*([color] if color else []), *timing, c.filters(),
                        f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2",
                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={fps}",
                        f"tpad=stop_mode=clone:stop_duration={duration}"]
@@ -441,7 +506,8 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                           "format=yuva420p[text];[base][text]overlay=0:0")
             graph += "[v];"
             if c.audio and not c.still:
-                graph += f"[0:a:0]asetpts=PTS-STARTPTS,atempo={c.speed},volume={c.volume/100}{both_sides(c.path)},apad[a]"
+                graph += (f"[0:a:0]atrim=start={lead}:end={lead + (c.end - c.start) / 1000},asetpts=PTS-{lead}/TB,"
+                          f"aresample=async=1:first_pts=0,atempo={c.speed},volume={c.volume/100}{both_sides(c.path)},apad[a]")
             else:
                 graph += "anullsrc=r=48000:cl=stereo[a]"
             part = f"part{i}.mkv"

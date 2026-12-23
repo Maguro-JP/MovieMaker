@@ -16,9 +16,9 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe, render, continue_movie, same_motion
+from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
 from .playback import Playback
-from .save_location import existing_folder, remember_video, save_suggestion, selected_mp4
+from .save_location import existing_folder, project_name, remember_video, save_suggestion, selected_mp4
 
 
 # 立ち絵の待機で、前の動画があり資料絵が無いときに、編集画面の「制作チャット」に「生成: 」の文が届いたときの案内。
@@ -870,7 +870,7 @@ class Studio(QDialog):
 
     def add_paths(self, paths, *, initial=False):
         try:
-            clips = tuple(probe(path) for path in paths)
+            clips = probe_all(paths)
             movie = self.movie
             if clips and not movie.clips and movie==Movie() and not clips[0].still:
                 movie = replace(movie,size=clips[0].source_size or movie.size,
@@ -900,8 +900,11 @@ class Studio(QDialog):
         path, _ = QFileDialog.getSaveFileName(self, "編集の途中を保存", "動画編集.movie.json", "動画編集 (*.json)")
         if not path:
             return False
+        path = project_name(self, path, ".movie.json")
+        if not path:
+            return False
         try:
-            self.movie.save(path if path.lower().endswith(".json") else path + ".movie.json")
+            self.movie.save(path)
         except OSError as exc:
             QMessageBox.warning(self, "保存できません", str(exc))
             return False

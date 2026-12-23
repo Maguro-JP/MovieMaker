@@ -63,6 +63,116 @@ class CuttingTest(unittest.TestCase):
                 render(Movie((probe(clip),), music=music, level=100), out)
                 self.assertAlmostEqual(level(out), level(self.source), delta=.7)
 
+    def seconds_of(self, movie):
+        """書き出した動画の（コマごとの明るさ, 音が鳴り始める秒）を返す。"""
+        out = self.root / f"timing-{len(list(self.root.iterdir()))}.mp4"
+        render(movie, out)
+        def raw(*args):
+            return subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), *args, "-"], capture_output=True, check=True).stdout
+        frames = raw("-map", "0:v", "-vf", "scale=4:4,format=gray", "-f", "rawvideo")
+        sound = memoryview(raw("-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "s16le")).cast("h")
+        heard = next((i / 8000 for i, value in enumerate(sound) if abs(value) > 3000), None)
+        return [frames[i] for i in range(0, len(frames), 16)], heard
+
+    def make(self, name, *args):
+        path = self.root / name
+        subprocess.run(["ffmpeg", "-v", "error", *args, str(path)], check=True)
+        return probe(path)
+
+    def test_a_cut_inside_a_long_pause_of_a_variable_rate_video_shows_the_pause(self):
+        # 画面の録画のように、コマが何秒も来ない動画。1 秒から 5 秒まで黒いまま止まり、5 秒で白くなって音が鳴る。
+        clip = self.make("録画 可変.mp4", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=7,geq=lum='if(gte(T,5),235,16)':cb=128:cr=128,"
+                         "select='lt(t,1)+gte(t,5)'", "-f", "lavfi", "-i", "aevalsrc='if(gte(t,5),sin(2*PI*1000*t)*.5,0)':d=7:s=48000",
+                         "-fps_mode", "vfr", "-c:v", "libx264", "-c:a", "aac")
+        frames, heard = self.seconds_of(Movie((replace(clip, start=3000),)))
+        self.assertEqual(len(frames), 120)
+        self.assertAlmostEqual(next(i for i, v in enumerate(frames) if v > 120) / 30, 2, delta=.07)
+        self.assertAlmostEqual(heard, 2, delta=.07)
+        # 白くなる前だけを使う区間に、区間の外の白いコマを出さない
+        frames, _ = self.seconds_of(Movie((replace(clip, start=2000, end=4000),)))
+        self.assertEqual((len(frames), max(frames) < 60), (60, True))
+        # 2 倍速でも、映像と音がそろう
+        frames, heard = self.seconds_of(Movie((replace(clip, start=3000, speed=2.0),)))
+        self.assertAlmostEqual(next(i for i, v in enumerate(frames) if v > 120) / 30, 1, delta=.07)
+        self.assertAlmostEqual(heard, 1, delta=.07)
+
+    def test_sound_that_starts_late_keeps_its_place(self):
+        clip = self.make("遅い音.mp4", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=4",
+                         "-f", "lavfi", "-i", "sine=1000:d=2,volume=6", "-filter_complex", "[1:a]asetpts=PTS+2/TB[a]",
+                         "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-c:a", "aac")
+        self.assertAlmostEqual(self.seconds_of(Movie((clip,)))[1], 2, delta=.07)
+        self.assertAlmostEqual(self.seconds_of(Movie((replace(clip, start=1000),)))[1], 1, delta=.07)
+
+    def test_a_cut_after_the_last_picture_keeps_showing_it(self):
+        # 映像が 1 コマだけで、音だけが続く動画の後ろ半分。
+        clip = self.make("一コマ.mp4", "-f", "lavfi", "-i", "color=white:s=64x36:r=30:d=0.034", "-f", "lavfi", "-i", "sine=1000:d=3",
+                         "-c:v", "libx264", "-c:a", "aac")
+        frames, _ = self.seconds_of(Movie((replace(clip, start=2000, end=3000),)))
+        self.assertEqual((len(frames), min(frames) > 200), (30, True))
+
+    def test_work_and_material_moved_together_open_again(self):
+        # 素材と編集を別々のフォルダーに置き、あとで 1 つのフォルダーへまとめて移す。
+        for name in ("素材", "編集", "移した先"):
+            (self.root / name).mkdir()
+        video, music = self.root / "素材" / "海 の動画.mp4", self.root / "素材" / "曲.wav"
+        shutil.copy(self.source, video)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine", "-t", "1", str(music)], check=True)
+        movie = Movie((replace(probe(video), end=600, caption="海"),), music=str(music))
+        movie.save(self.root / "編集" / "夏.movie.json")
+        target = (self.root / "移した先").resolve()
+        for path in (video, music, self.root / "編集" / "夏.movie.json"):
+            shutil.move(path, target)
+        opened = Movie.load(target / "夏.movie.json")
+        self.assertEqual(opened, replace(movie, clips=(replace(movie.clips[0], path=str(target / video.name)),),
+                                         music=str(target / music.name)))
+
+    def test_another_video_of_the_same_name_is_not_used_instead(self):
+        (self.root / "編集").mkdir()
+        gone = self.root / "別" / self.source.name
+        Movie((Clip(str(gone), 9000, 1000),)).save(self.root / "編集" / "a.json")
+        shutil.copy(self.source, self.root / "編集")  # 同じ名前だが、長さが違う
+        with self.assertRaisesRegex(ValueError, "見つかりません"):
+            Movie.load(self.root / "編集" / "a.json")
+        # 違うフォルダーの同じ名前が 2 つあると、どちらの素材か決められない
+        length = probe(self.source).length
+        Movie(tuple(Clip(str(self.root / name / self.source.name), length, length) for name in ("甲", "乙"))).save(
+            self.root / "編集" / "b.json")
+        with self.assertRaisesRegex(ValueError, "2 件"):
+            Movie.load(self.root / "編集" / "b.json")
+
+    def test_saving_asks_before_replacing_the_name_with_the_added_ending(self):
+        d = Studio(QSettings(str(self.root / "save.ini"), QSettings.Format.IniFormat), None)
+        self.addCleanup(d.deleteLater)
+        d.add_paths([str(self.source)])
+        kept = self.root / "旅行.movie.json"
+        kept.write_text("前の編集", encoding="utf8")
+        buttons = QMessageBox.StandardButton
+        with patch("moviemaker.studio.QFileDialog.getSaveFileName", return_value=(str(self.root / "旅行"), "")), \
+                patch.object(QMessageBox, "question", return_value=buttons.No) as question:
+            self.assertFalse(d.save())
+            self.assertEqual(kept.read_text(encoding="utf8"), "前の編集")
+            self.assertNotEqual(d.movie, d.saved)
+            question.return_value = buttons.Yes
+            self.assertTrue(d.save())
+            self.assertEqual(question.call_count, 2)
+        self.assertEqual(Movie.load(kept), replace(d.movie, clips=(replace(d.movie.clips[0], path=str(self.source.resolve())),)))
+
+    def test_many_materials_are_read_side_by_side(self):
+        # 1 件ずつ待つと、30 本で画面が何秒も止まる。2 件が同時に動いていなければ、待ち合わせが時間切れになる。
+        from threading import Barrier
+        meet = Barrier(2)
+        def slow(path):
+            meet.wait(20)
+            return Clip(path, 1000, 1000)
+        d = Studio(QSettings(str(self.root / "many.ini"), QSettings.Format.IniFormat), None)
+        self.addCleanup(d.deleteLater)
+        names = [str(self.root / f"{i}.png") for i in range(8)]
+        with patch("moviemaker.cutting.probe", slow), patch("moviemaker.studio.probe", slow, create=True), \
+                patch.object(QMessageBox, "warning") as warning:
+            d.add_paths(names)
+        warning.assert_not_called()
+        self.assertEqual([c.path for c in d.movie.clips], names)  # 選んだ順に並べる
+
     def test_split_paste_undo_and_resume(self):
         d = Studio(QSettings(str(self.root / "test.ini"), QSettings.Format.IniFormat), None)
         self.addCleanup(d.deleteLater)
