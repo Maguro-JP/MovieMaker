@@ -1,6 +1,7 @@
 # 「AI の準備」を、NVIDIA の GPU が無い Windows で最後まで実際に動かして確かめる。
-# py ランチャー・uv.exe・cmd のスクリプトは手元の Linux で動かせないため、ここが実機に近い唯一の確認になる。
-# 準備に関わるファイルを変えた PR でだけ走る。1 回 約 6〜8 分（Windows は 2 倍で数えられ、12〜16 分ぶん）。
+# uv.exe・Windows の DLL・cmd のスクリプトは手元の Linux で動かせないため、ここが実機に近い唯一の確認になる。
+# このランナーは py ランチャーも Visual C++ の部品も持っているので、それに頼っていないことを、スクリプトの中で確かめる。
+# 準備に関わるファイルを変えた PR でだけ走る。1 回 約 8〜11 分（Windows は 2 倍で数えられ、16〜22 分ぶん）。
 name: AI setup check
 
 on:
@@ -34,7 +35,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install PySide6
-      - name: AI の準備を実際に動かす（CPU 用。uv で専用の Python 3.12 を入れる道）
+      - name: AI の準備を実際に動かす（CPU 用。設定と残り物で難しくした PC の形）
         run: python tools/ai_setup_check.py
       - name: Find-Python.cmd が Python 3.12 を返す
         shell: cmd

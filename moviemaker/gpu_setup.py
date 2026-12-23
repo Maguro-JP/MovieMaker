@@ -7,24 +7,34 @@
 手順:
   1. nvidia-smi で NVIDIA の GPU を確かめる。見つからなければ CPU 用の環境を作る
      （立ち絵の待機、AI 作画、相談は CPU でも動くため、GPU の無い PC でも準備できるようにする）
-  2. py -3.12 があれば使い、無ければ uv（1 つの exe）を取得して専用の Python 3.12 を入れる
-  3. 専用の環境（venv）を作る。GPU 用は gpu-1.4、CPU 用は cpu-1.4
+  2. uv（1 つの exe）を取得する。PC に入っている Python は使わない。ストア版は書き込み先が別の場所へ回され、
+     32 ビット版や ARM 版には PyTorch が無く、あとから消されることもあるため
+  3. 専用の Python 3.12（python フォルダー）と、専用の環境（venv）を作る。GPU 用は gpu-1.4、CPU 用は cpu-1.4
   4. PyTorch を入れる（GPU 用は CUDA 12.8 版、CPU 用は CPU 版）
-  5. requirements-ai.txt の部品を入れる
+  5. requirements-ai.txt の部品を入れ、Visual C++ の DLL を専用の Python の隣へ置く
+     （PyTorch と ONNX Runtime は、この DLL を自分では持っていない）
   6. 動くかを確かめ、通ったときだけ準備済みの印（ready）を書く
      GPU はあるのに PyTorch から使えないとき（6 だけが通らないとき）は、続けて CPU 用の環境を作る
      （CPU で動く機能まで使えないままにしない）。準備済みの CPU 用の環境があれば、作り直さずに使う
 
 Setup-GPU.cmd（GPU 用だけを作る）はスタートメニューの「MovieMaker GPU Setup」から使うので残す。
+前の準備の残りが壊れていて止まったときは、その環境のフォルダーだけを消して、1 回だけ作り直す。
+回線が切れたときは、少し待って続きから試す。止まったときは、コマンドの出力から原因を見分ける（CAUSES）。
 コマンドの実行（runner）とファイルの取得（download）は差し替えられ、Windows 以外でも試験できる。
 """
+import filecmp
 import http.client
 import os
+import platform
 import queue
+import re
+import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import urllib.request
 import zipfile
@@ -32,7 +42,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
+from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
                                QPushButton, QVBoxLayout)
 
 # 環境の名前は ai_movie.AI_ENVS（ai_python() が探す場所）と同じにする
@@ -44,6 +54,14 @@ CPU_TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cp
 # ほかの部品は、入れるときに合う版が決まるので、大きさを書けない
 TORCH_SIZES = {"gpu": (3_461_384_651, 7_387_551_278), "cpu": (619_352_539, 3_145_679_901)}
 UV_URL = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip"
+UV_VERSION = UV_URL.split("/download/")[1].split("/")[0]
+# PyTorch の wheel がある 64 ビット版（x64）を名指しする。ARM の PC でも、x64 版は変換して動く
+MANAGED_PYTHON = "cpython-3.12-windows-x86_64-none"
+# 専用の Python の隣へ置く、Visual C++ の DLL（msvc-runtime が、環境の Scripts へ入れる物のうち、使う物）
+RUNTIME_DLLS = ("vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll", "msvcp140.dll", "msvcp140_1.dll",
+                "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll", "concrt140.dll", "vcomp140.dll")
+# 回線の切断とファイルの使用中は、待てば直ることが多い。もう一度試す前に待つ秒数（この数だけやり直す）
+RETRY_WAITS = (5, 20)
 IMPORTS = ("import torch, onnxruntime, sentencepiece; "
            "from diffusers import LTXConditionPipeline, WanImageToVideoPipeline, LTXImageToVideoPipeline, WanVACEPipeline")
 CHECK = IMPORTS + "; assert torch.cuda.is_available() and torch.cuda.is_bf16_supported()"
@@ -82,6 +100,119 @@ def steps(mode="gpu"):
     if mode == "cpu":
         return tuple((key, CPU_STEP_NAMES.get(key, name)) for key, name in STEPS)
     return STEPS
+
+
+# 出力から見分けられる原因。（キー, 出力の中の印, 理由, 次にすること）。同じ行に印が 2 つあるときは、上の物を採る。
+# Windows のエラーの文は、表示の言語で変わるので、番号で見分ける
+_CAUSES = (
+    ("disk", r"Errno 28\b|(WinError|os error) (112|39)\b|No space left|not enough space",
+     "ディスクの空きが足りません。", "要らないファイルを消して空きを増やしてから、もう一度試してください。"),
+    ("longpath", r"(WinError|os error) 206\b|Long Path support",
+     "ファイルの場所の名前が長すぎて、書き込めませんでした。",
+     "Windows の「長いパス」（LongPathsEnabled）を有効にして PC を再起動してから、もう一度試してください。"),
+    ("blocked", r"(WinError|os error) (225|226|577|1260|4551)\b|Application Control policy|アプリケーション制御ポリシー",
+     "Windows かセキュリティーソフトが、AI を動かす部品を止めました。",
+     "Windows セキュリティの「保護の履歴」か、お使いのセキュリティーソフトの記録で、止められた物を許可してから、もう一度試してください。"),
+    ("memory", r"(WinError|os error) (8|14|1455)\b|^MemoryError",
+     "メモリーが足りず、部品を読み込めませんでした。",
+     "ほかのソフトを閉じるか、PC を再起動してから、もう一度試してください。"),
+    ("dll", r"(WinError|os error) (126|127)\b|DLL load failed|Error loading \".*\.dll\"",
+     "部品が使う Windows の DLL を読み込めませんでした。",
+     "Microsoft の Visual C++ 再頒布可能パッケージ（https://aka.ms/vs/17/release/vc_redist.x64.exe）を入れてから、もう一度試してください。"),
+    ("tls", r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|invalid peer certificate|UnknownIssuer",
+     "通信の相手の証明書を確かめられませんでした。",
+     "PC の日付と時刻が合っているかを確かめ、セキュリティーソフトの「暗号化された通信の検査」を止めてから、もう一度試してください。"),
+    ("network", r"ConnectionError|NewConnectionError|ProtocolError|Connection ?(broken|reset|aborted|refused)|Max retries|"
+                r"timed out|TimeoutError|IncompleteRead|BadStatusLine|getaddrinfo|dns error|error sending request|"
+                r"SSLError|SSLEOFError|(WinError|os error|Errno) (10[05]\d\d|110[01]\d)\b|HTTP error [45]\d\d|"
+                r"status (client|server) error|DO NOT MATCH THE HASHES|incomplete-download|BadZipFile",
+     "インターネットから取得している途中で、通信が切れました。",
+     "インターネットにつながっているかを確かめて、もう一度試してください。取得し終えた分は使い回します。"),
+    ("busy", r"(WinError|os error) (5|32|33|1224)\b|Errno 13\b|PermissionError",
+     "ファイルがほかのソフトに使われているか、書き込みを止められています。",
+     "PC を再起動してから、もう一度試してください。"),
+    ("crash", None, "部品が、読み込みの途中で異常終了しました。",
+     "Windows Update で Windows を最新にして PC を再起動してから、もう一度試してください。"),
+    ("cpu", None, "この PC の CPU では、AI を動かす部品を使えません。",
+     "もっと新しい CPU の PC で使ってください。AI を使わない編集は、この PC でもできます。"),
+)
+CAUSES = {key: (reason, action) for key, _, reason, action in _CAUSES}
+_MARKS = tuple((key, re.compile(mark, re.IGNORECASE)) for key, mark, _, _ in _CAUSES if mark)
+# 何も出さずに終わるときの終了コード（Windows の NTSTATUS）
+_EXIT_CODES = {0xC0000135: "dll", 0xC0000139: "dll", 0xC0000005: "crash", 0xC0000409: "crash", 0xC000001D: "cpu"}
+_ERROR_LINE = re.compile(r"^\s*(error\b|fatal\b|\w*(Error|Exception)\b|起動できませんでした)|error:", re.IGNORECASE)
+# 環境の外に原因があるときは、環境を作り直しても直らない。消すと、入れ終わった部品まで失う
+_OUTSIDE = frozenset(CAUSES) - {"dll", "crash"}
+
+
+def find_cause(lines, code):
+    """失敗したコマンドの出力と終了コードから、CAUSES のキーを返す。見分けられないときは None。
+
+    途中で直った通信の警告より、最後に出た物を採るので、終わりから読む。"""
+    if code & 0xFFFFFFFF in _EXIT_CODES:
+        return _EXIT_CODES[code & 0xFFFFFFFF]
+    for text in reversed(lines):
+        for key, mark in _MARKS:
+            if mark.search(text):
+                return key
+    return None
+
+
+def last_error(lines):
+    """出力の中の、最後のエラーの行。無ければ空。"""
+    return next((text.strip()[:400] for text in reversed(lines) if _ERROR_LINE.search(text)), "")
+
+
+def isolated_env(env):
+    """準備のコマンドに渡す環境変数。この PC の Python・pip・uv の設定（user = true、別の取得先など）を持ち込まない。
+
+    取得した物の置き場、中継サーバー、証明書は、その PC でつなぐために要る物なので残す。
+    """
+    kept = {}
+    for name, value in env.items():
+        key = name.upper()
+        if key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "PIP_CERT"):
+            if not os.path.exists(value):
+                continue  # 消えたソフトが残した指定。このままだと、どの取得も始まらない
+        elif key.startswith(("PYTHON", "PIP_", "UV_")) and key not in ("PIP_CACHE_DIR", "PIP_PROXY"):
+            continue
+        kept[name] = value
+    # pip の設定ファイルは、os.devnull を指すと 1 つも読まれない。部品は、PC で組み立てる物（コンパイラーが要る）を選ばせない
+    kept.update(PIP_CONFIG_FILE=os.devnull, PIP_DEFAULT_TIMEOUT="60", PIP_RETRIES="8", PIP_NO_INPUT="1",
+                PIP_ONLY_BINARY=":all:", UV_NO_CONFIG="1", UV_HTTP_TIMEOUT="60", UV_HTTP_RETRIES="6",
+                PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1",
+                # 出力を UTF-8 にそろえ、すぐに流す（末尾の表示が止まって見えないように）
+                PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+    for scheme, proxy in urllib.request.getproxies().items():
+        if scheme in ("http", "https"):  # uv は、環境変数の中継サーバーだけを見る
+            kept.setdefault(f"{scheme.upper()}_PROXY", proxy)
+    return kept
+
+
+HIDDEN = "（伏せました）"
+
+
+def redact(text):
+    """記録から、個人の名前になる物（ユーザーのフォルダー名、ユーザー名、PC の名前、通信の認証情報）を伏せる。"""
+    names = {os.environ.get(key, "") for key in ("USERNAME", "COMPUTERNAME", "USER")}
+    names.add(re.split(r"[\\/]", os.environ.get("USERPROFILE", "").rstrip("\\/"))[-1])
+    for name in sorted(names, key=len, reverse=True):
+        if len(name) > 2:  # 1〜2 文字の名前を文の中で探すと、関係の無い語まで伏せる。下のフォルダー名では伏せる
+            text = re.sub(re.escape(name), lambda _: HIDDEN, text, flags=re.IGNORECASE)
+    text = re.sub(r"((?:[\\/]|^)(?:Users|home)[\\/]+)[^\\/\"'<>|:*?\r\n]+", lambda found: found[1] + HIDDEN, text,
+                  flags=re.IGNORECASE | re.MULTILINE)
+    return re.sub(r"(://)[^/@\s]+@", lambda found: found[1] + HIDDEN + "@", text)
+
+
+def report_text(result, lines, folder=None):
+    """止まった準備の記録を、人に渡せる形（名前を伏せ、PC の様子を頭に付けた文）にする。"""
+    from . import __version__
+    head = [f"MovieMaker {__version__} / {platform.platform()} / {platform.machine()}", f"結果: {result}"]
+    try:
+        head.append(f"空き: {shutil.disk_usage(folder).free / 1e9:.1f} GB")
+    except (OSError, TypeError):
+        pass  # 空きを読めない場所でも、記録は渡せるようにする
+    return redact("\n".join([*head, "", *map(str, lines)]))
 
 
 # 失敗したときの理由と次にすること（キーは手順のキー）。GPU が見つからないときは失敗にせず、CPU 用を作る
@@ -156,16 +287,24 @@ class Cancelled(Exception):
 
 
 class Failed(Exception):
-    def __init__(self, key):
-        super().__init__(key)
-        self.key = key
+    """手順の失敗。cause は CAUSES のキー、見分けられなければ最後のエラーの行、それも無ければ空。"""
+
+    def __init__(self, key, cause=""):
+        super().__init__(key, cause)
+        self.key, self.cause = key, cause
+
+    @property
+    def result(self):
+        return f"{self.key}:{self.cause}" if self.cause else self.key
 
 
-def failure_text(key, mode="gpu", fallback=False):
-    """失敗の理由と次にすることを、画面に出す 2 行の日本語にする。
+def failure_text(result, mode="gpu", fallback=False):
+    """失敗の理由と次にすることを、画面に出す日本語にする。
 
+    result は、手順のキーか、「手順のキー:原因」。原因が CAUSES に無いときは、最後のエラーの行として、そのまま見せる。
     mode は作っていた環境の種類。fallback は、GPU 用の確認が通らずに CPU 用を作っていたとき。
     """
+    key, _, cause = result.partition(":")
     if key == "cancelled":
         reason, action = CANCELLED
     elif key == "unsupported":
@@ -175,6 +314,12 @@ def failure_text(key, mode="gpu", fallback=False):
         if fallback:
             # GPU のある PC で CPU 用の失敗だけを見せると、なぜ CPU 用なのかが分からない
             reason = FALLBACK_REASON + reason
+        if cause in CAUSES:
+            reason, action = reason + CAUSES[cause][0], CAUSES[cause][1]
+        elif cause:
+            # 分からない原因を、決まった案内（接続や空き）のせいにしない
+            reason += f"\n最後のエラー: {cause}"
+            action = "もう一度試してください。直らないときは、下の「詳しい記録」に、止まるまでの出力が残っています。"
     return f"{reason}\n次にすること: {action}"
 
 
@@ -186,6 +331,8 @@ def done_text(mode="gpu", fallback=False):
 class ProcessRunner:
     """コマンドを黒い窓を出さずに動かし、出力を 1 行ずつ渡す。cancel() で動いているコマンドを止める。"""
 
+    settings = {}  # コマンドに足して渡す環境変数（GpuSetup が決める）
+
     def __init__(self):
         self._process = None
         self._lock = threading.Lock()
@@ -193,9 +340,7 @@ class ProcessRunner:
 
     def __call__(self, command, on_line):
         from .ai_movie import external_launch, without_bundle_paths
-        env = without_bundle_paths(dict(os.environ))
-        # pip と Python の出力を UTF-8 にそろえ、すぐに流す（末尾の表示が止まって見えないように）
-        env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+        env = {**isolated_env(without_bundle_paths(dict(os.environ))), **self.settings}
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             with self._lock:
@@ -334,12 +479,18 @@ class GpuSetup:
         self.mode = "gpu"  # run() が nvidia-smi の結果で決め直す
         self.fallback = False  # GPU 用の確認が通らず、CPU 用に切り替えたか
         self.uv_dir = self.root / "uv"
+        self.uv = self.uv_dir / "uv.exe"
+        self.python_dir = self.root / "python"  # 専用の Python。uv の既定の場所に置くと、ほかの用途の uv の操作で消える
         self.requirements = Path(requirements)
         self.runner = runner or ProcessRunner()
         self.fetch = fetch
         self.windows = os.name == "nt" if windows is None else windows
+        self.runner.settings = {
+            "UV_PYTHON_INSTALL_DIR": str(self.python_dir), "UV_CACHE_DIR": str(self.uv_dir / "cache"),
+            "UV_PYTHON_INSTALL_REGISTRY": "0", "UV_PYTHON_INSTALL_BIN": "0"}
         self.cancelled = False
         self.log = []
+        self._output, self._code = [], 0  # いちばん新しいコマンドの出力と終了コード
 
     @property
     def env(self):
@@ -367,7 +518,9 @@ class GpuSetup:
 
     def run(self, on_step=lambda index: None, on_line=lambda text: None, on_progress=lambda pct: None,
             on_mode=lambda mode: None):
-        """全手順を進め、"ok" か失敗のキー（"cancelled"、手順のキー）を返す。
+        """全手順を進め、"ok"・"cancelled"・失敗した手順のキーを返す。
+
+        止まった原因の手がかりがあれば、キーのあとに ":" と原因を付ける（読み方は failure_text）。
 
         on_mode には、作る環境の種類（"gpu"・"cpu"）が決まったときに知らせる。
         GPU 用の確認が通らずに CPU 用へ切り替えたときは、もう 1 回知らせ、手順 2（環境づくり）からやり直す
@@ -397,35 +550,39 @@ class GpuSetup:
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             self.ready_marker.unlink(missing_ok=True)
             step(0)
-            if self._try(["nvidia-smi", "-L"], line) != 0:
+            if not self._has_gpu(line):
                 self.mode = "cpu"
                 self.ready_marker.unlink(missing_ok=True)  # ここから作り直す CPU 用の印も、同じ理由で消す
                 line("NVIDIA の GPU が見つかりませんでした。CPU 用の環境を作ります。")
                 line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。Wan や LTX などの動画モデルは使えません。")
             on_mode(self.mode)
             step(1)
-            use_py = self._try(["py", "-3.12", "-c", ""], line) == 0
-            if use_py:
-                line("Python 3.12 が見つかりました。これを使います。")
-            else:
-                line("Python 3.12 が見つかりません。uv で専用の Python 3.12 を入れます。")
-                self._ensure_uv(line, on_progress)
+            self._ensure_uv(line, on_progress)
 
-            def build():
-                """今の種類（self.mode）の環境を作り、動くと確かめられたら準備済みの印を書く。"""
-                step(2)
-                if use_py:
-                    self._call(["py", "-3.12", "-m", "venv", str(self.env)], line)
-                else:
-                    self._call([str(self.uv_dir / "uv.exe"), "venv", "--seed", "--python", "3.12",
-                                "--python-preference", "only-managed", "--allow-existing", str(self.env)], line)
+            def fill():
+                """今の種類（self.mode）の環境に部品を入れ、動くと確かめられたら準備済みの印を書く。"""
                 step(3)
                 self._call([str(self.python), *PIP, *(CPU_TORCH if self.mode == "cpu" else TORCH)], line)
                 step(4)
                 self._call([str(self.python), *PIP, "-r", str(self.requirements)], line)
+                self._place_runtime(line)
                 step(5)
                 self._call([str(self.python), "-c", CPU_CHECK if self.mode == "cpu" else CHECK], line)
                 self.ready_marker.write_text("OK\n", encoding="ascii")
+
+            def build():
+                step(2)
+                reused = self._make_env(line)
+                try:
+                    fill()
+                except Failed as error:
+                    if not reused or error.cause in _OUTSIDE or self._gpu_refused(error):
+                        raise
+                    line("前の準備の残りが壊れているかもしれないので、環境を作り直します。")
+                    step(2)
+                    self._remove_env()
+                    self._venv(line)
+                    fill()
 
             try:
                 build()
@@ -455,7 +612,7 @@ class GpuSetup:
         except Failed as error:
             name = dict(steps(self.mode)).get(error.key, error.key)
             line(f"「{name}」で止まりました。")
-            return error.key
+            return error.result
         except Exception as error:
             # 手順の外の失敗も、結果として返す。例外のまま抜けると、画面に結果が届かず、理由も出ない
             if self.cancelled:
@@ -463,7 +620,8 @@ class GpuSetup:
                 return "cancelled"
             self.log.append(traceback.format_exc())
             line(f"想定していないエラーで止まりました: {type(error).__name__}: {error}")
-            return "error"
+            cause = find_cause([f"{type(error).__name__}: {error}"], 0)
+            return f"error:{cause}" if cause else "error"
         finally:
             # 中止は、その 1 回の準備だけを止める。続けて呼ばれた準備は、初めから進む
             self.cancelled = False
@@ -472,34 +630,167 @@ class GpuSetup:
         if self.cancelled:
             raise Cancelled()
         line("> " + subprocess.list2cmdline(command))
-        code = self.runner(command, line)
+        self._output = output = []
+
+        def keep(text):
+            output.append(text)
+            del output[:-400]  # 原因を読むのは終わりのほうだけ
+            line(text)
+        self._code = self.runner(command, keep)
         if self.cancelled:
             raise Cancelled()
-        return code
+        return self._code
 
     def _call(self, command, line):
-        code = self._try(command, line)
-        if code != 0:
+        """コマンドを動かし、失敗を Failed にする。待てば直る失敗（回線、ファイルの使用中）は、待ってやり直す。"""
+        for wait in (*RETRY_WAITS, None):
+            code = self._try(command, line)
+            if code == 0:
+                return
             line(f"終了コード {code}")
-            raise Failed(self.key)
+            cause = find_cause(self._output, code)
+            if wait is None or cause not in ("network", "busy"):
+                raise Failed(self.key, cause or last_error(self._output))
+            self._wait(wait, CAUSES[cause][0], line)
+
+    def _wait(self, seconds, reason, line):
+        line(f"{reason}{seconds} 秒待って、もう一度試します。")
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.cancelled:
+                raise Cancelled()
+            time.sleep(0.1)
+
+    def _has_gpu(self, line):
+        """nvidia-smi が動くか。PATH に無い PC では、ドライバーが置く決まった場所の物を使う。"""
+        from .video_preflight import _driver_tool
+        if self._try(["nvidia-smi", "-L"], line) == 0:
+            return True
+        tool = _driver_tool()
+        return bool(tool) and self._try([tool, "-L"], line) == 0
+
+    def _gpu_refused(self, error):
+        """GPU 用の確認が、部品は読めたうえで「GPU を使えない」と答えたか。環境は壊れていない。"""
+        return self.mode == "gpu" and error.key == "check" and error.cause.startswith("AssertionError")
+
+    def _venv(self, line):
+        """専用の Python を入れ、環境を作る。前の環境があるときは、入っている部品を残したまま、Python だけをつなぎ直す。"""
+        self._call([str(self.uv), "venv", "--seed", "--python", MANAGED_PYTHON, "--python-preference", "only-managed",
+                    "--allow-existing", str(self.env)], line)
+
+    def _make_env(self, line):
+        """環境を用意する。前の準備の残りを使ったときは True。"""
+        reused, leftovers = self.env.exists(), self.env.exists() or self.python_dir.exists()
+        try:
+            self._venv(line)
+            # uv は前に調べた Python の様子を覚えているので、ファイルが欠けていても成功する。残り物を使うときは動かして確かめる
+            if not leftovers or self._try([str(self.python), "-m", "pip", "--version"], line) == 0:
+                return reused
+        except Failed as error:
+            if error.cause in _OUTSIDE:
+                raise
+        line("前の準備の残りが壊れているので、専用の Python を入れ直して、環境を作り直します。")
+        self._try([str(self.uv), "python", "install", "--reinstall", MANAGED_PYTHON], line)
+        self._remove_env()
+        self._venv(line)
+        return False
+
+    def _remove_env(self):
+        """今の種類の環境のフォルダー（この準備が作った物）だけを消す。モデルや、もう一方の環境には触らない。"""
+        def writable(function, path, _error):
+            os.chmod(path, stat.S_IWRITE)  # 読み取り専用のファイルは、Windows では消せない
+            function(path)
+        folder = str(self.env)
+        if os.name == "nt":
+            folder = "\\\\?\\" + os.path.abspath(folder)  # 260 文字より長い場所も消せるようにする
+        for left in (2, 1, 0):
+            if not os.path.lexists(folder):
+                return
+            try:
+                shutil.rmtree(folder, onexc=writable)
+                return
+            except OSError as error:
+                if not left:
+                    self.log.append(f"前の環境を消せませんでした: {type(error).__name__}: {error}")
+                    raise Failed(self.key, "busy") from error
+                time.sleep(0.5)  # セキュリティーソフトの検査が終われば消せる
+
+    def _place_runtime(self, line):
+        """Visual C++ の DLL を、専用の Python（python.exe）の隣に置く。
+
+        環境の Scripts の python.exe は、専用の Python を起こすだけの物なので、Windows が DLL を探す
+        「アプリのフォルダー」は、起こされる側になる。PC に古い版や、何も入っていないときも、ここの物が使われる。
+        """
+        try:
+            config = (self.env / "pyvenv.cfg").read_text(encoding="utf-8")
+        except OSError:
+            return
+        found = re.search(r"(?m)^home\s*=\s*(.+?)\s*$", config)
+        home = Path(found[1]) if found else None
+        if home is None or self.python_dir.resolve() not in home.resolve().parents:
+            line("専用の Python ではないので、Visual C++ の部品は置きません。")
+            return
+        for name in RUNTIME_DLLS:
+            source, target = self.env / "Scripts" / name, home / name
+            try:
+                if not source.is_file() or target.is_file() and filecmp.cmp(source, target, shallow=False):
+                    continue
+                part = target.with_suffix(".part")
+                shutil.copyfile(source, part)
+                os.replace(part, target)
+                line(f"Visual C++ の部品を置きました: {name}")
+            except OSError as error:
+                # 動いている AI の処理が使っている間は替えられない。足りないかどうかは、最後の確認で分かる
+                line(f"Visual C++ の部品を置けませんでした: {name} ({error})")
 
     def _ensure_uv(self, line, on_progress):
-        if (self.uv_dir / "uv.exe").is_file():
-            return
+        if self.uv.is_file():
+            code = self._try([str(self.uv), "--version"], line)
+            version = re.search(r"\buv (\d+\.\d+\.\d+)", "\n".join(self._output))
+            if code == 0 and (not version or version[1] == UV_VERSION):
+                return
+            line("前に取得した uv が壊れているか、古い版なので、取得し直します。")
         line(f"uv を取得しています: {UV_URL}")
+        archive = self.uv_dir / "uv.zip"
+        for wait in (*RETRY_WAITS, None):
+            try:
+                self.uv_dir.mkdir(parents=True, exist_ok=True)
+                self.fetch(UV_URL, archive, on_progress, lambda: self.cancelled)
+                extract_uv(archive, self.uv_dir)
+                archive.unlink(missing_ok=True)
+                break
+            except Cancelled:
+                raise
+            # urllib の失敗（URLError）も OSError。取得の途中で通信が切れたとき（IncompleteRead）は HTTPException
+            except (OSError, zipfile.BadZipFile, http.client.HTTPException) as error:
+                text = f"{type(error).__name__}: {error}"
+                line(f"uv を取得できませんでした: {text}")
+                cause = find_cause([text], 0)
+                if wait is not None and cause in ("network", "busy"):
+                    self._wait(wait, CAUSES[cause][0], line)
+                    continue
+                if cause not in ("network", "tls") or not self._fetch_uv_with_curl(archive, line):
+                    raise Failed("python", cause or text) from error
+                break
+        on_progress(100)
+
+    def _fetch_uv_with_curl(self, archive, line):
+        """Windows に付いている curl.exe で uv を取得する。取得できたら True。
+
+        Python が信じるのは、Windows に今ある証明書だけ。curl.exe は Windows の検証を通すので、
+        まだ取り寄せていない証明書の相手や、Windows の設定だけでつながる回線でも取得できる。
+        """
+        line("Windows の curl で、もう一度取得します。")
+        archive.unlink(missing_ok=True)
+        if self._try(["curl.exe", "-fsSL", "--retry", "2", "-o", str(archive), UV_URL], line) != 0:
+            return False
         try:
-            self.uv_dir.mkdir(parents=True, exist_ok=True)
-            archive = self.uv_dir / "uv.zip"
-            self.fetch(UV_URL, archive, on_progress, lambda: self.cancelled)
             extract_uv(archive, self.uv_dir)
             archive.unlink(missing_ok=True)
-        except Cancelled:
-            raise
-        # urllib の失敗（URLError）も OSError。取得の途中で通信が切れたとき（IncompleteRead）は HTTPException
-        except (OSError, zipfile.BadZipFile, http.client.HTTPException) as error:
-            line(f"uv を取得できませんでした: {error}")
-            raise Failed("python") from error
-        on_progress(100)
+        except (OSError, zipfile.BadZipFile) as error:
+            line(f"uv を取り出せませんでした: {type(error).__name__}: {error}")
+            return False
+        return True
 
 
 class SetupThread(QThread):
@@ -527,6 +818,9 @@ class SetupThread(QThread):
                 debuglog.write("AI の準備: 例外", cause)  # 記録の入れ物を持たない準備でも、原因を残す
             result = "error"
         self.done.emit(result)
+
+
+COPY = "記録をコピー"
 
 
 class GpuSetupDialog(QDialog):
@@ -591,6 +885,12 @@ class GpuSetupDialog(QDialog):
         root.addWidget(self.message)
 
         row = QHBoxLayout()
+        self.copy_button = QPushButton(COPY)
+        self.copy_button.setToolTip("止まるまでの出力を、ユーザー名と PC の名前を伏せてコピーします。")
+        self.copy_button.setAutoDefault(False)
+        self.copy_button.clicked.connect(self.copy_record)
+        self.copy_button.setVisible(False)
+        row.addWidget(self.copy_button)
         row.addStretch(1)
         self.cancel_button = QPushButton("中止")
         self.cancel_button.clicked.connect(self.cancel)
@@ -635,6 +935,8 @@ class GpuSetupDialog(QDialog):
         self.output.clear()
         self.message.setText("")
         self.retry_button.setVisible(False)
+        self.copy_button.setVisible(False)
+        self.copy_button.setText(COPY)
         self.cancel_button.setEnabled(True)
         self.close_button.setEnabled(False)
         for mark, bar in zip(self.marks, self.bars):
@@ -745,6 +1047,13 @@ class GpuSetupDialog(QDialog):
             log = debuglog.log_file()
             self.message.setText(f"{failure_text(result, mode, fallback)}\n詳しい記録: {log}")
             self.retry_button.setVisible(result != "unsupported")
+            self.copy_button.setVisible(result not in ("unsupported", "cancelled"))
+
+    def copy_record(self):
+        """止まった準備の記録を、名前を伏せてクリップボードに入れる。"""
+        QApplication.clipboard().setText(
+            report_text(self.result, getattr(self.setup, "log", ()), getattr(self.setup, "root", None)))
+        self.copy_button.setText("コピーしました")
 
     def _thread_ended(self):
         """結果を返さずに終わった準備を、失敗として終える（結果を待ち続けて、画面を閉じられなくしない）。
