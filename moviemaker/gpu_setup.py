@@ -40,6 +40,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -72,6 +73,13 @@ RUNTIME_DLLS = ("vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.
                 "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll", "concrt140.dll", "vcomp140.dll")
 # 回線の切断とファイルの使用中は、待てば直ることが多い。もう一度試す前に待つ秒数（この数だけやり直す）
 RETRY_WAITS = (5, 20)
+# 確かめるだけのコマンドを待つ長さ（秒）。ドライバーが固まると、nvidia-smi も GPU の計算も、答えを返さずに待ち続ける。
+# 部品の確認は、遅いディスクとセキュリティーソフトの検査で数分かかるので、長く待つ。取得のコマンドには付けない
+# （回線が遅いと何時間もかかり、止まっているのか進んでいるのかを、時間では見分けられない）
+DRIVER_LIMIT, QUICK_LIMIT, CHECK_LIMIT = 60, 300, 1200
+GRACE = 5  # コマンドが終わったか、止めたあとに、残りの出力を待つ秒数
+TIMED_OUT = 0xC00000B5  # 待つ長さを過ぎて止めたときの終了コード（Windows の STATUS_IO_TIMEOUT）
+LOCK_NAME = "setup.lock"  # 準備が動いている間だけ、OS の印（ロック）を付けておくファイル
 IMPORTS = ("import torch, onnxruntime, sentencepiece; "
            "from diffusers import LTXConditionPipeline, WanImageToVideoPipeline, LTXImageToVideoPipeline, WanVACEPipeline")
 # 支えない世代の GPU でも、2 つの問い合わせは True になる（BF16 は、値を置けるかだけを見る）。計算を 1 回通して確かめる
@@ -133,7 +141,8 @@ _CAUSES = (
     ("gpu_model", r"no kernel image is available",
      "この GPU の世代は、AI を動かす部品（PyTorch）が対応していません。",
      "GeForce では GTX 10 シリーズから RTX 50 シリーズまでの、BF16 に対応した GPU の PC で使ってください。"),
-    ("gpu_memory", r"OutOfMemoryError|CUDA out of memory",
+    # 計算の途中の不足は「CUDA out of memory」、GPU を使い始める所の不足は「CUDA error: out of memory」と出る
+    ("gpu_memory", r"OutOfMemoryError|CUDA (error: )?out of memory|CUBLAS_STATUS_ALLOC_FAILED",
      "GPU のメモリーが足りませんでした。",
      "ゲームや動画の編集など、GPU を使っているほかのソフトを閉じてから、もう一度試してください。"),
     ("memory", r"(WinError|os error) (8|14|1455)\b|^MemoryError",
@@ -160,6 +169,8 @@ _CAUSES = (
     ("busy", r"(WinError|os error) (5|32|33|1224)\b|Errno 13\b|PermissionError",
      "ファイルがほかのソフトに使われているか、書き込みを止められています。",
      "PC を再起動してから、もう一度試してください。"),
+    ("stuck", None, "長い時間待っても、確認の答えが返りませんでした。",
+     "動いているほかのソフトを終え、PC を再起動してから、もう一度試してください。"),
     ("crash", None, "部品が、読み込みの途中で異常終了しました。",
      "Windows Update で Windows を最新にして PC を再起動してから、もう一度試してください。"),
     ("cpu", None, "この PC の CPU では、AI を動かす部品を使えません。",
@@ -169,7 +180,8 @@ GPU_SIDE = ("old_driver", "gpu_model")
 CAUSES = {key: (reason, action) for key, _, reason, action in _CAUSES}
 _MARKS = tuple((key, re.compile(mark, re.IGNORECASE)) for key, mark, _, _ in _CAUSES if mark)
 # 何も出さずに終わるときの終了コード（Windows の NTSTATUS）
-_EXIT_CODES = {0xC0000135: "dll", 0xC0000139: "dll", 0xC0000005: "crash", 0xC0000409: "crash", 0xC000001D: "cpu"}
+_EXIT_CODES = {0xC0000135: "dll", 0xC0000139: "dll", 0xC0000005: "crash", 0xC0000409: "crash", 0xC000001D: "cpu",
+               TIMED_OUT: "stuck"}
 _ERROR_LINE = re.compile(r"^\s*(error\b|fatal\b|\w*(Error|Exception)\b|起動できませんでした)|error:", re.IGNORECASE)
 _WARNING_LINE = re.compile(r"^\s*warn(ing)?\b", re.IGNORECASE)
 # 理由まで書いてあるエラーの行（例外の名前か、エラーの番号がある）
@@ -364,6 +376,9 @@ def fallback_text(fallback):
             "直らないときは、「ヘルプ」→「ログのディレクトリを開く」の記録に、止まるまでの出力が残っています。")
 
 
+RUNNING = ("AI の準備が、MovieMaker の別の画面で、もう進んでいます。同時に進めると部品が壊れるので、こちらでは始めませんでした。",
+           "別の画面の準備が終わるのを待ってから、もう一度試してください。"
+           "別の画面が見当たらないときは、PC を再起動してから、もう一度試してください。")
 CANCELLED = ("中止しました。", "もう一度試すと、入れ終わった部品は使い回して続きから進めます。")
 UNSUPPORTED = ("この準備は Windows 版だけで使えます。",
                "Windows 以外では requirements-ai.txt を自分の Python に入れ、MOVIEMAKER_AI_PYTHON を設定してください。")
@@ -413,6 +428,8 @@ def failure_text(result, mode="gpu", fallback=False):
         reason, action = CANCELLED
     elif key == "unsupported":
         reason, action = UNSUPPORTED
+    elif key == "running":
+        reason, action = RUNNING
     else:
         reason, action = (CPU_FAILURES.get(key) if mode == "cpu" else None) or FAILURES[key]
         if fallback:
@@ -441,6 +458,7 @@ class ProcessRunner:
     """コマンドを黒い窓を出さずに動かし、出力を 1 行ずつ渡す。cancel() で動いているコマンドを止める。"""
 
     settings = {}  # コマンドに足して渡す環境変数（GpuSetup が決める）
+    limit = None  # 次に動かすコマンドを待つ秒数（GpuSetup が決める）。None なら、終わるまで待つ
 
     def __init__(self):
         self._process = None
@@ -463,22 +481,63 @@ class ProcessRunner:
         except OSError as error:
             on_line(f"起動できませんでした: {command[0]} ({error})")
             return -1
-        for raw in self._process.stdout:
-            on_line(raw.decode("utf-8", errors="replace").rstrip())
-        code = self._process.wait()
+        code = self._follow(self._process, on_line)
         with self._lock:
             self._process = None
         return code
+
+    def _follow(self, process, on_line):
+        """出力を渡しながら、終わりを待つ。
+
+        読む所は別のスレッドに分ける。固まったドライバーを待つコマンドは、出力も終わりも返さないので、
+        同じスレッドで読むと、待つ長さも中止も見られない。終わったコマンドの子が出力の口を持ったまま残ったときも、
+        待ち続けない。書き込みをするコマンド（limit が無い物）は、中止のあとも、本当に終わるまで待つ。
+        """
+        lines, limit = queue.SimpleQueue(), self.limit
+
+        def read():
+            with process.stdout as out:
+                for raw in out:
+                    lines.put(raw)
+            lines.put(None)
+        threading.Thread(target=read, daemon=True).start()
+        start, ended, stopped, reading = time.monotonic(), None, False, True
+        while reading or process.poll() is None:
+            try:
+                raw = lines.get(timeout=0.1)
+                reading = raw is not None
+                if reading:
+                    on_line(raw.decode("utf-8", errors="replace").rstrip())
+                    ended = None
+            except queue.Empty:
+                if process.poll() is None and not (limit and (stopped or self._cancelled)):
+                    ended = None
+                else:
+                    ended = ended or time.monotonic()
+                    if time.monotonic() - ended > GRACE:
+                        break
+            if limit and not stopped and process.poll() is None and time.monotonic() - start > limit:
+                stopped = True
+                on_line(f"{limit} 秒待っても終わらないので、止めます。")
+                try:
+                    self._kill(process)
+                except (OSError, subprocess.SubprocessError) as error:  # 止められなくても、待つのはやめる
+                    on_line(f"止められませんでした: {type(error).__name__}: {error}")
+        code = process.poll()
+        return TIMED_OUT if stopped else -1 if code is None else code
 
     def cancel(self):
         with self._lock:
             self._cancelled = True
             process = self._process
-        if process is None or process.poll() is not None:
-            return
+        if process is not None and process.poll() is None:
+            self._kill(process)
+
+    @staticmethod
+    def _kill(process):
         if os.name == "nt":
             # pip が起こした子も含めて止める
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True,
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, timeout=15,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         else:
             process.kill()
@@ -599,6 +658,7 @@ class GpuSetup:
         self._fresh = False
         self._touched, self._failed_check = set(), set()  # この回に手を付けた環境と、確認が通らなかった環境
         self._not_running = set()  # この回に、使えるかを確かめて、動かなかった環境
+        self._claimed = None  # この準備が、ロックを付けて開いているファイル
         self._parts = {}  # Python をつなぎ直しただけで、部品はまだ変えていない、準備済みだった環境と、そのときの _part_names
         self.uv_dir = self.root / "uv"
         self.uv = self.uv_dir / "uv.exe"
@@ -607,7 +667,7 @@ class GpuSetup:
         self.runner = runner or ProcessRunner()
         self.fetch = fetch
         self.windows = os.name == "nt" if windows is None else windows
-        self.runner.settings = {
+        self._settings = self.runner.settings = {
             "UV_PYTHON_INSTALL_DIR": str(self.python_dir), "UV_CACHE_DIR": str(self.uv_dir / "cache"),
             "UV_PYTHON_INSTALL_REGISTRY": "0", "UV_PYTHON_INSTALL_BIN": "0"}
         self.cancelled = False
@@ -666,22 +726,80 @@ class GpuSetup:
             if cancelled and self._parts.get(env):
                 untouched = self._parts[env] == self._part_names(env)
             gpu = env.name == ENV_NAME
-            if env in self._failed_check or not self._python_of(env).is_file():
+            if env in self._failed_check or cancelled and env in self._not_running or not self._python_of(env).is_file():
                 continue
             if not untouched or gpu and self.mode == "cpu" and not cancelled:
                 if cancelled:
                     continue
                 line("前に準備した環境が、そのまま使えるかを確かめます。")
-                if self._try([str(self._python_of(env)), "-c", CHECK if gpu else CPU_CHECK], line) != 0:
+                if not self._runs(env, line):
                     self._not_running.add(env)
                     continue
-            elif not cancelled and self._try([str(self._python_of(env)), "-c", "import sys"], line) != 0:
+            elif not cancelled and self._try([str(self._python_of(env)), "-c", "import sys"], line, QUICK_LIMIT) != 0:
                 self._not_running.add(env)
                 continue  # 手を付けていなくても、共有の Python が消えたり止められたりしていると動かない
             (env / "ready").write_text("OK\n", encoding="ascii")
             if not self.kept:
                 line(KEPT)
             self.kept = True
+
+    def _runs(self, env, line):
+        """環境の最後の確認が通るか。GPU のメモリー不足は、部品が動いて GPU に届いたあとの、ほかのソフトの都合なので、動くと見る。"""
+        code = self._try([str(self._python_of(env)), "-c", CHECK if env.name == ENV_NAME else CPU_CHECK], line, CHECK_LIMIT)
+        return code == 0 or env.name == ENV_NAME and find_cause(self._output, code) == "gpu_memory"
+
+    def _claim(self):
+        """準備を始める印を付ける。もう 1 つの MovieMaker か別の画面が準備を進めているときは False。
+
+        同じ環境へ 2 つの pip が書くと、部品が混ざって壊れる。ファイルの有無でなく OS のロックで見るので、
+        途中で落ちた準備の印は残らない。印を付けられない場所では、これまでどおり進める（重なりは、まれなので）。
+        """
+        from .video_model_store import _lock_partial
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            self._claimed = (self.root / LOCK_NAME).open("ab")
+        except OSError as error:
+            self.log.append(f"準備の重なりを防ぐ印を付けられませんでした: {type(error).__name__}: {error}")
+            return True
+        if _lock_partial(self._claimed.fileno()):
+            return True
+        self._claimed.close()
+        self._claimed = None
+        return False
+
+    def _release(self):
+        if self._claimed is None:
+            return
+        if (self.root / "tmp").is_dir():
+            shutil.rmtree(self.root / "tmp", ignore_errors=True)
+        self._claimed.close()
+        self._claimed = None
+
+    def _choose_temp(self, line):
+        """PC の作業用のフォルダー（TEMP）が小さい場所にあるときは、環境と同じ場所を、作業に使わせる。
+
+        TEMP を RAM ディスクなどに移している PC では、環境を置くディスクが空いていても、pip が PyTorch を取得する途中で
+        止まり、「空きが足りません」と出る。TEMP に入り切るときは、これまでどおり PC の設定を使う。
+        """
+        self.runner.settings = self._settings
+        if self._claimed is None:  # ほかの準備が使っている物を消さないと言い切れない
+            return
+        own = self.root / "tmp"
+        if own.is_dir():  # 途中で落ちた準備の残り
+            shutil.rmtree(own, ignore_errors=True)
+        try:
+            free = shutil.disk_usage(tempfile.gettempdir()).free
+            if free >= TORCH_SIZES["gpu"][0] + OTHER_SPACE or free >= shutil.disk_usage(self.root).free:
+                return
+        except OSError:
+            pass  # 使える TEMP が無い
+        try:
+            own.mkdir(exist_ok=True)
+        except OSError as error:
+            self.log.append(f"作業用のフォルダーを作れませんでした: {type(error).__name__}: {error}")
+            return
+        self.runner.settings = {**self._settings, "TEMP": str(own), "TMP": str(own), "TMPDIR": str(own)}
+        line(f"PC の作業用のフォルダー（TEMP）の空きが少ないので、代わりに {own} を使います。")
 
     def _ready(self, line):
         """準備が済んだ結果を返す。CPU 用のときは、GPU を使えなかった理由を残すか、前の理由を消す。"""
@@ -753,8 +871,9 @@ class GpuSetup:
         def to_cpu(cause):
             """GPU を使えないので、CPU 用に切り替える。これから環境を作るなら True、準備済みの物を使うなら False。"""
             self.fallback, self.mode = cause, "cpu"
+            from .ai_movie import _base_gone
             reason, action = fallback_text(cause)
-            if self.ready_marker.is_file() and self.python.is_file():
+            if self.ready_marker.is_file() and self.python.is_file() and not _base_gone(self.env):
                 # 準備済みの CPU 用の環境は、作り直さずにそのまま使う。作り直すと、その途中の中止や失敗で、
                 # それまで使えていた CPU の機能（立ち絵の待機・AI 作画・相談）まで使えなくなる
                 line(reason + "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
@@ -771,10 +890,21 @@ class GpuSetup:
                 # 始まる前に届いていた中止。ここで中止の印を消して進むと、中止したのに準備が進むので、
                 # 何も始めずに終える（前に作った環境にも触らない）
                 raise Cancelled()
+            if not self._claim():
+                line(RUNNING[0])
+                return "running"  # 進んでいる準備の印や環境には、触らない
+            self._choose_temp(line)
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             self._unready()
             step(0)
-            if not self._has_gpu(line) and not self._gpu_still_runs(line):
+            found = self._has_gpu(line)
+            if found is None:
+                line("NVIDIA のドライバーが答えません。")
+                if self.env in self._was_ready:  # 準備済みの GPU 用があるなら、再起動で戻る。CPU 用に切り替えない
+                    raise Failed("gpu", "stuck")
+                if not to_cpu("stuck"):
+                    return self._ready(line)
+            elif not found and not self._gpu_still_runs(line):
                 self.mode = "cpu"
                 self._unready()  # ここから作り直す CPU 用の印も、同じ理由で外す
                 line("NVIDIA の GPU が見つかりませんでした。CPU 用の環境を作ります。")
@@ -798,9 +928,10 @@ class GpuSetup:
                 self._place_runtime(self.env, line)
                 step(5)
                 try:
-                    self._call([str(self.python), "-c", CPU_CHECK if self.mode == "cpu" else CHECK], line)
-                except Failed:
-                    self._failed_check.add(self.env)
+                    self._call([str(self.python), "-c", CPU_CHECK if self.mode == "cpu" else CHECK], line, CHECK_LIMIT)
+                except Failed as error:
+                    if error.cause != "gpu_memory":  # GPU が空いていないだけの環境は、使えないとは言えない
+                        self._failed_check.add(self.env)
                     raise
                 self.ready_marker.write_text("OK\n", encoding="ascii")
 
@@ -836,6 +967,10 @@ class GpuSetup:
             except Failed as error:
                 if self.mode != "gpu" or error.key != "check":
                     raise
+                if error.cause == "gpu_memory" and self.env in self._was_ready:
+                    # 使えていた GPU 用の環境は、ほかのソフトが GPU を空ければ使える。CPU 用に切り替えると、
+                    # 動画モデルが使えなくなったうえに、GPU 用に戻すには準備をやり直すことになる
+                    raise
                 # GPU はあるが PyTorch から使えない（古いドライバーなど）。ここで止めると、準備のたびに
                 # 同じ所で止まり、CPU で動く機能も使えないままになるので、CPU 用の環境まで作る
                 gpu_side = not error.cause or error.cause not in CAUSES and _GPU_REFUSED.search(error.cause)
@@ -861,8 +996,9 @@ class GpuSetup:
         finally:
             # 中止は、その 1 回の準備だけを止める。続けて呼ばれた準備は、初めから進む
             self.cancelled = False
+            self._release()
 
-    def _try(self, command, line):
+    def _try(self, command, line, limit=None):
         if self.cancelled:
             raise Cancelled()
         line("> " + subprocess.list2cmdline(command))
@@ -874,22 +1010,28 @@ class GpuSetup:
             output.append(text)
             del output[:-400]  # 原因を読むのは終わりのほうだけ
             line(text)
+        self.runner.limit = limit
         self._code = self.runner(command, keep)
         if self.cancelled:
             raise Cancelled()
         return self._code
 
-    def _call(self, command, line):
-        """コマンドを動かし、失敗を Failed にする。待てば直る失敗（回線、ファイルの使用中）は、待ってやり直す。"""
+    def _call(self, command, line, limit=None):
+        """コマンドを動かし、失敗を Failed にする。待てば直る失敗（回線、ファイルや GPU の使用中）は、待ってやり直す。"""
+        inside = command[0] == str(self.python)
         for wait in (*RETRY_WAITS, None):
-            code = self._try(command, line)
+            code = self._try(command, line, limit)
             if code == 0:
+                if inside:
+                    self._not_running.discard(self.env)
                 return
             line(f"終了コード {code}")
             cause = find_cause(self._output, code)
             if "--no-cache-dir" not in command and "pip" in command and any("DO NOT MATCH THE HASHES" in text for text in self._output):
                 command = [*command, "--no-cache-dir"]  # 前に取得した控えが壊れていると、何度試しても同じ所で止まる
-            if wait is None or cause not in ("network", "busy"):
+            if inside and cause == "busy":
+                self._not_running.add(self.env)  # 環境の Python が起動できていない。待つ間に中止されても、準備済みに戻さない
+            if wait is None or cause not in ("network", "busy", "gpu_memory"):
                 raise Failed(self.key, _stated(cause, self._output))
             self._wait(wait, CAUSES[cause][0], line)
 
@@ -902,12 +1044,13 @@ class GpuSetup:
             time.sleep(0.1)
 
     def _has_gpu(self, line):
-        """nvidia-smi が動くか。PATH に無い PC では、ドライバーが置く決まった場所の物を使う。"""
+        """nvidia-smi が動くか。答えが返らないときは None。PATH に無い PC では、ドライバーが置く決まった場所の物を使う。"""
         from .video_preflight import _driver_tool
-        if self._try(["nvidia-smi", "-L"], line) == 0:
-            return True
-        tool = _driver_tool()
-        return bool(tool) and self._try([tool, "-L"], line) == 0
+        code = self._try(["nvidia-smi", "-L"], line, DRIVER_LIMIT)
+        tool = _driver_tool() if code not in (0, TIMED_OUT) else None
+        if tool:
+            code = self._try([tool, "-L"], line, DRIVER_LIMIT)
+        return None if code == TIMED_OUT else code == 0
 
     def _gpu_still_runs(self, line):
         """nvidia-smi が答えないときに、準備済みだった GPU 用の環境で、GPU の計算が今も通るか。
@@ -918,7 +1061,7 @@ class GpuSetup:
         if self.env not in self._was_ready or not self.python.is_file():
             return False
         line("nvidia-smi では GPU が見つかりませんでした。前に準備した GPU 用の環境で、GPU が動くかを確かめます。")
-        if self._try([str(self.python), "-c", CHECK], line) != 0:
+        if not self._runs(self.env, line):
             self._not_running.add(self.env)
             return False
         line("GPU が動いたので、GPU 用のまま進めます。")
@@ -1030,7 +1173,7 @@ class GpuSetup:
     def _pip_failure(self, line):
         """環境の Python と pip を動かしてみる。動けば None、動かなければ、その失敗を返す。"""
         try:
-            self._call([str(self.python), "-m", "pip", "--version"], line)
+            self._call([str(self.python), "-m", "pip", "--version"], line, QUICK_LIMIT)
         except Failed as error:
             self._touched.add(self.env)  # 動かなかった環境は、もう一度動くと確かめるまで、準備済みに戻さない
             self._parts.pop(self.env, None)
@@ -1120,7 +1263,7 @@ class GpuSetup:
         「アプリのフォルダー」は、起こされる側になる。PC に古い版や、何も入っていないときも、ここの物が使われる。
         """
         try:
-            config = (env / "pyvenv.cfg").read_text(encoding="utf-8")
+            config = (env / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
         except OSError:
             return
         found = re.search(r"(?m)^home\s*=\s*(.+?)\s*$", config)
@@ -1143,7 +1286,7 @@ class GpuSetup:
 
     def _ensure_uv(self, line, on_progress):
         if self.uv.is_file():
-            code = self._try([str(self.uv), "--version"], line)
+            code = self._try([str(self.uv), "--version"], line, QUICK_LIMIT)
             version = re.search(r"\buv (\d+\.\d+\.\d+)", "\n".join(self._output))
             if code == 0 and (not version or version[1] == UV_VERSION):
                 return

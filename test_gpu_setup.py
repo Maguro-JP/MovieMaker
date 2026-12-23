@@ -1164,7 +1164,6 @@ class KeepWhatWorksTest(unittest.TestCase):
 
     def test_a_failure_on_the_side_of_the_gpu_keeps_the_environment_and_goes_to_the_cpu(self):
         for code, text in ((1, "RuntimeError: No CUDA GPUs are available"),
-                           (1, "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 MiB."),
                            (0xC0000005, ""), (1, "AssertionError"),
                            (1, 'OSError: [WinError 126] 指定されたモジュールが見つかりません。 Error loading "c10.dll"'),
                            (1, "MemoryError"), (1, "ValueError: something new")):
@@ -1584,6 +1583,242 @@ class KeepWhatWorksTest(unittest.TestCase):
         action = gpu_setup.CAUSES["longpath"][1]
         self.assertIn("https://learn.microsoft.com/ja-jp/windows/win32/fileio/maximum-file-path-limitation", action)
         self.assertNotIn("LongPathsEnabled", action)
+
+
+class StopsOnOtherPcTest(unittest.TestCase):
+    """ほかのソフトや、もう 1 つの MovieMaker との重なりで止まるとき。"""
+
+    setUp, make, ready_env = KeepWhatWorksTest.setUp, KeepWhatWorksTest.make, KeepWhatWorksTest.ready_env
+
+    # 準備の重なり
+    def test_two_setups_do_not_write_the_same_environment_at_once(self):
+        second, env = self.make(), self.ready_env()
+        results = []
+
+        def other(command):
+            if "whl/cu128" in command:
+                results.append(second.run())
+            return None
+        first = self.make(other)
+        self.assertEqual(first.run(), "ok")
+        self.assertEqual(results, ["running"])
+        self.assertEqual(second.runner.calls, [])  # 何も動かさず、何も変えない
+        self.assertIn("別の画面", "\n".join(second.log))
+        text = gpu_setup.failure_text("running")
+        self.assertIn("別の画面", text)
+        self.assertIn("次にすること: ", text)
+        self.assertTrue((env / "ready").is_file())
+        self.assertEqual(second.run(), "ok")  # 終わったあとは進める
+
+    def test_a_waiting_setup_does_not_take_the_ready_mark_away(self):
+        first, second = self.make(), self.make()
+        env = self.ready_env()
+        self.assertTrue(first._claim())
+        self.assertEqual(second.run(), "running")
+        self.assertTrue((env / "ready").is_file())
+        first._release()
+        self.assertEqual(second.run(), "ok")
+
+    def test_a_place_where_no_mark_can_be_made_does_not_stop_the_setup(self):
+        (self.root / gpu_setup.LOCK_NAME).mkdir()
+        self.assertEqual(self.make().run(), "ok")
+
+    # GPU のメモリー不足
+    def test_a_busy_gpu_keeps_the_ready_gpu_environment_and_says_what_to_do(self):
+        for text in ("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 MiB.",
+                     "RuntimeError: CUDA error: out of memory"):
+            with self.subTest(text=text):
+                env = self.ready_env()
+                setup = self.make(lambda command: "is_available" in command and (1, text))
+                self.assertEqual(setup.run(), "check:gpu_memory")
+                self.assertEqual((setup.mode, setup.fallback, setup.kept), ("gpu", False, True))
+                self.assertTrue((env / "ready").is_file())
+                self.assertFalse((self.root / "cpu-1.4").exists())
+                shown = gpu_setup.failure_text("check:gpu_memory", setup.mode, setup.fallback)
+                self.assertIn("ほかのソフトを閉じて", shown)
+                self.assertNotIn("ドライバー", shown)
+                self.assertIn(text, "\n".join(setup.log))
+                shutil.rmtree(env)
+
+    def test_a_gpu_that_is_busy_for_a_moment_is_asked_again(self):
+        seen = []
+
+        def rule(command):
+            if "is_available" in command:
+                seen.append(command)
+                return (1, "torch.OutOfMemoryError: CUDA out of memory.") if len(seen) == 1 else None
+        setup = self.make(rule)
+        self.assertEqual((setup.run(), setup.mode, len(seen)), ("ok", "gpu", 2))
+
+    def test_a_busy_gpu_is_a_gpu_even_when_nvidia_smi_fails(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or (
+            "is_available" in command and (1, "torch.OutOfMemoryError: CUDA out of memory.")))
+        self.assertEqual((setup.run(), setup.mode), ("check:gpu_memory", "gpu"))
+        self.assertTrue((env / "ready").is_file())
+
+    def test_a_busy_gpu_does_not_take_the_environment_away_when_another_step_failed(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: ("-r " in command and (1, "Read timed out.")) or (
+            "is_available" in command and (1, "torch.OutOfMemoryError: CUDA out of memory.")))
+        self.assertEqual(setup.run(), "libs:network")
+        self.assertTrue((env / "ready").is_file())
+
+    def test_a_first_setup_on_a_busy_gpu_still_makes_the_cpu_environment(self):
+        """まだ何も使えない PC では、待ってもだめなら、CPU で動く機能だけでも使えるようにする。"""
+        setup = self.make(lambda command: "is_available" in command and (1, "RuntimeError: CUDA error: out of memory"))
+        self.assertEqual((setup.run(), setup.mode, setup.fallback), ("ok", "cpu", "gpu_memory"))
+
+    # 起動できなかった環境
+    def test_a_cancel_while_waiting_for_a_python_that_did_not_start_does_not_call_it_ready(self):
+        for needle in ("pip --version", "whl/cpu"):
+            with self.subTest(needle=needle):
+                env = self.ready_env("cpu-1.4")
+                setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or (
+                    needle in command and (-1, "起動できませんでした: python.exe ([WinError 5] アクセスが拒否されました。)")))
+                with mock.patch.object(setup, "_wait", lambda *_: (_ for _ in ()).throw(gpu_setup.Cancelled())):
+                    self.assertEqual(setup.run(), "cancelled")
+                self.assertFalse((env / "ready").exists())
+                self.assertFalse(setup.kept)
+                shutil.rmtree(env)
+
+    def test_a_python_that_started_after_the_wait_is_ready_again_after_a_cancel(self):
+        env, seen = self.ready_env("cpu-1.4"), []
+
+        def rule(command):
+            if "nvidia-smi" in command:
+                return 1, ""
+            if "pip --version" in command:
+                seen.append(command)
+                return (-1, "起動できませんでした: python.exe ([WinError 32] 使用中)") if len(seen) == 1 else None
+            if "whl/cpu" in command:
+                setup.cancel()
+        setup = self.make(rule)
+        self.assertEqual(setup.run(), "cancelled")
+        self.assertTrue((env / "ready").is_file())
+
+    def test_a_cancel_after_the_gpu_environment_did_not_run_does_not_call_it_ready(self):
+        env = self.ready_env()
+
+        def rule(command):
+            if "nvidia-smi" in command:
+                return 1, ""
+            if "is_available" in command:
+                return 1, "AssertionError"
+            if "uv.exe" in command:
+                setup.cancel()
+        setup = self.make(rule)
+        self.assertEqual(setup.run(), "cancelled")
+        self.assertFalse((env / "ready").exists())
+
+    def test_a_cpu_environment_that_no_longer_starts_is_made_again(self):
+        """GPU を使えずに準備済みの CPU 用へ移るとき、動かない物を「使えます」と伝えない（元の Python が消えた、など）。"""
+        env = self.ready_env("cpu-1.4")
+        for home, builds in ((self.root / "消えた Python", 1), (self.root, 0)):
+            with self.subTest(home=home.name):
+                (env / "pyvenv.cfg").write_text(f"home = {home}\n", encoding="utf-8")
+                setup = self.make(lambda command: "is_available" in command and (1, "AssertionError"))
+                self.assertEqual((setup.run(), setup.mode, setup.runner.count("whl/cpu")), ("ok", "cpu", builds))
+                self.assertTrue((env / "ready").is_file())
+
+    # 答えの返らないコマンド
+    def test_a_driver_that_never_answers_does_not_stop_the_setup(self):
+        setup = self.make(lambda command: "nvidia-smi" in command and (gpu_setup.TIMED_OUT, ""))
+        self.assertEqual((setup.run(), setup.mode, setup.fallback), ("ok", "cpu", "stuck"))
+        self.assertIn("再起動", gpu_setup.done_text(setup.mode, setup.fallback))
+        self.assertEqual(setup.runner.count("nvidia-smi"), 1)
+
+    def test_a_driver_that_never_answers_keeps_the_ready_gpu_environment(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: "nvidia-smi" in command and (gpu_setup.TIMED_OUT, ""))
+        self.assertEqual(setup.run(), "gpu:stuck")
+        self.assertTrue((env / "ready").is_file())
+        self.assertIn("再起動", gpu_setup.failure_text("gpu:stuck"))
+
+    def test_only_commands_that_answer_soon_have_a_limit(self):
+        """取得は、回線が遅いと何時間もかかる。時間で止めるのは、確かめるだけのコマンドにする。"""
+        limits = {}
+        setup = self.make(lambda command: limits.setdefault(command, setup.runner.limit) and None)
+        setup.run()
+        for command, limit in limits.items():
+            self.assertEqual(limit is None, "pip install" in command or " venv " in command, command)
+
+    def test_the_screen_and_the_copied_record_tell_each_of_these_stops(self):
+        busy = "torch.OutOfMemoryError: CUDA out of memory."
+        for result, rule, clue in (
+                ("running", lambda command: None, "別の画面"),
+                ("gpu:stuck", lambda command: "nvidia-smi" in command and (gpu_setup.TIMED_OUT, ""), "ドライバーが答えません"),
+                ("check:gpu_memory", lambda command: "is_available" in command and (1, busy), busy)):
+            with self.subTest(result=result), \
+                    mock.patch.dict(os.environ, {"MOVIEMAKER_LOG_DIR": str(self.root / "logs")}):
+                env, other = self.ready_env(), self.make()
+                if result == "running":
+                    self.assertTrue(other._claim())
+                    self.addCleanup(other._release)
+                dialog = gpu_setup.GpuSetupDialog(setup=self.make(rule), autostart=False)
+                dialog.start()
+                dialog.thread.wait(10000)
+                APP.processEvents()
+                other._release()
+                self.assertEqual(dialog.result, result)
+                self.assertIn("次にすること: ", dialog.message.text())
+                self.assertTrue(dialog.retry_button.isVisibleTo(dialog))
+                self.assertTrue(dialog.copy_button.isVisibleTo(dialog))
+                dialog.copy_record()
+                self.assertIn(clue, QApplication.clipboard().text())
+                dialog.close()
+                shutil.rmtree(env)
+
+    # 作業用のフォルダー
+    def test_a_small_temp_drive_is_not_used_for_the_large_files(self):
+        """TEMP を小さい RAM ディスクなどに移している PC では、PC の空きが足りていても、取得の途中で止まる。"""
+        ram, big = self.root.parent / "ram", self.root.parent / "big"
+        for place, own in ((ram, True), (big, False)):
+            with self.subTest(place=place.name):
+                place.mkdir()
+                free = {ram: 2 * 10 ** 9, big: 500 * 10 ** 9}
+                seen = []
+
+                def on_call(command):
+                    folder = setup.runner.settings.get("TEMP")
+                    seen.append((folder, bool(folder) and Path(folder).is_dir()))
+                setup = self.make(on_call=on_call)
+                with mock.patch.object(gpu_setup.tempfile, "gettempdir", return_value=str(place)), \
+                        mock.patch.object(gpu_setup.shutil, "disk_usage",
+                                          lambda path: SimpleNamespace(free=free.get(Path(path), 60 * 10 ** 9))):
+                    self.assertEqual(setup.run(), "ok")
+                self.assertEqual(set(seen), {(str(self.root / "tmp"), True)} if own else {(None, False)})
+                self.assertFalse((self.root / "tmp").exists())
+
+
+class RunnerTest(unittest.TestCase):
+    """本物のコマンドを、本物の runner で動かす。"""
+
+    def run_code(self, code, limit=None):
+        runner, lines = gpu_setup.ProcessRunner(), []
+        runner.limit = limit
+        begin = time.monotonic()
+        return runner([sys.executable, "-c", code], lines.append), lines, time.monotonic() - begin
+
+    def test_a_command_that_never_ends_is_stopped_at_the_limit(self):
+        code, lines, spent = self.run_code("import time; time.sleep(60)", limit=1.5)
+        self.assertEqual(code, gpu_setup.TIMED_OUT)
+        self.assertEqual(gpu_setup.find_cause(lines, code), "stuck")
+        self.assertIn("止めます", "\n".join(lines))  # 止めたことが、記録に残る
+        self.assertLess(spent, 40)
+
+    def test_a_process_left_behind_does_not_keep_the_setup_waiting(self):
+        """終わったコマンドの子が出力の口を持ったまま残っても、終わりを待ち続けない。"""
+        code = ("import subprocess, sys; print('済んだ', flush=True); "
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])")
+        with mock.patch.object(gpu_setup, "GRACE", 0.5):
+            result, lines, spent = self.run_code(code)
+        self.assertEqual((result, lines), (0, ["済んだ"]))
+        self.assertLess(spent, 40)
+
+    def test_all_output_and_the_exit_code_arrive(self):
+        code, lines, _ = self.run_code("import sys; [print(n) for n in range(5000)]; sys.exit(3)")
+        self.assertEqual((code, len(lines), lines[-1]), (3, 5000, "4999"))
 
 
 class GpuSetupDialogTest(unittest.TestCase):
