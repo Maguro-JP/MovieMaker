@@ -268,6 +268,32 @@ class LtxInputTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,"^資料絵を読めません。$"):
                         request(p,"手を振る","out.mp4",engine="wan22")
 
+    def test_choosing_a_too_large_picture_in_the_story_window_says_so(self):
+        from PySide6.QtGui import QImageReader
+        from PySide6.QtWidgets import QFileDialog
+        from moviemaker.story_view import StoryView
+        create_application()
+        limit=QImageReader.allocationLimit()
+        self.addCleanup(QImageReader.setAllocationLimit,limit)
+        view=StoryView(None)
+        self.addCleanup(view.deleteLater)
+        with TemporaryDirectory() as d:
+            p=Path(d)/"large.png"
+            def choose():
+                with patch.object(QFileDialog,"getOpenFileName",return_value=(str(p),"")):
+                    view.choose_reference()
+                return view.status.text()
+            Image.new("RGB",(1000,500)).save(p)
+            QImageReader.setAllocationLimit(1)
+            self.assertRegex(choose(),r"資料絵（1000×500）が大きすぎて読めません。.*720×360 以下")
+            self.assertEqual(view.reference,"")
+            p.write_bytes(b"not an image")
+            self.assertEqual(choose(),"資料絵を読み込めません。")
+            self.assertEqual(view.reference,"")
+            Image.new("RGB",(720,360)).save(p)
+            choose()
+            self.assertEqual(view.reference,str(p))
+
     def test_turned_reference_picks_the_turned_size(self):
         # 縦と横を入れ替えた絵には、縦と横を入れ替えた寸法を選び、帯と切り落としがいちばん少ない物にする。
         from moviemaker.chat_video import closest_size, _WIDE

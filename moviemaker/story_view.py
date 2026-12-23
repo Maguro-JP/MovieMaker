@@ -1029,8 +1029,10 @@ class StoryView(QDialog):
     def choose_reference(self):
         path, _ = QFileDialog.getOpenFileName(self, "キャラクターの資料絵", filter="画像 (*.png *.jpg *.jpeg *.webp)")
         if path:
-            if QPixmap(path).isNull():
-                self.status.setText("資料絵を読み込めません。")
+            try:
+                load_reference(path, "資料絵を読み込めません。")
+            except ValueError as error:
+                self.status.setText(str(error))
                 return
             self.set_reference(path)
 
