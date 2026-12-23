@@ -1,4 +1,6 @@
 @echo off
+rem For developers: builds only the GPU environment, without the app.
+rem The Start menu entry opens the same setup as the app (MovieMaker.exe --ai-setup).
 setlocal
 set "ENVROOT=%LOCALAPPDATA%\MovieMaker\gpu-1.4"
 set "PY=%ENVROOT%\Scripts\python.exe"

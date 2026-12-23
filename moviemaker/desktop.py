@@ -2918,6 +2918,12 @@ def main() -> int:
             window = Editor(settings=QSettings(str(Path(directory) / "check.ini"), QSettings.Format.IniFormat))
             window.show()
             return FullCheck(app, window, folder).run()
+    if "--ai-setup" in sys.argv[1:]:
+        # スタートメニューの「MovieMaker GPU Setup」。編集画面を開かずに、アプリの中と同じ準備だけを進める。
+        from .gpu_setup import GpuSetupDialog
+        dialog = GpuSetupDialog(done_note="「閉じる」を押してから、MovieMaker を開いてください。")
+        dialog.exec()
+        return 0 if dialog.result == "ok" else 1
     window = Editor()
     window.show()
     return app.exec()

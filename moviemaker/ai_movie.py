@@ -190,10 +190,22 @@ def needs_interpolation(req, count, context):
             and req.fps * req.seconds > count - 1)
 
 
+def without_python_settings(python, env):
+    """AI 用の Python（python）に渡す環境変数から、PC の Python のための設定（PYTHONHOME、PYTHONPATH など）を除く。
+
+    「AI の準備」は、この設定を渡さずに動く。作成のときだけ渡すと、準備は通るのに、作成が起動の所で落ちる。
+    自分で用意した Python（MOVIEMAKER_AI_PYTHON と、このアプリを動かしている Python）では、部品の場所を
+    PYTHONPATH で足していることがあるので、ほかの場所の Python を指す PYTHONHOME だけを除く。
+    """
+    own = python in (os.environ.get("MOVIEMAKER_AI_PYTHON"), sys.executable)
+    return {name: value for name, value in env.items()
+            if name.upper() != "PYTHONHOME" and (own or not name.upper().startswith("PYTHON"))}
+
+
 def run_process(args, folder, check, stage, config=None):
     log = folder / "progress.txt"
     error = folder / "error.txt"
-    env = without_bundle_paths(os.environ.copy())
+    env = without_python_settings(args[0], without_bundle_paths(os.environ.copy()))
     # Windows の子 Python は既定で cp932 で書くため、親が UTF-8 で読むと
     # エラー文とログの日本語が化ける。子の入出力を UTF-8 にそろえる。
     env["PYTHONIOENCODING"] = "utf-8"

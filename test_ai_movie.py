@@ -245,6 +245,21 @@ class AIInterfaceTest(unittest.TestCase):
             run_process([sys.executable, "-c", worker], Path(self.tmp.name), job._check, cancel)
         self.assertTrue(job.cancelled.is_set())
 
+    def test_the_worker_does_not_get_the_python_settings_of_the_pc(self):
+        """準備のコマンドに渡さない設定を作成のときだけ渡すと、準備は通るのに、作成が起動の所で落ちる。"""
+        from moviemaker import ai_movie
+        user = {"PYTHONHOME": "C:\\gone", "PythonPath": "C:\\other", "PYTHONSAFEPATH": "1", "PYTORCH_CUDA_ALLOC_CONF": "x"}
+        with patch.dict(os.environ, {**user, "MOVIEMAKER_AI_PYTHON": "own-python"}), \
+                patch.object(ai_movie.subprocess, "Popen", side_effect=OSError("止める")) as started:
+            for python, kept in (("managed-python.exe", {"PYTORCH_CUDA_ALLOC_CONF"}),
+                                 ("own-python", set(user) - {"PYTHONHOME"}), (sys.executable, set(user) - {"PYTHONHOME"})):
+                with self.subTest(python=python):
+                    with self.assertRaises(OSError):
+                        ai_movie.run_process([python, "worker.py"], Path(self.tmp.name), lambda: None, lambda *_: None)
+                    env = started.call_args.kwargs["env"]
+                    self.assertEqual({name for name in user if name in env}, kept)
+                    self.assertEqual(env["PYTHONUTF8"], "1")
+
     def test_missing_frames_never_fall_back_to_simple(self):
         job = InstructionJob(Request("星空", None, 1, 8, self.path, engine="turbo"), None)
         results = []

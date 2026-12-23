@@ -1,6 +1,12 @@
 """Setup-GPU.cmd must not keep an old ready marker across a failed re-run (Issue 60)."""
+import os
 from pathlib import Path
+import sys
 import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from moviemaker import desktop
 
 SCRIPT = (Path(__file__).resolve().parent / "Setup-GPU.cmd").read_text(encoding="utf8").splitlines()
 
@@ -25,6 +31,26 @@ class SetupScriptTest(unittest.TestCase):
         self.assertNotIn("Requires Python 3.12", text)
         venv_lines = [l for l in SCRIPT if " venv " in l]
         self.assertTrue(all("goto failed" in l for l in venv_lines))
+
+
+class StartMenuTest(unittest.TestCase):
+    """スタートメニューの「MovieMaker GPU Setup」が、アプリの中の「AI の準備」と同じ手順を通ること。"""
+
+    def test_the_start_menu_opens_the_setup_of_the_app(self):
+        text = (Path(__file__).resolve().parent / "installer" / "moviemaker.iss").read_text(encoding="utf-8")
+        entry = next(line for line in text.splitlines() if "MovieMaker GPU Setup" in line)
+        self.assertIn(r'Filename: "{app}\{#MyAppExeName}"; Parameters: "--ai-setup"', entry)
+        self.assertNotIn("Setup-GPU.cmd", text)
+
+    def test_the_argument_opens_only_the_setup(self):
+        for result, code in (("ok", 0), ("torch:network", 1), (None, 1)):
+            with self.subTest(result=result), patch("moviemaker.debuglog.start"), \
+                    patch.object(sys, "argv", ["MovieMaker.exe", "--ai-setup"]), \
+                    patch.object(desktop, "Editor", side_effect=AssertionError("編集画面は開かない")), \
+                    patch("moviemaker.gpu_setup.GpuSetupDialog") as dialog:
+                dialog.return_value.result = result
+                self.assertEqual(desktop.main(), code)
+                dialog.return_value.exec.assert_called_once_with()
 
 
 class UvPinTest(unittest.TestCase):

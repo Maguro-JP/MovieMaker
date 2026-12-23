@@ -15,7 +15,7 @@ import time
 import traceback
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from . import getting_started, gpu_setup, model_download_view
 from . import video_model_store as store
@@ -390,6 +390,12 @@ class FirstSetup(QDialog):
         root.addWidget(self.message)
         root.addStretch(1)
         row = self._buttons = QHBoxLayout()
+        self.copy_button = QPushButton(gpu_setup.COPY)
+        self.copy_button.setToolTip("止まるまでの出力を、ユーザー名と PC の名前を伏せてコピーします。")
+        self.copy_button.setAutoDefault(False)
+        self.copy_button.clicked.connect(self._copy_record)
+        self.copy_button.hide()
+        row.addWidget(self.copy_button)
         row.addStretch(1)
         self.later_button = QPushButton("あとで")
         self.later_button.clicked.connect(self.reject)
@@ -448,6 +454,7 @@ class FirstSetup(QDialog):
         self.facts.warning.hide()
         self.later_button.hide()
         self.start_button.hide()
+        self.copy_button.hide()
         self.start_button.setDefault(False)
         self.cancel_button.setEnabled(True)
         self.message.setObjectName("")
@@ -602,6 +609,7 @@ class FirstSetup(QDialog):
             text = gpu_setup.failure_text(result, mode, fallback)
         except KeyError:  # 決まった結果のどれでもないときも、止まったことを必ず伝える
             text = gpu_setup.failure_text("error")
+        text = text.replace("もう一度試してください", f"「{RESUME}」を押してください")  # この画面にあるボタンの名前にする
         return f"{text}\n詳しい記録: {debuglog.log_file()}"
 
     def _stop(self, reason):
@@ -620,12 +628,18 @@ class FirstSetup(QDialog):
         self.later_button.show()
         self.start_button.setText(RESUME)
         self.start_button.show()
+        self.copy_button.setText(gpu_setup.COPY)
+        self.copy_button.setVisible(item.profile is None and bool(self.log) and not self._cancelled)
         self.start_button.setDefault(True)
         self.start_button.setFocus()
         self._fit()
         self._scroll.ensureWidgetVisible(self.message)
         if self._closing:
             super().reject()
+
+    def _copy_record(self):
+        QApplication.clipboard().setText(gpu_setup.report_text(f"{self.stopped_at}で止まりました", self.log, gpu_setup.data_root()))
+        self.copy_button.setText("コピーしました")
 
     def _record(self, title, text):
         from . import debuglog

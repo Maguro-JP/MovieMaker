@@ -535,6 +535,30 @@ class StoppedTest(Case):
         self.send(editor).start_button.click()
         self.until(lambda: self.job.called)
 
+    def test_failed_setup_offers_a_copy_of_the_record_without_names(self):
+        self.pc(gpu=False, fail="torch==")
+        self.small()
+        editor = self.editor()
+        dialog = self.send(editor)
+        self.assertNotIn(gpu_setup.COPY, self.buttons(dialog))
+        dialog.start_button.click()
+        self.until(lambda: dialog.start_button.text() == first_setup.RESUME)
+        self.assertEqual(self.buttons(dialog), [gpu_setup.COPY, "あとで", first_setup.RESUME])
+        self.assertIn(f"「{first_setup.RESUME}」を押してください", dialog.message.text())  # この画面に無いボタンの名前を出さない
+        self.assertNotIn("もう一度試してください", dialog.message.text())
+        dialog.log.append(r"C:\Users\Hanako\AppData\Local\x")
+        with patch.dict(os.environ, {"USERNAME": "Hanako", "USERPROFILE": r"C:\Users\Hanako"}):
+            dialog.copy_button.click()
+        text = QApplication.clipboard().text()
+        self.assertIn("torch==", text)
+        self.assertIn("AI を動かす部品で止まりました", text)
+        self.assertNotIn("Hanako", text)
+        self.assertEqual(dialog.copy_button.text(), "コピーしました")
+        self.runner.fail = ""
+        dialog.start_button.click()
+        self.assertNotIn("コピーしました", self.buttons(dialog))
+        self.until(lambda: self.job.called)
+
     def test_stop_after_the_setup_leaves_only_the_models(self):
         self.pc(gpu=False)
         self.small()

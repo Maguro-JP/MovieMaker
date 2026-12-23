@@ -8,7 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
-from .ai_movie import ai_python, external_launch, without_bundle_paths
+from .ai_movie import ai_python, external_launch, without_bundle_paths, without_python_settings
 
 
 class Conversation(QObject):
@@ -47,7 +47,10 @@ class Conversation(QObject):
         if studio:
             history = {"messages":history}
         from PySide6.QtCore import QProcessEnvironment
-        env = QProcessEnvironment.systemEnvironment()
+        system = QProcessEnvironment.systemEnvironment()
+        env = QProcessEnvironment()
+        for name, value in without_python_settings(python, {key: system.value(key) for key in system.keys()}).items():
+            env.insert(name, value)
         env.insert("PYTHONIOENCODING", "utf-8")  # 相談のエラーをログで読めるようにする。
         env.insert("PYTHONUTF8", "1")
         from . import writer_model_store

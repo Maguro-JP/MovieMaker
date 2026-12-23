@@ -619,6 +619,9 @@ class OtherPcTest(unittest.TestCase):
         (env / "Scripts" / "python.exe").write_bytes(b"old")
         (env / "pyvenv.cfg").write_text(f"home = {home}\n", encoding="utf-8")
         (env / "old.txt").write_text("前の準備の残り", encoding="utf-8")
+        record = env / "Lib" / "site-packages" / "torch-2.8.0.dist-info" / "RECORD"
+        record.parent.mkdir(parents=True)
+        record.write_text("torch/lib/c10.dll,sha256=x,5\n", encoding="utf-8")  # 入れた記録だけが残り、実物が無い
         return env
 
     # 利用者の Python に頼らない
@@ -905,6 +908,301 @@ class OtherPcTest(unittest.TestCase):
     def test_a_short_user_name_does_not_garble_the_record(self):
         with mock.patch.dict(os.environ, {"USERPROFILE": r"C:\Users\a", "USERNAME": "a", "COMPUTERNAME": "PC"}):
             self.assertEqual(gpu_setup.redact(r"pip install at C:\Users\a\x"), r"pip install at C:\Users\（伏せました）\x")
+
+
+class RuleRunner(FakeRunner):
+    """rule がコマンドを受け取り、失敗させるときは（終了コード, 出力）を返す。uv は、環境の python.exe も作る。"""
+
+    def __init__(self, rule=lambda text: None, on_call=None):
+        super().__init__(on_call=on_call)
+        self.rule = rule
+
+    def __call__(self, command, on_line):
+        code = super().__call__(command, on_line)
+        found = self.rule(" ".join(command))
+        if found:
+            for text in found[1].splitlines():
+                on_line(text)
+            return found[0]
+        if "venv" in command:
+            python = Path(command[-1]) / "Scripts" / "python.exe"
+            python.parent.mkdir(parents=True, exist_ok=True)
+            python.write_bytes(b"new")
+        return code
+
+    def count(self, needle):
+        return len([c for c in self.calls if needle in " ".join(c)])
+
+
+REFUSED = ("ERROR: Could not find a version that satisfies the requirement msvc-runtime==14.51.36231 (from versions: none)\n"
+           "ERROR: No matching distribution found for msvc-runtime==14.51.36231")
+RETRYING = ("WARNING: Retrying (Retry(total=0, connect=None, read=None, redirect=None, status=None)) after connection broken "
+            "by 'NewConnectionError(\"HTTPSConnection(host='pypi.org', port=443): Failed to establish a new connection\")'")
+
+
+class KeepWhatWorksTest(unittest.TestCase):
+    """準備のやり直しで、使えていた環境と、取得済みの大きな部品を失わせない。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "山田 太郎" / "MovieMaker"
+        self.root.mkdir(parents=True)
+        self.req = self.root / "requirements-ai.txt"
+        self.req.write_text("diffusers\n", encoding="utf-8")
+
+    def make(self, rule=lambda text: None, fetch=fake_fetch, on_call=None):
+        return gpu_setup.GpuSetup(self.root, self.req, runner=RuleRunner(rule, on_call), fetch=fetch, windows=True)
+
+    def ready_env(self, name="gpu-1.4", parts=()):
+        """準備済みの環境。parts は、入れた記録（RECORD）にだけあって、実物が無いファイル。"""
+        env = self.root / name
+        info = env / "Lib" / "site-packages" / "torch-2.8.0.dist-info"
+        info.mkdir(parents=True)
+        (env / "Scripts").mkdir()
+        (env / "Scripts" / "python.exe").write_bytes(b"old")
+        (env / "pyvenv.cfg").write_text("home = C:\\Python312\n", encoding="utf-8")
+        torch = info.parent / "torch"
+        torch.mkdir()
+        (torch / "version.py").write_bytes(b"12345678")
+        (info / "METADATA").write_bytes(b"x")
+        (info / "RECORD").write_text("".join(f"{name}\n" for name in (
+            "torch/version.py,sha256=x,8", "torch/__pycache__/version.cpython-312.pyc,,", "../../Scripts/gone.exe,sha256=x,9",
+            "torch-2.8.0.dist-info/RECORD,,", *parts)), encoding="utf-8")
+        (env / "ready").write_text("OK\n", encoding="ascii")
+        return env
+
+    def assert_parts_kept(self, env, setup):
+        self.assertTrue((env / "Lib" / "site-packages" / "torch" / "version.py").is_file())
+        self.assertLessEqual(setup.runner.count("whl/cu128"), 1)
+
+    # 環境を動かす確認（pip --version）の失敗
+    def test_an_outside_cause_in_the_pip_check_keeps_the_environment(self):
+        for text, cause in (("起動できませんでした: python.exe ([WinError 225] ウイルスまたは…)", "blocked"),
+                            ("起動できませんでした: python.exe ([WinError 5] アクセスが拒否されました。)", "busy"),
+                            ("MemoryError", "memory")):
+            with self.subTest(cause=cause):
+                env = self.ready_env()
+                setup = self.make(lambda command, text=text: "pip --version" in command and (-1, text))
+                self.assertEqual(setup.run(), f"venv:{cause}")
+                self.assert_parts_kept(env, setup)
+                self.assertEqual(setup.runner.count("--reinstall"), 0)
+                shutil.rmtree(env)
+
+    def test_a_repaired_python_keeps_the_environment(self):
+        """壊れていたのが専用の Python だけなら、入れ直せば動く。環境（展開後 約 7.4 GB）は消さない。"""
+        env, fixed = self.ready_env(), []
+
+        def rule(command):
+            fixed.extend(["yes"] if "--reinstall" in command else [])
+            return not fixed and "pip --version" in command and (106, "No Python at 'python.exe'")
+        setup = self.make(rule)
+        self.assertEqual(setup.run(), "ok")
+        self.assert_parts_kept(env, setup)
+
+    def test_a_python_that_cannot_be_installed_again_keeps_the_environment(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: ("pip --version" in command and (1, "")) or
+                          ("--reinstall" in command and (2, "  Caused by: dns error: (os error 11001)")))
+        self.assertEqual(setup.run(), "venv:network")
+        self.assert_parts_kept(env, setup)
+
+    def test_uv_that_fails_for_an_unknown_reason_keeps_an_environment_that_runs(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: "uv.exe venv" in command and (2, "error: something new"))
+        self.assertEqual(setup.run(), "venv:error: something new")
+        self.assert_parts_kept(env, setup)
+
+    # 部品を入れる手順の失敗
+    def test_a_refused_download_is_told_and_keeps_the_environment(self):
+        for needle in ("whl/cu128", "-r "):
+            with self.subTest(step=needle):
+                env = self.ready_env()
+                setup = self.make(lambda command: needle in command and (1, REFUSED))
+                result = setup.run()
+                self.assert_parts_kept(env, setup)
+                self.assertEqual(setup.runner.count("uv.exe venv"), 1)
+                text = gpu_setup.failure_text(result)
+                self.assertIn("No matching distribution found for msvc-runtime", text)
+                self.assertIn("別の回線", text.split("次にすること: ")[1])
+                shutil.rmtree(env)
+
+    def test_an_unknown_failure_keeps_the_environment(self):
+        for needle, key in (("whl/cu128", "torch"), ("-r ", "libs")):
+            for says in ("", "ERROR: Could not install packages due to an OSError: [Errno 22] Invalid argument"):
+                with self.subTest(step=key, says=says):
+                    env = self.ready_env()
+                    setup = self.make(lambda command: needle in command and (1, says))
+                    self.assertEqual(setup.run(), f"{key}:{says}".rstrip(":"))
+                    self.assert_parts_kept(env, setup)
+                    shutil.rmtree(env)
+
+    def test_a_failure_on_the_side_of_the_gpu_keeps_the_environment_and_goes_to_the_cpu(self):
+        for code, text in ((1, "RuntimeError: No CUDA GPUs are available"),
+                           (1, "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 MiB."),
+                           (0xC0000005, ""), (1, "AssertionError"),
+                           (1, 'OSError: [WinError 126] 指定されたモジュールが見つかりません。 Error loading "c10.dll"'),
+                           (1, "MemoryError"), (1, "ValueError: something new")):
+            with self.subTest(text=text or hex(code)):
+                env = self.ready_env()
+                setup = self.make(lambda command: "is_available" in command and (code, text))
+                self.assertEqual(setup.run(), "ok")
+                self.assertEqual(setup.mode, "cpu")
+                self.assertTrue(setup.fallback)
+                self.assert_parts_kept(env, setup)
+                self.assertFalse((env / "ready").exists())
+                shutil.rmtree(env)
+                shutil.rmtree(self.root / "cpu-1.4")
+
+    def test_missing_parts_are_the_proof_that_rebuilds_the_environment(self):
+        """pip は、入れた記録があるだけで「もう入っている」と答える。欠けが分かったときは、作り直さないと直らない。"""
+        for parts, text in ((("torch/lib/c10.dll,sha256=x,5",), 'OSError: [WinError 126] … Error loading "c10.dll"'),
+                            (("torch/version.py,sha256=x,8", "torch/gone.py,sha256=x,5"), "RuntimeError: broken"),
+                            ((), "ModuleNotFoundError: No module named 'torch._utils'"),
+                            ((), "OSError: [WinError 193] %1 は有効な Win32 アプリケーションではありません。 Error loading \"c10.dll\"")):
+            with self.subTest(text=text):
+                env = self.ready_env(parts=parts)
+                old = env / "Lib"
+                setup = self.make(lambda command: "is_available" in command and old.exists() and (1, text))
+                self.assertEqual(setup.run(), "ok")
+                self.assertEqual(setup.mode, "gpu")
+                self.assertFalse(old.exists())
+                shutil.rmtree(env)
+
+    def test_a_file_cut_short_is_a_missing_part(self):
+        env = self.ready_env()
+        setup = self.make()
+        self.assertEqual(setup.missing_part(), "")
+        (env / "Lib" / "site-packages" / "torch" / "version.py").write_bytes(b"1234")
+        self.assertEqual(setup.missing_part(), "torch/version.py")
+
+    # 準備済みの印
+    def test_an_environment_that_was_not_touched_stays_ready(self):
+        def offline(*_args):
+            raise OSError("<urlopen error [Errno 11001] getaddrinfo failed>")
+        for rule, fetch, result in (
+                (lambda command: "curl" in command and (6, ""), offline, "python:network"),
+                (lambda command: "uv.exe venv" in command and (2, "  Caused by: dns error: (os error 11001)"),
+                 fake_fetch, "venv:network")):
+            with self.subTest(result=result):
+                env = self.ready_env()
+                setup = self.make(rule, fetch)
+                self.assertEqual(setup.run(), result)
+                self.assertTrue((env / "ready").is_file())
+                self.assertTrue(setup.kept)
+                shutil.rmtree(self.root / "uv", ignore_errors=True)
+                shutil.rmtree(env)
+
+    def test_a_cancel_before_the_environment_is_touched_keeps_it_ready(self):
+        env, holder = self.ready_env(), {}
+        setup = holder["setup"] = self.make(on_call=lambda command: holder["setup"].cancel())
+        self.assertEqual(setup.run(), "cancelled")
+        self.assertTrue((env / "ready").is_file())
+
+    def test_a_touched_environment_is_ready_again_only_when_it_still_runs(self):
+        for runs in (True, False):
+            with self.subTest(runs=runs):
+                env = self.ready_env()
+                setup = self.make(lambda command: ("-r " in command and (1, "Connection broken: ConnectionResetError(10054)"))
+                                  or ("is_available" in command and not runs and (1, "AssertionError")))
+                self.assertEqual(setup.run(), "libs:network")
+                self.assertEqual((env / "ready").is_file(), runs)
+                self.assertEqual(setup.kept, runs)
+                shutil.rmtree(env)
+
+    def test_the_gpu_environment_is_not_lost_when_nvidia_smi_fails_once(self):
+        """GPU が見つからず CPU 用を作る途中で止まったら、GPU 用がまだ動くかを確かめてから、準備済みに戻す。"""
+        for runs in (True, False):
+            with self.subTest(runs=runs):
+                env = self.ready_env()
+                setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or
+                                  ("whl/cpu" in command and (1, "Read timed out.")) or
+                                  ("is_available" in command and not runs and (1, "AssertionError")))
+                self.assertEqual(setup.run(), "torch:network")
+                self.assertEqual((env / "ready").is_file(), runs)
+                shutil.rmtree(env)
+
+    def test_the_screen_says_that_the_earlier_environment_still_works(self):
+        self.ready_env()
+        setup = self.make(lambda command: "uv.exe venv" in command and (2, "  Caused by: dns error: (os error 11001)"))
+        with mock.patch.dict(os.environ, {"MOVIEMAKER_LOG_DIR": str(self.root / "logs")}):
+            dialog = gpu_setup.GpuSetupDialog(setup=setup, autostart=False)
+            dialog.start()
+            dialog.thread.wait(10000)
+            APP.processEvents()
+        self.assertIn(gpu_setup.KEPT, dialog.message.text())
+
+    # GPU 用と CPU 用で共有する Python
+    def test_the_visual_cpp_files_return_at_once_after_the_shared_python_is_installed_again(self):
+        """PyTorch の取得で止まっても、残っている CPU 用の環境は動くままにする。"""
+        base = self.root / "python" / "cpython-3.12"
+        base.mkdir(parents=True)
+        for name in ("gpu-1.4", "cpu-1.4"):
+            env = self.ready_env(name)
+            (env / "pyvenv.cfg").write_text(f"home = {base}\n", encoding="utf-8")
+        (env / "Scripts" / "msvcp140.dll").write_bytes(b"dll")
+        (base / "msvcp140.dll").write_bytes(b"dll")
+        seen = []
+
+        def on_call(command):
+            if "--reinstall" in command:
+                (base / "msvcp140.dll").unlink()  # 本物の uv は、フォルダーごと置き換える
+                seen.append("入れ直し")
+            elif seen:
+                seen.append((base / "msvcp140.dll").is_file())
+        setup = self.make(lambda command: ("gpu-1.4" in command and "pip --version" in command and (1, "")) or
+                          ("whl/cu128" in command and (1, "Read timed out.")), on_call=on_call)
+        self.assertEqual(setup.run(), "torch:network")
+        self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+        self.assertEqual((base / "msvcp140.dll").read_bytes(), b"dll")
+        self.assertGreater(len(seen), 1)
+        self.assertTrue(all(seen))  # 次のコマンドが始まるときには、もう戻っている
+
+    # 止まった理由
+    def test_a_warning_that_recovered_is_not_the_cause(self):
+        warning = "WARNING: Retrying (Retry(total=7)) after connection broken by 'ReadTimeoutError(\"Read timed out.\")'"
+        for lines in ((warning, "Downloading torch.whl", "ERROR: Could not install packages due to an OSError: [Errno 22] Invalid argument"),
+                      (warning, "ERROR: Could not install packages due to an OSError: [Errno 22] Invalid argument"),
+                      (warning, "Collecting a", "ERROR: Cannot install a and b because these package versions have conflicting dependencies.")):
+            self.assertIsNone(gpu_setup.find_cause(lines, 1))
+            self.assertEqual(gpu_setup.last_error(lines), lines[-1])
+
+    def test_a_refusal_and_a_dead_line_are_told_apart(self):
+        """どちらでも、pip の最後の行は同じ「No matching distribution found」になる。"""
+        refused = REFUSED.splitlines()
+        self.assertEqual(gpu_setup.find_cause(refused, 1), "source")
+        self.assertEqual(gpu_setup.find_cause([RETRYING, *refused], 1), "network")
+        self.assertEqual(gpu_setup.find_cause([RETRYING, "Collecting numpy", *refused], 1), "source")
+        self.assertEqual(gpu_setup.find_cause(["ERROR: HTTP error 403 while getting https://x/torch.whl"], 1), "source")
+        self.assertEqual(gpu_setup.find_cause(["error: Failed to download", "  Caused by: HTTP status client error (403 Forbidden)"], 2), "source")
+        self.assertEqual(gpu_setup.find_cause(["ERROR: HTTP error 503 while getting https://x/torch.whl"], 1), "network")
+
+    # GPU を使えず CPU 用に移ったとき
+    def test_the_driver_is_blamed_only_when_the_gpu_was_refused(self):
+        for text, reason, blamed in (
+                ("AssertionError", "PyTorch から使えませんでした", True),
+                ("RuntimeError: No CUDA GPUs are available", "PyTorch から使えませんでした", True),
+                ('OSError: [WinError 126] … Error loading "c10.dll"', gpu_setup.CAUSES["dll"][0], False),
+                ("OSError: [WinError 1455] ページング ファイルが小さすぎるため…", gpu_setup.CAUSES["memory"][0], False),
+                ("torch.OutOfMemoryError: CUDA out of memory.", "GPU のメモリーが足りません", False),
+                ("ValueError: something new", "ValueError: something new", False)):
+            with self.subTest(text=text):
+                setup, lines = self.make(lambda command: "is_available" in command and (1, text)), []
+                self.assertEqual(setup.run(on_line=lines.append), "ok")
+                done = gpu_setup.done_text(setup.mode, setup.fallback)
+                stopped = gpu_setup.failure_text("torch:network", setup.mode, setup.fallback)
+                self.assertIn(reason, done)
+                self.assertIn(gpu_setup.CAUSES["network"][0], stopped)
+                self.assertIn("立ち絵の待機・AI 作画・相談が使えます", done)
+                for shown in (done, stopped, "\n".join(line for line in lines if not line.startswith((">", "output")))):
+                    self.assertEqual("ドライバー" in shown, blamed and shown is not stopped, shown)
+                shutil.rmtree(self.root / "gpu-1.4")
+                shutil.rmtree(self.root / "cpu-1.4")
+
+    def test_the_long_path_advice_shows_where_the_steps_are(self):
+        action = gpu_setup.CAUSES["longpath"][1]
+        self.assertIn("https://learn.microsoft.com/ja-jp/windows/win32/fileio/maximum-file-path-limitation", action)
+        self.assertNotIn("LongPathsEnabled", action)
 
 
 class GpuSetupDialogTest(unittest.TestCase):

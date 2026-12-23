@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QProcess, QSettings
 from moviemaker.desktop import create_application, Editor
 from moviemaker.studio import Studio
 from moviemaker.story_view import StoryView
@@ -38,6 +38,18 @@ class ChatTests(unittest.TestCase):
         self.settings = QSettings(str(self.root/"app.ini"),QSettings.IniFormat)
         self.editor = Editor(self.settings)
         self.addCleanup(self.editor.deleteLater)
+
+    def test_the_consultation_does_not_get_the_python_settings_of_the_pc(self):
+        session = self.editor.conversation
+        session.entries.append(dict(role="user", content="相談"))
+        with patch.dict(os.environ, {"PYTHONHOME": "C:\\gone", "PYTHONPATH": "C:\\other", "MM_KEEP": "1"}), \
+                patch("moviemaker.chat.ai_python", return_value="managed-python.exe"), \
+                patch.object(session, "process") as process:
+            process.state.return_value = QProcess.NotRunning
+            session.ask("")
+        env = process.setProcessEnvironment.call_args.args[0]
+        self.assertFalse(env.contains("PYTHONHOME") or env.contains("PYTHONPATH"))
+        self.assertEqual((env.value("MM_KEEP"), env.value("PYTHONUTF8")), ("1", "1"))
 
     def test_follow_up(self):
         original = MotionPlan("a",(1,2,3,4),1,False,4,True,breeze=75)
