@@ -967,7 +967,7 @@ class KeepWhatWorksTest(unittest.TestCase):
         (torch / "version.py").write_bytes(b"12345678")
         (info / "METADATA").write_bytes(b"x")
         (info / "RECORD").write_text("".join(f"{name}\n" for name in (
-            "torch/version.py,sha256=x,8", "torch/__pycache__/version.cpython-312.pyc,,", "../../Scripts/gone.exe,sha256=x,9",
+            "torch/version.py,sha256=73l8gRjwLftklgfdXT-MdiMEjJwGPVMsyVxe16iYpk8,8", "torch/__pycache__/version.cpython-312.pyc,,", "../../Scripts/gone.exe,sha256=x,9",
             "torch-2.8.0.dist-info/RECORD,,", *parts)), encoding="utf-8")
         (env / "ready").write_text("OK\n", encoding="ascii")
         return env
@@ -1076,6 +1076,68 @@ class KeepWhatWorksTest(unittest.TestCase):
         (env / "Lib" / "site-packages" / "torch" / "version.py").write_bytes(b"1234")
         self.assertEqual(setup.missing_part(), "torch/version.py")
 
+    def test_a_python_that_does_not_start_for_an_unknown_reason_keeps_the_environment(self):
+        """ほかのソフトに止められたときなど、原因の分からない失敗で消すと、直らないうえに、入れ終わった部品も失う。"""
+        for code, text in ((1, ""), (0xC0000022, ""), (0xC0000142, ""), (1, "OSError: [Errno 22] Invalid argument")):
+            with self.subTest(code=hex(code), text=text):
+                env = self.ready_env()
+                setup = self.make(lambda command: "pip --version" in command and (code, text))
+                self.assertTrue(setup.run().startswith("venv"))
+                self.assert_parts_kept(env, setup)
+                shutil.rmtree(env)
+
+    def test_a_broken_shared_python_keeps_the_environment_even_when_uv_failed_too(self):
+        env, fixed = self.ready_env(), []
+
+        def rule(command):
+            fixed.extend(["yes"] if "--reinstall" in command else [])
+            return not fixed and ("uv.exe venv" in command or "pip --version" in command) and (1, "error: something new")
+        setup = self.make(rule)
+        self.assertEqual(setup.run(), "ok")
+        self.assert_parts_kept(env, setup)
+
+    def test_pip_that_is_gone_rebuilds_the_environment(self):
+        env = self.ready_env()
+        old = env / "Lib"
+        setup = self.make(lambda command: "pip --version" in command and old.exists() and (1, "python.exe: No module named pip"))
+        self.assertEqual(setup.run(), "ok")
+        self.assertFalse(old.exists())
+        # 控えの uv のファイルも、環境といっしょに壊れていることがある
+        self.assertIn("--no-cache", [c for c in setup.runner.calls if "venv" in c][-1])
+
+    def test_a_part_broken_without_a_change_of_size_rebuilds_the_environment(self):
+        env = self.ready_env()
+        old = env / "Lib"
+        (old / "site-packages" / "torch" / "version.py").write_bytes(bytes(8))
+        setup = self.make(lambda command: "is_available" in command and old.exists() and
+                          (1, "ImportError: DLL load failed while importing _C"))
+        self.assertEqual((setup.run(), setup.mode), ("ok", "gpu"))
+        self.assertFalse(old.exists())
+
+    def test_the_reason_on_the_line_after_the_error_is_read(self):
+        env = self.ready_env()
+        old = env / "Lib"
+        text = ("RuntimeError: Failed to import diffusers.pipelines because of the following error:\n"
+                "source code string cannot contain null bytes")
+        setup = self.make(lambda command: "is_available" in command and old.exists() and (1, text))
+        self.assertEqual((setup.run(), setup.mode), ("ok", "gpu"))
+        self.assertFalse(old.exists())
+
+    def test_a_broken_copy_kept_by_pip_is_not_used_again(self):
+        text = "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE."
+        setup = self.make(lambda command: "whl/cu128" in command and "--no-cache-dir" not in command and (1, text))
+        with mock.patch.object(gpu_setup, "RETRY_WAITS", (0, 0)):
+            self.assertEqual(setup.run(), "ok")
+
+    def test_an_environment_whose_python_did_not_start_is_not_called_ready(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: (("pip --version" in command or "is_available" in command) and (1, "")) or
+                          ("--reinstall" in command and (2, "  Caused by: dns error: (os error 11001)")))
+        with mock.patch.object(gpu_setup, "RETRY_WAITS", ()):
+            self.assertEqual(setup.run(), "venv:network")
+        self.assertFalse((env / "ready").exists())
+        self.assertFalse(setup.kept)
+
     # 準備済みの印
     def test_an_environment_that_was_not_touched_stays_ready(self):
         def offline(*_args):
@@ -1150,7 +1212,7 @@ class KeepWhatWorksTest(unittest.TestCase):
                 seen.append("入れ直し")
             elif seen:
                 seen.append((base / "msvcp140.dll").is_file())
-        setup = self.make(lambda command: ("gpu-1.4" in command and "pip --version" in command and (1, "")) or
+        setup = self.make(lambda command: ("gpu-1.4" in command and "pip --version" in command and (1, "No module named pip")) or
                           ("whl/cu128" in command and (1, "Read timed out.")), on_call=on_call)
         self.assertEqual(setup.run(), "torch:network")
         self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())

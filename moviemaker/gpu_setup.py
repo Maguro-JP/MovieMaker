@@ -24,8 +24,10 @@ Setup-GPU.cmd（GPU 用だけを作る）は、アプリを通さずに環境を
 回線が切れたときは、少し待って続きから試す。止まったときは、コマンドの出力から原因を見分ける（CAUSES）。
 コマンドの実行（runner）とファイルの取得（download）は差し替えられ、Windows 以外でも試験できる。
 """
+import base64
 import csv
 import filecmp
+import hashlib
 import http.client
 import os
 import platform
@@ -133,7 +135,8 @@ _CAUSES = (
     ("source", r"HTTP error 4(01|03|07|51)\b|status client error \(4(01|03|07|51)\b|"
                r"No matching distribution found|Could not find a version that satisfies",
      "部品の取得先から、部品を受け取れませんでした。回線のログインが済んでいないか、取得先への通信が止められているようです。",
-     "公衆 Wi-Fi ではブラウザーでログインを済ませ、会社や学校の回線では別の回線に替えてから、もう一度試してください。"),
+     "公衆 Wi-Fi ではブラウザーでログインを済ませ、会社や学校の回線では別の回線に替えてから、もう一度試してください。"
+     "取得先が一時的に止まっていることもあるので、そのときは時間を置いて試してください。"),
     ("network", r"ConnectionError|NewConnectionError|ProtocolError|Connection ?(broken|reset|aborted|refused)|Max retries|"
                 r"timed out|TimeoutError|IncompleteRead|BadStatusLine|getaddrinfo|dns error|error sending request|"
                 r"SSLError|SSLEOFError|(WinError|os error|Errno) (10[05]\d\d|110[01]\d)\b|HTTP error [45]\d\d|"
@@ -557,6 +560,7 @@ class GpuSetup:
         self.fallback = False
         self.kept = False  # 止まったあとも、前に準備した環境を使えるか
         self._was_ready = {}  # この回が始まるまで準備済みだった環境と、そのときの _stamp
+        self._fresh = False
         self._touched, self._failed_check = set(), set()  # この回に手を付けた環境と、確認が通らなかった環境
         self.uv_dir = self.root / "uv"
         self.uv = self.uv_dir / "uv.exe"
@@ -666,6 +670,7 @@ class GpuSetup:
         self.mode = "gpu"
         self.fallback = self.kept = False
         self._was_ready, self._touched, self._failed_check = {}, set(), set()
+        self._fresh = False
 
         def step(index):
             key, name = steps(self.mode)[index]
@@ -788,6 +793,8 @@ class GpuSetup:
                 return
             line(f"終了コード {code}")
             cause = find_cause(self._output, code)
+            if "--no-cache-dir" not in command and "pip" in command and any("DO NOT MATCH THE HASHES" in text for text in self._output):
+                command = [*command, "--no-cache-dir"]  # 前に取得した控えが壊れていると、何度試しても同じ所で止まる
             if wait is None or cause not in ("network", "busy"):
                 raise Failed(self.key, _stated(cause, self._output))
             self._wait(wait, CAUSES[cause][0], line)
@@ -817,24 +824,31 @@ class GpuSetup:
         text = last_error(self._output)
         if _known(error.cause) in _OUTSIDE:
             return False
-        if _BROKEN.search(text):
+        # 部品の読み込みの失敗は、包まれた形で届き、理由が次の行にあることがある
+        start = max((at for at, shown in enumerate(self._output) if text and shown.strip()[:400] == text), default=0)
+        if _BROKEN.search("\n".join(self._output[start:])):
             return True
         if error.cause not in CAUSES and _GPU_REFUSED.search(text):
             return False
-        missing = self.missing_part()
+        contents = error.key in ("venv", "check")  # 部品を動かしてみた段だけ。回線などの失敗では、時間を掛けない
+        if contents:
+            line("入れた部品が壊れていないかを、1 つずつ確かめます。")
+        missing = self.missing_part(contents=contents)
         if missing:
-            line(f"入れたはずのファイルがありません: {missing}")
+            line(f"入れたはずのファイルが、無いか壊れています: {missing}")
         return bool(missing)
 
-    def missing_part(self):
+    def missing_part(self, contents=False):
         """pip が入れた記録（RECORD）にあるのに、無いか、途中までしか無いファイルを 1 つ返す。無ければ空。
 
         pip は、記録が残っているだけで「もう入っている」と答えるので、欠けたファイルは、入れ直しても戻らない。
+        contents を付けると、大きさが同じまま中身だけが壊れたファイルも、記録のハッシュと比べて見つける。
         """
         folder = next(iter(self.env.glob("Lib/site-packages" if self.windows else "lib/python*/site-packages")), None)
         if folder is None:
             return ""
         sizes = {}  # 2 つの部品が同じファイルを入れることがあるので、記録にある大きさのうち、いちばん小さい物と比べる
+        hashes = {}  # 同じ理由で、記録にあるハッシュのどれかに合えばよい
         for record in folder.glob("*.dist-info/RECORD"):
             if self.cancelled:
                 raise Cancelled()
@@ -843,11 +857,20 @@ class GpuSetup:
                     # 大きさの無い行（あとで作られるファイル）と、環境の外から置き換わる Scripts の物は見ない
                     if len(row) == 3 and row[2].isdigit() and not row[0].startswith((".", "/")) and ":" not in row[0]:
                         sizes[row[0]] = min(int(row[2]), sizes.get(row[0], int(row[2])))
+                        hashes.setdefault(row[0], set()).add(row[1])
         base = _long(folder)
         for name, size in sizes.items():
+            if self.cancelled:
+                raise Cancelled()
+            path = os.path.join(base, *name.split("/"))
             try:
-                if os.stat(os.path.join(base, *name.split("/"))).st_size < size:
+                if os.stat(path).st_size < size:
                     return name
+                if contents and all(one.startswith("sha256=") for one in hashes[name]):
+                    with open(path, "rb") as part:
+                        found = base64.urlsafe_b64encode(hashlib.file_digest(part, "sha256").digest()).decode().rstrip("=")
+                    if f"sha256={found}" not in hashes[name]:
+                        return name
             except FileNotFoundError:
                 return name
             except OSError:
@@ -859,7 +882,7 @@ class GpuSetup:
         before = self._stamp(self.env)
         try:
             self._call([str(self.uv), "venv", "--seed", "--python", MANAGED_PYTHON, "--python-preference", "only-managed",
-                        "--allow-existing", str(self.env)], line)
+                        *(["--no-cache"] if self._fresh else []), "--allow-existing", str(self.env)], line)
             self._touched.add(self.env)
         finally:
             if self._stamp(self.env) != before:
@@ -870,6 +893,7 @@ class GpuSetup:
         try:
             self._call([str(self.python), "-m", "pip", "--version"], line)
         except Failed as error:
+            self._touched.add(self.env)  # 動かなかった環境は、もう一度動くと確かめるまで、準備済みに戻さない
             return error
         return None
 
@@ -894,14 +918,21 @@ class GpuSetup:
                 raise unmade  # 環境は動くので、uv の側の失敗。消しても直らない
         elif _known(failure.cause) in _OUTSIDE:
             raise failure
-        line("前の準備の残りが壊れているので、専用の Python を入れ直します。")
+        line("前の準備の残りが動かないので、専用の Python を入れ直します。")
         self._reinstall_python(line)
-        if unmade is None:
-            failure = self._pip_failure(line)
-            if failure is None:
-                return reused
-            if _known(failure.cause):
-                raise failure  # 入れ直した Python でも同じなら、環境のファイルのせいではない
+        if unmade is not None:  # つなぎ直しも失敗していたので、入れ直した Python でもう一度試す
+            try:
+                self._venv(line)
+                unmade = None
+            except Failed as error:
+                if _known(error.cause):
+                    raise
+                unmade = error
+        failure = self._pip_failure(line)
+        if failure is None and unmade is None:
+            return reused
+        if reused and not (self.missing_part() if failure is None else self._broken(failure, line)):
+            raise failure or unmade  # 環境が壊れている証拠が無い。消しても直るとは限らず、入れ終わった部品を失う
         line("Python を入れ直しても環境が直らないので、環境を作り直します。")
         self._remove_env()
         self._venv(line)
@@ -921,6 +952,7 @@ class GpuSetup:
             os.chmod(path, stat.S_IWRITE)  # 読み取り専用のファイルは、Windows では消せない
             function(path)
         self._was_ready.pop(self.env, None)
+        self._fresh = True  # uv の控えは、環境とファイルを共有していて、いっしょに壊れていることがある。作り直しでは使わない
         folder = _long(self.env)
         for left in (2, 1, 0):
             if not os.path.lexists(folder):
