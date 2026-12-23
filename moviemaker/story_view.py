@@ -1505,12 +1505,14 @@ class StoryView(QDialog):
         from .studio import Studio
         dialog = Studio(self.parent()._settings, self)
         try:
-            dialog.movie = dialog.saved = Movie.load(self.output.with_suffix(".movie.json"))
+            movie, moved = Movie.load_moved(self.output.with_suffix(".movie.json"))
+            dialog.movie = dialog.saved = movie
         except (ValueError, TypeError, KeyError, OSError) as exc:
             self.status.setText(str(exc))
             dialog.deleteLater()
             return
         dialog.refresh(0)
+        dialog.tell_moved(moved)
         dialog.exec()
         dialog.deleteLater()
 

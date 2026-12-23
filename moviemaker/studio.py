@@ -2,7 +2,6 @@
 from dataclasses import replace
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 
 from PySide6.QtGui import QGuiApplication, QColor
@@ -18,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
 from .playback import Playback
-from .save_location import existing_folder, project_name, remember_video, save_suggestion, selected_mp4
+from .save_location import existing_folder, project_name, remember_video, save_error_message, save_suggestion, selected_mp4
 
 
 # 立ち絵の待機で、前の動画があり資料絵が無いときに、編集画面の「制作チャット」に「生成: 」の文が届いたときの案内。
@@ -870,7 +869,7 @@ class Studio(QDialog):
 
     def add_paths(self, paths, *, initial=False):
         try:
-            clips = probe_all(paths)
+            clips, failed = probe_all(paths)
             movie = self.movie
             if clips and not movie.clips and movie==Movie() and not clips[0].still:
                 movie = replace(movie,size=clips[0].source_size or movie.size,
@@ -880,8 +879,16 @@ class Studio(QDialog):
                 self.saved = self.movie
                 self.undo_stack.clear()
                 self.update_labels()
-        except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             QMessageBox.warning(self, "素材を追加できません", str(exc))
+            return
+        if failed:
+            lines = [f"「{Path(path).name}」  {reason}" for path, reason in failed[:8]]
+            if len(failed) > 8:
+                lines.append(f"ほか {len(failed) - 8} 件")
+            if clips:
+                lines.insert(0, f"{len(clips)} 件を追加しました。次の {len(failed)} 件は追加していません。")
+            QMessageBox.warning(self, "追加できない素材があります" if clips else "素材を追加できません", "\n\n".join(lines))
 
     def dragEnterEvent(self, event):
         if not self.job and event.mimeData().hasUrls():
@@ -906,7 +913,7 @@ class Studio(QDialog):
         try:
             self.movie.save(path)
         except OSError as exc:
-            QMessageBox.warning(self, "保存できません", str(exc))
+            QMessageBox.warning(self, "保存できません", save_error_message(path, exc))
             return False
         self.saved = self.movie
         self.update_labels()
@@ -929,7 +936,7 @@ class Studio(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, "保存した編集を開く", filter="動画編集 (*.json)")
         if path:
             try:
-                movie = Movie.load(path)
+                movie, moved = Movie.load_moved(path)
             except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
                 QMessageBox.warning(self, "読み込めません", str(exc))
                 return
@@ -942,6 +949,16 @@ class Studio(QDialog):
                 self.play_result.hide()
                 self.open_result.hide()
                 self.refresh(0)
+                self.tell_moved(moved, f"「{Path(path).name}」を開きました。")
+
+    def tell_moved(self, names, otherwise=""):
+        """元の場所に無く、編集と同じフォルダーのファイルに替えた素材を、状況の欄で伝える。無ければ otherwise を出す。"""
+        shown = "、".join(f"「{name}」" for name in names[:5]) + (f" ほか {len(names) - 5} 件" if len(names) > 5 else "")
+        if names:
+            otherwise = (f"元の場所に無い {shown} は、編集と同じフォルダーにある同じ名前のファイルに替えて開きました。"
+                         "中身が違うときは、元の場所に素材を戻してから開き直してください。")
+        if otherwise:
+            self.status.setText(otherwise)
 
     def export(self, preview):
         if self.job or not self.movie.clips:

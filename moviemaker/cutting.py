@@ -1,7 +1,8 @@
 """動画・静止画クリップの編集データと FFmpeg 書き出し。時刻はミリ秒。"""
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, replace
+from dataclasses import MISSING, asdict, dataclass, fields, replace
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -13,6 +14,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video, source_color
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
+from .save_location import NO_SPACE, full_folder_message, missing_folder, saving
 
 EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
            "セピア": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
@@ -100,29 +102,43 @@ class Movie:
         def local(name):
             source = Path(name)
             return str(source.relative_to(folder)) if source.is_relative_to(folder) else name
-        fields = asdict(self)
-        for clip in fields["clips"]:
+        data = asdict(self)
+        for clip in data["clips"]:
             clip["path"] = local(clip["path"])
             for key in ("fade_through","halves"):
                 if not clip[key]:
                     del clip[key]  # 使っていない編集は、この項目を知らない版でも開けるようにする
         if self.music:
-            fields["music"] = local(self.music)
-        data = json.dumps({"movie_version": 1, **fields}, ensure_ascii=False, indent=2)
-        atomic_output(path, lambda tmp: Path(tmp).write_text(data, encoding="utf8"), ".json")
+            data["music"] = local(self.music)
+        text = json.dumps({"movie_version": 1, **data}, ensure_ascii=False, indent=2)
+        atomic_output(path, lambda tmp: Path(tmp).write_text(text, encoding="utf8"), ".json")
 
     @classmethod
     def load(cls, path):
-        data = json.loads(Path(path).read_text(encoding="utf8"))
+        return cls.load_moved(path)[0]
+
+    @classmethod
+    def load_moved(cls, path):
+        """保存した編集と、編集と同じフォルダーの同じ名前のファイルに替えた素材と BGM の名前を返す。"""
+        data = read_edit(path)
         if not isinstance(data, dict) or data.pop("movie_version", None) != 1:
             raise ValueError("動画編集用のプロジェクトを選んでください。")
         folder = Path(path).resolve().parent
+        check_items(cls, data, "この編集")
+        if not isinstance(data["clips"], list):
+            raise ValueError(f"この編集の素材の一覧（clips）を読み取れません。{BROKEN_EDIT}")
+        for i, item in enumerate(data["clips"], 1):
+            check_items(Clip, item, f"{i} 番目の素材")
         clips = [replace(Clip(**item), path=str(folder / item["path"])) for item in data["clips"]]
         data["clips"] = moved_beside(clips, folder)
+        moved = [Path(a.path).name for a, b in zip(clips, data["clips"]) if a.path != b.path]
         if data.get("music"):
             music = folder / data["music"]
             beside = folder / music.name
-            data["music"] = str(beside if not music.is_file() and beside.is_file() else music)
+            if not music.is_file() and beside.is_file():
+                music = beside
+                moved.append(music.name)
+            data["music"] = str(music)
         movie = cls(**data)
         dimensions(movie.size)
         if type(movie.fps) not in (int,float) or not 1 <= movie.fps <= 120:
@@ -137,8 +153,12 @@ class Movie:
         if missing:
             names = "、".join(f"「{p.name}」" for p in missing)
             places = "、".join(dict.fromkeys(str(p.parent) for p in missing))
-            raise ValueError(f"動画の素材 {len(missing)} 件が見つかりません: {names}（探した場所: {places}）。"
-                             "プロジェクトと同じフォルダーに素材を戻してから、もう一度開いてください。")
+            # 同じ名前のファイルが隣にあるのに使わなかった物は、「同じフォルダーに戻す」では直らない
+            unsure = "、".join(f"「{p.name}」" for p in missing if (folder / p.name).is_file())
+            advice = (f"プロジェクトと同じフォルダーにある {unsure} は、同じ名前の別の動画かもしれないので使っていません。"
+                      "素材を、探した場所に戻してから、もう一度開いてください。" if unsure else
+                      "プロジェクトと同じフォルダーに素材を戻してから、もう一度開いてください。")
+            raise ValueError(f"動画の素材 {len(missing)} 件が見つかりません: {names}（探した場所: {places}）。{advice}")
         for c in movie.clips:
             if not (all(type(x) is int for x in (c.start, c.end, c.length, c.volume, c.font))
                     and c.origin in ("元動画","生成","つなぎ","続き") and isinstance(c.direction,str)
@@ -152,20 +172,61 @@ class Movie:
                     and c.effect in EFFECTS and c.position in POSITIONS and c.color in COLORS
                     and 16 <= c.font <= 96 and isinstance(c.caption, str)):
                 raise ValueError(f"素材または設定を確認してください。{c.path}")
-        return movie
+        return movie, list(dict.fromkeys(moved))
+
+
+BROKEN_EDIT = ("ファイルが壊れているか、中身が書き換えられています。"
+               "「編集の途中を保存」で保存した別のファイルを開くか、新しく作り直してください。")
+
+
+def read_edit(path):
+    """保存した編集の中身を読む。読めないときは、理由と次にすることを ValueError で返す。"""
+    name = Path(path).name
+    raw = Path(path).read_bytes()
+    if not raw.strip():
+        raise ValueError(f"「{name}」は空のファイルで、編集の内容が入っていません。"
+                         "「編集の途中を保存」で保存した別のファイルを開くか、新しく作り直してください。")
+    try:
+        return json.loads(raw.decode("utf8"))
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f"「{name}」の内容を読み取れません。{BROKEN_EDIT}") from exc
+
+
+def check_items(kind, item, label):
+    """保存した項目 item から kind（Movie か Clip）を作れるかを確かめる。fps と level の値は、範囲と一緒に load_moved が見る。"""
+    if not isinstance(item, dict):
+        raise ValueError(f"{label}の内容を読み取れません。{BROKEN_EDIT}")
+    known = {f.name: f for f in fields(kind)}
+    unknown = "、".join(str(key)[:40] for key in list(item)[:100] if key not in known)[:200]
+    if unknown:
+        raise ValueError(f"{label}に、この版の MovieMaker では分からない項目があります（{unknown}）。"
+                         "新しい版で保存した編集なら、MovieMaker を新しい版にしてから、もう一度開いてください。")
+    needed = [f.name for f in known.values() if f.default is MISSING or f.name == "clips"]
+    lost = "、".join(name for name in needed if name not in item)
+    if lost:
+        raise ValueError(f"{label}に、必要な項目がありません（{lost}）。{BROKEN_EDIT}")
+    for name, value in item.items():
+        if name in ("clips", "fps", "level"):
+            continue
+        wanted = (int, float) if known[name].type is float else (known[name].type,)
+        if type(value) not in wanted:
+            raise ValueError(f"{label}の {name} の値（いまは {repr(value)[:40]}）が使えません。{BROKEN_EDIT}")
 
 
 def moved_beside(clips, folder):
     """元の場所に無い素材を、プロジェクトと同じフォルダーの同じ名前のファイルに替えて返す。
 
-    別の動画を黙って使わないよう、名前が 1 つに決まり、長さも同じときだけ替える。"""
+    別の動画を使わないよう、名前が 1 つに決まり、長さも同じで、ほかのクリップが使っていないファイルのときだけ替える。"""
     missing = {c.path for c in clips if not Path(c.path).is_file()}
-    names = [Path(path).name for path in missing]
+    kept = {c.path for c in clips} - missing
+    names = [os.path.normcase(Path(path).name) for path in missing]
     def look(path):
         beside = folder / Path(path).name
-        if names.count(beside.name) > 1 or not beside.is_file():
+        if names.count(os.path.normcase(beside.name)) > 1 or not beside.is_file():
             return path
         try:
+            if any(beside.samefile(other) for other in kept):
+                return path
             length = probe(beside).length
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
             return path
@@ -223,12 +284,25 @@ def probe(path):
 
 
 def probe_all(paths):
-    """素材をまとめて調べる。1 件ずつ待つと、何十本も足すときに画面が何秒も止まるので、並べて調べる。"""
+    """素材をまとめて調べ、使える物と、使えない物の（場所, 理由）を、渡した順に返す。
+
+    1 件ずつ待つと、何十本も足すときに画面が何秒も止まるので、並べて調べる。"""
+    def look(path):
+        try:
+            return probe(path)
+        except FileNotFoundError:
+            return "ファイルが見つかりません。移動か削除をしていないか確かめてください。"
+        except subprocess.TimeoutExpired:
+            return "調べるのに時間がかかりすぎました。この PC のフォルダーに写してから追加してください。"
+        except OSError:
+            return "ファイルを開けません。ほかのアプリで開いていないか、読み取りが許されているかを確かめてください。"
+        except ValueError as exc:
+            return str(exc)
     paths = list(paths)
-    if len(paths) < 2:
-        return tuple(map(probe, paths))
     with ThreadPoolExecutor(8) as pool:
-        return tuple(pool.map(probe, paths))
+        found = list(pool.map(look, paths))
+    return (tuple(clip for clip in found if isinstance(clip, Clip)),
+            [(path, reason) for path, reason in zip(paths, found) if not isinstance(reason, Clip)])
 
 
 def caption_image(clip, width, height):
@@ -272,7 +346,15 @@ def run_ffmpeg(args, cancelled):
                     pass
             if proc.returncode:
                 log.seek(0)
-                raise ValueError(log.read().decode(errors="replace")[:1600] or "変換に失敗しました。")
+                text = log.read().decode(errors="replace")[:1600]
+                if NO_SPACE not in text:
+                    # 作業用のフォルダーの空きが無いと、ffmpeg は理由も書き残せない。少し書いて確かめる
+                    try:
+                        log.write(bytes(65536))
+                        log.flush()
+                    except OSError as exc:
+                        raise ValueError(full_folder_message(tempfile.gettempdir())) from exc
+                raise ValueError(text or "変換に失敗しました。")
 
 
 def same_motion(movie, row, progress, cancelled):
@@ -286,8 +368,9 @@ def same_motion(movie, row, progress, cancelled):
         def sample(clip, tail):
             first = (clip.end/1000-limit*clip.speed/movie.fps) if tail else clip.start/1000
             out = Path(tmp)/"edge.gray"
-            run_ffmpeg(["-ss",str(max(clip.start/1000, first)),"-i",clip.path,
-                        "-vf",f"setpts=(PTS-STARTPTS)/{clip.speed},{clip.filters()},fps={movie.fps},scale=48:32:flags=area,format=gray",
+            args, timing, _ = reading(clip, max(clip.start/1000, first), movie.fps)
+            run_ffmpeg([*args,"-i",clip.path,
+                        "-vf",f"{timing},{clip.filters()},scale=48:32:flags=area,format=gray",
                         "-frames:v",str(limit),"-f","rawvideo",str(out)],cancelled)
             data = out.read_bytes()
             return [data[j:j+1536] for j in range(0,len(data),1536)]
@@ -303,23 +386,25 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
         raise ValueError("つなぐ位置を選んでください。")
     if not prompt.strip() or not 1 <= seconds <= 4 or engine not in ("vace", "vace_cpu"):
         raise ValueError("動作、秒数、動画モデルを確認してください。")
+    if lost := missing_folder(path):
+        raise ValueError(lost)
     def check():
         if cancelled():
             raise InterruptedError("生成を中止しました。")
     if bridge and auto and same_motion(movie,row,progress,cancelled):
         return None
-    with tempfile.TemporaryDirectory(prefix="motion-") as tmp:
+    with saving(path, tempfile.gettempdir()), tempfile.TemporaryDirectory(prefix="motion-") as tmp:
         def edge(clip, tail):
             check()
             n = 5 if tail else 4
             start = max(clip.start/1000, clip.end/1000-n*clip.speed/16) if tail else clip.start/1000
-            args = [] if clip.still else ["-ss",str(start),"-t",str(clip.end/1000-start)]
+            args, timing, _ = reading(clip, start, 16)
             orient = dimensions(movie.size)
             w, h = (832,480) if orient[0]>orient[1] else (480,832) if orient[0]<orient[1] else (624,624)
             # できる動画（下の size）は、このコマの中央に重なる。その中に収めておくと、余白だけが切り落とされる。
             fit = "832:468" if w>h else "468:832" if h>w else "624:624"
             color = "" if clip.still else source_color(clip.path)
-            filt = (f"{color and color+','}setpts=(PTS-STARTPTS)/{clip.speed},{clip.filters()},"
+            filt = (f"{color and color+','}{timing},{clip.filters()},"
                     f"scale={fit}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
                     "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
             pattern = str(Path(tmp)/("prev%d.png" if tail else "next%d.png"))
@@ -460,7 +545,7 @@ def reading_point(path, start):
     at = start
     while at > 0:
         try:
-            result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-noaccurate_seek", "-ss", str(at), "-i", str(path),
+            result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-noaccurate_seek", "-ss", f"{at:.6f}", "-i", str(path),
                                      "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-"],
                                     capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
@@ -474,15 +559,34 @@ def reading_point(path, start):
     return 0
 
 
+def reading(clip, start, fps):
+    """クリップの start 秒から終わりまでを読む（ffmpeg に渡す読み始め, 時刻を直すフィルター, 読み始めから start までの秒）を返す。
+
+    書き出しと、「続き」「間」の手がかりのコマが、同じ時刻に同じ絵になるよう、どちらもこれを使う。"""
+    if clip.still:
+        return [], f"setpts=(PTS-STARTPTS)/{clip.speed}", 0
+    begin = reading_point(clip.path, start)
+    lead = start - begin
+    # 先頭から読むときは飛ばさない。「-ss 0」でも、flv は次のキーフレームまで飛び、先頭が欠ける。
+    args = ["-noaccurate_seek", "-ss", f"{begin:.6f}"] if begin else []
+    # start を時刻 0 にする。最初のコマや音がそれより後にあっても、0 へ詰めない（詰めると、映像と音がずれる）。
+    # 手前から読んだコマのうち、start に映っている 1 枚は残す（映像が先に終わっていれば、最後のコマを続ける）。
+    # 終わりより先のコマは、次のクリップの分なので使わない。
+    return args, (f"setpts=(PTS-{lead}/TB)/{clip.speed},tpad=stop=-1:stop_mode=clone,"
+                  f"fps={fps}:start_time=0,trim=end={(clip.end / 1000 - start) / clip.speed}"), lead
+
+
 def render(movie, destination, progress=lambda text: None, cancelled=lambda: False, preview=False):
     if not movie.clips:
         raise ValueError("素材を追加してください。")
+    if lost := missing_folder(destination):  # 全部のクリップを処理したあとで断らない
+        raise ValueError(lost)
     w, h = dimensions(movie.size)
     if preview:
         scale = 640 / max(w, h)
         w, h = (round(x * scale / 2) * 2 for x in (w, h))
     fps = movie.fps
-    with tempfile.TemporaryDirectory(prefix="movie-cut-") as folder:
+    with saving(working=tempfile.gettempdir()), tempfile.TemporaryDirectory(prefix="movie-cut-") as folder:
         root = Path(folder)
         parts = []
         for i, c in enumerate(movie.clips):
@@ -490,19 +594,12 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                 raise InterruptedError("書き出しを中止しました。")
             progress(f"クリップ {i + 1} / {len(movie.clips)} を処理中")
             duration = max(1, round(c.duration * fps)) / fps
-            begin = 0 if c.still else reading_point(c.path, c.start / 1000)
-            lead = c.start / 1000 - begin  # 読み始めから、区間の始めまでの秒
-            args = (["-loop", "1", "-framerate", str(fps)] if c.still else
-                    ["-noaccurate_seek", "-ss", str(begin)])
+            args, timing, lead = reading(c, c.start / 1000, fps)
+            if c.still:
+                args = ["-loop", "1", "-framerate", str(fps)]
             args += ["-i", str(Path(c.path).resolve(strict=True))]
             color = "" if c.still else source_color(c.path)
-            # 区間の始めを時刻 0 にする。最初のコマや音がそれより後にあっても、0 へ詰めない（詰めると、映像と音がずれる）。
-            # 手前から読んだコマのうち、区間の始めに映っている 1 枚は残す（映像が先に終わっていれば、最後のコマを続ける）。
-            # 終わりより先のコマは、次のクリップの分なので使わない。
-            timing = ([f"setpts=(PTS-STARTPTS)/{c.speed}"] if c.still else
-                      [f"setpts=(PTS-{lead}/TB)/{c.speed}", "tpad=stop=-1:stop_mode=clone",
-                       f"fps={fps}:start_time=0", f"trim=end={c.duration}"])
-            filters = [*([color] if color else []), *timing, c.filters(),
+            filters = [*([color] if color else []), timing, c.filters(),
                        f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2",
                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={fps}",
                        f"tpad=stop_mode=clone:stop_duration={duration}"]
@@ -553,4 +650,6 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             require_decodable_video(tmp)
             if cancelled():
                 raise InterruptedError("書き出しを中止しました。")
-        atomic_output(destination, write, ".mp4", publish=publish_new_file)
+        # プレビューの保存先は作業用のフォルダーなので、「別の場所を選ぶ」とは案内しない
+        with saving() if preview else saving(destination):
+            atomic_output(destination, write, ".mp4", publish=publish_new_file)

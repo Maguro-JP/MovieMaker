@@ -35,7 +35,7 @@ from .project import REQUEST_PATHS, Project, Segment, load_project
 from .provider import load_original_frames
 from .reference_picture import load as load_reference
 from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, project_name, remember_video,
-                            save_suggestion, selected_mp4, video_folder)
+                            save_error_message, save_suggestion, selected_mp4, video_folder)
 
 # 資料絵と文から動画を作る生成モデル
 PICTURE_ENGINES = ("wan22", "ltx", "vace")
@@ -193,24 +193,6 @@ def _request_from_record(record, destination):
 
 
 
-
-
-def save_error_message(path, exc):
-    """保存に失敗した理由を、一時ファイル名や英語の説明ではなく日本語で返す。"""
-    folder = str(Path(path).parent)
-    if isinstance(exc, FileNotFoundError):
-        return (f"保存先のフォルダーが見つかりません: {folder}\n"
-                "フォルダーが移動・削除されていないか確かめるか、別の場所を選んで保存し直してください。")
-    if isinstance(exc, PermissionError):
-        return (f"保存先に書き込む権限がありません: {folder}\n"
-                "ドキュメントなど書き込めるフォルダーを選ぶか、ファイルを開いているほかのアプリを閉じてから保存し直してください。")
-    if isinstance(exc, OSError) and getattr(exc, "errno", None) == 28:
-        return (f"保存先のディスクに空きがありません: {folder}\n"
-                "不要なファイルを消して空きを作るか、別のドライブを選んで保存し直してください。")
-    if isinstance(exc, OSError):
-        return (f"保存できませんでした: {Path(path).name}\n"
-                f"理由: {exc.strerror or exc}\n別の場所を選んで保存し直してください。")
-    return str(exc)
 
 
 def unreadable_frame_message(path):
