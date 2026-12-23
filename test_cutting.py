@@ -240,6 +240,22 @@ class CuttingTest(unittest.TestCase):
         run_ffmpeg([*args, "-i", clip.path, "-vf", timing + ",format=gray", "-frames:v", "1", "-f", "rawvideo", str(out)], lambda: False)
         self.assertAlmostEqual(out.read_bytes()[0], (30 * 4.1) * 255 / 219, delta=8)
 
+    def test_clues_match_the_export_when_the_sound_starts_first(self):
+        from moviemaker.cutting import reading, run_ffmpeg
+        picture = ("-itsoffset", "1", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=8,geq=lum='16+T*25':cb=128:cr=128", "-f", "lavfi", "-i", "sine=d=9")
+        for name, coder in (("放送.ts", "libx264"), ("放送.mpg", "mpeg2video")):
+            clip = self.make(name, *picture, "-c:v", coder, "-g", "150")
+            for start in (4500, 5500, 6500):
+                with self.subTest(name, start=start):
+                    frames, _heard = self.seconds_of(Movie((replace(clip, start=start, end=start + 1500),)))
+                    args, timing, _ = reading(clip, start / 1000, 30, alone=True)
+                    out = self.root / "edge.gray"
+                    run_ffmpeg([*args, "-i", clip.path, "-vf", timing + ",format=gray", "-frames:v", "1", "-f", "rawvideo", str(out)], lambda: False)
+                    right = (start / 1000 - 1) * 25 * 255 / 219
+                    self.assertAlmostEqual(out.read_bytes()[0], right, delta=8)
+                    self.assertAlmostEqual(frames[0], right, delta=8)
+                    self.assertGreater(frames[12], frames[0] + 4)  # 始めが止まった絵にならない
+
     def test_a_clip_after_its_sound_ended_is_not_read_to_the_end(self):
         # 使わない音を待つと、音が先に終わる長い動画を最後まで読み、何十秒も止まる。
         from moviemaker import cutting

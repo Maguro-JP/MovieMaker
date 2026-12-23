@@ -536,9 +536,15 @@ def both_sides(path):
     return ",pan=stereo|c0=c0|c1=c0" if sound and re.search(r"Hz, (?:mono|1 channels)\b", sound[1]) else ""
 
 
-# コマの時刻を、読み始めからではなく、ファイルの始まりからの秒にする。付けないと、音が先に始まる .ts や .mpg で映像だけを読んだときに、
+# ファイルに書かれた時刻のまま読む。付けないと、音が先に始まる .ts や .mpg で映像だけを読んだときに、
 # ffmpeg が時刻の始まりを映像に合わせ直し、音も読む書き出しと違うコマになる。
-FROM_START = ["-copyts", "-start_at_zero"]
+WRITTEN_TIME = ["-copyts"]
+
+
+def begins_at(header):
+    """ffmpeg の出した説明 header から、ファイルの始まりの時刻（音と映像の早いほう、秒）を返す。"""
+    found = re.search(r"Duration:[^\n]*?start: (-?[\d.]+)", header)
+    return float(found[1]) if found else 0
 
 
 def reading_point(path, start):
@@ -550,14 +556,15 @@ def reading_point(path, start):
     at = start
     while at > 0:
         try:
-            result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", *FROM_START, "-noaccurate_seek", "-ss", f"{at:.6f}", "-i", str(path),
+            result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", *WRITTEN_TIME, "-noaccurate_seek", "-ss", f"{at:.6f}", "-i", str(path),
                                      "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-"],
                                     capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
             return at  # 遅い保存先。書き出しは続ける
-        first = re.search(r"pts_time:\s*(-?[\d.]+)", result.stderr.decode(errors="replace"))
+        said = result.stderr.decode(errors="replace")
+        first = re.search(r"pts_time:\s*(-?[\d.]+)", said)
         # 終わりの近くでは、読めるコマが無いこともある。そのときも、手前へ戻る
-        if first and float(first[1]) <= start + .05:
+        if first and float(first[1]) - begins_at(said) <= start + .05:
             return at
         at = max(0, start - back)
         back *= 2
@@ -576,7 +583,9 @@ def reading(clip, start, fps, alone=False):
     # 先頭から読むときは飛ばさない。「-ss 0」でも、flv は次のキーフレームまで飛び、先頭が欠ける。
     args = ["-noaccurate_seek", "-ss", f"{begin:.6f}"] if begin else []
     if alone:
-        args, lead = FROM_START + args, start
+        header = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", clip.path], capture_output=True, timeout=15,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stderr.decode(errors="replace")
+        args, lead = WRITTEN_TIME + args, start + begins_at(header)
     # start を時刻 0 にする。最初のコマや音がそれより後にあっても、0 へ詰めない（詰めると、映像と音がずれる）。
     # 手前から読んだコマのうち、start に映っている 1 枚は残す（映像が先に終わっていれば、最後のコマを続ける）。
     # 終わりより先のコマは、次のクリップの分なので使わない。
