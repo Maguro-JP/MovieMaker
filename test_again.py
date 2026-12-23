@@ -361,6 +361,31 @@ class TestSameConditionWithoutPicture(Case):
                 self.finish()
                 self.assertEqual((again.prompt, again.seed), (prompt, first.seed + number))
 
+    def test_variant_of_a_too_long_request_needs_a_length_it_can_make(self):
+        # 前の版で作った 8 秒の依頼。5 秒分のコマを 8 秒に引き伸ばすと、動きが遅くなる
+        old = Request(WALK, None, 8, 16, str(self.root / "old.mp4"), size=(640, 360), engine="wan", seed=7)
+        self.choose("wan")
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.root / "alt.mp4"), "")):
+            for text, refusal in (("再生成", "再生成 5秒"), ("別案 夜にして", "再生成 5秒"), ("作り直し", "再生成 5秒"), ("別案 7秒", "1〜5秒")):
+                with self.subTest(text=text):
+                    self.w.last_request = old
+                    # 保存先は聞かずに断る
+                    with patch.object(QFileDialog, "getSaveFileName", side_effect=AssertionError("保存先を選ぶ窓が開きました")):
+                        self.assertIsNone(self.send(text))
+                    self.assertIn(refusal, self.reply())
+            for text, prompt, seconds in (("再生成 5秒", WALK, 5), ("別案 夜にして。3秒", WALK + "。夜にして", 3)):
+                with self.subTest(text=text):
+                    self.w.last_request = old
+                    again = self.send(text)
+                    self.assertIsNotNone(again, self.reply())
+                    self.finish()
+                    self.assertEqual((again.prompt, again.seconds, again.engine, again.seed), (prompt, seconds, "wan", 8))
+            # 8 秒まで作れる生成モデルの依頼は、今までどおり作る
+            self.w.last_request = Request(WALK, None, 8, 24, str(self.root / "t.mp4"), size=(1280, 720), engine="turbo", seed=7)
+            again = self.send("再生成")
+            self.finish()
+            self.assertEqual((again.prompt, again.seconds, again.engine), (WALK, 8, "turbo"))
+
 
 if __name__ == "__main__":
     unittest.main()
