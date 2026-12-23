@@ -98,6 +98,33 @@ class Wan21ManagedTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "選んでください|登録し直してください|対応していません"):
                         local_video.configure(dict(managed, model_profile=""), {})
 
+    def test_missing_and_damaged_files_are_named_with_the_next_step(self):
+        """取得済みの公式モデルに、無いファイルや大きさの違うファイルがあるとき、どれがそうかと、次にすることを出す。"""
+        import importlib
+        from moviemaker.desktop import _MANAGED_VIDEO_PROFILES
+        for engine, module in (("wan", "wan21"), ("wan22", "wan22"), ("vace", "vace"), ("ltx", "ltx")):
+            model = importlib.import_module(f"moviemaker.{module}_model_store")
+            with self.subTest(engine=engine), TemporaryDirectory() as temp:
+                root = model.snapshot_root(temp)
+                parts = [model._Artifact(a.path, 4, "0" * 64) for a in model._FILES]
+                for item in parts:
+                    (root/item.path).parent.mkdir(parents=True, exist_ok=True)
+                    (root/item.path).write_bytes(b"test")
+                (root/parts[0].path).unlink()
+                (root/parts[2].path).write_bytes(b"short"[:3])
+                managed = {"engine":engine, "model_path":str(root), "model_profile":_MANAGED_VIDEO_PROFILES[engine][0]}
+                with patch.object(model, "_FILES", parts):
+                    with self.assertRaises(ValueError) as caught:
+                        local_video.configure(managed, {})
+                    message = str(caught.exception)
+                    self.assertIn(f"{parts[0].path}、{parts[2].path}。", message)
+                    self.assertNotIn(parts[1].path, message)
+                    self.assertTrue(message.endswith("ヘルプメニューの「モデル一覧…」で取得し直してください。"), message)
+                    for item in parts:
+                        (root/item.path).unlink(missing_ok=True)
+                    with self.assertRaisesRegex(ValueError, f"、ほか {len(parts) - 3} 件。"):  # 全部無いときに、長く並べない
+                        local_video.configure(managed, {})
+
     def _builtin_video_request(self, engine, *, remove=None, override=None, tab=False, registered=False):
         """取得済みの保存先を作り、最初からある項目で送ったときの依頼と環境変数を返す。
 

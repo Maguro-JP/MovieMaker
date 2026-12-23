@@ -511,9 +511,9 @@ class Studio(QDialog):
     def _require_entry_start(self, owner, engine, content, notice):
         """入口のチャットが content で作成を始めることを、編集画面を閉じる前に確かめる。始めないときは、その理由で断る。
 
-        入口と同じ順（資料絵、秒数と fps、絵の内容）に、入口と同じ読み方で確かめ、同じ言葉で断る。
+        入口と同じ順に、入口と同じ読み方で確かめ、同じ言葉で断る。資料絵が無いときは、選んでもらう前に文を確かめる。
         入口が始めると確かめられない生成モデルでは、閉じずに notice を返す。"""
-        from .chat_video import output_fps, request, require_picture, video_prompt
+        from .chat_video import output_fps, request, require_picture, require_startable, video_prompt
         if engine in ("wan", "turbo"):
             prompt = video_prompt(content, 10 if engine == "turbo" else 5)[1]
             output_fps(content, owner._video_fps())
@@ -522,6 +522,7 @@ class Studio(QDialog):
         if engine not in ("wan22", "vace", "ltx"):
             raise ValueError(notice)
         if not owner.artwork:
+            require_startable(content, engine, owner._video_fps())
             # 窓の持ち主は制作チャットにする。入口の窓を持ち主にすると、選んでいる間も制作チャットから次の文を送れる。
             chat = getattr(self, "chat_window", None)
             front = chat if chat is not None and chat.isVisible() else self

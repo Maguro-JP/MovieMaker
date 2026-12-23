@@ -196,6 +196,8 @@ class EmptyWeightBesideTest(unittest.TestCase):
             (self.root / name).mkdir()
         for name, stem in self.STEMS.items():
             (self.root / name / f"{stem}.safetensors").write_bytes(b"x")
+        (self.root / "tokenizer/spiece.model").write_bytes(b"x")
+        (self.root / "scheduler/scheduler_config.json").write_text("{}")
         self.kind(*self.KINDS[0][:3])
 
     def kind(self, pipeline, transformer, channels):

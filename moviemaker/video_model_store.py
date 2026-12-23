@@ -174,6 +174,41 @@ def files_present(root: Path, files) -> bool:
     return True
 
 
+def require_sizes(root: Path, files, name: str):
+    """作成の前の、大きさだけの確かめ。無いか大きさの違うファイルがあれば、その名前と、次にすることを出して止める。"""
+    wrong = []
+    for artifact in files:
+        try:
+            info = _location(root, artifact).lstat()
+        except FileNotFoundError:
+            info = None
+        if info is None or not stat.S_ISREG(info.st_mode) or info.st_size != artifact.size:
+            wrong.append(artifact.path)
+    if wrong:
+        more = f"、ほか {len(wrong) - 3} 件" if len(wrong) > 3 else ""
+        raise ModelStoreError(f"{name} のファイルが不足または破損しています: {'、'.join(wrong[:3])}{more}。"
+                              "ヘルプメニューの「モデル一覧…」で取得し直してください。")
+
+
+# 画面を開いたときに中身まで照合するファイルの大きさの上限。設定のファイルだけが入り、重みは入らない
+SMALL_FILE = 1024 * 1024
+
+
+def broken_files(root: Path, files) -> tuple[str, ...]:
+    """公式の物と合わないファイルの、保存先から見た場所。大きさと、小さなファイルの中身を見る（重みは読まないので速い）。"""
+    broken = []
+    for artifact in files:
+        try:
+            path = _location(root, artifact)
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_size != artifact.size
+                    or artifact.size <= SMALL_FILE and _check(root, artifact).status == "invalid"):
+                broken.append(artifact.path)
+        except (OSError, ModelStoreError):
+            continue  # 無いファイルと、読めない置き場は、取得と照合の側で伝える
+    return tuple(broken)
+
+
 def verify_video_files(cache: str | Path | None = None, *, cancel=None) -> tuple[FileState, ...]:
     """Hash files entirely offline; never creates or removes any path."""
     root = snapshot_root(cache)
@@ -441,7 +476,13 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     _location(root, artifact)
     tmp = _partial_path(path)
-    dst = _open_partial(tmp, artifact, _shown(root, tmp))
+    try:
+        dst = _open_partial(tmp, artifact, _shown(root, tmp))
+    except ModelStoreError:
+        # 取りかけが残っていれば、別の画面がまだ使っている
+        if os.path.lexists(tmp) or _check(root, artifact, cancel).status != "verified":
+            raise
+        return  # 開くまでの間に、別の画面が完成させた
     # 中身が誤りだと分かったとき、完成したとき、空のときだけ消す。それ以外は続きのために残す
     discard = False
 
@@ -527,6 +568,10 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
         # Atomic no-replace publication. If a file appeared, never replace it.
         try:
             _publish(tmp, path, cancel)
+        except FileNotFoundError:
+            # 照合のために閉じてから名前を変えるまでの間に、別の画面が同じ取りかけを完成させると、取りかけは無くなる
+            if _check(root, artifact, cancel).status != "verified":
+                raise
         except FileExistsError:
             discard = True
             if _check(root, artifact, cancel).status != "verified":
@@ -583,9 +628,9 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
     states = tuple(_check(root, item, cancel) for item in files)
     invalid = [_shown(root, s.path) for s in states if s.status == "invalid"]
     if invalid:
-        more = f"（ほか {len(invalid) - 1} 件）" if len(invalid) > 1 else ""
         # 利用者が置いたファイルかもしれないので、消さない。どのファイルかと、続け方（移す）を伝える。
-        raise ModelStoreError(f"容量または SHA-256 が異なる既存ファイルは上書きしません: {invalid[0]}{more}。"
+        # 1 件ずつ伝えると、移すたびに次の 1 件で止まるので、全部を出す
+        raise ModelStoreError(f"容量または SHA-256 が異なる既存ファイルは上書きしません: {'、'.join(invalid)}。"
                               "このファイルを保存先のフォルダーの外へ移してから、もう一度「ダウンロード」を押してください。")
     needed = sum(s.artifact.size for s in states if s.status == "missing")
     missing = needed > 0

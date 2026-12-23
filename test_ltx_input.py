@@ -43,6 +43,8 @@ class LtxInputTest(unittest.TestCase):
             # 上限を超える絵でも、ほかのモデルの寸法の決め方は変わらない。
             Image.new("RGB",(900,1100)).save(p)
             self.assertEqual(request(p,"1秒","out.mp4",engine="ltx").size,(544,640))
+            self.assertEqual(request(p,"1秒","out.mp4",engine="wan22").size,(640,640))
+            Image.new("RGB",(900,1200)).save(p)
             self.assertEqual(request(p,"1秒","out.mp4",engine="wan22").size,(512,768))
 
     def test_worker_shrinks_oversize_without_distortion_or_crop(self):
@@ -168,3 +170,141 @@ class LtxInputTest(unittest.TestCase):
             p.write_bytes(b"not an image")
             with self.assertRaisesRegex(ValueError,"資料絵を読めません。"):
                 video_size(p,"wan22")
+
+    @staticmethod
+    def turned(path, orientation, size=(70,50)):
+        """左上から順に色が変わる絵に、EXIF の向きを付けて保存する。"""
+        image=Image.new("RGB",size)
+        image.putdata([(x*3,y*5,(x+y)*2) for y in range(size[1]) for x in range(size[0])])
+        exif=image.getexif()
+        exif[274]=orientation
+        image.save(path,exif=exif,**({"lossless":True} if path.suffix==".webp" else {}))
+
+    def test_exif_orientation_is_read_like_the_worker(self):
+        # 受付とワーカーが、同じ向き、同じ寸法の絵として読むこと。
+        from PySide6.QtGui import QImage
+        from moviemaker.generate_ai import reference_image
+        from moviemaker.reference_picture import load
+        create_application()
+        with TemporaryDirectory() as d:
+            for suffix in (".png",".webp"):
+                for orientation in range(1,9):
+                    with self.subTest(suffix=suffix,orientation=orientation):
+                        p=Path(d)/f"turned{orientation}{suffix}"
+                        self.turned(p,orientation)
+                        seen=load(p).convertToFormat(QImage.Format.Format_RGB888)
+                        worker=reference_image(p)
+                        self.assertEqual((seen.width(),seen.height()),worker.size)
+                        rows=b"".join(bytes(seen.constScanLine(y))[:seen.width()*3] for y in range(seen.height()))
+                        self.assertEqual(rows,worker.tobytes())
+            jpeg=Path(d)/"turned.jpg"
+            self.turned(jpeg,6)
+            self.assertEqual(load(jpeg).size().toTuple(),(50,70))  # Qt が回す形式を、二度回さない
+
+    def test_turned_picture_reaches_the_worker_at_the_agreed_size(self):
+        from moviemaker.chat_video import shrink_notice
+        from moviemaker.generate_ai import reference_image
+        create_application()
+        with TemporaryDirectory() as d:
+            for suffix in (".png",".webp"):
+                with self.subTest(suffix=suffix):
+                    small,large=Path(d)/("small"+suffix),Path(d)/("large"+suffix)
+                    self.turned(small,6,(700,500))
+                    size=request(small,"手を振る","out.mp4",engine="ltx").size
+                    self.assertEqual(size,(512,704))
+                    self.assertEqual(pad_reference(reference_image(small),size).size,size)
+                    self.turned(large,6,(1920,1080))
+                    req=request(large,"手を振る","out.mp4",engine="ltx")
+                    self.assertEqual(req.size,(448,768))
+                    self.assertIn("（1080×1920）は LTX-Video の上限を超えるため、縦横比を保って 432×768 に",shrink_notice(req))
+
+    def test_portrait_take_keeps_the_shape_of_a_turned_picture(self):
+        # 目の位置は、向きを直した絵の上で選ぶ。動画の縦横も同じ向きにする。
+        from moviemaker.story import portrait_take
+        create_application()
+        with TemporaryDirectory() as d:
+            p=Path(d)/"turned.png"
+            self.turned(p,6,(700,350))
+            with patch("moviemaker.story.generate",side_effect=InterruptedError) as made:
+                with self.assertRaises(InterruptedError):
+                    portrait_take(p,(1,1,20,1),1,0,1,Path(d)/"out.mp4",lambda: None,lambda _: None,acting=dict(full=True))
+            self.assertEqual(made.call_args.args[0].size,(384,768))
+
+    def test_broken_exif_is_ignored(self):
+        from moviemaker.reference_picture import exif_orientation, load
+        create_application()
+        with TemporaryDirectory() as d:
+            for suffix in (".png",".webp"):
+                p=Path(d)/("turned"+suffix)
+                self.turned(p,6)
+                data=p.read_bytes()
+                at=data.index(b"eXIf" if suffix==".png" else b"EXIF")
+                for cut in range(at,min(len(data),at+60)):
+                    p.write_bytes(data[:cut])
+                    self.assertIn(exif_orientation(p),(1,6))
+                p.write_bytes(data[:at+8]+b"\xff"*20+data[at+28:])
+                self.assertEqual(exif_orientation(p),1)
+            p=Path(d)/"plain.png"
+            Image.new("RGB",(70,50)).save(p)
+            self.assertEqual((exif_orientation(p),load(p).size().toTuple()),(1,(70,50)))
+
+    def test_too_large_picture_says_so(self):
+        # 読める大きさの上限を下げて、小さい絵で確かめる（大きい絵を作ると、試験の PC のメモリーに頼るため）。
+        from PySide6.QtGui import QImageReader
+        create_application()
+        limit=QImageReader.allocationLimit()
+        self.addCleanup(QImageReader.setAllocationLimit,limit)
+        with TemporaryDirectory() as d:
+            for suffix in (".png",".jpg",".webp"):
+                with self.subTest(suffix=suffix):
+                    p=Path(d)/("large"+suffix)
+                    Image.new("RGB",(1000,500)).save(p)
+                    QImageReader.setAllocationLimit(1)
+                    with self.assertRaisesRegex(ValueError,r"資料絵（1000×500）が大きすぎて読めません。.*720×360 以下"):
+                        request(p,"手を振る","out.mp4",engine="wan22")
+                    Image.new("RGB",(720,360)).save(p)  # 案内した大きさなら読める
+                    self.assertEqual(request(p,"手を振る","out.mp4",engine="wan22").size,(832,480))
+                    p.write_bytes(b"not an image")
+                    with self.assertRaisesRegex(ValueError,"^資料絵を読めません。$"):
+                        request(p,"手を振る","out.mp4",engine="wan22")
+
+    def test_choosing_a_too_large_picture_in_the_story_window_says_so(self):
+        from PySide6.QtGui import QImageReader
+        from PySide6.QtWidgets import QFileDialog
+        from moviemaker.story_view import StoryView
+        create_application()
+        limit=QImageReader.allocationLimit()
+        self.addCleanup(QImageReader.setAllocationLimit,limit)
+        view=StoryView(None)
+        self.addCleanup(view.deleteLater)
+        with TemporaryDirectory() as d:
+            p=Path(d)/"large.png"
+            def choose():
+                with patch.object(QFileDialog,"getOpenFileName",return_value=(str(p),"")):
+                    view.choose_reference()
+                return view.status.text()
+            Image.new("RGB",(1000,500)).save(p)
+            QImageReader.setAllocationLimit(1)
+            self.assertRegex(choose(),r"資料絵（1000×500）が大きすぎて読めません。.*720×360 以下")
+            self.assertEqual(view.reference,"")
+            p.write_bytes(b"not an image")
+            self.assertEqual(choose(),"資料絵を読み込めません。")
+            self.assertEqual(view.reference,"")
+            Image.new("RGB",(720,360)).save(p)
+            choose()
+            self.assertEqual(view.reference,str(p))
+
+    def test_turned_reference_picks_the_turned_size(self):
+        # 縦と横を入れ替えた絵には、縦と横を入れ替えた寸法を選び、帯と切り落としがいちばん少ない物にする。
+        from moviemaker.chat_video import closest_size, _WIDE
+        def lost(size,w,h):
+            across,down=size[0]*h,size[1]*w
+            return 1-min(across,down)/max(across,down)
+        for engine in _WIDE:
+            self.assertEqual((closest_size(1220,1000,engine),closest_size(1000,1220,engine)),((640,640),(640,640)))
+            every=((512,768),(768,512),(640,640),*_WIDE[engine])
+            for w in range(100,2100,37):
+                for h in range(100,2100,41):
+                    size=closest_size(w,h,engine)
+                    self.assertEqual(closest_size(h,w,engine),size[::-1],(engine,w,h))
+                    self.assertEqual(lost(size,w,h),min(lost(s,w,h) for s in every),(engine,w,h))

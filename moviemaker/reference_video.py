@@ -28,12 +28,22 @@ def encode(prompt, output):
     save_file({"states": states.contiguous()}, str(output))
 
 
-def reference_conditions(ref, count, size, anchor):
-    """In idle mode condition the denoising process on both endpoint poses."""
+def reference_conditions(ref, count, size, anchor, visible=None):
+    """In idle mode condition the denoising process on both endpoint poses.
+
+    visible は、size で作ったあとに、真ん中から切り出して使う寸法（size 以下）。
+    資料絵をその範囲の中に置き、切り落とす端に絵が掛からないようにする。
+    """
     from PIL import Image, ImageOps
     if not anchor:
         return {"reference_images": [ref]}
-    frame = ImageOps.pad(ref, size, color=ref.getpixel((0,0)), method=Image.Resampling.LANCZOS)
+    color = ref.getpixel((0,0))
+    inner = tuple(visible or size)
+    frame = ImageOps.pad(ref, inner, color=color, method=Image.Resampling.LANCZOS)
+    if inner != tuple(size):
+        framed = Image.new("RGB", size, color)
+        framed.paste(frame, ((size[0]-inner[0])//2, (size[1]-inner[1])//2))
+        frame = framed
     keep = Image.new("RGB", size, "black")
     fill = Image.new("RGB", size, "white")
     gray = Image.new("RGB", size, "gray")
@@ -41,14 +51,39 @@ def reference_conditions(ref, count, size, anchor):
                 mask=[keep]+[fill]*(count-2)+[keep],reference_images=[ref])
 
 
-def video_conditions(context, count, size):
-    """Keep five preceding and optionally four following frames, generate only the gap."""
+def visible_size(size, final):
+    """size の中に置ける、final と同じ縦横の比の、いちばん大きい寸法。"""
+    scale = min(size[0]/final[0], size[1]/final[1])
+    return tuple(round(side*scale) for side in final)
+
+
+def middle(image, size):
+    """image の中央から、size と同じ縦横の比の、いちばん大きい範囲を切り出す。"""
+    width, height = visible_size(image.size, size)
+    left, top = (image.width-width)//2, (image.height-height)//2
+    return image.crop((left, top, left+width, top+height))
+
+
+def video_conditions(context, count, size, visible=None):
+    """Keep five preceding and optionally four following frames, generate only the gap.
+
+    visible は、size で作ったあとに、真ん中から切り出して使う寸法。コマの帯を除いた映像をその範囲に置き、
+    外側は端の色を伸ばして埋める。黒で埋めると、切り出したあとの端に黒がにじむ。
+    """
+    import numpy as np
     from PIL import Image
+    def place(image):
+        if not visible:
+            return image.resize(size, Image.Resampling.LANCZOS)
+        inner = middle(image, visible).resize(visible, Image.Resampling.LANCZOS)
+        left, top = (size[0]-visible[0])//2, (size[1]-visible[1])//2
+        around = ((top, size[1]-visible[1]-top), (left, size[0]-visible[0]-left), (0, 0))
+        return Image.fromarray(np.pad(np.asarray(inner), around, mode="edge"))
     def load(paths):
         result = []
         for path in paths:
             with Image.open(path) as source:
-                result.append(source.convert("RGB").resize(size, Image.Resampling.LANCZOS))
+                result.append(place(source.convert("RGB")))
         return result
     left, right = load(context["left"]), load(context["right"])
     if len(left) != 5 or len(right) not in (0, 4) or count % 4:
@@ -89,7 +124,11 @@ def render(args, folder, *, desktop_size=None, progress=print):
         width, height = height, width
     elif desktop_size and desktop_size[0] == desktop_size[1]:
         width = height = 320
-    options = video_conditions(context,args.frames,(width,height)) if context else reference_conditions(ref,args.frames,(width,height),getattr(args,"anchor",False))
+    anchor = getattr(args,"anchor",False)
+    # 前後の映像か、始めと終わりの資料絵を手掛かりにするときは、頼まれた寸法と同じ比の範囲に置いて、そこだけを使う。
+    # 手掛かりが無いとき（資料絵だけ）は、切ると頭や足が欠けることがあるので、全体を伸ばして使う。
+    visible = visible_size((width,height),desktop_size) if desktop_size and (context or anchor) else None
+    options = video_conditions(context,args.frames,(width,height),visible) if context else reference_conditions(ref,args.frames,(width,height),anchor,visible)
     frames = pipe(prompt=args.prompt, **options, height=height, width=width,
         num_frames=len(options["video"]) if context else args.frames, guidance_scale=5., num_inference_steps=args.steps,
         generator=torch.Generator("cpu").manual_seed(args.seed),
@@ -102,6 +141,8 @@ def render(args, folder, *, desktop_size=None, progress=print):
         if frame.convert("L").getextrema()[1] < 5:
             raise RuntimeError(f"{i+1} コマ目が真っ黒になりました。メモリー不足の可能性があります。ほかのアプリを閉じるか、秒数を短くしてもう一度生成してください。")
         if desktop_size:
+            if visible:
+                frame = middle(frame, visible)
             frame = frame.resize(tuple(desktop_size), Image.Resampling.LANCZOS)
         frame.save(folder / f"{i:04d}.png")
     if desktop_size:

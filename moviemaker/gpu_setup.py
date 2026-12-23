@@ -8,6 +8,7 @@
   1. nvidia-smi で NVIDIA の GPU を確かめる。見つからないときと、入れる PyTorch が支えない世代かドライバーだと
      言い切れるときは、CPU 用の環境を作る（GPU 用の数 GB を取得してから、使えないと伝えない）
      （立ち絵の待機、AI 作画、相談は CPU でも動くため、GPU の無い PC でも準備できるようにする）
+     nvidia-smi が失敗しても、準備済みの GPU 用の環境で GPU の計算が通るときは、GPU 用のまま進める
   2. uv（1 つの exe）を取得する。PC に入っている Python は使わない。ストア版は書き込み先が別の場所へ回され、
      32 ビット版や ARM 版には PyTorch が無く、あとから消されることもあるため
   3. 専用の Python 3.12（python フォルダー）と、専用の環境（venv）を作る。GPU 用は gpu-1.4、CPU 用は cpu-1.4
@@ -322,6 +323,21 @@ FALLBACK_REASON = "NVIDIA の GPU は見つかりましたが、PyTorch から�
 KEPT = "前に準備した環境は、そのまま使えます。"
 
 
+# GPU はあるのに使えず、CPU 用の環境を使うことにした理由（GpuSetup.fallback）を残す、CPU 用の環境の中のファイルの名前。
+# 準備の画面を閉じたあとも、「はじめに」で、GPU を使うためにすることを伝えるための物
+GPU_UNUSED = "gpu-unused.txt"
+_REFUSED = "refused"  # fallback が True（GPU の側が断った）のときに書く語
+
+
+def gpu_unused(env):
+    """CPU 用の環境 env に残した、GPU を使えなかった理由（値は GpuSetup.fallback）。残っていなければ空。"""
+    try:
+        cause = (Path(env) / GPU_UNUSED).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return True if cause == _REFUSED else cause
+
+
 def fallback_text(fallback):
     """GPU 用の確認が通らず、CPU 用に移った理由と、GPU を使うためにすること。
 
@@ -582,6 +598,8 @@ class GpuSetup:
         self._was_ready = {}  # この回が始まるまで準備済みだった環境と、そのときの _stamp
         self._fresh = False
         self._touched, self._failed_check = set(), set()  # この回に手を付けた環境と、確認が通らなかった環境
+        self._not_running = set()  # この回に、使えるかを確かめて、動かなかった環境
+        self._parts = {}  # Python をつなぎ直しただけで、部品はまだ変えていない、準備済みだった環境と、そのときの _part_names
         self.uv_dir = self.root / "uv"
         self.uv = self.uv_dir / "uv.exe"
         self.python_dir = self.root / "python"  # 専用の Python。uv の既定の場所に置くと、ほかの用途の uv の操作で消える
@@ -622,6 +640,14 @@ class GpuSetup:
                 found.append(None)
         return found
 
+    def _part_names(self, env):
+        """環境に入っている部品の名前の一覧。pip が部品を入れ替えると、途中でも変わる。"""
+        folder = next(iter(env.glob("Lib/site-packages" if self.windows else "lib/python*/site-packages")), None)
+        try:
+            return sorted(os.listdir(folder)) if folder else None
+        except OSError:
+            return None
+
     def _unready(self):
         """今の種類の環境から、準備済みの印を外す。途中で止まった環境を、使える物として扱わせない。"""
         if self.ready_marker.is_file():
@@ -632,10 +658,13 @@ class GpuSetup:
         """止まったあと、前から準備済みだった環境のうち、今も動く物を準備済みに戻す。
 
         手を付けていない環境は、そのまま戻す。手を付けた環境と、GPU が見つからなかった PC の GPU 用は、
-        最後の確認をもう一度通してから戻す（中止のときは、待たせないように確かめず、戻さない）。
+        最後の確認をもう一度通してから戻す。中止のときは、待たせないように確かめない。そのかわり、部品がどれも
+        前のままだと分かる環境（_parts）だけを戻す。部品を入れ替える途中だった環境は、使える物として扱わない。
         """
         for env, stamp in self._was_ready.items():
             untouched = env not in self._touched and stamp == self._stamp(env)
+            if cancelled and self._parts.get(env):
+                untouched = self._parts[env] == self._part_names(env)
             gpu = env.name == ENV_NAME
             if env in self._failed_check or not self._python_of(env).is_file():
                 continue
@@ -644,19 +673,38 @@ class GpuSetup:
                     continue
                 line("前に準備した環境が、そのまま使えるかを確かめます。")
                 if self._try([str(self._python_of(env)), "-c", CHECK if gpu else CPU_CHECK], line) != 0:
+                    self._not_running.add(env)
                     continue
             elif not cancelled and self._try([str(self._python_of(env)), "-c", "import sys"], line) != 0:
+                self._not_running.add(env)
                 continue  # 手を付けていなくても、共有の Python が消えたり止められたりしていると動かない
             (env / "ready").write_text("OK\n", encoding="ascii")
+            if not self.kept:
+                line(KEPT)
             self.kept = True
-            line(KEPT)
+
+    def _ready(self, line):
+        """準備が済んだ結果を返す。CPU 用のときは、GPU を使えなかった理由を残すか、前の理由を消す。"""
+        if self.mode == "cpu":
+            note = self.env / GPU_UNUSED
+            try:
+                if self.fallback:
+                    note.write_text(_REFUSED if self.fallback is True else self.fallback, encoding="utf-8")
+                else:
+                    note.unlink(missing_ok=True)
+            except OSError as error:
+                self.log.append(f"GPU を使えなかった理由を残せませんでした: {type(error).__name__}: {error}")  # 環境は使える
+        line(done_text(self.mode, self.fallback))
+        return "ok"
 
     def _ended(self, result, line):
         """止まった結果を返す。その前に、使えていた環境を準備済みに戻す。戻せなくても、結果は変えない。"""
         try:
-            self._restore_ready(line, result == "cancelled")
-        except Cancelled:
-            pass
+            try:
+                self._restore_ready(line, result == "cancelled")
+            except Cancelled:  # 確かめている間の中止。確かめずに分かる物だけを戻す。動かなかった物は戻さない
+                self._failed_check |= self._not_running
+                self._restore_ready(line, True)
         except Exception:
             self.log.append(traceback.format_exc())
         return result
@@ -691,7 +739,8 @@ class GpuSetup:
         self.log = []
         self.mode = "gpu"
         self.fallback = self.kept = False
-        self._was_ready, self._touched, self._failed_check = {}, set(), set()
+        self._was_ready, self._touched, self._failed_check, self._parts = {}, set(), set(), {}
+        self._not_running = set()
         self._fresh = False
 
         def step(index):
@@ -725,7 +774,7 @@ class GpuSetup:
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             self._unready()
             step(0)
-            if not self._has_gpu(line):
+            if not self._has_gpu(line) and not self._gpu_still_runs(line):
                 self.mode = "cpu"
                 self._unready()  # ここから作り直す CPU 用の印も、同じ理由で外す
                 line("NVIDIA の GPU が見つかりませんでした。CPU 用の環境を作ります。")
@@ -733,8 +782,7 @@ class GpuSetup:
             else:
                 blocked = self._gpu_blocked(line)
                 if blocked and not to_cpu(blocked):
-                    line(done_text(self.mode, self.fallback))
-                    return "ok"
+                    return self._ready(line)
             if not self.fallback:  # CPU 用に移ったときは、to_cpu が知らせている
                 on_mode(self.mode)
             step(1)
@@ -793,8 +841,7 @@ class GpuSetup:
                 gpu_side = not error.cause or error.cause not in CAUSES and _GPU_REFUSED.search(error.cause)
                 if to_cpu(True if gpu_side else error.cause):
                     build()
-            line(done_text(self.mode, self.fallback))
-            return "ok"
+            return self._ready(line)
         except Cancelled:
             line("中止しました。")
             return self._ended("cancelled", line)
@@ -822,6 +869,8 @@ class GpuSetup:
         self._output = output = []
 
         def keep(text):
+            if str(text).startswith("Installing collected packages"):
+                self._parts.pop(self.env, None)  # pip は、この行を出してから、部品を消したり入れたりする
             output.append(text)
             del output[:-400]  # 原因を読むのは終わりのほうだけ
             line(text)
@@ -860,6 +909,21 @@ class GpuSetup:
         tool = _driver_tool()
         return bool(tool) and self._try([tool, "-L"], line) == 0
 
+    def _gpu_still_runs(self, line):
+        """nvidia-smi が答えないときに、準備済みだった GPU 用の環境で、GPU の計算が今も通るか。
+
+        nvidia-smi は、ドライバーの更新の途中などに、一時的に失敗する。その 1 回だけで CPU 用に移ると、
+        使えていた GPU 用の環境が使われなくなる。計算が通れば GPU はあるので、GPU 用のまま進める。
+        """
+        if self.env not in self._was_ready or not self.python.is_file():
+            return False
+        line("nvidia-smi では GPU が見つかりませんでした。前に準備した GPU 用の環境で、GPU が動くかを確かめます。")
+        if self._try([str(self.python), "-c", CHECK], line) != 0:
+            self._not_running.add(self.env)
+            return False
+        line("GPU が動いたので、GPU 用のまま進めます。")
+        return True
+
     def _gpu_blocked(self, line):
         """この GPU が、入れる PyTorch では動かないと言い切れるときの理由。答えを待つ間も、中止を受け取る。"""
         from . import video_preflight
@@ -888,6 +952,7 @@ class GpuSetup:
         # 部品の読み込みの失敗は、包まれた形で届き、理由が次の行にあることがある
         start = max((at for at, shown in enumerate(self._output) if text and shown.strip()[:400] == text), default=0)
         if _BROKEN.search("\n".join(self._output[start:])):
+            self._parts.pop(self.env, None)  # 壊れていると分かったので、このあと中止されても、準備済みに戻さない
             return True
         if error.cause not in CAUSES and _GPU_REFUSED.search(text):
             return False
@@ -896,6 +961,7 @@ class GpuSetup:
             line("入れた部品が壊れていないかを、1 つずつ確かめます。")
         missing = self.missing_part(contents=contents)
         if missing:
+            self._parts.pop(self.env, None)
             line(f"入れたはずのファイルが、無いか壊れています: {missing}")
         return bool(missing)
 
@@ -950,11 +1016,13 @@ class GpuSetup:
 
     def _venv(self, line):
         """専用の Python を入れ、環境を作る。前の環境があるときは、入っている部品を残したまま、Python だけをつなぎ直す。"""
-        before = self._stamp(self.env)
+        before, first = self._stamp(self.env), self.env not in self._touched
         try:
             self._call([str(self.uv), "venv", "--seed", "--python", MANAGED_PYTHON, "--python-preference", "only-managed",
                         *(["--no-cache"] if self._fresh else []), "--allow-existing", str(self.env)], line)
             self._touched.add(self.env)
+            if first and self.env in self._was_ready:
+                self._parts[self.env] = self._part_names(self.env)
         finally:
             if self._stamp(self.env) != before:
                 self._touched.add(self.env)
@@ -965,6 +1033,7 @@ class GpuSetup:
             self._call([str(self.python), "-m", "pip", "--version"], line)
         except Failed as error:
             self._touched.add(self.env)  # 動かなかった環境は、もう一度動くと確かめるまで、準備済みに戻さない
+            self._parts.pop(self.env, None)
             return error
         return None
 
@@ -1016,6 +1085,8 @@ class GpuSetup:
 
     def _reinstall_python(self, line):
         """専用の Python を入れ直す。GPU 用と CPU 用で共有しているので、消えた Visual C++ の DLL を、すぐに戻す。"""
+        self._parts.clear()  # 途中で中止されると、Python が動くかどうかが分からない
+        self._touched.add(self.env)  # 入れ直すほど動かなかった環境は、つなぎ直せても、最後の確認まで準備済みに戻さない
         try:
             self._call([str(self.uv), "python", "install", "--reinstall", MANAGED_PYTHON], line)
         finally:

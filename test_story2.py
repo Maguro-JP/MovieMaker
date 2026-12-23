@@ -164,9 +164,83 @@ class FinishedMovieTest(unittest.TestCase):
                     self.assertEqual(finished_movie(path, same), folder/"作品-01.mp4")
             # 中身が違う脚本、途中の空白が違う脚本、映像の指示が違う脚本には出さない
             for other in (replace(story, brief="赤い画面"), replace(story, brief="青い 画面"), lines("青 です", ""), lines("青です", "赤です"),
-                          replace(story, shots=(replace(story.shots[0], action="青い空 "), story.shots[1])), replace(story, seed=story.seed+1)):
+                          replace(story, shots=(replace(story.shots[0], action="青い空 "), story.shots[1]))):
                 with self.subTest(other=other):
                     self.assertIsNone(finished_movie(path, other))
+
+    def test_seed_matters_only_when_a_scene_is_generated(self):
+        """シードは、生成する場面だけに効く。差し替え素材だけの脚本では、変えても同じ動画になる。"""
+        placed = (Shot("青い空", seconds=1, source="青.mp4"), Shot("赤い空", seconds=1, source="赤.mp4"))
+        for shots, same in ((placed, True), ((placed[0], replace(placed[1], source="")), False)):
+            with self.subTest(same=same), tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp)
+                story = Story("空", shots, mood="なし", voice=False)
+                self.export(story, folder)
+                found = finished_movie(folder/"短編.story.json", replace(story, seed=story.seed+1))
+                self.assertEqual(found, folder/"作品-01.mp4" if same else None)
+
+    def export(self, story, folder):
+        """書き出しが残す 3 つのファイルを置く。"""
+        for name in ("作品-01.mp4", "作品-01.movie.json"):
+            (folder/name).write_bytes(b"x")
+        story.save(folder/"作品-01.story.json")
+
+    def test_edited_copy_does_not_offer_the_old_movie(self):
+        """書き出したときの写しを直接開いて変えても、変える前の動画を完成版にしない。元の内容に戻せば、また出す。"""
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            story = Story("猫", (Shot("猫が歩く"),), reference=str(folder/"猫.png"))
+            self.export(story, folder)
+            copy, script, video = folder/"作品-01.story.json", folder/"短編.story.json", folder/"作品-01.mp4"
+            self.assertEqual(finished_movie(copy, Story.load(copy)), video)
+            # 内容が同じ保存（空白だけ、資料絵の場所の書き方だけの違い）では、変えたことにしない
+            for same in (story, replace(story, brief="猫 "), replace(story, reference="猫.png")):
+                same.save(copy)
+                self.assertEqual(finished_movie(copy, Story.load(copy)), video)
+            for changed in (replace(story, style="水彩画"), replace(story, style="油絵")):
+                changed.save(copy)
+                self.assertIsNone(finished_movie(copy, Story.load(copy)))
+                self.assertIsNone(finished_movie(script, changed))
+                self.assertEqual(finished_movie(script, story), video)
+            story.save(copy)
+            self.assertEqual(finished_movie(copy, Story.load(copy)), video)
+
+    def test_editing_one_copy_does_not_hide_another_movie_with_the_same_picture(self):
+        """映像の同じ短編を 2 本書き出して、片方の写しだけを変えても、もう片方は完成版として出す。"""
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            first, second = (Story(brief, (Shot("猫が歩く"),)) for brief in ("猫", "散歩"))
+            self.export(first, folder)
+            for name in ("mp4", "movie.json"):
+                (folder/f"作品-02.{name}").write_bytes((folder/f"作品-01.{name}").read_bytes())
+            second.save(folder/"作品-02.story.json")
+            replace(first, style="水彩画").save(folder/"作品-01.story.json")
+            copy = folder/"作品-02.story.json"
+            self.assertEqual(finished_movie(copy, Story.load(copy)), folder/"作品-02.mp4")
+            copy = folder/"作品-01.story.json"
+            self.assertIsNone(finished_movie(copy, Story.load(copy)))
+
+    def test_replacing_the_edited_set_offers_the_new_movie(self):
+        """写しを変えたあとに、揃った別の 3 つのファイルで上書きしたら、上書きした動画を完成版として出す。"""
+        for style in ("水彩画", "油絵"):
+            with self.subTest(style), tempfile.TemporaryDirectory() as temp:
+                folder, other = Path(temp)/"動画", Path(temp)/"別 の"
+                story, made = Story("猫", (Shot("猫が歩く"),)), Story("猫", (Shot("猫が歩く"),), style=style)
+                for place, content, data in ((folder, story, b"old"), (other, made, b"new")):
+                    place.mkdir()
+                    self.export(content, place)
+                    (place/"作品-01.mp4").write_bytes(data)
+                copy = folder/"作品-01.story.json"
+                replace(story, style="水彩画").save(copy)
+                self.assertIsNone(finished_movie(copy, Story.load(copy)))
+                for path in other.iterdir():
+                    (folder/path.name).write_bytes(path.read_bytes())
+                self.assertEqual(finished_movie(copy, Story.load(copy)), folder/"作品-01.mp4")
+                self.assertIsNone(finished_movie(folder/"短編.story.json", story))
+                # 上書きした組を変えたときも、変える前の動画は出さない
+                replace(made, style="版画").save(copy)
+                self.assertIsNone(finished_movie(copy, Story.load(copy)))
+                self.assertEqual(finished_movie(folder/"短編.story.json", made), folder/"作品-01.mp4")
 
 
 @unittest.skipIf(StoryView is None, "PySide6 がありません")
@@ -583,6 +657,22 @@ class ViewTest(unittest.TestCase):
                     self.assertTrue(view.finished_is_current())
                     view.undo()
                     self.assertEqual((view.snapshot(), view.path, view.output), (made, None, None))
+
+    def test_edited_copy_is_reopened_without_the_old_movie(self):
+        """「作品-01.story.json」を開き、変えずに保存しても完成版は残り、画風を変えて保存すると残らない。"""
+        copy = self.folder/"作品-01.story.json"
+        Story("猫", (Shot("猫が歩く"),), mood="なし", voice=False).save(copy)
+        for name in ("作品-01.mp4", "作品-01.movie.json"):
+            (self.folder/name).write_bytes(b"x")
+        for style, enabled in ((None, True), ("水彩画", False)):
+            with self.subTest(style=style):
+                view = self.open_story(copy)
+                self.assertTrue(view.play.isEnabled())
+                if style:
+                    view.style.setText(style)
+                self.assertTrue(view.save())
+                view = self.open_story(copy)
+                self.assertEqual((view.play.isEnabled(), view.edit.isEnabled()), (enabled, enabled))
 
     def test_first_script_has_nothing_to_bring_back(self):
         view = self.story_window()

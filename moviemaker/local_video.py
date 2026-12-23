@@ -161,6 +161,25 @@ def _missing_text(component, name):
     return f"{name} の重み {name}/{single.name} がありません。{other}{_RESELECT}"
 
 
+def _unready_part_text(root):
+    """tokenizer の語彙か、scheduler の設定が無いか空のときの、断る文。読み込みに進めるときは空。
+
+    どちらもフォルダーだけがあると登録でき、作成のたびに、モデルの読み込みで英語のエラーになる。
+    語彙は、決まった名前のほかの置き方（版の付いた名前など）も読み込めるので、語彙らしいファイルが 1 つでもあれば断らない。
+    """
+    vocabulary = [path for path in (root/"tokenizer").iterdir()
+                  if path.suffix == ".model" or path.name.startswith("vocab")
+                  or path.name.startswith("tokenizer") and path.suffix == ".json" and path.name != "tokenizer_config.json"]
+    settings = root/"scheduler"/"scheduler_config.json"
+    for text, paths in (("tokenizer の語彙のファイル（tokenizer/spiece.model か tokenizer/tokenizer.json）", vocabulary),
+                        ("scheduler の設定 scheduler/scheduler_config.json ", [settings] if settings.is_file() else [])):
+        if not paths:
+            return f"{text}がありません。{_RESELECT}"
+        if all(_empty(path) for path in paths):
+            return f"{text}が空（0 バイト）です。{_RESELECT}"
+    return ""
+
+
 def identify(folder):
     root = Path(folder)
     try:
@@ -201,6 +220,9 @@ def identify(folder):
         missing = _missing_text(root/name, name)
         if missing:
             raise ValueError(missing)
+    unready = _unready_part_text(root)
+    if unready:
+        raise ValueError(unready)
     return engine
 
 
@@ -222,6 +244,30 @@ def use_fetched(config, env, cache):
     except (OSError, RuntimeError):
         return
     env[ENV_KEYS[engine]] = str(root)
+
+
+# Hugging Face のモデルの名前（作った人/モデル）。環境変数には、フォルダーのほかに、これも書ける
+_HUB_ID = re.compile(r"[A-Za-z0-9][\w.-]*/[\w.-]+")
+
+
+def _check_wan_setting(value):
+    """環境変数 MOVIEMAKER_WAN に書かれたモデルを、作成のプロセスが読み込む前に確かめる。使えなければ ValueError。
+
+    確かめずに渡すと、読み込みの部品の英語のエラーがそのまま画面に出て、どの設定を直せばよいかが分からない。
+    Wan 2.2 の場所も指定できるので、どちらの Wan も通す。
+    """
+    name = ENV_KEYS["wan"]
+    action = "正しい場所に直すか、この環境変数を消して、アプリを開き直してください。"
+    if not os.path.isdir(value):
+        if _HUB_ID.fullmatch(value):
+            return
+        raise ValueError(f"環境変数 {name} に書かれたモデルの場所「{value}」がありません。{action}")
+    try:
+        engine = identify(value)
+    except ValueError as exc:
+        raise ValueError(f"環境変数 {name} に書かれたモデル「{value}」を使えません。{exc}{action}") from exc
+    if engine not in ("wan", "wan22"):
+        raise ValueError(f"環境変数 {name} に書かれたモデル「{value}」は {NAMES[engine]} なので、Wan 2.1 の作成には使えません。{action}")
 
 
 def configure(config, env):
@@ -269,3 +315,5 @@ def configure(config, env):
         elif profile == "vace13-diffusers":
             env["HF_HUB_OFFLINE"] = "1"
             env["MOVIEMAKER_VACE_LOCAL_ONLY"] = "1"
+    elif config.get("engine") == "wan" and env.get(ENV_KEYS["wan"]):
+        _check_wan_setting(env[ENV_KEYS["wan"]])

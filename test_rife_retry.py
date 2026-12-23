@@ -3,8 +3,10 @@
 時間は測らず、問い合わせた回数と、渡した上限の値で確かめる。
 """
 import hashlib
+from http.client import RemoteDisconnected
 import os
 from pathlib import Path
+import ssl
 import sys
 import tempfile
 import threading
@@ -16,6 +18,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from moviemaker import ai_movie, generate_ai, key_motion
 from moviemaker.generate_ai import is_network_error
+
+
+def _wrapped(cut):
+    """切断（cut）を、取得の部品と同じように、通信の失敗に包む。"""
+    failed = ConnectionError("Connection aborted.")
+    failed.__cause__ = cut
+    return failed
 
 
 class _Hub(types.ModuleType):
@@ -78,7 +87,7 @@ class _SourceTest(unittest.TestCase):
 
 
 class RetryTest(_SourceTest):
-    """配布元の一時的な不調（500 番台）は、少し待ってもう 1 回だけ問い合わせる。"""
+    """配布元の一時的な不調（500 番台）と、途中の切断は、少し待ってもう 1 回だけ問い合わせる。"""
 
     def test_one_server_error_is_asked_again_and_the_model_is_downloaded(self):
         for status in (500, 502, 503, 504):
@@ -109,6 +118,27 @@ class RetryTest(_SourceTest):
                     with self.assertRaises(ConnectionError):
                         key_motion.model_path(patient=patient)
                     self.assertEqual((len(hub.heads), hub.downloads, self.pauses), (1, 0, []))
+
+    def test_one_dropped_connection_is_asked_again(self):
+        # つながったあとで切られた 1 回。取得の部品は、切断を通信の失敗で包んで渡す。
+        for cut in (ConnectionResetError("切断"), ConnectionAbortedError("中断"), RemoteDisconnected("返事なし"),
+                    ssl.SSLEOFError("暗号化の途中で切断")):
+            for patient in (False, True):
+                with self.subTest(cut=type(cut).__name__, patient=patient):
+                    self.pauses.clear()
+                    hub = self._hub(_wrapped(cut), 200)
+                    self.assertEqual(key_motion.model_path(patient=patient), str(self.model))
+                    self.assertEqual((len(hub.heads), hub.downloads), (2, 1))
+                    self.assertEqual(self.pauses, [key_motion.RETRY_PAUSE])
+
+    def test_repeated_cuts_stop_after_the_second_ask(self):
+        for patient in (False, True):
+            with self.subTest(patient=patient):
+                hub = self._hub(_wrapped(ConnectionResetError("切断")), _wrapped(ConnectionResetError("切断")), 200)
+                with self.assertRaises(ConnectionError) as caught:
+                    key_motion.model_path(patient=patient)
+                self.assertTrue(is_network_error(caught.exception))
+                self.assertEqual((len(hub.heads), hub.downloads), (2, 0))
 
     def test_source_that_drops_out_on_the_second_ask_counts_as_unreachable(self):
         hub = self._hub(503, ConnectionError("拒否"))

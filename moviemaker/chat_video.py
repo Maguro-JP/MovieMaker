@@ -41,6 +41,10 @@ _SEPARATOR = r"[。．.!！:：,、，;；\n]"
 _DURATION_FIRST = re.compile(r"^\s*" + _CONTROL + r"[ \t]*" + _SEPARATOR + r"\s*", re.I)
 _DURATION_LAST = re.compile(r"(?<!\d)" + _SEPARATOR + r"\s{0,20}" + _CONTROL + r"[ \t]*[。.!！]?\s*$", re.I)
 _DURATION_ANYWHERE = re.compile(_DURATION + r"\s*秒")
+# 「10秒数える子供 4秒」のように、動作に掛かる秒数のあとに、空白で区切って終わりに書いた秒数は、長さの設定として先に使う。
+# どちらとも読める文（8秒の動画 最後 2秒）は、今までどおり、先に書いた秒数を使う。
+_COUNTED = re.compile(r"(?:間)?(?:数え|かぞえ|待[たちつっ]|歩[いかきくけ]|走[っらりる]|止ま|踊[っらりる]|眠[っらりる]|見つめ)")
+_SET_APART = re.compile(r"(?<!最初)(?<!最後)(?<!残り)(?<!途中)(?<!あと)(?<!前半)(?<!後半)(?<=[^\s、。])[ \u3000]" + _DURATION + r"\s*秒\s*$")
 
 
 def video_prompt(text, limit, default=4, fit=False):
@@ -52,6 +56,8 @@ def video_prompt(text, limit, default=4, fit=False):
     if edge and legacy and legacy.start(1) < edge.start(1):
         edge = None
     amount = edge or legacy
+    if amount and not edge and _COUNTED.match(text, amount.end()):
+        amount = _SET_APART.search(text) or amount  # 文は変えない。終わりの秒数は、英訳の前に外れる
     if not amount:
         return default, text
     value = amount[1]
@@ -86,17 +92,29 @@ def require_picture(prompt, engine, marked=False):
         raise ValueError(NO_PICTURE_NOTICE)
 
 
+def require_startable(text, engine, fps):
+    """資料絵から作る生成モデルに送った文を、作成と同じ順（秒数、fps、絵の内容）と言葉で断る。断る所が無ければ何もしない。
+
+    資料絵を選んでもらう前に呼ぶ。選んだあとで断ると、選んだ手間が無駄になる。"""
+    if engine not in ("wan22", "vace", "ltx"):
+        return
+    prompt = video_prompt(text, 10 if engine == "ltx" else 5)[1]
+    output_fps(text, fps)
+    require_picture(prompt, engine)
+
+
 def shrink_notice(req):
     """LTX-Video の上限に合わせて資料絵を縮める依頼なら、利用者に知らせる 1 行を返す。"""
     if req.engine != "ltx":
         return ""
-    from PySide6.QtGui import QImageReader
     from .ltx_input import oversize, shrunk_size
-    reader = QImageReader(str(req.reference))
-    reader.setAutoTransform(True)
-    image = reader.read()
+    from .reference_picture import load
+    try:
+        image = load(req.reference)
+    except ValueError:
+        return ""
     width, height = image.width(), image.height()
-    if image.isNull() or not oversize(width, height):
+    if not oversize(width, height):
         return ""
     w, h = shrunk_size(width, height, req.size)
     return f"資料絵（{width}×{height}）は LTX-Video の上限を超えるため、縦横比を保って {w}×{h} に縮小して使います。"
@@ -107,23 +125,29 @@ def shrink_notice(req):
 _WIDE = {"wan22": ((832,480),(480,832)), "vace": ((768,432),(432,768))}
 
 
+def closest_size(width, height, engine):
+    """縦横比がいちばん近い寸法を選び、足す帯と切り落とす端を少なくする。
+
+    比の差ではなく、比どうしの割合で比べる。差で比べると、縦長（比が 1 より小さい）の違いが小さく見え、
+    縦と横を入れ替えた絵に、入れ替えた寸法が選ばれない。"""
+    def kept(size):
+        across, down = size[0] * height, size[1] * width
+        return min(across, down) / max(across, down)
+    return max(((512,768),(768,512),(640,640),*_WIDE[engine]), key=kept)
+
+
 def video_size(reference, engine):
     """資料絵から、生成モデル engine で作る動画の寸法を選ぶ。
 
     寸法の決まりは生成モデルごとに違う。あるモデルで選んだ寸法は、ほかのモデルでは作れないことがあるので、
     モデルを替えたら持ち越さずに選び直す。
     """
-    from PySide6.QtGui import QImageReader
-    reader = QImageReader(str(reference))
-    reader.setAutoTransform(True)
-    image = reader.read()
-    if image.isNull():
-        raise ValueError("資料絵を読めません。")
+    from .reference_picture import load
+    image = load(reference)
     if engine == "ltx":
         from .ltx_input import reference_size
         return reference_size(image.width(), image.height())
-    # 縦横比がいちばん近い寸法にして、足す帯と切り落とす端を少なくする。
-    return min(((512,768),(768,512),(640,640),*_WIDE[engine]),key=lambda s:abs(s[0]/s[1]-image.width()/image.height()))
+    return closest_size(image.width(), image.height(), engine)
 
 
 def require_reference(reference):

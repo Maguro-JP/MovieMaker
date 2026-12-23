@@ -1,5 +1,5 @@
 """End-to-end cache installation with tiny streams; never downloads production models."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import io
@@ -615,6 +615,48 @@ class PartialResumeTest(unittest.TestCase):
         self.resume.assert_not_called()
         self.assertInstalled()
 
+    def test_a_file_that_another_window_finishes_first_is_used(self):
+        """別の画面が、同じ取りかけを先に完成の名前へ変えた。もうある物なので、読み書きの失敗として止めない。"""
+        def other(source, destination):
+            os.rename(source, destination)
+            raise FileNotFoundError(2, "gone", str(source))
+        with patch.object(m, "commit_new_file", side_effect=other):
+            self.assertEqual(self.download(), "verified")
+        self.assertInstalled()
+
+    def test_a_partial_that_another_window_finishes_while_it_is_opened_is_used(self):
+        def finished(*_):
+            self.target.write_bytes(self.fixture)
+            self.part.unlink()
+            return True
+        busy = m._busy_elsewhere
+
+        def closed(part):
+            finished()
+            return busy(part)
+        # 相手が印を持っていて、こちらが閉じたあとに完成させる（どの OS でも起きる）
+        cases = {"閉じたあと": (patch.object(m, "_lock_partial", return_value=False),
+                             patch.object(m, "_busy_elsewhere", side_effect=closed))}
+        if os.name != "nt":  # Windows は、開いているファイルの名前を外せないので、この順番にならない
+            cases["開いている間"] = (patch.object(m, "_lock_partial", side_effect=finished),)
+        for moment, changes in cases.items():
+            with self.subTest(moment), ExitStack() as stack:
+                self.target.unlink(missing_ok=True)
+                for change in changes:
+                    stack.enter_context(change)
+                self.assertEqual(self.download(), "verified")
+                self.start.assert_not_called()
+                self.assertInstalled()
+
+    def test_a_partial_that_disappears_is_still_an_error(self):
+        def gone(source, destination):
+            os.unlink(source)
+            raise FileNotFoundError(2, "gone", str(source))
+        with patch.object(m, "commit_new_file", side_effect=gone):
+            with self.assertRaises(FileNotFoundError):
+                self.download()
+        self.assertFalse(self.target.exists())
+
     def test_cancel_while_waiting_to_publish_keeps_the_partial(self):
         waits = []
         with patch.object(m, "commit_new_file", side_effect=PermissionError(13, "sharing violation")), \
@@ -730,6 +772,8 @@ class LtxShards(unittest.TestCase):
         self.kind("LTXPipeline","LTXVideoTransformer3DModel")
         for c,s in (("transformer","diffusion_pytorch_model"),("text_encoder","model"),("vae","diffusion_pytorch_model")):
             (self.root/c/(s+".safetensors")).write_bytes(b"x")
+        (self.root/"tokenizer/spiece.model").write_bytes(b"x")
+        (self.root/"scheduler/scheduler_config.json").write_text("{}")
 
     def kind(self,p,t):
         (self.root/"model_index.json").write_text(json.dumps({"_class_name":p}))

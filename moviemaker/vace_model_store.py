@@ -1,7 +1,6 @@
 """Pinned GPU Chat Wan VACE 1.3B downloader."""
 from dataclasses import dataclass
 from pathlib import Path
-import stat
 
 from . import video_model_store as store
 
@@ -71,11 +70,4 @@ def verified_root(cache=None, *, cancel=None):
 
 def require_complete(root):
     """Cheap per-job preflight. Full SHA-256 checking remains opt-in during selection."""
-    for artifact in _FILES:
-        try:
-            info = store._location(root, artifact).lstat()
-        except FileNotFoundError:
-            info = None
-        if (info is None or not stat.S_ISREG(info.st_mode)
-                or info.st_size != artifact.size):
-            raise store.ModelStoreError(f"Wan VACE 1.3B Diffusers のファイルが不足または破損しています: {artifact.path}")
+    store.require_sizes(root, _FILES, "Wan VACE 1.3B Diffusers")

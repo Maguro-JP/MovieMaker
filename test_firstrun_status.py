@@ -28,10 +28,12 @@ from moviemaker.model_download_view import ModelDownloadView, translator_profile
 
 
 def small_files(test):
-    """各モデルのファイル一覧の容量を、試験の間だけ数バイトに差し替える。"""
+    """各モデルのファイル一覧の容量と照合の値を、試験の間だけ、fill の置く数バイトの物に差し替える。"""
     import dataclasses
+    import hashlib
     for module in (wan21, translator):
-        shrunk = tuple(dataclasses.replace(a, size=min(a.size, 7)) for a in module._FILES)
+        shrunk = tuple(dataclasses.replace(a, size=min(a.size, 7), sha256=hashlib.sha256(bytes(min(a.size, 7))).hexdigest())
+                       for a in module._FILES)
         patcher = patch.object(module, "_FILES", shrunk)
         patcher.start()
         test.addCleanup(patcher.stop)

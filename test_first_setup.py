@@ -823,6 +823,20 @@ class StoppedTest(Case):
                 self.assertIn("次にすること", dialog.message.text())
                 dialog.reject()
 
+    def test_a_window_that_is_not_shown_never_starts_by_itself(self):
+        """見えない窓が裏で準備を始めると、止める手段が無く、あとから開いた窓の取得が「別の画面で取得中」で止まる。"""
+        self.pc(gpu=False)
+        self.small()
+        never = first_setup.FirstSetup(None, first_setup.Plan(None), started=True)
+        closed = first_setup.FirstSetup(None, first_setup.Plan(None), started=True)
+        closed.open()
+        closed.reject()  # 始まるより先に閉じた
+        limit = time.monotonic() + .3
+        self.until(lambda: time.monotonic() > limit)
+        self.assertEqual((self.runner.calls, self.fetched), ([], []))
+        self.assertEqual((never.outcome, closed.outcome), ("later", "later"))
+        self.assertFalse(never.running() or closed.running())
+
     def test_declining_keeps_the_text_and_the_button_starts_again(self):
         self.pc(gpu=False)
         editor = self.editor()

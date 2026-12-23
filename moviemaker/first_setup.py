@@ -449,8 +449,7 @@ class FirstSetup(QDialog):
         self._clock = QTimer(self, interval=1000)
         self._clock.timeout.connect(self._tell_progress)
         self._gpu_watch = getting_started.watch_gpu(self, self._learned_gpu)
-        if started and not plan.shortage():
-            QTimer.singleShot(0, self._begin)
+        self._start_when_shown = started and not plan.shortage()
 
     def _lead(self, gpu, after):
         name = ENGINE_NAMES.get(self.plan.engine) if self.plan.swap else None
@@ -485,6 +484,11 @@ class FirstSetup(QDialog):
 
     def running(self):
         return self.job is not None
+
+    def _begin_shown(self):
+        """見えている間だけ始める。見えない窓が裏で進むと、止める手段が無く、ほかの窓の取得ともぶつかる。"""
+        if self.isVisible():
+            self._begin()
 
     def _begin(self):
         if self.running() or self._closing or self.result():
@@ -733,6 +737,9 @@ class FirstSetup(QDialog):
     def showEvent(self, event):
         super().showEvent(event)
         self._fit()
+        if self._start_when_shown:
+            self._start_when_shown = False
+            QTimer.singleShot(0, self._begin_shown)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

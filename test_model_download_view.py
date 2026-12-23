@@ -118,6 +118,46 @@ class TestModelDownload(unittest.TestCase):
         self.assertIn("取得はボタンを押したときだけ始まります。", text)
         self.net.assert_not_called()
 
+    def test_broken_files_are_all_named_until_the_model_is_fetched_again(self):
+        """壊れたモデルの案内からこの画面に来た人が、合わないファイルの全部を 1 度に知り、取得し直せること。"""
+        folder = store.snapshot_root(self.root)
+        for damage in (lambda data: b"#" * len(data), lambda data: data[:-1], lambda data: b""):  # 同じ大きさ、短い、空
+            with self.subTest(size=len(damage(b"x" * 17))):
+                for path, data in self.payload.items():
+                    (folder / path).parent.mkdir(parents=True, exist_ok=True)
+                    (folder / path).write_bytes(damage(data))
+                d = ModelDownloadView(cache=self.root)
+                self.addCleanup(d.close)
+                self.dialog = d
+                opened = d.message.text()
+                self.assertNotIn("必要はありません", opened)
+                d.consent.setChecked(True)
+                d.start(True)
+                self.wait_transfer()
+                for text in (opened, d.message.text()):
+                    for path in self.payload:
+                        self.assertIn(path, text)
+                    self.assertIn("外へ移してから", text)
+                    self.assertIn("「ダウンロード」", text)
+                self.assertTrue(all((folder / path).is_file() for path in self.payload), "利用者のファイルは消しません。")
+                for path in self.payload:  # 案内どおりに移す
+                    (folder / path).replace(self.root / Path(path).name)
+                d.start(True)
+                self.wait_transfer()
+                self.assertIn("3点を照合済みです", d.message.text())
+
+    def test_opening_a_complete_model_reads_only_small_files(self):
+        # 数 GB の重みを、画面を開くたびに読まない。重みの中身は「取得済みを確認」で照合する
+        folder = store.snapshot_root(self.root)
+        for path, data in self.payload.items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_bytes(b"#" * len(data))
+        with patch.object(store, "SMALL_FILE", 16), patch.object(Path, "open", side_effect=AssertionError("重みを読みました")):
+            text = ModelDownloadView(cache=self.root).message.text()
+        self.assertIn("取得済みです", text)
+        self.assertIn("「取得済みを確認」", text)
+        self.assertNotIn("必要はありません", text, "中身を見ていないのに、取得し直さなくてよいと言い切りません。")
+
     def test_a_partly_fetched_model_shows_only_the_rest_as_the_amount_to_fetch(self):
         path, data = list(self.payload.items())[1]
         done = store.snapshot_root(self.root) / path

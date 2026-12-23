@@ -51,6 +51,8 @@ class LtxNoteOnRegistrationTest(unittest.TestCase):
         for part, weight in (("transformer", "diffusion_pytorch_model"), ("vae", "diffusion_pytorch_model"),
                              ("text_encoder", "model")):
             (folder / part / f"{weight}.safetensors").write_bytes(b"weights")
+        (folder / "tokenizer" / "spiece.model").write_bytes(b"vocabulary")
+        (folder / "scheduler" / "scheduler_config.json").write_text("{}", encoding="utf8")
         return folder
 
     def register(self, folder, *args, **kwargs):

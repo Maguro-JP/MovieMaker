@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import os
+import ssl
 import time
 
 REPO = "square-zero-labs/rife-onnx"
@@ -11,7 +12,7 @@ SIZE = 19_553_943
 FILE = "rife422lite_fp32.onnx"
 # 配布元に届くかを確かめる時間の上限（秒）。届かない PC で、作画の前に長く待たせないための値。
 PROBE_SECONDS = 5
-# 配布元が一時的な不調（500 番台）を返したときに、問い合わせ直すまで待つ時間（秒）。
+# 配布元が一時的な不調（500 番台）を返したときと、接続を途中で切られたときに、問い合わせ直すまで待つ時間（秒）。
 RETRY_PAUSE = 1
 
 
@@ -24,12 +25,26 @@ def download_seconds():
         return 10
 
 
+def was_cut(exc):
+    """つながったあとで接続を切られた失敗か。取得の部品は切断を別の例外で包むので、原因の連鎖をたどる。
+
+    断られた・名前を引けない・返事が無い失敗は含めない。届かない PC で問い合わせ直しても、待つ時間が延びるだけのため。
+    """
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError)):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def reach_source(seconds=PROBE_SECONDS):
     """配布元に届くかを、時間を区切って確かめる。届かなければ ConnectionError を出す。
 
     取得の部品は、届かない配布元に 20 秒あまり問い合わせを繰り返す。先に届くことを確かめておけば、
     届かない PC では短く切り上げられ、遅いが届く回線での取得は途中で打ち切らずに済む。
-    問い合わせは 1 回。配布元の一時的な不調（500 番台）のときだけ、少し待ってもう 1 回問い合わせる。
+    問い合わせは 1 回。配布元の一時的な不調（500 番台）と、接続を途中で切られたときだけ、少し待ってもう 1 回問い合わせる。
     """
     try:
         from huggingface_hub import get_session, hf_hub_url
@@ -50,7 +65,7 @@ def reach_source(seconds=PROBE_SECONDS):
         asker.join(seconds)
         result = answer[0] if answer else None
         busy = isinstance(result, int) and result >= 500
-        if last or not busy:
+        if last or not (busy or isinstance(result, Exception) and was_cut(result)):
             break
         time.sleep(RETRY_PAUSE)
     if result is None or isinstance(result, OSError) or busy:
@@ -138,6 +153,18 @@ def idle_sequence(render, count, width, height, settings, stage):
         yield np.rint(frame).astype("uint8")
 
 
+def same_shape(box, size):
+    """枠 box を、中央をそろえたまま、size と同じ縦横の比まで狭める。比の違う枠を size に広げると、人や円がつぶれる。"""
+    left, top, right, bottom = box
+    width, height = right-left, bottom-top
+    scale = min(width/size[0], height/size[1])
+    across, down = (width-size[0]*scale)/2, (height-size[1]*scale)/2
+    # 比が合っているときの計算の誤差では、枠を動かさない。
+    if max(across, down) < 1e-6:
+        return box
+    return left+across, top+down, right-across, bottom-down
+
+
 def draw(config, stage):
     import numpy as np
     import onnxruntime as ort
@@ -193,6 +220,7 @@ def draw(config, stage):
         picture = Image.fromarray(image)
         box = config["boxes"][i] if config.get("boxes") else None
         if output and (box or output != picture.size):
+            box = same_shape(box or (0, 0, *picture.size), output)
             # 枠は小数のまま渡す。整数に丸めると、ゆっくりした動きが 1 画素ずつがたつく。
             picture = picture.resize(output, Image.Resampling.LANCZOS, box=box)
         picture.save(Path(config["folder"])/f"{i:04d}.png",compress_level=2)

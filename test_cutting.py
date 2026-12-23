@@ -173,6 +173,28 @@ class MotionTest(unittest.TestCase):
         render(m,out,preview=True)
         self.assertAlmostEqual(probe(out).duration,6.2,delta=.05)
 
+    def test_context_frames_fit_the_clip_that_will_be_made(self):
+        # 手掛かりのコマの中央の 832x468 が、できる動画に重なる。比の違う映像も、その中に収める。
+        from PIL import Image
+        from moviemaker.cutting import continue_movie
+        for name, shape, seen in (("4x3", "320x240", (624, 468)), ("16x9", "320x180", (832, 468))):
+            path = self.root / f"{name}.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=white:s={shape}:r=30:d=1", str(path)],
+                           check=True)
+            found = []
+            def stop(req, dest, check, stage, context):
+                for edge in (context["left"][0], context["right"][0]):
+                    with Image.open(edge) as frame:
+                        found.append((frame.size, frame.convert("L").point(lambda v: 255 * (v > 127)).getbbox()))
+                raise InterruptedError
+            clip = probe(path)
+            with self.subTest(name), patch("moviemaker.ai_movie.generate", side_effect=stop):
+                with self.assertRaises(InterruptedError):
+                    continue_movie(Movie((clip, clip)), 0, self.root / "new.mp4", True, "歩く", 1, "vace_cpu",
+                                   lambda _: None, lambda: False)
+                left, top = (832 - seen[0]) // 2, (480 - seen[1]) // 2
+                self.assertEqual(found, [((832, 480), (left, top, left + seen[0], top + seen[1]))] * 2)
+
     def test_compare_and_extend(self):
         from types import SimpleNamespace
         d = Studio(QSettings(str(self.root/"compare.ini"),QSettings.Format.IniFormat),None)

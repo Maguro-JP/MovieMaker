@@ -1331,16 +1331,177 @@ class KeepWhatWorksTest(unittest.TestCase):
                 shutil.rmtree(env)
 
     def test_the_gpu_environment_is_not_lost_when_nvidia_smi_fails_once(self):
-        """GPU が見つからず CPU 用を作る途中で止まったら、GPU 用がまだ動くかを確かめてから、準備済みに戻す。"""
+        """GPU が見つからず CPU 用を作る途中で止まったら、GPU 用がまだ動くかを確かめてから、準備済みに戻す。
+
+        GPU 用が初めから動く PC では、CPU 用に移らない（次の試験）。ここでは、CPU 用に移ったあとで GPU が戻る。"""
         for runs in (True, False):
             with self.subTest(runs=runs):
-                env = self.ready_env()
-                setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or
-                                  ("whl/cpu" in command and (1, "Read timed out.")) or
-                                  ("is_available" in command and not runs and (1, "AssertionError")))
+                env, stopped = self.ready_env(), []
+
+                def rule(command):
+                    if "whl/cpu" in command:
+                        stopped.append(command)
+                        return 1, "Read timed out."
+                    return ("nvidia-smi" in command and (1, "")) or (
+                        "is_available" in command and not (runs and stopped) and (1, "AssertionError"))
+                setup = self.make(rule)
                 self.assertEqual(setup.run(), "torch:network")
                 self.assertEqual((env / "ready").is_file(), runs)
                 shutil.rmtree(env)
+
+    def test_a_ready_gpu_environment_that_runs_is_used_when_nvidia_smi_fails(self):
+        """nvidia-smi が答えなくても、準備済みの GPU 用で GPU の計算が通るなら、GPU はある。CPU 用に移らない。"""
+        env, modes = self.ready_env(), []
+        setup = self.make(lambda command: "nvidia-smi" in command and (1, ""))
+        self.assertEqual(setup.run(on_mode=modes.append), "ok")
+        self.assertEqual((setup.mode, modes), ("gpu", ["gpu"]))
+        self.assertTrue((env / "ready").is_file())
+        self.assertFalse((self.root / "cpu-1.4").exists())
+        self.assertEqual(setup.runner.count("whl/cpu"), 0)
+
+    def test_a_gpu_that_is_really_gone_still_gets_the_cpu_environment(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or
+                          ("is_available" in command and (1, "AssertionError")))
+        self.assertEqual((setup.run(), setup.mode), ("ok", "cpu"))
+        self.assertFalse((env / "ready").exists())
+        self.assertTrue((self.root / "cpu-1.4" / "ready").is_file())
+
+    def cancelled_at(self, needle, name, says="", then=None, before=lambda command: None):
+        """name の環境のやり直しを、needle を含むコマンドの途中で中止する。says はそのコマンドの出力、then はその間に起きる事。"""
+        holder = {}
+
+        def rule(command):
+            if name == "cpu-1.4" and "nvidia-smi" in command:
+                return 1, ""
+            if needle in command:
+                if then:
+                    then()
+                holder["setup"].cancel()
+                return -1, says
+            return before(command)
+        setup = holder["setup"] = self.make(rule)
+        self.assertEqual(setup.run(), "cancelled")
+        return setup
+
+    def test_a_cancel_before_pip_changes_anything_keeps_the_environment_ready(self):
+        """入っている部品を確かめているだけの間の中止では、使えていた環境を「まだ」に戻さない。"""
+        for name, needle in (("cpu-1.4", "whl/cpu"), ("cpu-1.4", "-r "), ("cpu-1.4", "import torch"),
+                             ("gpu-1.4", "whl/cu128"), ("gpu-1.4", "is_available"), ("cpu-1.4", "pip --version")):
+            with self.subTest(name=name, needle=needle):
+                env = self.ready_env(name)
+                setup = self.cancelled_at(needle, name, "Requirement already satisfied: torch==2.8.0")
+                self.assertTrue((env / "ready").is_file())
+                self.assertTrue(setup.kept)
+                shutil.rmtree(env)
+
+    def test_a_cancel_while_pip_changes_the_parts_does_not_call_the_environment_ready(self):
+        def replace(env):
+            site = env / "Lib" / "site-packages"
+            (site / "torch").rename(site / "~orch")
+        for says, change in (("Installing collected packages: torch", None), ("", replace)):
+            with self.subTest(says=says):
+                env = self.ready_env("cpu-1.4")
+                setup = self.cancelled_at("whl/cpu", "cpu-1.4", says, change and (lambda: change(env)))
+                self.assertFalse((env / "ready").exists())
+                self.assertFalse(setup.kept)
+                shutil.rmtree(env)
+
+    def test_a_cancel_while_the_kept_environment_is_checked_keeps_it_ready(self):
+        """取得に失敗したあとの、前の環境が使えるかの確認を中止しても、部品が前のままなら、使える物を失わせない。"""
+        env = self.ready_env("cpu-1.4")
+        holder = {}
+
+        def rule(command):
+            if "import torch" in command:
+                holder["setup"].cancel()
+                return -1, ""
+            return ("nvidia-smi" in command and (1, "")) or ("-r " in command and (1, "Read timed out."))
+        setup = holder["setup"] = self.make(rule)
+        self.assertEqual(setup.run(), "libs:network")
+        self.assertTrue((env / "ready").is_file())
+
+    def test_a_cancel_during_the_last_check_does_not_restore_what_failed_in_the_same_run(self):
+        """GPU 用が動かないと分かったあとに中止しても、GPU 用を準備済みに戻さない（戻すと、動かないほうが先に使われる）。"""
+        for cancel_at in ("float(torch.ones(2)", "is_available"):  # CPU 用を確かめる間、GPU 用をもう一度確かめる間
+            with self.subTest(cancel_at=cancel_at):
+                gpu, cpu, holder, stopped = self.ready_env(), self.ready_env("cpu-1.4"), {}, []
+
+                def rule(command):
+                    if stopped and cancel_at in command:
+                        holder["setup"].cancel()
+                        return -1, ""
+                    if "whl/cpu" in command:
+                        stopped.append(command)
+                        return 1, "Read timed out."
+                    return ("nvidia-smi" in command or "is_available" in command) and (1, "AssertionError")
+                setup = holder["setup"] = self.make(rule)
+                self.assertEqual(setup.run(), "torch:network")
+                self.assertFalse((gpu / "ready").exists())
+                self.assertTrue((cpu / "ready").is_file())  # 部品は前のままで、落ちてもいない
+                self.assertEqual(setup.log.count(gpu_setup.KEPT), 1)
+                shutil.rmtree(gpu)
+                shutil.rmtree(cpu)
+
+    def test_a_cancel_does_not_restore_an_environment_that_was_found_broken(self):
+        """壊れていると分かった環境を、部品を 1 つずつ確かめている間に中止しても、「そのまま使えます」と伝えない。"""
+        for text, parts in (("ModuleNotFoundError: No module named 'pip._vendor.rich'", ()),
+                            ("ERROR: 分からない失敗", ("torch/gone.py,sha256=x,5",))):
+            with self.subTest(text=text):
+                env = self.ready_env("cpu-1.4", parts)
+                setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or
+                                  ("whl/cpu" in command and (1, text)))
+                find = setup.missing_part
+
+                def stopped(contents=False):
+                    if contents:
+                        setup.cancel()
+                    return find(contents)
+                with mock.patch.object(setup, "missing_part", stopped):
+                    self.assertEqual(setup.run(), "cancelled")
+                self.assertFalse((env / "ready").exists())
+                self.assertFalse(setup.kept)
+                shutil.rmtree(env)
+
+    def test_a_cancel_while_a_broken_python_is_repaired_does_not_call_the_environment_ready(self):
+        env = self.ready_env("cpu-1.4")
+        self.cancelled_at("--reinstall", "cpu-1.4", before=lambda command: "pip --version" in command and (106, "No Python"))
+        self.assertFalse((env / "ready").exists())
+
+    def test_a_cancel_after_a_repair_does_not_restore_an_environment_that_misses_a_part(self):
+        """つなぎ直しに失敗し、部品の欠けも見つけた環境は、Python を入れ直したあとに中止しても、準備済みに戻さない。"""
+        for moment in ("pip --version", "whl/cpu"):
+            with self.subTest(moment=moment):
+                env = self.ready_env("cpu-1.4", ("torch/gone.py,sha256=x,5",))
+                seen = []
+
+                def fails(command):
+                    if "nvidia-smi" in command:
+                        return 1, ""
+                    if "--reinstall" in command:
+                        seen.append(command)
+                    elif "uv.exe venv" in command and not seen:
+                        return 2, "ERROR: 分からない失敗"
+                    elif moment in command and seen:
+                        setup.cancel()
+                    return None
+                setup = self.make(fails)
+                self.assertEqual(setup.run(), "cancelled")
+                self.assertTrue(seen)
+                self.assertFalse((env / "ready").exists())
+                self.assertFalse(setup.kept)
+                shutil.rmtree(env)
+
+    def test_the_reason_the_gpu_was_not_used_is_kept_beside_the_cpu_environment(self):
+        note = self.root / "cpu-1.4" / gpu_setup.GPU_UNUSED
+        for text, cause in (("AssertionError", True), ("MemoryError", "memory"), ("ValueError: 新しい", "ValueError: 新しい")):
+            with self.subTest(text=text):
+                self.assertEqual(self.make(lambda command: "is_available" in command and (1, text)).run(), "ok")
+                self.assertEqual(gpu_setup.gpu_unused(note.parent), cause)
+        # GPU の無い PC として作り直したら、前の理由を残さない
+        self.assertEqual(self.make(lambda command: "nvidia-smi" in command and (1, "")).run(), "ok")
+        self.assertFalse(note.exists())
+        self.assertEqual(gpu_setup.gpu_unused(note.parent), "")
 
     def test_the_screen_says_that_the_earlier_environment_still_works(self):
         self.ready_env()

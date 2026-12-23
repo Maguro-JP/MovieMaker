@@ -135,13 +135,30 @@ class RefusedByTheEntryTests(Case):
                 self.assertFalse(s.isVisible())
                 self.assertEqual(self.editor.art_button.text(), "資料絵  03-fox.png")
 
-    def test_chosen_picture_does_not_close_the_studio_for_a_refused_text(self):
+    def test_refused_text_does_not_ask_for_a_picture(self):
+        """始められない文では、資料絵を選ぶ窓を開かずに断る（選んだ手間を無駄にしない）。入口も編集画面も同じ。"""
+        for engine, text, reply in (("wan22", "生成: 4秒", NO_PICTURE), ("vace", "生成: 4秒", NO_PICTURE), ("ltx", "生成: 4秒", NO_PICTURE),
+                                    ("wan22", "生成: 9秒 猫", "この方式は1〜5秒で指定してください。"),
+                                    ("ltx", "生成: 25fps 猫が歩く", "出力は24、30、48、60、120 fpsから指定してください。")):
+            with self.subTest(engine=engine, text=text), \
+                    patch.object(QFileDialog, "getOpenFileName", return_value=(STILL, "")) as picker:
+                self.choose(engine)
+                s = self.studio()
+                for send in (self.send_to_entry, lambda text: self.send(s, text)):
+                    self.assertEqual((send(text), self.replies()), ([], [reply]))
+                    picker.assert_not_called()
+                    self.assertEqual(self.editor.artwork, "")
+                self.assertTrue(s.isVisible())
+
+    def test_chosen_picture_does_not_close_the_studio_when_the_video_cannot_start(self):
+        broken = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "壊れた絵.png")
+        Path(broken).write_bytes(b"not a picture")
         self.choose("wan22")
         s = self.studio()
-        with patch.object(QFileDialog, "getOpenFileName", return_value=(STILL, "")) as picker:
-            self.assertEqual(self.send(s, "生成: 4秒"), [])
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(broken, "")) as picker:
+            self.assertEqual(self.send(s, "生成: " + SCENE), [])
             picker.assert_called_once()
-        self.assertEqual(self.replies(), [NO_PICTURE])
+        self.assertEqual(self.replies(), ["資料絵を読めません。"])
         self.assertTrue(s.isVisible())
 
     def test_edit_made_while_choosing_the_picture_keeps_the_studio_open(self):
