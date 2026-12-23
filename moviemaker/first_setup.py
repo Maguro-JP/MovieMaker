@@ -113,7 +113,7 @@ def _model_item(name, profile):
         left -= sum(item.size for item in profile.files if store.files_present(root, (item,)))
         left -= sum(size for _, size in store.partial_files(root, profile.files))
     except (OSError, store.ModelStoreError):
-        pass
+        pass  # 置き場を読めないときは、全部を取得する物として、大きさを見せる
     return Item(name, max(0, left), max(0, left), hub_folder(), profile)
 
 
@@ -634,8 +634,9 @@ class FirstSetup(QDialog):
         self.log.append(text)
         try:
             debuglog.write(f"まとめて準備: {self.stopped_at}: {title}", text)
-        except Exception:
-            pass  # 記録を書けなくても、準備の結果は変えない
+        except (OSError, ValueError) as error:
+            # 記録を書けなくても、準備の結果は変えない。書けなかったことは、この窓の記録に残す
+            self.log.append(f"記録を書けませんでした: {type(error).__name__}: {error}")
 
     def cancel(self):
         if not self.running() or self._cancelled:
