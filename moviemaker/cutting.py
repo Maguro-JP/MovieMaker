@@ -283,9 +283,11 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             args = [] if clip.still else ["-ss",str(start),"-t",str(clip.end/1000-start)]
             orient = dimensions(movie.size)
             w, h = (832,480) if orient[0]>orient[1] else (480,832) if orient[0]<orient[1] else (624,624)
+            # できる動画（下の size）は、このコマの中央に重なる。その中に収めておくと、余白だけが切り落とされる。
+            fit = "832:468" if w>h else "468:832" if h>w else "624:624"
             color = "" if clip.still else source_color(clip.path)
             filt = (f"{color and color+','}setpts=(PTS-STARTPTS)/{clip.speed},{clip.filters()},"
-                    f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
+                    f"scale={fit}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
                     "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
             pattern = str(Path(tmp)/("prev%d.png" if tail else "next%d.png"))
             run_ffmpeg(args+["-i",clip.path,"-vf",filt,"-frames:v",str(n),pattern],cancelled)

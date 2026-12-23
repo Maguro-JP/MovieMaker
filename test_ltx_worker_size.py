@@ -224,3 +224,68 @@ class InterpolatedShapeTest(unittest.TestCase):
         self.assertLess(left,3.6)  # 片側 1.1%
         for box,output in (((0,0,512,288),(640,360)),((10.5,7.25,330.5,187.25),(1280,720))):
             self.assertEqual(same_shape(box,output),box)  # 比が合う枠は、少しも動かさない
+
+
+class CpuVaceShapeTest(unittest.TestCase):
+    """VACE CPU は 320x192 などで作る。資料絵や前後の映像と重ねる所は、頼まれた寸法の比のまま置いて、余白だけを切る。"""
+
+    def frames(self, size, picture, folder, **options):
+        from moviemaker import reference_video
+        class Part:
+            @classmethod
+            def from_pretrained(cls,*args,**kwargs): return cls()
+            def enable_tiling(self): pass
+        class Pipe:
+            def __init__(self,**parts): self.vae = parts["vae"]
+            def __call__(self,**sent):
+                self.sizes.append((sent["width"],sent["height"]))
+                made = [picture(sent).copy() for _ in range(sent["num_frames"])]
+                for index,frame in enumerate(made):
+                    frame.putpixel((0,0),(index,9,9))  # 同じ絵が続くと、失敗と見なされる
+                return SimpleNamespace(frames=[made])
+        Pipe.sizes = self.sizes = []
+        torch = SimpleNamespace(float32=object(),Generator=lambda _: SimpleNamespace(manual_seed=lambda _: object()))
+        modules = {"torch":torch,"safetensors":SimpleNamespace(),
+                   "safetensors.torch":SimpleNamespace(load_file=lambda _: {"states":[0,0]}),
+                   "diffusers":SimpleNamespace(WanVACEPipeline=Pipe,AutoencoderKLWan=Part,
+                                               WanVACETransformer3DModel=Part,UniPCMultistepScheduler=Part)}
+        args = SimpleNamespace(**dict(dict(image=None,context=None,anchor=False,prompt="walk",frames=5,seed=3,steps=2),**options))
+        with temporary_modules(modules):
+            reference_video.render(args,Path(folder),desktop_size=size,progress=lambda _: None)
+        with Image.open(Path(folder)/"0002.png") as frame:
+            return frame.convert("RGB")
+
+    def test_joined_clip_has_no_bands_and_keeps_its_shape(self):
+        # 前後の映像に帯を足した 832x480 などのコマを手掛かりに渡す。帯は、上下か左右の 6 画素。
+        for size,framed,made in (((832,468),(832,480),(320,192)),((468,832),(480,832),(192,320)),
+                                 ((624,624),(624,624),(320,320))):
+            for right in (0,4):
+                with self.subTest(size=size,right=right), TemporaryDirectory() as d:
+                    edge = Path(d)/"edge.png"
+                    clip = Image.new("RGB",size,(200,30,30))
+                    x,y = size[0]//2,size[1]//2
+                    ImageDraw.Draw(clip).ellipse((x-150,y-150,x+149,y+149),fill="white")
+                    canvas = Image.new("RGB",framed,"black")
+                    canvas.paste(clip,((framed[0]-size[0])//2,(framed[1]-size[1])//2))
+                    canvas.save(edge)
+                    frame = self.frames(size,lambda sent: sent["video"][0],d,frames=4,
+                                        context=dict(left=[str(edge)]*5,right=[str(edge)]*right))
+                    self.assertEqual((frame.size,self.sizes),(size,[made]))
+                    reds = frame.getchannel("R")
+                    self.assertGreaterEqual(reds.crop((8,0,*size)).getextrema()[0],190,"端に黒い帯が残っています。")
+                    across,down = VaceShapeTest.extent(frame.getchannel("G"))
+                    self.assertAlmostEqual(across,down,delta=3)
+                    self.assertAlmostEqual(across,300,delta=4)
+
+    def test_idle_keeps_the_shape_and_the_whole_reference(self):
+        for size,made in (((640,360),(320,192)),((360,640),(192,320)),((640,640),(320,320))):
+            with self.subTest(size=size), TemporaryDirectory() as d:
+                art = VaceShapeTest.circle(*size)
+                ImageDraw.Draw(art).rectangle((0,0,size[0]-1,size[1]-1),outline="red",width=8)
+                art.save(Path(d)/"art.png")
+                frame = self.frames(size,lambda sent: sent["video"][0],d,image=str(Path(d)/"art.png"),anchor=True)
+                self.assertEqual((frame.size,self.sizes),(size,[made]))
+                across,down = VaceShapeTest.extent(frame.getchannel("G"))
+                self.assertAlmostEqual(across,down,delta=2)
+                for x,y in ((size[0]//2,2),(size[0]//2,size[1]-3),(2,size[1]//2),(size[0]-3,size[1]//2)):
+                    self.assertGreater(frame.getpixel((x,y))[0],200,"資料絵の端が切れています。")
