@@ -1638,8 +1638,11 @@ def _short(text):
 
 
 def says_dark(text):
-    """暗いことだけを伝える文か（暗い、顔が暗い）。編集の画面は、少し明るくする頼みとして読む。"""
-    return bool(_SHORT_DARK.fullmatch(_short(text)))
+    """暗いことだけを伝える文か（暗い、顔が暗い）。編集の画面は、少し明るくする頼みとして読む。
+
+    聞いているだけの文（暗い？）では、何も変えない。
+    """
+    return not text.rstrip().endswith(("?","？")) and bool(_SHORT_DARK.fullmatch(_short(text)))
 
 
 def asks_shrink(text):
@@ -1656,7 +1659,7 @@ def short_request(text):
     """決まった短い言い方（音なしにして、あかるくして、顔が暗い）を、edit_movie が読む頼みに直す。ほかの文はそのまま返す。"""
     t = _short(text)
     if m := _SHORT_SILENT.fullmatch(t):
-        return m["target"]+"音を消して"
+        return re.sub("^(全部|全体)[をはも]?$",r"\1の",m["target"])+"音を消して"
     if m := _SHORT_TONE.fullmatch(t):
         return m["target"]+m["more"]+("明るく" if m["tone"] == "あかるく" else "暗く")+"して"
     return "少し明るく" if says_dark(text) else text

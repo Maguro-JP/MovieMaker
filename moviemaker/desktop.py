@@ -1271,7 +1271,7 @@ class Editor(QMainWindow):
 
     def _chat_command(self, raw):
         from .chat import normalized
-        from .chat_commands import (asks_change, asks_shrink, asks_stop, edit_reading, has_edit_word, takes_back, without_generate_mark,
+        from .chat_commands import (asks_change, asks_shrink, asks_stop, edit_reading, has_edit_word, lacks_words, takes_back, without_generate_mark,
                                     LOOSE_EDIT_NOTICE, NEW_VIDEO_NOTICE)
         t = normalized(raw)
         self._refused = self._asking = False
@@ -1411,7 +1411,8 @@ class Editor(QMainWindow):
         if not self.last_video:
             raise ValueError("「動画を追加」で素材を取り込むか、最初の依頼から作成してください。")
         if (idle and any(w in t for w in ("視線","左","右","風","微笑","まばたき","うなず","動き","正面","瞬き","笑顔","秒に"))
-                and not any(w in t for w in ("字幕","テロップ","カット","分割","反転")) and not asks_shrink(raw)):
+                and not any(w in t for w in ("字幕","カット","分割","反転"))
+                and not ("テロップ" in t and edit_reading(raw) == "exact") and not lacks_words(raw) and not asks_shrink(raw)):
             from .story_view import StoryView
             from .chat import story_command
             dialog = StoryView(self)

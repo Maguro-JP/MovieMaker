@@ -75,7 +75,8 @@ class ReadingTests(_StudioChatCase):
     def test_the_sound_and_the_brightness_change_as_asked(self):
         for text in ("音なしにして","音消して"):
             self.assertEqual(self.sent(text)[1],(replace(START,volume=0),))
-        self.assertEqual(self.sent("全部を音なしにして",START,START)[1],(replace(START,volume=0),)*2)
+        for text in ("全部を音なしにして","全部音なしにして","全体を音なしにして"):
+            self.assertEqual(self.sent(text,START,START)[1],(replace(START,volume=0),)*2,text)
         self.assertEqual(self.sent("2番を音なしにして",START,START)[1],(START,replace(START,volume=0)))
         self.assertEqual(self.sent("あかるくして")[1],(replace(START,brightness=25),))
         self.assertEqual(self.sent("くらくして")[1],(replace(START,brightness=15),))
@@ -91,6 +92,17 @@ class ReadingTests(_StudioChatCase):
         reply,clips = self.sent("暗い",replace(START,brightness=100))
         self.assertEqual(clips[0].brightness,100)
         self.assertNotIn("明るくしました",reply)
+
+    def test_asking_whether_it_is_dark_changes_nothing(self):
+        for text in ("暗い？","顔が暗い?"):
+            self.assertEqual(edit_reading(text),"",text)
+            self.assertEqual(self.sent(text)[1],(START,),text)
+
+    def test_shrinking_beside_another_request_is_reported_as_not_done(self):
+        for text in ("音を消して、3秒に縮めて","3秒に縮めて明るくして"):
+            reply,clips = self.sent(text)
+            self.assertEqual(clips[0].duration,START.duration,text)
+            self.assertIn("できなかった分: 「3秒に縮めて」",reply)
 
     def test_shrinking_cuts_the_end_of_the_chosen_clip(self):
         reply,clips = self.sent("3秒に縮めて")
@@ -183,6 +195,16 @@ class EntryTests(test_engine_default.ChatFirstMovieBase):
             with self.subTest(text), patch("moviemaker.story_view.StoryView") as story:
                 self.assertEqual(self.sent(text),(0,[text]))
                 story.assert_not_called()
+
+    def test_a_movement_that_mentions_a_caption_stays_with_the_portrait(self):
+        self.window.last_illustration = str(self.root/"立ち絵.png")
+        (self.root/"前.motion.json").write_text("{}",encoding="utf-8")
+        self.window.video_mode.setCurrentIndex(self.window.video_mode.findData("portrait"))
+        for text in ("テロップなしで左を向いて","テロップはいらないので微笑んで"):
+            with self.subTest(text), patch("moviemaker.story_view.StoryView") as story, \
+                    patch("moviemaker.chat.story_command",return_value="別案"):
+                self.assertEqual(self.sent(text),(0,[]))
+                story.assert_called_once()
 
 
 if __name__ == "__main__":
