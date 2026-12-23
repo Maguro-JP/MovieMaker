@@ -257,7 +257,8 @@ class AIInterfaceTest(unittest.TestCase):
                     with self.assertRaises(OSError):
                         ai_movie.run_process([python, "worker.py"], Path(self.tmp.name), lambda: None, lambda *_: None)
                     env = started.call_args.kwargs["env"]
-                    self.assertEqual({name for name in user if name in env}, kept)
+                    given = {name.upper() for name in env}  # Windows は、環境変数の名前を大文字にそろえて渡す
+                    self.assertEqual({name for name in user if name.upper() in given}, kept)
                     self.assertEqual(env["PYTHONUTF8"], "1")
 
     def test_missing_frames_never_fall_back_to_simple(self):
