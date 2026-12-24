@@ -41,6 +41,11 @@ CPU_MODEL_NOTE = ("この PC の AI 用の環境は CPU 用です。動画モデ
 # NVIDIA の GPU はあるのに使えなかった PC で、CPU_MODEL_NOTE の代わりに出す文
 GPU_UNUSED_NOTE = ("この PC の AI 用の環境は CPU 用なので、動画モデルは使えません（「AI 作画 / SD-Turbo」は使えます）。"
                    "NVIDIA の GPU を使えなかった理由は、上の「AI の準備」に出ています。")
+# 同梱の一式で動いている PC で、CPU_NOTE と CPU_MODEL_NOTE の代わりに出す文
+BUNDLED_READY = "準備なしで使えます（CPU 用）。"
+BUNDLED_NOTE = CPU_CAN + "Wan や LTX などの動画モデルは、NVIDIA の GPU 用の準備をすると使えます（選んで作成するときにも始められます）。"
+BUNDLED_MODEL_NOTE = ("動画モデルには、NVIDIA の GPU 用の「AI の準備」が要ります。選んで作成するときに始められます"
+                      "（「AI 作画 / SD-Turbo」は、準備なしで使えます）。")
 # 残した理由は前の準備のときの GPU の物なので、GPU を替えた人には、やり直せば使えることを伝える
 GPU_CHANGED = "GPU を替えたときは、「AI の準備」をやり直してください。"
 SETUP_LATER = ("AI の準備がまだのため、作成していません。"
@@ -48,6 +53,9 @@ SETUP_LATER = ("AI の準備がまだのため、作成していません。"
 # ヘルプメニューの無い画面（短編、動画編集）で、SETUP_LATER の代わりに出す文
 SETUP_AGAIN = "AI の準備がまだのため、作成していません。もう一度作成を始めると、準備を始められます。"
 SETUP_UNFINISHED = "準備が途中で止まったため、作成していません。もう一度作成すると、済んだ段はやり直さずに、続きから始められます。"
+# GPU 用の準備をしなくても、同梱の一式で CPU の作成ができる PC で、上の 3 つの代わりに出す文
+CPU_STAYS = "AI 作画・立ち絵の待機・相談は、このまま使えます。"
+GPU_LATER = "NVIDIA の GPU 用の準備がまだのため、作成していません。" + CPU_STAYS
 MODELS_LATER = "モデルを取得しなかったため、作成していません。"
 
 
@@ -80,11 +88,15 @@ def torch_build(python):
 
 def gpu_unused_cause():
     """「AI の準備」が、NVIDIA の GPU を使えずに CPU 用へ切り替えた理由（gpu_advice に渡す値）。切り替えていなければ空。"""
-    from . import ai_movie, gpu_setup
+    from . import ai_movie, bundled_ai, gpu_setup
     if os.environ.get("MOVIEMAKER_AI_PYTHON"):
         return ""
     python, kind = ai_movie.managed_python()
-    return gpu_setup.gpu_unused(Path(python).parent.parent) if kind == "cpu" else ""
+    if kind != "cpu":
+        return ""
+    # 同梱の一式の置き場には書けないので、理由は、準備のフォルダーの直下にある
+    folder = gpu_setup.data_root() if bundled_ai.is_bundled(python) else Path(python).parent.parent
+    return gpu_setup.gpu_unused(folder) if folder else ""
 
 
 def _cpu_note():
@@ -102,12 +114,14 @@ def ai_state():
 
     "gpu"（動画モデルまで使える）・"cpu"（CPU で動く機能だけ使える）・""（まだ使えない）を返す。
     """
-    from . import ai_movie
+    from . import ai_movie, bundled_ai
     configured = os.environ.get("MOVIEMAKER_AI_PYTHON")
     if configured and not Path(configured).is_file():
         return "", ai_movie.missing_python_text(configured)
     if not configured:
         python, kind = ai_movie.managed_python()
+        if bundled_ai.is_bundled(python):
+            return kind, BUNDLED_READY + (BUNDLED_NOTE if needs_gpu_setup() else _cpu_note())
         if python:
             return kind, "準備済みです（GPU 用）。" if kind == "gpu" else "準備済みです（CPU 用）。" + _cpu_note()
     try:
@@ -139,6 +153,22 @@ def needs_setup():
         # 自分で指定した Python が先に使われる。準備で作る環境は使われないので、準備を勧めても直らない
         return False
     return not ai_state()[0] and gpu_setup.available()
+
+
+def bundle_in_use():
+    """いま、アプリに同梱した AI 用の一式で動いているか（自分で指定した Python も、準備済みの環境も無い）。"""
+    from . import ai_movie, bundled_ai
+    return not os.environ.get("MOVIEMAKER_AI_PYTHON") and bundled_ai.is_bundled(ai_movie.managed_python()[0])
+
+
+def needs_gpu_setup():
+    """いまは同梱の一式（CPU 用）で動いていて、GPU 用の準備をすれば、動画モデルも使える見込みがあるか。
+
+    GPU が無いか使えないと分かっている PC と、前の準備で使えなかった PC では、同じ取得を繰り返させない。
+    """
+    from . import gpu_setup, video_preflight
+    return (bundle_in_use() and gpu_setup.available() and not gpu_unused_cause() and not video_preflight.known_blocked()
+            and not video_preflight.nvidia_absent())
 
 
 # NVIDIA の GPU が無いと動かない生成モデル（短編の「VACE CPU 試作」は CPU で動くので入れない）
@@ -174,6 +204,8 @@ def video_model_blocked():
     準備やモデルの取得（数 GB）を終えてから「使えない」と伝えないように、それらを始める前に見る。
     """
     from . import video_preflight
+    if needs_gpu_setup():
+        return ""  # 作成の入口が、GPU 用の準備を案内する
     kind = ai_state()[0]
     cause = video_preflight.known_blocked() if kind == "cpu" or needs_setup() else ""
     kept = not cause and kind == "cpu"
@@ -184,6 +216,8 @@ def video_model_blocked():
         if kept and cause == "gpu_model":
             action += GPU_CHANGED.replace("「AI の準備」", "「はじめに・使い方…」から「AI の準備」")
         return f"{reason}そのため、選んだ動画モデルは使えません。{action}"
+    if kind == "cpu" and bundle_in_use() and video_preflight.nvidia_absent():
+        return "この PC には NVIDIA の GPU が見つからないため、選んだ動画モデルは使えません。"
     if kind == "cpu":
         return ("この PC の AI 用の環境は CPU 用のため、選んだ動画モデルは使えません（NVIDIA の GPU が要ります）。"
                 "NVIDIA の GPU がある PC なら、「はじめに・使い方…」から「AI の準備」をやり直してください。")
@@ -260,15 +294,18 @@ def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=Non
     dialog = first_setup.FirstSetup(parent, plan or first_setup.Plan(), work=work, gpu=gpu, after=after)
 
     def finished(_code):
+        stays = dialog.plan.setup and bundle_in_use()
         if dialog.outcome == "ok":
             proceed()
+        elif dialog.outcome == "later" and stays:
+            declined(GPU_LATER.replace("作成し", work + "し"))
         elif dialog.outcome == "later":
             declined((SETUP_LATER if dialog.plan.setup else MODELS_LATER).replace("作成", work))
         else:
             text = SETUP_UNFINISHED.replace("作成", work)
             if again:
                 text = text.replace(f"もう一度{work}すると", f"もう一度{again}を押すと")
-            declined(text + f"\n止まった段: {dialog.stopped_at}")
+            declined(text + ("\n" + CPU_STAYS if stays else "") + f"\n止まった段: {dialog.stopped_at}")
     dialog.finished.connect(finished)
     dialog.open()
     return dialog
@@ -549,6 +586,8 @@ class GettingStarted(QDialog):
         text = video_model_status(self._cache)
         if ai_state()[0] != "cpu":
             return text
+        if needs_gpu_setup():
+            return text + "\n" + BUNDLED_MODEL_NOTE
         return text + "\n" + (GPU_UNUSED_NOTE if gpu_unused_cause() else CPU_MODEL_NOTE)
 
     def resizeEvent(self, event):

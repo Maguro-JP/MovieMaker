@@ -10,6 +10,7 @@ on:
     paths:
       - 'moviemaker/full_check.py'
       - 'moviemaker/gpu_setup.py'
+      - 'moviemaker/ai_parts.py'
       - 'requirements-ai.txt'
       - 'MovieMaker.spec'
       - 'installer/**'

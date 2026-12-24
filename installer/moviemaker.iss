@@ -24,6 +24,12 @@
 ; フォルダはドキュメント側 ({userdocs}\MovieMaker) に向け、
 ; [Dirs] で先に作る。
 
+; AI 用の Python の一式 (tools/build_ai_python.py が作る dist\ai-python) は、
+; /DAiPython=<一式の絶対パス> を渡したときだけ {app}\ai-python へ入れる。
+; 配布する物には必ず入れる (release-windows.yml)。画面だけを確かめる
+; ワークフローは、時間を増やさないように渡さない。その場合のアプリは、
+; 「AI の準備」で環境を作る。
+
 #define MyAppName "MovieMaker"
 #ifndef MyAppVersion
   #define MyAppVersion "1.5.0"
@@ -31,6 +37,11 @@
 #define MyAppPublisher "Maguro-JP"
 #define MyAppExeName "MovieMaker.exe"
 #define MyWorkDir "{userdocs}\MovieMaker"
+#ifdef AiPython
+  #if !FileExists(AddBackslash(AiPython) + "bundle.json")
+    #error AiPython does not point at a finished bundle (bundle.json is missing).
+  #endif
+#endif
 
 [Setup]
 AppId={{F0EFC81E-D9EA-4C56-B2D4-B523ED2A65A5}
@@ -46,6 +57,9 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
 Compression=lzma2
 SolidCompression=yes
+; 同梱の一式 (約 1.1 GB) を、メモリー不足にならずに、2 つに分けて同時に圧縮する
+LZMAUseSeparateProcess=yes
+LZMANumBlockThreads=2
 WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
@@ -62,8 +76,22 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Dirs]
 Name: "{#MyWorkDir}"
 
+; 前の版の部品が残ると、2 つの版が混ざって動かない。一式は、入れる前に丸ごと消す。
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\ai-python"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\ai-python"
+
 [Files]
 Source: "..\dist\MovieMaker\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifdef AiPython
+Source: "{#AiPython}\*"; DestDir: "{app}\ai-python"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+; 壊れていると分かった一式を、入れ直したあとはまた使えるように、入れた時刻を残す (moviemaker/bundled_ai.py)。
+[INI]
+Filename: "{app}\ai-python\installed.ini"; Section: "ai"; Key: "at"; String: "{code:InstalledAt}"
+#endif
 
 [Icons]
 Name: "{autoprograms}\MovieMaker GPU Setup"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--ai-setup"; WorkingDir: "{#MyWorkDir}"
@@ -72,3 +100,11 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDi
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{#MyWorkDir}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+#ifdef AiPython
+[Code]
+function InstalledAt(Param: String): String;
+begin
+  Result := GetDateTimeString('yyyymmddhhnnss', #0, #0);
+end;
+#endif
