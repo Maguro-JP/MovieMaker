@@ -8,6 +8,8 @@ Windows の「自動構成スクリプト」と「設定を自動的に検出す
 - 初めは、いつもどおりにつなぐ。つながったときは何もしないので、今つながっている PC の動きと速さは変わらない。
 - つながらないときだけ、残った証明書の指定を外すか、Windows に中継サーバーを聞く。証明書の検証は止めない。
 - 替えてつながったときだけ、アプリを閉じるまで覚えておく。だめなら元のつなぎ方に戻る。
+- 無くても作れるモデル（超解像）は、配布元がほかのモデルと違う。どのつなぎ方でもだめだったことを数分だけ覚え、
+  短編の場面ごとに動かし直さない。ほかのモデルに届いたつなぎ方は、超解像モデルに届かなくても変えない。
 - 中継サーバーの名前は、会社の中の名前なので、記録に残さない（hide）。
 """
 import os
@@ -22,9 +24,15 @@ CERTIFICATES = ("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_
 PROXIES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "PIP_PROXY")
 MODEL_HOST = "huggingface.co"
 ASK_LIMIT = 30  # Windows の答えを待つ秒数。自動構成スクリプトの置き場が返事をしない PC で、待ち続けない
+RETRY_SECONDS = 600  # 無くても作れるモデルに届かなかったことを、覚えておく秒数。つながったあとに、また試せるように区切る
 WINDOWS = os.name == "nt"
 _REFUSED_CERTIFICATE = re.compile(r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|\[X509", re.IGNORECASE)
 _kept = {}  # 替えてつながった、つなぎ方。環境変数の名前と値で、None は「渡さない」
+_failed = {}  # 無くても作れるモデルの配布元（source）と、どのつなぎ方でもだめだった時刻
+
+
+def _now():
+    return time.monotonic()
 
 
 def ask_script(host):
@@ -135,6 +143,7 @@ class Ways:
         self._tried = [self.way]
         self._certificates = certificates
         self._asked = False
+        self._before, self._for = None, ""  # source のために替える前の、ほかのモデルに届いたつなぎ方
         self.may_ask = WINDOWS
 
     def _take(self, way):
@@ -169,12 +178,32 @@ class Ways:
         names = {name for name in os.environ if name.upper() in PROXIES} | set(PROXIES)
         return self._take({**self.way, **dict.fromkeys(names), "HTTPS_PROXY": proxy or None, "HTTP_PROXY": proxy or None})
 
-    def other(self, cause, check=None):
-        """つなぎ方を替えて、もう一度試せるか。答えを待つので、画面のスレッドでは呼ばない。"""
-        if self.known(cause) or self.must_ask(cause) and self.answer(ask(check)):
+    def other(self, cause, check=None, source=""):
+        """つなぎ方を替えて、もう一度試せるか。答えを待つので、画面のスレッドでは呼ばない。
+
+        source は、つながらなかった配布元のうち、無くても作れるモデルの物の名前。作成に要るモデルの物なら空。
+        """
+        if source in _failed and _now() - _failed[source] < RETRY_SECONDS:
+            return False
+        if self._before is not None and source != self._for:
+            # source のために替えた先では、作成に要るモデルに届かない。source をあきらめて、元に戻す
+            self._give_up_source(self._for)
             return True
-        self.give_up()
+        before = self.way
+        if self.known(cause) or self.must_ask(cause) and self.answer(ask(check)):
+            if source and self._before is None:
+                self._before, self._for = before, source
+            return True
+        if source:
+            self._give_up_source(source)
+        else:
+            self.give_up()
         return False
+
+    def _give_up_source(self, source):
+        _failed[source] = _now()
+        if self._before is not None:
+            self.way, self._before, self._for = self._before, None, ""
 
     def keep(self):
         """つながった。替えたつなぎ方なら、次からも使う。"""

@@ -11,6 +11,8 @@ import unicodedata
 
 # モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
 NETWORK_FAILED = "network_failed"
+# 超解像モデルの配布元の名前。ほかのモデルと配布元が違い、無くても作れるので、アプリが分けて覚える
+SHARPEN_SOURCE = "sharpen"
 TURBO = "stabilityai/sd-turbo"
 # ダウンロードする版を固定する。上流の更新で中身や形式が変わり、生成が壊れるのを防ぐ。
 HUB_REVISIONS = {
@@ -917,7 +919,7 @@ def turbo_enlarger(small):
     try:
         return enlarger("general", min(4, os.cpu_count() or 4))
     except Exception as exc:
-        tell_unreachable(exc)
+        tell_unreachable(exc, SHARPEN_SOURCE)
         # 拡大の仕上がりだけの違いなので、作成は止めない。
         stage("AI作画", SHARPEN_UNAVAILABLE.format(*small))
         return None
@@ -1164,11 +1166,12 @@ def is_network_error(exc):
     return False
 
 
-def tell_unreachable(exc):
+def tell_unreachable(exc, source=""):
     """モデルの配布元につながらなかった失敗なら、このアプリに知らせる。アプリは、つなぎ方を替えられれば動かし直す。
 
     手元の物だけを使う設定のときと、つながったあとの失敗では知らせない。原因を伏せた例外（from None）の中も見ない。
     料金のかかる画像の依頼の失敗がそうで、動かし直すと、依頼を 2 度送ることになる。
+    source は、無くても作れるモデルの配布元の名前。原因のあとに、空白で区切って付ける。
     """
     texts, names, seen = [], set(), set()
     while exc is not None and id(exc) not in seen:
@@ -1180,7 +1183,7 @@ def tell_unreachable(exc):
             _NETWORK_ERRORS - {"LocalEntryNotFoundError"} | {"URLError", "SSLError", "ProxyError"}):
         return
     refused = re.search(r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|\[X509", "\n".join(texts), re.IGNORECASE)
-    stage(NETWORK_FAILED, "tls" if refused else "line")
+    stage(NETWORK_FAILED, " ".join(filter(None, ("tls" if refused else "line", source))))
 
 
 def friendly_error(exc):

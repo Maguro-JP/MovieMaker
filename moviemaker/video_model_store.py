@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 import errno
 import hashlib
@@ -33,6 +34,8 @@ BUSY_WAIT_DEFAULT = 10
 BUSY_WAIT_MAX = 60
 _WAIT_SLICE = 0.5
 _sleep = time.sleep
+# いまの取得の、中止を確かめる関数。モデルごとの取得の窓口（_open）を通さずに、_open_url へ渡す
+_cancel_now = ContextVar("cancel_now", default=None)
 # 完成した取りかけの名前を変えられないとき（Windows で、別の画面やウイルス対策が同じファイルを開いている間）に、
 # 待ってやり直す回数と待ち時間（秒）
 PUBLISH_RETRIES = 5
@@ -240,6 +243,7 @@ class _HubRedirect(HTTPRedirectHandler):
 def _open_url(url, headers):
     """url を開く。つながらないときだけ、つなぎ方を替えて開き直す。どれでもつながらなければ、初めの失敗を出す。"""
     ways = net_route.Ways(certificates=False)
+    cancel = _cancel_now.get()
     first = None
     while True:
         try:
@@ -250,7 +254,9 @@ def _open_url(url, headers):
             raise
         except (URLError, TimeoutError, ConnectionError, HTTPException) as exc:
             first = first or exc
-            if not ways.other(net_route.cause_of(exc)):
+            again = ways.other(net_route.cause_of(exc), lambda: _cancelled(cancel))
+            _cancelled(cancel)  # 答えを待つ間に押された中止を、通信の失敗にも、次の接続の待ち時間（最長 30 秒）にもしない
+            if not again:
                 raise first
             continue
         ways.keep()
@@ -323,6 +329,7 @@ def _open_busy_aware(open_stream, cancel):
     """配布元が混雑で断ったら（429/503）、Retry-After だけ待って最大 MAX_BUSY_RETRIES 回取り直す。"""
     busy = 0
     while True:
+        current = _cancel_now.set(cancel)
         try:
             return open_stream()
         except HTTPError as exc:
@@ -333,6 +340,8 @@ def _open_busy_aware(open_stream, cancel):
                 exc.close()
             busy += 1
             _wait(wait, cancel)
+        finally:
+            _cancel_now.reset(current)
 
 
 def _incoming(src):

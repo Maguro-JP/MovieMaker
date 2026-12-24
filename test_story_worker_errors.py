@@ -2,7 +2,9 @@ import contextlib
 import errno
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import types
@@ -12,11 +14,75 @@ import wave
 
 import numpy as np
 
-from moviemaker import story_worker
+from moviemaker import ai_movie, net_route, story, story_worker
 
 
 class ConnectTimeout(Exception):
     pass
+
+
+# 本物の story_worker.py と chat_worker.py が読む、AI 用の部品の代わり。中継サーバーを通るときだけ、配布元に届く
+UNREACHABLE = """
+import os
+class AutoTokenizer:
+    @classmethod
+    def from_pretrained(cls, *args, **kwargs):
+        if os.environ.get("HTTPS_PROXY") == "http://px01.corp.example:8080":
+            raise ValueError("配布元まで届きました")
+        try:
+            raise ConnectionError("Max retries exceeded")
+        except ConnectionError as error:
+            raise OSError("We couldn't connect to the hub") from error
+AutoModelForCausalLM = StoppingCriteria = StoppingCriteriaList = AutoTokenizer
+"""
+
+
+class UnreachableModelTest(unittest.TestCase):
+    """脚本のモデルの配布元に届かないとき、本物の子の終わり方で、つなぎ方を替えられる（B-208）。"""
+
+    def write(self, answer):
+        """短編の脚本を頼む。(子を動かした回数, 失敗の文, Windows に聞いた回数, 覚えたつなぎ方) を返す。"""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "torch.py").write_text("set_num_threads = lambda *_: None\n", encoding="utf8")
+            Path(folder, "transformers.py").write_text(UNREACHABLE, encoding="utf8")
+            clean = {name: value for name, value in os.environ.items()
+                     if name.upper() not in (*net_route.PROXIES, *net_route.CERTIFICATES, "MOVIEMAKER_WRITER")}
+            real, started = ai_movie._run_once, []
+
+            def run(*args):
+                started.append(args)
+                return real(*args)
+            with patch.dict(os.environ, {**clean, "PYTHONPATH": folder}, clear=True), \
+                    patch.object(net_route, "WINDOWS", True), patch.object(net_route, "_kept", {}), \
+                    patch.object(net_route, "ask", return_value=answer) as ask, \
+                    patch.object(net_route.urllib.request, "getproxies", return_value={}), \
+                    patch("moviemaker.writer_model_store.worker_folder", return_value=None), \
+                    patch("moviemaker.debuglog.write"), patch.object(ai_movie, "_run_once", run), \
+                    patch.object(story, "ai_python", return_value=sys.executable):
+                with self.assertRaises(RuntimeError) as failed:
+                    story.worker(dict(task="scenario", brief="海", count=2, output=str(Path(folder, "out.txt"))),
+                                 lambda: None, lambda _message: None)
+                return len(started), str(failed.exception), ask.call_count, net_route._kept
+
+    def test_the_script_connects_through_the_proxy_that_only_windows_knows(self):
+        runs, failed, asked, kept = self.write(["ROUTE http://px01.corp.example:8080/"])
+        self.assertEqual((runs, failed, asked), (2, "配布元まで届きました", 1))
+        self.assertEqual(kept["HTTPS_PROXY"], "http://px01.corp.example:8080")
+
+    def test_the_script_that_no_way_helps_tells_the_same_failure_as_before(self):
+        runs, failed, asked, kept = self.write(["ROUTE direct"])
+        self.assertEqual((runs, asked, kept), (1, 1, {}))
+        self.assertIn("モデルをダウンロードできませんでした", failed)
+
+    def test_the_talk_ends_in_a_way_that_the_app_can_read(self):
+        """相談の子は、例外のまま終わる。アプリは、標準エラーから原因を読む。"""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "torch.py").write_text("set_num_threads = lambda *_: None\nfloat32 = None\n", encoding="utf8")
+            Path(folder, "transformers.py").write_text(UNREACHABLE, encoding="utf8")
+            env = {name: value for name, value in os.environ.items() if name.upper() not in net_route.PROXIES}
+            done = subprocess.run([sys.executable, "-B", str(Path(story_worker.__file__).with_name("chat_worker.py"))],
+                                  input=b"[]", capture_output=True, env={**env, "PYTHONPATH": folder, "PYTHONUTF8": "1"})
+        self.assertEqual(net_route.cause_in(done.stderr.decode("utf8"), done.returncode), "line")
 
 
 class StoryWorkerErrorTest(unittest.TestCase):

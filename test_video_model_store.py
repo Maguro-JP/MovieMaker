@@ -832,6 +832,36 @@ class OtherWayTest(unittest.TestCase):
             handler, = m.net_route.Ways().handlers()
         self.assertEqual((handler._context.verify_mode, handler._context.check_hostname), (ssl.CERT_REQUIRED, True))
 
+    def test_a_download_can_be_cancelled_while_windows_is_asked(self):
+        """答えを待つ間も、答えが出たあとも、通信の失敗ではなく、中止として終わる。"""
+        import sys
+        import threading
+        pressed = threading.Event()
+        real, waits = m.net_route.ask, []
+
+        def ask(check=None):
+            waits.append(check)
+            pressed.set()  # 聞き始めてから、中止を押す
+            return real(check)
+
+        def answered(check=None):
+            pressed.set()
+            return [f"ROUTE {self.proxy}/"]
+
+        def unanswered(check=None):
+            pressed.set()
+            return []
+        slow = [sys.executable, "-c", "import time; time.sleep(60)"]
+        for question in (ask, answered, unanswered):
+            pressed.clear()
+            with self.subTest(question=question.__name__), patch.object(m.net_route, "ask_command", return_value=slow), \
+                    patch.object(m.net_route, "ASK_LIMIT", 5), patch.object(m.net_route, "ask", question):
+                with self.assertRaises(m.ModelDownloadCancelled):
+                    m.download_video_files(confirmed_revision=m.REVISION, cache=self.cache, cancel=pressed.is_set)
+        self.assertEqual((self.seen, m.net_route._kept), ([], {}))
+        self.assertIsNotNone(waits[0])
+        self.assertIsNone(m._cancel_now.get())  # 次の取得に、前の中止を残さない
+
     def test_the_question_to_windows_can_be_cancelled_and_does_not_wait_forever(self):
         import sys
         import time

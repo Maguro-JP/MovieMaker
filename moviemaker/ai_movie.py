@@ -268,7 +268,7 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
     """
     log = folder / "progress.txt"
     error = folder / "error.txt"
-    message, unreachable = "", False
+    message, unreachable = "", set()  # unreachable は、つなぎ方を替えても届かなかった配布元。作成に要るモデルの物は空の名前
     with log.open("wb") as out, error.open("wb") as err, log.open("rb") as lines:
         with external_launch():
             proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env,
@@ -287,9 +287,10 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                         except (ValueError, TypeError):
                             continue
                         if title == NETWORK_FAILED:
-                            if ways and not unreachable and ways.other(detail, check):
+                            cause, _, source = str(detail).partition(" ")
+                            if ways and source not in unreachable and ways.other(cause, check, source):
                                 return True
-                            unreachable = True
+                            unreachable.add(source)
                         elif title == "エラー":
                             message = detail
                         else:
@@ -303,12 +304,12 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                     proc.wait()
     if proc.returncode:
         full = error.read_text(encoding="utf8", errors="replace")
-        # 脚本の子は、知らせずに例外で終わる。そのときは、例外の中身から読む
-        cause = net_route.cause_in(full, proc.returncode) if ways and not message and not unreachable else None
+        # 知らせる前に例外で落ちた子は、例外の中身から原因を読む
+        cause = net_route.cause_in(full, proc.returncode) if ways and not message and "" not in unreachable else None
         if cause:
             if ways.other(cause, check):
                 return True
-        elif ways and not unreachable:
+        elif ways and "" not in unreachable:
             ways.keep()  # つながったあとの、別の失敗
         if ways:
             full, message = ways.hide(full), ways.hide(message)
@@ -316,7 +317,7 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
         debuglog.write(f"AI 処理の失敗（終了コード {proc.returncode}）",
                        "コマンド: " + " ".join(map(str, args)) + "\n" + (message and "案内: " + message + "\n") + full[-20000:])
         raise RuntimeError(message or crash_message(proc.returncode, full))
-    if ways and not unreachable:
+    if ways and "" not in unreachable:
         ways.keep()
     return False
 
