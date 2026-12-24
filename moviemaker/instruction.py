@@ -1,5 +1,6 @@
 """指示欄から簡易アニメ、AI 作画、動画生成を実行する。"""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import os
 from pathlib import Path
 import subprocess
 import threading
@@ -187,6 +188,7 @@ class Instructions(QWidget):
         super().__init__()
         self.output_suggestion = output_suggestion or (lambda: "MovieMaker.mp4")
         self.reference = None
+        self._opened = None  # 開いたプロジェクトから戻す前と後の、欄の中身
         self._subject_index = None  # 元絵がある間だけ、選んでいた題材の位置を覚える
         self._paired = None  # 短い欄を 2 つずつ横に並べているか（_arrange が決める）
         self._notes = {}  # 欄の下の文。部品ごとに（広いパネルの文, 細いパネルの短い文）を持つ
@@ -448,10 +450,73 @@ class Instructions(QWidget):
         self.output_size.setVisible(bool(subject))
 
     def restore_ai(self, entry):
-        index = self.engine.findData(entry.get("engine"))
-        if index < 1:
+        if self.engine.findData(entry.get("engine")) >= 1:
+            self._restore(entry)
+
+    def restore_request(self, request):
+        """開いたプロジェクトの指示を欄に戻す。戻さないと、チャットの「再生成」が、欄と違う題材と大きさで作る。
+
+        この画面で作れない依頼と、元絵のファイルが無い依頼では、欄を変えない（違う動画を作る組み合わせになるため）。
+        書きかけの文を置き換えたら True を返す。"""
+        if self.engine.findData(request.engine) < 0 or (request.source and not os.path.isfile(request.source)):
+            return False
+        entry = asdict(request)
+        before = self._state()
+        if self.reference:
+            self.drop_source()
+        self.subject.setCurrentIndex(max(0, self.subject.findData(request.subject)))
+        subject = self.subject.currentData()  # ファイルにある知らない題材は「指定なし」になる
+        if subject:
+            # 記録にあるのは題材で変わったあとの大きさなので、その大きさになる「画面」を探す
+            entry["size"] = next((size for size in map(self.canvas.itemData, range(self.canvas.count()))
+                                  if size_for_subject(size, subject) == request.size), request.size)
+        self._restore(entry)
+        if request.source:
+            self._use_source(request.source)
+        self._opened = before, self._state()
+        return bool(before["prompt"].strip()) and before["prompt"] != request.prompt
+
+    def _state(self):
+        """欄の中身。元絵がある間は、使えない「画面」と「題材」の代わりに、元絵を外したときに戻る値を読む。"""
+        hidden = not self.canvas.isEnabled()
+        return {"engine": self.engine.currentIndex(), "reference": self.reference, "prompt": self.prompt.toPlainText(),
+                "subject": self.subject.currentIndex() if self._subject_index is None else self._subject_index,
+                "canvas": getattr(self, "_size_index", 0) if hidden else self.canvas.currentIndex(),
+                "seed": self.seed.value(), "seconds": self.seconds.value(), "fps": self.fps.value(),
+                "motion": self.motion.currentIndex(), "density": self.density.currentIndex(),
+                "quality": self.quality.currentIndex()}
+
+    def release_request(self):
+        """別のプロジェクトに替わるとき、前のプロジェクトから戻した欄を、開く前の中身に返す。
+
+        残すと、新しい作品を、前の作品の指示と元絵で作ってしまう。利用者が書き換えた欄だけは、書きかけなので残す。"""
+        (before, after), self._opened = self._opened or (None, None), None
+        if before is None:
             return
-        self.engine.setCurrentIndex(index)
+        now = self._state()
+        want = {name: before[name] if now[name] == after[name] else now[name] for name in now}
+        want["reference"] = now["reference"] or before["reference"]  # 外しただけなら、書きかけの元絵に戻す
+        if now["reference"] == after["reference"]:
+            want["reference"] = before["reference"]
+        if want == now:
+            return
+        if self.reference:
+            self.drop_source()
+        self.engine.setCurrentIndex(want["engine"])
+        if want["prompt"] != now["prompt"]:
+            self.prompt.selectAll()
+            self.prompt.insertPlainText(want["prompt"])
+        self.seconds.setMaximum(10)
+        for name in ("seed", "seconds", "fps"):
+            getattr(self, name).setValue(want[name])
+        self._limit_seconds()
+        for name in ("subject", "canvas", "motion", "density", "quality"):
+            getattr(self, name).setCurrentIndex(want[name])
+        if want["reference"]:
+            self._use_source(want["reference"])
+
+    def _restore(self, entry):
+        self.engine.setCurrentIndex(self.engine.findData(entry["engine"]))
         self.prompt.selectAll()
         self.prompt.insertPlainText(entry["prompt"])
         # 以前の指示は、今の上限より長くても記録のとおりに戻す。上限は、戻したあとで掛け直す。
@@ -563,20 +628,23 @@ class Instructions(QWidget):
     def choose_source(self):
         path, _ = QFileDialog.getOpenFileName(self, "カメラを動かす元絵", filter="PNG 画像 (*.png)")
         if path:
-            self.reference = path
-            self.samples.hide()
-            if self.canvas.isEnabled():
-                self._size_index = self.canvas.currentIndex()
-            self.canvas.setEnabled(False)
-            self.canvas.setCurrentIndex(-1)
-            self.canvas.setPlaceholderText("元絵のサイズ")
-            self.pick_reference.setText("元絵を変更…")
-            self.source_name.setText(Path(path).name)
-            self.source_name.setToolTip(path)
-            self.source_name.show()
-            self.pick_reference.setToolTip(path)
-            self.clear_reference.setEnabled(True)
-            self._engine_changed()
+            self._use_source(path)
+
+    def _use_source(self, path):
+        self.reference = path
+        self.samples.hide()
+        if self.canvas.isEnabled():
+            self._size_index = self.canvas.currentIndex()
+        self.canvas.setEnabled(False)
+        self.canvas.setCurrentIndex(-1)
+        self.canvas.setPlaceholderText("元絵のサイズ")
+        self.pick_reference.setText("元絵を変更…")
+        self.source_name.setText(Path(path).name)
+        self.source_name.setToolTip(path)
+        self.source_name.show()
+        self.pick_reference.setToolTip(path)
+        self.clear_reference.setEnabled(True)
+        self._engine_changed()
 
     def drop_source(self):
         self.reference = None

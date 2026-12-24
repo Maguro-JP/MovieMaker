@@ -169,7 +169,7 @@ class FirstRunDownloadTest(unittest.TestCase):
         self.assertIn("日本語", dialog.message.text())
 
     def test_translator_sizes_on_screen_match_the_model_definition(self):
-        # 同意の前に見せる容量は、説明文も含めて全部、モデルの定義の合計と合う
+        # 同意の前に見せる容量は 1 か所だけに出し（B-163）、モデルの定義の合計と合う
         from moviemaker import translator_model_store as model
         for total in (model.TOTAL_BYTES, 1_234_000_000):
             with self.subTest(total=total), patch.object(model, "TOTAL_BYTES", total):
@@ -178,7 +178,7 @@ class FirstRunDownloadTest(unittest.TestCase):
                 texts = "\n".join(line for label in dialog.findChildren(type(dialog.message))
                                   for line in label.text().splitlines() if not line.startswith("保存先: "))
                 sizes = re.findall(r"[\d.,]+ [MG]B", texts)
-                self.assertEqual(sizes, [store.format_size(total)] * 2, texts)
+                self.assertEqual(sizes, [store.format_size(total)], texts)
 
     def test_links_are_readable_on_dark_background(self):
         from moviemaker.desktop import Editor

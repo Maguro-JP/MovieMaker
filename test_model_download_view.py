@@ -84,6 +84,17 @@ class TestModelDownload(unittest.TestCase):
         self.assertIn("3点を照合済み", d.message.text())
         self.net.assert_not_called()
 
+    def test_size_is_written_once(self):
+        """B-163: 同じ大きさを、説明の文と下の行に、違う言い方（約と最大）で並べない。"""
+        from moviemaker import model_download_view as view
+        for profile in (view.translator_profile(), view.writer_profile(), view.turbo_profile()):
+            with self.subTest(profile=profile.title):
+                dialog = ModelDownloadView(cache=self.root, profile=profile)
+                self.addCleanup(dialog.close)
+                size = store.format_size(profile.total_bytes)
+                self.assertNotIn(size, profile.description)
+                self.assertIn(size, dialog.info.text())
+
     def test_hash_failure_does_not_mark_downloaded(self):
         self.net.side_effect = lambda _: io.BytesIO(b"!" * 17)
         self.dialog.consent.setChecked(True)

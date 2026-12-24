@@ -140,10 +140,19 @@ class LengthTest(unittest.TestCase):
                                ("一分半", 90), ("十秒間", 10), ("九十秒", 90), ("二分三十秒", 150), ("百二十秒くらい", 120),
                                ("五秒で作って", 5), ("１分３０秒", 90), ("猫が歩く。15秒", 15), ("十五秒ほど", 15), ("6秒", 6),
                                ("10秒でも20秒でもよい", 10), ("最後まで10秒の動画", 10),
-                               # 算用数字の分に漢数字の秒が続くときは、秒だけを長さとして読まない
-                               ("1分三十秒", 60), ("2分三十秒", 120)):
+                               # 算用数字の分に漢数字の秒が続くときも、分と秒を足す
+                               ("1分三十秒", 90), ("2分三十秒", 150), ("1分三十秒の動画", 90), ("2分四十五秒の動画", 165),
+                               ("1.5分", 90), ("1分数秒", 60)):
             with self.subTest(brief):
                 self.assertEqual(duration(brief), seconds)
+
+    def test_mixed_digits_are_removed_from_the_scene(self):
+        """長さとして読んだ「1分三十秒の動画」は、場面の文に残さない。言い回しは、長さとして読まない。"""
+        self.assertEqual(anchors("黒猫が路地を歩く1分三十秒の動画"), ["黒猫が路地を歩く"])
+        for brief in ("1分一秒を争う", "1分一秒を大切に"):
+            with self.subTest(brief):
+                self.assertEqual(duration(brief), 30)
+                self.assertEqual(anchors(brief), [brief])
 
 
 class FinishedMovieTest(unittest.TestCase):
