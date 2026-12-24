@@ -108,7 +108,7 @@ class FullCheckTests(unittest.TestCase):
         fetched = []
 
         class Transfer(QThread):
-            progress, note, aside, result = Signal(str, object, object), Signal(str, str), Signal(str), Signal(int, str)
+            progress, note, aside, place, result = Signal(str, object, object), Signal(str, str), Signal(str), Signal(str), Signal(int, str)
 
             def __init__(self, _hub, _agreed, parent, profile, **_options):
                 super().__init__(parent)
