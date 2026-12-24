@@ -88,6 +88,47 @@ def torch_build(python):
     return ""
 
 
+def _torch_missing(python):
+    """その Python に、PyTorch が入っていないと言い切れるか。部品の置き場が見つからないなど、分からないときは False。"""
+    python = Path(python)
+    env = python.parent.parent
+    sites = [env / "Lib" / "site-packages", *env.glob("lib/python3*/site-packages"), python.parent / "Lib" / "site-packages"]
+    if roaming := os.environ.get("APPDATA"):  # 管理者でない人が pip で入れた物の置き場
+        sites += Path(roaming).glob("Python/Python*/site-packages")
+    try:
+        config = (env / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace").lower()
+    except OSError:
+        config = ""
+    if os.environ.get("PYTHONPATH") or re.search(r"include-system-site-packages\s*=\s*true", config):
+        return False  # 別の場所の部品も読む
+    return any(site.is_dir() for site in sites) and not any((site / "torch").is_dir() for site in sites)
+
+
+_skipped = ""  # 使えないので外した、MOVIEMAKER_AI_PYTHON の値
+
+
+def skip_useless_python():
+    """MOVIEMAKER_AI_PYTHON の古い指定（無くなった Python、PyTorch の無い Python）を、この起動の間だけ使わないようにする。
+
+    指定が残っていると、同梱の部品で作れる PC でも、作成が必ず止まり、「AI の準備」をしても直らない。
+    代わりに使える部品が無いときは、今までどおり、指定が原因だと伝える。外したことは、「はじめに」に出す。
+    """
+    global _skipped
+    from . import ai_movie, debuglog
+    configured = os.environ.get("MOVIEMAKER_AI_PYTHON")
+    if not configured or shutil.which(configured) and not Path(configured).is_file():
+        return
+    if Path(configured).is_file() and not _torch_missing(configured) or not ai_movie.managed_python()[0]:
+        return
+    _skipped = configured
+    del os.environ["MOVIEMAKER_AI_PYTHON"]
+    debuglog.write("MOVIEMAKER_AI_PYTHON の指定を使いません", configured)
+
+
+def _skipped_note():
+    return f"環境変数 MOVIEMAKER_AI_PYTHON に指定した Python（{_skipped}）は、無いか、PyTorch が入っていないので、使っていません。" if _skipped else ""
+
+
 def gpu_unused_cause():
     """「AI の準備」が、NVIDIA の GPU を使えずに CPU 用へ切り替えた理由（gpu_advice に渡す値）。切り替えていなければ空。"""
     from . import ai_movie, bundled_ai, gpu_setup
@@ -123,10 +164,10 @@ def ai_state():
     if not configured:
         python, kind = ai_movie.managed_python()
         if bundled_ai.is_bundled(python) and kind == "cpu":
-            return kind, BUNDLED_READY + (BUNDLED_NOTE if needs_gpu_setup() else _cpu_note())
+            return kind, BUNDLED_READY + (BUNDLED_NOTE if needs_gpu_setup() else _cpu_note()) + _skipped_note()
         if python:
             note = BUNDLED_NOTE if needs_gpu_setup() else _cpu_note()
-            return kind, "準備済みです（GPU 用）。" if kind == "gpu" else "準備済みです（CPU 用）。" + note
+            return kind, ("準備済みです（GPU 用）。" if kind == "gpu" else "準備済みです（CPU 用）。" + note) + _skipped_note()
     try:
         python = ai_movie.ai_python()
     except RuntimeError:
@@ -145,8 +186,23 @@ def ai_state():
 
 def gpu_ready():
     """動画モデル（Wan・LTX）まで使える準備が済んでいるか。済んでいないときは、今の状態の文を返す。"""
+    from . import ai_movie, bundled_ai
     kind, detail = ai_state()
+    if kind == "gpu" and not os.environ.get("MOVIEMAKER_AI_PYTHON"):
+        python = ai_movie.managed_python()[0]
+        if python and not bundled_ai.is_bundled(python) and _torch_missing(python):
+            return False, NOT_READY  # 済んだ印だけが残り、中の PyTorch が無い環境
     return kind == "gpu", detail
+
+
+def can_draw():
+    """AI 作画を、「AI の準備」をせずに、いま作れるか（モデルの取得は、別に要ることがある）。"""
+    return bool(ai_state()[0])
+
+
+def drawing_instead(engine):
+    """選んである生成モデル engine は GPU 用の準備が済むまで使えないが、AI 作画なら準備なしで作れる所か。"""
+    return engine in GPU_ENGINES and not gpu_ready()[0] and can_draw()
 
 
 def needs_setup():
@@ -288,6 +344,11 @@ def request_plan(req, *, chosen=True):
     if req.model_path and not req.model_profile:
         # 自分で選んだフォルダーで作る人には、AI の準備のほかは勧めない
         engine = ""
+    if not engine and req.engine in GPU_ENGINES and needs_gpu_setup():
+        # 自分で選んだフォルダーのモデルでも、GPU 用の準備をしないと動かない
+        plan = first_setup.Plan(req.engine, japanese=False, model_path=req.model_path)
+        plan.japanese = japanese  # GPU を使えないと分かって AI 作画に替わったときは、翻訳モデルも入れる
+        return plan
     plan = first_setup.Plan(engine, japanese=japanese, model_path=req.model_path)
     if req.model_path and not req.model_profile and japanese:
         plan.add_broken_translator()
@@ -296,21 +357,25 @@ def request_plan(req, *, chosen=True):
     return plan
 
 
-def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=None, after="", again=""):
+def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=None, after="", again="", draw=None, draw_first=False,
+                draw_note=""):
     """要る物を 1 つの窓で見せ、同意をもらったら最後まで入れて、続きの proceed() を呼ぶ。
 
     plan は入れる物（省くと、AI の準備だけ）。work は、準備のあとに続ける事の名前（文に出す）。
     gpu は、続ける事に NVIDIA の GPU が要るか。after は、準備のあとに起きる事の文（省くと work から決める）。
     again は、途中で止まったときに、もう一度押すボタンの名前（省くと、名前を出さない）。
     断ったとき・途中で止まったときは、理由の文を付けて declined(文) を呼ぶ。窓は処理を止めない（open で出す）。
+    draw は、GPU 用の準備をせずに AI 作画で作る続き。渡すと、窓に「AI 作画で作る」の出口を出す。draw_first は、それを
+    いちばん勧めるボタンにするか（利用者が GPU 用の生成モデルを、いま選び直したのでないとき）。draw_note は、替えると変わる事の文。
     """
     from . import first_setup
-    dialog = first_setup.FirstSetup(parent, plan or first_setup.Plan(), work=work, gpu=gpu, after=after)
+    dialog = first_setup.FirstSetup(parent, plan or first_setup.Plan(), work=work, gpu=gpu, after=after,
+                                    drawing=first_setup.Plan("turbo") if draw else None, draw_first=draw_first, draw_note=draw_note)
 
     def finished(_code):
         stays = dialog.plan.setup and (bundle_in_use() or _gpu_untried())
         if dialog.outcome == "ok":
-            proceed()
+            (draw if dialog.drawn else proceed)()
         elif dialog.outcome == "later" and stays:
             declined(GPU_LATER.replace("作成し", work + "し"))
         elif dialog.outcome == "later":
@@ -466,11 +531,55 @@ def available_area(widget):
     return shown.screen().availableGeometry()
 
 
+def accent(button, on):
+    """ボタンを、いちばん勧める物の見た目（色の付いたボタン）にするか、ふつうの見た目に戻す。"""
+    name = "export" if on else ""
+    if button.objectName() != name:
+        button.setObjectName(name)
+        button.style().unpolish(button)
+        button.style().polish(button)
+
+
+DRAW = "AI 作画で作る"
+
+
+class DrawInstead(QFrame):
+    """GPU 用の「AI の準備」を待たずに、AI 作画で作る出口。準備の画面の、決定のボタンのすぐ上に置く。
+
+    準備が何度も止まる PC でも、最初の動画まで進めるようにするための物。何で作るかと、取得する物の大きさを見せてから進む。"""
+
+    def __init__(self, press, plan=None, note=""):
+        super().__init__()
+        from . import first_setup
+        self.plan = plan or first_setup.Plan("turbo")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        self.label = QLabel()
+        self.label.setWordWrap(True)
+        self.label.setOpenExternalLinks(True)
+        self.button = QPushButton(DRAW)
+        self.button.setAutoDefault(False)
+        self.button.clicked.connect(lambda: press())
+        size = first_setup.size_text(self.plan.size)
+        terms = "、".join(f'<a href="{item.profile.terms_url}">{item.profile.title.replace(" (Diffusers)", "")}</a>'
+                         for item in self.plan.items if item.profile and item.profile.terms_url)
+        self.label.setText("GPU 用の準備をしなくても、「文章から動画 / AI 作画」（GPU 不要）で作れます。" + note
+                           + (f"モデル（{size}）を取得して、作ります。利用条件: {terms}" if self.plan.size else "取得する物はありません。"))
+        row.addWidget(self.label, 1)
+        row.addWidget(self.button)
+
+    def lead_with(self, first):
+        """いちばん勧めるボタンの見た目にするか。"""
+        accent(self.button, first)
+
+
 class GettingStarted(QDialog):
     def __init__(self, parent=None, *, open_models=None, open_translator=None, cache=None):
         super().__init__(parent)
         self._cache = cache
         self.to_chat = False  # 閉じたあとに、チャットの入力欄へ進むか
+        self.draw = False  # 「AI の準備」をやめて、AI 作画で作ることにしたか
         self.setWindowTitle("はじめに  |  MovieMaker")
         self.resize(640, 680)
         self._open_models = open_models
@@ -674,9 +783,16 @@ class GettingStarted(QDialog):
     def run_setup(self):
         """AI の準備をアプリの中の画面で進める（別の黒い窓は開かない）。"""
         from .gpu_setup import GpuSetupDialog
-        GpuSetupDialog(self).exec()
+        dialog = GpuSetupDialog(self)
+        dialog.exec()
         # 終わり方にかかわらず、実際に使える環境を見直して出す（GPU 用か CPU 用かも、ここで変わる）
         self.gpu_status.setText(ai_state()[1])
         self.model_status.setText(self._video_status())
         self._show_bundle()
         self._fit_height()
+        if dialog.draw is True:  # 準備をやめて、AI 作画で作る。要るモデルを取得して、文を書く欄へ進む
+            from . import first_setup
+            self.draw = True
+            self.plan = first_setup.Plan("turbo")
+            self.can_prepare = bool(self.plan.items)
+            self.prepare()

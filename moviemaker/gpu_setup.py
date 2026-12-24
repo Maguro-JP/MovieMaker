@@ -2015,6 +2015,7 @@ class GpuSetupDialog(QDialog):
         self.result = None
         self._close_after = False
         self._closed = False
+        self.draw = False  # 準備をやめて、AI 作画で作ることにしたか。閉じたあとに、開いた側が続ける
         self._current = -1
 
         root = QVBoxLayout(self)
@@ -2064,6 +2065,12 @@ class GpuSetupDialog(QDialog):
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         root.addWidget(self.message)
+        # 準備が止まっても、固まって進まなくても、最初の動画へ進める出口。動いている間も押せる
+        from .getting_started import DrawInstead, can_draw
+        self.exit = DrawInstead(self.draw_instead) if can_draw() else None
+        if self.exit:
+            root.addWidget(self.exit)
+            self.KEEP_ROWS = 2  # 低い画面でも、出口を、下のボタンと同じく、いつも見せておく（window_fit）
 
         row = QHBoxLayout()
         self.copy_button = QPushButton(COPY)
@@ -2163,6 +2170,10 @@ class GpuSetupDialog(QDialog):
             bar.setValue(0)
         self._on_mode("gpu")
         self._current = -1
+        if self.exit:
+            self.exit.show()
+            self.exit.lead_with(False)
+            self.close_button.setDefault(True)
         if not available() and self._make_setup == self._default_setup:
             self._finish("unsupported")
             return
@@ -2178,6 +2189,12 @@ class GpuSetupDialog(QDialog):
         self.thread.done.connect(self._finish)
         self.thread.finished.connect(self._thread_ended)
         self.thread.start()
+
+    def draw_instead(self):
+        """「AI 作画で作る」。動いている準備は、止めてから閉じる。"""
+        self.draw = True
+        self.exit.button.setEnabled(False)
+        self.close()
 
     def cancel(self):
         if self.running():
@@ -2270,6 +2287,7 @@ class GpuSetupDialog(QDialog):
     def _show_result(self, result):
         """手順の印と文を、その結果の物にする。"""
         from . import debuglog
+        from .getting_started import accent
         setup = getattr(self, "setup", None)
         mode, fallback = getattr(setup, "mode", "gpu"), getattr(setup, "fallback", False)
         if result == "ok":
@@ -2278,6 +2296,8 @@ class GpuSetupDialog(QDialog):
                 bar.setValue(100)
             note = self.done_note(mode) if callable(self.done_note) else self.done_note
             self.message.setText(done_text(mode, fallback) + ("\n" + note if note else ""))
+            if self.exit:
+                self.exit.hide()
         else:
             if 0 <= self._current < len(self.marks):
                 self.marks[self._current].setText("×")
@@ -2286,6 +2306,11 @@ class GpuSetupDialog(QDialog):
             self.message.setText(f"{failure_text(result, mode, fallback)}{kept}\n詳しい記録: {log}")
             self.retry_button.setVisible(result != "unsupported")
             self.copy_button.setVisible(result not in ("unsupported", "cancelled"))
+            if self.exit:  # 止まった準備を繰り返させるより、いま作れる方を勧める
+                self.exit.lead_with(True)
+                accent(self.retry_button, False)
+                self.exit.button.setDefault(True)
+                self.exit.button.setFocus()
 
     def copy_record(self):
         """止まった準備の記録を、名前を伏せてクリップボードに入れる。"""

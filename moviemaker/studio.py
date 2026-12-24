@@ -1267,7 +1267,8 @@ class Studio(QDialog):
             note.setText(reason + OTHER_MOTION)
         elif needs:
             def declined(text):
-                note.setText(getting_started.SETUP_AGAIN if text == getting_started.SETUP_LATER else text)
+                note.setText((getting_started.SETUP_AGAIN if text == getting_started.SETUP_LATER else text)
+                             + (OTHER_MOTION if gpu and plan.setup and getting_started.can_draw() else ""))
             # 準備が CPU 用で終わることもあるので、済んだあとにもう一度見る
             self._setup_offer = getting_started.offer_setup(
                 dialog, lambda: self.check_motion(dialog, engine, note, joined, prompt), declined, gpu=gpu, plan=plan,

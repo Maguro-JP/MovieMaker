@@ -36,6 +36,7 @@ RESUME = "続きから準備する"
 CHECK_SPACE = "空き容量をもう一度調べる"
 START = {"作成": "まとめて準備して作る", "相談": "まとめて準備して相談する"}
 START_ONLY = "まとめて準備する"
+GPU_START = "GPU 用の準備をして作る"  # 「AI 作画で作る」と並べるとき。どちらが準備の要る方かを、ボタンだけで見分けられるようにする
 
 
 @dataclass
@@ -449,8 +450,12 @@ class FirstSetup(QDialog):
     閉じたときの outcome は、"ok"（全部済んだ）、"later"（始めなかった）、"stopped"（途中で止まった）。
     """
 
-    def __init__(self, parent, plan, *, work="", gpu=False, started=False, after=""):
+    def __init__(self, parent, plan, *, work="", gpu=False, started=False, after="", drawing=None, draw_first=False, draw_note=""):
+        """drawing は、GPU 用の準備の代わりに AI 作画で作るときの Plan。渡すと、「AI 作画で作る」の出口を出す（offer_setup）。"""
         super().__init__(parent)
+        self.drawn = False  # 「AI 作画で作る」に替えたか
+        self._draw_next = False  # 動いている準備を止めたら、AI 作画へ進むか
+        self._draw_first = draw_first
         self.plan, self.work = plan, work
         self.outcome, self.stopped_at, self.log = "later", "", []
         self.job = None
@@ -470,10 +475,12 @@ class FirstSetup(QDialog):
         root = self._root = QVBoxLayout(page)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
-        self.heading = QLabel("最初の 1 回だけ、GPU 用の準備が要ります" if plan.setup and getting_started.bundle_in_use()
+        self.heading = QLabel("選んである生成モデルは、GPU 用の準備がまだです" if drawing is not None and draw_first and plan.setup
+                              else "最初の 1 回だけ、GPU 用の準備が要ります" if plan.setup and getting_started.bundle_in_use()
                               else "最初の 1 回だけ、準備が要ります" if plan.setup else "モデルの取得が要ります", objectName="heading")
         root.addWidget(self.heading)
         self._lead_words = gpu, after
+        self.exit = getting_started.DrawInstead(self._draw_instead, drawing, draw_note) if drawing is not None else None
         self.lead = _label(self._lead(gpu, after))
         root.addWidget(self.lead)
         self.table = PlanTable(plan)
@@ -506,6 +513,8 @@ class FirstSetup(QDialog):
             row.addWidget(button)
         # 低い画面でも、始められない理由がいつも見えるように、スクロールの外の、ボタンのすぐ上に出す
         outer.addWidget(self.facts.warning)
+        if self.exit:
+            outer.addWidget(self.exit)
         outer.addLayout(row)
         for widget in (self.bar, self.message, self.cancel_button):
             widget.hide()
@@ -524,14 +533,66 @@ class FirstSetup(QDialog):
                  "相談": "続けて相談を始めます。"}.get(self.work, "チャットに文を書くだけで、動画を作れます。" if name else "AI の機能を使えます。")
         if gpu and self.plan.setup:
             after += "この作り方には NVIDIA の GPU が要ります。使えない PC だと分かったときは、作らずにお知らせします。"
+        if self.exit and self.plan.setup and self._draw_first:
+            # いま選び直したのでない人は、なぜ準備の窓が出たのかが分からない
+            return ("選んである生成モデルは、NVIDIA の GPU 用の準備が済むまで使えません。下の「AI 作画で作る」なら、準備なしで作れます。"
+                    f"準備をするときは、次の物をこの PC に入れます。入れ終わると、{after}")
         return f"次の物をこの PC に入れます。押すのは 1 回だけです。入れ終わると、{after}"
 
     def _offer(self, checked=False):
         """始める前の見せ方。空きが足りなければ、始める代わりに、調べ直すボタンにする。"""
         fits = self.facts.refresh(checked)
-        self.start_button.setText(START.get(self.work, START_ONLY) if fits else CHECK_SPACE)
-        self.start_button.setDefault(True)
-        self.start_button.setFocus()  # スペースキーでも、並び順で先の「あとで」にならない
+        words = GPU_START if self.exit and self.plan.setup and self.plan.kind == "gpu" else START.get(self.work, START_ONLY)
+        self.start_button.setText(words if fits else CHECK_SPACE)
+        self._show_exit()
+        self._recommend(self._draw_first)
+
+    def _recommend(self, drawing):
+        """Enter とスペースキーで押される、いちばん勧めるボタンを決める。並び順で先の「あとで」にはしない。"""
+        drawing = bool(self.exit) and not self.exit.isHidden() and drawing
+        if self.exit:
+            self.exit.lead_with(drawing)
+            getting_started.accent(self.start_button, not drawing)
+        button = self.exit.button if drawing else self.start_button
+        button.setDefault(True)
+        button.setFocus()
+
+    def _show_exit(self):
+        """AI の準備がまだの間だけ、出口を見せる。始める前に、準備の要らない物へ替わったときは、もう要らない。"""
+        if self.exit:
+            waiting = any(item.profile is None and not item.done for item in self.plan.items)
+            self.exit.setVisible(not self.drawn and (waiting or self._stopped))
+
+    def _draw_instead(self):
+        """「AI 作画で作る」。大きさは見せてあるので、もう一度は聞かずに、AI 作画に要る物だけを入れて続ける。"""
+        if self.running():
+            self._draw_next = True
+            self.exit.button.setEnabled(False)
+            self.cancel()
+            return
+        if self.drawn or self._closing or self.result():
+            return
+        self.drawn, self._draw_next, self._stopped, self._current = True, False, False, None
+        self.plan = self.table.plan = self.facts.plan = self.exit.plan
+        self._lead_words = False, ""
+        self.exit.hide()
+        if not self.plan.items:
+            self.outcome = "ok"
+            self.accept()
+        elif self.plan.shortage():
+            self.outcome = "later"
+            self.heading.setText("モデルの取得が要ります")
+            self.lead.setText(self._lead(*self._lead_words))
+            self.table.fill()
+            self.message.hide()
+            self.copy_button.hide()
+            self.facts.show()
+            self._offer()
+            self._fit()
+        else:
+            self._begin()
+
+    _stopped = False  # 途中で止まった知らせを出しているか
 
     def _learned_gpu(self):
         """GPU を使えないという答えが、画面を出したあとに届いた。始める前なら、入れる物を見せ直す。"""
@@ -560,7 +621,7 @@ class FirstSetup(QDialog):
     def _begin(self):
         if self.running() or self._closing or self.result():
             return
-        self.outcome, self._error = "stopped", ""
+        self.outcome, self._error, self._stopped = "stopped", "", False
         self.heading.setText("準備しています")
         self.lead.setText("ほかの作業をしていてかまいません。全部済むと、この画面は自分で閉じます。"
                           "済んだときと、途中で止まったときは、タスクバーで知らせます。")
@@ -570,6 +631,9 @@ class FirstSetup(QDialog):
         self.start_button.hide()
         self.copy_button.hide()
         self.start_button.setDefault(False)
+        if self.exit:
+            self.exit.button.setDefault(False)
+            self.exit.lead_with(False)
         self.cancel_button.setEnabled(True)
         self.message.setObjectName("")
         for widget in (self.bar, self.message, self.cancel_button):
@@ -579,6 +643,7 @@ class FirstSetup(QDialog):
 
     def _next(self):
         """まだの段を 1 つ始める。無ければ、画面を閉じて続きへ進む。"""
+        self._show_exit()
         self.table.fill(started=True)
         self._current = next((item for item in self.plan.items if not item.done), None)
         if self._current is None:
@@ -746,6 +811,13 @@ class FirstSetup(QDialog):
         self._clock.stop()
         self.bar.hide()
         self.cancel_button.hide()
+        if self.exit:
+            self.exit.button.setEnabled(True)
+        if self._draw_next and not self._closing:
+            self._draw_instead()
+            return
+        self._stopped = not self.drawn
+        self._show_exit()
         item = self._current
         if not item.done:
             mark, _, detail = self.table.rows[self.plan.items.index(item)]
@@ -765,8 +837,7 @@ class FirstSetup(QDialog):
         self.start_button.show()
         self.copy_button.setText(gpu_setup.COPY)
         self.copy_button.setVisible(item.profile is None and bool(self.log) and not self._cancelled)
-        self.start_button.setDefault(True)
-        self.start_button.setFocus()
+        self._recommend(True)  # 止まった準備を繰り返させるより、いま作れる方を勧める
         self._fit()
         self._scroll.ensureWidgetVisible(self.message)
         if not self._cancelled:
@@ -840,6 +911,8 @@ class FirstSetup(QDialog):
                   + self._buttons.sizeHint().height() + margins.bottom())
         if not self.facts.warning.isHidden():
             needed += self.facts.warning.heightForWidth(width) + outer.spacing()
+        if self.exit and not self.exit.isHidden():
+            needed += self.exit.layout().totalHeightForWidth(width) + outer.spacing()
         self.resize(self.width(), min(max(needed, 300), area.height() - getting_started.FRAME_HEIGHT))
         self._fit_bar()
         overflow = self.frameGeometry().bottom() - area.bottom()
