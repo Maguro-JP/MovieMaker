@@ -7,7 +7,8 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QStyle, QStyleOptionSlider,
+                               QVBoxLayout)
 
 from .save_location import existing_folder
 
@@ -16,6 +17,31 @@ def _time(value):
     seconds = max(0, value) // 1000
     minutes, seconds = divmod(seconds, 60)
     return f"{minutes:02d}:{seconds:02d}"
+
+
+class SeekBar(QSlider):
+    """再生位置のつまみ。値はミリ秒。線の上を押すと、押した所へ移る。
+
+    標準のままだと、線を押しても 10 ミリ秒、矢印キーでも 1 ミリ秒しか動かず、押しても効かないように見える。"""
+
+    def __init__(self):
+        super().__init__(Qt.Orientation.Horizontal)
+        self.setSingleStep(100)
+        self.setPageStep(1000)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.maximum() > self.minimum():
+            option = QStyleOptionSlider()
+            self.initStyleOption(option)
+            line, knob = (self.style().subControlRect(QStyle.ComplexControl.CC_Slider, option, part, self)
+                          for part in (QStyle.SubControl.SC_SliderGroove, QStyle.SubControl.SC_SliderHandle))
+            place = event.position().toPoint()
+            if not knob.contains(place):
+                self.setSliderPosition(QStyle.sliderValueFromPosition(
+                    self.minimum(), self.maximum(), place.x() - line.x() - knob.width() // 2,
+                    line.width() - knob.width(), option.upsideDown))
+                self.actionTriggered.emit(QSlider.SliderAction.SliderMove.value)
+        super().mousePressEvent(event)  # つまみが指の下に来ているので、そのまま引ける
 
 
 class Playback(QDialog):
@@ -56,7 +82,7 @@ class Playback(QDialog):
         controls = QHBoxLayout()
         self.play_button = QPushButton("再生")
         self.play_button.setEnabled(False)
-        self.seek = QSlider(Qt.Orientation.Horizontal)
+        self.seek = SeekBar()
         self.seek.setRange(0, 0)
         self.seek.setEnabled(False)
         self.seek.setAccessibleName("動画の再生位置")
