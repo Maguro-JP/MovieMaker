@@ -2193,6 +2193,7 @@ class Editor(QMainWindow):
     def _restore_video(self, project):
         """最後に作った動画・指示・サムネイルを、開いたプロジェクトの物に替える。"""
         self._return_model()
+        self.instructions.release_request()
         self.last_video = ""
         self.last_illustration = ""
         self.__dict__.pop("last_request", None)

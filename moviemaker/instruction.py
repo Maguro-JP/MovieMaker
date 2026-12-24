@@ -188,6 +188,7 @@ class Instructions(QWidget):
         super().__init__()
         self.output_suggestion = output_suggestion or (lambda: "MovieMaker.mp4")
         self.reference = None
+        self._opened = None  # 開いたプロジェクトから戻す前と後の、欄の中身
         self._subject_index = None  # 元絵がある間だけ、選んでいた題材の位置を覚える
         self._paired = None  # 短い欄を 2 つずつ横に並べているか（_arrange が決める）
         self._notes = {}  # 欄の下の文。部品ごとに（広いパネルの文, 細いパネルの短い文）を持つ
@@ -459,6 +460,7 @@ class Instructions(QWidget):
         if self.engine.findData(request.engine) < 0 or (request.source and not os.path.isfile(request.source)):
             return
         entry = asdict(request)
+        before = self._state()
         if self.reference:
             self.drop_source()
         self.subject.setCurrentIndex(max(0, self.subject.findData(request.subject)))
@@ -470,6 +472,35 @@ class Instructions(QWidget):
         self._restore(entry)
         if request.source:
             self._use_source(request.source)
+        self._opened = before, self._state()
+
+    def _state(self):
+        return (self.engine.currentIndex(), self.subject.currentIndex(), self.reference, self.prompt.toPlainText(),
+                self.seed.value(), self.seconds.value(), self.fps.value(), self.canvas.currentIndex(),
+                self.motion.currentIndex(), self.density.currentIndex(), self.quality.currentIndex())
+
+    def release_request(self):
+        """別のプロジェクトに替わるとき、前のプロジェクトから戻した欄を、開く前の中身に返す。
+
+        残すと、新しい作品を、前の作品の指示と元絵で作ってしまう。利用者が書き換えた欄は、書きかけなので触らない。"""
+        (before, after), self._opened = self._opened or (None, None), None
+        if before is None or after != self._state():
+            return
+        engine, subject, reference, prompt, seed, seconds, fps, canvas, motion, density, quality = before
+        if self.reference:
+            self.drop_source()
+        self.engine.setCurrentIndex(engine)
+        self.subject.setCurrentIndex(subject)
+        self.prompt.selectAll()
+        self.prompt.insertPlainText(prompt)
+        self.seconds.setMaximum(10)
+        for widget, value in ((self.seed, seed), (self.seconds, seconds), (self.fps, fps)):
+            widget.setValue(value)
+        self._limit_seconds()
+        for widget, index in ((self.canvas, canvas), (self.motion, motion), (self.density, density), (self.quality, quality)):
+            widget.setCurrentIndex(index)
+        if reference:
+            self._use_source(reference)
 
     def _restore(self, entry):
         self.engine.setCurrentIndex(self.engine.findData(entry["engine"]))

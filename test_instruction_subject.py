@@ -184,6 +184,25 @@ class SubjectUiTest(unittest.TestCase):
             got = self._choose()
             self.assertEqual((got.prompt, got.source, got.size), ("夜のボール", None, (320, 180)))
 
+    def test_the_fields_of_the_last_project_do_not_stay(self):
+        """新規や、別のプロジェクトを開くと、前のプロジェクトの指示と元絵を残さない。書き換えた欄は残す。"""
+        with TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "元絵.png")
+            with open(source, "wb") as out:
+                out.write(b"png")
+            own = self.ui._state()
+            opened = Request("寄る", source, 6, 12, "old.mp4", size=(1280, 720))
+            self.ui.restore_request(opened)
+            self.ui.release_request()
+            self.assertEqual(self.ui._state(), own)
+            self.ui.release_request()  # 2 回続けて呼んでも変わらない
+            self.assertEqual(self.ui._state(), own)
+            self.ui.restore_request(opened)
+            self.ui.prompt.setPlainText("書き換えた指示")
+            self.ui.release_request()
+            self.assertEqual(self.ui.prompt.toPlainText(), "書き換えた指示")
+            self.assertEqual(self.ui.reference, source)
+
     def test_fields_stay_when_the_request_cannot_be_shown(self):
         """この画面で作れない依頼（資料絵の動画、無くなった元絵）では、書きかけの指示を変えない。"""
         for request in (Request("手を振る", None, 4, 24, "old.mp4", engine="wan22", reference="a.png"),
