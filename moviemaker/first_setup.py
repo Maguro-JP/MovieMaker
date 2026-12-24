@@ -144,8 +144,8 @@ def _ai_item(kind):
     rough = False
     root = gpu_setup.data_root() or Path.home()
     if beside:
-        if bundled_ai.gpu_marked(root / bundled_ai.GPU_FOLDER, bundled_ai.GPU_INSTALLED):
-            size, space, rough = 0, gpu_setup.BESIDE_SPACE, True  # 前の回に入れ終わり、動くかの確認だけが残っている
+        if gpu_setup.placed(root):
+            size, space, rough = 0, gpu_setup.BESIDE_SPACE, True  # 前の回か前の版で取得し終わり、動くかの確認だけが残っている
         return Item("AI を動かす部品", size, space, root, rough=rough)
     env = root / (gpu_setup.CPU_ENV_NAME if kind == "cpu" else gpu_setup.ENV_NAME)
     if getting_started.torch_build(env / "Scripts" / "python.exe") == ("cpu" if kind == "cpu" else "cuda"):
