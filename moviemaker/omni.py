@@ -67,4 +67,4 @@ def render(png,prompt,seconds,aspect,output,check,progress):
         Path(tmp).write_bytes(output_video(result))
         require_decodable_video(tmp)
         check()
-    return Path(save_video(output,write))
+    return Path(save_video(output,write,check=check))

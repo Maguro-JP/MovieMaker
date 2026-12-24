@@ -115,6 +115,22 @@ def full_folder_message(working, folder=""):
     return f"{places}のドライブに空きがありません。\n不要なファイルを消して空きを作ってから、もう一度作成してください。"
 
 
+def _is_full(exc):
+    return (getattr(exc, "errno", None) == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112)
+            or NO_SPACE in str(exc))
+
+
+def _ran_out(exc):
+    """失敗 exc の元をたどって、空きが足りなかったせいかを返す。
+
+    失敗のあとは、作りかけのファイルを消して空きが戻っているので、今の空きを見ても分からない。"""
+    while exc is not None:
+        if _is_full(exc):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 @contextmanager
 def saving(path=None, working=None):
     """動画を作って保存する間の失敗を、理由と次にすることの分かる日本語の ValueError に替える。
@@ -127,8 +143,7 @@ def saving(path=None, working=None):
     except (InterruptedError, FileExistsError):
         raise
     except (OSError, ValueError, RuntimeError) as exc:
-        full = (getattr(exc, "errno", None) == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112)
-                or NO_SPACE in str(exc))
+        full = _is_full(exc)
         message = ""
         if full and working:
             message = full_folder_message(working, Path(path).absolute().parent if path else "")
@@ -210,7 +225,8 @@ def _spare_paths(path):
         except OSError:
             continue
         spare, index = folder / f"{stem}.mp4", 1
-        while os.path.lexists(spare):
+        # 前の動画の設定や編集のファイルだけが残っている名前も、別の動画の物と組にならないように避ける
+        while any(os.path.lexists(spare.with_suffix(suffix)) for suffix in (".mp4", ".motion.json", ".movie.json", ".story.json")):
             index += 1
             spare = folder / f"{stem}_{index:02d}.mp4"
         if can_write(spare):
@@ -224,22 +240,27 @@ def usable_path(path):
 
 def moved_note(asked, saved):
     """頼まれた所と違う場所に保存したことの知らせ。頼まれたとおりなら空。"""
-    if not saved or Path(asked) == Path(saved):
+    if not saved or Path(asked) == Path(saved) or Path(asked).resolve() == Path(saved).resolve():
         return ""
     return f"保存先（{Path(asked).absolute().parent}）に書き込めないため、次の場所に保存しました。\n{saved}"
 
 
-def save_video(path, build, *, publish=publish_new_file, again=False):
+def save_video(path, build, *, publish=publish_new_file, again=False, check=lambda: None, elsewhere=True):
     """build(作りかけのファイルの場所) で動画を作って path に保存し、保存した場所を返す。
 
     AI の作成は長いので、できた動画を、保存先の都合で捨てない。作業用のフォルダーで作り終えてから保存先に写し、
     書けなければ代わりの場所に置く。again は、build を安く繰り返せるとき。大きな動画を 2 か所に書かずに、保存先で直に作る。
+    check は、中止を例外で伝える関数。写す間に受け付けた中止も守る。publish は、代わりの場所で確定するときにも通す。
+    elsewhere を偽にすると、代わりの場所を使わない（見終わったら消すプレビュー）。
     中止と、同じ名前の動画があるときの断りは、そのまま通す。
     """
     ready_work_folder(path)
     if again and (lost := missing_folder(path)):
         raise ValueError(lost)
-    target = usable_path(path)
+    target = usable_path(path) if elsewhere else Path(path)
+
+    def spares():
+        return (spare for spare in _spare_paths(path) if spare != target) if elsewhere else ()
     if again:
         try:
             atomic_output(target, build, ".mp4", publish=publish)
@@ -248,20 +269,27 @@ def save_video(path, build, *, publish=publish_new_file, again=False):
             raise
         except (OSError, ValueError, RuntimeError) as exc:
             # 保存先のせいでない失敗は、場所を替えても同じになる。フォルダーごと消えたときは、選び直してもらう
-            if missing_folder(target) or can_write(target):
+            if missing_folder(target) or not _ran_out(exc) and can_write(target):
                 raise
-            debuglog.write("保存先に書けないため、別の場所に保存します", f"{target}: {exc}")
-            for spare in _spare_paths(path):
-                if spare != target:
-                    atomic_output(spare, build, ".mp4", publish=publish_new_file)
-                    return str(spare)
-            raise
+            failed = exc
+        debuglog.write("保存先に書けないため、別の場所に保存します", f"{target}: {failed}")
+        for spare in spares():
+            check()
+            try:
+                atomic_output(spare, build, ".mp4", publish=publish)
+                return str(spare)
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, RuntimeError) as exc:
+                debuglog.write("別の場所にも保存できませんでした", f"{spare}: {exc}")
+        raise failed
     with tempfile.TemporaryDirectory(prefix="moviemaker-save-", ignore_cleanup_errors=True) as folder:
         made = Path(folder) / "video.mp4"
         build(str(made))
 
         def put(tmp):
             shutil.copyfile(made, tmp)
+            check()
         for left in (2, 1, 0):
             try:
                 atomic_output(target, put, ".mp4", publish=publish)
@@ -270,18 +298,34 @@ def save_video(path, build, *, publish=publish_new_file, again=False):
                 raise
             except OSError as exc:
                 failed = exc
-                if left and can_write(target):
+                if left and not _ran_out(exc) and can_write(target):
                     time.sleep(PAUSE)  # ウイルス対策のソフトなどが、できたばかりのファイルを読んでいる間だけの失敗がある
                 else:
                     break
         debuglog.write("保存先に書けないため、別の場所に保存します", f"{target}: {failed}")
-        for spare in _spare_paths(path):
+        for spare in spares():
             try:
-                atomic_output(spare, put, ".mp4", publish=publish_new_file)
+                atomic_output(spare, put, ".mp4", publish=publish)
                 return str(spare)
+            except InterruptedError:
+                raise
             except OSError as exc:
                 debuglog.write("別の場所にも保存できませんでした", f"{spare}: {exc}")
         raise ValueError(save_error_message(path, failed)) from failed
+
+
+def work_folder(prefix="moviemaker-", near=None):
+    """作業用の一時フォルダーを、書ける場所に作って返す（tempfile.TemporaryDirectory）。near は ready_work_folder と同じ。
+
+    tempfile を直に使うと、TEMP が満杯か書けない PC では、そこで止まる。"""
+    place = ready_work_folder(near)
+    try:
+        return tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
+    except OSError as exc:
+        debuglog.write("作業用のフォルダーを作れませんでした", f"{place}: {exc}")
+        raise ValueError(full_folder_message(place) if _is_full(exc) else
+                         f"作業用のフォルダー（{place}）に書き込めません。\n"
+                         "ほかのアプリを閉じるか、PC を再起動してから、もう一度試してください。") from exc
 
 
 def ready_work_folder(near=None):

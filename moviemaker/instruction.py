@@ -18,7 +18,7 @@ from .gpu_setup import awake_while
 from .media_check import require_decodable_video
 from .pipeline import find_ffmpeg, make_animation
 from .presets import resolve_preset, resolve_subject_profile, subject_profile_names
-from .save_location import moved_note, save_video, selected_mp4, usable_path
+from .save_location import moved_note, save_video, selected_mp4
 
 # 「AI 動画 / Wan 2.1」で作れる長さ。16 fps・81 コマ（5 秒分）までしか作れず、それより長い動画は動きが遅くなる。
 # 短編の場面の上限（story.SCENE_LIMITS）と同じ値にする。
@@ -160,7 +160,7 @@ class InstructionJob(QThread):
                 require_decodable_video(tmp)
                 frames.append(poster)
             if req.plan is not None:
-                saved = req.plan.render(req.reference,usable_path(req.destination),self._check,
+                saved = req.plan.render(req.reference,req.destination,self._check,
                                         lambda msg:self.stage.emit("待機",msg),publish=self._commit)
             else:
                 saved = save_video(req.destination, build, publish=self._commit)

@@ -9,12 +9,12 @@ import sys
 import tempfile
 import time
 
-from . import bundled_ai, gpu_failure, net_route
+from . import __version__, bundled_ai, gpu_failure, net_route, pc_memory
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 from .camera import boxes, plan
 from .frames import Frame
-from .generate_ai import MODEL_BROKEN, NETWORK_FAILED, turbo_refined_size
+from .generate_ai import FETCHING, MODEL_BROKEN, NETWORK_FAILED, turbo_refined_size
 from .pngcodec import read_png
 
 
@@ -205,6 +205,7 @@ def forget_rife_failure():
     """補間を使えなかった記憶を消す（次の生成で確認し直す）。"""
     global _rife_failed_at, _rife_stopped
     _rife_failed_at, _rife_stopped = None, False
+    pc_memory.forget(RIFE_RECORD)
 
 
 def _rife_broke(exc):
@@ -213,6 +214,27 @@ def _rife_broke(exc):
     _rife_failed_at, _rife_stopped = _now(), True
     from . import debuglog
     debuglog.write("補間を使わずに仕上げます", f"{type(exc).__name__}: {exc}")
+
+
+RIFE_RECORD = "rife-failed.json"
+
+
+def _rife_place():
+    # 同梱の一式はアプリと一緒に替わるので、アプリの版も見る
+    return [*pc_memory.environment(ai_python(gpu=False)), __version__]
+
+
+def rife_keeps_stopping():
+    """補間モデルはあるのに、この PC では補間の処理が止まったままか。
+
+    モデルの確認は通るので、確認だけでは「補間を使えるようになった」とは言えない。次にどれかの動画で補間ができるか、
+    AI 用の環境かアプリの版が変わるまでは、できている場面を描き直さない。
+    """
+    found = pc_memory.read(RIFE_RECORD)
+    try:
+        return bool(found) and found.get("environment") == _rife_place()
+    except RuntimeError:
+        return False  # AI 用の Python がまだ無い。描き直しも始まらない
 
 
 def rife_ready(folder, check, stage, optional):
@@ -275,9 +297,11 @@ class GpuFailed(RuntimeError):
 
 
 GPU_RETRY = "GPU で作画できなかったため、CPU で作り直しています。1 枚ずつ描くので、少し時間がかかります。"
-GPU_KNOWN = ("この PC の GPU では作画できなかったため、CPU で作画します。GPU のドライバーを更新するか、"
-             "「AI の準備」をやり直すと、もう一度 GPU で試します。")
-GPU_SILENCE = 300.  # 秒。モデルの読み込みを始めてから、これより長く何も起きなければ、GPU の応答が無いと見なす
+GPU_KNOWN = ("この PC の GPU では作画できなかったため、CPU で作画します。GPU を使うほかのアプリを閉じるか、"
+             "GPU のドライバーを更新するか、「AI の準備」をやり直すと、もう一度 GPU で試します。")
+# 秒。起動してから、これより長く何も伝わらなければ、GPU の応答が無いと見なす。GPU の部品は読み込むだけでも固まるので、
+# モデルを読む前から数える。モデルを取得している間（FETCHING）は数えない
+GPU_SILENCE = 300.
 
 
 def _stopping(exc, check):
@@ -329,9 +353,11 @@ def run_drawing(folder, check, stage, config):
         return
     try:
         run_process([python, "-u", _worker()], folder, check, stage, dict(config, trial=True))
+        gpu_failure.forget()
         return
     except GpuFailed:
         check()
+    seen = gpu_failure.look()
     stage("AI", GPU_RETRY)
     for left in folder.glob("*.png"):
         try:
@@ -340,7 +366,7 @@ def run_drawing(folder, check, stage, config):
             pass  # 画面が読んでいる途中の絵。同じ名前で描き直す
     run_on_cpu(folder, check, stage, config)
     # CPU でも失敗したのなら、GPU のせいとは限らない。できたときだけ覚える
-    gpu_failure.remember(python)
+    gpu_failure.remember(python, seen)
 
 
 def run_process(args, folder, check, stage, config=None):
@@ -392,7 +418,7 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
     log = folder / "progress.txt"
     error = folder / "error.txt"
     trial = bool(config and config.get("trial"))  # GPU での作画。失敗したら、原因を調べる前に CPU で動かし直す
-    loading, silent, looked = False, 0., time.monotonic()
+    fetching, silent, looked = False, 0., time.monotonic()
     message, broken, unreachable = "", False, set()  # unreachable は、つなぎ方を替えても届かなかった配布元。作成に要るモデルの物は空の名前
     with log.open("wb") as out, error.open("wb") as err, log.open("rb") as lines:
         try:
@@ -434,15 +460,15 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                             unreachable.add(source)
                         elif title == MODEL_BROKEN:
                             broken = True
+                        elif title == FETCHING:
+                            fetching = bool(detail)
                         elif title == "エラー":
                             message = detail
                         else:
-                            # 手元に無いモデルの取得は、何も伝えずに長くかかるので、応答なしと見分けられない
-                            loading = loading or title in ("SD-Turbo", "AI作画", "原画生成") and "MOVIEMAKER_TURBO" in env
                             stage(title, detail)
                     if done:
                         break
-                    if trial and loading and silent > GPU_SILENCE:
+                    if trial and not fetching and silent > GPU_SILENCE:
                         from . import debuglog
                         debuglog.write("GPU での作画から応答がありません", f"{silent:.0f} 秒")
                         raise GpuFailed("GPU での作画から応答がありません。")
@@ -620,6 +646,8 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             run_drawing(folder, check, notify, config)
         elif portrait or drawings:
             run_on_cpu(folder, check, notify, config)
+            if drawings:
+                pc_memory.forget(RIFE_RECORD)
         else:
             run_process([ai_python(), "-u", _worker()], folder, check, notify, config)
         check()
@@ -647,11 +675,14 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 if not all((folder/f"{i:04d}.png").is_file() for i in range(target)):
                     raise RuntimeError("補間した動画のフレームが不足しています。")
                 count, input_rate = target, str(req.fps)
+                pc_memory.forget(RIFE_RECORD)
             except (OSError, RuntimeError, ValueError) as exc:
                 if _stopping(exc, check):
                     raise
                 # 描き終えた絵を捨てない。重ね合わせなら、絵があれば必ず仕上げられる
                 _rife_broke(exc)
+                if not _full(folder):  # 空きが足りないだけなら、空きを作れば補間できる
+                    pc_memory.write(RIFE_RECORD, {"environment": _rife_place()})
                 stage("補間", RIFE_STOPPED if req.engine == "turbo" else RIFE_STOPPED_KEPT)
                 _bring_back(paths, folder, req.size, check, stage)
                 blend = True

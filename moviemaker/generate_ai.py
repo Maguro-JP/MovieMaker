@@ -14,6 +14,9 @@ import unicodedata
 NETWORK_FAILED = "network_failed"
 # 取得済みのモデルを読めなかったことを、このアプリに知らせる行の名前。画面には出ない
 MODEL_BROKEN = "model_broken"
+# モデルの取得を始めたこと（true）と、終えたこと（false）を、このアプリに知らせる行の名前。画面には出ない。
+# 取得の間は何も伝えずに長くかかるので、これが無いと、固まった GPU と見分けられない
+FETCHING = "fetching"
 BLACK = "生成した映像が黒いため停止しました。指示やシードを変更してください。"
 # 超解像モデルの配布元の名前。ほかのモデルと配布元が違い、無くても作れるので、アプリが分けて覚える
 SHARPEN_SOURCE = "sharpen"
@@ -44,7 +47,11 @@ def model_dir(repo, files, *, local_only=False):
         pass
     if local_only:
         raise FileNotFoundError(f"Local files are incomplete: {repo}")
-    return Path(snapshot_download(repo, allow_patterns=files, **pin))
+    stage(FETCHING, True)
+    try:
+        return Path(snapshot_download(repo, allow_patterns=files, **pin))
+    finally:
+        stage(FETCHING, False)
 
 
 # 量子化なしの重みを使う。量子化版は「夕暮れ」「オーロラ」のような語を取り違え、指示と違う絵になっていた。

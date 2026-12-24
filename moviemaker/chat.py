@@ -724,7 +724,7 @@ def story_command(s, raw):
         def make():
             s.again = "同じ文をもう一度送ると、作り直せます。前の動画は、そのまま残っています。"
             s.run(lambda job:plan.render(ref,output,job.check,job.message.emit),
-                  lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref)))
+                  lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref),asked=output))
             return "別案を生成中  "+label
         if s.setup_offered(lambda:s.tell_chat(make()),from_chat=True):
             return s.status.plain()

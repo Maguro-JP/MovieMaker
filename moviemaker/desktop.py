@@ -36,7 +36,7 @@ from .project import REQUEST_PATHS, Project, Segment, load_project
 from .provider import load_original_frames
 from .reference_picture import load as load_reference
 from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, missing_folder, moved_note, picking_folder, project_name, remember_picked,
-                            remember_video, save_error_message, save_suggestion, save_video, selected_mp4, video_folder)
+                            remember_video, save_error_message, save_suggestion, save_video, selected_mp4, video_folder, work_folder)
 
 # 資料絵と文から動画を作る生成モデル
 PICTURE_ENGINES = ("wan22", "ltx", "vace")
@@ -230,7 +230,7 @@ class ExportJob(QThread):
                 transitions=self.project.transitions,
                 # 画面に配置した元絵をゲイン補正で塗り替えない。
                 flicker_fix=False,
-            ))
+            ), elsewhere=not getattr(self, "is_preview", False))
         except FileExistsError as exc:
             # 上書きしない旨の説明は publish_new_file が日本語で用意している。
             self.outcome.emit("", str(exc))
@@ -3087,8 +3087,8 @@ class Editor(QMainWindow):
         if self.job is not None or self._instruction_job is not None or self._preview_dialog is not None or len(self.paths) < 2:
             return
         try:
-            temp = tempfile.TemporaryDirectory(prefix="moviemaker-preview-", ignore_cleanup_errors=True)
-        except OSError as exc:
+            temp = work_folder("moviemaker-preview-")
+        except ValueError as exc:
             self.preview_error(str(exc))
             return
         self._preview_temp = temp

@@ -3,6 +3,7 @@
 AI 用の部品は、大きさだけを持つ代役（test_ai_worker_e2e.STUBS）を使い、作成の処理は本物の子のプロセスで動かす。
 書けない場所は、親がファイルになっているフォルダーと、長すぎる名前で作る（権限に頼ると、管理者で動く検査で通ってしまう）。
 """
+import ast
 import errno
 import json
 import os
@@ -17,7 +18,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker import ai_movie, bundled_ai, cutting, getting_started, gpu_failure, save_location, story
+from moviemaker import ai_movie, bundled_ai, cutting, getting_started, gpu_failure, pc_memory, save_location, story
 from moviemaker.ai_movie import generate
 from moviemaker.instruction import InstructionJob, Request
 from moviemaker.media_check import require_decodable_video
@@ -33,6 +34,8 @@ with open(_os.environ["FAKE_LOG"], "a", encoding="utf8") as _f:
     _f.write(_json.dumps({"torch": "gpu" if _gpu else "cpu"}) + "\\n")
 if _gpu and _how == "dll":
     raise ImportError("DLL load failed while importing _C")
+if _gpu and _how == "import":
+    _time.sleep(600)
 _Cuda.is_available = staticmethod(lambda: _gpu)
 '''
 FAILING_PIPE = '''
@@ -64,7 +67,7 @@ _Base.from_pretrained, _Base.__call__ = classmethod(_load), _call
 class Case(unittest.TestCase):
     def setUp(self):
         for patcher in (patch("moviemaker.net_route.ask", return_value=[]), patch.dict(os.environ), patch.object(tempfile, "tempdir", None),
-                        patch.object(gpu_failure, "_remembered", None), patch("moviemaker.debuglog.write")):
+                        patch.dict(pc_memory._kept, clear=True), patch("moviemaker.debuglog.write")):
             started = patcher.start()
             self.addCleanup(patcher.stop)
         self.written = started
@@ -91,7 +94,7 @@ class Case(unittest.TestCase):
 class GpuFailureTest(Case):
     def setUp(self):
         super().setUp()
-        stubs = self.root / "stubs"
+        self.stubs = stubs = self.root / "stubs"
         for name, text in {**STUBS, "torch/__init__.py": STUBS["torch/__init__.py"] + FAILING,
                            "diffusers/__init__.py": STUBS["diffusers/__init__.py"] + FAILING_PIPE}.items():
             path = stubs / name
@@ -110,9 +113,11 @@ class GpuFailureTest(Case):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.card = "NVIDIA GeForce GTX 1050, 555.10"
-        patcher = patch.object(gpu_failure, "installed", side_effect=lambda: self.card)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.free = 1200
+        for name, answer in (("installed", lambda: self.card), ("free_memory", lambda: self.free)):
+            patcher = patch.object(gpu_failure, name, side_effect=answer)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def make(self, name="a", **fields):
         out = self.root / f"{name}.mp4"
@@ -140,10 +145,34 @@ class GpuFailureTest(Case):
                 self.stages.clear()
 
     def test_a_gpu_that_never_answers_is_given_up(self):
-        os.environ["FAKE_GPU"] = "stuck"
-        with patch.object(ai_movie, "GPU_SILENCE", 1.):
+        for how in ("stuck", "import"):  # 描いている間と、GPU の部品を読み込んでいる間
+            for fetched in (True, False):  # モデルの場所が分かっているかで、見切り方を変えない
+                with self.subTest(how, fetched=fetched), patch.object(ai_movie, "GPU_SILENCE", 1.5):
+                    os.environ["FAKE_GPU"] = how
+                    if fetched:
+                        os.environ["MOVIEMAKER_TURBO"] = str(self.root / "turbo")
+                    else:
+                        del os.environ["MOVIEMAKER_TURBO"]
+                    self.make(f"{how}{fetched}")
+                    self.assertEqual(self.tried(), ["gpu", "cpu"])
+                    gpu_failure.forget()
+
+    def test_a_slow_download_is_not_taken_for_a_silent_gpu(self):
+        del os.environ["MOVIEMAKER_TURBO"]
+        path = self.stubs / "huggingface_hub.py"
+        path.write_text(path.read_text(encoding="utf8") + """
+_plain = snapshot_download
+def snapshot_download(repo, allow_patterns=None, local_files_only=False, **kw):
+    if local_files_only:
+        raise FileNotFoundError(repo)
+    import time
+    time.sleep(4)
+    return _plain(repo, allow_patterns=allow_patterns, **kw)
+""", encoding="utf8")
+        with patch.object(ai_movie, "GPU_SILENCE", 2.):
             self.make()
-        self.assertEqual(self.tried(), ["gpu", "cpu"])
+        self.assertEqual(self.tried(), ["gpu"])
+        self.assertFalse([said for said in self.stages if "fetching" in said])  # 画面には出さない
 
     def test_a_working_gpu_is_used_once_and_nothing_is_remembered(self):
         self.make()
@@ -157,12 +186,44 @@ class GpuFailureTest(Case):
         self.card = ""  # 答えが無いだけでは、変わったと見なさない
         self.make("b")
         self.assertEqual(self.tried(), ["cpu"])
-        gpu_failure._remembered = None  # アプリを開き直しても覚えている
+        pc_memory._kept.clear()  # アプリを開き直しても覚えている
         self.make("c")
         self.assertEqual(self.tried(), ["cpu"])
         self.card = "NVIDIA GeForce GTX 1050, 560.00"
         self.make("d")
         self.assertEqual(self.tried(), ["gpu"])
+
+    def test_the_gpu_is_tried_again_when_another_app_let_its_memory_go(self):
+        os.environ["FAKE_GPU"] = "oom"
+        real = ai_movie.run_on_cpu
+
+        def closed_meanwhile(*args):  # CPU で描いている間に、ゲームを閉じた
+            if args[-1]["engine"] == "turbo":
+                self.free = 3600
+            return real(*args)
+        with patch.object(ai_movie, "run_on_cpu", closed_meanwhile):
+            self.make()
+        os.environ["FAKE_GPU"] = ""
+        self.free = 1300  # 画面の描画だけの増減では、試し直さない
+        self.make("b")
+        self.assertEqual(self.tried(), ["cpu"])
+        self.free = 3600
+        self.make("c")
+        self.assertEqual(self.tried(), ["gpu"])
+        self.free = 1200  # GPU でできたので、前の失敗は忘れている
+        self.make("d")
+        self.assertEqual(self.tried(), ["gpu"])
+        self.assertIn("ほかのアプリを閉じる", ai_movie.GPU_KNOWN)
+
+    def test_a_gpu_that_tells_nothing_is_remembered_only_until_the_app_is_closed(self):
+        os.environ["FAKE_GPU"] = "oom"
+        self.free = None
+        self.make()
+        self.make("b")
+        self.assertEqual(self.tried(), ["cpu"])
+        pc_memory._kept.clear()
+        self.make("c")
+        self.assertEqual(self.tried(), ["gpu", "cpu"])
 
     def test_stopping_does_not_start_the_cpu(self):
         os.environ["FAKE_GPU"] = "stuck"
@@ -274,6 +335,14 @@ class PythonChoiceTest(Case):
             self.assertEqual([python for _, python, _ in calls], [bundle, str(self.gpu)])
 
 
+class GpuAnswerTest(unittest.TestCase):
+    def test_the_answers_of_the_driver_are_read(self):
+        for text, free in (("1234\n", 1234), ("1000\n500\n", 1500), ("[N/A]\n", None), ("", None)):
+            with self.subTest(text), patch.object(gpu_failure.video_preflight, "_driver_tool", return_value="nvidia-smi"), \
+                    patch.object(gpu_failure.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=text)):
+                self.assertEqual(gpu_failure.free_memory(), free)
+
+
 class AdviceTest(unittest.TestCase):
     def test_a_crash_without_a_gpu_does_not_ask_for_a_new_driver(self):
         for code in (0xC0000005, -11):
@@ -297,8 +366,8 @@ class InterpolationTest(Case):
                 return real(args, folder, check, stage)
             if config["engine"] == fault[0]:
                 return fault[1](Path(folder), config)
-            if config["engine"] in ("turbo", "wan"):
-                w, h = drawn if config.get("drawn_size") else size
+            if config["engine"] in ("turbo", "wan", "rife"):
+                w, h = drawn if config.get("drawn_size") else size if config["engine"] != "rife" else config.get("output", size)
                 for i in range(config["count"]):
                     write_png(str(Path(folder) / f"{i:04d}.png"), w, h, bytes([200, 40, 40]) * (w * h))
         real = ai_movie.run_process
@@ -339,6 +408,55 @@ class InterpolationTest(Case):
         self.assertTrue(self.said(ai_movie.RIFE_STOPPED_KEPT))
         # 短編がこの知らせで場面を作り直すと、何時間もかかる作成を繰り返す
         self.assertNotIn(ai_movie.RIFE_STOPPED_KEPT, ai_movie.BLEND_NOTICES)
+
+    def scene(self, **faults):
+        """短編の 1 場面を、いまの補間の状態で作る。faults は、途中で止まる処理。"""
+        self.engines, self.progress = [], []
+        shot = story.Shot("海", seconds=1)
+        from moviemaker.pngcodec import write_png
+        real = ai_movie.run_process
+
+        def run(args, folder, check, stage, config=None):
+            if config is None:
+                return real(args, folder, check, stage)
+            self.engines.append(config["engine"])
+            if config["engine"] in faults:
+                raise faults[config["engine"]]
+            w, h = config.get("output") or config.get("size") or (0, 0)
+            for i in range(config.get("count", 0)):
+                write_png(str(Path(folder) / f"{i:04d}.png"), w, h, bytes([200, 40, 40]) * (w * h))
+        with patch.object(ai_movie, "run_process", run), patch.dict(story.CANVASES, {"横 16:9": ((128, 72), "横 1920 × 1080")}):
+            return story.visual(story.Story("海", (shot,)), shot, self.root, lambda: None, self.progress.append)
+
+    def later(self):
+        """少し前の失敗を覚えている時間が過ぎた。"""
+        ai_movie._rife_failed_at = None
+
+    def test_a_scene_is_not_drawn_again_while_the_interpolation_keeps_stopping(self):
+        broken = RuntimeError("中割りに失敗しました。")
+        made = self.scene(rife=broken)
+        self.assertTrue(story.is_blended(made))
+        for reopened in (False, True):
+            self.later()
+            if reopened:
+                pc_memory._kept.clear()
+            self.assertEqual(self.scene(rife=broken), made)
+            self.assertNotIn("turbo", self.engines, "描き直しても、同じ重ね合わせになります")
+            self.assertEqual(self.progress, [story.BLEND_KEPT])
+
+    def test_the_scene_is_drawn_again_once_the_interpolation_worked(self):
+        for how in ("別の動画", "新しい版"):
+            with self.subTest(how):
+                shutil.rmtree(self.root / "素材", ignore_errors=True)
+                self.scene(rife=RuntimeError("x"))
+                self.later()
+                if how == "別の動画":
+                    self.make(("なし", None), drawn=(128, 72))
+                    self.assertFalse(story.is_blended(self.scene()))
+                else:
+                    with patch.object(ai_movie, "__version__", "9.9.9"):
+                        self.assertFalse(story.is_blended(self.scene()))
+                self.assertIn(story.BLEND_REMAKE, self.progress)
 
     def test_the_color_fix_is_skipped_when_it_fails(self):
         self.make(("lighting", self.failing(RuntimeError("x"))), stabilize=True, density=4)
@@ -404,6 +522,8 @@ class SavingTest(Case):
         folder.mkdir()
 
         def publish(tmp, destination):
+            if Path(destination).parent != folder:
+                return os.replace(tmp, destination)
             shutil.rmtree(folder)
             raise PermissionError(errno.EACCES, "Permission denied")
         kept = self.make(folder / "海.mp4", publish=publish)
@@ -427,6 +547,150 @@ class SavingTest(Case):
             with self.subTest(exc), self.assertRaises(type(exc)):
                 self.make(self.root / "a.mp4", publish=publish)
         self.assertFalse(self.spare().exists())
+
+    def test_a_place_that_fills_up_while_writing_keeps_the_video_elsewhere(self):
+        """作りかけのファイルを消すと空きが戻るので、失敗のあとに調べても、満杯だったとは分からない。"""
+        folder = self.root / "小さい"
+        folder.mkdir()
+        for reason in (ValueError("av_interleaved_write_frame(): No space left on device"), OSError(errno.ENOSPC, "No space left on device"),
+                       "続き"):
+            with self.subTest(reason=reason):
+                full = [folder]
+
+                def write(tmp):
+                    if Path(tmp).parent in full:
+                        if reason != "続き":
+                            raise reason
+                        try:  # ffmpeg の理由を書く所も満杯だったとき（cutting.run_ffmpeg）
+                            raise OSError(errno.ENOSPC, "No space left on device")
+                        except OSError as exc:
+                            raise ValueError("空きがありません。") from exc
+                    Path(tmp).write_bytes(b"MOVIE")
+                kept = self.make(folder / "海.mp4", write, again=True)
+                self.assertEqual((kept.parent, kept.read_bytes()), (self.spare(), b"MOVIE"))
+                other = self.root / "ほかの場所"  # 1 つ目の代わりの場所も満杯なら、次へ進む
+                full.append(self.spare())
+                with patch.object(save_location, "spare_folders", return_value=[self.spare(), other]):
+                    self.assertEqual(self.make(folder / "海.mp4", write, again=True).parent, other)
+                shutil.rmtree(other)
+                self.assertEqual(list(folder.iterdir()), [])
+
+    def test_a_preview_is_not_left_in_another_place(self):
+        def write(tmp):
+            raise ValueError("No space left on device")
+        with self.assertRaises(ValueError):
+            self.make(self.root / "preview.mp4", write, again=True, elsewhere=False)
+        with self.assertRaises(ValueError):
+            self.make(self.blocked() / "preview.mp4", elsewhere=False)
+        self.assertFalse(self.spare().exists())
+
+    def test_stopping_is_kept_while_the_video_goes_to_another_place(self):
+        folder = self.root / "同期"
+        folder.mkdir()
+        out = folder / "海.mp4"
+        job = InstructionJob(Request("赤いボール", None, 1, 8, str(out)), None)
+        results, answers = [], []
+        job.outcome.connect(lambda *args: results.append(args))
+        real = save_location.atomic_output
+
+        def write(path, build, suffix, *, publish=None):
+            if Path(path).parent == folder:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            answers.append(job.stop())  # 代わりの場所へ写す直前に「中止」を押した
+            return real(path, build, suffix, publish=publish)
+        with patch.object(save_location, "atomic_output", write), patch.object(save_location, "PAUSE", 0):
+            job.run()
+        self.assertEqual((answers, results), ([True], [("", "", True)]))
+        self.assertEqual(list(self.spare().iterdir()), [])
+
+    def test_stopping_while_copying_is_kept_by_every_way_of_making(self):
+        from moviemaker import omni
+        from moviemaker.motion_plan import MotionPlan
+        art = self.root / "絵.png"
+        art.write_bytes(b"ART")
+        from hashlib import sha256
+        plan = MotionPlan(sha256(b"ART").hexdigest(), (1, 1, 1, 1), 0, False, 3)
+        canvas = next(iter(story.CANVASES))
+        movie = cutting.Movie((cutting.Clip(str(art), 1000, 1000),) * 2)
+        out = self.root / "a.mp4"
+        ways = {
+            "待機": lambda check: plan.render(art, out, check, lambda _: None),
+            "原画": lambda check: story.correct_motion([], 1, canvas, out, False, check, lambda _: None),
+            "Wan": lambda check: story.wan_idle_take(art, "歩く", 1, 1, (512, 768), out, check, lambda _: None),
+            "Google": lambda check: omni.render(b"\x89PNG\r\n\x1a\n", "歩く", 3, "9:16", out, check, lambda _: None),
+            "続き": lambda check: cutting.continue_movie(movie, 0, out, False, "歩く", 1, "vace_cpu", lambda _: None, lambda: bool(self.stopped)),
+        }
+        real = shutil.copyfile
+        for name, way in ways.items():
+            self.stopped = []
+
+            def copy(source, target):
+                self.stopped.append(1)  # 写している間に「中止」を押した
+                return real(source, target)
+
+            def check():
+                if self.stopped:
+                    raise InterruptedError("中止")
+
+            def generate(req, tmp, *args, **options):
+                Path(tmp).write_bytes(b"MOVIE")
+
+            def cut(args, cancelled):
+                for i in range(1, 6):
+                    Path(args[-1] % i).write_bytes(b"x")
+            with self.subTest(name), patch.object(save_location.shutil, "copyfile", copy), patch.object(story, "generate", generate), \
+                    patch.object(ai_movie, "generate", generate), patch.object(story, "require_decodable_video"), \
+                    patch.object(cutting, "require_decodable_video"), patch.object(omni, "require_decodable_video"), \
+                    patch.object(cutting, "run_ffmpeg", cut), patch.object(cutting, "reading", return_value=([], "null", 0)), \
+                    patch.object(cutting, "source_color", return_value=""), \
+                    patch.object(omni, "output_video", return_value=b"MOVIE"), patch.object(omni.json, "load"), \
+                    patch.object(omni.urllib.request, "build_opener"), patch.dict(os.environ, GEMINI_API_KEY="x"):
+                with self.assertRaises(InterruptedError):
+                    way(check)
+                self.assertTrue(self.stopped)
+                self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["絵.png"])
+
+    def test_an_idle_asked_from_any_window_is_kept_elsewhere(self):
+        """動作設定は動画より先に書くので、短編の画面と制作チャットから頼んでも、設定の所で止まらない。"""
+        from hashlib import sha256
+        from moviemaker.motion_plan import MotionPlan
+        art = self.root / "絵.png"
+        art.write_bytes(b"ART")
+        plan = MotionPlan(sha256(b"ART").hexdigest(), (1, 1, 1, 1), 0, False, 3)
+        self.spare().mkdir(parents=True)
+        (self.spare() / "idle.motion.json").write_text("前の動画の設定")
+        with patch.object(story, "generate", lambda req, tmp, *args, **options: Path(tmp).write_bytes(b"MOVIE")), \
+                patch.object(story, "require_decodable_video"):
+            kept = Path(plan.render(art, str(self.blocked() / "idle.mp4"), lambda: None, lambda _: None))
+        self.assertEqual((kept.parent, kept.read_bytes()), (self.spare(), b"MOVIE"))
+        self.assertEqual(MotionPlan.load(kept.with_suffix(".motion.json"), plan.source_sha256), plan)
+
+    def test_the_windows_tell_why_the_video_is_elsewhere(self):
+        from PySide6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        from moviemaker.story_view import StoryView
+        from moviemaker.studio import MotionJob, Studio
+        from PySide6.QtCore import QSettings
+        asked, kept = self.root / "外付け" / "a.mp4", self.root / "a.mp4"
+        self.assertIn("書き込めないため", StoryView.saved_at(kept, asked))
+        self.assertIn(str(kept), StoryView.saved_at(kept, asked))
+        self.assertEqual(StoryView.saved_at(kept, kept), f"候補の保存先  {kept}")
+
+        InstructionJob(Request("赤いボール", None, 1, 8, str(kept)), None).run()
+        clip = cutting.probe(kept)
+        window = Studio(QSettings(str(self.root / "s.ini"), QSettings.Format.IniFormat), None)
+        self.addCleanup(window.deleteLater)
+        window.add_paths([str(kept)])
+        for warning in ("", "動画が白く飛んでいます。"):
+            job = MotionJob(window.movie, str(asked), False, window)
+            job.options, job.loop = (0, False, "歩く", 1, "vace_cpu", False), False
+            with patch("moviemaker.studio.continue_movie", return_value=clip), \
+                    patch("moviemaker.media_check.clipping_warning", return_value=warning):
+                job.run()
+            window.insert_motion(job)
+            self.assertIn("書き込めないため", window.status.text())
+            self.assertIn(str(kept), window.status.text())
+            self.assertIn(warning or "新しい動画を挿入しました", window.status.text())
 
     def test_a_failure_of_the_making_itself_is_not_called_a_save_problem(self):
         def broken(tmp):
@@ -527,6 +791,47 @@ class WorkFolderTest(Case):
         with patch.object(tempfile, "tempdir", str(usual)), patch.object(
                 save_location.shutil, "disk_usage", lambda path: SimpleNamespace(free=9_000_000 if Path(path) == usual else 8_000_000)):
             self.assertEqual(save_location.ready_work_folder(self.root / "a.mp4"), str(usual))
+
+    def test_every_way_of_making_checks_the_work_folder_first(self):
+        """一時ファイルを作る所は、どれも、TEMP に書けるかを先に試す。足した所が試し忘れたら、ここで落ちる。"""
+        allowed = {
+            "save_location.work_folder", "desktop.main", "desktop._desktop_smoke",  # インストール後の検査
+            "cutting.run_ffmpeg",  # 呼び出し元の書き出しと作成が、先に試している
+            "pipeline.make_animation", "pipeline.make_from_keyframes",  # 画面からは save_video の中で動く
+        }
+        found = set()
+        for path in sorted(Path(save_location.__file__).parent.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf8"))
+            for function in ast.walk(tree):
+                if not isinstance(function, ast.FunctionDef):
+                    continue
+                calls = [node for node in ast.walk(function) if isinstance(node, ast.Call)]
+                ready = min((node.lineno for node in calls if getattr(node.func, "id", "") == "ready_work_folder"), default=10**9)
+                for node in calls:
+                    if (getattr(node.func, "attr", "") in ("TemporaryDirectory", "mkdtemp", "TemporaryFile", "NamedTemporaryFile", "mkstemp")
+                            and not any(word.arg == "dir" for word in node.keywords) and node.lineno < ready):
+                        found.add(f"{path.stem}.{function.name}")
+        self.assertEqual(found - allowed, set())
+
+    def test_an_idle_and_a_story_are_made_with_a_broken_temp(self):
+        from hashlib import sha256
+        from moviemaker.motion_plan import MotionPlan
+        art = self.root / "絵.png"
+        art.write_bytes(b"ART")
+        plan = MotionPlan(sha256(b"ART").hexdigest(), (1, 1, 1, 1), 0, False, 3)
+        broken = str(self.blocked())
+        with patch.object(tempfile, "tempdir", broken), patch.object(story, "require_decodable_video"), \
+                patch.object(story, "generate", lambda req, tmp, *args, **options: Path(tmp).write_bytes(b"MOVIE")):
+            self.assertTrue(Path(plan.render(art, self.root / "a.mp4", lambda: None, lambda _: None)).is_file())
+        folders = []
+        with patch.object(story, "run_process", lambda args, folder, *rest: folders.append(Path(folder).is_dir())):
+            with patch.object(tempfile, "tempdir", broken):
+                story.worker(dict(task="audio"), lambda: None, lambda _: None)
+        self.assertEqual(folders, [True])
+        InstructionJob(Request("赤いボール", None, 1, 8, str(self.root / "b.mp4")), None).run()
+        clip = cutting.probe(self.root / "b.mp4")
+        with patch.object(tempfile, "tempdir", broken):
+            self.assertIn(cutting.same_motion(cutting.Movie((clip, clip)), 0, lambda _: None, lambda: False), (True, False))
 
     def test_a_video_is_made_with_a_broken_temp(self):
         out = self.root / "a.mp4"

@@ -25,9 +25,10 @@ from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
 from .reference_picture import load as load_reference
+from .save_location import moved_note, work_folder
 from .video_model_store import format_size
 from .ai_movie import BLEND_NOTICES
-from .story import (BLEND_REUSED, CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
+from .story import (BLEND_KEPT, BLEND_REUSED, CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
                     duration,
                     finished_movie, is_blended, joined_revision, key, picture_file, produce, scene_limit, shared_design, silent_scenes, visual_path,
                     voice_path, write_plan)
@@ -852,10 +853,16 @@ class StoryView(QDialog):
             action += f"・風 {plan.breeze}%"
         self.again = IDLE_AGAIN if self.only_idle else ""
         self.run(lambda job: plan.render(reference,output,job.check,job.message.emit),
-                 lambda path: self.review_idle(path,action,length,src))
+                 lambda path: self.review_idle(path,action,length,src,asked=output))
 
-    def review_idle(self,path,action,length,reference):
-        self.status.setText(f"候補の保存先  {path}")
+    @staticmethod
+    def saved_at(path, asked):
+        """候補の保存先の文。asked は頼まれた場所。別の場所に保存したときは、その理由も伝える。"""
+        return asked and moved_note(asked, path) or f"候補の保存先  {path}"
+
+    def review_idle(self,path,action,length,reference,asked=None):
+        """asked は、頼まれた保存先。"""
+        self.status.setText(self.saved_at(path,asked))
         preview = Playback(str(path),self,temporary=False,reference=reference)
         result = preview.review(can_add=len(self.sources)<30)
         preview.deleteLater()
@@ -863,7 +870,7 @@ class StoryView(QDialog):
         self.made_idle = self.last_idle, self.reference
         if hasattr(self.parent(),"conversation"):
             self.parent().conversation.post("待機候補  "+Path(path).name+"  "+action+(
-                f"\n保存先: {path}" if self.only_idle else ""))
+                "\n"+note if (note := asked and moved_note(asked,path)) else f"\n保存先: {path}" if self.only_idle else ""))
         if result == 0:
             self.leave_idle()
         elif result == 3:
@@ -877,12 +884,12 @@ class StoryView(QDialog):
             if self.only_idle:
                 self.show_story()
 
-    def review_take(self,path,action,length,reference=None):
+    def review_take(self,path,action,length,reference=None,asked=None):
         if reference is None:
             self.play_video(path)
         else:
             Playback(str(path),self,temporary=False,reference=reference).exec()
-        self.status.setText(f"候補の保存先  {path}")
+        self.status.setText(self.saved_at(path,asked))
         shots = self.snapshot().shots
         if len(shots) < 30 and QMessageBox.question(
                 self, "試写", "最後に新しい場面として追加しますか？",
@@ -958,7 +965,7 @@ class StoryView(QDialog):
         action = prompt.toPlainText()
         length, ratio = duration.value(), aspect.currentText()
         self.run(lambda job: render(png,action,length,ratio,output,job.check,job.message.emit),
-                 lambda path: self.review_take(path,action,length))
+                 lambda path: self.review_take(path,action,length,asked=output))
 
     def model_drawings(self):
         from .story import generate_drawings
@@ -1034,7 +1041,6 @@ class StoryView(QDialog):
             start()
 
     def sheet_keys(self, path, index, seconds, prompt=None):
-        import tempfile
         from .sheet import split_sheet
         dialog = QDialog(self)
         dialog.setWindowTitle("原画シートを分割")
@@ -1059,7 +1065,11 @@ class StoryView(QDialog):
         form.addWidget(ok)
         if not dialog.exec():
             return
-        temp = tempfile.TemporaryDirectory(prefix="moviemaker-sheet-")
+        try:
+            temp = work_folder("moviemaker-sheet-")
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
         try:
             paths = split_sheet(path,controls[0].value(),controls[1].value(),
                                 Path(temp.name)/"keys",align.isChecked())
@@ -1178,10 +1188,10 @@ class StoryView(QDialog):
         first_key = QPixmap(paths[0])
         def finish(path):
             if timing:
-                self.review_take(path,prompt or "待機モーション",seconds,first_key)
+                self.review_take(path,prompt or "待機モーション",seconds,first_key,asked=output)
                 return
             if i < 0:
-                self.review_take(path,prompt or "原画から生成",seconds,first_key)
+                self.review_take(path,prompt or "原画から生成",seconds,first_key,asked=output)
                 return
             self.play_video(path)
             if QMessageBox.question(self,"候補を確認","この場面に採用しますか？ 元の映像ファイルも残ります。",
@@ -1192,9 +1202,9 @@ class StoryView(QDialog):
                     self.table.item(i,1).setText(prompt)
                     self.table.blockSignals(False)
                 self.sources[i] = (str(path),0)
-                self.refresh_boards()
+                self.refresh_boards(moved_note(output,path) or "絵コンテを読み込みました。")
             else:
-                self.status.setText(f"編集は変更していません。候補の保存先  {path}")
+                self.status.setText(f"編集は変更していません。{self.saved_at(path,output)}")
         def render_keys(job):
             try:
                 if timing:
@@ -1281,7 +1291,7 @@ class StoryView(QDialog):
         seed,dimensions = self.seed.value(),sizes[size.currentIndex()]
         self.run(lambda job:wan_idle_take(ref,action,seconds,seed,dimensions,output,
                                           job.check,job.message.emit),
-                 lambda path:self.review_take(path,action,seconds,pix))
+                 lambda path:self.review_take(path,action,seconds,pix,asked=output))
 
     def single_take(self):
         text = self.brief.toPlainText().strip()
@@ -2040,8 +2050,9 @@ class StoryView(QDialog):
             silent = "、".join(map(str, silent_scenes(story, folder)))
             note = f"場面 {silent} の台詞は読み上げられないため、無音です。" if silent else ""
             link = escape(QUrl.fromLocalFile(str(path.parent)).toString(QUrl.ComponentFormattingOption.FullyEncoded))
-            told = f"書き出しました。{note}「完成版を再生」で、顔・衣装・動作をご確認ください。  "
-            self.done_text = f'{told}<a href="{link}" style="color:#62e4c4">保存先を開く</a>  {escape(str(path))}'
+            moved = moved_note(folder/path.name, path).partition("\n")[0]  # 場所は、この文の終わりに出る
+            told = f"書き出しました。{moved}{note}「完成版を再生」で、顔・衣装・動作をご確認ください。  "
+            self.done_text = f'{escape(told)}<a href="{link}" style="color:#62e4c4">保存先を開く</a>  {escape(str(path))}'
             self.status.show_linked(self.done_text, f"{told}{path}")
         self.again = (f"前の映像は、そのまま使えます。「{REMAKE_SCENE}」で、もう一度作れます。" if remade
                       else f"「{MAKE_SCENE}」で、もう一度作れます。" if single
@@ -2098,7 +2109,7 @@ class StoryView(QDialog):
         """作成中の知らせを出す。細かい進み具合の間も、何場面目かが分かるようにする。"""
         if self.job and self.job.isInterruptionRequested():
             return
-        if text == BLEND_REUSED or text.endswith(BLEND_NOTICES):
+        if text in (BLEND_KEPT, BLEND_REUSED) or text.endswith(BLEND_NOTICES):
             # 補間を使えないので、重ね合わせの映像は作り直さない。時間の目安から外す
             self.pending = {i: seconds for i, seconds in self.pending.items() if i not in self.blended}
         if found := re.fullmatch(r"場面 (\d+) / \d+", text):

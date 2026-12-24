@@ -3,7 +3,6 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import re
-import tempfile
 
 from PySide6.QtGui import QGuiApplication, QColor
 from PySide6.QtCore import QEvent, QEventLoop, Qt, QThread, QUrl, Signal, QSize
@@ -21,7 +20,7 @@ from .getting_started import call_attention
 from .gpu_setup import awake_while
 from .playback import Playback, SeekBar, takes_space
 from .save_location import (existing_folder, moved_note, picking_folder, project_name, remember_picked, remember_video,
-                            save_error_message, save_suggestion, selected_mp4)
+                            save_error_message, save_suggestion, selected_mp4, work_folder)
 
 
 # 立ち絵の待機で、前の動画があり資料絵が無いときに、編集画面の「制作チャット」に「生成: 」の文が届いたときの案内。
@@ -155,6 +154,7 @@ class MotionJob(Encode):
             self.result = continue_movie(source, row, self.path, bridge, prompt, seconds,
                                          engine, self.stage.emit, self.isInterruptionRequested, auto)
             if self.result is not None:
+                self.moved = moved_note(self.path, self.result.path)
                 from .media_check import clipping_warning
                 self.warning = clipping_warning(self.result.path)
         except Exception as exc:
@@ -1148,7 +1148,11 @@ class Studio(QDialog):
             return
         self.player.pause()
         if preview:
-            self.temp = tempfile.TemporaryDirectory(prefix="movie-preview-", ignore_cleanup_errors=True)
+            try:
+                self.temp = work_folder("movie-preview-")
+            except ValueError as exc:
+                self.status.setText(str(exc))
+                return
             path = str(Path(self.temp.name) / "preview.mp4")
         else:
             path, _ = QFileDialog.getSaveFileName(self, "動画を書き出す", save_suggestion(self.settings), "MP4 (*.mp4)",
@@ -1338,10 +1342,9 @@ class Studio(QDialog):
             if bridge and not getattr(job, "loop", False):
                 clips[row+1] = replace(clips[row+1],join="カット")
             clips.insert(row+1,job.result)
-            self.status.setText("新しい動画を挿入しました。左が元の区間、右が生成した区間です。")
+            told = getattr(job, "warning", "") or "新しい動画を挿入しました。左が元の区間、右が生成した区間です。"
+            self.status.setText("\n".join(filter(None, (getattr(job, "moved", ""), told))))
         self.commit(replace(self.movie,clips=tuple(clips)),row+1)
-        if getattr(job, "warning", ""):
-            self.status.setText(job.warning)
 
     def finished_export(self):
         job, self.job = self.job, None

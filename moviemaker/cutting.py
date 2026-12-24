@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video, source_color
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
-from .save_location import NO_SPACE, full_folder_message, missing_folder, ready_work_folder, save_video, saving, usable_path
+from .save_location import NO_SPACE, full_folder_message, missing_folder, ready_work_folder, save_video, saving, usable_path, work_folder
 
 EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
            "セピア": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
@@ -364,7 +364,7 @@ def same_motion(movie, row, progress, cancelled):
     if limit < 3 or a.still or b.still:
         return False
     progress("前後の動画に重複する動作があるか確認中")
-    with tempfile.TemporaryDirectory(prefix="motion-") as tmp:
+    with work_folder("motion-") as tmp:
         def sample(clip, tail):
             first = (clip.end/1000-limit*clip.speed/movie.fps) if tail else clip.start/1000
             clip = before_joint(clip)
@@ -427,7 +427,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             generate(req,dest,check,lambda a,b:progress(f"{a}  {b}"),context=context)
             require_decodable_video(dest)
             check()
-        path = save_video(path,write,publish=publish_new_file)
+        path = save_video(path,write,publish=publish_new_file,check=check)
     return replace(probe(path),origin="つなぎ" if bridge else "続き",direction=prompt)
 
 
@@ -815,11 +815,13 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             args += ["-stream_loop", "-1", "-i", str(Path(movie.music).resolve(strict=True)),
                      "-filter_complex", f"[1:a]volume={movie.level/100}{both_sides(movie.music)}[bg];[0:a][bg]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mix]",
                      "-map", "0:v", "-map", "[mix]"]
+        def check():
+            if cancelled():
+                raise InterruptedError("書き出しを中止しました。")
         def write(tmp):
             run_ffmpeg(args + ["-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", tmp], cancelled)
             require_decodable_video(tmp)
-            if cancelled():
-                raise InterruptedError("書き出しを中止しました。")
-        # プレビューの保存先は作業用のフォルダーなので、「別の場所を選ぶ」とは案内しない
+            check()
+        # プレビューの保存先は作業用のフォルダーなので、「別の場所を選ぶ」とは案内しない。見終わったら消すので、別の場所にも残さない
         with saving() if preview else saving(destination):
-            return save_video(destination, write, publish=publish_new_file, again=True)
+            return save_video(destination, write, publish=publish_new_file, again=True, check=check, elsewhere=not preview)
