@@ -27,6 +27,7 @@
 ;
 ; 更新: 前の部品を控え ({app}\.mm-old) へ移してから置く。途中で止まったら、控えから前の版へ
 ; 戻す。先に消すと、空きの不足や中止のときに、前の版も新しい版も起動できなくなる。
+; 両方を置く空きが無く、前の版を消せば足りるときだけ、先に消す。別の場所の前の版は、許可を得てから先に片付ける。
 ; 新しい版が起動できないときも、同じ道で前の版へ戻す。アンインストールの登録とアイコンは、
 ; 起動を確かめたあとに書き換わるので、前の版のまま残る。
 ;
@@ -72,20 +73,53 @@
 ; 前の版が残ったときの、新しい版のアイコンの名前
 #define MyOtherName "MovieMaker (新しい版)"
 #define SetupIcon "MovieMaker GPU Setup"
-; 入れる物のおおよその大きさ (MB)。これより空きが少ないときだけ、入れる場所を聞く
-#define NeedMB 500
+
+; 入れる物の大きさ (MB) を、ここで数える。前の版を先に片付けるかと、入れられるかを、これと空きとで決めるので、
+; 決め打ちの数にしない。多すぎると、入れられる PC を断り、少なすぎると、置く途中で止まる。
+; 1 つずつ、ディスクの区切り (4 KB) の分を足す。[Code] の FolderSize も同じ数え方をする
+#dim Folders[1]
+#define Folders[0] AddBackslash(SourcePath) + "..\dist\MovieMaker"
+#define Count 1
 #ifdef AiPython
   #if !FileExists(AddBackslash(AiPython) + "bundle.json")
     #error AiPython does not point at a finished bundle (bundle.json is missing).
   #endif
-  #define NeedMB NeedMB + 1500
+  #define Count Count + 1
+  #redim Folders[Count]
+  #expr Folders[Count - 1] = AiPython
 #endif
 #ifdef Models
   #if !FileExists(AddBackslash(Models) + "sd-turbo\model_index.json")
     #error Models does not point at a finished set (sd-turbo\model_index.json is missing).
   #endif
-  #define NeedMB NeedMB + 2000
+  #define Count Count + 1
+  #redim Folders[Count]
+  #expr Folders[Count - 1] = Models
 #endif
+#define Bytes 0
+#define At 0
+#define Item ""
+#define Handle 0
+#define More 0
+#sub WeighItem
+  #expr Item = FindGetFileName(Handle)
+  #if Item != "." && Item != ".."
+    #expr Item = Folders[At] + "\" + Item
+    #if DirExists(Item)
+      #expr Count = Count + 1
+      #redim public Folders[Count]
+      #expr Folders[Count - 1] = Item
+    #else
+      #expr Bytes = Bytes + FileSize(Item) + 4096
+    #endif
+  #endif
+#endsub
+#sub WeighFolder
+  #for {Handle = More = FindFirst(Folders[At] + "\*", faAnyFile); More; More = FindNext(Handle)} WeighItem
+#endsub
+#for {At = 0; At < Count; At++} WeighFolder
+; 20 は、アンインストーラーと記録の分
+#define NeedMB Bytes / 1048576 + 20
 
 [Setup]
 AppId={{#MyAppId}
@@ -183,6 +217,38 @@ const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppId}_is1';
   Parts = 8;
   Marker = '\_internal\moviemaker\generate_ai.py';
+  { 起動の確認を待つ秒数。アプリの側の打ち切り (moviemaker/startup.py の CHECK_LIMIT) より長くする }
+  CheckLimit = 150;
+
+{ Exec には、待つ時間の上限が無い。Setup は 32 ビットなので、ハンドルとポインターは LongWord で受ける }
+type
+  TStartup = record
+    Size, Reserved, Desktop, Title, X, Y, Width, Height, Columns, Rows, Fill, Flags: LongWord;
+    Show, Extra: Word;
+    ExtraData, Input, Output, Error: LongWord;
+  end;
+  TStarted = record
+    Process, Thread, ProcessId, ThreadId: LongWord;
+  end;
+  TMessage = record
+    Window, Kind, First, Second, Time, X, Y: LongWord;
+  end;
+
+function CreateProcess(Name: LongWord; Command: String; ProcessRights, ThreadRights: LongWord; Inherit: BOOL; Flags, Environment: LongWord;
+  Folder: String; var Startup: TStartup; var Started: TStarted): BOOL;
+  external 'CreateProcessW@kernel32.dll stdcall';
+function WaitForSingleObject(Handle, Milliseconds: LongWord): LongWord;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function TerminateProcess(Handle, Code: LongWord): BOOL;
+  external 'TerminateProcess@kernel32.dll stdcall';
+function GetExitCodeProcess(Handle: LongWord; var Code: Integer): BOOL;
+  external 'GetExitCodeProcess@kernel32.dll stdcall';
+function CloseHandle(Handle: LongWord): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+function PeekMessage(var Message: TMessage; Window, First, Last, Remove: LongWord): BOOL;
+  external 'PeekMessageW@user32.dll stdcall';
+function DispatchMessage(var Message: TMessage): LongWord;
+  external 'DispatchMessageW@user32.dll stdcall';
 
 var
   Place: String;          { 入れる先。app の定数は、失敗して終わる所では使えないことがある }
@@ -190,6 +256,7 @@ var
   Aside: Boolean;         { 前の部品を控えへ移してあり、まだ新しい版を置き終えていない }
   DesktopIcon: Boolean;
   Problem: String;        { 新しい版が起動できない理由。起動できれば空 }
+  TimedOut: Boolean;      { 最後の起動の確認が、時間内に終わらなかった。遅いだけの PC もあるので、起動できないとは決めない }
 
 function InstalledAt(Param: String): String;
 begin
@@ -268,15 +335,6 @@ begin
 #endif
 end;
 
-function InTheWayMessage(Folder: String): String;
-begin
-  Result := InTheWay(Folder);
-  if Result <> '' then
-    Result := 'この場所には、MovieMaker の物ではない「' + Result + '」があるため、入れられません。' + #13#10 +
-      Folder + #13#10#13#10 +
-      '中の物を守るため、何も変えていません。空のフォルダーなど、別の場所を選んでください。';
-end;
-
 { 静かな導入では、答える人がいないので、窓を出さずに Default を答えにする }
 function Ask(Text: String; Kind: TMsgBoxType; Buttons, Default: Integer): Integer;
 begin
@@ -323,6 +381,86 @@ begin
     Result := -1;
 end;
 
+function FolderSize(Path: String): Int64;
+var
+  Found: TFindRec;
+begin
+  Result := 0;
+  if FindFirst(Path + '\*', Found) then
+    try
+      repeat
+        if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+          Result := Result + Int64(Found.SizeLow) + 4096
+        else if (Found.Name <> '.') and (Found.Name <> '..') then
+          Result := Result + FolderSize(Path + '\' + Found.Name);
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+end;
+
+{ Folder にある、このアプリの部品の大きさ。同じ場所にある利用者の物（モデルなど）は数えない。
+  途中で止まった更新の跡も数える。控えがある間は、置きかけの部品に印が無いことがある }
+function PartsMB(Folder: String): Int64;
+var
+  I, Size: Integer;
+begin
+  Result := FolderSize(Folder + '\{#OldName}') + FolderSize(Folder + '\{#DoneName}');
+  for I := 0 to Parts - 1 do
+    if Owned(Folder, I) or DirExists(Folder + '\{#OldName}') then
+      if DirExists(Folder + '\' + PartName(I)) then
+        Result := Result + FolderSize(Folder + '\' + PartName(I))
+      else if FileSize(Folder + '\' + PartName(I), Size) then
+        Result := Result + Size + 4096;
+  Result := Result div 1048576;
+end;
+
+{ 別の場所にある前の版を片付けると、Folder のドライブに空く大きさ }
+function FormerMB(Folder: String): Int64;
+var
+  Former: String;
+begin
+  Result := 0;
+  Former := FormerUninstaller;
+  if (Former <> '') and (CompareText(ExtractFileDrive(Former), ExtractFileDrive(Folder)) = 0) then
+    Result := PartsMB(ExtractFileDir(Former));
+end;
+
+{ Folder のドライブに、あと Spare MB 空いても、新しい版を置けないか。空きが分からなければ、置けるとみなす }
+function Short(Folder: String; Spare: Int64): Boolean;
+var
+  Free: Int64;
+begin
+  Free := FreeMB(Folder);
+  Result := (Free >= 0) and (Free + Spare < {#NeedMB});
+end;
+
+function RoomText(Folder: String): String;
+begin
+  Result := '入れる場所: ' + Folder + #13#10 +
+    Format('要る空き: 約 %d MB、今の空き: 約 %d MB', [{#NeedMB}, FreeMB(Folder)]);
+end;
+
+function NoRoomMessage(Folder: String): String;
+begin
+  Result := '空きが足りないため、入れられません。' + #13#10#13#10 + RoomText(Folder) + #13#10#13#10 +
+    '不要なファイルを消してから、このインストーラーをもう一度開いてください。別のドライブに入れることもできます。';
+  if FormerUninstaller <> '' then
+    Result := Result + #13#10 + '前の版は、そのまま使えます。Windows の「設定」の「アプリ」で前の版の MovieMaker を消しても、空きができます。';
+end;
+
+{ Folder に入れられない理由。入れられれば空。前の版を片付ければ足りるときは、断らない }
+function Blocked(Folder: String): String;
+begin
+  Result := InTheWay(Folder);
+  if Result <> '' then
+    Result := 'この場所には、MovieMaker の物ではない「' + Result + '」があるため、入れられません。' + #13#10 +
+      Folder + #13#10#13#10 +
+      '中の物を守るため、何も変えていません。空のフォルダーなど、別の場所を選んでください。'
+  else if Short(Folder, 0) and Short(Folder, PartsMB(Folder) + FormerMB(Folder)) then
+    Result := NoRoomMessage(Folder);
+end;
+
 function ShouldSkipPage(PageID: Integer): Boolean;
 var
   Former: String;
@@ -331,7 +469,7 @@ begin
   if PageID = wpSelectDir then begin
     Former := FormerUninstaller;
     { 前の版を別のドライブに入れていた利用者には、黙って C ドライブに入れずに、場所を聞く }
-    Result := (FreeMB(WizardDirValue) >= {#NeedMB}) and (InTheWay(WizardDirValue) = '') and
+    Result := (Blocked(WizardDirValue) = '') and
       ((Former = '') or (CompareText(ExtractFileDrive(Former), ExtractFileDrive(WizardDirValue)) = 0));
   end;
 end;
@@ -342,26 +480,36 @@ var
 begin
   Result := True;
   if (CurPageID = wpSelectDir) and not WizardSilent then begin
-    Text := InTheWayMessage(WizardDirValue);
+    Text := Blocked(WizardDirValue);
     Result := Text = '';
     if not Result then
       MsgBox(Text, mbError, MB_OK);
   end;
 end;
 
-{ 空でない文を返すと、何も変えずに終わる。場所を聞く画面が出ない静かな導入でも、ここは通る }
+{ 空でない文を返すと、何も変えずに終わる。場所を聞く画面が出ない静かな導入でも、ここは通る。
+  静かな導入で文を返すと、/SUPPRESSMSGBOXES が無いときに、Setup が窓を出して待つので、記録に書いて終える }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  Result := InTheWayMessage(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+  Result := Blocked(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+  if (Result <> '') and WizardSilent then begin
+    Log(Result);
+    Abort;
+  end;
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+var
+  Order: String;
 begin
   Result := MemoDirInfo + NewLine + NewLine +
     '作った動画、設定、取得したモデルは、そのまま残ります。';
+  Order := '新しい版を入れたあとに片付けます。';
+  if Short(WizardDirValue, 0) and Short(WizardDirValue, PartsMB(WizardDirValue)) then
+    Order := '空きが足りないため、先に片付けます。';
   if FormerUninstaller <> '' then
     Result := Result + NewLine + NewLine +
-      '前の版が別の場所に入っています。新しい版を入れたあとに片付けます。' + NewLine +
+      '前の版が別の場所に入っています。' + Order + NewLine +
       '途中で、変更を許可するかを Windows が聞くので、「はい」を押してください。';
   if OwnCopyLeft then
     Result := Result + NewLine + NewLine +
@@ -380,13 +528,15 @@ begin
   end;
 end;
 
-{ プログラムを入れる場所。読めなければ、Windows の決まった場所にする }
+{ プログラムを入れる場所。読めないか書けなければ、Windows の決まった場所にする }
 function ProgramsPlace(Param: String): String;
 begin
   try
     Result := ExpandConstant('{autopf}');
+    if not (ForceDirectories(Result) and SaveStringToFile(Result + '\{#OldName}', '', False) and DeleteFile(Result + '\{#OldName}')) then
+      RaiseException('It cannot be written.');
   except
-    Log('Could not find {autopf}: ' + GetExceptionMessage);
+    Log('Could not use {autopf}: ' + GetExceptionMessage);
     Result := GetEnv('USERPROFILE') + '\AppData\Local\Programs';
   end;
 end;
@@ -476,7 +626,12 @@ begin
   if not Result then
     Exit;
   if DirExists(Old + 'models') then
-    CreateDir(Place + '\models');
+    CreateDir(Place + '\models')
+  { 前の版にモデルが無かった。新しい版の印が残ると、あとで利用者が置いたモデルを、自分の物と取り違える }
+  else if Whole then begin
+    DeleteFile(Place + '\models\installed.ini');
+    RemoveDir(Place + '\models');
+  end;
   for I := 0 to Parts - 1 do
     if Exists(Old + PartName(I)) then
       Result := RenameFile(Old + PartName(I), Place + '\' + PartName(I)) and Result;
@@ -500,56 +655,52 @@ begin
   Log('Could not restore the former version. It stays in {#OldName}.');
 end;
 
-function FolderSize(Path: String): Int64;
+{ 管理者の許可で入れた前の版を片付ける。利用者の物（動画、設定、モデル）は、前の版のアンインストーラーも消さない }
+function UninstallFormer: Boolean;
 var
-  Found: TFindRec;
+  Former: String;
+  Code, Wait: Integer;
 begin
-  Result := 0;
-  if FindFirst(Path + '\*', Found) then
-    try
-      repeat
-        if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
-          Result := Result + Int64(Found.SizeLow)
-        else if (Found.Name <> '.') and (Found.Name <> '..') then
-          Result := Result + FolderSize(Path + '\' + Found.Name);
-      until not FindNext(Found);
-    finally
-      FindClose(Found);
+  Former := FormerUninstaller;
+  WizardForm.StatusLabel.Caption := '前の版を片付けています...';
+  if ShellExec('runas', Former, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+    { アンインストーラーは、写しを動かして先に終わる。登録を消してから、ファイルを消し、最後に自分を消す }
+    for Wait := 1 to 240 do begin
+      if not FileExists(Former) or ((Wait > 30) and (FormerUninstaller <> '')) then
+        Break;
+      Sleep(500);
     end;
-end;
-
-{ 前の版の部品の大きさ。同じ場所にある利用者の物（モデルなど）は数えない }
-function PartsMB: Int64;
-var
-  I, Size: Integer;
-begin
-  Result := 0;
-  for I := 0 to Parts - 1 do
-    if Owned(Place, I) then
-      if DirExists(Place + '\' + PartName(I)) then
-        Result := Result + FolderSize(Place + '\' + PartName(I))
-      else if FileSize(Place + '\' + PartName(I), Size) then
-        Result := Result + Size;
-  Result := Result div 1048576;
+  Result := FormerUninstaller = '';
+  if Result then
+    Log('Removed the former version.')
+  else
+    Log(Format('The former version is still there (%d).', [Code]));
 end;
 
 { 前の版の部品を控えへ移す。名前を付け替えるだけなので、すぐに終わる }
 procedure MoveFormer;
 var
   I, Turn: Integer;
-  Free: Int64;
 begin
   Place := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
   Remove(Place + '\{#DoneName}');
   { 前の更新が、電源が切れるなどで途中で止まっていれば、置きかけの物を捨てて、前の版に戻してから始める }
   if DirExists(Place + '\{#OldName}') then
     RestoreFormer;
+  { 前の版と新しい版の両方を置く空きが無いときは、前の版を先に片付ける。控えのために更新できなくなるのを避ける。
+    別の場所の前の版は、許可を得てから片付ける。片付けられなければ、何も置かずに終わる }
+  if Short(Place, 0) and Short(Place, PartsMB(Place)) then
+    if (FormerUninstaller = '') or (Ask('空きが足りないため、前の版を残したままでは、新しい版を入れられません。' + #13#10 +
+      '先に前の版を片付けてから、新しい版を入れますか。' + #13#10#13#10 + RoomText(Place) + #13#10#13#10 +
+      '「はい」を押すと、変更を許可するかを Windows が聞くので、「はい」を押してください。途中で止まったときは、このインストーラーをもう一度開いてください。' + #13#10 +
+      '「いいえ」を押すと、前の版のまま終わります。作った動画、設定、取得したモデルは、どちらでも消えません。',
+      mbConfirmation, MB_YESNO, IDYES) <> IDYES) or not UninstallFormer or Short(Place, PartsMB(Place)) then begin
+      Ask(NoRoomMessage(Place), mbError, MB_OK, IDOK);
+      Abort;
+    end;
   if not HasParts(Place) then
     Exit;
-  { 前の版と新しい版の両方を置く空きが無く、前の版を消せば足りるときだけ、控えを取らずに先に消す。
-    控えのために更新できなくなるのを避ける。消しても足りないときは、控えを取り、失敗したら前の版へ戻す }
-  Free := FreeMB(Place);
-  if (Free >= 0) and (Free < {#NeedMB}) and (Free + PartsMB >= {#NeedMB}) then begin
+  if Short(Place, 0) then begin
     Log('Not enough free space to keep the former version.');
     for I := 0 to Parts - 1 do
       if Owned(Place, I) then
@@ -583,19 +734,62 @@ begin
   end;
 end;
 
-{ Folder の版が起動できない理由。起動できれば空。アプリが、部品を全部読み込めるかを確かめて、理由をファイルに書く。
-  返事が無いままの PC で導入が終わらなくならないように、アプリの側が時間を切る (moviemaker/startup.py) }
+{ Folder の版に、部品を全部読み込めるかを聞く。答えは終了コードで、起動できない理由はファイルで受ける。
+  時間を過ぎたら終わらせ、アプリが自分で打ち切ったときと同じ 3 にする。部品を止められたアプリは、Python が動き始める前に
+  窓を出して待つことがあり、アプリの側の打ち切りは効かない }
+function RunCheck(Folder, Answer: String; var Code: Integer): Boolean;
+var
+  Startup: TStartup;
+  Started: TStarted;
+  Message: TMessage;
+  Turn: Integer;
+begin
+  DeleteFile(Answer);
+  Startup.Size := SizeOf(Startup);
+  Startup.Flags := 1;  { Show を使う }
+  Startup.Show := SW_HIDE;
+  Result := CreateProcess(0, '"' + Folder + '\MovieMaker.exe" --installed-check "' + Answer + '"', 0, 0, False, 0, 0, Folder, Startup, Started);
+  if not Result then begin
+    Code := DLLGetLastError;
+    Exit;
+  end;
+  { 待つ間も、窓を描き直す }
+  for Turn := 1 to CheckLimit * 10 do begin
+    while PeekMessage(Message, 0, 0, 0, 1) do
+      DispatchMessage(Message);
+    if WaitForSingleObject(Started.Process, 100) = 0 then
+      Break;
+  end;
+  TerminateProcess(Started.Process, 3);  { 終わったアプリの終了コードは変わらない }
+  WaitForSingleObject(Started.Process, 5000);
+  GetExitCodeProcess(Started.Process, Code);
+  CloseHandle(Started.Thread);
+  CloseHandle(Started.Process);
+end;
+
+{ Folder の版が起動できない理由。起動できれば空。初めての起動だけが遅い PC があるので、時間切れのときは、もう 1 回確かめる }
 function StartProblem(Folder: String): String;
 var
-  Code: Integer;
+  Code, Turn: Integer;
   Answer: String;
   Lines: TArrayOfString;
 begin
   Result := '';
+  TimedOut := False;
   WizardForm.StatusLabel.Caption := '起動できることを確かめています...';
   Answer := ExpandConstant('{tmp}\installed-check.txt');
-  if not Exec(Folder + '\MovieMaker.exe', '--installed-check "' + Answer + '"', Folder, SW_HIDE, ewWaitUntilTerminated, Code) then
-    Result := SysErrorMessage(Code)
+  for Turn := 1 to 2 do begin
+    if not RunCheck(Folder, Answer, Code) then begin
+      Result := SysErrorMessage(Code);
+      Exit;
+    end;
+    TimedOut := Code = 3;
+    if not TimedOut then
+      Break;
+    Log('The check of the start timed out.');
+  end;
+  if TimedOut then
+    Result := '起動の確認が、時間内に終わりませんでした。'
   else if Code <> 0 then
     if LoadStringsFromFile(Answer, Lines) and (GetArrayLength(Lines) > 0) then
       Result := Lines[0]
@@ -613,9 +807,10 @@ procedure TellProblem(Back: Boolean);
 var
   Text: String;
 begin
-  Log('The new version does not start.');
   if Back then
     Text := '新しい版は、この PC では起動できませんでした。前の版に戻します。'
+  else if TimedOut then
+    Text := '新しい版を入れましたが、起動できることを確かめられませんでした。遅い PC では、使えることがあります。'
   else
     Text := '新しい版を入れましたが、この PC では起動できませんでした。';
   Text := Text + #13#10 + '理由: ' + Problem + #13#10#13#10 +
@@ -633,7 +828,7 @@ begin
   Ask(Text, mbError, MB_OK, IDOK);
 end;
 
-{ 新しい版が起動できなければ、使えていた前の版へ戻す。戻す版が無ければ、入れたまま先へ進む }
+{ 新しい版が起動できなければ、使えていた前の版へ戻す。戻す版が無いときと、時間切れのときは、入れたまま先へ進む }
 function CheckStart(Param: String): String;
 var
   Back: Boolean;
@@ -642,41 +837,26 @@ begin
   Problem := StartProblem(Place);
   if Problem = '' then
     Exit;
-  Back := Aside and Working(Place + '\{#OldName}');
+  { 時間切れで戻すと、遅い PC では、いつまでも更新できない。登録が無ければ、控えはアンインストールの消し残り }
+  Back := not TimedOut and Aside and RegKeyExists(HKA, UninstallKey) and Working(Place + '\{#OldName}');
+  if not TimedOut then
+    Log('The new version does not start.');
   { 前の版も起動できない PC で戻すと、いつまでも更新できない。
     聞けるのは、自分用に入れた版だけ。1.5.46 までは、答えずに画面を開き、閉じるまで待つことになる }
-  if Back and not IsAdminInstallMode and RegKeyExists(HKCU, UninstallKey) then
-    Back := StartProblem(Place + '\{#OldName}') = '';
+  if Back and not IsAdminInstallMode then
+    Back := (StartProblem(Place + '\{#OldName}') = '') or TimedOut;
   TellProblem(Back);
   if Back then
     Abort;
 end;
 
-{ 管理者の許可で入れた前の版を片付ける。利用者の物（動画、設定、モデル）は、前の版のアンインストーラーも消さない }
+{ 新しい版を入れたあとの片付け。利用者のフォルダーのプログラムを禁じた PC では、新しい版は起動できない。使える前の版まで失わせない }
 procedure RemoveFormer;
-var
-  Former: String;
-  Code, Wait: Integer;
 begin
-  Former := FormerUninstaller;
-  if Former = '' then
-    Exit;
-  WizardForm.StatusLabel.Caption := '前の版を片付けています...';
-  { 利用者のフォルダーのプログラムを禁じた PC では、新しい版は起動できない。使える前の版まで失わせない }
-  if Problem = '' then
+  if (FormerUninstaller <> '') and (Problem = '') then
     repeat
-      if ShellExec('runas', Former, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
-        { アンインストーラーは、写しを動かして先に終わることがある }
-        for Wait := 1 to 30 do begin
-          if FormerUninstaller = '' then
-            Break;
-          Sleep(500);
-        end;
-      if FormerUninstaller = '' then begin
-        Log('Removed the former version.');
+      if UninstallFormer then
         Exit;
-      end;
-      Log(Format('The former version is still there (%d).', [Code]));
     until Ask('新しい版は入りましたが、前の版を片付けられませんでした。' + #13#10 +
       '残っていると、アイコンが 2 つ並び、前の版を開いてしまうことがあります。作った動画、設定、取得したモデルは消えません。' + #13#10#13#10 +
       '「再試行」を押し、変更を許可するかを聞かれたら「はい」を押してください。' + #13#10 +

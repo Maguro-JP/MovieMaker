@@ -1,7 +1,7 @@
 # 作ったインストーラーで、利用者の PC で起きる入れ替えを通す（tools/full_check.ps1 が作って入れたあとに動かす）。
 # 1. アプリを開いたままの更新  2. 途中で止まった更新の控えからの更新  3. 消したあとに利用者の物が残ること
 # 4. 消し残りがある場所への入れ直し  5. デスクトップとスタートメニューの場所を読めない PC での導入
-# 6. 起動できない版への更新で、前の版に戻ること
+# 6. 起動できない版への更新で、前の版に戻ること（アンインストールの消し残りへは戻さないこと）
 # 7. 管理者の許可で入れた前の版からの更新（片付けられなかったときと、その次の更新も）
 # 8. 名前に日本語と空白があり、管理者でなく、ドキュメントに書けない利用者での導入
 # 許可の窓（UAC）で「いいえ」を押す所は、検査の PC では窓が出ないので、確かめられない。
@@ -139,6 +139,13 @@ Assert (-not (Test-Path (Join-Path $place ".mm-*"))) "No spare copy is left afte
 Wait-Ended (Start-Process $app -ArgumentList "--installed-check" -PassThru) "The former version after going back"
 Assert-Kept
 
+Uninstall
+Assert-Kept
+
+# アプリと部品が使用中で、アンインストールのあとに残った形。登録が無いので、起動できない版からでも、消し残りへは戻さない
+Copy-Item "$broken\dist\MovieMaker\*" $place -Recurse
+Install "$broken\dist-installer\MovieMaker-Setup-99.0.exe"
+Assert ((Get-ItemProperty "HKCU:\$key").DisplayVersion -eq "99.0") "What the uninstaller left is not taken for a former version."
 Uninstall
 Assert-Kept
 

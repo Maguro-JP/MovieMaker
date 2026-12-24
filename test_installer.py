@@ -55,7 +55,8 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(setting("PrivilegesRequired"), "lowest")
         self.assertNotIn("dialog", setting("PrivilegesRequiredOverridesAllowed") or "")
         self.assertEqual(setting("DefaultDirName"), r"{code:ProgramsPlace}\{#MyAppName}")
-        self.assertTrue(in_order(body("ProgramsPlace"), "try", "ExpandConstant('{autopf}')", "except", r"GetEnv('USERPROFILE') + '\AppData\Local\Programs'"))
+        self.assertTrue(in_order(body("ProgramsPlace"), "try", "ExpandConstant('{autopf}')", "SaveStringToFile(Result", "RaiseException(",
+                                 "except", r"GetEnv('USERPROFILE') + '\AppData\Local\Programs'"))
 
     def test_the_identity_is_the_one_of_the_published_versions(self):
         """変えると、前の版を見つけられず、2 つ残る。"""
@@ -102,9 +103,10 @@ class ScriptTest(unittest.TestCase):
         owned = body("Owned")
         self.assertTrue(in_order(owned, "Index < 2", "AppIsIn(Folder)", "Index = 2", r"\ai-python\bundle.json", r"\models\installed.ini"))
         self.assertTrue(in_order(body("MoveAside"), "if Owned(Place, I) then", "RenameFile("))
-        self.assertTrue(in_order(body("PartsMB"), "if Owned(Place, I) then", "FolderSize("))
+        self.assertTrue(in_order(body("PartsMB"), "if Owned(Folder, I) or DirExists(", "FolderSize("))
         self.assertTrue(in_order(body("MoveFormer"), "if not HasParts(Place) then", "Exit;", "if Owned(Place, I) then", "Remove("))
-        self.assertTrue(in_order(body("PrepareToInstall"), "InTheWayMessage("))
+        self.assertTrue(in_order(body("PrepareToInstall"), "Result := Blocked("))
+        self.assertTrue(in_order(body("Blocked"), "InTheWay(Folder)", "Short(Folder, 0) and Short(Folder, PartsMB(Folder) + FormerMB(Folder))", "NoRoomMessage(Folder)"))
         self.assertTrue(in_order(body("InTheWay"), r"DirExists(Folder + '\_internal') and not AppIsIn(Folder)",
                                  r"DirExists(Folder + '\ai-python') and not Owned(Folder, 2)"))
 
@@ -118,11 +120,35 @@ class ScriptTest(unittest.TestCase):
         self.assertTrue(in_order(body("CurStepChanged"), "Installing := True;", "if Aside then", "Aside := False;",
                                  r"RenameFile(Place + '\{#OldName}', Place + '\{#DoneName}')"))
 
+    def test_the_former_version_elsewhere_makes_room_only_with_a_permission(self):
+        """前の版と新しい版の両方を置けない PC でも、更新できる。断られたら、何も置かず、何も消さずに終わる。"""
+        move = body("MoveFormer")
+        self.assertTrue(in_order(move, "if Short(Place, 0) and Short(Place, PartsMB(Place)) then", "空きが足りないため", "RoomText(Place)",
+                                 "MB_YESNO, IDYES) <> IDYES) or not UninstallFormer", "Ask(NoRoomMessage(Place)", "Abort;",
+                                 "if Short(Place, 0) then", "Remove(", "MoveAside"))
+        self.assertIn("ExtractFileDrive(Former), ExtractFileDrive(Folder)) = 0", body("FormerMB"))
+        self.assertTrue(in_order(body("UninstallFormer"), "'runas'", "FileExists(Former)", "Result := FormerUninstaller = '';"))
+        self.assertIn("要る空き", body("RoomText"))
+        self.assertIn("RoomText(Folder)", body("NoRoomMessage"))
+        self.assertIn("先に片付けます", body("UpdateReadyMemo"))
+
+    def test_the_room_that_is_needed_is_counted_from_the_files(self):
+        """決め打ちの数だと、多ければ入れられる PC を断り、少なければ置く途中で止まる。"""
+        self.assertEqual([line for line in LINES if "#define NeedMB" in line], ["#define NeedMB Bytes / 1048576 + 20"])
+        self.assertIn("Bytes + FileSize(Item) + 4096", SCRIPT)
+        self.assertIn("Int64(Found.SizeLow) + 4096", body("FolderSize"))
+        for folder in ('"..\\dist\\MovieMaker"', "AiPython", "Models"):
+            self.assertRegex(SCRIPT, r"(?m)^ *#(define|expr) Folders\[.+\] =? ?.*" + re.escape(folder.replace("\\\\", "\\")) + "$")
+
     def test_a_spare_copy_replaces_the_app_only_when_it_is_whole(self):
         """消し残りを前の版として戻すと、使えていた版が起動できなくなる。"""
         self.assertTrue(in_order(body("Working"), r"FileExists(Folder + '\MovieMaker.exe') and FileExists(Folder + Marker)"))
         self.assertTrue(in_order(body("BringBack"), r"Whole := Working(Place + '\{#OldName}');", "if Whole then", r"Remove(Place + '\' + PartName(I))",
                                  r"else if Exists(Place + '\' + PartName(I))", "Remove(Old + PartName(I));", "if not Result then", "Exit;", "RenameFile("))
+
+    def test_going_back_leaves_no_mark_of_models_the_former_version_did_not_have(self):
+        """印だけが残ると、あとで利用者が置いたモデルを、次の更新が自分の物として動かす。"""
+        self.assertTrue(in_order(body("BringBack"), "if DirExists(Old + 'models') then", "else if Whole then", r"DeleteFile(Place + '\models\installed.ini');", "RenameFile("))
 
     def test_what_the_uninstaller_could_not_delete_is_marked_as_ours(self):
         """印が無いと、次に入れるときに、ほかのアプリの物として断る。"""
@@ -143,6 +169,7 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"\bMsgBox\(", SCRIPT)), 2)
         self.assertTrue(in_order(body("Ask"), "if WizardSilent then", "Result := Default", "else", "MsgBox("))
         self.assertTrue(in_order(body("NextButtonClick"), "not WizardSilent then", "MsgBox("))
+        self.assertTrue(in_order(body("PrepareToInstall"), "Blocked(", "WizardSilent then", "Log(Result);", "Abort;"))  # 文を返すと、Setup が窓を出す
 
     def test_a_version_of_this_user_is_told_when_it_is_installed_for_everyone(self):
         self.assertTrue(in_order(body("OwnCopyLeft"), "IsAdminInstallMode and RegKeyExists(HKCU, UninstallKey)"))
@@ -158,9 +185,9 @@ class ScriptTest(unittest.TestCase):
             self.assertRegex(text, r"1\.5\.46 まで(の版)?は、?管理者の許可で")
 
     def test_the_new_version_must_start_before_the_former_one_is_removed(self):
-        self.assertIn(startup.INSTALLED_CHECK, body("StartProblem"))
-        self.assertTrue(in_order(body("StartProblem"), "Exec(", "SysErrorMessage(Code)", "Code <> 0", "LoadStringsFromFile("))
-        self.assertTrue(in_order(body("RemoveFormer"), "if Problem = '' then", "'runas'"))
+        self.assertIn(startup.INSTALLED_CHECK, body("RunCheck"))
+        self.assertTrue(in_order(body("StartProblem"), "RunCheck(", "SysErrorMessage(Code)", "Code <> 0", "LoadStringsFromFile("))
+        self.assertTrue(in_order(body("RemoveFormer"), "(Problem = '') then", "if UninstallFormer then"))
         run = next(line for line in LINES if "postinstall" in line)
         self.assertIn("Check: Starts", run)
 
@@ -168,10 +195,24 @@ class ScriptTest(unittest.TestCase):
         """登録を書き換える前の [Registry] で確かめる。そこでの中止は、置いた物を消し、前の版のまま終わる。"""
         line = next(line for line in LINES if "{code:CheckStart}" in line)
         self.assertTrue(line.startswith("Root: HKA;") and line.endswith("Flags: dontcreatekey"), line)
-        self.assertTrue(in_order(body("CheckStart"), "Problem := StartProblem(Place);", r"Aside and Working(Place + '\{#OldName}')",
-                                 "not IsAdminInstallMode and RegKeyExists(HKCU, UninstallKey)", r"Back := StartProblem(Place + '\{#OldName}') = '';",
+        self.assertTrue(in_order(body("CheckStart"), "Problem := StartProblem(Place);", r"Aside and RegKeyExists(HKA, UninstallKey) and Working(Place + '\{#OldName}')",
+                                 "if Back and not IsAdminInstallMode then", r"Back := (StartProblem(Place + '\{#OldName}') = '') or TimedOut;",
                                  "TellProblem(Back);", "if Back then", "Abort;"))
         self.assertNotIn("StartProblem", body("CurStepChanged"))  # ここでは、登録がもう新しい版になっている
+
+    def test_a_version_that_answers_too_late_is_not_one_that_does_not_start(self):
+        """初めての起動だけが遅い PC で、更新のたびに前の版へ戻さない。"""
+        self.assertTrue(in_order(body("StartProblem"), "for Turn := 1 to 2 do", "RunCheck(", "TimedOut := Code = 3;", "if not TimedOut then", "Break;"))
+        self.assertIn("Back := not TimedOut and Aside", body("CheckStart"))
+        self.assertTrue(in_order(body("TellProblem"), "if Back then", "else if TimedOut then", "確かめられませんでした"))
+
+    def test_the_check_ends_even_if_the_app_stops_before_python_starts(self):
+        """アプリの側の打ち切りは、Python が動き始めたあとにしか効かない。"""
+        limit = int(re.search(r"CheckLimit = (\d+);", SCRIPT)[1])
+        self.assertGreater(limit, startup.CHECK_LIMIT)
+        self.assertTrue(in_order(body("RunCheck"), "CreateProcess(", "for Turn := 1 to CheckLimit * 10 do", "PeekMessage(", "WaitForSingleObject(Started.Process, 100)",
+                                 "TerminateProcess(Started.Process, 3);", "GetExitCodeProcess("))
+        self.assertIsNone(re.search(r"\bExec\(", "\n".join(LINES)))
 
     def test_the_checks_use_the_place_of_the_installer(self):
         text = (ROOT / "tools" / "full_check.ps1").read_text(encoding="utf-8")
@@ -186,7 +227,8 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("Restored the former version.", text)
         self.assertIn(defined("MyOtherName") + ".lnk", text)
         self.assertIn(r"models\hub", text)
-        for words in ("User Shell Folders", "Could not find autodesktop", "アイコンを作れませんでした", r"_internal\busy.bin", "The new version does not start.", "DisplayVersion"):
+        for words in ("User Shell Folders", "Could not find autodesktop", "アイコンを作れませんでした", r"_internal\busy.bin", "The new version does not start.", "DisplayVersion",
+                      "is not taken for a former version"):
             self.assertIn(words, text)
 
     def test_the_longest_path_fits_with_a_long_user_name(self):
