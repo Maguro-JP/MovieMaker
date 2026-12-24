@@ -17,7 +17,7 @@ import traceback
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from . import getting_started, gpu_setup, model_download_view
+from . import bundled_ai, getting_started, gpu_setup, model_download_view
 from . import video_model_store as store
 from .local_video import ENV_KEYS
 from .model_paths import hub_folder
@@ -160,6 +160,8 @@ class Plan:
         from . import video_preflight
         ready = getting_started.ai_state()[0]
         self.setup = getting_started.needs_setup()
+        if engine in getting_started.GPU_ENGINES and getting_started.needs_gpu_setup():
+            ready, self.setup = "", True  # CPU の作成は同梱の一式で動くので、GPU の要る生成モデルのときだけ準備する
         # GPU はあるのに使えないと分かっている理由（video_preflight.gpu_blocked の値）。画面で、その理由とすることを伝える
         self.blocked = "" if ready else video_preflight.known_blocked()
         self.kind = ready or ("cpu" if self.blocked or video_preflight.nvidia_absent() else "gpu")
@@ -212,7 +214,8 @@ class Plan:
         if not self.blocked and not video_preflight.nvidia_absent():
             return False
         self.settle("cpu")
-        self.items = [_ai_item("cpu")] + self._models()
+        self.setup = not getting_started.bundle_in_use()  # 同梱の一式がある PC では、CPU 用を作らない
+        self.items = ([_ai_item("cpu")] if self.setup else []) + self._models()
         return True
 
     def settle(self, kind):
@@ -261,7 +264,7 @@ def make_setup():
     """AI の準備の手順。この PC では準備できないときは None。"""
     if not gpu_setup.available():
         return None
-    return gpu_setup.GpuSetup(gpu_setup.data_root(), gpu_setup.requirements_file())
+    return gpu_setup.GpuSetup(gpu_setup.data_root(), gpu_setup.requirements_file(), bundle=bundled_ai.find())
 
 
 def minutes(size, megabits=100):
@@ -309,7 +312,8 @@ def notes(plan):
         lines.append("AI を動かす部品のうち、いちばん大きい PyTorch の大きさです。ほかの部品の大きさは、入れるときに決まります。")
     if plan.setup and plan.engine == "wan" and plan.swap:
         cpu, turbo = gpu_setup.torch_bytes("cpu")[0], _model_item("", model_download_view.turbo_profile()).size
-        lines.append(f"GPU を使えないと分かったときは、動画モデルの代わりに、CPU 用の部品（{store.format_size(cpu)}）と "
+        parts = "" if getting_started.bundle_in_use() else f"CPU 用の部品（{store.format_size(cpu)}）と "
+        lines.append(f"GPU を使えないと分かったときは、動画モデルの代わりに、{parts}"
                      f"SD-Turbo（{store.format_size(turbo)}）を入れて、AI 作画で作ります。")
     if plan.engine in MODELS:
         later = rife + (SR_BYTES if SAME_MODEL.get(plan.engine, plan.engine) == "turbo" else 0)
@@ -445,7 +449,8 @@ class FirstSetup(QDialog):
         root = self._root = QVBoxLayout(page)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
-        self.heading = QLabel("最初の 1 回だけ、準備が要ります" if plan.setup else "モデルの取得が要ります", objectName="heading")
+        self.heading = QLabel("最初の 1 回だけ、GPU 用の準備が要ります" if plan.setup and getting_started.bundle_in_use()
+                              else "最初の 1 回だけ、準備が要ります" if plan.setup else "モデルの取得が要ります", objectName="heading")
         root.addWidget(self.heading)
         self._lead_words = gpu, after
         self.lead = _label(self._lead(gpu, after))
@@ -710,7 +715,8 @@ class FirstSetup(QDialog):
         except KeyError:  # 決まった結果のどれでもないときも、止まったことを必ず伝える
             text = gpu_setup.failure_text("error")
         text = text.replace("もう一度試してください", f"「{RESUME}」を押してください")  # この画面にあるボタンの名前にする
-        return f"{text}\n詳しい記録: {debuglog.log_file()}"
+        spare = "\n" + gpu_setup.BUNDLED_KEPT if getattr(getattr(self, "setup", None), "spare", False) else ""
+        return f"{text}{spare}\n詳しい記録: {debuglog.log_file()}"
 
     def _stop(self, reason):
         self._clock.stop()

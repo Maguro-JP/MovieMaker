@@ -9,6 +9,7 @@ on:
     paths:
       - 'moviemaker/gpu_setup.py'
       - 'moviemaker/ai_movie.py'
+      - 'moviemaker/bundled_ai.py'
       - 'moviemaker/getting_started.py'
       - 'moviemaker/video_preflight.py'
       - 'requirements-ai.txt'

@@ -17,6 +17,9 @@
 #   ショートカットとアンインストーラーを登録する。スクリプトは
 #   installer/moviemaker.iss。
 #   実行ファイルとインストールしたアプリの編集画面・動画再生を検査する。
+#   AI 用の Python の一式 (tools/build_ai_python.py) も入れ、インストールした先で、
+#   書き込みを止めて動くことを確かめる。このために増える時間は 1 回 約 12〜18 分の
+#   見込み (Windows は 2 倍で数えられ、24〜36 分ぶん)。Release の添付は 1 ファイル 2 GB 未満。
 
 name: Release (Windows exe)
 
@@ -41,6 +44,7 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 75
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
@@ -52,6 +56,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-ai.txt
 
       - name: Resolve target tag and verify exact version
         id: version
@@ -103,6 +109,11 @@ jobs:
           }
           if ($p.ExitCode -ne 0) { throw "MovieMaker desktop smoke test returned $($p.ExitCode)." }
 
+      - name: Build the bundled Python for the AI features
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python tools/build_ai_python.py dist/ai-python
+
       - name: Install Inno Setup (if missing)
         id: inno
         shell: pwsh
@@ -123,10 +134,14 @@ jobs:
         run: |
           $pkg = "${{ steps.version.outputs.pkg }}"
           $iscc = "${{ steps.inno.outputs.iscc }}"
-          & $iscc "/DMyAppVersion=$pkg" "installer\moviemaker.iss"
+          $bundle = (Resolve-Path "dist/ai-python").Path
+          & $iscc "/Q" "/DMyAppVersion=$pkg" "/DAiPython=$bundle" "installer\moviemaker.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with code $LASTEXITCODE." }
           $setup = "dist-installer/MovieMaker-Setup-$pkg.exe"
           if (-not (Test-Path $setup)) { throw "Installer not found: $setup" }
+          $size = (Get-Item $setup).Length
+          Write-Host ("Installer size: {0:N0} MB" -f ($size / 1MB))
+          if ($size -ge 2GB) { throw "GitHub does not accept a release asset of 2 GB or more." }
           "setup=$setup" >> $env:GITHUB_OUTPUT
           Write-Host "Created $setup"
 
@@ -134,7 +149,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         shell: pwsh
-        run: ./tools/smoke_installer.ps1 -ExistingInstaller "${{ steps.setup.outputs.setup }}"
+        run: ./tools/smoke_installer.ps1 -ExistingInstaller "${{ steps.setup.outputs.setup }}" -AiPython
 
       - name: Publish the tested build without replacing a release
         shell: pwsh

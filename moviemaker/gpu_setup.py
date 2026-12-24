@@ -9,9 +9,11 @@
      言い切れるときは、CPU 用の環境を作る（GPU 用の数 GB を取得してから、使えないと伝えない）
      （立ち絵の待機、AI 作画、相談は CPU でも動くため、GPU の無い PC でも準備できるようにする）
      nvidia-smi が失敗しても、準備済みの GPU 用の環境で GPU の計算が通るときは、GPU 用のまま進める
-  2. uv（1 つの exe）を取得する。PC に入っている Python は使わない。ストア版は書き込み先が別の場所へ回され、
+  2. アプリに同梱の Python（bundled_ai）があれば、それを使い、何も取得しない。無いとき（ソースからの起動など）と、
+     それでは環境を作れないときは、uv（1 つの exe）を取得する。PC に入っている Python は使わない。ストア版は書き込み先が別の場所へ回され、
      32 ビット版や ARM 版には PyTorch が無く、あとから消されることもあるため
-  3. 専用の Python 3.12（python フォルダー）と、専用の環境（venv）を作る。GPU 用は gpu-1.4、CPU 用は cpu-1.4
+  3. 専用の環境（venv）を作る。GPU 用は gpu-1.4、CPU 用は cpu-1.4。uv のときは、専用の Python 3.12（python フォルダー）も入れる
+     GPU が無いか使えないときも、同梱の一式が動けば、CPU 用は作らない（一式が、CPU の作成をそのまま受け持つ）
   4. PyTorch を入れる（GPU 用は CUDA 12.8 版、CPU 用は CPU 版）
   5. requirements-ai.txt の部品を入れ、Visual C++ の DLL を専用の Python の隣へ置く
      （PyTorch と ONNX Runtime は、この DLL を自分では持っていない）
@@ -56,7 +58,7 @@ from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
                                QPushButton, QVBoxLayout)
 
-from . import net_route
+from . import bundled_ai, net_route
 
 # 環境の名前は ai_movie.AI_ENVS（ai_python() が探す場所）と同じにする
 ENV_NAME = "gpu-1.4"      # NVIDIA の GPU がある PC の環境
@@ -414,6 +416,10 @@ FALLBACK_REASON = "NVIDIA の GPU は見つかりましたが、PyTorch から�
 KEPT = "前に準備した環境は、そのまま使えます。"
 
 
+# GPU 用の準備が止まっても、同梱の一式で CPU の作成ができるときに、失敗の文に足す
+BUNDLED_KEPT = "AI 作画・立ち絵の待機・相談は、アプリに同梱の部品で、このまま使えます。"
+
+
 # GPU はあるのに使えず、CPU 用の環境を使うことにした理由（GpuSetup.fallback）を残す、CPU 用の環境の中のファイルの名前。
 # 準備の画面を閉じたあとも、「はじめに」で、GPU を使うためにすることを伝えるための物
 GPU_UNUSED = "gpu-unused.txt"
@@ -746,8 +752,13 @@ class GpuSetup:
     そのときに準備済みの CPU 用の環境があれば、作り直さずにそのまま使う。
     """
 
-    def __init__(self, root, requirements, *, runner=None, fetch=download, windows=None):
+    def __init__(self, root, requirements, *, runner=None, fetch=download, windows=None, bundle=None):
+        """bundle は、アプリに同梱した一式の Python（bundled_ai.find）。無ければ、uv で専用の Python を入れる。"""
         self.root = Path(root)
+        self.bundle = bundle
+        self._base = None  # この回に、環境の元にする同梱の Python。使えないと分かったら None に戻し、uv の道へ移る
+        self._no_uv, self._on_progress = False, lambda pct: None
+        self.spare = False  # 止まったあとも、同梱の一式で CPU の作成ができるか
         self.mode = "gpu"  # run() が nvidia-smi の結果で決め直す
         # GPU 用の確認が通らず、CPU 用に切り替えたか。GPU の側が断ったときは True、ほかの理由のときは、その原因
         # （CAUSES のキーか、最後のエラーの行）
@@ -939,8 +950,13 @@ class GpuSetup:
 
     def _ready(self, line):
         """準備が済んだ結果を返す。CPU 用のときは、GPU を使えなかった理由を残すか、前の理由を消す。"""
+        if self.bundle:
+            try:
+                (self.root / GPU_UNUSED).unlink(missing_ok=True)
+            except OSError as error:
+                self.log.append(f"前の理由を消せませんでした: {type(error).__name__}: {error}")
         if self.mode == "cpu":
-            note = self.env / GPU_UNUSED
+            note = (self.root if self._served else self.env) / GPU_UNUSED
             try:
                 if self.fallback:
                     note.write_text(_REFUSED if self.fallback is True else self.fallback, encoding="utf-8")
@@ -963,6 +979,9 @@ class GpuSetup:
                 self._restore_ready(line, True)
         except Exception:
             self.log.append(traceback.format_exc())
+        self.spare = bool(self.bundle) and not self.kept and bundled_ai.find() == self.bundle
+        if self.spare:
+            line(BUNDLED_KEPT)
         return result
 
     def cancel(self):
@@ -998,6 +1017,9 @@ class GpuSetup:
         self._was_ready, self._touched, self._failed_check, self._parts = {}, set(), set(), {}
         self._not_running, self._no_gpu, self._unanswered = set(), set(), set()
         self._fresh = False
+        self._base, self._on_progress = self.bundle, on_progress
+        self.spare = self._served = False
+        self._no_uv = bool(self.bundle)  # 同梱の Python で進める間は、uv を取得していない
 
         def step(index):
             key, name = steps(self.mode)[index]
@@ -1005,6 +1027,23 @@ class GpuSetup:
             line(f"== {name} ==")
             on_step(index)
             on_progress(-1)
+
+        def serve():
+            """CPU の作成を、同梱の一式に任せられるか。動かして確かめ、動かなければ、次から使わない印を付ける。"""
+            on_mode("cpu")
+            line("CPU で動く作成には、アプリに同梱の部品を使います。動くかを確かめます。")
+            step(5)
+            code = self._try([self.bundle, "-c", CPU_CHECK], line, CHECK_LIMIT)
+            if code and bundled_ai.is_damage(self._output, code):
+                line("同梱の部品が動かないので、使わずに、環境を作ります。")
+                bundled_ai.mark(True)
+                self.bundle = self._base = None
+                return False
+            if code:  # メモリー不足など、PC のそのときの都合。環境を作っても、同じ所で止まる
+                raise Failed("check", self._hide(_stated(find_cause(self._output, code), self._output)))
+            bundled_ai.mark(False)
+            self._served = True
+            return True
 
         def to_cpu(cause):
             """GPU を使えないので、CPU 用に切り替える。これから環境を作るなら True、準備済みの物を使うなら False。"""
@@ -1016,6 +1055,8 @@ class GpuSetup:
                 # それまで使えていた CPU の機能（立ち絵の待機・AI 作画・相談）まで使えなくなる
                 line(reason + "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
                 on_mode(self.mode)
+                return False
+            if self.bundle and serve():
                 return False
             self.ready_marker.unlink(missing_ok=True)  # ここから作り直す CPU 用の印も、前回の物を残さない
             line(reason + "CPU 用の環境を作ります。")
@@ -1046,6 +1087,10 @@ class GpuSetup:
                     return self._ready(line)
             elif not found and not self._gpu_still_runs(line):
                 self.mode = "cpu"
+                if self.bundle and not self.ready_marker.is_file():
+                    line("NVIDIA の GPU が見つかりませんでした。")
+                    if serve():
+                        return self._ready(line)
                 self._unready()  # ここから作り直す CPU 用の印も、同じ理由で外す
                 line("NVIDIA の GPU が見つかりませんでした。CPU 用の環境を作ります。")
                 line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。Wan や LTX などの動画モデルは使えません。")
@@ -1056,7 +1101,11 @@ class GpuSetup:
             if not self.fallback:  # CPU 用に移ったときは、to_cpu が知らせている
                 on_mode(self.mode)
             step(1)
-            self._ensure_uv(line, on_progress)
+            if self._base:
+                line("アプリに同梱の Python を使います。取得は要りません。")
+                on_progress(100)
+            else:
+                self._ensure_uv(line, on_progress)
 
             def fill():
                 """今の種類（self.mode）の環境に部品を入れ、動くと確かめられたら準備済みの印を書く。"""
@@ -1433,11 +1482,33 @@ class GpuSetup:
                 pass  # 読めないだけでは、欠けているとは言えない
 
     def _venv(self, line):
-        """専用の Python を入れ、環境を作る。前の環境があるときは、入っている部品を残したまま、Python だけをつなぎ直す。"""
+        """環境を作る。前の環境があるときは、入っている部品を残したまま、Python だけをつなぎ直す。
+
+        同梱の Python があれば、それから作る（何も取得しない）。作れないときは、uv で専用の Python を入れて作る。
+        """
+        if self._base:
+            try:
+                self._link([self._base, "-m", "venv", str(self.env)], line)
+                return
+            except Failed as error:
+                if _known(error.cause) in _OUTSIDE - {"blocked", "removed", "busy"}:
+                    raise  # 空きの不足など。別の Python から作っても、同じ所で止まる
+                self._leave_bundle(line)
+        if self._no_uv:
+            self._ensure_uv(line, self._on_progress)
+        self._link([str(self.uv), "venv", "--seed", "--python", MANAGED_PYTHON, "--python-preference", "only-managed",
+                    *(["--no-cache"] if self._fresh else []), "--allow-existing", str(self.env)], line)
+
+    def _leave_bundle(self, line):
+        """この回は、同梱の Python から環境を作るのをやめ、uv で専用の Python を入れる道へ移る。"""
+        line("同梱の Python から環境を作れないので、専用の Python を取得します。")
+        self._base = None
+
+    def _link(self, command, line):
+        """環境を作るコマンドを動かし、環境のどこまで手を付けたかを覚える。"""
         before, first = self._stamp(self.env), self.env not in self._touched
         try:
-            self._call([str(self.uv), "venv", "--seed", "--python", MANAGED_PYTHON, "--python-preference", "only-managed",
-                        *(["--no-cache"] if self._fresh else []), "--allow-existing", str(self.env)], line)
+            self._call(command, line)
             self._touched.add(self.env)
             if first and self.env in self._was_ready:
                 self._parts[self.env] = self._part_names(self.env)
@@ -1513,6 +1584,10 @@ class GpuSetup:
         self._parts.clear()  # 途中で中止されると、Python が動くかどうかが分からない
         self._no_gpu.clear()  # 起動できたのは、入れ直す前の Python
         self._touched.add(self.env)  # 入れ直すほど動かなかった環境は、つなぎ直せても、最後の確認まで準備済みに戻さない
+        if self._base:  # インストール先の物は入れ直せない。取得した Python につなぎ直す
+            self._leave_bundle(line)
+            self._venv(line)
+            return
         try:
             self._call([str(self.uv), "python", "install", "--reinstall", MANAGED_PYTHON], line)
         finally:
@@ -1551,6 +1626,8 @@ class GpuSetup:
             return
         found = re.search(r"(?m)^home\s*=\s*(.+?)\s*$", config)
         home = Path(found[1]) if found else None
+        if home is not None and self.bundle and home.resolve() == Path(self.bundle).parent.resolve():
+            return  # 同梱の Python の隣には、初めから置いてある
         if home is None or self.python_dir.resolve() not in home.resolve().parents:
             line("専用の Python ではないので、Visual C++ の部品は置きません。")
             return
@@ -1568,6 +1645,7 @@ class GpuSetup:
                 line(f"Visual C++ の部品を置けませんでした: {name} ({error})")
 
     def _ensure_uv(self, line, on_progress):
+        self._no_uv = False
         if self.uv.is_file():
             code = self._try([str(self.uv), "--version"], line, QUICK_LIMIT)
             version = re.search(r"\buv (\d+\.\d+\.\d+)", "\n".join(self._output))
@@ -1683,8 +1761,11 @@ class GpuSetupDialog(QDialog):
 
         root = QVBoxLayout(self)
         root.addWidget(QLabel("AI の準備", objectName="heading"))
-        lead = QLabel("AI の機能（立ち絵の待機、AI 作画、相談、動画モデル）を動かす部品を入れます。"
-                      "NVIDIA の GPU がある PC では GPU 用、無い PC では CPU 用の環境を作ります。"
+        lead = QLabel(("立ち絵の待機、AI 作画、相談は、準備なしで使えます。"
+                       "ここでは、Wan や LTX などの動画モデルを使うために、NVIDIA の GPU 用の部品を入れます。"
+                       if bundled_ai.find() else
+                       "AI の機能（立ち絵の待機、AI 作画、相談、動画モデル）を動かす部品を入れます。"
+                       "NVIDIA の GPU がある PC では GPU 用、無い PC では CPU 用の環境を作ります。") +
                       "回線によって 10〜30 分かかります。終わるまでこの画面を開いたままにしてください。")
         lead.setWordWrap(True)
         root.addWidget(lead)
@@ -1756,7 +1837,7 @@ class GpuSetupDialog(QDialog):
 
     @staticmethod
     def _default_setup():
-        return GpuSetup(data_root(), requirements_file())
+        return GpuSetup(data_root(), requirements_file(), bundle=bundled_ai.find())
 
     def running(self):
         return self.thread is not None and self.thread.isRunning()
@@ -1889,7 +1970,7 @@ class GpuSetupDialog(QDialog):
             if 0 <= self._current < len(self.marks):
                 self.marks[self._current].setText("×")
             log = debuglog.log_file()
-            kept = "\n" + KEPT if getattr(setup, "kept", False) else ""
+            kept = "\n" + KEPT if getattr(setup, "kept", False) else "\n" + BUNDLED_KEPT if getattr(setup, "spare", False) else ""
             self.message.setText(f"{failure_text(result, mode, fallback)}{kept}\n詳しい記録: {log}")
             self.retry_button.setVisible(result != "unsupported")
             self.copy_button.setVisible(result not in ("unsupported", "cancelled"))

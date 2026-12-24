@@ -108,6 +108,14 @@ class Conversation(QObject):
         self.process.closeWriteChannel()
         return True
 
+    def _examine(self, output, code):
+        """同梱の AI の部品が壊れていないかを、裏で確かめる。壊れていれば、次の相談で、AI の準備を始められる。"""
+        import threading
+        from . import bundled_ai
+        python = getattr(self, "_python", None)
+        if bundled_ai.is_bundled(python):
+            threading.Thread(target=bundled_ai.examine, args=(python, output, code), daemon=True).start()
+
     def _look_for_damage(self, usual):
         """相談のモデルを読めなかったとき、取得済みのファイルを照合する。1.5 GB を読むので、画面を止めずに裏で行う。
 
@@ -138,6 +146,7 @@ class Conversation(QObject):
             self.pending = None
             from . import debuglog
             debuglog.write("相談の起動失敗", self.process.errorString())
+            self._examine(None, 1)
             self.post("相談用の Python を起動できませんでした。ヘルプメニューの「はじめに・使い方…」から AI の準備をもう一度行ってください。原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
 
     def finish(self, code, status):
@@ -160,6 +169,8 @@ class Conversation(QObject):
         if code or err.strip():
             from . import debuglog
             debuglog.write(f"相談の処理（終了コード {code}）", err[-20000:])
+            if code and not self.stopped:
+                self._examine(err, code)
         try:
             if code:
                 raise ValueError
