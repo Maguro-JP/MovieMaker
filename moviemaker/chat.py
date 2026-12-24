@@ -599,7 +599,7 @@ def studio_command(s, raw):
     wanted = without_kept(command)
     negated = wanted != command
     try:
-        if re.search("変えず|変えない|そのままに",re.sub('「[^」]*」|"[^"]*"',"",t)) or not wanted:
+        if re.search("変えず|変えない|そのままに",re.sub('「[^」]*」|"[^"]*"',"",closed_quotes(t))) or not wanted:
             raise ValueError(kept)
         command = wanted
         # 理由や、できるかを聞く言い方を添えた頼みは、頼みの部分だけを読む。頼みの無い文は、今までどおり相談に回す。
