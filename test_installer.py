@@ -7,12 +7,17 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
-from moviemaker import ai_movie, ai_parts, bundled_ai, save_location, startup
+from PySide6.QtCore import QSettings
+
+from moviemaker import ai_movie, ai_parts, bundled_ai, bundled_models, desktop, save_location, startup
 from tools import build_ai_python
 
 ROOT = Path(__file__).resolve().parent
@@ -22,6 +27,27 @@ LINES = [line for line in SCRIPT.splitlines() if not line.startswith(";")]
 
 def setting(name):
     return next((line.split("=", 1)[1] for line in LINES if line.startswith(name + "=")), None)
+
+
+def defined(name):
+    return next(line.split('"')[1] for line in LINES if line.startswith(f"#define {name} "))
+
+
+def body(name):
+    """[Code] の中の関数 name の中身。注釈は除く。"""
+    found = re.search(rf"(?ms)^(?:procedure|function) {name}\b.*?^end;", SCRIPT)
+    return re.sub(r"(?s)\{ .*?\}", "", found[0])
+
+
+def in_order(text, *words):
+    """words が text の中に、この順で全部あるか。"""
+    at = 0
+    for word in words:
+        at = text.find(word, at)
+        if at < 0:
+            return False
+        at += len(word)
+    return True
 
 
 class ScriptTest(unittest.TestCase):
@@ -47,31 +73,95 @@ class ScriptTest(unittest.TestCase):
         self.assertNotIn("[Dirs]", LINES)
         deleted = [re.search(r'Name: "([^"]+)"', line)[1] for line in LINES if line.startswith("Type: ")]
         for name in deleted:
-            self.assertRegex(name, r"^\{app\}\\(_internal|ai-python|\.old|\.old-done|models\\installed\.ini)$|MyOtherName\}\.lnk", name)
+            self.assertRegex(name, r"^\{app\}\\(_internal|ai-python|\{#OldName\}|\{#DoneName\}|models\\installed\.ini)$|MyOtherName\}\.lnk", name)
+
+    def test_the_folder_of_models_is_never_handled_as_a_whole(self):
+        """入れる先に、利用者のモデルの置き場（models）があることがある。扱うのは、インストーラーが入れる名前だけにする。"""
+        names = re.findall(r"Result := '([^']+)'", body("PartName"))
+        self.assertEqual(names, ["MovieMaker.exe", "_internal", "ai-python"] + [
+            "models\\" + name for name in (bundled_models.TURBO, bundled_models.TRANSLATOR, bundled_models.RIFE,
+                                           bundled_models.SHARPEN, bundled_models.INSTALLED)])
+        self.assertIn(f"Parts = {len(names)};", SCRIPT)
+
+    def test_only_what_the_installer_put_is_moved_or_deleted(self):
+        owned = body("Owned")
+        self.assertTrue(in_order(owned, "Index < 2", "AppIsIn(Folder)", "Index = 2", r"\ai-python\bundle.json", r"\models\installed.ini"))
+        self.assertTrue(in_order(body("MoveAside"), "if Owned(Place, I) then", "RenameFile("))
+        self.assertTrue(in_order(body("PartsMB"), "if Owned(Place, I) then", "FolderSize("))
+        self.assertTrue(in_order(body("MoveFormer"), "if not HasParts(Place) then", "Exit;", "if Owned(Place, I) then", "Remove("))
+        self.assertTrue(in_order(body("PrepareToInstall"), "InTheWayMessage("))
+        self.assertTrue(in_order(body("InTheWay"), r"DirExists(Folder + '\_internal') and not AppIsIn(Folder)",
+                                 r"DirExists(Folder + '\ai-python') and not Owned(Folder, 2)"))
+
+    def test_a_failure_brings_the_former_version_back(self):
+        """文だけの確認。本物の Setup での動きは、check_installer_update.ps1 が見る。"""
+        self.assertIn('Name: "{code:SetAside|', "\n".join(LINES))
+        self.assertTrue(in_order(body("SetAside"), "if Installing then", "MoveFormer;"))
+        self.assertTrue(in_order(body("MoveFormer"), r"if DirExists(Place + '\{#OldName}') then", "RestoreFormer;",
+                                 "if MoveAside then", "Aside := True;", "MoveBack;", "Abort;"))
+        self.assertTrue(in_order(body("RestoreFormer"), r"if Exists(Place + '\{#OldName}\' + PartName(I)) then", "Remove(", "MoveBack"))
+        self.assertTrue(in_order(body("DeinitializeSetup"), "if Aside then", "RestoreFormer;", "PutIconBack("))
+        self.assertTrue(in_order(body("CurStepChanged"), "Installing := True;", "if Aside then", "Aside := False;",
+                                 r"RenameFile(Place + '\{#OldName}', Place + '\{#DoneName}')"))
+
+    def test_an_open_app_is_closed_before_the_files_are_replaced(self):
+        self.assertEqual(setting("CloseApplications"), "force")
+        self.assertEqual(body("RegisterExtraCloseApplicationsResources").count("RegisterExtraCloseApplicationsResource(False"), 2)
+
+    def test_a_quiet_installation_opens_no_window(self):
+        """答える人がいないので、窓を出すと、そこで止まったままになる。"""
+        self.assertNotIn("SuppressibleMsgBox", "\n".join(LINES))
+        self.assertEqual(len(re.findall(r"\bMsgBox\(", SCRIPT)), 2)
+        self.assertTrue(in_order(body("Ask"), "if WizardSilent then", "Result := Default", "else", "MsgBox("))
+        self.assertTrue(in_order(body("NextButtonClick"), "not WizardSilent then", "MsgBox("))
+
+    def test_a_version_of_this_user_is_told_when_it_is_installed_for_everyone(self):
+        self.assertTrue(in_order(body("OwnCopyLeft"), "IsAdminInstallMode and RegKeyExists(HKCU, UninstallKey)"))
+        for name in ("UpdateReadyMemo", "TellOwnCopy"):
+            self.assertIn("if OwnCopyLeft then", body(name))
+        self.assertIn("TellOwnCopy;", body("CurStepChanged"))
+        line = next(line for line in (ROOT / "README.md").read_text(encoding="utf-8").splitlines() if "/ALLUSERS" in line)
+        self.assertIn("先に", line)
+
+    def test_the_former_versions_are_named_by_the_last_one(self):
+        """管理者の許可で入る最後の版。"""
+        for text in (SCRIPT, (ROOT / "README.md").read_text(encoding="utf-8")):
+            self.assertRegex(text, r"1\.5\.46 まで(の版)?は、?管理者の許可で")
 
     def test_the_new_version_must_start_before_the_former_one_is_removed(self):
-        body = SCRIPT[SCRIPT.index("procedure RemoveFormer;"):SCRIPT.index("procedure CurStepChanged")]
-        self.assertLess(body.index(startup.INSTALLED_CHECK), body.index("'runas'"))
+        self.assertIn(startup.INSTALLED_CHECK, body("StartProblem"))
+        self.assertTrue(in_order(body("StartProblem"), "Exec(", "SysErrorMessage(Code)", "Code <> 0", "LoadStringsFromFile("))
+        self.assertTrue(in_order(body("CurStepChanged"), "Problem := StartProblem;", "TellProblem;", "RemoveFormer;"))
+        self.assertTrue(in_order(body("RemoveFormer"), "if Problem = '' then", "'runas'", "RenameIcon("))
+        run = next(line for line in LINES if "postinstall" in line)
+        self.assertIn("Check: Starts", run)
 
     def test_the_checks_use_the_place_of_the_installer(self):
         text = (ROOT / "tools" / "full_check.ps1").read_text(encoding="utf-8")
         self.assertNotIn("ProgramFiles", text)
-        self.assertIn(r"Programs\MovieMaker\MovieMaker.exe", text)
         flow = (ROOT / ".github" / "workflows" / "full-check.yml").read_text(encoding="utf-8")
         self.assertIn("run: ./tools/check_installer_update.ps1", flow)
         self.assertIn("'tools/check_installer_update.ps1'", flow)
 
+    def test_the_check_on_windows_covers_an_interrupted_update_and_a_former_version_that_stays(self):
+        text = (ROOT / "tools" / "check_installer_update.ps1").read_text(encoding="utf-8")
+        self.assertIn(f'Join-Path $place "{defined("OldName")}"', text)
+        self.assertIn("Restored the former version.", text)
+        self.assertIn(defined("MyOtherName") + ".lnk", text)
+        self.assertIn(r"models\hub", text)
+
     def test_the_longest_path_fits_with_a_long_user_name(self):
         """利用者のフォルダーの名前（20 文字の名前と、同じ名前があったときに Windows が足す PC の名前など）と、更新中の控えを足しても、260 文字に届かない。"""
-        place = "C:\\Users\\" + "x" * 40 + r"\AppData\Local\Programs\MovieMaker\.old" + "\\" + bundled_ai.FOLDER + "\\"
-        self.assertLess(len(place) + build_ai_python.LONGEST, 260)
+        for name in (defined("OldName"), defined("DoneName"), ".old-done"):  # 控えの名前を、ここまでは長くしてもよい
+            place = "C:\\Users\\" + "x" * 40 + r"\AppData\Local\Programs\MovieMaker" + f"\\{name}\\{bundled_ai.FOLDER}\\"
+            self.assertLess(len(place) + build_ai_python.LONGEST, 260, name)
 
 
 class InstalledCheckTest(unittest.TestCase):
     """新しい版が起動できるかを、インストーラーが窓を出さずに聞く。"""
 
-    def ask(self, **modules):
-        with mock.patch.object(sys, "argv", ["MovieMaker.exe", startup.INSTALLED_CHECK]), \
+    def ask(self, *place, **modules):
+        with mock.patch.object(sys, "argv", ["MovieMaker.exe", startup.INSTALLED_CHECK, *place]), \
                 mock.patch.object(startup, "show") as show, mock.patch.object(startup.debuglog, "start") as log, \
                 mock.patch.dict(sys.modules, modules):
             code = startup.run()
@@ -85,6 +175,27 @@ class InstalledCheckTest(unittest.TestCase):
 
     def test_a_missing_part_is_an_error(self):
         self.assertNotEqual(self.ask(**{"moviemaker.desktop": None}), 0)
+
+    def test_the_reason_is_written_for_the_installer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            place = Path(folder) / "答え.txt"
+            self.assertEqual(self.ask(str(place)), 0)
+            self.assertFalse(place.exists())
+            self.assertNotEqual(self.ask(str(place), **{"moviemaker.desktop": None}), 0)
+            self.assertRegex(place.read_text(encoding="utf-8-sig"), "^アプリの部品を読み込めませんでした（.+）。$")
+            self.assertNotEqual(self.ask(str(Path(folder) / "無い" / "答え.txt"), **{"moviemaker.desktop": None}), 0)
+
+    def test_an_app_that_never_finishes_loading_does_not_stop_the_installer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            place = Path(folder) / "answer.txt"
+            code = ("import sys, time, types\n"
+                    "from moviemaker import startup\n"
+                    "startup.CHECK_LIMIT = .3\n"
+                    "startup.importlib.import_module = lambda *_: time.sleep(60)\n"
+                    f"sys.argv = ['x', startup.INSTALLED_CHECK, {str(place)!r}]\n"
+                    "sys.exit(startup.run())")
+            self.assertEqual(subprocess.run([sys.executable, "-c", code], cwd=ROOT, timeout=30).returncode, 3)
+            self.assertIn("終わりませんでした", place.read_text(encoding="utf-8-sig"))
 
 
 class StartFolderTest(unittest.TestCase):
@@ -113,6 +224,66 @@ class StartFolderTest(unittest.TestCase):
             before = Path.cwd()
             self.assertIsNone(save_location.start_folder())
         self.assertEqual(Path.cwd(), before)
+
+    def settings(self):
+        return QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat)
+
+    def test_a_folder_that_refuses_is_not_tried_at_every_start(self):
+        """書き込みを止められるたびに、Windows が知らせを出す PC がある。"""
+        self.documents.mkdir()
+        tried, writes = [], save_location._writes
+
+        def refuse(path):
+            tried.append(Path(path).parent)
+            return self.documents not in Path(path).parents and writes(path)
+        with mock.patch.object(save_location, "_writes", refuse):
+            self.assertEqual(save_location.start_folder(self.settings()), self.movies)
+            self.assertIn(self.documents / "MovieMaker", tried)
+            tried.clear()
+            self.assertEqual(save_location.start_folder(self.settings()), self.movies)
+            self.assertEqual(tried, [self.movies])
+            with mock.patch.object(save_location, "__version__", "99.0"):  # 更新のあとは、もう一度試す
+                save_location.start_folder(self.settings())
+            self.assertIn(self.documents / "MovieMaker", tried)
+
+    def test_a_remembered_folder_that_is_gone_is_not_made_again(self):
+        self.documents.mkdir()
+        gone = self.root / "取り外したドライブ"
+        self.settings().setValue(save_location.START_FOLDER, [save_location.__version__, str(gone)])
+        self.assertEqual(save_location.start_folder(self.settings()), self.documents / "MovieMaker")
+        self.assertFalse(gone.exists())
+
+    def test_a_shared_folder_that_does_not_answer_does_not_delay_the_window(self):
+        answer, asked = threading.Event(), threading.Event()
+        self.addCleanup(answer.set)
+
+        def silent(_path):
+            asked.set()
+            answer.wait(30)
+            return False
+        with mock.patch.object(save_location, "_writes", silent), mock.patch.object(Path, "home", return_value=self.root):
+            began = time.monotonic()
+            work = save_location.start_folder_later(self.settings)
+            self.assertLess(time.monotonic() - began, 1)
+            self.assertTrue(asked.wait(10))
+            self.assertTrue(work.daemon)  # 答えを待ったまま、アプリを閉じられる
+            self.assertEqual(Path.cwd(), self.root.resolve())  # その間も、アプリの部品の隣には保存させない
+            answer.set()
+            work.join(10)
+
+    def test_the_app_shows_its_window_first(self):
+        order = []
+        window = mock.MagicMock()
+        window.show.side_effect = lambda: order.append("窓")
+        with mock.patch.object(sys, "argv", ["MovieMaker"]), mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(desktop, "create_application"), mock.patch.object(desktop, "clear_unfinished_later"), \
+                mock.patch("moviemaker.debuglog.start"), mock.patch("moviemaker.video_preflight.known_blocked"), \
+                mock.patch("moviemaker.window_fit.keep_inside"), mock.patch("moviemaker.movie_player.end", return_value=0), \
+                mock.patch("moviemaker.startup.open_editor", return_value=(window, "")), \
+                mock.patch.object(save_location, "_writes", side_effect=AssertionError("画面のスレッドで書かない")), \
+                mock.patch.object(save_location, "start_folder_later", side_effect=lambda _settings: order.append("場所")):
+            self.assertEqual(desktop.main(), 0)
+        self.assertEqual(order, ["窓", "場所"])
 
 
 class MovedBundleTest(unittest.TestCase):

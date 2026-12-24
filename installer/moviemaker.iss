@@ -18,13 +18,20 @@
 ; このスクリプトは触らない。
 ; 管理者が、PC の利用者全員のために入れるときだけ、コマンドで /ALLUSERS を渡す
 ; (Program Files に入る)。利用者のフォルダーのプログラムを禁じた PC のための道。
+; 先に自分用に入れた版が残っていれば、消し方を知らせる。その場所は管理者でなくても書き換えられるので、
+; そこにあるアンインストーラーを、管理者の権限では動かさない。
 ;
 ; 1.5.46 までは管理者の許可で Program Files に入れていた。その版が残っていると、
 ; アイコンが 2 つ並び、古い方が開かれる。新しい版を置いて、起動できることを確かめてから、
 ; 前の版のアンインストーラーで片付ける。許可されなくても、新しい版は使える。
 ;
-; 更新: 前の部品を控え ({app}\.old) へ移してから置く。途中で止まったら、控えから前の版へ
+; 更新: 前の部品を控え ({app}\.mm-old) へ移してから置く。途中で止まったら、控えから前の版へ
 ; 戻す。先に消すと、空きの不足や中止のときに、前の版も新しい版も起動できなくなる。
+;
+; 入れる先には、利用者の物があることがある (/DIR でモデルの置き場を選んだときなど)。動かす物と消す物は、
+; インストーラーが置いた印のある物だけにする (下の Owned)。印の無い _internal と ai-python がある場所には入れない。
+;
+; 静かな導入 (/SILENT、/VERYSILENT) では、答える人がいないので、窓を出さずに記録 (/LOG) に書く。
 ;
 ; 同梱 ffmpeg (imageio-ffmpeg の静的バイナリ) は
 ; dist\MovieMaker\_internal\imageio_ffmpeg\binaries\ の中にあり、
@@ -33,7 +40,7 @@
 ;
 ; 作業フォルダー: ここではドキュメントに何も作らない。フォルダーの保護や、つながっていない
 ; 共有フォルダーで書けない PC では、導入がそこで止まるため。保存の窓が開く場所は、
-; アプリが起動のときに、書ける所を選ぶ (moviemaker\save_location.py の start_folder)。
+; アプリが画面を出したあとに、裏で、書ける所を選ぶ (moviemaker\save_location.py の start_folder)。
 
 ; AI 用の Python の一式 (tools/build_ai_python.py が作る dist\ai-python) は、
 ; /DAiPython=<一式の絶対パス> を渡したときだけ {app}\ai-python へ入れる。
@@ -53,6 +60,9 @@
 #define MyAppPublisher "Maguro-JP"
 #define MyAppExeName "MovieMaker.exe"
 #define MyAppId "{F0EFC81E-D9EA-4C56-B2D4-B523ED2A65A5}"
+; 更新の間だけ使う控えと、消す途中の控えの名前。利用者の物と重ならず、パスを長くしない名前にする
+#define OldName ".mm-old"
+#define DoneName ".mm-end"
 ; 前の版が残ったときの、新しい版のアイコンの名前
 #define MyOtherName "MovieMaker (新しい版)"
 ; 入れる物のおおよその大きさ (MB)。これより空きが少ないときだけ、入れる場所を聞く
@@ -119,9 +129,11 @@ Type: files; Name: "{autoprograms}\{#MyOtherName}.lnk"
 [UninstallDelete]
 ; 利用者のフォルダーは書けるので、動かしている間に Python が控え (__pycache__) を足すことがある
 Type: filesandordirs; Name: "{app}\_internal"
+#ifdef AiPython
 Type: filesandordirs; Name: "{app}\ai-python"
-Type: filesandordirs; Name: "{app}\.old"
-Type: filesandordirs; Name: "{app}\.old-done"
+#endif
+Type: filesandordirs; Name: "{app}\{#OldName}"
+Type: filesandordirs; Name: "{app}\{#DoneName}"
 Type: files; Name: "{autodesktop}\{#MyOtherName}.lnk"
 Type: files; Name: "{autoprograms}\{#MyOtherName}.lnk"
 
@@ -152,34 +164,107 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingD
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Check: WantsDesktopIcon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent; Check: Starts
 
 [Code]
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppId}_is1';
-  Parts = 4;
+  Parts = 8;
 
 var
   Place: String;          { 入れる先。app の定数は、失敗して終わる所では使えないことがある }
   Installing: Boolean;    { 入れる処理が始まっている }
   Aside: Boolean;         { 前の部品を控えへ移してあり、まだ新しい版を置き終えていない }
   DesktopIcon: Boolean;
+  Problem: String;        { 新しい版が起動できない理由。起動できれば空 }
 
 function InstalledAt(Param: String): String;
 begin
   Result := GetDateTimeString('yyyymmddhhnnss', #0, #0);
 end;
 
-{ アプリの部品。入れる先に利用者が置いた物を動かさないように、入れた物の名前だけを扱う }
+{ アプリの部品。入れる先に利用者が置いた物を動かさないように、入れた物の名前だけを扱う。
+  models は、利用者のモデルの置き場でもあり得るので、丸ごとは扱わない。印 (installed.ini) は、ほかの物を移し終えるまで残す }
 function PartName(Index: Integer): String;
 begin
   case Index of
     0: Result := 'MovieMaker.exe';
     1: Result := '_internal';
     2: Result := 'ai-python';
+    3: Result := 'models\sd-turbo';
+    4: Result := 'models\opus-mt-ja-en';
+    5: Result := 'models\rife422lite.onnx';
+    6: Result := 'models\realesr-general-x4v3.pth';
   else
-    Result := 'models';
+    Result := 'models\installed.ini';
   end;
+end;
+
+function Exists(Path: String): Boolean;
+begin
+  Result := FileExists(Path) or DirExists(Path);
+end;
+
+{ Folder に、このアプリが入っているか。MovieMaker.exe はセキュリティーソフトに消されることがあるので、中の部品でも見分ける }
+function AppIsIn(Folder: String): Boolean;
+begin
+  Result := FileExists(Folder + '\MovieMaker.exe') or FileExists(Folder + '\_internal\moviemaker\generate_ai.py');
+end;
+
+{ Folder にある部品が、インストーラーの置いた物か。同じ名前のフォルダーを、利用者が前から使っていることがある }
+function Owned(Folder: String; Index: Integer): Boolean;
+begin
+  if not Exists(Folder + '\' + PartName(Index)) then
+    Result := False
+  else if Index < 2 then
+    Result := AppIsIn(Folder)
+  else if Index = 2 then
+    Result := FileExists(Folder + '\ai-python\bundle.json') or FileExists(Folder + '\ai-python\installed.ini')
+  else
+    Result := FileExists(Folder + '\models\installed.ini');
+end;
+
+{ これから入れる物と名前が重なる、利用者かほかのアプリの物。無ければ空。混ぜると、どちらも壊れ、消すときに見分けられない }
+function InTheWay(Folder: String): String;
+#ifdef Models
+var
+  I: Integer;
+#endif
+begin
+  Result := '';
+  { 途中で止まった更新の跡なら、中の物はこのアプリの物 }
+  if DirExists(Folder + '\{#OldName}') then
+    Exit;
+  if DirExists(Folder + '\_internal') and not AppIsIn(Folder) then
+    Result := '_internal';
+#ifdef AiPython
+  if DirExists(Folder + '\ai-python') and not Owned(Folder, 2) then
+    Result := 'ai-python';
+#endif
+#ifdef Models
+  for I := 3 to 6 do
+    if Exists(Folder + '\' + PartName(I)) and not Owned(Folder, I) and not AppIsIn(Folder) then
+      Result := PartName(I);
+#endif
+end;
+
+function InTheWayMessage(Folder: String): String;
+begin
+  Result := InTheWay(Folder);
+  if Result <> '' then
+    Result := 'この場所には、MovieMaker の物ではない「' + Result + '」があるため、入れられません。' + #13#10 +
+      Folder + #13#10#13#10 +
+      '中の物を守るため、何も変えていません。空のフォルダーなど、別の場所を選んでください。';
+end;
+
+{ 静かな導入では、答える人がいないので、窓を出さずに Default を答えにする }
+function Ask(Text: String; Kind: TMsgBoxType; Buttons, Default: Integer): Integer;
+begin
+  Log(Text);
+  if WizardSilent then
+    Result := Default
+  else
+    Result := MsgBox(Text, Kind, Buttons);
 end;
 
 { 1.5.46 までが、管理者の許可で入れた版のアンインストーラー。無ければ空 }
@@ -197,6 +282,12 @@ begin
   { 同じ場所に入れるときに動かすと、新しい版まで消える }
   if FileExists(Command) and (CompareText(ExtractFileDir(Command), RemoveBackslashUnlessRoot(WizardDirValue)) <> 0) then
     Result := Command;
+end;
+
+{ 全員用に入れるときに、この人の分として前に入れた版が残っているか }
+function OwnCopyLeft: Boolean;
+begin
+  Result := IsAdminInstallMode and RegKeyExists(HKCU, UninstallKey);
 end;
 
 function FreeMB(Path: String): Int64;
@@ -220,9 +311,28 @@ begin
   if PageID = wpSelectDir then begin
     Former := FormerUninstaller;
     { 前の版を別のドライブに入れていた利用者には、黙って C ドライブに入れずに、場所を聞く }
-    Result := (FreeMB(WizardDirValue) >= {#NeedMB}) and
+    Result := (FreeMB(WizardDirValue) >= {#NeedMB}) and (InTheWay(WizardDirValue) = '') and
       ((Former = '') or (CompareText(ExtractFileDrive(Former), ExtractFileDrive(WizardDirValue)) = 0));
   end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Text: String;
+begin
+  Result := True;
+  if (CurPageID = wpSelectDir) and not WizardSilent then begin
+    Text := InTheWayMessage(WizardDirValue);
+    Result := Text = '';
+    if not Result then
+      MsgBox(Text, mbError, MB_OK);
+  end;
+end;
+
+{ 空でない文を返すと、何も変えずに終わる。場所を聞く画面が出ない静かな導入でも、ここは通る }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := InTheWayMessage(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
@@ -233,6 +343,9 @@ begin
     Result := Result + NewLine + NewLine +
       '前の版が別の場所に入っています。新しい版を入れたあとに片付けます。' + NewLine +
       '途中で、変更を許可するかを Windows が聞くので、「はい」を押してください。';
+  if OwnCopyLeft then
+    Result := Result + NewLine + NewLine +
+      '自分用に入れた MovieMaker が残っています。先に Windows の「設定」の「アプリ」で消すと、アイコンが 2 つ並びません。';
 end;
 
 { 前の版は別の場所にあるので、入れるファイルの確認だけでは、開いたままでも見つからない }
@@ -264,11 +377,6 @@ begin
     DesktopIcon := True;
 end;
 
-function Exists(Path: String): Boolean;
-begin
-  Result := FileExists(Path) or DirExists(Path);
-end;
-
 procedure Remove(Path: String);
 begin
   if DirExists(Path) then
@@ -277,14 +385,45 @@ begin
     DeleteFile(Path);
 end;
 
-function MoveParts(Source, Target: String): Boolean;
+function HasParts(Folder: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to Parts - 1 do
+    Result := Result or Owned(Folder, I);
+end;
+
+{ 前の版の部品を控えへ移す。1 つでも移せなければ False }
+function MoveAside: Boolean;
 var
   I: Integer;
 begin
   Result := True;
+  CreateDir(Place + '\{#OldName}');
+  CreateDir(Place + '\{#OldName}\models');
   for I := 0 to Parts - 1 do
-    if Exists(Source + '\' + PartName(I)) then
-      Result := RenameFile(Source + '\' + PartName(I), Target + '\' + PartName(I)) and Result;
+    if Owned(Place, I) then
+      Result := RenameFile(Place + '\' + PartName(I), Place + '\{#OldName}\' + PartName(I)) and Result;
+  { 利用者の物が残っていれば、消えない }
+  RemoveDir(Place + '\{#OldName}\models');
+  if DirExists(Place + '\{#OldName}\models') then
+    RemoveDir(Place + '\models');
+end;
+
+{ 控えの中は、前の版の部品だけなので、全部を戻す }
+function MoveBack: Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  if DirExists(Place + '\{#OldName}\models') then
+    CreateDir(Place + '\models');
+  for I := 0 to Parts - 1 do
+    if Exists(Place + '\{#OldName}\' + PartName(I)) then
+      Result := RenameFile(Place + '\{#OldName}\' + PartName(I), Place + '\' + PartName(I)) and Result;
+  RemoveDir(Place + '\{#OldName}\models');
+  RemoveDir(Place + '\{#OldName}');
 end;
 
 { 置きかけの新しい部品を消して、控えの前の版を戻す }
@@ -293,13 +432,12 @@ var
   I: Integer;
 begin
   for I := 0 to Parts - 1 do
-    if Exists(Place + '\.old\' + PartName(I)) then
+    if Exists(Place + '\{#OldName}\' + PartName(I)) then
       Remove(Place + '\' + PartName(I));
-  if MoveParts(Place + '\.old', Place) then begin
-    RemoveDir(Place + '\.old');
-    Log('Restored the former version.');
-  end else
-    Log('Could not restore the former version. It stays in .old.');
+  if MoveBack then
+    Log('Restored the former version.')
+  else
+    Log('Could not restore the former version. It stays in {#OldName}.');
   Aside := False;
 end;
 
@@ -321,6 +459,21 @@ begin
     end;
 end;
 
+{ 前の版の部品の大きさ。同じ場所にある利用者の物（モデルなど）は数えない }
+function PartsMB: Int64;
+var
+  I, Size: Integer;
+begin
+  Result := 0;
+  for I := 0 to Parts - 1 do
+    if Owned(Place, I) then
+      if DirExists(Place + '\' + PartName(I)) then
+        Result := Result + FolderSize(Place + '\' + PartName(I))
+      else if FileSize(Place + '\' + PartName(I), Size) then
+        Result := Result + Size;
+  Result := Result div 1048576;
+end;
+
 { 前の版の部品を控えへ移す。名前を付け替えるだけなので、すぐに終わる }
 procedure MoveFormer;
 var
@@ -328,35 +481,34 @@ var
   Free: Int64;
 begin
   Place := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
-  Remove(Place + '\.old-done');
+  Remove(Place + '\{#DoneName}');
   { 前の更新が、電源が切れるなどで途中で止まっていれば、置きかけの物を捨てて、前の版に戻してから始める }
-  if DirExists(Place + '\.old') then
+  if DirExists(Place + '\{#OldName}') then
     RestoreFormer;
-  { 利用者が選んだ、別の物が入ったフォルダーを触らない }
-  if not DirExists(Place + '\_internal') or
-     not (FileExists(Place + '\MovieMaker.exe') or FileExists(Place + '\unins000.dat')) then
+  if not HasParts(Place) then
     Exit;
-  { 前の版と新しい版の両方を置く空きが無ければ、控えを取らずに、先に消す。控えのために更新できなくなるのを避ける }
+  { 前の版と新しい版の両方を置く空きが無く、前の版を消せば足りるときだけ、控えを取らずに先に消す。
+    控えのために更新できなくなるのを避ける。消しても足りないときは、控えを取り、失敗したら前の版へ戻す }
   Free := FreeMB(Place);
-  if (Free >= 0) and (Free < FolderSize(Place) div 1048576 * 3 div 2 + 500) then begin
+  if (Free >= 0) and (Free < {#NeedMB}) and (Free + PartsMB >= {#NeedMB}) then begin
     Log('Not enough free space to keep the former version.');
     for I := 0 to Parts - 1 do
-      Remove(Place + '\' + PartName(I));
+      if Owned(Place, I) then
+        Remove(Place + '\' + PartName(I));
+    RemoveDir(Place + '\models');
     Exit;
   end;
   repeat
     { 閉じたばかりのアプリや、セキュリティーソフトの検査が、少しの間ファイルを離さないことがある }
     for Turn := 1 to 6 do begin
-      CreateDir(Place + '\.old');
-      if MoveParts(Place, Place + '\.old') then begin
+      if MoveAside then begin
         Aside := True;
         Exit;
       end;
-      MoveParts(Place + '\.old', Place);
-      RemoveDir(Place + '\.old');
+      MoveBack;
       Sleep(2000);
     end;
-  until SuppressibleMsgBox('前の版のファイルが使われているため、入れ替えられません。' + #13#10 +
+  until Ask('前の版のファイルが使われているため、入れ替えられません。' + #13#10 +
     'MovieMaker を閉じてから「再試行」を押してください。「キャンセル」を押すと、前の版のまま終わります。',
     mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY;
   Abort;
@@ -378,10 +530,54 @@ begin
   RenameFile(Folder + '\{#MyAppName}.lnk', Folder + '\{#MyOtherName}.lnk');
 end;
 
+{ 新しい版が起動できない理由。起動できれば空。アプリが、部品を全部読み込めるかを確かめて、理由をファイルに書く。
+  返事が無いままの PC で導入が終わらなくならないように、アプリの側が時間を切る (moviemaker/startup.py) }
+function StartProblem: String;
+var
+  Code: Integer;
+  Answer: String;
+  Lines: TArrayOfString;
+begin
+  Result := '';
+  WizardForm.StatusLabel.Caption := '新しい版が起動できることを確かめています...';
+  Answer := ExpandConstant('{tmp}\installed-check.txt');
+  if not Exec(Place + '\MovieMaker.exe', '--installed-check "' + Answer + '"', Place, SW_HIDE, ewWaitUntilTerminated, Code) then
+    Result := SysErrorMessage(Code)
+  else if Code <> 0 then
+    if LoadStringsFromFile(Answer, Lines) and (GetArrayLength(Lines) > 0) then
+      Result := Lines[0]
+    else
+      Result := Format('アプリが途中で終わりました（終了コード %d）。', [Code]);
+end;
+
+{ 起動できない版を開く所を、完了の画面に出さない }
+function Starts: Boolean;
+begin
+  Result := Problem = '';
+end;
+
+procedure TellProblem;
+var
+  Text: String;
+begin
+  Log('The new version does not start.');
+  Text := '新しい版を入れましたが、この PC では起動できませんでした。' + #13#10 +
+    '理由: ' + Problem + #13#10#13#10 +
+    '次の順に試してください。' + #13#10 +
+    '1. セキュリティーソフトの、止めたファイルの一覧に MovieMaker があれば、元に戻して許可する' + #13#10 +
+    '2. PC を再起動して、MovieMaker を開く' + #13#10 +
+    '3. 開けなければ、このインストーラーをもう一度開いて入れ直す' + #13#10#13#10 +
+    '会社や学校の PC では、許可されていないプログラムが止められることがあります。管理者に相談してください。' + #13#10 +
+    '作った動画、設定、取得したモデルは消えません。';
+  if FormerUninstaller <> '' then
+    Text := Text + #13#10 + '前の版は、消さずに残しています。';
+  Ask(Text, mbError, MB_OK, IDOK);
+end;
+
 { 管理者の許可で入れた前の版を片付ける。利用者の物（動画、設定、モデル）は、前の版のアンインストーラーも消さない }
 procedure RemoveFormer;
 var
-  Former, Reason: String;
+  Former: String;
   Code, Wait: Integer;
 begin
   Former := FormerUninstaller;
@@ -389,17 +585,7 @@ begin
     Exit;
   WizardForm.StatusLabel.Caption := '前の版を片付けています...';
   { 利用者のフォルダーのプログラムを禁じた PC では、新しい版は起動できない。使える前の版まで失わせない }
-  Reason := '';
-  if not Exec(Place + '\MovieMaker.exe', '--installed-check', Place, SW_HIDE, ewWaitUntilTerminated, Code) then
-    Reason := SysErrorMessage(Code)
-  else if Code <> 0 then
-    Reason := '終了コード ' + IntToStr(Code);
-  if Reason <> '' then begin
-    Log(Format('The new version does not start (%d). Keeping the former one.', [Code]));
-    SuppressibleMsgBox('新しい版を入れましたが、この PC では起動できませんでした。前の版は、消さずに残しています。' + #13#10 +
-      '会社や学校の PC では、許可されていないプログラムが止められることがあります。管理者に相談してください。' + #13#10#13#10 +
-      '理由: ' + Reason, mbError, MB_OK, IDOK);
-  end else
+  if Problem = '' then
     repeat
       if ShellExec('runas', Former, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
         { アンインストーラーは、写しを動かして先に終わることがある }
@@ -413,13 +599,23 @@ begin
         Exit;
       end;
       Log(Format('The former version is still there (%d).', [Code]));
-    until SuppressibleMsgBox('新しい版は入りましたが、前の版を片付けられませんでした。' + #13#10 +
+    until Ask('新しい版は入りましたが、前の版を片付けられませんでした。' + #13#10 +
       '残っていると、アイコンが 2 つ並び、前の版を開いてしまうことがあります。作った動画、設定、取得したモデルは消えません。' + #13#10#13#10 +
       '「再試行」を押し、変更を許可するかを聞かれたら「はい」を押してください。' + #13#10 +
       '「キャンセル」を押すと、前の版を残します。新しい版のアイコンは「{#MyOtherName}」という名前になります。',
       mbConfirmation, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY;
   RenameIcon(ExpandConstant('{autodesktop}'));
   RenameIcon(ExpandConstant('{autoprograms}'));
+end;
+
+{ 全員用に入れたあとも、自分用の版が残っていれば、消し方を知らせる }
+procedure TellOwnCopy;
+begin
+  if OwnCopyLeft then
+    Ask('全員用の MovieMaker を入れました。前に自分用に入れた MovieMaker も残っていて、同じ名前のアイコンが 2 つ並びます。' + #13#10#13#10 +
+      'Windows の「設定」の「アプリ」で、使わない方の MovieMaker を消してください。' + #13#10 +
+      '作った動画、設定、取得したモデルは消えません。',
+      mbInformation, MB_OK, IDOK);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -431,12 +627,16 @@ begin
     if Aside then begin
       { 名前を付け替えてから消す。消す途中で止まっても、次の更新が、前の版へ戻す控えと取り違えない }
       Aside := False;
-      if RenameFile(Place + '\.old', Place + '\.old-done') then
-        Remove(Place + '\.old-done')
+      if RenameFile(Place + '\{#OldName}', Place + '\{#DoneName}') then
+        Remove(Place + '\{#DoneName}')
       else
-        Remove(Place + '\.old');
+        Remove(Place + '\{#OldName}');
     end;
+    Problem := StartProblem;
+    if Problem <> '' then
+      TellProblem;
     RemoveFormer;
+    TellOwnCopy;
   end;
 end;
 

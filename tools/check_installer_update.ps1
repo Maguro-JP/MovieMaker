@@ -1,6 +1,7 @@
 # 作ったインストーラーで、利用者の PC で起きる入れ替えを通す（tools/full_check.ps1 が作って入れたあとに動かす）。
-# 1. アプリを開いたままの更新  2. 消したあとに利用者の物が残ること  3. 管理者の許可で入れた前の版からの更新
-# 4. 名前に日本語と空白があり、管理者でなく、ドキュメントに書けない利用者での導入
+# 1. アプリを開いたままの更新  2. 途中で止まった更新の控えからの更新  3. 消したあとに利用者の物が残ること
+# 4. 管理者の許可で入れた前の版からの更新（片付けられなかったときと、その次の更新も）
+# 5. 名前に日本語と空白があり、管理者でなく、ドキュメントに書けない利用者での導入
 # 許可の窓（UAC）で「いいえ」を押す所は、検査の PC では窓が出ないので、確かめられない。
 $ErrorActionPreference = "Stop"
 $version = (Get-Content "VERSION" -Raw).Trim()
@@ -42,7 +43,18 @@ $kept = Join-Path $env:LOCALAPPDATA "MovieMaker\videos\installer-check.mp4"
 New-Item -ItemType Directory -Force (Split-Path $kept) | Out-Null
 Set-Content $kept "movie"
 New-Item -Force "HKCU:\Software\Maguro-JP\MovieMaker\installer-check" | Out-Null
-function Assert-Kept { Assert ((Test-Path $kept) -and (Test-Path "HKCU:\Software\Maguro-JP\MovieMaker\installer-check")) "The videos and the settings are kept." }
+# 入れる先が、利用者のモデルの置き場でもある PC（/DIR で選べる）
+$model = Join-Path $place "models\hub\installer-check.safetensors"
+New-Item -ItemType Directory -Force (Split-Path $model) | Out-Null
+Set-Content $model "model"
+function Assert-Kept {
+  Assert ((Test-Path $kept) -and (Test-Path "HKCU:\Software\Maguro-JP\MovieMaker\installer-check")) "The videos and the settings are kept."
+  Assert (Test-Path $model) "The models of the user beside the app are kept."
+}
+function Get-Icons {
+  @([Environment]::GetFolderPath("Desktop"), [Environment]::GetFolderPath("CommonDesktopDirectory")) |
+    ForEach-Object { Get-ChildItem $_ -Filter "MovieMaker*.lnk" }
+}
 
 Assert (Test-Path $app) "The app is installed for this user."
 $stale = Join-Path $place "_internal\from-the-former-version.txt"
@@ -51,7 +63,21 @@ $opened = Open-App $app
 Install $installer
 Assert $opened.HasExited "The update closed the open app."
 Assert (-not (Test-Path $stale)) "No part of the former version is left."
-Assert (-not (Test-Path (Join-Path $place ".old*"))) "The spare copy is removed."
+Assert (-not (Test-Path (Join-Path $place ".mm-*"))) "The spare copy is removed."
+Assert-Kept
+
+# 前の更新が、部品を控えへ移したあとで止まった形（電源が切れたとき）
+$old = Join-Path $place ".mm-old"
+New-Item -ItemType Directory $old | Out-Null
+foreach ($part in "MovieMaker.exe", "_internal") { Move-Item (Join-Path $place $part) $old }
+Set-Content (Join-Path $old "_internal\from-the-former-version.txt") "old"
+New-Item -ItemType Directory (Join-Path $place "_internal") | Out-Null
+$half = Join-Path $place "_internal\half-placed.txt"
+Set-Content $half "new"
+Install $installer
+Assert ((Get-Content $log -Raw).Contains("Restored the former version.")) "The interrupted update is undone first."
+Assert (-not ((Test-Path $stale) -or (Test-Path $half) -or (Test-Path $old))) "Nothing of the interrupted update is left."
+Wait-Ended (Start-Process $app -ArgumentList "--installed-check" -PassThru) "The app after the interrupted update"
 Assert-Kept
 
 Wait-Ended (Start-Process (Join-Path $place "unins000.exe") -ArgumentList $quiet -PassThru) "The uninstaller"
@@ -64,15 +90,27 @@ Invoke-WebRequest "https://github.com/Maguro-JP/MovieMaker/releases/download/v1.
 Install $former
 $formerApp = Join-Path $env:ProgramFiles "MovieMaker\MovieMaker.exe"
 Assert (Test-Path $formerApp) "The former version is in Program Files."
+
+# 前の版を片付けられないとき（許可を断られた PC の代わりに、失敗する物をアンインストーラーの場所に置く）
+$uninstaller = Join-Path $env:ProgramFiles "MovieMaker\unins000.exe"
+$spare = Join-Path $env:RUNNER_TEMP "unins000.exe"
+Move-Item $uninstaller $spare
+Copy-Item "$env:SystemRoot\System32\where.exe" $uninstaller
+Install $installer
+Assert ((Test-Path $app) -and (Test-Path $formerApp)) "The new version is installed although the former one stays."
+$names = @(Get-Icons | ForEach-Object Name)
+Assert (($names.Count -eq 2) -and ($names -contains "MovieMaker (新しい版).lnk") -and ($names -contains "MovieMaker.lnk")) "The icons tell the two versions apart: $names"
+Remove-Item $uninstaller
+Move-Item $spare $uninstaller
+
 $opened = Open-App $formerApp
 Install $installer
 Assert $opened.HasExited "The update closed the former version."
 Assert (Test-Path $app) "The new version is installed for this user."
 Assert (-not (Test-Path $formerApp)) "The former version is removed."
 Assert (-not (Test-Path "HKLM:\$key")) "Only one version is in the list of apps."
-$icons = @([Environment]::GetFolderPath("Desktop"), [Environment]::GetFolderPath("CommonDesktopDirectory")) |
-  ForEach-Object { Get-ChildItem $_ -Filter "MovieMaker*.lnk" }
-Assert ($icons.Count -eq 1) "Only one icon is on the desktop."
+$icons = @(Get-Icons)
+Assert (($icons.Count -eq 1) -and ($icons[0].Name -eq "MovieMaker.lnk")) "Only one icon is on the desktop, with the usual name."
 Assert ((New-Object -ComObject WScript.Shell).CreateShortcut($icons[0].FullName).TargetPath -eq $app) "The icon opens the new version."
 Assert-Kept
 

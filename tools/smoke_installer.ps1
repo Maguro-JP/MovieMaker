@@ -67,8 +67,9 @@ if ($Models) {
     foreach ($name in $names) { Set-Item "env:$name" (Join-Path $env:RUNNER_TEMP "no-such-place") }
     $out = Join-Path $env:RUNNER_TEMP ("MovieMaker-check-" + [guid]::NewGuid().ToString("N"))
     $run = Start-Process -FilePath $app -ArgumentList @('--full-check', "`"$out`"", '--movie-only') -PassThru
+    # アプリは、これより 5 分早く自分で諦めて、理由を残す（moviemaker/full_check.py の whole_limit）
     if (-not $run.WaitForExit(1800000)) {
-      Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue
+      taskkill.exe /T /F /PID $run.Id
       throw "The installed app did not finish the first movie."
     }
     Get-Content (Join-Path $out "result.json") -Encoding utf8

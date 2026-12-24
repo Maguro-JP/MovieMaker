@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 
 # Inno Setup は、AppId に _is1 を付けた名前で、入れた場所を登録する。管理者で入れると HKLM、利用者ごとなら HKCU に残る。
 function Find-InstalledApp {
-  $id = (Select-String -Path "installer/moviemaker.iss" -Pattern '^AppId=\{(\{[^}]+\})').Matches[0].Groups[1].Value
+  $id = (Select-String -Path "installer/moviemaker.iss" -Pattern '^#define MyAppId "(\{[^}]+\})"').Matches[0].Groups[1].Value
   $places = @("HKCU:", "HKLM:" | ForEach-Object {
       (Get-ItemProperty -LiteralPath "$_\Software\Microsoft\Windows\CurrentVersion\Uninstall\${id}_is1" -ErrorAction SilentlyContinue).InstallLocation
     } | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ "MovieMaker.exe")) } | Select-Object -Unique)
@@ -46,9 +46,13 @@ if ($BundledPython) {
   Get-ChildItem env: | Where-Object Name -Match '^(PYTHON|MOVIEMAKER_|HF_|LLM_HOME|TORCH_|QT_)' | ForEach-Object { Remove-Item "env:$($_.Name)" }
 }
 $run = Start-Process -FilePath $exe -ArgumentList $options -PassThru
+# アプリは、これより 5 分早く自分で諦めて、理由を残す（moviemaker/full_check.py の whole_limit）。
 # 動画 1 本の検査は、ワークフローの段の上限（45 分）より先に打ち切り、ログを残せるようにする。
 $ended = $run.WaitForExit($(if ($BundledPython) { 2100000 } else { 3600000 }))
-if (-not $ended) { Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue }
+if (-not $ended) { taskkill.exe /T /F /PID $run.Id }  # アプリが動かしている AI 用の Python と ffmpeg も止める
+# アプリだけが先に落ちていれば、同梱の Python が残る。部品のファイルを開いたままにさせない。
+$left = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $App "ai-python"), "OrdinalIgnoreCase") })
+if ($left) { Write-Host "Stopping $($left.Count) process(es) left by the app."; $left | Stop-Process -Force -ErrorAction SilentlyContinue }
 $log = Join-Path $env:LOCALAPPDATA "MovieMaker\logs\moviemaker.log"
 if (Test-Path $log) { Copy-Item $log $out; Get-Content $log -Tail 60 -Encoding utf8 }
 if (Test-Path "$out\result.json") { Get-Content "$out\result.json" -Encoding utf8 }

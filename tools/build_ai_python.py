@@ -37,8 +37,9 @@ ARCHIVES = {  # 配布元の SHA256SUMS の値
 }
 URL = "https://github.com/astral-sh/python-build-standalone/releases/download/{build}/{name}"
 # 一式の中の相対パスの上限（文字）。既定の置き場（C:\Users\<利用者の名前>\AppData\Local\Programs\MovieMaker\ai-python）と、
-# 更新の間だけ移す控え（.old）を足しても、260 文字に届かせない。利用者のフォルダーの名前は 40 文字まで見込む
-LONGEST = 159
+# 更新の間だけ移す控えの名前（installer/moviemaker.iss の OldName と DoneName）を足しても、260 文字に届かせない。
+# 利用者のフォルダーの名前は 40 文字、控えの名前は 9 文字まで見込む
+LONGEST = 155
 # 使わない標準の部品。窓は、アプリの側だけが出す。turtle は tkinter が無いと読めないが、小さいので残る
 UNUSED_STDLIB = ("test", "idlelib", "turtledemo", "tkinter", "_tkinter")
 WORKERS = ("generate_ai", "chat_worker", "story_worker", "drawing_worker", "wan_idle", "portrait", "key_motion",

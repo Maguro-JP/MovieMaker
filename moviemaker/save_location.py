@@ -7,17 +7,19 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 
 from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QMessageBox
 
-from . import debuglog
+from . import __version__, debuglog
 from .atomic_output import PREFIX, atomic_output, publish_new_file
 
 DEFAULT_VIDEO_FOLDER = "video/default-folder"
 RECENT_VIDEO_FOLDER = "video/recent-folder"
+START_FOLDER = "video/start-folder"  # start_folder が決めた場所と、決めたときの版
 NO_SPACE = "No space left on device"  # 空きが足りないときに ffmpeg が書く文
 
 
@@ -216,23 +218,50 @@ def spare_folders():
     return found
 
 
-def start_folder():
+def start_folder(settings=None):
     """保存の窓が、場所を渡されないときに開くフォルダーを決め、そこをカレントにする。どこにも書けなければ、変えずに None。
 
     ショートカットの作業フォルダーは、アプリを入れた場所になっている。そのままでは、作った物をアプリの部品の隣に
     保存させてしまう。ドキュメントは、フォルダーの保護や、つながっていない共有フォルダーで書けない PC がある。
+    決めた場所は settings に残し、同じ版の間は先に使う。書けない場所を起動のたびに試すと、そのたびに Windows が
+    「ブロックしました」と知らせる PC がある。
     """
     folders = spare_folders()
     documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
-    for folder in ([Path(documents) / "MovieMaker"] if documents else []) + folders[1:] + folders[:1]:
+    folders = ([Path(documents) / "MovieMaker"] if documents else []) + folders[1:] + folders[:1]
+    version, *before = (settings.value(START_FOLDER) if settings is not None else None) or [None]
+    if version == __version__ and before and (last := existing_folder(before[0])):
+        folders = [last] + [folder for folder in folders if folder != last]
+    for folder in folders:
         try:
             folder.mkdir(parents=True, exist_ok=True)
             if _writes(folder / f"{PREFIX}{uuid.uuid4().hex[:8]}.mp4"):
                 os.chdir(folder)
+                if settings is not None:
+                    settings.setValue(START_FOLDER, [__version__, str(folder)])
                 return folder
         except OSError:
             continue
     return None
+
+
+def start_folder_later(load_settings):
+    """start_folder を、起動を待たせないように裏で動かす。つながらない共有フォルダーは、答えるまでに何十秒もかかる。
+
+    決まるまでの間は、必ずある利用者のフォルダーを使う。load_settings は、設定を開く関数。使うスレッドの中で開く。"""
+    try:
+        os.chdir(Path.home())
+    except (OSError, RuntimeError):
+        pass
+
+    def work():
+        try:
+            start_folder(load_settings())
+        except Exception as exc:  # 決められなくても、保存の窓は、利用者のフォルダーから開ける
+            debuglog.write("保存の窓が始めに開く場所を決められませんでした", str(exc))
+    thread = threading.Thread(target=work, name="start-folder", daemon=True)
+    thread.start()
+    return thread
 
 
 def _spare_paths(path):

@@ -3,16 +3,18 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import SIGNAL, QSettings, QThread, Signal
 from PySide6.QtMultimedia import QMediaPlayer
-from moviemaker import ai_movie, bundled_ai, first_setup, full_check, getting_started, model_download_view
+from moviemaker import ai_movie, bundled_ai, first_setup, full_check, generate_ai, getting_started, model_download_view
 from moviemaker.desktop import Editor, create_application
 from moviemaker.studio import Studio
 from moviemaker.pipeline import find_ffmpeg
@@ -99,7 +101,7 @@ class FullCheckTests(unittest.TestCase):
         self.assertEqual([step["name"] for step in record["steps"]],
                          ["指示を書いて作成を押す", "AI の準備", "動画の作成", "動画編集と書き出し"])
 
-    def run_bundled(self, launches=("bundled",), setup=False, told=(), source="testsrc2=size=320x180:rate=24"):
+    def run_bundled(self, launches=("bundled",), setup=False, told=(), source="testsrc2=size=320x180:rate=24", work=None, **options):
         """同梱の AI 用の Python だけで作る検査を通す。モデルの取得と Python の起動は、始めようとした事だけを残す。"""
         place = self.root / "ai-python"
         programs = {"bundled": str(bundled_ai.python_in(place)), "other": str(self.root / "他の Python" / "python.exe")}
@@ -122,6 +124,8 @@ class FullCheckTests(unittest.TestCase):
                     self.msleep(5)
                 for text in told:
                     self.stage.emit("補間", text)
+                if work:
+                    return work(self)
                 for name in launches:
                     with self_test.assertRaises(OSError):
                         subprocess.Popen([programs[name], "-u", "generate_ai.py"])
@@ -137,7 +141,7 @@ class FullCheckTests(unittest.TestCase):
               patch.object(first_setup, "translator_ready", lambda *_args: len(fetched) > 1),
               patch("moviemaker.desktop.InstructionJob", Job)):
             code = full_check.FullCheck(self.app, self.window, self.root / "out", setup_limit=10, movie_limit=30,
-                                        bundled_python=True).run()
+                                        bundled_python=True, **options).run()
             box = self.window._setup_offer
             if box.isVisible():  # 済んで閉じた窓をもう一度閉じると、続きの作成がまた始まる
                 box.reject()
@@ -174,6 +178,47 @@ class FullCheckTests(unittest.TestCase):
         code, record, _ = self.run_bundled(told=("1 / 2", ai_movie.RIFE_STOPPED))
         self.assertEqual(code, 1)
         self.assertIn(ai_movie.RIFE_STOPPED, record["error"])
+
+    def test_a_movie_that_was_only_enlarged_does_not_pass(self):
+        code, record, _ = self.run_bundled(told=(generate_ai.SHARPEN_UNAVAILABLE.format(512, 288),))
+        self.assertEqual(code, 1)
+        self.assertIn("代わりの作り方で仕上げました", record["error"])
+
+    def test_the_app_gives_up_by_itself_with_a_reason_and_stops_the_work(self):
+        """外から止められると、理由も画面も残らず、AI 用の Python が動いたままになる。"""
+        ended = []
+
+        def stuck(job):
+            while job.receivers(SIGNAL("stage(QString,QString)")) < 2:
+                job.msleep(5)
+            job.stage.emit("AI作画", "絵を描いています")
+            job.cancelled.wait(30)
+            ended.append(time.monotonic())
+            job.outcome.emit("", "", True)
+        code, record, _ = self.run_bundled(work=stuck, total_limit=3)
+        self.assertEqual(code, 1)
+        self.assertRegex(record["error"], "動画の作成の途中で、確認の全体の上限")
+        self.assertIn("AI作画  絵を描いています", record["last_told"])
+        self.assertEqual(len(ended), 1)
+        self.assertTrue((self.root / "out" / "4-made.png").is_file())
+
+    def test_a_preparation_that_does_not_end_is_stopped_too(self):
+        stopped = []
+
+        class Stuck(FakeSetup):
+            def run(self, *_reports):
+                limit = time.monotonic() + 30
+                while not stopped and time.monotonic() < limit:
+                    time.sleep(.01)
+                return "cancelled"
+
+            def cancel(self):
+                stopped.append(1)
+        with patch.object(sys.modules[__name__], "FakeSetup", Stuck):
+            code, record = self.run_check(total_limit=2)
+        self.assertEqual((code, stopped), (1, [1]))
+        self.assertIn("AI の準備の途中で、確認の全体の上限", record["error"])
+        self.assertFalse(self.window._setup_offer.running())
 
     def test_the_started_program_is_read_from_both_forms(self):
         """Windows では、起動する物が、引数を 1 つにつないだ文で届く。"""
@@ -299,7 +344,7 @@ class WorkflowTests(unittest.TestCase):
                         for words in ("id: movie", "tools/full_check.ps1"))
         self.assertIn('-eq "workflow_dispatch"', decide)
         self.assertIn("git diff --name-only HEAD^1 HEAD -- VERSION", decide)
-        self.assertIn("if: steps.movie.outputs.needed == 'true'", make)
+        self.assertIn("\n        if: steps.movie.outputs.needed == 'true' && env.BUNDLE_MODELS != 'true'\n", make)
         self.assertIn("-Installed -BundledPython", make)
         self.assertRegex(make, r"timeout-minutes: \d+")
         self.assertRegex(text, r"(?s)path: full-check\n.*retention-days: 3\n")
@@ -313,9 +358,47 @@ class WorkflowTests(unittest.TestCase):
         pattern = re.search(r"-Pattern '([^']+)'", text).group(1)
         self.assertRegex(re.search(pattern, installer, re.M).group(1), r"^\{[0-9A-F-]{36}\}$")
 
-    def test_the_app_takes_the_same_word_as_the_check(self):
-        self.assertIn("'--bundled-python'", (self.ROOT / "tools/full_check.ps1").read_text(encoding="utf-8"))
+    def test_the_script_hands_everything_over_and_looks_at_the_answer(self):
+        """1 つでも抜けると、確かめたい道を通らないまま、検査が通る。"""
+        text = (self.ROOT / "tools/full_check.ps1").read_text(encoding="utf-8")
+        only = re.search(r"(?ms)^if \(\$BundledPython\) \{\n(.*?)^\}", text)[1]
+        self.assertIn("\n$options = @('--full-check', \"`\"$out`\"\")\n", text)
+        self.assertIn("  $options += '--bundled-python'\n", only)
+        self.assertRegex(only, r'(?m)^  \$env:PATH = "(\$env:SystemRoot[^;"]*;?)+"$')
+        self.assertRegex(only, r"\^\(PYTHON\|MOVIEMAKER_\|HF_.*Remove-Item")
+        self.assertIn("\n$run = Start-Process -FilePath $exe -ArgumentList $options -PassThru\n", text)
+        self.assertIn("\nif (-not $App) { $App = Find-InstalledApp }\n$exe = Join-Path $App \"MovieMaker.exe\"\n", text)
+        self.assertRegex(text, r'(?m)^if \(-not \$ended\) \{ throw ')
+        self.assertRegex(text, r'(?m)^if \(\$run\.ExitCode -ne 0\) \{ throw ')
         self.assertIn('"--bundled-python" in sys.argv', (self.ROOT / "moviemaker/desktop.py").read_text(encoding="utf-8"))
+
+    def test_the_app_gives_up_before_the_script_does(self):
+        script = (self.ROOT / "tools/full_check.ps1").read_text(encoding="utf-8")
+        bundled, whole = map(int, re.search(r"\$BundledPython\) \{ (\d+) \} else \{ (\d+) \}", script).groups())
+        smoke = (self.ROOT / "tools/smoke_installer.ps1").read_text(encoding="utf-8")
+        alone = int(re.search(r"\$run\.WaitForExit\((\d+)\)", smoke)[1])
+        for outside, options in ((bundled, {"bundled_python": True}), (whole, {}), (alone, {"movie_only": True})):
+            with self.subTest(options):  # 残りの時間は、起動と、記録と、動かしている処理を止めるのに使う
+                self.assertLessEqual(full_check.whole_limit(**options) + 240, outside / 1000)
+        for text in (script, smoke):  # 止めるときは、アプリが動かしている AI 用の Python も止める
+            self.assertRegex(text, r"taskkill\.exe[^\n]* /T /F /PID \$run\.Id")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("pwsh"), "PowerShell と、実行できるスクリプトの代役が要る")
+    def test_the_script_itself(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        app = root / "app"
+        app.mkdir()
+        exe = app / "MovieMaker.exe"
+        for code in (0, 1):
+            with self.subTest(code):
+                exe.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{root}/args'\nenv > '{root}/env'\nexit {code}\n")
+                exe.chmod(0o755)
+                env = {**os.environ, "LOCALAPPDATA": str(root), "HF_HOME": "x", "PYTHONUTF8": "1", "SystemRoot": "/usr"}
+                done = subprocess.run([shutil.which("pwsh"), "-NoProfile", "-File", str(self.ROOT / "tools/full_check.ps1"),
+                                       "-App", str(app), "-BundledPython"], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertEqual((root / "args").read_text().split("\n")[:3], ["--full-check", str(root / "full-check"), "--bundled-python"])
+                self.assertNotRegex((root / "env").read_text(), r"(?m)^(HF_HOME|PYTHONUTF8)=")
 
 
 def full_check_job():

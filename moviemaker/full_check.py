@@ -31,6 +31,13 @@ class CheckFailed(Exception):
     pass
 
 
+def whole_limit(movie_only=False, bundled_python=False):
+    """確認の全体の上限（秒）。tools/full_check.ps1 と tools/smoke_installer.ps1 の打ち切りより、5 分早くする。
+
+    外から止められると、止まった理由も、そのときの画面も残らない。"""
+    return (25 if movie_only else 30 if bundled_python else 55) * 60
+
+
 def started(executable, args):
     """起動する物の場所。Windows では、引数が 1 つにつながった文で届く。"""
     if executable:
@@ -103,11 +110,13 @@ def difference(one, other):
 
 class FullCheck:
     def __init__(self, app, window, folder, *, setup_limit=SETUP_LIMIT, movie_limit=MOVIE_LIMIT, movie_only=False,
-                 bundled_python=False):
+                 bundled_python=False, total_limit=None):
         self.movie_only, self.bundled_python = movie_only, bundled_python
         self.launched, self.told, self.heard = [], [], None  # 起動した物、作成の途中の知らせ、知らせを聞いている作成
         self.app, self.window, self.folder = app, window, Path(folder)
         self.setup_limit, self.movie_limit = setup_limit, movie_limit
+        self.total_limit = total_limit or whole_limit(movie_only, bundled_python)
+        self.until = time.monotonic() + self.total_limit
         self.movie = self.folder / "movie.mp4"
         self.record = {"ok": False, "steps": [], "error": ""}
         self.troubles = []  # 出てきた警告の窓の文と、画面の処理の中で起きた例外
@@ -136,13 +145,15 @@ class FullCheck:
 
     def wait(self, check, seconds, what):
         limit = time.monotonic() + seconds
-        while time.monotonic() < limit:
+        while time.monotonic() < min(limit, self.until):
             self.app.processEvents()
             self.look_for_trouble()
             found = check()
             if found:
                 return found
             time.sleep(.02)
+        if self.until < limit:
+            raise CheckFailed(f"{what}の途中で、確認の全体の上限（{self.total_limit} 秒）を過ぎました")
         raise CheckFailed(f"{what}が {seconds} 秒で終わりませんでした")
 
     def step(self, name, action):
@@ -348,7 +359,9 @@ class FullCheck:
                 _watching.remove(self.launched)
 
     def watch(self):
-        """どの部品が起動しても漏らさないように、起動する所ごとでなく、Python の監査フックで聞く。"""
+        """動画を作る処理が起動する物を、起動する所ごとでなく、Python の監査フックで聞く。
+
+        聞こえるのは subprocess で起動した物だけ。相談は QProcess を使うので、数に入らない。"""
         global _audited
         if not _audited:
             sys.addaudithook(_audit)
@@ -371,8 +384,25 @@ class FullCheck:
         except Exception as error:  # 画面の部品のどこで止まっても、理由を結果に残す
             self.record["error"] = str(error) if isinstance(error, CheckFailed) else traceback.format_exc()
             self.record["last_told"] = [f"{title}  {detail}" for title, detail in self.told[-5:]]
-        if self.window._instruction_job is not None:
-            self.window.stop_instruction()
-            self.window._instruction_job.wait(20000)
-        self.save()
+        self.save()  # 止める間に外から終わらされても、理由を残す
+        self.stop_work()
         return 0 if self.record["ok"] else 1
+
+    def stop_work(self):
+        """途中で止まったときに、動いている準備と作成を終える。アプリだけが終わると、AI 用の Python が残る。"""
+        from .first_setup import FirstSetup
+        job = self.window._instruction_job
+        if job is not None:
+            self.window.stop_instruction()
+            job.wait(20000)
+        talk = self.window.conversation.process
+        if talk.processId():
+            talk.kill()
+            talk.waitForFinished(5000)
+        for box in (getattr(place, "_setup_offer", None) for place in (self.window, self.window.chat)):
+            if isinstance(box, FirstSetup) and box.running():
+                box.cancel()
+                until = time.monotonic() + 20
+                while box.running() and time.monotonic() < until:
+                    self.app.processEvents()
+                    time.sleep(.02)
