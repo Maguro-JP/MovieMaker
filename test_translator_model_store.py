@@ -15,6 +15,9 @@ class TranslatorModelStoreTest(TestCase):
         self.addCleanup(tmp.cleanup)
         self.cache = Path(tmp.name)
         self.root = model.snapshot_root(self.cache)
+        # 照合に落ちた物は名前を変えるので、動かす PC の本物の置き場を、どの試験からも見えなくする
+        self.enterContext(patch.dict("os.environ", LLM_HOME=str(self.cache / "ほかの置き場")))
+        self.enterContext(patch("moviemaker.model_paths._places_file", return_value=None))
         self.files = {
             name: ('fixture:' + name).encode() for name in
             (*generate_ai._TRANSLATOR_WEIGHTS, *generate_ai._TRANSLATOR_VOCAB)
@@ -170,10 +173,13 @@ class TranslatorModelStoreTest(TestCase):
         before = panel.entries.currentRow()
         timer = QTimer(dialog)
         timer.setInterval(20)
+        late = []
         def watch():
             if dialog.worker is None and "5点を照合済み" in dialog.message.text():
                 done.append(dialog.message.text())
                 dialog.reject()
+            elif late:
+                dialog.reject()  # 取得中なら中止だけになる。止まったあとの回で閉じる
         timer.timeout.connect(watch)
         refused = []
         def setup():
@@ -183,8 +189,9 @@ class TranslatorModelStoreTest(TestCase):
             dialog.consent.setChecked(True)
             dialog.download.click()
             timer.start()
+            # 窓を開く時間は数えない。先に動いた試験の部品が多いと、開くだけで何秒もかかる
+            QTimer.singleShot(60_000, dialog, lambda: late.append(True))
         QTimer.singleShot(0, dialog, setup)
-        QTimer.singleShot(7000, dialog, dialog.reject)
         with patch.object(catalog, "ModelDownloadView", return_value=dialog) as ctor, \
                 patch.object(model, "_open", side_effect=self.open_fixture) as stream:
             panel.translator.click()

@@ -62,6 +62,29 @@ class WorkerErrorTest(unittest.TestCase):
                 generate_ai.tell_broken(error)
                 self.assertEqual(stage.called, told)
 
+    def test_every_unexplained_failure_is_told_whatever_its_words(self):
+        """読み込む部品（tokenizers、transformers、sentencepiece）が、同じ大きさのまま壊れたファイルで、実際に出す失敗。"""
+        crc = OSError(errno.EACCES, "データ エラー (巡回冗長検査 (CRC) エラーです。)")
+        for error in (Exception("expected value at line 1 column 1"),
+                      Exception("control character (\\u0000-\\u001F) found while parsing a string at line 39 column 161885"),
+                      Exception("stream did not contain valid UTF-8"),
+                      AttributeError("'bool' object has no attribute '__module__'"),
+                      RuntimeError("INTERNAL: src/sentencepiece_processor.cc(109) [model_proto->ParseFromArray(serialized.data(), serialized.size())] "),
+                      KeyError("</s>"), crc):
+            with self.subTest(error=error), unittest.mock.patch.object(generate_ai, "stage") as stage:
+                generate_ai.tell_broken(error)
+                stage.assert_called_once_with(generate_ai.MODEL_BROKEN, "")
+
+    def test_failures_with_a_known_reason_do_not_blame_the_model(self):
+        """照合は数 GB を読むので、原因の分かっている失敗では始めない。"""
+        ConnectTimeout = type("ConnectTimeout", (Exception,), {})
+        for error in (MemoryError(), RuntimeError("DefaultCPUAllocator: not enough memory: you tried to allocate 1 bytes."),
+                      ConnectTimeout("timed out"), ImportError("DLL load failed while importing _C"),
+                      ValueError("絵の内容が書かれていません。")):
+            with self.subTest(error=error), unittest.mock.patch.object(generate_ai, "stage") as stage:
+                generate_ai.tell_broken(error)
+                stage.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

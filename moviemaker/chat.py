@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QP
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
 from . import chat_guide, net_route
 from .ai_movie import NO_BASE, NO_SPACE, NO_START, ai_python, external_launch, without_bundle_paths, without_python_settings
-from .generate_ai import looks_unreadable
 
 
 class Conversation(QObject):
@@ -128,7 +127,7 @@ class Conversation(QObject):
                 self._looked.emit("相談（編集なし）  "+(text or usual))
             except RuntimeError:
                 pass  # 照合の間に、画面が閉じられた
-        self.post("相談用のモデルを読み込めませんでした。取得済みのファイルが壊れていないかを確かめています。")
+        self.post("相談が途中で止まりました。取得済みのモデルのファイルが壊れていないかを確かめています。")
         threading.Thread(target=look, daemon=True).start()
 
     def failed(self, error):
@@ -177,14 +176,15 @@ class Conversation(QObject):
                     self.post(NOT_FOUND)
                 return
         except ValueError:
-            if code and not self.stopped and looks_unreadable(err):
-                self._look_for_damage(chat_failure_message(err))
-                return
             answer = chat_failure_message(err)
+            if code and not self.stopped and answer == UNKNOWN_FAILURE:
+                self._look_for_damage(answer)  # 壊れたモデルの失敗の文は、部品ごとに違う。原因の分からない物は、全部照合する
+                return
         self.post("相談を停止しました。" if self.stopped else "相談（編集なし）  "+answer)
 
 
 _LOG_HINT = "原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。"
+UNKNOWN_FAILURE = "相談を実行できませんでした。" + _LOG_HINT
 _NETWORK_MARKS = ("ConnectionError", "ConnectTimeout", "ReadTimeout", "LocalEntryNotFoundError",
                   "OfflineModeIsEnabled", "NameResolutionError", "MaxRetryError")
 
@@ -203,7 +203,7 @@ def chat_failure_message(stderr):
                 "もう一度送ってください。" + _LOG_HINT)
     if "out of memory" in stderr.lower() or "MemoryError" in stderr:
         return "メモリーが足りず、相談を実行できませんでした。ほかのアプリを閉じてから、もう一度送ってください。" + _LOG_HINT
-    return "相談を実行できませんでした。" + _LOG_HINT
+    return UNKNOWN_FAILURE
 
 
 def window(owner, panel):

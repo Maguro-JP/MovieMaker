@@ -31,6 +31,7 @@ SAME_MODEL = {"standard": "turbo", "vace_cpu": "vace"}
 # 作成の処理が前に自分で取得した物も使える生成モデル（取得の一覧のモジュール, 生成モデル）
 SHARED_MODELS = {"wan21_model_store": "wan", "wan22_model_store": "wan22", "vace_model_store": "vace",
                  "ltx_model_store": "ltx", "turbo_model_store": "turbo"}
+TRANSLATOR = "日本語を読むための翻訳モデル"
 WAN_SECONDS = 5  # Wan 2.1 で作れる秒数の上限（chat_video.require_length と同じ）
 RESUME = "続きから準備する"
 CHECK_SPACE = "空き容量をもう一度調べる"
@@ -100,20 +101,11 @@ def model_ready(engine):
     return not lacking(_hub_root(module), module._FILES)
 
 
-def translator_ready():
-    from types import SimpleNamespace
+def translator_ready(model_path=""):
+    """日本語の翻訳モデルが、もうこの PC にあるか。model_path は、作成に使う、アプリで取得した動画モデルの場所。"""
     from . import translator_model_store as model
-    root = model.snapshot_root(hub_folder())
-    chosen = _set_by_env("MOVIEMAKER_TRANSLATOR", root, model._FILES, model._LEGACY_FILES)
-    if chosen is not None:
-        return chosen
-    if any(store.files_present(root, files) for files in (model._FILES, model._LEGACY_FILES)):
-        return True
-    # 作成の処理は、重みと語彙を別の配布元から取る。語彙の版は、作成の処理と同じ物を見る
-    from .generate_ai import HUB_REVISIONS
-    name = "Helsinki-NLP/opus-mt-ja-en"
-    return (_hub_has(model, [item for item in model._FILES if item.path.startswith("onnx/")])
-            and _hub_has(SimpleNamespace(REPOSITORY=name, REVISION=HUB_REVISIONS[name]), model._VOCAB))
+    chosen = _set_by_env("MOVIEMAKER_TRANSLATOR", model.snapshot_root(hub_folder()), model._FILES, model._LEGACY_FILES)
+    return model.find(model_path=model_path) is not None if chosen is None else chosen
 
 
 def writer_ready():
@@ -142,7 +134,7 @@ def fetch_note(engine):
         left += 0 if ready else model_download_view.remaining(profile, hub_folder())
     if not left:
         return "モデルは取得済みです。"
-    size = store.partial_size_text(left).removeprefix("約")  # 小さいファイルだけが残ったときに、0 MB と出さない
+    size = size_text(left)
     return f"途中まで取得済みで、残りは約 {size} です。" if left < whole else ""
 
 
@@ -188,8 +180,8 @@ class Plan:
         if self.engine in MODELS and not self.model_path and not model_ready(self.engine):
             profile = getattr(model_download_view, MODELS[self.engine])()
             items.append(_model_item(f"動画を作るモデル（{profile.title.replace(' (Diffusers)', '')}）", profile))
-        if self.engine in MODELS and self.japanese and not translator_ready():
-            items.append(_model_item("日本語を読むための翻訳モデル", model_download_view.translator_profile()))
+        if self.engine in MODELS and self.japanese and not translator_ready(self.model_path):
+            items.append(_model_item(TRANSLATOR, model_download_view.translator_profile()))
         return items
 
     def add_lost(self, engine, path):
@@ -204,6 +196,12 @@ class Plan:
         # 別の置き場の物は、ここで取得しても使われない
         if Path(path).resolve() == root and Path(root.anchor).exists() and not _managed(profile):
             self.items.append(_model_item(f"動画を作るモデル（{profile.title.replace(' (Diffusers)', '')}）", profile))
+
+    def add_broken_translator(self):
+        """自分で選んだフォルダーで作る人の翻訳モデル。ふだんは作成の処理に任せ、共有の物が壊れたときだけ、入れる物に足す。"""
+        from .translator_model_store import shared_broken
+        if not self.setup and getting_started.ai_state()[0] and shared_broken() and not translator_ready():
+            self.items.append(_model_item(TRANSLATOR, model_download_view.translator_profile()))
 
     def learn(self):
         """始める前に、GPU が無いか使えないという答えが届いていたら、CPU 用に入れる物へ替えて True を返す。"""
@@ -254,6 +252,11 @@ class Plan:
         return [(folder, need - free) for folder, need, free in self.space(rough=False) if free is not None and free < need]
 
 
+def size_text(size):
+    """窓に出す大きさ。設定の小さなファイルだけを取得するときに、0 MB と出さない。"""
+    return store.partial_size_text(size).removeprefix("約")
+
+
 def make_setup():
     """AI の準備の手順。この PC では準備できないときは None。"""
     if not gpu_setup.available():
@@ -280,8 +283,8 @@ def time_text(plan):
 def space_text(plan):
     rows = []
     for folder, need, free in plan.space():
-        have = "空きを読めませんでした" if free is None else f"いまの空き {store.format_size(free)}"
-        size = f"{store.format_size(need)}（{have}）" if need else f"残りの部品の分（{have}）"
+        have = "空きを読めませんでした" if free is None else f"いまの空き {size_text(free)}"
+        size = f"{size_text(need)}（{have}）" if need else f"残りの部品の分（{have}）"
         rows.append(size + (f"  {folder.anchor or folder}" if len(plan.space()) > 1 else ""))
     if plan.setup and plan.size:
         # ほかの部品は、入れる日によって版と大きさが変わる
@@ -351,7 +354,7 @@ class PlanTable(QFrame):
         self.rows = []
         for row, item in enumerate(self.plan.items):
             mark, name = QLabel("✓" if item.done else "○"), _label(item.name)
-            detail = QLabel("済み" if item.done else store.format_size(item.size) if item.size else "残りを入れます")
+            detail = QLabel("済み" if item.done else size_text(item.size) if item.size else "残りを入れます")
             mark.setVisible(started)
             detail.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             for column, label in enumerate((mark, name, detail)):
@@ -359,7 +362,7 @@ class PlanTable(QFrame):
             name.show()  # 出ている画面で行を作り直したときも、すぐに高さの計算へ入れる
             detail.show()
             self.rows.append((mark, name, detail))
-        self.total = QLabel(store.format_size(self.plan.size), objectName="heading")
+        self.total = QLabel(size_text(self.plan.size), objectName="heading")
         self.total.setAlignment(Qt.AlignmentFlag.AlignRight)
         title = QLabel("合計", objectName="heading")
         for column, label in ((1, title), (2, self.total)):
@@ -408,7 +411,7 @@ class Facts(QFrame):
         short = plan.shortage()
         # 調べ直しても足りないときに文が同じだと、ボタンが効いていないように見えるので、調べた時刻を添える
         again = f"調べ直しましたが、まだ足りません（{time.strftime('%H:%M:%S')}）。\n" if checked and short else ""
-        self.warning.setText(again + "\n".join(f"空き容量が {store.format_size(lack)} 足りません（{folder.anchor or folder}）。"
+        self.warning.setText(again + "\n".join(f"空き容量が {size_text(lack)} 足りません（{folder.anchor or folder}）。"
                                        for folder, lack in short)
                              + ("\n不要なファイルを消すなどして空きを作ると、始められます。" if short else ""))
         self.warning.setVisible(bool(short))

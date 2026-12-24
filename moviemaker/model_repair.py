@@ -15,7 +15,7 @@ from importlib import import_module
 from pathlib import Path
 
 from . import video_model_store as store
-from .generate_ai import _JAPANESE, HUB_REVISIONS
+from .generate_ai import _JAPANESE
 from .model_paths import hub_folder
 
 # 生成モデルの名前と、一覧を持つモジュール、作成の処理に場所を渡す環境変数
@@ -105,7 +105,7 @@ def _hub_snapshot(repository, revision):
 
 
 def _places(config, env):
-    """作成の処理が読んだ、公式のモデルの（置き場, ファイル, アプリの置き場, 別の置き場を使う設定の直し方）。
+    """作成の処理が読んだ、公式のモデルの（置き場, そこのファイル, アプリの置き場のファイル, アプリの置き場, 別の置き場を使う設定の直し方）。
 
     利用者が自分で用意したフォルダーは入れない。直し方があるのは、アプリの置き場へ取得し直すだけでは使われないとき。
     """
@@ -120,11 +120,9 @@ def _places(config, env):
         module = import_module(f"{__package__}.{name}_model_store")
         files = tuple({item.path: item for item in getattr(module, "_LEGACY_FILES", ()) + module._FILES}.values())  # 語彙は両方にある
         managed = module.snapshot_root(hub_folder())
-        shared = [(_hub_snapshot(module.REPOSITORY, module.REVISION), files, managed, "")]
-        if name == "translator":  # 語彙だけは、別の配布元の物を読む。vocab.json は書き方が違うので、照合できない
-            other = "Helsinki-NLP/opus-mt-ja-en"
-            shared.append((_hub_snapshot(other, HUB_REVISIONS[other]),
-                           [item for item in module._VOCAB if item.path.endswith(".spm")], managed, ""))
+        shared = [(_hub_snapshot(module.REPOSITORY, module.REVISION), files, files, managed, "")]
+        if name == "translator":
+            shared = [(root, items, files, managed, "") for root, items in module.shared_places(hub_folder())]
         if not env.get(key):
             yield from shared
             continue
@@ -139,7 +137,7 @@ def _places(config, env):
             elif os.environ.get(key):
                 change = (f"環境変数 {key} が、この壊れたモデルの置き場を指しています。"
                           "この環境変数を消して、アプリを開き直してから、もう一度お試しください。足りない分は、そのときに取得できます。")
-        yield root, files, managed, change
+        yield root, files, files, managed, change
 
 
 def _reuse(source, target):
@@ -154,9 +152,13 @@ def _reuse(source, target):
 def repair(config, env, check=lambda: None):
     """読み込みに失敗したモデルを照合する。壊れた物があれば取り直せる形にして、画面に出す文を返す。無ければ空。"""
     kept, left, stuck, away, changes = [], [], [], [], []
-    for root, files, managed, change in _places(config, env):
+    whole, lost = [], set()  # 共有の置き場の、使える残りと、取り直しの要るアプリの置き場
+    for root, files, official, managed, change in _places(config, env):
         found = [(item, root / item.path, _sound(root / item.path, item, check)) for item in files]
         broken = [(item, path) for item, path, sound in found if sound is False]
+        if root != managed:
+            # 別の配布元の語彙は、書き方が違うので、アプリの置き場には混ぜない
+            whole += [(managed, path, managed / item.path) for item, path, sound in found if sound and item in official]
         if not broken:
             continue
         if change:  # 名前を変えても、取得し直した物は使われない。残しておけば、次も同じ直し方を伝えられる
@@ -170,9 +172,7 @@ def repair(config, env, check=lambda: None):
                     notes[_key(path)] = [about.st_size, about.st_mtime_ns]
                 _notes().parent.mkdir(parents=True, exist_ok=True)
                 _notes().write_text(json.dumps(notes, ensure_ascii=False), encoding="utf-8")
-                for item, path, sound in found:
-                    if sound:
-                        _reuse(path, managed / item.path)
+                lost.add(managed)
                 left += [] if change else [path for _, path in broken]
             else:
                 kept += [store.set_aside(path, check) for _, path in broken]
@@ -180,6 +180,9 @@ def repair(config, env, check=lambda: None):
             raise
         except (OSError, store.ModelStoreError):
             stuck += [] if change else [path for _, path in broken]
+    for managed, path, target in whole:  # 翻訳モデルは、重みと語彙の置き場が別なので、壊れていない方の置き場の物も使う
+        if managed in lost:
+            _reuse(path, target)
     if not kept and not left and not stuck and not away:
         return ""
     names = [path.name.partition(store.ASIDE)[0] for path in kept] + [path.name for path in left + stuck + away]

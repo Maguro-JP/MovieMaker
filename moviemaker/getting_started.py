@@ -241,6 +241,8 @@ def request_plan(req, *, chosen=True):
         # 自分で選んだフォルダーで作る人には、AI の準備のほかは勧めない
         engine = ""
     plan = first_setup.Plan(engine, japanese=japanese, model_path=req.model_path)
+    if req.model_path and not req.model_profile and japanese:
+        plan.add_broken_translator()
     if req.model_path:
         plan.add_lost(req.engine, req.model_path)
     return plan

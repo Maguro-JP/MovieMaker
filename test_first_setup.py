@@ -434,7 +434,7 @@ class ShownBeforeTest(Case):
         for repo, revision, files in (
                 (translator_model_store.REPOSITORY, translator_model_store.REVISION, translator_model_store._FILES[:2]),
                 ("Helsinki-NLP/opus-mt-ja-en", generate_ai.HUB_REVISIONS["Helsinki-NLP/opus-mt-ja-en"],
-                 translator_model_store._VOCAB)):
+                 translator_model_store._SHARED_VOCAB)):  # 配布元が違い、vocab.json の大きさも違う
             folder = hub / ("models--" + repo.replace("/", "--")) / "snapshots" / revision
             for item in files:
                 (folder / item.path).parent.mkdir(parents=True, exist_ok=True)
@@ -1177,6 +1177,38 @@ class RecoverTest(RecoverCase):
             self.set_up(plan)
         self.assertEqual(self.fetched, [("wan", wan21_model_store._FILES[-1].path)])
 
+    def test_the_window_never_says_zero_for_a_small_file(self):
+        """壊れたのが設定の小さなファイルだけのとき、モデルが要ると言いながら 0 MB と出さない。"""
+        self.fetch("turbo")
+        (turbo_model_store.snapshot_root() / "model_index.json").unlink()
+        with patch.object(getting_started, "ai_state", return_value=("cpu", "")):
+            plan = first_setup.Plan("turbo", japanese=False)
+        plan.items[-1].size = plan.items[-1].space = 62_000
+        with patch.object(first_setup.shutil, "disk_usage", return_value=SimpleNamespace(free=2_000)):
+            dialog = first_setup.FirstSetup(None, plan)
+            self.addCleanup(dialog.deleteLater)
+            words = self.words(dialog)
+        self.assertNotRegex(words, r"(?<![\d,])0 MB")
+        self.assertIn("62,000 バイト", words)
+        self.assertIn("60,000 バイト 足りません", words)
+
+    def test_consult_checks_the_model_for_the_words_the_parts_really_use(self):
+        from moviemaker import chat
+        for err, looked in ((b"  File \"tokenization_utils_fast.py\"\nException: expected value at line 1 column 1\n", True),
+                            (b"", True), (b"MemoryError", False), (b"ModuleNotFoundError: No module named 'x'", False),
+                            (b"requests.exceptions.ConnectionError: x", False)):
+            with self.subTest(err):
+                session = chat.Conversation(QSettings(str(self.root / "chat.ini"), QSettings.Format.IniFormat))
+                self.pin(patch.object(session, "post", lambda text, role="assistant": None))
+                session.process = MagicMock()
+                session.process.readAllStandardOutput.return_value = b""
+                session.process.readAllStandardError.return_value = err
+                session.pending, session.stopped, session.asked = None, False, "相談"
+                session._ways = MagicMock(hide=lambda text: text)
+                with patch.object(session, "_connects_again", return_value=False), patch.object(session, "_look_for_damage") as look:
+                    session.finish(1, None)
+                self.assertEqual(look.called, looked)
+
     def test_consult_blames_the_broken_model_and_offers_it_next_time(self):
         self.fetch("writer")
         weights = writer_model_store.snapshot_root() / "model.safetensors"
@@ -1323,6 +1355,7 @@ class EveryModelRecoversTest(RecoverCase):
         """作成の処理が自分で取った翻訳モデルは、重みと語彙が、別の置き場にある。"""
         name, module = "Helsinki-NLP/opus-mt-ja-en", translator_model_store
         self.pin(patch.object(module, "_VOCAB", module._FILES[2:]))
+        self.pin(patch.object(module, "_SHARED_VOCAB", module._FILES[2:]))
         vocab = SimpleNamespace(REPOSITORY=name, REVISION=generate_ai.HUB_REVISIONS[name], _FILES=module._VOCAB)
         config = self.config("turbo", "猫が歩く")
         for owner, item in ((vocab, module._VOCAB[0]), (module, module._FILES[1])):
@@ -1336,8 +1369,154 @@ class EveryModelRecoversTest(RecoverCase):
                 self.hub_file(owner, item).write_bytes(b"#" * len("translator"))
                 self.assertIn("もう一度同じ操作をすると", self.fail_to_load(config))
                 self.set_up(self.plan("turbo", japanese=True))
-                self.assertIn(("translator", item.path), self.fetched)
+                self.assertEqual(self.fetched, [("translator", item.path)])  # もう一方の置き場の物も、取り直さずに使う
                 self.assertEqual(self.make(config, "turbo", "translator"), "")
+
+    # 読み込む部品が、同じ大きさのまま壊れたファイルで実際に出す失敗（tokenizers 0.22、transformers 4.56、sentencepiece 0.2）
+    REAL = {"tokenizer/tokenizer.json": "Exception('expected value at line 1 column 1')",
+            "tokenizer.json": "Exception('stream did not contain valid UTF-8')",
+            "tokenizer/spiece.model": "AttributeError(\"'bool' object has no attribute '__module__'\")",
+            "source.spm": "RuntimeError('INTERNAL: src/sentencepiece_processor.cc(109) [model_proto->ParseFromArray(...)] ')"}
+
+    def make_for_real(self, config, *kinds, broken):
+        """作成の処理の終わり方（generate_ai の、失敗を知らせる所）を、本物の失敗で通す。"""
+        reader = self.READER
+        head, _, _ = reader.partition("    print(")
+        self.READER = head + (f"    sys.path.insert(0, {str(Path(generate_ai.__file__).parent)!r})\n"
+                              "    import generate_ai\n"
+                              f"    failure = {self.REAL[broken]}\n"
+                              "    generate_ai.tell_unreachable(failure)\n"
+                              "    generate_ai.tell_broken(failure)\n"
+                              "    generate_ai.stage('エラー', generate_ai.friendly_error(failure) or str(failure))\n"
+                              "    sys.exit(1)\n")
+        try:
+            return self.make(config, *kinds)
+        finally:
+            self.READER = reader
+
+    def test_a_broken_tokenizer_recovers_with_the_words_the_parts_really_use(self):
+        for kind, broken in (("wan", "tokenizer/tokenizer.json"), ("wan22", "tokenizer/tokenizer.json"),
+                             ("vace", "tokenizer/tokenizer.json"), ("vace_cpu", "tokenizer/tokenizer.json"),
+                             ("ltx", "tokenizer/spiece.model"), ("scenario", "tokenizer.json")):
+            for shared in (True, False):
+                with self.subTest(kind=kind, shared=shared):
+                    self.forget()
+                    name = self.KINDS[kind][0]
+                    if shared:
+                        self.hub_model(STORES[name], name.encode())
+                        path = self.hub_file(STORES[name], SimpleNamespace(path=broken))
+                    else:
+                        self.fetch(name)
+                        path = STORES[name].snapshot_root() / broken
+                    path.write_bytes(b"#" * len(name))
+                    text = self.make_for_real(self.config(kind), kind, broken=broken)
+                    self.assertIn(path.name, text)
+                    self.assertIn("もう一度同じ操作をすると", text)
+                    self.set_up(self.plan(kind))
+                    self.assertEqual(self.fetched, [(name, broken)])
+                    self.assertEqual(self.make_for_real(self.config(kind), kind, broken=broken), "")
+
+    def test_a_worker_that_dies_without_a_word_is_checked_too(self):
+        """ディスクの傷んだ所を読むと、理由を書く間もなく落ちることがある。"""
+        self.fetch("turbo")
+        weights = turbo_model_store.snapshot_root() / turbo_model_store._FILES[-1].path
+        weights.write_bytes(b"#####")
+        self.assertLessEqual({0xC0000005, 0xC0000006, -11 & 0xFFFFFFFF}, ai_movie._CRASHED)
+        with patch.object(ai_movie, "_CRASHED", {1}):  # 落ちたときの終了コードは OS で違うので、代わりの値で通す
+            text = self.fail_to_load({"engine": "turbo", "prompt": "a cat"}, "import sys\nsys.stdin.readline()\nsys.exit(1)\n")
+        self.assertIn(weights.name, text)
+
+    def shared_translator(self):
+        """作成の処理が自分で取った翻訳モデル。重みと語彙は、別の置き場にある。語彙の置き場を返す。"""
+        module, name = translator_model_store, "Helsinki-NLP/opus-mt-ja-en"
+        if len({item.size for item in module._SHARED_VOCAB}) > 1:
+            self.pin(patch.object(module, "_SHARED_VOCAB", module._FILES[2:]))
+        self.hub_model(SimpleNamespace(REPOSITORY=module.REPOSITORY, REVISION=module.REVISION, _FILES=module._FILES[:2]), b"translator")
+        vocab = SimpleNamespace(REPOSITORY=name, REVISION=generate_ai.HUB_REVISIONS[name], _FILES=module._SHARED_VOCAB)
+        self.hub_model(vocab, b"translator")
+        return vocab
+
+    def test_a_whole_shared_translator_is_used_when_the_own_one_is_not_whole(self):
+        """アプリの置き場の翻訳モデルが途中まででも壊れていても、共有の物がそろっていれば、窓も出さずに作れる。"""
+        for half in (True, False):
+            with self.subTest(half=half):
+                self.forget()
+                self.fetch("wan", "translator")
+                self.shared_translator()
+                own = translator_model_store.snapshot_root()
+                if half:
+                    (own / "onnx/decoder_model.onnx").unlink()
+                else:
+                    (own / "vocab.json").write_bytes(b"#" * len("translator"))
+                    self.assertIn("vocab.json", self.make(self.config("wan", "猫が歩く"), "wan", "translator"))
+                for _ in range(2):
+                    self.assertEqual(self.plan("wan", japanese=True).items, [])
+                    self.assertEqual(self.make(self.config("wan", "猫が歩く"), "wan", "translator"), "")
+                self.assertEqual(self.fetched, [])
+
+    def test_a_shared_translator_repaired_by_its_owner_is_used_again(self):
+        self.fetch("turbo", "wan")
+        vocab = self.shared_translator()
+        broken = self.hub_file(vocab, vocab._FILES[0])
+        broken.write_bytes(b"#" * len("translator"))
+        self.assertIn("source.spm", self.fail_to_load(self.config("turbo", "猫が歩く")))
+        self.assertTrue(translator_model_store.snapshot_root().is_dir())  # 使える残りだけがある
+        self.assertEqual([item.size for item in self.plan("wan", japanese=True).items], [len("translator")])
+        broken.write_bytes(b"translator")
+        os.utime(broken, (1, 1))
+        for _ in range(2):
+            self.assertEqual(self.plan("wan", japanese=True).items, [])
+            self.assertEqual(self.make(self.config("wan", "猫が歩く"), "wan", "translator"), "")
+
+    def test_the_vocabulary_of_the_other_publisher_is_counted_and_checked_as_it_is(self):
+        """共有の置き場の vocab.json は、配布元が違い、大きさも書き方も違う。アプリの置き場には混ぜない。"""
+        self.assertNotEqual(translator_model_store._SHARED_VOCAB[-1].size, translator_model_store._VOCAB[-1].size)
+        other = dataclasses.replace(translator_model_store._SHARED_VOCAB[-1], size=5, sha256=hashlib.sha256(b"other").hexdigest())
+        self.pin(patch.object(translator_model_store, "_SHARED_VOCAB", (*translator_model_store._FILES[2:4], other)))
+        self.fetch("turbo")
+        module = translator_model_store
+        self.hub_model(SimpleNamespace(REPOSITORY=module.REPOSITORY, REVISION=module.REVISION, _FILES=module._FILES[:2]), b"translator")
+        name = "Helsinki-NLP/opus-mt-ja-en"
+        vocab = SimpleNamespace(REPOSITORY=name, REVISION=generate_ai.HUB_REVISIONS[name], _FILES=module._SHARED_VOCAB)
+        self.hub_model(vocab, b"translator")
+        self.assertFalse(first_setup.translator_ready())
+        self.hub_file(vocab, other).write_bytes(b"other")
+        self.assertEqual(self.plan("turbo", japanese=True).items, [])
+        self.hub_file(vocab, other).write_bytes(b"#####")
+        self.assertIn("vocab.json", self.fail_to_load(self.config("turbo", "猫が歩く")))
+        self.set_up(self.plan("turbo", japanese=True))
+        self.assertEqual(self.fetched, [("translator", "vocab.json")])
+        self.assertEqual(self.make(self.config("turbo", "猫が歩く"), "turbo", "translator"), "")
+
+    def test_a_translator_left_beside_the_video_model_is_the_same_for_both_sides(self):
+        """前の保存先に残る翻訳モデルを、窓も作成の処理も同じに数える。壊れていたら、次は窓で取得する。"""
+        old = self.root / "old"
+        video = wan21_model_store.download(confirmed_revision=wan21_model_store.REVISION, cache=old)
+        pack = translator_model_store.download(confirmed_revision=translator_model_store.REVISION, cache=old)
+        request = Request("猫が歩く", None, 1, 8, "a.mp4", engine="wan", model_path=str(video), model_profile="wan21-diffusers")
+        config = {**self.config("wan", "猫が歩く"), "model_path": str(video), "model_profile": "wan21-diffusers"}
+        self.fetched.clear()
+        self.assertEqual(getting_started.request_plan(request).items, [])
+        self.assertEqual(self.make(config, "wan", "translator"), "")
+        (pack / "vocab.json").write_bytes(b"#" * len("translator"))
+        self.assertIn("もう一度同じ操作をすると", self.make(config, "wan", "translator"))
+        self.set_up(getting_started.request_plan(request))
+        self.assertEqual(self.fetched, [("translator", "vocab.json")])
+        self.assertEqual(self.make(config, "wan", "translator"), "")
+
+    def test_a_folder_of_ones_own_also_recovers_from_a_broken_shared_translator(self):
+        """自分で選んだフォルダーで作る人にも、壊れた翻訳モデルの分だけは、窓で取得できるようにする。"""
+        vocab = self.shared_translator()
+        own = self.root / "mine"
+        own.mkdir()
+        config = {**self.config("wan", "猫が歩く"), "model_path": str(own)}
+        request = Request("猫が歩く", None, 1, 8, "a.mp4", engine="wan", model_path=str(own))
+        self.assertEqual(getting_started.request_plan(request).items, [])
+        self.hub_file(vocab, vocab._FILES[0]).write_bytes(b"#" * len("translator"))
+        self.assertIn("もう一度同じ操作をすると", self.fail_to_load(config))
+        self.set_up(getting_started.request_plan(request))
+        self.assertEqual(self.fetched, [("translator", "source.spm")])
+        self.assertEqual(self.make(config, "translator"), "")
 
     def test_a_config_that_stops_the_check_before_the_start_is_fetched_again_too(self):
         """設定のファイルが壊れると、作成の処理を始める前の確かめで止まる。そこでも、取り直せる形にする。"""

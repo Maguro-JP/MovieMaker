@@ -4,7 +4,9 @@ from pathlib import Path
 import re
 
 from . import video_model_store as store
+from .generate_ai import HUB_REVISIONS
 from .model_paths import hub_folder
+from .model_repair import AGAIN, known_broken, repair, usable
 
 REPOSITORY = 'Xenova/opus-mt-ja-en'
 REVISION = '1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16'
@@ -23,6 +25,10 @@ _VOCAB = (
     _Artifact('source.spm', 781853, 'd0b5c3b10b5959f056ff2c86e2f2356129242ff1fc72d3a4a34d6a8c0eee4e57'),
     _Artifact('target.spm', 801883, '35d89c704e270d441fade716a3931d49c43179400682edcca7f180694982a2f6'),
     _Artifact('vocab.json', 1622775, 'a1667b43d021e09c76f385101bd473f20b5691a12cdca7dda43e4a8daff20021'),
+)
+# 作成の処理が自分で取得する語彙は、別の配布元（Helsinki-NLP）の物。中身の意味は同じでも、vocab.json の書き方と大きさが違う
+_SHARED_VOCAB = _VOCAB[:2] + (
+    _Artifact('vocab.json', 1501341, '0483c9c2b3deade6d6fbfe149eccf9cd3c44c77b348232030ae2d81400d65b61'),
 )
 # 量子化なしの重み。量子化版は語を取り違えやすく、指示と違う絵になっていたため替えた。
 _FILES = (
@@ -72,67 +78,71 @@ def verified_root(cache=None, *, cancel=None):
     raise store.ModelStoreError(f"翻訳モデルのファイルが不足または破損しています: {missing}")
 
 
-def _required_root(cache, config, cancelled, check):
-    """使うと決まっている翻訳モデルの場所。壊れていれば、取り直せる形にして、次にすることを伝えて止める。"""
-    try:
-        return verified_root(cache, cancel=cancelled)
-    except store.ModelDownloadCancelled:
-        raise
-    except store.ModelStoreError as exc:
-        from .model_repair import AGAIN, repair
-        text = repair({"prompt": config["prompt"]}, {"MOVIEMAKER_TRANSLATOR": str(snapshot_root(cache))}, check)
-        raise store.ModelStoreError(text or f"{exc}。{AGAIN}") from exc
+def shared_places(cache):
+    """作成の処理が自分で取得する置き場と、そこで読むファイル。重みと語彙を、別の配布元から取る。"""
+    vocab = "Helsinki-NLP/opus-mt-ja-en"
+    return [(Path(cache) / ("models--" + repository.replace("/", "--")) / "snapshots" / revision, files)
+            for repository, revision, files in (
+                (REPOSITORY, REVISION, [item for item in _FILES if item.path.startswith("onnx/")]),
+                (vocab, HUB_REVISIONS[vocab], _SHARED_VOCAB))]
 
 
-def _use_fetched(config, env, cache, check):
-    """版の印の無い作り方でも、アプリで取得した物がそろっていれば使わせる。無ければ、今までどおりの取得に任せる。"""
-    if env.get("MOVIEMAKER_TRANSLATOR"):
-        return
-    raw = cache if cache is not None else hub_folder()
-    if not store.files_present(snapshot_root(raw), _FILES):
-        return
-    def cancelled():
-        check()
-        return False
-    # 照合に落ちたまま任せると、作成の処理が、大きさも伝えずに 430 MB を取り直す
-    env["MOVIEMAKER_TRANSLATOR"] = str(_required_root(raw, config, cancelled, check))
+def shared_broken(cache=None):
+    """共有の置き場の翻訳モデルに、壊れていると分かった物があるか。"""
+    return any(known_broken(root / item.path) for root, files in shared_places(hub_folder() if cache is None else cache) for item in files)
+
+
+def find(cache=None, model_path=""):
+    """日本語の指示で使う翻訳モデルの場所。共有の置き場の物を使うときは空、そろった物がどこにも無いときは None。
+
+    作成の前の窓が「足りない」と数えるかと、作成の処理がどれを使うかを、両方ともここで決める。別々に決めると、
+    窓は取得済みとみなし、作成は止まる、という終わらない繰り返しになる。大きさだけを見て、中身は読まない。
+    model_path は、アプリで取得した動画モデルの場所。前の保存先に残る翻訳モデルを、その隣から見つける。
+    """
+    cache = hub_folder() if cache is None else cache
+    root = snapshot_root(cache)
+    if any(store.files_present(root, files) for files in (_FILES, _LEGACY_FILES)):
+        return root
+    beside = Path(model_path).expanduser().resolve().parents if model_path else ()
+    if len(beside) > 2:
+        old = snapshot_root(beside[2])
+        if old != root and any(store.files_present(old, files) and not any(known_broken(old / item.path) for item in files)
+                               for files in (_FILES, _LEGACY_FILES)):
+            return old
+    return "" if all(usable(root / item.path, item.size) for root, files in shared_places(cache) for item in files) else None
 
 
 def configure_worker(config, env, cache=None, *, check=lambda: None):
-    """Honor an explicit translation folder; use a verified optional pack otherwise."""
+    """日本語の指示のとき、作成の処理に、翻訳モデルの場所を渡す。渡す物は、中身まで照合する。
+
+    壊れているか足りなければ、次の作成の前の窓で取り直せる形にし、次にすることを伝えて止める。
+    そのまま進めると、作成の処理が、大きさも伝えずに約 430 MB を取り直す。
+    """
     if not re.search(r"[ぁ-ヿ一-鿿]", config.get("prompt", "")):
         return
-    if not config.get("model_profile"):
-        if config.get("engine") in ("turbo", "drawing", "wan", "wan22", "vace", "vace_cpu") and not config.get("model_path"):
-            _use_fetched(config, env, cache, check)
+    managed = bool(config.get("model_profile"))
+    if managed:
+        env["MOVIEMAKER_TRANSLATOR_LOCAL_ONLY"] = "1"
+    elif config.get("engine") not in ("turbo", "drawing", "wan", "wan22", "vace", "vace_cpu", "ltx"):
         return
-    env["MOVIEMAKER_TRANSLATOR_LOCAL_ONLY"] = "1"
+    elif config.get("model_path") and not shared_broken(cache):
+        return  # 自分で選んだフォルダーで作る人。共有の物が壊れたときだけ、取り直した物を使わせる
     if env.get("MOVIEMAKER_TRANSLATOR"):
         return
+    raw = cache or store.shared_hub_dir() or hub_folder()
+    root = find(raw, config["model_path"] if managed and config.get("model_path") else "")
+    if root is None and managed and snapshot_root(raw).exists():
+        root = snapshot_root(raw)  # 取りかけ。何が足りないかを、下で伝える
+    if not root:
+        return
+
     def cancelled():
         check()
         return False
-    raw = cache if cache is not None else store.shared_hub_dir()
-    if raw:
-        root = snapshot_root(raw)
-        if root.exists() or root.is_symlink():
-            env["MOVIEMAKER_TRANSLATOR"] = str(_required_root(raw, config, cancelled, check))
-            return
-    # The selected video model may still live under the previous model folder.
-    # Use a pack beside it only when every file verifies; otherwise keep the
-    # worker's usual guidance message.
-    video = config.get("model_path")
-    if not video:
-        return
-    parents = Path(video).expanduser().resolve().parents
-    if len(parents) < 3:
-        return
-    old = parents[2]
-    if raw and old == Path(raw).expanduser().resolve():
-        return
     try:
-        env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(old, cancel=cancelled))
+        env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(root.parents[2], cancel=cancelled))
     except store.ModelDownloadCancelled:
         raise
-    except store.ModelStoreError:
-        return
+    except store.ModelStoreError as exc:
+        text = repair({"prompt": config["prompt"]}, {"MOVIEMAKER_TRANSLATOR": str(root)}, check)
+        raise store.ModelStoreError(text or f"{exc}。{AGAIN}") from exc

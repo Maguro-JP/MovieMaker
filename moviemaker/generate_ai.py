@@ -1309,16 +1309,6 @@ def tell_unreachable(exc, source=""):
     stage(NETWORK_FAILED, " ".join(filter(None, ("tls" if refused else "line", source))))
 
 
-# モデルのファイルが壊れているときの、読み込みの部品の例外の名前と文
-_UNREADABLE = re.compile(r"SafetensorError|JSONDecodeError|UnicodeDecodeError|InvalidProtobuf|InvalidGraph|ModelProto|Protobuf parsing"
-                         r"|not a valid JSON|deserializing header|(?i:unable to load weights|no file named|size mismatch for)")
-
-
-def looks_unreadable(text):
-    """失敗の文が、モデルのファイルの壊れで出る物か。照合を始めるかを決めるだけで、壊れているとは言い切らない。"""
-    return bool(_UNREADABLE.search(text))
-
-
 def _chain(exc):
     seen = set()
     while exc is not None and id(exc) not in seen:
@@ -1328,12 +1318,15 @@ def _chain(exc):
 
 
 def tell_broken(exc):
-    """モデルのファイルの壊れで起きうる失敗なら、このアプリに知らせる。アプリは、取得済みのファイルを照合する。
+    """原因の分からない失敗なら、このアプリに知らせる。アプリは、取得済みのモデルのファイルを照合する。
 
+    壊れたファイルの失敗は、読み込む部品とその版ごとに文が違う（ただの Exception や、関係の無い AttributeError もある）。
+    文を並べて見分けると漏れるので、通信、空き、メモリー、部品の不足のように原因の分かる物と、
+    このアプリが日本語で理由を書いた物だけを除く。Windows が出す日本語の文は、理由を書いた物に数えない。
     重みの中身が空になると、読み込めても、できる絵が黒くなる。
     """
-    if str(exc) == BLACK or friendly_error(exc) is None and looks_unreadable(
-            "\n".join(f"{type(one).__name__}: {one}" for one in _chain(exc))):
+    explained = _JAPANESE.search(str(exc)) and not (isinstance(exc, OSError) and exc.errno)
+    if str(exc) == BLACK or not explained and friendly_error(exc) is None:
         stage(MODEL_BROKEN, "")
 
 
@@ -1344,6 +1337,9 @@ def friendly_error(exc):
     if name == "OutOfMemoryError" or "out of memory" in text:
         return ("GPU のメモリーが不足しました。秒数や画面サイズを小さくするか、"
                 "ほかの GPU を使うアプリを閉じてから試してください。")
+    if name == "MemoryError" or "not enough memory" in text or getattr(exc, "winerror", None) == 1455:
+        return ("メモリーが足りず、AI の処理が止まりました。秒数や画面サイズを小さくするか、"
+                "ほかのアプリを閉じてから試してください。")
     if isinstance(exc, OSError) and getattr(exc, "errno", None) == 28:
         return ("ディスクの空きが足りず、モデルや動画を保存できませんでした。"
                 "不要なファイルを消して空きを作ってから、もう一度試してください。")

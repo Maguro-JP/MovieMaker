@@ -331,7 +331,7 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
         from . import debuglog
         debuglog.write(f"AI 処理の失敗（終了コード {proc.returncode}）",
                        "コマンド: " + " ".join(map(str, args)) + "\n" + (message and "案内: " + message + "\n") + full[-20000:])
-        if broken and config:
+        if config and (broken or not message and proc.returncode & 0xFFFFFFFF in _CRASHED):
             stage("AI", LOOKING)
             from .model_repair import repair
             message = repair(config, env, check) or message
@@ -347,7 +347,9 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
 _LOG_HINT = "原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。"
 
 
-LOOKING = "モデルを読み込めませんでした。取得済みのファイルが壊れていないかを確かめています。"
+# 理由を書く間もなく落ちたときの終了コード（Windows のアクセス違反など、Linux のシグナル）。壊れたファイルを読んで落ちることもある
+_CRASHED = {0xC0000005, 0xC0000006, 0xC0000409, *(-signal & 0xFFFFFFFF for signal in (6, 7, 11))}
+LOOKING = "AI の処理が途中で止まりました。取得済みのモデルのファイルが壊れていないかを確かめています。"
 NO_START = ("AI 用の Python を起動できませんでした。ヘルプメニューの「はじめに・使い方…」から"
             "AI の準備をもう一度行ってください。")
 # 環境の python.exe はあっても、元の Python が消えたか欠けたときに出る文
