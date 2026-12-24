@@ -171,6 +171,15 @@ def tell_unreachable(exc):
     tell_broken(exc)
 
 
+def leave_trace():
+    """起きた場所の全文を、AI 生成と同じ形で標準エラーに残す。「エラー」よりあとに呼ぶ。"""
+    try:
+        from generate_ai import leave_trace as leave
+    except ImportError:
+        from moviemaker.generate_ai import leave_trace as leave
+    leave()
+
+
 if __name__ == "__main__":
     try:
         data = json.loads(sys.stdin.buffer.readline())
@@ -178,4 +187,5 @@ if __name__ == "__main__":
     except Exception as exc:
         tell_unreachable(exc)
         print(json.dumps(["エラー", failure_text(exc)]), flush=True)
+        leave_trace()
         sys.exit(1)

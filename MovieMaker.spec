@@ -10,9 +10,9 @@
 #   利用者の PC に ffmpeg が無くても書き出せるようにするため）
 # 同梱しない物:
 # - torch / diffusers / transformers とモデルの重み。実測で
-#   ライブラリだけで約 1GB、重みはさらに数 GB になり、exe への
-#   同梱は現実的でない。ローカルの生成 AI は venv 経路、生成
-#   そのものはクラウド（ai-generate ワークフロー）経路とする。
+#   ライブラリだけで約 1GB、重みはさらに数 GB になる。ライブラリは、
+#   exe ではなく、別のプロセスで動く専用の Python の一式
+#   （tools/build_ai_python.py）として、インストーラーが隣に置く。
 
 from PyInstaller.utils.hooks import collect_data_files
 

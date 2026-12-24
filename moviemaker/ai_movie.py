@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from . import net_route
+from . import bundled_ai, net_route
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 from .camera import boxes, plan
@@ -51,7 +51,10 @@ def _base_gone(env):
 
 
 def managed_python():
-    """「AI の準備」が作った環境の Python と種類（"gpu"・"cpu"）。準備済みの物が無ければ (None, None)。"""
+    """使える AI 用の Python と種類（"gpu"・"cpu"）。無ければ (None, None)。
+
+    「AI の準備」が作った環境を先に使い、無ければ、アプリに同梱した CPU 用の一式を使う。
+    """
     local = os.environ.get("LOCALAPPDATA")
     if local:
         for name in AI_ENVS:
@@ -59,7 +62,8 @@ def managed_python():
             executable = env / "Scripts" / "python.exe"
             if (env / "ready").is_file() and executable.is_file() and not _base_gone(env):
                 return str(executable), name.split("-")[0]
-    return None, None
+    bundled = bundled_ai.find()
+    return (bundled, "cpu") if bundled else (None, None)
 
 
 def missing_python_text(configured):
@@ -222,10 +226,14 @@ def without_python_settings(python, env):
     「AI の準備」は、この設定を渡さずに動く。作成のときだけ渡すと、準備は通るのに、作成が起動の所で落ちる。
     自分で用意した Python（MOVIEMAKER_AI_PYTHON と、このアプリを動かしている Python）では、部品の場所を
     PYTHONPATH で足していることがあるので、ほかの場所の Python を指す PYTHONHOME だけを除く。
+
+    同梱の Python は、「AI の準備」が作る環境（venv）と違い、利用者のフォルダーに入れた部品を先に読む。
+    版の違う部品が混ざると動かないので、読ませない。
     """
     own = python in (os.environ.get("MOVIEMAKER_AI_PYTHON"), sys.executable)
-    return {name: value for name, value in env.items()
+    kept = {name: value for name, value in env.items()
             if name.upper() != "PYTHONHOME" and (own or not name.upper().startswith("PYTHON"))}
+    return kept if own else {**kept, "PYTHONNOUSERSITE": "1"}
 
 
 def run_process(args, folder, check, stage, config=None):
@@ -285,7 +293,10 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                 raise
             from . import debuglog
             debuglog.write("AI 用の Python を起動できませんでした", f"{args[0]}: {exc}")
-            raise RuntimeError(NO_START + _LOG_HINT) from exc
+            if bundled_ai.is_bundled(args[0]):
+                bundled_ai.examine(args[0], None, 1, check)
+            raise RuntimeError((bundled_ai.BROKEN if bundled_ai.is_bundled(args[0]) and not bundled_ai.find() else NO_START)
+                               + _LOG_HINT) from exc
         with proc:
             try:
                 if config:
@@ -331,10 +342,16 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
         from . import debuglog
         debuglog.write(f"AI 処理の失敗（終了コード {proc.returncode}）",
                        "コマンド: " + " ".join(map(str, args)) + "\n" + (message and "案内: " + message + "\n") + full[-20000:])
+        if config and bundled_ai.examine(args[0], full, proc.returncode, check):
+            raise RuntimeError(bundled_ai.BROKEN + _LOG_HINT)
         if config and (broken or not message and proc.returncode & 0xFFFFFFFF in _CRASHED):
             stage("AI", LOOKING)
             from .model_repair import repair
-            message = repair(config, env, check) or message
+            said = repair(config, env, check)
+            # モデルに壊れが無ければ、部品の側を疑う。部品の中のデータの壊れは、使う所で、部品ごとに違う失敗になる
+            if not said and bundled_ai.examine(args[0], None, proc.returncode, check):
+                raise RuntimeError(bundled_ai.BROKEN + _LOG_HINT)
+            message = said or message
         if not message and _full(folder):
             from .save_location import full_folder_message
             message = full_folder_message(folder)

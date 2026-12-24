@@ -1062,6 +1062,8 @@ class Editor(QMainWindow):
                 form.explanation.setText(re.sub(r"初回は約 .*? を取得します。", note, form.explanation.text()))
         if form.engine.currentData() != "simple" and getting_started.needs_setup():
             form.explanation.setText("AI の準備が要ります（まだです）。" + form.explanation.text())
+        elif form.engine.currentData() in getting_started.GPU_ENGINES and getting_started.needs_gpu_setup():
+            form.explanation.setText("NVIDIA の GPU 用の準備が要ります（まだです）。" + form.explanation.text())
 
     def _explain_engine(self):
         """「指示」タブの作り方の説明を、いまの準備と取得の状態で書き直す。"""
@@ -2780,7 +2782,7 @@ class Editor(QMainWindow):
                 again = "「動画を作成…」" if not from_chat else "「動画を作る」" if self._start_holds_text() else "「送信」"
                 # Wan 2.1 は、GPU を使えないときに AI 作画で作るので、作れないとは伝えない
                 self._setup_offer = getting_started.offer_setup(self, proceed, declined, plan=plan, again=again,
-                                                                gpu=setup and gpu and req.engine != "wan")
+                                                                gpu=(setup or plan.setup) and gpu and req.engine != "wan")
                 return
         self._instruction_result = ("", "", False)
         self._from_chat = from_chat
@@ -3273,6 +3275,10 @@ def _desktop_smoke(app, window):
                     return 31
         except (AttributeError, OSError, RuntimeError):
             return 10
+        from . import bundled_ai
+        place = bundled_ai.folder()
+        if place.is_dir() and not (bundled_ai.problem(place) == "" and bundled_ai.is_bundled(str(bundled_ai.python_in(place)))):
+            return 32  # 同梱した一式を、アプリが使えない
     if not window.isVisible() or not window.preview.isVisible():
         return 1
 
