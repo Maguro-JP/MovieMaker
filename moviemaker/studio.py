@@ -12,7 +12,7 @@ from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QAbstractItemView, QMessageBox, QPlainTextEdit,
-    QPushButton, QScrollArea, QSpinBox, QSplitter, QSizePolicy,
+    QAbstractSpinBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QSizePolicy,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -1420,6 +1420,9 @@ class Studio(QDialog):
                 self.close_asked = True
                 self.show_stage(self.stage_text)
             return
+        field = self.focusWidget()
+        if isinstance(field, QAbstractSpinBox):
+            field.interpretText()  # 打ちかけの数字を先に決める。決めずに閉じると、知らせずに失う
         if self.kept_beside_video() and self.keep_beside_video() or self.may_replace():
             self.other.stop()
             self.player.stop()

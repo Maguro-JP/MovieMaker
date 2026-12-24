@@ -997,9 +997,12 @@ class ViewTest(unittest.TestCase):
             view.undo_button.click()
             self.assertEqual([shot.take for shot in view.snapshot().shots], [0, 1, 0])
             self.assertEqual(view.snapshot().shots[1].action, "ゆっくり歩く")
-            view.undo_button.click()
-            self.assertEqual(view.location(1), first)
+            view.undo_button.click()  # 直しただけの指示から、まず直前の映像へ戻る
+            self.assertEqual(view.location(1), second)
             self.assertIn("映像の指示", view.status.text())  # 映像と一緒に、その映像の指示も戻したことを伝える
+            for picture in (first, second):
+                view.undo_button.click()
+                self.assertEqual(view.location(1), picture)
             view.undo_button.click()
             self.assertEqual(view.snapshot().shots[1], Shot("ゆっくり歩く", "おはよう", take=1))
 
@@ -1098,6 +1101,48 @@ class ViewTest(unittest.TestCase):
             for pictures in ([first[0], first[1]], [last, first[1]], [last, made[1]]):  # 場面 2 の映像も失わない
                 self.press(view, "やり直す")
                 self.assertEqual([view.location(i) for i in (0, 1)], pictures)
+
+    def test_a_dropped_revision_does_not_come_back_after_another(self):
+        """案を取り消し、別の案も取り消したら、最初の映像で止まり、次は後の案に進む。"""
+        view = self.made_story((Shot("歩く", "おはよう"),))
+        first = view.location(0)
+        with self.produce([]), patch.object(view, "refresh_boards"):
+            for words in ("走る", "跳ぶ"):
+                self.revise_scene(view, 0, words, "やあ")
+                self.press(view, "元に戻す")
+                self.assertEqual(view.location(0), first)
+                self.assertEqual(view.undo_button.text(), "やり直す")
+            self.press(view, "やり直す")
+            self.assertEqual(view.table.item(0, 1).text(), "跳ぶ")
+
+    def test_unfinished_changes_go_back_to_the_last_picture_first(self):
+        """差し替えた動画と、直しただけの指示から戻るときは、直前の映像を飛ばさない。"""
+        def replace_picture(view):
+            view.sources[0] = (str(view.location(0)), view.sources[0][1])
+        def type_words(view):
+            view.table.item(0, 1).setText("ゆっくり歩く")
+        for change in (replace_picture, type_words):
+            with self.subTest(change.__name__):
+                view = self.made_story((Shot("歩く"),))
+                first = view.location(0)
+                with self.produce([]), patch.object(view, "refresh_boards"):
+                    second = self.make(view, 0)
+                    change(view)
+                    for picture in (second, first):
+                        self.press(view, "元に戻す")
+                        self.assertEqual(view.location(0), picture)
+                        self.assertFalse(view.sources[0][0])
+                    self.assertEqual(view.undo_button.text(), "やり直す")
+
+    def test_the_note_promises_only_a_picture_that_exists(self):
+        """画風を変えると前の映像は今の設定では使えないので、戻せるとは書かない。"""
+        view = self.made_story((Shot("歩く"),))
+        with self.produce([]), patch.object(view, "refresh_boards"):
+            self.make(view, 0)
+            view.style.setText("水彩")
+            self.make(view, 0)
+            self.assertIn("場面 1 を作りました", view.status.text())
+            self.assertNotIn("元に戻す", view.status.text())
 
     def test_typing_the_same_words_again_does_not_leave_an_empty_step(self):
         view = self.made_story((Shot("a"),))

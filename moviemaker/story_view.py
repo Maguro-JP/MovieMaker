@@ -1467,8 +1467,17 @@ class StoryView(QDialog):
         self.drafts.add((scene, now))
 
     def branch(self):
-        """戻したあとで新しい操作をする前に、これから進む分のうち、一覧を丸ごと入れ替える物を捨てる。映像は残す。"""
-        self.steps[self.at:] = [(scene, None) for scene, _ in self.steps[self.at:] if scene in self.ids]
+        """戻したあとで新しい操作をする前に、これから進む分のうち、映像ができている物だけを残す。
+
+        取り消した案を残すと、「元に戻す」が、最初の映像ではなく、映像の無い案へ戻ってしまう。
+        """
+        later, self.steps[self.at:] = self.steps[self.at:], []
+        for scene in dict.fromkeys(scene for scene, _ in later if scene in self.ids):
+            takes, at = self.takes[scene], self.position(scene)+1
+            made = [take for take in takes[at:] if (scene, take) not in self.drafts]
+            self.drafts -= {(scene, take) for take in takes[at:]}
+            takes[at:] = made
+            self.steps += [(scene, None)]*len(made)
 
     def settle(self, scene):
         """これから進む分にあるこの場面の映像を、今の映像より前に移す。続けて作る映像の 1 つ前が、今の映像になる。"""
@@ -1555,7 +1564,8 @@ class StoryView(QDialog):
         while True:
             scene, state = self.steps[self.at - back]
             if scene in self.ids:
-                self.sync(self.ids.index(scene), back)  # 替える前に、直しただけの指示も覚える
+                self.sync(self.ids.index(scene), False)  # 替える前に、直しただけの指示も覚える
+                scene, state = self.steps[self.at - back]  # 覚えた分が、戻す操作になる
             self.at -= back
             note = self.swap(back) if state else self.change_take(scene, back)
             self.at += not back
@@ -2020,6 +2030,9 @@ class StoryView(QDialog):
                 return
             if single:
                 earlier = self.at and self.steps[self.at-1] == (self.ids[row], None)
+                if earlier:  # 画風などを変えたあとは、前の映像が今の設定に合わない
+                    shot = self.takes[self.ids[row]][self.position(self.ids[row])-1]
+                    earlier = (Path(shot.source) if shot.source else visual_path(self.snapshot(), shot, folder)).is_file()
                 self.status.setText(f"場面 {row+1} を作りました。「この場面を再生」で見られます。"
                                     + ("前の映像には「元に戻す」で戻せます。" if earlier else ""))
                 return

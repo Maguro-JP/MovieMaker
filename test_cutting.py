@@ -1144,6 +1144,21 @@ class FirstTimeEditingTest(unittest.TestCase):
             self.d.reject()
             self.assertNotIn("書き出し済み", question.call_args.args[2])
 
+    def test_a_number_left_in_the_field_is_asked_about_when_closing(self):
+        """書き出したあとに打っただけの数字を、黙って捨てて閉じない。"""
+        for press in (self.d.close, lambda: QTest.keyClick(self.d, Qt.Key.Key_Escape)):
+            self.clips("元動画")
+            self.exported()
+            field = self.d.fields["volume"]
+            field.setFocus()
+            field.lineEdit().selectAll()
+            QTest.keyClicks(field.lineEdit(), "50")
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as question:
+                press()
+            question.assert_called_once()
+            self.assertTrue(self.d.isVisible())
+            self.assertEqual(self.d.movie.clips[0].volume, 50)
+
     def test_closing_after_the_export_keeps_the_edit_beside_the_video(self):
         """書き出した人に、もう 1 つの質問をせずに閉じ、続きから編集できる物を残す。"""
         self.clips("元動画", "元動画")
