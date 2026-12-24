@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from urllib.error import URLError
 from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -260,6 +261,176 @@ class AIInterfaceTest(unittest.TestCase):
                     given = {name.upper() for name in env}  # Windows は、環境変数の名前を大文字にそろえて渡す
                     self.assertEqual({name for name in user if name.upper() in given}, kept)
                     self.assertEqual(env["PYTHONUTF8"], "1")
+
+    def run_unreachable(self, body, answer, **environ):
+        """AI 用の Python の代わりに body を動かす。body は、使う中継サーバー（proxy）と、知らせる関数（tell）を使える。"""
+        from moviemaker import ai_movie, net_route
+        runs = Path(self.tmp.name) / "runs.txt"
+        runs.unlink(missing_ok=True)
+        head = ("import json, os, sys, time; proxy = os.environ.get('HTTPS_PROXY', '')\n"
+                f"open({str(runs)!r}, 'a').write((proxy or 'なし').encode('unicode_escape').decode() + ' ')\n"
+                "def tell(name, text): print(json.dumps([name, text]), flush=True)\n")
+        shown = []
+        clean = {name: value for name, value in os.environ.items()
+                 if name.upper() not in (*net_route.PROXIES, *net_route.CERTIFICATES)}
+        with patch.dict(os.environ, {**clean, **environ}, clear=True), patch.object(net_route, "WINDOWS", True), \
+                patch.object(net_route, "_kept", {}), patch.object(net_route, "ask", return_value=answer) as ask, \
+                patch.object(net_route.urllib.request, "getproxies", return_value={}):
+            try:
+                ai_movie.run_process([sys.executable, "-c", head + body], Path(self.tmp.name), lambda: None,
+                                     lambda *said: shown.append(said), {"engine": "test"})
+                failed = None
+            except RuntimeError as error:
+                failed = str(error)
+            return len(runs.read_text().split()), shown, failed, ask.call_count, net_route._kept
+
+    def test_the_worker_runs_again_through_the_proxy_that_only_windows_knows(self):
+        """代わりの作り方に進んだ子も、知らせずに例外で終わった子も、つなぎ方を替えて動かし直す。"""
+        answer = ["ROUTE http://px01.corp.example:8080/"]
+        gives_up = "if not proxy: tell('network_failed', 'line'); time.sleep(60)\ntell('ok', proxy)"
+        crashes = "if not proxy: raise ConnectionError('Max retries exceeded')\ntell('ok', proxy)"
+        for body in (gives_up, crashes):
+            with self.subTest(body=body):
+                runs, shown, failed, asked, kept = self.run_unreachable(body, answer)
+                self.assertEqual((runs, failed, asked), (2, None, 1))
+                self.assertEqual(shown[-1], ("ok", "http://px01.corp.example:8080"))
+                self.assertNotIn("network_failed", [name for name, _ in shown])
+                self.assertEqual(kept["HTTPS_PROXY"], "http://px01.corp.example:8080")
+
+    def test_a_worker_that_no_way_helps_goes_on_as_before(self):
+        body = "tell('network_failed', 'line'); tell('ok', '代わりの作り方')"
+        for answer, runs in (([], 1), (["ROUTE direct"], 1), (["ROUTE http://px01.corp.example:8080/"], 2)):
+            with self.subTest(answer=answer):
+                count, shown, failed, asked, kept = self.run_unreachable(body, answer)
+                self.assertEqual((count, shown[-1], failed, asked, kept), (runs, ("ok", "代わりの作り方"), None, 1, {}))
+
+    def test_a_worker_that_connects_or_fails_otherwise_is_not_run_again(self):
+        for body in ("tell('ok', '')", "raise ValueError('絵が黒い')", "tell('エラー', '絵が黒い'); sys.exit(1)",
+                     "print('ConnectionError: Max retries', file=sys.stderr); sys.exit(1)"):
+            with self.subTest(body=body):
+                runs, _, _, asked, _ = self.run_unreachable(body, ["ROUTE http://px01.corp.example:8080/"])
+                self.assertEqual((runs, asked), (1, 0))
+
+    def run_scenes(self, reaches, answer="http://px01.corp.example:8080", scenes=3, used="", times=None):
+        """場面ごとに、モデル（main）と超解像モデル（sharp）を取る子を動かす。reaches は、つなぎ方ごとに届く配布元。
+
+        場面ごとの (子を動かした回数, Windows に聞いた回数, 失敗の文) と、最後に覚えているつなぎ方を返す。
+        """
+        from moviemaker import ai_movie, generate_ai, net_route
+        body = (f"import json, os; ok = {reaches!r}.get(os.environ.get('HTTPS_PROXY', ''), '')\n"
+                "def tell(name, text): print(json.dumps([name, text]), flush=True)\n"
+                f"if 'main' not in ok: tell({generate_ai.NETWORK_FAILED!r}, 'line'); tell('エラー', 'モデルなし'); raise SystemExit(1)\n"
+                f"if 'sharp' not in ok: tell({generate_ai.NETWORK_FAILED!r}, 'line sharpen')\n")
+        clean = {name: value for name, value in os.environ.items()
+                 if name.upper() not in (*net_route.PROXIES, *net_route.CERTIFICATES)}
+        real, runs, told = ai_movie._run_once, [], []
+
+        def run(*args):
+            runs.append(args)
+            return real(*args)
+        with patch.dict(os.environ, {**clean, **({"HTTPS_PROXY": used} if used else {})}, clear=True), \
+                patch.object(net_route, "WINDOWS", True), patch.object(net_route, "_kept", {}), \
+                patch.object(net_route, "_failed", {}), patch.object(net_route, "_now") as now, \
+                patch.object(net_route, "ask", return_value=[f"ROUTE {answer or 'direct'}"]) as ask, \
+                patch.object(net_route.urllib.request, "getproxies", return_value={"https": used} if used else {}), \
+                patch.object(net_route.urllib.request, "proxy_bypass", return_value=False), \
+                patch("moviemaker.debuglog.write"), patch.object(ai_movie, "_run_once", run):
+            for scene in range(scenes):
+                now.return_value = times[scene] if times else 1000.
+                before, failed = (len(runs), ask.call_count), None
+                try:
+                    ai_movie.run_process([sys.executable, "-c", body], Path(self.tmp.name), lambda: None,
+                                         lambda *_: None, {"engine": "test"})
+                except RuntimeError as error:
+                    failed = str(error)
+                told.append((len(runs) - before[0], ask.call_count - before[1], failed))
+            return told, net_route._kept.get("HTTPS_PROXY")
+
+    def test_a_sharpening_model_out_of_reach_is_not_asked_for_in_every_scene(self):
+        px = "http://px01.corp.example:8080"
+        self.assertEqual(self.run_scenes({"": "main", px: "main"}), ([(2, 1, None), (1, 0, None), (1, 0, None)], None))
+        self.assertEqual(self.run_scenes({"": "main"}, answer=""), ([(1, 1, None), (1, 0, None), (1, 0, None)], None))
+
+    def test_the_sharpening_model_is_tried_again_after_a_few_minutes(self):
+        from moviemaker import net_route
+        later = 1000 + net_route.RETRY_SECONDS
+        told, _ = self.run_scenes({"": "main"}, times=[1000, later - 1, later])
+        self.assertEqual([asked for _, asked, _ in told], [1, 0, 1])
+
+    def test_a_way_that_reaches_the_sharpening_model_is_kept(self):
+        px = "http://px01.corp.example:8080"
+        self.assertEqual(self.run_scenes({"": "main", px: "main sharp"}), ([(2, 1, None), (1, 0, None), (1, 0, None)], px))
+
+    def test_the_sharpening_model_does_not_spoil_the_way_to_the_other_models(self):
+        """超解像モデルだけに届かなくても、ほかのモデルに届いたつなぎ方を覚え、届かないつなぎ方では終わらない。"""
+        px = "http://px01.corp.example:8080"
+        # 直接では何も取れず、Windows の答えでモデルだけが取れる
+        self.assertEqual(self.run_scenes({px: "main"}), ([(2, 1, None), (1, 0, None), (1, 0, None)], px))
+        # 今のつなぎ方でモデルが取れ、Windows の答えでは何も取れない
+        self.assertEqual(self.run_scenes({"": "main"}), ([(3, 1, None), (1, 0, None), (1, 0, None)], None))
+
+    def test_the_other_models_are_tried_again_even_when_the_sharpening_model_was_given_up(self):
+        from moviemaker import net_route
+        with patch.object(net_route, "_kept", {}), patch.object(net_route, "_failed", {"sharpen": net_route._now()}), \
+                patch.object(net_route, "WINDOWS", True), patch.object(net_route, "ask", return_value=[]) as ask:
+            self.assertFalse(net_route.Ways().other("line", source="sharpen"))
+            ask.assert_not_called()
+            for _ in range(2):  # モデルの失敗は覚えない。押し直したら、すぐに試す
+                self.assertFalse(net_route.Ways().other("line"))
+        self.assertEqual(ask.call_count, 2)
+
+    def test_the_sharpening_model_tells_its_own_source(self):
+        from moviemaker import generate_ai
+        with patch("moviemaker.portrait.enlarger", side_effect=URLError("down")), patch.dict(sys.modules, {"portrait": None}), \
+                patch.object(generate_ai, "stage") as stage:
+            self.assertIsNone(generate_ai.turbo_enlarger((512, 288)))
+        self.assertIn(("network_failed", "line sharpen"), [call.args for call in stage.call_args_list])
+
+    def test_the_certificate_left_on_the_pc_is_given_up_when_it_does_not_match(self):
+        body = "if 'REQUESTS_CA_BUNDLE' in os.environ: tell('network_failed', 'tls'); time.sleep(60)"
+        runs, _, failed, asked, kept = self.run_unreachable(body, [], REQUESTS_CA_BUNDLE=str(Path(__file__).resolve()))
+        self.assertEqual((runs, failed, asked, kept), (2, None, 0, {"REQUESTS_CA_BUNDLE": None}))
+
+    def test_the_name_of_the_proxy_is_not_written_down(self):
+        from moviemaker import debuglog
+        body = "raise ConnectionError('Max retries exceeded ' + (proxy or 'direct'))"
+        with patch.object(debuglog, "write") as written:
+            runs, _, failed, _, _ = self.run_unreachable(body, ["ROUTE http://px01.corp.example:8080/"])
+        self.assertEqual(runs, 2)
+        text = written.call_args.args[1] + failed
+        self.assertIn("（中継サーバー）", text)
+        self.assertNotIn("px01", text)
+
+    def test_only_a_model_that_cannot_be_reached_is_told(self):
+        from moviemaker import generate_ai
+
+        class SSLError(OSError): pass
+
+        class OfflineModeIsEnabled(ConnectionError): pass
+
+        def hidden():
+            try:
+                raise URLError("timed out")
+            except URLError:
+                raise ValueError("画像の依頼の失敗") from None
+
+        def wrapped():
+            try:
+                raise SSLError("[SSL: CERTIFICATE_VERIFY_FAILED]")
+            except SSLError as error:
+                raise RuntimeError("x") from error
+
+        def raises(error):
+            raise error
+        for run, told in ((hidden, []), (wrapped, ["tls"]), (lambda: raises(URLError("down")), ["line"]),
+                          (lambda: raises(ConnectionError("cut")), ["line"]), (lambda: raises(ValueError("x")), []),
+                          (lambda: raises(OfflineModeIsEnabled("x")), [])):
+            with self.subTest(told=told), patch.object(generate_ai, "stage") as stage:
+                try:
+                    run()
+                except Exception as error:
+                    generate_ai.tell_unreachable(error)
+                self.assertEqual([call.args for call in stage.call_args_list], [("network_failed", cause) for cause in told])
 
     def test_missing_frames_never_fall_back_to_simple(self):
         job = InstructionJob(Request("星空", None, 1, 8, self.path, engine="turbo"), None)

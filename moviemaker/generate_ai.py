@@ -9,6 +9,10 @@ import re
 import sys
 import unicodedata
 
+# モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
+NETWORK_FAILED = "network_failed"
+# 超解像モデルの配布元の名前。ほかのモデルと配布元が違い、無くても作れるので、アプリが分けて覚える
+SHARPEN_SOURCE = "sharpen"
 TURBO = "stabilityai/sd-turbo"
 # ダウンロードする版を固定する。上流の更新で中身や形式が変わり、生成が壊れるのを防ぐ。
 HUB_REVISIONS = {
@@ -396,6 +400,43 @@ def joins_next(clause, following):
     return not _SUBJECT.search(following) and bool(_HIRAGANA_END.search(following))
 
 
+# 「猫の顔のアップ」。そのまま訳すと、Up the cat's face のように「上へ」の意味になり、寄りの絵にならない。
+# 人と動物に close-up と書くと、横長の絵では目や口だけに切れるので、顔の全体が入る head and shoulders（胸から上）にする。
+# close-up が合うのは花だけで、カップや手は切れ端の絵になる。物は名前だけにする（名前だけで、画面いっぱいに描かれる）。
+# ここに無い語（給料、データ、髪）は、別の意味のアップもあるので直さない。
+_LIVING = ("顔", "表情", "人", "女", "男", "女性", "男性", "女の子", "男の子", "少女", "少年", "子供", "子ども", "赤ちゃん", "おじいさん",
+           "おばあさん", "選手", "歌手", "兵士", "騎士", "侍", "巫女", "舞妓", "姫", "王様", "女王", "勇者", "先生", "キャラクター", "主人公",
+           "猫", "犬", "鳥", "馬", "熊", "象", "虎", "ライオン", "パンダ", "狐", "狼", "うさぎ", "ウサギ", "兎", "猿", "羊", "牛", "豚", "鹿",
+           "リス", "ペンギン", "フクロウ", "鷹")
+_FACE_OF = re.compile(rf"(?P<x>.*(?:{'|'.join(_LIVING)}))の(?P<side>横)?顔")
+_FLOWERS = ("花", "桜", "バラ", "薔薇", "チューリップ", "花びら")
+_THINGS = ("葉っぱ", "の葉", "果物", "木の実", "料理", "ケーキ", "コーヒー", "コーヒーカップ",
+           "ティーカップ", "マグカップ", "グラス", "時計", "指輪", "宝石", "水滴", "の手", "右手", "左手", "両手", "手元", "足元", "口元", "目元",
+           "の目", "の瞳", "の指", "指先", "鼻", "ラーメン", "寿司", "リンゴ", "りんご", "車")
+# 「ピアノを弾く手」「閉じた目」「月」。前の字を見て、「上手」「3番目」「来月」のような別の語は除く。
+_MARKED = r"(?<![^うくぐすつぬぶむるた])(?:手|目|瞳|指)|(?<![一-鿿0-9])(?:月|葉)"
+_SHOWN = "(?:映す|写す|撮る|(?:映し|写し|撮っ)て)?"
+_ASKING = "(?:(?:して|作って|見せて|映して|写して|撮って)(?:ください|下さい|ほしい|欲しい)?|する|作る|見せる|映す|写す|撮る|お願い(?:します)?)"
+_CLOSE_UP = re.compile(rf"(?P<x>.*(?:{'|'.join(_LIVING + _FLOWERS + _THINGS)}|{_MARKED}))"
+                       rf"(?:の[どド]?アップ|(?<=顔)[どド]?アップ|をアップで{_SHOWN}|をアップに(?={_ASKING}|$)|がアップ(?:になる|で映る))"
+                       r"(?:の?(?:ショット|シーン|カット|映像|動画|構図|画面|画|絵))?"
+                       rf"(?:を?{_ASKING}|で{_ASKING}|に{_ASKING}|から始(?:まる|めて|める)|に|で)?")
+# 「画面いっぱいに猫の顔のアップ」。寄りの英語を足すので要らず、残すと「画面だらけの猫」の意味に訳される。
+_FILLING = re.compile("(?:画面(?:の)?(?:いっぱい|一杯|全体)(?:に|の)|画面に大きく)")
+
+
+def close_up(clause):
+    """句の全体が「〜のアップ」なら、(映す物, 足す英語) を返す。足さない物の英語は空。ほかの句は None。"""
+    match = _CLOSE_UP.fullmatch(clause)
+    if not match:
+        return None
+    x = _FILLING.sub("", match["x"], count=1)
+    # face と書くと、寄りすぎて口が切れる。「女の子の顔」は、女の子の胸から上として頼む。
+    if owner := _FACE_OF.fullmatch(x):
+        return owner["x"], "side profile, head and shoulders" if owner["side"] else "head and shoulders"
+    return x, "head and shoulders" if x.endswith(_LIVING) else "close-up" if x.endswith(_FLOWERS) else ""
+
+
 def translation_units(text):
     """訳す単位の一覧。(原文, そのまま使う英語 または None) の組。
 
@@ -417,6 +458,12 @@ def translation_units(text):
         if fixed:
             flush()
             units.append((clause, fixed))
+            continue
+        if closer := close_up(clause):
+            group.append(closer[0])
+            flush()
+            if closer[1]:
+                units.append(("アップ", closer[1]))
             continue
         group.append(clause)
         if (following is None or not following[1] or not joins_next(clause, following[0])
@@ -470,6 +517,10 @@ _SUNFLOWER = re.compile(r"(?<![一-鿿])(?:ひまわり|ヒマワリ|向日葵)"
 _RAPESEED = re.compile(r"(?:^|(?<=[、。，,\s])|(?<=[のとやい]))なのはな(?=畑|ばたけ|[がとのをやはも]|に(?!か)|[、。，,\s]|$)|ナノハナ")
 _RISING = re.compile("(?:朝日|太陽|月)が昇")
 _ROSE = re.compile("バラ|ばら|薔薇|[昇登起]|上[がるっ]|のぼ|あが")
+# 「笹」は noodles や broom になる。同じ形の植物で、正しく訳される「竹」に直す。笹舟、笹団子、笹川のような別の物と名前は直さない。
+_BAMBOO_GRASS = re.compile(r"(?<![一-鿿])笹(?=の|[がをにはもとや]|だけ|飾り|藪|やぶ|林|[、。，,\s]|$)")
+# 「竹と笹」のように 2 つを並べた文は、同じ語が並ぶので直さない。「竹林で笹を食べる」は直す。
+_BOTH_BAMBOOS = re.compile("竹[^、。\\s]{0,2}[とや・、]笹|笹[^、。\\s]{0,2}[とや・、]竹")
 # 動詞や助詞の並びにも同じ字が出る語（家にかえる、写真をとりに、人がいるか、目の下のくま）。前後の字を狭く見る。
 _KANA_SHORT = {"くま": "熊", "りす": "リス", "ぞう": "象", "かめ": "亀", "とり": "鳥", "ぶた": "豚",
                "うし": "牛", "うま": "馬", "とら": "虎", "ちょう": "蝶", "ふね": "船", "おに": "鬼"}
@@ -494,6 +545,8 @@ _KANA_NAME = re.compile(
 def kana_names(text):
     """ひらがなの動物や乗り物の名前と「ひまわり」「なのはな」を、翻訳モデルが読める書き方に直す。"""
     text = _RAPESEED.sub("菜の花", _SUNFLOWER.sub("太陽花", text))
+    if not _BOTH_BAMBOOS.search(text):
+        text = _BAMBOO_GRASS.sub("竹", text)
     kept = [m.span() for m in _KANA_IDIOM.finditer(text)]
 
     def rewrite(match):
@@ -914,7 +967,8 @@ def turbo_enlarger(small):
     stage("SD-Turbo", "超解像モデル（約 5 MB）を準備しています")
     try:
         return enlarger("general", min(4, os.cpu_count() or 4))
-    except Exception:
+    except Exception as exc:
+        tell_unreachable(exc, SHARPEN_SOURCE)
         # 拡大の仕上がりだけの違いなので、作成は止めない。
         stage("AI作画", SHARPEN_UNAVAILABLE.format(*small))
         return None
@@ -1072,6 +1126,7 @@ def main(config):
         except Exception as exc:
             if not is_network_error(exc):
                 raise
+            tell_unreachable(exc)
             missing = True
         if missing and config.get("optional"):
             # 補間が無くても作れる方式は、止めずに親へ知らせる。親が作り方を切り替える。
@@ -1160,6 +1215,26 @@ def is_network_error(exc):
     return False
 
 
+def tell_unreachable(exc, source=""):
+    """モデルの配布元につながらなかった失敗なら、このアプリに知らせる。アプリは、つなぎ方を替えられれば動かし直す。
+
+    手元の物だけを使う設定のときと、つながったあとの失敗では知らせない。原因を伏せた例外（from None）の中も見ない。
+    料金のかかる画像の依頼の失敗がそうで、動かし直すと、依頼を 2 度送ることになる。
+    source は、無くても作れるモデルの配布元の名前。原因のあとに、空白で区切って付ける。
+    """
+    texts, names, seen = [], set(), set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        texts.append(str(exc))
+        names.add(type(exc).__name__)
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    if "OfflineModeIsEnabled" in names or not names & (
+            _NETWORK_ERRORS - {"LocalEntryNotFoundError"} | {"URLError", "SSLError", "ProxyError"}):
+        return
+    refused = re.search(r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|\[X509", "\n".join(texts), re.IGNORECASE)
+    stage(NETWORK_FAILED, " ".join(filter(None, ("tls" if refused else "line", source))))
+
+
 def friendly_error(exc):
     """よくある失敗を、利用者が次に何をすればよいか分かる日本語にする。当てはまらなければ None。"""
     name = type(exc).__name__
@@ -1183,5 +1258,6 @@ if __name__ == "__main__":
         stage("エラー", f"AI 環境に {exc.name} がありません。ヘルプメニューの「はじめに・使い方…」から AI の準備をもう一度行ってください。")
         sys.exit(1)
     except Exception as exc:
+        tell_unreachable(exc)
         stage("エラー", friendly_error(exc) or str(exc)[:700] or type(exc).__name__)
         sys.exit(1)

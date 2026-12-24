@@ -367,6 +367,7 @@ def same_motion(movie, row, progress, cancelled):
     with tempfile.TemporaryDirectory(prefix="motion-") as tmp:
         def sample(clip, tail):
             first = (clip.end/1000-limit*clip.speed/movie.fps) if tail else clip.start/1000
+            clip = before_joint(clip)
             out = Path(tmp)/"edge.gray"
             args, timing, _ = reading(clip, max(clip.start/1000, first), movie.fps, alone=True)
             run_ffmpeg([*args,"-i",clip.path,
@@ -398,12 +399,13 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             check()
             n = 5 if tail else 4
             start = max(clip.start/1000, clip.end/1000-n*clip.speed/16) if tail else clip.start/1000
+            color = "" if clip.still else source_color(clip.path)
+            clip = before_joint(clip)
             args, timing, _ = reading(clip, start, 16, alone=True)
             orient = dimensions(movie.size)
             w, h = (832,480) if orient[0]>orient[1] else (480,832) if orient[0]<orient[1] else (624,624)
             # できる動画（下の size）は、このコマの中央に重なる。その中に収めておくと、余白だけが切り落とされる。
             fit = "832:468" if w>h else "468:832" if h>w else "624:624"
-            color = "" if clip.still else source_color(clip.path)
             filt = (f"{color and color+','}{timing},{clip.filters()},"
                     f"scale={fit}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
                     "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
@@ -571,6 +573,94 @@ def reading_point(path, start):
     return 0
 
 
+def written_clocks(data):
+    """.ts か .m2ts の一部 data から、書かれている時計の値（PCR）の（場所, 番組の番号, 値）を順に返す。形が違えば None。"""
+    # 1 つの包みは 188 バイトで、.m2ts は前に 4 バイトが付く。どちらも同じ字（0x47）で始まる
+    found = next(((first, unit) for unit in (188, 192) for first in range(min(unit, len(data)))
+                  if data[first:first + unit * 5:unit] == b"G" * 5), None)
+    if not found:
+        return None
+    first, unit = found
+    return [(p, (data[p + 1] & 0x1F) << 8 | data[p + 2], int.from_bytes(data[p + 6:p + 11], "big") >> 7)
+            for p in range(first, len(data) - 11, unit)
+            if data[p] == 0x47 and data[p + 3] & 0x20 and data[p + 4] >= 7 and data[p + 5] & 0x10]
+
+
+def times_go_back(path):
+    """.ts や .m2ts の時刻が途中で前に戻るなら、戻る所の手前の（バイトの位置, 始まりからの秒）を返す。戻らなければ None。
+
+    2 本をそのままつないだ物で起きる。戻る所があると、ffmpeg は秒の指定で正しい所へ飛べない。
+    全部を読むと大きい録画で時間がかかるので、64 か所を 256 KB ずつ見て、書かれている時計の値を比べる。
+    16 MB までの動画は全部を見る。"""
+    count, window = 64, 1 << 18
+    # 時計は約 26 時間で 0 に戻る。それは ffmpeg が直すので、戻った所に数えない
+    turn = 1 << 33
+    begun, last = {}, {}
+    try:
+        with open(path, "rb") as file:
+            def look(at):
+                file.seek(at)
+                return written_clocks(file.read(window))
+            size = os.fstat(file.fileno()).st_size
+            step = max(window, (size - window) / (count - 1))
+            for i in range(count):
+                if (at := int(i * step)) >= size:
+                    break
+                clocks = look(at)
+                if clocks is None and not i:
+                    return None  # .ts ではない
+                for p, key, now in clocks or ():
+                    begun.setdefault(key, now)
+                    if key not in last or (now - last[key][1]) % turn <= turn // 2:
+                        last[key] = at + p, now
+                        continue
+                    # 戻る所は、手前に見た所（low）からここ（high）までの間にある。半分ずつに絞る
+                    (low, before), high = last[key], at + p
+                    while high - low > window:
+                        middle = (low + high) // 2
+                        seen = [(middle + q, value) for q, other, value in look(middle) or () if other == key and middle + q < high]
+                        if not seen:
+                            break
+                        for place, value in seen:
+                            if (value - before) % turn > turn // 2:
+                                high = place
+                                break
+                            low, before = place, value
+                    return low, (before - begun[key]) % turn / 90000
+    except OSError:
+        return None
+    return None
+
+
+def before_joint(clip):
+    """時刻が途中で戻る動画のうち、戻る所より十分に手前だけを使うクリップを、手前の部分だけを読むクリップにして返す。
+
+    飛ばして読めるので、大きい録画でも待たない。ファイルの全部を渡して飛ばすと、同じ時刻を持つ後ろの動画の絵が出る。
+    映像と音は少し前後して入っているので、戻る所の手前の 5 秒に掛かるクリップは、そのまま返す（先頭から読む）。"""
+    back = None if clip.still else times_go_back(clip.path)
+    if not back or clip.end / 1000 > back[1] - 5:
+        return clip
+    # subfile は、ファイルの一部だけを 1 つの動画として読む ffmpeg の書き方
+    return replace(clip, path=f"subfile,,start,0,end,{back[0]},,:{clip.path}")
+
+
+def moved_earlier(path, stream):
+    """stream（"v" は映像、"a" は音）だけを先頭から読むと、ffmpeg が時刻を何秒早めるかを返す。
+
+    .ts では、もう片方が先に始まっていても、時刻の始まりを、読む物に合わせ直すため。"""
+    show = "showinfo" if stream == "v" else "ashowinfo"
+    def first(*args):
+        said = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", *args, "-i", str(path), "-map", f"0:{stream}:0",
+                               f"-{stream}f", show, f"-frames:{stream}", "1", "-f", "null", "-"], capture_output=True, timeout=15,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stderr.decode(errors="replace")
+        found = re.search(r"pts_time:\s*(-?[\d.]+)", said)
+        return float(found[1]) - (begins_at(said) if args else 0) if found else 0
+    try:
+        return first(*WRITTEN_TIME) - first()
+    except subprocess.TimeoutExpired:
+        return 0  # 遅い保存先。書き出しは続ける
+
+
 def reading(clip, start, fps, alone=False):
     """クリップの start 秒から終わりまでを読む（ffmpeg に渡す読み始め, 時刻を直すフィルター, 読み始めから start までの秒）を返す。
 
@@ -578,19 +668,26 @@ def reading(clip, start, fps, alone=False):
     alone は、音を読まずに映像だけを読むときに付ける。"""
     if clip.still:
         return [], f"setpts=(PTS-STARTPTS)/{clip.speed}", 0
-    begin = reading_point(clip.path, start)
+    # 時刻が途中で戻る動画は、飛ばさずに先頭から読む。時刻は ffmpeg が続きの値に直しながら読む。
+    broken = (start > 0 or alone) and times_go_back(clip.path)
+    begin = 0 if broken else reading_point(clip.path, start)
     lead = start - begin
     # 先頭から読むときは飛ばさない。「-ss 0」でも、flv は次のキーフレームまで飛び、先頭が欠ける。
     args = ["-noaccurate_seek", "-ss", f"{begin:.6f}"] if begin else []
     if alone:
         header = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", clip.path], capture_output=True, timeout=15,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stderr.decode(errors="replace")
-        args, lead = WRITTEN_TIME + args, start + begins_at(header)
+        if broken:  # 書かれた時刻のままでは、戻った所から先が使えない
+            lead = start - moved_earlier(clip.path, "v")
+        else:
+            args, lead = WRITTEN_TIME + args, start + begins_at(header)
     # start を時刻 0 にする。最初のコマや音がそれより後にあっても、0 へ詰めない（詰めると、映像と音がずれる）。
     # 手前から読んだコマのうち、start に映っている 1 枚は残す（映像が先に終わっていれば、最後のコマを続ける）。
     # 終わりより先のコマは、次のクリップの分なので使わない。
-    return args, (f"setpts=(PTS-{lead}/TB)/{clip.speed},tpad=stop=-1:stop_mode=clone,"
-                  f"fps={fps}:start_time=0,trim=end={(clip.end / 1000 - start) / clip.speed}"), lead
+    # 絵が長く止まる所では、1 コマを何百回も繰り返す。fps にまとめて作らせると、作ったコマが全部メモリーに溜まる。
+    # 小さな絵（nullsrc）を時計にして、1 コマずつ進める。
+    return args, (f"setpts=(PTS-{lead}/TB)/{clip.speed},tpad=stop=-1:stop_mode=clone[picture];nullsrc=s=16x16:r={fps}[clock];"
+                  f"[clock][picture]streamselect=inputs=2:map=1,fps={fps}:start_time=0,trim=end={(clip.end / 1000 - start) / clip.speed}"), lead
 
 
 def sound_missing(clip, args, need, listing, cancelled):
@@ -642,18 +739,26 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                 raise InterruptedError("書き出しを中止しました。")
             progress(f"クリップ {i + 1} / {len(movie.clips)} を処理中")
             duration = max(1, round(c.duration * fps)) / fps
+            source = str(Path(c.path).resolve(strict=True))
+            c = before_joint(replace(c, path=source))
             args, timing, lead = reading(c, c.start / 1000, fps)
             if c.still:
                 args = ["-loop", "1", "-framerate", str(fps)]
-            path = str(Path(c.path).resolve(strict=True))
+            path = c.path
             sound = 0  # 音を読む入力の番号
-            if c.audio and not c.still and sound_missing(c, args, lead + (c.end - c.start) / 1000, root / "sound.txt", cancelled):
-                # 映像と音を別々に開き、どちらも片方を待たずに読む。時刻は、両方をファイルに書かれた時刻でそろえる
-                args, timing, lead = reading(c, c.start / 1000, fps, alone=True)
-                args += ["-i", path, *args]
-                sound = 1
+            if c.audio and not c.still:
+                broken = times_go_back(path)
+                if broken and c.start or sound_missing(c, args, lead + (c.end - c.start) / 1000, root / "sound.txt", cancelled):
+                    # 映像と音を別々に開き、どちらも片方を待たずに読む。時刻は、両方をファイルに書かれた時刻でそろえる。
+                    # 時刻が途中で戻る動画は、一緒に読むと、つなぎ目で前後する映像と音を ffmpeg が 2 回直し、
+                    # 何秒もずれることがある。別々に直させて、始まりだけをそろえる
+                    args, timing, lead = reading(c, c.start / 1000, fps, alone=True)
+                    args += ["-i", path, *args]
+                    sound = 1
+                    if broken:
+                        lead = c.start / 1000 - moved_earlier(path, "a")
             args += ["-i", path]
-            color = "" if c.still else source_color(c.path)
+            color = "" if c.still else source_color(source)
             filters = [*([color] if color else []), timing, c.filters(),
                        f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2",
                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={fps}",
@@ -688,6 +793,9 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                                "-map", "[v]", "-map", "[a]", "-t", str(duration),
                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "24" if preview else "18",
                                "-pix_fmt", "yuv420p", *BT709_TAGS, "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                               # 絵が 10 秒より長く止まると、ffmpeg は次の絵を待たずに音だけを先に書き、
+                               # あとから書いた映像の時刻が、つなぐときに乱れる。0 は、必ず待って時刻の順に書く指定
+                               "-max_interleave_delta", "0",
                                str(root / part)], cancelled)
             parts.append("file " + part)
         listing = root / "clips.txt"

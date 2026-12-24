@@ -2245,6 +2245,9 @@ class Editor(QMainWindow):
         self.chat.refresh()
         self._update_repeat()
         if notes:
+            # 状態の欄は 1 行なので、このあとの知らせが上書きする。書きかけを戻せることが分かるよう、並べて出す。
+            if self.statusBar().currentMessage() == FIELDS_REPLACED:
+                notes.append((FIELDS_REPLACED, ""))
             self._show_open_notes(notes)
 
     @staticmethod
@@ -2278,6 +2281,10 @@ class Editor(QMainWindow):
         lines = []
         for text, folder in notes:
             # 窓では、フォルダーを次の行に分ける。窓が画面より広がらないよう、どちらの行も幅を決めて省く。
+            if text == FIELDS_REPLACED:
+                # 終わりに戻し方が書いてあるので、省かずに、文ごとに行を分ける。
+                lines.append("・" + text.replace("。", "。\n　", 1))
+                continue
             lines.append("・" + metrics.elidedText(text, Qt.TextElideMode.ElideRight, 640))
             if folder:
                 lines.append("　場所: " + metrics.elidedText(folder, Qt.TextElideMode.ElideMiddle, 640))
@@ -2286,7 +2293,7 @@ class Editor(QMainWindow):
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         # QMessageBox は長い文を既定の幅で折り返し、ファイル名の途中で行が替わる。いちばん長い行が入る幅を確保する。
         from PySide6.QtWidgets import QSpacerItem
-        widest = max(metrics.horizontalAdvance(line) for line in lines)
+        widest = max(metrics.horizontalAdvance(line) for line in "\n".join(lines).split("\n"))
         box.layout().addItem(QSpacerItem(min(widest + 110, 860), 0), box.layout().rowCount(), 0,
                              1, box.layout().columnCount())
         # 開く処理を止めずに出す（残りの画面の更新を、窓を閉じるまで待たせない）。

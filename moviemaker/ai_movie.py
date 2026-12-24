@@ -9,11 +9,12 @@ import sys
 import tempfile
 import time
 
+from . import net_route
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 from .camera import boxes, plan
 from .frames import Frame
-from .generate_ai import turbo_refined_size
+from .generate_ai import NETWORK_FAILED, turbo_refined_size
 from .pngcodec import read_png
 
 
@@ -228,8 +229,7 @@ def without_python_settings(python, env):
 
 
 def run_process(args, folder, check, stage, config=None):
-    log = folder / "progress.txt"
-    error = folder / "error.txt"
+    """子のプロセスを動かし、進み具合を stage に渡す。config があるのは、AI 用の Python に渡すとき。"""
     env = without_python_settings(args[0], without_bundle_paths(os.environ.copy()))
     # Windows の子 Python は既定で cp932 で書くため、親が UTF-8 で読むと
     # エラー文とログの日本語が化ける。子の入出力を UTF-8 にそろえる。
@@ -252,7 +252,23 @@ def run_process(args, folder, check, stage, config=None):
                 env["MOVIEMAKER_WRITER"] = folder_of_writer
         if shared_hub_dir():
             env["HF_HUB_CACHE"] = shared_hub_dir()
-    message = ""
+    if not config:
+        _run_once(args, folder, env, check, stage)
+        return
+    ways = net_route.Ways()
+    while _run_once(args, folder, ways.environment(env), check, stage, config, ways):
+        stage("AI", "つなぎ方を替えて、もう一度モデルを取得しています。")
+
+
+def _run_once(args, folder, env, check, stage, config=None, ways=None):
+    """子を 1 回動かす。モデルの取得でつながらず、つなぎ方を替えたときは True を返す（動かし直す）。
+
+    子は、つながらなかったことを、代わりの作り方に進む前に知らせる（NETWORK_FAILED）。届いたらすぐに替え方を調べ、
+    替えられれば子を止める。進めてから動かし直すと、作った絵を捨てることになる。
+    """
+    log = folder / "progress.txt"
+    error = folder / "error.txt"
+    message, unreachable = "", set()  # unreachable は、つなぎ方を替えても届かなかった配布元。作成に要るモデルの物は空の名前
     with log.open("wb") as out, error.open("wb") as err, log.open("rb") as lines:
         with external_launch():
             proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env,
@@ -270,7 +286,12 @@ def run_process(args, folder, check, stage, config=None):
                             title, detail = json.loads(line)
                         except (ValueError, TypeError):
                             continue
-                        if title == "エラー":
+                        if title == NETWORK_FAILED:
+                            cause, _, source = str(detail).partition(" ")
+                            if ways and source not in unreachable and ways.other(cause, check, source):
+                                return True
+                            unreachable.add(source)
+                        elif title == "エラー":
                             message = detail
                         else:
                             stage(title, detail)
@@ -283,10 +304,22 @@ def run_process(args, folder, check, stage, config=None):
                     proc.wait()
     if proc.returncode:
         full = error.read_text(encoding="utf8", errors="replace")
+        # 知らせる前に例外で落ちた子は、例外の中身から原因を読む
+        cause = net_route.cause_in(full, proc.returncode) if ways and not message and "" not in unreachable else None
+        if cause:
+            if ways.other(cause, check):
+                return True
+        elif ways and "" not in unreachable:
+            ways.keep()  # つながったあとの、別の失敗
+        if ways:
+            full, message = ways.hide(full), ways.hide(message)
         from . import debuglog
         debuglog.write(f"AI 処理の失敗（終了コード {proc.returncode}）",
                        "コマンド: " + " ".join(map(str, args)) + "\n" + (message and "案内: " + message + "\n") + full[-20000:])
         raise RuntimeError(message or crash_message(proc.returncode, full))
+    if ways and "" not in unreachable:
+        ways.keep()
+    return False
 
 
 _LOG_HINT = "原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。"

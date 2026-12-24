@@ -20,7 +20,7 @@ try:
     from moviemaker.cutting import Clip, Movie, both_sides, probe, render
     from moviemaker.desktop import Editor, create_application
     from moviemaker.playback import Playback
-    from moviemaker.studio import Studio
+    from moviemaker.studio import Encode, Studio
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
         raise
@@ -310,6 +310,163 @@ class CuttingTest(unittest.TestCase):
                 heard = memoryview(raw("-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "s16le")).cast("h")
                 last = next((i / 8000 for i in range(len(heard) - 1, -1, -1) if abs(heard[i]) > 3000), 0)
                 self.assertAlmostEqual(last, sound, delta=.07)
+
+    def picture_times(self, path):
+        done = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-map", "0:v", "-vf", "showinfo", "-fps_mode", "passthrough", "-f", "null", "-"],
+                              capture_output=True, text=True, errors="replace", check=True)
+        return [float(value) for value in re.findall(r"pts_time:\s*(-?[\d.]+)", done.stderr)]
+
+    def test_a_long_still_picture_does_not_gather_copies_in_memory(self):
+        # 1 コマが 40 秒続く動画。繰り返すコマをまとめて作ると、854x480 の 30 秒で約 600 MB になる。
+        from moviemaker import cutting
+        clip = self.make("止まる録画.mp4", "-f", "lavfi", "-i", "color=black:s=854x480:r=1/40:d=120,geq=lum='60+T':cb=128:cr=128",
+                         "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast")
+        used, out = [], self.root / "still.mp4"
+        def measured(args, cancelled):
+            done = subprocess.run([cutting.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
+            said = done.stderr.decode(errors="replace")
+            self.assertEqual(done.returncode, 0, said[-1500:])
+            used.append(int(re.search(r"maxrss=(\d+)", said)[1]) / 1024)
+        with patch.object(cutting, "run_ffmpeg", measured):
+            render(Movie((replace(clip, start=10000, end=60000),), size="素材  854 × 480"), out)
+        self.assertLess(max(used), 300)
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-vf", "extractplanes=y,crop=1:1", "-f", "rawvideo", "-"],
+                             capture_output=True, check=True).stdout
+        self.assertEqual(len(raw), 1500)
+        for at, value in ((0, 60), (890, 60), (910, 100), (1499, 100)):
+            self.assertAlmostEqual(raw[at], value, delta=2)
+
+    def test_pictures_after_a_long_still_place_keep_even_times(self):
+        # 絵が 10 秒より長く止まると、ffmpeg が音だけを先に書き、そのあとの映像の時刻が乱れていた。
+        clip = self.make("止まる録画.mp4", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30", "-f", "lavfi", "-i", "sine=d=30",
+                         "-vf", "select='lt(t,3)+gte(t,23)'", "-fps_mode", "passthrough", "-c:v", "libx264", "-c:a", "aac")
+        out = self.root / "times.mp4"
+        render(Movie((replace(clip, start=5000, end=29000),)), out)
+        times = self.picture_times(out)
+        self.assertEqual(len(times), 720)
+        for i, value in enumerate(times):
+            self.assertAlmostEqual(value, i / 30, delta=.002)
+
+    def joined_ts(self, late=0):
+        """4 秒と 8 秒の .ts を、バイトのままつないだ動画。前半は暗く低い音、後半は明るく高い音。映像は late 秒遅れて始まる。"""
+        both = b""
+        for seconds, light, pitch in ((4, 20, 440), (8, 120, 1500)):
+            part = self.make(f"{late}-{pitch}.ts", "-itsoffset", str(late), "-f", "lavfi", "-i",
+                             f"color=black:s=64x36:r=30:d={seconds},geq=lum='{light}+T*10':cb=128:cr=128",
+                             "-f", "lavfi", "-i", f"sine={pitch}:d={seconds},volume=6", "-c:v", "libx264", "-g", "30", "-c:a", "aac")
+            both += Path(part.path).read_bytes()
+        path = self.root / f"つないだ {late}.ts"
+        path.write_bytes(both)
+        return probe(path)
+
+    def test_a_ts_whose_time_goes_back_is_cut_across_the_joint(self):
+        from moviemaker.cutting import reading, run_ffmpeg
+        for late in (0, .5):  # .5 では、映像と音のつなぎ目の順が前後する
+            clip = self.joined_ts(late)
+            for start, end in ((0, 7000), (3000, 5000), (1500, 6500), (4700, 6000)):
+                with self.subTest(late=late, start=start):
+                    out = self.root / f"joint-{late}-{start}.mp4"
+                    render(Movie((replace(clip, start=start, end=end),)), out)
+                    def raw(*args):
+                        return subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), *args, "-"], capture_output=True, check=True).stdout
+                    light = raw("-vf", "extractplanes=y,crop=1:1:iw/2:ih/2", "-f", "rawvideo")
+                    self.assertEqual(len(light), (end - start) * 30 // 1000)
+                    def right(t):  # 書き出しの t 秒の明るさ
+                        t += start / 1000 - late
+                        return 20 + max(t, 0) * 10 if t < 4 else 120 + (t - 4) * 10
+                    for i in range(0, len(light), 7):
+                        if abs(i / 30 + start / 1000 - late - 4) > .1:
+                            self.assertAlmostEqual(light[i], right(i / 30), delta=3)
+                    sound = memoryview(raw("-ac", "1", "-ar", "8000", "-f", "s16le")).cast("h")
+                    for i in range(800, len(sound) - 800, 800):
+                        at = i / 8000 + start / 1000
+                        if abs(at - 4) > .2:
+                            turns = sum((a < 0) != (b < 0) for a, b in zip(sound[i:i + 400], sound[i + 1:i + 401]))
+                            self.assertEqual(turns > 90, at > 4, (at, turns))  # 0.05 秒に、440 Hz は 44 回、1500 Hz は 150 回
+                    # 「続き」「間」の手がかりのコマも、同じ絵にする
+                    args, timing, _ = reading(clip, start / 1000, 30, alone=True)
+                    edge = self.root / "edge.gray"
+                    run_ffmpeg([*args, "-i", clip.path, "-vf", timing + ",extractplanes=y,crop=1:1", "-frames:v", "1", "-f", "rawvideo", str(edge)],
+                               lambda: False)
+                    self.assertAlmostEqual(edge.read_bytes()[0], right(0), delta=3)
+
+    def test_only_a_ts_that_goes_back_is_read_from_its_beginning(self):
+        from moviemaker.cutting import reading, times_go_back
+        joined = self.joined_ts()
+        self.assertTrue(times_go_back(joined.path))
+        whole = Path(joined.path).with_name("0-1500.ts")
+        # 時計が約 26 時間で 0 に戻るだけの録画は、ffmpeg が正しく飛べる
+        turned = self.make("時計が一周.ts", "-i", whole, "-c", "copy", "-output_ts_offset", "95439")
+        camera = self.make("カメラ.m2ts", "-i", whole, "-c", "copy", "-mpegts_m2ts_mode", "1")
+        for path in (whole, turned.path, camera.path, self.source):
+            with self.subTest(Path(path).name):
+                self.assertFalse(times_go_back(path))
+        self.assertTrue(reading(camera, 5, 30)[0])
+        twice = self.root / "二本.m2ts"
+        twice.write_bytes(Path(camera.path).read_bytes() * 2)
+        self.assertTrue(times_go_back(twice))
+        self.assertFalse(times_go_back(self.root / "無い.ts"))
+
+    def test_a_cut_well_before_the_joint_is_skipped_to_and_shows_the_front_video(self):
+        # 時刻が戻る動画でも、つなぎ目より十分に手前だけを使うなら、先頭から読まない（大きい録画で何倍も待つ）。
+        # ただ飛ばすだけでは、同じ時刻を持つ後ろの動画の絵が出る。
+        from moviemaker import cutting
+        both = b""
+        for light, pitch in ((20, 440), (120, 1500)):
+            part = self.make(f"前後-{pitch}.ts", "-f", "lavfi", "-i", f"color=black:s=64x36:r=30:d=40,geq=lum='{light}+T*2':cb=128:cr=128",
+                             "-f", "lavfi", "-i", f"sine={pitch}:d=40,volume=6", "-c:v", "libx264", "-g", "30", "-c:a", "aac")
+            both += Path(part.path).read_bytes()
+        path = self.root / "前, 後 ':1 [本].ts".replace(":", "" if os.name == "nt" else ":")
+        path.write_bytes(both)
+        clip = probe(path)
+        skipped = []
+        def watched(args, cancelled, run=cutting.run_ffmpeg):
+            if any(str(arg).endswith(clip.path) for arg in args):
+                skipped.append(float(args[args.index("-ss") + 1]) if "-ss" in args else 0)
+            run(args, cancelled)
+        with patch.object(cutting, "run_ffmpeg", watched):
+            for start in (8000, 20000, 31000):
+                with self.subTest(start=start):
+                    skipped.clear()
+                    out = self.root / f"front-{start}.mp4"
+                    render(Movie((replace(clip, start=start, end=start + 2000),)), out)
+                    self.assertTrue(skipped)
+                    self.assertGreater(min(skipped), start / 1000 - 3)
+                    def raw(*args):
+                        return subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), *args, "-"], capture_output=True, check=True).stdout
+                    light = raw("-vf", "extractplanes=y,crop=1:1:iw/2:ih/2", "-f", "rawvideo")
+                    self.assertEqual(len(light), 60)
+                    for i in range(0, 60, 7):
+                        self.assertAlmostEqual(light[i], 20 + (start / 1000 + i / 30) * 2, delta=3)
+                    sound = memoryview(raw("-ac", "1", "-ar", "8000", "-f", "s16le")).cast("h")
+                    turns = sum((a < 0) != (b < 0) for a, b in zip(sound[4000:8000], sound[4001:8001]))
+                    self.assertAlmostEqual(turns, 440, delta=20)  # 0.5 秒に、440 Hz は 440 回、1500 Hz は 1500 回
+            # 「間」の重なる動きも、同じ所から読む
+            skipped.clear()
+            movie = Movie((replace(clip, start=20000, end=22000), replace(clip, start=31000, end=33000)))
+            cutting.same_motion(movie, 0, lambda text: None, lambda: False)
+            self.assertEqual(len(skipped), 2)
+            self.assertGreater(min(skipped), 17)
+            # つなぎ目に近い所と、またぐ所は、今までどおり先頭から読む
+            for end in (39000, 41000):
+                skipped.clear()
+                render(Movie((replace(clip, start=36000, end=end),)), self.root / f"near-{end}.mp4")
+                self.assertEqual(set(skipped), {0})
+
+    def test_the_place_where_the_time_goes_back_is_found_in_a_large_ts(self):
+        # 64 か所の抜き取りの間にあるつなぎ目も、手前の端まで絞り込む。絵の代わりに、時計だけの包みを並べる。
+        from moviemaker.cutting import times_go_back
+        def packets(count):  # 1 つで 0.01 秒進む
+            for i in range(count):
+                clock = i * 900 << 7
+                yield (b"G\x01\x00\x30\x07\x10" + (clock).to_bytes(5, "big") + b"\0").ljust(188, b"\xff")
+        path = self.root / "大きい.ts"
+        front = b"".join(packets(70000))
+        path.write_bytes(front + b"".join(packets(110000)))
+        size, seconds = times_go_back(path)
+        self.assertLessEqual(size, len(front))
+        self.assertGreater(size, len(front) - (1 << 18))
+        self.assertAlmostEqual(seconds, size / 188 / 100, delta=.02)
 
     def test_an_mpg_can_be_cut_where_its_sound_reads_wrong_at_first(self):
         # 途中から読むと、音の最初の数個が壊れて読めて、モノラルがステレオに見えることがある。
@@ -953,6 +1110,23 @@ class FirstTimeEditingTest(unittest.TestCase):
             picked.unlink()
             other.rmdir()  # 前の場所が無くなったら、始めの場所に戻す
             self.assertEqual(started("getOpenFileNames", self.d.choose, ([], "")), movies)
+
+    def test_closing_while_making_a_video_says_why_and_how(self):
+        for press in (self.d.close, lambda: QTest.keyClick(self.d, Qt.Key.Key_Escape)):
+            job = Encode(self.d.movie, str(self.root / "a.mp4"), False, self.d)
+            with patch.object(job, "start"):  # 書き出しは始めず、進み具合だけを送る
+                self.d.start_job(job)
+            job.stage.emit("クリップ 1 / 2 を処理中")
+            self.assertEqual(self.d.status.text(), "クリップ 1 / 2 を処理中")
+            press()
+            self.app.processEvents()
+            self.assertTrue(self.d.isVisible())
+            for stage in ("クリップ 1 / 2 を処理中", "クリップ 2 / 2 を処理中"):  # 進み具合が替わっても残る
+                self.assertEqual(self.d.status.text(), f"{stage}\n作成中です。閉じるには、先に「中止」を押してください。")
+                job.stage.emit("クリップ 2 / 2 を処理中")
+            job.error = "書き出しを中止しました。"
+            self.d.finished_export()
+            self.assertEqual(self.d.status.text(), "書き出しを中止しました。")
 
     def test_closing_after_the_export_says_the_video_is_done(self):
         self.clips("元動画")

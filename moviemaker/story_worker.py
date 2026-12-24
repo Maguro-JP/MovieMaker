@@ -161,10 +161,20 @@ def failure_text(exc):
     return friendly_error(exc) or str(exc)[:700] or type(exc).__name__
 
 
+def tell_unreachable(exc):
+    """モデルの配布元に届かなかった失敗を、AI 生成と同じ形でアプリに知らせる。「エラー」より先に呼ぶ。"""
+    try:
+        from generate_ai import tell_unreachable as tell
+    except ImportError:
+        from moviemaker.generate_ai import tell_unreachable as tell
+    tell(exc)
+
+
 if __name__ == "__main__":
     try:
         data = json.loads(sys.stdin.buffer.readline())
         (scenario if data["task"] == "scenario" else audio)(data)
     except Exception as exc:
+        tell_unreachable(exc)
         print(json.dumps(["エラー", failure_text(exc)]), flush=True)
         sys.exit(1)
