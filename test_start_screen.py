@@ -1068,9 +1068,15 @@ class AfterFirstMovieTest(Case):
         """できた動画の再生の窓から、閉じて履歴を探さずに、そのまま動画編集へ進める。"""
         editor, _ = self.made()
         movie = editor._history_records[0]["path"] = self.film()
-        for press, opened in ((lambda view: view.following.click(), 1), (lambda view: view.dismiss.click(), 0)):
-            editor._show_playback(movie, temporary=False)
+
+        def shown(**how):
+            """読み込みの途中で閉じると、動画のファイルがしばらく開いたままになり、Windows では後片付けで消せない。"""
+            editor._show_playback(movie, **how)
             view = editor._preview_dialog
+            self.assertTrue(self.wait(lambda: view.player.duration() > 0), view.notice.text())
+            return view
+        for press, opened in ((lambda view: view.following.click(), 1), (lambda view: view.dismiss.click(), 0)):
+            view = shown(temporary=False)
             self.assertEqual(view.following.text(), "動画編集で開く")
             with patch.object(editor, "open_studio") as studio:
                 press(view)
@@ -1080,13 +1086,13 @@ class AfterFirstMovieTest(Case):
             if opened:
                 studio.assert_called_once_with(paths=[movie])
         editor._studios = 1  # 編集中にできた動画の窓からは、もう 1 つの動画編集を重ねない
-        editor._show_playback(movie, temporary=False)
-        self.assertIsNone(editor._preview_dialog.following)
-        editor._preview_dialog.reject()
+        view = shown(temporary=False)
+        self.assertIsNone(view.following)
+        view.reject()
         editor._studios = 0
-        editor._show_playback(movie)  # 一時的なプレビューは、閉じると消えるので、編集に渡さない
-        self.assertIsNone(editor._preview_dialog.following)
-        editor._preview_dialog.reject()
+        view = shown()  # 一時的なプレビューは、閉じると消えるので、編集に渡さない
+        self.assertIsNone(view.following)
+        view.reject()
 
     def test_the_exported_movie_is_found_in_the_history(self):
         """書き出した動画を、動画編集を閉じたあとも、作成履歴の「再生」で見られる。"""

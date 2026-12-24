@@ -723,15 +723,18 @@ class Studio(QDialog):
 
         字幕の欄が取ると、区間を選んだだけの人の Delete が効かず、別のアプリで写した文が字幕に入る。"""
         kind = event.type()
-        if kind in (QEvent.Type.FocusOut, QEvent.Type.MouseButtonPress):
+        if kind in (QEvent.Type.FocusOut, QEvent.Type.MouseButtonPress) or \
+                kind == QEvent.Type.InputMethod and (event.preeditString() or event.commitString()):
             self._from_lane = False
         elif self._from_lane and kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) \
                 and not self.fields["caption"].toPlainText():
             if kind == QEvent.Type.KeyPress:
-                if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End):
                     self.timeline.setFocus()
                     QApplication.sendEvent(self.timeline, event)
                     return True
+                if event.key() not in (Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_Meta):
+                    self._from_lane = False  # 打ち始めた人が全部消しても、続く Delete で区間を消さない
             elif event.key() == Qt.Key.Key_Delete or any(event.matches(x) for x in (
                     QKeySequence.StandardKey.Copy, QKeySequence.StandardKey.Cut, QKeySequence.StandardKey.Undo,
                     QKeySequence.StandardKey.Redo)) or (self.clipboard and event.matches(QKeySequence.StandardKey.Paste)):

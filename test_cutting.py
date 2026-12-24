@@ -13,7 +13,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QPoint, QPointF, QRect, QSettings, Qt
-    from PySide6.QtGui import QFontMetrics, QPixmap, QShortcut
+    from PySide6.QtGui import QInputMethodEvent, QFontMetrics, QPixmap, QShortcut
     from PySide6.QtMultimedia import QMediaPlayer
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget
@@ -873,6 +873,23 @@ class FirstTimeEditingTest(unittest.TestCase):
         press(2)
         QTest.keyClick(box, Qt.Key.Key_Delete)
         self.assertEqual(len(self.d.movie.clips), 3)
+        press(0)
+        QTest.keyClick(box, Qt.Key.Key_End)
+        self.assertEqual(table.currentColumn(), 2)
+        # 打ち始めた人が全部消したあとのキーは、字幕の欄が受ける。区間を消さない
+        japanese = QInputMethodEvent()
+        japanese.setCommitString("波")
+        for begin in (lambda: QTest.keyClicks(box, "abc"), lambda: self.app.sendEvent(box, japanese)):
+            press(1)
+            begin()
+            self.assertTrue(self.d.current().caption)
+            QTest.keyClick(box, Qt.Key.Key_Home)
+            for _ in range(6):
+                QTest.keyClick(box, Qt.Key.Key_Delete)
+            QTest.keyClick(box, Qt.Key.Key_Left)
+            self.assertEqual((len(self.d.movie.clips), table.currentColumn(), self.d.current().caption), (3, 1, ""))
+            self.assertIs(self.d.focusWidget(), box)
+            table.setFocus()
         # 欄を自分で押した人の Ctrl+V は、字幕に貼る
         QTest.mouseClick(box.viewport(), Qt.MouseButton.LeftButton)
         QTest.keyClick(box, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
