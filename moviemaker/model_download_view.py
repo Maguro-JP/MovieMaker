@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import video_model_store as store
+from .gpu_setup import awake_while
 from .model_paths import shared_hub_dir
 
 
@@ -240,6 +241,7 @@ class Transfer(QThread):
         self.cancel = threading.Event()
         self.cancelled = False
 
+    @awake_while
     def run(self):
         try:
             if self.selecting:

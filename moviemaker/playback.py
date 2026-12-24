@@ -1,12 +1,15 @@
 """編集プレビューをローカルの動画として再生する。"""
+from html import escape
 from pathlib import Path
 import re
 
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout
+
+from .save_location import existing_folder
 
 
 def _time(value):
@@ -24,6 +27,7 @@ class Playback(QDialog):
         following は、見終わった人が次に進むボタンの名前。押すと窓を閉じ、結果を NEXT にする（省くと、出さない）。"""
         super().__init__(parent)
         self.temporary = temporary
+        self.source = Path(source).absolute()
         self.in_history = in_history
         self.setWindowTitle("動画プレビュー  |  MovieMaker")
         self.setMinimumSize(560 if following else 460, 340)  # ボタンが 1 つ増えても、再生位置のつまみをつぶさない
@@ -45,6 +49,8 @@ class Playback(QDialog):
             root.addWidget(self.video, 1)
         self.notice = QLabel("動画を読み込んでいます…")
         self.notice.setWordWrap(True)
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice.linkActivated.connect(self._open_folder)
         root.addWidget(self.notice)
         controls = QHBoxLayout()
         self.play_button = QPushButton("再生")
@@ -82,7 +88,7 @@ class Playback(QDialog):
         self.player.playbackStateChanged.connect(self._play_state)
         self.player.mediaStatusChanged.connect(self._status)
         self.player.errorOccurred.connect(self._error)
-        self.player.setSource(QUrl.fromLocalFile(str(Path(source).absolute())))
+        self.player.setSource(QUrl.fromLocalFile(str(self.source)))
 
     def show_review_points(self, warning):
         row = QHBoxLayout()
@@ -156,15 +162,25 @@ class Playback(QDialog):
         if state in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia,
                      QMediaPlayer.MediaStatus.EndOfMedia):
             self.play_button.setEnabled(True)
-            self.notice.setText("現在の編集内容 · プレビュー用（ファイルには保存されません）"
-                                if self.temporary else
-                                "作成履歴に保存した動画" if self.in_history else "ファイルに保存した動画")
+            if self.temporary:
+                self.notice.setText("現在の編集内容 · プレビュー用（ファイルには保存されません）")
+            elif self.notice.textFormat() == Qt.TextFormat.PlainText:  # 繰り返しの再生で何度も届く。1 回だけ出す
+                # 書き出さなくても、もうファイルになっていることと、その場所が、ここで分かるようにする
+                self.notice.setTextFormat(Qt.TextFormat.RichText)
+                self.notice.setText(("作成履歴に保存した動画" if self.in_history else "ファイルに保存した動画")
+                                    + f"　{escape(self.source.name)}　<a href=\"folder\">保存先を開く</a>")
+
+    def _open_folder(self, _link):
+        folder = existing_folder(self.source.parent)
+        if folder is None or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self.notice.setText("保存先のフォルダーを開けませんでした。")
 
     def _error(self, _code, reason):
         if hasattr(self,"use_take"):
             self.use_take.setEnabled(False)
         if self.following is not None:
             self.following.setEnabled(False)  # 読めない動画では、次の画面でも進めない
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setText("プレビューを再生できません: " + reason)
         self.play_button.setEnabled(False)
         self.seek.setEnabled(False)

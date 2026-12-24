@@ -319,6 +319,7 @@ class Editor(QMainWindow):
         self._preview_dialog = None
         self._preview_project = None
         self._instruction_job = None
+        self._pace = None  # 作成中の段の（名前, 数え始めた番号, その時刻）。残り時間の目安に使う
         self._instruction_result = ("", "", False)
         self._settings = settings if settings is not None else QSettings("Maguro-JP", "MovieMaker")
         self._history_records = self._read_history()
@@ -2817,6 +2818,7 @@ class Editor(QMainWindow):
         self.instructions.set_busy(True)
         self._output_controls()
         self.work_stage.setText("始めています…")
+        self._pace = None
         self._work_began = time.monotonic()
         self._work_timer.start()
         self._tell_time()
@@ -2858,10 +2860,29 @@ class Editor(QMainWindow):
     def _instruction_stage(self, title, detail):
         if title == "要確認":
             self._idle_warning = detail
-        self.work_stage.setText(f"{title}：{detail}")
+        self.work_stage.setText(f"{title}：{detail}" + self._time_left(title, detail))
         self.statusBar().showMessage(self.work_stage.text())
         if self._picture.isNull():
             self._render_preview(self.timeline.currentRow())
+
+    def _time_left(self, title, detail):
+        """「6 / 30 ステップ」のように数えられる段の、残り時間の目安。まだ当てにならない間は空。
+
+        最初の 1 つを数え始めにする。モデルを読み込む時間を、1 つにかかる時間に混ぜないため。"""
+        found = re.match(r"(\d+) / (\d+) (?:枚|ステップ)", str(detail))
+        if not found:
+            return ""
+        at, count = map(int, found.groups())
+        if self._pace is None or self._pace[0] != title or at <= self._pace[1]:
+            self._pace = title, at, time.monotonic()
+            return ""
+        _, first, began = self._pace
+        spent = time.monotonic() - began
+        if spent <= 10:
+            return ""
+        from .first_setup import rest_text
+        # 番号を、1 つを始めるときに出す段と、終えたときに出す段がある。短く言いすぎないように、始めたときとして数える
+        return "　この段の残り時間の目安　" + rest_text(spent / (at - first) * (count - at + 1))
 
     def _tell_time(self):
         spent = int(time.monotonic() - self._work_began)
@@ -2966,6 +2987,9 @@ class Editor(QMainWindow):
         self._output_controls()
         self.work_progress.hide()
         path, error, stopped = self._instruction_result
+        if not stopped:
+            from .getting_started import call_attention
+            call_attention(self)
         if path and not (error or stopped):
             self.last_video = self._created_video = path
             self._new_text = ""
@@ -3041,6 +3065,10 @@ class Editor(QMainWindow):
         self._add_history({"path": str(path), "prompt": self.EXPORTED})
         # 選んでいた動画を選んだままにする。替えると「指示を再利用」が消える
         self.history_list.setCurrentRow(next((i for i, x in enumerate(self._history_records) if x["path"] == chosen), 0))
+        # 選んだ動画に合わせて欄が動くと、低い欄では、いま書き出した動画が隠れて、前の動画だけが見える
+        self.history_list.scrollToTop()
+        self.statusBar().showMessage(f"書き出しました: {path}" if self.history_dock.isHidden()
+                                     else "書き出した動画は、「作成履歴」のいちばん上にあります。")
 
     def _output_controls(self):
         enabled = len(self.paths) >= 2 and self.job is None and self._instruction_job is None

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QVBoxLayout, QWidget)
 
 SETTING = "guide/shown"
@@ -324,6 +324,14 @@ def translator_status(cache=None):
 
 def should_show(settings):
     return not settings.value(SETTING, False, type=bool)
+
+
+def call_attention(widget):
+    """長い処理が終わったことを、ほかの作業をしている人に、タスクバーで知らせる。このアプリを見ている人には何もしない。"""
+    if QApplication.activeWindow() is None:
+        while widget.parentWidget() is not None:  # タスクバーにボタンがあるのは、いちばん上の窓だけ
+            widget = widget.parentWidget()
+        QApplication.alert(widget)
 
 
 # タイトルバーと枠の高さの見込み。窓の中身の高さを決めるときに、画面の使える高さから引く

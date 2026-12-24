@@ -284,6 +284,12 @@ def notes(plan):
     return "\n".join(lines)
 
 
+def rest_text(seconds):
+    """残り時間の目安の書き方。準備の窓と、動画の作成中とで、同じにする。"""
+    rest = max(1, round(seconds / 60))
+    return f"{rest} 分" if rest < 60 else f"{rest // 60} 時間 {rest % 60} 分"
+
+
 def _label(text="", name="", *, wrap=True):
     label = getting_started._StatusLabel(text)
     label.setObjectName(name)
@@ -495,7 +501,8 @@ class FirstSetup(QDialog):
             return
         self.outcome, self._error = "stopped", ""
         self.heading.setText("準備しています")
-        self.lead.setText("このままお待ちください。全部済むと、この画面は自分で閉じます。")
+        self.lead.setText("ほかの作業をしていてかまいません。全部済むと、この画面は自分で閉じます。"
+                          "済んだときと、途中で止まったときは、タスクバーで知らせます。")
         self.facts.hide()
         self.facts.warning.hide()
         self.later_button.hide()
@@ -516,6 +523,7 @@ class FirstSetup(QDialog):
         if self._current is None:
             self._clock.stop()
             self.outcome = "ok"
+            getting_started.call_attention(self)
             self.accept()
             return
         self.stopped_at = self._current.name
@@ -609,8 +617,7 @@ class FirstSetup(QDialog):
             if left <= 0:
                 lines.append("取得した物が正しいかを確かめています。")
             elif spent > 10 and moved > 0:
-                rest = max(1, round(left / (moved / spent) / 60))
-                lines.append(f"この段の残り時間の目安　{rest} 分" if rest < 60 else f"この段の残り時間の目安　{rest // 60} 時間 {rest % 60} 分")
+                lines.append("この段の残り時間の目安　" + rest_text(left / (moved / spent)))
         # 通信が遅い間も、止まって見えないように、いつも出す
         lines.append(f"この段を始めてから　{int(spent // 60)} 分 {int(spent % 60)} 秒")
         if self._note:
@@ -692,6 +699,8 @@ class FirstSetup(QDialog):
         self.start_button.setFocus()
         self._fit()
         self._scroll.ensureWidgetVisible(self.message)
+        if not self._cancelled:
+            getting_started.call_attention(self)
         if self._closing:
             super().reject()
 
