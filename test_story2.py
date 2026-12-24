@@ -13,12 +13,12 @@ from moviemaker.story import ENGINES, Shot, Story, anchors, duration, finished_m
 from moviemaker import getting_started
 
 try:
-    from moviemaker.story_view import StoryView
+    from moviemaker.story_view import ProductionJob, StoryView
     from moviemaker.desktop import Editor, create_application
     from PySide6.QtCore import QSettings, Qt
     from PySide6.QtGui import QImage
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QMessageBox, QPushButton
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
         raise
@@ -291,6 +291,80 @@ class ViewTest(unittest.TestCase):
             self.app.processEvents()
             time.sleep(.01)
         return view
+
+    def finish_job(self, view, task, done=lambda _: None, **options):
+        """短編の処理を 1 つ動かし、終わるまで待つ。タスクバーで知らせた相手を、順に返す。"""
+        with patch.object(QApplication, "activeWindow", return_value=None), patch.object(QApplication, "alert") as alert:
+            view.run(task, done, **options)
+            limit = time.monotonic() + 60
+            while view.job and time.monotonic() < limit:
+                self.app.processEvents()
+                time.sleep(.01)
+        self.assertIsNone(view.job)
+        return [call.args[0] for call in alert.call_args_list]
+
+    def test_the_pc_does_not_sleep_while_a_story_is_made(self):
+        for error in (None, RuntimeError("x"), InterruptedError("y")):
+            with self.subTest(error=error), patch("moviemaker.gpu_setup.keep_awake") as awake:
+                def task(_job):
+                    self.assertEqual([call.args for call in awake.call_args_list], [(True,)])
+                    if error:
+                        raise error
+                    return "できた"
+                job = ProductionJob(task, None)
+                job.run()
+                self.assertEqual([call.args for call in awake.call_args_list], [(True,), (False,)])
+                self.assertEqual((job.result, job.error), (None, str(error)) if error else ("できた", None))
+
+    def test_a_person_who_is_away_is_told_when_a_story_ends(self):
+        view = self.story_window()
+        def fail(error):
+            def task(_job):
+                raise error
+            return task
+        editor = view.parent()
+        order = []
+        with patch("moviemaker.story_view.call_attention", side_effect=lambda _: order.append("知らせ")):
+            self.finish_job(view, lambda _: 1, lambda _: order.append("続き"))
+        self.assertEqual(order, ["知らせ", "続き"])  # 続きで出る確認の窓は、閉じるまで先へ進まない。その前に知らせる
+        self.assertEqual(self.finish_job(view, lambda _: 1), [editor])
+        self.assertEqual(self.finish_job(view, fail(RuntimeError("止まりました"))), [editor])
+        self.assertEqual(self.finish_job(view, fail(InterruptedError("作成を中止しました。"))), [])  # 自分で止めた人
+        video = self.folder/"a.mp4"
+        video.write_bytes(b"x")
+        view.sources = [("", 0)]
+        with patch.object(view, "location", return_value=video), patch.object(ProductionJob, "board"), \
+                patch.object(QApplication, "activeWindow", return_value=None), patch.object(QApplication, "alert") as alert:
+            view.refresh_boards()  # 絵を並べ直すだけの短い処理
+            limit = time.monotonic() + 60
+            while view.job and time.monotonic() < limit:
+                self.app.processEvents()
+                time.sleep(.01)
+        alert.assert_not_called()
+        view.sources = []
+
+    def test_making_a_whole_story_tells_only_the_last_end(self):
+        """「依頼から一括制作」は、脚本のあとに書き出しが続く。途中では呼び戻さず、続けられなかったときは知らせる。"""
+        for goes_on, error, times in ((True, None, 1), (False, None, 1), (True, RuntimeError("x"), 1)):
+            view = self.story_window()
+            view.brief.setPlainText("青い空の映像 5秒")
+            told = []
+            def render():
+                self.assertEqual(told, [])
+                if goes_on:
+                    view.run(lambda _: told.append("書き出し"), lambda _: None)
+            with self.subTest(goes_on=goes_on, error=error), patch.object(view, "check_picture"), \
+                    patch.object(view, "setup_offered", return_value=False), \
+                    patch.object(view, "choose_path", return_value=self.folder/"a.story.json"), \
+                    patch.object(view, "start_render", side_effect=render), \
+                    patch("moviemaker.story_view.write_plan", return_value=(Shot("青い空", seconds=5),), side_effect=error), \
+                    patch("moviemaker.story_view.call_attention") as attention:
+                view.plan(True)
+                limit = time.monotonic() + 60
+                while view.job and time.monotonic() < limit:
+                    self.app.processEvents()
+                    time.sleep(.01)
+                self.assertEqual(attention.call_count, times)
 
     def test_finished_long_scene_can_return_to_its_length(self):
         """映像が素材に残っている長い場面は作り直さないので、長さの欄を下げたあとも、その秒数までは戻せる。"""

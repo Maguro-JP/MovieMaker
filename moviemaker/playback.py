@@ -29,6 +29,7 @@ class Playback(QDialog):
         self.temporary = temporary
         self.source = Path(source).absolute()
         self.in_history = in_history
+        self._told = ""  # 保存した動画の説明の、ファイル名の前の文。出すまでは空
         self.setWindowTitle("動画プレビュー  |  MovieMaker")
         self.setMinimumSize(560 if following else 460, 340)  # ボタンが 1 つ増えても、再生位置のつまみをつぶさない
         self.resize(800, 540)
@@ -164,22 +165,45 @@ class Playback(QDialog):
             self.play_button.setEnabled(True)
             if self.temporary:
                 self.notice.setText("現在の編集内容 · プレビュー用（ファイルには保存されません）")
-            elif self.notice.textFormat() == Qt.TextFormat.PlainText:  # 繰り返しの再生で何度も届く。1 回だけ出す
+            elif not self._told:  # 繰り返しの再生で何度も届く。1 回だけ出す
                 # 書き出さなくても、もうファイルになっていることと、その場所が、ここで分かるようにする
                 self.notice.setTextFormat(Qt.TextFormat.RichText)
-                self.notice.setText(("作成履歴に保存した動画" if self.in_history else "ファイルに保存した動画")
-                                    + f"　{escape(self.source.name)}　<a href=\"folder\">保存先を開く</a>")
+                # リンクがある間だけ、Tab で移って Enter で開けるようにする
+                self.notice.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                                    | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+                self.notice.setToolTip(f"<span>{escape(str(self.source))}</span>")
+                self._tell_saved("作成履歴に保存した動画" if self.in_history else "ファイルに保存した動画")
+
+    def _tell_saved(self, told):
+        """told に続けて、ファイル名と保存先のリンクを 1 行で出す。長い名前は、動画の欄を狭めないように中を略す。"""
+        self._told = told
+        link = "保存先を開く"
+        metrics, margins = self.notice.fontMetrics(), self.layout().contentsMargins()
+        room = self.width() - margins.left() - margins.right() - metrics.horizontalAdvance(f"{told}　　{link}　")
+        name = metrics.elidedText(self.source.name, Qt.TextElideMode.ElideMiddle, max(room, metrics.averageCharWidth() * 8))
+        text = f'{told}　{escape(name)}　<a href="folder">{link}</a>'
+        if text != self.notice.text():
+            self.notice.setText(text)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._told:
+            self._tell_saved(self._told)
 
     def _open_folder(self, _link):
         folder = existing_folder(self.source.parent)
         if folder is None or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
-            self.notice.setText("保存先のフォルダーを開けませんでした。")
+            self._tell_saved("保存先のフォルダーを開けませんでした。")  # リンクは残し、もう一度押せるようにする
+        else:
+            self._tell_saved("作成履歴に保存した動画" if self.in_history else "ファイルに保存した動画")
 
     def _error(self, _code, reason):
         if hasattr(self,"use_take"):
             self.use_take.setEnabled(False)
         if self.following is not None:
             self.following.setEnabled(False)  # 読めない動画では、次の画面でも進めない
+        self._told = ""
+        self.notice.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setText("プレビューを再生できません: " + reason)
         self.play_button.setEnabled(False)

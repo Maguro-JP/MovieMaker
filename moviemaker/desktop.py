@@ -24,6 +24,7 @@ from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
 from .atomic_output import atomic_output, clear_unfinished_later, publish_new_file
 from .frames import Frame
+from .gpu_setup import awake_while
 from .instruction import InstructionJob, Instructions, Request, WAN_SECONDS
 from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
@@ -217,6 +218,7 @@ class ExportJob(QThread):
         self.project = project
         self.destination = destination
 
+    @awake_while
     def run(self):
         try:
             frames = self._load_frames()
@@ -2866,10 +2868,10 @@ class Editor(QMainWindow):
             self._render_preview(self.timeline.currentRow())
 
     def _time_left(self, title, detail):
-        """「6 / 30 ステップ」のように数えられる段の、残り時間の目安。まだ当てにならない間は空。
+        """「6 / 30 ステップ」や「6 / 50」のように数えられる段の、残り時間の目安。まだ当てにならない間は空。
 
         最初の 1 つを数え始めにする。モデルを読み込む時間を、1 つにかかる時間に混ぜないため。"""
-        found = re.match(r"(\d+) / (\d+) (?:枚|ステップ)", str(detail))
+        found = re.fullmatch(r"(\d+) / (\d+)(?: 枚| ステップ)?", str(detail))
         if not found:
             return ""
         at, count = map(int, found.groups())
@@ -3060,12 +3062,9 @@ class Editor(QMainWindow):
 
     def keep_exported(self, path):
         """動画編集で書き出した動画を、作成履歴に並べる。動画編集を閉じたあとに、見る方法が無くなるのを防ぐ。"""
-        row = self.history_list.currentRow()
-        chosen = self._history_records[row]["path"] if 0 <= row < len(self._history_records) else ""
+        # 並べ直すと、いちばん上の書き出した動画が選ばれる。低い欄では 1 行しか見えないので、前の動画を選んだままに
+        # すると、見えている動画と、「再生」「動画編集で開く」「保存先を開く」の対象が食い違う
         self._add_history({"path": str(path), "prompt": self.EXPORTED})
-        # 選んでいた動画を選んだままにする。替えると「指示を再利用」が消える
-        self.history_list.setCurrentRow(next((i for i, x in enumerate(self._history_records) if x["path"] == chosen), 0))
-        # 選んだ動画に合わせて欄が動くと、低い欄では、いま書き出した動画が隠れて、前の動画だけが見える
         self.history_list.scrollToTop()
         self.statusBar().showMessage(f"書き出しました: {path}" if self.history_dock.isHidden()
                                      else "書き出した動画は、「作成履歴」のいちばん上にあります。")
@@ -3152,6 +3151,8 @@ class Editor(QMainWindow):
         self.progress.hide()
         self._output_controls()
         path, error = self._result
+        from .getting_started import call_attention
+        call_attention(self)
         if job.is_preview:
             if error:
                 self._clear_preview()

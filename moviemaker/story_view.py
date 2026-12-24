@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
 from . import chat_worker
 from .ai_movie import turbo_size_text
 from .cutting import JOINS, SIZES, Movie
+from .getting_started import call_attention
+from .gpu_setup import awake_while
 from .media_check import source_codec
 from .pipeline import find_ffmpeg
 from .playback import Playback
@@ -73,6 +75,7 @@ class ProductionJob(QThread):
         if frame.stdout:
             self.image.emit(index, frame.stdout)
 
+    @awake_while
     def run(self):
         try:
             self.result = self.task(self)
@@ -114,6 +117,7 @@ class StoryView(QDialog):
         self.last_idle = None  # 最後に作ったか、別案のもとにする待機の動画
         self.made_idle = None  # この窓で最後に作った待機の動画と、その資料絵
         self.again = ""  # 次の処理を止めたときと失敗したときに添える、やり直し方の文
+        self.quiet = False  # 次の処理がうまく終わったときに、タスクバーで知らせないか
         self.eyes = None  # 最後に指定した両目の位置と、その資料絵の印
         self.setWindowTitle("短編をつくる  |  MovieMaker")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
@@ -1659,9 +1663,12 @@ class StoryView(QDialog):
             self.status.setText("脚本案を作成しました。各場面の指示や台詞を確認してください。AI の案が足りない所は、依頼文で補っています。")
             if auto:
                 self.start_render()
+                if not self.job:
+                    call_attention(self)  # 続けて書き出せなかった。待っている人が、理由を読んで直せるように
             else:
                 self.refresh_boards(self.status.text())
         self.again = f"「{'依頼から一括制作' if auto else 'AI で脚本を作成'}」で、もう一度始められます。"
+        self.quiet = auto  # 一括制作では、続く書き出しが終わってから知らせる
         self.run(lambda job: write_plan(brief, seconds, job.check, job.message.emit, engine=engine), finish)
 
     def revise(self):
@@ -1775,10 +1782,11 @@ class StoryView(QDialog):
         """作成済みの場面の絵を並べる。note は、読み込みが終わったあとに状況の欄に残す文。"""
         paths = [(i, self.location(i)) for i in range(len(self.sources))]
         paths = [(i, path) for i, path in paths if path.is_file()]
-        if paths:
+        if paths and not self.job:
             def load(job):
                 for i, path in paths:
                     job.board(i, str(path))
+            self.quiet = True  # 絵を並べるだけの短い処理
             self.run(load, lambda _: self.status.setText(note))
 
     def image(self, i, data):
@@ -1812,7 +1820,8 @@ class StoryView(QDialog):
     def run(self, fn, done, scenes=0):
         """fn を別のスレッドで動かし、終わったら done(結果) を呼ぶ。scenes は、進み具合の棒に使う場面の数。
 
-        やり直し方を添えたい処理は、呼ぶ前に again を決める。"""
+        やり直し方を添えたい処理は、呼ぶ前に again を決める。うまく終わったことを、ほかの作業をしている人に
+        知らせなくてよい処理は、呼ぶ前に quiet を立てる（失敗は、いつも知らせる）。"""
         if self.job:
             return
         self.scene_text, self.close_asked = "", False
@@ -1835,11 +1844,14 @@ class StoryView(QDialog):
     def finished_job(self):
         job, self.job = self.job, None
         again, self.again = self.again, ""
+        quiet, self.quiet = self.quiet, False
         self.form.setEnabled(True)
         self.pick_button.setEnabled(True)
         self.stop.hide()
         self.bar.hide()
         job.deleteLater()
+        if not job.stopped and (job.error or not quiet):
+            call_attention(self)  # on_ready は確認の窓を出して待つことがあるので、その前に知らせる
         if job.error:
             where = f"{self.scene_text} で止まりました。" if self.scene_text and not job.stopped else ""
             self.status.setText("\n".join(filter(None, (where+job.error, again))))

@@ -1825,6 +1825,12 @@ class GpuSetupDialog(QDialog):
             # 「閉じる」が出ず、閉じるのを待っている呼び出し側にも、終わったことが届かない
             self.cancel_button.setEnabled(False)
             self.close_button.setEnabled(True)
+            if result != "cancelled":  # 自分で中止した人は、画面を見ている
+                try:
+                    from .getting_started import call_attention
+                    call_attention(self)
+                except Exception:
+                    debuglog.write("AI の準備: 終わったことをタスクバーで知らせられませんでした", traceback.format_exc())
             self.finished_with.emit(result)
             if self._close_after:
                 self.close()

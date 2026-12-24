@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import video_model_store as store
+from .getting_started import call_attention
 from .gpu_setup import awake_while
 from .model_paths import shared_hub_dir
 
@@ -452,6 +453,8 @@ class ModelDownloadView(QDialog):
         self.close_button.setText("閉じる")
         self.close_button.setEnabled(True)
         self.refresh_buttons()
+        if not job.cancel.is_set():  # 自分で中止した人は、画面を見ている
+            call_attention(self)
         if job.cancelled:
             if job.selecting:
                 self.say("選択を中止しました。")
