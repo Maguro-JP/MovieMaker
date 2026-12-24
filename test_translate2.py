@@ -541,8 +541,11 @@ class CloseUpTest(_FakeTranslator):
              "猫の動画をアップする。": "Upload the cat video.", "人がアップで歌う。": "People sing up.",
              "パンダが竹を食べる。": "Pandas eat bamboo.", "パンダが笹を食べる。": "Pandas eat noodles.", "竹の葉が揺れる。": "The leaves of the bamboo shake.",
              "笹舟が流れる。": "The boat flows.", "笹川さんが歩く。": "Mr. Sasakawa walks.", "熊笹が揺れる。": "Kumazasa shakes.",
-             "竹と笹。": "Bamboo and all."}
-    EXTRA = "どドショット映す撮シーンに4秒、横"
+             "竹と笹。": "Bamboo and all.", "竹林でパンダが竹を食べる。": "Pandas eat bamboo in the bamboo forest.",
+             "犬の鼻。": "The dog's nose.", "ラーメン。": "Ramen.", "月": "The moon.", "大きく口を開けた猫。": "The cat with its mouth wide open.", "ピアノを弾く手。": "The hand that plays the piano.",
+             "閉じた目。": "Closed eyes.", "来月のアップ。": "Up next month.", "上手のアップ。": "Up well.", "髪をアップにする。": "Put her hair up.",
+             "猫がアップにした。": "The cat turned up."}
+    EXTRA = "どドショット映す撮シーンに4秒、横画面いっぱい大き始まる口開けてくだざお願しま作っ構図見せ"
 
     def expect(self, *cases):
         for text, expected in cases:
@@ -560,21 +563,33 @@ class CloseUpTest(_FakeTranslator):
                     ("夕焼けの中で、猫の顔のアップ", "In the sunset, the cat, head and shoulders"),
                     ("猫の顔のアップ、涙が流れる", "The cat, head and shoulders, Tears flow"))
 
+    def test_words_of_asking_are_left_out(self):
+        """「〜をアップにして」「〜のアップの動画を作って」のように、頼む言葉が続いても、寄りの絵として読む。"""
+        self.expect(*((text, "The cat, head and shoulders") for text in (
+            "猫の顔をアップに", "猫の顔をアップにする", "猫の顔をアップにして", "猫の顔をアップにしてください", "猫の顔のアップを映して", "猫の顔のアップを映す",
+            "猫の顔のアップから始まる", "猫の顔のアップの動画を作って", "猫の顔のアップの動画を作ってください", "猫の顔のアップでお願いします",
+            "猫の顔のアップをお願いします", "猫の顔のアップの構図で見せて", "画面いっぱいに猫の顔のアップ", "画面いっぱいの猫の顔のアップ", "画面に大きく猫の顔のアップ")),
+                    ("大きく口を開けた猫の顔のアップ", "The cat with its mouth wide open, head and shoulders"))
+        self.expect(("髪をアップにする", "Put her hair up"), ("猫がアップにした", "The cat turned up"))
+
     def test_flowers_are_shown_close(self):
         self.expect(("桜の花のアップ", "The cherry blossoms, close-up"), ("桜の花をアップで撮る", "The cherry blossoms, close-up"),
                     ("アップ", "close-up"))
 
     def test_other_things_are_only_named(self):
         """手や物に close-up と書くと、切れ端だけの絵になる。名前だけで、画面いっぱいに描かれる。"""
-        self.expect(("女の子の手のアップ", "The girl's hand"), ("女の子の手のアップ、涙が流れる", "The girl's hand, Tears flow"))
+        self.expect(("女の子の手のアップ", "The girl's hand"), ("女の子の手のアップ、涙が流れる", "The girl's hand, Tears flow"),
+                    ("犬の鼻のアップ", "The dog's nose"), ("ラーメンのアップ", "Ramen"), ("月のアップ", "The moon"),
+                    ("ピアノを弾く手のアップ", "The hand that plays the piano"), ("閉じた目のアップ", "Closed eyes"))
 
     def test_other_meanings_go_to_the_model(self):
         self.expect(("給料のアップ", "The pay-up"), ("言葉のアップ", "Up the word"), ("写真のアップ", "Up in the picture"),
+                    ("来月のアップ", "Up next month"), ("上手のアップ", "Up well"),
                     ("猫の動画をアップする", "Upload the cat video"), ("人がアップで歌う", "People sing up"))
 
     def test_bamboo_grass_is_translated_as_bamboo(self):
         self.expect(("パンダが笹を食べる", "Pandas eat bamboo"), ("ぱんだが笹を食べる", "Pandas eat bamboo"),
-                    ("笹の葉が揺れる", "The leaves of the bamboo shake"))
+                    ("竹林でパンダが笹を食べる", "Pandas eat bamboo in the bamboo forest"), ("笹の葉が揺れる", "The leaves of the bamboo shake"))
 
     def test_names_and_things_with_the_same_letter_are_kept(self):
         self.expect(("笹舟が流れる", "The boat flows"), ("笹川さんが歩く", "Mr. Sasakawa walks"), ("熊笹が揺れる", "Kumazasa shakes"),
