@@ -5,7 +5,7 @@
 import re
 import unicodedata
 from .cutting import Clip, Movie
-from .chat_commands import (_ASK_STEM, _CUT_CLIP, _ASK_TAIL, _CUTS_RANGE, _EDGE, _HALF, _RANGE, _QUOTED, _ROW, _STORY_END, _SWAPPED, _OTHER_HALF, _digit_edges, _ordinals, _same_words,
+from .chat_commands import (_ASK_STEM, _CUT_CLIP, _ASK_TAIL, _CUTS_RANGE, _EDGE, _HALF, _RANGE, _QUOTED, _ROW, _STORY_END, _SWAPPED, _OTHER_HALF, _digit_edges, _ordinals, _plain_seconds, _same_words,
                             _words, _MOVE_WORD, edit_clip, edit_music, plain_words, spread)
 
 # 読み比べに使うだけのクリップと動画。どの値も、上げ下げの両方ができる所に置く。
@@ -125,7 +125,7 @@ def leftover_requests(command):
     quoted = bool(_QUOTED.search(command))
     whole = _QUOTED.sub("",_SWAPPED.sub("",command))  # 名指しした字幕の文は、場所や色を探す前に外して読まれる
     # 書いた区間を切り取ったときは、その句だけが掛かっている。
-    cut = next((i for i,clause in enumerate(clauses) if _CUTS_RANGE.search(_QUOTED.sub("",clause))),None)
+    cut = next((i for i,clause in enumerate(clauses) if _CUTS_RANGE.search(_plain_seconds(_QUOTED.sub("",clause)))),None)
     caption = False  # 前の句が、字幕だけへの頼みか
     for i,clause in enumerate(clauses):
         found = _unread(clause if i else _OTHER_HALF.sub("後半",clause),quoted)  # 文の頭の「残り」は、分けた組のもう片方
