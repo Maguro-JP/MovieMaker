@@ -1076,10 +1076,18 @@ class RecoverTest(RecoverCase):
         self.fetch("turbo")
         config = {"engine": "turbo", "prompt": "a cat"}
         self.assertIn("deserializing", self.fail_to_load(config))
-        with patch.object(Path, "open", side_effect=AssertionError("もう一度読みました")) as again:
-            from moviemaker import model_repair
-            self.assertEqual(model_repair.repair(config, {"MOVIEMAKER_TURBO": str(turbo_model_store.snapshot_root())}), "")
-        again.assert_not_called()
+        from moviemaker import model_repair
+        root, opened, read = turbo_model_store.snapshot_root(), [], Path.open
+        def record(path, *args, **kwargs):
+            opened.append(path)
+            return read(path, *args, **kwargs)
+        def models_read():
+            self.assertEqual(model_repair.repair(config, {"MOVIEMAKER_TURBO": str(root)}), "")
+            return [path for path in opened if path.is_relative_to(root)]  # Windows では、置き場を書いた設定のファイルも開く
+        with patch.object(Path, "open", record):
+            self.assertEqual(models_read(), [])
+            model_repair._seen.clear()
+            self.assertEqual(len(models_read()), len(turbo_model_store._FILES))  # 読めば、この数え方で見つかる
         self.assertTrue(first_setup.model_ready("turbo"))
 
     def test_other_failures_do_not_read_the_models(self):
