@@ -23,7 +23,8 @@
 Setup-GPU.cmd（GPU 用だけを作る）は、アプリを通さずに環境を作りたい開発者のために残す。
 やり直しでは、使えていた環境と取得済みの部品を失わせない。環境を消して 1 回だけ作り直すのは、環境そのものが
 壊れている証拠（動かない Python、欠けた部品）があるときだけにする。手を付ける前に止まった環境は、準備済みに戻す。
-回線が切れたときは、少し待って続きから試す。止まったときは、コマンドの出力から原因を見分ける（CAUSES）。
+回線が切れたときは、少し待って続きから試す。それでもつながらないときは、Windows に聞いた中継サーバーと、Windows の証明書で
+試す（_other_way）。止まったときは、コマンドの出力から原因を見分ける（CAUSES）。
 コマンドの実行（runner）とファイルの取得（download）は差し替えられ、Windows 以外でも試験できる。
 """
 import base64
@@ -37,6 +38,7 @@ import queue
 import re
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -129,6 +131,7 @@ def steps(mode="gpu"):
     return STEPS
 
 
+_NO_TUNNEL = "tunnel error: failed to create underlying connection"
 # 出力から見分けられる原因。（キー, 出力の中の印, 理由, 次にすること）。同じ行に印が 2 つあるときは、上の物を採る。
 # Windows のエラーの文は、表示の言語で変わるので、番号で見分ける
 _CAUSES = (
@@ -138,9 +141,16 @@ _CAUSES = (
      "ファイルの場所の名前が長すぎて、書き込めませんでした。",
      "Microsoft の説明（https://learn.microsoft.com/ja-jp/windows/win32/fileio/maximum-file-path-limitation）の"
      "手順で「長いパス」を有効にして PC を再起動してから、もう一度試してください。"),
-    ("blocked", r"(WinError|os error) (225|226|577|1260|4551)\b|Application Control policy|アプリケーション制御ポリシー",
+    # DLL の読み込みの失敗（DLL load failed）には番号が付かないので、日本語と英語の文でも見分ける
+    ("blocked", r"(WinError|os error) (225|226|577|1260|4551)\b|Application Control policy|アプリケーション制御ポリシー|"
+                r"ウイルスまたは望ましくない|contains a virus|グループ ?ポリシーによ(って|り)ブロック|blocked by group policy",
      "Windows かセキュリティーソフトが、AI を動かす部品を止めました。",
      "Windows セキュリティの「保護の履歴」か、お使いのセキュリティーソフトの記録で、止められた物を許可してから、もう一度試してください。"),
+    ("removed", None, "入れたばかりの部品が、消えています。セキュリティーソフトが、消すか隔離したようです。",
+     "Windows セキュリティの「保護の履歴」か、お使いのセキュリティーソフトの記録で、止められた物を元に戻して許可してから、もう一度試してください。"),
+    ("drive", r"(WinError|os error) (23|483|1117|1392|1393)\b",
+     "ディスクの一部を、読み書きできませんでした。",
+     "エクスプローラーでドライブ（ふつうは C）を右クリックし、「プロパティ」→「ツール」→「チェック」で直してから、もう一度試してください。"),
     # GPU の側の原因（GPU_SIDE）。video_preflight.gpu_blocked が、取得の前に見分けた物も、この文で伝える
     ("old_driver", r"driver on your system is too old|driver version is insufficient",
      "GPU のドライバーが古すぎます。",
@@ -152,7 +162,7 @@ _CAUSES = (
     ("gpu_memory", r"OutOfMemoryError|CUDA (error: )?out of memory|CUBLAS_STATUS_ALLOC_FAILED",
      "GPU のメモリーが足りませんでした。",
      "ゲームや動画の編集など、GPU を使っているほかのソフトを閉じてから、もう一度試してください。"),
-    ("memory", r"(WinError|os error) (8|14|1455)\b|^MemoryError",
+    ("memory", r"(WinError|os error) (8|14|1455)\b|^MemoryError|ページング ?ファイルが小さ|paging file is too small",
      "メモリーが足りず、部品を読み込めませんでした。",
      "ほかのソフトを閉じるか、PC を再起動してから、もう一度試してください。"),
     ("dll", r"(WinError|os error) (126|127)\b|DLL load failed|Error loading \".*\.dll\"",
@@ -161,6 +171,12 @@ _CAUSES = (
     ("tls", r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|invalid peer certificate|UnknownIssuer",
      "通信の相手の証明書を確かめられませんでした。",
      "PC の日付と時刻が合っているかを確かめ、セキュリティーソフトの「暗号化された通信の検査」を止めてから、もう一度試してください。"),
+    # ログインの要る中継サーバーか、動いていない中継サーバー。回線の切断と同じ案内では、どこを直せばよいかが分からない
+    ("proxy", r"Tunnel connection failed: 407|407 Proxy Authentication|proxy authorization required|Cannot connect to proxy|"
+              + _NO_TUNNEL,
+     "インターネットとの間にある中継サーバー（プロキシ）を通れませんでした。",
+     "会社や学校の PC では、別の回線（スマートフォンのテザリングなど）に替えてから、もう一度試してください。"
+     "自分の PC では、Windows の「設定」→「ネットワークとインターネット」→「プロキシ」で、使っていないプロキシをオフにしてください。"),
     # つながった先が、部品の代わりに断りの答え（403 など）やログイン画面を返したとき。待っても直らない
     ("source", r"HTTP error 4(01|03|07|51)\b|status client error \(4(01|03|07|51)\b|"
                r"No matching distribution found|Could not find a version that satisfies",
@@ -197,11 +213,42 @@ _REASON = re.compile(r"\w(Error|Exception)\b|Errno|os error")
 _NOTHING_FOUND = re.compile(r"No matching distribution found|Could not find a version that satisfies")
 # 環境の外に原因があるときは、環境を作り直しても直らない。消すと、入れ終わった部品まで失う
 _OUTSIDE = frozenset(CAUSES) - {"dll", "crash"}
+# 入れたばかりのファイルが、入れる途中で無くなったエラーの行
+_VANISHED = re.compile(r"(Errno 2|WinError [23])\].*(site-packages|pip-(unpack|install|ephem))")
 # 環境の中の部品が欠けているか、壊れていると言い切れるエラーの行
 _BROKEN = re.compile(r"ModuleNotFoundError|No module named|cannot import name|\bSyntaxError|null bytes|bad marshal data|"
                      r"(WinError|os error) 193\b|no RECORD file|Errno 2\].*site-packages")
 # 部品は読めたうえで、GPU やドライバーの側が断ったエラーの行（AssertionError は、CHECK の最後の確認）
 _GPU_REFUSED = re.compile(r"^AssertionError|CUDA|cuDNN|NVIDIA|driver", re.IGNORECASE)
+
+
+# つなぎ方を替えれば通ることがある失敗（GpuSetup._other_way）
+_LINE = ("network", "proxy")
+_CERTIFICATES = ("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "PIP_CERT")
+_PROXIES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "PIP_PROXY")
+# Windows に、部品の取得先へどうつなぐかを聞く。「自動構成スクリプト」と「設定を自動的に検出する」の答えは、
+# Python・pip・uv・curl のどれも読まないので、ブラウザーではつながる会社や学校の PC で、準備だけがつながらない
+ASK_PROXY = ("$u = [Uri]'https://files.pythonhosted.org/'; $p = [Net.WebRequest]::GetSystemWebProxy(); "
+             "if ($p.IsBypassed($u)) { 'ROUTE direct' } else { 'ROUTE ' + $p.GetProxy($u).AbsoluteUri }")
+
+
+def proxy_script():
+    """Windows の設定の「自動構成スクリプト」のアドレス。無ければ空。"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as key:
+            return str(winreg.QueryValueEx(key, "AutoConfigURL")[0] or "")
+    except (ImportError, OSError):
+        return ""
+
+
+def keep_awake(on):
+    """準備の間、放っておいた PC を眠らせない。眠ると、数 GB の取得が切れ、朝になっても終わっていない。画面は消えてよい。"""
+    if os.name == "nt":
+        import ctypes
+        # ES_CONTINUOUS | ES_SYSTEM_REQUIRED。この設定は、頼んだスレッドが終わっても外れる
+        ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(0x80000001 if on else 0x80000000))
 
 
 def find_cause(lines, code):
@@ -222,7 +269,8 @@ def find_cause(lines, code):
             continue
         key = next((key for key, mark in _MARKS if mark.search(text)), None)
         if key:
-            return key
+            # uv は、中継サーバーにつながらなかったことを先に書き、回線の番号を最後に書く
+            return "proxy" if key == "network" and any(_NO_TUNNEL in str(shown) for shown in lines[-6:]) else key
         if not warning:
             explained = explained or bool(_REASON.search(text))
             at_end = at_end and (not text.strip() or bool(_ERROR_LINE.search(text)))
@@ -258,14 +306,18 @@ def isolated_env(env):
     kept = {}
     for name, value in env.items():
         key = name.upper()
-        if key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "PIP_CERT"):
-            if not os.path.exists(value):
+        if key == "SSLKEYLOGFILE":
+            continue  # 通信を調べるソフトが残した指定。書けない場所を指していると、通信が始まらない
+        if key in _CERTIFICATES:
+            if not any(os.path.exists(path) for path in (value.split(os.pathsep) if key == "SSL_CERT_DIR" else [value])):
                 continue  # 消えたソフトが残した指定。このままだと、どの取得も始まらない
         elif key.startswith(("PYTHON", "PIP_", "UV_")) and key not in ("PIP_CACHE_DIR", "PIP_PROXY"):
             continue
         kept[name] = value
     # pip の設定ファイルは、os.devnull を指すと 1 つも読まれない。部品は、PC で組み立てる物（コンパイラーが要る）を選ばせない
     kept.update(PIP_CONFIG_FILE=os.devnull, PIP_DEFAULT_TIMEOUT="60", PIP_RETRIES="8", PIP_NO_INPUT="1",
+                # よく切れる回線でも、数 GB の取得を、切れた所から続ける（pip の初期値は 5 回）
+                PIP_RESUME_RETRIES="50",
                 PIP_ONLY_BINARY=":all:", UV_NO_CONFIG="1", UV_HTTP_TIMEOUT="60", UV_HTTP_RETRIES="6",
                 PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1",
                 # 出力を UTF-8 にそろえ、すぐに流す（末尾の表示が止まって見えないように）
@@ -464,7 +516,7 @@ def done_text(mode="gpu", fallback=False):
 class ProcessRunner:
     """コマンドを黒い窓を出さずに動かし、出力を 1 行ずつ渡す。cancel() で動いているコマンドを止める。"""
 
-    settings = {}  # コマンドに足して渡す環境変数（GpuSetup が決める）
+    settings = {}  # コマンドに足して渡す環境変数（GpuSetup が決める）。None は、その変数を渡さない
     limit = None  # 次に動かすコマンドを待つ秒数（GpuSetup が決める）。None なら、終わるまで待つ
     waiting = None  # limit のあるコマンドを待つ間、NOTICE 秒ごとに、過ぎた秒数を渡す関数（GpuSetup が決める）
 
@@ -476,6 +528,7 @@ class ProcessRunner:
     def __call__(self, command, on_line):
         from .ai_movie import external_launch, without_bundle_paths
         env = {**isolated_env(without_bundle_paths(dict(os.environ))), **self.settings}
+        env = {name: value for name, value in env.items() if value is not None}
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             with self._lock:
@@ -574,7 +627,11 @@ class _Reader:
 
     def _read(self, url):
         try:
-            with urllib.request.urlopen(url, timeout=60) as response:
+            # ssl.create_default_context は、環境変数 SSLKEYLOGFILE の指す所に書けないと失敗する。通信を調べる
+            # ソフトがこの指定を残した PC でも取得できるように、読まない作り方にする（証明書と名前は、変わらず確かめる）
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.load_default_certs()
+            with urllib.request.urlopen(url, timeout=60, context=context) as response:
                 self._response = response
                 self._put(int(response.headers.get("Content-Length") or 0))
                 chunk = True
@@ -638,14 +695,22 @@ def download(url, dest, on_progress, is_cancelled):
     part.replace(dest)
 
 
+class Removed(OSError):
+    """置いたばかりのファイルが、無くなっていた。"""
+
+
 def extract_uv(archive, folder):
     """uv の zip から uv.exe などだけを folder の直下に出す（zip 内のパスはそのまま使わない）。"""
+    placed = []
     with zipfile.ZipFile(archive) as bundle:
         for info in bundle.infolist():
             name = Path(info.filename.replace("\\", "/")).name
             if name.lower() in ("uv.exe", "uvx.exe", "uvw.exe"):
                 (folder / name).write_bytes(bundle.read(info))
+                placed.append(name.lower())
     if not (folder / "uv.exe").is_file():
+        if "uv.exe" in placed:
+            raise Removed("取り出した uv.exe が、すぐに消えました")
         raise OSError("uv.zip に uv.exe がありません")
 
 
@@ -676,6 +741,7 @@ class GpuSetup:
         self._no_gpu = set()  # そのうち、手を付ける前の確認で、Python は起動でき、GPU の計算だけが通らなかった環境
         self._unanswered = set()  # 部品は入れ終わり、最後の確認の答えだけが返らなかった、準備済みだった環境
         self._claimed = None  # この準備が、ロックを付けて開いているファイル
+        self._other_way_tried = set()  # この回に、もう試した、つなぎ方の替え方
         self._parts = {}  # Python をつなぎ直しただけで、部品はまだ変えていない、準備済みだった環境と、そのときの _part_names
         self.uv_dir = self.root / "uv"
         self.uv = self.uv_dir / "uv.exe"
@@ -920,6 +986,8 @@ class GpuSetup:
                 line(RUNNING[0])
                 return "running"  # 進んでいる準備の印や環境には、触らない
             self._choose_temp(line)
+            self._other_way_tried = set()
+            keep_awake(True)
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             self._unready()
             step(0)
@@ -942,6 +1010,8 @@ class GpuSetup:
             if not self.fallback:  # CPU 用に移ったときは、to_cpu が知らせている
                 on_mode(self.mode)
             step(1)
+            if not urllib.request.getproxies().get("https") and proxy_script():
+                self._other_way("network", line)
             self._ensure_uv(line, on_progress)
 
             def fill():
@@ -964,6 +1034,12 @@ class GpuSetup:
                 self.ready_marker.write_text("OK\n", encoding="ascii")
 
             def build():
+                try:
+                    make()
+                except Failed as error:
+                    raise self._explained(error) from error
+
+            def make():
                 step(2)
                 reused = self._make_env(line)
                 try:
@@ -1024,6 +1100,7 @@ class GpuSetup:
         finally:
             # 中止は、その 1 回の準備だけを止める。続けて呼ばれた準備は、初めから進む
             self.cancelled = False
+            keep_awake(False)
             self._release()
 
     def _try(self, command, line, limit=None):
@@ -1049,7 +1126,8 @@ class GpuSetup:
     def _call(self, command, line, limit=None):
         """コマンドを動かし、失敗を Failed にする。待てば直る失敗（回線、ファイルや GPU の使用中）は、待ってやり直す。"""
         inside = command[0] == str(self.python)
-        for wait in (*RETRY_WAITS, None):
+        waits = list(RETRY_WAITS)
+        while True:
             code = self._try(command, line, limit)
             if code == 0:
                 if inside:
@@ -1061,9 +1139,62 @@ class GpuSetup:
                 command = [*command, "--no-cache-dir"]  # 前に取得した控えが壊れていると、何度試しても同じ所で止まる
             if inside and cause == "busy":
                 self._not_running.add(self.env)  # 環境の Python が起動できていない。待つ間に中止されても、準備済みに戻さない
-            if wait is None or cause not in ("network", "busy", "gpu_memory"):
+            if command[0] == str(self.uv) and self._gone(self.uv):
+                raise Failed(self.key, "removed")
+            if waits and cause in (*_LINE, "busy", "gpu_memory"):
+                self._wait(waits.pop(0), CAUSES[cause][0], line)
+            elif not self._other_way(cause, line):
                 raise Failed(self.key, _stated(cause, self._output))
-            self._wait(wait, CAUSES[cause][0], line)
+
+    def _gone(self, exe):
+        """いま動かそうとした exe が無かったか。"""
+        return bool(self._output) and str(self._output[-1]).startswith("起動できませんでした") and not exe.is_file()
+
+    def _explained(self, error):
+        """作り終えても動かない理由が、入れたばかりのファイルが消えたことなら、それを原因にする。
+
+        pip が入れたと答えた物が無いのは、セキュリティーソフトの隔離のほかには、ほとんど無い。読み込みの失敗の行だけを
+        見せると、Visual C++ の部品やドライバーなど、直しても変わらない所を直させることになる。
+        """
+        text = last_error(self._output)
+        if _known(error.cause) in _OUTSIDE:
+            return error
+        if self._gone(self.python) or error.key in ("torch", "libs") and _VANISHED.search(text) or \
+                error.key == "check" and not _GPU_REFUSED.search(text) and self.missing_part():
+            return Failed(error.key, "removed")
+        return error
+
+    def _other_way(self, cause, line):
+        """つなぎ方を替えて、もう一度試せるか。どの替え方も、1 回の準備で 1 度だけ試す。
+
+        証明書は、PC に残った指定（SSL_CERT_FILE など）をやめて、Windows の検証に任せる。検証そのものは止めない。
+        回線は、Windows に聞いた中継サーバーが、いま使っている物と違うときだけ替える。
+        """
+        way = "tls" if cause == "tls" else "line" if cause in _LINE else ""
+        if not way or not self.windows or way in self._other_way_tried:
+            return False
+        self._other_way_tried.add(way)
+        used = isolated_env(dict(os.environ))
+        used = {name: used[name] for name in used if name.upper() in (_CERTIFICATES if way == "tls" else _PROXIES)}
+        if way == "tls":
+            if not used:
+                return False
+            line("この PC に残っている証明書の指定では確かめられないので、Windows の証明書を使って、もう一度試します。")
+            self.runner.settings = {**self.runner.settings, **dict.fromkeys(used)}
+            return True
+        line("Windows に、つなぎ方（中継サーバー）を聞きます。")
+        powershell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        output = self._output  # 止まった原因は、聞く前の出力から読む
+        self._try([powershell, "-NoProfile", "-NonInteractive", "-Command", ASK_PROXY], line, DRIVER_LIMIT)
+        answer = next((found[1] for text in self._output if (found := re.fullmatch(r"ROUTE (direct|https?://\S+)", str(text).strip()))), "")
+        self._output = output
+        way = "" if answer == "direct" else answer.rstrip("/")
+        if not answer or {value.rstrip("/") for value in used.values()} == ({way} if way else set()):
+            return False
+        line("Windows の設定に合わせて、" + (f"中継サーバー {way} を通して" if way else "中継サーバーを通さずに") + "取得します。")
+        self.runner.settings = {**self.runner.settings, **dict.fromkeys((*used, "ALL_PROXY", "PIP_PROXY")),
+                                "HTTPS_PROXY": way or None, "HTTP_PROXY": way or None}
+        return True
 
     def _wait(self, seconds, reason, line):
         line(f"{reason}{seconds} 秒待って、もう一度試します。")
@@ -1138,10 +1269,15 @@ class GpuSetup:
             return True
         if error.cause not in CAUSES and _GPU_REFUSED.search(text):
             return False
-        contents = error.key in ("venv", "check")  # 部品を動かしてみた段だけ。回線などの失敗では、時間を掛けない
-        if contents:
+        # 回線などの失敗では、時間を掛けない。書き込みの途中で電源が切れると、大きさが同じまま中身が空になるので、
+        # 分からない失敗では、部品を入れる段でも中身まで見る
+        contents = error.key in ("venv", "check") or error.cause not in CAUSES
+        missing = self.missing_part()
+        if missing:
+            self._parts.pop(self.env, None)
+        elif contents:
             line("入れた部品が壊れていないかを、1 つずつ確かめます。")
-        missing = self.missing_part(contents=contents)
+            missing = self.missing_part(contents=True)
         if missing:
             self._parts.pop(self.env, None)
             line(f"入れたはずのファイルが、無いか壊れています: {missing}")
@@ -1242,7 +1378,14 @@ class GpuSetup:
             if unmade is None:
                 return reused
             if not self.missing_part():
-                raise unmade  # 環境は動くので、uv の側の失敗。消しても直らない
+                # 環境は動くので、uv の側の失敗。環境を消しても直らない。控えの壊れなら、控えを使わなければ通る
+                line("取得済みの控えが壊れていることがあるので、控えを使わずに、もう一度試します。")
+                self._fresh = True
+                try:
+                    self._venv(line)
+                    return reused
+                except Failed as error:
+                    raise unmade from error
         elif _known(failure.cause) in _OUTSIDE:
             raise failure
         line("前の準備の残りが動かないので、専用の Python を入れ直します。")
@@ -1346,11 +1489,12 @@ class GpuSetup:
             except (OSError, zipfile.BadZipFile, http.client.HTTPException) as error:
                 text = f"{type(error).__name__}: {error}"
                 line(f"uv を取得できませんでした: {text}")
-                cause = find_cause([text], 0)
-                if wait is not None and cause in ("network", "busy"):
+                cause = "removed" if isinstance(error, Removed) else find_cause([text], 0)
+                if wait is not None and cause in (*_LINE, "busy"):
                     self._wait(wait, CAUSES[cause][0], line)
                     continue
-                if cause not in ("network", "tls", "source") or not self._fetch_uv_with_curl(archive, line):
+                self._other_way(cause, line)  # 替えたつなぎ方は、次の curl から使う
+                if cause not in (*_LINE, "tls", "source") or not self._fetch_uv_with_curl(archive, line):
                     raise Failed("python", _stated(cause, [text]) or text) from error
                 break
         on_progress(100)
@@ -1363,8 +1507,14 @@ class GpuSetup:
         """
         line("Windows の curl で、もう一度取得します。")
         archive.unlink(missing_ok=True)
-        if self._try(["curl.exe", "-fsSL", "--retry", "2", "-o", str(archive), UV_URL], line) != 0:
-            return False
+        command = ["curl.exe", "-fsSL", "--retry", "2", "-o", str(archive), UV_URL]
+        if self._try(command, line) != 0:
+            # 通信を検査する会社の回線では、証明書は正しくても、失効の一覧を取れないことがある（ブラウザーは、そのまま通す）
+            if not re.search(r"0x8009201[23]|CRYPT_E_(NO_REVOCATION_CHECK|REVOCATION_OFFLINE)", "\n".join(self._output)):
+                return False
+            line("証明書の失効の一覧を取れないので、取れる分だけを確かめて、もう一度取得します。")
+            if self._try([*command[:1], "--ssl-revoke-best-effort", *command[1:]], line) != 0:
+                return False
         try:
             extract_uv(archive, self.uv_dir)
             archive.unlink(missing_ok=True)

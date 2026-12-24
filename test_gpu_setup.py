@@ -33,6 +33,7 @@ def setUpModule():
     unittest.enterModuleContext(mock.patch.object(gpu_setup, "RETRY_WAITS", (0, 0)))
     # 動かす PC の GPU とドライバーで、結果を変えない
     unittest.enterModuleContext(mock.patch.object(video_preflight, "gpu_blocked", return_value=""))
+    unittest.enterModuleContext(mock.patch.object(gpu_setup, "proxy_script", return_value=""))
 
 
 class FakeRunner:
@@ -981,9 +982,25 @@ class OtherPcTest(unittest.TestCase):
                 ('OSError: [WinError 126] 指定されたモジュールが見つかりません。 Error loading "c10.dll"', "dll"),
                 ("ImportError: DLL load failed while importing onnxruntime_pybind11_state: 指定された…", "dll"),
                 ("OSError: [WinError 1455] ページング ファイルが小さすぎるため…", "memory"),
+                ("ImportError: DLL load failed while importing _C: ページング ファイルが小さすぎるため、この操作を完了できません。", "memory"),
+                ("ImportError: DLL load failed while importing _C: The paging file is too small for this operation to complete.",
+                 "memory"),
+                ("ImportError: DLL load failed while importing _C: このプログラムはグループ ポリシーによってブロックされています。", "blocked"),
+                ("ImportError: DLL load failed while importing _C: ファイルにウイルスまたは望ましくない可能性のあるソフトウェアが含まれているため…",
+                 "blocked"),
+                ("OSError: [WinError 1392] ファイルまたはディレクトリが壊れているため、読み取ることができません。", "drive"),
+                ("OSError('Tunnel connection failed: 407 Proxy Authentication Required')", "proxy"),
+                ("URLError: <urlopen error Tunnel connection failed: 407 Proxy Authentication Required>", "proxy"),
+                ("  cause: tunnel error: proxy authorization required", "proxy"),
                 ("OSError: [WinError 206] ファイル名または拡張子が長すぎます。", "longpath")):
             with self.subTest(text=text):
                 self.assertEqual(gpu_setup.find_cause(["始め", text, "ERROR: the command failed"], 1), cause)
+
+    def test_a_proxy_that_does_not_answer_is_told_from_a_dead_line(self):
+        lines = ["  cause: client error (Connect)", "  cause: tunnel error: failed to create underlying connection",
+                 "  cause: tcp connect error", "  cause: 対象のコンピューターによって拒否されました。 (os error 10061)"]
+        self.assertEqual(gpu_setup.find_cause(lines, 2), "proxy")
+        self.assertEqual(gpu_setup.find_cause([lines[0], *lines[2:]], 2), "network")
 
     def test_the_last_reason_wins_over_a_line_that_recovered(self):
         lines = ["WARNING: Retrying after connection broken by 'ReadTimeoutError'",
@@ -1900,6 +1917,207 @@ class StopsOnOtherPcTest(unittest.TestCase):
                 self.assertFalse((self.root / "tmp").exists())
 
 
+class LineAndGuardTest(unittest.TestCase):
+    """会社や学校の回線、残っている設定、セキュリティーソフト、途中で切れた電源の続きで止まるとき。"""
+
+    setUp, make, ready_env = KeepWhatWorksTest.setUp, KeepWhatWorksTest.make, KeepWhatWorksTest.ready_env
+
+    def on_pc(self, **settings):
+        """回線と証明書の環境変数を、この試験の値だけにする。"""
+        names = [name for name in os.environ if name.upper() in (*gpu_setup._PROXIES, *gpu_setup._CERTIFICATES)]
+        patched = mock.patch.dict(os.environ, settings)
+        patched.start()
+        self.addCleanup(patched.stop)
+        for name in names:
+            if name not in settings:
+                del os.environ[name]
+        found = {"https": settings["HTTPS_PROXY"]} if "HTTPS_PROXY" in settings else {}
+        proxies = mock.patch.object(gpu_setup.urllib.request, "getproxies", return_value=found)
+        proxies.start()
+        self.addCleanup(proxies.stop)
+
+    @staticmethod
+    def with_answer(answer, works):
+        """Windows の答えが answer で、works(runner.settings) のときだけ取得が通る回線。"""
+        holder = {}
+
+        def rule(command):
+            if "powershell" in command:
+                return 0, answer
+            if any(needle in command for needle in ("uv.exe venv", "whl/", " -r ", "curl.exe")):
+                return None if works(holder["setup"].runner.settings) else (1, "tcp connect error (os error 10060)")
+            return None
+        return holder, rule
+
+    # 中継サーバー
+    def test_the_proxy_that_only_windows_knows_is_used(self):
+        """自動構成スクリプトの中継サーバーは、Python も uv も pip も読まない。ブラウザーではつながるのに、準備だけが止まる。"""
+        for script in ("", "http://intra/proxy.pac"):
+            with self.subTest(script=script), mock.patch.object(gpu_setup, "proxy_script", return_value=script):
+                self.on_pc()
+                holder, rule = self.with_answer("ROUTE http://proxy.example:8080/",
+                                                lambda settings: settings.get("HTTPS_PROXY") == "http://proxy.example:8080")
+
+                def cut(*args):
+                    raise OSError("<urlopen error [WinError 10060] timed out>")
+
+                def on_call(command):
+                    if command[0] == "curl.exe":
+                        fake_fetch("", Path(command[command.index("-o") + 1]), lambda pct: None, None)
+                setup = holder["setup"] = self.make(rule, fetch=cut, on_call=on_call)
+                self.assertEqual(setup.run(), "ok")
+                self.assertEqual(setup.runner.count("powershell"), 1)
+                shutil.rmtree(self.root / "uv")
+
+    def test_a_dead_proxy_left_in_the_settings_is_not_used(self):
+        """消したソフトの中継サーバーが環境変数に残っていても、Windows が直接つなぐ PC なら、直接つなぐ。"""
+        self.on_pc(HTTPS_PROXY="http://127.0.0.1:9", PIP_PROXY="http://127.0.0.1:9")
+        holder, rule = self.with_answer("ROUTE direct", lambda settings: "HTTPS_PROXY" in settings and
+                                        settings["HTTPS_PROXY"] is None and settings["PIP_PROXY"] is None)
+        setup = holder["setup"] = self.make(rule)
+        self.assertEqual(setup.run(), "ok")
+
+    def test_a_line_that_is_only_cut_keeps_the_way_it_connects(self):
+        """待てば戻る切断では、つなぎ方を替えない。どちらでもつながらないときは、元の原因を伝える。"""
+        self.on_pc(HTTPS_PROXY="http://proxy.example:8080")
+        for answer in ("ROUTE http://proxy.example:8080/", "", "ConstrainedLanguage の PC のエラー", "ROUTE direct"):
+            with self.subTest(answer=answer):
+                holder, rule = self.with_answer(answer, lambda settings: False)
+                setup = holder["setup"] = self.make(rule)
+                self.assertEqual(setup.run(), "venv:network")
+                self.assertEqual(setup.runner.count("powershell"), 1)
+                self.assertEqual("HTTPS_PROXY" in setup.runner.settings, answer == "ROUTE direct")
+        tries = []
+
+        def once(command):
+            if "whl/cu128" in command:
+                tries.append(command)
+                return len(tries) < 2 and (1, RETRYING)
+        setup = self.make(once)
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(setup.runner.count("powershell"), 0)
+
+    def test_a_proxy_that_asks_for_a_login_is_named(self):
+        self.on_pc(HTTPS_PROXY="http://proxy.example:8080")
+        setup = self.make(lambda command: "whl/cu128" in command and (1, "WARNING: Retrying (Retry(total=0)) after connection broken by "
+                          "'OSError('Tunnel connection failed: 407 Proxy Authentication Required')'\n" + REFUSED))
+        result = setup.run()
+        self.assertEqual(result, "torch:proxy")
+        self.assertIn("プロキシ", gpu_setup.failure_text(result))
+
+    # 証明書
+    def test_a_certificate_file_left_on_the_pc_is_not_used_when_it_does_not_match(self):
+        """uv と pip は、SSL_CERT_FILE などがあると、Windows の証明書を見ない。会社の証明書の入っていない一覧だと、必ず止まる。"""
+        old = self.root / "old.pem"
+        old.write_text("", encoding="ascii")
+        self.on_pc(SSL_CERT_FILE=str(old), REQUESTS_CA_BUNDLE=str(old))
+        holder = {}
+
+        def rule(command):
+            settings = holder["setup"].runner.settings
+            if "uv.exe venv" in command and settings.get("SSL_CERT_FILE", "そのまま") is not None:
+                return 2, "  cause: invalid peer certificate: UnknownIssuer"
+            return "whl/" in command and "REQUESTS_CA_BUNDLE" not in settings and (1, "CERTIFICATE_VERIFY_FAILED")
+        setup = holder["setup"] = self.make(rule)
+        self.assertEqual(setup.run(), "ok")
+
+    def test_a_certificate_that_windows_refuses_too_still_stops(self):
+        for left in ({}, {"SSL_CERT_FILE": str(self.req)}):
+            with self.subTest(left=bool(left)):
+                self.on_pc(**left)
+                setup = self.make(lambda command: "uv.exe venv" in command and (2, "invalid peer certificate: UnknownIssuer"))
+                self.assertEqual(setup.run(), "venv:tls")
+                self.assertEqual(setup.runner.count("uv.exe venv"), 1 + bool(left))
+
+    def test_a_revocation_list_that_cannot_be_reached_does_not_stop_curl(self):
+        self.on_pc()
+
+        def fetch(*args):
+            raise OSError("<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed>")
+
+        def on_call(command):
+            if "--ssl-revoke-best-effort" in command:
+                fake_fetch("", Path(command[command.index("-o") + 1]), lambda pct: None, None)
+        setup = self.make(lambda command: "curl.exe" in command and "best-effort" not in command and (
+            35, "curl: (35) schannel: next InitializeSecurityContext failed: CRYPT_E_NO_REVOCATION_CHECK (0x80092012)"), fetch, on_call)
+        self.assertEqual(setup.run(), "ok")
+        setup = self.make(lambda command: "curl.exe" in command and (60, "curl: (60) SEC_E_UNTRUSTED_ROOT (0x80090325)"), fetch)
+        shutil.rmtree(self.root / "uv")
+        self.assertEqual(setup.run(), "python:tls")  # 信じられない証明書は、通さない
+        self.assertEqual(setup.runner.count("curl.exe"), 1)
+
+    def test_settings_that_stop_every_connection_are_dropped(self):
+        gone = str(self.root / "gone")
+        kept = gpu_setup.isolated_env({"SSLKEYLOGFILE": gone, "SSL_CERT_DIR": gone})
+        self.assertFalse({"SSLKEYLOGFILE", "SSL_CERT_DIR"} & set(kept))
+        both = os.pathsep.join((gone, str(self.root)))
+        self.assertEqual(gpu_setup.isolated_env({"SSL_CERT_DIR": both})["SSL_CERT_DIR"], both)
+
+    # セキュリティーソフト
+    def test_a_program_taken_away_right_after_it_was_placed_is_named(self):
+        def taken(needle, path):
+            def rule(command):
+                if needle in command:
+                    path.unlink(missing_ok=True)
+                    return -1, f"起動できませんでした: {path} ([WinError 2] 指定されたファイルが見つかりません。)"
+            return rule
+        cpu = self.root / "cpu-1.4" / "Scripts" / "python.exe"
+        for needle, path, expected in (("uv.exe venv", self.root / "uv" / "uv.exe", "venv:removed"),
+                                       ("whl/cpu", cpu, "torch:removed")):
+            with self.subTest(path=path.name):
+                rule = taken(needle, path)
+                setup = self.make(lambda command: ("nvidia-smi" in command and (1, "")) or rule(command))
+                result = setup.run()
+                self.assertEqual(result, expected)
+                self.assertIn("保護の履歴", gpu_setup.failure_text(result, "cpu").split("次にすること: ")[1])
+
+    def test_uv_taken_away_while_it_is_placed_is_named(self):
+        with mock.patch.object(Path, "is_file", lambda path: path.name != "uv.exe" and os.path.isfile(path)):
+            self.assertEqual(self.make().run(), "python:removed")
+
+    def test_a_part_taken_away_after_it_was_installed_is_named(self):
+        """新しく作った環境で、入れたばかりの DLL が無い。Visual C++ の部品やドライバーのせいにしない。"""
+        def rule(command):
+            if " -r " in command:
+                shutil.rmtree(self.root / "cpu-1.4", ignore_errors=True)
+                self.ready_env("cpu-1.4", ("torch/lib/c10.dll,sha256=x,5",))
+                (self.root / "cpu-1.4" / "ready").unlink()
+            return ("nvidia-smi" in command and (1, "")) or (
+                "StableDiffusionPipeline" in command and (1, 'OSError: [WinError 126] … Error loading "c10.dll"'))
+        self.assertEqual(self.make(rule).run(), "check:removed")
+
+    def test_a_part_that_only_does_not_load_is_not_called_taken(self):
+        def rule(command):
+            if " -r " in command:
+                shutil.rmtree(self.root / "cpu-1.4", ignore_errors=True)
+                self.ready_env("cpu-1.4")
+            return ("nvidia-smi" in command and (1, "")) or (
+                "StableDiffusionPipeline" in command and (1, 'OSError: [WinError 126] … Error loading "c10.dll"'))
+        self.assertEqual(self.make(rule).run(), "check:dll")
+
+    # 電源が切れた続き
+    def test_a_part_emptied_by_a_power_cut_is_replaced_even_when_pip_stops_first(self):
+        env = self.ready_env()
+        torch = env / "Lib" / "site-packages" / "torch" / "version.py"
+        torch.write_bytes(bytes(8))  # 大きさは同じまま、中身が空
+        setup = self.make(lambda command: "whl/cu128" in command and torch.exists() and (2, "ERROR: Exception: 読めない部品"))
+        self.assertEqual(setup.run(), "ok")
+        self.assertFalse(torch.exists())
+
+    def test_a_broken_copy_kept_by_uv_does_not_stop_an_environment_that_runs(self):
+        env = self.ready_env()
+        setup = self.make(lambda command: "uv.exe venv" in command and "--no-cache" not in command and
+                          (2, "error: `RECORD` file is invalid"))
+        self.assertEqual(setup.run(), "ok")
+        self.assertTrue((env / "Lib" / "site-packages" / "torch" / "version.py").is_file())  # 部品は消さない
+
+    def test_the_pc_does_not_sleep_only_while_the_setup_runs(self):
+        for rule in (lambda command: None, lambda command: "whl/" in command and (1, "")):
+            with mock.patch.object(gpu_setup, "keep_awake") as awake:
+                self.make(rule).run()
+            self.assertEqual([call.args[0] for call in awake.call_args_list], [True, False])
+
+
 class RunnerTest(unittest.TestCase):
     """本物のコマンドを、本物の runner で動かす。"""
 
@@ -1908,6 +2126,15 @@ class RunnerTest(unittest.TestCase):
         runner.limit = limit
         begin = time.monotonic()
         return runner([sys.executable, "-c", code], lines.append), lines, time.monotonic() - begin
+
+    def test_a_setting_of_none_is_not_given_to_the_command(self):
+        with mock.patch.dict(os.environ, {"SSL_CERT_FILE": sys.executable}):
+            runner, lines = gpu_setup.ProcessRunner(), []
+            command = [sys.executable, "-c", "import os; print(os.environ.get('SSL_CERT_FILE'))"]
+            runner(command, lines.append)
+            runner.settings = {"SSL_CERT_FILE": None}
+            runner(command, lines.append)
+        self.assertEqual(lines, [sys.executable, "None"])
 
     def test_a_command_that_never_ends_is_stopped_at_the_limit(self):
         code, lines, spent = self.run_code("import time; time.sleep(60)", limit=1.5)
@@ -2633,6 +2860,16 @@ class DownloadTest(unittest.TestCase):
                 self.assertEqual(progress, sorted(progress))
                 self.assertTrue(all(0 <= pct <= 99 for pct in progress))
                 self.assertEqual(progress[-1], 99)
+
+    def test_a_key_log_that_cannot_be_written_does_not_stop_the_download(self):
+        """通信を調べるソフトが残した SSLKEYLOGFILE は、書けない場所を指すことがある。通信まで進むことを見る。"""
+        server = self.serve(b"not TLS")
+        server.url = server.url.replace("http:", "https:")
+        with mock.patch.dict(os.environ, {"SSLKEYLOGFILE": str(self.root / "gone" / "keys.txt")}):
+            with self.assertRaises(OSError) as raised:
+                self.fetch(server)
+        self.assertNotIsInstance(raised.exception, FileNotFoundError)
+        self.assertTrue(server.hit.wait(5))
 
     def test_download_without_a_length_reports_an_unknown_progress(self):
         server = self.serve(http_reply(self.BODY, length=False))
