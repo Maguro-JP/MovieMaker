@@ -1,6 +1,7 @@
 """依頼文から脚本、絵コンテ、音声、編集可能な短編まで。"""
 from dataclasses import replace
 from html import escape
+from itertools import count
 from pathlib import Path
 import re
 import subprocess
@@ -146,7 +147,9 @@ class StoryView(QDialog):
         self.scene_began = 0.  # その場面を始めた時刻
         self.scene_pace = (0., 0)  # この書き出しで映像を作るのにかかった時間と、できた映像の秒数
         self.close_asked = False  # 作成中に、閉じようとしたか
-        self.undone = None  # 「元に戻す」で戻す状態
+        self.new_id = count()
+        self.fresh = ()  # 今の処理で映像ができる場面の番号
+        self.forget()
         self.wish = None  # 今の場面のもとになった、依頼文と長さ
         self.length_notice = ""  # 状況の欄に出した「場面 N が長すぎます」の文
         root = QVBoxLayout(self)
@@ -251,8 +254,8 @@ class StoryView(QDialog):
         self.down.setToolTip("選んだ場面を 1 つ後ろへ動かします。")
         self.row_buttons = [btn(actions, "削除", self.delete)]
         self.undo_button = btn(actions, "元に戻す", self.undo)
-        self.undo_button.setToolTip("場面の削除、脚本の作り直し、AI の修正を、1 回分だけ戻します。\n"
-                                    "作り直した場面は、押すたびに 1 つ前の映像に戻ります。ほかの場面は変わりません。")
+        self.undo_button.setToolTip("押すたびに、映像の作り直し、場面の削除、脚本の作り直し、AI の修正を、新しい順に 1 つ戻します。\n"
+                                    "映像を戻すときは、ほかの場面は変わりません。")
         self.row_buttons += [btn(actions, "映像を差し替え", self.pick),
                              btn(actions, "AI に修正依頼", self.revise)]
         self.make_scene = btn(actions, MAKE_SCENE, lambda: self.start_render(True))
@@ -443,6 +446,8 @@ class StoryView(QDialog):
         source = chosen and bool(self.sources[i][0])
         picture = self.location(i) if chosen else None
         made = chosen and picture.is_file()
+        if made and not source and self.ids:  # 脚本を入れ替える途中は、表の場面に印が無い
+            self.takes.setdefault(self.ids[i], [self.take_of(i)])  # 指示を直して作ったあとも、今の映像に戻れるようにする
         self.play_scene.setEnabled(made)
         self.make_scene.setEnabled(chosen and not source)
         self.make_scene.setText(REMAKE_SCENE if made and not source else MAKE_SCENE)
@@ -451,7 +456,7 @@ class StoryView(QDialog):
                                    if made and is_blended(picture) else
                                    "同じ指示のまま、別の映像を作ります。前の映像には「元に戻す」で戻せます。" if made else
                                    "選んだ場面の映像だけを作ります。")
-        self.undo_button.setEnabled(self.undone is not None)
+        self.undo_button.setEnabled(bool(self.steps))
         self.export_button.setEnabled(rows > 0)
         self.empty.setVisible(not rows)
         current = self.finished_is_current()
@@ -1354,6 +1359,7 @@ class StoryView(QDialog):
         self.table.blockSignals(True)
         self.table.setRowCount(0)
         self.sources = []
+        self.ids = self.ids[:len(shots)] + [next(self.new_id) for _ in shots[len(self.ids):]]
         for i, shot in enumerate(shots):
             self.table.insertRow(i)
             self.sources.append((shot.source, shot.take))
@@ -1401,92 +1407,138 @@ class StoryView(QDialog):
         shots = list(self.snapshot().shots)
         i = self.table.currentRow()
         if i >= 0:
-            self.remember()
+            self.remember("場面の削除", i)
             shots.pop(i)
+            self.ids.pop(i)
             self.set_rows(shots, i, refresh=False)
             # 残った場面が長すぎる知らせは、消した知らせより大事なので上書きしない
             if not self.length_notice or self.status.text() != self.length_notice:
                 self.status.setText(f"場面 {i+1} を削除しました。「元に戻す」で戻せます。")
             self.refresh_boards(self.status.text())
 
-    def remember(self, whole=False):
-        """場面の一覧を入れ替える前に、今の状態を 1 回分だけ覚える。
+    def forget(self):
+        """「元に戻す」の記録を空にする。
 
-        whole は、保存先と完成版と共通の設定も入れ替わる操作のとき。
+        steps は、戻せる操作を古い順に並べた物。at は、今がその何番目のあとか（at から先は「やり直す」で進む分）。
+        1 つの操作は（場面の印, 状態）の組。映像ができたときは状態が None で、戻すときはその場面の映像だけを替える。
+        削除、AI の修正、脚本の作り直しは、反対側の状態を持ち、押すたびに今の状態と入れ替える。
+        場面の番号は入れ替えと削除で変わるので、ids の印で場面を見分ける。
+        takes は、場面の印ごとに、映像を決める内容を古い順に、重なりなく並べた物。今がその何番目かは、
+        その場面の印を持つ操作を、at まで数えて決める（position）。だから 1 回で変わる映像は、必ず 1 場面になる。
+        drafts は、takes のうち、直しただけで映像を作っていない内容。
         """
-        self.undone = dict(story=self.snapshot(), row=self.table.currentRow(), path=self.path, output=self.output,
-                           made=self.made, shared=self.shared, request=self.request(), whole=whole)
-        self.undo_button.setText("元に戻す")
+        self.steps, self.at = [], 0
+        self.ids, self.takes, self.drafts = [], {}, set()
 
-    def remember_take(self, row, take):
-        """作り直した場面のテイクを替え、前の映像へ順に戻れるように覚える。
+    def turn(self, back):
+        """「元に戻す」と「やり直す」の、どちらのボタンにするか。端まで進んだら、反対向きに替える。"""
+        back = self.at > 0 and (back or self.at == len(self.steps)) or not self.steps
+        self.undo_button.setText("元に戻す" if back else "やり直す")
+        self.undo_button.setEnabled(bool(self.steps))
 
-        気に入る映像が出るまで何度も作り直しても、前の映像を選べるようにするため、続けて作り直した分を全部覚える。
-        覚えるのは映像を決める内容だけで、ほかの場面や台詞は、戻すときに今の内容を残す。
-        takes は、作り直した場面の番号と内容を、作り直すたびに並べた物。at は、今がその何番目か。
-        """
-        now = self.take_of(self.snapshot().shots[row])
-        past = self.undone if self.undone and "takes" in self.undone else dict(takes=[{}], at=0)
-        takes = [{row: now, **state} for state in past["takes"]]
-        takes.append(takes.pop(past["at"]))  # 前に戻してから作り直したときも、置き換わる映像が 1 つ前になるようにする
-        if takes[-1][row] != now:
-            takes.append({**takes[-1], row: now})  # 作り直したあとに指示を変えて作った映像も、覚える
-        takes.append({**takes[-1], row: replace(now, take=take)})
-        self.undone = dict(takes=takes, at=len(takes)-1)
-        self.undo_button.setText("元に戻す")
-        self.sources[row] = ("", take)
+    def take_of(self, i, shot=None):
+        """場面の内容のうち、映像を決める物だけ。素材の場所は、別のフォルダーに保存しても変わらない形にする。"""
+        shot = shot or self.snapshot().shots[i]
+        source = shot.source and str((self.path.parent if self.path else Path.cwd())/shot.source)
+        return replace(shot, words="", fx="なし", source=source)
 
-    @staticmethod
-    def take_of(shot):
-        """場面の内容のうち、映像を決める物だけ。"""
-        return replace(shot, words="", fx="なし")
+    def position(self, scene):
+        return sum(step[0] == scene for step in self.steps[:self.at])
 
-    def undo_take(self):
-        """作り直した場面を 1 つ前の映像に戻す。いちばん前まで戻ったら、押すたびに 1 つ新しい映像に進む。"""
-        takes, at, again = self.undone["takes"], self.undone["at"], self.undo_button.text() == "元に戻す"
-        to = at-1 if again else at+1
-        shots = list(self.snapshot().shots)
-        rows = [i for i in sorted(takes[at]) if takes[at][i] != takes[to][i] and i < len(shots)]
-        edited = False
-        for i in rows:
-            old, now, then = takes[at][i], self.take_of(shots[i]), takes[to][i]
-            for state in takes:  # 作り直したあとに直した指示も、「やり直す」で戻せるようにする
-                if state[i] == old:
-                    state[i] = now
-            edited = edited or (now.action, now.seconds) != (then.action, then.seconds)
-            shots[i] = replace(then, words=shots[i].words, fx=shots[i].fx)
-        self.undone["at"] = to
-        if to in (0, len(takes)-1):
-            self.undo_button.setText("元に戻す" if to else "やり直す")
-        self.set_rows(shots, min(rows, default=self.table.currentRow()), refresh=False)
-        name = f"場面 {'、'.join(str(i+1) for i in rows)} を"
-        if not all(self.location(i).is_file() for i in rows):
-            # 共通の設定か保存先を変えたあとは、その設定で作った映像が無い
-            note = f"{name}戻しましたが、今の設定で作った映像がありません。「{MAKE_SCENE}」で作れます。"
+    def sync(self, i, ahead=True):
+        """takes の今の位置を、画面の内容に合わせる。映像のある内容は、書き換えずに残す。
+
+        ahead は、残す内容を、これから進む分に入れるか。偽なら、戻る分に入れる。"""
+        scene, now = self.ids[i], self.take_of(i)
+        if scene not in self.takes:
+            self.takes[scene] = [now]
+            self.drafts.add((scene, now))
+        takes, at = self.takes[scene], self.position(scene)
+        if now in takes:
+            takes.insert(at, takes.pop(takes.index(now)))
+            return
+        if (scene, takes[at]) in self.drafts:
+            self.drafts.discard((scene, takes[at]))
+            takes[at] = now
         else:
-            note = name + ("前の映像に戻しました。" if again else "新しい映像に進めました。")
-            if edited:
-                note += "映像の指示と長さも、その映像の物です。"
-            note += ("「やり直す」で、新しい映像に進めます。" if not to else
-                     "もう一度押すと、さらに前の映像に戻せます。" if again else "")
-        self.status.setText(note)
-        self.refresh_boards(note)
+            takes.insert(at + (not ahead), now)
+            self.steps.insert(self.at, (scene, None))
+            self.at += not ahead
+        self.drafts.add((scene, now))
+
+    def branch(self):
+        """戻したあとで新しい操作をする前に、これから進む分のうち、一覧を丸ごと入れ替える物を捨てる。映像は残す。"""
+        self.steps[self.at:] = [(scene, None) for scene, _ in self.steps[self.at:] if scene in self.ids]
+
+    def settle(self, scene):
+        """これから進む分にあるこの場面の映像を、今の映像より前に移す。続けて作る映像の 1 つ前が、今の映像になる。"""
+        if scene in self.takes:
+            takes, later = self.takes[scene], (scene, None)
+            takes.append(takes.pop(self.position(scene)))
+            after = [step for step in self.steps[self.at:] if step != later]
+            moved = len(self.steps) - self.at - len(after)
+            self.steps[self.at:] = [later]*moved + after
+            self.at += moved
+
+    def record(self, i):
+        """場面の映像ができたことを覚える。作り直しでも、指示を直した生成でも、書き出しでも同じように扱う。"""
+        scene, now = self.ids[i], self.take_of(i)
+        here = self.takes.setdefault(scene, [now])[self.position(scene)]
+        if here == now and (scene, now) not in self.drafts:
+            return
+        self.branch()
+        if (scene, here) not in self.drafts:
+            self.settle(scene)
+        self.sync(i)
+        self.drafts.discard((scene, now))
+        self.settle(scene)
+        self.turn(True)
+
+    def state(self, name, whole):
+        return dict(name=name, whole=whole, story=self.snapshot(), ids=list(self.ids), row=self.table.currentRow(),
+                    path=self.path, output=self.output, made=self.made, shared=self.shared, request=self.request())
+
+    def remember(self, name, row=None, revised=None):
+        """場面の一覧を入れ替える前に、今の状態を覚える。
+
+        row は、削除か修正をする場面。無ければ、保存先と完成版と共通の設定も入れ替わる操作になる。
+        revised は、修正したあとの場面。
+        """
+        self.branch()
+        if revised:
+            self.sync(row)
+        for scene in self.ids if row is None else (self.ids[row],):
+            self.settle(scene)
+        self.steps.insert(self.at, (self.ids[row] if revised else None, self.state(name, row is None)))
+        self.at += 1
+        if revised:
+            take = self.take_of(row, revised)
+            self.takes[self.ids[row]].append(take)
+            self.drafts.add((self.ids[row], take))
+        self.turn(True)
 
     def remember_replaced(self):
         """脚本を丸ごと入れ替える前の状態を覚える。
 
         場面を全部消してあるときは、消す前の場面を引き継ぐ。空の一覧に戻しても、使い道が無いため。
         """
-        deleted = self.undone if not self.sources and self.undo_button.text() == "元に戻す" else None
+        deleted = self.steps[self.at-1][1] if self.at and not self.sources else None
+        if deleted and deleted["whole"]:
+            deleted = None
         if not (self.sources or deleted or self.path or self.output):
-            self.undone = None
+            self.forget()
+            self.turn(True)
             return
-        self.remember(whole=True)
+        self.remember("脚本の作り直し")
+        state = self.steps[self.at-1][1]
         if deleted:
-            self.undone.update(story=replace(self.undone["story"], shots=self.kept_shots(deleted)), row=deleted["row"])
+            state.update(story=replace(state["story"], shots=self.kept_shots(deleted)), row=deleted["row"], ids=deleted["ids"])
+            self.at -= 1
+            del self.steps[self.at-1]
+        self.ids = []
         # 依頼の欄には、もう次の依頼文が入っている。戻す場面には、そのもとになった依頼文を合わせる
-        if self.wish and self.wish[0].strip() != self.undone["request"][0].strip():
-            self.undone["request"] = self.wish
+        if self.wish and self.wish[0].strip() != state["request"][0].strip():
+            state["request"] = self.wish
 
     def kept_shots(self, state):
         """覚えたあとに別のフォルダーへ保存していても、素材を見失わない形にした場面。"""
@@ -1496,48 +1548,80 @@ class StoryView(QDialog):
         return tuple(replace(shot, source=str(folder/shot.source)) if shot.source else shot for shot in shots)
 
     def undo(self):
-        """覚えた状態に戻し、戻す前の状態を代わりに覚える。戻したあとで、もう一度やり直せるようにする。"""
-        back, again = self.undone, self.undo_button.text() == "元に戻す"
-        if not back:
+        """操作を 1 つ戻すか、1 つやり直す。画面が変わらない操作は飛ばす。"""
+        if not self.steps:
             return
-        if "takes" in back:
-            self.undo_take()
-            return
-        self.remember(back["whole"])
-        self.undo_button.setText("やり直す" if again else "元に戻す")
-        story, shots, what = back["story"], back["story"].shots, "場面の一覧"
-        if back["whole"]:
-            if back["request"][0] != self.brief.toPlainText():
-                self.brief.setPlainText(back["request"][0])
-                self.duration.setValue(back["request"][1])
-                self.typed, self.before_typed = back["request"][2:]
+        back, before = self.undo_button.text() == "元に戻す", self.snapshot()
+        while True:
+            scene, state = self.steps[self.at - back]
+            if scene in self.ids:
+                self.sync(self.ids.index(scene), back)  # 替える前に、直しただけの指示も覚える
+            self.at -= back
+            note = self.swap(back) if state else self.change_take(scene, back)
+            self.at += not back
+            if self.snapshot() != before or self.at == (0 if back else len(self.steps)):
+                break
+        self.turn(back)
+        if not state:
+            following = self.steps[self.at-1][1] if back and self.at else None
+            note += ("「やり直す」で、新しい映像に進めます。" if back and not self.at else
+                     f"もう一度押すと、{following['name']}を元に戻します。" if following else
+                     "もう一度押すと、さらに前の映像に戻せます。" if back else "")
+        self.status.setText(note)
+        self.refresh_boards(note)
+
+    def change_take(self, scene, back):
+        """1 つの場面だけを、隣の映像に替える。台詞と効果音と、ほかの場面は、今のまま残す。"""
+        i = self.ids.index(scene)
+        then = self.takes[scene][self.position(scene) + (not back)]
+        shots = list(self.snapshot().shots)
+        now = shots[i]
+        shots[i] = replace(then, words=now.words, fx=now.fx)
+        self.set_rows(shots, i, refresh=False)
+        if not self.location(i).is_file():
+            # 共通の設定か保存先を変えたあとは、その設定で作った映像が無い
+            return (f"場面 {i+1} を{'戻しました' if back else '進めました'}が、今の設定で作った映像がありません。"
+                    f"「{MAKE_SCENE}」で作れます。")
+        return (f"場面 {i+1} を{'前の映像に戻しました' if back else '新しい映像に進めました'}。"
+                + ("映像の指示と長さも、その映像の物です。" if (now.action, now.seconds) != (then.action, then.seconds) else ""))
+
+    def swap(self, back):
+        """覚えた状態に替え、替える前の状態を代わりに覚える。"""
+        scene, state = self.steps[self.at]
+        self.steps[self.at] = scene, self.state(state["name"], state["whole"])
+        story, shots, what = state["story"], state["story"].shots, "場面の一覧"
+        if state["whole"]:
+            if state["request"][0] != self.brief.toPlainText():
+                self.brief.setPlainText(state["request"][0])
+                self.duration.setValue(state["request"][1])
+                self.typed, self.before_typed = state["request"][2:]
                 what = "場面の一覧と依頼文"
             self.wish = self.request()
-            self.path, self.shared = back["path"], back["shared"]
+            self.path, self.shared = state["path"], state["shared"]
             self.cast.setText(story.cast)
             self.style.setText(story.style)
             self.mood.setCurrentText(story.mood)
             self.voice.setChecked(story.voice)
             self.subtitles.setChecked(story.subtitles)
         else:
-            shots = self.kept_shots(back)
-        self.set_rows(shots, max(back["row"], 0), refresh=False)
-        if back["whole"]:
-            self.output, self.made = back["output"], back["made"]
+            # 映像を作った場面は、そのあとの直しと映像を残す。替えるのは、削除か修正をした場面だけにする
+            kept = {k: shot for k, shot in zip(self.ids, self.snapshot().shots) if k in self.takes and k != scene}
+            shots = tuple(kept.get(k, shot) for k, shot in zip(state["ids"], self.kept_shots(state)))
+        self.ids = list(state["ids"])
+        self.set_rows(shots, max(state["row"], 0), refresh=False)
+        if state["whole"]:
+            self.output, self.made = state["output"], state["made"]
             self.play.setEnabled(bool(self.output))
             self.edit.setEnabled(bool(self.output))
             self.refresh_steps()
-        self.status.setText(f"{what}を元に戻しました。" if again else f"{what}をやり直しました。")
-        self.refresh_boards(self.status.text())
+        return f"{what}を元に戻しました。" if back else f"{what}をやり直しました。"
 
     def move_row(self, delta):
         shots = list(self.snapshot().shots)
         i = self.table.currentRow()
         if i >= 0 and 0 <= i+delta < len(shots):
             shots.insert(i+delta, shots.pop(i))
-            if self.undone and "takes" in self.undone:  # 「元に戻す」が、入れ替わった別の場面に効かないようにする
-                moved = {i: i+delta, i+delta: i}
-                self.undone["takes"] = [{moved.get(k, k): shot for k, shot in state.items()} for state in self.undone["takes"]]
+            self.ids.insert(i+delta, self.ids.pop(i))
             self.set_rows(shots, i+delta)
 
     def pick(self):
@@ -1636,8 +1720,8 @@ class StoryView(QDialog):
         if self.done_text and self.status.text() in (self.done_text, STALE):
             self.status.setText("")  # 前の脚本の知らせを、開いた脚本の物に見せない
         self.done_text = ""
-        self.undone = None
-        self.undo_button.setText("元に戻す")
+        self.forget()
+        self.turn(True)
         self.path = Path(path)
         self.brief.setPlainText(story.brief)
         self.shared = shared_design(story.brief)
@@ -1665,7 +1749,11 @@ class StoryView(QDialog):
             if not (output.is_file() and output.with_suffix(".movie.json").is_file()):
                 output = None
         self.set_output(output)
-        made = sum(self.location(i).is_file() for i in range(len(self.sources)))
+        ready = [i for i in range(len(self.sources)) if self.location(i).is_file()]
+        for i in ready:
+            if not self.sources[i][0]:
+                self.record(i)
+        made = len(ready)
         note = "絵コンテを読み込みました。"
         if 0 < made < len(self.sources):
             note += f"{len(self.sources)} 場面のうち {made} 場面の映像ができています。「全場面を書き出す」で、続きから作れます。"
@@ -1818,10 +1906,12 @@ class StoryView(QDialog):
                     + compare("台詞", shot.words, proposal.words)
                     + f"{fallback}この案を採用しますか？「いいえ」を選ぶと、元のままにします。")
             if QMessageBox.question(self, "修正案", text) == QMessageBox.StandardButton.Yes:
-                self.remember()
                 changes = list(story.shots)
                 changes[i] = replace(shot, action=proposal.action, words=proposal.words,
                                      source="", take=(shot.take+1)%10000)
+                while self.take_of(i, changes[i]) in self.takes.get(self.ids[i], ()):
+                    changes[i] = replace(changes[i], take=(changes[i].take+1)%10000)  # 前に作った映像を出し直さない
+                self.remember("AI の修正", i, changes[i])
                 self.set_rows(changes, i, refresh=False)
                 self.status.setText("修正案を反映しました。「この場面を生成」で確認できます。")
                 self.refresh_boards(self.status.text())
@@ -1920,13 +2010,18 @@ class StoryView(QDialog):
                 return
             if remade:
                 # 表のテイクは、できてから替える。止めたときと失敗したときに、前の映像を見失わせない
-                self.remember_take(row, story.shots[row].take)
+                self.sync(row)
+                self.drafts.discard((self.ids[row], self.take_of(row)))
+                self.sources[row] = ("", story.shots[row].take)
+                self.record(row)
                 if self.save():
                     self.status.setText(f"場面 {row+1} を作り直しました。「この場面を再生」で見られます。前の映像には「元に戻す」で戻せます。"
                                         + ("動画に入れるには「全場面を書き出す」を押してください。" if self.output else ""))
                 return
             if single:
-                self.status.setText(f"場面 {row+1} を作りました。「この場面を再生」で見られます。")
+                earlier = self.at and self.steps[self.at-1] == (self.ids[row], None)
+                self.status.setText(f"場面 {row+1} を作りました。「この場面を再生」で見られます。"
+                                    + ("前の映像には「元に戻す」で戻せます。" if earlier else ""))
                 return
             self.set_output(path, story)
             silent = "、".join(map(str, silent_scenes(story, folder)))
@@ -1940,6 +2035,7 @@ class StoryView(QDialog):
                       else "「全場面を書き出す」で、続きから作れます。できた場面は作り直しません。")
         pending = {} if single else {i: shot.seconds for i, shot in enumerate(story.shots, 1)
                                      if not shot.source and (i in blended or not visual_path(story, shot, folder).exists())}
+        self.fresh = () if remade else (row,) if single else tuple(i-1 for i in pending)
         self.run(work, finish, scenes=0 if single else len(story.shots), pending=pending, blended=blended)
 
     def refresh_boards(self, note="絵コンテを読み込みました。"):
@@ -2038,11 +2134,15 @@ class StoryView(QDialog):
         job, self.job = self.job, None
         again, self.again = self.again, ""
         quiet, self.quiet = self.quiet, False
+        fresh, self.fresh = self.fresh, ()
         self.form.setEnabled(True)
         self.pick_button.setEnabled(True)
         self.stop.hide()
         self.bar.hide()
         job.deleteLater()
+        for i in fresh:  # 途中で止まっても、できた映像は覚える
+            if not self.sources[i][0] and self.location(i).is_file():
+                self.record(i)
         if not job.stopped and (job.error or not quiet):
             call_attention(self)  # on_ready は確認の窓を出して待つことがあるので、その前に知らせる
         if job.error:

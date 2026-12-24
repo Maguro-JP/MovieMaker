@@ -676,7 +676,8 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
             try:
                 codecs[i] = source_codec(visual(story, shot, folder, check, progress))
             except ValueError as exc:
-                raise ValueError(f"場面 {i+1} の{exc}") from exc  # どの場面を直せばよいかを、画面が選べるようにする
+                # どの場面を直せばよいかを、画面が選べるようにする。英数字のファイル名で始まる文とは、空白で分ける
+                raise ValueError(f"場面 {i+1} の{' ' if str(exc)[:1].isascii() else ''}{exc}") from exc
     if selected is not None:
         check()
         progress(f"場面 {selected+1} / {len(story.shots)}")
