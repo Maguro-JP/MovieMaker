@@ -297,7 +297,7 @@ class PlaceTest(Case):
 
     def test_the_window_shows_the_new_place(self):
         from PySide6.QtWidgets import QApplication
-        from PySide6.QtTest import QTest
+        from PySide6.QtCore import QEventLoop, QTimer
         from moviemaker.model_download_view import ModelDownloadView, wan21_diffusers_profile
         app = QApplication.instance() or QApplication([])
         self.lock(self.home)
@@ -306,11 +306,15 @@ class PlaceTest(Case):
         self.assertIn("LLM", dialog.info.text())
         dialog.consent.setChecked(True)
         dialog.download.click()
-        for _ in range(2000):
-            if dialog.worker is None:
-                break
-            QTest.qWait(5)
+        # QTest.qWait は GIL を持ったまま待つので、取得のスレッドがほとんど進めない。アプリと同じく、イベントループで待つ
+        loop, poll = QEventLoop(), QTimer(interval=5)
+        poll.timeout.connect(lambda: dialog.worker is None and loop.quit())
+        poll.start()
+        QTimer.singleShot(60_000, loop.quit)
+        loop.exec()
+        poll.stop()
         app.processEvents()
+        self.assertIsNone(dialog.worker)
         # 文には、折り返しのための見えない印が入る
         place, said = (label.text().replace("\u200b", "").replace("\u2060", "") for label in (dialog.info, dialog.message))
         self.assertIn("照合済みです", said)

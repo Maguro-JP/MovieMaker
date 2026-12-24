@@ -51,11 +51,13 @@ class TestModelDownload(unittest.TestCase):
 
     def wait_transfer(self):
         self.assertIsNotNone(self.dialog.worker)
-        until = time.monotonic() + 60  # Windows の検査では、1 ファイルに 1 秒ほどかかる
+        until = time.monotonic() + 60
         while time.monotonic() < until:
             if self.dialog.worker is None:
                 return
-            QTest.qWait(10)
+            # QTest.qWait は GIL を持ったまま待つので、取得のスレッドがほとんど進めない
+            QApplication.processEvents()
+            time.sleep(.01)
         self.fail("Model worker did not finish within 60 seconds")
 
     def test_download_only_after_click_and_offline_verify(self):
