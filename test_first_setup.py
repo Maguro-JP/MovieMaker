@@ -26,16 +26,16 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
 APP = QApplication.instance() or QApplication(["mm"])
 
-from moviemaker import (ai_movie, first_setup, generate_ai, getting_started, gpu_setup, key_motion,  # noqa: E402
-                        translator_model_store, turbo_model_store, video_model_store, video_preflight, wan21_model_store,
-                        writer_model_store)
+from moviemaker import (ai_movie, desktop, first_setup, generate_ai, getting_started, gpu_setup, key_motion,  # noqa: E402
+                        ltx_model_store, translator_model_store, turbo_model_store, vace_model_store, video_model_store,
+                        video_preflight, wan21_model_store, wan22_model_store, writer_model_store)
 from moviemaker.desktop import Editor  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
 
 TEXT = "夕暮れの海岸に白い波が打ち寄せる 4秒"
 GB = 10 ** 9
 STORES = {"wan": wan21_model_store, "turbo": turbo_model_store, "translator": translator_model_store,
-          "writer": writer_model_store}
+          "writer": writer_model_store, "wan22": wan22_model_store, "vace": vace_model_store, "ltx": ltx_model_store}
 
 
 def fetch_uv(_url, dest, on_progress, _is_cancelled):
@@ -955,8 +955,8 @@ class WorkerTest(Case):
         self.assertIn(f"「{first_setup.START_ONLY}」", ai_movie.NO_AI_PYTHON)
 
 
-class RecoverTest(Case):
-    """取得済みのモデルが途中で壊れた・消えた・置き場が外れた PC で、押し直すだけで、足りない分だけを取り直して続くこと。"""
+class RecoverCase(Case):
+    """取得済みのモデルを、取得したあとで壊す試験の土台。"""
 
     CHILD = ("import json, sys\n"
              "sys.stdin.readline()\n"
@@ -1001,6 +1001,10 @@ class RecoverTest(Case):
         self.until(lambda: not dialog.running() and dialog.outcome != "later")
         self.assertEqual(dialog.outcome, "ok", dialog.message.text())
         return dialog
+
+
+class RecoverTest(RecoverCase):
+    """取得済みのモデルが途中で壊れた・消えた・置き場が外れた PC で、押し直すだけで、足りない分だけを取り直して続くこと。"""
 
     def test_weights_broken_at_the_same_size_are_fetched_again_alone(self):
         self.fetch("turbo")
@@ -1168,6 +1172,8 @@ class RecoverTest(Case):
             (root / wan21_model_store._FILES[-1].path).unlink()
             plan = getting_started.request_plan(request)
             self.assertEqual([item.size for item in plan.items], [3])
+            by_hand = dataclasses.replace(request, model_profile="")  # 同じ置き場を、フォルダーとして登録した人
+            self.assertEqual([item.size for item in getting_started.request_plan(by_hand).items], [3])
             self.set_up(plan)
         self.assertEqual(self.fetched, [("wan", wan21_model_store._FILES[-1].path)])
 
@@ -1191,6 +1197,222 @@ class RecoverTest(Case):
         self.assertIn("model.safetensors", said[-1])
         self.assertIn("もう一度", said[-1])
         self.assertFalse(first_setup.writer_ready())
+        self.set_up(first_setup.Plan(writer=True))  # 次の「相談」で出る窓
+        self.assertEqual(self.fetched, [("writer", "model.safetensors")])
+        self.assertEqual(writer_model_store.worker_folder(), str(writer_model_store.snapshot_root()))
+        self.assertEqual(weights.read_bytes(), b"writer")
+
+
+class EveryModelRecoversTest(RecoverCase):
+    """どの種類のモデルが、どちらの置き場で、どの大きさのファイルから壊れても、案内どおりの操作で作れるところまで戻ること。
+
+    子は、本物と同じ場所（渡された場所か、共有の置き場）のファイルを読み、壊れた物があるときだけ失敗する。
+    """
+    # 生成モデル: 一覧の名前、場所を渡す環境変数、壊す小さなファイル
+    KINDS = {"wan": ("wan", "MOVIEMAKER_WAN", "tokenizer/tokenizer_config.json"),
+             "wan22": ("wan22", "MOVIEMAKER_WAN22", "tokenizer/tokenizer_config.json"),
+             "vace": ("vace", "MOVIEMAKER_VACE", "tokenizer/tokenizer_config.json"),
+             "vace_cpu": ("vace", "MOVIEMAKER_VACE", "tokenizer/tokenizer_config.json"),
+             "ltx": ("ltx", "MOVIEMAKER_LTX", "tokenizer/tokenizer_config.json"),
+             "turbo": ("turbo", "MOVIEMAKER_TURBO", "tokenizer/tokenizer_config.json"),
+             "scenario": ("writer", "MOVIEMAKER_WRITER", "tokenizer_config.json")}
+    READER = ("import json, os, sys\n"
+              "from pathlib import Path\n"
+              "config = json.loads(sys.stdin.readline())\n"
+              "places = [Path(os.environ.get(key) or hub) for key, hub in PLACES]\n"
+              "if any(p.is_file() and b'#' in p.read_bytes() for place in places for p in place.rglob('*') if '.broken' not in p.name):\n"
+              "    print(json.dumps(['model_broken', '']), flush=True)\n"
+              "    print(json.dumps(['エラー', 'JSONDecodeError: Expecting value: line 1 column 1']), flush=True)\n"
+              "    sys.exit(1)\n")
+
+    def setUp(self):
+        super().setUp()
+        self.pin(patch.object(getting_started, "ai_state", return_value=("gpu", "")))
+        # 重みの代わりに数バイトのファイルを置くので、種類の判定だけは差し替える
+        self.pin(patch("moviemaker.local_video.identify", side_effect=lambda path: self.engine))
+        self.engine = ""
+
+    def config(self, kind, prompt="a cat"):
+        """画面と同じ決め方の依頼。取得した物があれば、その場所を付ける。"""
+        self.engine = "" if kind == "scenario" else kind
+        if kind == "scenario":
+            return {"task": "scenario"}
+        config = {"engine": kind, "prompt": prompt}
+        if kind in desktop._MANAGED_VIDEO_PROFILES and (path := desktop._downloaded_video_folder(kind)):
+            config.update(model_path=path, model_profile=desktop._MANAGED_VIDEO_PROFILES[kind][0])
+        return config
+
+    def plan(self, kind, japanese=False):
+        return first_setup.Plan("" if kind == "scenario" else kind, japanese=japanese, writer=kind == "scenario")
+
+    def make(self, config, *kinds):
+        """作成の処理を動かし、失敗の文を返す。作れたら空。"""
+        places = []
+        for kind in kinds:
+            name, key, _ = self.KINDS.get(kind, ("translator", "MOVIEMAKER_TRANSLATOR", ""))
+            places.append((key, str(self.hub_file(STORES[name], SimpleNamespace(path="")))))
+        worker, folder = self.root / "reader.py", self.root / "work"
+        worker.write_text(f"PLACES = {places!r}\n" + self.READER, encoding="utf-8")
+        folder.mkdir(exist_ok=True)
+        try:
+            ai_movie.run_process([sys.executable, str(worker)], folder, lambda: None, lambda *_: None, config)
+        except (RuntimeError, ValueError) as exc:
+            return str(exc)
+        return ""
+
+    def forget(self):
+        """次の場合のために、置き場を空にする。"""
+        import shutil
+        from moviemaker import model_repair
+        shutil.rmtree(self.hub, ignore_errors=True)
+        model_repair._seen.clear()
+        self.fetched.clear()
+
+    def test_the_next_try_after_a_broken_file_offers_it_and_then_works(self):
+        for kind, (name, _, small) in self.KINDS.items():
+            weights = next(item.path for item in STORES[name]._FILES if item.path.endswith(".safetensors"))
+            for shared in (True, False):
+                for broken in (small, weights):
+                    with self.subTest(kind=kind, shared=shared, broken=broken):
+                        self.forget()
+                        if shared:
+                            self.hub_model(STORES[name], name.encode())
+                            path = self.hub_file(STORES[name], SimpleNamespace(path=broken))
+                        else:
+                            self.fetch(name)
+                            path = STORES[name].snapshot_root() / broken
+                        self.assertEqual(self.make(self.config(kind), kind), "")
+                        path.write_bytes(b"#" * len(name))
+                        self.assertEqual(self.plan(kind).items, [])
+                        text = self.make(self.config(kind), kind)
+                        self.assertIn(path.name, text)
+                        self.assertIn("もう一度同じ操作をすると", text)
+                        plan = self.plan(kind)
+                        self.assertEqual([item.size for item in plan.items], [len(name)])
+                        self.set_up(plan)
+                        self.assertEqual(self.fetched, [(name, broken)])
+                        self.assertEqual(self.make(self.config(kind), kind), "")
+                        self.assertEqual(self.plan(kind).items, [])
+
+    def test_a_small_file_that_was_never_fetched_is_not_missing(self):
+        """作成の処理は、使わない設定のファイルを取らない。無いだけで、28 GB の取得の窓を出さない。"""
+        for kind in ("wan", "wan22", "vace", "ltx"):
+            with self.subTest(kind):
+                self.forget()
+                self.hub_model(STORES[kind], kind.encode())
+                self.hub_file(STORES[kind], SimpleNamespace(path="tokenizer/tokenizer_config.json")).unlink()
+                self.assertEqual(self.plan(kind).items, [])
+
+    def test_a_translator_without_a_model_profile_is_fetched_again_through_the_window(self):
+        """印の無い作り方（AI 作画、短編、動画編集）でも、黙って 430 MB を取り直さない。"""
+        for broken in ("vocab.json", "onnx/decoder_model.onnx"):
+            with self.subTest(broken):
+                self.forget()
+                self.fetch("turbo", "translator")
+                (translator_model_store.snapshot_root() / broken).write_bytes(b"#" * len("translator"))
+                config = self.config("turbo", "猫が歩く")
+                self.assertEqual(self.plan("turbo", japanese=True).items, [])
+                text = self.make(config, "turbo", "translator")
+                self.assertIn(Path(broken).name, text)
+                self.assertIn("もう一度同じ操作をすると", text)
+                self.set_up(self.plan("turbo", japanese=True))
+                self.assertEqual(self.fetched, [("translator", broken)])
+                self.assertEqual(self.make(config, "turbo", "translator"), "")
+
+    def test_a_shared_translator_is_fetched_again_through_the_window(self):
+        """作成の処理が自分で取った翻訳モデルは、重みと語彙が、別の置き場にある。"""
+        name, module = "Helsinki-NLP/opus-mt-ja-en", translator_model_store
+        self.pin(patch.object(module, "_VOCAB", module._FILES[2:]))
+        vocab = SimpleNamespace(REPOSITORY=name, REVISION=generate_ai.HUB_REVISIONS[name], _FILES=module._VOCAB)
+        config = self.config("turbo", "猫が歩く")
+        for owner, item in ((vocab, module._VOCAB[0]), (module, module._FILES[1])):
+            with self.subTest(item.path):
+                self.forget()
+                self.fetch("turbo")
+                self.hub_model(vocab, b"translator")
+                self.hub_model(SimpleNamespace(REPOSITORY=module.REPOSITORY, REVISION=module.REVISION, _FILES=module._FILES[:2]),
+                               b"translator")
+                self.assertEqual(self.plan("turbo", japanese=True).items, [])
+                self.hub_file(owner, item).write_bytes(b"#" * len("translator"))
+                self.assertIn("もう一度同じ操作をすると", self.fail_to_load(config))
+                self.set_up(self.plan("turbo", japanese=True))
+                self.assertIn(("translator", item.path), self.fetched)
+                self.assertEqual(self.make(config, "turbo", "translator"), "")
+
+    def test_a_config_that_stops_the_check_before_the_start_is_fetched_again_too(self):
+        """設定のファイルが壊れると、作成の処理を始める前の確かめで止まる。そこでも、取り直せる形にする。"""
+        self.fetch("wan")
+        config = self.config("wan")
+        broken = wan21_model_store.snapshot_root() / "transformer/config.json"
+        broken.write_bytes(b"###")
+        with patch("moviemaker.local_video.identify", side_effect=ValueError("読めません")):
+            text = self.make(config, "wan")
+        self.assertIn("もう一度同じ操作をすると", text)
+        self.set_up(self.plan("wan"))
+        self.assertEqual(self.fetched, [("wan", "transformer/config.json")])
+        self.assertEqual(self.make(self.config("wan"), "wan"), "")
+
+    def test_a_model_selected_in_an_earlier_place_says_to_select_it_again(self):
+        """いまの保存先と違う所の物は、窓で取得しても使われない。できない案内をせず、何度でも同じ直し方を出す。"""
+        old = self.root / "old"
+        root = wan21_model_store.download(confirmed_revision=wan21_model_store.REVISION, cache=old)
+        broken = root / wan21_model_store._FILES[-1].path
+        broken.write_bytes(b"###")
+        config = {**self.config("wan"), "model_path": str(root), "model_profile": "wan21-diffusers"}
+        for _ in range(3):
+            text = self.make(config, "wan")
+            self.assertIn(broken.name, text)
+            self.assertIn("「モデル一覧…」", text)
+            self.assertIn("「このモデルを使う」", text)
+            self.assertNotIn("もう一度同じ操作をすると", text)
+        self.assertEqual(broken.read_bytes(), b"###")
+        # 案内した操作（モデル一覧で取得して、選び直す）で直る
+        self.fetched.clear()
+        self.fetch_from_the_list(wan21_model_store)
+        self.assertEqual(self.make(self.config("wan"), "wan"), "")
+
+    def fetch_from_the_list(self, module):
+        module.download(confirmed_revision=module.REVISION, cache=self.hub)
+        self.assertEqual(module.verified_root(self.hub), module.snapshot_root())
+
+    def test_a_place_set_by_an_environment_variable_says_to_clear_it(self):
+        for kind, (name, key, small) in self.KINDS.items():
+            for hub in (False, True):
+                with self.subTest(kind=kind, hub=hub):
+                    self.forget()
+                    module = STORES[name]
+                    elsewhere = self.root / f"other-{kind}-{hub}"
+                    if hub:
+                        root = elsewhere / ("models--" + module.REPOSITORY.replace("/", "--")) / "snapshots" / module.REVISION
+                        for item in module._FILES:
+                            (root / item.path).parent.mkdir(parents=True, exist_ok=True)
+                            (root / item.path).write_bytes(name.encode())
+                    else:
+                        root = module.download(confirmed_revision=module.REVISION, cache=elsewhere)
+                    (root / small).write_bytes(b"#" * len(name))
+                    with patch.dict(os.environ, {key: str(root)}):
+                        for _ in range(2):
+                            text = self.make(self.config(kind), kind)
+                            self.assertIn(Path(small).name, text)
+                            self.assertIn(f"環境変数 {key}", text)
+                            self.assertNotIn("もう一度同じ操作をすると", text)
+                        self.assertEqual(self.plan(kind).items, [])
+                    self.set_up(self.plan(kind))  # 消したあとは、足りない分を窓で取得する
+                    self.assertEqual(self.make(self.config(kind), kind), "")
+
+    def test_an_environment_variable_for_the_current_place_recovers_through_the_window(self):
+        for kind, (name, key, small) in self.KINDS.items():
+            with self.subTest(kind):
+                self.forget()
+                self.fetch(name)
+                root = STORES[name].snapshot_root()
+                with patch.dict(os.environ, {key: str(root)}):
+                    self.assertEqual(self.plan(kind).items, [])
+                    (root / small).write_bytes(b"#" * len(name))
+                    self.assertIn("もう一度同じ操作をすると", self.make(self.config(kind), kind))
+                    self.set_up(self.plan(kind))
+                    self.assertEqual(self.fetched, [(name, small)])
+                    self.assertEqual(self.make(self.config(kind), kind), "")
 
 
 class LayoutTest(Case):

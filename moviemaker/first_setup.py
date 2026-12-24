@@ -21,7 +21,7 @@ from . import getting_started, gpu_setup, model_download_view
 from . import video_model_store as store
 from .local_video import ENV_KEYS
 from .model_paths import hub_folder
-from .model_repair import usable
+from .model_repair import lacking, usable
 
 ENGINE_NAMES = {"wan": "文章から動画 / Wan 2.1", "turbo": "文章から動画 / AI 作画"}
 # 生成モデルと、その取得の一覧。短編と動画編集だけにある作り方（standard、vace_cpu）は、同じモデルを使う
@@ -50,9 +50,13 @@ class Item:
     rough: bool = False  # space が目安か。入り終わっていることもあるので、足りなくても始めるのを止めない
 
 
+def _hub_root(module):
+    return hub_folder() / ("models--" + module.REPOSITORY.replace("/", "--")) / "snapshots" / module.REVISION
+
+
 def _hub_has(module, files):
     """作成の処理が前に取得した物（Hugging Face の置き場）が、大きさまでそろっているか。"""
-    root = hub_folder() / ("models--" + module.REPOSITORY.replace("/", "--")) / "snapshots" / module.REVISION
+    root = _hub_root(module)
     return all(usable(root / item.path, item.size) for item in files)
 
 
@@ -63,30 +67,46 @@ def _managed(profile):
         return False
 
 
+def _set_by_env(key, root, *wholes):
+    """環境変数 key で決めた置き場を使えるか。決めていなければ None。
+
+    アプリの置き場 root を指しているときは、そこへ取得すれば使われるので、そろっているかを見る。
+    ほかの場所は、利用者が自分で用意した物なので、取得を勧めない。
+    """
+    value = os.environ.get(key)
+    if not value:
+        return None
+    return Path(value).expanduser().resolve() != root or any(store.files_present(root, files) for files in wholes)
+
+
 def model_ready(engine):
     """その生成モデルのファイルが、もうこの PC にあるか。"""
     if engine not in MODELS:
         return True
     engine = SAME_MODEL.get(engine, engine)
-    if os.environ.get(ENV_KEYS.get(engine, "MOVIEMAKER_TURBO")) or _managed(getattr(model_download_view, MODELS[engine])()):
+    profile = getattr(model_download_view, MODELS[engine])()
+    chosen = _set_by_env(ENV_KEYS.get(engine, "MOVIEMAKER_TURBO"), profile.snapshot_root(hub_folder()), profile.files)
+    if chosen is not None:
+        return chosen
+    if _managed(profile):
         return True
     if engine == "wan":
         return getting_started.wan_download() is None
     if engine == "turbo":
         from . import turbo_model_store as turbo
         return _hub_has(turbo, turbo._FILES)
-    # 作成の処理は、設定の小さなファイルのうち使わない物を取らないので、重みだけを見る
     from importlib import import_module
     module = import_module("." + next(name for name, owner in SHARED_MODELS.items() if owner == engine), __package__)
-    return _hub_has(module, [item for item in module._FILES if item.path.endswith(".safetensors")])
+    return not lacking(_hub_root(module), module._FILES)
 
 
 def translator_ready():
     from types import SimpleNamespace
     from . import translator_model_store as model
-    if os.environ.get("MOVIEMAKER_TRANSLATOR"):
-        return True
     root = model.snapshot_root(hub_folder())
+    chosen = _set_by_env("MOVIEMAKER_TRANSLATOR", root, model._FILES, model._LEGACY_FILES)
+    if chosen is not None:
+        return chosen
     if any(store.files_present(root, files) for files in (model._FILES, model._LEGACY_FILES)):
         return True
     # 作成の処理は、重みと語彙を別の配布元から取る。語彙の版は、作成の処理と同じ物を見る
@@ -99,7 +119,8 @@ def translator_ready():
 def writer_ready():
     """脚本と相談に使う文章モデルが、もうこの PC にあるか。"""
     from . import writer_model_store
-    return bool(os.environ.get("MOVIEMAKER_WRITER") or writer_model_store.fetched_root())
+    chosen = _set_by_env("MOVIEMAKER_WRITER", writer_model_store.snapshot_root(hub_folder()), writer_model_store._FILES)
+    return bool(writer_model_store.fetched_root()) if chosen is None else chosen
 
 
 def total(profile):

@@ -226,6 +226,10 @@ def identify(folder):
     return engine
 
 
+class ModelDamaged(ValueError):
+    """取得済みの公式モデルの、設定か重みを読めない。大きさは合っているので、中身が壊れている。"""
+
+
 def use_fetched(config, env, cache):
     """読み込み元の決まっていない作り方（短編、動画編集）に、アプリで取得した公式モデルを使わせる。
 
@@ -305,7 +309,7 @@ def configure(config, env):
             if not profile:
                 raise
             # 取得済みの公式モデルは利用者が選んだフォルダーではないので、選び直しではなく取得し直しを案内する。
-            raise ValueError("取得済みのモデルが壊れています。ヘルプメニューの「モデル一覧…」で取得し直してください。") from exc
+            raise ModelDamaged("取得済みのモデルが壊れています。ヘルプメニューの「モデル一覧…」で取得し直してください。") from exc
         env[ENV_KEYS[engine]] = str(Path(path).resolve())
         if profile == "wan22-diffusers":
             env["HF_HUB_OFFLINE"] = "1"

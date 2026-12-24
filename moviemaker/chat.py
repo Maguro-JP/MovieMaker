@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QP
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
 from . import chat_guide, net_route
-from .ai_movie import ai_python, external_launch, without_bundle_paths, without_python_settings
+from .ai_movie import NO_BASE, NO_SPACE, NO_START, ai_python, external_launch, without_bundle_paths, without_python_settings
 from .generate_ai import looks_unreadable
 
 
@@ -194,6 +194,10 @@ def chat_failure_message(stderr):
     if "ModuleNotFoundError" in stderr:
         return ("相談に使う部品が AI 環境に入っていません。ヘルプメニューの「はじめに・使い方…」から"
                 "AI の準備をもう一度行ってください。" + _LOG_HINT)
+    if any(mark in stderr for mark in NO_BASE):
+        return NO_START + _LOG_HINT
+    if NO_SPACE in stderr:
+        return "ディスクの空きが足りず、相談が止まりました。不要なファイルを消して空きを作ってから、もう一度送ってください。" + _LOG_HINT
     if any(mark in stderr for mark in _NETWORK_MARKS):
         return ("相談用のモデルをダウンロードできませんでした。インターネットにつながっているかを確かめてから、"
                 "もう一度送ってください。" + _LOG_HINT)

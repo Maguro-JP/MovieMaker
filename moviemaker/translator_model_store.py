@@ -84,7 +84,7 @@ def _required_root(cache, config, cancelled, check):
         raise store.ModelStoreError(text or f"{exc}。{AGAIN}") from exc
 
 
-def _use_fetched(env, cache, check):
+def _use_fetched(config, env, cache, check):
     """版の印の無い作り方でも、アプリで取得した物がそろっていれば使わせる。無ければ、今までどおりの取得に任せる。"""
     if env.get("MOVIEMAKER_TRANSLATOR"):
         return
@@ -94,12 +94,8 @@ def _use_fetched(env, cache, check):
     def cancelled():
         check()
         return False
-    try:
-        env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(raw, cancel=cancelled))
-    except store.ModelDownloadCancelled:
-        raise
-    except store.ModelStoreError:
-        return
+    # 照合に落ちたまま任せると、作成の処理が、大きさも伝えずに 430 MB を取り直す
+    env["MOVIEMAKER_TRANSLATOR"] = str(_required_root(raw, config, cancelled, check))
 
 
 def configure_worker(config, env, cache=None, *, check=lambda: None):
@@ -108,7 +104,7 @@ def configure_worker(config, env, cache=None, *, check=lambda: None):
         return
     if not config.get("model_profile"):
         if config.get("engine") in ("turbo", "drawing", "wan", "wan22", "vace", "vace_cpu") and not config.get("model_path"):
-            _use_fetched(env, cache, check)
+            _use_fetched(config, env, cache, check)
         return
     env["MOVIEMAKER_TRANSLATOR_LOCAL_ONLY"] = "1"
     if env.get("MOVIEMAKER_TRANSLATOR"):

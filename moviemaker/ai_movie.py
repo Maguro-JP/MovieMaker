@@ -239,8 +239,14 @@ def run_process(args, folder, check, stage, config=None):
         env.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_XET="1",
                    TOKENIZERS_PARALLELISM="false", HF_HUB_DISABLE_PROGRESS_BARS="1")
         env.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
-        from .local_video import configure, use_fetched
-        configure(config,env)
+        from .local_video import ENV_KEYS, ModelDamaged, configure, use_fetched
+        try:
+            configure(config,env)
+        except ModelDamaged as exc:
+            stage("AI", LOOKING)
+            from .model_repair import repair
+            text = repair(config, {ENV_KEYS[config["engine"]]: config["model_path"]}, check)
+            raise ValueError(text or str(exc)) from exc
         use_fetched(config, env, hub_folder())
         from .translator_model_store import configure_worker
         configure_worker(config, env, check=check)
@@ -326,7 +332,7 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
         debuglog.write(f"AI 処理の失敗（終了コード {proc.returncode}）",
                        "コマンド: " + " ".join(map(str, args)) + "\n" + (message and "案内: " + message + "\n") + full[-20000:])
         if broken and config:
-            stage("AI", "モデルを読み込めませんでした。取得済みのファイルが壊れていないかを確かめています。")
+            stage("AI", LOOKING)
             from .model_repair import repair
             message = repair(config, env, check) or message
         if not message and _full(folder):
@@ -341,10 +347,11 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
 _LOG_HINT = "原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。"
 
 
+LOOKING = "モデルを読み込めませんでした。取得済みのファイルが壊れていないかを確かめています。"
 NO_START = ("AI 用の Python を起動できませんでした。ヘルプメニューの「はじめに・使い方…」から"
             "AI の準備をもう一度行ってください。")
 # 環境の python.exe はあっても、元の Python が消えたか欠けたときに出る文
-_NO_BASE = ("No Python at", "did not find executable", "uv trampoline", "init_fs_encoding", "init_import_site")
+NO_BASE = ("No Python at", "did not find executable", "uv trampoline", "init_fs_encoding", "init_import_site")
 
 
 NO_SPACE = "No space left on device"  # 空きが足りないときに ffmpeg が書く文
@@ -368,7 +375,7 @@ def crash_message(returncode, stderr):
                 "ほかのアプリを閉じてから試してください。" + _LOG_HINT)
     if NO_SPACE in stderr:
         return "ディスクの空きが足りず、作成が止まりました。不要なファイルを消して空きを作ってから、もう一度試してください。" + _LOG_HINT
-    if code in (0xC0000135, 0xC000007B, 0xC0000139) or any(mark in stderr for mark in _NO_BASE):
+    if code in (0xC0000135, 0xC000007B, 0xC0000139) or any(mark in stderr for mark in NO_BASE):
         return NO_START + _LOG_HINT
     if "ModuleNotFoundError" in stderr or "ImportError" in stderr or "DLL load failed" in stderr:
         return ("AI 環境の部品が足りないか壊れています。ヘルプメニューの「はじめに・使い方…」から"
