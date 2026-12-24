@@ -254,7 +254,9 @@ def compile_all(place):
     """
     subprocess.run([str(bundled_ai.python_in(place)), "-m", "compileall", "-q", "-f", "-j", "0", "-s", str(place),
                     "--invalidation-mode", "unchecked-hash", str(site_packages(place).parent)],
-                   env=ai_parts.isolated_env(dict(os.environ)),  # 見本のための、文法の誤ったファイルを持つ部品がある
+                   # 並べて動く処理は、起動するときに読んだ標準の部品の .pyc も、時刻で決める形で書く。作り直した物を上書きさせない
+                   env={**ai_parts.isolated_env(dict(os.environ)), "PYTHONDONTWRITEBYTECODE": "1"},
+                   # 見本のための、文法の誤ったファイルを持つ部品があるので、終了コードは見ない
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if not (site_packages(place) / "torch" / "__pycache__" / "__init__.cpython-312.pyc").is_file():
         raise SystemExit(".pyc を作れませんでした。")

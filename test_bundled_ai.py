@@ -1113,6 +1113,15 @@ class TrimTest(unittest.TestCase):
             build_ai_python.compile_all(self.place)
         self.assertEqual(build_ai_python.dated_caches(self.place), [])
 
+    def test_the_compilers_do_not_write_dated_caches_of_their_own(self):
+        """並べて動く処理が、起動するときに読んだ標準の部品の .pyc を、時刻で決める形で書くと、作り直した物を上書きする。"""
+        torch = self.place / "Lib" / "site-packages" / "torch" / "__pycache__" / "__init__.cpython-312.pyc"
+        torch.parent.mkdir(parents=True)
+        torch.write_bytes(b"\0\0\0\0\1\0\0\0")
+        with mock.patch.object(build_ai_python.subprocess, "run") as run:
+            build_ai_python.compile_all(self.place)
+        self.assertEqual(run.call_args.kwargs["env"].get("PYTHONDONTWRITEBYTECODE"), "1")
+
     def test_the_build_compares_what_was_removed_and_imports_what_remains(self):
         text = (ROOT / "tools" / "build_ai_python.py").read_text(encoding="utf-8")
         built = text[text.index("def build("):text.index("def main(")]
