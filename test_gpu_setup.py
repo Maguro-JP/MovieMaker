@@ -1974,8 +1974,10 @@ class StopsOnOtherPcTest(unittest.TestCase):
                 tries.append(command)
                 return len(tries) < 3 and (1, "ConnectionError: x")
             return None
+        # 同時に動くほかの試験の作業用のディレクトリを、数えない
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(tempfile, "tempdir", str(work)))
         setup = self.make(cut, on_call=on_call)
-        work = Path(tempfile.gettempdir())
         before = set(work.glob("moviemaker-setup-*"))
         self.assertEqual(setup.run(), "ok")
         self.assertEqual(len(tries), 3)
