@@ -6,11 +6,17 @@ AtelIer が「指示 → 工程を見せながら絵」なのに対して、Movi
 """
 from __future__ import annotations
 
+import errno
+import glob
+import importlib.util
 import math
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 from dataclasses import dataclass, field
 
 from . import colorgrade, flicker, inbetween
@@ -91,35 +97,144 @@ BT709_FILTER = ("scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+fu
 BT709_TAGS = ("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv")
 
 
+# 配布版は黒い窓を持たないので、付けないと、書き出しのたびに ffmpeg の黒い窓が出る。閉じられると、作成ごと止まる。
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# 場所を決めずに ffmpeg を指す印（ai_movie.run_process に渡す）。
+FFMPEG = "ffmpeg"
+# 断られた起動をやり直すまでの秒。セキュリティーソフトの検査が終われば、すぐに動くことがある。
+_RETRY_WAITS = (0.2, 0.6)
+# 続けて断られている間は、画面のスレッドでは待たずに試す。履歴の絵などで何度も呼ぶので、毎回待つと画面が止まる。
+# 裏の書き出しは、ほかの所が断られた直後でも、いつもどおり待ってやり直す。
+_NO_WAIT_FOR = 30
+_refused_at = None
+
+
+class FfmpegRefused(RuntimeError):
+    """ffmpeg はあるのに、起動を断られた。
+
+    OSError にしないのは、受け取る側が、素材や保存先を開けなかった失敗と取り違えて、違う直し方を案内するため。
+    """
+
+
+def _packaged_ffmpeg() -> str | None:
+    """imageio-ffmpeg に入っている ffmpeg。環境変数も PATH も見ず、起動もしない。"""
+    folders = []
+    if getattr(sys, "_MEIPASS", None):
+        folders.append(os.path.join(sys._MEIPASS, "imageio_ffmpeg"))
+    try:
+        spec = importlib.util.find_spec("imageio_ffmpeg")
+    except ValueError:
+        spec = None
+    if spec is not None:
+        folders += spec.submodule_search_locations or []
+    for folder in folders:
+        for path in sorted(glob.glob(os.path.join(glob.escape(folder), "binaries", "ffmpeg*"))):
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def _ffmpeg_places():
+    """使える見込みのある ffmpeg を、先に試す順に 1 つずつ返す。"""
+    seen = set()
+
+    def fresh(path):
+        if not path or path in seen or not os.path.isfile(path):
+            return False
+        seen.add(path)
+        return True
+    packaged = _packaged_ffmpeg()
+    if fresh(packaged):
+        yield packaged
+    try:
+        import imageio_ffmpeg
+        other = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        other = None
+    if fresh(other):
+        yield other
+    system = shutil.which("ffmpeg")
+    if system is not None and system not in seen:
+        yield system
+
+
 def find_ffmpeg() -> str:
     """書き出しに使う ffmpeg の場所を決める。
 
-    優先順位:
-    1. imageio-ffmpeg（pip で配られる静的ビルドの ffmpeg）。exe に
-       同梱できるのはこの経路だけで、利用者の PC に ffmpeg が入って
-       いなくても動画を書き出せる。
-    2. システムの ffmpeg（PATH 上の物）。従来どおりの経路。
-    どちらも無ければ、何が足りないかを書いた RuntimeError を出す。
+    同梱の物を直接指す。環境変数 IMAGEIO_FFMPEG_EXE と PATH は、ほかのソフトが書き換えることがあり、
+    無い場所や古い ffmpeg を指していても気付けないので、同梱の物が無いときだけ使う。
+    どれも無ければ、何が足りないかを書いた RuntimeError を出す。
     """
-    try:
-        import imageio_ffmpeg
-        bundled = imageio_ffmpeg.get_ffmpeg_exe()
-        if bundled and os.path.isfile(bundled):
-            return bundled
-    except Exception:
-        pass
-    system = shutil.which("ffmpeg")
-    if system is not None:
-        return system
+    for path in _ffmpeg_places():
+        return path
     raise RuntimeError(
         "ffmpeg が見つかりません。動画の書き出しには ffmpeg が必要です。"
         "同梱版（imageio-ffmpeg）もシステムの ffmpeg も無いため書き出せません")
 
 
+def _refusal(exc: OSError) -> str:
+    """起動の失敗の種類。"wait" は待てば動くかもしれない、"next" は別の ffmpeg を試す、"" は ffmpeg のせいではない。"""
+    # 5 は拒否、32 は使用中、225 と 226 はウイルスの検出、1260 と 4551 は会社や Windows の実行の制限、193 と 216 は壊れたか別の種類の CPU のファイル
+    code = getattr(exc, "winerror", None)
+    if isinstance(exc, PermissionError) or exc.errno == getattr(errno, "ETXTBSY", -1) or code in (5, 32, 225):
+        return "wait"
+    if isinstance(exc, FileNotFoundError) or exc.errno == errno.ENOEXEC or code in (193, 216, 226, 1260, 4551):
+        return "next"
+    return ""
+
+
+def _launch(start, args, how):
+    global _refused_at
+    how.setdefault("creationflags", NO_WINDOW)
+    refused_lately = _refused_at is not None and time.monotonic() - _refused_at < _NO_WAIT_FOR
+    waits = () if refused_lately and threading.current_thread() is threading.main_thread() else _RETRY_WAITS
+    first = find_ffmpeg()
+    told = []
+
+    def places():
+        yield first
+        yield from (path for path in _ffmpeg_places() if path != first)
+    for place in places():
+        for wait in (*waits, None):
+            try:
+                done = start([place, *args], **how)
+            except OSError as exc:
+                kind = _refusal(exc)
+                if not kind:
+                    raise
+                refused = exc
+                if kind == "next" or wait is None:
+                    told.append(f"{place}: {exc}")
+                    break
+                time.sleep(wait)
+            else:
+                _refused_at = None
+                return done
+    _refused_at = time.monotonic()
+    from . import debuglog
+    debuglog.write("ffmpeg を起動できませんでした", "\n".join(told))
+    raise FfmpegRefused("動画を読み書きする部品（ffmpeg）の起動を、この PC に断られました。"
+                        "セキュリティーソフトの隔離や制限の一覧を確かめ、次のファイルを許可してから、もう一度試してください。\n"
+                        + first) from refused
+
+
+def ffmpeg_run(args: list[str], **how) -> subprocess.CompletedProcess:
+    """ffmpeg を起動し、終わるまで待つ。args には ffmpeg の場所を含めない。how は subprocess.run に渡す。
+
+    ffmpeg の起動は、この関数か ffmpeg_start だけで行う（test_ffmpeg_launch.py が確かめる）。
+    """
+    return _launch(subprocess.run, args, how)
+
+
+def ffmpeg_start(args: list[str], **how) -> subprocess.Popen:
+    """ffmpeg を起動し、待たずにプロセスを返す。how は subprocess.Popen に渡す。"""
+    return _launch(subprocess.Popen, args, how)
+
+
 def _run_ffmpeg(cmd: list[str]) -> None:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=ENCODE_TIMEOUT)
+        proc = ffmpeg_run(cmd, capture_output=True, text=True,
+                          errors="replace", timeout=ENCODE_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
     if proc.returncode != 0:
@@ -148,12 +263,11 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str,
     確認。320x240・96枚で書き出し 1.51s → 0.32s、640x360・96枚で
     2.19s → 0.87s）。
     """
-    ffmpeg = find_ffmpeg()
     if not frames:
         raise RuntimeError("書き出すフレームがありません")
     width, height = frames[0].width, frames[0].height
     tmp = _sibling_tmp(out_path)
-    cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+    cmd = ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
            "-vf", BT709_FILTER,
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
@@ -162,8 +276,8 @@ def _encode(frames: list[Frame], fps: int, out_path: str, workdir: str,
     raw = b"".join(bytes(fr.data) for fr in frames)
     try:
         try:
-            proc = subprocess.run(cmd, input=raw, capture_output=True,
-                                  timeout=ENCODE_TIMEOUT)
+            proc = ffmpeg_run(cmd, input=raw, capture_output=True,
+                              timeout=ENCODE_TIMEOUT)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"ffmpeg が {ENCODE_TIMEOUT} 秒以内に終わりませんでした")
         if proc.returncode != 0:
@@ -190,21 +304,20 @@ class _FrameSink:
 
     def __init__(self, out_path: str, width: int, height: int, fps: int,
                  crf: int = DEFAULT_CRF):
-        ffmpeg = find_ffmpeg()
         self.width = width
         self.height = height
         self._out_path = out_path
         self._tmp = _sibling_tmp(out_path)
-        cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+        cmd = ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
                "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
                "-vf", BT709_FILTER,
                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
                "-x264-params", X264_PARAMS, *BT709_TAGS,
                "-movflags", "+faststart", self._tmp]
         try:
-            self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
-                                          stdout=subprocess.DEVNULL,
-                                          stderr=subprocess.PIPE)
+            self._proc = ffmpeg_start(cmd, stdin=subprocess.PIPE,
+                                      stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.PIPE)
         except BaseException:
             discard(self._tmp)
             raise
@@ -252,12 +365,11 @@ def _open_sink(out_path: str, width: int, height: int, fps: int,
 
 def _concat_parts(part_paths: list[str], out_path: str, workdir: str) -> None:
     """分割生成の部分ファイルを、再エンコードせずに 1 本へ連結する。"""
-    ffmpeg = find_ffmpeg()
     list_path = os.path.join(workdir, "concat.txt")
     with open(list_path, "w", encoding="utf-8") as f:
         for p in part_paths:
             f.write(f"file '{os.path.abspath(p)}'\n")
-    cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", list_path,
+    cmd = ["-y", "-f", "concat", "-safe", "0", "-i", list_path,
            "-c", "copy", "-movflags", "+faststart", out_path]
     _run_ffmpeg(cmd)
 

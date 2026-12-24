@@ -11,7 +11,7 @@ import time
 
 from . import bundled_ai, net_route
 from .model_paths import hub_folder, shared_hub_dir
-from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
+from .pipeline import BT709_FILTER, BT709_TAGS, FFMPEG, ffmpeg_start
 from .camera import boxes, plan
 from .frames import Frame
 from .generate_ai import MODEL_BROKEN, NETWORK_FAILED, turbo_refined_size
@@ -243,7 +243,9 @@ def without_python_settings(python, env):
 
 
 def run_process(args, folder, check, stage, config=None):
-    """子のプロセスを動かし、進み具合を stage に渡す。config があるのは、AI 用の Python に渡すとき。"""
+    """子のプロセスを動かし、進み具合を stage に渡す。config があるのは、AI 用の Python に渡すとき。
+
+    ffmpeg を動かすときは、args の先頭を FFMPEG にする。場所は、起動のときに決める。"""
     env = without_python_settings(args[0], without_bundle_paths(os.environ.copy()))
     # Windows の子 Python は既定で cp932 で書くため、親が UTF-8 で読むと
     # エラー文とログの日本語が化ける。子の入出力を UTF-8 にそろえる。
@@ -292,8 +294,9 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
     with log.open("wb") as out, error.open("wb") as err, log.open("rb") as lines:
         try:
             with external_launch():
-                proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env,
-                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                how = dict(stdin=subprocess.PIPE, stdout=out, stderr=err, env=env)
+                proc = (ffmpeg_start(args[1:], **how) if args[0] == FFMPEG else
+                        subprocess.Popen(args, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **how))
         except OSError as exc:
             if not config:
                 raise
@@ -519,7 +522,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         vf = BT709_FILTER + "," + vf
         # Independent, constant-quantizer frames prevent a quality jump back to frame zero.
         quality = ["-qp", "1", "-g", "1"] if portrait else ["-crf", str(req.crf)]
-        run_process([find_ffmpeg(), "-nostdin", "-v", "error", "-y",
+        run_process([FFMPEG, "-nostdin", "-v", "error", "-y",
                      "-framerate", input_rate, "-i", str(folder / "%04d.png"),
                      "-vf", vf, "-frames:v", str(frames), "-c:v", "libx264",
                      *quality, "-pix_fmt", "yuv420p", "-movflags", "+faststart", *BT709_TAGS,

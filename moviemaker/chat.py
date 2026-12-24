@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QP
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
 from . import chat_guide, net_route
 from .ai_movie import NO_BASE, NO_SPACE, NO_START, ai_python, external_launch, without_bundle_paths, without_python_settings
+from .window_fit import keep_inside
 
 
 class Conversation(QObject):
@@ -223,6 +224,7 @@ def chat_failure_message(stderr):
 def window(owner, panel):
     """panel を入れた、別の窓。owner の中央に出て、Esc で閉じる。"""
     win = QDialog(owner)
+    keep_inside(win)
     win.setWindowTitle("制作チャット")
     win.resize(435,550)
     QVBoxLayout(win).addWidget(panel)

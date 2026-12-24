@@ -3,19 +3,16 @@ import re
 import subprocess
 from pathlib import Path
 
-from .pipeline import find_ffmpeg
+from .pipeline import ffmpeg_run
 
 
 def require_decodable_video(path):
     """ヘッダーだけでなく最低1枚をデコードする。全画質の検査ではない。"""
     try:
-        result = subprocess.run(
-            [find_ffmpeg(), "-nostdin", "-v", "error", "-i", str(path),
-             "-map", "0:v:0", "-an", "-vf", "scale=48:32", "-frames:v", "1",
-             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
-            capture_output=True, timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        result = ffmpeg_run(["-nostdin", "-v", "error", "-i", str(path),
+                             "-map", "0:v:0", "-an", "-vf", "scale=48:32", "-frames:v", "1",
+                             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                            capture_output=True, timeout=15)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError("作成した動画を確認できませんでした。") from exc
     if result.returncode != 0 or len(result.stdout) != 48 * 32 * 3:
@@ -25,13 +22,10 @@ def require_decodable_video(path):
 def first_frame_png(path):
     """サムネイル用に最初の 1 枚を PNG で返す。読めないときは空を返す。"""
     try:
-        result = subprocess.run(
-            [find_ffmpeg(), "-nostdin", "-v", "error", "-i", str(path),
-             "-map", "0:v:0", "-an", "-frames:v", "1",
-             "-f", "image2pipe", "-c:v", "png", "pipe:1"],
-            capture_output=True, timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        result = ffmpeg_run(["-nostdin", "-v", "error", "-i", str(path),
+                             "-map", "0:v:0", "-an", "-frames:v", "1",
+                             "-f", "image2pipe", "-c:v", "png", "pipe:1"],
+                            capture_output=True, timeout=15)
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return b""
     return result.stdout if result.returncode == 0 else b""
@@ -45,13 +39,10 @@ def source_codec(path):
     """
     name = Path(path).name
     try:
-        result = subprocess.run(
-            [find_ffmpeg(), "-nostdin", "-hide_banner", "-i", str(path),
-             "-map", "0:V:0", "-vf", "scale=48:32", "-frames:v", "1",
-             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
-            capture_output=True, timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        result = ffmpeg_run(["-nostdin", "-hide_banner", "-i", str(path),
+                             "-map", "0:V:0", "-vf", "scale=48:32", "-frames:v", "1",
+                             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                            capture_output=True, timeout=15)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"{name} を確認できませんでした。別の動画を選んでください。") from exc
     if result.returncode != 0 or len(result.stdout) != 48 * 32 * 3:
@@ -66,14 +57,11 @@ def source_codec(path):
 def clipping_warning(path):
     """Warn about a sharp increase in clipped channels, never reject a creative decision."""
     try:
-        result = subprocess.run(
-            [find_ffmpeg(), "-nostdin", "-v", "error", "-i", str(path),
-             "-an", "-vf", "fps=8,scale=192:192", "-frames:v", "32",
-             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
-            capture_output=True, timeout=20,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        result = ffmpeg_run(["-nostdin", "-v", "error", "-i", str(path),
+                             "-an", "-vf", "fps=8,scale=192:192", "-frames:v", "32",
+                             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                            capture_output=True, timeout=20)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return ""
     size = 192*192*3
     if result.returncode or len(result.stdout) < size*6:
@@ -118,9 +106,8 @@ def _saved_small(path, description):
 
 def _from_earlier_version(path, description):
     """1.5.22 までの版が書き出した動画か。x264 が最初のコマに書き残す設定で見分ける。description は、FFmpeg が出す素材の説明。"""
-    result = subprocess.run([find_ffmpeg(), "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0", "-c", "copy",
-                             "-frames:v", "1", "-f", "data", "pipe:1"], capture_output=True, timeout=15,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    result = ffmpeg_run(["-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0", "-c", "copy",
+                         "-frames:v", "1", "-f", "data", "pipe:1"], capture_output=True, timeout=15)
     found = re.search(rb"x264 - core [^\0]*? - options: ([^\0]*)", result.stdout)
     if not found:
         return False
@@ -137,8 +124,7 @@ def source_color(path):
     1.5.22 までのこのアプリは HD も BT.601 で書き出していたので、その動画は、今までどおり BT.601 として読む。
     """
     try:
-        result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=15,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = ffmpeg_run(["-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=15)
         # 題名や説明にも「Video:」と書けるので、映像の流れを表す行だけを読む。
         description = result.stderr.decode(errors="replace")
         line = re.search(r"^\s*Stream #\d+:\d+[^\n]*?: Video: [^\n]*?, (?:yuv|nv|p0|p2)\w*(?:\(([^)\n]*)\))?, (\d+)x(\d+)",

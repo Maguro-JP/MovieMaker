@@ -6,7 +6,6 @@
 """
 import json
 import shutil
-import subprocess
 import sys
 import time
 import traceback
@@ -28,12 +27,12 @@ def look(path, frames, least=1.0):
 
     1 色で塗っただけの絵と、動かない動画を、できた動画として数えない。
     """
-    from .pipeline import find_ffmpeg
+    from .pipeline import ffmpeg_run
     width, height = SAMPLE
-    done = subprocess.run([find_ffmpeg(), "-nostdin", "-loglevel", "error", "-i", str(path), "-an",
-                           "-vf", f"scale={width}:{height}", "-fps_mode", "passthrough",
-                           "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
-                          capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    done = ffmpeg_run(["-nostdin", "-loglevel", "error", "-i", str(path), "-an",
+                       "-vf", f"scale={width}:{height}", "-fps_mode", "passthrough",
+                       "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+                      capture_output=True, timeout=120)
     if done.returncode:
         raise CheckFailed("できた動画を読めません: " + done.stderr.decode("utf-8", errors="replace")[-300:])
     size = width * height
@@ -207,7 +206,7 @@ class FullCheck:
         """AI 作画の動画を動画編集で開き、チャットで直して書き出す。"""
         from unittest.mock import patch
         from .chat import studio_command
-        from PySide6.QtMultimedia import QMediaPlayer
+        from .movie_player import MediaStatus
         from .studio import Studio
         studio = Studio(self.window._settings, self.window)
         try:
@@ -243,7 +242,7 @@ class FullCheck:
                 self.app.processEvents()
             # 読み込みの途中で閉じても、裏の読み込みが終わるまで動画は開いたままになる。
             until = time.monotonic() + 20
-            while studio.player.mediaStatus() == QMediaPlayer.MediaStatus.LoadingMedia and time.monotonic() < until:
+            while studio.player.mediaStatus() == MediaStatus.LoadingMedia and time.monotonic() < until:
                 self.app.processEvents()
                 time.sleep(.01)
             studio.saved = studio.movie

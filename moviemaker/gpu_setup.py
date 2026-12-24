@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, 
 
 from . import bundled_ai, net_route
 from .ai_parts import CPU_CHECK, CPU_TORCH, IMPORTS, PIP, PYTHON, RUNTIME_DLLS, TORCH, beside_command, isolated_env
+from .window_fit import keep_inside
 
 # 環境の名前は ai_movie.AI_ENVS（ai_python() が探す場所）と同じにする
 ENV_NAME = "gpu-1.4"      # NVIDIA の GPU がある PC の環境
@@ -1992,6 +1993,7 @@ class GpuSetupDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("AI の準備  |  MovieMaker")
         self.resize(680, 600)
+        keep_inside(self)
         self.done_note = done_note
         self._make_setup = (lambda: setup) if setup else self._default_setup
         self.thread = None

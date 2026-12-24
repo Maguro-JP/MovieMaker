@@ -12,7 +12,6 @@ from .atomic_output import atomic_output, publish_new_file
 from .cutting import JOINS, Clip, Movie, run_ffmpeg
 from .instruction import Request
 from .media_check import require_decodable_video, source_codec, source_color
-from .pipeline import find_ffmpeg
 
 CANVASES = {
     "横 16:9": ((640, 360), "横  1280 × 720"),

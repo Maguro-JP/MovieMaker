@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from moviemaker import pipeline
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QPoint, QPointF, QRect, QSettings, Qt
@@ -283,7 +285,7 @@ class CuttingTest(unittest.TestCase):
         from moviemaker import cutting
         used = []
         def measured(args, cancelled):
-            done = subprocess.run([cutting.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
+            done = subprocess.run([pipeline.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
             said = done.stderr.decode(errors="replace")
             self.assertEqual(done.returncode, 0, said[-1500:])
             used.append(int(re.search(r"maxrss=(\d+)", said)[1]) / 1024)
@@ -324,7 +326,7 @@ class CuttingTest(unittest.TestCase):
                          "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast")
         used, out = [], self.root / "still.mp4"
         def measured(args, cancelled):
-            done = subprocess.run([cutting.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
+            done = subprocess.run([pipeline.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
             said = done.stderr.decode(errors="replace")
             self.assertEqual(done.returncode, 0, said[-1500:])
             used.append(int(re.search(r"maxrss=(\d+)", said)[1]) / 1024)

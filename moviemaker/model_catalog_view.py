@@ -7,6 +7,7 @@ from .model_catalog import ENTRIES
 from .model_paths import shared_hub_dir
 from .model_download_view import ModelDownloadView, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, translator_profile
 from .video_preflight import describe, inspect_nvidia
+from .window_fit import keep_inside
 
 
 DOWNLOADABLE = {"wan21-diffusers", "wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "sd-turbo"}
@@ -24,6 +25,7 @@ class ModelCatalogView(QDialog):
         super().__init__(parent)
         self.setWindowTitle("モデル一覧  |  MovieMaker")
         self.resize(610, 400)
+        keep_inside(self)
         root = QVBoxLayout(self)
         hint = QLabel("編集と書き出しはモデルなしで始められます。動画生成で使うモデルは画像用とは別です。")
         hint.setWordWrap(True)
