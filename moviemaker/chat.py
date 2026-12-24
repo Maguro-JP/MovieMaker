@@ -48,7 +48,7 @@ class Conversation(QObject):
         """最後の文を相談のモデルに渡す。studio は、動画の直しの頼みとして読ませる編集画面。editing は、動画編集の画面からの相談か。"""
         if self.process.state()!=QProcess.NotRunning:
             raise ValueError("前の応答を待つか停止してください。")
-        python = ai_python()
+        python = ai_python(gpu=False)
         self.asked = self.entries[-1]["content"]
         self.pending = (studio,studio.movie,studio.timeline.currentColumn()) if studio else None
         self.stopped = False

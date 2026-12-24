@@ -1105,7 +1105,7 @@ class AfterFirstMovieTest(Case):
         studio = Studio(editor._settings, editor)
         self.addCleanup(studio.deleteLater)
         for _ in range(2):  # 同じ動画を 2 つ並べない
-            studio.job = MagicMock(error="", preview=False, path=done, movie=studio.movie)
+            studio.job = MagicMock(error="", preview=False, path=done, movie=studio.movie, moved="")
             studio.finished_export()
         self.assertEqual([entry["path"] for entry in editor._history_records], [done, first])
         self.assertIn("動画編集で書き出し", editor.history_list.item(0).text())
@@ -1515,7 +1515,7 @@ class LongWaitTest(Case):
         from moviemaker import gpu_setup, instruction, studio
         request = Request(TEXT, None, 4, 24, str(self.root / "a.mp4"), engine="turbo")
         job = instruction.InstructionJob(request, None)
-        for run, inside in ((job.run, "moviemaker.instruction.atomic_output"),
+        for run, inside in ((job.run, "moviemaker.instruction.save_video"),
                             (studio.Encode(None, "a.mp4", False, None).run, "moviemaker.studio.render"),
                             (desktop.ExportJob(Project(["a.png", "b.png"]), "a.mp4", None).run, "moviemaker.desktop.load_original_frames")):
             for error in (None, RuntimeError("x")):  # 失敗したときも、眠れるように戻す
@@ -1530,7 +1530,7 @@ class LongWaitTest(Case):
         for error in ("", "書けませんでした。"):
             with self.subTest(error=error), patch.object(QApplication, "activeWindow", return_value=None), \
                     patch.object(QApplication, "alert") as alert, patch.object(editor, "export_error"):
-                editor.job = MagicMock(is_preview=False)
+                editor.job = MagicMock(is_preview=False, moved="")
                 editor._result = (str(self.root / "a.mp4"), error)
                 editor._finish_export()
                 alert.assert_called_once_with(editor)

@@ -7,8 +7,9 @@ from pathlib import Path
 import re
 import tempfile
 
-from .ai_movie import BLEND_NOTICES, RIFE_CHECKING, ai_python, generate, rife_ready, run_process
+from .ai_movie import BLEND_NOTICES, RIFE_CHECKING, ai_python, generate, rife_ready, run_drawing, run_process
 from .atomic_output import atomic_output, publish_new_file
+from .save_location import moved_note, save_video
 from .cutting import JOINS, Clip, Movie, run_ffmpeg
 from .instruction import Request
 from .media_check import require_decodable_video, source_codec, source_color
@@ -492,7 +493,7 @@ def direction(brief):
 
 def worker(config, check, progress):
     with tempfile.TemporaryDirectory() as temp:
-        run_process([ai_python(), "-u", str(Path(__file__).with_name("story_worker.py"))],
+        run_process([ai_python(gpu=False), "-u", str(Path(__file__).with_name("story_worker.py"))],
                     Path(temp), check, lambda _name, msg: progress(msg), config)
 
 
@@ -744,7 +745,12 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     stem = folder/f"作品-{number:02d}"
     from .cutting import render
     output = stem.with_suffix(".mp4")
-    render(movie, output, progress, lambda: check() or False)
+    saved = render(movie, output, progress, lambda: check() or False)
+    if saved and Path(saved) != output:
+        # フォルダーに書けなくなっている。動画と揃いの控えも同じ所に置き、続きから編集できるようにする
+        output = Path(saved)
+        stem = output.with_suffix("")
+        progress(moved_note(folder/"作品.mp4", output))
     # 中止や失敗で動画の無い json を残さないよう、動画が確定してから書く。
     movie.save(str(stem)+".movie.json")
     if edited_since(output):
@@ -846,8 +852,7 @@ def correct_motion(drawings, seconds, canvas, output, loop, check, progress, idl
                  drawings=drawings, loop=loop, idle=idle)
         require_decodable_video(tmp)
         check()
-    atomic_output(output, build, ".mp4", publish=publish_new_file)
-    return Path(output)
+    return Path(save_video(output, build))
 
 
 def generate_drawings(reference, prompt, provider, canvas, seed, folder, check, progress):
@@ -859,8 +864,13 @@ def generate_drawings(reference, prompt, provider, canvas, seed, folder, check, 
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         root = Path(tmp)
         config["folder"] = tmp
-        run_process([ai_python(), "-u", str(Path(__file__).with_name("generate_ai.py"))],
-                    root,check,lambda title,msg:progress(f"{title}  {msg}"),config)
+        def note(title, msg):
+            progress(f"{title}  {msg}")
+        if provider == "local":
+            run_drawing(root, check, note, config)
+        else:
+            # 料金のかかる依頼なので、失敗しても、自動では送り直さない
+            run_process([ai_python(gpu=False), "-u", str(Path(__file__).with_name("generate_ai.py"))], root, check, note, config)
         check()
         count = 6 if provider == "openai_full" else 4
         files = [f"key{i}.png" for i in range(count)]
@@ -891,8 +901,7 @@ def portrait_take(reference, eyes, direction, smile, seconds, output, check, pro
                  portrait=(eyes, direction, smile), acting=acting)
         require_decodable_video(tmp)
         check()
-    atomic_output(output, build, ".mp4", publish=publish)
-    return Path(output)
+    return Path(save_video(output, build, publish=publish))
 
 
 def wan_idle_take(reference,prompt,seconds,seed,size,output,check,progress):
@@ -904,5 +913,4 @@ def wan_idle_take(reference,prompt,seconds,seed,size,output,check,progress):
         generate(req,tmp,check,lambda title,detail:progress(f"{title}  {detail}"))
         require_decodable_video(tmp)
         check()
-    atomic_output(output,write,".mp4",publish=publish_new_file)
-    return Path(output)
+    return Path(save_video(output, write))

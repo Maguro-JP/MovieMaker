@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from . import bundled_ai, net_route
+from . import bundled_ai, gpu_failure, net_route
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 from .camera import boxes, plan
@@ -50,18 +50,24 @@ def _base_gone(env):
     return bool(home)
 
 
+def _environment_python(name):
+    """「AI の準備」が作った環境 name の Python。まだ無いか、使えないと分かっていれば None。"""
+    local = os.environ.get("LOCALAPPDATA")
+    if not local:
+        return None
+    env = Path(local) / "MovieMaker" / name
+    executable = env / "Scripts" / "python.exe"
+    return str(executable) if (env / "ready").is_file() and executable.is_file() and not _base_gone(env) else None
+
+
 def managed_python():
     """使える AI 用の Python と種類（"gpu"・"cpu"）。無ければ (None, None)。
 
     「AI の準備」が作った環境を先に使い、無ければ、アプリに同梱した CPU 用の一式を使う。
     """
-    local = os.environ.get("LOCALAPPDATA")
-    if local:
-        for name in AI_ENVS:
-            env = Path(local) / "MovieMaker" / name
-            executable = env / "Scripts" / "python.exe"
-            if (env / "ready").is_file() and executable.is_file() and not _base_gone(env):
-                return str(executable), name.split("-")[0]
+    for name in AI_ENVS:
+        if executable := _environment_python(name):
+            return executable, name.split("-")[0]
     bundled = bundled_ai.find()
     return (bundled, "cpu") if bundled else (None, None)
 
@@ -72,7 +78,12 @@ def missing_python_text(configured):
             "環境変数 MOVIEMAKER_AI_PYTHON を正しい場所に直すか、外してから、MovieMaker を開き直してください。")
 
 
-def ai_python():
+def ai_python(gpu=True):
+    """AI 用の Python。gpu が偽なら、GPU の要らない処理を動かす物を返す。
+
+    GPU 用の環境は、ドライバーの更新などで、準備のあとに動かなくなることがある。GPU の要らない処理は、
+    それに巻き込まれないように、PC の状態に左右されない同梱の一式を先に使う。
+    """
     configured = os.environ.get("MOVIEMAKER_AI_PYTHON")
     if configured:
         # 場所でなく、PATH から見つかる名前（python3 など）の指定も、そのまま使える
@@ -80,7 +91,8 @@ def ai_python():
             raise RuntimeError(missing_python_text(configured))
         return configured
     # 準備済みの印がある環境は、配布版でもソースからの起動でも使う（準備が成功したのに使われない、を防ぐ）
-    managed, _ = managed_python()
+    managed = None if gpu else bundled_ai.find() or _environment_python(AI_ENVS[1])
+    managed = managed or managed_python()[0]
     if managed:
         return managed
     home = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
@@ -167,9 +179,17 @@ RIFE_CHECKING = ("補間モデル（RIFE 4.22 Lite、約 19 MB）を確認して
 # 作成中の文は 1 行で出る。幅 1280 px の窓で、補間に戻す手順（文の終わり）まで読める長さにする。
 RIFE_FALLBACK_AGAIN = ("補間モデル（約 19 MB）を少し前に取得できなかったため、絵の重ね合わせでつなぎます。"
                        f"インターネットにつないで {RIFE_RETRY_SECONDS // 60} 分待つか、アプリを開き直すと、補間でつなぎます。")
-# 重ね合わせで作ったことの知らせ。短編は、これを受けた場面を、補間で作った場面と分けて保存する。
-BLEND_NOTICES = (RIFE_FALLBACK, RIFE_FALLBACK_AGAIN)
+RIFE_STOPPED = ("補間の処理が途中で止まったため、今回はコマの間を前後の絵の重ね合わせでつなぎます。"
+                "原因は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
+RIFE_STOPPED_AGAIN = ("補間の処理が少し前に止まったため、絵の重ね合わせでつなぎます。"
+                      f"{RIFE_RETRY_SECONDS // 60} 分待つか、アプリを開き直すと、もう一度補間を試します。")
+# 重ね合わせで作ったことの知らせ。短編は、これを受けた場面を、補間で作った場面と分けて保存し、あとで作り直す。
+BLEND_NOTICES = (RIFE_FALLBACK, RIFE_FALLBACK_AGAIN, RIFE_STOPPED, RIFE_STOPPED_AGAIN)
+# 動画モデルの物は、作り直すと何時間もかかるので、作り直しの対象（BLEND_NOTICES）に入れない。
+RIFE_STOPPED_KEPT = "補間の処理が途中で止まったため、できているコマの間を、前後の絵の重ね合わせでつないで仕上げます。"
+LIGHTING_SKIPPED = "色のちらつきの補正が途中で止まったため、補正をせずに仕上げます。"
 _rife_failed_at = None
+_rife_stopped = False  # 取得できなかったのではなく、処理が止まったのか（_rife_failed_at の知らせの文を分ける）
 
 
 def _now():
@@ -182,19 +202,27 @@ def rife_recently_missing():
 
 
 def forget_rife_failure():
-    """補間モデルを取得できなかった記憶を消す（次の生成で確認し直す）。"""
-    global _rife_failed_at
-    _rife_failed_at = None
+    """補間を使えなかった記憶を消す（次の生成で確認し直す）。"""
+    global _rife_failed_at, _rife_stopped
+    _rife_failed_at, _rife_stopped = None, False
+
+
+def _rife_broke(exc):
+    """補間が、取得の失敗ではない理由で止まったことを覚える。続けて作る場面で、同じ失敗を待たせない。"""
+    global _rife_failed_at, _rife_stopped
+    _rife_failed_at, _rife_stopped = _now(), True
+    from . import debuglog
+    debuglog.write("補間を使わずに仕上げます", f"{type(exc).__name__}: {exc}")
 
 
 def rife_ready(folder, check, stage, optional):
     """補間モデルを使えるかを確かめる。使えるなら True、補間なしで続けるなら False。
 
-    optional が偽の方式は、取得できないと例外で止まる（worker が分かる文を出す）。
+    optional が偽の方式は、取得できないと例外で止まる（worker が分かる文を出す）。真の方式は、理由を問わず続ける。
     """
-    global _rife_failed_at
+    global _rife_failed_at, _rife_stopped
     if optional and rife_recently_missing():
-        stage("補間", RIFE_FALLBACK_AGAIN)
+        stage("補間", RIFE_STOPPED_AGAIN if _rife_stopped else RIFE_FALLBACK_AGAIN)
         return False
     missing = False
     def notify(title, detail):
@@ -206,9 +234,15 @@ def rife_ready(folder, check, stage, optional):
             stage(title, detail)
     if optional:
         stage("補間", RIFE_CHECKING)
-    run_process([ai_python(), "-u", str(Path(__file__).with_name("generate_ai.py"))], Path(folder), check, notify,
-                dict(engine="rife_check", folder=str(folder), optional=optional))
-    _rife_failed_at = _now() if missing else None
+    try:
+        run_on_cpu(Path(folder), check, notify, dict(engine="rife_check", folder=str(folder), optional=optional))
+    except (OSError, RuntimeError, ValueError) as exc:
+        if not optional or _stopping(exc, check):
+            raise
+        _rife_broke(exc)
+        stage("補間", RIFE_STOPPED)
+        return False
+    _rife_failed_at, _rife_stopped = _now() if missing else None, False
     if missing:
         stage("補間", RIFE_FALLBACK)
     return not missing
@@ -236,6 +270,79 @@ def without_python_settings(python, env):
     return kept if own else {**kept, "PYTHONNOUSERSITE": "1"}
 
 
+class GpuFailed(RuntimeError):
+    """GPU を使う Python での作画が失敗した。同じ依頼を CPU で動かし直せる。"""
+
+
+GPU_RETRY = "GPU で作画できなかったため、CPU で作り直しています。1 枚ずつ描くので、少し時間がかかります。"
+GPU_KNOWN = ("この PC の GPU では作画できなかったため、CPU で作画します。GPU のドライバーを更新するか、"
+             "「AI の準備」をやり直すと、もう一度 GPU で試します。")
+GPU_SILENCE = 300.  # 秒。モデルの読み込みを始めてから、これより長く何も起きなければ、GPU の応答が無いと見なす
+
+
+def _stopping(exc, check):
+    """失敗 exc が、利用者の中止によるものか。中止を check が例外で伝えるときは、その例外が出る。"""
+    check()
+    return isinstance(exc, InterruptedError)
+
+
+def _uses_gpu(python):
+    """その Python が GPU 版の PyTorch を持つか。分からないときは、持つと見なす。"""
+    from .getting_started import torch_build
+    return torch_build(python) != "cpu"
+
+
+def _worker():
+    return str(Path(__file__).with_name("generate_ai.py"))
+
+
+def run_on_cpu(folder, check, stage, config):
+    """GPU の要らない処理を動かす。同梱の一式が壊れていると分かったら、「AI の準備」が作った環境で動かし直す。"""
+    config = dict(config, cpu=True)
+    python = ai_python(gpu=False)
+    try:
+        run_process([python, "-u", _worker()], folder, check, stage, config)
+    except RuntimeError:
+        check()
+        try:
+            other = ai_python(gpu=False)
+        except RuntimeError:
+            other = python
+        if other == python:
+            raise
+        run_process([other, "-u", _worker()], folder, check, stage, config)
+
+
+def run_drawing(folder, check, stage, config):
+    """SD-Turbo の作画を動かす。GPU の側で失敗したら、理由を問わず、同じ依頼を CPU で 1 回だけ動かし直す。
+
+    メモリー不足、黒い絵、ドライバーの異常終了、応答なし、部品の壊れのどれも、GPU を使わなければ避けられる。
+    """
+    folder = Path(folder)
+    python = ai_python()
+    if not _uses_gpu(python):
+        run_on_cpu(folder, check, stage, config)
+        return
+    if gpu_failure.known(python):
+        stage("AI", GPU_KNOWN)
+        run_on_cpu(folder, check, stage, config)
+        return
+    try:
+        run_process([python, "-u", _worker()], folder, check, stage, dict(config, trial=True))
+        return
+    except GpuFailed:
+        check()
+    stage("AI", GPU_RETRY)
+    for left in folder.glob("*.png"):
+        try:
+            left.unlink()
+        except OSError:
+            pass  # 画面が読んでいる途中の絵。同じ名前で描き直す
+    run_on_cpu(folder, check, stage, config)
+    # CPU でも失敗したのなら、GPU のせいとは限らない。できたときだけ覚える
+    gpu_failure.remember(python)
+
+
 def run_process(args, folder, check, stage, config=None):
     """子のプロセスを動かし、進み具合を stage に渡す。config があるのは、AI 用の Python に渡すとき。"""
     env = without_python_settings(args[0], without_bundle_paths(os.environ.copy()))
@@ -243,6 +350,8 @@ def run_process(args, folder, check, stage, config=None):
     # エラー文とログの日本語が化ける。子の入出力を UTF-8 にそろえる。
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
+    if config and config.get("cpu"):
+        env["CUDA_VISIBLE_DEVICES"] = "-1"
     if config:
         env.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_XET="1",
                    TOKENIZERS_PARALLELISM="false", HF_HUB_DISABLE_PROGRESS_BARS="1")
@@ -282,6 +391,8 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
     """
     log = folder / "progress.txt"
     error = folder / "error.txt"
+    trial = bool(config and config.get("trial"))  # GPU での作画。失敗したら、原因を調べる前に CPU で動かし直す
+    loading, silent, looked = False, 0., time.monotonic()
     message, broken, unreachable = "", False, set()  # unreachable は、つなぎ方を替えても届かなかった配布元。作成に要るモデルの物は空の名前
     with log.open("wb") as out, error.open("wb") as err, log.open("rb") as lines:
         try:
@@ -293,6 +404,8 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                 raise
             from . import debuglog
             debuglog.write("AI 用の Python を起動できませんでした", f"{args[0]}: {exc}")
+            if trial:
+                raise GpuFailed(NO_START) from exc
             if bundled_ai.is_bundled(args[0]):
                 bundled_ai.examine(args[0], None, 1, check)
             raise RuntimeError((bundled_ai.BROKEN if bundled_ai.is_bundled(args[0]) and not bundled_ai.find() else NO_START)
@@ -305,7 +418,11 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                 while True:
                     check()
                     done = proc.poll() is not None
+                    now = time.monotonic()
+                    silent += min(1., now - looked)  # PC が眠っていた間は数えない
+                    looked = now
                     for line in lines:
+                        silent = 0.
                         try:
                             title, detail = json.loads(line)
                         except (ValueError, TypeError):
@@ -320,9 +437,15 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                         elif title == "エラー":
                             message = detail
                         else:
+                            # 手元に無いモデルの取得は、何も伝えずに長くかかるので、応答なしと見分けられない
+                            loading = loading or title in ("SD-Turbo", "AI作画", "原画生成") and "MOVIEMAKER_TURBO" in env
                             stage(title, detail)
                     if done:
                         break
+                    if trial and loading and silent > GPU_SILENCE:
+                        from . import debuglog
+                        debuglog.write("GPU での作画から応答がありません", f"{silent:.0f} 秒")
+                        raise GpuFailed("GPU での作画から応答がありません。")
                     time.sleep(.15)
             finally:
                 if proc.poll() is None:
@@ -342,6 +465,8 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
         from . import debuglog
         debuglog.write(f"AI 処理の失敗（終了コード {proc.returncode}）",
                        "コマンド: " + " ".join(map(str, args)) + "\n" + (message and "案内: " + message + "\n") + full[-20000:])
+        if trial and "" not in unreachable and not cause and NO_SPACE not in full and not _full(folder):
+            raise GpuFailed(message or crash_message(proc.returncode, full))
         if config and bundled_ai.examine(args[0], full, proc.returncode, check):
             raise RuntimeError(bundled_ai.BROKEN + _LOG_HINT)
         if config and (broken or not message and proc.returncode & 0xFFFFFFFF in _CRASHED):
@@ -355,7 +480,8 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
         if not message and _full(folder):
             from .save_location import full_folder_message
             message = full_folder_message(folder)
-        raise RuntimeError(message or crash_message(proc.returncode, full))
+        gpu = bool(config) and not config.get("cpu") and _uses_gpu(args[0])
+        raise RuntimeError(message or crash_message(proc.returncode, full, gpu))
     if ways and "" not in unreachable:
         ways.keep()
     return False
@@ -384,9 +510,14 @@ def _full(folder):
         return False
 
 
-def crash_message(returncode, stderr):
-    """子が案内を出さずに落ちたとき、英語のトレースバックの代わりに日本語で状況と次の一手を返す。"""
+def crash_message(returncode, stderr, gpu=True):
+    """子が案内を出さずに落ちたとき、英語のトレースバックの代わりに日本語で状況と次の一手を返す。
+
+    gpu は、その子が GPU を使ったかもしれないか。使っていない人に、GPU のドライバーの更新を勧めない。
+    """
     code = returncode & 0xFFFFFFFF if isinstance(returncode, int) else returncode
+    if (code in (0xC0000005, 0xC0000409) or returncode in (-11, -6)) and not gpu:
+        return ("処理が異常終了しました。PC を再起動してから、もう一度試してください。" + _LOG_HINT)
     if code in (0xC0000005, 0xC0000409) or returncode in (-11, -6):
         return ("AI の処理が異常終了しました。GPU のドライバーを最新にしてから、もう一度試してください。" + _LOG_HINT)
     if code in (0xC0000017, 0xC000012D) or returncode == -9 or "MemoryError" in stderr or "out of memory" in stderr.lower():
@@ -407,6 +538,21 @@ def crash_message(returncode, stderr):
     return "AI の処理が途中で止まりました。" + _LOG_HINT
 
 
+def _bring_back(paths, folder, size, check, stage):
+    """補間に渡した絵を、出力の寸法にして folder に戻す。作りかけの補間の絵は、空きを作るためにも先に消す。"""
+    for left in folder.glob("*.png"):
+        left.unlink()
+    width, height, _ = read_png(paths[0])
+    if (width, height) == tuple(size):
+        for path in map(Path, paths):
+            path.rename(folder / path.name)
+        return
+    w, h = size
+    run_process([find_ffmpeg(), "-nostdin", "-v", "error", "-y", "-i", str(Path(paths[0]).with_name("%04d.png")),
+                 "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}", "-pix_fmt", "rgb24",
+                 "-start_number", "0", str(folder / "%04d.png")], folder, check, stage)
+
+
 def generate(req, destination, check, stage, preview=None, *, context=None, drawings=None, loop=False, portrait=None, acting=None, idle=None):
     if req.source:
         raise ValueError("AI 動画は元絵なしで生成します。")
@@ -418,9 +564,11 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
     count = req.seconds*req.fps if drawings or portrait else frame_count(req.engine, req.seconds, req.density)
     if context:
         count = req.seconds * 16
-    from .save_location import saving
+    from .save_location import ready_work_folder, saving
+    ready_work_folder(destination)
     # 空きが無いと、作業用のフォルダーを作る所でも止まる。英語の文のままでは、何をすればよいかが分からない
-    with saving(working=tempfile.gettempdir()), tempfile.TemporaryDirectory(prefix="moviemaker-ai-") as tmp:
+    with saving(working=tempfile.gettempdir()), tempfile.TemporaryDirectory(
+            prefix="moviemaker-ai-", ignore_cleanup_errors=True) as tmp:
         folder = Path(tmp)
         config = dict(folder=tmp, prompt=req.prompt, size=req.size, engine=req.engine,
                       count=count, motion=req.motion, seed=req.seed, draft=req.density == 1)
@@ -442,7 +590,6 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             config["anchor"] = getattr(req,"anchor",False)
             config["reference"] = str(Path(req.reference).resolve())
         stage("AI", "生成環境を起動しています。初回はモデルを取得します。")
-        worker = Path(__file__).with_name("generate_ai.py")
         blend = False
         def notify(title, detail):
             if title == "preview":
@@ -468,10 +615,13 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         if req.engine == "vace_cpu":
             for phase in ("encode", "render"):
                 check()
-                run_process([ai_python(), "-u", str(worker)], folder, check, notify,
-                            dict(config, phase=phase))
+                run_on_cpu(folder, check, notify, dict(config, phase=phase))
+        elif req.engine == "turbo":
+            run_drawing(folder, check, notify, config)
+        elif portrait or drawings:
+            run_on_cpu(folder, check, notify, config)
         else:
-            run_process([ai_python(), "-u", str(worker)], folder, check, notify, config)
+            run_process([ai_python(), "-u", _worker()], folder, check, notify, config)
         check()
         if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
             raise RuntimeError("生成した画像が不足しています。")
@@ -491,14 +641,29 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 # 作画の寸法は、描き足しか超解像を使えたかで変わる。描かれた絵から読む。
                 width, height, _ = read_png(paths[0])
                 sizes = dict(size=(width, height), output=req.size, boxes=list(boxes(camera, (width, height), target)))
-            run_process([ai_python(), "-u", str(worker)], folder, check, notify,
-                        dict(engine="rife",folder=tmp,drawings=paths,count=target,video=True,**sizes))
-            if not all((folder/f"{i:04d}.png").is_file() for i in range(target)):
-                raise RuntimeError("補間した動画のフレームが不足しています。")
-            count, input_rate = target, str(req.fps)
+            try:
+                run_on_cpu(folder, check, notify,
+                           dict(engine="rife",folder=tmp,drawings=paths,count=target,video=True,**sizes))
+                if not all((folder/f"{i:04d}.png").is_file() for i in range(target)):
+                    raise RuntimeError("補間した動画のフレームが不足しています。")
+                count, input_rate = target, str(req.fps)
+            except (OSError, RuntimeError, ValueError) as exc:
+                if _stopping(exc, check):
+                    raise
+                # 描き終えた絵を捨てない。重ね合わせなら、絵があれば必ず仕上げられる
+                _rife_broke(exc)
+                stage("補間", RIFE_STOPPED if req.engine == "turbo" else RIFE_STOPPED_KEPT)
+                _bring_back(paths, folder, req.size, check, stage)
+                blend = True
         if getattr(req,"stabilize",False):
-            run_process([ai_python(), "-u", str(worker)],folder,check,notify,
-                        dict(engine="lighting",folder=tmp,count=count))
+            try:
+                run_on_cpu(folder, check, notify, dict(engine="lighting",folder=tmp,count=count))
+            except (OSError, RuntimeError, ValueError) as exc:
+                if _stopping(exc, check):
+                    raise
+                from . import debuglog
+                debuglog.write("色のちらつきを補正せずに仕上げます", f"{type(exc).__name__}: {exc}")
+                stage("色のちらつき補正", LIGHTING_SKIPPED)
         w, h, rgb = read_png(str(folder / "0000.png"))
         if (w, h) != req.size:
             raise RuntimeError("AI の出力サイズが一致しません。")

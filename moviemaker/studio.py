@@ -20,7 +20,7 @@ from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all,
 from .getting_started import call_attention
 from .gpu_setup import awake_while
 from .playback import Playback, SeekBar, takes_space
-from .save_location import (existing_folder, picking_folder, project_name, remember_picked, remember_video,
+from .save_location import (existing_folder, moved_note, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4)
 
 
@@ -130,12 +130,14 @@ class Encode(QThread):
     def __init__(self, movie, path, preview, parent):
         super().__init__(parent)
         self.movie, self.path, self.preview = movie, path, preview
-        self.error = ""
+        self.error = self.moved = ""
 
     @awake_while
     def run(self):
         try:
-            render(self.movie, self.path, self.stage.emit, self.isInterruptionRequested, self.preview)
+            saved = render(self.movie, self.path, self.stage.emit, self.isInterruptionRequested, self.preview)
+            if saved:
+                self.moved, self.path = moved_note(self.path, saved), saved
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 
@@ -1368,7 +1370,7 @@ class Studio(QDialog):
                 editor.keep_exported(job.path)
             self.play_result.show()
             self.open_result.show()
-            self.status.setText("書き出しました  " + job.path + (
+            self.status.setText((getattr(job, "moved", "") or "書き出しました  " + job.path) + (
                 "\n閉じると、続きから編集するためのファイルも、同じフォルダーに残ります。" if self.kept_beside_video() else ""))
         if hasattr(self,"chat_panel"):
             self.chat_panel.session.post(self.status.text())

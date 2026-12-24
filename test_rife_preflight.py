@@ -79,9 +79,9 @@ class RifePreflightTest(unittest.TestCase):
             if config.get("engine") == "rife_check":
                 raise RuntimeError("RIFE 4.22 Lite のモデルが一致しません。")
         with patch("moviemaker.ai_movie.run_process", side_effect=fake):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(RuntimeError, "画像が不足"):  # 補間の失敗では止まらず、作画まで進む（偽物なのでコマが無い）
                 generate(req, self.out, lambda: None, lambda *_: None)
-        self.assertEqual(self._engines(calls), ["rife_check"])
+        self.assertEqual(self._engines(calls), ["rife_check", "turbo"])
 
     def test_turbo_video_has_no_crossfaded_frames(self):
         """暗い絵と明るい絵を交互に置き、動画に「混ぜた明るさ」のコマが出ないことを見る（B-021）。"""

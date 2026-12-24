@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video, source_color
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
-from .save_location import NO_SPACE, full_folder_message, missing_folder, saving
+from .save_location import NO_SPACE, full_folder_message, missing_folder, ready_work_folder, save_video, saving, usable_path
 
 EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
            "セピア": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
@@ -389,6 +389,8 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
         raise ValueError("動作、秒数、動画モデルを確認してください。")
     if lost := missing_folder(path):
         raise ValueError(lost)
+    ready_work_folder(path)
+    path = usable_path(path)
     def check():
         if cancelled():
             raise InterruptedError("生成を中止しました。")
@@ -425,7 +427,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             generate(req,dest,check,lambda a,b:progress(f"{a}  {b}"),context=context)
             require_decodable_video(dest)
             check()
-        atomic_output(path,write,".mp4",publish=publish_new_file)
+        path = save_video(path,write,publish=publish_new_file)
     return replace(probe(path),origin="つなぎ" if bridge else "続き",direction=prompt)
 
 
@@ -726,6 +728,9 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
         raise ValueError("素材を追加してください。")
     if lost := missing_folder(destination):  # 全部のクリップを処理したあとで断らない
         raise ValueError(lost)
+    if not preview:
+        destination = usable_path(destination)
+    ready_work_folder(destination)
     w, h = dimensions(movie.size)
     if preview:
         scale = 640 / max(w, h)
@@ -817,4 +822,4 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                 raise InterruptedError("書き出しを中止しました。")
         # プレビューの保存先は作業用のフォルダーなので、「別の場所を選ぶ」とは案内しない
         with saving() if preview else saving(destination):
-            atomic_output(destination, write, ".mp4", publish=publish_new_file)
+            return save_video(destination, write, publish=publish_new_file, again=True)

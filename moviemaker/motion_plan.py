@@ -82,7 +82,9 @@ class MotionPlan:
                     settings["breeze"] = self.breeze
                 result = portrait_take(source,self.eyes,self.direction,self.smile,self.seconds,output,
                                        check,progress,hd=self.hd,acting=settings,**({"publish":publish} if publish else {}))
-                finished = True
+                finished = not isinstance(result,Path) or result == output
+                if not finished:  # 頼まれた所に書けず、別の場所に保存された。設定も動画の隣に移す
+                    self.save(Path(result).with_suffix(".motion.json"))
                 return result
         finally:
             # 停止も例外で届く。動画が無いまま残さないよう、今回作った設定だけを消す。
