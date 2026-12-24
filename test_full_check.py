@@ -2,6 +2,7 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,9 +10,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QSettings, Signal
+from PySide6.QtCore import SIGNAL, QSettings, QThread, Signal
 from PySide6.QtMultimedia import QMediaPlayer
-from moviemaker import first_setup, full_check, getting_started
+from moviemaker import ai_movie, bundled_ai, first_setup, full_check, getting_started, model_download_view
 from moviemaker.desktop import Editor, create_application
 from moviemaker.studio import Studio
 from moviemaker.pipeline import find_ffmpeg
@@ -98,6 +99,90 @@ class FullCheckTests(unittest.TestCase):
         self.assertEqual([step["name"] for step in record["steps"]],
                          ["指示を書いて作成を押す", "AI の準備", "動画の作成", "動画編集と書き出し"])
 
+    def run_bundled(self, launches=("bundled",), setup=False, told=(), source="testsrc2=size=320x180:rate=24"):
+        """同梱の AI 用の Python だけで作る検査を通す。モデルの取得と Python の起動は、始めようとした事だけを残す。"""
+        place = self.root / "ai-python"
+        programs = {"bundled": str(bundled_ai.python_in(place)), "other": str(self.root / "他の Python" / "python.exe")}
+        fetched = []
+
+        class Transfer(QThread):
+            progress, note, aside, result = Signal(str, object, object), Signal(str, str), Signal(str), Signal(int, str)
+
+            def __init__(self, _hub, _agreed, parent, profile, **_options):
+                super().__init__(parent)
+                self.profile = profile
+
+            def run(self):
+                fetched.append(self.profile.title)
+                self.result.emit(self.profile.file_count, "")
+
+        class Job(full_check_job()):
+            def run(self):
+                while told and self.receivers(SIGNAL("stage(QString,QString)")) < 2:  # 本物は、描き終えてから知らせる
+                    self.msleep(5)
+                for text in told:
+                    self.stage.emit("補間", text)
+                for name in launches:
+                    with self_test.assertRaises(OSError):
+                        subprocess.Popen([programs[name], "-u", "generate_ai.py"])
+                movie(self.request.destination, source, self.request.seconds * self.request.fps)
+                self.outcome.emit(self.request.destination, "", False)
+
+        self_test, FakeSetup.outcome, FakeSetup.ready = self, "ok", []
+        with (patch.object(getting_started, "needs_setup", lambda: setup), patch.object(first_setup, "make_setup", FakeSetup),
+              patch.object(getting_started, "ai_state", lambda: ("" if setup else "cpu", "")),
+              patch.object(getting_started, "bundle_in_use", lambda: not setup),
+              patch.object(bundled_ai, "folder", lambda: place), patch.object(model_download_view, "Transfer", Transfer),
+              patch.object(first_setup, "model_ready", lambda _engine: len(fetched) > 0),
+              patch.object(first_setup, "translator_ready", lambda *_args: len(fetched) > 1),
+              patch("moviemaker.desktop.InstructionJob", Job)):
+            code = full_check.FullCheck(self.app, self.window, self.root / "out", setup_limit=10, movie_limit=30,
+                                        bundled_python=True).run()
+            box = self.window._setup_offer
+            if box.isVisible():  # 済んで閉じた窓をもう一度閉じると、続きの作成がまた始まる
+                box.reject()
+        return code, json.loads((self.root / "out" / "result.json").read_text(encoding="utf-8")), fetched
+
+    def test_the_bundled_python_alone_makes_the_movie_after_the_app_fetches_the_models(self):
+        code, record, fetched = self.run_bundled()
+        self.assertEqual((code, record["error"]), (0, ""))
+        self.assertEqual(len(fetched), 2)
+        self.assertEqual([step["name"] for step in record["steps"]],
+                         ["指示を書いて作成を押す", "モデルの取得", "動画の作成", "動画編集と書き出し"])
+        self.assertEqual(record["steps"][2]["ai_python_launches"], 1)
+        self.assertEqual(record["steps"][2]["length"], full_check.SECONDS)
+
+    def test_a_setup_asked_beside_the_bundled_python_does_not_pass(self):
+        """同梱の物が使えないと、アプリは「AI の準備」に戻る。それで動画ができても、同梱の物は確かめられていない。"""
+        code, record, _ = self.run_bundled(setup=True)
+        self.assertEqual(code, 1)
+        self.assertIn("「AI の準備」を求めました", record["error"])
+        self.assertEqual(FakeSetup.ready, [])
+
+    def test_another_python_on_the_pc_does_not_pass(self):
+        code, record, _ = self.run_bundled(launches=("bundled", "other"))
+        self.assertEqual(code, 1)
+        self.assertIn("同梱の物でない Python", record["error"])
+        self.assertIn("他の Python", record["error"])
+
+    def test_a_movie_without_the_bundled_python_does_not_pass(self):
+        code, record, _ = self.run_bundled(launches=())
+        self.assertEqual(code, 1)
+        self.assertIn("同梱の AI 用の Python が動いていません", record["error"])
+
+    def test_a_movie_finished_with_a_substitute_does_not_pass(self):
+        code, record, _ = self.run_bundled(told=("1 / 2", ai_movie.RIFE_STOPPED))
+        self.assertEqual(code, 1)
+        self.assertIn(ai_movie.RIFE_STOPPED, record["error"])
+
+    def test_the_started_program_is_read_from_both_forms(self):
+        """Windows では、起動する物が、引数を 1 つにつないだ文で届く。"""
+        for line, name in ((r'"C:\Program Files\MovieMaker\ai-python\python.exe" -u "a b.py"', r"C:\Program Files\MovieMaker\ai-python\python.exe"),
+                           (r"C:\Python312\python.exe -c x", r"C:\Python312\python.exe"), (["/a b/python3.12", "-u"], "/a b/python3.12")):
+            self.assertEqual(full_check.started(None, line), name)
+            self.assertTrue(full_check.PYTHON.search(name))
+        self.assertFalse(full_check.PYTHON.search(r"C:\a\python\ffmpeg.exe"))
+
     def test_a_movie_that_ends_while_the_setup_window_closes_is_not_missed(self):
         agree = full_check.FullCheck.agree
 
@@ -175,6 +260,25 @@ class FullCheckTests(unittest.TestCase):
                 with self.assertRaisesRegex(full_check.CheckFailed, reason):
                     full_check.look(self.root / "a.mp4", 48)
 
+    def test_a_black_or_frozen_part_and_a_wrong_length_do_not_pass(self):
+        """最初の絵が正しく、どこかで動いていても、途中で黒くなるか固まる動画は通さない。"""
+        for change, reason in (("drawbox=color=black:t=fill:enable='between(n,20,22)'", "21 枚目の絵がほぼ 1 色"),
+                               ("loop=loop=30:size=1:start=10", "続けて動いていません")):
+            with self.subTest(change):
+                movie(self.root / "a.mp4", "testsrc2=size=320x180:rate=24," + change)
+                with self.assertRaisesRegex(full_check.CheckFailed, reason):
+                    full_check.look(self.root / "a.mp4", 48, seconds=2)
+        movie(self.root / "a.mp4", "testsrc2=size=320x180:rate=12")
+        with self.assertRaisesRegex(full_check.CheckFailed, "長さが違います: 4.00 秒（正しくは 2 秒）"):
+            full_check.look(self.root / "a.mp4", 48, seconds=2)
+        movie(self.root / "a.mp4", "testsrc2=size=320x180:rate=24")
+        self.assertEqual(full_check.look(self.root / "a.mp4", 48, seconds=2)["length"], 2)
+
+    def test_what_was_seen_does_not_hide_the_time_it_took(self):
+        """結果の seconds は、段にかかった時間。できた動画の長さで上書きすると、遅くなっても気付けない。"""
+        movie(self.root / "a.mp4", "testsrc2=size=320x180:rate=24")
+        self.assertNotIn("seconds", full_check.look(self.root / "a.mp4", 48, seconds=2))
+
     def test_missing_frames_and_a_broken_file_do_not_pass(self):
         movie(self.root / "a.mp4", "testsrc2=size=320x180:rate=24", 40)
         with self.assertRaisesRegex(full_check.CheckFailed, "40 枚（正しくは 48 枚）"):
@@ -182,6 +286,36 @@ class FullCheckTests(unittest.TestCase):
         (self.root / "b.mp4").write_bytes(b"x")
         with self.assertRaisesRegex(full_check.CheckFailed, "読めません"):
             full_check.look(self.root / "b.mp4", 48)
+
+
+class WorkflowTests(unittest.TestCase):
+    """検査を足しても、いつも走らせない。Windows の分数は 2 倍で数えられる。"""
+    ROOT = Path(__file__).resolve().parent
+
+    def test_the_movie_by_the_bundled_python_runs_only_before_a_release(self):
+        text = (self.ROOT / ".github/workflows/ai-bundle-check.yml").read_text(encoding="utf-8")
+        self.assertIn("      - 'VERSION'\n", text)
+        decide, make = (next(part for part in text.split("\n      - ") if words in part)
+                        for words in ("id: movie", "tools/full_check.ps1"))
+        self.assertIn('-eq "workflow_dispatch"', decide)
+        self.assertIn("git diff --name-only HEAD^1 HEAD -- VERSION", decide)
+        self.assertIn("if: steps.movie.outputs.needed == 'true'", make)
+        self.assertIn("-Installed -BundledPython", make)
+        self.assertRegex(make, r"timeout-minutes: \d+")
+        self.assertRegex(text, r"(?s)path: full-check\n.*retention-days: 3\n")
+        self.assertLess(text.index("smoke_installer.ps1 -ExistingInstaller"), text.index("-BundledPython"))
+
+    def test_the_check_finds_the_app_wherever_the_installer_put_it(self):
+        text = (self.ROOT / "tools/full_check.ps1").read_text(encoding="utf-8")
+        self.assertNotIn("ProgramFiles", text)
+        self.assertRegex(text, r'"HKCU:", "HKLM:"')
+        installer = (self.ROOT / "installer/moviemaker.iss").read_text(encoding="utf-8-sig")
+        pattern = re.search(r"-Pattern '([^']+)'", text).group(1)
+        self.assertRegex(re.search(pattern, installer, re.M).group(1), r"^\{[0-9A-F-]{36}\}$")
+
+    def test_the_app_takes_the_same_word_as_the_check(self):
+        self.assertIn("'--bundled-python'", (self.ROOT / "tools/full_check.ps1").read_text(encoding="utf-8"))
+        self.assertIn('"--bundled-python" in sys.argv', (self.ROOT / "moviemaker/desktop.py").read_text(encoding="utf-8"))
 
 
 def full_check_job():
