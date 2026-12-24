@@ -136,6 +136,12 @@ class Case(unittest.TestCase):
         self.addCleanup(editor.deleteLater)
         return editor
 
+    def choose_wan(self, editor):
+        """GPU の要る動画モデルを、利用者が自分で選んだ画面にする。選ばない人には、GPU があっても AI 作画を出す。"""
+        editor._settings.setValue("video/nativeSelected", "wan")
+        editor._pick_default_model()
+        return editor
+
     def send(self, editor, text=TEXT):
         editor.chat.input.setPlainText(text)
         editor.chat.send()
@@ -164,10 +170,35 @@ class Case(unittest.TestCase):
 class OneAnswerTest(Case):
     """文を送ってから作成が始まるまで、押すのは 1 回だけ。"""
 
+    def test_gpu_pc_starts_with_the_way_that_needs_no_gpu(self):
+        """GPU があっても、最初の動画は AI 作画で作る。GPU 用の部品と動画モデルは、選んだ人にだけ入れる。"""
+        self.pc(gpu=True)
+        self.small()
+        dialog = self.send(self.editor())
+        self.assertEqual((dialog.plan.kind, dialog.plan.engine), ("cpu", "turbo"))
+        self.assertEqual(dialog.plan.items[0].size, gpu_setup.torch_bytes("cpu")[0])
+        self.assertNotIn("Wan", self.words(dialog))
+        dialog.start_button.click()
+        self.until(lambda: self.job.called)
+        request = self.job.call_args.args[0]
+        self.assertEqual((request.engine, request.prompt, request.size), ("turbo", TEXT, (1280, 720)))
+        self.assertEqual({name for name, _ in self.fetched}, {"turbo", "translator"})
+        self.assertFalse([call for call in self.runner.calls if "nvidia-smi" in call or gpu_setup.ENV_NAME in call])
+        self.assertEqual(ai_movie.managed_python()[1], "cpu")
+        self.assertEqual(getting_started.video_model_blocked(), "")  # あとから動画モデルを選べば、GPU 用の準備を案内する
+        plan = first_setup.Plan("wan")
+        self.assertEqual((plan.setup, plan.kind), (True, "gpu"))
+        self.assertEqual(plan.items[0].size, gpu_setup.torch_bytes("gpu")[0])
+
+    def test_gpu_that_is_ready_is_used_from_the_start(self):
+        self.pc(gpu=True)
+        self.pin(patch.object(getting_started, "ai_state", return_value=("gpu", "")))
+        self.assertEqual((first_setup.Plan(None).kind, first_setup.Plan(None).engine), ("gpu", "wan"))
+
     def test_gpu_pc_goes_from_the_text_to_the_movie_with_one_click(self):
         self.pc(gpu=True)
         self.small()
-        editor = self.editor()
+        editor = self.choose_wan(self.editor())
         dialog = self.send(editor)
         self.assertIsInstance(dialog, first_setup.FirstSetup)
         self.assertEqual(self.buttons(dialog), ["あとで", "まとめて準備して作る"])
@@ -198,7 +229,7 @@ class OneAnswerTest(Case):
     def test_gpu_that_cannot_be_used_switches_to_the_cpu_way_and_goes_on(self):
         self.pc(gpu=True, cuda=False)
         self.small()
-        editor = self.editor()
+        editor = self.choose_wan(self.editor())
         dialog = self.send(editor)
         self.assertIn("SD-Turbo", self.words(dialog))  # 代わりに取る物も、同意の前に見せてある
         dialog.start_button.click()
@@ -228,27 +259,29 @@ class OneAnswerTest(Case):
                 self.pc(gpu=True)
                 self.pin(patch.object(video_preflight, "gpu_blocked", return_value=cause))
                 self.small()
-                editor = self.editor()
+                editor = self.choose_wan(self.editor())
                 self.send(editor).start_button.click()
                 self.until(lambda: self.job.called)
                 told = [e["content"] for e in editor.conversation.entries if words in e["content"]]
                 self.assertEqual(len(told), 1)
                 self.assertIn("使えなかったため、「文章から動画 / AI 作画」", told[0])
 
-    def test_promised_way_that_changed_is_told_to_those_who_chose_nothing(self):
-        for cuda, words in ((False, "使えなかったため、「文章から動画 / AI 作画」"), (True, "使えるので、「文章から動画 / Wan 2.1」")):
-            with self.subTest(cuda=cuda):
+    def test_way_that_changed_is_told_and_the_way_that_stayed_is_not(self):
+        """選んだ作り方を替えたら、理由と一緒に伝える。何も選んでいない人の作り方は、見せたとおりに変わらない。"""
+        for chosen, words in ((False, "AI 作画"), (True, "Wan 2.1")):
+            with self.subTest(chosen=chosen):
                 self.job.reset_mock()
-                os.environ.update(LLM_HOME=str(self.root / f"{cuda}" / "models"), LOCALAPPDATA=str(self.root / f"{cuda}"))
-                self.pc(gpu=True, cuda=cuda)
+                os.environ.update(LLM_HOME=str(self.root / f"{chosen}" / "models"), LOCALAPPDATA=str(self.root / f"{chosen}"))
+                self.pc(gpu=True, cuda=False)
                 self.small()
-                editor = self.editor()
+                editor = self.choose_wan(self.editor()) if chosen else self.editor()
                 dialog = self.send(editor)
-                self.assertIn("Wan 2.1", dialog.lead.text())
+                self.assertIn(words, dialog.lead.text())
                 dialog.start_button.click()
                 self.until(lambda: self.job.called)
-                told = [e["content"] for e in editor.conversation.entries if words in e["content"]]
-                self.assertEqual(len(told), 1)
+                told = [e["content"] for e in editor.conversation.entries
+                        if "使えなかったため、「文章から動画 / AI 作画」" in e["content"]]
+                self.assertEqual(len(told), 1 if chosen else 0)
 
     def test_chosen_model_and_long_text_keep_their_way_on_a_gpu_pc(self):
         self.pc(gpu=True)
@@ -273,11 +306,12 @@ class OneAnswerTest(Case):
 
     def test_first_screen_goes_from_one_sentence_to_the_playback_with_one_click(self):
         """1 文を書いて「動画を作る」、窓で 1 回同意すると、できた動画が再生されるまで、ほかに何も聞かない。"""
-        for gpu, engine in ((True, "wan"), (False, "turbo")):
-            with self.subTest(engine):
+        engine = "turbo"
+        for gpu in (True, False):
+            with self.subTest(gpu=gpu):
                 self.fetched.clear()
                 self.job.reset_mock()
-                os.environ.update(LLM_HOME=str(self.root / engine / "models"), LOCALAPPDATA=str(self.root / engine / "local"))
+                os.environ.update(LLM_HOME=str(self.root / str(gpu) / "models"), LOCALAPPDATA=str(self.root / str(gpu) / "local"))
                 self.pc(gpu=gpu)
                 self.small()
                 editor = self.editor()
@@ -324,6 +358,7 @@ class OneAnswerTest(Case):
         self.assertEqual({name for name, _ in self.fetched}, {"writer"})
         self.assertEqual(writer_model_store.worker_folder(), str(writer_model_store.snapshot_root()))
         self.assertEqual(first_setup.Plan(writer=True).items, [])
+        self.assertFalse(first_setup.Plan(writer=True).gpu_wanted)  # 相談と脚本は CPU で動く
 
     def test_guide_button_installs_everything_and_leads_to_the_chat(self):
         self.pc(gpu=True)
@@ -344,7 +379,7 @@ class OneAnswerTest(Case):
         with patch.object(getting_started.GettingStarted, "exec", run), patch.object(editor, "_focus_chat") as focus:
             editor.show_guide()
         self.assertEqual(seen[1], "まとめて準備する")
-        self.assertIn("Wan 2.1", seen[0])
+        self.assertIn("SD-Turbo", seen[0])
         self.assertIn("翻訳モデル", seen[0])
         focus.assert_called_once()
         self.assertEqual(first_setup.Plan(None).items, [])
@@ -406,7 +441,7 @@ class ShownBeforeTest(Case):
     def test_sizes_come_from_the_file_lists(self):
         self.pc(gpu=True)
         self.free(100 * GB)
-        plan = first_setup.Plan(None)
+        plan = first_setup.Plan("wan")
         dialog = first_setup.FirstSetup(None, plan)
         words = self.words(dialog)
         torch, space = gpu_setup.torch_bytes("gpu")
@@ -504,7 +539,7 @@ class ShownBeforeTest(Case):
         self.pc(gpu=True)
         self.asking.return_value = True
         self.free(12 * GB)
-        editor = self.editor()
+        editor = self.choose_wan(self.editor())
         dialog = self.send(editor)
         self.assertEqual(dialog.plan.kind, "gpu")
         self.assertEqual(self.buttons(dialog), ["あとで", "空き容量をもう一度調べる"])
@@ -518,7 +553,7 @@ class ShownBeforeTest(Case):
         self.pc(gpu=True)
         self.asking.return_value = True
         self.free(100 * GB)
-        plan = first_setup.Plan(None)
+        plan = first_setup.Plan("wan")
         dialog = first_setup.FirstSetup(None, plan)
         dialog.outcome = "stopped"  # 始めた
         items = plan.items
@@ -531,15 +566,15 @@ class ShownBeforeTest(Case):
         self.asking.return_value = True
         guide = getting_started.GettingStarted(None)
         self.addCleanup(guide.deleteLater)
-        self.assertEqual(guide.plan.kind, "gpu")
+        self.assertEqual((guide.plan.kind, guide.plan.blocked), ("cpu", ""))
         self.known.return_value, self.asking.return_value = "old_driver", False
-        self.until(lambda: guide.plan.kind == "cpu")
+        self.until(lambda: guide.plan.blocked)
         self.assertIn("ドライバーを最新にして", self.words(guide))
 
     def test_too_little_space_is_told_before_anything_starts(self):
         self.pc(gpu=True)
         self.free(10 * GB)
-        editor = self.editor()
+        editor = self.choose_wan(self.editor())
         dialog = self.send(editor)
         need = sum(need for _, need, _ in dialog.plan.space())
         self.assertIn(f"空き容量が {video_model_store.format_size(need - 10 * GB)} 足りません", self.words(dialog))
@@ -1184,6 +1219,16 @@ class RecoverTest(RecoverCase):
             self.assertEqual([item.size for item in getting_started.request_plan(by_hand).items], [3])
             self.set_up(plan)
         self.assertEqual(self.fetched, [("wan", wan21_model_store._FILES[-1].path)])
+
+    def test_a_length_does_not_bring_the_gpu_parts_to_a_first_movie(self):
+        """何も選んでいない人には、GPU があっても、書いた秒数によらず、GPU 用の部品を求めない。"""
+        self.pc(gpu=True)
+        with patch.object(getting_started, "ai_state", return_value=("", "")):
+            self.assertTrue(getting_started.needs_setup())
+            for seconds in (1, 5, 6, 10):
+                with self.subTest(seconds):
+                    plan = getting_started.request_plan(Request("a cat", None, seconds, 8, "a.mp4", engine="turbo"), chosen=False)
+                    self.assertEqual((plan.kind, plan.engine, plan.gpu_wanted), ("cpu", "turbo", False))
 
     def test_the_window_never_says_zero_for_a_small_file(self):
         """壊れたのが設定の小さなファイルだけのとき、モデルが要ると言いながら 0 MB と出さない。"""

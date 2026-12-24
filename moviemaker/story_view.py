@@ -4,17 +4,17 @@ from html import escape
 from itertools import count
 from pathlib import Path
 import re
-import subprocess
 from time import monotonic
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
-    QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
+    QAbstractItemView, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
+    QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .fields import Choice, Whole
 from . import chat_worker
 from .ai_movie import turbo_size_text
 from .cutting import JOINS, SIZES, Movie
@@ -22,12 +22,14 @@ from .first_setup import rest_text
 from .getting_started import call_attention
 from .gpu_setup import awake_while
 from .media_check import source_codec
-from .pipeline import find_ffmpeg
+from .pipeline import ffmpeg_run
 from .playback import Playback
+from .window_fit import fit, keep_inside
 from .reference_picture import load as load_reference
+from .save_location import moved_note, work_folder
 from .video_model_store import format_size
 from .ai_movie import BLEND_NOTICES
-from .story import (BLEND_REUSED, CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
+from .story import (BLEND_KEPT, BLEND_REUSED, CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
                     duration,
                     finished_movie, is_blended, joined_revision, key, picture_file, produce, scene_limit, shared_design, silent_scenes, visual_path,
                     voice_path, write_plan)
@@ -77,10 +79,10 @@ class ProductionJob(QThread):
 
     def board(self, index, path):
         self.check()
-        frame = subprocess.run([find_ffmpeg(), "-v", "error", "-nostdin", "-ss", "0.8", "-i", path,
-                                "-vf", "scale=192:108:force_original_aspect_ratio=decrease",
-                                "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
-                               capture_output=True, timeout=30)
+        frame = ffmpeg_run(["-v", "error", "-nostdin", "-ss", "0.8", "-i", path,
+                            "-vf", "scale=192:108:force_original_aspect_ratio=decrease",
+                            "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
+                           capture_output=True, timeout=30)
         if frame.stdout:
             self.image.emit(index, frame.stdout)
 
@@ -121,6 +123,8 @@ class Status(QLabel):
 
 
 class StoryView(QDialog):
+    KEEP_ROWS = 2  # 書き出すボタンの行と、状況の行
+
     def __init__(self, parent):
         super().__init__(parent)
         self.only_idle = False  # 立ち絵の待機のために開いたか（表示する前に決める）。短編の欄は出さない
@@ -171,12 +175,12 @@ class StoryView(QDialog):
             return button
 
         def combo(items):
-            widget = QComboBox()
+            widget = Choice()
             widget.addItems(list(items))
             return widget
 
         def spin(lo, hi, value):
-            widget = QSpinBox()
+            widget = Whole()
             widget.setRange(lo, hi)
             widget.setValue(value)
             return widget
@@ -313,7 +317,11 @@ class StoryView(QDialog):
         sound.addWidget(self.seed)
         sound.addWidget(self.anchor)
         sound.addStretch()
-        export = row()
+        # 画面が低くて上の欄をスクロールするときも、書き出すボタンは見せておく
+        self.finish = QWidget()
+        root.addWidget(self.finish)
+        export = QHBoxLayout(self.finish)
+        export.setContentsMargins(6, 0, 6, 4)
         self.engine_info = QLabel(objectName="muted")
         self.engine_info.setWordWrap(True)
         export.addWidget(self.engine_info, 1)
@@ -371,15 +379,14 @@ class StoryView(QDialog):
             if self.only_idle:
                 self.show_idle()
             # 画面より大きいと、次に押すボタン、進み具合、「中止」が画面の外に出る
-            from .getting_started import FRAME_HEIGHT, available_area
-            area = available_area(self)
-            self.resize(min(self.width(), area.width()), min(self.height(), area.height() - FRAME_HEIGHT))
+            fit(self)
         super().showEvent(event)
 
     def show_idle(self):
         """立ち絵の待機だけの窓にする。使わない短編の欄を隠し、チャットは別の窓にせず、ここに置く。"""
         self.setWindowTitle("立ち絵の待機  |  MovieMaker")
         self.form.hide()
+        self.finish.hide()
         self.pick_button.show()
         if not self.job:
             self.status.setText("")
@@ -399,10 +406,12 @@ class StoryView(QDialog):
         from .chat import window
         self.chat_window = window(self, self.chat_panel)
         self.form.show()
+        self.finish.show()
         from .getting_started import FRAME_HEIGHT, available_area
         area = available_area(self)
         self.setGeometry(max(area.left(), area.center().x() - 580), area.top() + FRAME_HEIGHT,
                          min(1160, area.width()), min(790, area.height() - FRAME_HEIGHT))
+        fit(self)
 
     def leave_idle(self):
         """立ち絵の待機だけの窓で、することが無くなったら閉じる。空の窓を残さず、頼んだ画面に戻す。"""
@@ -641,6 +650,7 @@ class StoryView(QDialog):
             self.picture_error(str(error))
             return
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("表情・待機  ｜  THA3")
         form = QVBoxLayout(dialog)
         form.addWidget(QLabel("背景透過または無地の立ち絵を使用。画面左の目、右の目の順に中心をクリック。\n"
@@ -694,13 +704,13 @@ class StoryView(QDialog):
         preset, smiling = suggested_motion(self.brief.toPlainText())
         form.addWidget(QLabel("依頼文の左右・正面・微笑み・まばたきを候補に反映します。\n"
                               "実際に生成する動作は下の選択のみです。"))
-        gaze = QComboBox()
+        gaze = Choice()
         gaze.addItems(["左を見る", "正面のまま", "右を見る"])
         gaze.setCurrentIndex(1-preset)
-        motion = QComboBox()
+        motion = Choice()
         motion.addItems(["目を閉じて微笑む", "まばたき"])
         motion.setCurrentIndex(0 if smiling else 1)
-        seconds = QSpinBox()
+        seconds = Whole()
         seconds.setRange(3, 6)
         seconds.setValue(4)
         seconds.setSuffix(" 秒")
@@ -713,12 +723,12 @@ class StoryView(QDialog):
         full = QCheckBox("元の構図を保つ（長辺768）")
         nod = QCheckBox("うなずく")
         nod.setChecked(any(w in self.brief.toPlainText() for w in ("うなず","頷","会釈")))
-        strength = QSpinBox()
+        strength = Whole()
         strength.setRange(25,140)
         strength.setValue(100)
         strength.setPrefix("動き ")
         strength.setSuffix(" %")
-        breeze = QSpinBox()
+        breeze = Whole()
         breeze.setRange(0,100)
         breeze.setPrefix("風 ")
         breeze.setSuffix(" %")
@@ -852,10 +862,16 @@ class StoryView(QDialog):
             action += f"・風 {plan.breeze}%"
         self.again = IDLE_AGAIN if self.only_idle else ""
         self.run(lambda job: plan.render(reference,output,job.check,job.message.emit),
-                 lambda path: self.review_idle(path,action,length,src))
+                 lambda path: self.review_idle(path,action,length,src,asked=output))
 
-    def review_idle(self,path,action,length,reference):
-        self.status.setText(f"候補の保存先  {path}")
+    @staticmethod
+    def saved_at(path, asked):
+        """候補の保存先の文。asked は頼まれた場所。別の場所に保存したときは、その理由も伝える。"""
+        return asked and moved_note(asked, path) or f"候補の保存先  {path}"
+
+    def review_idle(self,path,action,length,reference,asked=None):
+        """asked は、頼まれた保存先。"""
+        self.status.setText(self.saved_at(path,asked))
         preview = Playback(str(path),self,temporary=False,reference=reference)
         result = preview.review(can_add=len(self.sources)<30)
         preview.deleteLater()
@@ -863,7 +879,7 @@ class StoryView(QDialog):
         self.made_idle = self.last_idle, self.reference
         if hasattr(self.parent(),"conversation"):
             self.parent().conversation.post("待機候補  "+Path(path).name+"  "+action+(
-                f"\n保存先: {path}" if self.only_idle else ""))
+                "\n"+note if (note := asked and moved_note(asked,path)) else f"\n保存先: {path}" if self.only_idle else ""))
         if result == 0:
             self.leave_idle()
         elif result == 3:
@@ -877,12 +893,12 @@ class StoryView(QDialog):
             if self.only_idle:
                 self.show_story()
 
-    def review_take(self,path,action,length,reference=None):
+    def review_take(self,path,action,length,reference=None,asked=None):
         if reference is None:
             self.play_video(path)
         else:
             Playback(str(path),self,temporary=False,reference=reference).exec()
-        self.status.setText(f"候補の保存先  {path}")
+        self.status.setText(self.saved_at(path,asked))
         shots = self.snapshot().shots
         if len(shots) < 30 and QMessageBox.question(
                 self, "試写", "最後に新しい場面として追加しますか？",
@@ -911,6 +927,7 @@ class StoryView(QDialog):
             return
         png = bytes(buf.data())
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("資料絵を動画モデルに送る  ｜  Gemini Omni Flash")
         form = QVBoxLayout(dialog)
         preview = QLabel()
@@ -924,10 +941,10 @@ class StoryView(QDialog):
             "自然に呼吸し、一度まばたき。風に髪と袖が遅れてなびき、最後は元の姿勢に戻る。字幕なし。")
         form.addWidget(prompt)
         controls = QHBoxLayout()
-        aspect = QComboBox()
+        aspect = Choice()
         aspect.addItems(["9:16","16:9"])
         aspect.setCurrentIndex(int(image.width()>image.height()))
-        duration = QSpinBox()
+        duration = Whole()
         duration.setRange(3,10)
         duration.setSuffix(" 秒")
         duration.setValue(5)
@@ -958,7 +975,7 @@ class StoryView(QDialog):
         action = prompt.toPlainText()
         length, ratio = duration.value(), aspect.currentText()
         self.run(lambda job: render(png,action,length,ratio,output,job.check,job.message.emit),
-                 lambda path: self.review_take(path,action,length))
+                 lambda path: self.review_take(path,action,length,asked=output))
 
     def model_drawings(self):
         from .story import generate_drawings
@@ -975,6 +992,7 @@ class StoryView(QDialog):
         story = self.snapshot()
         i = self.table.currentRow()
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("資料絵と指示から原画を生成")
         form = QVBoxLayout(dialog)
         reference = QLabel()
@@ -990,7 +1008,7 @@ class StoryView(QDialog):
         prompt.setPlainText("。".join(v for v in (action.strip(),story.cast,story.style) if v))
         prompt.setFixedHeight(105)
         form.addWidget(prompt)
-        model = QComboBox()
+        model = Choice()
         model.addItems(["ローカル  SD-Turbo img2img（下書き）","OpenAI  GPT Image 1.5・4枚（外部送信・有料）",
                         "OpenAI  GPT Image 1.5・全身6枚／白背景（外部送信・有料）"])
         form.addWidget(model)
@@ -1034,9 +1052,9 @@ class StoryView(QDialog):
             start()
 
     def sheet_keys(self, path, index, seconds, prompt=None):
-        import tempfile
         from .sheet import split_sheet
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("原画シートを分割")
         form = QVBoxLayout(dialog)
         preview = QLabel()
@@ -1045,7 +1063,7 @@ class StoryView(QDialog):
         row = QHBoxLayout()
         controls = []
         for label, value in (("列",3),("行",2)):
-            control = QSpinBox()
+            control = Whole()
             control.setRange(1,48)
             control.setValue(value)
             control.setSuffix(label)
@@ -1059,7 +1077,11 @@ class StoryView(QDialog):
         form.addWidget(ok)
         if not dialog.exec():
             return
-        temp = tempfile.TemporaryDirectory(prefix="moviemaker-sheet-")
+        try:
+            temp = work_folder("moviemaker-sheet-")
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
         try:
             paths = split_sheet(path,controls[0].value(),controls[1].value(),
                                 Path(temp.name)/"keys",align.isChecked())
@@ -1095,6 +1117,7 @@ class StoryView(QDialog):
         from .story import correct_motion
         from .save_location import selected_mp4
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("生成した原画を確認" if prompt else "原画で修正")
         form = QVBoxLayout(dialog)
         form.addWidget(QLabel(f"{seconds} 秒・24 fps  ｜  原画の順に中割りします。文章による動作生成は行いません。"))
@@ -1134,9 +1157,9 @@ class StoryView(QDialog):
         form.addWidget(idle)
         options = QWidget()
         row = QHBoxLayout(options)
-        side = QComboBox()
+        side = Choice()
         side.addItems(["右側を遅らせる","左側を遅らせる"])
-        lag = QSpinBox()
+        lag = Whole()
         lag.setRange(0,min(12,seconds*6))
         lag.setValue(9)
         lag.setSuffix(" コマ")
@@ -1178,10 +1201,10 @@ class StoryView(QDialog):
         first_key = QPixmap(paths[0])
         def finish(path):
             if timing:
-                self.review_take(path,prompt or "待機モーション",seconds,first_key)
+                self.review_take(path,prompt or "待機モーション",seconds,first_key,asked=output)
                 return
             if i < 0:
-                self.review_take(path,prompt or "原画から生成",seconds,first_key)
+                self.review_take(path,prompt or "原画から生成",seconds,first_key,asked=output)
                 return
             self.play_video(path)
             if QMessageBox.question(self,"候補を確認","この場面に採用しますか？ 元の映像ファイルも残ります。",
@@ -1192,9 +1215,9 @@ class StoryView(QDialog):
                     self.table.item(i,1).setText(prompt)
                     self.table.blockSignals(False)
                 self.sources[i] = (str(path),0)
-                self.refresh_boards()
+                self.refresh_boards(moved_note(output,path) or "絵コンテを読み込みました。")
             else:
-                self.status.setText(f"編集は変更していません。候補の保存先  {path}")
+                self.status.setText(f"編集は変更していません。{self.saved_at(path,output)}")
         def render_keys(job):
             try:
                 if timing:
@@ -1234,6 +1257,7 @@ class StoryView(QDialog):
             self.status.setText(str(error))
             return
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("全身の待機モーション  ｜  Wan 2.2 TI2V 5B")
         form = QVBoxLayout(dialog)
         preview = QLabel()
@@ -1250,11 +1274,11 @@ class StoryView(QDialog):
         row = QHBoxLayout()
         # 終わりの 2 つは、チャットの Wan 2.2 と同じ寸法。選べるようにするだけで、既定は前の 5 つから選ぶ。
         sizes = [(512,768),(768,512),(640,640),(704,1280),(1280,704),(832,480),(480,832)]
-        size = QComboBox()
+        size = Choice()
         size.addItems([f"{w} × {h}" for w,h in sizes])
         size.setCurrentIndex(min(range(5),key=lambda i:abs(
             sizes[i][0]/sizes[i][1]-pix.width()/pix.height())))
-        length = QSpinBox()
+        length = Whole()
         length.setRange(1,5)
         length.setValue(4)
         length.setSuffix(" 秒")
@@ -1281,7 +1305,7 @@ class StoryView(QDialog):
         seed,dimensions = self.seed.value(),sizes[size.currentIndex()]
         self.run(lambda job:wan_idle_take(ref,action,seconds,seed,dimensions,output,
                                           job.check,job.message.emit),
-                 lambda path:self.review_take(path,action,seconds,pix))
+                 lambda path:self.review_take(path,action,seconds,pix,asked=output))
 
     def single_take(self):
         text = self.brief.toPlainText().strip()
@@ -1369,13 +1393,13 @@ class StoryView(QDialog):
             self.table.setCellWidget(i, 0, label)
             for j, text in enumerate((shot.action, shot.words), 1):
                 self.table.setItem(i, j, QTableWidgetItem(text))
-            sec = QSpinBox()
+            sec = Whole()
             sec.setRange(1, 10)
             sec.setValue(shot.seconds)
             sec.valueChanged.connect(self.update_summary)
             sec.valueChanged.connect(lambda _v, index=i: self.duration_changed(index))
             self.table.setCellWidget(i, 3, sec)
-            fx = QComboBox()
+            fx = Choice()
             fx.addItems(FX)
             fx.setCurrentText(shot.fx)
             fx.currentIndexChanged.connect(self.refresh_steps)
@@ -2040,8 +2064,9 @@ class StoryView(QDialog):
             silent = "、".join(map(str, silent_scenes(story, folder)))
             note = f"場面 {silent} の台詞は読み上げられないため、無音です。" if silent else ""
             link = escape(QUrl.fromLocalFile(str(path.parent)).toString(QUrl.ComponentFormattingOption.FullyEncoded))
-            told = f"書き出しました。{note}「完成版を再生」で、顔・衣装・動作をご確認ください。  "
-            self.done_text = f'{told}<a href="{link}" style="color:#62e4c4">保存先を開く</a>  {escape(str(path))}'
+            moved = moved_note(folder/path.name, path).partition("\n")[0]  # 場所は、この文の終わりに出る
+            told = f"書き出しました。{moved}{note}「完成版を再生」で、顔・衣装・動作をご確認ください。  "
+            self.done_text = f'{escape(told)}<a href="{link}" style="color:#62e4c4">保存先を開く</a>  {escape(str(path))}'
             self.status.show_linked(self.done_text, f"{told}{path}")
         self.again = (f"前の映像は、そのまま使えます。「{REMAKE_SCENE}」で、もう一度作れます。" if remade
                       else f"「{MAKE_SCENE}」で、もう一度作れます。" if single
@@ -2098,7 +2123,7 @@ class StoryView(QDialog):
         """作成中の知らせを出す。細かい進み具合の間も、何場面目かが分かるようにする。"""
         if self.job and self.job.isInterruptionRequested():
             return
-        if text == BLEND_REUSED or text.endswith(BLEND_NOTICES):
+        if text in (BLEND_KEPT, BLEND_REUSED) or text.endswith(BLEND_NOTICES):
             # 補間を使えないので、重ね合わせの映像は作り直さない。時間の目安から外す
             self.pending = {i: seconds for i, seconds in self.pending.items() if i not in self.blended}
         if found := re.fullmatch(r"場面 (\d+) / \d+", text):
@@ -2133,6 +2158,7 @@ class StoryView(QDialog):
         self.bar.show()
         self.status.setText("準備しています…")
         self.form.setEnabled(False)
+        self.finish.setEnabled(False)
         self.pick_button.setEnabled(False)
         self.stop.setEnabled(True)
         self.stop.show()
@@ -2149,6 +2175,7 @@ class StoryView(QDialog):
         quiet, self.quiet = self.quiet, False
         fresh, self.fresh = self.fresh, ()
         self.form.setEnabled(True)
+        self.finish.setEnabled(True)
         self.pick_button.setEnabled(True)
         self.stop.hide()
         self.bar.hide()

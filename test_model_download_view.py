@@ -13,9 +13,11 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from moviemaker import video_model_store as store
 try:
-    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtCore import QPoint, QSize, Qt
+    from PySide6.QtGui import QKeySequence
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QLabel
+    from moviemaker import window_fit
     from moviemaker.model_catalog import ENTRIES
     from moviemaker.model_catalog_view import ModelCatalogView
     from moviemaker.model_download_view import ModelDownloadView, wan_profile
@@ -303,6 +305,43 @@ class TestModelDownload(unittest.TestCase):
         for label in d.findChildren(QLabel):
             if label.wordWrap():
                 self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text()[:20])
+
+    def test_a_new_text_is_placed_at_once(self):
+        """次の並べ直しを待つと、忙しい PC では、その間、文が 1 行分の高さで切れて見える。"""
+        d = self.dialog
+        QTest.qWait(50)
+        for count in (5, 15, 25, 60):  # 今の窓に収まる長さと、窓を広げる長さ
+            d.say("空きが足りません。" * count)
+            self.assertGreaterEqual(d.message.height(), d.message.heightForWidth(d.message.width()), count)
+
+    def test_a_text_is_shown_whole_when_the_window_scrolls(self):
+        """画面に入り切らず、上をスクロールする形になった窓でも、折り返した文の行を切らない。"""
+        d = self.dialog
+        for size in ((300, 170), (800, 170)):
+            d.hide()
+            with patch.object(window_fit, "room", return_value=QSize(*size)):
+                d.show()
+            body = d.findChild(window_fit.Body)
+            self.assertIsNotNone(body, size)
+            for count in (5, 15, 60):
+                with self.subTest(size=size, count=count):
+                    d.say("空きが足りません。" * count)
+                    for label in d.findChildren(QLabel):
+                        self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text()[:20])
+                    top = d.message.mapTo(body.viewport(), QPoint(0, 0)).y()
+                    self.assertTrue(-d.message.height() < top < body.viewport().height(), "知らせが、見えている所に無い")
+
+    def test_a_long_windows_place_does_not_widen_the_window(self):
+        """区切りが \\ の場所は、そのままだと 1 語になり、窓の全体が横に広がる。"""
+        place = Path("C:\\Users\\" + "a" * 60 + "\\AppData\\Local\\" + "b" * 60 + "\\models") / "hub" / "model" / "main"
+        d = self.dialog
+        d.profile = replace(d.profile, snapshot_root=lambda cache: place)
+        d.show_amount()
+        self.assertLessEqual(d.info.minimumSizeHint().width(), 400)
+        self.assertIn(str(place), d.info.text())
+        d.info.setSelection(0, len(QLabel.text(d.info)))
+        QTest.keySequence(d.info, QKeySequence.StandardKey.Copy)
+        self.assertIn(str(place), QApplication.clipboard().text())  # 貼り付けて使えるように、折り返しの印を入れない
 
     def test_catalog_does_not_offer_unintegrated_downloads(self):
         catalog = ModelCatalogView(None)

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QP
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
 from . import chat_guide, net_route
 from .ai_movie import NO_BASE, NO_SPACE, NO_START, ai_python, external_launch, without_bundle_paths, without_python_settings
+from .window_fit import keep_inside
 
 
 class Conversation(QObject):
@@ -48,7 +49,7 @@ class Conversation(QObject):
         """最後の文を相談のモデルに渡す。studio は、動画の直しの頼みとして読ませる編集画面。editing は、動画編集の画面からの相談か。"""
         if self.process.state()!=QProcess.NotRunning:
             raise ValueError("前の応答を待つか停止してください。")
-        python = ai_python()
+        python = ai_python(gpu=False)
         self.asked = self.entries[-1]["content"]
         self.pending = (studio,studio.movie,studio.timeline.currentColumn()) if studio else None
         self.stopped = False
@@ -69,7 +70,7 @@ class Conversation(QObject):
         python = self._python
         system = QProcessEnvironment.systemEnvironment()
         env = QProcessEnvironment()
-        for name, value in self._ways.environment(without_python_settings(python, {key: system.value(key) for key in system.keys()})).items():
+        for name, value in self._ways.environment(without_python_settings(python, {key: system.value(key) for key in system.keys()}, gpu=False)).items():
             env.insert(name, value)
         env.insert("PYTHONIOENCODING", "utf-8")  # 相談のエラーをログで読めるようにする。
         env.insert("PYTHONUTF8", "1")
@@ -223,6 +224,7 @@ def chat_failure_message(stderr):
 def window(owner, panel):
     """panel を入れた、別の窓。owner の中央に出て、Esc で閉じる。"""
     win = QDialog(owner)
+    keep_inside(win)
     win.setWindowTitle("制作チャット")
     win.resize(435,550)
     QVBoxLayout(win).addWidget(panel)
@@ -724,7 +726,7 @@ def story_command(s, raw):
         def make():
             s.again = "同じ文をもう一度送ると、作り直せます。前の動画は、そのまま残っています。"
             s.run(lambda job:plan.render(ref,output,job.check,job.message.emit),
-                  lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref)))
+                  lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref),asked=output))
             return "別案を生成中  "+label
         if s.setup_offered(lambda:s.tell_chat(make()),from_chat=True):
             return s.status.plain()

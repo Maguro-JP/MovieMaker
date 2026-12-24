@@ -7,14 +7,16 @@ import threading
 from typing import Callable
 
 from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout,
+    QApplication, QCheckBox, QDialog, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QVBoxLayout,
 )
 
 from . import video_model_store as store
-from .getting_started import call_attention
+from .getting_started import _BREAK, _StatusLabel, call_attention
 from .gpu_setup import awake_while
 from .model_paths import shared_hub_dir
+from .window_fit import keep_inside, reveal
 
 
 @dataclass(frozen=True)
@@ -80,8 +82,13 @@ def ltx_profile():
                            files=ltx._FILES)
 
 
+def _bundled_note(name):
+    from . import bundled_models
+    return "\nアプリに同梱しているので、取得しなくても使えます。" if bundled_models.ready(name) else ""
+
+
 def turbo_profile():
-    from . import turbo_model_store as model
+    from . import bundled_models, turbo_model_store as model
 
     def download(**kwargs):
         model.download(**kwargs)
@@ -92,7 +99,8 @@ def turbo_profile():
         return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
                    for file in model._FILES)
 
-    return DownloadProfile("SD-Turbo", "チャットの「AI 作画」で使います。文章だけで作れて、GPU が無い PC でも動きます。",
+    return DownloadProfile("SD-Turbo", "チャットの「AI 作画」で使います。文章だけで作れて、GPU が無い PC でも動きます。Powered by Stability AI"
+                           + _bundled_note(bundled_models.TURBO),
                            model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
                            terms_url=f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}",
@@ -119,7 +127,7 @@ def writer_profile():
 
 
 def translator_profile():
-    from . import translator_model_store as model
+    from . import bundled_models, translator_model_store as model
 
     def download(**kwargs):
         model.download(**kwargs)
@@ -134,7 +142,8 @@ def translator_profile():
     return DownloadProfile(
         "日本語指示の翻訳モデル（OPUS-MT）",
         "日本語の指示をこのPC内で英語へ変換します。英語の指示には不要です。"
-        "動画モデルとは別に取得できます。",  # 大きさは下の行が出す。2 か所に書くと、言い方がずれる
+        "動画モデルとは別に取得できます。"  # 大きさは下の行が出す。2 か所に書くと、言い方がずれる
+        + _bundled_note(bundled_models.TRANSLATOR),
         model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
         download, verify, "配布元・保存先・通信量を確認しました",
         terms_url=source,
@@ -294,11 +303,37 @@ class Transfer(QThread):
             self.result.emit(files, "")
 
 
+class _PlaceLabel(_StatusLabel):
+    """場所を選んで写せる文。写した文には、折り返しの印を入れない（印が入ると、貼り付けた場所を開けない）。"""
+
+    def __init__(self):
+        super().__init__("")
+        self.setObjectName("")
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    def copy(self):
+        if self.hasSelectedText():
+            QApplication.clipboard().setText(self.selectedText().replace(_BREAK, "").replace("\u2029", "\n"))
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self.copy()
+        else:
+            super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        menu.addAction("コピー", self.copy).setEnabled(self.hasSelectedText())
+        menu.addAction("すべて選択", lambda: self.setSelection(0, len(super(_PlaceLabel, self).text())))
+        menu.exec(event.globalPos())
+
+
 class ModelDownloadView(QDialog):
     def __init__(self, parent=None, *, cache=None, profile=None):
         super().__init__(parent)
         self.setWindowTitle("モデルの取得  |  MovieMaker")
         self.resize(560, 335)
+        keep_inside(self)
         self.profile = profile or wan_profile()
         self.cache = cache if cache is not None else shared_hub_dir()
         self.worker = None
@@ -313,11 +348,8 @@ class ModelDownloadView(QDialog):
         description = QLabel(self.profile.description)
         description.setWordWrap(True)
         layout.addWidget(description)
-        info = self.info = QLabel()
+        info = self.info = _PlaceLabel()
         self.show_amount()
-        info.setTextFormat(Qt.TextFormat.PlainText)
-        info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        info.setWordWrap(True)
         layout.addWidget(info)
         if self.profile.terms_url:
             terms = QLabel(f'<a href="{self.profile.terms_url}">配布元の利用条件を開く</a>')
@@ -334,9 +366,8 @@ class ModelDownloadView(QDialog):
         self.progress.setRange(0, 0)
         self.progress.hide()
         layout.addWidget(self.progress)
-        self.message = QLabel(self.initial_message())
-        self.message.setTextFormat(Qt.TextFormat.PlainText)
-        self.message.setWordWrap(True)
+        self.message = _StatusLabel(self.initial_message())
+        self.message.setObjectName("")
         layout.addWidget(self.message)
         layout.addStretch(1)
         buttons = QHBoxLayout()
@@ -507,6 +538,7 @@ class ModelDownloadView(QDialog):
         """文を入れ、窓の高さを合わせる。"""
         self.message.setText(text)
         self.grow_to_message()
+        reveal(self, self.message)
 
     def showEvent(self, event):
         super().showEvent(event)

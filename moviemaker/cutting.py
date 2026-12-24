@@ -13,8 +13,8 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter
 
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video, source_color
-from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
-from .save_location import NO_SPACE, full_folder_message, missing_folder, saving
+from .pipeline import BT709_FILTER, BT709_TAGS, ffmpeg_run, ffmpeg_start
+from .save_location import NO_SPACE, full_folder_message, missing_folder, ready_work_folder, save_video, saving, usable_path, work_folder
 
 EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
            "セピア": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
@@ -269,8 +269,7 @@ def probe(path):
         if QImage(path).isNull():
             raise ValueError("画像を開けません。")
         return Clip(path, 600000, 3000)
-    result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", path],
-                            capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    result = ffmpeg_run(["-nostdin", "-hide_banner", "-i", path], capture_output=True, timeout=15)
     info = result.stderr.decode(errors="replace")
     match = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info)
     if not match or "Video:" not in info:
@@ -296,7 +295,7 @@ def probe_all(paths):
             return "調べるのに時間がかかりすぎました。この PC のフォルダーに写してから追加してください。"
         except OSError:
             return "ファイルを開けません。ほかのアプリで開いていないか、読み取りが許されているかを確かめてください。"
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             return str(exc)
     paths = list(paths)
     with ThreadPoolExecutor(8) as pool:
@@ -333,9 +332,7 @@ def caption_image(clip, width, height):
 
 def run_ffmpeg(args, cancelled):
     with tempfile.TemporaryFile() as log:
-        with subprocess.Popen([find_ffmpeg(), "-nostdin", "-v", "error", "-y", *args],
-                              stdout=subprocess.DEVNULL, stderr=log,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+        with ffmpeg_start(["-nostdin", "-v", "error", "-y", *args], stdout=subprocess.DEVNULL, stderr=log) as proc:
             while proc.poll() is None:
                 if cancelled():
                     proc.kill()
@@ -364,7 +361,7 @@ def same_motion(movie, row, progress, cancelled):
     if limit < 3 or a.still or b.still:
         return False
     progress("前後の動画に重複する動作があるか確認中")
-    with tempfile.TemporaryDirectory(prefix="motion-") as tmp:
+    with work_folder("motion-") as tmp:
         def sample(clip, tail):
             first = (clip.end/1000-limit*clip.speed/movie.fps) if tail else clip.start/1000
             clip = before_joint(clip)
@@ -389,6 +386,8 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
         raise ValueError("動作、秒数、動画モデルを確認してください。")
     if lost := missing_folder(path):
         raise ValueError(lost)
+    ready_work_folder(path)
+    path = usable_path(path)
     def check():
         if cancelled():
             raise InterruptedError("生成を中止しました。")
@@ -425,7 +424,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             generate(req,dest,check,lambda a,b:progress(f"{a}  {b}"),context=context)
             require_decodable_video(dest)
             check()
-        atomic_output(path,write,".mp4",publish=publish_new_file)
+        path = save_video(path,write,publish=publish_new_file,check=check)
     return replace(probe(path),origin="つなぎ" if bridge else "続き",direction=prompt)
 
 
@@ -529,8 +528,7 @@ def both_sides(path):
 
     ffmpeg に任せて 2 チャンネルにすると、音が約 3 dB 小さくなる。"""
     try:
-        result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=15,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = ffmpeg_run(["-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=15)
     except subprocess.TimeoutExpired:
         return ""  # 遅い保存先。音が小さくなるだけなので、書き出しは続ける
     # 題名や説明にも「Audio:」や「mono」と書けるので、音の流れを表す行だけを読む
@@ -558,9 +556,9 @@ def reading_point(path, start):
     at = start
     while at > 0:
         try:
-            result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", *WRITTEN_TIME, "-noaccurate_seek", "-ss", f"{at:.6f}", "-i", str(path),
-                                     "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-"],
-                                    capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            result = ffmpeg_run(["-nostdin", "-hide_banner", *WRITTEN_TIME, "-noaccurate_seek", "-ss", f"{at:.6f}", "-i", str(path),
+                                 "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-"],
+                                capture_output=True, timeout=15)
         except subprocess.TimeoutExpired:
             return at  # 遅い保存先。書き出しは続ける
         said = result.stderr.decode(errors="replace")
@@ -650,9 +648,9 @@ def moved_earlier(path, stream):
     .ts では、もう片方が先に始まっていても、時刻の始まりを、読む物に合わせ直すため。"""
     show = "showinfo" if stream == "v" else "ashowinfo"
     def first(*args):
-        said = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", *args, "-i", str(path), "-map", f"0:{stream}:0",
-                               f"-{stream}f", show, f"-frames:{stream}", "1", "-f", "null", "-"], capture_output=True, timeout=15,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stderr.decode(errors="replace")
+        said = ffmpeg_run(["-nostdin", "-hide_banner", *args, "-i", str(path), "-map", f"0:{stream}:0",
+                           f"-{stream}f", show, f"-frames:{stream}", "1", "-f", "null", "-"],
+                          capture_output=True, timeout=15).stderr.decode(errors="replace")
         found = re.search(r"pts_time:\s*(-?[\d.]+)", said)
         return float(found[1]) - (begins_at(said) if args else 0) if found else 0
     try:
@@ -675,8 +673,7 @@ def reading(clip, start, fps, alone=False):
     # 先頭から読むときは飛ばさない。「-ss 0」でも、flv は次のキーフレームまで飛び、先頭が欠ける。
     args = ["-noaccurate_seek", "-ss", f"{begin:.6f}"] if begin else []
     if alone:
-        header = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", clip.path], capture_output=True, timeout=15,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stderr.decode(errors="replace")
+        header = ffmpeg_run(["-nostdin", "-hide_banner", "-i", clip.path], capture_output=True, timeout=15).stderr.decode(errors="replace")
         if broken:  # 書かれた時刻のままでは、戻った所から先が使えない
             lead = start - moved_earlier(clip.path, "v")
         else:
@@ -726,6 +723,9 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
         raise ValueError("素材を追加してください。")
     if lost := missing_folder(destination):  # 全部のクリップを処理したあとで断らない
         raise ValueError(lost)
+    if not preview:
+        destination = usable_path(destination)
+    ready_work_folder(destination)
     w, h = dimensions(movie.size)
     if preview:
         scale = 640 / max(w, h)
@@ -810,11 +810,13 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             args += ["-stream_loop", "-1", "-i", str(Path(movie.music).resolve(strict=True)),
                      "-filter_complex", f"[1:a]volume={movie.level/100}{both_sides(movie.music)}[bg];[0:a][bg]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mix]",
                      "-map", "0:v", "-map", "[mix]"]
+        def check():
+            if cancelled():
+                raise InterruptedError("書き出しを中止しました。")
         def write(tmp):
             run_ffmpeg(args + ["-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", tmp], cancelled)
             require_decodable_video(tmp)
-            if cancelled():
-                raise InterruptedError("書き出しを中止しました。")
-        # プレビューの保存先は作業用のフォルダーなので、「別の場所を選ぶ」とは案内しない
+            check()
+        # プレビューの保存先は作業用のフォルダーなので、「別の場所を選ぶ」とは案内しない。見終わったら消すので、別の場所にも残さない
         with saving() if preview else saving(destination):
-            atomic_output(destination, write, ".mp4", publish=publish_new_file)
+            return save_video(destination, write, publish=publish_new_file, again=True, check=check, elsewhere=not preview)

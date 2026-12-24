@@ -23,7 +23,7 @@ sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
-from moviemaker import ai_movie, ai_parts, bundled_ai, first_setup, getting_started, gpu_setup, video_preflight
+from moviemaker import ai_movie, ai_parts, bundled_ai, first_setup, getting_started, gpu_failure, gpu_setup, pc_memory, video_preflight
 
 from tools import build_ai_python
 
@@ -192,6 +192,39 @@ class OrderTest(Case):
         former = self.ready("gpu-1.4")
         self.assertEqual(ai_movie.managed_python(), (former, "gpu"))
         self.assertNotIn("PYTHONPATH", ai_movie.without_python_settings(former, {}))
+
+    def test_work_on_the_cpu_does_not_read_the_parts_for_the_gpu(self):
+        """GPU 用の PyTorch は、GPU を隠しても、ドライバーの部品で固まったり落ちたりする。CPU での処理は、一式の物だけで動かす。"""
+        place = self.beside(bundled_ai.GPU_INSTALLED, bundled_ai.GPU_READY)
+        seen = []
+        with mock.patch.object(ai_movie, "_run_once", lambda args, folder, env, *_: seen.append(env.get("PYTHONPATH"))):
+            for config in ({"engine": "turbo"}, {"engine": "turbo", "cpu": True}):
+                ai_movie.run_process([ai_movie.ai_python(gpu="cpu" not in config)], self.root, lambda: None, lambda *_: None, config)
+        self.assertEqual(seen, [str(place), None])
+        # GPU の要らない処理を、run_on_cpu を通さずに動かす所
+        for name, told in (("chat.py", "gpu=False))"), ("story.py", "cpu=True)")):
+            text = (ROOT / "moviemaker" / name).read_text(encoding="utf-8")
+            self.assertEqual(text.count("ai_python(gpu=False)"), text.count(told), name)
+
+    def test_the_drawing_is_tried_with_the_parts_and_then_without_them(self):
+        place = self.beside(bundled_ai.GPU_INSTALLED, bundled_ai.GPU_READY)
+        version = self.place / "Lib" / "site-packages" / "torch" / "version.py"
+        version.parent.mkdir(parents=True, exist_ok=True)
+        version.write_text("cuda: Optional[str] = None\n", encoding="utf-8")  # 一式の PyTorch は CPU 用
+        seen = []
+
+        def once(args, folder, env, check, stage, config=None, ways=None):
+            seen.append((args[0], env.get("PYTHONPATH"), env.get("CUDA_VISIBLE_DEVICES")))
+            if config.get("trial"):
+                raise ai_movie.GpuFailed("動きません")
+        with mock.patch.dict(pc_memory._kept, clear=True), mock.patch.object(ai_movie, "_run_once", once), \
+                mock.patch.object(gpu_failure, "installed", return_value=""), mock.patch.dict(os.environ):
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            for _ in range(2):
+                ai_movie.run_drawing(self.root, lambda: None, lambda *_: None, {"engine": "turbo"})
+            self.assertEqual(seen, [(self.python, str(place), None), (self.python, None, "-1"), (self.python, None, "-1")])
+            os.utime(place / bundled_ai.GPU_READY, (1, 1))  # 「AI の準備」をやり直すと、もう一度 GPU から始める
+            self.assertFalse(gpu_failure.known(self.python))
 
     def test_half_placed_or_outdated_parts_are_not_read(self):
         place = self.beside(bundled_ai.GPU_INSTALLED)

@@ -56,6 +56,26 @@ class Tensor:
     def all(self): return True
 inference_mode = no_grad = contextlib.nullcontext
 ''',
+    # 重みを小さいまま持つ部品（light_model）の代役。本物の重みでの計算は test_light_model が確かめる
+    "torch/nn.py": "class Linear: pass\nclass Conv2d: pass\nclass Embedding: pass\n",
+    "accelerate.py": "from contextlib import nullcontext as init_empty_weights\n",
+    "transformers.py": '''
+class CLIPTextConfig:
+    @classmethod
+    def from_pretrained(cls, folder): return cls()
+class CLIPTextModel:
+    def __init__(self, config): pass
+    def named_modules(self): return []
+    def named_parameters(self): return []
+    def eval(self): return self
+''',
+    "safetensors.py": '''
+class safe_open:
+    def __init__(self, path, framework, device): pass
+    def __enter__(self): return self
+    def __exit__(self, *_): pass
+    def keys(self): return []
+''',
     "diffusers/__init__.py": '''
 import json, os
 from pathlib import Path
@@ -109,6 +129,14 @@ class _Base:
         frames = [Image.new("RGB", (kw["width"], kw["height"]), (40 + i % 100, 90, 160))
                   for i in range(kw.get("num_frames") or 1)]
         return SimpleNamespace(frames=[frames], images=frames)
+class UNet2DConditionModel:
+    def named_modules(self): return []
+    def named_parameters(self): return []
+    def eval(self): return self
+    @classmethod
+    def load_config(cls, folder): return {}
+    @classmethod
+    def from_config(cls, config): return cls()
 class StableDiffusionPipeline(_Base): pass
 class StableDiffusionImg2ImgPipeline(_Base): pass
 class _Wan(_Base):

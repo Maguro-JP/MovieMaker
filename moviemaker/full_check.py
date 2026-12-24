@@ -1,12 +1,12 @@
 """配布したアプリの画面を順に操作し、「AI の準備」、AI 作画、動画編集の書き出し、立ち絵の待機、相談までを通して確かめる。
 
 利用者の PC と同じ物（インストールした exe）で通すため、アプリ自身に持たせる。普段の起動では動かない。
-使い方: MovieMaker.exe --full-check 結果を置くディレクトリ
+使い方: MovieMaker.exe --full-check 結果を置くディレクトリ [--movie-only]
+--movie-only は、同梱の物だけで最初の動画ができることを確かめる（通信を塞いで動かす）。準備の窓が出たら、通さない。
 結果: result.json（段階ごとの秒数と、止まった理由）、画面の PNG、できた動画。終了コードは、通れば 0。
 """
 import json
 import shutil
-import subprocess
 import sys
 import time
 import traceback
@@ -28,12 +28,12 @@ def look(path, frames, least=1.0):
 
     1 色で塗っただけの絵と、動かない動画を、できた動画として数えない。
     """
-    from .pipeline import find_ffmpeg
+    from .pipeline import ffmpeg_run
     width, height = SAMPLE
-    done = subprocess.run([find_ffmpeg(), "-nostdin", "-loglevel", "error", "-i", str(path), "-an",
-                           "-vf", f"scale={width}:{height}", "-fps_mode", "passthrough",
-                           "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
-                          capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    done = ffmpeg_run(["-nostdin", "-loglevel", "error", "-i", str(path), "-an",
+                       "-vf", f"scale={width}:{height}", "-fps_mode", "passthrough",
+                       "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+                      capture_output=True, timeout=120)
     if done.returncode:
         raise CheckFailed("できた動画を読めません: " + done.stderr.decode("utf-8", errors="replace")[-300:])
     size = width * height
@@ -53,7 +53,8 @@ def look(path, frames, least=1.0):
 
 
 class FullCheck:
-    def __init__(self, app, window, folder, *, setup_limit=SETUP_LIMIT, movie_limit=MOVIE_LIMIT):
+    def __init__(self, app, window, folder, *, setup_limit=SETUP_LIMIT, movie_limit=MOVIE_LIMIT, movie_only=False):
+        self.movie_only = movie_only
         self.app, self.window, self.folder = app, window, Path(folder)
         self.setup_limit, self.movie_limit = setup_limit, movie_limit
         self.movie = self.folder / "movie.mp4"
@@ -122,6 +123,9 @@ class FullCheck:
         if self.window._instruction_job is not None:
             return {"skipped": True}
         box = getattr(self.window, "_setup_offer", None)
+        if self.movie_only and box is not None:
+            self.shot(box, "2-offer")
+            raise CheckFailed("取得を求める窓が出ました: " + "、".join(item.name for item in box.plan.items))
         if not isinstance(box, FirstSetup):
             raise CheckFailed("作成が始まらず、AI の準備の案内も出ません")
         self.agree(box, "2-offer", "3-setup")
@@ -207,7 +211,7 @@ class FullCheck:
         """AI 作画の動画を動画編集で開き、チャットで直して書き出す。"""
         from unittest.mock import patch
         from .chat import studio_command
-        from PySide6.QtMultimedia import QMediaPlayer
+        from .movie_player import MediaStatus
         from .studio import Studio
         studio = Studio(self.window._settings, self.window)
         try:
@@ -243,7 +247,7 @@ class FullCheck:
                 self.app.processEvents()
             # 読み込みの途中で閉じても、裏の読み込みが終わるまで動画は開いたままになる。
             until = time.monotonic() + 20
-            while studio.player.mediaStatus() == QMediaPlayer.MediaStatus.LoadingMedia and time.monotonic() < until:
+            while studio.player.mediaStatus() == MediaStatus.LoadingMedia and time.monotonic() < until:
                 self.app.processEvents()
                 time.sleep(.01)
             studio.saved = studio.movie
@@ -268,8 +272,9 @@ class FullCheck:
             self.step("AI の準備", self.prepare)
             self.step("動画の作成", self.make)
             self.step("動画編集と書き出し", self.edit)
-            self.step("立ち絵の待機", self.idle)
-            self.step("相談", self.consult)
+            if not self.movie_only:  # この 2 つのモデルは、同梱していない
+                self.step("立ち絵の待機", self.idle)
+                self.step("相談", self.consult)
             self.record["ok"] = True
         except Exception as error:  # 画面の部品のどこで止まっても、理由を結果に残す
             self.record["error"] = str(error) if isinstance(error, CheckFailed) else traceback.format_exc()

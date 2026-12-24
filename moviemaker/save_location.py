@@ -4,12 +4,17 @@ from datetime import datetime
 import errno
 import os
 from pathlib import Path
+import re
+import shutil
+import tempfile
+import time
+import uuid
 
 from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QMessageBox
 
 from . import debuglog
-from .atomic_output import PREFIX
+from .atomic_output import PREFIX, atomic_output, publish_new_file
 
 DEFAULT_VIDEO_FOLDER = "video/default-folder"
 RECENT_VIDEO_FOLDER = "video/recent-folder"
@@ -110,6 +115,22 @@ def full_folder_message(working, folder=""):
     return f"{places}のドライブに空きがありません。\n不要なファイルを消して空きを作ってから、もう一度作成してください。"
 
 
+def _is_full(exc):
+    return (getattr(exc, "errno", None) == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112)
+            or NO_SPACE in str(exc))
+
+
+def _ran_out(exc):
+    """失敗 exc の元をたどって、空きが足りなかったせいかを返す。
+
+    失敗のあとは、作りかけのファイルを消して空きが戻っているので、今の空きを見ても分からない。"""
+    while exc is not None:
+        if _is_full(exc):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 @contextmanager
 def saving(path=None, working=None):
     """動画を作って保存する間の失敗を、理由と次にすることの分かる日本語の ValueError に替える。
@@ -122,8 +143,7 @@ def saving(path=None, working=None):
     except (InterruptedError, FileExistsError):
         raise
     except (OSError, ValueError, RuntimeError) as exc:
-        full = (getattr(exc, "errno", None) == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112)
-                or NO_SPACE in str(exc))
+        full = _is_full(exc)
         message = ""
         if full and working:
             message = full_folder_message(working, Path(path).absolute().parent if path else "")
@@ -147,3 +167,200 @@ def selected_mp4(path):
     if os.path.lexists(path):
         raise FileExistsError("同名の動画を上書きしません。別のファイル名を指定してください: " + path)
     return path
+
+
+ROOM = 16_000_000  # 保存先と作業用のフォルダーに、これだけの空きも無ければ、書けない場所と同じに扱う
+WORK_ROOM = 500_000_000  # 作業用のフォルダーに欲しい空き。10 秒の動画の絵を、圧縮の効かないときでも置ける量
+PAUSE = .5  # 秒。保存先を試し直すまでの間
+
+
+def _writes(path):
+    """path に、実際に書いて消せるか。権限、同期のソフト、フォルダーの保護、パスの長さは、書いてみないと分からない。"""
+    try:
+        with open(path, "xb") as out:
+            out.write(bytes(65536))
+    except (OSError, ValueError):
+        try:
+            Path(path).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+        return False
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass  # 書けることは分かった。消せないのは、ウイルス対策のソフトなどが読んでいる間だけ
+    return True
+
+
+def _free(folder):
+    try:
+        return shutil.disk_usage(folder).free
+    except OSError:
+        return 0
+
+
+def can_write(path):
+    """path の名前で動画を置けるか。名前の長さも、作りかけのファイルか path の長い方に合わせて試す。"""
+    folder, name = Path(path).absolute().parent, Path(path).name
+    trial = f"{PREFIX}{uuid.uuid4().hex[:8]}"
+    return _free(folder) > ROOM and _writes(folder / (trial + (name[len(trial):] if len(name) > len(trial) + 4 else ".mp4")))
+
+
+def spare_folders():
+    """頼まれた保存先に書けないとき、動画を代わりに置くフォルダー。書けるかは、使うときに試す。"""
+    local = os.environ.get("LOCALAPPDATA")
+    found = [Path(local) / "MovieMaker" / "videos" if local else Path.home() / ".moviemaker" / "videos"]
+    for place in (QStandardPaths.StandardLocation.MoviesLocation, QStandardPaths.StandardLocation.DocumentsLocation):
+        if folder := QStandardPaths.writableLocation(place):
+            found.append(Path(folder))
+    return found
+
+
+def _spare_paths(path):
+    """代わりの保存先のうち、書ける物。長すぎる名前と、使えない字は直す。"""
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(path).stem)[:60].rstrip(" .") or "MovieMaker"
+    for folder in spare_folders():
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        spare, index = folder / f"{stem}.mp4", 1
+        # 前の動画の設定や編集のファイルだけが残っている名前も、別の動画の物と組にならないように避ける
+        while any(os.path.lexists(spare.with_suffix(suffix)) for suffix in (".mp4", ".motion.json", ".movie.json", ".story.json")):
+            index += 1
+            spare = folder / f"{stem}_{index:02d}.mp4"
+        if can_write(spare):
+            yield spare
+
+
+def usable_path(path):
+    """作る前に決める保存先。path に書けなければ、代わりの場所。どこにも書けなければ path のまま（作った後に理由を伝える）。"""
+    return Path(path) if can_write(path) else next(_spare_paths(path), Path(path))
+
+
+def moved_note(asked, saved):
+    """頼まれた所と違う場所に保存したことの知らせ。頼まれたとおりなら空。"""
+    if not saved or Path(asked) == Path(saved) or Path(asked).resolve() == Path(saved).resolve():
+        return ""
+    return f"保存先（{Path(asked).absolute().parent}）に書き込めないため、次の場所に保存しました。\n{saved}"
+
+
+def save_video(path, build, *, publish=publish_new_file, again=False, check=lambda: None, elsewhere=True):
+    """build(作りかけのファイルの場所) で動画を作って path に保存し、保存した場所を返す。
+
+    AI の作成は長いので、できた動画を、保存先の都合で捨てない。作業用のフォルダーで作り終えてから保存先に写し、
+    書けなければ代わりの場所に置く。again は、build を安く繰り返せるとき。大きな動画を 2 か所に書かずに、保存先で直に作る。
+    check は、中止を例外で伝える関数。写す間に受け付けた中止も守る。publish は、代わりの場所で確定するときにも通す。
+    elsewhere を偽にすると、代わりの場所を使わない（見終わったら消すプレビュー）。
+    中止と、同じ名前の動画があるときの断りは、そのまま通す。
+    """
+    ready_work_folder(path)
+    if again and (lost := missing_folder(path)):
+        raise ValueError(lost)
+    target = usable_path(path) if elsewhere else Path(path)
+
+    def spares():
+        return (spare for spare in _spare_paths(path) if spare != target) if elsewhere else ()
+    if again:
+        try:
+            atomic_output(target, build, ".mp4", publish=publish)
+            return str(target)
+        except (InterruptedError, FileExistsError):
+            raise
+        except (OSError, ValueError, RuntimeError) as exc:
+            # 保存先のせいでない失敗は、場所を替えても同じになる。フォルダーごと消えたときは、選び直してもらう
+            if missing_folder(target) or not _ran_out(exc) and can_write(target):
+                raise
+            failed = exc
+        debuglog.write("保存先に書けないため、別の場所に保存します", f"{target}: {failed}")
+        for spare in spares():
+            check()
+            try:
+                atomic_output(spare, build, ".mp4", publish=publish)
+                return str(spare)
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, RuntimeError) as exc:
+                debuglog.write("別の場所にも保存できませんでした", f"{spare}: {exc}")
+        raise failed
+    with tempfile.TemporaryDirectory(prefix="moviemaker-save-", ignore_cleanup_errors=True) as folder:
+        made = Path(folder) / "video.mp4"
+        build(str(made))
+
+        def put(tmp):
+            shutil.copyfile(made, tmp)
+            check()
+        for left in (2, 1, 0):
+            try:
+                atomic_output(target, put, ".mp4", publish=publish)
+                return str(target)
+            except (InterruptedError, FileExistsError):
+                raise
+            except OSError as exc:
+                failed = exc
+                if left and not _ran_out(exc) and can_write(target):
+                    time.sleep(PAUSE)  # ウイルス対策のソフトなどが、できたばかりのファイルを読んでいる間だけの失敗がある
+                else:
+                    break
+        debuglog.write("保存先に書けないため、別の場所に保存します", f"{target}: {failed}")
+        for spare in spares():
+            try:
+                atomic_output(spare, put, ".mp4", publish=publish)
+                return str(spare)
+            except InterruptedError:
+                raise
+            except OSError as exc:
+                debuglog.write("別の場所にも保存できませんでした", f"{spare}: {exc}")
+        raise ValueError(save_error_message(path, failed)) from failed
+
+
+def work_folder(prefix="moviemaker-", near=None):
+    """作業用の一時フォルダーを、書ける場所に作って返す（tempfile.TemporaryDirectory）。near は ready_work_folder と同じ。
+
+    tempfile を直に使うと、TEMP が満杯か書けない PC では、そこで止まる。"""
+    place = ready_work_folder(near)
+    try:
+        return tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
+    except OSError as exc:
+        debuglog.write("作業用のフォルダーを作れませんでした", f"{place}: {exc}")
+        raise ValueError(full_folder_message(place) if _is_full(exc) else
+                         f"作業用のフォルダー（{place}）に書き込めません。\n"
+                         "ほかのアプリを閉じるか、PC を再起動してから、もう一度試してください。") from exc
+
+
+def ready_work_folder(near=None):
+    """作業用のフォルダー（いつもは TEMP）に書けるかを試し、だめなら別の場所に替えて、使う場所を返す。
+
+    near は、これから保存する動画。TEMP のドライブが満杯でも、保存先のドライブには空きがあることが多い。
+    tempfile の置き場ごと替えるので、作成と編集のどの一時ファイルも、同じ場所に作られる。
+    """
+    places = []
+    try:
+        places.append(tempfile.gettempdir())
+    except OSError:
+        pass  # TEMP も、その代わりの場所も使えない PC
+    if local := os.environ.get("LOCALAPPDATA"):
+        places.append(os.path.join(local, "MovieMaker", "work"))
+    folder = Path(near).absolute().parent if near is not None and str(near) else None
+    # 作りかけの動画の場所を渡されたときは、すぐ消える作業用のフォルダーの中なので、使わない
+    if folder is not None and not (places and folder.is_relative_to(places[0])):
+        places.append(str(folder))
+    best, most = None, -1
+    for index, place in enumerate(places):
+        try:
+            if index and place != str(folder):  # 保存先のフォルダーは、勝手に作らない
+                os.makedirs(place, exist_ok=True)
+        except OSError:
+            continue
+        free = _free(place)
+        if free <= most or not _writes(os.path.join(place, f"{PREFIX}{uuid.uuid4().hex[:8]}.tmp")):
+            continue
+        best, most = place, free
+        if free >= WORK_ROOM:
+            break
+    if best is None:
+        return places[0] if places else None  # どこにも書けない。作る所で、理由を伝える
+    if best != places[0]:
+        debuglog.write("作業用のフォルダーを替えました", best)
+    tempfile.tempdir = best
+    return best

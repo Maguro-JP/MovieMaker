@@ -14,15 +14,16 @@ import time
 from PySide6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal, QSettings
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QGridLayout,
+    QApplication, QComboBox, QDockWidget, QFileDialog, QGridLayout,
     QHBoxLayout, QInputDialog, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabBar, QTabWidget,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStyle, QTabBar, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
+from .fields import Choice, Decimal, Whole
 from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
-from .atomic_output import atomic_output, clear_unfinished_later, publish_new_file
+from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
 from .gpu_setup import awake_while
 from .instruction import InstructionJob, Instructions, Request, WAN_SECONDS
@@ -35,8 +36,8 @@ from .pngcodec import read_png, write_png
 from .project import REQUEST_PATHS, Project, Segment, load_project
 from .provider import load_original_frames
 from .reference_picture import load as load_reference
-from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, picking_folder, project_name, remember_picked, remember_video,
-                            save_error_message, save_suggestion, selected_mp4, video_folder)
+from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, missing_folder, moved_note, picking_folder, project_name, remember_picked,
+                            remember_video, save_error_message, save_suggestion, save_video, selected_mp4, video_folder, work_folder)
 
 # 資料絵と文から動画を作る生成モデル
 PICTURE_ENGINES = ("wan22", "ltx", "vace")
@@ -217,19 +218,22 @@ class ExportJob(QThread):
         super().__init__(parent)
         self.project = project
         self.destination = destination
+        self.moved = ""
 
     @awake_while
     def run(self):
         try:
             frames = self._load_frames()
-            atomic_output(self.destination, lambda tmp: make_from_keyframes(
+            if lost := missing_folder(self.destination):
+                raise ValueError(lost)
+            saved = save_video(self.destination, lambda tmp: make_from_keyframes(
                 frames, tmp, fps=self.project.fps, segment_seconds=self.project.segment_seconds,
                 transitions=self.project.transitions,
                 # 画面に配置した元絵をゲイン補正で塗り替えない。
                 flicker_fix=False,
-            ), suffix=".mp4", publish=publish_new_file)
+            ), elsewhere=not getattr(self, "is_preview", False))
         except FileExistsError as exc:
-            # 上書きしない旨の説明は atomic_output が日本語で用意している。
+            # 上書きしない旨の説明は publish_new_file が日本語で用意している。
             self.outcome.emit("", str(exc))
         except OSError as exc:
             # 英語の OS エラーや一時ファイル名ではなく、保存先と次の一手を伝える。
@@ -237,7 +241,8 @@ class ExportJob(QThread):
         except Exception as exc:
             self.outcome.emit("", str(exc) or type(exc).__name__)
         else:
-            self.outcome.emit(self.destination, "")
+            self.moved = moved_note(self.destination, saved)
+            self.outcome.emit(saved, "")
 
     def _load_frames(self):
         """素材を読む。追加後に移動・削除された素材は、その名前と直し方を伝える。"""
@@ -478,13 +483,13 @@ class Editor(QMainWindow):
         fields.setVerticalSpacing(5)
         fields.setRowMinimumHeight(0, 30)
         fields.setRowMinimumHeight(1, 30)
-        self.seconds = QDoubleSpinBox(objectName="seconds")
+        self.seconds = Decimal(objectName="seconds")
         self.seconds.setMinimumHeight(30)
         self.seconds.setRange(0, 3600)
         self.seconds.setDecimals(3)
         self.seconds.setSingleStep(0.1)
         self.seconds.setSuffix(" 秒")
-        self.transition = QComboBox(objectName="transition")
+        self.transition = Choice(objectName="transition")
         self.transition.setMinimumHeight(30)
         for text, value in TRANSITIONS.items():
             self.transition.addItem(text, value)
@@ -493,7 +498,7 @@ class Editor(QMainWindow):
         fields.addWidget(QLabel("つなぎ方"), 1, 0)
         fields.addWidget(self.transition, 1, 1)
         right.addLayout(fields)
-        self.fps = QSpinBox(objectName="fps")
+        self.fps = Whole(objectName="fps")
         self.fps.setRange(1, MAX_FPS)
         self.fps.setSuffix(" fps")
         self.fps.setValue(24)
@@ -558,7 +563,7 @@ class Editor(QMainWindow):
         self.art_button = QPushButton("＋ 資料絵を選ぶ")
         self.art_button.clicked.connect(self.choose_art)
         self.art_button.setToolTip("動画の元にする絵を選びます。選んだら、文を「送信」で送ってください。")
-        self.video_mode = QComboBox()
+        self.video_mode = Choice()
         self.video_mode.addItem("立ち絵の待機  /  THA3・CPU","portrait")
         self.video_mode.addItem("画像から動画  /  Wan 2.2・GPU","wan22")
         self.video_mode.addItem("文章から動画  /  Wan 2.1・GPU","wan")
@@ -591,7 +596,7 @@ class Editor(QMainWindow):
         self.sample_button = QPushButton("AtelIer の立ち絵で生成")
         self.sample_button.clicked.connect(self.sample_idle)
         tool_layout.addWidget(self.sample_button)
-        self.output_rate = QComboBox()
+        self.output_rate = Choice()
         self.output_rate.setToolTip("チャット本文で fps を指定した場合は、その値を優先します。")
         self.output_rate.setAccessibleName("動画の出力フレームレート")
         self.output_rate.addItem("モデル標準",0)
@@ -3006,6 +3011,9 @@ class Editor(QMainWindow):
                 self.conversation.post("試写用に保存しました  "+Path(path).name+"\n"+self._idle_warning)
             else:
                 self.conversation.post("作成しました  "+Path(path).name+"\n"+self._next_step(job.request))
+            moved = getattr(job, "moved", "")
+            if moved and isinstance(moved, str):
+                self.conversation.post(moved)
         else:
             self.conversation.post(error or "作成を停止しました。")
         if (error or stopped) and self.timeline.currentRow() < 0:
@@ -3080,8 +3088,8 @@ class Editor(QMainWindow):
         if self.job is not None or self._instruction_job is not None or self._preview_dialog is not None or len(self.paths) < 2:
             return
         try:
-            temp = tempfile.TemporaryDirectory(prefix="moviemaker-preview-", ignore_cleanup_errors=True)
-        except OSError as exc:
+            temp = work_folder("moviemaker-preview-")
+        except ValueError as exc:
             self.preview_error(str(exc))
             return
         self._preview_temp = temp
@@ -3170,7 +3178,7 @@ class Editor(QMainWindow):
             self.export_error(error)
         else:
             remember_video(self._settings, path)
-            self.statusBar().showMessage(f"書き出しました: {path}")
+            self.statusBar().showMessage(job.moved.replace("\n", " ") or f"書き出しました: {path}")
         if getattr(self, "_close_after_export", False):
             self._close_after_export = False
             self.close()
@@ -3226,16 +3234,19 @@ class Editor(QMainWindow):
 def main() -> int:
     smoke = "--smoke-test" in sys.argv[1:]
     app = create_application()
+    from .window_fit import keep_inside
     if smoke:
         # 検査の一時生成物・履歴を普通の利用者設定へ残さない。
         with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
             settings = QSettings(str(Path(directory) / "smoke.ini"), QSettings.Format.IniFormat)
             window = Editor(settings=settings)
+            keep_inside(window)
             window.show()
             result = _desktop_smoke(app, window)
             settings.sync()
             return result
     from . import __version__, debuglog
+    from .startup import open_editor
     debuglog.start(__version__)
     clear_unfinished_later()
     if "--full-check" in sys.argv[1:-1]:
@@ -3244,8 +3255,9 @@ def main() -> int:
         folder = Path(sys.argv[sys.argv.index("--full-check") + 1]).resolve()
         with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
             window = Editor(settings=QSettings(str(Path(directory) / "check.ini"), QSettings.Format.IniFormat))
+            keep_inside(window)
             window.show()
-            return FullCheck(app, window, folder).run()
+            return FullCheck(app, window, folder, movie_only="--movie-only" in sys.argv).run()
     if "--ai-setup" in sys.argv[1:]:
         # スタートメニューの「MovieMaker GPU Setup」。編集画面を開かずに、アプリの中と同じ準備だけを進める。
         from .gpu_setup import GpuSetupDialog
@@ -3255,9 +3267,14 @@ def main() -> int:
     # GPU を使えるかの答えには数秒かかることがある。準備の画面を開くまでに分かるように、裏で聞き始める
     from .video_preflight import known_blocked
     known_blocked()
-    window = Editor()
+    window, note = open_editor(Editor, lambda: QSettings("Maguro-JP", "MovieMaker"))
+    keep_inside(window)
     window.show()
-    return app.exec()
+    if note:
+        box = QMessageBox(QMessageBox.Icon.Information, "MovieMaker", note, parent=window)
+        box.open()  # 待たせずに、画面の上に出す
+    from .movie_player import end
+    return end(app.exec(), window._settings)
 
 
 def _desktop_smoke(app, window):

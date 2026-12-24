@@ -7,12 +7,12 @@ from pathlib import Path
 import re
 import tempfile
 
-from .ai_movie import BLEND_NOTICES, RIFE_CHECKING, ai_python, generate, rife_ready, run_process
+from .ai_movie import BLEND_NOTICES, RIFE_CHECKING, ai_python, generate, rife_keeps_stopping, rife_ready, run_drawing, run_process
 from .atomic_output import atomic_output, publish_new_file
+from .save_location import moved_note, ready_work_folder, save_video, work_folder
 from .cutting import JOINS, Clip, Movie, run_ffmpeg
 from .instruction import Request
 from .media_check import require_decodable_video, source_codec, source_color
-from .pipeline import find_ffmpeg
 
 CANVASES = {
     "横 16:9": ((640, 360), "横  1280 × 720"),
@@ -491,9 +491,9 @@ def direction(brief):
 
 
 def worker(config, check, progress):
-    with tempfile.TemporaryDirectory() as temp:
-        run_process([ai_python(), "-u", str(Path(__file__).with_name("story_worker.py"))],
-                    Path(temp), check, lambda _name, msg: progress(msg), config)
+    with work_folder() as temp:
+        run_process([ai_python(gpu=False), "-u", str(Path(__file__).with_name("story_worker.py"))],
+                    Path(temp), check, lambda _name, msg: progress(msg), dict(config, cpu=True))
 
 
 def check_plan_length(seconds, engine):
@@ -510,7 +510,7 @@ def write_plan(brief, seconds, check, progress, count=None, engine="turbo"):
         check_plan_length(seconds, engine)
         limit = scene_limit(engine)
         count = min(30, seconds, max(2, round(seconds / 5), -(-seconds // limit)))
-    with tempfile.TemporaryDirectory() as temp:
+    with work_folder() as temp:
         output = Path(temp) / "scenario.txt"
         worker(dict(task="scenario", brief=brief, count=count, output=str(output)), check, progress)
         answer = output.read_text(encoding="utf8")
@@ -565,6 +565,8 @@ def visual_path(story, shot, folder):
 BLENDED = "-blend"
 # 重ね合わせで作った場面を使うときの知らせ。あとで作画からやり直すことを、先に伝えておく。
 BLEND_REUSED = "重ね合わせで作った映像を再利用します。補間モデルを使えるようになると、補間で作り直します。"
+# 補間の処理が止まるせいで重ね合わせになった場面を使うときの知らせ。描き直しても同じ仕上がりになる。
+BLEND_KEPT = "重ね合わせで作った映像を再利用します。この PC では補間の処理が途中で止まるため、作り直しません。"
 # 重ね合わせで作った場面を作り直す前の知らせ。字幕や音楽だけを変えた仕上げ直しでも、作画が始まる理由を伝える。
 BLEND_REMAKE = "補間モデルを使えるようになったため、重ね合わせで作った場面を、補間で作り直します。"
 
@@ -585,7 +587,7 @@ def interpolation_ready(check, progress):
         if detail == RIFE_CHECKING:
             progress(f"{name}  {detail}")
     try:
-        with tempfile.TemporaryDirectory() as tmp:
+        with work_folder() as tmp:
             return rife_ready(tmp, check, note, optional=True)
     except Exception:
         check()  # 中止は、そのまま伝える
@@ -612,7 +614,8 @@ def visual(story, shot, folder, check, progress):
     reference = str(picture.resolve()) if picture else ""
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
-    remaking = is_blended(path) and interpolation_ready(check, progress)
+    stopping = is_blended(path) and rife_keeps_stopping()
+    remaking = is_blended(path) and not stopping and interpolation_ready(check, progress)
     if remaking:
         # 重ね合わせで作った場面は、補間モデルを使えるようになったら作り直す。使えない間は、そのまま使う。
         path = path.with_name(path.stem[:-len(BLENDED)] + path.suffix)
@@ -643,7 +646,7 @@ def visual(story, shot, folder, check, progress):
         if blended:
             path = blended_path(path)
     elif is_blended(path):
-        progress(BLEND_REUSED)
+        progress(BLEND_KEPT if stopping else BLEND_REUSED)
     else:
         progress("作成済みの映像を再利用します")
     return path
@@ -669,6 +672,7 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     story.check_lengths(selected, folder)
     assets = folder/"素材"
     assets.mkdir(exist_ok=True, parents=True)
+    ready_work_folder(folder/"作品.mp4")
     # 差し替え素材は、時間のかかる生成を始める前に確かめる
     codecs = {}
     for i, shot in enumerate(story.shots):
@@ -744,7 +748,12 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     stem = folder/f"作品-{number:02d}"
     from .cutting import render
     output = stem.with_suffix(".mp4")
-    render(movie, output, progress, lambda: check() or False)
+    saved = render(movie, output, progress, lambda: check() or False)
+    if saved and Path(saved) != output:
+        # フォルダーに書けなくなっている。動画と揃いの控えも同じ所に置き、続きから編集できるようにする
+        output = Path(saved)
+        stem = output.with_suffix("")
+        progress(moved_note(folder/"作品.mp4", output))
     # 中止や失敗で動画の無い json を残さないよう、動画が確定してから書く。
     movie.save(str(stem)+".movie.json")
     if edited_since(output):
@@ -846,8 +855,7 @@ def correct_motion(drawings, seconds, canvas, output, loop, check, progress, idl
                  drawings=drawings, loop=loop, idle=idle)
         require_decodable_video(tmp)
         check()
-    atomic_output(output, build, ".mp4", publish=publish_new_file)
-    return Path(output)
+    return Path(save_video(output, build, check=check))
 
 
 def generate_drawings(reference, prompt, provider, canvas, seed, folder, check, progress):
@@ -859,8 +867,13 @@ def generate_drawings(reference, prompt, provider, canvas, seed, folder, check, 
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         root = Path(tmp)
         config["folder"] = tmp
-        run_process([ai_python(), "-u", str(Path(__file__).with_name("generate_ai.py"))],
-                    root,check,lambda title,msg:progress(f"{title}  {msg}"),config)
+        def note(title, msg):
+            progress(f"{title}  {msg}")
+        if provider == "local":
+            run_drawing(root, check, note, config)
+        else:
+            # 料金のかかる依頼なので、失敗しても、自動では送り直さない
+            run_process([ai_python(gpu=False), "-u", str(Path(__file__).with_name("generate_ai.py"))], root, check, note, dict(config, cpu=True))
         check()
         count = 6 if provider == "openai_full" else 4
         files = [f"key{i}.png" for i in range(count)]
@@ -891,8 +904,7 @@ def portrait_take(reference, eyes, direction, smile, seconds, output, check, pro
                  portrait=(eyes, direction, smile), acting=acting)
         require_decodable_video(tmp)
         check()
-    atomic_output(output, build, ".mp4", publish=publish)
-    return Path(output)
+    return Path(save_video(output, build, publish=publish, check=check))
 
 
 def wan_idle_take(reference,prompt,seconds,seed,size,output,check,progress):
@@ -904,5 +916,4 @@ def wan_idle_take(reference,prompt,seconds,seed,size,output,check,progress):
         generate(req,tmp,check,lambda title,detail:progress(f"{title}  {detail}"))
         require_decodable_video(tmp)
         check()
-    atomic_output(output,write,".mp4",publish=publish_new_file)
-    return Path(output)
+    return Path(save_video(output, write, check=check))

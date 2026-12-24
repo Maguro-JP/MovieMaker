@@ -14,6 +14,8 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QVBoxLayout, QWidget)
 
+from . import bundled_models
+
 SETTING = "guide/shown"
 RECOMMENDED_MODEL = "wan21-diffusers"
 
@@ -123,7 +125,8 @@ def ai_state():
         if bundled_ai.is_bundled(python) and kind == "cpu":
             return kind, BUNDLED_READY + (BUNDLED_NOTE if needs_gpu_setup() else _cpu_note())
         if python:
-            return kind, "準備済みです（GPU 用）。" if kind == "gpu" else "準備済みです（CPU 用）。" + _cpu_note()
+            note = BUNDLED_NOTE if needs_gpu_setup() else _cpu_note()
+            return kind, "準備済みです（GPU 用）。" if kind == "gpu" else "準備済みです（CPU 用）。" + note
     try:
         python = ai_movie.ai_python()
     except RuntimeError:
@@ -164,13 +167,22 @@ def bundle_in_use():
     return kind == "cpu" and bundled_ai.is_bundled(python)
 
 
+def _gpu_untried():
+    """アプリの準備で作った CPU 用の環境で動いていて、その準備が、GPU があるかを見ていないか。"""
+    from . import ai_movie, gpu_setup
+    if os.environ.get("MOVIEMAKER_AI_PYTHON"):
+        return False
+    python, kind = ai_movie.managed_python()
+    return kind == "cpu" and (Path(python).parent.parent / gpu_setup.GPU_UNTRIED).is_file()
+
+
 def needs_gpu_setup():
-    """いまは同梱の一式（CPU 用）で動いていて、GPU 用の準備をすれば、動画モデルも使える見込みがあるか。
+    """いまは CPU 用（同梱の一式か、GPU を見ずに準備した環境）で動いていて、GPU 用の準備をすれば、動画モデルも使える見込みがあるか。
 
     GPU が無いか使えないと分かっている PC と、前の準備で使えなかった PC では、同じ取得を繰り返させない。
     """
     from . import gpu_setup, video_preflight
-    return (bundle_in_use() and gpu_setup.available() and not gpu_unused_cause() and not video_preflight.known_blocked()
+    return ((bundle_in_use() or _gpu_untried()) and gpu_setup.available() and not gpu_unused_cause() and not video_preflight.known_blocked()
             and not video_preflight.nvidia_absent())
 
 
@@ -266,13 +278,12 @@ def wan_download():
 def request_plan(req, *, chosen=True):
     """依頼 req の作成を始める前に、入れる物。chosen は、生成モデルを利用者が自分で選んだか。
 
-    選んでいない人の依頼は、準備のあとにこの PC で最初に選ばれる生成モデルで作る（準備の前は GPU の有無が
-    まだ反映されておらず、GPU のある PC でも AI 作画が出ているため）。
+    選んでいない人の依頼は、この PC で最初に選ばれる生成モデルで作る（first_setup.Plan の None）。
     """
     from . import first_setup
     japanese = bool(re.search(r"[ぁ-ヿ一-鿿]", req.prompt))
     engine = req.engine
-    if not chosen and needs_setup() and req.seconds <= first_setup.WAN_SECONDS:
+    if not chosen and needs_setup():
         engine = None
     if req.model_path and not req.model_profile:
         # 自分で選んだフォルダーで作る人には、AI の準備のほかは勧めない
@@ -297,7 +308,7 @@ def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=Non
     dialog = first_setup.FirstSetup(parent, plan or first_setup.Plan(), work=work, gpu=gpu, after=after)
 
     def finished(_code):
-        stays = dialog.plan.setup and bundle_in_use()
+        stays = dialog.plan.setup and (bundle_in_use() or _gpu_untried())
         if dialog.outcome == "ok":
             proceed()
         elif dialog.outcome == "later" and stays:
@@ -360,6 +371,16 @@ def translator_status(cache=None):
     if found or cache and _present(translator_model_store, cache):
         return "取得済み: 日本語の指示をそのまま使えます。"
     return "未取得: 日本語で指示を書くなら要ります。"
+
+
+# 配布の条件で、使う人の見える所に出すと決まっている表示（licenses/Notice.txt）
+CREDIT = "AI 作画: Powered by Stability AI（SD-Turbo）"
+CREDIT_BUNDLED = "同梱のモデルの配布元と利用条件は、インストール先の models フォルダーの中の licenses フォルダーにあります。"
+
+
+def credits():
+    """モデルを入れていない版と、ソースからの起動では、同梱の物があるように書かない。"""
+    return CREDIT + ("\n" + CREDIT_BUNDLED if bundled_models.licenses() else "")
 
 
 def should_show(settings):
@@ -505,6 +526,9 @@ class GettingStarted(QDialog):
         self.translator_button.clicked.connect(self.open_translator)
         self.translator_status = self._single(root, "日本語の翻訳モデル", translator_status(cache), self.translator_button)
         self._show_bundle()
+        self._line(root)
+        self.credits = _StatusLabel(credits())
+        root.addWidget(self.credits)
         root.addStretch(1)
         close = QPushButton("閉じる")
         close.clicked.connect(self.accept)
@@ -559,7 +583,7 @@ class GettingStarted(QDialog):
         """GPU を使えないという答えが、画面を出したあとに届いた。表を、この PC で入れる物に替える。"""
         if self._preparing:  # 準備の窓と同じ plan を使っている。途中で替えると、窓が、進めている物を見失う
             return
-        if self.plan.kind == "gpu" and self.plan.learn():
+        if self.plan.learn():
             self._show_bundle()
             self._fit_height()
 
@@ -604,6 +628,7 @@ class GettingStarted(QDialog):
         """文が全部入る高さまで、窓を広げる。画面の使える高さを超える分は、スクロールして読む。"""
         for widget in (self, *self.findChildren(QWidget)):
             widget.ensurePolished()  # アプリのスタイル（文字の大きさ、ボタンの余白）を当ててから測る
+        self._steps.activate()  # 替えた文の高さを、行の中の入れ物まで測り直させる。測り直さないと、前の文の高さで足りるとみなし、文が切れる
         outer = self.layout()
         margins = outer.contentsMargins()
         width = self.width() - margins.left() - margins.right()

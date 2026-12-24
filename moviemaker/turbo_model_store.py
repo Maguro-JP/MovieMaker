@@ -59,8 +59,8 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
 
 
 def configure_worker(config, env, cache):
-    """取得済みなら、作成の処理にその場所を使わせる（もう一度取りに行かせない）。"""
-    if config.get("engine") not in ("turbo", "drawing") or os.environ.get("MOVIEMAKER_TURBO"):
+    """同梱の物が無く、取得済みなら、作成の処理にその場所を使わせる（もう一度取りに行かせない）。"""
+    if config.get("engine") not in ("turbo", "drawing") or env.get("MOVIEMAKER_TURBO"):
         return
     root = snapshot_root(cache)
     if store.files_present(root, _FILES):

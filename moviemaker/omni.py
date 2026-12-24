@@ -7,8 +7,8 @@ from pathlib import Path
 import urllib.error
 import urllib.request
 
-from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video
+from .save_location import save_video
 
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 MODEL = "gemini-omni-1.2-flash"
@@ -67,5 +67,4 @@ def render(png,prompt,seconds,aspect,output,check,progress):
         Path(tmp).write_bytes(output_video(result))
         require_decodable_video(tmp)
         check()
-    atomic_output(output,write,".mp4",publish=publish_new_file)
-    return Path(output)
+    return Path(save_video(output,write,check=check))

@@ -2,7 +2,7 @@ import errno
 import unittest
 import unittest.mock
 
-from moviemaker import generate_ai
+from moviemaker import generate_ai, light_model
 
 
 class LocalEntryNotFoundError(Exception):
@@ -54,7 +54,8 @@ class WorkerErrorTest(unittest.TestCase):
         for error, told in ((SafetensorError("Error while deserializing header"), True), (wrapped, True),
                             (InvalidProtobuf("Protobuf parsing failed."), True),
                             (json.JSONDecodeError("Expecting value", "", 0), True),
-                            (ValueError(generate_ai.BLACK), True),
+                            (ValueError(generate_ai.BLACK), True), (ValueError(generate_ai.UNTRANSLATED), True),
+                            (light_model.Damaged("モデルに無い重みです: a"), True),
                             (ValueError("LTX の出力サイズが違います"), False),
                             (RuntimeError("CUDA out of memory"), False),
                             (OSError(errno.ENOSPC, "No space left on device"), False)):
