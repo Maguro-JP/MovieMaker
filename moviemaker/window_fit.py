@@ -17,6 +17,22 @@ QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal {background:tran
 """
 
 
+class _Page(QWidget):
+    """スクロールする中身。いまの幅で、折り返した文が全部入る高さを下限にする。
+
+    スクロールの欄は、折り返しで増える行を数えないので、任せると、文の下の行が切れる。"""
+
+    def fit(self):
+        rows = self.layout()
+        self.setMinimumHeight(max(rows.totalMinimumSize().height(), rows.totalHeightForWidth(self.width())))  # 折り返す文が無ければ -1
+
+    def event(self, event):
+        done = super().event(event)
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest) and self.layout():
+            self.fit()
+        return done
+
+
 class Body(QScrollArea):
     """入り切らない窓の、決定のボタンの行より上を入れる欄。"""
 
@@ -26,7 +42,7 @@ class Body(QScrollArea):
         self.setWidgetResizable(True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # 欄に移れば、そこまで自動で送られる
         self.setStyleSheet(_BAR)
-        self.page = QWidget()
+        self.page = _Page()
         self.page.setObjectName("fitted-page")
         self.page.setStyleSheet("#fitted-page { background: transparent; }")
         self.viewport().setAutoFillBackground(False)
@@ -63,10 +79,15 @@ def _scroll(window, keep):
         order.append(each)
         each = each.nextInFocusChain()
     while layout.count() > keep:
-        stretch, item = layout.stretch(0), layout.takeAt(0)
-        if item.widget() is not None:
-            body.rows.addWidget(item.widget(), stretch, item.alignment())
-        elif item.layout() is not None:
+        stretch, item = layout.stretch(0), layout.itemAt(0)
+        if (widget := item.widget()) is not None:
+            place = item.alignment()
+            # takeAt で外すと、前の入れ物が残り、文を替えても、Qt が新しい入れ物に知らせない（初めの高さのままになる）
+            layout.removeWidget(widget)
+            body.rows.addWidget(widget, stretch, place)
+            continue
+        layout.takeAt(0)
+        if item.layout() is not None:
             item.layout().setParent(None)
             body.rows.addLayout(item.layout(), stretch)
         else:
@@ -109,6 +130,16 @@ def fit(window):
     if window.testAttribute(Qt.WidgetAttribute.WA_Moved) and not area.contains(frame):  # 前に開いた画面の、外の位置のまま
         window.move(max(area.left(), min(window.x(), area.right() - frame.width() + 1)),
                     max(area.top(), min(window.y(), area.bottom() - frame.height() + 1)))
+
+
+def reveal(window, widget):
+    """文を替えた widget を、次の並べ直しを待たずに置き直す。スクロールする形の窓では、見える所まで送る。"""
+    window.layout().activate()
+    body = window.findChild(Body)
+    if body is not None and body.isAncestorOf(widget):
+        body.page.fit()
+        body.rows.activate()
+        body.ensureWidgetVisible(widget, 0, 0)
 
 
 class _Fitter(QObject):

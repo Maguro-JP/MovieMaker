@@ -7,15 +7,16 @@ import threading
 from typing import Callable
 
 from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout,
+    QApplication, QCheckBox, QDialog, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QVBoxLayout,
 )
 
 from . import video_model_store as store
-from .getting_started import call_attention
+from .getting_started import _BREAK, _StatusLabel, call_attention
 from .gpu_setup import awake_while
 from .model_paths import shared_hub_dir
-from .window_fit import keep_inside
+from .window_fit import keep_inside, reveal
 
 
 @dataclass(frozen=True)
@@ -302,6 +303,31 @@ class Transfer(QThread):
             self.result.emit(files, "")
 
 
+class _PlaceLabel(_StatusLabel):
+    """場所を選んで写せる文。写した文には、折り返しの印を入れない（印が入ると、貼り付けた場所を開けない）。"""
+
+    def __init__(self):
+        super().__init__("")
+        self.setObjectName("")
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    def copy(self):
+        if self.hasSelectedText():
+            QApplication.clipboard().setText(self.selectedText().replace(_BREAK, "").replace("\u2029", "\n"))
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self.copy()
+        else:
+            super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        menu.addAction("コピー", self.copy).setEnabled(self.hasSelectedText())
+        menu.addAction("すべて選択", lambda: self.setSelection(0, len(super(_PlaceLabel, self).text())))
+        menu.exec(event.globalPos())
+
+
 class ModelDownloadView(QDialog):
     def __init__(self, parent=None, *, cache=None, profile=None):
         super().__init__(parent)
@@ -322,11 +348,8 @@ class ModelDownloadView(QDialog):
         description = QLabel(self.profile.description)
         description.setWordWrap(True)
         layout.addWidget(description)
-        info = self.info = QLabel()
+        info = self.info = _PlaceLabel()
         self.show_amount()
-        info.setTextFormat(Qt.TextFormat.PlainText)
-        info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        info.setWordWrap(True)
         layout.addWidget(info)
         if self.profile.terms_url:
             terms = QLabel(f'<a href="{self.profile.terms_url}">配布元の利用条件を開く</a>')
@@ -343,9 +366,8 @@ class ModelDownloadView(QDialog):
         self.progress.setRange(0, 0)
         self.progress.hide()
         layout.addWidget(self.progress)
-        self.message = QLabel(self.initial_message())
-        self.message.setTextFormat(Qt.TextFormat.PlainText)
-        self.message.setWordWrap(True)
+        self.message = _StatusLabel(self.initial_message())
+        self.message.setObjectName("")
         layout.addWidget(self.message)
         layout.addStretch(1)
         buttons = QHBoxLayout()
@@ -516,6 +538,7 @@ class ModelDownloadView(QDialog):
         """文を入れ、窓の高さを合わせる。"""
         self.message.setText(text)
         self.grow_to_message()
+        reveal(self, self.message)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -527,7 +550,6 @@ class ModelDownloadView(QDialog):
         needed = self.layout().totalHeightForWidth(self.width())
         if needed > self.height():
             self.resize(self.width(), needed)
-        self.layout().activate()  # 窓の高さが同じだと、並べ直しは後回しになる。忙しい PC で、文が切れたまま見えないようにする
 
     def reject(self):
         if self.worker is None:
