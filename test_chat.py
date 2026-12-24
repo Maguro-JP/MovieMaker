@@ -1306,6 +1306,40 @@ class GuideTests(unittest.TestCase):
                 self.assertIsNot(s.movie,before)
             s.commit(before,0)
 
+    def test_only_with_an_item_or_a_degree_is_not_a_part(self):
+        """「だけ」は項目や程度にも付く。物の名前でなければ、今までどおり掛ける。"""
+        s = self.studio()
+        for text in ("速さだけ速くして","動きだけスローにして","テンポだけ速くして","見た目だけ明るくして","雰囲気だけ明るくして","トーンだけ暗く",
+                     "画質だけシャープに","2割だけ明るく","20だけ明るくして","クリップ1をぼかして","今の部分だけ明るく","一番目だけ明るく","一番目をぼかして",
+                     "この1本だけ明るく","録画をぼかして","残りをぼかして","本編をぼかして","風景をぼかして"):
+            before = s.movie
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertIsNot(s.movie,before)
+            s.commit(before,0)
+
+    def test_the_name_of_a_half_may_be_longer(self):
+        for text,key,values in (("後半部分だけ明るくして","brightness",[0,5]),("前半部分だけ速くして","speed",[1.25,1]),("後半のほうだけゆっくり","speed",[1,.75]),
+                                ("前半部分をぼかして","effect",["ぼかし","なし"]),("前半分をぼかして","effect",["ぼかし","なし"])):
+            s = self.studio()
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual([getattr(c,key) for c in s.movie.clips],values)
+
+    def test_silence_and_other_words_for_the_start_need_seconds(self):
+        s = self.studio()
+        before = s.movie
+        for text in ("最後だけ無音に","最後を無音にして","最後だけミュート","最後の音をなくして","初めをゆっくり","はじめをゆっくり","始まりをゆっくり",
+                     "はじめだけ明るく","最後の速さを下げて"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません.*秒"):
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+        for text in ("無音にして","ミュートして","はじめからゆっくり再生して"):
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertIsNot(s.movie,before)
+            s.commit(before,0)
+
     def test_requests_for_the_whole_are_still_read(self):
         """全体への頼み、項目への「だけ」、秒や前半の頼みは、今までどおり掛かる。"""
         for text,key,values in (("ぼかして","effect",["ぼかし"]),("全体をぼかして","effect",["ぼかし"]),("画面をぼかして","effect",["ぼかし"]),
