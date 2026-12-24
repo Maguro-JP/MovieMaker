@@ -46,6 +46,8 @@ if ($AiPython) {
   python tools/build_ai_python.py --check $bundle
   if ($LASTEXITCODE -ne 0) { throw "The installed AI bundle does not work ($LASTEXITCODE)." }
 }
+# モデルを入れない設定で作ったのに入っていれば、画面の文と中身が食い違う
+if (-not $Models -and (Test-Path (Join-Path $dir "models"))) { throw "The installer holds models although it should not." }
 if ($Models) {
   $python = Join-Path $dir "ai-python\python.exe"
   $app = Join-Path $dir "MovieMaker.exe"

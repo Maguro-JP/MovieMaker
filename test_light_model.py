@@ -132,6 +132,32 @@ class LightModelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "無い重み"):
             load(torch.nn.Linear(2, 2, device="meta"), path)
 
+    def test_every_kind_of_damage_in_the_list_of_weights_is_told_to_the_app(self):
+        """見出しの名前・形・場所のどれが 1 文字変わっても、アプリが照合して取り直せるように、壊れていることを伝える。"""
+        import shutil
+        from moviemaker import generate_ai
+        for source, file in ((self.model, "unet/diffusion_pytorch_model.fp16.safetensors"), (self.packed(), "text_encoder/model.light.safetensors"),
+                             (self.packed(), "unet/diffusion_pytorch_model.light.safetensors")):
+            for old, new in ((b'.weight"', b'.qeight"'), (b'.bias"', b'.qias"'), (b".scale8", b".scale9"), (b'"shape":[', b'"shape":[9')):
+                place = Path(tempfile.mkdtemp(dir=self.folder)) / "broken"
+                shutil.copytree(source, place)
+                data = (place / file).read_bytes()
+                if old not in data:
+                    continue
+                if len(new) > len(old):  # 見出しの長さを変えないように、うしろの空白を 1 つ減らすか、数を書き換える
+                    at = data.index(old) + len(old)
+                    data = data[:at] + (b"7" if data[at:at + 1] != b"7" else b"6") + data[at + 1:]
+                else:
+                    data = data.replace(old, new, 1)
+                (place / file).write_bytes(data)
+                with self.subTest(file, change=new), mock.patch.object(generate_ai, "stage") as told:
+                    try:
+                        self.frames(place)
+                    except Exception as error:
+                        told.reset_mock()
+                        generate_ai.tell_broken(error)
+                    told.assert_called_once_with(generate_ai.MODEL_BROKEN, "")
+
 
 if __name__ == "__main__":
     unittest.main()

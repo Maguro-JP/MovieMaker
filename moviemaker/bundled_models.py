@@ -10,13 +10,17 @@
 """
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import sys
 
-from .model_repair import usable
+from .model_repair import known_broken, usable
 
+# 配布するインストーラーに、モデルを入れるか。リリースと検査のワークフローは、ここだけを見て決める（tools/build_models.py setting）。
+# 入れるのは、Release に一式を置いてから。替えるときにすることは docs/model-bundle.md にある
+BUNDLE_MODELS = False
 TAG = "models-1"  # 一式を置く Release のタグ。中身を替えたら番号を上げる
 FOLDER = "models"
 TURBO, TRANSLATOR, RIFE, SHARPEN = "sd-turbo", "opus-mt-ja-en", "rife422lite.onnx", "realesr-general-x4v3.pth"
@@ -84,6 +88,12 @@ def stamp(path):
         return [""]
 
 
+def licenses():
+    """同梱のモデルの、許諾の表示があるフォルダー。モデルを入れていない版と、ソースからの起動では None。"""
+    place = folder()
+    return place / "licenses" if place and (place / "licenses").is_dir() else None
+
+
 def ignored(name, env=os.environ):
     """環境変数で決めた場所を、無いことにするか。配布したアプリでだけ見る（ソースから動かす人には、指定の誤りをそのまま伝える）。"""
     value = env.get(KEYS[name])
@@ -96,6 +106,76 @@ def holds(path):
     return next((place / name for name in (TURBO, TRANSLATOR) if Path(path) == place / name), None) if place and path else None
 
 
+def _object(path):
+    """設定のファイルを、終わりまで読めるか。"""
+    return isinstance(json.loads(path.read_text(encoding="utf-8")), dict)
+
+
+def _tensors(path):
+    """safetensors が、見出しに書いてある終わりまであるか。中の値は読まない。"""
+    with path.open("rb") as source:
+        length = int.from_bytes(source.read(8), "little")
+        size = path.stat().st_size
+        if not 0 < length <= size - 8:
+            return False
+        ends = [row["data_offsets"][1] for name, row in json.loads(source.read(length)).items() if name != "__metadata__"]
+    return bool(ends) and size == 8 + length + max(ends)
+
+
+def _messages(path):
+    """ONNX と SentencePiece のファイル（どちらも、番号・長さ・中身の並び）が、最後の項目の終わりまであるか。中身は読まない。"""
+    size = path.stat().st_size
+    with path.open("rb") as source:
+        def number():
+            value = shift = 0
+            while byte := source.read(1):
+                value |= (byte[0] & 127) << shift
+                shift += 7
+                if byte[0] < 128:
+                    return value
+                if shift > 63:
+                    break
+            raise ValueError("途中で終わっています")
+        while source.tell() < size:
+            kind = number() & 7
+            if kind == 0:
+                number()
+            elif kind in (1, 2, 5):
+                source.seek(number() if kind == 2 else {1: 8, 5: 4}[kind], os.SEEK_CUR)
+            else:
+                return False
+        return 0 < size == source.tell()
+
+
+def _weights(folder, stem, ends):
+    """部品 1 つの重みのうち、作成の処理が読むファイル。ends は、名前の終わりを、使う順に並べた物。分けた物が欠けていれば空。"""
+    for end in ends:
+        if (path := folder / f"{stem}{end}.safetensors").is_file():
+            return [path]
+        if parts := sorted(folder.glob(f"{stem}{end}-*-of-*.safetensors")):
+            return parts if len(parts) == int(parts[0].stem.rpartition("-")[2]) else []
+    return []
+
+
+def _turbo_files(place):
+    """置き場の SD-Turbo で作るときに読むファイルを、見方ごとに返す。何を読むかは generate_ai.turbo_model と同じ。"""
+    objects = [place / name for name in ("model_index.json", "scheduler/scheduler_config.json", "text_encoder/config.json",
+                                         "unet/config.json", "vae/config.json")]
+    words = place / "tokenizer"
+    texts = [words / "merges.txt"]
+    kind = json.loads(objects[0].read_text(encoding="utf-8")).get("tokenizer") or [""]
+    if str(kind[-1]).endswith("Fast"):  # 1 つにまとめた形の語彙を読む部品
+        objects, texts = [*objects, words / "tokenizer.json"], []
+    else:
+        objects.append(words / "vocab.json")
+    weights = []
+    for part, stem, ends in (("text_encoder", "model", (".light", ".fp16", "")),
+                             ("unet", "diffusion_pytorch_model", (".light", ".fp16", "")),
+                             ("vae", "diffusion_pytorch_model", (".fp16", ""))):
+        weights += _weights(place / part, stem, ends) or [place / part / stem]  # 無ければ、無いファイルとして数える
+    return objects, texts, weights
+
+
 def _sound(name):
     """1 つのファイルでできた小さいモデルを、中身まで確かめて返す。壊れていれば None（ほかの道で続けられる物なので、作成は止めない）。"""
     place = find(name)
@@ -106,18 +186,31 @@ def _sound(name):
 
 
 def _whole(name, value):
-    """環境変数で決めた場所に、使えるだけの物がそろっているか。"""
+    """環境変数で決めた場所に、作成の処理が読むファイルが全部、終わりまであるか。
+
+    半分だけの物を使わせると、正しい同梱の物があっても、作成が毎回同じ所で止まる。数 GB の中身は読まず、大きさと形だけを見る。
+    中身まで決まっている小さい 2 つは、作成の処理が照合して断るので、ここでも照合する。
+    """
     place = Path(value).expanduser()
     try:
+        if name == RIFE:
+            from .key_motion import BUILT, CHECKSUM
+            return hashlib.sha256(place.read_bytes()).hexdigest() in (CHECKSUM, BUILT)
+        if name == SHARPEN:
+            from .portrait import SR_MODELS
+            return hashlib.sha256(place.read_bytes()).hexdigest() == SR_MODELS["general"][2]
         if name == TURBO:
-            return (place / "model_index.json").is_file() and all(
-                (place / part / "config.json").is_file() and any((place / part).glob("*.safetensors"))
-                for part in ("text_encoder", "unet", "vae"))
-        if name == TRANSLATOR:
-            from .generate_ai import _TRANSLATOR_LEGACY_WEIGHTS, _TRANSLATOR_VOCAB, _TRANSLATOR_WEIGHTS, _has
-            return _has(place, _TRANSLATOR_VOCAB) and (_has(place, _TRANSLATOR_WEIGHTS) or _has(place, _TRANSLATOR_LEGACY_WEIGHTS))
-        return place.is_file()
-    except (OSError, ValueError):
+            objects, texts, weights = _turbo_files(place)
+            messages = []
+        else:
+            from .generate_ai import _TRANSLATOR_LEGACY_WEIGHTS, _TRANSLATOR_WEIGHTS, _has
+            onnx = _TRANSLATOR_WEIGHTS if _has(place, _TRANSLATOR_WEIGHTS) else _TRANSLATOR_LEGACY_WEIGHTS
+            objects, texts, weights = [place / "vocab.json"], [], []
+            messages = [place / path for path in ("source.spm", "target.spm", *onnx)]
+        return (all(map(_object, objects)) and all(path.stat().st_size for path in texts)
+                and all(map(_tensors, weights)) and all(map(_messages, messages))
+                and not any(map(known_broken, (*objects, *texts, *weights, *messages))))
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):  # 読めないか、決まった形をしていない
         return False
 
 

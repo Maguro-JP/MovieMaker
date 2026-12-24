@@ -9,6 +9,7 @@
   python tools/build_models.py pack [一式の場所]   Release に置く 1 つのファイル（dist/models-N.tar）にまとめる
   python tools/build_models.py fetch [置く場所]    Release からまとめたファイルを取り、開いて、照合する（リリースの手順が使う）
   python tools/build_models.py check [一式の場所]  一式を照合する
+  python tools/build_models.py setting             インストーラーに入れるかの設定（bundled_models.BUNDLE_MODELS）を、環境変数の形で出す
 make には、同梱する AI 用の Python（tools/build_ai_python.py の一式）と、onnx==1.24.0 が要る。ほかは、ふつうの Python 3.12 で動く。
 
 作り直す物と、その理由:
@@ -20,6 +21,7 @@ make には、同梱する AI 用の Python（tools/build_ai_python.py の一式
 """
 import argparse
 import hashlib
+import http.client
 from pathlib import Path
 import shutil
 import sys
@@ -58,8 +60,7 @@ def fetch(url, sha256, path):
     part = path.with_name(path.name + ".part")
     for wait in (5, 20, None):
         try:
-            with urllib.request.urlopen(url, timeout=60) as reply, part.open("wb") as out:
-                shutil.copyfileobj(reply, out, 1 << 20)
+            download(url, part)
             if digest(part) != sha256:
                 raise OSError(f"取得した物が、決めた値と合いません: {url}")
             part.replace(path)
@@ -294,6 +295,18 @@ def pack(place):
     print(f"{path}（{size:,} バイト）\nこのファイルを Release {bundled_models.TAG} に置く手順は、docs/model-bundle.md にあります。", flush=True)
 
 
+def download(url, path):
+    """url の物を path に置く。返事が途中で切れても例外にならないことがあるので、名乗った長さと比べる。"""
+    try:
+        with urllib.request.urlopen(url, timeout=60) as reply, path.open("wb") as out:
+            shutil.copyfileobj(reply, out, 1 << 20)
+            length = reply.headers.get("Content-Length")
+    except http.client.HTTPException as error:
+        raise OSError(f"取得が途中で切れました（{type(error).__name__}: {error}）") from error
+    if length and path.stat().st_size != int(length):
+        raise OSError(f"取得が途中で切れました（{path.stat().st_size:,} / {int(length):,} バイト）")
+
+
 def get(place, archive=None):
     """Release からまとめたファイルを取り、開いて照合する。archive は、取っておいたファイル（手元で確かめるとき）。"""
     if place.exists():
@@ -305,29 +318,34 @@ def get(place, archive=None):
             if archive:
                 break
             try:
-                with urllib.request.urlopen(RELEASE.format(bundled_models.TAG), timeout=60) as reply, path.open("wb") as out:
-                    shutil.copyfileobj(reply, out, 1 << 20)
+                download(RELEASE.format(bundled_models.TAG), path)
                 break
             except OSError as error:
                 if wait is None:
                     raise SystemExit(f"モデルの一式を取得できませんでした（Release {bundled_models.TAG}）: {error}。"
                                      "まだ置いていないときは、docs/model-bundle.md の手順で置いてください。")
+                print(f"{error}。{wait} 秒待って、もう一度試します。", flush=True)
                 time.sleep(wait)
-        with tarfile.open(path) as opened:
-            opened.extractall(place, filter="data")
+        try:
+            with tarfile.open(path) as opened:
+                opened.extractall(place, filter="data")
+        except (tarfile.TarError, EOFError) as error:
+            raise SystemExit(f"まとめたファイルを開けませんでした。途中までしか無いか、壊れています: {path}（{error}）")
     shutil.copytree(ROOT / "licenses", place / "licenses", dirs_exist_ok=True)  # 表示は、アプリと同じ版の物にする
     check(place)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("work", choices=("make", "pack", "fetch", "check"))
+    parser.add_argument("work", choices=("make", "pack", "fetch", "check", "setting"))
     parser.add_argument("place", nargs="?", type=Path, default=ROOT / "dist" / "models")
     parser.add_argument("--cache", type=Path, default=ROOT / "build" / "models", help="配布元から取得した物を置く場所")
     parser.add_argument("--archive", type=Path, help="fetch で、取得せずに開くファイル")
     options = parser.parse_args()
     place = options.place.resolve()
-    if options.work == "make":
+    if options.work == "setting":
+        print(f"BUNDLE_MODELS={str(bundled_models.BUNDLE_MODELS).lower()}")
+    elif options.work == "make":
         make(place, options.cache.resolve())
     elif options.work == "fetch":
         get(place, options.archive)

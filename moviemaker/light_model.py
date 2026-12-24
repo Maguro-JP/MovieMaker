@@ -15,6 +15,11 @@ from pathlib import Path
 SCALE = ".scale8"  # 8 ビットにした重みの隣に置く、倍率の名前の終わり
 
 
+class Damaged(ValueError):
+    """重みのファイルの中身が、モデルの形と合わない。model_broken は、アプリに照合と取り直しをさせる印（generate_ai.tell_broken）。"""
+    model_broken = True
+
+
 def pack(name, weight):
     """重み 1 つを、8 ビットの整数と倍率にして返す（保存する名前と値の組）。出力 1 つごとに倍率を変え、値の小さい出力の細かさを残す。
 
@@ -100,7 +105,7 @@ def load(model, path, device="cpu", dtype=None):
                 if module is not None and kind in module._buffers:
                     module._buffers[kind] = stored.get_tensor(name).to(device)
                     continue
-                raise ValueError(f"モデルに無い重みです: {name}")
+                raise Damaged(f"モデルに無い重みです: {name}")
             weight = stored.get_tensor(name)
             scale = stored.get_tensor(name + SCALE) if name + SCALE in names else None
             left.discard(name)
@@ -113,5 +118,5 @@ def load(model, path, device="cpu", dtype=None):
             weight = weight.to(device=device, dtype=dtype or torch.float32)
             module._parameters[kind] = nn.Parameter(weight, requires_grad=False)
     if left:
-        raise ValueError(f"モデルの重みが足りません: {sorted(left)[0]}")
+        raise Damaged(f"モデルの重みが足りません: {sorted(left)[0]}")
     return model.eval()

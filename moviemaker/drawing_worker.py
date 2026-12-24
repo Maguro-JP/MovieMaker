@@ -49,7 +49,9 @@ def draw(cfg, stage, translate, turbo_model):
     for i,frame in enumerate(frames):
         pic = resized(frame.convert("RGB"),tuple(cfg["size"]))
         if pic.convert("L").getextrema()[1] < 5:
-            raise ValueError("黒い画像が含まれています。")
+            error = ValueError("黒い画像が含まれています。")
+            error.model_broken = cfg["provider"] == "local"  # 手元のモデルの重みが空になっていても、黒くなる（generate_ai.tell_broken）
+            raise error
         unique.add(hashlib.sha256(pic.tobytes()).digest())
         pic.save(folder/f"key{i}.png")
     if len(unique) != (6 if cfg["provider"]=="openai_full" else 4):

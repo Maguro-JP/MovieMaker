@@ -111,9 +111,13 @@ python setup_ai.py --launch
 - 「AI 動画 / Wan 2.1」は動画専用モデルを使います。BF16 対応の NVIDIA GPU が要り、「AI の準備」で作る GPU 用の環境で動きます（上記の CPU 用の環境では使えません）。自分で用意した Python を使うときは、依存パッケージを `requirements-ai.txt` に合わせ、その Python の実行ファイルを環境変数 `MOVIEMAKER_AI_PYTHON` で指定します。取得済みの Wan 2.1 があればそのまま使い、無ければ初回に大容量モデルを取得します。長さは 5 秒までです（モデルが作るのは最大 81 枚で、それより長いと動きが遅くなるためです）。このモードは実機未検証です。
 - 「簡易アニメ・元絵」には「題材」の欄があります。「人物」を選ぶと、動画の大きさが、長い辺を 768 にした大きさ（1280x720 なら 768x432）になり、欄の下に「作成する大きさ: 768 × 432（題材: 人物）」と出ます。元絵を選んでいるときは、題材は効かず、欄の表示は「指定なし」になります（元絵を外すと、選んでいた題材に戻ります）。
 - 「AI 作画 / SD-Turbo」と「AI 動画 / Wan 2.1」は無音の MP4 を作成します。色は BT.709 にそろえ、色空間の情報を付けます。生成に失敗したときはエラーを表示し、簡易アニメに切り替えません。
-- 既存のモデルを利用する場合は `MOVIEMAKER_TURBO` または `MOVIEMAKER_WAN` に Diffusers 形式のモデルフォルダーを指定できます。`MOVIEMAKER_TRANSLATOR` には辞書と ONNX ファイルをまとめたフォルダーを指定できます。通常は自動取得されるため設定不要です。
+- 既存のモデルを利用する場合は `MOVIEMAKER_TURBO` または `MOVIEMAKER_WAN` に Diffusers 形式のモデルフォルダーを指定できます。`MOVIEMAKER_TRANSLATOR` には辞書と ONNX ファイルをまとめたフォルダーを指定できます。通常は自動取得されるため設定不要です。インストーラー版では、`MOVIEMAKER_TURBO` と `MOVIEMAKER_TRANSLATOR` に指定した場所が無いか、中のファイルが足りないときは、その指定を使わず、アプリで取得したモデルで作ります。
 
-配布元と利用条件は [SD-Turbo](https://huggingface.co/stabilityai/sd-turbo)、[Wan 2.1](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers)、[日本語翻訳モデル](https://huggingface.co/Helsinki-NLP/opus-mt-ja-en)、[ONNX 版](https://huggingface.co/Xenova/opus-mt-ja-en) を確認してください。モデルの重みは配布 ZIP に含めません。
+Powered by Stability AI
+
+AI 作画に使う SD-Turbo は [Stability AI Community License](licenses/Stability-AI-Community-License.txt) の物です。年間の売上が 100 万米ドルを超える人と会社は、Stability AI から別の許諾を受けてください。禁止されている使い方は [Acceptable Use Policy](https://stability.ai/use-policy) にあります。
+
+配布元と利用条件は [SD-Turbo](https://huggingface.co/stabilityai/sd-turbo)、[Wan 2.1](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers)、[日本語翻訳モデル](https://huggingface.co/Helsinki-NLP/opus-mt-ja-en)、[ONNX 版](https://huggingface.co/Xenova/opus-mt-ja-en) を確認してください。モデルの重みは、インストーラーと配布 ZIP に含めません。
 
 ## 動画を編集する
 

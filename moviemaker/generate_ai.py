@@ -15,6 +15,7 @@ import unicodedata
 NETWORK_FAILED = "network_failed"
 # 取得済みのモデルを読めなかったことを、このアプリに知らせる行の名前。画面には出ない
 MODEL_BROKEN = "model_broken"
+UNTRANSLATED = "翻訳できませんでした。英語の指示を試してください。"
 BLACK = "生成した映像が黒いため停止しました。指示やシードを変更してください。"
 # 超解像モデルの配布元の名前。ほかのモデルと配布元が違い、無くても作れるので、アプリが分けて覚える
 SHARPEN_SOURCE = "sharpen"
@@ -870,7 +871,7 @@ def translate(text):
 
     translated = join_clauses(fixed or one(unit) for unit, fixed in units)
     if not translated:
-        raise ValueError("翻訳できませんでした。英語の指示を試してください。")
+        raise ValueError(UNTRANSLATED)
     stage("英訳", translated)
     return translated
 
@@ -1356,10 +1357,12 @@ def tell_broken(exc):
     壊れたファイルの失敗は、読み込む部品とその版ごとに文が違う（ただの Exception や、関係の無い AttributeError もある）。
     文を並べて見分けると漏れるので、通信、空き、メモリー、部品の不足のように原因の分かる物と、
     このアプリが日本語で理由を書いた物だけを除く。Windows が出す日本語の文は、理由を書いた物に数えない。
-    重みの中身が空になると、読み込めても、できる絵が黒くなる。
+    重みの中身が空になると、読み込めても、できる絵が黒くなるか、訳文が空になる。
+    モデルの壊れでも起きる失敗に日本語の文を付けるときは、例外に model_broken = True を付ける。付けないと、
+    理由の分かった失敗に数えられ、照合も取り直しも始まらず、同じ所で止まり続ける。
     """
     explained = _JAPANESE.search(str(exc)) and not (isinstance(exc, OSError) and exc.errno)
-    if str(exc) == BLACK or not explained and friendly_error(exc) is None:
+    if getattr(exc, "model_broken", False) or str(exc) in (BLACK, UNTRANSLATED) or not explained and friendly_error(exc) is None:
         stage(MODEL_BROKEN, "")
 
 

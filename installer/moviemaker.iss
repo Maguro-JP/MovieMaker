@@ -32,6 +32,8 @@
 
 ; モデルの一式 (tools/build_models.py が置く dist\models) も、同じ理由で
 ; /DModels=<一式の絶対パス> を渡したときだけ {app}\models へ入れる。
+; 配布する物に入れるかは、moviemaker\bundled_models.py の BUNDLE_MODELS で決める。
+; 入れない版は、最初の作成のときに、アプリがモデルを取得する。
 
 #define MyAppName "MovieMaker"
 #ifndef MyAppVersion

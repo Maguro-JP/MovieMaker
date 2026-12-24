@@ -32,7 +32,6 @@ SAME_MODEL = {"standard": "turbo", "vace_cpu": "vace"}
 SHARED_MODELS = {"wan21_model_store": "wan", "wan22_model_store": "wan22", "vace_model_store": "vace",
                  "ltx_model_store": "ltx", "turbo_model_store": "turbo"}
 TRANSLATOR = "日本語を読むための翻訳モデル"
-WAN_SECONDS = 5  # Wan 2.1 で作れる秒数の上限（chat_video.require_length と同じ）
 RESUME = "続きから準備する"
 CHECK_SPACE = "空き容量をもう一度調べる"
 START = {"作成": "まとめて準備して作る", "相談": "まとめて準備して相談する"}

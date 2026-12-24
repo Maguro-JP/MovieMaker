@@ -14,15 +14,16 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QVBoxLayout, QWidget)
 
+from . import bundled_models
+
 SETTING = "guide/shown"
 RECOMMENDED_MODEL = "wan21-diffusers"
 
 USAGE = (
     "1. 中央の「どんな動画を作りますか」に、「夕暮れの海岸に白い波が打ち寄せる 4秒」のように書き、「動画を作る」を押します。\n"
-    "2. 作り方は、どの PC でも作れる「文章から動画 / AI 作画」が、初めから選ばれています。"
-    "自分で決めるときは、「制作」欄の「チャット」タブを使います。\n"
-    "   NVIDIA の GPU があれば、「生成モデル」で「文章から動画 / Wan 2.1」を選び、動画モデルでも作れます。"
-    "NVIDIA の GPU が無い PC では、動画モデルは使えません。\n"
+    "2. この PC に合う作り方は、初めから選ばれています。自分で決めるときは、「制作」欄の「チャット」タブを使います。\n"
+    "   NVIDIA の GPU があれば、「生成モデル」で「文章から動画 / Wan 2.1」を選びます。"
+    "NVIDIA の GPU が無い PC では、「文章から動画 / AI 作画」が、文章だけで作れます。\n"
     "3. できた動画は、その場で再生されます。もう一度見るときは、作成履歴から再生できます。字幕や BGM は「動画編集」で足せます。\n"
     "モデルなしでも、「指示」タブの簡易アニメと、PNG・動画の編集と書き出しは使えます。"
 )
@@ -279,7 +280,7 @@ def request_plan(req, *, chosen=True):
     from . import first_setup
     japanese = bool(re.search(r"[ぁ-ヿ一-鿿]", req.prompt))
     engine = req.engine
-    if not chosen and needs_setup() and req.seconds <= first_setup.WAN_SECONDS:
+    if not chosen and needs_setup():
         engine = None
     if req.model_path and not req.model_profile:
         # 自分で選んだフォルダーで作る人には、AI の準備のほかは勧めない
@@ -370,8 +371,13 @@ def translator_status(cache=None):
 
 
 # 配布の条件で、使う人の見える所に出すと決まっている表示（licenses/Notice.txt）
-CREDITS = ("AI 作画: Powered by Stability AI（SD-Turbo）\n"
-           "同梱のモデルの配布元と利用条件は、インストール先の models フォルダーの中の licenses フォルダーにあります。")
+CREDIT = "AI 作画: Powered by Stability AI（SD-Turbo）"
+CREDIT_BUNDLED = "同梱のモデルの配布元と利用条件は、インストール先の models フォルダーの中の licenses フォルダーにあります。"
+
+
+def credits():
+    """モデルを入れていない版と、ソースからの起動では、同梱の物があるように書かない。"""
+    return CREDIT + ("\n" + CREDIT_BUNDLED if bundled_models.licenses() else "")
 
 
 def should_show(settings):
@@ -518,7 +524,7 @@ class GettingStarted(QDialog):
         self.translator_status = self._single(root, "日本語の翻訳モデル", translator_status(cache), self.translator_button)
         self._show_bundle()
         self._line(root)
-        self.credits = _StatusLabel(CREDITS)
+        self.credits = _StatusLabel(credits())
         root.addWidget(self.credits)
         root.addStretch(1)
         close = QPushButton("閉じる")

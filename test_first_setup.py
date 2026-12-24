@@ -1219,6 +1219,16 @@ class RecoverTest(RecoverCase):
             self.set_up(plan)
         self.assertEqual(self.fetched, [("wan", wan21_model_store._FILES[-1].path)])
 
+    def test_a_length_does_not_bring_the_gpu_parts_to_a_first_movie(self):
+        """何も選んでいない人には、GPU があっても、書いた秒数によらず、GPU 用の部品を求めない。"""
+        self.pc(gpu=True)
+        with patch.object(getting_started, "ai_state", return_value=("", "")):
+            self.assertTrue(getting_started.needs_setup())
+            for seconds in (1, 5, 6, 10):
+                with self.subTest(seconds):
+                    plan = getting_started.request_plan(Request("a cat", None, seconds, 8, "a.mp4", engine="turbo"), chosen=False)
+                    self.assertEqual((plan.kind, plan.engine, plan.gpu_wanted), ("cpu", "turbo", False))
+
     def test_the_window_never_says_zero_for_a_small_file(self):
         """壊れたのが設定の小さなファイルだけのとき、モデルが要ると言いながら 0 MB と出さない。"""
         self.fetch("turbo")

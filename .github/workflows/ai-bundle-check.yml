@@ -3,6 +3,7 @@
 # 部品の版・DLL の一覧・確かめ方は moviemaker/ai_parts.py にある。AI の処理のスクリプトは、よく変わるので条件に入れない。
 # 新しい部品を使い始めたときは、test_bundled_ai.py が、一式の確認（tools/build_ai_python.py）の直しを求める。
 # 1 回 約 18〜25 分の見込み（Windows は 2 倍で数えられ、36〜50 分ぶん）。pip の取得はキャッシュする。
+# モデルの一式を入れるかは、リリースと同じ設定（moviemaker/bundled_models.py の BUNDLE_MODELS）で決める。入れるときは、通信を塞いだ作成の分だけ延びる。
 name: AI bundle check
 
 on:
@@ -12,10 +13,13 @@ on:
       - 'moviemaker/bundled_ai.py'
       - 'moviemaker/ai_parts.py'
       - 'tools/ai_setup_check.py'
+      - 'moviemaker/bundled_models.py'
       - 'moviemaker/light_model.py'
       - 'test_light_model.py'
       - 'requirements-ai.txt'
       - 'tools/build_ai_python.py'
+      - 'tools/build_models.py'
+      - 'tools/check_bundled_movie.py'
       - 'tools/smoke_installer.ps1'
       - 'installer/**'
       - '.github/workflows/ai-bundle-check.yml'
@@ -30,7 +34,7 @@ concurrency:
 jobs:
   bundle:
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 100
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
@@ -45,8 +49,14 @@ jobs:
       - run: python -m pip install PySide6 pyinstaller imageio-ffmpeg
       - run: python tools/build_ai_python.py dist/ai-python
       # 重みを小さいまま持つ作り方で、絵が変わらないか。torch が要るので、ほかの検査では飛ばされる
-      - run: dist/ai-python/python.exe -m unittest -v test_light_model
+      - run: dist/ai-python/python.exe -B -m unittest -v test_light_model
       - run: python -m PyInstaller --noconfirm MovieMaker.spec
+      - name: モデルを入れるかの設定を読む
+        shell: pwsh
+        run: python tools/build_models.py setting >> $env:GITHUB_ENV
+      - name: モデルの一式を取り、照合する
+        if: env.BUNDLE_MODELS == 'true'
+        run: python tools/build_models.py fetch dist/models
       - name: 一式を入れたインストーラーを作り、入れて確かめる
         shell: pwsh
         run: |
@@ -57,10 +67,12 @@ jobs:
           }
           $version = (Get-Content VERSION -Raw).Trim()
           $bundle = (Resolve-Path dist/ai-python).Path
-          & $iscc "/Q" "/DMyAppVersion=$version" "/DAiPython=$bundle" "installer\moviemaker.iss"
+          $options = @("/Q", "/DMyAppVersion=$version", "/DAiPython=$bundle")
+          if ($env:BUNDLE_MODELS -eq "true") { $options += "/DModels=" + (Resolve-Path dist/models).Path }
+          & $iscc @options "installer\moviemaker.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed ($LASTEXITCODE)." }
           $setup = "dist-installer/MovieMaker-Setup-$version.exe"
           $size = (Get-Item $setup).Length
           Write-Host ("Installer size: {0:N0} MB" -f ($size / 1MB))
           if ($size -ge 2GB) { throw "GitHub does not accept a release asset of 2 GB or more." }
-          ./tools/smoke_installer.ps1 -ExistingInstaller $setup -AiPython
+          ./tools/smoke_installer.ps1 -ExistingInstaller $setup -AiPython -Models:($env:BUNDLE_MODELS -eq "true")

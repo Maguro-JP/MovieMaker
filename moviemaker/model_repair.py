@@ -149,6 +149,21 @@ def _places(config, env):
         yield root, files, files, managed, change
 
 
+def own_note(config, env):
+    """利用者が環境変数で選んだ、自分で用意したモデルを読んで止まったときに、止まった文へ足す直し方。
+
+    公式の値が分からない物なので、照合できず、壊れているとは言い切れない。ほかの物で作れる道だけを伝える。
+    """
+    known = {str(root) for root, *_ in _places(config, env)}
+    keys = [_MODELS[config["engine"]][1]] if config.get("engine") in _MODELS else []
+    if _JAPANESE.search(config.get("prompt") or ""):
+        keys.append("MOVIEMAKER_TRANSLATOR")
+    return "".join(f"\n環境変数 {key} に書かれたモデル「{env[key]}」を使っています。読めない物のときは、"
+                   "この環境変数を消して、アプリを開き直してから、もう一度お試しください。"
+                   for key in keys if env.get(key) and env[key] == os.environ.get(key)
+                   and str(Path(env[key]).expanduser().resolve()) not in known)
+
+
 def _reuse(source, target):
     """共有の置き場の正しいファイルを、容量を増やさずに、アプリの置き場でも使えるようにする。できない保存先では、何もしない。"""
     try:

@@ -20,6 +20,8 @@
 #   AI 用の Python の一式 (tools/build_ai_python.py) も入れ、インストールした先で、
 #   書き込みを止めて動くことを確かめる。このために増える時間は 1 回 約 12〜18 分の
 #   見込み (Windows は 2 倍で数えられ、24〜36 分ぶん)。Release の添付は 1 ファイル 2 GB 未満。
+#   モデルの一式を入れるかは、moviemaker/bundled_models.py の BUNDLE_MODELS だけで決める。
+#   入れない版は、最初の作成のときにアプリがモデルを取得する。入れる設定で一式を取れないときは、止める。
 
 name: Release (Windows exe)
 
@@ -114,7 +116,12 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python tools/build_ai_python.py dist/ai-python
 
+      - name: Read the setting that decides whether the models go in
+        shell: pwsh
+        run: python tools/build_models.py setting >> $env:GITHUB_ENV
+
       - name: Fetch the models from the fixed release and verify them
+        if: env.BUNDLE_MODELS == 'true'
         run: python tools/build_models.py fetch dist/models
 
       - name: Install Inno Setup (if missing)
@@ -138,8 +145,9 @@ jobs:
           $pkg = "${{ steps.version.outputs.pkg }}"
           $iscc = "${{ steps.inno.outputs.iscc }}"
           $bundle = (Resolve-Path "dist/ai-python").Path
-          $models = (Resolve-Path "dist/models").Path
-          & $iscc "/Q" "/DMyAppVersion=$pkg" "/DAiPython=$bundle" "/DModels=$models" "installer\moviemaker.iss"
+          $options = @("/Q", "/DMyAppVersion=$pkg", "/DAiPython=$bundle")
+          if ($env:BUNDLE_MODELS -eq "true") { $options += "/DModels=" + (Resolve-Path "dist/models").Path }
+          & $iscc @options "installer\moviemaker.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with code $LASTEXITCODE." }
           $setup = "dist-installer/MovieMaker-Setup-$pkg.exe"
           if (-not (Test-Path $setup)) { throw "Installer not found: $setup" }
@@ -154,7 +162,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         shell: pwsh
-        run: ./tools/smoke_installer.ps1 -ExistingInstaller "${{ steps.setup.outputs.setup }}" -AiPython -Models
+        run: ./tools/smoke_installer.ps1 -ExistingInstaller "${{ steps.setup.outputs.setup }}" -AiPython -Models:($env:BUNDLE_MODELS -eq "true")
 
       - name: Publish the tested build without replacing a release
         shell: pwsh

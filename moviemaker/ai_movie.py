@@ -348,12 +348,12 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
             raise RuntimeError(bundled_ai.BROKEN + _LOG_HINT)
         if config and (broken or not message and proc.returncode & 0xFFFFFFFF in _CRASHED):
             stage("AI", LOOKING)
-            from .model_repair import repair
+            from .model_repair import own_note, repair
             said = repair(config, env, check)
             # モデルに壊れが無ければ、部品の側を疑う。部品の中のデータの壊れは、使う所で、部品ごとに違う失敗になる
             if not said and bundled_ai.examine(args[0], None, proc.returncode, check):
                 raise RuntimeError(bundled_ai.BROKEN + _LOG_HINT)
-            message = said or message
+            message = said or message and message + own_note(config, env)
         if not message and _full(folder):
             from .save_location import full_folder_message
             message = full_folder_message(folder)
