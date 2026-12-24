@@ -1,7 +1,8 @@
 # インストーラーで入れたアプリに、「AI の準備」、AI 作画、動画編集の書き出し、立ち絵の待機、相談を、順に通させる。
 # 部品ごとの試験では、配布した物で動画が 1 本できることまでは分からないため。
 # 重みの取得も利用者と同じ道を通すので、キャッシュは使わない。NVIDIA の GPU が無い PC の道だけを確かめる。
-# 1 回 約 8 分に、待機と相談の分（合わせて約 5 分の見込み）が加わる。Windows は 2 倍で数えられる。配布と準備に関わるファイルを変えた PR でだけ走る。
+# 1 回 約 8 分に、待機と相談の分（合わせて約 5 分の見込み）が加わる。
+# 入れ替えの確認（tools/check_installer_update.ps1）は、約 2〜4 分の見込み。Windows は 2 倍で数えられる。配布と準備に関わるファイルを変えた PR でだけ走る。
 name: Full check (installed app)
 
 on:
@@ -15,6 +16,7 @@ on:
       - 'MovieMaker.spec'
       - 'installer/**'
       - 'tools/full_check.ps1'
+      - 'tools/check_installer_update.ps1'
       - '.github/workflows/full-check.yml'
 
 permissions:
@@ -35,11 +37,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install PySide6 pyinstaller imageio-ffmpeg
+      - run: python -m pip install PySide6==6.12.* pyinstaller imageio-ffmpeg
       - run: python -m PyInstaller --noconfirm MovieMaker.spec
       - name: インストールして、AI の準備から動画ができるまでを通す
         shell: pwsh
         run: ./tools/full_check.ps1
+      - name: 開いたままの更新、前の版からの入れ替え、管理者でない利用者での導入を通す
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ./tools/check_installer_update.ps1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

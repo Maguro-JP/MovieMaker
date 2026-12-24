@@ -17,7 +17,7 @@ $setup = Start-Process -FilePath (Resolve-Path "dist-installer/MovieMaker-Setup-
   '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$out\install.log`"") -PassThru
 if (-not $setup.WaitForExit(300000)) { throw "Installer timed out." }
 if ($setup.ExitCode -ne 0) { throw "Installer failed with code $($setup.ExitCode)." }
-$exe = Join-Path $env:ProgramFiles "MovieMaker\MovieMaker.exe"
+$exe = Join-Path $env:LOCALAPPDATA "Programs\MovieMaker\MovieMaker.exe"
 if (-not (Test-Path $exe)) { throw "Installed EXE not found: $exe" }
 
 $run = Start-Process -FilePath $exe -ArgumentList @('--full-check', "`"$out`"") -PassThru

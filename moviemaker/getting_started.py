@@ -96,7 +96,7 @@ def gpu_unused_cause():
     python, kind = ai_movie.managed_python()
     if kind != "cpu":
         return ""
-    # 同梱の一式の置き場には書けないので、理由は、準備のフォルダーの直下にある
+    # 同梱の一式の置き場は、アプリの更新で丸ごと入れ替わるので、理由は、準備のフォルダーの直下にある
     folder = gpu_setup.data_root() if bundled_ai.is_bundled(python) else Path(python).parent.parent
     return gpu_setup.gpu_unused(folder) if folder else ""
 

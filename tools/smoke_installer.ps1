@@ -36,7 +36,7 @@ if ($AiPython) {
   foreach ($name in "python.exe", "bundle.json", "installed.ini") {
     if (-not (Test-Path (Join-Path $bundle $name))) { throw "The installed AI bundle has no $name." }
   }
-  # Program Files と同じに、書けないようにする。書けないと動かない部品を、ここで見つける。
+  # 全員用（/ALLUSERS）は Program Files に入り、利用者は書けない。書けないと動かない部品を、ここで見つける。
   # 読み取りの属性だけでは、フォルダーに新しいファイルを作れてしまうので、書く権限そのものを止める。
   icacls $bundle /deny "*S-1-1-0:(OI)(CI)(WD,AD)" /Q | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "icacls failed ($LASTEXITCODE)." }

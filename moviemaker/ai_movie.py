@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from . import __version__, bundled_ai, bundled_models, gpu_failure, net_route, pc_memory
+from . import __version__, ai_parts, bundled_ai, bundled_models, gpu_failure, net_route, pc_memory
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, FFMPEG, ffmpeg_start
 from .camera import boxes, plan
@@ -50,6 +50,30 @@ def _base_gone(env):
     return bool(home)
 
 
+def _follow_bundle(env):
+    """アプリに同梱の Python から作った環境を、今の同梱の Python につなぎ直す。つなぎ直せたら True。
+
+    アプリを入れる場所が変わると、前の場所の Python は消える。環境には、取得した数 GB の PyTorch が入っているので、
+    作り直させない。元の Python が同梱の物で、部品を読める版が同じときだけにする。
+    """
+    bundled, config = bundled_ai.find(), env / "pyvenv.cfg"
+    if not bundled:
+        return False
+    try:
+        text = config.read_text(encoding="utf-8")
+        said = {name.strip(): value.strip() for name, _, value in (line.partition("=") for line in text.splitlines())}
+        home = Path(said["home"])
+        if bundled_ai.FOLDER not in (home.name, home.parent.name) or said["version"].split(".")[:2] != ai_parts.PYTHON.split("."):
+            return False
+        # 途中で止まっても、前の設定が半分だけ残らないように、別の名前で書いてから差し替える
+        fresh = config.with_suffix(".new")
+        fresh.write_text(text.replace(said["home"], str(Path(bundled).parent)), encoding="utf-8")
+        os.replace(fresh, config)
+    except (OSError, ValueError, KeyError):
+        return False
+    return not _base_gone(env)
+
+
 def _environment_python(name):
     """「AI の準備」が作った環境 name の Python。まだ無いか、使えないと分かっていれば None。"""
     local = os.environ.get("LOCALAPPDATA")
@@ -57,7 +81,9 @@ def _environment_python(name):
         return None
     env = Path(local) / "MovieMaker" / name
     executable = env / "Scripts" / "python.exe"
-    return str(executable) if (env / "ready").is_file() and executable.is_file() and not _base_gone(env) else None
+    if not ((env / "ready").is_file() and executable.is_file()) or (_base_gone(env) and not _follow_bundle(env)):
+        return None
+    return str(executable)
 
 
 def managed_python():

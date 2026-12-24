@@ -3264,6 +3264,9 @@ def main() -> int:
         dialog = GpuSetupDialog(done_note="「閉じる」を押してから、MovieMaker を開いてください。")
         dialog.exec()
         return 0 if dialog.result == "ok" else 1
+    if getattr(sys, "frozen", False):
+        from .save_location import start_folder
+        start_folder()
     # GPU を使えるかの答えには数秒かかることがある。準備の画面を開くまでに分かるように、裏で聞き始める
     from .video_preflight import known_blocked
     known_blocked()

@@ -216,6 +216,25 @@ def spare_folders():
     return found
 
 
+def start_folder():
+    """保存の窓が、場所を渡されないときに開くフォルダーを決め、そこをカレントにする。どこにも書けなければ、変えずに None。
+
+    ショートカットの作業フォルダーは、アプリを入れた場所になっている。そのままでは、作った物をアプリの部品の隣に
+    保存させてしまう。ドキュメントは、フォルダーの保護や、つながっていない共有フォルダーで書けない PC がある。
+    """
+    folders = spare_folders()
+    documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    for folder in ([Path(documents) / "MovieMaker"] if documents else []) + folders[1:] + folders[:1]:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if _writes(folder / f"{PREFIX}{uuid.uuid4().hex[:8]}.mp4"):
+                os.chdir(folder)
+                return folder
+        except OSError:
+            continue
+    return None
+
+
 def _spare_paths(path):
     """代わりの保存先のうち、書ける物。長すぎる名前と、使えない字は直す。"""
     stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(path).stem)[:60].rstrip(" .") or "MovieMaker"
