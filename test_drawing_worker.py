@@ -89,6 +89,18 @@ class DrawingTest(unittest.TestCase):
         meta=json.loads((self.root/"request.json").read_text(encoding="utf8"))
         self.assertEqual((meta["columns"],meta["rows"]),(3,2))
 
+    def test_black_picture_blames_the_model_only_when_drawn_here(self):
+        """重みが空になった手元のモデルは、黒い絵を描く。アプリがモデルを照合できるように知らせる。"""
+        black = [Image.new("RGB",(64,64))]
+        for provider, way, told in (("local","local_frames",True),("openai","cloud_frames",False)):
+            self.cfg.update(provider=provider)
+            with self.subTest(provider), patch(f"moviemaker.drawing_worker.{way}",return_value=black):
+                with self.assertRaisesRegex(ValueError,"黒い画像") as caught:
+                    draw(self.cfg,lambda *_:None,None,None)
+                with patch.object(generate_ai,"stage") as stage:
+                    generate_ai.tell_broken(caught.exception)
+                self.assertEqual(stage.called,told)
+
     def test_local_translates_whole_prompt_once(self):
         """設定の語だけの文（4秒）があっても失敗せず、翻訳モデルの読み込みは 1 回で済む。"""
         self.cfg.update(provider="local",prompt="手を振る。4秒\nうなずく 4秒")
@@ -102,13 +114,19 @@ class DrawingTest(unittest.TestCase):
             if not result:
                 raise ValueError("翻訳できませんでした。英語の指示を試してください。")
             return result
-        def pipe(prompt,image,**_):
-            prompts.append(prompt)
-            frame = Image.new("RGB",image.size,(len(prompts)*30,10,10))
-            return MagicMock(images=[frame])
+        class Pipe:
+            text_encoder = "文を読む部品"
+            def encode_prompt(self,text,*_):
+                prompts.append(text)
+                return (text,)
+            def __call__(self,prompt_embeds,image,**_):
+                drawn.append((prompt_embeds,self.text_encoder))
+                return MagicMock(images=[Image.new("RGB",image.size,(len(drawn)*30,10,10))])
+        drawn, pipe = [], Pipe()
         with patch.dict("sys.modules",torch=MagicMock()):
             draw(self.cfg,lambda *_:None,translate,lambda image_input:(pipe,"cpu",None))
         self.assertEqual(received,[self.cfg["prompt"]])
         self.assertEqual(len(prompts),4)
+        self.assertEqual(drawn,[(text,None) for text in prompts])  # 文を読む部品は、絵を描き始める前に捨てる
         for text in prompts:
             self.assertTrue(text.endswith("same character and clothing, Wave a hand, Nod"),text)

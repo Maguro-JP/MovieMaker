@@ -287,6 +287,9 @@ def enlarger(kind, threads=2):
     from PIL import Image
     name, depth, digest = SR_MODELS[kind]
     path = Path(__file__).with_name(name)
+    given = os.environ.get("MOVIEMAKER_SHARPEN") if kind == "general" else ""  # アプリに同梱した物（bundled_models）
+    if given and Path(given).is_file():
+        path = Path(given)
     def intact():
         return path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
 

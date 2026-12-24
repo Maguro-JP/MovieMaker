@@ -8,6 +8,7 @@ import time
 REPO = "square-zero-labs/rife-onnx"
 REVISION = "3e37ca8a1cece12c13111d66533f11d569d231a7"
 CHECKSUM = "a87479275b07bd529fcfcd3b7229f4b0504e1ea8b56b68698c00e44e82b56e1b"
+BUILT = "f2a99315329f1fe05ceb66aaac579cd60e8087190fb1db228b584fdcc7641dcb"  # 同梱の物（bundled_models）。同じ計算をする
 SIZE = 19_553_943
 FILE = "rife422lite_fp32.onnx"
 # 配布元に届くかを確かめる時間の上限（秒）。届かない PC で、作画の前に長く待たせないための値。
@@ -110,7 +111,7 @@ def model_path(patient=False):
                                  lambda: reach_source(download_seconds() if patient else PROBE_SECONDS))
             except Exception as exc:  # 原因をつなぐので、つながらない PC では、補間なしの作り方に進める
                 raise ValueError("取得済みの RIFE 4.22 Lite のモデルが公式の物と一致しません。取得し直すこともできませんでした。") from exc
-    if not intact(path, CHECKSUM):
+    if not intact(path, CHECKSUM) and not intact(path, BUILT):
         raise ValueError("RIFE 4.22 Lite のモデルが一致しません。")
     return str(path)
 

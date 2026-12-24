@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from . import __version__, bundled_ai, gpu_failure, net_route, pc_memory
+from . import __version__, bundled_ai, bundled_models, gpu_failure, net_route, pc_memory
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, FFMPEG, ffmpeg_start
 from .camera import boxes, plan
@@ -259,7 +259,8 @@ def rife_ready(folder, check, stage, optional):
             # 補間なしで続けられる方式では、続け方まで書いた文を出したままにする（worker の短い文で上書きしない）。
             stage(title, detail)
     if optional:
-        stage("補間", RIFE_CHECKING)
+        if not bundled_models.ready(bundled_models.RIFE):
+            stage("補間", RIFE_CHECKING)
     try:
         run_on_cpu(Path(folder), check, notify, dict(engine="rife_check", folder=str(folder), optional=optional))
     except (OSError, RuntimeError, ValueError) as exc:
@@ -403,6 +404,7 @@ def run_process(args, folder, check, stage, config=None):
             text = repair(config, {ENV_KEYS[config["engine"]]: config["model_path"]}, check)
             raise ValueError(text or str(exc)) from exc
         use_fetched(config, env, hub_folder())
+        bundled_models.configure_worker(config, env)
         from .translator_model_store import configure_worker
         configure_worker(config, env, check=check)
         from . import turbo_model_store
@@ -510,12 +512,12 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
             raise RuntimeError(bundled_ai.BROKEN + _LOG_HINT)
         if config and (broken or not message and proc.returncode & 0xFFFFFFFF in _CRASHED):
             stage("AI", LOOKING)
-            from .model_repair import repair
+            from .model_repair import own_note, repair
             said = repair(config, env, check)
             # モデルに壊れが無ければ、部品の側を疑う。部品の中のデータの壊れは、使う所で、部品ごとに違う失敗になる
             if not said and bundled_ai.examine(args[0], None, proc.returncode, check):
                 raise RuntimeError(bundled_ai.BROKEN + _LOG_HINT)
-            message = said or message
+            message = said or message and message + own_note(config, env)
         if not message and _full(folder):
             from .save_location import full_folder_message
             message = full_folder_message(folder)
@@ -628,7 +630,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         elif req.engine in ("wan22", "ltx", "vace", "vace_cpu"):
             config["anchor"] = getattr(req,"anchor",False)
             config["reference"] = str(Path(req.reference).resolve())
-        stage("AI", "生成環境を起動しています。初回はモデルを取得します。")
+        stage("AI", "生成環境を起動しています。" + ("" if bundled_models.ready(bundled_models.TURBO) and req.engine == "turbo" else "初回はモデルを取得します。"))
         blend = False
         def notify(title, detail):
             if title == "preview":

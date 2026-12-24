@@ -29,6 +29,7 @@ a = Analysis(
     datas=ffmpeg_datas + [("Setup-GPU.cmd", "."),
                            ("requirements-ai.txt", "."),
                            ("moviemaker/idle_review.py", "moviemaker"),
+                           ("moviemaker/light_model.py", "moviemaker"),
                            ("moviemaker/lighting.py", "moviemaker"),
                            ("moviemaker/ltx_video.py", "moviemaker"),
                            ("moviemaker/ltx_input.py", "moviemaker"),

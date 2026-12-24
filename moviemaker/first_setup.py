@@ -17,7 +17,7 @@ import traceback
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from . import bundled_ai, getting_started, gpu_setup, model_download_view
+from . import bundled_ai, bundled_models, getting_started, gpu_setup, model_download_view
 from . import video_model_store as store
 from .local_video import ENV_KEYS
 from .model_paths import hub_folder
@@ -32,7 +32,6 @@ SAME_MODEL = {"standard": "turbo", "vace_cpu": "vace"}
 SHARED_MODELS = {"wan21_model_store": "wan", "wan22_model_store": "wan22", "vace_model_store": "vace",
                  "ltx_model_store": "ltx", "turbo_model_store": "turbo"}
 TRANSLATOR = "日本語を読むための翻訳モデル"
-WAN_SECONDS = 5  # Wan 2.1 で作れる秒数の上限（chat_video.require_length と同じ）
 RESUME = "続きから準備する"
 CHECK_SPACE = "空き容量をもう一度調べる"
 START = {"作成": "まとめて準備して作る", "相談": "まとめて準備して相談する"}
@@ -75,7 +74,8 @@ def _set_by_env(key, root, *wholes):
     ほかの場所は、利用者が自分で用意した物なので、取得を勧めない。
     """
     value = os.environ.get(key)
-    if not value:
+    name = next((name for name, owner in bundled_models.KEYS.items() if owner == key), "")
+    if not value or name and bundled_models.ignored(name):
         return None
     return Path(value).expanduser().resolve() != root or any(store.files_present(root, files) for files in wholes)
 
@@ -85,6 +85,8 @@ def model_ready(engine):
     if engine not in MODELS:
         return True
     engine = SAME_MODEL.get(engine, engine)
+    if engine == "turbo" and bundled_models.ready(bundled_models.TURBO):
+        return True
     profile = getattr(model_download_view, MODELS[engine])()
     chosen = _set_by_env(ENV_KEYS.get(engine, "MOVIEMAKER_TURBO"), profile.snapshot_root(hub_folder()), profile.files)
     if chosen is not None:
@@ -104,6 +106,8 @@ def model_ready(engine):
 def translator_ready(model_path=""):
     """日本語の翻訳モデルが、もうこの PC にあるか。model_path は、作成に使う、アプリで取得した動画モデルの場所。"""
     from . import translator_model_store as model
+    if bundled_models.ready(bundled_models.TRANSLATOR):
+        return True
     chosen = _set_by_env("MOVIEMAKER_TRANSLATOR", model.snapshot_root(hub_folder()), model._FILES, model._LEGACY_FILES)
     return model.find(model_path=model_path) is not None if chosen is None else chosen
 
@@ -157,6 +161,8 @@ class Plan:
     """この PC と作り方から決めた、これから入れる物。もう入っている物は並べない。
 
     engine は頼まれた生成モデル。None なら、この PC で最初に選ばれる物。"" なら、生成モデルを使わない。
+    最初に選ばれる物は、GPU 用の準備が済んでいる PC のほかは、GPU があっても AI 作画。GPU 用の部品とモデルは数十 GB あり、
+    取得や GPU の都合で止まると、最初の動画を作れない。動画モデルは、AI 作画で作れたあとに足す物にする。
     writer は、脚本か相談の文章モデルも使うか。swap は、GPU を使えないと分かったときに、別の作り方で続けてよいか。
     asked は最初に伝えた生成モデルで、settle のあとも変えない（替わったことを、あとで伝えるため）。
     """
@@ -169,7 +175,8 @@ class Plan:
             ready, self.setup = "", True  # CPU の作成は同梱の一式で動くので、GPU の要る生成モデルのときだけ準備する
         # GPU はあるのに使えないと分かっている理由（video_preflight.gpu_blocked の値）。画面で、その理由とすることを伝える
         self.blocked = "" if ready else video_preflight.known_blocked()
-        self.kind = ready or ("cpu" if self.blocked or video_preflight.nvidia_absent() else "gpu")
+        self.gpu_wanted = engine is not None  # 偽なら、AI の準備でも、GPU 用の部品を入れない
+        self.kind = ready or ("cpu" if not self.gpu_wanted or self.blocked or video_preflight.nvidia_absent() else "gpu")
         self.engine = ("wan" if self.kind == "gpu" else "turbo") if engine is None else engine
         self.asked = self.engine
         self.gpu_note = ""  # GPU はあるのに使えなかったときの、理由とすること（別の作り方に替えたことと、いっしょに伝える）
@@ -211,8 +218,11 @@ class Plan:
             self.items.append(_model_item(TRANSLATOR, model_download_view.translator_profile()))
 
     def learn(self):
-        """始める前に、GPU が無いか使えないという答えが届いていたら、CPU 用に入れる物へ替えて True を返す。"""
+        """始める前に、GPU が無いか使えないという答えが届いていたら、CPU 用に入れる物へ替えて、見せる物が変わったときに True を返す。"""
         from . import video_preflight
+        if self.setup and not self.gpu_wanted and not self.blocked:  # 入れる物は同じ。GPU の理由とすることだけを足す
+            self.blocked = video_preflight.known_blocked()
+            return bool(self.blocked)
         if not self.setup or self.kind != "gpu":
             return False
         self.blocked = video_preflight.known_blocked()
@@ -322,11 +332,14 @@ def notes(plan):
         parts = "" if getting_started.bundle_in_use() else f"CPU 用の部品（{store.format_size(cpu)}）と "
         lines.append(f"GPU を使えないと分かったときは、動画モデルの代わりに、{parts}"
                      f"SD-Turbo（{store.format_size(turbo)}）を入れて、AI 作画で作ります。")
+    rife = 0 if bundled_models.ready(bundled_models.RIFE) else rife
+    sharpen = 0 if bundled_models.ready(bundled_models.SHARPEN) else SR_BYTES
     if plan.engine in MODELS:
-        later = rife + (SR_BYTES if SAME_MODEL.get(plan.engine, plan.engine) == "turbo" else 0)
-        lines.append(f"動きをなめらかにする小さなモデル（{store.format_size(later)}）は、作成の中で取得します。")
-    elif not plan.writer:
-        lines.append(f"動きや絵をなめらかにする小さなモデル（合わせて {store.format_size(rife + SR_BYTES)}）は、要るときだけ、作成の中で取得します。")
+        later = rife + (sharpen if SAME_MODEL.get(plan.engine, plan.engine) == "turbo" else 0)
+        if later:
+            lines.append(f"動きをなめらかにする小さなモデル（{store.format_size(later)}）は、作成の中で取得します。")
+    elif not plan.writer and rife + sharpen:
+        lines.append(f"動きや絵をなめらかにする小さなモデル（合わせて {store.format_size(rife + sharpen)}）は、要るときだけ、作成の中で取得します。")
     return "\n".join(lines)
 
 
@@ -598,6 +611,7 @@ class FirstSetup(QDialog):
         setup = self.setup = make_setup()
         if setup is None:
             return None
+        setup.gpu_wanted = self.plan.gpu_wanted
         job = gpu_setup.SetupThread(setup, self)
         self._result = None
         job.step.connect(self._on_step)

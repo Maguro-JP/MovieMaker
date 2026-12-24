@@ -81,8 +81,13 @@ def ltx_profile():
                            files=ltx._FILES)
 
 
+def _bundled_note(name):
+    from . import bundled_models
+    return "\nアプリに同梱しているので、取得しなくても使えます。" if bundled_models.ready(name) else ""
+
+
 def turbo_profile():
-    from . import turbo_model_store as model
+    from . import bundled_models, turbo_model_store as model
 
     def download(**kwargs):
         model.download(**kwargs)
@@ -93,7 +98,8 @@ def turbo_profile():
         return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
                    for file in model._FILES)
 
-    return DownloadProfile("SD-Turbo", "チャットの「AI 作画」で使います。文章だけで作れて、GPU が無い PC でも動きます。",
+    return DownloadProfile("SD-Turbo", "チャットの「AI 作画」で使います。文章だけで作れて、GPU が無い PC でも動きます。Powered by Stability AI"
+                           + _bundled_note(bundled_models.TURBO),
                            model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
                            terms_url=f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}",
@@ -120,7 +126,7 @@ def writer_profile():
 
 
 def translator_profile():
-    from . import translator_model_store as model
+    from . import bundled_models, translator_model_store as model
 
     def download(**kwargs):
         model.download(**kwargs)
@@ -135,7 +141,8 @@ def translator_profile():
     return DownloadProfile(
         "日本語指示の翻訳モデル（OPUS-MT）",
         "日本語の指示をこのPC内で英語へ変換します。英語の指示には不要です。"
-        "動画モデルとは別に取得できます。",  # 大きさは下の行が出す。2 か所に書くと、言い方がずれる
+        "動画モデルとは別に取得できます。"  # 大きさは下の行が出す。2 か所に書くと、言い方がずれる
+        + _bundled_note(bundled_models.TRANSLATOR),
         model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
         download, verify, "配布元・保存先・通信量を確認しました",
         terms_url=source,
