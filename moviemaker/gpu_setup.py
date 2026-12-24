@@ -9,11 +9,15 @@
      言い切れるときは、CPU 用の環境を作る（GPU 用の数 GB を取得してから、使えないと伝えない）
      （立ち絵の待機、AI 作画、相談は CPU でも動くため、GPU の無い PC でも準備できるようにする）
      nvidia-smi が失敗しても、準備済みの GPU 用の環境で GPU の計算が通るときは、GPU 用のまま進める
-  2. アプリに同梱の Python（bundled_ai）があれば、それを使い、何も取得しない。無いとき（ソースからの起動など）と、
-     それでは環境を作れないときは、uv（1 つの exe）を取得する。PC に入っている Python は使わない。ストア版は書き込み先が別の場所へ回され、
+  2. アプリに同梱の一式（bundled_ai）があれば、GPU 用は、CUDA 版の PyTorch だけを取得して gpu-parts に入れ、6 へ進む。
+     動かすときは、一式の Python に gpu-parts を先に読ませる。環境づくりと、ほかの部品の取得は通らない（止まり得る段を減らす）。
+     GPU が無いか使えないときは、一式が CPU の作成をそのまま受け持つので、動くかだけを確かめる。
+     前の版で作った gpu-1.4 が動くなら、準備済みの印が無くても、そのまま使い続ける。動かないときは、中に残っている
+     CUDA 版の PyTorch を gpu-parts へ移し、取得しない。移せないときだけ取得する。
+     一式が無いとき（ソースからの起動など）と、壊れているときは、下の 3 から 5 で環境を作る。
+     そのために uv（1 つの exe）を取得する。PC に入っている Python は使わない。ストア版は書き込み先が別の場所へ回され、
      32 ビット版や ARM 版には PyTorch が無く、あとから消されることもあるため
   3. 専用の環境（venv）を作る。GPU 用は gpu-1.4、CPU 用は cpu-1.4。uv のときは、専用の Python 3.12（python フォルダー）も入れる
-     GPU が無いか使えないときも、同梱の一式が動けば、CPU 用は作らない（一式が、CPU の作成をそのまま受け持つ）
   4. PyTorch を入れる（GPU 用は CUDA 12.8 版、CPU 用は CPU 版）
   5. requirements-ai.txt の部品を入れ、Visual C++ の DLL を専用の Python の隣へ置く
      （PyTorch と ONNX Runtime は、この DLL を自分では持っていない）
@@ -51,6 +55,7 @@ import traceback
 import urllib.request
 import zipfile
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Qt, Signal
@@ -59,18 +64,21 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, 
                                QPushButton, QVBoxLayout)
 
 from . import bundled_ai, net_route
-from .ai_parts import CPU_CHECK, CPU_TORCH, IMPORTS, PIP, RUNTIME_DLLS, isolated_env
+from .ai_parts import CPU_CHECK, CPU_TORCH, IMPORTS, PIP, PYTHON, RUNTIME_DLLS, TORCH, beside_command, isolated_env
 
 # 環境の名前は ai_movie.AI_ENVS（ai_python() が探す場所）と同じにする
 ENV_NAME = "gpu-1.4"      # NVIDIA の GPU がある PC の環境
 CPU_ENV_NAME = "cpu-1.4"  # NVIDIA の GPU が無い PC の環境
-TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cu128"]
-# 上の版の、Windows の Python 3.12 用のファイルの大きさ（配布元の値）。取得する大きさと、展開したあとの大きさ。
+# 環境に入った TORCH の、入れた記録のフォルダーの名前
+TORCH_INFO = f"{TORCH[0].replace('==', '-')}+{TORCH[-1].rpartition('/')[2]}.dist-info"
+# ai_parts の TORCH と CPU_TORCH の版の、Windows の Python 3.12 用のファイルの大きさ（配布元の値）。取得する大きさと、展開したあとの大きさ。
 # ほかの部品は、入れるときに合う版が決まるので、取得する大きさは書けない
 TORCH_SIZES = {"gpu": (3_461_384_651, 7_387_551_278), "cpu": (619_352_539, 3_145_679_901)}
 # PyTorch のほかに要る空き。2026-12-23 に入る版では、部品の取得 0.19 GB（作業用と控えの 2 か所）、展開 0.59 GB、
 # Python が作る .pyc 0.18 GB、専用の Python と uv 0.15 GB の、合わせて約 1.3 GB
 OTHER_SPACE = 1_300_000_000
+# 同梱の一式に GPU 用の PyTorch だけを足すときの、PyTorch のほかに要る空き（読み込みで Python が作る .pyc など）
+BESIDE_SPACE = 200_000_000
 UV_URL = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip"
 UV_VERSION = UV_URL.split("/download/")[1].split("/")[0]
 # PyTorch の wheel がある 64 ビット版（x64）を名指しする。ARM の PC でも、x64 版は変換して動く
@@ -96,10 +104,10 @@ def _span(seconds):
     return " ".join(([f"{minutes} 分"] if minutes else []) + ([f"{rest} 秒"] if rest or not minutes else []))
 
 
-def torch_bytes(mode):
-    """（PyTorch を取得する大きさ, ほかの部品も入れて、入れる間に要る空き）。pip は、取得した物を作業用と控えの 2 か所に置いてから展開する。"""
+def torch_bytes(mode, beside=False):
+    """（PyTorch を取得する大きさ, ほかの部品も入れて、入れる間に要る空き）。beside は、同梱の一式に PyTorch だけを足すとき。pip は、取得した物を作業用と控えの 2 か所に置いてから展開する。"""
     wheel, unpacked = TORCH_SIZES[mode]
-    return wheel, wheel * 2 + unpacked + OTHER_SPACE
+    return wheel, wheel * 2 + unpacked + (BESIDE_SPACE if beside else OTHER_SPACE)
 
 
 def _space_text(mode):
@@ -115,6 +123,8 @@ STEPS = (
     ("libs", "動画づくりの部品を入れる"),
     ("check", "GPU で動くか確かめる"),
 )
+ALL_ROWS = tuple(range(len(STEPS)))
+CHECK_ROWS, BESIDE_ROWS = (0, 5), (0, 3, 5)  # 同梱の一式があるときに通る手順。確かめるだけのときと、GPU 用の PyTorch を足すとき
 # CPU 用の環境を作るときに名前が変わる手順
 CPU_STEP_NAMES = {"torch": "PyTorch（CPU 版）を入れる（約 0.6 GB）", "check": "動くか確かめる"}
 
@@ -209,7 +219,7 @@ _NOTHING_FOUND = re.compile(r"No matching distribution found|Could not find a ve
 # 環境の外に原因があるときは、環境を作り直しても直らない。消すと、入れ終わった部品まで失う
 _OUTSIDE = frozenset(CAUSES) - {"dll", "crash"}
 # 入れたばかりのファイルが、入れる途中で無くなったエラーの行
-_VANISHED = re.compile(r"(Errno 2|WinError [23])\].*(site-packages|pip-(unpack|install|ephem))")
+_VANISHED = re.compile(r"(Errno 2|WinError [23])\].*(site-packages|gpu-parts|pip-(unpack|install|ephem|target))")
 # 環境の中の部品が欠けているか、壊れていると言い切れるエラーの行
 _BROKEN = re.compile(r"ModuleNotFoundError|No module named|cannot import name|\bSyntaxError|null bytes|bad marshal data|"
                      r"(WinError|os error) 193\b|no RECORD file|Errno 2\].*site-packages")
@@ -710,7 +720,8 @@ def _long(path):
 class GpuSetup:
     """AI 用の環境を作る手順を順に進める。画面とは切り離し、通知は関数で受け取る。
 
-    NVIDIA の GPU があれば GPU 用（gpu-1.4）、無ければ CPU 用（cpu-1.4）を作る。
+    NVIDIA の GPU があれば GPU 用（gpu-1.4）、無ければ CPU 用（cpu-1.4）を作る。同梱の一式があるときは、環境を作らずに、
+    GPU 用は一式に PyTorch だけを足し（gpu-parts）、CPU 用は一式をそのまま使う。
     GPU はあるが PyTorch から使えないときは、GPU 用の確認のあとに CPU 用を作る（fallback が True になる）。
     そのときに準備済みの CPU 用の環境があれば、作り直さずにそのまま使う。
     """
@@ -719,7 +730,11 @@ class GpuSetup:
         """bundle は、アプリに同梱した一式の Python（bundled_ai.find）。無ければ、uv で専用の Python を入れる。"""
         self.root = Path(root)
         self.bundle = bundle
+        self._bundled = bundle  # 使えないと分かって bundle を None にしたあとも、gpu-parts を動かす Python を指す
         self._base = None  # この回に、環境の元にする同梱の Python。使えないと分かったら None に戻し、uv の道へ移る
+        self._beside = bool(bundle)  # GPU 用を、同梱の一式に PyTorch だけを足す形（gpu-parts）で用意するか
+        self._moved = []  # この回に、gpu-1.4 から gpu-parts へ移した物の（元の場所, 移した先）
+        self.rows = ALL_ROWS  # この回に通る手順（STEPS の番号）
         self._no_uv, self._on_progress = False, lambda pct: None
         self.spare = False  # 止まったあとも、同梱の一式で CPU の作成ができるか
         self.mode = "gpu"  # run() が nvidia-smi の結果で決め直す
@@ -755,7 +770,7 @@ class GpuSetup:
 
     @property
     def env(self):
-        return self.root / (CPU_ENV_NAME if self.mode == "cpu" else ENV_NAME)
+        return self.root / (CPU_ENV_NAME if self.mode == "cpu" else bundled_ai.GPU_FOLDER if self._beside else ENV_NAME)
 
     @property
     def python(self):
@@ -766,7 +781,36 @@ class GpuSetup:
         return self.env / "ready"
 
     def _python_of(self, env):
+        if env.name == bundled_ai.GPU_FOLDER:
+            return Path(self._bundled)
         return env / ("Scripts/python.exe" if self.windows else "bin/python")
+
+    def _site(self, env):
+        """環境の、部品の入っているフォルダー。無ければ None。"""
+        if env.name == bundled_ai.GPU_FOLDER:
+            return env if env.is_dir() else None
+        return next(iter(env.glob("Lib/site-packages" if self.windows else "lib/python*/site-packages")), None)
+
+    @staticmethod
+    def _is_ready(env):
+        if env.name == bundled_ai.GPU_FOLDER:
+            return bundled_ai.gpu_marked(env, bundled_ai.GPU_READY)
+        return (env / "ready").is_file()
+
+    @staticmethod
+    def _write_ready(env):
+        beside = env.name == bundled_ai.GPU_FOLDER
+        (env / "ready").write_text((bundled_ai.gpu_mark() if beside else "OK") + "\n", encoding="ascii")
+
+    @contextmanager
+    def _reading(self, env):
+        """gpu-parts で動かす間だけ、一式の Python に、GPU 用の PyTorch を先に読ませる。作成のとき（ai_movie）と同じ渡し方にする。"""
+        if env.name == bundled_ai.GPU_FOLDER:
+            self.runner.settings = {**self.runner.settings, "PYTHONPATH": str(env)}
+        try:
+            yield
+        finally:
+            self.runner.settings = {name: value for name, value in self.runner.settings.items() if name != "PYTHONPATH"}
 
     def _stamp(self, env):
         """uv が環境に手を付けたかを見分けるための、置き換わるファイルの様子。"""
@@ -781,7 +825,7 @@ class GpuSetup:
 
     def _part_names(self, env):
         """環境に入っている部品の名前の一覧。pip が部品を入れ替えると、途中でも変わる。"""
-        folder = next(iter(env.glob("Lib/site-packages" if self.windows else "lib/python*/site-packages")), None)
+        folder = self._site(env)
         try:
             return sorted(os.listdir(folder)) if folder else None
         except OSError:
@@ -789,7 +833,7 @@ class GpuSetup:
 
     def _unready(self):
         """今の種類の環境から、準備済みの印を外す。途中で止まった環境を、使える物として扱わせない。"""
-        if self.ready_marker.is_file():
+        if self._is_ready(self.env):
             self._was_ready[self.env] = self._stamp(self.env)
         self.ready_marker.unlink(missing_ok=True)
 
@@ -806,7 +850,7 @@ class GpuSetup:
             if cancelled and self._parts.get(env):
                 untouched = self._parts[env] == self._part_names(env)
             untouched = untouched or env in self._unanswered
-            gpu = env.name == ENV_NAME
+            gpu = env.name != CPU_ENV_NAME
             if env in self._failed_check or cancelled and env in self._not_running or not self._python_of(env).is_file():
                 continue
             if not untouched or gpu and self.mode == "cpu" and not cancelled:
@@ -817,22 +861,25 @@ class GpuSetup:
                 if not runs and gpu and self._code == TIMED_OUT:
                     # GPU が答えないだけで部品が動くなら、再起動で戻る。GPU を使わない確認で決める
                     line("GPU の答えが返らないので、GPU を使わずに、部品が動くかを確かめます。")
-                    runs = self._try([str(self._python_of(env)), "-c", CPU_CHECK], line, CHECK_LIMIT) == 0
+                    with self._reading(env):
+                        runs = self._try([str(self._python_of(env)), "-c", CPU_CHECK], line, CHECK_LIMIT) == 0
                 if not runs:
                     self._not_running.add(env)
                     continue
             elif not cancelled and self._try([str(self._python_of(env)), "-c", "import sys"], line, QUICK_LIMIT) != 0:
                 self._not_running.add(env)
                 continue  # 手を付けていなくても、共有の Python が消えたり止められたりしていると動かない
-            (env / "ready").write_text("OK\n", encoding="ascii")
+            self._write_ready(env)
             if not self.kept:
                 line(KEPT)
             self.kept = True
 
     def _runs(self, env, line):
         """環境の最後の確認が通るか。GPU のメモリー不足は、部品が動いて GPU に届いたあとの、ほかのソフトの都合なので、動くと見る。"""
-        code = self._try([str(self._python_of(env)), "-c", CHECK if env.name == ENV_NAME else CPU_CHECK], line, CHECK_LIMIT)
-        return code == 0 or env.name == ENV_NAME and find_cause(self._output, code) == "gpu_memory"
+        gpu = env.name != CPU_ENV_NAME
+        with self._reading(env):
+            code = self._try([str(self._python_of(env)), "-c", CHECK if gpu else CPU_CHECK], line, CHECK_LIMIT)
+        return code == 0 or gpu and find_cause(self._output, code) == "gpu_memory"
 
     def _claim(self):
         """準備を始める印を付ける。もう 1 つの MovieMaker か別の画面が準備を進めているときは False。
@@ -870,6 +917,8 @@ class GpuSetup:
         TEMP を RAM ディスクなどに移している PC では、環境を置くディスクが空いていても、pip が PyTorch を取得する途中で
         止まり、「空きが足りません」と出る。TEMP に入り切るときは、その中に専用のフォルダーを作る。止めた pip は、
         数 GB の取りかけを残すので、やり直しの前にまとめて消せるようにする。
+        同梱の一式があるときは、いつも環境と同じ場所を使う。pip は、展開した 7 GB を作業用のフォルダーから置き場へ移すので、
+        同じディスクなら名前を替えるだけで済み、別のディスクだと、写す時間と空きが要る。
         """
         self.runner.settings = self._settings
         if self._claimed is None:  # ほかの準備が使っている物を消さないと言い切れない
@@ -884,8 +933,9 @@ class GpuSetup:
             small = free < TORCH_SIZES["gpu"][0] + OTHER_SPACE and free < shutil.disk_usage(self.root).free
             if not small:
                 # 名前を環境の場所から決めるので、途中で落ちた準備の残りも、次に消せる
-                own = common / f"moviemaker-setup-{zlib.crc32(str(self.root).encode('utf-8', 'surrogatepass')):08x}"
-                _discard(own)
+                inside = common / f"moviemaker-setup-{zlib.crc32(str(self.root).encode('utf-8', 'surrogatepass')):08x}"
+                _discard(inside)
+                own = own if self.bundle else inside
         except OSError:
             pass  # 使える TEMP が無い
         try:
@@ -923,6 +973,8 @@ class GpuSetup:
             except OSError as error:
                 self.log.append(f"前の理由を消せませんでした: {type(error).__name__}: {error}")
         if self.mode == "cpu":
+            for name in (ENV_NAME, bundled_ai.GPU_FOLDER):  # 片方の印だけが残ると、アプリは GPU 用の準備が済んでいると答える
+                (self.root / name / "ready").unlink(missing_ok=True)
             note = (self.root if self._served else self.env) / GPU_UNUSED
             try:
                 if self.fallback:
@@ -985,27 +1037,30 @@ class GpuSetup:
         self._not_running, self._no_gpu, self._unanswered = set(), set(), set()
         self._fresh = False
         self._base, self._on_progress = self.bundle, on_progress
+        self._beside, self._moved = bool(self.bundle) and not _former_in_use(self.root, self._python_of(self.root / ENV_NAME)), []
+        self.rows = ALL_ROWS if not self.bundle else CHECK_ROWS if placed(self.root) else BESIDE_ROWS
         self.spare = self._served = False
         self._no_uv = bool(self.bundle)  # 同梱の Python で進める間は、uv を取得していない
 
         def step(index):
             key, name = steps(self.mode)[index]
             self.key = key
+            if index not in self.rows:  # 見込みと違う道に移った
+                self.rows = BESIDE_ROWS if index in BESIDE_ROWS else ALL_ROWS
             line(f"== {name} ==")
             on_step(index)
             on_progress(-1)
 
         def serve():
             """CPU の作成を、同梱の一式に任せられるか。動かして確かめ、動かなければ、次から使わない印を付ける。"""
+            self.rows = CHECK_ROWS
             on_mode("cpu")
             line("CPU で動く作成には、アプリに同梱の部品を使います。動くかを確かめます。")
             step(5)
             code = self._try([self.bundle, "-c", CPU_CHECK], line, CHECK_LIMIT)
             line("部品の中身が、作ったときと同じかを確かめます。")
             if reason := bundled_ai.unusable(self._output, code, self._stop_if_cancelled):
-                line(f"同梱の部品を使えないので、使わずに、環境を作ります: {reason}")
-                bundled_ai.mark(True)
-                self.bundle = self._base = None
+                self._drop_bundle(reason, line)
                 return False
             if code:  # メモリー不足など、PC の側の都合。同じ部品で環境を作っても、同じ所で止まる
                 raise Failed("check", self._hide(_stated(find_cause(self._output, code), self._output)))
@@ -1022,6 +1077,7 @@ class GpuSetup:
                 # 準備済みの CPU 用の環境は、作り直さずにそのまま使う。作り直すと、その途中の中止や失敗で、
                 # それまで使えていた CPU の機能（立ち絵の待機・AI 作画・相談）まで使えなくなる
                 line(reason + "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
+                self.rows = CHECK_ROWS if self.bundle else self.rows
                 on_mode(self.mode)
                 return False
             if self.bundle and serve():
@@ -1068,12 +1124,50 @@ class GpuSetup:
                     return self._ready(line)
             if not self.fallback:  # CPU 用に移ったときは、to_cpu が知らせている
                 on_mode(self.mode)
-            step(1)
-            if self._base:
-                line("アプリに同梱の Python を使います。取得は要りません。")
-                on_progress(100)
-            else:
-                self._ensure_uv(line, on_progress)
+            def beside():
+                """同梱の一式に、GPU 用の PyTorch だけを足す。一式が壊れていて、使うのをやめたときは False。"""
+                def place():
+                    step(3)
+                    self._place_beside(line)
+
+                if not self._beside:
+                    self.rows = CHECK_ROWS
+                    step(5)
+                    if self._former_runs(line):
+                        return True
+                    line("前の版で作った GPU 用の環境は直さずに、アプリに同梱の部品へ GPU 用の PyTorch を足す形に替えます。")
+                    self._beside = True
+                    self._unready()
+                try:
+                    kept = bundled_ai.gpu_marked(self.env, bundled_ai.GPU_INSTALLED) and not self.missing_part()
+                    if kept:
+                        line("GPU 用の PyTorch は、前の回に入れ終わっています。取得は要りません。")
+                    elif not (kept := self._take_over(line)):
+                        place()
+                    step(5)
+                    try:
+                        self._check_env(line)
+                    except Failed as error:
+                        if not kept or not self._spoiled(error, line):
+                            raise
+                        place()
+                        step(5)
+                        self._check_env(line)
+                except Failed as error:
+                    if not (reason := self._bundle_fault(error, line)):
+                        raise self._explained(error) from error
+                    self._drop_bundle(reason, line)
+                    return False
+                self._write_ready(self.env)
+                return True
+
+            def ready_python():
+                step(1)
+                if self._base:
+                    line("アプリに同梱の Python を使います。取得は要りません。")
+                    on_progress(100)
+                else:
+                    self._ensure_uv(line, on_progress)
 
             def fill():
                 """今の種類（self.mode）の環境に部品を入れ、動くと確かめられたら準備済みの印を書く。"""
@@ -1084,17 +1178,10 @@ class GpuSetup:
                 self._call([str(self.python), *PIP, "-r", str(self.requirements)], line)
                 self._place_runtime(self.env, line)
                 step(5)
-                try:
-                    self._call([str(self.python), "-c", CPU_CHECK if self.mode == "cpu" else CHECK], line, CHECK_LIMIT)
-                except Failed as error:
-                    if error.cause == "stuck" and self.mode == "gpu" and self.env in self._was_ready:
-                        self._unanswered.add(self.env)
-                    elif error.cause != "gpu_memory":  # GPU が空いていないだけの環境は、使えないとは言えない
-                        self._failed_check.add(self.env)
-                    raise
+                self._check_env(line)
                 if self.env in self._was_ready:
                     self._put_back(line)
-                self.ready_marker.write_text("OK\n", encoding="ascii")
+                self._write_ready(self.env)
 
             def build():
                 try:
@@ -1130,7 +1217,9 @@ class GpuSetup:
                     fill()
 
             try:
-                build()
+                if not (self.mode == "gpu" and self.bundle and beside()):
+                    ready_python()
+                    build()
             except Failed as error:
                 if self.mode != "gpu" or error.key != "check":
                     raise
@@ -1165,6 +1254,149 @@ class GpuSetup:
             self.cancelled = False
             keep_awake(False)
             self._release()
+
+    def _former_runs(self, line):
+        """前の版で作った GPU 用の環境を、そのまま使い続けられるか。
+
+        入れ直しても変わらない失敗（GPU やメモリーの側）は、そのまま上へ渡す。環境そのものの壊れなら False。
+        """
+        line("前に準備した GPU 用の環境が、そのまま使えるかを確かめます。")
+        try:
+            self._check_env(line)
+        except Failed as error:
+            if _known(error.cause) in _OUTSIDE - {"blocked", "removed", "busy", "drive"} or self._refused(error):
+                raise
+            return False
+        line("入れた部品が壊れていないかを、1 つずつ確かめます。")
+        if missing := self.missing_part(contents=True):
+            line(f"入れたはずのファイルが、無いか壊れています: {missing}")
+            return False
+        self._write_ready(self.env)
+        return True
+
+    def _check_env(self, line):
+        """今の種類の環境が動くかを、最後の確認で確かめる。"""
+        try:
+            with self._reading(self.env):
+                self._call([str(self.python), "-c", CPU_CHECK if self.mode == "cpu" else CHECK], line, CHECK_LIMIT)
+        except Failed as error:
+            if error.cause == "stuck" and self.mode == "gpu" and self.env in self._was_ready:
+                self._unanswered.add(self.env)
+            elif error.cause != "gpu_memory":  # GPU が空いていないだけの環境は、使えないとは言えない
+                self._failed_check.add(self.env)
+            raise
+
+    def _place_beside(self, line):
+        """GPU 用の PyTorch を、gpu-parts に入れる。
+
+        入れ終わるまで印を置かないので、途中で止まった残りは、作成には使われない。残りは、次に入れる前に消す。
+        """
+        self._touched.add(self.env)
+        self._moved = []
+        self._empty_parts()
+        self._call(beside_command(self.bundle, self.env, TORCH), line)
+        if not (self.env / "torch" / "__init__.py").is_file() or self.missing_part():
+            raise Failed(self.key, "removed")  # pip が入れたと答えた物が、もう無い
+        (self.env / bundled_ai.GPU_INSTALLED).write_text(bundled_ai.gpu_mark() + "\n", encoding="ascii")
+
+    def _empty_parts(self):
+        """gpu-parts を消す。途中で落とされても使える物に見えないように、印から先に外す。"""
+        for name in (bundled_ai.GPU_READY, bundled_ai.GPU_INSTALLED):
+            (self.env / name).unlink(missing_ok=True)
+        self._remove_env()
+
+    def _take_over(self, line):
+        """前の版の環境（gpu-1.4）に残っている GPU 用の PyTorch を、取得せずに gpu-parts へ移す。移せたら True。
+
+        同じディスクの中で名前を替えるだけなので、追加の空きは要らない。移せないときは元へ戻し、取得する道に任せる。
+        入れ終わった印は最後に付けるので、途中で落とされた残りは作成に使われず、次の準備が取得して直す。
+        """
+        former = self.root / ENV_NAME
+        if former in self._was_ready and former not in self._failed_check:
+            return False  # 部品が欠けていても、確認の通った環境。このあとで止まったら、使い続ける
+        site = self._site(former)
+        names = _torch_names(site) if site else []
+        if not names:
+            return False
+        line("前の版で作った環境に残っている GPU 用の PyTorch を、使い回せるかを確かめます。")
+        if missing := next((name for name, _ in self._missing(False, site, f"{TORCH_INFO}/RECORD")), ""):
+            line(f"入れたはずのファイルが、無いか壊れているので、使い回しません: {missing}")
+            return False
+        self._touched |= {self.env, former}
+        whole = False
+        try:
+            self._empty_parts()
+            self.env.mkdir(parents=True)
+            (former / "ready").unlink(missing_ok=True)
+            for name in names:
+                self._rename(site / name, self.env / name)
+                self._moved.append((site / name, self.env / name))
+            whole = not self.missing_part()
+            if whole:
+                (self.env / bundled_ai.GPU_INSTALLED).write_text(bundled_ai.gpu_mark() + "\n", encoding="ascii")
+        except Cancelled:
+            self._give_back()
+            raise
+        except (OSError, Failed) as error:
+            whole = False
+            self.log.append(f"PyTorch を移せませんでした: {type(error).__name__}: {error}")
+        if not whole:
+            self._give_back()
+            line("使い回せなかったので、GPU 用の PyTorch を取得します。")
+            return False
+        line("GPU 用の PyTorch を、前の版で作った環境から移しました。取得は要りません。")
+        return True
+
+    @staticmethod
+    def _rename(source, target):
+        for left in (2, 1, 0):
+            try:
+                os.rename(_long(source), _long(target))  # 別のディスクへは写さずに、失敗させる
+                return
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(0.5)  # セキュリティーソフトの検査が終われば移せる
+
+    def _give_back(self):
+        """この回に gpu-parts へ移した物を、前の版の環境へ戻す。"""
+        moved, self._moved = self._moved, []
+        try:
+            if moved:
+                (self.root / bundled_ai.GPU_FOLDER / bundled_ai.GPU_INSTALLED).unlink(missing_ok=True)
+            for source, target in moved:  # 入れた記録は最後に戻す。途中で止まったとき、そろっている物に見せない
+                self._rename(target, source)
+        except OSError as error:
+            self.log.append(f"移した PyTorch を戻せませんでした: {type(error).__name__}: {error}")
+
+    def _refused(self, error):
+        """部品は読めたうえで、GPU やドライバーの側が断った失敗か。"""
+        return error.cause not in CAUSES and bool(_GPU_REFUSED.search(last_error(self._output)))
+
+    def _spoiled(self, error, line):
+        """前の回に入れた GPU 用の PyTorch の中身が、壊れているか。中身が正しければ、取得し直しても同じ所で止まる。"""
+        if _known(error.cause) in _OUTSIDE or self._refused(error):
+            return False
+        line("入れた部品が壊れていないかを、1 つずつ確かめます。")
+        if missing := self.missing_part(contents=True):
+            line(f"入れたはずのファイルが、無いか壊れています: {missing}")
+        return bool(missing)
+
+    def _bundle_fault(self, error, line):
+        """GPU 用の PyTorch を足せないのが、同梱の一式の側のせいなら、その理由。違うか、言い切れないときは空。"""
+        started = not (self._output and str(self._output[-1]).startswith("起動できませんでした"))
+        if started and (_known(error.cause) in _OUTSIDE or self._refused(error) or error.key == "check" and self.missing_part()):
+            return ""
+        line("同梱の部品の中身が、作ったときと同じかを確かめます。")
+        return bundled_ai.unusable(self._output, self._code, self._stop_if_cancelled)
+
+    def _drop_bundle(self, reason, line):
+        """壊れた同梱の一式を使うのをやめ、環境を作る道へ移る。次からも使わないように、印を付ける。"""
+        line(f"同梱の部品を使えないので、使わずに、環境を作ります: {reason}")
+        bundled_ai.mark(True)
+        self.bundle = self._base = None
+        self._give_back()  # 環境を作る道は、gpu-1.4 に残っている物を使い回す
+        self._beside = False
 
     def _try(self, command, line, limit=None):
         if self.cancelled:
@@ -1323,6 +1555,10 @@ class GpuSetup:
             if not broken and self._try([str(self.python), "-c", "import sys"], line, QUICK_LIMIT) == 0:
                 self._no_gpu.add(self.env)
             self._not_running.add(self.env)
+            if self.bundle and not self._beside and bundled_ai.gpu_marked(self.root / bundled_ai.GPU_FOLDER, bundled_ai.GPU_READY):
+                self._beside = True  # 前の版の環境が壊れているだけのことがある。もう 1 つの準備済みの物でも確かめる
+                self._unready()
+                return self._gpu_still_runs(line)
             return False
         line("GPU が動いたので、GPU 用のまま進めます。")
         return True
@@ -1402,15 +1638,15 @@ class GpuSetup:
                     raise
                 line(f"{package} を入れ直せませんでした。ほかの部品は使えるので、準備を続けます。")
 
-    def _missing(self, contents):
-        """無いか壊れているファイルの（名前, 入れた記録の場所）を、順に返す。"""
-        folder = next(iter(self.env.glob("Lib/site-packages" if self.windows else "lib/python*/site-packages")), None)
+    def _missing(self, contents, folder=None, records="*.dist-info/RECORD"):
+        """無いか壊れているファイルの（名前, 入れた記録の場所）を、順に返す。folder が無ければ、今の種類の環境を見る。"""
+        folder = folder or self._site(self.env)
         if folder is None:
             return
         owner = {}
         sizes = {}  # 2 つの部品が同じファイルを入れることがあるので、記録にある大きさのうち、いちばん小さい物と比べる
         hashes = {}  # 同じ理由で、記録にあるハッシュのどれかに合えばよい
-        for record in folder.glob("*.dist-info/RECORD"):
+        for record in folder.glob(records):
             if self.cancelled:
                 raise Cancelled()
             listed = False
@@ -1677,6 +1913,42 @@ class GpuSetup:
         return True
 
 
+def _former_in_use(root, python):
+    """前の版の「AI の準備」が作った GPU 用の環境（gpu-1.4）を、いま使っているか。
+
+    準備済みの印が無い物は、部品が途中までしか入っていないことがあり、動かしてみても足りない部品の全部には気付けない。
+    そのまま使わず、中の PyTorch だけを、部品のそろった同梱の一式へ移す。
+    """
+    from .ai_movie import _base_gone
+    return (root / ENV_NAME / "ready").is_file() and python.is_file() and not _base_gone(root / ENV_NAME)
+
+
+def _torch_names(site):
+    """環境の部品のフォルダーにある PyTorch が、今の版（CUDA 版、同梱の Python と同じ版の Python 用）なら、その一式の名前。違えば空。
+
+    名前は、入れた記録（RECORD）の先頭のフォルダーから決める。記録は、pip が入れ終わったときに書く。
+    最後は記録のフォルダー。これが元の所にある間は、残りを移し終えていない。
+    """
+    info = site / TORCH_INFO
+    try:
+        fits = f"Tag: cp{PYTHON.replace('.', '')}-" in (info / "WHEEL").read_text(encoding="utf-8")
+        files = [row[0] for row in csv.reader((info / "RECORD").read_text(encoding="utf-8").splitlines()) if row]
+    except (OSError, ValueError, csv.Error):
+        return []
+    names = {name.split("/")[0] for name in files if not name.startswith((".", "/")) and ":" not in name}
+    names -= {TORCH_INFO, "__pycache__"}
+    if not fits or "torch" not in names or any("\\" in name or not (site / name).exists() for name in names):
+        return []
+    return [*sorted(names), TORCH_INFO]
+
+
+def placed(root):
+    """GPU 用の PyTorch を、もう取得し終わっている見込みか（前の版で作った環境か、gpu-parts）。残るのは、移すことと、動くかの確認だけ。"""
+    return (_former_in_use(root, root / ENV_NAME / "Scripts" / "python.exe")
+            or bundled_ai.gpu_marked(root / bundled_ai.GPU_FOLDER, bundled_ai.GPU_INSTALLED)
+            or bool(_torch_names(root / ENV_NAME / "Lib" / "site-packages")))
+
+
 class SetupThread(QThread):
     step = Signal(int)
     line = Signal(str)
@@ -1705,6 +1977,7 @@ class SetupThread(QThread):
 
 
 COPY = "記録をコピー"
+LEAD_END = "終わるまでこの画面を開いたままにしてください。"
 
 
 class GpuSetupDialog(QDialog):
@@ -1729,7 +2002,7 @@ class GpuSetupDialog(QDialog):
 
         root = QVBoxLayout(self)
         root.addWidget(QLabel("AI の準備", objectName="heading"))
-        self.lead = QLabel(self._lead_text() + "終わるまでこの画面を開いたままにしてください。")
+        self.lead = QLabel(self._lead_text() + LEAD_END)
         self.lead.setWordWrap(True)
         root.addWidget(self.lead)
 
@@ -1753,10 +2026,13 @@ class GpuSetupDialog(QDialog):
         grid.setColumnStretch(1, 1)
         root.addLayout(grid)
         self._mode = "gpu"
-        if self._only_checks():  # 飛ばす手順（PyTorch の取得など）を並べると、これから大きな取得が始まるように見える
-            self._mode, self._shown = "cpu", (0, len(STEPS) - 1)
+        # 飛ばす手順（PyTorch の取得など）を並べると、これから大きな取得が始まるように見える
+        if self._only_checks():
+            self._mode, self._shown = "cpu", CHECK_ROWS
+        elif bundled_ai.find():
+            self._shown = CHECK_ROWS if self._placed() else BESIDE_ROWS
         else:
-            self._shown = range(len(STEPS))
+            self._shown = ALL_ROWS
         self._list_steps()
 
         root.addWidget(QLabel("出力（最後の部分）", objectName="muted"))
@@ -1810,8 +2086,15 @@ class GpuSetupDialog(QDialog):
         from . import video_preflight
         return bool(bundled_ai.find()) and bool(video_preflight.known_blocked() or video_preflight.nvidia_absent())
 
+    @staticmethod
+    def _placed():
+        root = data_root()
+        return root is not None and placed(root)
+
     def _list_steps(self):
-        """通る見込みの手順だけを、並べた順の番号で出す。"""
+        """通る見込みの手順だけを、並べた順の番号で出す。同梱の部品を使えず、環境を作る道に移ったら、上の説明も合わせる。"""
+        if self._shown == ALL_ROWS:
+            self.lead.setText(self._lead_text(bundled=False) + LEAD_END)
         for row, (_, name) in enumerate(steps(self._mode)):
             shown = row in self._shown
             for part in (self.marks[row], self.names[row], self.bars[row]):
@@ -1820,17 +2103,20 @@ class GpuSetupDialog(QDialog):
                 self.names[row].setText(f"{list(self._shown).index(row) + 1}. {name}")
 
     @staticmethod
-    def _lead_text():
+    def _lead_text(bundled=True):
         """これから何をするかの文。GPU を使えないと分かっている PC に、GPU 用の部品の取得を予告しない。"""
-        if not bundled_ai.find():
+        if not bundled or not bundled_ai.find():
             return ("AI の機能（立ち絵の待機、AI 作画、相談、動画モデル）を動かす部品を入れます。"
                     "NVIDIA の GPU がある PC では GPU 用、無い PC では CPU 用の環境を作ります。回線によって 10〜30 分かかります。")
         ready = "立ち絵の待機、AI 作画、相談は、準備なしで使えます。"
         if GpuSetupDialog._only_checks():
             return ready + ("この PC では、動画モデルに使える NVIDIA の GPU が見つからないので、"
                             "アプリに同梱の部品が動くかを確かめます。部品が動けば、取得する物はありません。")
+        if GpuSetupDialog._placed():
+            return ready + ("ここでは、前に入れた NVIDIA の GPU 用の部品が動くかを確かめます。部品が動けば、取得する物はありません。"
+                            "壊れているときは、GPU 用の PyTorch（約 3.5 GB）を入れ直します。")
         return ready + ("ここでは、Wan や LTX などの動画モデルを使うために、NVIDIA の GPU 用の部品を入れます。"
-                        "回線によって 10〜30 分かかります。")
+                        "取得するのは PyTorch（約 3.5 GB）だけで、回線によって 10〜30 分かかります。")
 
     @staticmethod
     def _default_setup():
@@ -1883,8 +2169,9 @@ class GpuSetupDialog(QDialog):
             self.setup.cancel()
 
     def _on_step(self, index):
+        self._follow_rows()
         if index not in self._shown:  # 同梱の部品が動かず、環境を作る道に移った
-            self._shown = range(len(STEPS))
+            self._shown = BESIDE_ROWS if index in BESIDE_ROWS else ALL_ROWS
             self._list_steps()
         if index <= self._current:
             # CPU 用を作り直すために手順が戻ったときは、戻った先から後ろを、まだの表示に戻す
@@ -1900,7 +2187,15 @@ class GpuSetupDialog(QDialog):
     def _on_mode(self, mode):
         """作る環境の種類が決まったら、手順の名前をその種類の物にする。"""
         self._mode = mode
+        self._follow_rows()
         self._list_steps()
+
+    def _follow_rows(self):
+        """準備が通る道を替えたら、並べる手順も合わせる。"""
+        rows = getattr(getattr(self, "setup", None), "rows", None)
+        if rows and rows != self._shown:
+            self._shown = rows
+            self._list_steps()
 
     def _on_progress(self, pct):
         if self._current < 0:

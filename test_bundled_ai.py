@@ -3,6 +3,7 @@
 一式は小さな偽物をその場で作る。動かす PC に入っている物（Python、GPU、準備の有無）では、結果が変わらない。
 """
 import ast
+import base64
 import errno
 import hashlib
 import json
@@ -10,17 +11,19 @@ import os
 from pathlib import Path
 import py_compile
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from unittest import mock
 
 sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
-from moviemaker import ai_movie, bundled_ai, first_setup, getting_started, gpu_setup, video_preflight
+from moviemaker import ai_movie, ai_parts, bundled_ai, first_setup, getting_started, gpu_setup, video_preflight
 
 from tools import build_ai_python
 
@@ -41,15 +44,34 @@ def make_bundle(place):
     return library
 
 
+TORCH_INFO = "torch-2.8.0+cu128.dist-info"
+
+
+def put_torch(folder, tag="cp312"):
+    """pip が --target で入れた PyTorch の、小さな代わり。入れた記録（RECORD）も、本物と同じ形で置く。"""
+    rows = []
+    texts = {"torch/version.py": "cuda: str = '12.8'\n", f"{TORCH_INFO}/WHEEL": f"Wheel-Version: 1.0\nTag: {tag}-{tag}-win_amd64\n"}
+    for name in ("torch/__init__.py", "torch/lib/torch_cuda.dll", "torch/version.py", "torchgen/__init__.py", "functorch/__init__.py",
+                 f"{TORCH_INFO}/WHEEL"):
+        path, data = Path(folder) / name, texts.get(name, name).encode()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+        rows.append(f"{name},sha256={digest},{len(data)}")
+    record = Path(folder) / TORCH_INFO / "RECORD"
+    record.write_text("\n".join([*rows, "../../bin/torchrun.exe,sha256=x,1", f"{TORCH_INFO}/RECORD,,"]) + "\n", encoding="utf-8")
+
+
 class Runner:
     """準備のコマンドの代わり。fail に書いた語を含むコマンドを失敗させる。"""
 
     def __init__(self, *, gpu=True, fail=(), says=""):
         self.gpu, self.fail, self.says, self.calls = gpu, fail, says, []
-        self.on_call = None
+        self.on_call, self.settings, self.read = None, {}, []
 
     def __call__(self, command, on_line):
         self.calls.append(command)
+        self.read.append(self.settings.get("PYTHONPATH"))
         if self.on_call:
             self.on_call(command)
         text = " ".join(command)
@@ -62,6 +84,8 @@ class Runner:
             python = Path(command[-1]) / "Scripts" / "python.exe"
             python.parent.mkdir(parents=True, exist_ok=True)
             python.write_bytes(b"")
+        if "--target" in command:
+            put_torch(command[command.index("--target") + 1])
         return 0
 
 
@@ -101,6 +125,14 @@ class Case(unittest.TestCase):
         python.write_bytes(b"")
         (self.data / name / "ready").write_text("OK\n", encoding="ascii")
         return str(python)
+
+    def beside(self, *marks):
+        """GPU 用の PyTorch を入れた置き場を作り、その場所を返す。"""
+        place = self.data / bundled_ai.GPU_FOLDER
+        put_torch(place)
+        for name in marks:
+            (place / name).write_text(bundled_ai.gpu_mark() + "\n", encoding="ascii")
+        return place
 
 
 class FindTest(Case):
@@ -145,6 +177,47 @@ class OrderTest(Case):
         self.assertEqual(ai_movie.managed_python(), (cpu, "cpu"))
         gpu = self.ready("gpu-1.4")
         self.assertEqual(ai_movie.managed_python(), (gpu, "gpu"))
+
+    def test_the_parts_for_the_gpu_are_read_before_the_bundle(self):
+        place = self.beside(bundled_ai.GPU_INSTALLED, bundled_ai.GPU_READY)
+        self.ready("cpu-1.4")
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+        env = ai_movie.without_python_settings(self.python, {"PYTHONPATH": "x", "PATH": "y"})
+        self.assertEqual(env, {"PATH": "y", "PYTHONNOUSERSITE": "1", "PYTHONPATH": str(place)})
+        self.assertEqual(getting_started.ai_state(), ("gpu", "準備済みです（GPU 用）。"))
+        self.assertFalse(getting_started.needs_gpu_setup())
+        self.assertFalse(getting_started.bundle_in_use())
+        self.assertFalse(first_setup.Plan("wan22").setup)
+        # 前の版で作った環境が動いているなら、それを使い続ける。その Python には、足した物を読ませない
+        former = self.ready("gpu-1.4")
+        self.assertEqual(ai_movie.managed_python(), (former, "gpu"))
+        self.assertNotIn("PYTHONPATH", ai_movie.without_python_settings(former, {}))
+
+    def test_half_placed_or_outdated_parts_are_not_read(self):
+        place = self.beside(bundled_ai.GPU_INSTALLED)
+        for text in (None, "", "OK\n", bundled_ai.gpu_mark().replace("2.8.0", "2.7.0")):
+            if text is not None:
+                (place / bundled_ai.GPU_READY).write_text(text, encoding="utf-8")
+            self.assertEqual(ai_movie.managed_python(), (self.python, "cpu"), text)
+            self.assertNotIn("PYTHONPATH", ai_movie.without_python_settings(self.python, {}), text)
+        self.beside(bundled_ai.GPU_READY)
+        (place / "torch" / "__init__.py").unlink()  # 入れたあとで消された
+        self.assertEqual(ai_movie.managed_python(), (self.python, "cpu"))
+
+    def test_the_parts_alone_are_nothing_without_the_bundle(self):
+        self.beside(bundled_ai.GPU_INSTALLED, bundled_ai.GPU_READY)
+        self.library.unlink()
+        self.assertEqual(ai_movie.managed_python(), (None, None))
+
+    def test_no_worker_is_started_in_a_way_that_ignores_the_parts(self):
+        """-I と -E と -s の起動では、PYTHONPATH が読まれない。どの worker も、環境を決める 1 か所を通ることも見る。"""
+        for path in sorted((ROOT / "moviemaker").glob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            for line in text.splitlines():
+                if "ai_python()" in line or "process.start(python" in line:
+                    self.assertNotRegex(line, r"""["']-[A-Za-z]*[IEsS]""", path.name)
+            if "ai_python(), " in text or "process.start(python" in text:
+                self.assertRegex(text, r"run_process\(|without_python_settings\(", path.name)
 
     def test_the_python_of_the_user_comes_first(self):
         os.environ["MOVIEMAKER_AI_PYTHON"] = sys.executable
@@ -243,9 +316,333 @@ class SetupTest(Case):
         self.assertEqual(setup.run(), "ok")
         self.assertEqual(setup.mode, "gpu")
         self.fetch.assert_not_called()
-        self.assertFalse([text for text in self.commands() if "uv.exe" in text])
-        self.assertIn([self.python, "-m", "venv", str(setup.env)], self.runner.calls)
-        self.assertEqual(ai_movie.managed_python()[1], "gpu")
+        self.assertFalse([text for text in self.commands() if "uv.exe" in text or "venv" in text or "req.txt" in text])
+        place = self.data / bundled_ai.GPU_FOLDER
+        self.assertEqual(self.runner.calls, [["nvidia-smi", "-L"], ai_parts.beside_command(self.python, place, gpu_setup.TORCH),
+                                             [self.python, "-c", gpu_setup.CHECK]])
+        self.assertEqual(self.runner.read, [None, None, str(place)])  # 足した物を読ませるのは、確認のときだけ
+        self.assertIn("--no-deps", self.runner.calls[1])
+        self.assertEqual(setup.rows, gpu_setup.BESIDE_ROWS)
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+
+    def test_the_work_folder_is_on_the_disk_of_the_parts(self):
+        """pip は、展開した 7 GB を作業用のフォルダーから移す。同じディスクなら、名前を替えるだけで済む。"""
+        setup, seen = self.setup_with(), []
+        self.runner.on_call = lambda command: seen.append(self.runner.settings.get("TEMP"))
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(seen[1], str(self.data / "tmp"))
+        self.assertFalse((self.data / "tmp").exists())
+
+    def test_a_second_setup_does_not_fetch_again(self):
+        self.assertEqual(self.setup_with().run(), "ok")
+        setup = self.setup_with()
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(setup.rows, gpu_setup.CHECK_ROWS)
+        self.assertEqual(len(self.runner.calls), 2)
+        # 確認が GPU の都合で止まった回のあとも、取得はやり直さない
+        says = "torch.OutOfMemoryError: CUDA out of memory"
+        self.assertEqual(self.setup_with(fail=(gpu_setup.CHECK,), says=says).run(), "check:gpu_memory")
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+        self.assertFalse([text for text in self.commands() if "--target" in text])
+
+    def test_a_driver_that_is_renewed_later_needs_no_download(self):
+        self.assertEqual(self.setup_with(fail=(gpu_setup.CHECK,), says="AssertionError").run(), "ok")
+        self.assertEqual(ai_movie.managed_python(), (self.python, "cpu"))
+        self.assertEqual(first_setup._ai_item("gpu").size, 0)
+        self.assertEqual(self.setup_with().run(), "ok")
+        self.assertFalse([text for text in self.commands() if "--target" in text])
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+
+    def test_leftovers_of_a_stopped_setup_are_replaced(self):
+        place = self.beside()
+        (place / "torch" / "old.py").write_text("x", encoding="utf-8")
+        self.assertEqual(self.setup_with().run(), "ok")
+        self.assertFalse((place / "torch" / "old.py").exists())
+        # 印があっても、欠けた物は使わない
+        (place / "torch" / "lib" / "torch_cuda.dll").unlink()
+        self.assertEqual(self.setup_with().run(), "ok")
+        self.assertTrue((place / "torch" / "lib" / "torch_cuda.dll").is_file())
+        self.assertTrue([text for text in self.commands() if "--target" in text])
+
+    def test_parts_spoiled_after_the_setup_are_replaced_once(self):
+        place = self.beside(bundled_ai.GPU_INSTALLED, bundled_ai.GPU_READY)
+        library = place / "torch" / "lib" / "torch_cuda.dll"
+        good = library.read_bytes()
+        library.write_bytes(b"\0" * len(good))
+        setup = self.setup_with(says="ImportError: DLL load failed while importing _C")
+        self.runner.on_call = lambda _command: setattr(self.runner, "fail", () if library.is_file() and library.read_bytes() == good
+                                                       else (gpu_setup.CHECK,))
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(len([text for text in self.commands() if "--target" in text]), 1)
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+
+    def test_parts_removed_right_after_placing_are_named(self):
+        setup, place = self.setup_with(), put_torch
+
+        def quarantined(folder):
+            place(folder)
+            (Path(folder) / "torch" / "lib" / "torch_cuda.dll").unlink()
+        with mock.patch(f"{__name__}.put_torch", quarantined):
+            self.assertEqual(setup.run(), "torch:removed")
+        self.assertEqual(ai_movie.managed_python(), (self.python, "cpu"))
+
+    def test_an_environment_of_a_former_version_is_kept(self):
+        former = self.ready("gpu-1.4")
+        setup = self.setup_with()
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(self.runner.calls, [["nvidia-smi", "-L"], [former, "-c", gpu_setup.CHECK]])
+        self.assertEqual(self.runner.read, [None, None])
+        self.assertEqual(setup.rows, gpu_setup.CHECK_ROWS)
+        self.assertEqual(ai_movie.managed_python(), (former, "gpu"))
+
+    def test_a_former_environment_that_stopped_working_gives_way_and_is_not_deleted(self):
+        former = self.ready("gpu-1.4")
+        setup = self.setup_with(fail=(f"{former} -c",), says="ModuleNotFoundError: No module named 'torch'")
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+        self.assertTrue(Path(former).is_file())
+
+    def test_a_missing_file_in_a_former_environment_does_not_take_it_away_when_the_download_stops(self):
+        former = self.ready("gpu-1.4")
+        put_torch(self.data / "gpu-1.4" / "Lib" / "site-packages")
+        (self.data / "gpu-1.4" / "Lib" / "site-packages" / "torch" / "lib" / "torch_cuda.dll").unlink()
+        setup = self.setup_with(fail=("--target",), says="ConnectionError: gone")
+        self.assertEqual(setup.run(), "torch:network")
+        self.assertTrue(setup.kept)
+        self.assertEqual(ai_movie.managed_python(), (former, "gpu"))
+
+    def test_a_busy_gpu_keeps_the_former_environment(self):
+        former = self.ready("gpu-1.4")
+        setup = self.setup_with(fail=(gpu_setup.CHECK,), says="torch.OutOfMemoryError: CUDA out of memory")
+        self.assertEqual(setup.run(), "check:gpu_memory")
+        self.assertFalse([text for text in self.commands() if "--target" in text])
+        self.assertEqual(ai_movie.managed_python(), (former, "gpu"))
+
+    def left(self, tag="cp312"):
+        """前の版の準備が、PyTorch を入れたあとで止まった環境（準備済みの印が無い）を置き、部品のフォルダーを返す。"""
+        self.former = self.ready("gpu-1.4")
+        (self.data / "gpu-1.4" / "ready").unlink()
+        site = self.data / "gpu-1.4" / "Lib" / "site-packages"
+        put_torch(site, tag)
+        (site / "numpy").mkdir(exist_ok=True)
+        return site
+
+    def fetches(self):
+        return [text for text in self.commands() if "--target" in text]
+
+    def half_built(self, **settings):
+        """前の版の環境は部品が足りずに動かず、同梱の一式に足した形は動く準備。"""
+        return self.setup_with(fail=(f"{self.former} -c",), says="ModuleNotFoundError: No module named 'diffusers'", **settings)
+
+    def test_a_former_environment_without_the_mark_gives_only_its_torch(self):
+        """GPU の側に断られて CPU 用に移った PC で、ドライバーを新しくしてやり直したとき。
+
+        部品が途中までの環境も同じ形で残り、動かしてみても、足りない部品（accelerate など）に気付けないことがある。
+        """
+        site = self.left()
+        (self.data / "gpu-1.4" / "ready").write_text("OK\n", encoding="ascii")
+        self.assertEqual(self.setup_with(fail=(gpu_setup.CHECK,), says="AssertionError").run(), "ok")
+        self.assertEqual(ai_movie.managed_python(), (self.python, "cpu"))
+        setup = self.setup_with()
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(self.runner.calls, [["nvidia-smi", "-L"], [self.python, "-c", gpu_setup.CHECK]])
+        self.assertEqual(setup.rows, gpu_setup.CHECK_ROWS)
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+        self.assertFalse((site / "torch").exists())
+
+    def test_the_torch_left_in_a_former_environment_is_moved_without_a_download(self):
+        site = self.left()
+        setup, place = self.half_built(), self.data / bundled_ai.GPU_FOLDER
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(self.runner.calls, [["nvidia-smi", "-L"], [self.python, "-c", gpu_setup.CHECK]])
+        self.assertEqual(setup.rows, gpu_setup.CHECK_ROWS)
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+        self.assertEqual(sorted(path.name for path in site.iterdir()), ["numpy"])  # PyTorch の物だけを移す
+        self.assertEqual(sorted(path.name for path in place.iterdir()),
+                         ["functorch", "installed", "ready", "torch", TORCH_INFO, "torchgen"])
+        # 次は、確かめるだけ
+        self.assertEqual(self.setup_with().run(), "ok")
+        self.assertEqual(self.runner.calls, [["nvidia-smi", "-L"], [self.python, "-c", gpu_setup.CHECK]])
+
+    def test_the_torch_is_moved_from_an_environment_whose_python_is_gone(self):
+        self.left()
+        Path(self.former).unlink()
+        self.assertEqual(self.setup_with().run(), "ok")
+        self.assertEqual(self.runner.calls, [["nvidia-smi", "-L"], [self.python, "-c", gpu_setup.CHECK]])
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+
+    def test_the_torch_of_an_environment_that_stopped_working_is_moved(self):
+        self.left()
+        (self.data / "gpu-1.4" / "ready").write_text("OK\n", encoding="ascii")
+        self.assertEqual(self.half_built().run(), "ok")
+        self.assertFalse(self.fetches())
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+
+    def test_a_torch_that_does_not_fit_is_left_and_fetched(self):
+        def cut(site):
+            (site / "torch" / "lib" / "torch_cuda.dll").write_bytes(b"x")
+
+        def older(site):
+            (site / TORCH_INFO).rename(site / "torch-2.7.1+cu128.dist-info")
+
+        def unfinished(site):
+            (site / TORCH_INFO / "RECORD").unlink()
+        for name, tag, spoil in (("cut", "cp312", cut), ("older", "cp312", older), ("unfinished", "cp312", unfinished),
+                                 ("python", "cp311", lambda site: None)):
+            with self.subTest(name):
+                site = self.left(tag)
+                spoil(site)
+                before = sorted(path.relative_to(site) for path in site.rglob("*"))
+                if name != "cut":
+                    self.assertGreater(first_setup._ai_item("gpu").size, 0)
+                setup = self.half_built()
+                self.assertEqual(setup.run(), "ok")
+                self.assertEqual(len(self.fetches()), 1)
+                self.assertEqual(setup.rows, gpu_setup.BESIDE_ROWS)
+                self.assertEqual(sorted(path.relative_to(site) for path in site.rglob("*")), before)
+                for folder in (self.data / "gpu-1.4", self.data / bundled_ai.GPU_FOLDER):
+                    shutil.rmtree(folder)
+
+    def test_a_move_that_fails_halfway_is_undone_and_fetched(self):
+        site, real = self.left(), os.rename
+
+        def rename(source, target):
+            if Path(target).parts[-2:] == (bundled_ai.GPU_FOLDER, "torchgen"):  # Windows では、長いパスの接頭辞が付く
+                raise PermissionError(13, "in use")
+            real(source, target)
+        before = sorted(path.relative_to(site) for path in site.rglob("*"))
+        with mock.patch("moviemaker.gpu_setup.os.rename", rename), mock.patch("moviemaker.gpu_setup.time.sleep"):
+            setup = self.half_built()
+            self.assertEqual(setup.run(), "ok")
+        self.assertEqual(len(self.fetches()), 1)
+        self.assertEqual(sorted(path.relative_to(site) for path in site.rglob("*")), before)
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+
+    def test_cancelling_while_moving_puts_the_torch_back(self):
+        site, real = self.left(), os.rename
+        setup = self.half_built()
+
+        def rename(source, target):
+            real(source, target)
+            setup.cancelled = True
+        before = sorted(path.relative_to(site) for path in site.rglob("*"))
+        with mock.patch("moviemaker.gpu_setup.os.rename", rename):
+            self.assertEqual(setup.run(), "cancelled")
+        self.assertEqual(sorted(path.relative_to(site) for path in site.rglob("*")), before)
+        self.assertEqual(self.half_built().run(), "ok")
+        self.assertFalse(self.fetches())
+
+    def test_being_killed_while_moving_is_cured_by_another_setup(self):
+        class Killed(BaseException):
+            pass
+        real = os.rename
+        for stop in range(1, 6):  # 4 つを移す間と、移し終えて印を書く前
+            with self.subTest(stop=stop):
+                self.left()
+                done = []
+
+                def rename(source, target):
+                    if len(done) + 1 == stop:
+                        raise Killed
+                    real(source, target)
+                    done.append(target)
+                marking = mock.patch.object(gpu_setup.GpuSetup, "missing_part", side_effect=Killed) if stop == 5 else nullcontext()
+                with mock.patch("moviemaker.gpu_setup.os.rename", rename), marking, self.assertRaises(Killed):
+                    self.half_built().run()
+                self.assertEqual(ai_movie.managed_python(), (self.python, "cpu"))
+                self.assertEqual(self.half_built().run(), "ok")
+                self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+                for folder in (self.data / "gpu-1.4", self.data / bundled_ai.GPU_FOLDER):
+                    shutil.rmtree(folder)
+
+    def test_a_moved_torch_with_spoiled_contents_is_fetched_once(self):
+        site = self.left()
+        library = site / "torch" / "lib" / "torch_cuda.dll"
+        good, moved = library.read_bytes(), self.data / bundled_ai.GPU_FOLDER / "torch" / "lib" / "torch_cuda.dll"
+        library.write_bytes(b"\0" * len(good))
+        setup = self.setup_with(says="ImportError: DLL load failed while importing _C")
+        self.runner.on_call = lambda _command: setattr(
+            self.runner, "fail", () if moved.is_file() and moved.read_bytes() == good else (gpu_setup.CHECK,))
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(len(self.fetches()), 1)
+
+    def test_a_running_former_environment_with_a_missing_part_keeps_its_torch(self):
+        """使えている環境から PyTorch を抜くと、このあとで止まったときに、使えていた物まで失う。"""
+        site = self.left()
+        (self.data / "gpu-1.4" / "ready").write_text("OK\n", encoding="ascii")
+        record = site / "numpy-2.0.dist-info" / "RECORD"
+        record.parent.mkdir()
+        record.write_text("numpy/__init__.py,sha256=x,1\n", encoding="utf-8")
+        setup = self.setup_with(fail=("--target",), says="ConnectionError: gone")
+        self.assertEqual(setup.run(), "torch:network")
+        self.assertTrue((site / "torch" / "__init__.py").is_file())
+        self.assertEqual(ai_movie.managed_python(), (self.former, "gpu"))
+
+    def test_a_broken_bundle_found_after_moving_gives_the_torch_back(self):
+        site = self.left()
+        self.spoil()
+        setup = self.setup_with(fail=(gpu_setup.CHECK,), says="ModuleNotFoundError: No module named 'diffusers'")
+        self.runner.on_call = lambda command: "uv.exe" in " ".join(command) and setattr(self.runner, "fail", ())
+        self.assertEqual(setup.run(), "ok")
+        self.assertIsNone(bundled_ai.find())
+        self.assertTrue((site / "torch" / "__init__.py").is_file())
+        self.assertFalse((self.data / bundled_ai.GPU_FOLDER / bundled_ai.GPU_INSTALLED).exists())
+        self.assertEqual(ai_movie.managed_python(), (self.former, "gpu"))
+
+    def test_a_left_torch_asks_for_no_download_and_little_space(self):
+        self.left()
+        item = first_setup._ai_item("gpu")
+        self.assertEqual((item.size, item.space, item.rough), (0, gpu_setup.BESIDE_SPACE, True))
+
+    def test_a_refused_gpu_takes_the_marks_from_both_places(self):
+        for gpu in (True, False):
+            with self.subTest(gpu=gpu):
+                self.left()
+                (self.data / "gpu-1.4" / "ready").write_text("OK\n", encoding="ascii")
+                self.beside(bundled_ai.GPU_INSTALLED, bundled_ai.GPU_READY)
+                setup = self.setup_with(gpu=gpu, fail=(gpu_setup.CHECK,), says="AssertionError")
+                self.assertEqual(setup.run(), "ok")
+                self.assertEqual(setup.mode, "cpu")
+                self.assertEqual(ai_movie.managed_python(), (self.python, "cpu"))
+                self.assertEqual(getting_started.gpu_unused_cause(), True if gpu else "")
+                self.assertEqual(getting_started.ai_state()[0], "cpu")
+
+    def test_the_parts_answer_for_the_gpu_when_the_former_environment_is_broken(self):
+        """nvidia-smi が答えない回でも、残りのどちらかで GPU が動けば、GPU 用のまま進める。"""
+        self.left()
+        (self.data / "gpu-1.4" / "ready").write_text("OK\n", encoding="ascii")
+        self.beside(bundled_ai.GPU_INSTALLED, bundled_ai.GPU_READY)
+        setup = self.half_built(gpu=False)
+        self.assertEqual((setup.run(), setup.mode), ("ok", "gpu"))
+        self.assertFalse(self.fetches())
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+
+    def test_a_broken_bundle_found_while_placing_goes_to_the_former_way(self):
+        self.spoil()
+        setup = self.setup_with(fail=("--target",), says="ImportError: No module named pip")
+        self.assertEqual(setup.run(), "ok")
+        self.assertIsNone(bundled_ai.find())
+        self.fetch.assert_called_once()
+        self.assertEqual(setup.rows, gpu_setup.ALL_ROWS)
+        self.assertEqual(ai_movie.managed_python(), (str(self.data / "gpu-1.4" / "Scripts" / "python.exe"), "gpu"))
+
+    def test_a_sound_bundle_is_not_dropped_for_an_unknown_failure(self):
+        setup = self.setup_with(fail=("--target",), says="ValueError: unknown")
+        self.assertEqual(setup.run(), "torch:ValueError: unknown")
+        self.assertEqual(bundled_ai.find(), self.python)
+        self.fetch.assert_not_called()
+
+    def test_a_full_disk_while_placing_is_told(self):
+        setup = self.setup_with(fail=("--target",), says="OSError: [Errno 28] No space left on device")
+        self.assertEqual(setup.run(), "torch:disk")
+        self.fetch.assert_not_called()
+
+    def test_only_the_space_of_the_parts_is_asked(self):
+        item = first_setup._ai_item("gpu")
+        wheel, unpacked = gpu_setup.TORCH_SIZES["gpu"]
+        self.assertEqual((item.size, item.space), (wheel, wheel * 2 + unpacked + gpu_setup.BESIDE_SPACE))
+        self.assertLess(item.space, gpu_setup.torch_bytes("gpu")[1])
+        self.assertIn("PyTorch だけを取得します", first_setup.notes(first_setup.Plan("wan22")))
 
     def test_a_pc_without_a_gpu_only_checks_the_bundle(self):
         setup, modes = self.setup_with(gpu=False), []
@@ -267,7 +664,7 @@ class SetupTest(Case):
         again = self.setup_with()
         self.assertEqual(again.run(), "ok")
         self.assertEqual(again.mode, "gpu")
-        (self.data / "gpu-1.4" / "ready").unlink()
+        (self.data / bundled_ai.GPU_FOLDER / "ready").unlink()
         self.assertEqual(getting_started.gpu_unused_cause(), "")
 
     def test_a_failed_or_cancelled_gpu_setup_leaves_the_bundle_usable(self):
@@ -287,13 +684,16 @@ class SetupTest(Case):
         self.assertEqual(ai_movie.managed_python(), (self.python, "cpu"))
 
     def test_the_former_way_is_taken_when_the_bundle_cannot_make_an_environment(self):
-        setup = self.setup_with(fail=("-m venv",), says="Error: Unable to copy")
+        """同梱の Python から venv を作るのは、前の版で作った CPU 用の環境をつなぎ直すときだけ。"""
+        self.ready("cpu-1.4")
+        setup = self.setup_with(gpu=False, fail=("-m venv",), says="Error: Unable to copy")
         self.assertEqual(setup.run(), "ok")
         self.fetch.assert_called_once()
         self.assertTrue([text for text in self.commands() if "uv.exe venv" in text])
 
     def test_a_full_disk_is_not_answered_with_another_way(self):
-        setup = self.setup_with(fail=("-m venv",), says="OSError: [Errno 28] No space left on device")
+        self.ready("cpu-1.4")
+        setup = self.setup_with(gpu=False, fail=("-m venv",), says="OSError: [Errno 28] No space left on device")
         self.assertEqual(setup.run(), "venv:disk")
         self.fetch.assert_not_called()
 
@@ -314,7 +714,8 @@ class SetupTest(Case):
         self.assertEqual(ai_movie.managed_python(), (str(self.data / "cpu-1.4" / "Scripts" / "python.exe"), "cpu"))
 
     def test_a_blocked_copy_is_answered_with_the_former_way(self):
-        setup = self.setup_with(fail=("-m venv",), says="PermissionError: [WinError 5] Access is denied")
+        self.ready("cpu-1.4")
+        setup = self.setup_with(gpu=False, fail=("-m venv",), says="PermissionError: [WinError 5] Access is denied")
         self.assertEqual(setup.run(), "ok")
         self.fetch.assert_called_once()
 
@@ -580,12 +981,65 @@ class DialogTest(Case):
         self.assertIn("CPU 用の環境を作ります", self.lead())
 
 
+    def test_a_refused_gpu_ends_without_steps_that_did_not_run(self):
+        runner = Runner(fail=(gpu_setup.CHECK,), says="AssertionError")
+        setup = gpu_setup.GpuSetup(self.data, "req.txt", runner=runner, windows=True, bundle=bundled_ai.find())
+        dialog = gpu_setup.GpuSetupDialog(setup=setup, autostart=False)
+        self.addCleanup(dialog.deleteLater)
+        dialog.setup = setup
+        # スレッドを使わずに、同じ順で画面へ伝える
+        self.assertEqual(setup.run(dialog._on_step, dialog.output.appendPlainText, dialog._on_progress, dialog._on_mode), "ok")
+        dialog._finish("ok")
+        shown = [(mark.text(), name.text()) for mark, name in zip(dialog.marks, dialog.names) if not name.isHidden()]
+        self.assertEqual(shown, [("✓", "1. " + gpu_setup.STEPS[0][1]), ("✓", "2. " + dict(gpu_setup.steps("cpu"))["check"])])
+
+    def run_in(self, setup):
+        """スレッドを使わずに、同じ順で画面へ伝える。"""
+        dialog = gpu_setup.GpuSetupDialog(setup=setup, autostart=False)
+        self.addCleanup(dialog.deleteLater)
+        dialog.setup = setup
+        first = dialog.lead.text()
+        self.assertEqual(setup.run(dialog._on_step, dialog.output.appendPlainText, dialog._on_progress, dialog._on_mode), "ok")
+        dialog._finish("ok")
+        return first, dialog.lead.text(), [name.text() for name in dialog.names if not name.isHidden()]
+
+    def test_the_words_follow_when_the_bundle_turns_out_to_be_broken(self):
+        self.spoil()
+        runner = Runner(fail=("--target",), says="ImportError: No module named pip")
+        setup = gpu_setup.GpuSetup(self.data, "req.txt", runner=runner, fetch=SetupTest.fetched, windows=True, bundle=bundled_ai.find())
+        first, last, listed = self.run_in(setup)
+        self.assertIn("だけ", first)
+        self.assertEqual(len(listed), len(gpu_setup.STEPS))
+        self.assertNotIn("だけ", last)
+        self.assertNotIn("準備なしで使えます", last)
+        self.assertIn("環境を作ります", last)
+        self.assertIn("開いたままにしてください", last)
+
+    def test_a_left_torch_is_told_as_a_check(self):
+        former = self.ready("gpu-1.4")
+        (self.data / "gpu-1.4" / "ready").unlink()
+        put_torch(self.data / "gpu-1.4" / "Lib" / "site-packages")
+        runner = Runner(fail=(f"{former} -c",), says="ModuleNotFoundError: No module named 'diffusers'")
+        setup = gpu_setup.GpuSetup(self.data, "req.txt", runner=runner, windows=True, bundle=bundled_ai.find())
+        first, last, listed = self.run_in(setup)
+        self.assertIn("取得する物はありません", first)
+        self.assertEqual(first, last)
+        self.assertEqual(listed, ["1. " + gpu_setup.STEPS[0][1], "2. " + gpu_setup.STEPS[5][1]])
+
     def test_steps_that_will_be_skipped_are_not_listed(self):
         def listed(dialog):
             return [name.text() for name in dialog.names if not name.isHidden()]
         dialog = gpu_setup.GpuSetupDialog(autostart=False)
         self.addCleanup(dialog.deleteLater)
-        self.assertEqual(len(listed(dialog)), len(gpu_setup.STEPS))
+        self.assertEqual(listed(dialog), ["1. " + gpu_setup.STEPS[0][1], "2. " + gpu_setup.STEPS[3][1], "3. " + gpu_setup.STEPS[5][1]])
+        place = self.beside(bundled_ai.GPU_INSTALLED)
+        dialog = gpu_setup.GpuSetupDialog(autostart=False)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(listed(dialog), ["1. " + gpu_setup.STEPS[0][1], "2. " + gpu_setup.STEPS[5][1]])
+        self.assertIn("取得する物はありません", dialog.lead.text())
+        dialog._on_step(3)  # 入れてあった物が壊れていて、入れ直す
+        self.assertEqual(len(listed(dialog)), 3)
+        (place / bundled_ai.GPU_INSTALLED).unlink()
         self.absent.return_value = True
         dialog = gpu_setup.GpuSetupDialog(autostart=False)
         self.addCleanup(dialog.deleteLater)
@@ -658,6 +1112,15 @@ class TrimTest(unittest.TestCase):
         with mock.patch.object(bundled_ai, "python_in", return_value=Path(sys.executable)):
             build_ai_python.compile_all(self.place)
         self.assertEqual(build_ai_python.dated_caches(self.place), [])
+
+    def test_the_compilers_do_not_write_dated_caches_of_their_own(self):
+        """並べて動く処理が、起動するときに読んだ標準の部品の .pyc を、時刻で決める形で書くと、作り直した物を上書きする。"""
+        torch = self.place / "Lib" / "site-packages" / "torch" / "__pycache__" / "__init__.cpython-312.pyc"
+        torch.parent.mkdir(parents=True)
+        torch.write_bytes(b"\0\0\0\0\1\0\0\0")
+        with mock.patch.object(build_ai_python.subprocess, "run") as run:
+            build_ai_python.compile_all(self.place)
+        self.assertEqual(run.call_args.kwargs["env"].get("PYTHONDONTWRITEBYTECODE"), "1")
 
     def test_the_build_compares_what_was_removed_and_imports_what_remains(self):
         text = (ROOT / "tools" / "build_ai_python.py").read_text(encoding="utf-8")
@@ -736,6 +1199,14 @@ class ShippingTest(unittest.TestCase):
         text = (ROOT / "tools" / "build_ai_python.py").read_text(encoding="utf-8")
         self.assertIn('PYTHON_VERSION, PYTHON_BUILD = "3.12.', text)
         self.assertIn("cpython-3.12-", gpu_setup.MANAGED_PYTHON)
+        self.assertTrue(build_ai_python.PYTHON_VERSION.startswith(ai_parts.PYTHON + "."))
+
+    def test_the_build_checks_the_parts_placed_beside_the_bundle(self):
+        """GPU は CI に無い。入れ方と読ませ方だけは、Windows の本物の一式で確かめる。"""
+        text = (ROOT / "tools" / "build_ai_python.py").read_text(encoding="utf-8")
+        checked = text[text.index("def check("):text.index("def build(")]
+        self.assertIn("ai_parts.beside_command(python, beside, ai_parts.CPU_TORCH)", checked)
+        self.assertIn("PYTHONPATH=str(beside)", checked)
 
     def test_only_a_frozen_app_has_a_bundle(self):
         self.assertIsNone(bundled_ai.folder())
