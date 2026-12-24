@@ -561,7 +561,7 @@ class ViewTest(unittest.TestCase):
                     self.assertTrue(any(window.called for window in (run, where, note, pick, picks, ask)))
 
     def test_finished_materials_are_exported_without_the_setup(self):
-        """映像も音声もそろっている脚本は、AI を使わずに書き出せるので、準備を勧めない。"""
+        """映像も音声もそろっている脚本は、AI を使わずに書き出せるので、準備を勧めない。場面の作り直しでは勧める。"""
         story = Story("旅", (Shot("歩く", seconds=1),), mood="なし", voice=False)
         path = self.folder/"旅.story.json"
         story.save(path)
@@ -575,9 +575,12 @@ class ViewTest(unittest.TestCase):
                 made.write_bytes(b"made")
                 offer.reset_mock()
                 view.start_render(single)
+                if single:  # 作成済みの場面は、AI で作り直す。書き出しとは違い、準備が要る
+                    offer.assert_called_once()
+                    run.assert_not_called()
+                    continue
                 offer.assert_not_called()
                 run.assert_called_once()
-                run.reset_mock()
 
     def test_only_the_next_step_is_green(self):
         view = self.story_window()
@@ -885,6 +888,176 @@ class ViewTest(unittest.TestCase):
     def test_refused_revision_says_nothing_changed(self):
         self.revise("犬が朝日の海で遊ぶ | 楽しいね")
         self.assertEqual(self.revised.status.text(), "修正案を使わず、元のままにしました。")
+
+    def made_story(self, shots, **options):
+        """shots の全部に、作成済みの映像がある短編を開く。"""
+        story = Story("旅", shots, **options)
+        for shot in shots:
+            if not shot.source:
+                made = visual_path(story, shot, self.folder)
+                made.parent.mkdir(exist_ok=True)
+                made.write_bytes(b"video")
+        story.save(self.folder/"旅.story.json")
+        return self.open_story(self.folder/"旅.story.json")
+
+    def produce(self, asked, error=None):
+        """場面の映像を作る処理の代役。頼まれた脚本を asked に残し、選んだ場面の映像を置く。"""
+        def work(story, folder, check, progress, selected=None, ready=None):
+            asked.append(story)
+            progress(f"場面 {selected+1} / {len(story.shots)}")
+            if error:
+                raise error
+            made = visual_path(story, story.shots[selected], folder)
+            made.write_bytes(b"new")
+            return made
+        return patch("moviemaker.story_view.produce", work)
+
+    def test_a_finished_scene_can_be_made_again(self):
+        view = self.made_story((Shot("歩く"), Shot("走る")))
+        buttons = self.buttons(view)
+        self.assertNotIn("この場面を生成", buttons)  # 作成済みなので、押すと作り直しになる
+        view.table.setCurrentCell(1, 1)
+        before = view.location(1)
+        asked = []
+        with self.produce(asked), patch.object(view, "refresh_boards"):
+            buttons["この場面を作り直す"].click()
+            self.wait(view)
+            self.assertNotEqual(visual_path(asked[0], asked[0].shots[1], self.folder), before)
+            after = view.location(1)
+            self.assertNotEqual(after, before)
+            self.assertTrue(before.is_file())
+            self.assertEqual([shot.take for shot in view.snapshot().shots], [0, 1])
+            for word in ("場面 2 を作り直しました", "「元に戻す」"):
+                self.assertIn(word, view.status.text())
+            self.assertEqual(view.saved, view.snapshot())  # 作り直した映像を、保存し忘れて失わせない
+            view.undo_button.click()
+            self.assertEqual(view.location(1), before)
+            # 前の映像に戻してから作り直しても、2 回目に作った物を出し直さない
+            buttons["この場面を作り直す"].click()
+            self.wait(view)
+        self.assertNotIn(view.location(1), (before, after))
+        view.table.item(1, 1).setText("ゆっくり走る")
+        self.assertIn("この場面を生成", self.buttons(view))
+
+    def test_the_picture_stays_when_making_again_fails(self):
+        view = self.made_story((Shot("歩く"),))
+        before = view.location(0)
+        for error in (RuntimeError("GPU のメモリーが足りません。"), InterruptedError("作成を中止しました。")):
+            with self.subTest(error=error), self.produce([], error):
+                view.start_render(True)
+                self.wait(view)
+                self.assertEqual(view.location(0), before)
+                self.assertFalse(view.undo_button.isEnabled())
+                for word in ("前の映像", "「この場面を作り直す」"):
+                    self.assertIn(word, view.status.text())
+
+    def test_making_again_asks_for_the_model_and_the_length(self):
+        view = self.made_story((Shot("歩く", seconds=8),), engine="wan")
+        with patch.object(view, "setup_offered", return_value=True) as setup, patch.object(view, "run") as run:
+            view.start_render(True)
+            self.assertIn("長すぎます", view.status.text())
+            setup.assert_not_called()
+            view.table.cellWidget(0, 3).setValue(5)
+            view.location(0).write_bytes(b"video")
+            view.start_render(True)
+            self.assertEqual(setup.call_args.args[1], "wan")
+            run.assert_not_called()
+
+    def test_a_replaced_scene_does_not_offer_to_be_generated(self):
+        view = self.made_story((Shot("歩く"), Shot("走る", source="自分の動画.mp4")))
+        make = self.buttons(view)["この場面を作り直す"]
+        self.assertTrue(make.isEnabled())
+        view.table.setCurrentCell(1, 1)
+        self.assertFalse(make.isEnabled())
+        self.assertIn("映像の指示", make.toolTip())
+        with patch.object(view, "refresh_boards"):
+            view.table.item(1, 1).setText("ゆっくり走る")
+        self.assertTrue(make.isEnabled())
+
+    def test_the_scene_that_stopped_is_selected(self):
+        view = self.story_window()
+        view.set_rows([Shot("歩く")] * 4, refresh=False)
+        def stop(progress, error):
+            def work(job):
+                if progress:
+                    job.message.emit(progress)
+                raise error
+            view.table.setCurrentCell(0, 1)
+            self.finish_job(view, work, scenes=4)
+            return view.table.currentRow()
+        self.assertEqual(stop("場面 3 / 4", RuntimeError("足りません")), 2)
+        self.assertEqual(stop("", RuntimeError("場面 2、4 の読み上げが長すぎます。")), 1)
+        self.assertEqual(stop("", RuntimeError("保存できません。")), 0)
+        self.assertEqual(stop("", RuntimeError("場面 9 の読み上げが長すぎます。")), 0)
+        self.assertEqual(stop("場面 3 / 4", InterruptedError("中止")), 0)  # 自分で止めた人の、選んだ場面は変えない
+
+    def test_the_rest_of_a_long_export_is_told(self):
+        view = self.story_window()
+        view.set_rows([Shot("歩く")] * 5, refresh=False)
+        clock = [1000.]
+        def told(text, at):
+            clock[0] = at
+            view.progress_message(text)
+            return view.status.text()
+        def lines(pending, steps):
+            going = [True]
+            view.run(lambda job: [time.sleep(.01) for _ in iter(lambda: going[0], False)], lambda _: None,
+                     scenes=5, pending=pending)
+            try:
+                return [told(text, at) for text, at in steps]
+            finally:
+                going[0] = False
+                self.wait(view)
+        with patch("moviemaker.story_view.monotonic", lambda: clock[0]):
+            # 場面 1 は作成済み。使い回す短い時間を、1 場面にかかる時間に混ぜない
+            seen = lines({2: 5, 3: 5, 4: 10}, (("場面 1 / 5", 1000), ("場面 2 / 5", 1001), ("場面 3 / 5", 1301),
+                                               ("作画しています 5 / 20", 1421), ("場面 4 / 5", 1601), ("場面 5 / 5", 2201),
+                                               ("映像と音声を同期中  1 / 5", 2202)))
+            self.assertIn("1 場面できると", seen[0])
+            self.assertIn("1 場面できると", seen[1])
+            for text, rest in zip(seen[2:5], ("15 分", "13 分", "10 分")):
+                self.assertTrue(text.endswith("映像がそろうまでの目安　" + rest), text)
+            self.assertEqual(seen[5:], ["場面 5 / 5", "映像と音声を同期中  1 / 5"])
+            # 作る場面が 1 つだけなら、出せない目安を約束しない。すぐ終わる作成には、目安を出さない
+            self.assertEqual(lines({2: 5}, (("場面 2 / 5", 1000),)), ["場面 2 / 5"])
+            self.assertEqual(lines({1: 5, 2: 5, 3: 5}, (("場面 1 / 5", 1000), ("場面 2 / 5", 1003)))[1], "場面 2 / 5")
+
+    def test_only_scenes_without_a_picture_are_counted_for_the_rest(self):
+        view = self.made_story((Shot("歩く"), Shot("走る", seconds=3), Shot("止まる")))
+        view.table.item(1, 1).setText("ゆっくり走る")
+        with patch.object(view, "run") as run:
+            view.start_render()
+        self.assertEqual(run.call_args.kwargs["pending"], {2: 3})
+
+    def test_the_last_story_can_be_continued_in_one_click(self):
+        path = self.folder/"旅 & 港.story.json"
+        self.assertNotIn("続き", self.story_window().status.text())
+        story = Story("旅", (Shot("歩く"), Shot("走る")))
+        view = self.story_window()
+        with patch.object(view, "choose_path", return_value=path):
+            view.set_rows(story.shots, refresh=False)
+            self.assertTrue(view.save())
+        made = visual_path(view.snapshot(), view.snapshot().shots[0], self.folder)
+        made.parent.mkdir(exist_ok=True)
+        made.write_bytes(b"video")
+        again = self.story_window()
+        self.assertIn("「旅 & 港」", again.status.plain())
+        link = again.status.text().split('href="')[1].split('"')[0]
+        with patch("moviemaker.story_view.QDesktopServices.openUrl") as outside, patch.object(ProductionJob, "board"):
+            again.status.linkActivated.emit(link)
+            self.wait(again)
+        outside.assert_not_called()
+        self.assertEqual((again.path.resolve(), again.snapshot().shots), (path.resolve(), story.shots))
+        for word in ("2 場面のうち 1 場面", "「全場面を書き出す」"):
+            self.assertIn(word, again.status.text())
+        path.unlink()  # 消した脚本は勧めない
+        self.assertNotIn("続き", self.story_window().status.text())
+
+    def test_the_example_is_not_the_last_story(self):
+        view = self.story_window()
+        with patch.object(view, "refresh_boards"):
+            view.example()
+        self.assertNotIn("続き", self.story_window().status.text())
 
     def test_one_scene_is_not_reported_as_the_finished_movie(self):
         path = self.folder/"旅.story.json"

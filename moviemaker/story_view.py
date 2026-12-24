@@ -4,6 +4,7 @@ from html import escape
 from pathlib import Path
 import re
 import subprocess
+from time import monotonic
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
 from . import chat_worker
 from .ai_movie import turbo_size_text
 from .cutting import JOINS, SIZES, Movie
+from .first_setup import rest_text
 from .getting_started import call_attention
 from .gpu_setup import awake_while
 from .media_check import source_codec
@@ -50,6 +52,11 @@ OTHER_SINGLE = f"「生成モデル」を「{ENGINES['vace_cpu']}」に替える
 MAKE_MOVIE = "続けて動画を作ります（保存先がまだのときは、先に聞きます）。"
 IDLE_AGAIN = "動かしたい内容をもう一度送ると、作り直せます。"
 STALE = "書き出したあとの変更は、まだ動画に入っていません。「全場面を書き出す」で、変えた内容の動画を作れます。"
+
+MAKE_SCENE = "この場面を生成"
+REMAKE_SCENE = "この場面を作り直す"
+LAST_STORY = "story/last"  # 最後に保存したか開いた脚本を覚える、設定の名前
+RESUME = "resume:"  # 状況の欄の、前の脚本の続きを開くリンク
 
 
 class ProductionJob(QThread):
@@ -90,7 +97,9 @@ class Status(QLabel):
         super().__init__()
         self.setWordWrap(True)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        self.linkActivated.connect(lambda link: QDesktopServices.openUrl(QUrl(link)))
+        self.actions = {}  # 画面の中の操作をするリンクと、その関数。ほかのリンクは、フォルダーなどとして開く
+        self.linkActivated.connect(lambda link: self.actions[link]() if link in self.actions
+                                   else QDesktopServices.openUrl(QUrl(link)))
         self.linked = self.linked_plain = ""  # 最後に show_linked で出した文と、その書式の無い文
         self.setText(text)
 
@@ -130,6 +139,10 @@ class StoryView(QDialog):
         self.loading = False
         self.done_text = ""  # 状況の欄に出した、書き出しが終わったときの文
         self.scene_text = ""  # 作成中の場面の番号（「場面 2 / 5」）
+        self.pending = {}  # 書き出しで、これから映像を作る場面の番号と秒数
+        self.scene_now = 0  # 作成中の場面の番号
+        self.scene_began = 0.  # その場面を始めた時刻
+        self.scene_pace = (0., 0)  # この書き出しで映像を作るのにかかった時間と、できた映像の秒数
         self.close_asked = False  # 作成中に、閉じようとしたか
         self.undone = None  # 「元に戻す」で戻す状態
         self.wish = None  # 今の場面のもとになった、依頼文と長さ
@@ -236,10 +249,10 @@ class StoryView(QDialog):
         self.down.setToolTip("選んだ場面を 1 つ後ろへ動かします。")
         self.row_buttons = [btn(actions, "削除", self.delete)]
         self.undo_button = btn(actions, "元に戻す", self.undo)
-        self.undo_button.setToolTip("場面の削除、脚本の作り直し、AI の修正を、1 回分だけ戻します。")
+        self.undo_button.setToolTip("場面の削除と作り直し、脚本の作り直し、AI の修正を、1 回分だけ戻します。")
         self.row_buttons += [btn(actions, "映像を差し替え", self.pick),
-                             btn(actions, "AI に修正依頼", self.revise),
-                             btn(actions, "この場面を生成", lambda: self.start_render(True))]
+                             btn(actions, "AI に修正依頼", self.revise)]
+        self.make_scene = btn(actions, MAKE_SCENE, lambda: self.start_render(True))
         self.play_scene = btn(actions, "この場面を再生", lambda: self.play_shot(self.table.currentRow(), 0))
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["映像", "映像の指示", "字幕・ナレーション", "秒", "効果音"])
@@ -307,6 +320,12 @@ class StoryView(QDialog):
         footer = QHBoxLayout()
         root.addLayout(footer)
         self.status = Status(f"AI 脚本の初回は約 {format_size(chat_worker.DEFAULT_BYTES)} を取得します。手動で場面を追加することもできます。")
+        self.status.actions[RESUME] = self.resume_last
+        self.offer = None  # 状況の欄に出した、前の脚本の続きを勧める文
+        if last := self.last_story():
+            told = f"前に作っていた「{last.name.removesuffix('.story.json')}」があります。"
+            self.offer = f'{escape(told)}<a href="{RESUME}" style="color:#62e4c4">続きを開く</a>'
+            self.status.show_linked(self.offer, told)
         footer.addWidget(self.status, 1)
         self.pick_button = btn(footer, "資料絵を選ぶ", self.pick_picture)  # 立ち絵の待機だけの窓で使う
         self.pick_button.hide()
@@ -418,7 +437,14 @@ class StoryView(QDialog):
         self.add_button.setEnabled(rows < 30)
         self.up.setEnabled(chosen and i > 0)
         self.down.setEnabled(chosen and i < rows-1)
-        self.play_scene.setEnabled(chosen and self.location(i).is_file())
+        source = chosen and bool(self.sources[i][0])
+        made = chosen and self.location(i).is_file()
+        self.play_scene.setEnabled(made)
+        self.make_scene.setEnabled(chosen and not source)
+        self.make_scene.setText(REMAKE_SCENE if made and not source else MAKE_SCENE)
+        self.make_scene.setToolTip("差し替えた映像を使う場面です。「映像の指示」を書き直すと、AI で作れます。" if source else
+                                   "同じ指示のまま、別の映像を作ります。前の映像には「元に戻す」で戻せます。" if made else
+                                   "選んだ場面の映像だけを作ります。")
         self.undo_button.setEnabled(self.undone is not None)
         self.export_button.setEnabled(rows > 0)
         self.empty.setVisible(not rows)
@@ -1531,7 +1557,8 @@ class StoryView(QDialog):
 
     def open_file(self, path=None):
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self, "脚本を開く", filter="脚本 (*.story.json)")
+            last = self.last_story()
+            path, _ = QFileDialog.getOpenFileName(self, "脚本を開く", str(last.parent) if last else "", "脚本 (*.story.json)")
         if not path or not self.may_replace():
             return
         try:
@@ -1564,13 +1591,41 @@ class StoryView(QDialog):
         self.seed.setValue(story.seed)
         self.voice.setChecked(story.voice)
         self.subtitles.setChecked(story.subtitles)
-        self.set_rows(story.shots)
+        self.set_rows(story.shots, refresh=False)
         self.saved, self.wish = self.snapshot(), self.request()
+        self.remember_last()
         if output is None and self.path.name == "雨宿り.story.json":
             output = self.path.parent / "作品-01.mp4"
             if not (output.is_file() and output.with_suffix(".movie.json").is_file()):
                 output = None
         self.set_output(output)
+        made = sum(self.location(i).is_file() for i in range(len(self.sources)))
+        note = "絵コンテを読み込みました。"
+        if 0 < made < len(self.sources):
+            note += f"{len(self.sources)} 場面のうち {made} 場面の映像ができています。「全場面を書き出す」で、続きから作れます。"
+        if self.status.text() == self.offer:
+            self.status.setText("")  # もう開いたので、続きを勧める文を残さない
+        self.refresh_boards(note)
+
+    def last_story(self):
+        """最後に保存したか開いた脚本。消したか、読めない場所にあるときは None。"""
+        settings = getattr(self.parent(), "_settings", None)
+        name = settings.value(LAST_STORY, "", type=str) if settings is not None else ""
+        try:
+            return Path(name) if name and Path(name).is_file() else None
+        except (OSError, ValueError):
+            return None
+
+    def remember_last(self):
+        settings = getattr(self.parent(), "_settings", None)
+        if settings is not None and self.path.name != "雨宿り.story.json":  # 見本は、続きを作る物ではない
+            settings.setValue(LAST_STORY, str(self.path.resolve()))
+
+    def resume_last(self):
+        if last := self.last_story():
+            self.open_file(last)
+        else:
+            self.status.setText("脚本が見つかりません。「脚本を開く」で選んでください。")
 
     def choose_path(self):
         name, _ = QFileDialog.getSaveFileName(self, "脚本と素材の保存場所", "短編.story.json", "脚本 (*.story.json)")
@@ -1600,6 +1655,7 @@ class StoryView(QDialog):
         self.path = path
         self.sources = [(s.source, s.take) for s in story.shots]
         self.saved, self.wish = story, self.request()
+        self.remember_last()
         self.status.setText(f"保存しました  {path}")
         return True
 
@@ -1736,8 +1792,20 @@ class StoryView(QDialog):
         score = f"music-{key(story.mood, sum(shot.seconds for shot in shots))}.wav"
         return story.mood != "なし" and not (folder/"素材"/score).exists()
 
+    def another_take(self, story, row):
+        """作成済みの場面なら、同じ指示で別の映像になるテイクに替えた脚本を返す。作る物がまだ無い場面なら None。
+
+        同じテイクのままでは、作成済みの映像をそのまま使う。前に戻したテイクも、映像があれば飛ばす。"""
+        shot = story.shots[row]
+        if shot.source or not self.path or not visual_path(story, shot, self.path.parent).exists():
+            return None
+        take = shot.take
+        while visual_path(story, replace(shot, take=take), self.path.parent).exists():
+            take = (take+1) % 10000
+        return replace(story, shots=story.shots[:row] + (replace(shot, take=take),) + story.shots[row+1:])
+
     def start_render(self, single=False):
-        """書き出す。single は選んでいる場面だけか。"""
+        """書き出す。single は選んでいる場面だけか。作成済みの場面を選んでいるときは、その場面を作り直す。"""
         row = self.table.currentRow() if single else None
         if row == -1 or not self.sources:
             self.status.setText("先に場面を追加してください。")
@@ -1747,22 +1815,34 @@ class StoryView(QDialog):
             story = self.snapshot()
             story.validate()
             folder = self.path.parent if self.path else ""
+            remade = self.another_take(story, row) if single else None
+            story = remade or story
             story.check_lengths(row, folder or None)
             if any(not shot.source for shot in (story.shots if row is None else story.shots[row:row+1])):
                 self.check_picture(story.engine, folder)
         except ValueError as exc:
             self.status.setText(str(exc))
             return
-        visuals = self.render_needs_visuals(row)
+        visuals = bool(remade) or self.render_needs_visuals(row)
         gpu = OTHER_ENGINE if visuals and self.needs_gpu() else ""
         engine = list(ENGINES)[self.engine.currentIndex()] if visuals else ""
-        if self.render_needs_ai(row) and self.setup_offered(lambda: self.start_render(single), engine, gpu=gpu,
-                                                            after=MAKE_MOVIE):
+        if (remade or self.render_needs_ai(row)) and self.setup_offered(lambda: self.start_render(single), engine, gpu=gpu,
+                                                                        after=MAKE_MOVIE):
             return
         if not self.save():
             return
         story, folder = self.snapshot(), self.path.parent
+        if remade:
+            story = self.another_take(story, row) or story
         def finish(path):
+            if remade:
+                # 表のテイクは、できてから替える。止めたときと失敗したときに、前の映像を見失わせない
+                self.remember()
+                self.sources[row] = ("", story.shots[row].take)
+                if self.save():
+                    self.status.setText(f"場面 {row+1} を作り直しました。「この場面を再生」で見られます。前の映像には「元に戻す」で戻せます。"
+                                        + ("動画に入れるには「全場面を書き出す」を押してください。" if self.output else ""))
+                return
             if single:
                 self.status.setText(f"場面 {row+1} を作りました。「この場面を再生」で見られます。")
                 return
@@ -1773,10 +1853,13 @@ class StoryView(QDialog):
             told = f"書き出しました。{note}「完成版を再生」で、顔・衣装・動作をご確認ください。  "
             self.done_text = f'{told}<a href="{link}" style="color:#62e4c4">保存先を開く</a>  {escape(str(path))}'
             self.status.show_linked(self.done_text, f"{told}{path}")
-        self.again = ("「この場面を生成」で、もう一度作れます。" if single
+        self.again = (f"前の映像は、そのまま使えます。「{REMAKE_SCENE}」で、もう一度作れます。" if remade
+                      else f"「{MAKE_SCENE}」で、もう一度作れます。" if single
                       else "「全場面を書き出す」で、続きから作れます。できた場面は作り直しません。")
+        pending = {} if single else {i: shot.seconds for i, shot in enumerate(story.shots, 1)
+                                     if not shot.source and not visual_path(story, shot, folder).exists()}
         self.run(lambda job: produce(story, folder, job.check, job.message.emit, row, job.board), finish,
-                 scenes=0 if single else len(story.shots))
+                 scenes=0 if single else len(story.shots), pending=pending)
 
     def refresh_boards(self, note="絵コンテを読み込みました。"):
         """作成済みの場面の絵を並べる。note は、読み込みが終わったあとに状況の欄に残す文。"""
@@ -1801,12 +1884,34 @@ class StoryView(QDialog):
             self.stop.setEnabled(False)
             self.status.setText("中止しています。今の処理が区切れるまでお待ちください。")
 
+    def start_scene(self, number):
+        """次の場面に進んだ。映像を作った場面だけを、1 場面にかかる時間の目安に数える。"""
+        now = monotonic()
+        if done := self.pending.pop(self.scene_now, 0):
+            spent, seconds = self.scene_pace
+            self.scene_pace = spent + now - self.scene_began, seconds + done
+        self.scene_now, self.scene_began = number, now
+
+    def time_left(self):
+        """全部の場面の映像がそろうまでの、時間の目安。モデルと PC で大きく違うので、この書き出しで測った速さだけを使う。"""
+        spent, seconds = self.scene_pace
+        if not seconds:
+            return "　1 場面できると、時間の目安が出ます。" if len(self.pending) > 1 else ""
+        if not self.pending or spent <= 10:
+            return ""
+        now = self.pending.get(self.scene_now, 0)
+        later = sum(self.pending.values()) - now
+        current = max(0, spent/seconds*now - (monotonic()-self.scene_began)) if now else 0
+        return "　映像がそろうまでの目安　" + rest_text(spent/seconds*later + current)
+
     def progress_message(self, text):
         """作成中の知らせを出す。細かい進み具合の間も、何場面目かが分かるようにする。"""
         if self.job and self.job.isInterruptionRequested():
             return
         if found := re.fullmatch(r"場面 (\d+) / \d+", text):
             self.scene_text = text
+            self.start_scene(int(found[1]))
+            text += self.time_left()
             if self.bar.maximum():
                 self.bar.setValue(int(found[1])-1)
         elif text.startswith("映像と音声を同期中"):
@@ -1814,17 +1919,19 @@ class StoryView(QDialog):
             if self.bar.maximum():
                 self.bar.setValue(self.bar.maximum()-1)
         elif self.scene_text:
-            text = f"{self.scene_text}  {text}"
+            text = f"{self.scene_text}  {text}{self.time_left()}"
         self.status.setText(f"{text}\n{CLOSE_NOTE}" if self.close_asked else text)
 
-    def run(self, fn, done, scenes=0):
+    def run(self, fn, done, scenes=0, pending=None):
         """fn を別のスレッドで動かし、終わったら done(結果) を呼ぶ。scenes は、進み具合の棒に使う場面の数。
+        pending は、これから映像を作る場面の番号と秒数（時間の目安に使う）。
 
         やり直し方を添えたい処理は、呼ぶ前に again を決める。うまく終わったことを、ほかの作業をしている人に
         知らせなくてよい処理は、呼ぶ前に quiet を立てる（失敗は、いつも知らせる）。"""
         if self.job:
             return
         self.scene_text, self.close_asked = "", False
+        self.pending, self.scene_now, self.scene_pace = dict(pending or {}), 0, (0., 0)
         # 場面のあとに 1 本にまとめる処理が残るので、その分を足す。場面の数が無い処理は、動いている印だけを出す
         self.bar.setRange(0, scenes+1 if scenes else 0)
         self.bar.setValue(0)
@@ -1855,6 +1962,10 @@ class StoryView(QDialog):
         if job.error:
             where = f"{self.scene_text} で止まりました。" if self.scene_text and not job.stopped else ""
             self.status.setText("\n".join(filter(None, (where+job.error, again))))
+            stopped = None if job.stopped else re.match(r"場面 (\d+)", where+job.error)
+            if stopped and int(stopped[1]) <= len(self.sources):
+                # 止まった場面をすぐ直せるように選ぶ。選んだ場面に効くボタンが、別の場面に効かないようにする
+                self.table.setCurrentCell(int(stopped[1])-1, 1)
             if self.only_idle:
                 self.tell_chat(where+job.error)  # やり直し方は、この窓で送るときだけの物なので、共通の会話には書かない
         else:
