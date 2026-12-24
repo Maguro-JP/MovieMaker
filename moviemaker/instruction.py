@@ -16,7 +16,7 @@ from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_tex
 from .atomic_output import atomic_output, publish_new_file
 from .gpu_setup import awake_while
 from .media_check import require_decodable_video
-from .pipeline import find_ffmpeg, make_animation
+from .pipeline import ffmpeg_run, make_animation
 from .presets import resolve_preset, resolve_subject_profile, subject_profile_names
 from .save_location import selected_mp4
 
@@ -82,9 +82,8 @@ def subject_tooltip(subject="person"):
 def first_picture(path):
     """動画の最初の絵。読めないときは空の絵を返す（動画はもうできているので、失敗にしない）。"""
     try:
-        done = subprocess.run([find_ffmpeg(), "-nostdin", "-loglevel", "error", "-i", str(path), "-frames:v", "1",
-                               "-f", "image2pipe", "-c:v", "png", "pipe:1"], capture_output=True, timeout=30,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        done = ffmpeg_run(["-nostdin", "-loglevel", "error", "-i", str(path), "-frames:v", "1",
+                           "-f", "image2pipe", "-c:v", "png", "pipe:1"], capture_output=True, timeout=30)
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return QImage()
     return QImage.fromData(done.stdout, "PNG")

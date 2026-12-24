@@ -13,7 +13,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter
 
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video, source_color
-from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
+from .pipeline import BT709_FILTER, BT709_TAGS, ffmpeg_run, ffmpeg_start
 from .save_location import NO_SPACE, full_folder_message, missing_folder, saving
 
 EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
@@ -269,8 +269,7 @@ def probe(path):
         if QImage(path).isNull():
             raise ValueError("画像を開けません。")
         return Clip(path, 600000, 3000)
-    result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", path],
-                            capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    result = ffmpeg_run(["-nostdin", "-hide_banner", "-i", path], capture_output=True, timeout=15)
     info = result.stderr.decode(errors="replace")
     match = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info)
     if not match or "Video:" not in info:
@@ -296,7 +295,7 @@ def probe_all(paths):
             return "調べるのに時間がかかりすぎました。この PC のフォルダーに写してから追加してください。"
         except OSError:
             return "ファイルを開けません。ほかのアプリで開いていないか、読み取りが許されているかを確かめてください。"
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             return str(exc)
     paths = list(paths)
     with ThreadPoolExecutor(8) as pool:
@@ -333,9 +332,7 @@ def caption_image(clip, width, height):
 
 def run_ffmpeg(args, cancelled):
     with tempfile.TemporaryFile() as log:
-        with subprocess.Popen([find_ffmpeg(), "-nostdin", "-v", "error", "-y", *args],
-                              stdout=subprocess.DEVNULL, stderr=log,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+        with ffmpeg_start(["-nostdin", "-v", "error", "-y", *args], stdout=subprocess.DEVNULL, stderr=log) as proc:
             while proc.poll() is None:
                 if cancelled():
                     proc.kill()
@@ -529,8 +526,7 @@ def both_sides(path):
 
     ffmpeg に任せて 2 チャンネルにすると、音が約 3 dB 小さくなる。"""
     try:
-        result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=15,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = ffmpeg_run(["-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=15)
     except subprocess.TimeoutExpired:
         return ""  # 遅い保存先。音が小さくなるだけなので、書き出しは続ける
     # 題名や説明にも「Audio:」や「mono」と書けるので、音の流れを表す行だけを読む
@@ -558,9 +554,9 @@ def reading_point(path, start):
     at = start
     while at > 0:
         try:
-            result = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", *WRITTEN_TIME, "-noaccurate_seek", "-ss", f"{at:.6f}", "-i", str(path),
-                                     "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-"],
-                                    capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            result = ffmpeg_run(["-nostdin", "-hide_banner", *WRITTEN_TIME, "-noaccurate_seek", "-ss", f"{at:.6f}", "-i", str(path),
+                                 "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-"],
+                                capture_output=True, timeout=15)
         except subprocess.TimeoutExpired:
             return at  # 遅い保存先。書き出しは続ける
         said = result.stderr.decode(errors="replace")
@@ -650,9 +646,9 @@ def moved_earlier(path, stream):
     .ts では、もう片方が先に始まっていても、時刻の始まりを、読む物に合わせ直すため。"""
     show = "showinfo" if stream == "v" else "ashowinfo"
     def first(*args):
-        said = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", *args, "-i", str(path), "-map", f"0:{stream}:0",
-                               f"-{stream}f", show, f"-frames:{stream}", "1", "-f", "null", "-"], capture_output=True, timeout=15,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stderr.decode(errors="replace")
+        said = ffmpeg_run(["-nostdin", "-hide_banner", *args, "-i", str(path), "-map", f"0:{stream}:0",
+                           f"-{stream}f", show, f"-frames:{stream}", "1", "-f", "null", "-"],
+                          capture_output=True, timeout=15).stderr.decode(errors="replace")
         found = re.search(r"pts_time:\s*(-?[\d.]+)", said)
         return float(found[1]) - (begins_at(said) if args else 0) if found else 0
     try:
@@ -675,8 +671,7 @@ def reading(clip, start, fps, alone=False):
     # 先頭から読むときは飛ばさない。「-ss 0」でも、flv は次のキーフレームまで飛び、先頭が欠ける。
     args = ["-noaccurate_seek", "-ss", f"{begin:.6f}"] if begin else []
     if alone:
-        header = subprocess.run([find_ffmpeg(), "-nostdin", "-hide_banner", "-i", clip.path], capture_output=True, timeout=15,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stderr.decode(errors="replace")
+        header = ffmpeg_run(["-nostdin", "-hide_banner", "-i", clip.path], capture_output=True, timeout=15).stderr.decode(errors="replace")
         if broken:  # 書かれた時刻のままでは、戻った所から先が使えない
             lead = start - moved_earlier(clip.path, "v")
         else:

@@ -4,7 +4,6 @@ from html import escape
 from itertools import count
 from pathlib import Path
 import re
-import subprocess
 from time import monotonic
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
@@ -22,7 +21,7 @@ from .first_setup import rest_text
 from .getting_started import call_attention
 from .gpu_setup import awake_while
 from .media_check import source_codec
-from .pipeline import find_ffmpeg
+from .pipeline import ffmpeg_run
 from .playback import Playback
 from .reference_picture import load as load_reference
 from .video_model_store import format_size
@@ -77,10 +76,10 @@ class ProductionJob(QThread):
 
     def board(self, index, path):
         self.check()
-        frame = subprocess.run([find_ffmpeg(), "-v", "error", "-nostdin", "-ss", "0.8", "-i", path,
-                                "-vf", "scale=192:108:force_original_aspect_ratio=decrease",
-                                "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
-                               capture_output=True, timeout=30)
+        frame = ffmpeg_run(["-v", "error", "-nostdin", "-ss", "0.8", "-i", path,
+                            "-vf", "scale=192:108:force_original_aspect_ratio=decrease",
+                            "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
+                           capture_output=True, timeout=30)
         if frame.stdout:
             self.image.emit(index, frame.stdout)
 

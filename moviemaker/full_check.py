@@ -6,7 +6,6 @@
 """
 import json
 import shutil
-import subprocess
 import sys
 import time
 import traceback
@@ -28,12 +27,12 @@ def look(path, frames, least=1.0):
 
     1 色で塗っただけの絵と、動かない動画を、できた動画として数えない。
     """
-    from .pipeline import find_ffmpeg
+    from .pipeline import ffmpeg_run
     width, height = SAMPLE
-    done = subprocess.run([find_ffmpeg(), "-nostdin", "-loglevel", "error", "-i", str(path), "-an",
-                           "-vf", f"scale={width}:{height}", "-fps_mode", "passthrough",
-                           "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
-                          capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    done = ffmpeg_run(["-nostdin", "-loglevel", "error", "-i", str(path), "-an",
+                       "-vf", f"scale={width}:{height}", "-fps_mode", "passthrough",
+                       "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+                      capture_output=True, timeout=120)
     if done.returncode:
         raise CheckFailed("できた動画を読めません: " + done.stderr.decode("utf-8", errors="replace")[-300:])
     size = width * height
