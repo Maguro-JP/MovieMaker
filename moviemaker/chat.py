@@ -540,7 +540,7 @@ def studio_command(s, raw):
     # 前半と後半に別々の頼みを書いた文は、全体に掛けずに、区間で指定する言い方を、選んでいるクリップの長さで伝える。
     from .chat_commands import halves_apart, halves_notice, Halves
     halves = Halves()
-    if part := chat_guide.part_notice(raw):
+    if part := chat_guide.part_notice(raw,[name for c in s.movie.clips for name in (Path(c.path).name,Path(c.path).stem)]):
         raise ValueError(part)
     if halves_apart(t):
         raise ValueError(halves_notice(s.movie,s.timeline.currentColumn(),t,halves))

@@ -167,46 +167,94 @@ def tidied(reply):
 
 
 # 一部だけの頼み。効果や明るさや速さは、クリップの全体に掛かる。範囲（最後をゆっくり）も、絵の中の物（背景をぼかして）も、
-# 名前を読み飛ばすと、頼んでいない所まで変わる。頼む形で終わる句だけを見て、理由の句（背景が暗いので）は見ない。
-_HEAD = "(?:^|(?<=[、。,!て]))(?:[0-9]+番目?の)?(?:この|その)?(?:(?:動画|映像|画面|クリップ)の)?"
+# 名前を読み飛ばすと、頼んでいない所まで変わる。変える言葉（_CHANGE）を先に探し、そのすぐ前の名前が何かで決める。
+# 頼む形だけを見て、理由の句（背景が暗いので）は見ない。
 _MORE = "(?:もっと|もう少し|もうちょっと|少し|ちょっと|さらに|かなり)?"
-_ASKED = "(?:して(?!い|る|た|も|は)|したい|する?$|する?(?=[、。,])|でき(?:ます|る)|お願い|ください|ほしい|$|(?=[、。,!]))"
-_TURNED = "(?:(?P<pace>ゆっくり|スロー(?:モーション)?|遅く|速く|早く)|(?P<tone>明るく|暗く)|(?P<effect>モノクロ|白黒|セピア|鮮やか|シャープ))(?:に|めに|で)?(?:再生)?"+_ASKED
-_BLURRED = "(?P<blur>ぼか(?:して(?!い|る|た|も|は)|したい|す(?=$|[、。,])|し(?:(?:を|も)?(?:入れ|掛け|かけ|付け|つけ|追加し?|お願い)|に?"+_ASKED+")))"
-_PART = re.compile(_HEAD+"(?P<part>最後|最初|冒頭|終わり|おわり|ラスト|出だし|途中|真ん中|後ろ(?=(?:だけ|[をは])*"+_MORE+"(?:ゆっくり|スロー|遅く|速く|早く)))"
-                   "(?:の(?:ほう|方|部分|ところ|所|あたり|数秒|半分))?(?:"
-                   "(?:だけ|から|[をは])*"+_MORE+"(?:"+_TURNED+"|"+_BLURRED+")"
-                   "|の音[量声]?(?:だけ|[をは])*"+_MORE+"(?:消して|小さく|大きく|[上下]げて))")
-# 秒の書いてある範囲（最後の2秒、3秒から5秒）。どこの頼みかが決まるので、秒を付けるように言わない。
-_TIMED = re.compile("(?:最後|最初|冒頭|終わり|おわり|ラスト|出だし)(?:の|から|を)?[0-9一二三四五六七八九十.]+秒|秒(?:から|~|-)[0-9]")
+_NOT_YET = "(?!い(?!ただ)|る|た|も(?!ら)|は|あ[るっ])"
+_END = "(?:して"+_NOT_YET+"|したい|する?$|する?(?=[、。,])|でき(?:ます|る)|お願い|ください|ほしい|$|(?=[、。,!]))"
+_LOOK_ITEM = "明るさ|彩度|コントラスト|色味|色合い|色"
+_PACE_ITEM = "(?:再生)?(?:速度|スピード)"
+_UP_DOWN = "(?:(?:上げ|下げ|落とし)(?:て"+_NOT_YET+"|たい|$|(?=[、。,!]))|(?:高く|低く|強く|弱く)"+_END+")"
+_CHANGE = re.compile(
+    "(?P<item>(?P<look>"+_LOOK_ITEM+")|(?P<rate>"+_PACE_ITEM+"))(?:だけ)?[をはも]?"+_MORE+"(?P<shift>"+_UP_DOWN+")"
+    "|(?:(?P<named>"+_LOOK_ITEM+"|"+_PACE_ITEM+")(?:だけ)?[をはも]?)?"+_MORE+"(?:"
+    "(?:(?P<pace>ゆっくり|スロー(?:モーション)?|遅く|速く|早く)|(?P<times>(?<![0-9.])[0-9]{1,4}(?:\\.[0-9]{1,4})?倍速?)|(?P<tone>明るく|(?:薄|うす)?暗く)|(?P<effect>モノクロ|白黒|セピア|鮮やか|シャープ))"
+    "(?:再生)?(?:に|めに|で)?(?:再生)?"+_END+
+    "|(?P<blur>ぼか(?:して"+_NOT_YET+"|したい|す(?=$|[、。,])|し(?:(?:を|も)?(?:入れ|掛け|かけ|付け|つけ|追加し?|お願い)|に?"+_END+"))))"
+    "|(?P<sound>音[量声]?)(?:だけ|[をは])*"+_MORE+"(?:消して|小さく|大きく|[上下]げて)")
+# 「最後のシーン」は、選んでいるクリップへの頼みとして読む決まりなので、ここには入れない。
+_WHEN = re.compile("(?P<part>(?:最後|最初|冒頭|終わり|おわり|ラスト|出だし|途中|真ん中|序盤|中盤|終盤|一瞬)|(?P<late>後ろ))"
+                   "(?:の?(?:ほう|方|部分|ところ|所|あたり|辺り|付近)|の(?:数秒|半分))?(?:だけ|から|[をは]|(?P<of>の))*$")
+# 「最初からゆっくり」は、初めから通してゆっくりにする頼みで、一部だけの頼みではない。
+_THROUGHOUT = re.compile("(?:最初|冒頭|出だし|序盤)から$")
+# 明るさや速さの範囲を秒で書いた文（最初の1秒だけ明るく、最後だけ暗く）は、書いた範囲にだけ掛かるので、断らない。
+# 切る秒（冒頭1秒カットして最後をゆっくり）は、その範囲ではない。
+_TIMED = re.compile("(?:(?:最後|最初|冒頭|終わり|おわり|ラスト|出だし)(?:の|から|を)?[0-9一二三四五六七八九十.]+秒|秒(?:から|~|-)[0-9])(?![^、。,!]{0,8}(?:カット|削除|切|削|消し|抜))")
+_FROM = re.compile("(?P<part>(?P<second>[0-9]+(?:\\.[0-9]+)?)秒(?:目|後)?(?:から|以降))(?:最後まで|ずっと|後ろ)?(?:だけ|[をはの])*$")
 
+# 名前が動画やクリップを指すか、「少しだけ」のような程度なら、全体への頼み。
+_WHOLE_NAME = re.compile(
+    "(?:^|全体|全部|ぜんぶ|すべて|全て|全編|全面|一面|両方|動画|映像|画面|クリップ|カット|ビデオ|ムービー|シーン|場面|コマ|素材|画像|写真|作品|ファイル|区間|範囲"
+    "|[これそあ][れこ]|(?<![一-鿿])[今次前隣絵]|前半|後半|[0-9]+(?:番目?|[本個枚つ]目|秒間?)|(?<!も)の|やつ|ヤツ|(?:[こそ]の|選んだ|選んでい?る|選択中の|選択した)(?:部分|ところ|所|あたり|辺り)"
+    "|選択(?:中|部分)|効果|ピント|焦点|フォーカス|\\.[A-Za-z0-9]{2,4})$")
+_DEGREE_NAME = re.compile("(?:少し|すこし|ちょっと|ちょい|ちょこっと|気持ち|わずか|若干|やや|多少|半分|今回|どれ|[るな]|[0-9一二三]+(?:回|度|段階?|%|ポイント))$")
 # 画面の中の物の名前。「猫を明るく」は、画面を明るくすれば猫も明るくなるので、今までどおり全体に掛ける。
-# 「だけ」と書いたときと、ぼかす頼みは、ほかの所まで変わると頼みと逆になるので、掛けない。
-_BEHIND = "背景|バック|後ろ|奥|周り|まわり|周囲|(?:人物?|顔|猫|犬|主役|被写体|キャラ(?:クター)?)以外"
-_SEEN_THING = (_BEHIND+"|顔|人物?|猫|犬|主役|被写体|キャラ(?:クター)?|女の子|男の子|女性|男性|子供|空|海|花|車|髪|服|目|口|手|肌|建物|部屋|壁|床|地面"
-               "|手前|端|[右左](?:側|半分|端|上|下)?|[上下](?:側|半分)?")
-_THINGS = tuple(re.compile(_HEAD+"(?P<part>"+thing+_MORE+"(?:"+change+")") for thing, change in (
-    ("(?:[^、。,「」]{1,8}の)?(?:"+_SEEN_THING+"))だけ[をはに]?", _TURNED+"|"+_BLURRED), (_BEHIND+")[をはもに]?", _TURNED+"|"+_BLURRED), (_SEEN_THING+")[をはもに]?", _BLURRED)))
+# 背景と場所（右側、四隅）、「だけ」や「以外」の付いた物、ぼかす物は、ほかの所まで変わると頼みと逆になるので、掛けない。
+_PLACE = re.compile("(?:背景|(?<![ァ-ヶ])バック|後ろ|奥|周り|まわり|周囲|周辺|手前|四隅|両[端側]|左右|上下|[内外]側|(?:(?<![一-鿿])|(?<=画面)|(?<=映像))(?:[右左上下](?:側|半分|端|上|下|隅)?|端|隅|角|縁))$")
+_SEEN_THING = re.compile("(?:顔|人物?|猫|犬|主役|主人公|被写体|キャラ(?:クター)?|女の子|男の子|女性|男性|子供|空|海|花|車|髪|服|目|口|手|肌|建物|部屋|壁|床|地面"
+                         "|看板|ロゴ|ナンバー(?:プレート)?|名札|表札)$")
+_NAME = re.compile("(?:(?:女の子|男の子|[一-鿿々ァ-ヶーA-Za-z0-9]+)の)*(?:女の子|男の子|後ろ|周り|[一-鿿々ァ-ヶーA-Za-z0-9]+)(?:以外)?$")
 _WHOLE = {"遅く": "遅くして", "速く": "速くして", "早く": "速くして"}
 
 
-def part_notice(text):
+def _only_a_part(before, change, names):
+    """変える言葉 change のすぐ前の文 before が、画面の中の一部だけを指すなら、その名前を返す。全体への頼みなら空を返す。"""
+    end = re.search("(?P<only>だけの?)?(?P<joint>[をはもに]|の)?$" if change["item"] or change["named"] else "(?P<only>だけ)?(?P<joint>[をはもに])?$", before)
+    name = before[:end.start()]
+    if name.endswith("以外"):
+        thing = name[:-2]
+        if _WHOLE_NAME.search(thing) or thing.endswith(names) or re.search("字幕|テロップ|文字|音|BGM$", thing):
+            return ""
+    elif _WHOLE_NAME.search(name) or name.endswith(names) or end["only"] and _DEGREE_NAME.search(name):
+        return ""
+    elif not (_PLACE.search(name) or end["only"] or change["blur"] and (end["joint"]=="を" or _SEEN_THING.search(name))):
+        return ""
+    return found[0] if (found := _NAME.search(name)) else name
+
+
+def part_notice(text, names=()):
     """一部だけの頼みで、そこだけには掛けられない物なら、断る返事を返す。そうでない文は空を返す。
 
     秒の無い範囲（最後をゆっくり）には秒の付け方を、画面の中の物（背景をぼかして）には全体に掛ける言い方を伝える。
+    names は、クリップのファイル名。その名前への頼みは、クリップの全体への頼みとして読む。
     """
     told = re.sub('「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)', "、", _plain(text))
-    if (found := _PART.search(told)) and not _TIMED.search(told):
-        return (f"「{found['part']}だけ」の範囲が分からないため、何も変更していません。"
-                "秒を付けて送ってください（例: 最後の2秒をゆっくり、3秒から5秒を明るく）。")
-    for thing in _THINGS:
-        if found := thing.search(told):
-            said = {key: value for key, value in found.groupdict().items() if value}
-            look = said.get("pace") or said.get("effect")
-            whole = "ぼかして" if "blur" in said else said["tone"]+"して" if "tone" in said else _WHOLE.get(look, look+"にして")
-            return (f"「{found['part']}」だけを変えることはできないため、何も変更していません。変更は、画面の全体に掛かります。"
-                    f"全体に掛けてよいときは「{whole}」と送ってください。")
-    return ""
+    names = tuple(filter(None, map(_plain, names)))
+    refused, start, timed = "", 0, _TIMED.search(told)
+    for change in _CHANGE.finditer(told):
+        before = re.split("[、。,!]", told[start:change.start()])[-1][-60:]
+        start = change.end()
+        slowed = change["pace"] or change["times"] or change["rate"]
+        when = None if _THROUGHOUT.search(before) or before.endswith(names) else _WHEN.search(before)
+        if when and (not when["late"] or slowed) and (not when["of"] or change["item"] or change["named"] or change["sound"]):
+            if timed:
+                continue
+            return (f"「{when['part']}だけ」の範囲が分からないため、何も変更していません。"
+                    "秒を付けて送ってください（例: 最後の2秒をゆっくり、3秒から5秒を明るく）。")
+        if change["sound"]:
+            continue
+        if (since := _FROM.search(before)) and float(since["second"]):
+            return (f"「{since['part']}」の終わりが分からないため、何も変更していません。"
+                    "終わりの秒も付けて送ってください（例: 3秒から5秒を明るく）。")
+        if not refused and (part := _only_a_part(before, change, names)):
+            if change["item"]:
+                whole = change["item"]+"を"+re.match("上げ|下げ|落とし|..", change["shift"])[0]+("して" if change["shift"][1]=="く" else "て")
+            else:
+                look = change["pace"] or change["times"] or change["effect"]
+                whole = "ぼかして" if change["blur"] else change["tone"]+"して" if change["tone"] else _WHOLE.get(look, look+"にして")
+            refused = (f"「{part}」だけを変えることはできないため、何も変更していません。変更は、画面の全体に掛かります。"
+                       f"全体に掛けてよいときは「{whole}」と送ってください。")
+    return refused
 
 
 _SEEN = "(?:(?:この|今の)?(?:動画|映像|画面|全体)(?:が|は|も)?)?"

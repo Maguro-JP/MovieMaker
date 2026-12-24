@@ -1251,6 +1251,61 @@ class GuideTests(unittest.TestCase):
             self.assertIsNot(s.movie,before)
             s.commit(before,0)
 
+    def test_a_part_is_refused_however_the_request_is_worded(self):
+        """B-211: 前に短い語が付いても、項目の名前や倍率で頼んでも、一部だけの頼みは全体に掛けない。"""
+        s = self.studio()
+        before = s.movie
+        for text,part,whole in (("もっと背景をぼかして","背景","ぼかして"),("少しだけ背景をぼかして","背景","ぼかして"),("あと背景もぼかして","背景","ぼかして"),
+                                ("できれば背景をぼかして","背景","ぼかして"),("主役が目立つように背景をぼかして","背景","ぼかして"),
+                                ("背景をぼかしてもらえますか","背景","ぼかして"),("背景をぼかしていただけますか","背景","ぼかして"),
+                                ("背景の明るさを下げて","背景","明るさを下げて"),("背景の彩度を高くして","背景","彩度を高くして"),
+                                ("背景のコントラストを上げて","背景","コントラストを上げて"),("背景の色を鮮やかにして","背景","鮮やかにして"),
+                                ("背景を薄暗くして","背景","薄暗くして"),("背景を0.5倍速にして","背景","0.5倍速にして"),("猫だけ明るさを上げて","猫","明るさを上げて"),
+                                ("周辺を暗くして","周辺","暗くして"),("四隅を暗くして","四隅","暗くして"),("画面の右を暗くして","画面の右","暗くして"),
+                                ("女の子以外を暗くして","女の子以外","暗くして"),("主人公だけ明るくして","主人公","明るくして"),
+                                # ぼかす頼みは、一覧に無い物でも、動画やクリップを指す名前でなければ掛けない
+                                ("子供の顔をぼかして","子供の顔","ぼかして"),("右下のロゴをぼかして","右下のロゴ","ぼかして"),("名前をぼかして","名前","ぼかして"),
+                                ("机の上の書類をぼかして","机の上の書類","ぼかして"),("光っているものだけ明るく","光っているもの","明るくして")):
+            with self.subTest(text), self.assertRaises(ValueError) as refused:
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+            self.assertIn(f"「{part}」だけを変えることはできない",str(refused.exception))
+            self.assertIn(f"「{whole}」と送ってください",str(refused.exception))
+            studio_command(s,whole)
+            self.assertIsNot(s.movie,before)
+            s.commit(before,0)
+        for text in ("それと最後をゆっくり","今の動画の最後をゆっくり","冒頭1秒カットして最後をゆっくり","最初の2秒を削除して、最後をゆっくり","最後の明るさを上げて","最後だけ明るさを上げて",
+                     "最後の速度を下げて","最後のスピードを落として","最後を0.5倍速にして","最後だけ音を消して","最後をスロー再生にして",
+                     "終盤をゆっくり","真ん中あたりをゆっくり","最初と最後をゆっくり",
+                     "3秒からゆっくりにして","3秒以降を明るく"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません.*秒"):
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+
+    def test_from_the_start_means_the_whole(self):
+        """「最初から明るくして」は、初めから通して明るくする頼みで、「最初だけ」ではない。"""
+        for text,key,value in (("最初から明るくして","brightness",5),("最初からゆっくり再生して","speed",.75),("最初からぼかして","effect","ぼかし"),
+                               ("最初から白黒にして","effect","モノクロ"),("最初から速くして","speed",1.25),("冒頭から明るくして","brightness",5),
+                               ("最初から最後まで明るくして","brightness",5)):
+            s = self.studio()
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual([getattr(c,key) for c in s.movie.clips],[value])
+
+    def test_names_of_the_whole_and_degrees_are_not_parts(self):
+        """動画やクリップを指す名前、ファイル名、「できるだけ」のような程度は、全体への頼みとして読む。"""
+        s = self.studio()
+        name = Path(s.movie.clips[0].path).name
+        for text in ("犬の動画をぼかして","海のシーンをぼかして","写真をぼかして","これをぼかして","今のをぼかして","選んだ部分をぼかして","1番をぼかして",
+                     "ピントをぼかして","とてもぼかして","強めにぼかして","今度はぼかして","字幕以外をぼかして",name+"をぼかして",Path(name).stem+"をぼかして",
+                     "できるだけ明るくして","なるべく明るくして","1段階だけ明るくして","10%だけ明るく","速度だけ速くして","色だけ鮮やかに","女の子を明るくして",
+                     "猫の明るさを上げて","背景が暗いので明るくして","手前から奥まで明るくして","0秒から最後まで明るく"):
+            before = s.movie
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertIsNot(s.movie,before)
+            s.commit(before,0)
+
     def test_requests_for_the_whole_are_still_read(self):
         """全体への頼み、項目への「だけ」、秒や前半の頼みは、今までどおり掛かる。"""
         for text,key,values in (("ぼかして","effect",["ぼかし"]),("全体をぼかして","effect",["ぼかし"]),("画面をぼかして","effect",["ぼかし"]),
