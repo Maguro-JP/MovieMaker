@@ -576,6 +576,16 @@ class PlainPlaybackTest(unittest.TestCase):
         studio.slider.setValue(2500)
         self.assertTrue(self.wait(lambda: color(studio.picture.toImage()) == "blue"))
         self.assertFalse(studio.player.isPlaying())
+        # 読み込みを待つ間に静止画を選ぶと、待つ物が無くなる。待つように案内し続けない
+        still = self.root / "still.png"
+        studio.picture.save(str(still))
+        studio.add_paths([still])
+        studio.timeline.setCurrentCell(0, 0)
+        studio.player.loadingSlowly.emit(movie_player.SLOW_NOTE)
+        self.assertEqual(studio.status.text(), movie_player.SLOW_NOTE)
+        studio.timeline.setCurrentCell(0, 1)
+        self.assertTrue(studio.current().still)
+        self.assertEqual(studio.status.text(), "")
 
 
 if __name__ == "__main__":

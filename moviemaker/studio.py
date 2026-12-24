@@ -659,6 +659,8 @@ class Studio(QDialog):
         self.compare(self.compare_box.currentIndex())
         self.player.stop()
         self.player.setSource(QUrl())
+        if self.status.text() == SLOW_NOTE:
+            self.status.setText("")
         for control in (self.slider, self.cut, self.copy, self.duplicate, self.delete, self.preview, self.export_button,
                         self.apply_joins_button, self.apply_all_button, self.generate_next, self.generate_loop,
                         *self.fields.values()):
