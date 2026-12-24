@@ -1353,14 +1353,29 @@ def friendly_error(exc):
     return None
 
 
+def leave_trace():
+    """起きた場所の全文を、標準エラーに残す。アプリは、これで部品の壊れを見分け、記録にも書く。
+
+    画面に出す文だけを標準出力で渡すと、アプリからは、どこで止まったかが分からない。
+    書けないこと（空きが無いなど）で、先に渡した文を失わせないように、知らせ終えたあとに呼ぶ。
+    """
+    import traceback
+    try:
+        traceback.print_exc()
+    except OSError:
+        pass
+
+
 if __name__ == "__main__":
     try:
         main(json.loads(sys.stdin.buffer.readline()))
     except ModuleNotFoundError as exc:
         stage("エラー", f"AI 環境に {exc.name} がありません。ヘルプメニューの「はじめに・使い方…」から AI の準備をもう一度行ってください。")
+        leave_trace()
         sys.exit(1)
     except Exception as exc:
         tell_unreachable(exc)
         tell_broken(exc)
         stage("エラー", friendly_error(exc) or str(exc)[:700] or type(exc).__name__)
+        leave_trace()
         sys.exit(1)

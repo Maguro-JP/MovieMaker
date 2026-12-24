@@ -2,9 +2,14 @@
 
 一式は小さな偽物をその場で作る。動かす PC に入っている物（Python、GPU、準備の有無）では、結果が変わらない。
 """
+import ast
+import hashlib
 import json
 import os
 from pathlib import Path
+import py_compile
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +20,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
 from moviemaker import ai_movie, bundled_ai, first_setup, getting_started, gpu_setup, video_preflight
+
+from tools import build_ai_python
 
 APP = QApplication.instance() or QApplication([])
 ROOT = Path(__file__).resolve().parent
@@ -351,6 +358,298 @@ class ExamineTest(Case):
             with self.assertRaisesRegex(RuntimeError, "壊れているか"):
                 ai_movie.run_process([sys.executable, str(script)], Path(folder), lambda: None, lambda *_: None, {"engine": "rife_check"})
         self.assertIn("DLL load failed", examine.call_args.args[1])
+
+
+class WorkerFailureTest(Case):
+    """本物の worker が部品を読めずに止まったとき、一式の壊れに気付いて、準備の道に戻せるか。
+
+    worker は例外を受け止めて標準出力で知らせるので、作り物の worker では、壊れに気付かない不具合を見逃す。
+    """
+    SOUND = "def __getattr__(name): return name\n"
+
+    def setUp(self):
+        super().setUp()
+        self.site = self.root / "parts"
+        self.site.mkdir()
+        # 一式の Python の代わりに、試験を動かしている Python に、作り物の部品を先に読ませる
+        self.enterContext(mock.patch.object(bundled_ai, "python_in", return_value=Path(sys.executable)))
+        for name, text in (("torch", self.SOUND), ("diffusers", self.SOUND), ("transformers", self.SOUND)):
+            self.part(name, text)
+        os.environ.update(PYTHONPATH=str(self.site), MOVIEMAKER_WRITER=str(self.root))
+        self.enterContext(mock.patch("moviemaker.writer_model_store.worker_folder", return_value=None))
+        self.enterContext(mock.patch("moviemaker.net_route.Ways.other", return_value=False))
+        self.repair = self.enterContext(mock.patch("moviemaker.model_repair.repair", return_value=""))
+        self.probed = []
+
+        def probe(_self, command, on_line):
+            self.probed.append(command)
+            return self.probe_code
+        self.probe_code = 1
+        self.enterContext(mock.patch.object(gpu_setup.ProcessRunner, "__call__", probe))
+
+    def part(self, name, text):
+        # 本物の部品と同じく、Lib/site-packages の下で失敗させる
+        place = self.site / "lib" / "site-packages"
+        (place / name).mkdir(parents=True, exist_ok=True)
+        (place / name / "__init__.py").write_text(text, encoding="utf-8")
+        (self.site / f"{name}.py").write_text(
+            f"import sys\nsys.path.insert(0, {str(place)!r})\ndel sys.modules[{name!r}]\n"
+            f"import importlib\nsys.modules[{name!r}] = importlib.import_module({name!r})\n", encoding="utf-8")
+
+    def make(self, worker):
+        script = Path(ai_movie.__file__).with_name(worker)
+        config = ({"task": "scenario", "brief": "海", "count": 2, "output": str(self.root / "out.txt")}
+                  if worker == "story_worker.py" else
+                  {"engine": "turbo", "folder": str(self.root), "prompt": "sea", "size": [512, 512]})
+        with self.assertRaises(RuntimeError) as failed:
+            ai_movie.run_process([sys.executable, "-u", str(script)], self.root, lambda: None, lambda *_: None, config)
+        return str(failed.exception)
+
+    def test_a_part_that_cannot_be_read_sends_both_workers_back_to_the_setup(self):
+        failures = {
+            "部品が無い": "import moviemaker_missing_part",
+            "DLL の中身が違う（Windows の torch の形）":
+                "raise OSError(22, '[WinError 193] %1 is not a valid Win32 application. Error loading \"torch_cpu.dll\"')",
+            "ファイルの途中が欠けている": "import collections\ncollections.gone",
+            "中身が 0 になっている": "\0\0\0",
+        }
+        for name, text in failures.items():
+            for worker in ("story_worker.py", "generate_ai.py"):
+                with self.subTest(name, worker=worker):
+                    bundled_ai.mark(False)
+                    self.probed.clear()
+                    self.part("torch", text)
+                    if name.startswith("中身"):
+                        (self.site / "lib" / "site-packages" / "torch" / "__init__.py").write_bytes(b"\0" * 64)
+                    said = self.make(worker)
+                    self.assertIn(bundled_ai.BROKEN, said)
+                    self.assertEqual(len(self.probed), 1)
+                    self.assertTrue(bundled_ai.marked_broken(self.place))
+                    self.assertTrue(getting_started.needs_setup())
+
+    def test_a_bundle_that_runs_and_is_whole_is_kept(self):
+        self.probe_code = 0
+        self.part("torch", "raise ImportError('DLL load failed')")
+        self.assertIn("部品が足りないか壊れています", self.make("story_worker.py"))
+        self.assertFalse(bundled_ai.marked_broken(self.place))
+
+    def test_a_part_that_the_probe_does_not_read_is_found_by_its_contents(self):
+        """アプリの確認が読まない部品の壊れ。確認が通っても、作ったときと中身が違えば、一式は使えない。"""
+        self.probe_code = 0
+        part = self.place / "Lib" / "attention.py"
+        part.write_bytes(b"x = 1\n")
+        (self.place / bundled_ai.DIGESTS).write_text(json.dumps({"Lib/attention.py": hashlib.sha256(b"x = 1\n").hexdigest()}))
+        self.part("torch", "raise ImportError('attention')")
+        self.make("story_worker.py")
+        self.assertFalse(bundled_ai.marked_broken(self.place))
+        part.write_bytes(b"\0" * 6)
+        self.assertIn(bundled_ai.BROKEN, self.make("story_worker.py"))
+        self.assertTrue(bundled_ai.marked_broken(self.place))
+
+    def test_an_unexplained_failure_with_sound_models_looks_at_the_bundle(self):
+        """部品の中のデータの壊れは、読み込みではなく、使う所で、部品ごとに違う失敗になる。"""
+        self.part("transformers", "class AutoTokenizer:\n    def from_pretrained(*_, **__): raise RuntimeError('odd table')\n"
+                                  "AutoModelForCausalLM = StoppingCriteria = StoppingCriteriaList = AutoTokenizer\n")
+        self.part("torch", "set_num_threads = lambda *_: None\n")
+        self.repair.return_value = "モデルが壊れています。"
+        self.assertEqual(self.make("story_worker.py"), "モデルが壊れています。")
+        self.assertEqual(self.probed, [])
+        self.repair.return_value = ""
+        self.assertIn(bundled_ai.BROKEN, self.make("story_worker.py"))
+
+
+class ConsultTest(Case):
+    def test_an_unexplained_failure_with_sound_models_is_told_as_a_broken_bundle(self):
+        import time
+        from PySide6.QtCore import QSettings
+        from moviemaker import chat
+        session = chat.Conversation(QSettings(str(self.root / "chat.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(session.deleteLater)
+        for broken, words in ((True, bundled_ai.BROKEN), (False, "いつもの文")):
+            session._python = self.python
+            session.entries.clear()
+            with mock.patch("moviemaker.model_repair.repair", return_value=""), \
+                    mock.patch.object(bundled_ai, "examine", return_value=broken) as examine:
+                session._look_for_damage("いつもの文")
+                limit = time.monotonic() + 10
+                while len(session.entries) < 2 and time.monotonic() < limit:
+                    APP.processEvents()
+                    time.sleep(.01)
+            self.assertIn(words, session.entries[-1]["content"])
+            self.assertEqual(examine.call_args.args, (self.python, None, 1))
+
+
+class ContentsTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.digests = {"Lib/torch.dll": hashlib.sha256(self.library.read_bytes()).hexdigest()}
+        (self.place / bundled_ai.DIGESTS).write_text(json.dumps(self.digests), encoding="utf-8")
+
+    def test_changed_missing_and_unlisted_contents(self):
+        self.assertEqual(bundled_ai.damage(self.place), "")
+        size = self.library.stat().st_size
+        self.library.write_bytes(b"\0" * size)
+        self.assertEqual(bundled_ai.problem(self.place), "")  # 大きさでは分からない
+        self.assertIn("torch.dll", bundled_ai.damage(self.place))
+        self.library.unlink()
+        self.assertIn("torch.dll", bundled_ai.damage(self.place))
+        (self.place / bundled_ai.DIGESTS).write_text("{", encoding="utf-8")
+        self.assertTrue(bundled_ai.damage(self.place))
+
+    def test_a_file_in_use_does_not_condemn_the_bundle(self):
+        with mock.patch.object(Path, "open", side_effect=PermissionError(13, "in use")):
+            self.assertEqual(bundled_ai.damage(self.place), "")
+
+    def test_cancelling_stops_the_comparison(self):
+        with self.assertRaises(KeyboardInterrupt):
+            bundled_ai.damage(self.place, mock.Mock(side_effect=KeyboardInterrupt))
+
+    def test_the_setup_finds_contents_that_the_probe_does_not_read(self):
+        self.library.write_bytes(b"\0" * self.library.stat().st_size)
+        runner = Runner(gpu=False)
+        fetch = mock.Mock(side_effect=SetupTest.fetched)
+        setup = gpu_setup.GpuSetup(self.data, "req.txt", runner=runner, fetch=fetch, windows=True, bundle=bundled_ai.find())
+        self.assertEqual(setup.run(), "ok")
+        self.assertTrue(bundled_ai.marked_broken(self.place))
+        self.assertEqual(ai_movie.managed_python(), (str(self.data / "cpu-1.4" / "Scripts" / "python.exe"), "cpu"))
+
+
+class DialogTest(Case):
+    def lead(self):
+        dialog = gpu_setup.GpuSetupDialog(autostart=False)
+        self.addCleanup(dialog.deleteLater)
+        return dialog.lead.text()
+
+    def test_the_words_match_what_the_setup_will_do(self):
+        self.assertIn("NVIDIA の GPU 用の部品を入れます", self.lead())
+        self.assertIn("10〜30 分", self.lead())
+        for absent, blocked in ((True, ""), (False, "old_driver")):
+            self.absent.return_value, self.blocked.return_value = absent, blocked
+            text = self.lead()
+            self.assertIn("動くかを確かめます", text)
+            self.assertNotIn("GPU 用の部品を入れます", text)
+            self.assertNotIn("10〜30 分", text)
+        self.library.unlink()
+        bundled_ai.forget()
+        self.assertIn("CPU 用の環境を作ります", self.lead())
+
+
+class TrimTest(unittest.TestCase):
+    """使わない物を外すときに、要る物を巻き込まないか。Windows は、名前の大文字と小文字を区別しない。"""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.place = Path(temp.name)
+        self.enterContext(mock.patch.object(build_ai_python, "WINDOWS", True))
+
+    def put(self, *names):
+        for name in names:
+            path = self.place / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"")
+
+    def windows_python(self):
+        self.put(*(f"Lib/{name}.py" for name in sys.stdlib_module_names if name not in build_ai_python.UNUSED_STDLIB),
+                 *(f"Lib/{name}/__init__.py" for name in build_ai_python.UNUSED_STDLIB if name != "_tkinter"),
+                 "DLLs/_tkinter.pyd", "DLLs/tcl86t.dll", "DLLs/tk86t.dll", "DLLs/_ssl.pyd", "DLLs/sqlite3.dll", "tcl/tcl8.6/init.tcl",
+                 "include/Python.h", "libs/python312.lib", "Scripts/pip.exe", "python.exe",
+                 "Lib/site-packages/torch/__init__.py", "Lib/site-packages/torch/lib/torch_cpu.dll",
+                 "Lib/site-packages/torch/lib/torch_cpu.lib", "Lib/site-packages/numpy/tests/test_a.py")
+
+    def test_every_standard_module_stays_where_names_ignore_case(self):
+        self.windows_python()
+        real = Path.glob
+
+        def ignoring_case(path, pattern, **_):
+            return real(path, pattern, case_sensitive=False)
+        before = build_ai_python.modules(self.place)
+        with mock.patch.object(Path, "glob", ignoring_case):
+            build_ai_python.trim(self.place)
+        for name in sys.stdlib_module_names - set(build_ai_python.UNUSED_STDLIB):
+            self.assertTrue((self.place / "Lib" / f"{name}.py").is_file(), name)
+        for name in ("DLLs/_ssl.pyd", "DLLs/sqlite3.dll", "Lib/site-packages/torch/lib/torch_cpu.dll"):
+            self.assertTrue((self.place / name).is_file(), name)
+        for name in ("tcl", "Scripts", "DLLs/_tkinter.pyd", "DLLs/tcl86t.dll", "Lib/tkinter", "Lib/site-packages/numpy/tests",
+                     "Lib/site-packages/torch/lib/torch_cpu.lib"):
+            self.assertFalse((self.place / name).exists(), name)
+        self.assertEqual(build_ai_python.lost(before, build_ai_python.modules(self.place)), [])
+
+    def test_removing_a_needed_module_stops_the_build(self):
+        self.windows_python()
+        before = build_ai_python.modules(self.place)
+        (self.place / "Lib" / "threading.py").unlink()
+        (self.place / "Lib" / "site-packages" / "torch" / "__init__.py").unlink()
+        self.assertEqual(build_ai_python.lost(before, build_ai_python.modules(self.place)), ["threading", "torch"])
+
+    def test_a_cache_that_python_wrote_by_itself_is_made_again(self):
+        """部品を入れる間に Python が書いた .pyc は、時刻で古さを決める。残すと、インストールした先で使われない。"""
+        self.put("Lib/part.py", "Lib/site-packages/torch/__init__.py")
+        source = self.place / "Lib" / "part.py"
+        cache = Path(py_compile.compile(str(source)))
+        self.assertEqual(build_ai_python.dated_caches(self.place), [cache])
+        torch = self.place / "Lib" / "site-packages" / "torch" / "__pycache__" / "__init__.cpython-312.pyc"
+        torch.parent.mkdir()
+        torch.write_bytes(b"\0\0\0\0\1\0\0\0")
+        with mock.patch.object(bundled_ai, "python_in", return_value=Path(sys.executable)):
+            build_ai_python.compile_all(self.place)
+        self.assertEqual(build_ai_python.dated_caches(self.place), [])
+
+    def test_the_build_compares_what_was_removed_and_imports_what_remains(self):
+        text = (ROOT / "tools" / "build_ai_python.py").read_text(encoding="utf-8")
+        built = text[text.index("def build("):text.index("def main(")]
+        self.assertLess(built.index("modules(work)"), built.index("trim(work)"))
+        self.assertIn("lost(", built)
+
+    def test_the_import_check_names_the_modules_it_could_not_read(self):
+        done = subprocess.run([sys.executable, "-c", build_ai_python.STDLIB_CHECK, json.dumps(["json", "no_such_module"])],
+                              capture_output=True, encoding="utf-8")
+        self.assertEqual(json.loads(done.stdout), ["json"], done.stderr)
+
+
+class CoverageTest(unittest.TestCase):
+    """一式の中身や使い方を変えた PR で、一式の確認が動くか。動かないと、壊れたことがリリースの途中で初めて分かる。"""
+    SOURCE = ROOT / "tools" / "build_ai_python.py"
+
+    @staticmethod
+    def imported(text):
+        """（読み込む部品の先頭の名前, 読み込むこのリポジトリのファイル）"""
+        tops, own = set(), set()
+        for node in ast.walk(ast.parse(text)):
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
+            if isinstance(node, ast.ImportFrom):
+                # from moviemaker import x と from moviemaker.x import y の、どちらの形も拾う
+                names = [node.module or "", *(f"{node.module}.{alias.name}" for alias in node.names if node.module)]
+            for name in names:
+                parts = name.split(".")
+                if parts[0] in ("moviemaker", "tools") and len(parts) > 1:
+                    path = "/".join(parts[:2]) + ".py"
+                    own.update({path} if (ROOT / path).is_file() else ())
+                elif (ROOT / "moviemaker" / f"{parts[0]}.py").is_file():
+                    own.add(f"moviemaker/{parts[0]}.py")
+                elif parts[0] and parts[0] not in sys.stdlib_module_names | {"moviemaker", "tools"}:
+                    tops.add(parts[0])
+        return tops, own
+
+    def test_every_file_that_decides_the_bundle_starts_the_check(self):
+        workflow = (ROOT / ".github" / "workflows" / "ai-bundle-check.yml").read_text(encoding="utf-8")
+        paths = set(re.findall(r"^ +- '([^']+)'$", workflow, re.M))
+        own = self.imported(self.SOURCE.read_text(encoding="utf-8"))[1]
+        self.assertIn("moviemaker/bundled_ai.py", own)
+        self.assertLessEqual(own | {"requirements-ai.txt", "tools/build_ai_python.py"}, paths)
+        # 版と DLL の一覧は、よく変わる画面のファイルから分けてある
+        self.assertNotIn("moviemaker/gpu_setup.py", own)
+
+    def test_the_setup_check_follows_the_shared_values(self):
+        for name in ("ai-setup-check.yml", "full-check.yml"):
+            self.assertIn("'moviemaker/ai_parts.py'", (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"), name)
+
+    def test_a_part_that_a_worker_starts_to_use_must_be_added_to_the_check(self):
+        """worker を変えただけでは、重い確認は動かない。新しい部品を使い始めたら、確認の側を直さないと、ここで止まる。"""
+        checked = self.imported(build_ai_python.CHECK)[0]
+        for name in build_ai_python.WORKERS:
+            tops, own = self.imported((ROOT / "moviemaker" / f"{name}.py").read_text(encoding="utf-8"))
+            self.assertLessEqual(tops, checked, name)
 
 
 class ShippingTest(unittest.TestCase):

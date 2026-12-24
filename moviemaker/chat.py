@@ -122,12 +122,15 @@ class Conversation(QObject):
         壊れていれば、次の相談で取得し直せるようにして伝える。壊れていなければ、いつもの文 usual を出す。"""
         import os
         import threading
-        from . import debuglog, model_repair, writer_model_store
+        from . import bundled_ai, debuglog, model_repair, writer_model_store
         env = {"MOVIEMAKER_WRITER": os.environ.get("MOVIEMAKER_WRITER") or writer_model_store.worker_folder()}
+        python = getattr(self, "_python", None)
 
         def look():
             try:
                 text = model_repair.repair({"task": "scenario"}, env)
+                if not text and bundled_ai.examine(python, None, 1):
+                    text = bundled_ai.BROKEN
             except Exception as error:
                 debuglog.write("相談のモデルを照合できませんでした", f"{type(error).__name__}: {error}")
                 text = ""

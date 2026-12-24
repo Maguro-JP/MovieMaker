@@ -59,12 +59,12 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, 
                                QPushButton, QVBoxLayout)
 
 from . import bundled_ai, net_route
+from .ai_parts import CPU_CHECK, CPU_TORCH, IMPORTS, PIP, RUNTIME_DLLS, isolated_env
 
 # 環境の名前は ai_movie.AI_ENVS（ai_python() が探す場所）と同じにする
 ENV_NAME = "gpu-1.4"      # NVIDIA の GPU がある PC の環境
 CPU_ENV_NAME = "cpu-1.4"  # NVIDIA の GPU が無い PC の環境
 TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cu128"]
-CPU_TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cpu"]
 # 上の版の、Windows の Python 3.12 用のファイルの大きさ（配布元の値）。取得する大きさと、展開したあとの大きさ。
 # ほかの部品は、入れるときに合う版が決まるので、取得する大きさは書けない
 TORCH_SIZES = {"gpu": (3_461_384_651, 7_387_551_278), "cpu": (619_352_539, 3_145_679_901)}
@@ -75,9 +75,6 @@ UV_URL = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-
 UV_VERSION = UV_URL.split("/download/")[1].split("/")[0]
 # PyTorch の wheel がある 64 ビット版（x64）を名指しする。ARM の PC でも、x64 版は変換して動く
 MANAGED_PYTHON = "cpython-3.12-windows-x86_64-none"
-# 専用の Python の隣へ置く、Visual C++ の DLL（msvc-runtime が、環境の Scripts へ入れる物のうち、使う物）
-RUNTIME_DLLS = ("vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll", "msvcp140.dll", "msvcp140_1.dll",
-                "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll", "concrt140.dll", "vcomp140.dll")
 # 回線の切断とファイルの使用中は、待てば直ることが多い。もう一度試す前に待つ秒数（この数だけやり直す）
 RETRY_WAITS = (5, 20)
 # 確かめるだけのコマンドを待つ長さ（秒）。ドライバーが固まると、nvidia-smi も GPU の計算も、答えを返さずに待ち続ける。
@@ -88,14 +85,9 @@ NOTICE = 30  # 確かめるだけのコマンドが答えない間、まだ待�
 GRACE = 5  # コマンドが終わったか、止めたあとに、残りの出力を待つ秒数
 TIMED_OUT = 0xC00000B5  # 待つ長さを過ぎて止めたときの終了コード（Windows の STATUS_IO_TIMEOUT）
 LOCK_NAME = "setup.lock"  # 準備が動いている間だけ、OS の印（ロック）を付けておくファイル
-IMPORTS = ("import torch, onnxruntime, sentencepiece; "
-           "from diffusers import LTXConditionPipeline, WanImageToVideoPipeline, LTXImageToVideoPipeline, WanVACEPipeline")
 # 支えない世代の GPU でも、2 つの問い合わせは True になる（BF16 は、値を置けるかだけを見る）。計算を 1 回通して確かめる
 CHECK = (IMPORTS + "; assert torch.cuda.is_available() and torch.cuda.is_bf16_supported(); "
          "x = torch.ones(8, 8, device='cuda', dtype=torch.bfloat16); assert float((x @ x).sum()) == 512.0")
-# CPU 用は GPU を求めない。CPU で動かす AI 作画と相談の部品が読めて、計算が 1 回通ることを見る
-CPU_CHECK = (IMPORTS + "; from diffusers import StableDiffusionPipeline; "
-             "from transformers import AutoModelForCausalLM; assert float(torch.ones(2).sum()) == 2.0")
 
 
 def _span(seconds):
@@ -113,8 +105,6 @@ def torch_bytes(mode):
 def _space_text(mode):
     return f"{-(-torch_bytes(mode)[1] // 10 ** 9)} GB 以上"
 
-
-PIP = ["-m", "pip", "install", "--disable-pip-version-check"]
 
 # 画面に出す手順の名前（キー, 表示名）。GPU 用の並び
 STEPS = (
@@ -321,33 +311,6 @@ def _stated(cause, lines):
 def _known(cause):
     """原因（CAUSES のキーか、エラーの行）を、CAUSES のキーにする。見分けられなければ None。"""
     return cause if cause in CAUSES else find_cause([cause], 0) if cause else None
-
-
-def isolated_env(env):
-    """準備のコマンドに渡す環境変数。この PC の Python・pip・uv の設定（user = true、別の取得先など）を持ち込まない。
-
-    取得した物の置き場、中継サーバー、証明書は、その PC でつなぐために要る物なので残す。
-    """
-    kept = {}
-    for name, value in env.items():
-        key = name.upper()
-        if net_route.is_dead(key, value):
-            continue
-        if key.startswith(("PYTHON", "PIP_", "UV_")) and key not in ("PIP_CACHE_DIR", "PIP_PROXY", "PIP_CERT"):
-            continue
-        kept[name] = value
-    # pip の設定ファイルは、os.devnull を指すと 1 つも読まれない。部品は、PC で組み立てる物（コンパイラーが要る）を選ばせない
-    kept.update(PIP_CONFIG_FILE=os.devnull, PIP_DEFAULT_TIMEOUT="60", PIP_RETRIES="8", PIP_NO_INPUT="1",
-                # よく切れる回線でも、数 GB の取得を、切れた所から続ける（pip の初期値は 5 回）
-                PIP_RESUME_RETRIES="50",
-                PIP_ONLY_BINARY=":all:", UV_NO_CONFIG="1", UV_HTTP_TIMEOUT="60", UV_HTTP_RETRIES="6",
-                PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1",
-                # 出力を UTF-8 にそろえ、すぐに流す（末尾の表示が止まって見えないように）
-                PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1")
-    for scheme, proxy in urllib.request.getproxies().items():
-        if scheme in ("http", "https"):  # uv は、環境変数の中継サーバーだけを見る
-            kept.setdefault(f"{scheme.upper()}_PROXY", proxy)
-    return kept
 
 
 HIDDEN = "（伏せました）"
@@ -948,6 +911,10 @@ class GpuSetup:
         """替えた中継サーバーの名前を伏せる。会社の中のサーバー名を、人に渡す記録に残さない。"""
         return net_route.hide(text, self._hidden)
 
+    def _stop_if_cancelled(self):
+        if self.cancelled:
+            raise Cancelled()
+
     def _ready(self, line):
         """準備が済んだ結果を返す。CPU 用のときは、GPU を使えなかった理由を残すか、前の理由を消す。"""
         if self.bundle:
@@ -1041,6 +1008,12 @@ class GpuSetup:
                 return False
             if code:  # メモリー不足など、PC のそのときの都合。環境を作っても、同じ所で止まる
                 raise Failed("check", self._hide(_stated(find_cause(self._output, code), self._output)))
+            line("部品の中身が、作ったときと同じかを確かめます。")
+            if changed := bundled_ai.damage(bundled_ai.folder(), self._stop_if_cancelled):
+                line(f"同梱の部品の中身が違うので、使わずに、環境を作ります: {changed}")
+                bundled_ai.mark(True)
+                self.bundle = self._base = None
+                return False
             bundled_ai.mark(False)
             self._served = True
             return True
@@ -1761,14 +1734,9 @@ class GpuSetupDialog(QDialog):
 
         root = QVBoxLayout(self)
         root.addWidget(QLabel("AI の準備", objectName="heading"))
-        lead = QLabel(("立ち絵の待機、AI 作画、相談は、準備なしで使えます。"
-                       "ここでは、Wan や LTX などの動画モデルを使うために、NVIDIA の GPU 用の部品を入れます。"
-                       if bundled_ai.find() else
-                       "AI の機能（立ち絵の待機、AI 作画、相談、動画モデル）を動かす部品を入れます。"
-                       "NVIDIA の GPU がある PC では GPU 用、無い PC では CPU 用の環境を作ります。") +
-                      "回線によって 10〜30 分かかります。終わるまでこの画面を開いたままにしてください。")
-        lead.setWordWrap(True)
-        root.addWidget(lead)
+        self.lead = QLabel(self._lead_text() + "終わるまでこの画面を開いたままにしてください。")
+        self.lead.setWordWrap(True)
+        root.addWidget(self.lead)
 
         grid = QGridLayout()
         self.marks, self.names, self.bars = [], [], []
@@ -1834,6 +1802,20 @@ class GpuSetupDialog(QDialog):
         if autostart:
             self.close_button.setEnabled(False)  # 始まるまでの一瞬に届いた Enter でも、閉じない
             QTimer.singleShot(0, self._autostart)
+
+    @staticmethod
+    def _lead_text():
+        """これから何をするかの文。GPU を使えないと分かっている PC に、GPU 用の部品の取得を予告しない。"""
+        from . import video_preflight
+        if not bundled_ai.find():
+            return ("AI の機能（立ち絵の待機、AI 作画、相談、動画モデル）を動かす部品を入れます。"
+                    "NVIDIA の GPU がある PC では GPU 用、無い PC では CPU 用の環境を作ります。回線によって 10〜30 分かかります。")
+        ready = "立ち絵の待機、AI 作画、相談は、準備なしで使えます。"
+        if video_preflight.known_blocked() or video_preflight.nvidia_absent():
+            return ready + ("この PC では、動画モデルに使える NVIDIA の GPU が見つからないので、"
+                            "アプリに同梱の部品が動くかを確かめます。部品が動けば、取得する物はなく、環境を作る手順は飛ばします。")
+        return ready + ("ここでは、Wan や LTX などの動画モデルを使うために、NVIDIA の GPU 用の部品を入れます。"
+                        "回線によって 10〜30 分かかります。")
 
     @staticmethod
     def _default_setup():

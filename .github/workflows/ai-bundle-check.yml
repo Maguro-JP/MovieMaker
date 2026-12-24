@@ -1,5 +1,7 @@
 # インストーラーに入れる AI 用の Python の一式を、Windows で作り、入れ、書き込みを止めて動かす。
 # リリースの途中で初めて壊れていると分かると、版を公開できないので、一式に関わるファイルを変えた PR で先に確かめる。
+# 部品の版・DLL の一覧・確かめ方は moviemaker/ai_parts.py にある。AI の処理のスクリプトは、よく変わるので条件に入れない。
+# 新しい部品を使い始めたときは、test_bundled_ai.py が、一式の確認（tools/build_ai_python.py）の直しを求める。
 # 1 回 約 18〜25 分の見込み（Windows は 2 倍で数えられ、36〜50 分ぶん）。pip の取得はキャッシュする。
 name: AI bundle check
 
@@ -8,6 +10,8 @@ on:
   pull_request:
     paths:
       - 'moviemaker/bundled_ai.py'
+      - 'moviemaker/ai_parts.py'
+      - 'tools/ai_setup_check.py'
       - 'requirements-ai.txt'
       - 'tools/build_ai_python.py'
       - 'tools/smoke_installer.ps1'

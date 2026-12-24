@@ -7,7 +7,7 @@
 使い方:
   python tools/build_ai_python.py [作る場所]           作って、確かめる（省くと dist/ai-python）
   python tools/build_ai_python.py --check 一式の場所   インストールした先の一式を確かめる
-Windows と Linux（どちらも x64）で、同じ手順で動く。torch の版と DLL の一覧は moviemaker/gpu_setup.py から読む。
+Windows と Linux（どちらも x64）で、同じ手順で動く。torch の版と DLL の一覧は moviemaker/ai_parts.py から読む。
 """
 import argparse
 import hashlib
@@ -24,7 +24,9 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from moviemaker import bundled_ai, gpu_setup  # noqa: E402
+from moviemaker import ai_parts, bundled_ai  # noqa: E402
+
+WINDOWS = os.name == "nt"
 
 # GPU 用の環境は、この Python から作った venv になる。3.12 から上げるときは、環境の名前（gpu_setup.ENV_NAME）も変える
 # （前の Python で作った環境の部品は、新しい Python では読めない）
@@ -35,6 +37,8 @@ ARCHIVES = {  # 配布元の SHA256SUMS の値
 }
 URL = "https://github.com/astral-sh/python-build-standalone/releases/download/{build}/{name}"
 LONGEST = 200  # 一式の中の相対パスの上限（文字）。既定の置き場（C:\Program Files\MovieMaker\ai-python）を足しても、260 文字に届かせない
+# 使わない標準の部品。窓は、アプリの側だけが出す。turtle は tkinter が無いと読めないが、小さいので残る
+UNUSED_STDLIB = ("test", "idlelib", "turtledemo", "tkinter", "_tkinter")
 WORKERS = ("generate_ai", "chat_worker", "story_worker", "drawing_worker", "wan_idle", "portrait", "key_motion",
            "reference_video", "ltx_video", "ltx_input", "lighting", "idle_review")
 
@@ -87,6 +91,19 @@ onnx = b"\x08\x08" + field(0x3a, graph) + field(0x42, b"\x0a\x00\x10\x0d")
 session = onnxruntime.InferenceSession(onnx, providers=["CPUExecutionProvider"])
 assert session.run(None, {"x": np.array([1, 2], np.float32)})[0].tolist() == [2, 4]
 """
+# 渡した名前のうち、読み込めた標準の部品を書き出す。C の部品が使う DLL の欠けは、ファイルの一覧では分からない
+STDLIB_CHECK = """
+import contextlib, importlib, io, json, sys
+found = []
+for name in json.loads(sys.argv[1]):
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            importlib.import_module(name)
+    except Exception:
+        continue
+    found.append(name)
+print(json.dumps(found))
+"""
 CHECK += """
 sys.path.insert(0, sys.argv[1])
 import importlib
@@ -109,7 +126,7 @@ def say(name, folder):
 
 def run(command, **settings):
     """この PC の Python と pip の設定を持ち込まずに動かす。アプリが準備のコマンドを動かすときと同じにする。"""
-    env = {**gpu_setup.isolated_env(dict(os.environ)), **settings}
+    env = {**ai_parts.isolated_env(dict(os.environ)), **settings}
     return subprocess.run([str(part) for part in command], check=True, env=env)
 
 
@@ -139,7 +156,7 @@ def fetch_python(cache):
 
 
 def site_packages(place):
-    return place / "Lib" / "site-packages" if os.name == "nt" else place / "lib" / "python3.12" / "site-packages"
+    return place / "Lib" / "site-packages" if WINDOWS else place / "lib" / "python3.12" / "site-packages"
 
 
 def install(place):
@@ -147,34 +164,73 @@ def install(place):
     python = bundled_ai.python_in(place)
     stdlib = site_packages(place).parent
     (stdlib / "EXTERNALLY-MANAGED").unlink(missing_ok=True)
-    pip = [python, *gpu_setup.PIP, "--no-compile"]
-    run([*pip, *gpu_setup.CPU_TORCH])
+    pip = [python, *ai_parts.PIP, "--no-compile"]
+    run([*pip, *ai_parts.CPU_TORCH])
     run([*pip, "-r", ROOT / "requirements-ai.txt"])
-    if os.name == "nt":
+    if WINDOWS:
         # Windows は、python.exe の隣から DLL を探す。Visual C++ の入っていない PC でも、部品を読み込めるようにする
-        for name in gpu_setup.RUNTIME_DLLS:
+        for name in ai_parts.RUNTIME_DLLS:
             shutil.copyfile(place / "Scripts" / name, place / name)
 
 
-def trim(place):
-    """動かすのに使わない物を外す。外したあとに check で動かすので、外し過ぎれば、ここで分かる。"""
+def modules(place):
+    """一式の中の、読み込める部品の名前（json、json.decoder、torch.nn など）。動かさずに、ファイルの一覧から出す。"""
     site, stdlib = site_packages(place), site_packages(place).parent
+    found = set()
+    for path in place.rglob("*"):
+        if path.suffix.lower() not in (".py", ".pyd", ".so"):
+            continue
+        for base in (site, stdlib / "lib-dynload", stdlib, place / "DLLs"):
+            if path.is_relative_to(base):
+                parts = [*path.relative_to(base).parts[:-1], path.name.split(".")[0]]
+                if all(part.isidentifier() for part in parts):  # torch-2.8.0.dist-info などは、部品ではない
+                    found.add(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+                break
+    return found
+
+
+def lost(before, after):
+    """外したことで無くなった部品のうち、使わないと決めた物でない物。"""
+    return sorted(name for name in before - after
+                  if name.split(".")[0] not in UNUSED_STDLIB and "tests" not in name.split(".")
+                  and not name.startswith("torch.include."))
+
+
+def importable(place, names=None):
+    """標準の部品のうち、一式の Python が実際に読み込める物の名前。names を省くと、使わない物を除いた全部で試す。"""
+    if names is None:
+        # antigravity はブラウザーを開く。turtle は、外す tkinter を使う
+        names = sorted(sys.stdlib_module_names - {*UNUSED_STDLIB, "antigravity", "turtle"})
+    done = subprocess.run([str(bundled_ai.python_in(place)), "-W", "ignore", "-c", STDLIB_CHECK, json.dumps(names)], check=True,
+                          stdout=subprocess.PIPE, encoding="utf-8", env=ai_parts.isolated_env(dict(os.environ)))
+    return json.loads(done.stdout)
+
+
+def trim(place):
+    """動かすのに使わない物を外す。
+
+    外し過ぎは、build が、外す前と後の部品の名前を比べて見つける。Windows のファイルの名前は大文字と小文字を
+    区別しないので、同じ指定でも当たる物が変わる（lib/thread* は、Linux では Tcl の部品、Windows では threading.py）。
+    そのため、OS ごとの置き場の物は分けて書き、照合も、書いたとおりの大文字と小文字で行う。
+    """
+    site, stdlib = site_packages(place), site_packages(place).parent
+
+    def match(folder, *patterns):
+        return [path for pattern in patterns for path in folder.glob(pattern, case_sensitive=True)]
     gone = [site / "torch" / "include",                  # C++ の部品を作るための物
             site / "torch" / "share",
-            *(site / "torch" / "lib").glob("*.lib"),
-            *(site / "torch" / "bin").glob("protoc*"),
-            *(site / "torch" / "bin").glob("*test*"),
-            *(stdlib / name for name in ("test", "idlelib", "turtledemo", "tkinter")),  # 窓は、アプリの側だけが出す
-            place / "tcl", place / "include", place / "libs", place / "share",
-            *place.glob("lib/tcl*"), *place.glob("lib/tk*"), *place.glob("lib/itcl*"), *place.glob("lib/thread*"),
-            *place.glob("DLLs/tcl*"), *place.glob("DLLs/tk*"), *place.glob("DLLs/_tkinter*"),
-            *stdlib.glob("lib-dynload/_tkinter*"), *stdlib.glob("config-3.12*"),
-            *site.glob("*/tests"), *site.glob("sympy/*/tests"), *site.glob("sympy/*/*/tests"),
-            *site.rglob("*.pyi"), *site.rglob("*.pdb")]
-    if os.name == "nt":
-        gone.append(place / "Scripts")                    # 起動用の exe は、作った場所の絶対パスを持つ
+            *match(site / "torch" / "lib", "*.lib"),
+            *match(site / "torch" / "bin", "protoc*", "*test*"),
+            *(stdlib / name for name in UNUSED_STDLIB),
+            place / "include", place / "share",
+            *match(site, "*/tests", "sympy/*/tests", "sympy/*/*/tests", "**/*.pyi", "**/*.pdb")]
+    if WINDOWS:
+        gone += [place / "tcl", place / "libs", place / "Scripts",  # Scripts の起動用の exe は、作った場所の絶対パスを持つ
+                 *match(place / "DLLs", "tcl*", "tk*", "_tkinter*")]
     else:
-        gone += [path for path in (place / "bin").iterdir() if path.name != "python3.12"]
+        gone += [*match(place / "lib", "tcl*", "tk*", "itcl*", "thread*"),
+                 *match(stdlib, "lib-dynload/_tkinter*", "config-3.12*"),
+                 *(path for path in (place / "bin").iterdir() if path.name != "python3.12")]
     for path in gone:
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
@@ -182,29 +238,45 @@ def trim(place):
             path.unlink(missing_ok=True)
 
 
+def dated_caches(place):
+    """元のファイルの時刻と比べる形の .pyc。5〜8 バイト目が、比べ方の印（1 は、比べない）。"""
+    def way(path):
+        with path.open("rb") as file:
+            return file.read(8)[4:]
+    return [path for path in sorted(place.rglob("*.pyc")) if way(path) != b"\1\0\0\0"]
+
+
 def compile_all(place):
     """.pyc を先に作る。入れた先（Program Files）には書けないので、無いと、起動のたびに数千の部品を読み直して遅くなる。
 
     インストーラーはファイルの時刻を丸める。時刻で古さを決める .pyc だと、丸めた物が全部使われなくなるので、
-    元のファイルと比べない形（unchecked-hash）にする。
+    元のファイルと比べない形（unchecked-hash）にする。部品を入れるときに Python が書いた、時刻で決める .pyc も作り直す（-f）。
     """
-    subprocess.run([str(bundled_ai.python_in(place)), "-m", "compileall", "-q", "-j", "0", "-s", str(place),
+    subprocess.run([str(bundled_ai.python_in(place)), "-m", "compileall", "-q", "-f", "-j", "0", "-s", str(place),
                     "--invalidation-mode", "unchecked-hash", str(site_packages(place).parent)],
-                   env=gpu_setup.isolated_env(dict(os.environ)),  # 見本のための、文法の誤ったファイルを持つ部品がある
+                   env=ai_parts.isolated_env(dict(os.environ)),  # 見本のための、文法の誤ったファイルを持つ部品がある
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if not (site_packages(place) / "torch" / "__pycache__" / "__init__.cpython-312.pyc").is_file():
         raise SystemExit(".pyc を作れませんでした。")
+    if dated := dated_caches(place):
+        raise SystemExit(f"時刻で古さを決める .pyc が残っています: {'、'.join(map(str, dated[:5]))}")
 
 
-def write_manifest(place):
-    """アプリが、動かさずに欠けを見つけるための印。起動のたびに見るので、消されやすい物と、入り口になる物だけを並べる。"""
+def write_manifest(place, names):
+    """アプリが、動かさずに欠けを見つけるための印。起動のたびに見るので、消されやすい物と、入り口になる物だけを並べる。
+
+    全部のファイルの中身の印は、作成が失敗したときにだけ使うので、別のファイルに分ける。names は、読み込める標準の部品。
+    """
+    digests = {path.relative_to(place).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+               for path in sorted(place.rglob("*")) if path.is_file()}
+    (place / bundled_ai.DIGESTS).write_text(json.dumps(digests, ensure_ascii=False, indent=0), encoding="utf-8")
     site = site_packages(place)
     files = [path for path in place.rglob("*")
              if path.suffix.lower() in (".exe", ".dll", ".pyd", ".so") or ".so." in path.name]
-    files += [*site.glob("*/__init__.py"), site.parent / "os.py", bundled_ai.python_in(place)]
+    files += [*site.glob("*/__init__.py"), site.parent / "os.py", place / bundled_ai.DIGESTS, bundled_ai.python_in(place)]
     listed = {path.relative_to(place).as_posix(): path.stat().st_size for path in sorted(set(files)) if path.is_file()}
-    about = {"python": PYTHON_VERSION, "torch": gpu_setup.CPU_TORCH[0],
-             "requirements": bundled_ai.requirements_mark(ROOT / "requirements-ai.txt"), "files": listed}
+    about = {"python": PYTHON_VERSION, "torch": ai_parts.CPU_TORCH[0],
+             "requirements": bundled_ai.requirements_mark(ROOT / "requirements-ai.txt"), "files": listed, "modules": names}
     (place / bundled_ai.MANIFEST).write_text(json.dumps(about, ensure_ascii=False, indent=0), encoding="utf-8")
     print(f"印を付けたファイル: {len(listed)}", flush=True)
 
@@ -221,20 +293,27 @@ def check(place, workers=ROOT / "moviemaker"):
     print(f"いちばん長い相対パス: {len(longest)} 文字", flush=True)
     if len(longest) > LONGEST:
         raise SystemExit(f"パスが長すぎて、入れられない PC があります: {longest}")
+    if changed := bundled_ai.damage(place):
+        raise SystemExit(f"作ったときと、中身が違います: {changed}")
+    print(f"全部のファイルの中身を比べた時間: {time.perf_counter() - began:.0f} 秒", flush=True)
     python = bundled_ai.python_in(place)
     print(f"Python: {python}", flush=True)
+    names = json.loads((place / bundled_ai.MANIFEST).read_text(encoding="utf-8"))["modules"]
+    if unread := sorted(set(names) - set(importable(place, names))):
+        raise SystemExit(f"標準の部品を読み込めません: {'、'.join(unread)}")
+    print(f"読み込めた標準の部品: {len(names)}", flush=True)
     began = time.perf_counter()
-    run([python, "-c", gpu_setup.CPU_CHECK])  # アプリが、壊れを確かめるときに使う物
+    run([python, "-c", ai_parts.CPU_CHECK])  # アプリが、壊れを確かめるときに使う物
     print(f"アプリの確認にかかった時間: {time.perf_counter() - began:.0f} 秒", flush=True)
     run([python, "-c", CHECK, workers, ",".join(WORKERS)])
-    if os.name == "nt":
+    if WINDOWS:
         from tools.ai_setup_check import check_runtime
         check_runtime(str(python), place)
     with tempfile.TemporaryDirectory(prefix="moviemaker-venv ") as folder:
         # GPU 用の準備は、この Python から環境を作る。取得をせずに、pip まで動く環境になるか
         env = Path(folder) / "山田 太郎" / "gpu"
         run([python, "-m", "venv", env], PIP_NO_INDEX="1")
-        run([gpu_setup.GpuSetup(folder, "", windows=os.name == "nt")._python_of(env), "-m", "pip", "--version"])
+        run([env / ("Scripts/python.exe" if WINDOWS else "bin/python"), "-m", "pip", "--version"])
     print("OK", flush=True)
 
 
@@ -248,10 +327,14 @@ def build(place, cache):
         work = Path(folder) / "python"
         install(work)
         say("外す前", work)
+        before, names = modules(work), importable(work)
         trim(work)
         say("外したあと", work)
+        # 外す物の指定が、要る物まで巻き込んでいないか。名前の大文字と小文字の扱いは OS で違うので、作るたびに比べる
+        if gone := lost(before, modules(work)):
+            raise SystemExit(f"要る部品まで外しました: {'、'.join(gone[:20])}")
         compile_all(work)
-        write_manifest(work)
+        write_manifest(work, names)
         # 作った場所と違う場所で動くことを、配る前に確かめる
         shutil.move(work, place)
     say(".pyc を足したあと", place)
