@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from moviemaker.desktop import Editor, create_application
+    from moviemaker.desktop import FIELDS_REPLACED, Editor, create_application
     from moviemaker.instruction import Request
     from PySide6.QtCore import QLibraryInfo, QSettings, Qt, QTimer, QTranslator
     from PySide6.QtTest import QTest
@@ -540,6 +540,37 @@ class OpenNoticeTest(EditorCase):
                 # 窓は、幅 1100 の窓からはみ出さない。
                 self.assertLessEqual(boxes[0].sizeHint().width(), 1100)
                 boxes[0].close()
+
+    def test_replaced_instructions_are_told_next_to_a_missing_file(self):
+        """書きかけの指示を替えた知らせは、見つからない知らせと並べて出す。隠れると、書きかけを戻せると分からない。"""
+        ball = {**self.REQUEST, "prompt": "赤いボール", "reference": "", "engine": "simple"}
+        picture = {**ball, "reference": "立ち絵_正面_最終版.png"}
+        for missing, items in (("作成した動画が見つかりません: 無い.mp4", dict(last_request=ball)),
+                               ("資料絵が見つかりません: 立ち絵_正面_最終版.png", dict(last_request=picture))):
+            with self.subTest(missing):
+                self.w.new_project()
+                self.w.instructions.prompt.setPlainText("書きかけの文")
+                message, boxes = self._open(last_video="無い.mp4", **items)
+                self.assertEqual(self.w.instructions.prompt.toPlainText(), "赤いボール")
+                self.assertRegex(message, "[23] 件")
+                self.assertEqual(len(boxes), 1)
+                text = boxes[0].text()
+                self.assertIn(missing, text)
+                # 文の途中で切らない。戻し方が読めないと、知らせる意味が無い
+                self.assertIn(FIELDS_REPLACED, "".join(text.replace("\n　", "\n").split("\n")))
+                self.assertLessEqual(boxes[0].sizeHint().width(), 1100)
+                boxes[0].close()
+                self.w.new_project()
+                self.assertEqual(self.w.instructions.prompt.toPlainText(), "書きかけの文")
+                self.w.instructions.prompt.clear()
+
+    def test_unchanged_instructions_are_not_told(self):
+        """書きかけが無いときは、替えた知らせを足さない。"""
+        ball = {**self.REQUEST, "prompt": "赤いボール", "reference": "", "engine": "simple"}
+        self.w.instructions.prompt.clear()
+        message, boxes = self._open(last_video="無い.mp4", last_request=ball)
+        self.assertEqual(boxes, [])
+        self.assertTrue(message.startswith("作成した動画が見つかりません: 無い.mp4"), message)
 
     def test_notice_window_does_not_stop_the_opening(self):
         """知らせの窓が出ていても、開く処理は最後まで進む（窓を閉じるまで待たない）。"""
