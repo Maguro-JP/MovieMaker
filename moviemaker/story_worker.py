@@ -13,10 +13,12 @@ def scenario(data):
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer, StoppingCriteria, StoppingCriteriaList
     torch.set_num_threads(2)
-    model_id = os.getenv("MOVIEMAKER_WRITER", "Qwen/Qwen3-0.6B")
+    # 相談のチャットと同じ版を読む。版を決めずに読むと、配布元の更新で、短編だけが別の物を取りに行く
+    from chat_worker import model_source
+    model_id, pin = model_source()
     progress("脚本モデルを準備しています")
-    tokenizer = AutoTokenizer.from_pretrained(model_id)
-    model = AutoModelForCausalLM.from_pretrained(model_id, use_safetensors=True, torch_dtype=torch.float32)
+    tokenizer = AutoTokenizer.from_pretrained(model_id, **pin)
+    model = AutoModelForCausalLM.from_pretrained(model_id, use_safetensors=True, torch_dtype=torch.float32, **pin)
     if os.getenv("MOVIEMAKER_INT8") == "1" and "x86" in torch.backends.quantized.supported_engines:
         model = torch.ao.quantization.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8)
     n = data["count"]
