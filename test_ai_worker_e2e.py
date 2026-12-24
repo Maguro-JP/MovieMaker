@@ -187,6 +187,10 @@ hashlib.sha256 = sha256
 
 class WorkerEndToEndTest(unittest.TestCase):
     def setUp(self):
+        # 動かす PC の Windows に、つなぎ方を聞かない
+        asking = patch("moviemaker.net_route.ask", return_value=[])
+        asking.start()
+        self.addCleanup(asking.stop)
         tmp = tempfile.TemporaryDirectory(prefix="mm 作業 ")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)

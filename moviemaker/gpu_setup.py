@@ -38,7 +38,6 @@ import queue
 import re
 import shutil
 import socket
-import ssl
 import stat
 import subprocess
 import sys
@@ -46,7 +45,6 @@ import tempfile
 import threading
 import time
 import traceback
-import urllib.parse
 import urllib.request
 import zipfile
 import zlib
@@ -56,6 +54,8 @@ from PySide6.QtCore import QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
                                QPushButton, QVBoxLayout)
+
+from . import net_route
 
 # 環境の名前は ai_movie.AI_ENVS（ai_python() が探す場所）と同じにする
 ENV_NAME = "gpu-1.4"      # NVIDIA の GPU がある PC の環境
@@ -229,12 +229,8 @@ _LINE = ("network", "proxy")
 # pip が、切れた取得を続きから取り直すときの行。1 つ目は、取得し終えた量
 _RESUMING = re.compile(r"Attempting to resume incomplete download \(([^/]+)/")
 STALLED = 5  # 1 バイトも進まない取り直しを、続けて何回まで待つか。1 回に約 1 分かかる
-_CERTIFICATES = ("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "PIP_CERT")
-_PROXIES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "PIP_PROXY")
-# Windows に、部品の取得先へどうつなぐかを聞く。「自動構成スクリプト」と「設定を自動的に検出する」の答えは、
-# Python・pip・uv・curl のどれも読まないので、ブラウザーではつながる会社や学校の PC で、準備だけがつながらない
-ASK_PROXY = ("$u = [Uri]'https://files.pythonhosted.org/'; $p = [Net.WebRequest]::GetSystemWebProxy(); "
-             "if ($p.IsBypassed($u) -or $p.GetProxy($u).Host -eq $u.Host) { 'ROUTE direct' } else { 'ROUTE ' + $p.GetProxy($u).AbsoluteUri }")
+_CERTIFICATES, _PROXIES = net_route.CERTIFICATES, net_route.PROXIES
+_PIP_HOST = "files.pythonhosted.org"  # Windows に、つなぎ方を聞く宛先（部品の取得先）
 
 
 def proxy_script():
@@ -320,12 +316,9 @@ def isolated_env(env):
     kept = {}
     for name, value in env.items():
         key = name.upper()
-        if key == "SSLKEYLOGFILE":
-            continue  # 通信を調べるソフトが残した指定。書けない場所を指していると、通信が始まらない
-        if key in _CERTIFICATES:
-            if not any(os.path.exists(path) for path in (value.split(os.pathsep) if key == "SSL_CERT_DIR" else [value])):
-                continue  # 消えたソフトが残した指定。このままだと、どの取得も始まらない
-        elif key.startswith(("PYTHON", "PIP_", "UV_")) and key not in ("PIP_CACHE_DIR", "PIP_PROXY"):
+        if net_route.is_dead(key, value):
+            continue
+        if key.startswith(("PYTHON", "PIP_", "UV_")) and key not in ("PIP_CACHE_DIR", "PIP_PROXY", "PIP_CERT"):
             continue
         kept[name] = value
     # pip の設定ファイルは、os.devnull を指すと 1 つも読まれない。部品は、PC で組み立てる物（コンパイラーが要る）を選ばせない
@@ -643,11 +636,8 @@ class _Reader:
 
     def _read(self, url):
         try:
-            # ssl.create_default_context は、環境変数 SSLKEYLOGFILE の指す所に書けないと失敗する。通信を調べる
-            # ソフトがこの指定を残した PC でも取得できるように、読まない作り方にする（証明書と名前は、変わらず確かめる）
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            context.load_default_certs()
-            with urllib.request.urlopen(url, timeout=60, context=context) as response:
+            # 通信を調べるソフトが SSLKEYLOGFILE を残した PC でも取得できるように、読まない作り方にする
+            with urllib.request.urlopen(url, timeout=60, context=net_route.tls_context()) as response:
                 self._response = response
                 self._put(int(response.headers.get("Content-Length") or 0))
                 chunk = True
@@ -932,9 +922,7 @@ class GpuSetup:
 
     def _hide(self, text):
         """替えた中継サーバーの名前を伏せる。会社の中のサーバー名を、人に渡す記録に残さない。"""
-        if not self._hidden:
-            return text
-        return re.sub(rf"(?<![\w.-]){re.escape(self._hidden)}(?![\w-])", "（中継サーバー）", str(text), flags=re.IGNORECASE)
+        return net_route.hide(text, self._hidden)
 
     def _ready(self, line):
         """準備が済んだ結果を返す。CPU 用のときは、GPU を使えなかった理由を残すか、前の理由を消す。"""
@@ -1252,19 +1240,15 @@ class GpuSetup:
             self.runner.settings = {**self.runner.settings, **dict.fromkeys(used)}
             return True
         line("Windows に、つなぎ方（中継サーバー）を聞きます。")
-        powershell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
         output = self._output  # 止まった原因は、聞く前の出力から読む
-        self._try([powershell, "-NoProfile", "-NonInteractive", "-Command", ASK_PROXY],
+        self._try(net_route.ask_command(_PIP_HOST),
                   lambda text: None if str(text).startswith("ROUTE") else line(text), DRIVER_LIMIT)  # 会社の中のサーバー名を、記録に残さない
-        answer = next((found[1] for text in self._output if (found := re.fullmatch(r"ROUTE (direct|https?://\S+)", str(text).strip()))), "")
+        way = net_route.read_answer(self._output, _PIP_HOST)
         self._output = output
-        # 使う中継サーバーが無いとき、Windows は、聞いた宛先をそのまま答えることがある
-        way = "" if answer == "direct" or urllib.parse.urlsplit(answer).hostname == "files.pythonhosted.org" else answer.rstrip("/")
-        if not answer or {value.rstrip("/") for value in used.values()} == ({way} if way else set()):
+        if way is None or {value.rstrip("/") for value in used.values()} == ({way} if way else set()):
             return False
         line("Windows の設定に合わせて、" + ("中継サーバーを通して" if way else "中継サーバーを通さずに") + "取得します。")
-        host = urllib.parse.urlsplit(way).hostname if way else None
-        self._hidden = host if host not in ("proxy", "localhost") else None
+        self._hidden = net_route.proxy_name(way)
         self._first_way = {name: value for name, value in self.runner.settings.items() if name.upper() in _PROXIES}
         self.runner.settings = {**self.runner.settings, **dict.fromkeys((*used, "ALL_PROXY", "PIP_PROXY")),
                                 "HTTPS_PROXY": way or None, "HTTP_PROXY": way or None}

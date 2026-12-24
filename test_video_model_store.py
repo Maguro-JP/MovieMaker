@@ -714,6 +714,144 @@ class PartialResumeTest(unittest.TestCase):
         self.assertEqual(m.partial_files(root, m.FILES), ())
 
 
+class OtherWayTest(unittest.TestCase):
+    """つながらないときだけ、つなぎ方を替えてモデルを取る（B-208）。"""
+    fixture = b"0123456789abcdefghij"
+    item = m.ModelFile("split_files/vae/way.safetensors", len(fixture), hashlib.sha256(fixture).hexdigest())
+
+    def setUp(self):
+        import socket
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from urllib.request import Request
+        self.seen = seen = []
+        fixture = self.fixture
+
+        class Proxy(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+
+            def do_GET(self):
+                at = self.headers.get("Range")
+                seen.append((self.path, at))
+                start = int(at[6:-1]) if at else 0
+                self.send_response(206 if at else 200)
+                self.send_header("Content-Length", str(len(fixture) - start))
+                if at:
+                    self.send_header("Content-Range", f"bytes {start}-{len(fixture) - 1}/{len(fixture)}")
+                self.end_headers()
+                self.wfile.write(fixture[start:])
+        server = HTTPServer(("127.0.0.1", 0), Proxy)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.proxy = f"http://127.0.0.1:{server.server_port}"
+        closed = socket.socket()  # 待ち受けていない番号。直接つなぐと、すぐに断られる
+        closed.bind(("127.0.0.1", 0))
+        self.addCleanup(closed.close)
+        dead = f"http://127.0.0.1:{closed.getsockname()[1]}"
+        self.dead = dead
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.cache = folder.name
+        self.used = {}
+        for patcher in (
+                patch.object(m, "FILES", (self.item,)), patch.object(m, "_allowed_https", return_value=True),
+                patch.object(m, "Request", side_effect=lambda url, headers: Request(url.replace("https://huggingface.co", dead), headers=headers)),
+                patch.object(m.net_route, "_kept", {}), patch.object(m.net_route, "WINDOWS", True),
+                patch.object(m.net_route.urllib.request, "getproxies", side_effect=lambda: self.used),
+                patch.object(m.net_route.urllib.request, "proxy_bypass", return_value=False)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def download(self):
+        return m.download_video_files(confirmed_revision=m.REVISION, cache=self.cache)[0]
+
+    def test_the_proxy_that_only_windows_knows_is_used_and_remembered(self):
+        part = m._partial_path(m.snapshot_root(self.cache) / self.item.path)
+        part.parent.mkdir(parents=True)
+        part.write_bytes(self.fixture[:7])
+        with patch.object(m.net_route, "ask", return_value=[f"ROUTE {self.proxy}/"]) as ask:
+            state = self.download()
+            self.assertEqual(state.path.read_bytes(), self.fixture)
+            self.assertEqual([at for _, at in self.seen], ["bytes=7-"])  # 取りかけの続きから
+            state.path.unlink()
+            self.download()
+        self.assertEqual(ask.call_count, 1)  # つながった先を覚えているので、2 つ目からは聞かない
+
+    def test_a_pc_that_connects_is_never_asked(self):
+        self.used = {"http": self.proxy, "https": self.proxy}
+        with patch.object(m.net_route, "ask") as ask, patch.object(m, "build_opener", wraps=m.build_opener) as opened:
+            self.download()
+        ask.assert_not_called()
+        self.assertEqual((opened.call_count, len(opened.call_args.args)), (1, 1))
+
+    def test_a_dead_proxy_left_on_the_pc_is_not_used_when_windows_connects_directly(self):
+        self.used = {"http": self.dead, "https": self.dead}
+        with patch.object(m.net_route, "ask", return_value=["ROUTE direct"]):
+            with self.assertRaisesRegex(m.ModelStoreError, "通信に失敗"):
+                self.download()
+            ways = m.net_route.Ways(certificates=False)
+            self.assertTrue(ways.other("line"))
+        self.assertEqual(ways.way["HTTPS_PROXY"], None)
+        self.assertEqual(ways.handlers()[0].proxies, {})
+
+    def test_the_way_goes_back_when_windows_does_not_help(self):
+        for answer in ([], ["ROUTE direct"], ["ROUTE https://huggingface.co/"], [f"ROUTE {self.dead}/"]):
+            with self.subTest(answer=answer), patch.object(m.net_route, "ask", return_value=answer) as ask:
+                with self.assertRaises(m.ModelStoreError) as failed:
+                    self.download()
+                self.assertNotIn(self.dead[7:], str(failed.exception))
+                self.assertEqual((ask.call_count, m.net_route._kept), (1, {}))
+
+    def test_a_remembered_proxy_that_is_gone_is_forgotten(self):
+        """会社で覚えた中継サーバーは、家では通れない。聞く前に、元のつなぎ方に戻す。"""
+        self.used = {"http": self.proxy, "https": self.proxy}
+        m.net_route._kept = {"HTTPS_PROXY": self.dead, "HTTP_PROXY": self.dead}
+        with patch.object(m.net_route, "ask") as ask:
+            self.download()
+        ask.assert_not_called()
+        self.assertEqual(m.net_route._kept, {})
+
+    def test_only_the_settings_that_stop_the_worker_are_taken_away(self):
+        here = os.path.abspath(__file__)
+        left = {"SSL_CERT_FILE": here, "REQUESTS_CA_BUNDLE": os.path.join(self.cache, "gone.pem"), "SSLKEYLOGFILE": "x", "NO_PROXY": "a"}
+        with patch.dict(os.environ, left):
+            ways = m.net_route.Ways()
+            self.assertEqual(ways.environment(left), {"SSL_CERT_FILE": here, "NO_PROXY": "a"})
+            self.assertTrue(ways.known("tls"))
+            self.assertEqual(ways.environment(left), {"NO_PROXY": "a"})
+            self.assertFalse(ways.other("tls"))  # Windows も信じない証明書は、通さない
+
+    def test_a_key_log_that_cannot_be_written_does_not_stop_the_download(self):
+        import ssl
+        self.used = {"http": self.proxy, "https": self.proxy}
+        with patch.dict(os.environ, {"SSLKEYLOGFILE": os.path.join(self.cache, "gone", "keys.txt")}):
+            self.download()
+            handler, = m.net_route.Ways().handlers()
+        self.assertEqual((handler._context.verify_mode, handler._context.check_hostname), (ssl.CERT_REQUIRED, True))
+
+    def test_the_question_to_windows_can_be_cancelled_and_does_not_wait_forever(self):
+        import sys
+        import time
+        slow = [sys.executable, "-c", "import time; time.sleep(60)"]
+
+        def stop():
+            raise m.ModelDownloadCancelled("中止")
+        with patch.object(m.net_route, "ask_command", return_value=slow):
+            with self.assertRaises(m.ModelDownloadCancelled):
+                m.net_route.ask(stop)
+            with patch.object(m.net_route, "ASK_LIMIT", .5):
+                before = time.monotonic()
+                self.assertEqual(m.net_route.ask(), [])
+                self.assertLess(time.monotonic() - before, 30)
+        with patch.object(m.net_route, "ask_command", return_value=[sys.executable, "-c", "print('ROUTE direct')"]):
+            self.assertEqual(m.net_route.ask(), ["ROUTE direct"])
+        with patch.object(m.net_route, "ask_command", return_value=[os.path.join(self.cache, "nothing")]):
+            self.assertEqual(m.net_route.ask(), [])
+
+
 class ManifestTest(unittest.TestCase):
     def test_resume_refuses_unspecified_wrong_or_non_identity_response(self):
         from unittest.mock import Mock

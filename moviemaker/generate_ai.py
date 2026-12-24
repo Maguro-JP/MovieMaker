@@ -9,6 +9,8 @@ import re
 import sys
 import unicodedata
 
+# モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
+NETWORK_FAILED = "network_failed"
 TURBO = "stabilityai/sd-turbo"
 # ダウンロードする版を固定する。上流の更新で中身や形式が変わり、生成が壊れるのを防ぐ。
 HUB_REVISIONS = {
@@ -914,7 +916,8 @@ def turbo_enlarger(small):
     stage("SD-Turbo", "超解像モデル（約 5 MB）を準備しています")
     try:
         return enlarger("general", min(4, os.cpu_count() or 4))
-    except Exception:
+    except Exception as exc:
+        tell_unreachable(exc)
         # 拡大の仕上がりだけの違いなので、作成は止めない。
         stage("AI作画", SHARPEN_UNAVAILABLE.format(*small))
         return None
@@ -1072,6 +1075,7 @@ def main(config):
         except Exception as exc:
             if not is_network_error(exc):
                 raise
+            tell_unreachable(exc)
             missing = True
         if missing and config.get("optional"):
             # 補間が無くても作れる方式は、止めずに親へ知らせる。親が作り方を切り替える。
@@ -1160,6 +1164,25 @@ def is_network_error(exc):
     return False
 
 
+def tell_unreachable(exc):
+    """モデルの配布元につながらなかった失敗なら、このアプリに知らせる。アプリは、つなぎ方を替えられれば動かし直す。
+
+    手元の物だけを使う設定のときと、つながったあとの失敗では知らせない。原因を伏せた例外（from None）の中も見ない。
+    料金のかかる画像の依頼の失敗がそうで、動かし直すと、依頼を 2 度送ることになる。
+    """
+    texts, names, seen = [], set(), set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        texts.append(str(exc))
+        names.add(type(exc).__name__)
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    if "OfflineModeIsEnabled" in names or not names & (
+            _NETWORK_ERRORS - {"LocalEntryNotFoundError"} | {"URLError", "SSLError", "ProxyError"}):
+        return
+    refused = re.search(r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|\[X509", "\n".join(texts), re.IGNORECASE)
+    stage(NETWORK_FAILED, "tls" if refused else "line")
+
+
 def friendly_error(exc):
     """よくある失敗を、利用者が次に何をすればよいか分かる日本語にする。当てはまらなければ None。"""
     name = type(exc).__name__
@@ -1183,5 +1206,6 @@ if __name__ == "__main__":
         stage("エラー", f"AI 環境に {exc.name} がありません。ヘルプメニューの「はじめに・使い方…」から AI の準備をもう一度行ってください。")
         sys.exit(1)
     except Exception as exc:
+        tell_unreachable(exc)
         stage("エラー", friendly_error(exc) or str(exc)[:700] or type(exc).__name__)
         sys.exit(1)

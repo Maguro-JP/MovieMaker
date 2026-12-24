@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from PySide6.QtCore import QProcess, QSettings
+from PySide6.QtCore import QCoreApplication, QProcess, QSettings
 from moviemaker.desktop import create_application, Editor
 from moviemaker.studio import Studio
 from moviemaker.story_view import StoryView
@@ -1000,6 +1000,58 @@ class GuideTests(unittest.TestCase):
             panel.submit(text,True)
         session.finish(0,None)
         return session.entries[-1]["content"]
+
+    def unreachable_talk(self, answer, stop=False):
+        """直接つなぐと取得できない PC で相談する。(動かした回数, 最後の文, 覚えたつなぎ方) を返す。"""
+        import os
+        import sys
+        import time
+        from moviemaker import debuglog, net_route
+        session = self.panel().session
+        session.entries = []
+        session.post("波","user")
+        worker = ("import json, os, sys; proxy = os.environ.get('HTTPS_PROXY')\n"
+                  "if proxy != 'http://px' + '01.corp.example:8080': raise ConnectionError('Max retries exceeded ' + str(proxy))\n"
+                  "print(json.dumps('ok'))")
+        asked = [sys.executable,"-c","import time; time.sleep(60)" if stop else f"print({answer!r})"]
+        real, started = session.process.start, []
+
+        def start(program, arguments):
+            started.append(arguments)
+            real(program,["-c",worker] if arguments[0]=="-B" else arguments)
+        clean = {name:value for name,value in os.environ.items() if name.upper() not in (*net_route.PROXIES,*net_route.CERTIFICATES)}
+        with patch.dict(os.environ,clean,clear=True), patch.object(net_route,"WINDOWS",True), patch.object(net_route,"_kept",{}), \
+                patch.object(net_route,"ask_command",return_value=asked), patch.object(debuglog,"write") as log, \
+                patch.object(net_route.urllib.request,"getproxies",return_value={}), \
+                patch("moviemaker.chat.ai_python",return_value=sys.executable), patch.object(session.process,"start",start):
+            session.ask("")
+            end = time.monotonic()+60
+            while session.entries[-1]["role"]=="user" and time.monotonic()<end:
+                QCoreApplication.processEvents()
+                time.sleep(.01)
+                if stop and len(started)==2 and session.process.state()==QProcess.Running and not session.stopped:
+                    session.stopped = True
+                    session.process.kill()
+            for name in ("px01","other.example"):
+                self.assertNotIn(name,str(log.call_args_list))
+            return len(started),session.entries[-1]["content"],net_route._kept
+
+    def test_a_talk_connects_through_the_proxy_that_only_windows_knows(self):
+        started,said,kept = self.unreachable_talk("ROUTE http://px01.corp.example:8080/")
+        self.assertEqual(started,3)
+        self.assertTrue(said.endswith("ok"),said)
+        self.assertEqual(kept["HTTPS_PROXY"],"http://px01.corp.example:8080")
+
+    def test_a_talk_that_no_way_helps_tells_the_first_failure(self):
+        for answer,runs in (("ROUTE direct",2),("",2),("ROUTE http://other.example:8080/",3)):
+            with self.subTest(answer=answer):
+                started,said,kept = self.unreachable_talk(answer)
+                self.assertEqual((started,kept),(runs,{}))
+                self.assertIn("ダウンロードできませんでした",said)
+
+    def test_a_talk_can_be_stopped_while_windows_is_asked(self):
+        started,said,kept = self.unreachable_talk("",stop=True)
+        self.assertEqual((started,said,kept),(2,"相談を停止しました。",{}))
 
     def test_talks_about_the_work_go_to_the_model(self):
         from moviemaker.chat_guide import topic

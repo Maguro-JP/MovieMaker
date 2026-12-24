@@ -3,12 +3,12 @@ import json
 from pathlib import Path
 import re
 import unicodedata
-from PySide6.QtCore import QObject, Signal, Qt, QProcess
+from PySide6.QtCore import QObject, QTimer, Signal, Qt, QProcess
 from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
-from . import chat_guide
+from . import chat_guide, net_route
 from .ai_movie import ai_python, external_launch, without_bundle_paths, without_python_settings
 
 
@@ -27,6 +27,10 @@ class Conversation(QObject):
         self.pending = None
         self.asked = ""  # モデルに渡した文
         self.stopped = False
+        self._ways = net_route.Ways()  # この相談で試す、モデルの配布元へのつなぎ方
+        self._unreachable = None  # Windows に、つなぎ方を聞いている間、つながらなかった相談の結果を持っておく
+        self._asking = QTimer(self, singleShot=True, interval=net_route.ASK_LIMIT*1000)
+        self._asking.timeout.connect(lambda: self.process.kill())
         self.process = QProcess(self)
         self.process.finished.connect(self.finish)
         self.process.errorOccurred.connect(self.failed)
@@ -52,10 +56,18 @@ class Conversation(QObject):
             history[-1]["content"] = context+"\n"+history[-1]["content"]
         if studio:
             history = {"messages":history}
+        self._ways = net_route.Ways()
+        self._python, self._question = python, json.dumps(history).encode()
+        self._start()
+        self.changed.emit()
+
+    def _start(self):
+        """相談の子を動かす。つなぎ方を替えたあとも、同じ文を渡して動かし直す。"""
         from PySide6.QtCore import QProcessEnvironment
+        python = self._python
         system = QProcessEnvironment.systemEnvironment()
         env = QProcessEnvironment()
-        for name, value in without_python_settings(python, {key: system.value(key) for key in system.keys()}).items():
+        for name, value in self._ways.environment(without_python_settings(python, {key: system.value(key) for key in system.keys()})).items():
             env.insert(name, value)
         env.insert("PYTHONIOENCODING", "utf-8")  # 相談のエラーをログで読めるようにする。
         env.insert("PYTHONUTF8", "1")
@@ -66,21 +78,61 @@ class Conversation(QObject):
         self.process.setProcessEnvironment(env)
         with external_launch():
             self.process.start(python,["-B",str(Path(__file__).with_name("chat_worker.py"))])
-        self.process.write(json.dumps(history).encode())
+        self.process.write(self._question)
         self.process.closeWriteChannel()
-        self.changed.emit()
+
+    def _connects_again(self, code, status, raw, err):
+        """モデルを取得できなかった相談を、つなぎ方を替えて動かし直すか、Windows に聞き始めたら True を返す。
+
+        聞くのも同じ self.process で行う。画面を待たせず、「相談を停止」もそのまま効く。
+        """
+        if not code or self.stopped or status == QProcess.CrashExit:
+            return False
+        cause = net_route.cause_in(err, code)
+        if not cause:
+            self._ways.keep()  # つながったあとの、別の失敗
+            return False
+        if self._ways.known(cause):
+            self._start()
+            return True
+        if not self._ways.must_ask(cause):
+            self._ways.give_up()
+            return False
+        self._unreachable = code, status, raw, err
+        program, *arguments = net_route.ask_command()
+        self._asking.start()
+        with external_launch():
+            self.process.start(program, arguments)
+        self.process.closeWriteChannel()
+        return True
 
     def failed(self, error):
         if error == QProcess.FailedToStart:
+            if self._unreachable:
+                self.finish(0, None)  # Windows に聞けなかった。初めの失敗を伝える
+                return
             self.pending = None
             from . import debuglog
             debuglog.write("相談の起動失敗", self.process.errorString())
             self.post("相談用の Python を起動できませんでした。ヘルプメニューの「はじめに・使い方…」から AI の準備をもう一度行ってください。原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
 
     def finish(self, code, status):
-        pending,self.pending = self.pending,None
         raw = bytes(self.process.readAllStandardOutput())
         err = bytes(self.process.readAllStandardError()).decode("utf-8", "replace")
+        if self._unreachable:
+            self._asking.stop()
+            (code, status, *kept), self._unreachable = self._unreachable, None
+            if not self.stopped and self._ways.answer(raw.decode("utf-8", "replace").splitlines()):
+                self._start()
+                return
+            self._ways.give_up()
+            raw, err = kept
+        elif self._connects_again(code, status, raw, err):
+            return
+        elif not code:
+            self._ways.keep()
+        err = self._ways.hide(err)
+        pending,self.pending = self.pending,None
         if code or err.strip():
             from . import debuglog
             debuglog.write(f"相談の処理（終了コード {code}）", err[-20000:])

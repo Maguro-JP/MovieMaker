@@ -18,6 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from . import net_route
 from .atomic_output import commit_new_file
 from .model_paths import shared_hub_dir
 
@@ -236,13 +237,33 @@ class _HubRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _open_url(url, headers):
+    """url を開く。つながらないときだけ、つなぎ方を替えて開き直す。どれでもつながらなければ、初めの失敗を出す。"""
+    ways = net_route.Ways(certificates=False)
+    first = None
+    while True:
+        try:
+            # 中継サーバーを通すと Request の中身が書き換わるので、開くたびに作る
+            stream = build_opener(_HubRedirect(), *ways.handlers()).open(Request(url, headers=headers), timeout=30)
+        except HTTPError:
+            ways.keep()  # 断られても、配布元まではつながっている
+            raise
+        except (URLError, TimeoutError, ConnectionError, HTTPException) as exc:
+            first = first or exc
+            if not ways.other(net_route.cause_of(exc)):
+                raise first
+            continue
+        ways.keep()
+        return stream
+
+
 def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISION):
     path = quote(artifact.path, safe="/")
     url = f"https://huggingface.co/{repository}/resolve/{revision}/{path}?download=true"
     headers = {"Accept-Encoding": "identity"}
     if start:
         headers["Range"] = f"bytes={start}-"
-    stream = build_opener(_HubRedirect()).open(Request(url, headers=headers), timeout=30)
+    stream = _open_url(url, headers)
     encoding = stream.headers.get("Content-Encoding", "identity").lower()
     length = stream.headers.get("Content-Length")
     expected = artifact.size - start
