@@ -32,6 +32,9 @@ MOTION_NOTE = "生成区間は無音です。要るモデルがまだ無いと�
 # GPU の無い PC で、代わりに選べる物
 OTHER_MOTION = f"「モデル」を「{MOTION_MODELS[1][0]}」に替えると、この PC でも試せます（時間がかかります）。"
 
+# 作成中に閉じようとした人への案内。短編の画面（story_view.py）と同じ文にする
+CLOSE_NOTE = "作成中です。閉じるには、先に「中止」を押してください。"
+
 
 def clock(ms):
     minutes, rest = divmod(round(ms), 60000)
@@ -158,6 +161,7 @@ class Studio(QDialog):
         self.movie = self.saved = Movie()
         self.undo_stack, self.redo_stack = [], []
         self.job = self.temp = self.clipboard = None
+        self.stage_text, self.close_asked = "", False  # 作成中の進み具合と、その間に閉じようとしたか
         self._from_lane = False  # 「＋ 字幕」を押して、字幕の欄へ移ったところか
         self.exported = None  # 最後に書き出した編集と、その動画の場所
         self.syncing = False
@@ -1191,9 +1195,16 @@ class Studio(QDialog):
         self.play_result.hide()
         self.open_result.hide()
         self.job = job
-        job.stage.connect(self.status.setText)
+        self.stage_text, self.close_asked = "", False
+        job.stage.connect(self.show_stage)
         job.finished.connect(self.finished_export)
         job.start()
+
+    def show_stage(self, text):
+        """進み具合を出す。閉じようとした人には、次の進み具合に替わっても、閉じ方を残す。"""
+        self.stage_text = text
+        note = CLOSE_NOTE if self.close_asked and self.job and not self.job.isInterruptionRequested() else ""
+        self.status.setText("\n".join(filter(None, (text, note))))
 
     def insert_motion(self, job):
         row, bridge = job.options[:2]
@@ -1273,7 +1284,13 @@ class Studio(QDialog):
         super().keyPressEvent(event)
 
     def reject(self):
-        if not self.job and self.may_replace():
+        if self.job:
+            # 閉じると作成が途中で切れる。黙って無視すると固まって見えるので、閉じ方を伝える
+            if not self.close_asked:
+                self.close_asked = True
+                self.show_stage(self.stage_text)
+            return
+        if self.may_replace():
             self.other.stop()
             self.player.stop()
             self.player.setSource(QUrl())
