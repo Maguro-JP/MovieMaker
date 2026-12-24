@@ -395,6 +395,17 @@ class InterpolationTest(Case):
                 self.make(("rife", self.failing(exc, frames)))
                 self.assertTrue(self.said(ai_movie.RIFE_STOPPED))
                 self.assertIn("framerate=fps=24", " ".join(self.commands[-1]))
+        # 補間が止まった原因が同梱の一式の壊れで、ほかに AI 用の Python が無くなっても、絵は仕上げる
+        for engine in ("turbo", "wan"):
+            with self.subTest(engine), patch.object(ai_movie, "ai_python", side_effect=RuntimeError(ai_movie.NO_AI_PYTHON)), \
+                    patch.object(ai_movie, "rife_ready", return_value=True), \
+                    patch.object(ai_movie, "run_drawing", lambda folder, check, stage, config: ai_movie.run_process([], folder, check, stage, config)), \
+                    patch.object(ai_movie, "run_on_cpu", side_effect=RuntimeError(bundled_ai.BROKEN)):
+                ai_movie.forget_rife_failure()
+                if engine == "wan":  # 作画までは Python があり、補間の間に使えなくなる
+                    ai_movie.ai_python.side_effect = [sys.executable, *[RuntimeError(ai_movie.NO_AI_PYTHON)] * 9]
+                self.make(("", None), engine=engine)
+                self.assertFalse(ai_movie.rife_keeps_stopping())
         self.assertIn(ai_movie.RIFE_STOPPED, ai_movie.BLEND_NOTICES)  # 短編は、補間で作った場面と分けて保存する
 
     def test_a_broken_model_does_not_stop_before_drawing(self):

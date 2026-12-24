@@ -697,7 +697,10 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 # 描き終えた絵を捨てない。重ね合わせなら、絵があれば必ず仕上げられる
                 _rife_broke(exc)
                 if not _full(folder):  # 空きが足りないだけなら、空きを作れば補間できる
-                    pc_memory.write(RIFE_RECORD, {"environment": _rife_place()})
+                    try:
+                        pc_memory.write(RIFE_RECORD, {"environment": _rife_place()})
+                    except RuntimeError:
+                        pass  # 同梱の一式の壊れが分かり、使える Python が無くなった。覚える環境は無いが、絵は仕上げられる
                 stage("補間", RIFE_STOPPED if req.engine == "turbo" else RIFE_STOPPED_KEPT)
                 _bring_back(paths, folder, req.size, check, stage)
                 blend = True

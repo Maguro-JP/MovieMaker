@@ -358,6 +358,7 @@ class OneAnswerTest(Case):
         self.assertEqual({name for name, _ in self.fetched}, {"writer"})
         self.assertEqual(writer_model_store.worker_folder(), str(writer_model_store.snapshot_root()))
         self.assertEqual(first_setup.Plan(writer=True).items, [])
+        self.assertFalse(first_setup.Plan(writer=True).gpu_wanted)  # 相談と脚本は CPU で動く
 
     def test_guide_button_installs_everything_and_leads_to_the_chat(self):
         self.pc(gpu=True)

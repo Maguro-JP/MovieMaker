@@ -175,7 +175,8 @@ class Plan:
             ready, self.setup = "", True  # CPU の作成は同梱の一式で動くので、GPU の要る生成モデルのときだけ準備する
         # GPU はあるのに使えないと分かっている理由（video_preflight.gpu_blocked の値）。画面で、その理由とすることを伝える
         self.blocked = "" if ready else video_preflight.known_blocked()
-        self.gpu_wanted = engine is not None  # 偽なら、AI の準備でも、GPU 用の部品を入れない
+        # 偽なら、AI の準備でも、GPU 用の部品を入れない。脚本と相談は、いつも CPU で動く
+        self.gpu_wanted = engine is not None and not (writer and not engine)
         self.kind = ready or ("cpu" if not self.gpu_wanted or self.blocked or video_preflight.nvidia_absent() else "gpu")
         self.engine = ("wan" if self.kind == "gpu" else "turbo") if engine is None else engine
         self.asked = self.engine
