@@ -507,7 +507,7 @@ class SetupTest(Case):
         site, real = self.left(), os.rename
 
         def rename(source, target):
-            if Path(target) == self.data / bundled_ai.GPU_FOLDER / "torchgen":
+            if Path(target).parts[-2:] == (bundled_ai.GPU_FOLDER, "torchgen"):  # Windows では、長いパスの接頭辞が付く
                 raise PermissionError(13, "in use")
             real(source, target)
         before = sorted(path.relative_to(site) for path in site.rglob("*"))
