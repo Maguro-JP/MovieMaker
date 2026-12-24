@@ -75,6 +75,10 @@ class Case(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.local = self.root / "local"
         os.environ["LOCALAPPDATA"] = str(self.local)
+        # Windows では、作りかけのファイルの記録が LOCALAPPDATA に入る。残った物を数える試験に混ざらない所に置く
+        logs = tempfile.TemporaryDirectory()
+        self.addCleanup(logs.cleanup)
+        os.environ["MOVIEMAKER_LOG_DIR"] = logs.name
         ai_movie.forget_rife_failure()
         self.addCleanup(ai_movie.forget_rife_failure)
         self.stages = []

@@ -527,6 +527,7 @@ class ModelDownloadView(QDialog):
         needed = self.layout().totalHeightForWidth(self.width())
         if needed > self.height():
             self.resize(self.width(), needed)
+        self.layout().activate()  # 窓の高さが同じだと、並べ直しは後回しになる。忙しい PC で、文が切れたまま見えないようにする
 
     def reject(self):
         if self.worker is None:

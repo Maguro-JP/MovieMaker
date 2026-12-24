@@ -300,7 +300,7 @@ class PlainPlaybackTest(unittest.TestCase):
                 self.assertTrue(self.wait(lambda: qt.sources[-1].isEmpty(), 5))
                 self.assertIs(player._active, kind.made[-1]) if name == "替える" else None
                 if name == "替える":
-                    self.assertEqual(kind.made[1].sources[-1].toLocalFile(), self.movie)
+                    self.assertEqual(Path(kind.made[1].sources[-1].toLocalFile()), Path(self.movie))
                     kind.made[1].finish()
                     player.setSource(QUrl())
                 self.assertTrue(self.wait(lambda: not movie_player.waiting_for_files(), 5))

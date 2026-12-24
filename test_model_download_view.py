@@ -304,6 +304,14 @@ class TestModelDownload(unittest.TestCase):
             if label.wordWrap():
                 self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text()[:20])
 
+    def test_a_new_text_is_placed_at_once(self):
+        """次の並べ直しを待つと、忙しい PC では、その間、文が 1 行分の高さで切れて見える。"""
+        d = self.dialog
+        QTest.qWait(50)
+        for count in (5, 15, 25, 60):  # 今の窓に収まる長さと、窓を広げる長さ
+            d.say("空きが足りません。" * count)
+            self.assertGreaterEqual(d.message.height(), d.message.heightForWidth(d.message.width()), count)
+
     def test_catalog_does_not_offer_unintegrated_downloads(self):
         catalog = ModelCatalogView(None)
         self.addCleanup(catalog.close)
