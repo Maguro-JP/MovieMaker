@@ -164,10 +164,11 @@ def failure_text(exc):
 def tell_unreachable(exc):
     """モデルの配布元に届かなかった失敗を、AI 生成と同じ形でアプリに知らせる。「エラー」より先に呼ぶ。"""
     try:
-        from generate_ai import tell_unreachable as tell
+        from generate_ai import tell_broken, tell_unreachable as tell
     except ImportError:
-        from moviemaker.generate_ai import tell_unreachable as tell
+        from moviemaker.generate_ai import tell_broken, tell_unreachable as tell
     tell(exc)
+    tell_broken(exc)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import chat_worker
 from . import video_model_store as store
+from .model_repair import usable
 
 REPOSITORY = chat_worker.DEFAULT_WRITER
 REVISION = chat_worker.DEFAULT_REVISION
@@ -56,10 +57,7 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
 
 
 def _whole(folder):
-    try:
-        return all((folder / item.path).stat().st_size == item.size for item in _FILES)
-    except OSError:
-        return False
+    return all(usable(folder / item.path, item.size) for item in _FILES)
 
 
 def fetched_root():

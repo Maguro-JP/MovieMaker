@@ -12,6 +12,9 @@ import unicodedata
 
 # モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
 NETWORK_FAILED = "network_failed"
+# 取得済みのモデルを読めなかったことを、このアプリに知らせる行の名前。画面には出ない
+MODEL_BROKEN = "model_broken"
+BLACK = "生成した映像が黒いため停止しました。指示やシードを変更してください。"
 # 超解像モデルの配布元の名前。ほかのモデルと配布元が違い、無くても作れるので、アプリが分けて覚える
 SHARPEN_SOURCE = "sharpen"
 TURBO = "stabilityai/sd-turbo"
@@ -1258,7 +1261,7 @@ def main(config):
         if review and i < count-1:
             review.add(image, i)
         if image.convert("L").getextrema()[1] < 4:
-            raise ValueError("生成した映像が黒いため停止しました。指示やシードを変更してください。")
+            raise ValueError(BLACK)
         image.save(Path(config["folder"]) / f"{i:04d}.png")
         if config["engine"] == "turbo" or i % 8 == 0:
             stage("preview", i)
@@ -1306,6 +1309,27 @@ def tell_unreachable(exc, source=""):
     stage(NETWORK_FAILED, " ".join(filter(None, ("tls" if refused else "line", source))))
 
 
+def _chain(exc):
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+def tell_broken(exc):
+    """原因の分からない失敗なら、このアプリに知らせる。アプリは、取得済みのモデルのファイルを照合する。
+
+    壊れたファイルの失敗は、読み込む部品とその版ごとに文が違う（ただの Exception や、関係の無い AttributeError もある）。
+    文を並べて見分けると漏れるので、通信、空き、メモリー、部品の不足のように原因の分かる物と、
+    このアプリが日本語で理由を書いた物だけを除く。Windows が出す日本語の文は、理由を書いた物に数えない。
+    重みの中身が空になると、読み込めても、できる絵が黒くなる。
+    """
+    explained = _JAPANESE.search(str(exc)) and not (isinstance(exc, OSError) and exc.errno)
+    if str(exc) == BLACK or not explained and friendly_error(exc) is None:
+        stage(MODEL_BROKEN, "")
+
+
 def friendly_error(exc):
     """よくある失敗を、利用者が次に何をすればよいか分かる日本語にする。当てはまらなければ None。"""
     name = type(exc).__name__
@@ -1313,12 +1337,19 @@ def friendly_error(exc):
     if name == "OutOfMemoryError" or "out of memory" in text:
         return ("GPU のメモリーが不足しました。秒数や画面サイズを小さくするか、"
                 "ほかの GPU を使うアプリを閉じてから試してください。")
+    if name == "MemoryError" or "not enough memory" in text or getattr(exc, "winerror", None) == 1455:
+        return ("メモリーが足りず、AI の処理が止まりました。秒数や画面サイズを小さくするか、"
+                "ほかのアプリを閉じてから試してください。")
     if isinstance(exc, OSError) and getattr(exc, "errno", None) == 28:
         return ("ディスクの空きが足りず、モデルや動画を保存できませんでした。"
                 "不要なファイルを消して空きを作ってから、もう一度試してください。")
     if is_network_error(exc):
         return ("モデルをダウンロードできませんでした。インターネットにつながっているかを確かめてから、"
                 "もう一度試してください。初回はモデルの取得に数 GB の通信が必要です。")
+    if not _JAPANESE.search(str(exc)) and any(isinstance(one, (ImportError, SyntaxError)) for one in _chain(exc)):
+        # 部品の読み込みの失敗は、別の英語の例外に包まれて届くことがある。日本語の文は、このアプリが理由を書いた物
+        return ("AI 環境の部品が足りないか壊れています。ヘルプメニューの「はじめに・使い方…」から"
+                "AI の準備をもう一度行ってください。")
     return None
 
 
@@ -1330,5 +1361,6 @@ if __name__ == "__main__":
         sys.exit(1)
     except Exception as exc:
         tell_unreachable(exc)
+        tell_broken(exc)
         stage("エラー", friendly_error(exc) or str(exc)[:700] or type(exc).__name__)
         sys.exit(1)

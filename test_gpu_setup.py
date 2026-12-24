@@ -2,6 +2,8 @@
 
 コマンドの実行と取得は差し替えるので、Windows 以外でも、大きなファイルを作らずに試せる。
 """
+import base64
+import hashlib
 import os
 import re
 import shutil
@@ -1130,6 +1132,45 @@ class KeepWhatWorksTest(unittest.TestCase):
                 self.assert_parts_kept(env, setup)
                 self.assertEqual(setup.runner.count("--reinstall"), 0)
                 shutil.rmtree(env)
+
+    def test_a_part_the_last_check_does_not_use_is_put_back_alone(self):
+        """最後の確認が読まない部品だけが欠けていると、準備は通るのに作成が止まる。その部品だけを入れ直す。"""
+        def lose(site):
+            (site / "accelerate" / "state.py").unlink()
+
+        def spoil(site):
+            (site / "accelerate" / "state.py").write_bytes(b"\0" * 5)
+        for damage in (lose, spoil):
+            with self.subTest(damage=damage.__name__):
+                env = self.ready_env()
+                site = env / "Lib" / "site-packages"
+                info = site / "accelerate-1.16.0.dist-info"
+                info.mkdir()
+                (site / "accelerate").mkdir()
+                (site / "accelerate" / "state.py").write_bytes(b"whole")
+                digest = base64.urlsafe_b64encode(hashlib.sha256(b"whole").digest()).decode().rstrip("=")
+                (info / "RECORD").write_text(f"accelerate/state.py,sha256={digest},5\naccelerate-1.16.0.dist-info/RECORD,,\n",
+                                             encoding="utf-8")
+                damage(site)
+
+                def rule(command, site=site):
+                    if "accelerate==1.16.0" in command:
+                        (site / "accelerate" / "state.py").write_bytes(b"whole")
+                setup = self.make(rule)
+                self.assertEqual(setup.run(), "ok")
+                self.assertEqual(setup.runner.count("accelerate==1.16.0"), 1)
+                self.assertEqual(setup.missing_part(contents=True), "")
+                self.assertTrue((env / "ready").is_file())
+                self.assert_parts_kept(env, setup)
+                shutil.rmtree(env)
+
+    def test_a_part_that_cannot_be_put_back_keeps_the_environment(self):
+        env = self.ready_env(parts=["torch/lost.py,sha256=x,3"])
+        setup = self.make(lambda command: "--ignore-installed" in command and (1, "ConnectionError: [Errno 11001] getaddrinfo failed"))
+        self.assertEqual(setup.run(), "libs:network")
+        self.assertTrue((env / "Lib" / "site-packages" / "torch" / "version.py").is_file())
+        self.assertTrue((env / "ready").is_file())  # 使えていた環境は、使えるまま残す
+        self.assertIn("https://download.pytorch.org/whl/cu128", next(" ".join(c) for c in setup.runner.calls if "--ignore-installed" in c))
 
     def test_a_repaired_python_keeps_the_environment(self):
         """壊れていたのが専用の Python だけなら、入れ直せば動く。環境（展開後 約 7.4 GB）は消さない。"""

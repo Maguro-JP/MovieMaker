@@ -30,7 +30,7 @@ def _wrapped(cut):
 class _Hub(types.ModuleType):
     """huggingface_hub の代役。配布元の返事を順に返し、問い合わせと取得を数える。"""
 
-    class LocalEntryNotFoundError(Exception):
+    class LocalEntryNotFoundError(FileNotFoundError, ValueError):  # 本物と同じ親を持たせる
         pass
 
     def __init__(self, model, answers, etag_timeout=None):
@@ -84,6 +84,54 @@ class _SourceTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         return hub
+
+
+class BrokenCopyTest(_SourceTest):
+    """共有の置き場の補間モデルが壊れているとき、その物に触れずに、アプリの置き場へ取り直して続ける。"""
+
+    def setUp(self):
+        super().setUp()
+        self.shared, self.own = self.model.with_name("shared.onnx"), self.model.with_name("own.onnx")
+        os.environ["HF_HUB_CACHE"] = str(self.model.parent / "hub")
+        self.hub = self._hub(200)
+        def download(repo, name, revision=None, local_files_only=False, cache_dir=None, force_download=False):
+            path = self.own if cache_dir else self.shared
+            if cache_dir:
+                self.assertTrue(Path(cache_dir).is_relative_to(self.model.parent / "hub"))
+            if local_files_only or not cache_dir and path.exists():
+                if not path.exists():
+                    raise self.hub.LocalEntryNotFoundError("手元にありません")
+            else:
+                self.assertTrue(cache_dir, "共有の置き場は書き換えません")
+                self.hub.downloads += 1
+                path.write_bytes(b"MODEL")
+            return str(path)
+        self.hub.hf_hub_download = download
+
+    def test_a_broken_shared_copy_is_left_and_fetched_once(self):
+        self.shared.write_bytes(b"#####")
+        self.assertEqual(key_motion.model_path(), str(self.own))
+        self.assertEqual(key_motion.model_path(), str(self.own))
+        self.assertEqual((self.hub.downloads, self.shared.read_bytes()), (1, b"#####"))
+        self.own.write_bytes(b"##")  # 取り直した物が壊れても、もう一度取り直す
+        self.assertEqual(key_motion.model_path(), str(self.own))
+        self.assertEqual(self.hub.downloads, 2)
+
+    def test_offline_with_a_broken_copy_still_counts_as_a_network_failure(self):
+        """つながらない PC では、壊れた物を使わず、補間なしの作り方に進める。"""
+        self.shared.write_bytes(b"#####")
+        self.hub.answers = [ConnectionError("拒否")]
+        with self.assertRaises(ValueError) as caught:
+            key_motion.model_path()
+        self.assertTrue(is_network_error(caught.exception))
+
+    def test_the_portrait_model_recovers_in_the_same_way(self):
+        from moviemaker import portrait
+        self.shared.write_bytes(b"#####")
+        os.environ.pop("MOVIEMAKER_THA3", None)
+        with patch.object(portrait, "CHECKSUM", hashlib.sha256(b"MODEL").hexdigest()):
+            self.assertEqual(portrait.model_path(), str(self.own))
+        self.assertEqual(self.shared.read_bytes(), b"#####")
 
 
 class RetryTest(_SourceTest):

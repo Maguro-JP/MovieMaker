@@ -232,9 +232,13 @@ class Transfer(QThread):
     # 取得の途中で、進み具合に添えて伝えること（ファイルの場所、文）
     note = Signal(str, str)
     result = Signal(object, str)
+    # 合わないファイルの名前を変えて残したこと（文）。replacing のときだけ
+    aside = Signal(str)
 
-    def __init__(self, cache, download, parent, profile=None, selecting=False):
+    def __init__(self, cache, download, parent, profile=None, selecting=False, *, replacing=False):
+        """replacing は、公式の物と合わないファイルを、名前を変えて残し、その分を取得し直すか。"""
         super().__init__(parent)
+        self.replacing = replacing
         self.cache = cache
         self.download = download
         self.profile = profile or wan_profile()
@@ -251,10 +255,19 @@ class Transfer(QThread):
                 def report(entry, done, total):
                     self.progress.emit(entry.path, done, total)
                 report.note = lambda entry, text: self.note.emit(entry.path, text)
-                files = self.profile.download(
-                    confirmed_revision=self.profile.revision, cache=self.cache, cancel=self.cancel.is_set,
-                    progress=report,
-                )
+                def fetch():
+                    return self.profile.download(
+                        confirmed_revision=self.profile.revision, cache=self.cache, cancel=self.cancel.is_set,
+                        progress=report,
+                    )
+                try:
+                    files = fetch()
+                except store.ModelInvalidError as exc:
+                    if not self.replacing:
+                        raise
+                    aside = [store.set_aside(path, lambda: store._cancelled(self.cancel.is_set)) for path in exc.paths]
+                    self.aside.emit(store.aside_note(aside))
+                    files = fetch()
             else:
                 files = self.profile.verify(self.cache, cancel=self.cancel.is_set)
         except store.ModelDownloadCancelled:

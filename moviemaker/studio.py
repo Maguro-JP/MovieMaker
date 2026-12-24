@@ -1,5 +1,6 @@
 """素材を切ってつなぎ、字幕と音を入れる動画編集画面。"""
 from dataclasses import replace
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -11,14 +12,14 @@ from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QAbstractItemView, QMessageBox, QPlainTextEdit,
-    QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QSizePolicy,
+    QAbstractSpinBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QSizePolicy,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
 from .getting_started import call_attention
 from .gpu_setup import awake_while
-from .playback import Playback
+from .playback import Playback, SeekBar, takes_space
 from .save_location import (existing_folder, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4)
 
@@ -83,11 +84,26 @@ class Choice(ChosenWheel, QComboBox):
     pass
 
 
-class Whole(ChosenWheel, QSpinBox):
+class Stepped(ChosenWheel):
+    """矢印キー、ホイール、欄の上下のボタンで動かしている間だけ、stepping が真になる数字の欄。
+
+    打って決めた値と区別する。valueChanged だけでは、どちらで変わったか分からない。"""
+    stepping = False
+
+    def stepBy(self, steps):
+        self.interpretText()  # 打ちかけの数字を先に決める。決めずに動かすと、打った値へ戻れなくなる
+        self.stepping = True
+        try:
+            super().stepBy(steps)
+        finally:
+            self.stepping = False
+
+
+class Whole(Stepped, QSpinBox):
     pass
 
 
-class Decimal(ChosenWheel, QDoubleSpinBox):
+class Decimal(Stepped, QDoubleSpinBox):
     pass
 
 
@@ -168,6 +184,9 @@ class Studio(QDialog):
         self.stage_text, self.close_asked = "", False  # 作成中の進み具合と、その間に閉じようとしたか
         self._from_lane = False  # 「＋ 字幕」を押して、字幕の欄へ移ったところか
         self.exported = None  # 最後に書き出した編集と、その動画の場所
+        self.edit_file = ""  # 利用者が名前を付けて保存したか、開いた編集のファイル
+        self.typing = None  # 続けて変えている欄と区間。続きの変更を、「元に戻す」の 1 回分にまとめる
+        self.composed = ""  # 日本語入力で、いま決めた文字。貼り付けと区別する
         self.syncing = False
         self.names = []  # 窓が狭いときに、短い名前に替える物
         self.narrow = False
@@ -259,8 +278,9 @@ class Studio(QDialog):
         self.player.errorOccurred.connect(lambda code, text: self.status.setText(text))
         self.player.playbackStateChanged.connect(lambda state: self.name_play())
         self.player.mediaStatusChanged.connect(self.loaded)
-        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider = SeekBar()
         self.slider.setAccessibleName("素材の再生位置")
+        self.slider.setToolTip("線の上を押すと、その位置へ移ります。← → キーでは 1 コマずつ動きます。")
         self.slider.valueChanged.connect(self.seek)
         seekbar = QHBoxLayout()
         left.addLayout(seekbar)
@@ -270,7 +290,8 @@ class Studio(QDialog):
         controls = QHBoxLayout()
         left.addLayout(controls)
         self.play = button(controls, "この区間を再生", self.toggle)
-        self.play.setToolTip("選んでいる区間の、元の映像だけを再生します。")
+        self.play.setToolTip("選んでいる区間の、元の映像だけを再生します。区間か再生位置を選んでいるときは、"
+                             "スペースキーでも再生と一時停止ができます。")
         self.preview = button(controls, "完成プレビュー", lambda: self.export(True))
         self.preview.setToolTip("全部の区間をつなぎ、字幕・効果・BGM を付けて再生します。")
         controls.addStretch()
@@ -305,6 +326,8 @@ class Studio(QDialog):
             else:
                 signal = widget.valueChanged
             signal.connect(self.edit)
+            if isinstance(widget, ChosenWheel):
+                widget.installEventFilter(self)
         page("区間")
         field("start", "開始", number(0, 86400, " 秒", 3))
         field("end", "終了", number(0, 86400, " 秒", 3))
@@ -331,6 +354,7 @@ class Studio(QDialog):
         self.track.setTextFormat(Qt.TextFormat.PlainText)
         form.addRow(self.track)
         self.level = number(0, 100, " %")
+        self.level.installEventFilter(self)
         form.addRow("BGM 音量", self.level)
         page("効果・つなぎ")
         field("effect", "エフェクト", choices(EFFECTS))
@@ -369,7 +393,8 @@ class Studio(QDialog):
         split.setChildrenCollapsible(False)
         self.size_box.currentTextChanged.connect(self.output_settings)
         self.rate.currentTextChanged.connect(self.output_settings)
-        self.level.valueChanged.connect(self.output_settings)
+        self.level.valueChanged.connect(lambda _value: self.output_settings(
+            typing="level" if self.level.stepping else ""))
         tools = QHBoxLayout()
         main.addLayout(tools)
         self.summary = QLabel(objectName="eyebrow")
@@ -394,7 +419,7 @@ class Studio(QDialog):
         self.timeline.setTabKeyNavigation(False)  # 区間の移動は矢印キー。Tab は、次のボタンへ進むのに使う
         self.timeline.currentCellChanged.connect(self.select)
         self.timeline.cellClicked.connect(self.open_lane)
-        for part in (self.fields["caption"], self.fields["caption"].viewport()):
+        for part in (self.fields["caption"], self.fields["caption"].viewport(), self.timeline):
             part.installEventFilter(self)
         main.addWidget(self.timeline)
         footer = QHBoxLayout()
@@ -564,12 +589,22 @@ class Studio(QDialog):
         i = self.timeline.currentColumn()
         return self.movie.clips[i] if 0 <= i < len(self.movie.clips) else None
 
-    def commit(self, movie, row=None, *, inline=False):
+    def commit(self, movie, row=None, *, inline=False, typing=""):
+        """編集を movie に替え、元に戻せるようにする。typing は、続きとまとめてよい変更をした欄の名前。
+
+        同じ欄の続きは、前の変更とまとめる。1 文字ずつ積むと、長い字幕を打っただけで、前に切った所まで戻れなくなる。
+        まとめるのは、途中へ戻る人のいない変更だけ。1 つの値として決めた物は、typing を空にして 1 回ずつ積む。"""
         if movie == self.movie or self.syncing:
             return
         old = self.timeline.currentColumn()
-        self.undo_stack.append((self.movie, old))
-        self.undo_stack = self.undo_stack[-100:]
+        going = (typing, old) if typing else None
+        if not (going and going == self.typing and self.undo_stack):
+            self.undo_stack.append((self.movie, old))
+            self.undo_stack = self.undo_stack[-100:]
+        elif movie == self.undo_stack[-1][0]:  # 始めの値に戻った。押しても何も変わらない 1 回分を残さない
+            self.undo_stack.pop()
+            going = None
+        self.typing = going
         self.redo_stack.clear()
         self.movie = movie
         if inline:
@@ -579,6 +614,7 @@ class Studio(QDialog):
 
     def history(self, source, destination):
         if source:
+            self.typing = None
             destination.append((self.movie, self.timeline.currentColumn()))
             self.movie, row = source.pop()
             self.refresh(row)
@@ -637,6 +673,7 @@ class Studio(QDialog):
                         for a, b in zip(self.movie.clips, self.movie.clips[1:]) if b.join == "クロスフェード")
         estimate = "最大 " if any(c.join == "動作を合わせる" for c in self.movie.clips[1:]) else ""
         self.summary.setText(f"タイムライン   {len(self.movie.clips)} 本   /   {estimate}{clock(duration * 1000)}")
+        self.slider.setSingleStep(round(1000 / self.movie.fps))  # 矢印キーで 1 コマ
         self.undo.setEnabled(bool(self.undo_stack))
         self.redo.setEnabled(bool(self.redo_stack))
         self.no_music.setEnabled(bool(self.movie.music))
@@ -654,6 +691,7 @@ class Studio(QDialog):
         if self.syncing:
             return
         self.syncing = True
+        self.typing = None
         c = self.current()
         row = self.timeline.currentColumn()
         self.compare_box.blockSignals(True)
@@ -731,6 +769,16 @@ class Studio(QDialog):
 
         字幕の欄が取ると、区間を選んだだけの人の Delete が効かず、別のアプリで写した文が字幕に入る。"""
         kind = event.type()
+        if isinstance(watched, QTableWidget):  # タイムライン
+            if kind == QEvent.Type.KeyPress and self.space(event):  # 表は、選び直すだけのキーとして取ってしまう
+                return True
+            return super().eventFilter(watched, event)
+        if kind == QEvent.Type.FocusOut:
+            self.typing = None
+        if isinstance(watched, ChosenWheel):
+            return super().eventFilter(watched, event)
+        if kind == QEvent.Type.InputMethod:
+            self.composed = event.commitString()
         if kind in (QEvent.Type.FocusOut, QEvent.Type.MouseButtonPress) or \
                 kind == QEvent.Type.InputMethod and (event.preeditString() or event.commitString()):
             self._from_lane = False
@@ -845,19 +893,47 @@ class Studio(QDialog):
             else:
                 value = widget.value()
             changes[key] = round(value * 1000) if key in ("start", "end") else value
-        c = replace(self.current(), **changes)
-        self.splice(1, (c,), inline=True)
+        before = self.current()
+        c = replace(before, **changes)
+        changed = [key for key, value in changes.items() if value != getattr(before, key)]
+        typing = ""
+        if changed == ["caption"]:
+            typing = self.typed(before.caption, c.caption)
+        elif len(changed) == 1 and getattr(self.fields[changed[0]], "stepping", False):
+            typing = changed[0]
+        self.splice(1, (c,), inline=True, typing=typing)
         self.limits(c)
 
-    def output_settings(self, *_):
+    def typed(self, before, after):
+        """字幕の変更のうち、続きとまとめてよい物の名前を返す。まとめない物は空。
+
+        打ち続けた文字と、そのあと 1 文字ずつ消した分は、別の 1 回にする。まとめると、誤って消した字幕に戻れない。
+        貼り付け、選んで消す、選んで打ち替えるは、いつも新しい 1 回にする。"""
+        composed, self.composed = self.composed, ""
+        head = len(os.path.commonprefix((before, after)))
+        tail = len(os.path.commonprefix((before[head:][::-1], after[head:][::-1])))
+        removed, added = len(before) - head - tail, len(after) - head - tail
+        erasing = bool(self.typing) and self.typing[0] == "erase"
+        if (removed, added) == (1, 0):
+            return "erase"
+        if not added or added != 1 and added != len(composed):
+            return ""
+        if removed:
+            self.typing = None
+        elif erasing:  # 打ち間違いを消して打ち直した続き。打ち直すたびに 1 回増やさない
+            self.typing = ("caption", self.typing[1])
+        return "caption"
+
+    def output_settings(self, *_, typing=""):
         if not self.syncing:
             self.commit(replace(self.movie, size=self.size_box.currentText(), level=self.level.value(),
-                                fps=self.rate.currentData()), inline=True)
+                                fps=self.rate.currentData()), inline=True, typing=typing)
 
-    def splice(self, count, new, offset=0, inline=False):
+    def splice(self, count, new, offset=0, inline=False, typing=""):
         i = max(0, self.timeline.currentColumn())
         clips = self.movie.clips
-        self.commit(replace(self.movie, clips=clips[:i] + new + clips[i+count:]), i+offset, inline=inline)
+        self.commit(replace(self.movie, clips=clips[:i] + new + clips[i+count:]), i+offset, inline=inline,
+                    typing=typing)
 
     def trim(self, start):
         point = self.slider.value()
@@ -969,7 +1045,8 @@ class Studio(QDialog):
             self.commit(replace(self.movie, music=path))
 
     def save(self):
-        path, _ = QFileDialog.getSaveFileName(self, "編集の途中を保存", "動画編集.movie.json", "動画編集 (*.json)")
+        start = str(Path(picking_folder(self.settings, "edit")) / "動画編集.movie.json")
+        path, _ = QFileDialog.getSaveFileName(self, "編集の途中を保存", start, "動画編集 (*.json)")
         if not path:
             return False
         path = project_name(self, path, ".movie.json")
@@ -981,10 +1058,46 @@ class Studio(QDialog):
             QMessageBox.warning(self, "保存できません", save_error_message(path, exc))
             return False
         self.saved = self.movie
+        self.edit_file = path
+        remember_picked(self.settings, "edit", path)
         self.update_labels()
         self.status.setText("編集の途中を保存しました。動画にするには「動画（MP4）を書き出す」を押します。"
                             "元の素材は、移動せずに保管してください。")
         return True
+
+    def kept_beside_video(self):
+        """閉じるときに、聞かずに動画の隣へ残せる編集か。
+
+        自分で名前を付けた編集がある人には、今までどおり聞く。別の名前に残すと、開いた編集が古いままになるため。"""
+        return bool(self.exported and self.exported[0] == self.movie != self.saved and not self.edit_file)
+
+    def keep_beside_video(self):
+        """書き出した動画の隣に、続きから編集できるファイルを残す。残せなければ False を返し、保存するかを聞く。"""
+        video = Path(self.exported[1])
+        if not video.is_file():
+            return False
+        path, index = video.with_name(video.stem + ".movie.json"), 1
+        while path.exists():
+            index += 1
+            path = video.with_name(f"{video.stem}_{index:02d}.movie.json")
+        try:
+            self.movie.save(path)
+        except OSError:
+            return False
+        self.saved = self.movie
+        remember_picked(self.settings, "edit", path)
+        editor = self.editor()
+        if editor is not None:
+            editor.statusBar().showMessage(f"書き出した動画と同じフォルダーに、編集の続き「{path.name}」を残しました。"
+                                           "動画編集の「保存した編集を開く」で再開できます。")
+        return True
+
+    def editor(self):
+        """作成履歴を持つ、入口の画面。短編の画面から開いたときは、その上にある。"""
+        owner = self.parent()
+        while owner is not None and not hasattr(owner, "keep_exported"):
+            owner = owner.parent()
+        return owner
 
     def may_replace(self):
         if self.movie == self.saved:
@@ -998,7 +1111,8 @@ class Studio(QDialog):
         return answer == buttons.Discard or (answer == buttons.Save and self.save())
 
     def load(self):
-        path, _ = QFileDialog.getOpenFileName(self, "保存した編集を開く", filter="動画編集 (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "保存した編集を開く", picking_folder(self.settings, "edit"),
+                                              "動画編集 (*.json)")
         if path:
             try:
                 movie, moved = Movie.load_moved(path)
@@ -1007,6 +1121,8 @@ class Studio(QDialog):
                 return
             if self.may_replace():
                 self.movie = self.saved = movie
+                self.edit_file = path
+                remember_picked(self.settings, "edit", path)
                 self.undo_stack.clear()
                 self.redo_stack.clear()
                 # 書き出した動画は、前の編集の物。残すと、いま開いた編集の動画に見える。
@@ -1247,14 +1363,13 @@ class Studio(QDialog):
         else:
             remember_video(self.settings, job.path)
             self.exported = job.movie, job.path
-            owner = self.parent()
-            while owner is not None and not hasattr(owner, "keep_exported"):
-                owner = owner.parent()  # 短編の画面から開いたときは、その上の画面が作成履歴を持つ
-            if owner is not None:
-                owner.keep_exported(job.path)
+            editor = self.editor()
+            if editor is not None:
+                editor.keep_exported(job.path)
             self.play_result.show()
             self.open_result.show()
-            self.status.setText("書き出しました  " + job.path)
+            self.status.setText("書き出しました  " + job.path + (
+                "\n閉じると、続きから編集するためのファイルも、同じフォルダーに残ります。" if self.kept_beside_video() else ""))
         if hasattr(self,"chat_panel"):
             self.chat_panel.session.post(self.status.text())
         if self.temp:
@@ -1286,7 +1401,17 @@ class Studio(QDialog):
             self.tabs.setCurrentIndex(0)
             self.tabs.setFocus()
             return
+        if not (panel and panel.isAncestorOf(self.focusWidget() or self)) and self.space(event):
+            return
         super().keyPressEvent(event)
+
+    def space(self, event):
+        """スペースキーで、選んでいる区間を再生・一時停止する。文字の欄とボタンでは、その部品に任せて False を返す。"""
+        if event.key() != Qt.Key.Key_Space or event.modifiers() or takes_space(self.focusWidget()):
+            return False
+        if not event.isAutoRepeat():
+            self.play.click()
+        return True
 
     def reject(self):
         if self.job:
@@ -1295,7 +1420,10 @@ class Studio(QDialog):
                 self.close_asked = True
                 self.show_stage(self.stage_text)
             return
-        if self.may_replace():
+        field = self.focusWidget()
+        if isinstance(field, QAbstractSpinBox):
+            field.interpretText()  # 打ちかけの数字を先に決める。決めずに閉じると、知らせずに失う
+        if self.kept_beside_video() and self.keep_beside_video() or self.may_replace():
             self.other.stop()
             self.player.stop()
             self.player.setSource(QUrl())

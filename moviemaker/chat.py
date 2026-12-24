@@ -9,14 +9,16 @@ from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QP
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
 from . import chat_guide, net_route
-from .ai_movie import ai_python, external_launch, without_bundle_paths, without_python_settings
+from .ai_movie import NO_BASE, NO_SPACE, NO_START, ai_python, external_launch, without_bundle_paths, without_python_settings
 
 
 class Conversation(QObject):
     changed = Signal()
+    _looked = Signal(str)  # 相談のモデルの照合が済んだ（画面に出す文）
 
     def __init__(self, settings):
         super().__init__()
+        self._looked.connect(self.post)
         self.settings = settings
         try:
             entries = json.loads(settings.value("chat/messages","[]"))
@@ -106,6 +108,28 @@ class Conversation(QObject):
         self.process.closeWriteChannel()
         return True
 
+    def _look_for_damage(self, usual):
+        """相談のモデルを読めなかったとき、取得済みのファイルを照合する。1.5 GB を読むので、画面を止めずに裏で行う。
+
+        壊れていれば、次の相談で取得し直せるようにして伝える。壊れていなければ、いつもの文 usual を出す。"""
+        import os
+        import threading
+        from . import debuglog, model_repair, writer_model_store
+        env = {"MOVIEMAKER_WRITER": os.environ.get("MOVIEMAKER_WRITER") or writer_model_store.worker_folder()}
+
+        def look():
+            try:
+                text = model_repair.repair({"task": "scenario"}, env)
+            except Exception as error:
+                debuglog.write("相談のモデルを照合できませんでした", f"{type(error).__name__}: {error}")
+                text = ""
+            try:
+                self._looked.emit("相談（編集なし）  "+(text or usual))
+            except RuntimeError:
+                pass  # 照合の間に、画面が閉じられた
+        self.post("相談が途中で止まりました。取得済みのモデルのファイルが壊れていないかを確かめています。")
+        threading.Thread(target=look, daemon=True).start()
+
     def failed(self, error):
         if error == QProcess.FailedToStart:
             if self._unreachable:
@@ -153,10 +177,14 @@ class Conversation(QObject):
                 return
         except ValueError:
             answer = chat_failure_message(err)
+            if code and not self.stopped and answer == UNKNOWN_FAILURE:
+                self._look_for_damage(answer)  # 壊れたモデルの失敗の文は、部品ごとに違う。原因の分からない物は、全部照合する
+                return
         self.post("相談を停止しました。" if self.stopped else "相談（編集なし）  "+answer)
 
 
 _LOG_HINT = "原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。"
+UNKNOWN_FAILURE = "相談を実行できませんでした。" + _LOG_HINT
 _NETWORK_MARKS = ("ConnectionError", "ConnectTimeout", "ReadTimeout", "LocalEntryNotFoundError",
                   "OfflineModeIsEnabled", "NameResolutionError", "MaxRetryError")
 
@@ -166,12 +194,16 @@ def chat_failure_message(stderr):
     if "ModuleNotFoundError" in stderr:
         return ("相談に使う部品が AI 環境に入っていません。ヘルプメニューの「はじめに・使い方…」から"
                 "AI の準備をもう一度行ってください。" + _LOG_HINT)
+    if any(mark in stderr for mark in NO_BASE):
+        return NO_START + _LOG_HINT
+    if NO_SPACE in stderr:
+        return "ディスクの空きが足りず、相談が止まりました。不要なファイルを消して空きを作ってから、もう一度送ってください。" + _LOG_HINT
     if any(mark in stderr for mark in _NETWORK_MARKS):
         return ("相談用のモデルをダウンロードできませんでした。インターネットにつながっているかを確かめてから、"
                 "もう一度送ってください。" + _LOG_HINT)
     if "out of memory" in stderr.lower() or "MemoryError" in stderr:
         return "メモリーが足りず、相談を実行できませんでした。ほかのアプリを閉じてから、もう一度送ってください。" + _LOG_HINT
-    return "相談を実行できませんでした。" + _LOG_HINT
+    return UNKNOWN_FAILURE
 
 
 def window(owner, panel):

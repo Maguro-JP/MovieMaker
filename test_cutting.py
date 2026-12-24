@@ -16,7 +16,8 @@ try:
     from PySide6.QtGui import QInputMethodEvent, QFontMetrics, QPixmap, QShortcut
     from PySide6.QtMultimedia import QMediaPlayer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget
+    from PySide6.QtWidgets import (QFileDialog, QLabel, QMessageBox, QPushButton, QSplitter, QStyle, QStyleOptionSpinBox,
+                                   QVBoxLayout, QWidget)
     from moviemaker.cutting import Clip, Movie, both_sides, probe, render
     from moviemaker.desktop import Editor, create_application
     from moviemaker.playback import Playback
@@ -1134,11 +1135,351 @@ class FirstTimeEditingTest(unittest.TestCase):
             self.d.reject()
             self.assertNotIn("書き出し済み", question.call_args.args[2])
             self.exported()
-            self.d.reject()
+            # 編集の続きを動画の隣に残せないときは、黙って捨てずに聞く
+            with patch.object(Movie, "save", side_effect=PermissionError()):
+                self.d.reject()
             self.assertIn("書き出し済み", question.call_args.args[2])
+            self.assertTrue(self.d.isVisible())
             self.d.fields["caption"].setPlainText("書き出しの後に足した字幕")
             self.d.reject()
             self.assertNotIn("書き出し済み", question.call_args.args[2])
+
+    def test_a_number_left_in_the_field_is_asked_about_when_closing(self):
+        """書き出したあとに打っただけの数字を、黙って捨てて閉じない。"""
+        for press in (self.d.close, lambda: QTest.keyClick(self.d, Qt.Key.Key_Escape)):
+            self.clips("元動画")
+            self.exported()
+            field = self.d.fields["volume"]
+            field.setFocus()
+            field.lineEdit().selectAll()
+            QTest.keyClicks(field.lineEdit(), "50")
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as question:
+                press()
+            question.assert_called_once()
+            self.assertTrue(self.d.isVisible())
+            self.assertEqual(self.d.movie.clips[0].volume, 50)
+
+    def test_closing_after_the_export_keeps_the_edit_beside_the_video(self):
+        """書き出した人に、もう 1 つの質問をせずに閉じ、続きから編集できる物を残す。"""
+        self.clips("元動画", "元動画")
+        self.d.fields["caption"].setPlainText("夕暮れの海")
+        taken = self.root / "完成.movie.json"
+        taken.write_text("別の編集", encoding="utf8")
+        self.exported()
+        self.assertIn("続きから編集", self.d.status.text())
+        with patch.object(QMessageBox, "question") as question:
+            self.d.close()
+        question.assert_not_called()
+        self.assertFalse(self.d.isVisible())
+        self.assertEqual(taken.read_text(encoding="utf8"), "別の編集")
+        kept = self.root / "完成_02.movie.json"
+        self.assertEqual([clip.caption for clip in Movie.load(kept).clips], ["夕暮れの海", ""])
+        # 「保存した編集を開く」は、その動画と編集のある所から始まる
+        again = Studio(self.d.settings, None)
+        self.addCleanup(again.deleteLater)
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(kept), "")) as chosen:
+            again.load()
+        self.assertEqual(Path(chosen.call_args.args[2]), self.root)
+        self.assertEqual(again.movie, Movie.load(kept))
+
+    def test_an_edit_that_was_not_exported_or_has_its_own_file_is_still_asked_about(self):
+        buttons = QMessageBox.StandardButton
+        self.clips("元動画")
+        path = Path(self.exported())
+        path.unlink()  # 動画を片付けたあとの場所には、何も作らない
+        with patch.object(QMessageBox, "question", return_value=buttons.Cancel) as question:
+            self.d.reject()
+            self.assertEqual((question.call_count, self.d.isVisible()), (1, True))
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.root / "旅行"), "")) as named:
+                self.d.save()
+            self.assertEqual(Path(named.call_args.args[2]).parent, self.root)
+            # 自分で付けた名前の編集がある人には、直した分をどうするかを聞く。別の名前に残すと、開いた編集が古いままになる
+            self.d.fields["caption"].setPlainText("直した分")
+            self.exported()
+            self.assertNotIn("続きから編集", self.d.status.text())
+            self.d.reject()
+            self.assertEqual((question.call_count, self.d.isVisible()), (2, True))
+        self.assertEqual([f.name for f in self.root.glob("*.movie.json")], ["旅行.movie.json"])
+
+    def test_typing_is_undone_at_once_and_does_not_push_the_cuts_out(self):
+        """字幕を 1 文字ずつ戻させない。長い字幕を打っても、前に切った所まで戻れる。"""
+        self.clips("元動画", "元動画")
+        self.d.slider.setValue(1000)
+        self.d.trim_in.click()
+        box = self.d.fields["caption"]
+        self.d.tabs.setCurrentIndex(1)
+        self.d.activateWindow()
+        box.setFocus()
+        QTest.keyClicks(box, "a" * 150)
+        self.d.undo.click()
+        self.assertEqual((self.d.current().caption, self.d.current().start), ("", 1000))
+        self.d.redo.click()
+        self.assertEqual(self.d.current().caption, "a" * 150)
+        self.d.undo.click()
+        self.d.undo.click()
+        self.assertEqual(self.d.current().start, 0)
+        # 1 文字ずつ消しても、消す前の字幕に戻せる。打った分と消した分で 2 回
+        steps = len(self.d.undo_stack)
+        box.setFocus()
+        QTest.keyClicks(box, "ab")
+        QTest.keyClick(box, Qt.Key.Key_Backspace)
+        QTest.keyClick(box, Qt.Key.Key_Backspace)
+        self.assertEqual(len(self.d.undo_stack), steps + 2)
+        self.d.undo.click()
+        self.assertEqual(self.d.current().caption, "ab")
+
+    def caption_box(self):
+        """切ったあとに、字幕の欄へ入ったところ。"""
+        self.clips("元動画", "元動画")
+        self.d.slider.setValue(1000)
+        self.d.trim_in.click()
+        self.d.tabs.setCurrentIndex(1)
+        self.d.activateWindow()
+        box = self.d.fields["caption"]
+        box.setFocus()
+        return box
+
+    def test_a_caption_cleared_by_mistake_comes_back(self):
+        box = self.caption_box()
+        QTest.keyClicks(box, "hello world caption")
+        box.selectAll()
+        QTest.keyClick(box, Qt.Key.Key_Delete)
+        self.assertEqual(self.d.current().caption, "")
+        QTest.mouseClick(self.d.undo, Qt.MouseButton.LeftButton)
+        self.assertEqual((self.d.current().caption, self.d.current().start), ("hello world caption", 1000))
+        self.d.redo.click()
+        self.assertEqual(self.d.current().caption, "")
+        self.d.undo.click()
+        self.d.undo.click()
+        self.assertEqual((self.d.current().caption, self.d.current().start), ("", 1000))
+
+    def test_replaced_and_pasted_text_is_its_own_undo(self):
+        box = self.caption_box()
+        QTest.keyClicks(box, "first text")
+        box.selectAll()
+        QTest.keyClicks(box, "XYZ")  # 打ち替えた 1 文字目と、続きの文字は 1 回
+        box.insertPlainText("貼った文")  # 貼り付け。クリップボードは、動かす PC の中身を変えないよう使わない
+        QTest.keyClicks(box, "ab")
+        seen = [self.d.current().caption]
+        for _ in range(4):
+            self.d.undo.click()
+            seen.append(self.d.current().caption)
+        self.assertEqual(seen, ["XYZ貼った文ab", "XYZ貼った文", "XYZ", "first text", ""])
+        self.assertEqual(self.d.current().start, 1000)
+
+    def test_words_from_the_input_method_are_undone_together(self):
+        """日本語入力は、変換を決めるたびに何文字も入る。貼り付けと同じに数えると、長い字幕で切った所まで戻れない。"""
+        box = self.caption_box()
+        steps = len(self.d.undo_stack)
+        for word in ("夕暮れの", "海を", "歩く"):
+            for preedit, commit in (("かな", ""), ("", word)):
+                event = QInputMethodEvent(preedit, [])
+                event.setCommitString(commit)
+                self.app.sendEvent(box, event)
+        self.assertEqual((self.d.current().caption, len(self.d.undo_stack)), ("夕暮れの海を歩く", steps + 1))
+
+    def test_a_typed_number_is_its_own_undo(self):
+        """打って決めた値へは、欄を離れても、Enter で決めても、1 つずつ戻れる。"""
+        self.clips("元動画", "元動画")
+        self.d.activateWindow()
+        level = self.d.level
+
+        def typed(field, text, leave):
+            field.setFocus()
+            field.selectAll()
+            QTest.keyClicks(field, text)
+            if leave:
+                self.d.slider.setFocus()
+            else:
+                QTest.keyClick(field, Qt.Key.Key_Return)
+        for field, page, first, second, read in (
+                (self.d.fields["volume"], 0, 50, 150, lambda: self.d.current().volume),
+                (self.d.fields["start"], 0, 1, 2, lambda: self.d.current().start / 1000),
+                (level, 2, 50, 70, lambda: self.d.movie.level)):
+            self.d.tabs.setCurrentIndex(page)
+            before, step = read(), field.singleStep()
+            for leave in (True, False):
+                with self.subTest(field=field.accessibleName(), leave=leave):
+                    steps = len(self.d.undo_stack)
+                    typed(field, str(first), leave)
+                    field.setFocus()
+                    QTest.keyClick(field, Qt.Key.Key_Up)
+                    QTest.keyClick(field, Qt.Key.Key_Up)
+                    typed(field, str(second), leave)
+                    self.assertEqual(len(self.d.undo_stack), steps + 3)
+                    seen = [read()]
+                    for _ in range(3):
+                        self.d.undo.click()
+                        seen.append(read())
+                    self.assertEqual([round(value, 3) for value in seen],
+                                     [second, round(first + 2 * step, 3), first, before])
+
+    def test_a_number_typed_just_before_the_arrows_is_its_own_undo(self):
+        """Enter を押さず、欄も離れずに矢印キーや上下のボタンへ移っても、打った値へ戻れる。"""
+        self.clips("元動画", "元動画")
+        self.d.activateWindow()
+
+        def key(field):
+            QTest.keyClick(field, Qt.Key.Key_Up)
+
+        def button(field):
+            option = QStyleOptionSpinBox()
+            field.initStyleOption(option)
+            place = field.style().subControlRect(QStyle.ComplexControl.CC_SpinBox, option,
+                                                 QStyle.SubControl.SC_SpinBoxUp, field)
+            QTest.mouseClick(field, Qt.MouseButton.LeftButton, pos=place.center())
+        for field, page, number, read in (
+                (self.d.fields["volume"], 0, 50, lambda: self.d.current().volume),
+                (self.d.fields["start"], 0, 2, lambda: self.d.current().start / 1000),
+                (self.d.level, 2, 60, lambda: self.d.movie.level)):
+            self.d.tabs.setCurrentIndex(page)
+            before, step = read(), field.singleStep()
+            for up in (key, button):
+                for first in (0, 3):  # 打つ前にも矢印キーを使ったとき
+                    with self.subTest(field=field.accessibleName(), up=up.__name__, first=first):
+                        self.app.processEvents()
+                        steps = len(self.d.undo_stack)
+                        field.setFocus()
+                        for _ in range(first):
+                            up(field)
+                        field.selectAll()
+                        QTest.keyClicks(field, str(number))
+                        for _ in range(3):
+                            up(field)
+                        wanted = [number + 3 * step, number] + [before + first * step] * bool(first) + [before]
+                        wanted = [round(value, 3) for value in wanted]
+                        self.assertEqual(len(self.d.undo_stack), steps + len(wanted) - 1)
+                        seen = [read()]
+                        for _ in wanted[1:]:
+                            self.d.undo.click()
+                            seen.append(read())
+                        self.assertEqual([round(value, 3) for value in seen], wanted)
+                        for value in reversed(wanted[:-1]):
+                            self.d.redo.click()
+                            self.assertEqual(round(read(), 3), value)
+                        for _ in wanted[1:]:
+                            self.d.undo.click()
+
+    def test_space_plays_and_stops_except_where_it_already_has_a_job(self):
+        self.clips("元動画")
+        self.d.activateWindow()
+        self.d.play.setEnabled(True)  # 静止画では押せない。動画の読み込みに頼らず、キーの行き先だけを見る
+        player, space = self.d.player, Qt.Key.Key_Space
+        with patch.object(player, "play") as play, patch.object(player, "pause") as pause:
+            for place in (self.d.timeline, self.d.slider, self.d.tabs.tabBar()):
+                with self.subTest(place=type(place).__name__):
+                    play.reset_mock()
+                    pause.reset_mock()
+                    place.setFocus()
+                    QTest.keyClick(place, space)
+                    self.assertEqual((play.call_count, pause.call_count), (1, 0))
+                    with patch.object(player, "isPlaying", return_value=True):
+                        QTest.keyClick(place, space)
+                    self.assertEqual((play.call_count, pause.call_count), (1, 1))
+            play.reset_mock()
+            self.d.tabs.setCurrentIndex(1)
+            box = self.d.fields["caption"]
+            box.setFocus()
+            QTest.keyClicks(box, "a b")
+            self.assertEqual(self.d.current().caption, "a b")
+            self.d.tabs.setCurrentIndex(3)
+            fade = self.d.fields["fade"]
+            fade.setFocus()
+            QTest.keyClick(fade, space)
+            self.assertTrue(self.d.current().fade)
+            for field, page in ((self.d.fields["volume"], 0), (self.d.level, 2), (self.d.fields["effect"], 3)):
+                self.d.tabs.setCurrentIndex(page)
+                field.setFocus()
+                QTest.keyClick(field, space)
+                if page == 3:
+                    field.hidePopup()
+            count = len(self.d.movie.clips)
+            self.d.duplicate.setFocus()
+            QTest.keyClick(self.d.duplicate, space)
+            self.assertEqual(len(self.d.movie.clips), count + 1)
+            play.assert_not_called()
+            self.d.play.setEnabled(True)
+            self.d.play.setFocus()
+            QTest.keyClick(self.d.play, space)
+            play.assert_called_once()  # ボタンを押した分だけ。二重に動かして、すぐ止めない
+
+    def test_space_plays_the_video_window_from_the_start(self):
+        view = Playback("none.mp4", self.d)
+        self.addCleanup(view.deleteLater)
+        view.player.blockSignals(True)  # 動画のファイルは作らない。読めない知らせで、ボタンを止めさせない
+        view.show()
+        view.activateWindow()
+        view.play_button.setEnabled(True)
+        with patch.object(view.player, "isSeekable", return_value=True), \
+                patch.object(view.player, "duration", return_value=3000), patch.object(view.player, "play") as play:
+            view._duration(3000)
+            self.assertIs(view.focusWidget(), view.seek)
+            QTest.keyClick(view.seek, Qt.Key.Key_Space)
+            play.assert_called_once()
+            view.play_button.setFocus()
+            view._duration(3000)  # あとから届いた知らせで、選んだボタンから動かさない
+            QTest.keyClick(view.focusWidget(), Qt.Key.Key_Space)
+            self.assertEqual(play.call_count, 2)
+            self.assertIs(view.focusWidget(), view.play_button)
+            view.dismiss.setFocus()
+            QTest.keyClick(view.dismiss, Qt.Key.Key_Space)
+        self.assertFalse(view.isVisible())
+        self.assertEqual(play.call_count, 2)
+
+    def test_each_visit_to_a_field_is_its_own_undo(self):
+        self.clips("元動画", "元動画")
+        steps = len(self.d.undo_stack)
+        speed, volume, level = self.d.fields["speed"], self.d.fields["volume"], self.d.level
+        self.d.activateWindow()
+
+        def turn(field, page, times=3):
+            self.d.tabs.setCurrentIndex(page)
+            field.setFocus()
+            for _ in range(times):
+                QTest.keyClick(field, Qt.Key.Key_Down)
+        turn(speed, 0)
+        turn(volume, 0)
+        turn(speed, 0)  # 一度離れてから直した分は、前の分と別に戻せる
+        turn(level, 2)
+        self.assertEqual(len(self.d.undo_stack), steps + 4)
+        self.d.timeline.setCurrentCell(0, 1)
+        turn(level, 2, 1)
+        self.d.fields["fade"].click()
+        self.d.fields["fade"].click()  # 1 回ごとに決まる欄は、まとめない
+        self.assertEqual(len(self.d.undo_stack), steps + 7)
+        for _ in range(7):
+            self.d.undo.click()
+        self.assertEqual((self.d.movie.clips[0].speed, self.d.movie.clips[0].volume, self.d.movie.level), (1, 100, 25))
+
+    def test_pressing_the_bar_goes_there_and_the_keys_move_a_useful_step(self):
+        """横の線を押した人を、押した所へ移す。10 ミリ秒しか動かないと、つまみを引きずる方法に気付くまで切れない。"""
+        self.clips("元動画", fps=25.0)
+        view = Playback("none.mp4", self.d)
+        self.addCleanup(view.deleteLater)
+        view.player.blockSignals(True)  # 無い動画なので、読めない知らせが途中で届くと、つまみが止まる
+        view._duration(3000)
+        view.seek.setEnabled(True)
+        view.show()
+        self.app.processEvents()
+        for bar in (self.d.slider, view.seek):
+            for part in (.5, .25, .75):
+                QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=QPoint(round(bar.width() * part), bar.height() // 2))
+                self.assertAlmostEqual(bar.sliderPosition(), 3000 * part, delta=60)
+            place = [QPoint(round(bar.width() * part), bar.height() // 2) for part in (.2, .5)]
+            QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=place[0])  # 押したまま引くと、続けて動く
+            QTest.mouseMove(bar, place[1])
+            QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, pos=place[1])
+            self.assertAlmostEqual(bar.sliderPosition(), 1500, delta=60)
+        slider = self.d.slider
+        slider.setValue(1000)
+        QTest.keyClick(slider, Qt.Key.Key_Right)
+        self.assertEqual(slider.value(), 1040)  # 25 fps の 1 コマ
+        QTest.keyClick(slider, Qt.Key.Key_PageUp)
+        self.assertEqual(slider.value(), 2040)
+        with patch.object(view.player, "setPosition") as moved:
+            QTest.mouseClick(view.seek, Qt.MouseButton.LeftButton, pos=place[0])
+        self.assertAlmostEqual(moved.call_args.args[0], 600, delta=60)
+        view.reject()
 
     def test_the_wheel_scrolls_instead_of_changing_a_value_not_chosen(self):
         self.clips("元動画")

@@ -72,6 +72,27 @@ def reach_source(seconds=PROBE_SECONDS):
         raise ConnectionError("補間モデルの配布元に届きません。") from (result if isinstance(result, OSError) else None)
 
 
+def intact(path, checksum):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest() == checksum
+
+
+def fetch_own(repo, name, revision, checksum, reach=lambda: None):
+    """共有の置き場の物が壊れているときに、その物には触れず、アプリの置き場の物を使う。無いか壊れていれば取得する。
+
+    reach は、取得の前に、配布元に届くかを確かめる関数。"""
+    from huggingface_hub import hf_hub_download
+    home = os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface"
+    folder = str(Path(os.environ.get("HF_HUB_CACHE") or Path(home) / "hub") / "moviemaker-video" / "hub")
+    try:
+        path = hf_hub_download(repo, name, revision=revision, cache_dir=folder, local_files_only=True)
+        if intact(path, checksum):
+            return path
+    except (OSError, ValueError):
+        pass  # まだ取得していないか、読めない。下で取得する
+    reach()
+    return hf_hub_download(repo, name, revision=revision, cache_dir=folder, force_download=True)
+
+
 def model_path(patient=False):
     """補間モデルの場所。patient は、取得できないと作成が止まる呼び方で、取得の部品と同じ長さまで返事を待つ。"""
     path = os.getenv("MOVIEMAKER_RIFE")
@@ -83,7 +104,13 @@ def model_path(patient=False):
         except Exception:
             reach_source(download_seconds() if patient else PROBE_SECONDS)
             path = hf_hub_download(REPO, FILE, revision=REVISION)
-    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != CHECKSUM:
+        if not intact(path, CHECKSUM):
+            try:
+                path = fetch_own(REPO, FILE, REVISION, CHECKSUM,
+                                 lambda: reach_source(download_seconds() if patient else PROBE_SECONDS))
+            except Exception as exc:  # 原因をつなぐので、つながらない PC では、補間なしの作り方に進める
+                raise ValueError("取得済みの RIFE 4.22 Lite のモデルが公式の物と一致しません。取得し直すこともできませんでした。") from exc
+    if not intact(path, CHECKSUM):
         raise ValueError("RIFE 4.22 Lite のモデルが一致しません。")
     return str(path)
 

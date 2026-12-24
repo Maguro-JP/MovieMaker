@@ -25,6 +25,15 @@ class ChatFailureMessageTest(unittest.TestCase):
     def test_memory_error(self):
         self.assertIn("メモリー", chat_failure_message("RuntimeError: CUDA out of memory"))
 
+    def test_a_python_that_cannot_start_points_to_the_setup(self):
+        message = chat_failure_message("No Python at 'C:\\x\\python.exe'")
+        self.assertIn("AI の準備をもう一度", message)
+
+    def test_a_full_disk_says_to_make_room(self):
+        message = chat_failure_message("OSError: [Errno 28] No space left on device")
+        self.assertIn("空きを作って", message)
+        self.assertIn("もう一度送って", message)
+
     def test_unknown_error_points_to_log_not_old_script(self):
         message = chat_failure_message("Traceback: something else")
         self.assertIn("moviemaker.log", message)
