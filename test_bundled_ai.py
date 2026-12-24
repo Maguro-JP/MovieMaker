@@ -434,24 +434,27 @@ class SetupTest(Case):
         """前の版の環境は部品が足りずに動かず、同梱の一式に足した形は動く準備。"""
         return self.setup_with(fail=(f"{self.former} -c",), says="ModuleNotFoundError: No module named 'diffusers'", **settings)
 
-    def test_a_former_environment_without_the_mark_is_used_when_it_runs(self):
-        """GPU の側に断られて CPU 用に移った PC で、ドライバーを新しくしてやり直したとき。"""
+    def test_a_former_environment_without_the_mark_gives_only_its_torch(self):
+        """GPU の側に断られて CPU 用に移った PC で、ドライバーを新しくしてやり直したとき。
+
+        部品が途中までの環境も同じ形で残り、動かしてみても、足りない部品（accelerate など）に気付けないことがある。
+        """
         site = self.left()
         (self.data / "gpu-1.4" / "ready").write_text("OK\n", encoding="ascii")
         self.assertEqual(self.setup_with(fail=(gpu_setup.CHECK,), says="AssertionError").run(), "ok")
         self.assertEqual(ai_movie.managed_python(), (self.python, "cpu"))
         setup = self.setup_with()
         self.assertEqual(setup.run(), "ok")
-        self.assertEqual(self.runner.calls, [["nvidia-smi", "-L"], [self.former, "-c", gpu_setup.CHECK]])
+        self.assertEqual(self.runner.calls, [["nvidia-smi", "-L"], [self.python, "-c", gpu_setup.CHECK]])
         self.assertEqual(setup.rows, gpu_setup.CHECK_ROWS)
-        self.assertEqual(ai_movie.managed_python(), (self.former, "gpu"))
-        self.assertTrue((site / "torch" / "__init__.py").is_file())
+        self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
+        self.assertFalse((site / "torch").exists())
 
     def test_the_torch_left_in_a_former_environment_is_moved_without_a_download(self):
         site = self.left()
         setup, place = self.half_built(), self.data / bundled_ai.GPU_FOLDER
         self.assertEqual(setup.run(), "ok")
-        self.assertEqual(self.runner.calls, [["nvidia-smi", "-L"], [self.former, "-c", gpu_setup.CHECK], [self.python, "-c", gpu_setup.CHECK]])
+        self.assertEqual(self.runner.calls, [["nvidia-smi", "-L"], [self.python, "-c", gpu_setup.CHECK]])
         self.assertEqual(setup.rows, gpu_setup.CHECK_ROWS)
         self.assertEqual(ai_movie.managed_python(), (self.python, "gpu"))
         self.assertEqual(sorted(path.name for path in site.iterdir()), ["numpy"])  # PyTorch の物だけを移す

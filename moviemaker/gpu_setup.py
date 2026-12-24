@@ -1037,7 +1037,7 @@ class GpuSetup:
         self._not_running, self._no_gpu, self._unanswered = set(), set(), set()
         self._fresh = False
         self._base, self._on_progress = self.bundle, on_progress
-        self._beside, self._moved = bool(self.bundle) and not self._former_usable(), []
+        self._beside, self._moved = bool(self.bundle) and not _former_in_use(self.root, self._python_of(self.root / ENV_NAME)), []
         self.rows = ALL_ROWS if not self.bundle else CHECK_ROWS if placed(self.root) else BESIDE_ROWS
         self.spare = self._served = False
         self._no_uv = bool(self.bundle)  # 同梱の Python で進める間は、uv を取得していない
@@ -1255,19 +1255,8 @@ class GpuSetup:
             keep_awake(False)
             self._release()
 
-    def _former_usable(self):
-        """前の版の「AI の準備」が作った GPU 用の環境（gpu-1.4）を、いま使っているか、使えるかを先に確かめるか。
-
-        準備済みの印は、GPU の側に断られて CPU 用に移った回や、確認の前に止まった回のあとには無い。印が無いだけでは、
-        動かないとは言えないので、確かめる。gpu-parts に入れ終わっている PC では、そちらを先に確かめる。
-        """
-        python = self._python_of(self.root / ENV_NAME)
-        return _former_in_use(self.root, python) or (
-            _former_starts(self.root, python)
-            and not bundled_ai.gpu_marked(self.root / bundled_ai.GPU_FOLDER, bundled_ai.GPU_INSTALLED))
-
     def _former_runs(self, line):
-        """前の版で作った GPU 用の環境を、そのまま使い続けられるか。使えるときは、準備済みの印を戻す。
+        """前の版で作った GPU 用の環境を、そのまま使い続けられるか。
 
         入れ直しても変わらない失敗（GPU やメモリーの側）は、そのまま上へ渡す。環境そのものの壊れなら False。
         """
@@ -1924,13 +1913,14 @@ class GpuSetup:
         return True
 
 
-def _former_starts(root, python):
-    from .ai_movie import _base_gone
-    return python.is_file() and not _base_gone(root / ENV_NAME)
-
-
 def _former_in_use(root, python):
-    return (root / ENV_NAME / "ready").is_file() and _former_starts(root, python)
+    """前の版の「AI の準備」が作った GPU 用の環境（gpu-1.4）を、いま使っているか。
+
+    準備済みの印が無い物は、部品が途中までしか入っていないことがあり、動かしてみても足りない部品の全部には気付けない。
+    そのまま使わず、中の PyTorch だけを、部品のそろった同梱の一式へ移す。
+    """
+    from .ai_movie import _base_gone
+    return (root / ENV_NAME / "ready").is_file() and python.is_file() and not _base_gone(root / ENV_NAME)
 
 
 def _torch_names(site):
