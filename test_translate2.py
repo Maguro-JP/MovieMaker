@@ -532,5 +532,54 @@ class DecorationTest(unittest.TestCase):
                 self.assertEqual(self.translate(text), expected)
 
 
+class CloseUpTest(_FakeTranslator):
+    """B-210: 「〜のアップ」は、「上へ」と訳されないよう、映す物だけを訳して、人と動物と花には寄りの英語を足す。「笹」は「竹」として訳す。"""
+
+    TABLE = {"猫": "The cat.", "顔": "Face.", "女の子の笑顔。": "The girl's smile.", "笑う女の子。": "The laughing girl.", "桜の花。": "The cherry blossoms.", "女の子の手。": "The girl's hand.",
+             "夕焼けの中で、猫。": "In the sunset, the cat.", "涙が流れる。": "Tears flow.", "猫の顔のアップ。": "Up the cat's face.",
+             "給料のアップ。": "The pay-up.", "言葉のアップ。": "Up the word.", "写真のアップ。": "Up in the picture.",
+             "猫の動画をアップする。": "Upload the cat video.", "人がアップで歌う。": "People sing up.",
+             "パンダが竹を食べる。": "Pandas eat bamboo.", "パンダが笹を食べる。": "Pandas eat noodles.", "竹の葉が揺れる。": "The leaves of the bamboo shake.",
+             "笹舟が流れる。": "The boat flows.", "笹川さんが歩く。": "Mr. Sasakawa walks.", "熊笹が揺れる。": "Kumazasa shakes.",
+             "竹と笹。": "Bamboo and all."}
+    EXTRA = "どドショット映す撮シーンに4秒、横"
+
+    def expect(self, *cases):
+        for text, expected in cases:
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), expected)
+
+    def test_faces_and_people_are_shown_whole(self):
+        """close-up や face と書くと、横長の絵では目や口だけに切れる。"""
+        self.expect(*((text, "The cat, head and shoulders") for text in (
+                        "猫の顔のアップ", "猫の顔のどアップ", "猫の顔アップ", "猫の顔をアップで", "猫の顔をアップで映す", "猫の顔がアップになる",
+                        "猫の顔のアップショット", "猫の顔のアップのシーン", "猫の顔のアップ 4秒", "猫の顔のアップ。", "猫のアップ")),
+                    ("猫の横顔のアップ", "The cat, side profile, head and shoulders"), ("顔のアップ", "Face, head and shoulders"),
+                    ("女の子の笑顔のアップ", "The girl's smile, head and shoulders"),
+                    ("笑う女の子のアップ", "The laughing girl, head and shoulders"),
+                    ("夕焼けの中で、猫の顔のアップ", "In the sunset, the cat, head and shoulders"),
+                    ("猫の顔のアップ、涙が流れる", "The cat, head and shoulders, Tears flow"))
+
+    def test_flowers_are_shown_close(self):
+        self.expect(("桜の花のアップ", "The cherry blossoms, close-up"), ("桜の花をアップで撮る", "The cherry blossoms, close-up"),
+                    ("アップ", "close-up"))
+
+    def test_other_things_are_only_named(self):
+        """手や物に close-up と書くと、切れ端だけの絵になる。名前だけで、画面いっぱいに描かれる。"""
+        self.expect(("女の子の手のアップ", "The girl's hand"), ("女の子の手のアップ、涙が流れる", "The girl's hand, Tears flow"))
+
+    def test_other_meanings_go_to_the_model(self):
+        self.expect(("給料のアップ", "The pay-up"), ("言葉のアップ", "Up the word"), ("写真のアップ", "Up in the picture"),
+                    ("猫の動画をアップする", "Upload the cat video"), ("人がアップで歌う", "People sing up"))
+
+    def test_bamboo_grass_is_translated_as_bamboo(self):
+        self.expect(("パンダが笹を食べる", "Pandas eat bamboo"), ("ぱんだが笹を食べる", "Pandas eat bamboo"),
+                    ("笹の葉が揺れる", "The leaves of the bamboo shake"))
+
+    def test_names_and_things_with_the_same_letter_are_kept(self):
+        self.expect(("笹舟が流れる", "The boat flows"), ("笹川さんが歩く", "Mr. Sasakawa walks"), ("熊笹が揺れる", "Kumazasa shakes"),
+                    ("竹と笹", "Bamboo and all"))
+
+
 if __name__ == "__main__":
     unittest.main()
