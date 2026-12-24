@@ -1,5 +1,6 @@
 """素材を切ってつなぎ、字幕と音を入れる動画編集画面。"""
 from dataclasses import replace
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
 from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
 from .getting_started import call_attention
 from .gpu_setup import awake_while
-from .playback import Playback, SeekBar
+from .playback import Playback, SeekBar, takes_space
 from .save_location import (existing_folder, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4)
 
@@ -83,11 +84,25 @@ class Choice(ChosenWheel, QComboBox):
     pass
 
 
-class Whole(ChosenWheel, QSpinBox):
+class Stepped(ChosenWheel):
+    """矢印キー、ホイール、欄の上下のボタンで動かしている間だけ、stepping が真になる数字の欄。
+
+    打って決めた値と区別する。valueChanged だけでは、どちらで変わったか分からない。"""
+    stepping = False
+
+    def stepBy(self, steps):
+        self.stepping = True
+        try:
+            super().stepBy(steps)
+        finally:
+            self.stepping = False
+
+
+class Whole(Stepped, QSpinBox):
     pass
 
 
-class Decimal(ChosenWheel, QDoubleSpinBox):
+class Decimal(Stepped, QDoubleSpinBox):
     pass
 
 
@@ -169,7 +184,8 @@ class Studio(QDialog):
         self._from_lane = False  # 「＋ 字幕」を押して、字幕の欄へ移ったところか
         self.exported = None  # 最後に書き出した編集と、その動画の場所
         self.edit_file = ""  # 利用者が名前を付けて保存したか、開いた編集のファイル
-        self.typing = None  # 続けて変えている欄と区間。離れるまでの変更を、「元に戻す」の 1 回分にする
+        self.typing = None  # 続けて変えている欄と区間。続きの変更を、「元に戻す」の 1 回分にまとめる
+        self.composed = ""  # 日本語入力で、いま決めた文字。貼り付けと区別する
         self.syncing = False
         self.names = []  # 窓が狭いときに、短い名前に替える物
         self.narrow = False
@@ -273,7 +289,8 @@ class Studio(QDialog):
         controls = QHBoxLayout()
         left.addLayout(controls)
         self.play = button(controls, "この区間を再生", self.toggle)
-        self.play.setToolTip("選んでいる区間の、元の映像だけを再生します。")
+        self.play.setToolTip("選んでいる区間の、元の映像だけを再生します。区間か再生位置を選んでいるときは、"
+                             "スペースキーでも再生と一時停止ができます。")
         self.preview = button(controls, "完成プレビュー", lambda: self.export(True))
         self.preview.setToolTip("全部の区間をつなぎ、字幕・効果・BGM を付けて再生します。")
         controls.addStretch()
@@ -375,7 +392,8 @@ class Studio(QDialog):
         split.setChildrenCollapsible(False)
         self.size_box.currentTextChanged.connect(self.output_settings)
         self.rate.currentTextChanged.connect(self.output_settings)
-        self.level.valueChanged.connect(lambda _value: self.output_settings(typing="level"))
+        self.level.valueChanged.connect(lambda _value: self.output_settings(
+            typing="level" if self.level.stepping else ""))
         tools = QHBoxLayout()
         main.addLayout(tools)
         self.summary = QLabel(objectName="eyebrow")
@@ -400,7 +418,7 @@ class Studio(QDialog):
         self.timeline.setTabKeyNavigation(False)  # 区間の移動は矢印キー。Tab は、次のボタンへ進むのに使う
         self.timeline.currentCellChanged.connect(self.select)
         self.timeline.cellClicked.connect(self.open_lane)
-        for part in (self.fields["caption"], self.fields["caption"].viewport()):
+        for part in (self.fields["caption"], self.fields["caption"].viewport(), self.timeline):
             part.installEventFilter(self)
         main.addWidget(self.timeline)
         footer = QHBoxLayout()
@@ -571,9 +589,10 @@ class Studio(QDialog):
         return self.movie.clips[i] if 0 <= i < len(self.movie.clips) else None
 
     def commit(self, movie, row=None, *, inline=False, typing=""):
-        """編集を movie に替え、元に戻せるようにする。typing は、文字や数字を続けて変えている欄の名前。
+        """編集を movie に替え、元に戻せるようにする。typing は、続きとまとめてよい変更をした欄の名前。
 
-        同じ欄の続きは、前の変更とまとめる。1 文字ずつ積むと、長い字幕を打っただけで、前に切った所まで戻れなくなる。"""
+        同じ欄の続きは、前の変更とまとめる。1 文字ずつ積むと、長い字幕を打っただけで、前に切った所まで戻れなくなる。
+        まとめるのは、途中へ戻る人のいない変更だけ。1 つの値として決めた物は、typing を空にして 1 回ずつ積む。"""
         if movie == self.movie or self.syncing:
             return
         old = self.timeline.currentColumn()
@@ -581,7 +600,7 @@ class Studio(QDialog):
         if not (going and going == self.typing and self.undo_stack):
             self.undo_stack.append((self.movie, old))
             self.undo_stack = self.undo_stack[-100:]
-        elif movie == self.undo_stack[-1][0]:  # 打った分を全部消した。何も変わらない 1 回分を残さない
+        elif movie == self.undo_stack[-1][0]:  # 始めの値に戻った。押しても何も変わらない 1 回分を残さない
             self.undo_stack.pop()
             going = None
         self.typing = going
@@ -749,10 +768,16 @@ class Studio(QDialog):
 
         字幕の欄が取ると、区間を選んだだけの人の Delete が効かず、別のアプリで写した文が字幕に入る。"""
         kind = event.type()
+        if isinstance(watched, QTableWidget):  # タイムライン
+            if kind == QEvent.Type.KeyPress and self.space(event):  # 表は、選び直すだけのキーとして取ってしまう
+                return True
+            return super().eventFilter(watched, event)
         if kind == QEvent.Type.FocusOut:
             self.typing = None
         if isinstance(watched, ChosenWheel):
             return super().eventFilter(watched, event)
+        if kind == QEvent.Type.InputMethod:
+            self.composed = event.commitString()
         if kind in (QEvent.Type.FocusOut, QEvent.Type.MouseButtonPress) or \
                 kind == QEvent.Type.InputMethod and (event.preeditString() or event.commitString()):
             self._from_lane = False
@@ -870,9 +895,33 @@ class Studio(QDialog):
         before = self.current()
         c = replace(before, **changes)
         changed = [key for key, value in changes.items() if value != getattr(before, key)]
-        going = len(changed) == 1 and isinstance(self.fields[changed[0]], (QPlainTextEdit, QSpinBox, QDoubleSpinBox))
-        self.splice(1, (c,), inline=True, typing=changed[0] if going else "")
+        typing = ""
+        if changed == ["caption"]:
+            typing = self.typed(before.caption, c.caption)
+        elif len(changed) == 1 and getattr(self.fields[changed[0]], "stepping", False):
+            typing = changed[0]
+        self.splice(1, (c,), inline=True, typing=typing)
         self.limits(c)
+
+    def typed(self, before, after):
+        """字幕の変更のうち、続きとまとめてよい物の名前を返す。まとめない物は空。
+
+        打ち続けた文字と、そのあと 1 文字ずつ消した分は、別の 1 回にする。まとめると、誤って消した字幕に戻れない。
+        貼り付け、選んで消す、選んで打ち替えるは、いつも新しい 1 回にする。"""
+        composed, self.composed = self.composed, ""
+        head = len(os.path.commonprefix((before, after)))
+        tail = len(os.path.commonprefix((before[head:][::-1], after[head:][::-1])))
+        removed, added = len(before) - head - tail, len(after) - head - tail
+        erasing = bool(self.typing) and self.typing[0] == "erase"
+        if (removed, added) == (1, 0):
+            return "erase"
+        if not added or added != 1 and added != len(composed):
+            return ""
+        if removed:
+            self.typing = None
+        elif erasing:  # 打ち間違いを消して打ち直した続き。打ち直すたびに 1 回増やさない
+            self.typing = ("caption", self.typing[1])
+        return "caption"
 
     def output_settings(self, *_, typing=""):
         if not self.syncing:
@@ -1351,7 +1400,17 @@ class Studio(QDialog):
             self.tabs.setCurrentIndex(0)
             self.tabs.setFocus()
             return
+        if not (panel and panel.isAncestorOf(self.focusWidget() or self)) and self.space(event):
+            return
         super().keyPressEvent(event)
+
+    def space(self, event):
+        """スペースキーで、選んでいる区間を再生・一時停止する。文字の欄とボタンでは、その部品に任せて False を返す。"""
+        if event.key() != Qt.Key.Key_Space or event.modifiers() or takes_space(self.focusWidget()):
+            return False
+        if not event.isAutoRepeat():
+            self.play.click()
+        return True
 
     def reject(self):
         if self.job:

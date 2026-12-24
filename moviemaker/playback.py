@@ -7,8 +7,8 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QStyle, QStyleOptionSlider,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
+                               QPlainTextEdit, QPushButton, QSlider, QStyle, QStyleOptionSlider, QTextEdit, QVBoxLayout)
 
 from .save_location import existing_folder
 
@@ -17,6 +17,11 @@ def _time(value):
     seconds = max(0, value) // 1000
     minutes, seconds = divmod(seconds, 60)
     return f"{minutes:02d}:{seconds:02d}"
+
+
+def takes_space(widget):
+    """スペースキーに自分の役目がある部品か。文字を打つ、押す、選択肢を開く。"""
+    return isinstance(widget, (QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit))
 
 
 class SeekBar(QSlider):
@@ -175,7 +180,18 @@ class Playback(QDialog):
         self._position(self.player.position())
 
     def _seekable(self, allowed):
-        self.seek.setEnabled(allowed and self.player.duration() > 0)
+        ready = allowed and self.player.duration() > 0
+        if ready and not self.seek.isEnabled() and not takes_space(self.focusWidget()):
+            self.seek.setEnabled(True)
+            self.seek.setFocus()  # 開いてすぐ、スペースキーと矢印キーを使えるようにする
+        self.seek.setEnabled(ready)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Space and not event.modifiers() and not takes_space(self.focusWidget()):
+            if not event.isAutoRepeat():
+                self.play_button.click()
+            return
+        super().keyPressEvent(event)
 
     def _position(self, position):
         if not self.seek.isSliderDown():
