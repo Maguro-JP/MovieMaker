@@ -91,6 +91,7 @@ class Stepped(ChosenWheel):
     stepping = False
 
     def stepBy(self, steps):
+        self.interpretText()  # 打ちかけの数字を先に決める。決めずに動かすと、打った値へ戻れなくなる
         self.stepping = True
         try:
             super().stepBy(steps)

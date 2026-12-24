@@ -16,7 +16,8 @@ try:
     from PySide6.QtGui import QInputMethodEvent, QFontMetrics, QPixmap, QShortcut
     from PySide6.QtMultimedia import QMediaPlayer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget
+    from PySide6.QtWidgets import (QFileDialog, QLabel, QMessageBox, QPushButton, QSplitter, QStyle, QStyleOptionSpinBox,
+                                   QVBoxLayout, QWidget)
     from moviemaker.cutting import Clip, Movie, both_sides, probe, render
     from moviemaker.desktop import Editor, create_application
     from moviemaker.playback import Playback
@@ -1297,6 +1298,52 @@ class FirstTimeEditingTest(unittest.TestCase):
                         seen.append(read())
                     self.assertEqual([round(value, 3) for value in seen],
                                      [second, round(first + 2 * step, 3), first, before])
+
+    def test_a_number_typed_just_before_the_arrows_is_its_own_undo(self):
+        """Enter を押さず、欄も離れずに矢印キーや上下のボタンへ移っても、打った値へ戻れる。"""
+        self.clips("元動画", "元動画")
+        self.d.activateWindow()
+
+        def key(field):
+            QTest.keyClick(field, Qt.Key.Key_Up)
+
+        def button(field):
+            option = QStyleOptionSpinBox()
+            field.initStyleOption(option)
+            place = field.style().subControlRect(QStyle.ComplexControl.CC_SpinBox, option,
+                                                 QStyle.SubControl.SC_SpinBoxUp, field)
+            QTest.mouseClick(field, Qt.MouseButton.LeftButton, pos=place.center())
+        for field, page, number, read in (
+                (self.d.fields["volume"], 0, 50, lambda: self.d.current().volume),
+                (self.d.fields["start"], 0, 2, lambda: self.d.current().start / 1000),
+                (self.d.level, 2, 60, lambda: self.d.movie.level)):
+            self.d.tabs.setCurrentIndex(page)
+            before, step = read(), field.singleStep()
+            for up in (key, button):
+                for first in (0, 3):  # 打つ前にも矢印キーを使ったとき
+                    with self.subTest(field=field.accessibleName(), up=up.__name__, first=first):
+                        self.app.processEvents()
+                        steps = len(self.d.undo_stack)
+                        field.setFocus()
+                        for _ in range(first):
+                            up(field)
+                        field.selectAll()
+                        QTest.keyClicks(field, str(number))
+                        for _ in range(3):
+                            up(field)
+                        wanted = [number + 3 * step, number] + [before + first * step] * bool(first) + [before]
+                        wanted = [round(value, 3) for value in wanted]
+                        self.assertEqual(len(self.d.undo_stack), steps + len(wanted) - 1)
+                        seen = [read()]
+                        for _ in wanted[1:]:
+                            self.d.undo.click()
+                            seen.append(read())
+                        self.assertEqual([round(value, 3) for value in seen], wanted)
+                        for value in reversed(wanted[:-1]):
+                            self.d.redo.click()
+                            self.assertEqual(round(read(), 3), value)
+                        for _ in wanted[1:]:
+                            self.d.undo.click()
 
     def test_space_plays_and_stops_except_where_it_already_has_a_job(self):
         self.clips("元動画")
