@@ -4,6 +4,8 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
                                QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
 
+from .window_fit import keep_inside
+
 # 背景、入力欄、ボタン、境界、文字、補助文字、アクセント、アクセント上の文字
 THEMES = {
     "標準": None,
@@ -90,6 +92,7 @@ class ActionOrder:
 
     def edit(self, parent):
         dialog = QDialog(parent)
+        keep_inside(dialog)
         dialog.setWindowTitle("表示と並び順")
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel("表示する項目にチェックを入れ、ドラッグで並べ替えます。"))

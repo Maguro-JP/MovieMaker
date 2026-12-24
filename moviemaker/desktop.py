@@ -3226,16 +3226,19 @@ class Editor(QMainWindow):
 def main() -> int:
     smoke = "--smoke-test" in sys.argv[1:]
     app = create_application()
+    from .window_fit import keep_inside
     if smoke:
         # 検査の一時生成物・履歴を普通の利用者設定へ残さない。
         with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
             settings = QSettings(str(Path(directory) / "smoke.ini"), QSettings.Format.IniFormat)
             window = Editor(settings=settings)
+            keep_inside(window)
             window.show()
             result = _desktop_smoke(app, window)
             settings.sync()
             return result
     from . import __version__, debuglog
+    from .startup import open_editor
     debuglog.start(__version__)
     clear_unfinished_later()
     if "--full-check" in sys.argv[1:-1]:
@@ -3244,6 +3247,7 @@ def main() -> int:
         folder = Path(sys.argv[sys.argv.index("--full-check") + 1]).resolve()
         with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
             window = Editor(settings=QSettings(str(Path(directory) / "check.ini"), QSettings.Format.IniFormat))
+            keep_inside(window)
             window.show()
             return FullCheck(app, window, folder).run()
     if "--ai-setup" in sys.argv[1:]:
@@ -3255,8 +3259,12 @@ def main() -> int:
     # GPU を使えるかの答えには数秒かかることがある。準備の画面を開くまでに分かるように、裏で聞き始める
     from .video_preflight import known_blocked
     known_blocked()
-    window = Editor()
+    window, note = open_editor(Editor, lambda: QSettings("Maguro-JP", "MovieMaker"))
+    keep_inside(window)
     window.show()
+    if note:
+        box = QMessageBox(QMessageBox.Icon.Information, "MovieMaker", note, parent=window)
+        box.open()  # 待たせずに、画面の上に出す
     return app.exec()
 
 

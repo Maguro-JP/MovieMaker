@@ -3,14 +3,14 @@ from html import escape
 from pathlib import Path
 import re
 
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QSlider, QStyle, QStyleOptionSlider, QTextEdit, QVBoxLayout)
 
+from .movie_player import MediaStatus, MoviePlayer, PlaybackState, Screen
 from .save_location import existing_folder
+from .window_fit import keep_inside
 
 
 def _time(value):
@@ -64,16 +64,16 @@ class Playback(QDialog):
         self.setWindowTitle("動画プレビュー  |  MovieMaker")
         self.setMinimumSize(560 if following else 460, 340)  # ボタンが 1 つ増えても、再生位置のつまみをつぶさない
         self.resize(800, 540)
+        keep_inside(self)
         root = QVBoxLayout(self)
-        self.video = QVideoWidget()
-        self.video.setStyleSheet("background: #0e1118")
+        self.player = MoviePlayer(self)
+        self.video = Screen(self.player)
         if reference is not None:
             self.setWindowTitle("左  資料絵    ｜    右  生成候補")
             self.resize(1040,620)
             pair = QHBoxLayout()
-            still = QLabel()
-            still.setAlignment(Qt.AlignCenter)
-            still.setPixmap(reference.scaled(420,480,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+            still = Screen()  # 動画の欄と同じ大きさに合わせて縮むので、低い画面でも、下のボタンを押し出さない
+            still.show_image(reference.toImage())
             pair.addWidget(still,1)
             pair.addWidget(self.video,1)
             root.addLayout(pair,1)
@@ -84,6 +84,11 @@ class Playback(QDialog):
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.linkActivated.connect(self._open_folder)
         root.addWidget(self.notice)
+        self.sound_note = QLabel()  # 音を出せない PC だけに出す。上の文は、再生の様子で替わるので、別の行にする
+        self.sound_note.setWordWrap(True)
+        self.sound_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.sound_note.hide()
+        root.addWidget(self.sound_note)
         controls = QHBoxLayout()
         self.play_button = QPushButton("再生")
         self.play_button.setEnabled(False)
@@ -103,13 +108,8 @@ class Playback(QDialog):
             self.following.clicked.connect(lambda: self.done(self.NEXT))
             controls.addWidget(self.following)
         root.addLayout(controls)
-        self.player = QMediaPlayer(self)
         if reference is not None:
             self.player.setLoops(-1)
-        if QGuiApplication.platformName() not in ("offscreen", "minimal"):
-            self.audio = QAudioOutput(self)
-            self.player.setAudioOutput(self.audio)
-        self.player.setVideoOutput(self.video)
         self.play_button.clicked.connect(self.toggle)
         self.seek.sliderMoved.connect(self.player.setPosition)
         self.seek.actionTriggered.connect(self._slider_action)
@@ -120,6 +120,7 @@ class Playback(QDialog):
         self.player.playbackStateChanged.connect(self._play_state)
         self.player.mediaStatusChanged.connect(self._status)
         self.player.errorOccurred.connect(self._error)
+        self.player.soundLost.connect(self._sound_lost)
         self.player.setSource(QUrl.fromLocalFile(str(self.source)))
 
     def show_review_points(self, warning):
@@ -150,8 +151,7 @@ class Playback(QDialog):
         self.dismiss.setText("追加せず閉じる")
         self.dismiss.clicked.connect(self.reject)
         if can_add:
-            self.video.videoSink().videoFrameChanged.connect(
-                lambda frame:self.use_take.setEnabled(frame.isValid()))
+            self.player.pictureChanged.connect(lambda _picture:self.use_take.setEnabled(True))
         chat = QPushButton("チャットで修正")
         chat.clicked.connect(lambda:self.done(3))
         buttons.addWidget(chat)
@@ -167,10 +167,10 @@ class Playback(QDialog):
             self.player.setPosition(self.seek.sliderPosition())
 
     def toggle(self):
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+        if self.player.playbackState() == PlaybackState.PlayingState:
             self.player.pause()
         else:
-            if self.player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia:
+            if self.player.mediaStatus() == MediaStatus.EndOfMedia:
                 self.player.setPosition(0)
             self.player.play()
 
@@ -199,11 +199,11 @@ class Playback(QDialog):
         self.clock.setText(f"{_time(position)} / {_time(self.player.duration())}")
 
     def _play_state(self, state):
-        self.play_button.setText("一時停止" if state == QMediaPlayer.PlaybackState.PlayingState else "再生")
+        self.play_button.setText("一時停止" if state == PlaybackState.PlayingState else "再生")
 
     def _status(self, state):
-        if state in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia,
-                     QMediaPlayer.MediaStatus.EndOfMedia):
+        if state in (MediaStatus.LoadedMedia, MediaStatus.BufferedMedia,
+                     MediaStatus.EndOfMedia):
             self.play_button.setEnabled(True)
             if self.temporary:
                 self.notice.setText("現在の編集内容 · プレビュー用（ファイルには保存されません）")
@@ -238,6 +238,10 @@ class Playback(QDialog):
             self._tell_saved("保存先のフォルダーを開けませんでした。")  # リンクは残し、もう一度押せるようにする
         else:
             self._tell_saved("作成履歴に保存した動画" if self.in_history else "ファイルに保存した動画")
+
+    def _sound_lost(self, reason):
+        self.sound_note.setText(reason)
+        self.sound_note.show()
 
     def _error(self, _code, reason):
         if hasattr(self,"use_take"):

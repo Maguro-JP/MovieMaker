@@ -5,10 +5,9 @@ from pathlib import Path
 import re
 import tempfile
 
-from PySide6.QtGui import QGuiApplication, QColor
+from PySide6.QtGui import QColor
 from PySide6.QtCore import QEvent, QEventLoop, Qt, QThread, QUrl, Signal, QSize
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QAbstractItemView, QMessageBox, QPlainTextEdit,
@@ -19,7 +18,9 @@ from PySide6.QtWidgets import (
 from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
 from .getting_started import call_attention
 from .gpu_setup import awake_while
+from .movie_player import MediaStatus, MoviePlayer, PlaybackState
 from .playback import Playback, SeekBar, takes_space
+from .window_fit import fit, keep_inside, room
 from .save_location import (existing_folder, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4)
 
@@ -193,9 +194,7 @@ class Studio(QDialog):
         self.setWindowTitle("動画編集  |  MovieMaker")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
         # 画面より大きいと、下の書き出すボタンが画面の外に出る
-        from .getting_started import FRAME_HEIGHT, available_area
-        area = available_area(self)
-        self.resize(min(1130, area.width()), min(770, area.height() - FRAME_HEIGHT))
+        self.resize(QSize(1130, 770).boundedTo(room(self)))
         self.setAcceptDrops(True)
         root = QVBoxLayout(self)
         self.workspace = QWidget()
@@ -262,18 +261,12 @@ class Studio(QDialog):
         self.other_image.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
         panes.addWidget(self.other_image,1)
         panes.addWidget(self.image,1)
-        self.other = QMediaPlayer(self)
-        self.other_sink = QVideoSink(self)
-        self.other.setVideoSink(self.other_sink)
-        self.other_sink.videoFrameChanged.connect(lambda frame: self.compare_picture(QPixmap.fromImage(frame.toImage())) if frame.isValid() else None)
-        self.other.mediaStatusChanged.connect(lambda status: self.sync_compare(self.slider.value()) if status == QMediaPlayer.MediaStatus.LoadedMedia else None)
-        self.video = QVideoSink(self)
-        self.video.videoFrameChanged.connect(self.video_frame)
-        self.player = QMediaPlayer(self)
-        if QGuiApplication.platformName() not in ("offscreen", "minimal"):
-            self.audio = QAudioOutput(self)
-            self.player.setAudioOutput(self.audio)
-        self.player.setVideoSink(self.video)
+        self.other = MoviePlayer(self)
+        self.other.pictureChanged.connect(lambda picture: self.compare_picture(QPixmap.fromImage(picture)))
+        self.other.mediaStatusChanged.connect(lambda status: self.sync_compare(self.slider.value()) if status == MediaStatus.LoadedMedia else None)
+        self.player = MoviePlayer(self)
+        self.player.pictureChanged.connect(self.video_frame)
+        self.player.soundLost.connect(lambda reason: self.status.setText(reason))
         self.player.positionChanged.connect(self.position)
         self.player.errorOccurred.connect(lambda code, text: self.status.setText(text))
         self.player.playbackStateChanged.connect(lambda state: self.name_play())
@@ -457,7 +450,7 @@ class Studio(QDialog):
         self.refresh(0)
 
     def name_play(self):
-        playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        playing = self.player.playbackState() == PlaybackState.PlayingState
         self.play.setText("一時停止" if playing else "区間を再生" if self.narrow else "この区間を再生")
 
     def show_names(self, narrow):
@@ -491,11 +484,14 @@ class Studio(QDialog):
                 left.updateGeometry()
                 split.refresh()
                 split.updateGeometry()
-        return self.layout().minimumSize()
+        # 低い画面では、作業の欄がスクロールする欄に入り、窓の最小の幅に効かなくなる。中身の幅も見る
+        margins = self.layout().contentsMargins()
+        inside = self.workspace.layout().minimumSize().width() + margins.left() + margins.right()
+        return self.layout().minimumSize().expandedTo(QSize(inside, 0))
 
     def fit_names(self):
         """長い名前が入らない幅では短い名前にして、前から使えた狭い幅でも、部品を全部使えるようにする。"""
-        self.setMinimumSize(self.show_names(True))
+        self.setMinimumSize(self.show_names(True).boundedTo(room(self)))
         self.wide = self.show_names(False).width()
         self.narrow_if_needed()
 
@@ -507,6 +503,9 @@ class Studio(QDialog):
     def showEvent(self, event):
         super().showEvent(event)
         self.fit_names()  # 配色と文字の大きさは、表示するときに決まる
+        if not event.spontaneous():
+            fit(self)
+            self.fit_names()
 
     def leave_field(self, _index):
         """タブを替えると、前に選んだ欄へ入力の位置が戻る。選び直すまでは、ホイールで値を変えさせない。"""
@@ -837,14 +836,14 @@ class Studio(QDialog):
             self.narrow_if_needed()
         self.fit_picture()
 
-    def video_frame(self, frame):
+    def video_frame(self, picture):
         c = self.current()
-        if c and not c.still and frame.isValid():
-            self.show_picture(QPixmap.fromImage(frame.toImage()))
+        if c and not c.still:
+            self.show_picture(QPixmap.fromImage(picture))
 
     def loaded(self, status):
         c = self.current()
-        if c and status == QMediaPlayer.MediaStatus.LoadedMedia:
+        if c and status == MediaStatus.LoadedMedia:
             self.player.setPosition(self.slider.value())
 
     def position(self, value):
@@ -1196,6 +1195,7 @@ class Studio(QDialog):
             self.status.setText("前の動画を選択してください。間を生成するには次の素材も必要です。")
             return
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("末尾から先頭へ戻る動画を生成" if loop else "間の動画を生成" if bridge else "続きを生成")
         form = QFormLayout(dialog)
         text = QPlainTextEdit()

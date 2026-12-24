@@ -23,6 +23,7 @@ from .gpu_setup import awake_while
 from .media_check import source_codec
 from .pipeline import ffmpeg_run
 from .playback import Playback
+from .window_fit import fit, keep_inside
 from .reference_picture import load as load_reference
 from .video_model_store import format_size
 from .ai_movie import BLEND_NOTICES
@@ -120,6 +121,8 @@ class Status(QLabel):
 
 
 class StoryView(QDialog):
+    KEEP_ROWS = 2  # 書き出すボタンの行と、状況の行
+
     def __init__(self, parent):
         super().__init__(parent)
         self.only_idle = False  # 立ち絵の待機のために開いたか（表示する前に決める）。短編の欄は出さない
@@ -312,7 +315,11 @@ class StoryView(QDialog):
         sound.addWidget(self.seed)
         sound.addWidget(self.anchor)
         sound.addStretch()
-        export = row()
+        # 画面が低くて上の欄をスクロールするときも、書き出すボタンは見せておく
+        self.finish = QWidget()
+        root.addWidget(self.finish)
+        export = QHBoxLayout(self.finish)
+        export.setContentsMargins(6, 0, 6, 4)
         self.engine_info = QLabel(objectName="muted")
         self.engine_info.setWordWrap(True)
         export.addWidget(self.engine_info, 1)
@@ -370,15 +377,14 @@ class StoryView(QDialog):
             if self.only_idle:
                 self.show_idle()
             # 画面より大きいと、次に押すボタン、進み具合、「中止」が画面の外に出る
-            from .getting_started import FRAME_HEIGHT, available_area
-            area = available_area(self)
-            self.resize(min(self.width(), area.width()), min(self.height(), area.height() - FRAME_HEIGHT))
+            fit(self)
         super().showEvent(event)
 
     def show_idle(self):
         """立ち絵の待機だけの窓にする。使わない短編の欄を隠し、チャットは別の窓にせず、ここに置く。"""
         self.setWindowTitle("立ち絵の待機  |  MovieMaker")
         self.form.hide()
+        self.finish.hide()
         self.pick_button.show()
         if not self.job:
             self.status.setText("")
@@ -398,10 +404,12 @@ class StoryView(QDialog):
         from .chat import window
         self.chat_window = window(self, self.chat_panel)
         self.form.show()
+        self.finish.show()
         from .getting_started import FRAME_HEIGHT, available_area
         area = available_area(self)
         self.setGeometry(max(area.left(), area.center().x() - 580), area.top() + FRAME_HEIGHT,
                          min(1160, area.width()), min(790, area.height() - FRAME_HEIGHT))
+        fit(self)
 
     def leave_idle(self):
         """立ち絵の待機だけの窓で、することが無くなったら閉じる。空の窓を残さず、頼んだ画面に戻す。"""
@@ -640,6 +648,7 @@ class StoryView(QDialog):
             self.picture_error(str(error))
             return
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("表情・待機  ｜  THA3")
         form = QVBoxLayout(dialog)
         form.addWidget(QLabel("背景透過または無地の立ち絵を使用。画面左の目、右の目の順に中心をクリック。\n"
@@ -910,6 +919,7 @@ class StoryView(QDialog):
             return
         png = bytes(buf.data())
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("資料絵を動画モデルに送る  ｜  Gemini Omni Flash")
         form = QVBoxLayout(dialog)
         preview = QLabel()
@@ -974,6 +984,7 @@ class StoryView(QDialog):
         story = self.snapshot()
         i = self.table.currentRow()
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("資料絵と指示から原画を生成")
         form = QVBoxLayout(dialog)
         reference = QLabel()
@@ -1036,6 +1047,7 @@ class StoryView(QDialog):
         import tempfile
         from .sheet import split_sheet
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("原画シートを分割")
         form = QVBoxLayout(dialog)
         preview = QLabel()
@@ -1094,6 +1106,7 @@ class StoryView(QDialog):
         from .story import correct_motion
         from .save_location import selected_mp4
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("生成した原画を確認" if prompt else "原画で修正")
         form = QVBoxLayout(dialog)
         form.addWidget(QLabel(f"{seconds} 秒・24 fps  ｜  原画の順に中割りします。文章による動作生成は行いません。"))
@@ -1233,6 +1246,7 @@ class StoryView(QDialog):
             self.status.setText(str(error))
             return
         dialog = QDialog(self)
+        keep_inside(dialog)
         dialog.setWindowTitle("全身の待機モーション  ｜  Wan 2.2 TI2V 5B")
         form = QVBoxLayout(dialog)
         preview = QLabel()
@@ -2132,6 +2146,7 @@ class StoryView(QDialog):
         self.bar.show()
         self.status.setText("準備しています…")
         self.form.setEnabled(False)
+        self.finish.setEnabled(False)
         self.pick_button.setEnabled(False)
         self.stop.setEnabled(True)
         self.stop.show()
@@ -2148,6 +2163,7 @@ class StoryView(QDialog):
         quiet, self.quiet = self.quiet, False
         fresh, self.fresh = self.fresh, ()
         self.form.setEnabled(True)
+        self.finish.setEnabled(True)
         self.pick_button.setEnabled(True)
         self.stop.hide()
         self.bar.hide()

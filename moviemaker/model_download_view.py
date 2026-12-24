@@ -15,6 +15,7 @@ from . import video_model_store as store
 from .getting_started import call_attention
 from .gpu_setup import awake_while
 from .model_paths import shared_hub_dir
+from .window_fit import keep_inside
 
 
 @dataclass(frozen=True)
@@ -299,6 +300,7 @@ class ModelDownloadView(QDialog):
         super().__init__(parent)
         self.setWindowTitle("モデルの取得  |  MovieMaker")
         self.resize(560, 335)
+        keep_inside(self)
         self.profile = profile or wan_profile()
         self.cache = cache if cache is not None else shared_hub_dir()
         self.worker = None

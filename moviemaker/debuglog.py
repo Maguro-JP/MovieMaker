@@ -38,7 +38,14 @@ def write(title: str, text: str = "") -> None:
         pass
 
 
+def failure(title: str, exc: BaseException) -> None:
+    write(title, "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+
+
 def start(version: str) -> None:
+    """起動を記録し、受け取られなかった例外もログに残す。入口と画面の両方から呼ばれるので、2 回目は何もしない。"""
+    if getattr(sys.excepthook, "writes_to_moviemaker_log", False):
+        return
     write("起動", f"MovieMaker {version} / Python {sys.version.split()[0]} / {platform.platform()}"
                  f" / frozen={getattr(sys, 'frozen', False)}")
     previous = sys.excepthook
@@ -47,4 +54,5 @@ def start(version: str) -> None:
         write("予期しないエラー", "".join(traceback.format_exception(kind, value, tb)))
         previous(kind, value, tb)
 
+    hook.writes_to_moviemaker_log = True
     sys.excepthook = hook
