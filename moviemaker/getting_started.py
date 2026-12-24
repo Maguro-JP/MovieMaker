@@ -120,7 +120,7 @@ def ai_state():
         return "", ai_movie.missing_python_text(configured)
     if not configured:
         python, kind = ai_movie.managed_python()
-        if bundled_ai.is_bundled(python):
+        if bundled_ai.is_bundled(python) and kind == "cpu":
             return kind, BUNDLED_READY + (BUNDLED_NOTE if needs_gpu_setup() else _cpu_note())
         if python:
             return kind, "準備済みです（GPU 用）。" if kind == "gpu" else "準備済みです（CPU 用）。" + _cpu_note()
@@ -156,9 +156,12 @@ def needs_setup():
 
 
 def bundle_in_use():
-    """いま、アプリに同梱した AI 用の一式で動いているか（自分で指定した Python も、準備済みの環境も無い）。"""
+    """いま、アプリに同梱した AI 用の一式だけ（CPU 用）で動いているか（自分で指定した Python も、準備済みの物も無い）。"""
     from . import ai_movie, bundled_ai
-    return not os.environ.get("MOVIEMAKER_AI_PYTHON") and bundled_ai.is_bundled(ai_movie.managed_python()[0])
+    if os.environ.get("MOVIEMAKER_AI_PYTHON"):
+        return False
+    python, kind = ai_movie.managed_python()
+    return kind == "cpu" and bundled_ai.is_bundled(python)
 
 
 def needs_gpu_setup():

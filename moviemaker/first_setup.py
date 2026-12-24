@@ -139,9 +139,14 @@ def fetch_note(engine):
 
 
 def _ai_item(kind):
-    size, space = gpu_setup.torch_bytes(kind)
+    beside = kind == "gpu" and bool(bundled_ai.find())  # 同梱の一式に、GPU 用の PyTorch だけを足す
+    size, space = gpu_setup.torch_bytes(kind, beside)
     rough = False
     root = gpu_setup.data_root() or Path.home()
+    if beside:
+        if bundled_ai.gpu_marked(root / bundled_ai.GPU_FOLDER, bundled_ai.GPU_INSTALLED):
+            size, space, rough = 0, gpu_setup.BESIDE_SPACE, True  # 前の回に入れ終わり、動くかの確認だけが残っている
+        return Item("AI を動かす部品", size, space, root, rough=rough)
     env = root / (gpu_setup.CPU_ENV_NAME if kind == "cpu" else gpu_setup.ENV_NAME)
     if getting_started.torch_build(env / "Scripts" / "python.exe") == ("cpu" if kind == "cpu" else "cuda"):
         size, space, rough = 0, gpu_setup.OTHER_SPACE, True  # 前の回の途中で、いちばん大きい部品まで入っている
@@ -289,7 +294,7 @@ def space_text(plan):
         have = "空きを読めませんでした" if free is None else f"いまの空き {size_text(free)}"
         size = f"{size_text(need)}（{have}）" if need else f"残りの部品の分（{have}）"
         rows.append(size + (f"  {folder.anchor or folder}" if len(plan.space()) > 1 else ""))
-    if plan.setup and plan.size:
+    if plan.setup and plan.size and not (plan.kind == "gpu" and bundled_ai.find()):
         # ほかの部品は、入れる日によって版と大きさが変わる
         rows.append("ほかの部品の版によって、要る空きは少し変わります。余裕を持って空けてください。")
     if not plan.shortage() and any(free is not None and free < need for _, need, free in plan.space()):
@@ -309,7 +314,9 @@ def notes(plan):
     if plan.blocked and plan.setup:
         lines.append("".join(getting_started.gpu_advice(plan.blocked)))
     if any(item.profile is None and item.size for item in plan.items):
-        lines.append("AI を動かす部品のうち、いちばん大きい PyTorch の大きさです。ほかの部品の大きさは、入れるときに決まります。")
+        lines.append("AI を動かす部品は、GPU 用の PyTorch だけを取得します。ほかの部品は、アプリに同梱の物を使います。"
+                     if plan.kind == "gpu" and bundled_ai.find() else
+                     "AI を動かす部品のうち、いちばん大きい PyTorch の大きさです。ほかの部品の大きさは、入れるときに決まります。")
     if plan.setup and plan.engine == "wan" and plan.swap:
         cpu, turbo = gpu_setup.torch_bytes("cpu")[0], _model_item("", model_download_view.turbo_profile()).size
         parts = "" if getting_started.bundle_in_use() else f"CPU 用の部品（{store.format_size(cpu)}）と "
@@ -599,8 +606,10 @@ class FirstSetup(QDialog):
 
     def _on_step(self, index):
         names = gpu_setup.steps(self.setup.mode)
-        self._step = f"手順 {index + 1} / {len(names)}　{names[index][1]}"
-        self._detail(f"{index + 1} / {len(names)}")
+        rows = list(self.setup.rows)  # 通らない手順は、数に入れない
+        at = f"{rows.index(index) + 1} / {len(rows)}"
+        self._step = f"手順 {at}　{names[index][1]}"
+        self._detail(at)
         self._tell_progress()
 
     def _on_result(self, result):

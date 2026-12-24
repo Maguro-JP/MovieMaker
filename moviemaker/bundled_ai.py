@@ -6,6 +6,9 @@ CPU で動く作成に要る物は、組み立て終えた形でインストー�
 一式は tools/build_ai_python.py が作り、作ったときの印（MANIFEST）を中に置く。ここでは、起動を遅くしないように
 Python を動かさず、印と、主なファイルの有無・大きさだけを見る。中身の壊れは、作成が部品の読み込みで失敗したときに、
 一式を動かし、全部のファイルの中身を、作ったときの控え（DIGESTS）と比べて確かめる（examine）。壊れていると分かった一式は使わず、「AI の準備」で環境を作る道に戻す。
+
+GPU で動かすときは、「AI の準備」が別のフォルダー（GPU_FOLDER）に入れた GPU 用の PyTorch を、一式の物より先に読ませる。
+Python と、ほかの部品は、一式の物をそのまま使う。
 """
 import hashlib
 import json
@@ -17,10 +20,15 @@ import sys
 import threading
 import time
 
+from . import ai_parts
+
 FOLDER = "ai-python"
 MANIFEST = "bundle.json"
 DIGESTS = "bundle-files.json"  # 全部のファイルの、中身の印（SHA-256）
 INSTALLED = "installed.ini"  # インストーラーが、入れた時刻を書くファイル。入れ直したことを見分けるための物
+GPU_FOLDER = "gpu-parts"  # GPU 用の PyTorch を入れる、利用者のフォルダーの中の置き場
+# 置き場の中の印。入れ終わったことと、動くと確かめたこと。中には、何を入れたか（gpu_mark）を書く
+GPU_INSTALLED, GPU_READY = "installed", "ready"
 BROKEN_MARK = "bundled-ai-broken.txt"
 RECHECK = 10  # 秒。画面は、続けて何度も状態を聞く。その間は、ファイルを見直さない
 PROBE_LIMIT = 300
@@ -128,6 +136,28 @@ def forget():
 def is_bundled(python):
     place = folder()
     return place is not None and bool(python) and Path(python) == python_in(place)
+
+
+def gpu_mark():
+    """GPU 用の PyTorch の印。アプリの更新で版が変わったら、前の物を使わずに、入れ直させる。"""
+    return " ".join([*ai_parts.TORCH, "python" + ai_parts.PYTHON])
+
+
+def gpu_marked(place, name):
+    """GPU 用の PyTorch の置き場に、今の版の印（GPU_INSTALLED か GPU_READY）があるか。"""
+    try:
+        return (Path(place) / name).read_text(encoding="utf-8").strip() == gpu_mark()
+    except (OSError, ValueError):
+        return False
+
+
+def gpu_parts():
+    """動くと確かめてある、GPU 用の PyTorch の置き場。無いか、入れている途中なら None。"""
+    local = os.environ.get("LOCALAPPDATA")
+    place = Path(local) / "MovieMaker" / GPU_FOLDER if local else None
+    if place is None or not gpu_marked(place, GPU_READY) or not (place / "torch" / "__init__.py").is_file():
+        return None
+    return str(place)
 
 
 def mark(broken):

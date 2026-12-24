@@ -53,16 +53,19 @@ def _base_gone(env):
 def managed_python():
     """使える AI 用の Python と種類（"gpu"・"cpu"）。無ければ (None, None)。
 
-    「AI の準備」が作った環境を先に使い、無ければ、アプリに同梱した CPU 用の一式を使う。
+    順番は、前の版の「AI の準備」が作った GPU 用の環境、同梱の一式に GPU 用の PyTorch を足した形、CPU 用の環境、一式だけ。
+    GPU 用の PyTorch を足した形でも、返すのは同梱の Python。足した物を読ませるのは without_python_settings。
     """
     local = os.environ.get("LOCALAPPDATA")
-    if local:
-        for name in AI_ENVS:
-            env = Path(local) / "MovieMaker" / name
-            executable = env / "Scripts" / "python.exe"
-            if (env / "ready").is_file() and executable.is_file() and not _base_gone(env):
-                return str(executable), name.split("-")[0]
     bundled = bundled_ai.find()
+    for name in AI_ENVS:
+        kind = name.split("-")[0]
+        env = Path(local or "") / "MovieMaker" / name
+        executable = env / "Scripts" / "python.exe"
+        if local and (env / "ready").is_file() and executable.is_file() and not _base_gone(env):
+            return str(executable), kind
+        if kind == "gpu" and bundled and bundled_ai.gpu_parts():
+            return bundled, kind
     return (bundled, "cpu") if bundled else (None, None)
 
 
@@ -228,12 +231,15 @@ def without_python_settings(python, env):
     PYTHONPATH で足していることがあるので、ほかの場所の Python を指す PYTHONHOME だけを除く。
 
     同梱の Python は、「AI の準備」が作る環境（venv）と違い、利用者のフォルダーに入れた部品を先に読む。
-    版の違う部品が混ざると動かないので、読ませない。
+    版の違う部品が混ざると動かないので、読ませない。GPU 用の PyTorch を入れてあるときだけ、それを先に読ませる。
     """
     own = python in (os.environ.get("MOVIEMAKER_AI_PYTHON"), sys.executable)
     kept = {name: value for name, value in env.items()
             if name.upper() != "PYTHONHOME" and (own or not name.upper().startswith("PYTHON"))}
-    return kept if own else {**kept, "PYTHONNOUSERSITE": "1"}
+    if own:
+        return kept
+    parts = bundled_ai.gpu_parts() if bundled_ai.is_bundled(python) else None
+    return {**kept, "PYTHONNOUSERSITE": "1", **({"PYTHONPATH": parts} if parts else {})}
 
 
 def run_process(args, folder, check, stage, config=None):

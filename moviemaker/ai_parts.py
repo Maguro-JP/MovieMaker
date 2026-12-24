@@ -8,6 +8,10 @@ import urllib.request
 
 from . import net_route
 
+PYTHON = "3.12"  # 同梱の Python。部品（C の部品）は、この版でしか読めない
+# 取得先は 2 つとも、版と Python が同じなら、要る部品も同じ（wheel の METADATA の Requires-Dist で確かめた）。
+# だから、CPU 版を入れた一式に GPU 用を足すときは、PyTorch の wheel 1 つだけを入れればよい
+TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cu128"]
 CPU_TORCH = ["torch==2.8.0", "--index-url", "https://download.pytorch.org/whl/cpu"]
 # 専用の Python の隣へ置く、Visual C++ の DLL（msvc-runtime が、環境の Scripts へ入れる物のうち、使う物）
 RUNTIME_DLLS = ("vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll", "msvcp140.dll", "msvcp140_1.dll",
@@ -18,6 +22,14 @@ IMPORTS = ("import torch, onnxruntime, sentencepiece; "
 CPU_CHECK = (IMPORTS + "; from diffusers import StableDiffusionPipeline; "
              "from transformers import AutoModelForCausalLM; assert float(torch.ones(2).sum()) == 2.0")
 PIP = ["-m", "pip", "install", "--disable-pip-version-check"]
+
+
+def beside_command(python, folder, torch):
+    """同梱の一式には触れずに、torch だけを folder に入れるコマンド。folder を PYTHONPATH に渡すと、一式の物より先に読まれる。
+
+    --upgrade は、入れる途中で切れた前の回の残りがあるときに、残りを使わずに置き換えさせるため（無いと、残したまま成功と答える）。
+    """
+    return [str(python), *PIP, "--no-deps", "--no-compile", "--upgrade", "--target", str(folder), *torch]
 
 
 def isolated_env(env):

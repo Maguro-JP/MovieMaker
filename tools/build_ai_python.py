@@ -28,8 +28,8 @@ from moviemaker import ai_parts, bundled_ai  # noqa: E402
 
 WINDOWS = os.name == "nt"
 
-# GPU 用の環境は、この Python から作った venv になる。3.12 から上げるときは、環境の名前（gpu_setup.ENV_NAME）も変える
-# （前の Python で作った環境の部品は、新しい Python では読めない）
+# GPU 用の PyTorch は、この Python に読ませる。3.12 から上げるときは、ai_parts.PYTHON と、環境の名前（gpu_setup.ENV_NAME）も変える
+# （前の Python 用の部品は、新しい Python では読めない）
 PYTHON_VERSION, PYTHON_BUILD = "3.12.16", "20261215"
 ARCHIVES = {  # 配布元の SHA256SUMS の値
     "win32": ("x86_64-pc-windows-msvc", "51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da"),
@@ -310,8 +310,17 @@ def check(place, workers=ROOT / "moviemaker"):
         from tools.ai_setup_check import check_runtime
         check_runtime(str(python), place)
     with tempfile.TemporaryDirectory(prefix="moviemaker-venv ") as folder:
-        # GPU 用の準備は、この Python から環境を作る。取得をせずに、pip まで動く環境になるか
-        env = Path(folder) / "山田 太郎" / "gpu"
+        # GPU 用の準備は、この一式に PyTorch だけを足す。確認用の PC に GPU は無いので、CPU 版を同じ入れ方で入れて、
+        # 一式には書き込まずに入り、足した物のほうが読まれるかを見る
+        beside = Path(folder) / "山田 太郎" / bundled_ai.GPU_FOLDER
+        work = beside.parent / "tmp"
+        work.mkdir(parents=True)
+        run(ai_parts.beside_command(python, beside, ai_parts.CPU_TORCH), TEMP=str(work), TMP=str(work), TMPDIR=str(work))
+        run([python, "-c", ai_parts.CPU_CHECK + "; import os, sys; "
+             "assert os.path.samefile(os.path.dirname(os.path.dirname(torch.__file__)), sys.argv[1]), torch.__file__; "
+             "print('BESIDE OK', torch.__version__)", beside], PYTHONPATH=str(beside))
+        # 前の版の準備で作った CPU 用の環境は、この Python につなぎ直す。取得をせずに、pip まで動く環境になるか
+        env = Path(folder) / "山田 太郎" / "cpu"
         run([python, "-m", "venv", env], PIP_NO_INDEX="1")
         run([env / ("Scripts/python.exe" if WINDOWS else "bin/python"), "-m", "pip", "--version"])
     print("OK", flush=True)
