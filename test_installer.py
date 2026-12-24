@@ -54,7 +54,8 @@ class ScriptTest(unittest.TestCase):
     def test_nobody_is_asked_for_the_permission_of_an_administrator(self):
         self.assertEqual(setting("PrivilegesRequired"), "lowest")
         self.assertNotIn("dialog", setting("PrivilegesRequiredOverridesAllowed") or "")
-        self.assertEqual(setting("DefaultDirName"), r"{autopf}\{#MyAppName}")
+        self.assertEqual(setting("DefaultDirName"), r"{code:ProgramsPlace}\{#MyAppName}")
+        self.assertTrue(in_order(body("ProgramsPlace"), "try", "ExpandConstant('{autopf}')", "except", r"GetEnv('USERPROFILE') + '\AppData\Local\Programs'"))
 
     def test_the_identity_is_the_one_of_the_published_versions(self):
         """変えると、前の版を見つけられず、2 つ残る。"""
@@ -73,12 +74,26 @@ class ScriptTest(unittest.TestCase):
         self.assertNotIn("[Dirs]", LINES)
         deleted = [re.search(r'Name: "([^"]+)"', line)[1] for line in LINES if line.startswith("Type: ")]
         for name in deleted:
-            self.assertRegex(name, r"^\{app\}\\(_internal|ai-python|\{#OldName\}|\{#DoneName\}|models\\installed\.ini)$|MyOtherName\}\.lnk", name)
+            self.assertRegex(name, r"^\{app\}\\(_internal|ai-python|\{#OldName\}|\{#DoneName\}(\{code:SetAside\})?|models\\installed\.ini)$|^\{code:ShellPlace\|auto(desktop|programs)\}\\\{#(MyAppName|MyOtherName|SetupIcon)\}\.lnk$", name)
+
+    def test_a_place_of_windows_that_cannot_be_read_does_not_stop_the_installation(self):
+        """つながらない共有フォルダーを指すデスクトップの定数を、[Code] の外で使うと、導入が始まる前に止まる。"""
+        sections = "\n".join(LINES).split("[Code]", 1)[0]
+        self.assertNotIn("[Icons]", LINES)
+        self.assertEqual(re.findall(r"\{(?:auto|user|common|local|group)\w*\}", sections), [])
+        self.assertEqual(re.findall(r"ExpandConstant\('\{((?!app|tmp)\w+)\}", SCRIPT), ["autopf"])
+        self.assertTrue(in_order(body("ShellPlace"), "try", "ExpandConstant('{' + Name + '}')", "except", "ExpandConstant('{app}')"))
+        self.assertTrue(in_order(body("PutIcon"), "if Folder <> ExpandConstant('{app}') then", "try", "CreateShellLink(", "except"))
+
+    def test_the_place_of_the_app_is_told_when_no_icon_was_made(self):
+        self.assertTrue(in_order(body("PutIcons"), "Made := PutIcon(Programs", "if PutIcon(Desktop", "Made := True;",
+                                 "if not Made then", "Ask(", r"Place + '\MovieMaker.exe'"))
+        self.assertTrue(in_order(body("CurStepChanged"), "RemoveFormer;", "PutIcons;"))
 
     def test_the_folder_of_models_is_never_handled_as_a_whole(self):
         """入れる先に、利用者のモデルの置き場（models）があることがある。扱うのは、インストーラーが入れる名前だけにする。"""
         names = re.findall(r"Result := '([^']+)'", body("PartName"))
-        self.assertEqual(names, ["MovieMaker.exe", "_internal", "ai-python"] + [
+        self.assertEqual(names, ["_internal", "MovieMaker.exe", "ai-python"] + [
             "models\\" + name for name in (bundled_models.TURBO, bundled_models.TRANSLATOR, bundled_models.RIFE,
                                            bundled_models.SHARPEN, bundled_models.INSTALLED)])
         self.assertIn(f"Parts = {len(names)};", SCRIPT)
@@ -95,14 +110,28 @@ class ScriptTest(unittest.TestCase):
 
     def test_a_failure_brings_the_former_version_back(self):
         """文だけの確認。本物の Setup での動きは、check_installer_update.ps1 が見る。"""
-        self.assertIn('Name: "{code:SetAside|', "\n".join(LINES))
+        self.assertIn('{code:SetAside}"', "\n".join(LINES))
         self.assertTrue(in_order(body("SetAside"), "if Installing then", "MoveFormer;"))
         self.assertTrue(in_order(body("MoveFormer"), r"if DirExists(Place + '\{#OldName}') then", "RestoreFormer;",
-                                 "if MoveAside then", "Aside := True;", "MoveBack;", "Abort;"))
-        self.assertTrue(in_order(body("RestoreFormer"), r"if Exists(Place + '\{#OldName}\' + PartName(I)) then", "Remove(", "MoveBack"))
-        self.assertTrue(in_order(body("DeinitializeSetup"), "if Aside then", "RestoreFormer;", "PutIconBack("))
+                                 "if MoveAside then", "Aside := True;", "RestoreFormer;", "Abort;"))
+        self.assertTrue(in_order(body("DeinitializeSetup"), "if Aside then", "RestoreFormer;"))
         self.assertTrue(in_order(body("CurStepChanged"), "Installing := True;", "if Aside then", "Aside := False;",
                                  r"RenameFile(Place + '\{#OldName}', Place + '\{#DoneName}')"))
+
+    def test_a_spare_copy_replaces_the_app_only_when_it_is_whole(self):
+        """消し残りを前の版として戻すと、使えていた版が起動できなくなる。"""
+        self.assertTrue(in_order(body("Working"), r"FileExists(Folder + '\MovieMaker.exe') and FileExists(Folder + Marker)"))
+        self.assertTrue(in_order(body("BringBack"), r"Whole := Working(Place + '\{#OldName}');", "if Whole then", r"Remove(Place + '\' + PartName(I))",
+                                 r"else if Exists(Place + '\' + PartName(I))", "Remove(Old + PartName(I));", "if not Result then", "Exit;", "RenameFile("))
+
+    def test_what_the_uninstaller_could_not_delete_is_marked_as_ours(self):
+        """印が無いと、次に入れるときに、ほかのアプリの物として断る。"""
+        marks = re.findall(r"MarkLeft\(ExpandConstant\('\{app\}(.+?)'\), '(.+?)'\);", body("CurUninstallStepChanged"))
+        self.assertEqual(marks, [("\\_internal", r"\moviemaker\generate_ai.py"), (r"\ai-python", r"\installed.ini")])
+        self.assertIn("Marker = '" + "".join(marks[0]) + "';", SCRIPT)
+        self.assertIn("'" + "".join(marks[1]) + "'", body("Owned"))
+        self.assertIn("CurUninstallStep = usPostUninstall", body("CurUninstallStepChanged"))
+        self.assertIn("if DirExists(Folder)", body("MarkLeft"))
 
     def test_an_open_app_is_closed_before_the_files_are_replaced(self):
         self.assertEqual(setting("CloseApplications"), "force")
@@ -131,10 +160,18 @@ class ScriptTest(unittest.TestCase):
     def test_the_new_version_must_start_before_the_former_one_is_removed(self):
         self.assertIn(startup.INSTALLED_CHECK, body("StartProblem"))
         self.assertTrue(in_order(body("StartProblem"), "Exec(", "SysErrorMessage(Code)", "Code <> 0", "LoadStringsFromFile("))
-        self.assertTrue(in_order(body("CurStepChanged"), "Problem := StartProblem;", "TellProblem;", "RemoveFormer;"))
-        self.assertTrue(in_order(body("RemoveFormer"), "if Problem = '' then", "'runas'", "RenameIcon("))
+        self.assertTrue(in_order(body("RemoveFormer"), "if Problem = '' then", "'runas'"))
         run = next(line for line in LINES if "postinstall" in line)
         self.assertIn("Check: Starts", run)
+
+    def test_an_update_that_does_not_start_goes_back_to_the_former_version(self):
+        """登録を書き換える前の [Registry] で確かめる。そこでの中止は、置いた物を消し、前の版のまま終わる。"""
+        line = next(line for line in LINES if "{code:CheckStart}" in line)
+        self.assertTrue(line.startswith("Root: HKA;") and line.endswith("Flags: dontcreatekey"), line)
+        self.assertTrue(in_order(body("CheckStart"), "Problem := StartProblem(Place);", r"Aside and Working(Place + '\{#OldName}')",
+                                 "not IsAdminInstallMode and RegKeyExists(HKCU, UninstallKey)", r"Back := StartProblem(Place + '\{#OldName}') = '';",
+                                 "TellProblem(Back);", "if Back then", "Abort;"))
+        self.assertNotIn("StartProblem", body("CurStepChanged"))  # ここでは、登録がもう新しい版になっている
 
     def test_the_checks_use_the_place_of_the_installer(self):
         text = (ROOT / "tools" / "full_check.ps1").read_text(encoding="utf-8")
@@ -143,12 +180,14 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("run: ./tools/check_installer_update.ps1", flow)
         self.assertIn("'tools/check_installer_update.ps1'", flow)
 
-    def test_the_check_on_windows_covers_an_interrupted_update_and_a_former_version_that_stays(self):
+    def test_the_check_on_windows_covers_the_ways_an_installation_can_stop(self):
         text = (ROOT / "tools" / "check_installer_update.ps1").read_text(encoding="utf-8")
         self.assertIn(f'Join-Path $place "{defined("OldName")}"', text)
         self.assertIn("Restored the former version.", text)
         self.assertIn(defined("MyOtherName") + ".lnk", text)
         self.assertIn(r"models\hub", text)
+        for words in ("User Shell Folders", "Could not find autodesktop", "アイコンを作れませんでした", r"_internal\busy.bin", "The new version does not start.", "DisplayVersion"):
+            self.assertIn(words, text)
 
     def test_the_longest_path_fits_with_a_long_user_name(self):
         """利用者のフォルダーの名前（20 文字の名前と、同じ名前があったときに Windows が足す PC の名前など）と、更新中の控えを足しても、260 文字に届かない。"""

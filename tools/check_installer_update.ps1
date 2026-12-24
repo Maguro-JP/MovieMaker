@@ -1,7 +1,9 @@
 # 作ったインストーラーで、利用者の PC で起きる入れ替えを通す（tools/full_check.ps1 が作って入れたあとに動かす）。
 # 1. アプリを開いたままの更新  2. 途中で止まった更新の控えからの更新  3. 消したあとに利用者の物が残ること
-# 4. 管理者の許可で入れた前の版からの更新（片付けられなかったときと、その次の更新も）
-# 5. 名前に日本語と空白があり、管理者でなく、ドキュメントに書けない利用者での導入
+# 4. 消し残りがある場所への入れ直し  5. デスクトップとスタートメニューの場所を読めない PC での導入
+# 6. 起動できない版への更新で、前の版に戻ること
+# 7. 管理者の許可で入れた前の版からの更新（片付けられなかったときと、その次の更新も）
+# 8. 名前に日本語と空白があり、管理者でなく、ドキュメントに書けない利用者での導入
 # 許可の窓（UAC）で「いいえ」を押す所は、検査の PC では窓が出ないので、確かめられない。
 $ErrorActionPreference = "Stop"
 $version = (Get-Content "VERSION" -Raw).Trim()
@@ -12,18 +14,22 @@ $app = Join-Path $place "MovieMaker.exe"
 $log = Join-Path $env:RUNNER_TEMP "moviemaker-update.log"
 $quiet = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
 
-function Wait-Ended($process, $what, $seconds = 300) {
+function Wait-Ended($process, $what, $seconds = 300, $code = 0) {
   $null = $process.Handle  # 先に読んでおかないと、終わったあとに終了コードを読めない
   if (-not $process.WaitForExit($seconds * 1000)) {
     Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
     throw "$what timed out."
   }
-  if ($process.ExitCode -ne 0) {
+  if ($process.ExitCode -ne $code) {
     if (Test-Path $log) { Get-Content $log -Tail 40 }
     throw "$what failed ($($process.ExitCode))."
   }
 }
-function Install($path) { Wait-Ended (Start-Process $path -ArgumentList ($quiet + "/LOG=`"$log`"") -PassThru) (Split-Path $path -Leaf) }
+function Install($path, $code = 0) { Wait-Ended (Start-Process $path -ArgumentList ($quiet + "/LOG=`"$log`"") -PassThru) (Split-Path $path -Leaf) -code $code }
+function Uninstall {
+  Wait-Ended (Start-Process (Join-Path $place "unins000.exe") -ArgumentList $quiet -PassThru) "The uninstaller"
+  Assert (-not (Test-Path $app)) "The app is uninstalled."
+}
 function Open-App($path) {
   $opened = Start-Process $path -PassThru
   Start-Sleep -Seconds 10
@@ -80,8 +86,56 @@ Assert (-not ((Test-Path $stale) -or (Test-Path $half) -or (Test-Path $old))) "N
 Wait-Ended (Start-Process $app -ArgumentList "--installed-check" -PassThru) "The app after the interrupted update"
 Assert-Kept
 
-Wait-Ended (Start-Process (Join-Path $place "unins000.exe") -ArgumentList $quiet -PassThru) "The uninstaller"
-Assert (-not (Test-Path $app)) "The app is uninstalled."
+# 使用中の物は消せずに残る。次に入れるときに、ほかのアプリの物と取り違えないこと
+$busy = Join-Path $place "_internal\busy.bin"
+Set-Content $busy "busy"
+$held = [IO.File]::Open($busy, "Open", "Read", "Read")  # 動いている exe と同じで、ほかからは消せない
+Uninstall
+Assert (Test-Path $busy) "A part that was in use is left."
+$held.Dispose()
+Install $installer
+Assert (-not (Test-Path $busy)) "What was left is cleared by the next installation."
+Assert-Kept
+Uninstall
+
+# 会社や学校の PC のように、デスクトップとスタートメニューの場所が、つながらない所を指している形
+$folders = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+$before = @{}
+foreach ($name in "Desktop", "Programs") {
+  $before[$name] = (Get-Item $folders).GetValue($name, $null, "DoNotExpandEnvironmentNames")
+  Set-ItemProperty $folders $name "Q:\moviemaker-check\$name" -Type ExpandString
+}
+try {
+  Install $installer
+  Assert ((Get-Content $log -Raw).Contains("Could not find autodesktop")) "The desktop could not be read."
+  Assert ((Get-Content $log -Raw).Contains("アイコンを作れませんでした")) "The place of the app is told instead of an icon."
+  Install $installer
+  Wait-Ended (Start-Process $app -ArgumentList "--installed-check" -PassThru) "The app without an icon"
+  Uninstall
+} finally {
+  foreach ($name in $before.Keys) { Set-ItemProperty $folders $name $before[$name] -Type ExpandString }
+}
+Install $installer
+
+# 起動できない版への更新。where.exe は、アプリの確認の引数を渡すと、0 でない終了コードで終わる
+$broken = Join-Path $env:RUNNER_TEMP "broken"
+New-Item -ItemType Directory -Force "$broken\installer", "$broken\dist\MovieMaker\_internal\moviemaker" | Out-Null
+Copy-Item "installer\moviemaker.iss" "$broken\installer"
+Copy-Item "$env:SystemRoot\System32\where.exe" "$broken\dist\MovieMaker\MovieMaker.exe"
+Set-Content "$broken\dist\MovieMaker\_internal\moviemaker\generate_ai.py" "broken"
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/Q" "/DMyAppVersion=99.0" "$broken\installer\moviemaker.iss"
+if ($LASTEXITCODE -ne 0) { throw "The installer of the broken version could not be made ($LASTEXITCODE)." }
+$hash = (Get-FileHash $app).Hash
+Install "$broken\dist-installer\MovieMaker-Setup-99.0.exe" 5
+Assert ((Get-Content $log -Raw).Contains("The new version does not start.")) "The version that does not start is noticed."
+Assert ((Get-FileHash $app).Hash -eq $hash) "The former version is back."
+Assert ((Get-ItemProperty "HKCU:\$key").DisplayVersion -eq $version) "The list of apps shows the former version."
+Assert (@(Get-Icons).Count -eq 1) "The icon of the former version is kept."
+Assert (-not (Test-Path (Join-Path $place ".mm-*"))) "No spare copy is left after going back."
+Wait-Ended (Start-Process $app -ArgumentList "--installed-check" -PassThru) "The former version after going back"
+Assert-Kept
+
+Uninstall
 Assert-Kept
 
 # 本物の、管理者の許可で入れる版。中身が変わらないように、公開済みの版を名指しする

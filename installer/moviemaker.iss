@@ -27,6 +27,12 @@
 ;
 ; 更新: 前の部品を控え ({app}\.mm-old) へ移してから置く。途中で止まったら、控えから前の版へ
 ; 戻す。先に消すと、空きの不足や中止のときに、前の版も新しい版も起動できなくなる。
+; 新しい版が起動できないときも、同じ道で前の版へ戻す。アンインストールの登録とアイコンは、
+; 起動を確かめたあとに書き換わるので、前の版のまま残る。
+;
+; デスクトップやスタートメニューの場所は、つながらない共有フォルダーや外したドライブを指していると
+; 読めない。{autodesktop} などを各セクションに直接書くと、そこで導入が止まるので、[Code] の
+; ShellPlace で読み、アイコンも [Code] で作る。読めなければ、アイコンを作らずに進める。
 ;
 ; 入れる先には、利用者の物があることがある (/DIR でモデルの置き場を選んだときなど)。動かす物と消す物は、
 ; インストーラーが置いた印のある物だけにする (下の Owned)。印の無い _internal と ai-python がある場所には入れない。
@@ -65,6 +71,7 @@
 #define DoneName ".mm-end"
 ; 前の版が残ったときの、新しい版のアイコンの名前
 #define MyOtherName "MovieMaker (新しい版)"
+#define SetupIcon "MovieMaker GPU Setup"
 ; 入れる物のおおよその大きさ (MB)。これより空きが少ないときだけ、入れる場所を聞く
 #define NeedMB 500
 #ifdef AiPython
@@ -85,7 +92,8 @@ AppId={{#MyAppId}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\{#MyAppName}
+; {autopf} と同じ場所。直接書くと、場所を読めない PC で、Setup が開く前に止まる
+DefaultDirName={code:ProgramsPlace}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=..\dist-installer
@@ -123,8 +131,7 @@ japanese.ApplicationsFound=次のアプリが動いています。閉じてか�
 ; 前の版の部品が残ると、2 つの版が混ざって動かない。[InstallDelete] は、動いているアプリを閉じたあと、
 ; ファイルを置く前に処理されるので、ここで控えへ移す。BeforeInstall の中の失敗は、窓を出すだけで
 ; 先へ進むので使わない。{code:...} の中の失敗と中止は、導入を止めて、置いた物を消す
-Type: files; Name: "{code:SetAside|{autodesktop}\{#MyOtherName}.lnk}"
-Type: files; Name: "{autoprograms}\{#MyOtherName}.lnk"
+Type: files; Name: "{app}\{#DoneName}{code:SetAside}"
 
 [UninstallDelete]
 ; 利用者のフォルダーは書けるので、動かしている間に Python が控え (__pycache__) を足すことがある
@@ -134,8 +141,13 @@ Type: filesandordirs; Name: "{app}\ai-python"
 #endif
 Type: filesandordirs; Name: "{app}\{#OldName}"
 Type: filesandordirs; Name: "{app}\{#DoneName}"
-Type: files; Name: "{autodesktop}\{#MyOtherName}.lnk"
-Type: files; Name: "{autoprograms}\{#MyOtherName}.lnk"
+; アイコンは [Code] の PutIcons が作る。ここの場所は、入れるときに決まり、アンインストールのときには読み直さない
+Type: files; Name: "{code:ShellPlace|autodesktop}\{#MyAppName}.lnk"
+Type: files; Name: "{code:ShellPlace|autodesktop}\{#MyOtherName}.lnk"
+Type: files; Name: "{code:ShellPlace|autodesktop}\{#SetupIcon}.lnk"
+Type: files; Name: "{code:ShellPlace|autoprograms}\{#MyAppName}.lnk"
+Type: files; Name: "{code:ShellPlace|autoprograms}\{#MyOtherName}.lnk"
+Type: files; Name: "{code:ShellPlace|autoprograms}\{#SetupIcon}.lnk"
 
 [Files]
 Source: "..\dist\MovieMaker\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -158,10 +170,10 @@ Filename: "{app}\models\installed.ini"; Section: "models"; Key: "at"; String: "{
 Type: files; Name: "{app}\models\installed.ini"
 #endif
 
-[Icons]
-Name: "{autoprograms}\MovieMaker GPU Setup"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--ai-setup"; WorkingDir: "{app}"
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Check: WantsDesktopIcon
+[Registry]
+; 何も書かない。部品を置き終えてから、アンインストールの登録を書き換えるまでの間に、起動を確かめるための行。
+; ここでの中止は、置いた物を消して、前の版のまま終わる
+Root: HKA; Subkey: "Software\{#MyAppPublisher}{code:CheckStart}"; Flags: dontcreatekey
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent; Check: Starts
@@ -170,6 +182,7 @@ Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "{cm:Launch
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppId}_is1';
   Parts = 8;
+  Marker = '\_internal\moviemaker\generate_ai.py';
 
 var
   Place: String;          { 入れる先。app の定数は、失敗して終わる所では使えないことがある }
@@ -184,12 +197,13 @@ begin
 end;
 
 { アプリの部品。入れる先に利用者が置いた物を動かさないように、入れた物の名前だけを扱う。
+  _internal は、MovieMaker.exe が残っていれば印が無くても自分の物と分かるので、先に移す。
   models は、利用者のモデルの置き場でもあり得るので、丸ごとは扱わない。印 (installed.ini) は、ほかの物を移し終えるまで残す }
 function PartName(Index: Integer): String;
 begin
   case Index of
-    0: Result := 'MovieMaker.exe';
-    1: Result := '_internal';
+    0: Result := '_internal';
+    1: Result := 'MovieMaker.exe';
     2: Result := 'ai-python';
     3: Result := 'models\sd-turbo';
     4: Result := 'models\opus-mt-ja-en';
@@ -208,7 +222,13 @@ end;
 { Folder に、このアプリが入っているか。MovieMaker.exe はセキュリティーソフトに消されることがあるので、中の部品でも見分ける }
 function AppIsIn(Folder: String): Boolean;
 begin
-  Result := FileExists(Folder + '\MovieMaker.exe') or FileExists(Folder + '\_internal\moviemaker\generate_ai.py');
+  Result := FileExists(Folder + '\MovieMaker.exe') or FileExists(Folder + Marker);
+end;
+
+{ Folder の部品が、起動できる版としてそろっているか }
+function Working(Folder: String): Boolean;
+begin
+  Result := FileExists(Folder + '\MovieMaker.exe') and FileExists(Folder + Marker);
 end;
 
 { Folder にある部品が、インストーラーの置いた物か。同じ名前のフォルダーを、利用者が前から使っていることがある }
@@ -360,19 +380,39 @@ begin
   end;
 end;
 
-{ アイコンを消した利用者の所に、更新のたびに作り直さない }
-function WantsDesktopIcon: Boolean;
+{ プログラムを入れる場所。読めなければ、Windows の決まった場所にする }
+function ProgramsPlace(Param: String): String;
 begin
-  Result := DesktopIcon;
+  try
+    Result := ExpandConstant('{autopf}');
+  except
+    Log('Could not find {autopf}: ' + GetExceptionMessage);
+    Result := GetEnv('USERPROFILE') + '\AppData\Local\Programs';
+  end;
 end;
 
-procedure CheckDesktopIcon;
+{ Windows の場所（デスクトップなど）。つながらない共有フォルダーや外したドライブを指していると読めない。
+  そのときは入れる先を返す。そこにアイコンは無いので、探しても消しても何も起きず、作る所 (PutIcon) は見分けられる }
+function ShellPlace(Name: String): String;
 begin
-  if RegKeyExists(HKA, UninstallKey) then
-    DesktopIcon := FileExists(ExpandConstant('{autodesktop}\{#MyAppName}.lnk')) or
-      FileExists(ExpandConstant('{autodesktop}\{#MyOtherName}.lnk'))
-  else if FormerUninstaller <> '' then
-    DesktopIcon := FileExists(ExpandConstant('{commondesktop}\{#MyAppName}.lnk'))
+  try
+    Result := ExpandConstant('{' + Name + '}');
+  except
+    Log('Could not find ' + Name + ': ' + GetExceptionMessage);
+    Result := ExpandConstant('{app}');
+  end;
+end;
+
+{ アイコンを消した利用者の所に、更新のたびに作り直さない }
+procedure CheckDesktopIcon;
+var
+  Desktop: String;
+begin
+  if RegKeyExists(HKA, UninstallKey) then begin
+    Desktop := ShellPlace('autodesktop');
+    DesktopIcon := FileExists(Desktop + '\{#MyAppName}.lnk') or FileExists(Desktop + '\{#MyOtherName}.lnk');
+  end else if FormerUninstaller <> '' then
+    DesktopIcon := FileExists(ShellPlace('commondesktop') + '\{#MyAppName}.lnk')
   else
     DesktopIcon := True;
 end;
@@ -411,34 +451,53 @@ begin
     RemoveDir(Place + '\models');
 end;
 
-{ 控えの中は、前の版の部品だけなので、全部を戻す }
-function MoveBack: Boolean;
+{ 控えを戻す。控えが前の版としてそろっていれば、置きかけの新しい部品を消して入れ替える。
+  そろっていない控えは、移す途中で止まった物か、消し残り。今ある部品は消さず、無い物だけを補う。
+  戻し始めるのは、消す物を全部消せたあと。混ざった所で止まると、次に、どちらが前の版の物か見分けられない }
+function BringBack: Boolean;
 var
   I: Integer;
+  Old: String;
+  Whole: Boolean;
 begin
   Result := True;
-  if DirExists(Place + '\{#OldName}\models') then
+  Old := Place + '\{#OldName}\';
+  Whole := Working(Place + '\{#OldName}');
+  for I := 0 to Parts - 1 do
+    if Exists(Old + PartName(I)) then begin
+      if Whole then
+        Remove(Place + '\' + PartName(I))
+      { 印の無い消し残りを戻すと、新しい版に混ざる。モデルは印を最後に移すので、印が無くても戻す }
+      else if Exists(Place + '\' + PartName(I)) or ((I < 3) and not Owned(Place + '\{#OldName}', I)) then
+        Remove(Old + PartName(I));
+      if Exists(Old + PartName(I)) and Exists(Place + '\' + PartName(I)) then
+        Result := False;
+    end;
+  if not Result then
+    Exit;
+  if DirExists(Old + 'models') then
     CreateDir(Place + '\models');
   for I := 0 to Parts - 1 do
-    if Exists(Place + '\{#OldName}\' + PartName(I)) then
-      Result := RenameFile(Place + '\{#OldName}\' + PartName(I), Place + '\' + PartName(I)) and Result;
-  RemoveDir(Place + '\{#OldName}\models');
+    if Exists(Old + PartName(I)) then
+      Result := RenameFile(Old + PartName(I), Place + '\' + PartName(I)) and Result;
+  RemoveDir(Old + 'models');
   RemoveDir(Place + '\{#OldName}');
+  if Result and Whole then
+    Log('Restored the former version.');
 end;
 
-{ 置きかけの新しい部品を消して、控えの前の版を戻す }
 procedure RestoreFormer;
 var
-  I: Integer;
+  Turn: Integer;
 begin
-  for I := 0 to Parts - 1 do
-    if Exists(Place + '\{#OldName}\' + PartName(I)) then
-      Remove(Place + '\' + PartName(I));
-  if MoveBack then
-    Log('Restored the former version.')
-  else
-    Log('Could not restore the former version. It stays in {#OldName}.');
   Aside := False;
+  { 閉じたばかりのアプリや、セキュリティーソフトの検査が、少しの間ファイルを離さないことがある }
+  for Turn := 1 to 6 do begin
+    if BringBack then
+      Exit;
+    Sleep(2000);
+  end;
+  Log('Could not restore the former version. It stays in {#OldName}.');
 end;
 
 function FolderSize(Path: String): Int64;
@@ -499,13 +558,13 @@ begin
     Exit;
   end;
   repeat
-    { 閉じたばかりのアプリや、セキュリティーソフトの検査が、少しの間ファイルを離さないことがある }
+    { 使われているファイルが、少し待つと離されることがある }
     for Turn := 1 to 6 do begin
       if MoveAside then begin
         Aside := True;
         Exit;
       end;
-      MoveBack;
+      RestoreFormer;
       Sleep(2000);
     end;
   until Ask('前の版のファイルが使われているため、入れ替えられません。' + #13#10 +
@@ -517,31 +576,25 @@ end;
 { この値は、アプリが動いているかを調べる所でも読まれる。移すのは、入れる処理の中の 1 回だけにする }
 function SetAside(Param: String): String;
 begin
-  Result := Param;
+  Result := '';
   if Installing then begin
     Installing := False;
     MoveFormer;
   end;
 end;
 
-{ 前の版が残ったとき、どちらが新しいかを名前で見分けられるようにする }
-procedure RenameIcon(Folder: String);
-begin
-  RenameFile(Folder + '\{#MyAppName}.lnk', Folder + '\{#MyOtherName}.lnk');
-end;
-
-{ 新しい版が起動できない理由。起動できれば空。アプリが、部品を全部読み込めるかを確かめて、理由をファイルに書く。
+{ Folder の版が起動できない理由。起動できれば空。アプリが、部品を全部読み込めるかを確かめて、理由をファイルに書く。
   返事が無いままの PC で導入が終わらなくならないように、アプリの側が時間を切る (moviemaker/startup.py) }
-function StartProblem: String;
+function StartProblem(Folder: String): String;
 var
   Code: Integer;
   Answer: String;
   Lines: TArrayOfString;
 begin
   Result := '';
-  WizardForm.StatusLabel.Caption := '新しい版が起動できることを確かめています...';
+  WizardForm.StatusLabel.Caption := '起動できることを確かめています...';
   Answer := ExpandConstant('{tmp}\installed-check.txt');
-  if not Exec(Place + '\MovieMaker.exe', '--installed-check "' + Answer + '"', Place, SW_HIDE, ewWaitUntilTerminated, Code) then
+  if not Exec(Folder + '\MovieMaker.exe', '--installed-check "' + Answer + '"', Folder, SW_HIDE, ewWaitUntilTerminated, Code) then
     Result := SysErrorMessage(Code)
   else if Code <> 0 then
     if LoadStringsFromFile(Answer, Lines) and (GetArrayLength(Lines) > 0) then
@@ -556,22 +609,47 @@ begin
   Result := Problem = '';
 end;
 
-procedure TellProblem;
+procedure TellProblem(Back: Boolean);
 var
   Text: String;
 begin
   Log('The new version does not start.');
-  Text := '新しい版を入れましたが、この PC では起動できませんでした。' + #13#10 +
-    '理由: ' + Problem + #13#10#13#10 +
+  if Back then
+    Text := '新しい版は、この PC では起動できませんでした。前の版に戻します。'
+  else
+    Text := '新しい版を入れましたが、この PC では起動できませんでした。';
+  Text := Text + #13#10 + '理由: ' + Problem + #13#10#13#10 +
     '次の順に試してください。' + #13#10 +
-    '1. セキュリティーソフトの、止めたファイルの一覧に MovieMaker があれば、元に戻して許可する' + #13#10 +
-    '2. PC を再起動して、MovieMaker を開く' + #13#10 +
-    '3. 開けなければ、このインストーラーをもう一度開いて入れ直す' + #13#10#13#10 +
-    '会社や学校の PC では、許可されていないプログラムが止められることがあります。管理者に相談してください。' + #13#10 +
+    '1. セキュリティーソフトの、止めたファイルの一覧に MovieMaker があれば、元に戻して許可する' + #13#10;
+  if Back then
+    Text := Text + '2. PC を再起動して、このインストーラーをもう一度開く' + #13#10#13#10
+  else
+    Text := Text + '2. PC を再起動して、MovieMaker を開く' + #13#10 +
+      '3. 開けなければ、このインストーラーをもう一度開いて入れ直す' + #13#10#13#10;
+  Text := Text + '会社や学校の PC では、許可されていないプログラムが止められることがあります。管理者に相談してください。' + #13#10 +
     '作った動画、設定、取得したモデルは消えません。';
-  if FormerUninstaller <> '' then
+  if not Back and (FormerUninstaller <> '') then
     Text := Text + #13#10 + '前の版は、消さずに残しています。';
   Ask(Text, mbError, MB_OK, IDOK);
+end;
+
+{ 新しい版が起動できなければ、使えていた前の版へ戻す。戻す版が無ければ、入れたまま先へ進む }
+function CheckStart(Param: String): String;
+var
+  Back: Boolean;
+begin
+  Result := '';
+  Problem := StartProblem(Place);
+  if Problem = '' then
+    Exit;
+  Back := Aside and Working(Place + '\{#OldName}');
+  { 前の版も起動できない PC で戻すと、いつまでも更新できない。
+    聞けるのは、自分用に入れた版だけ。1.5.46 までは、答えずに画面を開き、閉じるまで待つことになる }
+  if Back and not IsAdminInstallMode and RegKeyExists(HKCU, UninstallKey) then
+    Back := StartProblem(Place + '\{#OldName}') = '';
+  TellProblem(Back);
+  if Back then
+    Abort;
 end;
 
 { 管理者の許可で入れた前の版を片付ける。利用者の物（動画、設定、モデル）は、前の版のアンインストーラーも消さない }
@@ -604,8 +682,47 @@ begin
       '「再試行」を押し、変更を許可するかを聞かれたら「はい」を押してください。' + #13#10 +
       '「キャンセル」を押すと、前の版を残します。新しい版のアイコンは「{#MyOtherName}」という名前になります。',
       mbConfirmation, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY;
-  RenameIcon(ExpandConstant('{autodesktop}'));
-  RenameIcon(ExpandConstant('{autoprograms}'));
+end;
+
+function PutIcon(Folder, Name, Parameters: String): Boolean;
+begin
+  Result := False;
+  if Folder <> ExpandConstant('{app}') then
+    try
+      CreateShellLink(Folder + '\' + Name + '.lnk', '', Place + '\MovieMaker.exe', Parameters, Place, '', 0, SW_SHOWNORMAL);
+      Result := True;
+    except
+      Log('Could not make an icon: ' + GetExceptionMessage);
+    end;
+end;
+
+{ 前の版が残ったときは、どちらが新しいかを名前で見分けられるようにする }
+procedure PutIcons;
+var
+  Programs, Desktop, Name, Other: String;
+  Made: Boolean;
+begin
+  Name := '{#MyAppName}';
+  Other := '{#MyOtherName}';
+  if FormerUninstaller <> '' then begin
+    Name := '{#MyOtherName}';
+    Other := '{#MyAppName}';
+  end;
+  Programs := ShellPlace('autoprograms');
+  Desktop := ShellPlace('autodesktop');
+  Made := PutIcon(Programs, Name, '');
+  if Made then
+    DeleteFile(Programs + '\' + Other + '.lnk');
+  PutIcon(Programs, '{#SetupIcon}', '--ai-setup');
+  if DesktopIcon then
+    if PutIcon(Desktop, Name, '') then begin
+      DeleteFile(Desktop + '\' + Other + '.lnk');
+      Made := True;
+    end;
+  if not Made then
+    Ask('MovieMaker を入れましたが、この PC のデスクトップとスタートメニューに書き込めないため、アイコンを作れませんでした。' + #13#10 +
+      '次のファイルを開くと、MovieMaker を使えます。' + #13#10#13#10 + Place + '\MovieMaker.exe',
+      mbInformation, MB_OK, IDOK);
 end;
 
 { 全員用に入れたあとも、自分用の版が残っていれば、消し方を知らせる }
@@ -632,31 +749,32 @@ begin
       else
         Remove(Place + '\{#OldName}');
     end;
-    Problem := StartProblem;
-    if Problem <> '' then
-      TellProblem;
     RemoveFormer;
+    PutIcons;
     TellOwnCopy;
   end;
 end;
 
-procedure PutIconBack(Folder: String);
-begin
-  if FileExists(Place + '\MovieMaker.exe') and not FileExists(Folder + '\{#MyAppName}.lnk') then
-    try
-      CreateShellLink(Folder + '\{#MyAppName}.lnk', '', Place + '\MovieMaker.exe', '', Place, '', 0, SW_SHOWNORMAL);
-    except
-      Log('Could not put the icon back: ' + GetExceptionMessage);
-    end;
-end;
-
-{ 中止と失敗のときにも呼ばれる。Setup は、作り直した途中のアイコンも消し終えている }
+{ 中止と失敗のときにも呼ばれる。Setup は、置いた物を消し終えている }
 procedure DeinitializeSetup;
 begin
-  if Aside then begin
+  if Aside then
     RestoreFormer;
-    PutIconBack(ExpandConstant('{autoprograms}'));
-    if DesktopIcon then
-      PutIconBack(ExpandConstant('{autodesktop}'));
+end;
+
+{ 動いたままの Python や ffmpeg は消せずに残る。次に入れるときに自分の物と分かって片付けられるように、印を付け直す }
+procedure MarkLeft(Folder, Mark: String);
+begin
+  if DirExists(Folder) and ForceDirectories(ExtractFileDir(Folder + Mark)) then
+    SaveStringToFile(Folder + Mark, '', False);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then begin
+    MarkLeft(ExpandConstant('{app}\_internal'), '\moviemaker\generate_ai.py');
+#ifdef AiPython
+    MarkLeft(ExpandConstant('{app}\ai-python'), '\installed.ini');
+#endif
   end;
 end;
