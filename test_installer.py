@@ -104,7 +104,8 @@ class ScriptTest(unittest.TestCase):
         self.assertTrue(in_order(owned, "Index < 2", "AppIsIn(Folder)", "Index = 2", r"\ai-python\bundle.json", r"\models\installed.ini"))
         self.assertTrue(in_order(body("MoveAside"), "if Owned(Place, I) then", "RenameFile("))
         self.assertTrue(in_order(body("PartsMB"), "if Owned(Folder, I) or DirExists(", "FolderSize("))
-        self.assertTrue(in_order(body("MoveFormer"), "if not HasParts(Place) then", "Exit;", "if Owned(Place, I) then", "Remove("))
+        self.assertTrue(in_order(body("MoveFormer"), "if not HasParts(Place) then", "Exit;", "if MoveAside then", "DropAside;"))
+        self.assertNotIn("PartName(I)", body("MoveFormer"))  # 消すのは、控えへ移した自分の物だけ
         self.assertTrue(in_order(body("PrepareToInstall"), "Result := Blocked("))
         self.assertTrue(in_order(body("Blocked"), "InTheWay(Folder)", "Short(Folder, 0) and Short(Folder, PartsMB(Folder) + FormerMB(Folder))", "NoRoomMessage(Folder)"))
         self.assertTrue(in_order(body("InTheWay"), r"HasFiles(Folder + '\_internal') and not AppIsIn(Folder)",
@@ -115,17 +116,17 @@ class ScriptTest(unittest.TestCase):
         self.assertIn('{code:SetAside}"', "\n".join(LINES))
         self.assertTrue(in_order(body("SetAside"), "if Installing then", "MoveFormer;"))
         self.assertTrue(in_order(body("MoveFormer"), r"if DirExists(Place + '\{#OldName}') then", "RestoreFormer;",
-                                 "if MoveAside then", "Aside := True;", "RestoreFormer;", "Abort;"))
+                                 "if MoveAside then", "Aside := not Short(Place, 0);", "RestoreFormer;", "Abort;"))
         self.assertTrue(in_order(body("DeinitializeSetup"), "if Aside then", "RestoreFormer;"))
-        self.assertTrue(in_order(body("CurStepChanged"), "Installing := True;", "if Aside then", "Aside := False;",
-                                 r"RenameFile(Place + '\{#OldName}', Place + '\{#DoneName}')"))
+        self.assertTrue(in_order(body("CurStepChanged"), "Installing := True;", "if Aside then", "Aside := False;", "DropAside;"))
+        self.assertTrue(in_order(body("DropAside"), r"RenameFile(Place + '\{#OldName}', Place + '\{#DoneName}')", "Remove("))
 
     def test_the_former_version_elsewhere_makes_room_only_with_a_permission(self):
         """前の版と新しい版の両方を置けない PC でも、更新できる。断られたら、何も置かず、何も消さずに終わる。"""
         move = body("MoveFormer")
         self.assertTrue(in_order(move, "if Short(Place, 0) and Short(Place, PartsMB(Place)) then", "空きが足りないため", "RoomText(Place)",
                                  "MB_YESNO, IDYES) <> IDYES) or not UninstallFormer(True)", "Ask(NoRoomMessage(Place)", "Abort;",
-                                 "if Short(Place, 0) then", "Remove(", "MoveAside"))
+                                 "MoveAside", "Aside := not Short(Place, 0);", "if not Aside then", "DropAside;"))
         self.assertIn("ExtractFileDrive(Former), ExtractFileDrive(Folder)) = 0", body("FormerMB"))
         self.assertTrue(in_order(body("UninstallFormer"), "'runas'", "FileExists(Former)", "Result := FormerUninstaller = '';"))
         self.assertIn("要る空き", body("RoomText"))
@@ -140,7 +141,7 @@ class ScriptTest(unittest.TestCase):
 
     def test_the_former_version_is_waited_for_when_it_goes_first(self):
         """片付いている途中であきらめると、アプリが 1 つも無い PC になる。"""
-        self.assertTrue(in_order(body("UninstallFormer"), "if First then", "Limit := 600", "(Wait > Limit * 2) and (FormerUninstaller <> '')"))
+        self.assertTrue(in_order(body("UninstallFormer"), "if First then", "Limit := 600", "if Code <> 0 then", "Limit := 15;", "(Wait > Limit * 2) and (FormerUninstaller <> '')"))
         self.assertIn("UninstallFormer(False)", body("RemoveFormer"))
         self.assertIn("前の版には戻せません", body("MoveFormer"))
         self.assertIn("(Former = '') or not Short(WizardDirValue, 0)", body("ShouldSkipPage"))

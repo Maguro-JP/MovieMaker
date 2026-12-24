@@ -687,7 +687,10 @@ begin
     Limit := 600
   else
     Limit := 15;
-  if ShellExec('runas', Former, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+  if ShellExec('runas', Former, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then begin
+    { 始められずに終わったアンインストーラーは、待っても片付けない }
+    if Code <> 0 then
+      Limit := 15;
     { アンインストーラーは、写しを動かして先に終わる。登録を消してから、ファイルを消し、最後に自分を消す }
     for Wait := 1 to (Limit + 105) * 2 do begin
       if not FileExists(Former) or ((Wait > Limit * 2) and (FormerUninstaller <> '')) then
@@ -695,6 +698,7 @@ begin
       Redraw;
       Sleep(500);
     end;
+  end;
   Result := FormerUninstaller = '';
   if Result then
     Log('Removed the former version.')
@@ -702,10 +706,19 @@ begin
     Log(Format('The former version is still there (%d).', [Code]));
 end;
 
+{ 控えを消す。名前を付け替えてから消すので、途中で止まっても、次に入れるときに、前の版へ戻す控えや、ほかのアプリの物と取り違えない }
+procedure DropAside;
+begin
+  if RenameFile(Place + '\{#OldName}', Place + '\{#DoneName}') then
+    Remove(Place + '\{#DoneName}')
+  else
+    Remove(Place + '\{#OldName}');
+end;
+
 { 前の版の部品を控えへ移す。名前を付け替えるだけなので、すぐに終わる }
 procedure MoveFormer;
 var
-  I, Turn: Integer;
+  Turn: Integer;
 begin
   Place := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
   Remove(Place + '\{#DoneName}');
@@ -725,19 +738,16 @@ begin
     end;
   if not HasParts(Place) then
     Exit;
-  if Short(Place, 0) then begin
-    Log('Not enough free space to keep the former version.');
-    for I := 0 to Parts - 1 do
-      if Owned(Place, I) then
-        Remove(Place + '\' + PartName(I));
-    RemoveDir(Place + '\models');
-    Exit;
-  end;
   repeat
     { 使われているファイルが、少し待つと離されることがある }
     for Turn := 1 to 6 do begin
       if MoveAside then begin
-        Aside := True;
+        Aside := not Short(Place, 0);
+        if not Aside then begin
+          Log('Not enough free space to keep the former version.');
+          DropAside;
+          RemoveDir(Place + '\models');
+        end;
         Exit;
       end;
       RestoreFormer;
@@ -947,12 +957,8 @@ begin
     Installing := True;
   end else if CurStep = ssPostInstall then begin
     if Aside then begin
-      { 名前を付け替えてから消す。消す途中で止まっても、次の更新が、前の版へ戻す控えと取り違えない }
       Aside := False;
-      if RenameFile(Place + '\{#OldName}', Place + '\{#DoneName}') then
-        Remove(Place + '\{#DoneName}')
-      else
-        Remove(Place + '\{#OldName}');
+      DropAside;
     end;
     RemoveFormer;
     PutIcons;
