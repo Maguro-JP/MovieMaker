@@ -243,6 +243,8 @@ class Transfer(QThread):
     result = Signal(object, str)
     # 合わないファイルの名前を変えて残したこと（文）。replacing のときだけ
     aside = Signal(str)
+    # 決めてある保存先に置けず、別の場所に取得すること（文）
+    place = Signal(str)
 
     def __init__(self, cache, download, parent, profile=None, selecting=False, *, replacing=False):
         """replacing は、公式の物と合わないファイルを、名前を変えて残し、その分を取得し直すか。"""
@@ -264,6 +266,7 @@ class Transfer(QThread):
                 def report(entry, done, total):
                     self.progress.emit(entry.path, done, total)
                 report.note = lambda entry, text: self.note.emit(entry.path, text)
+                report.place = self.place.emit
                 def fetch():
                     return self.profile.download(
                         confirmed_revision=self.profile.revision, cache=self.cache, cancel=self.cancel.is_set,
@@ -274,7 +277,8 @@ class Transfer(QThread):
                 except store.ModelInvalidError as exc:
                     if not self.replacing:
                         raise
-                    aside = [store.set_aside(path, lambda: store._cancelled(self.cancel.is_set)) for path in exc.paths]
+                    aside = [store.set_aside(path, lambda: store._cancelled(self.cancel.is_set),
+                                             lambda: self.aside.emit(store.HOLD_NOTE)) for path in exc.paths]
                     self.aside.emit(store.aside_note(aside))
                     files = fetch()
             else:
@@ -340,6 +344,7 @@ class ModelDownloadView(QDialog):
         self.state = (None, "")
         self._selecting = False
         self._notes = {}
+        self._moved = ""  # 決めてある保存先に置けず、別の場所に取得したことの知らせ
         self._progress_lines = None
         self.selected_folder = None
         layout = QVBoxLayout(self)
@@ -451,10 +456,12 @@ class ModelDownloadView(QDialog):
         self._selecting = selecting
         self.state = (None, "")
         self._notes = {}
+        self._moved = ""
         self._progress_lines = None
         job = self.worker = Transfer(self.cache, download, self, self.profile, selecting)
         job.progress.connect(self.show_progress)
         job.note.connect(self.keep_note)
+        job.place.connect(self.keep_place)
         job.result.connect(self.capture_result)
         job.finished.connect(self.finished_job)
         self.close_button.setText("中止")
@@ -469,11 +476,16 @@ class ModelDownloadView(QDialog):
         """そのファイルの進み具合の下に、取得が終わるまで出しておく文。"""
         self._notes[path] = text
 
+    def keep_place(self, text):
+        """別の場所に取得することの知らせ。保存先の行も、すぐにその場所へ替える。"""
+        self._moved = text
+        self.show_amount()
+
     def show_progress(self, path, done, size):
         note = self._notes.get(path)
         # 画面に出すのは名前だけにする。場所は、同じ名前のファイルの知らせを取り違えないために使う
         name = path.rsplit("/", 1)[-1]
-        text = f"取得中: {name}\n{done:,} / {size:,} バイト" + (f"\n{note}" if note else "")
+        text = f"取得中: {name}\n{done:,} / {size:,} バイト" + "".join(f"\n{line}" for line in (note, self._moved) if line)
         # 窓の高さの計算は、文の差し替えよりずっと重く、大きいモデルでは何万回も呼ばれる。
         # 行が増えるのは、ファイルか知らせが替わったときだけなので、数字だけが変わる回は文だけを替える
         if self._progress_lines == (path, note):
@@ -530,7 +542,8 @@ class ModelDownloadView(QDialog):
         good, expected = files, self.profile.file_count
         if good == expected:
             follow = "「このモデルを使う」を押すと、チャットでこのモデルを選びます。" if self.profile.verified_selection else ""
-            self.say(f"{expected}点を照合済みです。{follow}{self.profile.ready_note}")
+            moved = f"\n{self._moved}" if self._moved else ""
+            self.say(f"{expected}点を照合済みです。{follow}{self.profile.ready_note}{moved}")
         else:
             self.say(f"{good} / {expected} 点を照合済み。未取得または照合できないファイルがあります。")
 

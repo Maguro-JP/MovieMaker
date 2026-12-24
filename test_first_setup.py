@@ -99,6 +99,7 @@ class Case(unittest.TestCase):
         self.job = self.pin(patch("moviemaker.desktop.InstructionJob",
                                   side_effect=lambda req, _: MagicMock(request=req)))
         self.fetched = []
+        self.pin(patch.object(video_model_store, "_sleep"))  # つなぎ直しの待ち時間を、実際には眠らない
 
     def pin(self, fixed):
         value = fixed.start()

@@ -54,6 +54,7 @@ class LtxWorkerSizeTest(unittest.TestCase):
                     if managed and (args[0]!=d or not kwargs["local_files_only"]):
                         raise AssertionError("managed model must be loaded from the local path only")
                     return cls()
+                def encode_prompt(self, **_): return None, None
                 def enable_model_cpu_offload(self): pass
                 def set_progress_bar_config(self,**_): pass
                 def __call__(self,**kwargs):
@@ -118,6 +119,7 @@ class VaceShapeTest(unittest.TestCase):
             vae = Vae()
             @classmethod
             def from_pretrained(cls,*args,**kwargs): return cls()
+            def encode_prompt(self, **_): return None, None
             def enable_model_cpu_offload(self): pass
             def set_progress_bar_config(self,**_): pass
             def __call__(self,**kwargs):

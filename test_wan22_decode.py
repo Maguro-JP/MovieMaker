@@ -255,6 +255,8 @@ class Pipe:
     def from_pretrained(cls, *args, **kwargs):
         return cls(kwargs["vae"])
 
+    def encode_prompt(self, **_): return None, None
+
     def enable_model_cpu_offload(self):
         pass
 

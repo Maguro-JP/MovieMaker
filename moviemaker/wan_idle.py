@@ -105,6 +105,43 @@ def out_of_memory(error):
         isinstance(error, RuntimeError) and "out of memory" in str(error).lower())
 
 
+TEXT_ON_CPU = "GPU のメモリーが足りないため、文を読む部品を CPU で動かしてやり直しています。数分かかることがあります。"
+
+
+def encode_on_cpu_when_full(pipe, notify=lambda: None):
+    """pipe が文を読む処理（encode_prompt）を、GPU のメモリーが足りなければ CPU でやり直す物に差し替える。
+
+    文を読む部品は、動画モデルの中でいちばん大きいことが多い（Wan では約 11 GB）。使うのは初めの 1 回だけなので、
+    そこで止めずに、遅くても CPU で読み、GPU は絵を描く部品だけに使う。
+    パイプラインの中から、いつもの引数と勾配なしのまま呼ばれるので、GPU で足りる PC の結果は変わらない。
+    """
+    import torch
+    whole = pipe.encode_prompt
+
+    def encode(*args, **options):
+        try:
+            return whole(*args, **options)
+        except Exception as error:
+            if not out_of_memory(error):
+                raise
+        # 例外を持っている間は、途中まで載せた重みが GPU に残る。except を抜けてから手放す。
+        import gc
+        notify()
+        device = options.pop("device", None) or pipe._execution_device
+        pipe.remove_all_hooks()  # 付けたままだと、呼ぶたびに GPU へ載せ直される
+        pipe.text_encoder.to("cpu")
+        gc.collect()
+        torch.cuda.empty_cache()
+        embeds = whole(*args, device=torch.device("cpu"), **options)
+        # もう使わないので手放す。残すと、フックの無い部品があることで、パイプラインが CPU で動く物と見なされる。
+        pipe.text_encoder = None
+        gc.collect()
+        pipe.enable_model_cpu_offload()
+        return tuple(part if part is None else part.to(device) for part in embeds)
+
+    pipe.encode_prompt = encode
+
+
 def split_decode(vae, notify=lambda: None):
     """vae.decode を、区画に分けて行う物に差し替える。メモリー不足のときは、区画を小さくしてやり直す。
 
@@ -172,6 +209,7 @@ def infer(config, image, stage, translate):
     pipe = WanImageToVideoPipeline.from_pretrained(local or MODEL,vae=vae,torch_dtype=torch.bfloat16,
                                                    use_safetensors=True,expand_timesteps=True,**options)
     pipe.enable_model_cpu_offload()
+    encode_on_cpu_when_full(pipe, lambda: stage("Wan 2.2", TEXT_ON_CPU))
     enable_tiling(pipe.vae, lambda: stage("Wan 2.2", RETRY))
     pipe.set_progress_bar_config(disable=True)
     return sample(pipe,condition(image,tuple(config["size"])),prompt,

@@ -34,6 +34,8 @@ def worker_modules(calls):
             def from_pretrained(cls, *args, **kwargs):
                 return cls()
 
+            def encode_prompt(self, **_): return None, None
+
             def enable_model_cpu_offload(self):
                 pass
 

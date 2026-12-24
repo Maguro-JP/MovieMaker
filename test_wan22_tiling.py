@@ -51,6 +51,8 @@ class TilingChoiceTest(unittest.TestCase):
             def from_pretrained(cls, *args, **kwargs):
                 return cls(kwargs["vae"])
 
+            def encode_prompt(self, **_): return None, None
+
             def enable_model_cpu_offload(self):
                 pass
 
@@ -107,6 +109,8 @@ class RealVaeTest(unittest.TestCase):
         class Pipe:
             def __init__(self, vae):
                 self.vae = vae
+
+            def encode_prompt(self, **_): return None, None
 
             def enable_model_cpu_offload(self):
                 pass

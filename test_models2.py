@@ -1,6 +1,7 @@
 """取得の取り直し、モデルフォルダーの登録、取得の画面の文と高さ（1.5.23 の直し）。"""
 import hashlib
 import io
+from itertools import chain, repeat
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,7 @@ class BrokenPartialRefetchTest(unittest.TestCase):
         self.target = m.snapshot_root(self.cache) / self.item.path
         self.part = self.target.with_name(self.target.name + ".part")
         self.enterContext(patch.object(m, "FILES", (self.item,)))
+        self.enterContext(patch.object(m, "_sleep"))  # つなぎ直しの待ち時間を、実際には眠らない
         self.start = self.enterContext(patch.object(
             m, "_official_stream", side_effect=lambda _: io.BytesIO(self.fixture)))
         self.resume = self.enterContext(patch.object(
@@ -92,7 +94,8 @@ class BrokenPartialRefetchTest(unittest.TestCase):
     def test_refetch_cut_midway_keeps_only_the_new_bytes(self):
         self.leave(b"XXXXXXXX")
         self.start.side_effect = lambda _: io.BytesIO(self.fixture[:5])
-        self.resume.side_effect = [io.BytesIO(self.fixture[8:]), TimeoutError("timed out")]
+        # つながったあとの切断は、つなぎ直しを重ねる。進まないまま使い切ると、失敗で返る
+        self.resume.side_effect = chain([io.BytesIO(self.fixture[8:])], repeat(TimeoutError("timed out")))
         with self.assertRaises(m.ModelStoreError):
             self.download()
         self.assertEqual(self.part.read_bytes(), self.fixture[:5])
@@ -335,6 +338,7 @@ class DownloadViewTestCase(unittest.TestCase):
         self.entries = tuple(m.ModelFile(p, len(b), hashlib.sha256(b).hexdigest())
                              for p, b in self.payload.items())
         self.enterContext(patch.object(m, "FILES", self.entries))
+        self.enterContext(patch.object(m, "_sleep"))  # つなぎ直しの待ち時間を、実際には眠らない
         self.net = self.enterContext(patch.object(
             m, "_official_stream", side_effect=lambda f: io.BytesIO(self.payload[f.path])))
         self.resume = self.enterContext(patch.object(

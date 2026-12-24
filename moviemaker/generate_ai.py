@@ -1196,9 +1196,10 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     pipe.enable_model_cpu_offload()
     # MOVIEMAKER_WAN には Wan 2.2 のモデルの場所も指定できるので、VAE の種類に合うタイル処理を選ぶ。
     try:
-        from wan_idle import RETRY, enable_tiling
+        from wan_idle import RETRY, TEXT_ON_CPU, enable_tiling, encode_on_cpu_when_full
     except ImportError:
-        from moviemaker.wan_idle import RETRY, enable_tiling
+        from moviemaker.wan_idle import RETRY, TEXT_ON_CPU, enable_tiling, encode_on_cpu_when_full
+    encode_on_cpu_when_full(pipe, lambda: stage("動画生成", TEXT_ON_CPU))
     enable_tiling(pipe.vae, lambda: stage("動画生成", RETRY))
     pipe.set_progress_bar_config(disable=True)
     def step(_pipe, i, t, args):

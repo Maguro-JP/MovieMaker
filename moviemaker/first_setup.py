@@ -465,6 +465,8 @@ class FirstSetup(QDialog):
     閉じたときの outcome は、"ok"（全部済んだ）、"later"（始めなかった）、"stopped"（途中で止まった）。
     """
 
+    _moved = ""  # いまの段のモデルを、決めてある保存先と違う場所に置いたことの知らせ
+
     def __init__(self, parent, plan, *, work="", gpu=False, started=False, after="", drawing=None, draw_first=False, draw_note=""):
         """drawing は、GPU 用の準備の代わりに AI 作画で作るときの Plan。渡すと、「AI 作画で作る」の出口を出す（offer_setup）。"""
         super().__init__(parent)
@@ -685,7 +687,7 @@ class FirstSetup(QDialog):
         self.stopped_at = self._current.name
         mark = self.table.rows[self.plan.items.index(self._current)][0]
         mark.setText("▶")
-        self._began, self._note, self._step = time.monotonic(), "", ""
+        self._began, self._note, self._step, self._moved = time.monotonic(), "", "", ""
         self._seen, self._start_bytes = {}, None
         self._cancelled = False
         self.bar.setRange(0, 0)
@@ -732,6 +734,7 @@ class FirstSetup(QDialog):
         job.progress.connect(self._on_bytes)
         job.note.connect(self._on_note)
         job.aside.connect(self._on_aside)
+        job.place.connect(self._on_place)
         job.result.connect(self._on_fetched)
         return job
 
@@ -744,6 +747,9 @@ class FirstSetup(QDialog):
 
     def _on_aside(self, text):
         self._note = text
+
+    def _on_place(self, text):
+        self._moved = text
 
     def _on_bytes(self, path, done, _size):
         """ファイルごとの進みを、段の全体の進みにする。"""
@@ -784,8 +790,7 @@ class FirstSetup(QDialog):
                 lines.append("この段の残り時間の目安　" + rest_text(left / (moved / spent)))
         # 通信が遅い間も、止まって見えないように、いつも出す
         lines.append(f"この段を始めてから　{int(spent // 60)} 分 {int(spent % 60)} 秒")
-        if self._note:
-            lines.append(self._note)
+        lines += [text for text in (self._note, self._moved) if text]
         before = self.message.text().count("\n")
         self.message.setText("\n".join(lines))
         if len(lines) - 1 > before:

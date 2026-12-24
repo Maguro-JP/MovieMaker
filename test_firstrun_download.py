@@ -48,6 +48,7 @@ class FirstRunDownloadTest(unittest.TestCase):
         entries = tuple(store.ModelFile(p, len(b), hashlib.sha256(b).hexdigest())
                         for p, b in self.payload.items())
         self.enterContext(patch.object(store, "FILES", entries))
+        self.enterContext(patch.object(store, "_sleep"))  # つなぎ直しの待ち時間を、実際には眠らない
 
     def open(self, profile=None):
         dialog = ModelDownloadView(cache=self.root, profile=profile)

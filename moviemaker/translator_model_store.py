@@ -47,8 +47,8 @@ def snapshot_root(cache=None):
     raw = cache if cache is not None else store.shared_hub_dir()
     if raw is None:
         raise store.ModelStoreError("共有モデルの保存先を指定してください。")
-    return (Path(raw).expanduser().resolve()
-            / "moviemaker-video" / "Xenova--opus-mt-ja-en" / REVISION)
+    return store.settled(Path(raw).expanduser().resolve()
+                         / "moviemaker-video" / "Xenova--opus-mt-ja-en" / REVISION, _FILES)
 
 
 def _open(artifact, start=0):
@@ -61,7 +61,7 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
         raise store.ModelStoreError("翻訳モデルのこの版の取得を明示的に確認してください。")
     root = snapshot_root(cache)
     store._install(root, _FILES, _open, progress, cancel, resume=_open)
-    return root
+    return snapshot_root(cache)  # 書けない保存先では、代わりの場所に入っている
 
 
 def verified_root(cache=None, *, cancel=None):
