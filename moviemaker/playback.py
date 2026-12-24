@@ -16,13 +16,17 @@ def _time(value):
 
 
 class Playback(QDialog):
-    def __init__(self, source, parent, *, temporary=True, reference=None, in_history=False):
-        """in_history は、作成履歴にある動画かどうか。短編の場面や書き出した動画では、履歴にあると言わない。"""
+    NEXT = 4  # following のボタンで閉じたときの結果
+
+    def __init__(self, source, parent, *, temporary=True, reference=None, in_history=False, following=""):
+        """in_history は、作成履歴にある動画かどうか。短編の場面や書き出した動画では、履歴にあると言わない。
+
+        following は、見終わった人が次に進むボタンの名前。押すと窓を閉じ、結果を NEXT にする（省くと、出さない）。"""
         super().__init__(parent)
         self.temporary = temporary
         self.in_history = in_history
         self.setWindowTitle("動画プレビュー  |  MovieMaker")
-        self.setMinimumSize(460, 340)
+        self.setMinimumSize(560 if following else 460, 340)  # ボタンが 1 つ増えても、再生位置のつまみをつぶさない
         self.resize(800, 540)
         root = QVBoxLayout(self)
         self.video = QVideoWidget()
@@ -54,6 +58,12 @@ class Playback(QDialog):
         for widget, stretch in ((self.play_button, 0), (self.seek, 1),
                                 (self.clock, 0), (self.dismiss, 0)):
             controls.addWidget(widget, stretch)
+        self.following = None
+        if following:
+            self.following = QPushButton(following)
+            self.following.setAutoDefault(False)  # 続けて Enter を押した人を、次の画面へ進めない
+            self.following.clicked.connect(lambda: self.done(self.NEXT))
+            controls.addWidget(self.following)
         root.addLayout(controls)
         self.player = QMediaPlayer(self)
         if reference is not None:
@@ -153,6 +163,8 @@ class Playback(QDialog):
     def _error(self, _code, reason):
         if hasattr(self,"use_take"):
             self.use_take.setEnabled(False)
+        if self.following is not None:
+            self.following.setEnabled(False)  # 読めない動画では、次の画面でも進めない
         self.notice.setText("プレビューを再生できません: " + reason)
         self.play_button.setEnabled(False)
         self.seek.setEnabled(False)

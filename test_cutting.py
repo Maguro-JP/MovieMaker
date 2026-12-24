@@ -13,12 +13,13 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QPoint, QPointF, QRect, QSettings, Qt
-    from PySide6.QtGui import QFontMetrics, QPixmap, QShortcut
+    from PySide6.QtGui import QInputMethodEvent, QFontMetrics, QPixmap, QShortcut
     from PySide6.QtMultimedia import QMediaPlayer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QSplitter, QWidget
+    from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget
     from moviemaker.cutting import Clip, Movie, both_sides, probe, render
     from moviemaker.desktop import Editor, create_application
+    from moviemaker.playback import Playback
     from moviemaker.studio import Studio
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
@@ -256,6 +257,11 @@ class CuttingTest(unittest.TestCase):
                     self.assertAlmostEqual(frames[0], right, delta=8)
                     self.assertGreater(frames[12], frames[0] + 4)  # 始めが止まった絵にならない
 
+    def test_a_title_is_not_read_as_the_beginning(self):
+        from moviemaker.cutting import begins_at
+        header = "    title           : Duration: 1 start: 5\n  Duration: 00:00:10.00, start: 1.400000, bitrate: 9 kb/s\n"
+        self.assertEqual(begins_at(header), 1.4)
+
     def test_a_clip_after_its_sound_ended_is_not_read_to_the_end(self):
         # 使わない音を待つと、音が先に終わる長い動画を最後まで読み、何十秒も止まる。
         from moviemaker import cutting
@@ -270,6 +276,51 @@ class CuttingTest(unittest.TestCase):
             self.assertAlmostEqual(cutting.reading_point(clip.path, 5), 5, delta=1.1)
         self.assertIn("0:v:0", seen)
         self.assertFalse([item for item in seen if str(item).startswith("0:a")])
+
+    def test_a_place_without_sound_does_not_gather_pictures_in_memory(self):
+        # 音の続きを探して先まで読むと、その間の映像のコマがメモリーに溜まる（854x480 の 30 秒で約 600 MB）。
+        from moviemaker import cutting
+        used = []
+        def measured(args, cancelled):
+            done = subprocess.run([cutting.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
+            said = done.stderr.decode(errors="replace")
+            self.assertEqual(done.returncode, 0, said[-1500:])
+            used.append(int(re.search(r"maxrss=(\d+)", said)[1]) / 1024)
+        picture = ("-f", "lavfi", "-i", "color=black:s=854x480:r=30:d=40,geq=lum='16+T*5':cb=128:cr=128")
+        coder = ("-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-c:a", "aac")
+        whole = self.make("音は 5 秒まで.mp4", *picture, "-f", "lavfi", "-i", "sine=1000:d=5,volume=6", *coder)
+        copies = {"mp4": whole, "ts": self.make("音は 5 秒まで.ts", "-i", whole.path, "-c", "copy")}
+        late = self.make("音は 35 秒から.mp4", "-i", whole.path, "-itsoffset", "35", "-i", whole.path,
+                         "-map", "0:v", "-map", "1:a", "-c", "copy")
+        # 音の無い所、音の終わりをまたぐ所、先頭から音の終わりをまたぐ所、音が始まる前
+        for name, clip, start, end, sound in (*((n, c, *place) for n, c in copies.items() for place in ((8000, 10000, 0), (4000, 6000, 1), (0, 7000, 5))),
+                                              ("late", late, 3000, 5000, 0)):
+            with self.subTest(name, start=start):
+                used.clear()
+                out = self.root / f"{name}-{start}.mp4"
+                with patch.object(cutting, "run_ffmpeg", measured):
+                    render(Movie((replace(clip, start=start, end=end),)), out, preview=True)
+                self.assertLess(max(used), 300)
+                def raw(*args):
+                    return subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), *args, "-"], capture_output=True, check=True).stdout
+                frames = raw("-map", "0:v", "-vf", "extractplanes=y,crop=1:1", "-f", "rawvideo")
+                self.assertEqual(len(frames), (end - start) * 30 // 1000)
+                for at in (0, len(frames) - 1):  # 絵は、元の動画の同じ時刻の明るさ
+                    self.assertAlmostEqual(frames[at], 16 + (start / 1000 + at / 30) * 5, delta=1.5)
+                heard = memoryview(raw("-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "s16le")).cast("h")
+                last = next((i / 8000 for i in range(len(heard) - 1, -1, -1) if abs(heard[i]) > 3000), 0)
+                self.assertAlmostEqual(last, sound, delta=.07)
+
+    def test_an_mpg_can_be_cut_where_its_sound_reads_wrong_at_first(self):
+        # 途中から読むと、音の最初の数個が壊れて読めて、モノラルがステレオに見えることがある。
+        # 音の位置と中身で決まるので、小さい動画をいろいろな位置から切って、失敗する位置も通す。
+        clip = self.make("放送.mpg", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=20", "-f", "lavfi", "-i", "sine=d=20",
+                         "-c:v", "mpeg2video", "-g", "50", "-c:a", "mp2")
+        for start in (12429, 13362, *range(9000, 14000, 700)):
+            with self.subTest(start):
+                frames, heard = self.seconds_of(Movie((replace(clip, start=start, end=start + 300, volume=400),)))
+                self.assertEqual(len(frames), 9)
+                self.assertLess(heard, .1)
 
     def test_an_flv_keeps_its_beginning(self):
         # 2 秒ごとにキーフレームがある flv。先頭から読むのに「-ss 0」を渡すと、次のキーフレームまで飛ぶ。
@@ -768,6 +819,140 @@ class FirstTimeEditingTest(unittest.TestCase):
             play.click()
         playback.assert_not_called()
         self.assertIn("見つかりません", self.d.status.text())
+
+    def test_the_timeline_leads_to_the_caption_and_the_music(self):
+        """字幕と BGM の行を押すと、その欄が開く。何も無い字幕の行なら、続けて字幕を打てる。"""
+        self.clips("元動画", "元動画")
+        captions, sounds = ([self.d.timeline.item(lane, i).text() for i in range(2)] for lane in (3, 4))
+        self.assertEqual(captions, ["＋ 字幕"] * 2)
+        self.assertTrue(all("＋ BGM" in text for text in sounds), sounds)
+
+        def press(lane, column):
+            table = self.d.timeline
+            place = table.visualItemRect(table.item(lane, column)).center()
+            QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=place)
+            self.app.processEvents()
+            return self.d.tabs.tabText(self.d.tabs.currentIndex())
+        self.assertEqual(press(3, 1), "字幕")
+        self.assertIs(self.d.focusWidget(), self.d.fields["caption"])
+        QTest.keyClicks(self.d.focusWidget(), "wave")
+        self.assertEqual([clip.caption for clip in self.d.movie.clips], ["", "wave"])
+        self.assertEqual(self.d.timeline.item(3, 1).text(), "wave")
+        self.assertEqual(press(4, 0), "BGM")
+        # 字幕のある行と映像の行では、区間を選ぶだけにし、開いている欄を替えない
+        self.assertEqual(press(3, 1), "BGM")
+        self.assertEqual(self.d.timeline.currentColumn(), 1)
+        self.assertEqual(press(0, 0), "BGM")
+        panel = QWidget()
+        QVBoxLayout(panel)
+        self.d.chat_window = self.d.place_chat(panel)
+        self.d.tabs.setCurrentWidget(self.d.chat_window)
+        for place in ((3, 0), (4, 0)):  # チャットを開いて区間を選ぶ人から、書きかけの文を隠さない
+            self.assertEqual(press(*place), "チャット")
+        self.clips("元動画", music="曲.wav")
+        self.assertNotIn("＋", self.d.timeline.item(4, 0).text())
+
+    def test_the_empty_caption_leaves_the_keys_to_the_timeline(self):
+        """「＋ 字幕」を押しただけの人の Delete・矢印・Ctrl+V を、字幕の欄に取らせない。"""
+        self.clips("元動画", "元動画", "元動画")
+        table, box = self.d.timeline, self.d.fields["caption"]
+
+        def press(column):
+            QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton,
+                             pos=table.visualItemRect(table.item(3, column)).center())
+            self.assertIs(self.d.focusWidget(), box)
+        press(0)
+        QTest.keyClick(box, Qt.Key.Key_Right)
+        self.assertEqual(table.currentColumn(), 1)
+        press(0)
+        QTest.keyClick(box, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.app.clipboard().setText("メモ")
+        press(1)
+        QTest.keyClick(box, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual([clip.caption for clip in self.d.movie.clips], [""] * 4)
+        press(2)
+        QTest.keyClick(box, Qt.Key.Key_Delete)
+        self.assertEqual(len(self.d.movie.clips), 3)
+        press(0)
+        QTest.keyClick(box, Qt.Key.Key_End)
+        self.assertEqual(table.currentColumn(), 2)
+        # 打ち始めた人が全部消したあとのキーは、字幕の欄が受ける。区間を消さない
+        japanese = QInputMethodEvent()
+        japanese.setCommitString("波")
+        for begin in (lambda: QTest.keyClicks(box, "abc"), lambda: self.app.sendEvent(box, japanese)):
+            press(1)
+            begin()
+            self.assertTrue(self.d.current().caption)
+            QTest.keyClick(box, Qt.Key.Key_Home)
+            for _ in range(6):
+                QTest.keyClick(box, Qt.Key.Key_Delete)
+            QTest.keyClick(box, Qt.Key.Key_Left)
+            self.assertEqual((len(self.d.movie.clips), table.currentColumn(), self.d.current().caption), (3, 1, ""))
+            self.assertIs(self.d.focusWidget(), box)
+            table.setFocus()
+        # 欄を自分で押した人の Ctrl+V は、字幕に貼る
+        QTest.mouseClick(box.viewport(), Qt.MouseButton.LeftButton)
+        QTest.keyClick(box, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.d.current().caption, "メモ")
+        self.assertEqual(len(self.d.movie.clips), 3)
+
+    def test_a_broken_movie_does_not_lead_on(self):
+        view = Playback("none.mp4", self.d, following="動画編集で開く")
+        view._error(None, "壊れています")
+        self.assertFalse(view.following.isEnabled())
+
+    def test_the_finished_movie_plays_without_a_second_press(self):
+        self.clips("元動画")
+        self.exported()
+        with patch("moviemaker.studio.Playback") as playback:
+            self.d.play_result.click()
+        playback.return_value.player.play.assert_called_once_with()
+
+    def previewed(self, answer):
+        """完成プレビューの終わりだけを起こし、窓を answer で閉じる。"""
+        self.d.job = SimpleNamespace(deleteLater=lambda: None, error="", preview=True, path="preview.mp4", movie=self.d.movie)
+        with patch.object(Playback, "exec", return_value=answer) as shown, \
+                patch.object(QMediaPlayer, "play") as play, patch.object(self.d, "export") as export:
+            self.d.finished_export()
+        shown.assert_called_once_with()
+        return play, export
+
+    def test_the_preview_plays_at_once_and_leads_to_the_export(self):
+        self.clips("元動画")
+        play, export = self.previewed(Playback.NEXT)
+        play.assert_called_once_with()
+        export.assert_called_once_with(False)
+        self.assertFalse(self.previewed(0)[1].called)
+        view = Playback("none.mp4", self.d, following="動画（MP4）を書き出す")
+        view.following.click()
+        self.assertEqual(view.result(), Playback.NEXT)
+        self.assertIsNone(Playback("none.mp4", self.d).following)
+
+    def test_files_are_looked_for_where_they_are(self):
+        """素材は動画の保存先、BGM はミュージックから探し始める。次からは、前に選んだ場所から始める。"""
+        movies, tunes, other = (self.root / name for name in ("動画", "音楽", "別"))
+        for folder in (movies, tunes, other):
+            folder.mkdir()
+        self.d.settings.setValue("video/default-folder", str(movies))
+        picked = other / "曲.wav"
+        picked.write_bytes(b"0")
+
+        def started(name, press, answer):
+            with patch.object(QFileDialog, name, return_value=answer) as asked:
+                press()
+            return Path(asked.call_args.args[2])
+        with patch("moviemaker.save_location.QStandardPaths.writableLocation", return_value=str(tunes)):
+            self.assertEqual(started("getOpenFileNames", self.d.choose, ([], "")), movies)
+            self.assertEqual(started("getOpenFileName", self.d.music, ("", "")), tunes)
+            self.assertEqual(started("getOpenFileName", self.d.music, (str(picked), "")), tunes)
+            self.assertEqual(started("getOpenFileName", self.d.music, ("", "")), other)
+            self.assertEqual(started("getOpenFileNames", self.d.choose, ([], "")), movies)
+            with patch.object(self.d, "add_paths"):
+                started("getOpenFileNames", self.d.choose, ([str(picked)], ""))
+            self.assertEqual(started("getOpenFileNames", self.d.choose, ([], "")), other)
+            picked.unlink()
+            other.rmdir()  # 前の場所が無くなったら、始めの場所に戻す
+            self.assertEqual(started("getOpenFileNames", self.d.choose, ([], "")), movies)
 
     def test_closing_after_the_export_says_the_video_is_done(self):
         self.clips("元動画")

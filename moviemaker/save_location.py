@@ -45,6 +45,20 @@ def save_suggestion(settings, now=None):
     return str(path)
 
 
+def picking_folder(settings, kind):
+    """素材（kind は "material"）か BGM（"music"）を選ぶ窓が、始めに開く場所。前に選んだ場所を先に使う。
+
+    渡さないと、アプリを動かしているフォルダーから始まり、作った動画の場所まで自分でたどることになる。"""
+    saved = existing_folder(settings.value(f"video/{kind}-folder", "", type=str))
+    if not saved and kind == "music":
+        saved = existing_folder(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MusicLocation))
+    return str(saved or video_folder(settings))
+
+
+def remember_picked(settings, kind, path):
+    settings.setValue(f"video/{kind}-folder", str(Path(path).parent))
+
+
 def remember_video(settings, path):
     folder = existing_folder(Path(path).parent)
     if folder and Path(path).is_file():

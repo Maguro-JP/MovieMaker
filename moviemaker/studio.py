@@ -5,11 +5,11 @@ import re
 import tempfile
 
 from PySide6.QtGui import QGuiApplication, QColor
-from PySide6.QtCore import QEventLoop, Qt, QThread, QUrl, Signal, QSize
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QThread, QUrl, Signal, QSize
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QAbstractItemView, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QSizePolicy,
     QTabWidget, QVBoxLayout, QWidget,
@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (
 
 from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
 from .playback import Playback
-from .save_location import existing_folder, project_name, remember_video, save_error_message, save_suggestion, selected_mp4
+from .save_location import (existing_folder, picking_folder, project_name, remember_picked, remember_video,
+                            save_error_message, save_suggestion, selected_mp4)
 
 
 # 立ち絵の待機で、前の動画があり資料絵が無いときに、編集画面の「制作チャット」に「生成: 」の文が届いたときの案内。
@@ -157,6 +158,7 @@ class Studio(QDialog):
         self.movie = self.saved = Movie()
         self.undo_stack, self.redo_stack = [], []
         self.job = self.temp = self.clipboard = None
+        self._from_lane = False  # 「＋ 字幕」を押して、字幕の欄へ移ったところか
         self.exported = None  # 最後に書き出した編集と、その動画の場所
         self.syncing = False
         self.names = []  # 窓が狭いときに、短い名前に替える物
@@ -383,6 +385,9 @@ class Studio(QDialog):
         self.timeline.horizontalHeader().setDefaultSectionSize(214)
         self.timeline.setTabKeyNavigation(False)  # 区間の移動は矢印キー。Tab は、次のボタンへ進むのに使う
         self.timeline.currentCellChanged.connect(self.select)
+        self.timeline.cellClicked.connect(self.open_lane)
+        for part in (self.fields["caption"], self.fields["caption"].viewport()):
+            part.installEventFilter(self)
         main.addWidget(self.timeline)
         footer = QHBoxLayout()
         root.addLayout(footer)
@@ -633,8 +638,8 @@ class Studio(QDialog):
             item = self.timeline.item(lane,i)
             item.setText(f"{c.origin}   {Path(c.path).stem[:12]}")
             item.setBackground(QColor(("#214768","#334576","#513776")[lane]))
-            self.timeline.item(3,i).setText(c.caption.replace("\n"," ")[:26])
-            self.timeline.item(4,i).setText((f"音声 {c.volume}% " if c.audio else "")+("♫ BGM" if self.movie.music else ""))
+            self.timeline.item(3,i).setText(c.caption.replace("\n"," ")[:26] or "＋ 字幕")
+            self.timeline.item(4,i).setText((f"音声 {c.volume}% " if c.audio else "")+("♫ BGM" if self.movie.music else "＋ BGM"))
         self.setWindowTitle("動画編集" + (" *" if self.movie != self.saved else "") + "  |  MovieMaker")
 
     def select(self, *_):
@@ -696,6 +701,47 @@ class Studio(QDialog):
         self.fields["end"].setRange((c.start + 50) / 1000, c.length / 1000)
         self.slider.setRange(c.start, c.end)
         self.update_cuts()
+
+    def open_lane(self, lane, column):
+        """「＋ 字幕」「＋ BGM」を押した人に、その欄を開く。タブの名前を探させない。
+
+        もう付いている行と、チャットを開いている間は、区間を選ぶだけにする。直す区間を選ぶたびに、開いている欄が隠れるため。"""
+        if lane not in (3, 4) or column >= len(self.movie.clips):
+            return
+        empty = not (self.movie.clips[column].caption if lane == 3 else self.movie.music)
+        if not empty or self.tabs.currentWidget() is getattr(self, "chat_window", None):
+            return
+        self.tabs.setCurrentIndex(1 if lane == 3 else 2)
+        if lane == 3:
+            self.fields["caption"].setFocus()
+            self._from_lane = True
+        else:
+            self.timeline.setFocus()
+
+    def eventFilter(self, watched, event):
+        """「＋ 字幕」を押したあと、文字を打つ前の Delete・矢印・Ctrl+V などは、区間の操作として受ける。
+
+        字幕の欄が取ると、区間を選んだだけの人の Delete が効かず、別のアプリで写した文が字幕に入る。"""
+        kind = event.type()
+        if kind in (QEvent.Type.FocusOut, QEvent.Type.MouseButtonPress) or \
+                kind == QEvent.Type.InputMethod and (event.preeditString() or event.commitString()):
+            self._from_lane = False
+        elif self._from_lane and kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) \
+                and not self.fields["caption"].toPlainText():
+            if kind == QEvent.Type.KeyPress:
+                if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End):
+                    self.timeline.setFocus()
+                    QApplication.sendEvent(self.timeline, event)
+                    return True
+                if event.key() not in (Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_Meta):
+                    self._from_lane = False  # 打ち始めた人が全部消しても、続く Delete で区間を消さない
+            elif event.key() == Qt.Key.Key_Delete or any(event.matches(x) for x in (
+                    QKeySequence.StandardKey.Copy, QKeySequence.StandardKey.Cut, QKeySequence.StandardKey.Undo,
+                    QKeySequence.StandardKey.Redo)) or (self.clipboard and event.matches(QKeySequence.StandardKey.Paste)):
+                self.timeline.setFocus()
+                event.ignore()  # 欄に取らせず、画面のショートカットへ渡す
+                return True
+        return super().eventFilter(watched, event)
 
     def update_cuts(self):
         """押しても何も変わらない位置では、区間を切るボタンを無効にし、先にすることを説明に出す。"""
@@ -864,7 +910,10 @@ class Studio(QDialog):
             self.splice(0, (self.clipboard,))
 
     def choose(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "素材を追加", filter="素材 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.png *.jpg *.jpeg *.webp)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "素材を追加", picking_folder(self.settings, "material"),
+                                                "素材 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.png *.jpg *.jpeg *.webp)")
+        if paths:
+            remember_picked(self.settings, "material", paths[0])
         self.add_paths(paths)
 
     def add_paths(self, paths, *, initial=False):
@@ -905,8 +954,10 @@ class Studio(QDialog):
             self.add_paths([url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()])
 
     def music(self):
-        path, _ = QFileDialog.getOpenFileName(self, "BGM を選ぶ", filter="音声 (*.wav *.mp3 *.m4a *.aac *.flac *.ogg)")
+        path, _ = QFileDialog.getOpenFileName(self, "BGM を選ぶ", picking_folder(self.settings, "music"),
+                                              "音声 (*.wav *.mp3 *.m4a *.aac *.flac *.ogg)")
         if path:
+            remember_picked(self.settings, "music", path)
             self.commit(replace(self.movie, music=path))
 
     def save(self):
@@ -1166,18 +1217,25 @@ class Studio(QDialog):
         self.preview.setEnabled(True)
         self.export_button.setEnabled(True)
         self.stop.hide()
+        go_on = False
         if job.error:
             self.status.setText(job.error)
         elif isinstance(job, MotionJob):
             self.insert_motion(job)
         elif job.preview:
             self.status.setText("完成プレビューを作成しました。")
-            dialog = Playback(job.path, self)
-            dialog.exec()
+            dialog = Playback(job.path, self, following=self.export_button.text())
+            dialog.player.play()  # 「完成プレビュー」を押した人に、もう一度「再生」を押させない
+            go_on = dialog.exec() == Playback.NEXT
             dialog.deleteLater()
         else:
             remember_video(self.settings, job.path)
             self.exported = job.movie, job.path
+            owner = self.parent()
+            while owner is not None and not hasattr(owner, "keep_exported"):
+                owner = owner.parent()  # 短編の画面から開いたときは、その上の画面が作成履歴を持つ
+            if owner is not None:
+                owner.keep_exported(job.path)
             self.play_result.show()
             self.open_result.show()
             self.status.setText("書き出しました  " + job.path)
@@ -1186,6 +1244,8 @@ class Studio(QDialog):
         if self.temp:
             self.temp.cleanup()
             self.temp = None
+        if go_on:
+            self.export(False)
 
     def play_exported(self):
         path = self.exported[1]
@@ -1194,6 +1254,7 @@ class Studio(QDialog):
             return
         self.player.pause()
         dialog = Playback(path, self, temporary=False)
+        dialog.player.play()
         dialog.exec()
         dialog.deleteLater()
 

@@ -1064,6 +1064,60 @@ class AfterFirstMovieTest(Case):
                     view.reject()  # 動画のファイルを手放す
                     self.settle()
 
+    def test_the_playback_leads_to_the_editor(self):
+        """できた動画の再生の窓から、閉じて履歴を探さずに、そのまま動画編集へ進める。"""
+        editor, _ = self.made()
+        movie = editor._history_records[0]["path"] = self.film()
+
+        def shown(**how):
+            """読み込みの途中で閉じると、動画のファイルがしばらく開いたままになり、Windows では後片付けで消せない。"""
+            editor._show_playback(movie, **how)
+            view = editor._preview_dialog
+            self.assertTrue(self.wait(lambda: view.player.duration() > 0), view.notice.text())
+            return view
+        for press, opened in ((lambda view: view.following.click(), 1), (lambda view: view.dismiss.click(), 0)):
+            view = shown(temporary=False)
+            self.assertEqual(view.following.text(), "動画編集で開く")
+            with patch.object(editor, "open_studio") as studio:
+                press(view)
+                self.assertIsNone(editor._preview_dialog)  # 動画編集は、再生の窓が動画のファイルを放したあとに開く
+                self.settle()
+            self.assertEqual(studio.call_count, opened)
+            if opened:
+                studio.assert_called_once_with(paths=[movie])
+        editor._studios = 1  # 編集中にできた動画の窓からは、もう 1 つの動画編集を重ねない
+        view = shown(temporary=False)
+        self.assertIsNone(view.following)
+        view.reject()
+        editor._studios = 0
+        view = shown()  # 一時的なプレビューは、閉じると消えるので、編集に渡さない
+        self.assertIsNone(view.following)
+        view.reject()
+
+    def test_the_exported_movie_is_found_in_the_history(self):
+        """書き出した動画を、動画編集を閉じたあとも、作成履歴の「再生」で見られる。"""
+        editor, first = self.made()
+        last = editor.last_video
+        done = self.film("完成.mp4")
+        editor._show_history(False)
+        studio = Studio(editor._settings, editor)
+        self.addCleanup(studio.deleteLater)
+        for _ in range(2):  # 同じ動画を 2 つ並べない
+            studio.job = MagicMock(error="", preview=False, path=done, movie=studio.movie)
+            studio.finished_export()
+        self.assertEqual([entry["path"] for entry in editor._history_records], [done, first])
+        self.assertIn("動画編集で書き出し", editor.history_list.item(0).text())
+        self.assertEqual(editor.history_list.currentRow(), 1)  # 選んでいた動画のまま。「指示を再利用」を消さない
+        self.assertTrue(editor.history_dock.isHidden())  # 閉じてある作成履歴を、書き出すたびに開かない
+        self.assertEqual(editor.last_video, last)  # チャットの「少し明るく」は、今までどおり作った動画に効く
+        again = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(self.shut, again)
+        self.assertEqual(again._history_records[0]["path"], done)
+        for i in range(40):  # 書き出しを重ねても、指示を再利用できる記録を押し出さない
+            editor.keep_exported(f"{i}.mp4")
+        paths = [entry["path"] for entry in editor._history_records]
+        self.assertEqual((len(paths), paths[0], paths[-1]), (30, "39.mp4", first))
+
     def test_letting_go_outside_the_picture_cancels(self):
         editor, _ = self.made()
         box, middle = editor.preview, editor.preview.rect().center()
