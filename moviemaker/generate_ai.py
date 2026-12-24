@@ -1,5 +1,6 @@
 """Separate Python worker for local text-to-video inference. No Qt dependency."""
 from collections import Counter
+from contextlib import contextmanager
 from functools import lru_cache
 import json
 import math
@@ -974,6 +975,61 @@ def turbo_enlarger(small):
         return None
 
 
+# 絵の上端で、指示の代わりに読ませる語。人や動物の頭が上で切れるのを減らす。
+# "background" や空の指示では、室内や舞台の上に森が現れることがあった。
+HEADROOM_PROMPT = "plain background"
+HEADROOM, HEADROOM_EDGE = .2, .08  # 語を替える高さ（絵の高さに対する割合）と、元の指示へ移る帯の幅
+# 頭のある物の語（英訳したあとの指示で探す）。風景に使うと、空の虹や雨が薄くなるため、この語があるときだけにする。
+_HEADED = re.compile(
+    r"\b(?:(?:wo)?m[ae]n|(?:fisher|snow|police|sales)m[ae]n|girls?|boys?|child(?:ren)?|kids?|bab(?:y|ies)|persons?|people|lad(?:y|ies)|"
+    r"gentlem[ae]n|(?:grand)?(?:fathers?|mothers?|parents?)|grand(?:pa|ma)|sisters?|brothers?|daughters?|sons?|couples?|"
+    r"samurai|ninjas?|knights?|warriors?|soldiers?|princess(?:es)?|princes?|kings?|queens?|witch(?:es)?|wizards?|angels?|"
+    r"dancers?|ballerinas?|singers?|idols?|students?|teachers?|doctors?|nurses?|chefs?|pianists?|guitarists?|players?|robots?|"
+    r"dogs?|pupp(?:y|ies)|cats?|kittens?|horses?|giraffes?|deer|lions?|tigers?|bears?|pandas?|elephants?|rabbits?|bunn(?:y|ies)|"
+    r"foxes|fox|wol(?:f|ves)|monkeys?|cows?|sheep|goats?|pigs?|zebras?|camels?|kangaroos?|koalas?|squirrels?|penguins?|owls?|"
+    r"dragons?|dinosaurs?)\b", re.IGNORECASE)
+
+
+def headroom_weights(rows, columns):
+    """絵の上の行ほど HEADROOM_PROMPT を効かせる割合（0〜1）。左上から横へ、画素の並びの順に返す。"""
+    weights = [min(1, max(0, (HEADROOM - (row + .5) / rows) / HEADROOM_EDGE + .5)) for row in range(rows)]
+    return [weight for weight in weights for _ in range(columns)]
+
+
+@contextmanager
+def headroom(unet, plain, width, height):
+    """この中で描く間だけ、絵の上端には、指示の代わりに plain（HEADROOM_PROMPT の埋め込み）を読ませる。
+
+    指示に構図の語を足すと、人が小さくなって消える絵が増える。上端で「人」の語を読ませなければ、
+    頭はその下に収まり、残りの所は指示のとおりに描かれる。plain が None なら何もしない。"""
+    import torch
+    cache = {}
+
+    def mix(module, args, kwargs, output):
+        pixels = output.shape[1]
+        if pixels not in cache:
+            # U-Net の中は、縦横が 1/8、1/16、1/32、1/64（端数は切り上げ）。画素の数から、どの段かが決まる。
+            shape = next((shape for shape in ((math.ceil(height / 8 / step), math.ceil(width / 8 / step)) for step in (1, 2, 4, 8))
+                          if shape[0] * shape[1] == pixels), None)
+            cache[pixels] = shape and torch.tensor(headroom_weights(*shape), device=output.device, dtype=output.dtype).reshape(1, pixels, 1)
+        weights = cache[pixels]
+        if weights is None:
+            return output
+        # forward を直に呼ぶと、この関数は呼ばれ直さない。
+        other = module.forward(*args, **{**kwargs, "encoder_hidden_states": plain})
+        return output + (other - output) * weights
+
+    hooks = []
+    try:
+        if plain is not None:
+            hooks += [module.register_forward_hook(mix, with_kwargs=True)
+                      for name, module in unet.named_modules() if name.endswith(".attn2")]
+        yield
+    finally:
+        for hook in hooks:
+            hook.remove()
+
+
 def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
     """refine は描き足しをするかどうか。None なら GPU のときだけする（CPU では 1 枚の時間が5 倍以上になるため）。
 
@@ -993,14 +1049,16 @@ def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
     base, change = [torch.randn(shape, generator=generator, device=device, dtype=dtype) for _ in range(2)]
     with torch.inference_mode():
         embed = pipe.encode_prompt(prompt, device, 1, False)[0]
+        plain = pipe.encode_prompt(HEADROOM_PROMPT, device, 1, False)[0] if _HEADED.search(prompt) else None
         for index in range(count):
             phase = index / (count - 1)
             angle = phase * motion * TURBO_CHANGE
             noise = math.cos(angle) * base + math.sin(angle) * change
             stage("AI作画", f"{index + 1} / {count} 枚")
-            image = pipe(prompt_embeds=embed, latents=noise, width=width, height=height,
-                         generator=torch.Generator(device=device).manual_seed(seed),
-                         num_inference_steps=1, guidance_scale=0.0).images[0]
+            with headroom(pipe.unet, plain, width, height):
+                image = pipe(prompt_embeds=embed, latents=noise, width=width, height=height,
+                             generator=torch.Generator(device=device).manual_seed(seed),
+                             num_inference_steps=1, guidance_scale=0.0).images[0]
             if refine:
                 try:
                     image = turbo_refine(pipe, embed, image, large, detail)
