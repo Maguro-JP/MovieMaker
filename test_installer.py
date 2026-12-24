@@ -107,8 +107,8 @@ class ScriptTest(unittest.TestCase):
         self.assertTrue(in_order(body("MoveFormer"), "if not HasParts(Place) then", "Exit;", "if Owned(Place, I) then", "Remove("))
         self.assertTrue(in_order(body("PrepareToInstall"), "Result := Blocked("))
         self.assertTrue(in_order(body("Blocked"), "InTheWay(Folder)", "Short(Folder, 0) and Short(Folder, PartsMB(Folder) + FormerMB(Folder))", "NoRoomMessage(Folder)"))
-        self.assertTrue(in_order(body("InTheWay"), r"DirExists(Folder + '\_internal') and not AppIsIn(Folder)",
-                                 r"DirExists(Folder + '\ai-python') and not Owned(Folder, 2)"))
+        self.assertTrue(in_order(body("InTheWay"), r"HasFiles(Folder + '\_internal') and not AppIsIn(Folder)",
+                                 r"HasFiles(Folder + '\ai-python') and not Owned(Folder, 2)"))
 
     def test_a_failure_brings_the_former_version_back(self):
         """文だけの確認。本物の Setup での動きは、check_installer_update.ps1 が見る。"""
@@ -124,13 +124,29 @@ class ScriptTest(unittest.TestCase):
         """前の版と新しい版の両方を置けない PC でも、更新できる。断られたら、何も置かず、何も消さずに終わる。"""
         move = body("MoveFormer")
         self.assertTrue(in_order(move, "if Short(Place, 0) and Short(Place, PartsMB(Place)) then", "空きが足りないため", "RoomText(Place)",
-                                 "MB_YESNO, IDYES) <> IDYES) or not UninstallFormer", "Ask(NoRoomMessage(Place)", "Abort;",
+                                 "MB_YESNO, IDYES) <> IDYES) or not UninstallFormer(True)", "Ask(NoRoomMessage(Place)", "Abort;",
                                  "if Short(Place, 0) then", "Remove(", "MoveAside"))
         self.assertIn("ExtractFileDrive(Former), ExtractFileDrive(Folder)) = 0", body("FormerMB"))
         self.assertTrue(in_order(body("UninstallFormer"), "'runas'", "FileExists(Former)", "Result := FormerUninstaller = '';"))
         self.assertIn("要る空き", body("RoomText"))
         self.assertIn("RoomText(Folder)", body("NoRoomMessage"))
         self.assertIn("先に片付けます", body("UpdateReadyMemo"))
+
+    def test_folders_without_files_do_not_block_the_next_installation(self):
+        """Setup は空のフォルダーを先に作る。置き始めてすぐに電源が切れると、それだけが残る。"""
+        self.assertIn("FileExists(Path) or (FolderSize(Path) > 0)", body("HasFiles"))
+        self.assertNotIn("DirExists(Folder + '\\_internal')", body("InTheWay"))
+        self.assertNotIn("DirExists(Folder + '\\ai-python')", body("InTheWay"))
+
+    def test_the_former_version_is_waited_for_when_it_goes_first(self):
+        """片付いている途中であきらめると、アプリが 1 つも無い PC になる。"""
+        self.assertTrue(in_order(body("UninstallFormer"), "if First then", "Limit := 600", "(Wait > Limit * 2) and (FormerUninstaller <> '')"))
+        self.assertIn("UninstallFormer(False)", body("RemoveFormer"))
+        self.assertIn("前の版には戻せません", body("MoveFormer"))
+        self.assertIn("(Former = '') or not Short(WizardDirValue, 0)", body("ShouldSkipPage"))
+
+    def test_a_crash_is_not_taken_for_a_slow_start(self):
+        self.assertTrue(in_order(body("RunCheck"), "GetExitCodeProcess(", "(Code = 3) and (Turn < 600)", "Code := 1;"))
 
     def test_the_room_that_is_needed_is_counted_from_the_files(self):
         """決め打ちの数だと、多ければ入れられる PC を断り、少なければ置く途中で止まる。"""
@@ -187,7 +203,7 @@ class ScriptTest(unittest.TestCase):
     def test_the_new_version_must_start_before_the_former_one_is_removed(self):
         self.assertIn(startup.INSTALLED_CHECK, body("RunCheck"))
         self.assertTrue(in_order(body("StartProblem"), "RunCheck(", "SysErrorMessage(Code)", "Code <> 0", "LoadStringsFromFile("))
-        self.assertTrue(in_order(body("RemoveFormer"), "(Problem = '') then", "if UninstallFormer then"))
+        self.assertTrue(in_order(body("RemoveFormer"), "(Problem = '') then", "if UninstallFormer(False) then"))
         run = next(line for line in LINES if "postinstall" in line)
         self.assertIn("Check: Starts", run)
 
@@ -210,7 +226,7 @@ class ScriptTest(unittest.TestCase):
         """アプリの側の打ち切りは、Python が動き始めたあとにしか効かない。"""
         limit = int(re.search(r"CheckLimit = (\d+);", SCRIPT)[1])
         self.assertGreater(limit, startup.CHECK_LIMIT)
-        self.assertTrue(in_order(body("RunCheck"), "CreateProcess(", "for Turn := 1 to CheckLimit * 10 do", "PeekMessage(", "WaitForSingleObject(Started.Process, 100)",
+        self.assertTrue(in_order(body("RunCheck"), "CreateProcess(", "for Turn := 1 to CheckLimit * 10 do", "Redraw;", "WaitForSingleObject(Started.Process, 100)",
                                  "TerminateProcess(Started.Process, 3);", "GetExitCodeProcess("))
         self.assertIsNone(re.search(r"\bExec\(", "\n".join(LINES)))
 

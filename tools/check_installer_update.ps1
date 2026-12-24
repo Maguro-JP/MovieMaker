@@ -90,6 +90,13 @@ Assert (-not ((Test-Path $stale) -or (Test-Path $half) -or (Test-Path $old))) "N
 Wait-Ended (Start-Process $app -ArgumentList "--installed-check" -PassThru) "The app after the interrupted update"
 Assert-Kept
 
+# 初めて入れる途中で、空のフォルダーだけを作った所で止まった形（電源が切れたとき）
+Uninstall
+foreach ($empty in "_internal\PySide6\empty", "ai-python\Lib\empty") { New-Item -ItemType Directory -Force (Join-Path $place $empty) | Out-Null }
+Install $installer
+Assert (Test-Path $app) "Folders without files do not block the installation."
+Assert-Kept
+
 # 使用中の物は消せずに残る。次に入れるときに、ほかのアプリの物と取り違えないこと
 $busy = Join-Path $place "_internal\busy.bin"
 Set-Content $busy "busy"

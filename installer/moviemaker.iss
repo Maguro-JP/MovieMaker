@@ -186,6 +186,8 @@ Type: files; Name: "{code:ShellPlace|autoprograms}\{#SetupIcon}.lnk"
 [Files]
 Source: "..\dist\MovieMaker\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 #ifdef AiPython
+; 印を先に置く。途中で止まっても、次に入れるときに、このアプリの物と分かる
+Source: "{#AiPython}\bundle.json"; DestDir: "{app}\ai-python"; Flags: ignoreversion
 Source: "{#AiPython}\*"; DestDir: "{app}\ai-python"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; 壊れていると分かった一式を、入れ直したあとはまた使えるように、入れた時刻を残す (moviemaker/bundled_ai.py)。
@@ -311,6 +313,31 @@ begin
     Result := FileExists(Folder + '\models\installed.ini');
 end;
 
+function FolderSize(Path: String): Int64;
+var
+  Found: TFindRec;
+begin
+  Result := 0;
+  if FindFirst(Path + '\*', Found) then
+    try
+      repeat
+        if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+          Result := Result + Int64(Found.SizeLow) + 4096
+        else if (Found.Name <> '.') and (Found.Name <> '..') then
+          Result := Result + FolderSize(Path + '\' + Found.Name);
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+end;
+
+{ Folder に、ファイルが 1 つでもあるか。Setup は、部品の空のフォルダーを、ファイルより先に作る。置き始めてすぐに止まった跡は、
+  空のフォルダーだけなので、誰の物でも、上に入れて壊れる物が無い }
+function HasFiles(Path: String): Boolean;
+begin
+  Result := FileExists(Path) or (FolderSize(Path) > 0);
+end;
+
 { これから入れる物と名前が重なる、利用者かほかのアプリの物。無ければ空。混ぜると、どちらも壊れ、消すときに見分けられない }
 function InTheWay(Folder: String): String;
 #ifdef Models
@@ -322,15 +349,15 @@ begin
   { 途中で止まった更新の跡なら、中の物はこのアプリの物 }
   if DirExists(Folder + '\{#OldName}') then
     Exit;
-  if DirExists(Folder + '\_internal') and not AppIsIn(Folder) then
+  if HasFiles(Folder + '\_internal') and not AppIsIn(Folder) then
     Result := '_internal';
 #ifdef AiPython
-  if DirExists(Folder + '\ai-python') and not Owned(Folder, 2) then
+  if HasFiles(Folder + '\ai-python') and not Owned(Folder, 2) then
     Result := 'ai-python';
 #endif
 #ifdef Models
   for I := 3 to 6 do
-    if Exists(Folder + '\' + PartName(I)) and not Owned(Folder, I) and not AppIsIn(Folder) then
+    if HasFiles(Folder + '\' + PartName(I)) and not Owned(Folder, I) and not AppIsIn(Folder) then
       Result := PartName(I);
 #endif
 end;
@@ -379,24 +406,6 @@ begin
     Result := Free div 1048576
   else
     Result := -1;
-end;
-
-function FolderSize(Path: String): Int64;
-var
-  Found: TFindRec;
-begin
-  Result := 0;
-  if FindFirst(Path + '\*', Found) then
-    try
-      repeat
-        if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
-          Result := Result + Int64(Found.SizeLow) + 4096
-        else if (Found.Name <> '.') and (Found.Name <> '..') then
-          Result := Result + FolderSize(Path + '\' + Found.Name);
-      until not FindNext(Found);
-    finally
-      FindClose(Found);
-    end;
 end;
 
 { Folder にある、このアプリの部品の大きさ。同じ場所にある利用者の物（モデルなど）は数えない。
@@ -469,7 +478,8 @@ begin
   if PageID = wpSelectDir then begin
     Former := FormerUninstaller;
     { 前の版を別のドライブに入れていた利用者には、黙って C ドライブに入れずに、場所を聞く }
-    Result := (Blocked(WizardDirValue) = '') and
+    { 前の版を片付けないと入らないときも聞く。別のドライブに入れれば、前の版を残せる }
+    Result := (Blocked(WizardDirValue) = '') and ((Former = '') or not Short(WizardDirValue, 0)) and
       ((Former = '') or (CompareText(ExtractFileDrive(Former), ExtractFileDrive(WizardDirValue)) = 0));
   end;
 end;
@@ -655,19 +665,34 @@ begin
   Log('Could not restore the former version. It stays in {#OldName}.');
 end;
 
+{ 長く待つ間も、窓を描き直す }
+procedure Redraw;
+var
+  Message: TMessage;
+begin
+  while PeekMessage(Message, 0, 0, 0, 1) do
+    DispatchMessage(Message);
+end;
+
 { 管理者の許可で入れた前の版を片付ける。利用者の物（動画、設定、モデル）は、前の版のアンインストーラーも消さない }
-function UninstallFormer: Boolean;
+function UninstallFormer(First: Boolean): Boolean;
 var
   Former: String;
-  Code, Wait: Integer;
+  Code, Wait, Limit: Integer;
 begin
   Former := FormerUninstaller;
   WizardForm.StatusLabel.Caption := '前の版を片付けています...';
+  { 新しい版より先に片付けるときは、終わる前にあきらめると、アプリが 1 つも無い PC になる。遅いディスクでも終わるまで待つ }
+  if First then
+    Limit := 600
+  else
+    Limit := 15;
   if ShellExec('runas', Former, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
     { アンインストーラーは、写しを動かして先に終わる。登録を消してから、ファイルを消し、最後に自分を消す }
-    for Wait := 1 to 240 do begin
-      if not FileExists(Former) or ((Wait > 30) and (FormerUninstaller <> '')) then
+    for Wait := 1 to (Limit + 105) * 2 do begin
+      if not FileExists(Former) or ((Wait > Limit * 2) and (FormerUninstaller <> '')) then
         Break;
+      Redraw;
       Sleep(500);
     end;
   Result := FormerUninstaller = '';
@@ -692,9 +717,9 @@ begin
   if Short(Place, 0) and Short(Place, PartsMB(Place)) then
     if (FormerUninstaller = '') or (Ask('空きが足りないため、前の版を残したままでは、新しい版を入れられません。' + #13#10 +
       '先に前の版を片付けてから、新しい版を入れますか。' + #13#10#13#10 + RoomText(Place) + #13#10#13#10 +
-      '「はい」を押すと、変更を許可するかを Windows が聞くので、「はい」を押してください。途中で止まったときは、このインストーラーをもう一度開いてください。' + #13#10 +
+      '「はい」を押すと、変更を許可するかを Windows が聞くので、「はい」を押してください。片付けたあとは、前の版には戻せません。途中で止まったときは、このインストーラーをもう一度開いてください。' + #13#10 +
       '「いいえ」を押すと、前の版のまま終わります。作った動画、設定、取得したモデルは、どちらでも消えません。',
-      mbConfirmation, MB_YESNO, IDYES) <> IDYES) or not UninstallFormer or Short(Place, PartsMB(Place)) then begin
+      mbConfirmation, MB_YESNO, IDYES) <> IDYES) or not UninstallFormer(True) or Short(Place, PartsMB(Place)) then begin
       Ask(NoRoomMessage(Place), mbError, MB_OK, IDOK);
       Abort;
     end;
@@ -741,7 +766,6 @@ function RunCheck(Folder, Answer: String; var Code: Integer): Boolean;
 var
   Startup: TStartup;
   Started: TStarted;
-  Message: TMessage;
   Turn: Integer;
 begin
   DeleteFile(Answer);
@@ -753,16 +777,17 @@ begin
     Code := DLLGetLastError;
     Exit;
   end;
-  { 待つ間も、窓を描き直す }
   for Turn := 1 to CheckLimit * 10 do begin
-    while PeekMessage(Message, 0, 0, 0, 1) do
-      DispatchMessage(Message);
+    Redraw;
     if WaitForSingleObject(Started.Process, 100) = 0 then
       Break;
   end;
   TerminateProcess(Started.Process, 3);  { 終わったアプリの終了コードは変わらない }
   WaitForSingleObject(Started.Process, 5000);
   GetExitCodeProcess(Started.Process, Code);
+  { アプリの時間切れは 120 秒。それよりずっと早い 3 は、異常終了の番号なので、遅い PC と取り違えない }
+  if (Code = 3) and (Turn < 600) then
+    Code := 1;
   CloseHandle(Started.Thread);
   CloseHandle(Started.Process);
 end;
@@ -855,7 +880,7 @@ procedure RemoveFormer;
 begin
   if (FormerUninstaller <> '') and (Problem = '') then
     repeat
-      if UninstallFormer then
+      if UninstallFormer(False) then
         Exit;
     until Ask('新しい版は入りましたが、前の版を片付けられませんでした。' + #13#10 +
       '残っていると、アイコンが 2 つ並び、前の版を開いてしまうことがあります。作った動画、設定、取得したモデルは消えません。' + #13#10#13#10 +
