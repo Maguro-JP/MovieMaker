@@ -1,5 +1,5 @@
 """指示欄から簡易アニメ、AI 作画、動画生成を実行する。"""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import os
 from pathlib import Path
 import subprocess
@@ -14,12 +14,12 @@ from PySide6.QtWidgets import (
 )
 from .fields import Choice, Whole
 from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_text
-from .atomic_output import atomic_output, publish_new_file
+from .atomic_output import publish_new_file
 from .gpu_setup import awake_while
 from .media_check import require_decodable_video
 from .pipeline import ffmpeg_run, make_animation
 from .presets import resolve_preset, resolve_subject_profile, subject_profile_names
-from .save_location import selected_mp4
+from .save_location import moved_note, save_video, selected_mp4
 
 # 「AI 動画 / Wan 2.1」で作れる長さ。16 fps・81 コマ（5 秒分）までしか作れず、それより長い動画は動きが遅くなる。
 # 短編の場面の上限（story.SCENE_LIMITS）と同じ値にする。
@@ -106,6 +106,7 @@ class InstructionJob(QThread):
         self.cancelled = threading.Event()
         self._publish_lock = threading.Lock()
         self._publishing = False
+        self.moved = ""  # 頼まれた所に書けず、別の場所に保存したときの知らせ
 
     def stop(self):
         with self._publish_lock:
@@ -159,15 +160,18 @@ class InstructionJob(QThread):
                 require_decodable_video(tmp)
                 frames.append(poster)
             if req.plan is not None:
-                req.plan.render(req.reference,req.destination,self._check,
-                                lambda msg:self.stage.emit("待機",msg),publish=self._commit)
+                saved = req.plan.render(req.reference,req.destination,self._check,
+                                        lambda msg:self.stage.emit("待機",msg),publish=self._commit)
             else:
-                atomic_output(req.destination, build, suffix=".mp4", publish=self._commit)
+                saved = save_video(req.destination, build, publish=self._commit)
         except Stopped:
             self.outcome.emit("", "", True)
         except Exception as exc:
             self.outcome.emit("", str(exc) or type(exc).__name__, False)
         else:
+            self.moved = moved_note(req.destination, saved)
+            if self.moved:
+                self.request = req = replace(req, destination=str(saved))
             if frames:
                 poster = frames[0]
                 image = QImage(bytes(poster.data), poster.width, poster.height,

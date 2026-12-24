@@ -141,7 +141,7 @@ class FullCheckTests(unittest.TestCase):
                 worker.write_text(words, encoding="utf-8")
                 check = full_check.FullCheck(self.app, self.window, self.root, movie_limit=60)
                 start = self.window.conversation.process.start
-                with (patch("moviemaker.chat.ai_python", lambda: sys.executable), patch.object(getting_started, "needs_setup", lambda: False),
+                with (patch("moviemaker.chat.ai_python", lambda gpu=True: sys.executable), patch.object(getting_started, "needs_setup", lambda: False),
                       patch.object(self.window.conversation.process, "start", lambda *_args: start(sys.executable, [str(worker)])),
                       self.assertRaisesRegex(full_check.CheckFailed, "相談の返事がありません")):
                     check.consult()
@@ -152,7 +152,7 @@ class FullCheckTests(unittest.TestCase):
         for name in ("torch", "transformers"):
             (stub / f"{name}.py").write_text("raise ModuleNotFoundError('No module named torch')", encoding="utf-8")
         check = full_check.FullCheck(self.app, self.window, self.root, movie_limit=60)
-        with (patch("moviemaker.chat.ai_python", lambda: sys.executable), patch.object(getting_started, "needs_setup", lambda: False), patch.dict(os.environ, PYTHONPATH=str(stub)),
+        with (patch("moviemaker.chat.ai_python", lambda gpu=True: sys.executable), patch.object(getting_started, "needs_setup", lambda: False), patch.dict(os.environ, PYTHONPATH=str(stub)),
               self.assertRaisesRegex(full_check.CheckFailed, "相談に使う部品が AI 環境に入っていません")):
             check.consult()
 

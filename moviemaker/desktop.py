@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from .fields import Choice, Decimal, Whole
 from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
-from .atomic_output import atomic_output, clear_unfinished_later, publish_new_file
+from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
 from .gpu_setup import awake_while
 from .instruction import InstructionJob, Instructions, Request, WAN_SECONDS
@@ -36,8 +36,8 @@ from .pngcodec import read_png, write_png
 from .project import REQUEST_PATHS, Project, Segment, load_project
 from .provider import load_original_frames
 from .reference_picture import load as load_reference
-from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, picking_folder, project_name, remember_picked, remember_video,
-                            save_error_message, save_suggestion, selected_mp4, video_folder)
+from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, missing_folder, moved_note, picking_folder, project_name, remember_picked,
+                            remember_video, save_error_message, save_suggestion, save_video, selected_mp4, video_folder, work_folder)
 
 # 資料絵と文から動画を作る生成モデル
 PICTURE_ENGINES = ("wan22", "ltx", "vace")
@@ -218,19 +218,22 @@ class ExportJob(QThread):
         super().__init__(parent)
         self.project = project
         self.destination = destination
+        self.moved = ""
 
     @awake_while
     def run(self):
         try:
             frames = self._load_frames()
-            atomic_output(self.destination, lambda tmp: make_from_keyframes(
+            if lost := missing_folder(self.destination):
+                raise ValueError(lost)
+            saved = save_video(self.destination, lambda tmp: make_from_keyframes(
                 frames, tmp, fps=self.project.fps, segment_seconds=self.project.segment_seconds,
                 transitions=self.project.transitions,
                 # 画面に配置した元絵をゲイン補正で塗り替えない。
                 flicker_fix=False,
-            ), suffix=".mp4", publish=publish_new_file)
+            ), elsewhere=not getattr(self, "is_preview", False))
         except FileExistsError as exc:
-            # 上書きしない旨の説明は atomic_output が日本語で用意している。
+            # 上書きしない旨の説明は publish_new_file が日本語で用意している。
             self.outcome.emit("", str(exc))
         except OSError as exc:
             # 英語の OS エラーや一時ファイル名ではなく、保存先と次の一手を伝える。
@@ -238,7 +241,8 @@ class ExportJob(QThread):
         except Exception as exc:
             self.outcome.emit("", str(exc) or type(exc).__name__)
         else:
-            self.outcome.emit(self.destination, "")
+            self.moved = moved_note(self.destination, saved)
+            self.outcome.emit(saved, "")
 
     def _load_frames(self):
         """素材を読む。追加後に移動・削除された素材は、その名前と直し方を伝える。"""
@@ -3007,6 +3011,9 @@ class Editor(QMainWindow):
                 self.conversation.post("試写用に保存しました  "+Path(path).name+"\n"+self._idle_warning)
             else:
                 self.conversation.post("作成しました  "+Path(path).name+"\n"+self._next_step(job.request))
+            moved = getattr(job, "moved", "")
+            if moved and isinstance(moved, str):
+                self.conversation.post(moved)
         else:
             self.conversation.post(error or "作成を停止しました。")
         if (error or stopped) and self.timeline.currentRow() < 0:
@@ -3081,8 +3088,8 @@ class Editor(QMainWindow):
         if self.job is not None or self._instruction_job is not None or self._preview_dialog is not None or len(self.paths) < 2:
             return
         try:
-            temp = tempfile.TemporaryDirectory(prefix="moviemaker-preview-", ignore_cleanup_errors=True)
-        except OSError as exc:
+            temp = work_folder("moviemaker-preview-")
+        except ValueError as exc:
             self.preview_error(str(exc))
             return
         self._preview_temp = temp
@@ -3171,7 +3178,7 @@ class Editor(QMainWindow):
             self.export_error(error)
         else:
             remember_video(self._settings, path)
-            self.statusBar().showMessage(f"書き出しました: {path}")
+            self.statusBar().showMessage(job.moved.replace("\n", " ") or f"書き出しました: {path}")
         if getattr(self, "_close_after_export", False):
             self._close_after_export = False
             self.close()

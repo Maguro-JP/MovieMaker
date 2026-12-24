@@ -2,11 +2,13 @@
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
-import tempfile
 
+from . import debuglog
 from .atomic_output import atomic_output, mark_unfinished, publish_new_file, unmark_unfinished
 from .portrait import CHECKSUM, SR_HASH
+from .save_location import usable_path, work_folder
 
 
 @dataclass(frozen=True)
@@ -58,12 +60,13 @@ class MotionPlan:
     def render(self,reference,output,check,progress,*,publish=None):
         from .story import portrait_take
         output = Path(output)
-        if output.exists():
+        if os.path.lexists(output):
             raise FileExistsError("動画の保存先を変更してください。")
         check()
         data = Path(reference).read_bytes()
         if sha256(data).hexdigest()!=self.source_sha256:
             raise ValueError("資料絵が変更されました。開き直してください。")
+        output = usable_path(output)  # 動作設定は動画より先に書くので、書けない保存先は、ここで替える
         sidecar = output.with_suffix(".motion.json")
         created = not sidecar.exists()
         if created:
@@ -74,7 +77,7 @@ class MotionPlan:
         finished = False
         try:
             progress(f"動作設定を保存しました  {sidecar}")
-            with tempfile.TemporaryDirectory() as tmp:
+            with work_folder(near=output) as tmp:
                 source = Path(tmp)/"reference"
                 source.write_bytes(data)
                 settings = dict(full=self.full,strength=self.strength,nod=self.nod)
@@ -82,10 +85,18 @@ class MotionPlan:
                     settings["breeze"] = self.breeze
                 result = portrait_take(source,self.eyes,self.direction,self.smile,self.seconds,output,
                                        check,progress,hd=self.hd,acting=settings,**({"publish":publish} if publish else {}))
-                finished = True
+                finished = not isinstance(result,Path) or result == output
+                if not finished:  # 頼まれた所に書けず、別の場所に保存された。設定も動画の隣に移す
+                    try:
+                        self.save(Path(result).with_suffix(".motion.json"))
+                    except OSError as exc:  # 動画はできているので、失敗にしない
+                        debuglog.write("動作設定を動画の隣に保存できませんでした", f"{result}: {exc}")
                 return result
         finally:
             # 停止も例外で届く。動画が無いまま残さないよう、今回作った設定だけを消す。
             if created and not finished:
-                sidecar.unlink(missing_ok=True)
+                try:
+                    sidecar.unlink(missing_ok=True)
+                except OSError as exc:  # 外したドライブなど。できた動画や、元の失敗の理由を隠さない
+                    debuglog.write("使わない動作設定を消せませんでした", f"{sidecar}: {exc}")
             unmark_unfinished(sidecar)
