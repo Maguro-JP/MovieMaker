@@ -176,6 +176,19 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("CurUninstallStep = usPostUninstall", body("CurUninstallStepChanged"))
         self.assertIn("if DirExists(Folder)", body("MarkLeft"))
 
+    def test_a_stopped_uninstallation_leaves_only_what_the_next_one_can_clear(self):
+        """消す途中で電源が切れると、中の印だけが先に消えた部品が残る。いつもの場所に入れ直せるように、先に控えの名前へ移す。"""
+        self.assertTrue(in_order(body("CurUninstallStepChanged"), "CurUninstallStep = usUninstall", "PutAway(0);", "PutAway(2);", "usPostUninstall"))
+        away = body("PutAway")
+        self.assertTrue(in_order(away, "if not Owned(App, Index) then", "Exit;", r"RenameFile(App + '\' + PartName(Index), App + '\{#DoneName}\' + PartName(Index))"))
+        self.assertIn('Type: filesandordirs; Name: "{app}\\{#DoneName}"', LINES)  # 移した物は、アンインストーラーが消す
+        self.assertIn(r"Remove(Place + '\{#DoneName}');", body("MoveFormer"))  # 消し残りは、次に入れるときに消す
+
+    def test_a_first_file_that_was_being_written_does_not_block_the_next_installation(self):
+        """Setup は、一時の名前で書いてから、本当の名前に替える。その間に止まると、一時の名前の物だけが残る。"""
+        self.assertTrue(in_order(body("HasFiles"), "FolderSize(Path) > 0", "and not OnlyStarted(Path)"))
+        self.assertTrue(in_order(body("OnlyStarted"), r"'\is-*.tmp'", "= FolderSize(Path)"))
+
     def test_an_open_app_is_closed_before_the_files_are_replaced(self):
         self.assertEqual(setting("CloseApplications"), "force")
         self.assertEqual(body("RegisterExtraCloseApplicationsResources").count("RegisterExtraCloseApplicationsResource(False"), 2)

@@ -741,6 +741,7 @@ class GpuSetup:
         self._no_uv, self._on_progress = False, lambda pct: None
         self.spare = False  # 止まったあとも、同梱の一式で CPU の作成ができるか
         self.mode = "gpu"  # run() が nvidia-smi の結果で決め直す
+        self._refused_before = ""  # GPU を見ない準備で引き継ぐ、前の準備で GPU を使えなかった理由
         self.gpu_wanted = True  # 偽なら、GPU があっても CPU 用を作る（CPU で動く作り方だけを始める人に、大きい GPU 用を取らせない）
         # GPU 用の確認が通らず、CPU 用に切り替えたか。GPU の側が断ったときは True、ほかの理由のときは、その原因
         # （CAUSES のキーか、最後のエラーの行）
@@ -970,12 +971,7 @@ class GpuSetup:
             raise Cancelled()
 
     def _ready(self, line):
-        """準備が済んだ結果を返す。CPU 用のときは、GPU を使えなかった理由を残すか、前の理由を消す。"""
-        if self.bundle:
-            try:
-                (self.root / GPU_UNUSED).unlink(missing_ok=True)
-            except OSError as error:
-                self.log.append(f"前の理由を消せませんでした: {type(error).__name__}: {error}")
+        """準備が済んだ結果を返す。GPU を使えなかった理由は、CPU 用のときに残し、GPU を見て使えたか無かったときに消す。"""
         if self.mode == "cpu":
             if self.gpu_wanted:  # GPU を見ていないときは、動いている GPU 用の準備を残す
                 for name in (ENV_NAME, bundled_ai.GPU_FOLDER):  # 片方の印だけが残ると、アプリは GPU 用の準備が済んでいると答える
@@ -988,16 +984,24 @@ class GpuSetup:
                         (self.env / GPU_UNTRIED).write_text("", encoding="utf-8")
                 except OSError as error:
                     self.log.append(f"GPU を見ていない印を書けませんでした: {type(error).__name__}: {error}")
-            note = (self.root if self._served else self.env) / GPU_UNUSED
-            try:
-                if self.fallback:
-                    note.write_text(_REFUSED if self.fallback is True else self.fallback, encoding="utf-8")
-                else:
-                    note.unlink(missing_ok=True)
-            except OSError as error:
-                self.log.append(f"GPU を使えなかった理由を残せませんでした: {type(error).__name__}: {error}")  # 環境は使える
+        self._keep_reason(self.fallback if self.gpu_wanted else self._refused_before,
+                          self.env if self.mode == "cpu" and not self._served else self.root)
         line(done_text(self.mode, self.fallback))
         return "ok"
+
+    def _keep_reason(self, cause, place, untouched=None):
+        """GPU を使えなかった理由（空なら無し）を place に残し、ほかの置き場（untouched を除く）からは消す。
+
+        残す所は、使う環境で変わる（getting_started.gpu_unused_cause）。
+        """
+        try:
+            if cause:
+                (place / GPU_UNUSED).write_text(_REFUSED if cause is True else cause, encoding="utf-8")
+            for other in (self.root, self.root / CPU_ENV_NAME):
+                if other != untouched and (not cause or other != place):
+                    (other / GPU_UNUSED).unlink(missing_ok=True)
+        except OSError as error:
+            self.log.append(f"GPU を使えなかった理由を残せませんでした: {type(error).__name__}: {error}")  # 環境は使える
 
     def _ended(self, result, line):
         """止まった結果を返す。その前に、使えていた環境を準備済みに戻す。戻せなくても、結果は変えない。"""
@@ -1115,6 +1119,11 @@ class GpuSetup:
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             if not self.gpu_wanted:
                 self.mode = "cpu"
+                # この回は GPU を見ないので、前に断られた理由を引き継ぐ。CPU 用の環境は作り直すと中身が消えるので、
+                # 途中で止まっても残るように、始める前に外へ写す
+                self._refused_before = gpu_unused(self.env) or gpu_unused(self.root)
+                if self._refused_before:
+                    self._keep_reason(self._refused_before, self.root, self.env)
             self._unready()
             step(0)
             found = self.gpu_wanted and self._has_gpu(line)

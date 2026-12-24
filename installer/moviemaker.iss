@@ -331,11 +331,31 @@ begin
     end;
 end;
 
-{ Folder に、ファイルが 1 つでもあるか。Setup は、部品の空のフォルダーを、ファイルより先に作る。置き始めてすぐに止まった跡は、
-  空のフォルダーだけなので、誰の物でも、上に入れて壊れる物が無い }
+{ Path にあるのが、Setup の書きかけの物だけか。Setup は、is-（英数字）.tmp に書いてから、本当の名前に替える。
+  最初の 1 つを書く途中で止まると、印になるファイルより先に、これだけが残る }
+function OnlyStarted(Path: String): Boolean;
+var
+  Found: TFindRec;
+  Size: Int64;
+begin
+  Size := 0;
+  if FindFirst(Path + '\is-*.tmp', Found) then
+    try
+      repeat
+        if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+          Size := Size + Int64(Found.SizeLow) + 4096;
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+  Result := (Size > 0) and (Size = FolderSize(Path));
+end;
+
+{ Folder に、守る物が 1 つでもあるか。Setup は、部品の空のフォルダーを、ファイルより先に作る。置き始めてすぐに止まった跡は、
+  空のフォルダーか書きかけの物だけなので、誰の物でも、上に入れて壊れる物が無い }
 function HasFiles(Path: String): Boolean;
 begin
-  Result := FileExists(Path) or (FolderSize(Path) > 0);
+  Result := FileExists(Path) or (FolderSize(Path) > 0) and not OnlyStarted(Path);
 end;
 
 { これから入れる物と名前が重なる、利用者かほかのアプリの物。無ければ空。混ぜると、どちらも壊れ、消すときに見分けられない }
@@ -980,9 +1000,36 @@ begin
     SaveStringToFile(Folder + Mark, '', False);
 end;
 
+{ 部品を、消す途中の控えへ移す。名前を付け替えるだけなので、途中の形が残らない。元の場所で 1 つずつ消すと、中の印が先に消えた所で
+  電源が切れたときに、ほかのアプリの物と見分けられず、いつもの場所に入れ直せなくなる。控えは [UninstallDelete] が消し、
+  残っても、次に入れるときに消す。使われていて移せない物は、これまでどおり、元の場所で消す }
+procedure PutAway(Index: Integer);
+var
+  App: String;
+  Turn: Integer;
+begin
+  App := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  if not Owned(App, Index) then
+    Exit;
+  CreateDir(App + '\{#DoneName}');
+  { 閉じたばかりのアプリや、セキュリティーソフトの検査が、少しの間ファイルを離さないことがある }
+  for Turn := 1 to 5 do begin
+    if RenameFile(App + '\' + PartName(Index), App + '\{#DoneName}\' + PartName(Index)) then
+      Exit;
+    Sleep(500);
+  end;
+  Log('Could not put ' + PartName(Index) + ' away. It is deleted where it is.');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usPostUninstall then begin
+  if CurUninstallStep = usUninstall then begin
+    Remove(ExpandConstant('{app}\{#DoneName}'));  { 前の控えが残っていると、同じ名前で移せない }
+    PutAway(0);
+#ifdef AiPython
+    PutAway(2);
+#endif
+  end else if CurUninstallStep = usPostUninstall then begin
     MarkLeft(ExpandConstant('{app}\_internal'), '\moviemaker\generate_ai.py');
 #ifdef AiPython
     MarkLeft(ExpandConstant('{app}\ai-python'), '\installed.ini');
