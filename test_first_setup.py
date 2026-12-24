@@ -1448,11 +1448,28 @@ class EveryModelRecoversTest(RecoverCase):
                     (own / "onnx/decoder_model.onnx").unlink()
                 else:
                     (own / "vocab.json").write_bytes(b"#" * len("translator"))
-                    self.assertIn("vocab.json", self.make(self.config("wan", "猫が歩く"), "wan", "translator"))
                 for _ in range(2):
                     self.assertEqual(self.plan("wan", japanese=True).items, [])
                     self.assertEqual(self.make(self.config("wan", "猫が歩く"), "wan", "translator"), "")
                 self.assertEqual(self.fetched, [])
+
+    def test_the_old_smaller_translator_is_only_the_last_choice(self):
+        """前の版が取得した量子化版は語を取り違えやすいので、量子化なしの物がどこかにそろっていれば、そちらを使う。"""
+        module = translator_model_store
+        self.pin(patch.object(module, "_LEGACY_FILES", tuple(
+            dataclasses.replace(item, path=item.path.replace(".onnx", "_quantized.onnx")) for item in module._FILES)))
+        own = module.snapshot_root()
+        for item in module._LEGACY_FILES:
+            (own / item.path).parent.mkdir(parents=True, exist_ok=True)
+            (own / item.path).write_bytes(b"translator")
+        self.assertEqual(module.find(), own)  # ほかに無ければ、取り直さずに使える
+        self.shared_translator()
+        self.assertEqual(module.find(), "")
+        env = {}
+        module.configure_worker(self.config("turbo", "猫が歩く"), env)
+        self.assertNotIn("MOVIEMAKER_TRANSLATOR", env)
+        self.fetch("translator")
+        self.assertEqual(module.find(), own)
 
     def test_a_shared_translator_repaired_by_its_owner_is_used_again(self):
         self.fetch("turbo", "wan")

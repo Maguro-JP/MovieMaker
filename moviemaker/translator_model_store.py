@@ -98,24 +98,31 @@ def find(cache=None, model_path=""):
     作成の前の窓が「足りない」と数えるかと、作成の処理がどれを使うかを、両方ともここで決める。別々に決めると、
     窓は取得済みとみなし、作成は止まる、という終わらない繰り返しになる。大きさだけを見て、中身は読まない。
     model_path は、アプリで取得した動画モデルの場所。前の保存先に残る翻訳モデルを、その隣から見つける。
+    量子化版は語を取り違えやすいので、量子化なしの物がどこにも無いときだけ使う。
     """
     cache = hub_folder() if cache is None else cache
     root = snapshot_root(cache)
-    if any(store.files_present(root, files) for files in (_FILES, _LEGACY_FILES)):
-        return root
     beside = Path(model_path).expanduser().resolve().parents if model_path else ()
-    if len(beside) > 2:
-        old = snapshot_root(beside[2])
-        if old != root and any(store.files_present(old, files) and not any(known_broken(old / item.path) for item in files)
-                               for files in (_FILES, _LEGACY_FILES)):
+    old = snapshot_root(beside[2]) if len(beside) > 2 else root
+
+    def fetched(files):
+        if store.files_present(root, files):
+            return root
+        if old != root and store.files_present(old, files) and not any(known_broken(old / item.path) for item in files):
             return old
-    return "" if all(usable(root / item.path, item.size) for root, files in shared_places(cache) for item in files) else None
+        return None
+    if place := fetched(_FILES):
+        return place
+    if all(usable(shared / item.path, item.size) for shared, files in shared_places(cache) for item in files):
+        return ""
+    return fetched(_LEGACY_FILES)
 
 
 def configure_worker(config, env, cache=None, *, check=lambda: None):
     """日本語の指示のとき、作成の処理に、翻訳モデルの場所を渡す。渡す物は、中身まで照合する。
 
-    壊れているか足りなければ、次の作成の前の窓で取り直せる形にし、次にすることを伝えて止める。
+    壊れていても、ほかにそろった物があれば、それで続ける。どこにも無ければ、次の作成の前の窓で取り直せる形にし、
+    次にすることを伝えて止める。
     そのまま進めると、作成の処理が、大きさも伝えずに約 430 MB を取り直す。
     """
     if not re.search(r"[ぁ-ヿ一-鿿]", config.get("prompt", "")):
@@ -130,7 +137,8 @@ def configure_worker(config, env, cache=None, *, check=lambda: None):
     if env.get("MOVIEMAKER_TRANSLATOR"):
         return
     raw = cache or store.shared_hub_dir() or hub_folder()
-    root = find(raw, config["model_path"] if managed and config.get("model_path") else "")
+    beside = config["model_path"] if managed and config.get("model_path") else ""
+    root = find(raw, beside)
     if root is None and managed and snapshot_root(raw).exists():
         root = snapshot_root(raw)  # 取りかけ。何が足りないかを、下で伝える
     if not root:
@@ -139,10 +147,15 @@ def configure_worker(config, env, cache=None, *, check=lambda: None):
     def cancelled():
         check()
         return False
-    try:
-        env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(root.parents[2], cancel=cancelled))
-    except store.ModelDownloadCancelled:
-        raise
-    except store.ModelStoreError as exc:
-        text = repair({"prompt": config["prompt"]}, {"MOVIEMAKER_TRANSLATOR": str(root)}, check)
-        raise store.ModelStoreError(text or f"{exc}。{AGAIN}") from exc
+    while root:
+        try:
+            env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(root.parents[2], cancel=cancelled))
+            return
+        except store.ModelDownloadCancelled:
+            raise
+        except store.ModelStoreError as exc:
+            text = repair({"prompt": config["prompt"]}, {"MOVIEMAKER_TRANSLATOR": str(root)}, check)
+            other = find(raw, beside)
+            if other in (None, root):
+                raise store.ModelStoreError(text or f"{exc}。{AGAIN}") from exc
+            root = other

@@ -87,8 +87,8 @@ def fetch_own(repo, name, revision, checksum, reach=lambda: None):
         path = hf_hub_download(repo, name, revision=revision, cache_dir=folder, local_files_only=True)
         if intact(path, checksum):
             return path
-    except Exception:
-        pass  # まだ取得していない
+    except (OSError, ValueError):
+        pass  # まだ取得していないか、読めない。下で取得する
     reach()
     return hf_hub_download(repo, name, revision=revision, cache_dir=folder, force_download=True)
 

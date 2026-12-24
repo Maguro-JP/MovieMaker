@@ -30,7 +30,7 @@ def _wrapped(cut):
 class _Hub(types.ModuleType):
     """huggingface_hub の代役。配布元の返事を順に返し、問い合わせと取得を数える。"""
 
-    class LocalEntryNotFoundError(Exception):
+    class LocalEntryNotFoundError(FileNotFoundError, ValueError):  # 本物と同じ親を持たせる
         pass
 
     def __init__(self, model, answers, etag_timeout=None):
