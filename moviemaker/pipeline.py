@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -102,7 +103,8 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 FFMPEG = "ffmpeg"
 # 断られた起動をやり直すまでの秒。セキュリティーソフトの検査が終われば、すぐに動くことがある。
 _RETRY_WAITS = (0.2, 0.6)
-# 続けて断られている間は、待たずに試す。履歴の絵などで何度も呼ぶので、毎回待つと画面が止まる。
+# 続けて断られている間は、画面のスレッドでは待たずに試す。履歴の絵などで何度も呼ぶので、毎回待つと画面が止まる。
+# 裏の書き出しは、ほかの所が断られた直後でも、いつもどおり待ってやり直す。
 _NO_WAIT_FOR = 30
 _refused_at = None
 
@@ -184,7 +186,8 @@ def _refusal(exc: OSError) -> str:
 def _launch(start, args, how):
     global _refused_at
     how.setdefault("creationflags", NO_WINDOW)
-    waits = () if _refused_at is not None and time.monotonic() - _refused_at < _NO_WAIT_FOR else _RETRY_WAITS
+    refused_lately = _refused_at is not None and time.monotonic() - _refused_at < _NO_WAIT_FOR
+    waits = () if refused_lately and threading.current_thread() is threading.main_thread() else _RETRY_WAITS
     first = find_ffmpeg()
     told = []
 

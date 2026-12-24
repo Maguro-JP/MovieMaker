@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -134,6 +135,24 @@ class LaunchTest(Place):
             waited, self.slept[:] = sum(self.slept), []
         self.assertEqual(waited, 0)
 
+    def test_a_writing_in_the_background_still_waits(self):
+        """履歴の絵などが断られた直後でも、裏の書き出しは、短い拒否が終わるのを待ってやり直す。"""
+        def refuse(_place, _count):
+            raise PermissionError(13, "Access is denied")
+        with self.assertRaises(pipeline.FfmpegRefused):
+            self.launch(refuse)
+        self.asked[:], self.slept[:], done = [], [], []
+
+        def passing(_place, count):
+            if count < 3:
+                raise PermissionError(13, "検査中")
+            return "動いた"
+        writing = threading.Thread(target=lambda: done.append(self.launch(passing)))
+        writing.start()
+        writing.join(10)
+        self.assertEqual((done, self.asked), (["動いた"], [self.first] * 3))
+        self.assertGreater(sum(self.slept), 0)
+
     def test_another_kind_of_failure_is_not_called_a_refusal(self):
         def answer(_place, _count):
             raise MemoryError()
@@ -159,23 +178,67 @@ class LaunchTest(Place):
         self.assertEqual([how["creationflags"] for how in seen], [1234, 1234])
 
 
+# ffmpeg の場所を知る手段。場所を変数に入れてから起動しても見つけられるように、場所を聞くこと自体を数える
+PLACES = {"find_ffmpeg", "_packaged_ffmpeg", "_ffmpeg_places", "imageio_ffmpeg", "get_ffmpeg_exe", "IMAGEIO_FFMPEG_EXE"}
+# 場所を聞いてよい所。desktop.py は、あるかどうかを見るだけ。smoke_checks.py は、アプリからは通らない検査
+ASKING = {"desktop.py": 1, "smoke_checks.py": 3}
+
+
+def own_starts(source):
+    """共通の関数を通らずに ffmpeg を起動している、または、その場所を聞いている行の番号。"""
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        name = (node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else
+                node.value if isinstance(node, ast.Constant) and node.value in ("IMAGEIO_FFMPEG_EXE", "imageio_ffmpeg") else "")
+        if name in PLACES:
+            found.add(node.lineno)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [(each.name, each.asname) for each in node.names]
+            if (getattr(node, "module", "") or "").startswith("imageio_ffmpeg") or any(
+                    name.split(".")[0] == "imageio_ffmpeg" or name in PLACES and other for name, other in names):
+                found.add(node.lineno)
+        elif isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+            head = node.elts[0]
+            if isinstance(head, ast.Constant) and head.value in ("ffmpeg", "ffmpeg.exe"):
+                found.add(node.lineno)
+        elif isinstance(node, ast.Call):
+            called, words = ast.unparse(node.func), [part.value for part in node.args if isinstance(part, ast.Constant)]
+            if (called.rsplit(".", 1)[-1] == "which" and any(str(word).startswith("ffmpeg") for word in words)
+                    or called.startswith(("subprocess.", "os.")) and any("ffmpeg" in ast.unparse(part) for part in node.args)):
+                found.add(node.lineno)
+    return sorted(found)
+
+
 class OneWayTest(unittest.TestCase):
     def test_every_call_goes_through_the_common_start(self):
         """場所を自分で調べて起動すると、黒い窓と、やり直しの無い失敗が戻ってくる。"""
-        found = []
         for path in sorted(SOURCES.glob("*.py")):
             if path.name in ALONE or path.name == "pipeline.py":
                 continue
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
-                    head = node.elts[0]
-                    if (isinstance(head, ast.Call) and "find_ffmpeg" in ast.unparse(head.func)
-                            or isinstance(head, ast.Constant) and head.value == "ffmpeg"):
-                        found.append(f"{path.name}:{node.lineno}")
-                elif isinstance(node, ast.Call) and ast.unparse(node.func).startswith("subprocess.") \
-                        and any("ffmpeg" in ast.unparse(part) for part in node.args):
-                    found.append(f"{path.name}:{node.lineno}")
-        self.assertEqual(found, [], "pipeline.ffmpeg_run か ffmpeg_start を通してください")
+            lines = own_starts(path.read_text(encoding="utf-8"))
+            with self.subTest(path.name):
+                self.assertLessEqual(len(lines), ASKING.get(path.name, 0),
+                                     f"{lines} 行。pipeline.ffmpeg_run か ffmpeg_start を通してください")
+
+    def test_roundabout_starts_are_found(self):
+        """遠回りに書いても、見逃さない。"""
+        for code in ('exe = find_ffmpeg()\nsubprocess.run([exe, "-version"])',
+                     'from .pipeline import find_ffmpeg as where\nsubprocess.run([where(), "-version"])',
+                     'from . import pipeline\nexe = pipeline.find_ffmpeg()\nrun([exe])',
+                     'look = pipeline.find_ffmpeg\nsubprocess.Popen([look()])',
+                     'exe = shutil.which("ffmpeg")\nsubprocess.run([exe])',
+                     'import imageio_ffmpeg as tool\nsubprocess.run([tool.get_ffmpeg_exe()])',
+                     'from imageio_ffmpeg import get_ffmpeg_exe as where\nsubprocess.run([where()])',
+                     'exe = os.environ["IMAGEIO_FFMPEG_EXE"]\nsubprocess.run([exe])',
+                     'command = ["ffmpeg", "-version"]\nsubprocess.run(command)',
+                     'subprocess.run("ffmpeg -version", shell=True)',
+                     'os.system("ffmpeg -version")'):
+            with self.subTest(code):
+                self.assertTrue(own_starts(code))
+        for code in ('ffmpeg_run(["-version"])', 'from .pipeline import ffmpeg_run\nffmpeg_run(args, timeout=5)',
+                     'print("ffmpeg が見つかりません")'):
+            with self.subTest(code):
+                self.assertEqual(own_starts(code), [])
 
     def test_the_common_file_starts_it_in_one_place(self):
         source = ast.parse((SOURCES / "pipeline.py").read_text(encoding="utf-8"))

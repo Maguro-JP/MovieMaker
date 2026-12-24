@@ -9,16 +9,17 @@ from PySide6.QtGui import QColor
 from PySide6.QtCore import QEvent, QEventLoop, Qt, QThread, QUrl, Signal, QSize
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QAbstractItemView, QMessageBox, QPlainTextEdit,
-    QAbstractSpinBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QSizePolicy,
+    QAbstractSpinBox, QPushButton, QScrollArea, QSplitter, QSizePolicy,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
+from .fields import Choice, ChosenWheel, Decimal, Whole
 from .getting_started import call_attention
 from .gpu_setup import awake_while
-from .movie_player import MediaStatus, MoviePlayer, PlaybackState
+from .movie_player import SLOW_NOTE, MediaStatus, MoviePlayer, PlaybackState
 from .playback import Playback, SeekBar, takes_space
 from .window_fit import fit, keep_inside, room
 from .save_location import (existing_folder, picking_folder, project_name, remember_picked, remember_video,
@@ -62,50 +63,6 @@ def button(layout, title, callback, primary=False):
     control.clicked.connect(callback)
     layout.addWidget(control)
     return control
-
-
-class ChosenWheel:
-    """クリックして選んでいるときだけ、マウスのホイールで値を変える欄。
-
-    選んでいないときは、欄全体のスクロールに回す。下へ送る途中で、気付かないうちに値が変わるのを防ぐ。"""
-
-    def __init__(self, *args):
-        super().__init__(*args)
-        # 標準のままだと、ホイールを回しただけで選んだことになる
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-    def wheelEvent(self, event):
-        if self.hasFocus():
-            super().wheelEvent(event)
-        else:
-            event.ignore()
-
-
-class Choice(ChosenWheel, QComboBox):
-    pass
-
-
-class Stepped(ChosenWheel):
-    """矢印キー、ホイール、欄の上下のボタンで動かしている間だけ、stepping が真になる数字の欄。
-
-    打って決めた値と区別する。valueChanged だけでは、どちらで変わったか分からない。"""
-    stepping = False
-
-    def stepBy(self, steps):
-        self.interpretText()  # 打ちかけの数字を先に決める。決めずに動かすと、打った値へ戻れなくなる
-        self.stepping = True
-        try:
-            super().stepBy(steps)
-        finally:
-            self.stepping = False
-
-
-class Whole(Stepped, QSpinBox):
-    pass
-
-
-class Decimal(Stepped, QDoubleSpinBox):
-    pass
 
 
 def choices(values):
@@ -267,6 +224,7 @@ class Studio(QDialog):
         self.player = MoviePlayer(self)
         self.player.pictureChanged.connect(self.video_frame)
         self.player.soundLost.connect(lambda reason: self.status.setText(reason))
+        self.player.loadingSlowly.connect(lambda text: self.status.setText(text))
         self.player.positionChanged.connect(self.position)
         self.player.errorOccurred.connect(lambda code, text: self.status.setText(text))
         self.player.playbackStateChanged.connect(lambda state: self.name_play())
@@ -843,6 +801,8 @@ class Studio(QDialog):
 
     def loaded(self, status):
         c = self.current()
+        if status == MediaStatus.LoadedMedia and self.status.text() == SLOW_NOTE:
+            self.status.setText("")
         if c and status == MediaStatus.LoadedMedia:
             self.player.setPosition(self.slider.value())
 

@@ -10,8 +10,9 @@ from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
-    QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
+from .fields import Choice, Whole
 from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_text
 from .atomic_output import atomic_output, publish_new_file
 from .gpu_setup import awake_while
@@ -206,14 +207,14 @@ class Instructions(QWidget):
         body.setSpacing(7)
         title = QLabel("動画の指示", objectName="heading")
         body.addWidget(title)
-        self.engine = QComboBox()
+        self.engine = Choice()
         self.engine.setToolTip("簡易アニメ、AI 作画、動画専用モデルのいずれかを選びます。")
         self.engine.setAccessibleName("動画の生成方式")
         self.engine.addItem("簡易アニメ・元絵", "simple")
         self.engine.addItem("AI 作画  /  SD-Turbo", "turbo")
         self.engine.addItem("AI 動画  /  Wan 2.1", "wan")
         body.addWidget(self.engine)
-        self.samples = QComboBox()
+        self.samples = Choice()
         self.samples.setAccessibleName("指示の見本")
         self.samples.addItems(["見本から始める…", "夕焼けの空で赤いボールが右へ進む",
                                "夜の星空で黄色のボールが右から左へ進む",
@@ -250,48 +251,48 @@ class Instructions(QWidget):
         body.addWidget(self.explanation)
         body.addWidget(self.samples)
         self._grid = timing = QGridLayout()
-        self.seconds = QSpinBox()
+        self.seconds = Whole()
         self.seconds.setAccessibleName("動画の長さ")
         self.seconds.setRange(1, 10)
         self.seconds.setValue(3)
         self.seconds.setSuffix(" 秒")
-        self.fps = QSpinBox()
+        self.fps = Whole()
         self.fps.setAccessibleName("動画のフレームレート")
         self.fps.setRange(8, 30)
         self.fps.setValue(24)
         self.fps.setSuffix(" fps")
-        self.canvas = QComboBox()
+        self.canvas = Choice()
         for title, size in (("横  1280 × 720", (1280, 720)), ("縦  720 × 1280", (720, 1280)),
                             ("正方形  1080 × 1080", (1080, 1080)), ("横  1920 × 1080", (1920, 1080)),
                             ("横  640 × 360", (640, 360)), ("縦  360 × 640", (360, 640)),
                             ("横  320 × 180", (320, 180)), ("縦  180 × 320", (180, 320)),
                             ("正方形  320 × 320", (320, 320))):
             self.canvas.addItem(title, size)
-        self.quality = QComboBox()
+        self.quality = Choice()
         for title, preset in (("標準", "standard"), ("容量優先", "fast"), ("高画質", "high")):
             self.quality.addItem(title, resolve_preset(preset)["crf"])
         for title, box in (("画面", self.canvas), ("画質", self.quality)):
             box.setAccessibleName(title)
-        self.subject = QComboBox()
+        self.subject = Choice()
         self.subject.setAccessibleName("題材")
         self.subject.setToolTip(subject_tooltip())
         self.subject.addItem("指定なし", None)
         for name in subject_profile_names():
             self.subject.addItem(SUBJECT_LABELS.get(name, name), name)
         self.subject_label = QLabel("題材")
-        self.seed = QSpinBox()
+        self.seed = Whole()
         self.seed.setRange(0, 2147483647)
         self.seed.setValue(41)
         self.seed.setAccessibleName("生成シード")
         self.seed.setToolTip("同じ指示でも数字を変えると別の案になります。")
-        self.motion = QComboBox()
+        self.motion = Choice()
         self.motion.setAccessibleName("絵の変化")
         for label, amount in (("小さく", .25), ("標準", .55), ("大きく", 1.1)):
             self.motion.addItem(label, amount)
         self.motion.setCurrentIndex(1)
         self.seed_label = QLabel("シード")
         self.motion_label = QLabel("変化")
-        self.density = QComboBox()
+        self.density = Choice()
         self.density.setAccessibleName("作画の密度")
         self.density.addItem("下書き・低解像度", 1)
         self.density.addItem("標準・毎秒 2 枚", 4)

@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -11,8 +12,8 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtCore import QObject, QSettings, Qt, QUrl, Signal
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtTest import QTest
 
 from moviemaker import movie_player, pipeline
@@ -67,6 +68,11 @@ class Broken(QObject):
             self.status = MediaStatus.LoadedMedia if self.loads else MediaStatus.LoadingMedia
             self.mediaStatusChanged.emit(self.status)
 
+    def finish(self):
+        """待たせていた読み込みが、終わる。"""
+        self.status = MediaStatus.LoadedMedia
+        self.mediaStatusChanged.emit(self.status)
+
     def play(self):
         self.state = PlaybackState.PlayingState
 
@@ -110,8 +116,9 @@ class PlainPlaybackTest(unittest.TestCase):
                              cls.movie], check=True, timeout=60)
 
     def setUp(self):
-        self.enterContext(patch.object(movie_player, "_stuck", 0))
+        self.enterContext(patch.object(movie_player, "_beaten", 0))
         self.enterContext(patch.object(movie_player, "log"))
+        self.enterContext(patch.object(movie_player, "_stranded", None))
 
     def wait(self, ready, seconds=20):
         end = time.monotonic() + seconds
@@ -212,7 +219,7 @@ class PlainPlaybackTest(unittest.TestCase):
                            ("読み込みが終わらない", {}),
                            ("再生が進まない", dict(loads=True))):
             with self.subTest(name), patch.object(movie_player, "LOAD_WAIT", 60), patch.object(movie_player, "STALL_WAIT", 40), \
-                    patch.object(movie_player, "_stuck", 0):
+                    patch.object(movie_player, "_beaten", 0):
                 kind = self.broken(**ways)
                 player, told, errors = self.player(), [], []
                 player.soundLost.connect(told.append)
@@ -221,7 +228,231 @@ class PlainPlaybackTest(unittest.TestCase):
                 player.play()
                 self.assert_it_plays(player)
                 self.assertEqual((told, errors), ([movie_player.PLAIN_NOTE], []))
-                self.assertTrue(not kind.made[0].sources or kind.made[0].sources[-1].isEmpty())  # Qt の側は、ファイルを放している
+                qt = kind.made[0]
+                if qt.sources and qt.status == MediaStatus.LoadingMedia:  # 読み込み中の Qt に触ると、画面のスレッドが止まる
+                    self.assertEqual(len(qt.sources), 1)
+                    qt.finish()
+                self.assertTrue(self.wait(lambda: not qt.sources or qt.sources[-1].isEmpty(), 5))  # ファイルを放している
+
+    def slow_storage(self):
+        """戻り値の Event を立てるまで、ffmpeg も動画を読めない保存先にする。"""
+        answers, real = threading.Event(), movie_player.ffmpeg_start
+        self.addCleanup(answers.set)
+
+        def start(*args, **how):
+            answers.wait(30)
+            return real(*args, **how)
+        self.enterContext(patch.object(movie_player, "ffmpeg_start", start))
+        return answers
+
+    def test_a_slow_file_keeps_its_sound(self):
+        """保存先が遅いだけなら、待つ。音の無い再生に替えず、次の動画にも影響させない。"""
+        kind, answers = self.broken(), self.slow_storage()
+        with patch.object(movie_player, "LOAD_WAIT", 30), patch.object(movie_player, "GRACE", 300):
+            for _ in range(movie_player.BEATEN_LIMIT + 1):
+                player, told, slow = self.player(), [], []
+                player.soundLost.connect(told.append)
+                player.loadingSlowly.connect(slow.append)
+                self.open(player)
+                player.play()
+                self.assertTrue(self.wait(lambda: slow))
+                QTest.qWait(100)
+                self.assertEqual(player.mediaStatus(), MediaStatus.LoadingMedia)
+                kind.made[-1].finish()
+                self.assertEqual(player.mediaStatus(), MediaStatus.LoadedMedia)
+                answers.set()
+                QTest.qWait(400)
+                self.assertIs(player._active, kind.made[-1])
+                self.assertEqual((told, slow, movie_player._beaten), ([], [movie_player.SLOW_NOTE], 0))
+                answers.clear()
+
+    def test_qt_is_tried_again_after_it_failed(self):
+        """Qt が続けて負けたあとでも、読み込めるようになれば、音の出る再生に戻る。"""
+        kind = self.broken(loads=False)
+        with patch.object(movie_player, "_beaten", movie_player.BEATEN_LIMIT):
+            player, told = self.player(), []
+            player.soundLost.connect(told.append)
+            self.open(player)
+            QTest.qWait(50)
+            kind.made[0].finish()
+            QTest.qWait(300)
+            self.assertIs(player._active, kind.made[0])
+            self.assertEqual((movie_player._beaten, told), (0, []))
+
+    def test_a_loading_movie_is_not_touched_when_closed(self):
+        """閉じる、替える、捨てるのどれでも、読み込み中の Qt には触らず、終わってから手放す。"""
+        def drop(player):
+            player.deleteLater()
+        for name, leave in (("閉じる", lambda player: player.setSource(QUrl())),
+                            ("替える", self.open), ("捨てる", drop)):
+            with self.subTest(name):
+                kind = self.broken()
+                player = MoviePlayer()
+                self.open(player)
+                qt = kind.made[0]
+                player.play()
+                leave(player)
+                QTest.qWait(300)
+                self.assertEqual(len(qt.sources), 1)
+                self.assertEqual(qt.state, PlaybackState.StoppedState)
+                self.assertTrue(movie_player.waiting_for_files())
+                qt.finish()
+                self.assertTrue(self.wait(lambda: qt.sources[-1].isEmpty(), 5))
+                self.assertIs(player._active, kind.made[-1]) if name == "替える" else None
+                if name == "替える":
+                    self.assertEqual(kind.made[1].sources[-1].toLocalFile(), self.movie)
+                    kind.made[1].finish()
+                    player.setSource(QUrl())
+                self.assertTrue(self.wait(lambda: not movie_player.waiting_for_files(), 5))
+
+    def test_a_playing_movie_is_not_touched_while_the_storage_is_silent(self):
+        kind, answer = self.broken(loads=True), threading.Event()
+        with patch.object(movie_player, "_probe", return_value=answer), patch.object(movie_player, "RELEASE_WAIT", 20):
+            player = self.player()
+            self.open(player)
+            player.play()
+            player.setSource(QUrl())
+            QTest.qWait(300)
+            self.assertEqual(len(kind.made[0].sources), 1)
+            answer.set()
+            self.assertTrue(self.wait(lambda: kind.made[0].sources[-1].isEmpty(), 5))
+
+    def test_the_screen_hears_that_the_movie_is_gone(self):
+        self.broken(loads=True)
+        player, heard = self.player(), []
+        self.open(player)
+        player.play()
+        player.durationChanged.connect(lambda value: heard.append(value))
+        player.mediaStatusChanged.connect(heard.append)
+        player.playbackStateChanged.connect(heard.append)
+        with patch.object(Broken, "duration", lambda _self: 3000):
+            player.setSource(QUrl())
+        self.assertEqual(heard, [PlaybackState.StoppedState, 0, MediaStatus.NoMedia])
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "名前付きパイプの無い OS")
+    @unittest.skipUnless(movie_player.QMediaPlayer, "Qt の再生の部品の無い環境")
+    def test_the_real_player_never_stops_the_screen(self):
+        """本物の Qt に、応えないファイル（書き手のいない名前付きパイプ）を開かせる。画面のスレッドは、止まらない。"""
+        gaps, last = [0], [time.monotonic()]
+
+        def beat():
+            now = time.monotonic()
+            gaps[0] = max(gaps[0], now - last[0])
+            last[0] = now
+        timer = QTimer()
+        timer.timeout.connect(beat)
+        timer.start(5)
+        with patch.object(movie_player, "LOAD_WAIT", 200):
+            for name in ("closed", "replaced", "left"):
+                with self.subTest(name):
+                    pipe = self.root / f"{name}.mp4"
+                    os.mkfifo(pipe)
+                    player, slow = MoviePlayer(), []
+                    player.loadingSlowly.connect(slow.append)
+                    QTest.qWait(50)
+                    gaps[0], last[0] = 0, time.monotonic()
+                    player.setSource(QUrl.fromLocalFile(str(pipe)))
+                    player.play()
+                    self.assertTrue(self.wait(lambda: slow, 5))
+                    QTest.qWait(200)
+                    self.assertEqual(player.mediaStatus(), MediaStatus.LoadingMedia)
+                    if name == "closed":
+                        player.setSource(QUrl())
+                    elif name == "replaced":
+                        self.open(player)
+                        self.assertTrue(self.wait(lambda: player.mediaStatus() == MediaStatus.LoadedMedia))
+                        player.setSource(QUrl())
+                    else:
+                        player.deleteLater()
+                    QTest.qWait(300)
+                    self.assertLess(gaps[0], 1.5)  # 直す前は、書き手が来るまで戻らなかった
+                    self.assertTrue(movie_player.waiting_for_files())
+                    os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))  # 応答が戻る。中身は空
+                    self.assertTrue(self.wait(lambda: not movie_player.waiting_for_files(), 10))
+        timer.stop()
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and movie_player.QMediaPlayer, "名前付きパイプか、Qt の再生の部品の無い環境")
+    def test_the_app_ends_while_the_storage_is_silent(self):
+        """応えない保存先を開いたまま窓を閉じても、アプリが残り続けない。設定は保存する。"""
+        pipe, saved = self.root / "silent.mp4", self.root / "saved.ini"
+        os.mkfifo(pipe)
+        code = ("import sys\nfrom PySide6.QtCore import QSettings, QTimer\nfrom moviemaker.desktop import create_application\n"
+                "from moviemaker.movie_player import end\nfrom moviemaker.playback import Playback\n"
+                "app = create_application()\nsettings = QSettings(sys.argv[2], QSettings.Format.IniFormat)\n"
+                "settings.setValue('a', 1)\nview = Playback(sys.argv[1], None)\nview.show()\n"
+                "QTimer.singleShot(300, view.reject)\nQTimer.singleShot(700, app.quit)\nsys.exit(end(app.exec(), settings))")
+        done = subprocess.run([sys.executable, "-c", code, str(pipe), str(saved)], capture_output=True, timeout=60,
+                              cwd=Path(__file__).parent, env={**os.environ, "MOVIEMAKER_LOG_DIR": str(self.root)})
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+        self.assertIn("a=1", saved.read_text())
+
+    def test_a_movie_without_pictures_is_called_unreadable(self):
+        """見出しは読めても、絵を取り出せない動画。ffmpeg を起動し続けず、PC のせいにもしない。"""
+        dead, data = self.root / "dead.mp4", bytearray(Path(self.movie).read_bytes())
+        at = data.index(b"mdat") + 4
+        size = int.from_bytes(data[at - 8:at - 4], "big") - 8
+        data[at:at + size] = bytes(size)
+        dead.write_bytes(data)
+        for name, ways in (("Qt が無い", dict(available=False)), ("Qt も読めない", dict(reason="Invalid data"))):
+            with self.subTest(name), patch.object(movie_player, "ffmpeg_start", wraps=movie_player.ffmpeg_start) as start:
+                self.broken(**ways)
+                view = Playback(str(dead), None, temporary=False, reference=QPixmap(8, 8))
+                self.addCleanup(view.deleteLater)
+                self.addCleanup(view.reject)
+                view.show()
+                view.player.play()
+                self.assertTrue(self.wait(lambda: "再生できません" in view.notice.text()))
+                QTest.qWait(300)
+                self.assertIn(ways.get("reason", movie_player.NO_PICTURE), view.notice.text())
+                self.assertFalse(view.play_button.isEnabled())
+                self.assertFalse(view.sound_note.isVisible())
+                self.assertLessEqual(start.call_count, 3)
+
+    def test_the_last_told_reason_is_the_true_one(self):
+        """音の出口がつながっていて、位置も絵も進まない再生。装置が見つからないとは言わない。"""
+        kind = self.broken(loads=True)
+        with patch.object(movie_player, "STALL_WAIT", 40):
+            player, told = self.player(), []
+            player.soundLost.connect(told.append)
+            self.open(player)
+            player._sound = kind.made[0].sound = object()
+            player.play()
+            self.assert_it_plays(player)
+            self.assertEqual(told, [movie_player.PLAIN_NOTE])
+
+    def test_a_pause_of_the_storage_does_not_take_the_sound(self):
+        """再生の途中で保存先が黙っただけなら、音を外さず、戻るのを待つ。"""
+        kind, answers = self.broken(loads=True), self.slow_storage()
+        with patch.object(movie_player, "STALL_WAIT", 40):
+            player, told = self.player(), []
+            player.soundLost.connect(told.append)
+            self.open(player)
+            qt, sound = kind.made[0], object()
+            player._sound = qt.sound = sound
+            player._pictures = 1
+            player.play()
+            QTest.qWait(300)
+            qt.moves_without_sound, qt.sound = True, None  # 進み始める
+            answers.set()
+            QTest.qWait(500)
+            self.assertIs(player._active, qt)
+            self.assertIs(player._sound, sound)
+            self.assertEqual(told, [])
+
+    def test_wide_pixels_keep_their_shape(self):
+        """画素が正方形でない素材。720×576 を 16:9 で映す決まりの動画は、16:9 で届く。"""
+        wide = self.root / "wide.mp4"
+        for size, ratio, expected in (("720x576", "64/45", (960, 540)), ("320x180", "1", (320, 180)),
+                                      ("1080x1920", "1", (304, 540)), ("320x240", "1/2", (160, 240))):
+            with self.subTest(size + " " + ratio):
+                pipeline.ffmpeg_run(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=red:s={size}:r=24:d=0.5",
+                                     "-vf", f"setsar={ratio}", "-pix_fmt", "yuv420p", str(wide)], check=True, timeout=60)
+                player, sizes = self.player(PlainPlayer), []
+                player.pictureChanged.connect(lambda image: sizes.append((image.width(), image.height())))
+                player.setSource(QUrl.fromLocalFile(str(wide)))
+                self.assertTrue(self.wait(lambda: sizes))
+                self.assertEqual(sizes[0], expected)
+                player.setSource(QUrl())
 
     def test_the_missing_component_does_not_stop_the_player(self):
         with patch.object(movie_player, "QMediaPlayer", None):
@@ -258,11 +489,12 @@ class PlainPlaybackTest(unittest.TestCase):
             player.soundLost.connect(told.append)
             self.open(player)
             player._sound = kind.made[0].sound = object()
+            player._pictures = 1  # 最初の絵は出た
             player.play()
             self.assertTrue(self.wait(lambda: told))
             self.assertIsNone(kind.made[0].sound)
             self.assertIs(player._active, kind.made[0])
-            self.assertEqual(told, [movie_player.NO_DEVICE])
+            self.assertEqual(told, [movie_player.SOUND_STOPS])  # 装置はつながっている。見つからないとは言わない
 
     def test_no_sound_device_means_no_sound_output(self):
         kind = self.broken(loads=True)
@@ -280,7 +512,7 @@ class PlainPlaybackTest(unittest.TestCase):
     def test_the_wait_is_not_repeated_for_every_movie(self):
         self.broken()
         with patch.object(movie_player, "LOAD_WAIT", 30):
-            for _ in range(movie_player.STUCK_LIMIT):
+            for _ in range(movie_player.BEATEN_LIMIT):
                 player = self.player()
                 self.open(player)
                 self.assertTrue(self.wait(lambda: self.pictures))

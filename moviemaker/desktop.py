@@ -14,12 +14,13 @@ import time
 from PySide6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal, QSettings
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QImageReader, QKeySequence, QPalette, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QGridLayout,
+    QApplication, QComboBox, QDockWidget, QFileDialog, QGridLayout,
     QHBoxLayout, QInputDialog, QLabel, QListView, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStyle, QTabBar, QTabWidget,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStyle, QTabBar, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
+from .fields import Choice, Decimal, Whole
 from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
 from .atomic_output import atomic_output, clear_unfinished_later, publish_new_file
@@ -478,13 +479,13 @@ class Editor(QMainWindow):
         fields.setVerticalSpacing(5)
         fields.setRowMinimumHeight(0, 30)
         fields.setRowMinimumHeight(1, 30)
-        self.seconds = QDoubleSpinBox(objectName="seconds")
+        self.seconds = Decimal(objectName="seconds")
         self.seconds.setMinimumHeight(30)
         self.seconds.setRange(0, 3600)
         self.seconds.setDecimals(3)
         self.seconds.setSingleStep(0.1)
         self.seconds.setSuffix(" 秒")
-        self.transition = QComboBox(objectName="transition")
+        self.transition = Choice(objectName="transition")
         self.transition.setMinimumHeight(30)
         for text, value in TRANSITIONS.items():
             self.transition.addItem(text, value)
@@ -493,7 +494,7 @@ class Editor(QMainWindow):
         fields.addWidget(QLabel("つなぎ方"), 1, 0)
         fields.addWidget(self.transition, 1, 1)
         right.addLayout(fields)
-        self.fps = QSpinBox(objectName="fps")
+        self.fps = Whole(objectName="fps")
         self.fps.setRange(1, MAX_FPS)
         self.fps.setSuffix(" fps")
         self.fps.setValue(24)
@@ -558,7 +559,7 @@ class Editor(QMainWindow):
         self.art_button = QPushButton("＋ 資料絵を選ぶ")
         self.art_button.clicked.connect(self.choose_art)
         self.art_button.setToolTip("動画の元にする絵を選びます。選んだら、文を「送信」で送ってください。")
-        self.video_mode = QComboBox()
+        self.video_mode = Choice()
         self.video_mode.addItem("立ち絵の待機  /  THA3・CPU","portrait")
         self.video_mode.addItem("画像から動画  /  Wan 2.2・GPU","wan22")
         self.video_mode.addItem("文章から動画  /  Wan 2.1・GPU","wan")
@@ -591,7 +592,7 @@ class Editor(QMainWindow):
         self.sample_button = QPushButton("AtelIer の立ち絵で生成")
         self.sample_button.clicked.connect(self.sample_idle)
         tool_layout.addWidget(self.sample_button)
-        self.output_rate = QComboBox()
+        self.output_rate = Choice()
         self.output_rate.setToolTip("チャット本文で fps を指定した場合は、その値を優先します。")
         self.output_rate.setAccessibleName("動画の出力フレームレート")
         self.output_rate.addItem("モデル標準",0)
@@ -3265,7 +3266,8 @@ def main() -> int:
     if note:
         box = QMessageBox(QMessageBox.Icon.Information, "MovieMaker", note, parent=window)
         box.open()  # 待たせずに、画面の上に出す
-    return app.exec()
+    from .movie_player import end
+    return end(app.exec(), window._settings)
 
 
 def _desktop_smoke(app, window):

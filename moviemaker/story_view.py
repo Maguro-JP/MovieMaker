@@ -9,11 +9,12 @@ from time import monotonic
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
-    QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
+    QAbstractItemView, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
+    QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .fields import Choice, Whole
 from . import chat_worker
 from .ai_movie import turbo_size_text
 from .cutting import JOINS, SIZES, Movie
@@ -173,12 +174,12 @@ class StoryView(QDialog):
             return button
 
         def combo(items):
-            widget = QComboBox()
+            widget = Choice()
             widget.addItems(list(items))
             return widget
 
         def spin(lo, hi, value):
-            widget = QSpinBox()
+            widget = Whole()
             widget.setRange(lo, hi)
             widget.setValue(value)
             return widget
@@ -702,13 +703,13 @@ class StoryView(QDialog):
         preset, smiling = suggested_motion(self.brief.toPlainText())
         form.addWidget(QLabel("依頼文の左右・正面・微笑み・まばたきを候補に反映します。\n"
                               "実際に生成する動作は下の選択のみです。"))
-        gaze = QComboBox()
+        gaze = Choice()
         gaze.addItems(["左を見る", "正面のまま", "右を見る"])
         gaze.setCurrentIndex(1-preset)
-        motion = QComboBox()
+        motion = Choice()
         motion.addItems(["目を閉じて微笑む", "まばたき"])
         motion.setCurrentIndex(0 if smiling else 1)
-        seconds = QSpinBox()
+        seconds = Whole()
         seconds.setRange(3, 6)
         seconds.setValue(4)
         seconds.setSuffix(" 秒")
@@ -721,12 +722,12 @@ class StoryView(QDialog):
         full = QCheckBox("元の構図を保つ（長辺768）")
         nod = QCheckBox("うなずく")
         nod.setChecked(any(w in self.brief.toPlainText() for w in ("うなず","頷","会釈")))
-        strength = QSpinBox()
+        strength = Whole()
         strength.setRange(25,140)
         strength.setValue(100)
         strength.setPrefix("動き ")
         strength.setSuffix(" %")
-        breeze = QSpinBox()
+        breeze = Whole()
         breeze.setRange(0,100)
         breeze.setPrefix("風 ")
         breeze.setSuffix(" %")
@@ -933,10 +934,10 @@ class StoryView(QDialog):
             "自然に呼吸し、一度まばたき。風に髪と袖が遅れてなびき、最後は元の姿勢に戻る。字幕なし。")
         form.addWidget(prompt)
         controls = QHBoxLayout()
-        aspect = QComboBox()
+        aspect = Choice()
         aspect.addItems(["9:16","16:9"])
         aspect.setCurrentIndex(int(image.width()>image.height()))
-        duration = QSpinBox()
+        duration = Whole()
         duration.setRange(3,10)
         duration.setSuffix(" 秒")
         duration.setValue(5)
@@ -1000,7 +1001,7 @@ class StoryView(QDialog):
         prompt.setPlainText("。".join(v for v in (action.strip(),story.cast,story.style) if v))
         prompt.setFixedHeight(105)
         form.addWidget(prompt)
-        model = QComboBox()
+        model = Choice()
         model.addItems(["ローカル  SD-Turbo img2img（下書き）","OpenAI  GPT Image 1.5・4枚（外部送信・有料）",
                         "OpenAI  GPT Image 1.5・全身6枚／白背景（外部送信・有料）"])
         form.addWidget(model)
@@ -1056,7 +1057,7 @@ class StoryView(QDialog):
         row = QHBoxLayout()
         controls = []
         for label, value in (("列",3),("行",2)):
-            control = QSpinBox()
+            control = Whole()
             control.setRange(1,48)
             control.setValue(value)
             control.setSuffix(label)
@@ -1146,9 +1147,9 @@ class StoryView(QDialog):
         form.addWidget(idle)
         options = QWidget()
         row = QHBoxLayout(options)
-        side = QComboBox()
+        side = Choice()
         side.addItems(["右側を遅らせる","左側を遅らせる"])
-        lag = QSpinBox()
+        lag = Whole()
         lag.setRange(0,min(12,seconds*6))
         lag.setValue(9)
         lag.setSuffix(" コマ")
@@ -1263,11 +1264,11 @@ class StoryView(QDialog):
         row = QHBoxLayout()
         # 終わりの 2 つは、チャットの Wan 2.2 と同じ寸法。選べるようにするだけで、既定は前の 5 つから選ぶ。
         sizes = [(512,768),(768,512),(640,640),(704,1280),(1280,704),(832,480),(480,832)]
-        size = QComboBox()
+        size = Choice()
         size.addItems([f"{w} × {h}" for w,h in sizes])
         size.setCurrentIndex(min(range(5),key=lambda i:abs(
             sizes[i][0]/sizes[i][1]-pix.width()/pix.height())))
-        length = QSpinBox()
+        length = Whole()
         length.setRange(1,5)
         length.setValue(4)
         length.setSuffix(" 秒")
@@ -1382,13 +1383,13 @@ class StoryView(QDialog):
             self.table.setCellWidget(i, 0, label)
             for j, text in enumerate((shot.action, shot.words), 1):
                 self.table.setItem(i, j, QTableWidgetItem(text))
-            sec = QSpinBox()
+            sec = Whole()
             sec.setRange(1, 10)
             sec.setValue(shot.seconds)
             sec.valueChanged.connect(self.update_summary)
             sec.valueChanged.connect(lambda _v, index=i: self.duration_changed(index))
             self.table.setCellWidget(i, 3, sec)
-            fx = QComboBox()
+            fx = Choice()
             fx.addItems(FX)
             fx.setCurrentText(shot.fx)
             fx.currentIndexChanged.connect(self.refresh_steps)

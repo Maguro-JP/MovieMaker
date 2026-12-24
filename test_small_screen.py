@@ -10,10 +10,10 @@ from unittest.mock import MagicMock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtCore import QPoint, QRect, QSettings, Qt
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtCore import QPoint, QPointF, QRect, QSettings, Qt
+from PySide6.QtGui import QColor, QImage, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import (QAbstractScrollArea, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout)
+from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSpinBox, QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout)
 
 from moviemaker import desktop, first_setup, getting_started, window_fit
 from moviemaker.desktop import Editor, create_application
@@ -137,6 +137,70 @@ class SmallScreenTest(unittest.TestCase):
                 with self.subTest(name):
                     view.reference = self.picture
                     self.shown(call)
+
+    def turn_over_fields(self, window, hidden=False):
+        """window の値の欄（hidden が真なら、まだ出ていない欄も）を、選ばずに、1 つずつホイールで回す。戻り値は、回した欄の数。"""
+        value = lambda field: field.currentIndex() if isinstance(field, QComboBox) else field.value()
+        fields = [field for kind in (QComboBox, QAbstractSpinBox) for field in window.findChildren(kind)
+                  if field.window() is window and (hidden or field.isVisible()) and field.isEnabled()]
+        for field in fields:
+            if field.hasFocus():
+                field.clearFocus()
+            before, at = value(field), QPointF(field.rect().center())
+            for way in (-120, 120):
+                QApplication.sendEvent(field, QWheelEvent(at, field.mapToGlobal(at), QPoint(), QPoint(0, way), Qt.MouseButton.NoButton,
+                                                          Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+                self.assertEqual(value(field), before, (type(window).__name__, field.objectName(), before))
+        return len(fields)
+
+    def test_scrolling_past_a_field_does_not_change_it(self):
+        """下へ送る途中で、ポインターの下に来た欄の値を、黙って変えない。"""
+        self.editor.show()
+        self.assertGreater(self.turn_over_fields(self.editor, hidden=True), 8)
+        view = StoryView(self.editor)
+        self.addCleanup(view.deleteLater)
+        self.addCleanup(lambda: QDialog.done(view, 0))
+        view.show()
+        QTest.qWait(30)
+        self.assertGreater(self.turn_over_fields(view), 5)
+        view.reference = self.picture
+        turned = []
+
+        def run(dialog):
+            dialog.show()
+            QTest.qWait(10)
+            turned.append(self.turn_over_fields(dialog))
+            dialog.done(0)
+            return 0
+        with patch.object(view, "setup_offered", return_value=False), patch.object(QDialog, "exec", run):
+            for call in (view.portrait, view.wan_idle, view.model_drawings, lambda: view.sheet_keys(self.picture, 0, 4),
+                         lambda: view.review_drawings([self.picture] * 4, 0, 4, "p", sheet="x")):
+                view.reference = self.picture
+                call()
+        self.assertEqual(len(turned), 5)
+        self.assertGreater(sum(turned), 8)
+
+    def test_a_chosen_field_still_turns(self):
+        view = StoryView(self.editor)
+        self.addCleanup(view.deleteLater)
+        self.addCleanup(lambda: QDialog.done(view, 0))
+        view.show()
+        view.activateWindow()
+        field = next(field for field in view.findChildren(QAbstractSpinBox) if field.isVisible() and field.isEnabled())
+        with patch.object(type(field), "hasFocus", return_value=True):
+            before, at = field.value(), QPointF(field.rect().center())
+            QApplication.sendEvent(field, QWheelEvent(at, field.mapToGlobal(at), QPoint(), QPoint(0, -120), Qt.MouseButton.NoButton,
+                                                      Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+        self.assertNotEqual(field.value(), before)
+
+    def test_every_field_comes_from_the_same_place(self):
+        """新しい窓でも、ホイールで黙って変わる欄を置かせない。"""
+        bare, found = {"QComboBox", "QSpinBox", "QDoubleSpinBox", "QDateEdit", "QTimeEdit", "QDateTimeEdit", "QDial"}, []
+        for path in sorted(Path(window_fit.__file__).parent.glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Call) and ast.unparse(node.func).rsplit(".", 1)[-1] in bare:
+                    found.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(found, [], "fields.py の Choice、Whole、Decimal を使ってください")
 
     def test_the_app_opens_inside_the_screen(self):
         settings, sizes, app = QSettings(str(self.root / "b.ini"), QSettings.Format.IniFormat), [], MagicMock()

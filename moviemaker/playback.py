@@ -121,6 +121,7 @@ class Playback(QDialog):
         self.player.mediaStatusChanged.connect(self._status)
         self.player.errorOccurred.connect(self._error)
         self.player.soundLost.connect(self._sound_lost)
+        self.player.loadingSlowly.connect(self.notice.setText)
         self.player.setSource(QUrl.fromLocalFile(str(self.source)))
 
     def show_review_points(self, warning):
