@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from html import escape
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -16,11 +17,12 @@ from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QPushButton
 
-from moviemaker import desktop, first_setup, getting_started, video_preflight  # noqa: E402
+from moviemaker import desktop, first_setup, getting_started, playback, video_preflight  # noqa: E402
 from moviemaker.chat import Chat  # noqa: E402
 from moviemaker.desktop import Editor, create_application  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
 from moviemaker.pipeline import find_ffmpeg  # noqa: E402
+from moviemaker.playback import Playback  # noqa: E402
 from moviemaker.project import Project  # noqa: E402
 from moviemaker.studio import Studio  # noqa: E402
 
@@ -1107,7 +1109,7 @@ class AfterFirstMovieTest(Case):
             studio.finished_export()
         self.assertEqual([entry["path"] for entry in editor._history_records], [done, first])
         self.assertIn("動画編集で書き出し", editor.history_list.item(0).text())
-        self.assertEqual(editor.history_list.currentRow(), 1)  # 選んでいた動画のまま。「指示を再利用」を消さない
+        self.assertEqual(editor.history_list.currentRow(), 0)  # 「再生」などの対象を、いちばん上に見えている動画にそろえる
         self.assertTrue(editor.history_dock.isHidden())  # 閉じてある作成履歴を、書き出すたびに開かない
         self.assertEqual(editor.last_video, last)  # チャットの「少し明るく」は、今までどおり作った動画に効く
         again = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
@@ -1316,6 +1318,227 @@ class WaitTest(Case):
                 self.assertTrue(clock.isHidden() or right < clock.x(), (right, clock.x(), clock.text()))
         self.assertTrue(clock.isVisible())
         self.assertIn("作成を始めてから", clock.text())
+
+
+class LongWaitTest(Case):
+    """動画ができるまでの長い待ちと、できたあと: どれだけ待つか、いつ終わったか、どこにあるかが分かること。"""
+
+    def test_the_time_left_is_shown_while_the_pictures_are_made(self):
+        editor = self.editor()
+        editor.start_input.setPlainText(TEXT)
+        with patch.object(desktop.time, "monotonic", return_value=1000.0) as now:
+            editor.start_chat.click()
+
+            def after(seconds, title, detail):
+                now.return_value = 1000.0 + seconds
+                editor._instruction_stage(title, detail)
+                self.assertIn(f"{title}：{detail}", editor.work_stage.text())
+                return editor.work_stage.text()
+            self.assertNotIn("残り時間", after(0, "AI", "生成環境を起動しています。"))
+            self.assertNotIn("残り時間", after(100, "動画生成", "1 / 30 ステップ"))  # 起動の時間を、速さに数えない
+            self.assertNotIn("残り時間", after(105, "動画生成", "2 / 30 ステップ"))  # 短すぎて、まだ当てにならない
+            self.assertIn("この段の残り時間の目安　8 分", after(200, "動画生成", "6 / 30 ステップ"))
+            self.assertIn(editor.work_stage.text(), editor.preview.text())
+            self.assertNotIn("残り時間", after(210, "AI作画", "5 / 33 枚"))  # 段が替わったら、測り直す
+            self.assertNotIn("残り時間", after(240, "RIFE", "補間モデルを確認しています。"))
+            self.assertNotIn("残り時間", after(300, "AI作画", "1 / 33 枚"))
+            now.return_value = 1500.0
+            self.finish(editor, stopped=True)
+            editor.start_chat.click()
+            self.assertNotIn("残り時間", after(900, "AI作画", "20 / 33 枚"))  # 前の動画の速さを、次に持ち越さない
+
+    def test_the_time_left_is_shown_for_what_each_model_really_sends(self):
+        """LTX-Video と Wan 2.2 は、単位の無い「n / N」を送る。文字列を写さずに、それぞれの処理から受け取って確かめる。"""
+        from test_ltx_presets import worker_modules
+        from moviemaker import ltx_video, wan_idle
+
+        def steps(_pipe, **kwargs):
+            for index in range(kwargs["num_inference_steps"]):
+                kwargs["callback_on_step_end"](None, index, None, {})
+            return MagicMock(frames=[[object()] * kwargs["num_frames"]])
+        sent = {"ltx": [], "wan22": []}
+        picture = MagicMock(width=64, height=36)
+        (self.root / "model_index.json").write_text("{}", encoding="utf8")
+        with worker_modules([]), patch.dict(os.environ, {"MOVIEMAKER_LTX": str(self.root)}):
+            wan_idle.sample(lambda **kwargs: steps(None, **kwargs), picture, "x", 5, 1, lambda *note: sent["wan22"].append(note))
+            with patch.object(sys.modules["diffusers"].LTXImageToVideoPipeline, "__call__", steps):
+                from PIL import Image
+                ltx_video.infer(dict(size=(224, 352), count=25, seed=1, anchor=False, model_profile=""),
+                                Image.new("RGB", (224, 352)), "x", lambda *note: sent["ltx"].append(note))
+        editor = self.editor()
+        editor.start_input.setPlainText(TEXT)
+        for name, notes in sent.items():
+            with self.subTest(name=name), patch.object(desktop.time, "monotonic", return_value=0.0) as now:
+                editor._pace = None
+                shown = []
+                for note in notes:
+                    now.return_value += 20
+                    editor._instruction_stage(*note)
+                    shown.append(editor.work_stage.text())
+                counted = [text for text in shown if " / " in text]
+                self.assertEqual(len(counted), 50)
+                self.assertNotIn("残り時間", counted[0])
+                self.assertIn("この段の残り時間の目安　16 分", counted[1])
+                self.assertTrue(all("残り時間" in text for text in counted[1:]))
+                self.assertFalse(any("残り時間" in text for text in shown if text not in counted))
+
+    def test_the_taskbar_tells_the_end_only_to_a_person_who_is_away(self):
+        for active, times in ((None, 1), (MagicMock(), 0)):
+            for result in ({"path": str(self.root / "a.mp4")}, {"error": "作れませんでした。"}):
+                with self.subTest(active=active, result=result):
+                    editor = self.editor()
+                    editor.start_input.setPlainText(TEXT)
+                    editor.start_chat.click()
+                    with patch.object(QApplication, "activeWindow", return_value=active), \
+                            patch.object(QApplication, "alert") as alert, \
+                            patch.object(editor, "_show_playback", side_effect=lambda *_a, **_k: setattr(editor, "_preview_dialog", MagicMock())), \
+                            patch.object(editor, "export_error"):
+                        self.finish(editor, **result)
+                    self.assertEqual([call.args[0] for call in alert.call_args_list], [editor] * times)
+                    editor._preview_dialog = None
+                    self.shut(editor)
+
+    def test_the_playback_tells_that_the_file_is_there_and_opens_its_folder(self):
+        name = "夕暮れ <b>&amp; 海.mp4"
+        view = Playback(str(self.root / name), None, temporary=False, in_history=True)
+        self.addCleanup(view.deleteLater)
+        view._status(QMediaPlayer.MediaStatus.LoadedMedia)
+        self.assertIn(escape(name), view.notice.text())  # 名前の記号を、書式として読ませない
+        with patch.object(playback.QDesktopServices, "openUrl", return_value=True) as opened:
+            view.notice.linkActivated.emit("folder")
+        self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), self.root)
+        with patch.object(playback.QDesktopServices, "openUrl", return_value=False):
+            view.notice.linkActivated.emit("folder")
+        self.assertIn("開けませんでした", view.notice.text())
+        view._status(QMediaPlayer.MediaStatus.LoadedMedia)  # 繰り返しの再生で届いても、もう一度押せる
+        self.assertIn(escape(name), view.notice.text())
+        with patch.object(playback.QDesktopServices, "openUrl", return_value=True) as opened:
+            view.notice.linkActivated.emit("folder")
+        opened.assert_called_once()
+        self.assertIn('href="folder"', view.notice.text())
+        self.assertNotIn("開けませんでした", view.notice.text())
+        view._error(None, "<b>壊れています</b>")
+        self.assertEqual(view.notice.textFormat(), Qt.TextFormat.PlainText)
+        view.reject()
+        preview = Playback(str(self.root / name), None)  # 一時的なプレビューは、保存していない
+        self.addCleanup(preview.deleteLater)
+        preview._status(QMediaPlayer.MediaStatus.LoadedMedia)
+        self.assertNotIn("保存先", preview.notice.text())
+        preview.reject()
+
+    def test_the_folder_link_is_reached_by_the_keyboard(self):
+        view = Playback(str(self.root / "a.mp4"), None, temporary=False, in_history=True)
+        self.addCleanup(view.deleteLater)
+        view.player.blockSignals(True)  # 動画のファイルは作らない。読めない知らせで、文を替えさせない
+        view.show()
+        view._status(QMediaPlayer.MediaStatus.LoadedMedia)
+        self.settle()
+        with patch.object(playback.QDesktopServices, "openUrl", return_value=True) as opened:
+            for _ in range(8):
+                QTest.keyClick(view.focusWidget() or view, Qt.Key.Key_Tab)
+                if view.focusWidget() is view.notice:  # 文の全体に移ってから、次の Tab でリンクに移る
+                    QTest.keyClick(view.notice, Qt.Key.Key_Return)
+                if opened.called:
+                    break
+        opened.assert_called_once()
+        self.assertTrue(view.isVisible())  # 同じ Enter で、窓まで閉じない
+        view.reject()
+
+    def test_a_long_name_does_not_squeeze_the_picture(self):
+        """空白の無い長い名前でも、説明を 1 行に収め、全体はツールチップで見せる。"""
+        name = "long_" + "a" * 150 + "_end.mp4"
+        view = Playback(str(self.root / name), None, temporary=False, in_history=True)
+        self.addCleanup(view.deleteLater)
+        view.player.blockSignals(True)
+        view.show()
+        view._status(QMediaPlayer.MediaStatus.LoadedMedia)
+        for width in (800, 460, 1000):
+            with self.subTest(width=width):
+                view.resize(width, 540)
+                self.settle()
+                text = view.notice.text()
+                self.assertNotIn(name, text)
+                self.assertIn("…", text)
+                self.assertIn("long_", text)
+                self.assertIn(".mp4", text)
+                self.assertIn("保存先を開く", text)
+                self.assertLess(view.notice.heightForWidth(view.notice.width()), 2 * view.notice.fontMetrics().height())
+        self.assertIn(name, view.notice.toolTip())
+        view.reject()
+
+    def test_the_exported_movie_is_in_sight_after_the_editor_closes(self):
+        """低い履歴では 1 行しか見えない。見えている動画と、ボタンの対象を、必ず同じにする。"""
+        editor = self.editor((1366, 698))
+        editor._history_records = [{"path": str(self.root / f"{i}.mp4"), "prompt": TEXT, "engine": "turbo"} for i in range(6)]
+        editor._refresh_history()
+        editor._show_editor_tab(2)
+        editor._show_history(True)
+        self.settle()
+        editor.history_list.setFixedHeight(58)
+        self.settle()
+        for row in (0, 5):
+            with self.subTest(row=row):
+                editor.history_list.setCurrentRow(row)
+                self.settle()
+                editor.keep_exported(str(self.root / f"完成{row}.mp4"))
+                self.settle()
+                box = editor.history_list
+                made = str(self.root / f"完成{row}.mp4")
+                self.assertEqual(box.currentRow(), 0)
+                self.assertTrue(box.viewport().rect().contains(box.visualItemRect(box.item(0)).center()))
+                self.assertIn(Path(made).name, box.item(0).text())
+                self.assertIn("いちばん上", editor.statusBar().currentMessage())
+                with patch.object(editor, "_play_file") as play, patch.object(editor, "open_studio") as studio, \
+                        patch.object(desktop.QDesktopServices, "openUrl", return_value=True) as folder:
+                    editor.history_button.click()
+                    editor.history_edit.click()
+                    editor.history_folder_button.click()
+                play.assert_called_once_with(made)
+                studio.assert_called_once_with(paths=[made])
+                self.assertEqual(Path(folder.call_args.args[0].toLocalFile()), self.root)
+                # 作った動画の指示は、その動画を選び直せば使える
+                self.assertTrue(editor.history_reuse.isHidden())
+                before = next(i for i, entry in enumerate(editor._history_records) if entry.get("engine") == "turbo")
+                box.setCurrentRow(before)
+                self.settle()
+                self.assertTrue(box.viewport().rect().contains(box.visualItemRect(box.item(before)).center()))
+                self.assertFalse(editor.history_reuse.isHidden())
+                editor.instructions.prompt.clear()
+                editor.history_reuse.click()
+                self.assertEqual(editor.instructions.prompt.toPlainText(), TEXT)
+        editor._show_history(False)
+        editor.keep_exported(str(self.root / "別.mp4"))
+        self.assertNotIn("作成履歴", editor.statusBar().currentMessage())  # 閉じてある欄を案内しない
+        self.assertIn("別.mp4", editor.statusBar().currentMessage())
+
+    def test_the_pc_does_not_sleep_while_a_movie_is_made_or_exported(self):
+        from moviemaker import gpu_setup, instruction, studio
+        request = Request(TEXT, None, 4, 24, str(self.root / "a.mp4"), engine="turbo")
+        job = instruction.InstructionJob(request, None)
+        for run, inside in ((job.run, "moviemaker.instruction.atomic_output"),
+                            (studio.Encode(None, "a.mp4", False, None).run, "moviemaker.studio.render"),
+                            (desktop.ExportJob(Project(["a.png", "b.png"]), "a.mp4", None).run, "moviemaker.desktop.load_original_frames")):
+            for error in (None, RuntimeError("x")):  # 失敗したときも、眠れるように戻す
+                with self.subTest(inside=inside, error=error), patch.object(gpu_setup, "keep_awake") as awake, \
+                        patch(inside, side_effect=lambda *_a, **_k: self.assertEqual(
+                            [call.args for call in awake.call_args_list], [(True,)]) or self.fail_with(error)):
+                    run()
+                    self.assertEqual([call.args for call in awake.call_args_list], [(True,), (False,)])
+
+    def test_the_taskbar_tells_the_end_of_an_export_of_pictures(self):
+        editor = self.editor()
+        for error in ("", "書けませんでした。"):
+            with self.subTest(error=error), patch.object(QApplication, "activeWindow", return_value=None), \
+                    patch.object(QApplication, "alert") as alert, patch.object(editor, "export_error"):
+                editor.job = MagicMock(is_preview=False)
+                editor._result = (str(self.root / "a.mp4"), error)
+                editor._finish_export()
+                alert.assert_called_once_with(editor)
+
+    @staticmethod
+    def fail_with(error):
+        if error:
+            raise error
 
 
 if __name__ == "__main__":

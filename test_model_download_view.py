@@ -84,6 +84,22 @@ class TestModelDownload(unittest.TestCase):
         self.assertIn("3点を照合済み", d.message.text())
         self.net.assert_not_called()
 
+    def test_a_person_who_is_away_is_told_when_the_download_ends(self):
+        """済んだときと失敗したときに知らせる。自分で中止した人と、窓を見ている人には知らせない。"""
+        def cancelled(_file):
+            self.dialog.worker.cancel.set()
+            raise store.ModelDownloadCancelled()
+        good = self.net.side_effect
+        self.dialog.consent.setChecked(True)
+        for stream, active, times in ((lambda _: io.BytesIO(b"!" * 17), None, 1), (cancelled, None, 0),
+                                      (good, None, 1), (good, self.dialog, 0)):
+            self.net.side_effect = stream
+            with self.subTest(times=times, active=active), patch.object(QApplication, "activeWindow", return_value=active), \
+                    patch.object(QApplication, "alert") as alert:
+                self.dialog.start(True)
+                self.wait_transfer()
+                self.assertEqual([call.args[0] for call in alert.call_args_list], [self.dialog] * times)
+
     def test_size_is_written_once(self):
         """B-163: 同じ大きさを、説明の文と下の行に、違う言い方（約と最大）で並べない。"""
         from moviemaker import model_download_view as view

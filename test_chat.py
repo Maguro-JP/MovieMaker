@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
@@ -1279,8 +1280,7 @@ class GuideTests(unittest.TestCase):
             s.commit(before,0)
         for text in ("それと最後をゆっくり","今の動画の最後をゆっくり","冒頭1秒カットして最後をゆっくり","最初の2秒を削除して、最後をゆっくり","最後の明るさを上げて","最後だけ明るさを上げて",
                      "最後の速度を下げて","最後のスピードを落として","最後を0.5倍速にして","最後だけ音を消して","最後をスロー再生にして",
-                     "終盤をゆっくり","真ん中あたりをゆっくり","最初と最後をゆっくり",
-                     "3秒からゆっくりにして","3秒以降を明るく"):
+                     "終盤をゆっくり","真ん中あたりをゆっくり","最初と最後をゆっくり"):
             with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません.*秒"):
                 studio_command(s,text)
             self.assertIs(s.movie,before)
@@ -1336,7 +1336,7 @@ class GuideTests(unittest.TestCase):
         s = self.studio()
         before = s.movie
         for text in ("最後だけ無音に","最後を無音にして","最後だけミュート","最後の音をなくして","初めをゆっくり","はじめをゆっくり","始まりをゆっくり",
-                     "はじめだけ明るく","最後をめっちゃゆっくりにして","最後だけだんだん暗くして","最後のみゆっくり","三秒からゆっくりにして","最後の速さを下げて"):
+                     "はじめだけ明るく","最後をめっちゃゆっくりにして","最後だけだんだん暗くして","最後のみゆっくり","最後の速さを下げて"):
             with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません.*秒"):
                 studio_command(s,text)
             self.assertIs(s.movie,before)
@@ -1345,6 +1345,203 @@ class GuideTests(unittest.TestCase):
                 studio_command(s,text)
                 self.assertIsNot(s.movie,before)
             s.commit(before,0)
+
+    def test_a_range_with_only_one_end_reaches_the_end_of_the_clip(self):
+        """B-213: 秒で始まりか終わりだけを書いた頼みは、クリップの始まりか終わりまでに掛ける。"""
+        for text,key,values in (("3秒までゆっくり","speed",{0:.75,3:1}),("3秒までゆっくりにして","speed",{0:.75,3:1}),("3秒まで、明るくして","brightness",{0:5,3:0}),
+                                ("2秒より前を暗くして","brightness",{0:-5,2:0}),("最初から3秒まで明るくして","brightness",{0:5,3:0}),("最初から3秒をゆっくり","speed",{0:.75,3:1}),
+                                ("開始3秒まで明るくして","brightness",{0:5,3:0}),("5秒の動画を3秒まで明るくして","brightness",{0:5,3:0}),
+                                ("2秒以降の音を消して","volume",{0:100,2:0}),("2秒以降は無音にして","volume",{0:100,2:0}),("3秒以降の明るさを20上げて","brightness",{0:0,3:20}),
+                                ("3秒からゆっくりにして","speed",{0:1,3:.75}),("三秒からゆっくりにして","speed",{0:1,3:.75}),("3秒以降を明るく","brightness",{0:0,3:5}),
+                                ("3秒から最後までゆっくり","speed",{0:1,3:.75}),("2.5秒から明るく","brightness",{0:0,2.5:5}),("二秒半から明るく","brightness",{0:0,2.5:5}),
+                                ("3秒より後ろを暗く","brightness",{0:0,3:-5}),("3秒以降をぼかして","effect",{0:"なし",3:"ぼかし"}),("3秒からゆっくりにできますか","speed",{0:1,3:.75}),
+                                ("暗いので3秒以降を明るくして","brightness",{0:0,3:5}),("字幕「夜」を3秒から出して","caption",{0:"",3:"夜"}),
+                                ("残り2秒を明るく","brightness",{0:0,3:5}),("残り2秒から明るく","brightness",{0:0,3:5}),
+                                ("一秒から三秒を明るく","brightness",{0:0,1:5,3:0}),("1秒から3秒だけ明るく","brightness",{0:0,1:5,3:0}),("5秒まで明るくして","brightness",{0:5})):
+            s = self.studio()
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual({c.start/1000:getattr(c,key) for c in s.movie.clips},values)
+                self.assertEqual(s.movie.clips[-1].end,5000)
+
+    def test_a_range_with_only_one_end_is_counted_on_the_named_clip(self):
+        s = self.studio()
+        two = Movie((Clip("a.mp4",5000,5000,True,speed=.75),Clip("b.mp4",4000,4000,True)))
+        for text,values in (("2番の2秒以降を暗く",[("a.mp4",0,0),("b.mp4",0,0),("b.mp4",2000,-5)]),("最後のクリップの2秒以降を暗く",[("a.mp4",0,0),("b.mp4",0,0),("b.mp4",2000,-5)]),
+                            ("4秒以降を暗く",[("a.mp4",0,0),("a.mp4",3000,-5),("b.mp4",0,0)])):  # 0.75 倍速の 4 秒は、元の動画の 3 秒
+            s.commit(two,0)
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual([(c.path,c.start,c.brightness) for c in s.movie.clips],values)
+        s.commit(two,0)
+        for text in ("全部の2秒以降を暗く","次の動画の2秒以降を暗く","3番の2秒以降を暗く"):
+            with self.subTest(text), self.assertRaises(ValueError):
+                studio_command(s,text)
+            self.assertIs(s.movie,two)
+
+    def test_a_range_that_is_not_one_place_changes_nothing(self):
+        s = self.studio()
+        before = s.movie
+        for text in ("3秒まで明るく、それ以降は暗く","3秒まで明るく、3秒から暗く","1秒から3秒を明るく、4秒以降を暗く","音を消して、2秒以降を明るくして","3秒まで明るくしてフェードアウト",
+                     "10秒から明るくして","3秒だけ明るく","3秒前まで明るく","最初の3秒以降を暗く","3秒まで以外を暗く","一秒から三秒以外を暗くして","途中までゆっくり","二三秒から明るく","1.2.3秒まで明るく"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"秒"):
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+
+    def test_seconds_that_are_not_a_range_are_read_as_before(self):
+        """理由の中の秒、始める位置、フェードの秒は、変える範囲ではない。字幕の文の秒も読まない。"""
+        for text,key,value in (("3秒から暗くなるので明るくして","brightness",5),("3秒まで暗いので明るくして","brightness",5),("3秒から始めて明るくして","brightness",5),
+                               ("2秒からフェードアウトして","fade",True),("字幕「3秒からゆっくり」","caption","3秒からゆっくり"),("0秒から最後まで明るく","brightness",5),
+                               ("5秒の動画の音を消して","volume",0),("十分に明るくして","brightness",5)):
+            s = self.studio()
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual([getattr(c,key) for c in s.movie.clips],[value])
+
+    def test_cutting_a_range_in_kanji_is_not_told_as_undone(self):
+        s = self.studio()
+        self.assertNotIn("できなかった分",studio_command(s,"一秒から三秒をカットして"))
+        self.assertEqual([(c.start,c.end) for c in s.movie.clips],[(0,1000),(3000,5000)])
+
+    def test_a_part_before_a_comma_and_other_words_for_the_ends_are_refused(self):
+        """B-213: 読点で切った頼みと、末尾や先頭も、一部だけの頼みとして断る。"""
+        s = self.studio()
+        before = s.movie
+        for text in ("背景、ぼかして","背景は、もっとぼかして","明るくして、背景、ぼかして","猫だけ、明るくして","最後、ゆっくり","最後、音を消して",
+                     "末尾をゆっくり","末尾だけ無音に","末尾の音を消して","先頭だけ明るく","先頭を速くして","中ほどだけ暗く","半分から明るく"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません"):
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+        for text in ("最後に、明るくして","もっと、明るくして","背景、暗いので明るくして","字幕は下、明るくして","先頭から明るくして","末尾2秒を明るく","全体を、ぼかして"):
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertIsNot(s.movie,before)
+            s.commit(before,0)
+
+    def test_the_number_of_a_file_name_is_not_an_amount(self):
+        for text,value in (("IMG_0012だけ明るくして",5),("IMG_0012.MP4だけ明るくして",5),("DSC0042だけ暗くして",-5),("IMG-0042だけ暗くして",-5),("0012だけ明るくして",5),
+                           ("12だけ明るくして",12),("img_0042を10だけ明るくして",10),("10%だけ明るく",10)):
+            s = self.studio()
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual([c.brightness for c in s.movie.clips],[value])
+
+    def test_only_an_effect_can_be_taken_off(self):
+        """「ぼかしだけやめて」は、ぼかしを外す頼みで、掛ける頼みではない。"""
+        s = self.studio()
+        plain = s.movie
+        blurred = Movie((Clip("a.mp4",5000,5000,True,effect="ぼかし",fade=True,caption="朝"),))
+        for text,key,value in (("ぼかしだけやめて","effect","なし"),("ぼかし、やめて","effect","なし"),("ぼかしを取って","effect","なし"),("ぼかしをなくして","effect","なし"),
+                               ("ぼかし効果だけなしに","effect","なし"),("フェードだけやめて","fade",False),("字幕だけ消して","caption","")):
+            with self.subTest(text):
+                s.commit(blurred,0)
+                studio_command(s,text)
+                self.assertEqual(s.movie,Movie((replace(blurred.clips[0],**{key:value}),)))
+                s.commit(plain,0)
+                self.assertIn("同じ設定",studio_command(s,text))
+                self.assertIs(s.movie,plain)
+        studio_command(s,"ぼかしだけ入れて")
+        self.assertEqual(s.current().effect,"ぼかし")
+
+    def test_the_side_to_keep_is_not_changed(self):
+        """B-213: 変えないと書いた側にだけ掛けると、頼みと逆になる。変える側も秒で書いてあれば、そこに掛ける。"""
+        s = self.studio()
+        before = s.movie
+        for text in ("3秒まで普通で、あとはゆっくり","3秒まで普通に、それ以降ゆっくり","3秒まで普通であとはゆっくり","2秒まではそのままで、暗くして","2秒以降はそのままで、明るくして","2秒以降はそのままで明るくして",
+                     "3秒以降はそのままで、音を消して","明るくして、3秒以降はそのままで","3秒まで普通の速さで、あとはゆっくり","1秒から3秒はそのままで、明るくして","最初の2秒はそのままで、暗くして","最後の2秒は普通で、ゆっくり"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません"):
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+        for text,key,values in (("3秒まで普通で、3秒からゆっくり","speed",{0:1,3:.75}),("3秒以降を明るくして、3秒まではそのままで","brightness",{0:0,3:5}),
+                                ("1秒から3秒を明るくして、3秒以降はそのままで","brightness",{0:0,1:5,3:0}),("1秒から3秒を明るくして、あとはそのままで","brightness",{0:0,1:5,3:0}),
+                                ("2秒以降をそのまま明るくして","brightness",{0:0,2:5}),("3秒以降はそのままで、フェードアウトして","fade",{0:True})):
+            s.commit(before,0)
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual({c.start/1000:getattr(c,key) for c in s.movie.clips},values)
+
+        s.commit(replace(before,music="b.mp3"),0)
+        studio_command(s,"3秒以降はそのままで、BGMを小さくして")
+        self.assertEqual((s.movie.level,len(s.movie.clips)),(15,1))
+
+    def test_a_length_to_reach_is_not_a_range(self):
+        """「3秒になるまで速くして」は長さの目標で、変える範囲ではない。長さから速さは決められないので、言い方を返す。"""
+        s = self.studio()
+        before = s.movie
+        for text in ("3秒になるまで速くして","10秒になるまでゆっくり","全体を3秒になるまで速くして","8秒まで長くなるようにゆっくりして","ゆっくりにして10秒まで伸ばして","3秒まで短くなるように速くして"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"倍速.*何も変更していません"):
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+        for text,key,values in (("3秒になるまで明るくして","brightness",{0:5,3:0}),("全体を1.5倍速にして","speed",{0:1.5})):
+            s.commit(before,0)
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual({c.start/1000:getattr(c,key) for c in s.movie.clips},values)
+
+    def test_a_range_told_as_the_reason_is_asked_back(self):
+        s = self.studio()
+        before = s.movie
+        for text in ("3秒以降が暗いので明るくして","3秒以降が長いので速くして","3秒までは静かなので音を大きくして"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"0秒から3秒.*何も変更していません"):
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+        studio_command(s,"3秒以降が暗いので3秒以降を明るくして")
+        self.assertEqual([(c.start,c.brightness) for c in s.movie.clips],[(0,0),(3000,5)])
+
+    def test_other_ways_to_write_the_seconds(self):
+        """波ダッシュ（U+301C）と全角チルダ、再生位置と同じ「分:秒」、「終わる2秒前から」。"""
+        for text,key,values in (("3秒\u301c最後まで明るく","brightness",{0:0,3:5}),("3秒\u301c明るく","brightness",{0:0,3:5}),("\u301c3秒を明るく","brightness",{0:5,3:0}),
+                                ("3秒\uff5e明るく","brightness",{0:0,3:5}),("最初\u301c3秒を明るく","brightness",{0:5,3:0}),
+                                ("0:03から明るくして","brightness",{0:0,3:5}),("00:02以降の音を消して","volume",{0:100,2:0}),("0:01から0:03を明るく","brightness",{0:0,1:5,3:0}),
+                                ("0:03までゆっくり","speed",{0:.75,3:1}),("00:02.50から明るく","brightness",{0:0,2.5:5}),
+                                ("終わる2秒前から暗くして","brightness",{0:0,3:-5}),("終了2秒前からゆっくり","speed",{0:1,3:.75}),("最後の2秒前から暗くして","brightness",{0:0,3:-5}),
+                                ("終わる二秒前から暗くして","brightness",{0:0,3:-5})):
+            s = self.studio()
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual({c.start/1000:getattr(c,key) for c in s.movie.clips},values)
+        s = self.studio()
+        before = s.movie
+        with self.assertRaisesRegex(ValueError,"秒"):
+            studio_command(s,"1:00以降を暗く")
+        self.assertIs(s.movie,before)
+
+    def test_words_that_only_look_like_taking_an_effect_off(self):
+        """「消音」「止め絵」は外す言葉ではなく、「取っておいて」は残す頼み。"""
+        s = self.studio()
+        for text in ("モノクロ、消音","モノクロ、消音にして","モノクロ、止め絵っぽく","モノクロを取っておいて","モノクロ、取っておいて"):
+            for effect in ("なし","モノクロ"):
+                s.commit(Movie((Clip("a.mp4",5000,5000,True,effect=effect),)),0)
+                with self.subTest(text,effect=effect):
+                    studio_command(s,text)
+                    self.assertEqual(s.current().effect,"モノクロ")
+        blurred = Movie((Clip("a.mp4",5000,5000,True,effect="ぼかし"),))
+        for text,values in (("ぼかしは取っておいて明るくして",[(0,"ぼかし",5)]),("ぼかし、やめて明るくして",[(0,"なし",5)]),("ぼかし、なしで",[(0,"なし",0)]),
+                            ("2秒までのぼかしを取って",[(0,"なし",0),(2000,"ぼかし",0)]),("2秒以降のぼかしを消して",[(0,"ぼかし",0),(2000,"なし",0)]),
+                            ("最後の2秒のぼかしを消して",[(0,"ぼかし",0),(3000,"なし",0)])):
+            s.commit(blurred,0)
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual([(c.start,c.effect,c.brightness) for c in s.movie.clips],values)
+
+    def test_the_side_that_is_not_written_is_never_guessed(self):
+        """変えない側を秒で書いた頼みと、長さの目標は、逆の側や途中までに掛けずに断る。"""
+        s = self.studio()
+        before = s.movie
+        for text in ("3秒まで標準の速さで、あとはゆっくり","3秒までいい感じで、あとは暗くして","3秒まではOKで、残りを明るくして","3秒までカラーで、あとはモノクロ",
+                     "3秒まで普通に再生して、あとはゆっくり","3秒まで待ってから暗くして","3秒まで見せて、そのあと暗くして","3秒以降は問題ないので、それより前を明るくして",
+                     "3秒まで伸ばしたいのでゆっくりにして","3秒まで長くするためにゆっくりにして","3秒まで縮むように速くして","3秒まで収まるように速くして"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません"):
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+
+    def test_a_written_side_is_changed_when_the_rest_stays(self):
+        for text,values in (("3秒まで明るく、残りはそのまま",[5,0]),("3秒まで明るくして、あとはそのまま",[5,0]),("3秒以降を明るくして",[0,5]),
+                            ("3秒以降が暗いので全体を明るくして",[5]),("18:30から撮った夕焼けを明るくして",[5])):
+            s = self.studio()
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual([c.brightness for c in s.movie.clips],values)
 
     def test_requests_for_the_whole_are_still_read(self):
         """全体への頼み、項目への「だけ」、秒や前半の頼みは、今までどおり掛かる。"""

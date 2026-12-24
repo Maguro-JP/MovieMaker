@@ -2325,6 +2325,26 @@ class GpuSetupDialogTest(unittest.TestCase):
         self.assertIn("AI の準備: torch", log)
         self.assertIn("cu128", log)
 
+    def test_a_person_who_is_away_is_told_when_the_setup_ends(self):
+        """単独で開いた「AI の準備」でも、済んだときと止まったときに知らせる。自分で中止した人には知らせない。"""
+        for result, active, times in (("ok", None, 1), ("torch", None, 1), ("cancelled", None, 0), ("ok", APP, 0)):
+            with self.subTest(result=result, active=active):
+                dialog = self.dialog(autostart=False)
+                ends = []
+                dialog.finished_with.connect(ends.append)
+                with mock.patch.object(QApplication, "activeWindow", return_value=active), \
+                        mock.patch.object(QApplication, "alert") as alert:
+                    dialog._finish(result)
+                self.assertEqual([call.args[0] for call in alert.call_args_list], [dialog] * times)
+                self.assertEqual(ends, [result])
+        ends = []
+        dialog = self.dialog(autostart=False)
+        dialog.finished_with.connect(ends.append)
+        with mock.patch("moviemaker.getting_started.call_attention", side_effect=RuntimeError("x")):
+            dialog._finish("ok")  # 知らせられなくても、終わったことは呼び出し側に届き、閉じられる
+        self.assertEqual(ends, ["ok"])
+        self.assertTrue(dialog.close_button.isEnabled())
+
     def test_failure_offers_one_button_that_copies_the_record_without_names(self):
         """失敗した人が、名前を消す手間なしに、記録を 1 回の操作で渡せる。"""
         home = r"C:\Users\Hanako"

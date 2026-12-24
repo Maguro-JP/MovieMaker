@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
 )
 
 from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
+from .getting_started import call_attention
+from .gpu_setup import awake_while
 from .playback import Playback
 from .save_location import (existing_folder, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4)
@@ -114,6 +116,7 @@ class Encode(QThread):
         self.movie, self.path, self.preview = movie, path, preview
         self.error = ""
 
+    @awake_while
     def run(self):
         try:
             render(self.movie, self.path, self.stage.emit, self.isInterruptionRequested, self.preview)
@@ -124,6 +127,7 @@ class Encode(QThread):
 class MotionJob(Encode):
     warning = ""
 
+    @awake_while
     def run(self):
         try:
             row, bridge, prompt, seconds, engine, auto = self.options
@@ -1229,6 +1233,7 @@ class Studio(QDialog):
         self.export_button.setEnabled(True)
         self.stop.hide()
         go_on = False
+        call_attention(self)
         if job.error:
             self.status.setText(job.error)
         elif isinstance(job, MotionJob):

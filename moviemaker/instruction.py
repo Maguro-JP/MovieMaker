@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_text
 from .atomic_output import atomic_output, publish_new_file
+from .gpu_setup import awake_while
 from .media_check import require_decodable_video
 from .pipeline import find_ffmpeg, make_animation
 from .presets import resolve_preset, resolve_subject_profile, subject_profile_names
@@ -135,6 +136,7 @@ class InstructionJob(QThread):
         if stage.name != "書き出し":
             self.stage.emit(stage.name, stage.detail)
 
+    @awake_while
     def run(self):
         req = self.request
         try:

@@ -7,6 +7,7 @@
 """
 import re
 import unicodedata
+from .chat_commands import OPEN_RANGE
 
 MAIN, STUDIO, STORY = "main", "studio", "story"
 
@@ -184,14 +185,18 @@ _CHANGE = re.compile(
     "|(?P<blur>ぼか(?:して"+_NOT_YET+"|したい|す(?=$|[、。,])|し(?:(?:を|も)?(?:入れ|掛け|かけ|付け|つけ|追加し?|お願い)|に?"+_END+"))))"
     "|(?P<sound>音[量声]?)(?:だけ|[をは])*"+_MORE+"(?:消して|(?:なく|無く)して|小さく|大きく|[上下]げて)|(?P<mute>無音|ミュート|消音)(?:に|化)?"+_END)
 # 「最後のシーン」は、選んでいるクリップへの頼みとして読む決まりなので、ここには入れない。
-_WHEN = re.compile("(?P<part>(?:最後|最初|冒頭|終わり|おわり|(?<![ァ-ヶー])ラスト|出だし|途中|真ん中|序盤|中盤|終盤|一瞬|初め|はじめ|始め|始まり)|(?P<late>後ろ))"
-                   "(?:の?(?:ほう|方|部分|ところ|所|あたり|辺り|付近)|の(?:数秒|半分))?(?:だけ|のみ|から|[をは]|(?P<of>の))*$")
+_WHEN = re.compile("(?P<part>(?:最後|最初|冒頭|終わり|おわり|(?<![ァ-ヶー])ラスト|出だし|途中|真ん中|序盤|中盤|終盤|一瞬|初め|はじめ|始め|始まり"
+                   "|末尾|先頭|お尻|クライマックス|中ほど|半ば|半分(?=から)|頭(?=の(?:ほう|方|部分|ところ|所|あたり|辺り|数秒)))|(?P<late>後ろ))"
+                   "(?:の?(?:ほう|方|部分|ところ|所|あたり|辺り|付近)|の(?:数秒|半分))?(?:だけ|のみ|から|[をは]|(?P<of>の))*$"
+                   "|(?P<halfway>途中|真ん中|序盤|中盤|中ほど|半ば|半分)(?:の?(?:ほう|方|部分|ところ|所|あたり|辺り|付近))?まで(?:だけ|[をはの])*$")
 # 「最初からゆっくり」は、初めから通してゆっくりにする頼みで、一部だけの頼みではない。
-_THROUGHOUT = re.compile("(?:最初|冒頭|出だし|序盤|初め|はじめ|始め|始まり)(?:の?(?:ほう|方))?から$")
+_THROUGHOUT = re.compile("(?:最初|先頭|冒頭|出だし|序盤|初め|はじめ|始め|始まり)(?:の?(?:ほう|方))?から$")
 # 明るさや速さの範囲を秒で書いた文（最初の1秒だけ明るく、最後だけ暗く）は、書いた範囲にだけ掛かるので、断らない。
 # 切る秒（冒頭1秒カットして最後をゆっくり）は、その範囲ではない。
-_TIMED = re.compile("(?:(?:最後|最初|冒頭|終わり|おわり|ラスト|出だし)(?:の|から|を)?[0-9一二三四五六七八九十.]+秒|秒(?:から|~|-)[0-9])(?![^、。,!]{0,8}(?:カット|削除|切|削|消し|抜))")
-_FROM = re.compile("(?P<part>(?P<second>[0-9]+(?:\\.[0-9]+)?|[一二三四五六七八九十]+)秒(?:目|後)?(?:から|以降))(?:最後まで|ずっと|後ろ)?(?:だけ|[をはの])*$")
+_TIMED = re.compile("(?:(?:最後|最初|冒頭|末尾|先頭|終わり|おわり|ラスト|出だし)(?:の|から|を)?[0-9一二三四五六七八九十.]+秒|秒(?:から|[~〜～]|-)[0-9])(?![^、。,!]{0,8}(?:カット|削除|切|削|消し|抜))")
+# どこからの秒かが分からない範囲（3秒だけ明るく）
+_LENGTH_ONLY = re.compile("(?P<part>(?<![0-9.一二三四五六七八九十])[0-9.一二三四五六七八九十]+秒間?)(?:だけ|のみ)(?:[をはに]|の)?$")
+_LENGTH_FROM = re.compile("(?:最後|最初|冒頭|末尾|先頭|終わり|おわり|ラスト|出だし|残り|始め|はじめ|初め|頭|お尻|開始|から|まで|以降|[~〜～]|-)(?:の|から|を)?$")
 
 # 名前が動画やクリップを指すか、「少しだけ」のような程度なら、全体への頼み。
 _WHOLE_NAME = re.compile(
@@ -207,6 +212,18 @@ _SEEN_THING = re.compile("(?:顔|人物?|猫|犬|主役|主人公|被写体|キ�
                          "|看板|ロゴ|ナンバー(?:プレート)?|名札|表札|もの|物|人|さん|ちゃん|くん|君|鳥|山|木|月|太陽|雲|雪|雨|川|ボール|机|椅子|窓|光|影)$")
 _NAME = re.compile("(?:(?:女の子|男の子|[一-鿿々ァ-ヶーA-Za-z0-9]+)の)*(?:女の子|男の子|後ろ|周り|[一-鿿々ァ-ヶーA-Za-z0-9]+)(?:以外)?$")
 _WHOLE = {"遅く": "遅くして", "速く": "速くして", "早く": "速くして"}
+
+
+def _just_before(told):
+    """変える言葉のすぐ前の文 told から、何を変えるかを書いた所を返す。秒の範囲（3秒までの）は、書いた所に掛かるので外す。"""
+    parts = re.split("[、,]", re.split("[。!]", told)[-1])
+    before = parts[-1]
+    # 「背景、ぼかして」は、読点の前に、変える所だけを書いた頼み。「字幕を下、明るくして」は、別の頼み
+    if not before and len(parts) > 1 and not re.search("字幕|テロップ|文字|位置|[てで]$", parts[-2]):
+        before = parts[-2]
+    before = before[-60:]
+    spans = list(OPEN_RANGE.finditer(before))
+    return before[spans[-1].end():] if spans else before
 
 
 def _only_a_part(before, change, names):
@@ -240,20 +257,23 @@ def part_notice(text, names=()):
     names = tuple(filter(None, (_plain(name).lower() for name in names)))
     refused, start, timed = "", 0, _TIMED.search(told)
     for change in _CHANGE.finditer(told):
-        before = re.split("[、。,!]", told[start:change.start()])[-1][-60:]
+        before = _just_before(told[start:change.start()])
         start = change.end()
         slowed = change["pace"] or change["times"] or change["rate"]
         when = None if _THROUGHOUT.search(before) or before.lower().endswith(names) else _WHEN.search(before)
+        if when and when["halfway"]:
+            return (f"「{when['halfway']}まで」の範囲が分からないため、何も変更していません。"
+                    "秒を付けて送ってください（例: 3秒までゆっくり、3秒から5秒を明るく）。")
         if when and (not when["late"] or slowed) and (not when["of"] or before.endswith("の") and (change["item"] or change["named"] or change["sound"] or change["mute"])):
             if timed:
                 continue
             return (f"「{when['part']}だけ」の範囲が分からないため、何も変更していません。"
                     "秒を付けて送ってください（例: 最後の2秒をゆっくり、3秒から5秒を明るく）。")
+        if (length := _LENGTH_ONLY.search(before)) and not _LENGTH_FROM.search(before[:length.start()]):
+            return (f"「{length['part']}だけ」がどこからの秒か分からないため、何も変更していません。"
+                    "始まりと終わりの秒を付けて送ってください（例: 3秒から5秒を明るく）。")
         if change["sound"] or change["mute"]:
             continue
-        if (since := _FROM.search(before)) and since["second"].strip("0."):
-            return (f"「{since['part']}」の終わりが分からないため、何も変更していません。"
-                    "終わりの秒も付けて送ってください（例: 3秒から5秒を明るく）。")
         if not refused and (part := _only_a_part(before, change, names)):
             if change["item"]:
                 whole = change["item"]+"を"+re.match("上げ|下げ|落とし|..", change["shift"])[0]+("して" if change["shift"][1]=="く" else "て")

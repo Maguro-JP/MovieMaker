@@ -67,8 +67,14 @@ _NOT_ASKED = "(?!"+_DENIED+"|"+_TOLD_DONE+")"
 _MOVE_WORD = "("+"|".join(_RAISE+("下げ","弱く","小さく","低く","減らし"))+")"
 _MOVE = _MOVE_WORD+_NOT_ASKED
 # 項目の語のあとに続いて、その項目が要らないことを言う語（フェードはいらない、モノクロはやめて、字幕を外して）。
-# 「消さずに」は、消さない頼みなので入れない。
-_UNWANTED = "(?:は|を|も|が)?(?:いら(?:ない|ん)|要ら(?:ない|ん)|不要|やめ|止め|なし|無し|外し|外す|オフ|解除|削除|消(?!さ))"
+# 「消さずに」は消さない頼み、「消音」は音への頼みなので入れない。
+_UNWANTED = "(?:だけ|のみ)?(?:は|を|も|が)?(?:いら(?:ない|ん)|要ら(?:ない|ん)|不要|やめ|止め|なし|無し|外し|外す|オフ|解除|削除|消(?!さ|音))"
+# 効果を外す頼みには、「取って」「なくして」のような言い方も使う（ぼかしを取って、ぼかし、やめて）。
+# 読点をまたぐのは、外す言葉で句が終わるときだけにする（「モノクロ、止め絵っぽく」は、モノクロを掛ける頼み）。
+# 「取っておいて」は、残す頼み。
+_LOOK_OFF = ("(?:の?(?:効果|エフェクト))?(?:"+_UNWANTED+"|(?:だけ|のみ)?(?:は|を|も)?(?:取っ(?!てお|とい|とく)|取り除|取り消|取り払|なくし|無くし|抜い)"
+             "|(?:だけ|のみ)?(?:は|を|も|が)?[、,](?:(?:やめ|止め|外し|消し|取っ(?!てお|とい|とく)|取り除い|取り消し|取り払っ|なくし|無くし|抜い)て"
+             "|(?:なし|無し|オフ|解除|削除|不要|(?:いら|要ら)(?:ない|ん))(?:(?:に|で|です)?(?:して|お願い|ください|下さい|[。、,!]|$))))")
 _MORE = "(?:(?:もっと|もう少し|もうちょっと|少し|すこし|ちょっと)(?:だけ)?)"
 # 続く項目は 3 つまで（項目は 4 つしか無い）。数を限らないと、項目の名前を並べた長い文で、読む時間が文字数の 2 乗で増える。
 _SHARED_MOVE = ("(?:も|と|、|,|・|や)(?:(?:明るさ|彩度|コントラスト|音量)(?:も|と|、|,|・|や|を|は|だけ)*){1,3}"
@@ -286,9 +292,10 @@ _NOT_PLAYED = re.compile("に?(?:明るく|暗く|遅く|ゆっくり|スロー|
                          "|の(?:明る|暗|遅|長|短|大き|小さ|濃|薄|高(?!速)|低|"+_NOT_SPEED_WORD+")",re.I)
 _LOOKED = re.compile("(?:明るく|暗く|大きく|小さく|長く|短く|太く|濃く|薄く)$")  # 「明るく2倍」
 _PACE_WORD = re.compile("(?:速度|スピード|速さ|テンポ)$")
-_TONE_STEP = re.compile(r"(\d+(?:\.\d+)?)(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く)")
+# ファイル名の数字（IMG_0012だけ明るく）は、量ではない。
+_TONE_STEP = re.compile(r"(?<![\dA-Za-z_.])(?<![A-Za-z]-)(?!0\d)(\d+(?:\.\d+)?)(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く)")
 _UNREAD_TONE = re.compile(r"\d(?:%|パーセント|ポイント)?(?:くらい|ぐらい|ほど)?まで(?:明るく|暗く)|\d(?:%|パーセント|ポイント)に(?:明るく|暗く)"
-                          r"|(?:[-−]|マイナス)\d+(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く)"
+                          r"|(?:(?<![A-Za-z])[-−]|マイナス)\d+(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く)"
                           r"|\d+(?:%|秒|番)?[~〜]\d+(?:\.\d+)?(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く)|(?:明るく|暗く)\d+(?:%|パーセント|ポイント)")
 
 
@@ -445,7 +452,7 @@ def edit_clip(c, text):
     look = text.replace("白黒","モノクロ")
     for effect in EFFECTS:
         if effect not in ("なし","明るく") and effect in look:
-            if not re.search(effect+_UNWANTED,look):
+            if not re.search(effect+_LOOK_OFF,look):
                 changes["effect"] = effect
             elif changes.setdefault("effect",c.effect) == effect:
                 changes["effect"] = "なし"
@@ -1033,7 +1040,7 @@ def plain_words(text):
     """数と理由の句、BGM と音の並びの書き方を、edit_clip と edit_music が読む形にそろえる。"""
     text = "".join(part if i%2 else re.sub("(前|後ろ)の?半分(?!の?(?:音|明|彩|コン|速))",lambda m:"前半" if m[1] == "前" else "後半",part)
                    for i,part in enumerate(re.split('(「[^」]*」|"[^"]*")',closed_quotes(text))))
-    return _split_sounds(without_story(_written_numbers(_short_numbers(text))))
+    return _split_sounds(without_story(_written_numbers(_plain_seconds(_short_numbers(text)))))
 
 
 # 最初か最後のクリップへの頼み 1 つ（最初の動画の音を消して、ラストのクリップを明るく）。
@@ -1134,7 +1141,7 @@ def _edit_whole(movie, row, text):
     text = spread(text)
     if m := re.search(_RANGE+"(?:の(?:間の?)?|は)?(?:BGM|音楽)",_QUOTED.sub("",text),re.I):
         raise ValueError("BGM は、秒の範囲を決めて変えられません。BGM と秒の指定は、別々に送ってください。何も変更していません。")
-    text = _edge_range(movie,row,text)
+    text = _edge_range(movie,row,_open_range(movie,row,text))
     # BGM への頼みは、先に読み切る（1 つ読むたびに自分を呼び直すと、頼みを何百も並べた文で、呼び出しの深さの上限に当たる）。
     if music := edit_music(movie,text):
         # 同じ文のほかの頼み（BGMを消して明るく）も掛ける。ほかに頼みが無ければ、BGM だけを変える。
@@ -1155,7 +1162,8 @@ _KANJI_EDGE = re.compile("((?:冒頭|最初|先頭|末尾|最後)の?)([一二�
 # 区間を切り取る言い方。音や字幕が相手のとき（音を消して、字幕を外して）は、切り取りではない。
 _TRIM = re.compile("("+_CUT_VERB+")|[消省][しくいす]|捨て|いら|要ら|不要|飛ば|とばし|スキップ|取り除|除い|抜[いく]|外[しす]|なく[しす]|無く[しす]|詰め|縮め|短く|落と|トリム|トリミング|取って|取っ払|取り去|除去|消去|切除|デリート|cut|けし[てた]|消え|きって|きり(?:とっ|取っ)て|けずっ|とって|はぶい|すてて|使わな|必要な|[な無]し[でに]|いりま|要りま|消そ|取り払|(?<!区)(?<!横)切[りろれ](?!替|かえ)|削[りろれ]|省略|どけて|どかし|のけて|破棄|没に|なかったこと|不必要|排除|[バば]っ?[サさ][リり]|から(?:始|スタート)",re.I)
 _OTHER_CLIP = re.compile("(?:最後|最初|先頭|末尾|冒頭|次|前|後ろ|真ん中|それぞれ|各|ほか|他)の?(?:クリップ(?=[のをはも、最冒末先])|カット(?=の))")
-_TRIM_OBJECT = re.compile("(?:(音|音声)|字幕|テロップ|声|BGM|音楽|ノイズ|効果|フェード(?:アウト|イン)?|色)(?:を|は|が|も|だけ|全部|全て|すべて)*$",re.I)
+_TRIM_OBJECT = re.compile("(?:(音|音声)|字幕|テロップ|声|BGM|音楽|ノイズ|効果|"
+                          +"|".join(name for name in (*EFFECTS,"白黒") if name not in ("なし","明るく"))+"|フェード(?:アウト|イン)?|色)(?:を|は|が|も|だけ|全部|全て|すべて)*$",re.I)
 _KEEP = re.compile("(?:の?(?:部分|ところ|区間))?(?:だけ(?:を|に)?(?:残|し|使|切り出|抜き出)|(?:を|は)(?:残|切り出|抜き出))")
 # 同じ意味の言い方を、上の読み方にそろえる。
 _EDGE_WORDS = [(re.compile(pattern),new) for pattern,new in (
@@ -1212,7 +1220,7 @@ def _edge_range(movie, row, text):
     edge = edges[0]
     if _OTHER_CLIP.search(clean) or len(re.findall(_ROW,clean)) == 1 and not re.search(_ROW,clean[:edge.start()]) and not re.search("(?:"+_ROW+")から",clean):
         # 番号の無い呼び方は選んでいるクリップと、後ろの番号は秒数の頼みと、取り違える。
-        raise ValueError("どのクリップの秒数かを決められません。「3番の最後の2秒を消して」のように、番号を先に書いてください。何も変更していません。")
+        raise ValueError(_WHICH_SECONDS_CLIP)
     at_end = edge[1] in ("末尾","最後")
     after = "以外|以降|以後|(?:の|より)?(?:後|あと)" if not at_end else "以外|以前|より(?:前|まえ)"
     apart = re.match("(?:"+after+")ろ?(?:から|を|は|の|も|全部|全て|すべて)*",clean[edge.end():])
@@ -1267,6 +1275,167 @@ def _edge_range(movie, row, text):
         return wanted  # フェードはクリップの端に掛かるので、区間に分けない
     first,last = (long-seconds,long) if at_end else (0,seconds)
     return f"{first:.3f}秒から{last:.3f}秒"+wanted
+
+
+# 始まりか終わりだけを秒で書いた範囲（3秒まで、2秒以降、3秒から最後まで、最初から3秒）。
+_AT = "(?P<{0}>[0-9.一二三四五六七八九十]{{1,12}})秒(?:目|後|くらい|ぐらい|頃|ごろ|あたり|辺り|付近|の?(?:ところ|所|地点|時点))?"
+_CLIP_START = "(?:最初|冒頭|先頭|初め|はじめ|始め|始まり|頭|出だし|開始|スタート)"
+_CLIP_END = "(?:最後|終わり|おわり|ラスト|末尾|お尻)"
+OPEN_RANGE = re.compile(
+    "(?:"+_CLIP_START+"(?:から|[~〜～]))?"+_AT.format("until")+"(?:(?:に?なる)?まで(?!に)|以前|よりも?(?:前|まえ))(?:の(?:間|あいだ|部分|ところ|区間))?"
+    "|(?:"+_CLIP_START+"(?:から|[~〜～])|^[~〜～])(?P<first>[0-9.一二三四五六七八九十]{1,12})秒間?"
+    "|"+_AT.format("since")+"(?:から(?![0-9.一二三四五六七八九十]+秒)|以降|以後|よりも?(?:後ろ?|あと)|を?(?:過ぎ|すぎ)(?:から|たら|て)?|(?:たっ|経っ)た(?:ら|あと|後)|(?<=後)に|[~〜～](?![0-9]))"
+    "(?:(?:を|は|の)?"+_CLIP_END+"まで|以降|ずっと|先|後ろ)*")
+_BEFORE_EDGE = re.compile("(?:"+_CLIP_START+"|"+_CLIP_END+"|残り)(?:の|から|を)?$")
+# 残り2秒、最後から2秒、終わる2秒前からは、「最後の2秒」のこと
+_LEFT_SECONDS = re.compile("(?:残り|"+_CLIP_END+"から)の?(?P<left>[0-9.]+秒)(?!前)|(?:終わる|おわる|終了の?|"+_CLIP_END+"(?:の|から)?)(?P<before>[0-9.]+秒)前から")
+# 再生位置と同じ「分:秒」。縦横の比（16:9）や時刻と分けるため、範囲を書く語が付いた物だけを読む。
+_CLOCK = r"(?<![\d:.])\d{1,3}:[0-5]\d(?:\.\d+)?(?![\d:])"
+_CLOCK_RANGE = re.compile(_CLOCK+"(?:(?:から|[~〜～-])"+_CLOCK+"|(?=から(?!撮)|以降|以後|以前|まで(?!に)|より|[~〜～]))")
+# 変えないと書いた範囲（3秒まではそのままで、2秒以降は普通で）の、範囲のあとの部分
+_KEPT_SIDE = re.compile("(?:(?:の?(?:間|あいだ|部分|ところ|区間))?(?:だけ)?[はをもが]?、?)(?:(?:その|この|元の|今の)まま(?:で(?!す)、?|に(?:して(?:おいて)?)?)?|(?:普通|通常|等速)(?:の(?:まま|速さ|速度|スピード|明るさ|音量?))?(?:で|に(?:して(?:おいて)?)?)?)"
+                   "(?:(?<=で)|(?<=で、)|(?=[、。,!]|$|あと|それ|そこ|残り|ほか|他))")
+# 書いた範囲の反対側を変える頼みに付く語（3秒まで標準の速さで、あとはゆっくり）。後ろが「そのまま」なら、書いた範囲を変える頼み。
+_OTHER_SIDE = re.compile("(?:あとは|残りは?|残りを|(?:それ|そこ)(?:以降|から|より)|その(?:あと|後))(?!は?(?:その|元の)まま|普通|通常|変え)")
+_WAITS = re.compile("(?:待っ|見せ|流し|進め)て")
+# 長さの目標（3秒になるまで速くして、10秒まで伸ばして）
+_LENGTH_GOAL = re.compile("[0-9.]+秒(?:くらい|ぐらい|ほど)?(?:(?P<becomes>[にと]?なるまで)|まで(?:に)?(?:長く|短く|伸[ばび]|延[ばび]|のば|縮[めむま]|収[まめ]|減ら|圧縮)[^、。,!]*?(?:して|て|ように|たいの?で|ために?|(?=[、。,!]|$)))")
+_KANJI_SECONDS = re.compile("(?<![数0-9一二三四五六七八九十百])([二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=秒)")
+_WHICH_SECONDS = "どこからどこまでかを決められません。「0秒から3秒の音を消して」のように、変える区間を送ってください。何も変更していません。"
+_WHICH_SECONDS_CLIP = "どのクリップの秒数かを決められません。「3番の最後の2秒を消して」のように、番号を先に書いてください。何も変更していません。"
+_WHICH_SIDE = "変えない所の秒だけでは、どこを変えるかを決められません。「3秒から5秒を暗く」のように、変える区間を送ってください。何も変更していません。"
+_NO_LENGTH_GOAL = "長さに合わせて速さを決めることはできません。「全体を1.5倍速にして」のように、速さを送ってください。何も変更していません。"
+_WHY_SECONDS = "秒の書いてある所だけを変えるのか、全体を変えるのかを決められません。「0秒から3秒を明るく」か「全体を明るく」のように送ってください。何も変更していません。"
+_ONE_AT_A_TIME = "秒の範囲の指定と、ほかの頼みは、1 つずつ送ってください。何も変更していません。"
+
+
+def _plain_seconds(text):
+    """秒の範囲を書いた文の「一秒」「1分10秒」「1:10」「2秒半」を、「1秒」「70秒」「2.5秒」に直す。範囲の無い文と、字幕の文は変えない。"""
+    def digits(m):
+        tens,ten,ones = m[1].rpartition("十")
+        return str((_KANJI_DIGIT.get(tens,1)*10 if ten else 0)+_KANJI_DIGIT.get(ones,0))
+    parts = re.split('(「[^」]*」|"[^"]*")',text)
+    for i in range(0,len(parts),2):
+        part = _KANJI_SECONDS.sub(digits,parts[i])
+        part = _CLOCK_RANGE.sub(lambda m:re.sub(r"(\d+):([\d.]+)",lambda t:f"{int(t[1])*60+float(t[2]):g}秒",m[0]),part)
+        part = re.sub(r"(?<![\d.])(\d{1,4})分(\d+(?:\.\d+)?)秒",lambda m:f"{int(m[1])*60+float(m[2]):g}秒",part)
+        part = re.sub(r"(?<![\d.])(\d+)秒半(?!分)",r"\1.5秒",part)
+        part = re.sub(r"(?<![\d.])(\d{1,4})分(?=から|以降|以後|まで(?!に))",lambda m:f"{int(m[1])*60}秒",part)
+        if re.search(_RANGE,part) or OPEN_RANGE.search(part) or _LEFT_SECONDS.search(part):
+            parts[i] = part
+    return "".join(parts)
+
+
+def _length_goal(clip, text, clean):
+    """「3秒になるまで速くして」のように、長さの目標を書いた頼みを断る。「3秒になるまで明るく」は、3 秒までの範囲として読む。"""
+    if not (goal := _LENGTH_GOAL.search(clean)) or _trims(clean[:goal.start()]+clean[goal.end():]):
+        return
+    ask = text[:goal.start()]+text[goal.end():]
+    try:
+        speed = edit_clip(replace(clip,speed=1),ask)[0].speed
+    except ValueError:
+        return
+    if speed != 1 or not goal["becomes"]:
+        raise ValueError(_NO_LENGTH_GOAL)
+
+
+def _without_kept(clip, text, clean):
+    """変えないと書いた秒の範囲（3秒まではそのままで）を外した文を返す。変える側の秒が無ければ、どこを変えるかが決まらないので断る。"""
+    for span in re.finditer("(?:"+_CLIP_START+"の?|"+_CLIP_END+"の?)?(?:"+_RANGE+"|"+OPEN_RANGE.pattern+")|(?:"+_CLIP_START+"|"+_CLIP_END+")の?[0-9.]+秒間?",clean):
+        if not (kept := _KEPT_SIDE.match(clean,span.end())):
+            continue
+        ask,rest = text[:span.start()]+text[kept.end():],clean[:span.start()]+clean[kept.end():]
+        if re.search(_RANGE,rest) or OPEN_RANGE.search(rest) or _EDGE.search(rest):
+            return ask.strip("、,")
+        if not _reads(clip,ask):
+            # BGM は、秒の範囲に関係なく動画の全体に掛かる
+            return ask if _MUSIC_WORD.search(rest) else text
+        changed = edit_clip(clip,ask)
+        if not ("フェード" in rest and len(changed) == 1 and replace(changed[0],fade=clip.fade,join=clip.join) == clip):
+            raise ValueError(_WHICH_SIDE)  # フェードだけは、クリップの端に掛かるので、そのまま読む
+    return text
+
+
+def _open_range(movie, row, text):
+    """「3秒までゆっくり」「2秒以降の音を消して」を、クリップの始まりか終わりまで書いた「0秒から3秒」の形に直す。
+
+    直さずに読むと、頼んでいない所まで変わる。切り取る頼みと、読めない頼みは、そのまま返す。
+    1 つの範囲に決まらない頼み（3秒まで明るく、それ以降は暗く）は、ここで断る。
+    """
+    def without_captions(text):
+        return _QUOTED.sub(lambda m:"「"+" "*(len(m[0])-2)+"」",text)
+    clean = without_captions(text)
+    if "秒" not in clean or not 0 <= row < len(movie.clips):
+        return text
+    _length_goal(movie.clips[row],text,clean)
+    if _trims(clean):
+        return text
+    text = _without_kept(movie.clips[row],text,clean)
+    clean = without_captions(text)
+    if (left := _LEFT_SECONDS.search(clean)) and not re.search(_RANGE,clean):
+        text = text[:left.start()]+"最後の"+(left["left"] or left["before"])+text[left.end():]
+        clean = without_captions(text)
+    found,told_why = [],False
+    for m in OPEN_RANGE.finditer(re.sub(_RANGE+"(?:まで)?",lambda m:" "*len(m[0]),clean)):
+        told = re.split("[、。,!]",clean[m.end():])[0]
+        reason = _STORY_END.search(told)
+        # 「3秒から暗くなるので明るくして」の秒は、理由の中の秒。「3秒からスタート」は、始める位置の話。
+        if not (reason and not _STORY_ASKS.search(told[:reason.end()])) and not re.match("[をは]?(?:始|はじ|スタート|開始)",told):
+            found.append(m)
+        elif reason and re.match("[がはもの]",told):
+            told_why = True  # 3秒以降が暗いので明るくして、は、そこだけか全体かが分からない
+    if not found:
+        if told_why and not re.search(_ALL,clean) and not re.search(_RANGE+"|フェード",clean) and not _EDGE.search(clean) and _reads(movie.clips[row],text):
+            raise ValueError(_WHY_SECONDS)
+        # 3秒前まで、は、何の 3 秒前かが分からない
+        if re.search("[0-9]秒前(?:から|まで(?!に))",clean) and not _STORY_END.search(clean) and _reads(movie.clips[row],text) and not _EDGE.search(clean):
+            raise ValueError(_WHICH_SECONDS)
+        return text
+    m = found[0]
+    if re.match("(?:だけ|を|は|の)*(?:残|切り出|抜き出|使)",clean[m.end():]):
+        return text
+    if re.match("(?:の?(?:間|部分|ところ|区間))?以外",clean[m.end():]):
+        raise ValueError("「以外」の付いた秒の頼みは読み取れません。何も変更していません。変えたい区間を「0秒から1秒を暗く」のように、1 つずつ送ってください。")
+    if numbered := match(_ROW,_ordinals(clean)):
+        row = int(numbered)-1
+        if not 0 <= row < len(movie.clips):
+            return text
+    clip = movie.clips[row]
+    action = text[:m.start()]+text[m.end():]
+    try:
+        music = _MUSIC_WORD.search(clean) and (edit_music(movie,text) or edit_music(movie,action))
+    except ValueError:
+        return text  # BGM を入れる頼みなどの断りは、秒を付けたまま、あとの読み方に任せる
+    if music:
+        raise ValueError("BGM は、秒の範囲を決めて変えられません。BGM と秒の指定は、別々に送ってください。何も変更していません。")
+    if not _reads(clip,action):
+        return text
+    if len(movie.clips) > 1 and not numbered and _NAMES_CLIP.search(clean[:m.start()]):
+        raise ValueError(_WHICH_SECONDS_CLIP)
+    after = clean[m.end():]
+    if not re.search(_RANGE,clean) and len(found) == 1 and (_OTHER_SIDE.search(after) or (m["until"] or m["first"]) and _WAITS.match(after)):
+        raise ValueError(_WHICH_SIDE)
+    start = m.start()
+    if edge := _BEFORE_EDGE.search(clean[:start]):
+        if not re.match(_CLIP_START,edge[0]):
+            return text  # 最後の2秒から、は、_edge_range が読む
+        if m["since"]:
+            raise ValueError(_WHICH_SECONDS)
+        start = edge.start()  # 最初の3秒まで
+    action,rest = text[:start]+text[m.end():],clean[:start]+clean[m.end():]
+    ends = [0]+[cut.end() for cut in re.finditer("[、。,!]|(?<=て)",rest)]+[len(rest)]
+    several = sum(_reads(clip,action[a:b]) for a,b in zip(ends,ends[1:]) if a < b) > 1
+    if "フェード" in clean and not several:
+        return text  # フェードはクリップの端に掛かるので、区間に分けない
+    if (several or len(found) > 1 or re.search(_RANGE,clean) or _EDGE.search(rest) or len(edit_clip(clip,action)) > 1
+            or len(movie.clips) > 1 and re.search(_ALL,clean)):
+        raise ValueError(_ONE_AT_A_TIME)
+    until = m["until"] or m["first"]
+    if not re.fullmatch(r"\d+(?:\.\d+)?",until or m["since"]):
+        raise ValueError(_WHICH_SECONDS)  # 二三秒から、1.2.3秒まで
+    first,last = (0,float(until)) if until else (float(m["since"]),clip.duration)
+    span = "秒から".join(f"{second:.6f}".rstrip("0").rstrip(".") for second in (first,last))+"秒"
+    return text[:start]+span+text[m.end():]
 
 
 def _edit_clips(movie, row, text):

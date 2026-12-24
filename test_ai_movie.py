@@ -51,6 +51,102 @@ class GenerationOptionsTest(unittest.TestCase):
             args = pipe.call_args.kwargs
             self.assertEqual((args["width"], args["height"]), generate_ai.turbo_size((1920, 1080), draft))
 
+    def test_the_top_of_a_picture_with_a_head_reads_a_plain_background(self):
+        # 絵の上端でも「人」の語を読ませると、頭が画面の外へ出た絵になる。描く間だけ、上端の行の読む指示を替える。
+        from moviemaker import generate_ai
+
+        class Row(list):
+            """1 行 1 画素の出力の代わり。torch の無い所でも、混ぜ方を確かめる。"""
+            device = dtype = None
+            shape = property(lambda self: (1, len(self), 1))
+            reshape = lambda self, *_: self
+            __add__ = lambda self, other: Row(a + b for a, b in zip(self, other))
+            __sub__ = lambda self, other: Row(a - b for a, b in zip(self, other))
+            __mul__ = lambda self, other: Row(a * b for a, b in zip(self, other))
+
+        class Attention:
+            hooks = ()
+
+            def forward(self, hidden, encoder_hidden_states=None):
+                return Row([{"指示": 1.0, "無地": 0.0}[encoder_hidden_states]] * hidden)
+
+            def register_forward_hook(self, hook, with_kwargs):
+                self.hooks = (hook,)
+                return MagicMock(remove=lambda: setattr(self, "hooks", ()))
+
+            def __call__(self, *args, **kwargs):
+                output = self.forward(*args, **kwargs)
+                for hook in self.hooks:
+                    output = hook(self, args, kwargs, output)
+                return output
+
+        def drawn(prompt, size):
+            cross, own, seen = Attention(), Attention(), []
+            width, height = generate_ai.turbo_size(size)
+            pipe = MagicMock()
+            pipe.unet.named_modules.return_value = [("mid.attn1", own), ("mid.attn2", cross)]
+            pipe.encode_prompt.side_effect = lambda text, *_: ("無地" if text == generate_ai.HEADROOM_PROMPT else "指示",)
+
+            def draw(**_):
+                seen.extend((cross(pixels, encoder_hidden_states="指示"), len(own.hooks))
+                            for pixels in (width * height // 64, 7))
+                return MagicMock()
+            pipe.side_effect = draw
+            torch = MagicMock(tensor=lambda values, **_: Row(values))
+            with (patch.dict(sys.modules, {"torch": torch}), patch.object(generate_ai, "stage"),
+                  patch.object(generate_ai, "turbo_enlarger", return_value=None),
+                  patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None))):
+                list(generate_ai.turbo_frames(prompt, size, 3, 41, .55))
+            self.assertEqual(cross.hooks, ())  # 描き足しや次の作成に残さない
+            self.assertEqual((len(seen), {hooks for _, hooks in seen}), (6, {0}))
+            self.assertEqual(seen[1][0], [1.0] * 7)  # 縦横の分からない大きさには触らない
+            return seen[0][0], width // 8
+
+        for size in ([1280, 720], [720, 1280], [1080, 1080]):
+            pixels, columns = drawn("A man standing in a suit", size)
+            rows = [pixels[at:at + columns] for at in range(0, len(pixels), columns)]
+            self.assertTrue(all(len(set(row)) == 1 for row in rows))
+            levels = [row[0] for row in rows]
+            self.assertEqual(levels, sorted(levels))
+            self.assertEqual((levels[0], levels[len(levels) // 2], levels[-1]), (1 - generate_ai.HEADROOM_AMOUNT, 1.0, 1.0))
+            self.assertLess(levels.count(1.0), len(levels) * .9)
+            self.assertGreater(levels.count(1.0), len(levels) * .7)
+        # 風景の空は、頼まれたとおりに描く
+        for scenery in ("Mt. Fuji at dawn", "A rainbow over the city", "A manhole on the street"):
+            self.assertEqual(set(drawn(scenery, [1280, 720])[0]), {1.0})
+        # 上端に見せる物がある場面と、どんな場面か読み切れない指示も、頼まれたとおりに描く
+        for scene in ("A boy is looking up at the fireworks in the night sky", "Singers on stage", "Robots in a spaceship"):
+            self.assertEqual(set(drawn(scene, [1280, 720])[0]), {1.0})
+
+    def test_only_plain_or_open_daytime_scenes_leave_room_above_the_head(self):
+        # 上端で別の語を読むと、夜空や天井やゴールの代わりに、茶色のむらが出る。使う場面を、知っている語だけの指示に限る。
+        from moviemaker.generate_ai import wants_headroom
+        for prompt in ("A man standing in a suit", "A boy with a sword", "A girl with a smile", "The giraffe stands on the grass",
+                       "The white horse on the grass", "A soccer player kicks a ball", "A boy playing soccer",
+                       "A dog running through the park", "The woman playing the guitar",
+                       "Cows that eat grass on the ranch", "A dog that runs on the beach.", "The boy's dog is sitting on a bench"):
+            self.assertTrue(wants_headroom(prompt), prompt)
+        for prompt in (
+                # 夜、暗い場所、空に見せる物
+                "A boy is looking up at the fireworks in the night sky", "A couple standing under the starry sky",
+                "The wolf that barks on the full moon night", "Witch flying in the night in a broom", "A man who looks up at Aurora",
+                "Cats that walk in the streets at night", "A man exploring a cave", "A man walking on the beach at sunset",
+                "A dog running in the dark", "A dog in the park at midnight", "A dog running under the rainbow",
+                # 屋内
+                "Singers on stage", "Robots in a spaceship", "A child looking up at the big whale shark at the aquarium",
+                "The basketball player does a dash", "Students reading books in the library", "My grandfather cooks in the kitchen",
+                "A boy playing soccer in the gym", "A man standing in a room", "The girl who sings in karaoke",
+                # 頭の上の物
+                "The boy who shoots under basketball goal", "A girl has a red balloon", "A boy is flying kites in the blue sky",
+                "The girl standing apart from her umbrella", "The woman in clothes who dances under the cherry blossoms",
+                # 上に旗が立つ絵、上端のむらが目に付く無地の壁
+                "Knights on horses", "The woman standing before the white wall",
+                # 人のいない絵、頭の無い絵
+                "A quiet beach without people", "A beach with no people", "Snowy snow View with snowmen", "A park", "",
+                # 知らない語、英語でない語
+                "A man standing in a zorbium", "A man standing in 渋谷", "A man, café", "A man standing in a 3D world"):
+            self.assertFalse(wants_headroom(prompt), prompt)
+
     def test_the_standard_change_keeps_the_same_scene(self):
         # 海の絵では、ノイズの離れ具合が 0.13 ラジアンで空が現れた。画面の「標準」はその手前にとどめる。
         from moviemaker.generate_ai import TURBO_CHANGE

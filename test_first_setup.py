@@ -680,6 +680,42 @@ class StoppedTest(Case):
         self.until(lambda: dialog.outcome == "ok")
         self.assertEqual(dialog._start_bytes, 5 * (len(turbo_model_store._FILES) - 1))
 
+    def test_a_person_who_is_away_is_called_back_when_it_stops_or_ends(self):
+        """長い取得の間に、ほかの作業をしている人へ、止まったことと終わったことをタスクバーで知らせる。"""
+        self.pc(gpu=False)
+        self.small()
+        for work, broken, cancelled, times in (("作成", True, False, 1), ("", False, False, 1), ("作成", False, False, 1),
+                                               ("作成", True, True, 0)):
+            with self.subTest(work=work, broken=broken, cancelled=cancelled):
+                dialog = first_setup.FirstSetup(None, first_setup.Plan("turbo", japanese=False), work=work)
+                self.addCleanup(dialog.deleteLater)
+                dialog._cancelled = cancelled
+                dialog._current = dialog.plan.items[-1]
+                with patch.object(QApplication, "activeWindow", return_value=None), \
+                        patch.object(QApplication, "alert") as alert:
+                    if broken:
+                        dialog._stop("止まりました")
+                    else:
+                        for item in dialog.plan.items:
+                            item.done = True
+                        dialog._next()
+                    self.assertEqual(alert.call_count, times)
+        dialog = first_setup.FirstSetup(None, first_setup.Plan("turbo", japanese=False))
+        self.addCleanup(dialog.deleteLater)
+        with patch.object(dialog, "_next"):
+            dialog._begin()
+        self.assertIn("ほかの作業", dialog.lead.text())
+        self.assertIn("タスクバー", dialog.lead.text())
+        dialog._clock.stop()
+
+    def test_the_pc_does_not_sleep_while_a_model_is_fetched(self):
+        from moviemaker import model_download_view
+        for error in (None, RuntimeError("x")):
+            profile = SimpleNamespace(revision="r", download=MagicMock(return_value=1, side_effect=error))
+            with self.subTest(error=error), patch.object(gpu_setup, "keep_awake") as awake:
+                model_download_view.Transfer(self.root, True, None, profile).run()
+                self.assertEqual([call.args[0] for call in awake.call_args_list], [True, False])
+
     def test_a_slow_download_keeps_moving_on_the_screen(self):
         """1% 進むまでに何分もかかる回線でも、取得した量とかかった時間が進む。"""
         self.pc(gpu=False)

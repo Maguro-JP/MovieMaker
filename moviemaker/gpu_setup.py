@@ -30,6 +30,7 @@ Setup-GPU.cmd（GPU 用だけを作る）は、アプリを通さずに環境を
 import base64
 import csv
 import filecmp
+import functools
 import hashlib
 import http.client
 import os
@@ -259,6 +260,18 @@ def keep_awake(on):
         import ctypes
         # ES_CONTINUOUS | ES_SYSTEM_REQUIRED。この設定は、頼んだスレッドが終わっても外れる
         ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(0x80000001 if on else 0x80000000))
+
+
+def awake_while(run):
+    """長くかかるスレッドの run に付ける。動いている間だけ、PC を眠らせない。失敗で終わっても、眠れるように戻す。"""
+    @functools.wraps(run)
+    def wrapped(self):
+        keep_awake(True)
+        try:
+            run(self)
+        finally:
+            keep_awake(False)
+    return wrapped
 
 
 def find_cause(lines, code):
@@ -1812,6 +1825,12 @@ class GpuSetupDialog(QDialog):
             # 「閉じる」が出ず、閉じるのを待っている呼び出し側にも、終わったことが届かない
             self.cancel_button.setEnabled(False)
             self.close_button.setEnabled(True)
+            if result != "cancelled":  # 自分で中止した人は、画面を見ている
+                try:
+                    from .getting_started import call_attention
+                    call_attention(self)
+                except Exception:
+                    debuglog.write("AI の準備: 終わったことをタスクバーで知らせられませんでした", traceback.format_exc())
             self.finished_with.emit(result)
             if self._close_after:
                 self.close()
