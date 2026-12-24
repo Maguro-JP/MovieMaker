@@ -1291,12 +1291,15 @@ _BEFORE_EDGE = re.compile("(?:"+_CLIP_START+"|"+_CLIP_END+"|残り)(?:の|から
 _LEFT_SECONDS = re.compile("(?:残り|"+_CLIP_END+"から)の?(?P<left>[0-9.]+秒)(?!前)|(?:終わる|おわる|終了の?|"+_CLIP_END+"(?:の|から)?)(?P<before>[0-9.]+秒)前から")
 # 再生位置と同じ「分:秒」。縦横の比（16:9）や時刻と分けるため、範囲を書く語が付いた物だけを読む。
 _CLOCK = r"(?<![\d:.])\d{1,3}:[0-5]\d(?:\.\d+)?(?![\d:])"
-_CLOCK_RANGE = re.compile(_CLOCK+"(?:(?:から|[~〜～-])"+_CLOCK+"|(?=から|以降|以後|以前|まで(?!に)|より|[~〜～]))")
+_CLOCK_RANGE = re.compile(_CLOCK+"(?:(?:から|[~〜～-])"+_CLOCK+"|(?=から(?!撮)|以降|以後|以前|まで(?!に)|より|[~〜～]))")
 # 変えないと書いた範囲（3秒まではそのままで、2秒以降は普通で）の、範囲のあとの部分
 _KEPT_SIDE = re.compile("(?:(?:の?(?:間|あいだ|部分|ところ|区間))?(?:だけ)?[はをもが]?、?)(?:(?:その|この|元の|今の)まま(?:で(?!す)、?|に(?:して(?:おいて)?)?)?|(?:普通|通常|等速)(?:の(?:まま|速さ|速度|スピード|明るさ|音量?))?(?:で|に(?:して(?:おいて)?)?)?)"
                    "(?:(?<=で)|(?<=で、)|(?=[、。,!]|$|あと|それ|そこ|残り|ほか|他))")
+# 書いた範囲の反対側を変える印（3秒まで標準の速さで、あとはゆっくり）。「残りはそのまま」は、書いた範囲を変える頼み。
+_OTHER_SIDE = re.compile("(?:あとは|残りは?|残りを|(?:それ|そこ)(?:以降|から|より)|その(?:あと|後))(?!は?(?:その|元の)まま|普通|通常|変え)")
+_WAITS = re.compile("(?:待っ|見せ|流し|進め)て")
 # 長さの目標（3秒になるまで速くして、10秒まで伸ばして）
-_LENGTH_GOAL = re.compile("[0-9.]+秒(?:くらい|ぐらい|ほど)?(?:(?P<becomes>[にと]?なるまで)|まで(?:に)?(?:長く|短く|伸ば|延ば|のば|縮め)[^、。,!]*?(?:して|て|なるように|するように|(?=[、。,!]|$)))")
+_LENGTH_GOAL = re.compile("[0-9.]+秒(?:くらい|ぐらい|ほど)?(?:(?P<becomes>[にと]?なるまで)|まで(?:に)?(?:長く|短く|伸[ばび]|延[ばび]|のば|縮[めむま]|収[まめ]|減ら|圧縮)[^、。,!]*?(?:して|て|ように|たいの?で|ために?|(?=[、。,!]|$)))")
 _KANJI_SECONDS = re.compile("(?<![数0-9一二三四五六七八九十百])([二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=秒)")
 _WHICH_SECONDS = "どこからどこまでかを決められません。「0秒から3秒の音を消して」のように、変える区間を送ってください。何も変更していません。"
 _WHICH_SECONDS_CLIP = "どのクリップの秒数かを決められません。「3番の最後の2秒を消して」のように、番号を先に書いてください。何も変更していません。"
@@ -1382,7 +1385,7 @@ def _open_range(movie, row, text):
         elif reason and re.match("[がはもの]",told):
             told_why = True  # 3秒以降が暗いので明るくして、は、そこだけか全体かが分からない
     if not found:
-        if told_why and not re.search(_RANGE+"|フェード",clean) and not _EDGE.search(clean) and _reads(movie.clips[row],text):
+        if told_why and not re.search(_ALL,clean) and not re.search(_RANGE+"|フェード",clean) and not _EDGE.search(clean) and _reads(movie.clips[row],text):
             raise ValueError(_WHY_SECONDS)
         # 3秒前まで、は、何の 3 秒前かが分からない
         if re.search("[0-9]秒前(?:から|まで(?!に))",clean) and not _STORY_END.search(clean) and _reads(movie.clips[row],text) and not _EDGE.search(clean):
@@ -1409,6 +1412,9 @@ def _open_range(movie, row, text):
         return text
     if len(movie.clips) > 1 and not numbered and _NAMES_CLIP.search(clean[:m.start()]):
         raise ValueError(_WHICH_SECONDS_CLIP)
+    after = clean[m.end():]
+    if not re.search(_RANGE,clean) and len(found) == 1 and (_OTHER_SIDE.search(after) or (m["until"] or m["first"]) and _WAITS.match(after)):
+        raise ValueError(_WHICH_SIDE)
     start = m.start()
     if edge := _BEFORE_EDGE.search(clean[:start]):
         if not re.match(_CLIP_START,edge[0]):

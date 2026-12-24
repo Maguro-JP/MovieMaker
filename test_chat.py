@@ -1524,6 +1524,25 @@ class GuideTests(unittest.TestCase):
                 studio_command(s,text)
                 self.assertEqual([(c.start,c.effect,c.brightness) for c in s.movie.clips],values)
 
+    def test_the_side_that_is_not_written_is_never_guessed(self):
+        """変えない側を秒で書いた頼みと、長さの目標は、逆の側や途中までに掛けずに断る。"""
+        s = self.studio()
+        before = s.movie
+        for text in ("3秒まで標準の速さで、あとはゆっくり","3秒までいい感じで、あとは暗くして","3秒まではOKで、残りを明るくして","3秒までカラーで、あとはモノクロ",
+                     "3秒まで普通に再生して、あとはゆっくり","3秒まで待ってから暗くして","3秒まで見せて、そのあと暗くして","3秒以降は問題ないので、それより前を明るくして",
+                     "3秒まで伸ばしたいのでゆっくりにして","3秒まで長くするためにゆっくりにして","3秒まで縮むように速くして","3秒まで収まるように速くして"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません"):
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+
+    def test_a_written_side_is_changed_when_the_rest_stays(self):
+        for text,values in (("3秒まで明るく、残りはそのまま",[5,0]),("3秒まで明るくして、あとはそのまま",[5,0]),("3秒以降を明るくして",[0,5]),
+                            ("3秒以降が暗いので全体を明るくして",[5]),("18:30から撮った夕焼けを明るくして",[5])):
+            s = self.studio()
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual([c.brightness for c in s.movie.clips],values)
+
     def test_requests_for_the_whole_are_still_read(self):
         """全体への頼み、項目への「だけ」、秒や前半の頼みは、今までどおり掛かる。"""
         for text,key,values in (("ぼかして","effect",["ぼかし"]),("全体をぼかして","effect",["ぼかし"]),("画面をぼかして","effect",["ぼかし"]),
