@@ -979,28 +979,41 @@ def turbo_enlarger(small):
 # "background" や空の指示では、室内や舞台の上に森が現れることがあった。
 HEADROOM_PROMPT = "plain background"
 HEADROOM, HEADROOM_EDGE = .2, .08  # 語を替える高さ（絵の高さに対する割合）と、元の指示へ移る帯の幅
-# 頭のある物の語（英訳したあとの指示で探す）。風景に使うと、空の虹や雨が薄くなるため、この語があるときだけにする。
+HEADROOM_AMOUNT = .5  # 替える強さ（0〜1）。1 にすると、上端に茶色のむらが出たり、背景の木が消えたりする
+# 上端で別の語を読ませると、夜空、天井、照明、ゴール、風船のような、上にある物が消えたり、茶色のむらに替わったりする。
+# そういう場面の語を並べる形だと、並べ忘れた場面で絵が悪くなる。昼の屋外か無地に近い場面の語だけを並べ、
+# 英訳した指示がこの中の語だけで書かれ、頭のある物が居るときに限る。1 つでも知らない語があれば、指示のとおりに描く。
+# 舞台、教室、夜の空、旗などを連れてくる語（singer、teacher、witch、knight など）は、入れない。語を足すときは、前と後の絵を見比べてからにする。
 _HEADED = re.compile(
-    r"\b(?:(?:wo)?m[ae]n|(?:fisher|snow|police|sales)m[ae]n|girls?|boys?|child(?:ren)?|kids?|bab(?:y|ies)|persons?|people|lad(?:y|ies)|"
-    r"gentlem[ae]n|(?:grand)?(?:fathers?|mothers?|parents?)|grand(?:pa|ma)|sisters?|brothers?|daughters?|sons?|couples?|"
-    r"samurai|ninjas?|knights?|warriors?|soldiers?|princess(?:es)?|princes?|kings?|queens?|witch(?:es)?|wizards?|angels?|"
-    r"dancers?|ballerinas?|singers?|idols?|students?|teachers?|doctors?|nurses?|chefs?|pianists?|guitarists?|players?|robots?|"
-    r"dogs?|pupp(?:y|ies)|cats?|kittens?|horses?|giraffes?|deer|lions?|tigers?|bears?|pandas?|elephants?|rabbits?|bunn(?:y|ies)|"
-    r"foxes|fox|wol(?:f|ves)|monkeys?|cows?|sheep|goats?|pigs?|zebras?|camels?|kangaroos?|koalas?|squirrels?|penguins?|owls?|"
-    r"dragons?|dinosaurs?)\b", re.IGNORECASE)
+    r"(?:(?:wo)?m[ae]n|girls?|boys?|child(?:ren)?|kids?|persons?|people|lad(?:y|ies)|gentlem[ae]n|"
+    r"(?:grand)?(?:fathers?|mothers?)|sisters?|brothers?|daughters?|sons?|couples?|samurai|players?|"
+    r"dogs?|pupp(?:y|ies)|cats?|kittens?|horses?|giraffes?|deer|lions?|elephants?|rabbits?|cows?|sheep|goats?|zebras?)")
+_OPEN_SCENE = re.compile(
+    r"(?:an?|the|this|is|are|who|that|which|with|in|on|at|to|through|along|by|near|before|against|front|of|and|his|her|its|their|my|'s|"
+    r"two|three|old|young|little|small|white|black|brown|gray|stand(?:s|ing)?|sit(?:s|ting)?|walk(?:s|ing)?|runs?|running|"
+    r"rid(?:e|es|ing)|play(?:s|ing)?|kick(?:s|ing)?|eat(?:s|ing)?|hold(?:s|ing)?|wear(?:s|ing)|smil(?:e|es|ing)|"
+    r"hair|suits?|dress|swords?|bicycles?|bikes?|soccer|baseball|balls?|guitars?|bench(?:es)?|grass|grasslands?|meadows?|lawn|fields?|"
+    r"parks?|beach|ranch|farm|gardens?|sunflowers?|flowers?)")
+
+
+def wants_headroom(prompt):
+    """英訳した指示が、頭のある物の居る、昼の屋外か無地に近い場面だけを言っているか。読み切れなければ False。"""
+    words = re.findall(r"'s\b|\w+", prompt.lower())
+    heads = [word for word in words if _HEADED.fullmatch(word)]
+    return bool(heads) and all(word in heads or _OPEN_SCENE.fullmatch(word) for word in words)
 
 
 def headroom_weights(rows, columns):
-    """絵の上の行ほど HEADROOM_PROMPT を効かせる割合（0〜1）。左上から横へ、画素の並びの順に返す。"""
-    weights = [min(1, max(0, (HEADROOM - (row + .5) / rows) / HEADROOM_EDGE + .5)) for row in range(rows)]
+    """絵の上の行ほど HEADROOM_PROMPT を効かせる割合（0〜HEADROOM_AMOUNT）。左上から横へ、画素の並びの順に返す。"""
+    weights = [HEADROOM_AMOUNT * min(1, max(0, (HEADROOM - (row + .5) / rows) / HEADROOM_EDGE + .5)) for row in range(rows)]
     return [weight for weight in weights for _ in range(columns)]
 
 
 @contextmanager
 def headroom(unet, plain, width, height):
-    """この中で描く間だけ、絵の上端には、指示の代わりに plain（HEADROOM_PROMPT の埋め込み）を読ませる。
+    """この中で描く間だけ、絵の上端には、指示に plain（HEADROOM_PROMPT の埋め込み）の読みを混ぜる。
 
-    指示に構図の語を足すと、人が小さくなって消える絵が増える。上端で「人」の語を読ませなければ、
+    指示に構図の語を足すと、人が小さくなって消える絵が増える。上端で「人」の語の効きを弱めれば、
     頭はその下に収まり、残りの所は指示のとおりに描かれる。plain が None なら何もしない。"""
     import torch
     cache = {}
@@ -1049,7 +1062,7 @@ def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
     base, change = [torch.randn(shape, generator=generator, device=device, dtype=dtype) for _ in range(2)]
     with torch.inference_mode():
         embed = pipe.encode_prompt(prompt, device, 1, False)[0]
-        plain = pipe.encode_prompt(HEADROOM_PROMPT, device, 1, False)[0] if _HEADED.search(prompt) else None
+        plain = pipe.encode_prompt(HEADROOM_PROMPT, device, 1, False)[0] if wants_headroom(prompt) else None
         for index in range(count):
             phase = index / (count - 1)
             angle = phase * motion * TURBO_CHANGE
