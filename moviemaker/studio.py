@@ -5,11 +5,11 @@ import re
 import tempfile
 
 from PySide6.QtGui import QGuiApplication, QColor
-from PySide6.QtCore import QEventLoop, Qt, QThread, QUrl, Signal, QSize
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QThread, QUrl, Signal, QSize
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QAbstractItemView, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QSizePolicy,
     QTabWidget, QVBoxLayout, QWidget,
@@ -158,6 +158,7 @@ class Studio(QDialog):
         self.movie = self.saved = Movie()
         self.undo_stack, self.redo_stack = [], []
         self.job = self.temp = self.clipboard = None
+        self._from_lane = False  # 「＋ 字幕」を押して、字幕の欄へ移ったところか
         self.exported = None  # 最後に書き出した編集と、その動画の場所
         self.syncing = False
         self.names = []  # 窓が狭いときに、短い名前に替える物
@@ -385,6 +386,8 @@ class Studio(QDialog):
         self.timeline.setTabKeyNavigation(False)  # 区間の移動は矢印キー。Tab は、次のボタンへ進むのに使う
         self.timeline.currentCellChanged.connect(self.select)
         self.timeline.cellClicked.connect(self.open_lane)
+        for part in (self.fields["caption"], self.fields["caption"].viewport()):
+            part.installEventFilter(self)
         main.addWidget(self.timeline)
         footer = QHBoxLayout()
         root.addLayout(footer)
@@ -700,17 +703,42 @@ class Studio(QDialog):
         self.update_cuts()
 
     def open_lane(self, lane, column):
-        """字幕と BGM の行を押した人に、その欄を開く。タブの名前を探させない。
+        """「＋ 字幕」「＋ BGM」を押した人に、その欄を開く。タブの名前を探させない。
 
-        何も無い字幕の行を押したときだけ、続けて打てるようにする。字幕のある行で入力の位置を移すと、
-        区間を選んで Delete を押した人の字幕が 1 文字消える。"""
+        もう付いている行と、チャットを開いている間は、区間を選ぶだけにする。直す区間を選ぶたびに、開いている欄が隠れるため。"""
         if lane not in (3, 4) or column >= len(self.movie.clips):
             return
+        empty = not (self.movie.clips[column].caption if lane == 3 else self.movie.music)
+        if not empty or self.tabs.currentWidget() is getattr(self, "chat_window", None):
+            return
         self.tabs.setCurrentIndex(1 if lane == 3 else 2)
-        if lane == 3 and not self.movie.clips[column].caption:
+        if lane == 3:
             self.fields["caption"].setFocus()
+            self._from_lane = True
         else:
             self.timeline.setFocus()
+
+    def eventFilter(self, watched, event):
+        """「＋ 字幕」を押したあと、文字を打つ前の Delete・矢印・Ctrl+V などは、区間の操作として受ける。
+
+        字幕の欄が取ると、区間を選んだだけの人の Delete が効かず、別のアプリで写した文が字幕に入る。"""
+        kind = event.type()
+        if kind in (QEvent.Type.FocusOut, QEvent.Type.MouseButtonPress):
+            self._from_lane = False
+        elif self._from_lane and kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) \
+                and not self.fields["caption"].toPlainText():
+            if kind == QEvent.Type.KeyPress:
+                if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                    self.timeline.setFocus()
+                    QApplication.sendEvent(self.timeline, event)
+                    return True
+            elif event.key() == Qt.Key.Key_Delete or any(event.matches(x) for x in (
+                    QKeySequence.StandardKey.Copy, QKeySequence.StandardKey.Cut, QKeySequence.StandardKey.Undo,
+                    QKeySequence.StandardKey.Redo)) or (self.clipboard and event.matches(QKeySequence.StandardKey.Paste)):
+                self.timeline.setFocus()
+                event.ignore()  # 欄に取らせず、画面のショートカットへ渡す
+                return True
+        return super().eventFilter(watched, event)
 
     def update_cuts(self):
         """押しても何も変わらない位置では、区間を切るボタンを無効にし、先にすることを説明に出す。"""

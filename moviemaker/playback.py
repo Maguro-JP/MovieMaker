@@ -163,6 +163,8 @@ class Playback(QDialog):
     def _error(self, _code, reason):
         if hasattr(self,"use_take"):
             self.use_take.setEnabled(False)
+        if self.following is not None:
+            self.following.setEnabled(False)  # 読めない動画では、次の画面でも進めない
         self.notice.setText("プレビューを再生できません: " + reason)
         self.play_button.setEnabled(False)
         self.seek.setEnabled(False)

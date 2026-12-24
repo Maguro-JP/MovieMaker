@@ -1079,6 +1079,11 @@ class AfterFirstMovieTest(Case):
             self.assertEqual(studio.call_count, opened)
             if opened:
                 studio.assert_called_once_with(paths=[movie])
+        editor._studios = 1  # 編集中にできた動画の窓からは、もう 1 つの動画編集を重ねない
+        editor._show_playback(movie, temporary=False)
+        self.assertIsNone(editor._preview_dialog.following)
+        editor._preview_dialog.reject()
+        editor._studios = 0
         editor._show_playback(movie)  # 一時的なプレビューは、閉じると消えるので、編集に渡さない
         self.assertIsNone(editor._preview_dialog.following)
         editor._preview_dialog.reject()
@@ -1088,19 +1093,24 @@ class AfterFirstMovieTest(Case):
         editor, first = self.made()
         last = editor.last_video
         done = self.film("完成.mp4")
+        editor._show_history(False)
         studio = Studio(editor._settings, editor)
         self.addCleanup(studio.deleteLater)
         for _ in range(2):  # 同じ動画を 2 つ並べない
             studio.job = MagicMock(error="", preview=False, path=done, movie=studio.movie)
             studio.finished_export()
         self.assertEqual([entry["path"] for entry in editor._history_records], [done, first])
-        self.assertEqual(editor.history_list.currentRow(), 0)
         self.assertIn("動画編集で書き出し", editor.history_list.item(0).text())
-        self.assertTrue(editor.history_reuse.isHidden())
+        self.assertEqual(editor.history_list.currentRow(), 1)  # 選んでいた動画のまま。「指示を再利用」を消さない
+        self.assertTrue(editor.history_dock.isHidden())  # 閉じてある作成履歴を、書き出すたびに開かない
         self.assertEqual(editor.last_video, last)  # チャットの「少し明るく」は、今までどおり作った動画に効く
         again = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
         self.addCleanup(self.shut, again)
         self.assertEqual(again._history_records[0]["path"], done)
+        for i in range(40):  # 書き出しを重ねても、指示を再利用できる記録を押し出さない
+            editor.keep_exported(f"{i}.mp4")
+        paths = [entry["path"] for entry in editor._history_records]
+        self.assertEqual((len(paths), paths[0], paths[-1]), (30, "39.mp4", first))
 
     def test_letting_go_outside_the_picture_cancels(self):
         editor, _ = self.made()

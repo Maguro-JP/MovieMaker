@@ -319,6 +319,7 @@ class Editor(QMainWindow):
         self._instruction_result = ("", "", False)
         self._settings = settings if settings is not None else QSettings("Maguro-JP", "MovieMaker")
         self._history_records = self._read_history()
+        self._studios = 0  # 開いている動画編集の数。編集中に、もう 1 つを重ねて開かせない
         self._syncing = False
         self._picture = QPixmap()
         self._created_preview = QPixmap()
@@ -1783,6 +1784,7 @@ class Editor(QMainWindow):
             raise ValueError(f"動画が見つからないため、動画編集を開いていません: {lost}\n"
                              "「動画を追加」と送信すると、動画を選び直せます。")
         dialog = Studio(self._settings, self)
+        self._studios += 1
         try:
             if paths:
                 dialog.add_paths(paths, initial=True)
@@ -1806,6 +1808,7 @@ class Editor(QMainWindow):
             dialog.player.setSource(QUrl())  # 開かなかった画面が、動画のファイルを開いたままにしないように
             raise
         finally:
+            self._studios -= 1
             dialog.deleteLater()
 
     def _instead(self):
@@ -2703,7 +2706,7 @@ class Editor(QMainWindow):
             except ValueError:
                 pass  # 見比べる絵が無くても、動画は再生できる
         dialog = self._preview_dialog = Playback(path, self, temporary=temporary, reference=picture,
-                                                  in_history=bool(entry), following="" if temporary else "動画編集で開く")
+                                                  in_history=bool(entry), following="" if temporary or self._studios else "動画編集で開く")
         if isinstance(entry.get("warning"), str) and entry["warning"]:
             dialog.show_review_points(entry["warning"])
         dialog.finished.connect(lambda code: self._playback_closed(code, path))
@@ -2995,6 +2998,7 @@ class Editor(QMainWindow):
             if self._idle_warning:
                 entry["warning"] = self._idle_warning
             self._add_history(entry)
+            self._show_history(True)
             self.statusBar().showMessage(self._idle_warning or f"作成しました: {path}")
             if not self._plays_when_made(job.request):
                 self._reply_from_top()  # 再生の窓が出ないので、見る方法の行を、欄の外に出さない
@@ -3005,14 +3009,23 @@ class Editor(QMainWindow):
         self._update_repeat()
 
     def _add_history(self, entry):
-        self._history_records = [entry] + [x for x in self._history_records if x["path"] != entry["path"]][:29]
+        records = [entry] + [x for x in self._history_records if x["path"] != entry["path"]]
+        while len(records) > 30:
+            # 書き出した動画の記録から先に落とす。作った動画の記録は、指示を再利用できる
+            records.pop(max((i for i, x in enumerate(records) if i and x["prompt"] == self.EXPORTED), default=len(records)-1))
+        self._history_records = records
         self._settings.setValue("create/history", json.dumps(self._history_records, ensure_ascii=False))
         self._refresh_history()
-        self._show_history(True)
+
+    EXPORTED = "動画編集で書き出し"
 
     def keep_exported(self, path):
         """動画編集で書き出した動画を、作成履歴に並べる。動画編集を閉じたあとに、見る方法が無くなるのを防ぐ。"""
-        self._add_history({"path": str(path), "prompt": "動画編集で書き出し"})
+        row = self.history_list.currentRow()
+        chosen = self._history_records[row]["path"] if 0 <= row < len(self._history_records) else ""
+        self._add_history({"path": str(path), "prompt": self.EXPORTED})
+        # 選んでいた動画を選んだままにする。替えると「指示を再利用」が消える
+        self.history_list.setCurrentRow(next((i for i, x in enumerate(self._history_records) if x["path"] == chosen), 0))
 
     def _output_controls(self):
         enabled = len(self.paths) >= 2 and self.job is None and self._instruction_job is None

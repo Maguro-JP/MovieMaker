@@ -16,7 +16,7 @@ try:
     from PySide6.QtGui import QFontMetrics, QPixmap, QShortcut
     from PySide6.QtMultimedia import QMediaPlayer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox, QPushButton, QSplitter, QWidget
+    from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget
     from moviemaker.cutting import Clip, Movie, both_sides, probe, render
     from moviemaker.desktop import Editor, create_application
     from moviemaker.playback import Playback
@@ -794,12 +794,49 @@ class FirstTimeEditingTest(unittest.TestCase):
         self.assertEqual([clip.caption for clip in self.d.movie.clips], ["", "wave"])
         self.assertEqual(self.d.timeline.item(3, 1).text(), "wave")
         self.assertEqual(press(4, 0), "BGM")
-        # 字幕のある行では、区間を選ぶだけの人のキー（矢印、Delete）を、字幕の欄に取らせない
-        self.assertEqual(press(3, 1), "字幕")
-        self.assertIs(self.d.focusWidget(), self.d.timeline)
-        self.assertEqual(press(0, 0), "字幕")  # 映像の行では、開いている欄を替えない
+        # 字幕のある行と映像の行では、区間を選ぶだけにし、開いている欄を替えない
+        self.assertEqual(press(3, 1), "BGM")
+        self.assertEqual(self.d.timeline.currentColumn(), 1)
+        self.assertEqual(press(0, 0), "BGM")
+        panel = QWidget()
+        QVBoxLayout(panel)
+        self.d.place_chat(panel)
+        for place in ((3, 0), (4, 0)):  # チャットを開いて区間を選ぶ人から、書きかけの文を隠さない
+            self.assertEqual(press(*place), "チャット")
         self.clips("元動画", music="曲.wav")
         self.assertNotIn("＋", self.d.timeline.item(4, 0).text())
+
+    def test_the_empty_caption_leaves_the_keys_to_the_timeline(self):
+        """「＋ 字幕」を押しただけの人の Delete・矢印・Ctrl+V を、字幕の欄に取らせない。"""
+        self.clips("元動画", "元動画", "元動画")
+        table, box = self.d.timeline, self.d.fields["caption"]
+
+        def press(column):
+            QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton,
+                             pos=table.visualItemRect(table.item(3, column)).center())
+            self.assertIs(self.d.focusWidget(), box)
+        press(0)
+        QTest.keyClick(box, Qt.Key.Key_Right)
+        self.assertEqual(table.currentColumn(), 1)
+        press(0)
+        QTest.keyClick(box, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.app.clipboard().setText("メモ")
+        press(1)
+        QTest.keyClick(box, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual([clip.caption for clip in self.d.movie.clips], [""] * 4)
+        press(2)
+        QTest.keyClick(box, Qt.Key.Key_Delete)
+        self.assertEqual(len(self.d.movie.clips), 3)
+        # 欄を自分で押した人の Ctrl+V は、字幕に貼る
+        QTest.mouseClick(box.viewport(), Qt.MouseButton.LeftButton)
+        QTest.keyClick(box, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.d.current().caption, "メモ")
+        self.assertEqual(len(self.d.movie.clips), 3)
+
+    def test_a_broken_movie_does_not_lead_on(self):
+        view = Playback("none.mp4", self.d, following="動画編集で開く")
+        view._error(None, "壊れています")
+        self.assertFalse(view.following.isEnabled())
 
     def test_the_finished_movie_plays_without_a_second_press(self):
         self.clips("元動画")
