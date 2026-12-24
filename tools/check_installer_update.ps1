@@ -28,6 +28,10 @@ function Wait-Ended($process, $what, $seconds = 300, $code = 0) {
 function Install($path, $code = 0) { Wait-Ended (Start-Process $path -ArgumentList ($quiet + "/LOG=`"$log`"") -PassThru) (Split-Path $path -Leaf) -code $code }
 function Uninstall {
   Wait-Ended (Start-Process (Join-Path $place "unins000.exe") -ArgumentList $quiet -PassThru) "The uninstaller"
+  # unins000.exe は、写し（_unins.tmp）が仕上げを終える前に終わる。続けて入れると、消し残りに印を付ける前になる
+  foreach ($rest in Get-Process | Where-Object ProcessName -like "_unins*") {
+    if (-not $rest.WaitForExit(60000)) { throw "The rest of the uninstaller timed out." }
+  }
   Assert (-not (Test-Path $app)) "The app is uninstalled."
 }
 function Open-App($path) {
