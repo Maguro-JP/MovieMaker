@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker.story import ENGINES, Shot, Story, anchors, duration, finished_movie, shared_design, visual_path, voice_path
+from moviemaker.ai_movie import RIFE_FALLBACK
+from moviemaker.story import (BLEND_REMAKE, BLEND_REUSED, ENGINES, Shot, Story, anchors, blended_path, duration, finished_movie,
+                              shared_design, visual_path, voice_path)
 from moviemaker import getting_started
 
 try:
@@ -938,6 +940,159 @@ class ViewTest(unittest.TestCase):
         self.assertNotIn(view.location(1), (before, after))
         view.table.item(1, 1).setText("ゆっくり走る")
         self.assertIn("この場面を生成", self.buttons(view))
+
+    def test_every_earlier_picture_can_be_reached(self):
+        """何度も作り直したあとでも、最初の映像まで順に戻れる。戻してから作り直しても、どれも失わない。"""
+        view = self.made_story((Shot("歩く"), Shot("走る")))
+        seen = [view.location(0)]
+        def step(text):
+            self.assertEqual(view.undo_button.text(), text)
+            view.undo_button.click()
+            return view.location(0)
+        def remake():
+            view.table.setCurrentCell(0, 1)
+            view.start_render(True)
+            self.wait(view)
+            seen.append(view.location(0))
+        with self.produce([]), patch.object(view, "refresh_boards"):
+            remake()
+            remake()
+            first, second, third = seen
+            self.assertEqual(len(set(seen)), 3)
+            self.assertEqual(step("元に戻す"), second)
+            self.assertIn("もう一度", view.status.text())
+            self.assertEqual(step("元に戻す"), first)
+            self.assertIn("「やり直す」", view.status.text())
+            self.assertEqual([step("やり直す"), step("やり直す")], [second, third])
+            self.assertEqual([step("元に戻す"), step("元に戻す")], [second, first])
+            remake()  # 最初の映像に戻してから、作り直す
+            self.assertEqual([step("元に戻す"), step("元に戻す"), step("元に戻す")], [first, third, second])
+            self.assertEqual(view.undo_button.text(), "やり直す")
+
+    def test_going_back_to_a_picture_leaves_the_other_edits(self):
+        view = self.made_story((Shot("歩く"), Shot("走る"), Shot("止まる")))
+        first = view.location(0)
+        with self.produce([]), patch.object(view, "refresh_boards"):
+            view.start_render(True)
+            self.wait(view)
+            second = view.location(0)
+            view.table.item(0, 2).setText("おはよう")
+            view.table.item(1, 2).setText("待って")
+            view.table.item(2, 1).setText("座る")
+            view.table.setCurrentCell(0, 1)
+            view.move_row(1)  # 順番を変えても、作り直した場面を戻す
+            view.undo_button.click()
+            self.assertEqual(view.snapshot().shots, (Shot("走る", "待って"), Shot("歩く", "おはよう"), Shot("座る")))
+            self.assertEqual((view.location(1), view.table.currentRow()), (first, 1))
+            self.assertIn("場面 2 を前の映像に戻しました", view.status.text())
+            view.undo_button.click()
+            self.assertEqual(view.location(1), second)
+            self.assertEqual(view.snapshot().shots, (Shot("走る", "待って"), Shot("歩く", "おはよう", take=1), Shot("座る")))
+            # 別の場面も作り直したら、作り直した順にさかのぼる
+            view.table.setCurrentCell(0, 1)
+            view.start_render(True)
+            self.wait(view)
+            view.table.item(1, 1).setText("ゆっくり歩く")  # 戻す場面ではないので、そのまま残す
+            view.undo_button.click()
+            self.assertEqual([shot.take for shot in view.snapshot().shots], [0, 1, 0])
+            self.assertEqual(view.snapshot().shots[1].action, "ゆっくり歩く")
+            view.undo_button.click()
+            self.assertEqual(view.location(1), first)
+            self.assertIn("映像の指示", view.status.text())  # 映像と一緒に、その映像の指示も戻したことを伝える
+            view.undo_button.click()
+            self.assertEqual(view.snapshot().shots[1], Shot("ゆっくり歩く", "おはよう", take=1))
+
+    def test_going_back_says_when_the_picture_is_gone(self):
+        view = self.made_story((Shot("歩く"),))
+        with self.produce([]), patch.object(view, "refresh_boards"):
+            view.start_render(True)
+            self.wait(view)
+            view.style.setText("水彩画")
+            view.undo_button.click()
+        self.assertNotIn("前の映像に戻しました", view.status.text())
+        self.assertIn("「この場面を生成」", view.status.text())
+
+    def blended_story(self, shots, blended, made=(), **options):
+        """blended の番号の場面に、重ね合わせで作った映像がある短編を開く。"""
+        story = Story("旅", shots, **options)
+        for i in (*blended, *made):
+            path = visual_path(story, shots[i], self.folder)
+            path.parent.mkdir(exist_ok=True)
+            (blended_path(path) if i in blended else path).write_bytes(b"blend")
+        story.save(self.folder/"旅.story.json")
+        return self.open_story(self.folder/"旅.story.json")
+
+    def drawing(self, ready, drawn):
+        """作画と、補間モデルの確認の代役。ready は補間を使えるか。作画したシードを drawn に残す。"""
+        def generate(req, destination, check, stage, *args, **options):
+            drawn.append(req.seed)
+            if not ready:
+                stage("補間", RIFE_FALLBACK)
+            Path(destination).write_bytes(b"new")
+        for name, stand_in in (("generate", generate), ("rife_ready", lambda *_a, **_k: ready),
+                               ("require_decodable_video", lambda *_: None)):
+            self.enterContext(patch(f"moviemaker.story.{name}", stand_in))
+        self.enterContext(patch.object(ProductionJob, "board"))
+
+    def test_a_blended_scene_is_made_smooth_with_the_same_picture(self):
+        shot = Shot("歩く")
+        for ready in (True, False):
+            with self.subTest(ready=ready):
+                view = self.blended_story((shot,), (0,), seed=5 + 10*ready)
+                drawn = []
+                seed, before = view.seed.value(), view.location(0)
+                self.assertIn("なめらか", self.buttons(view)["この場面を作り直す"].toolTip())
+                self.drawing(ready, drawn)
+                view.start_render(True)
+                self.wait(view)
+                self.assertNotEqual(view.location(0), before)
+                self.assertTrue(view.location(0).is_file())
+                if ready:  # 絵は変えず、補間だけをやり直す
+                    self.assertEqual((drawn, view.snapshot().shots), ([seed], (shot,)))
+                    self.assertIn("同じ絵のまま", view.status.text())
+                    self.assertNotIn("元に戻す", view.status.text())
+                    self.assertFalse(view.undo_button.isEnabled())
+                    view.start_render(True)  # 補間で作った場面は、別の映像にする
+                    self.wait(view)
+                    self.assertEqual(drawn, [seed, seed + 1])
+                else:
+                    self.assertEqual(drawn, [seed + 1])
+                    self.assertIn("「元に戻す」", view.status.text())
+
+    def test_blended_scenes_are_counted_for_the_rest_only_when_they_are_made_again(self):
+        view = self.blended_story((Shot("歩く", seconds=2), Shot("走る", seconds=3), Shot("止まる", seconds=4), Shot("座る")),
+                                  (1, 2), (3,))
+        with patch.object(view, "run") as run:
+            view.start_render()
+        options = run.call_args.kwargs
+        self.assertEqual(options["pending"], {1: 2, 2: 3, 3: 4})
+        for text, left in ((BLEND_REMAKE, {1: 2, 2: 3, 3: 4}), (BLEND_REUSED, {1: 2}), ("補間  " + RIFE_FALLBACK, {1: 2})):
+            with self.subTest(text):
+                view.run(lambda job: None, lambda _: None, **options)
+                view.progress_message(text)
+                self.assertEqual(view.pending, left)
+                self.wait(view)
+
+    def test_a_scene_that_cannot_be_made_is_selected_before_the_start(self):
+        view = self.story_window()
+        view.set_rows((Shot("歩く"), Shot("走る"), Shot("止まる", seconds=8)), refresh=False)
+        view.engine.setCurrentText(ENGINES["wan"])
+        view.table.setCurrentCell(0, 1)
+        with patch.object(view, "run") as run, patch.object(view, "choose_path") as where:
+            view.start_render()
+        run.assert_not_called()
+        where.assert_not_called()
+        self.assertEqual(view.table.currentRow(), 2)
+        self.assertTrue(view.status.text().startswith("場面 3 が長すぎます。"))
+
+    def test_a_missing_material_names_and_selects_its_scene(self):
+        path = self.folder/"旅.story.json"
+        Story("旅", (Shot("歩く"), Shot("走る", source="無い.mp4"))).save(path)
+        view = self.open_story(path)
+        view.start_render()
+        self.wait(view)
+        self.assertIn("場面 2 の差し替え素材が見つかりません。無い.mp4", view.status.text())
+        self.assertEqual(view.table.currentRow(), 1)
 
     def test_the_picture_stays_when_making_again_fails(self):
         view = self.made_story((Shot("歩く"),))

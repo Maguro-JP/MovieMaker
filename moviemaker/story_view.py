@@ -25,9 +25,10 @@ from .pipeline import find_ffmpeg
 from .playback import Playback
 from .reference_picture import load as load_reference
 from .video_model_store import format_size
-from .story import (CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
+from .ai_movie import BLEND_NOTICES
+from .story import (BLEND_REUSED, CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
                     duration,
-                    finished_movie, joined_revision, key, picture_file, produce, scene_limit, shared_design, silent_scenes, visual_path,
+                    finished_movie, is_blended, joined_revision, key, picture_file, produce, scene_limit, shared_design, silent_scenes, visual_path,
                     voice_path, write_plan)
 
 # 1 カットだけを作る道具。短編の手順とは別の入口なので、1 つのメニューにまとめる
@@ -140,6 +141,7 @@ class StoryView(QDialog):
         self.done_text = ""  # 状況の欄に出した、書き出しが終わったときの文
         self.scene_text = ""  # 作成中の場面の番号（「場面 2 / 5」）
         self.pending = {}  # 書き出しで、これから映像を作る場面の番号と秒数
+        self.blended = ()  # そのうち、重ね合わせの映像があり、補間を使えるときだけ作り直す場面の番号
         self.scene_now = 0  # 作成中の場面の番号
         self.scene_began = 0.  # その場面を始めた時刻
         self.scene_pace = (0., 0)  # この書き出しで映像を作るのにかかった時間と、できた映像の秒数
@@ -249,7 +251,8 @@ class StoryView(QDialog):
         self.down.setToolTip("選んだ場面を 1 つ後ろへ動かします。")
         self.row_buttons = [btn(actions, "削除", self.delete)]
         self.undo_button = btn(actions, "元に戻す", self.undo)
-        self.undo_button.setToolTip("場面の削除と作り直し、脚本の作り直し、AI の修正を、1 回分だけ戻します。")
+        self.undo_button.setToolTip("場面の削除、脚本の作り直し、AI の修正を、1 回分だけ戻します。\n"
+                                    "作り直した場面は、押すたびに 1 つ前の映像に戻ります。ほかの場面は変わりません。")
         self.row_buttons += [btn(actions, "映像を差し替え", self.pick),
                              btn(actions, "AI に修正依頼", self.revise)]
         self.make_scene = btn(actions, MAKE_SCENE, lambda: self.start_render(True))
@@ -438,11 +441,14 @@ class StoryView(QDialog):
         self.up.setEnabled(chosen and i > 0)
         self.down.setEnabled(chosen and i < rows-1)
         source = chosen and bool(self.sources[i][0])
-        made = chosen and self.location(i).is_file()
+        picture = self.location(i) if chosen else None
+        made = chosen and picture.is_file()
         self.play_scene.setEnabled(made)
         self.make_scene.setEnabled(chosen and not source)
         self.make_scene.setText(REMAKE_SCENE if made and not source else MAKE_SCENE)
         self.make_scene.setToolTip("差し替えた映像を使う場面です。「映像の指示」を書き直すと、AI で作れます。" if source else
+                                   "補間モデルを使えるときは、同じ絵のまま、なめらかな映像にします。使えないときは、別の映像を作ります。"
+                                   if made and is_blended(picture) else
                                    "同じ指示のまま、別の映像を作ります。前の映像には「元に戻す」で戻せます。" if made else
                                    "選んだ場面の映像だけを作ります。")
         self.undo_button.setEnabled(self.undone is not None)
@@ -1412,6 +1418,60 @@ class StoryView(QDialog):
                            made=self.made, shared=self.shared, request=self.request(), whole=whole)
         self.undo_button.setText("元に戻す")
 
+    def remember_take(self, row, take):
+        """作り直した場面のテイクを替え、前の映像へ順に戻れるように覚える。
+
+        気に入る映像が出るまで何度も作り直しても、前の映像を選べるようにするため、続けて作り直した分を全部覚える。
+        覚えるのは映像を決める内容だけで、ほかの場面や台詞は、戻すときに今の内容を残す。
+        takes は、作り直した場面の番号と内容を、作り直すたびに並べた物。at は、今がその何番目か。
+        """
+        now = self.take_of(self.snapshot().shots[row])
+        past = self.undone if self.undone and "takes" in self.undone else dict(takes=[{}], at=0)
+        takes = [{row: now, **state} for state in past["takes"]]
+        takes.append(takes.pop(past["at"]))  # 前に戻してから作り直したときも、置き換わる映像が 1 つ前になるようにする
+        if takes[-1][row] != now:
+            takes.append({**takes[-1], row: now})  # 作り直したあとに指示を変えて作った映像も、覚える
+        takes.append({**takes[-1], row: replace(now, take=take)})
+        self.undone = dict(takes=takes, at=len(takes)-1)
+        self.undo_button.setText("元に戻す")
+        self.sources[row] = ("", take)
+
+    @staticmethod
+    def take_of(shot):
+        """場面の内容のうち、映像を決める物だけ。"""
+        return replace(shot, words="", fx="なし")
+
+    def undo_take(self):
+        """作り直した場面を 1 つ前の映像に戻す。いちばん前まで戻ったら、押すたびに 1 つ新しい映像に進む。"""
+        takes, at, again = self.undone["takes"], self.undone["at"], self.undo_button.text() == "元に戻す"
+        to = at-1 if again else at+1
+        shots = list(self.snapshot().shots)
+        rows = [i for i in sorted(takes[at]) if takes[at][i] != takes[to][i] and i < len(shots)]
+        edited = False
+        for i in rows:
+            old, now, then = takes[at][i], self.take_of(shots[i]), takes[to][i]
+            for state in takes:  # 作り直したあとに直した指示も、「やり直す」で戻せるようにする
+                if state[i] == old:
+                    state[i] = now
+            edited = edited or (now.action, now.seconds) != (then.action, then.seconds)
+            shots[i] = replace(then, words=shots[i].words, fx=shots[i].fx)
+        self.undone["at"] = to
+        if to in (0, len(takes)-1):
+            self.undo_button.setText("元に戻す" if to else "やり直す")
+        self.set_rows(shots, min(rows, default=self.table.currentRow()), refresh=False)
+        name = f"場面 {'、'.join(str(i+1) for i in rows)} を"
+        if not all(self.location(i).is_file() for i in rows):
+            # 共通の設定か保存先を変えたあとは、その設定で作った映像が無い
+            note = f"{name}戻しましたが、今の設定で作った映像がありません。「{MAKE_SCENE}」で作れます。"
+        else:
+            note = name + ("前の映像に戻しました。" if again else "新しい映像に進めました。")
+            if edited:
+                note += "映像の指示と長さも、その映像の物です。"
+            note += ("「やり直す」で、新しい映像に進めます。" if not to else
+                     "もう一度押すと、さらに前の映像に戻せます。" if again else "")
+        self.status.setText(note)
+        self.refresh_boards(note)
+
     def remember_replaced(self):
         """脚本を丸ごと入れ替える前の状態を覚える。
 
@@ -1439,6 +1499,9 @@ class StoryView(QDialog):
         """覚えた状態に戻し、戻す前の状態を代わりに覚える。戻したあとで、もう一度やり直せるようにする。"""
         back, again = self.undone, self.undo_button.text() == "元に戻す"
         if not back:
+            return
+        if "takes" in back:
+            self.undo_take()
             return
         self.remember(back["whole"])
         self.undo_button.setText("やり直す" if again else "元に戻す")
@@ -1472,6 +1535,9 @@ class StoryView(QDialog):
         i = self.table.currentRow()
         if i >= 0 and 0 <= i+delta < len(shots):
             shots.insert(i+delta, shots.pop(i))
+            if self.undone and "takes" in self.undone:  # 「元に戻す」が、入れ替わった別の場面に効かないようにする
+                moved = {i: i+delta, i+delta: i}
+                self.undone["takes"] = [{moved.get(k, k): shot for k, shot in state.items()} for state in self.undone["takes"]]
             self.set_rows(shots, i+delta)
 
     def pick(self):
@@ -1821,6 +1887,7 @@ class StoryView(QDialog):
             if any(not shot.source for shot in (story.shots if row is None else story.shots[row:row+1])):
                 self.check_picture(story.engine, folder)
         except ValueError as exc:
+            self.select_named_scene(str(exc))
             self.status.setText(str(exc))
             return
         visuals = bool(remade) or self.render_needs_visuals(row)
@@ -1832,13 +1899,28 @@ class StoryView(QDialog):
         if not self.save():
             return
         story, folder = self.snapshot(), self.path.parent
+        blended = ({i for i, shot in enumerate(story.shots, 1) if is_blended(visual_path(story, shot, folder))}
+                   if row is None else set())
+        same = None  # 重ね合わせの映像を補間で作り直すための、今と同じテイクの脚本
         if remade:
+            same = story if is_blended(self.location(row)) else None
             story = self.another_take(story, row) or story
+        def work(job):
+            if same:
+                # 補間を使えるようになっていれば、絵は変えずになめらかにする。使えなければ、今の映像がそのまま返る
+                path = produce(same, folder, job.check, job.message.emit, row, job.board)
+                if not is_blended(path):
+                    return path
+            return produce(story, folder, job.check, job.message.emit, row, job.board)
         def finish(path):
+            if same and path.name == self.location(row).name:
+                self.status.setText(f"場面 {row+1} を、同じ絵のまま、なめらかな映像にしました。「この場面を再生」で見られます。"
+                                    f"別の映像にしたいときは、もう一度「{REMAKE_SCENE}」を押してください。"
+                                    + ("動画に入れるには「全場面を書き出す」を押してください。" if self.output else ""))
+                return
             if remade:
                 # 表のテイクは、できてから替える。止めたときと失敗したときに、前の映像を見失わせない
-                self.remember()
-                self.sources[row] = ("", story.shots[row].take)
+                self.remember_take(row, story.shots[row].take)
                 if self.save():
                     self.status.setText(f"場面 {row+1} を作り直しました。「この場面を再生」で見られます。前の映像には「元に戻す」で戻せます。"
                                         + ("動画に入れるには「全場面を書き出す」を押してください。" if self.output else ""))
@@ -1857,9 +1939,8 @@ class StoryView(QDialog):
                       else f"「{MAKE_SCENE}」で、もう一度作れます。" if single
                       else "「全場面を書き出す」で、続きから作れます。できた場面は作り直しません。")
         pending = {} if single else {i: shot.seconds for i, shot in enumerate(story.shots, 1)
-                                     if not shot.source and not visual_path(story, shot, folder).exists()}
-        self.run(lambda job: produce(story, folder, job.check, job.message.emit, row, job.board), finish,
-                 scenes=0 if single else len(story.shots), pending=pending)
+                                     if not shot.source and (i in blended or not visual_path(story, shot, folder).exists())}
+        self.run(work, finish, scenes=0 if single else len(story.shots), pending=pending, blended=blended)
 
     def refresh_boards(self, note="絵コンテを読み込みました。"):
         """作成済みの場面の絵を並べる。note は、読み込みが終わったあとに状況の欄に残す文。"""
@@ -1908,6 +1989,9 @@ class StoryView(QDialog):
         """作成中の知らせを出す。細かい進み具合の間も、何場面目かが分かるようにする。"""
         if self.job and self.job.isInterruptionRequested():
             return
+        if text == BLEND_REUSED or text.endswith(BLEND_NOTICES):
+            # 補間を使えないので、重ね合わせの映像は作り直さない。時間の目安から外す
+            self.pending = {i: seconds for i, seconds in self.pending.items() if i not in self.blended}
         if found := re.fullmatch(r"場面 (\d+) / \d+", text):
             self.scene_text = text
             self.start_scene(int(found[1]))
@@ -1922,9 +2006,10 @@ class StoryView(QDialog):
             text = f"{self.scene_text}  {text}{self.time_left()}"
         self.status.setText(f"{text}\n{CLOSE_NOTE}" if self.close_asked else text)
 
-    def run(self, fn, done, scenes=0, pending=None):
+    def run(self, fn, done, scenes=0, pending=None, blended=()):
         """fn を別のスレッドで動かし、終わったら done(結果) を呼ぶ。scenes は、進み具合の棒に使う場面の数。
         pending は、これから映像を作る場面の番号と秒数（時間の目安に使う）。
+        blended は、そのうち、補間を使えないと分かったら作り直さない場面の番号。
 
         やり直し方を添えたい処理は、呼ぶ前に again を決める。うまく終わったことを、ほかの作業をしている人に
         知らせなくてよい処理は、呼ぶ前に quiet を立てる（失敗は、いつも知らせる）。"""
@@ -1932,6 +2017,7 @@ class StoryView(QDialog):
             return
         self.scene_text, self.close_asked = "", False
         self.pending, self.scene_now, self.scene_pace = dict(pending or {}), 0, (0., 0)
+        self.blended = blended
         # 場面のあとに 1 本にまとめる処理が残るので、その分を足す。場面の数が無い処理は、動いている印だけを出す
         self.bar.setRange(0, scenes+1 if scenes else 0)
         self.bar.setValue(0)
@@ -1962,15 +2048,21 @@ class StoryView(QDialog):
         if job.error:
             where = f"{self.scene_text} で止まりました。" if self.scene_text and not job.stopped else ""
             self.status.setText("\n".join(filter(None, (where+job.error, again))))
-            stopped = None if job.stopped else re.match(r"場面 (\d+)", where+job.error)
-            if stopped and int(stopped[1]) <= len(self.sources):
-                # 止まった場面をすぐ直せるように選ぶ。選んだ場面に効くボタンが、別の場面に効かないようにする
-                self.table.setCurrentCell(int(stopped[1])-1, 1)
+            if not job.stopped:
+                self.select_named_scene(where+job.error)
             if self.only_idle:
                 self.tell_chat(where+job.error)  # やり直し方は、この窓で送るときだけの物なので、共通の会話には書かない
         else:
             self.on_ready(job.result)
         self.refresh_steps()
+
+    def select_named_scene(self, text):
+        """「場面 N」で始まる失敗の文なら、その場面をすぐ直せるように選ぶ。
+
+        選んだ場面に効くボタンが、別の場面に効かないようにするため。"""
+        found = re.match(r"場面 (\d+)", text)
+        if found and 1 <= int(found[1]) <= len(self.sources):
+            self.table.setCurrentCell(int(found[1])-1, 1)
 
     def reject(self):
         if self.job:

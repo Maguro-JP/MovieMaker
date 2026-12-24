@@ -574,6 +574,11 @@ def blended_path(path):
     return path.with_name(path.stem + BLENDED + path.suffix)
 
 
+def is_blended(path):
+    """絵の重ね合わせで作った場面の映像か。"""
+    return path.stem.endswith(BLENDED)
+
+
 def interpolation_ready(check, progress):
     """重ね合わせで作った場面を、補間で作り直せるかどうか。確かめられないときは、作り直さない。"""
     def note(name, detail):
@@ -607,7 +612,7 @@ def visual(story, shot, folder, check, progress):
     reference = str(picture.resolve()) if picture else ""
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
-    remaking = path.stem.endswith(BLENDED) and interpolation_ready(check, progress)
+    remaking = is_blended(path) and interpolation_ready(check, progress)
     if remaking:
         # 重ね合わせで作った場面は、補間モデルを使えるようになったら作り直す。使えない間は、そのまま使う。
         path = path.with_name(path.stem[:-len(BLENDED)] + path.suffix)
@@ -637,7 +642,7 @@ def visual(story, shot, folder, check, progress):
         atomic_output(path, build, ".mp4", publish=publish)
         if blended:
             path = blended_path(path)
-    elif path.stem.endswith(BLENDED):
+    elif is_blended(path):
         progress(BLEND_REUSED)
     else:
         progress("作成済みの映像を再利用します")
@@ -665,8 +670,13 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     assets = folder/"素材"
     assets.mkdir(exist_ok=True, parents=True)
     # 差し替え素材は、時間のかかる生成を始める前に確かめる
-    codecs = {i: source_codec(visual(story, shot, folder, check, progress))
-              for i, shot in enumerate(story.shots) if shot.source and selected in (None, i)}
+    codecs = {}
+    for i, shot in enumerate(story.shots):
+        if shot.source and selected in (None, i):
+            try:
+                codecs[i] = source_codec(visual(story, shot, folder, check, progress))
+            except ValueError as exc:
+                raise ValueError(f"場面 {i+1} の{exc}") from exc  # どの場面を直せばよいかを、画面が選べるようにする
     if selected is not None:
         check()
         progress(f"場面 {selected+1} / {len(story.shots)}")
