@@ -631,8 +631,10 @@ class HeldInPlaceTest(Case):
                     (root / list(self.data)[-1]).unlink()
                 self.opened.clear()
                 begun = self.clock
-                with self.holding(name, 10**9), self.assertRaisesRegex(store.ModelStoreError, "ウイルス対策など"):
+                with self.holding(name, 10**9), self.assertRaisesRegex(store.ModelStoreError, "ウイルス対策など") as told:
                     self.download()
+                self.assertIn(str(root), str(told.exception))  # 待っても直らないときに、動かすファイルの場所
+                self.assertIn("LLM_HOME", str(told.exception))
                 self.assertEqual(self.clock - begun, 120)
                 self.assertEqual((self.opened, self.places), ([], []))
                 self.assertFalse(self.spare.exists())

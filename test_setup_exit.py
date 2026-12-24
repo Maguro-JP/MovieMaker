@@ -741,5 +741,25 @@ class FetchWordsTest(Case):
         self.assertIn("AI の準備は要りません", guide.lead.text())
 
 
+class GpuCauseTest(unittest.TestCase):
+    """GPU 用の生成モデルが失敗したとき、AI 作画を勧める理由と、勧めない理由。"""
+
+    def test_a_black_picture_and_an_untranslated_gpu_error_offer_the_drawing(self):
+        from moviemaker import desktop, generate_ai
+        for error in (generate_ai.BLACK, "device-side assert triggered", "cuFFT error: CUFFT_INTERNAL_ERROR",
+                      "Expected all tensors to be on the same device, but found at least two devices",
+                      "Expected scalar type half but found float", "[WinError 1114] c10.dll", "GPU のメモリーが不足しました。"):
+            with self.subTest(error):
+                self.assertTrue(desktop.gpu_to_blame(error))
+
+    def test_a_cause_that_drawing_does_not_cure_does_not(self):
+        from moviemaker import desktop
+        for error in ("ディスクの空きが足りず、モデルや動画を保存できませんでした。", "[Errno 28] No space left on device",
+                      "[Errno 13] Permission denied: 'a.mp4'", "[WinError 5] Access is denied: 'a.mp4'",
+                      "[Errno 2] No such file or directory: 'a.mp4'", "資料絵を読み込めませんでした。"):
+            with self.subTest(error):
+                self.assertFalse(desktop.gpu_to_blame(error))
+
+
 if __name__ == "__main__":
     unittest.main()

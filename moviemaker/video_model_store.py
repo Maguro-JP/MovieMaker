@@ -411,6 +411,9 @@ def _wait(seconds, cancel):
     _cancelled(cancel)
 
 
+# 待っても使えなかったファイルの文の終わり。権限が付いたままのファイルは、待っても直らないので、抜ける道も書く
+_HELD_FIX = ("何度試しても同じときは、このファイルを別の場所へ移すか、別の保存先（環境変数 LLM_HOME、または AtelIer の設定の"
+             "モデルの置き場）を選んでください。")
 _IN_USE = (32, 33)  # Windows が、ほかのアプリがファイルを使っているときに返す番号
 
 
@@ -613,8 +616,8 @@ def _check_free(root, artifact, cancel, tell=lambda: None):
     """ファイルを照合する。ウイルス対策などが開いている間は待つ。"""
     path = root / artifact.path
     return _held(lambda: _check(root, artifact, cancel), cancel, tell, path.parent,
-                 f"取得したファイルを、ほかのアプリ（ウイルス対策など）が使っているため、照合できませんでした: {_shown(root, path)}。"
-                 "取得した分は残っています。少し待ってから、もう一度「ダウンロード」を押してください。")
+                 f"取得したファイルを、ほかのアプリ（ウイルス対策など）が使っているため、照合できませんでした: {path}。"
+                 "取得した分は残っています。少し待ってから、もう一度「ダウンロード」を押してください。" + _HELD_FIX)
 
 
 def _check_all(root, files, progress, cancel):
@@ -689,8 +692,8 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
         _tell(progress, artifact, HOLD_NOTE, done)
     try:
         dst = _held(lambda: _open_partial(tmp, artifact, _shown(root, tmp)), cancel, lambda: tell_held(0), tmp.parent,
-                    f"取りかけのファイルを、ほかのアプリ（ウイルス対策など）が使っているため、続きを取得できませんでした: {_shown(root, tmp)}。"
-                    "取得した分は残っています。少し待ってから、もう一度「ダウンロード」を押してください。")
+                    f"取りかけのファイルを、ほかのアプリ（ウイルス対策など）が使っているため、続きを取得できませんでした: {tmp}。"
+                    "取得した分は残っています。少し待ってから、もう一度「ダウンロード」を押してください。" + _HELD_FIX)
         if held:
             held.clear()
             _tell(progress, artifact, "", 0)

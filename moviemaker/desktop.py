@@ -303,7 +303,18 @@ def _model_label(engine, model_path, model_profile):
 
 
 # GPU か、GPU 用の部品が理由の失敗。AI 作画なら、GPU を使わずに作れる。空き容量や保存先の理由は、作り方を替えても直らない
-_GPU_CAUSE = re.compile(r"GPU|CUDA|cuDNN|NVIDIA|torch|kernel image|メモリ|AI 環境|AI の準備|AI の処理が", re.I)
+_GPU_CAUSE = re.compile(r"GPU|CUDA|cuDNN|NVIDIA|torch|kernel image|メモリ|AI 環境|AI の準備|AI の処理が|映像が黒い", re.I)
+# 訳していない英語の失敗のうち、作り方を替えても直らないもの（空き、権限、無いファイル、通信）
+_NOT_GPU = re.compile(r"space left|denied|not permitted|no such file|cannot find|read-only|connection|timed out|Errno|WinError (?!1114|126|127)", re.I)
+
+
+def gpu_to_blame(error):
+    """GPU 用の生成モデルの失敗が、GPU か、その部品のせいか。
+
+    訳していない英語の文は、GPU の計算の中で起きた物がほとんどなので、ほかの理由と分かる物だけを除く。"""
+    if _GPU_CAUSE.search(error):
+        return True
+    return not re.search("[ぁ-んァ-ヶ一-龥]", error) and not _NOT_GPU.search(error)
 
 
 class CreationError(str):
@@ -2956,7 +2967,7 @@ class Editor(QMainWindow):
             from .chat_video import output_fps
             new = replace(new, size=(1280,720), fps=output_fps(req.prompt, 24))
             self._use_drawing()
-            told = "「生成モデル」も AI 作画に替えました。NVIDIA の GPU 用の準備ができたら、選び直せます。"
+            told = "「生成モデル」も AI 作画に替えました。ほかの生成モデルは、いつでも選び直せます。"
         else:
             self.instructions.engine.setCurrentIndex(self.instructions.engine.findData("turbo"))
             told = ""
@@ -3321,7 +3332,7 @@ class Editor(QMainWindow):
     def _creation_failed(self, req, error):
         """作成が失敗した理由の窓を出す。GPU の理由なら、同じ指示を AI 作画で作る出口を付ける。窓を閉じた人にも、同じボタンを残す。"""
         from .getting_started import can_draw
-        if req.engine not in GPU_ENGINES or not _GPU_CAUSE.search(error) or not can_draw():
+        if req.engine not in GPU_ENGINES or not gpu_to_blame(error) or not can_draw():
             self.export_error(CreationError(error))
             return
         from_chat = self._from_chat

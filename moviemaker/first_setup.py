@@ -838,6 +838,8 @@ class FirstSetup(QDialog):
             text = gpu_setup.failure_text(result, mode, fallback)
         except KeyError:  # 決まった結果のどれでもないときも、止まったことを必ず伝える
             text = gpu_setup.failure_text("error")
+        if not self.plan.setup:  # モデルの取得だけの窓。「AI の準備は要りません」と書いてあるので、準備が止まったとは言わない
+            text = text.replace("AI の準備が、想定", "モデルの取得が、想定")
         text = text.replace("もう一度試してください", f"「{self._resume}」を押してください")  # この画面にあるボタンの名前にする
         spare = "\n" + gpu_setup.BUNDLED_KEPT if getattr(getattr(self, "setup", None), "spare", False) else ""
         return f"{text}{spare}\n詳しい記録: {debuglog.log_file()}"
