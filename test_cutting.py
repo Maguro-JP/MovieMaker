@@ -277,6 +277,51 @@ class CuttingTest(unittest.TestCase):
         self.assertIn("0:v:0", seen)
         self.assertFalse([item for item in seen if str(item).startswith("0:a")])
 
+    def test_a_place_without_sound_does_not_gather_pictures_in_memory(self):
+        # 音の続きを探して先まで読むと、その間の映像のコマがメモリーに溜まる（854x480 の 30 秒で約 600 MB）。
+        from moviemaker import cutting
+        used = []
+        def measured(args, cancelled):
+            done = subprocess.run([cutting.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
+            said = done.stderr.decode(errors="replace")
+            self.assertEqual(done.returncode, 0, said[-1500:])
+            used.append(int(re.search(r"maxrss=(\d+)", said)[1]) / 1024)
+        picture = ("-f", "lavfi", "-i", "color=black:s=854x480:r=30:d=40,geq=lum='16+T*5':cb=128:cr=128")
+        coder = ("-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-c:a", "aac")
+        whole = self.make("音は 5 秒まで.mp4", *picture, "-f", "lavfi", "-i", "sine=1000:d=5,volume=6", *coder)
+        copies = {"mp4": whole, "ts": self.make("音は 5 秒まで.ts", "-i", whole.path, "-c", "copy")}
+        late = self.make("音は 35 秒から.mp4", "-i", whole.path, "-itsoffset", "35", "-i", whole.path,
+                         "-map", "0:v", "-map", "1:a", "-c", "copy")
+        # 音の無い所、音の終わりをまたぐ所、先頭から音の終わりをまたぐ所、音が始まる前
+        for name, clip, start, end, sound in (*((n, c, *place) for n, c in copies.items() for place in ((8000, 10000, 0), (4000, 6000, 1), (0, 7000, 5))),
+                                              ("late", late, 3000, 5000, 0)):
+            with self.subTest(name, start=start):
+                used.clear()
+                out = self.root / f"{name}-{start}.mp4"
+                with patch.object(cutting, "run_ffmpeg", measured):
+                    render(Movie((replace(clip, start=start, end=end),)), out, preview=True)
+                self.assertLess(max(used), 300)
+                def raw(*args):
+                    return subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), *args, "-"], capture_output=True, check=True).stdout
+                frames = raw("-map", "0:v", "-vf", "extractplanes=y,crop=1:1", "-f", "rawvideo")
+                self.assertEqual(len(frames), (end - start) * 30 // 1000)
+                for at in (0, len(frames) - 1):  # 絵は、元の動画の同じ時刻の明るさ
+                    self.assertAlmostEqual(frames[at], 16 + (start / 1000 + at / 30) * 5, delta=1.5)
+                heard = memoryview(raw("-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "s16le")).cast("h")
+                last = next((i / 8000 for i in range(len(heard) - 1, -1, -1) if abs(heard[i]) > 3000), 0)
+                self.assertAlmostEqual(last, sound, delta=.07)
+
+    def test_an_mpg_can_be_cut_where_its_sound_reads_wrong_at_first(self):
+        # 途中から読むと、音の最初の数個が壊れて読めて、モノラルがステレオに見えることがある。
+        # 音の位置と中身で決まるので、小さい動画をいろいろな位置から切って、失敗する位置も通す。
+        clip = self.make("放送.mpg", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=20", "-f", "lavfi", "-i", "sine=d=20",
+                         "-c:v", "mpeg2video", "-g", "50", "-c:a", "mp2")
+        for start in (12429, 13362, *range(9000, 14000, 700)):
+            with self.subTest(start):
+                frames, heard = self.seconds_of(Movie((replace(clip, start=start, end=start + 300, volume=400),)))
+                self.assertEqual(len(frames), 9)
+                self.assertLess(heard, .1)
+
     def test_an_flv_keeps_its_beginning(self):
         # 2 秒ごとにキーフレームがある flv。先頭から読むのに「-ss 0」を渡すと、次のキーフレームまで飛ぶ。
         clip = self.make("配信.flv", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=5,geq=lum='16+T*40':cb=128:cr=128",

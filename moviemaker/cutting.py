@@ -593,6 +593,37 @@ def reading(clip, start, fps, alone=False):
                   f"fps={fps}:start_time=0,trim=end={(clip.end / 1000 - start) / clip.speed}"), lead
 
 
+def sound_missing(clip, args, need, listing, cancelled):
+    """args の読み始めから need 秒までに、音の無い所が 1 秒より長くあるか。中身は開かず、音の時刻の一覧だけを見る。
+
+    そこを映像と一緒に読むと、ffmpeg は音の続きを探して先まで読み、その間の映像のコマをメモリーに溜める。
+    音の後ろに残る動画が短ければ、溜まるコマも少ないので、無い所には数えない。"""
+    begin = float(args[-1]) if args else 0
+    left = clip.length / 1000 - begin
+    if left <= 1:
+        return False
+    try:
+        # 映像も一緒に写し、need 秒で映像が終わったら止める。音だけを待つと、動画の終わりまで読む
+        run_ffmpeg([*args, "-i", clip.path, "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-shortest",
+                    "-t", str(need + .5), "-f", "framecrc", str(listing)], cancelled)
+    except ValueError:
+        return False  # 写せない形式。書き出しは続ける
+    heard, scale = 0, 0
+    with listing.open(encoding="utf8", errors="replace") as lines:
+        for line in lines:
+            if line.startswith("#tb 1:"):
+                top, bottom = line[6:].split("/")
+                scale = int(top) / int(bottom)
+            elif line.startswith("1,"):
+                _, dts, _, length = line.split(",")[:4]
+                if not dts.strip().lstrip("-").isdigit():
+                    return False  # 時刻の無い形式
+                if int(dts) * scale - heard > 1:
+                    return True
+                heard = max(heard, (int(dts) + int(length)) * scale)
+    return heard < need + .1 and left - heard > 1
+
+
 def render(movie, destination, progress=lambda text: None, cancelled=lambda: False, preview=False):
     if not movie.clips:
         raise ValueError("素材を追加してください。")
@@ -614,7 +645,14 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             args, timing, lead = reading(c, c.start / 1000, fps)
             if c.still:
                 args = ["-loop", "1", "-framerate", str(fps)]
-            args += ["-i", str(Path(c.path).resolve(strict=True))]
+            path = str(Path(c.path).resolve(strict=True))
+            sound = 0  # 音を読む入力の番号
+            if c.audio and not c.still and sound_missing(c, args, lead + (c.end - c.start) / 1000, root / "sound.txt", cancelled):
+                # 映像と音を別々に開き、どちらも片方を待たずに読む。時刻は、両方をファイルに書かれた時刻でそろえる
+                args, timing, lead = reading(c, c.start / 1000, fps, alone=True)
+                args += ["-i", path, *args]
+                sound = 1
+            args += ["-i", path]
             color = "" if c.still else source_color(c.path)
             filters = [*([color] if color else []), timing, c.filters(),
                        f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2",
@@ -635,16 +673,18 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                     raise OSError("字幕を作成できません。")
                 args += ["-i", str(png)]
                 # 字幕も映像と同じ行列で変換する。既定の変換は BT.601 で、字の色がずれる。
-                graph += ("[base];[1:v]scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,"
+                graph += (f"[base];[{sound + 1}:v]scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,"
                           "format=yuva420p[text];[base][text]overlay=0:0")
-            graph += "[v];"
+            graph += "[v]"
+            # 音は映像と別の組み立てにする。1 つにすると、映像が届くまで音がためられ、.mpg の途中から読んで
+            # 最初の音が壊れているときに、形の違う音が混ざって失敗する。
             if c.audio and not c.still:
-                graph += (f"[0:a:0]atrim=start={lead}:end={lead + (c.end - c.start) / 1000},asetpts=PTS-{lead}/TB,"
-                          f"aresample=async=1:first_pts=0,atempo={c.speed},volume={c.volume/100}{both_sides(c.path)},apad[a]")
+                voice = (f"[{sound}:a:0]atrim=start={lead}:end={lead + (c.end - c.start) / 1000},asetpts=PTS-{lead}/TB,"
+                         f"aresample=async=1:first_pts=0,atempo={c.speed},volume={c.volume/100}{both_sides(c.path)},apad[a]")
             else:
-                graph += "anullsrc=r=48000:cl=stereo[a]"
+                voice = "anullsrc=r=48000:cl=stereo[a]"
             part = f"part{i}.mkv"
-            run_ffmpeg(args + ["-filter_complex_threads", "1", "-filter_complex", graph,
+            run_ffmpeg(args + ["-filter_complex_threads", "1", "-filter_complex", graph, "-filter_complex", voice,
                                "-map", "[v]", "-map", "[a]", "-t", str(duration),
                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "24" if preview else "18",
                                "-pix_fmt", "yuv420p", *BT709_TAGS, "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
