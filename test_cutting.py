@@ -845,7 +845,8 @@ class FirstTimeEditingTest(unittest.TestCase):
         self.assertEqual(press(0, 0), "BGM")
         panel = QWidget()
         QVBoxLayout(panel)
-        self.d.place_chat(panel)
+        self.d.chat_window = self.d.place_chat(panel)
+        self.d.tabs.setCurrentWidget(self.d.chat_window)
         for place in ((3, 0), (4, 0)):  # チャットを開いて区間を選ぶ人から、書きかけの文を隠さない
             self.assertEqual(press(*place), "チャット")
         self.clips("元動画", music="曲.wav")
