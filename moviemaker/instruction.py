@@ -1,5 +1,6 @@
 """指示欄から簡易アニメ、AI 作画、動画生成を実行する。"""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import os
 from pathlib import Path
 import subprocess
 import threading
@@ -448,10 +449,30 @@ class Instructions(QWidget):
         self.output_size.setVisible(bool(subject))
 
     def restore_ai(self, entry):
-        index = self.engine.findData(entry.get("engine"))
-        if index < 1:
+        if self.engine.findData(entry.get("engine")) >= 1:
+            self._restore(entry)
+
+    def restore_request(self, request):
+        """開いたプロジェクトの指示を欄に戻す。戻さないと、チャットの「再生成」が、欄と違う題材と大きさで作る。
+
+        この画面で作れない依頼と、元絵のファイルが無い依頼では、欄を変えない（違う動画を作る組み合わせになるため）。"""
+        if self.engine.findData(request.engine) < 0 or (request.source and not os.path.isfile(request.source)):
             return
-        self.engine.setCurrentIndex(index)
+        entry = asdict(request)
+        if self.reference:
+            self.drop_source()
+        self.subject.setCurrentIndex(max(0, self.subject.findData(request.subject)))
+        subject = self.subject.currentData()  # ファイルにある知らない題材は「指定なし」になる
+        if subject:
+            # 記録にあるのは題材で変わったあとの大きさなので、その大きさになる「画面」を探す
+            entry["size"] = next((size for size in map(self.canvas.itemData, range(self.canvas.count()))
+                                  if size_for_subject(size, subject) == request.size), request.size)
+        self._restore(entry)
+        if request.source:
+            self._use_source(request.source)
+
+    def _restore(self, entry):
+        self.engine.setCurrentIndex(self.engine.findData(entry["engine"]))
         self.prompt.selectAll()
         self.prompt.insertPlainText(entry["prompt"])
         # 以前の指示は、今の上限より長くても記録のとおりに戻す。上限は、戻したあとで掛け直す。
@@ -563,20 +584,23 @@ class Instructions(QWidget):
     def choose_source(self):
         path, _ = QFileDialog.getOpenFileName(self, "カメラを動かす元絵", filter="PNG 画像 (*.png)")
         if path:
-            self.reference = path
-            self.samples.hide()
-            if self.canvas.isEnabled():
-                self._size_index = self.canvas.currentIndex()
-            self.canvas.setEnabled(False)
-            self.canvas.setCurrentIndex(-1)
-            self.canvas.setPlaceholderText("元絵のサイズ")
-            self.pick_reference.setText("元絵を変更…")
-            self.source_name.setText(Path(path).name)
-            self.source_name.setToolTip(path)
-            self.source_name.show()
-            self.pick_reference.setToolTip(path)
-            self.clear_reference.setEnabled(True)
-            self._engine_changed()
+            self._use_source(path)
+
+    def _use_source(self, path):
+        self.reference = path
+        self.samples.hide()
+        if self.canvas.isEnabled():
+            self._size_index = self.canvas.currentIndex()
+        self.canvas.setEnabled(False)
+        self.canvas.setCurrentIndex(-1)
+        self.canvas.setPlaceholderText("元絵のサイズ")
+        self.pick_reference.setText("元絵を変更…")
+        self.source_name.setText(Path(path).name)
+        self.source_name.setToolTip(path)
+        self.source_name.show()
+        self.pick_reference.setToolTip(path)
+        self.clear_reference.setEnabled(True)
+        self._engine_changed()
 
     def drop_source(self):
         self.reference = None

@@ -231,6 +231,19 @@ class TestVariantWithPicture(Case):
         self.assertIsNotNone(again, self.reply())
         self.assertEqual((again.prompt, again.seed, again.reference), (WALK, 8, self.art))
 
+    def test_reopened_project_shows_the_request_in_the_fields(self):
+        """B-148: チャットの「再生成」が使う指示と、「指示」タブの欄を、開き直したあともそろえる。"""
+        from moviemaker.desktop import _request_record
+        made = self.root / "made.mp4"
+        made.write_bytes(b"video")
+        request = Request("夜の人", None, 6, 24, str(made), size=(768, 432), subject="person")
+        with patch("moviemaker.desktop.first_frame_png", return_value=b"png"):
+            self.w.set_project(Project([], last_video=str(made), last_request=_request_record(request)))
+        fields = self.w.instructions
+        self.assertEqual((fields.engine.currentData(), fields.prompt.toPlainText(), fields.seconds.value(),
+                          fields.subject.currentData(), fields._output_size()), ("simple", "夜の人", 6, "person", (768, 432)))
+        self.assertFalse(self.w.dirty)
+
     def test_exporting_or_missing_picture_does_not_start(self):
         self.make("wan22", WALK, self.art)
         with patch.object(self.w, "job", object()):

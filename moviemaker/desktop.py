@@ -2293,6 +2293,7 @@ class Editor(QMainWindow):
         request = replace(request, model_path=request.model_path if known else "",
                           model_profile=self._model_profile(request.engine, request.model_path) if known else "")
         self.last_request = request
+        self.instructions.restore_request(request)
         # 資料絵のファイルが無い・画像として読めないときは選択に入れない。場所は指示に残るので、保存し直しても失わない。
         found = os.path.isfile(request.reference)
         art = request.reference if found and _readable_picture(request.reference) else ""

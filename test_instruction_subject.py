@@ -150,6 +150,49 @@ class SubjectUiTest(unittest.TestCase):
         self.assertTrue(self.ui.subject.isEnabled())
         self.assertIsNone(self._choose().subject)
 
+    def test_fields_return_to_the_request_of_the_project(self):
+        """B-148: 開き直したプロジェクトの指示を欄に戻す。そのまま作成すると、前と同じ依頼になる。"""
+        for want in (Request("夜の人", None, 6, 30, "old.mp4", size=(768, 432), crf=23, subject="person"),
+                     Request("縦の人", None, 2, 12, "old.mp4", size=(432, 768), subject="person"),
+                     Request("海辺のボール", None, 3, 24, "old.mp4", size=(1080, 1080)),
+                     Request("灯台の波", None, 4, 24, "old.mp4", size=(1280, 720), engine="turbo", seed=7, motion=1.1, density=8),
+                     Request("灯台の波", None, 5, 24, "old.mp4", size=(640, 360), engine="wan", seed=9)):
+            with self.subTest(want=want):
+                self.ui.restore_request(want)
+                self.requests.clear()
+                got = self._choose()
+                for name in ("prompt", "source", "seconds", "fps", "size", "crf", "engine", "subject"):
+                    self.assertEqual(getattr(got, name), getattr(want, name), name)
+                if want.engine != "simple":
+                    self.assertEqual(got.seed, want.seed)
+                if want.engine == "turbo":
+                    self.assertEqual((got.motion, got.density), (want.motion, want.density))
+
+    def test_reference_image_returns_with_the_request(self):
+        with TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "元絵.png")
+            with open(source, "wb") as out:
+                out.write(b"png")
+            self.ui.subject.setCurrentIndex(self.ui.subject.findData("person"))
+            self.ui.restore_request(Request("寄る", source, 4, 24, "old.mp4", size=(1280, 720)))
+            self.assertEqual(self.ui.source_name.text(), "元絵.png")
+            got = self._choose()
+            self.assertEqual((got.prompt, got.source, got.subject), ("寄る", source, None))
+            # 元絵の無い依頼を開いたら、前の元絵を残さない
+            self.ui.restore_request(Request("夜のボール", None, 3, 24, "old.mp4", size=(320, 180)))
+            self.requests.clear()
+            got = self._choose()
+            self.assertEqual((got.prompt, got.source, got.size), ("夜のボール", None, (320, 180)))
+
+    def test_fields_stay_when_the_request_cannot_be_shown(self):
+        """この画面で作れない依頼（資料絵の動画、無くなった元絵）では、書きかけの指示を変えない。"""
+        for request in (Request("手を振る", None, 4, 24, "old.mp4", engine="wan22", reference="a.png"),
+                        Request("寄る", os.path.join("無い", "元絵.png"), 4, 24, "old.mp4")):
+            with self.subTest(engine=request.engine):
+                self.ui.restore_request(request)
+                self.assertEqual(self._choose().prompt, "夕焼けの空で赤いボールが右へ進む")
+                self.requests.clear()
+
 
 @unittest.skipIf(Instructions is None, "Desktop UI tests require PySide6")
 class SubjectRowTest(unittest.TestCase):
