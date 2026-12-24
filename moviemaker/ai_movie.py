@@ -427,12 +427,12 @@ def run_process(args, folder, check, stage, config=None):
         except ModelDamaged as exc:
             stage("AI", LOOKING)
             from .model_repair import repair
-            text = repair(config, {ENV_KEYS[config["engine"]]: config["model_path"]}, check)
+            text = repair(config, {ENV_KEYS[config["engine"]]: config["model_path"]}, check, tell=lambda text: stage("AI", text))
             raise ValueError(text or str(exc)) from exc
         use_fetched(config, env, hub_folder())
         bundled_models.configure_worker(config, env)
         from .translator_model_store import configure_worker
-        configure_worker(config, env, check=check)
+        configure_worker(config, env, check=check, tell=lambda text: stage("AI", text))
         from . import turbo_model_store
         turbo_model_store.configure_worker(config, env, hub_folder())
         if config.get("task") == "scenario":
@@ -539,7 +539,7 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
         if config and (broken or not message and proc.returncode & 0xFFFFFFFF in _CRASHED):
             stage("AI", LOOKING)
             from .model_repair import own_note, repair
-            said = repair(config, env, check)
+            said = repair(config, env, check, tell=lambda text: stage("AI", text))
             # モデルに壊れが無ければ、部品の側を疑う。部品の中のデータの壊れは、使う所で、部品ごとに違う失敗になる
             if not said and bundled_ai.examine(args[0], None, proc.returncode, check):
                 raise RuntimeError(bundled_ai.BROKEN + _LOG_HINT)

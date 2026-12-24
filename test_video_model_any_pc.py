@@ -20,7 +20,7 @@ from urllib.error import URLError
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PIL import Image
 
-from moviemaker import local_video, model_paths, wan21_model_store as wan21, video_model_store as store
+from moviemaker import local_video, model_paths, model_repair, wan21_model_store as wan21, video_model_store as store
 from test_wan22_decode import WORKER_DIR, OutOfMemoryError, fake_torch, load_worker
 
 
@@ -466,6 +466,244 @@ class HeldTest(Case):
             kept = store.set_aside(path, tell=lambda: told.append(True))
         self.assertEqual((kept.read_bytes(), told), (b"broken", [True]))
         self.assertGreaterEqual(self.clock, 60)
+
+
+class WayBackTest(Case):
+    """代わりの場所へ移したあとも、移せなかったあとも、保存先を直せば元どおりに使えること。"""
+
+    def setUp(self):
+        super().setUp()
+        self.free = {"spare": 10**12, "home": 10**12}
+        self.enterContext(patch.object(store.shutil, "disk_usage", side_effect=lambda path: SimpleNamespace(
+            free=self.free["home" if Path(path).is_relative_to(self.home) or Path(path) == self.base else "spare"])))
+        for name in ("local", "user"):  # 空きを、置き場ごとに答え分けるため
+            (self.base / name).mkdir()
+        self.mkdir, self.write = os.mkdir, Path.write_bytes
+
+    def unlocked(self):
+        """lock で書けなくした場所を、書けるように直した状態。"""
+        both = contextlib.ExitStack()
+        both.enter_context(patch.object(os, "mkdir", self.mkdir))
+        both.enter_context(patch.object(Path, "write_bytes", self.write))
+        return both
+
+    def leftovers(self):
+        return [path for name in ("local", "user") for path in (self.base / name).rglob("*")]
+
+    def stopped_in_the_spare(self, files):
+        """もとの保存先に書けず、代わりの場所で files 個目まで取ったところで中止した状態。"""
+        self.lock(self.home)
+        with self.assertRaises(store.ModelDownloadCancelled):
+            self.download(cancel=lambda: len(self.opened) > files)
+        self.assertTrue(wan21.snapshot_root(model_paths.hub_folder()).is_relative_to(self.spare))
+        self.opened.clear()
+        self.places.clear()
+
+    def test_a_spare_without_room_is_not_chosen_and_leaves_nothing(self):
+        self.lock(self.home)
+        self.free["spare"] = 0
+        with self.assertRaises(PermissionError) as caught:
+            self.download()
+        self.assertIn(str(self.home), str(caught.exception.filename))
+        self.assertEqual((self.leftovers(), self.places, self.opened), ([], [], []))
+        with self.unlocked():
+            self.assertTrue(self.download().is_relative_to(self.home))
+        self.assertEqual(self.places, [])
+
+    def test_an_empty_spare_does_not_keep_the_model_from_its_own_place(self):
+        # 控えだけがある形。取得を始めた直後の中止や、前の版が残した物
+        self.stopped_in_the_spare(5)
+        spare = wan21.snapshot_root(model_paths.hub_folder())
+        root = model_paths.hub_folder().resolve() / spare.relative_to(self.spare)
+        for path in [path for path in spare.rglob("*") if path.is_file()]:
+            path.unlink()
+        self.assertTrue(Path(f"{spare}.from").is_file())
+        self.assertEqual(wan21.snapshot_root(model_paths.hub_folder()), root)
+        self.free["spare"] = 0
+        with self.unlocked():
+            self.assertEqual(self.download(), root)
+        self.assertWhole(root)
+
+    def test_what_was_taken_in_the_spare_is_continued_there(self):
+        self.stopped_in_the_spare(5)
+        with self.unlocked():
+            root = self.download()
+        self.assertTrue(root.is_relative_to(self.spare))
+        self.assertWhole(root)
+        self.assertLessEqual(len(self.opened), len(self.data) - 4)
+        self.assertFalse(self.home.exists())
+
+    def test_a_spare_that_filled_up_gives_way_to_the_repaired_place(self):
+        self.stopped_in_the_spare(5)
+        self.free["spare"] = 0
+        with self.unlocked():
+            root = self.download()
+            self.assertTrue(root.is_relative_to(self.home))
+            self.assertWhole(root)
+            # 使わなくなった物が残っている場所を伝える
+            self.assertEqual(len(self.places), 1)
+            self.assertIn(str(root), self.places[0])
+            self.assertIn(str(self.spare), self.places[0])
+            self.assertIn("消してかまいません", self.places[0])
+            self.assertEqual(wan21.snapshot_root(model_paths.hub_folder()), root)
+            self.opened.clear()
+            self.assertEqual(self.download(), root)
+            self.assertEqual(self.opened, [])
+
+    def test_the_repaired_place_is_kept_after_another_stop(self):
+        self.stopped_in_the_spare(5)
+        self.free["spare"] = 0
+        with self.unlocked():
+            with self.assertRaises(store.ModelDownloadCancelled):
+                self.download(cancel=lambda: len(self.opened) > 2)
+            self.assertTrue(wan21.snapshot_root(model_paths.hub_folder()).is_relative_to(self.home))
+            self.assertTrue(self.download().is_relative_to(self.home))
+
+    def test_a_spare_that_filled_up_tells_how_much_is_needed(self):
+        self.stopped_in_the_spare(5)
+        self.free["spare"] = 0
+        with self.assertRaisesRegex(store.ModelStoreError, "空き容量が足りません.*LLM_HOME"):
+            self.download()
+
+    def test_a_spare_that_became_unwritable_moves_on(self):
+        self.stopped_in_the_spare(5)
+        self.lock(self.base / "local")
+        self.assertTrue(self.download().is_relative_to(self.base / "user"))
+
+    def test_the_place_with_more_of_the_model_is_continued(self):
+        root = self.download()
+        (root / list(self.data)[-1]).unlink()
+        spare = self.spare / root.relative_to(model_paths.hub_folder().resolve())
+        part = spare / f"{list(self.data)[0]}.part"
+        part.parent.mkdir(parents=True)
+        part.write_bytes(b"x")
+        Path(f"{spare}.from").write_text(str(root), encoding="utf-8")
+        self.opened.clear()
+        self.assertEqual(self.download(), root)
+        self.assertEqual(len(self.opened), 1)
+
+    def test_a_folder_inside_the_place_that_refuses_moves(self):
+        # 保存先そのものには書けて、中のフォルダーだけが書けない
+        root = wan21.snapshot_root(model_paths.hub_folder())
+        (root / "transformer").mkdir(parents=True)
+        self.lock(root / "transformer")
+        self.assertTrue(self.download().is_relative_to(self.spare))
+        self.assertLess(self.clock, 1)
+
+
+class HeldInPlaceTest(Case):
+    """書ける保存先のファイルを、ほかのアプリがつかんでいるだけなら、別の場所へ取り直さない。"""
+
+    def holding(self, name, seconds, *, only=lambda *_: True, winerror=None):
+        real, since = getattr(store, name), []
+
+        def call(*args, **options):
+            if only(*args):
+                since[:] = since or [self.clock]
+                if self.clock - since[0] < seconds:
+                    error = PermissionError(13, "being used by another process", str(args[0]))
+                    if winerror:
+                        error.winerror = winerror
+                    raise error
+            return real(*args, **options)
+        return patch.object(store, name, side_effect=call)
+
+    def test_the_first_check_waits_and_stays(self):
+        root = self.download()
+        for missing in (0, 1):
+            with self.subTest(missing=missing):
+                for path in list(self.data)[len(self.data) - missing:]:
+                    (root / path).unlink()
+                self.opened.clear()
+                self.notes.clear()
+                begun = self.clock
+                with self.holding("_check", 60):
+                    self.assertEqual(self.download(), root)
+                self.assertGreaterEqual(self.clock - begun, 60)
+                self.assertEqual((len(self.opened), self.places), (missing, []))
+                self.assertEqual(self.notes, [store.HOLD_NOTE, ""])
+
+    def test_a_file_that_stays_held_is_told_without_moving(self):
+        root = self.download()
+        for name in ("_check", "_open_partial"):
+            with self.subTest(name):
+                if name == "_open_partial":
+                    (root / list(self.data)[-1]).unlink()
+                self.opened.clear()
+                begun = self.clock
+                with self.holding(name, 10**9), self.assertRaisesRegex(store.ModelStoreError, "ウイルス対策など"):
+                    self.download()
+                self.assertEqual(self.clock - begun, 120)
+                self.assertEqual((self.opened, self.places), ([], []))
+                self.assertFalse(self.spare.exists())
+
+    def test_a_whole_model_in_a_readonly_place_is_waited_for_when_windows_says_it_is_in_use(self):
+        root = self.download()
+        self.lock(self.home)
+        self.opened.clear()
+        with self.holding("_check", 60, winerror=32):
+            self.assertEqual(self.download(), root)
+        self.assertEqual((self.opened, self.places), ([], []))
+
+    def test_an_unreadable_model_in_a_readonly_place_moves_at_once(self):
+        root = self.download()
+        self.lock(self.home)
+        with self.holding("_check", 10**9, only=lambda place, *_: place == root):
+            self.assertTrue(self.download().is_relative_to(self.spare))
+        self.assertLess(self.clock, 1)
+
+
+class RepairTest(Case):
+    """作成に失敗したあとの自動の修復で、壊れたファイルの名前を変える所。"""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.download()
+        path = self.root / list(self.data)[0]
+        path.write_bytes(b"#" * path.stat().st_size)
+        self.path, self.said = path, []
+
+    def repair(self, seconds):
+        real = os.rename
+
+        def rename(*args):
+            if self.clock < seconds:
+                raise PermissionError(13, "Access is denied", str(args[0]))
+            return real(*args)
+        with patch.object(store.os, "rename", rename):
+            return model_repair.repair({"engine": "wan", "prompt": "a cat"}, {"MOVIEMAKER_WAN": str(self.root)}, tell=self.said.append)
+
+    def test_a_readonly_place_is_not_waited_for(self):
+        self.lock(self.home)
+        text = self.repair(10**9)
+        self.assertEqual((self.clock, self.said), (0, []))
+        self.assertIn(f"別の場所へ移してから、もう一度お試しください: {self.path}", text)
+
+    def test_waiting_is_told(self):
+        self.assertIn(model_repair.AGAIN, self.repair(60))
+        self.assertGreaterEqual(self.clock, 60)
+        self.assertEqual(len(self.said), 1)
+        self.assertIn(self.path.name, self.said[0])
+        self.assertIn("待っています（最長 2 分）", self.said[0])
+
+    def test_the_creation_and_the_translator_pass_the_note_on(self):
+        from moviemaker import ai_movie, translator_model_store as translator
+        stages = []
+
+        def repair(*_args, tell, **_options):
+            tell("待っています")
+            return "直し方"
+        with patch.object(local_video, "configure", side_effect=local_video.ModelDamaged("壊れています")), \
+                patch.object(model_repair, "repair", repair), self.assertRaisesRegex(ValueError, "直し方"):
+            ai_movie.run_process([sys.executable], self.base, lambda: None, lambda *said: stages.append(said),
+                                 {"engine": "wan", "model_path": str(self.root)})
+        self.assertEqual(stages[-1], ("AI", "待っています"))
+        told = []
+        with patch.object(translator, "repair", repair), patch.object(translator, "find", return_value=self.root), \
+                patch.object(translator, "verified_root", side_effect=store.ModelStoreError("壊れています")), \
+                self.assertRaisesRegex(store.ModelStoreError, "直し方"):
+            translator.configure_worker({"engine": "wan", "prompt": "猫"}, {}, tell=told.append)
+        self.assertEqual(told, ["待っています"])
 
 
 if __name__ == "__main__":
