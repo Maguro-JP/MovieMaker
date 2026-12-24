@@ -367,6 +367,7 @@ def same_motion(movie, row, progress, cancelled):
     with tempfile.TemporaryDirectory(prefix="motion-") as tmp:
         def sample(clip, tail):
             first = (clip.end/1000-limit*clip.speed/movie.fps) if tail else clip.start/1000
+            clip = before_joint(clip)
             out = Path(tmp)/"edge.gray"
             args, timing, _ = reading(clip, max(clip.start/1000, first), movie.fps, alone=True)
             run_ffmpeg([*args,"-i",clip.path,
@@ -398,12 +399,13 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             check()
             n = 5 if tail else 4
             start = max(clip.start/1000, clip.end/1000-n*clip.speed/16) if tail else clip.start/1000
+            color = "" if clip.still else source_color(clip.path)
+            clip = before_joint(clip)
             args, timing, _ = reading(clip, start, 16, alone=True)
             orient = dimensions(movie.size)
             w, h = (832,480) if orient[0]>orient[1] else (480,832) if orient[0]<orient[1] else (624,624)
             # できる動画（下の size）は、このコマの中央に重なる。その中に収めておくと、余白だけが切り落とされる。
             fit = "832:468" if w>h else "468:832" if h>w else "624:624"
-            color = "" if clip.still else source_color(clip.path)
             filt = (f"{color and color+','}{timing},{clip.filters()},"
                     f"scale={fit}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
                     "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
@@ -571,42 +573,75 @@ def reading_point(path, start):
     return 0
 
 
-def times_go_back(path):
-    """.ts や .m2ts の時刻が、途中で前に戻るか。2 本をそのままつないだ物で起きる。
+def written_clocks(data):
+    """.ts か .m2ts の一部 data から、書かれている時計の値（PCR）の（場所, 番組の番号, 値）を順に返す。形が違えば None。"""
+    # 1 つの包みは 188 バイトで、.m2ts は前に 4 バイトが付く。どちらも同じ字（0x47）で始まる
+    found = next(((first, unit) for unit in (188, 192) for first in range(min(unit, len(data)))
+                  if data[first:first + unit * 5:unit] == b"G" * 5), None)
+    if not found:
+        return None
+    first, unit = found
+    return [(p, (data[p + 1] & 0x1F) << 8 | data[p + 2], int.from_bytes(data[p + 6:p + 11], "big") >> 7)
+            for p in range(first, len(data) - 11, unit)
+            if data[p] == 0x47 and data[p + 3] & 0x20 and data[p + 4] >= 7 and data[p + 5] & 0x10]
 
-    戻る所があると、ffmpeg は秒の指定で正しい所へ飛べない。全部を読むと大きい録画で時間がかかるので、
-    64 か所を 256 KB ずつ見て、書かれている時計の値（PCR）を比べる。16 MB までの動画は全部を見る。"""
+
+def times_go_back(path):
+    """.ts や .m2ts の時刻が途中で前に戻るなら、戻る所の手前の（バイトの位置, 始まりからの秒）を返す。戻らなければ None。
+
+    2 本をそのままつないだ物で起きる。戻る所があると、ffmpeg は秒の指定で正しい所へ飛べない。
+    全部を読むと大きい録画で時間がかかるので、64 か所を 256 KB ずつ見て、書かれている時計の値を比べる。
+    16 MB までの動画は全部を見る。"""
     count, window = 64, 1 << 18
-    last = {}
+    # 時計は約 26 時間で 0 に戻る。それは ffmpeg が直すので、戻った所に数えない
+    turn = 1 << 33
+    begun, last = {}, {}
     try:
         with open(path, "rb") as file:
+            def look(at):
+                file.seek(at)
+                return written_clocks(file.read(window))
             size = os.fstat(file.fileno()).st_size
             step = max(window, (size - window) / (count - 1))
             for i in range(count):
                 if (at := int(i * step)) >= size:
                     break
-                file.seek(at)
-                data = file.read(window)
-                # 1 つの包みは 188 バイトで、.m2ts は前に 4 バイトが付く。どちらも同じ字（0x47）で始まる
-                found = next(((first, unit) for unit in (188, 192) for first in range(min(unit, len(data)))
-                              if data[first:first + unit * 5:unit] == b"G" * 5), None)
-                if not found:
-                    if not i:
-                        return False  # .ts ではない
-                    continue
-                first, unit = found
-                for p in range(first, len(data) - 11, unit):
-                    if data[p] != 0x47 or not data[p + 3] & 0x20 or data[p + 4] < 7 or not data[p + 5] & 0x10:
+                clocks = look(at)
+                if clocks is None and not i:
+                    return None  # .ts ではない
+                for p, key, now in clocks or ():
+                    begun.setdefault(key, now)
+                    if key not in last or (now - last[key][1]) % turn <= turn // 2:
+                        last[key] = at + p, now
                         continue
-                    key = (data[p + 1] & 0x1F) << 8 | data[p + 2]
-                    now = int.from_bytes(data[p + 6:p + 11], "big") >> 7
-                    # 時計は約 26 時間で 0 に戻る。それは ffmpeg が直すので、戻った所に数えない
-                    if key in last and (now - last[key]) % (1 << 33) > 1 << 32:
-                        return True
-                    last[key] = now
+                    # 戻る所は、手前に見た所（low）からここ（high）までの間にある。半分ずつに絞る
+                    (low, before), high = last[key], at + p
+                    while high - low > window:
+                        middle = (low + high) // 2
+                        seen = [(middle + q, value) for q, other, value in look(middle) or () if other == key and middle + q < high]
+                        if not seen:
+                            break
+                        for place, value in seen:
+                            if (value - before) % turn > turn // 2:
+                                high = place
+                                break
+                            low, before = place, value
+                    return low, (before - begun[key]) % turn / 90000
     except OSError:
-        return False
-    return False
+        return None
+    return None
+
+
+def before_joint(clip):
+    """時刻が途中で戻る動画のうち、戻る所より十分に手前だけを使うクリップを、手前の部分だけを読むクリップにして返す。
+
+    飛ばして読めるので、大きい録画でも待たない。ファイルの全部を渡して飛ばすと、同じ時刻を持つ後ろの動画の絵が出る。
+    映像と音は少し前後して入っているので、戻る所の手前の 5 秒に掛かるクリップは、そのまま返す（先頭から読む）。"""
+    back = None if clip.still else times_go_back(clip.path)
+    if not back or clip.end / 1000 > back[1] - 5:
+        return clip
+    # subfile は、ファイルの一部だけを 1 つの動画として読む ffmpeg の書き方
+    return replace(clip, path=f"subfile,,start,0,end,{back[0]},,:{clip.path}")
 
 
 def moved_earlier(path, stream):
@@ -704,10 +739,12 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                 raise InterruptedError("書き出しを中止しました。")
             progress(f"クリップ {i + 1} / {len(movie.clips)} を処理中")
             duration = max(1, round(c.duration * fps)) / fps
+            source = str(Path(c.path).resolve(strict=True))
+            c = before_joint(replace(c, path=source))
             args, timing, lead = reading(c, c.start / 1000, fps)
             if c.still:
                 args = ["-loop", "1", "-framerate", str(fps)]
-            path = str(Path(c.path).resolve(strict=True))
+            path = c.path
             sound = 0  # 音を読む入力の番号
             if c.audio and not c.still:
                 broken = times_go_back(path)
@@ -721,7 +758,7 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                     if broken:
                         lead = c.start / 1000 - moved_earlier(path, "a")
             args += ["-i", path]
-            color = "" if c.still else source_color(c.path)
+            color = "" if c.still else source_color(source)
             filters = [*([color] if color else []), timing, c.filters(),
                        f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2",
                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={fps}",
