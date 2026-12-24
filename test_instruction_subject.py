@@ -200,8 +200,40 @@ class SubjectUiTest(unittest.TestCase):
             self.ui.restore_request(opened)
             self.ui.prompt.setPlainText("書き換えた指示")
             self.ui.release_request()
-            self.assertEqual(self.ui.prompt.toPlainText(), "書き換えた指示")
-            self.assertEqual(self.ui.reference, source)
+            self.assertEqual(self.ui._state(), {**own, "prompt": "書き換えた指示"})
+
+    def test_only_the_changed_fields_stay(self):
+        """長さだけを変えたあとでも、前のプロジェクトの指示文と元絵は残さない。"""
+        with TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "元絵.png")
+            with open(source, "wb") as out:
+                out.write(b"png")
+            self.ui.prompt.setPlainText("自分の文")
+            own = self.ui._state()
+            self.assertTrue(self.ui.restore_request(Request("寄る", source, 6, 12, "old.mp4", size=(1280, 720))))
+            self.ui.seconds.setValue(2)
+            self.ui.release_request()
+            self.assertEqual(self.ui._state(), {**own, "seconds": 2})
+
+    def test_a_draft_with_a_reference_keeps_its_size_and_subject(self):
+        """元絵のある書きかけに戻したあと、元絵を外すと、選んでいた画面と題材に戻る。"""
+        with TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "元絵.png")
+            with open(source, "wb") as out:
+                out.write(b"png")
+            self.ui.subject.setCurrentIndex(self.ui.subject.findData("person"))
+            self.ui.canvas.setCurrentIndex([self.ui.canvas.itemData(i) for i in range(self.ui.canvas.count())].index((1080, 1080)))
+            self.ui._use_source(source)
+            own = self.ui._state()
+            self.ui.restore_request(Request("夜のボール", None, 3, 24, "old.mp4", size=(320, 180)))
+            self.ui.release_request()
+            self.assertEqual(self.ui._state(), own)
+            self.ui.restore_request(Request("寄る", source, 6, 12, "old.mp4", size=(1280, 720)))
+            self.ui.drop_source()  # 開いた物の元絵を外しただけなら、書きかけの元絵は戻る
+            self.ui.release_request()
+            self.assertEqual(self.ui._state(), own)
+            self.ui.drop_source()
+            self.assertEqual((self.ui.canvas.currentData(), self.ui.subject.currentData()), ((1080, 1080), "person"))
 
     def test_fields_stay_when_the_request_cannot_be_shown(self):
         """この画面で作れない依頼（資料絵の動画、無くなった元絵）では、書きかけの指示を変えない。"""

@@ -2194,6 +2194,7 @@ class Editor(QMainWindow):
         """最後に作った動画・指示・サムネイルを、開いたプロジェクトの物に替える。"""
         self._return_model()
         self.instructions.release_request()
+        self.statusBar().clearMessage()  # 前に開いたプロジェクトの知らせを残さない
         self.last_video = ""
         self.last_illustration = ""
         self.__dict__.pop("last_request", None)
@@ -2294,7 +2295,8 @@ class Editor(QMainWindow):
         request = replace(request, model_path=request.model_path if known else "",
                           model_profile=self._model_profile(request.engine, request.model_path) if known else "")
         self.last_request = request
-        self.instructions.restore_request(request)
+        if self.instructions.restore_request(request):
+            self.statusBar().showMessage("「指示」の欄を、開いたプロジェクトの指示に替えました。書き換えずに「新規」を押すと、前の文に戻ります。", 15000)
         # 資料絵のファイルが無い・画像として読めないときは選択に入れない。場所は指示に残るので、保存し直しても失わない。
         found = os.path.isfile(request.reference)
         art = request.reference if found and _readable_picture(request.reference) else ""

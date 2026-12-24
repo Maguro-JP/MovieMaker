@@ -46,8 +46,10 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Qt, Signal
@@ -244,6 +246,15 @@ def proxy_script():
             return str(winreg.QueryValueEx(key, "AutoConfigURL")[0] or "")
     except (ImportError, OSError):
         return ""
+
+
+def _discard(folder):
+    """作業用のフォルダーを消す。使用中で消せない物は、残したまま進む（次の準備の初めにも消す）。"""
+    try:
+        if folder.is_dir():
+            shutil.rmtree(folder, ignore_errors=True)
+    except OSError:
+        pass
 
 
 def keep_awake(on):
@@ -747,6 +758,8 @@ class GpuSetup:
         self._unanswered = set()  # 部品は入れ終わり、最後の確認の答えだけが返らなかった、準備済みだった環境
         self._claimed = None  # この準備が、ロックを付けて開いているファイル
         self._other_way_tried = set()  # この回に、もう試した、つなぎ方の替え方
+        self._hidden = None  # Windows が答えた中継サーバーの名前。記録に残さない
+        self._work = None  # pip などに使わせる作業用のフォルダー
         self._first_way = None  # 中継サーバーを替える前の設定。替えた先が通れないときに、1 度だけ戻す
         self._parts = {}  # Python をつなぎ直しただけで、部品はまだ変えていない、準備済みだった環境と、そのときの _part_names
         self.uv_dir = self.root / "uv"
@@ -868,6 +881,9 @@ class GpuSetup:
             return
         if (self.root / "tmp").is_dir():
             shutil.rmtree(self.root / "tmp", ignore_errors=True)
+        if self._work is not None:
+            _discard(self._work)
+            self._work = None
         self._claimed.close()
         self._claimed = None
 
@@ -875,7 +891,8 @@ class GpuSetup:
         """PC の作業用のフォルダー（TEMP）が小さい場所にあるときは、環境と同じ場所を、作業に使わせる。
 
         TEMP を RAM ディスクなどに移している PC では、環境を置くディスクが空いていても、pip が PyTorch を取得する途中で
-        止まり、「空きが足りません」と出る。TEMP に入り切るときは、これまでどおり PC の設定を使う。
+        止まり、「空きが足りません」と出る。TEMP に入り切るときは、その中に専用のフォルダーを作る。止めた pip は、
+        数 GB の取りかけを残すので、やり直しの前にまとめて消せるようにする。
         """
         self.runner.settings = self._settings
         if self._claimed is None:  # ほかの準備が使っている物を消さないと言い切れない
@@ -883,10 +900,15 @@ class GpuSetup:
         own = self.root / "tmp"
         if own.is_dir():  # 途中で落ちた準備の残り
             shutil.rmtree(own, ignore_errors=True)
+        small = True
         try:
-            free = shutil.disk_usage(tempfile.gettempdir()).free
-            if free >= TORCH_SIZES["gpu"][0] + OTHER_SPACE or free >= shutil.disk_usage(self.root).free:
-                return
+            common = Path(tempfile.gettempdir())
+            free = shutil.disk_usage(common).free
+            small = free < TORCH_SIZES["gpu"][0] + OTHER_SPACE and free < shutil.disk_usage(self.root).free
+            if not small:
+                # 名前を環境の場所から決めるので、途中で落ちた準備の残りも、次に消せる
+                own = common / f"moviemaker-setup-{zlib.crc32(str(self.root).encode('utf-8', 'surrogatepass')):08x}"
+                _discard(own)
         except OSError:
             pass  # 使える TEMP が無い
         try:
@@ -895,7 +917,24 @@ class GpuSetup:
             self.log.append(f"作業用のフォルダーを作れませんでした: {type(error).__name__}: {error}")
             return
         self.runner.settings = {**self._settings, "TEMP": str(own), "TMP": str(own), "TMPDIR": str(own)}
-        line(f"PC の作業用のフォルダー（TEMP）の空きが少ないので、代わりに {own} を使います。")
+        self._work = own
+        if small:
+            line(f"PC の作業用のフォルダー（TEMP）の空きが少ないので、代わりに {own} を使います。")
+
+    def _clear_work(self):
+        """失敗したコマンドの取りかけを消す。残すと、やり直しのたびに数 GB ずつ減り、空きが足りなくなる。"""
+        if self._work is not None:
+            _discard(self._work)
+            try:
+                self._work.mkdir(exist_ok=True)
+            except OSError as error:
+                self.log.append(f"作業用のフォルダーを作り直せませんでした: {type(error).__name__}: {error}")
+
+    def _hide(self, text):
+        """替えた中継サーバーの名前を伏せる。会社の中のサーバー名を、人に渡す記録に残さない。"""
+        if not self._hidden:
+            return text
+        return re.sub(rf"(?<![\w.-]){re.escape(self._hidden)}(?![\w-])", "（中継サーバー）", str(text), flags=re.IGNORECASE)
 
     def _ready(self, line):
         """準備が済んだ結果を返す。CPU 用のときは、GPU を使えなかった理由を残すか、前の理由を消す。"""
@@ -992,7 +1031,7 @@ class GpuSetup:
                 line(RUNNING[0])
                 return "running"  # 進んでいる準備の印や環境には、触らない
             self._choose_temp(line)
-            self._other_way_tried, self._first_way = set(), None
+            self._other_way_tried, self._first_way, self._hidden = set(), None, None
             keep_awake(True)
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             self._unready()
@@ -1120,7 +1159,7 @@ class GpuSetup:
                 self._parts.pop(self.env, None)  # pip は、この行を出してから、部品を消したり入れたりする
             output.append(text)
             del output[:-400]  # 原因を読むのは終わりのほうだけ
-            line(text)
+            line(self._hide(text))
             resuming = _RESUMING.search(str(text))
             if resuming:
                 got, still = resuming[1], still + 1 if got == resuming[1] else 0
@@ -1136,6 +1175,8 @@ class GpuSetup:
         # 原因を読む出力（_output）には混ぜない
         self.runner.waiting = lambda passed: line(f"まだ確かめています（{_span(passed)}たちました。長くて {_span(limit)}待ちます）。")
         self._code = self.runner(command, keep)
+        if self._code != 0:
+            self._clear_work()
         if self.cancelled:
             raise Cancelled()
         return self._code
@@ -1162,8 +1203,12 @@ class GpuSetup:
                 continue  # 自動構成スクリプトのある PC では、待っても直らないことが多い
             if waits and cause in (*_LINE, "busy", "gpu_memory"):
                 self._wait(waits.pop(0), CAUSES[cause][0], line)
-            elif not self._other_way(cause, line):
-                raise Failed(self.key, _stated(cause, self._output))
+                continue
+            # 替えた中継サーバーが、断りのページや自分の証明書を返したときも、元のつなぎ方を試す
+            back = self._first_way is not None and (command[0] == str(self.uv) or "pip" in command) and \
+                cause in (None, "source", "tls")
+            if not self._other_way("network" if back else cause, line):
+                raise Failed(self.key, self._hide(_stated(cause, self._output)))
 
     def _gone(self, exe):
         """いま動かそうとした exe が無かったか。"""
@@ -1218,6 +1263,8 @@ class GpuSetup:
         if not answer or {value.rstrip("/") for value in used.values()} == ({way} if way else set()):
             return False
         line("Windows の設定に合わせて、" + ("中継サーバーを通して" if way else "中継サーバーを通さずに") + "取得します。")
+        host = urllib.parse.urlsplit(way).hostname if way else None
+        self._hidden = host if host not in ("proxy", "localhost") else None
         self._first_way = {name: value for name, value in self.runner.settings.items() if name.upper() in _PROXIES}
         self.runner.settings = {**self.runner.settings, **dict.fromkeys((*used, "ALL_PROXY", "PIP_PROXY")),
                                 "HTTPS_PROXY": way or None, "HTTP_PROXY": way or None}
@@ -1517,11 +1564,14 @@ class GpuSetup:
                 text = f"{type(error).__name__}: {error}"
                 line(f"uv を取得できませんでした: {text}")
                 cause = "removed" if isinstance(error, Removed) else find_cause([text], 0)
-                asked = cause in _LINE and proxy_script() and self._other_way(cause, line)
-                if wait is not None and cause in (*_LINE, "busy") and not asked:
+                if cause in _LINE and proxy_script() and self._other_way(cause, line):
+                    if self._fetch_uv_with_curl(archive, line):
+                        break
+                    self._other_way(cause, line)  # 元のつなぎ方に戻し、待って取り直す
+                if wait is not None and cause in (*_LINE, "busy"):
                     self._wait(wait, CAUSES[cause][0], line)
                     continue
-                asked = asked or self._other_way(cause, line)  # 替えたつなぎ方は、次の curl から使う
+                asked = self._other_way(cause, line)  # 替えたつなぎ方は、次の curl から使う
                 if cause not in (*_LINE, "tls", "source") or not (self._fetch_uv_with_curl(archive, line) or (
                         asked and cause in _LINE and self._other_way(cause, line) and self._fetch_uv_with_curl(archive, line))):
                     raise Failed("python", _stated(cause, [text]) or text) from error
@@ -1536,7 +1586,9 @@ class GpuSetup:
         """
         line("Windows の curl で、もう一度取得します。")
         archive.unlink(missing_ok=True)
-        command = ["curl.exe", "-fsSL", "--retry", "2", "-o", str(archive), UV_URL]
+        # 返事をしない中継サーバーを、何分も待たない
+        command = ["curl.exe", "-fsSL", "--retry", "2", "--connect-timeout", "20",
+                   "--speed-limit", "1", "--speed-time", "60", "-o", str(archive), UV_URL]
         if self._try(command, line) != 0:
             # 通信を検査する会社の回線では、証明書は正しくても、失効の一覧を取れないことがある（ブラウザーは、そのまま通す）
             if not re.search(r"0x8009201[23]|CRYPT_E_(NO_REVOCATION_CHECK|REVOCATION_OFFLINE)", "\n".join(self._output)):

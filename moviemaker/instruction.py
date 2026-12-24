@@ -456,9 +456,10 @@ class Instructions(QWidget):
     def restore_request(self, request):
         """開いたプロジェクトの指示を欄に戻す。戻さないと、チャットの「再生成」が、欄と違う題材と大きさで作る。
 
-        この画面で作れない依頼と、元絵のファイルが無い依頼では、欄を変えない（違う動画を作る組み合わせになるため）。"""
+        この画面で作れない依頼と、元絵のファイルが無い依頼では、欄を変えない（違う動画を作る組み合わせになるため）。
+        書きかけの文を置き換えたら True を返す。"""
         if self.engine.findData(request.engine) < 0 or (request.source and not os.path.isfile(request.source)):
-            return
+            return False
         entry = asdict(request)
         before = self._state()
         if self.reference:
@@ -473,34 +474,46 @@ class Instructions(QWidget):
         if request.source:
             self._use_source(request.source)
         self._opened = before, self._state()
+        return bool(before["prompt"].strip()) and before["prompt"] != request.prompt
 
     def _state(self):
-        return (self.engine.currentIndex(), self.subject.currentIndex(), self.reference, self.prompt.toPlainText(),
-                self.seed.value(), self.seconds.value(), self.fps.value(), self.canvas.currentIndex(),
-                self.motion.currentIndex(), self.density.currentIndex(), self.quality.currentIndex())
+        """欄の中身。元絵がある間は、使えない「画面」と「題材」の代わりに、元絵を外したときに戻る値を読む。"""
+        hidden = not self.canvas.isEnabled()
+        return {"engine": self.engine.currentIndex(), "reference": self.reference, "prompt": self.prompt.toPlainText(),
+                "subject": self.subject.currentIndex() if self._subject_index is None else self._subject_index,
+                "canvas": getattr(self, "_size_index", 0) if hidden else self.canvas.currentIndex(),
+                "seed": self.seed.value(), "seconds": self.seconds.value(), "fps": self.fps.value(),
+                "motion": self.motion.currentIndex(), "density": self.density.currentIndex(),
+                "quality": self.quality.currentIndex()}
 
     def release_request(self):
         """別のプロジェクトに替わるとき、前のプロジェクトから戻した欄を、開く前の中身に返す。
 
-        残すと、新しい作品を、前の作品の指示と元絵で作ってしまう。利用者が書き換えた欄は、書きかけなので触らない。"""
+        残すと、新しい作品を、前の作品の指示と元絵で作ってしまう。利用者が書き換えた欄だけは、書きかけなので残す。"""
         (before, after), self._opened = self._opened or (None, None), None
-        if before is None or after != self._state():
+        if before is None:
             return
-        engine, subject, reference, prompt, seed, seconds, fps, canvas, motion, density, quality = before
+        now = self._state()
+        want = {name: before[name] if now[name] == after[name] else now[name] for name in now}
+        want["reference"] = now["reference"] or before["reference"]  # 外しただけなら、書きかけの元絵に戻す
+        if now["reference"] == after["reference"]:
+            want["reference"] = before["reference"]
+        if want == now:
+            return
         if self.reference:
             self.drop_source()
-        self.engine.setCurrentIndex(engine)
-        self.subject.setCurrentIndex(subject)
-        self.prompt.selectAll()
-        self.prompt.insertPlainText(prompt)
+        self.engine.setCurrentIndex(want["engine"])
+        if want["prompt"] != now["prompt"]:
+            self.prompt.selectAll()
+            self.prompt.insertPlainText(want["prompt"])
         self.seconds.setMaximum(10)
-        for widget, value in ((self.seed, seed), (self.seconds, seconds), (self.fps, fps)):
-            widget.setValue(value)
+        for name in ("seed", "seconds", "fps"):
+            getattr(self, name).setValue(want[name])
         self._limit_seconds()
-        for widget, index in ((self.canvas, canvas), (self.motion, motion), (self.density, density), (self.quality, quality)):
-            widget.setCurrentIndex(index)
-        if reference:
-            self._use_source(reference)
+        for name in ("subject", "canvas", "motion", "density", "quality"):
+            getattr(self, name).setCurrentIndex(want[name])
+        if want["reference"]:
+            self._use_source(want["reference"])
 
     def _restore(self, entry):
         self.engine.setCurrentIndex(self.engine.findData(entry["engine"]))

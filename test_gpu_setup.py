@@ -1913,8 +1913,34 @@ class StopsOnOtherPcTest(unittest.TestCase):
                         mock.patch.object(gpu_setup.shutil, "disk_usage",
                                           lambda path: SimpleNamespace(free=free.get(Path(path), 60 * 10 ** 9))):
                     self.assertEqual(setup.run(), "ok")
-                self.assertEqual(set(seen), {(str(self.root / "tmp"), True)} if own else {(None, False)})
+                self.assertEqual({there for _, there in seen}, {True})
+                self.assertEqual({str(Path(folder).parent) for folder, _ in seen}, {str(self.root if own else place)})
                 self.assertFalse((self.root / "tmp").exists())
+                self.assertEqual(list(place.iterdir()), [])  # PC の TEMP にも、残り物を置いていかない
+
+    def test_what_a_stopped_download_left_is_removed_before_the_next_try(self):
+        """止めた pip は取りかけを残す。残すと、やり直しのたびに数 GB ずつ減る。"""
+        left = []
+
+        def on_call(command):
+            folder = Path(setup.runner.settings["TEMP"])
+            left.append(list(folder.iterdir()))
+            (folder / "pip-unpack-x").mkdir(exist_ok=True)
+        tries = []
+
+        def cut(command):
+            if "whl/cu128" in command:
+                tries.append(command)
+                return len(tries) < 3 and (1, "ConnectionError: x")
+            return None
+        setup = self.make(cut, on_call=on_call)
+        work = Path(tempfile.gettempdir())
+        before = set(work.glob("moviemaker-setup-*"))
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(len(tries), 3)
+        first = next(i for i, call in enumerate(setup.runner.calls) if "https://download.pytorch.org/whl/cu128" in call)
+        self.assertEqual(left[first + 1:first + 3], [[], []])
+        self.assertEqual(set(work.glob("moviemaker-setup-*")), before)
 
 
 class LineAndGuardTest(unittest.TestCase):
@@ -1994,6 +2020,46 @@ class LineAndGuardTest(unittest.TestCase):
             self.assertEqual(cuts[1:4], ["http://127.0.0.1:1080"] * 3)
             self.assertIsNone(cuts[-1])
             self.assertNotIn("127.0.0.1:1080", "\n".join(map(str, shown)))  # 社内のサーバー名を記録に残さない
+
+    def test_uv_waits_for_the_line_when_the_other_way_fails_too(self):
+        """替えた中継サーバーでも取れなければ、元のつなぎ方に戻し、いつもどおり待って取り直す。"""
+        self.on_pc()
+        tries = []
+
+        def fetch(url, dest, on_progress, is_cancelled):
+            tries.append(url)
+            if len(tries) < 3:
+                raise OSError("<urlopen error [WinError 10060] timed out>")
+            fake_fetch(url, dest, on_progress, is_cancelled)
+        with mock.patch.object(gpu_setup, "proxy_script", return_value="http://intra/proxy.pac"):
+            setup = self.make(lambda command: (0, "ROUTE http://proxy.example:8080/") if "powershell" in command else
+                              (7, "curl: (7) x") if "curl.exe" in command else None, fetch=fetch)
+            self.assertEqual(setup.run(), "ok")
+        self.assertEqual(len(tries), 3)
+        self.assertFalse(setup.runner.settings.get("HTTPS_PROXY"))
+
+    def test_a_proxy_that_answers_with_a_refusal_page_is_not_kept(self):
+        """中継サーバーが部品の代わりに断りのページを返しても、元のつなぎ方に戻す。そのサーバーの名前は記録に残さない。"""
+        self.on_pc()
+        tries = []
+
+        def rule(command):
+            if "powershell" in command:
+                return 0, "ROUTE http://px01.corp.example:8080/"
+            if "whl/cu128" in command:
+                tries.append(command)
+                if len(tries) == 1:
+                    return 1, "tcp connect error (os error 10060)"
+                if setup.runner.settings.get("HTTPS_PROXY"):
+                    return 1, "host='PX01.corp.example', port=8080\nERROR: No matching distribution found for torch"
+            return None
+        shown = []
+        with mock.patch.object(gpu_setup, "proxy_script", return_value="http://intra/proxy.pac"):
+            setup = self.make(rule)
+            self.assertEqual(setup.run(on_line=shown.append), "ok")
+        text = "\n".join(map(str, shown)).lower()
+        self.assertIn("（中継サーバー）", text)
+        self.assertNotIn("px01", text)
 
     def test_the_address_itself_is_not_a_proxy(self):
         """中継サーバーが無いとき、Windows は、聞いた宛先をそのまま答えることがある。"""
