@@ -1001,19 +1001,14 @@ class GpuSetup:
             line("CPU で動く作成には、アプリに同梱の部品を使います。動くかを確かめます。")
             step(5)
             code = self._try([self.bundle, "-c", CPU_CHECK], line, CHECK_LIMIT)
-            if code and bundled_ai.is_damage(self._output, code):
-                line("同梱の部品が動かないので、使わずに、環境を作ります。")
-                bundled_ai.mark(True)
-                self.bundle = self._base = None
-                return False
-            if code:  # メモリー不足など、PC のそのときの都合。環境を作っても、同じ所で止まる
-                raise Failed("check", self._hide(_stated(find_cause(self._output, code), self._output)))
             line("部品の中身が、作ったときと同じかを確かめます。")
-            if changed := bundled_ai.damage(bundled_ai.folder(), self._stop_if_cancelled):
-                line(f"同梱の部品の中身が違うので、使わずに、環境を作ります: {changed}")
+            if reason := bundled_ai.unusable(self._output, code, self._stop_if_cancelled):
+                line(f"同梱の部品を使えないので、使わずに、環境を作ります: {reason}")
                 bundled_ai.mark(True)
                 self.bundle = self._base = None
                 return False
+            if code:  # メモリー不足など、PC の側の都合。同じ部品で環境を作っても、同じ所で止まる
+                raise Failed("check", self._hide(_stated(find_cause(self._output, code), self._output)))
             bundled_ai.mark(False)
             self._served = True
             return True
@@ -1757,6 +1752,12 @@ class GpuSetupDialog(QDialog):
             self.bars.append(bar)
         grid.setColumnStretch(1, 1)
         root.addLayout(grid)
+        self._mode = "gpu"
+        if self._only_checks():  # 飛ばす手順（PyTorch の取得など）を並べると、これから大きな取得が始まるように見える
+            self._mode, self._shown = "cpu", (0, len(STEPS) - 1)
+        else:
+            self._shown = range(len(STEPS))
+        self._list_steps()
 
         root.addWidget(QLabel("出力（最後の部分）", objectName="muted"))
         self.output = QPlainTextEdit(readOnly=True)
@@ -1804,16 +1805,30 @@ class GpuSetupDialog(QDialog):
             QTimer.singleShot(0, self._autostart)
 
     @staticmethod
+    def _only_checks():
+        """同梱の部品が動くかを確かめるだけで終わる見込みか（GPU を使えないと分かっている PC）。"""
+        from . import video_preflight
+        return bool(bundled_ai.find()) and bool(video_preflight.known_blocked() or video_preflight.nvidia_absent())
+
+    def _list_steps(self):
+        """通る見込みの手順だけを、並べた順の番号で出す。"""
+        for row, (_, name) in enumerate(steps(self._mode)):
+            shown = row in self._shown
+            for part in (self.marks[row], self.names[row], self.bars[row]):
+                part.setVisible(shown)
+            if shown:
+                self.names[row].setText(f"{list(self._shown).index(row) + 1}. {name}")
+
+    @staticmethod
     def _lead_text():
         """これから何をするかの文。GPU を使えないと分かっている PC に、GPU 用の部品の取得を予告しない。"""
-        from . import video_preflight
         if not bundled_ai.find():
             return ("AI の機能（立ち絵の待機、AI 作画、相談、動画モデル）を動かす部品を入れます。"
                     "NVIDIA の GPU がある PC では GPU 用、無い PC では CPU 用の環境を作ります。回線によって 10〜30 分かかります。")
         ready = "立ち絵の待機、AI 作画、相談は、準備なしで使えます。"
-        if video_preflight.known_blocked() or video_preflight.nvidia_absent():
+        if GpuSetupDialog._only_checks():
             return ready + ("この PC では、動画モデルに使える NVIDIA の GPU が見つからないので、"
-                            "アプリに同梱の部品が動くかを確かめます。部品が動けば、取得する物はなく、環境を作る手順は飛ばします。")
+                            "アプリに同梱の部品が動くかを確かめます。部品が動けば、取得する物はありません。")
         return ready + ("ここでは、Wan や LTX などの動画モデルを使うために、NVIDIA の GPU 用の部品を入れます。"
                         "回線によって 10〜30 分かかります。")
 
@@ -1868,6 +1883,9 @@ class GpuSetupDialog(QDialog):
             self.setup.cancel()
 
     def _on_step(self, index):
+        if index not in self._shown:  # 同梱の部品が動かず、環境を作る道に移った
+            self._shown = range(len(STEPS))
+            self._list_steps()
         if index <= self._current:
             # CPU 用を作り直すために手順が戻ったときは、戻った先から後ろを、まだの表示に戻す
             for mark, bar in zip(self.marks[index:], self.bars[index:]):
@@ -1881,8 +1899,8 @@ class GpuSetupDialog(QDialog):
 
     def _on_mode(self, mode):
         """作る環境の種類が決まったら、手順の名前をその種類の物にする。"""
-        for row, (_, name) in enumerate(steps(mode)):
-            self.names[row].setText(f"{row + 1}. {name}")
+        self._mode = mode
+        self._list_steps()
 
     def _on_progress(self, pct):
         if self._current < 0:

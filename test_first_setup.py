@@ -85,7 +85,7 @@ class Case(unittest.TestCase):
         for name in list(os.environ):
             if name.startswith(("MOVIEMAKER_", "HF_")) or name == "ATELIER_HOME":
                 os.environ.pop(name)
-        os.environ.update(LLM_HOME=str(self.root / "models"), LOCALAPPDATA=str(self.root / "local"))
+        os.environ.update(HF_HOME=str(self.root / "hf"), LLM_HOME=str(self.root / "models"), LOCALAPPDATA=str(self.root / "local"))
         self.pin(patch.object(gpu_setup, "available", return_value=True))
         # 準備の状態は、この試験の中で作った環境だけで決める（動かす PC の PyTorch や、準備の有無を見ない）
         def state():

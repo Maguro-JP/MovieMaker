@@ -172,8 +172,8 @@ class Conversation(QObject):
         if code or err.strip():
             from . import debuglog
             debuglog.write(f"相談の処理（終了コード {code}）", err[-20000:])
-            if code and not self.stopped:
-                self._examine(err, code)
+            if code and not self.stopped and chat_failure_message(err) != UNKNOWN_FAILURE:
+                self._examine(err, code)  # 原因の分からない失敗は、このあとの _look_for_damage が、モデルと一緒に調べる
         try:
             if code:
                 raise ValueError

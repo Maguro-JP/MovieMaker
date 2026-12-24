@@ -36,7 +36,7 @@ _SUSPICIOUS = re.compile(r"ModuleNotFoundError|ImportError|No module named|canno
 # 出力を残さずに終わるときの終了コード（DLL が無い、DLL の中身が違う、イメージが壊れている、読み込みの途中の異常終了）
 _CODES = {0xC0000135, 0xC0000139, 0xC000007B, 0xC0000005, 0xC0000409, 0xC000012F}
 # 一式ではなく、PC のそのときの都合による失敗（gpu_setup.CAUSES のキー）
-_NOT_OURS = ("memory", "disk", "drive", "busy", "stuck", "longpath")
+_probing = threading.Lock()  # 確認は部品を全部読み込むので、メモリーの少ない PC のために、同時には 1 つだけ動かす
 
 _seen = {}  # フォルダーごとの、(見た時刻, 使えない理由)
 
@@ -149,15 +149,16 @@ def mark(broken):
 def damage(place, check=lambda: None):
     """作ったときと中身が違うファイルと、その理由。無ければ空。一式を全部読むので、失敗したあとと、準備のときだけに使う。
 
-    読むのを断られただけのファイルは、数えない（セキュリティーソフトの検査中など、待てば読めることがある）。
+    数えるのは、ファイルが無いことと、読めた中身が違うことだけ。読めなかっただけのファイル（セキュリティーソフトの検査中、
+    メモリー不足、ディスクの一時的な失敗）は数えない。使える一式を捨てると、数 GB の取得と組み立てに戻してしまう。
     check は、読む間に何度も呼ぶ関数（中止されたら例外を出す）。
     """
     place = Path(place)
     try:
         listed = json.loads((place / DIGESTS).read_text(encoding="utf-8")).items()
-    except (FileNotFoundError, PermissionError):
+    except OSError:
         return ""  # 控えの欠けは、problem が見つける
-    except (OSError, ValueError, AttributeError) as error:
+    except (ValueError, AttributeError) as error:
         return f"{DIGESTS}: {type(error).__name__}"
     for name, digest in listed:
         found = hashlib.sha256()
@@ -168,19 +169,24 @@ def damage(place, check=lambda: None):
                     if not (part := file.read(1 << 20)):
                         break
                     found.update(part)
-        except PermissionError:
+        except (FileNotFoundError, NotADirectoryError):
+            return f"{name}: ファイルがありません"
+        except OSError:
             continue
-        except OSError as error:
-            return f"{name}: {type(error).__name__}"
         if found.hexdigest() != digest:
             return f"{name}: 中身が違います"
     return ""
 
 
-def is_damage(lines, code):
-    """一式を動かした結果が、一式の側の壊れか。PC のそのときの都合（メモリー不足など）なら False。"""
-    from .gpu_setup import find_cause
-    return code != 0 and find_cause(lines, code) not in _NOT_OURS
+def unusable(lines, code, check=lambda: None):
+    """一式を動かした結果（出力と終了コード）と中身から、この一式を使うのをやめる理由。使い続けてよければ空。
+
+    止まり方の文と終了コードは、メモリー不足でも部品ごとに違うので、動かなかっただけでは壊れと決めない。
+    """
+    from .gpu_setup import CAUSES, find_cause
+    if changed := damage(folder(), check):
+        return changed
+    return CAUSES["blocked"][0] if code and find_cause(lines, code) == "blocked" else ""
 
 
 def examine(python, output, code, check=lambda: None):
@@ -192,6 +198,15 @@ def examine(python, output, code, check=lambda: None):
     """
     if not is_bundled(python) or not (output is None or _SUSPICIOUS.search(output) or (code or 0) & 0xFFFFFFFF in _CODES):
         return False
+    while not _probing.acquire(timeout=.1):
+        check()
+    try:
+        return find() is None or _probe(python, check)  # 待つ間に、ほかの確認が壊れを見つけていれば、動かし直さない
+    finally:
+        _probing.release()
+
+
+def _probe(python, check):
     from . import debuglog, gpu_setup
     runner, lines, codes = gpu_setup.ProcessRunner(), [], []
     runner.limit = PROBE_LIMIT
@@ -210,12 +225,9 @@ def examine(python, output, code, check=lambda: None):
         raise
     ended = codes[0] if codes else -1
     debuglog.write(f"同梱の AI の部品を確かめました（終了コード {ended}）", "\n".join(map(str, lines))[-4000:])
-    if ended == 0:
-        changed = damage(folder(), check)
-        debuglog.write("同梱の AI の部品の中身を比べました", changed or "作ったときと同じです")
-        if not changed:
-            return False
-    elif not is_damage(lines, ended):
+    reason = unusable(lines, ended, check)
+    debuglog.write("同梱の AI の部品の中身を比べました", reason or "作ったときと同じです")
+    if not reason:
         return False
     mark(True)
     return True

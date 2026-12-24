@@ -3,6 +3,7 @@
 一式は小さな偽物をその場で作る。動かす PC に入っている物（Python、GPU、準備の有無）では、結果が変わらない。
 """
 import ast
+import errno
 import hashlib
 import json
 import os
@@ -88,6 +89,10 @@ class Case(unittest.TestCase):
         bundled_ai.forget()
         self.addCleanup(bundled_ai.forget)
         self.python = str(bundled_ai.python_in(self.place))
+
+    def spoil(self):
+        """作ったあとで、一式の中身が変わった（大きさは同じ）ことにする。"""
+        (self.place / bundled_ai.DIGESTS).write_text(json.dumps({"Lib/torch.dll": "0" * 64}), encoding="utf-8")
 
     def ready(self, name):
         """準備済みの環境を置き、その Python の場所を返す。"""
@@ -293,6 +298,7 @@ class SetupTest(Case):
         self.fetch.assert_not_called()
 
     def test_a_bundle_that_does_not_run_is_replaced_by_a_prepared_environment(self):
+        self.spoil()
         setup = self.setup_with(gpu=False, fail=(f"{self.python} -c",), says="ImportError: DLL load failed while importing _C")
         self.assertEqual(setup.run(), "ok")
         self.assertIsNone(bundled_ai.find())
@@ -301,6 +307,7 @@ class SetupTest(Case):
 
     def test_a_refused_gpu_and_a_broken_bundle_still_end_with_a_cpu_environment(self):
         """一式から GPU 用を作れたあとで、一式の部品が読めないと分かる場合。uv は、そこで初めて取得する。"""
+        self.spoil()
         setup = self.setup_with(fail=(gpu_setup.CHECK, f"{self.python} -c"), says="ImportError: DLL load failed while importing _C")
         self.assertEqual(setup.run(), "ok")
         self.fetch.assert_called_once()
@@ -310,6 +317,13 @@ class SetupTest(Case):
         setup = self.setup_with(fail=("-m venv",), says="PermissionError: [WinError 5] Access is denied")
         self.assertEqual(setup.run(), "ok")
         self.fetch.assert_called_once()
+
+    def test_a_pc_that_cannot_run_a_sound_bundle_is_told_why(self):
+        """同じ部品で環境を作り直しても、同じ所で止まる。大きな取得を始めずに、理由を伝える。"""
+        setup = self.setup_with(gpu=False, fail=(f"{self.python} -c",), says="OSError: [WinError 1455] paging file is too small")
+        self.assertEqual(setup.run(), "check:memory")
+        self.fetch.assert_not_called()
+        self.assertEqual(bundled_ai.find(), self.python)
 
     def test_running_the_setup_clears_an_old_mark(self):
         bundled_ai.mark(True)
@@ -330,6 +344,7 @@ class ExamineTest(Case):
         return mock.patch.object(gpu_setup.ProcessRunner, "__call__", run)
 
     def test_a_failure_of_the_parts_is_confirmed_by_running_the_bundle(self):
+        self.spoil()
         with self.probe(1, "ImportError: DLL load failed while importing _C"):
             self.assertTrue(bundled_ai.examine(self.python, "ImportError: DLL load failed", 1))
         self.assertEqual(self.asked, [[self.python, "-c", gpu_setup.CPU_CHECK]])
@@ -344,6 +359,23 @@ class ExamineTest(Case):
         with self.probe(1, "OSError: [WinError 1455] paging file is too small"):
             self.assertFalse(bundled_ai.examine(self.python, "ImportError: x", 1))
         self.assertEqual(bundled_ai.find(), self.python)
+
+    def test_a_bundle_with_sound_contents_is_kept_whatever_the_probe_says(self):
+        """メモリー不足の止まり方は部品ごとに違うので、文と終了コードではなく、中身で決める。"""
+        (self.place / bundled_ai.DIGESTS).write_text(
+            json.dumps({"Lib/torch.dll": hashlib.sha256(self.library.read_bytes()).hexdigest()}), encoding="utf-8")
+        for code, text in ((1, "ImportError: Exception caught: std::bad_alloc"), (-6, "std::bad_alloc"), (0xC0000017, ""),
+                           (0xC000012D, ""), (-9, ""), (1, "DefaultCPUAllocator: not enough memory")):
+            with self.subTest(code=code, text=text), self.probe(code, text):
+                self.assertFalse(bundled_ai.examine(self.python, "ImportError: x", 1))
+                self.assertEqual(bundled_ai.find(), self.python)
+        self.library.write_bytes(b"\0" * self.library.stat().st_size)
+        with self.probe(1, "std::bad_alloc"):
+            self.assertTrue(bundled_ai.examine(self.python, "ImportError: x", 1))
+
+    def test_parts_stopped_by_the_pc_go_back_to_the_setup(self):
+        with self.probe(1, "OSError: [WinError 225] contains a virus"):
+            self.assertTrue(bundled_ai.examine(self.python, "ImportError: x", 1))
 
     def test_other_failures_and_other_pythons_are_not_examined(self):
         with self.probe(1):
@@ -413,6 +445,7 @@ class WorkerFailureTest(Case):
             "ファイルの途中が欠けている": "import collections\ncollections.gone",
             "中身が 0 になっている": "\0\0\0",
         }
+        self.spoil()
         for name, text in failures.items():
             for worker in ("story_worker.py", "generate_ai.py"):
                 with self.subTest(name, worker=worker):
@@ -455,6 +488,8 @@ class WorkerFailureTest(Case):
         self.assertEqual(self.make("story_worker.py"), "モデルが壊れています。")
         self.assertEqual(self.probed, [])
         self.repair.return_value = ""
+        self.assertNotIn(bundled_ai.BROKEN, self.make("story_worker.py"))  # 中身が正しければ、動かなくても残す
+        self.spoil()
         self.assertIn(bundled_ai.BROKEN, self.make("story_worker.py"))
 
 
@@ -497,8 +532,19 @@ class ContentsTest(Case):
         self.assertTrue(bundled_ai.damage(self.place))
 
     def test_a_file_in_use_does_not_condemn_the_bundle(self):
-        with mock.patch.object(Path, "open", side_effect=PermissionError(13, "in use")):
-            self.assertEqual(bundled_ai.damage(self.place), "")
+        library, read = self.library, Path.open
+
+        def refuse(error):
+            def opened(path, *args, **kwargs):
+                if path == library:
+                    raise error
+                return read(path, *args, **kwargs)
+            return mock.patch.object(Path, "open", opened)
+        for number in (errno.EACCES, errno.EIO, errno.ENOMEM, errno.EMFILE, errno.EINVAL):  # 待てば読めることがある失敗
+            with self.subTest(number=number), refuse(OSError(number, "x")):
+                self.assertEqual(bundled_ai.damage(self.place), "")
+        with refuse(FileNotFoundError(errno.ENOENT, "x")):
+            self.assertIn("torch.dll", bundled_ai.damage(self.place))
 
     def test_cancelling_stops_the_comparison(self):
         with self.assertRaises(KeyboardInterrupt):
@@ -532,6 +578,24 @@ class DialogTest(Case):
         self.library.unlink()
         bundled_ai.forget()
         self.assertIn("CPU 用の環境を作ります", self.lead())
+
+
+    def test_steps_that_will_be_skipped_are_not_listed(self):
+        def listed(dialog):
+            return [name.text() for name in dialog.names if not name.isHidden()]
+        dialog = gpu_setup.GpuSetupDialog(autostart=False)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(len(listed(dialog)), len(gpu_setup.STEPS))
+        self.absent.return_value = True
+        dialog = gpu_setup.GpuSetupDialog(autostart=False)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(listed(dialog), ["1. " + gpu_setup.STEPS[0][1], "2. " + dict(gpu_setup.steps("cpu"))["check"]])
+        dialog._on_mode("cpu")
+        dialog._on_step(5)
+        self.assertEqual(len(listed(dialog)), 2)
+        dialog._on_step(1)  # 同梱の部品が動かず、環境を作る道に移った
+        self.assertEqual(listed(dialog)[1], "2. " + gpu_setup.steps("cpu")[1][1])
+        self.assertEqual(len(listed(dialog)), len(gpu_setup.STEPS))
 
 
 class TrimTest(unittest.TestCase):
