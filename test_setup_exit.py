@@ -17,7 +17,7 @@ from unittest import mock
 sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 APP = QApplication.instance() or QApplication(["mm"])
 
@@ -198,6 +198,14 @@ class LeftoverTest(Case):
             getting_started.skip_useless_python()
             self.assertEqual(os.environ.get("MOVIEMAKER_AI_PYTHON"), configured)
 
+    def test_an_unfinished_environment_set_by_hand_is_not_used(self):
+        self.environment("gpu-1.4")
+        os.environ["MOVIEMAKER_AI_PYTHON"] = str(self.data / "gpu-1.4" / "Scripts" / "python.exe")
+        editor = self.editor()
+        self.start(editor)
+        self.assertEqual(self.made().engine, "turbo")
+        self.assertEqual(ai_movie.ai_python(gpu=False), str(bundled_ai.python_in(self.place)))
+
     def test_a_stale_python_setting_is_still_named_when_nothing_can_replace_it(self):
         self.pin(mock.patch.object(bundled_ai, "folder", return_value=None))
         os.environ["MOVIEMAKER_AI_PYTHON"] = str(self.root / "消えた" / "python.exe")
@@ -310,6 +318,16 @@ class SavedModelTest(Case):
         editor.text_button.click()
         self.assertEqual((self.made().engine, self.made().seconds), ("turbo", 10))
 
+    def test_a_length_a_picture_model_cannot_make_is_kept(self):
+        from moviemaker.chat_video import sample
+        editor = self.editor("wan22")
+        editor.artwork = str(sample())
+        self.start(editor, "夕暮れの海岸に白い波が打ち寄せる 9秒")
+        self.assertIn(DRAW, editor.conversation.entries[-1]["content"])
+        self.assertTrue(editor.text_button.isVisible())
+        editor.text_button.click()
+        self.assertEqual((self.made().engine, self.made().seconds, bool(self.made().reference)), ("turbo", 9, False))
+
     def test_words_that_are_not_a_movie_do_not_offer_the_button(self):
         self.absent.return_value = True
         editor = self.editor("wan")
@@ -418,6 +436,309 @@ class StoppedSetupTest(Case):
                 self.assertEqual(opened.called, draw)
                 if draw:
                     opened.return_value[0]._use_drawing.assert_called_once_with()
+
+
+class ModelLeftTest(Case):
+    """GPU 用の準備は済み、動画モデルの取得だけが残っている PC。"""
+
+    def setUp(self):
+        super().setUp()
+        self.environment("gpu-1.4", ready=True)
+        self.ready["model_ready"].side_effect = lambda engine: engine == "turbo"
+
+    def test_someone_who_chose_nothing_starts_with_the_drawing(self):
+        editor = self.editor()
+        self.assertEqual(editor.video_mode.currentData(), "turbo")
+        self.assertEqual(first_setup.Plan(None).engine, "turbo")
+        self.start(editor)
+        self.assertEqual(self.made().engine, "turbo")
+
+    def test_the_fetch_window_has_the_way_out(self):
+        from moviemaker.chat_video import sample
+        for engine in ("wan", "wan22", "vace", "ltx"):
+            with self.subTest(engine):
+                self.job.reset_mock()
+                editor = self.editor(engine)
+                if engine != "wan":
+                    editor.artwork = str(sample())
+                self.start(editor)
+                self.job.assert_not_called()
+                window = self.window(editor)
+                self.assertEqual(self.shown(window), [DRAW, "あとで", "取得して作る"])
+                self.assertTrue(window.start_button.isDefault())
+                self.assertIn("モデルを取得しなくても", window.exit.label.text())
+                self.press(window, DRAW)
+                self.assertEqual(self.made().engine, "turbo")
+
+    def test_putting_the_fetch_off_leaves_the_button_and_changes_the_choice(self):
+        editor = self.editor("wan")
+        self.start(editor)
+        self.press(self.window(editor), "あとで")
+        self.assertEqual((editor.text_button.isHidden(), editor.text_button.text()), (False, DRAW))
+        self.assertIn("「生成モデル」も", editor.conversation.entries[-1]["content"])
+        editor.text_button.click()
+        self.assertEqual(self.made().engine, "turbo")
+        self.assertEqual(self.settings.value("video/nativeSelected"), "turbo")
+
+    def test_a_fetch_that_stopped_leaves_the_button(self):
+        editor = self.editor("wan")
+        self.start(editor)
+        window = self.window(editor)
+        with mock.patch.object(first_setup.FirstSetup, "_fetch", side_effect=OSError("x")):
+            window.start_button.click()
+        self.assertEqual([DRAW, "あとで", first_setup.FETCH_RESUME], self.shown(window))
+        self.press(window, "あとで")
+        self.assertIn("モデルの取得が途中で止まった", editor.conversation.entries[-1]["content"])
+        self.assertIn(DRAW, editor.conversation.entries[-1]["content"])
+        editor.text_button.click()
+        self.assertEqual(self.made().engine, "turbo")
+
+    def test_a_running_fetch_can_be_left(self):
+        editor = self.editor("wan")
+        self.start(editor)
+        window = self.window(editor)
+        job = mock.MagicMock()
+        job.cancel.set.side_effect = lambda: (setattr(window, "_result", "error"), window._ended())
+        with mock.patch.object(first_setup.FirstSetup, "_fetch", return_value=job):
+            window.start_button.click()
+            self.press(window, DRAW)
+        self.assertEqual(self.made().engine, "turbo")
+
+    def test_the_instruction_tab_has_the_way_out(self):
+        order = Request("海", None, 4, 24, str(self.root / "a.mp4"), size=(720, 1280), engine="wan")
+        editor = self.editor()
+        editor.start_tab_instruction(order)
+        self.press(self.window(editor), "あとで")
+        editor._show_editor_tab(0)
+        self.assertTrue(editor.tab_draw_button.isVisible())
+        editor.tab_draw_button.click()
+        self.assertEqual((self.made().engine, self.made().size), ("turbo", (720, 1280)))
+
+    def test_only_the_translator_left_does_not_offer_another_way(self):
+        """翻訳モデルは AI 作画にも要るので、替えても、取得する物は減らない。"""
+        self.ready["model_ready"].side_effect = None
+        self.ready["translator_ready"].return_value = False
+        editor = self.editor("wan")
+        self.start(editor)
+        self.assertNotIn(DRAW, self.shown(self.window(editor)))
+
+
+class UnusableGpuTest(Case):
+    """GPU 用の準備は済んでいるのに、GPU を使えない PC。"""
+
+    def setUp(self):
+        super().setUp()
+        self.environment("gpu-1.4", ready=True)
+
+    def learn(self, cause):
+        self.absent.return_value, self.blocked.return_value = cause == "absent", "" if cause == "absent" else cause
+
+    def test_someone_who_chose_nothing_starts_with_the_drawing(self):
+        for cause in ("absent", "old_driver", "gpu_model"):
+            with self.subTest(cause):
+                self.job.reset_mock()
+                self.learn(cause)
+                editor = self.editor()
+                self.assertEqual(editor.instructions.engine.currentData(), "simple")
+                self.start(editor)
+                self.assertEqual(self.made().engine, "turbo")
+
+    def test_a_chosen_model_is_refused_before_it_starts(self):
+        from moviemaker.chat_video import sample
+        for cause in ("absent", "old_driver"):
+            for engine in ("wan", "wan22"):
+                with self.subTest(cause=cause, engine=engine):
+                    self.job.reset_mock()
+                    self.learn(cause)
+                    editor = self.editor(engine)
+                    if engine != "wan":
+                        editor.artwork = str(sample())
+                    editor.chat.input.setPlainText(TEXT)
+                    editor.chat.send()
+                    self.job.assert_not_called()
+                    self.assertIn(DRAW, editor.conversation.entries[-1]["content"])
+                    editor.text_button.click()
+                    self.assertEqual(self.made().engine, "turbo")
+                    editor._instruction_job = None
+
+    def test_an_answer_after_the_start_changes_the_first_choice(self):
+        asking = self.pin(mock.patch.object(video_preflight, "asking", return_value=True))
+        editor = self.editor()
+        self.assertEqual(editor.video_mode.currentData(), "wan")
+        self.learn("old_driver")
+        asking.return_value = False
+        self.wait(lambda: editor.video_mode.currentData() == "turbo")
+
+    def test_a_python_set_by_hand_is_not_judged(self):
+        """答えの元は、アプリが入れる PyTorch の決まり。自分で用意した環境は、別の版で動くことがある。"""
+        python = self.root / "mine" / "python.exe"
+        (python.parent / "Lib" / "site-packages" / "torch").mkdir(parents=True)
+        python.write_bytes(b"")
+        os.environ["MOVIEMAKER_AI_PYTHON"] = str(python)
+        self.learn("old_driver")
+        self.assertEqual((getting_started.gpu_ready()[0], getting_started.video_model_blocked()), (True, ""))
+
+
+class HollowTest(Case):
+    """済んだ印だけが残り、PyTorch の無い GPU 用の環境。"""
+
+    def setUp(self):
+        super().setUp()
+        self.environment("gpu-1.4", ready=True, torch=False)
+
+    def test_a_chosen_model_shows_the_way_out_before_it_starts(self):
+        from moviemaker.chat_video import sample
+        for engine in ("wan", "wan22"):
+            with self.subTest(engine):
+                self.job.reset_mock()
+                editor = self.editor(engine)
+                if engine != "wan":
+                    editor.artwork = str(sample())
+                self.start(editor)
+                self.job.assert_not_called()
+                window = self.window(editor)
+                self.assertTrue(window.plan.setup)
+                self.assertEqual(window.plan.items[0].size, gpu_setup.torch_bytes("gpu")[0])  # 取得済みとは数えない
+                self.press(window, DRAW)
+                self.assertEqual(self.made().engine, "turbo")
+
+    def test_without_anything_else_the_setup_is_asked_for(self):
+        self.pin(mock.patch.object(bundled_ai, "folder", return_value=None))
+        self.assertEqual(getting_started.ai_state()[0], "")
+        self.assertTrue(getting_started.needs_setup())
+
+
+class FailedMovieTest(Case):
+    """始まった作成が、GPU の理由で止まったとき。"""
+    CAUSE = "Wan 2.1 には BF16 対応の NVIDIA GPU と CUDA 版 PyTorch が必要です。"
+
+    def setUp(self):
+        super().setUp()
+        self.environment("gpu-1.4", ready=True)
+        self.job.side_effect = lambda request, _parent: mock.MagicMock(request=request)
+        self.warning = self.pin(mock.patch.object(desktop.QMessageBox, "warning"))
+
+    def fail_with(self, editor, error):
+        editor._instruction_result = ("", error, False)
+        editor._instruction_finished()
+        APP.processEvents()
+
+    def test_the_window_goes_on_to_the_drawing(self):
+        for engine in ("", "wan"):
+            for error in (self.CAUSE, "CUDA error: no kernel image is available", "GPU のメモリーが不足しました。",
+                          "AI 環境の部品が足りないか壊れています。「はじめに・使い方…」から"):
+                with self.subTest(engine=engine, error=error):
+                    self.job.reset_mock()
+                    self.settings.remove("video/nativeSelected")
+                    editor = self.editor(engine)
+                    self.start(editor)
+                    self.assertEqual(self.made().engine, "wan")
+                    self.fail_with(editor, error)
+                    box = editor._failure_box
+                    self.addCleanup(box.deleteLater)
+                    self.assertIn(error, box.text())
+                    self.assertEqual(box.defaultButton().text(), DRAW)
+                    before = len(editor.conversation.entries)
+                    self.press(box, DRAW)
+                    self.assertEqual(self.job.call_args.args[0].engine, "turbo")
+                    self.assertEqual(self.settings.value("video/nativeSelected"), "turbo")
+                    self.assertFalse([each for each in editor.conversation.entries[before:] if each["role"] == "user"])
+                    editor._instruction_job = None
+        self.warning.assert_not_called()
+
+    def test_closing_the_window_leaves_the_button_in_the_chat(self):
+        editor = self.editor("wan")
+        editor.chat.input.setPlainText(TEXT)
+        editor.chat.send()
+        self.fail_with(editor, self.CAUSE)
+        self.press(editor._failure_box, "OK")
+        self.assertEqual((editor.text_button.isHidden(), editor.text_button.text()), (False, DRAW))
+        self.assertEqual(editor.chat.input.toPlainText(), TEXT)
+        editor.text_button.click()
+        self.assertEqual(self.job.call_args.args[0].engine, "turbo")
+
+    def test_going_on_from_the_chat_does_not_leave_the_text(self):
+        editor = self.editor("wan")
+        editor.chat.input.setPlainText(TEXT)
+        editor.chat.send()
+        self.fail_with(editor, self.CAUSE)
+        self.press(editor._failure_box, DRAW)
+        self.assertEqual(self.job.call_args.args[0].engine, "turbo")
+        self.assertEqual(editor.chat.input.toPlainText(), "")
+
+    def test_the_size_is_shown_when_the_drawing_needs_a_model(self):
+        self.ready["model_ready"].side_effect = lambda engine: engine == "wan"
+        editor = self.editor("wan")
+        self.start(editor)
+        self.fail_with(editor, self.CAUSE)
+        self.press(editor._failure_box, DRAW)
+        self.assertEqual(self.window(editor).plan.engine, "turbo")
+
+    def test_the_instruction_tab_keeps_its_order(self):
+        order = Request("海", None, 4, 24, str(self.root / "a.mp4"), size=(720, 1280), engine="wan")
+        editor = self.editor()
+        editor.start_tab_instruction(order)
+        self.fail_with(editor, self.CAUSE)
+        self.press(editor._failure_box, DRAW)
+        made = self.job.call_args.args[0]
+        self.assertEqual((made.engine, made.size, made.destination), ("turbo", (720, 1280), order.destination))
+
+    def test_other_reasons_do_not_name_another_way(self):
+        """空きや保存先の理由は、作り方を替えても直らない。"""
+        for error in ("ディスクの空きが足りず、作成が止まりました。", "保存先に書き込めません。"):
+            editor = self.editor("wan")
+            self.start(editor)
+            self.fail_with(editor, error)
+            self.assertEqual(self.warning.call_args.args[2], error)
+
+
+class FetchWordsTest(Case):
+    """準備の要らない PC に、準備を求めているように読ませない。"""
+
+    def words(self, widget):
+        return "\n".join(each.text() for each in widget.findChildren(QLabel) if each.isVisibleTo(widget))
+
+    def test_a_fetch_is_called_a_fetch(self):
+        self.ready["model_ready"].return_value = False
+        editor = self.editor()
+        self.start(editor)
+        window = self.window(editor)
+        self.assertEqual(self.shown(window), ["あとで", "取得して作る"])
+        self.assertTrue(window.windowTitle().startswith("モデルの取得"))
+        self.assertIn("AI の準備は要りません", window.lead.text())
+        self.assertNotIn("まとめて準備", self.words(window))
+        with mock.patch.object(first_setup.FirstSetup, "_fetch", return_value=mock.MagicMock()):
+            window.start_button.click()
+        self.assertEqual(window.heading.text(), "モデルを取得しています")
+        window._stop("止まりました")
+        self.assertEqual(self.shown(window), ["あとで", "続きから取得する"])
+        self.assertNotIn("準備", self.words(window))
+
+    def test_a_setup_is_still_called_a_setup(self):
+        editor = self.editor("wan")
+        self.start(editor)
+        window = self.window(editor)
+        self.assertTrue(window.windowTitle().startswith("まとめて準備"))
+        self.assertNotIn("要りません", window.lead.text())
+
+    def test_the_words_follow_the_way_that_was_taken(self):
+        self.ready["model_ready"].return_value = False
+        self.disk.return_value = SimpleNamespace(free=GB)
+        editor = self.editor("wan")
+        self.start(editor)
+        window = self.window(editor)
+        self.press(window, DRAW)  # AI 作画のモデルの空きも足りないので、始まらない
+        self.assertTrue(window.windowTitle().startswith("モデルの取得"))
+        self.disk.return_value = SimpleNamespace(free=500 * GB)
+        self.press(window, first_setup.CHECK_SPACE)
+        self.assertIn("取得して作る", self.shown(window))
+
+    def test_getting_started_says_the_same(self):
+        self.ready["model_ready"].return_value = False
+        guide = getting_started.GettingStarted()
+        self.addCleanup(guide.deleteLater)
+        self.assertEqual(guide.prepare_button.text(), "モデルを取得する")
+        self.assertIn("AI の準備は要りません", guide.lead.text())
 
 
 if __name__ == "__main__":

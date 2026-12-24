@@ -193,7 +193,9 @@ class OneAnswerTest(Case):
     def test_gpu_that_is_ready_is_used_from_the_start(self):
         self.pc(gpu=True)
         self.pin(patch.object(getting_started, "ai_state", return_value=("gpu", "")))
-        self.assertEqual((first_setup.Plan(None).kind, first_setup.Plan(None).engine), ("gpu", "wan"))
+        for fetched, engine in ((True, "wan"), (False, "turbo")):  # 選んでいない人を、約 29 GB の取得から始めさせない
+            with self.subTest(fetched=fetched), patch.object(first_setup, "model_ready", return_value=fetched):
+                self.assertEqual((first_setup.Plan(None).kind, first_setup.Plan(None).engine), ("gpu", engine))
 
     def test_gpu_pc_goes_from_the_text_to_the_movie_with_one_click(self):
         self.pc(gpu=True)

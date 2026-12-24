@@ -25,7 +25,7 @@ from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
 from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
-from .getting_started import DRAW, GPU_ENGINES, accent, skip_useless_python
+from .getting_started import DRAW, GPU_ENGINES, accent, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
 from .instruction import InstructionJob, Instructions, Request, WAN_SECONDS
 from .media_check import first_frame_png
@@ -300,6 +300,10 @@ def _model_label(engine, model_path, model_profile):
     from .local_video import NAMES
     names = {**NAMES, "wan": "Wan 2.1", "turbo": "AI 作画", "simple": "簡易アニメ", "portrait": "立ち絵の待機"}
     return Path(model_path).name if model_path and not model_profile else names.get(engine, engine)
+
+
+# GPU か、GPU 用の部品が理由の失敗。AI 作画なら、GPU を使わずに作れる。空き容量や保存先の理由は、作り方を替えても直らない
+_GPU_CAUSE = re.compile(r"GPU|CUDA|cuDNN|NVIDIA|torch|kernel image|メモリ|AI 環境|AI の準備|AI の処理が", re.I)
 
 
 class CreationError(str):
@@ -674,6 +678,7 @@ class Editor(QMainWindow):
         self.instructions.engine.currentIndexChanged.connect(lambda _index:self.tab_draw_button.hide())
         for changed in (self.instructions.prompt.textChanged,self.instructions.seconds.valueChanged):  # 前の文と長さで作らせない
             changed.connect(lambda *_:self.tab_draw_button.hide())
+        self._gpu_watch = watch_gpu(self, self._learned_gpu)
         self.edit_tabs.addTab(self.chat,"チャット")
         # モデルは、ほかの画面でも取得できる。「指示」タブを開くたびに、いまの残りの量で書き直す
         self.edit_tabs.currentChanged.connect(lambda index:self._explain_engine() if index==0 else None)
@@ -958,19 +963,27 @@ class Editor(QMainWindow):
 
     def _pick_default_model(self):
         """「生成モデル」に、前に選んだ物を出す。まだ選んでいない人には、文章だけで作れる物を、この PC に合わせて選ぶ。"""
-        from .getting_started import gpu_ready, video_model_blocked
+        from .getting_started import video_model_blocked, wan_first
         index, lent = self._chosen_model(), self._lent
         if self._lent and self._engine_of(self._lent) in TEXT_ENGINES and not video_model_blocked():
             self._lent = ""  # 選んであった物が、使えるようになった
         if index < 0 or self._lent:
             try:
-                ready = gpu_ready()[0]
+                ready = wan_first()
             except Exception:  # 準備の状態を読めなくても、画面は開けるようにする
                 ready = False
             self._default_model = "wan" if ready else "turbo"
             index = self.video_mode.findData(self._default_model)
         self.video_mode.setCurrentIndex(index)
         if lent:
+            self._model_changed()
+
+    def _learned_gpu(self):
+        """GPU を使えないという答えが、画面を出したあとに届いた。アプリが Wan 2.1 を選んであったら、作れる物に替える。"""
+        from .getting_started import video_model_blocked
+        if (self._default_model == "wan" and self._chosen_model() < 0 and self._instruction_job is None
+                and self.video_mode.currentData() == "wan" and video_model_blocked()):
+            self._pick_default_model()
             self._model_changed()
 
     def _engine_of(self, key):
@@ -1144,18 +1157,28 @@ class Editor(QMainWindow):
     def _offer_drawing(self):
         """GPU の要る生成モデルで作れなかった文を、1 つのボタンで、AI 作画で作れるようにする。出せたら、伝える文を返す。"""
         from .getting_started import can_draw
-        if self._wan_ready() or not can_draw() or not self._text_makes_movie():
+        if not can_draw() or not self._text_makes_movie():
             return ""
         self._offer_text_only(True, DRAW)
-        return f"「{DRAW}」のボタンを押すと、送った文を、準備なしで「文章から動画 / AI 作画」で作ります。"
+        return f"「{DRAW}」のボタンを押すと、送った文を、GPU の要らない「文章から動画 / AI 作画」で作ります。「生成モデル」もそれに替わります。"
+
+    def _explain_length(self, exc, engine, model_path):
+        """長さの断り exc に、AI 作画で作る出口を付ける。まだ使えない生成モデルの上限に合わせて、文を書き直させない。"""
+        from .getting_started import drawing_instead
+        told = "秒で指定" in str(exc) and drawing_instead(engine, model_path) and self._offer_drawing()
+        return ValueError(f"{exc}\n{told}AI 作画で作れる長さは 1〜10 秒です。" if told else str(exc))
 
     def _make_from_text(self):
         """入力欄の文（空なら断った文）を、文章だけで作れる生成モデルで、新しい動画にする。選んであった物は、設定に残す。
+        「AI 作画で作る」と出ているときは、その名前のとおりに作り、次から同じ所で止まらないように、設定も替える。
 
         前の動画への直しや操作の言葉に読める文でも、作ると決めて押したので、読み替えない。"""
         if self._instruction_job is not None:
             return
-        self._lend_model("wan" if self._wan_ready() else "turbo")
+        if self.text_button.text() == DRAW:
+            self._use_drawing()
+        else:
+            self._lend_model("wan" if self._wan_ready() else "turbo")
         self._new_text = self.chat.input.toPlainText().strip() or self._refused_text.strip()
         self.chat.input.setPlainText(self._new_text)
         self.chat.send()
@@ -1329,8 +1352,9 @@ class Editor(QMainWindow):
 
     @staticmethod
     def _wan_ready():
-        from .getting_started import gpu_ready
-        return gpu_ready()[0]
+        """文章だけの依頼を、いま Wan 2.1 で始められるか。準備か取得が残っていれば、AI 作画で作る。"""
+        from .getting_started import wan_first
+        return wan_first()
 
     def repeat_text_video(self):
         """前の依頼を、文章だけから作る選択中の生成モデルで、同じ条件（シードも同じ）のまま作り直す。"""
@@ -1607,14 +1631,11 @@ class Editor(QMainWindow):
         notice = "\n".join(filter(None, (self._text_only_note, notice)))
         if not edit and mode in TEXT_ENGINES and not t.startswith(("再生成","別案","作り直し")):
             from .chat_video import output_fps, video_prompt
-            from .getting_started import drawing_instead
             content = without_generate_mark(raw)
             try:
                 seconds, prompt = video_prompt(content, 10 if mode == "turbo" else 5)
             except ValueError as exc:
-                # 準備ができていない生成モデルの上限に合わせて、文を書き直させない
-                told = drawing_instead(mode) and self._offer_drawing()
-                raise ValueError(f"{exc}\n{told}AI 作画で作れる長さは 1〜10 秒です。" if told else str(exc)) from exc
+                raise self._explain_length(exc, mode, model_path) from exc
             self._start_text(prompt, seconds, output_fps(content,self._video_fps()), marked=content != raw)
             return self._start_reply(notice)
         # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
@@ -1636,7 +1657,10 @@ class Editor(QMainWindow):
             if not self.artwork:
                 raise ValueError(self._picture_needed())
             backend = {"backend":(mode,model_path)} if change_only else {}
-            return self.create_from_art(content,**backend) or self._start_reply(notice)
+            try:
+                return self.create_from_art(content,**backend) or self._start_reply(notice)
+            except ValueError as exc:
+                raise self._explain_length(exc, mode, model_path) from exc
         if t.startswith(("再生成","別案","作り直し")):
             from dataclasses import replace
             if not hasattr(self,"last_request"):
@@ -1789,15 +1813,12 @@ class Editor(QMainWindow):
             self._show_editor_tab(2)
             self._return_text()
         else:
-            from .getting_started import drawing_instead
-            drawing = drawing_instead(engine) and self._last_order is not None
+            from .getting_started import can_draw
+            drawing = engine in GPU_ENGINES and can_draw() and self._last_order is not None
             text = reason + (f"\n下の「{DRAW}」を押すと、同じ指示と保存先のまま、「AI 作画 / SD-Turbo」で作れます。" if drawing else
                              "\n上の欄で「AI 作画 / SD-Turbo」を選ぶと、文章だけで作れます。")
             self.instructions.explanation.setText(text)
-            self._tab_refused = self._last_order
-            self.tab_draw_button.setVisible(drawing)
-            if drawing:  # 低い画面でも、理由の文の下に隠れたままにしない
-                QTimer.singleShot(0,lambda:self.instructions._scroll.ensureWidgetVisible(self.tab_draw_button,0,8))
+            self._offer_tab_drawing(drawing)
         self.conversation.post(text)
         self.statusBar().showMessage(reason)
         self._update_repeat()
@@ -1810,6 +1831,13 @@ class Editor(QMainWindow):
     def _start_holds_text(self):
         """最後に送った文が、最初の画面から送った物で、いまもその欄に残っているか。"""
         return self._from_start and self.start_input.toPlainText().strip() == self._sent_text.strip()
+
+    def _offer_tab_drawing(self, shown):
+        """「指示」タブの「AI 作画で作る」を、最後の依頼のために出す。"""
+        self._tab_refused = self._last_order
+        self.tab_draw_button.setVisible(shown)
+        if shown:  # 低い画面でも、理由の文の下に隠れたままにしない
+            QTimer.singleShot(0,lambda:self.instructions._scroll.ensureWidgetVisible(self.tab_draw_button,0,8))
 
     def _return_text(self):
         """作れなかった依頼の文を、入力欄に戻す（打ち直させない）。次の文を書き始めているときは、それを残す。
@@ -1953,7 +1981,7 @@ class Editor(QMainWindow):
         name = self._model_name(self.video_mode.currentData())
         if engine not in TEXT_ENGINES and not self.artwork:
             reason = f"選んである「{name}」は資料絵が要るので"
-            ready = getting_started.gpu_ready()[0]
+            ready = self._wan_ready()
             back = "資料絵を選ぶと、選んであった作り方に戻ります。"
         elif engine == "wan" and self._chosen_model() >= 0 and getting_started.video_model_blocked():
             reason = f"選んである「{name}」は NVIDIA の GPU が要り、この PC では使えないので"
@@ -2858,7 +2886,7 @@ class Editor(QMainWindow):
                         self._not_started(text, req.engine, from_chat)
                 self._update_repeat()
                 self._asking = True  # 答えを待つ間は、まだ作り始めていない
-                drawing = plan is not None and plan.setup and getting_started.drawing_instead(req.engine)
+                drawing = gpu and plan is not None and plan.heavy() and getting_started.can_draw()
                 exits = dict(draw=lambda: self._draw_request(req, listed, from_chat),
                              draw_first=not (self._model_picked if from_chat else self._tab_picked),
                              draw_note="資料絵は使わず、書いた文だけで作ります。" if req.reference else "") if drawing else {}
@@ -2918,8 +2946,10 @@ class Editor(QMainWindow):
         self._offer_text_only(False)
         self._instruction_job.start()
 
-    def _draw_request(self, req, listed=False, from_chat=True):
-        """GPU の要る生成モデルへの依頼 req を、GPU 用の準備をせずに、AI 作画で作る。文、長さ、保存先は変えない。"""
+    def _draw_request(self, req, listed=False, from_chat=True, *, download_ok=None):
+        """GPU の要る生成モデルへの依頼 req を、GPU 用の準備をせずに、AI 作画で作る。文、長さ、保存先は変えない。
+
+        download_ok は、AI 作画のモデルの大きさを、もう見せてあるか。省くと、チャットの依頼なら見せてあるとみなす。"""
         from dataclasses import replace
         new = replace(req, engine="turbo", model_path="", model_profile="", stabilize=False, reference=None, plan=None)
         if from_chat:
@@ -2932,7 +2962,7 @@ class Editor(QMainWindow):
             told = ""
         self._show_setup_button(False)
         self.conversation.post("「文章から動画 / AI 作画」で作ります。" + told)
-        self.start_instruction(new, listed=listed, from_chat=from_chat, download_ok=from_chat)
+        self.start_instruction(new, listed=listed, from_chat=from_chat, download_ok=from_chat if download_ok is None else download_ok)
         if from_chat and self._instruction_job is not None:
             self.chat.input.setFocus()
 
@@ -3132,7 +3162,7 @@ class Editor(QMainWindow):
             self.statusBar().showMessage("作成を停止しました。既存ファイルは変更していません。")
         elif error:
             self.statusBar().showMessage("動画を作成できませんでした。")
-            self.export_error(CreationError(error))
+            self._creation_failed(job.request, error)
         elif path:
             from .getting_started import SETTING
             self._settings.setValue(SETTING, True)  # 1 本できた人に、初めての人への案内を続けない
@@ -3288,7 +3318,29 @@ class Editor(QMainWindow):
     def preview_error(self, error):
         QMessageBox.warning(self, "プレビューを作れません", error)
 
-    def export_error(self, error):
+    def _creation_failed(self, req, error):
+        """作成が失敗した理由の窓を出す。GPU の理由なら、同じ指示を AI 作画で作る出口を付ける。窓を閉じた人にも、同じボタンを残す。"""
+        from .getting_started import can_draw
+        if req.engine not in GPU_ENGINES or not _GPU_CAUSE.search(error) or not can_draw():
+            self.export_error(CreationError(error))
+            return
+        from_chat = self._from_chat
+        if from_chat:
+            self._offer_drawing()
+        else:
+            self._offer_tab_drawing(True)
+
+        def draw():
+            if self._instruction_job is not None or self.job is not None:
+                return
+            if from_chat and self.chat.input.toPlainText() == self._sent_text:
+                self.chat.input.clear()  # 失敗して戻した文。もう作り始めるので、残すと、2 回頼むことになる
+            self._draw_request(req, listed=True, from_chat=from_chat, download_ok=False)
+        note = "資料絵は使わず、書いた文だけで作ります。" if req.reference else ""
+        self.export_error(CreationError(error), draw=draw, note=note)
+
+    def export_error(self, error, *, draw=None, note=""):
+        """失敗の窓。draw は、同じ指示を AI 作画で作る続き。渡すと「AI 作画で作る」のボタンを付け、note を添える。"""
         if not isinstance(error, CreationError):
             QMessageBox.warning(self, "書き出しできません", error)
             return
@@ -3299,14 +3351,24 @@ class Editor(QMainWindow):
             if words in error:
                 break
         else:
-            QMessageBox.warning(self, title, error)
-            return
-        box = self._failure_box = QMessageBox(QMessageBox.Icon.Warning, title, str(error),
+            label = ""
+            if draw is None:
+                QMessageBox.warning(self, title, error)
+                return
+        text = f"{error}\n\n「{DRAW}」を押すと、同じ指示を、GPU の要らない「文章から動画 / AI 作画」で作ります。{note}" if draw else str(error)
+        box = self._failure_box = QMessageBox(QMessageBox.Icon.Warning, title, text,
                                               QMessageBox.StandardButton.Ok, self)
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setEscapeButton(QMessageBox.StandardButton.Ok)  # 決めないと、ボタンが 2 つの窓は Esc でも × でも閉じない
-        go = box.addButton(label, QMessageBox.ButtonRole.ActionRole)
-        box.finished.connect(lambda _code: opener() if box.clickedButton() is go else None)
+        ways = {}
+        if draw:  # いちばん勧める。Enter でも押せる
+            button = box.addButton(DRAW, QMessageBox.ButtonRole.ActionRole)
+            accent(button, True)
+            box.setDefaultButton(button)
+            ways[button] = draw
+        if label:
+            ways[box.addButton(label, QMessageBox.ButtonRole.ActionRole)] = opener
+        box.finished.connect(lambda _code: ways.get(box.clickedButton(), lambda: None)())
         box.open()
 
     def closeEvent(self, event):
