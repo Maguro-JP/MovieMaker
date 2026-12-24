@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from . import bundled_ai, net_route
+from . import bundled_ai, bundled_models, net_route
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 from .camera import boxes, plan
@@ -205,7 +205,8 @@ def rife_ready(folder, check, stage, optional):
             # 補間なしで続けられる方式では、続け方まで書いた文を出したままにする（worker の短い文で上書きしない）。
             stage(title, detail)
     if optional:
-        stage("補間", RIFE_CHECKING)
+        if not bundled_models.ready(bundled_models.RIFE):
+            stage("補間", RIFE_CHECKING)
     run_process([ai_python(), "-u", str(Path(__file__).with_name("generate_ai.py"))], Path(folder), check, notify,
                 dict(engine="rife_check", folder=str(folder), optional=optional))
     _rife_failed_at = _now() if missing else None
@@ -256,6 +257,7 @@ def run_process(args, folder, check, stage, config=None):
             text = repair(config, {ENV_KEYS[config["engine"]]: config["model_path"]}, check)
             raise ValueError(text or str(exc)) from exc
         use_fetched(config, env, hub_folder())
+        bundled_models.configure_worker(config, env)
         from .translator_model_store import configure_worker
         configure_worker(config, env, check=check)
         from . import turbo_model_store
@@ -441,7 +443,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         elif req.engine in ("wan22", "ltx", "vace", "vace_cpu"):
             config["anchor"] = getattr(req,"anchor",False)
             config["reference"] = str(Path(req.reference).resolve())
-        stage("AI", "生成環境を起動しています。初回はモデルを取得します。")
+        stage("AI", "生成環境を起動しています。" + ("" if bundled_models.ready(bundled_models.TURBO) and req.engine == "turbo" else "初回はモデルを取得します。"))
         worker = Path(__file__).with_name("generate_ai.py")
         blend = False
         def notify(title, detail):

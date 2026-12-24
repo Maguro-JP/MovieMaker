@@ -1,6 +1,8 @@
 # -AiPython を付けると、AI 用の Python の一式が入ったインストーラーとして確かめる。
 # 一式の場所を変え、書き込みを止めたうえで、部品を全部読み込ませる（tools/build_ai_python.py --check）。
-param([string]$ExistingInstaller = "", [switch]$AiPython)
+# -Models を付けると、通信を塞ぎ、モデルの置き場に無い場所を指した PC で、入れた物だけで動画を作らせる。
+# 1 本は使えるメモリーに上限を付けて（tools/check_bundled_movie.py）、1 本は入れたアプリの画面から（--full-check）作る。
+param([string]$ExistingInstaller = "", [switch]$AiPython, [switch]$Models)
 $ErrorActionPreference = "Stop"
 
 if (-not $ExistingInstaller) {
@@ -43,6 +45,37 @@ if ($AiPython) {
   if ($writable) { throw "The bundle is still writable; the check would prove nothing." }
   python tools/build_ai_python.py --check $bundle
   if ($LASTEXITCODE -ne 0) { throw "The installed AI bundle does not work ($LASTEXITCODE)." }
+}
+if ($Models) {
+  $python = Join-Path $dir "ai-python\python.exe"
+  $app = Join-Path $dir "MovieMaker.exe"
+  $rule = "MovieMaker offline check"
+  # 実行機では、ファイアウォールが切ってあることがある。切れていると、下の決まりが効かない
+  $before = Get-NetFirewallProfile | Select-Object Name, Enabled
+  Set-NetFirewallProfile -All -Enabled True
+  foreach ($program in $python, $app) {
+    New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $program -Action Block | Out-Null
+  }
+  $names = "HF_HOME", "LLM_HOME", "MOVIEMAKER_TURBO"
+  try {
+    & $python -c "import urllib.request; urllib.request.urlopen('https://huggingface.co', timeout=10)" 2>$null
+    if ($LASTEXITCODE -eq 0) { throw "The network is still open; the check would prove nothing." }
+    python tools/check_bundled_movie.py $dir --limit 3
+    if ($LASTEXITCODE -ne 0) { throw "The installed models cannot make a movie ($LASTEXITCODE)." }
+    foreach ($name in $names) { Set-Item "env:$name" (Join-Path $env:RUNNER_TEMP "no-such-place") }
+    $out = Join-Path $env:RUNNER_TEMP ("MovieMaker-check-" + [guid]::NewGuid().ToString("N"))
+    $run = Start-Process -FilePath $app -ArgumentList @('--full-check', "`"$out`"", '--movie-only') -PassThru
+    if (-not $run.WaitForExit(1800000)) {
+      Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue
+      throw "The installed app did not finish the first movie."
+    }
+    Get-Content (Join-Path $out "result.json") -Encoding utf8
+    if ($run.ExitCode -ne 0) { throw "The installed app cannot make the first movie offline ($($run.ExitCode))." }
+  } finally {
+    foreach ($name in $names) { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
+    Remove-NetFirewallRule -DisplayName $rule
+    foreach ($row in $before) { Set-NetFirewallProfile -Name $row.Name -Enabled $row.Enabled }
+  }
 }
 $exe = Join-Path $dir "MovieMaker.exe"
 if (-not (Test-Path $exe)) { throw "Installed EXE not found." }

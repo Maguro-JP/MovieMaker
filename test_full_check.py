@@ -48,9 +48,9 @@ class FullCheckTests(unittest.TestCase):
         self.window = Editor(QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat))
         self.addCleanup(self.window.deleteLater)
 
-    def run_check(self, outcome="ok", source="testsrc2=size=320x180:rate=24"):
+    def run_check(self, outcome="ok", source="testsrc2=size=320x180:rate=24", prepared=False, **options):
         """準備と生成だけを差し替え、指示の欄、案内の窓、作成の流れは本物を通す。"""
-        ready, failing = [], getattr(self, "failing", None)
+        ready, failing = [1] if prepared else [], getattr(self, "failing", None)
 
         def generate(req, *_args):
             movie(req.destination + ".tmp.mp4", source, req.seconds * req.fps)
@@ -70,7 +70,7 @@ class FullCheckTests(unittest.TestCase):
               patch.object(first_setup, "translator_ready", return_value=True), patch("moviemaker.desktop.InstructionJob", Job),
               patch.object(full_check.FullCheck, "consult", lambda _self: {"reply": "返事"}),
               patch("moviemaker.desktop.save_suggestion", lambda _settings: str(self.root / "idle-made.mp4"))):
-            code = full_check.FullCheck(self.app, self.window, self.root / "out", setup_limit=10, movie_limit=30).run()
+            code = full_check.FullCheck(self.app, self.window, self.root / "out", setup_limit=10, movie_limit=30, **options).run()
         # 開いたままの再生の部品が残ると、Windows では動画を消せない
         players = [player for player in self.window.findChildren(QMediaPlayer) if not player.source().isEmpty()]
         self.assertEqual(players, [])
@@ -85,6 +85,18 @@ class FullCheckTests(unittest.TestCase):
         self.assertAlmostEqual(record["steps"][3]["length"], full_check.SECONDS / .75, delta=.05)  # 「スローにして」が効いた長さ
         for name in ("movie.mp4", "edited.mp4", "idle.mp4", "4-made.png", "5-idle.png", "6-edit.png"):
             self.assertTrue((self.root / "out" / name).is_file(), name)
+
+    def test_the_movie_alone_passes_only_without_a_setup(self):
+        """同梱の物だけで作れるはずの検査は、準備や取得を求められたら通さない。"""
+        code, record = self.run_check(movie_only=True)
+        self.assertEqual(code, 1)
+        self.assertIn("取得を求める窓", record["error"])
+        self.window._setup_offer.reject()
+        self.window._setup_offer = None
+        code, record = self.run_check(prepared=True, movie_only=True)
+        self.assertEqual((code, record["error"]), (0, ""))
+        self.assertEqual([step["name"] for step in record["steps"]],
+                         ["指示を書いて作成を押す", "AI の準備", "動画の作成", "動画編集と書き出し"])
 
     def test_a_movie_that_ends_while_the_setup_window_closes_is_not_missed(self):
         agree = full_check.FullCheck.agree

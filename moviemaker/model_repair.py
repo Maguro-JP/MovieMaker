@@ -11,6 +11,7 @@ import errno
 import hashlib
 import json
 import os
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 
@@ -23,6 +24,7 @@ _MODELS = {"wan": ("wan21", "MOVIEMAKER_WAN"), "wan22": ("wan22", "MOVIEMAKER_WA
            "vace": ("vace", "MOVIEMAKER_VACE"), "vace_cpu": ("vace", "MOVIEMAKER_VACE"),
            "turbo": ("turbo", "MOVIEMAKER_TURBO"), "drawing": ("turbo", "MOVIEMAKER_TURBO")}
 AGAIN = "もう一度同じ操作をすると、足りない分だけを取得し直して、続けられます。"
+BUNDLE_BROKEN = "アプリに同梱のモデルのファイルが壊れていました。"
 SELECT_AGAIN = ("このアプリのいまの置き場とは別の場所にあるモデルです。ヘルプメニューの「モデル一覧…」でこのモデルを取得し、"
                 "「このモデルを使う」を押してから、もう一度お試しください。")
 _BAD_DISK = (23, 1117, 1392)  # Windows が、ディスクの傷で読めないときに返す番号
@@ -56,7 +58,8 @@ def known_broken(path):
         about = Path(path).stat()
     except OSError:
         return False
-    return _read_notes().get(_key(path)) == [about.st_size, about.st_mtime_ns]
+    from .bundled_models import stamp
+    return _read_notes().get(_key(path)) == [about.st_size, about.st_mtime_ns, *stamp(path)]
 
 
 def usable(path, size):
@@ -116,7 +119,13 @@ def _places(config, env):
         wanted.append(("writer", "MOVIEMAKER_WRITER"))
     if _JAPANESE.search(config.get("prompt") or ""):
         wanted.append(("translator", "MOVIEMAKER_TRANSLATOR"))
+    from . import bundled_models
     for name, key in wanted:
+        if place := bundled_models.holds(env.get(key)):
+            # 同梱の物は、取得する物と中身が違うので、使える残りをアプリの置き場へつなげない
+            items = [replace(item, path=item.path.partition("/")[2]) for item in bundled_models.files(place.name)]
+            yield place, items, (), import_module(f"{__package__}.{name}_model_store").snapshot_root(hub_folder()), ""
+            continue
         module = import_module(f"{__package__}.{name}_model_store")
         files = tuple({item.path: item for item in getattr(module, "_LEGACY_FILES", ()) + module._FILES}.values())  # 語彙は両方にある
         managed = module.snapshot_root(hub_folder())
@@ -151,7 +160,8 @@ def _reuse(source, target):
 
 def repair(config, env, check=lambda: None):
     """読み込みに失敗したモデルを照合する。壊れた物があれば取り直せる形にして、画面に出す文を返す。無ければ空。"""
-    kept, left, stuck, away, changes = [], [], [], [], []
+    from .bundled_models import holds, stamp
+    kept, left, stuck, away, changes, inside = [], [], [], [], [], []
     whole, lost = [], set()  # 共有の置き場の、使える残りと、取り直しの要るアプリの置き場
     for root, files, official, managed, change in _places(config, env):
         found = [(item, root / item.path, _sound(root / item.path, item, check)) for item in files]
@@ -161,6 +171,8 @@ def repair(config, env, check=lambda: None):
             whole += [(managed, path, managed / item.path) for item, path, sound in found if sound and item in official]
         if not broken:
             continue
+        if holds(root):
+            inside += [path for _, path in broken]
         if change:  # 名前を変えても、取得し直した物は使われない。残しておけば、次も同じ直し方を伝えられる
             changes.append(change)
             away += [path for _, path in broken]
@@ -169,22 +181,24 @@ def repair(config, env, check=lambda: None):
                 notes = _read_notes()
                 for _, path in broken:
                     about = path.stat()
-                    notes[_key(path)] = [about.st_size, about.st_mtime_ns]
+                    notes[_key(path)] = [about.st_size, about.st_mtime_ns, *stamp(path)]
                 _notes().parent.mkdir(parents=True, exist_ok=True)
                 _notes().write_text(json.dumps(notes, ensure_ascii=False), encoding="utf-8")
                 lost.add(managed)
-                left += [] if change else [path for _, path in broken]
+                left += [] if change or holds(root) else [path for _, path in broken]
             else:
                 kept += [store.set_aside(path, check) for _, path in broken]
         except InterruptedError:
             raise
         except (OSError, store.ModelStoreError):
-            stuck += [] if change else [path for _, path in broken]
+            stuck += [] if change or holds(root) else [path for _, path in broken]
+            if holds(root):
+                return BUNDLE_BROKEN + "MovieMaker を入れ直してください。"
     for managed, path, target in whole:  # 翻訳モデルは、重みと語彙の置き場が別なので、壊れていない方の置き場の物も使う
         if managed in lost:
             _reuse(path, target)
     if not kept and not left and not stuck and not away:
-        return ""
+        return BUNDLE_BROKEN + AGAIN + "MovieMaker を入れ直しても直ります。" if inside else ""
     names = [path.name.partition(store.ASIDE)[0] for path in kept] + [path.name for path in left + stuck + away]
     text = f"取得済みのモデルのファイルが壊れていました: {'、'.join(dict.fromkeys(names))}。"
     if stuck:

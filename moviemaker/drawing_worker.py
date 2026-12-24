@@ -10,6 +10,7 @@ def resized(pic, size):
 
 
 def local_frames(source, cfg, stage, translate, turbo_model):
+    import gc
     import torch
     torch.set_num_threads(2)
     # 文に切るのは translate の役目。ここで切ると、「4秒」だけの文で失敗し、文ごとにモデルを読み直す。
@@ -20,10 +21,12 @@ def local_frames(source, cfg, stage, translate, turbo_model):
     image = resized(source,size)
     steps = ("starting pose, before moving", "starting the motion", "mid gesture", "final pose")
     with torch.inference_mode():
-        for i,phase in enumerate(steps):
+        texts = [pipe.encode_prompt(f"{phase}, same character and clothing, {prompt}", device, 1, False)[0] for phase in steps]
+        pipe.text_encoder = None  # 絵を描く間は使わない。残すと、メモリーの少ない PC で足りなくなる
+        gc.collect()
+        for i,text in enumerate(texts):
             stage("原画生成", f"SD-Turbo img2img  {i+1}/4")
-            text = f"{phase}, same character and clothing, {prompt}"
-            yield pipe(prompt=text, image=image, strength=0.5, num_inference_steps=2,
+            yield pipe(prompt_embeds=text, image=image, strength=0.5, num_inference_steps=2,
                        guidance_scale=0, generator=torch.Generator(device=device).manual_seed(cfg["seed"])).images[0]
 
 

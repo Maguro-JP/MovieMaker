@@ -3245,7 +3245,7 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
             window = Editor(settings=QSettings(str(Path(directory) / "check.ini"), QSettings.Format.IniFormat))
             window.show()
-            return FullCheck(app, window, folder).run()
+            return FullCheck(app, window, folder, movie_only="--movie-only" in sys.argv).run()
     if "--ai-setup" in sys.argv[1:]:
         # スタートメニューの「MovieMaker GPU Setup」。編集画面を開かずに、アプリの中と同じ準備だけを進める。
         from .gpu_setup import GpuSetupDialog

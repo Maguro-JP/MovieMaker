@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import contextmanager
 from functools import lru_cache
+import gc
 import json
 import math
 import os
@@ -886,7 +887,7 @@ def turbo_model(image_input=False):
                                  "vae/config.json", "text_encoder/model.fp16.safetensors",
                                  "unet/diffusion_pytorch_model.fp16.safetensors",
                                  "vae/diffusion_pytorch_model.fp16.safetensors"])
-    variant = "fp16" if (Path(local) / "text_encoder/model.fp16.safetensors").exists() else None
+    _load_translator.cache_clear()  # 訳し終えた翻訳モデル（約 700 MB）を、絵の重みを読む前に手放す
     cuda = torch.cuda.is_available()
     device = "cuda" if cuda else "cpu"
     dtype = torch.float16 if cuda else torch.float32
@@ -895,11 +896,42 @@ def turbo_model(image_input=False):
         pipeline = StableDiffusionImg2ImgPipeline
     else:
         pipeline = StableDiffusionPipeline
-    pipe = pipeline.from_pretrained(
-        local, local_files_only=True, use_safetensors=True, variant=variant, torch_dtype=dtype)
+    options = dict(local_files_only=True, use_safetensors=True, torch_dtype=dtype,
+                   variant="fp16" if (Path(local) / "vae/diffusion_pytorch_model.fp16.safetensors").exists() else None)
+    if parts := light_parts(Path(local)):
+        options.update(turbo_parts(Path(local), *parts, device, dtype))
+    pipe = pipeline.from_pretrained(local, **options)
     pipe.set_progress_bar_config(disable=True)
     pipe.to(device)
     return pipe, device, dtype
+
+
+def light_parts(folder):
+    """文を読む部品と絵を描く部品の、重みのファイル。どちらかが 1 つのファイルでないフォルダー（自分で用意した物）なら None。"""
+    found = [next((path for end in (".light", ".fp16", "") if (path := folder / f"{name}{end}.safetensors").is_file()), None)
+             for name in ("text_encoder/model", "unet/diffusion_pytorch_model")]
+    return found if all(found) else None
+
+
+def turbo_parts(folder, text, unet, device, dtype):
+    """メモリーの大半を占める 2 つの部品を、重みを小さいまま持つ形で作る。残りは diffusers が読む。"""
+    from accelerate import init_empty_weights
+    from diffusers import UNet2DConditionModel
+    from transformers import CLIPTextConfig, CLIPTextModel
+    try:
+        from light_model import load
+    except ImportError:
+        from moviemaker.light_model import load
+    with init_empty_weights():
+        reader = CLIPTextModel(CLIPTextConfig.from_pretrained(folder / "text_encoder"))
+        painter = UNet2DConditionModel.from_config(UNet2DConditionModel.load_config(folder / "unet"))
+    return dict(text_encoder=load(reader, text, device, dtype), unet=load(painter, unet, device, dtype))
+
+
+def drop_reader(pipe):
+    """文を数値に変え終えた部品を捨てる。絵を描く間は使わず、残すと、メモリーの少ない PC で足りなくなる。"""
+    pipe.text_encoder = None
+    gc.collect()  # 部品の中の参照が輪になっていて、手を放しただけではメモリーが戻らない
 
 
 def turbo_size(size, draft=False):
@@ -1066,6 +1098,7 @@ def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
     with torch.inference_mode():
         embed = pipe.encode_prompt(prompt, device, 1, False)[0]
         plain = pipe.encode_prompt(HEADROOM_PROMPT, device, 1, False)[0] if wants_headroom(prompt) else None
+        drop_reader(pipe)
         for index in range(count):
             phase = index / (count - 1)
             angle = phase * motion * TURBO_CHANGE

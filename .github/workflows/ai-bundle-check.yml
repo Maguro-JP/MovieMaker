@@ -12,6 +12,8 @@ on:
       - 'moviemaker/bundled_ai.py'
       - 'moviemaker/ai_parts.py'
       - 'tools/ai_setup_check.py'
+      - 'moviemaker/light_model.py'
+      - 'test_light_model.py'
       - 'requirements-ai.txt'
       - 'tools/build_ai_python.py'
       - 'tools/smoke_installer.ps1'
@@ -42,6 +44,8 @@ jobs:
           cache-dependency-path: requirements-ai.txt
       - run: python -m pip install PySide6 pyinstaller imageio-ffmpeg
       - run: python tools/build_ai_python.py dist/ai-python
+      # 重みを小さいまま持つ作り方で、絵が変わらないか。torch が要るので、ほかの検査では飛ばされる
+      - run: dist/ai-python/python.exe -m unittest -v test_light_model
       - run: python -m PyInstaller --noconfirm MovieMaker.spec
       - name: 一式を入れたインストーラーを作り、入れて確かめる
         shell: pwsh

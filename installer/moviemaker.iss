@@ -30,6 +30,9 @@
 ; ワークフローは、時間を増やさないように渡さない。その場合のアプリは、
 ; 「AI の準備」で環境を作る。
 
+; モデルの一式 (tools/build_models.py が置く dist\models) も、同じ理由で
+; /DModels=<一式の絶対パス> を渡したときだけ {app}\models へ入れる。
+
 #define MyAppName "MovieMaker"
 #ifndef MyAppVersion
   #define MyAppVersion "1.5.0"
@@ -40,6 +43,11 @@
 #ifdef AiPython
   #if !FileExists(AddBackslash(AiPython) + "bundle.json")
     #error AiPython does not point at a finished bundle (bundle.json is missing).
+  #endif
+#endif
+#ifdef Models
+  #if !FileExists(AddBackslash(Models) + "sd-turbo\model_index.json")
+    #error Models does not point at a finished set (sd-turbo\model_index.json is missing).
   #endif
 #endif
 
@@ -92,6 +100,20 @@ Source: "{#AiPython}\*"; DestDir: "{app}\ai-python"; Flags: ignoreversion recurs
 [INI]
 Filename: "{app}\ai-python\installed.ini"; Section: "ai"; Key: "at"; String: "{code:InstalledAt}"
 #endif
+#ifdef Models
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\models"
+
+[Files]
+Source: "{#Models}\*"; DestDir: "{app}\models"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+; 壊れていると分かった物を、入れ直したあとはまた使えるように、入れた時刻を残す (moviemaker/bundled_models.py)。
+[INI]
+Filename: "{app}\models\installed.ini"; Section: "models"; Key: "at"; String: "{code:InstalledAt}"
+
+[UninstallDelete]
+Type: files; Name: "{app}\models\installed.ini"
+#endif
 
 [Icons]
 Name: "{autoprograms}\MovieMaker GPU Setup"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--ai-setup"; WorkingDir: "{#MyWorkDir}"
@@ -101,7 +123,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDi
 [Run]
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{#MyWorkDir}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
-#ifdef AiPython
+#if Defined(AiPython) || Defined(Models)
 [Code]
 function InstalledAt(Param: String): String;
 begin

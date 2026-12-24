@@ -102,13 +102,19 @@ class DrawingTest(unittest.TestCase):
             if not result:
                 raise ValueError("翻訳できませんでした。英語の指示を試してください。")
             return result
-        def pipe(prompt,image,**_):
-            prompts.append(prompt)
-            frame = Image.new("RGB",image.size,(len(prompts)*30,10,10))
-            return MagicMock(images=[frame])
+        class Pipe:
+            text_encoder = "文を読む部品"
+            def encode_prompt(self,text,*_):
+                prompts.append(text)
+                return (text,)
+            def __call__(self,prompt_embeds,image,**_):
+                drawn.append((prompt_embeds,self.text_encoder))
+                return MagicMock(images=[Image.new("RGB",image.size,(len(drawn)*30,10,10))])
+        drawn, pipe = [], Pipe()
         with patch.dict("sys.modules",torch=MagicMock()):
             draw(self.cfg,lambda *_:None,translate,lambda image_input:(pipe,"cpu",None))
         self.assertEqual(received,[self.cfg["prompt"]])
         self.assertEqual(len(prompts),4)
+        self.assertEqual(drawn,[(text,None) for text in prompts])  # 文を読む部品は、絵を描き始める前に捨てる
         for text in prompts:
             self.assertTrue(text.endswith("same character and clothing, Wave a hand, Nod"),text)

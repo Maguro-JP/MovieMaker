@@ -1,0 +1,23 @@
+Notice
+
+SD-Turbo (models/sd-turbo)
+--------------------------
+This Stability AI Model is licensed under the Stability AI Community License, Copyright © Stability AI Ltd. All Rights Reserved
+
+Powered by Stability AI
+
+Source: https://huggingface.co/stabilityai/sd-turbo
+        (revision b261bac6fd2cf515557d5d0707481eafa0485ec2)
+License: Stability-AI-Community-License.txt in this folder
+         Acceptable Use Policy: https://stability.ai/use-policy
+
+The Stability AI Materials were changed by the MovieMaker project. How they were modified:
+- text_encoder/model.fp16.safetensors and unet/diffusion_pytorch_model.fp16.safetensors were converted from
+  16-bit floating point weights to 8-bit integer weights with one scale value per output, and saved as
+  text_encoder/model.light.safetensors and unet/diffusion_pytorch_model.light.safetensors.
+- Biases and normalization weights, the VAE, the tokenizer, the scheduler and the configuration files are unchanged.
+The conversion program is tools/build_models.py and moviemaker/light_model.py in the MovieMaker repository.
+
+SD-Turbo には、8 ビットへの変換のほかに、手を加えていません。利用には、上の許諾と利用規約が適用されます。
+
+Other models in this package have their own notices: RIFE.txt, OPUS-MT.txt and Real-ESRGAN.txt in this folder.

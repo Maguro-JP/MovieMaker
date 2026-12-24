@@ -637,14 +637,20 @@ class PanelTest(Case):
 class AfterSetupTest(Case):
     """準備の窓を通ったあとの 1 本目も、続けて作る 2 本目と同じに扱う。"""
 
-    def start(self, text, asked="wan"):
+    def start(self, text, asked="turbo"):
+        """何も選んでいない人（AI 作画）か、GPU の PC で Wan 2.1 を選んだ人が、準備の窓を通って 1 本目を頼むまで。"""
         self.needs.return_value = True
-        editor = self.editor()
+
+        def choose(editor):
+            editor._settings.setValue("video/nativeSelected", asked if asked == "wan" else "")
+            editor._pick_default_model()
+        editor = self.editor(prepare=choose)
         editor.start_input.setPlainText(text)
         editor.start_chat.click()
         self.assertEqual(self.offer.call_args.kwargs["plan"].asked, asked)
         self.needs.return_value = False
-        self.gpu.return_value, self.state.return_value = (True, ""), ("gpu", "")
+        kind = "gpu" if asked == "wan" else "cpu"
+        self.gpu.return_value, self.state.return_value = (kind == "gpu", ""), (kind, "")
         self.offer.call_args.args[1]()
         self.settle()
         return editor
@@ -654,14 +660,17 @@ class AfterSetupTest(Case):
         self.state.return_value = ("", "")
 
     def test_first_and_second_movies_have_the_same_rate(self):
-        editor = self.start(TEXT)
-        first = self.job.call_args.args[0]
-        editor._instruction_job = None
-        editor.chat.input.setPlainText(TEXT)
-        editor.chat.send()
-        second = self.job.call_args.args[0]
-        self.assertEqual((first.engine, first.fps), ("wan", 60))
-        self.assertEqual((first.fps, first.size), (second.fps, second.size))
+        for engine, rate in (("turbo", 24), ("wan", 60)):
+            with self.subTest(engine):
+                self.state.return_value = ("", "")
+                editor = self.start(TEXT, engine)
+                first = self.job.call_args.args[0]
+                editor._instruction_job = None
+                editor.chat.input.setPlainText(TEXT)
+                editor.chat.send()
+                second = self.job.call_args.args[0]
+                self.assertEqual((first.engine, first.fps), (engine, rate))
+                self.assertEqual((second.engine, second.fps, second.size), (engine, first.fps, first.size))
 
     def test_the_rate_written_in_the_text_is_kept(self):
         self.start("雪の森を小さなキツネが歩く 30fps 4秒")

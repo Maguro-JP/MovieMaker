@@ -386,6 +386,8 @@ BUNDLED_KEPT = "AI 作画・立ち絵の待機・相談は、アプリに同梱�
 # GPU はあるのに使えず、CPU 用の環境を使うことにした理由（GpuSetup.fallback）を残す、CPU 用の環境の中のファイルの名前。
 # 準備の画面を閉じたあとも、「はじめに」で、GPU を使うためにすることを伝えるための物
 GPU_UNUSED = "gpu-unused.txt"
+# GPU があるかを見ずに CPU 用を作ったことの印。GPU の要る生成モデルを選んだときに、GPU 用の準備を案内できるようにする
+GPU_UNTRIED = "gpu-untried.txt"
 _REFUSED = "refused"  # fallback が True（GPU の側が断った）のときに書く語
 
 
@@ -723,6 +725,7 @@ class GpuSetup:
         self._no_uv, self._on_progress = False, lambda pct: None
         self.spare = False  # 止まったあとも、同梱の一式で CPU の作成ができるか
         self.mode = "gpu"  # run() が nvidia-smi の結果で決め直す
+        self.gpu_wanted = True  # 偽なら、GPU があっても CPU 用を作る（CPU で動く作り方だけを始める人に、大きい GPU 用を取らせない）
         # GPU 用の確認が通らず、CPU 用に切り替えたか。GPU の側が断ったときは True、ほかの理由のときは、その原因
         # （CAUSES のキーか、最後のエラーの行）
         self.fallback = False
@@ -923,6 +926,14 @@ class GpuSetup:
             except OSError as error:
                 self.log.append(f"前の理由を消せませんでした: {type(error).__name__}: {error}")
         if self.mode == "cpu":
+            if not self._served:
+                try:
+                    if self.gpu_wanted:
+                        (self.env / GPU_UNTRIED).unlink(missing_ok=True)
+                    else:
+                        (self.env / GPU_UNTRIED).write_text("", encoding="utf-8")
+                except OSError as error:
+                    self.log.append(f"GPU を見ていない印を書けませんでした: {type(error).__name__}: {error}")
             note = (self.root if self._served else self.env) / GPU_UNUSED
             try:
                 if self.fallback:
@@ -1044,23 +1055,26 @@ class GpuSetup:
             self._other_way_tried, self._first_way, self._hidden = set(), None, None
             keep_awake(True)
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
+            if not self.gpu_wanted:
+                self.mode = "cpu"
             self._unready()
             step(0)
-            found = self._has_gpu(line)
+            found = self.gpu_wanted and self._has_gpu(line)
             if found is None:
                 line("NVIDIA のドライバーが答えません。")
                 if self.env in self._was_ready:  # 準備済みの GPU 用があるなら、再起動で戻る。CPU 用に切り替えない
                     raise Failed("gpu", "stuck")
                 if not to_cpu("stuck"):
                     return self._ready(line)
-            elif not found and not self._gpu_still_runs(line):
+            elif not found and not (self.gpu_wanted and self._gpu_still_runs(line)):
                 self.mode = "cpu"
+                reason = "NVIDIA の GPU が見つかりませんでした。" if self.gpu_wanted else "これから使う作り方は、CPU で動きます。"
                 if self.bundle and not self.ready_marker.is_file():
-                    line("NVIDIA の GPU が見つかりませんでした。")
+                    line(reason)
                     if serve():
                         return self._ready(line)
                 self._unready()  # ここから作り直す CPU 用の印も、同じ理由で外す
-                line("NVIDIA の GPU が見つかりませんでした。CPU 用の環境を作ります。")
+                line(reason + "CPU 用の環境を作ります。")
                 line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。Wan や LTX などの動画モデルは使えません。")
             else:
                 blocked = self._gpu_blocked(line)
