@@ -10,13 +10,16 @@ from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QP
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
 from . import chat_guide, net_route
 from .ai_movie import ai_python, external_launch, without_bundle_paths, without_python_settings
+from .generate_ai import looks_unreadable
 
 
 class Conversation(QObject):
     changed = Signal()
+    _looked = Signal(str)  # 相談のモデルの照合が済んだ（画面に出す文）
 
     def __init__(self, settings):
         super().__init__()
+        self._looked.connect(self.post)
         self.settings = settings
         try:
             entries = json.loads(settings.value("chat/messages","[]"))
@@ -106,6 +109,28 @@ class Conversation(QObject):
         self.process.closeWriteChannel()
         return True
 
+    def _look_for_damage(self, usual):
+        """相談のモデルを読めなかったとき、取得済みのファイルを照合する。1.5 GB を読むので、画面を止めずに裏で行う。
+
+        壊れていれば、次の相談で取得し直せるようにして伝える。壊れていなければ、いつもの文 usual を出す。"""
+        import os
+        import threading
+        from . import debuglog, model_repair, writer_model_store
+        env = {"MOVIEMAKER_WRITER": os.environ.get("MOVIEMAKER_WRITER") or writer_model_store.worker_folder()}
+
+        def look():
+            try:
+                text = model_repair.repair({"task": "scenario"}, env)
+            except Exception as error:
+                debuglog.write("相談のモデルを照合できませんでした", f"{type(error).__name__}: {error}")
+                text = ""
+            try:
+                self._looked.emit("相談（編集なし）  "+(text or usual))
+            except RuntimeError:
+                pass  # 照合の間に、画面が閉じられた
+        self.post("相談用のモデルを読み込めませんでした。取得済みのファイルが壊れていないかを確かめています。")
+        threading.Thread(target=look, daemon=True).start()
+
     def failed(self, error):
         if error == QProcess.FailedToStart:
             if self._unreachable:
@@ -152,6 +177,9 @@ class Conversation(QObject):
                     self.post(NOT_FOUND)
                 return
         except ValueError:
+            if code and not self.stopped and looks_unreadable(err):
+                self._look_for_damage(chat_failure_message(err))
+                return
             answer = chat_failure_message(err)
         self.post("相談を停止しました。" if self.stopped else "相談（編集なし）  "+answer)
 

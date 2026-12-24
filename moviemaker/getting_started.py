@@ -206,16 +206,14 @@ def wan_download():
     """
     from . import wan21_model_store as wan
     from .model_paths import hub_folder
+    from .model_repair import usable
     if os.environ.get("MOVIEMAKER_WAN"):
         return None
     folder = hub_folder()
     root = folder / ("models--" + wan.REPOSITORY.replace("/", "--")) / "snapshots" / wan.REVISION
 
     def missing(item):
-        try:
-            return (root / item.path).stat().st_size != item.size
-        except OSError:
-            return True
+        return not usable(root / item.path, item.size)
     # 重みだけを数える。設定の小さなファイルは、作成に使わない物が取得されず、残り続けることがある
     needed = sum(item.size for item in wan._FILES if item.path.endswith(".safetensors") and missing(item))
     if not needed:
@@ -245,7 +243,10 @@ def request_plan(req, *, chosen=True):
     if req.model_path and not req.model_profile:
         # 自分で選んだフォルダーで作る人には、AI の準備のほかは勧めない
         engine = ""
-    return first_setup.Plan(engine, japanese=japanese, model_path=req.model_path)
+    plan = first_setup.Plan(engine, japanese=japanese, model_path=req.model_path)
+    if req.model_profile:
+        plan.add_lost(req.engine, req.model_path)
+    return plan
 
 
 def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=None, after="", again=""):

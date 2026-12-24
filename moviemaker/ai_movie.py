@@ -14,7 +14,7 @@ from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, find_ffmpeg
 from .camera import boxes, plan
 from .frames import Frame
-from .generate_ai import NETWORK_FAILED, turbo_refined_size
+from .generate_ai import MODEL_BROKEN, NETWORK_FAILED, turbo_refined_size
 from .pngcodec import read_png
 
 
@@ -268,11 +268,18 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
     """
     log = folder / "progress.txt"
     error = folder / "error.txt"
-    message, unreachable = "", set()  # unreachable は、つなぎ方を替えても届かなかった配布元。作成に要るモデルの物は空の名前
+    message, broken, unreachable = "", False, set()  # unreachable は、つなぎ方を替えても届かなかった配布元。作成に要るモデルの物は空の名前
     with log.open("wb") as out, error.open("wb") as err, log.open("rb") as lines:
-        with external_launch():
-            proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env,
-                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            with external_launch():
+                proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as exc:
+            if not config:
+                raise
+            from . import debuglog
+            debuglog.write("AI 用の Python を起動できませんでした", f"{args[0]}: {exc}")
+            raise RuntimeError(NO_START + _LOG_HINT) from exc
         with proc:
             try:
                 if config:
@@ -291,6 +298,8 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                             if ways and source not in unreachable and ways.other(cause, check, source):
                                 return True
                             unreachable.add(source)
+                        elif title == MODEL_BROKEN:
+                            broken = True
                         elif title == "エラー":
                             message = detail
                         else:
@@ -316,6 +325,13 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
         from . import debuglog
         debuglog.write(f"AI 処理の失敗（終了コード {proc.returncode}）",
                        "コマンド: " + " ".join(map(str, args)) + "\n" + (message and "案内: " + message + "\n") + full[-20000:])
+        if broken and config:
+            stage("AI", "モデルを読み込めませんでした。取得済みのファイルが壊れていないかを確かめています。")
+            from .model_repair import repair
+            message = repair(config, env, check) or message
+        if not message and _full(folder):
+            from .save_location import full_folder_message
+            message = full_folder_message(folder)
         raise RuntimeError(message or crash_message(proc.returncode, full))
     if ways and "" not in unreachable:
         ways.keep()
@@ -323,6 +339,23 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
 
 
 _LOG_HINT = "原因の全文は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。"
+
+
+NO_START = ("AI 用の Python を起動できませんでした。ヘルプメニューの「はじめに・使い方…」から"
+            "AI の準備をもう一度行ってください。")
+# 環境の python.exe はあっても、元の Python が消えたか欠けたときに出る文
+_NO_BASE = ("No Python at", "did not find executable", "uv trampoline", "init_fs_encoding", "init_import_site")
+
+
+NO_SPACE = "No space left on device"  # 空きが足りないときに ffmpeg が書く文
+
+
+def _full(folder):
+    """作業用のフォルダーの空きが、もう無いか。空きが無いと、子は止まった理由も書き残せない。"""
+    try:
+        return shutil.disk_usage(folder).free < 1_000_000
+    except OSError:
+        return False
 
 
 def crash_message(returncode, stderr):
@@ -333,6 +366,10 @@ def crash_message(returncode, stderr):
     if code in (0xC0000017, 0xC000012D) or returncode == -9 or "MemoryError" in stderr or "out of memory" in stderr.lower():
         return ("メモリーが足りず、AI の処理が止まりました。秒数や画面サイズを小さくするか、"
                 "ほかのアプリを閉じてから試してください。" + _LOG_HINT)
+    if NO_SPACE in stderr:
+        return "ディスクの空きが足りず、作成が止まりました。不要なファイルを消して空きを作ってから、もう一度試してください。" + _LOG_HINT
+    if code in (0xC0000135, 0xC000007B, 0xC0000139) or any(mark in stderr for mark in _NO_BASE):
+        return NO_START + _LOG_HINT
     if "ModuleNotFoundError" in stderr or "ImportError" in stderr or "DLL load failed" in stderr:
         return ("AI 環境の部品が足りないか壊れています。ヘルプメニューの「はじめに・使い方…」から"
                 "AI の準備をもう一度行ってください。" + _LOG_HINT)
@@ -355,7 +392,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
     count = req.seconds*req.fps if drawings or portrait else frame_count(req.engine, req.seconds, req.density)
     if context:
         count = req.seconds * 16
-    with tempfile.TemporaryDirectory(prefix="moviemaker-ai-") as tmp:
+    from .save_location import saving
+    # 空きが無いと、作業用のフォルダーを作る所でも止まる。英語の文のままでは、何をすればよいかが分からない
+    with saving(working=tempfile.gettempdir()), tempfile.TemporaryDirectory(prefix="moviemaker-ai-") as tmp:
         folder = Path(tmp)
         config = dict(folder=tmp, prompt=req.prompt, size=req.size, engine=req.engine,
                       count=count, motion=req.motion, seed=req.seed, draft=req.density == 1)

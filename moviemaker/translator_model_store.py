@@ -71,6 +71,19 @@ def verified_root(cache=None, *, cancel=None):
             return root
     raise store.ModelStoreError(f"翻訳モデルのファイルが不足または破損しています: {missing}")
 
+
+def _required_root(cache, config, cancelled, check):
+    """使うと決まっている翻訳モデルの場所。壊れていれば、取り直せる形にして、次にすることを伝えて止める。"""
+    try:
+        return verified_root(cache, cancel=cancelled)
+    except store.ModelDownloadCancelled:
+        raise
+    except store.ModelStoreError as exc:
+        from .model_repair import AGAIN, repair
+        text = repair({"prompt": config["prompt"]}, {"MOVIEMAKER_TRANSLATOR": str(snapshot_root(cache))}, check)
+        raise store.ModelStoreError(text or f"{exc}。{AGAIN}") from exc
+
+
 def _use_fetched(env, cache, check):
     """版の印の無い作り方でも、アプリで取得した物がそろっていれば使わせる。無ければ、今までどおりの取得に任せる。"""
     if env.get("MOVIEMAKER_TRANSLATOR"):
@@ -107,7 +120,7 @@ def configure_worker(config, env, cache=None, *, check=lambda: None):
     if raw:
         root = snapshot_root(raw)
         if root.exists() or root.is_symlink():
-            env["MOVIEMAKER_TRANSLATOR"] = str(verified_root(raw, cancel=cancelled))
+            env["MOVIEMAKER_TRANSLATOR"] = str(_required_root(raw, config, cancelled, check))
             return
     # The selected video model may still live under the previous model folder.
     # Use a pack beside it only when every file verifies; otherwise keep the

@@ -21,6 +21,7 @@ from . import getting_started, gpu_setup, model_download_view
 from . import video_model_store as store
 from .local_video import ENV_KEYS
 from .model_paths import hub_folder
+from .model_repair import usable
 
 ENGINE_NAMES = {"wan": "文章から動画 / Wan 2.1", "turbo": "文章から動画 / AI 作画"}
 # 生成モデルと、その取得の一覧。短編と動画編集だけにある作り方（standard、vace_cpu）は、同じモデルを使う
@@ -52,10 +53,7 @@ class Item:
 def _hub_has(module, files):
     """作成の処理が前に取得した物（Hugging Face の置き場）が、大きさまでそろっているか。"""
     root = hub_folder() / ("models--" + module.REPOSITORY.replace("/", "--")) / "snapshots" / module.REVISION
-    try:
-        return all((root / item.path).stat().st_size == item.size for item in files)
-    except OSError:
-        return False
+    return all(usable(root / item.path, item.size) for item in files)
 
 
 def _managed(profile):
@@ -172,6 +170,19 @@ class Plan:
         if self.engine in MODELS and self.japanese and not translator_ready():
             items.append(_model_item("日本語を読むための翻訳モデル", model_download_view.translator_profile()))
         return items
+
+    def add_lost(self, engine, path):
+        """「このモデルを使う」で選んだ公式のモデルのファイルが消えていたら、その分を、入れる物に足す。"""
+        if engine not in MODELS or self.setup or not getting_started.ai_state()[0]:
+            return
+        profile = getattr(model_download_view, MODELS[engine])()
+        try:
+            root = profile.snapshot_root(hub_folder())
+        except store.ModelStoreError:
+            return
+        # 別の置き場の物は、ここで取得しても使われない
+        if Path(path).resolve() == root and Path(root.anchor).exists() and not _managed(profile):
+            self.items.append(_model_item(f"動画を作るモデル（{profile.title.replace(' (Diffusers)', '')}）", profile))
 
     def learn(self):
         """始める前に、GPU が無いか使えないという答えが届いていたら、CPU 用に入れる物へ替えて True を返す。"""
@@ -567,10 +578,12 @@ class FirstSetup(QDialog):
         self._result = result
 
     def _fetch(self):
-        job = model_download_view.Transfer(hub_folder(), True, self, self._current.profile)
+        # 壊れたファイルが残っていても、利用者にフォルダーを開かせずに、その分を取得し直す
+        job = model_download_view.Transfer(hub_folder(), True, self, self._current.profile, replacing=True)
         self._result = None
         job.progress.connect(self._on_bytes)
         job.note.connect(self._on_note)
+        job.aside.connect(self._on_aside)
         job.result.connect(self._on_fetched)
         return job
 
@@ -579,6 +592,9 @@ class FirstSetup(QDialog):
         self._error = error
 
     def _on_note(self, _path, text):
+        self._note = text
+
+    def _on_aside(self, text):
         self._note = text
 
     def _on_bytes(self, path, done, _size):

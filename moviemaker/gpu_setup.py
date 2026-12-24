@@ -1075,6 +1075,8 @@ class GpuSetup:
                     elif error.cause != "gpu_memory":  # GPU が空いていないだけの環境は、使えないとは言えない
                         self._failed_check.add(self.env)
                     raise
+                if self.env in self._was_ready:
+                    self._put_back(line)
                 self.ready_marker.write_text("OK\n", encoding="ascii")
 
             def build():
@@ -1360,9 +1362,35 @@ class GpuSetup:
         pip は、記録が残っているだけで「もう入っている」と答えるので、欠けたファイルは、入れ直しても戻らない。
         contents を付けると、大きさが同じまま中身だけが壊れたファイルも、記録のハッシュと比べて見つける。
         """
+        return next((name for name, _ in self._missing(contents)), "")
+
+    def _put_back(self, line):
+        """準備済みだった環境のやり直しで、欠けたり壊れたりしている部品だけを入れ直す。
+
+        最後の確認が読まない部品（短編の読み上げなど）が欠けていると、準備は何度でも通るのに、作成は同じ所で止まり続ける。
+        確認が通って使えている環境なので、作り直さない。前の物を外さずに、上から入れる。
+        """
+        self.key = steps(self.mode)[4][0]  # ここでの失敗は、GPU を使えないせいではない。最後の確認の失敗だと、CPU 用に移ってしまう
+        line("入れた部品が壊れていないかを、1 つずつ確かめます。")
+        broken = {record.parent.name.removesuffix(".dist-info"): name for name, record in self._missing(contents=True)}
+        for part, name in sorted(broken.items()):
+            line(f"入れたはずのファイルが、無いか壊れています: {name}")
+            package, _, version = part.rpartition("-")
+            torch = package == "torch" or "+" in version
+            index = (CPU_TORCH if self.mode == "cpu" else TORCH)[1:] if torch else []
+            try:
+                self._call([str(self.python), *PIP, "--ignore-installed", "--no-deps", f"{package}=={version}", *index], line)
+            except Failed as error:
+                if _known(error.cause) in _OUTSIDE:  # 回線や空きなど、直し方を伝えられる失敗。環境は、準備済みに戻る
+                    raise
+                line(f"{package} を入れ直せませんでした。ほかの部品は使えるので、準備を続けます。")
+
+    def _missing(self, contents):
+        """無いか壊れているファイルの（名前, 入れた記録の場所）を、順に返す。"""
         folder = next(iter(self.env.glob("Lib/site-packages" if self.windows else "lib/python*/site-packages")), None)
         if folder is None:
-            return ""
+            return
+        owner = {}
         sizes = {}  # 2 つの部品が同じファイルを入れることがあるので、記録にある大きさのうち、いちばん小さい物と比べる
         hashes = {}  # 同じ理由で、記録にあるハッシュのどれかに合えばよい
         for record in folder.glob("*.dist-info/RECORD"):
@@ -1382,8 +1410,9 @@ class GpuSetup:
                     if len(row) == 3 and row[2].isdigit() and not row[0].startswith((".", "/")) and ":" not in row[0]:
                         sizes[row[0]] = min(int(row[2]), sizes.get(row[0], int(row[2])))
                         hashes.setdefault(row[0], set()).add(row[1])
+                        owner[row[0]] = record
             if not listed:
-                return f"{record.parent.name}/{record.name}"  # 記録そのものが壊れている（記録には、少なくとも自分の名前がある）
+                yield f"{record.parent.name}/{record.name}", record  # 記録そのものが壊れている（記録には、少なくとも自分の名前がある）
         base = _long(folder)
         for name, size in sizes.items():
             if self.cancelled:
@@ -1391,17 +1420,17 @@ class GpuSetup:
             path = os.path.join(base, *name.split("/"))
             try:
                 if os.stat(path).st_size < size:
-                    return name
+                    yield name, owner[name]
+                    continue
                 if contents and all(one.startswith("sha256=") for one in hashes[name]):
                     with open(path, "rb") as part:
                         found = base64.urlsafe_b64encode(hashlib.file_digest(part, "sha256").digest()).decode().rstrip("=")
                     if f"sha256={found}" not in hashes[name]:
-                        return name
+                        yield name, owner[name]
             except FileNotFoundError:
-                return name
+                yield name, owner[name]
             except OSError:
                 pass  # 読めないだけでは、欠けているとは言えない
-        return ""
 
     def _venv(self, line):
         """専用の Python を入れ、環境を作る。前の環境があるときは、入っている部品を残したまま、Python だけをつなぎ直す。"""

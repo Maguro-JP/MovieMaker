@@ -69,6 +69,14 @@ class ModelDownloadCancelled(ModelStoreError):
     pass
 
 
+class ModelInvalidError(ModelStoreError):
+    """公式の物と合わないファイルが、保存先に残っている。paths は、その場所。"""
+
+    def __init__(self, text, paths):
+        super().__init__(text)
+        self.paths = tuple(paths)
+
+
 class ModelRangeError(ModelStoreError):
     """配布元が、頼んだ続きの範囲（Range）どおりに答えなかった。"""
 
@@ -178,6 +186,11 @@ def files_present(root: Path, files) -> bool:
     return True
 
 
+def _no_drive(root):
+    return (f"モデルの保存先のドライブ（{root.anchor}）が見つかりません。"
+            "外付けのドライブやネットワークのドライブなら、つないでから、")
+
+
 def require_sizes(root: Path, files, name: str):
     """作成の前の、大きさだけの確かめ。無いか大きさの違うファイルがあれば、その名前と、次にすることを出して止める。"""
     wrong = []
@@ -189,6 +202,8 @@ def require_sizes(root: Path, files, name: str):
         if info is None or not stat.S_ISREG(info.st_mode) or info.st_size != artifact.size:
             wrong.append(artifact.path)
     if wrong:
+        if not Path(root.anchor).exists():  # 外れているだけなので、壊れているとも、取得し直すようにとも言わない
+            raise ModelStoreError(f"{_no_drive(root)}もう一度お試しください。")
         more = f"、ほか {len(wrong) - 3} 件" if len(wrong) > 3 else ""
         raise ModelStoreError(f"{name} のファイルが不足または破損しています: {'、'.join(wrong[:3])}{more}。"
                               "ヘルプメニューの「モデル一覧…」で取得し直してください。")
@@ -483,6 +498,36 @@ def _publish(tmp: Path, path: Path, cancel):
             _wait(PUBLISH_WAIT, cancel)
 
 
+ASIDE = ".broken"  # 壊れたファイルの名前の後ろに付ける印
+
+
+def set_aside(path: Path, check=lambda: None) -> Path:
+    """壊れたファイルを、消さずに、同じフォルダーの中で名前だけ変えて、取り直せるようにする。変えたあとの場所を返す。
+
+    利用者が置いた物かもしれないので、前に残した物も上書きしない。
+    """
+    target, count = path.with_name(path.name + ASIDE), 1
+    while os.path.lexists(target):
+        count += 1
+        target = path.with_name(f"{path.name}{ASIDE}-{count}")
+    for attempt in range(PUBLISH_RETRIES + 1):
+        try:
+            os.rename(path, target)
+            return target
+        except PermissionError:  # Windows では、ウイルス対策などが開いている間は、名前を変えられない
+            if attempt == PUBLISH_RETRIES:
+                raise ModelStoreError(f"壊れたファイルを、ほかのアプリ（ウイルス対策など）が使っているため、取得し直せませんでした: {path}。"
+                                      "少し待ってから、もう一度「ダウンロード」を押してください。") from None
+            check()
+            _sleep(PUBLISH_WAIT)
+
+
+def aside_note(paths) -> str:
+    """set_aside で残したファイルの場所と、消してよいことの説明。"""
+    return f"壊れたファイルは、消さずに、名前の後ろに「{ASIDE}」を付けて残してあります。使わないので、消してかまいません: {paths[0]}" + (
+        f"、ほか {len(paths) - 1} 件" if len(paths) > 1 else "")
+
+
 def _open_from(artifact, start, opener, resume, cancel):
     """start からの続きを開く。(応答, 続きか) を返し、配布元が Range に応じなければ最初から開く。"""
     if start:
@@ -660,13 +705,16 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
     if invalid:
         # 利用者が置いたファイルかもしれないので、消さない。どのファイルかと、続け方（移す）を伝える。
         # 1 件ずつ伝えると、移すたびに次の 1 件で止まるので、全部を出す
-        raise ModelStoreError(f"容量または SHA-256 が異なる既存ファイルは上書きしません: {'、'.join(invalid)}。"
-                              "このファイルを保存先のフォルダーの外へ移してから、もう一度「ダウンロード」を押してください。")
+        raise ModelInvalidError(f"容量または SHA-256 が異なる既存ファイルは上書きしません: {'、'.join(invalid)}。"
+                                "このファイルを保存先のフォルダーの外へ移してから、もう一度「ダウンロード」を押してください。",
+                                [s.path for s in states if s.status == "invalid"])
     needed = sum(s.artifact.size for s in states if s.status == "missing")
     missing = needed > 0
     if missing:
         anchor = root
         while not anchor.exists():
+            if anchor == anchor.parent:  # ドライブそのものが無い。上へたどっても終わらない
+                raise ModelStoreError(f"{_no_drive(root)}もう一度「ダウンロード」を押してください。")
             anchor = anchor.parent
         if (any(s.status == "missing" and s.artifact.size >= 2**32 for s in states)
                 and _windows_volume_format(anchor) in {"FAT", "FAT12", "FAT16", "FAT32"}):

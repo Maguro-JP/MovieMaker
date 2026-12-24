@@ -955,6 +955,244 @@ class WorkerTest(Case):
         self.assertIn(f"「{first_setup.START_ONLY}」", ai_movie.NO_AI_PYTHON)
 
 
+class RecoverTest(Case):
+    """取得済みのモデルが途中で壊れた・消えた・置き場が外れた PC で、押し直すだけで、足りない分だけを取り直して続くこと。"""
+
+    CHILD = ("import json, sys\n"
+             "sys.stdin.readline()\n"
+             "print(json.dumps(['model_broken', '']), flush=True)\n"
+             "print(json.dumps(['エラー', 'Error while deserializing header: invalid JSON']), flush=True)\n"
+             "sys.exit(1)\n")
+
+    def setUp(self):
+        super().setUp()
+        self.pc(gpu=False)
+        self.small()
+        self.hub = self.root / "models" / "huggingface"
+
+    def fail_to_load(self, config, script=CHILD, check=lambda: None):
+        """モデルの読み込みで止まる作成の処理を、本物の子のプロセスで動かし、画面に出る文を返す。"""
+        worker, folder = self.root / "worker.py", self.root / "work"
+        worker.write_text(script, encoding="utf-8")
+        folder.mkdir(exist_ok=True)
+        self.stages = []
+        with self.assertRaises(RuntimeError) as caught:
+            ai_movie.run_process([sys.executable, str(worker)], folder, check, lambda *said: self.stages.append(said), config)
+        return str(caught.exception)
+
+    def fetch(self, *names):
+        for name in names:
+            STORES[name].download(confirmed_revision=STORES[name].REVISION)
+        self.fetched.clear()
+
+    def hub_file(self, module, item):
+        return self.hub / ("models--" + module.REPOSITORY.replace("/", "--")) / "snapshots" / module.REVISION / item.path
+
+    def hub_model(self, module, data):
+        for item in module._FILES:
+            path = self.hub_file(module, item)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    def set_up(self, plan):
+        dialog = first_setup.FirstSetup(None, plan)
+        self.addCleanup(dialog.deleteLater)
+        dialog.start_button.click()
+        self.until(lambda: not dialog.running() and dialog.outcome != "later")
+        self.assertEqual(dialog.outcome, "ok", dialog.message.text())
+        return dialog
+
+    def test_weights_broken_at_the_same_size_are_fetched_again_alone(self):
+        self.fetch("turbo")
+        root = turbo_model_store.snapshot_root()
+        weights = turbo_model_store._FILES[-1].path
+        (root / weights).write_bytes(b"#####")
+        self.assertTrue(first_setup.model_ready("turbo"))  # 大きさだけでは分からない
+        text = self.fail_to_load({"engine": "turbo", "prompt": "a cat"})
+        self.assertIn(Path(weights).name, text)
+        self.assertIn("もう一度", text)
+        self.assertNotIn("deserializing", text)
+        self.assertFalse(first_setup.model_ready("turbo"))
+        plan = first_setup.Plan("turbo", japanese=False)
+        self.assertEqual(plan.items[-1].size, 5)
+        self.set_up(plan)
+        self.assertEqual(self.fetched, [("turbo", weights)])
+        self.assertTrue(first_setup.model_ready("turbo"))
+        self.assertEqual([p.read_bytes() for p in root.rglob("*.broken")], [b"#####"])  # 消さずに残す
+
+    def test_a_broken_translator_is_named_and_fetched_again(self):
+        self.fetch("turbo", "translator")
+        root = translator_model_store.snapshot_root()
+        (root / "vocab.json").write_bytes(b"##########")
+        self.assertTrue(first_setup.translator_ready())
+        config = {"engine": "wan", "prompt": "猫が歩く", "model_profile": "x"}
+        with self.assertRaises(video_model_store.ModelStoreError) as caught:
+            translator_model_store.configure_worker(config, {})
+        self.assertIn("もう一度", str(caught.exception))
+        self.assertFalse(first_setup.translator_ready())
+        self.set_up(first_setup.Plan("turbo"))
+        self.assertEqual(self.fetched, [("translator", "vocab.json")])
+        env = {}
+        translator_model_store.configure_worker(config, env)
+        self.assertEqual(env["MOVIEMAKER_TRANSLATOR"], str(root))
+
+    def test_a_broken_shared_file_is_left_and_only_that_one_is_fetched(self):
+        """ほかのアプリと共有している置き場の物には触れず、使える物は、取り直さずに使う。"""
+        for name, config in (("turbo", {"engine": "turbo", "prompt": "a cat"}), ("writer", {"task": "scenario"})):
+            with self.subTest(name):
+                module = STORES[name]
+                self.fetched.clear()
+                self.hub_model(module, name.encode())
+                self.assertEqual(first_setup.Plan("turbo" if name == "turbo" else "", japanese=False, writer=name == "writer").items[1:], [])
+                broken = self.hub_file(module, module._FILES[-1])
+                broken.write_bytes(b"#" * len(name))
+                before = {p: p.read_bytes() for p in self.hub.glob("models--*/**/*") if p.is_file()}
+                text = self.fail_to_load(config)
+                self.assertIn(broken.name, text)
+                self.assertIn("もう一度", text)
+                plan = first_setup.Plan("turbo" if name == "turbo" else "", japanese=False, writer=name == "writer")
+                self.assertEqual(plan.items[-1].size, len(name))
+                self.set_up(plan)
+                self.assertEqual(self.fetched, [(name, module._FILES[-1].path)])
+                self.assertEqual({p: p.read_bytes() for p in self.hub.glob("models--*/**/*") if p.is_file()}, before)
+                self.assertTrue(all(video_model_store._check(module.snapshot_root(), item).status == "verified" for item in module._FILES))
+
+    def test_a_shared_file_repaired_by_its_owner_counts_again(self):
+        self.hub_model(turbo_model_store, b"turbo")
+        broken = self.hub_file(turbo_model_store, turbo_model_store._FILES[-1])
+        broken.write_bytes(b"#####")
+        with patch.object(os, "link", side_effect=OSError("この保存先では使えません")):
+            self.fail_to_load({"engine": "turbo", "prompt": "a cat"})
+        self.assertFalse(first_setup.model_ready("turbo"))
+        broken.write_bytes(b"turbo")
+        os.utime(broken, (1, 1))
+        self.assertTrue(first_setup.model_ready("turbo"))
+
+    def test_files_that_are_whole_are_not_blamed_and_not_read_twice(self):
+        self.fetch("turbo")
+        config = {"engine": "turbo", "prompt": "a cat"}
+        self.assertIn("deserializing", self.fail_to_load(config))
+        with patch.object(Path, "open", side_effect=AssertionError("もう一度読みました")) as again:
+            from moviemaker import model_repair
+            self.assertEqual(model_repair.repair(config, {"MOVIEMAKER_TURBO": str(turbo_model_store.snapshot_root())}), "")
+        again.assert_not_called()
+        self.assertTrue(first_setup.model_ready("turbo"))
+
+    def test_other_failures_do_not_read_the_models(self):
+        self.fetch("turbo")
+        (turbo_model_store.snapshot_root() / turbo_model_store._FILES[-1].path).write_bytes(b"#####")
+        text = self.fail_to_load({"engine": "turbo", "prompt": "a cat"}, self.CHILD.replace("'model_broken'", "'SD-Turbo'"))
+        self.assertIn("deserializing", text)
+        self.assertTrue(first_setup.model_ready("turbo"))
+
+    def test_a_chosen_folder_of_ones_own_is_never_touched(self):
+        own = self.root / "mine"
+        for item in turbo_model_store._FILES:
+            (own / item.path).parent.mkdir(parents=True, exist_ok=True)
+            (own / item.path).write_bytes(b"other")
+        with patch.dict(os.environ, MOVIEMAKER_TURBO=str(own)):
+            self.fail_to_load({"engine": "turbo", "prompt": "a cat"})
+        self.assertEqual({p.read_bytes() for p in own.rglob("*") if p.is_file()}, {b"other"})
+        self.assertEqual(list(own.rglob("*.broken")), [])
+
+    def test_the_check_after_a_failure_can_be_cancelled(self):
+        self.fetch("turbo")
+        broken = turbo_model_store.snapshot_root() / turbo_model_store._FILES[-1].path
+        broken.write_bytes(b"#####")
+        class Stop(Exception):
+            pass
+        def check():
+            raise Stop()
+        from moviemaker import model_repair
+        with self.assertRaises(Stop):
+            model_repair.repair({"engine": "turbo", "prompt": "a cat"},
+                                {"MOVIEMAKER_TURBO": str(turbo_model_store.snapshot_root())}, check)
+        self.assertEqual(broken.read_bytes(), b"#####")
+
+    def test_a_short_file_does_not_stop_the_setup_every_time(self):
+        """電源が切れて短くなったファイルがあっても、利用者がフォルダーを開いて移さなくてよい。"""
+        self.fetch("turbo")
+        weights = turbo_model_store.snapshot_root() / turbo_model_store._FILES[-1].path
+        weights.write_bytes(b"tu")
+        self.set_up(first_setup.Plan("turbo", japanese=False))
+        self.assertEqual(self.fetched, [("turbo", turbo_model_store._FILES[-1].path)])
+        self.assertEqual(weights.read_bytes(), b"turbo")
+        weights.write_bytes(b"t")
+        self.set_up(first_setup.Plan("turbo", japanese=False))
+        self.assertEqual({p.read_bytes() for p in weights.parent.glob("*.broken*")}, {b"tu", b"t"})
+
+    def test_a_short_file_in_use_tells_what_to_do(self):
+        self.fetch("turbo")
+        weights = turbo_model_store.snapshot_root() / turbo_model_store._FILES[-1].path
+        weights.write_bytes(b"tu")
+        rename = os.rename
+        def refuse(source, target):
+            if Path(source).name == weights.name:
+                raise PermissionError(13, "使用中", str(source))
+            return rename(source, target)
+        dialog = first_setup.FirstSetup(None, first_setup.Plan("turbo", japanese=False))
+        self.addCleanup(dialog.deleteLater)
+        with patch.object(os, "rename", refuse), patch.object(video_model_store, "_sleep"):
+            dialog.start_button.click()
+            self.until(lambda: dialog.start_button.text() == first_setup.RESUME)
+        self.assertIn("ほかのアプリ", dialog.message.text())
+        self.assertNotIn("LLM_HOME", dialog.message.text())
+        self.assertEqual(weights.read_bytes(), b"tu")
+
+    def test_a_missing_drive_is_told_instead_of_waiting_forever(self):
+        asked = []
+        def exists(path, **_):
+            asked.append(path)
+            if len(asked) > 100:
+                raise AssertionError("終わらない繰り返しになりました")
+            return False
+        with patch.object(Path, "exists", exists), self.assertRaises(video_model_store.ModelStoreError) as caught:
+            turbo_model_store.download(confirmed_revision=turbo_model_store.REVISION)
+        self.assertIn("ドライブ", str(caught.exception))
+        self.assertIn("つないで", str(caught.exception))
+        self.assertEqual(self.fetched, [])
+
+    def test_a_model_on_a_missing_drive_is_not_called_broken(self):
+        with patch.object(Path, "exists", return_value=False), self.assertRaises(video_model_store.ModelStoreError) as caught:
+            wan21_model_store.require_complete(wan21_model_store.snapshot_root())
+        self.assertIn("つないで", str(caught.exception))
+        self.assertNotIn("破損", str(caught.exception))
+
+    def test_a_selected_official_model_is_offered_when_a_file_is_lost(self):
+        """「このモデルを使う」で選んだ人にも、足りない分を、作成の前の窓でそのまま取り直せるようにする。"""
+        self.fetch("wan")
+        root = wan21_model_store.snapshot_root()
+        request = Request("a cat", None, 1, 8, "a.mp4", engine="wan", model_path=str(root), model_profile="wan21-diffusers")
+        with patch.object(getting_started, "ai_state", return_value=("gpu", "")):
+            self.assertEqual(getting_started.request_plan(request).items, [])
+            (root / wan21_model_store._FILES[-1].path).unlink()
+            plan = getting_started.request_plan(request)
+            self.assertEqual([item.size for item in plan.items], [3])
+            self.set_up(plan)
+        self.assertEqual(self.fetched, [("wan", wan21_model_store._FILES[-1].path)])
+
+    def test_consult_blames_the_broken_model_and_offers_it_next_time(self):
+        self.fetch("writer")
+        weights = writer_model_store.snapshot_root() / "model.safetensors"
+        weights.write_bytes(b"######")
+        from moviemaker import chat
+        session = chat.Conversation(QSettings(str(self.root / "chat.ini"), QSettings.Format.IniFormat))
+        said = []
+        self.pin(patch.object(session, "post", lambda text, role="assistant": said.append(text)))
+        session.process = MagicMock()
+        session.process.readAllStandardOutput.return_value = b""
+        session.process.readAllStandardError.return_value = b"safetensors_rust.SafetensorError: Error while deserializing header: invalid JSON"
+        session.pending, session.stopped, session.asked = None, False, "相談"
+        session._ways = MagicMock(hide=lambda text: text)
+        with patch.object(session, "_connects_again", return_value=False):
+            session.finish(1, None)
+        self.assertIn("確かめています", said[0])
+        self.until(lambda: len(said) > 1)
+        self.assertIn("model.safetensors", said[-1])
+        self.assertIn("もう一度", said[-1])
+        self.assertFalse(first_setup.writer_ready())
+
+
 class LayoutTest(Case):
     def test_no_text_is_cut_and_the_window_stays_on_the_screen(self):
         self.pc(gpu=True)

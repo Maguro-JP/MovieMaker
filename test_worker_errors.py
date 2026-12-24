@@ -1,5 +1,6 @@
 import errno
 import unittest
+import unittest.mock
 
 from moviemaker import generate_ai
 
@@ -35,6 +36,31 @@ class WorkerErrorTest(unittest.TestCase):
 
     def test_other_errors_fall_through(self):
         self.assertIsNone(generate_ai.friendly_error(ValueError("LTX の出力サイズが違います")))
+
+    def test_a_missing_part_wrapped_by_another_error_points_to_the_setup(self):
+        for cause in (ModuleNotFoundError("No module named 'accelerate'"), ImportError("DLL load failed while importing _C"),
+                      SyntaxError("source code string cannot contain null bytes")):
+            error = RuntimeError("Failed to import diffusers.pipelines")
+            error.__cause__ = cause
+            with self.subTest(cause=cause):
+                self.assertIn("AI の準備", generate_ai.friendly_error(error))
+
+    def test_a_model_that_cannot_be_read_is_told_to_the_app(self):
+        import json
+        SafetensorError = type("SafetensorError", (Exception,), {})
+        InvalidProtobuf = type("InvalidProtobuf", (Exception,), {})
+        wrapped = OSError("Unable to load weights from checkpoint file")
+        wrapped.__cause__ = SafetensorError("invalid JSON in header")
+        for error, told in ((SafetensorError("Error while deserializing header"), True), (wrapped, True),
+                            (InvalidProtobuf("Protobuf parsing failed."), True),
+                            (json.JSONDecodeError("Expecting value", "", 0), True),
+                            (ValueError(generate_ai.BLACK), True),
+                            (ValueError("LTX の出力サイズが違います"), False),
+                            (RuntimeError("CUDA out of memory"), False),
+                            (OSError(errno.ENOSPC, "No space left on device"), False)):
+            with self.subTest(error=error), unittest.mock.patch.object(generate_ai, "stage") as stage:
+                generate_ai.tell_broken(error)
+                self.assertEqual(stage.called, told)
 
 
 if __name__ == "__main__":

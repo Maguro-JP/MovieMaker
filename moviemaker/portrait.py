@@ -24,8 +24,14 @@ def model_path():
         path = bundled
     if not path:
         from huggingface_hub import hf_hub_download
-        path = hf_hub_download("queuerra/tha3-onnx", "tha3-tensorrt-fp16.onnx",
-                               revision="c8567ef8e4e24ae81c3dfdc70813e7023038ab27")
+        source = ("queuerra/tha3-onnx", "tha3-tensorrt-fp16.onnx", "c8567ef8e4e24ae81c3dfdc70813e7023038ab27")
+        path = hf_hub_download(*source[:2], revision=source[2])
+        if hashlib.sha256(Path(path).read_bytes()).hexdigest() != CHECKSUM:
+            try:
+                from key_motion import fetch_own
+            except ImportError:
+                from moviemaker.key_motion import fetch_own
+            path = fetch_own(*source, CHECKSUM)
     if hashlib.sha256(Path(path).read_bytes()).hexdigest() != CHECKSUM:
         raise ValueError("THA3 のモデルが一致しません。")
     return str(path)
