@@ -1969,6 +1969,40 @@ class LineAndGuardTest(unittest.TestCase):
                 self.assertEqual(setup.runner.count("powershell"), 1)
                 shutil.rmtree(self.root / "uv")
 
+    def test_a_proxy_of_the_script_that_does_not_work_is_not_kept(self):
+        """自動構成スクリプトの答えが使えない PC でも、直接つなげば取得できるなら、最後まで進む。"""
+        self.on_pc()
+        with mock.patch.object(gpu_setup, "proxy_script", return_value="http://127.0.0.1/old.pac"):
+            holder, rule = self.with_answer("ROUTE http://127.0.0.1:1080/", lambda settings: not settings.get("HTTPS_PROXY"))
+            setup = holder["setup"] = self.make(rule)
+            self.assertEqual(setup.run(), "ok")
+            self.assertEqual(setup.runner.count("powershell"), 0)  # 直接つながるなら、聞かない
+            cuts = []
+
+            def cut_once(command):
+                """直接つなぐ回線が 1 度だけ切れ、替えた中継サーバーは通れない。"""
+                if "powershell" in command:
+                    return 0, "ROUTE http://127.0.0.1:1080/"
+                if "whl/cu128" in command:
+                    cuts.append(setup.runner.settings.get("HTTPS_PROXY"))
+                    return len(cuts) < 5 and (1, "tcp connect error (os error 10061)")
+                return None
+            shutil.rmtree(self.root / "uv")
+            setup, shown = self.make(cut_once), []
+            self.assertEqual(setup.run(on_line=shown.append), "ok")
+            self.assertIsNone(cuts[0])
+            self.assertEqual(cuts[1:4], ["http://127.0.0.1:1080"] * 3)
+            self.assertIsNone(cuts[-1])
+            self.assertNotIn("127.0.0.1:1080", "\n".join(map(str, shown)))  # 社内のサーバー名を記録に残さない
+
+    def test_the_address_itself_is_not_a_proxy(self):
+        """中継サーバーが無いとき、Windows は、聞いた宛先をそのまま答えることがある。"""
+        self.on_pc()
+        holder, rule = self.with_answer("ROUTE https://files.pythonhosted.org/", lambda settings: False)
+        setup = holder["setup"] = self.make(rule)
+        self.assertEqual(setup.run(), "venv:network")
+        self.assertNotIn("HTTPS_PROXY", setup.runner.settings)
+
     def test_a_dead_proxy_left_in_the_settings_is_not_used(self):
         """消したソフトの中継サーバーが環境変数に残っていても、Windows が直接つなぐ PC なら、直接つなぐ。"""
         self.on_pc(HTTPS_PROXY="http://127.0.0.1:9", PIP_PROXY="http://127.0.0.1:9")
@@ -1986,7 +2020,7 @@ class LineAndGuardTest(unittest.TestCase):
                 setup = holder["setup"] = self.make(rule)
                 self.assertEqual(setup.run(), "venv:network")
                 self.assertEqual(setup.runner.count("powershell"), 1)
-                self.assertEqual("HTTPS_PROXY" in setup.runner.settings, answer == "ROUTE direct")
+                self.assertNotIn("HTTPS_PROXY", setup.runner.settings)  # 替えても通れなければ、元に戻す
         tries = []
 
         def once(command):
@@ -2135,6 +2169,21 @@ class RunnerTest(unittest.TestCase):
             runner.settings = {"SSL_CERT_FILE": None}
             runner(command, lines.append)
         self.assertEqual(lines, [sys.executable, "None"])
+
+    def test_a_download_that_does_not_move_is_stopped(self):
+        """取り直しても進まない回線では、pip があきらめるのを待たない。少しでも進むなら、続ける。"""
+        say = "print('WARNING: Attempting to resume incomplete download (%s MB/900.0 MB, attempt %d)' % ({}, n), flush=True)"
+        with tempfile.TemporaryDirectory() as folder:
+            for amount, code in (("1.0", -1), ("n", 0)):
+                setup, shown, begin = gpu_setup.GpuSetup(folder, folder), [], time.monotonic()
+                command = [sys.executable, "-c", f"import time\nfor n in range(12): {say.format(amount)}"
+                           + ("\ntime.sleep(60)" if code else "")]
+                result = setup._try(command, shown.append)
+                self.assertLess(time.monotonic() - begin, 40)
+                self.assertEqual(result == 0, code == 0)
+                self.assertEqual("いったん止めます" in "\n".join(shown), code != 0)
+                if code:
+                    self.assertEqual(gpu_setup.find_cause(setup._output, result), "network")
 
     def test_a_command_that_never_ends_is_stopped_at_the_limit(self):
         code, lines, spent = self.run_code("import time; time.sleep(60)", limit=1.5)

@@ -224,12 +224,15 @@ _GPU_REFUSED = re.compile(r"^AssertionError|CUDA|cuDNN|NVIDIA|driver", re.IGNORE
 
 # つなぎ方を替えれば通ることがある失敗（GpuSetup._other_way）
 _LINE = ("network", "proxy")
+# pip が、切れた取得を続きから取り直すときの行。1 つ目は、取得し終えた量
+_RESUMING = re.compile(r"Attempting to resume incomplete download \(([^/]+)/")
+STALLED = 5  # 1 バイトも進まない取り直しを、続けて何回まで待つか。1 回に約 1 分かかる
 _CERTIFICATES = ("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "PIP_CERT")
 _PROXIES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "PIP_PROXY")
 # Windows に、部品の取得先へどうつなぐかを聞く。「自動構成スクリプト」と「設定を自動的に検出する」の答えは、
 # Python・pip・uv・curl のどれも読まないので、ブラウザーではつながる会社や学校の PC で、準備だけがつながらない
 ASK_PROXY = ("$u = [Uri]'https://files.pythonhosted.org/'; $p = [Net.WebRequest]::GetSystemWebProxy(); "
-             "if ($p.IsBypassed($u)) { 'ROUTE direct' } else { 'ROUTE ' + $p.GetProxy($u).AbsoluteUri }")
+             "if ($p.IsBypassed($u) -or $p.GetProxy($u).Host -eq $u.Host) { 'ROUTE direct' } else { 'ROUTE ' + $p.GetProxy($u).AbsoluteUri }")
 
 
 def proxy_script():
@@ -516,6 +519,7 @@ def done_text(mode="gpu", fallback=False):
 class ProcessRunner:
     """コマンドを黒い窓を出さずに動かし、出力を 1 行ずつ渡す。cancel() で動いているコマンドを止める。"""
 
+    STOP = object()  # 出力を受け取る関数がこれを返すと、コマンドを止める
     settings = {}  # コマンドに足して渡す環境変数（GpuSetup が決める）。None は、その変数を渡さない
     limit = None  # 次に動かすコマンドを待つ秒数（GpuSetup が決める）。None なら、終わるまで待つ
     waiting = None  # limit のあるコマンドを待つ間、NOTICE 秒ごとに、過ぎた秒数を渡す関数（GpuSetup が決める）
@@ -569,8 +573,9 @@ class ProcessRunner:
                 raw = lines.get(timeout=0.1)
                 reading = raw is not None
                 if reading:
-                    on_line(raw.decode("utf-8", errors="replace").rstrip())
                     ended = None
+                    if on_line(raw.decode("utf-8", errors="replace").rstrip()) is ProcessRunner.STOP and process.poll() is None:
+                        self._kill(process)
             except queue.Empty:
                 if process.poll() is None and not (limit and (stopped or self._cancelled)):
                     ended = None
@@ -742,6 +747,7 @@ class GpuSetup:
         self._unanswered = set()  # 部品は入れ終わり、最後の確認の答えだけが返らなかった、準備済みだった環境
         self._claimed = None  # この準備が、ロックを付けて開いているファイル
         self._other_way_tried = set()  # この回に、もう試した、つなぎ方の替え方
+        self._first_way = None  # 中継サーバーを替える前の設定。替えた先が通れないときに、1 度だけ戻す
         self._parts = {}  # Python をつなぎ直しただけで、部品はまだ変えていない、準備済みだった環境と、そのときの _part_names
         self.uv_dir = self.root / "uv"
         self.uv = self.uv_dir / "uv.exe"
@@ -986,7 +992,7 @@ class GpuSetup:
                 line(RUNNING[0])
                 return "running"  # 進んでいる準備の印や環境には、触らない
             self._choose_temp(line)
-            self._other_way_tried = set()
+            self._other_way_tried, self._first_way = set(), None
             keep_awake(True)
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             self._unready()
@@ -1010,8 +1016,6 @@ class GpuSetup:
             if not self.fallback:  # CPU 用に移ったときは、to_cpu が知らせている
                 on_mode(self.mode)
             step(1)
-            if not urllib.request.getproxies().get("https") and proxy_script():
-                self._other_way("network", line)
             self._ensure_uv(line, on_progress)
 
             def fill():
@@ -1108,13 +1112,26 @@ class GpuSetup:
             raise Cancelled()
         line("> " + subprocess.list2cmdline(command))
         self._output = output = []
+        got, still = None, 0
 
         def keep(text):
+            nonlocal got, still
             if str(text).startswith("Installing collected packages"):
                 self._parts.pop(self.env, None)  # pip は、この行を出してから、部品を消したり入れたりする
             output.append(text)
             del output[:-400]  # 原因を読むのは終わりのほうだけ
             line(text)
+            resuming = _RESUMING.search(str(text))
+            if resuming:
+                got, still = resuming[1], still + 1 if got == resuming[1] else 0
+                if still >= STALLED:
+                    # 取り直しの回数を増やしたので、落ちたままの回線では、pip があきらめるまで 1 時間近くかかる
+                    output.append("ConnectionError: 取り直しても進みません")
+                    line("取り直しても進まないので、いったん止めます。")
+                    return ProcessRunner.STOP
+                if still:
+                    line("通信が切れています。つながるのを待っています。")
+            return None
         self.runner.limit = limit
         # 原因を読む出力（_output）には混ぜない
         self.runner.waiting = lambda passed: line(f"まだ確かめています（{_span(passed)}たちました。長くて {_span(limit)}待ちます）。")
@@ -1141,6 +1158,8 @@ class GpuSetup:
                 self._not_running.add(self.env)  # 環境の Python が起動できていない。待つ間に中止されても、準備済みに戻さない
             if command[0] == str(self.uv) and self._gone(self.uv):
                 raise Failed(self.key, "removed")
+            if cause in _LINE and "line" not in self._other_way_tried and proxy_script() and self._other_way(cause, line):
+                continue  # 自動構成スクリプトのある PC では、待っても直らないことが多い
             if waits and cause in (*_LINE, "busy", "gpu_memory"):
                 self._wait(waits.pop(0), CAUSES[cause][0], line)
             elif not self._other_way(cause, line):
@@ -1171,6 +1190,11 @@ class GpuSetup:
         回線は、Windows に聞いた中継サーバーが、いま使っている物と違うときだけ替える。
         """
         way = "tls" if cause == "tls" else "line" if cause in _LINE else ""
+        if way == "line" and self._first_way is not None:
+            line("Windows の設定の中継サーバーでもつながらないので、元のつなぎ方に戻して、もう一度試します。")
+            kept = {name: value for name, value in self.runner.settings.items() if name.upper() not in _PROXIES}
+            self.runner.settings, self._first_way = {**kept, **self._first_way}, None
+            return True
         if not way or not self.windows or way in self._other_way_tried:
             return False
         self._other_way_tried.add(way)
@@ -1185,13 +1209,16 @@ class GpuSetup:
         line("Windows に、つなぎ方（中継サーバー）を聞きます。")
         powershell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
         output = self._output  # 止まった原因は、聞く前の出力から読む
-        self._try([powershell, "-NoProfile", "-NonInteractive", "-Command", ASK_PROXY], line, DRIVER_LIMIT)
+        self._try([powershell, "-NoProfile", "-NonInteractive", "-Command", ASK_PROXY],
+                  lambda text: None if str(text).startswith("ROUTE") else line(text), DRIVER_LIMIT)  # 会社の中のサーバー名を、記録に残さない
         answer = next((found[1] for text in self._output if (found := re.fullmatch(r"ROUTE (direct|https?://\S+)", str(text).strip()))), "")
         self._output = output
-        way = "" if answer == "direct" else answer.rstrip("/")
+        # 使う中継サーバーが無いとき、Windows は、聞いた宛先をそのまま答えることがある
+        way = "" if answer == "direct" or urllib.parse.urlsplit(answer).hostname == "files.pythonhosted.org" else answer.rstrip("/")
         if not answer or {value.rstrip("/") for value in used.values()} == ({way} if way else set()):
             return False
-        line("Windows の設定に合わせて、" + (f"中継サーバー {way} を通して" if way else "中継サーバーを通さずに") + "取得します。")
+        line("Windows の設定に合わせて、" + ("中継サーバーを通して" if way else "中継サーバーを通さずに") + "取得します。")
+        self._first_way = {name: value for name, value in self.runner.settings.items() if name.upper() in _PROXIES}
         self.runner.settings = {**self.runner.settings, **dict.fromkeys((*used, "ALL_PROXY", "PIP_PROXY")),
                                 "HTTPS_PROXY": way or None, "HTTP_PROXY": way or None}
         return True
@@ -1490,11 +1517,13 @@ class GpuSetup:
                 text = f"{type(error).__name__}: {error}"
                 line(f"uv を取得できませんでした: {text}")
                 cause = "removed" if isinstance(error, Removed) else find_cause([text], 0)
-                if wait is not None and cause in (*_LINE, "busy"):
+                asked = cause in _LINE and proxy_script() and self._other_way(cause, line)
+                if wait is not None and cause in (*_LINE, "busy") and not asked:
                     self._wait(wait, CAUSES[cause][0], line)
                     continue
-                self._other_way(cause, line)  # 替えたつなぎ方は、次の curl から使う
-                if cause not in (*_LINE, "tls", "source") or not self._fetch_uv_with_curl(archive, line):
+                asked = asked or self._other_way(cause, line)  # 替えたつなぎ方は、次の curl から使う
+                if cause not in (*_LINE, "tls", "source") or not (self._fetch_uv_with_curl(archive, line) or (
+                        asked and cause in _LINE and self._other_way(cause, line) and self._fetch_uv_with_curl(archive, line))):
                     raise Failed("python", _stated(cause, [text]) or text) from error
                 break
         on_progress(100)
