@@ -1216,6 +1216,57 @@ class GuideTests(unittest.TestCase):
         studio_command(s,"最後の2秒だけゆっくり")
         self.assertEqual([c.speed for c in s.movie.clips],[1,.75])
 
+    def test_a_part_of_the_time_without_seconds_changes_nothing(self):
+        """B-211: 「最後をゆっくり」は、クリップの全体に掛けずに、秒の付け方を返す。"""
+        s = self.studio()
+        before = s.movie
+        for text in ("最後をゆっくり","最後をゆっくりにして","最後はゆっくりにして","最後ゆっくり","最後の方をゆっくり再生して","最後のところをスローに",
+                     "最後をスローモーションにして","ラストをスローにしてください","途中からゆっくりにして","最初を速くして","終わりを少し暗くしてほしい",
+                     "最後をモノクロに","最後だけ白黒にして","1番の最後をゆっくり","最後をゆっくりにして、明るくして","明るくして、最後をゆっくりにして",
+                     "明るくして最後をゆっくりにして","最後をゆっくりにして字幕「おわり」","最後の音を消して","最後の音を小さくして",
+                     "最後だけゆっくりにできますか","最後の数秒をゆっくり","後ろだけゆっくり"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません.*秒を付けて"):
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+
+    def test_a_part_of_the_picture_changes_nothing(self):
+        """B-211: 「背景をぼかして」は、画面の全体に掛けずに、できないことと、全体に掛ける言い方を返す。"""
+        s = self.studio()
+        before = s.movie
+        for text,part,whole in (("背景をぼかして","背景","ぼかして"),("背景だけぼかして","背景","ぼかして"),("背景をもっとぼかしてください","背景","ぼかして"),
+                                ("背景ぼかして","背景","ぼかして"),("背景にぼかしを入れて","背景","ぼかして"),("後ろをぼかして","後ろ","ぼかして"),
+                                ("人物以外をぼかして","人物以外","ぼかして"),("顔をぼかして","顔","ぼかして"),("背景を暗くして","背景","暗くして"),
+                                ("背景をモノクロにして","背景","モノクロにして"),("背景だけ白黒に","背景","白黒にして"),("猫だけ明るくして","猫","明るくして"),
+                                ("右側だけ暗くして","右側","暗くして"),("空だけ鮮やかに","空","鮮やかにして"),
+                                ("右の猫だけ明るくして","右の猫","明るくして"),("背景だけ速くして","背景","速くして"),("明るくして背景をぼかして","背景","ぼかして"),
+                                ("背景をぼかして、明るくして","背景","ぼかして"),("字幕「夜」を入れて背景をぼかして","背景","ぼかして")):
+            with self.subTest(text), self.assertRaises(ValueError) as refused:
+                studio_command(s,text)
+            self.assertIs(s.movie,before)
+            message = str(refused.exception)
+            self.assertIn(f"「{part}」だけ",message)
+            self.assertIn("何も変更していません",message)
+            self.assertIn(f"「{whole}」と送ってください",message)
+            studio_command(s,whole)  # 返事に書いた言い方が、そのまま通る
+            self.assertIsNot(s.movie,before)
+            s.commit(before,0)
+
+    def test_requests_for_the_whole_are_still_read(self):
+        """全体への頼み、項目への「だけ」、秒や前半の頼みは、今までどおり掛かる。"""
+        for text,key,values in (("ぼかして","effect",["ぼかし"]),("全体をぼかして","effect",["ぼかし"]),("画面をぼかして","effect",["ぼかし"]),
+                                ("動画だけぼかして","effect",["ぼかし"]),("明るさだけ上げて","brightness",[10]),("1番だけ明るく","brightness",[5]),
+                                ("この動画だけ明るく","brightness",[5]),("これだけ明るくして","brightness",[5]),("少しだけ明るくして","brightness",[5]),
+                                ("ちょっとだけ暗くして","brightness",[-5]),("前半だけ明るく","brightness",[5,0]),("顔を明るくして","brightness",[5]),
+                                ("猫を明るく","brightness",[5]),("背景が暗いので明るくして","brightness",[5]),("背景はぼかさないで明るくして","brightness",[5]),
+                                ("最後の2秒をゆっくり","speed",[1,.75]),("ゆっくりにして","speed",[.75]),("最後にゆっくりにして","speed",[.75]),
+                                ("最後をフェードアウト","fade",[True]),("字幕「最後をゆっくり」","caption",["最後をゆっくり"]),
+                                ("字幕「背景をぼかして」","caption",["背景をぼかして"]),("最後に字幕「おわり」","caption",["おわり"]),
+                                ("最後が暗いので明るさを上げて","brightness",[10]),("途中から暗くなるので明るくして","brightness",[5])):
+            s = self.studio()
+            with self.subTest(text):
+                studio_command(s,text)
+                self.assertEqual([getattr(c,key) for c in s.movie.clips],values)
+
     def test_a_guess_of_the_model_without_support_is_not_proposed(self):
         from moviemaker.chat import UNREAD_EDIT, propose
         s = self.studio()
