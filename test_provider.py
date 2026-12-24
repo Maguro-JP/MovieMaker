@@ -130,6 +130,61 @@ class ProceduralProviderTest(unittest.TestCase):
                     provider_mod.read_scene(provider_mod.apply_change(base, change)),
                     (backdrop, provider_mod._COLORS[color], right_to_left, square))
 
+    def check_changes(self, *cases):
+        for base, change, expected in cases:
+            with self.subTest(base=base, change=change):
+                backdrop, color, right_to_left, square = expected
+                self.assertEqual(
+                    provider_mod.read_scene(provider_mod.apply_change(base, change)),
+                    (backdrop, provider_mod._COLORS[color], right_to_left, square))
+
+    def test_refused_changes_are_not_applied(self):
+        """B-043: 「青にしないで」は、青にする頼み方ではない。"""
+        ball = "夕焼けの空で赤いボールが右へ進む"   # 夕・赤・左から右・ボール
+        box = "夜、青い四角が右から左へ進む"         # 夜・青・右から左・四角
+        self.check_changes(
+            (ball, "青にしないで", ("夕", "赤", False, False)),
+            (ball, "青くしないで", ("夕", "赤", False, False)),
+            (ball, "青色にはしないでください", ("夕", "赤", False, False)),
+            (ball, "青にしなくていい", ("夕", "赤", False, False)),
+            (ball, "青にせず、緑に", ("夕", "緑", False, False)),
+            (ball, "緑にして、青にしないで", ("夕", "緑", False, False)),
+            (ball, "夜にしないで", ("夕", "赤", False, False)),
+            (ball, "夜にはしないで、海にして", ("海", "赤", False, False)),
+            (ball, "昼にしないで", ("夕", "赤", False, False)),
+            (ball, "青空にしないで", ("夕", "赤", False, False)),
+            (ball, "四角にしないで", ("夕", "赤", False, False)),
+            (box, "丸くしないで", ("夜", "青", True, True)),
+            (ball, "左へ行かないで", ("夕", "赤", False, False)),
+            (ball, "左向きにしないで", ("夕", "赤", False, False)),
+            (ball, "左に進まないで", ("夕", "赤", False, False)),
+            (ball, "向きを逆にしないで", ("夕", "赤", False, False)),
+            # 打ち消しの語があっても、その項目の打ち消しでなければ、書いたとおりに読む
+            (ball, "青にしなさい", ("夕", "青", False, False)),
+            (ball, "左向きにしなさい", ("夕", "赤", True, False)),
+            (ball, "左へ止まらないで進む", ("夕", "赤", True, False)),
+            (ball, "青にして、夜にしないで", ("夕", "青", False, False)),
+            (box, "赤にして、向きは変えないで", ("夜", "赤", True, True)))
+
+    def test_words_about_the_backdrop_do_not_change_the_subject(self):
+        """B-053: 背景を消す頼み方と、太陽の位置と形、海の色は、主役や別の背景への指示ではない。"""
+        box = "夜の街を青い四角が右から左へ進む"     # 夜・青・右から左・四角
+        ball = "夕焼けの空で赤いボールが右へ進む"   # 夕・赤・左から右・ボール
+        snow = "雪の中の赤いボール"                  # 雪・赤・左から右・ボール
+        self.check_changes(
+            (box, "雪を消して", ("夜", "青", True, True)),
+            (box, "雪をなくして", ("夜", "青", True, True)),
+            (box, "雪を消して、海にして", ("海", "青", True, True)),
+            (snow, "雪を消して", ("雪", "赤", False, False)),
+            (box, "太陽を右側に", ("夜", "青", True, True)),
+            (box, "太陽をもっと右へ", ("夜", "青", True, True)),
+            (ball, "雲は左へ", ("夕", "赤", False, False)),
+            (ball, "太陽を右側に、ボールを左へ", ("夕", "赤", True, False)),
+            (ball, "海をもっと青く", ("海", "赤", False, False)),
+            (ball, "空を少し赤く、ボールを緑に", ("夕", "緑", False, False)),
+            (box, "四角を右へ、丸い太陽を大きく", ("夜", "青", False, True)),
+            (box, "丸い月の下で、ボールにして", ("夜", "青", True, False)))
+
     def test_words_in_one_instruction_keep_their_meaning(self):
         def look(text):
             return [md5(k.data).hexdigest() for k in self.provider.keyframes(text, 3, 96, 64, None)]

@@ -86,7 +86,9 @@ def _pick_color(instruction: str, default: tuple[int, int, int]) -> tuple[int, i
 _CHANGE = "。変更："
 _COLOR_WORD = "(?:" + "|".join(_COLORS) + ")"
 # 「赤を青に」「夜から夕方に」の「赤」「夜」は、変える前の言葉なので読まない。
-_OLD_WORD = r"(?:色|い)?(?:%s|から|(?:では?|じゃ)なく|は?やめ)"
+# 「青にしないで」「夜にせず」も、その色や背景にする指示ではないので読まない。
+_REFUSED = "(?:に|く)は?(?:しな[いくか]|せず)"
+_OLD_WORD = rf"(?:色|い)?(?:%s|から|(?:では?|じゃ)なく|は?やめ|{_REFUSED})"
 _OLD_COLOR = _COLOR_WORD + _OLD_WORD % "を"
 # 形と背景の「を」は、後ろに変えた先の言葉が続くとき（「四角をボールに」「夜を昼に」）と
 # 「をやめ」だけが、変える前の言葉。「黒い四角を左向きに」「雪を降らせて」は、その形と背景にする指示。
@@ -94,14 +96,22 @@ _SHAPE = "(?:四角|しかく|ボール|丸)"
 _OLD_SHAPE = _SHAPE + _OLD_WORD % f"を(?=やめ|.*{_SHAPE})"
 _SCENE = "(?:夜|夕(?:方|暮れ|焼け|日)?|雪|海|昼)"
 # 「海を背景に」「夜を舞台に」「雪を降らせて」は、後ろに別の背景の言葉があっても、その背景にする指示。
-_OLD_SCENE = _SCENE + _OLD_WORD % f"を(?!背景|舞台|バック|降ら|積も)(?=やめ|.*(?:{_SCENE}|青空|晴れ))"
+# 「雪を消して」は、雪の無い場面でも、雪にする指示ではない。
+_OLD_SCENE = (_SCENE + _OLD_WORD % (f"を(?!背景|舞台|バック|降ら|積も)(?=やめ|.*(?:{_SCENE}|青空|晴れ))"
+                                    "|[をは](?:消[しすさ]|[な無][くし])")
+              + f"|(?:青空|晴れ){_REFUSED}")
 # 向きの言葉。「から」が付くと出発する側、それ以外は進む先。
 # 「右側の雲」は場所、「左右に」は両方向なので、向きとして読まない。
 _TURN = "(?<![右左])([右左])(?:(?:側|方向)?(から)|向き|側(?!の)|方向|[へに])"
+# 「左へ行かないで」「逆にしないで」は、向きを変える指示ではない。
+_REFUSED_TURN = f"(?:{_TURN}|逆|反対)(?:向き)?[へに]?は?(?:し|行か|いか|進ま|動か|向か|走ら)(?:さ|せ)?な[いくか]"
+# 「太陽を右側に」「丸い月」は空にある物の位置と形で、主役の向きと形ではない。
+_IN_SKY = "(?:太陽|月|星|雲)"
+_SKY_PLACE = f"{_IN_SKY}[をはがも](?:もっと|もう少し|少し)?[右左](?:側|方向|向き)?[へに]"
 # 「青空」「白い雪」「空を赤く」の色は背景の色で、主役の色ではない。
 _BACKDROP = "(?:空|海|雪|雲|夜|夕|背景|地面)"
 _BACKDROP_COLOR = (f"{_COLOR_WORD}(?:色の|い|の)?{_BACKDROP}"
-                   f"|{_BACKDROP}(?:の色)?[をはも]{_COLOR_WORD}|面白")
+                   f"|{_BACKDROP}(?:の色)?[をはも](?:もっと|もう少し|少し)?{_COLOR_WORD}|面白")
 
 
 def apply_change(instruction: str, change: str) -> str:
@@ -128,13 +138,14 @@ def read_scene(instruction: str) -> tuple:
         named = re.findall(_COLOR_WORD, words)
         if named:
             color = _COLORS[named[-1]]
-        turns = re.findall(_TURN, change)
+        words = re.sub(f"{_SKY_PLACE}|{_REFUSED_TURN}", "", change)
+        turns = re.findall(_TURN, words)
         if turns:
             side, leaving = turns[-1]
             right_to_left = (side == "右") == bool(leaving)
-        elif re.search("逆|反対", change):
+        elif re.search("逆|反対", words):
             right_to_left = not right_to_left
-        words = re.sub(_OLD_SHAPE, "", change, flags=re.S)
+        words = re.sub(f"{_OLD_SHAPE}|丸い{_IN_SKY}", "", change, flags=re.S)
         if "四角" in words or "しかく" in words:
             square = True
         elif "ボール" in words or "丸" in words:
