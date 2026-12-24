@@ -251,7 +251,7 @@ class StartFolderTest(unittest.TestCase):
     def test_the_folder_of_the_former_versions_is_used(self):
         self.documents.mkdir()
         self.assertEqual(save_location.start_folder(), self.documents / "MovieMaker")
-        self.assertEqual(Path.cwd(), (self.documents / "MovieMaker").resolve())
+        self.assertEqual(Path.cwd().resolve(), (self.documents / "MovieMaker").resolve())
         self.assertEqual(list((self.documents / "MovieMaker").iterdir()), [])
 
     def test_the_videos_folder_is_used_when_documents_cannot_be_written(self):
@@ -306,7 +306,7 @@ class StartFolderTest(unittest.TestCase):
             self.assertLess(time.monotonic() - began, 1)
             self.assertTrue(asked.wait(10))
             self.assertTrue(work.daemon)  # 答えを待ったまま、アプリを閉じられる
-            self.assertEqual(Path.cwd(), self.root.resolve())  # その間も、アプリの部品の隣には保存させない
+            self.assertEqual(Path.cwd().resolve(), self.root.resolve())  # その間も、アプリの部品の隣には保存させない
             answer.set()
             work.join(10)
 
