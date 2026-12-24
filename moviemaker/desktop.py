@@ -3257,7 +3257,8 @@ def main() -> int:
             window = Editor(settings=QSettings(str(Path(directory) / "check.ini"), QSettings.Format.IniFormat))
             keep_inside(window)
             window.show()
-            return FullCheck(app, window, folder, movie_only="--movie-only" in sys.argv).run()
+            return FullCheck(app, window, folder, movie_only="--movie-only" in sys.argv,
+                             bundled_python="--bundled-python" in sys.argv).run()
     if "--ai-setup" in sys.argv[1:]:
         # スタートメニューの「MovieMaker GPU Setup」。編集画面を開かずに、アプリの中と同じ準備だけを進める。
         from .gpu_setup import GpuSetupDialog
@@ -3270,6 +3271,9 @@ def main() -> int:
     window, note = open_editor(Editor, lambda: QSettings("Maguro-JP", "MovieMaker"))
     keep_inside(window)
     window.show()
+    if getattr(sys, "frozen", False):
+        from .save_location import start_folder_later
+        start_folder_later(lambda: QSettings("Maguro-JP", "MovieMaker"))
     if note:
         box = QMessageBox(QMessageBox.Icon.Information, "MovieMaker", note, parent=window)
         box.open()  # 待たせずに、画面の上に出す

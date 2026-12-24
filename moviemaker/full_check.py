@@ -1,11 +1,15 @@
 """配布したアプリの画面を順に操作し、「AI の準備」、AI 作画、動画編集の書き出し、立ち絵の待機、相談までを通して確かめる。
 
 利用者の PC と同じ物（インストールした exe）で通すため、アプリ自身に持たせる。普段の起動では動かない。
-使い方: MovieMaker.exe --full-check 結果を置くディレクトリ [--movie-only]
+使い方: MovieMaker.exe --full-check 結果を置くディレクトリ [--movie-only | --bundled-python]
 --movie-only は、同梱の物だけで最初の動画ができることを確かめる（通信を塞いで動かす）。準備の窓が出たら、通さない。
+--bundled-python は、モデルを入れていない版で、同梱の AI 用の Python だけで最初の動画ができることを確かめる。
+モデルの取得の窓だけは受け入れ、「AI の準備」を求められるか、ほかの Python が動いたら、通さない。
 結果: result.json（段階ごとの秒数と、止まった理由）、画面の PNG、できた動画。終了コードは、通れば 0。
 """
 import json
+import os
+import re
 import shutil
 import sys
 import time
@@ -17,20 +21,52 @@ SECONDS = 2
 SETUP_LIMIT = 40 * 60   # 「AI の準備」とモデルの取得の上限（秒）
 MOVIE_LIMIT = 40 * 60   # 作画の上限（秒）
 SAMPLE = (64, 36)
+SPREAD = 40       # 絵の明るさの幅が、これより小さければ、1 色で塗っただけの絵と見なす
+STILL = .01       # 前の絵との差が、これより小さければ、動いていない絵と見なす
+FROZEN = .25      # 動かない絵が、続けて全体のこの割合を超えたら、途中で固まった動画と見なす
+PYTHON = re.compile(r"(?:^|[\\/])(?:python[\d.]*w?|pyw?|uv)(?:\.exe)?$", re.IGNORECASE)
 
 
 class CheckFailed(Exception):
     pass
 
 
-def look(path, frames, least=1.0):
+def whole_limit(movie_only=False, bundled_python=False):
+    """確認の全体の上限（秒）。tools/full_check.ps1 と tools/smoke_installer.ps1 の打ち切りより、5 分早くする。
+
+    外から止められると、止まった理由も、そのときの画面も残らない。"""
+    return (25 if movie_only else 30 if bundled_python else 55) * 60
+
+
+def started(executable, args):
+    """起動する物の場所。Windows では、引数が 1 つにつながった文で届く。"""
+    if executable:
+        return os.fsdecode(executable)
+    if not isinstance(args, (str, bytes, os.PathLike)):
+        args = next(iter(args), "")
+        return os.fsdecode(args)
+    line = os.fsdecode(args)
+    return line[1:].split('"', 1)[0] if line.startswith('"') else line.split(" ", 1)[0]
+
+
+_watching = []  # 起動した物を書き留める先。監査フックは外せないので、付けるのは 1 回だけにする
+_audited = False
+
+
+def _audit(event, args):
+    if event == "subprocess.Popen" and _watching:
+        _watching[-1].append(started(*args[:2]))
+
+
+def look(path, frames, least=1.0, seconds=None):
     """動画を 1 枚ずつ読み、枚数と絵の中身を確かめる。戻り値は、枚数、明るさの幅、最初の絵との差の最大。
 
     1 色で塗っただけの絵と、動かない動画を、できた動画として数えない。
+    seconds を渡すと、動画の長さと、途中の絵が黒くないか、途中で固まっていないかも確かめる。
     """
     from .pipeline import ffmpeg_run
     width, height = SAMPLE
-    done = ffmpeg_run(["-nostdin", "-loglevel", "error", "-i", str(path), "-an",
+    done = ffmpeg_run(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", "-i", str(path), "-an",
                        "-vf", f"scale={width}:{height}", "-fps_mode", "passthrough",
                        "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
                       capture_output=True, timeout=120)
@@ -42,21 +78,45 @@ def look(path, frames, least=1.0):
         raise CheckFailed(f"動画の枚数が違います: {count} 枚（正しくは {frames} 枚）")
     first = done.stdout[:size]
     spread = max(first) - min(first)
+    pictures = [done.stdout[at:at + size] for at in range(0, count * size, size)]
     # 待機の動画は最初の絵に戻って終わるので、最後の絵だけとは比べない。
-    change = max(sum(abs(a - b) for a, b in zip(first, done.stdout[at:at + size])) / size
-                 for at in range(0, len(done.stdout), size))
-    if spread < 40:
+    change = max(difference(first, picture) for picture in pictures)
+    if spread < SPREAD:
         raise CheckFailed(f"絵がほぼ 1 色です（明るさの幅 {spread}）")
     if change < least:
         raise CheckFailed(f"絵が動いていません（差 {change:.2f}）")
-    return {"frames": count, "spread": spread, "change": round(change, 2)}
+    seen = {"frames": count, "spread": spread, "change": round(change, 2)}
+    if seconds is None:
+        return seen
+    found = re.search(r"Duration: (\d+):(\d+):([\d.]+)", done.stderr.decode("utf-8", errors="replace"))
+    length = int(found[1]) * 3600 + int(found[2]) * 60 + float(found[3]) if found else 0.
+    if abs(length - seconds) > .1:
+        raise CheckFailed(f"動画の長さが違います: {length:.2f} 秒（正しくは {seconds} 秒）")
+    spreads = [max(picture) - min(picture) for picture in pictures]
+    if min(spreads) < SPREAD:
+        raise CheckFailed(f"{spreads.index(min(spreads)) + 1} 枚目の絵がほぼ 1 色です（明るさの幅 {min(spreads)}）")
+    longest = run = 0
+    for before, after in zip(pictures, pictures[1:]):
+        run = run + 1 if difference(before, after) < STILL else 0
+        longest = max(longest, run)
+    if longest > count * FROZEN:
+        raise CheckFailed(f"途中の絵が {longest} 枚続けて動いていません")
+    return {**seen, "length": round(length, 2), "least_spread": min(spreads), "longest_still": longest}
+
+
+def difference(one, other):
+    return sum(abs(a - b) for a, b in zip(one, other)) / len(one)
 
 
 class FullCheck:
-    def __init__(self, app, window, folder, *, setup_limit=SETUP_LIMIT, movie_limit=MOVIE_LIMIT, movie_only=False):
-        self.movie_only = movie_only
+    def __init__(self, app, window, folder, *, setup_limit=SETUP_LIMIT, movie_limit=MOVIE_LIMIT, movie_only=False,
+                 bundled_python=False, total_limit=None):
+        self.movie_only, self.bundled_python = movie_only, bundled_python
+        self.launched, self.told, self.heard = [], [], None  # 起動した物、作成の途中の知らせ、知らせを聞いている作成
         self.app, self.window, self.folder = app, window, Path(folder)
         self.setup_limit, self.movie_limit = setup_limit, movie_limit
+        self.total_limit = total_limit or whole_limit(movie_only, bundled_python)
+        self.until = time.monotonic() + self.total_limit
         self.movie = self.folder / "movie.mp4"
         self.record = {"ok": False, "steps": [], "error": ""}
         self.troubles = []  # 出てきた警告の窓の文と、画面の処理の中で起きた例外
@@ -85,13 +145,15 @@ class FullCheck:
 
     def wait(self, check, seconds, what):
         limit = time.monotonic() + seconds
-        while time.monotonic() < limit:
+        while time.monotonic() < min(limit, self.until):
             self.app.processEvents()
             self.look_for_trouble()
             found = check()
             if found:
                 return found
             time.sleep(.02)
+        if self.until < limit:
+            raise CheckFailed(f"{what}の途中で、確認の全体の上限（{self.total_limit} 秒）を過ぎました")
         raise CheckFailed(f"{what}が {seconds} 秒で終わりませんでした")
 
     def step(self, name, action):
@@ -129,6 +191,7 @@ class FullCheck:
         if not isinstance(box, FirstSetup):
             raise CheckFailed("作成が始まらず、AI の準備の案内も出ません")
         self.agree(box, "2-offer", "3-setup")
+        self.listen()
         # 準備の窓が閉じるのを待つ間に、作成まで終わっていることがある。そのときは結果が残っている
         self.wait(lambda: self.window._instruction_job or any(self.window._instruction_result),
                   30, "準備のあとに作成を続ける動き")
@@ -137,6 +200,10 @@ class FullCheck:
     def agree(self, box, before, after):
         """出てきた窓の大きさを見て同意し、入れ終わって窓が自分で閉じるまでを見る。"""
         self.shot(box, before)
+        if self.bundled_python and any(item.profile is None for item in box.plan.items):
+            from . import bundled_ai
+            raise CheckFailed("「AI の準備」を求めました。同梱の AI 用の Python を使えません: "
+                              + (bundled_ai.problem(bundled_ai.folder()) if bundled_ai.folder() else "同梱していません"))
         if box.plan.shortage():
             raise CheckFailed("空き容量が足りません: " + box.facts.warning.text())
         box.start_button.click()
@@ -149,7 +216,30 @@ class FullCheck:
         if box.outcome != "ok":
             raise CheckFailed(f"AI の準備が「{box.stopped_at}」で止まりました: {box.message.text()}")
 
+    def listen(self):
+        """作成の途中の知らせを聞く。代わりの作り方で仕上げたことは、できた動画からは分からない。"""
+        job = self.window._instruction_job
+        if job is not None and job is not self.heard:
+            self.heard = job
+            job.stage.connect(lambda title, detail: self.told.append((title, detail)))
+
+    def only_bundled(self):
+        """できた動画が、同梱の AI 用の Python だけで、代わりの作り方をせずに作った物かを確かめる。"""
+        from . import bundled_ai
+        from .ai_movie import BLEND_NOTICES
+        pythons = [name for name in self.launched if PYTHON.search(name)]
+        others = sorted({name for name in pythons if not bundled_ai.is_bundled(name)})
+        if others:
+            raise CheckFailed("同梱の物でない Python が動きました: " + "、".join(others))
+        if not pythons:
+            raise CheckFailed("同梱の AI 用の Python が動いていません")
+        for title, detail in self.told:
+            if detail in BLEND_NOTICES or "ぼやけ" in detail:
+                raise CheckFailed(f"代わりの作り方で仕上げました: {title}  {detail}")
+        return {"ai_python_launches": len(pythons)}
+
     def make(self):
+        self.listen()
         try:
             self.wait(lambda: self.window._instruction_job is None, self.movie_limit, "動画の作成")
         finally:
@@ -157,7 +247,8 @@ class FullCheck:
         path, error, _stopped = self.window._instruction_result
         if error or not path:
             raise CheckFailed(f"動画の作成が止まりました: {error or '保存先がありません'}")
-        return look(path, SECONDS * self.fps)
+        seen = look(path, SECONDS * self.fps, seconds=SECONDS)
+        return {**seen, **self.only_bundled()} if self.bundled_python else seen
 
     def idle(self):
         """チャットの見本のボタンと「送信」で、立ち絵の待機を作る。"""
@@ -259,9 +350,23 @@ class FullCheck:
         from PySide6.QtWidgets import QMessageBox
         self.folder.mkdir(parents=True, exist_ok=True)
         self.hook = sys.excepthook
+        self.watch()
         with (patch.object(sys, "excepthook", self.crashed), patch.object(QMessageBox, "warning", self.warned),
               patch.object(QMessageBox, "critical", self.warned)):
-            return self.run_steps()
+            try:
+                return self.run_steps()
+            finally:
+                _watching.remove(self.launched)
+
+    def watch(self):
+        """動画を作る処理が起動する物を、起動する所ごとでなく、Python の監査フックで聞く。
+
+        聞こえるのは subprocess で起動した物だけ。相談は QProcess を使うので、数に入らない。"""
+        global _audited
+        if not _audited:
+            sys.addaudithook(_audit)
+            _audited = True
+        _watching.append(self.launched)
 
     def run_steps(self):
         self.save()  # 途中で落ちたときに、前の回の結果を残さない
@@ -269,17 +374,35 @@ class FullCheck:
             if self.movie.exists():
                 raise CheckFailed(f"前の回の動画が残っています。結果を置く場所を、新しいディレクトリにしてください: {self.folder}")
             self.step("指示を書いて作成を押す", self.ask)
-            self.step("AI の準備", self.prepare)
+            self.step("モデルの取得" if self.bundled_python else "AI の準備", self.prepare)
             self.step("動画の作成", self.make)
             self.step("動画編集と書き出し", self.edit)
-            if not self.movie_only:  # この 2 つのモデルは、同梱していない
+            if not self.movie_only and not self.bundled_python:  # この 2 つは、最初の動画に要らない部品とモデルを使う
                 self.step("立ち絵の待機", self.idle)
                 self.step("相談", self.consult)
             self.record["ok"] = True
         except Exception as error:  # 画面の部品のどこで止まっても、理由を結果に残す
             self.record["error"] = str(error) if isinstance(error, CheckFailed) else traceback.format_exc()
-        if self.window._instruction_job is not None:
-            self.window.stop_instruction()
-            self.window._instruction_job.wait(20000)
-        self.save()
+            self.record["last_told"] = [f"{title}  {detail}" for title, detail in self.told[-5:]]
+        self.save()  # 止める間に外から終わらされても、理由を残す
+        self.stop_work()
         return 0 if self.record["ok"] else 1
+
+    def stop_work(self):
+        """途中で止まったときに、動いている準備と作成を終える。アプリだけが終わると、AI 用の Python が残る。"""
+        from .first_setup import FirstSetup
+        job = self.window._instruction_job
+        if job is not None:
+            self.window.stop_instruction()
+            job.wait(20000)
+        talk = self.window.conversation.process
+        if talk.processId():
+            talk.kill()
+            talk.waitForFinished(5000)
+        for box in (getattr(place, "_setup_offer", None) for place in (self.window, self.window.chat)):
+            if isinstance(box, FirstSetup) and box.running():
+                box.cancel()
+                until = time.monotonic() + 20
+                while box.running() and time.monotonic() < until:
+                    self.app.processEvents()
+                    time.sleep(.02)

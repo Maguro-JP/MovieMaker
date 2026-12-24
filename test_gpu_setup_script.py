@@ -38,8 +38,10 @@ class StartMenuTest(unittest.TestCase):
 
     def test_the_start_menu_opens_the_setup_of_the_app(self):
         text = (Path(__file__).resolve().parent / "installer" / "moviemaker.iss").read_text(encoding="utf-8")
-        entry = next(line for line in text.splitlines() if "MovieMaker GPU Setup" in line)
-        self.assertIn(r'Filename: "{app}\{#MyAppExeName}"; Parameters: "--ai-setup"', entry)
+        self.assertIn('#define SetupIcon "MovieMaker GPU Setup"', text)
+        self.assertIn("PutIcon(Programs, '{#SetupIcon}', '--ai-setup');", text)  # アイコンは [Code] で作る
+        maker = text[text.index("function PutIcon("):text.index("procedure PutIcons;")]
+        self.assertRegex(maker, r"CreateShellLink\(.*'\\MovieMaker\.exe', Parameters,")
         self.assertNotIn("Setup-GPU.cmd", text)
 
     def test_the_argument_opens_only_the_setup(self):

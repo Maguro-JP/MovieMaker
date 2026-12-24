@@ -36,7 +36,10 @@ ARCHIVES = {  # 配布元の SHA256SUMS の値
     "linux": ("x86_64-unknown-linux-gnu", "482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad"),
 }
 URL = "https://github.com/astral-sh/python-build-standalone/releases/download/{build}/{name}"
-LONGEST = 200  # 一式の中の相対パスの上限（文字）。既定の置き場（C:\Program Files\MovieMaker\ai-python）を足しても、260 文字に届かせない
+# 一式の中の相対パスの上限（文字）。既定の置き場（C:\Users\<利用者の名前>\AppData\Local\Programs\MovieMaker\ai-python）と、
+# 更新の間だけ移す控えの名前（installer/moviemaker.iss の OldName と DoneName）を足しても、260 文字に届かせない。
+# 利用者のフォルダーの名前は 40 文字、控えの名前は 9 文字まで見込む
+LONGEST = 155
 # 使わない標準の部品。窓は、アプリの側だけが出す。turtle は tkinter が無いと読めないが、小さいので残る
 UNUSED_STDLIB = ("test", "idlelib", "turtledemo", "tkinter", "_tkinter")
 WORKERS = ("generate_ai", "chat_worker", "story_worker", "drawing_worker", "wan_idle", "portrait", "key_motion",
@@ -247,7 +250,7 @@ def dated_caches(place):
 
 
 def compile_all(place):
-    """.pyc を先に作る。入れた先（Program Files）には書けないので、無いと、起動のたびに数千の部品を読み直して遅くなる。
+    """.pyc を先に作る。無いと、入れてから初めて使うときと、全員用に入れて書けない所（Program Files）にあるときに、数千の部品を読み直して遅くなる。
 
     インストーラーはファイルの時刻を丸める。時刻で古さを決める .pyc だと、丸めた物が全部使われなくなるので、
     元のファイルと比べない形（unchecked-hash）にする。部品を入れるときに Python が書いた、時刻で決める .pyc も作り直す（-f）。

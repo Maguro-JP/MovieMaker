@@ -36,7 +36,7 @@ if ($AiPython) {
   foreach ($name in "python.exe", "bundle.json", "installed.ini") {
     if (-not (Test-Path (Join-Path $bundle $name))) { throw "The installed AI bundle has no $name." }
   }
-  # Program Files と同じに、書けないようにする。書けないと動かない部品を、ここで見つける。
+  # 全員用（/ALLUSERS）は Program Files に入り、利用者は書けない。書けないと動かない部品を、ここで見つける。
   # 読み取りの属性だけでは、フォルダーに新しいファイルを作れてしまうので、書く権限そのものを止める。
   icacls $bundle /deny "*S-1-1-0:(OI)(CI)(WD,AD)" /Q | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "icacls failed ($LASTEXITCODE)." }
@@ -67,8 +67,9 @@ if ($Models) {
     foreach ($name in $names) { Set-Item "env:$name" (Join-Path $env:RUNNER_TEMP "no-such-place") }
     $out = Join-Path $env:RUNNER_TEMP ("MovieMaker-check-" + [guid]::NewGuid().ToString("N"))
     $run = Start-Process -FilePath $app -ArgumentList @('--full-check', "`"$out`"", '--movie-only') -PassThru
+    # アプリは、これより 5 分早く自分で諦めて、理由を残す（moviemaker/full_check.py の whole_limit）
     if (-not $run.WaitForExit(1800000)) {
-      Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue
+      taskkill.exe /T /F /PID $run.Id
       throw "The installed app did not finish the first movie."
     }
     Get-Content (Join-Path $out "result.json") -Encoding utf8
