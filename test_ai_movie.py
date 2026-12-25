@@ -35,8 +35,7 @@ class GenerationOptionsTest(unittest.TestCase):
         from moviemaker.generate_ai import turbo_size
         self.assertEqual(turbo_size((1280, 720)), (512, 288))
         self.assertEqual(turbo_size((1080, 1080)), (512, 512))
-        self.assertEqual(turbo_size((1280, 720), draft=True), (320, 176))
-        self.assertEqual(turbo_size((720, 1280), draft=True), (176, 320))
+        self.assertEqual(turbo_size((720, 1280)), (288, 512))
 
     def test_turbo_worker_draws_at_displayed_size(self):
         # 画面に出す寸法と、ワーカーがモデルに渡す寸法が食い違わないことを確かめる。
@@ -49,7 +48,7 @@ class GenerationOptionsTest(unittest.TestCase):
                   patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None))):
                 list(generate_ai.turbo_picture("sea", [1920, 1080], 41, draft))
             args = pipe.call_args_list[0].kwargs  # 初めに描く下絵
-            self.assertEqual((args["width"], args["height"]), generate_ai.turbo_size((1920, 1080), draft))
+            self.assertEqual((args["width"], args["height"]), generate_ai.turbo_size((1920, 1080)))
 
     def test_the_top_of_a_picture_with_a_head_reads_a_plain_background(self):
         # 絵の上端でも「人」の語を読ませると、頭が画面の外へ出た絵になる。描く間だけ、上端の行の読む指示を替える。
@@ -159,7 +158,7 @@ class GenerationOptionsTest(unittest.TestCase):
         self.assertEqual(turbo_refined_size((1080, 1080)), (768, 768))
         self.assertEqual(turbo_refined_size((640, 360)), (640, 360))
         for size in ((1280, 720), (1080, 1080), (1080, 1920), (320, 320), (512, 512)):
-            self.assertEqual(turbo_refined_size(size, draft=True), turbo_size(size, draft=True))
+            self.assertEqual(turbo_refined_size(size, draft=True), turbo_size(size))
             width, height = turbo_refined_size(size)
             self.assertEqual((width % 8, height % 8), (0, 0))
             self.assertLessEqual(width * height, REFINE_AREA)
@@ -175,10 +174,27 @@ class GenerationOptionsTest(unittest.TestCase):
         self.assertEqual(fixed.getpixel((40, 144)), (200, 60, 40))
         self.assertLess(fixed.getpixel((256, 144))[0], 60)
 
+    def test_only_the_last_redraw_sharpens_the_edges(self):
+        """仕上げの描き直しは、線と毛並みを軽く立てる。途中の描き直しで立てると、次の描き直しで線が荒れる。"""
+        from PIL import Image, ImageFilter
+        from moviemaker import generate_ai
+        size = (256, 144)
+        drawn = Image.new("RGB", size, (90, 90, 90))
+        drawn.paste((160, 160, 160), (128, 0, 256, 144))
+        drawn = drawn.filter(ImageFilter.GaussianBlur(1.5))
+        pipe = MagicMock()
+        pipe.image_processor.postprocess.return_value = [drawn]
+        def steepest(step):
+            image = generate_ai.turbo_refine(pipe, MagicMock(), drawn, size, MagicMock(), step).convert("L")
+            row = [image.getpixel((x, 72)) for x in range(100, 156)]
+            return max(b - a for a, b in zip(row, row[1:]))
+        plain = steepest(generate_ai.REDRAW_STEP)
+        self.assertGreater(steepest(generate_ai.REFINE_STEP), plain * 1.1)
+
     def _pictures(self, refined, enlarge=None, size=(1280, 720), device="cpu", **options):
         """下絵（"small"）と描き直し（refined の結果）を差し替えて、出てくる絵と知らせを返す。"""
         from moviemaker import generate_ai
-        pipe, notes, small = MagicMock(), [], MagicMock(size=generate_ai.turbo_size(size, options.get("draft", False)))
+        pipe, notes, small = MagicMock(), [], MagicMock(size=generate_ai.turbo_size(size))
         pipe.return_value.images = [small]
         with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage", side_effect=lambda *a: notes.append(a)),
               patch.object(generate_ai, "turbo_model", return_value=(pipe, device, None)),
@@ -285,12 +301,11 @@ class AIInterfaceTest(unittest.TestCase):
         form.select_canvas((1280, 720))
         self.assertIn("作画 1024×576 → 出力 1280×720 に拡大", form.estimate.text())
         form.density.setCurrentIndex(form.density.findData(1))
-        self.assertIn("作画 320×176 → 出力 1280×720 に拡大", form.estimate.text())
+        self.assertIn("作画 512×288 → 出力 1280×720 に拡大", form.estimate.text())
         form.select_canvas((1080, 1080))
-        self.assertIn("作画 320×320 → 出力 1080×1080 に拡大", form.estimate.text())
+        self.assertIn("作画 512×512 → 出力 1080×1080 に拡大", form.estimate.text())
         form.select_canvas((320, 320))
-        self.assertIn("作画 320×320 → 出力 320×320", form.estimate.text())
-        self.assertNotIn("拡大", form.estimate.text())
+        self.assertIn("作画 512×512 → 出力 320×320 に縮小", form.estimate.text())
         form.density.setCurrentIndex(form.density.findData(4))
         self.assertIn("作画 512×512 → 出力 320×320 に縮小", form.estimate.text())
         form.engine.setCurrentIndex(form.engine.findData("wan"))
@@ -317,7 +332,7 @@ class AIInterfaceTest(unittest.TestCase):
         self.assertEqual(form.quality.currentData(), 14)
         self.assertEqual(form.motion.currentData(), .25)
         self.assertEqual(form.prompt.toPlainText(), "夕暮れ")
-        self.assertIn("作画 176×320", form.estimate.text())
+        self.assertIn("作画 288×512", form.estimate.text())
         self.assertIn("48 フレーム", form.estimate.text())
 
     def test_cancel_stops_worker(self):

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import unicodedata
 
 # モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
@@ -1449,9 +1450,11 @@ def drop_reader(pipe):
     gc.collect()  # 部品の中の参照が輪になっていて、手を放しただけではメモリーが戻らない
 
 
-def turbo_size(size, draft=False):
-    """SD-Turbo が実際に描く寸法。画面の表示にも使うため、ここで torch を読み込まない。"""
-    scale = (320 if draft else 512) / max(size)
+def turbo_size(size):
+    """SD-Turbo が初めに描く寸法。学習した大きさ（512）より小さく描くと、人や動物の形が崩れるので、下書きでも縮めない。
+
+    画面の表示にも使うため、ここで torch を読み込まない。"""
+    scale = 512 / max(size)
     return tuple(round(side * scale / 8) * 8 for side in size)
 
 
@@ -1464,7 +1467,7 @@ REDRAW_STEP, REFINE_STEP = 600, 250
 def turbo_refined_size(size, draft=False):
     """描き直しか超解像のあとの寸法。どちらもしないとき（下書き、小さい出力）は turbo_size と同じ。画面の表示にも使う。"""
     if draft or max(size) <= 512:
-        return turbo_size(size, draft)
+        return turbo_size(size)
     scale = min(1, REFINE_LONG / max(size), math.sqrt(REFINE_AREA / (size[0] * size[1])))
     return tuple(int(side * scale / 8) * 8 for side in size)
 
@@ -1609,7 +1612,7 @@ def turbo_picture(prompt, size, seed, draft=False):
     描き直せないときは、軽い超解像モデルで同じ寸法まで拡大する。"""
     import torch
     pipe, device, dtype = turbo_model()
-    small, large = turbo_size(size, draft), turbo_refined_size(size, draft)
+    small, large = turbo_size(size), turbo_refined_size(size, draft)
     steps = redraws(small, large)
 
     def noise(shape, number):
@@ -1728,6 +1731,35 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     yield from (frames[5:5+count] if context else frames)
 
 
+def patiently(action):
+    """ファイルの操作 action を行う。ほかのソフト（画面、ウイルス対策）が読んでいる間の失敗は、少し待ってやり直す。
+
+    Windows では、読まれている間のファイルを、置き換えることも消すこともできない。"""
+    for _ in range(9):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(.1)
+    return action()
+
+
+def save_picture(image, folder, number):
+    """絵を、番号の名前（0000.png など）で folder に書き、使った番号を返す。前の絵があれば置き換える。
+
+    前の絵が読まれ続けて置き換えられなければ、次の番号で書く。親は、番号のいちばん大きい物を使う（ai_movie.newest_picture）。
+    書いている途中で止まっても前の絵が残るように、別の名前で書き終えてから、名前を替える。"""
+    def write():
+        part = folder / f"{number:04d}.part"
+        image.save(part, format="PNG")
+        part.replace(part.with_suffix(".png"))
+    try:
+        patiently(write)
+    except PermissionError:
+        number += 1
+        patiently(write)
+    return number
+
+
 def main(config):
     if config["engine"] == "lighting":
         from lighting import stabilize
@@ -1793,15 +1825,15 @@ def main(config):
     size = config["size"]
     count = config["count"]
     if config["engine"] == "turbo":
+        folder = Path(config["folder"])
+        # GPU での作画をやめて描き直すとき、消せなかった絵が残ることがある。その番号から始めて、新しい絵をいちばん後ろにする。
+        made = max((int(left.stem) for left in folder.glob("[0-9]*.png")), default=0)
         for image in turbo_picture(prompt, size, config["seed"], config["draft"]):
             image = image.convert("RGB")
             if image.convert("L").getextrema()[1] < 4:
                 raise ValueError(BLACK)
-            # 書いている途中で止まっても、前の絵が残るようにする。
-            made = Path(config["folder"]) / "0000.png"
-            image.save(made.with_suffix(".part"), format="PNG")
-            made.with_suffix(".part").replace(made)
-            stage("preview", 0)
+            made = save_picture(image, folder, made)
+            stage("preview", made)
         stage("完了", "絵の描画が完了しました")
         return
     if config["engine"] == "ltx":

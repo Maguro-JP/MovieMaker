@@ -514,16 +514,16 @@ class InterpolationTest(Case):
         """少し前の失敗を覚えている時間が過ぎた。"""
         ai_movie._rife_failed_at = None
 
-    def test_a_scene_is_not_drawn_again_while_the_interpolation_keeps_stopping(self):
-        made = self.blended_scene()
-        self.assertTrue(story.is_blended(made))
-        for reopened in (False, True):
-            self.later()
-            if reopened:
-                pc_memory._kept.clear()
-            self.assertEqual(self.scene(), made)
-            self.assertNotIn("turbo", self.engines, "描き直しても、同じ重ね合わせになります")
-            self.assertEqual(self.progress, [story.BLEND_KEPT])
+    def test_an_old_blended_scene_is_drawn_again_even_while_the_interpolation_stops(self):
+        """今の AI 作画は補間を使わない。補間が止まる PC でも、補間モデルを確かめずに作り直せる。"""
+        old = self.blended_scene()
+        self.assertTrue(story.is_blended(old))
+        made = self.scene()
+        self.assertFalse(story.is_blended(made))
+        self.assertEqual(self.engines, ["turbo", "parallax"])
+        self.assertEqual(self.progress[0], story.BLEND_REMAKE)
+        self.assertEqual(self.scene(), made)
+        self.assertEqual(self.engines, [], "作り直した映像があれば、もう作りません。")
 
     def test_the_scene_is_drawn_again_once_the_interpolation_worked(self):
         for how in ("別の動画", "新しい版"):

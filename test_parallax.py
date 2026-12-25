@@ -9,20 +9,24 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker import ai_movie, parallax
+from moviemaker import ai_movie, generate_ai, parallax
 from moviemaker.camera import FREE, MOVES, path as camera_path, wanted
 
 try:
+    from PIL import Image
+except ImportError:
+    Image = None
+try:
     import numpy
     import torch
-    from PIL import Image
-    READY = hasattr(torch, "from_numpy")
+    READY = Image is not None and hasattr(torch, "from_numpy")
 except ImportError:
     READY = False
 
@@ -231,10 +235,10 @@ class KeepGoingTest(unittest.TestCase):
         with patch.object(ai_movie, "run_drawing", side_effect=fault):
             ai_movie.draw_picture(self.folder, lambda: None, self.note, {})
 
-    def move(self, fault, camera="right", size=(128, 72)):
+    def move(self, fault, camera="right", size=(128, 72), check=lambda: None):
         self.paint()
         with patch.object(ai_movie, "run_on_cpu", side_effect=fault):
-            ai_movie.move_picture(self.folder, lambda: None, self.note, dict(size=list(size), motion=.55, seed=41), camera, 24, 24)
+            ai_movie.move_picture(self.folder, check, self.note, dict(size=list(size), motion=.55, seed=41), camera, 24, 24)
 
     def test_the_picture_drawn_so_far_is_used_when_redrawing_dies(self):
         def dies(*_):
@@ -284,8 +288,122 @@ class KeepGoingTest(unittest.TestCase):
                     left.unlink()
         self.assertTrue(self.logged)
 
+    def test_a_picture_that_cannot_be_read_ends_with_a_reason(self):
+        """FFmpeg は、読めない絵を繰り返し読もうとして終わらない。渡す前に止める。"""
+        def broken(*_):
+            path = self.folder / "picture" / "0000.png"
+            path.write_bytes(path.read_bytes()[:90])
+            raise RuntimeError("絵を読めません")
+        with patch.object(ai_movie, "run_process") as ffmpeg, self.assertRaises(RuntimeError) as told:
+            self.move(broken)
+        ffmpeg.assert_not_called()
+        self.assertEqual(str(told.exception), ai_movie.PICTURE_BROKEN)
+        self.assertEqual(self.notes, [], "別の作り方で続けると伝えたあとに止めると、理由が分かりません。")
+
+    def test_a_picture_without_its_end_still_becomes_a_movie(self):
+        """画素がそろっていても、終わりの印が欠けた絵では、FFmpeg が終わらない。"""
+        def broken(*_):
+            path = self.folder / "picture" / "0000.png"
+            path.write_bytes(path.read_bytes()[:-12])
+            raise RuntimeError("絵を読めません")
+        end = time.monotonic() + 30
+
+        def check():
+            if time.monotonic() > end:
+                raise InterruptedError("FFmpeg が終わりません")
+        self.move(broken, check=check)
+        self.assertEqual(len(list(self.folder.glob("*.png"))), 24)
+
+    def test_the_newest_picture_is_moved_even_when_it_has_another_name(self):
+        """描く側は、前の絵を置き換えられないとき、次の番号の名前で書く。"""
+        from moviemaker.pngcodec import read_png, write_png
+        used = []
+        def draw(_folder, _check, _stage, config):
+            used.append(read_png(config["picture"])[2][:3])
+            for i in range(24):
+                self.assertFalse((self.folder / f"{i:04d}.png").exists(), "絵を、動画のコマと取り違えます。")
+                self.paint(f"{i:04d}.png")
+        write_png(str(self.folder / "0001.png"), 1, 1, b"new")
+        self.move(draw)
+        self.assertEqual(used, [b"new"])
+
+    def test_a_reader_of_the_picture_does_not_stop_the_move(self):
+        real = Path.replace
+        for busy in (3, 99):
+            with self.subTest(busy), patch.object(generate_ai.time, "sleep"):
+                calls = []
+                def replace(path, target):
+                    calls.append(path)
+                    if len(calls) <= busy:
+                        raise PermissionError(errno.EACCES, "Access is denied")
+                    return real(path, target)
+                with patch.object(Path, "replace", replace):
+                    self.move(lambda *_: [self.paint(f"{i:04d}.png") for i in range(24)])
+                self.assertTrue((self.folder / "picture" / "0000.png").is_file())
+                import shutil
+                shutil.rmtree(self.folder / "picture")
+
     def test_the_plain_notices_fail_the_check_of_the_installed_app(self):
         self.assertTrue({ai_movie.PICTURE_KEPT, ai_movie.MOVE_FLAT, parallax.FLAT} <= set(ai_movie.PLAINER_NOTICES))
+
+
+@unittest.skipUnless(Image, "Pillow が要る")
+class SavingTest(unittest.TestCase):
+    """描き直した絵の保存。Windows では、画面やウイルス対策が前の絵を読んでいる間、置き換えが PermissionError になる。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.pauses, self.notes = [], []
+        for one in (patch.object(generate_ai.time, "sleep", self.pauses.append),
+                    patch.object(generate_ai, "translate", side_effect=lambda text: text),
+                    patch.object(generate_ai, "stage", side_effect=lambda *note: self.notes.append(note)),
+                    patch.dict(sys.modules, {"torch": types.SimpleNamespace(set_num_threads=int, get_num_threads=lambda: 1)})):
+            one.start()
+            self.addCleanup(one.stop)
+
+    def work(self, refused):
+        """3 枚を続けて書く。refused(何回目か, 置き換える先) が真の間は、置き換えを断る。"""
+        real, calls = Path.replace, []
+
+        def replace(path, target):
+            calls.append(Path(target).name)
+            if refused(len(calls), Path(target)):
+                raise PermissionError(errno.EACCES, "Access is denied")
+            return real(path, target)
+        images = [Image.new("RGB", (64, 36), (90 + i, 90, 90)) for i in range(3)]
+        with patch.object(generate_ai, "turbo_picture", return_value=iter(images)), patch.object(Path, "replace", replace):
+            generate_ai.main(dict(engine="turbo", prompt="x", size=[64, 36], count=1, seed=1, draft=False, folder=str(self.folder), motion=.55))
+        return calls
+
+    def red(self, path):
+        with Image.open(path) as image:
+            return image.getpixel((0, 0))[0]
+
+    def shown(self):
+        return [detail for title, detail in self.notes if title == "preview"]
+
+    def test_a_short_read_is_waited_for(self):
+        self.work(lambda count, _: count in (2, 3))
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["0000.png"])
+        self.assertEqual(self.red(self.folder / "0000.png"), 92)
+        self.assertEqual((self.shown(), len(self.pauses)), ([0, 0, 0], 2))
+
+    def test_a_long_read_moves_to_another_name(self):
+        self.work(lambda _, target: target.name == "0000.png" and target.exists())
+        self.assertEqual(self.shown(), [0, 1, 1])
+        self.assertEqual(self.red(ai_movie.newest_picture(self.folder)), 92)
+        self.assertLess(sum(self.pauses), 3, "絵ごとに長く待たせません。")
+
+    def test_pictures_left_by_the_gpu_are_never_taken_for_the_new_one(self):
+        Image.new("RGB", (64, 36), (10, 10, 10)).save(self.folder / "0001.png")
+        self.work(lambda *_: False)
+        self.assertEqual(self.red(ai_movie.newest_picture(self.folder)), 92)
+
+    def test_a_folder_that_never_takes_a_picture_is_an_error(self):
+        with self.assertRaises(PermissionError):
+            self.work(lambda *_: True)
 
 
 class BundleTest(unittest.TestCase):
@@ -294,7 +412,8 @@ class BundleTest(unittest.TestCase):
     def test_every_build_puts_the_model_in_before_making_the_exe(self):
         root = Path(__file__).parent
         spec = (root / "MovieMaker.spec").read_text(encoding="utf-8")
-        for part in (f"moviemaker/{parallax.NAME}", "licenses/Depth-Anything-V2.txt"):
+        # 絵を動かす処理は、AI 用の Python が、exe の外に置いた .py を読んで動かす
+        for part in ('("moviemaker/parallax.py", "moviemaker")', f"moviemaker/{parallax.NAME}", "licenses/Depth-Anything-V2.txt"):
             self.assertIn(part, spec)
         words = (root / "licenses/Depth-Anything-V2.txt").read_text(encoding="utf-8")
         self.assertIn("Apache License", words)

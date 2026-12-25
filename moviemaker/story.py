@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from .ai_movie import BLEND_NOTICES, RIFE_CHECKING, ai_python, generate, rife_keeps_stopping, rife_ready, run_drawing, run_process
+from .ai_movie import BLEND_NOTICES, ai_python, generate, run_drawing, run_process
 from .atomic_output import atomic_output, publish_new_file
 from .save_location import moved_note, ready_work_folder, save_video, work_folder
 from .cutting import JOINS, Clip, Movie, run_ffmpeg
@@ -671,35 +671,18 @@ def made_path(story, shot, folder, picture=""):
 
 
 BLENDED = "-blend"
-# 重ね合わせで作った場面を使うときの知らせ。あとで作画からやり直すことを、先に伝えておく。
-BLEND_REUSED = "重ね合わせで作った映像を再利用します。補間モデルを使えるようになると、作り直します。"
-# 補間の処理が止まるせいで重ね合わせになった場面を使うときの知らせ。描き直しても同じ仕上がりになる。
-BLEND_KEPT = "重ね合わせで作った映像を再利用します。この PC では補間の処理が途中で止まるため、作り直しません。"
 # 重ね合わせで作った場面を作り直す前の知らせ。字幕や音楽だけを変えた仕上げ直しでも、作画が始まる理由を伝える。
-BLEND_REMAKE = "補間モデルを使えるようになったため、重ね合わせで作った場面を、今の作り方で作り直します。"
+BLEND_REMAKE = "前の版が絵の重ね合わせで作った場面を、今の作り方で作り直します。"
 
 
 def blended_path(path):
-    """補間モデルを取得できず、絵の重ね合わせで作った場面の保存先。補間で作った場面（path）と分ける。"""
+    """前の版が、補間モデルを使えずに、絵の重ね合わせで作った場面の保存先。今の作り方の場面（path）と分ける。"""
     return path.with_name(path.stem + BLENDED + path.suffix)
 
 
 def is_blended(path):
     """絵の重ね合わせで作った場面の映像か。"""
     return path.stem.endswith(BLENDED)
-
-
-def interpolation_ready(check, progress):
-    """重ね合わせで作った場面を、補間で作り直せるかどうか。確かめられないときは、作り直さない。"""
-    def note(name, detail):
-        if detail == RIFE_CHECKING:
-            progress(f"{name}  {detail}")
-    try:
-        with work_folder() as tmp:
-            return rife_ready(tmp, check, note, optional=True)
-    except Exception:
-        check()  # 中止は、そのまま伝える
-        return False
 
 
 def picture_file(engine, reference, folder):
@@ -724,10 +707,8 @@ def visual(story, shot, folder, check, progress):
         story = replace(story, engine=shot.made.engine)
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
-    stopping = is_blended(path) and rife_keeps_stopping()
-    remaking = is_blended(path) and not stopping and interpolation_ready(check, progress)
-    if remaking:
-        # 重ね合わせで作った場面は、補間モデルを使えるようになったら作り直す。使えない間は、そのまま使う。
+    if is_blended(path):
+        # 重ね合わせの場面は、物が二重に見える。今の AI 作画は補間を使わないので、どの PC でも作り直せる。
         path = path.with_name(path.stem[:-len(BLENDED)] + path.suffix)
         progress(BLEND_REMAKE)
     if not path.exists():
@@ -739,10 +720,6 @@ def visual(story, shot, folder, check, progress):
         def note(name, detail):
             if detail in BLEND_NOTICES:
                 blended.append(detail)
-            if remaking and detail == RIFE_CHECKING:
-                # 確認は済んでいる。同じ確認の文の代わりに、作り直す理由を、作画が始まるまで出しておく。
-                progress(BLEND_REMAKE)
-                return
             progress(f"{name}  {detail}")
         def build(tmp):
             generate(req, tmp, check, note)
@@ -755,8 +732,6 @@ def visual(story, shot, folder, check, progress):
         atomic_output(path, build, ".mp4", publish=publish)
         if blended:
             path = blended_path(path)
-    elif is_blended(path):
-        progress(BLEND_KEPT if stopping else BLEND_REUSED)
     else:
         progress("作成済みの映像を再利用します")
     return path

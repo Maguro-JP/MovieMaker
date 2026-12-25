@@ -28,8 +28,7 @@ from .window_fit import fit, keep_inside
 from .reference_picture import load as load_reference
 from .save_location import moved_note, work_folder
 from .video_model_store import format_size
-from .ai_movie import BLEND_NOTICES
-from .story import (BLEND_KEPT, BLEND_REUSED, CANVASES, DRAWING, ENGINES, FX, LIGHT, MOODS, SAMPLE, Made, Shot, Story, check_plan_length, content, direction,
+from .story import (CANVASES, DRAWING, ENGINES, FX, LIGHT, MOODS, SAMPLE, Made, Shot, Story, check_plan_length, content, direction,
                     duration,
                     finished_movie, is_blended, joined_revision, key, picture_digest, picture_file, produce, scene_limit, shared_design, silent_scenes, usable, visual_path,
                     voice_path, write_plan)
@@ -157,7 +156,6 @@ class StoryView(QDialog):
         self.done_text = ""  # 状況の欄に出した、書き出しが終わったときの文
         self.scene_text = ""  # 作成中の場面の番号（「場面 2 / 5」）
         self.pending = {}  # 書き出しで、これから映像を作る場面の番号と秒数
-        self.blended = ()  # そのうち、重ね合わせの映像があり、補間を使えるときだけ作り直す場面の番号
         self.scene_now = 0  # 作成中の場面の番号
         self.scene_began = 0.  # その場面を始めた時刻
         self.scene_pace = (0., 0)  # この書き出しで映像を作るのにかかった時間と、できた映像の秒数
@@ -485,7 +483,7 @@ class StoryView(QDialog):
         self.make_scene.setEnabled(chosen and not source)
         self.make_scene.setText(REMAKE_SCENE if made and not source else MAKE_SCENE)
         self.make_scene.setToolTip(none if not chosen else "差し替えた映像を使う場面です。「映像の指示」を書き直すと、AI で作れます。" if source else
-                                   "補間モデルを使えるときは、同じシードのまま、なめらかに動く映像に作り直します。使えないときは、別の映像を作ります。"
+                                   "同じシードのまま、今の作り方で、なめらかに動く映像に作り直します。"
                                    if made and is_blended(picture) else
                                    "同じ指示のまま、別の映像を作ります。前の映像には「元に戻す」で戻せます。" if made else
                                    "選んだ場面の映像だけを作ります。")
@@ -2197,14 +2195,9 @@ class StoryView(QDialog):
             same = story if is_blended(self.location(row)) else None
             story = self.another_take(story, row) or story
         def work(job):
-            if same:
-                # 補間を使えるようになっていれば、シードを変えずになめらかにする。使えなければ、今の映像がそのまま返る
-                path = produce(same, folder, job.check, job.message.emit, row, job.board)
-                if not is_blended(path):
-                    return path
-            return produce(story, folder, job.check, job.message.emit, row, job.board)
+            return produce(same or story, folder, job.check, job.message.emit, row, job.board)
         def finish(path):
-            if same and path.name == self.location(row).name:
+            if same:
                 self.status.setText(f"場面 {row+1} を、同じシードのまま、なめらかに動く映像にしました。「この場面を再生」で見られます。"
                                     f"別の映像にしたいときは、もう一度「{REMAKE_SCENE}」を押してください。"
                                     + ("動画に入れるには「全場面を書き出す」を押してください。" if self.output else ""))
@@ -2242,7 +2235,7 @@ class StoryView(QDialog):
                                      if not shot.source and (i in blended or not visual_path(story, shot, folder).exists())}
         self.fresh = () if remade else (row,) if single else tuple(i-1 for i in pending)
         self.exit = story.engine, again, remake
-        self.run(work, finish, scenes=0 if single else len(story.shots), pending=pending, blended=blended)
+        self.run(work, finish, scenes=0 if single else len(story.shots), pending=pending)
 
     def refresh_boards(self, note="絵コンテを読み込みました。"):
         """作成済みの場面の絵を並べる。note は、読み込みが終わったあとに状況の欄に残す文。"""
@@ -2291,9 +2284,6 @@ class StoryView(QDialog):
         """作成中の知らせを出す。細かい進み具合の間も、何場面目かが分かるようにする。"""
         if self.job and self.job.isInterruptionRequested():
             return
-        if text in (BLEND_KEPT, BLEND_REUSED) or text.endswith(BLEND_NOTICES):
-            # 補間を使えないので、重ね合わせの映像は作り直さない。時間の目安から外す
-            self.pending = {i: seconds for i, seconds in self.pending.items() if i not in self.blended}
         if found := re.fullmatch(r"場面 (\d+) / \d+", text):
             self.scene_text = text
             self.start_scene(int(found[1]))
@@ -2308,10 +2298,9 @@ class StoryView(QDialog):
             text = f"{self.scene_text}  {text}{self.time_left()}"
         self.status.setText(f"{text}\n{CLOSE_NOTE}" if self.close_asked else text)
 
-    def run(self, fn, done, scenes=0, pending=None, blended=()):
+    def run(self, fn, done, scenes=0, pending=None):
         """fn を別のスレッドで動かし、終わったら done(結果) を呼ぶ。scenes は、進み具合の棒に使う場面の数。
         pending は、これから映像を作る場面の番号と秒数（時間の目安に使う）。
-        blended は、そのうち、補間を使えないと分かったら作り直さない場面の番号。
 
         やり直し方を添えたい処理は、呼ぶ前に again を決める。うまく終わったことを、ほかの作業をしている人に
         知らせなくてよい処理は、呼ぶ前に quiet を立てる（失敗は、いつも知らせる）。"""
@@ -2319,7 +2308,6 @@ class StoryView(QDialog):
             return
         self.scene_text, self.close_asked = "", False
         self.pending, self.scene_now, self.scene_pace = dict(pending or {}), 0, (0., 0)
-        self.blended = blended
         # 場面のあとに 1 本にまとめる処理が残るので、その分を足す。場面の数が無い処理は、動いている印だけを出す
         self.bar.setRange(0, scenes+1 if scenes else 0)
         self.bar.setValue(0)

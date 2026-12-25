@@ -15,8 +15,8 @@ from .pipeline import BT709_FILTER, BT709_TAGS, FFMPEG, ffmpeg_start
 from .parallax import FLAT
 from .camera import FREE, boxes, path as camera_path, wanted
 from .frames import Frame
-from .generate_ai import FETCHING, LOGGED, MODEL_BROKEN, NETWORK_FAILED, turbo_refined_size
-from .pngcodec import read_png
+from .generate_ai import FETCHING, LOGGED, MODEL_BROKEN, NETWORK_FAILED, patiently, turbo_refined_size
+from .pngcodec import read_png, write_png
 
 
 # アプリの「AI の準備」が作る環境（%LOCALAPPDATA%\\MovieMaker の下）。GPU 用を先に探す。
@@ -413,10 +413,17 @@ MOVE_FLAT = ("奥行きのある動きを付ける処理が止まったため、
 
 # 作り方を落として仕上げたことを伝える知らせ。インストール後の検査（full_check.py）が、見つけたら不合格にする。
 PLAINER_NOTICES = (PICTURE_KEPT, MOVE_FLAT, FLAT)
+PICTURE_BROKEN = ("描いた絵のファイルを読めないため、動画にできませんでした。もう一度作成してください。"
+                  "原因は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
+
+
+def newest_picture(folder):
+    """作画のプロセスが folder に描いた絵のうち、いちばん新しい物（generate_ai.save_picture）。無ければ None。"""
+    return max(Path(folder).glob("[0-9]*.png"), default=None)
 
 
 def draw_picture(folder, check, stage, config):
-    """1 枚の絵を folder の 0000.png に描く。描き直しの途中で止まっても、それまでの絵があれば続ける。"""
+    """1 枚の絵を folder に描く。描き直しの途中で止まっても、それまでの絵があれば続ける。"""
     folder = Path(folder)
     try:
         run_drawing(folder, check, stage, config)
@@ -424,7 +431,7 @@ def draw_picture(folder, check, stage, config):
         if _stopping(exc, check):
             raise
         try:
-            read_png(str(folder / "0000.png"))
+            read_png(str(newest_picture(folder) or folder / "0000.png"))
         except (OSError, ValueError):
             raise exc from None
         if _full(folder):
@@ -435,13 +442,22 @@ def draw_picture(folder, check, stage, config):
 
 
 def move_picture(folder, check, stage, config, camera, count, fps):
-    """folder の 0000.png を、カメラの動きで count 枚のコマにする。奥行きの処理が動かなくても、同じ絵の寄り引きで必ず仕上げる。"""
+    """folder に描いた絵を、カメラの動きで count 枚のコマにする。奥行きの処理が動かなくても、同じ絵の寄り引きで必ず仕上げる。"""
     folder = Path(folder)
     picture = folder / "picture" / "0000.png"
-    if not (folder / "0000.png").is_file():
+    drawn = newest_picture(folder)
+    if drawn is None:
         raise RuntimeError("生成した画像が不足しています。")
     picture.parent.mkdir()
-    (folder / "0000.png").replace(picture)
+    try:
+        patiently(lambda: drawn.replace(picture))
+    except PermissionError:
+        shutil.copyfile(drawn, picture)  # 読まれ続けている絵は、動かせなくても写せる
+    for left in folder.glob("*.png"):
+        try:
+            left.unlink()
+        except OSError:
+            pass  # 読まれている途中の絵。動画のコマで上書きする
     from . import debuglog
     amount = min(2., config["motion"] / .55)  # 画面の「標準」が 1
     places = camera_path(camera, count, fps, amount, 1 if config["seed"] % 2 else -1)
@@ -457,9 +473,15 @@ def move_picture(folder, check, stage, config, camera, count, fps):
         if _full(folder):
             raise
         debuglog.write("奥行きの処理を使わずに動かします", f"{type(exc).__name__}: {exc}")
+    try:
+        # FFmpeg は、壊れた絵を繰り返し読もうとして、いつまでも終わらない。読めた画素だけを書き直して渡す
+        write_png(str(picture), *read_png(str(picture)))
+    except (OSError, ValueError) as exc:
+        debuglog.write("描いた絵を読めません", f"{type(exc).__name__}: {exc}")
+        raise RuntimeError(PICTURE_BROKEN) from exc
     stage("動き", MOVE_FLAT)
     for left in folder.glob("*.png"):
-        left.unlink()
+        patiently(left.unlink)
     width, height = config["size"]
     first, last = (box for index, box in enumerate(boxes("in" if camera == FREE else camera, (width, height), count)) if index in (0, count - 1))
     done = f"on/{max(1, count - 1)}"

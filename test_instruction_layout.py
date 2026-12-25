@@ -89,6 +89,9 @@ class NarrowNotesTest(unittest.TestCase):
         self.ui.select_canvas((320, 320))
         self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き・縮小 → 72 フレーム")
         self.ui.density.setCurrentIndex(self.ui.density.findData(1))
+        self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き・縮小 → 72 フレーム")
+        self.ui.density.setCurrentIndex(self.ui.density.findData(4))
+        self.ui.select_canvas((640, 360))  # 描く大きさと同じ
         self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き → 72 フレーム")
         self._engine("wan")
         self.assertEqual(self.ui.estimate.text(), "49 枚 → 補間 → 72 フレーム")
