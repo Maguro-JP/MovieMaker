@@ -2,6 +2,8 @@
 
 GPU、空き、取得済みのモデルは、動かす PC に頼らず、ここで決める。映像の作成は差し替える。
 """
+import json
+import shutil
 import tempfile
 import time
 import unittest
@@ -11,8 +13,10 @@ from unittest import mock
 import test_setup_exit
 from test_setup_exit import APP, DRAW
 
-from moviemaker import first_setup, getting_started, story_view
-from moviemaker.story import ENGINES, Shot, Story, visual_path
+from moviemaker import cutting, first_setup, getting_started, story, story_view
+from moviemaker.cutting import Movie
+from moviemaker.story import ENGINES, Shot, Story, finished_movie, visual_path
+from moviemaker.studio import Studio
 
 BROKEN = "GPU のメモリが足りません。"
 SHOTS = (Shot("黒猫が路地を歩く", "夕暮れ。"), Shot("カモメを見る"), Shot("灯台を見上げる"))
@@ -45,7 +49,7 @@ class Case(test_setup_exit.Case):
                 path.write_bytes(story.engine.encode())
             if row is not None:
                 return path
-        movie = folder / "作品-01.mp4"
+        movie = folder / f"作品-{len(list(folder.glob('作品-*.mp4')))+1:02d}.mp4"
         movie.write_bytes(b"movie")
         return movie
 
@@ -71,6 +75,10 @@ class Case(test_setup_exit.Case):
             APP.processEvents()
             time.sleep(.005)
         self.assertIsNone(view.job)
+
+    def written(self, view):
+        """脚本のファイルに書いた、場面の映像の場所。"""
+        return [shot["source"] for shot in json.loads(view.path.read_text(encoding="utf8"))["shots"]]
 
     def offered(self, view, shown=True):
         self.assertEqual(DRAW in self.shown(view), shown, view.status.text())
@@ -214,8 +222,8 @@ class FailedTest(Case):
         self.assertEqual(view.location(0), made)
         self.assertEqual(made.read_bytes(), b"wan")
         self.assertEqual([view.location(i).read_bytes() for i in (1, 2)], [b"standard"] * 2)
-        saved = Story.load(view.path)  # 別のフォルダーへ移しても見つかるように、脚本からの場所で書く
-        self.assertEqual([shot.source for shot in saved.shots], [f"素材/{made.name}", "", ""])
+        # 別のフォルダーへ移しても見つかるように、脚本からの場所で書く
+        self.assertEqual(self.written(view), [f"素材/{made.name}", "", ""])
 
     def test_the_scene_that_was_being_remade_is_drawn_and_can_be_undone(self):
         self.error = ""
@@ -302,6 +310,222 @@ class FailedTest(Case):
 
     def fail_with(self, error):
         raise RuntimeError(error)
+
+
+class EarlierModelTest(Case):
+    """AI 作画に替えたあとも、前の生成モデルで作った場面を、差し替えた素材ではなく、生成した場面として扱うこと。"""
+
+    def setUp(self):
+        super().setUp()
+        self.environment("gpu-1.4", ready=True)
+
+    def make(self, story, folder, check, progress, row, board):
+        path = super().make(story, folder, check, progress, row, board)
+        if row is None:  # 完成版を開き直せるように、揃いのファイルも置く
+            path.with_suffix(".movie.json").write_text("{}")
+            story.save(path.with_suffix(".story.json"))
+        return path
+
+    def drawn_view(self, engine="wan", picture=False):
+        """3 場面を作り、場面 2 の作り直しに失敗して、AI 作画で作った画面。"""
+        self.error = ""
+        view = self.view(engine, picture=picture)
+        view.export_button.click()
+        self.wait(view)
+        self.fail_remake(view)
+        self.press(view, DRAW)
+        self.wait(view)
+        self.assertEqual(self.models(view), [engine, "standard", engine])
+        return view
+
+    def fail_remake(self, view):
+        self.error = BROKEN
+        view.table.setCurrentCell(1, 1)
+        view.make_scene.click()
+        self.wait(view)
+        self.offered(view)
+
+    def models(self, view):
+        """場面ごとに、今の映像を作った生成モデル。映像が無ければ空。"""
+        paths = [view.location(i) for i in range(len(view.sources))]
+        return [path.read_text() if path.is_file() else "" for path in paths]
+
+    def reopen(self, path):
+        view = self.view(shots=())
+        view.saved = view.snapshot()  # 空の画面なので、入れ替えてよいかを聞かせない
+        view.open_file(path)
+        self.wait(view)
+        return view
+
+    def moved(self, view):
+        """作品のフォルダーを移し、移した先の脚本を開いた画面。"""
+        view.save()
+        folder = view.path.parent.rename(self.root / "移した先")
+        return self.reopen(folder / view.path.name)
+
+    def export(self, view):
+        self.runs.clear()
+        view.export_button.click()
+        self.wait(view)
+        self.assertTrue(view.output, view.status.text())
+
+    def test_a_kept_scene_can_be_made_again_and_undone(self):
+        view = self.drawn_view()
+        view.table.setCurrentCell(0, 1)
+        self.assertTrue(view.make_scene.isEnabled())
+        self.assertEqual(view.make_scene.text(), story_view.REMAKE_SCENE)
+        self.assertNotIn("差し替え", view.make_scene.toolTip())
+        view.make_scene.click()
+        self.wait(view)
+        self.assertEqual(self.models(view), ["standard", "standard", "wan"])
+        view.undo_button.click()
+        self.wait(view)
+        self.assertEqual(self.models(view), ["wan", "standard", "wan"])
+        view.undo_button.click()
+        self.wait(view)
+        self.assertEqual(self.models(view), ["wan", "wan", "wan"])
+
+    def test_a_kept_scene_does_not_look_unmade(self):
+        view = self.view("wan")
+        view.export_button.click()
+        self.wait(view)
+        view.table.cellWidget(0, 0).setPixmap(story_view.QPixmap(126, 72))
+        view.use_drawing()
+        self.assertFalse(view.table.cellWidget(0, 0).pixmap().isNull())
+        self.assertEqual(view.table.cellWidget(1, 0).text(), "作成済み")
+
+    def test_a_changed_setting_makes_the_kept_scenes_again(self):
+        changes = (lambda v: v.style.setText("水彩画"), lambda v: v.cast.setText("白い犬"), lambda v: v.seed.setValue(7),
+                   lambda v: v.canvas.setCurrentText("縦 9:16"))
+        for change in changes:
+            view = self.drawn_view()
+            before = view.location(0)
+            change(view)
+            with self.subTest(change):
+                self.assertEqual(self.models(view), ["", "", ""])
+                self.assertEqual(view.table.cellWidget(0, 0).text(), "未生成")
+                self.export(view)
+                self.assertEqual(self.models(view), ["standard"] * 3)
+                self.assertTrue(before.is_file())
+
+    def test_going_back_to_the_first_model_uses_its_videos(self):
+        view = self.drawn_view()
+        view.engine.setCurrentText(ENGINES["wan"])
+        self.assertEqual(self.models(view), ["wan"] * 3)
+        view.cast.setText("白い犬")
+        self.assertEqual(self.models(view), [""] * 3)
+
+    def test_another_model_makes_every_scene(self):
+        view = self.drawn_view()
+        view.engine.setCurrentText(ENGINES["turbo"])
+        self.assertEqual(self.models(view), [""] * 3)
+
+    def test_the_folder_can_be_moved(self):
+        for undo in (False, True):
+            with self.subTest(undo=undo):
+                view = self.drawn_view()
+                self.export(view)
+                if undo:
+                    view.undo_button.click()
+                    self.wait(view)
+                    view.save()
+                models = ["wan", "wan" if undo else "standard", "wan"]
+                self.assertEqual(self.models(view), models)
+                self.assertEqual([bool(Path(source).is_absolute()) for source in self.written(view)], [False] * 3)
+                view = self.moved(view)
+                self.assertEqual(self.models(view), models)
+                self.assertTrue(all(path.is_relative_to(self.root / "移した先") for path in map(view.location, range(3))))
+                self.assertEqual(bool(view.output), not undo)  # 完成版は、書き出したときの内容のときだけ出す
+                view.table.setCurrentCell(0, 1)
+                self.assertTrue(view.make_scene.isEnabled())
+                self.export(view)
+                self.assertEqual(self.models(view), models)
+                shutil.rmtree(self.root / "移した先")
+
+    def test_an_edited_copy_still_finds_its_movie(self):
+        """書き出したときの写しを開いて変えても、元の内容の控えから、動画が何で作られたかが分かる。"""
+        view = self.drawn_view()
+        self.export(view)
+        video = view.output
+        copy = video.with_suffix(".story.json")
+        now = view.snapshot()
+        now.save(copy)
+        self.assertEqual(finished_movie(copy, Story.load(copy)), video)
+        Story.load(copy).save(copy)
+        self.assertFalse(story.edited_since(video))
+        story.replace(now, brief="別の話").save(copy)
+        self.assertIsNone(finished_movie(copy, Story.load(copy)))
+        now.save(copy)
+        self.assertEqual(finished_movie(copy, Story.load(copy)), video)
+
+    def test_a_scene_made_from_a_picture_is_kept_too(self):
+        view = self.drawn_view("vace", picture=True)
+        self.assertEqual(self.models(self.reopen(view.path)), ["vace", "standard", "vace"])
+
+    def test_the_script_opens_in_the_version_before(self):
+        """前の版は、知らない項目のある脚本を開けない。前の版では、作った映像を使う場面として開く。"""
+        view = self.drawn_view()
+        shots = json.loads(view.path.read_text(encoding="utf8"))["shots"]
+        self.assertEqual({tuple(shot) for shot in shots}, {("action", "words", "seconds", "fx", "take", "source")})
+        self.assertTrue((view.path.parent / shots[0]["source"]).is_file())
+
+    def test_a_script_of_the_version_before_opens_as_it_was(self):
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        (folder / "素材").mkdir()
+        (folder / "素材/scene-0123456789abcdef0123.mp4").write_bytes(b"mine")
+        shot = dict(words="", seconds=5, fx="なし", take=0)
+        path = folder / "前.story.json"
+        path.write_text(json.dumps(dict(story_version=1, brief="話", engine="standard", shots=[
+            dict(shot, action="歩く", source="素材/scene-0123456789abcdef0123.mp4"), dict(shot, action="走る", source="")])), encoding="utf8")
+        view = self.reopen(path)
+        self.assertEqual(self.models(view), ["mine", ""])
+        self.assertTrue(view.sources[0][0])  # 今の設定で作った映像ではないので、差し替えた素材のまま
+        self.assertFalse(view.make_scene.isEnabled())
+
+    def test_the_text_follows_a_change_made_before_the_press(self):
+        view = self.view("wan")
+        view.export_button.click()
+        self.wait(view)
+        self.fail_remake(view)
+        note = "できている 2 場面の映像は、そのまま使います。"
+        self.assertIn(note, view.status.text())
+        style = view.style.text()
+        view.style.setText("水彩画")
+        self.offered(view)
+        self.assertNotIn("そのまま使います", view.status.text())
+        view.style.setText(style)
+        self.offered(view)
+        self.assertIn(note, view.status.text())
+        view.style.setText("水彩画")
+        self.press(view, DRAW)
+        self.wait(view)
+        self.assertNotIn("wan", self.models(view))
+
+    def test_the_editor_puts_the_kept_scenes_with_the_generated_ones(self):
+        view = self.drawn_view()
+        def write(args, _check):
+            Path(args[-1]).write_bytes(b"clip")
+        def sound(config, _check, _progress):
+            for item in config["items"]:
+                Path(item["path"]).write_bytes(b"wav")
+        def finish(_movie, output, *_):
+            output.write_bytes(b"movie")
+            return output
+        mine = view.path.parent / "撮った物.mp4"
+        mine.write_bytes(b"mine")
+        shots = view.snapshot().shots
+        told = story.replace(view.snapshot(), mood="なし", shots=shots + (Shot("撮った海", source=str(mine)),))
+        with mock.patch.object(story, "worker", side_effect=sound), mock.patch.object(story, "run_ffmpeg", side_effect=write), \
+                mock.patch.object(story, "require_decodable_video"), mock.patch.object(story, "source_codec", return_value="h264"), \
+                mock.patch.object(cutting, "render", side_effect=finish), mock.patch.object(story, "generate") as generate:
+            output = story.produce(told, view.path.parent, lambda: None, lambda *_: None)
+        generate.assert_not_called()
+        clips = Movie.load(output.with_suffix(".movie.json")).clips
+        self.assertEqual([clip.origin for clip in clips], ["生成", "生成", "生成", "元動画"])
+        studio = Studio(view.parent()._settings, view)
+        self.addCleanup(studio.deleteLater)
+        lanes = [studio.timeline.verticalHeaderItem(studio.lane(clip)).text() for clip in clips]
+        self.assertEqual(lanes, ["生成動画"] * 3 + ["元動画"])
 
 
 class WordsTest(Case):

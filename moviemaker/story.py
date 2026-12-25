@@ -22,6 +22,8 @@ CANVASES = {
 FX = ("なし", "雨", "雨と足音", "足音", "波", "風", "鈴")
 MOODS = ("幻想的", "静か", "軽快", "なし")
 ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
+# 「AI 作画で作る」で替える生成モデル。チャットの「文章から動画 / AI 作画」と同じ細かさの物
+DRAWING = "standard"
 # 1 場面の長さの上限。Wan 2.1 系は 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
 SCENE_LIMITS = {"wan": 5, "vace": 5, "vace_cpu": 5}
 # 差し替え素材のうち、写すだけで mp4 に入る映像の形式。ほかの形式（VP8、ProRes、Theora など）は H.264 に変換する。
@@ -40,7 +42,8 @@ class Shot:
     seconds: int = 5
     fx: str = "なし"
     take: int = 0
-    source: str = ""
+    source: str = ""  # 差し替えた素材
+    engine: str = ""  # AI 作画に替える前に、この場面の映像を作った生成モデル（earlier_engine）。無ければ空
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,8 @@ class Story:
         for i, shot in enumerate(self.shots, 1):
             if not isinstance(shot.action, str) or not isinstance(shot.source, str) or not shot.action.strip() or type(shot.seconds) != int or not 1 <= shot.seconds <= 10 or shot.fx not in FX:
                 raise ValueError(f"場面 {i} の映像、長さ（1〜10秒）、効果音を確認してください。")
+            if shot.engine and shot.engine not in ENGINES:
+                raise ValueError(f"場面 {i} の生成方式を確認してください。")
             if not isinstance(shot.words, str) or type(shot.take) != int or not 0 <= shot.take <= 9999:
                 raise ValueError("台詞かテイク番号が不正です。")
 
@@ -88,15 +93,26 @@ class Story:
             raise ValueError(f"場面 {'、'.join(over)} が長すぎます。{ENGINES[self.engine]} の場面は {limit} 秒までです。"
                              "長さを短くするか、場面を分けてください。")
 
-    def save(self, path):
+    def save(self, path, folder=None):
+        """folder は、素材のある作品のフォルダー（省くと、脚本と同じ所）。"""
         # 項目を足すと、前の版はその脚本を開けない。完成動画は、書き出したときの写しから探す（finished_movie）
+        # 前の生成モデルで作った場面は、その映像を指す source で書く。前の版でも、映像を失わずに開ける
         self.validate()
         keep_original(Path(path), self)
-        data = json.dumps({"story_version": 1, **asdict(self)}, ensure_ascii=False, indent=2)
+        folder = Path(folder or Path(path).parent)
+        shots = []
+        for shot in self.shots:
+            item = asdict(shot)
+            del item["engine"]
+            if earlier_engine(self, shot, folder):
+                item["source"] = visual_path(self, shot, folder).relative_to(folder).as_posix()
+            shots.append(item)
+        data = json.dumps({"story_version": 1, **asdict(self), "shots": shots}, ensure_ascii=False, indent=2)
         atomic_output(path, lambda p: Path(p).write_text(data, encoding="utf8"), ".json")
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, folder=None):
+        """folder は、素材のある作品のフォルダー（省くと、脚本と同じ所）。"""
         data = json.loads(Path(path).read_text(encoding="utf8"))
         if not isinstance(data, dict) or data.pop("story_version", None) != 1:
             raise ValueError("脚本ファイルを選んでください。")
@@ -104,7 +120,8 @@ class Story:
         data["shots"] = tuple(Shot(**item) for item in data["shots"])
         story = cls(**data)
         story.validate()
-        return story
+        folder = Path(folder or Path(path).parent)
+        return replace(story, shots=tuple(recognized(story, shot, folder) for shot in story.shots))
 
 
 MEDIA_WORD = r"(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)"
@@ -540,7 +557,37 @@ def reference_digest(path):
     return _content_digest(str(path), info.st_mtime_ns, info.st_size)
 
 
+def earlier_engine(story, shot, folder):
+    """この場面に使う、AI 作画に替える前の生成モデル。使わないときは空。
+
+    画風、指示、長さなどを変えると、同じ内容の映像が無くなるので、ほかの場面と同じように、今の生成モデルで作り直す。
+    別の生成モデルを選んだときも、選んだ物で作る。
+    """
+    if not shot.engine or shot.source or story.engine != DRAWING or shot.engine == DRAWING:
+        return ""
+    return shot.engine if made_path(replace(story, engine=shot.engine), shot, folder).is_file() else ""
+
+
+def recognized(story, shot, folder):
+    """脚本に書いた映像の場所が、今の設定で前の生成モデルが作る物なら、差し替えた素材ではなく、生成した場面として読む。"""
+    name = Path(shot.source)
+    if story.engine != DRAWING or not shot.source or name.parent != Path("素材") or not name.name.startswith("scene-"):
+        return shot
+    made = replace(shot, source="")
+    for engine in ENGINES:
+        path = made_path(replace(story, engine=engine), made, folder)
+        if engine != DRAWING and name.name in (path.name, blended_path(path).name):
+            return replace(made, engine=engine)
+    return shot
+
+
 def visual_path(story, shot, folder):
+    """場面の映像の場所。まだ無いときは、これから作る場所。"""
+    return made_path(replace(story, engine=earlier_engine(story, shot, folder) or story.engine), shot, folder)
+
+
+def made_path(story, shot, folder):
+    """story の生成モデルで作る、場面の映像の場所。"""
     digest = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)
     if story.canvas != "横 16:9":
         digest = key(digest, story.canvas)
@@ -612,6 +659,7 @@ def visual(story, shot, folder, check, progress):
         return path
     picture = picture_file(story.engine, story.reference, folder)
     reference = str(picture.resolve()) if picture else ""
+    story = replace(story, engine=earlier_engine(story, shot, folder) or story.engine)
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
     stopping = is_blended(path) and rife_keeps_stopping()
@@ -770,9 +818,12 @@ def content(story, folder=None):
     """
     def full(name):
         return str((Path(folder)/name).resolve()) if name and folder else name
+    def engine(shot):
+        return earlier_engine(story, shot, folder) if folder else shot.engine
     return replace(story, brief=story.brief.strip(), reference=full(story.reference),
                    seed=story.seed if any(not shot.source for shot in story.shots) else 0,
-                   shots=tuple(replace(shot, words=shot.words.strip(), source=full(shot.source)) for shot in story.shots))
+                   shots=tuple(replace(shot, words=shot.words.strip(), source=full(shot.source), engine=engine(shot))
+                               for shot in story.shots))
 
 
 def has_movie(video):
@@ -819,7 +870,7 @@ def keep_original(path, story):
         return  # 読めない写しからは、元の内容が分からない
     if content(before, path.parent) != content(story, path.parent):
         original.parent.mkdir(exist_ok=True)
-        before.save(original)
+        before.save(original, path.parent)
 
 
 def finished_movie(path, story):
@@ -830,7 +881,7 @@ def finished_movie(path, story):
     path = Path(path)
     def same(copy, video):
         try:
-            before = Story.load(original_path(video) if edited_since(video) else copy)
+            before = Story.load(original_path(video) if edited_since(video) else copy, path.parent)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             return False  # 読めない写しは、この脚本の動画とは言えない
         return content(before, path.parent) == content(story, path.parent)

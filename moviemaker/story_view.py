@@ -29,7 +29,7 @@ from .reference_picture import load as load_reference
 from .save_location import moved_note, work_folder
 from .video_model_store import format_size
 from .ai_movie import BLEND_NOTICES
-from .story import (BLEND_KEPT, BLEND_REUSED, CANVASES, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
+from .story import (BLEND_KEPT, BLEND_REUSED, CANVASES, DRAWING, ENGINES, FX, LIGHT, MOODS, SAMPLE, Shot, Story, check_plan_length, content, direction,
                     duration,
                     finished_movie, is_blended, joined_revision, key, picture_file, produce, scene_limit, shared_design, silent_scenes, visual_path,
                     voice_path, write_plan)
@@ -53,8 +53,6 @@ CLOSE_NOTE = "作成中です。閉じるには、先に「中止」を押して
 OTHER_ENGINE = f"「生成モデル」を「{ENGINES['turbo']}」か「{ENGINES['standard']}」に替えると、この PC で作れます。"
 # 資料絵から 1 場面を作る操作で、GPU の無い PC でも選べる物
 OTHER_SINGLE = f"「生成モデル」を「{ENGINES['vace_cpu']}」に替えると、この PC でも試せます（時間がかかります）。"
-# 「AI 作画で作る」で替える生成モデル。チャットの「文章から動画 / AI 作画」と同じ細かさの物
-DRAWING = "standard"
 MAKE_MOVIE = "続けて動画を作ります（保存先がまだのときは、先に聞きます）。"
 IDLE_AGAIN = "動かしたい内容をもう一度送ると、作り直せます。"
 STALE = "書き出したあとの変更は、まだ動画に入っていません。「全場面を書き出す」で、変えた内容の動画を作れます。"
@@ -143,6 +141,7 @@ class StoryView(QDialog):
         self.engine_picked = False  # 「生成モデル」を、利用者が自分で選んだか
         self.draw_again = self.draw_remake = None  # 「AI 作画で作る」を押したときの続きと、作り直す場面の印
         self.draw_text = ""  # 「AI 作画で作る」を案内している、状況の欄の文
+        self.draw_reason = ""  # そのうち、今の生成モデルで作れない理由
         self.exit = None  # 次の処理が GPU の理由で失敗したときの出口（生成モデル、続き、作り直す場面の印）
         self.eyes = None  # 最後に指定した両目の位置と、その資料絵の印
         self.setWindowTitle("短編をつくる  |  MovieMaker")
@@ -153,6 +152,7 @@ class StoryView(QDialog):
         self.shared = ("", LIGHT)  # 依頼文から「人物・衣装」「背景・画風」の欄に入れた文
         self.typed = self.before_typed = None  # 依頼文の長さの語句から入れた秒数と、入れる前の秒数
         self.sources = []
+        self.engines = []  # 場面ごとの、AI 作画に替える前に映像を作った生成モデル（Shot.engine）
         self.loading = False
         self.done_text = ""  # 状況の欄に出した、書き出しが終わったときの文
         self.scene_text = ""  # 作成中の場面の番号（「場面 2 / 5」）
@@ -498,6 +498,7 @@ class StoryView(QDialog):
         self.empty.setVisible(not rows)
         current = self.finished_is_current()
         following = self.plan_button if not rows else self.play if current else self.export_button
+        self.refresh_drawing()
         if self.draw_text:
             following = self.draw_button
         for button in (self.plan_button, self.play, self.export_button, self.draw_button):
@@ -533,13 +534,24 @@ class StoryView(QDialog):
         """GPU の要る生成モデルで作れない理由 reason に、AI 作画で続ける出口を添える。
 
         again は、押したあとに続ける操作。remake は、別の映像に作り直そうとしていた場面の印。"""
-        text = (f"{reason}\n「{DRAW}」を押すと、「生成モデル」を GPU の要らない「{ENGINES[DRAWING]}」に替えて、続けて作ります。"
-                + self.drawing_note(remake))
         self.draw_text = ""
+        text = self.drawing_text(reason, remake)
         self.status.setText(text)
-        self.draw_again, self.draw_remake, self.draw_text = again, remake, text
+        self.draw_reason, self.draw_again, self.draw_remake, self.draw_text = reason, again, remake, text
         self.draw_button.show()
         self.refresh_steps()
+
+    def drawing_text(self, reason, remake):
+        return (f"{reason}\n「{DRAW}」を押すと、「生成モデル」を GPU の要らない「{ENGINES[DRAWING]}」に替えて、続けて作ります。"
+                + self.drawing_note(remake))
+
+    def refresh_drawing(self):
+        """出口を出したあとに画風などを変えると、そのまま使える場面の数が変わる。押す前の文を、押した結果に合わせる。"""
+        if self.draw_text and self.status.text() == self.draw_text:
+            text = self.drawing_text(self.draw_reason, self.draw_remake)
+            if text != self.draw_text:
+                self.draw_text = text  # 先に替えないと、別の知らせに替わったと見て、出口を下げてしまう
+                self.status.setText(text)
 
     def withdraw_drawing(self, clear=False):
         """別の知らせに替わったら、「AI 作画で作る」を下げる。clear は、案内していた文も消すか。"""
@@ -559,33 +571,36 @@ class StoryView(QDialog):
 
     def use_drawing(self, remake=None):
         """「生成モデル」を AI 作画に替える。GPU 用の生成モデルでできた場面は、その映像のまま使う。"""
-        self.keep_made(remake)
+        boards = {i: self.table.cellWidget(i, 0).pixmap() for i in self.keep_made(remake)}
         self.engine.setCurrentText(ENGINES[DRAWING])
+        for i, board in boards.items():  # 生成モデルを替えると、どの場面の絵も「未生成」になる
+            label = self.table.cellWidget(i, 0)
+            label.setText("作成済み") if board.isNull() else label.setPixmap(board)
         if remake in self.ids:
             self.sync(self.ids.index(remake), False)  # 途中で止まっても、「元に戻す」で前の映像に戻れるようにする
             self.turn(True)
             self.refresh_steps()
 
     def keep_made(self, remake=None):
-        """できている映像を、その場面の素材として指す。
+        """できている映像の場面に、今の生成モデルを覚えさせ、そのまま使う場面の番号を返す。
 
         映像の場所は生成モデルごとに違うので、生成モデルだけを替えると、できた場面が「未生成」に戻る。
-        「元に戻す」で戻る映像と、削除した場面の映像も、同じように残す。"""
+        「元に戻す」で戻る映像と、削除した場面の映像も、同じように残す。
+        差し替えた素材にはしない。画風などを変えたときに、前の映像のまま残り、作り直せなくなるため。"""
         if not self.path:
-            return
+            return []
         now, here = self.snapshot(), self.path.parent
 
         def keep(shot, story=now, folder=here):
-            path = None if shot.source else visual_path(story, shot, folder)
-            return replace(shot, source=path.relative_to(folder).as_posix(), take=0) if path and path.is_file() else shot
+            made = not shot.source and story.engine != DRAWING and visual_path(story, shot, folder).is_file()
+            return replace(shot, engine=story.engine) if made else shot
         for i, shot in enumerate(now.shots):
             if not shot.source and self.location(i).is_file():
                 self.takes.setdefault(self.ids[i], [self.take_of(i)])
         for scene, takes in self.takes.items():
             for at, take in enumerate(takes):
                 kept = keep(take)
-                kept = replace(kept, source=str(here/kept.source)) if kept is not take else take
-                if kept is not take and kept not in takes:
+                if kept not in takes:
                     takes[at] = kept
                     if (scene, take) in self.drafts:
                         self.drafts.remove((scene, take))
@@ -594,13 +609,11 @@ class StoryView(QDialog):
             if state and state["path"]:
                 story, folder = state["story"], state["path"].parent
                 state["story"] = replace(story, shots=tuple(keep(shot, story, folder) for shot in story.shots))
-        for i, shot in enumerate(now.shots):
-            kept = keep(shot)
-            if kept is not shot and self.ids[i] != remake:
-                self.sources[i] = kept.source, kept.take
-                label = self.table.cellWidget(i, 0)
-                if label.pixmap().isNull():
-                    label.setText("素材")
+        rows = [i for i, shot in enumerate(now.shots) if not shot.source and self.location(i).is_file() and self.ids[i] != remake]
+        if now.engine != DRAWING:
+            # 今の生成モデルで未生成の場面に、もっと前の映像を黙って戻さない
+            self.engines = [now.engine if i in rows else "" for i in range(len(now.shots))]
+        return rows
 
     def refuse(self, reason, again):
         """長さか資料絵の都合で断る。準備も取得もまだの生成モデルのために直させず、AI 作画で作る出口も付ける。"""
@@ -1486,7 +1499,7 @@ class StoryView(QDialog):
         for i, (source, take) in enumerate(self.sources):
             shots.append(Shot(self.table.item(i, 1).text(), self.table.item(i, 2).text(),
                               self.table.cellWidget(i, 3).value(), self.table.cellWidget(i, 4).currentText(),
-                              take, source))
+                              take, source, "" if source else self.engines[i]))
         return Story(self.brief.toPlainText(), tuple(shots), self.style.text(), self.cast.text(),
                      self.mood.currentText(), list(ENGINES)[self.engine.currentIndex()], self.seed.value(),
                      self.voice.isChecked(), self.subtitles.isChecked(), self.reference, self.join.currentText(), self.canvas.currentText(), self.anchor.isChecked())
@@ -1515,7 +1528,7 @@ class StoryView(QDialog):
     def set_rows(self, shots, current=0, refresh=True):
         self.table.blockSignals(True)
         self.table.setRowCount(0)
-        self.sources = []
+        self.sources, self.engines = [], [shot.engine for shot in shots]
         self.ids = self.ids[:len(shots)] + [next(self.new_id) for _ in shots[len(self.ids):]]
         for i, shot in enumerate(shots):
             self.table.insertRow(i)
@@ -2077,7 +2090,7 @@ class StoryView(QDialog):
             if QMessageBox.question(self, "修正案", text) == QMessageBox.StandardButton.Yes:
                 changes = list(story.shots)
                 changes[i] = replace(shot, action=proposal.action, words=proposal.words,
-                                     source="", take=(shot.take+1)%10000)
+                                     source="", engine="", take=(shot.take+1)%10000)
                 while self.take_of(i, changes[i]) in self.takes.get(self.ids[i], ()):
                     changes[i] = replace(changes[i], take=(changes[i].take+1)%10000)  # 前に作った映像を出し直さない
                 self.remember("AI の修正", i, changes[i])
@@ -2124,7 +2137,7 @@ class StoryView(QDialog):
         shot = story.shots[row]
         if shot.source or not self.path or not visual_path(story, shot, self.path.parent).exists():
             return None
-        take = shot.take
+        shot, take = replace(shot, engine=""), shot.take  # 前の生成モデルで作った場面も、今の生成モデルで作り直す
         while visual_path(story, replace(shot, take=take), self.path.parent).exists():
             take = (take+1) % 10000
         return replace(story, shots=story.shots[:row] + (replace(shot, take=take),) + story.shots[row+1:])
@@ -2191,7 +2204,7 @@ class StoryView(QDialog):
                 # 表のテイクは、できてから替える。止めたときと失敗したときに、前の映像を見失わせない
                 self.sync(row)
                 self.drafts.discard((self.ids[row], self.take_of(row)))
-                self.sources[row] = ("", story.shots[row].take)
+                self.sources[row], self.engines[row] = ("", story.shots[row].take), ""
                 self.record(row)
                 if self.save():
                     self.status.setText(f"場面 {row+1} を作り直しました。「この場面を再生」で見られます。前の映像には「元に戻す」で戻せます。"
