@@ -115,6 +115,8 @@ def _places(config, env):
     wanted = []
     if config.get("engine") in _MODELS:
         wanted.append(_MODELS[config["engine"]])
+    if env.get("MOVIEMAKER_FINE"):
+        wanted.append(("fine", "MOVIEMAKER_FINE"))
     if config.get("task") == "scenario":
         wanted.append(("writer", "MOVIEMAKER_WRITER"))
     if _JAPANESE.search(config.get("prompt") or ""):

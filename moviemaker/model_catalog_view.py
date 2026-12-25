@@ -5,12 +5,12 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushBu
 
 from .model_catalog import ENTRIES
 from .model_paths import shared_hub_dir
-from .model_download_view import ModelDownloadView, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, translator_profile
+from .model_download_view import ModelDownloadView, fine_profile, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, translator_profile
 from .video_preflight import describe, inspect_nvidia
 from .window_fit import keep_inside
 
 
-DOWNLOADABLE = {"wan21-diffusers", "wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "sd-turbo"}
+DOWNLOADABLE = {"wan21-diffusers", "wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "sd-turbo", "fine-picture"}
 
 
 class DeviceCheck(QThread):
@@ -121,6 +121,8 @@ class ModelCatalogView(QDialog):
             ModelDownloadView(self).exec()
         elif entry.model_id == "sd-turbo":
             ModelDownloadView(self, profile=turbo_profile()).exec()  # 作成の処理が置き場から見つけるので、選ばせない
+        elif entry.model_id == "fine-picture":
+            ModelDownloadView(self, profile=fine_profile()).exec()
         elif entry.model_id == "ltx-diffusers":
             dialog = ModelDownloadView(self, profile=ltx_profile())
             self.parent()._select_from_verified_dialog(dialog, "ltx", "ltx-0.9.5")

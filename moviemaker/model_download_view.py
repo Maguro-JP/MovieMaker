@@ -109,6 +109,29 @@ def turbo_profile():
                            files=model._FILES)
 
 
+def fine_profile():
+    from . import fine_model_store as model
+
+    def download(**kwargs):
+        model.download(**kwargs)
+        return len(model._FILES)
+
+    def verify(cache, **kwargs):
+        root = model.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in model._FILES)
+
+    reason = model.unfit_reason()
+    return DownloadProfile("きれいな絵（NitroFusion2）",
+                           "チャットの「AI 作画」の絵を、顔や体の形が崩れにくいモデルで描きます。GPU が無い PC でも動きます。"
+                           "文を読む部品（Qwen3 4B）と、絵に戻す部品（Z-Image-Turbo）も、いっしょに取得します。どれも Apache License 2.0 です。"
+                           + (f"\n{reason}取得しても使われません。" if reason else ""),
+                           model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
+                           download, verify, "配布元の利用条件・保存先・通信量を確認しました",
+                           terms_url=f"https://huggingface.co/{model.REPOSITORY}/blob/{model.REVISION}/LICENSE",
+                           files=model._FILES)
+
+
 def writer_profile():
     from . import writer_model_store as model
 

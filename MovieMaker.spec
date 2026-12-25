@@ -42,6 +42,7 @@ a = Analysis(
                            ("requirements-ai.txt", "."),
                            ("moviemaker/idle_review.py", "moviemaker"),
                            ("moviemaker/light_model.py", "moviemaker"),
+                           ("moviemaker/fine_picture.py", "moviemaker"),
                            ("moviemaker/lighting.py", "moviemaker"),
                            ("moviemaker/ltx_video.py", "moviemaker"),
                            ("moviemaker/ltx_input.py", "moviemaker"),

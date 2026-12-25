@@ -39,6 +39,11 @@ ENTRIES = (
                  "「設定を選んで作成」から利用できます。チャットの生成モデル「AI 作画」でも使います。初回は日本語の翻訳モデルを含め約 3 GB。1 枚の絵を描き、奥行きに合わせたカメラの動きで動画にします。",
                  "https://huggingface.co/stabilityai/sd-turbo/tree/b261bac6fd2cf515557d5d0707481eafa0485ec2",
                  "b261bac6fd2cf515557d5d0707481eafa0485ec2", "sd-turbo"),
+    CatalogEntry("AI 作画の「きれいな絵」", "NitroFusion2（Z-Image-Turbo）", "CPU で生成可能",
+                 "AI 作画の絵を、顔や体の形が崩れにくいモデルで描きます。1 枚に数分かかります。メモリーが 16 GB 以上ある PC 用で、GPU は要りません。"
+                 "足りない PC と、取得していない PC では、これまでどおり SD-Turbo で描きます。",
+                 "https://huggingface.co/ChenDY/NitroFusion2/tree/31614c6fc9ef01ebb74d5ca99b830b277d876b02",
+                 "31614c6fc9ef01ebb74d5ca99b830b277d876b02", "fine-picture"),
     CatalogEntry("動画生成（テキスト／画像→動画）", "LTX-2.5", "新しい候補・MovieMaker未検証",
                  "2026年8月公開。メーカーのWindows用ランタイムではFP8対応GPUでVRAM約9 GiBからですが、約72 GBのモデル一式と別の条件があります。配布元の利用条件への同意が必要です。",
                  "https://huggingface.co/Lightricks/LTX-2.5"),

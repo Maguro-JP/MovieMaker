@@ -49,6 +49,7 @@ MODELS = (
     ("LTX-Video", "ltx", "ltx"),
     ("Wan 2.2 5B の配布ファイル", "video", ""),
     ("SD-Turbo（AI 作画）", "turbo", "turbo"),
+    ("NitroFusion2（AI 作画のきれいな絵）", "fine", "fine"),
 )
 MORE_MODELS = (("脚本と相談の AI（Qwen3）", "writer"), ("日本語の指示の翻訳", "translator"))
 BETWEEN = "  ／  "  # note の、場所と説明の間
@@ -378,7 +379,7 @@ def partial(where, check):
 
 def models(where, check):
     from .local_video import ENV_KEYS
-    chosen = {same_name(path) for path in (*where.model_paths, *(os.environ.get(key) for key in (*ENV_KEYS.values(), "MOVIEMAKER_TURBO"))) if path}
+    chosen = {same_name(path) for path in (*where.model_paths, *(os.environ.get(key) for key in (*ENV_KEYS.values(), "MOVIEMAKER_TURBO", "MOVIEMAKER_FINE"))) if path}
     for title, root, files, engine, shared in _stores(where):
         check()
         if engine is None or engine and engine in where.using or same_name(root) in chosen or _fetching(root):
