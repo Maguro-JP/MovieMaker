@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import time
 import unittest
@@ -27,6 +28,21 @@ from moviemaker.project import load_project
 
 
 @unittest.skipIf(Editor is None, "Desktop UI requires PySide6")
+def bytes_read():
+    """このプロセスが、ここまでに読んだ量（バイト）。"""
+    if sys.platform != "win32":
+        return int(Path("/proc/self/io").read_text().split()[1])
+    import ctypes
+    from ctypes import wintypes
+    counts = (ctypes.c_ulonglong * 6)()  # IO_COUNTERS。4 番目が、読んだ量
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.GetProcessIoCounters.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    if not kernel.GetProcessIoCounters(kernel.GetCurrentProcess(), counts):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return counts[3]
+
+
 class EditorCase(unittest.TestCase):
     app = None
 
@@ -641,14 +657,20 @@ class PlaceCheckTest(EditorCase):
         self.assertEqual(self.w.artwork, self.frames[1])
 
     def test_reference_art_is_checked_without_reading_the_whole_file(self):
-        """大きさだけを読む。とても大きいファイルを指されても、全体を読み込まない。"""
+        """大きさだけを読む。とても大きいファイルを指されても、全体を読み込まない。
+
+        経過時間では見ない。ウイルス対策が、開くたびにファイルの全体を調べる PC では、アプリが読まなくても時間がかかる。"""
         video = self._video()
-        big = self.root / "大きい.png"
+        big, size = self.root / "大きい.png", 512 * 1024 ** 2
         with open(big, "wb") as handle:
-            handle.truncate(3 * 1024 ** 3)  # 中身の無い 3 GB（ディスクは使わない）
-        started = time.monotonic()
+            handle.truncate(size)
+        before = bytes_read()
+        with open(big, "rb") as handle:
+            handle.read(8 * 1024 ** 2)
+        self.assertGreaterEqual(bytes_read() - before, 8 * 1024 ** 2)  # 読んだ量を、測れている
+        before = bytes_read()
         notice = self._open(last_video=video.name, last_illustration=big.name)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(bytes_read() - before, 32 * 1024 ** 2)
         self.assertEqual(self.w.last_illustration, "")
         self.assertIn("資料絵を読み込めません: 大きい.png", notice)
 

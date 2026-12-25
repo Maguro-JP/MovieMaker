@@ -121,7 +121,7 @@ class OpenTest(Case):
             view.view.verticalScrollBar().setValue(view.view.verticalScrollBar().maximum())
             began = time.perf_counter()
             view.view.viewport().grab()
-            self.assertLess(time.perf_counter() - began, .3)
+            self.assertLess(time.perf_counter() - began, 1)  # 混んだ PC でも落ちない幅。全部を作っていないことは、下の数で見る
         self.wait(lambda: not view._lookers)
         self.assertLess(len(asked), 60)  # 見えている物の絵だけを作る
 
