@@ -5,7 +5,7 @@ from pathlib import Path
 
 from moviemaker import generate_ai
 from moviemaker.camera import plan
-from moviemaker.chat_video import output_fps, require_picture, video_prompt
+from moviemaker.chat_video import added_length, output_fps, require_picture, video_prompt
 
 SAMPLES = Path(__file__).resolve().parent / "tools" / "mt_eval" / "reading.tsv"
 
@@ -25,7 +25,7 @@ class SampleTest(unittest.TestCase):
 
     def test_every_sample_is_read_as_written(self):
         rows = list(samples())
-        self.assertGreaterEqual(len(rows), 120)
+        self.assertGreaterEqual(len(rows), 300)
         for text, seconds, camera, content in rows:
             with self.subTest(text):
                 read, prompt = video_prompt(text, 9999, None, fit=True)
@@ -34,8 +34,29 @@ class SampleTest(unittest.TestCase):
                 self.assertEqual(move, camera)
                 self.assertEqual(" / ".join(units(rest)), content)
 
+    def test_samples_without_a_length_start_with_the_usual_length(self):
+        """長さを頼んでいない文を、「1〜5秒で指定してください」と断らない。"""
+        for text, seconds, _, _ in samples():
+            if seconds == "-":
+                with self.subTest(text):
+                    self.assertEqual(video_prompt(text, 5)[0], 4)
+
 
 class LengthTest(unittest.TestCase):
+    def test_change_for_remaking_reads_the_same_spellings(self):
+        """「再生成」に足した長さも、初めの依頼と同じ書き方を読む。"""
+        for text, expected in (("五秒", (5, "")), ("もっと明るく 5 seconds", (5, "もっと明るく")), ("もっと速く 5s", (5, "もっと速く")),
+                               ("もっとゆっくり、五秒", (5, "もっとゆっくり")), ("五秒。夜にして", (5, "夜にして")), ("三秒で", (3, ""))):
+            with self.subTest(text):
+                self.assertEqual(added_length(text, 10), expected)
+        for text in ("1分", "もっと明るく 1分", "1分30秒", "夜にして。1分", "1分で作って", "1分。夜にして", "百二十秒"):
+            with self.subTest(text), self.assertRaises(ValueError) as caught:
+                added_length(text, 10)
+            self.assertEqual(str(caught.exception), "この方式は1〜10秒で指定してください。")
+        for text in ("お湯を入れて 3分", "制限時間は 5分", "駅から徒歩5分", "1分後に振り向く", "5 seconds later", "最後の 五秒", "看板に 5 min", "五秒ごとに光る"):
+            with self.subTest(text):
+                self.assertEqual(added_length(text, 10), (None, text))
+
     def test_minutes_and_other_spellings_are_not_made_with_another_length(self):
         """「1分3秒」を 3 秒、「1分」や「8 seconds」を既定の 4 秒で作り始めず、作れない長さとして断る。"""
         for text in ("猫が歩く 1分3秒", "猫が歩く 1分", "猫が歩く 8 seconds", "猫が歩く 八秒", "猫が歩く 二十秒", "二分三十秒の動画。猫が歩く", "猫が歩く 百二十秒", "猫が1分3秒歩く", "猫が歩く 2 min"):
@@ -90,10 +111,11 @@ class ContentTest(unittest.TestCase):
     def test_long_inputs_finish_quickly(self):
         size = 8000
         for part in ("1分", "1分3秒", "16:9 ", "16:9で", "4〜", "【4秒】", "【4秒", "5 seconds ", "5s ", "一二三", "長さは最大", "長さ： ",
-                     "お願いします", "動画を", "fps:", "カメラ固定 ", "1", "一"):
+                     "お願いします", "動画を", "fps:", "カメラ固定 ", "1", "一",
+                     "5秒の動画をお願いします ", "カメラを引いて ", "9:16 ", "（1分）", "歩く少女", "見る動画を", "十分", "3 min "):
             repeated = (part * size)[:size]
             for text in (repeated, "猫" + repeated + "x", "5秒" + repeated, "猫 " + repeated + "fps", "猫 " + repeated + " seconds"):
-                for read in (generate_ai.translation_units, generate_ai.written_seconds, plan, lambda t: video_prompt(t, 5, fit=True)):
+                for read in (generate_ai.translation_units, generate_ai.written_seconds, plan, lambda t: video_prompt(t, 5, fit=True), lambda t: added_length(t, 999999)):
                     with self.subTest(part=part, start=text[:4]):
                         started = time.process_time()
                         read(text)

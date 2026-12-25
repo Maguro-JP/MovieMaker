@@ -240,7 +240,7 @@ class ClauseTest(unittest.TestCase):
         self.assertEqual(generate_ai.content_clauses("長さ4秒"), [])
         # 後ろに語が続く物と、ほかの語の一部になっている見出しの語は、残す。
         for text, expected in (("3秒から5秒かけて振り向く", ["3秒から5秒かけて振り向く"]),
-                               ("髪の長さ 4秒", ["髪の長さ"]), ("待ち時間は5秒", ["待ち時間は"]),
+                               ("髪の長さ 4秒", ["髪の長さ"]), ("待ち時間は5秒", ["待ち時間は5秒"]),
                                ("縮尺 5秒", ["縮尺"]), ("カウント T-4秒", ["カウント T-"]), ("長さ5秒のリボン", ["長さ5秒のリボン"])):
             with self.subTest(text=text):
                 self.assertEqual(generate_ai.content_clauses(text), expected)

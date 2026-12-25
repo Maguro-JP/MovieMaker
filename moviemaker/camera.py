@@ -1,7 +1,7 @@
 """AI 作画のカメラの動き。指示の言葉から動きを決め、コマごとの切り取る枠を計算する。"""
 import re
 
-from .generate_ai import strip_settings, without_request
+from .generate_ai import _BOUND, _LINKED, _QUOTING, strip_settings, without_request
 
 # 名前: 始まりと終わりの（倍率、横の寄り、縦の寄り）。寄りは -1（左・上）〜 1（右・下）。
 MOVES = {
@@ -48,11 +48,11 @@ _ZOOMS = [(name, _verbs("/".join(word + end for end in _SURU.split("/")))) for n
 # 断る言い方。「〜したいな」「動いてもぶれない」のような文と分けるため、動きの語のすぐ後ろだけを見る。
 _NOT = "(?:ない(?:で(?:ください)?|ように(?:して(?:ください)?|する)?)?|なくて(?:いい|良い|よい)(?:です)?|ずに?)"
 _NONE = "(?:なし|無し|不要|(?:いら|要ら)ない|(?:いり|要り)ません)(?:で|です)?"
-_REFUSED = (f"(?:(?:動か|動かさ|振ら|寄ら|寄せ|引か|離れ|近づか|移動し|パンし|進ま|流さ|上げ|下げ){_NOT}"
-            "|(?:移動|パン)せずに?|(?:動く|動かす|振る|寄る|引く|離れる|近づく|移動する|パンする)な)")
+_REFUSED = (f"(?:(?:動か|動かさ|揺ら|揺らさ|ぶれ|ぶらさ|振ら|寄ら|寄せ|引か|離れ|近づか|近づけ|遠ざか|遠ざけ|移動し|パンし|進ま|流さ|上げ|下げ){_NOT}"
+            "|(?:移動|パン)せずに?|(?:動く|動かす|揺らす|振る|寄る|引く|離れる|近づく|近づける|移動する|パンする)な)")
 _STILL = (f"(?:{_CAMERA}(?:固定|静止)(?:する|して(?:ください|ほしい)?|し|で|のまま|したまま|にして)?|(?:固定(?:した)?|定点)カメラ(?:で)?"
           f"|カメラ(?:ワーク|の動き)(?:は|が)?{_NONE}|" + _CAMERA + f"(?:動か(?:さ)?{_NOT}|止め(?:る|て|たままで?)|止まっている))")
-_STILL_HEAD = (f"(?:{_CAMERA}固定して|{_CAMERA}動かさ(?:ずに|ないで)|(?:固定(?:した)?|定点)カメラ(?:で|から見た))")
+_STILL_HEAD = (f"(?:{_CAMERA}固定(?:して|で)|{_CAMERA}動かさ(?:ずに|ないで)|(?:固定(?:した)?|定点)カメラ(?:で|から見た))")
 
 
 def _phrases(part):
@@ -92,6 +92,19 @@ _TURNED = (("in", re.compile(f"{_CAMERA}{_ADVERB}(?:引か|離れ)(?:ないで|�
 _CAMERA_WORD = re.compile("カメラ|ズーム|ティルト")
 
 
+_TAKEN = re.compile("[がをにと]$")  # 終わりの「少女が カメラを引いて」。「海辺で カメラ固定」は、撮り方の指示として読む
+
+
+def _set_apart(words, index):
+    """空白で分けた語のうち index 番目が、前後の文から切り離して書いた、撮り方の指示か。
+
+    「少女が カメラを引いて 歩く」「少女と カメラ固定 と書かれた紙」は、前後の語が文としてつながるので、絵の内容。"""
+    before, after = words[index - 1] if index else "", words[index + 1] if index + 1 < len(words) else ""
+    if (_LINKED if after else _TAKEN).search(before) and not _CAMERA_WORD.search(before) or _BOUND.match(after) or after.startswith((*_QUOTING, "の")):
+        return False
+    return not (before and after and words[index].endswith(("て", "ながら", "つつ")) and re.search("[うくぐすつぬぶむる]$", after) and not re.search("[がは]", after))
+
+
 def _read_asked(clause):
     """頼む言い方、設定の語、空白で並べた絵の内容が付いた区切り（海辺の灯台 カメラ固定 5秒）も読む。"""
     if (read := _read(clause)) or len(clause) > 200 or not _CAMERA_WORD.search(clause):
@@ -101,7 +114,7 @@ def _read_asked(clause):
         return read
     words = bare.split()
     if len(words) > 1:
-        reads = [_CAMERA_WORD.search(word) and _read(word) for word in words]
+        reads = [_read(without_request(word)) if _CAMERA_WORD.search(word) and _set_apart(words, index) else None for index, word in enumerate(words)]
         moves = [read[0] for read in reads if read and not read[1]]
         if moves:
             rest = " ".join(word for word, read in zip(words, reads) if not read or read[1])

@@ -102,12 +102,32 @@ def _whole_seconds(value, limit, cut=False):
 
 
 _LENGTH_ONLY = re.compile(r"\s*(?:長さ[はを]?[ \u3000]?)?" + _CONTROL + r"\s*[。.!！]?\s*", re.I)
-_LENGTH_TAIL = re.compile(r"(?<=秒)(?:間)?(?:で|に(?:して)?)?(?:作って|お願い(?:します)?)?(?:ください)?[。.!！]?$")
+_LENGTH_TAIL = re.compile(r"(?:(?<=秒)|(?<=\d分))(?:間)?(?:で|に(?:して)?)?(?:作って|お願い(?:します)?)?(?:ください)?[。.!！]?$")
 # このあとの秒数は、動画の一部（最後の 2秒）か、数え上げ（1秒、2秒）。
 _PART_OR_COUNT = re.compile(r"(?:(?:最初|最後|残り|途中|あと|前半|後半)[のはに]?|秒)[、,，]?\s*$")
 
 # 空白のあとの秒数は、助詞のすぐあとなら、出来事の秒数（静止する時間は 2秒、赤い服で 3秒）。「長さは 3秒」は長さ。
 _OF_AN_EVENT = re.compile(_PART_OR_COUNT.pattern + r"|(?<!長さ)(?:は|を|が|の|で|まで)$")
+
+
+def _in_seconds(body):
+    """終わりに分けて書いた「1分」「五秒」「5 seconds」を「60秒」の形にそろえる。初めの依頼と同じ決まりで読む。
+
+    「お湯を入れて 3分」の「3分」は出来事の時間かもしれないので、分は、初めの依頼で長さと読む形と、
+    変え方（もっと明るく、夜にして）のあとだけを読む。"""
+    from .generate_ai import _LENGTH, _MINUTES_WORD, _SENTENCE, written_seconds
+    if (first := re.match(rf"(?:{_LENGTH})(?=[。\n])", body[:60], re.I)) and not re.fullmatch(_DURATION + r"\s*秒間?", first[0]):
+        seconds = written_seconds(first[0])  # 五秒。夜にして
+        return body if seconds is None else f"{min(seconds, 999999):g}秒{body[first.end():]}"
+    match = re.search(rf"(?:^|(?<=[\s、。,，]))(?:{_LENGTH})$", body.rstrip("。.!！")[-60:], re.I)
+    if not match or re.fullmatch(_DURATION + r"\s*秒間?", match[0]):
+        return body
+    start = max(0, len(body.rstrip("。.!！")) - 60) + match.start()
+    head = body[:start].rstrip()
+    if _MINUTES_WORD.search(match[0]) and head and not re.search("(?:く|[くに]して)[、,，]?$|[。\n]$", head) and not _SENTENCE.search(head[-200:]):
+        return body
+    seconds = written_seconds(match[0])
+    return body if seconds is None else f"{body[:start]}{min(seconds, 999999):g}秒"
 
 
 def added_length(text, limit):
@@ -119,6 +139,7 @@ def added_length(text, limit):
     # 桁の多すぎる数も、作れない長さとして断れるように、読める桁数にそろえる
     body = re.sub(r"(?<!\d)\d{7,}(?=[ \t]{0,20}秒)", "999999", body)
     body = re.sub(r"(?<!\s)[ \u3000]{2,20}(?=\S{1,16}$)", " ", body)
+    body = _in_seconds(body)
     match = _LENGTH_ONLY.fullmatch(body) or _DURATION_LAST.search(body) or _SET_APART.search(body)
     if match and (_OF_AN_EVENT if match.re is _SET_APART else _PART_OR_COUNT).search(body[max(0, match.start()-20):match.start()]):
         match = None
