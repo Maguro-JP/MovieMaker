@@ -1,0 +1,82 @@
+{"id": "w001", "ja": "淹れたてのコーヒーから湯気がのぼる", "kind": "video", "must": [["steam"], ["coffee"]], "must_not": []}
+{"id": "w002", "ja": "湯気の立つ紅茶とケーキ", "kind": "video", "must": [["steam"], ["tea ", "tea,", "tea"], ["cake"]], "must_not": []}
+{"id": "w003", "ja": "熱々のうどんから湯気が立っている", "kind": "video", "must": [["steam"], ["udon", "noodle"]], "must_not": []}
+{"id": "w004", "ja": "湯気の上がる肉まんを持つ女の子", "kind": "video", "must": [["steam"], ["girl"], ["bun", "dumpling", "man"]], "must_not": []}
+{"id": "w005", "ja": "露天風呂の湯気と雪景色", "kind": "video", "must": [["steam"], ["snow"], ["hot spring", "onsen", "spa", "bath"]], "must_not": []}
+{"id": "w006", "ja": "やかんから湯気が出る", "kind": "video", "must": [["steam"], ["kettle"]], "must_not": []}
+{"id": "w007", "ja": "おばあさんが湯気の立つお茶を飲む", "kind": "video", "must": [["steam"], ["tea ", "tea,", "tea"], ["drink", "sip"], ["grandmother", "old", "elderly", "grandma"]], "must_not": []}
+{"id": "w008", "ja": "アニメの女の子が笑う", "kind": "video", "must": [["anime"], ["girl"], ["laugh", "smil"]], "must_not": ["cartoon"]}
+{"id": "w009", "ja": "青い髪のアニメの少女が海辺に立つ", "kind": "video", "must": [["anime"], ["girl"], ["blue"], ["hair"], ["beach", "shore", "seaside", "sea"]], "must_not": ["cartoon"]}
+{"id": "w010", "ja": "アニメの男の子が剣を振る", "kind": "video", "must": [["anime"], ["boy"], ["sword"]], "must_not": ["cartoon"]}
+{"id": "w011", "ja": "雨の中に立つアニメの少女", "kind": "video", "must": [["anime"], ["girl"], ["rain"]], "must_not": ["cartoon"]}
+{"id": "w012", "ja": "アニメの犬が草原を走る", "kind": "video", "must": [["anime"], ["dog"], ["run"], ["grass", "meadow", "field", "prairie"]], "must_not": ["cartoon"]}
+{"id": "w013", "ja": "アニメの女性がこちらを見る", "kind": "video", "must": [["anime"], ["woman", "women"], ["look", "watch", "see", "fac"]], "must_not": ["cartoon"]}
+{"id": "w014", "ja": "桜が舞う神社", "kind": "video", "must": [["cherry"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"], ["shrine"]], "must_not": []}
+{"id": "w015", "ja": "桜の花びらが川に舞い落ちる", "kind": "video", "must": [["cherry"], ["petal", "blossom"], ["river"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"]], "must_not": []}
+{"id": "w016", "ja": "白い花びらが舞う中を歩く花嫁", "kind": "video", "must": [["white"], ["petal", "blossom"], ["bride"], ["walk", "stroll"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"]], "must_not": []}
+{"id": "w017", "ja": "花びらが舞い散る庭", "kind": "video", "must": [["petal", "blossom"], ["garden"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"]], "must_not": []}
+{"id": "w018", "ja": "銀杏の葉が舞う並木道", "kind": "video", "must": [["ginkgo"], ["leaf", "leaves", "foliage"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"]], "must_not": []}
+{"id": "w019", "ja": "粉雪が舞う夜の駅", "kind": "video", "must": [["snow"], ["night"], ["station"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"]], "must_not": []}
+{"id": "w020", "ja": "滝が勢いよく落ちる", "kind": "video", "must": [["waterfall"]], "must_not": []}
+{"id": "w021", "ja": "山奥の滝が静かに流れる", "kind": "video", "must": [["waterfall"], ["mountain"]], "must_not": []}
+{"id": "w022", "ja": "滝つぼに水が流れ落ちる", "kind": "video", "must": [["water", "waterfall"], ["wf", "basin", "pool"], ["cascad", "falling", "falls down", "flow", "pour", "down", "plung"]], "must_not": []}
+{"id": "w023", "ja": "浜辺を走る女の子", "kind": "video", "must": [["girl"], ["run"], ["beach", "shore", "seaside", "sea"]], "must_not": []}
+{"id": "w024", "ja": "子犬が雪の上を走り回る", "kind": "video", "must": [["pupp", "dog"], ["snow"], ["run"]], "must_not": []}
+{"id": "w025", "ja": "サラリーマンが駅へ走る", "kind": "video", "must": [["businessman", "salary", "office", "worker"], ["station"], ["run"]], "must_not": []}
+{"id": "w026", "ja": "おじいさんが犬と散歩する", "kind": "video", "must": [["grandfather", "old", "elderly", "grandpa"], ["dog"], ["walk", "stroll"]], "must_not": []}
+{"id": "w027", "ja": "森を歩く鹿", "kind": "video", "must": [["deer"], ["forest", "wood"], ["walk", "stroll"]], "must_not": []}
+{"id": "w028", "ja": "女性が夕日の中を歩く", "kind": "video", "must": [["woman", "women"], ["sun"], ["walk", "stroll"]], "must_not": []}
+{"id": "w029", "ja": "男性が振り向く", "kind": "video", "must": [["man ", "man,", "men", " man"], ["turn", "look back", "looks back", "looking back"]], "must_not": []}
+{"id": "w030", "ja": "猫が振り返る", "kind": "video", "must": [["cat"], ["turn", "look back", "looks back", "looking back"]], "must_not": []}
+{"id": "w031", "ja": "赤いドレスの女性が振り返る", "kind": "video", "must": [["red"], ["dress"], ["woman", "women"], ["turn", "look back", "looks back", "looking back"]], "must_not": []}
+{"id": "w032", "ja": "女の子が振り向いて手を振る", "kind": "video", "must": [["girl"], ["turn", "look back", "looks back", "looking back"], ["wave", "waving"]], "must_not": []}
+{"id": "w033", "ja": "風にスカートが揺れる少女", "kind": "video", "must": [["wind", "breeze"], ["skirt"], ["girl"]], "must_not": []}
+{"id": "w034", "ja": "川沿いを自転車で走る少年", "kind": "video", "must": [["river"], ["bicycle", "bike", "cycl"], ["boy"]], "must_not": []}
+{"id": "w035", "ja": "電車が桜並木を走り抜ける", "kind": "video", "must": [["train"], ["cherry"]], "must_not": []}
+{"id": "w036", "ja": "煙突から煙が上がる", "kind": "video", "must": [["smoke"], ["chimney", "stack"]], "must_not": []}
+{"id": "w037", "ja": "花火が夜空に広がる", "kind": "video", "must": [["firework"], ["night", "sky"]], "must_not": []}
+{"id": "w038", "ja": "蝶が花の間を舞う", "kind": "video", "must": [["butterfl"], ["flower"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"]], "must_not": []}
+{"id": "w039", "ja": "炎が激しく燃える", "kind": "video", "must": [["flame", "fire"], ["burn", "blaz"]], "must_not": []}
+{"id": "w040", "ja": "鳥の群れが夕焼け空を飛ぶ", "kind": "video", "must": [["bird"], ["sun", "dusk", "evening", "twilight"], ["fly", "flies"]], "must_not": []}
+{"id": "x001", "ja": "焼きたてのパンから湯気が立つ", "kind": "video", "must": [["steam"], ["bread"]], "must_not": []}
+{"id": "x002", "ja": "白い湯気の向こうで料理人が笑う", "kind": "video", "must": [["steam"], ["chef", "cook"], ["smile", "laugh"]], "must_not": []}
+{"id": "x003", "ja": "湯気が立つ鍋を家族で囲む", "kind": "video", "must": [["steam"], ["pot"], ["family"]], "must_not": []}
+{"id": "x004", "ja": "窓辺のマグカップから湯気がゆらゆら上がる", "kind": "video", "must": [["steam"], ["mug", "cup"], ["window"]], "must_not": []}
+{"id": "x005", "ja": "湯気の立つ餃子のアップ", "kind": "video", "must": [["steam"], ["dumpling", "gyoza"]], "must_not": []}
+{"id": "x006", "ja": "アニメの魔法使いの少女が杖を振る", "kind": "video", "must": [["anime"], ["girl"], ["wizard", "witch", "magic"], ["wand", "staff", "cane", "stick"]], "must_not": ["cartoon"]}
+{"id": "x007", "ja": "夕焼けの教室に立つアニメの少年", "kind": "video", "must": [["anime"], ["boy"], ["classroom"], ["sunset", "evening", "dusk", "sun"]], "must_not": ["cartoon"]}
+{"id": "x008", "ja": "アニメの女の子が自転車で坂を下る", "kind": "video", "must": [["anime"], ["girl"], ["bicycle", "bike", "cycl", "rid"], ["hill", "slope"]], "must_not": ["cartoon"]}
+{"id": "x009", "ja": "銀髪のアニメの美少女が歌う", "kind": "video", "must": [["anime"], ["girl"], ["silver", "gray", "grey"], ["sing"]], "must_not": ["cartoon"]}
+{"id": "x010", "ja": "アニメのロボットが街を歩く", "kind": "video", "must": [["anime"], ["robot"], ["city", "town", "street"], ["walk", "stroll"]], "must_not": ["cartoon"]}
+{"id": "x011", "ja": "アニメの夏の海", "kind": "video", "must": [["anime"], ["summer"], ["sea", "ocean"]], "must_not": ["cartoon"]}
+{"id": "x012", "ja": "アニメのポスターが貼られた部屋", "kind": "video", "must": [["anime"], ["poster"], ["room"]], "must_not": ["cartoon"]}
+{"id": "x013", "ja": "桜が舞う川沿いを歩くカップル", "kind": "video", "must": [["cherry"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"], ["river"], ["couple"], ["walk", "stroll"]], "must_not": []}
+{"id": "x014", "ja": "菜の花が風に舞う", "kind": "video", "must": [["rapeseed"], ["wind", "breeze"]], "must_not": []}
+{"id": "x015", "ja": "桜の花びらが湖面に舞い降りる", "kind": "video", "must": [["cherry"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"], ["lake", "water"]], "must_not": []}
+{"id": "x016", "ja": "赤い葉がひらひらと舞う", "kind": "video", "must": [["red"], ["leaf", "leaves", "foliage"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"]], "must_not": []}
+{"id": "x017", "ja": "雪がしんしんと舞う温泉街", "kind": "video", "must": [["snow"], ["fall", "flutter", "scatter", "drift", " float", "fly", "flies", "danc", "blow", "swirl"], ["hot", "onsen", "spa"]], "must_not": []}
+{"id": "x018", "ja": "蝶が舞う花畑", "kind": "video", "must": [["butterfl"], ["flower"]], "must_not": []}
+{"id": "x019", "ja": "滝の前に立つ侍", "kind": "video", "must": [["waterfall"], ["samurai"]], "must_not": []}
+{"id": "x020", "ja": "霧の中で滝が流れ落ちる", "kind": "video", "must": [["fog", "mist"], ["waterfall"]], "must_not": []}
+{"id": "x021", "ja": "滝を見上げる旅人", "kind": "video", "must": [["waterfall"], ["travel"], ["look"]], "must_not": []}
+{"id": "x022", "ja": "少女が傘を持って走る", "kind": "video", "must": [["girl"], ["umbrella"], ["run"]], "must_not": []}
+{"id": "x023", "ja": "猫が屋根の上を走る", "kind": "video", "must": [["cat"], ["roof"], ["run"]], "must_not": []}
+{"id": "x024", "ja": "侍が刀を抜いて走る", "kind": "video", "must": [["samurai"], ["sword", "katana"], ["run"]], "must_not": []}
+{"id": "x025", "ja": "忍者が夜の屋根を走り抜ける", "kind": "video", "must": [["ninja"], ["night"], ["roof"], ["run"]], "must_not": []}
+{"id": "x026", "ja": "白い犬が雪の中を歩く", "kind": "video", "must": [["white"], ["dog"], ["snow"], ["walk", "stroll"]], "must_not": []}
+{"id": "x027", "ja": "老夫婦が紅葉の並木道を歩く", "kind": "video", "must": [["couple"], ["walk", "stroll"], ["leaf", "autumn"]], "must_not": []}
+{"id": "x028", "ja": "黒いコートの男がゆっくり歩く", "kind": "video", "must": [["black"], ["coat"], ["man ", "man,", "men", " man"], ["walk", "stroll"], ["slow"]], "must_not": []}
+{"id": "x029", "ja": "侍がゆっくり振り返る", "kind": "video", "must": [["samurai"], ["turn", "look back", "looks back", "looking back"], ["slow"]], "must_not": []}
+{"id": "x030", "ja": "電車の窓から少女が振り向く", "kind": "video", "must": [["train"], ["window"], ["girl"], ["turn", "look back", "looks back", "looking back"]], "must_not": []}
+{"id": "x031", "ja": "振り向いて笑う女性", "kind": "video", "must": [["woman", "women"], ["turn", "look back", "looks back", "looking back"], ["laugh", "smil"]], "must_not": []}
+{"id": "x032", "ja": "犬が振り向いてしっぽを振る", "kind": "video", "must": [["dog"], ["turn", "look back", "looks back", "looking back"], ["tail", "wag"]], "must_not": []}
+{"id": "x033", "ja": "傘を持たずに雨の中を歩く男性", "kind": "video", "must": [["rain"], ["man ", "man,", "men", " man"], ["walk", "stroll"]], "must_not": [","]}
+{"id": "x034", "ja": "花のない庭を歩く猫", "kind": "video", "must": [["garden"], ["cat"], ["walk", "stroll"]], "must_not": [","]}
+{"id": "x035", "ja": "風のように走る馬", "kind": "video", "must": [["horse"], ["run"]], "must_not": [","]}
+{"id": "x036", "ja": "雨がやんだ街に虹がかかる", "kind": "video", "must": [["rainbow"], ["city", "town", "street"]], "must_not": [","]}
+{"id": "x037", "ja": "新幹線が富士山の前を走る", "kind": "video", "must": [["fuji"], ["shinkansen", "train", "bullet"]], "must_not": []}
+{"id": "x038", "ja": "赤いスポーツカーが海沿いの道を走る", "kind": "video", "must": [["red"], ["sport"], ["car ", "car,", "car"], ["sea", "coast"]], "must_not": []}
+{"id": "x039", "ja": "灯台に大きな波が打ち寄せる", "kind": "video", "must": [["lighthouse"], ["big", "large", "huge", "great"], ["wave", "waving"]], "must_not": []}
+{"id": "x040", "ja": "ホタルが川辺を舞う", "kind": "video", "must": [["firefl"], ["river"], ["fly", "flies", "danc", "fall"]], "must_not": []}
+{"id": "x041", "ja": "熱気球が山の上をゆっくり飛ぶ", "kind": "video", "must": [["balloon"], ["mountain"], ["slow"], ["fly", "flies", "float"]], "must_not": []}
+{"id": "x042", "ja": "カフェで少女がケーキを食べる", "kind": "video", "must": [["cafe", "café"], ["girl"], ["cake"], ["eat"]], "must_not": []}

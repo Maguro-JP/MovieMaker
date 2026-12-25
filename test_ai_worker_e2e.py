@@ -277,7 +277,7 @@ class WorkerEndToEndTest(unittest.TestCase):
             with self.subTest(name):
                 stages = self.make(name, **fields)
                 # 日本語の指示は翻訳を通ってからモデルに渡る。
-                self.assertIn(("英訳", "sea sea"), stages)
+                self.assertIn(("英訳", "sea sea, sunset"), stages)
                 if name in ("turbo_rife", "wan_rife"):
                     self.assertTrue(any(title == "RIFE" for title, _ in stages))
         prompts = [c["prompt"] for c in self.calls() if "call" in c and c["prompt"]]
