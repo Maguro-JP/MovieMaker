@@ -76,5 +76,83 @@ class MeaningTest(test_translate2._FakeTranslator):
         self.expect(("少女と犬と馬と鳥と魚と船", "Many friends, girl, dog, horse, bird"))
 
 
+class NothingWrongIsAdded(unittest.TestCase):
+    """頼んでいない物や動作を、英文に足さないか。補う前の英文を渡して確かめる。"""
+
+    def nothing(self, *cases):
+        for source, translated in cases:
+            with self.subTest(source):
+                self.assertEqual(generate_ai.missing_words(source, translated), [])
+
+    def test_a_refused_look_is_not_added(self):
+        self.nothing(("アニメっぽくない、リアルな女性", "not cartoonic, A real woman"), ("アニメではなく実写の街", "not a cartoon, a real city"),
+                     ("アニメ風にしないで、写真のような海", "Don't make it look like a cartoon, sea"), ("アニメっぽさを抑えた少女", "A girl"),
+                     ("アニメより写実的な少女", "A more realistic girl"), ("アニメのポスターを貼る男性", "A man putting up a poster"))
+
+    def test_a_refused_look_is_not_rewritten_as_the_look(self):
+        self.assertEqual(generate_ai.plain_words("アニメみたいな絵はやめて、写実的な犬"), "アニメみたいな絵はやめて、写実的な犬")
+        self.assertEqual(generate_ai.picture_words("アニメっぽくない女性", "A woman who is not a cartoon"), "A woman who is not a cartoon")
+
+    def test_a_refusal_of_something_else_keeps_the_look(self):
+        for source in ("アニメ風の少女は笑わない", "アニメ風だけど文字は出さない少女", "リアルではなくアニメ風の少女"):
+            with self.subTest(source):
+                self.assertEqual(generate_ai.missing_words(source, "A girl"), ["anime style"])
+
+    def test_names_of_people_and_shops_are_not_things(self):
+        self.nothing(("森さんがカフェで笑う", "Mr. Mori laughs at the cafe"), ("花ちゃんが走る", "Hana-chan runs"), ("海くんが泳ぐ", "The seaco swims"),
+                     ("桜先輩が座る", "sitting"), ("森先生が話す", "Mori talks"), ("星様がお辞儀する", "He bows"), ("山君が立つ", "Yama stands"),
+                     ("森 花子が歌う", "Hanako Mori sings"), ("少女の名前は花", "The girl's name is Hana"), ("森という男性", "A man named Mori"),
+                     ("居酒屋「花」の看板", "The sign of the Hana tavern"), ("『星の王子さま』を読む子供", "A child reading The Little Prince"))
+
+    def test_the_scenery_next_to_a_name_is_still_added(self):
+        self.assertEqual(generate_ai.missing_words("森の中を歩く森さん", "Mr. Mori walks"), ["forest"])
+
+    def test_a_wheelchair_is_not_a_car(self):
+        self.nothing(("車いすの少女が公園で微笑む", "A girl in a wheelchair smiles in the park"), ("手押し車を押すおばあさん", "An old woman pushing a cart"),
+                     ("火の車の家計簿", "A household book"), ("雪だるまと竹馬", "Frosty and stilts"), ("天の川と焼き鳥", "Milky Way and yakitori"),
+                     ("花の都パリ", "Paris"), ("お茶の間の家族", "A family at home"), ("山ほどの本", "A lot of books"))
+
+    def test_only_petals_make_a_petal_storm(self):
+        self.nothing(("紙吹雪が舞う中、花束を持つ女性", "The paperstorm was going on, A woman with a bouquet"), ("紙吹雪と花を持つ選手", "Paperstorms and a player with flowers"),
+                     ("紙吹雪と雪だるま", "Paperstorms and snowmen"), ("桜の下で舞う舞妓", "A maiko under the cherry blossoms"),
+                     ("雪の舞台で踊る少女", "A girl dancing on a snow stage"), ("花を散りばめたドレス", "A dress with flowers"))
+        self.assertEqual(generate_ai.missing_words("花吹雪の中のパレード", "The parade in the petals"), ["falling flower petals"])
+        self.assertEqual(generate_ai.missing_words("吹雪の中を歩く男性", "A man walking in the wind"), ["falling snow"])
+
+    def test_what_has_not_started_or_is_over_is_not_added(self):
+        self.nothing(("雪が降る前の静かな街", "The quiet town before it snowed"), ("雪が降り始める前の空", "The sky before the snow"), ("雪が降る前夜の街", "The city the night before the snow"),
+                     ("雪が降りそうな空", "going to snow"), ("もうすぐ雪が降る", "going to snow soon"), ("明日は雨が降る", "It is wet tomorrow"),
+                     ("雪が降れば嬉しい", "be happy if it snowed"), ("雪が降るのを待つ少女", "The girl who waits for the snow"),
+                     ("雪が降り積もった街", "The city covered with snow"), ("昨日雪が降った街", "The city where it snowed"), ("桜が散った公園", "The park"),
+                     ("花びらが落ちている道", "The road with petals"), ("歌う前に息を吸う人", "A person taking a breath"), ("これから踊る少女", "A girl"))
+
+    def test_other_ways_to_swing_the_hand_are_not_waving(self):
+        self.nothing(("手を振り上げる男性", "A man who raises his hand"), ("手を振り下ろす剣士", "A swordman with his hands rolled down"),
+                     ("手を振り回す子供", "A child"), ("手を振り切って逃げる少女", "A girl escapes"))
+        for source in ("手を振る少女", "手を振って笑う少女", "手を振りながら笑う少女", "手を振り続ける少女の笑顔"):
+            with self.subTest(source):
+                self.assertEqual(generate_ai.missing_words(source, "A smiling girl"), ["waving"])
+
+    def test_swallowing_is_not_drinking(self):
+        self.nothing(("薬を飲む女性", "The woman taking the medicine"), ("薬を水で飲む男性", "The man taking the medicine"), ("息を飲む少女", "A girl gasping"),
+                     ("涙を飲む選手", "The tears are in the air"))
+        for source in ("水を飲む猫", "お酒を飲んでいる猫", "カフェで飲む猫"):
+            with self.subTest(source):
+                self.assertEqual(generate_ai.missing_words(source, "A cat"), ["drinking"])
+
+    def test_pain_and_cracks_do_not_run(self):
+        self.nothing(("少年の体に緊張が走る", "tension on the boy's body"), ("痛みが走る男性の顔", "The face of a man in pain"),
+                     ("電流が少女の体を走る", "Electricity through the girl's body"), ("壁に亀裂が走る、驚く男性", "a crack in the wall, An amazing man"),
+                     ("道が海沿いを走る、手前に少女", "A road by the sea, a girl in front"))
+        for source in ("犬が草原を走る", "草原を走る犬", "犬二匹が走る", "犬は元気に走る"):
+            with self.subTest(source):
+                self.assertEqual(generate_ai.missing_words(source, "A dog"), ["running"])
+
+    def test_acts_said_in_another_sense_are_not_added(self):
+        self.nothing(("人生を振り返る老人", "An old man thinking about life"), ("心が踊る少女", "An excited girl"), ("目が泳ぐ男性", "A nervous man"),
+                     ("火花が飛ぶ工場", "A factory with sparks"), ("膝が笑う登山者", "A climber"), ("何も食べない少女", "A hungry girl"),
+                     ("階段の踊り場", "A landing"), ("飛ぶように売れるケーキ", "A popular cake"), ("泣くほど辛い料理", "A spicy dish"))
+
+
 if __name__ == "__main__":
     unittest.main()

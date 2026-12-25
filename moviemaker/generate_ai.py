@@ -836,9 +836,13 @@ def style_suffix(text):
 
 # 「アニメの少女」は cartoon girl になり、海外の漫画の絵になる。画風の言い方にそろえると、anime style と訳される。
 # 主題歌やポスターのように、作品そのものを言う語が続くときは、画風ではないので直さない。
-_ANIME_LOOK = re.compile(r"(?<![一-鿿々ァ-ヶー])(?:テレビ)?アニメ(?:(?:の(?:ような)?|っぽい|みたいな)"
-                         r"(?!主題歌|[曲歌話本]|音楽|ポスター|雑誌|グッズ|放送|番組|監督|制作|作者|聖地|イベント|フィギュア|コスプレ|最終回|声優|店|看板|画面|ＤＶＤ|DVD)"
-                         r"|(?=美?少女|キャラ))")
+_ANIME_WORK = ("(?:主題歌|[曲歌話本]|音楽|ポスター|雑誌|グッズ|放送|番組|監督|制作|作者|聖地|イベント|フィギュア|コスプレ|最終回|声優|店|看板|画面|ＤＶＤ|DVD"
+               "|[TＴ]シャツ|舞台|日(?![一-鿿])|原画|歴史|会社|仕事|キーホルダー|ステッカー|シール|カード)")
+_ANIME_LOOK = re.compile(rf"(?<![一-鿿々ァ-ヶー])(?:テレビ)?アニメ(?:(?:の(?:ような)?|っぽい|みたいな)(?!{_ANIME_WORK})|(?=美?少女|キャラ))")
+# 「アニメっぽくない」「アニメ風にしないで」「アニメより写実的」。画風を断っているので、アニメの画風を伝える書き直しも補いもしない。
+# 「アニメ風の少女は笑わない」を断りと読まないように、アニメと打ち消しの間は、画風を言う語と助詞だけにする。
+_NO_ANIME = re.compile("[非脱]アニメ|アニメ(?!ー)(?:っぽ|ぽ|風|調|スタイル|的|みたい|らし|ちっく|よう|絵柄?|画風|感じ|雰囲気|表現|タッチ|見え|使わ|入れ|あり"
+                       "|[なのにではもさくじゃをがとしてす]){0,8}(?:な[いくし]|無[いくし]|ません|ず(?=[に、。]|$)|以外|禁止|やめ|止め|不要|いら|より|NG|ＮＧ|だめ|ダメ|ゼロ|嫌|抑え|控え|避け|抜き|違)")
 _PETALS = "桜の花(?:びら)?|桜|花びら|(?<![一-鿿菜の])花|落ち葉|枯れ葉|木の葉|葉っぱ|葉|紅葉"
 # 「舞う」は bloom や roll になる。花や葉が主語のときだけ、同じ動きの「落ちる」「飛ぶ」にする。蝶や舞妓の「舞う」は直さない。
 _FLUTTER = re.compile(rf"(?P<x>{_PETALS})(?P<how>[がも][^、。がはを]{{0,8}}?)舞(?P<form>う|って|い(?:散|落ち|降り)(?:る|って|て)|い(?=、|$))")
@@ -853,7 +857,8 @@ def plain_words(text):
         end = _CALM_FORMS.get(form) if form in _CALM_FORMS else "る" if form.endswith("る") else "て"
         blown = {"る": "飛ぶ", "て": "飛んで", "": "飛び"}[end] if "風" in match["how"] and form in _CALM_FORMS else "落ち" + end
         return x + match["how"] + blown
-    text = _ANIME_LOOK.sub("アニメスタイルの", text)
+    if not _NO_ANIME.search(text):
+        text = _ANIME_LOOK.sub("アニメスタイルの", text)
     text = text.replace("湯気", "蒸気")  # 「湯気」は hot water や feel good になる。「蒸気」は steam と訳される
     text = text.replace("桜吹雪", "桜の花びら").replace("花吹雪", "花びら")
     return _FLUTTER.sub(flutter, text)
@@ -868,45 +873,94 @@ _THINGS_ASKED = (
     ("女性|女の人", "wom[ae]n|lad(?:y|ies)|female|bride", "woman"), ("男性|男の人", "m[ae]n\\b|gentlem|male|guy", "man"),
     ("子供|子ども|こども", "child|kid|boy|girl|sons?\\b|daughter", "child"),
     ("赤ちゃん", "bab(?:y|ies)|infant", "baby"), ("おじいさん", "grand|old|elder", "old man"), ("おばあさん", "grand|old|elder", "old woman"),
-    ("犬", "dog|pup|hound", "dog"), ("猫", "cats?\\b|kitten|kitty", "cat"), ("馬", "horse|pony|stallion|mare", "horse"),
-    ("鳥|小鳥", "bird", "bird"), ("魚", "fish", "fish"),
-    ("車", "cars?\\b|vehicle|auto|truck|vans?\\b", "car"), ("電車|列車", "train|tram|railway", "train"), ("自転車", "bicycle|bik|cycl", "bicycle"),
-    ("飛行機", "plane|airplane|aircraft|jet|airliner", "airplane"), ("船", "ship|boat|vessel|ferry|yacht", "ship"),
+    ("(?<!負け)犬", "dog|pup|hound", "dog"), ("猫", "cats?\\b|kitten|kitty", "cat"), ("(?<![てびじ])馬(?!が合)", "horse|pony|stallion|mare", "horse"),
+    ("(?<!焼き)鳥|小鳥", "bird", "bird"), ("魚", "fish", "fish"),
+    ("(?<!押し)(?<!火の)車", "cars?\\b|vehicle|auto|truck|vans?\\b", "car"), ("電車|列車", "train|tram|railway", "train"), ("自転車", "bicycle|bik|cycl", "bicycle"),
+    ("飛行機", "plane|airplane|aircraft|jet|airliner", "airplane"), ("(?<!助け)船", "ship|boat|vessel|ferry|yacht", "ship"),
     ("傘", "umbrella|parasol", "umbrella"), ("花火", "firework|sparkler", "fireworks"),
-    ("滝", "waterfall|cascade", "waterfall"), ("虹", "rainbow", "rainbow"), ("海", "seas?\\b|seaside|seashore|ocean|beach|marine|underwater", "sea"),
-    ("川", "river|stream|creek|brook", "river"), ("山", "mount|hill|peak|mt\\b", "mountain"),
-    ("雨", "rain|shower|drizzl|downpour|wet", "rain"), ("雪", "snow", "snow"), ("霧", "fog|mist|haz", "fog"),
-    ("森", "forest|wood|jungle|grove", "forest"), ("街|町", "city|cities|town|street|village|urban", "city"),
-    ("満月|月(?=が|の光)", "moon", "moon"), ("星", "stars?\\b|starry|starlight|starlit", "stars"), ("桜", "cherr|sakura", "cherry blossoms"),
-    ("花", "flower|blossom|bloom|petal|floral|rose|tulip|sunflower", "flowers"), ("花びら", "petal|blossom|flower", "flower petals"),
+    ("(?<![汗光炎花]の)滝", "waterfall|cascade", "waterfall"), ("虹", "rainbow", "rainbow"), ("(?<![雲人火光炎血砂緑花]の)海", "seas?\\b|seaside|seashore|ocean|beach|marine|underwater", "sea"),
+    ("(?<![天人光血車]の)川(?!の字)", "river|stream|creek|brook", "river"), ("(?<![本宝人砂品器物]の)(?<!ゴミの)(?<!ごみの)山(?!の手)", "mount|hill|peak|mt\\b", "mountain"),
+    ("(?<![涙血火光炎花矢星]の)雨(?!が上が|があが|の?あがり|も上が)", "rain|shower|drizzl|downpour|wet", "rain"), ("雪(?!の女王)", "snow", "snow"), ("霧(?!が晴)", "fog|mist|haz", "fog"),
+    ("(?<!光の)森(?!の美女|[ 　][一-鿿]{1,3}(?:[がはのとを]|$))", "forest|wood|jungle|grove", "forest"), ("街|町", "city|cities|town|street|village|urban", "city"),
+    ("満月|月(?=が(?![替変明])|の光)", "moon", "moon"), ("星(?![0-9０-９一二三四五]|の王子)", "stars?\\b|starry|starlight|starlit", "stars"), ("桜", "cherr|sakura", "cherry blossoms"),
+    ("(?<!高嶺の)(?<!両手に)(?<!話に)花(?!の都)", "flower|blossom|bloom|petal|floral|rose|tulip|sunflower", "flowers"), ("花びら", "petal|blossom|flower", "flower petals"),
     ("夕日|夕焼け|夕陽", "sunset|(?:setting|evening) sun|sun|dusk|twilight|evening|afterglow", "sunset"),
     ("朝日|朝陽", "sunrise|sun|dawn|morning", "sunrise"), ("煙", "smok", "smoke"), ("炎", "flame|fire|blaz|burn", "flames"),
     ("剣|刀", "sword|blade|katana", "sword"), ("帽子", "hats?\\b|caps?\\b", "hat"), ("着物", "kimono", "kimono"), ("ドレス", "dress|gown", "dress"),
     ("ラーメン", "ramen", "ramen"), ("味噌汁|みそ汁", "miso", "miso soup"), ("おでん", "oden", "oden"), ("うどん", "udon|noodle", "udon noodles"),
-    ("寿司", "sushi", "sushi"), ("ケーキ", "cake", "cake"), ("コーヒー", "coffee", "coffee"), ("紅茶|お茶", "teas?\\b|teacup", "tea"),
+    ("寿司", "sushi", "sushi"), ("ケーキ", "cake", "cake"), ("コーヒー", "coffee", "coffee"), ("紅茶|お茶(?!の間|を濁)", "teas?\\b|teacup", "tea"),
     ("ご飯", "rice|meal|breakfast|lunch|dinner|supper|food|eat", "rice"), ("スープ", "soup|broth", "soup"))
+# (指示の語, 英文にあればよい語の頭, 無いときに補う英語, 前にこの形があれば別の意味)。最後の形は、同じ区切りの中の、動作の語より前で見る。
+_DRINKS = ("水", "湯", "茶", "コーヒー", "珈琲", "ココア", "牛乳", "ミルク", "ジュース", "酒", "ビール", "ワイン", "スープ", "汁", "ラテ", "ソーダ",
+           "コーラ", "サイダー", "シャンパン", "カクテル", "ウイスキー", "飲み物", "ドリンク", "シェイク", "スムージー", "ラムネ", "何か")
+_WAVE = re.compile("手を振(?:る(?![うわ])|って(?!歩|走|行進|進)|りなが|り(?:続|合|返)|りま[すし]|り?(?=[、。]|$))")
 _ACTS_ASKED = (
-    ("^(?!.*握手).*手を振(?!り(?:ほど|払|切))", "wav", "waving"), ("(?<![一-鿿])歩(?:く|い|きなが|きま)", "walk|stroll|strid|step|wander|hik|march|pac", "walking"),
-    ("振り向|振り返|ふりむ|ふりかえ", "turn|back", "looking back"), ("(?<![一-鿿])踊", "danc", "dancing"), ("泳(?:ぐ|い|ぎ)", "sw[iau]m", "swimming"),
-    ("(?<![一-鿿])飛(?:ぶ|ん|びなが|びま)", "fly|flies|flew|flown|flight|soar|jump|leap|glid|hover|hop", "flying"),
-    ("ジャンプ|跳ぶ|跳ね", "jump|leap|hop|bounc", "jumping"),
-    ("微笑|ほほえ|ほほ笑|笑顔|(?<![一-鿿])笑(?:う|っ|いなが|いま)", "smil|laugh|grin|giggl|chuckl", "smiling"),
-    ("(?<![一-鿿])泣(?:く|い|きなが|きま)", "cry|cries|cried|weep|wept|sob|tear", "crying"),
-    ("(?<![一-鿿])(?:眠(?:る|っ|りま)|寝(?:る|て))", "sle[ep]|asleep|nap|doz|slumber|lying|lie|bed", "sleeping"),
-    ("(?<![一-鿿])座(?:る|っ|りま)", "sits?\\b|sitting|sat\\b|seat", "sitting"), ("(?<![一-鿿])食べ(?:る|て|な|ま)", "eat|ate\\b|din(?:e|ing)|feed|bit(?:e|ing)|have|having|has|munch|nibbl", "eating"),
-    ("(?<![一-鿿])飲(?:む|ん|みなが|みま)", "dr[iau]nk|sip|have|having|has", "drinking"), ("(?<![一-鿿])歌(?:う|っ|いなが|いま)", "s[iau]ng|song", "singing"))
-# 「走る」は、乗り物や道、稲妻にも使う。人や動物のときだけ補う。
-_RUNS = re.compile("(?<![一-鿿])走(?:る|っ|りなが|りま|り回|り出|り抜)")
+    (_WAVE.pattern, "wav", "waving", "握$|握手"),  # 「振り上げる」「振り下ろす」「振り切る」「振り回す」は、別の動き
+    ("(?<![一-鿿])歩(?:く|いて|きなが|きま[すしわ])", "walk|stroll|strid|step|wander|hik|march|pac", "walking", None),
+    # 「人生を振り返る」は考える動作。体の向きを変えるのは、「を」が無いときと、「後ろを」のような向きのとき
+    ("振り向[かきくいけ]|振り返[るっ]|振り返り(?=なが|ま[すし]|[、。]|$)|ふりむ[かきくいけ]|ふりかえ[るっ]", "turn|back", "looking back",
+     "(?<!後ろ)(?<!うしろ)(?<!背後)(?<!こちら)(?<!こっち)(?<!カメラ)を[^を]{0,6}$"),
+    ("(?<![一-鿿])踊(?!り場|り食|り終|り疲|らされ)", "danc", "dancing", "(?:心|胸|血|肉|文字|見出し)[がも][^、。]{0,4}$"),
+    ("泳(?:ぐ|いで|ぎ(?:なが|回|続|ま[すし]))", "sw[iau]m", "swimming", "(?:目|視線|のぼり)[がも][^、。]{0,4}$"),
+    ("(?<![一-鿿])飛(?:ぶ|んで|びなが|び回|びま[すし])", "fly|flies|flew|flown|flight|soar|jump|leap|glid|hover|hop", "flying",
+     "(?:火花|火の粉|しぶき|汗|血|つば|唾|野次|ヤジ|話|首|噂|うわさ|声|指示|注文|記憶|意識|理性|文字|データ)[がも][^、。]{0,4}$"),
+    ("ジャンプ(?=し|する|中|[、。]|$)|跳(?:ぶ|んで|びなが)|跳ね(?!上げ|橋|返|除)", "jump|leap|hop|bounc", "jumping",
+     "(?:髪|毛|毛先|寝癖|水|泥|油|しぶき|心|心臓|値段|売上)[がも][^、。]{0,4}$"),
+    ("微笑|ほほえ|ほほ笑|笑顔|(?<![一-鿿])笑(?:う(?!膝)|って|った|いなが|いま[すし])", "smil|laugh|grin|giggl|chuckl", "smiling", "[膝ひざ][がも][^、。]{0,4}$"),
+    ("(?<![一-鿿])泣(?:く|いて|きなが|きま[すし])", "cry|cries|cried|weep|wept|sob|tear", "crying", None),
+    ("(?<![一-鿿])(?:眠(?:る(?!街|町|都|森|海|山|宝|財|遺)|って|った|りま[すし])|寝(?:る|て))", "sle[ep]|asleep|nap|doz|slumber|lying|lie|bed", "sleeping",
+     "[下底中墓]に[^、。]{0,4}$"),
+    ("(?<![一-鿿])座(?:る|っ|りま[すし])", "sits?\\b|sitting|sat\\b|seat", "sitting", None),
+    ("(?<![一-鿿])食べ(?:る|て|なが|ま[すし])", "eat|ate\\b|din(?:e|ing)|feed|bit(?:e|ing)|have|having|has|munch|nibbl", "eating", None),
+    # 薬、息、涙、条件を「飲む」は、飲み物を飲む絵ではない
+    ("(?<![一-鿿])飲(?:む|んで|みなが|みま[すし])", "dr[iau]nk|sip|have|having|has", "drinking",
+     "".join(f"(?<!{drink})" for drink in _DRINKS) + "を[^を]*$"),
+    ("(?<![一-鿿])歌(?:う|って|いなが|いま[すし])", "s[iau]ng|song", "singing", None))
+# 「走る」は、乗り物や道、稲妻、痛みにも使う。人や動物が走るときだけ補う。
+_RUNS = re.compile("(?<![一-鿿])走(?:る|って|りなが|りま[すし]|り回|り出|り抜)")
 _RUNNING = r"r[ua]n|rac|dash|gallop|sprint|jog|rush|charg|driv|rid|cycl|bik|speed"
 _VEHICLE = re.compile("車|バス|バイク|船|トラック|タクシー|ボート|新幹線|そり|スキー|スケート")
+_NOT_LEGS = re.compile("緊張|動揺|衝撃|戦慄|痛み|激痛|痛|寒気|悪寒|震え|電流|電気|電撃|稲妻|稲光|亀裂|ひび|裂け目|噂|うわさ|虫唾|血管|傷")
+_RUNNER = re.compile(rf"(?:{'|'.join(_LIVING)})(?:たち|達|ら)?(?:[一二三四五六七八九十数0-9０-９]+[人匹頭羽]|ふたり)?$")
 # 花びらや葉、雪が落ちてくる様子。名前だけが訳に残ると、咲いている桜や、積もった雪の絵になる。
-_FALLS = "(?:舞|散(?!った)|降(?!った)|落ち(?!た|着))"  # 「葉の落ちた木」「雪が降った朝」は、もう落ち終わっている
-_FALLING_THINGS = (("桜吹雪|桜[^、。]{0,4}", "falling cherry blossom petals"), ("花吹雪|(?<!桜の)(?<![一-鿿])花(?:びら)?", "falling flower petals"),
-                   ("落ち葉|枯れ葉|葉|葉っぱ|紅葉", "falling leaves"), ("(?:粉|ぼたん)?雪", "falling snow"))
+# 「葉の落ちた木」「雪が降った朝」「降り積もった雪」は、もう落ち終わっている。「散りばめる」「舞台」は別の語。
+_FALLS = ("(?:舞(?![台妓踊子扇姫]|い(?:上が|戻))|散(?!った|らば|らか|り(?:ば|敷|積|終)|[策歩髪乱])|降(?!った|り(?:積|止|や|終)|[参格])"
+          "|落ち(?!た|てい?る|[着込合度]|ぶれ|ぬ))")
+# 「雪の中で舞う少女」「桜が咲く庭で舞う蝶」は、落ちてくる物が別なので、間に「で」「た」「咲」があれば読まない。
+_FALLING_NOW = rf"(?:が[^、。がはをでた咲積]{{0,8}}|の){_FALLS}"
+_FALLING_THINGS = ((rf"桜吹雪|(?<![一-鿿])桜(?:の花(?:びら)?)?{_FALLING_NOW}", "falling cherry blossom petals"),
+                   (rf"花吹雪|(?<!桜の)(?<!桜の花)(?<![一-鿿])(?:花|花びら){_FALLING_NOW}", "falling flower petals"),
+                   (rf"(?<![一-鿿])(?<!言の)(?:落ち葉|枯れ葉|葉|葉っぱ|紅葉){_FALLING_NOW}", "falling leaves"),
+                   (rf"(?<![一-鿿])(?:猛)?吹雪(?=[がのにでをは、。]|$)|(?<![一-鿿])(?:粉|ぼたん|大|初|小|淡)?雪{_FALLING_NOW}", "falling snow"))
 _FALLING = r"fall|fell|flutter|scatter|drift|fly|flies|flew|danc|blow|blew|swirl|float|snowing|snowfall|snowstorm|blizzard"
-# 無い、やんだ、たとえに使っただけの物は、絵に出してはいけない。
-_NOT_SHOWN = "(?![^、。]{0,6}(?:ない|なし|無し|無い|なく|ずに|以外|抜き|やん|止ん|やみ|止み)|の(?:よう|ごと)|みたい|のふり)"
+# 無い、やんだ、消えた、これから起こる、望むだけ、たとえに使っただけの物と動作は、絵に出してはいけない。
+_NOT_SHOWN = ("(?![^、。]{0,6}(?:な[いし]|なけれ|無[いしく]|なく|ません|ず(?=[に、。]|$)|以外|抜き|やん|止ん|やみ|止み|禁止|不要|やめ|止め|消え|溶け|とけた|隠れ|沈んだ|終わ"
+              "|失[っいう]|忘れ|[探捜]|思い出|こらえ|我慢|惜し|[りちきえ]そう(?![にな])|枯れ|(?:降り|散り|落ち|咲き|出|上がり)そう|[いりきみびしち見]たい|降れば|を歌|たら(?=[、。]|$)|かも|まで|のを待|苦手|欲し|ほし[いが]|だけにな)"
+              "|[^、。]{0,9}[るうすくむぶぐつ](?:直|少し|すぐ)?前(?:[夜日]|(?![一-鿿を]))"
+              "|[^、。]{0,6}も[^、。]{0,6}な[いく]|[^、。]{0,3}散(?:った|り終)|[^、。]{0,8}季節の前"
+              "|(?:直|少し|すぐ)?前(?:[夜日]|(?![一-鿿を]))|[りちい]{1,2}そう|[れえ]ば|っ?て?いた(?=[一-鿿])"
+              "|[うる]?の?(?:よう(?![すや])|ごと)|みたい|の?ふり|ほど|つもり|予定|予報|予感|夢|な(?=[、。]|$)|[ただ](?:あと|後(?!ろ)|跡|こと)"
+              "|の(?:あと|後(?!ろ)|頃|ころ|とき|時代?|声|鳴き声|[音声香匂]|におい|気配|名前|足跡|代わり|手も借り|耳[にをの]|目をし|しっぽを|目線|巣頭)"
+              "|と(?:いう|名[乗付づ]|呼)|に(?:なりた|似|見立|たとえ|例え|人気|向け)|[はもがと]?[^、。]{0,4}[、。](?:どちら|どれ|いずれ)も)")
+_NOT_YET = "もうすぐ|まもなく|間もなく|これから|いつか|もし"
+_ANOTHER_DAY = re.compile(f"{_NOT_YET}|明日|あした|昨日|きのう|昨夜|昨晩|かつて|昔")
+_NOT_YET = re.compile(_NOT_YET)
+_WEATHER = ("rain", "snow", "fog", "rainbow", "fireworks")
+# かぎかっこの中は、作品や店の名前、せりふのことが多い。映す物とは限らないので、補いの手がかりにしない。
+_QUOTED = re.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"")
+_NAMED = re.compile("(?:名前?|名称|愛称|題名|タイトル|店名|曲名)[はがも][^、。]{0,4}$")
+# 物の名前のすぐあとに来てよい語。「車いす」「雪だるま」「森さん」「花ちゃん」のように、ほかのひらがなが続けば別の語か人の名前。
+_AFTER_THING = (r"(?=$|[^ぁ-んァ-ヶー一-鿿々]|[がをにはへでや]|も(?!り)|と|の(?![りち])|から|まで|だけ|など|たち|達|ばかり|ふたり|ひとり"
+                r"|[一二三四五六七八九十百数]+(?:[人匹頭羽本輪台隻両枚面軒杯個着組名機艘]|つ))")
 _ADDED_LIMIT = 4  # 補う語の数の上限。多すぎると、元の文の中身より強く絵に出る
+
+
+def _runs_on_foot(source):
+    """「走る」が、人や動物の足で走ることか。「緊張が走る」「道が海沿いを走る」は、走る人の絵ではない。"""
+    if _VEHICLE.search(source) or _NOT_LEGS.search(source) or not any(living in source for living in _LIVING):
+        return False
+    subject = re.search(f"([^、。が]*)が(?!ら)(?:ながら|[^、。が])*(?:{_RUNS.pattern})", source)
+    return not subject or bool(_RUNNER.search(subject[1]))
 
 
 def missing_words(source, translated):
@@ -917,21 +971,32 @@ def missing_words(source, translated):
     def has(words):
         return re.search(rf"\b(?:{words})", translated, re.IGNORECASE)
 
-    missing = ["anime style"] if _ANIME.search(source) and not re.search("カートゥーン|漫画", source) and not has("anime") else []
+    def asked(pattern, unless=None, other_time=None):
+        """指示に、その物や動作が、今の画面に映る物として書かれているか。"""
+        for match in re.finditer(f"(?:{pattern}){_NOT_SHOWN}", source):
+            before = re.split("[、。]", source[:match.start()])[-1]
+            if not (unless and re.search(unless, before) or other_time and other_time.search(before)):
+                return True
+        return False
+
+    source = _QUOTED.sub("〓", source)
+    missing = []
+    if _ANIME_ASKED.search(source) and not _NO_ANIME.search(source) and not re.search("カートゥーン|漫画", source) and not has("anime"):
+        missing.append("anime style")
     for thing, words, english in _THINGS_ASKED:
-        # 前後に漢字やカタカナが続く物は、別の語（猫背、電車の車、コーヒーカップ）の一部なので見ない。数える語（女の子二人）は続いてよい。
-        if re.search(rf"(?<![一-鿿々ァ-ヶー])(?:{thing})(?![々ァ-ヶー]|(?![一二三四五六七八九十数]|たち)[一-鿿]){_NOT_SHOWN}", source) and not has(words):
+        # 前に漢字やカタカナが付く物は、別の語（紙吹雪の雪、電車の車）の一部なので見ない。
+        found = asked(rf"(?<![一-鿿々ァ-ヶー])(?:{thing}){_AFTER_THING}", _NAMED, _ANOTHER_DAY if english in _WEATHER else None)
+        if found and not has(words):
             missing.append(english)
-    for thing, english in _FALLING_THINGS:
-        if re.search(rf"(?:吹雪|(?<![一-鿿々])(?:{thing})[がの][^、。がはを]{{0,8}}{_FALLS}){_NOT_SHOWN}", source) and re.search(thing, source) and not has(_FALLING):
-            missing = [word for word in missing if word.rstrip("s") not in english]
+    for falling, english in _FALLING_THINGS:
+        if asked(falling, None, _ANOTHER_DAY) and not re.search("吹雪の(?:刺青|入れ墨|タトゥー|柄|模様|着物|浴衣|絵)", source) and not has(_FALLING):
+            missing = [word for word in missing if word.rstrip("s") not in english and word != "flower petals"]
             missing.append(english)
             break
-    for act, words, english in _ACTS_ASKED:
-        if re.search(act + _NOT_SHOWN, source) and not has(words):
+    for act, words, english, unless in _ACTS_ASKED:
+        if asked(act, unless, _NOT_YET) and not has(words):
             missing.append(english)
-    if (re.search(_RUNS.pattern + _NOT_SHOWN, source) and any(living in source for living in _LIVING)
-            and not _VEHICLE.search(source) and not has(_RUNNING)):
+    if _runs_on_foot(source) and asked(_RUNS.pattern, None, _NOT_YET) and not has(_RUNNING):
         missing.append("running")
     return missing[:_ADDED_LIMIT]
 
@@ -1110,12 +1175,13 @@ def drop_pronoun(translated):
     return " ".join(part for part in (_PRONOUN.sub("", sentence) for sentence in sentences) if part)
 
 
-_WAVE = re.compile(r"手を振(?!り(?:ほど|払|切))")
 _SHAKE_HAND = re.compile(r"\b(?P<verb>shakes?|shaking|shook)(?=(?: \w+)? hands?\b)", re.IGNORECASE)
 _WAVE_FORMS = {"shake": "wave", "shakes": "waves", "shaking": "waving", "shook": "waved"}
 _ANIME_STYLE = re.compile(r"\b(?:animat(?:ed|ing|ion)|cartoon)(?:(?P<space>[ -])style\b)|\banimated\b", re.IGNORECASE)
 # 「アニメーション」は、日本のアニメに限らないので直さない。
 _ANIME = re.compile("アニメ(?!ー)")
+# 画風を頼む言い方。「アニメを見る」「アニメショップ」「アニメのポスター」は、アニメの絵を頼んでいない。
+_ANIME_ASKED = re.compile(rf"アニメ(?:風|調|っぽ|ちっく|みたい|スタイル|タッチ|塗り|絵|画|作画|キャラ|美?少女|で?(?=[、。 　]|$)|の(?!{_ANIME_WORK}))")
 _CARTOON = re.compile(r"\b(?:cartoons?|animations?|animated)\b", re.IGNORECASE)
 # 「滝」の訳の falls は、続く動詞の fall と並ぶと、滝の絵にならない。
 _FALLS_NOUN = re.compile(r"\b(?P<the>(?:the|a|big|large|great) )falls(?: (?P<verb>fall|flow|pour|run)\b)?", re.IGNORECASE)
@@ -1138,11 +1204,11 @@ def picture_words(source, translated):
     """
     if _WAVE.search(source) and "握手" not in source:
         translated = _SHAKE_HAND.sub(lambda match: _WAVE_FORMS[match["verb"].lower()], translated)
-    if "アニメスタイル" in source and "カートゥーン" not in source:
+    if "アニメスタイル" in source and "カートゥーン" not in source and not _NO_ANIME.search(source):
         translated = re.sub(r"\bof animation(?=\W*$)", "of animation style", translated)
         translated = _ANIME_STYLE.sub(lambda match: f"anime{match['space']}style" if match["space"] else "anime", translated)
         translated = re.sub(r"\bof anime style\b", "in anime style", re.sub(r"\b([Aa]) (?=anime\b)", r"\1n ", translated), flags=re.IGNORECASE)
-    if _ANIME.search(source) and not re.search("カートゥーン|漫画", source):
+    if _ANIME.search(source) and not re.search("カートゥーン|漫画", source) and not _NO_ANIME.search(source):
         translated = re.sub(r"\b([Aa]) (?=anime\b)", r"\1n ", _CARTOON.sub("anime", translated))
     if "滝" in source and not re.search("waterfall", translated, re.IGNORECASE):
         translated = _FALLS_NOUN.sub(lambda match: match["the"] + "waterfall" + (f" {match['verb']}s" if match["verb"] else ""), translated)
