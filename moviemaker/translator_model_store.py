@@ -30,12 +30,17 @@ _VOCAB = (
 _SHARED_VOCAB = _VOCAB[:2] + (
     _Artifact('vocab.json', 1501341, '0483c9c2b3deade6d6fbfe149eccf9cd3c44c77b348232030ae2d81400d65b61'),
 )
-# 量子化なしの重み。量子化版は語を取り違えやすく、指示と違う絵になっていたため替えた。
+# 量子化なしの重みを、半分の大きさ（16 ビット）で持つ物。訳は下の _FULL_FILES と同じで、取得する量だけが半分になる。
 _FILES = (
+    _Artifact('onnx/encoder_model_fp16.onnx', 100674164, '7ef42195c2f1c0bcbab5e3e88ec8f990ad52c2e21ead8537491a8c92f5f7aad2'),
+    _Artifact('onnx/decoder_model_fp16.onnx', 113530154, 'd4061991c0d9614a9db72412be99aaaecd6ea3920bffcca01fc919b205effae9'),
+) + _VOCAB
+# 前の版が取得した、32 ビットの重み。取得済みの人に取り直させないために残す。
+_FULL_FILES = (
     _Artifact('onnx/encoder_model.onnx', 201162540, '3aa28e0b0be8af4ea7d32af72ee8d54ba2cb8ac3ac46ab665e46c8d997d9f980'),
     _Artifact('onnx/decoder_model.onnx', 226810849, 'f6017fbc801d078184c2e5608cab2a99c660fbb383ac48e232421b506c4ec0f1'),
 ) + _VOCAB
-# 以前の版が取得した量子化版。取得済みの人が、取り直すまでそのまま使えるように残す。
+# もっと前の版が取得した量子化版。語を取り違えやすく、指示と違う絵になっていた。取得済みの人が、取り直すまでそのまま使えるように残す。
 _LEGACY_FILES = (
     _Artifact('onnx/encoder_model_quantized.onnx', 50705822, '345262b16bcdda1468b0f3380c112b7ce79f731176b4b1d21f6edd5b2ae0d25c'),
     _Artifact('onnx/decoder_model_quantized.onnx', 57631042, 'ec639efdbb8dd9a5c458ab3aeeaee34402b21200eb9c24a95a32a16f0bb22d66'),
@@ -47,8 +52,16 @@ def snapshot_root(cache=None):
     raw = cache if cache is not None else store.shared_hub_dir()
     if raw is None:
         raise store.ModelStoreError("共有モデルの保存先を指定してください。")
-    return store.settled(Path(raw).expanduser().resolve()
-                         / "moviemaker-video" / "Xenova--opus-mt-ja-en" / REVISION, _FILES)
+    root = Path(raw).expanduser().resolve() / "moviemaker-video" / "Xenova--opus-mt-ja-en" / REVISION
+    place = store.settled(root, _FILES)
+    if not store.files_present(place, _FILES) and store.files_present(full := store.settled(root, _FULL_FILES), _FULL_FILES):
+        return full
+    return place
+
+
+def wanted(root):
+    """root に取得する一式。前の版で 32 ビットの物を途中まで取得していて、続きの方が少ないときは、そちらを終わらせる。"""
+    return min((_FILES, _FULL_FILES), key=lambda files: store._left(root, files))
 
 
 def _open(artifact, start=0):
@@ -60,7 +73,7 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
     if confirmed_revision != REVISION:
         raise store.ModelStoreError("翻訳モデルのこの版の取得を明示的に確認してください。")
     root = snapshot_root(cache)
-    store._install(root, _FILES, _open, progress, cancel, resume=_open)
+    store._install(root, wanted(root), _open, progress, cancel, resume=_open)
     return snapshot_root(cache)  # 書けない保存先では、代わりの場所に入っている
 
 
@@ -68,7 +81,7 @@ def verified_root(cache=None, *, cancel=None):
     """Offline and full hash check. Call from a worker, not the UI thread."""
     root = snapshot_root(cache)
     missing = None
-    for files in (_FILES, _LEGACY_FILES):
+    for files in (_FILES, _FULL_FILES, _LEGACY_FILES):
         for artifact in files:
             if store._check(root, artifact, cancel).status != "verified":
                 missing = missing or artifact.path
@@ -78,12 +91,15 @@ def verified_root(cache=None, *, cancel=None):
     raise store.ModelStoreError(f"翻訳モデルのファイルが不足または破損しています: {missing}")
 
 
-def shared_places(cache):
-    """作成の処理が自分で取得する置き場と、そこで読むファイル。重みと語彙を、別の配布元から取る。"""
+def shared_places(cache, *kinds):
+    """作成の処理が自分で取得する置き場と、そこで読むファイル。重みと語彙を、別の配布元から取る。
+
+    kinds は、どの一式を見るか。省くと、今の版と前の版の、どちらで取得した物も見る。
+    """
     vocab = "Helsinki-NLP/opus-mt-ja-en"
     return [(Path(cache) / ("models--" + repository.replace("/", "--")) / "snapshots" / revision, files)
             for repository, revision, files in (
-                (REPOSITORY, REVISION, [item for item in _FILES if item.path.startswith("onnx/")]),
+                (REPOSITORY, REVISION, [item for files in kinds or (_FILES, _FULL_FILES) for item in files if item.path.startswith("onnx/")]),
                 (vocab, HUB_REVISIONS[vocab], _SHARED_VOCAB))]
 
 
@@ -111,9 +127,10 @@ def find(cache=None, model_path=""):
         if old != root and store.files_present(old, files) and not any(known_broken(old / item.path) for item in files):
             return old
         return None
-    if place := fetched(_FILES):
+    if place := fetched(_FILES) or fetched(_FULL_FILES):
         return place
-    if all(usable(shared / item.path, item.size) for shared, files in shared_places(cache) for item in files):
+    if any(all(usable(shared / item.path, item.size) for shared, files in shared_places(cache, kind) for item in files)
+           for kind in (_FILES, _FULL_FILES)):
         return ""
     return fetched(_LEGACY_FILES)
 
@@ -123,7 +140,7 @@ def configure_worker(config, env, cache=None, *, check=lambda: None, tell=lambda
 
     壊れていても、ほかにそろった物があれば、それで続ける。どこにも無ければ、次の作成の前の窓で取り直せる形にし、
     次にすることを伝えて止める。
-    そのまま進めると、作成の処理が、大きさも伝えずに約 430 MB を取り直す。
+    そのまま進めると、作成の処理が、大きさも伝えずに約 220 MB を取り直す。
     tell は、壊れたファイルをほかのアプリが閉じるのを待っていることを、画面に伝える関数。
     """
     if not re.search(r"[ぁ-ヿ一-鿿]", config.get("prompt", "")):

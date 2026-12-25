@@ -38,12 +38,13 @@ def stage(name, detail):
     print(json.dumps([name, detail], ensure_ascii=True), flush=True)
 
 
-def model_dir(repo, files, *, local_only=False):
+def model_dir(repo, files, *, local_only=False, former=None):
+    """repo の files がある場所。former は、前の版が取得した、同じ使い方のできる物。そろっていれば、取り直さずに使う。"""
     from huggingface_hub import snapshot_download
     pin = {"revision": HUB_REVISIONS[repo]} if repo in HUB_REVISIONS else {}
     try:
         cached = Path(snapshot_download(repo, allow_patterns=files, local_files_only=True, **pin))
-        if all((cached / file).is_file() for file in files):
+        if _has(cached, files) or former and _has(cached, former):
             return cached
     except FileNotFoundError:
         pass
@@ -57,13 +58,21 @@ def model_dir(repo, files, *, local_only=False):
 
 
 # 量子化なしの重みを使う。量子化版は「夕暮れ」「オーロラ」のような語を取り違え、指示と違う絵になっていた。
-_TRANSLATOR_WEIGHTS = ["onnx/encoder_model.onnx", "onnx/decoder_model.onnx"]
+# 16 ビットの物は、32 ビットの物（前の版が取得した物と、同梱の物）と同じ訳になり、取得する量が半分で済む。
+_TRANSLATOR_WEIGHTS = ["onnx/encoder_model_fp16.onnx", "onnx/decoder_model_fp16.onnx"]
+_TRANSLATOR_FULL_WEIGHTS = ["onnx/encoder_model.onnx", "onnx/decoder_model.onnx"]
 _TRANSLATOR_LEGACY_WEIGHTS = ["onnx/encoder_model_quantized.onnx", "onnx/decoder_model_quantized.onnx"]
 _TRANSLATOR_VOCAB = ["source.spm", "target.spm", "vocab.json"]
 
 
 def _has(folder, files):
     return all((Path(folder) / f).is_file() for f in files)
+
+
+def translator_weights(folder):
+    """folder にある翻訳モデルの重みのうち、使う物。そろった物が無ければ None。"""
+    return next((files for files in (_TRANSLATOR_WEIGHTS, _TRANSLATOR_FULL_WEIGHTS, _TRANSLATOR_LEGACY_WEIGHTS)
+                 if _has(folder, files)), None)
 
 
 def translator_assets():
@@ -74,12 +83,11 @@ def translator_assets():
         if folder:
             weights = vocab_dir = Path(folder)
             # 以前の版で取得した量子化版だけのフォルダーも、そのまま使えるようにする。
-            if local_only and not (_has(weights, _TRANSLATOR_VOCAB) and
-                                   (_has(weights, _TRANSLATOR_WEIGHTS) or _has(weights, _TRANSLATOR_LEGACY_WEIGHTS))):
+            if local_only and not (_has(weights, _TRANSLATOR_VOCAB) and translator_weights(weights)):
                 raise FileNotFoundError(folder)
         else:
             weights = model_dir("Xenova/opus-mt-ja-en", _TRANSLATOR_WEIGHTS,
-                                local_only=local_only)
+                                local_only=local_only, former=_TRANSLATOR_FULL_WEIGHTS)
             vocab_dir = model_dir("Helsinki-NLP/opus-mt-ja-en", _TRANSLATOR_VOCAB,
                                   local_only=local_only)
     except FileNotFoundError as exc:
@@ -932,11 +940,11 @@ def _load_translator(weights, vocab_dir):
     tokens = {v: k for k, v in vocab.items()}
     source = sp.SentencePieceProcessor(model_proto=(vocab_dir / "source.spm").read_bytes())
     target = sp.SentencePieceProcessor(model_proto=(vocab_dir / "target.spm").read_bytes())
-    suffix = "" if _has(weights, _TRANSLATOR_WEIGHTS) else "_quantized"
+    files = translator_weights(weights) or _TRANSLATOR_WEIGHTS
     def session(kind):
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
-        return ort.InferenceSession(str(weights / "onnx" / f"{kind}_model{suffix}.onnx"),
+        return ort.InferenceSession(str(weights / files[("encoder", "decoder").index(kind)]),
                                     options, providers=["CPUExecutionProvider"])
     return vocab, tokens, source, target, session("encoder"), session("decoder")
 

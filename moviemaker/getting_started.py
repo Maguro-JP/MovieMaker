@@ -460,7 +460,7 @@ def _present(module, cache):
         root = module.snapshot_root(cache)
     except store.ModelStoreError:
         return False
-    return store.files_present(root, module._FILES)
+    return any(store.files_present(root, files) for files in (module._FILES, getattr(module, "_FULL_FILES", module._FILES)))
 
 
 def video_model_status(cache=None):

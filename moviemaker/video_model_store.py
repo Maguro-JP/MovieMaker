@@ -1,13 +1,13 @@
 """Pinned, opt-in video weights. Verification is not an inference capability check."""
 from __future__ import annotations
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 import errno
 import hashlib
 import hmac
-from http.client import HTTPException, IncompleteRead
+from http.client import HTTPException, HTTPResponse, IncompleteRead
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -56,6 +56,11 @@ _SPACE_LEAD = ("空きを作るか、空きのあるドライブを保存先（�
                "もう一度「ダウンロード」を押してください。")
 RETRY_HINT = _RETRY_LEAD + KEPT_BOTH
 SPACE_HINT = _SPACE_LEAD + KEPT_BOTH
+HOSTS = "huggingface.co と、hf.co で終わる宛先（どちらも https、443 番）"
+LOCAL = "取得した物を使う…"
+# 回線の側が止めているときの、次にすること。待っても押し直しても変わらないので、道を変える
+OTHER_WAY = (f"モデルは {HOSTS} から取得します。別の回線（スマートフォンのテザリングなど）で試すか、回線の管理者に、この宛先を通すよう頼んでください。"
+             f"別の PC で取得した物があれば、「{LOCAL}」で、そのフォルダーを選んでください。")
 RESTART_NOTE = "配布元が続きからの取得に応じないため、最初から取得します。"
 HOLD_NOTE = "ほかのアプリ（ウイルス対策など）がこのファイルを使っているため、終わるのを待っています（最長 2 分）。"
 CUT_NOTE = "通信が切れたため、つなぎ直しています。取得した分は残っています。"
@@ -87,6 +92,10 @@ class ModelInvalidError(ModelStoreError):
 
 class _UnfitDrive(ModelStoreError):
     """保存先のドライブの形式では、大きいモデルを置けない。"""
+
+
+class ModelBlockedError(ModelStoreError):
+    """配布元の代わりに、回線の側（検査や制限の仕組み）が答えた。"""
 
 
 class ModelRangeError(ModelStoreError):
@@ -319,10 +328,14 @@ def _allowed_https(url: str) -> bool:
                  or host.endswith(".cdn.hf.co")))
 
 
-class _HubRedirect(HTTPRedirectHandler):
+def _refuse_elsewhere(url):
+    if not _allowed_https(url):
+        raise ModelBlockedError("公式配布先ではないリダイレクトを拒否しました。")
+
+
+class _HubRedirect(net_route.HTTPSHandler, HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _allowed_https(newurl):
-            raise ModelStoreError("公式配布先ではないリダイレクトを拒否しました。")
+        _refuse_elsewhere(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -330,7 +343,14 @@ def _open_url(url, headers):
     """url を開く。つながらないときだけ、つなぎ方を替えて開き直す。どれでもつながらなければ、初めの失敗を出す。"""
     ways = net_route.Ways(certificates=False)
     cancel = _cancel_now.get()
-    first = None
+    first = curl = None
+    if known := net_route.curl_known():
+        try:
+            return net_route.open_with_curl(url, headers, known, _refuse_elsewhere)
+        except HTTPError:
+            raise
+        except OSError:
+            net_route.forget_curl()
     while True:
         try:
             # 中継サーバーを通すと Request の中身が書き換わるので、開くたびに作る
@@ -339,17 +359,103 @@ def _open_url(url, headers):
             ways.keep()  # 断られても、配布元まではつながっている
             raise
         except (URLError, TimeoutError, ConnectionError, HTTPException) as exc:
-            first = first or exc
+            if net_route.leave_ipv6(exc):
+                _cancelled(cancel)
+                continue
+            if first is None or net_route.refusal(exc) and not net_route.refusal(first):
+                first = exc  # 回線が切れているのではないと分かる失敗を、先に伝える
+            curl = net_route.curl_for(exc, ways.proxy()) or curl
             again = ways.other(net_route.cause_of(exc), lambda: _cancelled(cancel))
             _cancelled(cancel)  # 答えを待つ間に押された中止を、通信の失敗にも、次の接続の待ち時間（最長 30 秒）にもしない
             if not again:
+                if curl:
+                    try:
+                        return net_route.open_with_curl(url, headers, curl, _refuse_elsewhere)
+                    except HTTPError:
+                        raise
+                    except OSError:
+                        pass  # Windows の仕組みでもつながらない。初めの失敗を伝える
+                net_route.forget_ipv6()
                 raise first
             continue
         ways.keep()
         return stream
 
 
+_local = ContextVar("local", default=None)  # いまの取得で、通信の代わりに使うフォルダー（LocalFiles）
+
+
+class LocalFiles:
+    """利用者が選んだフォルダーにある、別の PC で取得したファイル。通信の代わりに、ここから写す。
+
+    ブラウザーで取ると、フォルダーが無くなり、同じ名前には (1) が付く。名前と置き方は見ずに、大きさと中身で見分ける。
+    写したあとの照合は、取得のときと同じに行う。選んだフォルダーの中は変えない。
+    """
+
+    def __init__(self, folder, files, cancel=None):
+        sizes = {item.size for item in files}
+        self._found, hashes = {}, {}
+        for place, _, names in os.walk(folder):
+            _cancelled(cancel)
+            for name in names:
+                path = Path(place, name)
+                with suppress(OSError):
+                    size = path.stat().st_size
+                    if size in sizes and path.is_file():
+                        self._found.setdefault(size, []).append(path)
+        self._paths = {}
+        for item in files:
+            for path in self._found.get(item.size, ()):
+                with suppress(OSError):
+                    if path not in hashes:
+                        hashes[path] = self._sum(path, cancel)
+                    if hashes[path] == item.sha256:
+                        self._paths[item.sha256] = path
+                        break
+
+    @staticmethod
+    def _sum(path, cancel):
+        sha = hashlib.sha256()
+        with path.open("rb") as src:
+            while chunk := src.read(CHUNK_SIZE):
+                _cancelled(cancel)
+                sha.update(chunk)
+        return sha.hexdigest()
+
+    def has(self, item):
+        return item.sha256 in self._paths
+
+    def open(self, item, start):
+        src = self._paths[item.sha256].open("rb")
+        src.seek(start)
+        return src
+
+
+def lacking(root, files, local) -> tuple:
+    """保存先にも、選んだフォルダーにも無いファイル。"""
+    return tuple(item for item in files if not files_present(root, (item,)) and not local.has(item))
+
+
+def absent_note(items) -> str:
+    """選んだフォルダーに足りないファイルの知らせ。"""
+    more = f"、ほか {len(items) - 5} 件" if len(items) > 5 else ""
+    return (f"選んだフォルダーに、次のファイルがありません（別の版の物は使えません）: {'、'.join(item.path for item in items[:5])}{more}。"
+            "別の PC の MovieMaker で同じモデルを取得し、そのモデルの保存先のフォルダーを丸ごと写して、選び直してください。")
+
+
+@contextmanager
+def using_local(local):
+    """この間の取得は、通信をせずに、local から写す。"""
+    current = _local.set(local)
+    try:
+        yield
+    finally:
+        _local.reset(current)
+
+
 def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISION):
+    if local := _local.get():
+        return local.open(artifact, start)
     path = quote(artifact.path, safe="/")
     url = f"https://huggingface.co/{repository}/resolve/{revision}/{path}?download=true"
     headers = {"Accept-Encoding": "identity"}
@@ -361,6 +467,9 @@ def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISI
     expected = artifact.size - start
     complete = length is None or length == str(expected)
     ranged = stream.headers.get("Content-Range") == f"bytes {start}-{artifact.size - 1}/{artifact.size}"
+    if not start and stream.status == 200 and (length is not None and not complete or not _allowed_https(stream.geturl())):
+        stream.close()
+        raise ModelBlockedError("配布元の応答とモデルの範囲が一致しません。")
     if (not _allowed_https(stream.geturl()) or encoding != "identity" or not complete
             or (start and (stream.status != 206 or not ranged))
             or (not start and stream.status != 200)):
@@ -477,7 +586,32 @@ def _is_cut(exc):
     return isinstance(exc, _CUTS) or isinstance(exc, OSError) and exc.errno in _LINE_LOST
 
 
+GATHER_SECONDS = 1  # 遅い回線で、CHUNK_SIZE がたまるのを待つ秒数
+
+
+def _gather(src):
+    """届いた分を、CHUNK_SIZE か GATHER_SECONDS まで集めて返す。
+
+    read(CHUNK_SIZE) は、1 MB そろうまで返らず、途中で切れると、届いていた分を捨てる。遅くて切れやすい回線では、
+    つなぎ直すたびに同じ所から始まり、進み具合も動かない。
+    """
+    parts, size, end = [], 0, time.monotonic() + GATHER_SECONDS
+    try:
+        while size < CHUNK_SIZE and (part := src.read1(CHUNK_SIZE - size)):
+            parts.append(part)
+            size += len(part)
+            if time.monotonic() >= end:
+                break
+    except (OSError, HTTPException) as exc:
+        if not _is_cut(exc):
+            raise
+        return b"".join(parts), True
+    return b"".join(parts), False
+
+
 def _incoming(src):
+    if isinstance(src, (HTTPResponse, net_route.CurlStream)):
+        return _gather(src)
     try:
         return src.read(CHUNK_SIZE), False
     except IncompleteRead as exc:
@@ -673,6 +807,20 @@ def _open_from(artifact, start, opener, resume, cancel):
     return _open_busy_aware(lambda: opener(artifact), cancel), False
 
 
+def _line_failure(error, name, worked, kept):
+    """通信の失敗の文。worked は、この取得で 1 度でも受け取れたか。中継サーバーの名前は書かない。"""
+    refusal = net_route.refusal(error)
+    if refusal == "login":
+        return (f"会社や学校の中継サーバー（プロキシ）が、ユーザー名とパスワードを求めたため、取得できませんでした: {name}。"
+                f"{OTHER_WAY}{kept}")
+    if refusal == "tls":
+        return (f"通信の相手が正しいかを、証明書で確かめられなかったため、取得を止めました: {name}。"
+                "PC の日付と時刻が合っているかを確かめてください。会社や学校の PC なら、通信を検査する仕組みの証明書が"
+                f"要ることがあるので、管理者に聞いてください。{OTHER_WAY}{kept}")
+    blocked = "" if worked else f"。ほかのサイトは開けるのに進まないときは、この回線が配布元を止めていることがあります。{OTHER_WAY}"
+    return f"通信に失敗しました: {name}。{_RETRY_LEAD}{kept}{blocked.removesuffix('。')}"
+
+
 def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
     """1 つのファイルを取得する。line は、この取得で通信ができた印（ファイルをまたいで渡す）。
 
@@ -825,19 +973,26 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
             if _check_free(root, artifact, cancel, tell_held).status != "verified":
                 raise ModelStoreError(f"既存ファイルがあるため上書きしません: {path.name}") from None
         discard = True
+    except ModelBlockedError as exc:
+        # 制限の画面を、モデルの代わりに返す回線
+        raise ModelStoreError(f"{path.name} の代わりに、別の物が返ってきました（{str(exc).rstrip('。')}）。"
+                              f"この回線が、モデルの配布元を止めているようです。{OTHER_WAY}{kept()}") from None
     except HTTPError as exc:
+        if exc.code in (403, 451):
+            raise ModelStoreError(f"取得を断られました（HTTP {exc.code}）: {path.name}。"
+                                  f"会社や学校の回線が、モデルの配布元を止めていることがあります。{OTHER_WAY}{kept()}") from None
         if exc.code in (429, 503):
             # 接続はできているが、配布元が回数制限や混雑で断っている。接続を疑わせず、待つよう伝える
             raise ModelStoreError(f"配布元が混み合っているため、取得を断られました（HTTP {exc.code}）: {path.name}。"
                                   f"数分待ってから、もう一度「ダウンロード」を押してください。{kept()}") from None
         raise ModelStoreError(f"配布元からファイルを受け取れませんでした（HTTP {exc.code}）: {path.name}。"
                               f"時間をおいて、もう一度「ダウンロード」を押してください。{kept()}") from None
-    except _CUTS:
+    except _CUTS as exc:
         # 接続後の応答待ちで切れたときは URLError に包まれずに届くので、まとめて通信の失敗として扱う
-        raise ModelStoreError(f"通信に失敗しました: {path.name}。{_RETRY_LEAD}{kept()}") from None
+        raise ModelStoreError(_line_failure(exc, path.name, line["worked"], kept())) from None
     except OSError as exc:
         if _is_cut(exc):
-            raise ModelStoreError(f"通信に失敗しました: {path.name}。{_RETRY_LEAD}{kept()}") from None
+            raise ModelStoreError(_line_failure(exc, path.name, line["worked"], kept())) from None
         if exc.errno != errno.ENOSPC:
             raise
         # 取りかけが保存先を使ったまま残るので、どこにあるかと、空きを作る手段を伝える

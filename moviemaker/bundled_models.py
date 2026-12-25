@@ -203,8 +203,8 @@ def _whole(name, value):
             objects, texts, weights = _turbo_files(place)
             messages = []
         else:
-            from .generate_ai import _TRANSLATOR_LEGACY_WEIGHTS, _TRANSLATOR_WEIGHTS, _has
-            onnx = _TRANSLATOR_WEIGHTS if _has(place, _TRANSLATOR_WEIGHTS) else _TRANSLATOR_LEGACY_WEIGHTS
+            from .generate_ai import _TRANSLATOR_WEIGHTS, translator_weights
+            onnx = translator_weights(place) or _TRANSLATOR_WEIGHTS
             objects, texts, weights = [place / "vocab.json"], [], []
             messages = [place / path for path in ("source.spm", "target.spm", *onnx)]
         return (all(map(_object, objects)) and all(path.stat().st_size for path in texts)

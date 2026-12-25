@@ -665,8 +665,8 @@ class LegacyPackTest(unittest.TestCase):
 
     def test_download_fetches_the_full_precision_weights(self):
         names = [artifact.path for artifact in __import__("importlib").reload(model)._FILES]
-        self.assertIn("onnx/encoder_model.onnx", names)
-        self.assertIn("onnx/decoder_model.onnx", names)
+        self.assertIn("onnx/encoder_model_fp16.onnx", names)
+        self.assertIn("onnx/decoder_model_fp16.onnx", names)
         self.assertFalse(any("quantized" in name for name in names))
         self.assertTrue(math.isclose(model.TOTAL_BYTES, sum(a.size for a in model._FILES)))
 
