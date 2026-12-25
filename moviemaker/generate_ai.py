@@ -21,6 +21,8 @@ MODEL_BROKEN = "model_broken"
 FETCHING = "fetching"
 # 利用者には代わりの作り方だけを伝え、理由（英語の例外の文など）はアプリのログに残すための知らせ
 LOGGED = "logged"
+# 「きれいな絵」の進み（0〜1）と、いましている事の文。アプリが、残り時間を付けて画面に出す
+FINE_PROGRESS = "fine_progress"
 UNTRANSLATED = "翻訳できませんでした。英語の指示を試してください。"
 BLACK = "生成した映像が黒いため停止しました。指示やシードを変更してください。"
 # 超解像モデルの配布元の名前。ほかのモデルと配布元が違い、無くても作れるので、アプリが分けて覚える
@@ -1653,6 +1655,31 @@ def turbo_picture(prompt, size, seed, draft=False):
                 yield image
 
 
+def fine_prompt(text):
+    """「きれいな絵」に読ませる文。日本語のまま読めるので、長さや画面の比などの設定の言葉だけを外す。"""
+    return "、".join(content_clauses(text)) or text if _JAPANESE.search(text) else text
+
+
+def fine_draw(config):
+    """「きれいな絵」で 1 枚を描く。止まったときは、親が別の作り方で描き直すので、理由だけを残して終わる。"""
+    try:
+        import fine_picture
+    except ImportError:
+        from moviemaker import fine_picture
+    import torch
+    from PIL import Image
+    torch.set_num_threads(max(1, min(8, torch.get_num_threads())))
+    made = Path(config["folder"]) / "0000.png"
+    whole = made.with_suffix(".whole")
+    fine_picture.draw(config["words"], *config["drawn"], config["seed"], whole,
+                      lambda done, text: stage(FINE_PROGRESS, [round(done, 4), text]), log=lambda text: stage(LOGGED, text))
+    with Image.open(whole) as image:
+        if image.convert("L").getextrema()[1] < 4:
+            raise ValueError(BLACK)
+    whole.replace(made)
+    stage("preview", 0)
+
+
 VACE = "Wan-AI/Wan2.1-VACE-1.3B-diffusers"
 
 
@@ -1791,6 +1818,9 @@ def main(config):
             stage("rife_missing", "")
         elif missing:
             raise ValueError(RIFE_UNAVAILABLE)
+        return
+    if config["engine"] == "fine":
+        fine_draw(config)
         return
     if config["engine"] == "parallax":
         from parallax import draw

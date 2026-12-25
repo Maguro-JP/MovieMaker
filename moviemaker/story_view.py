@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from .fields import Choice, Whole
 from . import chat_worker
+from . import fine_choice
 from .ai_movie import turbo_size_text
 from .cutting import JOINS, SIZES, Movie
 from .first_setup import rest_text
@@ -28,7 +29,7 @@ from .window_fit import fit, keep_inside
 from .reference_picture import load as load_reference
 from .save_location import moved_note, work_folder
 from .video_model_store import format_size
-from .story import (CANVASES, DRAWING, ENGINES, FX, LIGHT, MOODS, SAMPLE, Made, Shot, Story, check_plan_length, content, direction,
+from .story import (FINE_REUSED, CANVASES, DRAWING, ENGINES, FX, LIGHT, MOODS, SAMPLE, Made, Shot, Story, check_plan_length, content, direction,
                     duration,
                     finished_movie, is_blended, joined_revision, key, picture_digest, picture_file, produce, scene_limit, shared_design, silent_scenes, usable, visual_path,
                     voice_path, write_plan)
@@ -312,6 +313,12 @@ class StoryView(QDialog):
         self.engine.setAccessibleName("生成モデル")
         self.engine.setToolTip("場面の映像を作る生成モデルです。")
         self.engine.activated.connect(self.pick_engine)
+        fine = self.engine.findText(ENGINES["fine"])
+        if reason := fine_choice.fine_model_store.unfit_reason():
+            self.engine.model().item(fine).setEnabled(False)
+            self.engine.setItemData(fine, reason, Qt.ItemDataRole.ToolTipRole)
+        elif fine_choice.ready():
+            self.engine.setCurrentIndex(fine)
         sound.addWidget(QLabel("生成モデル"))
         sound.addWidget(self.engine)
         self.mood = combo(MOODS)
@@ -483,7 +490,8 @@ class StoryView(QDialog):
         self.make_scene.setEnabled(chosen and not source)
         self.make_scene.setText(REMAKE_SCENE if made and not source else MAKE_SCENE)
         self.make_scene.setToolTip(none if not chosen else "差し替えた映像を使う場面です。「映像の指示」を書き直すと、AI で作れます。" if source else
-                                   "同じシードのまま、今の作り方で、なめらかに動く映像に作り直します。"
+                                   (f"「{fine_choice.NAME}」を使えるときは、同じシードのまま、きれいな絵で作り直します。使えないときは、別の映像を作ります。" if self.engine.currentText() == ENGINES["fine"] else
+                                    "同じシードのまま、今の作り方で、なめらかに動く映像に作り直します。")
                                    if made and is_blended(picture) else
                                    "同じ指示のまま、別の映像を作ります。前の映像には「元に戻す」で戻せます。" if made else
                                    "選んだ場面の映像だけを作ります。")
@@ -732,12 +740,16 @@ class StoryView(QDialog):
     def drawing_info(self, *_):
         """SD-Turbo は小さく描いて引き伸ばすため、実際の作画の寸法を見せる。"""
         engine = list(ENGINES)[self.engine.currentIndex()]
-        turbo = engine in ("turbo", "standard")
-        if turbo:
+        turbo = engine in ("turbo", "standard", "fine")
+        if engine == "fine":
+            size = SIZES[CANVASES[self.canvas.currentText()][1]]
+            self.engine_info.setText(f"{ENGINES[engine]}：" + (fine_choice.missing() or f"{fine_choice.size_text(size)}します。1 場面の絵に{fine_choice.minutes()}が目安です。")
+                                     + fine_choice.CAMERA_ONLY)
+        elif turbo:
             draft = engine == "turbo"
             size = SIZES[CANVASES[self.canvas.currentText()][1]]
             self.engine_info.setText(f"{ENGINES[engine]}：{turbo_size_text(size, draft)}します。"
-                                     + ("構図と流れの確認用で、細部はぼやけます。" if draft else "小さく描いてから、形と細部を描き直します。"))
+                                     + ("構図と流れの確認用で、細部はぼやけます。" if draft else "小さく描いてから、形と細部を描き直します。") + fine_choice.CAMERA_ONLY)
         self.engine_info.setVisible(turbo)
 
     def open_chat(self):
@@ -2195,10 +2207,15 @@ class StoryView(QDialog):
             same = story if is_blended(self.location(row)) else None
             story = self.another_take(story, row) or story
         def work(job):
-            return produce(same or story, folder, job.check, job.message.emit, row, job.board)
-        def finish(path):
             if same:
-                self.status.setText(f"場面 {row+1} を、同じシードのまま、なめらかに動く映像にしました。「この場面を再生」で見られます。"
+                # 「きれいな絵」をまだ使えないときは、今の映像がそのまま返る
+                path = produce(same, folder, job.check, job.message.emit, row, job.board)
+                if not is_blended(path):
+                    return path
+            return produce(story, folder, job.check, job.message.emit, row, job.board)
+        def finish(path):
+            if same and path.name == self.location(row).name:
+                self.status.setText(f"場面 {row+1} を、同じシードのまま、{f'「{fine_choice.NAME}」の映像' if story.engine == 'fine' else 'なめらかに動く映像'}にしました。「この場面を再生」で見られます。"
                                     f"別の映像にしたいときは、もう一度「{REMAKE_SCENE}」を押してください。"
                                     + ("動画に入れるには「全場面を書き出す」を押してください。" if self.output else ""))
                 return
@@ -2235,6 +2252,7 @@ class StoryView(QDialog):
                                      if not shot.source and (i in blended or not visual_path(story, shot, folder).exists())}
         self.fresh = () if remade else (row,) if single else tuple(i-1 for i in pending)
         self.exit = story.engine, again, remake
+        self.blended = blended
         self.run(work, finish, scenes=0 if single else len(story.shots), pending=pending)
 
     def refresh_boards(self, note="絵コンテを読み込みました。"):
@@ -2284,6 +2302,9 @@ class StoryView(QDialog):
         """作成中の知らせを出す。細かい進み具合の間も、何場面目かが分かるようにする。"""
         if self.job and self.job.isInterruptionRequested():
             return
+        if text == FINE_REUSED:
+            # 「きれいな絵」をまだ使えないので、標準の絵の映像は作り直さない。時間の目安から外す
+            self.pending = {i: seconds for i, seconds in self.pending.items() if i not in self.blended}
         if found := re.fullmatch(r"場面 (\d+) / \d+", text):
             self.scene_text = text
             self.start_scene(int(found[1]))

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 from .fields import Choice, Whole
+from . import fine_choice
 from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_text
 from .atomic_output import publish_new_file
 from .gpu_setup import awake_while
@@ -215,7 +216,7 @@ class Instructions(QWidget):
         self.engine.setToolTip("簡易アニメ、AI 作画、動画専用モデルのいずれかを選びます。")
         self.engine.setAccessibleName("動画の生成方式")
         self.engine.addItem("簡易アニメ・元絵", "simple")
-        self.engine.addItem("AI 作画  /  SD-Turbo", "turbo")
+        self.engine.addItem("AI 作画  /  1 枚の絵を動かす", "turbo")
         self.engine.addItem("AI 動画  /  Wan 2.1", "wan")
         body.addWidget(self.engine)
         self.samples = Choice()
@@ -302,6 +303,8 @@ class Instructions(QWidget):
         self.density.addItem("下書き・低解像度", 1)
         self.density.addItem("標準・描き直して仕上げ", 4)
         self.density.setCurrentIndex(1)
+        self._density_picked = False  # 「作画」を、利用者が自分で選んだか
+        self.density.activated.connect(self._pick_density)
         self.density_label = QLabel("作画")
         # 「画面」の表示は選んだままなので、題材で変わったあとの大きさを、題材の行の下に出す。
         self.output_size = QLabel(objectName="muted")
@@ -372,12 +375,15 @@ class Instructions(QWidget):
             text = short = f"AI 生成 {count} 枚  →  {middle}出力 {total} フレーム"
             if engine == "turbo":
                 size = self.canvas.currentData() or (1280, 720)
-                drawing = turbo_size_text(size, self.density.currentData() == 1)
-                text += "\n" + drawing
+                fine = self.density.currentData() == fine_choice.FINE
+                drawing = fine_choice.size_text(size) if fine else turbo_size_text(size, self.density.currentData() == 1)
+                text += "\n" + drawing + (f"\n絵を描く時間の目安は{fine_choice.minutes()}です。" if fine else "")
                 steps += [change for change in ("拡大", "縮小") if drawing.endswith(change)]
             if steps:
                 # 細いパネルの文は、作る枚数と出力の間に入る処理の名前だけを 1 行に並べる。大きさは、ツールチップで読める。
                 short = f"{count} 枚 → {'・'.join(steps)} → {total} フレーム"
+            if engine == "turbo" and self.density.currentData() == fine_choice.FINE:
+                short += f"\n絵に{fine_choice.minutes()}"
         if engine != "simple":
             self._notes[self.estimate] = (text, short)
             self._show_notes()
@@ -546,6 +552,10 @@ class Instructions(QWidget):
             value = entry.get(key)
             if key == "density" and value == 8:
                 value = 4  # 前の「滑らか・毎秒 4 枚」。いまは 1 枚を描いて動かすので、枚数の多い選択肢は無い
+            if key == "density":
+                self._density_picked = True  # 戻した値を、初めの値で上書きしない
+                if self.density.findData(value) < 0:
+                    value = 4  # 「きれいな絵」を使えない PC か、モデルを消したあと
             for i in range(widget.count()):
                 if widget.itemData(i) == (tuple(value) if isinstance(value, list) else value):
                     widget.setCurrentIndex(i)
@@ -616,6 +626,22 @@ class Instructions(QWidget):
         self.prompt.setPlaceholderText("例：雪山の上に緑のオーロラが揺れる" if ai else "例：夕焼けの空で赤いボールが右へ進む")
         self.explain_engine()
 
+    def _pick_density(self, _index=0):
+        self._density_picked = True
+
+    def refresh_pictures(self, ready, first=True):
+        """「作画」に「きれいな絵」を足すか外す。first は、選んでいない人の初めの値にするか。"""
+        index = self.density.findData(fine_choice.FINE)
+        if ready and index < 0:
+            self.density.insertItem(0, f"{fine_choice.NAME}・時間がかかる", fine_choice.FINE)
+        elif not ready and index >= 0:
+            if self.density.currentIndex() == index:
+                self.density.setCurrentIndex(self.density.findData(fine_choice.STANDARD))
+            self.density.removeItem(index)
+        if ready and not self._density_picked:
+            self.density.setCurrentIndex(self.density.findData(fine_choice.FINE if first else fine_choice.STANDARD))
+        self._estimate()
+
     def explain_engine(self):
         """選んである作り方の説明だけを書き直す。ほかの欄の値は変えない。"""
         engine = self.engine.currentData()
@@ -629,7 +655,7 @@ class Instructions(QWidget):
             hint = "元絵にパン・ズームをかけます。指示は記録用です。"
         else:
             hint = ("下書き用です。色と動きを図形で確かめるだけで、絵としての仕上がりはありません。"
-                    "本番の動画は「AI 作画  /  SD-Turbo」を選んでください。NVIDIA の GPU がある PC では「AI 動画  /  Wan 2.1」も使えます。")
+                    "本番の動画は「AI 作画」を選んでください。NVIDIA の GPU がある PC では「AI 動画  /  Wan 2.1」も使えます。")
         self.explanation.setText(hint)
 
     def _sample(self, index):

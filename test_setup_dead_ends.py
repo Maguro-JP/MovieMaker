@@ -142,7 +142,7 @@ class NoGpuTest(Case):
         editor.start_tab_instruction(self.request())
         self.job.assert_not_called()
         self.assertEqual(editor.edit_tabs.currentIndex(), 0)
-        self.assertIn("AI 作画 / SD-Turbo", editor.instructions.explanation.text())
+        self.assertIn("AI 作画", editor.instructions.explanation.text())
 
     def test_gpu_or_unknown_pc_goes_on_as_before(self):
         self.pc(needs_setup=True, no_gpu=False)

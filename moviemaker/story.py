@@ -7,10 +7,11 @@ from pathlib import Path
 import re
 import tempfile
 
-from .ai_movie import BLEND_NOTICES, ai_python, generate, run_drawing, run_process
+from . import fine_choice
+from .ai_movie import BLEND_NOTICES, ai_python, fine_resting, generate, run_drawing, run_process
 from .atomic_output import atomic_output, publish_new_file
 from .save_location import moved_note, ready_work_folder, save_video, work_folder
-from .cutting import JOINS, Clip, Movie, run_ffmpeg
+from .cutting import JOINS, SIZES, Clip, Movie, run_ffmpeg
 from .instruction import Request
 from .media_check import require_decodable_video, source_codec, source_color
 
@@ -21,7 +22,7 @@ CANVASES = {
 }
 FX = ("なし", "雨", "雨と足音", "足音", "波", "風", "鈴")
 MOODS = ("幻想的", "静か", "軽快", "なし")
-ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
+ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "fine": f"AI 作画 {fine_choice.NAME}", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
 # 「AI 作画で作る」で替える生成モデル。チャットの「文章から動画 / AI 作画」と同じ細かさの物
 DRAWING = "standard"
 # 1 場面の長さの上限。Wan 2.1 系は 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
@@ -675,13 +676,18 @@ BLENDED = "-blend"
 BLEND_REMAKE = "前の版が絵の重ね合わせで作った場面を、今の作り方で作り直します。"
 
 
+# 「きれいな絵」を使えず、標準の絵で作った場面についての、同じ知らせ
+FINE_REUSED = f"標準の絵で作った映像を再利用します。「{fine_choice.NAME}」を使えるようになると、作り直します。"
+FINE_REMAKE = f"「{fine_choice.NAME}」を使えるようになったため、標準の絵で作った場面を作り直します。"
+
+
 def blended_path(path):
-    """前の版が、補間モデルを使えずに、絵の重ね合わせで作った場面の保存先。今の作り方の場面（path）と分ける。"""
+    """選んだ作り方を使えず、代わりの作り方（絵の重ね合わせ、標準の絵）で作った場面の保存先。選んだとおりの場面（path）と分ける。"""
     return path.with_name(path.stem + BLENDED + path.suffix)
 
 
 def is_blended(path):
-    """絵の重ね合わせで作った場面の映像か。"""
+    """代わりの作り方で作った場面の映像か。"""
     return path.stem.endswith(BLENDED)
 
 
@@ -707,18 +713,25 @@ def visual(story, shot, folder, check, progress):
         story = replace(story, engine=shot.made.engine)
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
-    if is_blended(path):
+    fine = story.engine == "fine"
+    drawable = fine and fine_choice.ready() and not fine_resting()
+    if is_blended(path) and (drawable or not fine):
         # 重ね合わせの場面は、物が二重に見える。今の AI 作画は補間を使わないので、どの PC でも作り直せる。
+        # 標準の絵で代わりに作った場面は、「きれいな絵」を使えるようになったら作り直す。使えない間は、そのまま使う。
         path = path.with_name(path.stem[:-len(BLENDED)] + path.suffix)
-        progress(BLEND_REMAKE)
+        progress(FINE_REMAKE if fine else BLEND_REMAKE)
     if not path.exists():
         req = Request(visual_prompt(story, shot), None, shot.seconds, 24, str(path),
-                      size=CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan", "vace", "vace_cpu") else "turbo",
+                      # きれいな絵は、出力と同じ大きさの映像にする。小さい映像にすると、描いた細部が消える
+                      size=SIZES[CANVASES[story.canvas][1]] if fine else CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan", "vace", "vace_cpu") else "turbo",
                       reference=reference, anchor=story.anchor,
-                      seed=story.seed + shot.take, density=1 if story.engine=="turbo" else 4)
+                      seed=story.seed + shot.take, density=fine_choice.DRAFT if story.engine=="turbo" else fine_choice.FINE if drawable else fine_choice.STANDARD)
         blended = []
+        if fine and not drawable:
+            blended.append(fine_choice.missing() or fine_choice.STOPPED)
+            progress(blended[0])
         def note(name, detail):
-            if detail in BLEND_NOTICES:
+            if detail in BLEND_NOTICES or fine and fine_choice.INSTEAD in str(detail):
                 blended.append(detail)
             progress(f"{name}  {detail}")
         def build(tmp):
@@ -732,6 +745,8 @@ def visual(story, shot, folder, check, progress):
         atomic_output(path, build, ".mp4", publish=publish)
         if blended:
             path = blended_path(path)
+    elif is_blended(path):
+        progress(FINE_REUSED)
     else:
         progress("作成済みの映像を再利用します")
     return path

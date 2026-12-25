@@ -9,13 +9,13 @@ import sys
 import tempfile
 import time
 
-from . import __version__, ai_parts, bundled_ai, bundled_models, gpu_failure, net_route, pc_memory
+from . import __version__, ai_parts, bundled_ai, bundled_models, fine_choice, gpu_failure, net_route, pc_memory
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, FFMPEG, ffmpeg_start
 from .parallax import FLAT
 from .camera import FREE, boxes, path as camera_path, wanted
 from .frames import Frame
-from .generate_ai import FETCHING, LOGGED, MODEL_BROKEN, NETWORK_FAILED, patiently, turbo_refined_size
+from .generate_ai import FETCHING, FINE_PROGRESS, LOGGED, MODEL_BROKEN, NETWORK_FAILED, fine_prompt, patiently, turbo_refined_size
 from .pngcodec import read_png, write_png
 
 
@@ -441,6 +441,60 @@ def draw_picture(folder, check, stage, config):
         stage("AI作画", PICTURE_KEPT)
 
 
+# 秒。「きれいな絵」の計算から、これより長く何も伝わらなければ、止まったと見なす。遅い PC でも、1 層ごとに伝わる
+FINE_SILENCE = 900.
+# 秒。止まったあと、この間の短編の場面は、「きれいな絵」を試さずに標準の絵で作る（同じ所で場面ごとに待たせない）
+FINE_REST = 600
+_fine_stopped_at = None
+
+
+def fine_resting():
+    return _fine_stopped_at is not None and _now() - _fine_stopped_at < FINE_REST
+
+
+def draw_fine(folder, check, stage, config):
+    """「きれいな絵」を folder の 0000.png に描く。描けたら True。
+
+    使えないか途中で止まったら、理由を画面とログに出して False を返す。呼ぶ側が標準の絵で続けるので、動画は必ずできる。
+    """
+    global _fine_stopped_at
+    if reason := fine_choice.missing():
+        stage(fine_choice.NAME, reason)
+        return False
+    folder, began = Path(folder), _now()
+    stage(fine_choice.NAME, f"絵を描く準備をしています。この PC では{fine_choice.minutes()}が目安です。")
+
+    def tell(title, detail):
+        if title != FINE_PROGRESS:
+            stage(title, detail)
+            return
+        done, text = detail
+        rest = max(1, round(fine_choice.time_left(done, _now() - began) / 60))
+        stage(fine_choice.NAME, f"{text}　{done * 100:.0f}%　残り 約 {rest} 分" if done < 1 else text)
+    try:
+        # prompt で渡すと、使わない翻訳モデルまで用意して照合する
+        run_on_cpu(folder, check, tell, dict(engine="fine", folder=str(folder), words=fine_prompt(config["prompt"]), seed=config["seed"],
+                                             drawn=fine_choice.drawn_size(config["size"]), patience=FINE_SILENCE))
+        read_png(str(folder / "0000.png"))
+    except (OSError, RuntimeError, ValueError) as exc:
+        if _stopping(exc, check):
+            raise
+        if _full(folder):
+            raise
+        from . import debuglog
+        debuglog.write("「きれいな絵」を描けないため、標準の絵で作ります", f"{type(exc).__name__}: {exc}")
+        for left in folder.glob("0000.*"):
+            left.unlink(missing_ok=True)
+        _fine_stopped_at = _now()
+        stage(fine_choice.NAME, fine_choice.BROKEN if not fine_choice.ready() else
+              fine_choice.MEMORY if "メモリー" in str(exc) else fine_choice.STOPPED)
+        return False
+    _fine_stopped_at = None
+    fine_choice.remember(_now() - began)
+    stage(fine_choice.NAME, fine_choice.DONE)
+    return True
+
+
 def move_picture(folder, check, stage, config, camera, count, fps):
     """folder に描いた絵を、カメラの動きで count 枚のコマにする。奥行きの処理が動かなくても、同じ絵の寄り引きで必ず仕上げる。"""
     folder = Path(folder)
@@ -522,6 +576,13 @@ def run_process(args, folder, check, stage, config=None):
         configure_worker(config, env, check=check, tell=lambda text: stage("AI", text))
         from . import turbo_model_store
         turbo_model_store.configure_worker(config, env, hub_folder())
+        from . import fine_model_store, fine_picture
+        if config.get("engine") == "fine":
+            fine_model_store.configure_worker(env, hub_folder())
+            for name, value in fine_picture.WORKER_ENV.items():
+                env.setdefault(name, value)
+        else:
+            env.pop(fine_model_store.KEY, None)  # 使わない作成で止まったときに、約 7.6 GB を照合しない
         if config.get("task") == "scenario":
             from . import writer_model_store
             if folder_of_writer := writer_model_store.worker_folder():
@@ -544,6 +605,7 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
     """
     log = folder / "progress.txt"
     error = folder / "error.txt"
+    patience = config.get("patience") if config else None
     trial = bool(config and config.get("trial"))  # GPU での作画。失敗したら、原因を調べる前に CPU で動かし直す
     fetching, silent, looked = False, 0., time.monotonic()
     message, broken, unreachable = "", False, set()  # unreachable は、つなぎ方を替えても届かなかった配布元。作成に要るモデルの物は空の名前
@@ -603,6 +665,8 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                         from . import debuglog
                         debuglog.write("GPU での作画から応答がありません", f"{silent:.0f} 秒")
                         raise GpuFailed("GPU での作画から応答がありません。")
+                    if patience and silent > patience:
+                        raise RuntimeError(f"AI の処理から、{silent:.0f} 秒のあいだ応答がありません。")
                     time.sleep(.15)
             finally:
                 if proc.poll() is None:
@@ -747,7 +811,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         elif req.engine in ("wan22", "ltx", "vace", "vace_cpu"):
             config["anchor"] = getattr(req,"anchor",False)
             config["reference"] = str(Path(req.reference).resolve())
-        stage("AI", "生成環境を起動しています。" + ("" if bundled_models.ready(bundled_models.TURBO) and req.engine == "turbo" else "初回はモデルを取得します。"))
+        stage("AI", "生成環境を起動しています。" + ("" if req.density == fine_choice.FINE and fine_choice.ready() or bundled_models.ready(bundled_models.TURBO) and req.engine == "turbo" else "初回はモデルを取得します。"))
         blend = moving = False
         def notify(title, detail):
             if title == "preview":
@@ -769,7 +833,8 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 check()
                 run_on_cpu(folder, check, notify, dict(config, phase=phase))
         elif req.engine == "turbo":
-            draw_picture(folder, check, notify, config)
+            if req.density != fine_choice.FINE or not draw_fine(folder, check, notify, config):
+                draw_picture(folder, check, notify, config)
             count, moving = req.seconds * req.fps, True
         elif portrait or drawings:
             run_on_cpu(folder, check, notify, config)

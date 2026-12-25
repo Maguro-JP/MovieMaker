@@ -24,10 +24,10 @@ from .model_paths import hub_folder
 from .model_repair import lacking, usable
 
 ENGINE_NAMES = {"wan": "文章から動画 / Wan 2.1", "turbo": "文章から動画 / AI 作画"}
-# 生成モデルと、その取得の一覧。短編と動画編集だけにある作り方（standard、vace_cpu）は、同じモデルを使う
+# 生成モデルと、その取得の一覧。短編と動画編集だけにある作り方（standard、fine、vace_cpu）は、同じモデルを使う
 MODELS = {"wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", "vace": "vace_profile",
-          "ltx": "ltx_profile", "turbo": "turbo_profile", "standard": "turbo_profile", "vace_cpu": "vace_profile"}
-SAME_MODEL = {"standard": "turbo", "vace_cpu": "vace"}
+          "ltx": "ltx_profile", "turbo": "turbo_profile", "standard": "turbo_profile", "fine": "turbo_profile", "vace_cpu": "vace_profile"}
+SAME_MODEL = {"standard": "turbo", "fine": "turbo", "vace_cpu": "vace"}
 # 作成の処理が前に自分で取得した物も使える生成モデル（取得の一覧のモジュール, 生成モデル）
 SHARED_MODELS = {"wan21_model_store": "wan", "wan22_model_store": "wan22", "vace_model_store": "vace",
                  "ltx_model_store": "ltx", "turbo_model_store": "turbo"}

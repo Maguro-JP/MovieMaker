@@ -414,7 +414,7 @@ class LibraryView(QDialog):
         if not entry.get("engine"):
             return "簡易アニメ" if entry["prompt"] else "作り方の記録なし"
         from .desktop import _model_label
-        return _model_label(entry["engine"], entry.get("model_path"), entry.get("model_profile"))
+        return _model_label(entry["engine"], entry.get("model_path"), entry.get("model_profile"), entry.get("picture"))
 
     def open(self, tab=0):
         """開くたびに、記録を読み直す。前に開いた位置と大きさは残す。"""

@@ -117,8 +117,8 @@ def places(settings, records=(), using=(), model_paths=()):
         folders.append(str(data / "videos"))
     used = {}
     for entry in records:
-        engine = entry.get("engine")
-        if engine:
+        # 「きれいな絵」は、AI 作画の中の絵の作り方なので、方式とは別の項目に残る
+        for engine in filter(None, (entry.get("engine"), entry.get("picture"))):
             used[engine] = max(used.get(engine, 0), entry.get("made") or 0)
     return Places(tuple(folders), system_temp(), str(data or ""), str(hub_folder()), bool(shared_hub_dir()),
                   tuple(str(each) for each in spare_hubs()), str(debuglog.log_dir()), frozenset(using), tuple(model_paths), used)
@@ -399,7 +399,7 @@ def models(where, check):
             continue
         used = where.last_used.get(engine)
         told = f"最後に使ったのは {time.strftime('%Y/%m/%d', time.localtime(used))} です。" if used else "使った記録はありません。"
-        also = "短編の「SD-Turbo」でも使います。" if engine == "turbo" else ""
+        also = "短編の「SD-Turbo」でも使います。" if engine == "turbo" else "短編の「きれいな絵」でも使います。" if engine == "fine" else ""
         yield Item("models", title, f"{root}  ／  また使うときは、約 {gigabytes(size)} の取得が要ります。{SHARED if shared else ''}{told}{also}",
                    size, str(root), _marked(path for path, _ in found))
 

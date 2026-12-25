@@ -171,6 +171,7 @@ class FullCheck:
         panel = self.window.instructions
         panel.prompt.setPlainText(PROMPT)
         panel.engine.setCurrentIndex(panel.engine.findData("turbo"))
+        panel.density.setCurrentIndex(panel.density.findData(4))  # 「きれいな絵」は、取得の有無と PC の速さで時間が大きく変わる
         panel.seconds.setValue(SECONDS)
         if not panel.run_button.isEnabled():
             raise CheckFailed("指示を書いても、作成のボタンを押せません")
