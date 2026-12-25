@@ -131,7 +131,7 @@ class FirstScreenTest(Case):
                     self.assertIn(editor.start_input, shown)
                     self.assertIn(editor.start_chat, shown)
                     if not everything and size[0] > 700:
-                        self.assertEqual(len(shown), 12)
+                        self.assertEqual(len(shown), 13)
                     self.assertTrue(editor.preview.rect().contains(editor.start_actions.geometry()))
                     for w in shown:
                         self.assertEqual(w.visibleRegion().boundingRect().size(), w.size(), w.objectName())
