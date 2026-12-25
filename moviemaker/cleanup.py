@@ -2,13 +2,14 @@
 
 どの物も、消してよい置き場（root）を持つ。消すときは disposal.erase が、置き場の中かどうかを、もう一度確かめる。
 初めから印を付けるのは、消しても、作った物も、取得した物も失わない物だけ。
+作業用のフォルダーは、作ったときに置く目印（disposal.own_work）のある物だけに印を付ける。
 """
 from __future__ import annotations
 
 import os
 import re
-import tempfile
 import time
+import zlib
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
@@ -19,7 +20,15 @@ from .disposal import same_name
 DAY = 86400
 LEFTOVER = re.compile(r"\.moviemaker-[A-Za-z0-9_]{8}(\.[A-Za-z0-9]{1,5})?")
 WORK = re.compile(r"moviemaker-((ai|preview|save|sheet|settings|smoke|setup)-)?[a-z0-9_]{8}")
-OWN_WORK = re.compile(r"(moviemaker|movie-cut|movie-preview|motion)-([a-z]+-)?[a-z0-9_]{8}")  # アプリ専用の作業用フォルダーの中だけで使う
+OWN_WORK = re.compile(r"(moviemaker|movie-cut|movie-preview|motion)-([a-z]+-)?[a-z0-9_]{8}")  # 目印のある物と、アプリ専用の作業用フォルダーの中で使う
+HALF = re.compile(OWN_WORK.pattern + "-[0-9a-f]+" + re.escape(disposal.REMOVING))  # 消している途中で止まった物
+SETUP = "moviemaker-setup-"
+# 目印を置かなかった版の作業用のフォルダーに入る物。1 つでもほかの物があれば、利用者が作ったフォルダーかもしれないので、出さない
+WORK_FILE = re.compile(
+    r"((key|next|prev)?\d{1,5}|reference|caption|sheet)\.png|[\w-]{1,40}\.(raw|gray)|(part\d+|joined)\.mkv|joined\.wav"
+    r"|(video|preview|instruction)\.mp4|(progress|error|concat|clips|pieces|sound|scenario)\.txt|request\.json|prompt\.safetensors|(smoke|check)\.ini|"
+    + LEFTOVER.pattern)
+WORK_FOLDER = re.compile("native|keys")
 TAKE = re.compile(r"(scene|clip)-[0-9a-f]{20}(-blend)?\.mp4|(voice|music)-[0-9a-f]{20}\.(wav|silent)")
 PARTS = re.compile(r"(gpu|cpu)-\d+(\.\d+)+")
 
@@ -67,6 +76,11 @@ class Item:
     trash: bool = False  # ごみ箱へ移すか。取得や作業の残りは、空きを作るのが目的なので、すぐに消す
 
     @property
+    def names(self):
+        """消す物の名前の全部。1 つの行に、いくつもの物をまとめるときに見せる。"""
+        return [os.path.relpath(path, self.root) for path, _ in self.paths]
+
+    @property
     def place(self):
         return self.note.partition(BETWEEN)[0]
 
@@ -95,6 +109,7 @@ def places(settings, records=(), using=(), model_paths=()):
     from . import debuglog
     from .gpu_setup import data_root
     from .model_paths import hub_folder, shared_hub_dir, spare_hubs
+    from .save_location import system_temp
     data = data_root()
     folders = library.folders(settings)
     if data is not None:
@@ -104,7 +119,7 @@ def places(settings, records=(), using=(), model_paths=()):
         engine = entry.get("engine")
         if engine:
             used[engine] = max(used.get(engine, 0), entry.get("made") or 0)
-    return Places(tuple(folders), tempfile.gettempdir(), str(data or ""), str(hub_folder()), bool(shared_hub_dir()),
+    return Places(tuple(folders), system_temp(), str(data or ""), str(hub_folder()), bool(shared_hub_dir()),
                   tuple(str(each) for each in spare_hubs()), str(debuglog.log_dir()), frozenset(using), tuple(model_paths), used)
 
 
@@ -151,19 +166,60 @@ def leftovers(where, check):
                            total, str(place), _marked(old), safe=True)
 
 
-def work(where, check):
-    own = str(Path(where.data) / "work") if where.data else ""
-    for folder, pattern in dict([(where.temp, WORK), (own, OWN_WORK)]).items():
-        old, total = [], 0
-        for path in _entries(folder, pattern, folders=True) if folder else ():
+def _only_work(folder, check, top=True):
+    """目印の無いフォルダーの中身が、このアプリの作業用のファイルだけか。空と、読めない物は、言い切れないので違うとする。"""
+    try:
+        with os.scandir(folder) as found:
+            entries = list(found)
+        for entry in entries:
             check()
+            if disposal.is_link(entry.stat(follow_symlinks=False)):
+                return False
+            if entry.is_dir(follow_symlinks=False):
+                if not top or not WORK_FOLDER.fullmatch(entry.name) or not _only_work(entry.path, check, False):
+                    return False
+            elif not WORK_FILE.fullmatch(entry.name):
+                return False
+    except OSError:
+        return False
+    return bool(entries) or not top
+
+
+def work(where, check):
+    """目印のある物は、印を付けてまとめて出す。前の版が残した、目印の無い物は、中身を確かめ、名前を見せて、印を付けずに 1 つずつ出す。"""
+    from .ai_movie import AI_ENVS
+    own = str(Path(where.data) / "work") if where.data else ""
+    movies = {same_name(folder) for folder in where.folders}
+    # 「AI の準備」の作業用のフォルダーは、名前を置き場から決めている。中身は pip が作るので、名前だけで確かめる
+    setups = {f"{SETUP}{zlib.crc32(str(Path(where.data) / name).encode('utf-8', 'surrogatepass')):08x}" for name in AI_ENVS} if where.data else ()
+    for folder, pattern in dict([(where.temp, WORK), (own, OWN_WORK)]).items():
+        if not folder or same_name(folder) in movies:  # TEMP が満杯で、保存先を作業用に使っている間は、動画のフォルダーを調べない
+            continue
+        old, total, former = [], 0, []
+        for path in _entries(folder, OWN_WORK, folders=True):
+            check()
+            owned = disposal.is_own_work(path)
+            if not owned and not (path.name in setups or pattern.fullmatch(path.name) and not path.name.startswith(SETUP)
+                                  and _only_work(path, check)):
+                continue
             size, newest = disposal.size_of(path, check)
-            if _old(newest):
+            if not _old(newest):
+                continue
+            if owned:
                 old.append(path)
                 total += size
+            else:
+                former.append((path, size))
         if old:
             yield Item("work", f"作業用のフォルダー {len(old)} 個", f"{folder}  ／  作成が終わると要らない物の、消し残りです。",
                        total, folder, _marked(old), safe=True)
+        for path, size in former:
+            yield Item("work", path.name, f"{path}  ／  前の版の作業用のフォルダーのようです。要る物が無いかを確かめてから、印を付けてください。",
+                       size, folder, _marked([path]))
+        half = [(path, disposal.size_of(path, check)[0]) for path in _entries(folder, HALF, folders=True)]
+        if half:
+            yield Item("work", f"消している途中で止まったフォルダー {len(half)} 個", f"{folder}  ／  前に消した物の残りです。",
+                       sum(size for _, size in half), folder, _marked(path for path, _ in half), safe=True)
 
 
 def _held(path):
@@ -176,6 +232,10 @@ def _held(path):
         return False
     except OSError:
         return True
+
+
+def _version(name):
+    return tuple(int(number) for number in name.split("-")[1].split("."))
 
 
 def parts(where, check):
@@ -194,11 +254,13 @@ def parts(where, check):
         if Path(same_name(path)) in using:
             continue
         kind = path.name.split("-")[0]
-        safe = path.name not in ai_movie.AI_ENVS or ready[kind]
+        newest = _version(path.name) > max(_version(name) for name in ai_movie.AI_ENVS if name.startswith(kind))
+        safe = not newest and (path.name not in ai_movie.AI_ENVS or ready[kind])
         size, _ = disposal.size_of(path, check)
         wheel = gigabytes(gpu_setup.TORCH_SIZES[kind][0])
         yield Item("parts", f"AI 用の部品 {path.name}", f"{path}  ／  " + (
             "今の版は使いません。消しても、取得し直す物はありません。" if safe else
+            f"新しい版の MovieMaker の部品です。消すと、新しい版に戻したときに、約 {wheel} の取得が要ります。" if newest else
             f"今は使っていません。消すと、次の「AI の準備」で約 {wheel} の取得が要ります。"),
             size, str(root), _marked([path]), safe=safe)
     former = root / bundled_ai.GPU_FOLDER
@@ -262,7 +324,10 @@ def takes(where, check):
             size, newest = disposal.size_of(path, check)
             if path.name not in wanted and _old(newest):
                 spare[str(path)] = size
-        used = library.uses(list(spare), where.folders, check)
+        unread = []
+        used = library.uses(list(spare), where.folders, check, unread)
+        if unread:  # 読めない編集が使っているかもしれない
+            continue
         spare = {path: size for path, size in spare.items() if path not in used}
         if spare:
             yield Item("takes", f"「{folder.name}」の素材 {len(spare)} 個",
@@ -284,11 +349,16 @@ def _stores(where):
         yield title, root, files, engine, shared
 
 
+def _fetching(root):
+    """ほかの MovieMaker や、置き場を共有するアプリが、取得している途中のモデルか。取得済みの分も、続きに要るので消せない。"""
+    return any(_held(path) for path in Path(root).rglob("*.part"))
+
+
 def partial(where, check):
     from .video_model_store import ASIDE, partial_files
     for title, root, files, _, shared in _stores(where):
         check()
-        found = [(root / name, size) for name, size in partial_files(root, files) if not _held(root / name)]
+        found = [] if _fetching(root) else [(root / name, size) for name, size in partial_files(root, files)]
         for artifact in files:
             place = root / artifact.path
             name = re.compile(re.escape(place.name + ASIDE) + r"(-\d+)?")
@@ -305,7 +375,7 @@ def models(where, check):
     chosen = {same_name(path) for path in (*where.model_paths, *(os.environ.get(key) for key in (*ENV_KEYS.values(), "MOVIEMAKER_TURBO"))) if path}
     for title, root, files, engine, shared in _stores(where):
         check()
-        if engine is None or engine and engine in where.using or same_name(root) in chosen:
+        if engine is None or engine and engine in where.using or same_name(root) in chosen or _fetching(root):
             continue
         found = []
         for artifact in files:
@@ -354,7 +424,7 @@ def _locked(item):
     from .gpu_setup import LOCK_NAME
     if item.kind == "parts":
         return _held(Path(item.root) / LOCK_NAME)
-    return item.kind == "partial" and any(_held(path) for path, _ in item.paths)
+    return item.kind in ("partial", "models") and (_fetching(item.root) or any(_held(path) for path, _ in item.paths if item.kind == "partial"))
 
 
 def remove(items, *, trash=None, forever=False, check=lambda: None, tell=lambda _n: None):

@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, 
 
 from . import bundled_ai, net_route
 from .ai_parts import CPU_CHECK, CPU_TORCH, IMPORTS, PIP, PYTHON, RUNTIME_DLLS, TORCH, beside_command, isolated_env
+from .disposal import own_work
 from .window_fit import keep_inside
 
 # 環境の名前は ai_movie.AI_ENVS（ai_python() が探す場所）と同じにする
@@ -945,6 +946,7 @@ class GpuSetup:
             pass  # 使える TEMP が無い
         try:
             own.mkdir(exist_ok=True)
+            own_work(own)
         except OSError as error:
             self.log.append(f"作業用のフォルダーを作れませんでした: {type(error).__name__}: {error}")
             return
@@ -959,6 +961,7 @@ class GpuSetup:
             _discard(self._work)
             try:
                 self._work.mkdir(exist_ok=True)
+                own_work(self._work)
             except OSError as error:
                 self.log.append(f"作業用のフォルダーを作り直せませんでした: {type(error).__name__}: {error}")
 

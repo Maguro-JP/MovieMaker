@@ -217,6 +217,93 @@ class DeleteTest(Case):
         self.assertIn("ごみ箱を開く", view.said.text())
         self.assertEqual(self.names(view), [])
 
+    def test_every_delete_comes_back_one_by_one_from_anywhere(self):
+        view = self.open(5)
+        view.activateWindow()
+        for name in ("0.mp4", "1.mp4"):
+            self.pick(view, name)
+            view.findChild(QPushButton, "delete").setFocus()
+            view.findChild(QPushButton, "delete").click()
+            self.idle(view)
+        self.pick(view, "2.mp4")
+        with patch.object(QInputDialog, "getText", return_value=("朝の海", True)):
+            view.rename()
+        self.idle(view)
+        self.assertIn("変えました", view.said.text())
+        self.assertTrue(view.undo_button.isVisible())
+        self.assertIn("前の削除", view.undo_button.text())
+        for focus, name in ((view.tabs.tabBar(), "1.mp4"), (view.detail, "0.mp4")):
+            focus.setFocus()
+            QTest.keyClick(focus, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+            self.idle(view)
+            self.assertIn(name, self.names(view))
+        self.assertEqual(len(self.names(view)), 5)
+        self.assertFalse(view.undo_button.isVisible())
+
+    def test_undo_in_the_search_box_brings_back_the_words(self):
+        view = self.open(1)
+        view.activateWindow()
+        self.pick(view, "0.mp4")
+        view.delete()
+        self.idle(view)
+        view.search.setFocus()
+        QTest.keyClicks(view.search, "a")
+        QTest.keyClick(view.search, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual((view.search.text(), view.task, self.names(view)), ("", None, []))
+
+    def test_a_failed_undo_can_be_pressed_again(self):
+        view = self.open(3)
+        for name in ("0.mp4", "1.mp4"):
+            self.pick(view, name)
+            view.delete()
+            self.idle(view)
+        other = self.videos / "1.mp4"
+        other.write_bytes(b"another movie")
+        view.undo_button.click()
+        self.idle(view)
+        self.assertIn("同じ名前", view.said.text())
+        self.assertTrue(view.undo_action.isEnabled() and view.undo_button.isVisible())
+        view.undo_button.click()  # どけずに押しても、次は、その前の削除に進める
+        self.idle(view)
+        view.undo_button.click()
+        self.idle(view)
+        self.assertIn("0.mp4", self.names(view))
+        other.unlink()
+        view.undo_button.click()
+        self.idle(view)
+        self.assertEqual(sorted(self.names(view)), ["0.mp4", "1.mp4", "2.mp4"])
+        self.assertEqual({e["prompt"] for e in library.records(self.settings)}, {"0 番の海", "1 番の海", "2 番の海"})
+
+    def test_a_replaced_movie_is_asked_about(self):
+        view = self.open(1)
+        path = self.videos / "0.mp4"
+        path.write_bytes(b"another movie of mine")
+        self.pick(view, "0.mp4")
+        view.delete()
+        self.idle(view)
+        self.assertIn("0.mp4", self.ask.call_args.args[1])
+        self.assertTrue(path.is_file())
+        self.ask.return_value = True
+        view.delete()
+        self.idle(view)
+        self.assertEqual(self.trashed, [str(path)])
+
+    def test_an_edit_that_cannot_be_read_is_told(self):
+        (self.videos / "旅.movie.json").write_text("{", encoding="utf-8")
+        view = self.open(1)
+        self.pick(view, "0.mp4")
+        view.delete()
+        self.idle(view)
+        self.assertIn("旅.movie.json", view.said.text())
+
+    def test_closing_the_app_while_deleting_keeps_the_result(self):
+        view, real = self.open(2), self.trash
+        with patch.object(disposal, "to_trash", lambda path: (time.sleep(.2), real(path))[1]):
+            self.pick(view, "0.mp4")
+            view._discard(view.selected())
+            self.shut()
+        self.assertEqual([Path(e["path"]).name for e in library.records(self.settings)], ["1.mp4"])
+
     def test_a_movie_used_by_an_edit_is_asked_about(self):
         path = self.movie("a.mp4")
         from moviemaker.cutting import Clip, Movie
@@ -318,6 +405,89 @@ class ActionTest(Case):
         self.assertFalse(view.actions_of["指示を再利用"].isEnabled())
         self.assertIn("記録がありません", view.actions_of["指示を再利用"].toolTip())
 
+    def test_the_same_model_is_chosen_again(self):
+        art = self.root / "猫.png"
+        QImage(8, 8, QImage.Format.Format_RGB32).save(str(art))
+        for engine in ("wan22", "ltx", "vace", "portrait"):
+            self.movie(f"{engine}.mp4", f"{engine} の文", engine=engine, reference=str(art))
+        view = self.open()
+        for engine in ("wan22", "ltx", "vace", "portrait"):
+            with self.subTest(engine=engine):
+                self.editor.open_library()
+                self.pick(view, f"{engine}.mp4")
+                self.editor.chat.input.clear()
+                view.reuse()
+                self.assertEqual(self.editor.video_backend()[0], engine)
+                self.assertEqual((self.editor.chat.input.toPlainText(), self.editor.artwork), (f"{engine} の文", str(art)))
+        self.assertIn("切り替えられない", self.editor.reuse_request({"path": "x", "prompt": "海", "engine": "次の方式"}))
+        self.assertIn("同じ作り方にはなりません", self.editor.conversation.entries[-1]["content"])
+
+    def test_a_simple_animation_goes_back_to_the_request_tab(self):
+        self.movie("a.mp4", "赤いボール")
+        view = self.open()
+        self.pick(view, "a.mp4")
+        view.reuse()
+        tab = self.editor.instructions
+        self.assertEqual((tab.prompt.toPlainText(), tab.engine.currentData()), ("赤いボール", "simple"))
+
+    def test_words_being_written_are_not_replaced_silently(self):
+        self.movie("a.mp4", "手を振る", engine="vace")
+        view = self.open()
+        self.editor.chat.input.setPlainText("書きかけの大事な文")
+        self.pick(view, "a.mp4")
+        before = self.editor.video_mode.currentData()
+        view.reuse()
+        self.assertIn("書きかけの大事な文", self.ask.call_args.args[1])
+        self.assertEqual((self.editor.chat.input.toPlainText(), self.editor.video_mode.currentData(), view.isVisible()), ("書きかけの大事な文", before, True))
+        self.ask.return_value = True
+        view.reuse()
+        self.assertEqual(self.editor.chat.input.toPlainText(), "手を振る")
+
+    def test_long_names_and_words_do_not_widen_the_window(self):
+        name = "a" * 190
+        self.movie(f"{name}.mp4", "海の" * 300 + "終わり")
+        view = self.open(1)
+        width = view.width()
+        self.pick(view, f"{name}.mp4")
+        view.tell(f"名前を「{name}.mp4」に変えました。")
+        self.app.processEvents()
+        self.assertLessEqual((view.minimumSizeHint().width(), view.width()), (width, width))
+        self.assertTrue(view.detail.toPlainText().endswith("終わり"))
+        self.assertGreater(view.detail.verticalScrollBar().maximum(), 0)  # 続きがあると分かり、読める
+
+    def test_the_screen_does_not_wait_while_edits_are_searched(self):
+        view, threads = self.open(1), []
+        self.pick(view, "0.mp4")
+        with patch.object(QInputDialog, "getText", return_value=("朝", True)), \
+                patch.object(library, "uses", lambda *_, **__: threads.append(threading.current_thread() is threading.main_thread()) or {}):
+            view.rename()
+            self.idle(view)
+        self.assertEqual((threads, self.names(view)), ([False], ["朝.mp4"]))
+
+    def test_the_colors_follow_the_theme_while_open(self):
+        view, editor = self.open(1), self.editor
+        view.tabs.setCurrentIndex(1)
+        self.wait(lambda: view.cleanup.task is None)
+        actions = {action.text(): action for action in editor.theme_group.actions()}
+        for theme, light in (("ペーパー", True), ("標準", False)):
+            actions[theme].trigger()
+            self.app.processEvents()
+            for tab, area in ((1, view.cleanup.tree), (0, view.view)):
+                view.tabs.setCurrentIndex(tab)
+                shot = area.viewport().grab().toImage()
+                back = shot.pixelColor(shot.width() - 3, shot.height() - 3).lightness()
+                self.assertEqual(back > 150, light, (theme, tab, back))
+                self.assertGreater(abs(area.palette().color(area.foregroundRole()).lightness() - back), 100)
+
+    def test_a_broken_record_does_not_hide_the_others(self):
+        self.movie("a.mp4", "正しい")
+        for i, more in enumerate(({"made": "昨日"}, {"made": 1e20}, {"engine": ["x"]}, {"size_bytes": "big"}, {"seconds": "4"})):
+            self.movie(f"b{i}.mp4", "壊れた")
+            library.restore(self.settings, {"path": str(self.videos / f"b{i}.mp4"), "prompt": "壊れた", **more})
+        view = self.open()
+        view.view.viewport().grab()
+        self.assertEqual((view.isVisible(), len(self.names(view))), (True, 6))
+
     def test_play_and_edit(self):
         view = self.open(3)
         self.pick(view, "1.mp4")
@@ -340,6 +510,31 @@ class ActionTest(Case):
         view.delete()
         self.idle(view)
         self.assertEqual(self.editor._created_video, "")
+
+
+class PictureTest(Case):
+    def test_what_is_seen_now_is_made_first_from_the_top(self):
+        view = self.open(60)
+        self.wait(lambda: not view.thumbnails._waiting)
+        asked = []
+        with patch.object(view.thumbnails, "ask", asked.append):
+            view.model.pictures.clear()
+            bar = view.view.verticalScrollBar()
+            for place in (0, bar.maximum(), 0):  # 送って、戻る
+                bar.setValue(place)
+                asked.clear()
+                view.view.viewport().grab()
+        self.assertEqual([Path(path).name for path in asked[::-1]][:3], self.names(view)[:3])
+
+    def test_nothing_runs_after_the_app_is_closed(self):
+        view = self.open(3)
+        self.shut()
+        self.assertFalse(view.isVisible())
+        view.model.pictures.clear()
+        view.view.viewport().grab()
+        view._look()
+        self.assertFalse(view.thumbnails.isRunning())
+        self.assertEqual(view._lookers, [])
 
 
 class CleanupTest(Case):
@@ -368,6 +563,25 @@ class CleanupTest(Case):
         self.assertFalse(path.exists())
         self.assertIn("3 MB の空きを作りました", page.status.text())
         self.assertIn("元には戻せません", self.ask.call_args.args[1])
+
+    def test_every_name_can_be_seen_before_it_goes(self):
+        temp = self.root / "temp"
+        for i in range(12):
+            folder = temp / f"moviemaker-ab12cd{i:02d}"
+            folder.mkdir(parents=True)
+            (folder / "0001.png").write_bytes(b"0")
+            disposal.own_work(folder)
+            for path in (*folder.iterdir(), folder):
+                os.utime(path, (1, 1))
+        with patch.object(tempfile, "tempdir", str(temp)):
+            page = self.page()
+        row, = page._rows()
+        self.assertEqual(sorted(row.child(i).text(0) for i in range(row.childCount())), sorted(os.listdir(temp)))
+        page.tree.setCurrentItem(row.child(0))
+        self.assertIn(row.child(0).text(0), page.detail.text())
+        page.remove.click()
+        self.assertIn(row.child(0).text(0), self.ask.call_args.args[1])
+        self.assertIn("行を開くと", self.ask.call_args.args[1])
 
     def test_nothing_can_be_cleaned_while_a_movie_is_being_made(self):
         path = self.junk()

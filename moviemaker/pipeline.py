@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 
 from . import colorgrade, flicker, inbetween
 from .atomic_output import discard, temporary_beside
+from .disposal import own_work
 from .frames import Frame, pad_original
 from .pngcodec import read_png
 from .presets import DEFAULT_PRESET, resolve_preset
@@ -587,7 +588,7 @@ def make_animation(instruction: str, out_path: str,
             "カメラ",
             "元絵 1 枚の上をパン・ズーム（Ken Burns 式）で動かしました。"
             "絵そのものは加工しておらず、被写体は自律的には動きません"))
-        workdir = tempfile.mkdtemp(prefix="moviemaker-")
+        workdir = own_work(tempfile.mkdtemp(prefix="moviemaker-"))
         try:
             if segmented:
                 # 元絵経路も、部分ファイル＋連結では継ぎ目で画が跳ぶ
@@ -622,7 +623,7 @@ def make_animation(instruction: str, out_path: str,
         return Result(out_path, width, height, fps, total_target,
                       keys, thumbnail, stages)
 
-    workdir = tempfile.mkdtemp(prefix="moviemaker-")
+    workdir = own_work(tempfile.mkdtemp(prefix="moviemaker-"))
     try:
         dissolved = 0
         if segmented:
@@ -835,7 +836,7 @@ def make_from_keyframes(keyframes: list[Frame], out_path: str, *,
 
     if flicker_fix:
         frames = flicker.correct_frames(frames)
-    workdir = tempfile.mkdtemp(prefix="moviemaker-")
+    workdir = own_work(tempfile.mkdtemp(prefix="moviemaker-"))
     try:
         _encode(frames, fps, out_path, workdir, crf=crf)
     finally:

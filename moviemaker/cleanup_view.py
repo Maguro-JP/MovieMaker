@@ -1,14 +1,50 @@
 """「作った動画」の窓の「片付け」。容量を使っている物を種類ごとに見せ、選んだ物だけを消す。"""
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPainter, QPalette, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPushButton, QStyle, QStyledItemDelegate,
-                               QStyleOptionViewItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtGui import QPainter, QPalette, QPen, QTextOption
+from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton, QStyle,
+                               QStyledItemDelegate, QStyleOptionViewItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import cleanup, disposal
 from .background import Task
 from .cleanup import gigabytes
 
 ROLE = Qt.ItemDataRole.UserRole
+NAME = ROLE + 1
+SHOWN = 8  # 確認の窓に書く名前の数
+
+
+class Reading(QPlainTextEdit):
+    """選んだ物の説明。高さは 3 行のまま、長い文はスクロールして最後まで読める（Tab で移って、矢印キーでも送れる）。
+
+    QLabel では、空白の無い長い名前の幅まで窓が広がり、4 行目からは切れて読めない。"""
+
+    def __init__(self, name):
+        super().__init__(objectName="reading")
+        self.setReadOnly(True)
+        self.setAccessibleName(name)
+        self.setTabChangesFocus(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setUndoRedoEnabled(False)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(1)
+        self._fit()
+
+    def _fit(self):
+        self.setFixedHeight(self.fontMetrics().lineSpacing() * 3 + 7)  # 7 は、枠と余白と、日本語の行がほかの字より高い分
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:  # 配色のスタイルが、あとから文字の大きさを決める
+            self._fit()
+
+    def text(self):
+        return self.toPlainText()
+
+    def setText(self, text):
+        if text != self.toPlainText():  # 同じ文を入れ直すと、読んでいた所が先頭に戻る
+            self.setPlainText(text)
 
 
 class Boxes(QStyledItemDelegate):
@@ -55,10 +91,7 @@ class CleanupPage(QWidget):
         self.tree.itemChanged.connect(self._count)
         self.tree.currentItemChanged.connect(self._describe)
         rows.addWidget(self.tree, 1)
-        self.detail = QLabel(objectName="muted")
-        self.detail.setWordWrap(True)
-        self.detail.setTextFormat(Qt.TextFormat.PlainText)
-        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.detail = Reading("選んだ物の説明")
         self.detail.hide()
         rows.addWidget(self.detail)
         self.status = QLabel()
@@ -125,6 +158,12 @@ class CleanupPage(QWidget):
             row.setToolTip(0, item.place)
             row.setToolTip(2, item.effect)
             row.setCheckState(0, Qt.CheckState.Checked if item.safe else Qt.CheckState.Unchecked)
+            if len(item.paths) > 1:  # まとめた行を開くと、消す物の名前が全部見える
+                for name in item.names:
+                    each = QTreeWidgetItem(row, [name, "", ""])
+                    each.setToolTip(0, name)
+                    each.setData(0, NAME, name)
+                row.setExpanded(kind == "work" and len(item.paths) <= 5)
         group.setExpanded(True)
 
     def _looked_all(self, result):
@@ -149,8 +188,13 @@ class CleanupPage(QWidget):
         return [row.data(0, ROLE) for row in self._rows() if not checked or row.checkState(0) == Qt.CheckState.Checked]
 
     def _describe(self, row, _before=None):
-        item = row.data(0, ROLE) if row is not None else None
-        self.detail.setText(f"{item.place}\n{item.effect}" if item else "")
+        name = row.data(0, NAME) if row is not None else None
+        item = row.parent().data(0, ROLE) if name else row.data(0, ROLE) if row is not None else None
+        if name:
+            self.detail.setText(f"{name}\n{item.place}\n{item.effect}")
+        elif item:
+            more = "\n消す物の名前: " + "、".join(item.names[:50]) + ("…" if item.names[50:] else "") if len(item.paths) > 1 else ""
+            self.detail.setText(f"{item.place}\n{item.effect}{more}")
         self.detail.setVisible(item is not None)
 
     def _count(self, *_):
@@ -171,9 +215,16 @@ class CleanupPage(QWidget):
             return
         gone, kept = [i for i in chosen if not i.trash], [i for i in chosen if i.trash]
         if gone:
-            lines = [f"・{item.title}（{gigabytes(item.size)}）" for item in gone[:8]]
-            if len(gone) > 8:
-                lines.append(f"・ほか {len(gone) - 8} 件")
+            lines = []
+            for item in gone[:SHOWN]:
+                lines.append(f"・{item.title}（{gigabytes(item.size)}）")
+                if item.kind == "work" and len(item.paths) > 1:
+                    more = f" ほか {len(item.names) - SHOWN} 個" if len(item.names) > SHOWN else ""
+                    lines.append("　　" + "、".join(item.names[:SHOWN]) + more)
+            if len(gone) > SHOWN:
+                lines.append(f"・ほか {len(gone) - SHOWN} 件")
+            if any(len(item.paths) > 1 for item in gone) or len(gone) > SHOWN:
+                lines.append("\n全部の名前は、一覧の行を開くと見られます。")
             costly = "\n\nモデルと部品は、また使うときに、もう一度取得します。" if any(
                 item.kind in ("models", "partial") or item.kind == "parts" and not item.safe for item in gone) else ""
             more = f"\n\n短編の素材 {len(kept)} 件は、ごみ箱へ移します。" if kept else ""

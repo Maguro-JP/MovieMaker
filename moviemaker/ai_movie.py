@@ -631,11 +631,12 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
     count = req.seconds*req.fps if drawings or portrait else frame_count(req.engine, req.seconds, req.density)
     if context:
         count = req.seconds * 16
+    from .disposal import own_work
     from .save_location import ready_work_folder, saving
     ready_work_folder(destination)
     # 空きが無いと、作業用のフォルダーを作る所でも止まる。英語の文のままでは、何をすればよいかが分からない
-    with saving(working=tempfile.gettempdir()), tempfile.TemporaryDirectory(
-            prefix="moviemaker-ai-", ignore_cleanup_errors=True) as tmp:
+    with saving(working=tempfile.gettempdir()), own_work(tempfile.TemporaryDirectory(
+            prefix="moviemaker-ai-", ignore_cleanup_errors=True)) as tmp:
         folder = Path(tmp)
         config = dict(folder=tmp, prompt=req.prompt, size=req.size, engine=req.engine,
                       count=count, motion=req.motion, seed=req.seed, draft=req.density == 1)

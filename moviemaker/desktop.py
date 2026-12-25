@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import library
+from .disposal import own_work, same_name
 from .fields import Choice, Decimal, Whole
 from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
@@ -847,6 +848,8 @@ class Editor(QMainWindow):
         self.setStyleSheet(stylesheet(STYLE, action.text()))
         apply_link_color(QApplication.instance(), action.text())
         self._settings.setValue("appearance/theme", action.text())
+        if self.library is not None:
+            self.library._style()  # 色を配色から計算しているので、開いたままでも、すぐに合わせる
 
     def _layout_choices(self):
         self._settings.beginGroup("layouts")
@@ -2830,6 +2833,61 @@ class Editor(QMainWindow):
         self.history_edit.setEnabled(row >= 0)
         self.history_reuse.setVisible(row >= 0 and self._history_records[row].get("engine") in ("turbo", "wan"))
 
+    def _use_model_of(self, entry):
+        """「生成モデル」を、動画 entry を作った物に替える。同じ物に替えられたら True。
+
+        登録したフォルダーのモデルで作った動画は、そのフォルダーを選ぶ。外してあれば、同じ種類の、取得した物にする。"""
+        engine, path = entry["engine"], entry.get("model_path") or ""
+        engine = "vace" if engine == "vace_cpu" else engine
+        own = next((key for key, (kind, folder) in self.video_folders.items()
+                    if path and kind == engine and same_name(folder) == same_name(path)), "")
+        key = own if own and Path(path).is_dir() else engine
+        index = self.video_mode.findData(key)
+        if index < 0:
+            return False
+        if self.video_mode.currentData() != key or self._lent:
+            self.video_mode.setCurrentIndex(index)
+            self._choose_model()
+        return bool(key == own or not path or entry.get("model_profile"))
+
+    def reuse_request(self, entry):
+        """「作った動画」の「指示を再利用」。指示を、作ったときと同じ作り方で送れる欄に戻し、伝える文を返す。"""
+        engine = entry.get("engine") or "simple"
+        name = _model_label(engine, entry.get("model_path"), entry.get("model_profile"))
+        if engine in ("simple", "turbo", "wan"):
+            same = True
+            if engine == "simple":
+                self.instructions.restore_simple(entry["prompt"])
+            else:
+                if engine == "wan" and (entry.get("model_path") and not entry.get("model_profile") or self.video_backend()[0] == "wan"):
+                    same = self._use_model_of(entry)
+                self.instructions.restore_ai(entry)
+            self._show_editor_tab(0)
+            self.instructions.prompt.setFocus()
+            return (f"作ったときの指示を、「指示」の欄に戻しました。{'長さと大きさは、確かめてください。' if engine == 'simple' else ''}" if same else
+                    f"指示を戻しましたが、作ったときのモデル「{name}」が見つからないため、取得した Wan 2.1 で作ります。同じ動画にはなりません。")
+        same = self._use_model_of(entry)
+        now = self._model_name(self.video_mode.currentData())
+        said = f"作ったときの指示を、入力欄に戻しました。生成モデルは「{now}」です。" if same else (
+            f"作ったときの指示を、入力欄に戻しました。作ったときの生成モデル「{name}」に切り替えられないため、"
+            f"いまの「{now}」で作ります。同じ作り方にはなりません。")
+        if self.video_backend()[0] not in TEXT_ENGINES:
+            picture = entry.get("reference") or ""
+            if picture and os.path.isfile(picture):
+                self.artwork = picture
+                self.art_button.setText("資料絵  " + Path(picture).name)
+                said += f"資料絵も「{Path(picture).name}」に戻しました。"
+            elif picture:
+                said += f"作ったときの資料絵「{Path(picture).name}」が見つかりません。資料絵を選んでください。"
+            elif not self.artwork:
+                said += "資料絵を選んでから、送信してください。"
+        self._show_editor_tab(2)
+        self.chat.input.selectAll()
+        self.chat.input.insertPlainText(entry["prompt"])  # 前の文に、Ctrl + Z で戻せる
+        self.chat.input.setFocus()
+        self.conversation.post(said)
+        return said
+
     def _reuse_history(self):
         row = self.history_list.currentRow()
         if row >= 0:
@@ -3480,7 +3538,7 @@ def main() -> int:
     from .window_fit import keep_inside
     if smoke:
         # 検査の一時生成物・履歴を普通の利用者設定へ残さない。
-        with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
+        with own_work(tempfile.TemporaryDirectory(prefix="moviemaker-settings-")) as directory:
             settings = QSettings(str(Path(directory) / "smoke.ini"), QSettings.Format.IniFormat)
             window = Editor(settings=settings)
             keep_inside(window)
@@ -3496,7 +3554,7 @@ def main() -> int:
         # 配布した物で、AI の準備から動画ができるまでを通す確認。普段の設定と履歴は使わない。
         from .full_check import FullCheck
         folder = Path(sys.argv[sys.argv.index("--full-check") + 1]).resolve()
-        with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
+        with own_work(tempfile.TemporaryDirectory(prefix="moviemaker-settings-")) as directory:
             window = Editor(settings=QSettings(str(Path(directory) / "check.ini"), QSettings.Format.IniFormat))
             keep_inside(window)
             window.show()
@@ -3565,7 +3623,7 @@ def _desktop_smoke(app, window):
     errors = []
     window.preview_error = errors.append
     window.export_error = errors.append
-    with tempfile.TemporaryDirectory(prefix="moviemaker-smoke-") as root:
+    with own_work(tempfile.TemporaryDirectory(prefix="moviemaker-smoke-")) as root:
         if not window.start_input.isVisible() or not window.editor_dock.isHidden():
             return 11
         window._show_editor_tab(0)

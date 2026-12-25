@@ -1,5 +1,7 @@
 """「片付け」に出す物と、出さない物、消したあとの残り方。どの場所も、一時フォルダーの中に作る。"""
+import json
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -8,7 +10,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from moviemaker import ai_movie, bundled_ai, cleanup, disposal, story, wan21_model_store, wan22_model_store
+from PySide6.QtCore import QSettings
+
+from moviemaker import ai_movie, bundled_ai, cleanup, disposal, save_location, story, wan21_model_store, wan22_model_store
 from moviemaker.atomic_output import PREFIX
 from moviemaker.cleanup import Places
 from moviemaker.story import Shot, Story
@@ -66,6 +70,70 @@ class LeftoverTest(Case):
             self.file(f"temp/{name}/a")  # ほかのアプリも使う名前と、人が作ったフォルダー
         self.assertEqual(self.names(self.look("work")), ["moviemaker-ab12cd34", "moviemaker-ai-ab12cd34"])
 
+    def test_marked_folders_are_checked_and_older_ones_only_named(self):
+        for name in ("movie-cut-ab12cd34", "moviemaker-ai-ab12cd34"):
+            self.file(f"temp/{name}/0001.png", 100)
+            disposal.own_work(self.root / "temp" / name)
+        self.file("temp/moviemaker-ab12cd34/0001.png", 100)
+        for name in ("moviemaker-projects", "moviemaker-material"):
+            self.file(f"temp/{name}/家族の動画.mp4", 100)
+        self.file("temp/moviemaker-myphotos/0001.png")
+        self.file("temp/moviemaker-myphotos/海/0001.png")
+        self.file("temp/moviemaker-ai-empty123/x").unlink()
+        for folder in (self.root / "temp").iterdir():
+            for path in (*folder.rglob("*"), folder):
+                os.utime(path, (OLD, OLD))
+        found = {item.title: item for item in self.look("work")}
+        self.assertEqual({title: item.safe for title, item in found.items()}, {"作業用のフォルダー 2 個": True, "moviemaker-ab12cd34": False})
+        self.assertEqual(sorted(found["作業用のフォルダー 2 個"].names), ["movie-cut-ab12cd34", "moviemaker-ai-ab12cd34"])
+
+    def test_the_movie_folder_used_in_place_of_temp_is_not_searched(self):
+        self.file("Videos/moviemaker-ab12cd34/0001.png")
+        self.assertEqual(self.look("work", temp=str(self.root / "Videos")), [])
+        settings = QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat)
+        temp, videos = self.root / "temp", self.root / "別の動画"
+        for folder in (temp, videos):
+            folder.mkdir()
+        with patch.object(save_location.tempfile, "tempdir", str(temp)), \
+                patch.object(save_location, "_free", lambda place: 10 ** 12 if str(place) == str(videos) else 0):
+            self.assertEqual(save_location.ready_work_folder(videos / "new.mp4"), str(videos))
+            self.assertEqual(cleanup.places(settings).temp, str(temp))
+            save_location.ready_work_folder(videos / "again.mp4")
+            self.assertEqual(cleanup.places(settings).temp, str(temp))
+
+    def test_every_work_folder_is_marked_when_it_is_made(self):
+        with patch.object(save_location.tempfile, "tempdir", str(self.root)):
+            with save_location.work_folder() as folder:
+                self.assertTrue(disposal.is_own_work(folder))
+            seen = []
+            save_location.save_video(self.root / "a.mp4", lambda path: (seen.append(disposal.is_own_work(Path(path).parent)), Path(path).write_bytes(b"x")))
+            self.assertEqual(seen, [True])
+        # 直に作る所にも、目印を付け忘れない。素材や原画のフォルダーの中に作る物は、ここでは出さないので数えない
+        for path in Path(cleanup.__file__).parent.glob("*.py"):
+            for line in re.findall(r".*tempfile\.(?:mkdtemp|TemporaryDirectory)\(.*", path.read_text(encoding="utf-8")):
+                self.assertTrue("own_work(" in line or "dir=" in line, f"{path.name}: {line}")
+
+    def test_what_a_failed_removal_left_is_shown_again(self):
+        folder = self.root / "temp" / "moviemaker-ab12cd34"
+        for name in ("a.raw", "b.raw"):
+            self.file(folder / name)
+        disposal.own_work(folder)
+        os.utime(folder / disposal.OWNER, (OLD, OLD))
+        os.utime(folder, (OLD, OLD))
+        real = disposal._unlink
+
+        def busy(path):
+            if str(path).endswith("b.raw"):
+                raise PermissionError(13, "使用中")
+            real(path)
+        with patch.object(disposal, "_unlink", busy):
+            outcome, = cleanup.remove(self.look("work"))
+        self.assertIsNotNone(outcome.error)
+        again, = self.look("work")
+        self.assertIn("途中で止まった", again.title)
+        self.assertIsNone(cleanup.remove([again])[0].error)
+        self.assertEqual(os.listdir(self.root / "temp"), [])
+
     def test_home_as_the_video_folder_offers_nothing(self):
         self.file(f"Videos/{PREFIX}ab12cd34.mp4")
         with patch.object(Path, "home", return_value=self.root / "Videos"):
@@ -82,6 +150,12 @@ class PartsTest(Case):
         self.assertEqual({name: item.safe for name, item in found.items()}, {"gpu-1.3": True, "gpu-1.4": False})
         self.assertEqual(found["gpu-1.4"].size, 700)
         self.assertIn("3.5 GB", found["gpu-1.4"].effect)  # 消すと、また取得が要る
+
+    def test_parts_of_a_newer_version_are_not_checked(self):
+        self.file("local/MovieMaker/gpu-1.10/Lib/torch.dll", 500)
+        found, = self.look("parts")
+        self.assertFalse(found.safe)
+        self.assertIn("新しい版", found.effect)
 
     def test_parts_in_use_are_never_shown(self):
         python = self.file("local/MovieMaker/gpu-1.4/Scripts/python.exe")
@@ -143,6 +217,25 @@ class TakesTest(Case):
         self.assertEqual(self.look("takes"), [])
 
 
+    def test_an_edit_that_cannot_be_read_hides_the_materials(self):
+        self.script("黒猫が歩く")
+        self.file(f"短編/素材/scene-{'a' * 20}.mp4")
+        self.assertEqual(len(self.look("takes")), 1)
+        memo, edit = self.file("Videos/メモ.json"), self.file("Videos/旅.json")
+        memo.write_text("ほかのアプリの書きかけ", encoding="utf-8")
+        edit.write_text("{}", encoding="utf-8")
+        self.assertEqual(len(self.look("takes")), 1)
+        edit.write_text('{"movie_version": 1, "clips": [{"path": "../短', encoding="utf-8")
+        self.assertEqual(self.look("takes"), [])
+
+    def test_a_large_edit_is_still_read(self):
+        self.script("黒猫が歩く")
+        path = self.file(f"短編/素材/scene-{'a' * 20}.mp4")
+        edit = self.root / "短編" / "旅.movie.json"
+        edit.write_text(json.dumps({"movie_version": 1, "note": "x" * 4_100_000, "clips": [{"path": str(path)}]}), encoding="utf-8")
+        self.assertEqual(self.look("takes"), [])
+
+
 class ModelTest(Case):
     def setUp(self):
         super().setUp()
@@ -193,6 +286,17 @@ class ModelTest(Case):
             outcome, = cleanup.remove(found)
         self.assertIsInstance(outcome.error, disposal.Busy)
         self.assertTrue(part.is_file())
+
+    def test_the_finished_files_of_a_running_download_stay(self):
+        root = self.model(wan22_model_store)
+        items = self.look("models")
+        part = self.file(root / "unet/second.safetensors.part", 1000)
+        with patch.object(cleanup, "_held", lambda path: Path(path) == part):
+            self.assertEqual(self.look("models", "partial"), [])
+            outcome, = cleanup.remove(items)
+        self.assertIsInstance(outcome.error, disposal.Busy)
+        self.assertTrue((root / "unet/big.safetensors").is_file())
+        self.assertEqual(len(self.look("models")), 1)  # 取得をやめたあとは、また選べる
 
     def test_a_model_behind_a_link_is_left_alone(self):
         real = self.model(wan22_model_store, "別の置き場")

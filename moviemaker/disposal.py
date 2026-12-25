@@ -4,6 +4,8 @@
   - made_video: このアプリが作った記録のある動画と、名前の決まった控え
   - inside: このアプリの置き場（root）の中の物。置き場そのもの、外、リンクの先、ドライブの根は断る
 判定は、調べたときと消す直前の 2 回通す。選んでいる間に、同じ名前の別の物に替わることがあるため。
+作業用のフォルダーは、TEMP のようにほかのアプリも使う場所に作る。名前だけでは持ち主を言い切れないので、作ったときに
+目印のファイルを置く（own_work）。
 """
 from __future__ import annotations
 
@@ -17,11 +19,14 @@ from pathlib import Path
 VIDEO = ".mp4"
 REMOVING = ".moviemaker-removing"  # 消している途中のフォルダーの名前の終わり。途中で止まった物を、使える物と間違えないための印
 
+OWNER, OWNER_TEXT = ".moviemaker-work", "MovieMaker の作業用のフォルダーです。作成が終わると要りません。\n"
+
 BUSY = "ほかのアプリか、再生の窓で使っています。閉じてから、もう一度削除してください。"
 READ_ONLY = "変更を許可されていない場所にあるため、消せません。"
 NO_TRASH = "この場所では、ごみ箱を使えません。"
 GONE = "ファイルが、もうありません。"
 CHANGED = "調べたあとに中身が替わったため、消していません。"
+REPLACED = "作ったあとに別の動画に替わっているため、消していません。"
 
 
 class Refused(ValueError):
@@ -48,6 +53,26 @@ def is_link(info):
 def same_name(path):
     """同じ場所かを比べるための書き方。Windows では、大文字と小文字、区切りの違いを無くす。"""
     return os.path.normcase(os.path.abspath(path))
+
+
+def own_work(folder):
+    """作ったばかりの作業用のフォルダーに、このアプリの物だという目印を置く。渡された物（場所か TemporaryDirectory）を、そのまま返す。
+
+    置けなくても作成は続ける。目印が無いと、「片付け」で初めから印が付かないだけ。"""
+    try:
+        Path(folder if isinstance(folder, (str, os.PathLike)) else folder.name).joinpath(OWNER).write_text(OWNER_TEXT, encoding="utf-8")
+    except (OSError, TypeError):
+        pass
+    return folder
+
+
+def is_own_work(folder):
+    """目印のある、このアプリの作業用のフォルダーか。"""
+    path = Path(folder) / OWNER
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode) and path.read_text(encoding="utf-8") == OWNER_TEXT
+    except (OSError, ValueError):
+        return False
 
 
 def _clean(path):
@@ -112,11 +137,15 @@ def _plain_file(path):
     return path
 
 
-def made_video(path, made):
-    """このアプリが作った動画か。made は、作った記録のある場所の一覧。素材として足しただけの動画は、記録に無いので断る。"""
+def made_video(path, made, size=None):
+    """このアプリが作った動画か。made は、作った記録のある場所の一覧。素材として足しただけの動画は、記録に無いので断る。
+
+    size は、記録にある大きさ。同じ名前の別の動画に替わっていれば断る。"""
     path = _plain_file(path)
     if path.suffix.lower() != VIDEO or same_name(path) not in {same_name(each) for each in made}:
         raise Refused("このアプリで作った記録が無い動画なので、消していません。")
+    if size and os.lstat(path).st_size != size:
+        raise Refused(REPLACED)
     return path
 
 

@@ -65,6 +65,17 @@ class RecordTest(Case):
             self.settings.setValue(f"{library.ITEMS}/{i}", value)
         self.assertEqual(library.records(self.settings), [])
 
+    def test_only_the_item_of_a_wrong_kind_is_dropped(self):
+        wrong = {"made": ["昨日", 1e20, True, float("nan")], "engine": [["x"], 3], "size_bytes": ["big", -1], "seconds": ["4", {}], "model_path": [7], "prompt": [None, 5]}
+        for key, values in wrong.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    entry = {"path": "/a.mp4", "prompt": "海", "engine": "turbo", "made": 5, "size_bytes": 9, "seconds": 4, "model_path": "", key: value}
+                    library.restore(self.settings, entry)
+                    kept, = library.records(self.settings, [entry])
+                    want = {**entry, "prompt": ""} if key == "prompt" else {k: v for k, v in entry.items() if k != key}
+                    self.assertEqual(kept, want)
+
     def test_only_movies_of_this_app_are_found_without_a_record(self):
         self.file("Videos/MovieMaker_20261224_101112.mp4")
         self.file("Videos/MovieMaker_20261224_101112_02.mp4")
@@ -138,6 +149,35 @@ class DiscardTest(Case):
         self.assertEqual([type(r.error) for r in results], [disposal.Gone, Busy, type(None)])
         self.assertTrue(Path(entries[1]["path"]).is_file())
         self.assertFalse(Path(entries[2]["path"]).exists())
+
+    def test_a_lost_connection_keeps_the_results_so_far(self):
+        entries, real = [self.entry(name) for name in ("a.mp4", "b.mp4", "c.mp4")], library.companions
+
+        def lost(video, keep=()):
+            if Path(video).name == "b.mp4":
+                raise OSError(64, "切断")
+            return real(video, keep)
+        with patch.object(library, "companions", lost):
+            results = self.remove(entries)
+        self.assertEqual([bool(each.moved) for each in results], [True, False, True])
+        self.assertIn("切断", str(results[1].error))
+
+    def test_another_movie_under_the_same_name_stays(self):
+        entry = self.entry("a.mp4", size_bytes=5)
+        self.file("a.mp4", b"a different movie")
+        result, = self.remove([entry])
+        self.assertEqual(str(result.error), disposal.REPLACED)
+        self.assertTrue(Path(entry["path"]).is_file())
+
+    def test_a_movie_put_back_by_hand_counts_as_back(self):
+        entry = self.entry("a.mp4")
+        result, = self.remove([entry])
+        os.rename(result.moved[0].kept, entry["path"])
+        library.bring_back(result)
+        os.unlink(entry["path"])
+        self.file("a.mp4", b"a different movie")
+        with self.assertRaises(disposal.Gone):
+            library.bring_back(result)
 
     def test_without_a_trash_nothing_goes_until_agreed(self):
         entry = self.entry("a.mp4")

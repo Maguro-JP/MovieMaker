@@ -26,6 +26,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from moviemaker import gpu_setup, video_preflight
+from moviemaker.disposal import OWNER
 
 APP = QApplication.instance() or QApplication([])
 
@@ -1982,7 +1983,8 @@ class StopsOnOtherPcTest(unittest.TestCase):
         self.assertEqual(setup.run(), "ok")
         self.assertEqual(len(tries), 3)
         first = next(i for i, call in enumerate(setup.runner.calls) if "https://download.pytorch.org/whl/cu128" in call)
-        self.assertEqual(left[first + 1:first + 3], [[], []])
+        # 残るのは、作り直すたびに置く、このアプリの物だという目印だけ
+        self.assertEqual([[path.name for path in each] for each in left[first + 1:first + 3]], [[OWNER], [OWNER]])
         self.assertEqual(set(work.glob("moviemaker-setup-*")), before)
 
 

@@ -56,9 +56,15 @@ class Thumbnails(QThread):
         super().__init__(parent)
         self.folder = Path(folder) if folder else cache_folder()
         self._waiting, self._mutex, self._wake = [], QMutex(), QWaitCondition()
+        self._making, self._stopped = None, False
 
     def ask(self, path):
+        """path を、いちばん先に作る物にする。見えている間は、描くたびに頼んでよい。"""
+        if self._stopped:  # 終わったあとに窓が描き直されても、もう動かさない。動いたまま捨てると、アプリが落ちる
+            return
         with QMutexLocker(self._mutex):
+            if path == self._making:
+                return
             if path in self._waiting:
                 self._waiting.remove(path)
             self._waiting.append(path)
@@ -67,7 +73,11 @@ class Thumbnails(QThread):
         if not self.isRunning():
             self.start(QThread.Priority.LowPriority)
 
+    def resume(self):
+        self._stopped = False
+
     def stop(self):
+        self._stopped = True
         self.requestInterruption()
         with QMutexLocker(self._mutex):
             self._waiting.clear()
@@ -79,9 +89,11 @@ class Thumbnails(QThread):
             with QMutexLocker(self._mutex):
                 if not self._waiting:
                     self._wake.wait(self._mutex, 500)
-                path = self._waiting.pop() if self._waiting else None
+                path = self._making = self._waiting.pop() if self._waiting else None
             if path is not None:
                 self.ready.emit(path, *self.make(path))
+                with QMutexLocker(self._mutex):
+                    self._making = None
 
     def make(self, path):
         try:

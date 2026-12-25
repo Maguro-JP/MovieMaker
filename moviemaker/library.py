@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -48,16 +49,43 @@ def forget(settings, path):
     settings.remove(_key(path))
 
 
-def _valid(entry):
-    return isinstance(entry, dict) and isinstance(entry.get("path"), str) and bool(entry["path"]) and isinstance(entry.get("prompt"), str)
+WORDS = ("engine", "model_path", "model_profile", "reference", "warning")
+
+
+def _date(value):
+    """日付として書ける時刻か。"""
+    try:
+        time.localtime(value)
+    except (OverflowError, ValueError, OSError):
+        return False
+    return True
+
+
+def tidy(entry):
+    """記録 1 件を、画面で使える形にする。型の違う項目は、その項目だけを捨てる。1 件の傷みで、一覧の全部を見られなくしない。
+
+    動画の場所の無い物は None。"""
+    if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) or not entry["path"] or "\0" in entry["path"]:
+        return None
+    kept = dict(entry)
+    if not isinstance(kept.get("prompt"), str):
+        kept["prompt"] = ""
+    for key in WORDS:
+        if key in kept and not isinstance(kept[key], str):
+            del kept[key]
+    for key in ("made", "size_bytes", "seconds"):
+        value = kept.get(key)
+        if key in kept and not (type(value) in (int, float) and math.isfinite(value) and 0 <= value < 1e15 and (key != "made" or _date(value))):
+            del kept[key]
+    return kept
 
 
 def records(settings, history=()):
     """記録の全部。前の版が残した「作成履歴」だけの動画も入れる。ファイルには触らないので速い。"""
     found = {}
     for entry in reversed(list(history)):
-        if _valid(entry):
-            found[same_name(entry["path"])] = dict(entry)
+        if entry := tidy(entry):
+            found[same_name(entry["path"])] = entry
     settings.beginGroup(ITEMS)
     texts = [settings.value(name, "", type=str) for name in settings.childKeys()]
     settings.endGroup()
@@ -66,7 +94,7 @@ def records(settings, history=()):
             entry = json.loads(text)
         except ValueError:
             continue
-        if _valid(entry):
+        if entry := tidy(entry):
             found[same_name(entry["path"])] = entry
     return list(found.values())
 
@@ -131,27 +159,40 @@ def discover(places, known=(), check=lambda: None):
                 continue
             entry = {"path": str(path), "prompt": "", "made": info.st_mtime, "size_bytes": info.st_size}
             if film:
-                entry.update(engine="story", prompt=str(_json(path.with_suffix(".story.json")).get("brief") or ""))
+                entry.update(engine="story", prompt=str((_json(path.with_suffix(".story.json")) or {}).get("brief") or ""))
             known.add(same_name(path))
             found.append(entry)
     return found
 
 
 _read = {}
+LARGEST = 64_000_000  # バイト。編集のファイルは、大きくても数 MB
+EDIT_WORDS = re.compile(r'"(clips|shots|last_video|movie_version)"')
 
 
 def _json(path):
-    """小さい JSON を読む。読めない物は空。同じファイルは、変わるまで覚えておく。"""
+    """編集などの JSON を読む。同じファイルは、変わるまで覚えておく。編集のファイルらしいのに読めない物は None。
+
+    ほかのアプリの、JSON でない物は空にする。"""
     try:
         info = os.stat(path)
         stamp = info.st_mtime_ns, info.st_size
         kept = _read.get(str(path))
         if kept and kept[0] == stamp:
             return kept[1]
-        data = json.loads(Path(path).read_text(encoding="utf-8-sig")) if info.st_size < 4_000_000 else {}
-    except (OSError, ValueError):
+        ours = str(path).endswith((".movie.json", ".story.json"))
+        if info.st_size > LARGEST:
+            return None if ours else {}
+        text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+    except FileNotFoundError:
         return {}
-    data = data if isinstance(data, dict) else {}
+    except OSError:
+        return None
+    try:
+        data = json.loads(text)
+        data = data if isinstance(data, dict) else {}
+    except (ValueError, RecursionError):
+        data = None if ours or EDIT_WORDS.search(text) else {}
     if len(_read) > 2000:
         _read.clear()
     _read[str(path)] = stamp, data
@@ -159,8 +200,10 @@ def _json(path):
 
 
 def used_files(document):
-    """編集・短編・プロジェクトの 1 つのファイルが、素材に使っている場所。"""
+    """編集・短編・プロジェクトの 1 つのファイルが、素材に使っている場所。編集のファイルなのに読めなければ None。"""
     data, folder = _json(document), Path(document).parent
+    if data is None:
+        return None
     names = []
     for part, keys in ((data.get("clips"), ("path",)), (data.get("shots"), ("source",))):
         for item in part if isinstance(part, list) else ():
@@ -170,15 +213,22 @@ def used_files(document):
     return {same_name(folder / name) for name in names if isinstance(name, str) and name}
 
 
-def uses(paths, places, check=lambda: None):
-    """paths の動画を使っている編集・短編・プロジェクト。{動画の場所: [ファイルの場所]}"""
+def uses(paths, places, check=lambda: None, unread=None):
+    """paths の動画を使っている編集・短編・プロジェクト。{動画の場所: [ファイルの場所]}
+
+    unread には、読めなくて、使っているかを言い切れない編集を足す。"""
     wanted = {same_name(path): str(path) for path in paths}
     found = {}
     for folder in {same_name(each): each for each in (*places, *(Path(path).parent for path in paths))}.values():
         for document in _files(folder):
             check()
             if document.suffix.lower() == ".json":
-                for name in used_files(document) & wanted.keys():
+                names = used_files(document)
+                if names is None:
+                    if unread is not None:
+                        unread.append(str(document))
+                    continue
+                for name in names & wanted.keys():
                     found.setdefault(wanted[name], []).append(str(document))
     return found
 
@@ -208,6 +258,7 @@ class Result:
     entry: dict
     moved: list = field(default_factory=list)
     error: Exception | None = None
+    stamp: tuple = ()  # 消す前の大きさと時刻。ごみ箱から手で戻した物を、同じ動画だと確かめる
 
 
 def discard(entries, made, *, keep=(), locked=(), trash=None, forever=False, check=lambda: None, tell=lambda _n: None):
@@ -221,7 +272,8 @@ def discard(entries, made, *, keep=(), locked=(), trash=None, forever=False, che
         result = Result(entry)
         results.append(result)
         try:
-            video = disposal.made_video(entry["path"], made)
+            video = disposal.made_video(entry["path"], made, entry.get("size_bytes"))
+            result.stamp = _stamp(video)
             if same_name(video) in locked:
                 raise disposal.Busy("作成か書き出しに使っている途中なので、消していません。終わってから削除してください。")
             extra = companions(video, keep)  # 動画が無くなると、組の控えかを確かめられない
@@ -229,10 +281,13 @@ def discard(entries, made, *, keep=(), locked=(), trash=None, forever=False, che
         except disposal.Refused as exc:
             result.error = exc
             continue
+        except OSError as exc:  # ネットワークの切断など。残りの動画と、済んだ分の結果を失わない
+            result.error = disposal._reason(exc)
+            continue
         for path in extra:
             try:
                 _drop(disposal.beside(path, video), trash, forever, result)
-            except disposal.Refused:
+            except (disposal.Refused, OSError):
                 continue  # 控えは小さく、残っても害が無い。動画の削除を失敗にしない
     return results
 
@@ -248,14 +303,28 @@ def _drop(path, trash, forever, result):
         result.moved.append(disposal.Moved(str(path), trash(path)))
 
 
+def _stamp(path):
+    info = os.stat(path)
+    return info.st_size, info.st_mtime_ns
+
+
+def _back_already(video, stamp):
+    """利用者が、ごみ箱から手で戻してあるか。"""
+    try:
+        return bool(stamp) and not (video.kept and os.path.lexists(video.kept)) and _stamp(video.path) == stamp
+    except OSError:
+        return False
+
+
 def bring_back(result):
     """消した 1 本を、控えと一緒に戻す。動画を戻せなければ、理由を出す。"""
     video, *extra = result.moved
-    disposal.put_back(video)
+    if not _back_already(video, result.stamp):
+        disposal.put_back(video)
     for each in extra:
         try:
             disposal.put_back(each)
-        except disposal.Refused:
+        except (disposal.Refused, OSError):
             continue
 
 

@@ -4,8 +4,10 @@
 別のスレッドで調べながら足す（外したドライブや遅い置き場があっても、画面を待たせないため）。
 """
 import os
+import re
 import time
 from collections import OrderedDict
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QProcess, QRect, QSize, Qt, QUrl, Signal
@@ -17,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFrame,
 from . import disposal, library
 from .background import Task
 from .cleanup import gigabytes
-from .cleanup_view import CleanupPage
+from .cleanup_view import CleanupPage, Reading
 from .disposal import same_name
 from .fields import Choice
 from .library import EXPORTED
@@ -35,6 +37,8 @@ QLineEdit { border:1px solid %s; border-radius:8px; padding:7px 9px; }
 QTreeWidget#cleanup::item { padding:4px 2px; }
 QTreeWidget#cleanup::item:selected { background:%s; color:%s; }
 QHeaderView::section { background:transparent; border:0; padding:4px; }
+QPlainTextEdit#reading { background:transparent; border:1px solid transparent; border-radius:4px; padding:0; color:%s; }
+QPlainTextEdit#reading:focus { border-color:%s; }
 QFrame#undoBar { border:1px solid %s; border-radius:7px; }
 """
 
@@ -51,7 +55,10 @@ def date_text(made, now=None):
     """今年の物は年を省く。"""
     if not made:
         return "日付なし"
-    then, today = time.localtime(made), time.localtime(now)
+    try:
+        then, today = time.localtime(made), time.localtime(now)
+    except (OverflowError, ValueError, OSError):  # Windows は、1970 年より前の時刻を断る
+        return "日付なし"
     return time.strftime("%m/%d %H:%M" if then.tm_year == today.tm_year else "%Y/%m/%d", then)
 
 
@@ -70,12 +77,26 @@ def state_of(path, away):
         return "gone", None, None
 
 
+def breakable(text):
+    """空白の無い長い名前を、欄の幅で折り返せるようにする。折り返せないと、その名前の幅まで窓が広がる。"""
+    return re.sub(r"[!-~]{24}", "\\g<0>\u200b", text)
+
+
+@dataclass(eq=False)
+class Deleted:
+    """1 回の削除。「元に戻す」1 回で戻す分。"""
+    trashed: list  # ごみ箱へ移した物（library.Result）
+    lost: list  # ファイルが無く、一覧から外しただけの記録
+    history: list = field(default_factory=list)  # 作成履歴から外した記録
+    tried: int = 0  # 戻せなかった回数
+
+
 class Movies(QAbstractListModel):
     """並べている動画。絵は、見える物から頼む。"""
 
     def __init__(self, thumbnails, parent):
         super().__init__(parent)
-        self.rows, self.pictures, self.asked = [], OrderedDict(), set()
+        self.rows, self.pictures, self.asked = [], OrderedDict(), {}
         self.thumbnails = thumbnails
         thumbnails.ready.connect(self._pictured)
 
@@ -112,19 +133,22 @@ class Movies(QAbstractListModel):
         if path in self.pictures:
             self.pictures.move_to_end(path)
             return self.pictures[path]
-        if entry.get("_state") == "ok" and path not in self.asked:
-            self.asked.add(path)
-            if len(self.asked) > 100:  # 送って通り過ぎた物は、頼みを捨てているので、もう一度頼めるようにする
-                self.asked = {path}
-            self.thumbnails.ask(path)
+        if entry.get("_state") == "ok":
+            self.asked[path] = True
         return None
+
+    def ask(self):
+        """いま描いて、絵の無かった物を頼む。前に頼んだ物も頼み直し、通り過ぎた物より先に、上から順に作る。"""
+        wanted = list(self.asked)
+        self.asked.clear()
+        for path in reversed(wanted):
+            self.thumbnails.ask(path)
 
     def forget(self, path):
         self.pictures.pop(path, None)
-        self.asked.discard(path)
+        self.asked.pop(path, None)
 
     def _pictured(self, path, image, seconds):
-        self.asked.discard(path)
         ratio = QApplication.instance().devicePixelRatio()
         picture = QPixmap()
         if not image.isNull():
@@ -229,6 +253,10 @@ class MovieList(QListView):
         self.setMinimumHeight(CELL.height() // 2)
         self.verticalScrollBar().setSingleStep(CELL.height() // 3)
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.model().ask()
+
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.play.emit()
@@ -244,7 +272,8 @@ class LibraryView(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         self.resize(980, 620)
         keep_inside(self)
-        self.entries, self.task, self._lookers, self._undo, self._playing, self._history = [], None, [], [], None, []
+        self.entries, self.task, self._lookers, self._undo, self._playing, self._history, self._unread = [], None, [], [], None, [], []
+        self._finished, self._ending = False, None  # 閉じたあとか、動いている処理の結果を受け取る関数
         self._style()
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -257,12 +286,13 @@ class LibraryView(QDialog):
         self._choose()
 
     def _style(self):
+        """配色に合わせる。配色を替えたときにも呼ばれる（Editor._change_theme）。"""
         palette = self.editor.palette()
         text, back = palette.color(QPalette.ColorRole.WindowText), palette.color(QPalette.ColorRole.Window)
         light = back.lightness() > 150
         field, line = (back.lighter(104), back.darker(125)) if light else (back.darker(135), back.lighter(190))
         chosen = back.darker(112) if light else back.lighter(210)
-        self.setStyleSheet(VIEW_STYLE % (field.name(), line.name(), line.name(), chosen.name(), text.name(), line.name()))
+        self.setStyleSheet(VIEW_STYLE % (field.name(), line.name(), line.name(), chosen.name(), text.name(), text.name(), line.name(), line.name()))
 
     def _movies_page(self):
         page = QWidget()
@@ -304,12 +334,7 @@ class LibraryView(QDialog):
         self.pages.addWidget(self.view)
         self.pages.addWidget(self.empty)
         rows.addWidget(self.pages, 1)
-        self.detail = QLabel(objectName="muted")
-        self.detail.setTextFormat(Qt.TextFormat.PlainText)
-        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.detail.setWordWrap(True)
-        self.detail.setFixedHeight(self.fontMetrics().height() * 3 + 4)  # 選ぶたびに、格子が上下に動かないように
-        self.detail.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.detail = Reading("選んだ動画の説明")  # 高さが変わらないので、選んでも、格子が上下に動かない
         rows.addWidget(self.detail)
         self.bar = QFrame(objectName="undoBar")
         line = QHBoxLayout(self.bar)
@@ -344,7 +369,7 @@ class LibraryView(QDialog):
             action.setToolTip(tip)
             action.triggered.connect(lambda _=False, call=call: call())
             self.view.addAction(action)
-            button = QPushButton(name, objectName="export" if name == "再生" else "")
+            button = QPushButton(name, objectName={"再生": "export", "削除": "delete"}.get(name, ""))
             button.setAutoDefault(False)
             button.setToolTip(tip)
             button.clicked.connect(action.trigger)
@@ -356,10 +381,9 @@ class LibraryView(QDialog):
             self.actions_of[name] = action
         rows.addLayout(buttons)
         self.undo_action = QAction("元に戻す", self, shortcut=QKeySequence.StandardKey.Undo)
-        self.undo_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
         self.undo_action.setEnabled(False)
         self.undo_action.triggered.connect(self.undo)
-        self.view.addAction(self.undo_action)
+        self.addAction(self.undo_action)  # 窓のどこにいても効く。文字の欄では、欄が先に受け取り、文字を戻す
         self.undo_button.clicked.connect(self.undo_action.trigger)
         self.trash_button.clicked.connect(self.open_trash)
         return page
@@ -381,6 +405,8 @@ class LibraryView(QDialog):
 
     def open(self, tab=0):
         """開くたびに、記録を読み直す。前に開いた位置と大きさは残す。"""
+        self._finished = False
+        self.thumbnails.resume()
         self.tabs.setCurrentIndex(tab)
         self.load()
         self.show()
@@ -401,6 +427,8 @@ class LibraryView(QDialog):
         self._look()
 
     def _look(self):
+        if self._finished:
+            return
         for old in self._lookers:
             old.requestInterruption()
         places, paths = library.folders(self.settings), [entry["path"] for entry in self.entries]
@@ -492,7 +520,7 @@ class LibraryView(QDialog):
             state = {"gone": "\nファイルが、もうありません。「削除」を押すと、一覧から外れます。",
                      "away": "\n保存先のフォルダーが見つかりません。外したドライブなら、つなぐと使えます。"}.get(one.get("_state"), "")
             words = "  ·  ".join(filter(None, (path.name, self.maker(one), length_text(one.get("_seconds") or one.get("seconds")), str(path.parent))))
-            self.detail.setText(f"{words}{state}\n{Movies.prompt(one)[:400]}".strip())
+            self.detail.setText(f"{words}{state}\n{Movies.prompt(one)}".strip())
         elif chosen:
             self.detail.setText(f"{len(chosen)} 本を選んでいます  ·  {gigabytes(total)}")
         else:
@@ -511,6 +539,7 @@ class LibraryView(QDialog):
         self._allow("名前を変える", one and there and not film and not busy,
                     "短編の完成動画は、短編の画面が名前で見つけるため、名前を変えられません。" if film else "")
         self._allow("削除", chosen and not busy, "削除しています。" if busy else "")
+        self.undo_action.setEnabled(bool(self._undo) and not busy)
 
     def _allow(self, name, on, why=""):
         action = self.actions_of[name]
@@ -570,16 +599,17 @@ class LibraryView(QDialog):
         if len(chosen) != 1:
             return
         editor, entry = self.editor, chosen[0]
+        tab = entry.get("engine") in (None, "", "simple", "turbo", "wan")
+        field = editor.instructions.prompt if tab else editor.chat.input
+        draft = field.toPlainText().strip()
+        if draft and draft != entry["prompt"].strip() and not self.ask(
+                "書きかけの文があります", f"入力欄に、書きかけの文があります。作ったときの指示に置き換えますか。\n\n「{draft[:120]}{'…' if draft[120:] else ''}」",
+                "置き換える"):
+            self.tell("入力欄の文を残しました。指示は戻していません。")
+            return
         self.close()
-        if entry.get("engine") in ("turbo", "wan"):
-            editor.instructions.restore_ai(entry)
-            editor._show_editor_tab(0)
-            editor.instructions.prompt.setFocus()
-        else:
-            editor._show_editor_tab(2)
-            editor.chat.input.setPlainText(entry["prompt"])
-            editor.chat.input.setFocus()
-        editor.statusBar().showMessage("作ったときの指示を、入力欄に戻しました。")
+        said = editor.reuse_request(entry)
+        editor.statusBar().showMessage(said)
 
     def open_folder(self):
         chosen = self.selected()
@@ -614,15 +644,29 @@ class LibraryView(QDialog):
                 break
             except ValueError as exc:
                 note = f"{exc}\n"
-        used = library.uses([path], library.folders(self.settings)).get(path)
-        if used and not self.ask("ほかの編集が使っています", self._used_text({path: used}) + "\n名前を変えると、その編集で動画を選び直すことになります。",
-                                 "名前を変える"):
+        places, made = library.folders(self.settings), self._made()
+
+        def change(_task):
+            try:
+                return str(library.rename(path, text, made))
+            except (ValueError, OSError) as exc:
+                return exc
+
+        def looked(used):
+            if used is None:
+                self.tell("名前の変更をやめました。")
+            elif used and not self.ask("ほかの編集が使っています", self._used_text(used) + "\n名前を変えると、その編集で動画を選び直すことになります。",
+                                       "名前を変える"):
+                self.tell("名前の変更をやめました。")
+            else:
+                self._run(change, lambda target: self._renamed(entry, target), "名前を変えています…")
+        self._run(lambda task: library.uses([path], places, task.check), looked, "使っている編集が無いかを確かめています…")
+
+    def _renamed(self, entry, target):
+        if not isinstance(target, str):
+            self.tell(str(target or "名前を変えられませんでした。"))
             return
-        try:
-            target = str(library.rename(path, text, self._made()))
-        except (ValueError, OSError) as exc:
-            self.tell(str(exc))
-            return
+        path = entry["path"]
         self.model.forget(path)
         library.forget(self.settings, path)
         kept = {key: value for key, value in entry.items() if not key.startswith("_")}
@@ -675,20 +719,32 @@ class LibraryView(QDialog):
 
         def look(task):
             away = set()
-            states = {entry["path"]: state_of(entry["path"], away)[0] for entry in chosen}
-            return states, library.uses([path for path, state in states.items() if state == "ok"], places, task.check)
+            states, unread = {entry["path"]: state_of(entry["path"], away) for entry in chosen}, []
+            used = library.uses([path for path, state in states.items() if state[0] == "ok"], places, task.check, unread)
+            return states, used, unread
         self._run(look, lambda answer: self._looked(chosen, answer), "使っている編集が無いかを確かめています…")
 
     def _looked(self, chosen, answer):
         if answer is None:
             self.tell("削除をやめました。何も消していません。")
             return
-        states, used = answer
+        states, used, unread = answer
+        sizes, states = {path: state[1] for path, state in states.items()}, {path: state[0] for path, state in states.items()}
         if used and not self.ask("ほかの編集が使っています", self._used_text(used) + "\n削除すると、その編集で動画を選び直すことになります。",
                                  "ごみ箱へ移す"):
             self.tell("削除をやめました。何も消していません。")
             return
         there = [entry for entry in chosen if states[entry["path"]] == "ok"]
+        other = [entry for entry in there if entry.get("size_bytes") and entry["size_bytes"] != sizes[entry["path"]]]
+        if other:
+            names = "\n".join(f"・{Path(each['path']).name}" for each in other[:8]) + (f"\n・ほか {len(other) - 8} 本" if len(other) > 8 else "")
+            if not self.ask("作ったときと違う動画です", "次の動画は、記録した大きさと違います。同じ名前の別の動画に替わったか、"
+                            f"ほかのアプリで直した物です。\n\n{names}\n", "ごみ箱へ移す"):
+                self.tell("削除をやめました。何も消していません。")
+                return
+            for entry in other:
+                entry["size_bytes"] = sizes[entry["path"]]  # いま見て、消すと決めた物。このあとで替わった物は、消さない
+        self._unread = unread
         lost = [entry for entry in chosen if states[entry["path"]] != "ok"]
         self._discard(there, lost, away=sum(states[entry["path"]] == "away" for entry in lost))
 
@@ -700,7 +756,10 @@ class LibraryView(QDialog):
                   lambda number: self.said.setText(f"{'消' if forever else 'ごみ箱へ移'}しています…  {number + 1} / {len(entries)}"))
 
     def _discarded(self, results, lost, away, forever, before):
-        results = results or []
+        if results is None:  # 1 本ごとの失敗は結果に入る。ここに来るのは、思わぬ理由で止まったときだけ
+            self._look()
+            self.tell("削除の途中で止まりました。一覧を調べ直しています。消えた動画は、ごみ箱にあります。", trash=True)
+            return
         gone = [each for each in results if each.moved]
         away_now = [each.entry for each in results if isinstance(each.error, disposal.Gone)]
         self._drop([each.entry for each in gone] + list(lost) + away_now)
@@ -726,8 +785,11 @@ class LibraryView(QDialog):
             said.append(f"{len(stuck)} 本は、消していません。")
         if failed:
             said.append(f"{len(failed)} 本は消せませんでした。{Path(failed[0].entry['path']).name}: {failed[0].error}")
-        self._undo = trashed, [*lost, *away_now]
-        self.tell("".join(said), undo=bool(trashed or listed), trash=bool(trashed) and not all(each.moved[0].kept for each in trashed))
+        if trashed and self._unread:
+            said.append(f"「{Path(self._unread[0]).name}」を読めないため、その編集が使っているかは確かめていません。")
+        if trashed or listed:
+            self._undo.append(Deleted(trashed, [*lost, *away_now], self._history))
+        self.tell("".join(said), latest=bool(trashed or listed), trash=bool(trashed) and not all(each.moved[0].kept for each in trashed))
 
     def _drop(self, entries):
         """一覧と記録から外す。"""
@@ -748,24 +810,26 @@ class LibraryView(QDialog):
             self.view.clearSelection()
 
     def undo(self):
-        """直前の削除を戻す。"""
+        """いちばん新しい削除を戻す。続けて押すと、その前の削除を戻す。"""
         if not self._undo or self.task is not None:
             return
-        (trashed, lost), self._undo = self._undo, []
-        self.undo_action.setEnabled(False)
+        self.tabs.setCurrentIndex(0)  # 「片付け」で押したときも、戻った動画と結果が見えるように
+        last = self._undo[-1]
 
         def back(_task):
             answers = []
-            for each in trashed:
+            for each in last.trashed:
                 try:
                     library.bring_back(each)
                     answers.append(None)
                 except (disposal.Refused, OSError) as exc:
                     answers.append(exc)
             return answers
-        self._run(back, lambda answers: self._restored(trashed, lost, answers or []), "元に戻しています…")
+        self._run(back, lambda answers: self._restored(last, answers or [disposal.Refused("途中で止まりました。")] * len(last.trashed)),
+                  "元に戻しています…")
 
-    def _restored(self, trashed, lost, answers):
+    def _restored(self, last, answers):
+        trashed, lost = last.trashed, last.lost
         back = [each.entry for each, error in zip(trashed, answers) if error is None]
         failed = [(each, error) for each, error in zip(trashed, answers) if error is not None]
         for entry in [*back, *lost]:
@@ -773,15 +837,29 @@ class LibraryView(QDialog):
         names = {same_name(entry["path"]) for entry in [*back, *lost]}
         from .desktop import merge_history
         self.editor.library_changed(merge_history(self.editor._history_records,
-                                                  [each for each in self._history if same_name(each["path"]) in names]), {})
+                                                  [each for each in last.history if same_name(each["path"]) in names]), {})
+        self._undo.remove(last)
+        if failed:
+            self._keep_trying(last, failed)
         self.load()
         self._select({entry["path"] for entry in back})
         text = f"{len(names)} 本を元に戻しました。" if names else ""
         if failed:
             lost_place = [each for each, _ in failed if not each.moved[0].kept]
             text += f"{len(failed)} 本は戻せませんでした。" + (
-                "「ごみ箱を開く」を押し、動画を右クリックして「元に戻す」を選んでください。" if lost_place else str(failed[0][1]))
-        self.tell(text, trash=bool(failed))
+                "「ごみ箱を開く」を押し、動画を右クリックして「元に戻す」を選んでください。そのあとで、もう一度ここの「元に戻す」を押すと、一覧にも戻ります。"
+                if lost_place else str(failed[0][1]))
+        self.tell(text, latest=bool(failed) and self._undo[-1:] == [last], trash=bool(failed))
+
+    def _keep_trying(self, last, failed):
+        """戻せなかった分を残し、もう一度押せるようにする。続けて失敗したら後ろに回し、その前の削除を戻せるようにする。
+
+        ごみ箱を空にして無くなった物は、2 回目で諦める。残すと、戻せない「元に戻す」が出続ける。"""
+        last.lost, last.tried = [], last.tried + 1
+        again = last.tried % 2 == 0
+        last.trashed = [each for each, error in failed if not (again and each.moved[0].kept and isinstance(error, disposal.Gone))]
+        if last.trashed:
+            self._undo.insert(0 if again else len(self._undo), last)
 
     def open_trash(self):
         done = QProcess.startDetached("explorer.exe", ["shell:RecycleBinFolder"])[0] if os.name == "nt" else \
@@ -792,15 +870,20 @@ class LibraryView(QDialog):
     # --- 知らせと、裏の処理 ---
 
     def _run(self, work, done, text, told=None):
+        if self._finished:
+            return
         self.undo_button.hide()
         self.trash_button.hide()
         task = self.task = Task(work, self)
 
         def finished(answer):
-            self.task = None
+            if self._ending is not finished:  # アプリを閉じるときに、先に受け取った
+                return
+            self.task = self._ending = None
             self.bar.hide()
             done(answer)
             self._choose()
+        self._ending = finished
         task.done.connect(finished)
         if told:
             task.told.connect(told)
@@ -810,15 +893,26 @@ class LibraryView(QDialog):
         self._choose()
         task.start()
 
-    def tell(self, text, undo=False, trash=False):
-        self.said.setText(text)
-        self.undo_action.setEnabled(undo)
-        self.undo_button.setVisible(undo)
+    def tell(self, text, latest=False, trash=False):
+        """知らせを出す。戻せる削除が残っている間は、ほかの知らせでも「元に戻す」を出す。latest は、この知らせが、その削除の物か。"""
+        self.said.setText(breakable(text))
+        self.undo_action.setEnabled(bool(self._undo) and self.task is None)
+        self.undo_button.setText("元に戻す" if latest else "前の削除を元に戻す")
+        self.undo_button.setToolTip(self._undo_tip())
+        self.undo_button.setVisible(bool(self._undo))
         self.trash_button.setVisible(trash)
         self.bar.setVisible(bool(text))
 
+    def _undo_tip(self):
+        if not self._undo:
+            return ""
+        entries = [*(each.entry for each in self._undo[-1].trashed), *self._undo[-1].lost]
+        return f"「{Path(entries[0]['path']).name}」{f'など {len(entries)} 本' if entries[1:] else ''}を、元に戻します（Ctrl + Z）。"
+
     def ask(self, title, text, yes):
         """戻せないことか、ほかに響くことだけを聞く。初めに選ばれているのは、やめる方。"""
+        if self._finished:  # アプリを閉じている途中は、聞かずにやめる
+            return False
         box = QMessageBox(QMessageBox.Icon.Warning, title, text, QMessageBox.StandardButton.NoButton, self)
         box.setTextFormat(Qt.TextFormat.PlainText)
         agree = box.addButton(yes, QMessageBox.ButtonRole.DestructiveRole)
@@ -844,12 +938,16 @@ class LibraryView(QDialog):
         self._look()
 
     def finish(self):
-        """アプリを閉じる前に、裏の処理を終わらせる。消している途中の 1 つは、終わるまで待つ。"""
+        """アプリを閉じる前に、裏の処理を終わらせる。消している途中の 1 つは、終わるまで待ち、結果を記録に残す。"""
+        self._finished = True
+        self.close()
         self.cleanup.finish()
         self.thumbnails.stop()
         for task in filter(None, (self.task, *self._lookers)):
             task.requestInterruption()
             task.wait()
+        if self._ending is not None:
+            self._ending(self.task.answer)
         self.task, self._lookers = None, []
 
     def keyPressEvent(self, event):

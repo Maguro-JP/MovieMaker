@@ -14,7 +14,7 @@ class Task(QThread):
     def __init__(self, work, parent=None):
         super().__init__(parent)
         self._work = work
-        self.error = None
+        self.answer = self.error = None
 
     def check(self):
         if self.isInterruptionRequested():
@@ -22,7 +22,8 @@ class Task(QThread):
 
     def run(self):
         try:
-            self.done.emit(self._work(self))
+            self.answer = self._work(self)
+            self.done.emit(self.answer)
         except Stopped:
             self.done.emit(None)
         except Exception as exc:  # 理由を画面に出せるように残す。詳しくはログに書く
