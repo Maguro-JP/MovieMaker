@@ -50,6 +50,56 @@ class StoreTest(unittest.TestCase):
         self.stream.assert_called_once_with(self.item)
         self.assertEqual(events, [(len(self.fixture), len(self.fixture))])
 
+    def test_a_mark_is_held_from_the_first_check_to_the_last(self):
+        seen, real = [], m._check
+
+        def check(*args):
+            if self.root.exists():
+                seen.append(m.fetching(self.root))
+            return real(*args)
+        with patch.object(m, "_check", side_effect=check):
+            self.download(progress=lambda *_: seen.append(m.fetching(self.root)))
+            self.download()
+        self.assertEqual((len(seen) > 2, all(seen), m.fetching(self.root)), (True, True, False))
+        self.assertEqual([p for p in self.root.rglob("*") if p.is_file()], [self.target])
+
+    def test_two_downloads_keep_their_own_marks(self):
+        with m._FetchMark(self.root, m.FILES) as first:
+            self.assertFalse(self.cache.exists())  # 取得が決まるまで、フォルダーも作らない
+            first.take(make=True)
+            with m._FetchMark(self.root, m.FILES):
+                self.assertEqual(len(m._fetch_marks(self.root)), 2)
+            self.assertTrue(m.fetching(self.root))
+        self.assertEqual(m._fetch_marks(self.root), [])
+
+    def test_a_mark_left_by_a_crash_is_ignored_and_removed(self):
+        self.download()
+        left = self.root / f"{m.FETCHING}ab12cd34"
+        left.touch()
+        self.assertFalse(m.fetching(self.root))
+        self.assertTrue(m.files_present(self.root, m.FILES))
+        self.assertEqual((m.broken_files(self.root, m.FILES), m.partial_files(self.root, m.FILES), m.snapshot_root(self.cache)), ((), (), self.root))
+        self.assertEqual(self.download()[0].status, "verified")
+        self.assertFalse(left.exists())
+
+    def test_the_download_goes_on_where_a_mark_cannot_be_made(self):
+        real = os.open
+        with patch.object(m.os, "open", side_effect=lambda path, *more: (_ for _ in ()).throw(PermissionError(13, "x"))
+                          if m.FETCHING in str(path) else real(path, *more)):
+            self.assertEqual(self.download()[0].status, "verified")
+        self.assertEqual(self.target.read_bytes(), self.fixture)
+
+    def test_a_mark_is_seen_from_another_process(self):
+        import subprocess
+        import sys
+        code = ("import sys; from pathlib import Path; from moviemaker import video_model_store as m; "
+                "sys.exit(m.fetching(Path(sys.argv[1])))")
+        self.root.mkdir(parents=True)
+        with m._FetchMark(self.root, m.FILES):
+            during = subprocess.run([sys.executable, "-c", code, str(self.root)], cwd=Path(m.__file__).parents[1]).returncode
+        after = subprocess.run([sys.executable, "-c", code, str(self.root)], cwd=Path(m.__file__).parents[1]).returncode
+        self.assertEqual((during, after), (1, 0))
+
     def test_complete_model_is_checked_only_once_on_redownload(self):
         self.download()
         with patch.object(m, "_check", wraps=m._check) as check:

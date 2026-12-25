@@ -686,7 +686,7 @@ class StoppedTest(Case):
         self.assertIn("SD-Turbo", dialog.heading.text())
         self.assertIn("通信に失敗しました", dialog.message.text())
         self.assertNotIn("ダウンロード", dialog.message.text())  # この画面に無いボタンの名前を出さない
-        self.assertEqual(self.buttons(dialog), ["あとで", first_setup.RESUME])
+        self.assertEqual(self.buttons(dialog), [video_model_store.LOCAL, "あとで", first_setup.RESUME])
         done = len(self.runner.calls)
         self.broken.clear()
         dialog.start_button.click()
@@ -1392,8 +1392,8 @@ class EveryModelRecoversTest(RecoverCase):
                 self.assertEqual(self.plan(kind).items, [])
 
     def test_a_translator_without_a_model_profile_is_fetched_again_through_the_window(self):
-        """印の無い作り方（AI 作画、短編、動画編集）でも、黙って 430 MB を取り直さない。"""
-        for broken in ("vocab.json", "onnx/decoder_model.onnx"):
+        """印の無い作り方（AI 作画、短編、動画編集）でも、黙って 220 MB を取り直さない。"""
+        for broken in ("vocab.json", "onnx/decoder_model_fp16.onnx"):
             with self.subTest(broken):
                 self.forget()
                 self.fetch("turbo", "translator")
@@ -1501,7 +1501,7 @@ class EveryModelRecoversTest(RecoverCase):
                 self.shared_translator()
                 own = translator_model_store.snapshot_root()
                 if half:
-                    (own / "onnx/decoder_model.onnx").unlink()
+                    (own / "onnx/decoder_model_fp16.onnx").unlink()
                 else:
                     (own / "vocab.json").write_bytes(b"#" * len("translator"))
                 for _ in range(2):

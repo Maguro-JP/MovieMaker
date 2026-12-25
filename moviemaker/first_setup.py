@@ -44,6 +44,9 @@ FETCH_ONLY = "AI の準備は要りません。モデルを取得するだけで
 GPU_START = "GPU 用の準備をして作る"  # 「AI 作画で作る」と並べるとき。どちらが準備の要る方かを、ボタンだけで見分けられるようにする
 
 
+SPEED_SECONDS, SLEPT = 60, 20  # 残り時間を、直前の何秒の速さで見積もるか。時計が何秒止まったら、スリープとみなすか
+
+
 @dataclass
 class Item:
     """入れる物の 1 つ。profile が無い物は、AI の準備。"""
@@ -114,7 +117,7 @@ def translator_ready(model_path=""):
     from . import translator_model_store as model
     if bundled_models.ready(bundled_models.TRANSLATOR):
         return True
-    chosen = _set_by_env("MOVIEMAKER_TRANSLATOR", model.snapshot_root(hub_folder()), model._FILES, model._LEGACY_FILES)
+    chosen = _set_by_env("MOVIEMAKER_TRANSLATOR", model.snapshot_root(hub_folder()), model._FILES, model._FULL_FILES, model._LEGACY_FILES)
     return model.find(model_path=model_path) is not None if chosen is None else chosen
 
 
@@ -465,6 +468,8 @@ class FirstSetup(QDialog):
     閉じたときの outcome は、"ok"（全部済んだ）、"later"（始めなかった）、"stopped"（途中で止まった）。
     """
 
+    _local = _local_for = None  # 通信の代わりに使うフォルダーと、それを選んだ段
+    _marks = ()  # いまの段の、直前 1 分の（時刻, 取れている量）
     _moved = ""  # いまの段のモデルを、決めてある保存先と違う場所に置いたことの知らせ
 
     def __init__(self, parent, plan, *, work="", gpu=False, started=False, after="", drawing=None, draw_first=False, draw_note=""):
@@ -518,6 +523,11 @@ class FirstSetup(QDialog):
         self.copy_button.clicked.connect(self._copy_record)
         self.copy_button.hide()
         row.addWidget(self.copy_button)
+        self.local_button = QPushButton(store.LOCAL)
+        self.local_button.setAutoDefault(False)
+        self.local_button.clicked.connect(self._choose_local)
+        self.local_button.hide()
+        row.addWidget(self.local_button)
         row.addStretch(1)
         self.later_button = QPushButton("あとで")
         self.later_button.clicked.connect(self.reject)
@@ -640,6 +650,9 @@ class FirstSetup(QDialog):
             self._offer(checked=self.start_button.text() == CHECK_SPACE)  # 調べ直すだけにする。空きができても、押した言葉と違うことは始めない
             self._fit()
         else:
+            # 足りないフォルダーを選んだあとでも、通信に戻れるようにする。フォルダーは忘れない。写す途中で止めた人が、
+            # 選び直さずに続けられるように、そろっていればそこから写す
+            self._local_for = None
             self._begin()
 
     def running(self):
@@ -662,6 +675,7 @@ class FirstSetup(QDialog):
         self.later_button.hide()
         self.start_button.hide()
         self.copy_button.hide()
+        self.local_button.hide()
         self.start_button.setDefault(False)
         if self.exit:
             self.exit.button.setDefault(False)
@@ -688,7 +702,7 @@ class FirstSetup(QDialog):
         mark = self.table.rows[self.plan.items.index(self._current)][0]
         mark.setText("▶")
         self._began, self._note, self._step, self._moved = time.monotonic(), "", "", ""
-        self._seen, self._start_bytes = {}, None
+        self._seen, self._start_bytes, self._marks = {}, None, []
         self._cancelled = False
         self.bar.setRange(0, 0)
         try:
@@ -727,14 +741,22 @@ class FirstSetup(QDialog):
     def _on_result(self, result):
         self._result = result
 
+    def _choose_local(self):
+        """取得の代わりに、別の PC で取得した物のフォルダーを使う。1 つのフォルダーに全部あれば、続くモデルでも聞かない。"""
+        if folder := model_download_view.choose_local_folder(self):
+            self._local, self._local_for = folder, self._current
+            self._begin()
+
     def _fetch(self):
         # 壊れたファイルが残っていても、利用者にフォルダーを開かせずに、その分を取得し直す
-        job = model_download_view.Transfer(hub_folder(), True, self, self._current.profile, replacing=True)
+        job = model_download_view.Transfer(hub_folder(), True, self, self._current.profile, replacing=True,
+                                           source=self._local, fallback=self._current is not self._local_for)
         self._result = None
         job.progress.connect(self._on_bytes)
         job.note.connect(self._on_note)
         job.aside.connect(self._on_aside)
         job.place.connect(self._on_place)
+        job.picked.connect(self._on_picked)
         job.result.connect(self._on_fetched)
         return job
 
@@ -750,6 +772,13 @@ class FirstSetup(QDialog):
 
     def _on_place(self, text):
         self._moved = text
+
+    def _on_picked(self, profile):
+        """別の版の一式を使うことになった。残りと進み具合を、そちらで数える。"""
+        item = self._current
+        item.profile = profile
+        item.size = item.space = model_download_view.remaining(profile, hub_folder())
+        self._seen, self._start_bytes = {}, None
 
     def _on_bytes(self, path, done, _size):
         """ファイルごとの進みを、段の全体の進みにする。"""
@@ -776,18 +805,33 @@ class FirstSetup(QDialog):
     def _detail(self, text):
         self.table.rows[self.plan.items.index(self._current)][2].setText(text)
 
+    def _speed(self, now):
+        """この 1 分の、1 秒に取れた量。まだ分からないときと、1 分の間に何も取れていないときは 0。
+
+        始めからの平均では、PC のスリープと、通信が止まっていた時間まで数え、そのあと、残り時間が何倍にも長く出る。
+        """
+        if self._marks and (now - self._marks[-1][0] > SLEPT or self._have < self._marks[-1][1]):
+            self._marks = []  # スリープから戻ったか、ファイルを最初から取り直している
+        self._marks = [*self._marks, (now, self._have)]
+        while now - self._marks[0][0] > SPEED_SECONDS:
+            del self._marks[0]
+        began, had = self._marks[0]
+        return (self._have - had) / (now - began) if now - began > 10 else 0
+
     def _tell_progress(self):
         if self._current is None or self._cancelled:
             return
         place = f"{self.plan.items.index(self._current) + 1} / {len(self.plan.items)} 段目　{self._current.name}"
-        spent = time.monotonic() - self._began
+        now = time.monotonic()
+        spent = now - self._began
         lines = [place, self._step] if self._step else [place]
         if self._start_bytes is not None:
-            left, moved = total(self._current.profile) - self._have, self._have - self._start_bytes
+            left = total(self._current.profile) - self._have
+            speed = self._speed(now)
             if left <= 0:
                 lines.append("取得した物が正しいかを確かめています。")
-            elif spent > 10 and moved > 0:
-                lines.append("この段の残り時間の目安　" + rest_text(left / (moved / spent)))
+            elif speed:
+                lines.append("この段の残り時間の目安　" + rest_text(left / speed))
         # 通信が遅い間も、止まって見えないように、いつも出す
         lines.append(f"この段を始めてから　{int(spent // 60)} 分 {int(spent % 60)} 秒")
         lines += [text for text in (self._note, self._moved) if text]
@@ -873,6 +917,7 @@ class FirstSetup(QDialog):
         self.start_button.setText(self._resume)
         self.start_button.show()
         self.copy_button.setText(gpu_setup.COPY)
+        self.local_button.setVisible(item.profile is not None and not self._cancelled)
         self.copy_button.setVisible(item.profile is None and bool(self.log) and not self._cancelled)
         self._recommend(True)  # 止まった準備を繰り返させるより、いま作れる方を勧める
         self._fit()

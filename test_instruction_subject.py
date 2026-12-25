@@ -349,7 +349,9 @@ class BuildTest(unittest.TestCase):
                 watch = Watch()
                 self.app.installEventFilter(watch)
                 try:
-                    with patch("moviemaker.getting_started.gpu_ready", return_value=(ready, "")):
+                    with patch("moviemaker.getting_started.gpu_ready", return_value=(ready, "")), \
+                            patch("moviemaker.getting_started.can_draw", return_value=False), \
+                            patch("moviemaker.first_setup.model_ready", return_value=True):
                         ui = Instructions()
                 finally:
                     self.app.removeEventFilter(watch)

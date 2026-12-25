@@ -127,7 +127,7 @@ def _places(config, env):
             yield place, items, (), import_module(f"{__package__}.{name}_model_store").snapshot_root(hub_folder()), ""
             continue
         module = import_module(f"{__package__}.{name}_model_store")
-        files = tuple({item.path: item for item in getattr(module, "_LEGACY_FILES", ()) + module._FILES}.values())  # 語彙は両方にある
+        files = tuple({item.path: item for item in getattr(module, "_LEGACY_FILES", ()) + getattr(module, "_FULL_FILES", ()) + module._FILES}.values())  # 語彙は両方にある
         managed = module.snapshot_root(hub_folder())
         shared = [(_hub_snapshot(module.REPOSITORY, module.REVISION), files, files, managed, "")]
         if name == "translator":

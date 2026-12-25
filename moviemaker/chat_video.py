@@ -17,6 +17,9 @@ def sample():
 _DIGITS = r"\d{1,6}"
 _FPS = re.compile(r"(" + _DIGITS + r"(?:\." + _DIGITS + r")?)\s*(?:fps|コマ毎秒)", re.I)
 
+_FPS_FIRST = re.compile(r"fps ?[:：=] ?(" + _DIGITS + r")(?!\d|\s*秒)", re.I)  # fps:60
+_MINUTES = re.compile(r"(?<![\d時])(\d{1,4})[ \t]?分[ \t]?$")  # 「1分30秒」の、秒の前
+
 
 def _cut_number(text, match):
     """6 桁を超える数の、後ろの桁だけを読んだか。その数は、どの上限も超えているので通さない。"""
@@ -25,6 +28,7 @@ def _cut_number(text, match):
 
 
 def output_fps(text, default=60):
+    text = _FPS_FIRST.sub(r"\1fps ", text)
     rates = list(_FPS.finditer(text))
     if not rates:
         return default
@@ -35,7 +39,8 @@ def output_fps(text, default=60):
 
 
 # Strip only a standalone duration at an edge, not prose such as "hold for 2 seconds".
-_DURATION = r"((?:[-−－]\s*)?" + _DIGITS + r"(?:[.．]" + _DIGITS + r")?)"
+# 「4-5秒」の横線は、負の印ではなく範囲の印。
+_DURATION = r"((?:(?<!\d)[-−－]\s*)?" + _DIGITS + r"(?:[.．]" + _DIGITS + r")?)"
 _CONTROL = _DURATION + r"[ \t]*(?:秒|secs?\b|seconds?\b)"
 _SEPARATOR = r"[。．.!！:：,、，;；\n]"
 _DURATION_FIRST = re.compile(r"^\s*" + _CONTROL + r"[ \t]*" + _SEPARATOR + r"\s*", re.I)
@@ -56,6 +61,18 @@ def video_prompt(text, limit, default=4, fit=False):
     if edge and legacy and legacy.start(1) < edge.start(1):
         edge = None
     amount = edge or legacy
+    from .generate_ai import _JAPANESE, ends_with_label, written_seconds
+    if amount and (minutes := _MINUTES.search(text[max(0, amount.start(1)-8):amount.start(1)])):
+        seconds = written_seconds(text)
+        if seconds is None and _COUNTED.match(text, amount.end()):  # 猫が1分30秒歩く
+            seconds = int(minutes[1])*60 + float(amount[1].replace("．", "."))
+        # 「1分1秒を争うレース」の数は、長さではない。文は変えない。長さは、英訳の前に分ごと外れる
+        return (default if seconds is None else _fit(seconds, limit, fit)), text
+    # 5 seconds、五秒、1分。英語だけの文（hold for 2 seconds, then blink）は、訳さずに渡すので、長さとしても読まない
+    if not amount and _JAPANESE.search(text) and (seconds := written_seconds(text)):
+        return _fit(seconds, limit, fit), text
+    if edge and ends_with_label(text[:edge.start()]):
+        edge = None  # 「長さ：5秒」は、見出しの語と一緒に英訳の前に外れる
     if amount and not edge and _COUNTED.match(text, amount.end()):
         amount = _SET_APART.search(text) or amount  # 文は変えない。終わりの秒数は、英訳の前に外れる
     if not amount:
@@ -66,6 +83,11 @@ def video_prompt(text, limit, default=4, fit=False):
         number = float(re.sub(r"\s", "", value).translate(str.maketrans("−－．", "--.")))
         return limit if _cut_number(text, amount) else min(limit, max(1, round(number))), prompt or text
     return _whole_seconds(value, limit, cut=_cut_number(text, amount)), prompt or text
+
+
+def _fit(seconds, limit, fit):
+    """読めた秒数を、fit なら作れる中でいちばん近い整数にし、そうでなければ作れない秒数を断って返す。"""
+    return min(limit, max(1, round(min(seconds, 999999)))) if fit else _whole_seconds(f"{seconds:g}" if seconds < 1e6 else "999999", limit)
 
 
 def _whole_seconds(value, limit, cut=False):
@@ -80,12 +102,35 @@ def _whole_seconds(value, limit, cut=False):
 
 
 _LENGTH_ONLY = re.compile(r"\s*(?:長さ[はを]?[ \u3000]?)?" + _CONTROL + r"\s*[。.!！]?\s*", re.I)
-_LENGTH_TAIL = re.compile(r"(?<=秒)(?:間)?(?:で|に(?:して)?)?(?:作って|お願い(?:します)?)?(?:ください)?[。.!！]?$")
+_LENGTH_TAIL = re.compile(r"(?:(?<=秒)|(?<=\d分))(?:間)?(?:で|に(?:して)?)?(?:作って|お願い(?:します)?)?(?:ください)?[。.!！]?$")
 # このあとの秒数は、動画の一部（最後の 2秒）か、数え上げ（1秒、2秒）。
 _PART_OR_COUNT = re.compile(r"(?:(?:最初|最後|残り|途中|あと|前半|後半)[のはに]?|秒)[、,，]?\s*$")
 
 # 空白のあとの秒数は、助詞のすぐあとなら、出来事の秒数（静止する時間は 2秒、赤い服で 3秒）。「長さは 3秒」は長さ。
 _OF_AN_EVENT = re.compile(_PART_OR_COUNT.pattern + r"|(?<!長さ)(?:は|を|が|の|で|まで)$")
+
+
+def _in_seconds(body):
+    """終わりに分けて書いた「1分」「五秒」「5 seconds」を「60秒」の形にそろえる。初めの依頼と同じ決まりで読む。
+
+    「お湯を入れて 3分」の「3分」は出来事の時間かもしれないので、分は、初めの依頼で長さと読む形と、
+    変え方（もっと明るく、夜にして）のあとだけを読む。"""
+    from .generate_ai import _LENGTH, _MINUTES_WORD, _SENTENCE, written_seconds
+    if (first := re.match(rf"(?:{_LENGTH})(?=[。\n])", body[:60], re.I)) and not re.fullmatch(_DURATION + r"\s*秒間?", first[0]):
+        seconds = written_seconds(first[0])  # 五秒。夜にして
+        return body if seconds is None else f"{min(seconds, 999999):g}秒{body[first.end():]}"
+    match = re.search(rf"(?:^|(?<=[\s、。,，]))(?:{_LENGTH})$", body.rstrip("。.!！")[-60:], re.I)
+    if not match or re.fullmatch(_DURATION + r"\s*秒間?", match[0]):
+        return body
+    start = max(0, len(body.rstrip("。.!！")) - 60) + match.start()
+    head = body[:start].rstrip()
+    if re.search("[一二三四五六七八九十]\\s*[、,，]$", head):
+        return body  # 「二、三秒」は、おおよその長さ。「三秒」だけを切り取ると、「二」が変える内容として残る
+    said = head.rstrip("、,，。\n ")
+    if _MINUTES_WORD.search(match[0]) and said and not re.search("く$|[くに]して$", said) and not _SENTENCE.search(said[-200:]):
+        return body
+    seconds = written_seconds(match[0])
+    return body if seconds is None else f"{body[:start]}{min(seconds, 999999):g}秒"
 
 
 def added_length(text, limit):
@@ -97,6 +142,7 @@ def added_length(text, limit):
     # 桁の多すぎる数も、作れない長さとして断れるように、読める桁数にそろえる
     body = re.sub(r"(?<!\d)\d{7,}(?=[ \t]{0,20}秒)", "999999", body)
     body = re.sub(r"(?<!\s)[ \u3000]{2,20}(?=\S{1,16}$)", " ", body)
+    body = _in_seconds(body)
     match = _LENGTH_ONLY.fullmatch(body) or _DURATION_LAST.search(body) or _SET_APART.search(body)
     if match and (_OF_AN_EVENT if match.re is _SET_APART else _PART_OR_COUNT).search(body[max(0, match.start()-20):match.start()]):
         match = None

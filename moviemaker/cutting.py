@@ -14,6 +14,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from .atomic_output import atomic_output, publish_new_file
 from .media_check import require_decodable_video, source_color
 from .pipeline import BT709_FILTER, BT709_TAGS, ffmpeg_run, ffmpeg_start
+from .disposal import own_work
 from .save_location import NO_SPACE, full_folder_message, missing_folder, ready_work_folder, save_video, saving, usable_path, work_folder
 
 EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
@@ -393,7 +394,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             raise InterruptedError("生成を中止しました。")
     if bridge and auto and same_motion(movie,row,progress,cancelled):
         return None
-    with saving(path, tempfile.gettempdir()), tempfile.TemporaryDirectory(prefix="motion-") as tmp:
+    with saving(path, tempfile.gettempdir()), own_work(tempfile.TemporaryDirectory(prefix="motion-")) as tmp:
         def edge(clip, tail):
             check()
             n = 5 if tail else 4
@@ -731,7 +732,7 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
         scale = 640 / max(w, h)
         w, h = (round(x * scale / 2) * 2 for x in (w, h))
     fps = movie.fps
-    with saving(working=tempfile.gettempdir()), tempfile.TemporaryDirectory(prefix="movie-cut-") as folder:
+    with saving(working=tempfile.gettempdir()), own_work(tempfile.TemporaryDirectory(prefix="movie-cut-")) as folder:
         root = Path(folder)
         parts = []
         for i, c in enumerate(movie.clips):

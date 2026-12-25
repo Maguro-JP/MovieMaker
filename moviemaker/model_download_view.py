@@ -1,7 +1,7 @@
 """公式動画モデルを明示操作で共有フォルダーに取得する。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import errno
 import threading
 from typing import Callable
@@ -9,7 +9,7 @@ from typing import Callable
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QVBoxLayout,
+    QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QVBoxLayout,
 )
 
 from . import video_model_store as store
@@ -37,6 +37,8 @@ class DownloadProfile:
     ready_note: str = "AI動画の動作確認はまだです。"
     # 取得済みかを容量だけで素早く見るための一覧（空なら判定しない）
     files: tuple = ()
+    # 同じ働きをする、別の版の一式（DownloadProfile）。取得を始めるときに、使える方を選ぶ（Transfer.pick）
+    others: tuple = ()
 
 
 def wan_profile():
@@ -127,16 +129,29 @@ def writer_profile():
 
 
 def translator_profile():
+    from . import translator_model_store as model
+
+    # 前の版で取得した物があれば、その一式を数える（取り直しに見せない）
+    try:
+        files = model.wanted(model.snapshot_root())
+    except store.ModelStoreError:
+        files = model._FILES
+    other = model._FULL_FILES if files is model._FILES else model._FILES
+    return replace(_translator_set(files), others=(_translator_set(other),))
+
+
+def _translator_set(files):
+    """翻訳モデルの、files の一式（16 ビットか、前の版の 32 ビット）。画面が数える物と、取得する物を、同じ一式にする。"""
     from . import bundled_models, translator_model_store as model
 
     def download(**kwargs):
-        model.download(**kwargs)
-        return len(model._FILES)
+        model.download(files=files, **kwargs)
+        return len(files)
 
     def verify(cache, **kwargs):
         root = model.snapshot_root(cache)
         return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
-                   for file in model._FILES)
+                   for file in files)
 
     source = f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}"
     return DownloadProfile(
@@ -144,11 +159,11 @@ def translator_profile():
         "日本語の指示をこのPC内で英語へ変換します。英語の指示には不要です。"
         "動画モデルとは別に取得できます。"  # 大きさは下の行が出す。2 か所に書くと、言い方がずれる
         + _bundled_note(bundled_models.TRANSLATOR),
-        model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
+        model.REVISION, model.TOTAL_BYTES if files is model._FILES else sum(item.size for item in files), len(files), model.snapshot_root,
         download, verify, "配布元・保存先・通信量を確認しました",
         terms_url=source,
         ready_note="取得済みの動画モデルに日本語で指示を送ると、自動でこの翻訳モデルを使います。",
-        files=model._FILES,
+        files=files,
     )
 
 
@@ -235,6 +250,11 @@ def remaining(profile, cache):
     return max(0, left - sum(size for _, size in _partials(profile, cache)))
 
 
+def choose_local_folder(parent):
+    """別の PC で取得した物のフォルダーを、利用者に選ばせる。選ばなければ空。"""
+    return QFileDialog.getExistingDirectory(parent, "別の PC で取得したモデルのフォルダーを選ぶ")
+
+
 class Transfer(QThread):
     # どちらも、ファイルは保存先から見た場所（フォルダーを含む）で渡す。一覧には、フォルダーだけが違う同じ名前のファイルがある
     progress = Signal(str, object, object)
@@ -245,17 +265,52 @@ class Transfer(QThread):
     aside = Signal(str)
     # 決めてある保存先に置けず、別の場所に取得すること（文）
     place = Signal(str)
+    # 画面が見せていた物とは別の一式を使うこと（DownloadProfile）。大きさと進み具合を、こちらで数え直す
+    picked = Signal(object)
 
-    def __init__(self, cache, download, parent, profile=None, selecting=False, *, replacing=False):
-        """replacing は、公式の物と合わないファイルを、名前を変えて残し、その分を取得し直すか。"""
+    def __init__(self, cache, download, parent, profile=None, selecting=False, *, replacing=False, source=None, fallback=False):
+        """replacing は、公式の物と合わないファイルを、名前を変えて残し、その分を取得し直すか。
+
+        source は、通信の代わりに使う、別の PC で取得した物のフォルダー。fallback は、そこにそろっていないときに、通信で取得するか。"""
         super().__init__(parent)
         self.replacing = replacing
+        self.source, self.fallback = source, fallback
         self.cache = cache
         self.download = download
         self.profile = profile or wan_profile()
         self.selecting = selecting
         self.cancel = threading.Event()
         self.cancelled = False
+
+    def local_files(self):
+        """通信の代わりに使うファイル。通信で取得するときは None。足りなければ、写し始める前に、足りない物を全部伝える。
+
+        別の版の一式でもよい物は、どちらかがそろえば使う。前の版で取得した PC から写す人を、断らないため。
+        """
+        sets = (self.profile, *self.profile.others)
+        if self.source is None:
+            self.pick(sets)
+            return None
+        local = store.LocalFiles(self.source, [item for one in sets for item in one.files], self.cancel.is_set)
+        absent = {one.files: store.lacking(one.snapshot_root(self.cache), one.files, local) for one in sets}
+        if ready := [one for one in sets if not absent[one.files]]:
+            self.pick(ready)
+            return local
+        if self.fallback:
+            self.pick(sets)
+            return None
+        raise store.ModelStoreError(store.absent_note(min(absent.values(), key=len)))
+
+    def pick(self, sets):
+        """sets のうち、残りのいちばん少ない一式を取得する。途中で壊れた物が見つかっても、終わるまで替えない。
+
+        途中で替えると、画面が数える物と取得する物がずれ、進み具合が動かなくなる。
+        """
+        best = min(sets, key=lambda one: remaining(one, self.cache)) if len(sets) > 1 else sets[0]
+        if best is not self.profile:
+            others = tuple(one for one in (self.profile, *self.profile.others) if one is not best)
+            self.profile = replace(best, others=others)
+            self.picked.emit(self.profile)
 
     @awake_while
     def run(self):
@@ -267,11 +322,14 @@ class Transfer(QThread):
                     self.progress.emit(entry.path, done, total)
                 report.note = lambda entry, text: self.note.emit(entry.path, text)
                 report.place = self.place.emit
+                local = self.local_files()
+
                 def fetch():
-                    return self.profile.download(
-                        confirmed_revision=self.profile.revision, cache=self.cache, cancel=self.cancel.is_set,
-                        progress=report,
-                    )
+                    with store.using_local(local):
+                        return self.profile.download(
+                            confirmed_revision=self.profile.revision, cache=self.cache, cancel=self.cancel.is_set,
+                            progress=report,
+                        )
                 try:
                     files = fetch()
                 except store.ModelInvalidError as exc:
@@ -280,6 +338,11 @@ class Transfer(QThread):
                     aside = [store.set_aside(path, lambda: store._cancelled(self.cancel.is_set),
                                              lambda: self.aside.emit(store.HOLD_NOTE)) for path in exc.paths]
                     self.aside.emit(store.aside_note(aside))
+                    # 大きさだけが合っていた壊れたファイルは、照合して初めて、選んだフォルダーに無くて困る物だと分かる
+                    if local and (absent := store.lacking(self.profile.snapshot_root(self.cache), self.profile.files, local)):
+                        if not self.fallback:
+                            raise store.ModelStoreError(store.absent_note(absent)) from None
+                        local = None
                     files = fetch()
             else:
                 files = self.profile.verify(self.cache, cancel=self.cancel.is_set)
@@ -383,9 +446,13 @@ class ModelDownloadView(QDialog):
         self.select = QPushButton("このモデルを使う")
         self.select.setVisible((self.profile.verified_selection is not None))
         self.select.clicked.connect(lambda: self.start(False, selecting=True))
+        # 取得が止まったときだけ見せる。初めから並べると、どれを押せばよいかを迷わせる
+        self.local_button = QPushButton(store.LOCAL)
+        self.local_button.clicked.connect(self.choose_local)
+        self.local_button.hide()
         self.close_button = QPushButton("閉じる")
         self.close_button.clicked.connect(self.reject)
-        for button in (self.verify, self.download, self.select, self.close_button):
+        for button in (self.verify, self.download, self.select, self.local_button, self.close_button):
             buttons.addWidget(button)
         layout.addLayout(buttons)
         self.refresh_buttons()
@@ -448,20 +515,26 @@ class ModelDownloadView(QDialog):
         self.download.setEnabled(available and self.consent.isChecked())
         self.select.setEnabled(available and (self.profile.verified_selection is not None))
 
-    def start(self, download, *, selecting=False):
+    def choose_local(self):
+        if folder := choose_local_folder(self):
+            self.start(True, source=folder)
+
+    def start(self, download, *, selecting=False, source=None):
         if self.worker is not None or not self.cache or (download and not self.consent.isChecked()):
             return
         if selecting and (download or not (self.profile.verified_selection is not None)):
             return
         self._selecting = selecting
+        self.local_button.hide()
         self.state = (None, "")
         self._notes = {}
         self._moved = ""
         self._progress_lines = None
-        job = self.worker = Transfer(self.cache, download, self, self.profile, selecting)
+        job = self.worker = Transfer(self.cache, download, self, self.profile, selecting, source=source)
         job.progress.connect(self.show_progress)
         job.note.connect(self.keep_note)
         job.place.connect(self.keep_place)
+        job.picked.connect(self.keep_profile)
         job.result.connect(self.capture_result)
         job.finished.connect(self.finished_job)
         self.close_button.setText("中止")
@@ -475,6 +548,11 @@ class ModelDownloadView(QDialog):
     def keep_note(self, path, text):
         """そのファイルの進み具合の下に、取得が終わるまで出しておく文。"""
         self._notes[path] = text
+
+    def keep_profile(self, profile):
+        """別の版の一式を使うことになった。大きさと点数の行も、そちらに合わせる。"""
+        self.profile = profile
+        self.show_amount()
 
     def keep_place(self, text):
         """別の場所に取得することの知らせ。保存先の行も、すぐにその場所へ替える。"""
@@ -530,6 +608,7 @@ class ModelDownloadView(QDialog):
                 # 未取得のまま「このモデルを使う」を押したとき、行き止まりにしない
                 error += ("\n先に同意の欄にチェックを入れて「ダウンロード」で取得してください。"
                           "取得の途中なら「取得済みを確認」で足りないファイルを確かめられます。")
+            self.local_button.setVisible(job.download)
             self.say(error)
             return
         if job.selecting:

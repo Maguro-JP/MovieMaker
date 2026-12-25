@@ -410,7 +410,7 @@ def request_plan(req, *, chosen=True):
 
 
 def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=None, after="", again="", draw=None, draw_first=False,
-                draw_note=""):
+                draw_note="", draw_plan=None):
     """要る物を 1 つの窓で見せ、同意をもらったら最後まで入れて、続きの proceed() を呼ぶ。
 
     plan は入れる物（省くと、AI の準備だけ）。work は、準備のあとに続ける事の名前（文に出す）。
@@ -419,10 +419,11 @@ def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=Non
     断ったとき・途中で止まったときは、理由の文を付けて declined(文) を呼ぶ。窓は処理を止めない（open で出す）。
     draw は、GPU 用の準備と動画モデルの取得をせずに、AI 作画で作る続き。渡すと、窓に「AI 作画で作る」の出口を出す。draw_first は、それを
     いちばん勧めるボタンにするか（利用者が GPU 用の生成モデルを、いま選び直したのでないとき）。draw_note は、替えると変わる事の文。
+    draw_plan は、その続きに要る物（省くと、AI 作画のモデルと翻訳モデル）。
     """
     from . import first_setup
     dialog = first_setup.FirstSetup(parent, plan or first_setup.Plan(), work=work, gpu=gpu, after=after,
-                                    drawing=first_setup.Plan("turbo") if draw else None, draw_first=draw_first, draw_note=draw_note)
+                                    drawing=(draw_plan or first_setup.Plan("turbo")) if draw else None, draw_first=draw_first, draw_note=draw_note)
 
     def finished(_code):
         stays = dialog.plan.setup and (bundle_in_use() or _gpu_untried())
@@ -459,7 +460,7 @@ def _present(module, cache):
         root = module.snapshot_root(cache)
     except store.ModelStoreError:
         return False
-    return store.files_present(root, module._FILES)
+    return any(store.files_present(root, files) for files in (module._FILES, getattr(module, "_FULL_FILES", module._FILES)))
 
 
 def video_model_status(cache=None):

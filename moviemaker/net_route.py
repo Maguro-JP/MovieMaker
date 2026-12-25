@@ -11,12 +11,24 @@ Windows の「自動構成スクリプト」と「設定を自動的に検出す
 - 無くても作れるモデル（超解像）は、配布元がほかのモデルと違う。どのつなぎ方でもだめだったことを数分だけ覚え、
   短編の場面ごとに動かし直さない。ほかのモデルに届いたつなぎ方は、超解像モデルに届かなくても変えない。
 - 中継サーバーの名前は、会社の中の名前なので、記録に残さない（hide）。
+- 宛先に IPv6 と IPv4 の両方があるときは、少しずらして両方へつなぎ、先につながった方を使う（connect）。
+- Windows の利用者の名前で通る中継サーバーと、Python が確かめられない証明書のときだけ、Windows の curl に
+  取らせる（CurlStream）。どちらも、Python だけでは越えられない。
 """
+from contextlib import suppress
+from email.parser import BytesParser
+from email.policy import HTTP as HTTP_POLICY
+import http.client
+import io
+from itertools import chain, zip_longest
 import os
 import re
+import selectors
+import socket
 import ssl
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -27,6 +39,9 @@ ASK_LIMIT = 30  # Windows の答えを待つ秒数。自動構成スクリプト
 RETRY_SECONDS = 600  # 無くても作れるモデルに届かなかったことを、覚えておく秒数。つながったあとに、また試せるように区切る
 WINDOWS = os.name == "nt"
 _REFUSED_CERTIFICATE = re.compile(r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|\[X509", re.IGNORECASE)
+_NEEDS_LOGIN = re.compile(r"(?:failed: |response |code )407\b")  # 中継サーバーが、利用者の名前を求めている
+CURL_END = 10  # 出力を閉じた curl が、終了コードを返すまで待つ秒数
+CONNECT_STAGGER = .3  # 次の宛先へもつなぎ始めるまでの秒数。壊れた IPv6 の返事を、何十秒も待たない
 _kept = {}  # 替えてつながった、つなぎ方。環境変数の名前と値で、None は「渡さない」
 _failed = {}  # 無くても作れるモデルの配布元（source）と、どのつなぎ方でもだめだった時刻
 
@@ -77,6 +92,250 @@ def is_dead(name, value):
         return False
     # 消えたソフトが残した指定
     return not any(os.path.exists(path) for path in (value.split(os.pathsep) if name == "SSL_CERT_DIR" else [value]))
+
+
+_ipv6 = {"last": False, "off": False}  # 直前の通信に IPv6 を選んだか（IPv4 もあるとき）。IPv6 を使わないことにしたか
+
+
+def leave_ipv6(error):
+    """IPv6 でつながったあとに黙ったなら、IPv4 だけで試し直すために True を返す。
+
+    大きい包みだけが IPv6 で届かない回線では、つながった後の、証明書のやり取りで止まる。先につながった方を選ぶだけでは避けられない。
+    """
+    if not _ipv6["last"] or _ipv6["off"] or "timed out" not in str(error):
+        return False
+    _ipv6["off"] = True
+    return True
+
+
+def forget_ipv6():
+    """IPv4 だけでもつながらなかった。次は、また両方を試す。"""
+    _ipv6["off"] = False
+
+
+def connect(address, timeout=None, source_address=None):
+    """socket.create_connection の代わり。宛先が複数あれば、少しずらして順につなぎ、先につながった物を返す。
+
+    create_connection は、1 つの宛先が timeout（30 秒）まで黙るのを待ってから、次を試す。IPv6 の返事だけが届かない回線では、
+    IPv6 の宛先の数だけ、1 つのファイルごとに待たされる。
+    """
+    seconds = timeout if isinstance(timeout, (int, float)) else None
+    found = socket.getaddrinfo(*address, 0, socket.SOCK_STREAM)
+    both = len({row[0] for row in found}) > 1
+    if both and _ipv6["off"]:
+        found = [row for row in found if row[0] != socket.AF_INET6]
+    _ipv6["last"] = False
+    if len(found) < 2 and not both:
+        return socket.create_connection(address, timeout, source_address)
+    # 種類（IPv6 と IPv4）を交互に試す。Windows が先に返した種類から始める
+    first = [row for row in found if row[0] == found[0][0]]
+    rest = [row for row in found if row[0] != found[0][0]]
+    waiting = [row for row in chain.from_iterable(zip_longest(first, rest)) if row]
+    end = None if seconds is None else time.monotonic() + seconds
+    error, start_next = None, 0.0
+    with selectors.DefaultSelector() as trying:
+        try:
+            while waiting or trying.get_map():
+                now = time.monotonic()
+                if end is not None and now >= end:
+                    raise TimeoutError("timed out")
+                if waiting and (now >= start_next or not trying.get_map()):
+                    family, kind, protocol, _, place = waiting.pop(0)
+                    start_next = now + CONNECT_STAGGER
+                    link = None
+                    try:
+                        link = socket.socket(family, kind, protocol)
+                        link.setblocking(False)
+                        if source_address:
+                            link.bind(source_address)
+                        link.connect_ex(place)  # 断られたことは、下で SO_ERROR から読む
+                        trying.register(link, selectors.EVENT_WRITE)
+                    except OSError as exc:  # この種類の通信が、PC に無い
+                        error = exc
+                        if link:
+                            link.close()
+                        continue
+                until = [moment for moment in (start_next if waiting else None, end) if moment is not None]
+                for key, _ in trying.select(max(0, min(until) - now) if until else None):
+                    link = key.fileobj
+                    trying.unregister(link)
+                    code = link.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    if not code:
+                        link.settimeout(seconds)
+                        _ipv6["last"] = both and link.family == socket.AF_INET6
+                        return link
+                    error = OSError(code, os.strerror(code))
+                    link.close()
+                    start_next = 0.0  # 断られたら、待たずに次へ
+            raise error
+        finally:
+            for key in list(trying.get_map().values()):
+                key.fileobj.close()
+
+
+class _Connection(http.client.HTTPSConnection):
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        self._create_connection = connect
+
+
+class HTTPSHandler(urllib.request.HTTPSHandler):
+    """宛先の片方だけが黙る回線でも待たない（connect）、書けない SSLKEYLOGFILE で止まらない（tls_context）通信。"""
+
+    def __init__(self):
+        super().__init__(context=tls_context())
+
+    def https_open(self, request):
+        return self.do_open(_Connection, request, context=self._context)
+
+
+def curl_command():
+    """Windows に付いている curl の場所。無ければ None。"""
+    path = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+    return [path] if WINDOWS and os.path.isfile(path) else None
+
+
+class CurlStream(io.RawIOBase):
+    """curl に取らせている応答。urllib の応答と同じに読める。転送先へは自分では行かない（行き先を、呼んだ側が確かめる）。
+
+    中継サーバーには、Windows に入っている人の名前で通る（ブラウザーと同じ）。証明書は、Windows の仕組みで確かめる。
+    確かめることは止めない。失効の一覧に届かないときだけ、取れる分で確かめる。
+    """
+
+    def __init__(self, command, url, headers, proxy, best_effort=False):
+        from .ai_movie import external_launch, without_bundle_paths
+        env = {name: value for name, value in without_bundle_paths(dict(os.environ)).items()
+               if name.upper() not in (*CERTIFICATES, *PROXIES, "SSLKEYLOGFILE")}
+        if proxy:
+            env["HTTPS_PROXY"] = proxy  # 名前や合言葉を含むことがあるので、引数には書かない
+            env.pop("NO_PROXY", None)
+            env.pop("no_proxy", None)
+        self._url = url
+        rest = ["-q", "-sS", "-i", "--globoff", "--http1.1", "--proto", "=https", "--suppress-connect-headers",
+                "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "30"]
+        if not proxy:
+            rest += ["--noproxy", "*"]
+        elif "@" not in proxy:
+            rest += ["--proxy-anyauth", "--proxy-user", ":"]
+        if best_effort:
+            rest.append("--ssl-revoke-best-effort")
+        for name, value in headers.items():
+            rest += ["-H", f"{name}: {value}"]
+        with external_launch():
+            self._process = subprocess.Popen([*command, *rest, url], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                             stderr=subprocess.PIPE, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            self._read_head()
+        except BaseException:
+            self.close()
+            raise
+
+    def _read_head(self):
+        while True:
+            line = self._process.stdout.readline().decode("latin-1").split(None, 2)
+            if len(line) < 2 or not line[1].isdigit():
+                # -sS の知らせは 1 行だけなので、読むのを後にしても、curl は止まらない
+                raise urllib.error.URLError(self._process.stderr.read().decode("utf-8", "replace").strip() or "curl")
+            head = []
+            while (row := self._process.stdout.readline()) not in (b"\r\n", b"\n", b""):
+                head.append(row)
+            self.status = int(line[1])
+            self.headers = BytesParser(policy=HTTP_POLICY).parsebytes(b"".join(head))
+            if self.status >= 200:
+                self.reason = line[2].strip() if len(line) > 2 else ""
+                return
+
+    def geturl(self):
+        return self._url
+
+    def read(self, size=-1):
+        data = self._process.stdout.read(size)
+        return self._whole(data) if size < 0 or len(data) < size else data
+
+    def read1(self, size=-1):
+        data = self._process.stdout.read1(size)
+        return data if data or not size else self._whole(data)
+
+    def _whole(self, data):
+        """応答の終わりまで読んだときの、最後の分。途中で切れていれば、urllib の応答と同じ例外にする。
+
+        区切りのある応答（chunked）が途中で切れたことは、curl の終了コードだけが知っている。伝えないと、読む側は
+        そこまでで全部だとみなし、モデルではない短い画面と取り違える。
+        """
+        try:
+            code = self._process.wait(CURL_END)
+        except subprocess.TimeoutExpired:
+            code = None  # 出力を閉じたのに終わらない。全部届いたとは言えない
+        if code != 0:
+            raise http.client.IncompleteRead(data)
+        return data
+
+    def close(self):
+        if not self.closed:
+            process = self._process
+            if process.poll() is None:
+                process.kill()
+            process.stdout.close()
+            process.stderr.close()
+            process.wait()
+        super().close()
+
+
+class _Curl:
+    """この PC で、curl が要ると分かったこと。アプリを閉じるまで覚える。"""
+
+    def __init__(self, proxy):
+        self.proxy, self.best_effort = proxy, False
+
+
+_curl = None  # curl でつながったときの _Curl
+
+
+def open_with_curl(url, headers, curl, allowed):
+    """curl で url を開き、転送先をたどる。allowed は、行ってよい宛先かを確かめて、だめなら例外を出す関数。"""
+    global _curl
+    for _ in range(10):
+        try:
+            stream = CurlStream(curl_command(), url, headers, curl.proxy, curl.best_effort)
+        except urllib.error.URLError as exc:
+            if curl.best_effort or not re.search(r"0x8009201[23]|CRYPT_E_(NO_REVOCATION_CHECK|REVOCATION_OFFLINE)", str(exc)):
+                raise
+            curl.best_effort = True
+            continue
+        _curl = curl
+        if stream.status in (301, 302, 303, 307, 308) and stream.headers.get("Location"):
+            stream.close()
+            url = urllib.parse.urljoin(url, stream.headers["Location"])
+            allowed(url)
+            continue
+        if stream.status >= 400:
+            stream.close()
+            raise urllib.error.HTTPError(url, stream.status, stream.reason, stream.headers, io.BytesIO())
+        return stream
+    raise urllib.error.URLError("too many redirects")
+
+
+def curl_known():
+    """前に curl でつながっていれば、その _Curl。"""
+    return _curl
+
+
+def forget_curl():
+    """curl でも届かなくなった（会社の回線から離れたなど）。いつものつなぎ方に戻す。"""
+    global _curl
+    _curl = None
+
+
+def curl_for(error, proxy):
+    """error の失敗を curl で越えられることがあれば、試す _Curl を返す。回線の切断だけのときは、試しても変わらないので None。"""
+    return _Curl(proxy) if refusal(error) and curl_command() else None
+
+
+def refusal(error):
+    """回線は通じていて、断られた失敗なら、その種類。"login"（中継サーバーが名前を求めた）か "tls"（証明書）。違えば空。"""
+    if isinstance(error, urllib.error.HTTPError):
+        return "login" if error.code == 407 else ""
+    return "login" if _NEEDS_LOGIN.search(str(error)) else "tls" if cause_of(error) == "tls" else ""
 
 
 def tls_context():
@@ -223,6 +482,12 @@ class Ways:
         kept = {name: value for name, value in env.items() if name.upper() not in dropped and not is_dead(name, value)}
         kept.update({name: value for name, value in self.way.items() if value is not None})
         return kept
+
+    def proxy(self):
+        """いまのつなぎ方で使う中継サーバー。直接つなぐなら空。"""
+        if "HTTPS_PROXY" in self.way:
+            return self.way["HTTPS_PROXY"] or ""
+        return "" if urllib.request.proxy_bypass(MODEL_HOST) else urllib.request.getproxies().get("https") or ""
 
     def handlers(self):
         """urllib の build_opener に足す物。いつもどおりにつなぐなら空。"""

@@ -1,13 +1,13 @@
 """Pinned, opt-in video weights. Verification is not an inference capability check."""
 from __future__ import annotations
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 import errno
 import hashlib
 import hmac
-from http.client import HTTPException, IncompleteRead
+from http.client import HTTPException, HTTPResponse, IncompleteRead
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -56,6 +56,11 @@ _SPACE_LEAD = ("空きを作るか、空きのあるドライブを保存先（�
                "もう一度「ダウンロード」を押してください。")
 RETRY_HINT = _RETRY_LEAD + KEPT_BOTH
 SPACE_HINT = _SPACE_LEAD + KEPT_BOTH
+HOSTS = "huggingface.co と、hf.co で終わる宛先（どちらも https、443 番）"
+LOCAL = "取得した物を使う…"
+# 回線の側が止めているときの、次にすること。待っても押し直しても変わらないので、道を変える
+OTHER_WAY = (f"モデルは {HOSTS} から取得します。別の回線（スマートフォンのテザリングなど）で試すか、回線の管理者に、この宛先を通すよう頼んでください。"
+             f"別の PC で取得した物があれば、「{LOCAL}」で、そのフォルダーを選んでください。")
 RESTART_NOTE = "配布元が続きからの取得に応じないため、最初から取得します。"
 HOLD_NOTE = "ほかのアプリ（ウイルス対策など）がこのファイルを使っているため、終わるのを待っています（最長 2 分）。"
 CUT_NOTE = "通信が切れたため、つなぎ直しています。取得した分は残っています。"
@@ -87,6 +92,10 @@ class ModelInvalidError(ModelStoreError):
 
 class _UnfitDrive(ModelStoreError):
     """保存先のドライブの形式では、大きいモデルを置けない。"""
+
+
+class ModelBlockedError(ModelStoreError):
+    """配布元の代わりに、回線の側（検査や制限の仕組み）が答えた。"""
 
 
 class ModelRangeError(ModelStoreError):
@@ -319,10 +328,14 @@ def _allowed_https(url: str) -> bool:
                  or host.endswith(".cdn.hf.co")))
 
 
-class _HubRedirect(HTTPRedirectHandler):
+def _refuse_elsewhere(url):
+    if not _allowed_https(url):
+        raise ModelBlockedError("公式配布先ではないリダイレクトを拒否しました。")
+
+
+class _HubRedirect(net_route.HTTPSHandler, HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _allowed_https(newurl):
-            raise ModelStoreError("公式配布先ではないリダイレクトを拒否しました。")
+        _refuse_elsewhere(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -330,7 +343,14 @@ def _open_url(url, headers):
     """url を開く。つながらないときだけ、つなぎ方を替えて開き直す。どれでもつながらなければ、初めの失敗を出す。"""
     ways = net_route.Ways(certificates=False)
     cancel = _cancel_now.get()
-    first = None
+    first = curl = None
+    if known := net_route.curl_known():
+        try:
+            return net_route.open_with_curl(url, headers, known, _refuse_elsewhere)
+        except HTTPError:
+            raise
+        except OSError:
+            net_route.forget_curl()
     while True:
         try:
             # 中継サーバーを通すと Request の中身が書き換わるので、開くたびに作る
@@ -339,17 +359,105 @@ def _open_url(url, headers):
             ways.keep()  # 断られても、配布元まではつながっている
             raise
         except (URLError, TimeoutError, ConnectionError, HTTPException) as exc:
-            first = first or exc
+            if net_route.leave_ipv6(exc):
+                _cancelled(cancel)
+                continue
+            if first is None or net_route.refusal(exc) and not net_route.refusal(first):
+                first = exc  # 回線が切れているのではないと分かる失敗を、先に伝える
+            curl = net_route.curl_for(exc, ways.proxy()) or curl
             again = ways.other(net_route.cause_of(exc), lambda: _cancelled(cancel))
             _cancelled(cancel)  # 答えを待つ間に押された中止を、通信の失敗にも、次の接続の待ち時間（最長 30 秒）にもしない
             if not again:
+                if curl:
+                    try:
+                        return net_route.open_with_curl(url, headers, curl, _refuse_elsewhere)
+                    except HTTPError:
+                        raise
+                    except OSError:
+                        pass  # Windows の仕組みでもつながらない。初めの失敗を伝える
+                net_route.forget_ipv6()
                 raise first
             continue
         ways.keep()
         return stream
 
 
+_local = ContextVar("local", default=None)  # いまの取得で、通信の代わりに使うフォルダー（LocalFiles）
+
+
+class LocalFiles:
+    """利用者が選んだフォルダーにある、別の PC で取得したファイル。通信の代わりに、ここから写す。
+
+    ブラウザーで取ると、フォルダーが無くなり、同じ名前には (1) が付く。名前と置き方は見ずに、大きさと中身で見分ける。
+    写したあとの照合は、取得のときと同じに行う。選んだフォルダーの中は変えない。
+    """
+
+    def __init__(self, folder, files, cancel=None):
+        sizes = {item.size for item in files}
+        self._found, hashes = {}, {}
+        for place, _, names in os.walk(folder):
+            _cancelled(cancel)
+            for name in names:
+                path = Path(place, name)
+                with suppress(OSError):
+                    size = path.stat().st_size
+                    if size in sizes and path.is_file():
+                        self._found.setdefault(size, []).append(path)
+        self._paths = {}
+        for item in files:
+            for path in self._found.get(item.size, ()):
+                with suppress(OSError):
+                    if path not in hashes:
+                        hashes[path] = self._sum(path, cancel)
+                    if hashes[path] == item.sha256:
+                        self._paths[item.sha256] = path
+                        break
+
+    @staticmethod
+    def _sum(path, cancel):
+        sha = hashlib.sha256()
+        with path.open("rb") as src:
+            while chunk := src.read(CHUNK_SIZE):
+                _cancelled(cancel)
+                sha.update(chunk)
+        return sha.hexdigest()
+
+    def has(self, item):
+        return item.sha256 in self._paths
+
+    def open(self, item, start):
+        if not self.has(item):
+            raise ModelStoreError(absent_note((item,)))
+        src = self._paths[item.sha256].open("rb")
+        src.seek(start)
+        return src
+
+
+def lacking(root, files, local) -> tuple:
+    """保存先にも、選んだフォルダーにも無いファイル。"""
+    return tuple(item for item in files if not files_present(root, (item,)) and not local.has(item))
+
+
+def absent_note(items) -> str:
+    """選んだフォルダーに足りないファイルの知らせ。"""
+    more = f"、ほか {len(items) - 5} 件" if len(items) > 5 else ""
+    return (f"選んだフォルダーに、次のファイルがありません（別の版の物は使えません）: {'、'.join(item.path for item in items[:5])}{more}。"
+            "別の PC の MovieMaker で同じモデルを取得し、そのモデルの保存先のフォルダーを丸ごと写して、選び直してください。")
+
+
+@contextmanager
+def using_local(local):
+    """この間の取得は、通信をせずに、local から写す。"""
+    current = _local.set(local)
+    try:
+        yield
+    finally:
+        _local.reset(current)
+
+
 def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISION):
+    if local := _local.get():
+        return local.open(artifact, start)
     path = quote(artifact.path, safe="/")
     url = f"https://huggingface.co/{repository}/resolve/{revision}/{path}?download=true"
     headers = {"Accept-Encoding": "identity"}
@@ -361,6 +469,10 @@ def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISI
     expected = artifact.size - start
     complete = length is None or length == str(expected)
     ranged = stream.headers.get("Content-Range") == f"bytes {start}-{artifact.size - 1}/{artifact.size}"
+    page = length is None and stream.headers.get("Content-Type", "").strip().lower().startswith("text/html")
+    if not start and stream.status == 200 and (page or not complete or not _allowed_https(stream.geturl())):
+        stream.close()
+        raise ModelBlockedError("配布元の応答とモデルの範囲が一致しません。")
     if (not _allowed_https(stream.geturl()) or encoding != "identity" or not complete
             or (start and (stream.status != 206 or not ranged))
             or (not start and stream.status != 200)):
@@ -477,7 +589,32 @@ def _is_cut(exc):
     return isinstance(exc, _CUTS) or isinstance(exc, OSError) and exc.errno in _LINE_LOST
 
 
+GATHER_SECONDS = 1  # 遅い回線で、CHUNK_SIZE がたまるのを待つ秒数
+
+
+def _gather(src):
+    """届いた分を、CHUNK_SIZE か GATHER_SECONDS まで集めて返す。
+
+    read(CHUNK_SIZE) は、1 MB そろうまで返らず、途中で切れると、届いていた分を捨てる。遅くて切れやすい回線では、
+    つなぎ直すたびに同じ所から始まり、進み具合も動かない。
+    """
+    parts, size, end = [], 0, time.monotonic() + GATHER_SECONDS
+    try:
+        while size < CHUNK_SIZE and (part := src.read1(CHUNK_SIZE - size)):
+            parts.append(part)
+            size += len(part)
+            if time.monotonic() >= end:
+                break
+    except (OSError, HTTPException) as exc:
+        if not _is_cut(exc):
+            raise
+        return b"".join(parts), True
+    return b"".join(parts), False
+
+
 def _incoming(src):
+    if isinstance(src, (HTTPResponse, net_route.CurlStream)):
+        return _gather(src)
     try:
         return src.read(CHUNK_SIZE), False
     except IncompleteRead as exc:
@@ -486,6 +623,42 @@ def _incoming(src):
         if not _is_cut(exc):
             raise
         return b"", True
+
+
+PAGE_LIMIT = 64 * 1024  # 制限の画面の大きさの目安。長さを伝えない応答は、ここまで届くか終わるまで、モデルかどうかを決めない
+PAGE_SECONDS = 60  # 上の大きさに届かないまま待つ秒数
+_PAGE_STARTS = (b"<!doctype html", b"<html", b"<head", b"<script", b"<meta")
+
+
+def _first(src, artifact, count, cancel=None):
+    """始めからの応答の、最初の分。取りかけを消す前に、モデルではない物を見分ける。(中身, 切れたか) を返す。
+
+    回線が返す制限の画面は、長さ（Content-Length）を伝えないことがある。長さを伝える応答は、開いた所で比べてある。
+    count は取りかけの大きさ。長さが分からないまま終わった短い応答は、画面なのか、切れたのかを決められないので、
+    取りかけがあれば、空として返して残す。短い画面が少しずつ届くこともあるので、PAGE_LIMIT まで届くか終わるまで見る。
+    """
+    chunk, interrupted = _incoming(src)
+    headers = getattr(src, "headers", None)
+    if headers is None or headers.get("Content-Length") is not None:
+        return chunk, interrupted
+    ended, more, end = not chunk or interrupted, None, time.monotonic() + PAGE_SECONDS
+    while not ended and len(chunk) < artifact.size and (more is None or len(chunk) < PAGE_LIMIT):
+        if more is not None:
+            _cancelled(cancel)
+            if time.monotonic() >= end:
+                if count:
+                    return b"", True  # 決められないので、取りかけを残してつなぎ直す
+                break
+        more, interrupted = _incoming(src)
+        chunk, ended = chunk + more, not more or interrupted
+    # 区切りのある応答（chunked）は、途中で切れたのか、そこまでで全部なのかが分かる
+    whole = ended and not interrupted and "chunked" in headers.get("Transfer-Encoding", "").lower()
+    if (chunk.lstrip(b"\xef\xbb\xbf \t\r\n")[:20].lower().startswith(_PAGE_STARTS)
+            or len(chunk) > artifact.size or whole and len(chunk) < artifact.size):
+        raise ModelBlockedError("配布元の応答とモデルの範囲が一致しません。")
+    if ended and len(chunk) < count:
+        return b"", interrupted
+    return chunk, interrupted
 
 
 def _partial_path(path: Path) -> Path:
@@ -564,6 +737,98 @@ def _lock_partial(fd) -> bool:
         # 混ざっても、最後の SHA-256 の照合で落ちる
         return exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK)
     return True
+
+
+FETCHING = ".moviemaker-fetching-"  # 取得の途中の印の名前の始まり。モデルの置き場（root）の直下に、取得ごとに別の名前で置く
+
+
+def _fetch_marks(root) -> list:
+    """root に置かれた、取得の途中の印。異常終了で残った物も入る。"""
+    try:
+        with os.scandir(root) as found:
+            return [Path(entry.path) for entry in found
+                    if entry.name.startswith(FETCHING) and entry.is_file(follow_symlinks=False)]
+    except OSError:
+        return []
+
+
+def _mark_held(mark) -> bool:
+    """印を、取得の処理が持っているか。読めない印は、持っていると見る（取得の途中のモデルを、使っていない物と間違えない）。"""
+    try:
+        with open(mark, "rb") as file:
+            return not _lock_partial(file.fileno())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def fetching(root) -> bool:
+    """root のモデルを、どこかの画面かアプリが取得しているか。取得の前と後の、照合の間も含む。"""
+    return any(_mark_held(mark) for mark in _fetch_marks(root))
+
+
+def drop_left_marks(root):
+    """異常終了で残った印を消す。取得の処理が持っている印には触らない。"""
+    for mark in _fetch_marks(root):
+        if not _mark_held(mark):
+            with suppress(OSError):
+                mark.unlink()
+
+
+def _new_mark(root):
+    """印を作り、ロックして返す。ほかの処理が、印を調べるために一瞬だけロックすることがあるので、だめなら別の名前で作り直す。"""
+    for _ in range(5):
+        path = root / f"{FETCHING}{uuid.uuid4().hex[:8]}"
+        file = os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644), "r+b")
+        try:
+            if _lock_partial(file.fileno()) and os.path.lexists(path):  # ロックの前に、残り物として消されていないか
+                return path, file
+        except BaseException:
+            file.close()
+            raise
+        file.close()
+        with suppress(OSError):
+            path.unlink()
+    return None
+
+
+class _FetchMark:
+    """取得の始めから終わりまで、root に置く印。「片付け」が、照合の間も、このモデルを消さないようにするため。
+
+    取りかけ（.part）のロックだけでは足りない。大きいモデルの照合は分の単位で続き、その間は取りかけを開いていない。
+    1 つの印を共有せず、取得ごとに作る。2 つの画面が同じモデルを取得しても、先に終わった方が、もう片方の印を消さない。
+    """
+
+    def __init__(self, root, files):
+        self.root, self.files, self.held = root, files, None
+
+    def take(self, make=False):
+        """印を置く。make でなければ、まだ無い root は作らない（消される物が無く、断る保存先には何も残さない）。
+
+        印を作れない置き場でも、取得は止めない。"""
+        if self.held is not None:
+            return
+        with suppress(OSError, ModelStoreError):
+            for item in self.files:
+                _location(self.root, item)  # 途中がリンクの置き場には、何も作らない
+            if make:
+                self.root.mkdir(parents=True, exist_ok=True)
+            if self.root.is_dir():
+                drop_left_marks(self.root)
+                self.held = _new_mark(self.root)
+
+    def __enter__(self):
+        self.take()
+        return self
+
+    def __exit__(self, *_):
+        if self.held is None:
+            return
+        path, file = self.held
+        file.close()  # Windows では、開いたままのファイルを消せない
+        with suppress(OSError):
+            path.unlink()
 
 
 def _open_partial(part: Path, artifact, shown=None):
@@ -673,6 +938,20 @@ def _open_from(artifact, start, opener, resume, cancel):
     return _open_busy_aware(lambda: opener(artifact), cancel), False
 
 
+def _line_failure(error, name, worked, kept):
+    """通信の失敗の文。worked は、この取得で 1 度でも受け取れたか。中継サーバーの名前は書かない。"""
+    refusal = net_route.refusal(error)
+    if refusal == "login":
+        return (f"会社や学校の中継サーバー（プロキシ）が、ユーザー名とパスワードを求めたため、取得できませんでした: {name}。"
+                f"{OTHER_WAY}{kept}")
+    if refusal == "tls":
+        return (f"通信の相手が正しいかを、証明書で確かめられなかったため、取得を止めました: {name}。"
+                "PC の日付と時刻が合っているかを確かめてください。会社や学校の PC なら、通信を検査する仕組みの証明書が"
+                f"要ることがあるので、管理者に聞いてください。{OTHER_WAY}{kept}")
+    blocked = "" if worked else f"。ほかのサイトは開けるのに進まないときは、この回線が配布元を止めていることがあります。{OTHER_WAY}"
+    return f"通信に失敗しました: {name}。{_RETRY_LEAD}{kept}{blocked.removesuffix('。')}"
+
+
 def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
     """1 つのファイルを取得する。line は、この取得で通信ができた印（ファイルをまたいで渡す）。
 
@@ -754,7 +1033,9 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
                             raise
                         continue
                     with stream as src:
-                        if not continued:
+                        _cancelled(cancel)
+                        first = None if continued else _first(src, artifact, count, cancel)
+                        if first and (first[0] or not count):
                             if count:
                                 # 進み具合の表示が戻るので、理由を 1 回伝える
                                 note = getattr(progress, "note", None)
@@ -766,8 +1047,10 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
                         dst.seek(count)
                         dst.truncate()
                         while True:
-                            _cancelled(cancel)
-                            chunk, interrupted = _incoming(src)
+                            if first is None:  # 届いた分は、書いてから止める
+                                _cancelled(cancel)
+                            chunk, interrupted = first or _incoming(src)
+                            first = None
                             if chunk:
                                 line["worked"] = True
                                 count += len(chunk)
@@ -825,19 +1108,26 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
             if _check_free(root, artifact, cancel, tell_held).status != "verified":
                 raise ModelStoreError(f"既存ファイルがあるため上書きしません: {path.name}") from None
         discard = True
+    except ModelBlockedError as exc:
+        # 制限の画面を、モデルの代わりに返す回線
+        raise ModelStoreError(f"{path.name} の代わりに、別の物が返ってきました（{str(exc).rstrip('。')}）。"
+                              f"この回線が、モデルの配布元を止めているようです。{OTHER_WAY}{kept()}") from None
     except HTTPError as exc:
+        if exc.code in (403, 451):
+            raise ModelStoreError(f"取得を断られました（HTTP {exc.code}）: {path.name}。"
+                                  f"会社や学校の回線が、モデルの配布元を止めていることがあります。{OTHER_WAY}{kept()}") from None
         if exc.code in (429, 503):
             # 接続はできているが、配布元が回数制限や混雑で断っている。接続を疑わせず、待つよう伝える
             raise ModelStoreError(f"配布元が混み合っているため、取得を断られました（HTTP {exc.code}）: {path.name}。"
                                   f"数分待ってから、もう一度「ダウンロード」を押してください。{kept()}") from None
         raise ModelStoreError(f"配布元からファイルを受け取れませんでした（HTTP {exc.code}）: {path.name}。"
                               f"時間をおいて、もう一度「ダウンロード」を押してください。{kept()}") from None
-    except _CUTS:
+    except _CUTS as exc:
         # 接続後の応答待ちで切れたときは URLError に包まれずに届くので、まとめて通信の失敗として扱う
-        raise ModelStoreError(f"通信に失敗しました: {path.name}。{_RETRY_LEAD}{kept()}") from None
+        raise ModelStoreError(_line_failure(exc, path.name, line["worked"], kept())) from None
     except OSError as exc:
         if _is_cut(exc):
-            raise ModelStoreError(f"通信に失敗しました: {path.name}。{_RETRY_LEAD}{kept()}") from None
+            raise ModelStoreError(_line_failure(exc, path.name, line["worked"], kept())) from None
         if exc.errno != errno.ENOSPC:
             raise
         # 取りかけが保存先を使ったまま残るので、どこにあるかと、空きを作る手段を伝える
@@ -956,7 +1246,8 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
             _moved_from(root).unlink()
         place(back_note(home, root))
     try:
-        return _install_at(start, files, opener, progress, cancel, resume, line)
+        with _FetchMark(start, files) as mark:
+            return _install_at(start, files, opener, progress, cancel, resume, line, mark)
     except (OSError, _UnfitDrive) as refused:
         if isinstance(refused, OSError) and (
                 refused.errno == errno.ENOSPC or not Path(start.anchor).exists() or _refusal(start, files) is None):
@@ -969,7 +1260,8 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
         spare.mkdir(parents=True, exist_ok=True)
         _moved_from(spare).write_text(str(home), encoding="utf-8")
     place(moved_note(home, spare))
-    return _install_at(spare, files, opener, progress, cancel, resume, line)
+    with _FetchMark(spare, files) as mark:
+        return _install_at(spare, files, opener, progress, cancel, resume, line, mark)
 
 
 def moved_note(root, spare):
@@ -983,7 +1275,7 @@ def back_note(root, spare):
             f"次の場所に残っている途中の物は、もう使わないので、消してかまいません。\n{spare}")
 
 
-def _install_at(root, files, opener, progress, cancel, resume, line):
+def _install_at(root, files, opener, progress, cancel, resume, line, mark):
     states = _check_all(root, files, progress, cancel)
     invalid = [_shown(root, s.path) for s in states if s.status == "invalid"]
     wanted = [s.artifact for s in states if s.status != "verified"]
@@ -1018,6 +1310,7 @@ def _install_at(root, files, opener, progress, cancel, resume, line):
         # Everything was already checked above; nothing was written, so a
         # second full read would only double the time on large models.
         return states
+    mark.take(make=True)
     for item in states:
         if item.status == "missing":
             _stage_one(root, item, opener, progress, cancel, resume, line)

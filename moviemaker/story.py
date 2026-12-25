@@ -22,6 +22,8 @@ CANVASES = {
 FX = ("なし", "雨", "雨と足音", "足音", "波", "風", "鈴")
 MOODS = ("幻想的", "静か", "軽快", "なし")
 ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
+# 「AI 作画で作る」で替える生成モデル。チャットの「文章から動画 / AI 作画」と同じ細かさの物
+DRAWING = "standard"
 # 1 場面の長さの上限。Wan 2.1 系は 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
 SCENE_LIMITS = {"wan": 5, "vace": 5, "vace_cpu": 5}
 # 差し替え素材のうち、写すだけで mp4 に入る映像の形式。ほかの形式（VP8、ProRes、Theora など）は H.264 に変換する。
@@ -34,13 +36,22 @@ def scene_limit(engine):
 
 
 @dataclass(frozen=True)
+class Made:
+    """AI 作画に替える前に作った、場面の映像。画風や指示などの設定は、映像のファイルの名前が表す（made_path）。"""
+    engine: str
+    path: str  # 絶対パス。別のフォルダーに保存しても、同じ映像を使うため
+    picture: str = ""  # 作ったときの資料絵の指紋。資料絵が無くなっても、同じ設定かどうかを確かめるため
+
+
+@dataclass(frozen=True)
 class Shot:
     action: str
     words: str = ""
     seconds: int = 5
     fx: str = "なし"
     take: int = 0
-    source: str = ""
+    source: str = ""  # 差し替えた素材
+    made: Made | None = None  # AI 作画に替える前に作った映像。使うのは、設定が作ったときと同じ間だけ（usable）
 
 
 @dataclass(frozen=True)
@@ -71,6 +82,8 @@ class Story:
         for i, shot in enumerate(self.shots, 1):
             if not isinstance(shot.action, str) or not isinstance(shot.source, str) or not shot.action.strip() or type(shot.seconds) != int or not 1 <= shot.seconds <= 10 or shot.fx not in FX:
                 raise ValueError(f"場面 {i} の映像、長さ（1〜10秒）、効果音を確認してください。")
+            if not isinstance(shot.made, Made | None):
+                raise ValueError("脚本の形式が不正です。")
             if not isinstance(shot.words, str) or type(shot.take) != int or not 0 <= shot.take <= 9999:
                 raise ValueError("台詞かテイク番号が不正です。")
 
@@ -88,23 +101,61 @@ class Story:
             raise ValueError(f"場面 {'、'.join(over)} が長すぎます。{ENGINES[self.engine]} の場面は {limit} 秒までです。"
                              "長さを短くするか、場面を分けてください。")
 
-    def save(self, path):
+    def save(self, path, folder=None):
+        """folder は、素材のある作品のフォルダー（省くと、脚本と同じ所）。"""
         # 項目を足すと、前の版はその脚本を開けない。完成動画は、書き出したときの写しから探す（finished_movie）
         self.validate()
         keep_original(Path(path), self)
-        data = json.dumps({"story_version": 1, **asdict(self)}, ensure_ascii=False, indent=2)
+        folder = Path(folder or Path(path).parent)
+        def place(name):
+            """作品のフォルダーの中の物は、フォルダーごと移しても見つかるよう、相対の場所で書く。"""
+            full = (folder/name).resolve()
+            return full.relative_to(folder.resolve()).as_posix() if full.is_relative_to(folder.resolve()) else str(name)
+        shots, made = [], []
+        for shot in self.shots:
+            item = asdict(shot)
+            del item["made"]
+            kept = None if shot.source else shot.made
+            if kept:
+                if usable(self, shot, folder):
+                    item["source"] = place(visual_path(self, shot, folder))  # 記録を読まない前の版でも、映像を失わずに開ける
+                kept = dict(asdict(kept), path=place(kept.path))
+            shots.append(item)
+            made.append(kept)
+        data = {"story_version": 1, **asdict(self), "shots": shots,
+                "reference": place(self.reference) if self.reference else ""}
+        if any(made):
+            # 前の版は、output だけは読み飛ばす。ほかの名前では、前の版がこの脚本を開けない
+            data["output"] = {"made": made}
+        data = json.dumps(data, ensure_ascii=False, indent=2)
         atomic_output(path, lambda p: Path(p).write_text(data, encoding="utf8"), ".json")
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, folder=None):
+        """folder は、素材のある作品のフォルダー（省くと、脚本と同じ所）。"""
         data = json.loads(Path(path).read_text(encoding="utf8"))
         if not isinstance(data, dict) or data.pop("story_version", None) != 1:
             raise ValueError("脚本ファイルを選んでください。")
-        data.pop("output", None)  # 完成動画の名前が入った脚本も開く。名前は使わない
+        record = data.pop("output", None)  # 完成動画の名前が入った脚本も開く。名前は使わない
         data["shots"] = tuple(Shot(**item) for item in data["shots"])
         story = cls(**data)
         story.validate()
-        return story
+        folder = Path(folder or Path(path).parent)
+        record = record.get("made") if isinstance(record, dict) else None
+        if not isinstance(record, list) or len(record) != len(story.shots):
+            record = [None]*len(story.shots)
+        if story.reference and not (folder/story.reference).is_file():
+            # 前の版は絶対パスで書いたので、フォルダーを移すと見つからない。脚本の隣の、同じ名前の絵を使う。
+            # 作ったときの指紋が残っていれば照らし合わせ、名前だけが同じ別の絵を資料絵にしない。
+            beside = folder/Path(story.reference).name
+            known = {item["picture"] for item in record
+                     if isinstance(item, dict) and item.get("picture") and isinstance(item["picture"], str)}
+            if beside.is_file() and (not known or reference_digest(beside) in known):
+                story = replace(story, reference=str(beside))
+        elif story.reference:
+            story = replace(story, reference=str(folder/story.reference))
+        return replace(story, shots=tuple(recorded(shot, item, folder) if item else recognized(story, shot, folder)
+                                          for shot, item in zip(story.shots, record)))
 
 
 MEDIA_WORD = r"(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)"
@@ -540,7 +591,71 @@ def reference_digest(path):
     return _content_digest(str(path), info.st_mtime_ns, info.st_size)
 
 
+def usable(story, shot, folder):
+    """AI 作画に替える前に作った映像（shot.made）を、今の設定の映像として使うか。
+
+    画風、指示、長さなどを変えると使わず、ほかの場面と同じように、今の生成モデルで作り直す。元に戻せば、また使う。
+    別の生成モデルを選んだときも、選んだ物で作る。
+    """
+    made = shot.made
+    return bool(made and not shot.source and story.engine in (DRAWING, made.engine)
+                and Path(made.path).name in names(story, shot, folder, made) and found(Path(made.path)).is_file())
+
+
+def names(story, shot, folder, made):
+    """今の設定で、made の生成モデルが作る映像の名前。補間で作った物と、重ね合わせで作った物。"""
+    path = made_path(replace(story, engine=made.engine), shot, folder, made.picture)
+    return path.name, blended_path(path).name
+
+
+def recorded(shot, item, folder):
+    """脚本に書いた、前の生成モデルの映像の記録を読む。読めない記録は使わない。"""
+    try:
+        made = Made(**item)
+        made = replace(made, path=str((folder/made.path).absolute()))
+    except (TypeError, ValueError, OSError):
+        return shot
+    if made.engine not in ENGINES or not isinstance(made.picture, str):
+        return shot
+    return replace(shot, source="", made=made)
+
+
+def recognized(story, shot, folder):
+    """前の版が保存し直した脚本には、記録が無い。素材の場所が、今の設定で前の生成モデルが作る物なら、生成した場面として読む。"""
+    path = Path(shot.source)
+    if story.engine != DRAWING or path.parent != Path("素材") or not path.name.startswith("scene-"):
+        return shot
+    for engine in ENGINES:
+        made = Made(engine, str((folder/path).absolute()), picture_digest(story, engine, folder))
+        if engine != DRAWING and path.name in names(story, shot, folder, made):
+            return replace(shot, source="", made=made)
+    return shot
+
+
 def visual_path(story, shot, folder):
+    """場面の映像の場所。まだ無いときは、これから作る場所。"""
+    return found(Path(shot.made.path) if usable(story, shot, folder) else made_path(story, shot, folder))
+
+
+def found(path):
+    """重ね合わせで作った物しか無い間は、それを場面の映像として扱う（再生と、長さの確認のため）。"""
+    path = path.with_name(path.stem.removesuffix(BLENDED) + path.suffix)
+    blended = blended_path(path)
+    return blended if blended.exists() and not path.exists() else path
+
+
+def picture_digest(story, engine, folder, missing=""):
+    """資料絵を使う生成モデルのときの、資料絵の指紋。資料絵のファイルが無ければ missing。"""
+    if engine not in ("vace", "vace_cpu") or not story.reference:
+        return ""
+    try:
+        return reference_digest(Path(folder)/story.reference)
+    except OSError:
+        return missing
+
+
+def made_path(story, shot, folder, picture=""):
+    """story の生成モデルで、場面の映像を作る場所。picture は、資料絵のファイルが無いときに使う、作ったときの指紋。"""
     digest = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)
     if story.canvas != "横 16:9":
         digest = key(digest, story.canvas)
@@ -550,16 +665,9 @@ def visual_path(story, shot, folder):
     if story.engine in ("vace", "vace_cpu"):
         import os
         from .generate_ai import VACE
-        ref = Path(folder) / story.reference
-        try:
-            fingerprint = reference_digest(ref) if story.reference else None
-        except OSError:
-            fingerprint = None
+        fingerprint = picture_digest(story, story.engine, folder, picture) or None
         digest = key(digest, "vace2", story.anchor, fingerprint, os.getenv("MOVIEMAKER_VACE", VACE))
-    path = Path(folder) / "素材" / f"scene-{digest}.mp4"
-    # 重ね合わせで作った物しか無い間は、それを場面の映像として扱う（再生と、長さの確認のため）。
-    blended = blended_path(path)
-    return blended if blended.exists() and not path.exists() else path
+    return Path(folder) / "素材" / f"scene-{digest}.mp4"
 
 
 BLENDED = "-blend"
@@ -612,6 +720,8 @@ def visual(story, shot, folder, check, progress):
         return path
     picture = picture_file(story.engine, story.reference, folder)
     reference = str(picture.resolve()) if picture else ""
+    if usable(story, shot, folder):
+        story = replace(story, engine=shot.made.engine)
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
     stopping = is_blended(path) and rife_keeps_stopping()
@@ -767,12 +877,16 @@ def content(story, folder=None):
 
     依頼文と台詞の前後の空白は、動画に出ないので落とす。シードは、AI で生成する場面が無ければ、動画に出ない。
     folder を渡すと、素材と資料絵の場所を絶対パスにそろえる。同じファイルを、書き方の違いで別の物にしないため。
+    前の生成モデルの映像は、使う場面だけ、生成モデルの違いとして見る。
     """
     def full(name):
         return str((Path(folder)/name).resolve()) if name and folder else name
+    def made(shot):
+        return Made(shot.made.engine, "") if shot.made and shot.made.engine != story.engine and usable(story, shot, folder or "") else None
     return replace(story, brief=story.brief.strip(), reference=full(story.reference),
                    seed=story.seed if any(not shot.source for shot in story.shots) else 0,
-                   shots=tuple(replace(shot, words=shot.words.strip(), source=full(shot.source)) for shot in story.shots))
+                   shots=tuple(replace(shot, words=shot.words.strip(), source=full(shot.source), made=made(shot))
+                               for shot in story.shots))
 
 
 def has_movie(video):
@@ -819,7 +933,7 @@ def keep_original(path, story):
         return  # 読めない写しからは、元の内容が分からない
     if content(before, path.parent) != content(story, path.parent):
         original.parent.mkdir(exist_ok=True)
-        before.save(original)
+        before.save(original, path.parent)
 
 
 def finished_movie(path, story):
@@ -830,7 +944,7 @@ def finished_movie(path, story):
     path = Path(path)
     def same(copy, video):
         try:
-            before = Story.load(original_path(video) if edited_since(video) else copy)
+            before = Story.load(original_path(video) if edited_since(video) else copy, path.parent)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             return False  # 読めない写しは、この脚本の動画とは言えない
         return content(before, path.parent) == content(story, path.parent)

@@ -28,6 +28,7 @@ from moviemaker.instruction import Request  # noqa: E402
 ROOT = Path(__file__).resolve().parent
 TEXT = "夕暮れの海岸に白い波が打ち寄せる 4秒"
 DRAW = "AI 作画で作る"
+LOCAL = "取得した物を使う…"  # 止まったあとに、別の PC で取得した物のフォルダーを選ぶ
 GB = 10 ** 9
 
 
@@ -161,7 +162,7 @@ class LeftoverTest(Case):
         self.environment("gpu-1.4", ready=True, torch=False)
         editor = self.editor()
         self.assertEqual(editor.video_mode.currentData(), "turbo")
-        self.assertEqual(editor.instructions.engine.currentData(), "simple")
+        self.assertEqual(editor.instructions.engine.currentData(), "turbo")
         self.start(editor)
         self.assertEqual(self.made().engine, "turbo")
 
@@ -486,7 +487,7 @@ class ModelLeftTest(Case):
         window = self.window(editor)
         with mock.patch.object(first_setup.FirstSetup, "_fetch", side_effect=OSError("x")):
             window.start_button.click()
-        self.assertEqual([DRAW, "あとで", first_setup.FETCH_RESUME], self.shown(window))
+        self.assertEqual([DRAW, LOCAL, "あとで", first_setup.FETCH_RESUME], self.shown(window))
         self.press(window, "あとで")
         self.assertIn("モデルの取得が途中で止まった", editor.conversation.entries[-1]["content"])
         self.assertIn(DRAW, editor.conversation.entries[-1]["content"])
@@ -539,7 +540,7 @@ class UnusableGpuTest(Case):
                 self.job.reset_mock()
                 self.learn(cause)
                 editor = self.editor()
-                self.assertEqual(editor.instructions.engine.currentData(), "simple")
+                self.assertEqual(editor.instructions.engine.currentData(), "turbo")
                 self.start(editor)
                 self.assertEqual(self.made().engine, "turbo")
 
@@ -711,7 +712,7 @@ class FetchWordsTest(Case):
             window.start_button.click()
         self.assertEqual(window.heading.text(), "モデルを取得しています")
         window._stop("止まりました")
-        self.assertEqual(self.shown(window), ["あとで", "続きから取得する"])
+        self.assertEqual(self.shown(window), [LOCAL, "あとで", "続きから取得する"])
         self.assertNotIn("準備", self.words(window))
 
     def test_a_setup_is_still_called_a_setup(self):

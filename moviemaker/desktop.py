@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from . import library
+from .disposal import own_work, same_name
 from .fields import Choice, Decimal, Whole
 from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
@@ -317,6 +319,12 @@ def gpu_to_blame(error):
     return not re.search("[ぁ-んァ-ヶ一-龥]", error) and not _NOT_GPU.search(error)
 
 
+def merge_history(records, back):
+    """作成履歴の終わりに、元に戻した動画の記録を入れ直す。"""
+    names = {entry["path"] for entry in records}
+    return [*records, *(entry for entry in back if entry["path"] not in names)][:30]
+
+
 class CreationError(str):
     """動画の作成が失敗した理由の文。書き出しの失敗と、窓の題と、次に開く画面のボタンを分けるための印。"""
 
@@ -389,6 +397,10 @@ class Editor(QMainWindow):
         self.studio_action = toolbar.addAction("動画編集")
         self.studio_action.triggered.connect(self.open_studio)
         project_menu.addAction(self.studio_action)
+        self.library, self.library_action = None, toolbar.addAction("作った動画")
+        self.library_action.setToolTip("作った動画と書き出した動画の全部を見て、再生、名前の変更、削除、容量の片付けができます。")
+        self.library_action.triggered.connect(lambda: self.open_library())
+        project_menu.addAction(self.library_action)
         self.import_action = toolbar.addAction("PNGを追加")
         self.import_action.triggered.connect(self.choose_images)
         self.atelier_action = toolbar.addAction("AtelIerの工程を開く")
@@ -469,7 +481,10 @@ class Editor(QMainWindow):
         self.start_guide = QPushButton(self.guide_action.text())
         self.start_guide.setToolTip("AI の準備、動画モデルの取得、使い方を順に見られます。")
         self.start_guide.clicked.connect(self.show_guide)
-        self.start_entries = [self.start_story, self.start_studio, self.start_frames, self.start_prompt, self.start_guide]
+        self.start_library = QPushButton(self.library_action.text())
+        self.start_library.setToolTip(self.library_action.toolTip())
+        self.start_library.clicked.connect(self.library_action.trigger)
+        self.start_entries = [self.start_story, self.start_studio, self.start_frames, self.start_prompt, self.start_library, self.start_guide]
         self.start_actions = Start(self.start_entries)
         self.start_title, self.start_input = self.start_actions.title, self.start_actions.input
         self.start_chat, self.start_note = self.start_actions.make, self.start_actions.note
@@ -833,6 +848,8 @@ class Editor(QMainWindow):
         self.setStyleSheet(stylesheet(STYLE, action.text()))
         apply_link_color(QApplication.instance(), action.text())
         self._settings.setValue("appearance/theme", action.text())
+        if self.library is not None:
+            self.library._style()  # 色を配色から計算しているので、開いたままでも、すぐに合わせる
 
     def _layout_choices(self):
         self._settings.beginGroup("layouts")
@@ -992,6 +1009,8 @@ class Editor(QMainWindow):
     def _learned_gpu(self):
         """GPU を使えないという答えが、画面を出したあとに届いた。アプリが Wan 2.1 を選んであったら、作れる物に替える。"""
         from .getting_started import video_model_blocked
+        if not self._tab_picked and video_model_blocked():
+            self.instructions.drop_default_wan()
         if (self._default_model == "wan" and self._chosen_model() < 0 and self._instruction_job is None
                 and self.video_mode.currentData() == "wan" and video_model_blocked()):
             self._pick_default_model()
@@ -1737,6 +1756,7 @@ class Editor(QMainWindow):
                     self.last_video = str(dialog.last_idle)
                     self._dirty()
                     self.statusBar().showMessage(f"待機の動画を保存しました: {self.last_video}")
+                    self._record_idle(dialog)
             finally:
                 dialog.deleteLater()
             return ""
@@ -1884,15 +1904,21 @@ class Editor(QMainWindow):
                 self.conversation.post("動きを直すときは「もっと左を見て」のように送信してください。")
             self._show_editor_tab(2)  # 窓が閉じたあとに、保存先と直し方が見えるようにする
             self.statusBar().showMessage(f"待機の動画を保存しました: {self.last_video}")
+            self._record_idle(dialog)
         else:
             self.statusBar().showMessage("待機の動画は作っていません。")
         dialog.deleteLater()
+
+    def _record_idle(self, dialog):
+        library.record(self._settings, {"path": self.last_video, "prompt": str(dialog.brief.toPlainText()).strip(), "engine": "portrait",
+                                        "reference": str(dialog.reference or "")})
 
     def open_story(self):
         from .story_view import StoryView
         dialog = StoryView(self)
         dialog.exec()
         dialog.deleteLater()
+        library.remember_open(self._settings)
 
     def open_studio(self, _checked=False, *, paths=(), chat=False, command="", note=""):
         """動画編集を開く。chat は、入口のチャットから頼んだか。command は、開いてすぐ行う頼みの文。
@@ -1930,6 +1956,7 @@ class Editor(QMainWindow):
         finally:
             self._studios -= 1
             dialog.deleteLater()
+            library.remember_open(self._settings)
 
     def _instead(self):
         """動画の直しとして進められない文への、次の 1 手。いま実際に効く物だけを書く。"""
@@ -2490,6 +2517,7 @@ class Editor(QMainWindow):
         if project.fps > MAX_FPS or any(seg.seconds > 3600 for seg in project.segments):
             raise ValueError("この編集画面で設定できる fps または区間の長さを超えています。")
         self.set_project(project, path)
+        library.remember_folder(self._settings, Path(path).absolute().parent)
         if self.last_video and not self.paths and self.editor_dock in self._waiting:
             self.edit_tabs.setCurrentWidget(self.chat)  # 動画の続きは、チャットで直す
         self._bring(self.editor_dock)
@@ -2527,6 +2555,7 @@ class Editor(QMainWindow):
 
     def save_to(self, path):
         _atomic_project(path, self._project())
+        library.remember_folder(self._settings, Path(path).absolute().parent)
         self.project_path, self.dirty = path, False
         self._name()
         self.statusBar().showMessage("プロジェクトを保存しました。")
@@ -2772,10 +2801,15 @@ class Editor(QMainWindow):
         self.history_folder_button = QPushButton("保存先を開く")
         self.history_folder_button.clicked.connect(self.open_history_folder)
         self.history_list.currentRowChanged.connect(self._update_history_buttons)
-        # 縦に 4 つ並べると、低い画面で、すぐ上のチャットの返事が読めない高さまで縮む。
+        self.history_all = QPushButton("全部を見る・削除")
+        self.history_all.setToolTip("ここに出るのは、新しい方の 30 本です。「作った動画」を開くと、全部を見て、名前の変更や削除ができます。")
+        self.history_all.clicked.connect(self.library_action.trigger)
+        # 縦に並べると、低い画面で、すぐ上のチャットの返事が読めない高さまで縮む。
         buttons = QGridLayout()
-        for place, button in enumerate((self.history_button, self.history_edit, self.history_folder_button, self.history_reuse)):
-            buttons.addWidget(button, place // 2, place % 2)
+        buttons.setHorizontalSpacing(4)
+        for place, button in enumerate((self.history_button, self.history_edit, self.history_all, self.history_folder_button, self.history_reuse)):
+            button.setStyleSheet("padding:7px 4px;")
+            buttons.addWidget(button, place // 3, place % 3)
         layout.addLayout(buttons)
         self._refresh_history()
         return widget
@@ -2798,6 +2832,63 @@ class Editor(QMainWindow):
         self.history_folder_button.setEnabled(row >= 0)
         self.history_edit.setEnabled(row >= 0)
         self.history_reuse.setVisible(row >= 0 and self._history_records[row].get("engine") in ("turbo", "wan"))
+
+    def _use_model_of(self, entry):
+        """「生成モデル」を、動画 entry を作った物に替える。同じ物に替えられたら True。
+
+        登録したフォルダーのモデルで作った動画は、そのフォルダーを選ぶ。外してあれば、同じ種類の、取得した物にする。"""
+        engine, path = entry["engine"], entry.get("model_path") or ""
+        engine = "vace" if engine == "vace_cpu" else engine
+        own = next((key for key, (kind, folder) in self.video_folders.items()
+                    if path and kind == engine and same_name(folder) == same_name(path)), "")
+        key = own if own and Path(path).is_dir() else engine
+        index = self.video_mode.findData(key)
+        if index < 0:
+            return False
+        if self.video_mode.currentData() != key or self._lent:
+            self.video_mode.setCurrentIndex(index)
+            self._choose_model()
+        return bool(key == own or not path or entry.get("model_profile"))
+
+    def reuse_request(self, entry):
+        """「作った動画」の「指示を再利用」。指示を、作ったときと同じ作り方で送れる欄に戻し、伝える文を返す。"""
+        engine = entry.get("engine") or "simple"
+        name = _model_label(engine, entry.get("model_path"), entry.get("model_profile"))
+        if engine in ("simple", "turbo", "wan"):
+            same, more = True, ""
+            if engine == "simple":
+                dropped = self.instructions.restore_simple(entry["prompt"])
+                more = f"選んであった元絵「{Path(dropped).name}」を外しました。使うときは、選び直してください。" if dropped else ""
+                more += "長さと大きさは、確かめてください。"
+            else:
+                if engine == "wan" and (entry.get("model_path") and not entry.get("model_profile") or self.video_backend()[0] == "wan"):
+                    same = self._use_model_of(entry)
+                self.instructions.restore_ai(entry)
+            self._show_editor_tab(0)
+            self.instructions.prompt.setFocus()
+            return (f"作ったときの指示を、「指示」の欄に戻しました。{more}" if same else
+                    f"指示を戻しましたが、作ったときのモデル「{name}」が見つからないため、取得した Wan 2.1 で作ります。同じ動画にはなりません。")
+        same = self._use_model_of(entry)
+        now = self._model_name(self.video_mode.currentData())
+        said = f"作ったときの指示を、入力欄に戻しました。生成モデルは「{now}」です。" if same else (
+            f"作ったときの指示を、入力欄に戻しました。作ったときの生成モデル「{name}」に切り替えられないため、"
+            f"いまの「{now}」で作ります。同じ作り方にはなりません。")
+        if self.video_backend()[0] not in TEXT_ENGINES:
+            picture = entry.get("reference") or ""
+            if picture and os.path.isfile(picture):
+                self.artwork = picture
+                self.art_button.setText("資料絵  " + Path(picture).name)
+                said += f"資料絵も「{Path(picture).name}」に戻しました。"
+            elif picture:
+                said += f"作ったときの資料絵「{Path(picture).name}」が見つかりません。資料絵を選んでください。"
+            elif not self.artwork:
+                said += "資料絵を選んでから、送信してください。"
+        self._show_editor_tab(2)
+        self.chat.input.selectAll()
+        self.chat.input.insertPlainText(entry["prompt"])  # 前の文に、Ctrl + Z で戻せる
+        self.chat.input.setFocus()
+        self.conversation.post(said)
+        return said
 
     def _reuse_history(self):
         row = self.history_list.currentRow()
@@ -2823,6 +2914,37 @@ class Editor(QMainWindow):
         row = self.history_list.currentRow()
         if row >= 0:
             self._play_file(self._history_records[row]["path"])
+
+    def open_library(self, tab=0):
+        """「作った動画」を開く。作っている間も開けて、続けて使えるように、1 つの窓を使い回し、ほかの画面を止めない。"""
+        if self.library is None:
+            from .library_view import LibraryView
+            self.library = LibraryView(self)
+        self.library.open(tab)
+
+    def library_changed(self, records, moved):
+        """「作った動画」での削除と名前の変更を、作成履歴と、中央の絵に反映する。moved は、前の場所と今の場所（消した物は空）。"""
+        self._history_records = records[:30]
+        self._settings.setValue("create/history", json.dumps(self._history_records, ensure_ascii=False))
+        self._refresh_history()
+        if self._created_video and str(self._created_video) in moved:
+            self._created_video = moved[str(self._created_video)]
+            if not self._created_video:
+                if self._picture is self._created_preview:
+                    self._picture = QPixmap()
+                self._created_preview = QPixmap()
+                self._render_preview(self.timeline.currentRow())
+        if self.last_video and moved.get(str(self.last_video)):
+            self.last_video = moved[str(self.last_video)]
+            self._dirty()
+
+    def forget_lost_models(self):
+        """「片付け」で消したモデルを、生成モデルの選択肢から外す。残すと、選んでも作れない。"""
+        for key, (_engine, path) in list(self.video_folders.items()):
+            if "moviemaker-video" in Path(path).parts and not Path(path).is_dir() and key != self.video_mode.currentData():
+                self.video_mode.removeItem(self.video_mode.findData(key))
+                del self.video_folders[key]
+                self._settings.setValue("video/nativeFolders", [e+"|"+p for e, p in self.video_folders.values()])
 
     def _play_file(self, path):
         if self._preview_dialog is not None:
@@ -3203,6 +3325,7 @@ class Editor(QMainWindow):
         self._update_repeat()
 
     def _add_history(self, entry):
+        library.record(self._settings, entry)
         records = [entry] + [x for x in self._history_records if x["path"] != entry["path"]]
         while len(records) > 30:
             # 書き出した動画の記録から先に落とす。作った動画の記録は、指示を再利用できる
@@ -3210,8 +3333,10 @@ class Editor(QMainWindow):
         self._history_records = records
         self._settings.setValue("create/history", json.dumps(self._history_records, ensure_ascii=False))
         self._refresh_history()
+        if self.library is not None and self.library.isVisible():
+            self.library.load()
 
-    EXPORTED = "動画編集で書き出し"
+    EXPORTED = library.EXPORTED
 
     def keep_exported(self, path):
         """動画編集で書き出した動画を、作成履歴に並べる。動画編集を閉じたあとに、見る方法が無くなるのを防ぐ。"""
@@ -3321,6 +3446,7 @@ class Editor(QMainWindow):
             self.export_error(error)
         else:
             remember_video(self._settings, path)
+            library.record(self._settings, {"path": str(path), "prompt": "", "engine": "timeline"})
             self.statusBar().showMessage(job.moved.replace("\n", " ") or f"書き出しました: {path}")
         if getattr(self, "_close_after_export", False):
             self._close_after_export = False
@@ -3395,6 +3521,8 @@ class Editor(QMainWindow):
                 self.conversation.process.waitForFinished(1500)
             if self._preview_dialog is not None:
                 self._preview_dialog.reject()
+            if self.library is not None:
+                self.library.finish()
             self._settings.setValue(self._GEOMETRY_KEY, self.saveGeometry())
             self._settings.setValue(self._LAYOUT_KEY, self.saveState(self._LAYOUT_VERSION))
             self._settings.setValue(self._DENSITY_KEY, self.timeline.minimumHeight() == 96)
@@ -3412,7 +3540,7 @@ def main() -> int:
     from .window_fit import keep_inside
     if smoke:
         # 検査の一時生成物・履歴を普通の利用者設定へ残さない。
-        with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
+        with own_work(tempfile.TemporaryDirectory(prefix="moviemaker-settings-")) as directory:
             settings = QSettings(str(Path(directory) / "smoke.ini"), QSettings.Format.IniFormat)
             window = Editor(settings=settings)
             keep_inside(window)
@@ -3428,7 +3556,7 @@ def main() -> int:
         # 配布した物で、AI の準備から動画ができるまでを通す確認。普段の設定と履歴は使わない。
         from .full_check import FullCheck
         folder = Path(sys.argv[sys.argv.index("--full-check") + 1]).resolve()
-        with tempfile.TemporaryDirectory(prefix="moviemaker-settings-") as directory:
+        with own_work(tempfile.TemporaryDirectory(prefix="moviemaker-settings-")) as directory:
             window = Editor(settings=QSettings(str(Path(directory) / "check.ini"), QSettings.Format.IniFormat))
             keep_inside(window)
             window.show()
@@ -3497,7 +3625,7 @@ def _desktop_smoke(app, window):
     errors = []
     window.preview_error = errors.append
     window.export_error = errors.append
-    with tempfile.TemporaryDirectory(prefix="moviemaker-smoke-") as root:
+    with own_work(tempfile.TemporaryDirectory(prefix="moviemaker-smoke-")) as root:
         if not window.start_input.isVisible() or not window.editor_dock.isHidden():
             return 11
         window._show_editor_tab(0)

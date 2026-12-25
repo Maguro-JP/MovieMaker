@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from . import __version__, debuglog
 from .atomic_output import PREFIX, atomic_output, publish_new_file
+from .disposal import own_work
 
 DEFAULT_VIDEO_FOLDER = "video/default-folder"
 RECENT_VIDEO_FOLDER = "video/recent-folder"
@@ -331,7 +332,7 @@ def save_video(path, build, *, publish=publish_new_file, again=False, check=lamb
             except (OSError, ValueError, RuntimeError) as exc:
                 debuglog.write("別の場所にも保存できませんでした", f"{spare}: {exc}")
         raise failed
-    with tempfile.TemporaryDirectory(prefix="moviemaker-save-", ignore_cleanup_errors=True) as folder:
+    with own_work(tempfile.TemporaryDirectory(prefix="moviemaker-save-", ignore_cleanup_errors=True)) as folder:
         made = Path(folder) / "video.mp4"
         build(str(made))
 
@@ -368,12 +369,23 @@ def work_folder(prefix="moviemaker-", near=None):
     tempfile を直に使うと、TEMP が満杯か書けない PC では、そこで止まる。"""
     place = ready_work_folder(near)
     try:
-        return tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
+        return own_work(tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True))
     except OSError as exc:
         debuglog.write("作業用のフォルダーを作れませんでした", f"{place}: {exc}")
         raise ValueError(full_folder_message(place) if _is_full(exc) else
                          f"作業用のフォルダー（{place}）に書き込めません。\n"
                          "ほかのアプリを閉じるか、PC を再起動してから、もう一度試してください。") from exc
+
+
+_instead = {}  # 替えたあとの作業用の場所と、替える前の場所
+
+
+def system_temp():
+    """いつもの作業用の場所（TEMP）。空きが無くて、保存先などに替えている間も、替える前の場所を返す。
+
+    「片付け」が、利用者の動画のフォルダーを、一時ファイルの置き場として調べないため。"""
+    now = tempfile.gettempdir()
+    return _instead.get(now, now)
 
 
 def ready_work_folder(near=None):
@@ -410,5 +422,8 @@ def ready_work_folder(near=None):
         return places[0] if places else None  # どこにも書けない。作る所で、理由を伝える
     if best != places[0]:
         debuglog.write("作業用のフォルダーを替えました", best)
+        before = _instead.get(places[0], places[0])
+        if before != best:
+            _instead[best] = before
     tempfile.tempdir = best
     return best
