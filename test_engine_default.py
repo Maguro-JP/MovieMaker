@@ -115,7 +115,7 @@ class WanLengthTest(unittest.TestCase):
         form.seconds.setValue(8)
         form.engine.setCurrentIndex(form.engine.findData("turbo"))
         self.assertTrue(form.run_button.isEnabled())
-        self.assertIn("AI 生成 17 枚", form.estimate.text())
+        self.assertIn("AI 生成 1 枚", form.estimate.text())
 
     def test_history_with_a_longer_length_is_restored_as_recorded(self):
         form = self.form("turbo")

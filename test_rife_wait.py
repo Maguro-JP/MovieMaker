@@ -31,7 +31,7 @@ def _png(path, w=64, h=64, gray=0x80):
 
 
 class RememberedFailureTest(unittest.TestCase):
-    """取得できなかった結果を覚えておき、次の生成では確認をせずに重ね合わせへ進む。"""
+    """取得できなかった結果を覚えておき、次の確認（短編の、前に重ね合わせで作った場面）では、待たずに「使えない」と返す。"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -60,25 +60,24 @@ class RememberedFailureTest(unittest.TestCase):
             for i in range(config["count"]):
                 _png(folder / f"{i:04d}.png")
 
-    def _make(self, name, engine="turbo"):
+    def _make(self, name, engine):
         out = os.path.join(self.tmp.name, name + ".mp4")
         req = Request("海", None, 1, 24, out, size=(64, 64), engine=engine)
         with patch("moviemaker.ai_movie.run_process", side_effect=self._fake):
             generate(req, out, lambda: None, lambda *a: self.stages.append(a))
         return out
 
+    def _ready(self):
+        """無くても続けられるときの確認。"""
+        with patch("moviemaker.ai_movie.run_process", side_effect=self._fake):
+            return ai_movie.rife_ready(Path(self.tmp.name), lambda: None, lambda *a: self.stages.append(a), optional=True)
+
     def _checks(self):
         return [c for c in self.configs if c["engine"] == "rife_check"]
 
-    def _blended(self, command):
-        return "framerate=fps=24" in command[command.index("-vf") + 1]
-
     def test_next_generation_skips_the_check_after_a_failure(self):
-        for name in ("場面 1", "場面 2", "場面 3"):
-            self.assertTrue(Path(self._make(name)).is_file())
+        self.assertEqual([self._ready() for _ in range(3)], [False] * 3)
         self.assertEqual(len(self._checks()), 1, "2 本目からは、確認をせずに進みます。")
-        self.assertEqual([self._blended(c) for c in self.commands], [True, True, True])
-        self.assertFalse([c for c in self.configs if c["engine"] == "rife"])
         notices = [detail for _title, detail in self.stages if "重ね合わせ" in str(detail)]
         self.assertEqual(len(notices), 3, "重ね合わせで作ることは、1 本ごとに 1 回知らせます。")
         for notice in notices:
@@ -91,27 +90,25 @@ class RememberedFailureTest(unittest.TestCase):
             self.assertIn("開き直す", notice)
 
     def test_check_runs_again_after_the_memory_expires(self):
-        self._make("前")
+        self.assertFalse(self._ready())
         self.clock += ai_movie.RIFE_RETRY_SECONDS - 1
-        self._make("期限の前")
+        self.assertFalse(self._ready())
         self.assertEqual(len(self._checks()), 1)
         self.clock += 2
         self.reachable = True  # つながるようになった
-        self._make("期限のあと")
+        self.assertTrue(self._ready())
         self.assertEqual(len(self._checks()), 2)
-        self.assertFalse(self._blended(self.commands[-1]), "取得できるようになったら、補間で作ります。")
-        self.assertEqual(len([c for c in self.configs if c["engine"] == "rife"]), 1)
-        self._make("その次")
+        self.assertTrue(self._ready())
         self.assertEqual(len(self._checks()), 3, "取得できた結果は覚えず、毎回 手元の物を確かめます。")
 
     def test_other_engines_still_check_and_stop(self):
-        self._make("SD-Turbo")
+        self.assertFalse(self._ready())
         with self.assertRaises(RuntimeError):
             self._make("Wan", engine="wan")
         self.assertEqual([bool(c.get("optional")) for c in self._checks()], [True, False])
 
     def test_waiting_text_says_what_happens_when_the_model_is_unavailable(self):
-        self._make("SD-Turbo")
+        self._ready()
         check_at = [d for _t, d in self.stages].index(ai_movie.RIFE_CHECKING)
         fallback_at = [d for _t, d in self.stages].index(ai_movie.RIFE_FALLBACK)
         self.assertLess(check_at, fallback_at)

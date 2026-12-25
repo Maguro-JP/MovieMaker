@@ -1,8 +1,10 @@
-"""AI 作画のカメラの動き。指示の言葉から動きを決め、コマごとの切り取る枠を計算する。"""
+"""AI 作画のカメラの動き。指示の言葉から動きを決め、コマごとのカメラの位置を計算する。"""
+import math
 import re
 
 from .generate_ai import _BOUND, _QUOTING, strip_settings, without_request
 
+# 奥行きを使えないときの、切り取る枠の動き。
 # 名前: 始まりと終わりの（倍率、横の寄り、縦の寄り）。寄りは -1（左・上）〜 1（右・下）。
 MOVES = {
     "still": ((1, 0, 0), (1, 0, 0)),
@@ -13,8 +15,10 @@ MOVES = {
     "up": ((1.12, 0, 1), (1.12, 0, -1)),
     "down": ((1.12, 0, -1), (1.12, 0, 1)),
 }
-# 言葉が無いときの動き。形の変化だけの映像は、止め絵が崩れていくように見えるため、ゆっくり寄る。
+# 言葉が無いときの動き。止まった絵に見えないように、ゆっくり寄る。
 DEFAULT = "in"
+# path だけが知る動き。DEFAULT のうち、カメラの言葉が書かれていないとき。寄りながら横へ回り込み、長い動画では、寄る・離れるを繰り返す。
+FREE = "free"
 
 _WAYS = {"右": "right", "左": "left", "上": "up", "下": "down"}
 # 読むのは、下の決まった言い方だけにする。広く読むと「木の上にパンダ」や「カメラがくじらに寄る」の
@@ -191,3 +195,44 @@ def boxes(name, size, count):
         left = (width - w) / 2 * (1 + x0 + (x1 - x0) * t)
         top = (height - h) / 2 * (1 + y0 + (y1 - y0) * t)
         yield left, top, left + w, top + h
+
+
+def wanted(text):
+    """plan と同じ物を返す。カメラの言葉が書かれていなければ、動きの名前は FREE にする。"""
+    move, rest = plan(text)
+    return (FREE if move == DEFAULT and rest == text else move), rest
+
+
+def path(name, count, fps, amount=1., side=1):
+    """コマごとのカメラの位置（横、縦、前、動かない遠さ）。moviemaker/parallax.py の render に渡す。
+
+    横は絵の幅、縦は絵の高さに対する割合で、右と下が正。前は、いちばん近い物が大きくなる割合。
+    amount は動きの大きさ（1 が標準）。side は、言葉の無い動きが回り込む向き（1 か -1）。
+    """
+    seconds = max(1, count - 1) / fps
+    # 頼まれた向きへは、最初から最後まで進み続ける。長い動画ほど、進む距離を少し伸ばす（伸ばしすぎると絵が粗くなる）。
+    far = amount * min(1.6, max(1., math.sqrt(seconds / 4)))
+    legs = max(1, round(seconds / 8))  # 言葉の無い動きで、寄る・離れるを切り替える回数
+    places = []
+    for index in range(count):
+        time = index / fps
+        done = time / seconds
+        done = .4 * done + .6 * done * done * (3 - 2 * done)  # 始めと終わりはゆっくりだが、止まらない
+        # 真ん中のコマで正面を通る、ゆっくりした横の振れ。寄る動きと周期をずらし、同じ形を繰り返さない。
+        around = side * math.sin(2 * math.pi * (time - seconds / 2) / 13)
+        lift = math.sin(2 * math.pi * time / 17)
+        if name == "still":
+            # カメラは動かさない。いちばん遠い所は止めたまま、手前の物だけが、息をするくらいに揺れる。
+            places.append((.004 * amount * math.sin(2 * math.pi * time / 5.3), .006 * amount * math.sin(2 * math.pi * time / 3.7), 0., .45))
+        elif name in ("right", "left"):
+            way = 1 if name == "right" else -1
+            places.append((way * .055 * far * (2 * done - 1), .004 * amount * lift, .04 * amount * done, 0.))
+        elif name in ("up", "down"):
+            way = 1 if name == "down" else -1
+            places.append((.006 * amount * around, way * .055 * far * (2 * done - 1), .04 * amount * done, 0.))
+        elif name in ("in", "out"):
+            places.append((.012 * amount * around, .006 * amount * lift, .15 * far * (done if name == "in" else 1 - done), .6))
+        else:
+            push = done if legs == 1 else .5 - .5 * math.cos(math.pi * legs * time / seconds)
+            places.append((.022 * amount * around, .008 * amount * lift, (.13 if legs == 1 else .18) * amount * push, .6))
+    return places

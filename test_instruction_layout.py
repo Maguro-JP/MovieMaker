@@ -73,23 +73,23 @@ class NarrowNotesTest(unittest.TestCase):
                 self.assertEqual(self.ui.output_size.toolTip(), subject_tooltip("person"))
 
     def test_estimate_is_one_line_in_narrow_panel(self):
-        """補間が入ることと、拡大されることは残したまま、1 行の短い文にする。"""
+        """カメラの動きや補間が入ることと、拡大されることは残したまま、1 行の短い文にする。"""
         self._engine("turbo")
         self.ui.seconds.setValue(3)
         self.ui.fps.setValue(24)
         self.ui.density.setCurrentIndex(self.ui.density.findData(4))
         self.ui.select_canvas((1280, 720))
-        full = "AI 生成 7 枚  →  補間  →  出力 72 フレーム\n作画 1024×576 → 出力 1280×720 に拡大"
+        full = "AI 生成 1 枚  →  カメラの動き  →  出力 72 フレーム\n作画 1024×576 → 出力 1280×720 に拡大"
         self.assertEqual(self.ui.estimate.text(), full)
         self._width(NARROW)
-        self.assertEqual(self.ui.estimate.text(), "7 枚 → 補間・拡大 → 72 フレーム")
+        self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き・拡大 → 72 フレーム")
         # 作画と出力の大きさは、ツールチップで読める
         self.assertEqual(self.ui.estimate.toolTip(), full)
         # 細いパネルのまま欄を変えても、短い文のままにする
         self.ui.select_canvas((320, 320))
-        self.assertEqual(self.ui.estimate.text(), "7 枚 → 補間・縮小 → 72 フレーム")
+        self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き・縮小 → 72 フレーム")
         self.ui.density.setCurrentIndex(self.ui.density.findData(1))
-        self.assertEqual(self.ui.estimate.text(), "4 枚 → 補間 → 72 フレーム")
+        self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き → 72 フレーム")
         self._engine("wan")
         self.assertEqual(self.ui.estimate.text(), "49 枚 → 補間 → 72 フレーム")
         self._width(WIDE)

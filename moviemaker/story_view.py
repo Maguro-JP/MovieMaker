@@ -485,7 +485,7 @@ class StoryView(QDialog):
         self.make_scene.setEnabled(chosen and not source)
         self.make_scene.setText(REMAKE_SCENE if made and not source else MAKE_SCENE)
         self.make_scene.setToolTip(none if not chosen else "差し替えた映像を使う場面です。「映像の指示」を書き直すと、AI で作れます。" if source else
-                                   "補間モデルを使えるときは、同じ絵のまま、なめらかな映像にします。使えないときは、別の映像を作ります。"
+                                   "補間モデルを使えるときは、同じシードのまま、なめらかに動く映像に作り直します。使えないときは、別の映像を作ります。"
                                    if made and is_blended(picture) else
                                    "同じ指示のまま、別の映像を作ります。前の映像には「元に戻す」で戻せます。" if made else
                                    "選んだ場面の映像だけを作ります。")
@@ -739,7 +739,7 @@ class StoryView(QDialog):
             draft = engine == "turbo"
             size = SIZES[CANVASES[self.canvas.currentText()][1]]
             self.engine_info.setText(f"{ENGINES[engine]}：{turbo_size_text(size, draft)}します。"
-                                     + ("構図と流れの確認用で、細部はぼやけます。" if draft else "GPU がある PC では、細部をもう一度描き足します。"))
+                                     + ("構図と流れの確認用で、細部はぼやけます。" if draft else "小さく描いてから、形と細部を描き直します。"))
         self.engine_info.setVisible(turbo)
 
     def open_chat(self):
@@ -2192,20 +2192,20 @@ class StoryView(QDialog):
         story, folder = self.snapshot(), self.path.parent
         blended = ({i for i, shot in enumerate(story.shots, 1) if is_blended(visual_path(story, shot, folder))}
                    if row is None else set())
-        same = None  # 重ね合わせの映像を補間で作り直すための、今と同じテイクの脚本
+        same = None  # 重ね合わせの映像を今の作り方で作り直すための、今と同じテイクの脚本
         if remade:
             same = story if is_blended(self.location(row)) else None
             story = self.another_take(story, row) or story
         def work(job):
             if same:
-                # 補間を使えるようになっていれば、絵は変えずになめらかにする。使えなければ、今の映像がそのまま返る
+                # 補間を使えるようになっていれば、シードを変えずになめらかにする。使えなければ、今の映像がそのまま返る
                 path = produce(same, folder, job.check, job.message.emit, row, job.board)
                 if not is_blended(path):
                     return path
             return produce(story, folder, job.check, job.message.emit, row, job.board)
         def finish(path):
             if same and path.name == self.location(row).name:
-                self.status.setText(f"場面 {row+1} を、同じ絵のまま、なめらかな映像にしました。「この場面を再生」で見られます。"
+                self.status.setText(f"場面 {row+1} を、同じシードのまま、なめらかに動く映像にしました。「この場面を再生」で見られます。"
                                     f"別の映像にしたいときは、もう一度「{REMAKE_SCENE}」を押してください。"
                                     + ("動画に入れるには「全場面を書き出す」を押してください。" if self.output else ""))
                 return

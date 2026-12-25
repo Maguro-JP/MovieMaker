@@ -355,7 +355,7 @@ class RemakeNoticeTest(_SceneTest):
         self.assertNotIn(f"補間  {ai_movie.RIFE_CHECKING}", self.progress[self.progress.index(story.BLEND_REMAKE):],
                          "済んだ確認の文を、もう一度出しません。")
         self.assertNotIn("\n", story.BLEND_REMAKE)
-        for word in ("補間モデルを使えるようになった", "重ね合わせで作った場面", "補間で作り直します"):
+        for word in ("補間モデルを使えるようになった", "重ね合わせで作った場面", "作り直します"):
             self.assertIn(word, story.BLEND_REMAKE)
 
     def test_no_reason_is_shown_when_nothing_is_remade(self):

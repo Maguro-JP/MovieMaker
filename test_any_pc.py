@@ -118,6 +118,7 @@ class GpuFailureTest(Case):
             self.addCleanup(patcher.stop)
         self.card = "NVIDIA GeForce GTX 1050, 555.10"
         self.free = 1200
+        self.drawing = None  # 絵を描き終えたときまでの記録
         for name, answer in (("installed", lambda: self.card), ("free_memory", lambda: self.free)):
             patcher = patch.object(gpu_failure, name, side_effect=answer)
             patcher.start()
@@ -127,12 +128,20 @@ class GpuFailureTest(Case):
         out = self.root / f"{name}.mp4"
         req = Request(fields.pop("prompt", "a red ball"), None, 1, 24, str(out), size=(640, 360), engine="turbo", **fields)
         self.log.write_text("", encoding="utf8")
-        generate(req, out, lambda: None, self.stage)
+        self.drawing = None
+        move = ai_movie.move_picture
+
+        def drawn(*args):
+            self.drawing = self.log.read_text(encoding="utf8")
+            move(*args)
+        with patch.object(ai_movie, "move_picture", drawn):
+            generate(req, out, lambda: None, self.stage)
         require_decodable_video(out)
 
     def tried(self):
-        """torch を読み込んだ順。補間は torch を使わないので出てこない。"""
-        lines = [json.loads(line) for line in self.log.read_text(encoding="utf8").splitlines()]
+        """絵を描くために torch を読み込んだ順。絵を動かす処理は、いつも CPU で動くので数えない。"""
+        log = self.log.read_text(encoding="utf8") if self.drawing is None else self.drawing
+        lines = [json.loads(line) for line in log.splitlines()]
         return [line["torch"] for line in lines if "torch" in line]
 
     def test_every_failure_of_the_gpu_ends_with_a_video_and_is_remembered(self):
@@ -276,7 +285,7 @@ def snapshot_download(repo, allow_patterns=None, local_files_only=False, **kw):
         os.environ["FAKE_GPU"] = "stuck"
 
         def check():
-            if self.said("1 / "):
+            if self.said("下絵を描いています"):
                 raise InterruptedError("中止")
         with self.assertRaises(InterruptedError):
             generate(Request("a ball", None, 1, 24, "", size=(640, 360), engine="turbo"), self.root / "x.mp4", check, self.stage)
@@ -400,7 +409,7 @@ class AdviceTest(unittest.TestCase):
 class InterpolationTest(Case):
     """描き終えた絵は、あとの処理が失敗しても捨てない。"""
 
-    def make(self, fault, engine="turbo", drawn=(64, 36), **fields):
+    def make(self, fault, engine="wan", **fields):
         from moviemaker.pngcodec import write_png
         out = self.root / "a.mp4"
         out.unlink(missing_ok=True)
@@ -413,9 +422,9 @@ class InterpolationTest(Case):
                 return real(args, folder, check, stage)
             if config["engine"] == fault[0]:
                 return fault[1](Path(folder), config)
-            if config["engine"] in ("turbo", "wan", "rife"):
-                w, h = drawn if config.get("drawn_size") else size if config["engine"] != "rife" else config.get("output", size)
-                for i in range(config["count"]):
+            if config["engine"] in ("turbo", "wan", "rife", "parallax"):
+                w, h = size
+                for i in range(config.get("count") or len(config["path"])):
                     write_png(str(Path(folder) / f"{i:04d}.png"), w, h, bytes([200, 40, 40]) * (w * h))
         real = ai_movie.run_process
         req = Request("海", None, 1, 24, str(out), size=size, engine=engine, **fields)
@@ -440,26 +449,33 @@ class InterpolationTest(Case):
             with self.subTest(exc=exc):
                 ai_movie.forget_rife_failure()
                 self.make(("rife", self.failing(exc, frames)))
-                self.assertTrue(self.said(ai_movie.RIFE_STOPPED))
+                self.assertTrue(self.said(ai_movie.RIFE_STOPPED_KEPT))
                 self.assertIn("framerate=fps=24", " ".join(self.commands[-1]))
         # 補間が止まった原因が同梱の一式の壊れで、ほかに AI 用の Python が無くなっても、絵は仕上げる
-        for engine in ("turbo", "wan"):
+        for engine in ("wan",):
             with self.subTest(engine), patch.object(ai_movie, "ai_python", side_effect=RuntimeError(ai_movie.NO_AI_PYTHON)), \
                     patch.object(ai_movie, "rife_ready", return_value=True), \
                     patch.object(ai_movie, "run_drawing", lambda folder, check, stage, config: ai_movie.run_process([], folder, check, stage, config)), \
                     patch.object(ai_movie, "run_on_cpu", side_effect=RuntimeError(bundled_ai.BROKEN)):
                 ai_movie.forget_rife_failure()
-                if engine == "wan":  # 作画までは Python があり、補間の間に使えなくなる
-                    ai_movie.ai_python.side_effect = [sys.executable, *[RuntimeError(ai_movie.NO_AI_PYTHON)] * 9]
+                # 作画までは Python があり、補間の間に使えなくなる
+                ai_movie.ai_python.side_effect = [sys.executable, *[RuntimeError(ai_movie.NO_AI_PYTHON)] * 9]
                 self.make(("", None), engine=engine)
                 self.assertFalse(ai_movie.rife_keeps_stopping())
         self.assertIn(ai_movie.RIFE_STOPPED, ai_movie.BLEND_NOTICES)  # 短編は、補間で作った場面と分けて保存する
 
-    def test_a_broken_model_does_not_stop_before_drawing(self):
-        self.make(("rife_check", self.failing(RuntimeError("RIFE 4.22 Lite のモデルが一致しません。"))))
+    def test_a_broken_model_does_not_stop_work_that_can_go_on_without_it(self):
+        def ready(fault):
+            def run(args, folder, check, stage, config=None):
+                fault(folder, config)
+            with patch.object(ai_movie, "run_process", run):
+                return ai_movie.rife_ready(self.root, lambda: None, self.stage, optional=True)
+        self.assertFalse(ready(self.failing(RuntimeError("RIFE 4.22 Lite のモデルが一致しません。"))))
         self.assertTrue(self.said(ai_movie.RIFE_STOPPED))
-        self.make(("rife_check", self.failing(AssertionError("すぐに確認し直しました"))))
+        self.assertFalse(ready(self.failing(AssertionError("すぐに確認し直しました"))))
         self.assertTrue(self.said(ai_movie.RIFE_STOPPED_AGAIN))
+        # AI 作画は、補間モデルを確かめもしない
+        self.make(("rife_check", self.failing(AssertionError("確認しました"))), engine="turbo")
 
     def test_long_work_of_a_video_model_is_kept_without_drawing_it_again(self):
         self.make(("rife", self.failing(RuntimeError("x"))), engine="wan")
@@ -481,24 +497,31 @@ class InterpolationTest(Case):
             if config["engine"] in faults:
                 raise faults[config["engine"]]
             w, h = config.get("output") or config.get("size") or (0, 0)
-            for i in range(config.get("count", 0)):
+            for i in range(config.get("count") or len(config.get("path", ()))):
                 write_png(str(Path(folder) / f"{i:04d}.png"), w, h, bytes([200, 40, 40]) * (w * h))
         with patch.object(ai_movie, "run_process", run), patch.dict(story.CANVASES, {"横 16:9": ((128, 72), "横 1920 × 1080")}):
             return story.visual(story.Story("海", (shot,)), shot, self.root, lambda: None, self.progress.append)
+
+    def blended_scene(self):
+        """前の版が、補間モデルを使えずに、絵の重ね合わせで作った場面を置く。"""
+        made = self.scene()
+        old = story.blended_path(made)
+        made.replace(old)
+        self.make(("rife", self.failing(RuntimeError("中割りに失敗しました。"))))  # この PC では、いまも補間が止まる
+        return old
 
     def later(self):
         """少し前の失敗を覚えている時間が過ぎた。"""
         ai_movie._rife_failed_at = None
 
     def test_a_scene_is_not_drawn_again_while_the_interpolation_keeps_stopping(self):
-        broken = RuntimeError("中割りに失敗しました。")
-        made = self.scene(rife=broken)
+        made = self.blended_scene()
         self.assertTrue(story.is_blended(made))
         for reopened in (False, True):
             self.later()
             if reopened:
                 pc_memory._kept.clear()
-            self.assertEqual(self.scene(rife=broken), made)
+            self.assertEqual(self.scene(), made)
             self.assertNotIn("turbo", self.engines, "描き直しても、同じ重ね合わせになります")
             self.assertEqual(self.progress, [story.BLEND_KEPT])
 
@@ -506,10 +529,10 @@ class InterpolationTest(Case):
         for how in ("別の動画", "新しい版"):
             with self.subTest(how):
                 shutil.rmtree(self.root / "素材", ignore_errors=True)
-                self.scene(rife=RuntimeError("x"))
+                self.blended_scene()
                 self.later()
                 if how == "別の動画":
-                    self.make(("なし", None), drawn=(128, 72))
+                    self.make(("なし", None))
                     self.assertFalse(story.is_blended(self.scene()))
                 else:
                     with patch.object(ai_movie, "__version__", "9.9.9"):

@@ -18,6 +18,8 @@ MODEL_BROKEN = "model_broken"
 # モデルの取得を始めたこと（true）と、終えたこと（false）を、このアプリに知らせる行の名前。画面には出ない。
 # 取得の間は何も伝えずに長くかかるので、これが無いと、固まった GPU と見分けられない
 FETCHING = "fetching"
+# 利用者には代わりの作り方だけを伝え、理由（英語の例外の文など）はアプリのログに残すための知らせ
+LOGGED = "logged"
 UNTRANSLATED = "翻訳できませんでした。英語の指示を試してください。"
 BLACK = "生成した映像が黒いため停止しました。指示やシードを変更してください。"
 # 超解像モデルの配布元の名前。ほかのモデルと配布元が違い、無くても作れるので、アプリが分けて覚える
@@ -1384,11 +1386,13 @@ def turbo_size(size, draft=False):
 
 
 REFINE_LONG, REFINE_AREA = 1024, 1024 * 576
-REFINE_STEP = 250  # 描き足しで戻すノイズの段（0〜999）。小さいと元の絵のぼやけが残り、大きいと構図が変わる
+# 描き直すときに戻すノイズの段（0〜999）。小さいと元の絵の崩れが残り、大きいと構図が変わる。
+# 初めの描き直しは、構図だけを残して、手足や顔の形を整える。次は、細部を足す。
+REDRAW_STEP, REFINE_STEP = 600, 250
 
 
 def turbo_refined_size(size, draft=False):
-    """描き足し（GPU）か超解像（CPU）のあとの寸法。どちらもしないとき（下書き、小さい出力）は turbo_size と同じ。画面の表示にも使う。"""
+    """描き直しか超解像のあとの寸法。どちらもしないとき（下書き、小さい出力）は turbo_size と同じ。画面の表示にも使う。"""
     if draft or max(size) <= 512:
         return turbo_size(size, draft)
     scale = min(1, REFINE_LONG / max(size), math.sqrt(REFINE_AREA / (size[0] * size[1])))
@@ -1405,36 +1409,43 @@ def keep_colors(image, original):
     return Image.fromarray((drawn + before - now).clip(0, 255).round().astype(np.uint8))
 
 
-def turbo_refine(pipe, embed, image, size, noise):
-    """小さく描いた絵を拡大し、弱いノイズを足して描き直す。輪郭と細部が、拡大だけのときより出る。
+def redraws(small, large):
+    """small で描いた下絵を large の絵に仕上げるまでの、描き直す寸法とノイズの段。
 
-    ノイズは全部のコマで同じ物を渡す。コマごとに変えると、細部がちらつく。"""
-    from PIL import Image
+    初めから大きく描くと、人や犬が 2 つに増えやすい。小さく描いた構図を残して描き直せば、増えずに形が整う。
+    """
+    if tuple(small) == tuple(large):
+        return []
+    middle = tuple(int(side * .75 / 8) * 8 for side in large)
+    if max(middle) <= max(small):
+        return [(large, REDRAW_STEP)]
+    return [(middle, REDRAW_STEP), (large, REFINE_STEP)]
+
+
+def turbo_refine(pipe, embed, image, size, noise, step=REFINE_STEP):
+    """小さく描いた絵を拡大し、ノイズを足して描き直す。輪郭と細部が、拡大だけのときより出る。"""
+    from PIL import Image, ImageFilter
     scale = pipe.vae.config.scaling_factor
     enlarged = image.convert("RGB").resize(size, Image.Resampling.LANCZOS)
     pixels = pipe.image_processor.preprocess(enlarged)
     clean = pipe.vae.encode(pixels.to(noise.device, noise.dtype)).latent_dist.mode() * scale
-    keep = float(pipe.scheduler.alphas_cumprod[REFINE_STEP])
+    keep = float(pipe.scheduler.alphas_cumprod[step])
     noisy = math.sqrt(keep) * clean + math.sqrt(1 - keep) * noise
-    predicted = pipe.unet(noisy, REFINE_STEP, encoder_hidden_states=embed).sample
+    predicted = pipe.unet(noisy, step, encoder_hidden_states=embed).sample
     clean = (noisy - math.sqrt(1 - keep) * predicted) / math.sqrt(keep)
     decoded = pipe.vae.decode(clean / scale).sample
     if not bool(decoded.isfinite().all()):
         raise ArithmeticError("描き足した絵の値が壊れました。")
-    return keep_colors(pipe.image_processor.postprocess(decoded)[0].convert("RGB"), enlarged)
+    redrawn = keep_colors(pipe.image_processor.postprocess(decoded)[0].convert("RGB"), enlarged)
+    # 弱いノイズで描き直した絵は、輪郭が少し眠い。仕上げのときだけ、線と毛並みを軽く立てる。
+    return redrawn.filter(ImageFilter.UnsharpMask(1.5, 80, 0)) if step == REFINE_STEP else redrawn
 
-
-# 画面の「変化」の値（標準は .55）に掛けて、始めと終わりのノイズの離れ具合（ラジアン）にする割合。
-# 絵によっては 0.13 ラジアンで空が現れ、0.55 では人の服の前後が入れ替わる。標準（0.11）を今より大きくしない。
-TURBO_CHANGE = .2
 
 SHARPEN_UNAVAILABLE = ("超解像モデル（約 5 MB）を使えないため、{}×{} の絵をそのまま拡大して作ります。細部は少しぼやけます。"
                        "インターネットにつながる所で作り直すと、輪郭がはっきり出ます。")
 
 
-def plain_enlarge(image, size):
-    from PIL import Image
-    return image.resize(size, Image.Resampling.LANCZOS)
+REFINE_STOPPED = "メモリーが足りないなどの理由で描き直せないため、{}×{} の絵を拡大して作ります。"
 
 
 def turbo_enlarger(small):
@@ -1521,58 +1532,52 @@ def headroom(unet, plain, width, height):
             hook.remove()
 
 
-def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
-    """refine は描き足しをするかどうか。None なら GPU のときだけする（CPU では 1 枚の時間が5 倍以上になるため）。
+def turbo_picture(prompt, size, seed, draft=False):
+    """1 枚の絵を描き、描き直すたびに、そこまでの絵を返す（最後の物がいちばん良い）。
 
-    描き足さないときは、軽い超解像モデルで同じ寸法まで拡大する。"""
+    途中の絵も返すのは、メモリーの少ない PC で描き直しの途中に止まっても、それまでの絵で動画にできるようにするため。
+    描き直せないときは、軽い超解像モデルで同じ寸法まで拡大する。"""
     import torch
     pipe, device, dtype = turbo_model()
-    width, height = turbo_size(size, draft)
-    large = turbo_refined_size(size, draft)
-    refine = (device == "cuda" if refine is None else refine) and large != (width, height)
-    if refine:
-        detail = torch.randn((1, pipe.unet.config.in_channels, large[1] // 8, large[0] // 8),
-                             generator=torch.Generator(device=device).manual_seed(seed + 2), device=device, dtype=dtype)
-    enlarge = None if refine or large == (width, height) else turbo_enlarger((width, height))
-    generator = torch.Generator(device=device).manual_seed(seed)
-    shape = (1, pipe.unet.config.in_channels, height // 8, width // 8)
-    # Reuse the composition while varying the noise field smoothly in time.
-    base, change = [torch.randn(shape, generator=generator, device=device, dtype=dtype) for _ in range(2)]
+    small, large = turbo_size(size, draft), turbo_refined_size(size, draft)
+    steps = redraws(small, large)
+
+    def noise(shape, number):
+        return torch.randn((1, pipe.unet.config.in_channels, shape[1] // 8, shape[0] // 8),
+                           generator=torch.Generator(device=device).manual_seed(seed + number), device=device, dtype=dtype)
+
     with torch.inference_mode():
         embed = pipe.encode_prompt(prompt, device, 1, False)[0]
         plain = pipe.encode_prompt(HEADROOM_PROMPT, device, 1, False)[0] if wants_headroom(prompt) else None
         drop_reader(pipe)
-        for index in range(count):
-            phase = index / (count - 1)
-            angle = phase * motion * TURBO_CHANGE
-            noise = math.cos(angle) * base + math.sin(angle) * change
-            stage("AI作画", f"{index + 1} / {count} 枚")
-            with headroom(pipe.unet, plain, width, height):
-                image = pipe(prompt_embeds=embed, latents=noise, width=width, height=height,
-                             generator=torch.Generator(device=device).manual_seed(seed),
-                             num_inference_steps=1, guidance_scale=0.0).images[0]
-            if refine:
-                try:
-                    image = turbo_refine(pipe, embed, image, large, detail)
-                except Exception as exc:
-                    # 途中のコマで切り替えると、そこから絵の細かさが変わる。やめるのは最初の 1 枚のときだけにする。
-                    if index or type(exc).__name__ not in ("OutOfMemoryError", "ArithmeticError"):
-                        raise
-                    refine = False
+        stage("AI作画", "下絵を描いています")
+        with headroom(pipe.unet, plain, *small):
+            image = pipe(prompt_embeds=embed, latents=noise(small, 0), width=small[0], height=small[1],
+                         generator=torch.Generator(device=device).manual_seed(seed),
+                         num_inference_steps=1, guidance_scale=0.0).images[0]
+        yield image
+        for number, (shape, step) in enumerate(steps, 1):
+            stage("AI作画", f"絵を描き直しています（{number} / {len(steps)} 回目）")
+            try:
+                image = turbo_refine(pipe, embed, image, shape, noise(shape, number + 1), step)
+            except Exception as exc:
+                # GPU か主記憶のメモリー不足、壊れた値など。そこまでの絵があるので、作成は止めない。
+                stage(LOGGED, f"描き直しを途中でやめました: {type(exc).__name__}: {exc}")
+                stage("AI作画", REFINE_STOPPED.format(*image.size))
+                if device == "cuda":
                     torch.cuda.empty_cache()
-                    stage("AI作画", f"GPU のメモリーが足りないなどの理由で描き足せないため、{width}×{height} の絵を拡大して作ります。")
-                    enlarge = turbo_enlarger((width, height))
-            if enlarge:
-                try:
-                    image = enlarge(image, large)
-                except Exception:
-                    stage("AI作画", SHARPEN_UNAVAILABLE.format(width, height))
-                    enlarge = None
-                    if index:
-                        # 途中で使えなくなっても作成を止めず、大きさの違う絵も混ぜない。
-                        enlarge = plain_enlarge
-                        image = enlarge(image, large)
+                break
             yield image
+        if tuple(image.size) == tuple(large):
+            return
+        if enlarge := turbo_enlarger(image.size):
+            try:
+                image = enlarge(image, large)
+            except Exception as exc:
+                stage(LOGGED, f"超解像を使えませんでした: {type(exc).__name__}: {exc}")
+                stage("AI作画", SHARPEN_UNAVAILABLE.format(*image.size))
+            else:
+                yield image
 
 
 VACE = "Wan-AI/Wan2.1-VACE-1.3B-diffusers"
@@ -1685,6 +1690,10 @@ def main(config):
         elif missing:
             raise ValueError(RIFE_UNAVAILABLE)
         return
+    if config["engine"] == "parallax":
+        from parallax import draw
+        draw(config, stage)
+        return
     if config["engine"] == "rife":
         from key_motion import draw
         draw(config, stage)
@@ -1713,6 +1722,18 @@ def main(config):
     prompt = config["prompt"] if config["engine"]=="wan22" else translate(config["prompt"])
     size = config["size"]
     count = config["count"]
+    if config["engine"] == "turbo":
+        for image in turbo_picture(prompt, size, config["seed"], config["draft"]):
+            image = image.convert("RGB")
+            if image.convert("L").getextrema()[1] < 4:
+                raise ValueError(BLACK)
+            # 書いている途中で止まっても、前の絵が残るようにする。
+            made = Path(config["folder"]) / "0000.png"
+            image.save(made.with_suffix(".part"), format="PNG")
+            made.with_suffix(".part").replace(made)
+            stage("preview", 0)
+        stage("完了", "絵の描画が完了しました")
+        return
     if config["engine"] == "ltx":
         from ltx_video import infer
         frames = infer(config,reference_image(config["reference"]),prompt,stage)
@@ -1721,10 +1742,8 @@ def main(config):
         frames = infer(config,reference_image(config["reference"]),stage,translate)
     elif config["engine"] == "vace":
         frames = wan_frames(prompt, size, count, config["seed"], config.get("reference"), config.get("context"), config.get("anchor",False))
-    elif config["engine"] == "wan":
-        frames = wan_frames(prompt, size, count, config["seed"])
     else:
-        frames = turbo_frames(prompt, size, count, config["seed"], config["motion"], config["draft"])
+        frames = wan_frames(prompt, size, count, config["seed"])
     from idle_review import sample_check, warning
     review = sample_check(config)
     for i, image in enumerate(frames):
@@ -1732,15 +1751,14 @@ def main(config):
         if config["engine"] == "ltx":
             if image.size != tuple(size):
                 raise ValueError("LTX の出力サイズが指定と一致しないため、拡縮せず停止しました。")
-        elif not config.get("drawn_size"):
-            # drawn_size のときは、作画の寸法のまま補間へ渡す（出力の寸法への拡大は補間のあと）。
+        else:
             image = fit_frame(image, size)
         if review and i < count-1:
             review.add(image, i)
         if image.convert("L").getextrema()[1] < 4:
             raise ValueError(BLACK)
         image.save(Path(config["folder"]) / f"{i:04d}.png")
-        if config["engine"] == "turbo" or i % 8 == 0:
+        if i % 8 == 0:
             stage("preview", i)
     if review and review.failures:
         stage("要確認", warning(review, 16 if config["engine"]=="vace" else 24))

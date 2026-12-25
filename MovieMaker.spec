@@ -14,6 +14,8 @@
 #   exe ではなく、別のプロセスで動く専用の Python の一式
 #   （tools/build_ai_python.py）として、インストーラーが隣に置く。
 
+import os
+
 from PyInstaller.utils.hooks import collect_data_files
 
 # collect_data_files は (コピー元, コピー先) の組を返す。
@@ -22,11 +24,21 @@ from PyInstaller.utils.hooks import collect_data_files
 ffmpeg_datas = collect_data_files("imageio_ffmpeg",
                                   includes=["binaries/*"])
 
+# 絵を奥行きに合わせて動かすためのモデル（約 27 MB）。利用者の PC で取得させないように、ここに入れる。
+# git には入れず、python tools/build_models.py depth が置く。配布する物を作るワークフローは、置けなければそこで止まる。
+# 無いまま作った exe でも動画は作れる（取得できなければ、立体感の無い動きになる）ので、開発の途中の組み立ては止めない。
+depth_datas = []
+if os.path.isfile("moviemaker/depth-anything-v2-small.onnx"):
+    depth_datas = [("moviemaker/depth-anything-v2-small.onnx", "moviemaker"),
+                   ("licenses/Depth-Anything-V2.txt", "licenses")]
+else:
+    print("奥行きのモデルを入れずに作ります。入れるときは、先に python tools/build_models.py depth を動かしてください。")
+
 a = Analysis(
     ["app_entry.py"],
     pathex=[],
     binaries=[],
-    datas=ffmpeg_datas + [("Setup-GPU.cmd", "."),
+    datas=ffmpeg_datas + depth_datas + [("Setup-GPU.cmd", "."),
                            ("requirements-ai.txt", "."),
                            ("moviemaker/idle_review.py", "moviemaker"),
                            ("moviemaker/light_model.py", "moviemaker"),
@@ -40,6 +52,7 @@ a = Analysis(
                            ("moviemaker/story_worker.py", "moviemaker"),
                            ("moviemaker/reference_video.py", "moviemaker"),
                            ("moviemaker/key_motion.py", "moviemaker"),
+                           ("moviemaker/parallax.py", "moviemaker"),
                            ("moviemaker/drawing_worker.py", "moviemaker"),
                            ("moviemaker/wan_idle.py", "moviemaker"),
                            ("moviemaker/portrait.py", "moviemaker"),

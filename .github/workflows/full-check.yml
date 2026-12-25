@@ -38,6 +38,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install PySide6==6.12.* pyinstaller imageio-ffmpeg
+      - name: 奥行きのモデルの取得を、前の回から引き継ぐ
+        uses: actions/cache@v4
+        with:
+          path: build/models/depth-anything-v2-small.onnx
+          key: depth-anything-v2-small-fcf51f1b
+      - run: python tools/build_models.py depth
       - run: python -m PyInstaller --noconfirm MovieMaker.spec
       - name: インストールして、AI の準備から動画ができるまでを通す
         shell: pwsh

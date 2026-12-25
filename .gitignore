@@ -1,4 +1,7 @@
 .venv-ai/
+# 奥行きのモデル（tools/build_models.py depth が置く）
+moviemaker/depth-anything-v2-small.onnx
+build/models/
 __pycache__/
 *.py[cod]
 

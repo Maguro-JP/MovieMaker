@@ -1292,9 +1292,9 @@ class ViewTest(unittest.TestCase):
                 self.wait(view)
                 self.assertNotEqual(view.location(0), before)
                 self.assertTrue(view.location(0).is_file())
-                if ready:  # 絵は変えず、補間だけをやり直す
+                if ready:  # シードを変えずに、今の作り方で作り直す
                     self.assertEqual((drawn, view.snapshot().shots), ([seed], (shot,)))
-                    self.assertIn("同じ絵のまま", view.status.text())
+                    self.assertIn("同じシードのまま", view.status.text())
                     self.assertNotIn("元に戻す", view.status.text())
                     self.assertFalse(view.undo_button.isEnabled())
                     view.start_render(True)  # 補間で作った場面は、別の映像にする
