@@ -467,7 +467,8 @@ def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISI
     expected = artifact.size - start
     complete = length is None or length == str(expected)
     ranged = stream.headers.get("Content-Range") == f"bytes {start}-{artifact.size - 1}/{artifact.size}"
-    if not start and stream.status == 200 and (length is not None and not complete or not _allowed_https(stream.geturl())):
+    page = length is None and stream.headers.get("Content-Type", "").strip().lower().startswith("text/html")
+    if not start and stream.status == 200 and (page or not complete or not _allowed_https(stream.geturl())):
         stream.close()
         raise ModelBlockedError("配布元の応答とモデルの範囲が一致しません。")
     if (not _allowed_https(stream.geturl()) or encoding != "identity" or not complete
@@ -620,6 +621,35 @@ def _incoming(src):
         if not _is_cut(exc):
             raise
         return b"", True
+
+
+_PAGE_STARTS = (b"<!doctype html", b"<html", b"<head", b"<script", b"<meta")
+
+
+def _first(src, artifact, count):
+    """始めからの応答の、最初の分。取りかけを消す前に、モデルではない物を見分ける。(中身, 切れたか) を返す。
+
+    回線が返す制限の画面は、長さ（Content-Length）を伝えないことがある。長さを伝える応答は、開いた所で比べてある。
+    count は取りかけの大きさ。長さが分からないまま終わった短い応答は、画面なのか、切れたのかを決められないので、
+    取りかけがあれば、空として返して残す。
+    """
+    chunk, interrupted = _incoming(src)
+    headers = getattr(src, "headers", None)
+    if headers is None or headers.get("Content-Length") is not None:
+        return chunk, interrupted
+    if chunk and not interrupted and len(chunk) < artifact.size:
+        more, interrupted = _incoming(src)
+        chunk, ended = chunk + more, not more
+    else:
+        ended = not chunk or interrupted
+    # 区切りのある応答（chunked）は、途中で切れたのか、そこまでで全部なのかが分かる
+    whole = ended and not interrupted and "chunked" in headers.get("Transfer-Encoding", "").lower()
+    if (chunk.lstrip(b"\xef\xbb\xbf \t\r\n")[:20].lower().startswith(_PAGE_STARTS)
+            or len(chunk) > artifact.size or whole and len(chunk) < artifact.size):
+        raise ModelBlockedError("配布元の応答とモデルの範囲が一致しません。")
+    if ended and len(chunk) < count:
+        return b"", interrupted
+    return chunk, interrupted
 
 
 def _partial_path(path: Path) -> Path:
@@ -902,7 +932,9 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
                             raise
                         continue
                     with stream as src:
-                        if not continued:
+                        _cancelled(cancel)
+                        first = None if continued else _first(src, artifact, count)
+                        if first and (first[0] or not count):
                             if count:
                                 # 進み具合の表示が戻るので、理由を 1 回伝える
                                 note = getattr(progress, "note", None)
@@ -914,8 +946,10 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
                         dst.seek(count)
                         dst.truncate()
                         while True:
-                            _cancelled(cancel)
-                            chunk, interrupted = _incoming(src)
+                            if first is None:  # 届いた分は、書いてから止める
+                                _cancelled(cancel)
+                            chunk, interrupted = first or _incoming(src)
+                            first = None
                             if chunk:
                                 line["worked"] = True
                                 count += len(chunk)

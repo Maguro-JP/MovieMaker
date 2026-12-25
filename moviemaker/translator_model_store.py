@@ -69,11 +69,12 @@ def _open(artifact, start=0):
                                  revision=REVISION)
 
 
-def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
+def download(*, confirmed_revision, cache=None, progress=None, cancel=None, files=None):
+    """files は、取得する一式（_FILES か _FULL_FILES）。画面が大きさを見せた一式を渡す。省くと、残りの少ない方にする。"""
     if confirmed_revision != REVISION:
         raise store.ModelStoreError("翻訳モデルのこの版の取得を明示的に確認してください。")
     root = snapshot_root(cache)
-    store._install(root, wanted(root), _open, progress, cancel, resume=_open)
+    store._install(root, files or wanted(root), _open, progress, cancel, resume=_open)
     return snapshot_root(cache)  # 書けない保存先では、代わりの場所に入っている
 
 

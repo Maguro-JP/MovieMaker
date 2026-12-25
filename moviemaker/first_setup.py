@@ -650,6 +650,9 @@ class FirstSetup(QDialog):
             self._offer(checked=self.start_button.text() == CHECK_SPACE)  # 調べ直すだけにする。空きができても、押した言葉と違うことは始めない
             self._fit()
         else:
+            # 足りないフォルダーを選んだあとでも、通信に戻れるようにする。フォルダーは忘れない。写す途中で止めた人が、
+            # 選び直さずに続けられるように、そろっていればそこから写す
+            self._local_for = None
             self._begin()
 
     def running(self):
@@ -753,6 +756,7 @@ class FirstSetup(QDialog):
         job.note.connect(self._on_note)
         job.aside.connect(self._on_aside)
         job.place.connect(self._on_place)
+        job.picked.connect(self._on_picked)
         job.result.connect(self._on_fetched)
         return job
 
@@ -768,6 +772,13 @@ class FirstSetup(QDialog):
 
     def _on_place(self, text):
         self._moved = text
+
+    def _on_picked(self, profile):
+        """別の版の一式を使うことになった。残りと進み具合を、そちらで数える。"""
+        item = self._current
+        item.profile = profile
+        item.size = item.space = model_download_view.remaining(profile, hub_folder())
+        self._seen, self._start_bytes = {}, None
 
     def _on_bytes(self, path, done, _size):
         """ファイルごとの進みを、段の全体の進みにする。"""

@@ -1,7 +1,7 @@
 """公式動画モデルを明示操作で共有フォルダーに取得する。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import errno
 import threading
 from typing import Callable
@@ -37,6 +37,8 @@ class DownloadProfile:
     ready_note: str = "AI動画の動作確認はまだです。"
     # 取得済みかを容量だけで素早く見るための一覧（空なら判定しない）
     files: tuple = ()
+    # 同じ働きをする、別の版の一式（DownloadProfile）。取得を始めるときに、使える方を選ぶ（Transfer.pick）
+    others: tuple = ()
 
 
 def wan_profile():
@@ -127,16 +129,23 @@ def writer_profile():
 
 
 def translator_profile():
-    from . import bundled_models, translator_model_store as model
+    from . import translator_model_store as model
 
     # 前の版で取得した物があれば、その一式を数える（取り直しに見せない）
     try:
         files = model.wanted(model.snapshot_root())
     except store.ModelStoreError:
         files = model._FILES
+    other = model._FULL_FILES if files is model._FILES else model._FILES
+    return replace(_translator_set(files), others=(_translator_set(other),))
+
+
+def _translator_set(files):
+    """翻訳モデルの、files の一式（16 ビットか、前の版の 32 ビット）。画面が数える物と、取得する物を、同じ一式にする。"""
+    from . import bundled_models, translator_model_store as model
 
     def download(**kwargs):
-        model.download(**kwargs)
+        model.download(files=files, **kwargs)
         return len(files)
 
     def verify(cache, **kwargs):
@@ -256,6 +265,8 @@ class Transfer(QThread):
     aside = Signal(str)
     # 決めてある保存先に置けず、別の場所に取得すること（文）
     place = Signal(str)
+    # 画面が見せていた物とは別の一式を使うこと（DownloadProfile）。大きさと進み具合を、こちらで数え直す
+    picked = Signal(object)
 
     def __init__(self, cache, download, parent, profile=None, selecting=False, *, replacing=False, source=None, fallback=False):
         """replacing は、公式の物と合わないファイルを、名前を変えて残し、その分を取得し直すか。
@@ -272,16 +283,34 @@ class Transfer(QThread):
         self.cancelled = False
 
     def local_files(self):
-        """通信の代わりに使うファイル。通信で取得するときは None。足りなければ、写し始める前に、足りない物を全部伝える。"""
+        """通信の代わりに使うファイル。通信で取得するときは None。足りなければ、写し始める前に、足りない物を全部伝える。
+
+        別の版の一式でもよい物は、どちらかがそろえば使う。前の版で取得した PC から写す人を、断らないため。
+        """
+        sets = (self.profile, *self.profile.others)
         if self.source is None:
+            self.pick(sets)
             return None
-        local = store.LocalFiles(self.source, self.profile.files, self.cancel.is_set)
-        absent = store.lacking(self.profile.snapshot_root(self.cache), self.profile.files, local)
-        if not absent:
+        local = store.LocalFiles(self.source, [item for one in sets for item in one.files], self.cancel.is_set)
+        absent = {one.files: store.lacking(one.snapshot_root(self.cache), one.files, local) for one in sets}
+        if ready := [one for one in sets if not absent[one.files]]:
+            self.pick(ready)
             return local
         if self.fallback:
+            self.pick(sets)
             return None
-        raise store.ModelStoreError(store.absent_note(absent))
+        raise store.ModelStoreError(store.absent_note(min(absent.values(), key=len)))
+
+    def pick(self, sets):
+        """sets のうち、残りのいちばん少ない一式を取得する。途中で壊れた物が見つかっても、終わるまで替えない。
+
+        途中で替えると、画面が数える物と取得する物がずれ、進み具合が動かなくなる。
+        """
+        best = min(sets, key=lambda one: remaining(one, self.cache)) if len(sets) > 1 else sets[0]
+        if best is not self.profile:
+            others = tuple(one for one in (self.profile, *self.profile.others) if one is not best)
+            self.profile = replace(best, others=others)
+            self.picked.emit(self.profile)
 
     @awake_while
     def run(self):
@@ -500,6 +529,7 @@ class ModelDownloadView(QDialog):
         job.progress.connect(self.show_progress)
         job.note.connect(self.keep_note)
         job.place.connect(self.keep_place)
+        job.picked.connect(self.keep_profile)
         job.result.connect(self.capture_result)
         job.finished.connect(self.finished_job)
         self.close_button.setText("中止")
@@ -513,6 +543,11 @@ class ModelDownloadView(QDialog):
     def keep_note(self, path, text):
         """そのファイルの進み具合の下に、取得が終わるまで出しておく文。"""
         self._notes[path] = text
+
+    def keep_profile(self, profile):
+        """別の版の一式を使うことになった。大きさと点数の行も、そちらに合わせる。"""
+        self.profile = profile
+        self.show_amount()
 
     def keep_place(self, text):
         """別の場所に取得することの知らせ。保存先の行も、すぐにその場所へ替える。"""

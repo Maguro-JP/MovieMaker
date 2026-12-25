@@ -118,6 +118,70 @@ class ReasonTest(Case):
             redirect.redirect_request(None, None, 302, "", {}, "https://filter.example/blocked")
         self.assertOtherWay(self.refused(failed.exception))
 
+    def page(self, body, kind="text/html; charset=utf-8", chunked=True):
+        """長さを伝えない応答を返す回線。続きを頼んでも、始めからの 200 を返す。"""
+        def answer(request, timeout):
+            lines = ["HTTP/1.1 200 OK", *([f"Content-Type: {kind}"] if kind else []),
+                     "Transfer-Encoding: chunked" if chunked else "Connection: close"]
+            data = f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n" if chunked else body
+
+            class Link:
+                def makefile(self, _mode):
+                    return io.BufferedReader(io.BytesIO("\r\n".join([*lines, "", ""]).encode() + data))
+            stream = HTTPResponse(Link())
+            stream.begin()
+            stream.url = request.full_url
+            return stream
+        return answer
+
+    def half(self, size):
+        """途中まで取った取りかけを置き、その場所を返す。"""
+        part = store._partial_path(store.snapshot_root(self.cache) / self.item.path)
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(self.fixture[:size])
+        return part
+
+    def test_a_block_page_without_a_length_is_named_and_the_part_is_kept(self):
+        """制限の画面は、長さを伝えずに返ることがある。取りかけを、その画面の中身で上書きしない。"""
+        self.set_fixture(bytes(range(256)) * 12_000)
+        html = b"<!DOCTYPE html>\n<html>" + b"blocked " * 80 + b"</html>"
+        for name, how in {"HTML": {}, "種類の無い HTML": {"kind": ""}, "長さも区切りも無い HTML": {"kind": "", "chunked": False},
+                          "文だけ": {"body": b"Access denied by policy", "kind": "text/plain"}}.items():
+            for size in (0, 2_000_000):
+                with self.subTest(name, size=size):
+                    part = self.half(size)
+                    text = self.refused(self.page(**{"body": html, **how}))
+                    self.assertOtherWay(text)
+                    self.assertIn("別の物が返ってきました", text)
+                    self.assertEqual(part.read_bytes() if size else part.exists(), self.fixture[:size] if size else False)
+                    self.assertIn(store.KEPT_BOTH if size else store.KEPT_VERIFIED, text)
+
+    def test_a_block_page_longer_than_a_small_file_is_named(self):
+        part = self.half(5)
+        self.assertOtherWay(self.refused(self.page(b"Access denied by the policy of this line", "text/plain")))
+        self.assertEqual(part.read_bytes(), self.fixture[:5])
+
+    def test_an_answer_that_ends_at_once_does_not_erase_the_part(self):
+        """長さも区切りも無い応答は、切れたのか、短い画面なのかを見分けられない。どちらでも、取りかけを残す。"""
+        self.set_fixture(bytes(range(256)) * 12_000)
+        part = self.half(2_000_000)
+        for body in (b"", b"denied"):
+            with self.subTest(body=body):
+                self.refused(self.page(body, "text/plain", chunked=False))
+                self.assertEqual(part.read_bytes(), self.fixture[:2_000_000])
+
+    def test_a_model_without_a_length_is_still_taken(self):
+        """途中の中継サーバーが、長さの行を落とすことがある。中身が正しければ、そのまま受け取る。"""
+        for data in (self.fixture, bytes(range(256)) * 12_000):
+            for chunked in (True, False):
+                for size in (0, 7):
+                    with self.subTest(length=len(data), chunked=chunked, size=size):
+                        self.cache = Path(self.enterContext(TemporaryDirectory())).resolve()
+                        self.set_fixture(data)
+                        self.half(size)
+                        self.opener(side_effect=self.page(data, "application/octet-stream", chunked))
+                        self.assertEqual(self.download().path.read_bytes(), data)
+
     def test_a_silent_line_tells_the_hosts_too(self):
         text = self.refused(URLError(TimeoutError("timed out")))
         self.assertIn("通信に失敗しました", text)
@@ -540,6 +604,157 @@ class ScreenTest(unittest.TestCase):
         until(lambda: dialog.outcome == "ok")  # 続く翻訳モデルも、同じフォルダーから使う
         self.assertEqual(blocked.call_count, calls)
         self.assertTrue(store.files_present(turbo.snapshot_root(hub), turbo._FILES))
+
+
+class SetupFetchTest(HalfTranslatorTest):
+    """「はじめに」の窓で取得が止まったあとの、進み方と進み具合。"""
+
+    test_sizes = test_a_new_person_takes_only_the_half = test_a_person_with_the_former_weights_takes_nothing = None
+    test_a_person_who_had_almost_all_of_the_former_goes_on_with_it = test_the_former_weights_in_the_shared_folder_are_used = None
+
+    def setUp(self):
+        super().setUp()
+        from PySide6.QtWidgets import QApplication
+        from moviemaker import first_setup, model_download_view
+        self.app = QApplication.instance() or QApplication([])
+        self.setup, self.view = first_setup, model_download_view
+        self.usb = self.root / "usb"
+        self.usb.mkdir()
+        self.line = {"up": True}
+        open_file = translator._open
+
+        def opened(item, start=0):
+            if local := store._local.get():
+                return local.open(item, start)
+            if not self.line["up"]:
+                raise URLError("down")
+            return open_file(item, start)
+        self.enterContext(patch.object(translator, "_open", side_effect=opened))
+        self.enterContext(patch.object(first_setup, "hub_folder", return_value=self.hub))
+        self.enterContext(patch.object(store, "shared_hub_dir", return_value=self.hub))
+
+    def open(self):
+        plan = self.setup.Plan("")
+        plan.setup, plan.engine = False, "turbo"
+        plan.items = [self.setup._model_item(self.setup.TRANSLATOR, self.view.translator_profile())]
+        dialog = self.setup.FirstSetup(None, plan)
+        self.addCleanup(dialog.deleteLater)
+        self.bars = []
+        dialog.bar.valueChanged.connect(self.bars.append)
+        return dialog
+
+    def until(self, done):
+        from PySide6.QtCore import QEventLoop, QTimer
+        loop, end = QEventLoop(), time.monotonic() + 60
+        while not done():
+            self.assertLess(time.monotonic(), end)
+            QTimer.singleShot(20, loop.quit)
+            loop.exec()
+
+    def stopped(self, dialog):
+        self.until(lambda: not dialog.start_button.isHidden())
+
+    def choose(self, button):
+        with patch.object(self.view.QFileDialog, "getExistingDirectory", return_value=str(self.usb)):
+            button.click()
+
+    def test_the_line_is_used_again_after_a_wrong_folder(self):
+        """足りないフォルダーを選んだあとでも、「続きから取得する」で通信に戻る。"""
+        self.line["up"] = False
+        dialog = self.open()
+        dialog._begin()
+        self.stopped(dialog)
+        self.choose(dialog.local_button)
+        self.stopped(dialog)
+        self.assertIn("次のファイルがありません", dialog.message.text())
+        self.line["up"] = True
+        dialog.start_button.click()
+        self.until(lambda: dialog.job is None)
+        self.assertEqual(dialog.outcome, "ok", dialog.message.text())
+        self.assertEqual([path for path, _ in self.fetched], [item.path for item in translator._FILES])
+
+    def test_the_folder_is_still_used_when_the_rest_is_asked_again(self):
+        """正しいフォルダーから写す途中で止めた人は、続きもそのフォルダーから写す。通信できない PC で、選び直させない。"""
+        self.line["up"] = False
+        dialog = self.open()
+        dialog._begin()
+        self.stopped(dialog)
+        self.choose(dialog.local_button)
+        self.stopped(dialog)
+        self.put(translator._FILES, self.usb)  # 足りなかった物を、あとから足した
+        dialog.start_button.click()
+        self.until(lambda: dialog.job is None)
+        self.assertEqual(dialog.outcome, "ok", dialog.message.text())
+
+    def test_the_former_weights_of_another_pc_are_accepted(self):
+        self.line["up"] = False
+        self.put(translator._FULL_FILES, self.usb)
+        dialog = self.open()
+        dialog._begin()
+        self.stopped(dialog)
+        self.choose(dialog.local_button)
+        self.until(lambda: dialog.job is None)
+        self.assertEqual(dialog.outcome, "ok", dialog.message.text())
+        self.assertEqual(self.fetched, [])
+        self.assertEqual(translator.verified_root(self.hub), self.place)
+        self.assertEqual(translator.find(self.hub), self.place)
+        self.assertEqual(generate_ai.translator_weights(self.place), generate_ai._TRANSLATOR_FULL_WEIGHTS)
+        self.assertEqual(self.bars[-1], 100)
+        self.assertEqual(self.bars, sorted(self.bars))
+
+    def test_the_half_is_accepted_while_the_former_is_half_way(self):
+        """この PC では 32 ビットの物が途中で、別の PC にあるのは 16 ビットの物、という逆の組み合わせ。"""
+        self.line["up"] = False
+        self.put(translator._FULL_FILES[:1])
+        store._partial_path(self.place / translator._FULL_FILES[1].path).write_bytes(self.data[translator._FULL_FILES[1].path][:70])
+        self.put(translator._FILES, self.usb)
+        dialog = self.open()
+        self.assertEqual(dialog.plan.items[0].profile.files, translator._FULL_FILES)
+        dialog._begin()
+        self.stopped(dialog)
+        self.choose(dialog.local_button)
+        self.until(lambda: dialog.job is None)
+        self.assertEqual(dialog.outcome, "ok", dialog.message.text())
+        self.assertTrue(store.files_present(self.place, translator._FILES))
+
+    def test_what_the_folder_lacks_is_told_for_the_nearer_set(self):
+        self.line["up"] = False
+        self.put(translator._FULL_FILES[:1] + translator._VOCAB, self.usb)
+        dialog = self.open()
+        dialog._begin()
+        self.stopped(dialog)
+        self.choose(dialog.local_button)
+        self.stopped(dialog)
+        self.assertIn("onnx/decoder_model.onnx", dialog.message.text())
+        self.assertNotIn("fp16", dialog.message.text())
+
+    def test_the_bar_moves_while_a_broken_former_file_is_taken_again(self):
+        self.put(translator._FULL_FILES)
+        last = translator._FULL_FILES[1]
+        (self.place / last.path).write_bytes(b"#" * last.size)
+        self.enterContext(patch.object(store, "CHUNK_SIZE", 10))
+        dialog = self.open()
+        dialog._begin()
+        self.until(lambda: dialog.job is None)
+        self.assertEqual(dialog.outcome, "ok", dialog.message.text())
+        self.assertEqual([path for path, _ in self.fetched], [last.path])  # 使える物は、取り直さない
+        self.assertLess(self.bars[0], 70)
+        self.assertEqual(self.bars[-1], 100)
+        self.assertGreater(len(self.bars), 5)
+
+    def test_the_catalog_window_accepts_the_former_weights(self):
+        self.line["up"] = False
+        self.put(translator._FULL_FILES, self.usb)
+        dialog = self.view.ModelDownloadView(cache=self.hub, profile=self.view.translator_profile())
+        self.addCleanup(dialog.deleteLater)
+        dialog.consent.setChecked(True)
+        dialog.start(True)
+        self.until(lambda: dialog.worker is None)
+        self.choose(dialog.local_button)
+        self.until(lambda: dialog.worker is None)
+        self.assertIn("5点を照合済みです", dialog.message.text())
+        self.assertTrue(dialog.already_present())
+        self.assertEqual(self.fetched, [])
 
 
 if __name__ == "__main__":
