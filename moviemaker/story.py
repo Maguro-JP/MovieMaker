@@ -141,13 +141,19 @@ class Story:
         story = cls(**data)
         story.validate()
         folder = Path(folder or Path(path).parent)
-        if story.reference:
-            # 前の版は絶対パスで書いたので、フォルダーを移すと見つからない。同じ名前の絵を、脚本の隣からも探す
-            near = (folder/story.reference, folder/Path(story.reference).name)
-            story = replace(story, reference=next((str(path) for path in near if path.is_file()), story.reference))
         record = record.get("made") if isinstance(record, dict) else None
         if not isinstance(record, list) or len(record) != len(story.shots):
             record = [None]*len(story.shots)
+        if story.reference and not (folder/story.reference).is_file():
+            # 前の版は絶対パスで書いたので、フォルダーを移すと見つからない。脚本の隣の、同じ名前の絵を使う。
+            # 作ったときの指紋が残っていれば照らし合わせ、名前だけが同じ別の絵を資料絵にしない。
+            beside = folder/Path(story.reference).name
+            known = {item["picture"] for item in record
+                     if isinstance(item, dict) and item.get("picture") and isinstance(item["picture"], str)}
+            if beside.is_file() and (not known or reference_digest(beside) in known):
+                story = replace(story, reference=str(beside))
+        elif story.reference:
+            story = replace(story, reference=str(folder/story.reference))
         return replace(story, shots=tuple(recorded(shot, item, folder) if item else recognized(story, shot, folder)
                                           for shot, item in zip(story.shots, record)))
 

@@ -573,6 +573,18 @@ class EarlierModelTest(Case):
         view.engine.setCurrentText(ENGINES["standard"])
         self.assertEqual(self.models(view)[0], "")
 
+    def test_another_picture_of_the_same_name_is_not_taken(self):
+        """脚本の隣にある、名前だけが同じ別の絵を、黙って資料絵にしない。"""
+        view = self.drawn_view("vace", picture=True)
+        view.save()
+        data = json.loads(view.path.read_text(encoding="utf8"))
+        gone = data["reference"] = str(self.root / "前の場所" / "資料.png")
+        view.path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+        Path(view.reference).write_bytes(b"other")
+        view = self.reopen(view.path)
+        self.assertEqual(view.reference, gone)
+        self.assertEqual(self.models(view), ["vace", "standard", "vace"])
+
     def test_the_version_before_can_save_the_script_and_give_it_back(self):
         """前の版は output の項目を読み飛ばし、書かない。場面の項目が増えると開けない。"""
         view = self.drawn_view()
