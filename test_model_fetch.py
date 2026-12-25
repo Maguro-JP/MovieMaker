@@ -363,8 +363,10 @@ class ConnectTest(unittest.TestCase):
         self.good = (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", self.port))
 
     def connect(self, found, real=socket.socket, timeout=30):
+        quiet = [Silent() for row in found if row[0] == socket.AF_INET6]  # Windows の socketpair は socket.socket を使うので、差し替える前に作る
+
         def make(family, *rest):
-            return Silent() if family == socket.AF_INET6 else real(family, *rest)
+            return quiet.pop() if family == socket.AF_INET6 else real(family, *rest)
         began = time.monotonic()
         with patch.object(net_route.socket, "getaddrinfo", return_value=found), patch.object(net_route.socket, "socket", make):
             link = net_route.connect(("huggingface.co", 443), timeout)
