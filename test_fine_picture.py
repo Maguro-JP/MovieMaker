@@ -4,11 +4,17 @@ torch と diffusers のある所（AI 用の Python）だけで動く。無い�
 """
 import importlib.util
 import json
+import math
+import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
+import zlib
 
 HAVE = all(importlib.util.find_spec(name) for name in ("torch", "diffusers", "transformers", "safetensors", "tokenizers"))
 if HAVE:
@@ -119,10 +125,65 @@ class WeightsTest(FineTest):
         with fine.Weights(path) as store, self.assertRaises(fine.Damaged):
             store.dense("無い名前")
 
+    def test_every_broken_heading_is_told_as_a_broken_model(self):
+        """見出しの数字がどう壊れても、壊れたモデルとして止まる。ほかの例外だと、アプリが取り直しを始めない。"""
+        text = lambda name: struct.pack("<Q", len(name)) + name.encode()
+        start = lambda tensors, notes: struct.pack("<4sIQQ", b"GGUF", 3, tensors, notes)
+        weight = lambda sizes, kind=0, at=0: text("w") + struct.pack(f"<I{len(sizes)}Q", len(sizes), *sizes) + struct.pack("<IQ", kind, at)
+        align = lambda kind, value: start(0, 1) + text("general.alignment") + struct.pack("<I", kind) + value
+        cases = {
+            "そろえる幅が 0": align(4, struct.pack("<I", 0)),
+            "そろえる幅が負": align(5, struct.pack("<i", -32)),
+            "そろえる幅が文": align(8, text("abc")),
+            "そろえる幅が小数": align(6, struct.pack("<f", 32)) ,
+            "一覧の一覧が続く": start(0, 1) + text("n") + struct.pack("<I", 9) + struct.pack("<IQ", 9, 1) * 5000,
+            "長すぎる一覧": start(0, 1) + text("n") + struct.pack("<IIQ", 9, 4, 2 ** 61 - 1),
+            "長すぎる文": start(0, 1) + struct.pack("<Q", 2 ** 62),
+            "知らない型の控え": start(0, 1) + text("n") + struct.pack("<I", 99),
+            "形が無い": start(1, 0) + weight([]),
+            "行が 0": start(1, 0) + weight([4, 0]),
+            "まとまりの途中で終わる行": start(1, 0) + weight([33, 1], 2),
+            "知らない型の重み": start(1, 0) + weight([4], 99),
+            "遠すぎる場所": start(1, 0) + weight([4], 0, 2 ** 63),
+            "多すぎる次元": start(1, 0) + text("w") + struct.pack("<I", 2 ** 32 - 1),
+        }
+        for name, data in cases.items():
+            (self.folder / "a.gguf").write_bytes(data + b"\0" * 4096)
+            with self.subTest(name), self.assertRaises(fine.Damaged):
+                fine.Weights(self.folder / "a.gguf").close()
+
+    def test_the_pieces_are_shared_out_without_waiting_for_each_other(self):
+        """重みを戻す間は、1 つの計算を 1 スレッドで済ませ、まとまりごとに手分けする。計算 1 つずつをそろえて待つと、混んだ PC で、手分けしない方が速くなる。"""
+        right = torch.randn(64, 256, generator=torch.Generator().manual_seed(1))
+        write_gguf(self.folder / "a.gguf", {"w": ((64, 256), 0, right.numpy().tobytes())})
+        before, real, seen, kept = torch.get_num_threads(), fine.decode, [], []
+        both = threading.Barrier(2, timeout=60)
+        self.addCleanup(torch.set_num_threads, before)
+
+        def watched(*args):
+            seen.append(torch.get_num_threads())
+            if threads == 2:
+                both.wait()  # 2 つが同時に動いていなければ、時間切れで落ちる
+            return real(*args)
+
+        with fine.Weights(self.folder / "a.gguf") as store, mock.patch.multiple(fine, PIECE=1024, decode=watched):
+            for threads in (1, 2):
+                torch.set_num_threads(threads)
+                with torch.inference_mode():
+                    kept.append(store.eight("w"))
+                    self.assertTrue(torch.equal(store.dense("w"), right))
+                self.assertEqual(torch.get_num_threads(), threads)
+            self.assertTrue(all(torch.equal(*pair) for pair in zip(*kept)))
+            with mock.patch.object(fine, "decode", side_effect=fine.Damaged("壊れた")), self.assertRaises(fine.Damaged):
+                store.dense("w")
+            self.assertEqual(torch.get_num_threads(), 2)
+        self.assertEqual(set(seen), {1})
+
 
 class ProductTest(FineTest):
     def test_a_loud_token_does_not_coarsen_the_quiet_ones(self):
         product = fine.pick_product()
+        print(f"選ばれた掛け算: {product.__name__}（{torch.backends.quantized.engine}、{torch.backends.cpu.get_cpu_capability()}）", file=sys.stderr, flush=True)
         maker = torch.Generator().manual_seed(1)
         kept, scale = torch.randint(-127, 128, (128, 512), generator=maker, dtype=torch.int8), torch.rand(128, generator=maker) + 0.1
         x = torch.randn(8, 512, generator=maker)
@@ -181,6 +242,81 @@ class ReadTest(FineTest):
         self.assertEqual(found.shape, right.shape)
         self.assertLess(float((found - right).abs().max()), 1e-4)
 
+    def test_a_long_prompt_is_cut_and_noted(self):
+        """読む語の数には上限がある。切ったことを記録に残さないと、後ろの指示が絵に出ない理由が分からない。"""
+        words(self.folder / fine.WORDS), reader(self.folder / fine.READER, layers=2)
+        for text, count, notes in (("cat " * 600, 512, 1), ("a cat runs", None, 0)):
+            said = []
+            with self.subTest(count=count), torch.inference_mode():
+                found = fine.read_prompt(self.folder, text, log=said.append)
+                self.assertEqual(len(said), notes)
+                if count:
+                    self.assertEqual(len(found), count)
+                    self.assertIn("512", said[0])
+
+
+def wave(name, *shape):
+    """名前と形だけで決まる、-1 から 1 の値。乱数の作り方は PyTorch の版で変わり得るので使わない。"""
+    first = zlib.crc32(name.encode()) % 1000
+    return torch.tensor([math.sin(first + 1.7 * at) for at in range(math.prod(shape))], dtype=torch.float64).view(shape).float()
+
+
+def fixed_painter():
+    """値の決まった、小さい描く部品の重み。"""
+    made = {}
+
+    def layer(name, wide, deep, bias=False):
+        made[name + ".weight"] = wave(name, wide, deep) * 1.5 / deep ** 0.5
+        if bias:
+            made[name + ".bias"] = wave(name + "+", wide) * 0.3
+
+    for at in ("noise_refiner.0.", "context_refiner.0.", "layers.0.", "layers.1."):
+        for name, wide, deep in (("attention.qkv", 96, 32), ("attention.out", 32, 32), ("feed_forward.w1", 85, 32), ("feed_forward.w2", 32, 85),
+                                 ("feed_forward.w3", 85, 32)):
+            layer(at + name, wide, deep)
+        for name, size in (("attention.q_norm", 16), ("attention.k_norm", 16), ("attention_norm1", 32), ("attention_norm2", 32), ("ffn_norm1", 32),
+                           ("ffn_norm2", 32)):
+            made[f"{at}{name}.weight"] = 1 + wave(at + name, size) * 0.3
+        if not at.startswith("context"):
+            layer(at + "adaLN_modulation.0", 128, 32, True)
+    for name, wide, deep in (("t_embedder.mlp.0", 1024, 256), ("t_embedder.mlp.2", 32, 1024), ("x_embedder", 32, 64), ("cap_embedder.1", 32, 8),
+                             ("final_layer.linear", 64, 32), ("final_layer.adaLN_modulation.1", 32, 32)):
+        layer(name, wide, deep, True)
+    made.update({"cap_embedder.0.weight": 1 + wave("cap_embedder.0", 8) * 0.3, "x_pad_token": wave("x_pad_token", 1, 32), "cap_pad_token": wave("cap_pad_token", 1, 32)})
+    return made
+
+
+class PainterTest(FineTest):
+    # diffusers 0.43 の ZImageTransformer2DModel に、同じ重みと入力を渡したときの答え（61 個おき）
+    RIGHT = (-0.15613, -0.07805, -1.44197, -0.69682, 0.14029, -1.64803, 0.81121, -0.19863,
+             1.01798, 0.69675, -0.10218, -0.33747, 1.31769, -0.26534, 1.01395, 1.52428)
+
+    def test_the_answer_is_the_one_of_the_reference_model(self):
+        """縦と横、点の並べ方、足す強さのどれが違っても、絵は崩れるだけで、止まりはしない。参照の実装の答えと、数で比べる。"""
+        write_gguf(self.folder / "a.gguf", plain(fixed_painter()))
+        with mock.patch.multiple(fine.Painter, WIDTH=32, HEADS=2, AXES=(4, 6, 6)), torch.inference_mode():
+            painter = fine.Painter(self.folder / "a.gguf", fine._dense)
+            self.addCleanup(painter.close)
+            found = painter(wave("picture", 16, 6, 10), wave("words", 5, 8), 0.6)
+        self.assertEqual(tuple(found.shape), (16, 6, 10))
+        self.assertLess(float((found.flatten()[::61] - torch.tensor(self.RIGHT)).abs().max()), 1e-4)
+
+    def test_the_times_are_the_ones_of_the_publisher(self):
+        self.assertEqual(fine.times(1), [1, 0])
+        first, second, last = fine.times(2)
+        self.assertEqual((first, last), (1, 0))
+        self.assertAlmostEqual(second, 6 / 7)
+
+
+class SizeTest(FineTest):
+    def test_the_picture_keeps_the_ratio_and_has_enough_dots(self):
+        """点が少ないと、人の体の形が崩れる。頼まれた寸法は、比だけを使う。"""
+        for asked, right in (((768, 432), (1024, 576)), ((1920, 1080), (1024, 576)), ((432, 768), (576, 1024)), ((512, 512), (768, 768)),
+                             ((832, 480), (1008, 576)), ((4000, 100), (2304, 256)), ((1, 5000), (256, 2304)), ((0, 0), (768, 768))):
+            with self.subTest(asked=asked):
+                self.assertEqual(fine.picture_size(*asked), right)
+        self.assertEqual(fine.picture_size(1920, 1080, 768 * 432), (768, 432))
+
 
 class DrawTest(FineTest):
     """小さいモデルで、文から PNG まで通す。"""
@@ -191,6 +327,7 @@ class DrawTest(FineTest):
         from safetensors.torch import save_file
         self.enterContext(mock.patch.multiple(fine.Painter, WIDTH=32, HEADS=2, AXES=(4, 6, 6)))
         self.enterContext(mock.patch.object(fine, "HEAVY", 1000))
+        self.enterContext(mock.patch.object(fine, "AREA", 272 * 256))
         words(self.folder / fine.WORDS)
         reader(self.folder / fine.READER)
         torch.manual_seed(2)
@@ -291,6 +428,99 @@ class DrawTest(FineTest):
                 self.draw()
             path.write_bytes(whole)
             self.assertFalse(self.out.exists())
+
+    def refused(self, kind):
+        """文を読み始める前に、kind で止まる。"""
+        with mock.patch.object(fine, "read_prompt", side_effect=AssertionError("描き始めた")), self.assertRaises(kind) as raised:
+            self.draw()
+        self.assertEqual([path.name for path in self.folder.iterdir() if path.is_file()], [])
+        return raised.exception
+
+    def test_a_missing_or_broken_part_is_found_before_drawing(self):
+        """描き終えてから読む部品の壊れも、先に見つける。数分待たせたあとで失敗させない。"""
+        for name in (fine.WORDS, fine.READER, fine.STEADY, fine.PAINTER, fine.SCREEN, fine.SCREEN_SHAPE):
+            path = self.folder / name
+            aside = path.with_suffix(".aside")
+            path.rename(aside)
+            with self.subTest(missing=name):
+                self.refused(fine.Damaged)
+            aside.rename(path)
+        shape = json.loads((self.folder / fine.SCREEN_SHAPE).read_text())
+        for name, data in ((fine.SCREEN_SHAPE, b""), (fine.SCREEN_SHAPE, b"\0" * 300), (fine.SCREEN_SHAPE, b"\xff"), (fine.SCREEN_SHAPE, b"[]"),
+                           (fine.SCREEN_SHAPE, b"[" * 100000), (fine.SCREEN_SHAPE, b"{}"),
+                           (fine.SCREEN_SHAPE, json.dumps({**shape, "scaling_factor": 0}).encode()),
+                           (fine.SCREEN_SHAPE, json.dumps({**shape, "shift_factor": None}).encode()),
+                           (fine.SCREEN_SHAPE, json.dumps({**shape, "scaling_factor": math.nan}).encode()),
+                           (fine.SCREEN_SHAPE, json.dumps({**shape, "layers_per_block": 2}).encode()),
+                           (fine.SCREEN, (self.folder / fine.SCREEN).read_bytes()[:-8]), (fine.SCREEN, b"\0" * 500),
+                           (fine.STEADY, (self.folder / fine.STEADY).read_bytes()[:-8]), (fine.STEADY, (self.folder / fine.SCREEN).read_bytes())):
+            path = self.folder / name
+            whole = path.read_bytes()
+            path.write_bytes(data)
+            with self.subTest(name=name, data=data[:30]):
+                self.refused(fine.Damaged)
+            path.write_bytes(whole)
+
+    def test_the_check_works_in_a_process_that_has_just_started(self):
+        """作成のたびに新しいプロセスで動くので、diffusers をここで初めて読み込む。この試験のプロセスでは、もう読み込んである。"""
+        code = ("import sys; from pathlib import Path; from moviemaker import fine_picture as fine; import torch\n"
+                "with torch.inference_mode(): fine._ready(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[2] + '.half'))")
+        done = subprocess.run([sys.executable, "-B", "-c", code, str(self.folder), str(self.out)], cwd=Path(__file__).parent, capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace")[-2000:])
+
+    def test_an_output_that_cannot_be_written_is_found_before_drawing(self):
+        """出力先の問題は、モデルの壊れとは分ける。取り直しても直らないため。"""
+        self.out = self.folder / "無い" / "絵.png"
+        self.assertFalse(getattr(self.refused(OSError), "model_broken", False))
+        self.out = self.folder / "絵.png"
+        self.out.mkdir()
+        self.refused(OSError)
+
+    def test_stopping_works_while_the_picture_is_restored(self):
+        """絵に戻す段は 1 分近くかかる。その途中でも、書く直前でも止まる。"""
+        texts, steps = [], []
+        self.draw(progress=lambda done, text: texts.append(text), cancel=lambda: steps.append(len(texts)) and False)
+        restoring = [number for number, told in enumerate(steps) if "絵に戻しています" in texts[told - 1:told]]
+        self.assertGreater(len(restoring), 20)
+        self.assertEqual(texts.count("絵を描いています（1/2 回目）"), 5)  # 4 つの層の前と、終わり
+        self.out.unlink()
+        for stop in (restoring[0], restoring[len(restoring) // 2], len(steps) - 1):
+            left = [stop]
+
+            def cancel():
+                left[0] -= 1
+                return left[0] < 0
+
+            with self.subTest(stop=stop), self.assertRaises(fine.Cancelled):
+                self.draw(cancel=cancel)
+            self.assertEqual(left, [-1])
+            self.assertEqual([path.name for path in self.folder.iterdir() if path.is_file()], [])
+
+    def test_stopping_works_after_the_file_is_written_and_before_it_is_placed(self):
+        with self.assertRaises(fine.Cancelled):
+            self.draw(cancel=self.out.with_name(self.out.name + ".half").exists)
+        self.assertEqual([path.name for path in self.folder.iterdir() if path.is_file()], [])
+
+    def test_a_picture_that_cannot_be_placed_leaves_nothing_behind(self):
+        with mock.patch.object(fine.os, "replace", side_effect=PermissionError("使用中")), self.assertRaises(PermissionError):
+            self.draw()
+        self.assertEqual([path.name for path in self.folder.iterdir() if path.is_file()], [])
+
+
+@unittest.skipUnless(importlib.util.find_spec("PySide6"), "アプリの部品がありません")
+class CleanupTest(unittest.TestCase):
+    def test_the_model_is_not_offered_while_a_picture_is_being_made(self):
+        """「きれいな絵」は AI 作画の中で使う。作成中に消せると、作成が途中で失敗する。"""
+        from moviemaker import cleanup, fine_model_store
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"MOVIEMAKER_FINE": "", "MOVIEMAKER_TURBO": ""}):
+            hub = Path(os.path.realpath(folder)) / "hub"
+            path = fine_model_store.snapshot_root(str(hub)) / fine_model_store._FILES[0].path
+            path.parent.mkdir(parents=True)
+            with open(path, "wb") as file:
+                file.truncate(2_000_000)
+            for using, offered in ((), 1), (("wan",), 1), (("turbo",), 0), (("fine",), 0):
+                with self.subTest(using=using):
+                    self.assertEqual(len(list(cleanup.models(cleanup.Places(hub=str(hub), using=frozenset(using)), lambda: None))), offered)
 
 
 if __name__ == "__main__":

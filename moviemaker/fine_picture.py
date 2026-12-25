@@ -14,6 +14,8 @@ AI 用の Python に入る版の diffusers と transformers は、このモデ�
 - transformers の Qwen3Model: Copyright 2025 The Qwen team, Alibaba Group and the HuggingFace Inc. team
 許諾の全文: https://www.apache.org/licenses/LICENSE-2.0
 """
+from concurrent.futures import ThreadPoolExecutor
+import errno
 import gc
 import json
 import math
@@ -32,7 +34,11 @@ STEPS = 2
 SHIFT = {1: 3.0, 2: 6.0}                     # 配布元の値。ノイズの多い側に時刻を寄せる強さ
 STEADY_SCALE = {1: (0.0,), 2: (0.5, 0.0)}    # 配布元の値。2 回で描くとき、1 回目だけ STEADY を半分の強さで足す
 LONGEST_PROMPT = 512
+AREA = 1024 * 576  # 描く絵の点の数。768×432 では、人の体の形が崩れることがある
 HEAVY = 2_000_000  # これより個数の少ない重みは、丸めずに持ち続ける
+# この処理を動かすプロセスの環境変数。PyTorch のスレッドが、次の計算を待つ間に CPU を回し続けないようにする。混んだ PC で、待つだけの
+# スレッドが計算を遅らせるため。PyTorch を読み込むときに読まれるので、起動する側が渡す（1 つ目は GCC、2 つ目は Windows の PyTorch の部品用）
+WORKER_ENV = {"OMP_WAIT_POLICY": "PASSIVE", "KMP_BLOCKTIME": "0"}
 PIECE = 1 << 20  # 重みを一度に戻す個数。CPU のキャッシュに収まる大きさだと、まとめて戻すより速い
 
 
@@ -117,7 +123,10 @@ class Weights:
         self.stream = open(self.path, "rb")
         try:
             self._index()
-        except (struct.error, KeyError, UnicodeDecodeError, OverflowError, MemoryError) as exc:
+        except Damaged:
+            self.close()
+            raise
+        except (struct.error, LookupError, ArithmeticError, ValueError, TypeError, RecursionError, MemoryError) as exc:
             self.close()
             raise Damaged(f"モデルのファイルが壊れています: {self.path.name}") from exc
         except BaseException:
@@ -133,12 +142,17 @@ class Weights:
     def __exit__(self, *_):
         self.close()
 
+    def _within(self, size):
+        """ここから size バイトが、ファイルの中にあるか確かめる。壊れた数字のとおりに、大きなメモリーを取らないため。"""
+        if self.stream.tell() + size > self.end:
+            raise Damaged(f"モデルのファイルが途中で切れています: {self.path.name}")
+        return size
+
     def _take(self, form):
-        size = struct.calcsize("<" + form)
-        return struct.unpack("<" + form, self.stream.read(size))
+        return struct.unpack("<" + form, self.stream.read(self._within(struct.calcsize("<" + form))))
 
     def _text(self):
-        return self.stream.read(self._take("Q")[0]).decode("utf-8", "replace")
+        return self.stream.read(self._within(self._take("Q")[0])).decode("utf-8", "replace")
 
     def _value(self, kind):
         if kind == 8:
@@ -149,11 +163,12 @@ class Weights:
                 for _ in range(count):  # 語の一覧は使わないので、読み飛ばす
                     self._value(inner)
             else:
-                self.stream.seek(struct.calcsize("<" + _PLAIN[inner]) * count, os.SEEK_CUR)
+                self.stream.seek(self._within(struct.calcsize("<" + _PLAIN[inner]) * count), os.SEEK_CUR)
             return None
         return self._take(_PLAIN[kind])[0]
 
     def _index(self):
+        self.end = self.path.stat().st_size
         magic, version, tensors, notes = self._take("4sIQQ")
         if magic != b"GGUF" or version not in (2, 3):
             raise Damaged(f"モデルのファイルの形が違います: {self.path.name}")
@@ -169,17 +184,24 @@ class Weights:
             sizes = self._take(f"{self._take('I')[0]}Q")
             kind, start = self._take("IQ")
             found.append((name, tuple(reversed(sizes)), kind, start))
+        if not isinstance(align, int) or align <= 0:
+            raise Damaged(f"モデルのファイルが壊れています: {self.path.name}")
         base = -(-self.stream.tell() // align) * align
-        end = self.path.stat().st_size
         for name, shape, kind, start in found:
             many, size = _BLOCKS[kind]
+            if not shape or 0 in shape or shape[-1] % many:
+                raise Damaged(f"モデルのファイルが壊れています: {self.path.name}")
             bytes_ = math.prod(shape) // many * size
-            if base + start + bytes_ > end:
+            if base + start + bytes_ > self.end:
                 raise Damaged(f"モデルのファイルが途中で切れています: {self.path.name}")
             self.places[name] = (shape, kind, base + start, bytes_)
 
-    def _pieces(self, name):
-        """重み 1 つを、数行ずつ 32 ビットに戻して、（始まりの行, 値）で返す。"""
+    def _each(self, name, put):
+        """重み 1 つを、数行ずつ 32 ビットに戻して、put(行の範囲, 値) に渡す。
+
+        何行ずつかを単位に、スレッドで手分けする。PyTorch は、足し算 1 つごとに全部のスレッドの終わりを待つので、ほかの処理で混んだ PC では、
+        1 スレッドの倍の時間がかかる。手分けの中の計算は 1 スレッドにして、待ち合わせを、重み 1 つにつき 1 回にする。
+        """
         import torch
         shape, kind, start, size = self._place(name)
         raw = torch.empty(size, dtype=torch.uint8)
@@ -188,9 +210,25 @@ class Weights:
             raise Damaged(f"モデルのファイルが途中で切れています: {self.path.name}")
         rows, width = shape[0], size // shape[0]
         step = max(1, PIECE * rows // math.prod(shape))
-        for row in range(0, rows, step):
-            piece = raw[row * width:(row + step) * width].view(-1, _BLOCKS[kind][1])
-            yield row, decode(kind, piece).reshape(-1, *shape[1:])
+        starts = range(0, rows, step)
+
+        def one(row):
+            with torch.inference_mode():  # この印はスレッドごとなので、手分けした先でも付ける
+                piece = raw[row * width:(row + step) * width].view(-1, _BLOCKS[kind][1])
+                put(slice(row, min(row + step, rows)), decode(kind, piece).reshape(-1, *shape[1:]))
+
+        threads = torch.get_num_threads()
+        hands = min(threads, len(starts))
+        torch.set_num_threads(1)  # 新しいスレッドは、始まったときのこの数を引き継ぐ
+        try:
+            if hands == 1:
+                for row in starts:
+                    one(row)
+            else:
+                with ThreadPoolExecutor(hands) as pool:
+                    list(pool.map(one, starts))
+        finally:
+            torch.set_num_threads(threads)
 
     def _place(self, name):
         if name not in self.places:
@@ -201,8 +239,7 @@ class Weights:
         """重み 1 つを、32 ビットで返す。"""
         import torch
         out = torch.empty(self._place(name)[0])
-        for row, piece in self._pieces(name):
-            out[row:row + len(piece)] = piece
+        self._each(name, lambda rows, piece: out[rows].copy_(piece))
         return out
 
     def eight(self, name):
@@ -210,11 +247,14 @@ class Weights:
         import torch
         shape = self._place(name)[0]
         out, scale = torch.empty(shape, dtype=torch.int8), torch.empty(shape[0])
-        for row, piece in self._pieces(name):
+
+        def put(rows, piece):
             low, high = torch.aminmax(piece, dim=1)
             size = torch.maximum(-low, high).clamp_min_(1e-12).div_(127)
-            out[row:row + len(piece)] = piece.div_(size[:, None]).round_()
-            scale[row:row + len(piece)] = size
+            out[rows] = piece.div_(size[:, None]).round_().to(torch.int8)
+            scale[rows] = size
+
+        self._each(name, put)
         return out, scale
 
     def rows(self, name, numbers):
@@ -284,7 +324,7 @@ def _rms(x, scale, eps):
     return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps) * scale
 
 
-def read_prompt(root, prompt, tick=lambda done: None):
+def read_prompt(root, prompt, tick=lambda done: None, log=lambda text: None):
     """文を、描く部品が読む数値の列（[語, 2560]）にする。Qwen3-4B の、最後の 1 つ手前の層の出力。"""
     import torch
     from tokenizers import Tokenizer
@@ -293,7 +333,10 @@ def read_prompt(root, prompt, tick=lambda done: None):
         words = Tokenizer.from_file(str(Path(root) / WORDS))
     except Exception as exc:  # tokenizers は、壊れたファイルを、種類を分けない例外で伝える
         raise Damaged(f"モデルのファイルが壊れています: {WORDS}") from exc
-    ids = words.encode(f"<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n", add_special_tokens=False).ids[:LONGEST_PROMPT]
+    ids = words.encode(f"<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n", add_special_tokens=False).ids
+    if len(ids) > LONGEST_PROMPT:
+        log(f"指示が長いため、初めの {LONGEST_PROMPT} 語だけを使います（全部で {len(ids)} 語）。後ろの指示は、絵に出ません。")
+        ids = ids[:LONGEST_PROMPT]
     count, heads, shared, width = len(ids), 32, 8, 128
     freqs = torch.outer(torch.arange(count).float(), 1e6 ** (-torch.arange(0, width, 2).float() / width))
     cos, sin = freqs.cos().repeat(1, 2), freqs.sin().repeat(1, 2)
@@ -474,20 +517,70 @@ class Painter:
         return x.view(rows, cols, 2, 2, deep).permute(4, 0, 2, 1, 3).reshape(deep, high, wide)
 
 
-def _show(root, latent):
-    """描いた数値を、絵に戻す。"""
+def _screen(root, device="cpu"):
+    """絵に戻す部品の、設定と、重みを入れる前の形。device が meta なら、形だけを作り、メモリーを使わない。"""
     import torch
     from diffusers import AutoencoderKL
-    from safetensors.torch import load_file
-    shape = json.loads((Path(root) / SCREEN_SHAPE).read_text(encoding="utf-8"))
-    vae = AutoencoderKL.from_config(shape)
+    try:
+        shape = json.loads((Path(root) / SCREEN_SHAPE).read_text(encoding="utf-8"))
+        if not (math.isfinite(shape["scaling_factor"]) and shape["scaling_factor"] and math.isfinite(shape["shift_factor"])):
+            raise ValueError("絵に戻す倍率がおかしい")
+        with torch.device(device):  # diffusers の読み込みは、この外で済ませる。meta の中で初めて読み込むと、失敗する
+            vae = AutoencoderKL.from_config(shape)
+    except Exception as exc:  # 設定の値がどうおかしいかで、diffusers の例外の種類が変わる
+        raise Damaged(f"モデルのファイルが壊れています: {SCREEN_SHAPE}") from exc
     vae.encoder = None  # 使うのは、絵に戻す側だけ
+    return shape, vae
+
+
+def _heading(path):
+    """safetensors の、重みの名前と形。中身は読まない。長さが足りないファイルも、ここで分かる。"""
+    from safetensors import safe_open
+    try:
+        with safe_open(str(path), "pt") as held:
+            return {name: tuple(held.get_slice(name).get_shape()) for name in held.keys()}
+    except Exception as exc:
+        raise Damaged(f"モデルのファイルが壊れています: {path.name}") from exc
+
+
+def _ready(root, out_path, half):
+    """描き始める前に、最後まで描けるかを確かめる。描き終えてから読む部品と出力先の問題を、数分待たせたあとで知らせないため。"""
+    for name in (WORDS, READER, STEADY, PAINTER, SCREEN, SCREEN_SHAPE):
+        if not (root / name).is_file():
+            raise Damaged(f"モデルのファイルがありません: {name}")
+    if not any(name.endswith(".lora_A.weight") for name in _heading(root / STEADY)):
+        raise Damaged(f"モデルのファイルが壊れています: {STEADY}")
+    vae = _screen(root, "meta")[1]
+    found = _heading(root / SCREEN)
+    if {"decoder." + name: tuple(value.shape) for name, value in vae.decoder.state_dict().items()} != {
+            name: size for name, size in found.items() if name.startswith("decoder.")}:
+        raise Damaged(f"モデルのファイルが壊れています: {SCREEN_SHAPE}、{SCREEN}")
+    # 出力先の問題は、モデルを取り直しても直らないので、Damaged にしない
+    if out_path.is_dir():
+        raise IsADirectoryError(errno.EISDIR, "同じ名前のフォルダーがあるため、絵を保存できません", str(out_path))
+    half.open("wb").close()
+    half.unlink()
+
+
+def _show(root, latent, tick=lambda done: None):
+    """描いた数値を、絵に戻す。計算 1 つごとに tick を呼ぶ（1 分近くかかるので、途中でも止められるようにする）。"""
+    import torch
+    from safetensors.torch import load_file
+    shape, vae = _screen(root)
     try:
         weights = load_file(str(Path(root) / SCREEN))
         vae.decoder.load_state_dict({name[len("decoder."):]: value for name, value in weights.items() if name.startswith("decoder.")})
     except Exception as exc:
         raise Damaged(f"モデルのファイルが壊れています: {SCREEN}") from exc
     vae.to(torch.float32).eval()
+    parts, done = [part for part in vae.decoder.modules() if not any(part.children())], []
+
+    def before(*_):
+        tick(min(1.0, len(done) / len(parts)))
+        done.append(1)
+
+    for part in parts:
+        part.register_forward_pre_hook(before)
     x = vae.decode(latent[None] / shape["scaling_factor"] + shape["shift_factor"], return_dict=False)[0][0]
     return (x.clamp(-1, 1) + 1).mul_(127.5).round_().to(torch.uint8).permute(1, 2, 0).numpy()
 
@@ -499,21 +592,36 @@ def times(steps):
     return [shift * t / (1 + (shift - 1) * t) for t in raw] + [0.0]
 
 
+def picture_size(width, height, area=None):
+    """頼まれた寸法と同じ比で、点の数が area（省くと AREA）に近い、描く寸法を返す。どちらの辺も 16 の倍数で、256 以上。"""
+    area = area or AREA
+    ratio = max(1, width) / max(1, height)
+    limit = area / 256 ** 2  # これより細長いと、短い辺が 256 を割る
+    ratio = min(max(ratio, 1 / limit), limit)
+    return tuple(max(256, round(math.sqrt(area * part) / 16) * 16) for part in (ratio, 1 / ratio))
+
+
 def draw(prompt_en, width, height, seed, out_path, progress=lambda done, text: None, cancel=lambda: False, *, root=None, steps=STEPS,
-         log=lambda text: None):
-    """prompt_en の絵を 1 枚描き、out_path に PNG で置く。width と height は 16 の倍数にそろえる。使った寸法を返す。
+         log=lambda text: None, area=None):
+    """prompt_en の絵を 1 枚描き、out_path に PNG で置く。描いた絵の寸法を返す。
+
+    width と height は、縦横の比だけを使い、描く寸法は picture_size が決める。小さい動画でも、絵は形の崩れにくい大きさで描く。
 
     文を読む部品は日本語も読めるので、prompt_en には、英語に訳す前の指示をそのまま渡してよい（訳で落ちる「湯気」なども絵に出る）。
 
-    progress は、進み（0〜1）と、画面に出せる短い文を受け取る。cancel が真を返したら、1 層の計算の区切りで Cancelled を送出し、
+    描き始める前に、モデルの一式と出力先を確かめる。モデルが欠けているか壊れていれば Damaged、出力先に書けなければ OSError を送出する。
+
+    progress は、進み（0〜1）と、画面に出せる短い文を受け取る。cancel が真を返したら、計算の区切りで Cancelled を送出し、
     書きかけの絵を残さない。root は、fine_model_store が取得した場所（省くと環境変数 MOVIEMAKER_FINE）。
     """
     import torch
     from PIL import Image
     root = Path(root or os.environ["MOVIEMAKER_FINE"])
-    width, height = (max(256, round(side / 16) * 16) for side in (width, height))
+    out_path = Path(out_path)
+    half = out_path.with_name(out_path.name + ".half")
+    width, height = picture_size(width, height, area)
     # 進みの割合は、かかる時間の割合に合わせてある
-    reading, painting = 0.12, 0.93
+    reading, painting = 0.05, 0.88
 
     def tick(start, end, text):
         def tell(done):
@@ -524,7 +632,8 @@ def draw(prompt_en, width, height, seed, out_path, progress=lambda done, text: N
 
     with torch.inference_mode():
         tick(0, 0, "指示を読んでいます")(0)
-        words = read_prompt(root, prompt_en, tick(0, reading, "指示を読んでいます"))
+        _ready(root, out_path, half)
+        words = read_prompt(root, prompt_en, tick(0, reading, "指示を読んでいます"), log)
         gc.collect()
         sigmas = times(steps)
         x = torch.randn((1, 16, height // 8, width // 8), generator=torch.Generator().manual_seed(int(seed)))[0]
@@ -539,12 +648,12 @@ def draw(prompt_en, width, height, seed, out_path, progress=lambda done, text: N
             painter.close()
             del painter
             gc.collect()
-        tick(painting, 1, "絵に戻しています")(0)
-        picture = Image.fromarray(_show(root, x))
-    out_path = Path(out_path)
-    half = out_path.with_name(out_path.name + ".half")
+        told = tick(painting, 1, "絵に戻しています")
+        told(0)
+        picture = Image.fromarray(_show(root, x, told))
     try:
         picture.save(half, "PNG")
+        told(1)
         os.replace(half, out_path)
     finally:
         half.unlink(missing_ok=True)

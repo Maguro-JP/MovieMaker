@@ -382,7 +382,8 @@ def models(where, check):
     chosen = {same_name(path) for path in (*where.model_paths, *(os.environ.get(key) for key in (*ENV_KEYS.values(), "MOVIEMAKER_TURBO", "MOVIEMAKER_FINE"))) if path}
     for title, root, files, engine, shared in _stores(where):
         check()
-        if engine is None or engine and engine in where.using or same_name(root) in chosen or _fetching(root):
+        users = {engine, "turbo"} if engine == "fine" else {engine}  # 「きれいな絵」は、AI 作画の中で使う
+        if engine is None or engine and users & where.using or same_name(root) in chosen or _fetching(root):
             continue
         found = []
         for artifact in files:
