@@ -71,7 +71,8 @@ class CleanupPage(QWidget):
         """places は調べる場所を返す関数、blocked は今は消せない理由を返す関数、ask は消してよいかを聞く関数。"""
         super().__init__(parent)
         self._places, self._blocked, self._ask = places, blocked, ask
-        self.task, self._looked = None, False
+        self.task, self._looked, self._note = None, False, ""
+        self.tidied = False  # 「作った動画」での最後の削除より後に、ここで何かを消したか
         rows = QVBoxLayout(self)
         rows.setContentsMargins(8, 8, 8, 0)
         self.intro = QLabel("このアプリが使っている容量です。印を付けた物だけを消します。作った動画は、ここには出ません。")
@@ -233,7 +234,13 @@ class CleanupPage(QWidget):
                 return
         self._run(chosen, False)
 
+    def say(self, text):
+        """知らせを出す。調べている途中なら、調べ終わったあとの文にも残す。"""
+        self._note = f"{text}\n"
+        self.status.setText(text)
+
     def _run(self, items, forever):
+        self.tidied = True
         self.stop.show()
         self.status.setText(f"消しています…  1 / {len(items)}")
         self._start(lambda task: cleanup.remove(items, forever=forever, check=task.check, tell=task.told.emit),

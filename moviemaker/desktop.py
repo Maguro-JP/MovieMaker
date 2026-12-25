@@ -2855,16 +2855,18 @@ class Editor(QMainWindow):
         engine = entry.get("engine") or "simple"
         name = _model_label(engine, entry.get("model_path"), entry.get("model_profile"))
         if engine in ("simple", "turbo", "wan"):
-            same = True
+            same, more = True, ""
             if engine == "simple":
-                self.instructions.restore_simple(entry["prompt"])
+                dropped = self.instructions.restore_simple(entry["prompt"])
+                more = f"選んであった元絵「{Path(dropped).name}」を外しました。使うときは、選び直してください。" if dropped else ""
+                more += "長さと大きさは、確かめてください。"
             else:
                 if engine == "wan" and (entry.get("model_path") and not entry.get("model_profile") or self.video_backend()[0] == "wan"):
                     same = self._use_model_of(entry)
                 self.instructions.restore_ai(entry)
             self._show_editor_tab(0)
             self.instructions.prompt.setFocus()
-            return (f"作ったときの指示を、「指示」の欄に戻しました。{'長さと大きさは、確かめてください。' if engine == 'simple' else ''}" if same else
+            return (f"作ったときの指示を、「指示」の欄に戻しました。{more}" if same else
                     f"指示を戻しましたが、作ったときのモデル「{name}」が見つからないため、取得した Wan 2.1 で作ります。同じ動画にはなりません。")
         same = self._use_model_of(entry)
         now = self._model_name(self.video_mode.currentData())

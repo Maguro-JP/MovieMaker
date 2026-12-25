@@ -5,6 +5,7 @@ import re
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings
 
-from moviemaker import ai_movie, bundled_ai, cleanup, disposal, save_location, story, wan21_model_store, wan22_model_store
+from moviemaker import ai_movie, bundled_ai, cleanup, disposal, library, save_location, story, video_model_store, wan21_model_store, wan22_model_store
 from moviemaker.atomic_output import PREFIX
 from moviemaker.cleanup import Places
 from moviemaker.story import Shot, Story
@@ -211,14 +212,47 @@ class TakesTest(Case):
 
     def test_a_script_that_cannot_be_read_hides_the_whole_folder(self):
         self.script("黒猫が歩く")
+        (self.root / "Videos").mkdir()  # 見つからないフォルダーがあると、使っていないと言い切れない
         self.file(f"短編/素材/scene-{'a' * 20}.mp4")
         self.assertEqual(len(self.look("takes")), 1)
         self.file("短編/壊れた.story.json")
         self.assertEqual(self.look("takes"), [])
 
+    def test_a_folder_of_edits_that_cannot_be_searched_hides_the_materials(self):
+        self.script("黒猫が歩く")
+        path = self.file(f"短編/素材/scene-{'a' * 20}.mp4")
+        videos = self.root / "Videos"
+        videos.mkdir()
+        self.assertEqual(len(self.look("takes")), 1)
+        videos.rename(self.root / "外したドライブ")
+        self.assertEqual(self.look("takes"), [])
+        (self.root / "外したドライブ").rename(videos)
+        for i in range(30):
+            (videos / f"{i:02d}.png").touch()
+        (videos / "旅.movie.json").write_text(json.dumps({"movie_version": 1, "clips": [{"path": str(path)}]}), encoding="utf-8")
+        real = os.scandir
+
+        @contextmanager
+        def by_name(folder):  # Windows は、名前の順に返す
+            with real(folder) as found:
+                yield iter(sorted(found, key=lambda entry: entry.name))
+        with patch.object(library, "FILES_AT_MOST", 20), patch.object(library.os, "scandir", by_name):
+            self.assertEqual(self.look("takes"), [])
+            (videos / "旅.movie.json").unlink()
+            self.assertEqual(len(self.look("takes")), 1)  # 絵が多いだけなら、編集は全部調べられる
+            for i in range(21):
+                (videos / f"{i}.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(self.look("takes"), [])
+
+    def test_the_spare_folder_is_searched_only_when_it_exists(self):
+        settings = QSettings(str(self.root / "a.ini"), QSettings.Format.IniFormat)
+        self.assertNotIn(str(self.data / "videos"), cleanup.places(settings).folders)
+        (self.data / "videos").mkdir(parents=True)
+        self.assertIn(str(self.data / "videos"), cleanup.places(settings).folders)
 
     def test_an_edit_that_cannot_be_read_hides_the_materials(self):
         self.script("黒猫が歩く")
+        (self.root / "Videos").mkdir()
         self.file(f"短編/素材/scene-{'a' * 20}.mp4")
         self.assertEqual(len(self.look("takes")), 1)
         memo, edit = self.file("Videos/メモ.json"), self.file("Videos/旅.json")
@@ -297,6 +331,29 @@ class ModelTest(Case):
         self.assertIsInstance(outcome.error, disposal.Busy)
         self.assertTrue((root / "unet/big.safetensors").is_file())
         self.assertEqual(len(self.look("models")), 1)  # 取得をやめたあとは、また選べる
+
+    def test_a_model_being_checked_by_a_download_stays(self):
+        """取得の処理が照合している間は、取りかけのファイルが無いか、開いていない。"""
+        root, seen = self.model(wan22_model_store), []
+        items = self.look("models")
+
+        def check(root, item, cancel=None):
+            seen.append((self.look("models", "partial"), type(cleanup.remove(items)[0].error)))
+            return video_model_store.FileState(item, root / item.path, "verified")
+        with patch.object(video_model_store, "_check", side_effect=check):
+            video_model_store._install(root, self.files, None)
+        self.assertEqual(seen, [([], disposal.Busy)] * 2)
+        self.assertTrue((root / "unet/big.safetensors").is_file())
+        self.assertEqual(sorted(path.name for path in root.iterdir()), ["config.json", "unet"])
+        self.assertEqual(len(self.look("models")), 1)
+
+    def test_a_mark_left_by_a_crash_does_not_keep_the_model(self):
+        root = self.model(wan22_model_store)
+        self.file(root / f"{video_model_store.FETCHING}ab12cd34", 0)
+        found = self.look("models", "partial")
+        self.assertEqual(self.names(found), ["big.safetensors", "config.json"])
+        self.assertIsNone(cleanup.remove(found)[0].error)
+        self.assertFalse(root.exists())  # 印だけが残ったフォルダーを、置いていかない
 
     def test_a_model_behind_a_link_is_left_alone(self):
         real = self.model(wan22_model_store, "別の置き場")

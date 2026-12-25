@@ -112,7 +112,7 @@ def places(settings, records=(), using=(), model_paths=()):
     from .save_location import system_temp
     data = data_root()
     folders = library.folders(settings)
-    if data is not None:
+    if data is not None and (data / "videos").is_dir():  # 代わりの保存先。使ったことが無ければ、フォルダーも無い
         folders.append(str(data / "videos"))
     used = {}
     for entry in records:
@@ -289,10 +289,13 @@ def logs(where, check):
 
 
 def _wanted(folder):
-    """短編のフォルダーで、脚本か編集が使っている素材。読めない脚本があれば None（使っていないと言い切れない）。"""
+    """短編のフォルダーで、脚本か編集が使っている素材。読めない脚本か、調べきれないフォルダーがあれば None（使っていないと言い切れない）。"""
     from .story import BLENDED, Story, key, visual_path, voice_path
     wanted, stories = set(), 0
-    documents = [path for path in (*library._files(folder), *library._files(folder / "素材")) if path.name.endswith(".json")]
+    missed = []
+    documents = [path for place in (folder, folder / "素材") for path in library._files(place, ".json", missed)]
+    if missed:
+        return None
     for document in documents:
         if document.name.endswith(".story.json"):
             try:
@@ -324,9 +327,9 @@ def takes(where, check):
             size, newest = disposal.size_of(path, check)
             if path.name not in wanted and _old(newest):
                 spare[str(path)] = size
-        unread = []
-        used = library.uses(list(spare), where.folders, check, unread)
-        if unread:  # 読めない編集が使っているかもしれない
+        unread, missed = [], []
+        used = library.uses(list(spare), where.folders, check, unread, missed)
+        if unread or missed:  # 読めない編集か、外したドライブの編集が使っているかもしれない
             continue
         spare = {path: size for path, size in spare.items() if path not in used}
         if spare:
@@ -350,8 +353,11 @@ def _stores(where):
 
 
 def _fetching(root):
-    """ほかの MovieMaker や、置き場を共有するアプリが、取得している途中のモデルか。取得済みの分も、続きに要るので消せない。"""
-    return any(_held(path) for path in Path(root).rglob("*.part"))
+    """ほかの MovieMaker や、置き場を共有するアプリが、取得している途中のモデルか。取得済みの分も、続きに要るので消せない。
+
+    取得の処理は、始めから終わりまで印を持つ。印を置かない前の版は、取りかけのロックで見分ける。"""
+    from .video_model_store import fetching
+    return fetching(root) or any(_held(path) for path in Path(root).rglob("*.part"))
 
 
 def partial(where, check):
@@ -462,8 +468,10 @@ def remove(items, *, trash=None, forever=False, check=lambda: None, tell=lambda 
 
 def _prune(root):
     """モデルを消したあとの、空のフォルダーを片付ける。何か残っていれば、触らない。"""
+    from .video_model_store import drop_left_marks
     if not root.is_dir():
         return
+    drop_left_marks(root)
     for folder, _, _ in os.walk(root, topdown=False):
         try:
             os.rmdir(folder)

@@ -460,10 +460,12 @@ class Instructions(QWidget):
             self._restore(entry)
 
     def restore_simple(self, prompt):
-        """簡易アニメの指示を戻す。長さと大きさは記録に無いので、欄の値のまま。元絵は、その動画の物ではないので外す。"""
-        if self.reference:
+        """簡易アニメの指示を戻す。長さと大きさは記録に無いので、欄の値のまま。元絵は、その動画の物ではないので外し、外した絵の場所を返す。"""
+        dropped = self.reference
+        if dropped:
             self.drop_source()
         self._restore({"engine": "simple", "prompt": prompt})
+        return dropped
 
     def restore_request(self, request):
         """開いたプロジェクトの指示を欄に戻す。戻さないと、チャットの「再生成」が、欄と違う題材と大きさで作る。

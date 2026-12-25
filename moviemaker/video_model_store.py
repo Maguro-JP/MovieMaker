@@ -739,6 +739,98 @@ def _lock_partial(fd) -> bool:
     return True
 
 
+FETCHING = ".moviemaker-fetching-"  # 取得の途中の印の名前の始まり。モデルの置き場（root）の直下に、取得ごとに別の名前で置く
+
+
+def _fetch_marks(root) -> list:
+    """root に置かれた、取得の途中の印。異常終了で残った物も入る。"""
+    try:
+        with os.scandir(root) as found:
+            return [Path(entry.path) for entry in found
+                    if entry.name.startswith(FETCHING) and entry.is_file(follow_symlinks=False)]
+    except OSError:
+        return []
+
+
+def _mark_held(mark) -> bool:
+    """印を、取得の処理が持っているか。読めない印は、持っていると見る（取得の途中のモデルを、使っていない物と間違えない）。"""
+    try:
+        with open(mark, "rb") as file:
+            return not _lock_partial(file.fileno())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def fetching(root) -> bool:
+    """root のモデルを、どこかの画面かアプリが取得しているか。取得の前と後の、照合の間も含む。"""
+    return any(_mark_held(mark) for mark in _fetch_marks(root))
+
+
+def drop_left_marks(root):
+    """異常終了で残った印を消す。取得の処理が持っている印には触らない。"""
+    for mark in _fetch_marks(root):
+        if not _mark_held(mark):
+            with suppress(OSError):
+                mark.unlink()
+
+
+def _new_mark(root):
+    """印を作り、ロックして返す。ほかの処理が、印を調べるために一瞬だけロックすることがあるので、だめなら別の名前で作り直す。"""
+    for _ in range(5):
+        path = root / f"{FETCHING}{uuid.uuid4().hex[:8]}"
+        file = os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644), "r+b")
+        try:
+            if _lock_partial(file.fileno()) and os.path.lexists(path):  # ロックの前に、残り物として消されていないか
+                return path, file
+        except BaseException:
+            file.close()
+            raise
+        file.close()
+        with suppress(OSError):
+            path.unlink()
+    return None
+
+
+class _FetchMark:
+    """取得の始めから終わりまで、root に置く印。「片付け」が、照合の間も、このモデルを消さないようにするため。
+
+    取りかけ（.part）のロックだけでは足りない。大きいモデルの照合は分の単位で続き、その間は取りかけを開いていない。
+    1 つの印を共有せず、取得ごとに作る。2 つの画面が同じモデルを取得しても、先に終わった方が、もう片方の印を消さない。
+    """
+
+    def __init__(self, root, files):
+        self.root, self.files, self.held = root, files, None
+
+    def take(self, make=False):
+        """印を置く。make でなければ、まだ無い root は作らない（消される物が無く、断る保存先には何も残さない）。
+
+        印を作れない置き場でも、取得は止めない。"""
+        if self.held is not None:
+            return
+        with suppress(OSError, ModelStoreError):
+            for item in self.files:
+                _location(self.root, item)  # 途中がリンクの置き場には、何も作らない
+            if make:
+                self.root.mkdir(parents=True, exist_ok=True)
+            if self.root.is_dir():
+                drop_left_marks(self.root)
+                self.held = _new_mark(self.root)
+
+    def __enter__(self):
+        self.take()
+        return self
+
+    def __exit__(self, *_):
+        if self.held is None:
+            return
+        path, file = self.held
+        file.close()  # Windows では、開いたままのファイルを消せない
+        with suppress(OSError):
+            path.unlink()
+
+
 def _open_partial(part: Path, artifact, shown=None):
     """取りかけを（無ければ作って）開き、自分だけが書けるようにする。"""
     if not _usable_partial(part, artifact):
@@ -1154,7 +1246,8 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
             _moved_from(root).unlink()
         place(back_note(home, root))
     try:
-        return _install_at(start, files, opener, progress, cancel, resume, line)
+        with _FetchMark(start, files) as mark:
+            return _install_at(start, files, opener, progress, cancel, resume, line, mark)
     except (OSError, _UnfitDrive) as refused:
         if isinstance(refused, OSError) and (
                 refused.errno == errno.ENOSPC or not Path(start.anchor).exists() or _refusal(start, files) is None):
@@ -1167,7 +1260,8 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
         spare.mkdir(parents=True, exist_ok=True)
         _moved_from(spare).write_text(str(home), encoding="utf-8")
     place(moved_note(home, spare))
-    return _install_at(spare, files, opener, progress, cancel, resume, line)
+    with _FetchMark(spare, files) as mark:
+        return _install_at(spare, files, opener, progress, cancel, resume, line, mark)
 
 
 def moved_note(root, spare):
@@ -1181,7 +1275,7 @@ def back_note(root, spare):
             f"次の場所に残っている途中の物は、もう使わないので、消してかまいません。\n{spare}")
 
 
-def _install_at(root, files, opener, progress, cancel, resume, line):
+def _install_at(root, files, opener, progress, cancel, resume, line, mark):
     states = _check_all(root, files, progress, cancel)
     invalid = [_shown(root, s.path) for s in states if s.status == "invalid"]
     wanted = [s.artifact for s in states if s.status != "verified"]
@@ -1216,6 +1310,7 @@ def _install_at(root, files, opener, progress, cancel, resume, line):
         # Everything was already checked above; nothing was written, so a
         # second full read would only double the time on large models.
         return states
+    mark.take(make=True)
     for item in states:
         if item.status == "missing":
             _stage_one(root, item, opener, progress, cancel, resume, line)

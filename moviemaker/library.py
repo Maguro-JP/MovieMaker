@@ -45,6 +45,11 @@ def restore(settings, entry):
     settings.setValue(_key(entry["path"]), json.dumps(entry, ensure_ascii=False))
 
 
+def recorded(settings, path):
+    """この場所の動画の記録が、いまあるか。"""
+    return settings.contains(_key(path))
+
+
 def forget(settings, path):
     settings.remove(_key(path))
 
@@ -126,12 +131,29 @@ def folders(settings):
     return list({same_name(name): name for name in names if name and os.path.isabs(name)}.values())
 
 
-def _files(folder, limit=5000):
+FILES_AT_MOST = 5000
+
+
+def _files(folder, end="", missed=None):
+    """folder の直下で、名前が end で終わる物。多すぎるときは途中まで。
+
+    missed には、読めないか、途中までしか調べなかったフォルダーを足す。「無い」と「調べていない」を分けるため。"""
+    found, whole = [], False
     try:
-        with os.scandir(folder) as found:
-            return [Path(entry.path) for entry, _ in zip(found, range(limit))]
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not entry.name.lower().endswith(end):
+                    continue
+                if len(found) == FILES_AT_MOST:
+                    break
+                found.append(Path(entry.path))
+            else:
+                whole = True
     except OSError:
-        return []
+        found = []
+    if not whole and missed is not None:
+        missed.append(str(folder))
+    return found
 
 
 def is_film(path):
@@ -213,23 +235,22 @@ def used_files(document):
     return {same_name(folder / name) for name in names if isinstance(name, str) and name}
 
 
-def uses(paths, places, check=lambda: None, unread=None):
+def uses(paths, places, check=lambda: None, unread=None, missed=None):
     """paths の動画を使っている編集・短編・プロジェクト。{動画の場所: [ファイルの場所]}
 
-    unread には、読めなくて、使っているかを言い切れない編集を足す。"""
+    unread には、読めなくて、使っているかを言い切れない編集を足す。missed には、調べきれなかったフォルダーを足す。"""
     wanted = {same_name(path): str(path) for path in paths}
     found = {}
     for folder in {same_name(each): each for each in (*places, *(Path(path).parent for path in paths))}.values():
-        for document in _files(folder):
+        for document in _files(folder, ".json", missed):
             check()
-            if document.suffix.lower() == ".json":
-                names = used_files(document)
-                if names is None:
-                    if unread is not None:
-                        unread.append(str(document))
-                    continue
-                for name in names & wanted.keys():
-                    found.setdefault(wanted[name], []).append(str(document))
+            names = used_files(document)
+            if names is None:
+                if unread is not None:
+                    unread.append(str(document))
+                continue
+            for name in names & wanted.keys():
+                found.setdefault(wanted[name], []).append(str(document))
     return found
 
 

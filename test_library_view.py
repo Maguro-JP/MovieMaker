@@ -13,13 +13,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QRect, QSettings, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QInputDialog, QPushButton
+from PySide6.QtWidgets import QInputDialog, QLabel, QMessageBox, QPushButton
 
 from moviemaker import cleanup, disposal, getting_started, library, library_view, thumbnails
 from moviemaker.desktop import Editor, create_application
 from moviemaker.library_view import LibraryView, date_text, length_text
 from moviemaker.media_check import first_frame_png
 from moviemaker.pipeline import ffmpeg_run
+
+REAL_ASK = LibraryView.ask
 
 
 class Case(unittest.TestCase):
@@ -274,6 +276,118 @@ class DeleteTest(Case):
         self.assertEqual(sorted(self.names(view)), ["0.mp4", "1.mp4", "2.mp4"])
         self.assertEqual({e["prompt"] for e in library.records(self.settings)}, {"0 番の海", "1 番の海", "2 番の海"})
 
+    def test_undo_does_not_replace_the_record_of_another_movie(self):
+        view = self.open(1)
+        self.movie("a.mp4", "古い指示", 10)
+        self.movie("b.mp4", "新しい指示", 20)
+        os.unlink(self.videos / "a.mp4")
+        view.load()
+        self.idle(view)
+        self.pick(view, "a.mp4")
+        view.delete()
+        self.idle(view)
+        self.pick(view, "b.mp4")
+        with patch.object(QInputDialog, "getText", return_value=("a", True)):
+            view.rename()
+        self.idle(view)
+        view.undo()
+        self.idle(view)
+        entry, = (e for e in library.records(self.settings) if e["path"].endswith("a.mp4"))
+        self.assertEqual((entry["prompt"], entry["size_bytes"]), ("新しい指示", 20))
+        self.assertIn("a.mp4", view.said.text())
+        self.assertNotIn("元に戻しました", view.said.text())
+        self.assertFalse(view.undo_button.isVisible())
+
+    def test_presses_during_an_undo_are_answered_in_order(self):
+        view, real, order = self.open(5), library.bring_back, []
+        for name in ("0.mp4", "1.mp4", "2.mp4", "3.mp4"):
+            self.pick(view, name)
+            view.delete()
+            self.idle(view)
+
+        def slow(result):
+            order.append(Path(result.entry["path"]).name)
+            time.sleep(.05)
+            real(result)
+        with patch.object(library, "bring_back", slow):
+            for _ in range(3):
+                QTest.keyClick(view.view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+            self.idle(view)
+            self.assertEqual(order, ["3.mp4", "2.mp4", "1.mp4"])
+            for name in order:
+                self.assertIn(f"「{name}」", view.said.text())
+            self.assertIn("3 本を元に戻しました", view.said.text())
+            view.undo()
+            self.idle(view)
+        self.assertIn("「0.mp4」を元に戻しました", view.said.text())
+        self.assertNotIn("1.mp4", view.said.text())
+        self.assertEqual(len(self.names(view)), 5)
+        self.assertFalse(view.undo_action.autoRepeat())  # 押し続けただけで、全部を戻さない
+
+    def test_a_failed_undo_stops_the_presses_that_follow_and_says_so(self):
+        view = self.open(3)
+        for name in ("0.mp4", "1.mp4"):
+            self.pick(view, name)
+            view.delete()
+            self.idle(view)
+        (self.videos / "1.mp4").write_bytes(b"another movie")
+        view.undo()
+        view.undo()
+        self.idle(view)
+        self.assertIn("同じ名前", view.said.text())
+        self.assertIn("続けて押した分", view.said.text())
+        self.assertNotIn("0.mp4", self.names(view))
+        self.assertTrue(view.undo_action.isEnabled())
+
+    def test_the_search_taken_off_by_the_first_of_two_presses_is_told(self):
+        view = self.open(4)
+        for name in ("0.mp4", "1.mp4"):
+            self.pick(view, name)
+            view.delete()
+            self.idle(view)
+        view.search.setText("3 番")
+        view.undo()
+        view.undo()
+        self.idle(view)
+        self.assertIn("2 本を元に戻しました。見えるように、絞り込みを外しました。", view.said.text())
+
+    def test_the_movie_that_came_back_is_seen(self):
+        view = self.open(60)
+        for name in ("2.mp4", "3.mp4"):
+            self.pick(view, name)
+            view.delete()
+            self.idle(view)
+        view.search.setText("40 番")
+        view.undo()
+        self.idle(view)
+        self.assertEqual((view.search.text(), len(self.names(view))), ("", 59))
+        self.assertIn("絞り込みを外しました", view.said.text())
+        view.search.setText("番の海")  # 合う絞り込みは、そのまま残す
+        view.view.verticalScrollBar().setValue(0)
+        view.undo()
+        self.idle(view)
+        self.app.processEvents()
+        self.assertEqual(view.search.text(), "番の海")
+        entry, = view.selected()
+        self.assertTrue(entry["path"].endswith("2.mp4"))
+        shown = view.view.visualRect(view.model.index(view.model.rows.index(entry)))
+        self.assertTrue(view.view.viewport().rect().contains(shown.adjusted(2, 2, -2, -2)))
+
+    def test_long_names_fit_in_the_question(self):
+        view, seen = self.open(), []
+
+        def look(box):
+            label = box.findChild(QLabel, "qt_msgbox_label")
+            box.show()
+            self.app.processEvents()
+            line = label.fontMetrics().horizontalAdvance("a" * 190)
+            seen.append((label.sizeHint().width() < line, label.width() >= label.minimumSizeHint().width(), "a" * 190 in box.text().replace("\u200b", "")))
+            box.hide()
+            next(button for button in box.buttons() if button.text() == "やめる").click()
+        with patch.object(QMessageBox, "exec", look):
+            self.assertFalse(REAL_ASK(view, "題", f"・{'a' * 190}.mp4", "消す"))
+        self.assertEqual(seen, [(True, True, True)])
+
     def test_a_replaced_movie_is_asked_about(self):
         view = self.open(1)
         path = self.videos / "0.mp4"
@@ -443,6 +557,58 @@ class ActionTest(Case):
         view.reuse()
         self.assertEqual(self.editor.chat.input.toPlainText(), "手を振る")
 
+    def test_words_put_back_by_this_window_are_not_a_draft(self):
+        for name, engine in (("a", "turbo"), ("b", "turbo"), ("c", "ltx"), ("d", "vace")):
+            self.movie(f"{name}.mp4", f"{name} の文", engine=engine)
+        view = self.open()
+        for name in "abacdc":
+            self.editor.open_library()
+            self.idle(view)
+            self.pick(view, f"{name}.mp4")
+            view.reuse()
+            field = self.editor.instructions.prompt if name in "ab" else self.editor.chat.input
+            self.assertEqual(field.toPlainText(), f"{name} の文")
+        self.editor.open_library()
+        self.idle(view)
+        self.pick(view, "a.mp4")
+        view.delete()  # 記録が無くなっても、前に戻した文は書きかけではない
+        self.idle(view)
+        self.pick(view, "b.mp4")
+        view.reuse()
+        self.ask.assert_not_called()
+        self.editor.instructions.prompt.setPlainText("b の文を直した")
+        self.editor.open_library()
+        self.idle(view)
+        self.pick(view, "b.mp4")
+        view.reuse()
+        self.ask.assert_called_once()
+
+    def test_the_picture_taken_off_by_a_simple_animation_is_told(self):
+        self.movie("a.mp4", "赤いボール")
+        art = self.root / "元.png"
+        QImage(8, 8, QImage.Format.Format_RGB32).save(str(art))
+        view = self.open()
+        self.editor.instructions._use_source(str(art))
+        self.pick(view, "a.mp4")
+        view.reuse()
+        self.assertIsNone(self.editor.instructions.reference)
+        self.assertIn("元絵「元.png」を外しました", self.editor.statusBar().currentMessage())
+        self.assertNotIn("元絵", self.editor.reuse_request({"path": "x", "prompt": "海"}))
+
+    def test_the_reason_delete_waits_is_the_work_being_done(self):
+        view, tip = self.open(1), lambda: view.actions_of["削除"].toolTip()
+        self.pick(view, "0.mp4")
+        with patch.object(QInputDialog, "getText", return_value=("朝", True)):
+            view.rename()
+            self.assertEqual(tip(), "使っている編集が無いかを確かめています。")
+            self.idle(view)
+        self.pick(view, "朝.mp4")
+        view.delete()
+        self.idle(view)
+        view.undo()
+        self.assertEqual(tip(), "元に戻しています。")
+        self.idle(view)
+
     def test_long_names_and_words_do_not_widen_the_window(self):
         name = "a" * 190
         self.movie(f"{name}.mp4", "海の" * 300 + "終わり")
@@ -563,6 +729,27 @@ class CleanupTest(Case):
         self.assertFalse(path.exists())
         self.assertIn("3 MB の空きを作りました", page.status.text())
         self.assertIn("元には戻せません", self.ask.call_args.args[1])
+
+    def test_undo_after_cleaning_does_not_bring_back_a_movie(self):
+        view = self.open(2)
+        self.pick(view, "0.mp4")
+        view.delete()
+        self.idle(view)
+        self.junk()
+        view.tabs.setCurrentIndex(1)
+        page = view.cleanup
+        self.wait(lambda: page.task is None)
+        self.ask.return_value = True
+        page.remove.click()
+        for _ in range(2):  # 消している間と、消したあと
+            QTest.keyClick(page.tree, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+            self.wait(lambda: page.task is None)
+            self.assertEqual((view.tabs.currentIndex(), view.task, self.names(view)), (1, None, ["1.mp4"]))
+        self.assertIn("元に戻せません", page.status.text())
+        view.tabs.setCurrentIndex(0)
+        QTest.keyClick(view.view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.idle(view)
+        self.assertIn("「0.mp4」を元に戻しました", view.said.text())
 
     def test_every_name_can_be_seen_before_it_goes(self):
         temp = self.root / "temp"
