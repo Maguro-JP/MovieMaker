@@ -107,13 +107,7 @@ class FullCheckTests(unittest.TestCase):
         programs = {"bundled": str(bundled_ai.python_in(place)), "other": str(self.root / "他の Python" / "python.exe")}
         fetched = []
 
-        class Transfer(QThread):
-            progress, note, aside, place, result = Signal(str, object, object), Signal(str, str), Signal(str), Signal(str), Signal(int, str)
-
-            def __init__(self, _hub, _agreed, parent, profile, **_options):
-                super().__init__(parent)
-                self.profile = profile
-
+        class Transfer(model_download_view.Transfer):  # 知らせ（Signal）は本物の物を使う。書き写すと、本物に増えたときに始められなくなる
             def run(self):
                 fetched.append(self.profile.title)
                 self.result.emit(self.profile.file_count, "")

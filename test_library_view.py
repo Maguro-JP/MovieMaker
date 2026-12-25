@@ -373,6 +373,47 @@ class DeleteTest(Case):
         shown = view.view.visualRect(view.model.index(view.model.rows.index(entry)))
         self.assertTrue(view.view.viewport().rect().contains(shown.adjusted(2, 2, -2, -2)))
 
+    def test_a_choice_made_after_the_undo_stays(self):
+        """戻した動画を選び直すと、あとから選んだ別の動画に使うつもりの「削除」が、戻した動画に効く。"""
+        view = self.open(6)
+        self.pick(view, "0.mp4")
+        view.delete()
+        self.idle(view)
+        for number in range(3):  # 記録の無い動画は、調べ終わってから一覧に入る
+            (self.videos / f"MovieMaker_20260101_00000{number}.mp4").write_bytes(b"x" * 30)
+        gate, real = threading.Event(), library.discover
+
+        def discover(*args, **options):
+            gate.wait(10)
+            return real(*args, **options)
+        with patch.object(library, "discover", discover):
+            view.undo()
+            end = time.monotonic() + 10
+            while not view._came and time.monotonic() < end:
+                self.app.processEvents()
+                time.sleep(.005)
+            self.app.processEvents()  # 戻した動画を見える所に出し終えてから、選び直す
+            self.pick(view, "5.mp4")
+            gate.set()
+            self.idle(view)
+        self.assertEqual(len(view.model.rows), 9)
+        self.assertEqual([Path(entry["path"]).name for entry in view.selected()], ["5.mp4"])
+
+    def test_undo_does_not_give_the_record_to_an_unlisted_movie(self):
+        view = self.open(1)
+        path = self.videos / "0.mp4"
+        path.unlink()
+        view.load()
+        self.idle(view)
+        self.pick(view, "0.mp4")
+        view.delete()
+        self.idle(view)
+        path.write_bytes(b"another movie of mine")
+        view.undo()
+        self.idle(view)
+        self.assertEqual([e for e in library.records(self.settings) if e["path"].endswith("0.mp4")], [])
+        self.assertNotIn("元に戻しました", view.said.text())
+
     def test_long_names_fit_in_the_question(self):
         view, seen = self.open(), []
 

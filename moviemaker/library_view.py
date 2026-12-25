@@ -472,8 +472,9 @@ class LibraryView(QDialog):
             if same_name(entry["path"]) not in known:
                 self.entries.append({**entry, "_state": "ok", "_bytes": entry["size_bytes"]})
         rows = [entry["path"] for entry in self.model.rows]
+        kept = {entry["path"] for entry in self.selected()} <= self._came  # 待つ間に選び直していたら、そちらを選んだままにする
         self.refresh()
-        if self._came and rows != [entry["path"] for entry in self.model.rows]:  # 見つけた動画が前に入り、戻した動画がずれた
+        if self._came and kept and rows != [entry["path"] for entry in self.model.rows]:  # 見つけた動画が前に入り、戻した動画がずれた
             self._reveal(self._came)
         self._came = set()
 
@@ -914,8 +915,10 @@ class LibraryView(QDialog):
         """entry の場所に、いまは別の動画があるか。記録の無い動画は、大きさで見分ける（外したドライブをつなぎ直しただけのことがある）。"""
         if library.recorded(self.settings, entry["path"]):
             return True
-        here = next((each for each in self.entries if same_name(each["path"]) == same_name(entry["path"])), None)
-        return bool(here and entry.get("size_bytes") and here.get("_bytes") not in (None, entry["size_bytes"]))
+        try:
+            return bool(entry.get("size_bytes")) and Path(entry["path"]).stat().st_size != entry["size_bytes"]
+        except OSError:
+            return False
 
     def _reveal(self, paths):
         """戻した動画を選び、いちばん上の 1 本が見える所まで、一覧を動かす。"""
