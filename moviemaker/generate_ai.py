@@ -91,26 +91,57 @@ def translator_assets():
 
 
 _JAPANESE = re.compile(r"[ぁ-ヿ一-鿿]")
-# 設定の語（秒数・fps）。「4秒の動画で」「60fps」は絵の内容ではないので、英訳に混ぜない。
+# 設定の語（秒数、fps、画面の比）。「4秒の動画で」「60fps」「16:9」は絵の内容ではないので、英訳に混ぜない。
+# 指示の文の切り分けは、ここから translation_units までの 1 か所で決める。チャットの秒数（chat_video）も
+# AI 作画のカメラ（camera）も同じ決まりを使う。別々に読むと、長さとして使った秒数が、絵の内容としても訳に残る。
 # 「約」は「予約」などの語の終わりでもあるので、漢字の後ろでは設定の語に含めない。
 # 後ろの語（ほど、の動画、で）は、同じ字に 2 通りの当たり方ができない形で書く。
 # 2 通りあると、閉じていない括弧のあとに設定の語が並ぶ入力で、括弧の式が 2 の n 乗通りを試して終わらない。
 # 「です」の「で」は後ろの語に含めない（4秒です は、設定の語と文の終わりの語）。
-_ABOUT = "くらい|ぐらい|ほど|程度|前後|位|以内|ちょうど"
-_OF_VIDEO = "の(?:映像|動画|長さ|尺)"
-_SETTING = (r"(?:(?:(?<![一-鿿])約|およそ)\s*)?\d+(?:[.．]\d+)?\s*(?:秒間?|sec(?![A-Za-z])|fps(?![A-Za-z])|フレーム)"
+_ABOUT = "くらい|ぐらい|ほど|程度|前後|位|以内|以下|ちょうど|だけ|のみ"
+_OF_VIDEO = "(?:の(?:映像|動画|長さ|尺|ループ(?:動画|映像|再生)?|ムービー|クリップ|(?:ショート|短い)動画)|動画|映像|ループ)"
+_NUMBER = r"\d+(?:[.．]\d+)?"
+_KANJI_NUMBER = "[一二三四五六七八九十百]{1,5}"
+# 長さ。「1分30秒」は 1 つの長さとして読む。漢字の「N分」は、五分咲きや十分のような別の語が多いので、「間」か秒が続く物だけを読む。
+# 「5s」は、英字の続き（iPhone 5s）では製品の名前、「80s」では年代なので読まない。
+_LENGTH = (rf"(?:(?:\d+\s*[〜~～\-－]\s*)?(?:\d+(?:[.．]\d+)?\s*分(?:間|半|\s*(?:\d+|{_KANJI_NUMBER})\s*秒間?)?|{_NUMBER}\s*秒(?:間|半)?)"
+           rf"|(?:{_KANJI_NUMBER}[〜~～])?{_KANJI_NUMBER}(?:秒間?|分(?:間|半|{_KANJI_NUMBER}秒間?))"
+           rf"|{_NUMBER}[ \-]?(?:seconds?|secs?|minutes?|mins?)(?![A-Za-z])(?: (?:long|video|clip|movie)(?![A-Za-z]))*"
+           rf"|(?<![A-Za-z] )(?<![A-Za-z])(?![5-9]0s){_NUMBER}s(?! ?[A-Za-z]))")
+_RATE = rf"(?:{_NUMBER}\s*(?:fps(?![A-Za-z])|フレーム|コマ毎秒)|fps ?[:：=] ?\d+(?!\d|\s*秒))"
+# 画面の比。よく使う比だけを読む。時刻（7:30）や割合（1:9）は、ここに無いので内容として残る。
+_RATIO = (r"(?:(?:横長|縦長|横|縦|ワイド|正方形)の?\s?)?(?:(?:16|21) ?[:：対] ?9|9 ?[:：対] ?16|(?:4 ?[:：] ?[35]|3 ?[:：] ?[24]|2 ?[:：] ?3|5 ?[:：] ?4|1 ?[:：] ?1"
+          r"|(?:2\.39|2\.35|1\.85) ?[:：] ?1))(?![\d:：])(?:の?(?:アスペクト比|縦横比|画面比|比率|画角|サイズ|横長|縦長))?")
+_SETTING = (rf"(?:(?:(?<![一-鿿])約|およそ)\s*)?(?:{_LENGTH}|{_RATE}|{_RATIO})"
             rf"(?:(?:(?:{_ABOUT})(?:{_OF_VIDEO})?|{_OF_VIDEO})(?:で(?!す)|くらい|ほど)?|で(?!す))?")
 # つなぎの語をはさんで並ぶ設定の語（3秒から5秒、5秒×60fps、60fpsの4秒の動画）は、1 つの設定の語として扱う。
 _SETTINGS = rf"{_SETTING}(?:(?:から|かつ|か|と|の|[×x@＠]){_SETTING})*"
 # 「12時5秒」のように、別の数の続きになっている数は、設定の語として読まない。
-_SETTING_WORDS = re.compile(rf"(?<![\d.．,，時分]){_SETTINGS}", re.IGNORECASE)
+_SETTING_WORDS = re.compile(rf"(?<![\d.．,，時分数何一二三四五六七八九十百])(?<!\d[:：]){_SETTINGS}", re.IGNORECASE)
 _GAPS = "・:：/／"  # 空白のほかに、1 句の中で語と語を分ける字
 _BRACKETED_SETTINGS = re.compile(rf"[(（](?:[\s{_GAPS}、,，]*{_SETTINGS})+[\s{_GAPS}]*[)）]", re.IGNORECASE)
 _VIDEO_OF = re.compile(rf"{_OF_VIDEO}で$")
+_MAKES_VIDEO = re.compile("動画|映像|ムービー|クリップ|ループ")
+# 括弧の中が設定の語と頼む言い方だけのとき（猫が歩く【4秒】、（最大6秒でお願いします））は、括弧ごと外す。
+_BRACKETS = re.compile(r"[(（\[［【〔]([^()（）\[\]［］【】〔〕]{1,60})[)）\]］】〕]")
+_RATIO_WORD = re.compile(_RATIO)
+# 比と同じ字で、試合の得点、時刻、混ぜる割合を書いた文。数字は絵の内容なので残す。
+_NOT_RATIO = re.compile("試合|スコア|得点|点差|同点|時計|時刻|午前|午後|掲示板|割合|混ぜ|[勝負戦]")
+_STARTS_WITH_PARTICLE = re.compile("[のをがはにもとやへ]")
+# 指示の頭の「4秒で猫が歩く」「5秒赤い傘の少女が…」。主語のある文が続く秒数は、動画の長さとして書かれている。
+# 主語の前に動詞があれば（10秒待つと猫が来る、3秒静止した猫が歩く）、秒数はその動詞に掛かるので残す。
+_WHOLE_SCENE = re.compile("(?:[^がはうくぐすつぬぶむるただてで]{1,30})[がは].*(?:[ぁ-ん]|動画|映像)$")
+_NAMED_SCENE = re.compile("[一-鿿々ァ-ヶーA-Za-z]+(?:の[一-鿿々ァ-ヶーA-Za-z]+)+$")
+_AFTER_NUMBER = re.compile("[後前以目毎遅早経位台半差弱強]")  # 「3秒後」「5秒前」のように、数と 1 つの語になる字
+# 変わり終わるまでの秒数（5秒で城が完成する、10秒で氷が溶ける）は、動きの速さなので残す。
+_FINISHING = re.compile("完成|溶|融|消え|咲|散|枯|爆発|変わ|変身|終わ|沈|満|なくな|できあが|出来上が|建[つち]|燃え|埋ま|到着|追いつ|届")
 # この語に続く秒数・コマ数は、絵の内容として残す（残り10秒のカウントダウン）。
 _QUANTITY_WORDS = ("残り", "のこり", "あと", "最初の", "最後の", "ラスト", "毎秒")
 # 設定の語の見出しの語（長さは5秒、尺 5秒）と、その前に残る横線（猫が歩く - 5秒）。設定の語と一緒に外す。
-_LABELS = ("動画の長さは", "動画の長さを", "長さは", "長さを", "長さ", "尺は", "尺を", "尺", "時間は")
+_LABELS = (*(noun + mark for noun in ("動画の長さ", "長さ", "尺", "秒数", "再生時間", "動画の時間", "フレームレート", "アスペクト比", "縦横比",
+                                      "画面比", "画面の比", "比率", "画角", "画面サイズ") for mark in ("は", "を", "")), "時間は", "画面は", "サイズは",
+           *(word + mark for word in ("最大", "最長", "最低", "最短", "合計", "全体", "全部", "トータル") for mark in ("で", "")),
+           "だいたい", "大体", "おおよそ", "for", "about")
 _DASHES = "-－–—―"
 # 設定の語に続いて句を終える言い方。
 # asking: 頼むだけの言い方（4秒でお願いします、5秒がいいです）。設定の語ごと外す。訳に入ると、秒数が絵の内容として動画モデルに伝わる。
@@ -120,14 +151,15 @@ _DASHES = "-－–—―"
 # 後ろに続く語（ください、くれますか…）は、どの並びも 1 通りにしか区切れない語だけにする。
 # 2 通りに区切れる語を足すと、当たらない長い入力で、試す数が倍々に増える。
 _TAIL = re.compile("(?:(?P<asking>[をでに]?(?:お願い|おねがい|頼む|頼みます|頼んだ|たのむ|たのみます)|で?よろしく|を?(?:ください|下さい)"
-                   "|[がで]?(?:いい|良い|よい)|を?希望|[がで]?(?:ほしい|欲しい))"
+                   "|で?(?:頼みたい|たのみたい)|で?いい感じ[にで]|[がで]?(?:いい|良い|よい)|を?希望|[がで]?(?:ほしい|欲しい)"
+                   "|で?どうぞ|で?(?:でき|出来|いけ)(?:る|ます|ない))"
                    "|(?P<stating>です|で?(?:[Oo][Kk]|オーケー|大丈夫|十分|構いません|かまいません|いこう))"
-                   "|(?P<making>[をで]?(?:作って|つくって|作成して|生成して|仕上げて|出力して|作成|生成))"
+                   "|(?P<making>[をで]?(?:(?:動画|映像|ムービー)に(?:して|まとめて)|まとめて|見せて|作って|つくって|作成して|生成して|仕上げて|出力して|作成|生成))"
                    "|(?P<adjusting>に(?:して|する|設定して|変更して|変えて|しといて|しておいて)))"
-                   "(?:お願い|おねがい|ください|下さい|します|いたします|致します|できますでしょうか|できますか|したい|ほしい|欲しい"
+                   "(?:お願い|おねがい|ください|下さい|します|しまーす|か|いたします|致します|できますでしょうか|できますか|したい|ほしい|欲しい"
                    "|です|ね|よ|な|くれますか|くれる|くれ|もらえますか|もらえる|みて)*")
 # 主語を受けると、その主語についての言い切りになる語（体力は 10秒で十分、記録は 9秒で良い）。数字は絵の内容なので残す。
-_JUDGING = re.compile("[がで]?(?:良い|よい|[Oo][Kk]|オーケー|大丈夫|十分|構いません|かまいません)")
+_JUDGING = re.compile("[がで]?(?:でき|出来|いけ|良い|よい|[Oo][Kk]|オーケー|大丈夫|十分|構いません|かまいません)")
 # 人が人に物を頼んだ場面の言い方（少年が友達に宿題を5秒で頼んだ）。動作の主と目的語があるときは、情景の動詞として残す。
 _REQUESTED = re.compile("[をでに]?頼んだ")
 # 設定の語を引用する言い方（5sec と書かれた看板）。数字は絵の中の文字なので残す。
@@ -143,8 +175,8 @@ _VIDEO_WORDS = (*(noun + mark for noun in ("動画", "映像", "ムービー", "
 # 目的語だけの物（桜の花びらを 4秒で作って）は、チャットが長さを受け取る書き方なので、動画を作る頼み方として読む。
 _ACTED_OBJECT = re.compile(r"[がはで].*[をがはも]$")
 # 句の区切り。数字の間の . , ．（1.5倍）と、英字と「空白＋英字」の間の半角の . ,（Mt. Fuji）では区切らない。
-# 「猫が歩く, cinematic」は区切る。日本語と英語を 1 句で訳すと、英語の語が消えるため。
-_CLAUSE_BREAK = re.compile(r"(?:[、。，;；！!？?\n]|(?!(?<=\d)[.,．]\d)(?!(?<=[A-Za-z])[.,] +[A-Za-z])[.,．])+")
+# 頭文字の並び（U.S.）でも区切らない。「猫が歩く, cinematic」は区切る。日本語と英語を 1 句で訳すと、英語の語が消えるため。
+_CLAUSE_BREAK = re.compile(r"(?:[、。，;；！!？?\n]|(?!(?<=\d)[.,．]\d)(?!(?<=[A-Za-z])[.,] +[A-Za-z])(?!(?<=[A-Z])\.[A-Z]|(?<=[A-Z]\.[A-Z])\.)[.,．])+")
 _CLAUSE_SPLIT = re.compile(f"({_CLAUSE_BREAK.pattern})")  # 区切りの字も取り出す形
 _COMMAS = "、，,"  # 文の途中の区切り。これだけで区切られた句は、同じ文の続き
 
@@ -263,13 +295,59 @@ def fixed_words(unit):
     return f"{known[look['x']]} style"
 
 
+# 秒数の付かない頼む言い方。動画を作ってほしいことを伝えるだけで、絵の内容ではない。訳に入ると please や video になる。
+_POLITE = "(?:ください|下さい|ちょうだい|頂戴|(?:ほしい|欲しい)(?:の?です)?)(?:ませ)?"
+_REQUEST_TAIL = re.compile(
+    rf"(?P<gap>[\s{_GAPS}]{{0,20}})(?P<words>(?:どうぞ)?(?:よろしく|宜しく)?(?:お願い|おねがい)(?:(?:いた|致)?し(?:ます|まーす|たい(?:です)?)|です)?|(?:よろしく|宜しく)(?:です)?"
+    rf"|(?P<making>(?:作って|つくって|作成して|生成して|出力して|見せて)(?:{_POLITE}|くれ|もらえますか|くれますか)?)|{_POLITE}|頼みます|頼む|たのむ|please)[ねよ]?$", re.IGNORECASE)
+_VIDEO_NOUN = "(?:動画|映像|ムービー)"
+# 「猫が歩く動画を」の「動画を」。前が動詞か「の」のときだけ外す（スマホで撮った動画、少年が動画を は、物としての動画）。
+_VIDEO_OBJECT = re.compile(rf"(?:^|(?<=[うくぐすつぬぶむる])|(?<=[^、。])(?<![こそあど])の){_VIDEO_NOUN}[をがは]?$|(?<=[うくぐすつぬぶむる])(?:様子|ところ|シーン|場面|の)を$")
+_SHOWN_NOUN = re.compile(rf"(?:(?:^|[うくぐすつぬぶむるの]){_VIDEO_NOUN}|(?:様子|ところ|シーン|場面|の))[をが]?$")
+
+# 頼む言い方が受ける、撮り方と様子の終わり（カメラは固定でお願いします、猫が歩く感じでお願いします）。
+_WAY_OF = re.compile("(?:感じ|雰囲気|イメージ|固定|静止|なし|無し|風|調)で$|ように$|^カメラ.*て$")
+
+
+def without_request(clause, before="", last=True):
+    """句の終わりから、動画を作ってほしいと頼むだけの言い方を外す。
+
+    before は読点だけをはさんだ前の句、last は、文がこの句で終わるか。人に頼む場面（少女が友達にお願いします）、
+    情景の動詞（ケーキを作って）、文の途中の「動画を作って、投稿する」は残す。
+    """
+    match = _REQUEST_TAIL.search(clause)
+    if match:
+        head, making = clause[:match.start()], match["making"]
+        asked = not making or last or not clause.endswith("て")
+        if not head:
+            if asked and not before.endswith(("に", "を", "が", "は", "と")):
+                return ""
+        elif _SHOWN_NOUN.search(head) and asked:
+            return _VIDEO_OBJECT.sub("", head)
+        elif match["gap"] and asked and not head.endswith(("に", "が", "は", "と", "を", "で", "も")):
+            return head
+        elif re.search("お願い|おねがい|よろしく|宜しく", match["words"]) and (
+                _WAY_OF.search(head) or head.endswith("で") and not re.search("[がはを]", head)):
+            head = head.removesuffix("で")
+            return "" if re.fullmatch(_VIDEO_NOUN, head) else head
+        elif asked and head.endswith("を") and re.match("お願い|おねがい|見せて", match["words"]) and not re.search("[がはに]", head):
+            return head[:-1]  # 「雨の街をお願いします」
+        elif head.endswith(("て", "で")) and re.fullmatch(_POLITE, match["words"]) and (match["words"][0] in "く下" or "に" not in head):
+            return head  # 「猫を歩かせてください」。動詞は残す
+        elif making and re.search(r"[をに]$", head) and (polite := re.search(rf"{_POLITE}$", clause)):
+            return clause[:polite.start()]  # 「ケーキを作ってください」の「作って」は情景の動詞
+    return _VIDEO_OBJECT.sub("", clause) if last and re.search("[をは]$", clause) else clause
+
+
 def split_clauses(text):
     """指示を句読点で区切る。長い 1 文のまま訳すと、翻訳モデルが文の全体を取り違えるため。"""
     return [part.strip() for part in _CLAUSE_BREAK.split(text) if part.strip()]
 
 
-def strip_settings(clause, before=""):
+def strip_settings(clause, before="", first=False, removed=None):
     """句から設定の語を外す。before は、読点だけをはさんだ前の句（無ければ空）。
+
+    first は、指示のいちばん初めの句か。removed に一覧を渡すと、外した設定の語を足す。
 
     外すのは、句の端か、空白などで区切られた所にある設定の語（猫が歩く 4秒、4秒 猫が歩く、猫が歩く4秒）。
     後ろに語が直に続くもの（10秒数える子供）と、数量を受ける語に続くもの（残り10秒、発射まで10秒）は、絵の内容なので残す。
@@ -287,29 +365,59 @@ def strip_settings(clause, before=""):
 
     def before_label(at):
         # 「髪の長さ 4秒」の「長さ」のように、ほかの語の一部になっている物は、見出しの語として読まない。
-        if clause.endswith(_LABELS, done, at):
+        while clause.endswith(_LABELS, done, at):  # 「長さは最大6秒」のように、見出しの語が並ぶこともある
             for label in _LABELS:
                 head = at - len(label)
-                if head >= done and clause.endswith(label, head, at) and (head == done or gap(clause[head - 1])):
-                    return head
+                if head >= done and clause.endswith(label, head, at) and (
+                        head == done or gap(clause[head - 1]) or clause.endswith(_VIDEO_WORDS + _LABELS, done, head)):
+                    at = head
+                    break
+            else:
+                break
+            if not clause.endswith(_LABELS, done, at):
+                spaced = before_gaps(at)
+                if not clause.endswith(_LABELS, done, spaced):
+                    break
+                at = spaced
         return at
 
+    def leads(at, word):
+        """指示の頭の設定の語のあとの at から、動画の全体を書いた文が続くか。"""
+        rest = clause[at:]
+        if not first or not rest or _STARTS_WITH_PARTICLE.match(rest) or _TAIL.match(rest):
+            return False
+        if not word.endswith("で") and _AFTER_NUMBER.match(rest):
+            return False
+        return (bool(_WHOLE_SCENE.match(rest)) and not _FINISHING.search(rest)
+                or word.endswith("で") and bool(_NAMED_SCENE.match(rest)))
+
     kept, done, size = [], 0, len(clause)
+    not_ratio = bool(_NOT_RATIO.search(clause))
     matches = list(_SETTING_WORDS.finditer(clause))
     for match, following in zip(matches, (*matches[1:], None)):
         start, end = match.span()
         left, right = before_gaps(start), end
-        while right < size and gap(clause[right]):
-            right += 1
+        while right < size and (gap(clause[right]) or clause[right] in ",." and clause[end - 1].isascii()):
+            right += 1  # 英字の続く「5 seconds, cinematic」は、読点の前で句が切れない
         # 「まで」は、直に続く数だけを内容として読む。空白で区切った秒数は、チャットが長さとして受け取る書き方。
         if clause.endswith(_QUANTITY_WORDS, 0, left) or clause.endswith("まで", 0, start) or clause.startswith(_QUOTING, right):
             continue
+        ratio = _RATIO_WORD.match(match.group())
+        subject = clause[:left]
+        if ratio and (not_ratio or _STARTS_WITH_PARTICLE.match(clause, right)
+                      or subject.endswith(("は", "が", "に", "の", "と", "も")) and not subject.endswith(_VIDEO_WORDS) and before_label(left) == left):
+            continue
+        if ratio and clause.startswith("で", right) and not _TAIL.fullmatch(clause, right):
+            if left:
+                continue
+            end = right = right + 1  # 「16:9 で猫が歩く」
+        if match.group()[-1:].isascii() and re.match(r"(?:of|later|before|after|until|ago|left|remaining|then)\b", clause[right:right + 12], re.IGNORECASE):
+            continue  # 「5 seconds later」「10 seconds left」
         opened = left < start or start == done or clause[start - 1] in "(（"
         chained = following is not None and following.start() == end
         closed = right > end or end == size or clause[end] in ")）" or chained
         tail = None if chained or right == size else _TAIL.fullmatch(clause, right)
         kind = tail.lastgroup if tail else ""
-        subject = clause[:left]
         if tail and before_label(left) == left and not subject.endswith(_VIDEO_WORDS) and (
                 (_JUDGING.match(clause, right) and subject.endswith(_SUBJECT_MARKS))
                 or (_REQUESTED.match(clause, right) and _ACTED_OBJECT.search(subject))):
@@ -319,7 +427,7 @@ def strip_settings(clause, before=""):
         elif kind in ("making", "adjusting") and right == end:
             word = match.group()
             head = clause[:left] if left else before  # 動詞が受ける語。句の頭の設定の語は、前の句を受ける
-            if ("の動画" in word or "の映像" in word or before_label(left) < left
+            if (ratio or _MAKES_VIDEO.search(word) or before_label(left) < left
                     or head.endswith(_VIDEO_WORDS) or not head.endswith(_ARGUMENT_MARKS)
                     or (opened and not _ACTED_OBJECT.search(head))):
                 closed, right = True, size
@@ -328,11 +436,15 @@ def strip_settings(clause, before=""):
             else:
                 # 秒数だけを外し、動詞は前の語に続けて残す（シェフがパスタを作って）。
                 kept.append(clause[done:left] + clause[end:])
+                if removed is not None:
+                    removed.append(match.group())
                 done = size
                 break
         if not closed and right < size and match.group().endswith(_LENGTH_OF) and subject.endswith(_SUBJECT_MARKS):
             continue
-        if closed or (opened and _VIDEO_OF.search(match.group())):
+        if closed or (opened and (ratio or _VIDEO_OF.search(match.group()))) or (before_gaps(before_label(left)) == 0 and leads(end, match.group())):
+            if removed is not None:
+                removed.append(match.group())
             left = before_gaps(before_label(left))
             if left > done and clause[left - 1] in _DASHES and (left - 1 == done or clause[left - 2].isspace()):
                 left = before_gaps(left - 1)
@@ -343,15 +455,24 @@ def strip_settings(clause, before=""):
     return " ".join(part for part in (*kept, clause[done:]) if part)
 
 
-def _marked_clauses(text, keep=str.isalnum):
+def _marked_clauses(text, keep=str.isalnum, removed=None):
     """(句, 前の句と読点だけで区切られているか) の一覧。設定の語を外し、keep に当たる字が残らない句は飛ばす。"""
-    pieces = _CLAUSE_SPLIT.split(_BRACKETED_SETTINGS.sub(" ", text))
+    def bracket(match):
+        found = []
+        inner = [strip_settings(piece.strip(), removed=found) for piece in _CLAUSE_BREAK.split(match[1])]
+        if not found or any(keep(char) for clause in inner for char in clause):
+            return match[0]
+        if removed is not None:
+            removed.extend(found)
+        return " "
+
+    pieces = _CLAUSE_SPLIT.split(_BRACKETED_SETTINGS.sub(" ", _BRACKETS.sub(bracket, text)))
     marked, comma_only = [], True
     for index, piece in enumerate(pieces[::2]):
         if index and pieces[2 * index - 1].strip(_COMMAS):
             comma_only = False  # 句点・改行など、文の終わり
         joined = comma_only and bool(marked)
-        clause = strip_settings(piece.strip(), marked[-1][0] if joined else "")
+        clause = strip_settings(piece.strip(), marked[-1][0] if joined else "", not marked, removed)
         if any(keep(c) for c in clause):
             marked.append((clause, joined))
             comma_only = True
@@ -361,6 +482,37 @@ def _marked_clauses(text, keep=str.isalnum):
 def content_clauses(text):
     """訳す句の一覧。設定の語を外し、訳すものが残らない句（設定の語だけ、絵文字だけ）は飛ばす。"""
     return [clause for clause, _ in _marked_clauses(text)]
+
+
+_KANJI_DIGITS = {digit: value for value, digit in enumerate("一二三四五六七八九", 1)}
+
+
+def _kanji_value(word):
+    hundreds, hundred, word = word.rpartition("百")
+    tens, ten, ones = word.rpartition("十")
+    return (_KANJI_DIGITS.get(hundreds, 1) * 100 if hundred else 0) + (_KANJI_DIGITS.get(tens, 1) * 10 if ten else 0) + _KANJI_DIGITS.get(ones, 0)
+
+
+def written_seconds(text):
+    """設定の語として外す長さのうち、初めの物の秒数を返す。長さが書かれていなければ None。"""
+    removed = []
+    _marked_clauses(text, removed=removed)
+    for word in removed:
+        if match := re.search(rf"(?<!\d){_LENGTH}", word, re.IGNORECASE):
+            part = re.sub(r"^\d+\s*[〜~～\-－]\s*(?=\d)", "", match[0]).replace("．", ".")
+            part = re.sub(rf"^{_KANJI_NUMBER}[〜~～]", "", part)
+            part = re.sub(_KANJI_NUMBER, lambda kanji: str(_kanji_value(kanji[0])), part)
+            half = "半" in part
+            numbers = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", part)]
+            if "分" in part or "min" in part.lower():
+                return numbers[0] * 60 + (numbers[1] if len(numbers) > 1 else 30 if half else 0)
+            return numbers[0] + (.5 if half else 0)
+    return None
+
+
+def ends_with_label(text):
+    """文が「長さは」「再生時間：」のような見出しの語で終わるか。続く秒数だけを切り取ると、見出しの語が絵の内容として残る。"""
+    return text.rstrip(" 　:：").endswith(_LABELS)
 
 
 # 絵の内容にならない絵文字。顔・手ぶり・ハート・音符・きらめき・囲み文字・ボタンや図形の記号。頼む言い方に添える飾りとして使われる。
@@ -457,7 +609,13 @@ def translation_units(text):
     残りの句は、同じ述語に掛かる句を読点でつないで、1 つの単位にする（_UNIT_LIMIT 字まで）。
     つなぐ句がどれも決めた英語を持つとき（油絵風の、ひまわり畑）は、つながずに分ける。
     """
-    marked = _marked_clauses(text)
+    marked = []
+    cut = _marked_clauses(text)
+    for (clause, joined), following in zip(cut, (*cut[1:], None)):
+        if not close_up(clause):  # 「猫の顔のアップの動画を作って」は、頼む言い方までふくめて寄りの絵として読む
+            clause = without_request(clause, marked[-1][0] if joined and marked else "", following is None or not following[1])
+        if any(map(str.isalnum, clause)):
+            marked.append((clause, joined))
     units, group = [], []
 
     def flush():
@@ -558,6 +716,7 @@ _KANA_NAME = re.compile(
 def kana_names(text):
     """ひらがなの動物や乗り物の名前と「ひまわり」「なのはな」を、翻訳モデルが読める書き方に直す。"""
     text = _RAPESEED.sub("菜の花", _SUNFLOWER.sub("太陽花", text))
+    text = text.replace("毛糸玉", "毛糸の玉")  # 1 語のままだと hair ball（毛玉）になる
     if not _BOTH_BAMBOOS.search(text):
         text = _BAMBOO_GRASS.sub("竹", text)
     kept = [m.span() for m in _KANA_IDIOM.finditer(text)]
@@ -665,6 +824,11 @@ def restore_ascii(source, translated, before=None):
         if not _HAS_LETTER.search(run) or _SETTING_LIKE.search(run):
             continue
         # 足した語もふくめて見る。同じ語を 2 回足さない（Tokyo Tower を足したあとの Tokyo）。
+        # 名前の終わりの語だけが崩れたとき（Tokyo Station が Tokyo Stage）は、その場で直す。後ろに足すと、同じ名前が 2 回入る。
+        head, _, tail = run.rpartition(" ")
+        if head and len(tail) >= 5 and tail[0].isupper() and not found(run, result):
+            broken = rf"(?<![A-Za-z]){re.escape(head)} {re.escape(tail[:3])}[a-z]*(?![A-Za-z])"
+            result = re.sub(broken, lambda _: run, result, count=1)
         if not found(run, result) and not all(found(word, (before or translated) + added) for word in run.split()):
             result, added = f"{result.rstrip('. ')}, {run}", f"{added}, {run}"
     return result
