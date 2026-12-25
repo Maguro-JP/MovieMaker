@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -461,6 +462,151 @@ class EarlierModelTest(Case):
     def test_a_scene_made_from_a_picture_is_kept_too(self):
         view = self.drawn_view("vace", picture=True)
         self.assertEqual(self.models(self.reopen(view.path)), ["vace", "standard", "vace"])
+
+    def save_as(self, view, name="別の場所"):
+        """別のフォルダーに「別名で保存」する。"""
+        folder = self.root / name
+        folder.mkdir()
+        self.addCleanup(shutil.rmtree, folder, True)
+        with mock.patch.object(view, "choose_path", return_value=folder / view.path.name):
+            self.assertTrue(view.save(copy=True))
+
+    def test_kept_scenes_stay_after_saving_in_another_folder(self):
+        for engine in ("wan", "vace"):
+            with self.subTest(engine=engine):
+                view = self.drawn_view(engine, picture=engine == "vace")
+                self.export(view)
+                self.save_as(view, engine)
+                self.assertEqual(self.models(view), [engine, "", engine])
+                self.assertEqual([view.table.cellWidget(i, 0).text() for i in (0, 1)], ["作成済み", "未生成"])
+                self.assertTrue(view.finished_is_current())
+                other = self.reopen(view.path)
+                self.assertEqual(self.models(other), [engine, "", engine])
+                self.assertTrue(other.make_scene.isEnabled())
+                view.undo_button.click()
+                self.wait(view)
+                self.assertEqual(self.models(view), [engine] * 3)
+                view.undo_button.click()
+                self.wait(view)
+                self.export(view)
+                self.assertEqual(self.models(view), [engine, "standard", engine])
+                self.assertTrue(view.finished_is_current())
+                self.assertEqual(self.models(self.reopen(view.path)), [engine, "standard", engine])
+
+    def test_a_kept_scene_in_another_folder_can_be_made_again(self):
+        for engine in ("standard", "wan"):
+            with self.subTest(engine=engine):
+                view = self.drawn_view()
+                self.save_as(view, engine)
+                self.error = ""
+                view.engine.setCurrentText(ENGINES[engine])
+                self.assertEqual(self.models(view), ["wan", "", "wan"])
+                before = view.location(0)
+                view.table.setCurrentCell(0, 1)
+                view.make_scene.click()
+                self.wait(view)
+                self.assertEqual(self.models(view), [engine, "", "wan"])
+                self.assertNotEqual(view.location(0).name, before.name)  # 同じ映像を作り直さない
+                view.undo_button.click()
+                self.wait(view)
+                self.assertEqual(view.location(0), before)
+
+    def test_kept_scenes_come_back_after_reopening_with_another_setting(self):
+        changes = ((lambda v: v.style.setText("水彩画"), lambda v, old: v.style.setText(old.style)),
+                   (lambda v: v.engine.setCurrentText(ENGINES["turbo"]), lambda v, _: v.engine.setCurrentText(ENGINES["standard"])),
+                   (lambda v: v.table.item(0, 1).setText("別の指示"), lambda v, old: v.table.item(0, 1).setText(old.shots[0].action)))
+        for at, (change, restore) in enumerate(changes):
+            for elsewhere in (False, True):
+                with self.subTest(at, elsewhere=elsewhere):
+                    view = self.drawn_view()
+                    old = view.snapshot()
+                    if elsewhere:
+                        self.save_as(view, f"別-{at}")
+                    change(view)
+                    self.assertEqual(self.models(view)[0], "")
+                    self.export(view)
+                    view = self.reopen(view.path)
+                    self.assertNotEqual(self.models(view)[0], "wan")
+                    restore(view, old)
+                    models = ["wan", "standard", "wan"]
+                    if elsewhere:
+                        self.assertEqual(self.models(view)[::2], models[::2])
+                    else:
+                        self.assertEqual(self.models(view), models)
+
+    def test_a_picture_in_the_folder_moves_with_it(self):
+        view = self.drawn_view("vace", picture=True)
+        self.export(view)
+        view = self.moved(view)
+        self.assertEqual(self.models(view), ["vace", "standard", "vace"])
+        self.assertEqual(Path(view.reference), (self.root / "移した先" / "資料.png").resolve())
+        self.assertEqual(view.sources[0][0], "")
+        self.assertTrue(view.output)
+        view.engine.setCurrentText(ENGINES["vace"])
+        self.assertEqual(self.models(view), ["vace"] * 3)
+
+    def test_a_picture_written_with_its_full_path_is_found_after_the_move(self):
+        """前の版は、資料絵の場所を絶対パスで書いていた。"""
+        view = self.drawn_view("vace", picture=True)
+        view.save()
+        data = json.loads(view.path.read_text(encoding="utf8"))
+        data["reference"] = view.reference
+        folder = view.path.parent.rename(self.root / "移した先")
+        self.addCleanup(shutil.rmtree, folder)
+        path = folder / view.path.name
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+        view = self.reopen(path)
+        self.assertEqual(Path(view.reference), (folder / "資料.png").resolve())
+        self.assertEqual(self.models(view), ["vace", "standard", "vace"])
+
+    def test_kept_scenes_stay_when_the_picture_is_gone(self):
+        view = self.drawn_view("vace", picture=True)
+        view.save()
+        Path(view.reference).unlink()
+        view = self.reopen(view.path)
+        self.assertEqual(self.models(view), ["vace", "standard", "vace"])
+        view.table.setCurrentCell(0, 1)
+        self.assertTrue(view.make_scene.isEnabled())
+        other = view.path.parent / "別の絵.png"
+        other.write_bytes(b"other")
+        view.set_reference(str(other))
+        view.engine.setCurrentText(ENGINES["standard"])
+        self.assertEqual(self.models(view)[0], "")
+
+    def test_the_version_before_can_save_the_script_and_give_it_back(self):
+        """前の版は output の項目を読み飛ばし、書かない。場面の項目が増えると開けない。"""
+        view = self.drawn_view()
+        data = json.loads(view.path.read_text(encoding="utf8"))
+        self.assertEqual({tuple(shot) for shot in data["shots"]}, {("action", "words", "seconds", "fx", "take", "source")})
+        self.assertEqual(list(data), ["story_version", "brief", "shots", "style", "cast", "mood", "engine", "seed",
+                                      "voice", "subtitles", "reference", "join", "canvas", "anchor", "output"])
+        del data["output"]
+        view.path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+        view = self.reopen(view.path)
+        self.assertEqual(self.models(view), ["wan", "standard", "wan"])
+        self.assertEqual(view.sources[0][0], "")
+
+    def test_a_kept_scene_joined_by_blending_moves_to_the_smooth_one(self):
+        """重ね合わせで作った場面を引き継いだあと、補間で作り直した物ができたら、そちらを使う。"""
+        view = self.drawn_view()
+        smooth = view.location(0)
+        blend = smooth.rename(story.blended_path(smooth))
+        self.assertEqual(view.location(0), blend)
+        view.save()
+        self.assertEqual(self.written(view)[0], f"素材/{blend.name}")
+        for reopened in (view, self.reopen(view.path)):
+            self.assertEqual(reopened.location(0), blend)
+        shot = replace(view.snapshot().shots[0], made=replace(view.snapshot().shots[0].made, path=str(blend)))
+        smooth.write_bytes(b"wan")
+        self.assertEqual(visual_path(view.snapshot(), shot, view.path.parent), smooth)
+
+    def test_a_record_that_cannot_be_read_does_not_stop_the_script(self):
+        view = self.drawn_view()
+        data = json.loads(view.path.read_text(encoding="utf8"))
+        for broken in ("作品-01.mp4", None, {}, {"made": None}, {"made": [None]}, {"made": [1, {"engine": "x"}, {"engine": "wan", "path": 3}]}):
+            with self.subTest(broken):
+                view.path.write_text(json.dumps(dict(data, output=broken), ensure_ascii=False), encoding="utf8")
+                self.assertEqual(self.models(self.reopen(view.path)), ["wan", "standard", "wan"])
 
     def test_the_script_opens_in_the_version_before(self):
         """前の版は、知らない項目のある脚本を開けない。前の版では、作った映像を使う場面として開く。"""
