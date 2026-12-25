@@ -426,6 +426,8 @@ class LocalFiles:
         return item.sha256 in self._paths
 
     def open(self, item, start):
+        if not self.has(item):
+            raise ModelStoreError(absent_note((item,)))
         src = self._paths[item.sha256].open("rb")
         src.seek(start)
         return src
@@ -623,25 +625,32 @@ def _incoming(src):
         return b"", True
 
 
+PAGE_LIMIT = 64 * 1024  # 制限の画面の大きさの目安。長さを伝えない応答は、ここまで届くか終わるまで、モデルかどうかを決めない
+PAGE_SECONDS = 60  # 上の大きさに届かないまま待つ秒数
 _PAGE_STARTS = (b"<!doctype html", b"<html", b"<head", b"<script", b"<meta")
 
 
-def _first(src, artifact, count):
+def _first(src, artifact, count, cancel=None):
     """始めからの応答の、最初の分。取りかけを消す前に、モデルではない物を見分ける。(中身, 切れたか) を返す。
 
     回線が返す制限の画面は、長さ（Content-Length）を伝えないことがある。長さを伝える応答は、開いた所で比べてある。
     count は取りかけの大きさ。長さが分からないまま終わった短い応答は、画面なのか、切れたのかを決められないので、
-    取りかけがあれば、空として返して残す。
+    取りかけがあれば、空として返して残す。短い画面が少しずつ届くこともあるので、PAGE_LIMIT まで届くか終わるまで見る。
     """
     chunk, interrupted = _incoming(src)
     headers = getattr(src, "headers", None)
     if headers is None or headers.get("Content-Length") is not None:
         return chunk, interrupted
-    if chunk and not interrupted and len(chunk) < artifact.size:
+    ended, more, end = not chunk or interrupted, None, time.monotonic() + PAGE_SECONDS
+    while not ended and len(chunk) < artifact.size and (more is None or len(chunk) < PAGE_LIMIT):
+        if more is not None:
+            _cancelled(cancel)
+            if time.monotonic() >= end:
+                if count:
+                    return b"", True  # 決められないので、取りかけを残してつなぎ直す
+                break
         more, interrupted = _incoming(src)
-        chunk, ended = chunk + more, not more
-    else:
-        ended = not chunk or interrupted
+        chunk, ended = chunk + more, not more or interrupted
     # 区切りのある応答（chunked）は、途中で切れたのか、そこまでで全部なのかが分かる
     whole = ended and not interrupted and "chunked" in headers.get("Transfer-Encoding", "").lower()
     if (chunk.lstrip(b"\xef\xbb\xbf \t\r\n")[:20].lower().startswith(_PAGE_STARTS)
@@ -933,7 +942,7 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
                         continue
                     with stream as src:
                         _cancelled(cancel)
-                        first = None if continued else _first(src, artifact, count)
+                        first = None if continued else _first(src, artifact, count, cancel)
                         if first and (first[0] or not count):
                             if count:
                                 # 進み具合の表示が戻るので、理由を 1 回伝える

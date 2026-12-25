@@ -53,7 +53,8 @@ class LengthTest(unittest.TestCase):
             with self.subTest(text), self.assertRaises(ValueError) as caught:
                 added_length(text, 10)
             self.assertEqual(str(caught.exception), "この方式は1〜10秒で指定してください。")
-        for text in ("お湯を入れて 3分", "制限時間は 5分", "駅から徒歩5分", "1分後に振り向く", "5 seconds later", "最後の 五秒", "看板に 5 min", "五秒ごとに光る"):
+        for text in ("お湯を入れて 3分", "制限時間は 5分", "駅から徒歩5分", "1分後に振り向く", "5 seconds later", "最後の 五秒", "看板に 5 min", "五秒ごとに光る",
+                     "二、三秒", "もっと明るく 二、三秒", "お湯を入れて。3分"):
             with self.subTest(text):
                 self.assertEqual(added_length(text, 10), (None, text))
 

@@ -338,6 +338,11 @@ class Transfer(QThread):
                     aside = [store.set_aside(path, lambda: store._cancelled(self.cancel.is_set),
                                              lambda: self.aside.emit(store.HOLD_NOTE)) for path in exc.paths]
                     self.aside.emit(store.aside_note(aside))
+                    # 大きさだけが合っていた壊れたファイルは、照合して初めて、選んだフォルダーに無くて困る物だと分かる
+                    if local and (absent := store.lacking(self.profile.snapshot_root(self.cache), self.profile.files, local)):
+                        if not self.fallback:
+                            raise store.ModelStoreError(store.absent_note(absent)) from None
+                        local = None
                     files = fetch()
             else:
                 files = self.profile.verify(self.cache, cancel=self.cancel.is_set)

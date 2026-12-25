@@ -1,7 +1,7 @@
 """AI 作画のカメラの動き。指示の言葉から動きを決め、コマごとの切り取る枠を計算する。"""
 import re
 
-from .generate_ai import _BOUND, _LINKED, _QUOTING, strip_settings, without_request
+from .generate_ai import _BOUND, _QUOTING, strip_settings, without_request
 
 # 名前: 始まりと終わりの（倍率、横の寄り、縦の寄り）。寄りは -1（左・上）〜 1（右・下）。
 MOVES = {
@@ -92,7 +92,9 @@ _TURNED = (("in", re.compile(f"{_CAMERA}{_ADVERB}(?:引か|離れ)(?:ないで|�
 _CAMERA_WORD = re.compile("カメラ|ズーム|ティルト")
 
 
-_TAKEN = re.compile("[がをにと]$")  # 終わりの「少女が カメラを引いて」。「海辺で カメラ固定」は、撮り方の指示として読む
+# 終わりの「少女が カメラを引いて」と「看板に カメラ固定」。「街を カメラが右に移動」「海の上に カメラを引いて」は、撮り方の指示として読む
+_TAKEN = re.compile("が$|(?:看板|掲示板|案内板|黒板|ボード|ポスター|貼り紙|張り紙|紙|メモ|札|壁|画面|字幕|表紙|本|ノート|シャツ|旗|幕|標識)に$")
+_JOINED = re.compile(_TAKEN.pattern + "|[はもの]$")  # あとにも語が続くとき
 
 
 def _set_apart(words, index):
@@ -100,7 +102,7 @@ def _set_apart(words, index):
 
     「少女が カメラを引いて 歩く」「少女と カメラ固定 と書かれた紙」は、前後の語が文としてつながるので、絵の内容。"""
     before, after = words[index - 1] if index else "", words[index + 1] if index + 1 < len(words) else ""
-    if (_LINKED if after else _TAKEN).search(before) and not _CAMERA_WORD.search(before) or _BOUND.match(after) or after.startswith((*_QUOTING, "の")):
+    if (_JOINED if after else _TAKEN).search(before) and not _CAMERA_WORD.search(before) or _BOUND.match(after) or after.startswith((*_QUOTING, "の")):
         return False
     return not (before and after and words[index].endswith(("て", "ながら", "つつ")) and re.search("[うくぐすつぬぶむる]$", after) and not re.search("[がは]", after))
 

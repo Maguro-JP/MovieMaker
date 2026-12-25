@@ -124,7 +124,10 @@ def _in_seconds(body):
         return body
     start = max(0, len(body.rstrip("。.!！")) - 60) + match.start()
     head = body[:start].rstrip()
-    if _MINUTES_WORD.search(match[0]) and head and not re.search("(?:く|[くに]して)[、,，]?$|[。\n]$", head) and not _SENTENCE.search(head[-200:]):
+    if re.search("[一二三四五六七八九十]\\s*[、,，]$", head):
+        return body  # 「二、三秒」は、おおよその長さ。「三秒」だけを切り取ると、「二」が変える内容として残る
+    said = head.rstrip("、,，。\n ")
+    if _MINUTES_WORD.search(match[0]) and said and not re.search("く$|[くに]して$", said) and not _SENTENCE.search(said[-200:]):
         return body
     seconds = written_seconds(match[0])
     return body if seconds is None else f"{body[:start]}{min(seconds, 999999):g}秒"

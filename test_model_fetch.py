@@ -1,7 +1,7 @@
 """最初の動画に要るモデルの取得が、会社や学校の回線、壊れた IPv6、遅い回線でも進み、止まったら道を示すかの試験。"""
 import dataclasses
 import hashlib
-from http.client import HTTPResponse
+from http.client import HTTPResponse, IncompleteRead
 import io
 import os
 from pathlib import Path
@@ -33,6 +33,14 @@ if "huggingface.co" in url:
     out.write(b"HTTP/1.1 302 Found\\r\\nLocation: " + os.environ["FAKE_CURL_TO"].encode() + b"\\r\\n\\r\\n")
     sys.exit(0)
 start = next((int(arg[len("Range: bytes="):-1]) for arg in sys.argv if arg.startswith("Range: bytes=")), 0)
+if os.environ.get("FAKE_CURL_CUT"):  # 長さを落とす中継サーバー。3 回目までは途中で切れる。続きを頼んでも、始めから返す
+    with open(log, encoding="utf-8") as calls:
+        cut = sum("huggingface.co" not in line for line in calls) <= 3
+    out.write(b"HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n" + body[:7 if cut else None])
+    out.flush()
+    if cut:
+        sys.stderr.write("curl: (18) transfer closed with outstanding read data remaining")
+    sys.exit(18 if cut else 0)
 head = f"HTTP/1.1 {206 if start else 200} OK\\r\\nContent-Length: {len(body) - start}\\r\\n"
 if start:
     head += f"Content-Range: bytes {start}-{len(body) - 1}/{len(body)}\\r\\n"
@@ -118,12 +126,14 @@ class ReasonTest(Case):
             redirect.redirect_request(None, None, 302, "", {}, "https://filter.example/blocked")
         self.assertOtherWay(self.refused(failed.exception))
 
-    def page(self, body, kind="text/html; charset=utf-8", chunked=True):
-        """長さを伝えない応答を返す回線。続きを頼んでも、始めからの 200 を返す。"""
+    def page(self, body, kind="text/html; charset=utf-8", chunked=True, pieces=1):
+        """長さを伝えない応答を返す回線。続きを頼んでも、始めからの 200 を返す。pieces は、分けて届く数。"""
         def answer(request, timeout):
             lines = ["HTTP/1.1 200 OK", *([f"Content-Type: {kind}"] if kind else []),
                      "Transfer-Encoding: chunked" if chunked else "Connection: close"]
-            data = f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n" if chunked else body
+            size = -(-len(body) // pieces) or 1
+            parts = [body[at:at + size] for at in range(0, len(body), size)]
+            data = b"".join(f"{len(part):x}\r\n".encode() + part + b"\r\n" for part in parts) + b"0\r\n\r\n" if chunked else body
 
             class Link:
                 def makefile(self, _mode):
@@ -160,6 +170,44 @@ class ReasonTest(Case):
         part = self.half(5)
         self.assertOtherWay(self.refused(self.page(b"Access denied by the policy of this line", "text/plain")))
         self.assertEqual(part.read_bytes(), self.fixture[:5])
+
+    def test_a_block_page_that_arrives_little_by_little_is_named(self):
+        """短い制限の画面が、何秒もかけて届くことがある。全部が届くまで見てから、取りかけを書き換えるかを決める。"""
+        self.set_fixture(bytes(range(256)) * 12_000)
+        self.pin(patch.object(store, "GATHER_SECONDS", 0))  # 1 つ届くたびに、1 回分として返す
+        for size in (0, 2_000_000):
+            with self.subTest(size=size):
+                part = self.half(size)
+                self.assertOtherWay(self.refused(self.page(b'{"error": "blocked by the policy of this line"}', "application/json", pieces=8)))
+                self.assertEqual(part.stat().st_size if part.exists() else 0, size)
+
+    def test_an_answer_that_never_grows_does_not_erase_the_part(self):
+        """少しずつ届き続けて終わらない応答を、いつまでも待たない。モデルかどうか決められない間は、取りかけを残す。"""
+        self.set_fixture(bytes(range(256)) * 12_000)
+        now = [0.0]
+
+        def tick():
+            now[0] += 1
+            return now[0]
+        self.pin(patch.object(store.time, "monotonic", tick))
+        part = self.half(2_000_000)
+        text = self.refused(self.page(b"." * 5000, "text/plain", pieces=5000))
+        self.assertIn("途中で止まりました", text)
+        self.assertEqual(part.read_bytes(), self.fixture[:2_000_000])
+
+    def test_a_stop_is_heard_while_the_answer_is_looked_at(self):
+        self.set_fixture(bytes(range(256)) * 12_000)
+        self.pin(patch.object(store, "GATHER_SECONDS", 0))
+        part, asked = self.half(2_000_000), []
+
+        def cancel():
+            asked.append(1)
+            return len(asked) > 40
+        self.opener(side_effect=self.page(b"." * 5000, "text/plain", pieces=5000))
+        with self.assertRaises(store.ModelDownloadCancelled):
+            self.download(cancel=cancel)
+        self.assertLess(len(asked), 60)
+        self.assertEqual(part.read_bytes(), self.fixture[:2_000_000])
 
     def test_an_answer_that_ends_at_once_does_not_erase_the_part(self):
         """長さも区切りも無い応答は、切れたのか、短い画面なのかを見分けられない。どちらでも、取りかけを残す。"""
@@ -256,6 +304,23 @@ class CurlTest(Case):
         os.environ["FAKE_CURL_FAIL"] = "curl: (56) CONNECT tunnel failed, response 407"
         self.assertIn("ユーザー名とパスワード", self.refused(LOGIN))
         self.assertIsNone(net_route.curl_known())
+
+    def test_an_answer_cut_by_the_line_is_not_taken_for_a_block_page(self):
+        """長さの無い応答が途中で切れたことは、curl の終了コードでしか分からない。切れただけなら、つなぎ直す。"""
+        os.environ["FAKE_CURL_CUT"] = "1"
+        self.opener(side_effect=LOGIN)
+        self.assertEqual(self.download().path.read_bytes(), self.fixture)
+        self.assertEqual(sum("huggingface.co" not in call["args"][-1] for call in self.calls()), 5)  # 切れたあとは、続きと始めからの 2 回ずつ頼む
+
+    def test_a_whole_answer_of_curl_ends_without_an_error(self):
+        with net_route.CurlStream(net_route.curl_command(), "https://us.aws.cdn.hf.co/x", {}, None) as stream:
+            self.assertEqual((stream.read1(100), stream.read1(100), stream.read(100), stream.read()), (self.fixture, b"", b"", b""))
+        os.environ["FAKE_CURL_CUT"] = "1"
+        with net_route.CurlStream(net_route.curl_command(), "https://us.aws.cdn.hf.co/x", {}, None) as stream:
+            self.assertEqual(stream.read(5), self.fixture[:5])
+            with self.assertRaises(IncompleteRead) as cut:
+                stream.read(5)
+            self.assertEqual(cut.exception.partial, self.fixture[5:7])
 
     def test_a_cut_line_does_not_start_curl(self):
         self.refused(URLError("getaddrinfo failed"))
@@ -727,6 +792,40 @@ class SetupFetchTest(HalfTranslatorTest):
         self.stopped(dialog)
         self.assertIn("onnx/decoder_model.onnx", dialog.message.text())
         self.assertNotIn("fp16", dialog.message.text())
+
+    def damaged(self):
+        """大きさだけが合う、壊れたファイル。写し始めて中身を照合するまで、足りないとは分からない。"""
+        self.put(translator._FULL_FILES)
+        last = translator._FULL_FILES[1]
+        (self.place / last.path).write_bytes(b"#" * last.size)
+        return last
+
+    def test_a_damaged_file_is_taken_from_the_line_when_the_former_folder_lacks_it(self):
+        """前のモデルで選んだフォルダーに無い物は、通信で取り直す。"""
+        last = self.damaged()
+        for files in ((), translator._FILES[:2]):
+            with self.subTest(files=len(files)):
+                (self.place / last.path).write_bytes(b"#" * last.size)
+                self.put(files, self.usb)
+                dialog = self.open()
+                dialog._local, dialog._local_for = str(self.usb), object()  # 前の段で選んだ
+                dialog._begin()
+                self.until(lambda: dialog.job is None)
+                self.assertEqual(dialog.outcome, "ok", dialog.message.text())
+                self.assertEqual((self.place / last.path).read_bytes(), self.data[last.path])
+
+    def test_a_damaged_file_the_chosen_folder_lacks_is_named(self):
+        last = self.damaged()
+        self.line["up"] = False
+        dialog = self.open()
+        dialog._begin()
+        self.stopped(dialog)
+        (self.place / last.path).write_bytes(b"#" * last.size)
+        self.choose(dialog.local_button)
+        self.stopped(dialog)
+        self.assertIn("次のファイルがありません", dialog.message.text())
+        self.assertIn(last.path, dialog.message.text())
+        self.assertNotIn(last.sha256, dialog.message.text())
 
     def test_the_bar_moves_while_a_broken_former_file_is_taken_again(self):
         self.put(translator._FULL_FILES)

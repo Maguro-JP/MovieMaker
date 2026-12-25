@@ -40,6 +40,7 @@ RETRY_SECONDS = 600  # 無くても作れるモデルに届かなかったこと
 WINDOWS = os.name == "nt"
 _REFUSED_CERTIFICATE = re.compile(r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|\[X509", re.IGNORECASE)
 _NEEDS_LOGIN = re.compile(r"(?:failed: |response |code )407\b")  # 中継サーバーが、利用者の名前を求めている
+CURL_END = 10  # 出力を閉じた curl が、終了コードを返すまで待つ秒数
 CONNECT_STAGGER = .3  # 次の宛先へもつなぎ始めるまでの秒数。壊れた IPv6 の返事を、何十秒も待たない
 _kept = {}  # 替えてつながった、つなぎ方。環境変数の名前と値で、None は「渡さない」
 _failed = {}  # 無くても作れるモデルの配布元（source）と、どのつなぎ方でもだめだった時刻
@@ -248,10 +249,26 @@ class CurlStream(io.RawIOBase):
         return self._url
 
     def read(self, size=-1):
-        return self._process.stdout.read(size)
+        data = self._process.stdout.read(size)
+        return self._whole(data) if size < 0 or len(data) < size else data
 
     def read1(self, size=-1):
-        return self._process.stdout.read1(size)
+        data = self._process.stdout.read1(size)
+        return data if data or not size else self._whole(data)
+
+    def _whole(self, data):
+        """応答の終わりまで読んだときの、最後の分。途中で切れていれば、urllib の応答と同じ例外にする。
+
+        区切りのある応答（chunked）が途中で切れたことは、curl の終了コードだけが知っている。伝えないと、読む側は
+        そこまでで全部だとみなし、モデルではない短い画面と取り違える。
+        """
+        try:
+            code = self._process.wait(CURL_END)
+        except subprocess.TimeoutExpired:
+            code = None  # 出力を閉じたのに終わらない。全部届いたとは言えない
+        if code != 0:
+            raise http.client.IncompleteRead(data)
+        return data
 
     def close(self):
         if not self.closed:

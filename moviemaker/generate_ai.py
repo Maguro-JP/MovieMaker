@@ -149,6 +149,21 @@ _NEW_PHRASE = re.compile("(?:[一-鿿]+し?い)?[一-鿿々ァ-ヶーA-Za-z ]+[�
 _OTHER_LENGTH = re.compile("(?<!動画の)(?<!映像の)(?:長さ|尺)[をは]$")  # 曲の長さは、髪の長さを
 _LINKED = re.compile("(?:[はがをにのともへで]|まで|から|より)$")  # 続く数を受ける助詞
 _CLOCKED = re.compile("起き|目覚|出発|発車|到着|着く|出る|始ま|待ち合わせ|[朝昼夜晩]$|夕方$|時$")  # 9:16 が時刻とも読める前の語
+_SCENE_NOUN = re.compile("[のいな][一-鿿々ァ-ヶー]{1,12}$")  # 様子を添えた名詞（夕焼けの海、白い子猫）
+_BARE_NOUN = re.compile("[^はがをにへでも、。]*[一-鿿々ァ-ヶー]$")
+# 9:16 と並ぶと、時刻と読める名詞。様子の無い名詞だけの句で使う（海辺を走る電車 9:16 は、画面の比）。
+_TIMED_NOUN = re.compile("電車|列車|新幹線|バス|始発|終電|終バス|[発着便]|アラーム|駅")
+# 4:3 や 1:1 と並ぶと、得点か、混ぜる割合と読める語。
+_COUNTED = re.compile("代表|チーム|[組軍班]|選手|対決|対抗|対戦|結果|前半|後半|ハーフ|延長|男女|配合|分量|濃度|縮尺|模型|レシピ|ソース|タレ|つゆ|酢|酒|[一-鿿ァ-ヶー]と[^ ]")
+# 分と並ぶと、作る・待つ・動くのに掛かる時間と読める語（カップ麺を3分で、砂時計（3分））。
+_TIMED_WORK = re.compile("麺|うどん|そば|ラーメン|パスタ|卵|茹|煮|蒸|炊|湯|(?<![夕朝日])焼|料理|弁当|[飯食茶]|コーヒー|スープ|鍋|レンジ|オーブン|時計|タイマー|時間"
+                         "|徒歩|休|授業|試[合験]|前半|後半|延長|残り|待|宿題|仕事|準備|支度|掃除|運動|体操"
+                         "|散歩|昼寝|睡眠|風呂|入浴|通学|通勤|移動|距離|読書|練習|勉強|瞑想|ヨガ|ランニング|マラソン|から|まで")
+_ONLY_LENGTH = re.compile(rf"{_LENGTH}(?:{_ABOUT})?で?", re.IGNORECASE)
+# 英語の長さに空白だけで続く、画風の語（5 seconds cinematic）。長さと 1 つの語になる物（5 seconds timer、30 seconds to Mars）は除く。
+_ENGLISH_STYLE = re.compile(r"(?!(?:to|of|in|on|at|from|per|for|into|and|or|timer|countdown|rule|walk|drive|ride|run|break|delay|gap|interval|clock|challenge|warning|penalty"
+                            r"|left|remaining|then|later|before|after|until|ago|more)(?![A-Za-z]))(?:[A-Za-z]|[248]k\b)[ -~]*", re.IGNORECASE)
+_SINGULAR = re.compile(r"(?:second|minute|min)$", re.IGNORECASE)  # 5 second rule のように、次の語に掛かる形
 _ENGLISH_LENGTH = re.compile(rf"{_NUMBER}[ \-]?(?:s|sec|min)[a-z]*", re.IGNORECASE)
 _TITLE_LENGTH = re.compile(r"\d[ \-]?[SM][a-z]")  # 60 Seconds のように、頭を大きく書いた名前
 # 指示の頭の「4秒で猫が歩く」「5秒赤い傘の少女が…」。主語のある文が続く秒数は、動画の長さとして書かれている。
@@ -326,10 +341,12 @@ def fixed_words(unit):
 
 # 秒数の付かない頼む言い方。動画を作ってほしいことを伝えるだけで、絵の内容ではない。訳に入ると please や video になる。
 _POLITE = "(?:ください|下さい|ちょうだい|頂戴|(?:ほしい|欲しい)(?:の?です)?)(?:ませ)?"
+# 「猫が歩く動画にして」は頼む言い方。「白黒の映像にして」「猫を主役の動画にして」は、映像の様子を言う文なので、外すと意味が変わる。
+_MADE_INTO = "(?:" + "|".join(f"(?<=^{noun}に)|(?<=[うくぐすつぬぶむる]{noun}に)" for noun in ("動画", "映像", "ムービー")) + ")"
 _REQUEST_TAIL = re.compile(
     rf"(?P<gap>[\s{_GAPS}]{{0,20}})(?P<words>(?:どうぞ)?(?:よろしく|宜しく)?(?:お願い|おねがい)(?:(?:いた|致)?し(?:ます|まーす|たい(?:です)?)|です)?|(?:よろしく|宜しく)(?:です)?"
     rf"|(?:お願い|おねがい)(?:でき(?:ます(?:でしょう)?か|ません(?:でしょう)?か|る)|してもいいですか)"
-    rf"|(?P<making>(?:(?:作って|つくって|作成して|生成して|出力して|見せて|(?<=動画に)して|(?<=映像に)して|(?<=ムービーに)して)(?:{_POLITE}|くれ|(?:もら|貰)え(?:ますか|ませんか|る)|くれ(?:ますか|ませんか|る)|(?:いただけ|頂け)(?:ますか|ませんか))?"
+    rf"|(?P<making>(?:(?:作って|つくって|作成して|生成して|出力して|見せて|{_MADE_INTO}して)(?:{_POLITE}|くれ|(?:もら|貰)え(?:ますか|ませんか|る)|くれ(?:ますか|ませんか|る)|(?:いただけ|頂け)(?:ますか|ませんか))?"
     rf"|(?:作り|つくり|作成し|生成し|見)たい(?:の?です)?))|{_POLITE}|頼みます|頼む|たのむ|please)[ねよ]?$", re.IGNORECASE)
 _VIDEO_NOUN = "(?:動画|映像|ムービー)"
 # 「猫が歩く動画を」の「動画を」。前が動詞か「の」のときだけ外す（スマホで撮った動画、少年が動画を は、物としての動画）。
@@ -339,11 +356,17 @@ _ANIME_OBJECT = re.compile("(?:^|(?<=[うくぐすつぬぶむる])|(?<=の)(?<!
 # 映像を目的語や主語に取る動詞。その語が文に無ければ、続く「映像」「動画」が、絵の中の物になる（少女が撮る動画、壁に映る映像）。
 _ACTS_ON_VIDEO = re.compile(rf"(?:(?P<object>(?:撮|見|観|眺め|作|送|編集|投稿|配信|再生|録画|選|楽し|探|消|保存|公開|紹介)(?!え|せ|[ぁ-ん]?れ))|(?P<subject>映|写|流れ|残|届))[ぁ-ん]{{0,5}}{_VIDEO_NOUN}[をがはに]?$")
 
+# 作る動画の中の動作と読める、見る言い方。「子供が見る動画」「家族で楽しむ動画」は、見せる相手とも読めるので含めない。
+_GAZING = re.compile(f"(?:見つめ(?:る|て)|眺め(?:る|て)|見て|観て|(?:て|んで)楽し(?:む|んで))(?:い?る)?{_VIDEO_NOUN}[をがはに]?$")
 
-def _video_in_picture(clause):
-    """句の終わりの「動画」「映像」が、作ってほしい動画ではなく、絵の中に出てくる物か。"""
+
+def _video_in_picture(clause, making=False):
+    """句の終わりの「動画」「映像」が、作ってほしい動画ではなく、絵の中に出てくる物か。making は、「作って」が続くか。"""
     match = _ACTS_ON_VIDEO.search(clause)
-    return bool(match) and not re.search("を" if match["object"] else "[がはも]", clause[:match.start()])
+    if not match or making and _GAZING.search(clause):
+        return False
+    return not re.search("を" if match["object"] else "[がはも]|の$", clause[:match.start()])
+
 
 # 頼む言い方が受ける、撮り方と様子の終わり（カメラは固定でお願いします、猫が歩く感じでお願いします）。
 _WAY_OF = re.compile("(?:感じ|雰囲気|イメージ|固定|静止|なし|無し|風|調)で$|ように$|^カメラ.*(?:て|ずに)$")
@@ -362,7 +385,7 @@ def without_request(clause, before="", last=True):
         if not head:
             if asked and not before.endswith(("に", "を", "が", "は", "と")):
                 return ""
-        elif _video_in_picture(head):
+        elif _video_in_picture(head, bool(making) and not making.startswith(("見", "し"))):
             return re.sub("[をが]$", "", head) if asked else clause
         elif making and asked and _ANIME_OBJECT.search(head):
             return head[:-1]
@@ -388,11 +411,12 @@ def split_clauses(text):
     return [part.strip() for part in _CLAUSE_BREAK.split(text) if part.strip()]
 
 
-def strip_settings(clause, before="", first=False, removed=None, around=("", "")):
+def strip_settings(clause, before="", first=False, removed=None, around=("", ""), beside=(), bracketed=False):
     """句から設定の語を外す。before は、読点だけをはさんだ前の句（無ければ空）。
 
     first は、指示のいちばん初めの句か。removed に一覧を渡すと、外した設定の語を足す。
     around は、区切りの字によらない前後の句。「N分」や比が、絵の内容に掛かるかを見分けるために使う。
+    beside は、同じ括弧の中か、隣の句に書かれた物。比と並ぶ長さ（桜並木、4:3、5秒）を見る。bracketed は、括弧の中か。
     迷う物は残す。残しても数が訳に混じるだけだが、外すと、頼んだ内容が消えるか、頼んでいない長さと読む。
 
     外すのは、句の端か、空白などで区切られた所にある設定の語（猫が歩く 4秒、4秒 猫が歩く、猫が歩く4秒）。
@@ -439,7 +463,7 @@ def strip_settings(clause, before="", first=False, removed=None, around=("", "")
         return (bool(_WHOLE_SCENE.match(rest)) and (bool(_LASTING.search(rest)) and not _TO_THE_END.search(rest) or bool(_VIDEO_OF.search(word) or _VIDEO_ASKED.search(rest)))
                 or word.endswith("で") and bool(_NAMED_SCENE.match(rest)))
 
-    def sure(word, ratio, left, end, right, kind):
+    def sure(word, ratio, left, end, right, kind, beside):
         """内容の数とも読める設定の語（分、英語の長さ、得点や時刻と同じ字の比）が、設定だと言い切れる所にあるか。"""
         minutes = not ratio and _MINUTES_WORD.search(word)
         english = not ratio and _ENGLISH_LENGTH.match(word)
@@ -456,20 +480,31 @@ def strip_settings(clause, before="", first=False, removed=None, around=("", "")
         if minutes and _CLOCK_HOUR.search(head):
             return False
         sentence, tailed = bool(_SENTENCE.search(head)), bool(kind)
+        nine = ratio and ratio[0].translate(_ASCII_DIGITS).startswith("9")
+
+        def framed(scene):
+            """様子を添えた名詞か、長さと並ぶ比か。得点と混ぜる割合に読める語があれば、比と読まない。"""
+            return not _COUNTED.search(scene) and (bool(_SCENE_NOUN.search(scene)) or any(_ONLY_LENGTH.fullmatch(part.strip()) for part in beside))
         if following is not None and following.start() == right:
             rest = ""
         if head:
             comma = english and set(clause[end:right]) & set(",.")  # 「猫が歩く, 5 seconds, cinematic」
-            if rest and not tailed and not comma and not (sentence and not own and right > end and not (english and rest[0].isascii())):
+            styled = (english and right > end and _ENGLISH_STYLE.fullmatch(rest) and not _SINGULAR.search(word)
+                      and _JAPANESE.search(head) and not set(clause[end:right]) & set(_GAPS))
+            if rest and not tailed and not comma and not styled and not (sentence and not own and right > end and not (english and rest[0].isascii())):
                 return False
             if head.endswith(_VIDEO_WORDS) and not _OTHER_LENGTH.search(head):
                 return True
             if ratio:
-                nine = ratio[0].translate(_ASCII_DIGITS).startswith("9")
-                return (tailed and not _LINKED.search(head) or not (nine and _CLOCKED.search(head))
-                        and (sentence or bool(_PICTURED.search(head)) or nine and "の" in head and not _LINKED.search(head)))
+                if nine and _CLOCKED.search(head):
+                    return tailed and not _LINKED.search(head)
+                return (sentence or bool(_PICTURED.search(head)) or not _LINKED.search(head)
+                        and (tailed or framed(head) or nine and ("の" in head or not _TIMED_NOUN.search(head))))
             if minutes:
-                return sentence or tailed and not _LINKED.search(head) and kind != "judging"
+                # 「夕焼けの海を1分で」「夕焼けの海（1分）」。名詞のあとの「1分」だけの物は、掛かる時間とも読めるので残す
+                stated = bracketed or tailed or re.search(rf"(?:で|{_ABOUT})$", word)
+                return (sentence or tailed and not _LINKED.search(head) and kind != "judging"
+                        or bool(stated and kind != "judging" and re.search("[一-鿿々ァ-ヶー]を?$", head) and not _TIMED_WORK.search(head)))
             return sentence or not _LINKED.search(head) and not _TITLE_LENGTH.search(word)
         if not rest or tailed:
             return kind != "judging"
@@ -479,12 +514,16 @@ def strip_settings(clause, before="", first=False, removed=None, around=("", "")
             return False  # 30 second timer が鳴る
         if ratio and word.endswith("で"):
             return right == size or bool(_NEW_PHRASE.match(rest) and (_SENTENCE.search(rest) or _PICTURED.search(rest)))
+        if english and not minutes and right > end and _SCENE_NOUN.search(re.sub(" [ -~]+$", "", rest)):
+            return not _SINGULAR.search(word)  # 5 seconds 夕焼けの海
+        if ratio and (framed(rest) or nine and _BARE_NOUN.match(rest)) and not (nine and (_TIMED_NOUN.search(rest) or _CLOCKED.search(rest))):
+            return True  # 「9:16、夕焼けの海」
         return bool(_SENTENCE.search(rest) or ratio and _PICTURED.search(rest))
 
     kept, done, size = [], 0, len(clause)
     not_ratio, not_score = bool(_NOT_RATIO.search(clause)), not any(map(_NOT_RATIO.search, around))
     matches = list(_SETTING_WORDS.finditer(clause))
-    for match, following in zip(matches, (*matches[1:], None)):
+    for previous, match, following in zip((None, *matches), matches, (*matches[1:], None)):
         start, end = match.span()
         left, right = before_gaps(start), end
         while right < size and (gap(clause[right]) or clause[right] in ",." and clause[end - 1].isascii()):
@@ -510,7 +549,9 @@ def strip_settings(clause, before="", first=False, removed=None, around=("", "")
         kind = "" if ending is None else "judging" if _JUDGING.match(clause, right) else ending.lastgroup
         chained = following is not None and following.start() == end
         closed = right > end or end == size or clause[end] in ")）" or chained
-        if not sure(match.group(), ratio, left, end, right, kind):
+        near = [other.group() for other in (previous if previous and all(map(gap, clause[previous.end():start])) else None,
+                                            following if following and following.start() == right else None) if other]
+        if not sure(match.group(), ratio, left, end, right, kind, (*beside, *near)):
             continue
         if not left and first and right == end and (asked := _TAIL.match(clause, right)) and asked.lastgroup in ("asking", "making"):
             if (rest := clause[asked.end():]) and rest[0].isspace() and not _BOUND.match(rest.lstrip()):
@@ -571,7 +612,9 @@ def _marked_clauses(text, keep=str.isalnum, removed=None):
         found = []
         around = tuple(clause.strip() for clause in (_CLAUSE_BREAK.split(text[max(0, match.start() - 200):match.start()])[-1],
                                                      _CLAUSE_BREAK.split(text[match.end():match.end() + 200])[0]))
-        inner = [strip_settings(piece.strip(), removed=found, around=around) for piece in _CLAUSE_BREAK.split(match[1])]
+        parts = _CLAUSE_BREAK.split(match[1])
+        inner = [strip_settings(piece.strip(), removed=found, around=around, beside=parts[:index] + parts[index + 1:], bracketed=True)
+                 for index, piece in enumerate(parts)]
         if not found or any(keep(char) for clause in inner for char in clause):
             return match[0]
         if removed is not None:
@@ -586,7 +629,8 @@ def _marked_clauses(text, keep=str.isalnum, removed=None):
             comma_only = False  # 句点・改行など、文の終わり
         joined = comma_only and bool(marked)
         following = pieces[2 * index + 2].strip() if 2 * index + 2 < len(pieces) else ""
-        clause = strip_settings(piece.strip(), marked[-1][0] if joined else "", not marked, removed, (marked[-1][0] if marked else "", following))
+        clause = strip_settings(piece.strip(), marked[-1][0] if joined else "", not marked, removed, (marked[-1][0] if marked else "", following),
+                                (following, pieces[2 * index - 2] if index else ""))
         if any(keep(c) for c in clause):
             marked.append((clause, joined))
             comma_only = True
