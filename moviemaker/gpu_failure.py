@@ -60,10 +60,10 @@ def known(python):
 def remember(python, seen):
     """失敗を覚える。seen は、失敗した直後の look()。
 
-    GPU の様子が分からない PC では、直ったことにも気付けないので、アプリを閉じるまでだけ覚える。"""
+    GPU の様子か、環境が変わったことが分からない PC では、直ったことにも気付けないので、アプリを閉じるまでだけ覚える。"""
     found = {"environment": pc_memory.environment(python), **seen}
     debuglog.write("この GPU では作画できなかったため、次から CPU で作画します", json.dumps(found, ensure_ascii=False))
-    pc_memory.write(NAME, found, lasting=bool(seen["gpu"]) and seen["free"] is not None)
+    pc_memory.write(NAME, found, lasting=bool(seen["gpu"]) and seen["free"] is not None and bool(found["environment"][1]))
 
 
 def forget():

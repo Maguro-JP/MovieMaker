@@ -19,6 +19,21 @@ def hub_folder(env=None) -> Path:
     return Path(shared_hub_dir(env) or env.get("HF_HUB_CACHE") or Path(home) / "hub")
 
 
+def spare_hubs(env=None) -> tuple[Path, ...]:
+    """hub_folder に書けない PC で、代わりにモデルを置く場所。どちらも利用者のフォルダーの中なので、管理者の許可が要らない。
+
+    ここでは場所を並べるだけにする。書けるかは、取得を始めるときに、実際に書いて試す（video_model_store）。
+    """
+    env = os.environ if env is None else env
+    local = env.get("LOCALAPPDATA")
+    found = [Path(local) / "MovieMaker" / "models"] if local else []
+    try:
+        found.append(Path.home() / ".moviemaker" / "models")
+    except RuntimeError:
+        pass  # 利用者のフォルダーが決まらない環境
+    return tuple(found)
+
+
 def _places_file(env, windows):
     """AtelIer の設定ファイル（places.json）の場所。AtelIer の data_home と同じ決め方。
 

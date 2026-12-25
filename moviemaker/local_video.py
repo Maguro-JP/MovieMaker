@@ -293,9 +293,11 @@ def configure(config, env):
         else:
             raise ValueError("管理対象のモデルの選択を確認してください。")
         root = Path(path).resolve() if path else None
-        if (config.get("engine") != expected or root is None or len(root.parents) < 3
-                or root != store.snapshot_root(root.parents[2])):
+        home = store.snapshot_root(root.parents[2]) if root is not None and len(root.parents) >= 3 else None
+        # 選んだあとに、保存先に書けなくなって別の場所へ取得し直した物は、その場所から読む（最後の 3 つのフォルダーは同じ）
+        if config.get("engine") != expected or home is None or root.parts[-3:] != home.parts[-3:]:
             raise ValueError("管理対象のモデルの保存先を確認してください。")
+        root = path = home
         try:
             store.require_complete(root)
         except (OSError, RuntimeError) as exc:

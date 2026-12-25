@@ -40,6 +40,7 @@ class DownloadViewCase(unittest.TestCase):
         self.entries = tuple(m.ModelFile(p, len(b), hashlib.sha256(b).hexdigest())
                              for p, b in self.payload.items())
         self.enterContext(patch.object(m, "FILES", self.entries))
+        self.enterContext(patch.object(m, "_sleep"))  # つなぎ直しの待ち時間を、実際には眠らない
         self.net = self.enterContext(patch.object(
             m, "_official_stream", side_effect=lambda f: io.BytesIO(self.payload[f.path])))
         self.resume = self.enterContext(patch.object(

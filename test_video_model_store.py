@@ -25,6 +25,7 @@ class StoreTest(unittest.TestCase):
         self.root = m.snapshot_root(self.cache)
         self.target = self.root / self.item.path
         self.addCleanup(patch.stopall)
+        patch.object(m, "_sleep").start()  # つなぎ直しの待ち時間を、実際には眠らない
         patch.object(m, "FILES", (self.item,)).start()
         self.stream = patch.object(m, "_official_stream",
                                    side_effect=lambda _: io.BytesIO(self.fixture)).start()
@@ -255,6 +256,7 @@ class PartialResumeTest(unittest.TestCase):
         self.target = m.snapshot_root(self.cache) / self.item.path
         self.part = self.target.with_name(self.target.name + ".part")
         self.enterContext(patch.object(m, "FILES", (self.item,)))
+        self.enterContext(patch.object(m, "_sleep"))  # つなぎ直しの待ち時間を、実際には眠らない
         self.start = self.enterContext(patch.object(
             m, "_official_stream", side_effect=lambda _: io.BytesIO(self.fixture)))
         self.resume = self.enterContext(patch.object(

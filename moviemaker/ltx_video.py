@@ -96,7 +96,7 @@ def infer(config,image,prompt,stage):
             stage("LTX-Video","待機動作の開始と終了に資料絵を指定します")
     else:
         from diffusers import LTXImageToVideoPipeline as Pipeline
-    from wan_idle import NEGATIVE
+    from wan_idle import NEGATIVE, TEXT_ON_CPU, encode_on_cpu_when_full
     from ltx_input import pad_reference
     reference = pad_reference(image, config["size"])
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
@@ -123,6 +123,7 @@ def infer(config,image,prompt,stage):
         use_safetensors=True,local_files_only=bool(local),
         **({} if local else {"revision": HUB_REVISION}))
     pipe.enable_model_cpu_offload()
+    encode_on_cpu_when_full(pipe, lambda: stage("LTX-Video", TEXT_ON_CPU))
     pipe.vae.enable_tiling()
     pipe.set_progress_bar_config(disable=True)
 

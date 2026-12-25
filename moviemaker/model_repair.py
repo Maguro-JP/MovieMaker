@@ -173,8 +173,16 @@ def _reuse(source, target):
         pass
 
 
-def repair(config, env, check=lambda: None):
-    """読み込みに失敗したモデルを照合する。壊れた物があれば取り直せる形にして、画面に出す文を返す。無ければ空。"""
+def _wait_note(path):
+    return (f"壊れたモデルのファイル（{path.name}）を、ほかのアプリ（ウイルス対策など）が使っているため、"
+            "終わるのを待っています（最長 2 分）。")
+
+
+def repair(config, env, check=lambda: None, *, tell=lambda text: None):
+    """読み込みに失敗したモデルを照合する。壊れた物があれば取り直せる形にして、画面に出す文を返す。無ければ空。
+
+    tell は、壊れたファイルをほかのアプリが閉じるのを待っていることを、画面に伝える関数。
+    """
     from .bundled_models import holds, stamp
     kept, left, stuck, away, changes, inside = [], [], [], [], [], []
     whole, lost = [], set()  # 共有の置き場の、使える残りと、取り直しの要るアプリの置き場
@@ -202,7 +210,7 @@ def repair(config, env, check=lambda: None):
                 lost.add(managed)
                 left += [] if change or holds(root) else [path for _, path in broken]
             else:
-                kept += [store.set_aside(path, check) for _, path in broken]
+                kept += [store.set_aside(path, check, lambda path=path: tell(_wait_note(path))) for _, path in broken]
         except InterruptedError:
             raise
         except (OSError, store.ModelStoreError):

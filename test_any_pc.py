@@ -197,6 +197,49 @@ def snapshot_download(repo, allow_patterns=None, local_files_only=False, **kw):
         self.make("d")
         self.assertEqual(self.tried(), ["gpu"])
 
+    def test_another_torch_in_a_python_of_the_user_tries_the_gpu_again(self):
+        """自分で指定した Python には、準備済みの印が無い。入っている部品で見分ける。"""
+        os.environ["FAKE_GPU"] = "oom"
+        info = self.stubs / "torch-2.8.0+cpu.dist-info"
+        info.mkdir()
+        self.make()
+        pc_memory._kept.clear()
+        self.make("b")
+        self.assertEqual(self.tried(), ["cpu"])  # 入れ替えていなければ、覚えたまま
+        os.environ["FAKE_GPU"] = ""
+        info.rename(self.stubs / "torch-2.8.0+cu128.dist-info")
+        self.make("c")
+        self.assertEqual(self.tried(), ["gpu"])
+
+    def test_the_parts_are_found_where_windows_puts_them(self):
+        """venv、普通に入れた Python、管理者でない利用者の pip、Microsoft Store の Python の、どの置き場でも見分ける。"""
+        os.environ["APPDATA"], os.environ["PYTHONPATH"] = str(self.root / "roaming"), ""
+        for python, site in (("env/Scripts/python.exe", "env/Lib/site-packages"), ("py/python.exe", "py/Lib/site-packages"),
+                             ("py2/python.exe", "roaming/Python/Python312/site-packages"),
+                             ("store/python.exe", "local/Packages/PythonSoftwareFoundation.Python.3.12_x/LocalCache/local-packages/Python312/site-packages")):
+            with self.subTest(site):
+                python, site = self.root / python, self.root / site
+                python.parent.mkdir(parents=True, exist_ok=True)
+                python.write_bytes(b"")
+                self.assertEqual(pc_memory.environment(python), [str(python), 0])
+                (site / "torch").mkdir(parents=True)
+                (site / "torch" / "__init__.py").write_text("", encoding="utf-8")
+                before = pc_memory.environment(python)
+                self.assertNotEqual(before[1], 0)
+                self.assertEqual(pc_memory.environment(python), before)
+                (site / "torch-2.9.0+cu128.dist-info").mkdir()
+                self.assertNotEqual(pc_memory.environment(python), before)
+                shutil.rmtree(site)
+
+    def test_a_python_whose_parts_cannot_be_found_is_remembered_only_until_the_app_is_closed(self):
+        """部品の置き場が分からないと、入れ替えたことにも気付けない。"""
+        os.environ["APPDATA"], os.environ["PYTHONPATH"] = str(self.root / "roaming"), ""
+        python = self.root / "nowhere" / "python.exe"
+        gpu_failure.remember(python, {"gpu": self.card, "free": self.free})
+        self.assertTrue(gpu_failure.known(python))
+        pc_memory._kept.clear()
+        self.assertFalse(gpu_failure.known(python))
+
     def test_the_gpu_is_tried_again_when_another_app_let_its_memory_go(self):
         os.environ["FAKE_GPU"] = "oom"
         real = ai_movie.run_on_cpu

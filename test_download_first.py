@@ -68,7 +68,7 @@ class Case(unittest.TestCase):
             dialog.outcome = "ok"
             dialog.accept()
         with patch.object(first_setup.FirstSetup, "_next", install):
-            press(box, "まとめて準備して作る")
+            press(box, "まとめて準備して作る" if box.plan.setup else "取得して作る")
 
     def pin(self, fixed):
         value = fixed.start()
@@ -621,7 +621,7 @@ class ReadingTest(Case):
             dialog.outcome = "ok"
             dialog.accept()
         with patch.object(first_setup.FirstSetup, "_next", install):
-            press(box, "まとめて準備して相談する")
+            press(box, "取得して相談する")
         self.asked.assert_called_once()
         self.assertIs(self.asked.call_args.args[1], self.studio)  # 相談ではなく、この動画の編集として読ませる
         self.assertIn("まだ変更していません", self.replies()[-1])

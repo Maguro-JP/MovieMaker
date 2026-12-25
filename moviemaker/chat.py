@@ -127,9 +127,15 @@ class Conversation(QObject):
         env = {"MOVIEMAKER_WRITER": os.environ.get("MOVIEMAKER_WRITER") or writer_model_store.worker_folder()}
         python = getattr(self, "_python", None)
 
+        def waiting(text):
+            try:
+                self._looked.emit(text)
+            except RuntimeError:
+                pass  # 照合の間に、画面が閉じられた
+
         def look():
             try:
-                text = model_repair.repair({"task": "scenario"}, env)
+                text = model_repair.repair({"task": "scenario"}, env, tell=waiting)
                 if not text and bundled_ai.examine(python, None, 1):
                     text = bundled_ai.BROKEN
             except Exception as error:

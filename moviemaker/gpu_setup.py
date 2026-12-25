@@ -741,6 +741,7 @@ class GpuSetup:
         self._no_uv, self._on_progress = False, lambda pct: None
         self.spare = False  # 止まったあとも、同梱の一式で CPU の作成ができるか
         self.mode = "gpu"  # run() が nvidia-smi の結果で決め直す
+        self._refused_before = ""  # GPU を見ない準備で引き継ぐ、前の準備で GPU を使えなかった理由
         self.gpu_wanted = True  # 偽なら、GPU があっても CPU 用を作る（CPU で動く作り方だけを始める人に、大きい GPU 用を取らせない）
         # GPU 用の確認が通らず、CPU 用に切り替えたか。GPU の側が断ったときは True、ほかの理由のときは、その原因
         # （CAUSES のキーか、最後のエラーの行）
@@ -970,12 +971,7 @@ class GpuSetup:
             raise Cancelled()
 
     def _ready(self, line):
-        """準備が済んだ結果を返す。CPU 用のときは、GPU を使えなかった理由を残すか、前の理由を消す。"""
-        if self.bundle:
-            try:
-                (self.root / GPU_UNUSED).unlink(missing_ok=True)
-            except OSError as error:
-                self.log.append(f"前の理由を消せませんでした: {type(error).__name__}: {error}")
+        """準備が済んだ結果を返す。GPU を使えなかった理由は、CPU 用のときに残し、GPU を見て使えたか無かったときに消す。"""
         if self.mode == "cpu":
             if self.gpu_wanted:  # GPU を見ていないときは、動いている GPU 用の準備を残す
                 for name in (ENV_NAME, bundled_ai.GPU_FOLDER):  # 片方の印だけが残ると、アプリは GPU 用の準備が済んでいると答える
@@ -988,16 +984,24 @@ class GpuSetup:
                         (self.env / GPU_UNTRIED).write_text("", encoding="utf-8")
                 except OSError as error:
                     self.log.append(f"GPU を見ていない印を書けませんでした: {type(error).__name__}: {error}")
-            note = (self.root if self._served else self.env) / GPU_UNUSED
-            try:
-                if self.fallback:
-                    note.write_text(_REFUSED if self.fallback is True else self.fallback, encoding="utf-8")
-                else:
-                    note.unlink(missing_ok=True)
-            except OSError as error:
-                self.log.append(f"GPU を使えなかった理由を残せませんでした: {type(error).__name__}: {error}")  # 環境は使える
+        self._keep_reason(self.fallback if self.gpu_wanted else self._refused_before,
+                          self.env if self.mode == "cpu" and not self._served else self.root)
         line(done_text(self.mode, self.fallback))
         return "ok"
+
+    def _keep_reason(self, cause, place, untouched=None):
+        """GPU を使えなかった理由（空なら無し）を place に残し、ほかの置き場（untouched を除く）からは消す。
+
+        残す所は、使う環境で変わる（getting_started.gpu_unused_cause）。
+        """
+        try:
+            if cause:
+                (place / GPU_UNUSED).write_text(_REFUSED if cause is True else cause, encoding="utf-8")
+            for other in (self.root, self.root / CPU_ENV_NAME):
+                if other != untouched and (not cause or other != place):
+                    (other / GPU_UNUSED).unlink(missing_ok=True)
+        except OSError as error:
+            self.log.append(f"GPU を使えなかった理由を残せませんでした: {type(error).__name__}: {error}")  # 環境は使える
 
     def _ended(self, result, line):
         """止まった結果を返す。その前に、使えていた環境を準備済みに戻す。戻せなくても、結果は変えない。"""
@@ -1115,6 +1119,11 @@ class GpuSetup:
             # やり直しが失敗・中止で終わったときに、前回の準備済みの印を残さない
             if not self.gpu_wanted:
                 self.mode = "cpu"
+                # この回は GPU を見ないので、前に断られた理由を引き継ぐ。CPU 用の環境は作り直すと中身が消えるので、
+                # 途中で止まっても残るように、始める前に外へ写す
+                self._refused_before = gpu_unused(self.env) or gpu_unused(self.root)
+                if self._refused_before:
+                    self._keep_reason(self._refused_before, self.root, self.env)
             self._unready()
             step(0)
             found = self.gpu_wanted and self._has_gpu(line)
@@ -2015,6 +2024,7 @@ class GpuSetupDialog(QDialog):
         self.result = None
         self._close_after = False
         self._closed = False
+        self.draw = False  # 準備をやめて、AI 作画で作ることにしたか。閉じたあとに、開いた側が続ける
         self._current = -1
 
         root = QVBoxLayout(self)
@@ -2064,6 +2074,12 @@ class GpuSetupDialog(QDialog):
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         root.addWidget(self.message)
+        # 準備が止まっても、固まって進まなくても、最初の動画へ進める出口。動いている間も押せる
+        from .getting_started import DrawInstead, can_draw
+        self.exit = DrawInstead(self.draw_instead) if can_draw() else None
+        if self.exit:
+            root.addWidget(self.exit)
+            self.KEEP_ROWS = 2  # 低い画面でも、出口を、下のボタンと同じく、いつも見せておく（window_fit）
 
         row = QHBoxLayout()
         self.copy_button = QPushButton(COPY)
@@ -2163,6 +2179,10 @@ class GpuSetupDialog(QDialog):
             bar.setValue(0)
         self._on_mode("gpu")
         self._current = -1
+        if self.exit:
+            self.exit.show()
+            self.exit.lead_with(False)
+            self.close_button.setDefault(True)
         if not available() and self._make_setup == self._default_setup:
             self._finish("unsupported")
             return
@@ -2178,6 +2198,12 @@ class GpuSetupDialog(QDialog):
         self.thread.done.connect(self._finish)
         self.thread.finished.connect(self._thread_ended)
         self.thread.start()
+
+    def draw_instead(self):
+        """「AI 作画で作る」。動いている準備は、止めてから閉じる。"""
+        self.draw = True
+        self.exit.button.setEnabled(False)
+        self.close()
 
     def cancel(self):
         if self.running():
@@ -2270,6 +2296,7 @@ class GpuSetupDialog(QDialog):
     def _show_result(self, result):
         """手順の印と文を、その結果の物にする。"""
         from . import debuglog
+        from .getting_started import accent
         setup = getattr(self, "setup", None)
         mode, fallback = getattr(setup, "mode", "gpu"), getattr(setup, "fallback", False)
         if result == "ok":
@@ -2278,6 +2305,8 @@ class GpuSetupDialog(QDialog):
                 bar.setValue(100)
             note = self.done_note(mode) if callable(self.done_note) else self.done_note
             self.message.setText(done_text(mode, fallback) + ("\n" + note if note else ""))
+            if self.exit:
+                self.exit.hide()
         else:
             if 0 <= self._current < len(self.marks):
                 self.marks[self._current].setText("×")
@@ -2286,6 +2315,11 @@ class GpuSetupDialog(QDialog):
             self.message.setText(f"{failure_text(result, mode, fallback)}{kept}\n詳しい記録: {log}")
             self.retry_button.setVisible(result != "unsupported")
             self.copy_button.setVisible(result not in ("unsupported", "cancelled"))
+            if self.exit:  # 止まった準備を繰り返させるより、いま作れる方を勧める
+                self.exit.lead_with(True)
+                accent(self.retry_button, False)
+                self.exit.button.setDefault(True)
+                self.exit.button.setFocus()
 
     def copy_record(self):
         """止まった準備の記録を、名前を伏せてクリップボードに入れる。"""

@@ -700,6 +700,39 @@ class SetupTest(Case):
         (self.data / bundled_ai.GPU_FOLDER / "ready").unlink()
         self.assertEqual(getting_started.gpu_unused_cause(), "")
 
+    def test_the_reason_the_gpu_was_refused_outlives_a_setup_that_does_not_look_at_it(self):
+        """生成モデルを選ばない準備は GPU を見ない。前の理由を忘れると、また断られる取得を勧める。"""
+        self.assertEqual(self.setup_with(fail=(gpu_setup.CHECK,), says="AssertionError").run(), "ok")
+        self.assertFalse(getting_started.needs_gpu_setup())
+
+        def for_cpu():
+            setup = self.setup_with()
+            setup.gpu_wanted = False
+            return setup
+        self.assertEqual(for_cpu().run(), "ok")  # 同梱の一式を使うとき
+        self.assertEqual(getting_started.gpu_unused_cause(), True)
+        bundled_ai.mark(True)  # 同梱の部品が壊れて、CPU 用の環境を作るとき
+        self.assertIsNone(bundled_ai.find())
+        stopped = for_cpu()
+        self.runner.on_call = lambda command: stopped.cancel() if "req.txt" in " ".join(command) else None
+        self.assertEqual(stopped.run(), "cancelled")
+        self.assertEqual(for_cpu().run(), "ok")
+        self.assertEqual(ai_movie.managed_python(), (str(self.data / "cpu-1.4" / "Scripts" / "python.exe"), "cpu"))
+        self.assertEqual(getting_started.gpu_unused_cause(), True)
+        self.assertFalse(getting_started.needs_gpu_setup())
+        # 前に作った CPU 用の環境がある所で、途中でやめたときと、終えたとき
+        stopped = for_cpu()
+        self.runner.on_call = lambda command: stopped.cancel()
+        self.assertEqual(stopped.run(), "cancelled")
+        self.assertEqual(ai_movie.managed_python()[1], "cpu")
+        self.assertEqual(getting_started.gpu_unused_cause(), True)
+        self.assertEqual(for_cpu().run(), "ok")
+        self.assertEqual(getting_started.gpu_unused_cause(), True)
+        # GPU があるかを見た準備のあとは、前の理由を、どちらの置き場にも残さない
+        self.assertEqual(self.setup_with(gpu=False).run(), "ok")
+        self.assertEqual(getting_started.gpu_unused_cause(), "")
+        self.assertFalse(list(self.data.rglob(gpu_setup.GPU_UNUSED)))
+
     def test_a_failed_or_cancelled_gpu_setup_leaves_the_bundle_usable(self):
         setup = self.setup_with(fail=("cu128",), says="ConnectionError: gone")
         self.assertEqual(setup.run(), "torch:network")

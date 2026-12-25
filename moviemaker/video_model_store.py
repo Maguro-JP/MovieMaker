@@ -11,8 +11,10 @@ from http.client import HTTPException, IncompleteRead
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import ssl
 import stat
 import time
+import uuid
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
@@ -21,12 +23,15 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import net_route
 from .atomic_output import commit_new_file
-from .model_paths import shared_hub_dir
+from .model_paths import hub_folder, shared_hub_dir, spare_hubs
 
 REPOSITORY = "Comfy-Org/Wan-2.2"
 REVISION = "5df3a4a3ed0628002308022198249dbbbd045d09"
 CHUNK_SIZE = 1024 * 1024
-MAX_RANGE_RETRIES = 2
+# 取得が切れたとき、つなぎ直す前の待ち時間（秒）。少しでも進めば最初に戻る。全部を待っても 1 バイトも進まなければ打ち切る。
+# 最初は待たない。Wi-Fi の切り替わりや回線の再起動は数十秒で戻るので、合わせて約 2 分待つ
+STALL_WAITS = (0, 2, 5, 10, 20, 30, 60)
+MAX_RANGE_RETRIES = len(STALL_WAITS)
 # 配布元が混雑（HTTP 429/503）で断ったときに、待ってから取り直す回数と待ち時間（秒）
 BUSY_CODES = (429, 503)
 MAX_BUSY_RETRIES = 3
@@ -37,9 +42,10 @@ _sleep = time.sleep
 # いまの取得の、中止を確かめる関数。モデルごとの取得の窓口（_open）を通さずに、_open_url へ渡す
 _cancel_now = ContextVar("cancel_now", default=None)
 # 完成した取りかけの名前を変えられないとき（Windows で、別の画面やウイルス対策が同じファイルを開いている間）に、
-# 待ってやり直す回数と待ち時間（秒）
-PUBLISH_RETRIES = 5
-PUBLISH_WAIT = 0.2
+# 待ってやり直す回数と待ち時間（秒）。数 GB のファイルの検査には数十秒かかるので、合わせて 2 分待つ
+PUBLISH_RETRIES = 240
+PUBLISH_WAIT = 0.5
+HOLD_TOLD = 2  # この回数を待っても使えなければ、待っていることを知らせる（約 1 秒）
 
 
 # 失敗の文の結び。取りかけが残らない失敗で「取りかけの分も残る」と言わないように、2 つを使い分ける
@@ -51,6 +57,8 @@ _SPACE_LEAD = ("空きを作るか、空きのあるドライブを保存先（�
 RETRY_HINT = _RETRY_LEAD + KEPT_BOTH
 SPACE_HINT = _SPACE_LEAD + KEPT_BOTH
 RESTART_NOTE = "配布元が続きからの取得に応じないため、最初から取得します。"
+HOLD_NOTE = "ほかのアプリ（ウイルス対策など）がこのファイルを使っているため、終わるのを待っています（最長 2 分）。"
+CUT_NOTE = "通信が切れたため、つなぎ直しています。取得した分は残っています。"
 REFETCH_NOTE = "取りかけが壊れていたため、このファイルを最初から取り直しています。"
 
 
@@ -75,6 +83,10 @@ class ModelInvalidError(ModelStoreError):
     def __init__(self, text, paths):
         super().__init__(text)
         self.paths = tuple(paths)
+
+
+class _UnfitDrive(ModelStoreError):
+    """保存先のドライブの形式では、大きいモデルを置けない。"""
 
 
 class ModelRangeError(ModelStoreError):
@@ -120,8 +132,67 @@ def snapshot_root(cache: str | Path | None = None) -> Path:
     raw = cache if cache is not None else shared_hub_dir()
     if raw is None:
         raise ModelStoreError("共有モデルの保存先を指定してください。")
-    return (Path(raw).expanduser().resolve()
-            / "moviemaker-video" / "Comfy-Org--Wan-2.2" / REVISION)
+    return settled(Path(raw).expanduser().resolve()
+                   / "moviemaker-video" / "Comfy-Org--Wan-2.2" / REVISION, FILES)
+
+
+def _spares(root):
+    """root に書けないとき、同じモデルを代わりに置く場所。共有の置き場の外（場所を名指しされた物）には無い。"""
+    try:
+        if root.parents[2] != hub_folder().expanduser().resolve():
+            return ()
+        name = Path(*root.parts[-3:])
+        return tuple(spare for hub in spare_hubs() if (spare := hub.expanduser().resolve() / name) != root)
+    except (OSError, RuntimeError):
+        return ()
+
+
+def _moved_from(spare):
+    """代わりの場所の隣に置く、もとの保存先の控え。利用者が保存先を選び直したら、そちらを使うために残す。"""
+    return spare.with_name(spare.name + ".from")
+
+
+def _origin(spare):
+    """代わりの場所に物があるときの、もとの保存先。控えが無いか、読めないときは None。"""
+    try:
+        return Path(_moved_from(spare).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _left(root, files):
+    """root でこれから取得する量。大きさの合うファイルと、続きに使える取りかけの分を引く。中身は読まない。"""
+    missing = [item for item in files if not files_present(root, (item,))]
+    return sum(item.size for item in missing) - sum(size for _, size in partial_files(root, missing))
+
+
+def settled(root, files):
+    """root にあるはずのモデルを、実際に読む場所。書けずに代わりの場所へ取得した物は、そちらを返す。
+
+    取得の画面と、作成の処理の、どちらもここを通す。別々に決めると、取得済みなのに見つからない。
+    途中まで取得した物は、控えのある間だけ、続きを取るためにそちらを返す。何も取れていない場所は返さない。
+    控えだけが残っていても、もとの保存先を直せば使えるようにするため。
+    読むだけで、書いて試すことはしない（何も作らない）。もとの保存先に戻すかは、取得を始めるとき（_install）に決める。
+    """
+    try:
+        # 代わりの場所が無い PC がほとんどなので、共有の置き場の設定を読む前に、あるかを見る
+        if not any(os.path.isdir(hub / root.parts[-3]) for hub in spare_hubs()):
+            return root
+        found = [spare for spare in _spares(root) if spare.is_dir()]
+    except (OSError, RuntimeError):
+        return root
+    if not found:
+        return root
+    here = files_present(root, files)
+    best, least = root, sum(item.size for item in files)
+    for spare in found:
+        moved = _origin(spare) == root
+        if files_present(spare, files):
+            if moved or not here:
+                return spare
+        elif moved and not here and (left := _left(spare, files)) < least:
+            best, least = spare, left
+    return best
 
 
 def _location(root: Path, artifact: ModelFile) -> Path:
@@ -340,6 +411,41 @@ def _wait(seconds, cancel):
     _cancelled(cancel)
 
 
+# 待っても使えなかったファイルの文の終わり。権限が付いたままのファイルは、待っても直らないので、抜ける道も書く
+_HELD_FIX = ("何度試しても同じときは、このファイルを別の場所へ移すか、別の保存先（環境変数 LLM_HOME、または AtelIer の設定の"
+             "モデルの置き場）を選んでください。")
+_IN_USE = (32, 33)  # Windows が、ほかのアプリがファイルを使っているときに返す番号
+
+
+def _held(action, cancel, tell, folder, busy):
+    """action を行う。ほかのアプリがファイルを開いていて断られたら、少しずつ待ってやり直す。
+
+    Windows では、ウイルス対策や検索の索引が、できたばかりの大きいファイルを読み終えるまで、開くことも
+    名前を変えることも、PermissionError で断られる。待っている間も中止できる。最後まで断られたら、busy の文で伝える。
+    folder は、そのファイルのフォルダー。書けない場所は待っても直らないので、待たずに PermissionError を出す。
+    ただし、使用中だと Windows がはっきり答えたときは、読むだけの場所でも待つ。
+    """
+    for attempt in range(PUBLISH_RETRIES + 1):
+        try:
+            return action()
+        except PermissionError as exc:
+            if not attempt and getattr(exc, "winerror", None) not in _IN_USE and _write_error(folder):
+                raise
+            if attempt == PUBLISH_RETRIES:
+                raise ModelStoreError(busy) from None
+        if attempt == HOLD_TOLD:
+            tell()
+        _wait(PUBLISH_WAIT, cancel)
+
+
+def _tell(progress, artifact, text, done):
+    """取得の途中で伝える文。画面は進み具合と一緒に出すので、いまの進み具合も渡す。空の文は、前の文を消す。"""
+    note = getattr(progress, "note", None)
+    if note is not None:
+        note(artifact, text)
+        progress(artifact, done, artifact.size)
+
+
 def _open_busy_aware(open_stream, cancel):
     """配布元が混雑で断ったら（429/503）、Retry-After だけ待って最大 MAX_BUSY_RETRIES 回取り直す。"""
     busy = 0
@@ -359,12 +465,26 @@ def _open_busy_aware(open_stream, cancel):
             _cancel_now.reset(current)
 
 
+_CUTS = (URLError, TimeoutError, ConnectionError, HTTPException, ssl.SSLError)
+# 上の種類に入らずに届く、回線が無くなった失敗
+_LINE_LOST = (errno.ENETDOWN, errno.ENETUNREACH, errno.ENETRESET, errno.EHOSTUNREACH)
+
+
+def _is_cut(exc):
+    """つなぎ直せば続けられる失敗か。配布元がはっきり断った物（無いファイル、混雑）は数えない。"""
+    if isinstance(exc, HTTPError):
+        return exc.code >= 500 and exc.code not in BUSY_CODES
+    return isinstance(exc, _CUTS) or isinstance(exc, OSError) and exc.errno in _LINE_LOST
+
+
 def _incoming(src):
     try:
         return src.read(CHUNK_SIZE), False
     except IncompleteRead as exc:
         return exc.partial, True
-    except (TimeoutError, ConnectionError):
+    except (OSError, HTTPException) as exc:
+        if not _is_cut(exc):
+            raise
         return b"", True
 
 
@@ -478,48 +598,57 @@ def _open_partial(part: Path, artifact, shown=None):
     return dst
 
 
-def _publish(tmp: Path, path: Path, cancel):
+def _publish(tmp: Path, path: Path, cancel, tell=lambda: None):
     """照合を通った取りかけを、最終の名前にする。
 
     Windows では、別の画面、ウイルス対策、検索の索引が同じ取りかけを開いている間、名前の変更が
-    共有違反（PermissionError）で断られる。相手はすぐに閉じるので、短く待ってやり直す。
+    共有違反（PermissionError）で断られる。相手が閉じるまで待ってやり直す（_held）。
     それでも変えられないときは、誰が開いているかは分からないので、原因を 1 つに決めずに、
     取得した分が残ることと、次にすることを伝える（取りかけは完成したまま残り、次は通信なしで終わる）。
     """
-    for attempt in range(PUBLISH_RETRIES + 1):
-        try:
-            return commit_new_file(tmp, path)
-        except PermissionError:
-            if attempt == PUBLISH_RETRIES:
-                raise ModelStoreError(
-                    "このファイルを、別の画面かほかのアプリ（ウイルス対策など）が使っているため、保存を終えられませんでした: "
-                    f"{path.name}。取得した分は残っています。"
-                    "少し待ってから、もう一度「ダウンロード」を押してください。") from None
-            _wait(PUBLISH_WAIT, cancel)
+    return _held(lambda: commit_new_file(tmp, path), cancel, tell, path.parent,
+                 "このファイルを、別の画面かほかのアプリ（ウイルス対策など）が使っているため、保存を終えられませんでした: "
+                 f"{path.name}。取得した分は残っています。"
+                 "少し待ってから、もう一度「ダウンロード」を押してください。")
+
+
+def _check_free(root, artifact, cancel, tell=lambda: None):
+    """ファイルを照合する。ウイルス対策などが開いている間は待つ。"""
+    path = root / artifact.path
+    return _held(lambda: _check(root, artifact, cancel), cancel, tell, path.parent,
+                 f"取得したファイルを、ほかのアプリ（ウイルス対策など）が使っているため、照合できませんでした: {path}。"
+                 "取得した分は残っています。少し待ってから、もう一度「ダウンロード」を押してください。" + _HELD_FIX)
+
+
+def _check_all(root, files, progress, cancel):
+    """files を全部照合する。待っていることを知らせたファイルは、使えるようになったら知らせを消す。"""
+    states, told = [], []
+    for item in files:
+        states.append(_check_free(root, item, cancel, lambda: told.append(_tell(progress, item, HOLD_NOTE, item.size))))
+        if told:
+            told.clear()
+            _tell(progress, item, "", item.size)
+    return tuple(states)
 
 
 ASIDE = ".broken"  # 壊れたファイルの名前の後ろに付ける印
 
 
-def set_aside(path: Path, check=lambda: None) -> Path:
+def set_aside(path: Path, check=lambda: None, tell=lambda: None) -> Path:
     """壊れたファイルを、消さずに、同じフォルダーの中で名前だけ変えて、取り直せるようにする。変えたあとの場所を返す。
 
     利用者が置いた物かもしれないので、前に残した物も上書きしない。
+    check は、中止されたら例外を出す関数。tell は、ほかのアプリが閉じるのを待っていることを知らせる関数。
+    書けない場所では、待たずに PermissionError を出す。
     """
     target, count = path.with_name(path.name + ASIDE), 1
     while os.path.lexists(target):
         count += 1
         target = path.with_name(f"{path.name}{ASIDE}-{count}")
-    for attempt in range(PUBLISH_RETRIES + 1):
-        try:
-            os.rename(path, target)
-            return target
-        except PermissionError:  # Windows では、ウイルス対策などが開いている間は、名前を変えられない
-            if attempt == PUBLISH_RETRIES:
-                raise ModelStoreError(f"壊れたファイルを、ほかのアプリ（ウイルス対策など）が使っているため、取得し直せませんでした: {path}。"
-                                      "少し待ってから、もう一度「ダウンロード」を押してください。") from None
-            check()
-            _sleep(PUBLISH_WAIT)
+    _held(lambda: os.rename(path, target), check, tell, path.parent,
+          f"壊れたファイルを、ほかのアプリ（ウイルス対策など）が使っているため、取得し直せませんでした: {path}。"
+          "少し待ってから、もう一度「ダウンロード」を押してください。")
+    return target
 
 
 def aside_note(paths) -> str:
@@ -544,15 +673,30 @@ def _open_from(artifact, start, opener, resume, cancel):
     return _open_busy_aware(lambda: opener(artifact), cancel), False
 
 
-def _stage_one(root, state, opener, progress, cancel, resume=None):
+def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
+    """1 つのファイルを取得する。line は、この取得で通信ができた印（ファイルをまたいで渡す）。
+
+    一度つながったあとの切断は、回線の側の一時的な物とみなしてつなぎ直す。初めからつながらないときは、すぐに伝える。
+    """
+    line = {"worked": False} if line is None else line
     path = state.path
     artifact = state.artifact
     _cancelled(cancel)
     path.parent.mkdir(parents=True, exist_ok=True)
     _location(root, artifact)
     tmp = _partial_path(path)
+    held = []  # ほかのアプリを待っていることを知らせた印。使えるようになったら、知らせを消す
+
+    def tell_held(done=artifact.size):
+        held.append(True)
+        _tell(progress, artifact, HOLD_NOTE, done)
     try:
-        dst = _open_partial(tmp, artifact, _shown(root, tmp))
+        dst = _held(lambda: _open_partial(tmp, artifact, _shown(root, tmp)), cancel, lambda: tell_held(0), tmp.parent,
+                    f"取りかけのファイルを、ほかのアプリ（ウイルス対策など）が使っているため、続きを取得できませんでした: {tmp}。"
+                    "取得した分は残っています。少し待ってから、もう一度「ダウンロード」を押してください。" + _HELD_FIX)
+        if held:
+            held.clear()
+            _tell(progress, artifact, "", 0)
     except ModelStoreError:
         # 取りかけが残っていれば、別の画面がまだ使っている
         if os.path.lexists(tmp) or _check(root, artifact, cancel).status != "verified":
@@ -572,7 +716,9 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
         with dst:
             sha = hashlib.sha256()
             count = 0
-            ranges = 0
+            # 進んだかは、これまでの一番先より先へ行けたかで見る。最初から取り直す配布元で、同じ所で切れ続けても終わるように
+            best = stalls = 0
+            cut_told = False
             if resume is None:
                 dst.truncate(0)
             while chunk := dst.read(CHUNK_SIZE):
@@ -583,10 +729,30 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
                 progress(artifact, count, artifact.size)
             # 前の回の取りかけを、照合に含めているか。含めた照合が落ちたら、壊れていたのは取りかけ
             carried = count > 0
+            best = count
+
+            def again():
+                """つなぎ直す前に待つ。進まないまま、決めた回数を使い切っていれば False。"""
+                nonlocal stalls, cut_told
+                if stalls >= MAX_RANGE_RETRIES:
+                    return False
+                wait = STALL_WAITS[min(stalls, len(STALL_WAITS) - 1)]
+                stalls += 1
+                if wait and not cut_told:
+                    cut_told = True
+                    _tell(progress, artifact, CUT_NOTE, count)
+                _wait(wait, cancel)
+                return True
+
             while True:
                 while count != artifact.size:
                     _cancelled(cancel)
-                    stream, continued = _open_from(artifact, count, opener, resume, cancel)
+                    try:
+                        stream, continued = _open_from(artifact, count, opener, resume, cancel)
+                    except (OSError, HTTPException) as exc:
+                        if resume is None or not line["worked"] or not _is_cut(exc) or not again():
+                            raise
+                        continue
                     with stream as src:
                         if not continued:
                             if count:
@@ -603,22 +769,27 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
                             _cancelled(cancel)
                             chunk, interrupted = _incoming(src)
                             if chunk:
+                                line["worked"] = True
                                 count += len(chunk)
                                 if count > artifact.size:
                                     discard = True
                                     raise ModelStoreError(f"モデルの容量が一致しません: {path.name}")
                                 dst.write(chunk)
                                 sha.update(chunk)
+                                if count > best:
+                                    best, stalls = count, 0
+                                    if cut_told:
+                                        cut_told = False
+                                        _tell(progress, artifact, "", count)
                                 if progress is not None:
                                     progress(artifact, count, artifact.size)
                             if interrupted or not chunk:
                                 break
                     if count == artifact.size:
                         break
-                    if resume is None or not count or ranges >= MAX_RANGE_RETRIES:
+                    if resume is None or not count and not line["worked"] or not again():
                         raise ModelStoreError(f"モデルの取得が途中で止まりました: {path.name}。{_RETRY_LEAD}"
                                               f"{KEPT_BOTH if count else KEPT_VERIFIED}")
-                    ranges += 1
                 if hmac.compare_digest(sha.hexdigest(), artifact.sha256):
                     break
                 if not carried:
@@ -628,7 +799,7 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
                 # carried を下ろすので、取り直した物の照合が落ちたら、繰り返さずに失敗で返る
                 carried = False
                 sha = hashlib.sha256()
-                count = ranges = 0
+                count = best = stalls = 0
                 dst.seek(0)
                 dst.truncate()
                 note = getattr(progress, "note", None)
@@ -642,14 +813,16 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
         _location(root, artifact)
         # Atomic no-replace publication. If a file appeared, never replace it.
         try:
-            _publish(tmp, path, cancel)
+            _publish(tmp, path, cancel, tell_held)
+            if held:
+                _tell(progress, artifact, "", artifact.size)
         except FileNotFoundError:
             # 照合のために閉じてから名前を変えるまでの間に、別の画面が同じ取りかけを完成させると、取りかけは無くなる
-            if _check(root, artifact, cancel).status != "verified":
+            if _check_free(root, artifact, cancel, tell_held).status != "verified":
                 raise
         except FileExistsError:
             discard = True
-            if _check(root, artifact, cancel).status != "verified":
+            if _check_free(root, artifact, cancel, tell_held).status != "verified":
                 raise ModelStoreError(f"既存ファイルがあるため上書きしません: {path.name}") from None
         discard = True
     except HTTPError as exc:
@@ -659,17 +832,20 @@ def _stage_one(root, state, opener, progress, cancel, resume=None):
                                   f"数分待ってから、もう一度「ダウンロード」を押してください。{kept()}") from None
         raise ModelStoreError(f"配布元からファイルを受け取れませんでした（HTTP {exc.code}）: {path.name}。"
                               f"時間をおいて、もう一度「ダウンロード」を押してください。{kept()}") from None
-    except (URLError, TimeoutError, ConnectionError, HTTPException):
+    except _CUTS:
         # 接続後の応答待ちで切れたときは URLError に包まれずに届くので、まとめて通信の失敗として扱う
         raise ModelStoreError(f"通信に失敗しました: {path.name}。{_RETRY_LEAD}{kept()}") from None
     except OSError as exc:
+        if _is_cut(exc):
+            raise ModelStoreError(f"通信に失敗しました: {path.name}。{_RETRY_LEAD}{kept()}") from None
         if exc.errno != errno.ENOSPC:
             raise
         # 取りかけが保存先を使ったまま残るので、どこにあるかと、空きを作る手段を伝える
         note = _partial_note(partial_files(root, (artifact,))) if kept() == KEPT_BOTH else ""
         raise ModelStoreError(f"保存先の空き容量が足りなくなりました。{_SPACE_LEAD}{kept()}。{note}") from None
     finally:
-        with suppress(FileNotFoundError):
+        # 片付けられないこと（ほかのアプリが開いている）で、取得の結果を失敗に変えない。残っても、次の取得で照合する
+        with suppress(FileNotFoundError, PermissionError):
             if discard or tmp.lstat().st_size == 0:
                 tmp.unlink()
 
@@ -698,10 +874,121 @@ def _windows_volume_format(path):
     return None
 
 
+def _write_error(root):
+    """root に書けるかを、実際に書いて試す。書けないときは、その失敗を返す。試しに作った物は片付ける。
+
+    権限の印を読むだけでは、フォルダーの保護（ウイルス対策の機能）や、読むだけの共有フォルダーで断られることが分からない。
+    空きの不足はここでは見ない（足りない量を、_install_at が伝える）。
+    """
+    made, trial = [], root / f".moviemaker-{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        folder = root
+        while not folder.exists() and folder != folder.parent:
+            made.append(folder)
+            folder = folder.parent
+        root.mkdir(parents=True, exist_ok=True)
+        trial.write_bytes(b"0")
+    except OSError as exc:
+        return None if exc.errno == errno.ENOSPC else exc
+    finally:
+        with suppress(OSError):
+            trial.unlink()
+        for folder in made:
+            with suppress(OSError):
+                folder.rmdir()
+    return None
+
+
+def _refusal(root, files):
+    """root に files を置けるかを、書いて試す。置けないときは、その失敗を返す。
+
+    保存先には書けて、中のフォルダーだけが断る形（別の利用者が作ったフォルダー）もあるので、どちらも試す。
+    """
+    folders = dict.fromkeys([root, *((root / item.path).parent for item in files)])
+    return next((error for folder in folders if (error := _write_error(folder))), None)
+
+
+def _too_big_for(root, files):
+    """root のドライブの形式（FAT32 など）では、files のどれかを置けないか。"""
+    if all(item.size < 2**32 for item in files):
+        return False
+    anchor = root
+    while not anchor.exists() and anchor != anchor.parent:
+        anchor = anchor.parent
+    return _windows_volume_format(anchor) in {"FAT", "FAT12", "FAT16", "FAT32"}
+
+
+def _has_room(root, files):
+    """root に、files の残りを全部置けるか。つながっていて、書けて、大きいファイルを置け、空きが足りること。何も残さない。"""
+    try:
+        if not Path(root.anchor).exists() or _too_big_for(root, files) or _refusal(root, files):
+            return False
+        anchor = root
+        while not anchor.exists():
+            anchor = anchor.parent
+        return shutil.disk_usage(anchor).free >= _left(root, files)
+    except (OSError, ModelStoreError):
+        return False
+
 
 def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
-    states = tuple(_check(root, item, cancel) for item in files)
+    """files を root に取得し、照合する。root に書けなければ、代わりの場所に取得して、その場所を知らせる。
+
+    代わりを使うのは、書けないときと、ドライブの形式で大きいファイルを置けないときだけにする。ドライブが外れているときは、
+    つなげば使えるので移さない。空きが足りないときも移さない。どちらも、黙って数 GB を取り直すことになる。
+    書ける場所のファイルを、ほかのアプリがつかんでいるだけのときも移さない。
+    代わりの場所は、残りを全部置ける所だけを選ぶ。無ければ、もとの失敗を伝え、何も作らない。
+
+    root が、途中まで取得した代わりの場所のことがある（settled）。もとの保存先を使えるようになっていて、
+    残りがそちらの方が多くないか、代わりの場所に置ききれないときは、もとの保存先に戻す。
+    """
+    line = {"worked": False}
+    place = getattr(progress, "place", None) or (lambda text: None)
+    home = _origin(root)
+    if home is None or root not in _spares(home):
+        home = root
+    start = root
+    if home != root and not files_present(root, files) and _has_room(home, files) and (
+            _left(home, files) <= _left(root, files) or not _has_room(root, files)):
+        start = home
+        # 控えを消すと、次からは、もとの保存先を読む。消せなくても、この回の取得は進める
+        with suppress(OSError):
+            _moved_from(root).unlink()
+        place(back_note(home, root))
+    try:
+        return _install_at(start, files, opener, progress, cancel, resume, line)
+    except (OSError, _UnfitDrive) as refused:
+        if isinstance(refused, OSError) and (
+                refused.errno == errno.ENOSPC or not Path(start.anchor).exists() or _refusal(start, files) is None):
+            raise
+        spares = [spare for spare in _spares(home) if spare != start and _has_room(spare, files)]
+        if not spares:
+            raise
+    spare = min(spares, key=lambda spare: _left(spare, files))  # 途中まで取得した所があれば、続きを使う
+    with suppress(OSError):  # 控えを残せなくても、そろえば見つかる（settled）
+        spare.mkdir(parents=True, exist_ok=True)
+        _moved_from(spare).write_text(str(home), encoding="utf-8")
+    place(moved_note(home, spare))
+    return _install_at(spare, files, opener, progress, cancel, resume, line)
+
+
+def moved_note(root, spare):
+    """モデルを、決めてある保存先と違う場所に置くことの知らせ。"""
+    return f"保存先（{root}）には置けないため、次の場所に保存します。\n{spare}"
+
+
+def back_note(root, spare):
+    """代わりの場所をやめて、決めてある保存先に戻すことの知らせ。残った物は、利用者が空きを作れるように場所を伝える。"""
+    return (f"保存先（{root}）に置けるようになったため、そちらに保存します。"
+            f"次の場所に残っている途中の物は、もう使わないので、消してかまいません。\n{spare}")
+
+
+def _install_at(root, files, opener, progress, cancel, resume, line):
+    states = _check_all(root, files, progress, cancel)
     invalid = [_shown(root, s.path) for s in states if s.status == "invalid"]
+    wanted = [s.artifact for s in states if s.status != "verified"]
+    if wanted and Path(root.anchor).exists() and (error := _refusal(root, wanted)):
+        raise error
     if invalid:
         # 利用者が置いたファイルかもしれないので、消さない。どのファイルかと、続け方（移す）を伝える。
         # 1 件ずつ伝えると、移すたびに次の 1 件で止まるので、全部を出す
@@ -716,9 +1003,8 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
             if anchor == anchor.parent:  # ドライブそのものが無い。上へたどっても終わらない
                 raise ModelStoreError(f"{_no_drive(root)}もう一度「ダウンロード」を押してください。")
             anchor = anchor.parent
-        if (any(s.status == "missing" and s.artifact.size >= 2**32 for s in states)
-                and _windows_volume_format(anchor) in {"FAT", "FAT12", "FAT16", "FAT32"}):
-            raise ModelStoreError(
+        if _too_big_for(anchor, [s.artifact for s in states if s.status == "missing"]):
+            raise _UnfitDrive(
                 "FAT32などの保存先は4 GB以上のファイルを保存できません。"
                 "モデルの保存先（LLM_HOME）にNTFSまたはexFATを指定してください。")
         # 取りかけの分はもう保存先を使っているので、これから要る分だけを比べる
@@ -734,8 +1020,8 @@ def _install(root, files, opener, progress=None, cancel=None, *, resume=None):
         return states
     for item in states:
         if item.status == "missing":
-            _stage_one(root, item, opener, progress, cancel, resume)
-    verified = tuple(_check(root, item, cancel) for item in files)
+            _stage_one(root, item, opener, progress, cancel, resume, line)
+    verified = _check_all(root, files, progress, cancel)
     if any(item.status != "verified" for item in verified):
         raise ModelStoreError("取得後にファイルが変わったため、確認できません。")
     return verified
@@ -745,7 +1031,8 @@ def download_video_files(*, confirmed_revision: str, cache: str | Path | None = 
                          progress=None, cancel=None) -> tuple[FileState, ...]:
     """Explicitly download only this manifest; nothing is fetched at import
     time. If a transfer is interrupted, the missing part is resumed with
-    Range requests, up to MAX_RANGE_RETRIES automatic retries. After a failure
+    Range requests for as long as it advances; it gives up only after
+    MAX_RANGE_RETRIES automatic retries in a row without a new byte. After a failure
     or a cancel the ".part" file stays, and the next call continues from it; it
     is published only after its full SHA-256 matches. When the hub
     answers 429/503, it waits (Retry-After) and retries up to MAX_BUSY_RETRIES."""

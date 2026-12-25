@@ -47,8 +47,8 @@ def snapshot_root(cache=None):
     raw = cache if cache is not None else store.shared_hub_dir()
     if raw is None:
         raise store.ModelStoreError("共有モデルの保存先を指定してください。")
-    return (Path(raw).expanduser().resolve()
-            / "moviemaker-video" / "Xenova--opus-mt-ja-en" / REVISION)
+    return store.settled(Path(raw).expanduser().resolve()
+                         / "moviemaker-video" / "Xenova--opus-mt-ja-en" / REVISION, _FILES)
 
 
 def _open(artifact, start=0):
@@ -61,7 +61,7 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
         raise store.ModelStoreError("翻訳モデルのこの版の取得を明示的に確認してください。")
     root = snapshot_root(cache)
     store._install(root, _FILES, _open, progress, cancel, resume=_open)
-    return root
+    return snapshot_root(cache)  # 書けない保存先では、代わりの場所に入っている
 
 
 def verified_root(cache=None, *, cancel=None):
@@ -118,12 +118,13 @@ def find(cache=None, model_path=""):
     return fetched(_LEGACY_FILES)
 
 
-def configure_worker(config, env, cache=None, *, check=lambda: None):
+def configure_worker(config, env, cache=None, *, check=lambda: None, tell=lambda text: None):
     """日本語の指示のとき、作成の処理に、翻訳モデルの場所を渡す。渡す物は、中身まで照合する。
 
     壊れていても、ほかにそろった物があれば、それで続ける。どこにも無ければ、次の作成の前の窓で取り直せる形にし、
     次にすることを伝えて止める。
     そのまま進めると、作成の処理が、大きさも伝えずに約 430 MB を取り直す。
+    tell は、壊れたファイルをほかのアプリが閉じるのを待っていることを、画面に伝える関数。
     """
     if not re.search(r"[ぁ-ヿ一-鿿]", config.get("prompt", "")):
         return
@@ -154,7 +155,7 @@ def configure_worker(config, env, cache=None, *, check=lambda: None):
         except store.ModelDownloadCancelled:
             raise
         except store.ModelStoreError as exc:
-            text = repair({"prompt": config["prompt"]}, {"MOVIEMAKER_TRANSLATOR": str(root)}, check)
+            text = repair({"prompt": config["prompt"]}, {"MOVIEMAKER_TRANSLATOR": str(root)}, check, tell=tell)
             other = find(raw, beside)
             if other in (None, root):
                 raise store.ModelStoreError(text or f"{exc}。{AGAIN}") from exc

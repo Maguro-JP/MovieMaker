@@ -319,11 +319,11 @@ class WanDownloadTest(Case):
         self.pc("gpu")
         self.free(100 * GB)
         editor = self.editor()
-        self.choose(editor, "wan")
         for name, start in (("指示", lambda: editor.start_tab_instruction(self.request())),
                             ("チャット", lambda: self.send(editor))):
             with self.subTest(name):
                 self.job.reset_mock()
+                self.choose(editor, "wan")
                 box, text = self.ask(editor, start)
                 self.job.assert_not_called()
                 self.assertIn("28.9 GB", text)
@@ -331,7 +331,7 @@ class WanDownloadTest(Case):
                 self.assertIn(str(self.root / "models" / "huggingface"), text)
                 with patch.object(first_setup.FirstSetup, "_next",
                                   lambda dialog: (setattr(dialog, "outcome", "ok"), dialog.accept())):  # 取得が済んだ
-                    self.click(box, "まとめて準備して作る")
+                    self.click(box, "取得して作る")
                 self.job.assert_called_once()
                 editor._instruction_job = None
 

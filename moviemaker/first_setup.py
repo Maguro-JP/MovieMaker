@@ -33,9 +33,15 @@ SHARED_MODELS = {"wan21_model_store": "wan", "wan22_model_store": "wan22", "vace
                  "ltx_model_store": "ltx", "turbo_model_store": "turbo"}
 TRANSLATOR = "日本語を読むための翻訳モデル"
 RESUME = "続きから準備する"
+FETCH_RESUME = "続きから取得する"
 CHECK_SPACE = "空き容量をもう一度調べる"
 START = {"作成": "まとめて準備して作る", "相談": "まとめて準備して相談する"}
 START_ONLY = "まとめて準備する"
+# 部品はもうあり、モデルを取得するだけのとき。準備をまた求められたように読ませない
+FETCH = {"作成": "取得して作る", "相談": "取得して相談する"}
+FETCH_ALONE = "モデルを取得する"
+FETCH_ONLY = "AI の準備は要りません。モデルを取得するだけです。"
+GPU_START = "GPU 用の準備をして作る"  # 「AI 作画で作る」と並べるとき。どちらが準備の要る方かを、ボタンだけで見分けられるようにする
 
 
 @dataclass
@@ -143,7 +149,8 @@ def fetch_note(engine):
 
 
 def _ai_item(kind):
-    beside = kind == "gpu" and bool(bundled_ai.find())  # 同梱の一式に、GPU 用の PyTorch だけを足す
+    # 同梱の一式に、GPU 用の PyTorch だけを足す。中身の無い GPU 用の環境は、取得し終わった物に数えず、その環境に入れ直す
+    beside = kind == "gpu" and bool(bundled_ai.find()) and not getting_started.gpu_hollow()
     size, space = gpu_setup.torch_bytes(kind, beside)
     rough = False
     root = gpu_setup.data_root() or Path.home()
@@ -161,7 +168,7 @@ class Plan:
     """この PC と作り方から決めた、これから入れる物。もう入っている物は並べない。
 
     engine は頼まれた生成モデル。None なら、この PC で最初に選ばれる物。"" なら、生成モデルを使わない。
-    最初に選ばれる物は、GPU 用の準備が済んでいる PC のほかは、GPU があっても AI 作画。GPU 用の部品とモデルは数十 GB あり、
+    最初に選ばれる物は、GPU 用の準備と Wan 2.1 の取得が済んでいる PC のほかは、GPU があっても AI 作画。GPU 用の部品とモデルは数十 GB あり、
     取得や GPU の都合で止まると、最初の動画を作れない。動画モデルは、AI 作画で作れたあとに足す物にする。
     writer は、脚本か相談の文章モデルも使うか。swap は、GPU を使えないと分かったときに、別の作り方で続けてよいか。
     asked は最初に伝えた生成モデルで、settle のあとも変えない（替わったことを、あとで伝えるため）。
@@ -178,7 +185,7 @@ class Plan:
         # 偽なら、AI の準備でも、GPU 用の部品を入れない。脚本と相談は、いつも CPU で動く
         self.gpu_wanted = engine is not None and not (writer and not engine)
         self.kind = ready or ("cpu" if not self.gpu_wanted or self.blocked or video_preflight.nvidia_absent() else "gpu")
-        self.engine = ("wan" if self.kind == "gpu" else "turbo") if engine is None else engine
+        self.engine = ("wan" if self.kind == "gpu" and getting_started.wan_first() else "turbo") if engine is None else engine
         self.asked = self.engine
         self.gpu_note = ""  # GPU はあるのに使えなかったときの、理由とすること（別の作り方に替えたことと、いっしょに伝える）
         self.japanese, self.model_path, self.writer, self.swap = japanese, model_path, writer, swap
@@ -245,6 +252,10 @@ class Plan:
             self.model_path, self.writer = "", False
             self.items = [item for item in self.items if item.profile is None] + self._models()
 
+    def heavy(self):
+        """翻訳モデルのほかに、入れる物があるか。翻訳モデルはどの作り方でも要るので、それだけなら、作り方を替えても変わらない。"""
+        return any(item.name != TRANSLATOR for item in self.items)
+
     @property
     def size(self):
         return sum(item.size for item in self.items if not item.done)
@@ -274,6 +285,11 @@ class Plan:
 def size_text(size):
     """窓に出す大きさ。設定の小さなファイルだけを取得するときに、0 MB と出さない。"""
     return store.partial_size_text(size).removeprefix("約")
+
+
+def start_words(plan, work=""):
+    """始めるボタンの名前。AI の準備の要らないときに、準備と書かない。"""
+    return START.get(work, START_ONLY) if plan.setup else FETCH.get(work, FETCH_ALONE)
 
 
 def make_setup():
@@ -449,15 +465,20 @@ class FirstSetup(QDialog):
     閉じたときの outcome は、"ok"（全部済んだ）、"later"（始めなかった）、"stopped"（途中で止まった）。
     """
 
-    def __init__(self, parent, plan, *, work="", gpu=False, started=False, after=""):
+    _moved = ""  # いまの段のモデルを、決めてある保存先と違う場所に置いたことの知らせ
+
+    def __init__(self, parent, plan, *, work="", gpu=False, started=False, after="", drawing=None, draw_first=False, draw_note=""):
+        """drawing は、GPU 用の準備の代わりに AI 作画で作るときの Plan。渡すと、「AI 作画で作る」の出口を出す（offer_setup）。"""
         super().__init__(parent)
+        self.drawn = False  # 「AI 作画で作る」に替えたか
+        self._draw_next = False  # 動いている準備を止めたら、AI 作画へ進むか
+        self._draw_first = draw_first
         self.plan, self.work = plan, work
         self.outcome, self.stopped_at, self.log = "later", "", []
         self.job = None
         self._current = None
         self._closing = False
         self._error = ""
-        self.setWindowTitle("まとめて準備  |  MovieMaker")
         self.resize(600, 300)
         outer = QVBoxLayout(self)
         # 画面の低い PC でも、大きさ、保存先、空き容量を全部読んでから決められるように、中身をスクロールできるようにする
@@ -470,10 +491,12 @@ class FirstSetup(QDialog):
         root = self._root = QVBoxLayout(page)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
-        self.heading = QLabel("最初の 1 回だけ、GPU 用の準備が要ります" if plan.setup and getting_started.bundle_in_use()
-                              else "最初の 1 回だけ、準備が要ります" if plan.setup else "モデルの取得が要ります", objectName="heading")
+        self.heading = QLabel(objectName="heading")
         root.addWidget(self.heading)
         self._lead_words = gpu, after
+        self.exit = (getting_started.DrawInstead(self._draw_instead, drawing, draw_note, setup=plan.setup)
+                     if drawing is not None else None)
+        self._name()
         self.lead = _label(self._lead(gpu, after))
         root.addWidget(self.lead)
         self.table = PlanTable(plan)
@@ -506,6 +529,8 @@ class FirstSetup(QDialog):
             row.addWidget(button)
         # 低い画面でも、始められない理由がいつも見えるように、スクロールの外の、ボタンのすぐ上に出す
         outer.addWidget(self.facts.warning)
+        if self.exit:
+            outer.addWidget(self.exit)
         outer.addLayout(row)
         for widget in (self.bar, self.message, self.cancel_button):
             widget.hide()
@@ -518,25 +543,93 @@ class FirstSetup(QDialog):
         self._gpu_watch = getting_started.watch_gpu(self, self._learned_gpu)
         self._start_when_shown = started and not plan.shortage()
 
+    def _name(self):
+        """窓の題と見出しを、入れる物に合わせる。モデルを取得するだけの人に、準備と書かない。"""
+        plan = self.plan
+        self.setWindowTitle(("まとめて準備" if plan.setup else "モデルの取得") + "  |  MovieMaker")
+        self.heading.setText("モデルの取得が要ります" if not plan.setup
+                             else "選んである生成モデルは、GPU 用の準備がまだです" if self.exit and self._draw_first
+                             else "最初の 1 回だけ、GPU 用の準備が要ります" if getting_started.bundle_in_use()
+                             else "最初の 1 回だけ、準備が要ります")
+
+    @property
+    def _resume(self):
+        return RESUME if self.plan.setup else FETCH_RESUME
+
     def _lead(self, gpu, after):
         name = ENGINE_NAMES.get(self.plan.engine) if self.plan.swap else None
         after = after or {"作成": f"続けて「{name}」で動画を作ります。" if name else "続けて動画を作ります。",
                  "相談": "続けて相談を始めます。"}.get(self.work, "チャットに文を書くだけで、動画を作れます。" if name else "AI の機能を使えます。")
         if gpu and self.plan.setup:
             after += "この作り方には NVIDIA の GPU が要ります。使えない PC だと分かったときは、作らずにお知らせします。"
-        return f"次の物をこの PC に入れます。押すのは 1 回だけです。入れ終わると、{after}"
+        if self.exit and self.plan.setup and self._draw_first:
+            # いま選び直したのでない人は、なぜ準備の窓が出たのかが分からない
+            return ("選んである生成モデルは、NVIDIA の GPU 用の準備が済むまで使えません。下の「AI 作画で作る」なら、準備なしで作れます。"
+                    f"準備をするときは、次の物をこの PC に入れます。入れ終わると、{after}")
+        first = "次の物をこの PC に入れます。" if self.plan.setup else FETCH_ONLY
+        return f"{first}押すのは 1 回だけです。入れ終わると、{after}"
 
     def _offer(self, checked=False):
         """始める前の見せ方。空きが足りなければ、始める代わりに、調べ直すボタンにする。"""
         fits = self.facts.refresh(checked)
-        self.start_button.setText(START.get(self.work, START_ONLY) if fits else CHECK_SPACE)
-        self.start_button.setDefault(True)
-        self.start_button.setFocus()  # スペースキーでも、並び順で先の「あとで」にならない
+        words = GPU_START if self.exit and self.plan.setup and self.plan.kind == "gpu" else start_words(self.plan, self.work)
+        self.start_button.setText(words if fits else CHECK_SPACE)
+        self._show_exit()
+        self._recommend(self._draw_first and self.plan.setup)
+
+    def _recommend(self, drawing):
+        """Enter とスペースキーで押される、いちばん勧めるボタンを決める。並び順で先の「あとで」にはしない。"""
+        drawing = bool(self.exit) and not self.exit.isHidden() and drawing
+        if self.exit:
+            self.exit.lead_with(drawing)
+            getting_started.accent(self.start_button, not drawing)
+        button = self.exit.button if drawing else self.start_button
+        button.setDefault(True)
+        button.setFocus()
+
+    def _show_exit(self):
+        """AI の準備か、選んだ動画モデルの取得が残っている間だけ、出口を見せる。AI 作画へ替わったときは、もう要らない。"""
+        if self.exit:
+            waiting = any(not item.done and (item.profile is None or self.plan.engine != "turbo" and item.name != TRANSLATOR)
+                          for item in self.plan.items)
+            self.exit.setVisible(not self.drawn and (waiting or self._stopped))
+
+    def _draw_instead(self):
+        """「AI 作画で作る」。大きさは見せてあるので、もう一度は聞かずに、AI 作画に要る物だけを入れて続ける。"""
+        if self.running():
+            self._draw_next = True
+            self.exit.button.setEnabled(False)
+            self.cancel()
+            return
+        if self.drawn or self._closing or self.result():
+            return
+        self.drawn, self._draw_next, self._stopped, self._current = True, False, False, None
+        self.plan = self.table.plan = self.facts.plan = self.exit.plan
+        self._name()
+        self._lead_words = False, ""
+        self.exit.hide()
+        if not self.plan.items:
+            self.outcome = "ok"
+            self.accept()
+        elif self.plan.shortage():
+            self.outcome = "later"
+            self.lead.setText(self._lead(*self._lead_words))
+            self.table.fill()
+            self.message.hide()
+            self.copy_button.hide()
+            self.facts.show()
+            self._offer()
+            self._fit()
+        else:
+            self._begin()
+
+    _stopped = False  # 途中で止まった知らせを出しているか
 
     def _learned_gpu(self):
         """GPU を使えないという答えが、画面を出したあとに届いた。始める前なら、入れる物を見せ直す。"""
         if self.outcome != "later" or self._closing or self.result() or not self.plan.learn():
             return
+        self._name()
         self.lead.setText(self._lead(*self._lead_words))
         self.table.fill()
         self._offer()
@@ -560,8 +653,8 @@ class FirstSetup(QDialog):
     def _begin(self):
         if self.running() or self._closing or self.result():
             return
-        self.outcome, self._error = "stopped", ""
-        self.heading.setText("準備しています")
+        self.outcome, self._error, self._stopped = "stopped", "", False
+        self.heading.setText("準備しています" if self.plan.setup else "モデルを取得しています")
         self.lead.setText("ほかの作業をしていてかまいません。全部済むと、この画面は自分で閉じます。"
                           "済んだときと、途中で止まったときは、タスクバーで知らせます。")
         self.facts.hide()
@@ -570,6 +663,9 @@ class FirstSetup(QDialog):
         self.start_button.hide()
         self.copy_button.hide()
         self.start_button.setDefault(False)
+        if self.exit:
+            self.exit.button.setDefault(False)
+            self.exit.lead_with(False)
         self.cancel_button.setEnabled(True)
         self.message.setObjectName("")
         for widget in (self.bar, self.message, self.cancel_button):
@@ -579,6 +675,7 @@ class FirstSetup(QDialog):
 
     def _next(self):
         """まだの段を 1 つ始める。無ければ、画面を閉じて続きへ進む。"""
+        self._show_exit()
         self.table.fill(started=True)
         self._current = next((item for item in self.plan.items if not item.done), None)
         if self._current is None:
@@ -590,7 +687,7 @@ class FirstSetup(QDialog):
         self.stopped_at = self._current.name
         mark = self.table.rows[self.plan.items.index(self._current)][0]
         mark.setText("▶")
-        self._began, self._note, self._step = time.monotonic(), "", ""
+        self._began, self._note, self._step, self._moved = time.monotonic(), "", "", ""
         self._seen, self._start_bytes = {}, None
         self._cancelled = False
         self.bar.setRange(0, 0)
@@ -637,6 +734,7 @@ class FirstSetup(QDialog):
         job.progress.connect(self._on_bytes)
         job.note.connect(self._on_note)
         job.aside.connect(self._on_aside)
+        job.place.connect(self._on_place)
         job.result.connect(self._on_fetched)
         return job
 
@@ -649,6 +747,9 @@ class FirstSetup(QDialog):
 
     def _on_aside(self, text):
         self._note = text
+
+    def _on_place(self, text):
+        self._moved = text
 
     def _on_bytes(self, path, done, _size):
         """ファイルごとの進みを、段の全体の進みにする。"""
@@ -689,8 +790,7 @@ class FirstSetup(QDialog):
                 lines.append("この段の残り時間の目安　" + rest_text(left / (moved / spent)))
         # 通信が遅い間も、止まって見えないように、いつも出す
         lines.append(f"この段を始めてから　{int(spent // 60)} 分 {int(spent % 60)} 秒")
-        if self._note:
-            lines.append(self._note)
+        lines += [text for text in (self._note, self._moved) if text]
         before = self.message.text().count("\n")
         self.message.setText("\n".join(lines))
         if len(lines) - 1 > before:
@@ -729,7 +829,7 @@ class FirstSetup(QDialog):
         else:
             # 取得の部品の文は、別の画面のボタンの名前で次の操作を案内している
             self._stop((self._error or "モデルを取得できませんでした。インターネットへの接続を確かめてください。")
-                       .replace("もう一度「ダウンロード」", f"「{RESUME}」").replace("「ダウンロード」", f"「{RESUME}」"))
+                       .replace("もう一度「ダウンロード」", f"「{self._resume}」").replace("「ダウンロード」", f"「{self._resume}」"))
 
     def _setup_failure(self, result, mode="gpu", fallback=False):
         """AI の準備が止まった理由。文が案内している「詳しい記録」の場所も、下に添える。"""
@@ -738,7 +838,9 @@ class FirstSetup(QDialog):
             text = gpu_setup.failure_text(result, mode, fallback)
         except KeyError:  # 決まった結果のどれでもないときも、止まったことを必ず伝える
             text = gpu_setup.failure_text("error")
-        text = text.replace("もう一度試してください", f"「{RESUME}」を押してください")  # この画面にあるボタンの名前にする
+        if not self.plan.setup:  # モデルの取得だけの窓。「AI の準備は要りません」と書いてあるので、準備が止まったとは言わない
+            text = text.replace("AI の準備が、想定", "モデルの取得が、想定")
+        text = text.replace("もう一度試してください", f"「{self._resume}」を押してください")  # この画面にあるボタンの名前にする
         spare = "\n" + gpu_setup.BUNDLED_KEPT if getattr(getattr(self, "setup", None), "spare", False) else ""
         return f"{text}{spare}\n詳しい記録: {debuglog.log_file()}"
 
@@ -746,6 +848,13 @@ class FirstSetup(QDialog):
         self._clock.stop()
         self.bar.hide()
         self.cancel_button.hide()
+        if self.exit:
+            self.exit.button.setEnabled(True)
+        if self._draw_next and not self._closing:
+            self._draw_instead()
+            return
+        self._stopped = not self.drawn
+        self._show_exit()
         item = self._current
         if not item.done:
             mark, _, detail = self.table.rows[self.plan.items.index(item)]
@@ -757,16 +866,15 @@ class FirstSetup(QDialog):
                 if item.size:
                     detail.setText(f"止まりました（残り {store.partial_size_text(item.size)}）")
         self.heading.setText(f"「{item.name}」で止まりました")
-        self.lead.setText(f"「{RESUME}」を押すと、済んだ段はやり直さずに、続きから進みます。")
+        self.lead.setText(f"「{self._resume}」を押すと、済んだ段はやり直さずに、続きから進みます。")
         self.message.setText(reason)
         self.later_button.setText("あとで")
         self.later_button.show()
-        self.start_button.setText(RESUME)
+        self.start_button.setText(self._resume)
         self.start_button.show()
         self.copy_button.setText(gpu_setup.COPY)
         self.copy_button.setVisible(item.profile is None and bool(self.log) and not self._cancelled)
-        self.start_button.setDefault(True)
-        self.start_button.setFocus()
+        self._recommend(True)  # 止まった準備を繰り返させるより、いま作れる方を勧める
         self._fit()
         self._scroll.ensureWidgetVisible(self.message)
         if not self._cancelled:
@@ -840,6 +948,8 @@ class FirstSetup(QDialog):
                   + self._buttons.sizeHint().height() + margins.bottom())
         if not self.facts.warning.isHidden():
             needed += self.facts.warning.heightForWidth(width) + outer.spacing()
+        if self.exit and not self.exit.isHidden():
+            needed += self.exit.layout().totalHeightForWidth(width) + outer.spacing()
         self.resize(self.width(), min(max(needed, 300), area.height() - getting_started.FRAME_HEIGHT))
         self._fit_bar()
         overflow = self.frameGeometry().bottom() - area.bottom()
