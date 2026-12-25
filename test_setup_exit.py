@@ -161,7 +161,7 @@ class LeftoverTest(Case):
         self.environment("gpu-1.4", ready=True, torch=False)
         editor = self.editor()
         self.assertEqual(editor.video_mode.currentData(), "turbo")
-        self.assertEqual(editor.instructions.engine.currentData(), "simple")
+        self.assertEqual(editor.instructions.engine.currentData(), "turbo")
         self.start(editor)
         self.assertEqual(self.made().engine, "turbo")
 
@@ -539,7 +539,7 @@ class UnusableGpuTest(Case):
                 self.job.reset_mock()
                 self.learn(cause)
                 editor = self.editor()
-                self.assertEqual(editor.instructions.engine.currentData(), "simple")
+                self.assertEqual(editor.instructions.engine.currentData(), "turbo")
                 self.start(editor)
                 self.assertEqual(self.made().engine, "turbo")
 

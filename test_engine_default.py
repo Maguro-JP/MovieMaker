@@ -12,18 +12,45 @@ from PySide6.QtWidgets import QApplication
 
 APP = QApplication.instance() or QApplication(["mm"])
 
-from moviemaker import getting_started  # noqa: E402
+from moviemaker import first_setup, getting_started  # noqa: E402
 from moviemaker.instruction import Instructions  # noqa: E402
 
 
 class EngineDefaultTest(unittest.TestCase):
-    def test_ai_video_is_selected_when_gpu_is_ready(self):
-        with patch.object(getting_started, "gpu_ready", return_value=(True, "")):
+    def test_ai_video_is_selected_when_gpu_and_model_are_ready(self):
+        with patch.object(getting_started, "gpu_ready", return_value=(True, "")), \
+                patch.object(first_setup, "model_ready", return_value=True):
             form = Instructions()
         self.assertEqual(form.engine.currentData(), "wan")
 
+    def test_best_way_that_needs_no_download_is_selected(self):
+        """Wan 2.1 は、チャットと同じく、取得まで済んでいるときだけ。AI 作画も、何も取得せずに作れるときだけにする。"""
+        for gpu, draws, models, engine in ((True, True, ("turbo", "wan", "ja"), "wan"), (True, True, ("turbo", "ja"), "turbo"),
+                                           (False, True, ("turbo", "wan", "ja"), "turbo"), (True, True, ("ja",), "simple"),
+                                           (False, True, ("turbo",), "simple"), (False, False, ("turbo", "wan", "ja"), "simple")):
+            with self.subTest(gpu=gpu, draws=draws, models=models), \
+                    patch.object(getting_started, "gpu_ready", return_value=(gpu, "")), \
+                    patch.object(getting_started, "can_draw", return_value=draws), \
+                    patch.object(first_setup, "model_ready", side_effect=lambda name: name in models), \
+                    patch.object(first_setup, "translator_ready", return_value="ja" in models):
+                form = Instructions()
+                self.assertEqual(form.engine.currentData(), engine)
+
+    def test_default_changes_when_the_gpu_is_known_not_to_work(self):
+        for text, engine in (("", "turbo"), ("海辺を犬が走る", "wan")):  # 書き始めた人の作り方は、黙って替えない
+            with self.subTest(text), patch.object(getting_started, "can_draw", return_value=True), \
+                    patch.object(first_setup, "model_ready", return_value=True), \
+                    patch.object(first_setup, "translator_ready", return_value=True), \
+                    patch.object(getting_started, "gpu_ready", return_value=(True, "")) as ready:
+                form = Instructions()
+                form.prompt.setPlainText(text)
+                ready.return_value = (False, "使えません")
+                form.drop_default_wan()
+                self.assertEqual(form.engine.currentData(), engine)
+
     def test_draft_is_default_without_gpu_and_says_it_is_only_a_draft(self):
-        with patch.object(getting_started, "gpu_ready", return_value=(False, "まだです")):
+        with patch.object(getting_started, "gpu_ready", return_value=(False, "まだです")), \
+                patch.object(getting_started, "can_draw", return_value=False):
             form = Instructions()
         self.assertEqual(form.engine.currentData(), "simple")
         self.assertIn("下書き", form.explanation.text())

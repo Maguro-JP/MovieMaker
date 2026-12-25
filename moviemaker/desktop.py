@@ -992,6 +992,8 @@ class Editor(QMainWindow):
     def _learned_gpu(self):
         """GPU を使えないという答えが、画面を出したあとに届いた。アプリが Wan 2.1 を選んであったら、作れる物に替える。"""
         from .getting_started import video_model_blocked
+        if not self._tab_picked and video_model_blocked():
+            self.instructions.drop_default_wan()
         if (self._default_model == "wan" and self._chosen_model() < 0 and self._instruction_job is None
                 and self.video_mode.currentData() == "wan" and video_model_blocked()):
             self._pick_default_model()

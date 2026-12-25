@@ -19,7 +19,7 @@ from . import chat_worker
 from .ai_movie import turbo_size_text
 from .cutting import JOINS, SIZES, Movie
 from .first_setup import rest_text
-from .getting_started import call_attention
+from .getting_started import DRAW, accent, call_attention
 from .gpu_setup import awake_while
 from .media_check import source_codec
 from .pipeline import ffmpeg_run
@@ -53,10 +53,15 @@ CLOSE_NOTE = "作成中です。閉じるには、先に「中止」を押して
 OTHER_ENGINE = f"「生成モデル」を「{ENGINES['turbo']}」か「{ENGINES['standard']}」に替えると、この PC で作れます。"
 # 資料絵から 1 場面を作る操作で、GPU の無い PC でも選べる物
 OTHER_SINGLE = f"「生成モデル」を「{ENGINES['vace_cpu']}」に替えると、この PC でも試せます（時間がかかります）。"
+# 「AI 作画で作る」で替える生成モデル。チャットの「文章から動画 / AI 作画」と同じ細かさの物
+DRAWING = "standard"
 MAKE_MOVIE = "続けて動画を作ります（保存先がまだのときは、先に聞きます）。"
 IDLE_AGAIN = "動かしたい内容をもう一度送ると、作り直せます。"
 STALE = "書き出したあとの変更は、まだ動画に入っていません。「全場面を書き出す」で、変えた内容の動画を作れます。"
 
+UNDO_TIP = ("押すたびに、映像の作り直し、場面の削除、脚本の作り直し、AI の修正を、新しい順に 1 つ戻します。\n"
+            "映像を戻すときは、ほかの場面は変わりません。")
+NO_PICTURE = "資料絵を選ぶと使えます。"
 MAKE_SCENE = "この場面を生成"
 REMAKE_SCENE = "この場面を作り直す"
 LAST_STORY = "story/last"  # 最後に保存したか開いた脚本を覚える、設定の名前
@@ -96,6 +101,7 @@ class ProductionJob(QThread):
 
 class Status(QLabel):
     """状況の欄。ふつうの文は、記号を含んでいてもそのまま出し、保存先を開けるリンクは show_linked で渡した文だけに付ける。"""
+    replaced = Signal()  # 文を入れ替えた
 
     def __init__(self, text):
         super().__init__()
@@ -112,6 +118,7 @@ class Status(QLabel):
         rich = bool(text) and text == self.linked
         self.setTextFormat(Qt.TextFormat.RichText if rich else Qt.TextFormat.PlainText)
         super().setText(text)
+        self.replaced.emit()
 
     def show_linked(self, text, plain):
         self.linked, self.linked_plain = text, plain
@@ -133,6 +140,10 @@ class StoryView(QDialog):
         self.made_idle = None  # この窓で最後に作った待機の動画と、その資料絵
         self.again = ""  # 次の処理を止めたときと失敗したときに添える、やり直し方の文
         self.quiet = False  # 次の処理がうまく終わったときに、タスクバーで知らせないか
+        self.engine_picked = False  # 「生成モデル」を、利用者が自分で選んだか
+        self.draw_again = self.draw_remake = None  # 「AI 作画で作る」を押したときの続きと、作り直す場面の印
+        self.draw_text = ""  # 「AI 作画で作る」を案内している、状況の欄の文
+        self.exit = None  # 次の処理が GPU の理由で失敗したときの出口（生成モデル、続き、作り直す場面の印）
         self.eyes = None  # 最後に指定した両目の位置と、その資料絵の印
         self.setWindowTitle("短編をつくる  |  MovieMaker")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
@@ -217,6 +228,7 @@ class StoryView(QDialog):
         self.duration.setAccessibleName("動画の長さ")
         brief.addWidget(self.duration)
         self.plan_button = btn(brief, "AI で脚本を作成", self.plan, True)
+        self.plan_button.setToolTip("依頼文から場面の一覧を作ります。映像は、場面を確かめてから「全場面を書き出す」で作ります。")
         btn(brief, "依頼から一括制作", lambda: self.plan(True)).setToolTip("脚本の作成から動画の書き出しまでを、続けて行います。")
         design = row()
         design.addWidget(QLabel("人物・衣装"))
@@ -239,6 +251,7 @@ class StoryView(QDialog):
         btn(refs, "資料絵を選ぶ", self.choose_reference)
         self.clear_reference = btn(refs, "解除", lambda: self.set_reference(""))
         self.clear_reference.setEnabled(False)
+        self.clear_reference.setToolTip(NO_PICTURE)
         self.anchor = QCheckBox("待機姿勢を指定")
         self.anchor.setToolTip("資料絵を始点と終点にも指定します。構図を変える場合はオフにしてください。")
         self.anchor.toggled.connect(self.invalidate)
@@ -246,6 +259,7 @@ class StoryView(QDialog):
         self.ref_info = QLabel()
         self.ref_info.setTextFormat(Qt.TextFormat.PlainText)
         refs.addWidget(self.ref_info, 1)
+        refs.addWidget(self.anchor)
         actions = row()
         actions.addWidget(QLabel("02   絵コンテ", objectName="heading"))
         self.summary = QLabel(objectName="eyebrow")
@@ -256,10 +270,9 @@ class StoryView(QDialog):
         self.up.setToolTip("選んだ場面を 1 つ前へ動かします。")
         self.down = btn(actions, "↓", lambda: self.move_row(1))
         self.down.setToolTip("選んだ場面を 1 つ後ろへ動かします。")
+        self.moves = {button: button.toolTip() for button in (self.up, self.down)}
         self.row_buttons = [btn(actions, "削除", self.delete)]
         self.undo_button = btn(actions, "元に戻す", self.undo)
-        self.undo_button.setToolTip("押すたびに、映像の作り直し、場面の削除、脚本の作り直し、AI の修正を、新しい順に 1 つ戻します。\n"
-                                    "映像を戻すときは、ほかの場面は変わりません。")
         self.row_buttons += [btn(actions, "映像を差し替え", self.pick),
                              btn(actions, "AI に修正依頼", self.revise)]
         self.make_scene = btn(actions, MAKE_SCENE, lambda: self.start_render(True))
@@ -300,6 +313,8 @@ class StoryView(QDialog):
         self.engine = combo(ENGINES.values())
         self.engine.setAccessibleName("生成モデル")
         self.engine.setToolTip("場面の映像を作る生成モデルです。")
+        self.engine.activated.connect(self.pick_engine)
+        sound.addWidget(QLabel("生成モデル"))
         sound.addWidget(self.engine)
         self.mood = combo(MOODS)
         sound.addWidget(QLabel("音楽"))
@@ -315,7 +330,6 @@ class StoryView(QDialog):
         self.seed.setToolTip("絵の出方を決める数字です。変えると、同じ指示でも別の絵になります。")
         sound.addWidget(QLabel("シード"))
         sound.addWidget(self.seed)
-        sound.addWidget(self.anchor)
         sound.addStretch()
         # 画面が低くて上の欄をスクロールするときも、書き出すボタンは見せておく
         self.finish = QWidget()
@@ -343,6 +357,9 @@ class StoryView(QDialog):
         footer.addWidget(self.status, 1)
         self.pick_button = btn(footer, "資料絵を選ぶ", self.pick_picture)  # 立ち絵の待機だけの窓で使う
         self.pick_button.hide()
+        self.draw_button = btn(footer, DRAW, self.draw_instead)
+        self.draw_button.hide()
+        self.status.replaced.connect(self.withdraw_drawing)
         self.bar = QProgressBar()
         self.bar.setAccessibleName("作成の進み具合")
         self.bar.setTextVisible(False)
@@ -355,6 +372,7 @@ class StoryView(QDialog):
         for field in (self.style, self.cast):
             field.textChanged.connect(self.invalidate)
         self.seed.valueChanged.connect(self.invalidate)
+        self.engine.currentIndexChanged.connect(lambda _index: self.withdraw_drawing(True))
         self.engine.currentIndexChanged.connect(self.invalidate)
         self.engine.currentIndexChanged.connect(self.reference_info)
         self.engine.currentIndexChanged.connect(self.limit_lengths)
@@ -447,9 +465,14 @@ class StoryView(QDialog):
             return
         rows, i = len(self.sources), self.table.currentRow()
         chosen = 0 <= i < rows
+        none = "場面がまだありません。「AI で脚本を作成」か「＋ 場面」で作れます。" if not rows else "場面を選ぶと使えます。"
         for button in self.row_buttons:
             button.setEnabled(chosen)
+            button.setToolTip("" if chosen else none)
+        for button, tip in self.moves.items():
+            button.setToolTip(none if not chosen else tip if rows > 1 else "場面が 2 つ以上あると、順番を替えられます。")
         self.add_button.setEnabled(rows < 30)
+        self.add_button.setToolTip("" if rows < 30 else "場面は 30 までです。")
         self.up.setEnabled(chosen and i > 0)
         self.down.setEnabled(chosen and i < rows-1)
         source = chosen and bool(self.sources[i][0])
@@ -458,24 +481,27 @@ class StoryView(QDialog):
         if made and not source and self.ids:  # 脚本を入れ替える途中は、表の場面に印が無い
             self.takes.setdefault(self.ids[i], [self.take_of(i)])  # 指示を直して作ったあとも、今の映像に戻れるようにする
         self.play_scene.setEnabled(made)
+        self.play_scene.setToolTip("" if made else none if not chosen else f"映像がまだありません。「{MAKE_SCENE}」で作れます。")
         self.make_scene.setEnabled(chosen and not source)
         self.make_scene.setText(REMAKE_SCENE if made and not source else MAKE_SCENE)
-        self.make_scene.setToolTip("差し替えた映像を使う場面です。「映像の指示」を書き直すと、AI で作れます。" if source else
+        self.make_scene.setToolTip(none if not chosen else "差し替えた映像を使う場面です。「映像の指示」を書き直すと、AI で作れます。" if source else
                                    "補間モデルを使えるときは、同じ絵のまま、なめらかな映像にします。使えないときは、別の映像を作ります。"
                                    if made and is_blended(picture) else
                                    "同じ指示のまま、別の映像を作ります。前の映像には「元に戻す」で戻せます。" if made else
                                    "選んだ場面の映像だけを作ります。")
         self.undo_button.setEnabled(bool(self.steps))
+        self.undo_button.setToolTip(UNDO_TIP if self.steps else "まだ、元に戻す操作がありません。\n" + UNDO_TIP)
         self.export_button.setEnabled(rows > 0)
+        self.export_button.setToolTip("" if rows else none)
+        for button in (self.play, self.edit):
+            button.setToolTip("" if self.output else "「全場面を書き出す」で動画を作ると使えます。")
         self.empty.setVisible(not rows)
         current = self.finished_is_current()
         following = self.plan_button if not rows else self.play if current else self.export_button
-        for button in (self.plan_button, self.play, self.export_button):
-            name = "export" if button is following else ""
-            if button.objectName() != name:
-                button.setObjectName(name)
-                button.style().unpolish(button)  # 名前で決まる色を、付け直した名前で選び直す
-                button.style().polish(button)
+        if self.draw_text:
+            following = self.draw_button
+        for button in (self.plan_button, self.play, self.export_button, self.draw_button):
+            accent(button, button is following)
         if self.done_text and self.status.text() == (STALE if current else self.done_text):
             if current:
                 self.status.setText(self.done_text)
@@ -493,7 +519,99 @@ class StoryView(QDialog):
         from . import getting_started
         return list(ENGINES)[self.engine.currentIndex()] in getting_started.GPU_ENGINES
 
-    def setup_offered(self, proceed, engine="", *, writer=False, japanese=None, gpu="", after="", from_chat=False):
+    def pick_engine(self, _index=0):
+        self.engine_picked = True
+
+    def drawing_note(self, remake=None):
+        """AI 作画に替えると変わる事と、変わらない事の文。"""
+        note = "資料絵は使わず、「映像の指示」の文だけで作ります。" if self.reference and self.engine.currentText() == ENGINES["vace"] else ""
+        made = sum(self.location(i).is_file() for i in range(len(self.sources))
+                   if not self.sources[i][0] and self.ids[i] != remake) if self.path else 0
+        return note + (f"できている {made} 場面の映像は、そのまま使います。" if made else "")
+
+    def offer_drawing(self, reason, again, remake=None):
+        """GPU の要る生成モデルで作れない理由 reason に、AI 作画で続ける出口を添える。
+
+        again は、押したあとに続ける操作。remake は、別の映像に作り直そうとしていた場面の印。"""
+        text = (f"{reason}\n「{DRAW}」を押すと、「生成モデル」を GPU の要らない「{ENGINES[DRAWING]}」に替えて、続けて作ります。"
+                + self.drawing_note(remake))
+        self.draw_text = ""
+        self.status.setText(text)
+        self.draw_again, self.draw_remake, self.draw_text = again, remake, text
+        self.draw_button.show()
+        self.refresh_steps()
+
+    def withdraw_drawing(self, clear=False):
+        """別の知らせに替わったら、「AI 作画で作る」を下げる。clear は、案内していた文も消すか。"""
+        if self.draw_text and (clear or self.status.text() != self.draw_text):
+            text, self.draw_text, self.draw_again = self.draw_text, "", None
+            self.draw_button.hide()
+            if self.status.text() == text:
+                self.status.setText("")
+            self.refresh_steps()
+
+    def draw_instead(self):
+        """「AI 作画で作る」。止まった操作を、そのまま続ける。"""
+        again, remake = self.draw_again, self.draw_remake
+        if again and not self.job:
+            self.use_drawing(remake)
+            again()
+
+    def use_drawing(self, remake=None):
+        """「生成モデル」を AI 作画に替える。GPU 用の生成モデルでできた場面は、その映像のまま使う。"""
+        self.keep_made(remake)
+        self.engine.setCurrentText(ENGINES[DRAWING])
+        if remake in self.ids:
+            self.sync(self.ids.index(remake), False)  # 途中で止まっても、「元に戻す」で前の映像に戻れるようにする
+            self.turn(True)
+            self.refresh_steps()
+
+    def keep_made(self, remake=None):
+        """できている映像を、その場面の素材として指す。
+
+        映像の場所は生成モデルごとに違うので、生成モデルだけを替えると、できた場面が「未生成」に戻る。
+        「元に戻す」で戻る映像と、削除した場面の映像も、同じように残す。"""
+        if not self.path:
+            return
+        now, here = self.snapshot(), self.path.parent
+
+        def keep(shot, story=now, folder=here):
+            path = None if shot.source else visual_path(story, shot, folder)
+            return replace(shot, source=path.relative_to(folder).as_posix(), take=0) if path and path.is_file() else shot
+        for i, shot in enumerate(now.shots):
+            if not shot.source and self.location(i).is_file():
+                self.takes.setdefault(self.ids[i], [self.take_of(i)])
+        for scene, takes in self.takes.items():
+            for at, take in enumerate(takes):
+                kept = keep(take)
+                kept = replace(kept, source=str(here/kept.source)) if kept is not take else take
+                if kept is not take and kept not in takes:
+                    takes[at] = kept
+                    if (scene, take) in self.drafts:
+                        self.drafts.remove((scene, take))
+                        self.drafts.add((scene, kept))
+        for _, state in self.steps:
+            if state and state["path"]:
+                story, folder = state["story"], state["path"].parent
+                state["story"] = replace(story, shots=tuple(keep(shot, story, folder) for shot in story.shots))
+        for i, shot in enumerate(now.shots):
+            kept = keep(shot)
+            if kept is not shot and self.ids[i] != remake:
+                self.sources[i] = kept.source, kept.take
+                label = self.table.cellWidget(i, 0)
+                if label.pixmap().isNull():
+                    label.setText("素材")
+
+    def refuse(self, reason, again):
+        """長さか資料絵の都合で断る。準備も取得もまだの生成モデルのために直させず、AI 作画で作る出口も付ける。"""
+        from .getting_started import drawing_instead
+        if drawing_instead(list(ENGINES)[self.engine.currentIndex()]):
+            self.offer_drawing(reason, again)
+        else:
+            self.status.setText(reason)
+
+    def setup_offered(self, proceed, engine="", *, writer=False, japanese=None, gpu="", after="", from_chat=False,
+                      draw=None, remake=None):
         """要る物がまだなら、全部の大きさを 1 つの窓で見せて True を返す。入れ終わったら proceed() で続ける。
 
         資料絵や保存先を選んだあとに断ると手間が無駄になるので、ほかのことを聞く前に呼ぶ。
@@ -502,12 +620,18 @@ class StoryView(QDialog):
         gpu は、NVIDIA の GPU が要る作り方のときに渡す、GPU の無い PC で代わりに使える作り方の文。
         その PC では作れないと分かっているときは、準備を聞かずにこの文を出して True を返す。
         from_chat は、チャットで頼まれたか。準備を始めなかった結果を、チャットにも出す。
+        draw は、AI 作画に替えたあとの続き（省くと proceed）。remake は、作り直す場面の印。
         """
         from . import getting_started
         from .first_setup import Plan
         reason = getting_started.video_model_blocked() if gpu else ""
+        drawable = bool(gpu) and engine in ENGINES and getting_started.can_draw()
+        other = "" if gpu == OTHER_ENGINE else gpu  # 出口と同じことを、2 回書かない
+
+        def exit_with(text):
+            self.offer_drawing(text + other, draw or proceed, remake)
         if reason:
-            self.status.setText(reason + gpu)
+            exit_with(reason) if drawable else self.status.setText(reason + gpu)
             return True
         if japanese is None:
             words = (self.brief.toPlainText(), self.cast.text(), self.style.text(), *(shot.action for shot in self.snapshot().shots))
@@ -521,15 +645,22 @@ class StoryView(QDialog):
             # 短編の画面にはヘルプメニューが無いので、ここから準備を始める方法を伝える
             if text == getting_started.SETUP_LATER:
                 text = getting_started.SETUP_AGAIN
-            elif text == getting_started.MODELS_LATER:
+            elif text == getting_started.MODELS_LATER and not drawable:
                 text += gpu
-            self.status.setText(text)
+            exit_with(text) if drawable else self.status.setText(text)
             if from_chat or self.only_idle:
                 self.tell_chat(text)
             self.leave_idle()
         self.status.setText(SETUP_ASKED if plan.setup else MODELS_ASKED)
+        exits = {}
+        if drawable and plan.heavy():
+            def drawn():
+                self.use_drawing(remake)
+                (draw or proceed)()
+            exits = dict(draw=drawn, draw_first=not self.engine_picked, draw_plan=Plan("turbo", japanese=japanese, writer=writer, swap=False),
+                         draw_note=f"「生成モデル」は「{ENGINES[DRAWING]}」になります。{self.drawing_note(remake)}")
         self._setup_offer = getting_started.offer_setup(self, proceed, declined, gpu=bool(gpu), plan=plan,
-                                                        after=after or "続けて、頼んだ作業へ進みます。")
+                                                        after=after or "続けて、頼んだ作業へ進みます。", **exits)
         return True
 
     def limit_lengths(self, *_):
@@ -577,11 +708,11 @@ class StoryView(QDialog):
 
     def reference_info(self, *_):
         active = self.engine.currentText() in (ENGINES["vace"], ENGINES["vace_cpu"])
-        self.anchor.setEnabled(active)
+        self.anchor.setVisible(active)  # 使わない方式では、押せない欄を見せない
         name = Path(self.reference).name[:16]
         self.ref_info.setText(
-            (name or "資料絵を選んでください") + (" ｜ CPU 低解像度・処理に時間がかかります" if self.engine.currentText() == ENGINES["vace_cpu"] else " ｜ 全生成場面で外見を参照・CUDA 必須")
-            if active else (name + " ｜ この方式では参照しません" if name else "資料絵を選ぶと Wan VACE に切り替わります")
+            (name or "資料絵を選んでください") + (" ｜ CPU 低解像度・処理に時間がかかります" if self.engine.currentText() == ENGINES["vace_cpu"] else " ｜ 全場面で、この絵の外見に合わせます（NVIDIA の GPU が必要）")
+            if active else (name + " ｜ 選んでいる生成モデルでは使いません" if name else "選ばなくても作れます。選ぶと、「生成モデル」が Wan VACE（NVIDIA の GPU が必要）に替わります")
         )
 
     def drawing_info(self, *_):
@@ -614,6 +745,7 @@ class StoryView(QDialog):
         self.thumb.setToolTip(path)
         self.thumb.setVisible(bool(path))
         self.clear_reference.setEnabled(bool(path))
+        self.clear_reference.setToolTip("" if path else NO_PICTURE)
         if path:
             self.thumb.setPixmap(QPixmap(path).scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             if self.engine.currentText() != ENGINES["vace_cpu"]:
@@ -1307,18 +1439,19 @@ class StoryView(QDialog):
                                           job.check,job.message.emit),
                  lambda path:self.review_take(path,action,seconds,pix,asked=output))
 
-    def single_take(self):
+    def single_take(self, drawing=False):
+        """依頼文から 1 場面だけの脚本を作って書き出す。drawing は、資料絵を使わずに、AI 作画で作るか。"""
         text = self.brief.toPlainText().strip()
-        if not text or not self.reference or self.engine.currentText() not in (ENGINES["vace"], ENGINES["vace_cpu"]):
+        if not text or not drawing and (not self.reference or self.engine.currentText() not in (ENGINES["vace"], ENGINES["vace_cpu"])):
             self.status.setText("資料絵と Wan VACE を選び、依頼欄に動作を入力してください。")
             return
         try:
             self.check_picture(list(ENGINES)[self.engine.currentIndex()])
         except ValueError as exc:
-            self.status.setText(str(exc))
+            self.refuse(str(exc), lambda: self.single_take(True))
             return
-        if self.setup_offered(self.single_take, list(ENGINES)[self.engine.currentIndex()],
-                              gpu=OTHER_SINGLE if self.needs_gpu() else "", after=MAKE_MOVIE):
+        if self.setup_offered(lambda: self.single_take(drawing), list(ENGINES)[self.engine.currentIndex()],
+                              gpu=OTHER_SINGLE if self.needs_gpu() else "", after=MAKE_MOVIE, draw=lambda: self.single_take(True)):
             return
         if self.sources and QMessageBox.question(self, "1カット制作", "絵コンテを1場面に置き換えますか？") != QMessageBox.StandardButton.Yes:
             return
@@ -1754,6 +1887,8 @@ class StoryView(QDialog):
         if self.done_text and self.status.text() in (self.done_text, STALE):
             self.status.setText("")  # 前の脚本の知らせを、開いた脚本の物に見せない
         self.done_text = ""
+        self.withdraw_drawing(True)
+        self.engine_picked = False
         self.forget()
         self.turn(True)
         self.path = Path(path)
@@ -1870,7 +2005,7 @@ class StoryView(QDialog):
             if auto:
                 self.check_picture(engine)
         except ValueError as exc:
-            self.status.setText(str(exc))
+            self.refuse(str(exc), lambda: self.plan(auto))
             return
         # 脚本だけなら GPU は要らない。続けて書き出すときは、脚本ができるまで待たせてから聞かないように、
         # 映像まで作れるかと、映像のモデルの大きさも、ここでまとめて伝える
@@ -1997,6 +2132,14 @@ class StoryView(QDialog):
     def start_render(self, single=False):
         """書き出す。single は選んでいる場面だけか。作成済みの場面を選んでいるときは、その場面を作り直す。"""
         row = self.table.currentRow() if single else None
+        scene = self.ids[row] if single and 0 <= row < len(self.ids) else None
+
+        def again():
+            if scene in self.ids:  # 待つ間に別の場面を選んでいても、頼まれた場面を作る
+                self.table.setCurrentCell(self.ids.index(scene), 1)
+            if not single or scene in self.ids:
+                self.start_render(single)
+        named = False
         if row == -1 or not self.sources:
             self.status.setText("先に場面を追加してください。")
             return
@@ -2007,18 +2150,20 @@ class StoryView(QDialog):
             folder = self.path.parent if self.path else ""
             remade = self.another_take(story, row) if single else None
             story = remade or story
+            named = True
             story.check_lengths(row, folder or None)
             if any(not shot.source for shot in (story.shots if row is None else story.shots[row:row+1])):
                 self.check_picture(story.engine, folder)
         except ValueError as exc:
             self.select_named_scene(str(exc))
-            self.status.setText(str(exc))
+            self.refuse(str(exc), again) if named else self.status.setText(str(exc))
             return
+        remake = scene if remade else None
         visuals = bool(remade) or self.render_needs_visuals(row)
         gpu = OTHER_ENGINE if visuals and self.needs_gpu() else ""
         engine = list(ENGINES)[self.engine.currentIndex()] if visuals else ""
         if (remade or self.render_needs_ai(row)) and self.setup_offered(lambda: self.start_render(single), engine, gpu=gpu,
-                                                                        after=MAKE_MOVIE):
+                                                                        after=MAKE_MOVIE, draw=again, remake=remake):
             return
         if not self.save():
             return
@@ -2074,6 +2219,7 @@ class StoryView(QDialog):
         pending = {} if single else {i: shot.seconds for i, shot in enumerate(story.shots, 1)
                                      if not shot.source and (i in blended or not visual_path(story, shot, folder).exists())}
         self.fresh = () if remade else (row,) if single else tuple(i-1 for i in pending)
+        self.exit = story.engine, again, remake
         self.run(work, finish, scenes=0 if single else len(story.shots), pending=pending, blended=blended)
 
     def refresh_boards(self, note="絵コンテを読み込みました。"):
@@ -2174,6 +2320,7 @@ class StoryView(QDialog):
         again, self.again = self.again, ""
         quiet, self.quiet = self.quiet, False
         fresh, self.fresh = self.fresh, ()
+        way, self.exit = self.exit, None
         self.form.setEnabled(True)
         self.finish.setEnabled(True)
         self.pick_button.setEnabled(True)
@@ -2187,7 +2334,11 @@ class StoryView(QDialog):
             call_attention(self)  # on_ready は確認の窓を出して待つことがあるので、その前に知らせる
         if job.error:
             where = f"{self.scene_text} で止まりました。" if self.scene_text and not job.stopped else ""
-            self.status.setText("\n".join(filter(None, (where+job.error, again))))
+            text = "\n".join(filter(None, (where+job.error, again)))
+            if way and where and self.gpu_failed(way[0], job.error):
+                self.offer_drawing(text, *way[1:])
+            else:
+                self.status.setText(text)
             if not job.stopped:
                 self.select_named_scene(where+job.error)
             if self.only_idle:
@@ -2195,6 +2346,13 @@ class StoryView(QDialog):
         else:
             self.on_ready(job.result)
         self.refresh_steps()
+
+    @staticmethod
+    def gpu_failed(engine, error):
+        """場面の作成の失敗が GPU の理由で、AI 作画なら続けられるか。"""
+        from .desktop import gpu_to_blame
+        from .getting_started import GPU_ENGINES, can_draw
+        return engine in GPU_ENGINES and gpu_to_blame(error) and can_draw()
 
     def select_named_scene(self, text):
         """「場面 N」で始まる失敗の文なら、その場面をすぐ直せるように選ぶ。

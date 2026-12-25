@@ -164,7 +164,8 @@ class StoryDownloadTest(Case):
                 self.where.assert_not_called()
                 self.assertEqual(self.view.snapshot(), before)
                 self.assertIn("取得しなかった", self.view.status.text())
-                self.assertIn(ENGINES["turbo"], self.view.status.text())
+                self.assertIn(ENGINES["standard"], self.view.status.text())
+                self.assertFalse(self.view.draw_button.isHidden())
 
     def test_not_enough_space_does_not_start(self):
         self.disk.return_value = SimpleNamespace(free=10 * GB)
@@ -301,7 +302,8 @@ class StoryDownloadTest(Case):
         self.agree(box)
         self.run_job.assert_not_called()
         self.assertIn("CPU 用", self.view.status.text())
-        self.assertIn(ENGINES["turbo"], self.view.status.text())
+        self.assertIn(ENGINES["standard"], self.view.status.text())
+        self.assertFalse(self.view.draw_button.isHidden())
 
     def test_worker_reads_what_was_agreed_to(self):
         """同意して入れた物を、作業の処理に渡す。渡さないと、同じ物をもう 1 度取りに行く。"""

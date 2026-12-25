@@ -550,16 +550,23 @@ class Instructions(QWidget):
         return False
 
     def _prefer_ai_when_ready(self):
-        """動画モデルまで使える準備（GPU 用の環境）が済んでいれば、図形だけの下書きではなく AI 動画を最初から選んでおく。"""
+        """作り方を選んでいない人の初めの作り方。何も取得せずに作れる物のうち、いちばん見栄えの良い物にする。
+
+        Wan 2.1 は、チャットと同じ決まり（wan_first）で、モデルの取得まで済んでいるときだけにする。GPU 用の準備だけで選ぶと、
+        選んでいない人が、29 GB の取得から始めることになるため。"""
         try:
-            from .getting_started import gpu_ready
-            ready = gpu_ready()[0]
-        except Exception:
-            ready = False
-        if ready:
-            index = self.engine.findData("wan")
-            if index >= 0:
-                self.engine.setCurrentIndex(index)
+            from .first_setup import model_ready, translator_ready
+            from .getting_started import can_draw, wan_first
+            engine = ("wan" if wan_first() else "turbo" if can_draw() and model_ready("turbo") and translator_ready() else "simple")
+        except Exception:  # 準備の状態を読めなくても、画面は開けるようにする
+            engine = "simple"
+        self.default_engine = engine
+        self.engine.setCurrentIndex(self.engine.findData(engine))
+
+    def drop_default_wan(self):
+        """GPU を使えないと、画面を出したあとに分かった。アプリが選んだ Wan 2.1 のままで、まだ何も書いていなければ、選び直す。"""
+        if self.default_engine == "wan" == self.engine.currentData() and not self.prompt.toPlainText().strip():
+            self._prefer_ai_when_ready()
 
     def _engine_changed(self):
         engine = self.engine.currentData()
@@ -612,7 +619,7 @@ class Instructions(QWidget):
             hint = "元絵にパン・ズームをかけます。指示は記録用です。"
         else:
             hint = ("下書き用です。色と動きを図形で確かめるだけで、絵としての仕上がりはありません。"
-                    "本番の動画は「AI 動画  /  Wan 2.1」を選んでください（NVIDIA の GPU と、AI の準備が要ります）。")
+                    "本番の動画は「AI 作画  /  SD-Turbo」を選んでください。NVIDIA の GPU がある PC では「AI 動画  /  Wan 2.1」も使えます。")
         self.explanation.setText(hint)
 
     def _sample(self, index):
