@@ -98,6 +98,33 @@ class NothingWrongIsAdded(unittest.TestCase):
             with self.subTest(source):
                 self.assertEqual(generate_ai.missing_words(source, "A girl"), ["anime style"])
 
+    def test_a_refused_look_with_ppoi(self):
+        for ja, en in (("アニメっぽい絵にしないで、街を歩く女性", "A woman who walks down the street instead of using it as an animation style"),
+                       ("アニメっぽい感じにしないで、公園の女性", "Don't feel like an animation, the woman in the park"),
+                       ("アニメっぽい雰囲気はやめて、雨の街", "Stop the mood of animation style, it's raining town"),
+                       ("アニメっぽい絵ではなく、実写の街", "not an animated style, a real town"),
+                       ("アニメっぽい絵ではない、リアルな犬", "not an animated style picture, Real dog"),
+                       ("アニメっぽいのは嫌、実写の女性", "don't like the cartoon style, The real woman")):
+            with self.subTest(ja):
+                self.assertEqual(generate_ai.missing_words(ja, en), [])
+
+    def test_a_look_that_is_disliked_or_toned_down_is_not_added(self):
+        for ja in ("アニメ風は避けて、夜の街", "アニメ風は控えて、実写の女性", "アニメ調は嫌なので、写真の犬", "アニメとは違う実写の街", "アニメ風はだめ、公園の女性"):
+            with self.subTest(ja):
+                self.assertNotIn("anime style", generate_ai.missing_words(ja, "A photo"))
+
+    def test_an_asked_look_is_kept(self):
+        for ja in ("アニメ風の抑えた色合いの街", "アニメ風の控えめな笑顔の少女", "アニメ風のいらいらした男性", "アニメ風の嫌そうな顔の少年", "アニメ風で違う髪色の二人の少女",
+                   "アニメ風に避ける剣士"):
+            with self.subTest(ja):
+                self.assertIn("anime", generate_ai.picture_words(generate_ai.plain_words(ja), "A cartoon style picture") + ", ".join(generate_ai.missing_words(ja, "A cartoon style picture")))
+
+    def test_time_before_the_snow(self):
+        for ja, en in (("雪が降る数分前の空", "A few minutes before it snows"), ("雪が降る5分前の街", "The town five minutes before the snow"),
+                       ("桜が散る一週間前の公園", "The park a week before the cherry blossoms were in the air")):
+            with self.subTest(ja):
+                self.assertEqual(generate_ai.missing_words(ja, en), [])
+
     def test_names_of_people_and_shops_are_not_things(self):
         self.nothing(("森さんがカフェで笑う", "Mr. Mori laughs at the cafe"), ("花ちゃんが走る", "Hana-chan runs"), ("海くんが泳ぐ", "The seaco swims"),
                      ("桜先輩が座る", "sitting"), ("森先生が話す", "Mori talks"), ("星様がお辞儀する", "He bows"), ("山君が立つ", "Yama stands"),
