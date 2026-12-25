@@ -503,6 +503,8 @@ def draw(prompt_en, width, height, seed, out_path, progress=lambda done, text: N
          log=lambda text: None):
     """prompt_en の絵を 1 枚描き、out_path に PNG で置く。width と height は 16 の倍数にそろえる。使った寸法を返す。
 
+    文を読む部品は日本語も読めるので、prompt_en には、英語に訳す前の指示をそのまま渡してよい（訳で落ちる「湯気」なども絵に出る）。
+
     progress は、進み（0〜1）と、画面に出せる短い文を受け取る。cancel が真を返したら、1 層の計算の区切りで Cancelled を送出し、
     書きかけの絵を残さない。root は、fine_model_store が取得した場所（省くと環境変数 MOVIEMAKER_FINE）。
     """
