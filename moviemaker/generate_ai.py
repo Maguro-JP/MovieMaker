@@ -13,9 +13,9 @@ import time
 import unicodedata
 
 try:
-    from named_things import give_back, lend  # AI 用の Python では、moviemaker の中で単体のスクリプトとして動く
+    from named_things import actions_in_english, give_back, lend  # AI 用の Python では、moviemaker の中で単体のスクリプトとして動く
 except ImportError:
-    from moviemaker.named_things import give_back, lend
+    from moviemaker.named_things import actions_in_english, give_back, lend
 
 # モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
 NETWORK_FAILED = "network_failed"
@@ -1839,8 +1839,14 @@ def turbo_picture(prompt, size, seed, draft=False):
 
 
 def fine_prompt(text):
-    """「きれいな絵」に読ませる文。日本語のまま読めるので、長さや画面の比などの設定の言葉だけを外す。"""
-    return "、".join(content_clauses(text)) or text if _JAPANESE.search(text) else text
+    """「きれいな絵」に読ませる文。日本語のまま読めるので、長さや画面の比などの設定の言葉だけを外す。
+
+    「腕を組む」「うつむく」「お手をする」のような動作は、日本語だけでは絵に出ないので、英語を添える。"""
+    if not _JAPANESE.search(text):
+        return text
+    words = "、".join(content_clauses(text)) or text
+    actions = ", ".join(actions_in_english(words))
+    return f"{words} ({actions})" if actions else words
 
 
 def fine_draw(config):
