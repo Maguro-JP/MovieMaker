@@ -495,7 +495,9 @@ class Handler(BaseHTTPRequestHandler):
             if os.path.isfile(path):
                 ctype = "video/mp4" if path.endswith(".mp4") else "image/png"
                 with open(path, "rb") as fh:
-                    self._send(200, fh.read(), ctype)
+                    body = fh.read()
+                # 送るのは、ファイルを閉じてから。Windows では、送り終わるまで、できた物を消せなくなる
+                self._send(200, body, ctype)
                 return
         self._send(404, b"not found", "text/plain")
 
