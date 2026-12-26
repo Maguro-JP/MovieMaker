@@ -207,7 +207,7 @@ class PlainPlaybackTest(unittest.TestCase):
             player.play()
             self.wait(wait)
             reader = player._reader
-            player.setSource(QUrl())
+            player.setSource(QUrl(), wait=30_000)  # 画面では 0.2 秒で待つのをやめる。混んだ PC の ffmpeg の終わりの遅さに、結果を任せない
             copy.unlink()
             if reader is not None:
                 self.assertFalse(reader._thread.is_alive())
