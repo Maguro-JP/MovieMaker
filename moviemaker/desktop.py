@@ -490,6 +490,7 @@ class Editor(QMainWindow):
         self.start_library.setToolTip(self.library_action.toolTip())
         self.start_library.clicked.connect(self.library_action.trigger)
         self.start_entries = [self.start_story, self.start_studio, self.start_frames, self.start_prompt, self.start_library, self.start_guide]
+        self._camera_is_fine = False  # 動作の無い動画でよいと、この起動の間に答えたか
         self.start_actions = Start(self.start_entries)
         self.start_title, self.start_input = self.start_actions.title, self.start_actions.input
         self.start_chat, self.start_note = self.start_actions.make, self.start_actions.note
@@ -3083,6 +3084,9 @@ class Editor(QMainWindow):
             return
         self._last_order = req
         self.tab_draw_button.hide()
+        if req.engine == "turbo" and not download_ok and not self._camera_is_fine and self._can_move(req):
+            self._ask_motion(req, listed, from_chat)
+            return
         if req.engine != "simple":
             from . import getting_started
             gpu = req.engine in getting_started.GPU_ENGINES
@@ -3177,6 +3181,62 @@ class Editor(QMainWindow):
         self._offer_text_only(False)
         self._instruction_job.start()
 
+    def _can_move(self, req):
+        """動作を頼む指示で、動作まで動かす動画モデルを、この PC で使えそうか。"""
+        note = self._action_note(req)
+        return bool(note) and note != fine_choice.action_note(req.prompt, False)
+
+    def _ask_motion(self, req, listed, from_chat):
+        """何分も待ってから、頼んだ動作の無い動画を見せないように、始める前に作り方を選んでもらう。
+
+        「カメラだけで作る」を選んだら、アプリを閉じるまで聞かない。"""
+        shorter = f"長さは {WAN_SECONDS} 秒になります。" if req.seconds > WAN_SECONDS else ""
+        box = self._motion_box = QMessageBox(
+            QMessageBox.Icon.Question, "動作を頼む指示です",
+            "いまの生成モデル「AI 作画」では、" + fine_choice.CAMERA_ONLY + "\n\n「Wan 2.1」なら、動作まで動かして作ります。" + shorter +
+            "準備や取得が残っていれば、大きさを見せてから始めます。", parent=self)
+        move = box.addButton("Wan 2.1 で作る", QMessageBox.ButtonRole.AcceptRole)
+        still = box.addButton("カメラだけで作る", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(move)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._asking = True
+
+        def answered(_code):
+            picked, self._motion_box = box.clickedButton(), None
+            if picked is move:
+                self._move_request(req, listed, from_chat)
+            elif picked is still:
+                self._camera_is_fine = True
+                self.start_instruction(req, listed=listed, from_chat=from_chat)
+            else:
+                self._late_notice = ""
+                if from_chat:
+                    self._show_editor_tab(2)
+                    self._return_text()
+                self.conversation.post("作成していません。")
+                self._update_repeat()
+        box.finished.connect(answered)
+        box.open()
+
+    def _move_request(self, req, listed, from_chat):
+        """AI 作画への依頼 req を、動作まで動かす Wan 2.1 で作る。文と保存先は変えない。"""
+        from dataclasses import replace
+        path = _downloaded_video_folder("wan")
+        new = replace(req, engine="wan", model_path=path, model_profile=_MANAGED_VIDEO_PROFILES["wan"][0] if path else "",
+                      size=(640,360), density=fine_choice.STANDARD, seconds=min(req.seconds, WAN_SECONDS), stabilize=self.stabilize.isChecked())
+        if from_chat:
+            from .chat_video import output_fps
+            self._lent = ""
+            self.video_mode.setCurrentIndex(self.video_mode.findData("wan"))
+            self._settings.setValue("video/nativeSelected","wan")
+            self._model_changed()
+            self._explain_engine()
+            new = replace(new, fps=output_fps(req.prompt, self.output_rate.currentData() or 16))
+        else:
+            self.instructions.engine.setCurrentIndex(self.instructions.engine.findData("wan"))
+        self.start_instruction(new, listed=listed, from_chat=from_chat)
+
     def _action_note(self, req):
         """動作を頼む指示を、カメラだけが動く作り方で作るときの案内。"""
         from . import video_preflight
@@ -3189,6 +3249,7 @@ class Editor(QMainWindow):
 
         download_ok は、AI 作画のモデルの大きさを、もう見せてあるか。省くと、チャットの依頼なら見せてあるとみなす。"""
         from dataclasses import replace
+        self._camera_is_fine = True  # AI 作画を選んだ人に、Wan 2.1 で作るかを聞き直さない
         new = replace(req, engine="turbo", model_path="", model_profile="", stabilize=False, reference=None, plan=None)
         if from_chat:
             from .chat_video import output_fps

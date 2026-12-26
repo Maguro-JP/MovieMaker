@@ -285,7 +285,7 @@ class FormTest(Case):
         self.assertEqual(form.density.currentData(), fine_choice.FINE)
 
 
-class EditorTest(Case):
+class EditorCase(Case):
     def setUp(self):
         super().setUp()
         for name in ("MOVIEMAKER_VIDEO_MODE", "MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN", "ATELIER_HOME"):
@@ -329,6 +329,8 @@ class EditorTest(Case):
         editor._instruction_finished()
         return editor.conversation.entries[-1]["content"]
 
+
+class EditorTest(EditorCase):
     def test_the_chat_starts_with_the_fine_picture_and_keeps_the_fast_one(self):
         editor = self.editor()
         self.assertFalse(editor.picture_choice.isHidden())
@@ -419,6 +421,68 @@ class EditorTest(Case):
         self.assertIn(fine_choice.CAMERA_ONLY, editor.start_note.text())
         self.send(editor, "草原を走る犬 4秒")
         self.assertIn("NVIDIA の GPU が要ります", editor.conversation.entries[-1]["content"])
+
+
+class MotionQuestionTest(EditorCase):
+    """動作まで動かせる PC では、動作を頼む指示を AI 作画で作り始める前に、作り方を選んでもらう。"""
+
+    def setUp(self):
+        super().setUp()
+        self.absent.return_value = False
+        self.enterContext(patch.object(getting_started, "video_model_blocked", return_value=""))
+        self.enterContext(patch.object(desktop, "_downloaded_video_folder", return_value=""))
+        self.settings.setValue("video/nativeSelected", "turbo")
+
+    def ask(self, editor, text="草原を走る犬 8秒"):
+        self.job.reset_mock()
+        editor.chat.submit(text)
+        self.job.assert_not_called()
+        return editor._motion_box
+
+    def press(self, box, name):
+        next(button for button in box.buttons() if button.text() == name).click()
+        self.app.processEvents()
+
+    def test_the_moving_model_makes_it(self):
+        editor = self.editor()
+        box = self.ask(editor)
+        self.assertIn(fine_choice.CAMERA_ONLY, box.text())
+        self.assertIn("5 秒になります", box.text())
+        self.press(box, "Wan 2.1 で作る")
+        req = self.job.call_args[0][0]
+        self.assertEqual((req.engine, req.seconds, req.size, req.prompt), ("wan", 5, (640, 360), "草原を走る犬 8秒"))
+        self.assertEqual(editor.video_mode.currentData(), "wan")
+
+    def test_the_camera_only_answer_is_kept(self):
+        editor = self.editor()
+        self.press(self.ask(editor), "カメラだけで作る")
+        req = self.job.call_args[0][0]
+        self.assertEqual((req.engine, req.seconds), ("turbo", 8))
+        editor._instruction_job = None
+        self.assertEqual(self.send(editor, "踊る猫 4秒").engine, "turbo")
+
+    def test_stopping_returns_the_text(self):
+        editor = self.editor()
+        self.press(self.ask(editor), "やめる")
+        self.job.assert_not_called()
+        self.assertIn("草原を走る犬 8秒", (editor.chat.input.toPlainText(), editor.start_input.toPlainText()))
+        self.assertEqual(editor.conversation.entries[-1]["content"], "作成していません。")
+
+    def test_a_still_scene_and_a_pc_without_a_gpu_are_not_asked(self):
+        editor = self.editor()
+        self.assertEqual(self.send(editor, "夕暮れの海 4秒").engine, "turbo")
+        editor._instruction_job = None
+        self.absent.return_value = True
+        self.assertEqual(self.send(editor, "草原を走る犬 4秒").engine, "turbo")
+
+    def test_the_form_asks_too(self):
+        editor = self.editor()
+        from moviemaker.instruction import Request
+        req = Request("草原を走る犬", None, 4, 24, str(self.root / "a.mp4"), size=(1280, 720), engine="turbo")
+        editor.start_instruction(req)
+        self.press(editor._motion_box, "Wan 2.1 で作る")
+        self.assertEqual(self.job.call_args[0][0].engine, "wan")
+        self.assertEqual(editor.instructions.engine.currentData(), "wan")
 
 
 class RecordTest(Case):
