@@ -20,6 +20,7 @@ on:
       - 'moviemaker/light_model.py'
       - 'moviemaker/parallax.py'
       - 'moviemaker/falling.py'
+      - 'moviemaker/named_things.py'
       - 'test_light_model.py'
       - 'test_parallax.py'
       - 'moviemaker/fine_picture.py'

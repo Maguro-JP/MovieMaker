@@ -3817,7 +3817,7 @@ def _desktop_smoke(app, window):
         try:
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
             for item in ("Setup-GPU.cmd", "requirements-ai.txt", "moviemaker/ltx_video.py", "moviemaker/ltx_input.py",
-                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/parallax.py", "moviemaker/falling.py", "moviemaker/fine_picture.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
+                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/named_things.py", "moviemaker/parallax.py", "moviemaker/falling.py", "moviemaker/fine_picture.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
                          "examples/idle/03-fox.png", "examples/idle/idle.motion.json"):
                 if not (Path(sys._MEIPASS) / item).is_file():
                     return 31

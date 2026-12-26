@@ -94,3 +94,39 @@
 {"id": "v094", "ja": "女性たちが浜辺で踊る", "kind": "action", "must": [["women"], ["danc"], ["beach"]], "must_not": [" a woman "]}
 {"id": "v095", "ja": "三人の少女が笑う", "kind": "action", "must": [["three"], ["girls"], ["laugh", "smil"]], "must_not": [" a girl "]}
 {"id": "v096", "ja": "私のおばあさんが編み物をする", "kind": "action", "must": [["my grandmother"], ["knit"]], "must_not": []}
+{"id": "v097", "ja": "浴衣の女性がかき氷を食べる", "kind": "thing", "must": [["woman"], ["yukata"], ["shaved ice"], ["eat"]], "must_not": []}
+{"id": "v098", "ja": "障子を開ける女性", "kind": "thing", "must": [["woman"], ["shoji"], ["open"]], "must_not": []}
+{"id": "v099", "ja": "天ぷらを揚げる職人", "kind": "thing", "must": [["tempura"]], "must_not": []}
+{"id": "v100", "ja": "セーラー服の少女が駅で電車を待つ", "kind": "thing", "must": [["girl"], ["sailor"], ["train"], ["wait"]], "must_not": []}
+{"id": "v101", "ja": "提灯を持つ巫女", "kind": "thing", "must": [["lantern"], ["shrine maiden"]], "must_not": []}
+{"id": "v102", "ja": "観覧車に乗るカップル", "kind": "thing", "must": [["couple"], ["ferris"]], "must_not": []}
+{"id": "v103", "ja": "蛍が光る夜の川", "kind": "thing", "must": [["firefl"], ["river"]], "must_not": []}
+{"id": "v104", "ja": "レッサーパンダが笹を食べる", "kind": "thing", "must": [["red panda"], ["eat"]], "must_not": []}
+{"id": "v105", "ja": "原付で海沿いを走る若者", "kind": "thing", "must": [["moped", "scooter"], ["sea"]], "must_not": []}
+{"id": "v106", "ja": "紫陽花が咲く寺の庭", "kind": "thing", "must": [["hydrangea"], ["temple"], ["garden"]], "must_not": []}
+{"id": "v107", "ja": "三毛猫が障子の前で眠る", "kind": "thing", "must": [["calico"], ["shoji"], ["sleep"]], "must_not": []}
+{"id": "v108", "ja": "男たちが神輿を担ぐ", "kind": "thing", "must": [["men"], ["portable shrine", "mikoshi"], ["carr"]], "must_not": []}
+{"id": "v109", "ja": "老人が柿の木の下で休む", "kind": "thing", "must": [["persimmon"], ["old", "elder"], ["rest"]], "must_not": []}
+{"id": "v110", "ja": "神社の鳥居に雪が積もる", "kind": "thing", "must": [["torii"], ["snow"]], "must_not": []}
+{"id": "v111", "ja": "子どもたちがこたつに入って笑う", "kind": "thing", "must": [["child", "kid"], ["kotatsu"], ["laugh", "smil"]], "must_not": []}
+{"id": "v112", "ja": "浴衣姿のカップルがりんご飴を食べる", "kind": "thing", "must": [["couple"], ["yukata"], ["candy apple"], ["eat"]], "must_not": []}
+{"id": "v113", "ja": "鍋の横に置かれた餃子", "kind": "thing", "must": [["gyoza", "dumpling"]], "must_not": []}
+{"id": "v114", "ja": "夜空の下で回る観覧車", "kind": "thing", "must": [["ferris"], ["night"]], "must_not": []}
+{"id": "v115", "ja": "雨の庭に咲く紫陽花とカタツムリ", "kind": "thing", "must": [["hydrangea"], ["snail"], ["rain"]], "must_not": []}
+{"id": "v116", "ja": "縁側に置かれた風鈴とスイカ", "kind": "thing", "must": [["veranda"], ["wind chime"], ["watermelon"]], "must_not": []}
+{"id": "v117", "ja": "雪の上を歩くシマエナガ", "kind": "thing", "must": [["long-tailed tit"], ["snow"], ["walk"]], "must_not": []}
+{"id": "v118", "ja": "祭りの太鼓を叩く若い女性", "kind": "thing", "must": [["taiko", "drum"], ["wom"]], "must_not": []}
+{"id": "v119", "ja": "神輿が夜の街を進む", "kind": "thing", "must": [["portable shrine", "mikoshi"], ["night"], ["city", "street", "town"]], "must_not": []}
+{"id": "v120", "ja": "炭火の上の焼き鳥から煙が上がる", "kind": "thing", "must": [["yakitori"], ["smok"]], "must_not": []}
+{"id": "v121", "ja": "ランドセルを背負った女の子が坂道を走る", "kind": "thing", "must": [["girl"], ["backpack"], ["run"]], "must_not": []}
+{"id": "v122", "ja": "湖の上を飛ぶトンボ", "kind": "thing", "must": [["dragonfl"], ["lake"], ["fly", "flies"]], "must_not": []}
+{"id": "v123", "ja": "海の中を泳ぐジンベエザメとダイバー", "kind": "thing", "must": [["whale shark"], ["div"]], "must_not": []}
+{"id": "v124", "ja": "畑の横で動くショベルカー", "kind": "thing", "must": [["excavator"], ["field"]], "must_not": []}
+{"id": "v125", "ja": "こいのぼりを見上げる男の子", "kind": "thing", "must": [["boy"], ["carp"], ["look", "see", "watch"]], "must_not": []}
+{"id": "v126", "ja": "手裏剣を投げる女忍者", "kind": "thing", "must": [["shuriken"], ["ninja"], ["throw"]], "must_not": []}
+{"id": "v127", "ja": "舞妓が京都の路地を歩く", "kind": "thing", "must": [["maiko"], ["kyoto"], ["walk"]], "must_not": []}
+{"id": "v128", "ja": "屋台でたこ焼きを食べる学生", "kind": "thing", "must": [["takoyaki"], ["student"], ["eat"]], "must_not": []}
+{"id": "v129", "ja": "三味線を弾く老人", "kind": "thing", "must": [["shamisen"], ["old", "elder"], ["play"]], "must_not": []}
+{"id": "v130", "ja": "すすきの中に立つ侍", "kind": "thing", "must": [["pampas"], ["samurai"], ["stand"]], "must_not": []}
+{"id": "v131", "ja": "だるまを持って笑うおじいさん", "kind": "thing", "must": [["daruma"], ["old"], ["laugh", "smil"]], "must_not": []}
+{"id": "v132", "ja": "障子に映る猫の影", "kind": "thing", "must": [["shoji"], ["cat"], ["shadow"]], "must_not": []}
