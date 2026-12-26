@@ -96,6 +96,70 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("オルゴール", (_LAMP,), "music box"), ("(?:豚の)?貯金箱", (_FLOWERPOT,), "piggy bank")))
 _NO_PLURAL = re.compile(r"(?:noodles|ice|candy|tea|mochi|grass|armor|tempura|tengu|geisha|shamisen|yukata|fish|carp|shrimp|chicken|sashimi|edamame|jelly|sukiyaki hot pot)$")
 _MASS = {"ramen", "soup", "wheat", "coffee", "ice cream", "ice-cream", "armor", "armour"}  # 1 つでも a の付かない語
+
+# 動作も、よく知られた動作（ジャンプする）で訳して戻す。「逆立ちする」は stand on her feet、「しっぽを振る」は shake、「羽ばたく」は aching と訳される。
+_ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
+    ("首をかしげる|首を傾げる", "tilt the head"), ("しゃがむ|しゃがみこむ|しゃがみ込む", "crouch down"), ("寝転ぶ|寝ころぶ|寝そべる", "lie down"), ("逆立ちする|逆立ちをする", "do a handstand"),
+    ("腕を組む", "cross both arms"), ("伸びをする", "stretch the body"), ("泣き崩れる", "collapse in tears"), ("照れる", "blush shyly"), ("落ち込む", "look sad"),
+    ("くるくる回る|くるくると回る", "spin around"), ("髪をかき上げる", "brush back the hair"), ("下を向く|うつむく|俯く", "look down"), ("遠くを見つめる", "gaze into the distance"),
+    ("なわとびをする|なわとびする", "jump rope"), ("水やりをする|水やりする", "water the plants"), ("傘を差す|傘をさす", "hold an umbrella"), ("手をつなぐ|手を繋ぐ", "hold hands"),
+    ("ハイタッチをする|ハイタッチする", "give a high five"), ("乾杯する|乾杯をする", "raise a glass in a toast"),
+    ("剣を構える|刀を構える", "hold a sword in a fighting stance"), ("剣を振る|刀を振る|剣を振るう|刀を振るう", "swing a sword"), ("バットを振る", "swing a bat"),
+    ("弓を引く", "draw a bow"), ("矢を放つ", "shoot an arrow"), ("後ずさりする|後ずさりをする", "step backward"), ("忍び足で歩く", "tiptoe"),
+    ("腕立て伏せをする|腕立て伏せする", "do push-ups"), ("太鼓を叩く|太鼓をたたく|和太鼓を叩く", "play the taiko drum"), ("指揮をする", "conduct an orchestra"),
+    ("マフラーを巻く", "wrap a scarf around the neck"), ("口紅を塗る", "put on lipstick"), ("考え込む|考えこむ", "think deeply"), ("指をさす|指さす|指を差す", "point a finger"),
+    ("敬礼する|敬礼をする", "salute"), ("ピースをする|ピースする|ピースサインをする", "make a peace sign"), ("丸くなって眠る|丸くなって寝る", "sleep curled up"), ("じゃれる|じゃれつく", "play around"),
+    ("しっぽを振る|尻尾を振る|シッポを振る", "wag the tail"), ("魚をくわえる", "hold a fish in the mouth"), ("欠伸をする|欠伸する", "yawn"), ("威嚇する|威嚇をする", "bare the teeth and growl"),
+    ("お手をする|お手する", "give a paw"), ("水浴びをする|水浴びする", "splash in the water"), ("はしゃぐ", "romp around"), ("舌を出す", "stick out the tongue"), ("骨をかじる", "chew on a bone"),
+    ("羽ばたく|はばたく", "flap the wings"), ("枝に止まる|枝にとまる", "perch on a branch"), ("群れで飛ぶ", "fly in a flock"), ("水面をかすめる", "skim the water surface"),
+    ("打ち寄せる", "roll in"), ("しおれる|萎れる", "wilt"), ("揺らめく|ゆらめく", "flicker"), ("降り積もる", "pile up"), ("色づく|色付く", "turn red and yellow"),
+    ("湧き上がる", "billow up"), ("水しぶきを上げる|水しぶきをあげる", "splash water"), ("急ブレーキをかける", "brake suddenly")))
+# (置き換える動作, その訳の原形)。どちらも「する」で終わり、続く形（して、しながら、した）がそのまま使える
+_KNOWN_ACTIONS = (("ジャンプ", "jump"), ("ダンス", "dance"))
+_ROWS = {"う": "わいっ", "く": "かきい", "ぐ": "がぎい", "す": "さしし", "つ": "たちっ", "ぶ": "ばびん", "む": "まみん", "る": "らりっ"}  # 五段の動詞の、ない・ます・ての前の字
+_ICHIDAN = re.compile("[えけげせてねべめれ]る$|傾げる$|構える$")
+_IRREGULAR = {"do": ("does", "doing", "did"), "lie": ("lies", "lying", "lay"), "hold": ("holds", "holding", "held"), "give": ("gives", "giving", "gave"),
+              "draw": ("draws", "drawing", "drew"), "swing": ("swings", "swinging", "swung"), "shoot": ("shoots", "shooting", "shot"), "think": ("thinks", "thinking", "thought"),
+              "make": ("makes", "making", "made"), "sleep": ("sleeps", "sleeping", "slept"), "wag": ("wags", "wagging", "wagged"), "stick": ("sticks", "sticking", "stuck"),
+              "fly": ("flies", "flying", "flew"), "spin": ("spins", "spinning", "spun"), "put": ("puts", "putting", "put"), "step": ("steps", "stepping", "stepped"),
+              "flap": ("flaps", "flapping", "flapped"), "wrap": ("wraps", "wrapping", "wrapped"), "skim": ("skims", "skimming", "skimmed"), "tiptoe": ("tiptoes", "tiptoeing", "tiptoed")}
+
+
+def _forms(verb):
+    """動詞の形と、「する」の同じ形の組。「剣を構えた侍」は、構えたままの姿なので「している」にする。"""
+    if verb.endswith("する"):
+        return ((verb, "する"), (verb[:-2] + "した", "している"), (verb[:-2] + "し", "し"))
+    stem, end = verb[:-1], verb[-1]
+    if _ICHIDAN.search(verb):
+        return ((verb, "する"), *((stem + tail, "し" + tail) for tail in ("て", "な", "ま", "、")), (stem + "た", "している"))
+    _, polite, joined = _ROWS[end]
+    voiced = end in "ぐぶむ"
+    return ((verb, "する"), (stem + joined + ("で" if voiced else "て"), "して"), (stem + joined + ("だ" if voiced else "た"), "している"),
+            *((stem + polite + tail, "し" + tail) for tail in ("ま", "な", "、")))
+
+
+# 「赤い傘を差す」は、傘に付く語が宙に浮くので読まない。動作の前が、主語か場所の切れ目のときだけにする
+_ACTION_BEFORE = "(?:(?<=[がはもでに、。])|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)"
+_ACTION_AFTER = "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)"
+_ACTION_FORMS = tuple((form, known, english) for verbs, english in _ACTIONS for verb in verbs for form, known in _forms(verb))
+
+
+def _conjugated(english, form):
+    """英語の動作を、置き換えた動作の英文での形（s、ing、ed。無ければ原形）に合わせる。"""
+    def one(verb):
+        if form == "":
+            return verb
+        place = ("s", "ing", "ed").index(form)
+        if verb in _IRREGULAR:
+            return _IRREGULAR[verb][place]
+        if form == "s":
+            return verb + ("es" if re.search("(?:sh|ch|ss|x)$", verb) else "s")
+        return (verb[:-1] if verb.endswith("e") else verb) + form
+    head, _, rest = english.partition(" ")
+    rest = re.sub("(?<=and )growl", lambda match: one(match[0]), rest)
+    return (one(head) + " " + rest).strip()
+
+
 _DESCRIBED = re.compile(r"\b(?:big|large|huge|small|little|hot|cold|red|white|black|green|blue|yellow|delicious|sweet|old|new|one|two|three) $", re.I)  # 間に a は入らない
 
 
@@ -105,6 +169,17 @@ def lend(text):
     同じ物に 2 つの名前を置き換えると、戻すときに見分けられない。使える候補が無い名前は、そのままにする。
     """
     back = []
+    for form, known, english in _ACTION_FORMS:
+        if form not in text:  # 500 を超える形を正規表現で探すと、長い指示で 2 秒かかる
+            continue
+        name = re.compile(_ACTION_BEFORE + re.escape(form) + _ACTION_AFTER)
+        # 「飛び立つ」「跳ねる」の訳にも jump が出て、見分けられない
+        if name.search(text) and not re.search("[飛跳踊]", name.sub("", text)):
+            for japanese, word in _KNOWN_ACTIONS:
+                if japanese not in text:
+                    text = name.sub(japanese + known, text)
+                    back.append((word, (english,)))
+                    break
     for name, proxies, english in _NAMES:
         if not name.search(text):
             continue
@@ -116,9 +191,28 @@ def lend(text):
     return text, back
 
 
+_NOT_WHO = r"(?:in|on|at|and|or|to|into|onto|with|from|by|for|of|off|as|like|while|under|over|through|around|near|down|up|out|before|behind|beside|the|an?|his|her|its|their|is|are|\w+ly)\b"
+
+
+def _shown(match, english):
+    form = (match["form"] or "").lower()
+    made = _conjugated(english, {"es": "s", "e": ""}.get(form, form))
+    if match["who"]:  # Jumping knights を knights holding a sword の順にする
+        made = f"{match['who']} {made}"
+    return made[0].upper() + made[1:] if match["head"][0].isupper() else made
+
+
 def give_back(translated, back):
     """英文の、置き換えた物を、元の物の英語に戻す。英文から落ちていれば、終わりに足す。"""
     for word, english in back:
+        if isinstance(english, tuple):  # 動作
+            stem = word.rstrip("e")
+            translated, count = re.subn(rf"\b(?P<head>{stem})(?P<form>es?|ed|ing|s)?\b(?:(?<=ing) (?P<who>(?!{_NOT_WHO})[a-z]+)\b)?",
+                                        lambda match: _shown(match, english[0]), translated, flags=re.I)
+            if not count:
+                translated = translated.rstrip(" .") + ", " + _conjugated(english[0], "ing")
+            continue
+
         def named(match):
             thing, article = match["thing"].lower(), match["article"] or ""
             plural = thing.endswith(("s", "ves")) and not thing.startswith("glass") and thing != "bus"
