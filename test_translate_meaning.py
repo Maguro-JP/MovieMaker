@@ -37,6 +37,13 @@ class MeaningTest(test_translate2._FakeTranslator):
         "男性が薪を二つに切る。": "The man cuts the firewood in two.", "犬がフライングディスクを追う。": "A dog chases a flying disc.",
         "バレエダンサーが回転する。": "The ballet dancer spins.", "シェフがフライパンで野菜を炒める。": "The chef will cook the vegetables in fried bread.",
         "フライパンとパン。": "Fried bread and bread.", "少女が花の匂いをかぐ。": "The girl smells of flowers.", "花の匂いがする部屋。": "A room that smells of flowers.", "男性がバラの香りをかぎながら歩く。": "A man walks with the smell of roses.",
+        "女性が髪にブラシをかける。": "A woman brushes her hair.", "女性が髪を結ぶ。": "Women tie their hair.", "男性が顔を洗う。": "The men wash their faces.",
+        "猫が背中を伸ばす。": "Cats stretch their backs.", "猫が自分の体をなめる。": "The cat licks itself.", "猫が爪をとぐ。": "Cats bite their claws.",
+        "魔女がほうきに乗って飛ぶ。": "Witches fly on a broom.", "騎士が馬に乗って駆ける。": "The knights are running on horses.",
+        "ウサギが跳ねる。": "The rabbit jumps.", "クジラが水を吹き上げる。": "The whale blows up the water.", "蝶が花の上に座る。": "The butterfly sits on the flower.",
+        "二人の侍が刀で戦う。": "Two samurai fight with their swords.", "パン職人がパン生地をこねる。": "The baker rubs the dough.",
+        "おばあさんが編み物をする。": "My grandmother knits.", "私のおばあさんが編み物をする。": "My grandmother knits.",
+        "女性たちが踊る。": "Women dance.", "三人の女性が踊る。": "Women dance.", "女性と男性が踊る。": "Women and men dance.", "鳥が枝から飛び立つ。": "Birds fly off branches.",
         "選手が記録を破る。": "The player breaks the record.", "少年がガラスを割る。": "A boy breaks the glass."}
     EXTRA = "湯気散舞い降吹雪調風うっって"
 
@@ -73,6 +80,20 @@ class MeaningTest(test_translate2._FakeTranslator):
                     ("男性が薪を割る", "The man cuts the firewood in two"), ("犬がフリスビーを追う", "A dog chases a flying disc"),
                     ("バレリーナが回転する", "The ballet dancer spins"), ("シェフがフライパンで野菜を炒める", "The chef will cook the vegetables in a frying pan"),
                     ("少女が花の匂いをかぐ", "The girl smells flowers"))
+
+    def test_one_person_stays_one(self):
+        self.expect(("女性が髪を結ぶ", "A woman ties her hair"), ("男性が顔を洗う", "A man washes his face"), ("猫が伸びをする", "A cat stretches its back"),
+                    ("猫が爪をとぐ", "A cat sharpens its claws"), ("魔女がほうきに乗って飛ぶ", "A witch flies on a broom"),
+                    ("騎士が馬に乗って駆ける", "A knight is running on a horse"), ("おばあさんが編み物をする", "An old woman knits"))
+
+    def test_several_people_stay_several(self):
+        self.expect(("女性たちが踊る", "Women dance"), ("三人の女性が踊る", "Women dance"), ("女性と男性が踊る", "Women and men dance"),
+                    ("鳥が枝から飛び立つ", "Birds fly off branches"), ("私のおばあさんが編み物をする", "My grandmother knits"))
+
+    def test_acts_are_said_in_words_the_model_knows(self):
+        self.expect(("女性が髪をとかす", "A woman brushes her hair"), ("猫が毛づくろいをする", "The cat licks itself"), ("ウサギがぴょんぴょん跳ねる", "The rabbit jumps"),
+                    ("クジラが潮を吹く", "The whale blows up the water"), ("蝶が花にとまる", "The butterfly sits on the flower"),
+                    ("侍同士が刀で斬り合う", "Two samurai fight with their swords"), ("パン職人が生地をこねる", "The baker kneads the dough"))
 
     def test_words_that_only_look_like_those_acts_are_kept(self):
         self.expect(("選手が記録を破る", "The player breaks the record"), ("少年がガラスを割る", "A boy breaks the glass"),
