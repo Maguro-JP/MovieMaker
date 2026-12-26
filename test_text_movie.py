@@ -140,6 +140,36 @@ class TextMovieTest(unittest.TestCase):
     def test_the_fetched_files_can_be_cleaned_up(self):
         self.assertIn(("wan_a14b", "wan14"), {row[1:3] for row in cleanup.MODELS})
 
+    def test_the_cleanup_tells_only_the_space_that_comes_back(self):
+        """使い回している部品は、片方のモデルを消しても空きにならない。大きさのまま見せると、消したのに空かない。"""
+        size = 400_000  # 片付ける物に数えるのは、合わせて 1 MB から
+        for module, names in ((model, ("_FILES", "_FULL_FILES")), (wan21_model_store, ("_FILES",))):
+            for name in names:
+                self.enterContext(patch.object(module, name, tuple(replace(item, size=size) for item in getattr(module, name))))
+        old, new = wan21_model_store.snapshot_root(self.root), model.snapshot_root(self.root)
+        for item in wan21_model_store._FILES:
+            (old / item.path).parent.mkdir(parents=True, exist_ok=True)
+            (old / item.path).write_bytes(b"0" * size)
+        for item in model._FULL_FILES:
+            (new / item.path).parent.mkdir(parents=True, exist_ok=True)
+            if "text_encoder/model" in item.path:
+                try:
+                    os.link(old / item.path, new / item.path)
+                except OSError:
+                    self.skipTest("この保存先では、ハードリンクを作れません")
+            else:
+                (new / item.path).write_bytes(b"0" * size)
+        where = cleanup.Places(hub=str(self.root))
+        items = {item.title: item for item in cleanup.models(where, lambda: None)}
+        first, second = (next(item for title, item in items.items() if word in title) for word in ("Wan 2.1", "A14B"))
+        self.assertEqual(first.size, size * (len(wan21_model_store._FILES) - 5))
+        self.assertIn("空きは増えません", first.note)
+        self.assertEqual(second.size, size * (len(model._FULL_FILES) - 5))
+        done = cleanup.remove([first, second])
+        self.assertEqual([one.error for one in done], [None, None])
+        self.assertEqual(done[0].freed, first.size)
+        self.assertEqual(done[1].freed, size * len(model._FULL_FILES))  # 最後の 1 つを消すと、使い回していた分も空く
+
     def test_a_remake_of_an_old_movie_keeps_its_model(self):
         self.fetch(model)
         editor = self.editor()
