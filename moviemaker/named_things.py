@@ -161,7 +161,7 @@ def actions_in_english(text):
 _WHOLE = "(?<![ァ-ヶー]){}(?![ァ-ヶー])"
 _PICTURED = tuple((re.compile(name), english) for name, english in (
     ("こたつ|コタツ|炬燵", "kotatsu, low table covered with a quilt"), ("門松", "kadomatsu, New Year decoration of cut bamboo and pine"), ("けん玉", "kendama, wooden cup-and-ball toy"),
-    ("竹馬", "walking on bamboo stilts"), ("かかし|案山子", "scarecrow"), ("獅子舞", "Japanese lion dance costume"), ("雪だるま", "snowman"), ("鏡餅", "two stacked round mochi with an orange on top"),
+    ("ランドセル", "boxy leather Japanese school satchel"), ("かかし|案山子", "scarecrow"), ("獅子舞", "Japanese shishimai, red lacquered wooden lion mask with green cloth body"), ("雪だるま", "snowman"), ("鏡餅", "two stacked round mochi with an orange on top"),
     ("(?:ひな|雛)人形", "hina dolls on red tiers"), ("てるてる坊主", "white cloth ghost doll hanging at the window"), ("紙飛行機", "paper airplane"), ("紙風船", "Japanese paper balloon"),
     ("スイカ(?!割り)|西瓜(?!割り)", "watermelon"), (_WHOLE.format("メロン"), "melon"), ("パイナップル", "pineapple"), ("(?<!山)(?:ぶどう|ブドウ|葡萄)", "grapes"), ("さくらんぼ|サクランボ", "cherries"),
     (_WHOLE.format("ナス") + "|茄子", "eggplant"), ("かぼちゃ|カボチャ|南瓜", "pumpkin"), ("大根", "daikon radish"), ("きゅうり|キュウリ|胡瓜", "cucumber"), ("とうもろこし|トウモロコシ", "corn on the cob"),
