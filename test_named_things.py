@@ -24,6 +24,19 @@ class NamedThingsTest(unittest.TestCase):
                      ("浴衣の女性がかき氷を食べる", "着物の女性がアイスクリームを食べる", "A woman in a kimono eats ice cream", "A woman in a yukata eats shaved ice")):
             self.there_and_back(*case)
 
+    def test_names_of_everyday_things_come_back(self):
+        """そのまま訳すと、いちごは fox、やかんは steam、サラリーマンは Salalyman、お坊さんは boy になる。"""
+        for case in (("赤いいちごを摘む女の子", "赤いりんごを摘む女の子", "The girl who picks the red apple", "The girl who picks the red strawberry"),
+                     ("ストーブの上でやかんから湯気が立つ", "ストーブの上でティーポットから湯気が立つ", "The steam comes from the teapot on the stove",
+                      "The steam comes from the kettle on the stove"),
+                     ("夜の街を歩くサラリーマン", "夜の街を歩く医者", "A doctor walking through the city at night", "A businessman walking through the city at night"),
+                     ("サラリーマンたち", "医者たち", "Doctors", "Businessmen"), ("池を泳ぐ錦鯉", "池を泳ぐ金魚", "Goldfish swimming in the pond", "Koi carp swimming in the pond"),
+                     ("バスを待つ少女と軽トラ", "バスを待つ少女とトラクター", "A girl waiting for a bus and a tractor", "A girl waiting for a bus and a small white pickup truck"),
+                     ("山道を走る軽トラ", "山道を走るバス", "A bus running on a mountain road", "A small white pickup truck running on a mountain road"),
+                     ("砂時計が光る", "ランプが光る", "A lamp glows", "An hourglass glows"), ("りんごとみかん", "りんごとぶどう", "Apples and grapes", "Apples and mandarin oranges"),
+                     ("大きなパフェを食べる猫", "大きなアイスクリームを食べる猫", "Cats that eat big ice cream", "Cats that eat big parfait")):
+            self.there_and_back(*case)
+
     def test_a_lost_name_is_added(self):
         self.there_and_back("観覧車の夜景", "風車の夜景", "The night view", "The night view, Ferris wheel")
 
@@ -34,7 +47,8 @@ class NamedThingsTest(unittest.TestCase):
         self.assertEqual(lend("テーブルとこたつ"), ("テーブルとこたつ", []))
 
     def test_other_words_are_left_alone(self):
-        for text in ("雪だるまを作る子ども", "椿油の瓶", "セミナーを受ける学生", "抹茶色の壁", "猫が窓辺で眠る", "大柿市の街並み"):
+        for text in ("雪だるまを作る子ども", "椿油の瓶", "セミナーを受ける学生", "抹茶色の壁", "猫が窓辺で眠る", "大柿市の街並み", "駅のそばを歩く女性", "トビウオが跳ねる海", "蓮司が走る", "コマ送りの映像",
+                     "いちごケーキの箱", "弁当箱を開ける男の子", "カツオ節の袋", "栗色の髪の少女"):
             with self.subTest(text):
                 self.assertEqual(lend(text), (text, []))
 
