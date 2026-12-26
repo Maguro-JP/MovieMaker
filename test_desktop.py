@@ -421,9 +421,9 @@ class TestDesktop(unittest.TestCase):
         dialog.entries.setCurrentRow(0)
         self.assertEqual(dialog.status.text(), "すぐ使える")
         self.assertFalse(dialog.source.isEnabled())
-        dialog.entries.setCurrentRow(1)
-        self.assertEqual(dialog.status.text(), "既存CLI向け")
         from moviemaker.model_catalog import ENTRIES
+        # 使えない物や、このアプリで動かない物の案内は並べない
+        self.assertFalse([entry.label for entry in ENTRIES if entry.label in ("Stable Diffusion 1.5", "LTX-2.5")])
         dialog.entries.setCurrentRow(next(i for i, entry in enumerate(ENTRIES)
                                           if entry.model_id == "wan21-diffusers"))
         self.assertEqual(dialog.status.text(), "取得候補・GPU未検証")
