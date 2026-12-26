@@ -171,7 +171,7 @@ class LookClauseTest(_FakeTranslator):
 
     TABLE = {"古い時計塔。": "An old clock tower.", "映画スタイルの、古い時計塔。": "An old clock tower in the movie style.", "ビル風の、街。": "A windy city.", "太陽花畑を走る少女。": "A girl running through a solar-flower field.",
              "風に揺れる太陽花。": "Sun flowers swaying in the wind.", "黄色い車。": "A yellow car."}
-    EXTRA = "油絵サイバーパンク映画水彩画洋風和富士山縁側朝庭夜砂浜冬銭湯舞妓踊る、少女が"
+    EXTRA = "油絵サイバーパンク映画水彩画洋風和富士山縁側朝庭夜砂浜冬銭湯図書館舞妓踊る、少女が"
 
     def test_look_clause_is_fixed_and_separate(self):
         for text, expected in (("油絵風の、ひまわり畑", "oil painting style, sunflower field"),
@@ -193,7 +193,7 @@ class LookClauseTest(_FakeTranslator):
             with self.subTest(text):
                 self.received.clear()
                 generate_ai.translate(text)
-                self.assertEqual(self.received, [text + "。"])
+                self.assertEqual(self.received, [text.replace("銭湯", "図書館") + "。"])  # 銭湯は、よく知られた建物に置き換えて訳す
 
     def test_winds_are_not_looks(self):
         for word in ("ビル風の", "空調の", "台風の", "古い車風の"):
