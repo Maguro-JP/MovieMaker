@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from moviemaker.story import (BLEND_REMAKE, ENGINES, Shot, Story, anchors, blended_path, duration, finished_movie,
                               shared_design, visual_path, voice_path)
-from moviemaker import getting_started
+from moviemaker import getting_started, story
 
 try:
     from moviemaker.story_view import ProductionJob, StoryView
@@ -155,6 +155,32 @@ class LengthTest(unittest.TestCase):
             with self.subTest(brief):
                 self.assertEqual(duration(brief), 30)
                 self.assertEqual(anchors(brief), [brief])
+
+
+class PlanLineTest(unittest.TestCase):
+    """脚本の行のうち、場面だけを残す。場面を捨てると、あとの場面が前に詰まり、足りない分は依頼文の繰り返しになる。"""
+
+    def first(self, line):
+        shot = story.parse_plan(line+"\n鳥が空を飛ぶ | 高いね", "少女の物語", 10, 2)[0]
+        return shot.action, shot.words
+
+    def test_a_scene_about_music_or_words_is_kept(self):
+        for line, expected in (("少女が音楽に合わせて踊る | 楽しいね", ("少女が音楽に合わせて踊る", "楽しいね")),
+                               ("音楽室でピアノを弾く少年 | きれいな音", ("音楽室でピアノを弾く少年", "きれいな音")),
+                               ("女優が台詞を練習する | もう一度", ("女優が台詞を練習する", "もう一度")),
+                               ("バンドが駅前で音楽を演奏する | 聞いて", ("バンドが駅前で音楽を演奏する", "聞いて")),
+                               ("少年が海辺を走る様子を描写 | 待って", ("少年が海辺を走る", "待って")),
+                               ("映像の描写：犬が雪の上を歩く | 寒いね", ("犬が雪の上を歩く", "寒いね")),
+                               ("映像の描写 | 猫が窓辺で眠る | おやすみ", ("猫が窓辺で眠る", "おやすみ"))):
+            with self.subTest(line):
+                self.assertEqual(self.first(line), expected)
+
+    def test_a_line_that_is_not_a_scene_is_dropped(self):
+        for line in ("映像の描写 | 短い台詞", "映像 | 台詞", "映像の描写 | またね", "音楽 | なし", "音楽：軽快なピアノ | なし", "静かな音楽が流れる | なし",
+                     "軽快な音楽を付ける | なし", "ナレーション | 昔々", "台詞：こんにちは | なし", "カット数：3 | なし", "説明 | 脚本です", "--- | ---",
+                     "各行は「映像の描写 | 短い台詞」の形式"):
+            with self.subTest(line):
+                self.assertEqual(self.first(line), ("鳥が空を飛ぶ", "高いね"))
 
 
 class FinishedMovieTest(unittest.TestCase):
