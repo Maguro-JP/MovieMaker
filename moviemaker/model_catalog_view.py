@@ -1,16 +1,70 @@
 """編集を妨げず、モデルの配布元と対応状況を確認できる画面。"""
+import atexit
+
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushButton, QVBoxLayout
 
 from .model_catalog import ENTRIES
-from .model_paths import shared_hub_dir
-from .model_download_view import ModelDownloadView, fine_profile, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, translator_profile
+from . import video_model_store as store
+from .model_paths import hub_folder, shared_hub_dir
+from .model_download_view import ModelDownloadView, wan_profile, fine_profile, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, translator_profile
 from .video_preflight import describe, inspect_nvidia
 from .window_fit import keep_inside
 
 
-DOWNLOADABLE = {"wan21-diffusers", "wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "sd-turbo", "fine-picture"}
+PROFILES = {"wan21-diffusers": wan21_diffusers_profile, "wan22-files": wan_profile, "ltx-diffusers": ltx_profile,
+            "wan22-diffusers": wan22_diffusers_profile, "vace13-diffusers": vace_profile,
+            "sd-turbo": turbo_profile, "fine-picture": fine_profile}
+DOWNLOADABLE = set(PROFILES)
+
+
+def fetched_mark(entry) -> str:
+    """一覧の行に出す、取得の状態。大きさだけを見る（中身は読まない）。
+
+    取得し終えても「取得できます」のままだと、取得が無かったことになったように見え、同じ物をもう一度取得させる。
+    """
+    if entry.model_id not in PROFILES:
+        return ""
+    profile = PROFILES[entry.model_id]()
+    try:
+        root = profile.snapshot_root(hub_folder())
+        if not root.is_dir():  # まだ無いモデルで、ファイルを 1 点ずつ問い合わせない（遅いドライブで長くかかる）
+            return "  ·  アプリ内で取得できます"
+        if store.files_present(root, profile.files):
+            return "  ·  取得済み"
+        if store.partial_files(root, profile.files) or any(store.files_present(root, (item,)) for item in profile.files):
+            return "  ·  途中まで取得済み"
+    except (OSError, RuntimeError):
+        pass  # 読めない置き場は、取得の画面が伝える
+    return "  ·  アプリ内で取得できます"
+
+
+class FetchedCheck(QThread):
+    """一覧の全部の、取得の状態を調べる。保存先がネットワークのドライブだと数秒かかるので、画面の外で行う。"""
+    found = Signal(object, str)
+    _running = set()  # 窓が先に閉じても、動いている間は残す（Qt は、動いているスレッドを消すと落ちる）
+
+    def start(self):
+        # 終わった物は、次に始めるときに、画面の側で外す。終わりの知らせの中で外すと、まだ動いているスレッドを消すことがある
+        self._running.difference_update([job for job in self._running if job.isFinished()])
+        self._running.add(self)
+        super().start()
+
+    def run(self):
+        for entry in ENTRIES:
+            if self.isInterruptionRequested():
+                return
+            self.found.emit(entry, fetched_mark(entry))
+
+
+@atexit.register
+def _finish_checks():
+    """アプリが終わるときに、動いている確認を止めて待つ。残したまま終わると、異常終了になる。"""
+    for job in FetchedCheck._running:
+        job.requestInterruption()
+    for job in FetchedCheck._running:
+        job.wait()
 
 
 class DeviceCheck(QThread):
@@ -33,8 +87,10 @@ class ModelCatalogView(QDialog):
         self.entries = QListWidget()
         self.entries.setMinimumHeight(150)
         for entry in ENTRIES:
-            mark = "  ·  アプリ内で取得できます" if entry.model_id in DOWNLOADABLE else ""
-            self.entries.addItem(f"{entry.purpose}  ·  {entry.label}{mark}")
+            self.entries.addItem("")
+            self.mark(entry, "  ·  アプリ内で取得できます" if entry.model_id in DOWNLOADABLE else "")
+        self.checking = None
+        self.look()
         root.addWidget(self.entries, 1)
         self.status = QLabel()
         root.addWidget(self.status)
@@ -76,6 +132,17 @@ class ModelCatalogView(QDialog):
             # 指定が無いときは、アプリ内で取得できる最初のモデルを選んでおく（取得のボタンがすぐ押せる）
             rows = [i for i, e in enumerate(ENTRIES) if e.model_id in DOWNLOADABLE]
         self.entries.setCurrentRow(rows[0] if rows else 0)
+
+    def mark(self, entry, text):
+        self.entries.item(ENTRIES.index(entry)).setText(f"{entry.purpose}  ·  {entry.label}{text}")
+
+    def look(self):
+        """取得の状態を調べ直す。答えが出るまでは、前の表示のままにする。"""
+        if self.checking is not None:
+            self.checking.requestInterruption()
+        self.checking = FetchedCheck()
+        self.checking.found.connect(self.mark)
+        self.checking.start()
 
     def inspect_device(self):
         if self.worker is not None:
@@ -136,6 +203,7 @@ class ModelCatalogView(QDialog):
         elif entry.model_id == "vace13-diffusers":
             dialog = ModelDownloadView(self, profile=vace_profile())
             self.parent()._select_from_verified_dialog(dialog, "vace", "vace13-diffusers")
+        self.look()
 
     def open_source(self):
         row = self.entries.currentRow()

@@ -196,8 +196,8 @@ class ProgressCostTest(DownloadViewCase):
                 if dialog.worker is None:
                     break
                 QTest.qWait(10)
-            # 始めたとき、最初の進み具合、終わったときの 3 回
-            self.assertEqual(grow.call_count, 3)
+            # 始めたとき、最初の進み具合、取得のあとの照合に替わったとき、終わったときの 4 回
+            self.assertEqual(grow.call_count, 4)
         self.assertIn("1点を照合済み", dialog.message.text())
         self.assertNothingCut(dialog)
 

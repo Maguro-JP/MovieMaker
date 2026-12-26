@@ -6,6 +6,7 @@ import io
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -237,6 +238,92 @@ class StoreTest(unittest.TestCase):
             self.download()
         self.assertEqual(list(outside.iterdir()), [])
         self.stream.assert_not_called()
+
+
+class DriveQuirkTest(unittest.TestCase):
+    """ドライブの種類（exFAT、ネットワーク、クラウドと同期するフォルダー）で、ファイルの情報の答え方が違っても、取得を終えられること。
+
+    落ちると、100% まで取得した物を壊れていると見て、毎回、最初から取得し直させる。
+    """
+
+    fixture, item = StoreTest.fixture, StoreTest.item
+    setUp, download = StoreTest.setUp, StoreTest.download
+
+    def answers(self, **changed):
+        """パスで聞いたときだけ、開いたファイルで聞いたときと違う値を答えるドライブ。"""
+        real = Path.lstat
+
+        def lstat(path):
+            info = real(path)
+            if not path.name.startswith(self.target.name):
+                return info
+            values = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            return SimpleNamespace(**{**values, **{name: change(values.get(name, 0)) for name, change in changed.items()}})
+        return patch.object(Path, "lstat", lstat)
+
+    def finishes(self):
+        self.assertEqual(self.download()[0].status, "verified")
+        self.assertTrue(m.files_present(self.root, (self.item,)))
+        self.assertEqual(self.download()[0].status, "verified")
+        self.stream.assert_called_once()
+
+    def test_a_drive_that_rounds_the_time_differently(self):
+        with self.answers(st_mtime_ns=lambda value: value // 2_000_000_000 * 2_000_000_000):
+            self.finishes()
+
+    def test_a_drive_that_numbers_files_differently(self):
+        with patch.object(m, "WINDOWS", True), self.answers(st_ino=lambda value: value + 1, st_dev=lambda _: 0):
+            self.finishes()
+
+    def test_a_drive_that_counts_no_links(self):
+        with self.answers(st_nlink=lambda _: 0):
+            self.finishes()
+
+    def test_a_folder_synchronized_with_the_cloud(self):
+        """Python の lstat は、リンクでない再解析ポイントの種類を 0 で返す。"""
+        with self.answers(st_file_attributes=lambda _: 0x420, st_reparse_tag=lambda _: 0):
+            self.finishes()
+
+    def test_a_link_is_still_refused(self):
+        self.download()
+        for tag in (0xA000000C, 0xA0000003):
+            with self.subTest(tag=tag), self.answers(st_file_attributes=lambda _: 0x400, st_reparse_tag=lambda _, tag=tag: tag):
+                self.assertFalse(m.files_present(self.root, (self.item,)))
+
+    def test_a_file_changed_while_it_is_read_is_read_again(self):
+        self.download()
+        real, seen = m._hash_open, []
+
+        def read(*args):
+            result = real(*args)
+            seen.append(result)
+            if len(seen) == 1:
+                self.target.write_bytes(b"x" * len(self.fixture))
+            return result
+        with patch.object(m, "_hash_open", read):
+            self.assertEqual(m.verify_video_files(self.cache)[0].status, "invalid")
+        self.assertEqual(len(seen), 2)
+
+    def test_a_file_that_never_settles_is_not_trusted(self):
+        self.download()
+        real, seen = m._hash_open, []
+
+        def read(*args):
+            result = real(*args)
+            seen.append(result)
+            if len(seen) == 1:
+                os.utime(self.target, ns=(1, 1))
+            else:
+                self.target.write_bytes(b"x" * len(self.fixture))
+            return result
+        with patch.object(m, "_hash_open", read):
+            self.assertEqual(m.verify_video_files(self.cache)[0].status, "invalid")
+
+    def test_the_check_after_the_last_byte_is_told(self):
+        told = []
+        with m.telling_check(lambda item, done, size: told.append((item.path, done, size))):
+            self.download()
+        self.assertEqual(told[-1], (self.item.path, len(self.fixture), len(self.fixture)))
 
 
 class WireResumeTest(unittest.TestCase):

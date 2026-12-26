@@ -281,6 +281,8 @@ def choose_local_folder(parent):
 class Transfer(QThread):
     # どちらも、ファイルは保存先から見た場所（フォルダーを含む）で渡す。一覧には、フォルダーだけが違う同じ名前のファイルがある
     progress = Signal(str, object, object)
+    # 照合の進み（ファイルの場所、読んだ量、大きさ）。百分率が変わったときだけ
+    checking = Signal(str, object, object)
     # 取得の途中で、進み具合に添えて伝えること（ファイルの場所、文）
     note = Signal(str, str)
     result = Signal(object, str)
@@ -304,6 +306,7 @@ class Transfer(QThread):
         self.selecting = selecting
         self.cancel = threading.Event()
         self.cancelled = False
+        self._checked = None
 
     def local_files(self):
         """通信の代わりに使うファイル。通信で取得するときは None。足りなければ、写し始める前に、足りない物を全部伝える。
@@ -335,8 +338,19 @@ class Transfer(QThread):
             self.profile = replace(best, others=others)
             self.picked.emit(self.profile)
 
+    def report_check(self, entry, done, size):
+        """大きいファイルの照合は分の単位で続く。何も出さないと、100% のまま終わらないように見える。"""
+        at = entry.path, done * 100 // size
+        if at != self._checked:
+            self._checked = at
+            self.checking.emit(entry.path, done, size)
+
     @awake_while
     def run(self):
+        with store.telling_check(self.report_check):
+            self._run()
+
+    def _run(self):
         try:
             if self.selecting:
                 files = self.profile.verified_selection(self.cache, cancel=self.cancel.is_set)
@@ -555,6 +569,7 @@ class ModelDownloadView(QDialog):
         self._progress_lines = None
         job = self.worker = Transfer(self.cache, download, self, self.profile, selecting, source=source)
         job.progress.connect(self.show_progress)
+        job.checking.connect(self.show_check)
         job.note.connect(self.keep_note)
         job.place.connect(self.keep_place)
         job.picked.connect(self.keep_profile)
@@ -593,6 +608,17 @@ class ModelDownloadView(QDialog):
             self.message.setText(text)
         else:
             self._progress_lines = (path, note)
+            self.say(text)
+        self.progress.setRange(0, 100)
+        self.progress.setValue(min(100, done * 100 // size))
+
+    def show_check(self, path, done, size):
+        name = path.rsplit("/", 1)[-1]
+        text = f"ファイルが正しいかを確かめています: {name}\n{done * 100 // size}%"
+        if self._progress_lines == ("check", path):
+            self.message.setText(text)
+        else:
+            self._progress_lines = ("check", path)
             self.say(text)
         self.progress.setRange(0, 100)
         self.progress.setValue(min(100, done * 100 // size))
