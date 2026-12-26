@@ -68,6 +68,19 @@ def _finish_checks():
         job.wait()
 
 
+def compared(entry) -> str:
+    """行に出す、見比べる項目。選んで開かなくても、使える PC と大きさが分かるようにする。"""
+    return "  ·  ".join(part for part in (entry.needs, entry.size and "約 " + store.format_size(entry.size)) if part)
+
+
+def described(entry) -> str:
+    """選んだモデルの説明。同じ項目を同じ順に並べ、モデルを替えながら見比べられるようにする。"""
+    size = entry.size and f"約 {store.format_size(entry.size)}（取得済みの物があれば減ります）"
+    rows = (("向いている使い方", entry.suits), ("要る PC", entry.needs), ("取得する大きさ", size),
+            ("利用条件", entry.terms), ("確かめた所", entry.model_id and entry.availability))
+    return "\n".join([f"{name}: {text}" for name, text in rows if text] + [entry.summary])
+
+
 class DeviceCheck(QThread):
     scanned = Signal(str)
 
@@ -80,7 +93,7 @@ class ModelCatalogView(QDialog):
         super().__init__(parent)
         self.setWindowTitle("モデル一覧  |  MovieMaker")
         self.asked = select
-        self.resize(610, 400)
+        self.resize(760, 560)
         keep_inside(self)
         root = QVBoxLayout(self)
         hint = QLabel("編集と書き出しはモデルなしで始められます。動画生成で使うモデルは画像用とは別です。")
@@ -94,8 +107,6 @@ class ModelCatalogView(QDialog):
         self.checking = None
         self.look()
         root.addWidget(self.entries, 1)
-        self.status = QLabel()
-        root.addWidget(self.status)
         self.details = QLabel()
         self.details.setWordWrap(True)
         root.addWidget(self.details)
@@ -137,7 +148,9 @@ class ModelCatalogView(QDialog):
 
     def mark(self, entry, text):
         item = self.entries.item(ENTRIES.index(entry))
-        item.setText(f"{entry.purpose}  ·  {entry.label}{text}")
+        # 1 行に並べると、いちばん見たい取得の状態が、窓の外に切れる
+        facts = f"{compared(entry)}{text}"
+        item.setText(f"{entry.purpose}  ·  {entry.label}" + (f"\n        {facts}" if facts else ""))
         # 新しくは勧めない物は、取得してある（途中を含む）か、名指しで開いたときにだけ見せる
         item.setHidden(entry.retired and text == NOT_YET and entry.model_id != self.asked)
 
@@ -176,8 +189,7 @@ class ModelCatalogView(QDialog):
             self.download.setEnabled(False)
             return
         entry = ENTRIES[row]
-        self.status.setText(entry.availability)
-        self.details.setText(entry.summary)
+        self.details.setText(described(entry))
         self.source.setEnabled(entry.source is not None)
         self.download.setEnabled(entry.model_id in DOWNLOADABLE)
 

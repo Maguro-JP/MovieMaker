@@ -211,9 +211,9 @@ class DrawTest(Case):
         self.ready.return_value = False
         self.assertEqual(self.make(), ["turbo"])
         self.assertIn(fine_choice.ABSENT, self.details())
-        self.memory.return_value = 8 * 2 ** 30
+        self.memory.return_value = 4 * 2 ** 30
         self.make()
-        self.assertTrue(any("16 GB 以上" in detail for detail in self.details()))
+        self.assertTrue(any("8 GB 以上" in detail for detail in self.details()))
 
     def test_stopping_while_drawing_does_not_start_another_picture(self):
         class Stopped(Exception):
@@ -374,7 +374,7 @@ class EditorTest(EditorCase):
 
     def test_a_pc_that_cannot_use_it_is_not_offered(self):
         self.ready.return_value = False
-        self.memory.return_value = 8 * 2 ** 30
+        self.memory.return_value = 4 * 2 ** 30
         editor = self.editor()
         self.assertNotIn("きれいな絵", self.finish(editor, self.send(editor, "夕暮れの海 4秒")))
         self.assertTrue(editor.fine_button.isHidden())
@@ -556,7 +556,7 @@ class StoryTest(Case):
             view = StoryView(None)
             self.addCleanup(view.deleteLater)
             self.assertEqual(view.engine.currentText(), story.ENGINES[name])
-        self.memory.return_value = 8 * 2 ** 30
+        self.memory.return_value = 4 * 2 ** 30
         view = StoryView(None)
         self.addCleanup(view.deleteLater)
         self.assertFalse(view.engine.model().item(view.engine.findText(story.ENGINES["fine"])).isEnabled())

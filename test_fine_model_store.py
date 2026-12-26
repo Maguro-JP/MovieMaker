@@ -85,15 +85,15 @@ class FineStoreTest(unittest.TestCase):
         fine.configure_worker(env, self.cache)
         self.assertEqual(env, {})
         root = self.fetch()
-        for memory, told in ((8 * 2 ** 30, False), (15.7 * 2 ** 30, True), (13.8 * 2 ** 30, True), (None, True)):
+        for memory, told in ((4 * 2 ** 30, False), (5.8 * 2 ** 30, False), (7.7 * 2 ** 30, True), (6.2 * 2 ** 30, True), (15.7 * 2 ** 30, True), (None, True)):
             with self.subTest(memory=memory), mock.patch.object(fine, "total_memory", return_value=memory):
                 env = {}
                 fine.configure_worker(env, self.cache)
                 self.assertEqual(env, {fine.KEY: str(root)} if told else {})
                 self.assertEqual(fine.unfit_reason() == "", told)
-        with mock.patch.object(fine, "total_memory", return_value=8 * 2 ** 30):
-            self.assertIn("16 GB 以上", fine.unfit_reason())
-            self.assertIn("約 8 GB", fine.unfit_reason())
+        with mock.patch.object(fine, "total_memory", return_value=4 * 2 ** 30):
+            self.assertIn("8 GB 以上", fine.unfit_reason())
+            self.assertIn("約 4 GB", fine.unfit_reason())
         env = {fine.KEY: "自分で決めた場所"}
         fine.configure_worker(env, self.cache)
         self.assertEqual(env, {fine.KEY: "自分で決めた場所"})
@@ -133,9 +133,9 @@ class FineStoreTest(unittest.TestCase):
 class FineScreenTest(unittest.TestCase):
     def test_a_pc_without_enough_memory_reads_why_before_fetching(self):
         from moviemaker import model_download_view as view
-        for memory, words in ((16 * 2 ** 30, False), (8 * 2 ** 30, True)):
+        for memory, words in ((8 * 2 ** 30, False), (4 * 2 ** 30, True)):
             with mock.patch.object(fine, "total_memory", return_value=memory):
-                self.assertEqual("16 GB 以上" in view.fine_profile().description, words)
+                self.assertEqual("8 GB 以上" in view.fine_profile().description, words)
 
     def test_the_worker_file_travels_with_the_app(self):
         """AI 用の Python は、アプリの中の写しではなく、ファイルのまま置いた物を読む。"""

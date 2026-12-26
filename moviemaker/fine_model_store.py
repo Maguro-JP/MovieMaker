@@ -16,7 +16,9 @@ _READER = "Qwen/Qwen3-4B-GGUF", "bc640142c66e1fdd12af0bd68f40445458f3869b"
 _BASE = "Tongyi-MAI/Z-Image-Turbo", "f332072aa78be7aecdf3ee76d5c247082da564a6"
 
 KEY = "MOVIEMAKER_FINE"  # 作成の処理に、保存先を渡す環境変数
-MIN_MEMORY = 13_000_000_000  # 主記憶 16 GB の PC。画面の表示に使う分などを引くと、Windows が答える値は 16 GB より小さい
+# 主記憶 8 GB の PC。画面の表示に使う分などを引くと、Windows が答える値は 8 GB より小さい。
+# 使える主記憶を 3 GB に絞っても、絞らないときと同じ絵が、同じ時間で描けた（docs/decisions.md）
+MIN_MEMORY = 6_500_000_000
 
 
 @dataclass(frozen=True)
@@ -83,7 +85,7 @@ def unfit_reason():
     """この PC では「きれいな絵」を出さない理由を、画面に出せる文で返す。使えるなら空。"""
     have = total_memory()
     if have is not None and have < MIN_MEMORY:
-        return (f"「きれいな絵」には、メモリーが 16 GB 以上ある PC が要ります（この PC は約 {have / 2 ** 30:.0f} GB）。"
+        return (f"「きれいな絵」には、メモリーが 8 GB 以上ある PC が要ります（この PC は約 {have / 2 ** 30:.0f} GB）。"
                 "AI 作画は、これまでの絵のモデルで作れます。")
     return ""
 
