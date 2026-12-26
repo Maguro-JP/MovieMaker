@@ -29,7 +29,7 @@ from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
 from .getting_started import DRAW, GPU_ENGINES, accent, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
-from . import fine_choice
+from . import fine_choice, one_cut
 from .instruction import InstructionJob, Instructions, Request, WAN_SECONDS
 from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
@@ -394,7 +394,7 @@ class Editor(QMainWindow):
             project_menu.addAction(action)
         toolbar.addSeparator()
         self.story_action = toolbar.addAction("短編をつくる")
-        self.story_action.triggered.connect(self.open_story)
+        self.story_action.triggered.connect(lambda: self.open_story())
         project_menu.addAction(self.story_action)
         self.idle_action = toolbar.addAction("待機モーション")
         self.idle_action.triggered.connect(self.open_idle)
@@ -472,7 +472,7 @@ class Editor(QMainWindow):
         self.preview = Canvas(objectName="preview")
         self.start_story = QPushButton("短編をつくる")
         self.start_story.setToolTip("あらすじから場面を分け、つないで 1 本の動画にします。")
-        self.start_story.clicked.connect(self.open_story)
+        self.start_story.clicked.connect(lambda: self.open_story())
         self.start_studio = QPushButton("動画を編集")
         self.start_studio.setToolTip("持っている動画を取り込み、カット・字幕・BGM を足します。")
         self.start_studio.clicked.connect(lambda: self.chat_command("動画を追加") if not self._instruction_job else None)
@@ -715,6 +715,13 @@ class Editor(QMainWindow):
         self.fine_button.clicked.connect(self.open_fine_download)
         self.fine_button.hide()
         self.chat.layout().insertWidget(self.chat.layout().indexOf(self.setup_button)+1,self.fine_button)
+        # 1 回の動画に入りきらない場面を頼まれたときの出口。作り始めの案内のすぐ下に出し、次の作成を始めたら下げる
+        self.story_button = QPushButton(one_cut.BUTTON)
+        self.story_button.setToolTip("書いた文を「短編をつくる」に入れて開きます。作りかけの動画は止めます。")
+        self.story_button.clicked.connect(self._make_story_instead)
+        self.story_button.hide()
+        self._story_text = ""
+        self.chat.layout().insertWidget(self.chat.layout().indexOf(self.fine_button)+1,self.story_button)
         self._show_details(self._settings.value("chat/details",False,type=bool))
         self._model_changed()
         self._reset_start_note()  # 作り方が決まってから、その作り方で分かっておいてほしい事を足す
@@ -1210,9 +1217,10 @@ class Editor(QMainWindow):
         low = self.model_heading.isHidden()  # 低い窓では、生成モデルと資料絵の 2 段だけを見せる
         # 部品の高さは PC の文字で変わるので、測って決める
         two = self.video_mode.sizeHint().height()+tools.layout().spacing()+self.art_button.sizeHint().height()
-        if low and not (self.setup_button.isHidden() and self.fine_button.isHidden()):
+        offers = not all(button.isHidden() for button in (self.setup_button,self.fine_button,self.story_button))
+        if low and offers:
             two = self.video_mode.sizeHint().height()  # 「まとめて準備する」の分を譲り、「送信」が欄の下に切れないようにする
-        self.chat_tools.setMinimumHeight((two if not (self.setup_button.isHidden() and self.fine_button.isHidden()) else max(78,two)) if low else 78)
+        self.chat_tools.setMinimumHeight((two if offers else max(78,two)) if low else 78)
         # 作っている間は、どの設定も選べない。低い窓では、停止のボタンに場所を譲る
         self.chat_tools.setVisible(not low or self.chat_stop.isHidden())
         self.chat_tools.setMaximumHeight(self.chat_tools.minimumHeight() if low and not self.details_action.isChecked()
@@ -2004,9 +2012,17 @@ class Editor(QMainWindow):
         library.record(self._settings, {"path": self.last_video, "prompt": str(dialog.brief.toPlainText()).strip(), "engine": "portrait",
                                         "reference": str(dialog.reference or "")})
 
-    def open_story(self):
+    def _make_story_instead(self):
+        """作りかけの動画を止めて、同じ文で短編を開く。続けたままだと、短編の作成とメモリーを取り合う。"""
+        self.stop_instruction()
+        self.open_story(brief=self._story_text)
+
+    def open_story(self, *, brief=""):
+        """短編の画面を開く。brief は、制作依頼の欄に初めから入れる文。"""
         from .story_view import StoryView
         dialog = StoryView(self)
+        if brief:
+            dialog.begin(brief, one_cut.scenes(brief)[0])
         dialog.exec()
         dialog.deleteLater()
         library.remember_open(self._settings)
@@ -3144,7 +3160,10 @@ class Editor(QMainWindow):
         self._drew_fine, self._standard_why = False, ""
         self.fine_button.hide()
         note = self._action_note(req) if req.engine == "turbo" else ""
-        self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}" + (f"\n{note}" if note else ""))
+        several = one_cut.note(req.prompt, req.engine, req.seconds) if req.engine in TEXT_ENGINES else ""
+        self._story_text = req.prompt if several else ""
+        self.story_button.setVisible(bool(several))
+        self.conversation.post("\n".join(filter(None, (f"作成中  {model}  {req.seconds}秒  シード {req.seed}", note, several))))
         self._instruction_job = InstructionJob(req, self)
         if req.engine in ("wan","vace","wan22","ltx"):
             native = 16 if req.engine in ("wan","vace") else 24

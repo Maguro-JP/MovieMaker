@@ -1492,6 +1492,13 @@ class StoryView(QDialog):
         self.set_rows((Shot(text, seconds=min(5, self.duration.value())),))
         self.start_render()
 
+    def begin(self, brief, scenes):
+        """ほかの画面で書いた文 brief を、制作依頼に入れて始める。1 回分の短い秒数が書いてあれば、scenes 個の場面が入る長さに延ばす。"""
+        self.brief.setPlainText(brief)
+        if self.duration.value() < scenes * 4:
+            self.duration.setValue(scenes * 5)
+        self.brief.setFocus()
+
     def sync_duration(self):
         found = duration(self.brief.toPlainText(), None)
         if found is not None:
