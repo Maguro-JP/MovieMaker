@@ -19,6 +19,7 @@ on:
       - 'moviemaker/bundled_models.py'
       - 'moviemaker/light_model.py'
       - 'moviemaker/parallax.py'
+      - 'moviemaker/falling.py'
       - 'test_light_model.py'
       - 'test_parallax.py'
       - 'moviemaker/fine_picture.py'

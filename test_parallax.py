@@ -413,7 +413,7 @@ class BundleTest(unittest.TestCase):
         root = Path(__file__).parent
         spec = (root / "MovieMaker.spec").read_text(encoding="utf-8")
         # 絵を動かす処理は、AI 用の Python が、exe の外に置いた .py を読んで動かす
-        for part in ('("moviemaker/parallax.py", "moviemaker")', f"moviemaker/{parallax.NAME}", "licenses/Depth-Anything-V2.txt"):
+        for part in ('("moviemaker/parallax.py", "moviemaker")', '("moviemaker/falling.py", "moviemaker")', f"moviemaker/{parallax.NAME}", "licenses/Depth-Anything-V2.txt"):
             self.assertIn(part, spec)
         words = (root / "licenses/Depth-Anything-V2.txt").read_text(encoding="utf-8")
         self.assertIn("Apache License", words)

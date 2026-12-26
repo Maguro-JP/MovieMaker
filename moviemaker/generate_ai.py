@@ -970,6 +970,32 @@ def _runs_on_foot(source):
     return not subject or bool(_RUNNER.search(subject[1]))
 
 
+# 部屋や乗り物の中では、雪も花びらも窓の外にある。絵のどこが窓かは分からず、部屋の中に降らせてしまうので、描き足さない。
+_INSIDE = re.compile("窓|部屋|室内|屋内|店内|車内|機内|船内|教室|廊下|台所|キッチン|リビング|寝室|風呂|カフェ|喫茶|食堂|居酒屋|オフィス|図書館|体育館|美術館|映画館|水中|海中|海底|水槽|宇宙"
+                     r"|\b(?:window|indoors?|inside|room|kitchen|classroom|cafe|café|restaurant|library|office|underwater|aquarium|space)\b", re.IGNORECASE)
+_FALLS_IN_VIEW = (("petals", _FALLING_THINGS[0][0]), ("petals", _FALLING_THINGS[1][0]), ("leaves", _FALLING_THINGS[2][0]), ("snow", _FALLING_THINGS[3][0]),
+                  ("rain", rf"(?<![一-鿿])(?:土砂降り|どしゃ降り|豪雨|(?:大|小|霧|長|にわか|通り)?雨(?:が[^、。がはをでた]{{0,8}}{_FALLS}|の(?:中|なか|降る|ふる|[街町夜路]|東京|日の)))"),
+                  ("fireflies", "(?<![一-鿿])(?:蛍(?![光石])|ホタル(?!イカ))"), ("sparks", "火の粉"))
+
+
+def falling_asked(prompt):
+    """指示が頼んでいる、絵の中を落ちる物や漂う物の種類（falling.KINDS の名前）。頼んでいないか、読み切れなければ空。"""
+    if _INSIDE.search(prompt):
+        return ""
+    if not _JAPANESE.search(prompt):
+        try:
+            from falling import in_english
+        except ImportError:
+            from moviemaker.falling import in_english
+        return in_english(prompt)
+    source = _QUOTED.sub("〓", prompt)
+    for kind, pattern in _FALLS_IN_VIEW:
+        for match in re.finditer(f"(?:{pattern}){_NOT_SHOWN}", source):
+            if not _ANOTHER_DAY.search(re.split("[、。]", source[:match.start()])[-1]):
+                return kind
+    return ""
+
+
 def missing_words(source, translated):
     """指示（source）にある大事な物と動作のうち、英文（translated）に無い物の英語。"""
     if _JAPANESE.search(translated):
@@ -1824,7 +1850,7 @@ def main(config):
         return
     if config["engine"] == "parallax":
         from parallax import draw
-        draw(config, stage)
+        draw(dict(config, falling=falling_asked(config.get("prompt", ""))), stage)
         return
     if config["engine"] == "rife":
         from key_motion import draw
