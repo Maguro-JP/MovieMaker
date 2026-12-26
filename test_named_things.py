@@ -48,6 +48,7 @@ class NamedThingsTest(unittest.TestCase):
                      ("猫が威嚇する", "猫がジャンプする", "A cat is jumping", "A cat is baring the teeth and growling"),
                      ("照れながら歌う少女", "ジャンプしながら歌う少女", "The girl who sings while jumping", "The girl who sings while blushing shyly"),
                      ("少女が太鼓を叩く", "少女がジャンプする", "A girl jumps", "A girl plays the taiko drum"),
+                     ("鷹が大きく羽ばたく", "鷹が大きくジャンプする", "The hawk jumps big", "The hawk flaps the wings big"),
                      ("少女がうつむく", "少女がジャンプする", "The girl", "The girl, looking down"),
                      ("ジャンプした猫がじゃれる", "ジャンプした猫がダンスする", "The cat that jumped dances", "The cat that jumped plays around")):
             self.there_and_back(*case)
@@ -56,6 +57,14 @@ class NamedThingsTest(unittest.TestCase):
         for text in ("赤い傘を差す女性", "旗が羽ばたくように揺れる", "羽ばたきながら飛び立つ白鳥", "落ち込んだ友達を励ます少女", "踊りながらしゃがむ少女", "手をつなぐ二人", "敬礼の練習"):
             with self.subTest(text):
                 self.assertEqual(lend(text), (text, []))
+
+    def test_an_umbrella_with_a_modifier_is_held(self):
+        """「赤い傘を差す」は turns off a red umbrella になる。"""
+        from moviemaker.generate_ai import plain_words
+        for text, plain in (("赤い傘を差す女性", "赤い傘を持つ女性"), ("透明な傘をさしながら歩く", "透明な傘を持ちながら歩く"), ("黒い傘を差している男性", "黒い傘を持っている男性"),
+                            ("傘を差す女性", "傘を差す女性"), ("赤い傘をさわる", "赤い傘をさわる")):
+            with self.subTest(text):
+                self.assertEqual(plain_words(text), plain)
 
     def test_every_action_has_its_forms(self):
         from moviemaker.named_things import _ACTIONS, _conjugated, _forms
