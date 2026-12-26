@@ -21,7 +21,7 @@ class EngineDefaultTest(unittest.TestCase):
         with patch.object(getting_started, "gpu_ready", return_value=(True, "")), \
                 patch.object(first_setup, "model_ready", return_value=True):
             form = Instructions()
-        self.assertEqual(form.engine.currentData(), "wan")
+        self.assertEqual(form.engine.currentData(), "wan14")
 
     def test_best_way_that_needs_no_download_is_selected(self):
         """Wan 2.1 は、チャットと同じく、取得まで済んでいるときだけ。AI 作画も、何も取得せずに作れるときだけにする。"""
@@ -37,7 +37,7 @@ class EngineDefaultTest(unittest.TestCase):
                 self.assertEqual(form.engine.currentData(), engine)
 
     def test_default_changes_when_the_gpu_is_known_not_to_work(self):
-        for text, engine in (("", "turbo"), ("海辺を犬が走る", "wan")):  # 書き始めた人の作り方は、黙って替えない
+        for text, engine in (("", "turbo"), ("海辺を犬が走る", "wan14")):  # 書き始めた人の作り方は、黙って替えない
             with self.subTest(text), patch.object(getting_started, "can_draw", return_value=True), \
                     patch.object(first_setup, "model_ready", return_value=True), \
                     patch.object(first_setup, "translator_ready", return_value=True), \
@@ -170,7 +170,7 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
     """チャットに文章だけを書いて送った、初めての人が、1 本目の動画まで進めること。"""
 
     def test_default_model_makes_a_movie_from_text_alone(self):
-        for kind, engine, size in (("gpu", "wan", (640, 360)), ("cpu", "turbo", (1280, 720)), ("", "turbo", (1280, 720))):
+        for kind, engine, size in (("gpu", "wan14", (832, 480)), ("cpu", "turbo", (1280, 720)), ("", "turbo", (1280, 720))):
             with self.subTest(kind=kind):
                 editor = self.editor(kind)
                 self.assertEqual(editor.video_mode.currentData(), engine)
@@ -206,7 +206,7 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
         editor = self.editor("")
         with patch.object(getting_started, "ai_state", return_value=("gpu", "")):
             editor._setup_changed()
-            self.assertEqual(editor.video_mode.currentData(), "wan")
+            self.assertEqual(editor.video_mode.currentData(), "wan14")
             self.choose(editor, "vace")
             editor.video_mode.activated.emit(editor.video_mode.currentIndex())
             editor._setup_changed()
@@ -222,7 +222,7 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
                 picker.assert_not_called()
                 start.assert_not_called()
                 self.assertIn("＋ 資料絵を選ぶ", reply)
-                self.assertIn("文章から動画 / Wan 2.1", reply)
+                self.assertIn("文章から動画 / Wan 2.2 A14B", reply)
                 self.assertEqual(editor.chat.input.toPlainText(), self.TEXT)
 
     def test_retake_words_without_a_request_do_not_ask_for_a_picture(self):
@@ -518,7 +518,7 @@ class ChatWithMovieTest(ChatFirstMovieBase):
         with patch.object(editor, "start_instruction") as start, patch.object(editor, "open_studio") as studio:
             self.send(editor, "もっと左を見て")
         studio.assert_not_called()
-        self.assertEqual(start.call_args.args[0].engine, "wan")
+        self.assertEqual(start.call_args.args[0].engine, "wan14")
 
     def test_a_picture_from_an_opened_project_is_used_for_the_change(self):
         from moviemaker.chat_video import sample

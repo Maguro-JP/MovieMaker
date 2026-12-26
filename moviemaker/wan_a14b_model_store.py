@@ -1,0 +1,225 @@
+"""Wan 2.2 T2V A14B（文章から動画）の、版を固定したファイルの一覧と取得。
+
+圧縮した重み、4 回の計算で仕上げるための差分の重み、ほかの部品は、配布元が分かれている。どれも配布元の公開の物をそのまま取得し、
+1 つの保存先に並べる。作成の処理（wan_a14b.py）が読むのは、ここに並べたファイルだけ。許諾は、どれも Apache License 2.0。
+
+文を読む部品と、映像に戻す部品は、前からある Wan のモデルと同じファイル。取得済みなら、取り直さずに、容量を増やさない形
+（ハードリンク）でここにも並べる。ハードリンクを作れない保存先では、通信をせずに写す。どちらのモデルを先に消しても、残した方は
+そのまま使える。
+"""
+from dataclasses import dataclass, replace
+import os
+from pathlib import Path
+
+from . import video_model_store as store
+from . import wan_a14b
+
+REPOSITORY = "QuantStack/Wan2.2-T2V-A14B-GGUF"
+REVISION = "73eafba53a1a8f29254e4c77f92e74ea27d7cd6f"
+_FAST = "lightx2v/Wan2.2-Lightning", "18bccf8884ec0a078eed79785eb4ef13ea16ce1e"
+_FAST_FOLDER = "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V2.0"
+_BASE = "Wan-AI/Wan2.2-T2V-A14B-Diffusers", "5be7df9619b54f4e2667b2755bc6a756675b5cd7"
+_SMALL = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "0fad780a534b6463e45facd96134c9f345acfa5b"
+
+
+@dataclass(frozen=True)
+class _Artifact:
+    path: str
+    size: int
+    sha256: str
+    name: str = ""  # 配布元での場所。空なら path と同じ
+    source: tuple = _BASE
+
+
+# 固定した版の配布元の一覧から写した、大きさと照合の値
+_COMMON = (
+    _Artifact("transformer/config.json", 495, "5a3b02fb0d9b5893a0e608b8d83d189a5794125b1ddf758d539899ffb2af34cf"),
+    _Artifact("text_encoder/config.json", 855, "a2bcb24699f6c009a2427432bdd483ef8b2b42a712abc9503759cdc77d171f07"),
+    _Artifact("tokenizer/special_tokens_map.json", 7079, "456b58fd240a06c743a7c2cf8008bec501240d68ebd1fc4018ea569505fea270"),
+    _Artifact("tokenizer/spiece.model", 4548313, "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458"),
+    _Artifact("tokenizer/tokenizer.json", 16837459, "20a46ac256746594ed7e1e3ef733b83fbc5a6f0922aa7480eda961743de080ef"),
+    _Artifact("tokenizer/tokenizer_config.json", 61758, "1d8d2a216bf8e70ac15b7ddcea566c4dd0433c024b39a58ca5e4c66bd78defbd"),
+    _Artifact("vae/config.json", 724, "47e8bcf55e93e9c182e1962a8c7a0650faeb34ea0f66826d6f8aaa9f73e08ec9"),
+    _Artifact("vae/diffusion_pytorch_model.safetensors", 507591892, "d6e524b3fffede1787a74e81b30976dce5400c4439ba64222168e607ed19e793"),
+    _Artifact(wan_a14b.HIGH_FAST, 1226977424, "78cc2c9b44aca9ded8f69c6619639edca7459308051161253c3aa04ac6169a58",
+              f"{_FAST_FOLDER}/high_noise_model.safetensors", _FAST),
+    _Artifact(wan_a14b.LOW_FAST, 1226977424, "6bb498f926e71217106c3642e75273580c1de2dec0a6902cbae8e83d2402d5cf",
+              f"{_FAST_FOLDER}/low_noise_model.safetensors", _FAST),
+    _Artifact(wan_a14b.HIGH, 9650090496, "e0c490c6e316fd91ff52034e4ca66b825717e33ff11624585c0ccfcb5d410c59",
+              "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf", (REPOSITORY, REVISION)),
+    _Artifact(wan_a14b.LOW, 9650090496, "091a5bae02e14aa016bc9b10a7892efda4c629346b81c5dcebbe30ea2ac8923a",
+              "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf", (REPOSITORY, REVISION)),
+)
+_FILES = _COMMON + (
+    _Artifact("text_encoder/model-00001-of-00003.safetensors", 4935812536, "a8e861969c7433e707cc5a74065d795d36cca07ec96eb6763eb4083df7248f58"),
+    _Artifact("text_encoder/model-00002-of-00003.safetensors", 4983103192, "d57d948ece4837d850b7a859a4415121d57cacf8b9ee1d4db200c67f592902d7"),
+    _Artifact("text_encoder/model-00003-of-00003.safetensors", 1442935480, "0da9ee284e21d1406df708788db1d502d95d75f69faa25cd26151bf8829b7c5f"),
+)
+# 文を読む部品だけが、Wan 2.1 に付いている物（同じモデルを 2 倍の細かさで持ち、5 つに分けた物）の一式。取得済みの人が使う
+_FULL_FILES = _COMMON + (
+    _Artifact("text_encoder/model-00001-of-00005.safetensors", 4972389712, "c0ef3a140898e228a3520c9adec60743d2e8e5b3d229651bb37f1a3921919f99", source=_SMALL),
+    _Artifact("text_encoder/model-00002-of-00005.safetensors", 4899225672, "481c7b2b39771c44df6dd8d13ee12ed072d731b4a650bd092885d4d52db229ad", source=_SMALL),
+    _Artifact("text_encoder/model-00003-of-00005.safetensors", 4966309504, "f93148bcc04052a169e1e49bfcf6125df6cf9bf243cb9c627da75266cf8e35c3", source=_SMALL),
+    _Artifact("text_encoder/model-00004-of-00005.safetensors", 4999880704, "a451792c739c05bca4606190cc2dd16731411bac03b4cf6aacc5767321f857c9", source=_SMALL),
+    _Artifact("text_encoder/model-00005-of-00005.safetensors", 2885866152, "7e76e18d224531b8197a46231cb53daf7f2f6ca707130252becf933026ac4eea", source=_SMALL),
+)
+TOTAL_BYTES = sum(item.size for item in _FILES)
+TITLE = "Wan 2.2 A14B"
+
+
+def snapshot_root(cache=None):
+    raw = cache if cache is not None else store.shared_hub_dir()
+    if raw is None:
+        raise store.ModelStoreError("共有モデルの保存先を指定してください。")
+    root = Path(raw).expanduser().resolve() / "moviemaker-video" / "QuantStack--Wan2.2-T2V-A14B-GGUF" / REVISION
+    place = store.settled(root, _FILES)
+    if not store.files_present(place, _FILES) and store.files_present(full := store.settled(root, _FULL_FILES), _FULL_FILES):
+        return full
+    return place
+
+
+# --- 取得済みの、同じファイルを使い回す ------------------------------------------------
+
+def _linkable(source, root):
+    """source を root の下にハードリンクで置けそうか。書いて試さずに見る（取得の前に、量を見せるため）。"""
+    while not root.exists():
+        if root == root.parent:
+            return False
+        root = root.parent
+    # exFAT と FAT には、リンクが無い。形式の分からないドライブは、できない物として、取得する量を多い方で見せる
+    return source.stat().st_dev == root.stat().st_dev and (os.name != "nt" or store._windows_volume_format(root) in ("NTFS", "REFS"))
+
+
+def _held(root, cache, item):
+    """item と同じ中身の、ほかの Wan のモデルで取得済みのファイル。無いか、使えなければ None。中身は読まない。"""
+    from . import vace_model_store, wan21_model_store, wan22_model_store
+    from .model_repair import usable
+    if cache is None:
+        cache = store.shared_hub_dir()
+    target = root / item.path
+    aside = [path for path in target.parent.glob(target.name + store.ASIDE + "*")] if target.parent.is_dir() else []
+    for model in (wan22_model_store, vace_model_store, wan21_model_store):
+        for same in model._FILES:
+            if same.sha256 != item.sha256:
+                continue
+            shared = Path(cache) / ("models--" + model.REPOSITORY.replace("/", "--")) / "snapshots" / model.REVISION
+            for place in (model.snapshot_root(cache), shared):
+                path = place / same.path
+                try:
+                    # 壊れていて名前を変えた物と同じ実体なら、使わない。つなぎ直すと、同じ所で止まり続ける
+                    if usable(path, item.size) and _linkable(real := path.resolve(), root) and not any(real.samefile(old) for old in aside):
+                        return real
+                except OSError:
+                    continue
+    return None
+
+
+def held(cache, files):
+    """files のうち、取得せずに、取得済みの物をつなげて済む量。"""
+    try:
+        root = snapshot_root(cache)
+        return sum(item.size - sum(size for _, size in store.partial_files(root, (item,)))
+                   for item in files if not store.files_present(root, (item,)) and _held(root, cache, item))
+    except (OSError, store.ModelStoreError):
+        return 0
+
+
+_link = os.link
+
+
+def _bring(root, cache, files):
+    """取得済みの物を、root につなげる。（つなげた場所, つなげられずに写す物の、照合の値から元の場所へ）を返す。"""
+    brought, copied = [], {}
+    for item in files:
+        target = root / item.path
+        if os.path.lexists(target) or (source := _held(root, cache, item)) is None:
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _link(source, target)
+        except OSError:
+            copied[item.sha256] = source
+            continue
+        brought.append(target)
+    return brought, copied
+
+
+def _near(copied, cancel):
+    """copied にある物は、通信をせずに、この PC の中から写す。無い物と、壊れている物は、配布元から取得する。
+
+    ハードリンクを作れない保存先（ネットワークのドライブなど）で、画面が見せた量より多くを通信しないため。"""
+    sound = set()
+
+    def opened(item, start=0):
+        source = copied.get(item.sha256)
+        if source is None:
+            return _open(item, start)
+        try:
+            stream = source.open("rb")
+            try:
+                if item.sha256 not in sound:
+                    if store._hash_open(stream, item, cancel) != item.sha256:
+                        raise OSError(f"中身が違います: {source.name}")
+                    sound.add(item.sha256)
+                stream.seek(start)
+                return stream
+            except BaseException:
+                stream.close()
+                raise
+        except OSError:
+            del copied[item.sha256]
+            return _open(item, start)
+    return opened
+
+
+def wanted(cache):
+    """取得する一式。取得済みの物を使って、残りの少なくなる方にする。"""
+    root = snapshot_root(cache)
+    return min((_FILES, _FULL_FILES), key=lambda files: store._left(root, files) - held(cache, files))
+
+
+def _open(artifact, start=0):
+    repository, revision = artifact.source
+    return store._request_stream(replace(artifact, path=artifact.name or artifact.path), start=start, repository=repository, revision=revision)
+
+
+def download(*, confirmed_revision, cache=None, progress=None, cancel=None, files=None):
+    """同意をもらったあとにだけ呼ぶ。全部を照合できたときだけ、場所を返す。files は、画面が大きさを見せた一式。"""
+    if confirmed_revision != REVISION:
+        raise store.ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
+    root = snapshot_root(cache)
+    files = files or wanted(cache)
+    brought, copied = _bring(root, cache, files)
+    opened = _near(copied, cancel)
+    try:
+        store._install(root, files, opened, progress, cancel, resume=opened)
+    except store.ModelInvalidError as exc:
+        # つなげた物が壊れていた。利用者が置いた物ではないので、つなぎを外し、その分を取得する
+        broken = [path for path in brought if path in exc.paths]
+        if not broken:
+            raise
+        for path in broken:
+            path.unlink()
+        store._install(root, files, opened, progress, cancel, resume=opened)
+    return snapshot_root(cache)  # 書けない保存先では、代わりの場所に入っている
+
+
+def fetched(root):
+    """root に、どちらかの一式がそろっているか。大きさだけを見る。"""
+    return store.files_present(root, _FILES) or store.files_present(root, _FULL_FILES)
+
+
+def verified_root(cache=None, *, cancel=None):
+    """通信をせずに、中身まで照合する。画面のスレッドからは呼ばない。"""
+    root = snapshot_root(cache)
+    files = _FILES if store.files_present(root, _FILES) or not store.files_present(root, _FULL_FILES) else _FULL_FILES
+    for artifact in files:
+        if store._check(root, artifact, cancel).status != "verified":
+            raise store.ModelStoreError(f"{TITLE} のファイルが揃っていません: {artifact.path}")
+    return root
+
+
+def require_complete(root):
+    """作成のたびに、大きさだけを見る。"""
+    if not store.files_present(root, _FULL_FILES):
+        store.require_sizes(root, _FILES, TITLE)

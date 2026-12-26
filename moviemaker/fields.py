@@ -27,6 +27,12 @@ class Choice(ChosenWheel, QComboBox):
     pass
 
 
+def hide_choice(box, at, hidden):
+    """box の at 番目を、一覧に出さず、選べなくする。項目は消さない。前に作った物の設定が、名前や番号で探すため。"""
+    box.view().setRowHidden(at, hidden)
+    box.model().item(at).setEnabled(not hidden)  # 隠すだけだと、矢印キーで選べてしまう
+
+
 class Stepped(ChosenWheel):
     """矢印キー、ホイール、欄の上下のボタンで動かしている間だけ、stepping が真になる数字の欄。
 

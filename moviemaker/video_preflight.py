@@ -180,7 +180,7 @@ def describe(devices: tuple[NvidiaDevice, ...]) -> str:
     card = (f"{device.name}：VRAM {device.total_mib / 1024:.1f} GiB、"
             f"空き {device.free_mib / 1024:.1f} GiB。")
     if device.total_mib >= 12000 and device.free_mib >= 11 * 1024:
-        hint = "Wan 2.1 のメモリ条件の目安を満たします。CUDA・BF16と実生成の検証は別に必要です。"
+        hint = "Wan 2.2 A14B に勧める VRAM（12 GB 以上）を満たします。CUDA・BF16と実生成の検証は別に必要です。"
     elif device.total_mib >= 8000:
         hint = "低メモリ向けの例はありますが、MovieMakerではまだ動作確認していません。"
     else:

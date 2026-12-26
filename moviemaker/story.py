@@ -22,11 +22,11 @@ CANVASES = {
 }
 FX = ("なし", "雨", "雨と足音", "足音", "波", "風", "鈴")
 MOODS = ("幻想的", "静か", "軽快", "なし")
-ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "fine": f"AI 作画 {fine_choice.NAME}", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
+ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "fine": f"AI 作画 {fine_choice.NAME}", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作", "wan14": "Wan 2.2 A14B 動画"}
 # 「AI 作画で作る」で替える生成モデル。チャットの「文章から動画 / AI 作画」と同じ細かさの物
 DRAWING = "standard"
-# 1 場面の長さの上限。Wan 2.1 系は 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
-SCENE_LIMITS = {"wan": 5, "vace": 5, "vace_cpu": 5}
+# 1 場面の長さの上限。Wan の動画モデルは 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
+SCENE_LIMITS = {"wan14": 5, "wan": 5, "vace": 5, "vace_cpu": 5}
 # 差し替え素材のうち、写すだけで mp4 に入る映像の形式。ほかの形式（VP8、ProRes、Theora など）は H.264 に変換する。
 MP4_VIDEO = ("h264", "hevc", "vp9", "av1", "mpeg4", "mjpeg", "mpeg2video", "mpeg1video", "png", "jpeg2000")
 SAMPLE = "雨の降る東京を舞台に、黒猫が路地裏を歩き、最後に少女と出会う30秒のアニメを作って。幻想的な雰囲気で、BGMと効果音も付けて。"
@@ -741,8 +741,8 @@ def visual(story, shot, folder, check, progress):
         progress(FINE_REMAKE if fine else BLEND_REMAKE)
     if not path.exists():
         req = Request(visual_prompt(story, shot), None, shot.seconds, 24, str(path),
-                      # きれいな絵は、出力と同じ大きさの映像にする。小さい映像にすると、描いた細部が消える
-                      size=SIZES[CANVASES[story.canvas][1]] if fine else CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan", "vace", "vace_cpu") else "turbo",
+                      # きれいな絵と A14B は、出力と同じ大きさの映像にする。小さい映像にすると、描いた細部が消える
+                      size=SIZES[CANVASES[story.canvas][1]] if fine or story.engine == "wan14" else CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan14", "wan", "vace", "vace_cpu") else "turbo",
                       reference=reference, anchor=story.anchor,
                       seed=story.seed + shot.take, density=fine_choice.DRAFT if story.engine=="turbo" else fine_choice.FINE if drawable else fine_choice.STANDARD)
         blended = []

@@ -349,7 +349,7 @@ class BuildTest(unittest.TestCase):
                     self.shown.append(f"{type(obj).__name__} {obj.accessibleName()}".strip())
                 return False
 
-        for ready, engine in ((False, "simple"), (True, "wan")):
+        for ready, engine in ((False, "simple"), (True, "wan14")):
             with self.subTest(engine=engine):
                 watch = Watch()
                 self.app.installEventFilter(watch)

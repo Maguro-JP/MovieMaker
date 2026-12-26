@@ -4,8 +4,8 @@ import os
 import re
 from pathlib import Path
 
-NAMES = {"wan22":"Wan 2.2","vace":"Wan VACE","ltx":"LTX-Video","wan":"Wan 2.1 文章"}
-ENV_KEYS = {"wan22":"MOVIEMAKER_WAN22","vace":"MOVIEMAKER_VACE","ltx":"MOVIEMAKER_LTX","wan":"MOVIEMAKER_WAN"}
+NAMES = {"wan14":"Wan 2.2 A14B","wan22":"Wan 2.2","vace":"Wan VACE","ltx":"LTX-Video","wan":"Wan 2.1 文章"}
+ENV_KEYS = {"wan14":"MOVIEMAKER_WAN14","wan22":"MOVIEMAKER_WAN22","vace":"MOVIEMAKER_VACE","ltx":"MOVIEMAKER_LTX","wan":"MOVIEMAKER_WAN"}
 
 
 def _validate_ltx_shards(root):
@@ -182,6 +182,14 @@ def _unready_part_text(root):
 
 def identify(folder):
     root = Path(folder)
+    from . import wan_a14b, wan_a14b_model_store
+    if (root/wan_a14b.HIGH).is_file():
+        # アプリが取得した Wan 2.2 A14B。配布元が分かれた物を、このアプリの並びで置いてあるので、Diffusers の決まりでは見ない
+        try:
+            wan_a14b_model_store.require_complete(root)
+        except RuntimeError as exc:
+            raise ValueError(f"{exc}{_RESELECT}") from exc
+        return "wan14"
     try:
         index = json.loads((root/"model_index.json").read_text(encoding="utf8"))
         cfg = json.loads((root/"transformer"/"config.json").read_text(encoding="utf8"))
@@ -238,7 +246,7 @@ def use_fetched(config, env, cache):
     from importlib import import_module
     engine = config.get("engine")
     engine = "vace" if engine == "vace_cpu" else engine
-    name = {"wan": "wan21", "wan22": "wan22", "vace": "vace"}.get(engine)
+    name = {"wan14": "wan_a14b", "wan": "wan21", "wan22": "wan22", "vace": "vace"}.get(engine)
     if name is None or config.get("model_path") or env.get(ENV_KEYS[engine]):
         return
     store = import_module(f"{__package__}.{name}_model_store")
@@ -287,6 +295,9 @@ def configure(config, env):
         elif profile == "wan21-diffusers":
             from . import wan21_model_store as store
             expected = "wan"
+        elif profile == "wan22-a14b":
+            from . import wan_a14b_model_store as store
+            expected = "wan14"
         elif profile == "vace13-diffusers":
             from . import vace_model_store as store
             expected = "vace"
@@ -313,7 +324,7 @@ def configure(config, env):
             # 取得済みの公式モデルは利用者が選んだフォルダーではないので、選び直しではなく取得し直しを案内する。
             raise ModelDamaged("取得済みのモデルが壊れています。ヘルプメニューの「モデル一覧…」で取得し直してください。") from exc
         env[ENV_KEYS[engine]] = str(Path(path).resolve())
-        if profile == "wan22-diffusers":
+        if profile in ("wan22-diffusers", "wan22-a14b"):
             env["HF_HUB_OFFLINE"] = "1"
         elif profile == "wan21-diffusers":
             env["HF_HUB_OFFLINE"] = "1"

@@ -920,7 +920,7 @@ class ChatTests(unittest.TestCase):
             self.editor.video_mode.setCurrentIndex(2)
             self.editor.chat_command("海辺に波が寄せる、4秒")
             text = start.call_args.args[0]
-            self.assertEqual((text.engine,text.reference,text.seconds),("wan","",4))
+            self.assertEqual((text.engine,text.reference,text.seconds),("wan14","",4))
 
 
 class GuideTests(unittest.TestCase):

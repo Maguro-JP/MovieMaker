@@ -82,7 +82,7 @@ class ActionTest(unittest.TestCase):
             self.assertEqual(fine_choice.action_note(text, True), "", text)
 
     def test_a_video_model_is_named_only_where_it_can_run(self):
-        self.assertIn("「Wan 2.1」を選んで", fine_choice.action_note("走る犬", True))
+        self.assertIn("「Wan 2.2 A14B」を選んで", fine_choice.action_note("走る犬", True))
         self.assertIn("NVIDIA の GPU が要ります", fine_choice.action_note("走る犬", False))
 
 
@@ -448,10 +448,10 @@ class MotionQuestionTest(EditorCase):
         box = self.ask(editor)
         self.assertIn(fine_choice.CAMERA_ONLY, box.text())
         self.assertIn("5 秒になります", box.text())
-        self.press(box, "Wan 2.1 で作る")
+        self.press(box, "Wan 2.2 A14B で作る")
         req = self.job.call_args[0][0]
-        self.assertEqual((req.engine, req.seconds, req.size, req.prompt), ("wan", 5, (640, 360), "草原を走る犬 8秒"))
-        self.assertEqual(editor.video_mode.currentData(), "wan")
+        self.assertEqual((req.engine, req.seconds, req.size, req.prompt), ("wan14", 5, (832, 480), "草原を走る犬 8秒"))
+        self.assertEqual(editor.video_mode.currentData(), "wan14")
 
     def test_the_camera_only_answer_is_kept(self):
         editor = self.editor()
@@ -488,9 +488,9 @@ class MotionQuestionTest(EditorCase):
         from moviemaker.instruction import Request
         req = Request("草原を走る犬", None, 4, 24, str(self.root / "a.mp4"), size=(1280, 720), engine="turbo")
         editor.start_instruction(req)
-        self.press(editor._motion_box, "Wan 2.1 で作る")
-        self.assertEqual(self.job.call_args[0][0].engine, "wan")
-        self.assertEqual(editor.instructions.engine.currentData(), "wan")
+        self.press(editor._motion_box, "Wan 2.2 A14B で作る")
+        self.assertEqual(self.job.call_args[0][0].engine, "wan14")
+        self.assertEqual(editor.instructions.engine.currentData(), "wan14")
 
 
 class RecordTest(Case):

@@ -621,7 +621,7 @@ class LibraryView(QDialog):
         if len(chosen) != 1:
             return
         editor, entry = self.editor, chosen[0]
-        tab = entry.get("engine") in (None, "", "simple", "turbo", "wan")
+        tab = entry.get("engine") in (None, "", "simple", "turbo", "wan14", "wan")
         field = editor.instructions.prompt if tab else editor.chat.input
         draft, plain = field.toPlainText().strip(), lambda text: " ".join(text.split())
         # このアプリが戻しただけの文と、作った記録のある指示は、書きかけではない。欄の文は、作り終えたあとも残る

@@ -68,7 +68,7 @@ def _nibbles(raw):
     """1 バイトの下 4 ビットを前半、上 4 ビットを後半に並べる。"""
     import torch
     count = raw.shape[-1]
-    out = torch.empty(*raw.shape[:-1], count * 2, dtype=torch.float32)
+    out = torch.empty(*raw.shape[:-1], count * 2, dtype=torch.float32, device=raw.device)
     out[..., :count] = raw & 15
     out[..., count:] = raw >> 4
     return out
@@ -76,7 +76,7 @@ def _nibbles(raw):
 
 def _fifth_bits(raw):
     import torch
-    places = torch.tensor([1, 2, 4, 8, 16, 32, 64, 128], dtype=torch.uint8)
+    places = torch.tensor([1, 2, 4, 8, 16, 32, 64, 128], dtype=torch.uint8, device=raw.device)
     return (raw[..., None] & places).ne(0).flatten(-2)
 
 
@@ -196,6 +196,16 @@ class Weights:
                 raise Damaged(f"モデルのファイルが途中で切れています: {self.path.name}")
             self.places[name] = (shape, kind, base + start, bytes_)
 
+    def packed(self, name):
+        """重み 1 つを、圧縮されたまま返す。（uint8 の並び、型の番号、形）。"""
+        import torch
+        shape, kind, start, size = self._place(name)
+        raw = torch.empty(size, dtype=torch.uint8)
+        self.stream.seek(start)
+        if self.stream.readinto(memoryview(raw.numpy())) != size:
+            raise Damaged(f"モデルのファイルが途中で切れています: {self.path.name}")
+        return raw, kind, shape
+
     def _each(self, name, put):
         """重み 1 つを、数行ずつ 32 ビットに戻して、put(行の範囲, 値) に渡す。
 
@@ -203,11 +213,8 @@ class Weights:
         1 スレッドの倍の時間がかかる。手分けの中の計算は 1 スレッドにして、待ち合わせを、重み 1 つにつき 1 回にする。
         """
         import torch
-        shape, kind, start, size = self._place(name)
-        raw = torch.empty(size, dtype=torch.uint8)
-        self.stream.seek(start)
-        if self.stream.readinto(memoryview(raw.numpy())) != size:
-            raise Damaged(f"モデルのファイルが途中で切れています: {self.path.name}")
+        raw, kind, shape = self.packed(name)
+        size = len(raw)
         rows, width = shape[0], size // shape[0]
         step = max(1, PIECE * rows // math.prod(shape))
         starts = range(0, rows, step)

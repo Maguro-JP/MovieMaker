@@ -168,7 +168,7 @@ class LeftoverTest(Case):
 
     def test_a_gpu_environment_with_its_torch_is_still_chosen(self):
         self.environment("gpu-1.4", ready=True)
-        self.assertEqual(self.editor().video_mode.currentData(), "wan")
+        self.assertEqual(self.editor().video_mode.currentData(), "wan14")
 
     def test_a_stale_python_setting_is_not_used_and_is_told(self):
         torchless = self.root / "Python310" / "python.exe"
@@ -565,7 +565,7 @@ class UnusableGpuTest(Case):
     def test_an_answer_after_the_start_changes_the_first_choice(self):
         asking = self.pin(mock.patch.object(video_preflight, "asking", return_value=True))
         editor = self.editor()
-        self.assertEqual(editor.video_mode.currentData(), "wan")
+        self.assertEqual(editor.video_mode.currentData(), "wan14")
         self.learn("old_driver")
         asking.return_value = False
         self.wait(lambda: editor.video_mode.currentData() == "turbo")
@@ -633,7 +633,7 @@ class FailedMovieTest(Case):
                     self.settings.remove("video/nativeSelected")
                     editor = self.editor(engine)
                     self.start(editor)
-                    self.assertEqual(self.made().engine, "wan")
+                    self.assertEqual(self.made().engine, engine or "wan14")
                     self.fail_with(editor, error)
                     box = editor._failure_box
                     self.addCleanup(box.deleteLater)

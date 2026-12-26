@@ -43,6 +43,7 @@ KINDS = (
 )
 # 生成モデルの、画面での名前、取得済みの一覧を持つモジュール、作った記録に残る方式の名前
 MODELS = (
+    ("Wan 2.2 A14B（文章から動画）", "wan_a14b", "wan14"),
     ("Wan 2.1（文章から動画）", "wan21", "wan"),
     ("Wan 2.2（資料絵から動画）", "wan22", "wan22"),
     ("Wan VACE（資料絵から動画）", "vace", "vace"),
@@ -344,6 +345,8 @@ def _stores(where):
     for title, module, engine in (*MODELS, *((title, module, None) for title, module in MORE_MODELS)):
         store = import_module(f"{__package__}.{module}_model_store")
         files = store.FILES if module == "video" else store._FILES
+        if engine == "wan14":  # 文を読む部品だけが違う、2 つの一式のどちらかを取得している
+            files = tuple(dict.fromkeys(files + store._FULL_FILES))
         try:
             root = store.snapshot_root(where.hub)
             disposal.inside(root, root.parents[2])  # 無いか、途中がリンクの置き場には触らない
@@ -377,6 +380,12 @@ def partial(where, check):
                        f"{SHARED if shared else ''}", size, str(root), _marked(path for path, _ in found))
 
 
+def _freed(path):
+    """消すと空く量。ほかのモデルと実体が同じファイル（ハードリンク）は、残りの 1 つになるまで、消しても空かない。"""
+    info = os.lstat(path)
+    return 0 if info.st_nlink > 1 else info.st_size
+
+
 def models(where, check):
     from .local_video import ENV_KEYS
     chosen = {same_name(path) for path in (*where.model_paths, *(os.environ.get(key) for key in (*ENV_KEYS.values(), "MOVIEMAKER_TURBO", "MOVIEMAKER_FINE"))) if path}
@@ -391,17 +400,19 @@ def models(where, check):
             try:
                 disposal.inside(path, root)
                 if path.is_file():
-                    found.append((path, path.stat().st_size))
+                    found.append((path, path.stat().st_size, _freed(path)))
             except (disposal.Refused, OSError):
                 continue
-        size = sum(size for _, size in found)
+        size, freed = sum(size for _, size, _ in found), sum(freed for *_, freed in found)
         if size < 1_000_000:  # 設定のファイルだけ。取りかけの方で見せる
             continue
         used = where.last_used.get(engine)
         told = f"最後に使ったのは {time.strftime('%Y/%m/%d', time.localtime(used))} です。" if used else "使った記録はありません。"
         also = "短編の「SD-Turbo」でも使います。" if engine == "turbo" else "短編の「きれいな絵」でも使います。" if engine == "fine" else ""
+        if freed < size:
+            told += f"約 {gigabytes(size - freed)} は、ほかのモデルと同じファイルなので、ここだけを消しても、その分の空きは増えません。"
         yield Item("models", title, f"{root}  ／  また使うときは、約 {gigabytes(size)} の取得が要ります。{SHARED if shared else ''}{told}{also}",
-                   size, str(root), _marked(path for path, _ in found))
+                   freed, str(root), _marked(path for path, *_ in found))
 
 
 SCANS = {"leftover": leftovers, "work": work, "parts": parts, "logs": logs, "takes": takes, "partial": partial, "models": models}
@@ -448,7 +459,7 @@ def remove(items, *, trash=None, forever=False, check=lambda: None, tell=lambda 
             continue
         for path, mark in item.paths:
             try:
-                size, _ = disposal.size_of(path)
+                size = _freed(path) if item.kind == "models" else disposal.size_of(path)[0]
                 if item.trash and not forever:
                     disposal.inside(path, item.root)
                     if disposal.mark(path) != mark:
@@ -463,7 +474,7 @@ def remove(items, *, trash=None, forever=False, check=lambda: None, tell=lambda 
                 outcome.error = outcome.error or exc
                 if isinstance(exc, disposal.NoTrash):
                     break
-        if item.kind == "models" and outcome.freed:
+        if item.kind == "models" and any(not os.path.lexists(path) for path, _ in item.paths):
             _prune(Path(item.root))
     return outcomes
 

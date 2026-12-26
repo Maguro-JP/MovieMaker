@@ -429,14 +429,14 @@ class TestModelDownload(unittest.TestCase):
         with patch("moviemaker.model_catalog_view.ModelDownloadView") as expected:
             for row, entry in enumerate(ENTRIES):
                 catalog.entries.setCurrentRow(row)
-                supported = entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers",
+                supported = entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers", "wan22-a14b",
                                               "sd-turbo", "fine-picture"}
                 self.assertEqual(catalog.download.isEnabled(), supported)
                 if entry.model_id in {"sd-turbo", "fine-picture"}:
                     with patch("moviemaker.model_catalog_view.ModelDownloadView") as small:
                         catalog.download.click()
                     self.assertEqual(small.call_args.kwargs["profile"].revision, entry.revision)
-                elif entry.model_id not in {"ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers"}:
+                elif entry.model_id not in {"ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers", "wan22-a14b"}:
                     catalog.download.click()
             expected.assert_called_once_with(catalog)
             expected.return_value.exec.assert_called_once()

@@ -23,9 +23,9 @@ from .local_video import ENV_KEYS
 from .model_paths import hub_folder
 from .model_repair import lacking, usable
 
-ENGINE_NAMES = {"wan": "文章から動画 / Wan 2.1", "turbo": "文章から動画 / AI 作画"}
+ENGINE_NAMES = {**{engine: f"文章から動画 / {name}" for engine, name in getting_started.MOVIE_NAMES.items()}, "turbo": "文章から動画 / AI 作画"}
 # 生成モデルと、その取得の一覧。短編と動画編集だけにある作り方（standard、fine、vace_cpu）は、同じモデルを使う
-MODELS = {"wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", "vace": "vace_profile",
+MODELS = {"wan14": "wan_a14b_profile", "wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", "vace": "vace_profile",
           "ltx": "ltx_profile", "turbo": "turbo_profile", "standard": "turbo_profile", "fine": "turbo_profile", "vace_cpu": "vace_profile"}
 SAME_MODEL = {"standard": "turbo", "fine": "turbo", "vace_cpu": "vace"}
 # 作成の処理が前に自分で取得した物も使える生成モデル（取得の一覧のモジュール, 生成モデル）
@@ -70,8 +70,9 @@ def _hub_has(module, files):
 
 
 def _managed(profile):
+    """アプリの置き場に、使える一式（別の版の物でもよい）がそろっているか。"""
     try:
-        return store.files_present(profile.snapshot_root(hub_folder()), profile.files)
+        return any(store.files_present(one.snapshot_root(hub_folder()), one.files) for one in (profile, *profile.others))
     except store.ModelStoreError:
         return False
 
@@ -97,11 +98,14 @@ def model_ready(engine):
     if engine == "turbo" and bundled_models.ready(bundled_models.TURBO):
         return True
     profile = getattr(model_download_view, MODELS[engine])()
-    chosen = _set_by_env(ENV_KEYS.get(engine, "MOVIEMAKER_TURBO"), profile.snapshot_root(hub_folder()), profile.files)
+    chosen = _set_by_env(ENV_KEYS.get(engine, "MOVIEMAKER_TURBO"), profile.snapshot_root(hub_folder()),
+                         *(one.files for one in (profile, *profile.others)))
     if chosen is not None:
         return chosen
     if _managed(profile):
         return True
+    if engine == "wan14":
+        return False  # 配布元の並びのままでは読まないので、アプリの置き場の物だけを使う
     if engine == "wan":
         return getting_started.wan_download() is None
     if engine == "turbo":
@@ -171,7 +175,7 @@ class Plan:
     """この PC と作り方から決めた、これから入れる物。もう入っている物は並べない。
 
     engine は頼まれた生成モデル。None なら、この PC で最初に選ばれる物。"" なら、生成モデルを使わない。
-    最初に選ばれる物は、GPU 用の準備と Wan 2.1 の取得が済んでいる PC のほかは、GPU があっても AI 作画。GPU 用の部品とモデルは数十 GB あり、
+    最初に選ばれる物は、GPU 用の準備と、文章から作る動画モデルの取得が済んでいる PC のほかは、GPU があっても AI 作画。GPU 用の部品とモデルは数十 GB あり、
     取得や GPU の都合で止まると、最初の動画を作れない。動画モデルは、AI 作画で作れたあとに足す物にする。
     writer は、脚本か相談の文章モデルも使うか。swap は、GPU を使えないと分かったときに、別の作り方で続けてよいか。
     asked は最初に伝えた生成モデルで、settle のあとも変えない（替わったことを、あとで伝えるため）。
@@ -188,7 +192,7 @@ class Plan:
         # 偽なら、AI の準備でも、GPU 用の部品を入れない。脚本と相談は、いつも CPU で動く
         self.gpu_wanted = engine is not None and not (writer and not engine)
         self.kind = ready or ("cpu" if not self.gpu_wanted or self.blocked or video_preflight.nvidia_absent() else "gpu")
-        self.engine = ("wan" if self.kind == "gpu" and getting_started.wan_first() else "turbo") if engine is None else engine
+        self.engine = (getting_started.text_movie() if self.kind == "gpu" and getting_started.wan_first() else "turbo") if engine is None else engine
         self.asked = self.engine
         self.gpu_note = ""  # GPU はあるのに使えなかったときの、理由とすること（別の作り方に替えたことと、いっしょに伝える）
         self.japanese, self.model_path, self.writer, self.swap = japanese, model_path, writer, swap
@@ -251,7 +255,7 @@ class Plan:
         self.kind = kind
         if kind == "cpu" and self.engine in getting_started.GPU_ENGINES:
             # 資料絵の要る作り方は、文章だけの作り方に置き換えられない。モデルは取らず、作成の入口で理由を伝える
-            self.engine = "turbo" if self.engine == "wan" and self.swap else ""
+            self.engine = "turbo" if self.engine in getting_started.TEXT_MOVIES and self.swap else ""
             self.model_path, self.writer = "", False
             self.items = [item for item in self.items if item.profile is None] + self._models()
 
@@ -347,7 +351,7 @@ def notes(plan):
         lines.append("AI を動かす部品は、GPU 用の PyTorch だけを取得します。ほかの部品は、アプリに同梱の物を使います。"
                      if plan.kind == "gpu" and bundled_ai.find() else
                      "AI を動かす部品のうち、いちばん大きい PyTorch の大きさです。ほかの部品の大きさは、入れるときに決まります。")
-    if plan.setup and plan.engine == "wan" and plan.swap:
+    if plan.setup and plan.engine in getting_started.TEXT_MOVIES and plan.swap:
         cpu, turbo = gpu_setup.torch_bytes("cpu")[0], _model_item("", model_download_view.turbo_profile()).size
         parts = "" if getting_started.bundle_in_use() else f"CPU 用の部品（{store.format_size(cpu)}）と "
         lines.append(f"GPU を使えないと分かったときは、動画モデルの代わりに、{parts}"

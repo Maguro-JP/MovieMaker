@@ -8,12 +8,12 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushBu
 from .model_catalog import ENTRIES
 from . import video_model_store as store
 from .model_paths import hub_folder, shared_hub_dir
-from .model_download_view import ModelDownloadView, wan_profile, fine_profile, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, translator_profile
+from .model_download_view import ModelDownloadView, wan_profile, fine_profile, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, wan_a14b_profile, translator_profile
 from .video_preflight import describe, inspect_nvidia
 from .window_fit import keep_inside
 
 
-PROFILES = {"wan21-diffusers": wan21_diffusers_profile, "wan22-files": wan_profile, "ltx-diffusers": ltx_profile,
+PROFILES = {"wan22-a14b": wan_a14b_profile, "wan21-diffusers": wan21_diffusers_profile, "wan22-files": wan_profile, "ltx-diffusers": ltx_profile,
             "wan22-diffusers": wan22_diffusers_profile, "vace13-diffusers": vace_profile,
             "sd-turbo": turbo_profile, "fine-picture": fine_profile}
 DOWNLOADABLE = set(PROFILES)
@@ -27,8 +27,8 @@ def fetched_mark(entry) -> str:
     """
     if entry.model_id not in PROFILES:
         return ""
-    profile = PROFILES[entry.model_id]()
     try:
+        profile = PROFILES[entry.model_id]()  # 取得済みの部品を探すので、読めない置き場では失敗することがある
         root = profile.snapshot_root(hub_folder())
         if not root.is_dir():  # まだ無いモデルで、ファイルを 1 点ずつ問い合わせない（遅いドライブで長くかかる）
             return NOT_YET
@@ -198,6 +198,9 @@ class ModelCatalogView(QDialog):
         elif entry.model_id == "ltx-diffusers":
             dialog = ModelDownloadView(self, profile=ltx_profile())
             self.parent()._select_from_verified_dialog(dialog, "ltx", "ltx-0.9.5")
+        elif entry.model_id == "wan22-a14b":
+            dialog = ModelDownloadView(self, profile=wan_a14b_profile())
+            self.parent()._select_from_verified_dialog(dialog, "wan14", "wan22-a14b")
         elif entry.model_id == "wan21-diffusers":
             dialog = ModelDownloadView(self, profile=wan21_diffusers_profile())
             self.parent()._select_from_verified_dialog(dialog, "wan", "wan21-diffusers")

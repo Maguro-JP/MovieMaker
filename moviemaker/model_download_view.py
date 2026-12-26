@@ -39,6 +39,8 @@ class DownloadProfile:
     files: tuple = ()
     # 同じ働きをする、別の版の一式（DownloadProfile）。取得を始めるときに、使える方を選ぶ（Transfer.pick）
     others: tuple = ()
+    # 取得済みのほかのモデルから、通信をせずに使い回せる量を、保存先から数える関数。無ければ、使い回す物は無い
+    reuse: Callable | None = None
 
 
 def wan_profile():
@@ -190,6 +192,39 @@ def _translator_set(files):
     )
 
 
+def wan_a14b_profile():
+    from . import wan_a14b_model_store as model
+
+    try:
+        files = model.wanted(None)
+    except (OSError, store.ModelStoreError):
+        files = model._FILES
+    other = model._FULL_FILES if files is model._FILES else model._FILES
+    return replace(_wan_a14b_set(files), others=(_wan_a14b_set(other),))
+
+
+def _wan_a14b_set(files):
+    """Wan 2.2 A14B の、files の一式。文を読む部品だけが違い、取得済みのモデルから使い回せる方を取得する。"""
+    from . import wan_a14b, wan_a14b_model_store as model
+
+    def download(**kwargs):
+        model.download(files=files, **kwargs)
+        return len(files)
+
+    def verify(cache, **kwargs):
+        root = model.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in files)
+
+    return DownloadProfile("Wan 2.2 T2V A14B",
+                           "チャットの文章→動画と、短編で使います。参照画像は不要です。NVIDIA の GPU が必要で、" + wan_a14b.MEMORY
+                           + "圧縮した重み（Q4_K_M）と、4 回の計算で仕上げる差分の重み（Lightning）を取得します。どれも Apache License 2.0 です。"
+                           "取得済みの Wan のモデルと同じ部品は、取得せずに使い回します。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
+                           model.REVISION, model.TOTAL_BYTES if files is model._FILES else sum(item.size for item in files), len(files),
+                           model.snapshot_root, download, verify, "配布元の利用条件・保存先・通信量を確認しました",
+                           model.verified_root, f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}", files=files, reuse=model.held)
+
+
 def wan21_diffusers_profile():
     from . import wan21_model_store as model
 
@@ -270,7 +305,8 @@ def remaining(profile, cache):
         left -= sum(item.size for item in profile.files if store.files_present(root, (item,)))
     except (OSError, store.ModelStoreError):
         return left  # 置き場を読めないときは、全部を取得する物として、大きさを見せる
-    return max(0, left - sum(size for _, size in _partials(profile, cache)))
+    reused = profile.reuse(cache, profile.files) if profile.reuse else 0
+    return max(0, left - reused - sum(size for _, size in _partials(profile, cache)))
 
 
 def choose_local_folder(parent):
