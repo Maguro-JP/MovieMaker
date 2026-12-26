@@ -15,7 +15,7 @@ import unicodedata
 try:
     from named_things import give_back, lend  # AI 用の Python では、moviemaker の中で単体のスクリプトとして動く
 except ImportError:
-    from .named_things import give_back, lend
+    from moviemaker.named_things import give_back, lend
 
 # モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
 NETWORK_FAILED = "network_failed"
