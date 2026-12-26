@@ -21,6 +21,10 @@ _STARTS = re.compile(rf"^\s*(?:(?P<cut>{_CUT}|{_ENGLISH_CUT})|{_NEXT}|{_ENGLISH}
 # 「歩く人、走る子ども」「犬が走り、鳥が飛ぶ」は、1 つの画面に一緒に映る。続けて起きる動作は、同じ主語のまま、動作で終わる句が並ぶ
 _GOES_ON = re.compile(r"(?<!ながら)(?<!つつ)(?:[てでうくぐすつぬぶむるたきぎしちびみりいえけげせべめれ]|[a-z])$", re.I)
 _SUBJECT = re.compile("[がは]")
+# 続けて並ぶと別の場面になる、暮らしの動作。「座っている」「開いた窓」のような様子は、動作に数えない
+_DAILY = re.compile(r"(?:起き|(?:顔|手|体|皿|服|車)を洗[っいう]|着替え|(?:ドア|扉|窓|箱|門)を(?:開け|閉め)|に入[っりる]|に座[っりる]|(?:外|家|旅|店|町|街)[をへに]出|"
+                    r"[へに]行[っくき]|帰[っりる]|(?:に|と)出会|を見つけ|を拾[っいう]|に着[いくき]|眠りに(?:つ|落ち))")
+_STATE = re.compile(r"て(?:い[るてた]?|おり)$")
 _APPEARS = re.compile("が(?:現れ|あらわれ|登場[しす]|やって(?:来|き|く))")  # 途中から出る人や物
 
 
@@ -35,7 +39,7 @@ def scenes(prompt):
             jumped = jumped or bool(start and start["cut"])
         rest = clause[start.end():] if start else clause
         filled = filled or bool(re.search(r"\w", rest))
-        if _ACTION.search(rest) and _GOES_ON.search(rest) and not (acts and _SUBJECT.search(rest)):
+        if (_ACTION.search(rest) or _DAILY.search(rest) and not _STATE.search(rest)) and _GOES_ON.search(rest) and not (acts and _SUBJECT.search(rest)):
             acts += 1
     return max(count, acts), jumped
 

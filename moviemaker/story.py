@@ -336,6 +336,24 @@ def loose_revision(lines, brief, scene, note):
     return None
 
 
+# 場面ではない行: 書き方の見本、欄の見出し、音だけの指定。「音楽に合わせて踊る」「台詞を練習する」は、映す場面
+NOT_PICTURE = re.compile(
+    r"描写|短い(?:台詞|セリフ)|^説明|^---|^(?:映像|画面)$"
+    r"|^(?:短い|背景の?)?(?:台詞|セリフ|全?カット数|ナレーション|音楽|BGM)(?:$|[：:はの]|\s*\d)"
+    r"|^[^、。がでに]*(?:音楽|BGM)(?:が(?:流れ|かか|鳴|響)[^、。]*|(?:を|は)[^、。]*(?:流|付け|つけ|入れ|なし)[^、。]*)$")
+
+
+def picture_cells(line):
+    """脚本の 1 行を、(映像, 台詞) に分ける。映像の前と後ろに付いた、書き方の見本の写しを除く。"""
+    cells = [cell.strip("「」 ") for cell in line.split("|")]
+    # 「映像の描写 | 犬が走る | 台詞」のように、見本を 1 列目に写した行は、次の列が映像。2 列だけの行は、映像か台詞か決められない
+    if len(cells) > 2 and cells[1] and re.fullmatch(HEADING, cells[0]):
+        cells = cells[1:]
+    action = re.sub(rf"^{HEADING}[：:]\s*", "", cells[0])
+    action = re.sub(r"(?:の?(?:様子|姿|場面|シーン))?を描写(?:する|します|した)?。?$", "", action)
+    return action.strip("「」 "), cells[1] if len(cells) > 1 else ""
+
+
 def parse_plan(answer, brief, seconds, count):
     answer = answer.rsplit("</think>", 1)[-1].strip()
     if "<think>" in answer:
@@ -351,11 +369,12 @@ def parse_plan(answer, brief, seconds, count):
         action = action.strip("「」 ")
         words = words.split("|")[0].strip("「」 ")
         if not revising:
+            action, words = picture_cells(line)
             action, words = without_length(action, brief), without_length(words, brief)
         elif re.search(INTERNAL, action):
             continue
         if (not sep or len(action) < 3 or "秒の" in action and not story_seconds(action, told)
-                or re.search(r"描写|台詞|カット数|ナレーション|音楽|^映像$|^説明|^---", action)):
+                or (re.search(r"描写|台詞|カット数|ナレーション|音楽|^映像$|^説明|^---", action) if revising else NOT_PICTURE.search(action))):
             continue
         if action not in [row[0] for row in rows]:
             rows.append((action, words))

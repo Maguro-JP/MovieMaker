@@ -10,7 +10,8 @@ from moviemaker.story_view import StoryView
 class ScenesTest(unittest.TestCase):
     def test_scenes_that_follow_each_other(self):
         for text, count in (("侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく", 3), ("少女が森を歩き、続いて川を渡り、やがて城に着く", 3),
-                            ("犬が走って、跳んで、泳ぐ", 3), ("男が駅で電車を待つ。翌朝、海辺で目を覚ます", 2),
+                            ("犬が走って、跳んで、泳ぐ", 3), ("朝起きて、顔を洗って、学校へ走って、友達と踊る", 4), ("少女がドアを開けて、部屋に入り、椅子に座る", 3),
+                            ("男が駅で電車を待つ。翌朝、海辺で目を覚ます", 2),
                             ("猫が眠っている。場面が変わって、雪の街を車が走る", 2), ("A dog runs, then jumps over a fence, finally swims", 3),
                             ("a man walks. The next day he flies to Paris", 2)):
             with self.subTest(text):
@@ -19,7 +20,7 @@ class ScenesTest(unittest.TestCase):
 
     def test_one_picture_is_not_warned(self):
         for text in ("草原を走る犬 8秒", "最後に残った一枚の葉", "次の日の朝の海", "10年後の東京の街並み", "歩きながら歌う女性、踊りながら笑う子ども",
-                     "桜の下を歩く人、走る子ども、踊る犬", "犬が走り、鳥が飛び、魚が泳ぐ", "「翌朝」という本を読む少女"):
+                     "桜の下を歩く人、走る子ども、踊る犬", "窓辺に座って、外を見て、微笑む女性", "椅子に座っている猫、家に帰る犬、海に行く人", "犬が走り、鳥が飛び、魚が泳ぐ", "「翌朝」という本を読む少女"):
             for engine in ("wan", "turbo"):
                 with self.subTest(text, engine=engine):
                     self.assertEqual(one_cut.note(text, engine, 5), "")
