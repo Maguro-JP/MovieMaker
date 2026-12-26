@@ -22,7 +22,7 @@ flowchart TD
   A -->|ない| C[AI 作画: SD-Turbo]
   B -->|文章だけで作る| D[Wan 2.2 T2V A14B]
   B -->|絵を動かす| E[Wan VACE 1.3B]
-  C --> F{メモリーが 16 GB 以上ありますか}
+  C --> F{メモリーが 8 GB 以上ありますか}
   F -->|ある| G[きれいな絵: NitroFusion2 を足す]
 ```
 
@@ -35,7 +35,7 @@ flowchart TD
 | Wan 2.2 T2V A14B | 動画 | 文章 → 480p 級、最長 5 秒 | NVIDIA の GPU、VRAM 12 GB 以上を推奨（GPU の実機では未確認） | 33.6 GB | Apache License 2.0 | 73eafba5 | 地域の制限も同意の手順も無い動画モデルの中で、崩れにくいため |
 | Wan VACE 1.3B (Diffusers) | 動画 | 資料絵と文章 → 動画 | NVIDIA の GPU | 19.0 GB | Apache License 2.0 | ec4d2cb0 | 資料絵を動かす作り方が、ほかに無いため。質は A14B より低い |
 | SD-Turbo | 絵 | 文章 → 絵（カメラの動きで動画にする） | GPU なしで動く | 2.6 GB | 商用は公式配布元の条件を確認 | b261bac6 | どの PC でも、すぐに 1 本作れるため |
-| NitroFusion2（Z-Image-Turbo） | 絵 | 文章 → 絵 | GPU なしで動く、メモリー 16 GB 以上 | 7.6 GB | Apache License 2.0 | 31614c6f | 顔や体の形が、SD-Turbo より崩れにくいため |
+| NitroFusion2（Z-Image-Turbo） | 絵 | 文章 → 絵 | GPU なしで動く、メモリー 8 GB 以上 | 7.6 GB | Apache License 2.0 | 31614c6f | 顔や体の形が、SD-Turbo より崩れにくいため |
 
 ## 取得してある PC にだけ出すモデル
 

@@ -45,7 +45,7 @@ class Case(unittest.TestCase):
             self.enterContext(patch.object(first_setup, name, return_value=True))
         self.enterContext(patch.object(video_preflight, "nvidia_absent", return_value=False))
         # 「きれいな絵」の勧めと欄は、メモリーの大きさと取得の有無で変わる。勧めは test_fine_choice.py で確かめる
-        self.enterContext(patch.object(fine_model_store, "total_memory", return_value=8 * 2 ** 30))
+        self.enterContext(patch.object(fine_model_store, "total_memory", return_value=4 * 2 ** 30))
         self.offer = self.enterContext(patch.object(getting_started, "offer_setup"))
         self.job = self.enterContext(patch("moviemaker.desktop.InstructionJob"))
 

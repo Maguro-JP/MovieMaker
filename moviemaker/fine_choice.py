@@ -43,7 +43,7 @@ def missing():
     if ready():
         return ""
     reason = fine_model_store.unfit_reason()
-    return f"「{NAME}」には 16 GB 以上のメモリーが要るため、{INSTEAD}" if reason else ABSENT
+    return f"「{NAME}」には 8 GB 以上のメモリーが要るため、{INSTEAD}" if reason else ABSENT
 
 
 def seconds():

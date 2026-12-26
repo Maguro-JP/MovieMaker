@@ -64,12 +64,12 @@ ENTRIES = (
                  needs="GPU なしで動く", size=2_581_650_789,
                  terms="商用で使うときは、公式配布元の条件を確かめてください"),
     CatalogEntry("AI 作画の「きれいな絵」", "NitroFusion2（Z-Image-Turbo）", MADE_ON_CPU,
-                 "AI 作画の絵を、顔や体の形が崩れにくいモデルで描きます。1 枚に 4〜10 分ほどかかります（PC の速さで変わります）。メモリーが 16 GB 以上ある PC 用で、GPU は要りません。"
+                 "AI 作画の絵を、顔や体の形が崩れにくいモデルで描きます。1 枚に 4〜10 分ほどかかります（PC の速さで変わります）。メモリーが 8 GB 以上ある PC 用で、GPU は要りません。"
                  "描けなかったときのために、SD-Turbo（約 2.6 GB）も要ります。足りない PC と、取得していない PC では、これまでどおり SD-Turbo で描きます。",
                  "https://huggingface.co/ChenDY/NitroFusion2/tree/31614c6fc9ef01ebb74d5ca99b830b277d876b02",
                  "31614c6fc9ef01ebb74d5ca99b830b277d876b02", "fine-picture",
                  suits="人や動物の形を崩したくない、AI 作画の絵",
-                 needs="GPU なしで動く（メモリー 16 GB 以上）", size=7_643_168_689,
+                 needs="GPU なしで動く（メモリー 8 GB 以上）", size=7_643_168_689,
                  terms="Apache License 2.0"),
     CatalogEntry("動画生成（画像→動画）", "LTX-Video 0.9.5 (Diffusers)", CODE_CHECKED,
                  "LTX-2.5とは別の2Bモデルです。参照画像が必要です。取得後に選択できます。Windows GPUでの生成は未検証です。",
