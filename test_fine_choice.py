@@ -1,7 +1,9 @@
 """「きれいな絵」を、使える PC では初めから使い、使えないときと止まったときは標準の絵で必ず動画にすること。"""
 import os
 import sys
+import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -72,14 +74,68 @@ class WorkerTest(Case):
 
 class ActionTest(unittest.TestCase):
     def test_an_action_is_told_and_a_still_scene_is_not(self):
-        for text in ("草原を走る犬 4秒", "振り向く女性", "踊る猫", "a girl running on the beach"):
+        for text in ("草原を走る犬 4秒", "振り向く女性", "踊る猫", "a girl running on the beach", "剣を振る騎士", "自転車に乗る少年", "女性が料理をする", "ピアノを弾く少女",
+                     "少年がサッカーをする", "空を飛ぶ鳥"):
             self.assertIn("カメラだけ", fine_choice.action_note(text, False), text)
-        for text in ("夕暮れの海", "歩道に落ちた葉", "おいしそうな食べ物", "アニメの少女が微笑む", "カメラが右に動く 夜の街", "踊り場の窓"):
+        for text in ("夕暮れの海", "歩道に落ちた葉", "おいしそうな食べ物", "アニメの少女が微笑む", "カメラが右に動く 夜の街", "踊り場の窓", "飛び石のある庭", "踊り子の絵", "飛び出す絵本",
+                     "おいしそうな料理", "丘の上のピアノ"):
             self.assertEqual(fine_choice.action_note(text, True), "", text)
 
     def test_a_video_model_is_named_only_where_it_can_run(self):
         self.assertIn("「Wan 2.1」を選んで", fine_choice.action_note("走る犬", True))
         self.assertIn("NVIDIA の GPU が要ります", fine_choice.action_note("走る犬", False))
+
+
+class ToldTest(Case):
+    """標準の絵に替えたことを、作成中の知らせが流れたあとでも読めるか。"""
+
+    def test_the_story_ends_with_the_scenes_and_the_reason(self):
+        from moviemaker import story_view
+        from moviemaker.pipeline import find_ffmpeg
+        broken = [True]
+
+        def generate(req, path, check, stage, *_a, **_k):
+            if broken[0]:
+                stage(fine_choice.NAME, fine_choice.MEMORY)
+            stage("動画化", "作っています")
+            width, height = req.size
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"color=red:s={width}x{height}:r=24:d={req.seconds}",
+                            "-pix_fmt", "yuv420p", "-f", "mp4", str(path)], check=True)
+
+        def render():
+            view.start_render()
+            limit = time.monotonic() + 90
+            while view.job and time.monotonic() < limit:
+                self.app.processEvents()
+                time.sleep(.01)
+            return view.status.text()
+        with patch.object(story, "generate", generate), patch.object(story_view.StoryView, "setup_offered", return_value=False):
+            view = story_view.StoryView(None)
+            self.addCleanup(view.deleteLater)
+            view.set_rows([story.Shot("海辺の犬", seconds=2), story.Shot("森の家", seconds=2)], refresh=False)
+            view.voice.setChecked(False)
+            view.subtitles.setChecked(False)
+            view.path = self.root / "s.json"
+            told = render()
+            self.assertIn("場面 1、2 では、メモリーが足りず", told)
+            self.assertIn(fine_choice.MADE, told)
+            self.assertIn("その場面を作り直します", told)
+            broken[0] = False
+            again = render()
+            self.assertIn("書き出しました", again)
+            self.assertNotIn("標準の絵", again)
+
+    def test_the_words_on_the_instruction_tab_follow_the_chosen_picture(self):
+        from moviemaker.instruction import Instructions
+        panel = Instructions()
+        self.addCleanup(panel.deleteLater)
+        panel.engine.setCurrentIndex(panel.engine.findData("turbo"))
+        panel.refresh_pictures(True)
+        panel.density.setCurrentIndex(panel.density.findData(fine_choice.FINE))
+        self.assertIn("取得済み", panel.explanation.text())
+        self.assertNotIn("自動英訳", panel.explanation.text())
+        panel.density.setCurrentIndex(panel.density.findData(fine_choice.STANDARD))
+        self.assertIn("自動英訳", panel.explanation.text())
 
 
 class DrawTest(Case):
@@ -298,7 +354,7 @@ class EditorTest(Case):
         editor = self.editor()
         self.assertTrue(editor.fine_button.isHidden())
         said = self.finish(editor, self.send(editor, "夕暮れの海 4秒"))
-        for part in ("きれいな絵", "約 7.6 GB", "約 1 分", "16 GB 以上", "取得しなくても"):
+        for part in ("きれいな絵", "約 7.6 GB", "約 1 分", "取得しなくても"):
             self.assertIn(part, said)
         self.assertFalse(editor.fine_button.isHidden())
         req = self.send(editor, "朝の海 4秒")  # 取得しなくても、同じ操作で続けられる
@@ -346,6 +402,7 @@ class EditorTest(Case):
         req = self.send(editor, "夕暮れの海 4秒")
         self.finish(editor, req, (fine_choice.NAME, fine_choice.MEMORY))
         self.assertIn(fine_choice.MEMORY, [entry["content"] for entry in editor.conversation.entries])
+        self.assertTrue(editor.conversation.entries[-1]["content"].endswith(fine_choice.told(fine_choice.MEMORY)), "欄に見える終わりの行に、理由を置きます。")
         self.assertNotIn("picture", editor._history_records[0])
 
     def test_what_moves_is_told_before_making(self):

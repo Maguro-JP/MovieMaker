@@ -317,6 +317,7 @@ class Instructions(QWidget):
                         (self.subject_label, self.subject), (self.seed_label, self.seed),
                         (self.motion_label, self.motion), (self.density_label, self.density))
         self.density.currentIndexChanged.connect(self._estimate)
+        self.density.currentIndexChanged.connect(lambda _: self.explain_engine())
         self.seconds.valueChanged.connect(self._limit_seconds)
         self.seconds.valueChanged.connect(self._estimate)
         self.fps.valueChanged.connect(self._estimate)
@@ -649,6 +650,8 @@ class Instructions(QWidget):
             from .video_model_store import format_size
             from .wan21_model_store import TOTAL_BYTES
             hint = f"動画専用モデル。BF16 対応の NVIDIA GPU が必要です。初回は約 {format_size(TOTAL_BYTES)} を取得します。"
+        elif engine == "turbo" and self.density.currentData() == fine_choice.FINE:
+            hint = "元絵不要。日本語の指示をそのまま読んで、質の高い絵を 1 枚描き、その中をカメラが動く動画にします。人や物は動作をしません。モデルは取得済みです。"
         elif engine == "turbo":
             hint = "元絵不要。日本語を自動英訳して 1 枚の絵を描き、その中をカメラが動く動画にします。人や物は動作をしません。初回は約 3 GB を取得します。"
         elif self.reference:

@@ -3116,7 +3116,7 @@ class Editor(QMainWindow):
         if not listed and req.engine!="portrait":
             self.conversation.post(req.prompt,"user")
         model = _model_label(req.engine, req.model_path, req.model_profile, "fine" if req.density == fine_choice.FINE else "")
-        self._drew_fine = False
+        self._drew_fine, self._instead = False, ""
         self.fine_button.hide()
         note = self._action_note(req) if req.engine == "turbo" else ""
         self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}" + (f"\n{note}" if note else ""))
@@ -3225,6 +3225,7 @@ class Editor(QMainWindow):
             self._drew_fine = True
         elif title == fine_choice.NAME and fine_choice.INSTEAD in detail:
             self.conversation.post(detail)
+            self._instead = detail
         self.work_stage.setText(f"{title}：{detail}" + self._time_left(title, detail))
         self.statusBar().showMessage(self.work_stage.text())
         if self._picture.isNull():
@@ -3368,7 +3369,9 @@ class Editor(QMainWindow):
             if self._idle_warning:
                 self.conversation.post("試写用に保存しました  "+Path(path).name+"\n"+self._idle_warning)
             else:
-                self.conversation.post("作成しました  "+Path(path).name+"\n"+self._next_step(job.request)+self._offer_fine(job.request))
+                self.conversation.post("作成しました  "+Path(path).name+"\n"+self._next_step(job.request)+self._offer_fine(job.request)
+                                       # 欄の高さで見えるのは終わりの数行なので、伝えたい文を最後に置く
+                                       + ("\n\n"+fine_choice.told(self._instead) if self._instead else ""))
             moved = getattr(job, "moved", "")
             if moved and isinstance(moved, str):
                 self.conversation.post(moved)
@@ -3713,7 +3716,7 @@ def _desktop_smoke(app, window):
         try:
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
             for item in ("Setup-GPU.cmd", "requirements-ai.txt", "moviemaker/ltx_video.py", "moviemaker/ltx_input.py",
-                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/parallax.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
+                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/parallax.py", "moviemaker/fine_picture.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
                          "examples/idle/03-fox.png", "examples/idle/idle.motion.json"):
                 if not (Path(sys._MEIPASS) / item).is_file():
                     return 31

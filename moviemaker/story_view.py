@@ -156,6 +156,7 @@ class StoryView(QDialog):
         self.loading = False
         self.done_text = ""  # 状況の欄に出した、書き出しが終わったときの文
         self.scene_text = ""  # 作成中の場面の番号（「場面 2 / 5」）
+        self.instead = ""  # この書き出しで、「きれいな絵」を標準の絵に替えた理由
         self.pending = {}  # 書き出しで、これから映像を作る場面の番号と秒数
         self.scene_now = 0  # 作成中の場面の番号
         self.scene_began = 0.  # その場面を始めた時刻
@@ -2226,7 +2227,7 @@ class StoryView(QDialog):
                 self.sources[row], self.kept[row] = ("", story.shots[row].take), None
                 self.record(row)
                 if self.save():
-                    self.status.setText(f"場面 {row+1} を作り直しました。「この場面を再生」で見られます。前の映像には「元に戻す」で戻せます。"
+                    self.status.setText(f"場面 {row+1} を作り直しました。{self.told_instead(story, folder, row)}「この場面を再生」で見られます。前の映像には「元に戻す」で戻せます。"
                                         + ("動画に入れるには「全場面を書き出す」を押してください。" if self.output else ""))
                 return
             if single:
@@ -2234,7 +2235,7 @@ class StoryView(QDialog):
                 if earlier:  # 画風などを変えたあとは、前の映像が今の設定に合わない
                     shot = self.takes[self.ids[row]][self.position(self.ids[row])-1]
                     earlier = (Path(shot.source) if shot.source else visual_path(self.snapshot(), shot, folder)).is_file()
-                self.status.setText(f"場面 {row+1} を作りました。「この場面を再生」で見られます。"
+                self.status.setText(f"場面 {row+1} を作りました。{self.told_instead(story, folder, row)}「この場面を再生」で見られます。"
                                     + ("前の映像には「元に戻す」で戻せます。" if earlier else ""))
                 return
             self.set_output(path, story)
@@ -2242,7 +2243,7 @@ class StoryView(QDialog):
             note = f"場面 {silent} の台詞は読み上げられないため、無音です。" if silent else ""
             link = escape(QUrl.fromLocalFile(str(path.parent)).toString(QUrl.ComponentFormattingOption.FullyEncoded))
             moved = moved_note(folder/path.name, path).partition("\n")[0]  # 場所は、この文の終わりに出る
-            told = f"書き出しました。{moved}{note}「完成版を再生」で、顔・衣装・動作をご確認ください。  "
+            told = f"書き出しました。{moved}{note}{self.told_instead(story, folder)}「完成版を再生」で、顔・衣装・動作をご確認ください。  "
             self.done_text = f'{escape(told)}<a href="{link}" style="color:#62e4c4">保存先を開く</a>  {escape(str(path))}'
             self.status.show_linked(self.done_text, f"{told}{path}")
         self.again = (f"前の映像は、そのまま使えます。「{REMAKE_SCENE}」で、もう一度作れます。" if remade
@@ -2252,7 +2253,7 @@ class StoryView(QDialog):
                                      if not shot.source and (i in blended or not visual_path(story, shot, folder).exists())}
         self.fresh = () if remade else (row,) if single else tuple(i-1 for i in pending)
         self.exit = story.engine, again, remake
-        self.blended = blended
+        self.blended, self.instead = blended, ""
         self.run(work, finish, scenes=0 if single else len(story.shots), pending=pending)
 
     def refresh_boards(self, note="絵コンテを読み込みました。"):
@@ -2278,6 +2279,18 @@ class StoryView(QDialog):
             self.stop.setEnabled(False)
             self.status.setText("中止しています。今の処理が区切れるまでお待ちください。")
 
+    def told_instead(self, story, folder, row=None):
+        """「きれいな絵」を選んだのに標準の絵になった場面の番号と、理由。無ければ空。作成中の知らせは次の進み具合で消えるため、できたあとに残す。"""
+        if story.engine != "fine":
+            return ""
+        scenes = [i for i, shot in enumerate(story.shots, 1)
+                  if row in (None, i-1) and not shot.source and is_blended(visual_path(story, shot, folder))]
+        if not scenes:
+            return ""
+        why = fine_choice.told(self.instead) if self.instead else "標準の絵で作った映像を使いました。"
+        return (f"場面 {'、'.join(map(str, scenes))} では、{why}"
+                f"「{fine_choice.NAME}」を使えるようになったあとにもう一度書き出すと、その場面を作り直します。")
+
     def start_scene(self, number):
         """次の場面に進んだ。映像を作った場面だけを、1 場面にかかる時間の目安に数える。"""
         now = monotonic()
@@ -2302,6 +2315,8 @@ class StoryView(QDialog):
         """作成中の知らせを出す。細かい進み具合の間も、何場面目かが分かるようにする。"""
         if self.job and self.job.isInterruptionRequested():
             return
+        if fine_choice.INSTEAD in text:
+            self.instead = text.removeprefix(fine_choice.NAME).strip()
         if text == FINE_REUSED:
             # 「きれいな絵」をまだ使えないので、標準の絵の映像は作り直さない。時間の目安から外す
             self.pending = {i: seconds for i, seconds in self.pending.items() if i not in self.blended}
