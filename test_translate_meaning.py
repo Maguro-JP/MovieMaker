@@ -28,7 +28,16 @@ class MeaningTest(test_translate2._FakeTranslator):
         "傘を持たずに歩く男性。": "A man walking alone.", "雨がやんだ街。": "The city after the storm.", "花のように笑う女性。": "A smiling woman.",
         "猫背の男性。": "A man with a bent back.", "犬二匹が眠る。": "They sleep.", "空を見る。": "Look up.", "葉の落ちた木。": "A bare tree with no leaves.",
         "海と車の歌。": "A season to care.",
-        "少女と犬と馬と鳥と魚と船。": "Many friends."}
+        "少女と犬と馬と鳥と魚と船。": "Many friends.",
+        # 動作の言い方を、正しく訳される物に直した文
+        "赤ちゃんが四つん這いで進む。": "The baby crawls on all fours.", "赤ちゃんが床を這いながら笑う。": "The baby laughs while crawling on the floor.",
+        "少女がブランコで遊ぶ。": "A girl plays in the swings.", "少年がブランコで遊んでいる。": "A boy is playing with Branko.", "公園のブランコ。": "The park's swinger.",
+        "女性が目の涙を拭いて微笑む。": "A woman wipes tears from her eyes and smiles.", "男性が手紙を二つに引き裂いて泣く。": "A man tears the letter in two.",
+        "騎士が剣を下へ振る。": "The knight swings his sword down.", "侍が刀を抜いて身構える。": "The samurai pulls out the sword and takes his position.",
+        "男性が薪を二つに切る。": "The man cuts the firewood in two.", "犬がフライングディスクを追う。": "A dog chases a flying disc.",
+        "バレエダンサーが回転する。": "The ballet dancer spins.", "シェフがフライパンで野菜を炒める。": "The chef will cook the vegetables in fried bread.",
+        "フライパンとパン。": "Fried bread and bread.", "少女が花の匂いをかぐ。": "The girl smells of flowers.", "花の匂いがする部屋。": "A room that smells of flowers.", "男性がバラの香りをかぎながら歩く。": "A man walks with the smell of roses.",
+        "選手が記録を破る。": "The player breaks the record.", "少年がガラスを割る。": "A boy breaks the glass."}
     EXTRA = "湯気散舞い降吹雪調風うっって"
 
     def expect(self, *cases):
@@ -54,6 +63,20 @@ class MeaningTest(test_translate2._FakeTranslator):
                     ("花が舞う草原", "The grass with the petals falling"), ("桜が舞い散って、川が流れる", "The cherry blossoms fall and the river flows"),
                     ("落ち葉が風に乗って石畳に舞い落ちる", "The leaves fall on the wind and fall on the stone"),
                     ("桜吹雪の中を歩く女性", "The woman walking in the cherry blossoms, falling cherry blossom petals"), ("雪が舞う街", "The city of snow, falling snow"))
+
+    def test_an_act_is_not_changed_into_another_act(self):
+        self.expect(("赤ちゃんがハイハイする", "The baby crawls on all fours"), ("赤ちゃんが床をハイハイしながら笑う", "The baby laughs while crawling on the floor"),
+                    ("少女がブランコをこぐ", "A girl plays in the swings"), ("少女がブランコに乗る", "A girl plays in the swings"),
+                    ("少年がブランコを漕いでいる", "A boy is playing on a swing"), ("公園のブランコ", "The park's swing"),
+                    ("女性が涙をぬぐって微笑む", "A woman wipes tears from her eyes and smiles"), ("男性が手紙を破って泣く", "A man tears the letter in two, crying"),
+                    ("騎士が剣を振り下ろす", "The knight swings his sword down"), ("侍が刀を抜いて構える", "The samurai pulls out the sword and takes his position"),
+                    ("男性が薪を割る", "The man cuts the firewood in two"), ("犬がフリスビーを追う", "A dog chases a flying disc"),
+                    ("バレリーナが回転する", "The ballet dancer spins"), ("シェフがフライパンで野菜を炒める", "The chef will cook the vegetables in a frying pan"),
+                    ("少女が花の匂いをかぐ", "The girl smells flowers"))
+
+    def test_words_that_only_look_like_those_acts_are_kept(self):
+        self.expect(("選手が記録を破る", "The player breaks the record"), ("少年がガラスを割る", "A boy breaks the glass"),
+                    ("花の匂いがする部屋", "A room that smells of flowers"), ("男性がバラの香りをかぎながら歩く", "A man walks with the smell of roses"), ("フライパンとパン", "Fried bread and bread"))
 
     def test_other_things_that_dance_are_kept(self):
         self.expect(("蝶が舞う花畑", "The flower garden where butterflies fly"), ("舞妓が舞う", "The maiko dances"))

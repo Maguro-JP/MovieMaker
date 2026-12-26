@@ -14,7 +14,7 @@ AI 用の Python（onnxruntime、sentencepiece、numpy）で動かす。翻訳�
 
 評価の文（dev.jsonl、heldout.jsonl、video_dev.jsonl、video_heldout.jsonl）は、1 行に 1 文。
     ja        指示の文
-    kind      種類（scene、motion、camera、style、mixed、settings、long、short、video）
+    kind      種類（scene、motion、camera、style、mixed、settings、long、short、video、action（動作））
     must      訳に入っているはずの語の組の一覧。組の中のどれかが入っていれば、その組は当たり
     must_not  訳に入っていてはいけない語（秒数、頼む言い方など）
 dev の付く物は訳し方を調整するときに見る文。heldout の付く物は調整には使わず、最後に確かめるための文。
@@ -32,7 +32,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SPLITS = ("dev", "heldout", "video_dev", "video_heldout")
-KINDS = ("video", "scene", "motion", "camera", "style", "mixed", "settings", "long", "short")
+KINDS = ("video", "action", "scene", "motion", "camera", "style", "mixed", "settings", "long", "short")
 _PERSON = re.compile(r"\b(?:i|we|you|my|our|your|me|us)\b|\b(?:i|we|you)'(?:m|ll|ve|re|d)\b")
 _JA_PERSON = re.compile(r"私|僕|俺|わたし|ぼく|あなた|君|自分")
 
