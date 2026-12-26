@@ -103,7 +103,7 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     ("腕を組む", "cross both arms"), ("伸びをする", "stretch the body"), ("泣き崩れる", "collapse in tears"), ("照れる", "blush shyly"), ("落ち込む", "look sad"),
     ("くるくる回る|くるくると回る", "spin around"), ("髪をかき上げる", "brush back the hair"), ("下を向く|うつむく|俯く", "look down"), ("遠くを見つめる", "gaze into the distance"),
     ("なわとびをする|なわとびする", "jump rope"), ("水やりをする|水やりする", "water the plants"), ("傘を差す|傘をさす", "hold an umbrella"), ("手をつなぐ|手を繋ぐ", "hold hands"),
-    ("ハイタッチをする|ハイタッチする", "give a high five"), ("乾杯する|乾杯をする", "raise a glass in a toast"), 
+    ("ハイタッチをする|ハイタッチする", "give a high five"), ("乾杯する|乾杯をする", "raise a glass in a toast"),
     ("剣を構える|刀を構える", "hold a sword in a fighting stance"), ("剣を振る|刀を振る|剣を振るう|刀を振るう", "swing a sword"), ("バットを振る", "swing a bat"),
     ("弓を引く", "draw a bow"), ("矢を放つ", "shoot an arrow"), ("後ずさりする|後ずさりをする", "step backward"), ("忍び足で歩く", "tiptoe"),
     ("腕立て伏せをする|腕立て伏せする", "do push-ups"), ("太鼓を叩く|太鼓をたたく|和太鼓を叩く", "play the taiko drum"), ("指揮をする", "conduct an orchestra"),
