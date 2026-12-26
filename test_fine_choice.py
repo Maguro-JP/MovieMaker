@@ -234,6 +234,12 @@ class WorkerTest(Case):
         self.assertEqual(generate_ai.fine_prompt("白い猫と黒い犬。二匹が並ぶ"), "白い猫と黒い犬、二匹が並ぶ")
         self.assertEqual(generate_ai.fine_prompt("a cat, 4k"), "a cat, 4k")
 
+    def test_actions_are_also_told_in_english(self):
+        """日本語だけで描かせると、腕を組む少女は頬に手を当て、うつむく少女は横を向く。"""
+        self.assertEqual(generate_ai.fine_prompt("少女が腕を組む 4秒"), "少女が腕を組む (crossing both arms)")
+        self.assertEqual(generate_ai.fine_prompt("少女がうつむいて、犬がお手をする"), "少女がうつむいて、犬がお手をする (looking down, raising one front paw)")
+        self.assertEqual(generate_ai.fine_prompt("落ち込んだ友達を励ます少女"), "落ち込んだ友達を励ます少女")
+
     def run_child(self, code, **config):
         with tempfile.TemporaryDirectory() as folder:
             told = []
