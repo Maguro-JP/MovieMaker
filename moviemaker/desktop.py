@@ -2347,6 +2347,7 @@ class Editor(QMainWindow):
     _start_kept = False  # 用事を途中でやめたので、最初の画面の文を残すか
     _fine_window = None  # 開いている「きれいな絵」の取得の窓
     _drew_fine = False  # いまの作成で、「きれいな絵」を描けたか
+    _standard_why = ""  # いまの作成で、「きれいな絵」を標準の絵に替えた理由。できあがりの返事に残す
     _text_only = ""  # 選んである生成モデルの代わりに、いまの文だけに使う作り方
     _text_only_note = ""  # それを伝える文
     _sent_text_only = False  # 最後に送った文に、選んである生成モデルの代わりの作り方を使ったか
@@ -3116,7 +3117,7 @@ class Editor(QMainWindow):
         if not listed and req.engine!="portrait":
             self.conversation.post(req.prompt,"user")
         model = _model_label(req.engine, req.model_path, req.model_profile, "fine" if req.density == fine_choice.FINE else "")
-        self._drew_fine, self._instead = False, ""
+        self._drew_fine, self._standard_why = False, ""
         self.fine_button.hide()
         note = self._action_note(req) if req.engine == "turbo" else ""
         self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}" + (f"\n{note}" if note else ""))
@@ -3225,7 +3226,7 @@ class Editor(QMainWindow):
             self._drew_fine = True
         elif title == fine_choice.NAME and fine_choice.INSTEAD in detail:
             self.conversation.post(detail)
-            self._instead = detail
+            self._standard_why = detail
         self.work_stage.setText(f"{title}：{detail}" + self._time_left(title, detail))
         self.statusBar().showMessage(self.work_stage.text())
         if self._picture.isNull():
@@ -3371,7 +3372,7 @@ class Editor(QMainWindow):
             else:
                 self.conversation.post("作成しました  "+Path(path).name+"\n"+self._next_step(job.request)+self._offer_fine(job.request)
                                        # 欄の高さで見えるのは終わりの数行なので、伝えたい文を最後に置く
-                                       + ("\n\n"+fine_choice.told(self._instead) if self._instead else ""))
+                                       + ("\n\n"+fine_choice.told(self._standard_why) if self._standard_why else ""))
             moved = getattr(job, "moved", "")
             if moved and isinstance(moved, str):
                 self.conversation.post(moved)

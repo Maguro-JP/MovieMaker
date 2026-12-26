@@ -29,6 +29,7 @@ from .window_fit import fit, keep_inside
 from .reference_picture import load as load_reference
 from .save_location import moved_note, work_folder
 from .video_model_store import format_size
+from .ai_movie import fine_try_again
 from .story import (FINE_REUSED, CANVASES, DRAWING, ENGINES, FX, LIGHT, MOODS, SAMPLE, Made, Shot, Story, check_plan_length, content, direction,
                     duration,
                     finished_movie, is_blended, joined_revision, key, picture_digest, picture_file, produce, scene_limit, shared_design, silent_scenes, usable, visual_path,
@@ -2208,6 +2209,7 @@ class StoryView(QDialog):
             same = story if is_blended(self.location(row)) else None
             story = self.another_take(story, row) or story
         def work(job):
+            fine_try_again()
             if same:
                 # 「きれいな絵」をまだ使えないときは、今の映像がそのまま返る
                 path = produce(same, folder, job.check, job.message.emit, row, job.board)

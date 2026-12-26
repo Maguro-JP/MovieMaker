@@ -728,7 +728,8 @@ def visual(story, shot, folder, check, progress):
                       seed=story.seed + shot.take, density=fine_choice.DRAFT if story.engine=="turbo" else fine_choice.FINE if drawable else fine_choice.STANDARD)
         blended = []
         if fine and not drawable:
-            blended.append(fine_choice.missing() or fine_choice.STOPPED)
+            # 壊れた物は片付けてあり、無い物に見える。休んでいる間は、止まったときの理由を伝える
+            blended.append(fine_resting() or fine_choice.missing() or fine_choice.STOPPED)
             progress(blended[0])
         def note(name, detail):
             if detail in BLEND_NOTICES or fine and fine_choice.INSTEAD in str(detail):

@@ -61,7 +61,7 @@ class SizeTest(Case):
         self.assertAlmostEqual(fine_choice.time_left(.5, 300), 300)
 
 
-class WorkerTest(Case):
+class WaitingTest(Case):
     def test_waiting_threads_do_not_keep_the_processor_busy(self):
         # 混んだ PC で、待つだけのスレッドが計算を遅らせないように、起動するときに伝える。
         with patch.object(ai_movie, "_run_once", return_value=False) as run:
@@ -121,7 +121,8 @@ class ToldTest(Case):
             self.assertIn(fine_choice.MADE, told)
             self.assertIn("その場面を作り直します", told)
             broken[0] = False
-            again = render()
+            with patch.object(ai_movie, "_fine_stopped_at", ai_movie._now()), patch.object(ai_movie, "_fine_why", fine_choice.MEMORY):
+                again = render()  # 案内のとおりに直した人を、休みが明けるまで待たせない
             self.assertIn("書き出しました", again)
             self.assertNotIn("標準の絵", again)
 
@@ -349,6 +350,13 @@ class EditorTest(Case):
         self.assertTrue(editor.picture_choice.isHidden())
         self.assertEqual(self.send(editor, "夕暮れの海 4秒").density, fine_choice.STANDARD)
 
+    def test_no_value_hides_a_method_of_the_same_name(self):
+        # 覚えておく値と処理が同じ名前だと、1 本作ったあとの直しの頼みが例外で落ちて、返事が出ない。
+        editor = self.editor()
+        self.finish(editor, self.send(editor, "夕暮れの海 4秒"), (fine_choice.NAME, fine_choice.MEMORY))
+        self.assertEqual([name for name, value in vars(editor).items() if callable(getattr(Editor, name, None)) and not callable(value)], [])
+        self.assertIsInstance(editor._instead(), str)
+
     def test_the_fine_picture_is_offered_once_after_the_first_movie(self):
         self.ready.return_value = False
         editor = self.editor()
@@ -457,9 +465,17 @@ class StoryTest(Case):
         self.assertEqual(len(self.requests), 2)
 
     def test_the_next_scenes_do_not_wait_for_the_same_stop(self):
-        with patch.object(story, "fine_resting", return_value=True):
+        with patch.object(story, "fine_resting", return_value=fine_choice.MEMORY):
             self.assertTrue(story.is_blended(self.make()))
         self.assertEqual(self.requests[0].density, fine_choice.STANDARD)
+        self.assertIn(fine_choice.MEMORY, self.told, "試さなかった場面でも、止まったときの理由を伝えます。")
+
+    def test_a_broken_model_is_not_told_as_a_missing_one(self):
+        self.ready.return_value = False  # 壊れたファイルは片付けてあるので、無い物に見える
+        with patch.object(story, "fine_resting", return_value=fine_choice.BROKEN):
+            self.make()
+        self.assertIn(fine_choice.BROKEN, self.told)
+        self.assertNotIn(fine_choice.ABSENT, self.told)
 
     def test_the_screen_starts_with_the_fine_picture_when_ready(self):
         from moviemaker.story_view import StoryView

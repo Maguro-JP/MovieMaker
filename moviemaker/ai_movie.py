@@ -445,11 +445,18 @@ def draw_picture(folder, check, stage, config):
 FINE_SILENCE = 900.
 # 秒。止まったあと、この間の短編の場面は、「きれいな絵」を試さずに標準の絵で作る（同じ所で場面ごとに待たせない）
 FINE_REST = 600
-_fine_stopped_at = None
+_fine_stopped_at, _fine_why = None, ""
 
 
 def fine_resting():
-    return _fine_stopped_at is not None and _now() - _fine_stopped_at < FINE_REST
+    """休んでいる間は、止まった理由（画面に出す文）。休んでいなければ空。"""
+    return _fine_why if _fine_stopped_at is not None and _now() - _fine_stopped_at < FINE_REST else ""
+
+
+def fine_try_again():
+    """休みを終える。案内のとおりにメモリーを空けるかモデルを取得し直した人の、次の書き出しで、すぐに試すため。"""
+    global _fine_stopped_at
+    _fine_stopped_at = None
 
 
 def draw_fine(folder, check, stage, config):
@@ -457,7 +464,7 @@ def draw_fine(folder, check, stage, config):
 
     使えないか途中で止まったら、理由を画面とログに出して False を返す。呼ぶ側が標準の絵で続けるので、動画は必ずできる。
     """
-    global _fine_stopped_at
+    global _fine_stopped_at, _fine_why
     if reason := fine_choice.missing():
         stage(fine_choice.NAME, reason)
         return False
@@ -484,10 +491,14 @@ def draw_fine(folder, check, stage, config):
         from . import debuglog
         debuglog.write("「きれいな絵」を描けないため、標準の絵で作ります", f"{type(exc).__name__}: {exc}")
         for left in folder.glob("0000.*"):
-            left.unlink(missing_ok=True)
+            try:
+                left.unlink(missing_ok=True)
+            except OSError:
+                pass  # Windows で読まれている途中の絵。標準の絵で上書きする
         _fine_stopped_at = _now()
-        stage(fine_choice.NAME, fine_choice.BROKEN if not fine_choice.ready() else
-              fine_choice.MEMORY if "メモリー" in str(exc) else fine_choice.STOPPED)
+        _fine_why = (fine_choice.BROKEN if not fine_choice.ready() else
+                     fine_choice.MEMORY if "メモリー" in str(exc) else fine_choice.STOPPED)
+        stage(fine_choice.NAME, _fine_why)
         return False
     _fine_stopped_at = None
     fine_choice.remember(_now() - began)
