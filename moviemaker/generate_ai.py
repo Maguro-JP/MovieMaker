@@ -12,6 +12,11 @@ import sys
 import time
 import unicodedata
 
+try:
+    from named_things import give_back, lend  # AI 用の Python では、moviemaker の中で単体のスクリプトとして動く
+except ImportError:
+    from .named_things import give_back, lend
+
 # モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
 NETWORK_FAILED = "network_failed"
 # 取得済みのモデルを読めなかったことを、このアプリに知らせる行の名前。画面には出ない
@@ -1538,12 +1543,14 @@ def translate(text):
         if fixed:
             return fixed
         prepared = plain_words(style_suffix(unit))
+        known_things, names = lend(prepared)
         if "菜の花" in prepared:
-            translated = rapeseed(prepared)
+            translated = rapeseed(known_things)
         elif "太陽花" in prepared:
-            translated = sunflower(prepared)
+            translated = sunflower(known_things)
         else:
-            translated = decode(prepared)[1]
+            translated = decode(known_things)[1]
+        translated = give_back(translated, names)
         translated = picture_words(prepared, translated)
         translated = restore_ascii(prepared, repair_spelling(prepared, translated, vocab), translated)
         return translated if _WRITTEN_PRONOUN.search(prepared) else drop_pronoun(translated)

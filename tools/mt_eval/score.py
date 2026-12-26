@@ -32,7 +32,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SPLITS = ("dev", "heldout", "video_dev", "video_heldout")
-KINDS = ("video", "action", "scene", "motion", "camera", "style", "mixed", "settings", "long", "short")
+KINDS = ("video", "action", "thing", "scene", "motion", "camera", "style", "mixed", "settings", "long", "short")
 _PERSON = re.compile(r"\b(?:i|we|you|my|our|your|me|us)\b|\b(?:i|we|you)'(?:m|ll|ve|re|d)\b")
 _JA_PERSON = re.compile(r"私|僕|俺|わたし|ぼく|あなた|君|自分")
 
