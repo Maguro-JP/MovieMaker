@@ -27,8 +27,8 @@ def fetched_mark(entry) -> str:
     """
     if entry.model_id not in PROFILES:
         return ""
-    profile = PROFILES[entry.model_id]()
     try:
+        profile = PROFILES[entry.model_id]()  # 取得済みの部品を探すので、読めない置き場では失敗することがある
         root = profile.snapshot_root(hub_folder())
         if not root.is_dir():  # まだ無いモデルで、ファイルを 1 点ずつ問い合わせない（遅いドライブで長くかかる）
             return NOT_YET

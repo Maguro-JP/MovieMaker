@@ -20,11 +20,20 @@ from moviemaker.story_view import StoryView
 app = QApplication.instance() or QApplication([])
 
 
+def placed(folder):
+    """モデルの保存先を folder の下にする環境変数と、その保存先。
+
+    HF_HUB_CACHE では、Windows の既定の保存先が先に使われ、試験の置いたファイルが見つからない。"""
+    folder = Path(folder).resolve()
+    return {"LLM_HOME": str(folder), "ATELIER_HOME": str(folder)}, folder / "huggingface"
+
+
 class TextMovieTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        places, self.root = placed(self.enterContext(TemporaryDirectory()))
+        self.root.mkdir()
         self.settings = QSettings(str(self.root / "s.ini"), QSettings.Format.IniFormat)
-        self.enterContext(patch.dict(os.environ, {"HF_HUB_CACHE": str(self.root)}))
+        self.enterContext(patch.dict(os.environ, places))
         for name in ("MOVIEMAKER_WAN", "MOVIEMAKER_WAN14", "MOVIEMAKER_WAN22", "MOVIEMAKER_LTX", "MOVIEMAKER_VIDEO_MODE"):
             os.environ.pop(name, None)
         for module, names in ((model, ("_FILES", "_FULL_FILES")), (wan21_model_store, ("_FILES",)), (wan22_model_store, ("_FILES",))):
@@ -67,9 +76,9 @@ class TextMovieTest(unittest.TestCase):
 
     def test_either_set_of_files_is_enough(self):
         for files in (model._FILES, model._FULL_FILES):
-            with self.subTest(len(files)), TemporaryDirectory() as folder, patch.dict(os.environ, {"HF_HUB_CACHE": folder}):
+            with self.subTest(len(files)), TemporaryDirectory() as folder, patch.dict(os.environ, placed(folder)[0]):
                 self.assertFalse(first_setup.model_ready("wan14"))
-                root = model.snapshot_root(Path(folder))
+                root = model.snapshot_root(placed(folder)[1])
                 for item in files:
                     (root / item.path).parent.mkdir(parents=True, exist_ok=True)
                     (root / item.path).write_bytes(b"0000")

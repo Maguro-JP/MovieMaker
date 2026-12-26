@@ -3,7 +3,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings, Qt
@@ -72,8 +72,14 @@ class RetiredModelTest(unittest.TestCase):
         part = ltx_model_store.snapshot_root(self.root) / ltx_model_store._FILES[0].path
         part.parent.mkdir(parents=True)
         part.write_bytes(b"0" * ltx_model_store._FILES[0].size if ltx_model_store._FILES[0].size < 1 << 20 else b"0")
-        with patch.object(model_catalog_view.store, "partial_files", return_value=[part]):
+        with patch.object(model_catalog_view.store, "partial_files", return_value=((part.name, 1),)):
             self.assertIn("ltx-diffusers", self.rows())
+
+    def test_a_place_that_cannot_be_read_does_not_stop_the_list(self):
+        """1 つのモデルの置き場が読めないだけで、残りのモデルの取得の状態が出なくなるのを防ぐ。"""
+        with patch.dict(model_catalog_view.PROFILES, {"wan22-a14b": Mock(side_effect=OSError("読めません"))}):
+            for entry in ENTRIES:
+                self.assertIsInstance(model_catalog_view.fetched_mark(entry), str)
 
 
 if __name__ == "__main__":
