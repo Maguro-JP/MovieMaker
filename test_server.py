@@ -162,6 +162,27 @@ class QueryStringTest(unittest.TestCase):
             os.remove(fpath)
             os.rmdir(job_dir)
 
+    def test_the_file_is_let_go_before_it_is_sent(self):
+        """Windows では、開いたままのファイルを消せない。受け取る側が遅い間も、できた物を消せるようにする。"""
+        job_dir = os.path.join(server.OUT_DIR, "jobheld")
+        os.makedirs(job_dir, exist_ok=True)
+        self.addCleanup(shutil.rmtree, job_dir)
+        with open(os.path.join(job_dir, "x.png"), "wb") as fh:
+            fh.write(b"12345")
+        opened, closed, send = [], [], server.Handler._send
+
+        def watched_open(*args, **rest):
+            opened.append(open(*args, **rest))
+            return opened[-1]
+
+        def watched_send(handler, *args):
+            closed.extend(each.closed for each in opened)
+            send(handler, *args)
+
+        with mock.patch.object(server, "open", watched_open, create=True), mock.patch.object(server.Handler, "_send", watched_send):
+            self.assertEqual(_get(self.port, "/out/jobheld/x.png"), (200, b"12345"))
+        self.assertEqual(closed, [True])
+
 
 class ManualRenderTest(unittest.TestCase):
     """手動モードと編集（再書き出し）の通し。pipeline はモックに差し替える。"""

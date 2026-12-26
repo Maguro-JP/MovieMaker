@@ -70,3 +70,27 @@
 {"id": "v070", "ja": "魔法使いが杖を掲げて光を放つ", "kind": "action", "must": [["lift", "rais", "hold"], ["staff", "wand"], ["light"]], "must_not": []}
 {"id": "v071", "ja": "男性が帽子を脱いでお辞儀をする", "kind": "action", "must": [["hat"], ["bow"]], "must_not": []}
 {"id": "v072", "ja": "ドラゴンが口から炎を吐く", "kind": "action", "must": [["dragon"], ["flame", "fire"], ["mouth"]], "must_not": []}
+{"id": "v073", "ja": "女性が髪をとかす", "kind": "action", "must": [["a woman"], ["brush", "comb"], ["hair"]], "must_not": [" women "]}
+{"id": "v074", "ja": "男性が顔を洗う", "kind": "action", "must": [["a man"], ["wash"], ["face"]], "must_not": [" men "]}
+{"id": "v075", "ja": "男性が窓をふく", "kind": "action", "must": [["a man"], ["clean", "wip"], ["window"]], "must_not": []}
+{"id": "v076", "ja": "猫が毛づくろいをする", "kind": "action", "must": [["cat"], ["lick", "groom"]], "must_not": [" cats "]}
+{"id": "v077", "ja": "猫が伸びをする", "kind": "action", "must": [["cat"], ["stretch"]], "must_not": [" cats "]}
+{"id": "v078", "ja": "猫が爪をとぐ", "kind": "action", "must": [["cat"], ["sharpen", "scratch"], ["claw"]], "must_not": [" cats "]}
+{"id": "v079", "ja": "犬が体をぶるぶる震わせて水を飛ばす", "kind": "action", "must": [["dog"], ["shake"], ["water"]], "must_not": [" earthquake "]}
+{"id": "v080", "ja": "ウサギがぴょんぴょん跳ねる", "kind": "action", "must": [["rabbit"], ["jump", "hop"]], "must_not": [" face "]}
+{"id": "v081", "ja": "クジラが潮を吹く", "kind": "action", "must": [["whale"], ["water", "spout"]], "must_not": [" tide "]}
+{"id": "v082", "ja": "蝶が花にとまる", "kind": "action", "must": [["butterfl"], ["sit", "rest", "land", "perch"], ["flower"]], "must_not": [" stuck "]}
+{"id": "v083", "ja": "亀がのそのそ歩く", "kind": "action", "must": [["turtle"], ["walk"], ["slow"]], "must_not": []}
+{"id": "v084", "ja": "波が岩に砕ける", "kind": "action", "must": [["wave"], ["hit", "crash", "break"], ["rock"]], "must_not": [" into rocks "]}
+{"id": "v085", "ja": "車がカーブを曲がる", "kind": "action", "must": [["car"], ["corner", "curve"], ["run", "turn", "drive"]], "must_not": [" bends "]}
+{"id": "v086", "ja": "ロケットが打ち上がる", "kind": "action", "must": [["rocket"], ["launch", "lift"]], "must_not": [" blow "]}
+{"id": "v087", "ja": "侍同士が刀で斬り合う", "kind": "action", "must": [["samurai"], ["two"], ["fight"], ["sword"]], "must_not": [" kill "]}
+{"id": "v088", "ja": "騎士が馬に乗って駆ける", "kind": "action", "must": [["a knight"], ["on a horse"]], "must_not": [" knights "]}
+{"id": "v089", "ja": "魔女がほうきに乗って飛ぶ", "kind": "action", "must": [["a witch"], ["flies", "flying"], ["broom"]], "must_not": [" witches "]}
+{"id": "v090", "ja": "パン職人が生地をこねる", "kind": "action", "must": [["baker"], ["knead"], ["dough"]], "must_not": [" fabric "]}
+{"id": "v091", "ja": "チョコレートがとろける", "kind": "action", "must": [["chocolate"], ["melt"]], "must_not": []}
+{"id": "v092", "ja": "女性がカメラ目線で微笑む", "kind": "action", "must": [["a woman"], ["smil"], ["camera"]], "must_not": [" eyes "]}
+{"id": "v093", "ja": "馬が柵を飛び越える", "kind": "action", "must": [["a horse"], ["jump"], ["fence"]], "must_not": [" horses "]}
+{"id": "v094", "ja": "女性たちが浜辺で踊る", "kind": "action", "must": [["women"], ["danc"], ["beach"]], "must_not": [" a woman "]}
+{"id": "v095", "ja": "三人の少女が笑う", "kind": "action", "must": [["three"], ["girls"], ["laugh", "smil"]], "must_not": [" a girl "]}
+{"id": "v096", "ja": "私のおばあさんが編み物をする", "kind": "action", "must": [["my grandmother"], ["knit"]], "must_not": []}

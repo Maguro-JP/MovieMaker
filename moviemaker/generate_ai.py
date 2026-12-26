@@ -871,7 +871,33 @@ _ACT_WORDS = tuple((re.compile(pattern), plain) for pattern, plain in (
     ("(?P<x>薪|まき|丸太)を割(?=る|って|った|り(?:なが|ま|、|$))", lambda m: m["x"] + "を二つに切"),
     ("(?P<x>剣|刀|斧)を振り下ろ(?P<f>す|して|した|し(?=なが|ま|、|$))",
      lambda m: m["x"] + "を下へ振" + {"す": "る", "して": "って", "した": "った", "し": "り"}[m["f"]]),
-    ("(?<=[剣刀]を抜いて)構え", "身構え")))
+    ("(?<=[剣刀]を抜いて)構え", "身構え"),
+    ("髪を(?:とか|梳か|梳)(?P<f>す|して|した|し(?=なが|ま|、|$))", lambda m: "髪にブラシをかけ" + {"す": "る", "して": "て", "した": "た", "し": ""}[m["f"]]),
+    ("窓を(?:ふ|拭)(?P<f>く|いて|いた|き(?=なが|ま|、|$))", lambda m: "窓を掃除" + {"く": "する", "いて": "して", "いた": "した", "き": "し"}[m["f"]]),
+    ("(?<=[猫犬虎]が)(?:大きく)?伸びを(?=する|して|した|し(?:なが|ま|、|$))", "背中を伸ば"),
+    ("(?<=背中を伸ば)する", "す"),
+    ("(?<=猫が)毛(?:づくろい|繕い|づくろ)を?(?P<f>する|して|した|し(?=なが|ま|、|$))",
+     lambda m: "自分の体をなめ" + {"する": "る", "して": "て", "した": "た", "し": ""}[m["f"]]),
+    ("にじゃれ(?:つ[くい])?(?P<f>る|て|た|(?=なが|ま|、|$))", lambda m: "で遊" + {"る": "ぶ", "て": "んで", "た": "んだ", "": "び"}[m["f"]]),
+    ("体を(?:ぶるぶる|ブルブル)(?:と)?(?:震わせ|振るわせ)", "体を振っ"),
+    ("(?:ぴょんぴょん|ピョンピョン)(?:と)?(?=[跳は飛ジ])", ""),
+    ("潮を[吹噴]", "水を吹き上げ"),
+    ("(?<=水を吹き上げ)(?:く|き(?=なが|ま|、|$))", lambda m: "る" if m[0] == "く" else ""),
+    ("(?<=水を吹き上げ)い(?=[てた])", ""),
+    ("(?<=花)に(?:とま|止ま|留ま)(?=[るっりれ])", "の上に座"),
+    ("(?:のそのそ|のっそり|ノソノソ)(?:と)?", "ゆっくり"),
+    ("(?<=[髪毛]が)風になび(?P<f>く|いて|いた|き(?=なが|ま|、|$))", lambda m: "風に揺れ" + {"く": "る", "いて": "て", "いた": "た", "き": ""}[m["f"]]),
+    ("(?<=旗が)風に(?:はため|なび)(?P<f>く|いて|いた|き(?=なが|ま|、|$))", lambda m: "風に揺れ" + {"く": "る", "いて": "て", "いた": "た", "き": ""}[m["f"]]),
+    ("(?<=波が)(?P<x>岩|岩場)に砕け(?!散)(?P<f>る|て|た)", lambda m: m["x"] + "にぶつか" + {"る": "る", "て": "って", "た": "った"}[m["f"]]),
+    ("カーブを曲が(?P<f>る|って|った|り(?=なが|ま|、|$))", lambda m: "曲がり角を走" + m["f"]),
+    ("(?<=ロケットが)打ち上が(?P<f>る|って|った|り(?=なが|ま|、|$))", lambda m: "打ち上げられ" + {"る": "る", "って": "て", "った": "た", "り": ""}[m["f"]]),
+    ("(?P<x>侍|武士|騎士|剣士|忍者)同士", lambda m: "二人の" + m["x"]),
+    ("(?<=[刀剣]で)斬り合(?=[うっい])", "戦"),
+    ("(?<!パン)生地を(?=こね|捏ね)", "パン生地を"),
+    ("寿司を握(?P<f>る|って|った|り(?=なが|ま|、|$))", lambda m: "寿司を作" + m["f"]),
+    ("(?<=[トズムー]が)とろけ(?=[るてた])", "溶け"),
+    ("カメラ目線で", "カメラを見て"),
+    ("(?<=茶を)すす(?P<f>る|って|った|り(?=なが|ま|、|$))", lambda m: "飲" + {"る": "む", "って": "んで", "った": "んだ", "り": "み"}[m["f"]])))
 
 
 def plain_words(text):
@@ -1283,6 +1309,40 @@ _THEY_FORMS = {None: "", "'re": " are", "'ve": " have", "'ll": ""}
 _SNIFF = re.compile("(?:匂い|臭い|におい|香り)を(?:嗅|か[ぐいぎ])")
 
 
+# 数を書いていない主語は、1 人か 1 匹として頼まれている。Women や Horses のままだと、何人も何頭も映る。
+# 右は、指示の語、英語の複数形と単数形、their の代わり。鳥や蝶のように、群れで映すことの多い物は入れない。
+_ONE_SUBJECTS = (("女性|女の人", "women", "a woman", "her"), ("男性|男の人", "men", "a man", "his"), ("少女|女の子", "girls", "a girl", "her"),
+                 ("少年|男の子", "boys", "a boy", "his"), ("子ども|子供|こども", "children", "a child", "their"), ("猫", "cats", "a cat", "its"),
+                 ("犬", "dogs", "a dog", "its"), ("馬", "horses", "a horse", "its"), ("猿|サル", "monkeys", "a monkey", "its"),
+                 ("クジラ|鯨", "whales", "a whale", "its"), ("ドラゴン|竜|龍", "dragons", "a dragon", "its"), ("亀|カメ", "turtles", "a turtle", "its"),
+                 ("騎士", "knights", "a knight", "his"), ("兵士", "soldiers", "a soldier", "his"), ("忍者", "ninjas", "a ninja", "his"),
+                 ("魔女", "witches", "a witch", "her"))
+_ONE_FORMS = {"are": "is", "were": "was", "have": "has", "do": "does", "go": "goes"}
+# 形を変えない語（助動詞と、よく出る過去形）
+_AS_IS = re.compile(r"(?:will|can|may|must|would|could|should|might|had|did|ran|fell|sat|stood|went|came|saw|took|held|rode|flew|swam|sang|ate|drank|threw|"
+                    r"\w+ed|\w+ing|(?!fly)\w+ly|\w+'\w+|who|that|of|in|on|at|with|and|from|to|by)$", re.I)
+_ONE_PARTS = "back|face|mouth|nose|head|neck|tail|mantle|mane"  # 1 人か 1 匹に 1 つの物
+_MANY = re.compile("たち|達|ら(?=[がはも])|々|同士|大勢|複数|何[人匹頭]|群れ|みんな|全員|[二三四五六七八九十百千数2-9２-９][人匹頭羽名]|ふたり|どちらも|それぞれ|互い")
+
+
+def one_subject(source, translated):
+    """数を書いていない主語が複数形に訳されたとき、1 人か 1 匹の文に直す。"""
+    start = re.match(r"(?P<the>the )?(?P<many>[a-z]+) (?P<verb>[a-z']+)", translated, re.I)
+    if not start or _MANY.search(source):
+        return translated
+    for thing, many, one, own in _ONE_SUBJECTS:
+        if start["many"].lower() != many or not re.match(rf"(?:[^、。がはをにで]*[^一-鿿ァ-ヶ、。がはをにで])?(?:{thing})[がは]", source):
+            continue
+        verb = start["verb"]
+        if verb.lower() in _ONE_FORMS:
+            verb = _ONE_FORMS[verb.lower()]
+        elif not _AS_IS.match(verb):
+            verb = (verb[:-1] + "ies" if re.search("[^aeiou]y$", verb) else verb + ("es" if re.search("(?:s|sh|ch|x|z|o)$", verb) else "s"))
+        rest = re.sub(rf"\btheir (?P<part>{_ONE_PARTS})s\b", rf"{own} \g<part>", translated[start.end():])
+        return one[0].upper() + one[1:] + " " + verb + re.sub(r"\btheir\b", own, rest)
+    return translated
+
+
 def picture_words(source, translated):
     """訳した 1 単位のうち、絵が頼んだ物と違ってしまう語を、原文を見て直す。
 
@@ -1309,6 +1369,19 @@ def picture_words(source, translated):
         translated = re.sub(r"\b(?:(?:the|a|some) )?fried (?:bread|pan)\b", "a frying pan", translated, flags=re.IGNORECASE)
     if _SNIFF.search(source):
         translated = re.sub(r"(?<!the )(?<!a )\b(smell(?:s|ing)?) of\b", r"\1", translated)
+    if "生地をこね" in source or "生地を捏ね" in source:
+        translated = re.sub(r"\brub(?:bing|s)?\b", lambda match: match[0].lower().replace("rubb", "rub").replace("rub", "knead"), translated)
+    translated = one_subject(source, translated)
+    if re.search("おじいさん|おばあさん", source) and not re.search("私|僕|俺|ぼく|わたし|うちの", source):
+        # 身内と書いていないのに、My grandfather になる
+        translated = re.sub(r"\b(?P<my>My|my) grand(?P<who>father|mother)\b", lambda match: match["my"].replace("My", "An").replace("my", "an") + " old "
+                            + ("man" if match["who"] == "father" else "woman"), translated)
+    if "たてがみ" in source:
+        translated = re.sub(r"\bmantle", "mane", translated)
+    if "馬に乗" in source and not _MANY.search(source):
+        translated = re.sub(r"\bon horses\b", "on a horse", translated)
+    if re.search("爪を(?:と|研)", source):
+        translated = re.sub(r"\bbites?\b", "sharpens", translated)
     if source.endswith(_TWO):
         translated = _THE_TWO.sub("Two people", translated)
         if _DOING_TWO.search(source):
