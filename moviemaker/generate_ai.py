@@ -2024,6 +2024,9 @@ def main(config):
     torch.set_num_threads(min(4, torch.get_num_threads()))
     if config["engine"] in ("wan", "vace") and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
         raise ValueError("Wan 2.1 には BF16 対応の NVIDIA GPU と CUDA 版 PyTorch が必要です。")
+    if config["engine"] == "wan14":
+        import wan_a14b
+        wan_a14b.gpu()
     if config["engine"] == "vace_cpu":
         from types import SimpleNamespace
         from reference_video import encode, render
@@ -2062,6 +2065,8 @@ def main(config):
     elif config["engine"] == "wan22":
         from wan_idle import infer
         frames = infer(config,reference_image(config["reference"]),stage,translate)
+    elif config["engine"] == "wan14":
+        frames = wan_a14b.frames(os.environ.get("MOVIEMAKER_WAN14"), prompt, wan_size(size, False), count, config["seed"], stage)
     elif config["engine"] == "vace":
         frames = wan_frames(prompt, size, count, config["seed"], config.get("reference"), config.get("context"), config.get("anchor",False))
     else:

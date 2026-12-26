@@ -20,7 +20,7 @@ from .generate_ai import _JAPANESE
 from .model_paths import hub_folder
 
 # 生成モデルの名前と、一覧を持つモジュール、作成の処理に場所を渡す環境変数
-_MODELS = {"wan": ("wan21", "MOVIEMAKER_WAN"), "wan22": ("wan22", "MOVIEMAKER_WAN22"), "ltx": ("ltx", "MOVIEMAKER_LTX"),
+_MODELS = {"wan14": ("wan_a14b", "MOVIEMAKER_WAN14"), "wan": ("wan21", "MOVIEMAKER_WAN"), "wan22": ("wan22", "MOVIEMAKER_WAN22"), "ltx": ("ltx", "MOVIEMAKER_LTX"),
            "vace": ("vace", "MOVIEMAKER_VACE"), "vace_cpu": ("vace", "MOVIEMAKER_VACE"),
            "turbo": ("turbo", "MOVIEMAKER_TURBO"), "drawing": ("turbo", "MOVIEMAKER_TURBO")}
 AGAIN = "もう一度同じ操作をすると、足りない分だけを取得し直して、続けられます。"

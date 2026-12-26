@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
-from .fields import Choice, Whole
+from .fields import Choice, Whole, hide_choice
 from . import fine_choice
 from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_text
 from .atomic_output import publish_new_file
@@ -22,7 +22,7 @@ from .pipeline import ffmpeg_run, make_animation
 from .presets import resolve_preset, resolve_subject_profile, subject_profile_names
 from .save_location import moved_note, save_video, selected_mp4
 
-# 「AI 動画 / Wan 2.1」で作れる長さ。16 fps・81 コマ（5 秒分）までしか作れず、それより長い動画は動きが遅くなる。
+# 「AI 動画」（Wan の動画モデル）で作れる長さ。16 fps・81 コマ（5 秒分）までしか作れず、それより長い動画は動きが遅くなる。
 # 短編の場面の上限（story.SCENE_LIMITS）と同じ値にする。
 WAN_SECONDS = 5
 
@@ -218,6 +218,9 @@ class Instructions(QWidget):
         self.engine.addItem("簡易アニメ・元絵", "simple")
         self.engine.addItem("AI 作画  /  1 枚の絵を動かす", "turbo")
         self.engine.addItem("AI 動画  /  Wan 2.1", "wan")
+        self.engine.addItem("AI 動画  /  Wan 2.2 A14B", "wan14")
+        self._hide_retired()
+        self.engine.currentIndexChanged.connect(self._hide_retired)
         body.addWidget(self.engine)
         self.samples = Choice()
         self.samples.setAccessibleName("指示の見本")
@@ -270,6 +273,7 @@ class Instructions(QWidget):
         for title, size in (("横  1280 × 720", (1280, 720)), ("縦  720 × 1280", (720, 1280)),
                             ("正方形  1080 × 1080", (1080, 1080)), ("横  1920 × 1080", (1920, 1080)),
                             ("横  640 × 360", (640, 360)), ("縦  360 × 640", (360, 640)),
+                            ("横  832 × 480", (832, 480)), ("縦  480 × 832", (480, 832)),
                             ("横  320 × 180", (320, 180)), ("縦  180 × 320", (180, 320)),
                             ("正方形  320 × 320", (320, 320))):
             self.canvas.addItem(title, size)
@@ -351,20 +355,32 @@ class Instructions(QWidget):
         footer.addWidget(self.stop_button)
         outer.addLayout(footer)
 
+    def _hide_retired(self, _index=0):
+        """新しくは勧めない Wan 2.1 を、取得していない人の一覧から外す。前の指示を戻したときのように、選んである間は出す。"""
+        from .getting_started import offered
+        at = self.engine.findData("wan")
+        hide_choice(self.engine, at, not offered("wan") and self.engine.currentIndex() != at)
+
+    def _movie(self):
+        """選んである動画モデルの、画面での名前。動画モデルでなければ空。"""
+        from .getting_started import MOVIE_NAMES
+        name = MOVIE_NAMES.get(self.engine.currentData())
+        return f"AI 動画  /  {name}" if name else ""
+
     def _too_long(self):
-        return self.engine.currentData() == "wan" and self.seconds.value() > WAN_SECONDS
+        return bool(self._movie()) and self.seconds.value() > WAN_SECONDS
 
     def _limit_seconds(self, *_):
         """長さの欄の上限を生成方式に合わせる。入力済みの長い秒数は黙って縮めず、理由を見せて作成を止める。"""
-        wan = self.engine.currentData() == "wan"
+        wan = self._movie()
         self.seconds.setMaximum(max(WAN_SECONDS, self.seconds.value()) if wan else 10)
-        self.seconds.setToolTip(f"AI 動画  /  Wan 2.1 は {WAN_SECONDS} 秒までです。"
+        self.seconds.setToolTip(f"{wan} は {WAN_SECONDS} 秒までです。"
                                 "それより長い動画は動きが遅くなるため、作れません。" if wan else "")
 
     def _estimate(self):
         engine = self.engine.currentData()
         if self._too_long():
-            text = short = (f"AI 動画  /  Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
+            text = short = (f"{self._movie()} は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
                             f"長さを {WAN_SECONDS} 秒以下にしてください。")
         elif engine != "simple":
             count = frame_count(engine, self.seconds.value())
@@ -573,20 +589,20 @@ class Instructions(QWidget):
     def _prefer_ai_when_ready(self):
         """作り方を選んでいない人の初めの作り方。何も取得せずに作れる物のうち、いちばん見栄えの良い物にする。
 
-        Wan 2.1 は、チャットと同じ決まり（wan_first）で、モデルの取得まで済んでいるときだけにする。GPU 用の準備だけで選ぶと、
-        選んでいない人が、29 GB の取得から始めることになるため。"""
+        動画モデルは、チャットと同じ決まり（wan_first）で、モデルの取得まで済んでいるときだけにする。GPU 用の準備だけで選ぶと、
+        選んでいない人が、数十 GB の取得から始めることになるため。"""
         try:
             from .first_setup import model_ready, translator_ready
-            from .getting_started import can_draw, wan_first
-            engine = ("wan" if wan_first() else "turbo" if can_draw() and model_ready("turbo") and translator_ready() else "simple")
+            from .getting_started import can_draw, text_movie, wan_first
+            engine = (text_movie() if wan_first() else "turbo" if can_draw() and model_ready("turbo") and translator_ready() else "simple")
         except Exception:  # 準備の状態を読めなくても、画面は開けるようにする
             engine = "simple"
         self.default_engine = engine
         self.engine.setCurrentIndex(self.engine.findData(engine))
 
     def drop_default_wan(self):
-        """GPU を使えないと、画面を出したあとに分かった。アプリが選んだ Wan 2.1 のままで、まだ何も書いていなければ、選び直す。"""
-        if self.default_engine == "wan" == self.engine.currentData() and not self.prompt.toPlainText().strip():
+        """GPU を使えないと、画面を出したあとに分かった。アプリが選んだ動画モデルのままで、まだ何も書いていなければ、選び直す。"""
+        if self._movie() and self.default_engine == self.engine.currentData() and not self.prompt.toPlainText().strip():
             self._prefer_ai_when_ready()
 
     def _engine_changed(self):
@@ -646,10 +662,11 @@ class Instructions(QWidget):
     def explain_engine(self):
         """選んである作り方の説明だけを書き直す。ほかの欄の値は変えない。"""
         engine = self.engine.currentData()
-        if engine == "wan":
+        if self._movie():
+            from . import wan21_model_store, wan_a14b_model_store
             from .video_model_store import format_size
-            from .wan21_model_store import TOTAL_BYTES
-            hint = f"動画専用モデル。BF16 対応の NVIDIA GPU が必要です。初回は約 {format_size(TOTAL_BYTES)} を取得します。"
+            TOTAL_BYTES = (wan_a14b_model_store if engine == "wan14" else wan21_model_store).TOTAL_BYTES
+            hint = f"動画専用モデル。BF16 対応の NVIDIA GPU が必要です。" + ("VRAM は 12 GB 以上を勧めます。" if engine == "wan14" else "") + f"初回は約 {format_size(TOTAL_BYTES)} を取得します。"
         elif engine == "turbo" and self.density.currentData() == fine_choice.FINE:
             hint = "元絵不要。日本語の指示をそのまま読んで、質の高い絵を 1 枚描き、その中をカメラが動く動画にします。人や物は動作をしません。モデルは取得済みです。"
         elif engine == "turbo":
@@ -658,7 +675,7 @@ class Instructions(QWidget):
             hint = "元絵にパン・ズームをかけます。指示は記録用です。"
         else:
             hint = ("下書き用です。色と動きを図形で確かめるだけで、絵としての仕上がりはありません。"
-                    "本番の動画は「AI 作画」を選んでください。NVIDIA の GPU がある PC では「AI 動画  /  Wan 2.1」も使えます。")
+                    "本番の動画は「AI 作画」を選んでください。NVIDIA の GPU がある PC では「AI 動画  /  Wan 2.2 A14B」も使えます。")
         self.explanation.setText(hint)
 
     def _sample(self, index):

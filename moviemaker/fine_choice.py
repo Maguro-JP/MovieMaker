@@ -113,7 +113,8 @@ _ACTION = re.compile(
 def action_note(prompt, gpu):
     """動作を頼む指示への案内。頼んでいなければ空。gpu は、この PC で動画モデルを使えるか。"""
     from .camera import wanted
+    from .getting_started import MOVIE_NAMES, text_movie
     if not _ACTION.search(wanted(prompt)[1]):
         return ""
     return "この作り方では、" + CAMERA_ONLY + (
-        "動作まで動かすなら、生成モデルの「Wan 2.1」を選んでください。" if gpu else "動作まで動かす動画モデルには、NVIDIA の GPU が要ります。")
+        f"動作まで動かすなら、生成モデルの「{MOVIE_NAMES[text_movie()]}」を選んでください。" if gpu else "動作まで動かす動画モデルには、NVIDIA の GPU が要ります。")

@@ -525,7 +525,7 @@ class Studio(QDialog):
         入口と同じ順に、入口と同じ読み方で確かめ、同じ言葉で断る。資料絵が無いときは、選んでもらう前に文を確かめる。
         入口が始めると確かめられない生成モデルでは、閉じずに notice を返す。"""
         from .chat_video import output_fps, request, require_picture, require_startable, video_prompt
-        if engine in ("wan", "turbo"):
+        if engine in ("wan14", "wan", "turbo"):
             prompt = video_prompt(content, 10 if engine == "turbo" else 5)[1]
             output_fps(content, owner._video_fps())
             require_picture(prompt, engine, marked=True)

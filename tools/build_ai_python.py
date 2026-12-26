@@ -42,7 +42,7 @@ URL = "https://github.com/astral-sh/python-build-standalone/releases/download/{b
 LONGEST = 155
 # 使わない標準の部品。窓は、アプリの側だけが出す。turtle は tkinter が無いと読めないが、小さいので残る
 UNUSED_STDLIB = ("test", "idlelib", "turtledemo", "tkinter", "_tkinter")
-WORKERS = ("generate_ai", "chat_worker", "story_worker", "drawing_worker", "wan_idle", "portrait", "key_motion",
+WORKERS = ("generate_ai", "chat_worker", "story_worker", "drawing_worker", "wan_idle", "wan_a14b", "portrait", "key_motion",
            "reference_video", "ltx_video", "ltx_input", "lighting", "idle_review")
 
 # requirements-ai.txt の部品を全部読み込み、それぞれに小さな仕事を 1 つさせる。モデルは取得しない

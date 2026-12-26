@@ -164,7 +164,7 @@ class FirstScreenTest(Case):
                     button.click()
                     editor.start_chat.click()
                     start.assert_called_once()
-                    self.assertEqual(start.call_args.args[0].engine, "wan" if ready else "turbo")
+                    self.assertEqual(start.call_args.args[0].engine, "wan14" if ready else "turbo")
 
     def test_first_run_does_not_put_a_window_over_the_question(self):
         """文を書く所が見えていれば始められる。準備は、要るときに「動画を作る」の続きで聞く。"""
@@ -401,9 +401,9 @@ class ChosenModelTest(Case):
                     editor.start_examples[0].click()
                     editor.start_chat.click()
                     self.job.assert_called_once()
-                    self.assertEqual(self.job.call_args.args[0].engine, "wan" if ready else "turbo")
+                    self.assertEqual(self.job.call_args.args[0].engine, "wan14" if ready else "turbo")
                     # 画面の「生成モデル」は、いま使う作り方と同じ物を出す。選んだ物は設定に残り、資料絵を選ぶと戻る
-                    self.assertEqual(editor.video_mode.currentData(), "wan" if ready else "turbo")
+                    self.assertEqual(editor.video_mode.currentData(), "wan14" if ready else "turbo")
                     self.assertEqual(editor.video_backend()[0], editor.video_mode.currentData())
                     self.assertEqual(editor._settings.value("video/nativeSelected"), engine)
                     told = [r for r in self.replies(editor)[before:] if "資料絵が要る" in r and "戻ります" in r]
@@ -439,7 +439,7 @@ class ChosenModelTest(Case):
                     studio.assert_not_called()
                     self.assertEqual(self.job.call_count, 2)
                     made = self.job.call_args.args[0]
-                    self.assertEqual((made.engine, made.reference), ("wan" if ready else "turbo", ""))
+                    self.assertEqual((made.engine, made.reference), ("wan14" if ready else "turbo", ""))
                     self.assertEqual(editor.video_mode.currentData(), made.engine)
                     self.assertEqual(editor._settings.value("video/nativeSelected"), engine)
                     editor._instruction_job = None
@@ -775,7 +775,7 @@ class PictureModelTest(Case):
                     pick.assert_not_called()
                     self.job.assert_called_once()
                     request = self.job.call_args.args[0]
-                    self.assertEqual(request.engine, "wan" if ready else "turbo")
+                    self.assertEqual(request.engine, "wan14" if ready else "turbo")
                     self.assertEqual(request.prompt, text.removeprefix("生成: "))
                     self.assertFalse(request.reference)
                     self.shut(editor)

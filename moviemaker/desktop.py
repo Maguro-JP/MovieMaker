@@ -22,12 +22,12 @@ from PySide6.QtWidgets import (
 
 from . import library
 from .disposal import own_work, same_name
-from .fields import Choice, Decimal, Whole
+from .fields import Choice, Decimal, Whole, hide_choice
 from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
 from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
-from .getting_started import DRAW, GPU_ENGINES, accent, skip_useless_python, watch_gpu
+from .getting_started import DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
 from . import fine_choice, one_cut
 from .instruction import InstructionJob, Instructions, Request, WAN_SECONDS
@@ -45,7 +45,7 @@ from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, missing_folde
 
 # 資料絵と文から動画を作る生成モデル
 PICTURE_ENGINES = ("wan22", "ltx", "vace")
-TEXT_ENGINES = ("wan", "turbo")  # 文章だけで作れて、資料絵を使わない生成モデル
+TEXT_ENGINES = ("wan14", "wan", "turbo")  # 文章だけで作れて、資料絵を使わない生成モデル
 TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
 
 STYLE = """
@@ -138,7 +138,7 @@ def _atomic_project(path: str, project: Project) -> None:
 PICTURE = "video/picture"  # チャットで選んだ、AI 作画の絵の作り方（依頼の density の値）
 FINE_OFFERED = "video/fineOffered"  # 「きれいな絵」を、もう勧めたか
 FINE_BUTTON = f"「{fine_choice.NAME}」を取得…"
-REQUEST_ENGINES = ("simple", "turbo", "wan", "wan22", "ltx", "vace", "portrait")
+REQUEST_ENGINES = ("simple", "turbo", "wan14", "wan", "wan22", "ltx", "vace", "portrait")
 MAX_REQUEST_SIDE = 4096
 
 
@@ -269,6 +269,7 @@ def _label(text: str, name: str = "") -> QLabel:
 
 
 _MANAGED_VIDEO_PROFILES = {
+    "wan14": ("wan22-a14b", "video/managedWan14"),
     "wan": ("wan21-diffusers", "video/managedWan21"),
     "ltx": ("ltx-0.9.5", "video/managedLtx095"),
     "wan22": ("wan22-diffusers", "video/managedWan22"),
@@ -285,7 +286,7 @@ def _downloaded_video_folder(engine):
     from importlib import import_module
     from .local_video import ENV_KEYS
     from .model_paths import hub_folder
-    name = {"wan": "wan21", "ltx": "ltx", "wan22": "wan22", "vace": "vace"}.get(engine)
+    name = {"wan14": "wan_a14b", "wan": "wan21", "ltx": "ltx", "wan22": "wan22", "vace": "vace"}.get(engine)
     if name is None or os.environ.get(ENV_KEYS[engine]):
         return ""
     store = import_module(f"{__package__}.{name}_model_store")
@@ -605,6 +606,7 @@ class Editor(QMainWindow):
         self.video_mode = Choice()
         self.video_mode.addItem("立ち絵の待機  /  THA3・CPU","portrait")
         self.video_mode.addItem("画像から動画  /  Wan 2.2・GPU","wan22")
+        self.video_mode.addItem("文章から動画  /  Wan 2.2 A14B・GPU","wan14")
         self.video_mode.addItem("文章から動画  /  Wan 2.1・GPU","wan")
         self.video_mode.addItem("文章から動画  /  AI 作画・GPU 不要","turbo")
         self.video_mode.addItem("資料絵から動画  /  Wan VACE・GPU","vace")
@@ -1024,28 +1026,27 @@ class Editor(QMainWindow):
 
     def _pick_default_model(self):
         """「生成モデル」に、前に選んだ物を出す。まだ選んでいない人には、文章だけで作れる物を、この PC に合わせて選ぶ。"""
-        from .getting_started import video_model_blocked, wan_first
+        from .getting_started import text_movie, video_model_blocked, wan_first
         index, lent = self._chosen_model(), self._lent
         if self._lent and self._engine_of(self._lent) in TEXT_ENGINES and not video_model_blocked():
             self._lent = ""  # 選んであった物が、使えるようになった
         if index < 0 or self._lent:
             try:
-                ready = wan_first()
+                self._default_model = text_movie() if wan_first() else "turbo"
             except Exception:  # 準備の状態を読めなくても、画面は開けるようにする
-                ready = False
-            self._default_model = "wan" if ready else "turbo"
+                self._default_model = "turbo"
             index = self.video_mode.findData(self._default_model)
         self.video_mode.setCurrentIndex(index)
         if lent:
             self._model_changed()
 
     def _learned_gpu(self):
-        """GPU を使えないという答えが、画面を出したあとに届いた。アプリが Wan 2.1 を選んであったら、作れる物に替える。"""
+        """GPU を使えないという答えが、画面を出したあとに届いた。アプリが動画モデルを選んであったら、作れる物に替える。"""
         from .getting_started import video_model_blocked
         if not self._tab_picked and video_model_blocked():
             self.instructions.drop_default_wan()
-        if (self._default_model == "wan" and self._chosen_model() < 0 and self._instruction_job is None
-                and self.video_mode.currentData() == "wan" and video_model_blocked()):
+        if (self._default_model in TEXT_MOVIES and self._chosen_model() < 0 and self._instruction_job is None
+                and self.video_mode.currentData() == self._default_model and video_model_blocked()):
             self._pick_default_model()
             self._model_changed()
 
@@ -1053,17 +1054,9 @@ class Editor(QMainWindow):
         """新しくは勧めない生成モデルを、取得も指定もしていない人の一覧から外す。選んである物は外さない。
 
         項目は消さない。前の動画の作り直しや、登録したモデルが、名前で探すため。"""
-        from .local_video import ENV_KEYS
-        from .model_paths import hub_folder
-        from . import ltx_model_store
-        at = self.video_mode.findData("ltx")
-        try:
-            here = ltx_model_store.snapshot_root(hub_folder()).is_dir()
-        except (OSError, RuntimeError):
-            here = False
-        shown = here or bool(os.environ.get(ENV_KEYS["ltx"])) or at in (self.video_mode.currentIndex(), self._chosen_model())
-        self.video_mode.view().setRowHidden(at, not shown)
-        self.video_mode.model().item(at).setEnabled(shown)  # 隠すだけだと、矢印キーで選べてしまう
+        for engine in RETIRED:
+            at = self.video_mode.findData(engine)
+            hide_choice(self.video_mode, at, not offered(engine) and at not in (self.video_mode.currentIndex(), self._chosen_model()))
 
     def _engine_of(self, key):
         return self.video_folders.get(key,(key,))[0]
@@ -1305,7 +1298,7 @@ class Editor(QMainWindow):
         if self.text_button.text() == DRAW:
             self._use_drawing()
         else:
-            self._lend_model("wan" if self._wan_ready() else "turbo")
+            self._lend_model(self._text_engine())
         self._new_text = self.chat.input.toPlainText().strip() or self._refused_text.strip()
         self.chat.input.setPlainText(self._new_text)
         self.chat.send()
@@ -1474,14 +1467,14 @@ class Editor(QMainWindow):
         except ValueError:  # 文章だけでは作れない文なので、押しても始まらないボタンを出さない
             return reason + "「＋ 資料絵を選ぶ」で絵を選ぶか、何を映すかも書いてください（例: 猫が歩く 4秒）。"
         self._offer_text_only(True)
-        text_model = "文章から動画 / " + ("Wan 2.1" if self._wan_ready() else "AI 作画")
+        text_model = "文章から動画 / " + MOVIE_NAMES.get(self._text_engine(), "AI 作画")
         return reason + f"「＋ 資料絵を選ぶ」か「文章だけで作る」（{text_model}）を押してください。"
 
     @staticmethod
-    def _wan_ready():
-        """文章だけの依頼を、いま Wan 2.1 で始められるか。準備か取得が残っていれば、AI 作画で作る。"""
-        from .getting_started import wan_first
-        return wan_first()
+    def _text_engine():
+        """文章だけの依頼を、いま始められる作り方。動画モデルの準備か取得が残っていれば、AI 作画で作る。"""
+        from .getting_started import text_movie, wan_first
+        return text_movie() if wan_first() else "turbo"
 
     def repeat_text_video(self):
         """前の依頼を、文章だけから作る選択中の生成モデルで、同じ条件（シードも同じ）のまま作り直す。"""
@@ -1499,7 +1492,7 @@ class Editor(QMainWindow):
         # 簡易アニメの寸法、元絵、題材は、この生成モデルでは使わない。
         self.start_instruction(replace(previous,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),
                                        density=self._picture_density(previous.density) if engine=="turbo" else previous.density,
-                                       size=previous.size if previous.engine==engine else (1280,720) if engine=="turbo" else (640,360),source=None,subject=None,
+                                       size=previous.size if previous.engine==engine else MOVIE_SIZES.get(engine,(1280,720)),source=None,subject=None,
                                        fps=self._video_fps(),stabilize=engine!="turbo" and self.stabilize.isChecked(),
                                        destination=save_suggestion(self._settings)))
         return ""
@@ -1512,7 +1505,7 @@ class Editor(QMainWindow):
         engine = self.video_backend()[0]
         if engine == "turbo":
             return 24  # 「指示」タブの AI 作画と同じ値。補間を増やして、GPU の無い PC を待たせない
-        native = 16 if engine in ("wan","vace") else 24
+        native = 16 if engine in ("wan14","wan","vace") else 24
         return self.output_rate.currentData() or native
 
     def _update_rate(self):
@@ -1520,7 +1513,7 @@ class Editor(QMainWindow):
         enabled = engine not in ("portrait","turbo")
         self.output_rate.setEnabled(enabled)
         self.stabilize.setEnabled(enabled)
-        native = 16 if engine in ("wan","vace") else 24
+        native = 16 if engine in ("wan14","wan","vace") else 24
         if enabled:
             output = self._video_fps()
             self.rate_note.setText(f"生成 {native} fps   →   出力 {output} fps" +
@@ -1731,7 +1724,7 @@ class Editor(QMainWindow):
             from .chat_video import variant_change
             change, previous = variant_change(raw), self._previous_request()
             if previous is not None and previous.engine not in PICTURE_ENGINES:
-                # 間に資料絵を使わない依頼（Wan 2.1 など）を挟んでも、前の資料絵の依頼は作り直せる。
+                # 間に資料絵を使わない依頼（文章から動画）を挟んでも、前の資料絵の依頼は作り直せる。
                 last = getattr(self,"last_request",None)
                 previous = last if last is not None and last.engine in PICTURE_ENGINES else previous
             if change is not None:
@@ -1798,8 +1791,8 @@ class Editor(QMainWindow):
             if req.engine in TEXT_ENGINES:
                 from .chat_video import added_length, variant_change
                 # 前の版で作った長い依頼は、短くして作らず、作れる秒数を書いてもらう（「指示」タブと同じ上限）。
-                too_long = (f"前の動画は {req.seconds} 秒ですが、AI 動画 / Wan 2.1 は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
-                            f"「再生成 {WAN_SECONDS}秒」のように、長さを最後に添えて送信してください。") if req.engine=="wan" and req.seconds>WAN_SECONDS else ""
+                too_long = (f"前の動画は {req.seconds} 秒ですが、AI 動画 / {MOVIE_NAMES.get(req.engine)} は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
+                            f"「再生成 {WAN_SECONDS}秒」のように、長さを最後に添えて送信してください。") if req.engine in TEXT_MOVIES and req.seconds>WAN_SECONDS else ""
                 try:
                     seconds,rest = added_length(variant_change(raw) or change, 10 if req.engine=="turbo" else WAN_SECONDS)
                 except ValueError as exc:
@@ -1872,7 +1865,7 @@ class Editor(QMainWindow):
         engine, model_path = self.video_backend()
         drawing = engine == "turbo"
         req = Request(prompt,None,seconds,fps,save_suggestion(self._settings),
-                      size=(1280,720) if drawing else (640,360),engine=engine,model_path=model_path,
+                      size=MOVIE_SIZES.get(engine,(1280,720)),engine=engine,model_path=model_path,
                       model_profile=self._model_profile(engine, model_path),
                       density=self._picture_density() if drawing else fine_choice.STANDARD,
                       stabilize=not drawing and self.stabilize.isChecked())
@@ -2126,14 +2119,14 @@ class Editor(QMainWindow):
         name = self._model_name(self.video_mode.currentData())
         if engine not in TEXT_ENGINES and not self.artwork:
             reason = f"選んである「{name}」は資料絵が要るので"
-            ready = self._wan_ready()
+            instead = self._text_engine()
             back = "資料絵を選ぶと、選んであった作り方に戻ります。"
-        elif engine == "wan" and self._chosen_model() >= 0 and getting_started.video_model_blocked():
+        elif engine in TEXT_MOVIES and self._chosen_model() >= 0 and getting_started.video_model_blocked():
             reason = f"選んである「{name}」は NVIDIA の GPU が要り、この PC では使えないので"
-            ready, back = False, "「生成モデル」で選び直せます。"
+            instead, back = "turbo", "「生成モデル」で選び直せます。"
         else:
             return "", ""
-        return "wan" if ready else "turbo", reason + "、文章だけで作れる作り方に替えて作ります。" + back
+        return instead, reason + "、文章だけで作れる作り方に替えて作ります。" + back
 
     def _start_not_made(self):
         """最初の画面の文で動画を作れなかったことを、その欄のすぐ下に出す。"""
@@ -2942,7 +2935,7 @@ class Editor(QMainWindow):
         self.history_button.setEnabled(row >= 0)
         self.history_folder_button.setEnabled(row >= 0)
         self.history_edit.setEnabled(row >= 0)
-        self.history_reuse.setVisible(row >= 0 and self._history_records[row].get("engine") in ("turbo", "wan"))
+        self.history_reuse.setVisible(row >= 0 and self._history_records[row].get("engine") in TEXT_ENGINES)
 
     def _use_model_of(self, entry):
         """「生成モデル」を、動画 entry を作った物に替える。同じ物に替えられたら True。
@@ -2965,20 +2958,20 @@ class Editor(QMainWindow):
         """「作った動画」の「指示を再利用」。指示を、作ったときと同じ作り方で送れる欄に戻し、伝える文を返す。"""
         engine = entry.get("engine") or "simple"
         name = _model_label(engine, entry.get("model_path"), entry.get("model_profile"))
-        if engine in ("simple", "turbo", "wan"):
+        if engine == "simple" or engine in TEXT_ENGINES:
             same, more = True, ""
             if engine == "simple":
                 dropped = self.instructions.restore_simple(entry["prompt"])
                 more = f"選んであった元絵「{Path(dropped).name}」を外しました。使うときは、選び直してください。" if dropped else ""
                 more += "長さと大きさは、確かめてください。"
             else:
-                if engine == "wan" and (entry.get("model_path") and not entry.get("model_profile") or self.video_backend()[0] == "wan"):
+                if engine in TEXT_MOVIES and (entry.get("model_path") and not entry.get("model_profile") or self.video_backend()[0] == engine):
                     same = self._use_model_of(entry)
                 self.instructions.restore_ai(entry)
             self._show_editor_tab(0)
             self.instructions.prompt.setFocus()
             return (f"作ったときの指示を、「指示」の欄に戻しました。{more}" if same else
-                    f"指示を戻しましたが、作ったときのモデル「{name}」が見つからないため、取得した Wan 2.1 で作ります。同じ動画にはなりません。")
+                    f"指示を戻しましたが、作ったときのモデル「{name}」が見つからないため、取得した {MOVIE_NAMES.get(engine)} で作ります。同じ動画にはなりません。")
         same = self._use_model_of(entry)
         now = self._model_name(self.video_mode.currentData())
         said = f"作ったときの指示を、入力欄に戻しました。生成モデルは「{now}」です。" if same else (
@@ -3136,9 +3129,9 @@ class Editor(QMainWindow):
                              draw_first=not (self._model_picked if from_chat else self._tab_picked),
                              draw_note="資料絵は使わず、書いた文だけで作ります。" if req.reference else "") if drawing else {}
                 again = "「動画を作成…」" if not from_chat else "「動画を作る」" if self._start_holds_text() else "「送信」"
-                # Wan 2.1 は、GPU を使えないときに AI 作画で作るので、作れないとは伝えない
+                # 文章から作る動画モデルは、GPU を使えないときに AI 作画で作るので、作れないとは伝えない
                 self._setup_offer = getting_started.offer_setup(self, proceed, declined, plan=plan, again=again,
-                                                                gpu=(setup or plan.setup) and gpu and req.engine != "wan", **exits)
+                                                                gpu=(setup or plan.setup) and gpu and req.engine not in TEXT_MOVIES, **exits)
                 return
         # 準備や取得の窓で同意をもらった依頼には、窓を 2 つ続けて出さず、入れ終わったあとに止めもしない
         if req.engine == "turbo" and not download_ok and not self._camera_is_fine and self._can_move(req):
@@ -3165,8 +3158,8 @@ class Editor(QMainWindow):
         self.story_button.setVisible(bool(several))
         self.conversation.post("\n".join(filter(None, (f"作成中  {model}  {req.seconds}秒  シード {req.seed}", note, several))))
         self._instruction_job = InstructionJob(req, self)
-        if req.engine in ("wan","vace","wan22","ltx"):
-            native = 16 if req.engine in ("wan","vace") else 24
+        if req.engine in ("wan14","wan","vace","wan22","ltx"):
+            native = 16 if req.engine in ("wan14","wan","vace") else 24
             mode = "（RIFEで中間フレームを生成）" if req.fps>native else ""
             self.conversation.post(f"モデル生成 {native} fps → 出力 {req.fps} fps・{req.seconds*req.fps} 枚"+mode)
             from .chat_video import shrink_notice
@@ -3211,12 +3204,14 @@ class Editor(QMainWindow):
         """何分も待ってから、頼んだ動作の無い動画を見せないように、始める前に作り方を選んでもらう。
 
         「カメラだけで作る」を選んだら、アプリを閉じるまで聞かない。"""
+        from .getting_started import text_movie
+        name = MOVIE_NAMES[text_movie()]
         shorter = f"長さは {WAN_SECONDS} 秒になります。" if req.seconds > WAN_SECONDS else ""
         box = self._motion_box = QMessageBox(
             QMessageBox.Icon.Question, "動作を頼む指示です",
-            "いまの生成モデル「AI 作画」では、" + fine_choice.CAMERA_ONLY + "\n\n「Wan 2.1」なら、動作まで動かして作ります。" + shorter +
+            "いまの生成モデル「AI 作画」では、" + fine_choice.CAMERA_ONLY + f"\n\n「{name}」なら、動作まで動かして作ります。" + shorter +
             "準備や取得が残っていれば、大きさを見せてから始めます。", parent=self)
-        move = box.addButton("Wan 2.1 で作る", QMessageBox.ButtonRole.AcceptRole)
+        move = box.addButton(f"{name} で作る", QMessageBox.ButtonRole.AcceptRole)
         still = box.addButton("カメラだけで作る", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(move)
@@ -3241,21 +3236,23 @@ class Editor(QMainWindow):
         box.open()
 
     def _move_request(self, req, listed, from_chat):
-        """AI 作画への依頼 req を、動作まで動かす Wan 2.1 で作る。文と保存先は変えない。"""
+        """AI 作画への依頼 req を、動作まで動かす動画モデルで作る。文と保存先は変えない。"""
         from dataclasses import replace
-        path = _downloaded_video_folder("wan")
-        new = replace(req, engine="wan", model_path=path, model_profile=_MANAGED_VIDEO_PROFILES["wan"][0] if path else "",
-                      size=(640,360), density=fine_choice.STANDARD, seconds=min(req.seconds, WAN_SECONDS), stabilize=self.stabilize.isChecked())
+        from .getting_started import text_movie
+        engine = text_movie()
+        path = _downloaded_video_folder(engine)
+        new = replace(req, engine=engine, model_path=path, model_profile=_MANAGED_VIDEO_PROFILES[engine][0] if path else "",
+                      size=MOVIE_SIZES[engine], density=fine_choice.STANDARD, seconds=min(req.seconds, WAN_SECONDS), stabilize=self.stabilize.isChecked())
         if from_chat:
             from .chat_video import output_fps
             self._lent = ""
-            self.video_mode.setCurrentIndex(self.video_mode.findData("wan"))
-            self._settings.setValue("video/nativeSelected","wan")
+            self.video_mode.setCurrentIndex(self.video_mode.findData(engine))
+            self._settings.setValue("video/nativeSelected",engine)
             self._model_changed()
             self._explain_engine()
             new = replace(new, fps=output_fps(req.prompt, self.output_rate.currentData() or 16))
         else:
-            self.instructions.engine.setCurrentIndex(self.instructions.engine.findData("wan"))
+            self.instructions.engine.setCurrentIndex(self.instructions.engine.findData(engine))
         self.start_instruction(new, listed=listed, from_chat=from_chat)
 
     def _action_note(self, req):
@@ -3270,7 +3267,7 @@ class Editor(QMainWindow):
 
         download_ok は、AI 作画のモデルの大きさを、もう見せてあるか。省くと、チャットの依頼なら見せてあるとみなす。"""
         from dataclasses import replace
-        self._camera_is_fine = True  # AI 作画を選んだ人に、Wan 2.1 で作るかを聞き直さない
+        self._camera_is_fine = True  # AI 作画を選んだ人に、動画モデルで作るかを聞き直さない
         new = replace(req, engine="turbo", model_path="", model_profile="", stabilize=False, reference=None, plan=None)
         if from_chat:
             from .chat_video import output_fps
@@ -3301,18 +3298,18 @@ class Editor(QMainWindow):
         changed = engine != req.engine
         if changed:
             drawing = engine == "turbo"
-            req = replace(req, engine=engine, model_path="", model_profile="", size=(1280,720) if drawing else (640,360),
+            req = replace(req, engine=engine, model_path="", model_profile="", size=MOVIE_SIZES.get(engine,(1280,720)),
                           stabilize=not drawing and self.stabilize.isChecked())
             if from_chat:
                 from .chat_video import output_fps
                 req = replace(req, fps=output_fps(req.prompt, 24 if drawing else self.output_rate.currentData() or 16),
                               density=self._picture_density() if drawing else req.density)
-            if self._chosen_model() >= 0 and drawing and self.video_backend()[0] == "wan":
+            if self._chosen_model() >= 0 and drawing and self.video_backend()[0] in TEXT_MOVIES:
                 self._settings.setValue("video/nativeSelected","turbo")  # 選んでいた物は、この PC では使えない
                 self._pick_default_model()
-        if changed or plan is not None and plan.asked == "wan" and engine == "turbo":
+        if changed or plan is not None and plan.asked in TEXT_MOVIES and engine == "turbo":
             reason = ("NVIDIA の GPU を使えなかったため、" if engine == "turbo" else "NVIDIA の GPU を使えるので、")
-            self.conversation.post(reason + "「文章から動画 / " + ("AI 作画" if engine == "turbo" else "Wan 2.1") + "」で作ります。"
+            self.conversation.post(reason + "「文章から動画 / " + MOVIE_NAMES.get(engine, "AI 作画") + "」で作ります。"
                                    + (plan.gpu_note if plan is not None and engine == "turbo" else ""))
         if not req.model_path and engine in _MANAGED_VIDEO_PROFILES:
             path = _downloaded_video_folder(engine)
@@ -3817,7 +3814,7 @@ def _desktop_smoke(app, window):
         try:
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
             for item in ("Setup-GPU.cmd", "requirements-ai.txt", "moviemaker/ltx_video.py", "moviemaker/ltx_input.py",
-                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/named_things.py", "moviemaker/parallax.py", "moviemaker/falling.py", "moviemaker/fine_picture.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
+                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/named_things.py", "moviemaker/parallax.py", "moviemaker/falling.py", "moviemaker/fine_picture.py", "moviemaker/wan_a14b.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
                          "examples/idle/03-fox.png", "examples/idle/idle.motion.json"):
                 if not (Path(sys._MEIPASS) / item).is_file():
                     return 31

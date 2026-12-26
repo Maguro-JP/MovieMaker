@@ -163,12 +163,12 @@ def require_picture(prompt, engine, marked=False):
     作成を始めてからワーカーが断ると、準備の時間を待ったあとで、エラーの窓になる。
     読み方は、ワーカーが英訳の前に使う物（generate_ai）をそのまま使い、断る文と言葉をそろえる。
     断るのは、ワーカーが必ず断る文（日本語の設定の語だけ）。記号や英字の設定だけの文は、ワーカーがそのまま渡して
-    作成に進むので、止めない。ただし、文章だけから作る Wan 2.1 と AI 作画に、新しい動画と決めて送った文は、
+    作成に進むので、止めない。ただし、文章だけから作る動画モデルと AI 作画に、新しい動画と決めて送った文は、
     絵の内容が無ければ何も映せないので、ここで断る。"""
     from .generate_ai import _JAPANESE, picture_clauses, translation_units
     if translation_units(prompt) or picture_clauses(prompt):
         return
-    if _JAPANESE.search(prompt) or (marked and engine in ("wan", "turbo")):
+    if _JAPANESE.search(prompt) or (marked and engine in ("wan14", "wan", "turbo")):
         raise ValueError(NO_PICTURE_NOTICE)
 
 
@@ -239,7 +239,7 @@ def require_reference(reference):
 
 def require_length(engine, seconds):
     """前の依頼の秒数が、選択中の生成モデルの上限を超えるときは、短くして作らずに断る。"""
-    if engine in ("wan","wan22","vace") and seconds>5:
+    if engine in ("wan14","wan","wan22","vace") and seconds>5:
         raise ValueError("このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
 
 

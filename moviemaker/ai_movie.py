@@ -183,7 +183,7 @@ def frame_count(engine, seconds):
         if not 1 <= seconds <= 5:
             raise ValueError("Wan 2.2 は1〜5秒で指定してください。")
         return seconds*24+1
-    if engine in ("wan", "vace", "vace_cpu"):
+    if engine in ("wan", "wan14", "vace", "vace_cpu"):
         return min(81, seconds * 16 + 1)
     if engine == "turbo":
         return 1  # 1 枚を描き、カメラの動きで動画にする
@@ -303,7 +303,7 @@ def rife_ready(folder, check, stage, optional):
 
 def needs_interpolation(req, count, context):
     """本生成のコマを RIFE で目標の fps まで補間するかどうか。"""
-    return (not context and req.engine in ("wan22", "ltx", "vace", "wan", "vace_cpu")
+    return (not context and req.engine in ("wan22", "ltx", "vace", "wan", "wan14", "vace_cpu")
             and req.fps * req.seconds > count - 1)
 
 

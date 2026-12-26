@@ -57,7 +57,7 @@ class GettingStartedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             editor = Editor(QSettings(str(Path(root) / "s.ini"), QSettings.Format.IniFormat))
             self.addCleanup(editor.deleteLater)
-            label = editor.video_mode.itemText(editor.video_mode.findData("wan"))
+            label = editor.video_mode.itemText(editor.video_mode.findData("wan14"))
         name = " / ".join(part.strip() for part in label.split("・")[0].split("/"))
         self.assertIn(f"「生成モデル」で「{name}」を選び", getting_started.USAGE)
 

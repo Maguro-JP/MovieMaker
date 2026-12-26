@@ -712,8 +712,8 @@ class WordsTest(Case):
 class TabTest(Case):
     def test_the_tab_starts_like_the_chat(self):
         self.environment("gpu-1.4", ready=True)
-        self.assertEqual(self.editor().instructions.engine.currentData(), "wan")
-        self.ready["model_ready"].side_effect = lambda name: name != "wan"
+        self.assertEqual(self.editor().instructions.engine.currentData(), "wan14")
+        self.ready["model_ready"].side_effect = lambda name: name not in ("wan14", "wan")
         self.assertEqual(self.editor().instructions.engine.currentData(), "turbo")
 
     def test_an_answer_that_comes_late_changes_the_tab_too(self):

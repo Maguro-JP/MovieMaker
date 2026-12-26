@@ -43,6 +43,7 @@ a = Analysis(
                            ("moviemaker/idle_review.py", "moviemaker"),
                            ("moviemaker/light_model.py", "moviemaker"),
                            ("moviemaker/fine_picture.py", "moviemaker"),
+                           ("moviemaker/wan_a14b.py", "moviemaker"),
                            ("moviemaker/lighting.py", "moviemaker"),
                            ("moviemaker/ltx_video.py", "moviemaker"),
                            ("moviemaker/ltx_input.py", "moviemaker"),

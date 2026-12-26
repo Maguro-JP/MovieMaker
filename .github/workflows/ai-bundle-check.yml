@@ -25,6 +25,9 @@ on:
       - 'test_parallax.py'
       - 'moviemaker/fine_picture.py'
       - 'test_fine_picture.py'
+      - 'moviemaker/wan_a14b.py'
+      - 'moviemaker/wan_a14b_model_store.py'
+      - 'test_wan_a14b.py'
       - 'requirements-ai.txt'
       - 'tools/build_ai_python.py'
       - 'tools/build_models.py'
@@ -73,7 +76,7 @@ jobs:
       - run: python tools/build_ai_python.py dist/ai-python
       # 重みを小さいまま持つ作り方で絵が変わらないか、絵を動かす計算が正しいか。torch が要るので、ほかの検査では飛ばされる
       # faulthandler は、Python が例外を出さずに落ちたときに、落ちた行をログに残すため
-      - run: dist/ai-python/python.exe -X faulthandler -B -m unittest -v test_light_model test_fine_picture test_parallax.PathTest test_parallax.RenderTest test_parallax.ModelTest
+      - run: dist/ai-python/python.exe -X faulthandler -B -m unittest -v test_light_model test_fine_picture test_wan_a14b test_parallax.PathTest test_parallax.RenderTest test_parallax.ModelTest
       - name: 奥行きのモデルの取得を、前の回から引き継ぐ
         uses: actions/cache@v4
         with:

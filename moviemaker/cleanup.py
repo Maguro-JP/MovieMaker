@@ -43,6 +43,7 @@ KINDS = (
 )
 # 生成モデルの、画面での名前、取得済みの一覧を持つモジュール、作った記録に残る方式の名前
 MODELS = (
+    ("Wan 2.2 A14B（文章から動画）", "wan_a14b", "wan14"),
     ("Wan 2.1（文章から動画）", "wan21", "wan"),
     ("Wan 2.2（資料絵から動画）", "wan22", "wan22"),
     ("Wan VACE（資料絵から動画）", "vace", "vace"),
@@ -344,6 +345,8 @@ def _stores(where):
     for title, module, engine in (*MODELS, *((title, module, None) for title, module in MORE_MODELS)):
         store = import_module(f"{__package__}.{module}_model_store")
         files = store.FILES if module == "video" else store._FILES
+        if engine == "wan14":  # 文を読む部品だけが違う、2 つの一式のどちらかを取得している
+            files = tuple(dict.fromkeys(files + store._FULL_FILES))
         try:
             root = store.snapshot_root(where.hub)
             disposal.inside(root, root.parents[2])  # 無いか、途中がリンクの置き場には触らない

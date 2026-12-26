@@ -66,7 +66,7 @@ class RetiredModelTest(unittest.TestCase):
 
     def test_the_catalog_hides_them_until_fetched(self):
         retired = {entry.model_id for entry in ENTRIES if entry.retired}
-        self.assertEqual(retired, {"ltx-diffusers", "wan22-files"})
+        self.assertEqual(retired, {"ltx-diffusers", "wan22-files", "wan21-diffusers", "wan22-diffusers"})
         self.assertFalse(self.rows() & retired)
         self.assertIn("ltx-diffusers", self.rows(select="ltx-diffusers"))
         part = ltx_model_store.snapshot_root(self.root) / ltx_model_store._FILES[0].path

@@ -17,12 +17,18 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabe
 from . import bundled_models
 
 SETTING = "guide/shown"
-RECOMMENDED_MODEL = "wan21-diffusers"
+RECOMMENDED_MODEL = "wan22-a14b"
+# 文章だけから、動作まで動かして作る動画モデル（勧める順）と、画面で使う名前、チャットで作る動画の大きさ
+TEXT_MOVIES = ("wan14", "wan")
+MOVIE_NAMES = {"wan14": "Wan 2.2 A14B", "wan": "Wan 2.1"}
+MOVIE_SIZES = {"wan14": (832, 480), "wan": (640, 360)}  # A14B は、作った大きさのまま渡す。縮めると、細部が消える
+# 新しくは勧めない動画モデルと、その一覧を持つモジュール。取得してある人は、これまでどおり使える
+RETIRED = {"ltx": "ltx_model_store", "wan": "wan21_model_store", "wan22": "wan22_model_store"}
 
 USAGE = (
     "1. 中央の「どんな動画を作りますか」に、「夕暮れの海岸に白い波が打ち寄せる 4秒」のように書き、「動画を作る」を押します。\n"
     "2. この PC に合う作り方は、初めから選ばれています。自分で決めるときは、「制作」欄の「チャット」タブを使います。\n"
-    "   NVIDIA の GPU があれば、「生成モデル」で「文章から動画 / Wan 2.1」を選びます。"
+    "   NVIDIA の GPU があれば、「生成モデル」で「文章から動画 / Wan 2.2 A14B」を選びます。"
     "NVIDIA の GPU が無い PC では、「文章から動画 / AI 作画」が、文章だけで作れます。\n"
     "3. できた動画は、その場で再生されます。もう一度見るときは、作成履歴から再生できます。字幕や BGM は「動画編集」で足せます。\n"
     "モデルなしでも、「指示」タブの簡易アニメと、PNG・動画の編集と書き出しは使えます。"
@@ -232,11 +238,33 @@ def gpu_ready():
 
 
 def wan_first():
-    """生成モデルを選んでいない人の、初めの生成モデルを Wan 2.1 にするか。
+    """生成モデルを選んでいない人の、初めの生成モデルを、文章から作る動画モデル（text_movie）にするか。
 
-    GPU 用の準備だけでなく、モデルの取得まで済んでいるときだけにする。選んでいない人を、29 GB の取得から始めさせないため。"""
+    GPU 用の準備だけでなく、モデルの取得まで済んでいるときだけにする。選んでいない人を、数十 GB の取得から始めさせないため。"""
     from .first_setup import model_ready
-    return gpu_ready()[0] and model_ready("wan")
+    return gpu_ready()[0] and any(model_ready(engine) for engine in TEXT_MOVIES)
+
+
+def text_movie():
+    """文章から作る動画モデルのうち、この PC で使う物。取得済みの物があればそれ、無ければ、いちばん勧める物。"""
+    from .first_setup import model_ready
+    return next((engine for engine in TEXT_MOVIES if model_ready(engine)), TEXT_MOVIES[0])
+
+
+def offered(engine):
+    """生成モデルの一覧に出すか。新しくは勧めない物は、取得したことがあるか、環境変数で指定している人にだけ出す。"""
+    from importlib import import_module
+    from .local_video import ENV_KEYS
+    from .model_paths import hub_folder
+    if engine not in RETIRED or os.environ.get(ENV_KEYS[engine]):
+        return True
+    module = import_module(f"{__package__}.{RETIRED[engine]}")
+    try:
+        hub = hub_folder()
+        shared = hub / ("models--" + module.REPOSITORY.replace("/", "--")) / "snapshots" / module.REVISION
+        return module.snapshot_root(hub).is_dir() or shared.is_dir()
+    except (OSError, RuntimeError):
+        return False
 
 
 def can_draw():
@@ -290,7 +318,7 @@ def needs_gpu_setup():
 
 
 # NVIDIA の GPU が無いと動かない生成モデル（短編の「VACE CPU 試作」は CPU で動くので入れない）
-GPU_ENGINES = ("wan", "wan22", "vace", "ltx")
+GPU_ENGINES = ("wan14", "wan", "wan22", "vace", "ltx")
 
 
 def gpu_advice(cause):
@@ -445,6 +473,7 @@ def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=Non
 
 # 「はじめに」の動画モデルの行で取得済みかを見る、チャットで使える動画モデル（表示名, モジュール名）
 VIDEO_MODELS = (
+    ("Wan 2.2 T2V A14B", "wan_a14b_model_store"),
     ("Wan 2.1 T2V 1.3B", "wan21_model_store"),
     ("Wan 2.2 TI2V 5B", "wan22_model_store"),
     ("Wan VACE 1.3B", "vace_model_store"),

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .fields import Choice, Whole
+from .fields import Choice, Whole, hide_choice
 from . import chat_worker
 from . import fine_choice
 from .ai_movie import turbo_size_text
@@ -321,6 +321,8 @@ class StoryView(QDialog):
             self.engine.setItemData(fine, reason, Qt.ItemDataRole.ToolTipRole)
         elif fine_choice.ready():
             self.engine.setCurrentIndex(fine)
+        self.hide_retired()
+        self.engine.currentIndexChanged.connect(self.hide_retired)
         sound.addWidget(QLabel("生成モデル"))
         sound.addWidget(self.engine)
         self.mood = combo(MOODS)
@@ -527,6 +529,12 @@ class StoryView(QDialog):
         """選んでいる生成モデルが、NVIDIA の GPU を使うか。"""
         from . import getting_started
         return list(ENGINES)[self.engine.currentIndex()] in getting_started.GPU_ENGINES
+
+    def hide_retired(self, _index=0):
+        """新しくは勧めない Wan 2.1 を、取得していない人の一覧から外す。前の脚本が使っている間は出す。"""
+        from .getting_started import offered
+        at = list(ENGINES).index("wan")
+        hide_choice(self.engine, at, not offered("wan") and self.engine.currentIndex() != at)
 
     def pick_engine(self, _index=0):
         self.engine_picked = True
@@ -779,7 +787,8 @@ class StoryView(QDialog):
             if self.engine.currentText() != ENGINES["vace_cpu"]:
                 self.engine.setCurrentText(ENGINES["vace"])
         elif self.engine.currentText() in (ENGINES["vace"], ENGINES["vace_cpu"]):
-            self.engine.setCurrentText(ENGINES["wan"])
+            from .getting_started import text_movie
+            self.engine.setCurrentText(ENGINES[text_movie()])
         self.reference_info()
         self.invalidate()
 
