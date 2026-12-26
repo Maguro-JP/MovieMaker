@@ -854,6 +854,26 @@ _FLUTTER = re.compile(rf"(?P<x>{_PETALS})(?P<how>[がも][^、。がはを]{{0,8
 _CALM_FORMS = {"う": "る", "って": "て", "い": ""}
 
 
+# 動作の言い方のうち、翻訳モデルが別の動作に訳す物と、同じ動作で正しく訳される言い方。右は、本物の翻訳モデルで確かめた物。
+# 「ハイハイする」は go high、「ブランコをこぐ」は goes to the swinger、「涙をぬぐう」は tear（泣く）、「手紙を破る」は breaks になる。
+_WIPES = {"う": "く", "った": "いた", "って": "いて", "い": "き"}
+_ACT_WORDS = tuple((re.compile(pattern), plain) for pattern, plain in (
+    ("フリスビー", "フライングディスク"),
+    ("バレリーナ", "バレエダンサー"),
+    ("(?<=床を)(?:ハイハイ|はいはい)(?P<f>する|して|した|し(?=なが|ま|始|、|$))", lambda m: "這" + {"する": "う", "して": "って", "した": "った", "し": "い"}[m["f"]]),
+    ("(?:ハイハイ|(?<=[がは])はいはい)を?(?P<f>する|して|した|し(?=なが|ま|始|、|$))",
+     lambda m: "四つん這いで進" + {"する": "む", "して": "んで", "した": "んだ", "し": "み"}[m["f"]]),
+    ("ブランコ(?:を(?:こ|漕)|に乗)(?P<f>ぐ|る|いで|って|いだ|った|ぎ|り)",
+     lambda m: "ブランコで遊" + {"ぐ": "ぶ", "る": "ぶ", "いで": "んで", "って": "んで", "いだ": "んだ", "った": "んだ", "ぎ": "び", "り": "び"}[m["f"]]),
+    ("(?<!目の)涙を(?:ぬぐ|拭)(?P<f>う|って|った|い(?=なが|ま|、|$))", lambda m: "目の涙を拭" + _WIPES[m["f"]]),
+    ("(?P<x>手紙|紙|写真|ページ|書類|ポスター|封筒)を破(?P<f>る|って|った|り(?=なが|ま|、|$))",
+     lambda m: m["x"] + "を二つに引き裂" + {"る": "く", "って": "いて", "った": "いた", "り": "き"}[m["f"]]),
+    ("(?P<x>薪|まき|丸太)を割(?=る|って|った|り(?:なが|ま|、|$))", lambda m: m["x"] + "を二つに切"),
+    ("(?P<x>剣|刀|斧)を振り下ろ(?P<f>す|して|した|し(?=なが|ま|、|$))",
+     lambda m: m["x"] + "を下へ振" + {"す": "る", "して": "って", "した": "った", "し": "り"}[m["f"]]),
+    ("(?<=[剣刀]を抜いて)構え", "身構え")))
+
+
 def plain_words(text):
     """翻訳モデルが取り違える言い方を、同じ意味で正しく訳される言い方に直す。"""
     def flutter(match):
@@ -865,6 +885,8 @@ def plain_words(text):
     if not _NO_ANIME.search(text):
         text = _ANIME_LOOK.sub("アニメスタイルの", text)
     text = text.replace("湯気", "蒸気")  # 「湯気」は hot water や feel good になる。「蒸気」は steam と訳される
+    for pattern, plain in _ACT_WORDS:
+        text = pattern.sub(plain, text)
     text = text.replace("桜吹雪", "桜の花びら").replace("花吹雪", "花びら")
     return _FLUTTER.sub(flutter, text)
 
@@ -912,7 +934,7 @@ _ACTS_ASKED = (
     ("ジャンプ(?=し|する|中|[、。]|$)|跳(?:ぶ|んで|びなが)|跳ね(?!上げ|橋|返|除)", "jump|leap|hop|bounc", "jumping",
      "(?:髪|毛|毛先|寝癖|水|泥|油|しぶき|心|心臓|値段|売上)[がも][^、。]{0,4}$"),
     ("微笑|ほほえ|ほほ笑|笑顔|(?<![一-鿿])笑(?:う(?!膝)|って|った|いなが|いま[すし])", "smil|laugh|grin|giggl|chuckl", "smiling", "[膝ひざ][がも][^、。]{0,4}$"),
-    ("(?<![一-鿿])泣(?:く|いて|きなが|きま[すし])", "cry|cries|cried|weep|wept|sob|tear", "crying", None),
+    ("(?<![一-鿿])泣(?:く|いて|きなが|きま[すし])", r"cry|cries|cried|weep|wept|sob|tear(?!s? (?:the|an?|up|apart|letters|papers?)\b)", "crying", None),
     ("(?<![一-鿿])(?:眠(?:る(?!街|町|都|森|海|山|宝|財|遺)|って|った|りま[すし])|寝(?:る|て))", "sle[ep]|asleep|nap|doz|slumber|lying|lie|bed", "sleeping",
      "[下底中墓]に[^、。]{0,4}$"),
     ("(?<![一-鿿])座(?:る|っ|りま[すし])", "sits?\\b|sitting|sat\\b|seat", "sitting", None),
@@ -1258,6 +1280,7 @@ _TWO_DOING = re.compile(r"^Two(?= [a-z]+ing\b)")
 _DOING_TWO = re.compile(r"[うくぐすつぬぶむるただ](?:二人|ふたり|2人|２人)$")
 _THEY = re.compile(r"^(?:We|They)(?P<verb>'re|'ve|'ll)?(?= )")
 _THEY_FORMS = {None: "", "'re": " are", "'ve": " have", "'ll": ""}
+_SNIFF = re.compile("(?:匂い|臭い|におい|香り)を(?:嗅|か[ぐいぎ])")
 
 
 def picture_words(source, translated):
@@ -1267,6 +1290,7 @@ def picture_words(source, translated):
     「カフェで話す二人」は We'll talk と訳され、このあと主語が落ちるので、人が二人いることが絵に伝わらない。
     「アニメ風」の animated や cartoon-style は、アニメではなく海外の漫画の絵になる。
     「滝」の The falls は、滝の絵にならない。
+    「フライパン」は fried bread、「ブランコ」は swinger、「花の匂いをかぐ」は smells of flowers（花の匂いがする）になる。
     """
     if _WAVE.search(source) and "握手" not in source:
         translated = _SHAKE_HAND.sub(lambda match: _WAVE_FORMS[match["verb"].lower()], translated)
@@ -1278,6 +1302,13 @@ def picture_words(source, translated):
         translated = re.sub(r"\b([Aa]) (?=anime\b)", r"\1n ", _CARTOON.sub("anime", translated))
     if "滝" in source and not re.search("waterfall", translated, re.IGNORECASE):
         translated = _FALLS_NOUN.sub(lambda match: match["the"] + "waterfall" + (f" {match['verb']}s" if match["verb"] else ""), translated)
+    if "ブランコ" in source:
+        translated = re.sub(r"\bswing(?:er|o)(?=s?\b)", "swing", translated, flags=re.IGNORECASE)
+        translated = re.sub(r"\b(?:with|in|on|at) (?:the )?Branko\b", "on a swing", translated)
+    if "フライパン" in source and "パン" not in source.replace("フライパン", ""):
+        translated = re.sub(r"\b(?:(?:the|a|some) )?fried (?:bread|pan)\b", "a frying pan", translated, flags=re.IGNORECASE)
+    if _SNIFF.search(source):
+        translated = re.sub(r"(?<!the )(?<!a )\b(smell(?:s|ing)?) of\b", r"\1", translated)
     if source.endswith(_TWO):
         translated = _THE_TWO.sub("Two people", translated)
         if _DOING_TWO.search(source):

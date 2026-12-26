@@ -50,3 +50,23 @@
 {"id": "v050", "ja": "焚き火の炎が揺れる", "kind": "video", "must": [["fire", "flame"], ["flicker", "sway", "swing", "shak", "burn", "danc", "wav"]], "must_not": []}
 {"id": "v051", "ja": "子供がジャンプする", "kind": "video", "must": [["child", "kid"], ["jump", "leap"]], "must_not": []}
 {"id": "v052", "ja": "街を歩く人々", "kind": "video", "must": [["people", "person"], ["city", "town", "street"], ["walk", "stroll"]], "must_not": []}
+{"id": "v053", "ja": "赤ちゃんがハイハイする", "kind": "action", "must": [["crawl"]], "must_not": []}
+{"id": "v054", "ja": "赤ちゃんが床をハイハイしながら笑う", "kind": "action", "must": [["crawl"], ["laugh"]], "must_not": []}
+{"id": "v055", "ja": "少女がブランコをこぐ", "kind": "action", "must": [["swing"]], "must_not": []}
+{"id": "v056", "ja": "夕暮れの公園で少年がブランコをこいでいる", "kind": "action", "must": [["swing"], ["park"], ["evening", "dusk", "sunset"]], "must_not": []}
+{"id": "v057", "ja": "女性が涙をぬぐう", "kind": "action", "must": [["wip"], ["tears"]], "must_not": []}
+{"id": "v058", "ja": "少女が手紙を破る", "kind": "action", "must": [["tear", "rip"], ["letter"]], "must_not": []}
+{"id": "v059", "ja": "男性が手紙を破って泣く", "kind": "action", "must": [["tear", "rip"], ["cry", "cries"]], "must_not": []}
+{"id": "v060", "ja": "騎士が剣を振り下ろす", "kind": "action", "must": [["swing"], ["sword"], ["down"]], "must_not": []}
+{"id": "v061", "ja": "男性が斧で薪を割る", "kind": "action", "must": [["cut", "split", "chop"], ["firewood"], ["ax"]], "must_not": []}
+{"id": "v062", "ja": "シェフがフライパンで野菜を炒める", "kind": "action", "must": [["frying pan"], ["vegetable"]], "must_not": []}
+{"id": "v063", "ja": "犬がフリスビーを空中でキャッチする", "kind": "action", "must": [["frisbee", "flying dis"], ["catch"]], "must_not": []}
+{"id": "v064", "ja": "バレリーナが片足で回転する", "kind": "action", "must": [["dancer", "ballerina"], ["spin"]], "must_not": []}
+{"id": "v065", "ja": "少女が花の匂いをかぐ", "kind": "action", "must": [["smells flower", "smells the", "sniff"]], "must_not": []}
+{"id": "v066", "ja": "侍が刀を抜いて構える", "kind": "action", "must": [["sword"], ["position", "stance", "ready"]], "must_not": []}
+{"id": "v067", "ja": "少年がボールを投げる", "kind": "action", "must": [["throw"], ["ball"]], "must_not": []}
+{"id": "v068", "ja": "子どもが階段を駆け下りる", "kind": "action", "must": [["run", "ran"], ["stairs"], ["down"]], "must_not": []}
+{"id": "v069", "ja": "馬が柵を飛び越える", "kind": "action", "must": [["jump"], ["fence"]], "must_not": []}
+{"id": "v070", "ja": "魔法使いが杖を掲げて光を放つ", "kind": "action", "must": [["lift", "rais", "hold"], ["staff", "wand"], ["light"]], "must_not": []}
+{"id": "v071", "ja": "男性が帽子を脱いでお辞儀をする", "kind": "action", "must": [["hat"], ["bow"]], "must_not": []}
+{"id": "v072", "ja": "ドラゴンが口から炎を吐く", "kind": "action", "must": [["dragon"], ["flame", "fire"], ["mouth"]], "must_not": []}
