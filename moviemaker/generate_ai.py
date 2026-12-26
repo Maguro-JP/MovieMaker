@@ -611,6 +611,10 @@ def strip_settings(clause, before="", first=False, removed=None, around=("", "")
     return " ".join(part for part in (*kept, clause[done:]) if part)
 
 
+# 「猫が歩く 二、三秒」の「二、」は、おおよその長さの一部。読点で句が切れると、「二」だけが絵の内容に残る。
+_ROUGH_SECONDS = re.compile(rf"(?:(?<=[\s、。])|^)([一二三四五六七八九])[、,，](?=[一二三四五六七八九十]秒間?(?:{_ABOUT})?で?\s*(?:[。\n]|$))")
+# 「5秒くらいの、海辺を走る犬の動画」。読点をはさんで、動画の長さを先に書いた形。「3秒の、長い沈黙」は、絵の内容として残す。
+_LENGTH_FIRST = re.compile(rf"^(\s*(?:(?:約|およそ)\s*)?{_LENGTH}(?:{_ABOUT})?)の(?=[、,，][^。\n]{{1,200}}の(?:動画|映像|ムービー))")
 _ASCII_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
 _MINUTES_WORD = re.compile(r"[\d一二三四五六七八九十百]\s*分|\d[ \-]?min", re.IGNORECASE)
 _CLOCK_HOUR = re.compile(r"[\d一二三四五六七八九十]\s*時$")
@@ -631,6 +635,7 @@ def _marked_clauses(text, keep=str.isalnum, removed=None):
             removed.extend(found)
         return " "
 
+    text = _LENGTH_FIRST.sub(r"\1", _ROUGH_SECONDS.sub(r"\1〜", text))
     # 括弧の中の設定の語は、上の bracket が決めた。設定だと言い切れなかった「日本代表（2:3）」「カップ麺（3分）」は残す。
     pieces = _CLAUSE_SPLIT.split(_BRACKETS.sub(bracket, text))
     marked, comma_only = [], True
@@ -1050,13 +1055,19 @@ def _falls_now(names):
 
 
 _IN_IT = "の(?:中|なか)(?=[をでに、]|$)(?!に(?:埋|う[まず]))"  # 「雨の中止」「雪の中に埋もれた」は、降っている中ではない
+# 天気だけを 1 語で添えた形（傘をさす女性 雨。雪、狐）
+_WORD_ALONE = r"(?:(?<=[、。\s])|^)(?:{})(?=[、。\s]|$)(?!\s*(?:な[しい]|無し|抜き))(?![、。\s]*(?:溶け|とけ|上がり|あがり|やん|止ん))"
+_CAUGHT_IN = "に(?:も)?(?:降られ|打たれ|うたれ)(?!た|てい?た)"  # 「雨に打たれた花」は、降ったあとかもしれない
 _FALLS_IN_VIEW = tuple((kind, re.compile(pattern)) for kind, pattern in (
     ("petals", f"(?:桜|花)吹雪|{_falls_now(_PETAL_NAMES)}"),
     ("leaves", _falls_now(_LEAF_NAMES)),
-    ("snow", f"(?<![一-鿿])(?:猛)?吹雪|{_NAME_START}(?:粉|大|小)?雪{_IN_IT}|{_falls_now('(?:粉|ぼたん|大|初|小|淡)?雪|ゆき(?=が[降ふ])')}"),
+    ("snow", f"(?<![一-鿿])(?:猛)?吹雪|{_NAME_START}(?:粉|大|小)?雪{_IN_IT}|{_falls_now('(?:粉|ぼたん|大|初|小|淡)?雪|ゆき(?=が[降ふ])')}"
+             f"|{_WORD_ALONE.format('(?:粉|大|小)?雪')}|{_NAME_START}雪{_CAUGHT_IN}"),
     ("rain", f"土砂降り|どしゃ降り|どしゃぶり|豪雨|夕立|{_NAME_START}(?:大|小|霧|長|にわか|通り|春|秋)?雨{_IN_IT}|{_falls_now('(?:大|小|霧|長|にわか|通り)?雨')}"
-             f"|{_NAME_START}雨の(?=日の|夜|朝|街|町|港|森|公園|庭|路地|東京|京都|大阪|渋谷|新宿|横浜|札幌|交差点|都会|歩道|参道|田舎|海)"),
-    ("fireflies", "(?<![一-鿿])(?:蛍(?![光石袋]|の(?:墓|光を歌))|ホタル(?!イカ|ブクロ)|ほたる(?!いか))"),
+             f"|{_NAME_START}雨の(?=日の|夜|朝|街|町|港|森|公園|庭|路地|東京|京都|大阪|渋谷|新宿|横浜|札幌|交差点|都会|歩道|参道|田舎|海|高速道路|道路|石畳|商店街|大通り|裏通り|校庭|グラウンド|神社|寺|橋)"
+             f"|{_NAME_START}(?:大|小|霧|にわか)雨の(?=[一-鿿ァ-ヶー]{{1,8}}(?:[をでにがと、。]|$))(?!(?:翌|前|後|被|影|予|警|情|日|音|声|匂|中|季|対|災|原|ニュース|せい))"
+             f"|{_WORD_ALONE.format('(?:大|小|霧|にわか)?雨')}|{_NAME_START}(?:大|小|霧|長|にわか|通り)?雨{_CAUGHT_IN}"),
+    ("fireflies", "(?<![一-鿿])(?!(?:蛍|ホタル|ほたる)[がはも]?(?:大?好き|嫌い|苦手|怖))(?:蛍(?![光石袋]|の(?:墓|光を歌))|ホタル(?!イカ|ブクロ)|ほたる(?!いか))"),
     ("sparks", "火の粉")))
 _OVER = re.compile("[^、。]{0,6}(?:おさま|収ま|治ま|去っ|去り|過ぎ|降ら[ずなぬ]|上がり|あがり|季節|前|止|やん|やみ|なら|そう(?:[なに]|$))")
 _OF_OTHERS = re.compile("[^春夏秋冬朝夜昼夕国町村街森山海都雨][のな]$")  # 「お札の雨」「流れ星の雨」
