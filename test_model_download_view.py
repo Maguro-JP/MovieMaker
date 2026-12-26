@@ -107,7 +107,7 @@ class TestModelDownload(unittest.TestCase):
     def test_size_is_written_once(self):
         """B-163: 同じ大きさを、説明の文と下の行に、違う言い方（約と最大）で並べない。"""
         from moviemaker import model_download_view as view
-        for profile in (view.translator_profile(), view.writer_profile(), view.turbo_profile()):
+        for profile in (view.translator_profile(), view.writer_profile(), view.turbo_profile(), view.fine_profile()):
             with self.subTest(profile=profile.title):
                 dialog = ModelDownloadView(cache=self.root, profile=profile)
                 self.addCleanup(dialog.close)
@@ -352,9 +352,9 @@ class TestModelDownload(unittest.TestCase):
             for row, entry in enumerate(ENTRIES):
                 catalog.entries.setCurrentRow(row)
                 supported = entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers",
-                                              "sd-turbo"}
+                                              "sd-turbo", "fine-picture"}
                 self.assertEqual(catalog.download.isEnabled(), supported)
-                if entry.model_id == "sd-turbo":
+                if entry.model_id in {"sd-turbo", "fine-picture"}:
                     with patch("moviemaker.model_catalog_view.ModelDownloadView") as small:
                         catalog.download.click()
                     self.assertEqual(small.call_args.kwargs["profile"].revision, entry.revision)

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import unicodedata
 
 # モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
@@ -18,6 +19,10 @@ MODEL_BROKEN = "model_broken"
 # モデルの取得を始めたこと（true）と、終えたこと（false）を、このアプリに知らせる行の名前。画面には出ない。
 # 取得の間は何も伝えずに長くかかるので、これが無いと、固まった GPU と見分けられない
 FETCHING = "fetching"
+# 利用者には代わりの作り方だけを伝え、理由（英語の例外の文など）はアプリのログに残すための知らせ
+LOGGED = "logged"
+# 「きれいな絵」の進み（0〜1）と、いましている事の文。アプリが、残り時間を付けて画面に出す
+FINE_PROGRESS = "fine_progress"
 UNTRANSLATED = "翻訳できませんでした。英語の指示を試してください。"
 BLACK = "生成した映像が黒いため停止しました。指示やシードを変更してください。"
 # 超解像モデルの配布元の名前。ほかのモデルと配布元が違い、無くても作れるので、アプリが分けて覚える
@@ -832,6 +837,177 @@ def style_suffix(text):
     return _STYLE_SUFFIX.sub(rewrite, text)
 
 
+# 「アニメの少女」は cartoon girl になり、海外の漫画の絵になる。画風の言い方にそろえると、anime style と訳される。
+# 主題歌やポスターのように、作品そのものを言う語が続くときは、画風ではないので直さない。
+_ANIME_WORK = ("(?:主題歌|[曲歌話本]|音楽|ポスター|雑誌|グッズ|放送|番組|監督|制作|作者|聖地|イベント|フィギュア|コスプレ|最終回|声優|店|看板|画面|ＤＶＤ|DVD"
+               "|[TＴ]シャツ|舞台|日(?![一-鿿])|原画|歴史|会社|仕事|キーホルダー|ステッカー|シール|カード)")
+_ANIME_LOOK = re.compile(rf"(?<![一-鿿々ァ-ヶー])(?:テレビ)?アニメ(?:(?:の(?:ような)?|っぽい|みたいな)(?!{_ANIME_WORK})|(?=美?少女|キャラ))")
+# 「アニメっぽくない」「アニメ風にしないで」「アニメより写実的」。画風を断っているので、アニメの画風を伝える書き直しも補いもしない。
+# 「アニメ風の少女は笑わない」を断りと読まないように、アニメと打ち消しの間は、画風を言う語と助詞だけにする。
+# 「抑える」「嫌」「違う」は、「抑えた色合い」「嫌そうな顔」のように絵の中身も言うので、断る形で区切りに来るときだけ読む。
+_NO_ANIME = re.compile("[非脱]アニメ|アニメ(?!ー)(?:っぽ|ぽ|風|調|スタイル|的|みたい|らし|ちっく|よう|絵柄?|画風|感じ|雰囲気|表現|タッチ|見え|使わ|入れ|あり"
+                       "|[なのにではもさくじゃをがとしてすい]){0,8}(?:な[いくし]|無[いくし]|ません|ず(?=[に、。]|$)|以外|禁止|やめ|止め|不要|いらな|いりません|より|NG|ＮＧ|ゼロ|抜き"
+                       "|(?<=を)(?:抑え|控え|避け)|(?:抑え|控え|避け)て?(?=[、。 　]|$)|(?:だめ|ダメ|嫌|いや|違う)(?=[、。 　]|$|で(?:す|、)|だ|なの)|(?<=とは)違)")
+_PETALS = "桜の花(?:びら)?|桜|花びら|(?<![一-鿿菜の])花|落ち葉|枯れ葉|木の葉|葉っぱ|葉|紅葉"
+# 「舞う」は bloom や roll になる。花や葉が主語のときだけ、同じ動きの「落ちる」「飛ぶ」にする。蝶や舞妓の「舞う」は直さない。
+_FLUTTER = re.compile(rf"(?P<x>{_PETALS})(?P<how>[がも][^、。がはを]{{0,8}}?)舞(?P<form>う|って|い(?:散|落ち|降り)(?:る|って|て)|い(?=、|$))")
+_CALM_FORMS = {"う": "る", "って": "て", "い": ""}
+
+
+def plain_words(text):
+    """翻訳モデルが取り違える言い方を、同じ意味で正しく訳される言い方に直す。"""
+    def flutter(match):
+        x, form = match["x"], match["form"]
+        x = "桜の花びら" if x.startswith("桜") else "花びら" if x == "花" else x
+        end = _CALM_FORMS.get(form) if form in _CALM_FORMS else "る" if form.endswith("る") else "て"
+        blown = {"る": "飛ぶ", "て": "飛んで", "": "飛び"}[end] if "風" in match["how"] and form in _CALM_FORMS else "落ち" + end
+        return x + match["how"] + blown
+    if not _NO_ANIME.search(text):
+        text = _ANIME_LOOK.sub("アニメスタイルの", text)
+    text = text.replace("湯気", "蒸気")  # 「湯気」は hot water や feel good になる。「蒸気」は steam と訳される
+    text = text.replace("桜吹雪", "桜の花びら").replace("花吹雪", "花びら")
+    return _FLUTTER.sub(flutter, text)
+
+
+# 指示にあれば、英文にも必ず要る物と動作。(指示の語, 英文にあればよい語の頭, 無いときに補う英語)。
+# 翻訳モデルは、長い文や短い文の一部を落とす。絵のモデルは文法より語を見るので、落ちた語は終わりに並べれば伝わる。
+# 補うのは、指示の語と英語が 1 対 1 に決まる物だけにする。別の意味もある語（空、月日、そば）は入れない。
+_THINGS_ASKED = (
+    ("湯気", "steam(?!y)", "rising steam"),
+    ("女の子|少女|美少女", "girl|maiden|daughter", "girl"), ("男の子|少年", "boy|lad\\b|sons?\\b|young man", "boy"),
+    ("女性|女の人", "wom[ae]n|lad(?:y|ies)|female|bride", "woman"), ("男性|男の人", "m[ae]n\\b|gentlem|male|guy", "man"),
+    ("子供|子ども|こども", "child|kid|boy|girl|sons?\\b|daughter", "child"),
+    ("赤ちゃん", "bab(?:y|ies)|infant", "baby"), ("おじいさん", "grand|old|elder", "old man"), ("おばあさん", "grand|old|elder", "old woman"),
+    ("(?<!負け)犬", "dog|pup|hound", "dog"), ("猫", "cats?\\b|kitten|kitty", "cat"), ("(?<![てびじ])馬(?!が合)", "horse|pony|stallion|mare", "horse"),
+    ("(?<!焼き)鳥|小鳥", "bird", "bird"), ("魚", "fish", "fish"),
+    ("(?<!押し)(?<!火の)車", "cars?\\b|vehicle|auto|truck|vans?\\b", "car"), ("電車|列車", "train|tram|railway", "train"), ("自転車", "bicycle|bik|cycl", "bicycle"),
+    ("飛行機", "plane|airplane|aircraft|jet|airliner", "airplane"), ("(?<!助け)船", "ship|boat|vessel|ferry|yacht", "ship"),
+    ("傘", "umbrella|parasol", "umbrella"), ("花火", "firework|sparkler", "fireworks"),
+    ("(?<![汗光炎花]の)滝", "waterfall|cascade", "waterfall"), ("虹", "rainbow", "rainbow"), ("(?<![雲人火光炎血砂緑花]の)海", "seas?\\b|seaside|seashore|ocean|beach|marine|underwater", "sea"),
+    ("(?<![天人光血車]の)川(?!の字)", "river|stream|creek|brook", "river"), ("(?<![本宝人砂品器物]の)(?<!ゴミの)(?<!ごみの)山(?!の手)", "mount|hill|peak|mt\\b", "mountain"),
+    ("(?<![涙血火光炎花矢星]の)雨(?!が上が|があが|の?あがり|も上が)", "rain|shower|drizzl|downpour|wet", "rain"), ("雪(?!の女王)", "snow", "snow"), ("霧(?!が晴)", "fog|mist|haz", "fog"),
+    ("(?<!光の)森(?!の美女|[ 　][一-鿿]{1,3}(?:[がはのとを]|$))", "forest|wood|jungle|grove", "forest"), ("街|町", "city|cities|town|street|village|urban", "city"),
+    ("満月|月(?=が(?![替変明])|の光)", "moon", "moon"), ("星(?![0-9０-９一二三四五]|の王子)", "stars?\\b|starry|starlight|starlit", "stars"), ("桜", "cherr|sakura", "cherry blossoms"),
+    ("(?<!高嶺の)(?<!両手に)(?<!話に)花(?!の都)", "flower|blossom|bloom|petal|floral|rose|tulip|sunflower", "flowers"), ("花びら", "petal|blossom|flower", "flower petals"),
+    ("夕日|夕焼け|夕陽", "sunset|(?:setting|evening) sun|sun|dusk|twilight|evening|afterglow", "sunset"),
+    ("朝日|朝陽", "sunrise|sun|dawn|morning", "sunrise"), ("煙", "smok", "smoke"), ("炎", "flame|fire|blaz|burn", "flames"),
+    ("剣|刀", "sword|blade|katana", "sword"), ("帽子", "hats?\\b|caps?\\b", "hat"), ("着物", "kimono", "kimono"), ("ドレス", "dress|gown", "dress"),
+    ("ラーメン", "ramen", "ramen"), ("味噌汁|みそ汁", "miso", "miso soup"), ("おでん", "oden", "oden"), ("うどん", "udon|noodle", "udon noodles"),
+    ("寿司", "sushi", "sushi"), ("ケーキ", "cake", "cake"), ("コーヒー", "coffee", "coffee"), ("紅茶|お茶(?!の間|を濁)", "teas?\\b|teacup", "tea"),
+    ("ご飯", "rice|meal|breakfast|lunch|dinner|supper|food|eat", "rice"), ("スープ", "soup|broth", "soup"))
+# (指示の語, 英文にあればよい語の頭, 無いときに補う英語, 前にこの形があれば別の意味)。最後の形は、同じ区切りの中の、動作の語より前で見る。
+_DRINKS = ("水", "湯", "茶", "コーヒー", "珈琲", "ココア", "牛乳", "ミルク", "ジュース", "酒", "ビール", "ワイン", "スープ", "汁", "ラテ", "ソーダ",
+           "コーラ", "サイダー", "シャンパン", "カクテル", "ウイスキー", "飲み物", "ドリンク", "シェイク", "スムージー", "ラムネ", "何か")
+_WAVE = re.compile("手を振(?:る(?![うわ])|って(?!歩|走|行進|進)|りなが|り(?:続|合|返)|りま[すし]|り?(?=[、。]|$))")
+_ACTS_ASKED = (
+    (_WAVE.pattern, "wav", "waving", "握$|握手"),  # 「振り上げる」「振り下ろす」「振り切る」「振り回す」は、別の動き
+    ("(?<![一-鿿])歩(?:く|いて|きなが|きま[すしわ])", "walk|stroll|strid|step|wander|hik|march|pac", "walking", None),
+    # 「人生を振り返る」は考える動作。体の向きを変えるのは、「を」が無いときと、「後ろを」のような向きのとき
+    ("振り向[かきくいけ]|振り返[るっ]|振り返り(?=なが|ま[すし]|[、。]|$)|ふりむ[かきくいけ]|ふりかえ[るっ]", "turn|back", "looking back",
+     "(?<!後ろ)(?<!うしろ)(?<!背後)(?<!こちら)(?<!こっち)(?<!カメラ)を[^を]{0,6}$"),
+    ("(?<![一-鿿])踊(?!り場|り食|り終|り疲|らされ)", "danc", "dancing", "(?:心|胸|血|肉|文字|見出し)[がも][^、。]{0,4}$"),
+    ("泳(?:ぐ|いで|ぎ(?:なが|回|続|ま[すし]))", "sw[iau]m", "swimming", "(?:目|視線|のぼり)[がも][^、。]{0,4}$"),
+    ("(?<![一-鿿])飛(?:ぶ|んで|びなが|び回|びま[すし])", "fly|flies|flew|flown|flight|soar|jump|leap|glid|hover|hop", "flying",
+     "(?:火花|火の粉|しぶき|汗|血|つば|唾|野次|ヤジ|話|首|噂|うわさ|声|指示|注文|記憶|意識|理性|文字|データ)[がも][^、。]{0,4}$"),
+    ("ジャンプ(?=し|する|中|[、。]|$)|跳(?:ぶ|んで|びなが)|跳ね(?!上げ|橋|返|除)", "jump|leap|hop|bounc", "jumping",
+     "(?:髪|毛|毛先|寝癖|水|泥|油|しぶき|心|心臓|値段|売上)[がも][^、。]{0,4}$"),
+    ("微笑|ほほえ|ほほ笑|笑顔|(?<![一-鿿])笑(?:う(?!膝)|って|った|いなが|いま[すし])", "smil|laugh|grin|giggl|chuckl", "smiling", "[膝ひざ][がも][^、。]{0,4}$"),
+    ("(?<![一-鿿])泣(?:く|いて|きなが|きま[すし])", "cry|cries|cried|weep|wept|sob|tear", "crying", None),
+    ("(?<![一-鿿])(?:眠(?:る(?!街|町|都|森|海|山|宝|財|遺)|って|った|りま[すし])|寝(?:る|て))", "sle[ep]|asleep|nap|doz|slumber|lying|lie|bed", "sleeping",
+     "[下底中墓]に[^、。]{0,4}$"),
+    ("(?<![一-鿿])座(?:る|っ|りま[すし])", "sits?\\b|sitting|sat\\b|seat", "sitting", None),
+    ("(?<![一-鿿])食べ(?:る|て|なが|ま[すし])", "eat|ate\\b|din(?:e|ing)|feed|bit(?:e|ing)|have|having|has|munch|nibbl", "eating", None),
+    # 薬、息、涙、条件を「飲む」は、飲み物を飲む絵ではない
+    ("(?<![一-鿿])飲(?:む|んで|みなが|みま[すし])", "dr[iau]nk|sip|have|having|has", "drinking",
+     "".join(f"(?<!{drink})" for drink in _DRINKS) + "を[^を]*$"),
+    ("(?<![一-鿿])歌(?:う|って|いなが|いま[すし])", "s[iau]ng|song", "singing", None))
+# 「走る」は、乗り物や道、稲妻、痛みにも使う。人や動物が走るときだけ補う。
+_RUNS = re.compile("(?<![一-鿿])走(?:る|って|りなが|りま[すし]|り回|り出|り抜)")
+_RUNNING = r"r[ua]n|rac|dash|gallop|sprint|jog|rush|charg|driv|rid|cycl|bik|speed"
+_VEHICLE = re.compile("車|バス|バイク|船|トラック|タクシー|ボート|新幹線|そり|スキー|スケート")
+_NOT_LEGS = re.compile("緊張|動揺|衝撃|戦慄|痛み|激痛|痛|寒気|悪寒|震え|電流|電気|電撃|稲妻|稲光|亀裂|ひび|裂け目|噂|うわさ|虫唾|血管|傷")
+_RUNNER = re.compile(rf"(?:{'|'.join(_LIVING)})(?:たち|達|ら)?(?:[一二三四五六七八九十数0-9０-９]+[人匹頭羽]|ふたり)?$")
+# 花びらや葉、雪が落ちてくる様子。名前だけが訳に残ると、咲いている桜や、積もった雪の絵になる。
+# 「葉の落ちた木」「雪が降った朝」「降り積もった雪」は、もう落ち終わっている。「散りばめる」「舞台」は別の語。
+_FALLS = ("(?:舞(?![台妓踊子扇姫]|い(?:上が|戻))|散(?!った|らば|らか|り(?:ば|敷|積|終)|[策歩髪乱])|降(?!った|り(?:積|止|や|終)|[参格])"
+          "|落ち(?!た|てい?る|[着込合度]|ぶれ|ぬ))")
+# 「雪の中で舞う少女」「桜が咲く庭で舞う蝶」は、落ちてくる物が別なので、間に「で」「た」「咲」があれば読まない。
+_FALLING_NOW = rf"(?:が[^、。がはをでた咲積]{{0,8}}|の){_FALLS}"
+_FALLING_THINGS = ((rf"桜吹雪|(?<![一-鿿])桜(?:の花(?:びら)?)?{_FALLING_NOW}", "falling cherry blossom petals"),
+                   (rf"花吹雪|(?<!桜の)(?<!桜の花)(?<![一-鿿])(?:花|花びら){_FALLING_NOW}", "falling flower petals"),
+                   (rf"(?<![一-鿿])(?<!言の)(?:落ち葉|枯れ葉|葉|葉っぱ|紅葉){_FALLING_NOW}", "falling leaves"),
+                   (rf"(?<![一-鿿])(?:猛)?吹雪(?=[がのにでをは、。]|$)|(?<![一-鿿])(?:粉|ぼたん|大|初|小|淡)?雪{_FALLING_NOW}", "falling snow"))
+_FALLING = r"fall|fell|flutter|scatter|drift|fly|flies|flew|danc|blow|blew|swirl|float|snowing|snowfall|snowstorm|blizzard"
+# 無い、やんだ、消えた、これから起こる、望むだけ、たとえに使っただけの物と動作は、絵に出してはいけない。
+# 「降る前」「降る5分前」「散る一週間前」。
+_HOW_LONG = "(?:直|少し(?:だけ)?|すぐ|ちょっと|しばらく|[0-9０-９一二三四五六七八九十数何半]+(?:秒|分|時間|日|週間|[かヶカケ]月|年)半?)?"
+_NOT_SHOWN = ("(?![^、。]{0,6}(?:な[いし]|なけれ|無[いしく]|なく|ません|ず(?=[に、。]|$)|以外|抜き|やん|止ん|やみ|止み|禁止|不要|やめ|止め|消え|溶け|とけた|隠れ|沈んだ|終わ"
+              "|失[っいう]|忘れ|[探捜]|思い出|こらえ|我慢|惜し|[りちきえ]そう(?![にな])|枯れ|(?:降り|散り|落ち|咲き|出|上がり)そう|[いりきみびしち見]たい|降れば|を歌|たら(?=[、。]|$)|かも|まで|のを待|苦手|欲し|ほし[いが]|だけにな)"
+              f"|[^、。]{{0,9}}[るうすくむぶぐつ]{_HOW_LONG}前(?:[夜日]|(?![一-鿿を]))"
+              "|[^、。]{0,6}も[^、。]{0,6}な[いく]|[^、。]{0,3}散(?:った|り終)|[^、。]{0,8}季節の前"
+              f"|{_HOW_LONG}前(?:[夜日]|(?![一-鿿を]))|[りちい]{{1,2}}そう|[れえ]ば|っ?て?いた(?=[一-鿿])"
+              "|[うる]?の?(?:よう(?![すや])|ごと)|みたい|の?ふり|ほど|つもり|予定|予報|予感|夢|な(?=[、。]|$)|[ただ](?:あと|後(?!ろ)|跡|こと)"
+              "|の(?:あと|後(?!ろ)|頃|ころ|とき|時代?|声|鳴き声|[音声香匂]|におい|気配|名前|足跡|代わり|手も借り|耳[にをの]|目をし|しっぽを|目線|巣頭)"
+              "|と(?:いう|名[乗付づ]|呼)|に(?:なりた|似|見立|たとえ|例え|人気|向け)|[はもがと]?[^、。]{0,4}[、。](?:どちら|どれ|いずれ)も)")
+_NOT_YET = "もうすぐ|まもなく|間もなく|これから|いつか|もし"
+_ANOTHER_DAY = re.compile(f"{_NOT_YET}|明日|あした|昨日|きのう|昨夜|昨晩|かつて|昔")
+_NOT_YET = re.compile(_NOT_YET)
+_WEATHER = ("rain", "snow", "fog", "rainbow", "fireworks")
+# かぎかっこの中は、作品や店の名前、せりふのことが多い。映す物とは限らないので、補いの手がかりにしない。
+_QUOTED = re.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"")
+_NAMED = re.compile("(?:名前?|名称|愛称|題名|タイトル|店名|曲名)[はがも][^、。]{0,4}$")
+# 物の名前のすぐあとに来てよい語。「車いす」「雪だるま」「森さん」「花ちゃん」のように、ほかのひらがなが続けば別の語か人の名前。
+_AFTER_THING = (r"(?=$|[^ぁ-んァ-ヶー一-鿿々]|[がをにはへでや]|も(?!り)|と|の(?![りち])|から|まで|だけ|など|たち|達|ばかり|ふたり|ひとり"
+                r"|[一二三四五六七八九十百数]+(?:[人匹頭羽本輪台隻両枚面軒杯個着組名機艘]|つ))")
+_ADDED_LIMIT = 4  # 補う語の数の上限。多すぎると、元の文の中身より強く絵に出る
+
+
+def _runs_on_foot(source):
+    """「走る」が、人や動物の足で走ることか。「緊張が走る」「道が海沿いを走る」は、走る人の絵ではない。"""
+    if _VEHICLE.search(source) or _NOT_LEGS.search(source) or not any(living in source for living in _LIVING):
+        return False
+    subject = re.search(f"([^、。が]*)が(?!ら)(?:ながら|[^、。が])*(?:{_RUNS.pattern})", source)
+    return not subject or bool(_RUNNER.search(subject[1]))
+
+
+def missing_words(source, translated):
+    """指示（source）にある大事な物と動作のうち、英文（translated）に無い物の英語。"""
+    if _JAPANESE.search(translated):
+        return []  # 訳せずに日本語のまま残った文では、落ちたかどうかを見分けられない
+
+    def has(words):
+        return re.search(rf"\b(?:{words})", translated, re.IGNORECASE)
+
+    def asked(pattern, unless=None, other_time=None):
+        """指示に、その物や動作が、今の画面に映る物として書かれているか。"""
+        for match in re.finditer(f"(?:{pattern}){_NOT_SHOWN}", source):
+            before = re.split("[、。]", source[:match.start()])[-1]
+            if not (unless and re.search(unless, before) or other_time and other_time.search(before)):
+                return True
+        return False
+
+    source = _QUOTED.sub("〓", source)
+    missing = []
+    if _ANIME_ASKED.search(source) and not _NO_ANIME.search(source) and not re.search("カートゥーン|漫画", source) and not has("anime"):
+        missing.append("anime style")
+    for thing, words, english in _THINGS_ASKED:
+        # 前に漢字やカタカナが付く物は、別の語（紙吹雪の雪、電車の車）の一部なので見ない。
+        found = asked(rf"(?<![一-鿿々ァ-ヶー])(?:{thing}){_AFTER_THING}", _NAMED, _ANOTHER_DAY if english in _WEATHER else None)
+        if found and not has(words):
+            missing.append(english)
+    for falling, english in _FALLING_THINGS:
+        if asked(falling, None, _ANOTHER_DAY) and not re.search("吹雪の(?:刺青|入れ墨|タトゥー|柄|模様|着物|浴衣|絵)", source) and not has(_FALLING):
+            missing = [word for word in missing if word.rstrip("s") not in english and word != "flower petals"]
+            missing.append(english)
+            break
+    for act, words, english, unless in _ACTS_ASKED:
+        if asked(act, unless, _NOT_YET) and not has(words):
+            missing.append(english)
+    if _runs_on_foot(source) and asked(_RUNS.pattern, None, _NOT_YET) and not has(_RUNNING):
+        missing.append("running")
+    return missing[:_ADDED_LIMIT]
+
+
 # ひらがなで書いた名詞の、翻訳モデルに正しく伝わる書き方。ひらがなのままだと、りすが fly、ぞうが dog、
 # 電車が gurneys になり、頼んだ物が絵に出ない。書き換えた形が正しく訳されることを、翻訳モデルで確かめた語だけを入れる。
 _KANA_NAMES = {
@@ -1006,10 +1182,16 @@ def drop_pronoun(translated):
     return " ".join(part for part in (_PRONOUN.sub("", sentence) for sentence in sentences) if part)
 
 
-_WAVE = re.compile(r"手を振(?!り(?:ほど|払|切))")
 _SHAKE_HAND = re.compile(r"\b(?P<verb>shakes?|shaking|shook)(?=(?: \w+)? hands?\b)", re.IGNORECASE)
 _WAVE_FORMS = {"shake": "wave", "shakes": "waves", "shaking": "waving", "shook": "waved"}
 _ANIME_STYLE = re.compile(r"\b(?:animat(?:ed|ing|ion)|cartoon)(?:(?P<space>[ -])style\b)|\banimated\b", re.IGNORECASE)
+# 「アニメーション」は、日本のアニメに限らないので直さない。
+_ANIME = re.compile("アニメ(?!ー)")
+# 画風を頼む言い方。「アニメを見る」「アニメショップ」「アニメのポスター」は、アニメの絵を頼んでいない。
+_ANIME_ASKED = re.compile(rf"アニメ(?:風|調|っぽ|ちっく|みたい|スタイル|タッチ|塗り|絵|画|作画|キャラ|美?少女|で?(?=[、。 　]|$)|の(?!{_ANIME_WORK}))")
+_CARTOON = re.compile(r"\b(?:cartoons?|animations?|animated)\b", re.IGNORECASE)
+# 「滝」の訳の falls は、続く動詞の fall と並ぶと、滝の絵にならない。
+_FALLS_NOUN = re.compile(r"\b(?P<the>(?:the|a|big|large|great) )falls(?: (?P<verb>fall|flow|pour|run)\b)?", re.IGNORECASE)
 _TWO = ("二人", "ふたり", "2人", "２人")
 _THE_TWO = re.compile(r"^(?:The two|Both) of (?:us|them|you)\b|^The two(?= (?:who|that|we|at|in|on)\b)")
 _TWO_DOING = re.compile(r"^Two(?= [a-z]+ing\b)")
@@ -1025,13 +1207,18 @@ def picture_words(source, translated):
     「手を振る」が shake her hand だと握手の絵、「花火を見る二人」が The two だと人でない物（熊、犬）の絵になる。
     「カフェで話す二人」は We'll talk と訳され、このあと主語が落ちるので、人が二人いることが絵に伝わらない。
     「アニメ風」の animated や cartoon-style は、アニメではなく海外の漫画の絵になる。
+    「滝」の The falls は、滝の絵にならない。
     """
     if _WAVE.search(source) and "握手" not in source:
         translated = _SHAKE_HAND.sub(lambda match: _WAVE_FORMS[match["verb"].lower()], translated)
-    if "アニメスタイル" in source and "カートゥーン" not in source:
+    if "アニメスタイル" in source and "カートゥーン" not in source and not _NO_ANIME.search(source):
         translated = re.sub(r"\bof animation(?=\W*$)", "of animation style", translated)
         translated = _ANIME_STYLE.sub(lambda match: f"anime{match['space']}style" if match["space"] else "anime", translated)
         translated = re.sub(r"\bof anime style\b", "in anime style", re.sub(r"\b([Aa]) (?=anime\b)", r"\1n ", translated), flags=re.IGNORECASE)
+    if _ANIME.search(source) and not re.search("カートゥーン|漫画", source) and not _NO_ANIME.search(source):
+        translated = re.sub(r"\b([Aa]) (?=anime\b)", r"\1n ", _CARTOON.sub("anime", translated))
+    if "滝" in source and not re.search("waterfall", translated, re.IGNORECASE):
+        translated = _FALLS_NOUN.sub(lambda match: match["the"] + "waterfall" + (f" {match['verb']}s" if match["verb"] else ""), translated)
     if source.endswith(_TWO):
         translated = _THE_TWO.sub("Two people", translated)
         if _DOING_TWO.search(source):
@@ -1187,7 +1374,7 @@ def translate(text):
         fixed = fixed or fixed_words(known) or motion(known)
         if fixed:
             return fixed
-        prepared = style_suffix(unit)
+        prepared = plain_words(style_suffix(unit))
         if "菜の花" in prepared:
             translated = rapeseed(prepared)
         elif "太陽花" in prepared:
@@ -1201,6 +1388,7 @@ def translate(text):
     translated = join_clauses(fixed or one(unit) for unit, fixed in units)
     if not translated:
         raise ValueError(UNTRANSLATED)
+    translated = join_clauses((translated, *missing_words("。".join(unit for unit, _ in units), translated)))
     stage("英訳", translated)
     return translated
 
@@ -1264,20 +1452,24 @@ def drop_reader(pipe):
     gc.collect()  # 部品の中の参照が輪になっていて、手を放しただけではメモリーが戻らない
 
 
-def turbo_size(size, draft=False):
-    """SD-Turbo が実際に描く寸法。画面の表示にも使うため、ここで torch を読み込まない。"""
-    scale = (320 if draft else 512) / max(size)
+def turbo_size(size):
+    """SD-Turbo が初めに描く寸法。学習した大きさ（512）より小さく描くと、人や動物の形が崩れるので、下書きでも縮めない。
+
+    画面の表示にも使うため、ここで torch を読み込まない。"""
+    scale = 512 / max(size)
     return tuple(round(side * scale / 8) * 8 for side in size)
 
 
 REFINE_LONG, REFINE_AREA = 1024, 1024 * 576
-REFINE_STEP = 250  # 描き足しで戻すノイズの段（0〜999）。小さいと元の絵のぼやけが残り、大きいと構図が変わる
+# 描き直すときに戻すノイズの段（0〜999）。小さいと元の絵の崩れが残り、大きいと構図が変わる。
+# 初めの描き直しは、構図だけを残して、手足や顔の形を整える。次は、細部を足す。
+REDRAW_STEP, REFINE_STEP = 600, 250
 
 
 def turbo_refined_size(size, draft=False):
-    """描き足し（GPU）か超解像（CPU）のあとの寸法。どちらもしないとき（下書き、小さい出力）は turbo_size と同じ。画面の表示にも使う。"""
+    """描き直しか超解像のあとの寸法。どちらもしないとき（下書き、小さい出力）は turbo_size と同じ。画面の表示にも使う。"""
     if draft or max(size) <= 512:
-        return turbo_size(size, draft)
+        return turbo_size(size)
     scale = min(1, REFINE_LONG / max(size), math.sqrt(REFINE_AREA / (size[0] * size[1])))
     return tuple(int(side * scale / 8) * 8 for side in size)
 
@@ -1292,36 +1484,43 @@ def keep_colors(image, original):
     return Image.fromarray((drawn + before - now).clip(0, 255).round().astype(np.uint8))
 
 
-def turbo_refine(pipe, embed, image, size, noise):
-    """小さく描いた絵を拡大し、弱いノイズを足して描き直す。輪郭と細部が、拡大だけのときより出る。
+def redraws(small, large):
+    """small で描いた下絵を large の絵に仕上げるまでの、描き直す寸法とノイズの段。
 
-    ノイズは全部のコマで同じ物を渡す。コマごとに変えると、細部がちらつく。"""
-    from PIL import Image
+    初めから大きく描くと、人や犬が 2 つに増えやすい。小さく描いた構図を残して描き直せば、増えずに形が整う。
+    """
+    if tuple(small) == tuple(large):
+        return []
+    middle = tuple(int(side * .75 / 8) * 8 for side in large)
+    if max(middle) <= max(small):
+        return [(large, REDRAW_STEP)]
+    return [(middle, REDRAW_STEP), (large, REFINE_STEP)]
+
+
+def turbo_refine(pipe, embed, image, size, noise, step=REFINE_STEP):
+    """小さく描いた絵を拡大し、ノイズを足して描き直す。輪郭と細部が、拡大だけのときより出る。"""
+    from PIL import Image, ImageFilter
     scale = pipe.vae.config.scaling_factor
     enlarged = image.convert("RGB").resize(size, Image.Resampling.LANCZOS)
     pixels = pipe.image_processor.preprocess(enlarged)
     clean = pipe.vae.encode(pixels.to(noise.device, noise.dtype)).latent_dist.mode() * scale
-    keep = float(pipe.scheduler.alphas_cumprod[REFINE_STEP])
+    keep = float(pipe.scheduler.alphas_cumprod[step])
     noisy = math.sqrt(keep) * clean + math.sqrt(1 - keep) * noise
-    predicted = pipe.unet(noisy, REFINE_STEP, encoder_hidden_states=embed).sample
+    predicted = pipe.unet(noisy, step, encoder_hidden_states=embed).sample
     clean = (noisy - math.sqrt(1 - keep) * predicted) / math.sqrt(keep)
     decoded = pipe.vae.decode(clean / scale).sample
     if not bool(decoded.isfinite().all()):
         raise ArithmeticError("描き足した絵の値が壊れました。")
-    return keep_colors(pipe.image_processor.postprocess(decoded)[0].convert("RGB"), enlarged)
+    redrawn = keep_colors(pipe.image_processor.postprocess(decoded)[0].convert("RGB"), enlarged)
+    # 弱いノイズで描き直した絵は、輪郭が少し眠い。仕上げのときだけ、線と毛並みを軽く立てる。
+    return redrawn.filter(ImageFilter.UnsharpMask(1.5, 80, 0)) if step == REFINE_STEP else redrawn
 
-
-# 画面の「変化」の値（標準は .55）に掛けて、始めと終わりのノイズの離れ具合（ラジアン）にする割合。
-# 絵によっては 0.13 ラジアンで空が現れ、0.55 では人の服の前後が入れ替わる。標準（0.11）を今より大きくしない。
-TURBO_CHANGE = .2
 
 SHARPEN_UNAVAILABLE = ("超解像モデル（約 5 MB）を使えないため、{}×{} の絵をそのまま拡大して作ります。細部は少しぼやけます。"
                        "インターネットにつながる所で作り直すと、輪郭がはっきり出ます。")
 
 
-def plain_enlarge(image, size):
-    from PIL import Image
-    return image.resize(size, Image.Resampling.LANCZOS)
+REFINE_STOPPED = "メモリーが足りないなどの理由で描き直せないため、{}×{} の絵を拡大して作ります。"
 
 
 def turbo_enlarger(small):
@@ -1408,58 +1607,77 @@ def headroom(unet, plain, width, height):
             hook.remove()
 
 
-def turbo_frames(prompt, size, count, seed, motion, draft=False, refine=None):
-    """refine は描き足しをするかどうか。None なら GPU のときだけする（CPU では 1 枚の時間が5 倍以上になるため）。
+def turbo_picture(prompt, size, seed, draft=False):
+    """1 枚の絵を描き、描き直すたびに、そこまでの絵を返す（最後の物がいちばん良い）。
 
-    描き足さないときは、軽い超解像モデルで同じ寸法まで拡大する。"""
+    途中の絵も返すのは、メモリーの少ない PC で描き直しの途中に止まっても、それまでの絵で動画にできるようにするため。
+    描き直せないときは、軽い超解像モデルで同じ寸法まで拡大する。"""
     import torch
     pipe, device, dtype = turbo_model()
-    width, height = turbo_size(size, draft)
-    large = turbo_refined_size(size, draft)
-    refine = (device == "cuda" if refine is None else refine) and large != (width, height)
-    if refine:
-        detail = torch.randn((1, pipe.unet.config.in_channels, large[1] // 8, large[0] // 8),
-                             generator=torch.Generator(device=device).manual_seed(seed + 2), device=device, dtype=dtype)
-    enlarge = None if refine or large == (width, height) else turbo_enlarger((width, height))
-    generator = torch.Generator(device=device).manual_seed(seed)
-    shape = (1, pipe.unet.config.in_channels, height // 8, width // 8)
-    # Reuse the composition while varying the noise field smoothly in time.
-    base, change = [torch.randn(shape, generator=generator, device=device, dtype=dtype) for _ in range(2)]
+    small, large = turbo_size(size), turbo_refined_size(size, draft)
+    steps = redraws(small, large)
+
+    def noise(shape, number):
+        return torch.randn((1, pipe.unet.config.in_channels, shape[1] // 8, shape[0] // 8),
+                           generator=torch.Generator(device=device).manual_seed(seed + number), device=device, dtype=dtype)
+
     with torch.inference_mode():
         embed = pipe.encode_prompt(prompt, device, 1, False)[0]
         plain = pipe.encode_prompt(HEADROOM_PROMPT, device, 1, False)[0] if wants_headroom(prompt) else None
         drop_reader(pipe)
-        for index in range(count):
-            phase = index / (count - 1)
-            angle = phase * motion * TURBO_CHANGE
-            noise = math.cos(angle) * base + math.sin(angle) * change
-            stage("AI作画", f"{index + 1} / {count} 枚")
-            with headroom(pipe.unet, plain, width, height):
-                image = pipe(prompt_embeds=embed, latents=noise, width=width, height=height,
-                             generator=torch.Generator(device=device).manual_seed(seed),
-                             num_inference_steps=1, guidance_scale=0.0).images[0]
-            if refine:
-                try:
-                    image = turbo_refine(pipe, embed, image, large, detail)
-                except Exception as exc:
-                    # 途中のコマで切り替えると、そこから絵の細かさが変わる。やめるのは最初の 1 枚のときだけにする。
-                    if index or type(exc).__name__ not in ("OutOfMemoryError", "ArithmeticError"):
-                        raise
-                    refine = False
+        stage("AI作画", "下絵を描いています")
+        with headroom(pipe.unet, plain, *small):
+            image = pipe(prompt_embeds=embed, latents=noise(small, 0), width=small[0], height=small[1],
+                         generator=torch.Generator(device=device).manual_seed(seed),
+                         num_inference_steps=1, guidance_scale=0.0).images[0]
+        yield image
+        for number, (shape, step) in enumerate(steps, 1):
+            stage("AI作画", f"絵を描き直しています（{number} / {len(steps)} 回目）")
+            try:
+                image = turbo_refine(pipe, embed, image, shape, noise(shape, number + 1), step)
+            except Exception as exc:
+                # GPU か主記憶のメモリー不足、壊れた値など。そこまでの絵があるので、作成は止めない。
+                stage(LOGGED, f"描き直しを途中でやめました: {type(exc).__name__}: {exc}")
+                stage("AI作画", REFINE_STOPPED.format(*image.size))
+                if device == "cuda":
                     torch.cuda.empty_cache()
-                    stage("AI作画", f"GPU のメモリーが足りないなどの理由で描き足せないため、{width}×{height} の絵を拡大して作ります。")
-                    enlarge = turbo_enlarger((width, height))
-            if enlarge:
-                try:
-                    image = enlarge(image, large)
-                except Exception:
-                    stage("AI作画", SHARPEN_UNAVAILABLE.format(width, height))
-                    enlarge = None
-                    if index:
-                        # 途中で使えなくなっても作成を止めず、大きさの違う絵も混ぜない。
-                        enlarge = plain_enlarge
-                        image = enlarge(image, large)
+                break
             yield image
+        if tuple(image.size) == tuple(large):
+            return
+        if enlarge := turbo_enlarger(image.size):
+            try:
+                image = enlarge(image, large)
+            except Exception as exc:
+                stage(LOGGED, f"超解像を使えませんでした: {type(exc).__name__}: {exc}")
+                stage("AI作画", SHARPEN_UNAVAILABLE.format(*image.size))
+            else:
+                yield image
+
+
+def fine_prompt(text):
+    """「きれいな絵」に読ませる文。日本語のまま読めるので、長さや画面の比などの設定の言葉だけを外す。"""
+    return "、".join(content_clauses(text)) or text if _JAPANESE.search(text) else text
+
+
+def fine_draw(config):
+    """「きれいな絵」で 1 枚を描く。止まったときは、親が別の作り方で描き直すので、理由だけを残して終わる。"""
+    try:
+        import fine_picture
+    except ImportError:
+        from moviemaker import fine_picture
+    import torch
+    from PIL import Image
+    torch.set_num_threads(max(1, min(8, torch.get_num_threads())))
+    made = Path(config["folder"]) / "0000.png"
+    whole = made.with_suffix(".whole")
+    fine_picture.draw(config["words"], *config["drawn"], config["seed"], whole,
+                      lambda done, text: stage(FINE_PROGRESS, [round(done, 4), text]), log=lambda text: stage(LOGGED, text))
+    with Image.open(whole) as image:
+        if image.convert("L").getextrema()[1] < 4:
+            raise ValueError(BLACK)
+    whole.replace(made)
+    stage("preview", 0)
 
 
 VACE = "Wan-AI/Wan2.1-VACE-1.3B-diffusers"
@@ -1540,6 +1758,35 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     yield from (frames[5:5+count] if context else frames)
 
 
+def patiently(action):
+    """ファイルの操作 action を行う。ほかのソフト（画面、ウイルス対策）が読んでいる間の失敗は、少し待ってやり直す。
+
+    Windows では、読まれている間のファイルを、置き換えることも消すこともできない。"""
+    for _ in range(9):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(.1)
+    return action()
+
+
+def save_picture(image, folder, number):
+    """絵を、番号の名前（0000.png など）で folder に書き、使った番号を返す。前の絵があれば置き換える。
+
+    前の絵が読まれ続けて置き換えられなければ、次の番号で書く。親は、番号のいちばん大きい物を使う（ai_movie.newest_picture）。
+    書いている途中で止まっても前の絵が残るように、別の名前で書き終えてから、名前を替える。"""
+    def write():
+        part = folder / f"{number:04d}.part"
+        image.save(part, format="PNG")
+        part.replace(part.with_suffix(".png"))
+    try:
+        patiently(write)
+    except PermissionError:
+        number += 1
+        patiently(write)
+    return number
+
+
 def main(config):
     if config["engine"] == "lighting":
         from lighting import stabilize
@@ -1572,6 +1819,13 @@ def main(config):
         elif missing:
             raise ValueError(RIFE_UNAVAILABLE)
         return
+    if config["engine"] == "fine":
+        fine_draw(config)
+        return
+    if config["engine"] == "parallax":
+        from parallax import draw
+        draw(config, stage)
+        return
     if config["engine"] == "rife":
         from key_motion import draw
         draw(config, stage)
@@ -1600,6 +1854,18 @@ def main(config):
     prompt = config["prompt"] if config["engine"]=="wan22" else translate(config["prompt"])
     size = config["size"]
     count = config["count"]
+    if config["engine"] == "turbo":
+        folder = Path(config["folder"])
+        # GPU での作画をやめて描き直すとき、消せなかった絵が残ることがある。その番号から始めて、新しい絵をいちばん後ろにする。
+        made = max((int(left.stem) for left in folder.glob("[0-9]*.png")), default=0)
+        for image in turbo_picture(prompt, size, config["seed"], config["draft"]):
+            image = image.convert("RGB")
+            if image.convert("L").getextrema()[1] < 4:
+                raise ValueError(BLACK)
+            made = save_picture(image, folder, made)
+            stage("preview", made)
+        stage("完了", "絵の描画が完了しました")
+        return
     if config["engine"] == "ltx":
         from ltx_video import infer
         frames = infer(config,reference_image(config["reference"]),prompt,stage)
@@ -1608,10 +1874,8 @@ def main(config):
         frames = infer(config,reference_image(config["reference"]),stage,translate)
     elif config["engine"] == "vace":
         frames = wan_frames(prompt, size, count, config["seed"], config.get("reference"), config.get("context"), config.get("anchor",False))
-    elif config["engine"] == "wan":
-        frames = wan_frames(prompt, size, count, config["seed"])
     else:
-        frames = turbo_frames(prompt, size, count, config["seed"], config["motion"], config["draft"])
+        frames = wan_frames(prompt, size, count, config["seed"])
     from idle_review import sample_check, warning
     review = sample_check(config)
     for i, image in enumerate(frames):
@@ -1619,15 +1883,14 @@ def main(config):
         if config["engine"] == "ltx":
             if image.size != tuple(size):
                 raise ValueError("LTX の出力サイズが指定と一致しないため、拡縮せず停止しました。")
-        elif not config.get("drawn_size"):
-            # drawn_size のときは、作画の寸法のまま補間へ渡す（出力の寸法への拡大は補間のあと）。
+        else:
             image = fit_frame(image, size)
         if review and i < count-1:
             review.add(image, i)
         if image.convert("L").getextrema()[1] < 4:
             raise ValueError(BLACK)
         image.save(Path(config["folder"]) / f"{i:04d}.png")
-        if config["engine"] == "turbo" or i % 8 == 0:
+        if i % 8 == 0:
             stage("preview", i)
     if review and review.failures:
         stage("要確認", warning(review, 16 if config["engine"]=="vace" else 24))

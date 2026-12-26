@@ -49,7 +49,7 @@ class LightModelTest(unittest.TestCase):
         cls.addClassCleanup(torch.set_num_threads, threads)
 
     def frames(self, folder, *, keep_reader=False):
-        """アプリと同じ道（generate_ai.turbo_frames）で 2 枚描く。戻り値は、絵と、描き始めたときに文を読む部品があったか。"""
+        """アプリと同じ道（generate_ai.turbo_picture）で、シードの違う 2 枚を描く。戻り値は、絵と、描き始めたときに文を読む部品があったか。"""
         from moviemaker import generate_ai
         seen, load = [], generate_ai.turbo_model
 
@@ -67,8 +67,9 @@ class LightModelTest(unittest.TestCase):
               mock.patch.object(generate_ai, "stage"), mock.patch.object(generate_ai, "drop_reader", drop),
               mock.patch.object(generate_ai, "turbo_enlarger", return_value=None),
               mock.patch.object(generate_ai, "turbo_size", return_value=(64, 64)),
+              mock.patch.object(generate_ai, "turbo_refined_size", return_value=(64, 64)),
               mock.patch("torch.cuda.is_available", return_value=False)):
-            made = [frame.tobytes() for frame in generate_ai.turbo_frames("a dog", [64, 64], 2, 7, .5)]
+            made = [frame.tobytes() for seed in (7, 8) for frame in generate_ai.turbo_picture("a dog", [64, 64], seed)]
         self.assertTrue(seen)
         return made, any(seen)
 

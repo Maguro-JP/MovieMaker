@@ -171,6 +171,7 @@ class FullCheck:
         panel = self.window.instructions
         panel.prompt.setPlainText(PROMPT)
         panel.engine.setCurrentIndex(panel.engine.findData("turbo"))
+        panel.density.setCurrentIndex(panel.density.findData(4))  # 「きれいな絵」は、取得の有無と PC の速さで時間が大きく変わる
         panel.seconds.setValue(SECONDS)
         if not panel.run_button.isEnabled():
             raise CheckFailed("指示を書いても、作成のボタンを押せません")
@@ -226,7 +227,7 @@ class FullCheck:
     def only_bundled(self):
         """できた動画が、同梱の AI 用の Python だけで、代わりの作り方をせずに作った物かを確かめる。"""
         from . import bundled_ai
-        from .ai_movie import BLEND_NOTICES
+        from .ai_movie import BLEND_NOTICES, PLAINER_NOTICES
         pythons = [name for name in self.launched if PYTHON.search(name)]
         others = sorted({name for name in pythons if not bundled_ai.is_bundled(name)})
         if others:
@@ -234,7 +235,7 @@ class FullCheck:
         if not pythons:
             raise CheckFailed("同梱の AI 用の Python が動いていません")
         for title, detail in self.told:
-            if detail in BLEND_NOTICES or "ぼやけ" in detail:
+            if detail in (*BLEND_NOTICES, *PLAINER_NOTICES) or "ぼやけ" in detail or "描き直せない" in detail:
                 raise CheckFailed(f"代わりの作り方で仕上げました: {title}  {detail}")
         return {"ai_python_launches": len(pythons)}
 

@@ -7,10 +7,11 @@ from pathlib import Path
 import re
 import tempfile
 
-from .ai_movie import BLEND_NOTICES, RIFE_CHECKING, ai_python, generate, rife_keeps_stopping, rife_ready, run_drawing, run_process
+from . import fine_choice
+from .ai_movie import BLEND_NOTICES, ai_python, fine_resting, generate, run_drawing, run_process
 from .atomic_output import atomic_output, publish_new_file
 from .save_location import moved_note, ready_work_folder, save_video, work_folder
-from .cutting import JOINS, Clip, Movie, run_ffmpeg
+from .cutting import JOINS, SIZES, Clip, Movie, run_ffmpeg
 from .instruction import Request
 from .media_check import require_decodable_video, source_codec, source_color
 
@@ -21,7 +22,7 @@ CANVASES = {
 }
 FX = ("なし", "雨", "雨と足音", "足音", "波", "風", "鈴")
 MOODS = ("幻想的", "静か", "軽快", "なし")
-ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
+ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "fine": f"AI 作画 {fine_choice.NAME}", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
 # 「AI 作画で作る」で替える生成モデル。チャットの「文章から動画 / AI 作画」と同じ細かさの物
 DRAWING = "standard"
 # 1 場面の長さの上限。Wan 2.1 系は 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
@@ -671,35 +672,23 @@ def made_path(story, shot, folder, picture=""):
 
 
 BLENDED = "-blend"
-# 重ね合わせで作った場面を使うときの知らせ。あとで作画からやり直すことを、先に伝えておく。
-BLEND_REUSED = "重ね合わせで作った映像を再利用します。補間モデルを使えるようになると、補間で作り直します。"
-# 補間の処理が止まるせいで重ね合わせになった場面を使うときの知らせ。描き直しても同じ仕上がりになる。
-BLEND_KEPT = "重ね合わせで作った映像を再利用します。この PC では補間の処理が途中で止まるため、作り直しません。"
 # 重ね合わせで作った場面を作り直す前の知らせ。字幕や音楽だけを変えた仕上げ直しでも、作画が始まる理由を伝える。
-BLEND_REMAKE = "補間モデルを使えるようになったため、重ね合わせで作った場面を、補間で作り直します。"
+BLEND_REMAKE = "前の版が絵の重ね合わせで作った場面を、今の作り方で作り直します。"
+
+
+# 「きれいな絵」を使えず、標準の絵で作った場面についての、同じ知らせ
+FINE_REUSED = f"標準の絵で作った映像を再利用します。「{fine_choice.NAME}」を使えるようになると、作り直します。"
+FINE_REMAKE = f"「{fine_choice.NAME}」を使えるようになったため、標準の絵で作った場面を作り直します。"
 
 
 def blended_path(path):
-    """補間モデルを取得できず、絵の重ね合わせで作った場面の保存先。補間で作った場面（path）と分ける。"""
+    """選んだ作り方を使えず、代わりの作り方（絵の重ね合わせ、標準の絵）で作った場面の保存先。選んだとおりの場面（path）と分ける。"""
     return path.with_name(path.stem + BLENDED + path.suffix)
 
 
 def is_blended(path):
-    """絵の重ね合わせで作った場面の映像か。"""
+    """代わりの作り方で作った場面の映像か。"""
     return path.stem.endswith(BLENDED)
-
-
-def interpolation_ready(check, progress):
-    """重ね合わせで作った場面を、補間で作り直せるかどうか。確かめられないときは、作り直さない。"""
-    def note(name, detail):
-        if detail == RIFE_CHECKING:
-            progress(f"{name}  {detail}")
-    try:
-        with work_folder() as tmp:
-            return rife_ready(tmp, check, note, optional=True)
-    except Exception:
-        check()  # 中止は、そのまま伝える
-        return False
 
 
 def picture_file(engine, reference, folder):
@@ -724,25 +713,27 @@ def visual(story, shot, folder, check, progress):
         story = replace(story, engine=shot.made.engine)
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
-    stopping = is_blended(path) and rife_keeps_stopping()
-    remaking = is_blended(path) and not stopping and interpolation_ready(check, progress)
-    if remaking:
-        # 重ね合わせで作った場面は、補間モデルを使えるようになったら作り直す。使えない間は、そのまま使う。
+    fine = story.engine == "fine"
+    drawable = fine and fine_choice.ready() and not fine_resting()
+    if is_blended(path) and (drawable or not fine):
+        # 重ね合わせの場面は、物が二重に見える。今の AI 作画は補間を使わないので、どの PC でも作り直せる。
+        # 標準の絵で代わりに作った場面は、「きれいな絵」を使えるようになったら作り直す。使えない間は、そのまま使う。
         path = path.with_name(path.stem[:-len(BLENDED)] + path.suffix)
-        progress(BLEND_REMAKE)
+        progress(FINE_REMAKE if fine else BLEND_REMAKE)
     if not path.exists():
         req = Request(visual_prompt(story, shot), None, shot.seconds, 24, str(path),
-                      size=CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan", "vace", "vace_cpu") else "turbo",
+                      # きれいな絵は、出力と同じ大きさの映像にする。小さい映像にすると、描いた細部が消える
+                      size=SIZES[CANVASES[story.canvas][1]] if fine else CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan", "vace", "vace_cpu") else "turbo",
                       reference=reference, anchor=story.anchor,
-                      seed=story.seed + shot.take, density=1 if story.engine=="turbo" else 4)
+                      seed=story.seed + shot.take, density=fine_choice.DRAFT if story.engine=="turbo" else fine_choice.FINE if drawable else fine_choice.STANDARD)
         blended = []
+        if fine and not drawable:
+            # 壊れた物は片付けてあり、無い物に見える。休んでいる間は、止まったときの理由を伝える
+            blended.append(fine_resting() or fine_choice.missing() or fine_choice.STOPPED)
+            progress(blended[0])
         def note(name, detail):
-            if detail in BLEND_NOTICES:
+            if detail in BLEND_NOTICES or fine and fine_choice.INSTEAD in str(detail):
                 blended.append(detail)
-            if remaking and detail == RIFE_CHECKING:
-                # 確認は済んでいる。同じ確認の文の代わりに、作り直す理由を、作画が始まるまで出しておく。
-                progress(BLEND_REMAKE)
-                return
             progress(f"{name}  {detail}")
         def build(tmp):
             generate(req, tmp, check, note)
@@ -756,7 +747,7 @@ def visual(story, shot, folder, check, progress):
         if blended:
             path = blended_path(path)
     elif is_blended(path):
-        progress(BLEND_KEPT if stopping else BLEND_REUSED)
+        progress(FINE_REUSED)
     else:
         progress("作成済みの映像を再利用します")
     return path

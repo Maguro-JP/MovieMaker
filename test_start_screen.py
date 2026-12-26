@@ -17,7 +17,7 @@ from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QPushButton
 
-from moviemaker import desktop, first_setup, getting_started, playback, video_preflight  # noqa: E402
+from moviemaker import desktop, fine_model_store, first_setup, getting_started, playback, video_preflight  # noqa: E402
 from moviemaker.chat import Chat  # noqa: E402
 from moviemaker.desktop import Editor, create_application  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
@@ -44,6 +44,8 @@ class Case(unittest.TestCase):
         for name in ("model_ready", "translator_ready", "writer_ready"):
             self.enterContext(patch.object(first_setup, name, return_value=True))
         self.enterContext(patch.object(video_preflight, "nvidia_absent", return_value=False))
+        # 「きれいな絵」の勧めと欄は、メモリーの大きさと取得の有無で変わる。勧めは test_fine_choice.py で確かめる
+        self.enterContext(patch.object(fine_model_store, "total_memory", return_value=8 * 2 ** 30))
         self.offer = self.enterContext(patch.object(getting_started, "offer_setup"))
         self.job = self.enterContext(patch("moviemaker.desktop.InstructionJob"))
 

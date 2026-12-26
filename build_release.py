@@ -26,7 +26,7 @@ LAUNCHERS = {
     "moviemaker-server.bat": _BAT_SERVER,
 }
 
-FILES = ["README.md", "CHANGELOG.md", "VERSION"]
+FILES = ["README.md", "CHANGELOG.md", "VERSION", "licenses/Depth-Anything-V2.txt"]
 
 
 def build() -> str:
@@ -39,7 +39,7 @@ def build() -> str:
     pkg_dir = os.path.join(ROOT, "moviemaker")
     members = []
     for fn in sorted(os.listdir(pkg_dir)):
-        if fn.endswith(".py"):
+        if fn.endswith((".py", ".onnx")):  # .onnx は、奥行きのモデル（tools/build_models.py depth が置く）
             members.append((os.path.join(pkg_dir, fn), f"{name}/moviemaker/{fn}"))
     for fn in FILES:
         members.append((os.path.join(ROOT, fn), f"{name}/{fn}"))

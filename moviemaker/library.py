@@ -54,7 +54,7 @@ def forget(settings, path):
     settings.remove(_key(path))
 
 
-WORDS = ("engine", "model_path", "model_profile", "reference", "warning")
+WORDS = ("engine", "model_path", "model_profile", "reference", "warning", "picture")
 
 
 def _date(value):

@@ -39,15 +39,15 @@ NOT_READY = "AI の準備がまだです。"
 CPU_CAN = "立ち絵の待機・AI 作画・相談が使えます。"
 CPU_NOTE = CPU_CAN + "Wan や LTX などの動画モデルは、NVIDIA の GPU がある PC で使えます。"
 CPU_MODEL_NOTE = ("この PC の AI 用の環境は CPU 用です。動画モデルは NVIDIA の GPU がある PC で使えます"
-                  "（「AI 作画 / SD-Turbo」は、この PC でも使えます）。")
+                  "（「AI 作画」は、この PC でも使えます）。")
 # NVIDIA の GPU はあるのに使えなかった PC で、CPU_MODEL_NOTE の代わりに出す文
-GPU_UNUSED_NOTE = ("この PC の AI 用の環境は CPU 用なので、動画モデルは使えません（「AI 作画 / SD-Turbo」は使えます）。"
+GPU_UNUSED_NOTE = ("この PC の AI 用の環境は CPU 用なので、動画モデルは使えません（「AI 作画」は使えます）。"
                    "NVIDIA の GPU を使えなかった理由は、上の「AI の準備」に出ています。")
 # 同梱の一式で動いている PC で、CPU_NOTE と CPU_MODEL_NOTE の代わりに出す文
 BUNDLED_READY = "準備なしで使えます（CPU 用）。"
 BUNDLED_NOTE = CPU_CAN + "Wan や LTX などの動画モデルは、NVIDIA の GPU 用の準備をすると使えます（選んで作成するときにも始められます）。"
 BUNDLED_MODEL_NOTE = ("動画モデルには、NVIDIA の GPU 用の「AI の準備」が要ります。選んで作成するときに始められます"
-                      "（「AI 作画 / SD-Turbo」は、準備なしで使えます）。")
+                      "（「AI 作画」は、準備なしで使えます）。")
 # 残した理由は前の準備のときの GPU の物なので、GPU を替えた人には、やり直せば使えることを伝える
 GPU_CHANGED = "GPU を替えたときは、「AI の準備」をやり直してください。"
 SETUP_LATER = ("AI の準備がまだのため、作成していません。"

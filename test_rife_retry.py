@@ -266,7 +266,7 @@ class JoinLimitTest(_SourceTest):
 
 
 class _SceneTest(unittest.TestCase):
-    """短編の場面を、代役の作画（補間モデルを使えなければ重ね合わせ）で作る。"""
+    """短編の場面を、代役の作画で作る。"""
 
     @classmethod
     def setUpClass(cls):
@@ -285,17 +285,12 @@ class _SceneTest(unittest.TestCase):
         self.folder = Path(tmp.name)
         self.shot = Shot("海辺を歩く猫")
         self.story = Story("test", (self.shot,), engine="turbo")
-        self.ready = False   # 補間モデルを使えるか
         self.fail = None     # 作画の途中で出す失敗
         self.generated, self.progress = [], []
 
     def _generate(self, req, destination, check, stage, *args, **kw):
         stage("AI", "生成環境を起動しています。")
-        if req.engine == "turbo":
-            stage("補間", ai_movie.RIFE_CHECKING)  # 作る側も、作画の前に補間モデルを確かめる
-        self.generated.append("補間" if self.ready or req.engine != "turbo" else "重ね合わせ")
-        if self.generated[-1] == "重ね合わせ":
-            stage("補間", ai_movie.RIFE_FALLBACK)
+        self.generated.append(req.engine)
         stage("作画", "1/3")
         if self.fail:
             raise self.fail
@@ -304,39 +299,33 @@ class _SceneTest(unittest.TestCase):
     def _visual(self, story=None):
         from moviemaker.story import visual
         self.progress.clear()
-        with patch("moviemaker.story.generate", side_effect=self._generate), \
-             patch("moviemaker.story.rife_ready", side_effect=lambda *a, **kw: self.ready):
+        with patch("moviemaker.story.generate", side_effect=self._generate):
             return visual(story or self.story, self.shot, self.folder, lambda: None, self.progress.append)
+
+    def _blended(self):
+        """前の版が、重ね合わせで作った場面を置く。"""
+        from moviemaker.story import blended_path
+        made = self._visual()
+        self.generated.clear()
+        return made.rename(blended_path(made))
 
 
 class ReusedSceneTextTest(_SceneTest):
-    """作成済みの場面を使うときの文: 重ね合わせの場面は、あとで作り直すことまで伝える。"""
+    """作成済みの場面を使うときの文。"""
 
     PLAIN = "作成済みの映像を再利用します"
 
-    def test_blended_scene_says_it_will_be_remade(self):
-        from moviemaker import story
+    def test_made_scene_says_it_is_used_again(self):
         self._visual()
         self._visual()
-        self.assertEqual(self.generated, ["重ね合わせ"])
-        self.assertEqual(self.progress, [story.BLEND_REUSED], "知らせは 1 行だけ出します。")
-        self.assertNotIn("\n", story.BLEND_REUSED)
-        for word in ("重ね合わせ", "再利用します", "補間モデルを使えるようになると", "作り直します"):
-            self.assertIn(word, story.BLEND_REUSED)
-        self.assertNotIn("**", story.BLEND_REUSED)
-
-    def test_interpolated_scene_keeps_the_plain_text(self):
-        self.ready = True
-        self._visual()
-        self._visual()
-        self.assertEqual((self.generated, self.progress), (["補間"], [self.PLAIN]))
+        self.assertEqual((self.generated, self.progress), (["turbo"], [self.PLAIN]))
 
     def test_other_engines_keep_the_plain_text(self):
         from moviemaker.story import Story
         wan = Story("test", (self.shot,), engine="wan")
         self._visual(wan)
         self._visual(wan)
-        self.assertEqual((self.generated, self.progress), (["補間"], [self.PLAIN]))
+        self.assertEqual((self.generated, self.progress), (["wan"], [self.PLAIN]))
 
 
 class RemakeNoticeTest(_SceneTest):
@@ -344,36 +333,26 @@ class RemakeNoticeTest(_SceneTest):
 
     def test_reason_is_shown_before_the_drawing_starts(self):
         from moviemaker import story
+        self._blended()
         self._visual()
-        self.ready = True
-        self._visual()
-        self.assertEqual(self.generated, ["重ね合わせ", "補間"])
-        self.assertLess(self.progress.index(story.BLEND_REMAKE), self.progress.index("AI  生成環境を起動しています。"),
-                        "作り直しに入る前に出します。")
-        # 文は 1 行ずつ入れ替わる。作画が始まるまで（補間モデルの確認の間）は、理由の文を出しておく。
-        self.assertEqual(self.progress[self.progress.index("作画  1/3") - 1], story.BLEND_REMAKE)
-        self.assertNotIn(f"補間  {ai_movie.RIFE_CHECKING}", self.progress[self.progress.index(story.BLEND_REMAKE):],
-                         "済んだ確認の文を、もう一度出しません。")
+        self.assertEqual(self.generated, ["turbo"])
+        self.assertEqual(self.progress[0], story.BLEND_REMAKE, "字幕だけを変えた仕上げ直しでも、作画が始まる理由を先に出します。")
+        self.assertEqual(self.progress.count(story.BLEND_REMAKE), 1)
         self.assertNotIn("\n", story.BLEND_REMAKE)
-        for word in ("補間モデルを使えるようになった", "重ね合わせで作った場面", "補間で作り直します"):
+        for word in ("前の版", "重ね合わせで作った場面", "作り直します"):
             self.assertIn(word, story.BLEND_REMAKE)
+        self.assertNotIn("補間", story.BLEND_REMAKE)
 
     def test_no_reason_is_shown_when_nothing_is_remade(self):
         from moviemaker import story
-        self._visual()   # 初めて作る
-        self.assertIn(f"補間  {ai_movie.RIFE_CHECKING}", self.progress, "初めて作るときの確認中の文は、今までどおり出します。")
-        self.assertNotIn(story.BLEND_REMAKE, self.progress)
-        self._visual()   # 補間モデルを使えないので、重ね合わせの場面を使う
-        self.assertNotIn(story.BLEND_REMAKE, self.progress)
-        self.ready = True
-        self._visual()
-        self._visual()   # 補間で作った場面を使う
-        self.assertNotIn(story.BLEND_REMAKE, self.progress)
+        for _ in ("初めて作る", "作った場面を使う"):
+            self._visual()
+            self.assertNotIn(story.BLEND_REMAKE, self.progress)
 
     def test_failed_remake_still_stops_and_keeps_the_blended_scene(self):
         from moviemaker import story
-        blended = self._visual()
-        self.ready, self.fail = True, RuntimeError("作画に失敗しました。")
+        blended = self._blended()
+        self.fail = RuntimeError("作画に失敗しました。")
         with self.assertRaisesRegex(RuntimeError, "作画に失敗しました。"):
             self._visual()
         self.assertIn(story.BLEND_REMAKE, self.progress)

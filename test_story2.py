@@ -10,8 +10,7 @@ import unittest
 from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from moviemaker.ai_movie import RIFE_FALLBACK
-from moviemaker.story import (BLEND_REMAKE, BLEND_REUSED, ENGINES, Shot, Story, anchors, blended_path, duration, finished_movie,
+from moviemaker.story import (BLEND_REMAKE, ENGINES, Shot, Story, anchors, blended_path, duration, finished_movie,
                               shared_design, visual_path, voice_path)
 from moviemaker import getting_started
 
@@ -1267,56 +1266,48 @@ class ViewTest(unittest.TestCase):
         story.save(self.folder/"旅.story.json")
         return self.open_story(self.folder/"旅.story.json")
 
-    def drawing(self, ready, drawn):
-        """作画と、補間モデルの確認の代役。ready は補間を使えるか。作画したシードを drawn に残す。"""
+    def drawing(self, drawn):
+        """作画の代役。作画したシードを drawn に残す。"""
         def generate(req, destination, check, stage, *args, **options):
             drawn.append(req.seed)
-            if not ready:
-                stage("補間", RIFE_FALLBACK)
             Path(destination).write_bytes(b"new")
-        for name, stand_in in (("generate", generate), ("rife_ready", lambda *_a, **_k: ready),
-                               ("require_decodable_video", lambda *_: None)):
+        for name, stand_in in (("generate", generate), ("require_decodable_video", lambda *_: None)):
             self.enterContext(patch(f"moviemaker.story.{name}", stand_in))
         self.enterContext(patch.object(ProductionJob, "board"))
 
     def test_a_blended_scene_is_made_smooth_with_the_same_picture(self):
         shot = Shot("歩く")
-        for ready in (True, False):
-            with self.subTest(ready=ready):
-                view = self.blended_story((shot,), (0,), seed=5 + 10*ready)
-                drawn = []
-                seed, before = view.seed.value(), view.location(0)
-                self.assertIn("なめらか", self.buttons(view)["この場面を作り直す"].toolTip())
-                self.drawing(ready, drawn)
-                view.start_render(True)
-                self.wait(view)
-                self.assertNotEqual(view.location(0), before)
-                self.assertTrue(view.location(0).is_file())
-                if ready:  # 絵は変えず、補間だけをやり直す
-                    self.assertEqual((drawn, view.snapshot().shots), ([seed], (shot,)))
-                    self.assertIn("同じ絵のまま", view.status.text())
-                    self.assertNotIn("元に戻す", view.status.text())
-                    self.assertFalse(view.undo_button.isEnabled())
-                    view.start_render(True)  # 補間で作った場面は、別の映像にする
-                    self.wait(view)
-                    self.assertEqual(drawn, [seed, seed + 1])
-                else:
-                    self.assertEqual(drawn, [seed + 1])
-                    self.assertIn("「元に戻す」", view.status.text())
+        view = self.blended_story((shot,), (0,), seed=15)
+        drawn = []
+        seed, before = view.seed.value(), view.location(0)
+        tip = self.buttons(view)["この場面を作り直す"].toolTip()
+        self.assertIn("なめらか", tip)
+        self.assertNotIn("補間モデル", tip)
+        self.drawing(drawn)
+        view.start_render(True)
+        self.wait(view)
+        self.assertNotEqual(view.location(0), before)
+        self.assertTrue(view.location(0).is_file())
+        # シードを変えずに、今の作り方で作り直す
+        self.assertEqual((drawn, view.snapshot().shots), ([seed], (shot,)))
+        self.assertIn("同じシードのまま", view.status.text())
+        self.assertNotIn("元に戻す", view.status.text())
+        self.assertFalse(view.undo_button.isEnabled())
+        view.start_render(True)  # 作り直した場面は、別の映像にする
+        self.wait(view)
+        self.assertEqual(drawn, [seed, seed + 1])
 
-    def test_blended_scenes_are_counted_for_the_rest_only_when_they_are_made_again(self):
+    def test_blended_scenes_are_counted_for_the_rest_because_they_are_made_again(self):
         view = self.blended_story((Shot("歩く", seconds=2), Shot("走る", seconds=3), Shot("止まる", seconds=4), Shot("座る")),
                                   (1, 2), (3,))
         with patch.object(view, "run") as run:
             view.start_render()
         options = run.call_args.kwargs
         self.assertEqual(options["pending"], {1: 2, 2: 3, 3: 4})
-        for text, left in ((BLEND_REMAKE, {1: 2, 2: 3, 3: 4}), (BLEND_REUSED, {1: 2}), ("補間  " + RIFE_FALLBACK, {1: 2})):
-            with self.subTest(text):
-                view.run(lambda job: None, lambda _: None, **options)
-                view.progress_message(text)
-                self.assertEqual(view.pending, left)
-                self.wait(view)
+        view.run(lambda job: None, lambda _: None, **options)
+        view.progress_message(BLEND_REMAKE)
+        self.assertEqual(view.pending, {1: 2, 2: 3, 3: 4})
+        self.wait(view)
 
     def test_a_scene_that_cannot_be_made_is_selected_before_the_start(self):
         view = self.story_window()

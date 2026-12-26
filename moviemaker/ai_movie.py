@@ -9,13 +9,14 @@ import sys
 import tempfile
 import time
 
-from . import __version__, ai_parts, bundled_ai, bundled_models, gpu_failure, net_route, pc_memory
+from . import __version__, ai_parts, bundled_ai, bundled_models, fine_choice, gpu_failure, net_route, pc_memory
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, FFMPEG, ffmpeg_start
-from .camera import boxes, plan
+from .parallax import FLAT
+from .camera import FREE, boxes, path as camera_path, wanted
 from .frames import Frame
-from .generate_ai import FETCHING, MODEL_BROKEN, NETWORK_FAILED, turbo_refined_size
-from .pngcodec import read_png
+from .generate_ai import FETCHING, FINE_PROGRESS, LOGGED, MODEL_BROKEN, NETWORK_FAILED, fine_prompt, patiently, turbo_refined_size
+from .pngcodec import read_png, write_png
 
 
 # アプリの「AI の準備」が作る環境（%LOCALAPPDATA%\\MovieMaker の下）。GPU 用を先に探す。
@@ -173,7 +174,7 @@ def external_launch():
         kernel.SetDllDirectoryW(bundle)
 
 
-def frame_count(engine, seconds, density=4):
+def frame_count(engine, seconds):
     if engine=="ltx":
         if not 1 <= seconds <= 10:
             raise ValueError("LTX-Video は1〜10秒で指定してください。")
@@ -185,8 +186,7 @@ def frame_count(engine, seconds, density=4):
     if engine in ("wan", "vace", "vace_cpu"):
         return min(81, seconds * 16 + 1)
     if engine == "turbo":
-        # 画面の「標準」は 4、「滑らか」は 8。隣り合う絵の差が小さいので、描くのはその半分にして、間は補間で作る。
-        return max(3, 1 + (density // 2 if density > 1 else 1) * seconds)
+        return 1  # 1 枚を描き、カメラの動きで動画にする
     raise ValueError("生成方式を選んでください。")
 
 
@@ -303,7 +303,7 @@ def rife_ready(folder, check, stage, optional):
 
 def needs_interpolation(req, count, context):
     """本生成のコマを RIFE で目標の fps まで補間するかどうか。"""
-    return (not context and req.engine in ("turbo", "wan22", "ltx", "vace", "wan", "vace_cpu")
+    return (not context and req.engine in ("wan22", "ltx", "vace", "wan", "vace_cpu")
             and req.fps * req.seconds > count - 1)
 
 
@@ -406,6 +406,158 @@ def run_drawing(folder, check, stage, config):
     gpu_failure.remember(python, seen)
 
 
+PICTURE_KEPT = ("絵の描き直しが途中で止まったため、そこまでに描けた絵で動画を作ります。細部は少しぼやけます。"
+                "ほかのアプリを閉じて作り直すと、最後まで描けることがあります。")
+MOVE_FLAT = ("奥行きのある動きを付ける処理が止まったため、絵の全体を動かして動画にします。"
+             "原因は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
+
+# 作り方を落として仕上げたことを伝える知らせ。インストール後の検査（full_check.py）が、見つけたら不合格にする。
+PLAINER_NOTICES = (PICTURE_KEPT, MOVE_FLAT, FLAT)
+PICTURE_BROKEN = ("描いた絵のファイルを読めないため、動画にできませんでした。もう一度作成してください。"
+                  "原因は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
+
+
+def newest_picture(folder):
+    """作画のプロセスが folder に描いた絵のうち、いちばん新しい物（generate_ai.save_picture）。無ければ None。"""
+    return max(Path(folder).glob("[0-9]*.png"), default=None)
+
+
+def draw_picture(folder, check, stage, config):
+    """1 枚の絵を folder に描く。描き直しの途中で止まっても、それまでの絵があれば続ける。"""
+    folder = Path(folder)
+    try:
+        run_drawing(folder, check, stage, config)
+    except (OSError, RuntimeError, ValueError) as exc:
+        if _stopping(exc, check):
+            raise
+        try:
+            read_png(str(newest_picture(folder) or folder / "0000.png"))
+        except (OSError, ValueError):
+            raise exc from None
+        if _full(folder):
+            raise
+        from . import debuglog
+        debuglog.write("描き直しの途中までの絵で仕上げます", f"{type(exc).__name__}: {exc}")
+        stage("AI作画", PICTURE_KEPT)
+
+
+# 秒。「きれいな絵」の計算から、これより長く何も伝わらなければ、止まったと見なす。遅い PC でも、1 層ごとに伝わる
+FINE_SILENCE = 900.
+# 秒。止まったあと、この間の短編の場面は、「きれいな絵」を試さずに標準の絵で作る（同じ所で場面ごとに待たせない）
+FINE_REST = 600
+_fine_stopped_at, _fine_why = None, ""
+
+
+def fine_resting():
+    """休んでいる間は、止まった理由（画面に出す文）。休んでいなければ空。"""
+    return _fine_why if _fine_stopped_at is not None and _now() - _fine_stopped_at < FINE_REST else ""
+
+
+def fine_try_again():
+    """休みを終える。案内のとおりにメモリーを空けるかモデルを取得し直した人の、次の書き出しで、すぐに試すため。"""
+    global _fine_stopped_at
+    _fine_stopped_at = None
+
+
+def draw_fine(folder, check, stage, config):
+    """「きれいな絵」を folder の 0000.png に描く。描けたら True。
+
+    使えないか途中で止まったら、理由を画面とログに出して False を返す。呼ぶ側が標準の絵で続けるので、動画は必ずできる。
+    """
+    global _fine_stopped_at, _fine_why
+    if reason := fine_choice.missing():
+        stage(fine_choice.NAME, reason)
+        return False
+    folder, began = Path(folder), _now()
+    stage(fine_choice.NAME, f"絵を描く準備をしています。この PC では{fine_choice.minutes()}が目安です。")
+
+    def tell(title, detail):
+        if title != FINE_PROGRESS:
+            stage(title, detail)
+            return
+        done, text = detail
+        rest = max(1, round(fine_choice.time_left(done, _now() - began) / 60))
+        stage(fine_choice.NAME, f"{text}　{done * 100:.0f}%　残り 約 {rest} 分" if done < 1 else text)
+    try:
+        # prompt で渡すと、使わない翻訳モデルまで用意して照合する
+        run_on_cpu(folder, check, tell, dict(engine="fine", folder=str(folder), words=fine_prompt(config["prompt"]), seed=config["seed"],
+                                             drawn=fine_choice.drawn_size(config["size"]), patience=FINE_SILENCE))
+        read_png(str(folder / "0000.png"))
+    except (OSError, RuntimeError, ValueError) as exc:
+        if _stopping(exc, check):
+            raise
+        if _full(folder):
+            raise
+        from . import debuglog
+        debuglog.write("「きれいな絵」を描けないため、標準の絵で作ります", f"{type(exc).__name__}: {exc}")
+        for left in folder.glob("0000.*"):
+            try:
+                left.unlink(missing_ok=True)
+            except OSError:
+                pass  # Windows で読まれている途中の絵。標準の絵で上書きする
+        _fine_stopped_at = _now()
+        _fine_why = (fine_choice.BROKEN if not fine_choice.ready() else
+                     fine_choice.MEMORY if "メモリー" in str(exc) else fine_choice.STOPPED)
+        stage(fine_choice.NAME, _fine_why)
+        return False
+    _fine_stopped_at = None
+    fine_choice.remember(_now() - began)
+    stage(fine_choice.NAME, fine_choice.DONE)
+    return True
+
+
+def move_picture(folder, check, stage, config, camera, count, fps):
+    """folder に描いた絵を、カメラの動きで count 枚のコマにする。奥行きの処理が動かなくても、同じ絵の寄り引きで必ず仕上げる。"""
+    folder = Path(folder)
+    picture = folder / "picture" / "0000.png"
+    drawn = newest_picture(folder)
+    if drawn is None:
+        raise RuntimeError("生成した画像が不足しています。")
+    picture.parent.mkdir()
+    try:
+        patiently(lambda: drawn.replace(picture))
+    except PermissionError:
+        shutil.copyfile(drawn, picture)  # 読まれ続けている絵は、動かせなくても写せる
+    for left in folder.glob("*.png"):
+        try:
+            left.unlink()
+        except OSError:
+            pass  # 読まれている途中の絵。動画のコマで上書きする
+    from . import debuglog
+    amount = min(2., config["motion"] / .55)  # 画面の「標準」が 1
+    places = camera_path(camera, count, fps, amount, 1 if config["seed"] % 2 else -1)
+    try:
+        run_on_cpu(folder, check, stage, dict(engine="parallax", folder=str(folder), picture=str(picture), size=config["size"],
+                                               path=[[round(value, 6) for value in place] for place in places]))
+        if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
+            raise RuntimeError("動きを付けたコマが不足しています。")
+        return
+    except (OSError, RuntimeError, ValueError) as exc:
+        if _stopping(exc, check):
+            raise
+        if _full(folder):
+            raise
+        debuglog.write("奥行きの処理を使わずに動かします", f"{type(exc).__name__}: {exc}")
+    try:
+        # FFmpeg は、壊れた絵を繰り返し読もうとして、いつまでも終わらない。読めた画素だけを書き直して渡す
+        write_png(str(picture), *read_png(str(picture)))
+    except (OSError, ValueError) as exc:
+        debuglog.write("描いた絵を読めません", f"{type(exc).__name__}: {exc}")
+        raise RuntimeError(PICTURE_BROKEN) from exc
+    stage("動き", MOVE_FLAT)
+    for left in folder.glob("*.png"):
+        patiently(left.unlink)
+    width, height = config["size"]
+    first, last = (box for index, box in enumerate(boxes("in" if camera == FREE else camera, (width, height), count)) if index in (0, count - 1))
+    done = f"on/{max(1, count - 1)}"
+    left, top, right, bottom = (f"({a}+({b - a})*{done})" for a, b in zip(first, last))
+    corners = f"x0={left}:y0={top}:x1={right}:y1={top}:x2={left}:y2={bottom}:x3={right}:y3={bottom}"
+    run_process([FFMPEG, "-nostdin", "-v", "error", "-y", "-loop", "1", "-i", str(picture), "-vf",
+                 f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},format=gbrp,"
+                 f"perspective={corners}:sense=source:interpolation=cubic:eval=frame", "-frames:v", str(count), "-pix_fmt", "rgb24",
+                 "-start_number", "0", str(folder / "%04d.png")], folder, check, stage)
+
+
 def run_process(args, folder, check, stage, config=None):
     """子のプロセスを動かし、進み具合を stage に渡す。config があるのは、AI 用の Python に渡すとき。
 
@@ -435,6 +587,13 @@ def run_process(args, folder, check, stage, config=None):
         configure_worker(config, env, check=check, tell=lambda text: stage("AI", text))
         from . import turbo_model_store
         turbo_model_store.configure_worker(config, env, hub_folder())
+        from . import fine_model_store, fine_picture
+        if config.get("engine") == "fine":
+            fine_model_store.configure_worker(env, hub_folder())
+            for name, value in fine_picture.WORKER_ENV.items():
+                env.setdefault(name, value)
+        else:
+            env.pop(fine_model_store.KEY, None)  # 使わない作成で止まったときに、約 7.6 GB を照合しない
         if config.get("task") == "scenario":
             from . import writer_model_store
             if folder_of_writer := writer_model_store.worker_folder():
@@ -457,6 +616,7 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
     """
     log = folder / "progress.txt"
     error = folder / "error.txt"
+    patience = config.get("patience") if config else None
     trial = bool(config and config.get("trial"))  # GPU での作画。失敗したら、原因を調べる前に CPU で動かし直す
     fetching, silent, looked = False, 0., time.monotonic()
     message, broken, unreachable = "", False, set()  # unreachable は、つなぎ方を替えても届かなかった配布元。作成に要るモデルの物は空の名前
@@ -503,6 +663,9 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                             broken = True
                         elif title == FETCHING:
                             fetching = bool(detail)
+                        elif title == LOGGED:
+                            from . import debuglog
+                            debuglog.write("代わりの作り方で続けます", str(detail))
                         elif title == "エラー":
                             message = detail
                         else:
@@ -513,6 +676,8 @@ def _run_once(args, folder, env, check, stage, config=None, ways=None):
                         from . import debuglog
                         debuglog.write("GPU での作画から応答がありません", f"{silent:.0f} 秒")
                         raise GpuFailed("GPU での作画から応答がありません。")
+                    if patience and silent > patience:
+                        raise RuntimeError(f"AI の処理から、{silent:.0f} 秒のあいだ応答がありません。")
                     time.sleep(.15)
             finally:
                 if proc.poll() is None:
@@ -628,7 +793,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             raise ValueError("キャラクターの資料絵を選び直してください。")
     if drawings and (req.engine != "rife" or context):
         raise ValueError("中割りの設定を確認してください。")
-    count = req.seconds*req.fps if drawings or portrait else frame_count(req.engine, req.seconds, req.density)
+    count = req.seconds*req.fps if drawings or portrait else frame_count(req.engine, req.seconds)
     if context:
         count = req.seconds * 16
     from .disposal import own_work
@@ -642,8 +807,8 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                       count=count, motion=req.motion, seed=req.seed, draft=req.density == 1)
         camera = None
         if req.engine == "turbo":
-            # カメラの言葉は絵の指示から外し、できたコマの切り取る枠を動かして表す。
-            camera, config["prompt"] = plan(req.prompt)
+            # カメラの言葉は絵の指示から外し、描いた絵の中でカメラを動かして表す。
+            camera, config["prompt"] = wanted(req.prompt)
         if getattr(req,"model_path",""):
             config["model_path"] = req.model_path
         if getattr(req,"model_profile",""):
@@ -657,8 +822,8 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         elif req.engine in ("wan22", "ltx", "vace", "vace_cpu"):
             config["anchor"] = getattr(req,"anchor",False)
             config["reference"] = str(Path(req.reference).resolve())
-        stage("AI", "生成環境を起動しています。" + ("" if bundled_models.ready(bundled_models.TURBO) and req.engine == "turbo" else "初回はモデルを取得します。"))
-        blend = False
+        stage("AI", "生成環境を起動しています。" + ("" if req.density == fine_choice.FINE and fine_choice.ready() or bundled_models.ready(bundled_models.TURBO) and req.engine == "turbo" else "初回はモデルを取得します。"))
+        blend = moving = False
         def notify(title, detail):
             if title == "preview":
                 if preview:
@@ -669,23 +834,19 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         if interpolate:
             # 補間モデルが取れないと、長い本生成のあとで失敗して生成済みのコマを失う。先に確かめる。
             check()
-            # SD-Turbo は補間が無くても動画にできる。作れなくなるより、前後の絵の重ね合わせでつなぐ。
-            interpolate = rife_ready(folder, check, stage, optional=req.engine == "turbo")
-            blend = not interpolate
+            rife_ready(folder, check, stage, optional=False)
         elif drawings:
             # 原画の間は補間モデルだけで作る。取得できないときは、足りない物（補間モデル、約 19 MB）が分かる文で止める。
             check()
             rife_ready(folder, check, stage, optional=False)
-        # 補間の時間は画素数に比例する。SD-Turbo は作画の寸法のまま補間し、そのあと出力の寸法へ拡大する。
-        drawn = interpolate and req.engine == "turbo"
-        if drawn:
-            config["drawn_size"] = True
         if req.engine == "vace_cpu":
             for phase in ("encode", "render"):
                 check()
                 run_on_cpu(folder, check, notify, dict(config, phase=phase))
         elif req.engine == "turbo":
-            run_drawing(folder, check, notify, config)
+            if req.density != fine_choice.FINE or not draw_fine(folder, check, notify, config):
+                draw_picture(folder, check, notify, config)
+            count, moving = req.seconds * req.fps, True
         elif portrait or drawings:
             run_on_cpu(folder, check, notify, config)
             if drawings:
@@ -693,9 +854,11 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         else:
             run_process([ai_python(), "-u", _worker()], folder, check, notify, config)
         check()
+        if moving:
+            move_picture(folder, check, notify, config, camera, count, req.fps)
         if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
             raise RuntimeError("生成した画像が不足しています。")
-        input_rate = f"{count if context or drawings or portrait else count-1}/{req.seconds}"
+        input_rate = f"{count if context or drawings or portrait or moving else count-1}/{req.seconds}"
         if interpolate:
             target = req.fps * req.seconds
             source = folder/"native"
@@ -706,14 +869,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 frame = folder / f"{i:04d}.png"
                 paths.append(str(frame.rename(source/frame.name)))
             stage("RIFE", f"モデル生成 {count-1} 枚＋終点 → {req.fps} fps・{target} 枚")
-            sizes = dict(size=req.size)
-            if drawn:
-                # 作画の寸法は、描き足しか超解像を使えたかで変わる。描かれた絵から読む。
-                width, height, _ = read_png(paths[0])
-                sizes = dict(size=(width, height), output=req.size, boxes=list(boxes(camera, (width, height), target)))
             try:
                 run_on_cpu(folder, check, notify,
-                           dict(engine="rife",folder=tmp,drawings=paths,count=target,video=True,**sizes))
+                           dict(engine="rife",folder=tmp,drawings=paths,count=target,video=True,size=req.size))
                 if not all((folder/f"{i:04d}.png").is_file() for i in range(target)):
                     raise RuntimeError("補間した動画のフレームが不足しています。")
                 count, input_rate = target, str(req.fps)
@@ -728,7 +886,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                         pc_memory.write(RIFE_RECORD, {"environment": _rife_place()})
                     except RuntimeError:
                         pass  # 同梱の一式の壊れが分かり、使える Python が無くなった。覚える環境は無いが、絵は仕上げられる
-                stage("補間", RIFE_STOPPED if req.engine == "turbo" else RIFE_STOPPED_KEPT)
+                stage("補間", RIFE_STOPPED_KEPT)
                 _bring_back(paths, folder, req.size, check, stage)
                 blend = True
         if getattr(req,"stabilize",False):

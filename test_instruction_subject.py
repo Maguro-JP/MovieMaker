@@ -155,7 +155,7 @@ class SubjectUiTest(unittest.TestCase):
         for want in (Request("夜の人", None, 6, 30, "old.mp4", size=(768, 432), crf=23, subject="person"),
                      Request("縦の人", None, 2, 12, "old.mp4", size=(432, 768), subject="person"),
                      Request("海辺のボール", None, 3, 24, "old.mp4", size=(1080, 1080)),
-                     Request("灯台の波", None, 4, 24, "old.mp4", size=(1280, 720), engine="turbo", seed=7, motion=1.1, density=8),
+                     Request("灯台の波", None, 4, 24, "old.mp4", size=(1280, 720), engine="turbo", seed=7, motion=1.1, density=4),
                      Request("灯台の波", None, 5, 24, "old.mp4", size=(640, 360), engine="wan", seed=9)):
             with self.subTest(want=want):
                 self.ui.restore_request(want)
@@ -167,6 +167,11 @@ class SubjectUiTest(unittest.TestCase):
                     self.assertEqual(got.seed, want.seed)
                 if want.engine == "turbo":
                     self.assertEqual((got.motion, got.density), (want.motion, want.density))
+
+    def test_a_request_with_many_pictures_of_an_older_version_returns_as_standard(self):
+        """前の版の「滑らか・毎秒 4 枚」は、選択肢に無い。空の欄や下書きにせず、標準に戻す。"""
+        self.ui.restore_request(Request("灯台の波", None, 4, 24, "old.mp4", size=(1280, 720), engine="turbo", density=8))
+        self.assertEqual(self.ui.density.currentData(), 4)
 
     def test_reference_image_returns_with_the_request(self):
         with TemporaryDirectory() as tmp:

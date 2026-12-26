@@ -29,6 +29,7 @@ from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
 from .getting_started import DRAW, GPU_ENGINES, accent, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
+from . import fine_choice
 from .instruction import InstructionJob, Instructions, Request, WAN_SECONDS
 from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
@@ -134,6 +135,9 @@ def _atomic_project(path: str, project: Project) -> None:
 
 
 # 編集画面から作成を頼める方式と、寸法の 1 辺の上限。保存した指示を戻すときの検査に使う。
+PICTURE = "video/picture"  # チャットで選んだ、AI 作画の絵の作り方（依頼の density の値）
+FINE_OFFERED = "video/fineOffered"  # 「きれいな絵」を、もう勧めたか
+FINE_BUTTON = f"「{fine_choice.NAME}」を取得…"
 REQUEST_ENGINES = ("simple", "turbo", "wan", "wan22", "ltx", "vace", "portrait")
 MAX_REQUEST_SIDE = 4096
 
@@ -293,14 +297,15 @@ def _downloaded_video_folder(engine):
     return str(root)
 
 
-def _model_label(engine, model_path, model_profile):
+def _model_label(engine, model_path, model_profile, picture=""):
     """「作成中」の行と作成履歴に出すモデルの名前。
 
     取得済みの公式モデルの保存先は、最後のフォルダー名が版を表す英数字なので、方式の、画面で使う名前を出す。
     利用者が登録したフォルダーは、どれを使ったか見分けられるように、フォルダーの名前を出す。
+    picture は、AI 作画の絵の作り方（"fine" は「きれいな絵」）。
     """
     from .local_video import NAMES
-    names = {**NAMES, "wan": "Wan 2.1", "turbo": "AI 作画", "simple": "簡易アニメ", "portrait": "立ち絵の待機"}
+    names = {**NAMES, "wan": "Wan 2.1", "turbo": "AI 作画" + (f"・{fine_choice.NAME}" if picture == "fine" else ""), "simple": "簡易アニメ", "portrait": "立ち絵の待機"}
     return Path(model_path).name if model_path and not model_profile else names.get(engine, engine)
 
 
@@ -617,6 +622,16 @@ class Editor(QMainWindow):
         self.model_heading = _label("生成モデル","eyebrow")
         tool_layout.addWidget(self.model_heading)
         tool_layout.addWidget(self.video_mode)
+        # AI 作画の絵の作り方。選べる物が 1 つしか無い PC（「きれいな絵」を取得していない）では出さない
+        self.picture_choice = Choice()
+        self.picture_choice.setAccessibleName("AI 作画の絵")
+        self.picture_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.picture_choice.setMinimumContentsLength(12)
+        self.picture_choice.addItem("",fine_choice.FINE)
+        self.picture_choice.addItem("絵  /  "+fine_choice.OTHER,fine_choice.STANDARD)
+        self.picture_choice.activated.connect(self._choose_picture)
+        self.picture_choice.hide()
+        tool_layout.addWidget(self.picture_choice)
         self.model_note = _label("", "muted")
         self.model_note.setWordWrap(True)
         assets = QHBoxLayout()
@@ -690,13 +705,20 @@ class Editor(QMainWindow):
         self.setup_button.clicked.connect(self._start_setup)
         self.setup_button.hide()
         self.chat.layout().insertWidget(self.chat.layout().indexOf(self.chat.log)+1,self.setup_button)
+        # 最初の動画のあとの勧め。返事の文のすぐ下に出し、次の作成を始めたら下げる
+        self.fine_button = QPushButton(FINE_BUTTON)
+        self.fine_button.setToolTip("大きさ、保存先、利用条件を見てから、取得を始めるかを決められます。")
+        self.fine_button.clicked.connect(self.open_fine_download)
+        self.fine_button.hide()
+        self.chat.layout().insertWidget(self.chat.layout().indexOf(self.setup_button)+1,self.fine_button)
         self._show_details(self._settings.value("chat/details",False,type=bool))
         self._model_changed()
+        self._reset_start_note()  # 作り方が決まってから、その作り方で分かっておいてほしい事を足す
         self.instructions.engine.currentIndexChanged.connect(self._note_missing_setup)
         self.instructions.engine.activated.connect(self._pick_tab_engine)
         # 「指示」タブで、この PC では作れないと伝えたときの出口。理由の文のすぐ下に出す
         self.tab_draw_button = QPushButton(DRAW,objectName="export")
-        self.tab_draw_button.setToolTip("書いた指示、長さ、保存先のまま、GPU の要らない「AI 作画 / SD-Turbo」で作ります。")
+        self.tab_draw_button.setToolTip("書いた指示、長さ、保存先のまま、GPU の要らない「AI 作画」で作ります。")
         self.tab_draw_button.clicked.connect(self._draw_tab_request)
         self.tab_draw_button.hide()
         form = self.instructions.explanation.parentWidget().layout()
@@ -1071,14 +1093,60 @@ class Editor(QMainWindow):
         waiting = bool(self._lent) and self._engine_of(self._lent) not in TEXT_ENGINES  # 資料絵を選ぶと、選んであった物に戻る
         self.art_button.setVisible(picture or waiting)
         self.sample_button.setVisible(picture)
+        self._refresh_pictures()
         self.model_note.setText(("資料絵が要ります。" if picture else "文章だけで作れます。") +
                                 ("GPU が無い PC でも動きます。" if engine in ("portrait","turbo") else "NVIDIA の GPU が要ります。") +
+                                (fine_choice.CAMERA_ONLY if engine == "turbo" else "") +
                                 (f"資料絵を選ぶと「{self._model_name(self._lent)}」に戻ります。" if waiting else ""))
         self.chat.input.setPlaceholderText(
             "例　夕暮れの海岸に白い波が打ち寄せる 4秒\nCtrl + Enter で送信" if not picture else
             "資料絵を選んでから、動きを書きます\n例　"+("微笑んで右を見る 4秒" if engine=="portrait" else "ゆっくり手を振る 4秒"))
         self._update_repeat()
         self._fit_chat_tools()
+
+    def _refresh_pictures(self):
+        """「きれいな絵」を選べるかを見直し、選べるときだけ、絵の作り方の欄を出す。"""
+        ready = fine_choice.ready()
+        picked = self._settings.value(PICTURE,fine_choice.FINE,type=int)
+        self.picture_choice.setCurrentIndex(max(0,self.picture_choice.findData(picked)))
+        if ready:
+            self.picture_choice.setItemText(0,f"絵  /  {fine_choice.NAME}・{fine_choice.minutes()}")
+            self.picture_choice.setToolTip(f"1 枚の絵を描く時間の目安です。「{fine_choice.OTHER}」は、早く確かめたいときに選びます。")
+        self.picture_choice.setVisible(ready and self.video_backend()[0]=="turbo")
+        self.instructions.refresh_pictures(ready,picked==fine_choice.FINE)
+
+    def _choose_picture(self, _index=0):
+        self._settings.setValue(PICTURE,self.picture_choice.currentData())
+        self.instructions.refresh_pictures(fine_choice.ready(),self.picture_choice.currentData()==fine_choice.FINE)
+
+    def _picture_density(self, before=fine_choice.STANDARD):
+        """チャットの依頼の、絵の作り方。before は、作り直す依頼の値。選ぶ欄が無い PC では、変えない。"""
+        if not fine_choice.ready():
+            return before
+        if self._settings.value(PICTURE,fine_choice.FINE,type=int) == fine_choice.FINE:
+            return fine_choice.FINE
+        return fine_choice.STANDARD if before == fine_choice.FINE else before
+
+    def open_fine_download(self):
+        """「きれいな絵」のモデルを取得する窓。取得は長いので、その間もほかの画面を使えるようにする。"""
+        from .model_download_view import ModelDownloadView, fine_profile
+        if self._fine_window is not None:
+            self._fine_window.raise_()
+            self._fine_window.activateWindow()
+            return
+        window = self._fine_window = ModelDownloadView(self,profile=fine_profile())
+        window.setModal(False)
+        window.finished.connect(self._fine_download_closed)
+        window.show()
+
+    def _fine_download_closed(self, _result=0):
+        self._fine_window = None
+        if self._instruction_job is None:
+            self._model_changed()
+        if fine_choice.ready():
+            self.fine_button.hide()
+            self.conversation.post(f"次の動画から「{fine_choice.NAME}」で描きます。1 枚{fine_choice.minutes()}が目安です。"
+                                   "早く確かめたいときは、「チャット」タブの「絵」で「標準」を選びます。")
 
     def _model_name(self, key):
         return " ".join(self.video_mode.itemText(self.video_mode.findData(key)).split())
@@ -1122,9 +1190,9 @@ class Editor(QMainWindow):
         low = self.model_heading.isHidden()  # 低い窓では、生成モデルと資料絵の 2 段だけを見せる
         # 部品の高さは PC の文字で変わるので、測って決める
         two = self.video_mode.sizeHint().height()+tools.layout().spacing()+self.art_button.sizeHint().height()
-        if low and not self.setup_button.isHidden():
+        if low and not (self.setup_button.isHidden() and self.fine_button.isHidden()):
             two = self.video_mode.sizeHint().height()  # 「まとめて準備する」の分を譲り、「送信」が欄の下に切れないようにする
-        self.chat_tools.setMinimumHeight((two if not self.setup_button.isHidden() else max(78,two)) if low else 78)
+        self.chat_tools.setMinimumHeight((two if not (self.setup_button.isHidden() and self.fine_button.isHidden()) else max(78,two)) if low else 78)
         # 作っている間は、どの設定も選べない。低い窓では、停止のボタンに場所を譲る
         self.chat_tools.setVisible(not low or self.chat_stop.isHidden())
         self.chat_tools.setMaximumHeight(self.chat_tools.minimumHeight() if low and not self.details_action.isChecked()
@@ -1146,6 +1214,7 @@ class Editor(QMainWindow):
 
     def _explain_engine(self):
         """「指示」タブの作り方の説明を、いまの準備と取得の状態で書き直す。"""
+        self._refresh_pictures()
         self.instructions.explain_engine()
         self._note_missing_setup()
 
@@ -1401,6 +1470,7 @@ class Editor(QMainWindow):
         require_length(engine,previous.seconds)
         # 簡易アニメの寸法、元絵、題材は、この生成モデルでは使わない。
         self.start_instruction(replace(previous,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),
+                                       density=self._picture_density(previous.density) if engine=="turbo" else previous.density,
                                        size=previous.size if previous.engine==engine else (1280,720) if engine=="turbo" else (640,360),source=None,subject=None,
                                        fps=self._video_fps(),stabilize=engine!="turbo" and self.stabilize.isChecked(),
                                        destination=save_suggestion(self._settings)))
@@ -1725,7 +1795,7 @@ class Editor(QMainWindow):
                             "向き（左へ・右へ）、背景（昼・夕方・夜・雪・海）、形（ボール・四角）です。\n"
                             "例：「再生成 ボールを青にして左へ」")
             # 保存先は、最初の動画や資料絵の別案と同じに、重ならない名前で決める。前の動画は残る
-            self.start_instruction(replace(req,destination=save_suggestion(self._settings),
+            self.start_instruction(replace(req,density=self._picture_density(req.density) if req.engine=="turbo" else req.density,destination=save_suggestion(self._settings),
                 prompt=prompt,seed=(req.seed+1)%2147483648))
             return ""
         if not self.last_video:
@@ -1776,6 +1846,7 @@ class Editor(QMainWindow):
         req = Request(prompt,None,seconds,fps,save_suggestion(self._settings),
                       size=(1280,720) if drawing else (640,360),engine=engine,model_path=model_path,
                       model_profile=self._model_profile(engine, model_path),
+                      density=self._picture_density() if drawing else fine_choice.STANDARD,
                       stabilize=not drawing and self.stabilize.isChecked())
         require_picture(prompt, engine, marked=marked)  # 秒数と fps の断りを先に出す
         self.start_instruction(req, listed=True)
@@ -1846,8 +1917,8 @@ class Editor(QMainWindow):
         else:
             from .getting_started import can_draw
             drawing = engine in GPU_ENGINES and can_draw() and self._last_order is not None
-            text = reason + (f"\n下の「{DRAW}」を押すと、同じ指示と保存先のまま、「AI 作画 / SD-Turbo」で作れます。" if drawing else
-                             "\n上の欄で「AI 作画 / SD-Turbo」を選ぶと、文章だけで作れます。")
+            text = reason + (f"\n下の「{DRAW}」を押すと、同じ指示と保存先のまま、「AI 作画」で作れます。" if drawing else
+                             "\n上の欄で「AI 作画」を選ぶと、文章だけで作れます。")
             self.instructions.explanation.setText(text)
             self._offer_tab_drawing(drawing)
         self.conversation.post(text)
@@ -2037,7 +2108,8 @@ class Editor(QMainWindow):
     def _reset_start_note(self):
         from .getting_started import should_show
         from .welcome import FIRST_NOTE, NOTE
-        self.start_actions.say(FIRST_NOTE if should_show(self._settings) else NOTE)
+        drawing = hasattr(self,"video_mode") and self.video_backend()[0] == "turbo"
+        self.start_actions.say((FIRST_NOTE if should_show(self._settings) else NOTE) + ("\n" + fine_choice.CAMERA_ONLY if drawing else ""))
 
     def _focus_chat(self):
         """すぐに文を書き始められる欄へ移る。最初の画面が出ていれば、その欄に、出ていなければチャットの欄に。"""
@@ -2273,6 +2345,9 @@ class Editor(QMainWindow):
     _new_text = ""  # 「文章だけで作る」で、新しい動画と決めた文。できるまでは、送り直しても、前の動画への直しに読まない
     _start_sent = ""  # 最初の画面から最後に送った文
     _start_kept = False  # 用事を途中でやめたので、最初の画面の文を残すか
+    _fine_window = None  # 開いている「きれいな絵」の取得の窓
+    _drew_fine = False  # いまの作成で、「きれいな絵」を描けたか
+    _standard_why = ""  # いまの作成で、「きれいな絵」を標準の絵に替えた理由。できあがりの返事に残す
     _text_only = ""  # 選んである生成モデルの代わりに、いまの文だけに使う作り方
     _text_only_note = ""  # それを伝える文
     _sent_text_only = False  # 最後に送った文に、選んである生成モデルの代わりの作り方を使ったか
@@ -2819,7 +2894,7 @@ class Editor(QMainWindow):
         for entry in self._history_records:
             filename = Path(entry["path"]).name
             short = " ".join(entry["prompt"].split())[:56]
-            model = _model_label(entry.get("engine",""), entry.get("model_path"), entry.get("model_profile"))
+            model = _model_label(entry.get("engine",""), entry.get("model_path"), entry.get("model_profile"), entry.get("picture"))
             item = QListWidgetItem(f"{filename}  ·  {model}  {short}" if model else f"{filename}  ·  {short}")
             item.setToolTip(entry["prompt"] + "\n" + entry["path"])
             self.history_list.addItem(item)
@@ -2945,6 +3020,7 @@ class Editor(QMainWindow):
                 self.video_mode.removeItem(self.video_mode.findData(key))
                 del self.video_folders[key]
                 self._settings.setValue("video/nativeFolders", [e+"|"+p for e, p in self.video_folders.values()])
+        self._refresh_pictures()
 
     def _play_file(self, path):
         if self._preview_dialog is not None:
@@ -3040,8 +3116,11 @@ class Editor(QMainWindow):
         # 外した物なので、同じ頼みを 2 つ並べない。チャットを通らない依頼（「指示」タブ）は、ここで並べる。
         if not listed and req.engine!="portrait":
             self.conversation.post(req.prompt,"user")
-        model = _model_label(req.engine, req.model_path, req.model_profile)
-        self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}")
+        model = _model_label(req.engine, req.model_path, req.model_profile, "fine" if req.density == fine_choice.FINE else "")
+        self._drew_fine, self._standard_why = False, ""
+        self.fine_button.hide()
+        note = self._action_note(req) if req.engine == "turbo" else ""
+        self.conversation.post(f"作成中  {model}  {req.seconds}秒  シード {req.seed}" + (f"\n{note}" if note else ""))
         self._instruction_job = InstructionJob(req, self)
         if req.engine in ("wan","vace","wan22","ltx"):
             native = 16 if req.engine in ("wan","vace") else 24
@@ -3060,6 +3139,7 @@ class Editor(QMainWindow):
         self.output_rate.setEnabled(False)
         self.stabilize.setEnabled(False)
         self.video_mode.setEnabled(False)
+        self.picture_choice.setEnabled(False)
         self._update_repeat()
         self.chat_stop.show()
         self._fit_chat_tools()
@@ -3079,6 +3159,13 @@ class Editor(QMainWindow):
         self._offer_text_only(False)
         self._instruction_job.start()
 
+    def _action_note(self, req):
+        """動作を頼む指示を、カメラだけが動く作り方で作るときの案内。"""
+        from . import video_preflight
+        from .getting_started import video_model_blocked
+        note = fine_choice.action_note(req.prompt, False)
+        return note and fine_choice.action_note(req.prompt, not video_preflight.nvidia_absent() and not video_model_blocked())
+
     def _draw_request(self, req, listed=False, from_chat=True, *, download_ok=None):
         """GPU の要る生成モデルへの依頼 req を、GPU 用の準備をせずに、AI 作画で作る。文、長さ、保存先は変えない。
 
@@ -3087,7 +3174,7 @@ class Editor(QMainWindow):
         new = replace(req, engine="turbo", model_path="", model_profile="", stabilize=False, reference=None, plan=None)
         if from_chat:
             from .chat_video import output_fps
-            new = replace(new, size=(1280,720), fps=output_fps(req.prompt, 24))
+            new = replace(new, size=(1280,720), fps=output_fps(req.prompt, 24), density=self._picture_density())
             self._use_drawing()
             told = "「生成モデル」も AI 作画に替えました。ほかの生成モデルは、いつでも選び直せます。"
         else:
@@ -3118,7 +3205,8 @@ class Editor(QMainWindow):
                           stabilize=not drawing and self.stabilize.isChecked())
             if from_chat:
                 from .chat_video import output_fps
-                req = replace(req, fps=output_fps(req.prompt, 24 if drawing else self.output_rate.currentData() or 16))
+                req = replace(req, fps=output_fps(req.prompt, 24 if drawing else self.output_rate.currentData() or 16),
+                              density=self._picture_density() if drawing else req.density)
             if self._chosen_model() >= 0 and drawing and self.video_backend()[0] == "wan":
                 self._settings.setValue("video/nativeSelected","turbo")  # 選んでいた物は、この PC では使えない
                 self._pick_default_model()
@@ -3134,6 +3222,11 @@ class Editor(QMainWindow):
     def _instruction_stage(self, title, detail):
         if title == "要確認":
             self._idle_warning = detail
+        if title == fine_choice.NAME and detail == fine_choice.DONE:
+            self._drew_fine = True
+        elif title == fine_choice.NAME and fine_choice.INSTEAD in detail:
+            self.conversation.post(detail)
+            self._standard_why = detail
         self.work_stage.setText(f"{title}：{detail}" + self._time_left(title, detail))
         self.statusBar().showMessage(self.work_stage.text())
         if self._picture.isNull():
@@ -3252,6 +3345,8 @@ class Editor(QMainWindow):
         prompt = job.request.prompt
         job.deleteLater()
         self.video_mode.setEnabled(True)
+        self.picture_choice.setEnabled(True)
+        self._refresh_pictures()  # 描いた時間から、目安を出し直す
         self._update_rate()
         self.chat_stop.hide()
         self._fit_chat_tools()
@@ -3275,7 +3370,9 @@ class Editor(QMainWindow):
             if self._idle_warning:
                 self.conversation.post("試写用に保存しました  "+Path(path).name+"\n"+self._idle_warning)
             else:
-                self.conversation.post("作成しました  "+Path(path).name+"\n"+self._next_step(job.request))
+                self.conversation.post("作成しました  "+Path(path).name+"\n"+self._next_step(job.request)+self._offer_fine(job.request)
+                                       # 欄の高さで見えるのは終わりの数行なので、伝えたい文を最後に置く
+                                       + ("\n\n"+fine_choice.told(self._standard_why) if self._standard_why else ""))
             moved = getattr(job, "moved", "")
             if moved and isinstance(moved, str):
                 self.conversation.post(moved)
@@ -3311,6 +3408,8 @@ class Editor(QMainWindow):
             if job.request.engine != "simple":
                 for key in ("engine", "seconds", "fps", "size", "motion", "density", "crf", "seed"):
                     entry[key] = getattr(job.request, key)
+            if self._drew_fine:
+                entry["picture"] = "fine"  # 「片付け」が、モデルを最後に使った日を出すため
             if self._idle_warning:
                 entry["warning"] = self._idle_warning
             self._add_history(entry)
@@ -3323,6 +3422,18 @@ class Editor(QMainWindow):
                 self._preview_dialog.player.setLoops(-1)
 
         self._update_repeat()
+
+    def _offer_fine(self, req):
+        """標準の絵で動画ができたあとに、1 回だけ「きれいな絵」を勧める文。勧めないときは空。"""
+        if req.engine != "turbo" or self._settings.value(FINE_OFFERED,False,type=bool):
+            return ""
+        text = fine_choice.offer()
+        if not text:
+            return ""
+        self._settings.setValue(FINE_OFFERED,True)
+        self.fine_button.show()
+        self._fit_chat_tools()
+        return "\n\n" + text
 
     def _add_history(self, entry):
         library.record(self._settings, entry)
@@ -3521,6 +3632,12 @@ class Editor(QMainWindow):
                 self.conversation.process.waitForFinished(1500)
             if self._preview_dialog is not None:
                 self._preview_dialog.reject()
+            if self._fine_window is not None:
+                # 取得の途中で閉じても、止まるのを待ってから終える。取りかけは残り、次に続きから取得できる
+                if self._fine_window.worker is not None:
+                    self._fine_window.worker.cancel.set()
+                    self._fine_window.worker.wait(10000)
+                self._fine_window.hide()
             if self.library is not None:
                 self.library.finish()
             self._settings.setValue(self._GEOMETRY_KEY, self.saveGeometry())
@@ -3600,7 +3717,7 @@ def _desktop_smoke(app, window):
         try:
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
             for item in ("Setup-GPU.cmd", "requirements-ai.txt", "moviemaker/ltx_video.py", "moviemaker/ltx_input.py",
-                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
+                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/parallax.py", "moviemaker/fine_picture.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
                          "examples/idle/03-fox.png", "examples/idle/idle.motion.json"):
                 if not (Path(sys._MEIPASS) / item).is_file():
                     return 31

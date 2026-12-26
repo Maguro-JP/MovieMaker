@@ -88,6 +88,16 @@ jobs:
           python -c "import moviemaker; print(moviemaker.__version__)"
           python -c "from moviemaker.pipeline import find_ffmpeg; print(find_ffmpeg())"
 
+      # 配布元が落ちている間も作れるように、照合の済んだ物を引き継ぐ。取れなければ、入れないまま配らずに、ここで止まる
+      - name: Restore the depth model fetched before
+        uses: actions/cache@v4
+        with:
+          path: build/models/depth-anything-v2-small.onnx
+          key: depth-anything-v2-small-fcf51f1b
+
+      - name: Fetch and verify the depth model that goes into the exe
+        run: python tools/build_models.py depth
+
       - name: Build exe (PyInstaller, onedir, spec)
         run: |
           python -m PyInstaller --noconfirm MovieMaker.spec

@@ -31,7 +31,7 @@ def _png(path, w=64, h=64, gray=0x80):
 
 
 class RememberedFailureTest(unittest.TestCase):
-    """取得できなかった結果を覚えておき、次の生成では確認をせずに重ね合わせへ進む。"""
+    """取得できなかった結果を覚えておき、次の確認（短編の、前に重ね合わせで作った場面）では、待たずに「使えない」と返す。"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -60,25 +60,24 @@ class RememberedFailureTest(unittest.TestCase):
             for i in range(config["count"]):
                 _png(folder / f"{i:04d}.png")
 
-    def _make(self, name, engine="turbo"):
+    def _make(self, name, engine):
         out = os.path.join(self.tmp.name, name + ".mp4")
         req = Request("海", None, 1, 24, out, size=(64, 64), engine=engine)
         with patch("moviemaker.ai_movie.run_process", side_effect=self._fake):
             generate(req, out, lambda: None, lambda *a: self.stages.append(a))
         return out
 
+    def _ready(self):
+        """無くても続けられるときの確認。"""
+        with patch("moviemaker.ai_movie.run_process", side_effect=self._fake):
+            return ai_movie.rife_ready(Path(self.tmp.name), lambda: None, lambda *a: self.stages.append(a), optional=True)
+
     def _checks(self):
         return [c for c in self.configs if c["engine"] == "rife_check"]
 
-    def _blended(self, command):
-        return "framerate=fps=24" in command[command.index("-vf") + 1]
-
     def test_next_generation_skips_the_check_after_a_failure(self):
-        for name in ("場面 1", "場面 2", "場面 3"):
-            self.assertTrue(Path(self._make(name)).is_file())
+        self.assertEqual([self._ready() for _ in range(3)], [False] * 3)
         self.assertEqual(len(self._checks()), 1, "2 本目からは、確認をせずに進みます。")
-        self.assertEqual([self._blended(c) for c in self.commands], [True, True, True])
-        self.assertFalse([c for c in self.configs if c["engine"] == "rife"])
         notices = [detail for _title, detail in self.stages if "重ね合わせ" in str(detail)]
         self.assertEqual(len(notices), 3, "重ね合わせで作ることは、1 本ごとに 1 回知らせます。")
         for notice in notices:
@@ -91,27 +90,25 @@ class RememberedFailureTest(unittest.TestCase):
             self.assertIn("開き直す", notice)
 
     def test_check_runs_again_after_the_memory_expires(self):
-        self._make("前")
+        self.assertFalse(self._ready())
         self.clock += ai_movie.RIFE_RETRY_SECONDS - 1
-        self._make("期限の前")
+        self.assertFalse(self._ready())
         self.assertEqual(len(self._checks()), 1)
         self.clock += 2
         self.reachable = True  # つながるようになった
-        self._make("期限のあと")
+        self.assertTrue(self._ready())
         self.assertEqual(len(self._checks()), 2)
-        self.assertFalse(self._blended(self.commands[-1]), "取得できるようになったら、補間で作ります。")
-        self.assertEqual(len([c for c in self.configs if c["engine"] == "rife"]), 1)
-        self._make("その次")
+        self.assertTrue(self._ready())
         self.assertEqual(len(self._checks()), 3, "取得できた結果は覚えず、毎回 手元の物を確かめます。")
 
     def test_other_engines_still_check_and_stop(self):
-        self._make("SD-Turbo")
+        self.assertFalse(self._ready())
         with self.assertRaises(RuntimeError):
             self._make("Wan", engine="wan")
         self.assertEqual([bool(c.get("optional")) for c in self._checks()], [True, False])
 
     def test_waiting_text_says_what_happens_when_the_model_is_unavailable(self):
-        self._make("SD-Turbo")
+        self._ready()
         check_at = [d for _t, d in self.stages].index(ai_movie.RIFE_CHECKING)
         fallback_at = [d for _t, d in self.stages].index(ai_movie.RIFE_FALLBACK)
         self.assertLess(check_at, fallback_at)
@@ -250,7 +247,7 @@ class ModelPathTest(unittest.TestCase):
 
 
 class BlendedSceneTest(unittest.TestCase):
-    """短編で、重ね合わせで作った SD-Turbo の場面は、補間モデルを使えるようになったら作り直す。"""
+    """短編で、前の版が重ね合わせで作った SD-Turbo の場面は、補間モデルを確かめずに作り直す。"""
 
     @classmethod
     def setUpClass(cls):
@@ -269,81 +266,50 @@ class BlendedSceneTest(unittest.TestCase):
         self.folder = Path(tmp.name)
         self.shot = Shot("海辺を歩く猫")
         self.story = Story("test", (self.shot,), engine="turbo")
-        self.ready = False   # 補間モデルを使えるか
-        self.generated, self.asked, self.progress = [], [], []
+        self.generated, self.progress = [], []
 
     def _generate(self, req, destination, check, stage, *args, **kw):
-        blend = not self.ready
-        self.generated.append("重ね合わせ" if blend else "補間")
-        if blend:
-            stage("補間", ai_movie.RIFE_FALLBACK_AGAIN if len(self.generated) > 1 else ai_movie.RIFE_FALLBACK)
+        self.generated.append(req.engine)
         Path(destination).write_bytes(self.movie)
-
-    def _rife_ready(self, folder, check, stage, optional):
-        self.asked.append(optional)
-        return self.ready
 
     def _visual(self, story=None):
         from moviemaker.story import visual
         with patch("moviemaker.story.generate", side_effect=self._generate), \
-             patch("moviemaker.story.rife_ready", side_effect=self._rife_ready):
+             patch("moviemaker.ai_movie.rife_ready", side_effect=AssertionError("補間モデルを確かめました。")):
             return visual(story or self.story, self.shot, self.folder, lambda: None, self.progress.append)
 
-    def test_blended_scene_is_kept_apart_and_reused_while_the_model_is_unavailable(self):
-        from moviemaker.story import visual_path
-        planned = visual_path(self.story, self.shot, self.folder)
-        first = self._visual()
-        self.assertNotEqual(first, planned, "重ね合わせで作った場面は、補間で作った場面と別の名前で保存します。")
-        self.assertTrue(first.is_file())
-        self.assertFalse(planned.exists())
-        self.assertEqual(visual_path(self.story, self.shot, self.folder), first, "再生と長さの確認は、今ある映像を見ます。")
-        self.assertEqual(self.asked, [], "初めて作るときは、作る側の確認だけで足ります。")
-        again = self._visual()
-        self.assertEqual(again, first)
-        self.assertEqual(self.generated, ["重ね合わせ"], "補間モデルを使えない間は、作り直しません。")
-        self.assertEqual(self.asked, [True])
-        from moviemaker.story import BLEND_REUSED
-        self.assertIn(BLEND_REUSED, self.progress)  # 文の中身は test_rife_retry.py で確かめる
+    def _blended(self):
+        """前の版が、重ね合わせで作った場面を置く。"""
+        from moviemaker.story import blended_path, visual_path
+        blended = blended_path(visual_path(self.story, self.shot, self.folder))
+        blended.parent.mkdir()
+        blended.write_bytes(b"old")
+        return blended
 
-    def test_blended_scene_is_remade_once_the_model_is_available(self):
+    def test_blended_scene_is_the_picture_of_the_scene_until_it_is_remade(self):
         from moviemaker.story import visual_path
         planned = visual_path(self.story, self.shot, self.folder)
-        blended = self._visual()
-        self.ready = True
-        remade = self._visual()
-        self.assertEqual(self.generated, ["重ね合わせ", "補間"])
-        self.assertEqual(remade, planned)
-        self.assertTrue(remade.is_file())
+        blended = self._blended()
+        self.assertNotEqual(blended, planned, "重ね合わせで作った場面は、別の名前で保存してあります。")
+        self.assertEqual(visual_path(self.story, self.shot, self.folder), blended, "再生と長さの確認は、今ある映像を見ます。")
+
+    def test_blended_scene_is_remade_without_asking_for_the_model(self):
+        from moviemaker.story import visual_path
+        planned = visual_path(self.story, self.shot, self.folder)
+        blended = self._blended()
+        self.assertEqual(self._visual(), planned)
+        self.assertEqual(planned.read_bytes(), self.movie)
         self.assertEqual(visual_path(self.story, self.shot, self.folder), planned)
-        self.assertTrue(blended.is_file(), "前の映像は消しません。")
-        # 補間で作った場面は、補間モデルを使えなくなっても、重ね合わせで作り直さない。
-        self.ready = False
-        self.asked.clear()
+        self.assertEqual(blended.read_bytes(), b"old", "前の映像は消しません。")
         self.assertEqual(self._visual(), planned)
-        self.assertEqual(self.generated, ["重ね合わせ", "補間"])
-        self.assertEqual(self.asked, [], "補間で作った場面があれば、確認もしません。")
+        self.assertEqual(self.generated, ["turbo"], "作り直した映像があれば、もう作りません。")
 
-    def test_scene_made_with_interpolation_keeps_its_name(self):
+    def test_new_scene_keeps_its_name(self):
         from moviemaker.story import visual_path
-        self.ready = True
         planned = visual_path(self.story, self.shot, self.folder)
         self.assertEqual(self._visual(), planned)
         self.assertEqual(self._visual(), planned)
-        self.assertEqual((self.generated, self.asked), (["補間"], []))
-
-    def test_remaking_falls_back_to_the_blended_scene_when_the_check_fails(self):
-        blended = self._visual()
-        with patch.object(self, "_rife_ready", side_effect=RuntimeError("AI の準備がまだです。")):
-            self.assertEqual(self._visual(), blended)
-        self.assertEqual(self.generated, ["重ね合わせ"])
-
-    def test_blending_again_keeps_the_existing_blended_scene(self):
-        # 確認では使えたのに、作るときに取得できなかった場合。同じ作り方の映像を、上書きせずに使う。
-        blended = self._visual()
-        with patch.object(self, "_rife_ready", return_value=True):
-            self.assertEqual(self._visual(), blended)
-        self.assertEqual(self.generated, ["重ね合わせ", "重ね合わせ"])
-        self.assertEqual(blended.read_bytes(), self.movie)
+        self.assertEqual(self.generated, ["turbo"])
 
 
 class InbetweenMessageTest(unittest.TestCase):

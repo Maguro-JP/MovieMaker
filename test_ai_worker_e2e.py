@@ -264,7 +264,7 @@ class WorkerEndToEndTest(unittest.TestCase):
     def test_each_engine_writes_a_playable_video(self):
         cases = {
             "turbo": dict(fps=8, size=(640, 360), engine="turbo"),
-            "turbo_rife": dict(fps=24, size=(640, 360), engine="turbo"),
+            "turbo_24": dict(fps=24, size=(640, 360), engine="turbo"),
             "wan": dict(fps=16, size=(640, 360), engine="wan"),
             "wan_rife": dict(fps=24, size=(640, 360), engine="wan"),
             "wan22": dict(fps=24, size=(512, 768), engine="wan22", reference=str(self.reference)),
@@ -277,31 +277,28 @@ class WorkerEndToEndTest(unittest.TestCase):
             with self.subTest(name):
                 stages = self.make(name, **fields)
                 # 日本語の指示は翻訳を通ってからモデルに渡る。
-                self.assertIn(("英訳", "sea sea"), stages)
-                if name in ("turbo_rife", "wan_rife"):
+                self.assertIn(("英訳", "sea sea, sunset"), stages)
+                if name == "wan_rife":
                     self.assertTrue(any(title == "RIFE" for title, _ in stages))
         prompts = [c["prompt"] for c in self.calls() if "call" in c and c["prompt"]]
         self.assertTrue(prompts and all("sea" in p for p in prompts))
 
-    def test_turbo_interpolates_at_drawn_size(self):
-        # 1280x720 の出力でも、補間は作画の寸法を 64 の倍数にそろえた大きさで動く。
-        # GPU で描き足した 1024x576 はそのまま、描き足せないときの 512x288 は 512x320 になる。
-        for failure, expected in (("", (1, 3, 576, 1024)), ("detail", (1, 3, 320, 512))):
+    def test_turbo_ends_with_a_moving_picture_even_without_the_parts_for_depth(self):
+        # 代役の torch では、奥行きの処理を始められない。描き直しが途中で止まっても、どちらも同じ絵の動きで仕上げる。
+        for failure in ("", "detail"):
             with self.subTest(failure=failure):
                 os.environ["FAKE_FAIL"] = failure
-                self.log.write_text("", encoding="utf8")
-                self.make(f"turbo 1280 {failure}", fps=24, size=(1280, 720), engine="turbo")
-                shapes = {tuple(c["rife"]) for c in self.calls() if "rife" in c}
-                self.assertEqual(shapes, {expected})
+                stages = self.make(f"turbo 1280 {failure}", fps=24, size=(1280, 720), engine="turbo")
+                self.assertIn(("動き", ai_movie.MOVE_FLAT), stages)
+                told = [detail for title, detail in stages if "描き直せない" in str(detail)]
+                self.assertEqual(len(told), 1 if failure else 0, stages)
+                self.assertFalse([title for title, _ in stages if title == "logged"], "ログに残す理由は、画面に出しません。")
 
-    def test_turbo_without_rife_model_still_makes_a_video(self):
-        # 補間モデルが手元に無く、取得もできない PC でも、SD-Turbo の動画は作れる。
+    def test_turbo_makes_a_video_without_the_interpolation_model(self):
+        # 補間モデルが手元に無く、取得もできない PC でも、SD-Turbo は同じ作り方で動画を作る。
         os.environ.pop("MOVIEMAKER_RIFE")
-        self.addCleanup(ai_movie.forget_rife_failure)  # 取得できなかった記憶を、ほかの試験に持ち越さない
         stages = self.make("turbo offline", fps=24, size=(640, 360), engine="turbo")
-        notices = [detail for _, detail in stages if "重ね合わせ" in str(detail)]
-        self.assertEqual(len(notices), 1, stages)
-        self.assertIn("補間モデル", notices[0])
+        self.assertFalse([detail for title, detail in stages if "補間" in title + str(detail)])
         self.assertFalse([c for c in self.calls() if "rife" in c])
 
     def test_other_engines_name_the_missing_rife_model(self):

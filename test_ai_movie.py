@@ -35,8 +35,7 @@ class GenerationOptionsTest(unittest.TestCase):
         from moviemaker.generate_ai import turbo_size
         self.assertEqual(turbo_size((1280, 720)), (512, 288))
         self.assertEqual(turbo_size((1080, 1080)), (512, 512))
-        self.assertEqual(turbo_size((1280, 720), draft=True), (320, 176))
-        self.assertEqual(turbo_size((720, 1280), draft=True), (176, 320))
+        self.assertEqual(turbo_size((720, 1280)), (288, 512))
 
     def test_turbo_worker_draws_at_displayed_size(self):
         # 画面に出す寸法と、ワーカーがモデルに渡す寸法が食い違わないことを確かめる。
@@ -45,11 +44,11 @@ class GenerationOptionsTest(unittest.TestCase):
             pipe = MagicMock()
             with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage"),
                   # 本物を呼ぶと、試験のたびに超解像モデルを取りに行き、リポジトリの直下にフォルダーが残る。
-                  patch.object(generate_ai, "turbo_enlarger", return_value=None),
+                  patch.object(generate_ai, "turbo_enlarger", return_value=None), patch.object(generate_ai, "turbo_refine"),
                   patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None))):
-                list(generate_ai.turbo_frames("sea", [1920, 1080], 3, 41, .55, draft))
-            args = pipe.call_args.kwargs
-            self.assertEqual((args["width"], args["height"]), generate_ai.turbo_size((1920, 1080), draft))
+                list(generate_ai.turbo_picture("sea", [1920, 1080], 41, draft))
+            args = pipe.call_args_list[0].kwargs  # 初めに描く下絵
+            self.assertEqual((args["width"], args["height"]), generate_ai.turbo_size((1920, 1080)))
 
     def test_the_top_of_a_picture_with_a_head_reads_a_plain_background(self):
         # 絵の上端でも「人」の語を読ませると、頭が画面の外へ出た絵になる。描く間だけ、上端の行の読む指示を替える。
@@ -94,11 +93,11 @@ class GenerationOptionsTest(unittest.TestCase):
             pipe.side_effect = draw
             torch = MagicMock(tensor=lambda values, **_: Row(values))
             with (patch.dict(sys.modules, {"torch": torch}), patch.object(generate_ai, "stage"),
-                  patch.object(generate_ai, "turbo_enlarger", return_value=None),
+                  patch.object(generate_ai, "turbo_enlarger", return_value=None), patch.object(generate_ai, "turbo_refine"),
                   patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None))):
-                list(generate_ai.turbo_frames(prompt, size, 3, 41, .55))
-            self.assertEqual(cross.hooks, ())  # 描き足しや次の作成に残さない
-            self.assertEqual((len(seen), {hooks for _, hooks in seen}), (6, {0}))
+                list(generate_ai.turbo_picture(prompt, size, 41))
+            self.assertEqual(cross.hooks, ())  # 描き直しや次の作成に残さない
+            self.assertEqual((len(seen), {hooks for _, hooks in seen}), (2, {0}))
             self.assertEqual(seen[1][0], [1.0] * 7)  # 縦横の分からない大きさには触らない
             return seen[0][0], width // 8
 
@@ -147,13 +146,9 @@ class GenerationOptionsTest(unittest.TestCase):
                 "A man standing in a zorbium", "A man standing in 渋谷", "A man, café", "A man standing in a 3D world"):
             self.assertFalse(wants_headroom(prompt), prompt)
 
-    def test_the_standard_change_keeps_the_same_scene(self):
-        # 海の絵では、ノイズの離れ具合が 0.13 ラジアンで空が現れた。画面の「標準」はその手前にとどめる。
-        from moviemaker.generate_ai import TURBO_CHANGE
-        from moviemaker.instruction import Request
-        self.assertLess(Request("海", None, 3, 24, "").motion * TURBO_CHANGE, .13)
-        self.assertGreater(1.1 * TURBO_CHANGE, .2)  # 「大きく」は、はっきり変わる
-        self.assertEqual([frame_count("turbo", 3, density) for density in (1, 4, 8)], [4, 7, 13])
+    def test_one_picture_is_drawn_for_the_whole_movie(self):
+        """何枚も描いてつなぐと、間で形が溶ける。長さを変えても、描くのは 1 枚だけにする。"""
+        self.assertEqual([frame_count("turbo", seconds) for seconds in (1, 3, 10)], [1, 1, 1])
 
     def test_refined_size_keeps_the_shape_and_the_limit(self):
         from moviemaker.generate_ai import REFINE_AREA, turbo_refined_size, turbo_size
@@ -163,7 +158,7 @@ class GenerationOptionsTest(unittest.TestCase):
         self.assertEqual(turbo_refined_size((1080, 1080)), (768, 768))
         self.assertEqual(turbo_refined_size((640, 360)), (640, 360))
         for size in ((1280, 720), (1080, 1080), (1080, 1920), (320, 320), (512, 512)):
-            self.assertEqual(turbo_refined_size(size, draft=True), turbo_size(size, draft=True))
+            self.assertEqual(turbo_refined_size(size, draft=True), turbo_size(size))
             width, height = turbo_refined_size(size)
             self.assertEqual((width % 8, height % 8), (0, 0))
             self.assertLessEqual(width * height, REFINE_AREA)
@@ -179,62 +174,84 @@ class GenerationOptionsTest(unittest.TestCase):
         self.assertEqual(fixed.getpixel((40, 144)), (200, 60, 40))
         self.assertLess(fixed.getpixel((256, 144))[0], 60)
 
-    def _frames(self, device, refined, enlarge=None, **options):
-        """作画（"small"）と描き足し（refined の結果）を差し替えて、出てくる絵と知らせを返す。"""
+    def test_only_the_last_redraw_sharpens_the_edges(self):
+        """仕上げの描き直しは、線と毛並みを軽く立てる。途中の描き直しで立てると、次の描き直しで線が荒れる。"""
+        from PIL import Image, ImageFilter
         from moviemaker import generate_ai
-        pipe, notes = MagicMock(), []
-        pipe.return_value.images = ["small"]
-        with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage", side_effect=lambda *a: notes.append(a[1])),
+        size = (256, 144)
+        drawn = Image.new("RGB", size, (90, 90, 90))
+        drawn.paste((160, 160, 160), (128, 0, 256, 144))
+        drawn = drawn.filter(ImageFilter.GaussianBlur(1.5))
+        pipe = MagicMock()
+        pipe.image_processor.postprocess.return_value = [drawn]
+        def steepest(step):
+            image = generate_ai.turbo_refine(pipe, MagicMock(), drawn, size, MagicMock(), step).convert("L")
+            row = [image.getpixel((x, 72)) for x in range(100, 156)]
+            return max(b - a for a, b in zip(row, row[1:]))
+        plain = steepest(generate_ai.REDRAW_STEP)
+        self.assertGreater(steepest(generate_ai.REFINE_STEP), plain * 1.1)
+
+    def _pictures(self, refined, enlarge=None, size=(1280, 720), device="cpu", **options):
+        """下絵（"small"）と描き直し（refined の結果）を差し替えて、出てくる絵と知らせを返す。"""
+        from moviemaker import generate_ai
+        pipe, notes, small = MagicMock(), [], MagicMock(size=generate_ai.turbo_size(size))
+        pipe.return_value.images = [small]
+        with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage", side_effect=lambda *a: notes.append(a)),
               patch.object(generate_ai, "turbo_model", return_value=(pipe, device, None)),
               patch.object(generate_ai, "turbo_enlarger", return_value=enlarge) as self.enlarger,
               patch.object(generate_ai, "turbo_refine", side_effect=refined) as refine):
-            frames = list(generate_ai.turbo_frames("sea", [1280, 720], 3, 41, .55, **options))
-        return frames, notes, refine
+            pictures = list(generate_ai.turbo_picture("sea", size, 41, **options))
+        self.assertIs(pictures[0], small)
+        self.assertEqual(pipe.call_count, 1)
+        return pictures[1:], notes, refine
 
-    def test_only_a_gpu_adds_detail_with_the_same_noise_for_every_frame(self):
-        frames, _, refine = self._frames("cuda", ["large"] * 3)
-        self.assertEqual(frames, ["large"] * 3)
-        self.assertEqual({call.args[3] for call in refine.call_args_list}, {(1024, 576)})
-        self.assertEqual(len({id(call.args[4]) for call in refine.call_args_list}), 1)
-        for device, options in (("cpu", {}), ("cuda", {"draft": True})):
-            frames, _, refine = self._frames(device, ["large"] * 3, **options)
-            self.assertEqual((frames, refine.call_count), (["small"] * 3, 0))
-
-    def test_without_enough_memory_every_frame_stays_small(self):
-        for error in (type("OutOfMemoryError", (RuntimeError,), {})("CUDA out of memory"), ArithmeticError("nan")):
-            frames, notes, refine = self._frames("cuda", [error])
-            self.assertEqual((frames, refine.call_count), (["small"] * 3, 1))
-            self.assertEqual(len([note for note in notes if "描き足せない" in note]), 1)
-
-    def test_without_a_gpu_every_frame_is_enlarged_by_the_sharp_model(self):
-        sharp = lambda image, size: (image, size)
-        frames, _, refine = self._frames("cpu", [], sharp)
-        self.assertEqual((frames, refine.call_count), ([("small", (1024, 576))] * 3, 0))
-        # GPU のメモリーが足りず描き足せないときも、ただの拡大に戻さない。
-        frames, _, _ = self._frames("cuda", [type("OutOfMemoryError", (RuntimeError,), {})("CUDA out of memory")], sharp)
-        self.assertEqual(frames, [("small", (1024, 576))] * 3)
-        # 下書きは速さを優先し、GPU で描き足せたときは要らないので、モデルを取りに行かない。
-        for device, options in (("cpu", {"draft": True}), ("cuda", {})):
-            self._frames(device, ["large"] * 3, sharp, **options)
+    def test_the_picture_is_redrawn_in_two_steps_on_any_pc(self):
+        """GPU の無い PC でも、小さい下絵の構図のまま、形と細部を描き直す。"""
+        from moviemaker.generate_ai import REDRAW_STEP, REFINE_STEP
+        better, best = MagicMock(size=(768, 432)), MagicMock(size=(1024, 576))
+        for device in ("cpu", "cuda"):
+            pictures, _, refine = self._pictures([better, best], device=device)
+            self.assertEqual(pictures, [better, best])
+            self.assertEqual([(call.args[3], call.args[5]) for call in refine.call_args_list],
+                             [((768, 432), REDRAW_STEP), ((1024, 576), REFINE_STEP)])
             self.enlarger.assert_not_called()
+        pictures, _, refine = self._pictures([], draft=True)
+        self.assertEqual((pictures, refine.call_count), ([], 0))
+
+    def test_redrawing_never_shrinks_the_first_drawing(self):
+        from moviemaker.generate_ai import redraws, turbo_refined_size, turbo_size
+        for size in ((1280, 720), (720, 1280), (1080, 1080), (1920, 1080), (640, 360), (360, 640), (512, 768), (320, 320)):
+            small, large = turbo_size(size), turbo_refined_size(size)
+            shapes = [shape for shape, _ in redraws(small, large)]
+            self.assertEqual(shapes[-1:], [] if small == large else [large])
+            for before, after in zip([small, *shapes], shapes):
+                self.assertGreater(after[0] * after[1], before[0] * before[1], (size, before, after))
+
+    def test_without_enough_memory_the_last_good_picture_is_used(self):
+        better = MagicMock(size=(768, 432))
+        for error in (type("OutOfMemoryError", (RuntimeError,), {})("CUDA out of memory"), ArithmeticError("nan"),
+                      MemoryError(), ValueError("別の失敗")):
+            for results, left in (([error], []), ([better, error], [better])):
+                pictures, notes, refine = self._pictures(results)
+                self.assertEqual((pictures, refine.call_count), (left, len(results)))
+                self.assertEqual(len([note for title, note in notes if title == "AI作画" and "描き直せない" in note]), 1)
+                # 英語の理由は、画面でなくログに残す
+                self.assertEqual([title for title, note in notes if type(error).__name__ in note], ["logged"])
+
+    def test_a_picture_that_cannot_be_redrawn_is_enlarged_by_the_sharp_model(self):
+        sharp, better = (lambda image, size: (image, size)), MagicMock(size=(768, 432))
+        for results in ([MemoryError()], [better, MemoryError()]):
+            pictures, _, _ = self._pictures(results, sharp)
+            self.assertEqual(pictures[-1][1], (1024, 576))
+        self.assertIs(pictures[-1][0], better)
+        # 下書きは速さを優先し、描き直せたときは要らないので、モデルを取りに行かない。
+        self._pictures([], sharp, draft=True)
+        self.enlarger.assert_not_called()
 
     def test_a_broken_enlarger_does_not_stop_the_movie(self):
-        frames, notes, _ = self._frames("cpu", [], MagicMock(side_effect=RuntimeError("壊れた")))
-        self.assertEqual(frames, ["small"] * 3)
-        self.assertEqual(len([note for note in notes if "超解像モデル" in note]), 1)
-
-    def test_an_enlarger_that_breaks_midway_keeps_one_size(self):
-        small = MagicMock()
-        small.resize.side_effect = lambda size, _: ("plain", size)
-        calls = [("sharp", (1024, 576)), RuntimeError("メモリー不足")]
-        from moviemaker import generate_ai
-        pipe = MagicMock()
-        pipe.return_value.images = [small]
-        with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage"),
-              patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None)),
-              patch.object(generate_ai, "turbo_enlarger", return_value=MagicMock(side_effect=calls))):
-            frames = list(generate_ai.turbo_frames("sea", [1280, 720], 3, 41, .55))
-        self.assertEqual(frames, [("sharp", (1024, 576)), ("plain", (1024, 576)), ("plain", (1024, 576))])
+        pictures, notes, _ = self._pictures([MemoryError()], MagicMock(side_effect=RuntimeError("壊れた")))
+        self.assertEqual(pictures, [])
+        self.assertEqual(len([note for title, note in notes if title == "AI作画" and "超解像モデル" in note]), 1)
 
     def test_a_missing_model_is_told_and_does_not_stop_the_movie(self):
         from moviemaker import generate_ai
@@ -244,12 +261,6 @@ class GenerationOptionsTest(unittest.TestCase):
             self.assertIsNone(generate_ai.turbo_enlarger((512, 288)))
         self.assertIn("512×288 の絵をそのまま拡大", notes[-1])
 
-    def test_a_later_failure_does_not_mix_two_kinds_of_frames(self):
-        error = type("OutOfMemoryError", (RuntimeError,), {})
-        with self.assertRaises(error):
-            self._frames("cuda", ["large", error("CUDA out of memory")])
-        with self.assertRaises(ValueError):
-            self._frames("cuda", [ValueError("別の失敗")])
 
 
 @unittest.skipUnless(Instructions, "PySide6 required")
@@ -290,12 +301,11 @@ class AIInterfaceTest(unittest.TestCase):
         form.select_canvas((1280, 720))
         self.assertIn("作画 1024×576 → 出力 1280×720 に拡大", form.estimate.text())
         form.density.setCurrentIndex(form.density.findData(1))
-        self.assertIn("作画 320×176 → 出力 1280×720 に拡大", form.estimate.text())
+        self.assertIn("作画 512×288 → 出力 1280×720 に拡大", form.estimate.text())
         form.select_canvas((1080, 1080))
-        self.assertIn("作画 320×320 → 出力 1080×1080 に拡大", form.estimate.text())
+        self.assertIn("作画 512×512 → 出力 1080×1080 に拡大", form.estimate.text())
         form.select_canvas((320, 320))
-        self.assertIn("作画 320×320 → 出力 320×320", form.estimate.text())
-        self.assertNotIn("拡大", form.estimate.text())
+        self.assertIn("作画 512×512 → 出力 320×320 に縮小", form.estimate.text())
         form.density.setCurrentIndex(form.density.findData(4))
         self.assertIn("作画 512×512 → 出力 320×320 に縮小", form.estimate.text())
         form.engine.setCurrentIndex(form.engine.findData("wan"))
@@ -307,12 +317,7 @@ class AIInterfaceTest(unittest.TestCase):
         form.seconds.setValue(3)
         form.fps.setValue(24)
         form.density.setCurrentIndex(form.density.findData(4))
-        self.assertIn("AI 生成 7 枚  →  補間  →  出力 72 フレーム", form.estimate.text())
-        # 作画の枚数が出力の枚数に足りるときは補間を通らないので、書かない。
-        form.fps.setRange(4, 30)
-        form.fps.setValue(4)
-        form.density.setCurrentIndex(form.density.findData(8))
-        self.assertIn("AI 生成 13 枚  →  出力 12 フレーム", form.estimate.text())
+        self.assertIn("AI 生成 1 枚  →  カメラの動き  →  出力 72 フレーム", form.estimate.text())
         self.assertNotIn("補間", form.estimate.text())
         form.engine.setCurrentIndex(form.engine.findData("wan"))
         form.fps.setValue(24)
@@ -327,7 +332,7 @@ class AIInterfaceTest(unittest.TestCase):
         self.assertEqual(form.quality.currentData(), 14)
         self.assertEqual(form.motion.currentData(), .25)
         self.assertEqual(form.prompt.toPlainText(), "夕暮れ")
-        self.assertIn("3 枚", form.estimate.text())
+        self.assertIn("作画 288×512", form.estimate.text())
         self.assertIn("48 フレーム", form.estimate.text())
 
     def test_cancel_stops_worker(self):
@@ -553,10 +558,10 @@ class AIInterfaceTest(unittest.TestCase):
             if config is None:
                 return real(command, folder, check, stage)
             # 補間モデルの確認（rife_check）は枚数を持たないので、何も書かない。
-            for i in range(config.get("count", 0)):
+            for i in range(config.get("count") or len(config.get("path", ()))):
                 write_png(str(Path(folder) / f"{i:04d}.png"), width, height, rgb)
 
-        # turbo は RIFE の補間を通ってから、wan は補間なしで動画になる。
+        # turbo は 1 枚の絵にカメラの動きを付けて、wan は補間なしで動画になる。
         for engine in ("turbo", "wan"):
             with self.subTest(engine=engine):
                 req = Request("帯", None, 1, 8, self.path, engine=engine, size=(width, height))
