@@ -22,6 +22,8 @@ RECOMMENDED_MODEL = "wan22-a14b"
 TEXT_MOVIES = ("wan14", "wan")
 MOVIE_NAMES = {"wan14": "Wan 2.2 A14B", "wan": "Wan 2.1"}
 MOVIE_SIZES = {"wan14": (832, 480), "wan": (640, 360)}  # A14B は、作った大きさのまま渡す。縮めると、細部が消える
+# Wan 2.1 を取得済みの人は、更新しても Wan 2.1 のままなので、替えられることを、選んでいる間だけ伝える
+BIGGER = "動画が崩れるときは、上の一覧で「文章から動画 / Wan 2.2 A14B」に替えると、大きいモデルで作れます（VRAM は 12 GB 以上を勧めます）。"
 # 新しくは勧めない動画モデルと、その一覧を持つモジュール。取得してある人は、これまでどおり使える
 RETIRED = {"ltx": "ltx_model_store", "wan": "wan21_model_store", "wan22": "wan22_model_store"}
 

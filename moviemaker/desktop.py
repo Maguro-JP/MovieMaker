@@ -27,7 +27,7 @@ from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
 from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
-from .getting_started import DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, skip_useless_python, watch_gpu
+from .getting_started import BIGGER, DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
 from . import fine_choice, one_cut
 from .instruction import InstructionJob, Instructions, Request, WAN_SECONDS
@@ -1117,6 +1117,7 @@ class Editor(QMainWindow):
         self.model_note.setText(("資料絵が要ります。" if picture else "文章だけで作れます。") +
                                 ("GPU が無い PC でも動きます。" if engine in ("portrait","turbo") else "NVIDIA の GPU が要ります。") +
                                 (fine_choice.CAMERA_ONLY if engine == "turbo" else "") +
+                                (BIGGER if engine == "wan" else "") +
                                 (f"資料絵を選ぶと「{self._model_name(self._lent)}」に戻ります。" if waiting else ""))
         self.chat.input.setPlaceholderText(
             "例　夕暮れの海岸に白い波が打ち寄せる 4秒\nCtrl + Enter で送信" if not picture else

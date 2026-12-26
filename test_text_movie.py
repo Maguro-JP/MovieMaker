@@ -38,6 +38,15 @@ class TextMovieTest(unittest.TestCase):
             (root / item.path).write_bytes(b"0000")
         return root
 
+    def test_the_bigger_model_is_told_while_the_small_one_is_chosen(self):
+        """Wan 2.1 を取得済みの人は、更新しても Wan 2.1 のままなので、替えられることが見えないと、崩れた動画を作り続ける。"""
+        editor = self.editor()
+        for engine, told in (("wan", True), ("wan14", False), ("turbo", False)):
+            with self.subTest(engine):
+                editor.video_mode.setCurrentIndex(editor.video_mode.findData(engine))
+                editor._model_changed()
+                self.assertEqual(getting_started.BIGGER in editor.model_note.text(), told)
+
     def editor(self):
         editor = Editor(settings=self.settings)
         self.addCleanup(editor.close)
