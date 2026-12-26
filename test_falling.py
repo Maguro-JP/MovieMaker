@@ -28,6 +28,12 @@ class AskedTest(unittest.TestCase):
                            ("桜が舞う並木道", "petals"), ("桜吹雪の中の少女", "petals"), ("花びらが舞う庭", "petals"), ("落ち葉が舞う公園", "leaves"),
                            ("雨が降る夜の東京", "rain"), ("雨の降る東京", "rain"), ("雨の中で傘をさす少女", "rain"), ("土砂降りの交差点", "rain"),
                            ("蛍が飛ぶ川辺", "fireflies"), ("火の粉が舞う焚き火", "sparks"),
+                           ("雪の中を走る犬", "snow"), ("しんしんと降る雪の中を歩く猫", "snow"), ("雪降る夜の街", "snow"), ("雪が、しんしんと降る", "snow"),
+                           ("雪がちらつく温泉街", "snow"), ("雪の中を走る電車", "snow"), ("雪が降るクリスマスの街、窓の明かりが灯る", "snow"),
+                           ("舞い散る桜の中で微笑む少女", "petals"), ("風に舞う花びらと白いドレスの女性", "petals"), ("桜舞う並木道", "petals"), ("桜が舞う中、着物の女性が歩く", "petals"),
+                           ("枯葉が舞う並木道", "leaves"), ("雨の京都", "rain"), ("春の雨が降る庭", "rain"), ("夕立の中を走る子供たち", "rain"), ("オフィス街に雨が降る", "rain"),
+                           ("A dog running through the snow", "snow"), ("Snow is gently falling on Kyoto", "snow"), ("A car driving through the rain at night", "rain"),
+                           ("Cherry blossoms falling over a river", "petals"), ("Autumn leaves blowing in the wind", "leaves"),
                            ("a fox in a snowy forest, snow falling", "snow"), ("a street in the rain at night", "rain"),
                            ("a girl under falling cherry blossom petals", "petals")):
             with self.subTest(text):
@@ -37,12 +43,18 @@ class AskedTest(unittest.TestCase):
         for text in ("雪の森にたたずむキツネ", "雪が降り積もった朝の村", "雪が降らない冬", "雨上がりの虹", "雨がやんだ街", "雨が降る前の空", "明日は雪が降る",
                      "窓の外で雪が降る部屋", "カフェの外は雨が降る", "桜の木の下の少女", "落ち葉の積もった道", "花柄の着物で舞う舞妓", "雪だるまと子供",
                      "蛍光灯の光る廊下", "ホタルイカの料理", "「雪が降る町」という看板", "夕暮れの海岸", "桜が散った後の公園", "",
+                     "雪が降る夜、こたつでみかんを食べる猫", "雪が降る夜、暖炉の前でくつろぐ犬", "雪の降る夜にバーでお酒を飲む男", "雪の降る中、電車の座席で眠る少女",
+                     "雨の日のバスの中の少女", "雨が降る夜、車の中から見た街", "雨の日の地下鉄のホーム", "雨の夜、ソファで本を読む女性",
+                     "吹雪がおさまった山小屋", "雨が降らず乾いた大地", "雨が降って濡れた道", "雨の中止になった運動会", "桜が舞う季節を待つ少女", "雪の中に埋もれた車",
+                     "桜の舞う柄の着物を着た女性", "桜が舞うワンピース", "桜吹雪が描かれた屏風", "雪の降る街のスノードームを持つ手", "お札の雨が降る街", "流れ星の雨が降る夜空",
+                     "蛍の墓のような戦時中の町", "蝶が舞う花畑", "A cat sleeping on a sofa on a rainy day", "A bar at night, rain falling outside", "The snowstorm is over, blue sky",
+                     "A sweater with a snowflake pattern", "A blizzard of confetti at a concert", 'Movie poster titled "Falling Snow"', "Rose petals floating in a bathtub",
                      "a fox standing in a snowy forest", "a city before the rain", "no snow falling", "a woman in snow boots", "a cat by the window, snow falling outside"):
             with self.subTest(text):
                 self.assertEqual(generate_ai.falling_asked(text), "")
 
     def test_english_kinds_are_known(self):
-        for text in ("fireflies over a river", "leaves drifting", "embers", "blizzard"):
+        for text in ("fireflies over a river", "leaves drifting", "embers rising", "blizzard"):
             self.assertIn(in_english(text), KINDS)
 
     def test_an_example_on_the_first_screen_moves(self):
@@ -92,6 +104,12 @@ class PaintTest(unittest.TestCase):
                 self.assertGreater(abs(first - 60).max(), 5)
                 self.assertGreater(abs(first - later).max(), 5)
                 self.assertTrue(numpy.isfinite(later).all() and later.min() >= 0 and later.max() <= 255)
+
+    def test_a_tall_screen_is_not_crowded(self):
+        from moviemaker.falling import Falling
+        wide, tall = (len(Falling("snow", size, 3).x) for size in ((1280, 720), (720, 1280)))
+        self.assertLess(tall, wide * .7)
+        self.assertGreater(tall, wide * .4)
 
     def test_the_same_seed_gives_the_same_frame(self):
         self.assertTrue((self.frame(self.make("snow"), 1.) == self.frame(self.make("snow"), 1.)).all())

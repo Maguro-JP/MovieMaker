@@ -155,7 +155,8 @@ def render(picture, depth, size, path, device="cpu", over=None):
             yield image[0].clamp(0, 255).round().byte().permute(1, 2, 0).cpu().numpy()
             continue
         image = image[0].clamp(0, 255).permute(1, 2, 0).contiguous().cpu().numpy()
-        over(image, index, (x, y, z, still), margin, near[0, ..., 0].cpu().numpy())
+        # 奥行きが分からない絵では、どの粒も隠さない
+        over(image, index, (x, y, z, still), margin, np.full(grid[::-1], FAR, np.float32) if depth is None else near[0, ..., 0].cpu().numpy())
         yield image.round().astype(np.uint8)
 
 

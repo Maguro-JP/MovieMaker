@@ -23,23 +23,28 @@ NEAREST, FARTHEST = 1.5, .4  # 粒の遠さ。絵の中の物は .45（遠い）
 EDGE = 1.3  # 画面の外の、どこまで粒を置くか。端で急に現れないようにする
 
 # 英語の指示から読む物。日本語は generate_ai.falling_asked が読む。
-_NOT = r"(?!\w*\s+(?:boots?|coats?|white|globe|leopard|man|men|board\w*))"
+_SLOWLY = r"(?:(?:is|are|begins? to|starts? to)\s+)?(?:\w+ly\s+)?"
+_DOWN = r"(?:fall|drift|swirl|flutter|float|scatter|danc|blow)(?:s|es|e|ing)?\b"
+_BY_WIND = r"\b(?:falling|drifting|swirling|fluttering|floating|scattering|dancing|blowing)\s+(?:\w+\s+){0,2}"
+_THROUGH = r"\b(?:in|under|through|falling|pouring|gentle|heavy)\s+(?:the\s+)?(?:falling\s+|heavy\s+|pouring\s+|light\s+)?"
 _ENGLISH = (
-    ("snow", rf"\b(?:snowing|snowfall|snowstorm|blizzard|snowflakes?|(?:falling|drifting|swirling|blowing)\s+snow|snow\s+(?:is\s+)?(?:falling|fall(?:s|ing)?|drift\w*)){_NOT}"),
-    ("rain", r"\b(?:raining|rainy|rainstorm|downpour|(?:in|under|falling|heavy|pouring|gentle)\s+(?:the\s+)?rain|rain\s+(?:is\s+)?(?:fall\w*|pour\w*))\b(?!\s+(?:coat|boots?))"),
-    ("petals", r"\b(?:falling|drifting|swirling|fluttering|floating|scattering|dancing)\s+(?:\w+\s+){0,2}petals?\b|\bpetals?\s+(?:are\s+)?(?:fall|drift|swirl|flutter|float|scatter|danc)\w*"),
-    ("leaves", r"\b(?:falling|drifting|swirling|fluttering)\s+(?:\w+\s+)?leaves\b|\bleaves\s+(?:are\s+)?(?:fall|drift|swirl|flutter)\w*"),
+    ("petals", rf"{_BY_WIND}(?:petals?|blossoms?)\b|\b(?:petals?|blossoms?)\s+{_SLOWLY}{_DOWN}"),
+    ("leaves", rf"{_BY_WIND}leaves\b|\bleaves\s+{_SLOWLY}{_DOWN}"),
+    ("snow", rf"\b(?:snowing|snowfall|snowstorm|blizzard|snowflakes?)\b|{_BY_WIND}snow\b|\bsnow\s+{_SLOWLY}{_DOWN}"
+             rf"|{_THROUGH}snow\b(?!\s*-?(?:boots?|coats?|white|leopards?|man|men|board\w*|suits?|covered|capped))"),
+    ("rain", rf"\b(?:raining|rainy|rainstorm|downpour)\b|{_THROUGH}rain\b(?!\s*(?:coats?|boots?|forest))|\brain\s+{_SLOWLY}(?:pour\w*|{_DOWN})"),
     ("fireflies", r"\bfireflies\b"),
-    ("sparks", r"\b(?:campfire|bonfire|flying\s+sparks|sparks\s+(?:fly|rising|flying)|embers)\b"),
+    ("sparks", r"\b(?:flying\s+sparks|sparks\s+(?:fly|rising|flying)|(?:glowing|rising|floating|flying)\s+embers|embers\s+(?:rising|floating|flying|drifting))\b"),
 )
-_NEGATED = re.compile(r"\b(?:no|not|without|never|before|after|stopped|isn't|aren't)\b[^,.;]*$", re.IGNORECASE)
+_NEGATED = re.compile(r"\b(?:stars|no|not|without|never|before|after|stopped|isn't|aren't)\b[^,.;]*$", re.IGNORECASE)
+_ENDED = re.compile(r"\s+(?:is|are|has|have|was|were)\s+(?:now\s+|just\s+)?(?:over|ended|stopped|gone|passed)\b", re.IGNORECASE)
 
 
 def in_english(text):
     """英語の指示が頼んでいる、落ちる物の種類。無ければ空。"""
     for kind, pattern in _ENGLISH:
         for match in re.finditer(pattern, text, re.IGNORECASE):
-            if not _NEGATED.search(text[:match.start()]):
+            if not _NEGATED.search(text[:match.start()]) and not _ENDED.match(text, match.end()):
                 return kind
     return ""
 
@@ -51,8 +56,9 @@ class Falling:
         import numpy as np
         self.kind, self.look, (self.width, self.height) = kind, KINDS[kind], size
         random = np.random.default_rng(seed)
-        count = self.look["count"]
         self.aspect = self.width / self.height
+        # 粒の大きさは画面の高さで決まる。縦長の画面で同じ数を降らせると、狭い幅に詰まって濃くなる
+        count = max(8, round(self.look["count"] * min(1.2, math.sqrt(self.aspect * 9 / 16))))
         # 遠い粒ほど多い。同じ広さの中に見える数は、離れるほど増えるため
         self.near = FARTHEST + (NEAREST - FARTHEST) * random.random(count) ** (2.4 if kind == "snow" else 1.8)
         self.x = random.uniform(-1, 1, count) * self.aspect * EDGE
