@@ -980,7 +980,7 @@ _INSIDE = re.compile("窓|部屋|室内|屋内|店内|車内|機内|船内|教�
 _OUTSIDE = re.compile("オフィス街|地下鉄の入口|カフェテラス|(?:カフェ|喫茶店|図書館|美術館|映画館|病院|教室|体育館|食堂|居酒屋|デパート|コンビニ)の(?:前|外観|庭|入口|屋根|屋上)"
                       r"|窓の?(?:明かり|灯り?|光)|窓から(?:光|明かり|灯り)が?(?:も|漏)れ|\b(?:office (?:street|district)|(?:glowing|lit|lighted) windows?)", re.IGNORECASE)
 # 絵柄や作品の中、たとえに使った雪や花びらは、場面の中を降っていない。
-_PICTURED = re.compile("柄|模様|描かれ|描いた|刺青|入れ墨|タトゥー|屏風|絵本|絵はがき|掛け軸|切手|スノードーム|ネイル|模型|プリント|ゲーム|タイトル|ポスター|ロゴ|アニメを見|映画を見|写真を"
+_IN_ARTWORK = re.compile("柄|模様|描かれ|描いた|刺青|入れ墨|タトゥー|屏風|絵本|絵はがき|掛け軸|切手|スノードーム|ネイル|模型|プリント|ゲーム|タイトル|ポスター|ロゴ|アニメを見|映画を見|写真を"
                        "|(?:舞う|降る|散る)(?:着物|浴衣|ワンピース|ドレス|Tシャツ|傘|扇子|皿)|のよう|みたい|ごと[くき]"
                        r"|\b(?:patterns?|paintings?|posters?|printed|prints?|globe|titled|tattoo|logo|confetti|debris|like)\b", re.IGNORECASE)
 _PETAL_NAMES = "(?:桜|さくら|サクラ)(?:の花(?:びら)?|吹雪)?|花びら|花吹雪|花"
@@ -1012,7 +1012,7 @@ _OF_OTHERS = re.compile("[^春夏秋冬朝夜昼夕国町村街森山海都雨][
 def falling_asked(prompt):
     """指示が頼んでいる、絵の中を落ちる物や漂う物の種類（falling.KINDS の名前）。頼んでいないか、読み切れなければ空。"""
     source = _QUOTED.sub("〓", prompt)
-    if _INSIDE.search(_OUTSIDE.sub("〓", source)) or _PICTURED.search(source):
+    if _INSIDE.search(_OUTSIDE.sub("〓", source)) or _IN_ARTWORK.search(source):
         return ""
     if not _JAPANESE.search(prompt):
         try:

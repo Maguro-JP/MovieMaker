@@ -42,6 +42,25 @@ class SampleTest(unittest.TestCase):
                     self.assertEqual(video_prompt(text, 5)[0], 4)
 
 
+class NamesTest(unittest.TestCase):
+    def test_a_pattern_is_not_replaced_by_another_of_the_same_name(self):
+        """長いファイルの後ろで同じ名前を使うと、前の決まりが黙って別の物に替わり、指示の読み方が変わる。"""
+        import ast
+        from pathlib import Path
+        for path in sorted((Path(__file__).parent / "moviemaker").glob("*.py")):
+            seen = set()
+            for line in ast.parse(path.read_text(encoding="utf-8")).body:
+                if isinstance(line, ast.Assign):
+                    names = {target.id for target in line.targets if isinstance(target, ast.Name)}
+                    # 自分の元の値から作り直すのは、置き換えではない
+                    names -= {part.id for part in ast.walk(line.value) if isinstance(part, ast.Name)}
+                else:
+                    names = {line.name} if isinstance(line, (ast.FunctionDef, ast.ClassDef)) else set()
+                with self.subTest(path.name, line=getattr(line, "lineno", 0)):
+                    self.assertFalse(names & seen)
+                seen |= names
+
+
 class LengthTest(unittest.TestCase):
     def test_change_for_remaking_reads_the_same_spellings(self):
         """「再生成」に足した長さも、初めの依頼と同じ書き方を読む。"""
