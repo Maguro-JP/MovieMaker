@@ -132,6 +132,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=..\dist-installer
 OutputBaseFilename=MovieMaker-Setup-{#MyAppVersion}
+SetupIconFile=..\moviemaker\icon\moviemaker.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
 Compression=lzma2

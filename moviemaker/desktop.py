@@ -3817,7 +3817,7 @@ def _desktop_smoke(app, window):
         try:
             bundled = require_bundled_ffmpeg(sys._MEIPASS)
             for item in ("Setup-GPU.cmd", "requirements-ai.txt", "moviemaker/ltx_video.py", "moviemaker/ltx_input.py",
-                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/named_things.py", "moviemaker/parallax.py", "moviemaker/falling.py", "moviemaker/fine_picture.py", "moviemaker/idle_review.py", "moviemaker/lighting.py",
+                         "moviemaker/chat_worker.py", "moviemaker/generate_ai.py", "moviemaker/named_things.py", "moviemaker/parallax.py", "moviemaker/falling.py", "moviemaker/fine_picture.py", "moviemaker/idle_review.py", "moviemaker/lighting.py", "moviemaker/icon/moviemaker.ico",
                          "examples/idle/03-fox.png", "examples/idle/idle.motion.json"):
                 if not (Path(sys._MEIPASS) / item).is_file():
                     return 31
@@ -3918,6 +3918,7 @@ def create_application():
     # 窓を 1 つも作らないうちに入れる。あとから入れると、もう作ったボタンの文字は変わらない。
     qt_japanese.install(app)
     app.setApplicationName("MovieMaker")
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("icon") / "moviemaker.ico")))
     app.setStyle("Fusion")
     palette = app.palette()
     palette.setColor(QPalette.ColorRole.Window, QColor("#151922"))
