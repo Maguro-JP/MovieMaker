@@ -1,4 +1,6 @@
 """編集を妨げず、モデルの配布元と対応状況を確認できる画面。"""
+import atexit
+
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushButton, QVBoxLayout
@@ -27,6 +29,8 @@ def fetched_mark(entry) -> str:
     profile = PROFILES[entry.model_id]()
     try:
         root = profile.snapshot_root(hub_folder())
+        if not root.is_dir():  # まだ無いモデルで、ファイルを 1 点ずつ問い合わせない（遅いドライブで長くかかる）
+            return "  ·  アプリ内で取得できます"
         if store.files_present(root, profile.files):
             return "  ·  取得済み"
         if store.partial_files(root, profile.files) or any(store.files_present(root, (item,)) for item in profile.files):
@@ -42,13 +46,25 @@ class FetchedCheck(QThread):
     _running = set()  # 窓が先に閉じても、動いている間は残す（Qt は、動いているスレッドを消すと落ちる）
 
     def start(self):
+        # 終わった物は、次に始めるときに、画面の側で外す。終わりの知らせの中で外すと、まだ動いているスレッドを消すことがある
+        self._running.difference_update([job for job in self._running if job.isFinished()])
         self._running.add(self)
-        self.finished.connect(lambda: self._running.discard(self))
         super().start()
 
     def run(self):
         for entry in ENTRIES:
+            if self.isInterruptionRequested():
+                return
             self.found.emit(entry, fetched_mark(entry))
+
+
+@atexit.register
+def _finish_checks():
+    """アプリが終わるときに、動いている確認を止めて待つ。残したまま終わると、異常終了になる。"""
+    for job in FetchedCheck._running:
+        job.requestInterruption()
+    for job in FetchedCheck._running:
+        job.wait()
 
 
 class DeviceCheck(QThread):
@@ -73,6 +89,7 @@ class ModelCatalogView(QDialog):
         for entry in ENTRIES:
             self.entries.addItem("")
             self.mark(entry, "  ·  アプリ内で取得できます" if entry.model_id in DOWNLOADABLE else "")
+        self.checking = None
         self.look()
         root.addWidget(self.entries, 1)
         self.status = QLabel()
@@ -121,6 +138,8 @@ class ModelCatalogView(QDialog):
 
     def look(self):
         """取得の状態を調べ直す。答えが出るまでは、前の表示のままにする。"""
+        if self.checking is not None:
+            self.checking.requestInterruption()
         self.checking = FetchedCheck()
         self.checking.found.connect(self.mark)
         self.checking.start()

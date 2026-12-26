@@ -5,6 +5,8 @@ import io
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -111,6 +113,19 @@ class TestModelDownload(unittest.TestCase):
             window.close()
             gate.set()
             self.assertTrue(window.checking.wait(5000))
+
+    def test_the_app_can_end_while_the_list_is_being_looked_up(self):
+        """確認のスレッドを残したまま終わると、Windows では異常終了（0xC0000409）になる。"""
+        code = ("import time\n"
+                "from PySide6.QtWidgets import QApplication\n"
+                "from moviemaker import model_catalog_view as catalog\n"
+                "app = QApplication([])\n"
+                "catalog.fetched_mark = lambda entry: time.sleep(.3) or ''\n"
+                "window = catalog.ModelCatalogView(None)\n"
+                "window.close()\n"
+                "assert window.checking.isRunning()\n")
+        done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parent, capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_choosing_the_model_shows_how_far_the_check_is(self):
         job = Transfer(self.root, True, None, wan_profile())
