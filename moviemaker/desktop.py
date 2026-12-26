@@ -490,6 +490,7 @@ class Editor(QMainWindow):
         self.start_library.setToolTip(self.library_action.toolTip())
         self.start_library.clicked.connect(self.library_action.trigger)
         self.start_entries = [self.start_story, self.start_studio, self.start_frames, self.start_prompt, self.start_library, self.start_guide]
+        self._motion_box = None
         self._camera_is_fine = False  # 動作の無い動画でよいと、この起動の間に答えたか
         self.start_actions = Start(self.start_entries)
         self.start_title, self.start_input = self.start_actions.title, self.start_actions.input
@@ -3084,9 +3085,6 @@ class Editor(QMainWindow):
             return
         self._last_order = req
         self.tab_draw_button.hide()
-        if req.engine == "turbo" and not download_ok and not self._camera_is_fine and self._can_move(req):
-            self._ask_motion(req, listed, from_chat)
-            return
         if req.engine != "simple":
             from . import getting_started
             gpu = req.engine in getting_started.GPU_ENGINES
@@ -3126,6 +3124,10 @@ class Editor(QMainWindow):
                 self._setup_offer = getting_started.offer_setup(self, proceed, declined, plan=plan, again=again,
                                                                 gpu=(setup or plan.setup) and gpu and req.engine != "wan", **exits)
                 return
+        # 準備や取得の窓で同意をもらった依頼には、窓を 2 つ続けて出さず、入れ終わったあとに止めもしない
+        if req.engine == "turbo" and not download_ok and not self._camera_is_fine and self._can_move(req):
+            self._ask_motion(req, listed, from_chat)
+            return
         self._instruction_result = ("", "", False)
         self._from_chat = from_chat
         if from_chat and self._from_start and self._sent_text_only and req.engine in TEXT_ENGINES:

@@ -475,6 +475,14 @@ class MotionQuestionTest(EditorCase):
         self.absent.return_value = True
         self.assertEqual(self.send(editor, "草原を走る犬 4秒").engine, "turbo")
 
+    def test_the_setup_window_is_not_followed_by_a_question(self):
+        editor = self.editor()
+        with patch.object(getting_started, "needs_setup", return_value=True), patch.object(getting_started, "offer_setup") as offer:
+            editor.chat.submit("草原を走る犬 4秒")
+        offer.call_args.args[1]()  # 準備が済んだ
+        self.assertIsNone(editor._motion_box)
+        self.assertEqual(self.job.call_args[0][0].engine, "turbo")
+
     def test_the_form_asks_too(self):
         editor = self.editor()
         from moviemaker.instruction import Request
