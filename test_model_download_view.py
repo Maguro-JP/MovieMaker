@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -20,7 +21,7 @@ try:
     from moviemaker import window_fit
     from moviemaker.model_catalog import ENTRIES
     from moviemaker.model_catalog_view import ModelCatalogView
-    from moviemaker.model_download_view import ModelDownloadView, wan_profile
+    from moviemaker.model_download_view import ModelDownloadView, Transfer, wan_profile
     from test_ltx_catalog import LtxCatalogTest  # included by the existing desktop PR suite
     from test_wan22_catalog import WanCatalogTest
 except ModuleNotFoundError as exc:
@@ -82,18 +83,45 @@ class TestModelDownload(unittest.TestCase):
             window = catalog.ModelCatalogView(None)
             self.addCleanup(window.close)
             line = window.entries.item(row)
-            self.assertTrue(line.text().endswith("アプリ内で取得できます"))
+
+            def looked():
+                window.checking.wait()
+                QApplication.processEvents()
+                return line.text()
+            self.assertTrue(looked().endswith("アプリ内で取得できます"))
             root = store.snapshot_root(self.root)
             for count, (path, body) in enumerate(self.payload.items(), 1):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_bytes(body)
-                window.show_fetched()
-                self.assertTrue(line.text().endswith("  ·  取得済み" if count == 3 else "途中まで取得済み"), line.text())
+                window.look()
+                self.assertTrue(looked().endswith("  ·  取得済み" if count == 3 else "途中まで取得済み"), line.text())
             window.entries.setCurrentRow(row)
             next(iter(root.rglob("*.safetensors"))).unlink()
             with patch.object(catalog, "ModelDownloadView"):
                 window.open_download()  # 取得の画面を閉じたら、行を見直す
-            self.assertTrue(line.text().endswith("途中まで取得済み"))
+            self.assertTrue(looked().endswith("途中まで取得済み"))
+
+    def test_opening_the_list_does_not_wait_for_a_slow_drive(self):
+        from moviemaker import model_catalog_view as catalog
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        with patch.object(catalog, "fetched_mark", side_effect=lambda entry: gate.wait(30) and ""):
+            window = catalog.ModelCatalogView(None)
+            self.assertTrue(window.checking.isRunning())
+            window.close()
+            gate.set()
+            self.assertTrue(window.checking.wait(5000))
+
+    def test_choosing_the_model_shows_how_far_the_check_is(self):
+        job = Transfer(self.root, True, None, wan_profile())
+        job.run()
+        for selecting in (False, True):
+            with self.subTest(selecting=selecting):
+                profile = replace(wan_profile(), verified_selection=lambda cache, cancel: wan_profile().verify(cache, cancel=cancel))
+                job, told = Transfer(self.root, False, None, profile, selecting), []
+                job.checking.connect(lambda path, done, size: told.append(done))
+                job.run()
+                self.assertEqual(told, [17] * 3)
 
     def test_download_only_after_click_and_offline_verify(self):
         d = self.dialog

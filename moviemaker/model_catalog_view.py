@@ -36,6 +36,21 @@ def fetched_mark(entry) -> str:
     return "  ·  アプリ内で取得できます"
 
 
+class FetchedCheck(QThread):
+    """一覧の全部の、取得の状態を調べる。保存先がネットワークのドライブだと数秒かかるので、画面の外で行う。"""
+    found = Signal(object, str)
+    _running = set()  # 窓が先に閉じても、動いている間は残す（Qt は、動いているスレッドを消すと落ちる）
+
+    def start(self):
+        self._running.add(self)
+        self.finished.connect(lambda: self._running.discard(self))
+        super().start()
+
+    def run(self):
+        for entry in ENTRIES:
+            self.found.emit(entry, fetched_mark(entry))
+
+
 class DeviceCheck(QThread):
     scanned = Signal(str)
 
@@ -57,7 +72,8 @@ class ModelCatalogView(QDialog):
         self.entries.setMinimumHeight(150)
         for entry in ENTRIES:
             self.entries.addItem("")
-        self.show_fetched()
+            self.mark(entry, "  ·  アプリ内で取得できます" if entry.model_id in DOWNLOADABLE else "")
+        self.look()
         root.addWidget(self.entries, 1)
         self.status = QLabel()
         root.addWidget(self.status)
@@ -100,9 +116,14 @@ class ModelCatalogView(QDialog):
             rows = [i for i, e in enumerate(ENTRIES) if e.model_id in DOWNLOADABLE]
         self.entries.setCurrentRow(rows[0] if rows else 0)
 
-    def show_fetched(self):
-        for row, entry in enumerate(ENTRIES):
-            self.entries.item(row).setText(f"{entry.purpose}  ·  {entry.label}{fetched_mark(entry)}")
+    def mark(self, entry, text):
+        self.entries.item(ENTRIES.index(entry)).setText(f"{entry.purpose}  ·  {entry.label}{text}")
+
+    def look(self):
+        """取得の状態を調べ直す。答えが出るまでは、前の表示のままにする。"""
+        self.checking = FetchedCheck()
+        self.checking.found.connect(self.mark)
+        self.checking.start()
 
     def inspect_device(self):
         if self.worker is not None:
@@ -163,7 +184,7 @@ class ModelCatalogView(QDialog):
         elif entry.model_id == "vace13-diffusers":
             dialog = ModelDownloadView(self, profile=vace_profile())
             self.parent()._select_from_verified_dialog(dialog, "vace", "vace13-diffusers")
-        self.show_fetched()
+        self.look()
 
     def open_source(self):
         row = self.entries.currentRow()

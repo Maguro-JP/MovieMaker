@@ -450,6 +450,7 @@ VIDEO_MODELS = (
     ("Wan VACE 1.3B", "vace_model_store"),
     ("LTX-Video 0.9.5", "ltx_model_store"),
     ("SD-Turbo（AI 作画）", "turbo_model_store"),
+    ("AI 作画の「きれいな絵」", "fine_model_store"),
 )
 
 

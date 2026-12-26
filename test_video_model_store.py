@@ -280,12 +280,13 @@ class DriveQuirkTest(unittest.TestCase):
             self.finishes()
 
     def test_a_folder_synchronized_with_the_cloud(self):
-        with self.answers(st_file_attributes=lambda _: 0x420, st_reparse_tag=lambda _: 0x9000601A):
+        """Python の lstat は、リンクでない再解析ポイントの種類を 0 で返す。"""
+        with self.answers(st_file_attributes=lambda _: 0x420, st_reparse_tag=lambda _: 0):
             self.finishes()
 
     def test_a_link_is_still_refused(self):
         self.download()
-        for tag in (0xA000000C, 0xA0000003, 0):
+        for tag in (0xA000000C, 0xA0000003):
             with self.subTest(tag=tag), self.answers(st_file_attributes=lambda _: 0x400, st_reparse_tag=lambda _, tag=tag: tag):
                 self.assertFalse(m.files_present(self.root, (self.item,)))
 
@@ -303,12 +304,25 @@ class DriveQuirkTest(unittest.TestCase):
             self.assertEqual(m.verify_video_files(self.cache)[0].status, "invalid")
         self.assertEqual(len(seen), 2)
 
+    def test_a_file_that_never_settles_is_not_trusted(self):
+        self.download()
+        real, seen = m._hash_open, []
+
+        def read(*args):
+            result = real(*args)
+            seen.append(result)
+            if len(seen) == 1:
+                os.utime(self.target, ns=(1, 1))
+            else:
+                self.target.write_bytes(b"x" * len(self.fixture))
+            return result
+        with patch.object(m, "_hash_open", read):
+            self.assertEqual(m.verify_video_files(self.cache)[0].status, "invalid")
+
     def test_the_check_after_the_last_byte_is_told(self):
-        def progress(*_):
-            pass
         told = []
-        progress.checking = lambda item, done, size: told.append((item.path, done, size))
-        self.download(progress=progress)
+        with m.telling_check(lambda item, done, size: told.append((item.path, done, size))):
+            self.download()
         self.assertEqual(told[-1], (self.item.path, len(self.fixture), len(self.fixture)))
 
 

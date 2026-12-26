@@ -281,7 +281,7 @@ def choose_local_folder(parent):
 class Transfer(QThread):
     # どちらも、ファイルは保存先から見た場所（フォルダーを含む）で渡す。一覧には、フォルダーだけが違う同じ名前のファイルがある
     progress = Signal(str, object, object)
-    # 取得の前と後の照合の進み（ファイルの場所、読んだ量、大きさ）。百分率が変わったときだけ
+    # 照合の進み（ファイルの場所、読んだ量、大きさ）。百分率が変わったときだけ
     checking = Signal(str, object, object)
     # 取得の途中で、進み具合に添えて伝えること（ファイルの場所、文）
     note = Signal(str, str)
@@ -347,6 +347,10 @@ class Transfer(QThread):
 
     @awake_while
     def run(self):
+        with store.telling_check(self.report_check):
+            self._run()
+
+    def _run(self):
         try:
             if self.selecting:
                 files = self.profile.verified_selection(self.cache, cancel=self.cancel.is_set)
@@ -355,7 +359,6 @@ class Transfer(QThread):
                     self.progress.emit(entry.path, done, total)
                 report.note = lambda entry, text: self.note.emit(entry.path, text)
                 report.place = self.place.emit
-                report.checking = self.report_check
                 local = self.local_files()
 
                 def fetch():

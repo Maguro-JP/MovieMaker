@@ -41,7 +41,7 @@ _WAIT_SLICE = 0.5
 _sleep = time.sleep
 # いまの取得の、中止を確かめる関数。モデルごとの取得の窓口（_open）を通さずに、_open_url へ渡す
 _cancel_now = ContextVar("cancel_now", default=None)
-# いまの照合の進みを知らせる関数（読んだ量を渡す）。照合だけを頼む窓口（verified_root など）の形を変えずに、_check へ渡す
+# いまの照合の進みを知らせる関数（ファイル、読んだ量、大きさ）。照合だけを頼む窓口（verified_root など）の形を変えずに、_check へ渡す
 _read_now = ContextVar("read_now", default=None)
 WINDOWS = os.name == "nt"
 # 完成した取りかけの名前を変えられないとき（Windows で、別の画面やウイルス対策が同じファイルを開いている間）に、
@@ -212,11 +212,9 @@ def _is_alias(info) -> bool:
 
     Windows の再解析ポイントの印は、クラウドと同期するフォルダー（OneDrive など）や、重複除去の働くドライブの、
     ふつうのファイルにも付く。印だけで断ると、取得し終えたモデルを無いと見て、毎回、取得を求める。種類まで見る。
+    Python の lstat は、リンクでない種類のとき、種類を 0 で返す。
     """
-    if stat.S_ISLNK(info.st_mode):
-        return True
-    tag = getattr(info, "st_reparse_tag", 0)
-    return bool(getattr(info, "st_file_attributes", 0) & 0x400) and (not tag or bool(tag & 0x20000000))
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
 
 
 def _location(root: Path, artifact: ModelFile) -> Path:
@@ -240,7 +238,17 @@ def _cancelled(cancel):
         raise ModelDownloadCancelled("モデルの取得を中止しました。")
 
 
-def _hash_open(src, cancel) -> str:
+@contextmanager
+def telling_check(tell):
+    """この中で行う照合の進みを、tell(ファイル, 読んだ量, 大きさ) に知らせる。"""
+    mark = _read_now.set(tell)
+    try:
+        yield
+    finally:
+        _read_now.reset(mark)
+
+
+def _hash_open(src, artifact, cancel) -> str:
     """開いているファイルを初めから読み、SHA-256 を返す。"""
     sha, count, tell = hashlib.sha256(), 0, _read_now.get()
     src.seek(0)
@@ -249,7 +257,7 @@ def _hash_open(src, cancel) -> str:
         sha.update(chunk)
         count += len(chunk)
         if tell is not None:
-            tell(count)
+            tell(artifact, count, artifact.size)
     return sha.hexdigest()
 
 
@@ -258,7 +266,7 @@ def _check(root: Path, artifact: ModelFile, cancel=None) -> FileState:
 
     読んでいる間に変わったかは、同じ聞き方で得た値どうしを比べる。開いたファイルの値（fstat）と、パスで聞いた値（lstat）は、
     exFAT やネットワークのドライブでは、同じファイルでも、時刻の丸めや番号が違うことがある。比べると、正しい物を壊れていると見る。
-    変わっていたら、もう一度だけ読む。時刻だけが遅れて変わるドライブでも、中身が 2 回とも正しければ、正しいと決める。
+    変わっていたら、もう一度だけ読む。書き終えた時刻だけが遅れて付くドライブでも、2 回目には落ち着く。
     """
     path = _location(root, artifact)
     try:
@@ -273,14 +281,14 @@ def _check(root: Path, artifact: ModelFile, cancel=None) -> FileState:
     for _ in range(2):
         with path.open("rb") as src:
             before = face(os.fstat(src.fileno()))
-            if not hmac.compare_digest(_hash_open(src, cancel), artifact.sha256):
+            if not hmac.compare_digest(_hash_open(src, artifact, cancel), artifact.sha256):
                 return FileState(artifact, path, "invalid")
             steady = before == face(os.fstat(src.fileno()))
         now = path.lstat()
         if steady and face(now) == face(info):
-            break
+            return FileState(artifact, path, "verified")
         info = now
-    return FileState(artifact, path, "verified" if now.st_size == artifact.size else "invalid")
+    return FileState(artifact, path, "invalid")
 
 
 def files_present(root: Path, files) -> bool:
@@ -884,7 +892,7 @@ def _open_partial(part: Path, artifact, shown=None):
             now, current = os.fstat(fd), part.lstat()
             # Windows では、開いているファイルの名前は変えられないので、ここに在れば自分の物。番号の答え方が
             # 揃わないドライブがあるので、比べない
-            mine = (WINDOWS or os.path.samestat(now, current)) and now.st_nlink <= 1
+            mine = (WINDOWS and not _is_alias(current) or os.path.samestat(now, current)) and now.st_nlink <= 1
     except FileNotFoundError:
         mine = False
     except BaseException:
@@ -921,13 +929,8 @@ def _check_free(root, artifact, cancel, tell=lambda: None):
 def _check_all(root, files, progress, cancel):
     """files を全部照合する。待っていることを知らせたファイルは、使えるようになったら知らせを消す。"""
     states, told = [], []
-    checking = getattr(progress, "checking", None)
     for item in files:
-        reading = _read_now.set(checking and (lambda done, item=item: checking(item, done, item.size)))
-        try:
-            states.append(_check_free(root, item, cancel, lambda: told.append(_tell(progress, item, HOLD_NOTE, item.size))))
-        finally:
-            _read_now.reset(reading)
+        states.append(_check_free(root, item, cancel, lambda: told.append(_tell(progress, item, HOLD_NOTE, item.size))))
         if told:
             told.clear()
             _tell(progress, item, "", item.size)

@@ -37,7 +37,7 @@ ENTRIES = (
                  "b261bac6fd2cf515557d5d0707481eafa0485ec2", "sd-turbo"),
     CatalogEntry("AI 作画の「きれいな絵」", "NitroFusion2（Z-Image-Turbo）", "CPU で生成可能",
                  "AI 作画の絵を、顔や体の形が崩れにくいモデルで描きます。1 枚に 4〜10 分ほどかかります（PC の速さで変わります）。メモリーが 16 GB 以上ある PC 用で、GPU は要りません。"
-                 "足りない PC と、取得していない PC では、これまでどおり SD-Turbo で描きます。",
+                 "描けなかったときのために、SD-Turbo（約 2.6 GB）も要ります。足りない PC と、取得していない PC では、これまでどおり SD-Turbo で描きます。",
                  "https://huggingface.co/ChenDY/NitroFusion2/tree/31614c6fc9ef01ebb74d5ca99b830b277d876b02",
                  "31614c6fc9ef01ebb74d5ca99b830b277d876b02", "fine-picture"),
     CatalogEntry("動画生成（テキスト／画像→動画）", "LTX-2.5", "新しい候補・MovieMaker未検証",
