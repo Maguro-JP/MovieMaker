@@ -197,6 +197,14 @@ class PlainPlaybackTest(unittest.TestCase):
         self.assertTrue(self.wait(lambda: "red" in [name for at, name in self.pictures[1:] if at < 900]))
         self.assertEqual(player.playbackState(), PlaybackState.PlayingState)
 
+    @staticmethod
+    def gone(path):
+        try:
+            path.unlink(missing_ok=True)
+        except PermissionError:
+            return False
+        return True
+
     def test_the_file_is_let_go_when_closed(self):
         """Windows では、開いたままの動画を消せない。一時的なプレビューは、閉じるとすぐに消す。"""
         copy = self.root / "copy.mp4"
@@ -206,12 +214,14 @@ class PlainPlaybackTest(unittest.TestCase):
             player.setSource(QUrl.fromLocalFile(str(copy)))
             player.play()
             self.wait(wait)
-            reader = player._reader
-            player.setSource(QUrl())
-            copy.unlink()
-            if reader is not None:
-                self.assertFalse(reader._thread.is_alive())
-                self.assertIsNotNone(reader._process.poll())
+            held = list(player._held)
+            player.setSource(QUrl(), wait=30_000)  # 画面では 0.2 秒で待つのをやめる。混んだ PC の ffmpeg の終わりの遅さに、結果を任せない
+            self.assertTrue(held)
+            for each in held:
+                self.assertFalse(each._thread.is_alive(), type(each).__name__)
+                self.assertIsNotNone(each._process.poll(), type(each).__name__)
+            # ここまでで、再生のために起動した ffmpeg は全部終わっている。それでも Windows では、すぐには消せないことがあるので、消せるまで待つ
+            self.assertTrue(self.wait(lambda: self.gone(copy)), "ffmpeg が終わっても、ファイルを消せない")
 
     def test_each_way_of_failing_ends_in_moving_pictures(self):
         for name, ways in (("Windows の動画の部品が無い", dict(available=False)),
