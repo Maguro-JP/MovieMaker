@@ -234,6 +234,19 @@ class WorkerTest(Case):
         self.assertEqual(generate_ai.fine_prompt("白い猫と黒い犬。二匹が並ぶ"), "白い猫と黒い犬、二匹が並ぶ")
         self.assertEqual(generate_ai.fine_prompt("a cat, 4k"), "a cat, 4k")
 
+    def test_things_are_also_told_in_english(self):
+        """日本語だけで描かせると、スイカは瓜、折り鶴は三角の紙、かかしは兎の置物になる。"""
+        for text, words in (("縁側でスイカを食べる少女", "wooden veranda, watermelon"), ("折り鶴", "origami crane"), ("田んぼとかかし", "scarecrow"),
+                            ("こたつで眠る猫", "kotatsu, low table covered with a quilt"), ("柴犬がお手をする", "Shiba Inu dog, raising one front paw"),
+                            ("少女が太鼓を叩く", "playing the taiko drum"), ("雪だるまと達磨", "snowman, red daruma doll")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.fine_prompt(text), f"{text} ({words})")
+
+    def test_parts_of_other_words_are_not_taken_as_things(self):
+        for text in ("スリスリする猫", "クリスマスの街", "ワニスを塗る", "緑のカーテン", "山ぶどう", "スカラスペースの塔", "海辺を走る犬"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.fine_prompt(text), text)
+
     def test_actions_are_also_told_in_english(self):
         """日本語だけで描かせると、腕を組む少女は頬に手を当て、うつむく少女は横を向く。"""
         self.assertEqual(generate_ai.fine_prompt("少女が腕を組む 4秒"), "少女が腕を組む (crossing both arms)")
