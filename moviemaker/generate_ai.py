@@ -1768,6 +1768,20 @@ def fit_frame(image, size):
     return ImageOps.fit(image, tuple(size), method=Image.Resampling.LANCZOS)
 
 
+# 配布元の例が使う「避ける物」の語のうち、崩れと止まった絵を避ける物だけ。
+# 画風（paintings、style、Bright tones）と人数、後ろ歩きの語は、アニメや人混みの指示を打ち消すので入れない。
+WAN_NEGATIVE = ("static, blurred details, subtitles, worst quality, low quality, JPEG compression residue, ugly, incomplete, "
+                "extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, "
+                "still picture, three legs")
+
+
+def small_wan(pipe):
+    """文章から作る Wan 2.1 の 1.3B かどうか。登録したフォルダーの、大きいモデルや Wan 2.2 と見分ける。"""
+    transformer = getattr(getattr(pipe, "transformer", None), "config", None)
+    vae = getattr(pipe.vae, "config", None)
+    return getattr(transformer, "num_attention_heads", 0) == 12 and getattr(vae, "patch_size", None) is None
+
+
 def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=False):
     import torch
     from diffusers import WanPipeline, AutoencoderKLWan
@@ -1792,6 +1806,11 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
                                            use_safetensors=True, **local)
     pipe = pipeline.from_pretrained(model, vae=vae, torch_dtype=torch.bfloat16,
                                     use_safetensors=True, **local)
+    guidance = 5.
+    if reference is None and not context and small_wan(pipe):
+        # 配布元が 1.3B に勧める値。モデルに付いている設定（flow_shift 3.0）は、ほかの大きさと同じ物のままになっている。
+        guidance = 6.
+        pipe.scheduler = pipe.scheduler.from_config(pipe.scheduler.config, flow_shift=8.)
     pipe.enable_model_cpu_offload()
     # MOVIEMAKER_WAN には Wan 2.2 のモデルの場所も指定できるので、VAE の種類に合うタイル処理を選ぶ。
     try:
@@ -1811,7 +1830,8 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     if context:
         from reference_video import video_conditions
         options = video_conditions(context,count,(width,height))
-    frames = pipe(prompt=prompt, width=width, height=height, num_frames=len(options["video"]) if context else count, guidance_scale=5.,
+    frames = pipe(prompt=prompt, negative_prompt=WAN_NEGATIVE, width=width, height=height,
+                  num_frames=len(options["video"]) if context else count, guidance_scale=guidance,
                   num_inference_steps=30, generator=torch.Generator("cpu").manual_seed(seed),
                   callback_on_step_end=step, output_type="pil", **options).frames[0]
     yield from (frames[5:5+count] if context else frames)

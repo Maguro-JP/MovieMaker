@@ -91,3 +91,23 @@ class IdleRegression(unittest.TestCase):
         review.add(review.original, 239)
         self.assertIn("顔 5.00秒", warning(review,24))
         self.assertIsNone(sample_check(dict(config,anchor=False)))
+
+
+class NegativePromptTest(unittest.TestCase):
+    """頼まれたカメラの動きを、避ける物の語で打ち消さない。"""
+
+    def test_asked_zoom_is_not_refused(self):
+        from moviemaker.wan_idle import negative_for
+        for prompt in ("a fox, the camera slowly zooms in", "The camera moves closer to the girl", "dolly in on a car", "the camera pulls back", "the camera backs away slowly"):
+            self.assertNotIn("zoom", negative_for(prompt).split(", "), prompt)
+            self.assertIn("camera shake", negative_for(prompt), prompt)
+
+    def test_asked_shake_is_not_refused(self):
+        from moviemaker.wan_idle import negative_for
+        self.assertNotIn("camera shake", negative_for("handheld camera, a man runs"))
+        self.assertIn("zoom", negative_for("handheld camera, a man runs"))
+
+    def test_nothing_changes_when_not_asked(self):
+        from moviemaker.wan_idle import NEGATIVE, negative_for
+        for prompt in ("a fox blinks", "a girl looks at the camera", "a boy holds a camera in a park", "no zoom, a fox runs", "the camera does not move in, a fox runs"):
+            self.assertEqual(negative_for(prompt), NEGATIVE, prompt)
