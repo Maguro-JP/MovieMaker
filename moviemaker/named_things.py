@@ -144,6 +144,18 @@ _ACTION_AFTER = "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)
 _ACTION_FORMS = tuple((form, known, english) for verbs, english in _ACTIONS for verb in verbs for form, known in _forms(verb))
 
 
+def _actions_in(text):
+    """指示にある動作の (日本語の形、置き換える形、英語、探す式)。"""
+    # 500 を超える形を全部正規表現で探すと、長い指示で 2 秒かかる
+    return [(form, known, english, name) for form, known, english in _ACTION_FORMS if form in text
+            for name in (re.compile(_ACTION_BEFORE + re.escape(form) + _ACTION_AFTER),) if name.search(text)]
+
+
+def actions_in_english(text):
+    """指示にある動作の英語（giving a paw）。日本語を読めるモデルにも、動作の名前だけは英語で添える。"""
+    return list(dict.fromkeys(_conjugated(english, "ing") for _, _, english, _ in _actions_in(text)))
+
+
 def _conjugated(english, form):
     """英語の動作を、置き換えた動作の英文での形（s、ing、ed。無ければ原形）に合わせる。"""
     def one(verb):
@@ -169,10 +181,7 @@ def lend(text):
     同じ物に 2 つの名前を置き換えると、戻すときに見分けられない。使える候補が無い名前は、そのままにする。
     """
     back = []
-    for form, known, english in _ACTION_FORMS:
-        if form not in text:  # 500 を超える形を正規表現で探すと、長い指示で 2 秒かかる
-            continue
-        name = re.compile(_ACTION_BEFORE + re.escape(form) + _ACTION_AFTER)
+    for form, known, english, name in _actions_in(text):
         # 「飛び立つ」「跳ねる」の訳にも jump が出て、見分けられない
         if name.search(text) and not re.search("[飛跳踊]", name.sub("", text)):
             for japanese, word in _KNOWN_ACTIONS:
