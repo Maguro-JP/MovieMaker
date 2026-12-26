@@ -1,4 +1,6 @@
 """Local, single-shot Wan 2.2 TI2V inference using the reference as frame zero."""
+import re
+
 import os
 from pathlib import Path
 
@@ -12,6 +14,16 @@ IDLE = ("Locked camera, one continuous full-body anime shot. The character breat
 FOX = IDLE + " The pair of fox ears twitch slightly and the single fluffy tail slowly swishes."
 NEGATIVE = ("static frame, zoom, camera shake, cuts, flicker, morphing, duplicate character, "
             "extra fingers, distorted hands, extra limbs, extra tails, sliding feet, text")
+_NEARER = re.compile(r"\b(?:zoom\w*|dolly\w*|camera\b[^.,;]{0,20}\b(?:mov|push|pull|glid|slid|com|go|draw|back)\w*\b[^.,;]{0,20}\b(?:closer|forward|towards?|back(?:ward)?s?|away|in|out)\b)", re.I)
+_SHAKEN = re.compile(r"\b(?:hand-?held|shak(?:e|es|ing|y)\b[^.,;]{0,20}\bcamera|camera\b[^.,;]{0,20}\bshak(?:e|es|ing|y))", re.I)
+_REFUSED = re.compile(r"\b(?:no|not|without|never|don't|doesn't|avoid)\b[^.,;]*", re.I)
+
+
+def negative_for(prompt):
+    """避ける物の語。指示で頼まれたカメラの動きは、避ける物から外す。残すと、頼んだ動きを打ち消し合う。"""
+    asked = _REFUSED.sub("", prompt)
+    dropped = {word for word, found in (("zoom", _NEARER), ("camera shake", _SHAKEN)) if found.search(asked)}
+    return ", ".join(word for word in NEGATIVE.split(", ") if word not in dropped)
 
 
 def condition(image, size):
@@ -28,7 +40,7 @@ def sample(pipe, image, prompt, count, seed, stage):
     def report(_,index,timestep,args):
         stage("Wan 2.2",f"{index+1} / 50")
         return args
-    frames = pipe(image=image,prompt=prompt,negative_prompt=NEGATIVE,
+    frames = pipe(image=image,prompt=prompt,negative_prompt=negative_for(prompt),
                   width=image.width,height=image.height,num_frames=count,
                   num_inference_steps=50,guidance_scale=5.0,
                   generator=torch.Generator("cpu").manual_seed(seed),
