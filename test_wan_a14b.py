@@ -425,11 +425,46 @@ class FetchTest(unittest.TestCase):
         self.assertIsNone(model._held(root, self.cache, item))
         self.assertTrue((place / name).samefile(root / (name + video_model_store.ASIDE)))
 
-    def test_a_place_without_links_fetches_everything(self):
-        self.put(wan22_model_store)
+    def test_a_place_without_links_copies_without_the_line(self):
+        """つなげられない保存先でも、画面が見せた量より多くを通信しない。Wan 2.1 の人では、約 23 GB 多くなっていた。"""
+        for other in (wan21_model_store, wan22_model_store, vace_model_store):
+            with self.subTest(other.__name__), mock.patch.object(model, "_link", side_effect=OSError(1, "no links")):
+                place = self.put(other)
+                self.asked.clear()
+                files = model.wanted(self.cache)
+                shown = sum(item.size for item in files) - model.held(self.cache, files)
+                root = self.fetch()
+                sizes = {(item.source, item.name or item.path): item.size for item in files}
+                self.assertEqual(sum(sizes[(repository, revision), path] for repository, revision, path in self.asked), shown)
+                self.assertEqual(model.verified_root(self.cache), root)
+                self.assertTrue(all(path.stat().st_nlink == 1 for path in root.rglob("*") if path.is_file()))
+                import shutil
+                shutil.rmtree(place)
+                shutil.rmtree(root)
+
+    def test_a_broken_file_is_not_copied_from_the_other_model(self):
+        place = self.put(wan22_model_store)
+        name = "text_encoder/model-00002-of-00003.safetensors"
+        (place / name).write_bytes(b"?" * (place / name).stat().st_size)
         with mock.patch.object(model, "_link", side_effect=OSError(1, "no links")):
-            self.fetch()
-        self.assertEqual(len(self.asked), len(model._FILES))
+            root = self.fetch()
+        self.assertEqual(model.verified_root(self.cache), root)
+        self.assertEqual([path for _, _, path in self.asked if path.startswith("text_encoder/model")], [name])
+
+    def test_a_stopped_copy_goes_on(self):
+        self.put(wan22_model_store)
+        name = "text_encoder/model-00002-of-00003.safetensors"
+        with mock.patch.object(model, "_link", side_effect=OSError(1, "no links")):
+            seen = []
+            with self.assertRaises(video_model_store.ModelDownloadCancelled):
+                model.download(confirmed_revision=model.REVISION, cache=self.cache, cancel=lambda: bool(seen),
+                               progress=lambda item, done, size: seen.append(item) if item.path == name else None)
+            part = model.snapshot_root(self.cache) / (name + ".part")
+            self.assertGreater(part.stat().st_size, 0)
+            part.write_bytes(part.read_bytes()[:20])
+            root = self.fetch()
+        self.assertEqual(model.verified_root(self.cache), root)
+        self.assertFalse([path for _, _, path in self.asked if path.startswith("text_encoder/model")])
 
     def test_the_screen_counts_only_what_will_come_over_the_line(self):
         self.put(vace_model_store)

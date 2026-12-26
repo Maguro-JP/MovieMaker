@@ -4,7 +4,8 @@
 1 つの保存先に並べる。作成の処理（wan_a14b.py）が読むのは、ここに並べたファイルだけ。許諾は、どれも Apache License 2.0。
 
 文を読む部品と、映像に戻す部品は、前からある Wan のモデルと同じファイル。取得済みなら、取り直さずに、容量を増やさない形
-（ハードリンク）でここにも並べる。どちらのモデルを先に消しても、残した方はそのまま使える。
+（ハードリンク）でここにも並べる。ハードリンクを作れない保存先では、通信をせずに写す。どちらのモデルを先に消しても、残した方は
+そのまま使える。
 """
 from dataclasses import dataclass, replace
 import os
@@ -127,8 +128,8 @@ _link = os.link
 
 
 def _bring(root, cache, files):
-    """取得済みの物を、root につなげる。つなげられない物は、ふつうに取得する。つなげた場所を返す。"""
-    brought = []
+    """取得済みの物を、root につなげる。（つなげた場所, つなげられずに写す物の、照合の値から元の場所へ）を返す。"""
+    brought, copied = [], {}
     for item in files:
         target = root / item.path
         if os.path.lexists(target) or (source := _held(root, cache, item)) is None:
@@ -137,9 +138,38 @@ def _bring(root, cache, files):
             target.parent.mkdir(parents=True, exist_ok=True)
             _link(source, target)
         except OSError:
+            copied[item.sha256] = source
             continue
         brought.append(target)
-    return brought
+    return brought, copied
+
+
+def _near(copied, cancel):
+    """copied にある物は、通信をせずに、この PC の中から写す。無い物と、壊れている物は、配布元から取得する。
+
+    ハードリンクを作れない保存先（ネットワークのドライブなど）で、画面が見せた量より多くを通信しないため。"""
+    sound = set()
+
+    def opened(item, start=0):
+        source = copied.get(item.sha256)
+        if source is None:
+            return _open(item, start)
+        try:
+            stream = source.open("rb")
+            try:
+                if item.sha256 not in sound:
+                    if store._hash_open(stream, item, cancel) != item.sha256:
+                        raise OSError(f"中身が違います: {source.name}")
+                    sound.add(item.sha256)
+                stream.seek(start)
+                return stream
+            except BaseException:
+                stream.close()
+                raise
+        except OSError:
+            del copied[item.sha256]
+            return _open(item, start)
+    return opened
 
 
 def wanted(cache):
@@ -159,9 +189,10 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None, file
         raise store.ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
     root = snapshot_root(cache)
     files = files or wanted(cache)
-    brought = _bring(root, cache, files)
+    brought, copied = _bring(root, cache, files)
+    opened = _near(copied, cancel)
     try:
-        store._install(root, files, _open, progress, cancel, resume=_open)
+        store._install(root, files, opened, progress, cancel, resume=opened)
     except store.ModelInvalidError as exc:
         # つなげた物が壊れていた。利用者が置いた物ではないので、つなぎを外し、その分を取得する
         broken = [path for path in brought if path in exc.paths]
@@ -169,7 +200,7 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None, file
             raise
         for path in broken:
             path.unlink()
-        store._install(root, files, _open, progress, cancel, resume=_open)
+        store._install(root, files, opened, progress, cancel, resume=opened)
     return snapshot_root(cache)  # 書けない保存先では、代わりの場所に入っている
 
 
