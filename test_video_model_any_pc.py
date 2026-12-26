@@ -69,6 +69,7 @@ class Pipe:
         return Embeds(device), None, Embeds(device)
 
     def __call__(self, **kw):
+        self.asked = kw
         embeds, _, negative = self.encode_prompt(prompt=kw["prompt"], negative_prompt=kw.get("negative_prompt"), device="cuda:0")
         self.drawn = SimpleNamespace(prompt=embeds, negative=negative, hooks=list(self.hooks), encoder=self.text_encoder)
         return SimpleNamespace(frames=[[Image.new("RGB", (kw["width"], kw["height"]), (90, 120, 60))] * kw["num_frames"]])
@@ -121,6 +122,27 @@ class TextOnCpuTest(unittest.TestCase):
                 count, pipe, told = self.make(engine, fits=True)
                 self.assertEqual((count, pipe.drawn.prompt.made, pipe.moves, told), (5, "cuda:0", [], []))
                 self.assertIsNotNone(pipe.drawn.encoder)
+
+    def test_every_model_is_told_what_to_avoid(self):
+        for engine in self.ENGINES:
+            with self.subTest(engine):
+                _, pipe, _ = self.make(engine, fits=True)
+                self.assertIn("extra fingers", pipe.asked["negative_prompt"])
+
+    def test_the_small_wan_uses_the_settings_its_maker_recommends(self):
+        class Scheduler:
+            config = {"flow_shift": 3.0}
+
+            @classmethod
+            def from_config(cls, config, **changes):
+                made = cls()
+                made.config = {**config, **changes}
+                return made
+        for engine, heads, expected in (("wan", 12, (6., 8.)), ("wan", 40, (5., 3.)), ("vace", 12, (5., 3.))):
+            with self.subTest(engine=engine, heads=heads):
+                _, pipe, _ = self.make(engine, fits=True, scheduler=Scheduler(),
+                                       transformer=SimpleNamespace(config=SimpleNamespace(num_attention_heads=heads)))
+                self.assertEqual((pipe.asked["guidance_scale"], pipe.scheduler.config["flow_shift"]), expected)
 
     def test_other_failures_are_not_hidden(self):
         with self.assertRaisesRegex(ValueError, "boom"):
