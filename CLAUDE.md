@@ -115,6 +115,7 @@ Windows 向けの動画作成アプリ。Python と PySide6 で書き、PyInstal
 ## 確かめ方
 
 - 試験一式は、リポジトリの直下で `QT_QPA_PLATFORM=offscreen python3 -m unittest test_*.py` を動かす（10〜15 分）。
+  `QT_QPA_PLATFORM=offscreen python3 tools/run_tests.py $(ls test_*.py | sed 's/\.py$//')` なら、並べて動かして約 4 分（4 コア）。Windows の検査も、この形で動かす。
 - 途中は、関係するモジュールだけを動かす（例: `QT_QPA_PLATFORM=offscreen python3 -m unittest test_chat test_desktop`）。
 - 直しは、先に落ちる試験を書いてから直す。既存の試験を消さない、弱めない。期待を変えるときは、理由をコミットメッセージに書く。
 - 新しい試験のファイルは、`.github/workflows/editor-check.yml` の一覧の最後に足す（`test_ci_coverage.py` が確かめる）。
