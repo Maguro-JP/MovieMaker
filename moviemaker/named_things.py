@@ -156,6 +156,30 @@ def actions_in_english(text):
     return list(dict.fromkeys(_conjugated(english, "ing") for _, _, english, _ in _actions_in(text)))
 
 
+# 「きれいな絵」のモデルは日本語を読めるが、「スイカ」で瓜、「けん玉」で木刀、「門松」で松の木を描く。英語の名前を添えると、その物を描く。
+# ここに書くのは、翻訳モデルは正しく訳すか、訳す名前だけでは形が伝わらない物。ほかの名前は _NAMES の英語を使う
+_WHOLE = "(?<![ァ-ヶー]){}(?![ァ-ヶー])"
+_PICTURED = tuple((re.compile(name), english) for name, english in (
+    ("こたつ|コタツ|炬燵", "kotatsu, low table covered with a quilt"), ("門松", "kadomatsu, New Year decoration of cut bamboo and pine"), ("けん玉", "kendama, wooden cup-and-ball toy"),
+    ("竹馬", "walking on bamboo stilts"), ("かかし|案山子", "scarecrow"), ("獅子舞", "Japanese lion dance costume"), ("雪だるま", "snowman"), ("鏡餅", "two stacked round mochi with an orange on top"),
+    ("(?:ひな|雛)人形", "hina dolls on red tiers"), ("てるてる坊主", "white cloth ghost doll hanging at the window"), ("紙飛行機", "paper airplane"), ("紙風船", "Japanese paper balloon"),
+    ("スイカ(?!割り)|西瓜(?!割り)", "watermelon"), (_WHOLE.format("メロン"), "melon"), ("パイナップル", "pineapple"), ("(?<!山)(?:ぶどう|ブドウ|葡萄)", "grapes"), ("さくらんぼ|サクランボ", "cherries"),
+    (_WHOLE.format("ナス") + "|茄子", "eggplant"), ("かぼちゃ|カボチャ|南瓜", "pumpkin"), ("大根", "daikon radish"), ("きゅうり|キュウリ|胡瓜", "cucumber"), ("とうもろこし|トウモロコシ", "corn on the cob"),
+    ("(?:たけのこ|タケノコ|筍)", "bamboo shoot"), ("ハリネズミ", "hedgehog"), (_WHOLE.format("リス"), "squirrel"), ("モモンガ", "flying squirrel"), ("カワウソ", "otter"), ("フクロウ|梟", "owl"),
+    (_WHOLE.format("コウモリ"), "bat animal"), ("クジャク|孔雀", "peacock"), (_WHOLE.format("ツバメ") + "|燕", "swallow bird"), (_WHOLE.format("カラス") + "|烏(?!龍|賊)", "crow"),
+    (_WHOLE.format("クラゲ") + "|海月", "jellyfish"), (_WHOLE.format("タコ") + "|蛸", "octopus"), (_WHOLE.format("カニ") + "|蟹", "crab"), ("アルパカ", "alpaca"), ("シマウマ", "zebra"), (_WHOLE.format("ワニ"), "crocodile"),
+    ("(?<!風)(?<!の)気球", "hot air balloon"), ("潜水艦", "submarine"), ("消防車", "fire truck"), ("救急車", "ambulance"), ("新幹線", "Shinkansen bullet train"), ("蒸気機関車", "steam locomotive")))
+
+
+def things_in_english(text):
+    """指示にある、日本語だけでは違う物が描かれる名前の英語（watermelon）。"""
+    found = {}
+    for name, english in (*_PICTURED, *((name, english) for name, _, english in _NAMES)):
+        if (match := name.search(text)) and not any(start < match.end() and match.start() < end for start, end in found):
+            found[match.span()] = english
+    return list(dict.fromkeys(english for _, english in sorted(found.items())))
+
+
 def _conjugated(english, form):
     """英語の動作を、置き換えた動作の英文での形（s、ing、ed。無ければ原形）に合わせる。"""
     def one(verb):
