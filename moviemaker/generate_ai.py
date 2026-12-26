@@ -970,6 +970,65 @@ def _runs_on_foot(source):
     return not subject or bool(_RUNNER.search(subject[1]))
 
 
+# 部屋や乗り物の中では、雪も花びらも窓の外にある。絵のどこが窓かは分からず、部屋の中に降らせてしまうので、描き足さない。
+_INSIDE = re.compile("窓|部屋|室内|屋内|店内|車内|機内|船内|教室|廊下|台所|キッチン|リビング|寝室|風呂|カフェ|喫茶|食堂|居酒屋|オフィス|図書館|体育館|美術館|映画館|水中|海中|海底|水槽|宇宙"
+                     "|こたつ|コタツ|炬燵|暖炉|囲炉裏|ソファ|ベッド|布団|座席|運転席|助手席|カウンター|地下|トンネル|スーパー(?!マン|カー|ヒーロー)|コンビニ|デパート|病院|病室|ギャラリー|洞窟|バー(?=[でのに])"
+                     "|(?:家|車|バス|電車|列車|汽車|新幹線|タクシー|テント|教会|店|建物|小屋|温室|城|寺)の(?:中|なか)|(?:電車|バス|列車|タクシー|家|自宅)で"
+                     r"|\b(?:windows?|indoors?|inside|room|bedroom|kitchen|classroom|cafe|café|restaurant|library|office|underwater|aquarium|outer space|sofa|couch|bed|fireplace|bar|tent|tunnel|subway"
+                     r"|gallery|museum|hospital|bathtub|bowl|(?:back|driver'?s|passenger) seat|in (?:a|the) (?:car|bus|train|taxi)|(?:falling|raining|snowing) outside)\b", re.IGNORECASE)
+# 名前に部屋や店の語があっても、外の場面。
+_OUTSIDE = re.compile("オフィス街|地下鉄の入口|カフェテラス|(?:カフェ|喫茶店|図書館|美術館|映画館|病院|教室|体育館|食堂|居酒屋|デパート|コンビニ)の(?:前|外観|庭|入口|屋根|屋上)"
+                      r"|窓の?(?:明かり|灯り?|光)|窓から(?:光|明かり|灯り)が?(?:も|漏)れ|\b(?:office (?:street|district)|(?:glowing|lit|lighted) windows?)", re.IGNORECASE)
+# 絵柄や作品の中、たとえに使った雪や花びらは、場面の中を降っていない。
+_IN_ARTWORK = re.compile("柄|模様|描かれ|描いた|刺青|入れ墨|タトゥー|屏風|絵本|絵はがき|掛け軸|切手|スノードーム|ネイル|模型|プリント|ゲーム|タイトル|ポスター|ロゴ|アニメを見|映画を見|写真を"
+                       "|(?:舞う|降る|散る)(?:着物|浴衣|ワンピース|ドレス|Tシャツ|傘|扇子|皿)|のよう|みたい|ごと[くき]"
+                       r"|\b(?:patterns?|paintings?|posters?|printed|prints?|globe|titled|tattoo|logo|confetti|debris|like)\b", re.IGNORECASE)
+_PETAL_NAMES = "(?:桜|さくら|サクラ)(?:の花(?:びら)?|吹雪)?|花びら|花吹雪|花"
+_LEAF_NAMES = "落ち葉|落葉|枯れ葉|枯葉|木の葉|葉っぱ|葉|紅葉|もみじ|モミジ|銀杏|イチョウ"
+_FALLING_FORMS = ("(?:舞(?![台妓踊子扇姫]|い(?:上が|戻))|散(?!った|らば|らか|らな|り(?:ば|敷|積|終)|[策歩髪乱])|降(?!った|って(?:い?た|濡)|ら[なずぬ]|り(?:積|止|や|終|そう|出しそう)|[参格])"
+                  "|ふ(?=[るり](?!そう|積))|ちらつ|ちらちら|落ち(?!た|てい?る|[着込合度]|ぶれ|ぬ|葉))")
+_NAME_START = "(?<![一-鿿々ァ-ヶー])"
+
+
+def _falls_now(names):
+    """names が、いま落ちている言い方。「雪が降る」「雪降る」「雪が、しんしんと降る」「降りしきる雪」「風に舞う花びら」。"""
+    return (f"{_NAME_START}(?:{names})(?:[がもの]、?|(?=[降舞散]))[^、。がはをでた咲積]{{0,8}}?{_FALLING_FORMS}"
+            f"|(?:降り(?:しき|続)|降|舞い散|舞い落ち|舞い降り|舞|散|落ち|ちらつ)[るうく](?:{names})(?![柄畑火屋束])")
+
+
+_IN_IT = "の(?:中|なか)(?=[をでに、]|$)(?!に(?:埋|う[まず]))"  # 「雨の中止」「雪の中に埋もれた」は、降っている中ではない
+_FALLS_IN_VIEW = tuple((kind, re.compile(pattern)) for kind, pattern in (
+    ("petals", f"(?:桜|花)吹雪|{_falls_now(_PETAL_NAMES)}"),
+    ("leaves", _falls_now(_LEAF_NAMES)),
+    ("snow", f"(?<![一-鿿])(?:猛)?吹雪|{_NAME_START}(?:粉|大|小)?雪{_IN_IT}|{_falls_now('(?:粉|ぼたん|大|初|小|淡)?雪|ゆき(?=が[降ふ])')}"),
+    ("rain", f"土砂降り|どしゃ降り|どしゃぶり|豪雨|夕立|{_NAME_START}(?:大|小|霧|長|にわか|通り|春|秋)?雨{_IN_IT}|{_falls_now('(?:大|小|霧|長|にわか|通り)?雨')}"
+             f"|{_NAME_START}雨の(?=日の|夜|朝|街|町|港|森|公園|庭|路地|東京|京都|大阪|渋谷|新宿|横浜|札幌|交差点|都会|歩道|参道|田舎|海)"),
+    ("fireflies", "(?<![一-鿿])(?:蛍(?![光石袋]|の(?:墓|光を歌))|ホタル(?!イカ|ブクロ)|ほたる(?!いか))"),
+    ("sparks", "火の粉")))
+_OVER = re.compile("[^、。]{0,6}(?:おさま|収ま|治ま|去っ|去り|過ぎ|降ら[ずなぬ]|上がり|あがり|季節|前|止|やん|やみ|なら|そう(?:[なに]|$))")
+_OF_OTHERS = re.compile("[^春夏秋冬朝夜昼夕国町村街森山海都雨][のな]$")  # 「お札の雨」「流れ星の雨」
+
+
+def falling_asked(prompt):
+    """指示が頼んでいる、絵の中を落ちる物や漂う物の種類（falling.KINDS の名前）。頼んでいないか、読み切れなければ空。"""
+    source = _QUOTED.sub("〓", prompt)
+    if _INSIDE.search(_OUTSIDE.sub("〓", source)) or _IN_ARTWORK.search(source):
+        return ""
+    if not _JAPANESE.search(prompt):
+        try:
+            from falling import in_english
+        except ImportError:
+            from moviemaker.falling import in_english
+        return in_english(source)
+    for kind, pattern in _FALLS_IN_VIEW:
+        for match in pattern.finditer(source):
+            before, after = re.split("[、。]", source[:match.start()])[-1], source[match.end():]
+            if (re.match(_NOT_SHOWN, after) and not _OVER.match(after) and not _ANOTHER_DAY.search(before)
+                    and not (kind == "rain" and _OF_OTHERS.search(before))):
+                return kind
+    return ""
+
+
 def missing_words(source, translated):
     """指示（source）にある大事な物と動作のうち、英文（translated）に無い物の英語。"""
     if _JAPANESE.search(translated):
@@ -1824,7 +1883,7 @@ def main(config):
         return
     if config["engine"] == "parallax":
         from parallax import draw
-        draw(config, stage)
+        draw(dict(config, falling=falling_asked(config.get("prompt", ""))), stage)
         return
     if config["engine"] == "rife":
         from key_motion import draw

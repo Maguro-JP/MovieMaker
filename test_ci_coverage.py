@@ -4,6 +4,7 @@ A test file that no workflow lists never runs in CI, so a regression it would
 catch slips through unnoticed. This test fails as soon as a new test_*.py is
 added without listing it in editor-check.yml.
 """
+import os
 import pathlib
 import re
 import unittest
@@ -19,6 +20,27 @@ class CiCoverageTest(unittest.TestCase):
         modules = {p.stem for p in ROOT.glob("test_*.py")}
         missing = sorted(modules - listed)
         self.assertEqual(missing, [], f"editor-check.yml の unittest に足してください: {missing}")
+
+    def test_the_runner_reports_failures_and_modules_that_die(self):
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in (("test_ok", "pass"), ("test_bad", "self.fail('だめ')"), ("test_dead", "__import__('os')._exit(7)")):
+                (pathlib.Path(tmp) / f"{name}.py").write_text(
+                    f"import unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        {body}\n", encoding="utf-8")
+
+            def run(*names):
+                done = subprocess.run([sys.executable, str(ROOT / "tools" / "run_tests.py"), *names], cwd=tmp, capture_output=True,
+                                      env={**os.environ, "PYTHONUTF8": "1"})
+                return done.returncode, done.stdout.decode("utf-8").split("モジュールのうち")[-1]
+            self.assertEqual(run("test_ok")[0], 0)
+            code, told = run("test_ok", "test_bad", "test_dead", "test_missing")
+            self.assertEqual(code, 1)
+            self.assertNotIn("test_ok", told)
+            for name in ("test_bad（1）", "test_dead（7）", "test_missing（1）"):
+                self.assertIn(name, told)
+            self.assertEqual(run()[0], 1)  # 一覧が空なら、通ったことにしない
 
     def test_pull_request_paths_cover_all_test_files(self):
         self.assertIn("'test_*.py'", WORKFLOW.read_text(encoding="utf-8"))

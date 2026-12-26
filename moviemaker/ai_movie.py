@@ -528,6 +528,7 @@ def move_picture(folder, check, stage, config, camera, count, fps):
     places = camera_path(camera, count, fps, amount, 1 if config["seed"] % 2 else -1)
     try:
         run_on_cpu(folder, check, stage, dict(engine="parallax", folder=str(folder), picture=str(picture), size=config["size"],
+                                               prompt=config.get("prompt", ""), seed=config["seed"], fps=fps,
                                                path=[[round(value, 6) for value in place] for place in places]))
         if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
             raise RuntimeError("動きを付けたコマが不足しています。")

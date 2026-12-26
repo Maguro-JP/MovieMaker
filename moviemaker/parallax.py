@@ -110,10 +110,11 @@ def settle(depth, slope):
     return functional.avg_pool2d(functional.pad(surface, (1, 1, 1, 1), mode="replicate"), 3, 1)
 
 
-def render(picture, depth, size, path, device="cpu"):
+def render(picture, depth, size, path, device="cpu", over=None):
     """picture を、path（1 コマごとの横、縦、前の動き、動かない遠さ）どおりに動かし、size の絵を 1 枚ずつ返す。
 
     横は絵の幅に、縦は絵の高さに対する割合、前の動きは近い所の拡大の割合。depth が None なら、絵の全体が同じ遠さとして動く。
+    over(コマ, 何コマ目か, カメラの位置, 先に拡大した割合, 枠の中の遠さ) があれば、書き出す前のコマに描き足す。
     """
     import numpy as np
     import torch
@@ -141,7 +142,7 @@ def render(picture, depth, size, path, device="cpu"):
         far = FAR + (NEAR - FAR) * settle(raw, min(1., max(1 / FIELD, STRETCH * 2 / FIELD / max(most, 1e-6))))
     # どのコマでも絵の外が見えないように、先に少し拡大しておく。
     margin = max(_reach(x, y, z, still) for x, y, z, still in path)
-    for x, y, z, still in path:
+    for index, (x, y, z, still) in enumerate(path):
         move = torch.tensor([x, y], device=device, dtype=torch.float32) * 2
         place = base / margin
         # 出力の画素から、元の絵の位置を求める。動く量はその位置の遠さで決まるので、求めた位置で見直す。
@@ -150,7 +151,13 @@ def render(picture, depth, size, path, device="cpu"):
             place = base / margin * (1 - z * near) + move * (near - still)
         place = functional.interpolate(place.permute(0, 3, 1, 2), size=(height, width), mode="bicubic", align_corners=False)
         image = functional.grid_sample(source, place.permute(0, 2, 3, 1) * span, mode="bicubic", padding_mode="reflection", align_corners=False)
-        yield image[0].clamp(0, 255).round().byte().permute(1, 2, 0).cpu().numpy()
+        if over is None:
+            yield image[0].clamp(0, 255).round().byte().permute(1, 2, 0).cpu().numpy()
+            continue
+        image = image[0].clamp(0, 255).permute(1, 2, 0).contiguous().cpu().numpy()
+        # 奥行きが分からない絵では、どの粒も隠さない
+        over(image, index, (x, y, z, still), margin, np.full(grid[::-1], FAR, np.float32) if depth is None else near[0, ..., 0].cpu().numpy())
+        yield image.round().astype(np.uint8)
 
 
 def _reach(x, y, z, still):
@@ -162,6 +169,32 @@ def _reach(x, y, z, still):
             if shift < 1:
                 worst = max(worst, (1 - z * near) / (1 - shift))
     return worst
+
+
+def _falling(config, picture, stage):
+    """指示が頼んでいる、落ちる物を描き足す関数。頼んでいないか、描けないときは None（カメラの動きだけで仕上げる）。"""
+    if not config.get("falling"):
+        return None
+    try:
+        try:
+            from falling import Falling
+        except ImportError:
+            from moviemaker.falling import Falling
+        flakes = Falling(config["falling"], tuple(config["size"]), config.get("seed", 0), picture)
+    except Exception as error:
+        stage("logged", f"落ちる物を描かずに進めます: {type(error).__name__}: {error}")
+        return None
+    stopped = []
+
+    def paint(image, index, camera, margin, near):
+        if stopped:
+            return
+        try:
+            flakes.paint(image, index / config["fps"], camera, margin, near)
+        except Exception as error:  # 飾りのために、動画の作成を止めない
+            stopped.append(error)
+            stage("logged", f"落ちる物を描くのをやめました: {type(error).__name__}: {error}")
+    return paint
 
 
 def draw(config, stage):
@@ -182,6 +215,6 @@ def draw(config, stage):
         stage("logged", f"奥行きを使わずに動かします: {type(error).__name__}: {error}")
         stage("動き", FLAT)
     with torch.inference_mode():
-        for index, image in enumerate(render(picture, depth, size, path)):
+        for index, image in enumerate(render(picture, depth, size, path, over=_falling(config, picture, stage))):
             Image.fromarray(image).save(Path(config["folder"]) / f"{index:04d}.png", compress_level=1)
             stage("動き", f"{index + 1} / {len(path)}")

@@ -168,7 +168,7 @@ def tidied(reply):
 
 
 # 一部だけの頼み。効果や明るさや速さは、クリップの全体に掛かる。範囲（最後をゆっくり）も、絵の中の物（背景をぼかして）も、
-# 名前を読み飛ばすと、頼んでいない所まで変わる。変える言葉（_CHANGE）を先に探し、そのすぐ前の名前が何かで決める。
+# 名前を読み飛ばすと、頼んでいない所まで変わる。変える言葉（_CHANGE_SAID）を先に探し、そのすぐ前の名前が何かで決める。
 # 頼む形だけを見て、理由の句（背景が暗いので）は見ない。
 _MORE = ("(?:もっと|(?:もう)?(?:少し|すこし|ちょっと)(?:だけ)?|さらに|かなり|すごく|めっちゃ|とても|だんだん|徐々に|しっかり|たくさん|軽く|うっすら|ふんわり"
          "|思いっきり|完全に|気持ち|派手に|上手に|(?:強|弱|控え)[め目]に){0,3}")
@@ -177,7 +177,7 @@ _END = "(?:して"+_NOT_YET+"|したい|する?$|する?(?=[、。,])|でき(?:�
 _LOOK_ITEM = "明るさ|彩度|コントラスト|色味|色合い|色"
 _PACE_ITEM = "(?:再生)?(?:速度|スピード|速さ)"
 _UP_DOWN = "(?:(?:上げ|下げ|落とし)(?:て"+_NOT_YET+"|たい|$|(?=[、。,!]))|(?:高く|低く|強く|弱く)"+_END+")"
-_CHANGE = re.compile(
+_CHANGE_SAID = re.compile(
     "(?P<item>(?P<look>"+_LOOK_ITEM+")|(?P<rate>"+_PACE_ITEM+"))(?:だけ)?[をはも]?"+_MORE+"(?P<shift>"+_UP_DOWN+")"
     "|(?:(?P<named>"+_LOOK_ITEM+"|"+_PACE_ITEM+")(?:だけ)?[をはも]?)?"+_MORE+"(?:"
     "(?:(?P<pace>ゆっくり|スロー(?:モーション)?|遅く|速く|早く)|(?P<times>(?<![0-9.])[0-9]{1,4}(?:\\.[0-9]{1,4})?倍速?)|(?P<tone>明るく|(?:薄|うす)?暗く)|(?P<effect>モノクロ|白黒|セピア|鮮やか|シャープ))"
@@ -256,7 +256,7 @@ def part_notice(text, names=()):
     told = re.sub('「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)', "、", _plain(text))
     names = tuple(filter(None, (_plain(name).lower() for name in names)))
     refused, start, timed = "", 0, _TIMED.search(told)
-    for change in _CHANGE.finditer(told):
+    for change in _CHANGE_SAID.finditer(told):
         before = _just_before(told[start:change.start()])
         start = change.end()
         slowed = change["pace"] or change["times"] or change["rate"]

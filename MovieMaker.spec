@@ -54,6 +54,7 @@ a = Analysis(
                            ("moviemaker/reference_video.py", "moviemaker"),
                            ("moviemaker/key_motion.py", "moviemaker"),
                            ("moviemaker/parallax.py", "moviemaker"),
+                           ("moviemaker/falling.py", "moviemaker"),
                            ("moviemaker/drawing_worker.py", "moviemaker"),
                            ("moviemaker/wan_idle.py", "moviemaker"),
                            ("moviemaker/portrait.py", "moviemaker"),
