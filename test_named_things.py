@@ -37,6 +37,37 @@ class NamedThingsTest(unittest.TestCase):
                      ("大きなパフェを食べる猫", "大きなアイスクリームを食べる猫", "Cats that eat big ice cream", "Cats that eat big parfait")):
             self.there_and_back(*case)
 
+    def test_actions_come_back_in_the_same_form(self):
+        """そのまま訳すと、逆立ちは stand on her feet、羽ばたくは aching、しっぽを振るは shake になる。"""
+        for case in (("少女が逆立ちする", "少女がジャンプする", "A girl jumps", "A girl does a handstand"),
+                     ("浜辺で逆立ちする男性", "浜辺でジャンプする男性", "A man jumping on the beach", "A man doing a handstand on the beach"),
+                     ("鳥が羽ばたいている", "鳥がジャンプしている", "A bird is jumping", "A bird is flapping the wings"),
+                     ("しゃがんで花を見る少女", "ジャンプして花を見る少女", "The girl who jumps and looks at the flowers", "The girl who crouches down and looks at the flowers"),
+                     ("夕日の中で剣を構えた侍", "夕日の中でジャンプしている侍", "The samurai jumping in the sunset", "The samurai holding a sword in a fighting stance in the sunset"),
+                     ("剣を構える騎士", "ジャンプする騎士", "Jumping knights", "Knights holding a sword in a fighting stance"),
+                     ("猫が威嚇する", "猫がジャンプする", "A cat is jumping", "A cat is baring the teeth and growling"),
+                     ("照れながら歌う少女", "ジャンプしながら歌う少女", "The girl who sings while jumping", "The girl who sings while blushing shyly"),
+                     ("少女が太鼓を叩く", "少女がジャンプする", "A girl jumps", "A girl plays the taiko drum"),
+                     ("少女がうつむく", "少女がジャンプする", "The girl", "The girl, looking down"),
+                     ("ジャンプした猫がじゃれる", "ジャンプした猫がダンスする", "The cat that jumped dances", "The cat that jumped plays around")):
+            self.there_and_back(*case)
+
+    def test_actions_in_other_uses_are_left_alone(self):
+        for text in ("赤い傘を差す女性", "旗が羽ばたくように揺れる", "羽ばたきながら飛び立つ白鳥", "落ち込んだ友達を励ます少女", "踊りながらしゃがむ少女", "手をつなぐ二人", "敬礼の練習"):
+            with self.subTest(text):
+                self.assertEqual(lend(text), (text, []))
+
+    def test_every_action_has_its_forms(self):
+        from moviemaker.named_things import _ACTIONS, _conjugated, _forms
+        for verbs, english in _ACTIONS:
+            for verb in verbs:
+                with self.subTest(verb):
+                    self.assertGreater(len(_forms(verb)), 2)
+                    self.assertTrue(_conjugated(english, "ing").split()[0].endswith("ing"))
+        for verb, form in (("しゃがむ", "しゃがんで"), ("羽ばたく", "羽ばたいて"), ("寝転ぶ", "寝転んで"), ("くるくる回る", "くるくる回って"), ("照れる", "照れて"),
+                           ("敬礼する", "敬礼し"), ("はしゃぐ", "はしゃいで"), ("傘を差す", "傘を差して"), ("打ち寄せる", "打ち寄せて"), ("剣を構える", "剣を構えて")):
+            self.assertIn(form, [made for made, _ in _forms(verb)])
+
     def test_a_lost_name_is_added(self):
         self.there_and_back("観覧車の夜景", "風車の夜景", "The night view", "The night view, Ferris wheel")
 
