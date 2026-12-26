@@ -71,7 +71,8 @@ jobs:
       - run: python -m pip install PySide6==6.12.* pyinstaller imageio-ffmpeg
       - run: python tools/build_ai_python.py dist/ai-python
       # 重みを小さいまま持つ作り方で絵が変わらないか、絵を動かす計算が正しいか。torch が要るので、ほかの検査では飛ばされる
-      - run: dist/ai-python/python.exe -B -m unittest -v test_light_model test_fine_picture test_parallax.PathTest test_parallax.RenderTest test_parallax.ModelTest
+      # faulthandler は、Python が例外を出さずに落ちたときに、落ちた行をログに残すため
+      - run: dist/ai-python/python.exe -X faulthandler -B -m unittest -v test_light_model test_fine_picture test_parallax.PathTest test_parallax.RenderTest test_parallax.ModelTest
       - name: 奥行きのモデルの取得を、前の回から引き継ぐ
         uses: actions/cache@v4
         with:
