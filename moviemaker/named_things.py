@@ -139,8 +139,9 @@ def _forms(verb):
 
 
 # 「赤い傘を差す」は、傘に付く語が宙に浮くので読まない。動作の前が、主語か場所の切れ目のときだけにする
-_ACTION_FORMS = tuple((re.compile("(?:(?<=[がはもでに、。])|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)" + re.escape(form) + "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)"), known, english)
-                      for verbs, english in _ACTIONS for verb in verbs for form, known in _forms(verb))
+_ACTION_BEFORE = "(?:(?<=[がはもでに、。])|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)"
+_ACTION_AFTER = "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)"
+_ACTION_FORMS = tuple((form, known, english) for verbs, english in _ACTIONS for verb in verbs for form, known in _forms(verb))
 
 
 def _conjugated(english, form):
@@ -168,7 +169,10 @@ def lend(text):
     同じ物に 2 つの名前を置き換えると、戻すときに見分けられない。使える候補が無い名前は、そのままにする。
     """
     back = []
-    for name, known, english in _ACTION_FORMS:
+    for form, known, english in _ACTION_FORMS:
+        if form not in text:  # 500 を超える形を正規表現で探すと、長い指示で 2 秒かかる
+            continue
+        name = re.compile(_ACTION_BEFORE + re.escape(form) + _ACTION_AFTER)
         # 「飛び立つ」「跳ねる」の訳にも jump が出て、見分けられない
         if name.search(text) and not re.search("[飛跳踊]", name.sub("", text)):
             for japanese, word in _KNOWN_ACTIONS:

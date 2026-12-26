@@ -1,5 +1,6 @@
 """翻訳モデルが知らない物の名前を、よく知られた物で訳して戻す処理。訳の英文は、本物の翻訳モデルの出力。"""
 from pathlib import Path
+import time
 import unittest
 from unittest.mock import patch
 
@@ -65,6 +66,14 @@ class NamedThingsTest(unittest.TestCase):
                             ("傘を差す女性", "傘を差す女性"), ("赤い傘をさわる", "赤い傘をさわる")):
             with self.subTest(text):
                 self.assertEqual(plain_words(text), plain)
+
+    def test_a_long_instruction_is_read_quickly(self):
+        """指示の長さの上限より前に通るので、長い指示で固まらせない。"""
+        for text in ("あ" * 30000, "猫が歩く。" * 6000, "abc def " * 4000):
+            with self.subTest(text[:8]):
+                started = time.process_time()
+                lend(text)
+                self.assertLess(time.process_time() - started, 0.5)
 
     def test_every_action_has_its_forms(self):
         from moviemaker.named_things import _ACTIONS, _conjugated, _forms
