@@ -76,7 +76,14 @@ jobs:
       - run: python tools/build_ai_python.py dist/ai-python
       # 重みを小さいまま持つ作り方で絵が変わらないか、絵を動かす計算が正しいか。torch が要るので、ほかの検査では飛ばされる
       # faulthandler は、Python が例外を出さずに落ちたときに、落ちた行をログに残すため
-      - run: dist/ai-python/python.exe -X faulthandler -B -m unittest -v test_light_model test_fine_picture test_wan_a14b test_parallax.PathTest test_parallax.RenderTest test_parallax.ModelTest
+      # 動画の書き出しは、AI 用の Python ではなくアプリが行うので、一式には ffmpeg が無い。書き出しまで通す試験のために、
+      # この段の間だけ PATH に置く。後の段で置いたままだと、アプリに ffmpeg を入れ忘れても気付けない
+      - run: |
+          $place = Join-Path $env:RUNNER_TEMP "ffmpeg-for-tests"
+          New-Item -ItemType Directory -Force $place | Out-Null
+          Copy-Item (python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())") (Join-Path $place "ffmpeg.exe")
+          $env:PATH = "$place;$env:PATH"
+          dist/ai-python/python.exe -X faulthandler -B -m unittest -v test_light_model test_fine_picture test_wan_a14b test_parallax.PathTest test_parallax.RenderTest test_parallax.ModelTest
       - name: 奥行きのモデルの取得を、前の回から引き継ぐ
         uses: actions/cache@v4
         with:
