@@ -109,11 +109,20 @@ class PlainPlaybackTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.root = Path(folder.name)
+        cls.addClassCleanup(cls.let_go)
         cls.movie = str(cls.root / "動画 1.mp4")
         inputs = [part for name in COLORS for part in ("-f", "lavfi", "-i", f"color={name}:s=320x180:r=24:d=1")]
         pipeline.ffmpeg_run(["-nostdin", "-v", "error", "-y", *inputs, "-f", "lavfi", "-i", "sine=duration=3",
                              "-filter_complex", "[0][1][2]concat=n=3[v]", "-map", "[v]", "-map", "3", "-pix_fmt", "yuv420p",
                              cls.movie], check=True, timeout=60)
+
+    @classmethod
+    def let_go(cls):
+        """Windows では、終わりかけの ffmpeg が開いているファイルを消せない。置き場を片付ける前に、消せるまで待つ。"""
+        end = time.monotonic() + 30
+        for path in [path for path in cls.root.rglob("*") if path.is_file()]:
+            while not cls.gone(path) and time.monotonic() < end:
+                QTest.qWait(50)
 
     def setUp(self):
         self.enterContext(patch.object(movie_player, "_beaten", 0))
@@ -462,7 +471,7 @@ class PlainPlaybackTest(unittest.TestCase):
                 player.setSource(QUrl.fromLocalFile(str(wide)))
                 self.assertTrue(self.wait(lambda: sizes))
                 self.assertEqual(sizes[0], expected)
-                player.setSource(QUrl())
+                player.setSource(QUrl(), wait=30_000)  # 次の回で、同じ名前のファイルを書き直す
 
     def test_the_missing_component_does_not_stop_the_player(self):
         with patch.object(movie_player, "QMediaPlayer", None):
