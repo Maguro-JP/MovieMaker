@@ -366,6 +366,6 @@ def frames(root, prompt, size, count, seed, stage):
             raise
         full = True
     if full:  # 例外を持ったままだと、途中の値が GPU に残る
-        with suppress(Exception):
+        with suppress(RuntimeError):
             _release()
         raise ValueError(FULL)
