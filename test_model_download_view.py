@@ -60,6 +60,41 @@ class TestModelDownload(unittest.TestCase):
             time.sleep(.01)
         self.fail("Model worker did not finish within 60 seconds")
 
+    def test_the_check_after_the_last_byte_shows_how_far_it_is(self):
+        """大きいモデルの照合は分の単位で続く。取得の 100% のまま動かないと、終わらないように見える。"""
+        shown, real = [], self.dialog.show_check
+
+        def show(*args):
+            real(*args)
+            shown.append((self.dialog.message.text(), self.dialog.progress.value()))
+        with patch.object(self.dialog, "show_check", show):
+            self.dialog.consent.setChecked(True)
+            self.dialog.start(True)
+            self.wait_transfer()
+        self.assertEqual(shown, [(f"ファイルが正しいかを確かめています: test-{i}.safetensors\n100%", 100) for i in range(3)])
+        self.assertIn("3点を照合済みです", self.dialog.message.text())
+
+    def test_the_list_says_which_models_are_already_here(self):
+        """取得し終えても「取得できます」のままだと、また取得が要るように見える。"""
+        from moviemaker import model_catalog_view as catalog
+        row = next(i for i, entry in enumerate(catalog.ENTRIES) if entry.model_id == "wan22-files")
+        with patch.object(catalog, "hub_folder", return_value=self.root):
+            window = catalog.ModelCatalogView(None)
+            self.addCleanup(window.close)
+            line = window.entries.item(row)
+            self.assertTrue(line.text().endswith("アプリ内で取得できます"))
+            root = store.snapshot_root(self.root)
+            for count, (path, body) in enumerate(self.payload.items(), 1):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes(body)
+                window.show_fetched()
+                self.assertTrue(line.text().endswith("  ·  取得済み" if count == 3 else "途中まで取得済み"), line.text())
+            window.entries.setCurrentRow(row)
+            next(iter(root.rglob("*.safetensors"))).unlink()
+            with patch.object(catalog, "ModelDownloadView"):
+                window.open_download()  # 取得の画面を閉じたら、行を見直す
+            self.assertTrue(line.text().endswith("途中まで取得済み"))
+
     def test_download_only_after_click_and_offline_verify(self):
         d = self.dialog
         self.assertFalse(d.download.isEnabled())

@@ -701,7 +701,7 @@ class FirstSetup(QDialog):
         self.stopped_at = self._current.name
         mark = self.table.rows[self.plan.items.index(self._current)][0]
         mark.setText("▶")
-        self._began, self._note, self._step, self._moved = time.monotonic(), "", "", ""
+        self._began, self._note, self._step, self._moved, self._check = time.monotonic(), "", "", "", ""
         self._seen, self._start_bytes, self._marks = {}, None, []
         self._cancelled = False
         self.bar.setRange(0, 0)
@@ -753,6 +753,7 @@ class FirstSetup(QDialog):
                                            source=self._local, fallback=self._current is not self._local_for)
         self._result = None
         job.progress.connect(self._on_bytes)
+        job.checking.connect(self._on_check)
         job.note.connect(self._on_note)
         job.aside.connect(self._on_aside)
         job.place.connect(self._on_place)
@@ -763,6 +764,13 @@ class FirstSetup(QDialog):
     def _on_fetched(self, files, error):
         self._result = "ok" if files == self._current.profile.file_count else "error"
         self._error = error
+
+    def _on_check(self, path, done, size):
+        """照合の進み。何点目の何 % かを出して、止まって見えないようにする。"""
+        files = [item.path for item in self._current.profile.files]
+        at = f"{files.index(path) + 1} / {len(files)} 点目　" if path in files else ""
+        self._check = f"ファイルが正しいかを確かめています。{at}{done * 100 // size}%"
+        self._tell_progress()
 
     def _on_note(self, _path, text):
         self._note = text
@@ -782,6 +790,7 @@ class FirstSetup(QDialog):
 
     def _on_bytes(self, path, done, _size):
         """ファイルごとの進みを、段の全体の進みにする。"""
+        self._check = ""
         self._seen[path] = done
         profile, item = self._current.profile, self._current
         if self._start_bytes is None:
@@ -829,9 +838,11 @@ class FirstSetup(QDialog):
             left = total(self._current.profile) - self._have
             speed = self._speed(now)
             if left <= 0:
-                lines.append("取得した物が正しいかを確かめています。")
+                lines.append(self._check or "取得した物が正しいかを確かめています。")
             elif speed:
                 lines.append("この段の残り時間の目安　" + rest_text(left / speed))
+        elif self._check:  # 前に取得した分を、続きの前に照合している
+            lines.append(self._check)
         # 通信が遅い間も、止まって見えないように、いつも出す
         lines.append(f"この段を始めてから　{int(spent // 60)} 分 {int(spent % 60)} 秒")
         lines += [text for text in (self._note, self._moved) if text]

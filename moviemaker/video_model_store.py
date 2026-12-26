@@ -41,6 +41,9 @@ _WAIT_SLICE = 0.5
 _sleep = time.sleep
 # いまの取得の、中止を確かめる関数。モデルごとの取得の窓口（_open）を通さずに、_open_url へ渡す
 _cancel_now = ContextVar("cancel_now", default=None)
+# いまの照合の進みを知らせる関数（読んだ量を渡す）。照合だけを頼む窓口（verified_root など）の形を変えずに、_check へ渡す
+_read_now = ContextVar("read_now", default=None)
+WINDOWS = os.name == "nt"
 # 完成した取りかけの名前を変えられないとき（Windows で、別の画面やウイルス対策が同じファイルを開いている間）に、
 # 待ってやり直す回数と待ち時間（秒）。数 GB のファイルの検査には数十秒かかるので、合わせて 2 分待つ
 PUBLISH_RETRIES = 240
@@ -204,6 +207,18 @@ def settled(root, files):
     return best
 
 
+def _is_alias(info) -> bool:
+    """別の場所を指すリンク（シンボリックリンク、ジャンクション）か。
+
+    Windows の再解析ポイントの印は、クラウドと同期するフォルダー（OneDrive など）や、重複除去の働くドライブの、
+    ふつうのファイルにも付く。印だけで断ると、取得し終えたモデルを無いと見て、毎回、取得を求める。種類まで見る。
+    """
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    tag = getattr(info, "st_reparse_tag", 0)
+    return bool(getattr(info, "st_file_attributes", 0) & 0x400) and (not tag or bool(tag & 0x20000000))
+
+
 def _location(root: Path, artifact: ModelFile) -> Path:
     path = root.joinpath(*PurePosixPath(artifact.path).parts)
     # Before touching anything, reject aliases within the managed tree.
@@ -214,8 +229,7 @@ def _location(root: Path, artifact: ModelFile) -> Path:
         except FileNotFoundError:
             pass
         else:
-            if (stat.S_ISLNK(info.st_mode)
-                    or (getattr(info, "st_file_attributes", 0) & 0x400)):
+            if _is_alias(info):
                 raise ModelStoreError(f"リンク先のモデルは使用しません: {cur.name}")
         cur = cur.parent
     return path
@@ -226,7 +240,26 @@ def _cancelled(cancel):
         raise ModelDownloadCancelled("モデルの取得を中止しました。")
 
 
+def _hash_open(src, cancel) -> str:
+    """開いているファイルを初めから読み、SHA-256 を返す。"""
+    sha, count, tell = hashlib.sha256(), 0, _read_now.get()
+    src.seek(0)
+    while chunk := src.read(CHUNK_SIZE):
+        _cancelled(cancel)
+        sha.update(chunk)
+        count += len(chunk)
+        if tell is not None:
+            tell(count)
+    return sha.hexdigest()
+
+
 def _check(root: Path, artifact: ModelFile, cancel=None) -> FileState:
+    """中身を読んで、公式の物と同じかを確かめる。
+
+    読んでいる間に変わったかは、同じ聞き方で得た値どうしを比べる。開いたファイルの値（fstat）と、パスで聞いた値（lstat）は、
+    exFAT やネットワークのドライブでは、同じファイルでも、時刻の丸めや番号が違うことがある。比べると、正しい物を壊れていると見る。
+    変わっていたら、もう一度だけ読む。時刻だけが遅れて変わるドライブでも、中身が 2 回とも正しければ、正しいと決める。
+    """
     path = _location(root, artifact)
     try:
         info = path.lstat()
@@ -234,21 +267,20 @@ def _check(root: Path, artifact: ModelFile, cancel=None) -> FileState:
         return FileState(artifact, path, "missing")
     if not stat.S_ISREG(info.st_mode) or info.st_size != artifact.size:
         return FileState(artifact, path, "invalid")
-    sha = hashlib.sha256()
-    with path.open("rb") as src:
-        while True:
-            _cancelled(cancel)
-            chunk = src.read(CHUNK_SIZE)
-            if not chunk:
-                break
-            sha.update(chunk)
-        after = os.fstat(src.fileno())
-    current = path.lstat()
-    stable = (after.st_mtime_ns, after.st_size, after.st_dev, after.st_ino)
-    actual = (current.st_mtime_ns, current.st_size, current.st_dev, current.st_ino)
-    original = (info.st_mtime_ns, info.st_size, info.st_dev, info.st_ino)
-    okay = stable == actual == original and hmac.compare_digest(sha.hexdigest(), artifact.sha256)
-    return FileState(artifact, path, "verified" if okay else "invalid")
+
+    def face(info):
+        return info.st_mtime_ns, info.st_size, info.st_dev, info.st_ino
+    for _ in range(2):
+        with path.open("rb") as src:
+            before = face(os.fstat(src.fileno()))
+            if not hmac.compare_digest(_hash_open(src, cancel), artifact.sha256):
+                return FileState(artifact, path, "invalid")
+            steady = before == face(os.fstat(src.fileno()))
+        now = path.lstat()
+        if steady and face(now) == face(info):
+            break
+        info = now
+    return FileState(artifact, path, "verified" if now.st_size == artifact.size else "invalid")
 
 
 def files_present(root: Path, files) -> bool:
@@ -672,8 +704,7 @@ def _usable_partial(part: Path, artifact) -> int:
         info = part.lstat()
     except FileNotFoundError:
         return 0
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-            or (getattr(info, "st_file_attributes", 0) & 0x400)):
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or _is_alias(info):  # リンクの数を答えない（0）ドライブもある
         return 0
     return info.st_size if info.st_size <= artifact.size else 0
 
@@ -841,7 +872,7 @@ def _open_partial(part: Path, artifact, shown=None):
                 # 利用者が置いた物かもしれないので、消さない。どのフォルダーかと、続け方（移す）を伝える
                 raise ModelStoreError(f"取りかけを置く場所に、同じ名前のフォルダーがあります: {shown or part.name}。"
                                       "このフォルダーを保存先の外へ移してから、もう一度「ダウンロード」を押してください。")
-            if info.st_size > artifact.size or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            if info.st_size > artifact.size or not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
                 part.unlink()
     fd = os.open(part, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
                  | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -851,7 +882,9 @@ def _open_partial(part: Path, artifact, shown=None):
         if mine:
             # 印を取るまでの間に、ほかの画面が完成させて片付けていないか
             now, current = os.fstat(fd), part.lstat()
-            mine = os.path.samestat(now, current) and now.st_nlink == 1
+            # Windows では、開いているファイルの名前は変えられないので、ここに在れば自分の物。番号の答え方が
+            # 揃わないドライブがあるので、比べない
+            mine = (WINDOWS or os.path.samestat(now, current)) and now.st_nlink <= 1
     except FileNotFoundError:
         mine = False
     except BaseException:
@@ -888,8 +921,13 @@ def _check_free(root, artifact, cancel, tell=lambda: None):
 def _check_all(root, files, progress, cancel):
     """files を全部照合する。待っていることを知らせたファイルは、使えるようになったら知らせを消す。"""
     states, told = [], []
+    checking = getattr(progress, "checking", None)
     for item in files:
-        states.append(_check_free(root, item, cancel, lambda: told.append(_tell(progress, item, HOLD_NOTE, item.size))))
+        reading = _read_now.set(checking and (lambda done, item=item: checking(item, done, item.size)))
+        try:
+            states.append(_check_free(root, item, cancel, lambda: told.append(_tell(progress, item, HOLD_NOTE, item.size))))
+        finally:
+            _read_now.reset(reading)
         if told:
             told.clear()
             _tell(progress, item, "", item.size)
