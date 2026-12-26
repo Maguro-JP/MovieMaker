@@ -1,0 +1,80 @@
+"""新しくは勧めない生成モデルを、取得していない人の一覧に出さず、取得してある人からは取り上げないことを確かめる。"""
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from moviemaker import ltx_model_store, model_catalog_view
+from moviemaker.desktop import Editor
+from moviemaker.model_catalog import ENTRIES
+
+app = QApplication.instance() or QApplication([])
+
+
+class RetiredModelTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.settings = QSettings(str(self.root / "s.ini"), QSettings.Format.IniFormat)
+        self.enterContext(patch("moviemaker.model_paths.hub_folder", return_value=self.root))
+        self.enterContext(patch.object(model_catalog_view, "hub_folder", return_value=self.root))
+        self.enterContext(patch.dict(os.environ))
+        for name in ("MOVIEMAKER_LTX", "MOVIEMAKER_VIDEO_MODE"):
+            os.environ.pop(name, None)
+
+    def fetched(self):
+        ltx_model_store.snapshot_root(self.root).mkdir(parents=True)
+
+    def shown(self):
+        """(一覧に見えるか, 選べるか)"""
+        editor = Editor(settings=self.settings)
+        self.addCleanup(editor.close)
+        self.box, at = editor.video_mode, editor.video_mode.findData("ltx")
+        self.assertGreaterEqual(at, 0, "前の動画の作り直しが探せるように、項目は残す")
+        return not self.box.view().isRowHidden(at), self.box.model().item(at).isEnabled()
+
+    def test_a_new_person_does_not_see_it(self):
+        self.assertEqual(self.shown(), (False, False))
+        self.box.setCurrentIndex(self.box.findData("vace"))
+        QTest.keyClick(self.box, Qt.Key.Key_Down)
+        self.assertNotEqual(self.box.currentData(), "ltx")
+
+    def test_a_person_who_has_it_keeps_it(self):
+        self.fetched()
+        self.assertEqual(self.shown(), (True, True))
+
+    def test_a_person_who_chose_it_keeps_it(self):
+        self.settings.setValue("video/nativeSelected", "ltx")
+        self.assertEqual(self.shown(), (True, True))
+        self.assertEqual(self.box.currentData(), "ltx")
+
+    def test_a_folder_given_by_the_environment_keeps_it(self):
+        os.environ["MOVIEMAKER_LTX"] = str(self.root)
+        self.assertEqual(self.shown(), (True, True))
+
+    def rows(self, **options):
+        window = model_catalog_view.ModelCatalogView(None, **options)
+        self.addCleanup(window.close)
+        window.checking.wait()
+        QApplication.processEvents()
+        return {entry.model_id for row, entry in enumerate(ENTRIES) if not window.entries.item(row).isHidden()}
+
+    def test_the_catalog_hides_them_until_fetched(self):
+        retired = {entry.model_id for entry in ENTRIES if entry.retired}
+        self.assertEqual(retired, {"ltx-diffusers", "wan22-files"})
+        self.assertFalse(self.rows() & retired)
+        self.assertIn("ltx-diffusers", self.rows(select="ltx-diffusers"))
+        part = ltx_model_store.snapshot_root(self.root) / ltx_model_store._FILES[0].path
+        part.parent.mkdir(parents=True)
+        part.write_bytes(b"0" * ltx_model_store._FILES[0].size if ltx_model_store._FILES[0].size < 1 << 20 else b"0")
+        with patch.object(model_catalog_view.store, "partial_files", return_value=[part]):
+            self.assertIn("ltx-diffusers", self.rows())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,6 +17,7 @@ PROFILES = {"wan21-diffusers": wan21_diffusers_profile, "wan22-files": wan_profi
             "wan22-diffusers": wan22_diffusers_profile, "vace13-diffusers": vace_profile,
             "sd-turbo": turbo_profile, "fine-picture": fine_profile}
 DOWNLOADABLE = set(PROFILES)
+NOT_YET = "  ·  アプリ内で取得できます"
 
 
 def fetched_mark(entry) -> str:
@@ -30,14 +31,14 @@ def fetched_mark(entry) -> str:
     try:
         root = profile.snapshot_root(hub_folder())
         if not root.is_dir():  # まだ無いモデルで、ファイルを 1 点ずつ問い合わせない（遅いドライブで長くかかる）
-            return "  ·  アプリ内で取得できます"
+            return NOT_YET
         if store.files_present(root, profile.files):
             return "  ·  取得済み"
         if store.partial_files(root, profile.files) or any(store.files_present(root, (item,)) for item in profile.files):
             return "  ·  途中まで取得済み"
     except (OSError, RuntimeError):
         pass  # 読めない置き場は、取得の画面が伝える
-    return "  ·  アプリ内で取得できます"
+    return NOT_YET
 
 
 class FetchedCheck(QThread):
@@ -78,6 +79,7 @@ class ModelCatalogView(QDialog):
     def __init__(self, parent, select=None):
         super().__init__(parent)
         self.setWindowTitle("モデル一覧  |  MovieMaker")
+        self.asked = select
         self.resize(610, 400)
         keep_inside(self)
         root = QVBoxLayout(self)
@@ -88,7 +90,7 @@ class ModelCatalogView(QDialog):
         self.entries.setMinimumHeight(150)
         for entry in ENTRIES:
             self.entries.addItem("")
-            self.mark(entry, "  ·  アプリ内で取得できます" if entry.model_id in DOWNLOADABLE else "")
+            self.mark(entry, NOT_YET if entry.model_id in DOWNLOADABLE else "")
         self.checking = None
         self.look()
         root.addWidget(self.entries, 1)
@@ -134,7 +136,10 @@ class ModelCatalogView(QDialog):
         self.entries.setCurrentRow(rows[0] if rows else 0)
 
     def mark(self, entry, text):
-        self.entries.item(ENTRIES.index(entry)).setText(f"{entry.purpose}  ·  {entry.label}{text}")
+        item = self.entries.item(ENTRIES.index(entry))
+        item.setText(f"{entry.purpose}  ·  {entry.label}{text}")
+        # 新しくは勧めない物は、取得してある（途中を含む）か、名指しで開いたときにだけ見せる
+        item.setHidden(entry.retired and text == NOT_YET and entry.model_id != self.asked)
 
     def look(self):
         """取得の状態を調べ直す。答えが出るまでは、前の表示のままにする。"""

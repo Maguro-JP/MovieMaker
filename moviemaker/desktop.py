@@ -616,7 +616,7 @@ class Editor(QMainWindow):
         self.video_mode.activated.connect(self._choose_model)
         self.video_mode.setMinimumContentsLength(12)
         self.video_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.video_mode.setToolTip("PC 内で直接推論します。Wan と LTX は BF16 対応 NVIDIA GPU が必要です。")
+        self.video_mode.setToolTip("PC 内で直接推論します。Wan などの動画モデルは BF16 対応 NVIDIA GPU が必要です。")
         self.video_draft = None
         tool_layout.setSpacing(7)
         self.model_heading = _label("生成モデル","eyebrow")
@@ -657,8 +657,10 @@ class Editor(QMainWindow):
         self.stabilize.setChecked(self._settings.value("video/stabilize",False,type=bool))
         self.stabilize.toggled.connect(lambda enabled:self._settings.setValue("video/stabilize",enabled))
         self.output_rate.currentIndexChanged.connect(self._rate_changed)
+        self.video_mode.currentIndexChanged.connect(self._hide_retired_models)
         self.video_mode.currentIndexChanged.connect(self._update_rate)
         self.video_mode.currentIndexChanged.connect(self._model_changed)
+        self._hide_retired_models()
         self.rate_note = _label("", "muted")
         self.rate_note.setWordWrap(True)
         self._update_rate()
@@ -1037,6 +1039,22 @@ class Editor(QMainWindow):
                 and self.video_mode.currentData() == "wan" and video_model_blocked()):
             self._pick_default_model()
             self._model_changed()
+
+    def _hide_retired_models(self, _index=0):
+        """新しくは勧めない生成モデルを、取得も指定もしていない人の一覧から外す。選んである物は外さない。
+
+        項目は消さない。前の動画の作り直しや、登録したモデルが、名前で探すため。"""
+        from .local_video import ENV_KEYS
+        from .model_paths import hub_folder
+        from . import ltx_model_store
+        at = self.video_mode.findData("ltx")
+        try:
+            here = ltx_model_store.snapshot_root(hub_folder()).is_dir()
+        except (OSError, RuntimeError):
+            here = False
+        shown = here or bool(os.environ.get(ENV_KEYS["ltx"])) or at in (self.video_mode.currentIndex(), self._chosen_model())
+        self.video_mode.view().setRowHidden(at, not shown)
+        self.video_mode.model().item(at).setEnabled(shown)  # 隠すだけだと、矢印キーで選べてしまう
 
     def _engine_of(self, key):
         return self.video_folders.get(key,(key,))[0]
