@@ -34,7 +34,7 @@ _FILLER = re.compile(r"(?:^|(?<=[、。\n]))(?:えっと|えーと|ええと|あ
 _PLEASE = re.compile(r"(?<=[てで])(?:ください|下さい|ほしい(?:です)?|欲しい(?:です)?|くれ|ね|よ)$")
 _SPOKEN = re.compile(rf"(?<=[{_STOPS}])(?:んだけど|んですけど|のですが|んです|のです|んだ|よね|よ|ね|の|さ|わ)$")
 _ORDER = re.compile(r"(?:(?<=[^で])で)?(?:よろしく)?お願い(?:いた)?します$|よろしく$")
-_MOVIE = re.compile(r"(?:(?:みたいな|ような|という|といった)?(?:感じの|シーンの|場面の|様子の)?|の)(?:(?:商品)?(?:紹介|宣伝|広告|PR))?(?:ショート)?(?:動画|映像|ムービー|ビデオ)"
+_MOVIE = re.compile(r"(?:(?:みたいな|ような|という|といった)?(?:感じの|シーンの|場面の|様子の)?|の)(?:(?:商品)?(?:紹介|宣伝|広告|PR))?(?:ショート)?(?:動画|映像|ムービー|ビデオ|CM|ＣＭ|コマーシャル)"
                     r"(?:を|が|に|で)?(?:作って|作成して|生成して|つくって|作りたい|作成|生成|見たい|して)?(?:ください|下さい|ほしい|欲しい|くれ)?(?:です)?$")
 
 _ENDS = re.compile(r"(?:[うくぐすつぬぶむる]|[てで]|た|(?:ん|い)だ)$")      # 走る、走って、走った
@@ -63,6 +63,8 @@ _SENSED = re.compile("^[^、]{1,20}[がは](?:見え|聞こえ)")  # 窓から�
 _NOBODY = re.compile(r"^(?:誰|だれ|何|なに)も")  # 誰もいない。主語は足せない
 # コーヒーを淹れるバリスタ、踊る女の子。物の名前で終わる文も、初めの場面になる
 _NAMED = re.compile(rf"[{_STOPS}]((?:[^ぁ-ん、]{{1,12}}|[^ぁ-ん、]{{0,4}}(?:[^ぁ-ん、]の)?(?:子ども|こども|子|お[じば][いあ]|お[^ぁ-ん、]|おじ|おば|うさぎ|ねこ|いぬ|[^ぁ-ん、]{{1,6}}))(?:さん|ちゃん|くん)?(?:たち)?)$")
+_CLOSE = re.compile(r"^[^、]{1,30}(?:の(?:ど|ド|クローズ)?アップ|をアップで(?:映す|写す|撮る)?)$")  # 文字盤のアップ。1 つの画面になる
+_SEASONS = re.compile(rf"^(?:(?:{_TIMES})は[^、はがを]{{1,12}}、?){{3,}}$")  # 春は桜、夏は海、秋は紅葉
 _PLACE_LOOK = re.compile(rf"^[^、がは]{{1,8}}が[^、がは]{{0,6}}[{_STOPS}](?=[^ぁ-ん、]{{1,8}}[でをに][^、がは]{{0,12}}[がは])")  # 桜が舞う公園で少女が踊る。主役は、少女
 _TIME_PASSES = re.compile(rf"^(?:{_TIMES}|日暮れ|(?:猛|大)?吹雪|(?:大)?雨|(?:大)?雪|嵐|霧|明るく|暗く|静かに|晴れ)(?:に|と)?(?:なる|なって|なった|変わる)")
 _PRONOUN = re.compile(r"^(?:彼女|彼ら|彼|それら|それ|その子|この子|みんな|全員)(?=[がは])")
@@ -108,6 +110,8 @@ def _wording(sentence):
     if (movie := _MOVIE.search(text)) and movie[0]:
         text = _FIGURES.sub("", text[:movie.start()] + "、").rstrip("、").strip()
         if text.endswith(("を紹介する", "についての")) or not _ENDS.search(text):
+            if re.fullmatch("(?:新?商品|製品|会社|店|お店)?(?:の)?(?:紹介|宣伝|広告|PR)", text):
+                return "", True  # 何の動画かを言うだけで、映る物が無い
             return re.sub("(?:を紹介する|についての|の)$", "", re.sub(r"^(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}秒(?:間|くらい|ほど)?の(?=.)", "", text)), True
     text = _SIGHT.sub("", text)
     text = re.sub(r"(?<=[てで])(?:完成|出来上がり|できあがり)(?:する|した)?$", "", text)  # ソースをかけて完成
@@ -122,6 +126,10 @@ def _sentence(text, english, days):
     if not english and _WHOLE_MOVIE.search(text) and not _LEADS.match(text) and "、" not in text:
         return [], [text]
     clauses = [part.strip() for part in _CLAUSE.split(text) if part.strip()]
+    if not english and _SEASONS.match(text) and not any(_ENDS.search(part) for part in clauses):
+        of_all = re.search(r"(?<=.)の(?:日本の|美しい)?(?:四季|一年|1年|一日|1日|季節|風景|景色)$", text)
+        clauses[-1] = clauses[-1][:len(clauses[-1]) - len(of_all[0])] if of_all else clauses[-1]
+        return [_PART + re.sub(rf"^({_TIMES})は", r"\1の", part) for part in clauses], ["日本"] if of_all and "日本" in of_all[0] else []
     if not english and _NAMED.search(text) and one_cut.scenes(text)[0] < 2 and not _LEADS.match(text) and not any(_ALIVE.search(part) for part in clauses[:-1]):
         return [text], []
     joint = ", " if english else "、"
@@ -283,6 +291,8 @@ def scenes(prompt, most=None):
         if (sentence, title) not in read:
             read[sentence, title] = ([], [sentence]) if title else _sentence(sentence, english, days)
         made, around = read[sentence, title]
+        if not made and not title and not english and _CLOSE.match(sentence):
+            made, around = [_PART + sentence], []
         if part and not made and not title and not _WHOLE_MOVIE.search(sentence):
             made, around = [_PART + sentence], []
         if not events and not made and not hero and len(around) == 1 and not english:  # 美しい少女。花畑を歩く。侍は強い。刀を抜く
@@ -296,5 +306,7 @@ def scenes(prompt, most=None):
             break
     if len(events) < 2:
         return [prompt]
-    told = [(", " if english else "、").join([event, *whole]) for event in scene_place.carry(_with_subjects(events, english, hero), whole, english)]
+    by_season = all(re.match(rf"{_PART}(?:{_TIMES})の", event) for event in events)  # 夏の海を、秋の場面に持ち越さない
+    told = _with_subjects(events, english, hero)
+    told = [(", " if english else "、").join([event, *whole]) for event in (told if by_season else scene_place.carry(told, whole, english))]
     return [re.sub("[\U000f0000-\U0010ffff]", lambda found: said[ord(found[0]) - _HELD] if ord(found[0]) - _HELD < len(said) else found[0], event) for event in told]

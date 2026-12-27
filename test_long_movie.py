@@ -28,6 +28,22 @@ class SplitTest(unittest.TestCase):
                 with self.subTest(text, engine=engine):
                     self.assertEqual(self.parts(text, engine), scenes)
 
+    def test_a_close_up_of_a_thing_is_its_own_scene(self):
+        """「文字盤のアップ」を全体の説明と読むと、ほかのどの場面にも混ざる。"""
+        for text, scenes in (
+                ("商品紹介の動画。黒い背景に腕時計が回転する。文字盤のアップ。腕につけた男性 15秒", ["黒い背景に腕時計が回転する", "文字盤のアップ", "腕につけた男性"]),
+                ("新しいスニーカーのCM。朝の街を走る若者。水たまりを踏む。スニーカーのアップ 15秒",
+                 ["朝の街を走る若者、新しいスニーカー", "朝の街で若者が水たまりを踏む、新しいスニーカー", "スニーカーのアップ、朝の街、新しいスニーカー"]),
+                ("手紙のアップ。少女が手紙を読む。涙が落ちる 15秒", ["手紙のアップ", "少女が手紙を読む", "涙が落ちる、少女"])):
+            with self.subTest(text):
+                self.assertEqual(self.parts(text, "turbo"), scenes)
+
+    def test_seasons_and_times_in_a_row_are_told_one_by_one(self):
+        for text, scenes in (("春は桜、夏は海、秋は紅葉、冬は雪の日本の四季 20秒", ["春の桜、日本", "夏の海、日本", "秋の紅葉、日本", "冬の雪、日本"]),
+                             ("朝は公園、昼はカフェ、夜はバー 15秒", ["朝の公園", "昼のカフェ", "夜のバー"])):
+            with self.subTest(text):
+                self.assertEqual(self.parts(text, "turbo"), scenes)
+
     def test_only_the_scenes_that_fit_are_read_for_the_length(self):
         from moviemaker import scene_split
         text = "".join(f"猫が{at}回目に跳ねる。" for at in range(1000))

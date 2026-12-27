@@ -34,7 +34,8 @@ class NamedThingsTest(unittest.TestCase):
                      ("木漏れ日の中を歩く少女", "月の光の中を歩く少女", "The girl who walks in the light of the moon",
                       "The girl who walks in the dappled sunlight through the leaves"),
                      ("孫と将棋を指す", "孫とジャンプする", "Jumping with his grandchild", "Playing shogi with his grandchild"),
-                     ("宇宙船が着陸する", "ロケットが着陸する", "The rocket lands", "The spaceship lands")):
+                     ("宇宙船が着陸する", "ロケットが着陸する", "The rocket lands", "The spaceship lands"),
+                     ("ライブハウスで演奏する", "教会で演奏する", "play in the church", "play in the live music club")):
             self.there_and_back(*case)
 
     def test_words_that_are_misread_are_said_plainly(self):
@@ -58,7 +59,8 @@ class NamedThingsTest(unittest.TestCase):
 
     def test_verbs_are_spelled_right(self):
         for said, right in (("The man fixs the tie", "The man fixes the tie"), ("A man fishs on the boat", "A man fishes on the boat"), ("The woman who drys her hair", "The woman who dries her hair"),
-                            ("A girl walks in the rain", "A girl walks in the rain")):
+                            ("A girl walks in the rain", "A girl walks in the rain"),
+                            ("A girl meets a elf and a one-eyed cat", "A girl meets an elf and a one-eyed cat")):
             with self.subTest(said):
                 self.assertEqual(happening_now(said), right)
 

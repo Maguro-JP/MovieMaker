@@ -124,6 +124,8 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     # そのまま訳すと、サンドバッグは sandbag（土のう）、ラテアートは late art、フリスビーをくわえる犬は円盤の上を走る犬になる
     ("改札口?(?=[をでにのが])", (_GATE,), "ticket gate"), ("毛糸玉|毛糸の玉", (_BALL,), "ball of yarn"), ("砂丘", (("砂漠", "deserts?"),), "sand dunes"), ("(?<![ァ-ヶー])スライム(?=[とがをにはの])", (_DEMON,), "slime monster"),
     ("宇宙船", (("ロケット", "rockets?"),), "spaceship"), ("木漏れ日", (("月の光", "(?:moonlight|moon's light|light of the moon)"),), "dappled sunlight through the leaves"),
+    ("(?:腕?時計の)?文字盤", (("時計", "(?:clock|watch(?:es)?)"), _LAMP), "watch dial"), ("ライブハウス", (_CHURCH, _LIBRARY), "live music club"), ("ボーカル|ヴォーカル", (("歌手", "singers?"),), "vocalist"),
+    ("イヤホン|イヤフォン", (("ヘッドホン", "(?:headphones?|headsets?|earphones?)"),), "earphones"),
     ("サンドバッグ", (_BALL,), "punching bag"), ("ラテアート", (_COFFEE,), "latte art"),
     # 町の物と乗り物
     ("メリーゴー(?:ラ|・ラ|ー・ラ)ンド|回転木馬", (_MILL,), "merry-go-round"), ("ジェットコースター", (_MILL,), "roller coaster"),
@@ -304,6 +306,7 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
     (r"(雪山|斜面|ゲレンデ|坂道?)を((?:スノーボード|スノボ)で滑)", r"\1で\2"),
     ("(?:頬張|ほおば|頬ば)(る|(っ)(?=て|た)|り)", lambda m: "食べ" + ("る" if m[1] == "る" else "")), ("チーズが(?:びよーん|ビヨーン|とろーり|トローリ)?(?:と)?伸びる(?=ピザ|トースト|ハンバーグ|グラタン)", "溶けたチーズの"),
     (r"(?<![一-鿿とのや])(子猫|子犬|猫|犬)が(?=じゃれ(?:合|あ))", r"二匹の\1が"), ("じゃれ(?:合|あ)いながら", "遊びながら"), ("じゃれ(?:合|あ)(?:う|(って)|(い))", lambda m: "一緒に遊" + ("んで" if m[1] else "び" if m[2] else "ぶ")), ("(?<=[がは])涙を流す$", "静かに泣く"), ("走り出(?:す|(し)(?=て|た))", lambda m: "走り始め" + ("" if m[1] else "る")), ("(ろうそく|ロウソク|キャンドル)の[火炎]が揺れ(?:る|(て))", lambda m: m[1] + "の炎が揺らめ" + ("いて" if m[2] else "く")), ("(?<=雨が)(窓(?:ガラス)?)を伝(?:う|(っ)(?=て|た))", lambda m: m[1] + "を流れ落ち" + ("" if m[2] else "る")),
+    ("すれ違いざまに(?=斬|切)", "剣を振って"), ("雪まみれになる", "雪で白くなる"),
     ("(?<=パソコン)に向かって(?=[^、。]{0,4}(?:仕事|作業|勉強))", "で"),
     ("ミニマルな", "シンプルな"), ("ホラーの(?=館|家|屋敷|病院|学校|村|街)", "怖い"), ("キュートな", "かわいい"), ("近未来の(?!街|都)", "未来の"),
     ("七五三の(?=子|女|男|少|娘|兄|姉)", "着物を着た"),
@@ -340,8 +343,9 @@ def happening_now(english):
             joined = many or second in ("the", "a", "an", "his", "her", "their", "its", "my", "then", "will", "be", "no", "never") or second.endswith(("ly", "ing", "ed", "s"))
             verb += " and " + (second if joined else _third(second))
         return found[1] + verb
-    # 翻訳モデルは、fixs や fishs と綴ることがある
-    return re.sub(r"\b([a-z]*[aeiou][a-z]*(?:sh|ch|x))s\b", r"\1es", _WILL.sub(one, english)).replace(" drys ", " dries ")
+    # 翻訳モデルは、fixs や fishs と綴り、a elf と書くことがある
+    english = re.sub(r"\b([a-z]*[aeiou][a-z]*(?:sh|ch|x))s\b", r"\1es", _WILL.sub(one, english)).replace(" drys ", " dries ")
+    return re.sub(r"\b([Aa]) (?=(?!one|once|eu|ewe)[aeio][a-z]{2})", r"\1n ", english)
 
 
 def lend(text):
