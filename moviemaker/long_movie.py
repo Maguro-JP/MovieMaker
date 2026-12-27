@@ -281,6 +281,8 @@ def _take_out(req, parts, folder, check):
     kept = [at for at in range(1, len(parts) + 1) if at < req.redo or at > req.redo and not goes_on(req)]
     if all(_usable(folder / f"clip-{at:02d}.mp4") for at in kept):
         return  # 途中で止めたあとの続き
+    if not os.path.isfile(req.made_from):
+        raise ValueError(f"前の動画が見つからないので、場面だけを作り直せません: {Path(req.made_from).name}\n動画を元の場所に戻すか、全部を作り直してください。")
     ends = [sum(seconds for _, seconds in parts[:at]) for at in range(1, len(parts))]
     # 場面の始まりは、必ず絵が丸ごと入ったコマ（キーフレーム）になっている。丸めの誤差で次のコマに送られないよう、半コマ手前で切る
     run_ffmpeg(["-i", req.made_from, "-map", "0:v:0", "-c", "copy", "-f", "segment", "-reset_timestamps", "1", "-segment_start_number", "1",

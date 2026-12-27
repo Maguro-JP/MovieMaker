@@ -272,6 +272,42 @@ class AskedTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(scene_redo.asked(text, 4), wanted)
 
+    def test_common_ways_of_asking(self):
+        for text in ("2 場面目を作り直して", "２場面目　を作り直して", "2場面めを作り直して", "第2場面を作り直して", "場面 2 を作り直して", "2番目を作り直して",
+                     "2場面目をもう一度作って", "2場面目をもう一回", "2場面目を再作成して", "2場面目だけ別案", "別案 2場面目", "作り直して 2場面目",
+                     "再生成 2場面目を作り直して", "2場面目を作り直して！", "2場面目を作り直してもらえますか", "2場面目を作り直してくれますか？",
+                     "2番目の場面を作り直してほしいです", "2場面目の作り直しをお願いします"):
+            with self.subTest(text):
+                self.assertEqual(scene_redo.asked(text, 4), (2, ""))
+        for text, at in (("十一場面目を作り直して", 11), ("二十番目の場面を作り直して", 20), ("三十二場面目を作り直して", 32), ("一番最後の場面を作り直して", 36)):
+            with self.subTest(text):
+                self.assertEqual(scene_redo.asked(text, 36), (at, ""))
+
+    def test_edits_of_the_movie_are_not_taken(self):
+        """「動画編集」で直せる頼みで、場面の内容を「白黒」や「音量を半分」に替えない。"""
+        for text in ("2場面目を白黒に変えて", "2場面目を2倍速に変えて", "最初の場面の字幕を「春」に変更して", "最後の場面の音量を半分に変更して",
+                     "最後の場面をスローに変えて", "最初の場面をフェードに変えて", "2場面目を写真に差し替えて", "2場面目を別の動画に差し替えて"):
+            with self.subTest(text):
+                self.assertIsNone(scene_redo.asked(text, 4))
+                self.assertFalse(scene_redo.unread(text))
+
+    def test_a_change_of_look_keeps_what_happens(self):
+        for text, wanted in (("2場面目を作り直して 夜にして", "敵が戦う。夜にして"), ("再生成 2場面目を夜に変えて", "敵が戦う。夜にして"), ("2場面目を夜に変えて", "敵が戦う。夜にして"),
+                             ("2場面目を夜にして", "敵が戦う。夜にして"), ("2場面目の背景を海に変えて", "敵が戦う。背景を海にして"), ("2場面目を作り直して。もっと明るく", "敵が戦う。もっと明るく"),
+                             ("2場面目を夜にして作り直して", "敵が戦う。夜にして"), ("2場面目を作り直して 敵が逃げる", "敵が逃げる"), ("2場面目を作り直して 敵が逃げる。夜にして", "敵が逃げる。夜にして"),
+                             ("3場面目を、海を走る場面に変えて", "海を走る"), ("2場面目を作り直して", "")):
+            with self.subTest(text):
+                self.assertEqual(scene_redo.told("敵が戦う。", scene_redo.asked(text, 4)[1]), wanted)
+
+    def test_words_that_mean_a_scene_but_cannot_be_read(self):
+        for text in ("2場面目と3場面目を作り直して", "場面2と3を作り直して", "2場面目が崩れているので作り直して", "最後から2番目の場面を作り直して", "すみません、2場面目を作り直して"):
+            with self.subTest(text):
+                self.assertIsNone(scene_redo.asked(text, 4))
+                self.assertTrue(scene_redo.unread(text))
+        for text in ("再生成 夜にして", "猫が歩く場面", "最後の場面で猫が寝る", "シーン1 猫が歩く。シーン2 猫がもう一度走る", "2場面目を明るくして", "職人が茶碗を作り直して笑う"):
+            with self.subTest(text):
+                self.assertFalse(scene_redo.unread(text))
+
 
 class MakeTest(unittest.TestCase):
     TEXT = "侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく"
@@ -455,6 +491,14 @@ class MakeTest(unittest.TestCase):
         self.assertEqual(len(self.made), made)
         with self.assertRaisesRegex(ValueError, "1〜3"):
             long_movie.redo(self.request, other, 4)
+
+    def test_a_movie_that_is_gone_is_told_in_plain_words(self):
+        self.assertEqual(self.run_job()[1], "")
+        made = len(self.made)
+        Path(self.request.destination).unlink()
+        error = self.run_job(replace(long_movie.redo(self.request, self.request.destination, 2), destination=str(self.root / "b.mp4")))[1]
+        self.assertIn("前の動画が見つからない", error)
+        self.assertEqual(len(self.made), made)
 
     def test_a_stopped_redo_goes_on(self):
         self.assertEqual(self.run_job()[1], "")

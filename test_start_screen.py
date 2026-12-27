@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from html import escape
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -995,6 +996,88 @@ class RedoSceneTest(Case):
         self.settle()
         self.job.assert_not_called()
         self.assertIn("1〜3", self.replies(editor)[-1])
+
+    def send(self, editor, text):
+        """text を送り、始まった依頼（始まらなければ None）を返す。"""
+        self.job.reset_mock()
+        editor.chat.input.setPlainText(text)
+        with patch.object(editor, "open_studio") as self.studio:
+            editor.chat.send()
+            self.settle()
+        return self.job.call_args.args[0] if self.job.called else None
+
+    def test_a_change_of_look_keeps_what_the_scene_shows(self):
+        editor, before = self.made()
+        self.assertEqual(self.send(editor, "2場面目を作り直して 夜にして").parts[1][0], long_movie.parts_of(before)[1][0] + "。夜にして")
+
+    def test_words_that_cannot_be_read_do_not_start_another_movie(self):
+        """場面のつもりの文から、何分も掛かる別の動画を作り始めない。"""
+        editor, _before = self.made()
+        self.assertIsNone(self.send(editor, "2場面目と3場面目を作り直して"))
+        self.assertIn("1 つずつ", self.replies(editor)[-1])
+        self.studio.assert_not_called()
+        self.assertIsNone(self.send(editor, "2場面目を作り直して 5秒"))
+        self.assertIn("長さは変えられません", self.replies(editor)[-1])
+        editor, _before = self.made(text="猫が歩く 4秒")
+        self.assertIsNone(self.send(editor, "2場面目を作り直して"))
+        self.assertIn("場面に分けて作った動画ではありません", self.replies(editor)[-1])
+        self.studio.assert_not_called()
+
+    def test_a_scene_of_another_model_or_rate_is_not_mixed(self):
+        """大きさやコマ数の違う場面を、変換せずにつなぐと、壊れた動画になる。"""
+        editor, before = self.made()
+        again = replace(long_movie.redo(before, before.destination, 2), engine="wan14", size=(832, 480), fps=16)
+        plan = MagicMock(engine="turbo", asked="wan14", gpu_note="")
+        self.assertEqual(editor._prepared_request(again, plan).redo, 0)
+        self.job.reset_mock()
+        editor._draw_request(again)
+        self.assertEqual(self.job.call_args.args[0].redo, 0)
+        with patch.object(editor, "export_error"):
+            self.finish(editor, stopped=True)
+        for changed in (replace(again, engine="turbo", size=before.size), replace(long_movie.redo(before, self.root / "gone.mp4", 2))):
+            editor._last_order = changed  # 作り直しを止めたあとに、出力の fps を替えた。前の動画を消した
+            self.job.reset_mock()
+            editor.repeat_text_video()
+            self.assertEqual(self.job.call_args.args[0].redo, 0)
+            with patch.object(editor, "export_error"):
+                self.finish(editor, stopped=True)
+        editor._last_order = again = long_movie.redo(before, before.destination, 2)
+        self.job.reset_mock()
+        editor.repeat_text_video()
+        self.assertEqual(self.job.call_args.args[0].redo, 2)
+
+    def test_a_renamed_movie_can_still_be_made_again(self):
+        editor, before = self.made()
+        moved = str(self.root / "renamed.mp4")
+        os.rename(before.destination, moved)
+        editor.library_changed([{**editor._history_records[0], "path": moved}], {before.destination: moved})
+        self.assertTrue(editor.scene_button.isVisible())
+        self.assertEqual(self.send(editor, "2場面目を作り直して").made_from, moved)
+
+    def test_a_deleted_movie_has_no_button(self):
+        editor, before = self.made()
+        os.remove(before.destination)
+        editor.scene_button.click()  # 別のソフトで消したあと。押しても何も起きないままにしない
+        self.assertFalse(editor.scene_button.isVisible())
+        self.assertIn("見つかりません", self.replies(editor)[-1])
+        editor, before = self.made()
+        os.remove(before.destination)
+        editor.library_changed([], {before.destination: ""})
+        self.assertFalse(editor.scene_button.isVisible())
+
+    def test_an_idle_picture_movie_keeps_its_way_in_the_history(self):
+        """元の姿勢に戻る動画は、どの場面も資料絵から始まる。記録に無いと、選び直したあとに、後ろの場面まで作り直す。"""
+        editor, before = self.made()
+        request = Request("呼吸する。元の姿勢に戻る", None, 12, 24, str(self.root / "idle.mp4"), engine="wan22", reference=self.png("art"), anchor=True,
+                          size=(768, 512), stabilize=True)
+        shutil.copy(before.destination, request.destination)
+        self.job.reset_mock()
+        with patch.object(getting_started, "video_model_blocked", return_value=""):
+            editor.start_instruction(request, download_ok=True)
+        self.done(editor, request.destination)
+        entry = json.loads(json.dumps(editor._history_records[0]))
+        back = _request_from_record(entry, entry["path"])
+        self.assertEqual((back.anchor, back.stabilize), (True, True))
 
     def test_a_movie_of_one_scene_has_no_button(self):
         editor, _request = self.made(text="猫が歩く 4秒")

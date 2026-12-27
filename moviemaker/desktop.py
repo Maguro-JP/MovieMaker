@@ -1284,6 +1284,8 @@ class Editor(QMainWindow):
 
     def open_scene_redo(self):
         if not self._scenes_made():
+            self.conversation.post(f"動画が見つかりません: {Path(self.last_video).name}" if self.last_video else "作り直せる動画がありません。")
+            self._update_repeat()
             return
         dialog = scene_redo.SceneRedo(self.last_request, self.last_video, self)
         if dialog.exec() and dialog.chosen:
@@ -1298,6 +1300,9 @@ class Editor(QMainWindow):
         from dataclasses import replace
         if self.job is not None:
             raise ValueError("プレビュー・書き出しが終わってから生成してください。")
+        from .chat_video import added_length
+        if text and added_length(text, long_movie.LONGEST)[0] is not None:
+            raise ValueError("場面だけの作り直しでは、長さは変えられません。秒数を書かずに送ってください。\n長さを変えるときは「再生成 20秒」のように、全部の長さを送ります。")
         request = long_movie.redo(self.last_request, self.last_video, at, text)
         if not self._handling_chat:  # 窓から頼んだとき。作れなかったら、もう一度送れる文を入力欄に出す
             self._sent_text = f"{at}場面目を作り直して {text}".strip()
@@ -1625,7 +1630,8 @@ class Editor(QMainWindow):
         if previous.reference:
             raise ValueError("資料絵を受け取れる動画モデルを選んでください。")
         engine,model_path = self.video_backend()
-        if previous.engine != engine:  # 前の動画の場面と、別の生成モデルの場面を、1 本に混ぜない
+        # 前の動画の場面と、別の生成モデルやコマ数の場面を、1 本に混ぜない。前の動画が消えていれば、使える場面が無い
+        if previous.engine != engine or previous.fps != self._video_fps() or previous.redo and not os.path.isfile(previous.made_from):
             previous = long_movie.settled(previous)
         # 簡易アニメの寸法、元絵、題材は、この生成モデルでは使わない。
         self.start_instruction(replace(previous,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),
@@ -1844,8 +1850,15 @@ class Editor(QMainWindow):
                 self._start_kept = True
                 self.statusBar().showMessage("動画の取り込みをやめました。")
             return ""
-        if (count := len(self._scenes_made())) and (wanted := scene_redo.asked(raw, count)):
-            return self.redo_scene(*wanted)
+        parts = self._scenes_made()
+        if wanted := scene_redo.asked(raw, len(parts)):
+            if not parts:
+                raise ValueError("いまの動画は、場面に分けて作った動画ではありません。場面だけの作り直しは、できません。\n全部を作り直すときは「再生成」と送ってください。"
+                                 if self.last_video else "作り直せる動画が、まだありません。まず、作りたい動画の内容を送ってください。")
+            at, text = wanted
+            return self.redo_scene(at, scene_redo.told(parts[at - 1][0], text) if 1 <= at <= len(parts) else "")
+        if scene_redo.unread(raw):
+            raise ValueError("場面の作り直しは、1 つずつ頼めます。「2場面目を作り直して」か、内容も変えるなら「2場面目を作り直して 猫が走る」のように送ってください。")
         mode,model_path = self.video_backend()
         same = t in ("同じ依頼で生成","同じ条件で生成","モデルを替えて再生成")
         default = bool(self._text_only or self._lent) or self._chosen_model() < 0 and self.video_mode.currentData() == self._default_model
@@ -3228,8 +3241,13 @@ class Editor(QMainWindow):
                 self._created_preview = QPixmap()
                 self._render_preview(self.timeline.currentRow())
         if self.last_video and moved.get(str(self.last_video)):
-            self.last_video = moved[str(self.last_video)]
+            before, self.last_video = self.last_video, moved[str(self.last_video)]
+            request = getattr(self, "last_request", None)
+            if request is not None and same_name(request.destination) == same_name(before):
+                from dataclasses import replace
+                self.last_request = replace(request, destination=self.last_video)  # 名前を変えても、場面を作り直せるように
             self._dirty()
+        self._update_repeat()
 
     def forget_lost_models(self):
         """「片付け」で消したモデルを、生成モデルの選択肢から外す。残すと、選んでも作れない。"""
@@ -3431,7 +3449,7 @@ class Editor(QMainWindow):
         from .getting_started import text_movie
         engine = text_movie()
         path = _downloaded_video_folder(engine)
-        new = replace(req, engine=engine, model_path=path, model_profile=_MANAGED_VIDEO_PROFILES[engine][0] if path else "",
+        new = replace(long_movie.settled(req), engine=engine, model_path=path, model_profile=_MANAGED_VIDEO_PROFILES[engine][0] if path else "",
                       size=MOVIE_SIZES[engine], density=fine_choice.STANDARD, stabilize=self.stabilize.isChecked())
         if from_chat:
             from .chat_video import output_fps
@@ -3458,7 +3476,7 @@ class Editor(QMainWindow):
         download_ok は、AI 作画のモデルの大きさを、もう見せてあるか。省くと、チャットの依頼なら見せてあるとみなす。"""
         from dataclasses import replace
         self._camera_is_fine = True  # AI 作画を選んだ人に、動画モデルで作るかを聞き直さない
-        new = replace(req, engine="turbo", model_path="", model_profile="", stabilize=False, reference=None, plan=None)
+        new = replace(long_movie.settled(req), engine="turbo", model_path="", model_profile="", stabilize=False, reference=None, plan=None)
         if from_chat:
             from .chat_video import output_fps
             new = replace(new, size=(1280,720), fps=output_fps(req.prompt, 24), density=self._picture_density())
@@ -3488,7 +3506,8 @@ class Editor(QMainWindow):
         changed = engine != req.engine
         if changed:
             drawing = engine == "turbo"
-            req = replace(req, engine=engine, model_path="", model_profile="", size=MOVIE_SIZES.get(engine,(1280,720)),
+            # 前の動画と大きさやコマ数の違う場面は、変換せずにはつなげないので、全部を作る
+            req = replace(long_movie.settled(req), engine=engine, model_path="", model_profile="", size=MOVIE_SIZES.get(engine,(1280,720)),
                           stabilize=not drawing and self.stabilize.isChecked())
             if from_chat:
                 from .chat_video import output_fps
@@ -3705,6 +3724,9 @@ class Editor(QMainWindow):
             if job.request.engine != "simple":
                 for key in ("engine", "seconds", "fps", "size", "motion", "density", "crf", "seed"):
                     entry[key] = getattr(job.request, key)
+                for key in ("anchor", "stabilize"):
+                    if getattr(job.request, key):
+                        entry[key] = True
                 if job.request.parts:
                     entry["parts"] = [list(part) for part in job.request.parts]
             if self._drew_fine:
