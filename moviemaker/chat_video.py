@@ -57,8 +57,8 @@ def video_prompt(text, limit, default=4, fit=False):
 
     fit は、使えない秒数を断らずに、作れる中でいちばん近い秒数にするか。"""
     edge = _DURATION_FIRST.match(text) or _DURATION_LAST.search(text)
-    # 「残り3秒、選手がシュートを放つ」は、試合の残り時間で、動画の長さではない
-    legacy = next((found for found in _DURATION_ANYWHERE.finditer(text) if not re.search(r"(?:残り|のこり|あと)\s{0,3}$", text[max(0, found.start()-8):found.start()])), None)
+    # 「残り3秒、選手がシュートを放つ」は、試合の残り時間で、動画の長さではない。「残り10秒のカウントダウン」は、その長さの動画になる
+    legacy = next((found for found in _DURATION_ANYWHERE.finditer(text) if not re.search(r"(?:残り|のこり|あと)\s{0,3}$", text[max(0, found.start()-8):found.start()]) or text[found.end():found.end()+1] == "の"), None)
     if edge and legacy and legacy.start(1) < edge.start(1):
         edge = None
     amount = edge or legacy

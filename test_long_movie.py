@@ -44,7 +44,7 @@ class SplitTest(unittest.TestCase):
                 self.assertEqual(long_movie.scenes(text), scenes)
 
     def test_time_left_in_the_story_is_not_the_length(self):
-        for text, seconds in (("残り3秒、選手がシュートを放つ", 4), ("あと5秒で爆発する爆弾", 4), ("残り3秒、選手がシュートを放つ 8秒", 8), ("猫が歩く 5秒", 5)):
+        for text, seconds in (("残り3秒、選手がシュートを放つ", 4), ("あと5秒で爆発する爆弾", 4), ("残り3秒、選手がシュートを放つ 8秒", 8), ("猫が歩く 5秒", 5), ("残り10秒のカウントダウン", 10)):
             with self.subTest(text):
                 self.assertEqual(long_movie.read(text)[0], seconds)
 
