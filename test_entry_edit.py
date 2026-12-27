@@ -191,6 +191,20 @@ class EntryTests(test_engine_default.ChatFirstMovieBase):
             with self.subTest(text):
                 self.assertEqual(self.sent(text),(1,[]))
 
+    def test_a_fix_the_editor_cannot_read_does_not_start_a_new_movie(self):
+        """読めない直しを新しい動画として作り始めると、頼んでいない動画に何分も待たせる。編集画面が、できないことを返す。"""
+        for text in ("文字がでかすぎる","2番と3番の間に別の動画を入れて","字幕のフォントを変えて","いらないところ省いて","この動画をインスタ用にして",
+                     "ナレーションを入れて","手ブレを直して","画質上げて","後ろの2つを入れ替えて","もう少しメリハリつけて",
+                     "つなぎ目が不自然","音がこもってる","ロゴを右下に入れて","YouTubeに上げたい"):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),(0,[text]))
+
+    def test_a_short_scene_in_the_asking_form_is_still_a_new_movie(self):
+        for text in ("犬を走らせて","海辺を歩いて","笑顔で手を振って","水彩画で","曲に合わせて踊って","頭をなでて","声を出して笑って","駅で順番を待って",
+                     "テレビの画面に映る猫","文字を書いて","後ろを振り返って","セピア色でノスタルジックな街","20秒の動画を作ってください。女の子が起きます。"):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),(1,[]))
+
     def test_requests_after_a_portrait_go_to_the_editor(self):
         """前の動画が立ち絵の待機でも、テロップの文や長さの頼みを、立ち絵の動きの頼みにしない。"""
         self.window.last_illustration = str(self.root/"立ち絵.png")

@@ -1795,7 +1795,7 @@ class Editor(QMainWindow):
 
     def _chat_command(self, raw):
         from .chat import normalized
-        from .chat_commands import (asks_change, asks_preview, asks_shrink, asks_stop, edit_reading, has_edit_word, lacks_words, takes_back, takes_back_all, without_generate_mark,
+        from .chat_commands import (asks_change, asks_fix, asks_preview, asks_shrink, asks_stop, edit_reading, has_edit_word, lacks_words, takes_back, takes_back_all, without_generate_mark,
                                     LOOSE_EDIT_NOTICE, NEW_VIDEO_NOTICE)
         t = normalized(raw)
         self._refused = self._asking = False
@@ -1867,7 +1867,9 @@ class Editor(QMainWindow):
         # 生成モデルを自分で選んでいない人が、手元の動画への直しを送ったら、新しい動画を作り始めない。
         # 立ち絵の待機を選んでいるときと同じに読み、立ち絵の別案か編集画面へ進める。
         change_only = default and not same and bool(self.last_video or self.artwork) and asks_change(raw)
-        if change_only:
+        # 自分で選んだ人の文も、手元の動画の中身を指した頼みなら、何分も掛かる作成を始めずに、編集画面へ進める。
+        fix = not default and not same and bool(self.last_video) and asks_fix(raw)
+        if change_only or fix:
             mode,model_path = "portrait",""
         if same and mode in TEXT_ENGINES:
             return self.repeat_text_video()
@@ -2004,7 +2006,7 @@ class Editor(QMainWindow):
             self._show_playback(self.last_video,temporary=False)
         else:
             # 一覧に無い語が残ったまま編集として読んだ文は、編集の返事のあとに、新しい動画の作り方を足す。
-            note = {"note":LOOSE_EDIT_NOTICE} if reading == "loose" else {}
+            note = {"note":LOOSE_EDIT_NOTICE} if reading == "loose" or fix and not reading else {}
             self.open_studio(paths=[self.last_video],chat=True,command="" if t in ("編集","動画編集") else raw,**note)
         return ""
 
@@ -2285,7 +2287,7 @@ class Editor(QMainWindow):
             self.start_actions.say(AGAIN_NOTE)
 
     def _reset_start_note(self):
-        from .chat_commands import edit_reading
+        from .chat_commands import asks_fix, edit_reading
         from .getting_started import should_show
         from .welcome import FIRST_NOTE, NOTE
         note, engine = FIRST_NOTE if should_show(self._settings) else NOTE, ""
@@ -2294,7 +2296,7 @@ class Editor(QMainWindow):
             # 資料絵の要る物を選んであるときは、文章だけの作り方に替えて作るので、そちらの分け方を見せる
             made = engine if engine in TEXT_ENGINES or self.artwork else "wan14"
             # 前の動画の作り直しと直しの文には、新しい動画の長さを伝えない
-            if not text.strip().startswith(_AGAIN) and not (self.last_video and len(text) <= 200 and edit_reading(text)):
+            if not text.strip().startswith(_AGAIN) and not (self.last_video and len(text) <= 200 and (edit_reading(text) or asks_fix(text))):
                 note = long_movie.foretold(text, made) or note
         self.start_actions.say(note + ("\n" + fine_choice.CAMERA_ONLY if engine == "turbo" else ""))
 

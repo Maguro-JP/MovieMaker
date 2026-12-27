@@ -8,7 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
-from . import chat_guide, net_route
+from . import chat_guide, edit_advice, net_route
 from .ai_movie import NO_BASE, NO_SPACE, NO_START, ai_python, external_launch, without_bundle_paths, without_python_settings
 from .window_fit import keep_inside
 
@@ -704,6 +704,8 @@ def studio_command(s, raw):
             raise ValueError(kept) from None
         if orders and (str(exc).startswith("変更できませんでした") or "への指示を読み取れなかった" in str(exc)):
             return carry_out(s,orders)
+        if str(exc).startswith("変更できませんでした") and not chat_guide.answer(raw,chat_guide.STUDIO) and (advised := edit_advice.advice(raw)):
+            raise ValueError(advised) from None
         if not str(exc).startswith("変更できませんでした") or not hasattr(s,"chat_panel"):
             raise
         # モデルの要らない読み取りを先に行う。AI の準備がまだの PC でも使えて、取得も待ち時間も要らない

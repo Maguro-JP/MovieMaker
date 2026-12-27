@@ -12,6 +12,8 @@ import tempfile
 import time
 import unittest
 
+from PySide6.QtCore import QUrl
+
 from moviemaker import chat_orders
 from moviemaker.chat import studio_command
 from moviemaker.chat_commands import asks_preview, edit_reading, takes_back_all
@@ -272,12 +274,33 @@ class ReadingTests(unittest.TestCase):
             self.assertLess(time.perf_counter()-begin,1,text[:20])
 
 
+class UndoableTests(OrderCase):
+    def test_what_the_editor_lacks_is_told_in_the_chat(self):
+        """「変更できませんでした」だけでは、できないことなのか、言い方が悪いのかが分からない。"""
+        for text,part in (("手ブレを直して","手ブレを直す機能はありません"),("2番と3番の間に別の動画を入れて","＋ 素材を追加"),("いらないところ省いて","番号か秒で")):
+            with self.subTest(text):
+                self.assertIn(part,self.sent(text,TRIO))
+                self.assertEqual(self.studio.movie,self.before)
+
+    def test_letters_too_large_or_small_are_resized(self):
+        clip = Clip("a.mp4",2000,2000,True,caption="春")
+        self.sent("文字がでかすぎる",[clip])
+        self.assertLess(self.studio.movie.clips[0].font,clip.font)
+        self.sent("字幕が小さくて読めない",[clip])
+        self.assertGreater(self.studio.movie.clips[0].font,clip.font)
+
+    def test_a_size_for_a_short_movie_site_is_tall(self):
+        self.sent("TikTokサイズに")
+        self.assertEqual(self.studio.movie.size,"縦  720 × 1280")
+
+
 class ExportedTests(OrderCase):
     """チャットの頼みを掛けた動画を ffmpeg で書き出し、長さ・色・音量を測る。"""
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        folder = tempfile.TemporaryDirectory()
+        # Windows では、再生の部品が動画を手放すのが少し遅れ、片付けだけが断られることがある
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
         cls.clips = []
@@ -286,6 +309,11 @@ class ExportedTests(OrderCase):
             ffmpeg_run(["-v","error","-f","lavfi","-i",f"color={color}:s=160x90:r=30:d=2","-f","lavfi","-i","sine=440:d=2",
                             "-pix_fmt","yuv420p","-shortest",str(path)],check=True)
             cls.clips.append(Clip(str(path),2000,2000,True))
+
+    def setUp(self):
+        super().setUp()
+        for player in (self.studio.player,self.studio.other):
+            self.addCleanup(player.setSource,QUrl())  # 編集画面を閉じたときと同じに、動画のファイルを手放す
 
     def made(self, text, clips=None, **movie):
         """text を掛けて書き出した動画のパス。"""
