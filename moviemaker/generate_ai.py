@@ -13,9 +13,9 @@ import time
 import unicodedata
 
 try:
-    from named_things import actions_in_english, give_back, lend, things_in_english  # AI 用の Python では、moviemaker の中で単体のスクリプトとして動く
+    from named_things import actions_in_english, give_back, happening_now, lend, things_in_english  # AI 用の Python では、moviemaker の中で単体のスクリプトとして動く
 except ImportError:
-    from moviemaker.named_things import actions_in_english, give_back, lend, things_in_english
+    from moviemaker.named_things import actions_in_english, give_back, happening_now, lend, things_in_english
 
 # モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
 NETWORK_FAILED = "network_failed"
@@ -1298,6 +1298,7 @@ _PRONOUN = re.compile(r"^(?:(?:Then|And|So|Now),?\s+)?(?:I|We|You|i|we|you)(?:'m
                       r"(?:(?:gonna|going to)\s+)?|^(?:It is|It's|This is|There is|There's|There are)\s+")
 # 指示に英語で書いてある I・We・You（I love you と書いた手紙）。絵に入れたい文字や歌詞なので、補われた主語として落とさない。
 # 英字の語の一部（AI、Weekly）は当てない。
+_MINE = re.compile(r"私|僕|俺|わたし|ぼく|おれ|自分|うちの|我が|マイ|\bmy\b", re.I)
 _WRITTEN_PRONOUN = re.compile(r"(?<![A-Za-z0-9'])(?:I|We|You)(?![A-Za-z0-9])", re.IGNORECASE)
 
 
@@ -1563,8 +1564,10 @@ def translate(text):
             translated = sunflower(known_things)
         else:
             translated = decode(known_things)[1]
-        translated = give_back(translated, names)
+        translated = give_back(happening_now(translated), names)
         translated = picture_words(prepared, translated)
+        if not _MINE.search(prepared):  # 「バイクが走る」は My bike runs、「おじさん」は My uncle と訳される
+            translated = re.sub(r"\b([Mm])y\b", lambda found: "The" if found[1] == "M" else "the", translated)
         translated = restore_ascii(prepared, repair_spelling(prepared, translated, vocab), translated)
         return translated if _WRITTEN_PRONOUN.search(prepared) else drop_pronoun(translated)
 

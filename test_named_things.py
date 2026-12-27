@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from moviemaker import generate_ai, named_things
-from moviemaker.named_things import give_back, lend
+from moviemaker.named_things import give_back, happening_now, lend
 
 
 class NamedThingsTest(unittest.TestCase):
@@ -156,6 +156,28 @@ class PlayTests(unittest.TestCase):
                             ("ゴールを決めるサッカー選手", "ゴールに向かってボールを蹴るサッカー選手")):
             with self.subTest(text):
                 self.assertEqual(lend(text), (plain, []))
+
+    def test_what_will_happen_is_told_as_happening(self):
+        """「車が爆発する」は The car will explode と訳され、爆発する前の車が描かれる。"""
+        for english, now in (("The car will explode", "The car explodes"), ("The rocket will be launched", "The rocket is launched"),
+                             ("The flowers will bloom", "The flowers bloom"), ("The police will walk", "The police walk"), ("A child who will have a wedding", "A child who has a wedding"),
+                             ("The man and the dog will run", "The man and the dog run"), ("The girl in glasses will slowly carry a bag", "The girl in glasses slowly carries a bag"),
+                             ("The bus will pass", "The bus passes"), ("The boat is going to sink", "The boat sinks"),
+                             ("I will run", "I will run"), ("The door will not open", "The door will not open"), ("free will", "free will")):
+            with self.subTest(english):
+                self.assertEqual(happening_now(english), now)
+
+    def test_scenes_of_a_story_are_said_plainly(self):
+        """すするは wear、竹馬は bamboo horse、斬りかかるは will be killed、宙返りは turn around と訳されていた。"""
+        for text, english, told in (("竹馬に乗る子供", "A child jumping", "A child walking on tall bamboo stilts"), ("騎士がドラゴンに斬りかかる", "The knight jumps at the dragon", "The knight swings a sword at the dragon"),
+                                    ("ダンサーが宙返りする", "The dancer jumps", "The dancer does a backflip"), ("侍が刀を鞘に納める", "The samurai jumps", "The samurai puts a sword back into the sheath"),
+                                    ("炎を吐いて暴れる怪獣", "A beast that breathes flames and jumps", "A beast that breathes flames and goes on a rampage"),
+                                    ("田んぼに立つかかし", "A doll standing in the ranch", "A scarecrow standing in the rice paddy")):
+            with self.subTest(text):
+                self.assertEqual(give_back(english, lend(text)[1]), told)
+        for text, plain in (("ラーメンをすする侍", "ラーメンを食べる侍"), ("バイクが疾走する", "バイクが速く走る"), ("魚市場の競り", "魚市場のオークション"), ("二人が競り合う", "二人が競り合う")):
+            with self.subTest(text):
+                self.assertEqual(lend(text)[0], plain)
 
     def test_a_pose_kept_while_standing_is_still_told_as_the_pose(self):
         for text, known in (("剣を構えて立つ騎士", "ジャンプして立つ騎士"), ("銃を構える兵士", "ジャンプする兵士"), ("尻尾を振って駆け寄る犬", "ジャンプしながら走ってくる犬")):

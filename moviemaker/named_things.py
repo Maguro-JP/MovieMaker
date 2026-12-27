@@ -43,7 +43,7 @@ _PLAYS = (
     ("豆まき|豆撒き", "throw roasted beans", "bean throwing"), ("かるた|カルタ", "play karuta cards", "karuta cards"), ("栗拾い", "gather chestnuts", "chestnut gathering"),
     ("紅葉狩り", "admire the autumn leaves", "autumn leaf viewing"), ("スイカ割り|西瓜割り", "hit a watermelon with a stick while blindfolded", "watermelon splitting with a stick"),
     ("肩車", "ride on the shoulders", "shoulder ride"), ("おんぶ", "ride piggyback", "piggyback ride"), ("書道", "write calligraphy with a brush", "brush calligraphy"),
-    ("弓道", "shoot an arrow with a Japanese bow", "Japanese archery"), ("将棋", "play shogi", "shogi board game"), ("囲碁", "play the board game Go", "board game Go"),
+    ("茶道|茶の湯", "whisk matcha in a tea ceremony", "Japanese tea ceremony"), ("弓道", "shoot an arrow with a Japanese bow", "Japanese archery"), ("将棋", "play shogi", "shogi board game"), ("囲碁", "play the board game Go", "board game Go"),
     ("玉入れ", "toss balls into a high basket", "ball toss into a high basket"), ("騎馬戦", "ride on teammates in a mock cavalry battle", "mock cavalry battle"),
     ("初詣", "pray at a shrine on New Year", "New Year shrine visit"), ("(?:そば|蕎麦)打ち", "knead soba dough", "soba making"), ("ラジオ体操", "do morning exercises with raised arms", "morning exercises"),
     ("虫[取捕]り", "catch insects with a net", "insect catching with a net"), ("射的", "shoot a toy gun at a festival stall", "festival shooting gallery"), ("輪投げ", "toss rings onto pegs", "ring toss"),
@@ -62,6 +62,8 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("鳥居", (_GATE, ("橋", "bridges?")), "torii gate"), ("こたつ|コタツ|炬燵", (_TABLE,), "kotatsu table"), ("三毛猫", (_CAT,), "calico cat"),
     ("縁側", (_VERANDA,), "wooden veranda"), ("提灯|ちょうちん", (_LAMP,), "paper lantern"), ("灯籠|灯篭", (_LAMP,), "Japanese lantern"),
     ("観覧車", (_MILL,), "Ferris wheel"), ("(?:こい|鯉)のぼり", (_FLAG,), "koi carp streamer"), ("風鈴", (_BELL,), "wind chime"),
+    ("かかし|カカシ|案山子", (_DOLL,), "scarecrow"),
+    ("田んぼ|田圃", (("牧場", "(?:ranch(?:es)?|farms?)"),), "rice paddy"),
     ("障子", (_WINDOW,), "shoji paper screen"), ("暖簾|のれん", (_CURTAIN,), "noren curtain"), ("座布団", (_CUSHION,), "floor cushion"),
     ("かまくら(?=の中|の前|の横|を作|を|で|に|が|と)", (_TENT,), "snow igloo"), ("門松", (_VASE,), "kadomatsu bamboo decoration"),
     ("(?<!雪)(?:だるま|達磨)(?!さん)", (_DOLL,), "red daruma doll"), ("招き猫", (_DOLL,), "lucky cat figurine"),
@@ -158,6 +160,10 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     ("お手をする|お手する", "raise one front paw"), ("水浴びをする|水浴びする", "splash in the water"), ("はしゃぐ", "romp around"), ("舌を出す", "stick out the tongue"), ("骨をかじる", "chew on a bone"),
     ("羽ばたく|はばたく", "flap the wings"), ("枝に止まる|枝にとまる", "perch on a branch"), ("群れで飛ぶ", "fly in a flock"), ("水面をかすめる", "skim the water surface"),
     ("打ち寄せる", "roll in"), ("しおれる|萎れる", "wilt"), ("揺らめく|ゆらめく", "flicker"), ("降り積もる", "pile up"), ("色づく|色付く", "turn red and yellow"),
+    ("竹馬に乗る", "walk on tall bamboo stilts"), ("宙返りする|宙返りをする|バク転する|バク転をする", "do a backflip"),
+    ("|".join(f"{blade}を{into}{put}" for blade in "刀剣" for into in ("鞘に", "") for put in ("納める", "収める", "おさめる")), "put a sword back into the sheath"),
+    ("盾で防ぐ|盾で受け止める", "block with a shield"), ("目を光らせる", "make both eyes glow"),
+    ("斬りかかる|斬り掛かる|切りかかる|切り掛かる", "swing a sword"), ("襲いかかる|襲い掛かる", "pounce"),
     ("湧き上がる", "billow up"), ("水しぶきを上げる|水しぶきをあげる", "splash water"), ("急ブレーキをかける", "brake suddenly")))
 # (置き換える動作, その訳の原形)。どちらも「する」で終わり、続く形（して、しながら、した）がそのまま使える
 _KNOWN_ACTIONS = (("ジャンプ", "jump"), ("ダンス", "dance"))
@@ -168,8 +174,8 @@ _IRREGULAR = {"hang": ("hangs", "hanging", "hung"), "dig": ("digs", "digging", "
               "skip": ("skips", "skipping", "skipped"), "blow": ("blows", "blowing", "blew"), "play": ("plays", "playing", "played"),
               "do": ("does", "doing", "did"), "go": ("goes", "going", "went"), "lie": ("lies", "lying", "lay"), "hold": ("holds", "holding", "held"), "give": ("gives", "giving", "gave"),
               "draw": ("draws", "drawing", "drew"), "swing": ("swings", "swinging", "swung"), "shoot": ("shoots", "shooting", "shot"), "think": ("thinks", "thinking", "thought"),
-              "make": ("makes", "making", "made"), "sleep": ("sleeps", "sleeping", "slept"), "wag": ("wags", "wagging", "wagged"), "stick": ("sticks", "sticking", "stuck"),
-              "fly": ("flies", "flying", "flew"), "spin": ("spins", "spinning", "spun"), "put": ("puts", "putting", "put"), "step": ("steps", "stepping", "stepped"),
+              "make": ("makes", "making", "made"), "put": ("puts", "putting", "put"), "sleep": ("sleeps", "sleeping", "slept"), "wag": ("wags", "wagging", "wagged"), "stick": ("sticks", "sticking", "stuck"),
+              "fly": ("flies", "flying", "flew"), "spin": ("spins", "spinning", "spun"), "step": ("steps", "stepping", "stepped"),
               "flap": ("flaps", "flapping", "flapped"), "wrap": ("wraps", "wrapping", "wrapped"), "skim": ("skims", "skimming", "skimmed"), "tiptoe": ("tiptoes", "tiptoeing", "tiptoed")}
 
 
@@ -187,7 +193,7 @@ def _forms(verb):
 
 
 # 「赤い傘を差す」は、傘に付く語が宙に浮くので読まない。動作の前が、主語か場所の切れ目のときだけにする
-_ACTION_BEFORE = "(?:(?<=[がはもでに、。])|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)"
+_ACTION_BEFORE = "(?:(?<=[がはもてでに、。])|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)"
 # 「馬に乗って駆ける」は、そのままで running on a horse と訳せる
 _ACTION_AFTER = "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)(?<!馬に乗って(?!い))"
 _ACTION_FORMS = tuple((form, known, english) for verbs, english in _ACTIONS for verb in verbs for form, known in _forms(verb))
@@ -258,8 +264,32 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
     ("マントを(?:風に)?なびかせ[るた]", "マントが風に揺れる"), ("マントを(?:風に)?なびかせ(?:て|ながら)", "マントを着て"), ("旗がなびく", "旗が風に揺れる"),
     ("(?<=尻尾を振)って(?:駆け寄る|駆け寄ってくる)", "りながら走ってくる"), ("(?<=しっぽを振)って(?:駆け寄る|駆け寄ってくる)", "りながら走ってくる"),
     ("(?<=広げて)(?:くるくる(?:と)?)?回る", "回転する"),
+    ("(?<=を)すする", "食べる"), ("(?<=を)すす(?:っ(?=て|た)|り)", "食べ"), ("競り(?!合|上|負|勝)", "オークション"),
+    ("七五三の(?=子|女|男|少|娘|兄|姉)", "着物を着た"),
+    ("疾走する", "速く走る"), ("疾走し(?=て|た)", "速く走っ"), ("疾走し", "速く走り"),
     ("火花(?=が散)", "スパーク"), ("魔法陣|魔方陣", "魔法の円"), ("花火が打ち上が", "花火が上が"), ("夕日が沈む(?=海|湖|水平線|地平線)", "太陽が沈む"),
     ("ゴールを決める", "ゴールに向かってボールを蹴る"), ("ゴールを決めた", "ゴールに向かってボールを蹴った"), ("ギターをかき鳴らす", "ギターを弾く"), ("ギターをかき鳴らし(?=て|た)", "ギターを弾い"), ("ギターをかき鳴らし", "ギターを弾き")))
+
+
+_MANY = re.compile(r"(?:\b(?:they|people|men|women|children|police|fish|birds|two|three|both|many|some)\b|[^su']s$| and )", re.I)
+_WILL = re.compile(r"\b(?:will|(?:is|are) going to) (?!not\b|have been\b)((?:[a-z]+ly |now |soon |then )?)([a-z]+)\b")
+
+
+def happening_now(english):
+    """「車が爆発する」の訳 The car will explode を、The car explodes にする。これから起きることに読めると、起きる前の絵になる。"""
+    def one(found):
+        before = re.split(r"[,.;:!?]\s*", english[:found.start()].strip())[-1]
+        subject = re.split(r"\b(?:of|in|on|at|with|from|by|for|to|who|which|that|wearing|holding|under|over|near)\b", before)[0].strip()
+        if not subject or re.search(r"\b(?:I|we|you)$", subject, re.I):
+            return found[0]  # 主語の代名詞は、drop_pronoun が続きごと直す
+        many, verb = bool(_MANY.search(subject)), found[2]
+        if verb == "be":
+            verb = "are" if many else "is"
+        elif not many:
+            verb = ("has" if verb == "have" else verb[:-1] + "ies" if re.search("[^aeiou]y$", verb)
+                    else verb + "es" if re.search("(?:sh|ch|ss|x|zz|o)$", verb) else verb + "s")
+        return found[1] + verb
+    return _WILL.sub(one, english)
 
 
 def lend(text):
