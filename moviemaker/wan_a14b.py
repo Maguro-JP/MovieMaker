@@ -35,7 +35,11 @@ WORK = "bfloat16"  # 途中の値の型
 PIECE = 1 << 24   # 重みを一度に戻す個数。戻す途中の 32 ビットの値が、GPU のメモリーを取りすぎないようにする
 TOKENS = 4096     # 全結合層を一度に計算する点の数
 MEMORY = "VRAM が 12 GB 以上の GPU を勧めます。"
-FULL = ("GPU のメモリーが不足しました。秒数を短くするか、ほかの GPU を使うアプリを閉じてから試してください。" + MEMORY)
+FULL_OTHER = "GPU のメモリーが不足しました。秒数を短くするか、ほかの GPU を使うアプリを閉じてから試してください。"
+FULL = FULL_OTHER + MEMORY
+# GPU のメモリーに入らないときに、縦横をこの割合に縮めて描き直す。人や物の形が保てる大きさ（480×272 前後）で止める
+SMALLER = (1, 0.77, 0.58)
+DREW_SMALL = "縮めて作成"  # 縮めて描いたことを、画面に伝える知らせの名前（desktop.py が会話に出す）
 NO_GPU = "Wan 2.2 A14B には BF16 対応の NVIDIA GPU と CUDA 版 PyTorch が必要です。"
 NOT_FETCHED = "Wan 2.2 A14B のモデルがまだありません。ヘルプメニューの「モデル一覧…」で取得してください。"
 
@@ -324,48 +328,76 @@ def gpu():
     return "cuda"
 
 
+def smaller_sizes(size):
+    """描く寸法の候補を、頼まれた大きさから順に並べる。どれも、モデルが受け取れる 16 の倍数。"""
+    return list(dict.fromkeys(tuple(max(16, round(side * scale / 16) * 16) for side in size) for scale in SMALLER))
+
+
+def shrinking(size, draw, stage, unload=lambda: None):
+    """draw(寸法) のコマを返す。GPU のメモリーに入らなければ、小さい寸法で描き直す。どの寸法でも入らなければ None。
+
+    unload は、やり直す前に、GPU に残った部品を降ろす。
+    寸法の違うコマは、呼ぶ側が頼まれた寸法に合わせる（generate_ai.fit_frame）。"""
+    sizes = smaller_sizes(size)
+    for at, drawn in enumerate(sizes):
+        try:
+            made = draw(drawn)
+            if at:
+                stage(DREW_SMALL, f"GPU のメモリーが足りなかったため、{drawn[0]}×{drawn[1]} で描いて引き伸ばしました。細部は粗くなります。")
+            return made
+        except Exception as exc:
+            if type(exc).__name__ != "OutOfMemoryError" and "out of memory" not in str(exc).lower():
+                raise
+        # 例外を持ったままだと、途中の値が GPU に残るので、except を出てから空ける
+        if at + 1 < len(sizes):
+            unload()
+        with suppress(RuntimeError):
+            _release()
+        if at + 1 < len(sizes):
+            stage("動画生成", "GPU のメモリーが足りないため、{}×{} に縮めて描き直しています。".format(*sizes[at + 1]))
+    return None
+
+
 def frames(root, prompt, size, count, seed, stage):
     """prompt（英語）の映像を、PIL のコマの列で返す。size は 16 の倍数の（幅, 高さ）。"""
     import torch
     device = torch.device(gpu())
     if not root or not (Path(root) / SHAPE).is_file():
         raise ValueError(NOT_FETCHED)
+    made = shrinking(size, lambda drawn: _draw(root, prompt, drawn, count, seed, stage, device), stage)
+    if made is None:
+        raise ValueError(FULL)
+    return made
+
+
+def _draw(root, prompt, size, count, seed, stage, device):
+    import torch
     width, height = size
     length = -(-(count - 1) // 4) + 1  # 潜在の 1 コマが、映像の 4 コマになる（最初だけ 1 コマ）
-    full = False
-    try:
-        with torch.inference_mode():
-            stage("Wan 2.2 A14B", "指示を読んでいます。")
-            words = read_prompt(root, prompt, device)
-            _release()
-            config = json.loads((Path(root) / SHAPE).read_text(encoding="utf-8"))
-            picture = torch.randn(1, config["in_channels"], length, height // 8, width // 8,
-                                  generator=torch.Generator("cpu").manual_seed(seed), dtype=torch.float32).to(device)
-            levels, painter, used = times(), None, None
-            stage("動画生成", "映像の計算を始めています。1 回目が終わると、残り時間の目安が出ます。")
-            try:
-                for step, (now, after) in enumerate(zip(levels, levels[1:])):
-                    wanted = (HIGH, HIGH_FAST) if now >= BOUNDARY else (LOW, LOW_FAST)
-                    if wanted != used:
-                        if painter is not None:
-                            painter.close()
-                            painter = None
-                            _release()
-                        painter, used = Painter(root, *wanted, device, getattr(torch, WORK)), wanted
-                    picture = picture + (after - now) * painter(picture, words, now * 1000)
-                    stage("動画生成", f"{step + 1} / {STEPS} ステップ")
-            finally:
-                if painter is not None:
-                    painter.close()
-            painter = words = None
-            _release()
-            stage("動画生成", "映像をコマに戻しています。")
-            return _show(root, picture, lambda: None)[:count]
-    except Exception as exc:
-        if type(exc).__name__ != "OutOfMemoryError" and "out of memory" not in str(exc).lower():
-            raise
-        full = True
-    if full:  # 例外を持ったままだと、途中の値が GPU に残る
-        with suppress(RuntimeError):
-            _release()
-        raise ValueError(FULL)
+    with torch.inference_mode():
+        stage("Wan 2.2 A14B", "指示を読んでいます。")
+        words = read_prompt(root, prompt, device)
+        _release()
+        config = json.loads((Path(root) / SHAPE).read_text(encoding="utf-8"))
+        picture = torch.randn(1, config["in_channels"], length, height // 8, width // 8,
+                              generator=torch.Generator("cpu").manual_seed(seed), dtype=torch.float32).to(device)
+        levels, painter, used = times(), None, None
+        stage("動画生成", "映像の計算を始めています。1 回目が終わると、残り時間の目安が出ます。")
+        try:
+            for step, (now, after) in enumerate(zip(levels, levels[1:])):
+                wanted = (HIGH, HIGH_FAST) if now >= BOUNDARY else (LOW, LOW_FAST)
+                if wanted != used:
+                    if painter is not None:
+                        painter.close()
+                        painter = None
+                        _release()
+                    painter, used = Painter(root, *wanted, device, getattr(torch, WORK)), wanted
+                picture = picture + (after - now) * painter(picture, words, now * 1000)
+                stage("動画生成", f"{step + 1} / {STEPS} ステップ")
+        finally:
+            if painter is not None:
+                painter.close()
+        painter = words = None
+        _release()
+        stage("動画生成", "映像をコマに戻しています。")
+        return _show(root, picture, lambda: None)[:count]

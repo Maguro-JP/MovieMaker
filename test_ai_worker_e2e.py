@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from moviemaker.wan_a14b import DREW_SMALL
 from moviemaker import ai_movie
 from moviemaker.ai_movie import generate, run_process
 from moviemaker.generate_ai import wan_size
@@ -144,7 +145,13 @@ class _Wan(_Base):
     def __call__(self, **kw):
         if kw["width"] % 16 or kw["height"] % 16:
             raise ValueError(f"`height` and `width` have to be divisible by 16 but are {kw['height']} and {kw['width']}.")
+        room = int(os.environ.get("FAKE_ROOM") or 0)
+        if getattr(self, "stuck", False) or room and kw["width"] * kw["height"] > room:
+            import torch
+            self.stuck = True  # 途中で止まった部品は、降ろすまで GPU に残る
+            raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
         return super().__call__(**kw)
+    def maybe_free_model_hooks(self): self.stuck = False
 class WanPipeline(_Wan): pass
 class WanVACEPipeline(_Wan): pass
 class WanImageToVideoPipeline(_Base): pass
@@ -324,6 +331,18 @@ class WorkerEndToEndTest(unittest.TestCase):
             self.make("oom", fps=16, size=(640, 360), engine="wan")
         self.assertIn("GPU のメモリーが不足", str(caught.exception))
         self.assertNotIn("CUDA out of memory", str(caught.exception))
+
+    def test_a_movie_too_big_for_the_gpu_is_drawn_smaller(self):
+        """メモリーの少ない GPU でも、頼まれた寸法の動画が最後まで出来て、縮めて描いたことが分かる。"""
+        with patch.dict(os.environ, FAKE_ROOM="250000"):
+            stages = self.make("wan small", fps=16, size=(640, 360), engine="wan")
+        self.assertEqual([c["size"] for c in self.calls() if c.get("call")], [[640, 368]])
+        self.assertIn("640×368", dict(stages)[DREW_SMALL])
+
+    def test_a_gpu_too_small_for_any_size_is_told_with_what_to_do(self):
+        with patch.dict(os.environ, FAKE_ROOM="1"), self.assertRaises(RuntimeError) as caught:
+            self.make("wan none", fps=16, size=(640, 360), engine="wan")
+        self.assertIn("GPU のメモリーが不足", str(caught.exception))
 
 
 class WanSizeTest(unittest.TestCase):

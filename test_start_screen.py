@@ -1334,6 +1334,15 @@ class WaitTest(Case):
 class LongWaitTest(Case):
     """動画ができるまでの長い待ちと、できたあと: どれだけ待つか、いつ終わったか、どこにあるかが分かること。"""
 
+    def test_a_movie_drawn_smaller_is_told_in_the_conversation(self):
+        from moviemaker.wan_a14b import DREW_SMALL
+        editor = self.editor()
+        editor.start_input.setPlainText(TEXT)
+        editor.start_chat.click()
+        with patch.object(editor.conversation, "post") as post:
+            editor._instruction_stage(DREW_SMALL, "480×272 で描きました。")
+        post.assert_called_once_with("480×272 で描きました。")
+
     def test_the_time_left_is_shown_while_the_pictures_are_made(self):
         editor = self.editor()
         editor.start_input.setPlainText(TEXT)

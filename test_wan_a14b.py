@@ -273,6 +273,40 @@ class PaintTest(unittest.TestCase):
         self.assertEqual(str(raised.exception), wan_a14b.FULL)
         self.assertIn("12 GB", wan_a14b.FULL)
 
+    def test_a_gpu_too_small_for_the_size_still_makes_the_movie(self):
+        """メモリーの少ない GPU で、長い計算のあとに何も残らないのを避ける。"""
+        write_model(self.root)
+        tried, real, said = [], wan_a14b.Painter, []
+
+        class Small(real):
+            def __call__(painter, picture, words, time):
+                tried.append(tuple(picture.shape[-2:]))
+                if picture.shape[-1] > 6:
+                    raise RuntimeError("CUDA out of memory. Tried to allocate")
+                return super().__call__(picture, words, time)
+
+        with mock.patch.object(wan_a14b, "Painter", Small):
+            made = wan_a14b.frames(self.root, "a cat", (64, 32), 5, 1, lambda *text: said.append(text))
+        self.assertEqual(tried[:2], [(4, 8), (4, 6)])
+        self.assertEqual((len(made), made[0].size), (5, (48, 32)))
+        self.assertTrue(any("縮めて描き直しています" in detail for _, detail in said))
+        self.assertEqual(said[-1][0], wan_a14b.DREW_SMALL)
+        self.assertIn("48×32", said[-1][1])
+
+    def test_smaller_sizes_keep_the_shape_the_model_takes(self):
+        for size in ((832, 480), (480, 832), (624, 624)):
+            sizes = wan_a14b.smaller_sizes(size)
+            self.assertEqual((sizes[0], len(sizes)), (size, 3))
+            for width, height in sizes:
+                self.assertEqual((width % 16, height % 16), (0, 0))
+                self.assertLess(abs(width / height / (size[0] / size[1]) - 1), .05)
+
+    def test_an_error_other_than_memory_is_not_tried_again(self):
+        write_model(self.root)
+        with mock.patch.object(wan_a14b, "Painter", side_effect=RuntimeError("cuFFT error")) as painter, self.assertRaisesRegex(RuntimeError, "cuFFT"):
+            wan_a14b.frames(self.root, "a cat", (64, 32), 5, 1, lambda *_: None)
+        self.assertEqual(painter.call_count, 1)
+
     def test_an_unfetched_model_is_told_with_where_to_get_it(self):
         for root in (None, "", self.root / "無い"):
             with self.subTest(root=root), self.assertRaisesRegex(ValueError, "モデル一覧…"):
