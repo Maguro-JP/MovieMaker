@@ -1873,7 +1873,7 @@ class Editor(QMainWindow):
                 seconds,rest = added_length(variant_change(raw) or change, long_movie.LONGEST)
                 if seconds is not None:
                     req,change = replace(req,seconds=seconds),rest
-            prompt = req.prompt+("。"+change if change else "")
+            prompt = (req.prompt.rstrip("。")+"。"+change if change else req.prompt)
             if req.engine=="simple":
                 from .provider import apply_change, read_scene
                 prompt = apply_change(req.prompt,change)
@@ -3551,7 +3551,7 @@ class Editor(QMainWindow):
             if moved and isinstance(moved, str):
                 self.conversation.post(moved)
         else:
-            self.conversation.post(error or "作成を停止しました。" + (long_movie.STOPPED if self._instruction_split else ""))
+            self.conversation.post(error or "作成を停止しました。" + (long_movie.STOPPED if self._instruction_split and long_movie.kept(job.request) else ""))
         if (error or stopped) and self.timeline.currentRow() < 0:
             self.select(-1)
         if stopped:

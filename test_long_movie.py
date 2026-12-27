@@ -45,7 +45,7 @@ class SplitTest(unittest.TestCase):
                 ("コーヒーを淹れるバリスタ。湯気が立ち上る。カップを差し出す", ["コーヒーを淹れるバリスタ", "湯気が立ち上る、バリスタ", "バリスタがカップを差し出す"]),
                 ("探偵が振り返る。誰もいない", ["探偵が振り返る", "誰もいない、探偵"]),
                 ("彼女が笑う。彼が手を差し出す", ["彼女が笑う", "彼が手を差し出す"]),
-                ("1. 侍が歩く 2. 敵が現れる 3. 戦う", ["侍が歩く", "敵が現れる", "敵が戦う"]),
+                ("1. 侍が歩く 2. 敵が現れる 3. 戦う", ["侍が歩く", "敵が現れる", "侍が戦う"]),
                 # カメラ、背景、変え方は、全部の場面に掛かる
                 ("女の子が踊る。カメラを引く。背景は夜の街。最後に笑う", ["女の子が踊る、カメラを引く、背景は夜の街", "女の子が笑う、カメラを引く、背景は夜の街"]),
                 # どの文にも主語がある物と、箇条書き
@@ -58,6 +58,71 @@ class SplitTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(len(long_movie.scenes(text)), 1)
 
+    def test_common_ways_of_writing(self):
+        """普通の書き方で、出来事が消える、主語を取り違える、壊れた日本語になる、が起きていた。"""
+        for text, scenes in (
+                # 「パン」「カメラ」「画面」で始まる出来事は、全体の指定ではない
+                ("パンダが起きる。パンダが笹を食べる。パンダが寝る。", ["パンダが起きる", "パンダが笹を食べる", "パンダが寝る"]),
+                ("カメラマンが森に入る。写真を撮る。鹿が逃げる。", ["カメラマンが森に入る", "カメラマンが写真を撮る", "鹿が逃げる"]),
+                ("画面が割れる。煙が出る。人が逃げる。", ["画面が割れる", "煙が出る", "人が逃げる"]),
+                # 続く場面の主語
+                ("帽子をかぶった少年が歩く。転ぶ。", ["帽子をかぶった少年が歩く", "帽子をかぶった少年が転ぶ"]),
+                ("背が高い男が歩く。転ぶ。", ["背が高い男が歩く", "背が高い男が転ぶ"]),
+                ("女優が泣く。監督が「カット」と言う。みんなが拍手する。", ["女優が泣く", "監督が「カット」と言う", "みんなが拍手する"]),
+                ("少女が歩く。犬が来る。彼女が撫でる。", ["少女が歩く", "犬が来る", "少女が撫でる"]),
+                ("少年が走る。電車が来る。彼は乗り込む。", ["少年が走る", "電車が来る", "少年は乗り込む"]),
+                ("泥棒が金庫を開ける。警報が鳴る。逃げ出す。", ["泥棒が金庫を開ける", "警報が鳴る、泥棒", "泥棒が逃げ出す"]),
+                ("王様がケーキを食べる。家来もケーキを食べる。", ["王様がケーキを食べる", "家来もケーキを食べる"]),
+                ("男の子が起きて、朝ごはんを食べて、学校に行く", ["男の子が起きて", "男の子が朝ごはんを食べて", "男の子が学校に行く"]),
+                ("選手が走る。最後は転ぶ。笑う。", ["選手が走る", "選手が転ぶ", "選手が笑う"]),
+                ("美しい少女。花畑を歩く。振り向く。", ["美しい少女が花畑を歩く", "美しい少女が振り向く"]),
+                # 〜すると、朝、昼、夜
+                ("侍が夜道を歩いていると、忍者が現れて戦いになり、最後は侍が勝つ", ["侍が夜道を歩いている", "忍者が現れて戦いになり", "侍が勝つ"]),
+                ("朝、パン屋さんがパンを焼く。昼、お客さんが並ぶ。夜、店が閉まる。", ["朝、パン屋さんがパンを焼く", "昼、お客さんが並ぶ", "夜、店が閉まる"]),
+                ("おじいさんは山へ芝刈りに、おばあさんは川へ洗濯に行きました。桃が流れてきました。", ["おじいさんは山へ芝刈りに、おばあさんは川へ洗濯に行きました", "桃が流れてきました"]),
+                ("犬、猿、キジが仲間になる。鬼を倒す。", ["犬、猿、キジが仲間になる", "犬、猿、キジが鬼を倒す"]),
+                # 物の名前で終わる初めの文
+                ("踊る女の子。転ぶ。笑う。", ["踊る女の子", "女の子が転ぶ", "女の子が笑う"]),
+                # 頼む言い方と、話し言葉
+                ("猫がジャンプしてください。そのあと寝てください。", ["猫がジャンプして", "猫が寝て"]),
+                ("宇宙船が発射して、宇宙を飛んで、火星に着陸する動画を作ってください", ["宇宙船が発射して", "宇宙船が宇宙を飛んで", "宇宙船が火星に着陸する"]),
+                ("30秒の動画を作って。女の子が走る。転ぶ。", ["女の子が走る", "女の子が走る。クローズアップ", "女の子が走る。遠景", "女の子が転ぶ", "女の子が転ぶ。クローズアップ", "女の子が転ぶ。遠景"]),
+                ("桃太郎の動画を作って。桃から生まれる。鬼を倒す。", ["桃太郎が桃から生まれる", "桃太郎が鬼を倒す"]),
+                ("えっと、猫がね、ソファーで寝てるんだけど、急に起きて、走り回る感じの動画がほしい", ["猫がソファーで寝てる", "猫が起きて", "猫が走り回る"]),
+                ("犬が走るよ。そして跳ぶよ。", ["犬が走る", "犬が跳ぶ"]),
+                # 「て」と、連用形でつないだ出来事
+                ("マラソンランナーが疾走して、ゴールテープを切って、倒れ込む", ["マラソンランナーが疾走して", "マラソンランナーがゴールテープを切って", "マラソンランナーが倒れ込む"]),
+                ("種が芽を出し、花が咲き、実がなる", ["種が芽を出し", "花が咲き", "実がなる"]),
+                # 見出し、番号、記号、空白
+                ("シーン1：女の子が起きる\nシーン2：学校へ走る", ["女の子が起きる", "女の子が学校へ走る"]),
+                ("【シーン1】女の子が起きる【シーン2】学校へ走る", ["女の子が起きる", "女の子が学校へ走る"]),
+                ("カット1: 朝の街。カット2: 人が歩く。", ["朝の街", "人が歩く"]),
+                ("①男の子が凧を揚げる ②糸が切れる", ["男の子が凧を揚げる", "糸が切れる"]),
+                ("猫が起きる→走る→寝る", ["猫が起きる", "猫が走る", "猫が寝る"]),
+                ("女の人が歩いてくる 立ち止まる 振り向く", ["女の人が歩いてくる", "女の人が立ち止まる", "女の人が振り向く"]),
+                # 英語
+                ("Birds fly over the lake. They land on the water. The sun sets.", ["Birds fly over the lake", "Birds land on the water", "The sun sets"]),
+                ("John opens the door. He sees a ghost. He screams.", ["John opens the door", "John sees a ghost", "John screams"]),
+                ("A dog runs. A cat jumps. They play.", ["A dog runs", "A cat jumps", "A dog and a cat play"]),
+                ("a boy finds a map, follows it into a cave, and discovers a treasure", ["a boy finds a map", "a boy follows it into a cave", "a boy discovers a treasure"])):
+            with self.subTest(text):
+                self.assertEqual(self.parts(text), scenes)
+        for text in ("少女が笑う、髪が風になびく、花びらが舞う、桜並木、アニメ風", "夕焼けの空、鳥が飛び、少女が見上げる", "猫が歩く。犬も出して", "猫が歩く。赤い服を着せて"):
+            with self.subTest(text):
+                self.assertEqual(len(long_movie.scenes(text)), 1)
+
+    def test_lengths_written_in_other_ways(self):
+        for text, seconds, count in (("猫が走る。寝る。3分", 180, 2), ("猫が起きる。走る。寝る。1分30秒", 90, 3), ("猫が走る。寝る。1分半", 90, 2),
+                                     ("女の子が走る。転ぶ。立ち上がる。30秒でお願いします", 30, 3), ("50秒で猫が起きる。走る。", 50, 2),
+                                     ("0〜5秒：猫が起きる\n5〜10秒：猫が走る\n10〜15秒：猫が寝る", 15, 3), ("最初の5秒は猫が寝ている。次の5秒で起きて走る。", 10, 2),
+                                     ("猫が走る。3分の1だけ見える", 8, 2)):
+            with self.subTest(text):
+                told, prompt = long_movie.read(text)
+                self.assertEqual((told, len(long_movie.scenes(prompt))), (seconds, count))
+                self.assertFalse(any("秒" in scene or "3分" in scene and "3分の1" not in scene for scene in long_movie.scenes(prompt)))
+        with self.assertRaises(ValueError):
+            long_movie.read("猫が走る。寝る。5分")
+
     def test_letters_of_an_icon_font_are_kept(self):
         for letter in ("\ue000", "\U000f0000"):
             self.assertEqual(long_movie.scenes(letter + "が歩く。走る"), [letter + "が歩く", letter + "が走る"])
@@ -69,6 +134,10 @@ class SplitTest(unittest.TestCase):
                 started = time.process_time()
                 long_movie.scenes(piece * 10000)
                 self.assertLess(time.process_time() - started, 1.5)
+
+    def test_the_one_who_appears_does_not_take_over_the_story(self):
+        self.assertEqual(self.parts("侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく"), ["侍が歩く", "敵が現れて戦う", "侍が夕日へ歩いていく"])
+        self.assertEqual(self.parts("怪獣が現れる。ビルを壊す"), ["怪獣が現れる", "怪獣がビルを壊す"])
 
     def test_one_event_stays_whole(self):
         for text in ("猫が歩く 4秒", "犬が走り、鳥が飛ぶ", "雨の街を歩きながら、傘を差す女性", "少女が笑う、髪が風になびく、背景は桜", "赤い車 5秒"):
@@ -175,6 +244,28 @@ class MakeTest(unittest.TestCase):
         self.references.clear()
         self.run_job(replace(self.request, engine="wan22", reference=str(art), anchor=True, destination=str(self.root / "b.mp4")))
         self.assertEqual(self.references, ["art.png"] * 3)  # 待機は、毎回、元の姿勢から始めて戻る
+
+    def test_the_scenes_that_remain_are_counted(self):
+        """1 つもできていないときや、場面が消えるときに、「残っています」と言わない。"""
+        self.assertEqual(long_movie.kept(self.request), 0)
+        self.fail_at = 3
+        self.assertIn("2 場面目までは残っています", self.run_job()[1])
+        self.assertEqual(long_movie.kept(self.request), 2)
+        self.fail_at = len(self.made) + 1
+        with patch.object(long_movie, "_cleaned_later", return_value=False):
+            self.assertNotIn("残っています", self.run_job()[1])
+        self.assertEqual(long_movie.kept(self.request), 0)
+
+    def test_every_scene_has_one_look(self):
+        """画風を書かないと、同じ動画の中で、写真の場面と絵の場面が混ざっていた。"""
+        from dataclasses import replace
+        self.run_job()
+        self.assertTrue(all(text.endswith("、実写風") for text, _ in self.made), self.made)
+        self.assertIn(long_movie.LOOK, long_movie.plan_note(self.request))
+        for change in (dict(prompt=self.TEXT + "、アニメ風"), dict(prompt="水彩画。" + self.TEXT), dict(engine="turbo", density=own_picture.OWN), dict(engine="wan22")):
+            self.assertEqual(long_movie.style(replace(self.request, **change)), "")
+        for text in ("少女が歩く。風が吹く", "春風が吹く。桜が散る"):
+            self.assertEqual(long_movie.style(replace(self.request, prompt=text)), "、実写風")
 
     def test_the_same_words_are_not_the_same_picture(self):
         from dataclasses import replace

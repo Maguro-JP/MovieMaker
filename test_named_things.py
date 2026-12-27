@@ -167,6 +167,13 @@ class PlayTests(unittest.TestCase):
             with self.subTest(english):
                 self.assertEqual(happening_now(english), now)
 
+    def test_the_form_follows_the_subject(self):
+        for english, now in (("The dog will always run", "The dog always runs"), ("The car will stop and explode", "The car stops and explodes"), ("This will explode", "This explodes"),
+                             ("These cars will explode", "These cars explode"), ("There will be fires", "There are fires"), ("There will be a fire", "There is a fire"),
+                             ("The lens will focus", "The lens focuses"), ("The geese will fly", "The geese fly"), ("The legs will move", "The legs move")):
+            with self.subTest(english):
+                self.assertEqual(happening_now(english), now)
+
     def test_scenes_of_a_story_are_said_plainly(self):
         """すするは wear、竹馬は bamboo horse、斬りかかるは will be killed、宙返りは turn around と訳されていた。"""
         for text, english, told in (("竹馬に乗る子供", "A child jumping", "A child walking on tall bamboo stilts"), ("騎士がドラゴンに斬りかかる", "The knight jumps at the dragon", "The knight swings a sword at the dragon"),

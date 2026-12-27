@@ -195,7 +195,7 @@ def _forms(verb):
 # 「赤い傘を差す」は、傘に付く語が宙に浮くので読まない。動作の前が、主語か場所の切れ目のときだけにする
 _ACTION_BEFORE = "(?:(?<=[がはもてでに、。])|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)"
 # 「馬に乗って駆ける」は、そのままで running on a horse と訳せる
-_ACTION_AFTER = "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)(?<!馬に乗って(?!い))"
+_ACTION_AFTER = "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)(?:(?<=竹馬に乗って)|(?<!馬に乗って(?!い)))"
 _ACTION_FORMS = tuple((form, known, english) for verbs, english in _ACTIONS for verb in verbs for form, known in _forms(verb))
 
 
@@ -264,15 +264,22 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
     ("マントを(?:風に)?なびかせ[るた]", "マントが風に揺れる"), ("マントを(?:風に)?なびかせ(?:て|ながら)", "マントを着て"), ("旗がなびく", "旗が風に揺れる"),
     ("(?<=尻尾を振)って(?:駆け寄る|駆け寄ってくる)", "りながら走ってくる"), ("(?<=しっぽを振)って(?:駆け寄る|駆け寄ってくる)", "りながら走ってくる"),
     ("(?<=広げて)(?:くるくる(?:と)?)?回る", "回転する"),
-    ("(?<=を)すする", "食べる"), ("(?<=を)すす(?:っ(?=て|た)|り)", "食べ"), ("競り(?!合|上|負|勝)", "オークション"),
+    ("(?<=茶を|汁を)すする", "飲む"), ("(?<=茶を|汁を)すすって", "飲んで"), ("(?<=茶を|汁を)すすった", "飲んだ"), ("(?<=茶を|汁を)すすり", "飲み"),
+    (r"((?:ラーメン|うどん|そば|蕎麦|そうめん|パスタ|麺)を)(?:ズルズル|ずるずる)?(?:と)?すする", r"\1食べる"),
+    (r"((?:ラーメン|うどん|そば|蕎麦|そうめん|パスタ|麺)を)(?:ズルズル|ずるずる)?(?:と)?すす(?:っ(?=て|た)|り)", r"\1食べ"), ("競り(?!合|上|負|勝)", "オークション"),
     ("七五三の(?=子|女|男|少|娘|兄|姉)", "着物を着た"),
     ("疾走する", "速く走る"), ("疾走し(?=て|た)", "速く走っ"), ("疾走し", "速く走り"),
     ("火花(?=が散)", "スパーク"), ("魔法陣|魔方陣", "魔法の円"), ("花火が打ち上が", "花火が上が"), ("夕日が沈む(?=海|湖|水平線|地平線)", "太陽が沈む"),
     ("ゴールを決める", "ゴールに向かってボールを蹴る"), ("ゴールを決めた", "ゴールに向かってボールを蹴った"), ("ギターをかき鳴らす", "ギターを弾く"), ("ギターをかき鳴らし(?=て|た)", "ギターを弾い"), ("ギターをかき鳴らし", "ギターを弾き")))
 
 
-_MANY = re.compile(r"(?:\b(?:they|people|men|women|children|police|fish|birds|two|three|both|many|some)\b|[^su']s$| and )", re.I)
-_WILL = re.compile(r"\b(?:will|(?:is|are) going to) (?!not\b|have been\b)((?:[a-z]+ly |now |soon |then )?)([a-z]+)\b")
+_MANY = re.compile(r"(?:\b(?:they|these|those|geese|mice|sheep|people|men|women|children|police|fish|birds|two|three|both|many|some)\b|\b(?!(?:this|lens|gas|canvas)$)[a-z]*[^su']s$| and )", re.I)
+_WILL = re.compile(r"\b(?:will|(?:is|are) going to) (?!not\b|have been\b)((?:[a-z]+ly |now |soon |then |always |never |also |just |still |all |both |even |often |almost |first |finally |once |again )?)([a-z]+)(?: and ([a-z]+))?\b")
+
+
+def _third(verb):
+    return ("has" if verb == "have" else verb[:-1] + "ies" if re.search("[^aeiou]y$", verb)
+            else verb + "es" if re.search("(?:sh|ch|s|x|z|o)$", verb) else verb + "s")
 
 
 def happening_now(english):
@@ -282,12 +289,17 @@ def happening_now(english):
         subject = re.split(r"\b(?:of|in|on|at|with|from|by|for|to|who|which|that|wearing|holding|under|over|near)\b", before)[0].strip()
         if not subject or re.search(r"\b(?:I|we|you)$", subject, re.I):
             return found[0]  # 主語の代名詞は、drop_pronoun が続きごと直す
+        subject = re.sub(r"\s(?:he|she|it|they|I|we|you)\s\w+$", "", subject)  # The man she loves will die
         many, verb = bool(_MANY.search(subject)), found[2]
+        if subject.lower() == "there":  # There will be fires
+            many = bool(re.match(r"\s(?:\w+\s)?\w+[^su']s\b", english[found.end():]))
         if verb == "be":
             verb = "are" if many else "is"
         elif not many:
-            verb = ("has" if verb == "have" else verb[:-1] + "ies" if re.search("[^aeiou]y$", verb)
-                    else verb + "es" if re.search("(?:sh|ch|ss|x|zz|o)$", verb) else verb + "s")
+            verb = _third(verb)
+        if second := found[3]:  # will stop and explode
+            joined = many or second in ("the", "a", "an", "his", "her", "their", "its", "my", "then", "will", "be", "no", "never") or second.endswith(("ly", "ing", "ed", "s"))
+            verb += " and " + (second if joined else _third(second))
         return found[1] + verb
     return _WILL.sub(one, english)
 
