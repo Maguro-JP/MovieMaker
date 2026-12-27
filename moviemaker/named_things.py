@@ -103,6 +103,8 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     (_ALONE.format("牡丹") + "(?:の花)?", (_TULIP, _ROSE), "peony flower"), (_ALONE.format("桔梗") + "(?:の花)?", (_TULIP, _ROSE), "bellflower"),
     ("シロツメクサ", (_TULIP, _ROSE), "white clover flower"), ("ネモフィラ", (_TULIP, _ROSE), "nemophila flower"), ("ラベンダー(?!色|の?香)", (_TULIP, _ROSE), "lavender flower"),
     # 町の物と乗り物
+    ("(?<![ァ-ヶー軽])トラック(?![ァ-ヶー競]|の荷台)", (_BUS, _TRACTOR), "truck"), ("踏切(?!板)|踏み切り(?=[をでにのが])", (("橋", "bridges?"),), "railroad crossing with barriers"),
+    ("露天風呂", (("プール", "(?:swimming )?pools?"),), "open-air hot spring bath"), ("イルカ(?:の)?ショー", (("サーカス", "circus"),), "dolphin show with leaping dolphins"),
     ("自動販売機|自販機", (_SIGN,), "vending machine"), ("銭湯", (_LIBRARY, _CHURCH), "Japanese public bathhouse"), ("五重塔", (_TOWER,), "five-story pagoda"),
     ("古民家", (_CHURCH, _LIBRARY), "old Japanese wooden house"), ("(?:すべり|滑り)台", (_BENCH,), "playground slide"), ("パラグライダー", (_BALLOON,), "paraglider"),
     ("軽トラ(?:ック)?", (_BUS, _TRACTOR), "small white pickup truck"), ("ダンプカー|ダンプトラック", (_TRACTOR, _BUS), "dump truck"),
@@ -127,7 +129,7 @@ def _whole_names(names):
 
 _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     *(("|".join(name + verb for name in _whole_names(names) for verb in ("をする", "する", "を楽しむ")), english) for names, english, _ in _PLAYS),
-    ("将棋を指す", "play shogi"), ("囲碁を打つ", "play the board game Go"), ("相撲を取る|相撲をとる|相撲をする", "wrestle in a sumo match"),
+    ("洗濯物を干す|洗濯物をほす", "hang the laundry on a clothesline"), ("布団を干す|ふとんを干す", "hang a futon out to dry"), ("将棋を指す", "play shogi"), ("囲碁を打つ", "play the board game Go"), ("相撲を取る|相撲をとる|相撲をする", "wrestle in a sumo match"),
     ("シャボン玉を吹く|しゃぼん玉を吹く|シャボン玉をする|しゃぼん玉をする", "blow soap bubbles"), ("シャボン玉を飛ばす|しゃぼん玉を飛ばす", "blow soap bubbles"),
     ("首をかしげる|首を傾げる", "tilt the head"), ("しゃがむ|しゃがみこむ|しゃがみ込む", "crouch down"), ("寝転ぶ|寝ころぶ|寝そべる", "lie down"), ("逆立ちする|逆立ちをする", "do a handstand"),
     ("腕を組む", "cross both arms"), ("伸びをする", "stretch the body"), ("泣き崩れる", "collapse in tears"), ("照れる", "blush shyly"), ("落ち込む", "look sad"),
@@ -148,7 +150,7 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
 _KNOWN_ACTIONS = (("ジャンプ", "jump"), ("ダンス", "dance"))
 _ROWS = {"う": "わいっ", "く": "かきい", "ぐ": "がぎい", "す": "さしし", "つ": "たちっ", "ぶ": "ばびん", "む": "まみん", "る": "らりっ"}  # 五段の動詞の、ない・ます・ての前の字
 _ICHIDAN = re.compile("[えけげせてねべめれ]る$|傾げる$|構える$")
-_IRREGULAR = {"dig": ("digs", "digging", "dug"), "throw": ("throws", "throwing", "threw"), "have": ("has", "having", "had"), "hit": ("hits", "hitting", "hit"),
+_IRREGULAR = {"hang": ("hangs", "hanging", "hung"), "dig": ("digs", "digging", "dug"), "throw": ("throws", "throwing", "threw"), "have": ("has", "having", "had"), "hit": ("hits", "hitting", "hit"),
               "ride": ("rides", "riding", "rode"), "write": ("writes", "writing", "wrote"), "catch": ("catches", "catching", "caught"), "take": ("takes", "taking", "took"),
               "skip": ("skips", "skipping", "skipped"), "blow": ("blows", "blowing", "blew"), "play": ("plays", "playing", "played"),
               "do": ("does", "doing", "did"), "lie": ("lies", "lying", "lay"), "hold": ("holds", "holding", "held"), "give": ("gives", "giving", "gave"),
@@ -194,6 +196,7 @@ def actions_in_english(text):
 _WHOLE = "(?<![ァ-ヶー]){}(?![ァ-ヶー])"
 _PICTURED = tuple((re.compile(name), english) for name, english in (
     ("流し(?:そうめん|素麺|ソーメン)", "somen noodles flowing in water down a split bamboo pipe"),
+    ("高速道路", "multi-lane expressway with guardrails"),
     ("こたつ|コタツ|炬燵", "kotatsu, low table covered with a quilt"), ("門松", "kadomatsu, New Year decoration of cut bamboo and pine"), ("けん玉", "kendama, wooden cup-and-ball toy"),
     ("ランドセル", "boxy leather Japanese school satchel"), ("かかし|案山子", "scarecrow"), ("獅子舞", "Japanese shishimai, red lacquered wooden lion mask with green cloth body"), ("雪だるま", "snowman"), ("鏡餅", "two stacked round mochi with an orange on top"),
     ("(?:ひな|雛)人形", "hina dolls on red tiers"), ("てるてる坊主", "white cloth ghost doll hanging at the window"), ("紙飛行機", "paper airplane"), ("紙風船", "Japanese paper balloon"),
@@ -286,7 +289,7 @@ def give_back(translated, back):
             thing, article = match["thing"].lower(), match["article"] or ""
             plural = thing.endswith(("s", "ves")) and not thing.startswith("glass") and thing not in ("bus", "tennis")
             made = english
-            if plural and not _NO_PLURAL.search(english):
+            if plural and not _NO_PLURAL.search(english) and not re.search("[^s]s$", english):
                 made = (english[:-1] + "ies" if re.search("[^aeiou]y$", english) else english[:-3] + "men" if english.endswith("man")
                         else english + ("es" if english.endswith(("ss", "x")) else "s"))
             if article.strip().lower() in ("a", "an"):
