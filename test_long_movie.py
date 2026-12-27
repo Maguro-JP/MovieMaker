@@ -58,6 +58,10 @@ class SplitTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(len(long_movie.scenes(text)), 1)
 
+    def test_letters_of_an_icon_font_are_kept(self):
+        for letter in ("\ue000", "\U000f0000"):
+            self.assertEqual(long_movie.scenes(letter + "が歩く。走る"), [letter + "が歩く", letter + "が走る"])
+
     def test_a_very_long_text_is_read_in_time(self):
         import time
         for piece in ("\n", " ", "　", "1", "1 ", "1. ", "「", "・", "、", "a ", "秒", "歩く。", "猫が歩く、", "走る", "a cat walks. "):

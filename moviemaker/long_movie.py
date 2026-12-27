@@ -41,6 +41,7 @@ _CLAUSE = re.compile(r"[、，]+|(?<=[てで])(?=その後|そのあと|それ�
 _FIGURES = re.compile(r"(?:^|(?<=[\s　、。,，．.]))(?:長さは?[:：]?\s*)?[0-9０-９]+\s*(?:秒間?|fps|seconds?|secs?|s)(?:で|くらい|ぐらい|ほど)?[\s　。、.,]*$", re.I)
 _BULLET = re.compile(r"^[ \t　]{0,8}(?:[・●■◆\-*]|[0-9０-９]{1,2}[.．)）、](?![0-9])|[①-⑳])", re.M)
 _QUOTED = re.compile("「[^」]*」|『[^』]*』|\"[^\"]*\"")
+_HELD = 0xF0000  # 台詞の代わりに置く文字。貼り付けた文にある絵文字の書体（U+E000 から）とは、重ならない
 _ENDS = re.compile(r"(?:[うくぐすつぬぶむる]|[てで]|た|(?:ん|い)だ)$")      # 走る、走って、走った
 _GOES_ON_WITH = re.compile(r"[をにがはへでと].*[いきぎしちにびみりえけげせてねべめれ]$")  # 旗を立て、月面を歩き。文の途中でだけ、出来事と読む（夕焼け、は物の名前）
 _TOGETHER = re.compile(r"(?:ながら|つつ|まま|ように|ために|ので|から|けど|けれど|とき|時|ところ)$")
@@ -136,7 +137,7 @@ def scenes(prompt):
 
     def hide(found):  # 台詞の中の句読点で、場面を分けない
         said.append(found[0])
-        return chr(0xE000 + len(said) - 1)
+        return chr(_HELD + len(said) - 1)
     text = _QUOTED.sub(hide, prompt)
     if re.match(r"\s*[1１][.．)）]", text):
         text = _NUMBERED.sub("\n", text)
@@ -153,7 +154,7 @@ def scenes(prompt):
     if len(events) < 2:
         return [prompt]
     told = [(", " if english else "、").join([event, *whole]) for event in _with_subjects(events, english)]
-    return [re.sub("[\ue000-\uf8ff]", lambda found: said[ord(found[0]) - 0xE000], event) for event in told]
+    return [re.sub("[\U000f0000-\U0010ffff]", lambda found: said[ord(found[0]) - _HELD] if ord(found[0]) - _HELD < len(said) else found[0], event) for event in told]
 
 
 def longest(engine):
