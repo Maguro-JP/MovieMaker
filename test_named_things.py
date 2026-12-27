@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from moviemaker import generate_ai
+from moviemaker import generate_ai, named_things
 from moviemaker.named_things import give_back, lend
 
 
@@ -122,6 +122,36 @@ class NamedThingsTest(unittest.TestCase):
 
     def test_the_part_is_in_the_app(self):
         self.assertIn('("moviemaker/named_things.py", "moviemaker")', (Path(__file__).parent / "MovieMaker.spec").read_text(encoding="utf-8"))
+
+
+class PlayTests(unittest.TestCase):
+    """「餅つき」は caress、「綱引き」は rope、「居眠り」は doesn't sleep と訳されていた。"""
+
+    def test_plays_are_told_as_what_is_done(self):
+        for text, known, english, told in (("餅つきをする家族", "ジャンプする家族", "A family jumping", "A family pounding rice cake with a wooden mallet in a large mortar"),
+                                           ("居眠りする学生", "ジャンプする学生", "A student jumping", "A student dozing off"),
+                                           ("公園でお花見を楽しむ人", "公園でジャンプする人", "A man jumps in the park", "A man has a picnic under the cherry blossoms in the park")):
+            with self.subTest(text):
+                lent, back = lend(text)
+                self.assertEqual(lent, known)
+                self.assertEqual(give_back(english, back), told)
+
+    def test_plays_named_alone_are_told_as_names(self):
+        lent, back = lend("運動会の綱引き")
+        self.assertEqual(lent, "運動会のテニス")
+        self.assertEqual(give_back("The tennis at the athletic meet", back), "The tug of war at the athletic meet")  # tennis の s は複数ではない
+
+    def test_tables_and_places_of_plays_are_left(self):
+        for text in ("卓球台と少年", "書道家の部屋", "弓道場の朝"):
+            with self.subTest(text):
+                self.assertNotIn("テニス", lend(text)[0])
+
+    def test_every_spelling_of_a_play_is_known(self):
+        for names, english, _ in named_things._PLAYS:
+            for name in named_things._whole_names(names):
+                with self.subTest(name):
+                    self.assertRegex(name, "^[ぁ-んァ-ヶー一-鿿]+$")
+                    self.assertEqual(named_things.actions_in_english(f"子供が{name}をする"), [named_things._conjugated(english, "ing")])
 
 
 if __name__ == "__main__":
