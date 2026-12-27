@@ -156,7 +156,7 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     ("腕立て伏せをする|腕立て伏せする", "do push-ups"), ("太鼓を叩く|太鼓をたたく|和太鼓を叩く", "play the taiko drum"), ("指揮をする", "conduct an orchestra"),
     ("マフラーを巻く", "wrap a scarf around the neck"), ("口紅を塗る", "put on lipstick"), ("考え込む|考えこむ", "think deeply"), ("指をさす|指さす|指を差す", "point a finger"),
     ("敬礼する|敬礼をする", "salute"), ("ピースをする|ピースする|ピースサインをする", "make a peace sign"), ("丸くなって眠る|丸くなって寝る", "sleep curled up"), ("じゃれる|じゃれつく", "play around"),
-    ("しっぽを振る|尻尾を振る|シッポを振る", "wag the tail"), ("魚をくわえる", "hold a fish in the mouth"), ("欠伸をする|欠伸する", "yawn"), ("威嚇する|威嚇をする", "bare the teeth and growl"),
+    ("しっぽを振る|尻尾を振る|シッポを振る", "wag the tail"), ("魚をくわえる", "hold a fish in the mouth"), ("ボールをくわえる", "hold a ball in the mouth"), ("自転車をこぐ|自転車を漕ぐ|自転車に乗る", "ride a bicycle"), ("猫を抱く", "hold a cat in both arms"), ("欠伸をする|欠伸する", "yawn"), ("威嚇する|威嚇をする", "bare the teeth and growl"),
     ("お手をする|お手する", "raise one front paw"), ("水浴びをする|水浴びする", "splash in the water"), ("はしゃぐ", "romp around"), ("舌を出す", "stick out the tongue"), ("骨をかじる", "chew on a bone"),
     ("羽ばたく|はばたく", "flap the wings"), ("枝に止まる|枝にとまる", "perch on a branch"), ("群れで飛ぶ", "fly in a flock"), ("水面をかすめる", "skim the water surface"),
     ("打ち寄せる", "roll in"), ("しおれる|萎れる", "wilt"), ("揺らめく|ゆらめく", "flicker"), ("降り積もる", "pile up"), ("色づく|色付く", "turn red and yellow"),

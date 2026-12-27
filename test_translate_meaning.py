@@ -91,7 +91,12 @@ class MeaningTest(test_translate2._FakeTranslator):
         for text, english, told in (("黒猫が月を見上げる", "Black cats look up at the moon", "A black cat looks up at the moon"), ("狼が吠える", "Wolves howl", "A wolf howls"),
                                     ("老兵士が歩く", "Old soldiers walk", "An old soldier walks"), ("侍が夕日へ歩いていく", "The samurai are walking", "A samurai is walking"),
                                     ("侍が歩く", "The samurai walks", "The samurai walks"), ("黒猫たちが走る", "Black cats run", "Black cats run"),
-                                    ("二匹の黒猫が走る", "Black cats run", "Black cats run"), ("犬と黒猫が走る", "Dogs and black cats run", "Dogs and black cats run")):
+                                    ("二匹の黒猫が走る", "Black cats run", "Black cats run"),
+                                    ("公園で猫が顔を洗う", "Cats wash their faces in the park", "A cat washes its face in the park"),
+                                    ("公園で猫が伸びをする", "In the park, cats stretch their backs", "In the park, a cat stretches its back"),
+                                    ("公園で猫が獲物を狙う", "Cats in the park hunt for their prey", "A cat in the park hunts for its prey"),
+                                    ("月面で宇宙飛行士が手を振る", "Astronauts wave on the moon", "An astronaut waves on the moon"),
+                                    ("交差点で車が行き交う", "Cars come and go at the intersection", "Cars come and go at the intersection"), ("犬と黒猫が走る", "Dogs and black cats run", "Dogs and black cats run")):
             with self.subTest(text):
                 self.assertEqual(generate_ai.one_subject(text, english), told)
 

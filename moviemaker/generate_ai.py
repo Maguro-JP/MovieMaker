@@ -1336,23 +1336,28 @@ _ONE_SUBJECTS = (("女性|女の人", "women", "a woman", "her"), ("男性|男�
                  ("クジラ|鯨", "whales", "a whale", "its"), ("ドラゴン|竜|龍", "dragons", "a dragon", "its"), ("亀|カメ", "turtles", "a turtle", "its"),
                  ("騎士", "knights", "a knight", "his"), ("兵士", "soldiers", "a soldier", "his"), ("忍者", "ninjas", "a ninja", "his"),
                  ("魔女", "witches", "a witch", "her"), ("ロボット", "robots", "a robot", "its"), ("ウサギ|うさぎ|兎", "rabbits", "a rabbit", "its"),
-                 ("熊|クマ", "bears", "a bear", "its"), ("狼|オオカミ", "wolves", "a wolf", "its"), ("侍|サムライ", "samurai", "a samurai", "his"))
+                 ("熊|クマ", "bears", "a bear", "its"), ("狼|オオカミ", "wolves", "a wolf", "its"), ("侍|サムライ", "samurai", "a samurai", "his"),
+                 ("宇宙飛行士", "astronauts", "an astronaut", "his"), ("車", "cars", "a car", "its"))
 _LOOKS = r"(?:(?:black|white|red|blue|green|golden|silver|brown|gr[ae]y|small|little|big|large|giant|huge|old|young|beautiful|cute|lone|stray) ){1,2}"
 _ONE_FORMS = {"are": "is", "were": "was", "have": "has", "do": "does", "go": "goes"}
 # 形を変えない語（助動詞と、よく出る過去形）
 _AS_IS = re.compile(r"(?:will|can|may|must|would|could|should|might|had|did|ran|fell|sat|stood|went|came|saw|took|held|rode|flew|swam|sang|ate|drank|threw|"
                     r"\w+ed|\w+ing|(?!fly)\w+ly|\w+'\w+|who|that|of|in|on|at|with|and|from|to|by)$", re.I)
 _ONE_PARTS = "back|face|mouth|nose|head|neck|tail|mantle|mane"  # 1 人か 1 匹に 1 つの物
-_MANY = re.compile("たち|達|ら(?=[がはも])|々|同士|大勢|複数|何[人匹頭]|群れ|みんな|全員|[二三四五六七八九十百千数2-9２-９][人匹頭羽名]|ふたり|どちらも|それぞれ|互い")
+_MANY = re.compile("たち|達|ら(?=[がはも])|々|同士|大勢|複数|何[人匹頭]|群れ|みんな|全員|[二三四五六七八九十百千数2-9２-９][人匹頭羽名]|ふたり|どちらも|それぞれ|互い|たくさん|多く|いっぱい|行き交|行きかう|並[ぶんび]|渋滞|次々|続々|あふれ|溢れ|ずらり|混雑|集ま")
 
 
 def one_subject(source, translated):
     """数を書いていない主語が複数形に訳されたとき、1 人か 1 匹の文に直す。"""
-    start = re.match(rf"(?P<the>the )?(?P<look>{_LOOKS})?(?P<many>[a-z]+) (?P<verb>[a-z']+)", translated, re.I)
+    # 「公園で猫が顔を洗う」は、In the park, cats ... や Cats in the park ... にもなる
+    if where := re.match(r"(?P<where>(?:in|on|at) (?:the|an?) [a-z ]{1,30}), (?P<rest>.+)$", translated, re.I | re.S):
+        told = one_subject(source, where["rest"][0].upper() + where["rest"][1:])
+        return translated if told.lower() == where["rest"].lower() else f"{where['where']}, {told[0].lower()}{told[1:]}"
+    start = re.match(rf"(?P<the>the )?(?P<look>{_LOOKS})?(?P<many>[a-z]+)(?P<spot> (?:in|on|at) the [a-z]+)? (?P<verb>[a-z']+)", translated, re.I)
     if not start or _MANY.search(source):
         return translated
     for thing, many, one, own in _ONE_SUBJECTS:
-        if start["many"].lower() != many or not re.match(rf"(?:[^、。がはをにで]*[^一-鿿ァ-ヶ、。がはをにで])?[黒白赤子老]?(?:{thing})[がは]", source):
+        if start["many"].lower() != many or not re.match(rf"(?:[^、。がはを]{{1,16}}で)?(?:[^、。がはをにで]*[^一-鿿ァ-ヶ、。がはをにで])?[黒白赤子老]?(?:{thing})[がは]", source):
             continue
         verb = start["verb"]
         if many == "samurai" and re.search("(?:[^s]s|ed|ing)$", verb):
@@ -1364,7 +1369,7 @@ def one_subject(source, translated):
         rest = re.sub(rf"\btheir (?P<part>{_ONE_PARTS})s\b", rf"{own} \g<part>", translated[start.end():])
         if look := (start["look"] or "").lower():
             one = ("an " if look[0] in "aeiou" else "a ") + look + one.split(" ", 1)[1]
-        return one[0].upper() + one[1:] + " " + verb + re.sub(r"\btheir\b", own, rest)
+        return one[0].upper() + one[1:] + (start["spot"] or "") + " " + verb + re.sub(r"\btheir\b", own, rest)
     return translated
 
 
@@ -1396,7 +1401,7 @@ def picture_words(source, translated):
         translated = re.sub(r"(?<!the )(?<!a )\b(smell(?:s|ing)?) of\b", r"\1", translated)
     if "生地をこね" in source or "生地を捏ね" in source:
         translated = re.sub(r"\brub(?:bing|s)?\b", lambda match: match[0].lower().replace("rubb", "rub").replace("rub", "knead"), translated)
-    translated = one_subject(source, translated)
+    translated = re.sub(r"\b(wash|brush|push|catch|watch|reach|teach|crash|splash)s\b", r"\1es", one_subject(source, translated))
     if re.search("おじいさん|おばあさん", source) and not re.search("私|僕|俺|ぼく|わたし|うちの", source):
         # 身内と書いていないのに、My grandfather になる
         translated = re.sub(r"\b(?P<my>My|my) grand(?P<who>father|mother)\b", lambda match: match["my"].replace("My", "An").replace("my", "an") + " old "
