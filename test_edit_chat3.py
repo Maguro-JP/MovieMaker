@@ -178,7 +178,7 @@ class HalvesTests(StudioChatCase):
 class HurriedExportTests(StudioChatCase):
     def test_export_asked_in_a_hurry_starts_the_export_and_keeps_the_speed(self):
         for text in ("速く書き出して","早く書き出して","速く書き出してください","もっと速く書き出して","この動画を早く書き出して",
-                     "速くMP4で書き出して"):
+                     "速くMP4で書き出して","速く保存して","速くエクスポートして"):
             with self.subTest(text):
                 self.reset()
                 with patch.object(self.studio,"export") as export:
@@ -187,8 +187,8 @@ class HurriedExportTests(StudioChatCase):
                 self.assertEqual(self.changed(),{})
 
     def test_hurrying_a_save_is_not_read_as_a_speed_request(self):
-        # 保存やエクスポートは、編集のチャットが読む言い方ではないので、今までどおり相談に回す。再生速度は変えない。
-        for text in ("速く保存して","速くエクスポートして","速く書き出しといて"):
+        # 読み取れない書き出しの言い方は、今までどおり相談に回す。再生速度は変えない。
+        for text in ("速く書き出しといて","速く保存しといてね"):
             with self.subTest(text), self.assertRaisesRegex(ValueError,"^変更できませんでした"):
                 self.sent(text)
             self.assertEqual(self.studio.movie.clips,(self.start,))

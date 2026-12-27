@@ -140,6 +140,7 @@ class Studio(QDialog):
         self.settings = settings
         self.movie = self.saved = Movie()
         self.undo_stack, self.redo_stack = [], []
+        self.scene_seconds = ()  # 場面をつないで作った動画なら、場面ごとの秒数。チャットの「2番目の場面」を探すのに使う
         self.job = self.temp = self.clipboard = None
         self.stage_text, self.close_asked = "", False  # 作成中の進み具合と、その間に閉じようとしたか
         self._from_lane = False  # 「＋ 字幕」を押して、字幕の欄へ移ったところか
@@ -860,6 +861,8 @@ class Studio(QDialog):
         before = self.current()
         c = replace(before, **changes)
         changed = [key for key, value in changes.items() if value != getattr(before, key)]
+        if "fade" in changed:
+            c = replace(c, fade_side="")  # 欄は「映像の始めと終わり」なので、チャットで片側だけにした設定を残さない
         typing = ""
         if changed == ["caption"]:
             typing = self.typed(before.caption, c.caption)
@@ -929,7 +932,7 @@ class Studio(QDialog):
         if c:
             self.commit(replace(self.movie, clips=tuple(
                 replace(other, effect=c.effect, brightness=c.brightness, contrast=c.contrast,
-                        saturation=c.saturation, denoise=c.denoise, fade=c.fade, speed=c.speed, volume=c.volume)
+                        saturation=c.saturation, denoise=c.denoise, fade=c.fade, fade_side=c.fade_side, speed=c.speed, volume=c.volume)
                 for other in self.movie.clips)))
 
     def move_clip(self, delta):

@@ -59,6 +59,8 @@ class Clip:
     fade_through: bool = False
     # チャットで前半と後半に分けた組の印（chat_commands.Halves が書いて読む）。クリップに持たせ、元に戻す・保存・開き直しに付いていくようにする。
     halves: str = ""
+    # フェードを掛ける側。空は始めと終わり、"in" は始めだけ、"out" は終わりだけ。
+    fade_side: str = ""
 
     def filters(self):
         chain = [EFFECTS[self.effect]]
@@ -106,7 +108,7 @@ class Movie:
         data = asdict(self)
         for clip in data["clips"]:
             clip["path"] = local(clip["path"])
-            for key in ("fade_through","halves"):
+            for key in ("fade_through","halves","fade_side"):
                 if not clip[key]:
                     del clip[key]  # 使っていない編集は、この項目を知らない版でも開けるようにする
         if self.music:
@@ -164,7 +166,7 @@ class Movie:
             if not (all(type(x) is int for x in (c.start, c.end, c.length, c.volume, c.font))
                     and c.origin in ("元動画","生成","つなぎ","続き") and isinstance(c.direction,str)
                     and c.join in JOINS and type(c.overlap_ms) is int and 50 <= c.overlap_ms <= 2000
-                    and type(c.fade) is bool and type(c.fade_through) is bool and isinstance(c.halves,str) and type(c.audio) is bool
+                    and type(c.fade) is bool and type(c.fade_through) is bool and isinstance(c.halves,str) and c.fade_side in ("","in","out") and type(c.audio) is bool
                     and Path(c.path).is_file() and 0 <= c.start < c.end <= c.length <= 86400000
                     and c.end - c.start >= 50 and 0.5 <= c.speed <= 2 and 0 <= c.volume <= 200
                     and all(type(x) is int for x in (c.brightness,c.contrast,c.saturation))
@@ -766,9 +768,9 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                        f"tpad=stop_mode=clone:stop_duration={duration}"]
             if c.fade:
                 fade = min(.4, duration / 3)
-                if not movie.fades_through(i):
+                if c.fade_side != "out" and not movie.fades_through(i):
                     filters.append(f"fade=in:d={fade}")
-                if not movie.fades_through(i + 1):
+                if c.fade_side != "in" and not movie.fades_through(i + 1):
                     filters.append(f"fade=out:st={duration-fade}:d={fade}")
             # 素材ごとに行列が違うと、つないだ境目で色が変わる。どのクリップも BT.709 にそろえて書き出す。
             filters.append(BT709_FILTER)

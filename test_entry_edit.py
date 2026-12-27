@@ -44,10 +44,13 @@ class ReadingTests(_StudioChatCase):
     def applied(self,text):
         """編集の画面に text を送り、動画が変わったかを返す。"""
         s = self.studio
-        s.commit(Movie((START,replace(START,volume=60))),0)
+        s.commit(Movie((replace(START,caption="朝"),replace(START,volume=60))),0)
         before = s.movie
         try:
-            studio_command(s,text)
+            with patch.object(s,"export") as export:  # 書き出しの保存先を聞く窓を開かない
+                studio_command(s,text)
+            if export.called:
+                return True
         except ValueError as error:
             self.assertRegex(str(error),"^変更できませんでした")
         return s.movie != before
@@ -98,11 +101,11 @@ class ReadingTests(_StudioChatCase):
             self.assertEqual(edit_reading(text),"",text)
             self.assertEqual(self.sent(text)[1],(START,),text)
 
-    def test_shrinking_beside_another_request_is_reported_as_not_done(self):
-        for text in ("音を消して、3秒に縮めて","3秒に縮めて明るくして"):
+    def test_shrinking_beside_another_request_is_done_together(self):
+        for text,changes in (("音を消して、3秒に縮めて",dict(volume=0)),("3秒に縮めて明るくして",dict(brightness=25))):
             reply,clips = self.sent(text)
-            self.assertEqual(clips[0].duration,START.duration,text)
-            self.assertIn("できなかった分: 「3秒に縮めて」",reply)
+            self.assertEqual(clips,(replace(START,end=3000,**changes),),text)
+            self.assertNotIn("できなかった分",reply)
 
     def test_shrinking_cuts_the_end_of_the_chosen_clip(self):
         reply,clips = self.sent("3秒に縮めて")
@@ -152,9 +155,11 @@ class ReadingTests(_StudioChatCase):
 
     def test_asking_to_start_an_export_opens_the_editor(self):
         self.assertEqual(edit_reading("書き出しを開始"),"exact")
-        with patch.object(self.studio,"export") as export:
-            self.applied("書き出しを開始")
-        export.assert_called_once_with(False)
+        self.studio.commit(Movie((START,)),0)
+        for text in ("書き出しを開始","保存して","mp4にして","完成したので出力して"):
+            with patch.object(self.studio,"export") as export:
+                studio_command(self.studio,text)
+            export.assert_called_once_with(False)
 
     def test_scenes_are_still_new_movies(self):
         for text in SCENES:
