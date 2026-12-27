@@ -1058,6 +1058,55 @@ class AfterFirstMovieTest(Case):
             QTest.qWait(20)
         return ready()
 
+    def test_the_movie_pressed_in_the_history_is_the_one_to_change(self):
+        editor, newest = self.made()
+        older, exported = self.film("older.mp4"), self.film("exported.mp4")
+        recipe = {"engine": "turbo", "seconds": 6, "fps": 24, "size": [512, 288], "motion": .55, "density": 4, "crf": 18, "seed": 7}
+        editor._add_history({"path": older, "prompt": "雪の森を狐が歩く", **recipe})
+        editor.keep_exported(exported)
+        self.settle()
+        self.assertEqual(editor.last_video, newest)  # 並べ直しで選ばれただけの動画には、替えない
+
+        def press(path):
+            row = next(i for i, x in enumerate(editor._history_records) if x["path"] == path)
+            box = editor.history_list
+            box.scrollToItem(box.item(row))
+            QTest.mouseClick(box.viewport(), Qt.MouseButton.LeftButton, pos=box.visualItemRect(box.item(row)).center())
+            self.settle()
+        press(older)
+        self.assertEqual(editor.last_video, older)
+        self.assertEqual(editor.chat.title.text(), "older.mp4")
+        self.assertIn("older.mp4", editor.statusBar().currentMessage())
+        self.assertFalse(editor.preview.pixmap().isNull())
+        self.send(editor, "再生成")
+        again = self.job.call_args.args[0]
+        self.assertEqual((again.prompt, again.seconds, again.size, again.seed), ("雪の森を狐が歩く", 6, (512, 288), 8))
+        editor._instruction_job = None
+        with patch.object(editor, "open_studio") as studio:
+            self.send(editor, "少し明るく")
+        self.assertEqual(studio.call_args.kwargs["paths"], [older])
+        press(exported)  # 指示の記録が無い動画。前に選んだ動画の指示で作り直さない
+        self.send(editor, "再生成")
+        self.job.assert_not_called()
+        self.assertIn("指示の記録がありません", editor.conversation.entries[-1]["content"])
+
+    def test_the_history_does_not_change_the_movie_while_making(self):
+        editor, newest = self.made()
+        editor._add_history({"path": self.film("older.mp4"), "prompt": "雪の森"})
+        editor.artwork = chosen = self.png("chosen")
+        editor._instruction_job = MagicMock()
+        editor.history_list.setCurrentRow(0)
+        editor._take_from_history()
+        self.assertEqual(editor.last_video, newest)
+        editor._instruction_job = None
+        editor._take_from_history()
+        self.assertEqual((Path(editor.last_video).name, editor.artwork), ("older.mp4", chosen))
+        Path(newest).unlink()
+        editor.history_list.setCurrentRow(1)
+        editor._take_from_history()
+        self.assertEqual(Path(editor.last_video).name, "older.mp4")
+        self.assertIn("見つかりません", editor.statusBar().currentMessage())
+
     def test_the_movie_starts_with_one_press(self):
         """絵を押したときも「再生」を押したときも、開いた窓で、もう一度「再生」を押させない。"""
         editor, _ = self.made()

@@ -1357,7 +1357,7 @@ def one_subject(source, translated):
     if not start or _MANY.search(source):
         return translated
     for thing, many, one, own in _ONE_SUBJECTS:
-        if start["many"].lower() != many or not re.match(rf"(?:[^、。がはを]{{1,16}}で)?(?:[^、。がはをにで]*[^一-鿿ァ-ヶ、。がはをにで])?[黒白赤子老]?(?:{thing})[がは]", source):
+        if start["many"].lower() != many or not re.match(rf"(?:[^、。はを]{{1,16}}で)?(?:[^、。がはをにで]*[^一-鿿ァ-ヶ、。がはをにで])?[黒白赤子老]?(?:{thing})[がは]", source):
             continue
         verb = start["verb"]
         if many == "samurai" and re.search("(?:[^s]s|ed|ing)$", verb):

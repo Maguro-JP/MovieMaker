@@ -62,6 +62,7 @@ _SENSED = re.compile("^[^、]{1,20}[がは](?:見え|聞こえ)")  # 窓から�
 _NOBODY = re.compile(r"^(?:誰|だれ|何|なに)も")  # 誰もいない。主語は足せない
 # コーヒーを淹れるバリスタ、踊る女の子。物の名前で終わる文も、初めの場面になる
 _NAMED = re.compile(rf"[{_STOPS}]((?:[^ぁ-ん、]{{1,12}}|[^ぁ-ん、]{{0,4}}(?:[^ぁ-ん、]の)?(?:子ども|こども|子|お[じば][いあ]|お[^ぁ-ん、]|おじ|おば|うさぎ|ねこ|いぬ|[^ぁ-ん、]{{1,6}}))(?:さん|ちゃん|くん)?(?:たち)?)$")
+_PLACE_LOOK = re.compile(rf"^[^、がは]{{1,8}}が[^、がは]{{0,6}}[{_STOPS}](?=[^ぁ-ん、]{{1,8}}[でをに][^、がは]{{0,12}}[がは])")  # 桜が舞う公園で少女が踊る。主役は、少女
 _TIME_PASSES = re.compile(rf"^(?:{_TIMES}|日暮れ|明るく|暗く|静かに|晴れ)(?:に|と)?(?:なる|なって|なった|変わる)")
 _PRONOUN = re.compile(r"^(?:彼女|彼ら|彼|それら|それ|その子|この子|みんな|全員)(?=[がは])")
 _EVERYONE = re.compile("たち$|達$|ども$|家族|群れ|[人匹頭羽]$|々$")
@@ -197,6 +198,7 @@ def _with_subjects(events, english, main=""):
         if main and not _PRONOUN.match(main + "が"):
             event = _PRONOUN.sub(lambda found: _meant(found[0], people, main), event)
         body = re.sub(rf"^(?:{_TIMES})(?:、|(?:は|に)(?=[^、]*が))", "", event)
+        body = _PLACE_LOOK.sub("", body)
         main = "" if re.match(rf"(?:{_TIMES})は", event) else main  # 春は桜が咲き、夏は花火が上がり。前の季節の物は、もう映らない
         found = _SUBJECT.match(body)
         named = _NAMED.search(event)

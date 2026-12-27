@@ -92,6 +92,7 @@ class MeaningTest(test_translate2._FakeTranslator):
                                     ("老兵士が歩く", "Old soldiers walk", "An old soldier walks"), ("侍が夕日へ歩いていく", "The samurai are walking", "A samurai is walking"),
                                     ("侍が歩く", "The samurai walks", "The samurai walks"), ("黒猫たちが走る", "Black cats run", "Black cats run"),
                                     ("二匹の黒猫が走る", "Black cats run", "Black cats run"),
+                                    ("風が吹く草原で馬が止まる", "Horses stop in the windy grass", "A horse stops in the windy grass"),
                                     ("公園で猫が顔を洗う", "Cats wash their faces in the park", "A cat washes its face in the park"),
                                     ("公園で猫が伸びをする", "In the park, cats stretch their backs", "In the park, a cat stretches its back"),
                                     ("公園で猫が獲物を狙う", "Cats in the park hunt for their prey", "A cat in the park hunts for its prey"),
