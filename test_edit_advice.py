@@ -5,13 +5,15 @@ import re
 import unittest
 from pathlib import Path
 
-from moviemaker import edit_advice
+from moviemaker import edit_advice, scene_redo
 from moviemaker.chat_commands import edit_reading
 
 ASKED = {
     "ナレーションを入れて": "録音した声", "手ブレを直して": "手ブレ", "画質上げて": "1080p", "字幕のフォントを変えて": "書体", "字幕を縁取りして": "書体",
     "ロゴを右下に入れて": "重ねる", "2番と3番の間に別の動画を入れて": "素材を追加", "顔を隠して": "一部だけ", "人物だけ残して背景を消して": "背景",
     "ループするようにして": "末尾から先頭", "場面の間に黒い画面を入れて": "フェード", "いらないところ省いて": "番号か秒", "もっと短くまとめて": "番号か秒",
+    "後ろの2つを入れ替えて": "番号", "最初のとこ長すぎ": "秒で", "1番目を短く、2番目を長く": "秒で", "2番目がいまいち": "作り直して", "3番と4番くっつけて": "1 本に",
+    "つなぎ目が不自然": "ふわっと", "静止画にして": "スロー", "音楽だんだん小さくして": "フェードアウト",
     "一番盛り上がるところだけ使って": "番号か秒", "ファイルを小さくして": "720p", "YouTubeに上げたい": "投稿する機能", "この動画をインスタ用にして": "正方形",
 }
 
@@ -29,7 +31,7 @@ class AdviceTests(unittest.TestCase):
         self.assertGreater(len(offered), 10)
         for said in sorted(offered):
             with self.subTest(said):
-                self.assertTrue(edit_reading(said))
+                self.assertTrue(edit_reading(said) or scene_redo.asked(said, 3))
 
     def test_the_named_buttons_are_on_the_screen(self):
         shown = Path("moviemaker/studio.py").read_text(encoding="utf-8")

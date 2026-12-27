@@ -282,6 +282,19 @@ class UndoableTests(OrderCase):
                 self.assertIn(part,self.sent(text,TRIO))
                 self.assertEqual(self.studio.movie,self.before)
 
+    def test_a_word_about_the_joints_does_not_open_the_window_to_make_a_movie(self):
+        with patch.object(self.studio,"motion") as motion:
+            self.assertIn("ふわっと",self.sent("つなぎ目が不自然",TRIO))
+            motion.assert_not_called()
+
+    def test_common_words_are_read_as_the_nearest_edit(self):
+        self.sent("もう少しメリハリつけて")
+        self.assertGreater(self.studio.movie.clips[0].contrast,100)
+        self.sent("声だけ残して",music="a.mp3")
+        self.assertEqual(self.studio.movie.music,"")
+        self.assertIn("音楽を選ぶ",self.sent("曲を別のに変えて"))
+        self.assertIn("暖かい色に寄せる直しは",self.sent("色味を暖かくして"))
+
     def test_letters_too_large_or_small_are_resized(self):
         clip = Clip("a.mp4",2000,2000,True,caption="春")
         self.sent("文字がでかすぎる",[clip])
