@@ -63,6 +63,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("(?<=[うくぐすつぬぶむる])(?<!ジャンプしている)(?<!ダンスしている)(?:侍|サムライ)(?![女従医者])", (("武士", "(?:warriors?|samurai)"),), "samurai"),
     ("(?<=[うくぐすつぬぶむる])着物(?=の(?:女|男|少|子|人|老|娘))", (("スーツ", "suits?"),), "kimono"),  # clothing や dress になる
     ("釣り竿|釣竿|(?<![一-鿿])竿", (("棒", "(?:sticks?|poles?|rods?|bars?)"),), "fishing rod"),
+    ("(?<=ピザを)窯|(?<=パンを)窯|(?:ピザ|パン)窯", (("オーブン", "ovens?"),), "brick oven"),
     ("(?<![一-鿿])窯", (("オーブン", "ovens?"),), "pottery kiln"),
     ("(?<=[うくぐすつぬぶむるた])鬼(?![一-鿿ァ-ヶー])", (("悪魔", "(?:demons?|devils?)"),), "oni demon"),
     ("鳥居", (_GATE, ("橋", "bridges?")), "torii gate"), ("こたつ|コタツ|炬燵", (_TABLE,), "kotatsu table"), ("三毛猫", (_CAT,), "calico cat"),
@@ -93,7 +94,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("ランドセル", (_BAG,), "Japanese school backpack"), ("セーラー服", (_UNIFORM,), "sailor school uniform"), ("学ラン", (_UNIFORM,), "black school uniform"),
     ("割烹着", (_APRON,), "white Japanese apron"), ("甲冑", (_ARMOR,), "samurai armor"), ("手裏剣", (_KNIFE,), "shuriken throwing star"),
     ("扇子", (_UMBRELLA,), "folding fan"), ("うちわ|団扇", (_UMBRELLA,), "round paper fan"), ("番傘|和傘", (_UMBRELLA,), "Japanese paper umbrella"),
-    ("下駄", (_SHOE,), "wooden geta sandal"), ("草履", (_SHOE,), "Japanese zori sandal"), ("浴衣", (_KIMONO,), "yukata"), ("和服", (_KIMONO,), "kimono"),
+    ("下駄", (_SHOE,), "wooden geta sandal"), ("草履", (_SHOE,), "Japanese zori sandal"), ("(?<=[うくぐすつぬぶむる])浴衣(?=の(?:女|男|少|子|人|老|娘))", (("スーツ", "suits?"),), "yukata"), ("浴衣", (_KIMONO,), "yukata"), ("和服", (_KIMONO,), "kimono"),
     ("書道家", (_PAINTER,), "calligrapher"), ("舞妓(?![がは、も]*(?:舞|踊))", (_DANCER,), "maiko geisha"), ("芸者", (_DANCER,), "geisha"), ("力士|お相撲さん", (_WRESTLER,), "sumo wrestler"),
     ("巫女", (_NUN,), "shrine maiden"), ("線香花火", (_FIREWORK,), "sparkler"),
     # 生き物
@@ -120,6 +121,10 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("桜並木", (("海岸", "(?:beach(?:es)?|coast|shore)"),), "path lined with cherry trees"), ("紅葉(?=の(?:山|道|森|林))|もみじ(?!狩り)", (("桜", "cherry (?:blossoms?|trees?)"),), "red autumn leaves"),
     ("屋台(?=[のでがをにはと]|$)", (_TENT,), "street food stall"), ("人魚", (_DANCER, _WITCH), "mermaid"), ("目玉焼き", (_PIZZA,), "fried egg"),
     ("虫(?:眼鏡|めがね|メガネ)", (("望遠鏡", "(?:telescopes?|binoculars)"),), "magnifying glass"), ("ブーケ", (_VASE, _DOLL), "bouquet"),
+    # そのまま訳すと、サンドバッグは sandbag（土のう）、ラテアートは late art、フリスビーをくわえる犬は円盤の上を走る犬になる
+    ("改札口?(?=[をでにのが])", (_GATE,), "ticket gate"), ("毛糸玉|毛糸の玉", (_BALL,), "ball of yarn"), ("砂丘", (("砂漠", "deserts?"),), "sand dunes"), ("(?<![ァ-ヶー])スライム(?=[とがをにはの])", (_DEMON,), "slime monster"),
+    ("宇宙船", (("ロケット", "rockets?"),), "spaceship"), ("木漏れ日", (("月の光", "(?:moonlight|moon's light|light of the moon)"),), "dappled sunlight through the leaves"),
+    ("サンドバッグ", (_BALL,), "punching bag"), ("ラテアート", (_COFFEE,), "latte art"),
     # 町の物と乗り物
     ("メリーゴー(?:ラ|・ラ|ー・ラ)ンド|回転木馬", (_MILL,), "merry-go-round"), ("ジェットコースター", (_MILL,), "roller coaster"),
     ("(?<![ァ-ヶー軽])トラック(?![ァ-ヶー競]|の荷台)", (_BUS, _TRACTOR), "truck"), ("踏切(?!板)|踏み切り(?=[をでにのが])", (("橋", "bridges?"),), "railroad crossing with barriers"),
@@ -179,6 +184,11 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     ("指切りをする|指切りする|指切りげんまんをする", "link little fingers in a promise"), ("頬杖をつく|ほおづえをつく", "rest the chin on one hand"), ("あぐらをかく|胡坐をかく", "sit cross-legged"),
     ("正座する|正座をする", "kneel on the floor"), ("布団をたたむ|布団を畳む", "fold a futon"), ("バイクにまたがる|バイクに跨る|バイクに跨がる", "sit on a motorcycle"), ("ネクタイを締める|ネクタイをしめる", "put on a necktie"),
     ("慰める|なぐさめる", "give comfort with a gentle touch"), ("子供を慰める|子どもを慰める|子供をなぐさめる", "comfort a child"), ("涙をこらえる|涙を堪える", "hold back tears"), ("歯を食いしばる|歯をくいしばる", "grit the teeth"), ("背中合わせに立つ", "stand back to back"), ("すれ違う|すれちがう", "walk past each other"),
+    # そのまま訳すと、焚き火をする男は、燃えている男（The man who burns）になる
+    ("焚き火をする|たき火をする|焚火をする|たきびをする", "tend a campfire"), ("飛び起きる|とび起きる|跳ね起きる", "sit up suddenly in bed"), ("ホバリングする|ホバリングをする", "hover in the air"),
+    ("グラスを傾ける", "sip a drink from a glass"), ("ワイングラスを傾ける", "sip a glass of wine"), ("マシュマロを焼く", "roast marshmallows"), ("スノーボードで滑る|スノボで滑る|スノーボードをする|スノボをする", "ride down the slope on a snowboard"), ("フライパンをあおる|フライパンを煽る|フライパンを振る|鍋を振る|中華鍋を振る", "toss food in a frying pan"),
+    ("|".join(ball + dunk for ball in ("", "バスケットボールを", "ボールを") for dunk in ("ダンクする", "ダンクシュートする", "ダンクシュートを決める", "ダンクを決める")), "dunk a basketball"),
+    ("観覧車に乗る", "ride a Ferris wheel"), ("木の実をついばむ", "peck at berries"), ("羽化する|羽化をする", "emerge from a cocoon"), ("つまずく|躓く", "stumble"), ("飼い主に甘える", "cuddle up to the owner"), ("フリスビーをくわえる", "hold a frisbee in the mouth"),
     ("遠吠えする|遠吠えをする", "howl"), ("身を乗り出す", "lean forward"), ("いななく", "neigh loudly"), ("お菓子をねだる", "beg for candy"), ("おもちゃをねだる|玩具をねだる", "beg for a toy"), ("おやつをねだる|餌をねだる|エサをねだる|ご飯をねだる", "beg for food"),
     ("湧き上がる", "billow up"), ("水しぶきを上げる|水しぶきをあげる", "splash water"), ("急ブレーキをかける", "brake suddenly")))
 # (置き換える動作, その訳の原形)。どちらも「する」で終わり、続く形（して、しながら、した）がそのまま使える
@@ -187,7 +197,8 @@ _ROWS = {"う": "わいっ", "く": "かきい", "ぐ": "がぎい", "す": "さ
 _ICHIDAN = re.compile("[えけげせてねべめれ]る$|傾げる$|構える$")
 _IRREGULAR = {"hang": ("hangs", "hanging", "hung"), "dig": ("digs", "digging", "dug"), "throw": ("throws", "throwing", "threw"), "have": ("has", "having", "had"), "hit": ("hits", "hitting", "hit"),
               "ride": ("rides", "riding", "rode"), "write": ("writes", "writing", "wrote"), "catch": ("catches", "catching", "caught"), "take": ("takes", "taking", "took"),
-              "stand": ("stands", "standing", "stood"), "sit": ("sits", "sitting", "sat"), "kneel": ("kneels", "kneeling", "knelt"), "shrug": ("shrugs", "shrugging", "shrugged"), "beg": ("begs", "begging", "begged"),
+              "toss": ("tosses", "tossing", "tossed"), "sip": ("sips", "sipping", "sipped"),
+              "emerge": ("emerges", "emerging", "emerged"), "stand": ("stands", "standing", "stood"), "sit": ("sits", "sitting", "sat"), "kneel": ("kneels", "kneeling", "knelt"), "shrug": ("shrugs", "shrugging", "shrugged"), "beg": ("begs", "begging", "begged"),
               "skip": ("skips", "skipping", "skipped"), "blow": ("blows", "blowing", "blew"), "play": ("plays", "playing", "played"),
               "do": ("does", "doing", "did"), "go": ("goes", "going", "went"), "lie": ("lies", "lying", "lay"), "hold": ("holds", "holding", "held"), "give": ("gives", "giving", "gave"),
               "draw": ("draws", "drawing", "drew"), "swing": ("swings", "swinging", "swung"), "shoot": ("shoots", "shooting", "shot"), "think": ("thinks", "thinking", "thought"),
@@ -210,7 +221,7 @@ def _forms(verb):
 
 
 # 「赤い傘を差す」は、傘に付く語が宙に浮くので読まない。動作の前が、主語か場所の切れ目のときだけにする
-_ACTION_BEFORE = "(?:(?<=[がはもてでに、。])|(?<=から)|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)"
+_ACTION_BEFORE = "(?:(?<=[がはもてでに、。])|(?<=[一-鿿々]と)|(?<=ながら)|(?<=から)|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)"
 # 「馬に乗って駆ける」は、そのままで running on a horse と訳せる
 _ACTION_AFTER = "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)(?:(?<=竹馬に乗って)|(?<!馬に乗って(?!い)))"
 _ACTION_FORMS = tuple((form, known, english) for verbs, english in _ACTIONS for verb in verbs for form, known in _forms(verb))
@@ -285,6 +296,15 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
     (r"((?:ラーメン|うどん|そば|蕎麦|そうめん|パスタ|麺)を)(?:ズルズル|ずるずる)?(?:と)?すする", r"\1食べる"),
     (r"((?:ラーメン|うどん|そば|蕎麦|そうめん|パスタ|麺)を)(?:ズルズル|ずるずる)?(?:と)?すす(?:っ(?=て|た)|り)", r"\1食べ"), ("競り(?!合|上|負|勝)", "オークション"),
     ("日が差し込(?=む|み|ん)", "日の光が差し込"), ("(?<=竿が)(?:大きく)?しなる", "曲がる"), ("(?<=竿が)(?:大きく)?しなって", "曲がって"), ("浴衣の(?=(?:二|ふた|三)人)", "浴衣を着た"), ("正座した(?=[^、。]{0,8}(?:が|は|の))", "床に座った"),
+    (r"(?<=[をに])抱き上げ|(?<=[をに])抱きあげ", "両腕で持ち上げ"), ("(スマホ|スマートフォン|携帯)をいじる", r"\1を使う"), ("(スマホ|スマートフォン|携帯)をいじ(っ|り)", lambda m: m[1] + "を使" + {"っ": "っ", "り": "い"}[m[2]]),
+    ("(?<=歩く)恋人(?:たち|同士)?|(?<=つなぐ)恋人(?:たち|同士)?", "カップル"), ("すれ違う(?=(?:二|ふた|2|２)(?:人|り)(?:$|の))", "通りで通り過ぎる"),
+    ("((?:マグロ|鮪|魚|ブリ|カツオ|鮭)を)解体(?:する|し(?=て|た))", lambda m: m[1] + ("切る" if m[0].endswith("る") else "切っ")), ("(?<=を切る)職人", "料理人"),
+    ("飛び移(?:る|(っ)(?=て|た)|り)", lambda m: "ジャンプ" + ("する" if m[0].endswith("る") else "し")), ("(?<=カーテン)に隠れ|(?<=カーテンの中)に隠れ", "の後ろに隠れ"),
+    ("(?:ほうき|箒|ホウキ)で(?=[^、。]{0,4}飛)", "箒に乗って"), ("(?<=[うくぐすつぬぶむる])((?:女性|男性|少女|少年|ピアニスト|職人|料理人|シェフ|人)の)手元$", r"\1手"),
+    (r"(雪山|斜面|ゲレンデ|坂道?)を((?:スノーボード|スノボ)で滑)", r"\1で\2"),
+    ("(?:頬張|ほおば|頬ば)(る|(っ)(?=て|た)|り)", lambda m: "食べ" + ("る" if m[1] == "る" else "")), ("チーズが(?:びよーん|ビヨーン|とろーり|トローリ)?(?:と)?伸びる(?=ピザ|トースト|ハンバーグ|グラタン)", "溶けたチーズの"),
+    (r"(?<![一-鿿とのや])(子猫|子犬|猫|犬)が(?=じゃれ(?:合|あ))", r"二匹の\1が"), ("じゃれ(?:合|あ)いながら", "遊びながら"), ("じゃれ(?:合|あ)(?:う|(って)|(い))", lambda m: "一緒に遊" + ("んで" if m[1] else "び" if m[2] else "ぶ")), ("(?<=[がは])涙を流す$", "静かに泣く"), ("走り出(?:す|(し)(?=て|た))", lambda m: "走り始め" + ("" if m[1] else "る")), ("(ろうそく|ロウソク|キャンドル)の[火炎]が揺れ(?:る|(て))", lambda m: m[1] + "の炎が揺らめ" + ("いて" if m[2] else "く")), ("(?<=雨が)(窓(?:ガラス)?)を伝(?:う|(っ)(?=て|た))", lambda m: m[1] + "を流れ落ち" + ("" if m[2] else "る")),
+    ("(?<=パソコン)に向かって(?=[^、。]{0,4}(?:仕事|作業|勉強))", "で"),
     ("ミニマルな", "シンプルな"), ("ホラーの(?=館|家|屋敷|病院|学校|村|街)", "怖い"), ("キュートな", "かわいい"), ("近未来の(?!街|都)", "未来の"),
     ("七五三の(?=子|女|男|少|娘|兄|姉)", "着物を着た"),
     ("疾走する", "速く走る"), ("疾走し(?=て|た)", "速く走っ"), ("疾走し", "速く走り"),
@@ -320,7 +340,8 @@ def happening_now(english):
             joined = many or second in ("the", "a", "an", "his", "her", "their", "its", "my", "then", "will", "be", "no", "never") or second.endswith(("ly", "ing", "ed", "s"))
             verb += " and " + (second if joined else _third(second))
         return found[1] + verb
-    return _WILL.sub(one, english)
+    # 翻訳モデルは、fixs や fishs と綴ることがある
+    return re.sub(r"\b([a-z]*[aeiou][a-z]*(?:sh|ch|x))s\b", r"\1es", _WILL.sub(one, english)).replace(" drys ", " dries ")
 
 
 def lend(text):

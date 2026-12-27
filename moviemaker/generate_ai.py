@@ -254,7 +254,7 @@ _GLOSSARY = {"夕暮れ": "at dusk", "夕方": "in the evening", "夜明け": "a
              "遠景": "distant view", "俯瞰": "overhead view", "煽り": "low angle shot", "アップ": "close-up", "クローズアップ": "close-up",
              "ロングショット": "long shot", "正面": "front view", "横からの構図": "side view", "横顔": "side profile",
              "後ろ姿": "view from behind", "引き": "wide shot", "寄り": "close shot", "手持ちカメラ": "handheld camera",
-             "望遠": "telephoto", "順光": "front lighting", "接写": "macro shot", "空撮": "aerial shot", "真上": "directly above",
+             "望遠": "telephoto", "順光": "front lighting", "接写": "macro shot", "空撮": "aerial shot", "タイムラプス": "time-lapse", "真上": "directly above",
              "斜め上": "diagonally above", "ローアングル": "low angle", "和風": "Japanese style", "洋風": "Western style",
              "映画風の光": "cinematic lighting"}
 # つないだあとの単位の全体がこの語のときだけ使う、用語集の続き。句の時点で切り離すと、「冬の、富士山」の「冬の」や
@@ -823,8 +823,8 @@ def translation_units(text):
 _MIXED_WORDS = {"cafe": "カフェ", "café": "カフェ", "bar": "バー", "neon": "ネオン", "bike": "バイク", "retro": "レトロ", "fantasy": "ファンタジー",
                 "steampunk": "スチームパンク", "cyberpunk": "サイバーパンク", "party": "パーティー", "beach": "ビーチ", "robot": "ロボット", "city": "都会",
                 "car": "車", "cat": "猫", "dog": "犬", "girl": "少女", "boy": "少年", "sf": "サイエンスフィクション",
-                "sci-fi": "サイエンスフィクション", "rpg": "ゲーム", "cm": "コマーシャル"}
-_MIXED = re.compile(rf"(?<![A-Za-z0-9'&+\-/.:])(?<![A-Za-z0-9'&,.] )(?:{'|'.join(sorted(_MIXED_WORDS, key=len, reverse=True))})(?=\s?[ぁ-んァ-ヶ一-鿿]|$)", re.I)
+                "sci-fi": "サイエンスフィクション", "neon city": "ネオン街", "mt. fuji": "富士山", "mt fuji": "富士山", "mount fuji": "富士山", "rpg": "ゲーム", "cm": "コマーシャル"}
+_MIXED = re.compile(rf"(?<![A-Za-z0-9'&+\-/.:])(?<![A-Za-z0-9'&,.] )(?:{'|'.join(re.escape(word) for word in sorted(_MIXED_WORDS, key=len, reverse=True))})(?=\s?[ぁ-んァ-ヶ一-鿿]|$)", re.I)
 
 
 def mixed_words(text):
@@ -884,7 +884,11 @@ _CALM_FORMS = {"う": "る", "って": "て", "い": ""}
 # 「ハイハイする」は go high、「ブランコをこぐ」は goes to the swinger、「涙をぬぐう」は tear（泣く）、「手紙を破る」は breaks になる。
 _WIPES = {"う": "く", "った": "いた", "って": "いて", "い": "き"}
 _ACT_WORDS = tuple((re.compile(pattern), plain) for pattern, plain in (
-    ("フリスビー", "フライングディスク"),
+    ("フリスビー(?!をくわえ)", "フライングディスク"),
+    # 撮り方の語を句に残すと、空撮は Empty view、タイムラプスは time laps になる。離して、英語で伝える
+    ("(?:ドローン(?:で|による|の))?(?P<x>[^、。\n]{1,20}?)[をの]空撮(?:する|した映像|映像|動画)?(?=$|[、。\n])", r"\g<x>、aerial view"),
+    ("(?P<x>[^、。\n]{1,20})のタイムラプス(?:映像|動画)?(?=$|[、。\n])", r"\g<x>、タイムラプス"),
+    ("タイムラプス(?:撮影)?[での](?P<x>[^、。\n]{2,30})(?=$|[、。\n])", r"\g<x>、タイムラプス"),
     # 「赤い傘を差す」は turns off a red umbrella になる。傘に語が付かない形は named_things が直す
     ("(?<=[いなのた]傘を)[差さ](?P<f>す|して|し(?=な|ま|、))", lambda m: "持" + {"す": "つ", "して": "って", "し": "ち"}[m["f"]]),
     ("バレリーナ", "バレエダンサー"),

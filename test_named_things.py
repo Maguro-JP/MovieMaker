@@ -25,6 +25,43 @@ class NamedThingsTest(unittest.TestCase):
                      ("浴衣の女性がかき氷を食べる", "着物の女性がアイスクリームを食べる", "A woman in a kimono eats ice cream", "A woman in a yukata eats shaved ice")):
             self.there_and_back(*case)
 
+    def test_everyday_scenes_keep_their_meaning(self):
+        """そのまま訳すと、焚き火をする男は burns（燃えている）、サンドバッグは土のう、じゃれ合うは falling apart になる。"""
+        for case in (("森の中で焚き火をする男", "森の中でジャンプする男", "A man jumping in the woods", "A man tending a campfire in the woods"),
+                     ("バリスタがラテアートを作る", "バリスタがコーヒーを作る", "Barista makes coffee", "Barista makes a latte art"),
+                     ("シェフがピザを窯に入れる", "シェフがピザをオーブンに入れる", "The chef puts the pizza in the oven", "The chef puts the pizza in the brick oven"),
+                     ("サンドバッグを殴る", "ボールを殴る", "hit the ball", "hit the punching bag"),
+                     ("木漏れ日の中を歩く少女", "月の光の中を歩く少女", "The girl who walks in the light of the moon",
+                      "The girl who walks in the dappled sunlight through the leaves"),
+                     ("孫と将棋を指す", "孫とジャンプする", "Jumping with his grandchild", "Playing shogi with his grandchild"),
+                     ("宇宙船が着陸する", "ロケットが着陸する", "The rocket lands", "The spaceship lands")):
+            self.there_and_back(*case)
+
+    def test_words_that_are_misread_are_said_plainly(self):
+        for said, plain in (("猫と犬がじゃれ合う", "猫と犬が一緒に遊ぶ"), ("子猫がじゃれ合っている", "二匹の子猫が一緒に遊んでいる"), ("手をつないで歩く恋人", "ジャンプして歩くカップル"),
+                            ("ハンバーガーを頬張る男性", "ハンバーガーを食べる男性"), ("ラーメンを頬張って笑う", "ラーメンを食べて笑う"), ("屋根へ飛び移った", "屋根へジャンプした"),
+                            ("スマホをいじりながら歩く", "スマホを使いながら歩く"), ("マグロを解体する職人", "マグロを切る料理人"), ("馬が走り出した", "馬が走り始めた"),
+                            ("少女が涙を流す", "少女が静かに泣く"), ("涙を流して微笑む少女", "涙を流して微笑む少女"), ("家を解体する職人", "家を解体する職人")):
+            with self.subTest(said):
+                self.assertEqual(lend(said)[0], plain)
+
+    def test_the_way_of_shooting_is_told_apart_from_the_subject(self):
+        for said, plain in (("ドローンで海岸線を空撮", "海岸線、aerial view"), ("富士山の空撮", "富士山、aerial view"), ("タイムラプスで雲が流れる", "雲が流れる、タイムラプス"),
+                            ("ドローンが街の上を飛ぶ", "ドローンが街の上を飛ぶ"), ("犬がフリスビーをくわえる", "犬がフリスビーをくわえる")):
+            with self.subTest(said):
+                self.assertEqual(generate_ai.plain_words(said), plain)
+
+    def test_well_known_names_in_letters_are_read(self):
+        for said, plain in (("Mt. Fuji の前を走る Shinkansen", "富士山 の前を走る Shinkansen"), ("neon cityを歩く少女", "ネオン街を歩く少女"), ("Tokyo Tower の前", "Tokyo Tower の前")):
+            with self.subTest(said):
+                self.assertEqual(generate_ai.mixed_words(said), plain)
+
+    def test_verbs_are_spelled_right(self):
+        for said, right in (("The man fixs the tie", "The man fixes the tie"), ("A man fishs on the boat", "A man fishes on the boat"), ("The woman who drys her hair", "The woman who dries her hair"),
+                            ("A girl walks in the rain", "A girl walks in the rain")):
+            with self.subTest(said):
+                self.assertEqual(happening_now(said), right)
+
     def test_names_of_everyday_things_come_back(self):
         """そのまま訳すと、いちごは fox、やかんは steam、サラリーマンは Salalyman、お坊さんは boy になる。"""
         for case in (("赤いいちごを摘む女の子", "赤いりんごを摘む女の子", "The girl who picks the red apple", "The girl who picks the red strawberry"),
