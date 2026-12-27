@@ -1963,14 +1963,10 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
         from reference_video import video_conditions
         options = video_conditions(context,count,(width,height))
     def draw(drawn):
-        try:
-            return pipe(prompt=prompt, negative_prompt=WAN_NEGATIVE, width=drawn[0], height=drawn[1],
-                        num_frames=len(options["video"]) if context else count, guidance_scale=guidance,
-                        num_inference_steps=30, generator=torch.Generator("cpu").manual_seed(seed),
-                        callback_on_step_end=step, output_type="pil", **options).frames[0]
-        except Exception:
-            pipe.maybe_free_model_hooks()  # 途中で止まると、部品が GPU に載ったまま残り、縮めても入らない
-            raise
+        return pipe(prompt=prompt, negative_prompt=WAN_NEGATIVE, width=drawn[0], height=drawn[1],
+                    num_frames=len(options["video"]) if context else count, guidance_scale=guidance,
+                    num_inference_steps=30, generator=torch.Generator("cpu").manual_seed(seed),
+                    callback_on_step_end=step, output_type="pil", **options).frames[0]
     if options:  # 参照の絵や前後の映像は、寸法に合わせて用意してある
         frames = draw((width, height))
     else:
@@ -1978,7 +1974,8 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
             from wan_a14b import FULL_OTHER, shrinking
         except ImportError:
             from moviemaker.wan_a14b import FULL_OTHER, shrinking
-        frames = shrinking((width, height), draw, stage)
+        # 途中で止まると、部品が GPU に載ったまま残り、縮めても入らないので、降ろしてからやり直す
+        frames = shrinking((width, height), draw, stage, lambda: pipe.maybe_free_model_hooks())
         if frames is None:
             raise ValueError(FULL_OTHER)
     yield from (frames[5:5+count] if context else frames)

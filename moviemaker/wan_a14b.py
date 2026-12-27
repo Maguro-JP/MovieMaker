@@ -333,9 +333,10 @@ def smaller_sizes(size):
     return list(dict.fromkeys(tuple(max(16, round(side * scale / 16) * 16) for side in size) for scale in SMALLER))
 
 
-def shrinking(size, draw, stage):
+def shrinking(size, draw, stage, unload=lambda: None):
     """draw(寸法) のコマを返す。GPU のメモリーに入らなければ、小さい寸法で描き直す。どの寸法でも入らなければ None。
 
+    unload は、やり直す前に、GPU に残った部品を降ろす。
     寸法の違うコマは、呼ぶ側が頼まれた寸法に合わせる（generate_ai.fit_frame）。"""
     sizes = smaller_sizes(size)
     for at, drawn in enumerate(sizes):
@@ -348,6 +349,8 @@ def shrinking(size, draw, stage):
             if type(exc).__name__ != "OutOfMemoryError" and "out of memory" not in str(exc).lower():
                 raise
         # 例外を持ったままだと、途中の値が GPU に残るので、except を出てから空ける
+        if at + 1 < len(sizes):
+            unload()
         with suppress(RuntimeError):
             _release()
         if at + 1 < len(sizes):
