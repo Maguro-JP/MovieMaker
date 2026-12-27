@@ -33,7 +33,27 @@ _WITCH, _DOCTOR, _PRIEST = ("魔女", "witch(?:es)?"), ("医者", "doctors?"), (
 # 漢字の名前は、ほかの熟語（「椿油」「大柿市」）の一部でないときだけ
 _ALONE = "(?<![一-鿿]){}(?![一-鿿])"
 # (指示の名前, 置き換える物の候補, 英語の名前)。候補は、指示に無い最初の物を使う
+# 遊びと行事の (名前, 「〜をする」の英語, 名前だけのときの英語)。「餅つき」は caress、「綱引き」は rope、「居眠り」は doesn't sleep と訳される
+_PLAYS = (
+    ("餅つき|餅搗き|もちつき", "pound rice cake with a wooden mallet in a large mortar", "rice cake pounding with a wooden mallet"), ("雪合戦", "throw snowballs", "snowball fight"),
+    ("潮干狩り", "dig for clams on the beach", "clam digging on the beach"), ("綱引き", "pull a thick rope in a tug of war", "tug of war"),
+    ("盆踊り", "dance in a circle in yukata around a wooden stage with paper lanterns", "Bon dance in a circle around a wooden stage with paper lanterns"), ("卓球", "play table tennis", "table tennis"),
+    ("金魚すくい|金魚掬い", "scoop goldfish with a small paper net", "goldfish scooping with a paper net"), ("(?:お)?花見", "have a picnic under the cherry blossoms", "picnic under the cherry blossoms"),
+    ("羽根つき|羽根突き", "play hanetsuki with wooden paddles", "hanetsuki with wooden paddles"), ("田植え", "plant rice seedlings in a paddy field", "rice planting"),
+    ("豆まき|豆撒き", "throw roasted beans", "bean throwing"), ("かるた|カルタ", "play karuta cards", "karuta cards"), ("栗拾い", "gather chestnuts", "chestnut gathering"),
+    ("紅葉狩り", "admire the autumn leaves", "autumn leaf viewing"), ("スイカ割り|西瓜割り", "hit a watermelon with a stick while blindfolded", "watermelon splitting with a stick"),
+    ("肩車", "ride on the shoulders", "shoulder ride"), ("おんぶ", "ride piggyback", "piggyback ride"), ("書道", "write calligraphy with a brush", "brush calligraphy"),
+    ("弓道", "shoot an arrow with a Japanese bow", "Japanese archery"), ("将棋", "play shogi", "shogi board game"), ("囲碁", "play the board game Go", "board game Go"),
+    ("玉入れ", "toss balls into a high basket", "ball toss into a high basket"), ("騎馬戦", "ride on teammates in a mock cavalry battle", "mock cavalry battle"),
+    ("初詣", "pray at a shrine on New Year", "New Year shrine visit"), ("(?:そば|蕎麦)打ち", "knead soba dough", "soba making"), ("ラジオ体操", "do morning exercises with raised arms", "morning exercises"),
+    ("虫[取捕]り", "catch insects with a net", "insect catching with a net"), ("射的", "shoot a toy gun at a festival stall", "festival shooting gallery"), ("輪投げ", "toss rings onto pegs", "ring toss"),
+    ("(?:日向|ひなた)ぼっこ", "bask in the sun", "basking in the sun"), ("居眠り", "doze off", "dozing off"), ("雨宿り", "take shelter from the rain under the eaves", "shelter from the rain"),
+    ("水切り", "skip stones on the water", "stone skipping on the water"), ("シャボン玉遊び|しゃぼん玉遊び", "blow soap bubbles", "blowing soap bubbles"))
+_GAMES = (("テニス", "tennis"), ("サッカー", "(?:soccer|football)"))
 _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english in (
+    *((f"(?:{names})(?!を?(?:する|し|楽し|指|打)|[台場家部])", _GAMES, english) for names, _, english in _PLAYS),
+    ("流し(?:そうめん|素麺|ソーメン)", (_NOODLES,), "flowing somen noodles"), ("そうめん|素麺", (_NOODLES,), "somen noodles"), ("焼き芋|焼きいも|やきいも", (_CORN, _SAUSAGE), "roasted sweet potato"),
+    ("(?:シャボン|しゃぼん)玉", (_BALLOON,), "soap bubble"),
     ("鳥居", (_GATE, ("橋", "bridges?")), "torii gate"), ("こたつ|コタツ|炬燵", (_TABLE,), "kotatsu table"), ("三毛猫", (_CAT,), "calico cat"),
     ("縁側", (_VERANDA,), "wooden veranda"), ("提灯|ちょうちん", (_LAMP,), "paper lantern"), ("灯籠|灯篭", (_LAMP,), "Japanese lantern"),
     ("観覧車", (_MILL,), "Ferris wheel"), ("(?:こい|鯉)のぼり", (_FLAG,), "koi carp streamer"), ("風鈴", (_BELL,), "wind chime"),
@@ -98,7 +118,17 @@ _NO_PLURAL = re.compile(r"(?:noodles|ice|candy|tea|mochi|grass|armor|tempura|ten
 _MASS = {"ramen", "soup", "wheat", "coffee", "ice cream", "ice-cream", "armor", "armour"}  # 1 つでも a の付かない語
 
 # 動作も、よく知られた動作（ジャンプする）で訳して戻す。「逆立ちする」は stand on her feet、「しっぽを振る」は shake、「羽ばたく」は aching と訳される。
+def _whole_names(names):
+    """「(?:お)?花見」「虫[取捕]り」を、書き方の一覧にほどく。"""
+    names = re.sub(r"[(][?]:([^)|]*)[)][?]([^|]*)", r"\1\2|\2", names)
+    names = re.sub(r"[(][?]:([^)|]*)[|]([^)|]*)[)]([^|]*)", r"\1\3|\2\3", names)
+    return re.sub(r"([^|]*)\[(.)(.)\]([^|]*)", r"\1\2\4|\1\3\4", names).split("|")
+
+
 _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
+    *(("|".join(name + verb for name in _whole_names(names) for verb in ("をする", "する", "を楽しむ")), english) for names, english, _ in _PLAYS),
+    ("将棋を指す", "play shogi"), ("囲碁を打つ", "play the board game Go"), ("相撲を取る|相撲をとる|相撲をする", "wrestle in a sumo match"),
+    ("シャボン玉を吹く|しゃぼん玉を吹く|シャボン玉をする|しゃぼん玉をする", "blow soap bubbles"), ("シャボン玉を飛ばす|しゃぼん玉を飛ばす", "blow soap bubbles"),
     ("首をかしげる|首を傾げる", "tilt the head"), ("しゃがむ|しゃがみこむ|しゃがみ込む", "crouch down"), ("寝転ぶ|寝ころぶ|寝そべる", "lie down"), ("逆立ちする|逆立ちをする", "do a handstand"),
     ("腕を組む", "cross both arms"), ("伸びをする", "stretch the body"), ("泣き崩れる", "collapse in tears"), ("照れる", "blush shyly"), ("落ち込む", "look sad"),
     ("くるくる回る|くるくると回る", "spin around"), ("髪をかき上げる", "brush back the hair"), ("下を向く|うつむく|俯く", "look down"), ("遠くを見つめる", "gaze into the distance"),
@@ -118,7 +148,10 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
 _KNOWN_ACTIONS = (("ジャンプ", "jump"), ("ダンス", "dance"))
 _ROWS = {"う": "わいっ", "く": "かきい", "ぐ": "がぎい", "す": "さしし", "つ": "たちっ", "ぶ": "ばびん", "む": "まみん", "る": "らりっ"}  # 五段の動詞の、ない・ます・ての前の字
 _ICHIDAN = re.compile("[えけげせてねべめれ]る$|傾げる$|構える$")
-_IRREGULAR = {"do": ("does", "doing", "did"), "lie": ("lies", "lying", "lay"), "hold": ("holds", "holding", "held"), "give": ("gives", "giving", "gave"),
+_IRREGULAR = {"dig": ("digs", "digging", "dug"), "throw": ("throws", "throwing", "threw"), "have": ("has", "having", "had"), "hit": ("hits", "hitting", "hit"),
+              "ride": ("rides", "riding", "rode"), "write": ("writes", "writing", "wrote"), "catch": ("catches", "catching", "caught"), "take": ("takes", "taking", "took"),
+              "skip": ("skips", "skipping", "skipped"), "blow": ("blows", "blowing", "blew"), "play": ("plays", "playing", "played"),
+              "do": ("does", "doing", "did"), "lie": ("lies", "lying", "lay"), "hold": ("holds", "holding", "held"), "give": ("gives", "giving", "gave"),
               "draw": ("draws", "drawing", "drew"), "swing": ("swings", "swinging", "swung"), "shoot": ("shoots", "shooting", "shot"), "think": ("thinks", "thinking", "thought"),
               "make": ("makes", "making", "made"), "sleep": ("sleeps", "sleeping", "slept"), "wag": ("wags", "wagging", "wagged"), "stick": ("sticks", "sticking", "stuck"),
               "fly": ("flies", "flying", "flew"), "spin": ("spins", "spinning", "spun"), "put": ("puts", "putting", "put"), "step": ("steps", "stepping", "stepped"),
@@ -160,6 +193,7 @@ def actions_in_english(text):
 # ここに書くのは、翻訳モデルは正しく訳すか、訳す名前だけでは形が伝わらない物。ほかの名前は _NAMES の英語を使う
 _WHOLE = "(?<![ァ-ヶー]){}(?![ァ-ヶー])"
 _PICTURED = tuple((re.compile(name), english) for name, english in (
+    ("流し(?:そうめん|素麺|ソーメン)", "somen noodles flowing in water down a split bamboo pipe"),
     ("こたつ|コタツ|炬燵", "kotatsu, low table covered with a quilt"), ("門松", "kadomatsu, New Year decoration of cut bamboo and pine"), ("けん玉", "kendama, wooden cup-and-ball toy"),
     ("ランドセル", "boxy leather Japanese school satchel"), ("かかし|案山子", "scarecrow"), ("獅子舞", "Japanese shishimai, red lacquered wooden lion mask with green cloth body"), ("雪だるま", "snowman"), ("鏡餅", "two stacked round mochi with an orange on top"),
     ("(?:ひな|雛)人形", "hina dolls on red tiers"), ("てるてる坊主", "white cloth ghost doll hanging at the window"), ("紙飛行機", "paper airplane"), ("紙風船", "Japanese paper balloon"),
@@ -240,6 +274,8 @@ def give_back(translated, back):
     for word, english in back:
         if isinstance(english, tuple):  # 動作
             stem = word.rstrip("e")
+            # 「ジャンプする人たち」は jumpers と訳される
+            translated = re.sub(rf"\b({stem})er(s?)\b", lambda match: ("P" if match[1][0].isupper() else "p") + ("eople " if match[2] else "erson ") + stem + "ing", translated, flags=re.I)
             translated, count = re.subn(rf"\b(?P<head>{stem})(?P<form>es?|ed|ing|s)?\b(?:(?<=ing) (?P<who>(?!{_NOT_WHO})[a-z]+)\b)?",
                                         lambda match: _shown(match, english[0]), translated, flags=re.I)
             if not count:
@@ -248,7 +284,7 @@ def give_back(translated, back):
 
         def named(match):
             thing, article = match["thing"].lower(), match["article"] or ""
-            plural = thing.endswith(("s", "ves")) and not thing.startswith("glass") and thing != "bus"
+            plural = thing.endswith(("s", "ves")) and not thing.startswith("glass") and thing not in ("bus", "tennis")
             made = english
             if plural and not _NO_PLURAL.search(english):
                 made = (english[:-1] + "ies" if re.search("[^aeiou]y$", english) else english[:-3] + "men" if english.endswith("man")
