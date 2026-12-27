@@ -60,7 +60,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("(?<![ァ-ヶー])マント(?![ァ-ヶー])", (("コート", "coats?"),), "cape"),
     ("魔法の杖|杖(?=[^、。]*(?:魔法使い|魔女|魔導|魔術))|(?<=魔法使いが)杖|(?<=魔女が)杖", (("剣", "swords?"),), "magic staff"),
     # 「街を歩く侍」は lady、「剣を持つ鬼」は spirit になる。文の頭の「侍が」は、そのままで訳せる
-    ("(?<=[うくぐすつぬぶむる])(?:侍|サムライ)(?![女従医者])", (("武士", "(?:warriors?|samurai)"),), "samurai"),
+    ("(?<=[うくぐすつぬぶむる])(?<!ジャンプしている)(?<!ダンスしている)(?:侍|サムライ)(?![女従医者])", (("武士", "(?:warriors?|samurai)"),), "samurai"),
     ("(?<=[うくぐすつぬぶむる])着物(?=の(?:女|男|少|子|人|老|娘))", (("スーツ", "suits?"),), "kimono"),  # clothing や dress になる
     ("(?<=[うくぐすつぬぶむるた])鬼(?![一-鿿ァ-ヶー])", (("悪魔", "(?:demons?|devils?)"),), "oni demon"),
     ("鳥居", (_GATE, ("橋", "bridges?")), "torii gate"), ("こたつ|コタツ|炬燵", (_TABLE,), "kotatsu table"), ("三毛猫", (_CAT,), "calico cat"),
