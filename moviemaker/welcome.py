@@ -67,10 +67,10 @@ class Mark(QWidget):
 EXAMPLES = (
     "夕暮れの海岸に白い波が打ち寄せる 4秒",
     "雪が降る森にたたずむ小さなキツネ 4秒",
-    "夜の街の空に花火が上がる 4秒",
+    "朝の港を船が出る。嵐の海を進む。虹の出た島に着く 15秒",  # 長い動画も作れることと、その書き方を見せる
 )
 FIRST_NOTE = "はじめての方も、文を書いて押すだけです。準備が要るときは、その場で案内します。"
-NOTE = "Ctrl + Enter でも作れます。できた動画は、その場で再生します。"
+NOTE = "長さは「30秒」のように書きます（180 秒まで）。続けて書いた出来事は、書いた順の場面になります。"
 EMPTY_NOTE = "作りたい動画を、上の欄に書いてください。下の例文を押しても入ります。"
 EMPTY_ONLY = "作りたい動画を、上の欄に書いてください。"  # 例文が入らない大きさのとき
 AGAIN_NOTE = "まだ動画はできていません。文は残してあり、もう一度押せます。理由は「チャット」にあります。"
@@ -97,6 +97,7 @@ class Start(QWidget):
         self.input.setTabChangesFocus(True)  # Tab で「動画を作る」へ進む
         column.addWidget(self.input)
         self.make = QPushButton("動画を作る",objectName="export")
+        self.make.setToolTip("Ctrl + Enter でも作れます。できた動画は、その場で再生します。")
         self.make.clicked.connect(self.submitted)
         column.addWidget(self.make)
         # この面の中にいるときだけ効かせる。チャットの同じキーと重なると、どちらも動かなくなる

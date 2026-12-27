@@ -10,16 +10,38 @@ from PySide6.QtGui import QImage, QPalette, QPixmap
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from . import long_movie
+from .chat_commands import edit_reading
 from .pipeline import ffmpeg_run
+from .scene_split import _TIMES, _WHOLE_MOVIE
 from .window_fit import keep_inside
 
 BUTTON = "場面を選んで作り直す…"
-_KANJI = {name: at for at, name in enumerate("一二三四五六七八九十", 1)}
-_NUMBER = r"([0-9０-９]{1,3}|[一二三四五六七八九十])"
+_KANJI = {name: at for at, name in enumerate("一二三四五六七八九", 1)}
+_NUMBER = "([0-9０-９]{1,3}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])"
+_SPACE = r"[\s　]{0,3}"
 _SCENE = "(?:場面|シーン|カット)"
-_WHICH = re.compile(rf"^(?:再生成|作り直し)?[\s　:：]{{0,3}}(?:{_NUMBER}(?:番目|つ目|個目)?の?{_SCENE}目?|{_SCENE}{_NUMBER}|(最初|最後)の{_SCENE})(?:だけ[をはの、\s　]?|[をはの、\s　]|$)")
-_AGAIN = re.compile(r"^(?:もう(?:一度|1度|一回|1回))?(?:作り直し|作りなおし|つくり直し|やり直し|やりなおし|再生成)(?:する|して|て|たい)?(?:ください|下さい|ほしい|欲しい|くれ|ね)?")
-_CHANGED = re.compile(r"^(.+?)(?:の?(?:場面|シーン|カット))?に(?:変えて|替えて|変更して|差し替えて|して作り直して|変更|差し替え)(?:ください|下さい|ほしい|欲しい|くれ|ね)?[。!！]?$", re.S)
+_ORDER = rf"第?{_SPACE}{_NUMBER}{_SPACE}(?:(?:番目|つ目|個目)?{_SPACE}の?{_SPACE}{_SCENE}[目め]?|番目|つ目)|{_SCENE}{_SPACE}{_NUMBER}|(?:一番|いちばん)?(最初|最後)の{_SCENE}"
+_ANEW = "(?:作り直し|作りなおし|つくり直し|やり直し|やりなおし|再生成|再作成|別案)"
+_WHICH = re.compile(rf"^(再生成|作り直して?|別案)?[\s　:：、]{{0,3}}(?:{_ORDER}){_SPACE}(?:だけ[をはの、\s　]?|[をはの、\s　]|$){_SPACE}")
+_POLITE = (r"(?:ください(?:ますか|ませんか)?|下さい|(?:ほしい|欲しい)(?:です)?|(?:もらえ|いただけ)(?:る|ますか|ませんか)|くれ(?:る|ますか|ませんか)?"
+           r"|を?お願い(?:します|いたします)?|ね(?=$|[\s　、。!！]))?")
+_AGAIN = re.compile(rf"^(?:(?:もう(?:一度|1度|一回|1回)、?)?{_ANEW}(?:する|して|て|たい(?:です)?)?{_POLITE}"
+                    rf"|もう(?:一度|1度|一回|1回)(?:作って)?{_POLITE}(?=$|[\s　、。!！?？]))")
+# 「にして」は、台本（場面1 猫が歩く、場面2 夜にして）にもよく出るので、区切りの無い短い文だけを読む
+_CHANGED = re.compile(r"^(?=[^、。\n]{1,24}$|.*(?:[変替]え|変更|差し替え|作り直して))(.+?)(?:の?(?:場面|シーン|カット))?に(?:変えて|替えて|変更して|差し替えて|して(?:作り直して)?|変更|差し替え)" + _POLITE + "[。!！]?$", re.S)
+_MATERIAL = re.compile("(?:別の|ほかの|他の)?(?:写真|画像|絵|動画|映像|素材|クリップ)")  # 差し替えるのは、作る仕事ではなく、編集の仕事
+_TIME = re.compile(_TIMES)
+_ACT = re.compile("[うくぐすつぬぶむる]$|[てで]いる$|[がは]")
+_ENDS = " 　、。!！?？"
+_UNREAD = re.compile(rf"{_NUMBER}{_SPACE}(?:番目の?)?{_SCENE}|{_SCENE}{_SPACE}{_NUMBER}|(?:最初|最後)の{_SCENE}")
+_WANTS = re.compile(rf"{_ANEW}|もう(?:一度|一回|1度|1回)")
+
+
+def _number(text):
+    if text[-1].isdecimal():
+        return int(text)
+    tens, ten, ones = text.rpartition("十")
+    return (_KANJI.get(tens, 1) * 10 if ten else 0) + _KANJI.get(ones, 0)
 
 
 def asked(text, count):
@@ -27,16 +49,31 @@ def asked(text, count):
     text = text.strip()
     if not (which := _WHICH.match(text)):
         return None
-    number = which[1] or which[2]
-    at = (1 if which[3] == "最初" else count) if which[3] else _KANJI.get(number) or int(number)
-    rest = text[which.end():].strip(" 　、。")
-    if text.startswith(("再生成", "作り直し")):
-        return at, rest
+    start, *numbers, end = which.groups()
+    at = (1 if end == "最初" else count) if end else _number(next(filter(None, numbers)))
+    rest = text[which.end():].strip(_ENDS)
     if again := _AGAIN.match(rest):
-        return at, rest[again.end():].strip(" 　、。:：")
-    if changed := _CHANGED.match(rest):
-        return at, changed[1].strip(" 　、。")
-    return None
+        return at, rest[again.end():].strip(_ENDS + ":：")
+    changed = _CHANGED.match(rest)
+    if changed and not start and (_MATERIAL.fullmatch(changed[1]) or edit_reading(text)):
+        return None  # 白黒、速さ、字幕、音量は、作り直さずに「動画編集」で直せる
+    if changed:
+        new = changed[1].strip(_ENDS)
+        # 「夜に」「背景を海に」は、場面の見た目を変える頼み。映る物（海を走る）を書いたときは、その内容に替える
+        return at, new + "にして" if _TIME.fullmatch(new) or "を" in new and not _ACT.search(new) else new
+    return (at, rest) if start else None
+
+
+def told(before, text):
+    """場面の内容 before に、頼まれた text を合わせる。「夜にして」のような変え方だけなら、映る物を残して足す。"""
+    said = [part for part in re.split(r"[。\n]", text) if part.strip()]
+    return f"{before.rstrip('。')}。{text}" if said and all(_WHOLE_MOVIE.search(part) for part in said) else text
+
+
+def unread(text):
+    """場面を作り直す頼みに見えるが、asked では読めない文か。そのまま新しい動画を作り始めると、長く待たせる。"""
+    several = "。" in text.strip(_ENDS) or "\n" in text.strip()  # 「シーン1 猫が歩く。シーン2 もう一度走る」は、新しい動画の台本
+    return bool(len(text) <= 60 and _UNREAD.search(text) and _WANTS.search(text)) and not several
 
 
 class _Pictures(QThread):

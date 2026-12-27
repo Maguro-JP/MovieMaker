@@ -73,6 +73,11 @@ def split(prompt, seconds, engine):
     events = scenes(prompt)
     if engine not in ENGINES or seconds <= (WHOLE.get(engine, CLIP) if len(events) == 1 else CLIP):
         return [(prompt, seconds)]
+    return _share(events, seconds, engine)
+
+
+def _share(events, seconds, engine):
+    """出来事の並びを、seconds 秒の場面の（指示, 秒数）にする。"""
     count = max(-(-seconds // CLIP), min(len(events), seconds // SHORTEST))
     if len(events) > count:  # 書かれた出来事を捨てずに、短い動画に収める
         step = len(events) / count
@@ -104,20 +109,34 @@ def goes_on(req):
     return req.engine in GOES_ON and not req.anchor
 
 
-def redo(req, movie, at, text=""):
-    """movie（req で作った動画）の at 番目の場面だけを作り直す依頼。text は、書き直した内容。"""
+def redo(req, movie, at, text="", again=0):
+    """movie（req で作った動画）の at 番目の場面だけを作り直す依頼。text は、書き直した内容。again は、同じ動画の同じ場面を、もう作り直した回数。"""
     parts = parts_of(req)
     if not 1 <= at <= len(parts):
         raise ValueError(f"この動画の場面は 1〜{len(parts)} です。作り直す場面を、その番号で書いてください。")
     if text:
         parts[at - 1] = (text, parts[at - 1][1])
     # 同じ文の場面には、1 つずつずらしたシードを使ってある。それと重ならない所まで動かす
-    return replace(req, parts=tuple(parts) if text else req.parts, redo=at, made_from=str(movie), seed=(req.seed + 1009) % 2 ** 31)
+    return replace(req, parts=tuple(parts) if text else req.parts, redo=at, made_from=str(movie), seed=(req.seed + 1009 * (again + 1)) % 2 ** 31)
 
 
 def settled(req):
     """作り終えた依頼を、全部を作る依頼に戻す。次の「再生成」が、同じ場面だけを作らないように。"""
     return replace(req, redo=0, made_from="") if req.redo else req
+
+
+def of_length(req, seconds):
+    """長さを変えた依頼。書き直した場面の内容を残して、時間を割り当て直す。"""
+    if not req.parts or seconds == req.seconds:
+        return replace(req, seconds=seconds)
+    events = []
+    for text, _ in req.parts:
+        if (event := _VIEW.sub("", text)) not in events[-1:]:
+            events.append(event)
+    parts = tuple(_share(events, seconds, req.engine))
+    if len(parts) == 1:
+        return replace(req, seconds=seconds, prompt=parts[0][0], parts=())
+    return replace(req, seconds=seconds, parts=parts)
 
 
 def changed_whole(req, change):
@@ -133,9 +152,39 @@ def plan_note(req):
     if req.redo:
         text, seconds = parts[req.redo - 1]
         after = "から後ろ" if goes_on(req) and req.redo < len(parts) else "だけ"
-        return f"{len(parts)} 場面のうち、{req.redo} 場面目{after}を作り直します。前の動画は残ります。\n{req.redo}. {text}（{seconds}秒）"
-    rows = [f"{at}. {text}（{seconds}秒）" for at, (text, seconds) in enumerate(parts, 1)]
+        return f"{len(parts)} 場面のうち、{req.redo} 場面目{after}を作り直します。前の動画は残ります。\n{req.redo}. {_shown(text)}（{seconds}秒）"
+    rows = [f"{at}. {_shown(text)}（{seconds}秒）" for at, (text, seconds) in enumerate(parts, 1)]
     return f"{len(parts)} 場面に分けて作り、1 本の動画につなぎます。{LOOK if style(req) else ''}\n" + "\n".join(rows)
+
+
+_VIEW = re.compile("。(?:" + "|".join(filter(None, VIEWS)) + ")$")
+
+
+def _shown(text):
+    """画面に出す場面の文。全部の長さは、場面の長さと並ぶと読み違えるので外す（作るときも、英訳の前に外れる）。"""
+    return re.sub(r"[\s　]{1,3}(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}秒間?(?=。|$)", "", text) or text
+
+
+def foretold(text, engine):
+    """作る前に見せる、長さと場面の分け方。長さを読めないときは空。
+
+    作り始めてから初めて見えると、思った場面にならない指示で、何分も待たせる。"""
+    if engine not in ENGINES or len(text) > 2000 or not re.sub(r"[\d\s０-９。、]|秒|分", "", text):  # 書いている間に何度も読むので、とても長い文は読まない
+        return ""
+    try:
+        seconds, prompt = read(text, engine, fit=True)
+    except ValueError:  # 書きかけ
+        return ""
+    parts = split(prompt, seconds, engine)
+    if len(parts) == 1:
+        return f"{seconds} 秒の動画になります。長さは、文の終わりに「30秒」のように書いて変えられます（{longest(engine)} 秒まで）。"
+    names = list(dict.fromkeys(_shown(_VIEW.sub("", text)) for text, _ in parts))
+    if len(names) == 1:
+        return f"{seconds} 秒の動画を、{len(parts)} 場面に分けて作ります。\n出来事を続けて書くと、書いた順に、別々の場面になります。"
+    names = [name if len(name) <= 16 else name[:15] + "…" for name in names]
+    shown = 4 if len(names) == 4 else 3
+    rest = f"　ほか {len(names) - shown} つ" if len(names) > shown else ""
+    return f"{seconds} 秒の動画を、{len(parts)} 場面に分けて作ります。\n" + "　".join(f"{at}. {name}" for at, name in enumerate(names[:shown], 1)) + rest
 
 
 def _keep(req, parts):
@@ -251,6 +300,8 @@ def _take_out(req, parts, folder, check):
     kept = [at for at in range(1, len(parts) + 1) if at < req.redo or at > req.redo and not goes_on(req)]
     if all(_usable(folder / f"clip-{at:02d}.mp4") for at in kept):
         return  # 途中で止めたあとの続き
+    if not os.path.isfile(req.made_from):
+        raise ValueError(f"前の動画が見つからないので、場面だけを作り直せません: {Path(req.made_from).name}\n動画を元の場所に戻すか、全部を作り直してください。")
     ends = [sum(seconds for _, seconds in parts[:at]) for at in range(1, len(parts))]
     # 場面の始まりは、必ず絵が丸ごと入ったコマ（キーフレーム）になっている。丸めの誤差で次のコマに送られないよう、半コマ手前で切る
     run_ffmpeg(["-i", req.made_from, "-map", "0:v:0", "-c", "copy", "-f", "segment", "-reset_timestamps", "1", "-segment_start_number", "1",
