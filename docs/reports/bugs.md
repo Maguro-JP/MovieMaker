@@ -2983,7 +2983,7 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 
 ## B-221 「きれいな絵」を描き始めると、CPU によっては Windows の例外 0xc000001d で作成がクラッシュする
 - 重さ: 重い
-- 状態: 確認待ち
+- 状態: 修正済み
 - 見つけた日: 2026-12-28 03:51
 - 知った所: GitHub Actions の bundle（PR #400）
 - Issue: #401
@@ -2991,5 +2991,5 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 - 再現の手順: 一部の CPU の Windows で test_fine_picture の DrawTest を動かす（検査の bundle で再現）
 - 直したコミット: 731b6b2
 - 修正版: 1.5.84
-- 直した日:
+- 直した日: 2026-12-28 04:01
 - 根拠: 部品を動かすと止まる PC を試験でまね、その部品を使わずに別の部品か 32 ビットで計算することを確かめた（test_a_kernel_that_kills_the_process_is_never_used_here）
