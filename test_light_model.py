@@ -121,6 +121,24 @@ class LightModelTest(unittest.TestCase):
         back = small["a.weight"] * small["a.weight" + SCALE]
         self.assertTrue(((back - weight).abs() <= small["a.weight" + SCALE] * .5001).all())
 
+    def test_a_loaded_sdxl_painter_calculates_the_same_with_sixteen_bit_weights(self):
+        # 手持ちのモデルは、読み終えたあとに軽くする。SDXL は、追加の層（text_time）がある分、SD-Turbo と形が違う。
+        import copy
+        import torch
+        from diffusers import UNet2DConditionModel
+        from moviemaker.light_model import lighten
+        from moviemaker.own_picture import CONFIGS, SDXL
+        torch.manual_seed(0)
+        painter = UNet2DConditionModel.from_config(dict(
+            CONFIGS[SDXL]["unet/config.json"], block_out_channels=[32, 64, 64], transformer_layers_per_block=[1, 1, 1], cross_attention_dim=32,
+            attention_head_dim=[2, 2, 2], addition_time_embed_dim=8, projection_class_embeddings_input_dim=64)).eval().half()
+        full = copy.deepcopy(painter).float()
+        inputs = dict(sample=torch.randn(2, 4, 16, 16), timestep=5, encoder_hidden_states=torch.randn(2, 7, 32),
+                      added_cond_kwargs=dict(text_embeds=torch.randn(2, 16), time_ids=torch.ones(2, 6)))
+        with torch.inference_mode():
+            self.assertTrue(torch.equal(full(**inputs).sample, lighten(painter)(**inputs).sample))
+        self.assertEqual(painter.conv_in.weight.dtype, torch.float16)
+
     def test_missing_or_unknown_weights_stop_the_loading(self):
         import torch
         from safetensors.torch import save_file

@@ -368,7 +368,8 @@ class EditorTest(EditorCase):
     def test_a_pc_without_the_model_is_not_changed(self):
         self.ready.return_value = False
         editor = self.editor()
-        self.assertTrue(editor.picture_choice.isHidden())
+        self.assertLess(editor.picture_choice.findData(fine_choice.FINE), 0)  # 欄は、手持ちのモデルを選ぶために、いつも出す
+        self.assertEqual(editor.picture_choice.currentData(), fine_choice.STANDARD)
         self.assertEqual(self.send(editor, "夕暮れの海 4秒").density, fine_choice.STANDARD)
 
     def test_no_value_hides_a_method_of_the_same_name(self):

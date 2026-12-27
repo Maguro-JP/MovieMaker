@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from . import __version__, ai_parts, bundled_ai, bundled_models, fine_choice, gpu_failure, net_route, pc_memory
+from . import __version__, ai_parts, bundled_ai, bundled_models, fine_choice, gpu_failure, net_route, own_picture, pc_memory
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, FFMPEG, ffmpeg_start
 from .parallax import FLAT
@@ -506,6 +506,39 @@ def draw_fine(folder, check, stage, config):
     return True
 
 
+OWN_ON_CPU = "GPU で描けなかったため、CPU で描き直しています。"
+OWN_FAILED = "\n「チャット」タブの「絵」で、別のモデルか標準の絵を選ぶと、同じ文で作れます。"
+
+
+def draw_own(folder, check, stage, config):
+    """選んである手持ちのモデルで、folder に絵を描く。
+
+    描けないときに、標準の絵には替えない。モデルを自分で選んだ人に、頼んでいない絵を見せないためと、
+    標準の絵のモデル（約 3 GB）がまだ無い PC で、黙って取得を始めないため。"""
+    folder, path = Path(folder), own_picture.chosen()
+    label = f"手持ちのモデル「{Path(path).name}」" if path else "手持ちのモデル"
+    if not path or not Path(path).is_file():
+        raise RuntimeError(f"{label}が見つかりません。移動したか、入れてあるドライブが外れています。" + OWN_FAILED)
+    if reason := own_picture.examine(path)[1]:
+        raise RuntimeError(f"{label}を使えません。{reason}" + OWN_FAILED)
+    config = dict(engine="own", folder=str(folder), checkpoint=path, prompt=config["prompt"], size=config["size"], seed=config["seed"])
+    try:
+        python = ai_python()
+        if _uses_gpu(python) and not gpu_failure.known(python):
+            try:
+                run_process([python, "-u", _worker()], folder, check, stage, dict(config, trial=True))
+                return
+            except GpuFailed:
+                # 大きいモデルが載らなかっただけで、SD-Turbo は GPU で描けることが多いので、GPU の失敗としては覚えない
+                check()
+                stage(own_picture.NAME, OWN_ON_CPU)
+        run_on_cpu(folder, check, stage, dict(config, patience=FINE_SILENCE))
+    except (OSError, RuntimeError, ValueError) as exc:
+        if _stopping(exc, check) or _full(folder):
+            raise
+        raise RuntimeError(f"{label}で描けませんでした。{exc}" + OWN_FAILED) from exc
+
+
 def move_picture(folder, check, stage, config, camera, count, fps):
     """folder に描いた絵を、カメラの動きで count 枚のコマにする。奥行きの処理が動かなくても、同じ絵の寄り引きで必ず仕上げる。"""
     folder = Path(folder)
@@ -823,7 +856,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         elif req.engine in ("wan22", "ltx", "vace", "vace_cpu"):
             config["anchor"] = getattr(req,"anchor",False)
             config["reference"] = str(Path(req.reference).resolve())
-        stage("AI", "生成環境を起動しています。" + ("" if req.density == fine_choice.FINE and fine_choice.ready() or bundled_models.ready(bundled_models.TURBO) and req.engine == "turbo" else "初回はモデルを取得します。"))
+        stage("AI", "生成環境を起動しています。" + ("" if req.density == own_picture.OWN or req.density == fine_choice.FINE and fine_choice.ready() or bundled_models.ready(bundled_models.TURBO) and req.engine == "turbo" else "初回はモデルを取得します。"))
         blend = moving = False
         def notify(title, detail):
             if title == "preview":
@@ -845,7 +878,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 check()
                 run_on_cpu(folder, check, notify, dict(config, phase=phase))
         elif req.engine == "turbo":
-            if req.density != fine_choice.FINE or not draw_fine(folder, check, notify, config):
+            if req.density == own_picture.OWN:
+                draw_own(folder, check, notify, config)
+            elif req.density != fine_choice.FINE or not draw_fine(folder, check, notify, config):
                 draw_picture(folder, check, notify, config)
             count, moving = req.seconds * req.fps, True
         elif portrait or drawings:

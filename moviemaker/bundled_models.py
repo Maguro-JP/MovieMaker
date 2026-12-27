@@ -225,7 +225,7 @@ def configure_worker(config, env):
     drawing = engine in ("turbo", "drawing")
     wanted = [name for name, needed in (
         (TURBO, drawing), (TRANSLATOR, re.search(r"[ぁ-ヿ一-鿿]", config.get("prompt") or "")),
-        (RIFE, engine in ("rife", "rife_check")), (SHARPEN, drawing)) if needed]
+        (RIFE, engine in ("rife", "rife_check")), (SHARPEN, drawing or engine == "own")) if needed]
     here = True
     for name in wanted:
         key = KEYS[name]

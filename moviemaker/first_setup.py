@@ -181,7 +181,7 @@ class Plan:
     asked は最初に伝えた生成モデルで、settle のあとも変えない（替わったことを、あとで伝えるため）。
     """
 
-    def __init__(self, engine="", *, japanese=True, model_path="", writer=False, swap=True):
+    def __init__(self, engine="", *, japanese=True, model_path="", writer=False, swap=True, own_picture=False):
         from . import video_preflight
         ready = getting_started.ai_state()[0]
         self.setup = getting_started.needs_setup()
@@ -196,6 +196,7 @@ class Plan:
         self.asked = self.engine
         self.gpu_note = ""  # GPU はあるのに使えなかったときの、理由とすること（別の作り方に替えたことと、いっしょに伝える）
         self.japanese, self.model_path, self.writer, self.swap = japanese, model_path, writer, swap
+        self.own_picture = own_picture  # AI 作画の絵を、手持ちの画像モデルで描くか。描けるなら、標準の絵のモデルは取らせない
         self.items = [_ai_item(self.kind)] if self.setup else []
         # AI 用の Python の指定が誤っているなど、ここで準備しても直らない PC では、使えないモデルを取らせない。
         # 理由は、作成の入口が伝える
@@ -206,7 +207,7 @@ class Plan:
         items = []
         if self.writer and not writer_ready():
             items.append(_model_item("脚本・相談用のモデル（Qwen3 0.6B）", model_download_view.writer_profile()))
-        if self.engine in MODELS and not self.model_path and not model_ready(self.engine):
+        if self.engine in MODELS and not self.model_path and not (self.own_picture and self.engine == "turbo") and not model_ready(self.engine):
             profile = getattr(model_download_view, MODELS[self.engine])()
             items.append(_model_item(f"動画を作るモデル（{profile.title.replace(' (Diffusers)', '')}）", profile))
         if self.engine in MODELS and self.japanese and not translator_ready(self.model_path):

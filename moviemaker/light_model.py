@@ -84,6 +84,22 @@ def _light(module, workspace):
     module.__class__ = {nn.Linear: Linear, nn.Conv2d: Conv2d, nn.Embedding: Embedding}[type(module)]
 
 
+def lighten(model):
+    """重みを入れ終えた model を、小さいままの重みで CPU の計算ができる形に替えて返す。16 ビットの重みは、写さずにそのまま使う。"""
+    import torch
+    from torch import nn
+    workspace = _Workspace()
+    for module in list(model.modules()):
+        if type(module) in (nn.Linear, nn.Conv2d, nn.Embedding):
+            weight = module.weight.data
+            _light(module, workspace)
+            module.kept = weight
+        for kind, value in module._parameters.items():
+            if value is not None and value.is_floating_point():  # 偏りと正規化の値は小さいので、32 ビットで持つ
+                module._parameters[kind] = nn.Parameter(value.data.to(torch.float32), requires_grad=False)
+    return model.eval()
+
+
 def load(model, path, device="cpu", dtype=None):
     """空の model（メモリーを取らない形で作った物）に、path の重みを入れて返す。
 

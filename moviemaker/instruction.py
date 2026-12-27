@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 from .fields import Choice, Whole, hide_choice
-from . import fine_choice, long_movie
+from . import fine_choice, long_movie, own_picture
 from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_text
 from .atomic_output import publish_new_file
 from .gpu_setup import awake_while
@@ -385,7 +385,8 @@ class Instructions(QWidget):
             if engine == "turbo":
                 size = self.canvas.currentData() or (1280, 720)
                 fine = self.density.currentData() == fine_choice.FINE
-                drawing = fine_choice.size_text(size) if fine else turbo_size_text(size, self.density.currentData() == 1)
+                own = self.density.currentData() == own_picture.OWN
+                drawing = fine_choice.size_text(size) if fine else "手持ちのモデルに合う寸法で描きます。" if own else turbo_size_text(size, self.density.currentData() == 1)
                 text += "\n" + drawing + (f"\n絵を描く時間の目安は{fine_choice.minutes()}です。" if fine else "")
                 steps += [change for change in ("拡大", "縮小") if drawing.endswith(change)]
             if steps:
@@ -636,8 +637,18 @@ class Instructions(QWidget):
     def _pick_density(self, _index=0):
         self._density_picked = True
 
-    def refresh_pictures(self, ready, first=True):
-        """「作画」に「きれいな絵」を足すか外す。first は、選んでいない人の初めの値にするか。"""
+    def refresh_pictures(self, ready, first=fine_choice.FINE, own=""):
+        """「作画」に「きれいな絵」と手持ちのモデルを足すか外す。first は、選んでいない人の初めの値。own は、手持ちのモデルの名前（無ければ空）。"""
+        at = self.density.findData(own_picture.OWN)
+        if own and at < 0:
+            at = self.density.count()
+            self.density.addItem("", own_picture.OWN)
+        if own:
+            self.density.setItemText(at, own)
+        elif at >= 0:
+            if self.density.currentIndex() == at:
+                self.density.setCurrentIndex(self.density.findData(fine_choice.STANDARD))
+            self.density.removeItem(at)
         index = self.density.findData(fine_choice.FINE)
         if ready and index < 0:
             self.density.insertItem(0, f"{fine_choice.NAME}・時間がかかる", fine_choice.FINE)
@@ -645,8 +656,8 @@ class Instructions(QWidget):
             if self.density.currentIndex() == index:
                 self.density.setCurrentIndex(self.density.findData(fine_choice.STANDARD))
             self.density.removeItem(index)
-        if ready and not self._density_picked:
-            self.density.setCurrentIndex(self.density.findData(fine_choice.FINE if first else fine_choice.STANDARD))
+        if (ready or own) and not self._density_picked:
+            self.density.setCurrentIndex(max(0, self.density.findData(first)))
         self._estimate()
 
     def explain_engine(self):
@@ -657,6 +668,8 @@ class Instructions(QWidget):
             from .video_model_store import format_size
             TOTAL_BYTES = (wan_a14b_model_store if engine == "wan14" else wan21_model_store).TOTAL_BYTES
             hint = f"動画専用モデル。BF16 対応の NVIDIA GPU が必要です。" + ("VRAM は 12 GB 以上を勧めます。" if engine == "wan14" else "") + f"初回は約 {format_size(TOTAL_BYTES)} を取得します。"
+        elif engine == "turbo" and self.density.currentData() == own_picture.OWN:
+            hint = "元絵不要。日本語を自動英訳し、手持ちのモデルで 1 枚の絵を描いて、その中をカメラが動く動画にします。人や物は動作をしません。モデルは「チャット」タブの「絵」で選び直せます。"
         elif engine == "turbo" and self.density.currentData() == fine_choice.FINE:
             hint = "元絵不要。日本語の指示をそのまま読んで、質の高い絵を 1 枚描き、その中をカメラが動く動画にします。人や物は動作をしません。モデルは取得済みです。"
         elif engine == "turbo":

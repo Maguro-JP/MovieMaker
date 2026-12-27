@@ -29,7 +29,7 @@ from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
 from .getting_started import BIGGER, DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
-from . import fine_choice, long_movie, one_cut
+from . import fine_choice, long_movie, one_cut, own_picture
 from .instruction import InstructionJob, Instructions, Request
 from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
@@ -136,6 +136,7 @@ def _atomic_project(path: str, project: Project) -> None:
 
 
 # 編集画面から作成を頼める方式と、寸法の 1 辺の上限。保存した指示を戻すときの検査に使う。
+PICK_OWN = 0  # 「絵」の欄の「手持ちのモデルを選ぶ…」。作り方ではなく、ファイルを選ぶ窓を開く
 PICTURE = "video/picture"  # チャットで選んだ、AI 作画の絵の作り方（依頼の density の値）
 FINE_OFFERED = "video/fineOffered"  # 「きれいな絵」を、もう勧めたか
 FINE_BUTTON = f"「{fine_choice.NAME}」を取得…"
@@ -304,10 +305,10 @@ def _model_label(engine, model_path, model_profile, picture=""):
 
     取得済みの公式モデルの保存先は、最後のフォルダー名が版を表す英数字なので、方式の、画面で使う名前を出す。
     利用者が登録したフォルダーは、どれを使ったか見分けられるように、フォルダーの名前を出す。
-    picture は、AI 作画の絵の作り方（"fine" は「きれいな絵」）。
+    picture は、AI 作画の絵の作り方（"fine" は「きれいな絵」、ほかは own_picture.label の名前）。
     """
     from .local_video import NAMES
-    names = {**NAMES, "wan": "Wan 2.1", "turbo": "AI 作画" + (f"・{fine_choice.NAME}" if picture == "fine" else ""), "simple": "簡易アニメ", "portrait": "立ち絵の待機"}
+    names = {**NAMES, "wan": "Wan 2.1", "turbo": "・".join(filter(None, ("AI 作画", fine_choice.NAME if picture == "fine" else picture))), "simple": "簡易アニメ", "portrait": "立ち絵の待機"}
     return Path(model_path).name if model_path and not model_profile else names.get(engine, engine)
 
 
@@ -627,13 +628,13 @@ class Editor(QMainWindow):
         self.model_heading = _label("生成モデル","eyebrow")
         tool_layout.addWidget(self.model_heading)
         tool_layout.addWidget(self.video_mode)
-        # AI 作画の絵の作り方。選べる物が 1 つしか無い PC（「きれいな絵」を取得していない）では出さない
+        # AI 作画の絵の作り方。「きれいな絵」は、取得した PC だけに出す。手持ちのモデルは、どの PC でも選べる
         self.picture_choice = Choice()
         self.picture_choice.setAccessibleName("AI 作画の絵")
         self.picture_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.picture_choice.setMinimumContentsLength(12)
-        self.picture_choice.addItem("",fine_choice.FINE)
         self.picture_choice.addItem("絵  /  "+fine_choice.OTHER,fine_choice.STANDARD)
+        self.picture_choice.addItem("",PICK_OWN)
         self.picture_choice.activated.connect(self._choose_picture)
         self.picture_choice.hide()
         tool_layout.addWidget(self.picture_choice)
@@ -1128,24 +1129,78 @@ class Editor(QMainWindow):
 
     def _refresh_pictures(self):
         """「きれいな絵」を選べるかを見直し、選べるときだけ、絵の作り方の欄を出す。"""
-        ready = fine_choice.ready()
-        picked = self._settings.value(PICTURE,fine_choice.FINE,type=int)
-        self.picture_choice.setCurrentIndex(max(0,self.picture_choice.findData(picked)))
+        ready, own = fine_choice.ready(), own_picture.chosen()
+        box = self.picture_choice
+        for value, shown, place in ((fine_choice.FINE,ready,0),(own_picture.OWN,bool(own),box.count()-1)):
+            at = box.findData(value)
+            if shown and at < 0:
+                box.insertItem(place,"",value)
+            elif not shown and at >= 0:
+                box.removeItem(at)
         if ready:
-            self.picture_choice.setItemText(0,f"絵  /  {fine_choice.NAME}・{fine_choice.minutes()}")
-            self.picture_choice.setToolTip(f"1 枚の絵を描く時間の目安です。「{fine_choice.OTHER}」は、早く確かめたいときに選びます。")
-        self.picture_choice.setVisible(ready and self.video_backend()[0]=="turbo")
-        self.instructions.refresh_pictures(ready,picked==fine_choice.FINE)
+            box.setItemText(0,f"絵  /  {fine_choice.NAME}・{fine_choice.minutes()}")
+        if own:
+            box.setItemText(box.findData(own_picture.OWN),f"絵  /  {own_picture.label(own)}")
+        box.setItemText(box.findData(PICK_OWN),"別の手持ちのモデルを選ぶ…" if own else "手持ちのモデルを選ぶ…")
+        picked = self._picture_density()
+        box.setCurrentIndex(max(0,box.findData(picked)))
+        box.setToolTip(f"手持ちのモデルで描きます。\n{own}\nほかの絵に戻すときは、この欄で選びます。" if picked == own_picture.OWN else
+                       (f"1 枚の絵を描く時間の目安です。「{fine_choice.OTHER}」は、早く確かめたいときに選びます。\n" if ready else "") +
+                       "ComfyUI や Stable Diffusion web UI で使っている画像モデル（SDXL 系、SD 1.5 系）でも描けます。")
+        box.setVisible(self.video_backend()[0]=="turbo")
+        self._tell_pictures()
 
     def _choose_picture(self, _index=0):
+        if self.picture_choice.currentData() == PICK_OWN:
+            self._refresh_pictures()  # 選び終えるまでは、いまの絵のままにする。「やめる」でも元に戻す手間が無い
+            self._pick_own_model()
+            return
         self._settings.setValue(PICTURE,self.picture_choice.currentData())
-        self.instructions.refresh_pictures(fine_choice.ready(),self.picture_choice.currentData()==fine_choice.FINE)
+        self._refresh_pictures()
+
+    def _tell_pictures(self):
+        """「指示」タブの「作画」に、この PC で選べる絵を伝える。"""
+        self.instructions.refresh_pictures(fine_choice.ready(),self._picture_density(),own_picture.label() if own_picture.chosen() else "")
+
+    def _pick_own_model(self):
+        """手持ちの画像モデルのファイルを選ぶ。モデルは写さず、置いてある場所のまま使う。"""
+        path, _ = QFileDialog.getOpenFileName(self,"手持ちの画像モデルを選ぶ（SDXL 系、SD 1.5 系）",
+                                              str(Path(own_picture.chosen()).parent) if own_picture.chosen() else "",own_picture.FILTER)
+        if path:
+            self._use_own_model(path)
+
+    def _use_own_model(self, path):
+        """手持ちの画像モデル path を、次の動画から使う。使えない物なら、理由を伝えて選び直してもらう。"""
+        kind, reason = own_picture.examine(path)
+        if not kind:
+            box = self._own_box = QMessageBox(QMessageBox.Icon.Warning,"このモデルは使えません",f"「{Path(path).name}」\n{reason}",parent=self)
+            again = box.addButton("別のファイルを選ぶ…",QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("やめる",QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(again)
+            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            box.finished.connect(lambda _code: self._pick_own_model() if box.clickedButton() is again else None)
+            box.open()
+            return
+        own_picture.remember(path)
+        self._settings.setValue(PICTURE,own_picture.OWN)
+        self._refresh_pictures()
+        from . import video_preflight
+        slow = own_picture.SLOW[kind] if video_preflight.nvidia_absent() else ""
+        self.conversation.post(f"次の動画から、手持ちのモデル「{Path(path).stem}」（{own_picture.KINDS[kind]}）で絵を描きます。{slow}\n"
+                               "「絵」の欄で、いつでもほかの絵に戻せます。")
 
     def _picture_density(self, before=fine_choice.STANDARD):
         """チャットの依頼の、絵の作り方。before は、作り直す依頼の値。選ぶ欄が無い PC では、変えない。"""
+        picked = self._settings.value(PICTURE,fine_choice.FINE,type=int)
+        if picked == own_picture.OWN:
+            if own_picture.chosen():
+                return picked
+            picked = fine_choice.FINE  # 選んだ記録が消えた。何も選んでいない人と同じにする
+        if before == own_picture.OWN:
+            before = fine_choice.STANDARD
         if not fine_choice.ready():
             return before
-        if self._settings.value(PICTURE,fine_choice.FINE,type=int) == fine_choice.FINE:
+        if picked == fine_choice.FINE:
             return fine_choice.FINE
         return fine_choice.STANDARD if before == fine_choice.FINE else before
 
@@ -2368,6 +2423,7 @@ class Editor(QMainWindow):
     _start_kept = False  # 用事を途中でやめたので、最初の画面の文を残すか
     _fine_window = None  # 開いている「きれいな絵」の取得の窓
     _drew_fine = False  # いまの作成で、「きれいな絵」を描けたか
+    _own_model = ""  # いまの作成で使う、手持ちのモデルの名前
     _standard_why = ""  # いまの作成で、「きれいな絵」を標準の絵に替えた理由。できあがりの返事に残す
     _text_only = ""  # 選んである生成モデルの代わりに、いまの文だけに使う作り方
     _text_only_note = ""  # それを伝える文
@@ -3141,7 +3197,8 @@ class Editor(QMainWindow):
         # 外した物なので、同じ頼みを 2 つ並べない。チャットを通らない依頼（「指示」タブ）は、ここで並べる。
         if not listed and req.engine!="portrait":
             self.conversation.post(req.prompt,"user")
-        model = _model_label(req.engine, req.model_path, req.model_profile, "fine" if req.density == fine_choice.FINE else "")
+        self._own_model = own_picture.label() if req.engine == "turbo" and req.density == own_picture.OWN else ""
+        model = _model_label(req.engine, req.model_path, req.model_profile, "fine" if req.density == fine_choice.FINE else self._own_model)
         self._drew_fine, self._standard_why = False, ""
         self.fine_button.hide()
         note = self._action_note(req) if req.engine == "turbo" else ""
@@ -3501,6 +3558,8 @@ class Editor(QMainWindow):
                     entry[key] = getattr(job.request, key)
             if self._drew_fine:
                 entry["picture"] = "fine"  # 「片付け」が、モデルを最後に使った日を出すため
+            elif self._own_model:
+                entry["picture"] = self._own_model
             if self._idle_warning:
                 entry["warning"] = self._idle_warning
             self._add_history(entry)

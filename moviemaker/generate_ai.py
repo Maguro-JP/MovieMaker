@@ -1871,6 +1871,25 @@ def fine_draw(config):
     stage("preview", 0)
 
 
+def own_draw(config):
+    """手持ちの画像モデルで 1 枚を描く。文を読む部品は英語だけを学習しているので、日本語の指示は訳してから渡す。"""
+    try:
+        import own_picture
+    except ImportError:
+        from moviemaker import own_picture
+    import torch
+    torch.set_num_threads(max(1, min(8, torch.get_num_threads())))
+    words = translate(config["prompt"])
+    _load_translator.cache_clear()  # 訳し終えた翻訳モデルを、絵の重みを読む前に手放す
+    folder = Path(config["folder"])
+    image = own_picture.draw(config["checkpoint"], words, config["size"], config["seed"], folder / "own-config", stage,
+                             fetching=FETCHING, enlarger=turbo_enlarger)
+    if image.convert("L").getextrema()[1] < 4:
+        raise ValueError(BLACK)
+    made = max((int(left.stem) for left in folder.glob("[0-9]*.png")), default=0)
+    stage("preview", save_picture(image, folder, made))
+
+
 VACE = "Wan-AI/Wan2.1-VACE-1.3B-diffusers"
 
 
@@ -2044,6 +2063,9 @@ def main(config):
         return
     if config["engine"] == "fine":
         fine_draw(config)
+        return
+    if config["engine"] == "own":
+        own_draw(config)
         return
     if config["engine"] == "parallax":
         from parallax import draw
