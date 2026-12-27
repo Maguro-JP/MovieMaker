@@ -156,14 +156,14 @@ def _extra(folder):
     return [Path(found.strip().strip("'\"")) for found in re.findall(r"^\s*base_path:\s*(.+?)\s*$", text, re.M)]
 
 
-def _stores(starts, ends):
+def _stores(starts, ends, stop=lambda: False):
     """starts の下を、浅い所から順に見て、モデルの置き場を並べる。"""
     found, seen = [], set()
     level = [Path(item) for item in starts]
     for _ in range(DEPTH + 1):
         below = []
         for folder in level:
-            if time.monotonic() > ends:
+            if time.monotonic() > ends or stop():
                 return found
             key = os.path.normcase(folder)
             if key in seen:
@@ -171,7 +171,9 @@ def _stores(starts, ends):
             seen.add(key)
             try:
                 with os.scandir(folder) as entries:
-                    names = [item.name for item in entries if item.is_dir(follow_symlinks=False) or item.is_junction()]
+                    inside = [item for item in entries if item.is_dir()]
+                    names = [item.name for item in inside]
+                    linked = {item.name for item in inside if item.is_symlink()}  # 置き場かを見るときだけ数え、中は探さない
             except OSError:
                 continue
             if _is_store(names):
@@ -179,12 +181,12 @@ def _stores(starts, ends):
                 continue
             if "custom_nodes" in names:
                 found += _extra(folder)
-            below += [folder / name for name in names if name.lower() not in _SKIP and name[:1] not in "$."]
+            below += [folder / name for name in names if name not in linked and name.lower() not in _SKIP and name[:1] not in "$."]
         level = below
     return found
 
 
-def places(env=None) -> tuple[Path, ...]:
+def places(env=None, stop=lambda: False) -> tuple[Path, ...]:
     """モデルの置き場。ユーザーが足した所、ほかのアプリの決まった所、探して見つけた所の順。"""
     env = os.environ if env is None else env
     homes = _homes(env)
@@ -192,7 +194,7 @@ def places(env=None) -> tuple[Path, ...]:
     known += [Path(env["HF_HOME"]) / "hub"] if env.get("HF_HOME") else []
     if homes:
         known += [homes[0] / name for name in (".cache/huggingface/hub", ".lmstudio/models", ".cache/lm-studio/models", "Downloads")]
-    both = [*added(), *known, *_stores([*homes, *_drives()], time.monotonic() + PATIENCE)]
+    both = [*added(), *known, *_stores([*homes, *_drives()], time.monotonic() + PATIENCE, stop)]
     out = []
     for folder in both:
         try:
@@ -203,9 +205,24 @@ def places(env=None) -> tuple[Path, ...]:
     return tuple(out)
 
 
-def _files(folder, room):
+def _walk(folder):
+    """folder の中を順に返す。別のドライブに置いたモデルへのリンクもたどり、同じ所は 2 度見ない。"""
+    met = {os.path.realpath(folder)}
+    for place, folders, names in os.walk(folder, followlinks=True):
+        yield place, folders, names
+        for name in folders[:]:
+            path = os.path.join(place, name)
+            if os.path.islink(path) or os.path.isjunction(path):
+                if (real := os.path.realpath(path)) in met or Path(real) in Path(place).parents:
+                    folders.remove(name)
+                met.add(real)
+
+
+def _files(folder, room, stop=lambda: False):
     out, seen = [], 0
-    for place, folders, names in os.walk(folder) if folder.is_dir() else [(folder.parent, [], [folder.name])]:
+    for place, folders, names in _walk(folder) if folder.is_dir() else [(folder.parent, [], [folder.name])]:
+        if stop():
+            break
         folders[:] = [name for name in folders if name.lower() not in ("node_modules", "venv", ".git", ".locks", "site-packages")]
         blobs = os.path.basename(place) == "blobs"  # Hugging Face の置き場は、照合の値を名前にしていて、拡張子が無い
         for name in names:
@@ -224,22 +241,24 @@ def _files(folder, room):
     return out, seen
 
 
-def scan(fresh=True) -> tuple[Found, ...]:
-    """置き場にあるモデルのファイル。画面のスレッドからは呼ばない。fresh でなければ、1 分以内の答えを使い回す。"""
+def scan(fresh=True, stop=lambda: False) -> tuple[Found, ...]:
+    """置き場にあるモデルのファイル。画面のスレッドからは呼ばない。stop が真になったら、途中でやめる。fresh でなければ、1 分以内の答えを使い回す。"""
     if not _state["on"]:
         return ()
     with _lock:
         if not fresh and _state["at"] and time.monotonic() - _state["at"] < 60:
             return _state["files"]
         kept, room = {}, MOST
-        where = places()
+        where = places(stop=stop)
         for folder in where:
-            files, seen = _files(folder, room)
+            files, seen = _files(folder, room, stop)
             room -= seen
             for item in files:
                 kept.setdefault(os.path.normcase(item.path), item)
             if room <= 0:
                 break
+        if stop():
+            return _state["files"]  # 途中までの答えで、前の答えを上書きしない
         _state.update(files=tuple(kept.values()), places=where, at=time.monotonic())
         return _state["files"]
 

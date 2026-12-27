@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from moviemaker import long_movie
+from moviemaker import long_movie, own_picture
 from moviemaker.instruction import InstructionJob, Request
 from moviemaker.pipeline import ffmpeg_run
 
@@ -26,6 +26,37 @@ class SplitTest(unittest.TestCase):
             for engine in ("wan14", "turbo"):
                 with self.subTest(text, engine=engine):
                     self.assertEqual(self.parts(text, engine), scenes)
+
+    def test_words_that_look_like_events(self):
+        for text, scenes in (
+                # 台詞の中の句点では分けない
+                ("女の子が「おはよう。今日もいい天気だね。」と言って、手を振る 8秒", ["女の子が「おはよう。今日もいい天気だね。」と言って、手を振る 8秒", "女の子が「おはよう。今日もいい天気だね。」と言って、手を振る 8秒。クローズアップ"]),
+                ("男が「待て。止まれ。」と叫ぶ。走り出す。10秒", ["男が「待て。止まれ。」と叫ぶ", "男が走り出す"]),
+                # 空白で区切った秒数は、最後の出来事の一部ではない
+                ("女の子が目を覚ます。立ち上がる。窓を開ける 12秒", ["女の子が目を覚ます", "女の子が立ち上がる", "女の子が窓を開ける"]),
+                ("女の子が目を覚ます。窓を開ける。8秒 30fps", ["女の子が目を覚ます", "女の子が窓を開ける"]),
+                # 天気や体の一部は、次の出来事の主役にならない
+                ("車が走る。その後、雨が降り始める。最後に止まる。15秒", ["車が走る", "雨が降り始める、車", "車が止まる"]),
+                ("夜の街を車が走る。最後に朝になる", ["夜の街を車が走る", "朝になる、夜の街で車"]),
+                ("ロボットが起動する。目が光る。歩き出す", ["ロボットが起動する", "目が光る、ロボット", "ロボットが歩き出す"]),
+                ("A cat walks in the garden, then it jumps on a fence. 10 seconds", ["A cat walks in the garden", "A cat jumps on a fence"]),
+                # 物の名前で終わる文も、主役を決める。物の名前（夕焼け）は、出来事ではない
+                ("走る少女。夕焼け。転ぶ。8秒", ["走る少女、夕焼け", "少女が転ぶ、夕焼け"]),
+                ("コーヒーを淹れるバリスタ。湯気が立ち上る。カップを差し出す", ["コーヒーを淹れるバリスタ", "湯気が立ち上る、バリスタ", "バリスタがカップを差し出す"]),
+                ("探偵が振り返る。誰もいない", ["探偵が振り返る", "誰もいない、探偵"]),
+                ("彼女が笑う。彼が手を差し出す", ["彼女が笑う", "彼が手を差し出す"]),
+                ("1. 侍が歩く 2. 敵が現れる 3. 戦う", ["侍が歩く", "敵が現れる", "敵が戦う"]),
+                # カメラ、背景、変え方は、全部の場面に掛かる
+                ("女の子が踊る。カメラを引く。背景は夜の街。最後に笑う", ["女の子が踊る、カメラを引く、背景は夜の街", "女の子が笑う、カメラを引く、背景は夜の街"]),
+                # どの文にも主語がある物と、箇条書き
+                ("電車が駅に着く。ドアが開く。人々が降りる。 9秒", ["電車が駅に着く", "ドアが開く、電車", "人々が降りる"]),
+                ("・犬が起きる\n・散歩に行く\n・水を飲む", ["犬が起きる", "犬が散歩に行く", "犬が水を飲む"]),
+                ("宇宙飛行士が月面を歩き、旗を立て、地球を見上げる", ["宇宙飛行士が月面を歩き", "宇宙飛行士が旗を立て", "宇宙飛行士が地球を見上げる"])):
+            with self.subTest(text):
+                self.assertEqual(self.parts(text), scenes)
+        for text in ("猫が歩く。もっと明るく", "猫が歩く。雨を降らせて", "猫が歩く。背景を海にする", "少女が髪をなびかせて、走る"):
+            with self.subTest(text):
+                self.assertEqual(len(long_movie.scenes(text)), 1)
 
     def test_one_event_stays_whole(self):
         for text in ("猫が歩く 4秒", "犬が走り、鳥が飛ぶ", "雨の街を歩きながら、傘を差す女性", "少女が笑う、髪が風になびく、背景は桜", "赤い車 5秒"):
@@ -73,13 +104,15 @@ class MakeTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(long_movie, "system_temp", return_value=str(self.root)))
-        self.made, self.references, self.fail_at = [], [], None
+        self.enterContext(patch.object(long_movie, "ready_work_folder", return_value=str(self.root)))
+        self.made, self.references, self.seeds, self.fail_at = [], [], [], None
 
         def generate(req, destination, check, stage, preview=None):
             if self.fail_at == len(self.made) + 1:
                 self.fail_at = None
                 raise RuntimeError("GPU のメモリーが足りません。")
             self.made.append((req.prompt, req.seconds))
+            self.seeds.append(req.seed)
             self.references.append(req.reference and Path(req.reference).name)
             stage("描画", "1 / 4")
             color = ("red", "green", "blue", "white")[len(self.made) % 4]
@@ -115,6 +148,39 @@ class MakeTest(unittest.TestCase):
         self.references.clear()
         self.run_job(replace(self.request, engine="wan22", reference=str(art), anchor=True, destination=str(self.root / "b.mp4")))
         self.assertEqual(self.references, ["art.png"] * 3)  # 待機は、毎回、元の姿勢から始めて戻る
+
+    def test_the_same_words_are_not_the_same_picture(self):
+        from dataclasses import replace
+        self.run_job(replace(self.request, prompt="猫が歩く", seconds=60, seed=7))
+        self.assertEqual(len(self.made), 12)
+        self.assertEqual(len({(text, seed) for (text, _), seed in zip(self.made, self.seeds)}), 12)
+
+    def test_scenes_of_another_model_or_picture_are_not_mixed_in(self):
+        from dataclasses import replace
+        art = self.root / "art.png"
+        art.write_bytes(b"1")
+        request = replace(self.request, engine="wan22", reference=str(art))
+        self.fail_at = 3
+        self.run_job(request)
+        art.write_bytes(b"2")
+        self.run_job(request)
+        self.assertEqual(len(self.made), 5)
+        self.made.clear()
+        request = replace(self.request, engine="turbo", density=own_picture.OWN, destination=str(self.root / "b.mp4"))
+        for name in ("a", "b"):
+            model = self.root / name
+            model.write_bytes(b"x")
+            self.fail_at = 3 if name == "a" else None
+            with patch.object(own_picture, "chosen", return_value=str(model)):
+                self.run_job(request)
+        self.assertEqual(len(self.made), 5)
+
+    def test_a_failed_save_keeps_the_scenes(self):
+        with patch.object(InstructionJob, "_commit", side_effect=PermissionError("保存できません")):
+            self.assertIn("保存", self.run_job()[1])
+        self.assertEqual(self.run_job()[1], "")
+        self.assertEqual(len(self.made), 3)
+        self.assertEqual([item.name for item in self.root.iterdir()], ["out.mp4"])
 
     def test_a_failure_goes_on_from_the_scene_that_failed(self):
         self.fail_at = 3

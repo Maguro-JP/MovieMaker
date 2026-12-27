@@ -12,9 +12,9 @@ from moviemaker import own_models, video_model_store as store
 class Case(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.home = self.root / "home"
-        self.home.mkdir()
-        self.enterContext(patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home), "LOCALAPPDATA": str(self.root / "local")}))
+        self.own_folder = self.root / "home"
+        self.own_folder.mkdir()
+        self.enterContext(patch.dict(os.environ, {"HOME": str(self.own_folder), "USERPROFILE": str(self.own_folder), "LOCALAPPDATA": str(self.root / "local")}))
         for name in ("HF_HOME", "HF_HUB_CACHE", "APPDATA"):
             os.environ.pop(name, None)
         self.enterContext(patch.object(own_models, "SMALLEST", 10))
@@ -74,6 +74,25 @@ class AdoptTest(Case):
 
 
 class PlacesTest(Case):
+    def test_links_are_followed_once(self):
+        """モデルを別のドライブに置き、置き場からはリンクでつなぐ人が多い。"""
+        kept = self.put("big/models/wan.gguf")
+        store = self.root / "drive/ComfyUI/models"
+        (store / "vae").mkdir(parents=True)
+        try:
+            os.symlink(kept.parent, store / "unet", target_is_directory=True)
+            os.symlink(store, store / "vae" / "loop", target_is_directory=True)
+        except OSError:
+            self.skipTest("この PC では、リンクを作れません")
+        self.assertEqual([item.path.name for item in own_models.scan()], ["wan.gguf"])
+
+    def test_a_stopped_search_keeps_the_last_answer(self):
+        self.put("home/Downloads/a.gguf")
+        before = own_models.scan()
+        self.put("home/Downloads/b.gguf")
+        self.assertEqual(own_models.scan(stop=lambda: True), before)
+        self.assertEqual(len(own_models.scan()), 2)
+
     def test_models_of_other_apps_are_found(self):
         comfy = "drive/AI/ComfyUI_windows_portable/ComfyUI/"
         wanted = {self.put(path) for path in (

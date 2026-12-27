@@ -1149,10 +1149,10 @@ class Editor(QMainWindow):
         for at in reversed(range(box.count())):
             if isinstance(box.itemData(at),str):
                 box.removeItem(at)
-        for value, shown, place in ((fine_choice.FINE,ready,0),(own_picture.OWN,bool(own),box.count()-1)):
+        for value, shown, place in ((fine_choice.FINE,ready,0),(own_picture.OWN,bool(own),-1)):
             at = box.findData(value)
             if shown and at < 0:
-                box.insertItem(place,"",value)
+                box.insertItem(place if place >= 0 else box.findData(PICK_OWN),"",value)
             elif not shown and at >= 0:
                 box.removeItem(at)
         if ready:
@@ -2448,6 +2448,7 @@ class Editor(QMainWindow):
     _start_kept = False  # 用事を途中でやめたので、最初の画面の文を残すか
     _fine_window = None  # 開いている「きれいな絵」の取得の窓
     _drew_fine = False  # いまの作成で、「きれいな絵」を描けたか
+    _instruction_split = ""  # いまの作成の、場面の分け方。1 回で作るときは空
     _own_model = ""  # いまの作成で使う、手持ちのモデルの名前
     _standard_why = ""  # いまの作成で、「きれいな絵」を標準の絵に替えた理由。できあがりの返事に残す
     _text_only = ""  # 選んである生成モデルの代わりに、いまの文だけに使う作り方
@@ -3227,7 +3228,7 @@ class Editor(QMainWindow):
         self._drew_fine, self._standard_why = False, ""
         self.fine_button.hide()
         note = self._action_note(req) if req.engine == "turbo" else ""
-        split = long_movie.plan_note(req)
+        split = self._instruction_split = long_movie.plan_note(req)
         several = "" if split else one_cut.note(req.prompt, req.engine, req.seconds) if req.engine in TEXT_ENGINES else ""
         self._story_text = req.prompt if several else ""
         self.story_button.setVisible(bool(several))
@@ -3550,7 +3551,7 @@ class Editor(QMainWindow):
             if moved and isinstance(moved, str):
                 self.conversation.post(moved)
         else:
-            self.conversation.post(error or "作成を停止しました。")
+            self.conversation.post(error or "作成を停止しました。" + (long_movie.STOPPED if self._instruction_split else ""))
         if (error or stopped) and self.timeline.currentRow() < 0:
             self.select(-1)
         if stopped:

@@ -19,7 +19,7 @@ from .disposal import same_name
 
 DAY = 86400
 LEFTOVER = re.compile(r"\.moviemaker-[A-Za-z0-9_]{8}(\.[A-Za-z0-9]{1,5})?")
-WORK = re.compile(r"moviemaker-((ai|preview|save|sheet|settings|smoke|setup)-)?[a-z0-9_]{8}")
+WORK = re.compile(r"moviemaker-((ai|long|preview|save|sheet|settings|smoke|setup)-)?[a-z0-9_]{8}")
 OWN_WORK = re.compile(r"(moviemaker|movie-cut|movie-preview|motion)-([a-z]+-)?[a-z0-9_]{8}")  # 目印のある物と、アプリ専用の作業用フォルダーの中で使う
 HALF = re.compile(OWN_WORK.pattern + "-[0-9a-f]+" + re.escape(disposal.REMOVING))  # 消している途中で止まった物
 SETUP = "moviemaker-setup-"

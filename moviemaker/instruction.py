@@ -171,6 +171,7 @@ class InstructionJob(QThread):
         except Exception as exc:
             self.outcome.emit("", str(exc) or type(exc).__name__, False)
         else:
+            long_movie.forget(req)
             self.moved = moved_note(req.destination, saved)
             if self.moved:
                 self.request = req = replace(req, destination=str(saved))

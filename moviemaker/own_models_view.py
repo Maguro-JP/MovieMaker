@@ -21,9 +21,9 @@ class Scan(QThread):
         self.model, self.cache = model, cache
 
     def run(self):
-        own_models.scan()
+        own_models.scan(stop=self.isInterruptionRequested)
         try:
-            if self.model and self.cache:
+            if not self.isInterruptionRequested() and self.model and self.cache:
                 own_models.adopt(self.model, self.cache)
         except (OSError, store.ModelStoreError) as exc:
             self.refusal = str(exc)
@@ -190,6 +190,7 @@ class OwnModelsView(QDialog):
     def done(self, result):
         if self.job is not None:
             self.job.finished.disconnect(self.searched)
+            self.job.requestInterruption()
             self.job.wait()  # 動いているスレッドを、窓と一緒に消さない
             self.job = None
         super().done(result)

@@ -3,6 +3,8 @@
 前の半分は画面の側（見分け、覚える、寸法）、後ろの半分は AI 用の Python の側（draw）が使う。
 AI 用の Python では、moviemaker の中の単体のスクリプトとして読まれるので、ほかのモジュールは使う所で読む。
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 import gc
 import gzip
 import json
@@ -17,6 +19,8 @@ RECORD = "own-picture.json"
 FILTER = "画像モデル (*.safetensors)"
 SDXL, SD15 = "sdxl", "sd15"
 KINDS = {SDXL: "SDXL 系", SD15: "SD 1.5 系"}
+
+_held = ContextVar("held", default="")
 
 _UNET = "model.diffusion_model."
 _HEADER_LIMIT = 100_000_000  # バイト。safetensors の決まりの上限。これより大きい値は、別の形式か壊れたファイル
@@ -101,9 +105,21 @@ def remember(path):
 
 def chosen():
     """選んであるファイルの場所。選んでいなければ空。ファイルが今あるかは見ない（外したドライブの分も、選んだままにする）。"""
+    if held := _held.get():
+        return held
     from . import pc_memory
     path = (pc_memory.read(RECORD) or {}).get("path")
     return path if isinstance(path, str) else ""
+
+
+@contextmanager
+def kept():
+    """この間は、選び直されても、始めたときのモデルを chosen で返す。"""
+    token = _held.set(chosen())
+    try:
+        yield
+    finally:
+        _held.reset(token)
 
 
 def label(path=None):
@@ -202,9 +218,9 @@ def write_configs(kind, folder):
         place.mkdir(parents=True, exist_ok=True)
         (place / "merges.txt").write_text(merges, encoding="utf-8", newline="\n")
         (place / "vocab.json").write_text(json.dumps(word_table(merges)), encoding="utf-8")
-        (place / "tokenizer_config.json").write_text(json.dumps(dict(
-            tokenizer_class="CLIPTokenizer", model_max_length=77, bos_token="<|startoftext|>", eos_token="<|endoftext|>",
-            unk_token="<|endoftext|>", pad_token=filler)), encoding="utf-8")
+        (place / "tokenizer_config.json").write_text(json.dumps({
+            "tokenizer_class": "CLIPTokenizer", "model_max_length": 77, "bos_token": "<|startoftext|>", "eos_token": "<|endoftext|>",
+            "unk_token": "<|endoftext|>", "pad_token": filler}), encoding="utf-8")
 
 
 def recipe(path):
