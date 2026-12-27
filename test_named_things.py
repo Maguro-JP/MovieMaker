@@ -140,6 +140,30 @@ class PlayTests(unittest.TestCase):
         _, back = lend("盆踊りをする人たち")
         self.assertEqual(give_back("The jumpers", back), "The people dancing in a circle in yukata around a wooden stage with paper lanterns")
 
+    def test_names_already_in_plural_do_not_get_another_s(self):
+        _, back = lend("水族館のイルカショー")
+        self.assertEqual(give_back("The circuses at the aquarium", back), "The circuses at the aquarium, dolphin show with leaping dolphins")
+        _, back = lend("夜の踏切")
+        self.assertEqual(give_back("The bridges at night", back), "The railroad crossing with barriers at night")
+
+    def test_trucks_are_not_tracks(self):
+        """「雪道を走るトラック」は Tracks running on snowy roads と訳される。"""
+        lent, back = lend("雪道を走るトラック")
+        self.assertEqual(lent, "雪道を走るバス")
+        self.assertEqual(give_back("Buses running on snowy roads", back), "Trucks running on snowy roads")
+        for text in ("陸上のトラック競技", "トラックの荷台に乗る犬"):
+            self.assertEqual(lend(text)[0], text)
+        self.assertEqual(lend("軽トラックが走る")[1][0][1], "small white pickup truck")
+
+    def test_places_and_views_keep_their_names(self):
+        for text, english, told in (("人魚が海の中を泳ぐ", "The dancer swims in the sea", "The mermaid swims in the sea"),  # seaman と訳される
+                                    ("オーロラと雪原", "Aurora and the desert", "Aurora and the snowy field"),  # Snow White と訳される
+                                    ("水たまりを跳び越える子供", "The kid jumps in the river", "The kid jumps in the puddle"),
+                                    ("遊園地のメリーゴーランド", "The windmill at the amusement park", "The merry-go-round at the amusement park"),  # Mary Goland と訳される
+                                    ("馬に乗る侍", "A samurai jumping", "A samurai riding a horse")):  # A horseman となり、侍が消える
+            with self.subTest(text):
+                self.assertEqual(give_back(english, lend(text)[1]), told)
+
     def test_plays_named_alone_are_told_as_names(self):
         lent, back = lend("運動会の綱引き")
         self.assertEqual(lent, "運動会のテニス")
