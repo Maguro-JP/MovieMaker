@@ -657,7 +657,7 @@ def studio_command(s, raw):
     if t in ("複製","コピー","貼り付け"):
         {"複製":s.duplicate_clip,"コピー":s.copy_clip,"貼り付け":s.paste_clip}[t]()
         return studio_context(s)
-    if t.startswith(("続き","間を生成","つなぎ")):
+    if t.startswith(("続き","間を生成","つなぎ")) and not t.startswith(("つなぎ目","つなぎめ")):  # つなぎ目が不自然、は感想
         n = bounded(int(match(r"(\d+)秒",t) or 2),1,4,"追加する秒数")
         s.motion(not t.startswith("続き"),prompt=raw,seconds=n)
         return "生成状況は編集画面で確認できます。"
