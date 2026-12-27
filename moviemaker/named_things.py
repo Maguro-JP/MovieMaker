@@ -27,7 +27,7 @@ _LIZARD, _FOX, _BEAR, _DOG, _BEETLE = ("トカゲ", "lizards?"), ("キツネ", "
 _EAGLE, _TUNA, _GOLDFISH, _GRAPE, _CORN = ("ワシ", "eagles?"), ("マグロ", "tunas?"), ("金魚", "goldfish(?:es)?"), ("ぶどう", "grapes?"), ("トウモロコシ", "corn")
 _SUSHI, _MUG, _DISH, _FLOWERPOT = ("寿司", "sushi"), ("マグカップ", "mugs?"), ("皿", "plates?|dish(?:es)?"), ("花瓶", "vases?")
 _BALLOON, _BUS, _BENCH, _SIGN = ("気球", "(?:hot[- ]air )?balloons?"), ("バス", "bus(?:es)?"), ("ベンチ", "bench(?:es)?"), ("看板", "signs?|signboards?|billboards?")
-_TOWER, _LIBRARY, _CHURCH = ("灯台", "lighthouses?"), ("図書館", "librar(?:y|ies)"), ("教会", "church(?:es)?")
+_TOWER, _LIBRARY, _CHURCH = ("塔", "towers?"), ("図書館", "librar(?:y|ies)"), ("教会", "church(?:es)?")
 _WITCH, _DOCTOR, _PRIEST = ("魔女", "witch(?:es)?"), ("医者", "doctors?"), ("僧侶", "priests?|monks?")
 
 # 漢字の名前は、ほかの熟語（「椿油」「大柿市」）の一部でないときだけ
@@ -51,6 +51,7 @@ _PLAYS = (
     ("水切り", "skip stones on the water", "stone skipping on the water"), ("シャボン玉遊び|しゃぼん玉遊び", "blow soap bubbles", "blowing soap bubbles"))
 _GAMES = (("テニス", "tennis"), ("サッカー", "(?:soccer|football)"))
 _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english in (
+    ("灯台(?!下)", (_TOWER,), "lighthouse"),  # Night lights と訳される
     *((f"(?:{names})(?!を?(?:する|し|楽し|指|打)|[台場家部])", _GAMES, english) for names, _, english in _PLAYS),
     ("流し(?:そうめん|素麺|ソーメン)", (_NOODLES,), "flowing somen noodles"), ("そうめん|素麺", (_NOODLES,), "somen noodles"), ("焼き芋|焼きいも|やきいも", (_CORN, _SAUSAGE), "roasted sweet potato"),
     ("(?:シャボン|しゃぼん)玉", (_BALLOON,), "soap bubble"),
@@ -131,7 +132,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("メリーゴー(?:ラ|・ラ|ー・ラ)ンド|回転木馬", (_MILL,), "merry-go-round"), ("ジェットコースター", (_MILL,), "roller coaster"),
     ("(?<![ァ-ヶー軽])トラック(?![ァ-ヶー競]|の荷台)", (_BUS, _TRACTOR), "truck"), ("踏切(?!板)|踏み切り(?=[をでにのが])", (("橋", "bridges?"),), "railroad crossing with barriers"),
     ("露天風呂", (("プール", "(?:swimming )?pools?"),), "open-air hot spring bath"), ("イルカ(?:の)?ショー", (("サーカス", "circus"),), "dolphin show with leaping dolphins"),
-    ("自動販売機|自販機", (_SIGN,), "vending machine"), ("銭湯", (_LIBRARY, _CHURCH), "Japanese public bathhouse"), ("灯台(?!下)", (("塔", "towers?"),), "lighthouse"), ("シーサー", (_DOLL,), "shisa lion statue"), ("五重塔", (_TOWER,), "five-story pagoda"),
+    ("自動販売機|自販機", (_SIGN,), "vending machine"), ("銭湯", (_LIBRARY, _CHURCH), "Japanese public bathhouse"), ("シーサー", (_DOLL,), "shisa lion statue"), ("五重塔", (_TOWER,), "five-story pagoda"),
     ("古民家", (_CHURCH, _LIBRARY), "old Japanese wooden house"), ("(?:すべり|滑り)台", (_BENCH,), "playground slide"), ("パラグライダー", (_BALLOON,), "paraglider"),
     ("軽トラ(?:ック)?", (_BUS, _TRACTOR), "small white pickup truck"), ("ダンプカー|ダンプトラック", (_TRACTOR, _BUS), "dump truck"),
     # 人
