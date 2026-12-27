@@ -335,6 +335,20 @@ class PlayTests(unittest.TestCase):
                 self.assertEqual(happening_now(english), english)
         self.assertEqual(happening_now("The car is going to explode"), "The car explodes")
 
+    def test_movements_are_told_as_what_is_seen(self):
+        """そのままでは practice boys、drives the children on his shoulders、who can shake on a crowded train と訳される。"""
+        for text, told in {"子供が泳ぐ練習をする": "子供が泳ぐ", "ピアノを弾く練習をする少女": "ピアノを弾く少女", "ダンスの練習をする": "ダンスの練習をする",
+                           "父親が子供を肩車する": "父親が子供を肩に乗せて歩く", "父親が娘を肩車して歩く": "父親が娘を肩に乗せて歩く",
+                           "犬が飼い主に飛びつく": "犬が飼い主に向かってジャンプする", "選手がホームランを打った": "選手がバットでボールを遠くへ打った",
+                           "満員電車に揺られる会社員": "満員電車に乗っている会社員", "雷が鳴る夜の街": "稲妻が光る夜の街", "雷が鳴る": "雷が鳴る",
+                           "クジラが潮を吹く": "クジラが背中から水を吹き上げる",
+                           "金魚が水槽を泳ぐ": "金魚がガラスの水槽の中を泳ぐ", "金魚がガラスの水槽の中を泳ぐ": "金魚がガラスの水槽の中を泳ぐ"}.items():
+            with self.subTest(text):
+                self.assertEqual(lend(text)[0], told)
+        self.assertEqual(lend("猫がこたつで丸くなる"), lend("猫がこたつで丸くなって眠る"))
+        text, back = lend("オーロラが輝く夜空")
+        self.assertEqual((text, give_back("The rainbow is shining in the night sky", back)), ("虹が輝く夜空", "The aurora is shining in the night sky"))
+
     def test_black_hair_is_not_a_black_head(self):
         self.assertEqual(generate_ai.picture_words("黒髪の姫が踊る", "The black-headed princess dances"), "The black-haired princess dances")
         self.assertEqual(generate_ai.picture_words("ユリカモメが飛ぶ", "A black-headed gull flies"), "A black-headed gull flies")
