@@ -230,6 +230,21 @@ SR_HASH = SR_MODELS["anime"][2]
 SR_SECONDS = 60
 
 
+def _hold(part):
+    """続きを書くファイルを開き、取り終わるまで開いたままにする。
+
+    Windows の名前の変更は、ファイルを開いてから行われる。2 つの作成が同時に残りを引き取ると、両方が成功し、後の方へ移る。
+    開いておけば移されない。移される途中は開けないので、移り終わるのを待ち、空のファイルから取る。
+    """
+    import time
+    for wait in (.05, .1, .2, .4, .8, 1.6):
+        try:
+            return part.open("ab")
+        except PermissionError:
+            time.sleep(wait)
+    return part.open("ab")
+
+
 def _fetch(url, path, digest, seconds=None):
     """超解像モデルを取得する。seconds を渡すと、その秒数で打ち切る（遅い回線で作成を止めたままにしないため）。
 
@@ -245,14 +260,15 @@ def _fetch(url, path, digest, seconds=None):
     except OSError:
         pass
     try:
-        have = part.stat().st_size if part.exists() else 0
         deadline = time.monotonic() + seconds if seconds else None
         try:
-            with urlopen(Request(url, headers={"Range": f"bytes={have}-"} if have else {}), timeout=15) as response:
-                if response.status != 206:
-                    have = 0  # 続きからの取得に応じない配布元からは、始めから取り直す
-                total = have + int(response.headers.get("Content-Length") or 0)
-                with part.open("ab" if have else "wb") as out:
+            with _hold(part) as out:
+                have = out.tell()
+                with urlopen(Request(url, headers={"Range": f"bytes={have}-"} if have else {}), timeout=15) as response:
+                    if response.status != 206:
+                        have = 0  # 続きからの取得に応じない配布元からは、始めから取り直す
+                        out.truncate(0)
+                    total = have + int(response.headers.get("Content-Length") or 0)
                     while block := response.read1(1 << 16):
                         out.write(block)
                         if deadline and time.monotonic() > deadline:
@@ -276,7 +292,10 @@ def _fetch(url, path, digest, seconds=None):
             part.unlink()
     finally:
         if part.is_file():
-            os.replace(part, left)
+            if part.stat().st_size:
+                os.replace(part, left)
+            else:
+                part.unlink()
 
 
 def enlarger(kind, threads=2):

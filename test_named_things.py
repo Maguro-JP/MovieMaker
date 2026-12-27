@@ -287,6 +287,38 @@ class PlayTests(unittest.TestCase):
                     self.assertRegex(name, "^[ぁ-んァ-ヶー一-鿿]+$")
                     self.assertEqual(named_things.actions_in_english(f"子供が{name}をする"), [named_things._conjugated(english, "ing")])
 
+    def test_work_and_crafts_keep_what_is_done(self):
+        """そのまま訳すと、三つ編みは knits three knits、かんなは rope、雪かきは going to snow になる。"""
+        for text, english, told in (("少女が三つ編みを編む", "A girl jumps", "A girl braids long hair"),
+                                    ("職人がろくろで器を作る", "The craftsman jumps", "The craftsman shapes clay on a pottery wheel"),
+                                    ("大工が木にかんなをかける", "The carpenter jumps", "The carpenter shaves a wooden board with a hand plane"),
+                                    ("竜が火を吹く", "The dragon jumps", "The dragon breathes fire"),
+                                    ("おじさんが雪かきをする", "The uncle jumps", "The uncle shovels snow"),
+                                    ("指揮者がタクトを振る", "The conductor jumps", "The conductor waves a conductor's baton")):
+            with self.subTest(text):
+                self.assertEqual(give_back(english, lend(text)[1]), told)
+
+    def test_scenes_are_said_in_words_the_model_knows(self):
+        for text, easier in (("朝もやの湖に浮かぶ小舟", "朝霧の湖に浮かぶ小舟"), ("夕立のあとに虹がかかる", "雨のあとに虹がかかる"),
+                             ("稲穂が風に揺れる", "稲が風に揺れる"), ("飛行機が滑走路を離陸する", "飛行機が滑走路から離陸する"),
+                             ("スケートリンクで男の子が転ぶ", "氷の上で男の子が転ぶ"), ("怪獣が街を踏みつぶす", "怪獣が街を壊す"),
+                             ("ロケットが炎を吹いて打ち上がる", "ロケットが空へ飛ぶ"), ("ロケットが夜空に打ち上がった", "ロケットが夜空に飛んだ")):
+            with self.subTest(text):
+                self.assertEqual(lend(text)[0], easier)
+
+    def test_the_verb_fly_is_not_read_as_an_adverb(self):
+        self.assertEqual(happening_now("A rocket will fly into the sky"), "A rocket flies into the sky")
+        self.assertEqual(happening_now("A rocket will slowly fly into the sky"), "A rocket slowly flies into the sky")
+
+    def test_an_unknown_man_is_not_a_relative(self):
+        for text, english, told in (("おじさんが公園で犬と遊ぶ", "The uncle plays with dogs in the park", "The middle-aged man plays with dogs in the park"),
+                                    ("おじさんが雪かきをする", "Uncle's shoveling snow", "A middle-aged man's shoveling snow"),
+                                    ("おじさんたちが酒を飲む", "The uncles drink", "The middle-aged men drink"),
+                                    ("おばさんが買い物をする", "An aunt does shopping", "A middle-aged woman does shopping"),
+                                    ("僕のおじさんが笑う", "My uncle laughs", "My uncle laughs")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.picture_words(text, english), told)
+
 
 if __name__ == "__main__":
     unittest.main()

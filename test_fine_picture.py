@@ -211,6 +211,27 @@ class ProductTest(FineTest):
         wrong = (product(kept, scale, x) - right).norm(dim=1) / right.norm(dim=1)
         self.assertLess(float(wrong.max()), 0.05)
 
+    def test_a_kernel_that_kills_the_process_is_never_used_here(self):
+        """CPU に無い命令を使う部品は、例外ではなくプロセスごと止める。別のプロセスで試し、止まった部品をこのプロセスで動かさない。"""
+        said, ran = [], []
+        def watched(*args):
+            ran.append(torch.backends.quantized.engine)
+            return quick(*args)
+        quick = fine._quick
+        have = [name for name in fine.ENGINES if name in torch.backends.quantized.supported_engines]
+        dies = "import os, sys; sys.argv[1] in {} and os.kill(os.getpid(), 9); "
+        fine._survives.cache_clear()
+        self.addCleanup(fine._survives.cache_clear)
+        with mock.patch.object(fine, "_TRIAL", dies.format(have[:1]) + fine._TRIAL), mock.patch.object(fine, "_quick", watched):
+            fine.pick_product(said.append)
+        self.assertNotIn(have[0], ran)
+        fine._survives.cache_clear()
+        ran.clear()
+        with mock.patch.object(fine, "_TRIAL", dies.format(have) + fine._TRIAL), mock.patch.object(fine, "_quick", watched):
+            self.assertIs(fine.pick_product(said.append), fine._dense)
+        self.assertEqual(ran, [])
+        self.assertIn("この CPU では動きません", said[-1])
+
     def test_a_pc_without_the_integer_kernels_still_calculates(self):
         """整数の計算の部品が無いか、値がおかしい PC では、止めずに 32 ビットで計算し、理由を記録に残す。"""
         for change in (dict(side_effect=RuntimeError("no kernel")), dict(return_value=torch.zeros(8, 64))):

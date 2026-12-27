@@ -16,12 +16,15 @@ AI 用の Python に入る版の diffusers と transformers は、このモデ�
 """
 from concurrent.futures import ThreadPoolExecutor
 import errno
+from functools import lru_cache
 import gc
 import json
 import math
 import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 
 READER = "text_encoder/Qwen3-4B-Q4_K_M.gguf"
 PAINTER = "transformer/nf2-Q4_0.gguf"
@@ -318,21 +321,56 @@ def _quick(kept, scale, x):
     return torch.ops.quantized.linear_dynamic(x / size, packed, True).mul_(size)
 
 
-def pick_product(log=lambda text: None):
-    """この PC で、値が正しく出る、いちばん速い掛け算を選ぶ。整数の計算が無いか、値が合わなければ、32 ビットに戻す形にする。"""
+ENGINES = ("onednn", "x86", "fbgemm")  # 速い順
+# 引数は、部品の名前と、このファイルのあるディレクトリ。Windows では、止まったときのダイアログを出さない（0x8003 は、エラーの窓を出さない印）
+_TRIAL = """import sys
+if sys.platform == "win32":
+    import ctypes
+    ctypes.windll.kernel32.SetErrorMode(0x8003)
+sys.path.insert(0, sys.argv[2])
+import fine_picture
+fine_picture._error_of(sys.argv[1])
+"""
+
+
+def _error_of(engine):
+    """engine で掛けた値の、正しい値との違いの割合。"""
     import torch
     maker = torch.Generator().manual_seed(1)
     kept = torch.randint(-127, 128, (64, 256), generator=maker, dtype=torch.int8)
     scale = torch.linspace(0.001, 0.01, 64)
     x = torch.randn(8, 256, generator=maker)
     right = _dense(kept, scale, x)
+    torch.backends.quantized.engine = engine
+    return float((_quick(kept, scale, x) - right).norm() / right.norm())
+
+
+@lru_cache(maxsize=None)
+def _survives(engine):
+    """engine の計算を、別のプロセスで最後まで動かせるか。
+
+    部品が CPU に無い命令を使うと、例外にならずにプロセスごと止まる。このプロセスで試すと、作成がそこで終わる。
+    """
+    try:
+        return subprocess.run([sys.executable, "-B", "-c", _TRIAL, engine, str(Path(__file__).resolve().parent)], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def pick_product(log=lambda text: None):
+    """この PC で、値が正しく出る、いちばん速い掛け算を選ぶ。整数の計算が無いか、値が合わなければ、32 ビットに戻す形にする。"""
+    import torch
     reasons = []
-    for engine in ("onednn", "x86", "fbgemm"):
+    for engine in ENGINES:
         try:
             if engine not in torch.backends.quantized.supported_engines:
                 continue
-            torch.backends.quantized.engine = engine
-            wrong = float((_quick(kept, scale, x) - right).norm() / right.norm())
+            if not _survives(engine):
+                reasons.append(f"{engine}: この CPU では動きません")
+                continue
+            wrong = _error_of(engine)
             if wrong < 0.05:
                 return _quick
             reasons.append(f"{engine}: 値の違い {wrong:.3f}")
