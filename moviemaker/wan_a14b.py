@@ -1,7 +1,8 @@
 """Wan 2.2 T2V A14B: 文章から動画を作る。ノイズの多い前半と少ない後半で、別の重み（約 143 億個ずつ）を使い、4 回の計算で仕上げる。
 
 圧縮した重み（GGUF）と、4 回で仕上げるための差分の重み（LoRA）を、足りない部品を入れずに読む。gguf や peft を足すと、
-取得済みの AI 用の Python を、全員が入れ直すことになるため。moviemaker のほかのモジュールは、fine_picture（GGUF の読み方）と
+取得済みの AI 用の Python を、全員が入れ直すことになるため。ほかのアプリで使っている、別の圧縮や形式のファイルは、own.json に書かれた
+場所から、写さずに読む。moviemaker のほかのモジュールは、fine_picture（GGUF の読み方）と
 wan_idle（区画に分けた decode）だけを読む。ファイルの一覧と取得は wan_a14b_model_store.py が持つ。
 
 GPU のメモリーの使い方:
@@ -17,17 +18,20 @@ from contextlib import suppress
 import gc
 import json
 import math
+import os
 from pathlib import Path
+import re
 import struct
 
 try:
-    from fine_picture import _BLOCKS, Damaged, Weights, decode
+    from fine_picture import _BLOCKS, FLOAT8, Damaged, Weights, decode
 except ImportError:
-    from moviemaker.fine_picture import _BLOCKS, Damaged, Weights, decode
+    from moviemaker.fine_picture import _BLOCKS, FLOAT8, Damaged, Weights, decode
 
 HIGH, LOW = "transformer/high-noise-Q4_K_M.gguf", "transformer/low-noise-Q4_K_M.gguf"
 HIGH_FAST, LOW_FAST = "transformer/high-noise-4steps-lora.safetensors", "transformer/low-noise-4steps-lora.safetensors"
 SHAPE = "transformer/config.json"
+OWN = "own.json"  # 利用者が前から持っているファイルの場所を、保存先に覚えておく控え
 
 STEPS, SHIFT, BOUNDARY = 4, 5.0, 0.875  # 配布元の値。時刻が BOUNDARY 以上の間は、ノイズの多い側の重みを使う
 LONGEST_PROMPT = 512
@@ -42,22 +46,66 @@ SMALLER = (1, 0.77, 0.58)
 DREW_SMALL = "縮めて作成"  # 縮めて描いたことを、画面に伝える知らせの名前（desktop.py が会話に出す）
 NO_GPU = "Wan 2.2 A14B には BF16 対応の NVIDIA GPU と CUDA 版 PyTorch が必要です。"
 NOT_FETCHED = "Wan 2.2 A14B のモデルがまだありません。ヘルプメニューの「モデル一覧…」で取得してください。"
+OWN_BROKEN = "手元のモデルのファイルを読めません: {}。ヘルプメニューの「モデル一覧…」で、ほかのファイルを選ぶか、モデルを取得してください。"
+LONGEST_HEAD = 100_000_000  # safetensors の決まりにある、見出しの長さの上限
+
+
+# --- 利用者が前から持っているファイル --------------------------------------------------
+
+def own(root):
+    """root で使うと覚えた、手元のファイル。役（high、low、reader）から場所へ。
+
+    今も在って、覚えたときと大きさの同じ物だけを返す。前半と後半は、片方だけでは作れないので、両方あるときだけ返す。
+    保存先に書けず、代わりの場所に取得した一式では、もとの保存先（隣の .from に書いてある。video_model_store）の控えも見る。"""
+    root, found = Path(root), {}
+    for home in (lambda: root, lambda: Path(root.with_name(root.name + ".from").read_text(encoding="utf-8"))):
+        try:
+            kept = json.loads((home() / OWN).read_text(encoding="utf-8"))
+            found = {role: kept[role] for role in ("high", "low", "reader")
+                     if role in kept and os.path.isfile(kept[role]) and os.path.getsize(kept[role]) == kept["sizes"][role]}
+            break
+        except (OSError, ValueError, TypeError, LookupError, RecursionError):  # 控えが無いか、壊れている
+            continue
+    if ("high" in found) != ("low" in found):
+        found.pop("high", None), found.pop("low", None)
+    return found
 
 
 # --- 重みを読む --------------------------------------------------------------------
 
+def _bare(places):
+    """名前の前に付くことのある、入れ物の名前を外す。ほかのアプリの一式から取り出したファイルに付いている。"""
+    return {re.sub(r"^(model\.)?diffusion_model\.", "", name): value for name, value in places.items()}
+
+
+class Packed(Weights):
+    """GGUF のファイル。"""
+
+    def _index(self):
+        super()._index()
+        self.places = _bare(self.places)
+
+
 class Plain(Weights):
-    """safetensors のファイル。GGUF と同じ形で、名前で頼まれた分だけを読む。"""
-    KINDS = {"F32": 0, "F16": 1, "BF16": 30}
+    """safetensors のファイル。GGUF と同じ形で、名前で頼まれた分だけを読む。
+
+    8 ビットの小数の重みには、重みごとに 1 つの倍率（X.weight に対する X.scale_weight）が付くことがある。戻した値に掛けると、
+    もとの大きさになる。倍率を無視しても止まらず、崩れた映像になるだけなので、読めない形の倍率なら断る。"""
+    KINDS = {"F32": 0, "F16": 1, "BF16": 30, "F8_E4M3": FLOAT8}
+    ASIDE = "scaled_fp8", "spiece_model"  # 重みではない物。8 ビットの小数の印と、一緒に入っている語彙
 
     def _index(self):
         self.end = self.path.stat().st_size
         size = self._take("Q")[0]
+        if size > LONGEST_HEAD:  # 別の種類のファイル。大きな数字のとおりに、中身を全部読まない
+            raise Damaged(f"モデルのファイルの形が違います: {self.path.name}")
         heads = json.loads(self.stream.read(self._within(size)))
-        self.numbers = {}
+        if not isinstance(heads, dict):
+            raise Damaged(f"モデルのファイルが壊れています: {self.path.name}")
+        self.numbers, self.scales = {}, {}
         for name, item in heads.items():
-            if name == "__metadata__":
-                continue
+            if name == "__metadata__" or name.rpartition(".")[2] in self.ASIDE or name.endswith(".scale_input"):
+                continue  # scale_input は、入力も 8 ビットに丸めるときの物で、ここでは丸めない
             (start, stop), shape = item["data_offsets"], tuple(item["shape"])
             start, stop = start + 8 + size, stop + 8 + size
             if not 8 + size <= start <= stop <= self.end:
@@ -66,14 +114,39 @@ class Plain(Weights):
                 self.stream.seek(start)
                 self.numbers[name] = float(struct.unpack({"I64": "<q", "F32": "<f"}[item["dtype"]], self.stream.read(stop - start))[0])
                 continue
+            if name.endswith(".scale_weight"):
+                if math.prod(shape) != 1:
+                    raise Damaged(f"この形の重みは読めません: {name}")
+                self.stream.seek(start)
+                self.scales[name.removesuffix("scale_weight") + "weight"] = float(
+                    struct.unpack({"F16": "<e", "F32": "<f"}[item["dtype"]], self.stream.read(stop - start))[0])
+                continue
             kind = self.KINDS[item["dtype"]]
             if not shape or 0 in shape or math.prod(shape) * _BLOCKS[kind][1] != stop - start:
                 raise Damaged(f"モデルのファイルが壊れています: {self.path.name}")
             self.places[name] = (shape, kind, start, stop - start)
+        self.places, self.numbers, self.scales = map(_bare, (self.places, self.numbers, self.scales))
+
+    def rows(self, name, numbers):
+        return super().rows(name, numbers) * self.scales.get(name, 1)
 
 
-def restore(packed, device, dtype, extra=None):
-    """圧縮された重みを、device の上で dtype に戻す。extra は、足す差分の（up, down, 倍率）。"""
+def opened(path, mine=False):
+    """重みのファイルを開く。形式は、名前ではなく中身で見分ける。mine は、利用者が前から持っているファイルの印。
+
+    手元のファイルが読めないときは、アプリの一式の照合と取り直しでは直らないので、壊れたモデル（Damaged）とは別に、どのファイルかを伝える。"""
+    try:
+        with open(path, "rb") as stream:
+            packed = stream.read(4) == b"GGUF"
+        return (Packed if packed else Plain)(path)
+    except (Damaged, OSError) as exc:
+        if not mine:
+            raise
+        raise ValueError(OWN_BROKEN.format(path)) from exc
+
+
+def restore(packed, device, dtype, extra=None, size=1):
+    """圧縮された重みを、device の上で dtype に戻す。extra は、足す差分の（up, down, 倍率）。size は、戻した値に掛ける倍率。"""
     import torch
     raw, kind, shape = packed
     raw = raw.to(device)
@@ -82,6 +155,8 @@ def restore(packed, device, dtype, extra=None):
     step = max(1, PIECE * rows // math.prod(shape))
     for row in range(0, rows, step):
         piece = decode(kind, raw[row * width:(row + step) * width].view(-1, _BLOCKS[kind][1])).reshape(-1, *shape[1:])
+        if size != 1:
+            piece = piece * size
         if extra is not None:
             up, down, scale = extra
             piece = torch.addmm(piece, up[row:row + step], down, alpha=scale)
@@ -133,7 +208,7 @@ class Source:
             down, up = (restore(self.fast.packed(pair[ending]), device, torch.float32) for ending in (".lora_down.weight", ".lora_up.weight"))
             alpha = self.fast.numbers.get(pair[".lora_down.weight"].removesuffix(".lora_down.weight") + ".alpha", len(down))
             extra = up, down, alpha / len(down)
-        return restore(file.packed(name), device, dtype, extra)
+        return restore(file.packed(name), device, dtype, extra, getattr(file, "scales", {}).get(name, 1))
 
 
 # --- 部品に、重みを使う直前に渡す -----------------------------------------------------
@@ -143,7 +218,7 @@ def _streamed():
     import torch
     from torch.nn import functional
 
-    class Packed(torch.nn.Module):
+    class Streamed(torch.nn.Module):
         weight = None  # transformers は、層の重みの型を見る。無い物として通す
 
         def __init__(self, source, name, old):
@@ -174,16 +249,16 @@ def _streamed():
                     functional.gelu(functional.linear(x[:, at:at + TOKENS], *first), approximate="tanh"), *second)
             return out
 
-    return Packed, Wide
+    return Streamed, Wide
 
 
 def _fill(model, source, device, dtype, exact=()):
     """model の全結合層を、使う直前に読む物に替え、残りの小さな重みを device に置く。exact は、32 ビットで持つ物の名前。"""
     import torch
-    Packed, _ = _streamed()
+    Streamed, _ = _streamed()
     for name, module in list(model.named_modules()):
         if isinstance(module, torch.nn.Linear) and not any(part in exact for part in name.split(".")):
-            model.get_submodule(name.rpartition(".")[0]).add_module(name.rpartition(".")[2], Packed(source, name, module))
+            model.get_submodule(name.rpartition(".")[0]).add_module(name.rpartition(".")[2], Streamed(source, name, module))
     for name, old in list(model.named_parameters()):
         if source.shape(name) != tuple(old.shape):
             raise Damaged(f"モデルの重みの形が合いません: {name}")
@@ -195,7 +270,10 @@ def _fill(model, source, device, dtype, exact=()):
 # --- 文を読む ----------------------------------------------------------------------
 
 def reader_files(root):
-    """文を読む部品の重み。3 つに分けた物と、前からある 5 つに分けた物は、同じモデルなので、そろっている方を使う。"""
+    """文を読む部品の重み。手元の 1 つのファイルがあれば、それを使う。無ければ、アプリの 3 つに分けた物か、前からある 5 つに分けた物の、
+    そろっている方を使う。どれも同じモデル。"""
+    if "reader" in (held := own(root)):
+        return [Path(held["reader"])]
     for count in (3, 5):
         found = [Path(root) / f"text_encoder/model-{at:05d}-of-{count:05d}.safetensors" for at in range(1, count + 1)]
         if all(path.is_file() for path in found):
@@ -215,7 +293,7 @@ def read_prompt(root, prompt, device):
     source = None
     try:
         for path in reader_files(root):
-            files.append(Plain(path))
+            files.append(opened(path, root not in path.parents))
         source = Source(files)
         with torch.device("meta"):
             model = UMT5EncoderModel(UMT5Config.from_pretrained(str(root / "text_encoder"), local_files_only=True)).eval()
@@ -254,7 +332,7 @@ def part_name(name):
 
 
 class Painter:
-    """片方の重みで、ノイズの混ざった映像から、進む向きを計算する。"""
+    """片方の重みで、ノイズの混ざった映像から、進む向きを計算する。weights は、root の中の名前か、手元のファイルの絶対パス。"""
 
     def __init__(self, root, weights, fast, device, dtype):
         import torch
@@ -266,7 +344,7 @@ class Painter:
             self.model = WanTransformer3DModel.from_config(config).eval()
         shape = self.model.config
         self.model.rope = WanRotaryPosEmbed(shape.attention_head_dim, shape.patch_size, shape.rope_max_seq_len).to(device)
-        self.files = [Weights(root / weights)]
+        self.files = [opened(root / weights, Path(weights).is_absolute())]
         try:
             self.files.append(Plain(root / fast))
             source = Source(self.files[:1], part_name, self.files[1])
@@ -364,6 +442,9 @@ def frames(root, prompt, size, count, seed, stage):
     device = torch.device(gpu())
     if not root or not (Path(root) / SHAPE).is_file():
         raise ValueError(NOT_FETCHED)
+    held = own(root)
+    if any(name not in held and not (Path(root) / path).is_file() for name, path in (("high", HIGH), ("low", LOW))):
+        raise ValueError(NOT_FETCHED)  # 手元のファイルが動かされていた。長い計算の途中で止まる前に伝える
     made = shrinking(size, lambda drawn: _draw(root, prompt, drawn, count, seed, stage, device), stage)
     if made is None:
         raise ValueError(FULL)
@@ -381,11 +462,11 @@ def _draw(root, prompt, size, count, seed, stage, device):
         config = json.loads((Path(root) / SHAPE).read_text(encoding="utf-8"))
         picture = torch.randn(1, config["in_channels"], length, height // 8, width // 8,
                               generator=torch.Generator("cpu").manual_seed(seed), dtype=torch.float32).to(device)
-        levels, painter, used = times(), None, None
+        levels, painter, used, held = times(), None, None, own(root)
         stage("動画生成", "映像の計算を始めています。1 回目が終わると、残り時間の目安が出ます。")
         try:
             for step, (now, after) in enumerate(zip(levels, levels[1:])):
-                wanted = (HIGH, HIGH_FAST) if now >= BOUNDARY else (LOW, LOW_FAST)
+                wanted = (held.get("high", HIGH), HIGH_FAST) if now >= BOUNDARY else (held.get("low", LOW), LOW_FAST)
                 if wanted != used:
                     if painter is not None:
                         painter.close()

@@ -10,6 +10,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -35,7 +37,7 @@ def half(values):
 
 
 def packed(value, kind):
-    """重みを、配布元と同じ形（12 は 4 ビット、14 は 6 ビット、1 は 16 ビット）に圧縮する。圧縮した中身と、読んだときの正しい値を返す。"""
+    """重みを、配布元と同じ形（11 は 3 ビット、12 は 4 ビット、13 は 5 ビット、14 は 6 ビット、1 は 16 ビット）に圧縮する。圧縮した中身と、読んだときの正しい値を返す。"""
     if kind == 1:
         value = value.to(torch.float16).contiguous()
         return value.numpy().tobytes(), value.float()
@@ -48,6 +50,22 @@ def packed(value, kind):
         ones = torch.tensor([1] * 8 + [0x11] * 4, dtype=torch.uint8).expand(len(rows), -1)
         raw = torch.cat([half(step), half(low), ones, pairs(q.view(-1, 4, 64)).flatten(1)], 1)
         return raw.numpy().tobytes(), (q.float() * step - low).view(value.shape)
+    spread = lambda q: sum(q.view(-1, 8, 32)[:, bit] << bit for bit in range(8)).to(torch.uint8)  # 1 ビットずつを、8 つ飛びに詰める
+    if kind == 13:  # 4 ビットの物に、5 ビット目の並びが加わる
+        low = (-rows.amin(1, keepdim=True)).clamp_min(0).to(torch.float16).float()
+        step = ((rows.amax(1, keepdim=True) + low) / 31).to(torch.float16).float()
+        q = ((rows + low) / step).round().clamp(0, 31).to(torch.uint8)
+        ones = torch.tensor([1] * 8 + [0x11] * 4, dtype=torch.uint8).expand(len(rows), -1)
+        raw = torch.cat([half(step), half(low), ones, spread(q >> 4), pairs((q & 15).view(-1, 4, 64)).flatten(1)], 1)
+        return raw.numpy().tobytes(), (q.float() * step - low).view(value.shape)
+    if kind == 11:  # 中の 16 個の倍率は、どれも 1（32 の下駄を履いた 33）にする
+        step = (rows.abs().amax(1, keepdim=True) / 4).to(torch.float16).float()
+        q = ((rows / step).round() + 4).clamp(0, 7).to(torch.uint8)
+        fine = (q & 3).view(-1, 2, 4, 32)
+        low = fine[:, :, 0] | fine[:, :, 1] << 2 | fine[:, :, 2] << 4 | fine[:, :, 3] << 6
+        ones = torch.tensor([0x11] * 8 + [0xAA] * 4, dtype=torch.uint8).expand(len(rows), -1)
+        raw = torch.cat([spread(q >> 2), low.flatten(1), ones, half(step)], 1)
+        return raw.numpy().tobytes(), ((q.float() - 4) * step).view(value.shape)
     step = (rows.abs().amax(1, keepdim=True) / 31).to(torch.float16).float()
     q = ((rows / step).round() + 32).clamp(0, 63).to(torch.uint8)
     fine = q.view(-1, 2, 4, 32) >> 4
@@ -77,21 +95,47 @@ def publisher_names():
     return made
 
 
-def write_painter(root, weights, fast, seed):
-    """片方の重みを書き、差分を足し終えた正しい重み（配布元の名前から値へ）を返す。"""
+def eight(value, scaled):
+    """8 ビットの小数にした重みと、倍率と、読んだときの正しい値。"""
+    scale = value.abs().max() / 448 if scaled else torch.tensor(1.0)  # 448 は、この形で表せるいちばん大きい値
+    small = (value / scale).to(torch.float8_e4m3fn)
+    return small, scale, small.float() * scale
+
+
+def write_painter(root, weights, fast, seed, form=None):
+    """片方の重みを書き、差分を足し終えた正しい重み（配布元の名前から値へ）を返す。
+
+    form は、別の圧縮と形式。11 と 13 は GGUF の 3 ビットと 5 ビット、"fp8" と "fp8_scaled" は safetensors。省くと配布元の組み合わせ。"""
     from safetensors.torch import save_file
+    front = {"fp8": "diffusion_model.", "fp8_scaled": "model.diffusion_model."}.get(form)
     maker, tensors, right, extra = torch.Generator().manual_seed(seed), {}, {}, {}
     for name, shape in publisher_names().items():
         value = torch.randn(shape, generator=maker) * (1 if len(shape) == 1 and "norm" in name else shape[-1] ** -0.5)
-        kind = 1 if len(shape) != 2 or shape[-1] % 256 or not name.startswith("blocks") else 14 if ".v." in name or "ffn.2" in name else 12
-        data, right[name] = packed(value, kind)
-        tensors[name] = shape, kind, data
+        kind = 1 if len(shape) != 2 or shape[-1] % 256 or not name.startswith("blocks") else form if isinstance(form, int) else 14 if ".v." in name or "ffn.2" in name else 12
+        if front is None:
+            data, right[name] = packed(value, kind)
+            tensors[name] = shape, kind, data
+        elif form == "fp8" or kind != 1:
+            tensors[front + name], scale, right[name] = eight(value, form == "fp8_scaled")
+            if form == "fp8_scaled":  # 倍率の形は、配る人によって、数 1 つか、長さ 1 の並び
+                stem = front + name.removesuffix(".weight")
+                tensors[stem + ".scale_weight"] = scale if ".q." in name else scale.view(1)
+                tensors[stem + ".scale_input"] = torch.tensor(1.0)
+        else:
+            tensors[front + name] = value.half()
+            right[name] = value.half().float()
         if name.startswith("blocks") and len(shape) == 2:  # 差分は、注意と全結合の層にだけ付く
             down, up = torch.randn(4, shape[1], generator=maker) * 0.3, torch.randn(shape[0], 4, generator=maker) * 0.3
             stem = "diffusion_model." + name.removesuffix(".weight")
             extra.update({stem + ".lora_down.weight": down, stem + ".lora_up.weight": up, stem + ".alpha": torch.tensor(1)})
             right[name] = right[name] + 0.25 * up @ down  # 倍率は、alpha 1 ÷ 階数 4
-    write_gguf(root / weights, tensors)
+    if front is None:
+        write_gguf(root / weights, tensors)
+    else:
+        if form == "fp8_scaled":
+            tensors[front + "scaled_fp8"] = torch.zeros(0, dtype=torch.float8_e4m3fn)
+        (root / weights).parent.mkdir(parents=True, exist_ok=True)
+        save_file(tensors, str(root / weights), metadata={"format": "pt"})
     save_file(extra, str(root / fast))
     return right
 
@@ -122,6 +166,24 @@ def write_reader(root, count=3):
     (root / "tokenizer/tokenizer_config.json").write_text(json.dumps(
         {"tokenizer_class": "T5Tokenizer", "pad_token": "<pad>", "eos_token": "</s>", "unk_token": "<unk>", "extra_ids": 0}), encoding="utf-8")
     return reader
+
+
+def write_own_reader(path, reader):
+    """文を読む部品を、ほかのアプリの 1 つのファイルの形で書く。reader の重みも、書いた値に合わせる。"""
+    from safetensors.torch import save_file
+    tensors = {"scaled_fp8": torch.zeros(0, dtype=torch.float8_e4m3fn), "spiece_model": torch.zeros(9, dtype=torch.uint8)}
+    right = {}
+    for name, value in reader.state_dict().items():
+        if name == "encoder.embed_tokens.weight":
+            continue
+        if value.ndim == 2 and "bias" not in name:
+            tensors[name], scale, right[name] = eight(value, True)
+            tensors[name.removesuffix("weight") + "scale_weight"] = scale
+        else:
+            tensors[name], right[name] = value.half().contiguous(), value.half().float()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_file(tensors, str(path))
+    reader.load_state_dict({**right, "encoder.embed_tokens.weight": right["shared.weight"]})
 
 
 def write_model(root):
@@ -311,6 +373,70 @@ class PaintTest(unittest.TestCase):
         for root in (None, "", self.root / "無い"):
             with self.subTest(root=root), self.assertRaisesRegex(ValueError, "モデル一覧…"):
                 wan_a14b.frames(root, "a cat", (32, 32), 5, 1, lambda *_: None)
+
+
+SMALL_PAINTER = dict(width=256, deep=512, text=32, layers=2)
+SMALL_READER = dict(words=16, width=32, deep=64, heads=4, layers=2)
+
+
+@unittest.skipUnless(HAVE, "AI 用の部品がありません")
+class OwnTest(unittest.TestCase):
+    """ほかのアプリで使っている、別の圧縮と形式のファイルを、元の場所から読む。"""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.object(wan_a14b, "gpu", lambda: "cpu"))
+        self.enterContext(mock.patch.multiple(model, _PAINTER=SMALL_PAINTER, _READER=SMALL_READER))
+        self.cache, self.mine = self.folder / "hub", self.folder / "ほかのアプリ"
+        self.root = model.snapshot_root(self.cache)
+
+    def write(self, form):
+        """アプリの一式を作り、大きい重みを、手元の別の形の物に替える。前半と後半の正しい重みと、文を読む部品を返す。"""
+        shutil.rmtree(self.root, ignore_errors=True)
+        write_model(self.root)
+        ending = ".gguf" if isinstance(form, int) else ".safetensors"
+        paths = [self.mine / f"wan2.2_t2v_{name}_noise_14B_{form}{ending}" for name in ("high", "low")]
+        right = [write_painter(self.root, path, fast, seed, form)
+                 for seed, (path, fast) in enumerate(zip(paths, (wan_a14b.HIGH_FAST, wan_a14b.LOW_FAST)))]
+        reader = write_reader(self.root)
+        write_own_reader(self.mine / "umt5.safetensors", reader)
+        for path in (*self.root.glob("transformer/*.gguf"), *self.root.glob("text_encoder/*.safetensors")):
+            path.unlink()
+        return right, reader, [*paths, self.mine / "umt5.safetensors"]
+
+    def test_every_form_gives_the_answer_of_the_reference_model(self):
+        """形式ごとに、文を読む所から映像になるまでを、参照のモデルで同じ手順を踏んだ物と、数で比べる。"""
+        for form in (11, 13, "fp8", "fp8_scaled"):
+            with self.subTest(form=form):
+                right, reader, paths = self.write(form)
+                before = {path: path.read_bytes() for path in paths}
+                self.assertEqual(model.use_own(paths, self.cache), dict(zip(("high", "low", "reader"), map(str, paths))))
+                kept = []
+                with mock.patch.object(wan_a14b, "_show", lambda root, picture, notify: kept.append(picture) or []), \
+                        mock.patch.object(wan_a14b, "WORK", "float32"):
+                    wan_a14b.frames(self.root, "a cat", (32, 32), 5, 9, lambda *_: None)
+                high, low = map(reference, right)
+                with torch.inference_mode():
+                    words = torch.zeros(1, 512, 32)
+                    words[:, :3] = reader(torch.tensor([[3, 4, 1]]), torch.ones(1, 3)).last_hidden_state
+                    picture = torch.randn(1, 16, 2, 4, 4, generator=torch.Generator().manual_seed(9))
+                    for painter, now, after in ((high, 1, .9375), (high, .9375, 5 / 6), (low, 5 / 6, .625), (low, .625, 0)):
+                        picture = picture + (after - now) * painter(picture, torch.tensor([now * 1000]), words, return_dict=False)[0]
+                self.assertLess(float((kept[0] - picture).norm() / picture.norm()), 1e-3)
+                self.assertEqual({path: path.read_bytes() for path in paths}, before)
+                self.assertFalse(list(self.root.glob("transformer/*.gguf")))  # 写していない
+
+    def test_a_lost_or_broken_own_file_is_told_with_what_to_do(self):
+        _, _, paths = self.write("fp8")
+        model.use_own(paths, self.cache)
+        paths[1].write_bytes(b"\xff" * paths[1].stat().st_size)  # 大きさは同じまま、中身だけが壊れた物
+        with self.assertRaises(ValueError) as raised:
+            wan_a14b.frames(self.root, "a cat", (32, 32), 5, 1, lambda *_: None)
+        self.assertIn(str(paths[1]), str(raised.exception))
+        self.assertFalse(getattr(raised.exception, "model_broken", False))  # アプリの一式の照合では直らない
+        paths[1].unlink()
+        with self.assertRaisesRegex(ValueError, "モデル一覧…"):
+            wan_a14b.frames(self.root, "a cat", (32, 32), 5, 1, lambda *_: None)
 
 
 @unittest.skipUnless(HAVE, "AI 用の部品がありません")
@@ -505,6 +631,224 @@ class FetchTest(unittest.TestCase):
         files = model._FILES
         same = {item.sha256 for item in vace_model_store._FILES}
         self.assertEqual(model.held(self.cache, files), sum(item.size for item in files if item.sha256 in same))
+
+    def lend_own(self, *roles):
+        """手元のファイルを作り、見分けた役を返す代わりを入れる。"""
+        folder = self.cache.parent / (self.cache.name + "-own")
+        folder.mkdir(exist_ok=True)
+        self.addCleanup(shutil.rmtree, folder, True)
+        paths = {role: folder / f"{role}.gguf" for role in roles}
+        for path in paths.values():
+            path.write_bytes(b"mine")
+        self.enterContext(mock.patch.object(model, "recognize", lambda path: Path(path).stem.split("-")[0]))
+        return paths
+
+    def test_what_the_user_already_has_is_not_fetched(self):
+        paths = self.lend_own("high", "low", "reader")
+        self.assertFalse(model.fetched(model.snapshot_root(self.cache)))
+        self.assertEqual(set(model.use_own(paths.values(), self.cache)), {"high", "low", "reader"})
+        root, files = model.snapshot_root(self.cache), model.wanted(self.cache)
+        self.assertEqual(files, model.files_for(root))
+        self.assertEqual({item.path for item in files}, {item.path for item in model._COMMON} - {wan_a14b.HIGH, wan_a14b.LOW})
+        root = self.fetch()
+        self.assertEqual(len(self.asked), len(files))
+        self.assertTrue(model.fetched(root))
+        model.require_complete(root)
+        self.assertEqual(model.verified_root(self.cache), root)
+        from moviemaker import local_video
+        self.assertEqual(local_video.identify(root), "wan14")
+        env = {}
+        local_video.use_fetched({"engine": "wan14"}, env, self.cache)
+        self.assertEqual(env, {"MOVIEMAKER_WAN14": str(root)})
+        env = {}
+        local_video.configure({"engine": "wan14", "model_path": str(root), "model_profile": "wan22-a14b"}, env)
+        self.assertEqual(env["MOVIEMAKER_WAN14"], str(root))
+
+    def test_a_lost_or_changed_own_file_is_fetched_again(self):
+        paths = self.lend_own("high", "low", "reader")
+        model.use_own(paths.values(), self.cache)
+        root = self.fetch()
+        paths["low"].write_bytes(b"another size")
+        self.assertEqual(set(model.own(root)), {"reader"})  # 片方だけでは、作れない
+        self.assertFalse(model.fetched(root))
+        with self.assertRaises(video_model_store.ModelStoreError):
+            model.require_complete(root)
+        self.asked.clear()
+        self.fetch()
+        self.assertEqual({path.partition("/")[0] for _, _, path in self.asked}, {"HighNoise", "LowNoise"})
+        self.assertTrue(model.fetched(root))
+        model.forget_own(self.cache)
+        self.assertEqual(model.own(root), {})
+        self.assertFalse(model.fetched(root))
+        self.assertTrue(paths["reader"].is_file())
+        model.forget_own(self.cache)  # 覚えていないときに呼んでも、止まらない
+
+    def test_only_the_reader_or_only_the_painter_can_be_lent(self):
+        paths = self.lend_own("high", "low", "reader")
+        model.use_own([paths["reader"]], self.cache)
+        self.assertEqual({item.path for item in model.wanted(self.cache)}, {item.path for item in model._COMMON})
+        self.assertEqual(model.use_own([paths["high"]], self.cache), {})  # 片方だけは、使わない
+        self.assertEqual(set(model.own(model.snapshot_root(self.cache))), {"reader"})
+        model.use_own([paths["high"], paths["low"]], self.cache)  # 前に覚えた物は残る
+        self.assertEqual(set(model.own(model.snapshot_root(self.cache))), {"high", "low", "reader"})
+        model.forget_own(self.cache)
+        model.use_own([paths["high"], paths["low"]], self.cache)
+        for other, files in ((wan21_model_store, model._FULL_FILES), (wan22_model_store, model._FILES)):
+            place = self.put(other)  # 取得済みの物を使い回せる方を選ぶのは、これまでどおり
+            self.assertEqual({item.path for item in model.wanted(self.cache)}, {item.path for item in files} - {wan_a14b.HIGH, wan_a14b.LOW})
+            shutil.rmtree(place)
+
+    def test_the_finer_of_the_same_role_is_taken_and_the_apps_own_copy_is_not(self):
+        paths = self.lend_own("high", "low", "low-fine", "low-unknown")
+        paths["low-fine"].write_bytes(b"mine, and finer")
+        self.assertEqual(model.use_own(paths.values(), self.cache)["low"], str(paths["low-fine"]))
+        model.forget_own(self.cache)
+        root = self.fetch()
+        copies = [root / "transformer" / name for name in ("high.gguf", "low.gguf")]
+        for path in copies:
+            path.write_bytes(b"x")
+        self.assertEqual(model.use_own(copies, self.cache), {})  # アプリの置き場の物を「手元の物」と覚えると、取り直しも片付けもできなくなる
+        self.assertIs(model.files_for(root), model._FILES)
+
+    def test_the_people_with_the_whole_set_see_no_change(self):
+        root = self.fetch()
+        self.assertIs(model.wanted(self.cache), model._FILES)
+        self.assertIs(model.files_for(root), model._FILES)
+        self.assertEqual(model.own(root), {})
+        self.assertEqual(model.use_own([], self.cache), {})
+        self.assertFalse((root / wan_a14b.OWN).exists())
+
+    def test_a_broken_note_is_read_as_nothing(self):
+        root = self.fetch()
+        for text in ("", "[]", "{", '{"high": 3, "low": null, "sizes": 5}', '{"reader": "x"}', '{"reader": "\\u0000", "sizes": {"reader": 1}}'):
+            (root / wan_a14b.OWN).write_text(text, encoding="utf-8")
+            with self.subTest(text):
+                self.assertEqual(model.own(root), {})
+                self.assertEqual(model.snapshot_root(self.cache), root)
+
+    def test_a_place_that_cannot_be_written_keeps_the_note_in_the_spare_place(self):
+        """保存先に書けない PC では、代わりの場所に覚え、取得もそこへ入る。覚えた物と取得した物が別れると、作成が見つけられない。"""
+        paths = self.lend_own("high", "low", "reader")
+        home = model.snapshot_root(self.cache)
+        spare = self.cache.parent / (self.cache.name + "-spare")
+        self.addCleanup(shutil.rmtree, spare, True)
+        (home.parents[1]).write_bytes(b"")  # フォルダーの名前のファイルがあり、中を作れない
+        with mock.patch.object(video_model_store, "spare_hubs", lambda: (spare,)), \
+                mock.patch.object(video_model_store, "hub_folder", lambda: self.cache):
+            model.use_own(paths.values(), self.cache)
+            root = model.snapshot_root(self.cache)
+            self.assertIn(spare.resolve(), root.parents)
+            self.assertEqual(self.fetch(), root)
+            self.assertEqual(len(self.asked), len(model._COMMON) - 2)
+            self.assertEqual(set(wan_a14b.own(root)), {"high", "low", "reader"})
+            model.require_complete(root)
+            model.forget_own(self.cache)
+            self.assertEqual(wan_a14b.own(root), {})
+
+
+def heads(**change):
+    """T2V A14B の、重みの名前と形。"""
+    shape = {**model._PAINTER, "input": 16, **change}
+    wide, deep = shape["width"], shape["deep"]
+    with mock.patch.dict(SHAPE, num_attention_heads=1, attention_head_dim=wide, ffn_dim=deep, num_layers=shape["layers"]):
+        made = publisher_names()
+    made["patch_embedding.weight"] = wide, shape["input"], 1, 2, 2
+    made["text_embedding.0.weight"] = wide, shape["text"]
+    return made
+
+
+def write_heads(path, shapes, form="F16", **more):
+    """中身がどれも 0 の safetensors。"""
+    made, at = {"__metadata__": {"format": "pt"}}, 0
+    for name, shape in shapes.items():
+        size = {"F16": 2}.get(form, 1)
+        for side in shape:
+            size *= side
+        made[name] = {"dtype": form, "shape": list(shape), "data_offsets": [at, at + size]}
+        at += size
+    text = json.dumps({**made, **more}).encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(struct.pack("<Q", len(text)) + text + b"\0" * at)
+    return path
+
+
+class RecognizeTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_the_sizes_are_the_ones_of_the_published_model(self):
+        """本物の大きさの形で見分ける。1 つでも違えば、別のモデル。"""
+        names = {"wan2.2_t2v_high_noise_14B_fp16.safetensors": "high", "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q5_K_M.gguf": "high",
+                 "LowNoise/model.gguf": "low", "Wan2_2-T2V-A14B-LOW_fp8_e4m3fn_scaled_KJ.safetensors": "low", "wan22T2VHigh_v1.safetensors": "high",
+                 "HIGH/wan_low_noise.safetensors": "low",  # ファイルの名前を先に見る
+                 "Wan2_1-T2V-14B_fp8.safetensors": "", "wan_t2v_slowflow_14B.safetensors": "", "wan_high_low.safetensors": "",
+                 "wan_t2v_14B_low_vram.safetensors": "", "Wan2_1-T2V-14B_high.safetensors": "",
+                 "Wan2_2-T2V-A14B-HIGH_4_steps-250928-dyno-lightx2v_fp8.safetensors": "", "wan2.2_t2v_high_noise_lightning.safetensors": "",
+                 "wan2.2-rapid-high.safetensors": "", "wan2.2_high_4steps.safetensors": "", "wan2.2_high_8-step.safetensors": ""}
+        for name, role in names.items():
+            with self.subTest(name):
+                self.assertEqual(model._role(heads(), Path("モデル") / name), role)
+        good = Path("wan2.2_t2v_high_noise_14B.safetensors")
+        for change in (dict(input=36), dict(input=48, width=3072, deep=14336, layers=30), dict(layers=41), dict(text=512)):
+            with self.subTest(change):
+                self.assertEqual(model._role(heads(**change), good), "")
+        self.assertEqual(model._role({**heads(), "vace_blocks.0.norm3.weight": (5120,)}, good), "")
+        lacking = heads()
+        del lacking["blocks.39.ffn.2.bias"]
+        self.assertEqual(model._role(lacking, good), "")
+
+    def reader(self, layers=24, words=256384):
+        wide = model._READER["width"]
+        made = {"shared.weight": (words, wide), "encoder.final_layer_norm.weight": (wide,)}
+        for at in range(layers):
+            block = f"encoder.block.{at}.layer."
+            made.update({f"{block}0.SelfAttention.{name}.weight": (wide, wide) for name in "qkvo"})
+            made.update({f"{block}1.DenseReluDense.{name}.weight": (model._READER["deep"], wide) for name in ("wi_0", "wi_1")})
+            made[block + "1.DenseReluDense.wo.weight"] = wide, model._READER["deep"]
+            made[block + "0.SelfAttention.relative_attention_bias.weight"] = 32, model._READER["heads"]
+            made[block + "0.layer_norm.weight"] = made[block + "1.layer_norm.weight"] = (wide,)
+        return made
+
+    def test_the_reader_is_recognized_by_its_shape_alone(self):
+        path = Path("なんでも.safetensors")
+        self.assertEqual(model._role(self.reader(), path), "reader")
+        self.assertEqual(model._role(self.reader(layers=23), path), "")
+        self.assertEqual(model._role(self.reader(layers=25), path), "")
+        self.assertEqual(model._role(self.reader(words=32128), path), "")  # 別の言葉の表を持つ、同じ形のモデル
+
+    def test_files_are_told_apart_by_their_headings(self):
+        small = dict(width=8, deep=16, text=4, layers=2)
+        with mock.patch.multiple(model, _PAINTER=small, _READER=dict(words=16, width=8, deep=16, heads=2, layers=2)):
+            shapes = heads()
+            place = self.folder / "HighNoise" / "a.safetensors"
+            for front in ("", "diffusion_model.", "model.diffusion_model."):
+                write_heads(place, {front + name: shape for name, shape in shapes.items()}, "F8_E4M3")
+                with self.subTest(front):
+                    self.assertEqual(model.recognize(place), "high")
+                    self.assertEqual(model.recognize(str(place)), "high")
+            self.assertEqual(model.recognize(write_heads(self.folder / "umt5.safetensors", self.reader(2, 16))), "reader")
+            self.assertEqual(model.recognize(write_heads(place, shapes, "F8_E5M2")), "")  # 読めない型
+            whole = write_heads(place, shapes).read_bytes()
+            for data in (whole[:-1], whole[:50], b"", b"\xff" * 64, struct.pack("<Q", 2) + b"[]", struct.pack("<Q", 8) + b'{"a": 1}',
+                         b"GGUF", b"GGUF" + b"\xff" * 64, struct.pack("<Q", len(whole) - 8) + whole[8:]):
+                place.write_bytes(data)
+                with self.subTest(size=len(data)):
+                    self.assertEqual(model.recognize(place), "")
+            for path in (self.folder, self.folder / "無い.gguf", "", "\0"):
+                with self.subTest(path=path):
+                    self.assertEqual(model.recognize(path), "")
+
+    def test_a_long_number_at_the_top_does_not_read_the_whole_file(self):
+        """見出しの長さに見える所が大きい、別の種類のファイルで、数 GB をメモリーに読まない。"""
+        path = self.folder / "high.bin"
+        path.write_bytes(struct.pack("<Q", 4000) + b" " * 4000)
+        with mock.patch.object(wan_a14b, "LONGEST_HEAD", 3999), mock.patch.object(wan_a14b.json, "loads", side_effect=AssertionError("読んだ")):
+            self.assertEqual(model.recognize(path), "")
+
+    def test_the_screen_can_ask_without_loading_the_ai_parts(self):
+        path = write_heads(self.folder / "high.safetensors", {"a": (2,)})
+        code = "import sys; from moviemaker import wan_a14b_model_store as m; m.recognize(sys.argv[1]); sys.exit('torch' in sys.modules)"
+        self.assertEqual(subprocess.run([sys.executable, "-c", code, str(path)], cwd=HERE).returncode, 0)
 
 
 if __name__ == "__main__":
