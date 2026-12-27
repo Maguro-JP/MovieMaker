@@ -1865,7 +1865,7 @@ class Editor(QMainWindow):
         if t.startswith(("再生成","別案","作り直し")):
             from dataclasses import replace
             if not hasattr(self,"last_request"):
-                raise ValueError("まず「指示」から作成してください。")
+                raise ValueError(("この動画には、作り直せるだけの指示の記録がありません。" if self.last_video else "") + "まず「指示」から作成してください。")
             req = self.last_request
             change = raw.lstrip()[3:].lstrip(" ：:") if t.startswith("再生成") else raw.lstrip()[2 if t.startswith("別案") else 4:].lstrip(" ：:")
             if req.engine in TEXT_ENGINES:
@@ -2979,6 +2979,8 @@ class Editor(QMainWindow):
         self.history_folder_button = QPushButton("保存先を開く")
         self.history_folder_button.clicked.connect(self.open_history_folder)
         self.history_list.currentRowChanged.connect(self._update_history_buttons)
+        self.history_list.itemClicked.connect(self._take_from_history)
+        self.history_list.itemActivated.connect(self._take_from_history)
         self.history_all = QPushButton("全部を見る・削除")
         self.history_all.setToolTip("ここに出るのは、新しい方の 30 本です。「作った動画」を開くと、全部を見て、名前の変更や削除ができます。")
         self.history_all.clicked.connect(self.library_action.trigger)
@@ -3027,6 +3029,50 @@ class Editor(QMainWindow):
             self.video_mode.setCurrentIndex(index)
             self._choose_model()
         return bool(key == own or not path or entry.get("model_profile"))
+
+    def _take_from_history(self, _item=None):
+        """作成履歴で押した動画を、チャットの直しと「再生成」の対象にする。
+
+        並べ直しで動いた選択では替えない。頼んだ覚えの無い動画が、対象になるため。"""
+        row = self.history_list.currentRow()
+        if row < 0 or self._instruction_job is not None or self.job is not None:
+            return
+        entry = self._history_records[row]
+        path = entry["path"]
+        if self.last_video and same_name(path) == same_name(self.last_video):
+            return
+        if not Path(path).is_file():
+            self.statusBar().showMessage(f"ファイルが見つかりません: {path}")
+            return
+        picture = entry.get("reference") or ""
+        picture = picture if os.path.isfile(picture) and _readable_picture(picture) else ""
+        if self.artwork == self.last_illustration:  # 次の動画のために自分で選んだ資料絵は、替えない
+            self.artwork = picture
+            self.art_button.setText("資料絵  " + Path(picture).name if picture else "＋ 資料絵を選ぶ")
+        self.last_illustration = picture
+        self.last_video = self._created_video = path
+        self._lost_video, self._lost_art = "", ("", "")
+        self.__dict__.pop("last_request", None)
+        self._last_order = None
+        try:
+            request = _request_from_record(entry, path)
+        except ValueError:
+            pass  # 簡易アニメ、立ち絵の待機、書き出した動画には、作り直せるだけの記録が無い
+        else:
+            from dataclasses import replace
+            known = (request.engine, request.model_path) in self.video_folders.values()  # 登録を外したモデルは、場所を引き継がない
+            request = self.last_request = replace(request, model_path=request.model_path if known else "",
+                                                  model_profile=self._model_profile(request.engine, request.model_path) if known else "")
+            if request.engine in PICTURE_ENGINES:
+                self.video_draft = request
+        self._created_preview = QPixmap()
+        self._created_preview.loadFromData(first_frame_png(path))
+        if self.timeline.currentRow() < 0:
+            self.select(-1)
+        self._dirty()
+        self.chat.refresh()
+        self._update_repeat()
+        self.statusBar().showMessage(f"「{Path(path).name}」を選びました。チャットの直しは、この動画に掛かります。")
 
     def reuse_request(self, entry):
         """「作った動画」の「指示を再利用」。指示を、作ったときと同じ作り方で送れる欄に戻し、伝える文を返す。"""

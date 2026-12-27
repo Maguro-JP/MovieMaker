@@ -56,6 +56,8 @@ def carry(events, whole=(), english=False):
         found = list(_HERE.finditer(event)) or list(filter(None, [_ONLY.match(event)]))
         if found:
             place = found[-1][1]  # 家を出て、駅で待つ。今いるのは、後の方
+            if look := re.match(rf"[^、がは]{{1,8}}が[^、がは]{{0,6}}[うくぐすつぬぶむるた](?={re.escape(place)}[でをに][^、がは]{{0,12}}[がは])", event):
+                place = look[0] + place  # 雪が降る街を男が歩く。後の場面でも、雪は降っている
             if (gone := list(_GONE.finditer(event))) and gone[-1].start() >= found[-1].end() - 1:
                 place = ""
         elif _GONE.search(event):
