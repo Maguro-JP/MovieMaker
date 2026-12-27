@@ -466,10 +466,9 @@ class MotionQuestionTest(EditorCase):
         editor = self.editor()
         box = self.ask(editor)
         self.assertIn(fine_choice.CAMERA_ONLY, box.text())
-        self.assertIn("5 秒になります", box.text())
         self.press(box, "Wan 2.2 A14B で作る")
         req = self.job.call_args[0][0]
-        self.assertEqual((req.engine, req.seconds, req.size, req.prompt), ("wan14", 5, (832, 480), "草原を走る犬 8秒"))
+        self.assertEqual((req.engine, req.seconds, req.size, req.prompt), ("wan14", 8, (832, 480), "草原を走る犬 8秒"))
         self.assertEqual(editor.video_mode.currentData(), "wan14")
 
     def test_the_camera_only_answer_is_kept(self):

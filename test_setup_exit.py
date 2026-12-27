@@ -312,22 +312,22 @@ class SavedModelTest(Case):
             self.assertEqual(self.made().engine, "turbo")
             editor._instruction_job = None
 
-    def test_a_length_only_the_drawing_can_make_is_kept(self):
+    def test_a_length_of_many_scenes_is_not_refused(self):
         editor = self.editor("wan")
-        self.start(editor, "夕暮れの海岸に白い波が打ち寄せる 10秒")
-        self.assertIn(DRAW, editor.conversation.entries[-1]["content"])
-        editor.text_button.click()
-        self.assertEqual((self.made().engine, self.made().seconds), ("turbo", 10))
+        self.start(editor, "夕暮れの海岸に白い波が打ち寄せる 200秒")
+        self.assertIn("1〜180秒で指定", editor.conversation.entries[-1]["content"])
+        self.start(editor, "夕暮れの海岸に白い波が打ち寄せる 30秒")
+        self.assertNotIn("秒で指定", editor.conversation.entries[-1]["content"])
 
     def test_a_length_a_picture_model_cannot_make_is_kept(self):
         from moviemaker.chat_video import sample
         editor = self.editor("wan22")
         editor.artwork = str(sample())
-        self.start(editor, "夕暮れの海岸に白い波が打ち寄せる 9秒")
+        self.start(editor, "夕暮れの海岸に白い波が打ち寄せる 70秒")
         self.assertIn(DRAW, editor.conversation.entries[-1]["content"])
         self.assertTrue(editor.text_button.isVisible())
         editor.text_button.click()
-        self.assertEqual((self.made().engine, self.made().seconds, bool(self.made().reference)), ("turbo", 9, False))
+        self.assertEqual((self.made().engine, self.made().seconds, bool(self.made().reference)), ("turbo", 70, False))
 
     def test_words_that_are_not_a_movie_do_not_offer_the_button(self):
         self.absent.return_value = True

@@ -841,7 +841,7 @@ class ChatTests(unittest.TestCase):
         from moviemaker.chat_video import output_fps, video_prompt
         self.editor.last_video = str(self.root/"first.mp4")
         self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan"))
-        refusal = "この方式は1〜5秒で指定してください。"
+        refusal = "この方式は1〜180秒で指定してください。"
         with patch.object(self.editor,"start_instruction") as start, patch.object(self.editor,"open_studio") as studio:
             for name,text,error in (("数字","1"*10000,""),("全角の数字","１"*10000,""),("改行","\n"*10000,""),
                                     ("改行と文字","猫\n"*5000,""),("空白と数字","1 "*5000,""),("小数","1."*5000,""),
@@ -884,7 +884,7 @@ class ChatTests(unittest.TestCase):
         # 6 桁を超える数は、後ろの桁だけを読んで通さない
         for text,message in (("猫が歩く、10000004秒",refusal),("10000004秒。猫が歩く",refusal),("猫が歩く 10000004秒",refusal)):
             with self.subTest(text=text), self.assertRaises(ValueError) as caught:
-                video_prompt(text,5)
+                video_prompt(text,180)
             self.assertEqual(str(caught.exception),message)
         with self.assertRaises(ValueError):
             output_fps("猫が歩く 10000060fps")

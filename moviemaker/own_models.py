@@ -1,0 +1,228 @@
+"""この PC に、ほかのアプリ（ComfyUI、Stable Diffusion web UI、LM Studio など）が置いたモデルのファイルを見つける。
+
+同じ数十 GB を、もう一度取得させないため。見つけた物は読むだけで、動かさず、書き換えない。
+同じ中身かは、使うとき（video_model_store.OwnFiles）に、大きさと照合の値で確かめる。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import threading
+import time
+
+SMALLEST = 1_000_000   # これより小さい設定ファイルは、探すより取得する方が速い
+KINDS = (".safetensors", ".gguf", ".bin", ".pth", ".pt", ".onnx", ".model", ".json", ".sft")
+# モデルの置き場の中に、どれかがある（記号と大文字を除いた名前）
+MARKS = {"checkpoints", "stablediffusion", "diffusionmodels", "unet", "loras", "lora", "vae", "textencoders", "clip"}
+_SKIP = {"windows", "program files", "program files (x86)", "programdata", "users", "node_modules", "venv", "env", "site-packages", "recovery",
+         "perflogs", "msocache", "system volume information", "python_embeded", "steamapps", "steamlibrary", "proc", "sys", "dev", "run", "snap"}
+DEPTH = 4              # D:\\AI\\ComfyUI_windows_portable\\ComfyUI\\models まで届く深さ
+PATIENCE = 6.          # 置き場を探す秒数の上限。遅いドライブで、作業を待たせない
+MOST = 60_000          # 見るファイルの数の上限
+_ONLINE_ONLY = 0x1000 | 0x400000  # クラウドにだけ中身がある印。読むと、ダウンロードが始まる
+
+
+@dataclass(frozen=True)
+class Found:
+    path: Path
+    size: int
+
+
+_state = {"on": False, "files": (), "places": (), "at": 0.}
+_lock = threading.Lock()
+
+
+def enable():
+    """アプリの起動で呼ぶ。呼ぶまでは何も探さない（試験が、動かす PC にあるモデルに左右されないように）。"""
+    _state["on"] = True
+
+
+def start():
+    """アプリの起動で、画面を待たせずに探し始める。モデルの画面を開いたときに、答えが出ているように。"""
+    enable()
+    threading.Thread(target=scan, name="own-models", daemon=True).start()
+
+
+def _record():
+    from .model_paths import spare_hubs
+    return next(iter(spare_hubs())).parent / "own-models.json"
+
+
+def added() -> tuple[Path, ...]:
+    """ユーザーが足した置き場。ファイルそのもののこともある。"""
+    try:
+        kept = json.loads(_record().read_text(encoding="utf-8"))
+        return tuple(Path(item) for item in kept["places"] if isinstance(item, str))
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return _state.get("added", ())
+
+
+def _keep(places):
+    _state["added"] = tuple(places)  # 書けない PC でも、開いている間は覚えておく
+    _state["at"] = 0.
+    try:
+        path = _record()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"places": [str(item) for item in places]}, ensure_ascii=False), encoding="utf-8")
+    except (OSError, StopIteration):
+        pass
+
+
+def add(folder):
+    folder = Path(folder)
+    if folder not in added():
+        _keep((*added(), folder))
+
+
+def remove(folder):
+    _keep(tuple(item for item in added() if item != Path(folder)))
+
+
+def _drives():
+    if os.name != "nt":
+        return []
+    import ctypes
+    kernel = ctypes.windll.kernel32
+    # ネットワークと光学のドライブは、つながらないときに長く待つので見ない
+    return [Path(f"{letter}:\\") for at, letter in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+            if kernel.GetLogicalDrives() >> at & 1 and kernel.GetDriveTypeW(f"{letter}:\\") == 3]
+
+
+def _homes(env):
+    try:
+        home = Path.home()
+    except RuntimeError:
+        return []
+    return [home, *(home / name for name in ("Documents", "Desktop", "Downloads", "OneDrive/Documents", "OneDrive/Desktop")),
+            *(Path(env[name]) for name in ("APPDATA", "LOCALAPPDATA") if env.get(name))]
+
+
+def _is_store(names):
+    return len(MARKS & {re.sub(r"[^a-z]", "", name.lower()) for name in names}) >= 2
+
+
+def _extra(folder):
+    """ComfyUI の extra_model_paths.yaml に書いてある、ほかの置き場。"""
+    try:
+        text = (folder / "extra_model_paths.yaml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [Path(found.strip().strip("'\"")) for found in re.findall(r"^\s*base_path:\s*(.+?)\s*$", text, re.M)]
+
+
+def _stores(starts, ends):
+    """starts の下を、浅い所から順に見て、モデルの置き場を並べる。"""
+    found, seen = [], set()
+    level = [Path(item) for item in starts]
+    for _ in range(DEPTH + 1):
+        below = []
+        for folder in level:
+            if time.monotonic() > ends:
+                return found
+            key = os.path.normcase(folder)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                with os.scandir(folder) as entries:
+                    names = [item.name for item in entries if item.is_dir(follow_symlinks=False) or item.is_junction()]
+            except OSError:
+                continue
+            if _is_store(names):
+                found.append(folder)
+                continue
+            if "custom_nodes" in names:
+                found += _extra(folder)
+            below += [folder / name for name in names if name.lower() not in _SKIP and name[:1] not in "$."]
+        level = below
+    return found
+
+
+def places(env=None) -> tuple[Path, ...]:
+    """モデルの置き場。ユーザーが足した所、ほかのアプリの決まった所、探して見つけた所の順。"""
+    env = os.environ if env is None else env
+    homes = _homes(env)
+    known = [Path(env[name]) for name in ("HF_HUB_CACHE",) if env.get(name)]
+    known += [Path(env["HF_HOME"]) / "hub"] if env.get("HF_HOME") else []
+    if homes:
+        known += [homes[0] / name for name in (".cache/huggingface/hub", ".lmstudio/models", ".cache/lm-studio/models", "Downloads")]
+    both = [*added(), *known, *_stores([*homes, *_drives()], time.monotonic() + PATIENCE)]
+    out = []
+    for folder in both:
+        try:
+            if folder.exists() and not any(folder == old or folder.is_relative_to(old) for old in out):
+                out.append(folder)
+        except OSError:
+            continue
+    return tuple(out)
+
+
+def _files(folder, room):
+    out, seen = [], 0
+    for place, folders, names in os.walk(folder) if folder.is_dir() else [(folder.parent, [], [folder.name])]:
+        folders[:] = [name for name in folders if name.lower() not in ("node_modules", "venv", ".git", ".locks", "site-packages")]
+        blobs = os.path.basename(place) == "blobs"  # Hugging Face の置き場は、照合の値を名前にしていて、拡張子が無い
+        for name in names:
+            seen += 1
+            if seen > room:
+                return out, seen
+            if not blobs and not name.lower().endswith(KINDS):
+                continue
+            path = Path(place, name)
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            if info.st_size >= SMALLEST and not getattr(info, "st_file_attributes", 0) & _ONLINE_ONLY:
+                out.append(Found(path, info.st_size))
+    return out, seen
+
+
+def scan(fresh=True) -> tuple[Found, ...]:
+    """置き場にあるモデルのファイル。画面のスレッドからは呼ばない。fresh でなければ、1 分以内の答えを使い回す。"""
+    if not _state["on"]:
+        return ()
+    with _lock:
+        if not fresh and _state["at"] and time.monotonic() - _state["at"] < 60:
+            return _state["files"]
+        kept, room = {}, MOST
+        where = places()
+        for folder in where:
+            files, seen = _files(folder, room)
+            room -= seen
+            for item in files:
+                kept.setdefault(os.path.normcase(item.path), item)
+            if room <= 0:
+                break
+        _state.update(files=tuple(kept.values()), places=where, at=time.monotonic())
+        return _state["files"]
+
+
+def seen() -> tuple[Found, ...]:
+    """最後に探した答え。探さないので、画面のスレッドから呼べる。"""
+    return _state["files"] if _state["on"] else ()
+
+
+def matching(files):
+    """files のどれかと同じ大きさのファイルの場所。中身は、使うときに確かめる。"""
+    sizes = {item.size for item in files if item.size >= SMALLEST}
+    return [item.path for item in scan(fresh=False) if item.size in sizes]
+
+
+def usable(files):
+    """files のうち、この PC に同じ大きさのファイルがある物。中身は、使うときに確かめる。"""
+    sizes = {item.size for item in seen()}
+    return tuple(item for item in files if item.size >= SMALLEST and item.size in sizes)
+
+
+def summary():
+    """見つかった置き場の、画面に出す文。"""
+    where = _state["places"] if _state["on"] else ()
+    holding = [folder for folder in where if any(item.path.is_relative_to(folder) for item in seen())]
+    if not holding:
+        return "この PC で、ほかのアプリのモデルは見つかっていません。"
+    more = f"、ほか {len(holding) - 2} か所" if len(holding) > 2 else ""
+    return f"この PC にあるモデルを使い回します（{'、'.join(map(str, holding[:2]))}{more}）。"

@@ -131,7 +131,7 @@ class TextMovieTest(unittest.TestCase):
         self.assertTrue(self.seen(form.engine, "wan"))
         form.engine.setCurrentIndex(form.engine.findData("wan14"))
         self.assertFalse(self.seen(form.engine, "wan"))
-        self.assertEqual(form.seconds.maximum(), 5)
+        self.assertEqual(form.seconds.maximum(), 180)
         self.assertIn("12 GB", form.explanation.text())
 
     def test_the_short_film_uses_it_at_the_full_size(self):

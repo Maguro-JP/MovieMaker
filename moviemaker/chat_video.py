@@ -178,7 +178,8 @@ def require_startable(text, engine, fps):
     資料絵を選んでもらう前に呼ぶ。選んだあとで断ると、選んだ手間が無駄になる。"""
     if engine not in ("wan22", "vace", "ltx"):
         return
-    prompt = video_prompt(text, 10 if engine == "ltx" else 5)[1]
+    from .long_movie import longest
+    prompt = video_prompt(text, longest(engine))[1]
     output_fps(text, fps)
     require_picture(prompt, engine)
 
@@ -239,8 +240,9 @@ def require_reference(reference):
 
 def require_length(engine, seconds):
     """前の依頼の秒数が、選択中の生成モデルの上限を超えるときは、短くして作らずに断る。"""
-    if engine in ("wan14","wan","wan22","vace") and seconds>5:
-        raise ValueError("このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
+    from .long_movie import longest
+    if seconds>longest(engine):
+        raise ValueError(f"このモデルは{longest(engine)}秒までです。条件を維持するには別のモデルを選んでください。")
 
 
 # 前の依頼を作り直す頼み方。「別案の衣装を着た人が歩く」のような普通の依頼を取り違えないよう、
@@ -259,8 +261,9 @@ def variant(previous, change, reference, output, *, engine, fps):
     """前の依頼 previous の文に change を足し、資料絵 reference と生成モデル engine で作り直す依頼を返す。
 
     前と同じ動画にならないよう、シードを変える。変更に秒数と fps が書かれていれば、初めての依頼と同じ読み方で使う。"""
+    from .long_movie import longest
     require_reference(reference)
-    seconds, change = video_prompt(change, 10 if engine=="ltx" else 5, None)
+    seconds, change = video_prompt(change, longest(engine), None)
     if seconds is None:
         seconds = previous.seconds
         require_length(engine, seconds)
@@ -279,7 +282,8 @@ def request(reference,text,output,previous=None,wan=False,*,engine=None,model_pa
     engine = engine or ("wan22" if wan else "portrait")
     if engine in ("wan22","ltx","vace"):
         size = video_size(reference, engine)
-        seconds, prompt = video_prompt(text, 10 if engine=="ltx" else 5)
+        from .long_movie import read
+        seconds, prompt = read(text, engine)
         anchor = _anchored(text)
         return Request(prompt,None,seconds,output_fps(text,fps),str(output),stabilize=stabilize,size=size,anchor=anchor,engine=engine,reference=str(reference),model_path=model_path,seed=seed)
     if re.search("歩[くきい]|走[るりっ]|踊|ジャンプ|飛び|振り向|手を振|回転|ダンス|立ち上が",text):

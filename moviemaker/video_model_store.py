@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import errno
 import hashlib
 import hmac
@@ -432,26 +432,28 @@ class LocalFiles:
     写したあとの照合は、取得のときと同じに行う。選んだフォルダーの中は変えない。
     """
 
-    def __init__(self, folder, files, cancel=None):
+    def __init__(self, folder, files, cancel=None, tell=None):
         sizes = {item.size for item in files}
         self._found, hashes = {}, {}
-        for place, _, names in os.walk(folder):
-            _cancelled(cancel)
-            for name in names:
-                path = Path(place, name)
-                with suppress(OSError):
-                    size = path.stat().st_size
-                    if size in sizes and path.is_file():
-                        self._found.setdefault(size, []).append(path)
+        for path in self._each(folder, cancel):
+            with suppress(OSError):
+                size = path.stat().st_size
+                if size in sizes and path.is_file():
+                    self._found.setdefault(size, []).append(path)
         self._paths = {}
         for item in files:
             for path in self._found.get(item.size, ()):
                 with suppress(OSError):
                     if path not in hashes:
+                        if tell:
+                            tell(path)
                         hashes[path] = self._sum(path, cancel)
                     if hashes[path] == item.sha256:
                         self._paths[item.sha256] = path
                         break
+
+    def paths(self):
+        return dict(self._paths)
 
     @staticmethod
     def _sum(path, cancel):
@@ -462,6 +464,11 @@ class LocalFiles:
                 sha.update(chunk)
         return sha.hexdigest()
 
+    def _each(self, folder, cancel):
+        for place, _, names in os.walk(folder):
+            _cancelled(cancel)
+            yield from (Path(place, name) for name in names)
+
     def has(self, item):
         return item.sha256 in self._paths
 
@@ -471,6 +478,45 @@ class LocalFiles:
         src = self._paths[item.sha256].open("rb")
         src.seek(start)
         return src
+
+
+class OwnFiles(LocalFiles):
+    """この PC の、ほかのアプリの置き場で見つけたファイル。足りない分は通信で取得する。folder は、ファイルの場所の並び。"""
+
+    def _each(self, folder, cancel):
+        yield from folder
+
+
+_own = ContextVar("own", default=None)  # いまの取得で、通信より先に使うファイル（OwnFiles）
+
+
+@contextmanager
+def using_own(own):
+    """この間の取得は、own にある物を先に使い、無い物だけを通信で取得する。"""
+    current = _own.set(own)
+    try:
+        yield
+    finally:
+        _own.reset(current)
+
+
+_link = os.link
+
+
+def _borrow(states):
+    """own にある物を、写さずにつなげる。同じドライブなら、場所も時間も使わない。つなげない物は、取得のときに写す。
+
+    中身は OwnFiles が照合してあるので、照合済みとして返す。"""
+    own, out = _own.get(), []
+    for state in states:
+        if own is not None and state.status == "missing" and own.has(state.artifact):
+            with suppress(OSError):
+                state.path.parent.mkdir(parents=True, exist_ok=True)
+                _link(own.paths()[state.artifact.sha256].resolve(), state.path)
+                state = replace(state, status="verified")
+                _partial_path(state.path).unlink(missing_ok=True)  # 途中まで取得してあった分は、もう要らない
+        out.append(state)
+    return tuple(out)
 
 
 def lacking(root, files, local) -> tuple:
@@ -498,6 +544,9 @@ def using_local(local):
 def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISION):
     if local := _local.get():
         return local.open(artifact, start)
+    if (own := _own.get()) and own.has(artifact):
+        with suppress(OSError):  # 照合のあとに消えたか、読めなくなった物は、配布元から取得する
+            return own.open(artifact, start)
     path = quote(artifact.path, safe="/")
     url = f"https://huggingface.co/{repository}/resolve/{revision}/{path}?download=true"
     headers = {"Accept-Encoding": "identity"}
@@ -1317,7 +1366,7 @@ def back_note(root, spare):
 
 
 def _install_at(root, files, opener, progress, cancel, resume, line, mark):
-    states = _check_all(root, files, progress, cancel)
+    states = _borrow(_check_all(root, files, progress, cancel))
     invalid = [_shown(root, s.path) for s in states if s.status == "invalid"]
     wanted = [s.artifact for s in states if s.status != "verified"]
     if wanted and Path(root.anchor).exists() and (error := _refusal(root, wanted)):

@@ -29,8 +29,8 @@ from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
 from .getting_started import BIGGER, DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
-from . import fine_choice, one_cut
-from .instruction import InstructionJob, Instructions, Request, WAN_SECONDS
+from . import fine_choice, long_movie, one_cut
+from .instruction import InstructionJob, Instructions, Request
 from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
 from .model_paths import shared_hub_dir
@@ -188,7 +188,7 @@ def _request_from_record(record, destination):
         raise ValueError("指示の項目が足りません。") from exc
     # 数の範囲は、画面で選べる値に合わせる。手で書き換えた大きな値のまま、作り直しを始めないため。
     size = request.size if isinstance(request.size, tuple) and len(request.size) == 2 else (0, 0)
-    whole = ((request.seconds, 1, 10), (request.fps, 8, 120), (request.crf, 0, 51),
+    whole = ((request.seconds, 1, long_movie.LONGEST), (request.fps, 8, 120), (request.crf, 0, 51),
              (request.seed, 0, 2147483647), (request.density, 1, 8),
              (size[0], 1, MAX_REQUEST_SIDE), (size[1], 1, MAX_REQUEST_SIDE))
     texts = (request.prompt, request.engine, request.reference, request.model_path, request.model_profile)
@@ -1287,8 +1287,8 @@ class Editor(QMainWindow):
     def _explain_length(self, exc, engine, model_path):
         """長さの断り exc に、AI 作画で作る出口を付ける。まだ使えない生成モデルの上限に合わせて、文を書き直させない。"""
         from .getting_started import drawing_instead
-        told = "秒で指定" in str(exc) and drawing_instead(engine, model_path) and self._offer_drawing()
-        return ValueError(f"{exc}\n{told}AI 作画で作れる長さは 1〜10 秒です。" if told else str(exc))
+        told = "秒で指定" in str(exc) and engine not in TEXT_ENGINES and drawing_instead(engine, model_path) and self._offer_drawing()
+        return ValueError(f"{exc}\n{told}AI 作画で作れる長さは 1〜{long_movie.LONGEST} 秒です。" if told else str(exc))
 
     def _make_from_text(self):
         """入力欄の文（空なら断った文）を、文章だけで作れる生成モデルで、新しい動画にする。選んであった物は、設定に残す。
@@ -1483,14 +1483,12 @@ class Editor(QMainWindow):
         if self.job is not None:
             raise ValueError("プレビュー・書き出しが終わってから生成してください。")
         from dataclasses import replace
-        from .chat_video import require_length
         previous = self._previous_request()
         if previous is None:
             raise ValueError("作り直す前の依頼がまだ無いため、まず作りたい動画の内容を書いて送信してください（例: 猫が歩く 4秒）。")
         if previous.reference:
             raise ValueError("資料絵を受け取れる動画モデルを選んでください。")
         engine,model_path = self.video_backend()
-        require_length(engine,previous.seconds)
         # 簡易アニメの寸法、元絵、題材は、この生成モデルでは使わない。
         self.start_instruction(replace(previous,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),
                                        density=self._picture_density(previous.density) if engine=="turbo" else previous.density,
@@ -1753,10 +1751,10 @@ class Editor(QMainWindow):
         notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and (default or has_edit_word(t)) else ""
         notice = "\n".join(filter(None, (self._text_only_note, notice)))
         if not edit and mode in TEXT_ENGINES and not t.startswith(("再生成","別案","作り直し")):
-            from .chat_video import output_fps, video_prompt
+            from .chat_video import output_fps
             content = without_generate_mark(raw)
             try:
-                seconds, prompt = video_prompt(content, 10 if mode == "turbo" else 5)
+                seconds, prompt = long_movie.read(content, mode)
             except ValueError as exc:
                 raise self._explain_length(exc, mode, model_path) from exc
             self._start_text(prompt, seconds, output_fps(content,self._video_fps()), marked=content != raw)
@@ -1792,17 +1790,9 @@ class Editor(QMainWindow):
             change = raw.lstrip()[3:].lstrip(" ：:") if t.startswith("再生成") else raw.lstrip()[2 if t.startswith("別案") else 4:].lstrip(" ：:")
             if req.engine in TEXT_ENGINES:
                 from .chat_video import added_length, variant_change
-                # 前の版で作った長い依頼は、短くして作らず、作れる秒数を書いてもらう（「指示」タブと同じ上限）。
-                too_long = (f"前の動画は {req.seconds} 秒ですが、AI 動画 / {MOVIE_NAMES.get(req.engine)} は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
-                            f"「再生成 {WAN_SECONDS}秒」のように、長さを最後に添えて送信してください。") if req.engine in TEXT_MOVIES and req.seconds>WAN_SECONDS else ""
-                try:
-                    seconds,rest = added_length(variant_change(raw) or change, 10 if req.engine=="turbo" else WAN_SECONDS)
-                except ValueError as exc:
-                    raise ValueError("\n".join(filter(None,(str(exc),too_long)))) from exc
+                seconds,rest = added_length(variant_change(raw) or change, long_movie.LONGEST)
                 if seconds is not None:
                     req,change = replace(req,seconds=seconds),rest
-                elif too_long:
-                    raise ValueError(too_long)
             prompt = req.prompt+("。"+change if change else "")
             if req.engine=="simple":
                 from .provider import apply_change, read_scene
@@ -1883,8 +1873,8 @@ class Editor(QMainWindow):
         if self.job is not None:
             raise ValueError("プレビュー・書き出しが終わってから生成してください。")
         content = without_generate_mark(raw)
-        limit = 10 if self.video_backend()[0] == "turbo" else 5
-        seconds, prompt = video_prompt(content, limit, fit=True)
+        limit = long_movie.longest(self.video_backend()[0])
+        seconds, prompt = long_movie.read(content, self.video_backend()[0], fit=True)
         notes = []
         try:
             video_prompt(content, limit)
@@ -3155,10 +3145,11 @@ class Editor(QMainWindow):
         self._drew_fine, self._standard_why = False, ""
         self.fine_button.hide()
         note = self._action_note(req) if req.engine == "turbo" else ""
-        several = one_cut.note(req.prompt, req.engine, req.seconds) if req.engine in TEXT_ENGINES else ""
+        split = long_movie.plan_note(req)
+        several = "" if split else one_cut.note(req.prompt, req.engine, req.seconds) if req.engine in TEXT_ENGINES else ""
         self._story_text = req.prompt if several else ""
         self.story_button.setVisible(bool(several))
-        self.conversation.post("\n".join(filter(None, (f"作成中  {model}  {req.seconds}秒  シード {req.seed}", note, several))))
+        self.conversation.post("\n".join(filter(None, (f"作成中  {model}  {req.seconds}秒  シード {req.seed}", note, split, several))))
         self._instruction_job = InstructionJob(req, self)
         if req.engine in ("wan14","wan","vace","wan22","ltx"):
             native = 16 if req.engine in ("wan14","wan","vace") else 24
@@ -3208,10 +3199,9 @@ class Editor(QMainWindow):
         「カメラだけで作る」を選んだら、アプリを閉じるまで聞かない。"""
         from .getting_started import text_movie
         name = MOVIE_NAMES[text_movie()]
-        shorter = f"長さは {WAN_SECONDS} 秒になります。" if req.seconds > WAN_SECONDS else ""
         box = self._motion_box = QMessageBox(
             QMessageBox.Icon.Question, "動作を頼む指示です",
-            "いまの生成モデル「AI 作画」では、" + fine_choice.CAMERA_ONLY + f"\n\n「{name}」なら、動作まで動かして作ります。" + shorter +
+            "いまの生成モデル「AI 作画」では、" + fine_choice.CAMERA_ONLY + f"\n\n「{name}」なら、動作まで動かして作ります。"
             "準備や取得が残っていれば、大きさを見せてから始めます。", parent=self)
         move = box.addButton(f"{name} で作る", QMessageBox.ButtonRole.AcceptRole)
         still = box.addButton("カメラだけで作る", QMessageBox.ButtonRole.DestructiveRole)
@@ -3244,7 +3234,7 @@ class Editor(QMainWindow):
         engine = text_movie()
         path = _downloaded_video_folder(engine)
         new = replace(req, engine=engine, model_path=path, model_profile=_MANAGED_VIDEO_PROFILES[engine][0] if path else "",
-                      size=MOVIE_SIZES[engine], density=fine_choice.STANDARD, seconds=min(req.seconds, WAN_SECONDS), stabilize=self.stabilize.isChecked())
+                      size=MOVIE_SIZES[engine], density=fine_choice.STANDARD, stabilize=self.stabilize.isChecked())
         if from_chat:
             from .chat_video import output_fps
             self._lent = ""
@@ -3770,6 +3760,8 @@ def main() -> int:
     from .startup import open_editor
     debuglog.start(__version__)
     clear_unfinished_later()
+    from . import own_models
+    own_models.start()
     if "--full-check" in sys.argv[1:-1]:
         # 配布した物で、AI の準備から動画ができるまでを通す確認。普段の設定と履歴は使わない。
         from .full_check import FullCheck

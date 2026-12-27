@@ -4,6 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
 import tempfile
 import unittest
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor, QImage
@@ -164,8 +165,8 @@ class TestVariantWithPicture(Case):
         again = self.send("別案 夜にして 5秒 30fps")
         self.finish()
         self.assertEqual((again.seconds, again.fps), (5, 30))
-        self.assertIsNone(self.send("別案 夜にして 6秒"))
-        self.assertIn("1〜5秒", self.reply())
+        self.assertIsNone(self.send("別案 夜にして 61秒"))
+        self.assertIn("1〜60秒", self.reply())
 
     def test_rate_written_in_the_previous_request_is_kept(self):
         self.make("wan22", WALK + " 3秒 30fps", self.art)
@@ -191,13 +192,17 @@ class TestVariantWithPicture(Case):
                 self.assertTrue(again.prompt.startswith(first.prompt), again.prompt)
 
     def test_too_long_request_is_refused_as_in_the_same_condition(self):
-        self.make("ltx", WALK + " 8秒", self.art)
-        for engine in ("wan22", "vace"):
+        first = self.make("ltx", WALK + " 8秒", self.art)
+        self.assertEqual(first.seconds, 8)
+        for engine in ("wan22", "vace"):  # 1 回で作れるより長い依頼は、場面に分けて作る
             self.choose(engine)
-            for text in ("再生成", "別案", "別案 夜にして"):
-                with self.subTest(engine=engine, text=text):
-                    self.assertIsNone(self.send(text))
-                    self.assertEqual(self.reply(), "このモデルは5秒までです。条件を維持するには別のモデルを選んでください。")
+            self.assertEqual(self.send("別案 夜にして").seconds, 8, engine)
+            self.finish()
+        self.w.last_request = self.w._last_order = replace(self.w.last_request, seconds=61)
+        for text in ("再生成", "別案", "別案 夜にして"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.send(text))
+                self.assertEqual(self.reply(), "このモデルは60秒までです。条件を維持するには別のモデルを選んでください。")
         self.assertEqual(self.send("別案 夜にして 5秒").seconds, 5)
 
     def test_stopped_or_failed_request_is_the_previous_one(self):
@@ -360,8 +365,8 @@ class TestSameConditionWithoutPicture(Case):
             self.assertEqual(self.reply(), "資料絵を受け取れる動画モデルを選んでください。")
         self.w.start_tab_instruction(Request(WALK, None, first.seconds, 30, str(self.root / "s.mp4")))
         self.finish()
-        self.assertIsNone(self.send("同じ条件で生成"))
-        self.assertIn("5秒まで", self.reply())
+        self.assertEqual(self.send("同じ条件で生成").seconds, 8)
+        self.finish()
         with patch.object(self.w, "job", object()):
             self.assertIsNone(self.send("同じ条件で生成"))
             self.assertIn("書き出しが終わってから", self.reply())
@@ -374,42 +379,26 @@ class TestSameConditionWithoutPicture(Case):
                 self.finish()
                 self.assertEqual((again.prompt, again.seed), (prompt, first.seed + number))
 
-    def test_variant_of_a_too_long_request_needs_a_length_it_can_make(self):
-        # 前の版で作った 8 秒の依頼。5 秒分のコマを 8 秒に引き伸ばすと、動きが遅くなる
+    def test_variant_of_a_long_request_keeps_its_length(self):
         old = Request(WALK, None, 8, 16, str(self.root / "old.mp4"), size=(640, 360), engine="wan", seed=7)
         self.choose("wan")
-        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.root / "alt.mp4"), "")):
-            for text, refusal in (("再生成", "再生成 5秒"), ("別案 夜にして", "再生成 5秒"), ("作り直し", "再生成 5秒"), ("別案 7秒", "1〜5秒"),
-                                  # 出来事の秒数は、長さの指定ではない
-                                  ("別案 2秒後に振り向く", "再生成 5秒"), ("別案 10秒数える", "再生成 5秒"), ("別案 1秒、2秒、3秒と数える", "再生成 5秒"),
-                                  ("別案 3秒間止まって歩く", "再生成 5秒"), ("別案 振り向くのは最後の 2秒", "再生成 5秒"), ("再生成 2.5秒", "整数"),
-                                  ("再生成 0秒", "1〜5秒"), ("再生成 " + "1" * 5000 + "秒", "1〜5秒")):
-                with self.subTest(text=text[:20]):
-                    self.w.last_request = old
-                    # 保存先は聞かずに断る
-                    with patch.object(QFileDialog, "getSaveFileName", side_effect=AssertionError("保存先を選ぶ窓が開きました")):
-                        self.assertIsNone(self.send(text))
-                    self.assertIn(refusal, self.reply())
-                    # どの断りにも、前の動画が長すぎるという理由と、直し方を書く
-                    self.assertIn("前の動画は 8 秒", self.reply())
-                    self.assertIn("再生成 5秒", self.reply())
-            for text, prompt, seconds in (("再生成 5秒", WALK, 5), ("別案 夜にして。3秒", WALK + "。夜にして", 3), ("別案 夜にして 3秒", WALK + "。夜にして", 3),
-                                          ("別案 2秒後に振り向く 5秒", WALK + "。2秒後に振り向く", 5), ("別案 10秒数える。4秒", WALK + "。10秒数える", 4)):
-                with self.subTest(text=text):
-                    self.w.last_request = old
-                    again = self.send(text)
-                    self.assertIsNotNone(again, self.reply())
-                    self.finish()
-                    self.assertEqual((again.prompt, again.seconds, again.engine, again.seed), (prompt, seconds, "wan", 8))
-            # 8 秒まで作れる生成モデルの依頼は、今までどおり作る
-            self.w.last_request = Request(WALK, None, 8, 24, str(self.root / "t.mp4"), size=(1280, 720), engine="turbo", seed=7)
-            again = self.send("再生成")
-            self.finish()
-            self.assertEqual((again.prompt, again.seconds, again.engine), (WALK, 8, "turbo"))
+        for text, prompt, seconds in (("再生成", WALK, 8), ("別案 夜にして", WALK + "。夜にして", 8), ("別案 2秒後に振り向く", WALK + "。2秒後に振り向く", 8),
+                                      ("再生成 5秒", WALK, 5), ("別案 夜にして。3秒", WALK + "。夜にして", 3), ("別案 10秒数える。4秒", WALK + "。10秒数える", 4)):
+            with self.subTest(text=text):
+                self.w.last_request = old
+                again = self.send(text)
+                self.assertIsNotNone(again, self.reply())
+                self.finish()
+                self.assertEqual((again.prompt, again.seconds, again.engine, again.seed), (prompt, seconds, "wan", 8))
+        for text, refusal in (("再生成 2.5秒", "整数"), ("再生成 0秒", "1〜180秒"), ("再生成 " + "1" * 5000 + "秒", "1〜180秒")):
+            with self.subTest(text=text[:20]):
+                self.w.last_request = old
+                self.assertIsNone(self.send(text))
+                self.assertIn(refusal, self.reply())
 
     def test_length_added_to_a_text_only_request_is_used(self):
         with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.root / "alt.mp4"), "")):
-            for engine, seconds, wrong, limit in (("wan", 5, 6, 5), ("turbo", 8, 11, 10)):
+            for engine, seconds, wrong, limit in (("wan", 5, 181, 180), ("turbo", 8, 181, 180)):
                 self.choose(engine)
                 old = Request(WALK, None, seconds, 24, str(self.root / "old.mp4"), size=(640, 360), engine=engine, seed=7)
                 for text, change, length in (

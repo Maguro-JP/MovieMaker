@@ -1639,7 +1639,7 @@ class FirstTimeEditingTest(unittest.TestCase):
         owner._video_fps = lambda: 24
         owner.can_generate_from_studio = lambda: True
         owner.chat_command = lambda raw: started.append(raw) or ""
-        for text, refusal in (("生成: 猫が歩く 11秒", "1〜10秒"), ("生成: 猫が歩く 25fps", "fpsから"), ("生成: 4秒", "絵の内容"),
+        for text, refusal in (("生成: 猫が歩く 181秒", "1〜180秒"), ("生成: 猫が歩く 25fps", "fpsから"), ("生成: 4秒", "絵の内容"),
                               ("生成: 猫が歩く 10秒", "")):
             with self.subTest(text):
                 studio = Studio(self.d.settings, owner)

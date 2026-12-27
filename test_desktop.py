@@ -63,7 +63,7 @@ class TestDesktop(unittest.TestCase):
 
     def test_chat_video_duration_is_validated_before_starting(self):
         self.w.artwork = self.paths[0]
-        for engine, limit in (("wan",5),("wan22",5),("vace",5),("ltx",10)):
+        for engine, limit in (("wan",180),("wan22",60),("vace",60),("ltx",60)):
             self.w.video_mode.setCurrentIndex(self.w.video_mode.findData(engine))
             self.w.video_mode.activated.emit(self.w.video_mode.currentIndex())  # 画面で選んだときと同じに、選んだ物を覚えさせる
             for prompt, expected in (
@@ -1176,7 +1176,7 @@ class TestDesktop(unittest.TestCase):
         self.assertEqual(other.last_request.seconds, 4)
         self.assertNotIn("読み取れません", other.statusBar().currentMessage())
         for index, change in enumerate((
-                {"seconds": 10 ** 12}, {"seconds": 11}, {"fps": 7}, {"fps": 1000}, {"engine": "知らない方式"},
+                {"seconds": 10 ** 12}, {"seconds": 181}, {"fps": 7}, {"fps": 1000}, {"engine": "知らない方式"},
                 {"motion": float("nan")}, {"motion": float("inf")}, {"motion": -1}, {"motion": 1e9},
                 {"size": [10 ** 9, 360]}, {"seed": 2 ** 31}, {"crf": 52}, {"density": 0}, {"density": 10 ** 6})):
             with self.subTest(change=change):

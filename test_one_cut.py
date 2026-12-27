@@ -32,7 +32,7 @@ class ScenesTest(unittest.TestCase):
 
 
 class EditorTest(test_fine_choice.EditorCase):
-    TEXT = "侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく 8秒"
+    TEXT = "侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく 4秒"  # 場面ごとに分けられない短さを、自分で書いた
 
     def test_the_start_tells_and_offers_a_short_film(self):
         editor = self.editor()
@@ -49,6 +49,14 @@ class EditorTest(test_fine_choice.EditorCase):
         editor._instruction_job.stop.assert_called_once()  # 短編の作成と、同時に動かさない
         editor._instruction_job = None
         self.send(editor, "草原を走る犬 8秒")
+        self.assertTrue(editor.story_button.isHidden())
+
+    def test_scenes_are_made_and_joined_without_asking(self):
+        editor = self.editor()
+        self.send(editor, "侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく")
+        told = editor.conversation.entries[-1]["content"]
+        self.assertIn("3 場面に分けて", told)
+        self.assertIn("12秒", told)
         self.assertTrue(editor.story_button.isHidden())
 
     def test_the_other_entries_open_an_empty_short_film(self):
