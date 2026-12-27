@@ -469,6 +469,16 @@ class MakeTest(unittest.TestCase):
                 done = ffmpeg_run(["-nostdin", "-i", again.destination, "-map", "0:v", "-f", "null", "-"], capture_output=True, timeout=60)
                 self.assertEqual(int(re.findall(rb"frame=\s*(\d+)", done.stderr)[-1]), seconds * fps)
 
+    def test_rewritten_scenes_stay_when_the_length_changes(self):
+        again = long_movie.settled(long_movie.redo(self.request, "a.mp4", 2, "敵が逃げる"))
+        longer = long_movie.of_length(again, 20)
+        self.assertEqual((longer.seconds, sum(seconds for _, seconds in longer.parts)), (20, 20))
+        self.assertTrue(any(text.startswith("敵が逃げる") for text, _ in longer.parts))
+        self.assertFalse(any("戦う" in text for text, _ in longer.parts))
+        shortest = long_movie.of_length(again, 2)
+        self.assertEqual((shortest.parts, "敵が逃げる" in shortest.prompt), ((), True))
+        self.assertEqual(long_movie.parts_of(shortest), [(shortest.prompt, 2)])
+
     def test_scenes_that_go_on_are_made_again_to_the_end(self):
         art = self.root / "art.png"
         art.write_bytes(b"")

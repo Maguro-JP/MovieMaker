@@ -988,6 +988,25 @@ class RedoSceneTest(Case):
         whole = self.job.call_args.args[0]
         self.assertEqual((whole.redo, whole.parts[1][0]), (0, "敵が逃げる。夜にして"))
 
+    def test_a_new_length_keeps_the_rewritten_scene(self):
+        editor, before = self.made()
+        editor.redo_scene(2, "敵が逃げる")
+        first = self.job.call_args.args[0]
+        shutil.copy(before.destination, first.destination)
+        self.done(editor, first.destination)
+        editor.last_request, editor.last_video = before, before.destination  # 前の動画に戻って、もう一度
+        editor.redo_scene(2)
+        second = self.job.call_args.args[0]
+        self.assertNotEqual(first.seed, second.seed)
+        shutil.copy(before.destination, second.destination)
+        self.done(editor, second.destination)
+        editor.last_request, editor.last_video = long_movie.settled(first), first.destination
+        editor.chat.input.setPlainText("再生成 20秒")
+        editor.chat.send()
+        request = self.job.call_args.args[0]
+        self.assertEqual(request.seconds, 20)
+        self.assertTrue(any(text.startswith("敵が逃げる") for text, _ in request.parts))
+
     def test_a_number_out_of_range_starts_nothing(self):
         editor, _request = self.made()
         self.job.reset_mock()

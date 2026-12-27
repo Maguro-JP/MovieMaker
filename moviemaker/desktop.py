@@ -746,6 +746,7 @@ class Editor(QMainWindow):
         self.scene_button.setToolTip("動画の場面を絵で並べ、選んだ場面だけを作り直します。")
         self.scene_button.clicked.connect(self.open_scene_redo)
         self.scene_button.hide()
+        self._redone = {}  # （動画, 何番目の場面）を作り直した回数。前の動画に戻って作り直しても、同じ絵を作らないように
         self.chat.layout().insertWidget(self.chat.layout().indexOf(self.story_button)+1,self.scene_button)
         self._show_details(self._settings.value("chat/details",False,type=bool))
         self._model_changed()
@@ -1303,7 +1304,7 @@ class Editor(QMainWindow):
         from .chat_video import added_length
         if text and added_length(text, long_movie.LONGEST)[0] is not None:
             raise ValueError("場面だけの作り直しでは、長さは変えられません。秒数を書かずに送ってください。\n長さを変えるときは「再生成 20秒」のように、全部の長さを送ります。")
-        request = long_movie.redo(self.last_request, self.last_video, at, text)
+        request = long_movie.redo(self.last_request, self.last_video, at, text, self._redone.get((same_name(self.last_video), at), 0))
         if not self._handling_chat:  # 窓から頼んだとき。作れなかったら、もう一度送れる文を入力欄に出す
             self._sent_text = f"{at}場面目を作り直して {text}".strip()
             self._from_start = self._sent_text_only = False
@@ -1945,7 +1946,7 @@ class Editor(QMainWindow):
                 from .chat_video import added_length, variant_change
                 seconds,rest = added_length(variant_change(raw) or change, long_movie.LONGEST)
                 if seconds is not None:
-                    req,change = replace(req,seconds=seconds,parts=()),rest
+                    req,change = long_movie.of_length(req,seconds),rest
                 if change and req.parts:
                     req = replace(req,parts=long_movie.changed_whole(req,change))
             prompt = (req.prompt.rstrip("。")+"。"+change if change else req.prompt)
@@ -3093,7 +3094,8 @@ class Editor(QMainWindow):
         self.history_button.setEnabled(row >= 0)
         self.history_folder_button.setEnabled(row >= 0)
         self.history_edit.setEnabled(row >= 0)
-        self.history_reuse.setVisible(row >= 0 and self._history_records[row].get("engine") in TEXT_ENGINES)
+        # 一覧を作り直している間は、記録より多い行が残っていることがある
+        self.history_reuse.setVisible(0 <= row < len(self._history_records) and self._history_records[row].get("engine") in TEXT_ENGINES)
 
     def _use_model_of(self, entry):
         """「生成モデル」を、動画 entry を作った物に替える。同じ物に替えられたら True。
@@ -3675,7 +3677,10 @@ class Editor(QMainWindow):
             self.last_video = self._created_video = path
             self._new_text = ""
             self.last_request = long_movie.settled(job.request)
-            if job.request.redo:  # 「同じ依頼で生成」で、できたばかりの動画と同じ物を、もう 1 つ作らせない
+            if job.request.redo:
+                key = same_name(job.request.made_from), job.request.redo
+                self._redone[key] = self._redone.get(key, 0) + 1
+                # 「同じ依頼で生成」で、できたばかりの動画と同じ物を、もう 1 つ作らせない
                 self._last_order = self.last_request
                 if job.request.engine in PICTURE_ENGINES:
                     self.video_draft = self.last_request

@@ -73,6 +73,11 @@ def split(prompt, seconds, engine):
     events = scenes(prompt)
     if engine not in ENGINES or seconds <= (WHOLE.get(engine, CLIP) if len(events) == 1 else CLIP):
         return [(prompt, seconds)]
+    return _share(events, seconds, engine)
+
+
+def _share(events, seconds, engine):
+    """出来事の並びを、seconds 秒の場面の（指示, 秒数）にする。"""
     count = max(-(-seconds // CLIP), min(len(events), seconds // SHORTEST))
     if len(events) > count:  # 書かれた出来事を捨てずに、短い動画に収める
         step = len(events) / count
@@ -104,20 +109,34 @@ def goes_on(req):
     return req.engine in GOES_ON and not req.anchor
 
 
-def redo(req, movie, at, text=""):
-    """movie（req で作った動画）の at 番目の場面だけを作り直す依頼。text は、書き直した内容。"""
+def redo(req, movie, at, text="", again=0):
+    """movie（req で作った動画）の at 番目の場面だけを作り直す依頼。text は、書き直した内容。again は、同じ動画の同じ場面を、もう作り直した回数。"""
     parts = parts_of(req)
     if not 1 <= at <= len(parts):
         raise ValueError(f"この動画の場面は 1〜{len(parts)} です。作り直す場面を、その番号で書いてください。")
     if text:
         parts[at - 1] = (text, parts[at - 1][1])
     # 同じ文の場面には、1 つずつずらしたシードを使ってある。それと重ならない所まで動かす
-    return replace(req, parts=tuple(parts) if text else req.parts, redo=at, made_from=str(movie), seed=(req.seed + 1009) % 2 ** 31)
+    return replace(req, parts=tuple(parts) if text else req.parts, redo=at, made_from=str(movie), seed=(req.seed + 1009 * (again + 1)) % 2 ** 31)
 
 
 def settled(req):
     """作り終えた依頼を、全部を作る依頼に戻す。次の「再生成」が、同じ場面だけを作らないように。"""
     return replace(req, redo=0, made_from="") if req.redo else req
+
+
+def of_length(req, seconds):
+    """長さを変えた依頼。書き直した場面の内容を残して、時間を割り当て直す。"""
+    if not req.parts or seconds == req.seconds:
+        return replace(req, seconds=seconds)
+    events = []
+    for text, _ in req.parts:
+        if (event := _VIEW.sub("", text)) not in events[-1:]:
+            events.append(event)
+    parts = tuple(_share(events, seconds, req.engine))
+    if len(parts) == 1:
+        return replace(req, seconds=seconds, prompt=parts[0][0], parts=())
+    return replace(req, seconds=seconds, parts=parts)
 
 
 def changed_whole(req, change):
