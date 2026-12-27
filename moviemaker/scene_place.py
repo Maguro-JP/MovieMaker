@@ -19,12 +19,17 @@ _ARRIVES = r"(?:着|到着|入|帰|戻|たどり|辿り|立|座|住|い[るた]|
 _HERE = re.compile(rf"{_STARTS}{_PLACE}(?:で(?!き)|を(?={_MOVES}|[^、。を]{{1,12}}が)|[にへ](?={_ARRIVES}))")
 _ONLY = re.compile(rf"^{_PLACE}$")  # 「カット1: 朝の街」
 _GONE = re.compile(r"を(?:降り|抜け|通り抜け|出[るてた]|離れ|飛び出|去)|から(?:出[るてた]|飛び出|離れ|抜け出)|外[へに]|[へに](?:向か|旅立|出かけ|出発)|(?:電車|列車|新幹線|地下鉄|車|バス|タクシー|飛行機|船|ロケット|宇宙船|ヘリコプター|気球|エレベーター)に(?:乗|飛び乗)"
-                   r"|空[へに](?:飛|舞|上|昇)|飛び立|打ち上が|場面が変わ|目的地|翌日|次の日|年後|日後|数時間後|その頃|一方")
+                   r"|空[へに](?:飛|舞|上|昇)|飛び立|打ち上が|場面が変わ|目的地|連れて帰|持って帰|翌日|次の日|年後|日後|数時間後|その頃|一方")
 _BARE = re.compile(rf"(?:{_SPOTS})$")
 
 _ENGLISH = re.compile(r"\b(in|inside|on|at|through|along|across|by|into|down|around)\s+((?:the|an?)\s+(?:(?!and\b|of\b|with\b)[a-z-]+\s+){0,2}?(?:forest|woods|jungle|desert|meadow|field|park|garden|city|town|village|street|road|alley|beach|seaside|shore|sea|ocean|lake|river|mountains?|cave|castle|temple|church|room|kitchen|bedroom|house|office|library|classroom|school|station|cafe|restaurant|bar|shop|market|stage|stadium|battlefield|snow|rain|fog|moon|ruins))\b(?!\s+[a-z]+(?:s|ed)\b)", re.I)
 _ENGLISH_GONE = re.compile(r"\b(?:leaves?|left|exits?|goes? out|outside|gets? (?:in|into|on)|boards?|heads? (?:to|for|toward)|flies|flew|takes? off|arrives?|enters?|reaches|returns?|next day|later|meanwhile)\b", re.I)
 _ENGLISH_IN = {"through": "in", "into": "in", "around": "in", "down": "on", "along": "on", "across": "on"}
+
+
+def is_place(name):
+    """街、学校の屋上のような、場所の名前か。"""
+    return bool(_ONLY.match(name))
 
 
 def without(subject):
@@ -66,8 +71,14 @@ def carry(events, whole=(), english=False):
             if re.search(_TIMES, event):  # 朝の台所。夜になる
                 place = re.sub(rf"(?:{_TIMES})の", "", place)
             # 「竹林で敵が現れる」は、竹林が敵を連れてくる英文に訳される。現れる物は、場所を後ろに書く
+            if (there := re.search("(?<!あ)そこ(?=[にへで])", event)):
+                event, place_said = event[:there.start()] + place + event[there.end():], True  # そこに女が入ってくる
+            else:
+                place_said = False
             bare = _BARE.search(re.sub(f"{_DEEP}$", "", place))
-            if (bare[0] if bare else place) not in event:
+            if not place_said and (bare[0] if bare else place) not in event:
+                if "が" not in event:
+                    event = re.sub(r"^([^、。をにでと]{1,10})は(?=[^、。]{2})", r"\1が", event)  # 二人は見つめ合う
                 event = f"{place}で{event}" if "が" in event and "現れ" not in event else f"{event}、{place}"
         told.append(event)
     return told
