@@ -78,7 +78,7 @@ class MeaningTest(test_translate2._FakeTranslator):
                     ("女性が涙をぬぐって微笑む", "A woman wipes tears from her eyes and smiles"), ("男性が手紙を破って泣く", "A man tears the letter in two, crying"),
                     ("騎士が剣を振り下ろす", "The knight swings his sword down"), ("侍が刀を抜いて構える", "The samurai pulls out the sword and takes his position"),
                     ("男性が薪を割る", "The man cuts the firewood in two"), ("犬がフリスビーを追う", "A dog chases a flying disc"),
-                    ("バレリーナが回転する", "The ballet dancer spins"), ("シェフがフライパンで野菜を炒める", "The chef will cook the vegetables in a frying pan"),
+                    ("バレリーナが回転する", "The ballet dancer spins"), ("シェフがフライパンで野菜を炒める", "The chef cooks the vegetables in a frying pan"),
                     ("少女が花の匂いをかぐ", "The girl smells flowers"))
 
     def test_one_person_stays_one(self):

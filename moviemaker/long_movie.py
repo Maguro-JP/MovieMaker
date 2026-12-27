@@ -10,12 +10,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import time
 
 from . import fine_choice, one_cut, own_picture
 from .ai_movie import generate
 from .atomic_output import atomic_output, publish_new_file
 from .cutting import run_ffmpeg
 from .disposal import own_work
+from .first_setup import rest_text
 from .media_check import require_decodable_video
 from .save_location import ready_work_folder, system_temp
 
@@ -240,6 +242,7 @@ def _make(req, destination, check, stage, preview, folder):
     folder.mkdir(parents=True, exist_ok=True)
     own_work(folder)
     poster, files = None, []
+    spent = made_seconds = 0  # この回に作った場面の、かかった時間と、動画の長さ
     for at, (prompt, seconds) in enumerate(parts, 1):
         check()
         file = folder / f"clip-{at:02d}.mp4"
@@ -249,6 +252,9 @@ def _make(req, destination, check, stage, preview, folder):
         if files and req.engine in GOES_ON and not req.anchor:
             reference = str(_last(files[-1], folder / f"last-{at - 1:02d}.png"))
         head = f"場面 {at} / {len(parts)}"
+        if made_seconds and spent > 10 * (at - 1):  # すぐに終わる物では、目安を出さない
+            left = sum(length for _, length in parts[at - 1:])
+            head += f"（ここから全部で 約 {rest_text(spent / made_seconds * left)}）"
         if _usable(file):
             stage(head, "前に作った場面を使います。")
         else:
@@ -257,9 +263,12 @@ def _make(req, destination, check, stage, preview, folder):
                 made = generate(replace(req, prompt=prompt, seconds=seconds, reference=reference, seed=seed), tmp, check,
                                 lambda title, detail: stage(title if title in _KEPT_TITLES else f"{head}　{title}", detail), preview)
                 poster = made if at == 1 else poster
+            began = time.monotonic()
             try:
                 file.unlink(missing_ok=True)
                 atomic_output(file, one, ".mp4", publish=publish_new_file)
+                spent += time.monotonic() - began
+                made_seconds += seconds
             except Exception as exc:
                 if at > 1 and type(exc).__name__ != "Stopped":
                     raise RuntimeError(f"{exc}\n{at - 1} 場面目までは残っています。同じ文をもう一度送ると、続きから作ります。") from exc

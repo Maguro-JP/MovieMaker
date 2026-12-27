@@ -151,6 +151,21 @@ class MakeTest(unittest.TestCase):
         self.assertTrue(any(title.startswith("場面 2 / 3") for title, _ in self.stages))
         self.assertEqual([item.name for item in self.root.iterdir()], ["out.mp4"])  # 作業用の物を残さない
 
+    def test_a_long_movie_tells_how_long_the_rest_takes(self):
+        """何十分も掛かる動画で、今の場面だけでなく、最後までの目安が分かる。"""
+        now = [0.0]
+        generate = long_movie.generate
+
+        def slow(*args):
+            now[0] += 300
+            return generate(*args)
+        with patch.object(long_movie, "generate", slow), patch.object(long_movie.time, "monotonic", lambda: now[0]):
+            self.run_job()
+        heads = [next(title for title, _ in self.stages if title.startswith(f"場面 {at} / 3")) for at in (1, 2, 3)]
+        self.assertNotIn("ここから", heads[0])
+        self.assertIn("10 分", heads[1])
+        self.assertIn("5 分", heads[2])
+
     def test_the_next_scene_starts_from_the_last_frame(self):
         from dataclasses import replace
         art = self.root / "art.png"

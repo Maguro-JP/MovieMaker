@@ -236,7 +236,7 @@ class WorkerTest(Case):
 
     def test_things_are_also_told_in_english(self):
         """日本語だけで描かせると、スイカは瓜、折り鶴は三角の紙、かかしは兎の置物になる。"""
-        for text, words in (("縁側でスイカを食べる少女", "wooden veranda, watermelon"), ("折り鶴", "origami crane"), ("田んぼとかかし", "scarecrow"),
+        for text, words in (("縁側でスイカを食べる少女", "wooden veranda, watermelon"), ("折り鶴", "origami crane"), ("田んぼとかかし", "rice paddy, scarecrow"),
                             ("こたつで眠る猫", "kotatsu, low table covered with a quilt"), ("柴犬がお手をする", "Shiba Inu dog, raising one front paw"),
                             ("少女が太鼓を叩く", "playing the taiko drum"), ("将棋を指す老人", "playing shogi"), ("書道家の部屋", "calligrapher"), ("雪だるまと達磨", "snowman, red daruma doll")):
             with self.subTest(text):
