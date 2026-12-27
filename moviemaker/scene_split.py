@@ -4,7 +4,7 @@
 """
 import re
 
-from . import one_cut
+from . import one_cut, scene_place
 
 _TIMES = "明け方|夜明け|早朝|朝|昼間|昼|夕暮れ|夕方|真夜中|深夜|夜|春|夏|秋|冬"
 _LEADS = re.compile(r"^\s*(?:その後|そのあと|それから|次に|次は|つぎに|続いて|やがて|最後に|最後は|さいごに|そして|すると|まず|はじめに|最初に|最初は|今度は|しかし|だが|でも|突然|急に|いきなり|ふと(?=[^い])"
@@ -160,7 +160,7 @@ def _sentence(text, english, days):
 
 def _place_of(subject):
     """「夜の街を車」を「夜の街で車」にする。次の場面でも、同じ場所にいる。「帽子をかぶった少年」は、そのまま。"""
-    return re.sub(rf"^(.+)[をに](?=[^{_STOPS}っをにで]+$)", r"\1で", subject)
+    return re.sub(rf"^(.+)[をに](?=[^{_STOPS}っをにで]+$)", r"\1で", scene_place.without(subject))
 
 
 def _meant(word, people, main):
@@ -266,5 +266,5 @@ def scenes(prompt):
         whole += around
     if len(events) < 2:
         return [prompt]
-    told = [(", " if english else "、").join([event, *whole]) for event in _with_subjects(events, english, hero)]
+    told = [(", " if english else "、").join([event, *whole]) for event in scene_place.carry(_with_subjects(events, english, hero), whole, english)]
     return [re.sub("[\U000f0000-\U0010ffff]", lambda found: said[ord(found[0]) - _HELD] if ord(found[0]) - _HELD < len(said) else found[0], event) for event in told]
