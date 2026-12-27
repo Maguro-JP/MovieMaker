@@ -54,6 +54,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("灯台(?!下)", (_TOWER,), "lighthouse"),  # Night lights と訳される
     *((f"(?:{names})(?!を?(?:する|し|楽し|指|打)|[台場家部])", _GAMES, english) for names, _, english in _PLAYS),
     ("流し(?:そうめん|素麺|ソーメン)", (_NOODLES,), "flowing somen noodles"), ("そうめん|素麺", (_NOODLES,), "somen noodles"), ("焼き芋|焼きいも|やきいも", (_CORN, _SAUSAGE), "roasted sweet potato"),
+    ("ステーキ(?=を[^、。]{0,8}焼)", (("肉", "meats?"),), "steak"), ("(?:サンマ|秋刀魚)(?=を[^、。]{0,8}焼|が[^、。]{0,8}焼)", (("魚", "fish"),), "saury fish"),
     ("オーロラ(?=[がをの])", (("虹", "rainbows?"),), "aurora"),  # the lights と訳される
     ("(?:シャボン|しゃぼん)玉", (_BALLOON,), "soap bubble"),
     ("スケボー|スケートボード", (("自転車", "(?:bicycle|bike)s?"),), "skateboard"),
@@ -120,7 +121,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("シロツメクサ", (_TULIP, _ROSE), "white clover flower"), ("ネモフィラ", (_TULIP, _ROSE), "nemophila flower"), ("ラベンダー(?!色|の?香)", (_TULIP, _ROSE), "lavender flower"),
     # 場所と景色。「雪原」は Snow White、「水たまり」は pool、「人魚」は seaman と訳される
     ("雪原", (("砂漠", "deserts?"),), "snowy field"), ("(?:水たまり|水溜まり|水溜り)", (("川", "rivers?"), ("池", "ponds?")), "puddle"),
-    ("桜並木", (("海岸", "(?:beach(?:es)?|coast|shore)"),), "path lined with cherry trees"), ("紅葉(?=の(?:山|道|森|林))|もみじ(?!狩り)", (("桜", "cherry (?:blossoms?|trees?)"),), "red autumn leaves"),
+    ("桜並木", (("海岸", "(?:beach(?:es)?|coast|shore)"),), "path lined with cherry trees"), ("紅葉(?=の(?:山|道|森|林))|もみじ(?!狩り)", (("桜", "cherry(?: (?:blossoms?|trees?))?"),), "red autumn leaves"),
     ("屋台(?=[のでがをにはと、。]|$)", (_TENT,), "street food stall"), ("人魚", (_DANCER, _WITCH), "mermaid"), ("目玉焼き", (_PIZZA,), "fried egg"),
     ("虫(?:眼鏡|めがね|メガネ)", (("望遠鏡", "(?:telescopes?|binoculars)"),), "magnifying glass"), ("ブーケ", (_VASE, _DOLL), "bouquet"),
     # そのまま訳すと、サンドバッグは sandbag（土のう）、ラテアートは late art、フリスビーをくわえる犬は円盤の上を走る犬になる
@@ -297,6 +298,11 @@ _DESCRIBED = re.compile(r"\b(?:big|large|huge|small|little|hot|cold|red|white|bl
 
 # 翻訳モデルが取り違える言い回しと、同じ場面のまま正しく訳せる言い回し。「髪をなびかせて走る」は、髪を snub（冷たくあしらう）と訳される。
 _EASIER = tuple((re.compile(said), easier) for said, easier in (
+    # 会社員は The company、白いワンピースは white-piece、洋館は ocean museum と訳される
+    ("(?:女性|女の|若い女性の)会社員|会社員の女性|(?<![A-Za-z])OL(?![A-Za-z])", "スーツ姿の女性"), ("会社員の男性|男性(?:の)?会社員", "サラリーマン"),
+    ("(?<!元)会社員(?=[がはをにの、])", "サラリーマン"), ("ワンピース(?=の|を(?:着|身|まと)|姿|が)", "ドレス"), ("洋館", "西洋の屋敷"),
+    ("雪山の(?=頂|山頂|てっぺん)", "雪に覆われた山の"), ("雪山(?=[をに]登)", "雪の山"), ("モデルの女性", "女性モデル"), ("農家の(?:おじさん|人)", "農夫"), ("農家の男性", "男性の農家"), ("(肉|ステーキ)を鉄板で焼", r"熱い鉄板の上で\1を焼"),
+    ("ビールをジョッキに", "ビールをマグに"), ("ジョッキのビール", "ビールのマグカップ"), ("誓いのキス", "キス"), ("七輪(?=で)", "炭火"), ("回し車(?:を|の中を)(?=走|回)", "回転する車輪の中を"),
     # 練習・発表・揺られるなどは、映る動きそのものに直す。そのままでは「practice boys」「a woman who presents herself」になる
     ("(?<=[うくぐすつぬぶむる])練習を(?=する|し(?:て|た))", "練習"), ("(?<=[うくぐすつぬぶむる])練習(?:する|し(?:ている|てる|た))(?=$|[^一-鿿ぁ-ん])", ""),
     ("(?<=[うくぐすつぬぶむる])練習(?:する|し(?:ている|てる|た))(?=[一-鿿])", ""),

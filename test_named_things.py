@@ -349,6 +349,31 @@ class PlayTests(unittest.TestCase):
         text, back = lend("オーロラが輝く夜空")
         self.assertEqual((text, give_back("The rainbow is shining in the night sky", back)), ("虹が輝く夜空", "The aurora is shining in the night sky"))
 
+    def test_a_person_at_work_is_not_a_company(self):
+        for text, told in (("女性会社員がコーヒーを飲む", "スーツ姿の女性がコーヒーを飲む"),
+                           ("OLがパソコンを使う", "スーツ姿の女性がパソコンを使う"), ("元会社員が歩く", "元会社員が歩く"),
+                           ("白いワンピースの少女が歩く", "白いドレスの少女が歩く"), ("古い洋館の廊下", "古い西洋の屋敷の廊下"),
+                           ("雪山の頂上に立つ登山者", "雪に覆われた山の頂上に立つ登山者"), ("農家の男性がトマトを収穫する", "男性の農家がトマトを収穫する"),
+                           ("ビールをジョッキに注ぐ", "ビールをマグに注ぐ")):
+            with self.subTest(text):
+                self.assertEqual(lend(text)[0], told)
+        self.assertEqual(lend("会社員が駅を走る"), lend("サラリーマンが駅を走る"))
+        self.assertEqual(lend("肉を鉄板で焼く"), lend("熱い鉄板の上で肉を焼く"))
+        text, back = lend("紅葉の森")
+        self.assertEqual(give_back("The cherry forest", back), "The red autumn leaves forest")
+
+    def test_food_is_cooked_and_not_burnt(self):
+        for text, english, told in (("シェフがステーキを焼く", "The chef burns the steak", "The chef grills the steak"),
+                                    ("肉を鉄板で焼く", "The meat is baked with iron", "The meat is grilled with a hot iron griddle"),
+                                    ("ステーキが焼ける", "The steak burns", "The steak grills"),
+                                    ("屋台で焼きそばを焼く男性", "A man burning yakisoba noodles", "A man grilling yakisoba noodles"),
+                                    ("目玉焼きを焼く", "Burn the fried egg", "Fry the fried egg"),
+                                    ("パン職人がパンを焼く", "The baker burns bread", "The baker bakes bread"),
+                                    ("肉が焼け焦げる", "The meat burns", "The meat burns"), ("家が焼ける", "The house burns", "The house burns"),
+                                    ("魚を持つ男と焼ける家", "The house burns", "The house burns")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.small_slips(text, english), told)
+
     def test_black_hair_is_not_a_black_head(self):
         self.assertEqual(generate_ai.picture_words("黒髪の姫が踊る", "The black-headed princess dances"), "The black-haired princess dances")
         self.assertEqual(generate_ai.picture_words("ユリカモメが飛ぶ", "A black-headed gull flies"), "A black-headed gull flies")
