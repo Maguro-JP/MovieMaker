@@ -148,7 +148,7 @@ class PlayTests(unittest.TestCase):
 
     def test_sayings_the_translator_mistakes_are_said_plainly(self):
         """「銃を構えて進む兵士」は A soldier with a gun on his head、「スケボー」は snorkel、「魔法陣」は wizards と訳されていた。"""
-        for text, plain in (("銃を構えて進む兵士", "銃を持って進む兵士"), ("剣を構えて走る侍", "剣を持って走る侍"),
+        for text, plain in (("銃を構えて進む兵士", "銃を持って進む兵士"), ("剣を構えて走る騎士", "剣を持って走る騎士"),
                             ("髪をなびかせて走る少女", "髪を風になびかせて走る少女"), ("髪を風になびかせて走る少女", "髪を風になびかせて走る少女"),
                             ("風に髪をなびかせる少女", "髪が風に揺れる少女"), ("両手を広げて回る少女", "両手を広げて回転する少女"),
                             ("火花が散る工場", "スパークが散る工場"), ("魔法陣が光る", "魔法の円が光る"), ("花火が打ち上がる", "花火が上がる"),
@@ -156,6 +156,7 @@ class PlayTests(unittest.TestCase):
                             ("ゴールを決めるサッカー選手", "ゴールに向かってボールを蹴るサッカー選手")):
             with self.subTest(text):
                 self.assertEqual(lend(text), (plain, []))
+        self.assertEqual(lend("剣を構えて走る侍")[0], "剣を持って走る武士")  # 動作のあとの「侍」は lady になるので、武士で訳して戻す
 
     def test_what_will_happen_is_told_as_happening(self):
         """「車が爆発する」は The car will explode と訳され、爆発する前の車が描かれる。"""
@@ -182,7 +183,7 @@ class PlayTests(unittest.TestCase):
                                     ("田んぼに立つかかし", "A doll standing in the ranch", "A scarecrow standing in the rice paddy")):
             with self.subTest(text):
                 self.assertEqual(give_back(english, lend(text)[1]), told)
-        for text, plain in (("ラーメンをすする侍", "ラーメンを食べる侍"), ("バイクが疾走する", "バイクが速く走る"), ("魚市場の競り", "魚市場のオークション"), ("二人が競り合う", "二人が競り合う")):
+        for text, plain in (("ラーメンをすする侍", "ラーメンを食べる武士"), ("バイクが疾走する", "バイクが速く走る"), ("魚市場の競り", "魚市場のオークション"), ("二人が競り合う", "二人が競り合う")):
             with self.subTest(text):
                 self.assertEqual(lend(text)[0], plain)
 

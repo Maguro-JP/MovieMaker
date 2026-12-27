@@ -818,6 +818,20 @@ def translation_units(text):
     return units
 
 
+# 日本語の文にまぜて書かれる、よくある英字の語。そのまま訳すと、cafe が safety、neon が Hanon になるので、カタカナで書いた形にそろえる。
+# 名前（Tokyo Tower）や、続けて書いた英語（cinematic lighting）は、そのまま渡す
+_MIXED_WORDS = {"cafe": "カフェ", "café": "カフェ", "bar": "バー", "neon": "ネオン", "bike": "バイク", "retro": "レトロ", "fantasy": "ファンタジー",
+                "steampunk": "スチームパンク", "cyberpunk": "サイバーパンク", "party": "パーティー", "beach": "ビーチ", "robot": "ロボット", "city": "都会",
+                "car": "車", "cat": "猫", "dog": "犬", "girl": "少女", "boy": "少年", "sf": "サイエンスフィクション",
+                "sci-fi": "サイエンスフィクション", "rpg": "ゲーム"}
+_MIXED = re.compile(rf"(?<![A-Za-z0-9'&+\-/.:])(?<![A-Za-z0-9'&,.] )(?:{'|'.join(sorted(_MIXED_WORDS, key=len, reverse=True))})(?=\s?[ぁ-んァ-ヶ一-鿿]|$)", re.I)
+
+
+def mixed_words(text):
+    """「neon街を走るbike」を「ネオン街を走るバイク」にする。"""
+    return re.sub(r"(?:drone|ドローン)視点の", "ドローンから見た", _MIXED.sub(lambda found: _MIXED_WORDS[found[0].lower()], text), flags=re.I)
+
+
 # 英字を 1 つ以上ふくむ半角の並び（Studio Ghibli、cinematic lighting、4K、3D）。数字だけの並びは取らない。
 _ASCII_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '&+\-/.:]*[A-Za-z0-9]|[A-Za-z]")
 _HAS_LETTER = re.compile(r"[A-Za-z]")
@@ -1375,6 +1389,20 @@ def one_subject(source, translated):
     return translated
 
 
+_BEAST = re.compile(r"(?:恐竜|ティラノサウルス|怪獣|モンスター|怪物|ドラゴン|竜|ライオン|獅子|虎|トラ|熊|クマ|鬼)[^、。犬狼]{0,12}[吠吼]え")
+
+
+def small_slips(source, translated):
+    """訳の決まった癖を直す。恐竜の吠える声を bark（犬の声）に、1 人の踊りを A girl dance に、名前だけの指示を He's a cool guy にする。"""
+    if _BEAST.search(source):
+        translated = re.sub(r"\bbark(?=s|ed|ing|\b)", "roar", translated)
+    if re.search("が[^、。が]{0,8}踊る", source):
+        translated = re.sub(r"^(An? (?:[a-z\-]+ ){1,3})dance(?=$|[,.]| (?:in|on|at|under|with)\b)", r"\1dances", translated)
+    if not re.search("彼|彼女|[これそあ]れ", source):
+        translated = re.sub(r"^(?:He|She|It|That|This)(?:'s| is) (an?) (?=[a-z \-]+\.?$)", lambda found: found[1] + " ", translated)
+    return translated
+
+
 def picture_words(source, translated):
     """訳した 1 単位のうち、絵が頼んだ物と違ってしまう語を、原文を見て直す。
 
@@ -1484,7 +1512,7 @@ def _load_translator(weights, vocab_dir):
 def translate(text):
     if not _JAPANESE.search(text):
         return text
-    text = kana_names(text)
+    text = kana_names(mixed_words(text))
     units = translation_units(text)
     if not units:
         pictures = picture_clauses(text)
@@ -1579,6 +1607,7 @@ def translate(text):
             translated = decode(known_things)[1]
         translated = give_back(happening_now(translated), names)
         translated = picture_words(prepared, translated)
+        translated = small_slips(prepared, translated)
         if not _MINE.search(prepared):  # 「バイクが走る」は My bike runs、「おじさん」は My uncle と訳される
             translated = re.sub(r"\b([Mm])y\b", lambda found: "The" if found[1] == "M" else "the", translated)
         translated = restore_ascii(prepared, repair_spelling(prepared, translated, vocab), translated)

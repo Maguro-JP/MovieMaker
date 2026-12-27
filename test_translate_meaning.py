@@ -23,6 +23,12 @@ class MeaningTest(test_translate2._FakeTranslator):
         "蝶が舞う花畑。": "The flower garden where butterflies fly.", "舞妓が舞う。": "The maiko dances.",
         "滝が流れ落ちる。": "The falls fall.", "森の中の滝。": "The waterfall in the woods.", "紅葉の滝。": "Autumn colors.",
         "雪が舞う街。": "The city of snow.",
+        # 英字まじりの指示と、訳の決まった癖
+        "カフェで本を読む女性。": "A woman who reads at a café.", "ネオン街を走るバイク。": "A motorcycle on Neon Street.", "Tokyo Barの夜景。": "The night view of Tokyo Bar.",
+        "街を歩く武士。": "A warrior walking through the city.", "剣を持つ悪魔。": "The demon with the sword.", "街を歩く侍女。": "A lady walking through the city.",
+        "春の海を眺めるスーツの女性。": "The woman in the suit looking out at the spring sea.",
+        "恐竜が吠える。": "The dinosaurs bark.", "犬が吠える。": "The dog barks.", "恐竜に犬が吠える。": "A dog barks at a dinosaur.",
+        "キュートに猫が踊る。": "A cute cat dance.", "クールな男。": "He's a cool guy.", "彼はクールな男。": "He's a cool guy.",
         # 訳から語が落ちる文と、足してはいけない文
         "女の子が笑いながら公園を走る。": "The girl is in the park.", "夜の街を走る車。": "The city at night.",
         "傘を持たずに歩く男性。": "A man walking alone.", "雨がやんだ街。": "The city after the storm.", "花のように笑う女性。": "A smiling woman.",
@@ -46,6 +52,25 @@ class MeaningTest(test_translate2._FakeTranslator):
         "女性たちが踊る。": "Women dance.", "三人の女性が踊る。": "Women dance.", "女性と男性が踊る。": "Women and men dance.", "鳥が枝から飛び立つ。": "Birds fly off branches.",
         "選手が記録を破る。": "The player breaks the record.", "少年がガラスを割る。": "A boy breaks the glass."}
     EXTRA = "湯気散舞い降吹雪調風うっって"
+
+    def test_common_words_in_letters_are_read_as_japanese(self):
+        for source, expected in (("cafeで本を読む女性", "A woman who reads at a café"), ("neon街を走るbike", "A motorcycle on Neon Street"),
+                                 ("Tokyo Barの夜景", "The night view of Tokyo Bar")):  # 店の名前は、そのまま
+            with self.subTest(source):
+                self.assertEqual(generate_ai.translate(source), expected)
+
+    def test_who_is_in_the_movie_is_not_changed(self):
+        for source, expected in (("街を歩く侍", "A samurai walking through the city"), ("剣を持つ鬼", "The oni demon with the sword"),
+                                 ("街を歩く侍女", "A lady walking through the city"),
+                                 ("春の海を眺める着物の女性", "The woman in the kimono looking out at the spring sea")):
+            with self.subTest(source):
+                self.assertEqual(generate_ai.translate(source), expected)
+
+    def test_known_slips_are_mended(self):
+        for source, expected in (("恐竜が吠える", "The dinosaurs roar"), ("犬が吠える", "The dog barks"), ("恐竜に犬が吠える", "A dog barks at a dinosaur"),
+                                 ("キュートに猫が踊る", "A cute cat dances"), ("クールな男", "a cool guy"), ("彼はクールな男", "He's a cool guy")):
+            with self.subTest(source):
+                self.assertEqual(generate_ai.translate(source), expected)
 
     def expect(self, *cases):
         for text, expected in cases:
