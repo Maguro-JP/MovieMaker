@@ -8,7 +8,7 @@ import re
 
 # 置き換える物。(日本語, その訳)
 _GATE, _TABLE, _CAT, _VERANDA = ("門", "gates?|doors?"), ("テーブル", "tables?"), ("猫", "cats?"), ("ベランダ", "verandas?|balcon(?:y|ies)|porch(?:es)?")
-_LAMP, _MILL, _FLAG, _BELL = ("ランプ", "lamps?"), ("風車", "windmills?"), ("旗", "flags?"), ("ベル", "bells?")
+_LAMP, _MILL, _FLAG, _BELL = ("ランプ", "lamps?"), ("風車", "wind(?:mill|wheel)s?"), ("旗", "flags?"), ("ベル", "bells?")
 _CAKE, _COOKIE, _SANDWICH = ("ケーキ", "cakes?"), ("クッキー", "cookies?|biscuits?"), ("サンドイッチ", "sandwich(?:es)?")
 _ICE, _NOODLES, _SOUP, _COFFEE = ("アイスクリーム", "ice[- ]?creams?"), ("ラーメン", "ramen(?: noodles?)?"), ("スープ", "soups?"), ("コーヒー", "coffees?")
 _APPLE, _PIZZA, _SAUSAGE, _POT = ("りんご", "apples?"), ("ピザ", "pizzas?"), ("ソーセージ", "sausages?"), ("ティーポット", "tea ?pots?")
@@ -108,6 +108,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("屋台(?=[のでがをにはと]|$)", (_TENT,), "street food stall"), ("人魚", (_DANCER, _WITCH), "mermaid"), ("目玉焼き", (_PIZZA,), "fried egg"),
     ("虫(?:眼鏡|めがね|メガネ)", (("望遠鏡", "(?:telescopes?|binoculars)"),), "magnifying glass"), ("ブーケ", (_VASE, _DOLL), "bouquet"),
     # 町の物と乗り物
+    ("メリーゴー(?:ラ|・ラ|ー・ラ)ンド|回転木馬", (_MILL,), "merry-go-round"), ("ジェットコースター", (_MILL,), "roller coaster"),
     ("(?<![ァ-ヶー軽])トラック(?![ァ-ヶー競]|の荷台)", (_BUS, _TRACTOR), "truck"), ("踏切(?!板)|踏み切り(?=[をでにのが])", (("橋", "bridges?"),), "railroad crossing with barriers"),
     ("露天風呂", (("プール", "(?:swimming )?pools?"),), "open-air hot spring bath"), ("イルカ(?:の)?ショー", (("サーカス", "circus"),), "dolphin show with leaping dolphins"),
     ("自動販売機|自販機", (_SIGN,), "vending machine"), ("銭湯", (_LIBRARY, _CHURCH), "Japanese public bathhouse"), ("五重塔", (_TOWER,), "five-story pagoda"),

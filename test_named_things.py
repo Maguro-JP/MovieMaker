@@ -159,6 +159,7 @@ class PlayTests(unittest.TestCase):
         for text, english, told in (("人魚が海の中を泳ぐ", "The dancer swims in the sea", "The mermaid swims in the sea"),  # seaman と訳される
                                     ("オーロラと雪原", "Aurora and the desert", "Aurora and the snowy field"),  # Snow White と訳される
                                     ("水たまりを跳び越える子供", "The kid jumps in the river", "The kid jumps in the puddle"),
+                                    ("遊園地のメリーゴーランド", "The windmill at the amusement park", "The merry-go-round at the amusement park"),  # Mary Goland と訳される
                                     ("馬に乗る侍", "A samurai jumping", "A samurai riding a horse")):  # A horseman となり、侍が消える
             with self.subTest(text):
                 self.assertEqual(give_back(english, lend(text)[1]), told)
