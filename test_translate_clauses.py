@@ -458,7 +458,8 @@ class FlowTest(unittest.TestCase):
         "笑顔で旗を振る。": "We're gonna wave with a smile.",
         "うなずく。": "You nod.",
         "雪だるま。": "It's a snowman.",
-        "海辺の灯台。": "This is a lighthouse by the sea. I'm watching it.",
+        "海辺の灯台。": "",  # 読める文字の表に、灯と台を入れるため
+        "海辺の塔。": "This is a tower by the sea. I'm watching it.",  # 灯台は、塔に替えて訳し、訳の tower を lighthouse に戻す
         "私は歩く。": "I walk.",
         "Studio Ghibli styleの牧草地。": "A meadow.",
         "風が吹く。": "The wind blows.",

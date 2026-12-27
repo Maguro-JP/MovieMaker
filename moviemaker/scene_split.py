@@ -44,7 +44,7 @@ _TOGETHER = re.compile(r"(?:ながら|つつ|まま|ように|ために|ので|�
 _LOOK = re.compile(r"(?:風|調|画質|雰囲気|アニメ|実写|映画|構図|照明|光|ライティング|スタイル|高画質|リアル|に|(?<![んい茹撫奏])で)$")
 _STEMS = re.compile(r"(?:立ち止まり|止まり|座り|走り|歩き|跳び|飛び|転び|笑い|泣き|構え|振り向き|振り返り|起き|倒れ|叫び|踊り|眠り|逃げ|食べ|飲み|隠れ|立ち上がり)$")  # 物の名前（祭り）と見分けられる物だけ
 # 様子を言う「て」。続く動きと同じ画面にある
-_MANNER = re.compile(r"(?:なびかせ|翻し|広げ|揺らし|持っ|着|被っ|かぶっ|背負っ|浴び|抱え|抱い|連れ|乗っ|立っ|座っ|構え|履い|まとっ|手にし|並ん|つない|繋い|使っ|向かっ)[てで]$")
+_MANNER = re.compile(r"(?:なびかせ|翻し|広げ|揺らし|持っ|着|被っ|かぶっ|背負っ|浴び|抱え|抱い|連れ|乗っ|(?<![び旅巣])立っ|座っ|構え|履い|まとっ|手にし|並ん|つない|繋い|使っ|向かっ)[てで]$")
 # 「背が高い男が」の主語は、男。「庭では」「朝ごはん」の「は」は、主語を示さない
 _SUBJECT = re.compile(rf"^([^、がは]{{1,8}}が[^、がはを]{{0,6}}[いたる][^ぁ-ん、がは][^、がは]{{0,10}}?|.{{1,24}}?)(?:が(?![るっりら])|(?<![でに])は(?!し|い|や|ん))")
 _WHO = (r"人|(?<![帽椅団菓扇調様障餃冊梯硝獅電原格種粒])子|子供|少年|青年|[山画作曲楽険真術芸道理明門論]家|敵|主|サンタ|男|女|性|者|師|員|生|母|父|兄|弟|姉|妹|娘|息子|王|姫|妃|侍|騎士|兵士|武士|戦士|忍者|魔女|家来|主人公|主婦|夫婦|家族|監督|女優|俳優|客|孫|僧|巫女|赤ちゃん|カップル|アイドル|モデル|ダンサー|シェフ|バリスタ|ランナー|ボクサー"
@@ -65,6 +65,13 @@ _NOBODY = re.compile(r"^(?:誰|だれ|何|なに)も")  # 誰もいない。主�
 _NAMED = re.compile(rf"[{_STOPS}]((?:[^ぁ-ん、]{{1,12}}|[^ぁ-ん、]{{0,4}}(?:[^ぁ-ん、]の)?(?:子ども|こども|子|お[じば][いあ]|お[^ぁ-ん、]|おじ|おば|うさぎ|ねこ|いぬ|[^ぁ-ん、]{{1,6}}))(?:さん|ちゃん|くん)?(?:たち)?)$")
 _CLOSE = re.compile(r"^[^、]{1,30}(?:の(?:ど|ド|クローズ)?アップ|をアップで(?:映す|写す|撮る)?)$")  # 文字盤のアップ。1 つの画面になる
 _SEASONS = re.compile(rf"^(?:(?:{_TIMES})は[^、はがを]{{1,12}}、?){{3,}}$")  # 春は桜、夏は海、秋は紅葉
+_IN_ORDER = re.compile(r"(?:(?:の|を)?順番?(?:で|に)|を(?:順番|順)に|を(?:それぞれ|順番に))(?:映して|見せて|流して)?$")  # 屋台、金魚すくい、花火の順で
+# 短い画面を続けて見せる動画。続く並びは、1 つずつ別の画面になる。「猫の動画。白い毛、青い目」は、1 匹の様子なので含めない
+_MONTAGE = re.compile(r"(?:CM|ＣＭ|コマーシャル|PV|MV|予告編?|ダイジェスト|総集編|スライドショー|[Vv]log|ブイログ|(?:思い出|旅行|オープニング|エンディング)の?(?:動画|映像|ムービー|ビデオ)|(?:怖い|こわい)話|ホラー(?:動画|映像|ムービー))$")
+_MILESTONE = re.compile("(?:出会い|デート|プロポーズ|告白|結婚式?|出産|誕生|入学式?|卒業式?|就職|旅立ち|別れ|再会|乾杯)$")
+_NEXT = re.compile(r"^(?:最後に|最後は|次に|次は|それから|続いて)")
+_ALL_SEASONS = re.compile("^(?:春夏秋冬|四季)の(?:日本の)?([^、。をがは]{1,12}?)(?:の(?:移り変わり|変化|移ろい))$|^(?:春夏秋冬|四季)の(?!森|里)([^、。をがは]{1,12}?)$|^([^、。をがは]{1,12}?)の四季(?:の(?:移り変わり|変化|移ろい|風景|景色))?$")
+_HOURS, _YEAR = "明け方|夜明け|早朝|朝|昼間|昼|夕暮れ|夕方|真夜中|深夜|夜", "春|夏|秋|冬"
 _PLACE_LOOK = re.compile(rf"^[^、がは]{{1,8}}が[^、がは]{{0,6}}[{_STOPS}](?=[^ぁ-ん、]{{1,8}}[でをに][^、がは]{{0,12}}[がは])")  # 桜が舞う公園で少女が踊る。主役は、少女
 _TIME_PASSES = re.compile(rf"^(?:{_TIMES}|日暮れ|(?:猛|大)?吹雪|(?:大)?雨|(?:大)?雪|嵐|霧|明るく|暗く|静かに|晴れ)(?:に|と)?(?:なる|なって|なった|変わる)")
 _PRONOUN = re.compile(r"^(?:彼女|彼ら|彼|それら|それ|その子|この子|みんな|全員)(?=[がは])")
@@ -121,11 +128,42 @@ def _wording(sentence):
     return _SPOKEN.sub("", text), False
 
 
+def _listed(sentence, montage):
+    """画面の並び（屋台、金魚すくい、花火の順で）を、（画面の並び, 全体に掛かる説明の並び）にする。並びでなければ None。
+
+    montage は、前の文が、短い画面を続けて見せる動画の題名か。1 つの画面の様子を並べた文（カフェ、窓際の席、雨）は、分けない。"""
+    text = _ORDER.sub("", sentence)
+    if "、" not in text:
+        text = _MOVIE.sub("", text)
+    if found := _ALL_SEASONS.match(text):
+        return [f"{_PART}{season}の{found[1] or found[2] or found[3]}" for season in "春夏秋冬"], []
+    ordered = _IN_ORDER.search(text)
+    items = [part.strip() for part in re.split("[、，]+", text[:ordered.start()] if ordered else text) if part.strip()]
+    around = []
+    if len(items) > 2 and (_MOVIE.search(items[0]) or _MONTAGE.search(items[0])):
+        montage = montage or bool(_MONTAGE.search(items[0]))
+        title = _wording(items.pop(0))[0]
+        around = [title] if title else []
+    if len(items) < 2 or any(_LOOK.search(item) or _WHOLE_MOVIE.search(item) or _TOGETHER.search(item) or _MANNER.search(item) for item in items):
+        return None
+    clock = any(all(re.match(f"(?:{words})の(?!中)", item) for item in items) and len({re.match(words, item)[0] for item in items}) == len(items) for words in (_HOURS, _YEAR))
+    names = [item for item in items if not any(form.search(item) for form in (_ENDS, _WHEN, _GOES_ON_WITH, _STEMS)) and "が" not in item]
+    if any(item not in names and not _ENDS.search(item) for item in items):
+        return None  # 歩いていると、戦いになり。続く出来事で、画面の並びではない
+    if not (clock or ordered and names or len(items) > 2 and names and (
+            montage or sum(bool(_MILESTONE.search(item)) for item in items) > 1 or all(item in names for item in items[:-1]) and _NEXT.match(items[-1]))):
+        return None
+    told = [_LEADS.sub("", item) for item in items]
+    return [_PART + text if item in names else text for item, text in zip(items, told)], around
+
+
 def _sentence(text, english, days):
     """1 つの文を、（出来事の並び, 全体に掛かる説明の並び）に分ける。days は、朝、昼、夜と、時を追って書かれた文か。"""
     if not english and _WHOLE_MOVIE.search(text) and not _LEADS.match(text) and "、" not in text:
         return [], [text]
     clauses = [part.strip() for part in _CLAUSE.split(text) if part.strip()]
+    if not english and len(clauses) > 2 and re.search("[^、]に(?:なる|育つ|変わる)まで$", clauses[-1]) and all(re.search("[てで]$", part) for part in clauses[:-1]):
+        clauses[-1] = clauses[-1][:-2]  # 生まれて、歩いて、大人になるまで。大人になるのも、映す
     if not english and _SEASONS.match(text) and not any(_ENDS.search(part) for part in clauses):
         of_all = re.search(r"(?<=.)の(?:日本の|美しい)?(?:四季|一年|1年|一日|1日|季節|風景|景色)$", text)
         clauses[-1] = clauses[-1][:len(clauses[-1]) - len(of_all[0])] if of_all else clauses[-1]
@@ -165,6 +203,10 @@ def _sentence(text, english, days):
                 or not last and _ALIVE.search(told) and not re.search("[をにがはで]", told)  # 犬、猿、キジが
                 or days and re.fullmatch(_TIMES, told)))
             (waiting if half else around).append(told)
+            continue
+        if lead and not english and not waiting and _NEXT.match(clause) and not re.search("[をにがはで、]", told) and not _ENDS.search(told):
+            events.append(_PART + told)  # 最後に星空。物の名前だけの画面
+            before = told
             continue
         whole = joint.join([*waiting, told])
         waiting = []
@@ -208,6 +250,10 @@ def _with_subjects(events, english, main=""):
     for event in events:
         if event.startswith(_PART):  # 「カット1: 朝の街」。物の名前だけの場面
             told.append(event[1:])
+            if not english and _ALIVE.search(event) and not re.search("[をがは、]", event):  # 着物の女性。次の「抹茶を飲む」は、この人
+                main = event[1:]
+                if _HUMAN.search(main):
+                    people.append(main)
             continue
         if english:
             if found := _english_subject(event):
@@ -275,6 +321,7 @@ def scenes(prompt, most=None):
         text = cut
     days = len(set(re.findall(rf"(?:^|[。\n\x01])\s?({_TIMES})(?=、)", text))) > 1
     events, whole, hero = [], [], ""
+    montage = False
     read = {}  # 同じ行を何千も貼った文で、同じ行を読み直して待たせない
     for sentence in _SENTENCE.split(text):
         part, sentence = _PART in sentence, sentence.replace(_PART, "")
@@ -285,7 +332,14 @@ def scenes(prompt, most=None):
             else:
                 sentence = asked
         else:
-            sentence, title = _wording(sentence.strip())
+            sentence = sentence.strip()
+            if listed := not part and "、" in sentence + "、" and len(sentence) < 300 and _listed(sentence, montage):
+                events += listed[0]
+                whole += listed[1]
+                continue
+            montage = bool(_MONTAGE.search(sentence))
+            sentence = re.sub(r"(?:の)?(?<![0-9０-９])[0-9０-９]{1,6}\s?秒(?=(?:CM|ＣＭ|コマーシャル|PV|MV)$)", "の", sentence)
+            sentence, title = _wording(sentence)
         if not sentence:
             continue
         if (sentence, title) not in read:

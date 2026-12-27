@@ -57,9 +57,23 @@ def _timed(text):
     return re.sub(r"[/／。、]?\n+", "\n", _SPAN.sub("\n", text)).strip() + f"\n{ends[-1]}秒"
 
 
+# 朝の街、昼の公園をそれぞれ5秒ずつ。書かれているのは、全体ではなく、場面 1 つの長さ
+_EACH = re.compile(r"(?P<list>を|の順で)?\s?(?:(?:それぞれ|各々|各(?:場面|シーン|カット)?|(?:1|１|一)(?:場面|シーン|カット)(?:につき)?)を?\s?(?<![0-9０-９])(?P<n>[0-9０-９]{1,3})\s?秒(?:間)?(?:ずつ)?|(?<![0-9０-９])(?P<m>[0-9０-９]{1,3})\s?秒(?:間)?ずつ)(?:で|に|の|、)?(?:映して|見せて|して)?")
+
+
+def whole_length(text):
+    """場面 1 つの長さが書かれていれば、全体の長さに直した文にする。"""
+    found = _EACH.search(text)
+    if not found or not (length := int(found["n"] or found["m"])):
+        return text
+    rest = (text[:found.start()] + ("の順で" if found["list"] else "") + text[found.end():]).strip(" 　、。")
+    return f"{rest}。{length * len(scenes(rest))}秒"
+
+
 def read(text, engine="turbo", fit=False):
     """依頼の文から（秒数, 指示）を読む。長さが書かれていなければ、出来事 1 つに 4 秒ずつ取る。fit は chat_video.video_prompt と同じ。"""
     from .chat_video import video_prompt
+    text = whole_length(text)
     seconds, prompt = video_prompt(_timed(text), longest(engine), None, fit)
     if seconds is None and (written := _MINUTES.search(prompt)):  # 猫が走る。寝る。3分
         seconds, _rest = video_prompt("猫が走る " + written[0].strip(" 　、。"), longest(engine), None, fit)

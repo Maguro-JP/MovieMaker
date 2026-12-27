@@ -2036,7 +2036,7 @@ class Editor(QMainWindow):
         seconds, prompt = long_movie.read(content, self.video_backend()[0], fit=True)
         notes = []
         try:
-            video_prompt(content, limit)
+            video_prompt(long_movie.whole_length(content), limit)
         except ValueError:
             notes.append(f"作れる長さは 1〜{limit} 秒なので、{seconds} 秒にしました。")
         try:
