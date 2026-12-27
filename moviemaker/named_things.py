@@ -37,7 +37,7 @@ _ALONE = "(?<![一-鿿]){}(?![一-鿿])"
 _PLAYS = (
     ("餅つき|餅搗き|もちつき", "pound rice cake with a wooden mallet in a large mortar", "rice cake pounding with a wooden mallet"), ("雪合戦", "throw snowballs", "snowball fight"),
     ("潮干狩り", "dig for clams on the beach", "clam digging on the beach"), ("綱引き", "pull a thick rope in a tug of war", "tug of war"),
-    ("盆踊り", "dance around a festival tower in yukata", "Bon dance around a festival tower"), ("卓球", "play table tennis", "table tennis"),
+    ("盆踊り", "dance in a circle in yukata around a wooden stage with paper lanterns", "Bon dance in a circle around a wooden stage with paper lanterns"), ("卓球", "play table tennis", "table tennis"),
     ("金魚すくい|金魚掬い", "scoop goldfish with a small paper net", "goldfish scooping with a paper net"), ("(?:お)?花見", "have a picnic under the cherry blossoms", "picnic under the cherry blossoms"),
     ("羽根つき|羽根突き", "play hanetsuki with wooden paddles", "hanetsuki with wooden paddles"), ("田植え", "plant rice seedlings in a paddy field", "rice planting"),
     ("豆まき|豆撒き", "throw roasted beans", "bean throwing"), ("かるた|カルタ", "play karuta cards", "karuta cards"), ("栗拾い", "gather chestnuts", "chestnut gathering"),
@@ -274,6 +274,8 @@ def give_back(translated, back):
     for word, english in back:
         if isinstance(english, tuple):  # 動作
             stem = word.rstrip("e")
+            # 「ジャンプする人たち」は jumpers と訳される
+            translated = re.sub(rf"\b({stem})er(s?)\b", lambda match: ("P" if match[1][0].isupper() else "p") + ("eople " if match[2] else "erson ") + stem + "ing", translated, flags=re.I)
             translated, count = re.subn(rf"\b(?P<head>{stem})(?P<form>es?|ed|ing|s)?\b(?:(?<=ing) (?P<who>(?!{_NOT_WHO})[a-z]+)\b)?",
                                         lambda match: _shown(match, english[0]), translated, flags=re.I)
             if not count:

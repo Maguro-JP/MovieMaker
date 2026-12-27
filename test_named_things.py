@@ -136,6 +136,10 @@ class PlayTests(unittest.TestCase):
                 self.assertEqual(lent, known)
                 self.assertEqual(give_back(english, back), told)
 
+    def test_people_who_play_are_not_called_jumpers(self):
+        _, back = lend("盆踊りをする人たち")
+        self.assertEqual(give_back("The jumpers", back), "The people dancing in a circle in yukata around a wooden stage with paper lanterns")
+
     def test_plays_named_alone_are_told_as_names(self):
         lent, back = lend("運動会の綱引き")
         self.assertEqual(lent, "運動会のテニス")
