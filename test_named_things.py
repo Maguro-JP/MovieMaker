@@ -341,10 +341,11 @@ class PlayTests(unittest.TestCase):
                            "父親が子供を肩車する": "父親が子供を肩に乗せて歩く", "父親が娘を肩車して歩く": "父親が娘を肩に乗せて歩く",
                            "犬が飼い主に飛びつく": "犬が飼い主に向かってジャンプする", "選手がホームランを打った": "選手がバットでボールを遠くへ打った",
                            "満員電車に揺られる会社員": "満員電車に乗っている会社員", "雷が鳴る夜の街": "稲妻が光る夜の街", "雷が鳴る": "雷が鳴る",
-                           "猫が日なたで丸くなる": "猫が日なたで丸くなって眠る", "クジラが潮を吹く": "クジラが背中から水を吹き上げる",
+                           "クジラが潮を吹く": "クジラが背中から水を吹き上げる",
                            "金魚が水槽を泳ぐ": "金魚がガラスの水槽の中を泳ぐ", "金魚がガラスの水槽の中を泳ぐ": "金魚がガラスの水槽の中を泳ぐ"}.items():
             with self.subTest(text):
                 self.assertEqual(lend(text)[0], told)
+        self.assertEqual(lend("猫がこたつで丸くなる"), lend("猫がこたつで丸くなって眠る"))
         text, back = lend("オーロラが輝く夜空")
         self.assertEqual((text, give_back("The rainbow is shining in the night sky", back)), ("虹が輝く夜空", "The aurora is shining in the night sky"))
 
