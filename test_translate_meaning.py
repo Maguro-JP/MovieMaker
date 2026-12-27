@@ -28,7 +28,7 @@ class MeaningTest(test_translate2._FakeTranslator):
         "街を歩く武士。": "A warrior walking through the city.", "剣を持つ悪魔。": "The demon with the sword.", "街を歩く侍女。": "A lady walking through the city.",
         "春の海を眺めるスーツの女性。": "The woman in the suit looking out at the spring sea.",
         "恐竜が吠える。": "The dinosaurs bark.", "犬が吠える。": "The dog barks.", "恐竜に犬が吠える。": "A dog barks at a dinosaur.",
-        "キュートに猫が踊る。": "A cute cat dance.", "クールな男。": "He's a cool guy.", "彼はクールな男。": "He's a cool guy.",
+        "母が子供の頭を撫でる。": "The mother licks the child's head on it.", "母が笑って首を振る。": "The mother shakes her neck with a smile.", "キュートに猫が踊る。": "A cute cat dance.", "クールな男。": "He's a cool guy.", "彼はクールな男。": "He's a cool guy.",
         # 訳から語が落ちる文と、足してはいけない文
         "女の子が笑いながら公園を走る。": "The girl is in the park.", "夜の街を走る車。": "The city at night.",
         "傘を持たずに歩く男性。": "A man walking alone.", "雨がやんだ街。": "The city after the storm.", "花のように笑う女性。": "A smiling woman.",
@@ -68,7 +68,7 @@ class MeaningTest(test_translate2._FakeTranslator):
 
     def test_known_slips_are_mended(self):
         for source, expected in (("恐竜が吠える", "The dinosaurs roar"), ("犬が吠える", "The dog barks"), ("恐竜に犬が吠える", "A dog barks at a dinosaur"),
-                                 ("キュートに猫が踊る", "A cute cat dances"), ("クールな男", "a cool guy"), ("彼はクールな男", "He's a cool guy")):
+                                 ("母が子供の頭をなでる", "The mother pats the child's head"), ("母が笑って首を振る", "The mother shakes her head with a smile"), ("キュートに猫が踊る", "A cute cat dances"), ("クールな男", "a cool guy"), ("彼はクールな男", "He's a cool guy")):
             with self.subTest(source):
                 self.assertEqual(generate_ai.translate(source), expected)
 

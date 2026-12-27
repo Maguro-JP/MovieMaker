@@ -47,13 +47,14 @@ _STEMS = re.compile(r"(?:立ち止まり|止まり|座り|走り|歩き|跳び|�
 _MANNER = re.compile(r"(?:なびかせ|翻し|広げ|揺らし|持っ|着|被っ|かぶっ|背負っ|浴び|抱え|抱い|連れ|乗っ|立っ|座っ|構え|履い|まとっ|手にし|並ん|つない|繋い|使っ|向かっ)[てで]$")
 # 「背が高い男が」の主語は、男。「庭では」「朝ごはん」の「は」は、主語を示さない
 _SUBJECT = re.compile(rf"^([^、がは]{{1,8}}が[^、がはを]{{0,6}}[いたる][^ぁ-ん、がは][^、がは]{{0,10}}?|.{{1,24}}?)(?:が(?![るっりら])|(?<![でに])は(?!し|い|や|ん))")
-_WHO = (r"人|(?<![帽椅団菓扇調様障餃冊梯硝獅電原格種粒])子|子供|少年|青年|[山画作曲楽険真術道理明門論]家|敵|主|サンタ|男|女|性|者|師|員|生|母|父|兄|弟|姉|妹|娘|息子|王|姫|妃|侍|騎士|兵士|武士|戦士|忍者|魔女|家来|主人公|主婦|夫婦|家族|監督|女優|俳優|客|孫|僧|巫女|赤ちゃん|カップル|アイドル|モデル|ダンサー|シェフ|バリスタ|ランナー|ボクサー"
+_WHO = (r"人|(?<![帽椅団菓扇調様障餃冊梯硝獅電原格種粒])子|子供|少年|青年|[山画作曲楽険真術芸道理明門論]家|敵|主|サンタ|男|女|性|者|師|員|生|母|父|兄|弟|姉|妹|娘|息子|王|姫|妃|侍|騎士|兵士|武士|戦士|忍者|魔女|家来|主人公|主婦|夫婦|家族|監督|女優|俳優|客|孫|僧|巫女|赤ちゃん|カップル|アイドル|モデル|ダンサー|シェフ|バリスタ|ランナー|ボクサー"
         r"|[選歌騎助投捕打相]手|さん|ちゃん|くん|君|様|たち|達|ども|[歳才]|太郎|花子")
 _BEAST = r"猫|ネコ|ねこ|犬|イヌ|いぬ|馬|熊|クマ|鳥|狼|狐|狸|猿|鹿|虎|獣|竜|龍|怪獣|うさぎ|ウサギ|ライオン|ドラゴン|ロボット|パンダ|ゾウ|象|キツネ|タヌキ|ペンギン|イルカ|クジラ|魚|鬼|妖精|天使|悪魔|幽霊|ゾンビ|キジ"
 _HUMAN = re.compile(rf"(?:{_WHO})$")
 _ALIVE = re.compile(rf"(?:{_WHO}|{_BEAST})$")
 _LADY = re.compile("女|娘|母|姉|妹|姫|妃|婦|お嬢")
 _BY_HAND = re.compile(r"を(?:[^、。を]{0,8}に)?(?:かけ|注|入れ|混ぜ|切[らりるれっ]|盛|加え|[乗の]せ|塗|飾|包|焼)")  # 物が主役にならない動き（バターが溶ける。シロップをかける）
+_PUTS_IT = re.compile(r"^[^をがは]{0,20}[にで](?:入れ|乗せ|載せ|のせ|焼[いくき]|並べ|置[いくき]|しま[いうっ]|渡[しす]|飾[っりる]|包[みむん]|注[いぎぐ])")
 _ALSO = re.compile(rf"^[^、をがは]{{0,12}}(?:{_WHO}|{_BEAST})も")
 # 主役の周りで起きること。続く文の主役にはならず、起きている間も、主役は画面にいる
 _AROUND = re.compile(rf"(?:雨|雪|風|嵐|雷|霧|雲|空|日|夕日|朝日|太陽|月|星|虹|花火|光|明かり|照明|電気|煙|湯気|炎|火|音|波|桜|花びら|落ち葉|警報|サイレン|電話|ベル|鐘|チャイム|アラーム|しぶき"
@@ -173,8 +174,10 @@ def _sentence(text, english, days):
     return events, [*around, *waiting]
 
 
-def _place_of(subject):
+def _place_of(subject, does=""):
     """「夜の街を車」を「夜の街で車」にする。次の場面でも、同じ場所にいる。「帽子をかぶった少年」は、そのまま。"""
+    if not re.search("歩|走|散歩|進|駆|泳|漂|旅|飛|渡|登|巡|滑|昇|降|横切|通|流|行|来|舞|落", does):
+        subject = re.sub(rf"^.+を(?=[^{_STOPS}っをにで]+$)", "", subject)  # フリスビーを犬がくわえる。フリスビーは、場所ではない
     return re.sub(rf"^(.+)[をに](?=[^{_STOPS}っをにで]+$)", r"\1で", scene_place.without(subject))
 
 
@@ -224,11 +227,13 @@ def _with_subjects(events, english, main=""):
             shown = main and not (scene_place.is_place(main) and not _ALIVE.search(main) or _SENSED.match(body) and not _ALIVE.search(main))
             told.append(f"{event}、{main}" if shown else event)
         elif found:
-            who = _place_of(found[1].split("、")[-1] if not _ALIVE.search(found[1].split("、")[0]) else found[1])
+            who = _place_of(found[1].split("、")[-1] if not _ALIVE.search(found[1].split("、")[0]) else found[1], body[found.end():])
             # 侍が歩く。敵が現れる。歩いていく。歩くのは、侍。少年が走る。電車が来る。乗り込む。乗り込むのは、少年
             if not main or not (_COMES.match(event) or _PRONOUN.match(event) or _ALIVE.search(main) and not _ALIVE.search(who)):
                 main = who
             told.append(event)
+        elif main and people and not _ALIVE.search(main) and _PUTS_IT.match(event):
+            told.append(f"{people[-1]}が{event}")  # 陶芸家がろくろを回す。粘土が壺になる。窯に入れる。入れるのは、陶芸家
         elif _ALSO.match(event) or main and not _ALIVE.search(main) and _BY_HAND.search(event):
             told.append(event)
         else:
