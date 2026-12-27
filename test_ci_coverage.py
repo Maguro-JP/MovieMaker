@@ -45,6 +45,18 @@ class CiCoverageTest(unittest.TestCase):
     def test_pull_request_paths_cover_all_test_files(self):
         self.assertIn("'test_*.py'", WORKFLOW.read_text(encoding="utf-8"))
 
+    def test_tests_do_not_need_ffmpeg_on_the_path(self):
+        """Windows の検査の PC では、ffmpeg は PATH に無く、アプリの部品の中にだけある。
+
+        名前だけで起動する試験は、手元でだけ通る。pipeline.ffmpeg_run で起動するか、PATH に有るかを確かめてから動かす。
+        """
+        loose = []
+        for path in ROOT.glob("test_*.py"):
+            text = path.read_text(encoding="utf-8")
+            if re.search(r"""(?:run|check_output|check_call|call|Popen)\(\s*\[["']ff(?:mpeg|probe)["']""", text) and not re.search(r"""which\(["']ffmpeg["']\)""", text):
+                loose.append(path.name)
+        self.assertEqual(sorted(loose), [], f"pipeline.ffmpeg_run で起動してください: {sorted(loose)}")
+
     def test_tests_of_a_consultation_pin_the_ai_setup_state(self):
         """「相談」も、AI の準備がまだの Windows では、始める代わりに準備を勧める。相談を始める試験は、その試験の中で状態を決める。"""
         loose = []

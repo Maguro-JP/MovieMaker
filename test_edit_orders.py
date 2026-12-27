@@ -8,7 +8,6 @@ from dataclasses import fields, replace
 from pathlib import Path
 from unittest.mock import patch
 import re
-import subprocess
 import tempfile
 import time
 import unittest
@@ -18,6 +17,7 @@ from moviemaker.chat import studio_command
 from moviemaker.chat_commands import asks_preview, edit_reading, takes_back_all
 from moviemaker.cutting import Clip, Movie, render
 from moviemaker.desktop import Editor
+from moviemaker.pipeline import ffmpeg_run
 from moviemaker.studio import Studio
 from test_edit_chat5 import StudioChatCase as _StudioChatCase
 
@@ -283,7 +283,7 @@ class ExportedTests(OrderCase):
         cls.clips = []
         for name,color in (("a","red"),("b","lime"),("c","blue")):
             path = cls.folder/(name+".mp4")
-            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color={color}:s=160x90:r=30:d=2","-f","lavfi","-i","sine=440:d=2",
+            ffmpeg_run(["-v","error","-f","lavfi","-i",f"color={color}:s=160x90:r=30:d=2","-f","lavfi","-i","sine=440:d=2",
                             "-pix_fmt","yuv420p","-shortest",str(path)],check=True)
             cls.clips.append(Clip(str(path),2000,2000,True))
 
@@ -296,13 +296,13 @@ class ExportedTests(OrderCase):
         return out
 
     def seconds(self, path):
-        told = subprocess.run(["ffmpeg","-i",str(path),"-map","0:v","-f","null","-"],capture_output=True,text=True).stderr
+        told = ffmpeg_run(["-i",str(path),"-map","0:v","-f","null","-"],capture_output=True,text=True).stderr
         h,m,s = re.findall(r"time=(\d+):(\d+):([\d.]+)",told)[-1]
         return int(h)*3600+int(m)*60+float(s)
 
     def color(self, path, at, crop=""):
         """at 秒のコマの、平均の色。crop は ffmpeg の切り抜き。"""
-        done = subprocess.run(["ffmpeg","-v","error","-ss",str(at),"-i",str(path),"-frames:v","1","-vf",(crop+"," if crop else "")+"scale=1:1:flags=area",
+        done = ffmpeg_run(["-v","error","-ss",str(at),"-i",str(path),"-frames:v","1","-vf",(crop+"," if crop else "")+"scale=1:1:flags=area",
                                "-f","rawvideo","-pix_fmt","rgb24","-"],capture_output=True,check=True)
         return tuple(done.stdout[:3])
 
@@ -312,7 +312,7 @@ class ExportedTests(OrderCase):
         return "黒" if max(rgb) < 40 else "灰" if max(rgb)-min(rgb) < 25 else "赤緑青"[rgb.index(max(rgb))]
 
     def loudness(self, path):
-        told = subprocess.run(["ffmpeg","-i",str(path),"-af","volumedetect","-f","null","-"],capture_output=True,text=True).stderr
+        told = ffmpeg_run(["-i",str(path),"-af","volumedetect","-f","null","-"],capture_output=True,text=True).stderr
         return float(re.search(r"mean_volume: (-?[\d.]+) dB",told)[1])
 
     def shades(self, path, *times):
@@ -356,7 +356,7 @@ class ExportedTests(OrderCase):
         had = [replace(self.clips[0],caption="海海海海")]
         def letters(text):
             """字の点の数を、画面の（上半分, 下半分）で返す。赤い地に白い字なので、青が強い点を数える。"""
-            blue = subprocess.run(["ffmpeg","-v","error","-ss","1","-i",str(self.made(text,had)),"-frames:v","1","-f","rawvideo","-pix_fmt","rgb24","-"],
+            blue = ffmpeg_run(["-v","error","-ss","1","-i",str(self.made(text,had)),"-frames:v","1","-f","rawvideo","-pix_fmt","rgb24","-"],
                                   capture_output=True,check=True).stdout[2::3]
             half = len(blue)//2
             return tuple(sum(value > 128 for value in part) for part in (blue[:half],blue[half:]))
@@ -368,7 +368,7 @@ class ExportedTests(OrderCase):
 
     def test_the_size_and_the_rate(self):
         out = self.made("縦長にして24fpsにして")
-        told = subprocess.run(["ffmpeg","-i",str(out)],capture_output=True,text=True).stderr
+        told = ffmpeg_run(["-i",str(out)],capture_output=True,text=True).stderr
         self.assertRegex(told,r"720x1280")
         self.assertRegex(told,r"24 tbr")
 
