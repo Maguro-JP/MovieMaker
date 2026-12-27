@@ -102,6 +102,11 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     (_ALONE.format("蓮") + "(?:の花)?|睡蓮(?:の花)?", (_TULIP, _ROSE), "lotus flower"), ("スズラン|すずらん|鈴蘭", (_TULIP, _ROSE), "lily of the valley flower"),
     (_ALONE.format("牡丹") + "(?:の花)?", (_TULIP, _ROSE), "peony flower"), (_ALONE.format("桔梗") + "(?:の花)?", (_TULIP, _ROSE), "bellflower"),
     ("シロツメクサ", (_TULIP, _ROSE), "white clover flower"), ("ネモフィラ", (_TULIP, _ROSE), "nemophila flower"), ("ラベンダー(?!色|の?香)", (_TULIP, _ROSE), "lavender flower"),
+    # 場所と景色。「雪原」は Snow White、「水たまり」は pool、「人魚」は seaman と訳される
+    ("雪原", (("砂漠", "deserts?"),), "snowy field"), ("(?:水たまり|水溜まり|水溜り)", (("川", "rivers?"), ("池", "ponds?")), "puddle"),
+    ("桜並木", (("海岸", "(?:beach(?:es)?|coast|shore)"),), "path lined with cherry trees"), ("紅葉(?=の(?:山|道|森|林))|もみじ(?!狩り)", (("桜", "cherry (?:blossoms?|trees?)"),), "red autumn leaves"),
+    ("屋台(?=[のでがをにはと]|$)", (_TENT,), "street food stall"), ("人魚", (_DANCER, _WITCH), "mermaid"), ("目玉焼き", (_PIZZA,), "fried egg"),
+    ("虫(?:眼鏡|めがね|メガネ)", (("望遠鏡", "(?:telescopes?|binoculars)"),), "magnifying glass"), ("ブーケ", (_VASE, _DOLL), "bouquet"),
     # 町の物と乗り物
     ("(?<![ァ-ヶー軽])トラック(?![ァ-ヶー競]|の荷台)", (_BUS, _TRACTOR), "truck"), ("踏切(?!板)|踏み切り(?=[をでにのが])", (("橋", "bridges?"),), "railroad crossing with barriers"),
     ("露天風呂", (("プール", "(?:swimming )?pools?"),), "open-air hot spring bath"), ("イルカ(?:の)?ショー", (("サーカス", "circus"),), "dolphin show with leaping dolphins"),
@@ -129,7 +134,7 @@ def _whole_names(names):
 
 _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     *(("|".join(name + verb for name in _whole_names(names) for verb in ("をする", "する", "を楽しむ")), english) for names, english, _ in _PLAYS),
-    ("洗濯物を干す|洗濯物をほす", "hang the laundry on a clothesline"), ("布団を干す|ふとんを干す", "hang a futon out to dry"), ("将棋を指す", "play shogi"), ("囲碁を打つ", "play the board game Go"), ("相撲を取る|相撲をとる|相撲をする", "wrestle in a sumo match"),
+    ("洗濯物を干す|洗濯物をほす", "hang the laundry on a clothesline"), ("布団を干す|ふとんを干す", "hang a futon out to dry"), ("馬に乗る", "ride a horse"), ("ろくろを回す|轆轤を回す", "shape clay on a potter's wheel"), ("将棋を指す", "play shogi"), ("囲碁を打つ", "play the board game Go"), ("相撲を取る|相撲をとる|相撲をする", "wrestle in a sumo match"),
     ("シャボン玉を吹く|しゃぼん玉を吹く|シャボン玉をする|しゃぼん玉をする", "blow soap bubbles"), ("シャボン玉を飛ばす|しゃぼん玉を飛ばす", "blow soap bubbles"),
     ("首をかしげる|首を傾げる", "tilt the head"), ("しゃがむ|しゃがみこむ|しゃがみ込む", "crouch down"), ("寝転ぶ|寝ころぶ|寝そべる", "lie down"), ("逆立ちする|逆立ちをする", "do a handstand"),
     ("腕を組む", "cross both arms"), ("伸びをする", "stretch the body"), ("泣き崩れる", "collapse in tears"), ("照れる", "blush shyly"), ("落ち込む", "look sad"),

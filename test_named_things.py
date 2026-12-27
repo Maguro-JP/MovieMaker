@@ -155,6 +155,14 @@ class PlayTests(unittest.TestCase):
             self.assertEqual(lend(text)[0], text)
         self.assertEqual(lend("軽トラックが走る")[1][0][1], "small white pickup truck")
 
+    def test_places_and_views_keep_their_names(self):
+        for text, english, told in (("人魚が海の中を泳ぐ", "The dancer swims in the sea", "The mermaid swims in the sea"),  # seaman と訳される
+                                    ("オーロラと雪原", "Aurora and the desert", "Aurora and the snowy field"),  # Snow White と訳される
+                                    ("水たまりを跳び越える子供", "The kid jumps in the river", "The kid jumps in the puddle"),
+                                    ("馬に乗る侍", "A samurai jumping", "A samurai riding a horse")):  # A horseman となり、侍が消える
+            with self.subTest(text):
+                self.assertEqual(give_back(english, lend(text)[1]), told)
+
     def test_plays_named_alone_are_told_as_names(self):
         lent, back = lend("運動会の綱引き")
         self.assertEqual(lent, "運動会のテニス")
