@@ -99,6 +99,79 @@ def read(text):
     return tuple(cards)
 
 
+def split(text):
+    """ほかの直しと並べて書いた頼みを、（ほかの直しの文, 足す場面の組）に分ける。並んでいなければ None。
+
+    番号で書いた場所は、前の直しで番号が動くことがあるので分けない。"""
+    if len(text) > _LIMIT:
+        return None
+    parts = [part for part in re.split("[、。,\n]+(?![^「」]*」)", text) if part.strip()]
+    if len(parts) < 2:
+        return None
+    found, others, at = (), [], 0
+    while at < len(parts):
+        for size in (2, 1):  # 「最後に、黒い画面を入れて」のように、場所のあとで区切った書き方もある
+            if cards := read("、".join(parts[at:at + size])) if at + size <= len(parts) else ():
+                found, at = found + cards, at + size
+                break
+        else:
+            others.append(parts[at])
+            at += 1
+    if not found or not others or any(card.at or card == NO_WORDS for card in found):
+        return None
+    return "、".join(others), found
+
+
+_CHANGE = re.compile(
+    "(?:さっきの|この|今の)?(?:(?P<front>(?:最初の)?(?:タイトル|題名|オープニング))|(?P<back>(?:最後の)?(?:おわり|終わり|エンドロール|エンディング|エンドカード|クレジット))|(?P<any>黒い|真っ黒な))"
+    "(?:の)?(?:画面|場面|カード|映像)?(?:の(?:文字|字|長さ|時間))?(?:を|は|も)?"
+    r"(?:(?P<drop>消し|削除し|外し|なくし|取っ)|(?P<seconds>\d{1,2}(?:\.\d{1,2})?)秒(?:間)?に(?:し|変え)|「」に(?P<words>し|変え|直し)|(?P<size>(?:もっと|もう少し|少し)?(?:大き|小さ)く)し?)"
+    "(?:て|たい)?(?:ください|下さい|ほしい|お願い(?:します)?)?[。!]*")
+
+
+def read_change(text):
+    """足した黒い画面の直しの頼みを、（どれ, 何を, 値）で返す。そうでなければ None。"""
+    text = unicodedata.normalize("NFKC", text).strip()
+    if len(text) > _LIMIT:
+        return None
+    quotes = re.findall("「([^」]*)」", text)
+    found = _CHANGE.fullmatch(re.sub(r"\s+", "", re.sub("「[^」]*」", "「」", text))) if len(quotes) < 2 else None
+    if not found or bool(found["words"]) != bool(quotes) or quotes and not quotes[0].strip():
+        return None
+    which = "front" if found["front"] else "back" if found["back"] else "any"
+    if found["drop"]:
+        return which, "drop", None
+    if found["seconds"]:
+        return which, "seconds", float(found["seconds"])
+    return (which, "words", quotes[0].strip()) if quotes else (which, "size", 1.25 if "大き" in found["size"] else .8)
+
+
+def change(movie, row, asked):
+    """直した動画、選んでおく番号、返事を返す。当てはまる黒い画面が無ければ None。"""
+    which, what, value = asked
+    cards = [i for i, clip in enumerate(movie.clips) if Path(clip.path).name == BLACK_NAME and (which == "any" or clip.caption)]
+    if not cards or which == "front" and cards[0] != 0 or which == "back" and cards[-1] != len(movie.clips) - 1:
+        return None
+    if which == "any" and len(cards) > 1:
+        raise ValueError(f"黒い画面が {len(cards)} つあります。「{cards[0]+1}番を消して」のように、番号で送ってください。何も変更していません。")
+    at, clips = cards[0] if which == "front" else cards[-1], list(movie.clips)
+    if what == "drop":
+        del clips[at]
+        return replace(movie, clips=tuple(clips)), max(0, row - (row > at or row == len(clips))), f"{at+1}番の黒い画面を消しました。"
+    if what == "seconds":
+        if not .5 <= value <= 60:
+            raise ValueError("黒い画面の長さは、0.5〜60 秒で書いてください。何も変更していません。")
+        clips[at] = replace(clips[at], start=0, end=round(value * 1000), speed=1)
+        told = f"長さ {value:g} 秒"
+    elif what == "words":
+        clips[at] = replace(clips[at], caption=value)
+        told = f"文字 {value}"
+    else:
+        clips[at] = replace(clips[at], font=max(16, min(96, round(clips[at].font * value))))
+        told = f"文字の大きさ {clips[at].font}"
+    return replace(movie, clips=tuple(clips)), row, f"{at+1}番  黒い画面の{told}"
+
+
 def black_picture():
     """黒い画像の場所。無ければ作る。"""
     from .gpu_setup import data_root

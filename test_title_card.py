@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from PySide6.QtGui import QImage
 
-from moviemaker import title_card
+from moviemaker import scene_words, title_card
 from moviemaker.chat_commands import edit_reading
 from moviemaker.cutting import BLACK_NAME, Clip, Movie, render
 from moviemaker.pipeline import ffmpeg_run
@@ -63,6 +63,49 @@ class TitleCardTests(_OrderCase):
         self.assertEqual(places(self.studio.movie), ["a", "b", "完 3"])
         studio_command(self.studio, "3番を消して")
         self.assertEqual(places(self.studio.movie), ["a", "b"])
+
+    def test_a_card_is_added_with_other_changes_in_one_step(self):
+        reply = self.sent("明るくして、最後に「おわり」と出して", TWO)
+        self.assertEqual(places(self.studio.movie), ["a", "b", "おわり 3"], reply)
+        self.assertEqual(self.studio.movie.clips[0].brightness, 5)
+        self.assertEqual(len(self.studio.undo_stack), 1)
+        self.studio.history(self.studio.undo_stack, self.studio.redo_stack)
+        self.assertEqual(self.studio.movie, self.before)
+        reply = self.sent("画面を回転して、最後に「おわり」と出して", TWO)
+        self.assertEqual(places(self.studio.movie), ["a", "b", "おわり 3"])
+        self.assertIn("「画面を回転して」は掛けていません", reply)
+        self.assertEqual(edit_reading("明るくして、最後に「おわり」と出して"), "exact")
+        self.assertEqual(edit_reading("猫が海辺を歩いて、最後に「おわり」と出して"), "")
+
+    def test_the_added_card_is_changed_by_its_name(self):
+        from moviemaker.chat import studio_command
+        self.sent("最初にタイトル「夏」を入れて、最後に「おわり」と出して", TWO)
+        for text, wanted in (("タイトルを「旅」に変えて", ["旅 3", "a", "b", "おわり 3"]), ("おわりの画面を5秒にして", ["旅 3", "a", "b", "おわり 5"]),
+                             ("さっきのタイトル消して", ["a", "b", "おわり 5"]), ("エンドロールを消して", ["a", "b"])):
+            reply = studio_command(self.studio, text)
+            self.assertEqual(places(self.studio.movie), wanted, reply)
+            self.assertEqual(Path(self.studio.current().path).stem, "a")
+        self.sent("最初にタイトル「夏」を入れて", TWO)
+        studio_command(self.studio, "タイトルの文字を大きくして")
+        self.assertEqual(self.studio.movie.clips[0].font, 90)
+        # 黒い画面が無いときは、いままでどおり字幕の頼みとして読む
+        self.sent("タイトルを「旅」に変えて", TWO)
+        self.assertEqual(self.studio.movie.clips[0].caption, "旅")
+
+    def test_each_scene_gets_its_own_words(self):
+        """最後の 1 件だけが付き、残りが黙って落ちていた。"""
+        for text in ("1番に「春」、2番に「夏」と字幕を付けて", "1番目の場面に字幕「春」、2番目に「夏」", "最初の場面に字幕「春」、最後の場面に「夏」を入れて",
+                     "最初に「春」、次に「夏」という字幕を出して", "字幕を順番に「春」「夏」と付けて", "場面ごとに字幕「春」「夏」を入れて", "1番の字幕を「春」、2番の字幕を「夏」にして"):
+            with self.subTest(text):
+                reply = self.sent(text, TWO)
+                self.assertEqual([c.caption for c in self.studio.movie.clips], ["春", "夏"], reply)
+                self.assertEqual(edit_reading(text), "exact")
+                self.assertEqual(len(self.studio.undo_stack), 1)
+        self.assertIn("3 番目はありません", self.sent("字幕を順番に「春」「夏」「秋」と付けて", TWO))
+        self.assertEqual(self.studio.movie, self.before)
+        for text in ("1番に「春」、2番に「夏」", "字幕「春」と「夏」", "「春」という字幕を付けて", "1番に「春」と字幕を付けて、2番を消して"):
+            with self.subTest(text):
+                self.assertEqual(scene_words.read(text), ())
 
     def test_missing_words_and_wrong_places_are_told(self):
         for text, part in {"タイトル画面を付けて": "「」に入れて", "オープニングを付けて": "「」に入れて",
