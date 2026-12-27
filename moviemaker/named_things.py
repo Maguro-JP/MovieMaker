@@ -59,6 +59,10 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     # 翻訳モデルは、マントを mantle（暖炉の飾り棚にもなる語）、魔法使いの杖を cane（歩くための杖）と訳す
     ("(?<![ァ-ヶー])マント(?![ァ-ヶー])", (("コート", "coats?"),), "cape"),
     ("魔法の杖|杖(?=[^、。]*(?:魔法使い|魔女|魔導|魔術))|(?<=魔法使いが)杖|(?<=魔女が)杖", (("剣", "swords?"),), "magic staff"),
+    # 「街を歩く侍」は lady、「剣を持つ鬼」は spirit になる。文の頭の「侍が」は、そのままで訳せる
+    ("(?<=[うくぐすつぬぶむる])(?:侍|サムライ)(?![女従医者])", (("武士", "(?:warriors?|samurai)"),), "samurai"),
+    ("(?<=[うくぐすつぬぶむる])着物(?=の(?:女|男|少|子|人|老|娘))", (("スーツ", "suits?"),), "kimono"),  # clothing や dress になる
+    ("(?<=[うくぐすつぬぶむるた])鬼(?![一-鿿ァ-ヶー])", (("悪魔", "(?:demons?|devils?)"),), "oni demon"),
     ("鳥居", (_GATE, ("橋", "bridges?")), "torii gate"), ("こたつ|コタツ|炬燵", (_TABLE,), "kotatsu table"), ("三毛猫", (_CAT,), "calico cat"),
     ("縁側", (_VERANDA,), "wooden veranda"), ("提灯|ちょうちん", (_LAMP,), "paper lantern"), ("灯籠|灯篭", (_LAMP,), "Japanese lantern"),
     ("観覧車", (_MILL,), "Ferris wheel"), ("(?:こい|鯉)のぼり", (_FLAG,), "koi carp streamer"), ("風鈴", (_BELL,), "wind chime"),
@@ -129,7 +133,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("そろばん|算盤", (_LAMP,), "abacus"), ("ホッチキス|ホチキス", (_LAMP,), "stapler"), ("(?:お)?茶碗", (_DISH,), "rice bowl"),
     ("湯[のみ呑]{1,2}(?=[をがにのはとで])", (_MUG,), "Japanese teacup"), ("やかん|ヤカン|薬缶", (_POT,), "kettle"), ("独楽|コマ(?=を回|が回)|こま(?=を回|が回)", (_BALL,), "spinning top"),
     ("オルゴール", (_LAMP,), "music box"), ("(?:豚の)?貯金箱", (_FLOWERPOT,), "piggy bank")))
-_NO_PLURAL = re.compile(r"(?:noodles|ice|candy|tea|mochi|grass|armor|tempura|tengu|geisha|shamisen|yukata|fish|carp|shrimp|chicken|sashimi|edamame|jelly|sukiyaki hot pot)$")
+_NO_PLURAL = re.compile(r"(?:noodles|ice|candy|tea|mochi|grass|armor|tempura|tengu|geisha|samurai|shamisen|yukata|fish|carp|shrimp|chicken|sashimi|edamame|jelly|sukiyaki hot pot)$")
 _MASS = {"ramen", "soup", "wheat", "coffee", "ice cream", "ice-cream", "armor", "armour"}  # 1 つでも a の付かない語
 
 # 動作も、よく知られた動作（ジャンプする）で訳して戻す。「逆立ちする」は stand on her feet、「しっぽを振る」は shake、「羽ばたく」は aching と訳される。
@@ -145,7 +149,9 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     ("洗濯物を干す|洗濯物をほす", "hang the laundry on a clothesline"), ("布団を干す|ふとんを干す", "hang a futon out to dry"), ("馬に乗る", "ride a horse"), ("ろくろを回す|轆轤を回す", "shape clay on a potter's wheel"), ("将棋を指す", "play shogi"), ("囲碁を打つ", "play the board game Go"), ("相撲を取る|相撲をとる|相撲をする", "wrestle in a sumo match"),
     ("シャボン玉を吹く|しゃぼん玉を吹く|シャボン玉をする|しゃぼん玉をする", "blow soap bubbles"), ("シャボン玉を飛ばす|しゃぼん玉を飛ばす", "blow soap bubbles"),
     ("首をかしげる|首を傾げる", "tilt the head"), ("しゃがむ|しゃがみこむ|しゃがみ込む", "crouch down"), ("寝転ぶ|寝ころぶ|寝そべる", "lie down"), ("逆立ちする|逆立ちをする", "do a handstand"),
-    ("腕を組む", "cross both arms"), ("伸びをする", "stretch the body"), ("泣き崩れる", "collapse in tears"), ("照れる", "blush shyly"), ("落ち込む", "look sad"),
+    ("コーヒーを淹れる|コーヒーをいれる", "pour coffee into a cup"), ("茶を点てる|お茶を点てる|抹茶を点てる", "whisk green tea in a bowl"),
+    ("凧をあげる|凧を揚げる|凧を上げる", "fly a kite"), ("肉を焼く|お肉を焼く", "grill meat"), ("化粧をする|メイクをする", "put on makeup"),
+    ("パソコンを打つ|キーボードを打つ|キーボードを叩く", "type on a keyboard"), ("腕を組む", "cross both arms"), ("伸びをする", "stretch the body"), ("泣き崩れる", "collapse in tears"), ("照れる", "blush shyly"), ("落ち込む", "look sad"),
     ("くるくる回る|くるくると回る", "spin around"), ("髪をかき上げる", "brush back the hair"), ("下を向く|うつむく|俯く", "look down"), ("遠くを見つめる", "gaze into the distance"),
     ("なわとびをする|なわとびする", "jump rope"), ("水やりをする|水やりする", "water the plants"), ("傘を差す|傘をさす", "hold an umbrella"), ("手をつなぐ|手を繋ぐ", "hold hands"),
     ("ハイタッチをする|ハイタッチする", "give a high five"), ("乾杯する|乾杯をする", "raise a glass in a toast"),
@@ -267,6 +273,7 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
     ("(?<=茶を|汁を)すする", "飲む"), ("(?<=茶を|汁を)すすって", "飲んで"), ("(?<=茶を|汁を)すすった", "飲んだ"), ("(?<=茶を|汁を)すすり", "飲み"),
     (r"((?:ラーメン|うどん|そば|蕎麦|そうめん|パスタ|麺)を)(?:ズルズル|ずるずる)?(?:と)?すする", r"\1食べる"),
     (r"((?:ラーメン|うどん|そば|蕎麦|そうめん|パスタ|麺)を)(?:ズルズル|ずるずる)?(?:と)?すす(?:っ(?=て|た)|り)", r"\1食べ"), ("競り(?!合|上|負|勝)", "オークション"),
+    ("ミニマルな", "シンプルな"), ("ホラーの(?=館|家|屋敷|病院|学校|村|街)", "怖い"), ("キュートな", "かわいい"), ("近未来の(?!街|都)", "未来の"),
     ("七五三の(?=子|女|男|少|娘|兄|姉)", "着物を着た"),
     ("疾走する", "速く走る"), ("疾走し(?=て|た)", "速く走っ"), ("疾走し", "速く走り"),
     ("火花(?=が散)", "スパーク"), ("魔法陣|魔方陣", "魔法の円"), ("花火が打ち上が", "花火が上が"), ("夕日が沈む(?=海|湖|水平線|地平線)", "太陽が沈む"),
@@ -363,7 +370,7 @@ def give_back(translated, back):
                 made = (english[:-1] + "ies" if re.search("[^aeiou]y$", english) else english[:-3] + "men" if english.endswith("man")
                         else english + ("es" if english.endswith(("ss", "x")) else "s"))
             if article.strip().lower() in ("a", "an"):
-                if _NO_PLURAL.search(english) and not english.endswith(("tengu", "geisha", "shamisen", "yukata", "pot")):
+                if _NO_PLURAL.search(english) and not english.endswith(("tengu", "geisha", "samurai", "shamisen", "yukata", "pot")):
                     article = "Some " if article[0] == "A" else "some "
                 else:
                     article = article[0] + ("n " if re.match("[aeiou]|hour", english, re.I) else " ")
