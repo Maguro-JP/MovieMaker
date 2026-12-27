@@ -180,7 +180,7 @@ class LeftoverTests(ChatCase):
                 ("最初の1秒を切って字幕を大きくして",dict(start=1000),"「字幕を大きくして」"),
                 ("最初の1秒を切って字幕を赤くして",dict(start=1000),"「字幕を赤くして」"),
                 ("人物を消して明るくして",dict(brightness=25),"「人物を消して」"),("明るくして猫を追加して",dict(brightness=25),"「猫を追加して」"),
-                ("明るくして画面を回転して",dict(brightness=25),"「画面を回転して」"),("明るくして複製して",dict(brightness=25),"「複製して」"),
+                ("明るくして画面を回転して",dict(brightness=25),"「画面を回転して」"),("明るくして複製を並べて",dict(brightness=25),"複製"),
                 ("暗くして彩度を元に戻して",dict(brightness=15),"「彩度を元に戻して」"),
                 ("字幕を右上に",dict(position="上"),"のうち「右」")):
             with self.subTest(text):
@@ -886,7 +886,7 @@ class SplitFadeTests(ChatCase):
         self.sent("前半だけ暗くして")
         reply = studio_command(self.studio,"後半をフェードアウトして")
         self.assertRegex(reply,"先に分けた前半（1番、.*）と後半（2番、.*）に掛けました。")
-        self.assertEqual(self.filters(self.studio.movie),[(True,False),(False,True)])
+        self.assertEqual(self.filters(self.studio.movie),[(False,False),(False,True)])  # フェードアウトなので、始めには掛けない
         studio_command(self.studio,"後半のフェードを外して")
         self.assertEqual(self.filters(self.studio.movie),[(False,False),(False,False)])
 
@@ -916,9 +916,10 @@ class MoreAmountTests(ChatCase):
         for text,expected in (("音の大きさを2倍に",dict(volume=160)),("音の大きさを半分に",dict(volume=40)),("音の大きさを50に",dict(volume=50))):
             with self.subTest(text):
                 self.assertEqual(self.sent(text),expected)
-        for text in ("声の大きさを2倍に","字幕の大きさを2倍に","画面の大きさを2倍に","足音の大きさを2倍に","画面の大きさ2倍","ぼかしを2倍に","ぼかしを半分に","2倍スローに"):
+        for text in ("声の大きさを2倍に","画面の大きさを2倍に","足音の大きさを2倍に","画面の大きさ2倍","ぼかしを2倍に","ぼかしを半分に","2倍スローに"):
             with self.subTest(text):
                 self.refused(text,"読み取れませんでした。何も変更していません")
+        self.refused("字幕の大きさを2倍に","字幕が入っていません")  # 字幕があれば、その文字を大きくする
         self.sent("BGMの大きさを半分に")
         self.assertEqual((self.studio.movie.level,self.studio.movie.clips),(20,self.before.clips))
 

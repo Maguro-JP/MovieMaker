@@ -587,6 +587,13 @@ class CloseUpTest(_FakeTranslator):
                     ("来月のアップ", "Up next month"), ("上手のアップ", "Up well"),
                     ("猫の動画をアップする", "Upload the cat video"), ("人がアップで歌う", "People sing up"))
 
+    def test_things_in_katakana_are_read_as_close_ups(self):
+        for said, shown in (("スニーカーのアップ", "スニーカー"), ("腕時計の文字盤のアップ", "腕時計の文字盤"), ("剣のアップ", "剣"),
+                            ("データのアップ", None), ("給料のアップ", None), ("基本のアップ", None), ("レベルのアップ", None)):
+            with self.subTest(said):
+                read = generate_ai.close_up(said)
+                self.assertEqual(read and read[0], shown)
+
     def test_bamboo_grass_is_translated_as_bamboo(self):
         self.expect(("パンダが笹を食べる", "Pandas eat bamboo"), ("ぱんだが笹を食べる", "Pandas eat bamboo"),
                     ("竹林でパンダが笹を食べる", "Pandas eat bamboo in the bamboo forest"), ("笹の葉が揺れる", "The leaves of the bamboo shake"))

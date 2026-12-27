@@ -461,7 +461,10 @@ def edit_clip(c, text):
     if "クロスフェード" in text:
         changes["join"] = "クロスフェード"
     elif "フェード" in text:
-        changes["fade"] = "なし" not in text and not re.search("フェード(?:イン|アウト)?"+_UNWANTED,text)
+        on = changes["fade"] = "なし" not in text and not re.search("フェード(?:イン|アウト)?"+_UNWANTED,text)
+        # 「フェードアウト」だけの頼みで、始めまで暗くしない。反対側にもう付いているときは、両方にする。
+        asked = "in" if "フェードアウト" not in text and "フェードイン" in text else "out" if "フェードアウト" in text and "フェードイン" not in text else ""
+        changes["fade_side"] = asked if on and not (c.fade and c.fade_side != asked) else ""
     for label,key,sign in (("冒頭|最初|先頭","start",1),("末尾|最後","end",-1)):
         if n := match(r"(?:"+label+r")(?:の|を|も|んとこ|のとこ|のところ)?(\d+(?:\.\d+)?)秒",text):
             changes[key] = getattr(c,key)+sign*round(float(n)*1000*c.speed)  # 秒数は、画面に出る再生の長さで数える
@@ -853,11 +856,12 @@ def _cut_split_half(movie, front, text, clean, halves):
     return replace(movie,clips=movie.clips[:front]+(left,)+movie.clips[front+2:]),front
 
 
-def _set_pair_fade(movie, front, fade, halves):
+def _set_pair_fade(movie, front, faded, halves):
     """分けたあとも、フェードは分ける前のクリップの始めと終わりに掛ける。"""
     first,second = movie.clips[front:front+2]
     halves.tell(movie,front,(0,1),True)
-    pieces = replace(first,fade=fade),replace(second,fade=fade,fade_through=True)
+    fade = dict(fade=faded.fade,fade_side=faded.fade_side)
+    pieces = replace(first,**fade),replace(second,**fade,fade_through=True)
     return replace(movie,clips=movie.clips[:front]+pieces+movie.clips[front+2:])
 
 
@@ -913,7 +917,7 @@ def _keep_pair(before, result, row, text, halves):
     at = places[0]
     fade = movie.clips[at+row-front].fade
     if "フェード" in clean and fade != before.clips[row].fade and fade != movie.clips[at+front+1-row].fade:
-        return _set_pair_fade(movie,at,fade,halves),chosen
+        return _set_pair_fade(movie,at,movie.clips[at+row-front],halves),chosen
     if movie.clips[at+row-front] != before.clips[row] and movie.clips[at+front+1-row] == before.clips[2*front+1-row]:
         halves.tell(movie,at,(row-front,),True)
     return result
@@ -998,10 +1002,10 @@ def _edit_half(movie, row, text, halves):
         raise ValueError(_pair_notice(front))
     if len(rows) > bool(chosen) or re.search(r"全部|全体|すべて|全クリップ|\d秒",clean):
         raise ValueError(_HALF_ONLY)
-    if "フェード" in clean and len(changed) == 1 and replace(changed[0],fade=clip.fade,join=clip.join) == clip:
+    if "フェード" in clean and len(changed) == 1 and replace(changed[0],fade=clip.fade,fade_side=clip.fade_side,join=clip.join) == clip:
         if front is None or "クロス" in clean:
             return None  # フェードはクリップの端に掛かるので、区間に分けない
-        return _set_pair_fade(movie,front,changed[0].fade,halves),row
+        return _set_pair_fade(movie,front,changed[0],halves),row
     wanted = re.sub("^(?:を|は|も|だけ|の)*","",action)
     # 2 つ目の頼みがある文（前半を暗くして音を消して）は、2 つ目も同じ側だけなのか、全体なのかを決められない。
     several = sum(_reads(clip,ask) for ask in re.split("[、。,]|(?<=て)",wanted)) > 1
@@ -1263,7 +1267,7 @@ def _edge_range(movie, row, text):
             raise ValueError("残す秒の指定と、ほかの頼みは、1 つずつ送ってください。何も変更していません。")
         return (f"{chosen}番の" if chosen else "")+rest if seconds < long else text.replace(edge.group(),"",1)
     changed = edit_clip(clip,wanted)[0]  # 読めない頼みは、ここで断る
-    if "フェード" in clean and replace(changed,fade=clip.fade,join=clip.join) != clip:
+    if "フェード" in clean and replace(changed,fade=clip.fade,fade_side=clip.fade_side,join=clip.join) != clip:
         raise ValueError("フェードと、ほかの頼みは、1 つずつ送ってください。何も変更していません。")
     try:
         edit_clip(clip,clean[:edge.start()])
@@ -1351,7 +1355,7 @@ def _without_kept(clip, text, clean):
             # BGM は、秒の範囲に関係なく動画の全体に掛かる
             return ask if _MUSIC_WORD.search(rest) else text
         changed = edit_clip(clip,ask)
-        if not ("フェード" in rest and len(changed) == 1 and replace(changed[0],fade=clip.fade,join=clip.join) == clip):
+        if not ("フェード" in rest and len(changed) == 1 and replace(changed[0],fade=clip.fade,fade_side=clip.fade_side,join=clip.join) == clip):
             raise ValueError(_WHICH_SIDE)  # フェードだけは、クリップの端に掛かるので、そのまま読む
     return text
 
@@ -1459,6 +1463,8 @@ def _edit_clips(movie, row, text):
     chosen = match(_ROW,command)
     if chosen:
         row = int(chosen)-1
+        if not 0 <= row < len(movie.clips):
+            raise ValueError(f"{chosen}番のクリップはありません。いまは {len(movie.clips)} 番までです。何も変更していません。")
     if not 0 <= row < len(movie.clips):
         raise ValueError("対象のクリップを選択してください。")
     targets = set(range(len(movie.clips))) if all_clips else {row}
@@ -1830,7 +1836,7 @@ _SHORT_EDIT = re.compile("|".join((_SHORT_SLOW,_SHORT_EDGE,_SHORT_SOUND,_SHORT_C
 # 編集の画面が、同じ意味の頼みに直してから読む言い方（short_request）
 _SHORT_SILENT = re.compile("(?P<target>"+_SHORT_TARGET+")音声?[をは]?(?:なし|無し)(?:にして"+_SHORT_POLITE+"|で)")
 _SHORT_TONE = re.compile("(?P<target>"+_SHORT_TARGET+")(?P<more>"+_SHORT_MORE+"?)(?P<tone>あかるく|くらく)して"+_SHORT_POLITE)
-_SHORT_DARK = re.compile("(?:(?:顔|画面|映像|動画)が)?暗い(?:です)?[ねよ]?")
+_SHORT_DARK = re.compile("(?:なんか|ちょっと|少し|全体的に|やっぱり?)*(?:(?:顔|画面|映像|動画)が)?(?:なんか|ちょっと|少し|全体的に)*暗い(?:(?:ん|の)?です(?:けど|が)?|んだけど|かも|かな)?[ねよな]?")
 _SHORT_SHRINK = re.compile("(?P<target>"+_SHORT_TARGET+r")(?:長さを)?(?P<seconds>\d+(?:\.\d+)?)秒(?:間)?に(?:縮め|ちぢめ)て"+_SHORT_POLITE)
 _SHORT_NO_WORDS = re.compile("(?:(?:(?:この|今の|前の|さっきの)?(?:動画|映像)|全体|全部)[にへ])?テロップを?(?:入れ|付け|つけ)て"+_SHORT_POLITE)
 NO_WORDS_NOTICE = ("入れる文が書かれていないため、何も変更していません。"
@@ -1897,13 +1903,27 @@ def shrink(movie, row, text):
     return replace(movie,clips=movie.clips[:row]+(replace(clip,end=end),)+movie.clips[row+1:]),row
 
 
+def _told_only(text):
+    """手元の動画の様子だけを伝えた文か（色が派手すぎる、音がうるさい）。編集の画面が、直し方を提案する。"""
+    from .chat_guide import reading
+    from .cutting import Clip
+    return bool(reading(text,Clip("",1000,1000,True)))
+
+
 def edit_reading(text):
     """Classify the text: "" for a new video, "exact" for an edit made only of edit words,
     "loose" for an edit that still has other words but ends by asking for an edit."""
     text = unicodedata.normalize("NFKC",text).strip()
     t = _ordinals(re.sub(r"\s+","",text))
-    if t in ("試写","再生","編集","動画編集") or _JOIN.match(text):
+    if t in ("編集","動画編集") or asks_preview(text) or _JOIN.match(text):
         return "exact"
+    from .chat_orders import read
+    # 決まった言い方の読み取りで足りない文は、語に分ける読み方と、様子だけを伝えた文の読み方でも確かめる。
+    return _edit_reading(text,t) or ("exact" if read(text) or _told_only(text) else "")
+
+
+def _edit_reading(text, t):
+    """決まった言い方の一覧だけで、edit_reading の答えを出す。t は、空白を外した text。"""
     # 字幕の文は自由な文なので、中身を判定に使わない。
     t = _CAPTION.sub("「」",t)
     if len(t) > _EDIT_LIMIT:
@@ -1935,12 +1955,24 @@ def edit_reading(text):
 _HURRY = "(?:(?:もっと)?(?:速く|早く))?"
 _EXPORT = re.compile(r"(?:じゃあ?|では|それでは|よし|ok|オーケー)?、?"+_HURRY+r"(?:(?:この|今の|前の|さっきの)?(?:動画|映像)|これ|それ)?(?:を|は)?"
                      r"(?:(?:mp4|動画|ファイル)(?:形式|ファイル)?(?:で|に|として))?(?:(?:動画|映像)を)?"+_HURRY+
-                     r"書き出(?:し(?:を(?:開始|実行)?)?|す|して|したい|しましょう|そう)?",re.I)
+                     r"(?:書き出(?:し(?:を(?:開始|実行)?|して)?|す|して|したい|しましょう|そう)?"
+                     r"|(?:保存|出力|エクスポート|ダウンロード)(?:を|する|して(?:おいて)?|したい|しましょう)?"
+                     r"|mp4(?:に|へ)(?:して|変換して|する))",re.I)
+# 仕上がったことを先に言う、書き出しの頼み（完成したので出力して、これでいいから保存して）
+_FINISHED = re.compile("^(?:(?:これで)?(?:完成|完了|終わり|終了)(?:し(?:た|ました)|です|だ)?|(?:これで|もう)?(?:できた|できました|いい|いいです|OK|オーケー|大丈夫)(?:です|だ)?|これで)(?:ので|から|んで)?[、。]?",re.I)
+_PREVIEW = re.compile("(?:(?:この|今の|編集した)?(?:動画|映像)?(?:を|は)?)?(?:もう一度|もう一回|一度|一回|ちょっと|試しに)?(?:(?:試写|再生|プレビュー)(?:を?見せて|を?見たい|を|する|して(?:みて|見せて)?|したい|しましょう)?|流してみて|(?<=[をは画像])見せて)")
+
+
+def asks_preview(text):
+    """仕上がりを再生して見るだけの頼みか（再生して、プレビューしてください）。"""
+    t = re.sub(r"\s+","",unicodedata.normalize("NFKC",text))
+    return bool(_PREVIEW.fullmatch(t[:len(t)-_ASK_TAIL.match(t[::-1]).end()]))
 
 
 def asks_export(text):
     """Whether the text only asks to export the movie, however politely it is worded."""
     t = re.sub(r"\s+","",unicodedata.normalize("NFKC",text))
+    t = _FINISHED.sub("",t)
     # 「書き出しできる?」は、できるかどうかの質問なので、書き出しを始めない。
     return "でき" not in t and bool(_EXPORT.fullmatch(t[:len(t)-_ASK_TAIL.match(t[::-1]).end()]))
 
@@ -2182,6 +2214,21 @@ def takes_back(text):
     return bool(m and m["lead"] or _TAKE_BACK_ALONE.fullmatch(t))
 
 
+_BACK = "(?:戻(?:して|す|したい)|取り消(?:して|す|したい)|なかったことにして)"
+_TAKE_BACK_ALL = re.compile("(?:(?:編集|変更|今まで|これまで)(?:を|は|の(?:変更|編集)を?)?)?(?:全部|ぜんぶ|すべて|全て)(?:の(?:変更|編集))?(?:を|の)?(?:(?:元|最初|始め)の?(?:状態)?に)?"+_BACK
+                            +"|(?:一番)?(?:最初|初め|はじめ|編集前|編集する前|元)の(?:状態|動画)に(?:全部)?"+_BACK+"|(?:全部|編集を)?リセット(?:して|する)?")
+
+
+def takes_back_all(text):
+    """これまでの変更を全部取り消す頼みか（全部元に戻して、最初の状態に戻して）。"""
+    return bool(_TAKE_BACK_ALL.fullmatch(re.sub("(?:ください|下さい|ほしい|欲しい)$","",_plain(text))))
+
+
+def takes_forward(text):
+    """取り消した変更を、もう一度掛ける頼みか（やり直して）。"""
+    return bool(re.fullmatch("(?:やっぱり?)?やり直(?:し|す|して)(?:ください|下さい|ほしい|欲しい)?",_plain(text)))
+
+
 def asks_stop(text):
     """作成や書き出しの途中で送られた文が、それを止める頼みか。「元に戻して」は、止める頼みとしては読まない。"""
     t = _plain(text)
@@ -2277,3 +2324,29 @@ def asks_change(text):
         return True
     # 「海辺を歩いて 4秒」のように長さを添えた文は、作る動画の頼み方なので、新しい動画として読む。
     return not timed and bool(_CHANGE_END.search(body))
+
+
+_FIX_END = re.compile("(?:[てでにくへ]|だけ|たい|すぎ[るた]?|ない|長い|短い|いい|変|だめ|ダメ|いまいち|微妙|いらない|不要|不自然|おかしい|(?:切れ|ずれ|こもっ|途切れ|になっ|残っ|消え)て?い?る)$")
+# 文の始めに来る、できた動画の中身や形を指す語。海辺を歩いて、水彩画で、のように、これが無い文は新しい動画の頼みとして読む。
+_FIX_TOPIC = re.compile(r"(?:やっぱり?|なんか|ちょっと|少し|一番|いちばん|全体的?[にを]?|全部の?|さっきの|今の|いまの|前の|この|その|\d+(?:番目?|つ目)の?|(?:最初|最後|途中)の)*"
+                        r"(?:もっと|もう少し|もうちょっと|もうちょい|\d+番目?(?:[をはがと、]|だけ)|これ[をはが]|ここ[をはが]|(?:場面|シーン|カット|クリップ|動画|映像|画面|画質|音質|色味|色合い|手[ブぶ][レれ]|手振れ|テロップ|字幕|キャプション|タイトル|文字|音楽|音量|効果音|BGM|曲"
+                        r"|ナレーション|つなぎ目?|ロゴ|エンドロール|クレジット|透かし|ファイル|テンポ|順番)(?:[をがはもにとの]|上げ|下げ|消|直|だ|でか)|[字音声][がをはも]|声だけ|短くまとめ|(?:人物|背景)だけ残|TikTok|YouTube|インスタ|間延び|ループする|静止画に|余分|いらない(?:ところ|とこ|所|部分)"
+                        r"|(?:最初|最後|途中|真ん中|前半|後半|終わり|頭(?!を)|後ろ(?!を))(?:の(?:ところ|とこ|方|ほう|順番|\d)|へん|[がはをにで])|盛り上がる(?:ところ|とこ)|モザイク|サイズ|縦横|顔を隠)", re.I)
+# 語はあっても、映す物の動きを書いた文（曲に合わせて踊って、文字を書いて、映像を見て）
+_FIX_NOT = re.compile("(?:に合わせて.|作って$|順番を待|声を出|(?:字|文字|曲|歌|タイトル)を(?:書|弾|歌|演奏)|(?:映像|動画|画面|字幕|音楽|曲)を(?:見|観|聴|聞|撮|眺)|の動画(?:を|が|に|で)?(?:作|撮|見|欲|ほ|$))")
+
+def asks_fix(text):
+    """作り方を自分で選んだ人の文が、手元の動画への直しか（文字がでかすぎる、2番と3番の間に別の動画を入れて）。
+
+    asks_change は、どちらとも読める短い動き（ゆっくりうなずく、笑顔で手を振って）も直しと読む。作り方を選んだ人は
+    次の動画を続けて作ることが多いので、できた動画の中身や形を指す語があり、頼む形か感想で終わる 1 文だけを直しと読む。
+    """
+    t = re.sub(r"\s+","",unicodedata.normalize("NFKC",text))
+    body = _POLITE_END.sub("",t.rstrip("。.!！"),count=1)
+    if not body or len(t) > 40 or "。" in t.rstrip("。") or GENERATE_MARK.match(text) or _NEW_MOVIE.match(t) or re.search(r"\d秒(?:間)?[。]?$|^\d+秒(?:間|で|の)",t):
+        return False
+    if _CHANGE_FEEDBACK.fullmatch(body) or _CHANGE_QUESTION.search(t):
+        return True
+    if _CHANGE_POSE.search(body) and not _CORE_WORD.search(body) and re.match("(?:もっと|もう少し|もうちょっと|もうちょい)",t):
+        return False  # もっと左を見て。新しく作る動画の、人の動き
+    return bool(_FIX_END.search(body) and _FIX_TOPIC.match(t) and not _FIX_NOT.search(t))

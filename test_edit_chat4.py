@@ -290,7 +290,7 @@ class ComparedNumberTests(StudioCase):
             with self.subTest(text), self.assertRaisesRegex(ValueError,"への指示を読み取れなかったため、何も変更していません。"):
                 self.sent(text)
             self.assertEqual(self.studio.movie.clips,self.clips)
-        for text in ("1番を2番の後ろに","2番はそのまま","1番より2番より"):
+        for text in ("1番を2番の隣に","2番はそのまま","1番より2番より"):
             with self.subTest(text):
                 self.unread(text)
 

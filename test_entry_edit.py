@@ -44,10 +44,13 @@ class ReadingTests(_StudioChatCase):
     def applied(self,text):
         """編集の画面に text を送り、動画が変わったかを返す。"""
         s = self.studio
-        s.commit(Movie((START,replace(START,volume=60))),0)
+        s.commit(Movie((replace(START,caption="朝"),replace(START,volume=60))),0)
         before = s.movie
         try:
-            studio_command(s,text)
+            with patch.object(s,"export") as export:  # 書き出しの保存先を聞く窓を開かない
+                studio_command(s,text)
+            if export.called:
+                return True
         except ValueError as error:
             self.assertRegex(str(error),"^変更できませんでした")
         return s.movie != before
@@ -98,11 +101,11 @@ class ReadingTests(_StudioChatCase):
             self.assertEqual(edit_reading(text),"",text)
             self.assertEqual(self.sent(text)[1],(START,),text)
 
-    def test_shrinking_beside_another_request_is_reported_as_not_done(self):
-        for text in ("音を消して、3秒に縮めて","3秒に縮めて明るくして"):
+    def test_shrinking_beside_another_request_is_done_together(self):
+        for text,changes in (("音を消して、3秒に縮めて",dict(volume=0)),("3秒に縮めて明るくして",dict(brightness=25))):
             reply,clips = self.sent(text)
-            self.assertEqual(clips[0].duration,START.duration,text)
-            self.assertIn("できなかった分: 「3秒に縮めて」",reply)
+            self.assertEqual(clips,(replace(START,end=3000,**changes),),text)
+            self.assertNotIn("できなかった分",reply)
 
     def test_shrinking_cuts_the_end_of_the_chosen_clip(self):
         reply,clips = self.sent("3秒に縮めて")
@@ -152,9 +155,11 @@ class ReadingTests(_StudioChatCase):
 
     def test_asking_to_start_an_export_opens_the_editor(self):
         self.assertEqual(edit_reading("書き出しを開始"),"exact")
-        with patch.object(self.studio,"export") as export:
-            self.applied("書き出しを開始")
-        export.assert_called_once_with(False)
+        self.studio.commit(Movie((START,)),0)
+        for text in ("書き出しを開始","保存して","mp4にして","完成したので出力して"):
+            with patch.object(self.studio,"export") as export:
+                studio_command(self.studio,text)
+            export.assert_called_once_with(False)
 
     def test_scenes_are_still_new_movies(self):
         for text in SCENES:
@@ -183,6 +188,20 @@ class EntryTests(test_engine_default.ChatFirstMovieBase):
 
     def test_a_scene_and_a_marked_request_make_a_new_movie(self):
         for text in ("暗い森を歩く猫","ゆっくり歩く少女","雪が静かに降る","顔が暗い影に隠れた男","音のない雪の夜","生成: ゆっくりにして"):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),(1,[]))
+
+    def test_a_fix_the_editor_cannot_read_does_not_start_a_new_movie(self):
+        """読めない直しを新しい動画として作り始めると、頼んでいない動画に何分も待たせる。編集画面が、できないことを返す。"""
+        for text in ("文字がでかすぎる","2番と3番の間に別の動画を入れて","字幕のフォントを変えて","いらないところ省いて","この動画をインスタ用にして",
+                     "ナレーションを入れて","手ブレを直して","画質上げて","後ろの2つを入れ替えて","もう少しメリハリつけて",
+                     "つなぎ目が不自然","音がこもってる","ロゴを右下に入れて","YouTubeに上げたい"):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),(0,[text]))
+
+    def test_a_short_scene_in_the_asking_form_is_still_a_new_movie(self):
+        for text in ("犬を走らせて","海辺を歩いて","笑顔で手を振って","水彩画で","曲に合わせて踊って","頭をなでて","声を出して笑って","駅で順番を待って",
+                     "テレビの画面に映る猫","文字を書いて","後ろを振り返って","セピア色でノスタルジックな街","20秒の動画を作ってください。女の子が起きます。"):
             with self.subTest(text):
                 self.assertEqual(self.sent(text),(1,[]))
 

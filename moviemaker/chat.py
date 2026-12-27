@@ -8,7 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
                                QPushButton,QTextBrowser)
 from .chat_commands import edit_movie, match, acting, describe, bounded, asks_export
-from . import chat_guide, net_route
+from . import chat_guide, edit_advice, net_route
 from .ai_movie import NO_BASE, NO_SPACE, NO_START, ai_python, external_launch, without_bundle_paths, without_python_settings
 from .window_fit import keep_inside
 
@@ -487,7 +487,7 @@ def unreadable(s, raw):
     from .chat_commands import PICK_MUSIC
     def skip(*_args,**_options):
         return ""
-    trial = SimpleNamespace(job=None,movie=s.movie,timeline=s.timeline,current=s.current,undo_stack=[],redo_stack=[],
+    trial = SimpleNamespace(job=None,scene_seconds=getattr(s,"scene_seconds",()),movie=s.movie,timeline=s.timeline,current=s.current,undo_stack=[],redo_stack=[],
                             **dict.fromkeys(("commit","history","choose","export","motion","duplicate_clip","copy_clip",
                                              "paste_clip","generate_from_chat"),skip))
     try:
@@ -511,6 +511,65 @@ def stop_consulting(s):
     session.stopped = True
     session.process.kill()
     return True
+
+
+_LABELS = dict(brightness="明るさ",contrast="コントラスト",saturation="彩度",denoise="ノイズ軽減",
+               speed="再生速度",volume="音量",caption="字幕",position="位置",color="色",font="字幕の大きさ",effect="効果",
+               fade="フェード",join="つなぎ",duration="長さ")
+
+
+def _shown(clip,key):
+    """返事に書く、クリップの値。"""
+    value = getattr(clip,key)
+    if key=="fade" and value and clip.fade_side:
+        return "始めだけ" if clip.fade_side=="in" else "終わりだけ"
+    if isinstance(value,bool):
+        return "オン" if value else "オフ"
+    if key=="duration":
+        return f"{value:.2f}秒"
+    if isinstance(value,str):
+        return value or "なし"
+    return str(value)+("倍" if key=="speed" else "" if key=="font" else "%")
+
+
+def difference(i,a,b,skip=()):
+    """i 番のクリップが a から b に変わった所を、返事の 1 行にする。"""
+    diff = [title+" "+_shown(b,key) for key,title in _LABELS.items() if key not in skip and _shown(a,key)!=_shown(b,key)]
+    return [f"{i+1}番  "+" ・ ".join(diff)] if diff else []
+
+
+def carry_out(s,orders):
+    """chat_orders が読んだ頼みを、編集画面 s の動画に掛けて、変わった所を返事にする。"""
+    from . import chat_orders
+    before = s.movie
+    if orders[0].told:
+        row = s.timeline.currentColumn()
+        movie = chat_orders.apply(before,row,orders)[0]
+        if movie == before:
+            return "これ以上は変えられません。何も変更していません。"
+        s.proposal = before,row,movie,row
+        return f"「{orders[0].value}」を提案します。「それで」で反映、「取消」で破棄できます。"
+    start = before
+    if chat_orders.names_clips(orders):
+        # 場面をつないで 1 本にした動画では、「2番目の場面」がどこかを、作ったときの秒数で決める
+        start = chat_orders.cut_at_scenes(before,getattr(s,"scene_seconds",()))
+    movie,row,told,owners = chat_orders.apply(start,s.timeline.currentColumn(),orders)
+    s.last_adjustment = None
+    if movie==start:
+        s.timeline.setCurrentCell(0,row)
+        return "同じ設定です。"
+    if len(start.clips)!=len(before.clips):
+        told = [f"場面の切れ目で、{len(start.clips)} つのクリップに分けました。",*told]
+    s.commit(movie,row)
+    lines = [line for i,(owner,clip) in enumerate(zip(owners,movie.clips))
+             for line in difference(i,start.clips[owner],clip,("duration",) if owners.count(owner)>1 else ())]
+    if before.music != movie.music:
+        lines.append("BGM "+(Path(movie.music).name or "なし"))
+    if before.level != movie.level:
+        lines.append(f"BGM 音量 {movie.level}%")
+    if len(movie.clips)!=len(before.clips):
+        lines.append(f"現在 {len(movie.clips)} クリップ、合わせて {sum(c.duration for c in movie.clips):.2f} 秒です。")
+    return "\n".join(told+lines)
 
 
 def studio_command(s, raw):
@@ -551,7 +610,15 @@ def studio_command(s, raw):
     if t in ("取り込み","動画を追加","素材を追加"):
         s.choose()
         return studio_context(s)
-    if t in ("戻す","元に戻す","やり直し","やり直す"):
+    from .chat_commands import asks_preview, takes_back_all, takes_forward
+    if takes_back_all(t):
+        if not s.undo_stack:
+            return NO_HISTORY
+        steps = len(s.undo_stack)
+        while s.undo_stack:
+            s.history(s.undo_stack,s.redo_stack)
+        return f"変更を {steps} つ、全部元に戻しました。戻しすぎたときは「やり直す」と送ってください。\n"+studio_context(s)
+    if t in ("戻す","元に戻す","やり直し","やり直す") or takes_forward(t) and s.redo_stack:
         a,b = s.undo_stack,s.redo_stack
         if t.startswith("やり"):
             a,b = b,a
@@ -569,9 +636,24 @@ def studio_command(s, raw):
         return "直前の変更を 1 つ元に戻しました。戻しすぎたときは「やり直す」と送ってください。\n"+studio_context(s)
     if not s.current():
         raise ValueError("動画を追加してください。")
-    if t in ("試写","再生","プレビュー") or asks_export(t):
-        s.export(t in ("試写","再生","プレビュー"))
-        return "処理状況は編集画面に表示します。"
+    if asks_preview(t) or asks_export(t):
+        s.export(asks_preview(t))
+        return "処理状況は編集画面に表示します。"+("\n編集の続きを残すときは、「編集の途中を保存」を使ってください。" if "保存" in t else "")
+    from . import chat_orders
+    orders = chat_orders.read(raw)
+    scenes = chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
+    # 前半と後半に分けた組があるときは、組の片方だけを変えないように、組を知っている読み方を先に使う。
+    paired = any(c.halves for c in s.movie.clips)
+    if orders and (not paired and chat_orders.fresh(orders,s.movie) or scenes is not s.movie and chat_orders.names_clips(orders)):
+        try:
+            return carry_out(s,orders)
+        except chat_orders.NoCaption:
+            if len(orders) == 1:
+                raise
+            # ほかの頼みもある文は、掛けられる分を掛けて、できなかった分を返事に書く
+            orders = None
+    raw = chat_orders.plain_spelling(raw)
+    t = normalized(raw)
     if t in ("複製","コピー","貼り付け"):
         {"複製":s.duplicate_clip,"コピー":s.copy_clip,"貼り付け":s.paste_clip}[t]()
         return studio_context(s)
@@ -620,6 +702,10 @@ def studio_command(s, raw):
         if negated and str(exc).startswith("変更できませんでした"):
             # 残りが読めない文は、相談に回さず、打ち消しだけの文と同じに断る。
             raise ValueError(kept) from None
+        if orders and (str(exc).startswith("変更できませんでした") or "への指示を読み取れなかった" in str(exc)):
+            return carry_out(s,orders)
+        if str(exc).startswith("変更できませんでした") and not chat_guide.answer(raw,chat_guide.STUDIO) and (advised := edit_advice.advice(raw)):
+            raise ValueError(advised) from None
         if not str(exc).startswith("変更できませんでした") or not hasattr(s,"chat_panel"):
             raise
         # モデルの要らない読み取りを先に行う。AI の準備がまだの PC でも使えて、取得も待ち時間も要らない
@@ -651,19 +737,6 @@ def studio_command(s, raw):
     s.commit(movie,row)
     if halves.place:
         note = "\n"+halves.place+note
-    labels = dict(brightness="明るさ",contrast="コントラスト",saturation="彩度",denoise="ノイズ軽減",
-                  speed="再生速度",volume="音量",caption="字幕",position="位置",color="色",effect="効果",
-                  fade="フェード",join="つなぎ",duration="長さ")
-    def show(key,value):
-        if isinstance(value,bool):
-            return "オン" if value else "オフ"
-        if key=="duration":
-            return f"{value:.2f}秒"
-        return str(value or "なし") if isinstance(value,str) else str(value)+("倍" if key=="speed" else "%")
-    def difference(i,a,b,skip=()):
-        diff = [title+" "+show(key,getattr(b,key)) for key,title in labels.items()
-                if key not in skip and getattr(a,key)!=getattr(b,key)]
-        return [f"{i+1}番  "+" ・ ".join(diff)] if diff else []
     if len(before.clips)!=len(movie.clips):
         changed = [f"区間を編集しました。現在 {len(movie.clips)} クリップです。"]
         # 1 つのクリップが分かれたときは、そのクリップと比べて、変わった所を書く。前後の変わっていないクリップは除く。

@@ -285,7 +285,7 @@ class ChatTests(unittest.TestCase):
             ask.assert_called_once()
         # AI の準備が無い PC では、読み取れなかったことと通る言い方を先に伝え、AI の準備の案内をそのあとに付ける。
         with patch("moviemaker.chat.ai_python",side_effect=RuntimeError(NO_AI_PYTHON)):
-            for text in ("真ん中で分割","ここでカット","明るすぎない?"):
+            for text in ("ここで分割","ここでカット","明るすぎない?"):
                 with self.subTest(text), self.assertRaises(ValueError) as caught:
                     studio_command(s,text)
                 self.assertEqual(str(caught.exception),
@@ -337,7 +337,7 @@ class ChatTests(unittest.TestCase):
                 result,row = edit_movie(movie,0,text)
                 self.assertEqual(row,target)
                 self.assertEqual([c.brightness for c in result.clips],[5 if i == target else 0 for i in range(3)])
-        with self.assertRaisesRegex(ValueError,"対象のクリップを選択してください"):
+        with self.assertRaisesRegex(ValueError,"10番のクリップはありません"):
             edit_movie(movie,0,"十番目を明るく")
         self.assertEqual(edit_movie(movie,0,"一番明るく")[1],0)
         # 「N秒目からM秒目」は、その区間。
@@ -376,7 +376,7 @@ class ChatTests(unittest.TestCase):
                 ("明るさと数字","明るさ"+digits,"明るさは -100〜100 で指定してください。"),
                 ("全角の数字","彩度を"+"９"*20000,"彩度は 0〜200 で指定してください。"),
                 ("数字と倍",digits+"倍","速度は 0.5〜2 で指定してください。"),
-                ("数字と番",digits+"番を明るく","対象のクリップを選択してください。"),
+                ("数字と番",digits+"番を明るく","9999999番のクリップはありません。いまは 1 番までです。何も変更していません。"),
                 ("冒頭と数字","冒頭"+digits+"秒カット","カット後に0.05秒以上残してください。"),
                 ("数字で分割",digits+"秒で分割","両側に 0.05 秒以上残る位置を選んでください。"),
                 ("数字の区間",digits+"秒から"+digits+"秒をカット","選択した区間は 3.000 秒です。範囲を確認してください。")):
@@ -1148,7 +1148,7 @@ class GuideTests(unittest.TestCase):
         with patch("moviemaker.chat.ai_python",return_value="python"), patch.object(session.process,"start") as start, \
                 patch.object(s.chat_panel,"offer_reading",return_value=False):
             for text in ("写真を足して","素材を追加して","縦横比を変えて","サイズを変えて","タイトルを入れて","エフェクトを足して","トランジションを入れて",
-                         "尺を短くして","真ん中を消して","黒い帯を消して","背景を消して","逆再生して"):
+                         "尺を短くして","真ん中を消して","黒い帯を消して","背景を消して","逆さに流れるようにして"):
                 with self.subTest(text):
                     start.reset_mock()
                     s.chat_panel.submit(text)
