@@ -70,6 +70,47 @@ class SplitTest(unittest.TestCase):
                 self.assertEqual(long_movie.read(text)[0], seconds)
                 self.assertNotIn("秒", long_movie.read(text)[1])
 
+    def test_minutes_are_the_length_wherever_they_are_written(self):
+        """文の途中の「1分くらいの」を読まず、頼まれた 1 分ではなく 4 秒で作っていた。"""
+        for text, seconds, prompt in (
+                ("猫が主人公の1分くらいの冒険物語", 60, "猫が主人公の冒険物語"), ("1分くらいで桃太郎の話を作って", 60, "桃太郎の話を作って"),
+                ("少年が旅に出る2分くらいのアニメ", 120, "少年が旅に出るアニメ"), ("1分ほどの、海辺を歩く少女の映像", 60, "海辺を歩く少女の映像"),
+                ("少年が旅に出る。竜に会う。合わせて1分", 60, "少年が旅に出る。竜に会う"), ("二分くらいの昔話を作って", 120, "昔話を作って"),
+                ("1 minute video of a cat running", 60, "video of a cat running"),
+                ("猫が走る 長めに", long_movie.LONGER, "猫が走る"), ("もっと長い動画で猫が走る", long_movie.LONGER, "猫が走る"),
+                ("猫が走る できるだけ長く", long_movie.LONGEST, "猫が走る")):
+            with self.subTest(text):
+                self.assertEqual(long_movie.read(text), (seconds, prompt))
+        self.assertEqual(long_movie.read("猫が走る できるだけ長く", "wan22")[0], long_movie.longest("wan22"))
+
+    def test_minutes_that_belong_to_the_story_are_not_the_length(self):
+        for text in ("5分の休憩をする人", "3分の1に切ったケーキ", "3分で作れるカップ麺を食べる男", "あと1分で爆発する爆弾を止める男", "残り3分で逆転する試合の動画",
+                     "長い髪の少女の動画", "少女、髪は長めに", "長い動画を見て寝てしまう男", "A man waits five minutes for a train"):
+            with self.subTest(text):
+                self.assertEqual(long_movie.read(text), (4, text))
+
+    def test_a_well_known_tale_is_told_in_its_scenes(self):
+        """題名のまま渡すと、どの場面も同じ、話と関係のない絵になる。"""
+        for text in ("桃太郎の話", "1分くらいで桃太郎の話を作って", "昔話の桃太郎の動画", "「桃太郎」のアニメを作って"):
+            with self.subTest(text):
+                scenes = [part.split("。")[0] for part in self.parts(text, "turbo", 32)]
+                self.assertEqual((len(scenes), scenes[0], scenes[-1]), (8, "おばあさんが川で洗濯をする", "少年が宝物を載せた荷車を引いて村に帰る"))
+        self.assertEqual(long_movie.read("桃太郎の話")[0], 32)
+        self.assertTrue(all(part.endswith("、水彩画風") for part in self.parts("シンデレラの物語、水彩画風", "turbo")))
+
+    def test_a_written_story_is_not_replaced_by_the_tale(self):
+        for text in ("桃太郎", "桃太郎の話。鬼と戦う", "白雪姫の服を着た女性の動画", "猫の話を作って", "桃太郎の話をするおばあさん"):
+            with self.subTest(text):
+                self.assertEqual(self.parts(text, "turbo"), [text])
+
+    def test_every_scene_of_a_tale_is_one_picture(self):
+        from moviemaker import folk_tales
+        from moviemaker.scene_split import scenes
+        for title, told in folk_tales._TALES:
+            for scene in told:
+                with self.subTest(title, scene=scene):
+                    self.assertEqual(scenes(scene), [scene])
+
     def test_the_last_step_of_a_life_is_shown(self):
         self.assertEqual(self.parts("赤ちゃんが生まれて、歩いて、大人になるまで", "turbo"), ["赤ちゃんが生まれて", "赤ちゃんが歩いて", "赤ちゃんが大人になる"])
         self.assertEqual(self.parts("宇宙船が地球を飛び立って、月に着陸して、宇宙飛行士が旗を立てる", "turbo"),

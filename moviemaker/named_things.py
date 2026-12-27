@@ -335,7 +335,10 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
 
 
 _MANY = re.compile(r"(?:\b(?:they|these|those|geese|mice|sheep|people|men|women|children|police|fish|birds|two|three|both|many|some)\b|\b(?!(?:this|lens|gas|canvas)$)[a-z]*[^su']s$| and )", re.I)
-_WILL = re.compile(r"\b(?:will|(?:is|are) going to) (?!not\b|have been\b)((?:(?!(?:fly|rely|apply|reply|supply) )[a-z]+ly |now |soon |then |always |never |also |just |still |all |both |even |often |almost |first |finally |once |again )?)([a-z]+)(?: and ([a-z]+))?\b")
+# 「going to」のあとが場所なら、これからすることではなく、行く先（going to the castle、going to school）
+_PLACE_AHEAD = (r"(?:the|an?|his|her|their|its|my|your|our|this|that|these|those|some|another|one|school|work|bed|church|town|class|college|university|war|sea|space|heaven|hell|court|market|hospital|prison|jail|kindergarten|"
+                r"temples?|shrines?|parties|festivals?|concerts?|schools|downtown|home|outer|high|elementary|junior|middle|night|old|big|small|new|different)")
+_WILL = re.compile(rf"\b(?:will|(?:is|are) going to(?! {_PLACE_AHEAD}\b)) (?!not\b|have been\b)" r"((?:(?!(?:fly|rely|apply|reply|supply) )[a-z]+ly |now |soon |then |always |never |also |just |still |all |both |even |often |almost |first |finally |once |again )?)([a-z]+)(?: and ([a-z]+))?\b")
 
 
 def _third(verb):

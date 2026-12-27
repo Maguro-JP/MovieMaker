@@ -4,7 +4,7 @@
 """
 import re
 
-from . import one_cut, scene_place
+from . import folk_tales, one_cut, scene_place
 
 _TIMES = "明け方|夜明け|早朝|朝|昼間|昼|夕暮れ|夕方|真夜中|深夜|夜|春|夏|秋|冬"
 _LEADS = re.compile(r"^\s*(?:その後|そのあと|それから|次に|次は|つぎに|続いて|やがて|最後に|最後は|さいごに|そして|すると|まず|はじめに|最初に|最初は|今度は|しかし|だが|でも|突然|急に|いきなり|ふと(?=[^い])"
@@ -359,7 +359,7 @@ def scenes(prompt, most=None):
         if most and len(events) >= most:
             break
     if len(events) < 2:
-        return [prompt]
+        return folk_tales.scenes(re.sub("[\U000f0000-\U0010ffff]", lambda found: said[ord(found[0]) - _HELD] if ord(found[0]) - _HELD < len(said) else "", text).replace(_PART, "")) or [prompt]
     by_season = all(re.match(rf"{_PART}(?:{_TIMES})の", event) for event in events)  # 夏の海を、秋の場面に持ち越さない
     told = _with_subjects(events, english, hero)
     told = [(", " if english else "、").join([event, *whole]) for event in (told if by_season else scene_place.carry(told, whole, english))]
