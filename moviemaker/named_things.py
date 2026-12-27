@@ -181,7 +181,8 @@ def _forms(verb):
 
 # 「赤い傘を差す」は、傘に付く語が宙に浮くので読まない。動作の前が、主語か場所の切れ目のときだけにする
 _ACTION_BEFORE = "(?:(?<=[がはもでに、。])|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)"
-_ACTION_AFTER = "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)"
+# 「馬に乗って駆ける」は、そのままで running on a horse と訳せる
+_ACTION_AFTER = "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)(?<!馬に乗って(?!い))"
 _ACTION_FORMS = tuple((form, known, english) for verbs, english in _ACTIONS for verb in verbs for form, known in _forms(verb))
 
 
