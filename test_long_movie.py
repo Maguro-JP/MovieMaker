@@ -27,6 +27,21 @@ class SplitTest(unittest.TestCase):
                 with self.subTest(text, engine=engine):
                     self.assertEqual(self.parts(text, engine), scenes)
 
+    def test_only_the_scenes_that_fit_are_read_for_the_length(self):
+        from moviemaker import scene_split
+        text = "".join(f"猫が{at}回目に跳ねる。" for at in range(1000))
+        for engine in ("turbo", "wan22"):
+            with self.subTest(engine), patch.object(scene_split, "_sentence", wraps=scene_split._sentence) as sentence:
+                self.assertEqual(long_movie.read(text, engine)[0], long_movie.longest(engine))
+                self.assertLessEqual(sentence.call_count, long_movie.longest(engine) // 4)
+
+    def test_a_line_pasted_many_times_is_read_once(self):
+        from moviemaker import scene_split
+        with patch.object(scene_split, "_sentence", wraps=scene_split._sentence) as sentence:
+            self.assertEqual(scene_split.scenes("猫\n" * 1000), ["猫\n" * 1000])
+        self.assertEqual(sentence.call_count, 1)
+        self.assertEqual(scene_split.scenes("犬が走る。" * 3), ["犬が走る"] * 3)
+
     def test_the_place_goes_on_until_they_leave(self):
         """場面は別々に作るので、書かれた場所を、移るまでの間、後の場面にも書く。"""
         for text, scenes in (

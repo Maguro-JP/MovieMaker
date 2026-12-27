@@ -668,6 +668,8 @@ def _kanji_value(word):
 
 def written_seconds(text):
     """設定の語として外す長さのうち、初めの物の秒数を返す。長さが書かれていなければ None。"""
+    if not re.search(rf"\d|{_KANJI_NUMBER}", text):  # 数の無い長い文で、設定の語を探して待たせない
+        return None
     removed = []
     _marked_clauses(text, removed=removed)
     for word in removed:

@@ -64,7 +64,8 @@ def read(text, engine="turbo", fit=False):
     if seconds is None and (written := _MINUTES.search(prompt)):  # 猫が走る。寝る。3分
         seconds, _rest = video_prompt("猫が走る " + written[0].strip(" 　、。"), longest(engine), None, fit)
         prompt = prompt[:written.start()].rstrip(" 　、。") if seconds else prompt
-    return seconds or min(longest(engine), 4 * len(scenes(prompt))), prompt
+    limit = longest(engine)
+    return seconds or min(limit, 4 * len(scenes(prompt, -(-limit // 4)))), prompt
 
 
 def split(prompt, seconds, engine):

@@ -89,18 +89,23 @@ _ROLE = re.compile("^(?:主人公|主役|登場人物|タイトル|題名|内容
 _ENGLISH_HUMAN = re.compile(r"\b(?:man|woman|boy|girl|knight|samurai|ninja|soldier|king|queen|prince|princess|child|kid|chef|dancer|singer|player|detective|astronaut|witch|wizard|mother|father|person)$|^[A-Z][a-z]+$", re.I)
 
 
+_MADE_IN = re.compile(r"(?:を|で)?\s{0,3}(?:(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}分\s{0,3})?(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}秒(?:くらい|ほど)?で(?=(?:作|生成|つく)[^、。]{0,10}$)")
+_SO_THAT = re.compile(r"(?<=[うくぐすつぬぶむる])ようにしてください$")
+_SIGHT = re.compile(rf"(?<=[{_STOPS}])(?:様子|シーン|場面|ところ)(?:を(?:作って|作成して|生成して|映して|見せて))?$")
+
+
 def _wording(sentence):
     """頼む言い方（〜する動画を作ってください、〜するの）を外す。残りが動画の題名だけなら、(題名, True) を返す。"""
     text = _ROLE.sub("", _LENGTH_FIRST.sub("", _FIGURES.sub("", sentence).strip()))
-    text = re.sub(r"(?:を|で)?\s{0,3}(?:(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}分\s{0,3})?(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}秒(?:くらい|ほど)?で(?=(?:作|生成|つく)[^、。]{0,10}$)", "を", text)
+    text = _MADE_IN.sub("を", text)
     text = _FIGURES.sub("", _ORDER.sub("", text)).strip()
-    text = re.sub(r"(?<=[うくぐすつぬぶむる])ようにしてください$", "", text)
+    text = _SO_THAT.sub("", text)
     text = _PLEASE.sub("", text)
     if (movie := _MOVIE.search(text)) and movie[0]:
         text = _FIGURES.sub("", text[:movie.start()] + "、").rstrip("、").strip()
         if text.endswith(("を紹介する", "についての")) or not _ENDS.search(text):
             return re.sub("(?:を紹介する|についての|の)$", "", text), True
-    text = re.sub(rf"(?<=[{_STOPS}])(?:様子|シーン|場面|ところ)(?:を(?:作って|作成して|生成して|映して|見せて))?$", "", text)
+    text = _SIGHT.sub("", text)
     return _SPOKEN.sub("", text), False
 
 
@@ -112,12 +117,14 @@ def _sentence(text, english, days):
     if not english and _NAMED.search(text) and one_cut.scenes(text)[0] < 2 and not _LEADS.match(text) and not any(_ALIVE.search(part) for part in clauses[:-1]):
         return [text], []
     joint = ", " if english else "、"
-    # 「て」が続く文（走って、切って、倒れ込む）は、順に起きること
-    chained = sum(bool(re.search("[てで]$", part)) and not _MANNER.search(part) and not _WHOLE_MOVIE.search(part) for part in clauses[:-1]) > 1
-    around = (first := _SUBJECT.match(text)) and not _AROUND.search(first[1])  # 少女が笑う、髪がなびく、花びらが舞う。ひとつの画面
-    acts = sum(not (around and (who := _SUBJECT.match(part)) and _AROUND.search(who[1])) and not _MANNER.search(part) and not _WHOLE_MOVIE.search(part) and not _TOGETHER.search(part) and not _LOOK.search(part)
-               and bool(_ENDS.search(part) or _GOES_ON_WITH.search(part)) for part in clauses)
-    many = not english and (chained or acts > 2 or one_cut.scenes(text)[0] > 1 or len({found[0] for part in clauses if (found := re.match(rf"(?:{_TIMES})(?=は|に)", part))}) > 1)
+    many = not english and one_cut.scenes(text)[0] > 1
+    if len(clauses) > 1:  # 句が 1 つなら、数えるまでもない。長い文を貼っても、画面を待たせない
+        # 「て」が続く文（走って、切って、倒れ込む）は、順に起きること
+        chained = sum(bool(re.search("[てで]$", part)) and not _MANNER.search(part) and not _WHOLE_MOVIE.search(part) for part in clauses[:-1]) > 1
+        around = (first := _SUBJECT.match(text)) and not _AROUND.search(first[1])  # 少女が笑う、髪がなびく、花びらが舞う。ひとつの画面
+        acts = sum(not (around and (who := _SUBJECT.match(part)) and _AROUND.search(who[1])) and not _MANNER.search(part) and not _WHOLE_MOVIE.search(part) and not _TOGETHER.search(part) and not _LOOK.search(part)
+                   and bool(_ENDS.search(part) or _GOES_ON_WITH.search(part)) for part in clauses)
+        many = many or not english and (chained or acts > 2 or len({found[0] for part in clauses if (found := re.match(rf"(?:{_TIMES})(?=は|に)", part))}) > 1)
     events, around, waiting, before = [], [], [], ""
     for at, clause in enumerate(clauses):
         lead = _LEADS.match(clause)
@@ -224,8 +231,10 @@ def _with_subjects(events, english, main=""):
     return told
 
 
-def scenes(prompt):
-    """prompt を、続けて起きる出来事ごとの指示に分ける。1 つなら、書かれたままを返す。"""
+def scenes(prompt, most=None):
+    """prompt を、続けて起きる出来事ごとの指示に分ける。1 つなら、書かれたままを返す。
+
+    most は、数だけが要るときの上限。そこまで見つけたら、残りの文は読まない。長い文を貼っても、画面を待たせない。"""
     said = []
 
     def hide(found):  # 台詞の中の句読点で、場面を分けない
@@ -244,6 +253,7 @@ def scenes(prompt):
         text = cut
     days = len(set(re.findall(rf"(?:^|[。\n\x01])\s?({_TIMES})(?=、)", text))) > 1
     events, whole, hero = [], [], ""
+    read = {}  # 同じ行を何千も貼った文で、同じ行を読み直して待たせない
     for sentence in _SENTENCE.split(text):
         part, sentence = _PART in sentence, sentence.replace(_PART, "")
         if english:
@@ -256,7 +266,9 @@ def scenes(prompt):
             sentence, title = _wording(sentence.strip())
         if not sentence:
             continue
-        made, around = ([], [sentence]) if title else _sentence(sentence, english, days)
+        if (sentence, title) not in read:
+            read[sentence, title] = ([], [sentence]) if title else _sentence(sentence, english, days)
+        made, around = read[sentence, title]
         if part and not made and not title and not _WHOLE_MOVIE.search(sentence):
             made, around = [_PART + sentence], []
         if not events and not made and not hero and len(around) == 1 and not english:  # 美しい少女。花畑を歩く。侍は強い。刀を抜く
@@ -266,6 +278,8 @@ def scenes(prompt):
                 hero = found[1]
         events += made
         whole += around
+        if most and len(events) >= most:
+            break
     if len(events) < 2:
         return [prompt]
     told = [(", " if english else "、").join([event, *whole]) for event in scene_place.carry(_with_subjects(events, english, hero), whole, english)]
