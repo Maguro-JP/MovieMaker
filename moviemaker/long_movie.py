@@ -70,6 +70,49 @@ def whole_length(text):
     return f"{rest}。{length * len(scenes(rest))}秒"
 
 
+_COUNT = "(?<![0-9０-９一二三四五六七八九十])(?P<m>[0-9０-９]{1,3}|[一二三四五六七八九十])"
+_ABOUT = "(?:間|くらい|ぐらい|ほど|程度|弱|強|以上|以内|前後|尺|\\s)*"
+_MIN = rf"(?:長さは?|尺は?|約|およそ|だいたい|大体)?\s?{_COUNT}\s?分(?!の[0-9０-９一二三四五六七八九])(?P<half>半)?(?:\s?(?P<s>[0-9０-９]{{1,2}})\s?秒)?{_ABOUT}"
+_WORK = "(?:動画|映像|ムービー|ビデオ|物語|ストーリー|アニメ|お?話|CM|ＣＭ|作品|ドラマ|映画|MV|PV|短編)"
+# 動画の長さとして書かれた分。「カップ麺を3分待つ男」「5分の休憩をする人」のような、出来事の時間は読まない
+_LONG = tuple(re.compile(form, re.I) for form in (
+    rf"{_MIN}の(?:、|(?=[^。、\nをがはに]{{0,20}}{_WORK}))",
+    rf"{_MIN}で、?(?=[^。\n]{{0,60}}(?:作って|作成し|生成し|まとめ|描いて|お願い))",
+    rf"(?:合わせて|あわせて|全体で|全部で|合計で?|トータルで?|長さは|尺は|約|およそ|だいたい)\s?{_MIN}(?:で|です)?(?=$|[。、\n])",
+    rf"(?:(?<=[。、\n\s])|^){_MIN}(?:で|です|の動画)?(?=$|[。\n])",
+    r"\b(?:an?\s+)?(?P<m>[0-9]{1,3}|one|two|three|four|five|ten)[- ]minutes?(?:[- ]long)?(?=\s+(?:[a-z]+\s+)?(?:video|movie|clip|film|animation|story)\b|[.\s]*$)"))
+_ENGLISH_COUNT = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10}
+# 数の無い長さ。1 つの出来事に 4 秒では、頼まれた長さにならない
+_LONGEST = re.compile(r"(?:(?:できるだけ|出来るだけ|なるべく|可能な限り)長(?:く|い動画で?に?)|最長(?:で|に|の動画で?))(?:して|作って|お願い(?:します)?)?")
+_LONGER = re.compile(r"(?:(?:もっと|もう少し|少し|ちょっと)?長い(?:動画|映像)(?:で|に(?:して)?|を作って|がいい|が(?:欲|ほ)しい)|(?<![はがをもの])(?:もっと|もう少し|少し|ちょっと)?長めの?(?:動画|映像)?(?:で|に)?(?:して|作って|お願い(?:します)?)?(?=$|[。、\n\s]))")
+LONGER = 30
+
+
+def in_seconds(text, engine):
+    """分や「長めに」で書かれた長さを外し、終わりに秒数で書いた文にする。長さと読める物が無ければ、そのまま返す。
+
+    秒数と、読み慣れた書き方の分は、先に video_prompt が読む。ここで読むのは、残りの書き方だけ。"""
+    if len(text) > 5000:
+        return text
+    for form in _LONG:
+        if found := form.search(text):
+            part = found.groupdict()
+            count = part["m"].lower()
+            minutes = _ENGLISH_COUNT.get(count) or ("一二三四五六七八九十".index(count) + 1 if count in "一二三四五六七八九十" else int(count))
+            seconds = minutes * 60 + (30 if part.get("half") else 0) + int(part.get("s") or 0)
+            break
+    else:
+        found = _LONGEST.search(text) or _LONGER.search(text)
+        if not found:
+            return text
+        seconds = longest(engine) if _LONGEST.match(found[0]) else min(LONGER, longest(engine))
+    before, after = text[:found.start()], text[found.end():]
+    if not before.strip() or before[-1:] in "。、\n 　":
+        after = after.lstrip(" 　、")
+    rest = (before + after).strip(" 　、。.,")
+    return f"{rest}。{seconds}秒" if seconds and re.search(r"\w", rest) else text
+
+
 def read(text, engine="turbo", fit=False):
     """依頼の文から（秒数, 指示）を読む。長さが書かれていなければ、出来事 1 つに 4 秒ずつ取る。fit は chat_video.video_prompt と同じ。"""
     from .chat_video import video_prompt
@@ -78,6 +121,8 @@ def read(text, engine="turbo", fit=False):
     if seconds is None and (written := _MINUTES.search(prompt)):  # 猫が走る。寝る。3分
         seconds, _rest = video_prompt("猫が走る " + written[0].strip(" 　、。"), longest(engine), None, fit)
         prompt = prompt[:written.start()].rstrip(" 　、。") if seconds else prompt
+    if seconds is None and (said := in_seconds(text, engine)) != text:
+        seconds, prompt = video_prompt(said, longest(engine), None, fit)
     limit = longest(engine)
     return seconds or min(limit, 4 * len(scenes(prompt, -(-limit // 4)))), prompt
 

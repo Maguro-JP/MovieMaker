@@ -328,6 +328,17 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(happening_now("A rocket will fly into the sky"), "A rocket flies into the sky")
         self.assertEqual(happening_now("A rocket will slowly fly into the sky"), "A rocket slowly flies into the sky")
 
+    def test_a_place_to_go_is_not_read_as_a_verb(self):
+        """「少年が島へ向かう」が A boy thes island、「女の子が学校へ行く」が A girl schools になっていた。"""
+        for english in ("A boy is going to the island", "A girl is going to school", "The businessman is going to work", "A child is going to a park", "They are going to their castle"):
+            with self.subTest(english):
+                self.assertEqual(happening_now(english), english)
+        self.assertEqual(happening_now("The car is going to explode"), "The car explodes")
+
+    def test_black_hair_is_not_a_black_head(self):
+        self.assertEqual(generate_ai.picture_words("黒髪の姫が踊る", "The black-headed princess dances"), "The black-haired princess dances")
+        self.assertEqual(generate_ai.picture_words("ユリカモメが飛ぶ", "A black-headed gull flies"), "A black-headed gull flies")
+
     def test_an_unknown_man_is_not_a_relative(self):
         for text, english, told in (("おじさんが公園で犬と遊ぶ", "The uncle plays with dogs in the park", "The middle-aged man plays with dogs in the park"),
                                     ("おじさんが雪かきをする", "Uncle's shoveling snow", "A middle-aged man's shoveling snow"),

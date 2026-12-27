@@ -1425,6 +1425,8 @@ def picture_words(source, translated):
     「滝」の The falls は、滝の絵にならない。
     「フライパン」は fried bread、「ブランコ」は swinger、「花の匂いをかぐ」は smells of flowers（花の匂いがする）になる。
     """
+    if "髪" in source:  # 黒髪の姫は black-headed princess になる
+        translated = re.sub(r"\b(black|white|red|blond|blonde|golden|silver|brown|blue|pink|green|dark|gr[ae]y)-headed\b", r"\1-haired", translated, flags=re.IGNORECASE)
     if _WAVE.search(source) and "握手" not in source:
         translated = _SHAKE_HAND.sub(lambda match: _WAVE_FORMS[match["verb"].lower()], translated)
     if "アニメスタイル" in source and "カートゥーン" not in source and not _NO_ANIME.search(source):
