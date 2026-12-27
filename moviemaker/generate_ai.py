@@ -1962,10 +1962,25 @@ def wan_frames(prompt, size, count, seed, reference=None, context=None, anchor=F
     if context:
         from reference_video import video_conditions
         options = video_conditions(context,count,(width,height))
-    frames = pipe(prompt=prompt, negative_prompt=WAN_NEGATIVE, width=width, height=height,
-                  num_frames=len(options["video"]) if context else count, guidance_scale=guidance,
-                  num_inference_steps=30, generator=torch.Generator("cpu").manual_seed(seed),
-                  callback_on_step_end=step, output_type="pil", **options).frames[0]
+    def draw(drawn):
+        try:
+            return pipe(prompt=prompt, negative_prompt=WAN_NEGATIVE, width=drawn[0], height=drawn[1],
+                        num_frames=len(options["video"]) if context else count, guidance_scale=guidance,
+                        num_inference_steps=30, generator=torch.Generator("cpu").manual_seed(seed),
+                        callback_on_step_end=step, output_type="pil", **options).frames[0]
+        except Exception:
+            pipe.maybe_free_model_hooks()  # 途中で止まると、部品が GPU に載ったまま残り、縮めても入らない
+            raise
+    if options:  # 参照の絵や前後の映像は、寸法に合わせて用意してある
+        frames = draw((width, height))
+    else:
+        try:
+            from wan_a14b import FULL_OTHER, shrinking
+        except ImportError:
+            from moviemaker.wan_a14b import FULL_OTHER, shrinking
+        frames = shrinking((width, height), draw, stage)
+        if frames is None:
+            raise ValueError(FULL_OTHER)
     yield from (frames[5:5+count] if context else frames)
 
 

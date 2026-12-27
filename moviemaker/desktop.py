@@ -40,6 +40,7 @@ from .pngcodec import read_png, write_png
 from .project import REQUEST_PATHS, Project, Segment, load_project
 from .provider import load_original_frames
 from .reference_picture import load as load_reference
+from .wan_a14b import DREW_SMALL
 from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, missing_folder, moved_note, picking_folder, project_name, remember_picked,
                             remember_video, save_error_message, save_suggestion, save_video, selected_mp4, video_folder, work_folder)
 
@@ -3320,6 +3321,8 @@ class Editor(QMainWindow):
     def _instruction_stage(self, title, detail):
         if title == "要確認":
             self._idle_warning = detail
+        if title == DREW_SMALL:
+            self.conversation.post(detail)
         if title == fine_choice.NAME and detail == fine_choice.DONE:
             self._drew_fine = True
         elif title == fine_choice.NAME and fine_choice.INSTEAD in detail:
