@@ -54,6 +54,11 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     *((f"(?:{names})(?!を?(?:する|し|楽し|指|打)|[台場家部])", _GAMES, english) for names, _, english in _PLAYS),
     ("流し(?:そうめん|素麺|ソーメン)", (_NOODLES,), "flowing somen noodles"), ("そうめん|素麺", (_NOODLES,), "somen noodles"), ("焼き芋|焼きいも|やきいも", (_CORN, _SAUSAGE), "roasted sweet potato"),
     ("(?:シャボン|しゃぼん)玉", (_BALLOON,), "soap bubble"),
+    ("スケボー|スケートボード", (("自転車", "(?:bicycle|bike)s?"),), "skateboard"),
+    ("(?<![ァ-ヶー])アイドル(?:歌手)?(?![ァ-ヶー])", (("歌手", "singers?"),), "pop idol singer"),
+    # 翻訳モデルは、マントを mantle（暖炉の飾り棚にもなる語）、魔法使いの杖を cane（歩くための杖）と訳す
+    ("(?<![ァ-ヶー])マント(?![ァ-ヶー])", (("コート", "coats?"),), "cape"),
+    ("魔法の杖|杖(?=[^、。]*(?:魔法使い|魔女|魔導|魔術))|(?<=魔法使いが)杖|(?<=魔女が)杖", (("剣", "swords?"),), "magic staff"),
     ("鳥居", (_GATE, ("橋", "bridges?")), "torii gate"), ("こたつ|コタツ|炬燵", (_TABLE,), "kotatsu table"), ("三毛猫", (_CAT,), "calico cat"),
     ("縁側", (_VERANDA,), "wooden veranda"), ("提灯|ちょうちん", (_LAMP,), "paper lantern"), ("灯籠|灯篭", (_LAMP,), "Japanese lantern"),
     ("観覧車", (_MILL,), "Ferris wheel"), ("(?:こい|鯉)のぼり", (_FLAG,), "koi carp streamer"), ("風鈴", (_BELL,), "wind chime"),
@@ -143,6 +148,8 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     ("なわとびをする|なわとびする", "jump rope"), ("水やりをする|水やりする", "water the plants"), ("傘を差す|傘をさす", "hold an umbrella"), ("手をつなぐ|手を繋ぐ", "hold hands"),
     ("ハイタッチをする|ハイタッチする", "give a high five"), ("乾杯する|乾杯をする", "raise a glass in a toast"),
     ("剣を構える|刀を構える", "hold a sword in a fighting stance"), ("剣を振る|刀を振る|剣を振るう|刀を振るう", "swing a sword"), ("バットを振る", "swing a bat"),
+    ("銃を構える", "aim a gun"), ("弓を構える", "draw a bow"), ("槍を構える", "hold a spear ready"), ("暴れる|暴れ回る|暴れまわる", "go on a rampage"),
+    ("煙を吐く|煙をはく|煙を吹く", "puff out smoke"), ("煙を上げる|煙をあげる", "puff out smoke"),
     ("弓を引く", "draw a bow"), ("矢を放つ", "shoot an arrow"), ("後ずさりする|後ずさりをする", "step backward"), ("忍び足で歩く", "tiptoe"),
     ("腕立て伏せをする|腕立て伏せする", "do push-ups"), ("太鼓を叩く|太鼓をたたく|和太鼓を叩く", "play the taiko drum"), ("指揮をする", "conduct an orchestra"),
     ("マフラーを巻く", "wrap a scarf around the neck"), ("口紅を塗る", "put on lipstick"), ("考え込む|考えこむ", "think deeply"), ("指をさす|指さす|指を差す", "point a finger"),
@@ -159,7 +166,7 @@ _ICHIDAN = re.compile("[えけげせてねべめれ]る$|傾げる$|構える$")
 _IRREGULAR = {"hang": ("hangs", "hanging", "hung"), "dig": ("digs", "digging", "dug"), "throw": ("throws", "throwing", "threw"), "have": ("has", "having", "had"), "hit": ("hits", "hitting", "hit"),
               "ride": ("rides", "riding", "rode"), "write": ("writes", "writing", "wrote"), "catch": ("catches", "catching", "caught"), "take": ("takes", "taking", "took"),
               "skip": ("skips", "skipping", "skipped"), "blow": ("blows", "blowing", "blew"), "play": ("plays", "playing", "played"),
-              "do": ("does", "doing", "did"), "lie": ("lies", "lying", "lay"), "hold": ("holds", "holding", "held"), "give": ("gives", "giving", "gave"),
+              "do": ("does", "doing", "did"), "go": ("goes", "going", "went"), "lie": ("lies", "lying", "lay"), "hold": ("holds", "holding", "held"), "give": ("gives", "giving", "gave"),
               "draw": ("draws", "drawing", "drew"), "swing": ("swings", "swinging", "swung"), "shoot": ("shoots", "shooting", "shot"), "think": ("thinks", "thinking", "thought"),
               "make": ("makes", "making", "made"), "sleep": ("sleeps", "sleeping", "slept"), "wag": ("wags", "wagging", "wagged"), "stick": ("sticks", "sticking", "stuck"),
               "fly": ("flies", "flying", "flew"), "spin": ("spins", "spinning", "spun"), "put": ("puts", "putting", "put"), "step": ("steps", "stepping", "stepped"),
@@ -243,11 +250,25 @@ def _conjugated(english, form):
 _DESCRIBED = re.compile(r"\b(?:big|large|huge|small|little|hot|cold|red|white|black|green|blue|yellow|delicious|sweet|old|new|one|two|three) $", re.I)  # 間に a は入らない
 
 
+# 翻訳モデルが取り違える言い回しと、同じ場面のまま正しく訳せる言い回し。「髪をなびかせて走る」は、髪を snub（冷たくあしらう）と訳される。
+_EASIER = tuple((re.compile(said), easier) for said, easier in (
+    ("(銃|槍)を構えて(?=[^、。]{0,6}(?:進|歩|走|駆け|突進|突撃))", r"\1を持って"),
+    ("(?:剣|刀)を構えて(?=[^、。]{0,6}(?:進|歩|走|駆け|突進|突撃))", "剣を持って"),
+    ("(?:風に)?髪を(?:風に)?なびかせ[るた]", "髪が風に揺れる"), ("(?<!に)髪をなびかせ", "髪を風になびかせ"),
+    ("マントを(?:風に)?なびかせ[るた]", "マントが風に揺れる"), ("マントを(?:風に)?なびかせ(?:て|ながら)", "マントを着て"), ("旗がなびく", "旗が風に揺れる"),
+    ("(?<=尻尾を振)って(?:駆け寄る|駆け寄ってくる)", "りながら走ってくる"), ("(?<=しっぽを振)って(?:駆け寄る|駆け寄ってくる)", "りながら走ってくる"),
+    ("(?<=広げて)(?:くるくる(?:と)?)?回る", "回転する"),
+    ("火花(?=が散)", "スパーク"), ("魔法陣|魔方陣", "魔法の円"), ("花火が打ち上が", "花火が上が"), ("夕日が沈む(?=海|湖|水平線|地平線)", "太陽が沈む"),
+    ("ゴールを決める", "ゴールに向かってボールを蹴る"), ("ゴールを決めた", "ゴールに向かってボールを蹴った"), ("ギターをかき鳴らす", "ギターを弾く"), ("ギターをかき鳴らし(?=て|た)", "ギターを弾い"), ("ギターをかき鳴らし", "ギターを弾き")))
+
+
 def lend(text):
     """名前を、よく知られた物に置き換える。(置き換えた文, 戻し方の一覧) を返す。
 
     同じ物に 2 つの名前を置き換えると、戻すときに見分けられない。使える候補が無い名前は、そのままにする。
     """
+    for said, easier in _EASIER:
+        text = said.sub(easier, text)
     back = []
     for form, known, english, name in _actions_in(text):
         # 「飛び立つ」「跳ねる」の訳にも jump が出て、見分けられない

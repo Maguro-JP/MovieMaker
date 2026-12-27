@@ -146,6 +146,30 @@ class PlayTests(unittest.TestCase):
         _, back = lend("夜の踏切")
         self.assertEqual(give_back("The bridges at night", back), "The railroad crossing with barriers at night")
 
+    def test_sayings_the_translator_mistakes_are_said_plainly(self):
+        """「銃を構えて進む兵士」は A soldier with a gun on his head、「スケボー」は snorkel、「魔法陣」は wizards と訳されていた。"""
+        for text, plain in (("銃を構えて進む兵士", "銃を持って進む兵士"), ("剣を構えて走る侍", "剣を持って走る侍"),
+                            ("髪をなびかせて走る少女", "髪を風になびかせて走る少女"), ("髪を風になびかせて走る少女", "髪を風になびかせて走る少女"),
+                            ("風に髪をなびかせる少女", "髪が風に揺れる少女"), ("両手を広げて回る少女", "両手を広げて回転する少女"),
+                            ("火花が散る工場", "スパークが散る工場"), ("魔法陣が光る", "魔法の円が光る"), ("花火が打ち上がる", "花火が上がる"),
+                            ("夕日が沈む海", "太陽が沈む海"), ("ギターをかき鳴らして歌う", "ギターを弾いて歌う"),
+                            ("ゴールを決めるサッカー選手", "ゴールに向かってボールを蹴るサッカー選手")):
+            with self.subTest(text):
+                self.assertEqual(lend(text), (plain, []))
+
+    def test_a_pose_kept_while_standing_is_still_told_as_the_pose(self):
+        for text, known in (("剣を構えて立つ騎士", "ジャンプして立つ騎士"), ("銃を構える兵士", "ジャンプする兵士"), ("尻尾を振って駆け寄る犬", "ジャンプしながら走ってくる犬")):
+            with self.subTest(text):
+                self.assertEqual(lend(text)[0], known)
+
+    def test_a_wizards_staff_is_not_a_walking_cane(self):
+        for text, english, told in (("杖を持つ魔法使い", "A wizard with a sword", "A wizard with a magic staff"),
+                                    ("マントの騎士", "The knight in the coat", "The knight in the cape"),
+                                    ("スケボーに乗る少年", "A boy on a bike", "A boy on a skateboard")):
+            with self.subTest(text):
+                self.assertEqual(give_back(english, lend(text)[1]), told)
+        self.assertEqual(lend("杖をついて歩く老人"), ("杖をついて歩く老人", []))
+
     def test_trucks_are_not_tracks(self):
         """「雪道を走るトラック」は Tracks running on snowy roads と訳される。"""
         lent, back = lend("雪道を走るトラック")
