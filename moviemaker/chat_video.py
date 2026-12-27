@@ -262,13 +262,15 @@ def variant(previous, change, reference, output, *, engine, fps):
     """前の依頼 previous の文に change を足し、資料絵 reference と生成モデル engine で作り直す依頼を返す。
 
     前と同じ動画にならないよう、シードを変える。変更に秒数と fps が書かれていれば、初めての依頼と同じ読み方で使う。"""
-    from .long_movie import longest
+    from .long_movie import changed_whole, longest, settled
     require_reference(reference)
+    previous = settled(previous)
     seconds, change = video_prompt(change, longest(engine), None)
     if seconds is None:
         seconds = previous.seconds
         require_length(engine, seconds)
-    return replace(previous, prompt=(previous.prompt.rstrip("。")+"。"+change if change else previous.prompt), seconds=seconds,
+    parts = () if seconds != previous.seconds else changed_whole(previous, change) if change else previous.parts
+    return replace(previous, parts=parts, prompt=(previous.prompt.rstrip("。")+"。"+change if change else previous.prompt), seconds=seconds,
                    fps=output_fps(change,output_fps(previous.prompt,fps)), destination=str(output), size=video_size(reference,engine),
                    anchor=previous.anchor or _anchored(change), engine=engine, reference=str(reference),
                    seed=(previous.seed+1)%2147483648)

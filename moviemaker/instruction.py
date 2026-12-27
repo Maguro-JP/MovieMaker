@@ -47,6 +47,9 @@ class Request:
     model_profile: str = ""
     stabilize: bool = False
     subject: str | None = None
+    parts: tuple = ()     # 場面の（指示, 秒数）。空なら、指示の文から分ける。場面の内容を 1 つでも書き直した動画だけが持つ
+    redo: int = 0         # made_from の動画の、何番目の場面を作り直すか。0 なら、全部を作る
+    made_from: str = ""
 
 
 # 題材の表示名。プロファイルの名前そのものは presets.py が正で、
@@ -146,7 +149,7 @@ class InstructionJob(QThread):
             def build(tmp):
                 self._check()
                 if req.engine != "simple":
-                    many = len(long_movie.split(req.prompt, req.seconds, req.engine)) > 1
+                    many = len(long_movie.parts_of(req)) > 1
                     poster = (long_movie.make if many else generate)(req, tmp, self._check, self.stage.emit,
                                                                      lambda path: self.draft.emit(QImage(path)))
                 else:

@@ -1,5 +1,7 @@
 """最初の画面: 説明を読まない人が、文を入れてボタンを 1 つ押すだけで、動画を作り始められること。"""
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,11 +21,12 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QPushButton
 
 from moviemaker import desktop, fine_model_store, first_setup, getting_started, playback, video_preflight  # noqa: E402
 from moviemaker.chat import Chat  # noqa: E402
-from moviemaker.desktop import Editor, create_application  # noqa: E402
+from moviemaker.desktop import Editor, _request_from_record, create_application  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
-from moviemaker.pipeline import find_ffmpeg  # noqa: E402
+from moviemaker.pipeline import ffmpeg_run, find_ffmpeg  # noqa: E402
 from moviemaker.playback import Playback  # noqa: E402
 from moviemaker.project import Project  # noqa: E402
+from moviemaker.scene_redo import SceneRedo  # noqa: E402
 from moviemaker.studio import Studio  # noqa: E402
 
 TEXT = "夕暮れの海岸に白い波が打ち寄せる 4秒"
@@ -915,6 +918,94 @@ class PlaybackClosedTest(Case):
                     editor._show_playback(str(self.root / path), temporary=temporary)
                     editor._clear_preview()
                 self.assertEqual(editor.statusBar().currentMessage(), "")
+
+
+class RedoSceneTest(Case):
+    """場面をつないだ動画の、気に入らない場面だけを作り直せること。"""
+    LONG = "侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく 12秒"
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(desktop, "save_suggestion", side_effect=lambda *_a: str(self.root / f"{self.job.call_count}.mp4")))
+
+    def made(self, size=(1366, 698), text=LONG):
+        editor = self.editor(size)
+        editor.start_input.setPlainText(text)
+        editor.start_chat.click()
+        request = self.job.call_args.args[0]
+        colors = "".join(f"color={color}:s=256x144:r=16:d=4[{at}];" for at, color in enumerate(("red", "green", "blue")))
+        ffmpeg_run(["-v", "error", "-y", "-filter_complex", colors + "[0][1][2]concat=n=3", "-pix_fmt", "yuv420p", request.destination],
+                   check=True, timeout=60)
+        self.done(editor, request.destination)
+        return editor, request
+
+    def done(self, editor, path):
+        with patch.object(editor, "_show_playback", side_effect=lambda *_a, **_k: setattr(editor, "_preview_dialog", MagicMock())):
+            self.finish(editor, path)
+        editor._preview_dialog = None
+
+    def test_the_window_shows_each_scene_and_makes_only_the_chosen_one(self):
+        editor, before = self.made()
+        self.assertTrue(editor.scene_button.isVisible())
+        self.assertTrue(editor.chat.input.isVisible())
+        self.assertIn("2場面目を作り直して", self.replies(editor)[-1])
+
+        def choose(dialog):
+            dialog.show()
+            dialog._loader.wait()
+            self.settle()
+            self.assertEqual(len(dialog.buttons), 3)
+            self.assertTrue(all(not picture.pixmap().isNull() for picture in dialog.pictures))
+            green = dialog.pictures[1].pixmap().toImage().pixelColor(60, 30)
+            self.assertGreater(green.green(), green.red() + 60)
+            dialog.texts[1].setText("敵が逃げる")
+            dialog.buttons[1].click()
+            return True
+        with patch.object(SceneRedo, "exec", choose):
+            editor.scene_button.click()
+        request = self.job.call_args.args[0]
+        self.assertEqual((request.redo, request.made_from, request.parts[1][0]), (2, before.destination, "敵が逃げる"))
+        self.assertNotEqual(request.destination, before.destination)
+        self.assertFalse(editor.scene_button.isVisible())
+        with patch.object(editor, "export_error"):
+            self.finish(editor, error="GPU のメモリーが足りません。")
+        self.assertEqual(editor.chat.input.toPlainText(), "2場面目を作り直して 敵が逃げる")
+        self.assertTrue(editor.scene_button.isVisible())  # 前の動画は残っているので、もう一度選べる
+        editor.chat.send()
+        again = self.job.call_args.args[0]
+        self.assertEqual((again.redo, again.seed, again.parts), (2, request.seed, request.parts))
+        shutil.copy(before.destination, again.destination)
+        self.done(editor, again.destination)
+        self.assertEqual((editor.last_request.redo, editor.last_request.parts[1][0]), (0, "敵が逃げる"))
+        self.assertTrue(editor.scene_button.isVisible())
+        # 保存した記録からも、書き直した場面のまま戻せる
+        entry = editor._history_records[0]
+        self.assertEqual(_request_from_record(json.loads(json.dumps(entry)), entry["path"]).parts, request.parts)
+        self.job.reset_mock()
+        editor.chat.input.setPlainText("再生成 夜にして")
+        editor.chat.send()
+        whole = self.job.call_args.args[0]
+        self.assertEqual((whole.redo, whole.parts[1][0]), (0, "敵が逃げる。夜にして"))
+
+    def test_a_number_out_of_range_starts_nothing(self):
+        editor, _request = self.made()
+        self.job.reset_mock()
+        editor.chat.input.setPlainText("5場面目を作り直して")
+        editor.chat.send()
+        self.settle()
+        self.job.assert_not_called()
+        self.assertIn("1〜3", self.replies(editor)[-1])
+
+    def test_a_movie_of_one_scene_has_no_button(self):
+        editor, _request = self.made(text="猫が歩く 4秒")
+        self.assertFalse(editor.scene_button.isVisible())
+
+    def test_everything_fits_in_a_low_window(self):
+        editor, _request = self.made(size=(1024, 560))
+        self.assertTrue(editor.scene_button.isVisible())
+        chat = editor.chat
+        send = next(button for button in chat.findChildren(QPushButton) if button.text() == "送信")
+        self.assertLessEqual(send.mapTo(chat, send.rect().bottomLeft()).y(), chat.height())
 
 
 class AfterFirstMovieTest(Case):
