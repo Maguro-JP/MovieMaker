@@ -35,6 +35,8 @@ class NamedThingsTest(unittest.TestCase):
                      ("バスを待つ少女と軽トラ", "バスを待つ少女とトラクター", "A girl waiting for a bus and a tractor", "A girl waiting for a bus and a small white pickup truck"),
                      ("山道を走る軽トラ", "山道を走るバス", "A bus running on a mountain road", "A small white pickup truck running on a mountain road"),
                      ("砂時計が光る", "ランプが光る", "A lamp glows", "An hourglass glows"), ("りんごとみかん", "りんごとぶどう", "Apples and grapes", "Apples and mandarin oranges"),
+                     ("川で竿が大きくしなる", "川で棒が曲がる", "The stick bends in the river", "The fishing rod bends in the river"),
+                     ("陶芸家が壺を窯に入れる", "陶芸家が壺をオーブンに入れる", "The potter puts the pot in the oven", "The potter puts the pot in the pottery kiln"),
                      ("大きなパフェを食べる猫", "大きなアイスクリームを食べる猫", "Cats that eat big ice cream", "Cats that eat big parfait")):
             self.there_and_back(*case)
 
@@ -51,6 +53,17 @@ class NamedThingsTest(unittest.TestCase):
                      ("少女が太鼓を叩く", "少女がジャンプする", "A girl jumps", "A girl plays the taiko drum"),
                      ("鷹が大きく羽ばたく", "鷹が大きくジャンプする", "The hawk jumps big", "The hawk flaps the wings big"),
                      ("少女がうつむく", "少女がジャンプする", "The girl", "The girl, looking down"),
+                     # そのまま訳すと、一礼は give you a kiss、あぐらは hides in a hole、指切りは cut their finger になる
+                     ("執事が一礼する", "執事がジャンプする", "The butler jumps", "The butler bows politely"),
+                     ("男があぐらをかく", "男がジャンプする", "A man jumps", "A man sits cross-legged"),
+                     ("男が肩をすくめて笑う", "男がジャンプして笑う", "A man jumps and laughs", "A man shrugs both shoulders and laughs"),
+                     ("二人が指切りをする", "二人がジャンプする", "They're jumping", "They're linking little fingers in a promise"),
+                     ("少女が正座して本を読む", "少女がジャンプして本を読む", "A girl jumps and reads a book", "A girl kneels on the floor and reads a book"),
+                     ("男がバイクにまたがる", "男がジャンプする", "A man jumps", "A man sits on a motorcycle"),
+                     ("少女が窓から身を乗り出す", "少女が窓からジャンプする", "A girl jumps from the window", "A girl leans forward from the window"),
+                     ("二人がすれ違う", "二人がジャンプする", "They're jumping", "They're walking past each other"),
+                     ("少女が涙をこらえる", "少女がジャンプする", "A girl jumps", "A girl holds back tears"),
+                     ("子猫が餌をねだる", "子猫がジャンプする", "A kitten jumps", "A kitten begs for food"),
                      ("ジャンプした猫がじゃれる", "ジャンプした猫がダンスする", "The cat that jumped dances", "The cat that jumped plays around")):
             self.there_and_back(*case)
 

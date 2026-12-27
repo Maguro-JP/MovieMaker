@@ -1398,6 +1398,12 @@ def small_slips(source, translated):
         translated = re.sub(r"\bbark(?=s|ed|ing|\b)", "roar", translated)
     if re.search("が[^、。が]{0,8}踊る", source):
         translated = re.sub(r"^(An? (?:[a-z\-]+ ){1,3})dance(?=$|[,.]| (?:in|on|at|under|with)\b)", r"\1dances", translated)
+    if re.search("頭を(?:[^、。を]{0,6})?(?:なで|撫で)", source):  # licks、picks になる
+        translated = re.sub(r"\b(?:lick|pick|rub{1,2}|strok|touch|chew)(s|es|e|ed|ing)?\b(?= (?:(?:a|an|the|his|her|its|their)\b[^,.]{0,24}? )?heads?\b)",
+                            lambda found: "pat" + {"s": "s", "es": "s", "ed": "ted", "ing": "ting"}.get(found[1], ""), translated)
+        translated = re.sub(r"(heads?) on it\b", r"\1", translated)
+    if re.search("首を(?:横に|縦に|大きく)?振", source):
+        translated = re.sub(r"\b(sh[ao]ok|shak(?:es?|ing)|nod(?:s|ded|ding)?)( (?:his|her|their|the)) neck\b", r"\1\2 head", translated)
     if not re.search("彼|彼女|[これそあ]れ", source):
         translated = re.sub(r"^(?:He|She|It|That|This)(?:'s| is) (an?) (?=[a-z \-]+\.?$)", lambda found: found[1] + " ", translated)
     return translated

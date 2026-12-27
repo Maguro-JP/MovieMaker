@@ -62,6 +62,8 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     # 「街を歩く侍」は lady、「剣を持つ鬼」は spirit になる。文の頭の「侍が」は、そのままで訳せる
     ("(?<=[うくぐすつぬぶむる])(?<!ジャンプしている)(?<!ダンスしている)(?:侍|サムライ)(?![女従医者])", (("武士", "(?:warriors?|samurai)"),), "samurai"),
     ("(?<=[うくぐすつぬぶむる])着物(?=の(?:女|男|少|子|人|老|娘))", (("スーツ", "suits?"),), "kimono"),  # clothing や dress になる
+    ("釣り竿|釣竿|(?<![一-鿿])竿", (("棒", "(?:sticks?|poles?|rods?|bars?)"),), "fishing rod"),
+    ("(?<![一-鿿])窯", (("オーブン", "ovens?"),), "pottery kiln"),
     ("(?<=[うくぐすつぬぶむるた])鬼(?![一-鿿ァ-ヶー])", (("悪魔", "(?:demons?|devils?)"),), "oni demon"),
     ("鳥居", (_GATE, ("橋", "bridges?")), "torii gate"), ("こたつ|コタツ|炬燵", (_TABLE,), "kotatsu table"), ("三毛猫", (_CAT,), "calico cat"),
     ("縁側", (_VERANDA,), "wooden veranda"), ("提灯|ちょうちん", (_LAMP,), "paper lantern"), ("灯籠|灯篭", (_LAMP,), "Japanese lantern"),
@@ -170,6 +172,14 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     ("|".join(f"{blade}を{into}{put}" for blade in "刀剣" for into in ("鞘に", "") for put in ("納める", "収める", "おさめる")), "put a sword back into the sheath"),
     ("盾で防ぐ|盾で受け止める", "block with a shield"), ("目を光らせる", "make both eyes glow"),
     ("斬りかかる|斬り掛かる|切りかかる|切り掛かる", "swing a sword"), ("襲いかかる|襲い掛かる", "pounce"),
+    ("一礼する|一礼をする|お辞儀をする|お辞儀する|おじぎをする|おじぎする", "bow politely"), ("肩をすくめる", "shrug both shoulders"), ("頭を抱える|頭をかかえる", "hold the head in both hands"),
+    ("拳を握る|拳を握りしめる|拳を握り締める", "clench both fists"), ("舌打ちする|舌打ちをする", "click the tongue in annoyance"), ("駄々をこねる|だだをこねる", "throw a tantrum"),
+    ("手招きする|手招きをする", "beckon with one hand"), ("背伸びをする|背伸びする|つま先立ちをする|つま先立ちする", "stand on tiptoe"), ("汗をぬぐう|汗を拭う|汗を拭く|汗をふく", "wipe sweat from the forehead"),
+    ("指輪をはめる|指輪を嵌める", "put on a ring"), ("赤ちゃんをあやす|赤ん坊をあやす", "rock a baby gently"), ("土下座する|土下座をする", "bow down to the floor on both knees"),
+    ("指切りをする|指切りする|指切りげんまんをする", "link little fingers in a promise"), ("頬杖をつく|ほおづえをつく", "rest the chin on one hand"), ("あぐらをかく|胡坐をかく", "sit cross-legged"),
+    ("正座する|正座をする", "kneel on the floor"), ("布団をたたむ|布団を畳む", "fold a futon"), ("バイクにまたがる|バイクに跨る|バイクに跨がる", "sit on a motorcycle"), ("ネクタイを締める|ネクタイをしめる", "put on a necktie"),
+    ("慰める|なぐさめる", "give comfort with a gentle touch"), ("子供を慰める|子どもを慰める|子供をなぐさめる", "comfort a child"), ("涙をこらえる|涙を堪える", "hold back tears"), ("歯を食いしばる|歯をくいしばる", "grit the teeth"), ("背中合わせに立つ", "stand back to back"), ("すれ違う|すれちがう", "walk past each other"),
+    ("遠吠えする|遠吠えをする", "howl"), ("身を乗り出す", "lean forward"), ("いななく", "neigh loudly"), ("お菓子をねだる", "beg for candy"), ("おもちゃをねだる|玩具をねだる", "beg for a toy"), ("おやつをねだる|餌をねだる|エサをねだる|ご飯をねだる", "beg for food"),
     ("湧き上がる", "billow up"), ("水しぶきを上げる|水しぶきをあげる", "splash water"), ("急ブレーキをかける", "brake suddenly")))
 # (置き換える動作, その訳の原形)。どちらも「する」で終わり、続く形（して、しながら、した）がそのまま使える
 _KNOWN_ACTIONS = (("ジャンプ", "jump"), ("ダンス", "dance"))
@@ -177,6 +187,7 @@ _ROWS = {"う": "わいっ", "く": "かきい", "ぐ": "がぎい", "す": "さ
 _ICHIDAN = re.compile("[えけげせてねべめれ]る$|傾げる$|構える$")
 _IRREGULAR = {"hang": ("hangs", "hanging", "hung"), "dig": ("digs", "digging", "dug"), "throw": ("throws", "throwing", "threw"), "have": ("has", "having", "had"), "hit": ("hits", "hitting", "hit"),
               "ride": ("rides", "riding", "rode"), "write": ("writes", "writing", "wrote"), "catch": ("catches", "catching", "caught"), "take": ("takes", "taking", "took"),
+              "stand": ("stands", "standing", "stood"), "sit": ("sits", "sitting", "sat"), "kneel": ("kneels", "kneeling", "knelt"), "shrug": ("shrugs", "shrugging", "shrugged"), "beg": ("begs", "begging", "begged"),
               "skip": ("skips", "skipping", "skipped"), "blow": ("blows", "blowing", "blew"), "play": ("plays", "playing", "played"),
               "do": ("does", "doing", "did"), "go": ("goes", "going", "went"), "lie": ("lies", "lying", "lay"), "hold": ("holds", "holding", "held"), "give": ("gives", "giving", "gave"),
               "draw": ("draws", "drawing", "drew"), "swing": ("swings", "swinging", "swung"), "shoot": ("shoots", "shooting", "shot"), "think": ("thinks", "thinking", "thought"),
@@ -199,7 +210,7 @@ def _forms(verb):
 
 
 # 「赤い傘を差す」は、傘に付く語が宙に浮くので読まない。動作の前が、主語か場所の切れ目のときだけにする
-_ACTION_BEFORE = "(?:(?<=[がはもてでに、。])|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)"
+_ACTION_BEFORE = "(?:(?<=[がはもてでに、。])|(?<=から)|(?<=大きく)|(?<=ゆっくり)|(?<=ゆっくりと)|(?<=力強く)|(?<=激しく)|(?<=静かに)|^)"
 # 「馬に乗って駆ける」は、そのままで running on a horse と訳せる
 _ACTION_AFTER = "(?!よう|みたい|先|友|仲間|二人|ふたり|[2２]人$)(?:(?<=竹馬に乗って)|(?<!馬に乗って(?!い)))"
 _ACTION_FORMS = tuple((form, known, english) for verbs, english in _ACTIONS for verb in verbs for form, known in _forms(verb))
@@ -266,13 +277,14 @@ _DESCRIBED = re.compile(r"\b(?:big|large|huge|small|little|hot|cold|red|white|bl
 _EASIER = tuple((re.compile(said), easier) for said, easier in (
     ("(銃|槍)を構えて(?=[^、。]{0,6}(?:進|歩|走|駆け|突進|突撃))", r"\1を持って"),
     ("(?:剣|刀)を構えて(?=[^、。]{0,6}(?:進|歩|走|駆け|突進|突撃))", "剣を持って"),
-    ("(?:風に)?髪を(?:風に)?なびかせ[るた]", "髪が風に揺れる"), ("(?<!に)髪をなびかせ", "髪を風になびかせ"),
+    ("(?:風に)?髪を(?:風に)?なびかせ[るた]", "髪が風に揺れる"), ("(?<!に)髪をなびかせ", "髪を風になびかせ"), ("(?<=頭を)なで", "撫で"), ("(?<![一-鿿])月夜に", "月明かりの夜に"), ("前足を上げていななく", "後ろ足で立ち上がる"), ("花冠をかぶ", "花の冠をかぶ"),
     ("マントを(?:風に)?なびかせ[るた]", "マントが風に揺れる"), ("マントを(?:風に)?なびかせ(?:て|ながら)", "マントを着て"), ("旗がなびく", "旗が風に揺れる"),
     ("(?<=尻尾を振)って(?:駆け寄る|駆け寄ってくる)", "りながら走ってくる"), ("(?<=しっぽを振)って(?:駆け寄る|駆け寄ってくる)", "りながら走ってくる"),
     ("(?<=広げて)(?:くるくる(?:と)?)?回る", "回転する"),
     ("(?<=茶を|汁を)すする", "飲む"), ("(?<=茶を|汁を)すすって", "飲んで"), ("(?<=茶を|汁を)すすった", "飲んだ"), ("(?<=茶を|汁を)すすり", "飲み"),
     (r"((?:ラーメン|うどん|そば|蕎麦|そうめん|パスタ|麺)を)(?:ズルズル|ずるずる)?(?:と)?すする", r"\1食べる"),
     (r"((?:ラーメン|うどん|そば|蕎麦|そうめん|パスタ|麺)を)(?:ズルズル|ずるずる)?(?:と)?すす(?:っ(?=て|た)|り)", r"\1食べ"), ("競り(?!合|上|負|勝)", "オークション"),
+    ("日が差し込(?=む|み|ん)", "日の光が差し込"), ("(?<=竿が)(?:大きく)?しなる", "曲がる"), ("(?<=竿が)(?:大きく)?しなって", "曲がって"), ("浴衣の(?=(?:二|ふた|三)人)", "浴衣を着た"), ("正座した(?=[^、。]{0,8}(?:が|は|の))", "床に座った"),
     ("ミニマルな", "シンプルな"), ("ホラーの(?=館|家|屋敷|病院|学校|村|街)", "怖い"), ("キュートな", "かわいい"), ("近未来の(?!街|都)", "未来の"),
     ("七五三の(?=子|女|男|少|娘|兄|姉)", "着物を着た"),
     ("疾走する", "速く走る"), ("疾走し(?=て|た)", "速く走っ"), ("疾走し", "速く走り"),

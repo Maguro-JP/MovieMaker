@@ -19,7 +19,7 @@ _ARRIVES = r"(?:着|到着|入|帰|戻|たどり|辿り|立|座|住|い[るた]|
 _HERE = re.compile(rf"{_STARTS}{_PLACE}(?:で(?!き)|を(?={_MOVES}|[^、。を]{{1,12}}が)|[にへ](?={_ARRIVES}))")
 _ONLY = re.compile(rf"^{_PLACE}$")  # 「カット1: 朝の街」
 _GONE = re.compile(r"を(?:降り|抜け|通り抜け|出[るてた]|離れ|飛び出|去)|から(?:出[るてた]|飛び出|離れ|抜け出)|外[へに]|[へに](?:向か|旅立|出かけ|出発)|(?:電車|列車|新幹線|地下鉄|車|バス|タクシー|飛行機|船|ロケット|宇宙船|ヘリコプター|気球|エレベーター)に(?:乗|飛び乗)"
-                   r"|空[へに](?:飛|舞|上|昇)|飛び立|打ち上が|場面が変わ|目的地|連れて帰|持って帰|翌日|次の日|年後|日後|数時間後|その頃|一方")
+                   r"|空[へに](?:飛|舞|上|昇)|飛び立|打ち上が|場面が変わ|目的地|(?:抱え|抱い|連れ|背負っ|持っ|救っ)て(?:出て|飛び出|戻)|連れて帰|持って帰|翌日|次の日|年後|日後|数時間後|その頃|一方")
 _BARE = re.compile(rf"(?:{_SPOTS})$")
 
 _ENGLISH = re.compile(r"\b(in|inside|on|at|through|along|across|by|into|down|around)\s+((?:the|an?)\s+(?:(?!and\b|of\b|with\b)[a-z-]+\s+){0,2}?(?:forest|woods|jungle|desert|meadow|field|park|garden|city|town|village|street|road|alley|beach|seaside|shore|sea|ocean|lake|river|mountains?|cave|castle|temple|church|room|kitchen|bedroom|house|office|library|classroom|school|station|cafe|restaurant|bar|shop|market|stage|stadium|battlefield|snow|rain|fog|moon|ruins))\b(?!\s+[a-z]+(?:s|ed)\b)", re.I)
