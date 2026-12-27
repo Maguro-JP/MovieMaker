@@ -1919,8 +1919,13 @@ def edit_reading(text):
         return "exact"
     from .chat_orders import read
     # 決まった言い方の読み取りで足りない文は、語に分ける読み方と、様子だけを伝えた文の読み方でも確かめる。
-    from .title_card import read as reads_card
-    return _edit_reading(text,t) or ("exact" if read(text) or reads_card(text) or _told_only(text) else "")
+    from .scene_words import read as reads_words
+    from .title_card import read as reads_card, read_change, split
+    if reads_words(text):
+        return "exact"
+    if apart := split(text):
+        return edit_reading(apart[0])  # 残りが情景の文なら、新しい動画の頼みとして読む
+    return _edit_reading(text,t) or ("exact" if read(text) or reads_card(text) or read_change(text) or _told_only(text) else "")
 
 
 def _edit_reading(text, t):

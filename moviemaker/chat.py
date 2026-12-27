@@ -572,6 +572,22 @@ def carry_out(s,orders):
     return "\n".join(told+lines)
 
 
+def with_cards(s, rest, cards):
+    """黒い画面を足す頼みと並んだ、ほかの直し rest を先に掛ける。元に戻すときは、まとめて 1 回で戻る。"""
+    from . import chat_orders, title_card
+    steps,before = len(s.undo_stack),s.movie
+    try:
+        told = studio_command(s,rest)
+    except ValueError as error:
+        told = f"「{rest}」は掛けていません。{error}"
+    start = chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
+    movie,row,added = title_card.add(start,s.timeline.currentColumn(),cards)
+    s.commit(movie,row)
+    if s.movie is not before and len(s.undo_stack) > steps+1:
+        del s.undo_stack[steps+1:]
+    return told+"\n"+title_card.answer(movie,added)
+
+
 def studio_command(s, raw):
     if s.job:
         from .chat_commands import asks_stop
@@ -639,7 +655,22 @@ def studio_command(s, raw):
     if asks_preview(t) or asks_export(t):
         s.export(asks_preview(t))
         return "処理状況は編集画面に表示します。"+("\n編集の続きを残すときは、「編集の途中を保存」を使ってください。" if "保存" in t else "")
-    from . import chat_orders, title_card
+    from . import chat_orders, scene_words, title_card
+    if words := scene_words.read(raw):
+        movie,told = scene_words.put(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())),words)
+        if movie==s.movie:
+            return "同じ設定です。"
+        s.last_adjustment = None
+        s.commit(movie,s.timeline.currentColumn())
+        return told
+    if (asked := title_card.read_change(raw)) and (changed := title_card.change(s.movie,s.timeline.currentColumn(),asked)):
+        if changed[0]==s.movie:
+            return "同じ設定です。"
+        s.last_adjustment = None
+        s.commit(*changed[:2])
+        return changed[2]
+    if apart := title_card.split(raw):
+        return with_cards(s,*apart)
     if cards := title_card.read(raw):
         start = chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
         movie,row,added = title_card.add(start,s.timeline.currentColumn(),cards)
