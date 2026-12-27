@@ -639,7 +639,13 @@ def studio_command(s, raw):
     if asks_preview(t) or asks_export(t):
         s.export(asks_preview(t))
         return "処理状況は編集画面に表示します。"+("\n編集の続きを残すときは、「編集の途中を保存」を使ってください。" if "保存" in t else "")
-    from . import chat_orders
+    from . import chat_orders, title_card
+    if cards := title_card.read(raw):
+        start = chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
+        movie,row,added = title_card.add(start,s.timeline.currentColumn(),cards)
+        s.last_adjustment = None
+        s.commit(movie,row)
+        return title_card.answer(movie,added)
     orders = chat_orders.read(raw)
     scenes = chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
     # 前半と後半に分けた組があるときは、組の片方だけを変えないように、組を知っている読み方を先に使う。

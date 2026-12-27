@@ -28,6 +28,7 @@ COLORS = {"白": "#ffffff", "黄": "#ffe66d", "水色": "#83eaff", "桃": "#ffac
 JOINS = ("カット", "動作を合わせる", "クロスフェード")
 POSITIONS = ("下", "中央", "上")
 IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
+BLACK_NAME = "黒い画面.png"  # title_card が作る画像。消えていても、開くときに作り直せる
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,10 @@ class Movie:
         for i, item in enumerate(data["clips"], 1):
             check_items(Clip, item, f"{i} 番目の素材")
         clips = [replace(Clip(**item), path=str(folder / item["path"])) for item in data["clips"]]
+        if any(Path(c.path).name == BLACK_NAME and not Path(c.path).is_file() for c in clips):
+            from .title_card import black_picture
+            clips = [replace(c, path=black_picture()) if Path(c.path).name == BLACK_NAME and not Path(c.path).is_file() else c
+                     for c in clips]
         data["clips"] = moved_beside(clips, folder)
         moved = [Path(a.path).name for a, b in zip(clips, data["clips"]) if a.path != b.path]
         if data.get("music"):

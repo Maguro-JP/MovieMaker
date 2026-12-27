@@ -1919,7 +1919,8 @@ def edit_reading(text):
         return "exact"
     from .chat_orders import read
     # 決まった言い方の読み取りで足りない文は、語に分ける読み方と、様子だけを伝えた文の読み方でも確かめる。
-    return _edit_reading(text,t) or ("exact" if read(text) or _told_only(text) else "")
+    from .title_card import read as reads_card
+    return _edit_reading(text,t) or ("exact" if read(text) or reads_card(text) or _told_only(text) else "")
 
 
 def _edit_reading(text, t):
