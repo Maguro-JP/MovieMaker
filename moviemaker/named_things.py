@@ -192,6 +192,13 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     ("|".join(ball + dunk for ball in ("", "バスケットボールを", "ボールを") for dunk in ("ダンクする", "ダンクシュートする", "ダンクシュートを決める", "ダンクを決める")), "dunk a basketball"),
     ("観覧車に乗る", "ride a Ferris wheel"), ("木の実をついばむ", "peck at berries"), ("羽化する|羽化をする", "emerge from a cocoon"), ("つまずく|躓く", "stumble"), ("飼い主に甘える", "cuddle up to the owner"), ("フリスビーをくわえる", "hold a frisbee in the mouth"),
     ("遠吠えする|遠吠えをする", "howl"), ("身を乗り出す", "lean forward"), ("いななく", "neigh loudly"), ("お菓子をねだる", "beg for candy"), ("おもちゃをねだる|玩具をねだる", "beg for a toy"), ("おやつをねだる|餌をねだる|エサをねだる|ご飯をねだる", "beg for food"),
+    ("髪を編む|三つ編みを編む|三つ編みにする|髪を三つ編みにする", "braid long hair"),
+    ("|".join(f"ろくろで{ware}を{make}" for ware in ("器", "皿", "茶碗", "壺", "陶器", "湯のみ") for make in ("作る", "つくる")), "shape clay on a pottery wheel"),
+    ("木にかんなをかける|木に鉋をかける|板にかんなをかける|板に鉋をかける|かんなをかける|鉋をかける|かんなで木を削る|かんなで板を削る", "shave a wooden board with a hand plane"),
+    ("ケーキにクリームを絞る|ケーキに生クリームを絞る|クリームを絞る|生クリームを絞る", "pipe cream onto a cake"), ("ケーキにクリームを塗る|ケーキに生クリームを塗る", "spread cream on a cake"), ("火を吹く|口から火を吹く|火を噴く|口から火を噴く", "breathe fire"),
+    ("雪かきをする|雪かきする|雪掻きをする", "shovel snow"), ("聴診器を当てる|聴診器をあてる", "listen to a patient with a stethoscope"),
+    ("タクトを振る|指揮棒を振る", "wave a conductor's baton"), ("お地蔵さんに手を合わせる|お地蔵さんに祈る", "pray in front of a small stone statue"),
+    ("手を合わせる", "put both palms together in prayer"),
     ("湧き上がる", "billow up"), ("水しぶきを上げる|水しぶきをあげる", "splash water"), ("急ブレーキをかける", "brake suddenly")))
 # (置き換える動作, その訳の原形)。どちらも「する」で終わり、続く形（して、しながら、した）がそのまま使える
 _KNOWN_ACTIONS = (("ジャンプ", "jump"), ("ダンス", "dance"))
@@ -306,6 +313,11 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
     (r"(雪山|斜面|ゲレンデ|坂道?)を((?:スノーボード|スノボ)で滑)", r"\1で\2"),
     ("(?:頬張|ほおば|頬ば)(る|(っ)(?=て|た)|り)", lambda m: "食べ" + ("る" if m[1] == "る" else "")), ("チーズが(?:びよーん|ビヨーン|とろーり|トローリ)?(?:と)?伸びる(?=ピザ|トースト|ハンバーグ|グラタン)", "溶けたチーズの"),
     (r"(?<![一-鿿とのや])(子猫|子犬|猫|犬)が(?=じゃれ(?:合|あ))", r"二匹の\1が"), ("じゃれ(?:合|あ)いながら", "遊びながら"), ("じゃれ(?:合|あ)(?:う|(って)|(い))", lambda m: "一緒に遊" + ("んで" if m[1] else "び" if m[2] else "ぶ")), ("(?<=[がは])涙を流す$", "静かに泣く"), ("走り出(?:す|(し)(?=て|た))", lambda m: "走り始め" + ("" if m[1] else "る")), ("(ろうそく|ロウソク|キャンドル)の[火炎]が揺れ(?:る|(て))", lambda m: m[1] + "の炎が揺らめ" + ("いて" if m[2] else "く")), ("(?<=雨が)(窓(?:ガラス)?)を伝(?:う|(っ)(?=て|た))", lambda m: m[1] + "を流れ落ち" + ("" if m[2] else "る")),
+    ("朝(?:もや|靄)", "朝霧"), ("夕立(?=のあと|の後|が(?:やん|止ん|上が|あが))", "雨"), ("稲穂(?=が|の)", "稲"), ("(?<=古い)町並み(?=を|の中を)", "町"),
+    ("滑走路を(?=離陸)", "滑走路から"), ("(?:スケート(?:リンク|場)|アイスリンク)で(?=[^、。]{0,8}転)", "氷の上で"),
+    ("(?:町|街)を踏み(?:つぶ|潰)(す|し)", lambda m: "街を壊" + m[1]), (r"(ロケットが(?:[^、。]{0,6}?空[にへ])?)(?:(?:炎|火|煙)を(?:吹|噴|吐)(?:いて|きながら))?打ち上が(?:る|っ(て|た))",
+     lambda m: m[1] + ("" if m[1][-1] in "にへ" else "空へ") + {"て": "飛んで", "た": "飛んだ"}.get(m[2], "飛ぶ")),
+    ("ギタリスト(?=が[^、。]{0,8}ギター)", "音楽家"), ("パティシエ", "菓子職人"), ("(?<=ホットケーキ)に垂ら|(?<=パンケーキ)に垂ら", "にかけ"),
     ("すれ違いざまに(?=斬|切)", "剣を振って"), ("雪まみれになる", "雪で白くなる"),
     ("(?<=パソコン)に向かって(?=[^、。]{0,4}(?:仕事|作業|勉強))", "で"),
     ("ミニマルな", "シンプルな"), ("ホラーの(?=館|家|屋敷|病院|学校|村|街)", "怖い"), ("キュートな", "かわいい"), ("近未来の(?!街|都)", "未来の"),
@@ -316,7 +328,7 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
 
 
 _MANY = re.compile(r"(?:\b(?:they|these|those|geese|mice|sheep|people|men|women|children|police|fish|birds|two|three|both|many|some)\b|\b(?!(?:this|lens|gas|canvas)$)[a-z]*[^su']s$| and )", re.I)
-_WILL = re.compile(r"\b(?:will|(?:is|are) going to) (?!not\b|have been\b)((?:[a-z]+ly |now |soon |then |always |never |also |just |still |all |both |even |often |almost |first |finally |once |again )?)([a-z]+)(?: and ([a-z]+))?\b")
+_WILL = re.compile(r"\b(?:will|(?:is|are) going to) (?!not\b|have been\b)((?:(?!(?:fly|rely|apply|reply|supply) )[a-z]+ly |now |soon |then |always |never |also |just |still |all |both |even |often |almost |first |finally |once |again )?)([a-z]+)(?: and ([a-z]+))?\b")
 
 
 def _third(verb):

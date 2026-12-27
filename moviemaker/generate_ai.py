@@ -1449,6 +1449,13 @@ def picture_words(source, translated):
         # 身内と書いていないのに、My grandfather になる
         translated = re.sub(r"\b(?P<my>My|my) grand(?P<who>father|mother)\b", lambda match: match["my"].replace("My", "An").replace("my", "an") + " old "
                             + ("man" if match["who"] == "father" else "woman"), translated)
+    if re.search("おじさん|おばさん", source) and not re.search("私|僕|俺|ぼく|わたし|うちの|親戚", source):
+        # 知らない人のことなのに、親の兄弟になる
+        for kin, person in (("uncle", "man"), ("aunt", "woman")):
+            translated = re.sub(rf"^{kin.title()}(?='s [a-z]+ing\b)", f"A middle-aged {person}", translated)
+            translated = re.sub(rf"^{kin.title()}(?= )", f"A middle-aged {person}", translated)
+            translated = re.sub(rf"\b(?P<an>[Aa])n? {kin}\b", rf"\g<an> middle-aged {person}", translated)
+            translated = re.sub(rf"\b{kin}(?P<many>s?)\b", lambda found: "middle-aged " + (person.replace("an", "en") if found["many"] else person), translated, flags=re.I)
     if "たてがみ" in source:
         translated = re.sub(r"\bmantle", "mane", translated)
     if "馬に乗" in source and not _MANY.search(source):
