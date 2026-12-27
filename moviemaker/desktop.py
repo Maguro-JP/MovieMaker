@@ -136,6 +136,7 @@ def _atomic_project(path: str, project: Project) -> None:
 
 
 # 編集画面から作成を頼める方式と、寸法の 1 辺の上限。保存した指示を戻すときの検査に使う。
+FOUND_PICTURES = 8  # 「絵」の欄に並べる、この PC で見つけた画像モデルの数。ほかは、ファイルを選ぶ窓から選べる
 PICK_OWN = 0  # 「絵」の欄の「手持ちのモデルを選ぶ…」。作り方ではなく、ファイルを選ぶ窓を開く
 PICTURE = "video/picture"  # チャットで選んだ、AI 作画の絵の作り方（依頼の density の値）
 FINE_OFFERED = "video/fineOffered"  # 「きれいな絵」を、もう勧めたか
@@ -1042,6 +1043,19 @@ class Editor(QMainWindow):
         if lent:
             self._model_changed()
 
+    def watch_own_models(self):
+        """この PC にあるモデルを探し終えたら、使えるようになった物を、選ぶ欄に出す。"""
+        from . import own_models
+        if own_models.looking():
+            QTimer.singleShot(1000,self,self.watch_own_models)
+            return
+        self._refresh_pictures()
+        if self._instruction_job is None and self._chosen_model() < 0:
+            before = self.video_mode.currentData()
+            self._pick_default_model()
+            if self.video_mode.currentData() != before:
+                self._model_changed()
+
     def _learned_gpu(self):
         """GPU を使えないという答えが、画面を出したあとに届いた。アプリが動画モデルを選んであったら、作れる物に替える。"""
         from .getting_started import video_model_blocked
@@ -1129,8 +1143,12 @@ class Editor(QMainWindow):
 
     def _refresh_pictures(self):
         """「きれいな絵」を選べるかを見直し、選べるときだけ、絵の作り方の欄を出す。"""
+        from . import own_models
         ready, own = fine_choice.ready(), own_picture.chosen()
         box = self.picture_choice
+        for at in reversed(range(box.count())):
+            if isinstance(box.itemData(at),str):
+                box.removeItem(at)
         for value, shown, place in ((fine_choice.FINE,ready,0),(own_picture.OWN,bool(own),box.count()-1)):
             at = box.findData(value)
             if shown and at < 0:
@@ -1141,6 +1159,9 @@ class Editor(QMainWindow):
             box.setItemText(0,f"絵  /  {fine_choice.NAME}・{fine_choice.minutes()}")
         if own:
             box.setItemText(box.findData(own_picture.OWN),f"絵  /  {own_picture.label(own)}")
+        for path in own_models.pictures()[:FOUND_PICTURES]:  # この PC で見つけた物。選ぶと、ファイルを選ぶ窓を開かずに使える
+            if str(path) != own:
+                box.insertItem(box.count()-1,f"この PC にあるモデル  /  {path.stem}",str(path))
         box.setItemText(box.findData(PICK_OWN),"別の手持ちのモデルを選ぶ…" if own else "手持ちのモデルを選ぶ…")
         picked = self._picture_density()
         box.setCurrentIndex(max(0,box.findData(picked)))
@@ -1154,6 +1175,10 @@ class Editor(QMainWindow):
         if self.picture_choice.currentData() == PICK_OWN:
             self._refresh_pictures()  # 選び終えるまでは、いまの絵のままにする。「やめる」でも元に戻す手間が無い
             self._pick_own_model()
+            return
+        if isinstance(found := self.picture_choice.currentData(),str):
+            self._refresh_pictures()  # 使えない物だったときも、いまの絵のままにする
+            self._use_own_model(found)
             return
         self._settings.setValue(PICTURE,self.picture_choice.currentData())
         self._refresh_pictures()
@@ -3847,6 +3872,7 @@ def main() -> int:
     window, note = open_editor(Editor, lambda: QSettings("Maguro-JP", "MovieMaker"))
     keep_inside(window)
     window.show()
+    window.watch_own_models()
     if draw:
         window._use_drawing()
         window._focus_chat()

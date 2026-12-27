@@ -45,14 +45,36 @@ def enable():
 def start():
     """アプリの起動で、画面を待たせずに探し始める。モデルの画面を開いたときに、答えが出ているように。"""
     enable()
+    _state["looking"] = True
     threading.Thread(target=_look, name="own-models", daemon=True).start()
+
+
+def looking():
+    """起動のあとの、初めの探しが続いているか。"""
+    return _state.get("looking", False)
 
 
 def _look():
     from . import video_model_store as store, wan_a14b_model_store
-    scan()
-    with suppress(OSError, store.ModelStoreError):  # 置き場に書けない PC では、取得の画面が、理由を伝える
-        adopt(wan_a14b_model_store)
+    try:
+        scan()
+        with suppress(OSError, store.ModelStoreError):  # 置き場に書けない PC では、取得の画面が、理由を伝える
+            adopt(wan_a14b_model_store)
+        find_pictures()
+    finally:
+        _state["looking"] = False
+
+
+def find_pictures():
+    """見つけたファイルから、AI 作画の絵を描ける画像モデルを選ぶ。見出しを読むので、画面のスレッドからは呼ばない。"""
+    from .own_picture import recognize
+    _state["pictures"] = tuple(item.path for item in seen()
+                               if item.size >= WEIGHTS and item.path.suffix.lower() == ".safetensors" and recognize(item.path))
+
+
+def pictures() -> tuple[Path, ...]:
+    """find_pictures の答え。"""
+    return _state.get("pictures", ()) if _state["on"] else ()
 
 
 def adopt(model, cache=None):

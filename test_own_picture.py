@@ -14,7 +14,7 @@ sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QFileDialog  # noqa: E402
 
-from moviemaker import ai_movie, desktop, fine_choice, first_setup, getting_started, own_picture, pc_memory  # noqa: E402
+from moviemaker import ai_movie, desktop, fine_choice, first_setup, getting_started, own_models, own_picture, pc_memory  # noqa: E402
 from moviemaker.instruction import Instructions, Request  # noqa: E402
 import test_ai_worker_e2e  # noqa: E402
 import test_fine_choice  # noqa: E402
@@ -39,6 +39,7 @@ def write(path, shapes, dtype="F16", cut=0):
         rows[name] = {"dtype": dtype, "shape": shape, "data_offsets": [end, end + size]}
         end += size
     header = json.dumps(rows).encode()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as out:
         out.write(len(header).to_bytes(8, "little") + header)
         out.truncate(8 + len(header) + end - cut)
@@ -273,6 +274,27 @@ class ChooseTest(test_fine_choice.EditorCase):
         again.picture_choice.activated.emit(at)
         self.assertEqual(self.send(again, "夜の海 4秒").density, fine_choice.STANDARD)  # 元の絵に戻せる
         self.assertGreaterEqual(again.picture_choice.findData(own_picture.OWN), 0)  # 選んだモデルは残り、また選べる
+
+    def test_models_found_on_the_pc_are_listed_and_used_without_a_window(self):
+        other = write(self.root / "ComfyUI" / "models" / "checkpoints" / "realXL.safetensors", SDXL)
+        write(self.root / "ComfyUI" / "models" / "loras" / "lora.safetensors", {"lora_unet.lora_down.weight": [4, 4]})
+        self.enterContext(patch.dict(own_models._state, {"on": True, "files": (), "at": 0.}))
+        self.enterContext(patch.object(own_models, "WEIGHTS", 1))
+        self.enterContext(patch.object(own_models, "SMALLEST", 1))
+        with patch.object(own_models, "places", return_value=(self.root / "ComfyUI",)):
+            own_models.scan()
+        own_models.find_pictures()
+        editor = self.editor()
+        editor.watch_own_models()
+        box = editor.picture_choice
+        found = [box.itemText(at) for at in range(box.count()) if isinstance(box.itemData(at), str)]
+        self.assertEqual(found, ["この PC にあるモデル  /  realXL"])
+        self.assertEqual(box.currentData(), fine_choice.STANDARD)
+        box.setCurrentIndex(box.findData(other))
+        with patch.object(QFileDialog, "getOpenFileName", side_effect=AssertionError("ファイルを選ぶ窓が開きました")):
+            box.activated.emit(box.currentIndex())
+        self.assertEqual((box.currentData(), own_picture.chosen()), (own_picture.OWN, other))
+        self.assertEqual(box.findData(other), -1)  # 選んだ物は「手持ち・…」として出るので、2 度は並べない
 
     def test_closing_the_window_changes_nothing(self):
         editor = self.editor()
