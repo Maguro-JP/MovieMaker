@@ -823,7 +823,7 @@ def translation_units(text):
 _MIXED_WORDS = {"cafe": "カフェ", "café": "カフェ", "bar": "バー", "neon": "ネオン", "bike": "バイク", "retro": "レトロ", "fantasy": "ファンタジー",
                 "steampunk": "スチームパンク", "cyberpunk": "サイバーパンク", "party": "パーティー", "beach": "ビーチ", "robot": "ロボット", "city": "都会",
                 "car": "車", "cat": "猫", "dog": "犬", "girl": "少女", "boy": "少年", "sf": "サイエンスフィクション",
-                "sci-fi": "サイエンスフィクション", "rpg": "ゲーム"}
+                "sci-fi": "サイエンスフィクション", "rpg": "ゲーム", "cm": "コマーシャル"}
 _MIXED = re.compile(rf"(?<![A-Za-z0-9'&+\-/.:])(?<![A-Za-z0-9'&,.] )(?:{'|'.join(sorted(_MIXED_WORDS, key=len, reverse=True))})(?=\s?[ぁ-んァ-ヶ一-鿿]|$)", re.I)
 
 
