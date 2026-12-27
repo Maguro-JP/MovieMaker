@@ -3018,4 +3018,4 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 - 直したコミット: 9591d957c05e7ee237563a07a4091260dff5c2ce
 - 修正版: 1.5.86
 - 直した日: 2026-12-28 05:37
-- 根拠: python3 -m unittest test_named_things（test_a_place_to_go_is_not_read_as_a_verb）が通る。行く先のある 27 文を直す前と後で英訳し、崩れていた 11 文が直った
+- 根拠: python3 -m unittest test_named_things（test_a_place_to_go_is_not_read_as_a_verb）が通る。27 文を直す前と後で英訳し、行く先が崩れていた 12 文が直った
