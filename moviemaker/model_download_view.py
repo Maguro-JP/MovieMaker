@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QVBoxLayout,
 )
 
-from . import video_model_store as store
+from . import own_models, video_model_store as store
 from .getting_started import _BREAK, _StatusLabel, call_attention
 from .gpu_setup import awake_while
 from .model_paths import shared_hub_dir
@@ -41,6 +41,8 @@ class DownloadProfile:
     others: tuple = ()
     # 取得済みのほかのモデルから、通信をせずに使い回せる量を、保存先から数える関数。無ければ、使い回す物は無い
     reuse: Callable | None = None
+    # 同じファイルでなくても、同じモデルの別の形（圧縮の強さや、ファイルの種類の違い）を読めるモデルの、置き場の部品
+    forms: object | None = None
 
 
 def wan_profile():
@@ -192,15 +194,20 @@ def _translator_set(files):
     )
 
 
-def wan_a14b_profile():
+def wan_a14b_profile(cache=None):
     from . import wan_a14b_model_store as model
 
     try:
-        files = model.wanted(None)
+        files, sets = model.wanted(cache), model._sets(model.snapshot_root(cache))
     except (OSError, store.ModelStoreError):
-        files = model._FILES
-    other = model._FULL_FILES if files is model._FILES else model._FILES
-    return replace(_wan_a14b_set(files), others=(_wan_a14b_set(other),))
+        files, sets = model._FILES, (model._FILES, model._FULL_FILES)
+    # この PC にある重みを使うときは、足りない分だけが、2 つの一式になる。文を読む部品もあれば、2 つは同じ物になる
+    return replace(_wan_a14b_set(files), others=tuple(_wan_a14b_set(one) for one in sets if one != files))
+
+
+def renewed(profile, cache):
+    """この PC にある重みを使うと決めたあとの、取得する物の一覧。"""
+    return wan_a14b_profile(cache) if profile.forms else profile
 
 
 def _wan_a14b_set(files):
@@ -222,7 +229,7 @@ def _wan_a14b_set(files):
                            "取得済みの Wan のモデルと同じ部品は、取得せずに使い回します。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
                            model.REVISION, model.TOTAL_BYTES if files is model._FILES else sum(item.size for item in files), len(files),
                            model.snapshot_root, download, verify, "配布元の利用条件・保存先・通信量を確認しました",
-                           model.verified_root, f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}", files=files, reuse=model.held)
+                           model.verified_root, f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}", files=files, reuse=model.held, forms=model)
 
 
 def wan21_diffusers_profile():
@@ -299,14 +306,19 @@ def remaining(profile, cache):
     """これから取得する量。そろったファイルと、続きに使える取りかけの分を引く。"""
     left = sum(item.size for item in profile.files)
     if not cache:
-        return left
+        return left - sum(item.size for item in own_models.usable(profile.files))
     try:
         root = profile.snapshot_root(cache)
-        left -= sum(item.size for item in profile.files if store.files_present(root, (item,)))
+        lacking = [item for item in profile.files if not store.files_present(root, (item,))]
+        left = sum(item.size for item in lacking)
     except (OSError, store.ModelStoreError):
         return left  # 置き場を読めないときは、全部を取得する物として、大きさを見せる
-    reused = profile.reuse(cache, profile.files) if profile.reuse else 0
-    return max(0, left - reused - sum(size for _, size in _partials(profile, cache)))
+    # ほかのアプリの置き場にある物は、取得せずに使う（Transfer.own_files）
+    own = {item.sha256 for item in own_models.usable(lacking)}
+    rest = tuple(item for item in profile.files if item.sha256 not in own)
+    reused = profile.reuse(cache, rest) if profile.reuse else 0
+    left -= sum(item.size for item in lacking if item.sha256 in own)
+    return max(0, left - reused - sum(size for _, size in _partials(replace(profile, files=rest), cache)))
 
 
 def choose_local_folder(parent):
@@ -351,6 +363,11 @@ class Transfer(QThread):
         """
         sets = (self.profile, *self.profile.others)
         if self.source is None:
+            if self.profile.forms:
+                own_models.adopt(self.profile.forms, self.cache)
+                if (fresh := renewed(self.profile, self.cache)).files != self.profile.files:
+                    self.profile, sets = fresh, (fresh, *fresh.others)
+                    self.picked.emit(fresh)
             self.pick(sets)
             return None
         local = store.LocalFiles(self.source, [item for one in sets for item in one.files], self.cancel.is_set)
@@ -362,6 +379,15 @@ class Transfer(QThread):
             self.pick(sets)
             return None
         raise store.ModelStoreError(store.absent_note(min(absent.values(), key=len)))
+
+    def own_files(self):
+        """この PC の、ほかのアプリの置き場にある、足りない物と同じファイル。中身まで確かめるので、大きい物では数分かかる。"""
+        root = self.profile.snapshot_root(self.cache)
+        lacking = [item for item in self.profile.files if item.size >= own_models.SMALLEST and not store.files_present(root, (item,))]
+        found = own_models.matching(lacking) if lacking else []
+        if not found:
+            return None
+        return store.OwnFiles(found, lacking, self.cancel.is_set, lambda path: self.checking.emit(path.name, 0, 1))
 
     def pick(self, sets):
         """sets のうち、残りのいちばん少ない一式を取得する。途中で壊れた物が見つかっても、終わるまで替えない。
@@ -396,9 +422,10 @@ class Transfer(QThread):
                 report.note = lambda entry, text: self.note.emit(entry.path, text)
                 report.place = self.place.emit
                 local = self.local_files()
+                own = None if local else self.own_files()
 
                 def fetch():
-                    with store.using_local(local):
+                    with store.using_local(local), store.using_own(own):
                         return self.profile.download(
                             confirmed_revision=self.profile.revision, cache=self.cache, cancel=self.cancel.is_set,
                             progress=report,
@@ -523,9 +550,12 @@ class ModelDownloadView(QDialog):
         self.local_button = QPushButton(store.LOCAL)
         self.local_button.clicked.connect(self.choose_local)
         self.local_button.hide()
+        self.own_button = QPushButton("持っているモデルを使う…")
+        self.own_button.setToolTip("ほかのアプリで使っているモデルや、自分でダウンロードしたファイルを、取得し直さずに使います。")
+        self.own_button.clicked.connect(self.open_own)
         self.close_button = QPushButton("閉じる")
         self.close_button.clicked.connect(self.reject)
-        for button in (self.verify, self.download, self.select, self.local_button, self.close_button):
+        for button in (self.verify, self.download, self.own_button, self.select, self.local_button, self.close_button):
             buttons.addWidget(button)
         layout.addLayout(buttons)
         self.refresh_buttons()
@@ -536,7 +566,8 @@ class ModelDownloadView(QDialog):
         left = remaining(self.profile, self.cache)
         if not left or left == sum(item.size for item in self.profile.files):
             return f"最大{whole}"  # そろっているときは、下の文が取得済みと伝える
-        return f"これから取得する量: {store.partial_size_text(left)}（全部で{whole}、途中まで取得済み）"
+        why = "残りはこの PC にある物を使います" if own_models.usable(self.profile.files) else "途中まで取得済み"
+        return f"これから取得する量: {store.partial_size_text(left)}（全部で{whole}、{why}）"
 
     def show_amount(self):
         self.info.setText(f"公式ファイル{self.profile.file_count}点・{self.amount()}\n"
@@ -584,6 +615,7 @@ class ModelDownloadView(QDialog):
     def refresh_buttons(self):
         available = self.cache is not None and self.worker is None
         self.verify.setEnabled(available)
+        self.own_button.setEnabled(available)
         self.consent.setEnabled(available)
         self.download.setEnabled(available and self.consent.isChecked())
         self.select.setEnabled(available and (self.profile.verified_selection is not None))
@@ -591,6 +623,15 @@ class ModelDownloadView(QDialog):
     def choose_local(self):
         if folder := choose_local_folder(self):
             self.start(True, source=folder)
+
+    def open_own(self):
+        from .own_models_view import OwnModelsView
+        OwnModelsView(self, self.profile, self.cache).exec()
+        if self.profile.forms:
+            self.keep_profile(renewed(self.profile, self.cache))
+        self.show_amount()
+        self.message.setText(self.initial_message())
+        self.grow_to_message()
 
     def start(self, download, *, selecting=False, source=None):
         if self.worker is not None or not self.cache or (download and not self.consent.isChecked()):

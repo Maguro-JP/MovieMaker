@@ -106,14 +106,12 @@ class NarrowNotesTest(unittest.TestCase):
         self._width(NARROW)
         self.assertEqual(self.ui.estimate.text(), "AI 生成 49 枚  →  出力 24 フレーム")
 
-    def test_narrow_panel_keeps_the_length_warning(self):
+    def test_narrow_panel_keeps_the_number_of_scenes(self):
         self._engine("wan")
-        self.ui.seconds.setMaximum(10)
         self.ui.seconds.setValue(8)
-        warning = self.ui.estimate.text()
-        self.assertIn("秒までです", warning)
+        self.assertIn("2 場面", self.ui.estimate.text())
         self._width(NARROW)
-        self.assertEqual(self.ui.estimate.text(), warning)
+        self.assertIn("2 場面", self.ui.estimate.text())
 
 
 @unittest.skipIf(Instructions is None, "Desktop UI tests require PySide6")

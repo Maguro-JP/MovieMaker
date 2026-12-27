@@ -77,53 +77,28 @@ class WanLengthTest(unittest.TestCase):
         from moviemaker.story import scene_limit
         self.assertEqual(WAN_SECONDS, scene_limit("wan"))
 
-    def test_wan_length_stops_at_five_seconds(self):
+    def test_a_length_beyond_one_scene_is_made_in_scenes(self):
         form = self.form()
-        self.assertEqual(form.seconds.maximum(), 5)
-        form.seconds.setValue(8)
-        self.assertEqual(form.seconds.value(), 5)
-        self.assertIn("AI 生成 81 枚", form.estimate.text())
-        self.assertTrue(form.run_button.isEnabled())
-        self.assertIn("5 秒まで", form.seconds.toolTip())
-        for engine in ("turbo", "simple"):
-            form.engine.setCurrentIndex(form.engine.findData(engine))
-            self.assertEqual(form.seconds.maximum(), 10)
-            self.assertEqual(form.seconds.toolTip(), "")
-
-    def test_longer_length_is_kept_and_refused_with_a_reason(self):
-        form = self.form("turbo")
-        form.seconds.setValue(8)
+        self.assertEqual(form.seconds.maximum(), 180)
+        self.assertIn("AI 生成", form.estimate.text())
+        self.assertIn("場面に分けて", form.seconds.toolTip())
         asked = []
         form.requested.connect(asked.append)
-        form.engine.setCurrentIndex(form.engine.findData("wan"))
-        # 入力済みの秒数は、黙って縮めない。作れない理由と、次の手を見せる
-        self.assertEqual((form.seconds.value(), form.seconds.maximum()), (8, 8))
-        self.assertRegex(form.estimate.text(), "5 秒まで.*5 秒以下")
-        self.assertNotIn("81 枚", form.estimate.text())
-        self.assertFalse(form.run_button.isEnabled())
-        with patch("moviemaker.instruction.QFileDialog.getSaveFileName") as dialog:
-            form.choose_output()
-            dialog.assert_not_called()
-        self.assertEqual(asked, [])
-        # 5 秒以下に直すと作れて、また長い秒数は入れられない
-        form.seconds.setValue(5)
-        self.assertEqual(form.seconds.maximum(), 5)
-        self.assertIn("AI 生成 81 枚", form.estimate.text())
-        self.assertTrue(form.run_button.isEnabled())
-        # ほかの方式に替えれば、8 秒のまま作れる
-        form.seconds.setMaximum(10)
         form.seconds.setValue(8)
-        form.engine.setCurrentIndex(form.engine.findData("turbo"))
+        self.assertIn("2 場面", form.estimate.text())
         self.assertTrue(form.run_button.isEnabled())
-        self.assertIn("AI 生成 1 枚", form.estimate.text())
+        for engine in ("turbo", "simple"):
+            form.engine.setCurrentIndex(form.engine.findData(engine))
+            self.assertEqual(form.seconds.value(), 8)  # 入力した長さは、生成方式を替えても残る
+            self.assertTrue(form.run_button.isEnabled())
 
     def test_history_with_a_longer_length_is_restored_as_recorded(self):
         form = self.form("turbo")
         form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 8, "fps": 24, "seed": 3})
         self.assertEqual((form.engine.currentData(), form.seconds.value()), ("wan", 8))
-        self.assertFalse(form.run_button.isEnabled())
+        self.assertTrue(form.run_button.isEnabled())
         form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
-        self.assertEqual((form.seconds.value(), form.seconds.maximum()), (4, 5))
+        self.assertEqual((form.seconds.value(), form.seconds.maximum()), (4, 180))
         self.assertTrue(form.run_button.isEnabled())
 
 

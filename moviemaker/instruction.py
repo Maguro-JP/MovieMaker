@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 from .fields import Choice, Whole, hide_choice
-from . import fine_choice
+from . import fine_choice, long_movie, own_picture
 from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_text
 from .atomic_output import publish_new_file
 from .gpu_setup import awake_while
@@ -22,7 +22,7 @@ from .pipeline import ffmpeg_run, make_animation
 from .presets import resolve_preset, resolve_subject_profile, subject_profile_names
 from .save_location import moved_note, save_video, selected_mp4
 
-# 「AI 動画」（Wan の動画モデル）で作れる長さ。16 fps・81 コマ（5 秒分）までしか作れず、それより長い動画は動きが遅くなる。
+# 「AI 動画」（Wan の動画モデル）が 1 回で作れる長さ。16 fps・81 コマ（5 秒分）までで、それより長い動画は、場面に分けて作る（long_movie）。
 # 短編の場面の上限（story.SCENE_LIMITS）と同じ値にする。
 WAN_SECONDS = 5
 
@@ -146,8 +146,9 @@ class InstructionJob(QThread):
             def build(tmp):
                 self._check()
                 if req.engine != "simple":
-                    poster = generate(req, tmp, self._check, self.stage.emit,
-                                      lambda path: self.draft.emit(QImage(path)))
+                    many = len(long_movie.split(req.prompt, req.seconds, req.engine)) > 1
+                    poster = (long_movie.make if many else generate)(req, tmp, self._check, self.stage.emit,
+                                                                     lambda path: self.draft.emit(QImage(path)))
                 else:
                     self.stage.emit("準備", "元絵と指示を確認しています。")
                     result = make_animation(req.prompt, tmp, source_path=req.source,
@@ -170,6 +171,7 @@ class InstructionJob(QThread):
         except Exception as exc:
             self.outcome.emit("", str(exc) or type(exc).__name__, False)
         else:
+            long_movie.forget(req)
             self.moved = moved_note(req.destination, saved)
             if self.moved:
                 self.request = req = replace(req, destination=str(saved))
@@ -261,7 +263,7 @@ class Instructions(QWidget):
         self._grid = timing = QGridLayout()
         self.seconds = Whole()
         self.seconds.setAccessibleName("動画の長さ")
-        self.seconds.setRange(1, 10)
+        self.seconds.setRange(1, long_movie.LONGEST)
         self.seconds.setValue(3)
         self.seconds.setSuffix(" 秒")
         self.fps = Whole()
@@ -322,7 +324,7 @@ class Instructions(QWidget):
                         (self.motion_label, self.motion), (self.density_label, self.density))
         self.density.currentIndexChanged.connect(self._estimate)
         self.density.currentIndexChanged.connect(lambda _: self.explain_engine())
-        self.seconds.valueChanged.connect(self._limit_seconds)
+        self.seconds.valueChanged.connect(self._tell_split)
         self.seconds.valueChanged.connect(self._estimate)
         self.fps.valueChanged.connect(self._estimate)
         self.canvas.currentIndexChanged.connect(self._estimate)
@@ -367,38 +369,30 @@ class Instructions(QWidget):
         name = MOVIE_NAMES.get(self.engine.currentData())
         return f"AI 動画  /  {name}" if name else ""
 
-    def _too_long(self):
-        return bool(self._movie()) and self.seconds.value() > WAN_SECONDS
-
-    def _limit_seconds(self, *_):
-        """長さの欄の上限を生成方式に合わせる。入力済みの長い秒数は黙って縮めず、理由を見せて作成を止める。"""
-        wan = self._movie()
-        self.seconds.setMaximum(max(WAN_SECONDS, self.seconds.value()) if wan else 10)
-        self.seconds.setToolTip(f"{wan} は {WAN_SECONDS} 秒までです。"
-                                "それより長い動画は動きが遅くなるため、作れません。" if wan else "")
+    def _tell_split(self, *_):
+        self.seconds.setToolTip(f"{WAN_SECONDS} 秒より長い動画は、場面に分けて作り、1 本につなぎます。" if self.engine.currentData() != "simple" else "")
 
     def _estimate(self):
         engine = self.engine.currentData()
-        if self._too_long():
-            text = short = (f"{self._movie()} は {WAN_SECONDS} 秒までです（それより長いと、動きが遅くなります）。"
-                            f"長さを {WAN_SECONDS} 秒以下にしてください。")
-        elif engine != "simple":
-            count = frame_count(engine, self.seconds.value())
+        if engine != "simple":
+            parts = long_movie.split(self.prompt.toPlainText(), self.seconds.value(), engine)
+            count = sum(frame_count(engine, seconds) for _, seconds in parts)
             total = self.seconds.value() * self.fps.value()
             timing = SimpleNamespace(engine=engine, seconds=self.seconds.value(), fps=self.fps.value())
             # 補間の分だけ時間がかかるので、足りないコマを補間で作るときは、行に書いて先に伝える。
             steps = ["カメラの動き"] if engine == "turbo" else ["補間"] if needs_interpolation(timing, count, None) else []
             middle = f"{steps[0]}  →  " if steps else ""
-            text = short = f"AI 生成 {count} 枚  →  {middle}出力 {total} フレーム"
+            text = short = (f"{len(parts)} 場面  →  " if len(parts) > 1 else "") + f"AI 生成 {count} 枚  →  {middle}出力 {total} フレーム"
             if engine == "turbo":
                 size = self.canvas.currentData() or (1280, 720)
                 fine = self.density.currentData() == fine_choice.FINE
-                drawing = fine_choice.size_text(size) if fine else turbo_size_text(size, self.density.currentData() == 1)
+                own = self.density.currentData() == own_picture.OWN
+                drawing = fine_choice.size_text(size) if fine else "手持ちのモデルに合う寸法で描きます。" if own else turbo_size_text(size, self.density.currentData() == 1)
                 text += "\n" + drawing + (f"\n絵を描く時間の目安は{fine_choice.minutes()}です。" if fine else "")
                 steps += [change for change in ("拡大", "縮小") if drawing.endswith(change)]
             if steps:
                 # 細いパネルの文は、作る枚数と出力の間に入る処理の名前だけを 1 行に並べる。大きさは、ツールチップで読める。
-                short = f"{count} 枚 → {'・'.join(steps)} → {total} フレーム"
+                short = (f"{len(parts)} 場面 → " if len(parts) > 1 else "") + f"{count} 枚 → {'・'.join(steps)} → {total} フレーム"
             if engine == "turbo" and self.density.currentData() == fine_choice.FINE:
                 short += f"\n絵に{fine_choice.minutes()}"
         if engine != "simple":
@@ -543,10 +537,9 @@ class Instructions(QWidget):
         if want["prompt"] != now["prompt"]:
             self.prompt.selectAll()
             self.prompt.insertPlainText(want["prompt"])
-        self.seconds.setMaximum(10)
         for name in ("seed", "seconds", "fps"):
             getattr(self, name).setValue(want[name])
-        self._limit_seconds()
+        self._tell_split()
         for name in ("subject", "canvas", "motion", "density", "quality"):
             getattr(self, name).setCurrentIndex(want[name])
         if want["reference"]:
@@ -557,13 +550,12 @@ class Instructions(QWidget):
         self.prompt.selectAll()
         self.prompt.insertPlainText(entry["prompt"])
         # 以前の指示は、今の上限より長くても記録のとおりに戻す。上限は、戻したあとで掛け直す。
-        self.seconds.setMaximum(10)
         for key in ("seed", "seconds", "fps"):
             widget = getattr(self, key)
             value = entry.get(key)
             if type(value) is int and widget.minimum() <= value <= widget.maximum():
                 widget.setValue(value)
-        self._limit_seconds()
+        self._tell_split()
         for key, widget in (("size", self.canvas), ("motion", self.motion),
                             ("density", self.density), ("crf", self.quality)):
             value = entry.get(key)
@@ -608,7 +600,7 @@ class Instructions(QWidget):
     def _engine_changed(self):
         engine = self.engine.currentData()
         ai = engine != "simple"
-        self._limit_seconds()
+        self._tell_split()
         self.pick_reference.setVisible(not ai)
         self.clear_reference.setVisible(not ai)
         self.source_name.setVisible(not ai and bool(self.reference))
@@ -646,8 +638,18 @@ class Instructions(QWidget):
     def _pick_density(self, _index=0):
         self._density_picked = True
 
-    def refresh_pictures(self, ready, first=True):
-        """「作画」に「きれいな絵」を足すか外す。first は、選んでいない人の初めの値にするか。"""
+    def refresh_pictures(self, ready, first=fine_choice.FINE, own=""):
+        """「作画」に「きれいな絵」と手持ちのモデルを足すか外す。first は、選んでいない人の初めの値。own は、手持ちのモデルの名前（無ければ空）。"""
+        at = self.density.findData(own_picture.OWN)
+        if own and at < 0:
+            at = self.density.count()
+            self.density.addItem("", own_picture.OWN)
+        if own:
+            self.density.setItemText(at, own)
+        elif at >= 0:
+            if self.density.currentIndex() == at:
+                self.density.setCurrentIndex(self.density.findData(fine_choice.STANDARD))
+            self.density.removeItem(at)
         index = self.density.findData(fine_choice.FINE)
         if ready and index < 0:
             self.density.insertItem(0, f"{fine_choice.NAME}・時間がかかる", fine_choice.FINE)
@@ -655,8 +657,8 @@ class Instructions(QWidget):
             if self.density.currentIndex() == index:
                 self.density.setCurrentIndex(self.density.findData(fine_choice.STANDARD))
             self.density.removeItem(index)
-        if ready and not self._density_picked:
-            self.density.setCurrentIndex(self.density.findData(fine_choice.FINE if first else fine_choice.STANDARD))
+        if (ready or own) and not self._density_picked:
+            self.density.setCurrentIndex(max(0, self.density.findData(first)))
         self._estimate()
 
     def explain_engine(self):
@@ -667,6 +669,8 @@ class Instructions(QWidget):
             from .video_model_store import format_size
             TOTAL_BYTES = (wan_a14b_model_store if engine == "wan14" else wan21_model_store).TOTAL_BYTES
             hint = f"動画専用モデル。BF16 対応の NVIDIA GPU が必要です。" + ("VRAM は 12 GB 以上を勧めます。" if engine == "wan14" else "") + f"初回は約 {format_size(TOTAL_BYTES)} を取得します。"
+        elif engine == "turbo" and self.density.currentData() == own_picture.OWN:
+            hint = "元絵不要。日本語を自動英訳し、手持ちのモデルで 1 枚の絵を描いて、その中をカメラが動く動画にします。人や物は動作をしません。モデルは「チャット」タブの「絵」で選び直せます。"
         elif engine == "turbo" and self.density.currentData() == fine_choice.FINE:
             hint = "元絵不要。日本語の指示をそのまま読んで、質の高い絵を 1 枚描き、その中をカメラが動く動画にします。人や物は動作をしません。モデルは取得済みです。"
         elif engine == "turbo":
@@ -692,7 +696,7 @@ class Instructions(QWidget):
 
     def update_ready(self):
         self.run_button.setEnabled(bool(self.prompt.toPlainText().strip()) and not self.running
-                                   and not self._too_long())
+                                   )
 
     def choose_source(self):
         path, _ = QFileDialog.getOpenFileName(self, "カメラを動かす元絵", filter="PNG 画像 (*.png)")
@@ -728,7 +732,7 @@ class Instructions(QWidget):
 
     def choose_output(self):
         prompt = self.prompt.toPlainText().strip()
-        if not prompt or self.running or self._too_long():
+        if not prompt or self.running:
             return
         if "待機モーション" in prompt or "待機アニメ" in prompt:
             self.idle_requested.emit(prompt,self.reference if self.engine.currentData()=="simple" and self.reference else "")

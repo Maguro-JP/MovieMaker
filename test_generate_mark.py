@@ -340,7 +340,7 @@ class EntryChatTests(GenerateMarkCase):
             with self.subTest(engine="portrait", text=text):
                 self.assertEqual(outcome("portrait", text), ([("portrait", 4, 24)], []))
         # 秒数と fps の断りは、今までどおり先に出る
-        for text, reply in (("生成: 9秒", "この方式は1〜5秒で指定してください。"), ("生成: 2.5秒", "秒数は整数で指定してください。"),
+        for text, reply in (("生成: 181秒", "この方式は1〜180秒で指定してください。"), ("生成: 2.5秒", "秒数は整数で指定してください。"),
                             ("生成: 25fps", "出力は24、30、48、60、120 fpsから指定してください。")):
             with self.subTest(text=text):
                 self.assertEqual(outcome("wan", text), ([], [reply]))

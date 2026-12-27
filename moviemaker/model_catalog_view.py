@@ -129,6 +129,10 @@ class ModelCatalogView(QDialog):
         buttons.addStretch()
         self.download = QPushButton("モデルを取得…")
         self.download.clicked.connect(self.open_download)
+        self.own = QPushButton("持っているモデルを使う…")
+        self.own.setToolTip("ほかのアプリで使っているモデルや、自分でダウンロードしたファイルを、取得し直さずに使います。")
+        self.own.clicked.connect(self.open_own)
+        buttons.addWidget(self.own)
         buttons.addWidget(self.download)
         buttons.addWidget(self.source)
         done = QPushButton("閉じる")
@@ -187,11 +191,20 @@ class ModelCatalogView(QDialog):
         if not 0 <= row < len(ENTRIES):
             self.source.setEnabled(False)
             self.download.setEnabled(False)
+            self.own.setEnabled(False)
             return
         entry = ENTRIES[row]
         self.details.setText(described(entry))
         self.source.setEnabled(entry.source is not None)
         self.download.setEnabled(entry.model_id in DOWNLOADABLE)
+        self.own.setEnabled(entry.model_id in DOWNLOADABLE)
+
+    def open_own(self):
+        """持っているファイルを探し、足りない分を取得する画面へ続ける。"""
+        from .model_paths import shared_hub_dir
+        from .own_models_view import OwnModelsView
+        OwnModelsView(self, PROFILES[ENTRIES[self.entries.currentRow()].model_id](), shared_hub_dir()).exec()
+        self.open_download()
 
     def open_translator(self):
         ModelDownloadView(self, profile=translator_profile()).exec()

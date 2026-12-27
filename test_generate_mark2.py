@@ -92,11 +92,11 @@ class RefusedByTheEntryTests(Case):
     """入口が断る文を編集画面から送ったときは、編集画面を閉じない。"""
 
     def test_refused_text_keeps_the_studio_and_its_history(self):
-        cases = (("wan", "", "生成: 4秒", NO_PICTURE), ("wan", "", "生成: 9秒", "この方式は1〜5秒で指定してください。"),
+        cases = (("wan", "", "生成: 4秒", NO_PICTURE), ("wan", "", "生成: 181秒", "この方式は1〜180秒で指定してください。"),
                  ("wan", "", "生成: 60fps", NO_PICTURE), ("wan", "", "生成: 2.5秒 猫", "秒数は整数で指定してください。"),
                  ("wan", "", "生成: 25fps 猫が歩く", "出力は24、30、48、60、120 fpsから指定してください。"),
-                 ("wan22", STILL, "生成: 4秒", NO_PICTURE), ("vace", STILL, "生成: 9秒 猫", "この方式は1〜5秒で指定してください。"),
-                 ("ltx", STILL, "生成: 9秒", NO_PICTURE), ("ltx", STILL, "生成: 11秒 猫が歩く", "この方式は1〜10秒で指定してください。"))
+                 ("wan22", STILL, "生成: 4秒", NO_PICTURE), ("vace", STILL, "生成: 61秒 猫", "この方式は1〜60秒で指定してください。"),
+                 ("ltx", STILL, "生成: 9秒", NO_PICTURE), ("ltx", STILL, "生成: 61秒 猫が歩く", "この方式は1〜60秒で指定してください。"))
         s = self.studio()
         studio_command(s, "明るさを10上げて")
         studio_command(s, "元に戻す")
@@ -138,7 +138,7 @@ class RefusedByTheEntryTests(Case):
     def test_refused_text_does_not_ask_for_a_picture(self):
         """始められない文では、資料絵を選ぶ窓を開かずに断る（選んだ手間を無駄にしない）。入口も編集画面も同じ。"""
         for engine, text, reply in (("wan22", "生成: 4秒", NO_PICTURE), ("vace", "生成: 4秒", NO_PICTURE), ("ltx", "生成: 4秒", NO_PICTURE),
-                                    ("wan22", "生成: 9秒 猫", "この方式は1〜5秒で指定してください。"),
+                                    ("wan22", "生成: 61秒 猫", "この方式は1〜60秒で指定してください。"),
                                     ("ltx", "生成: 25fps 猫が歩く", "出力は24、30、48、60、120 fpsから指定してください。")):
             with self.subTest(engine=engine, text=text), \
                     patch.object(QFileDialog, "getOpenFileName", return_value=(STILL, "")) as picker:

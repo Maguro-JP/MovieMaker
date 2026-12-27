@@ -47,13 +47,22 @@ def block(kind, maker):
     if kind == 8:
         q = [maker.randrange(-128, 128) for _ in range(32)]
         return half(d) + struct.pack("<32b", *q), [d * v for v in q]
-    if kind == 12:
+    if kind == 11:  # 値 = 倍率 × 目盛り × (0〜7 の数 − 4)。3 ビット目だけが、別の所に 1 ビットずつある
+        q = [maker.randrange(8) for _ in range(256)]
+        scales = [maker.randrange(64) for _ in range(16)]
+        top = bytes(sum((q[32 * bit + i] >> 2) << bit for bit in range(8)) for i in range(32))
+        low = b"".join(bytes(sum((q[at + 32 * part + i] & 3) << 2 * part for part in range(4)) for i in range(32)) for at in (0, 128))
+        packed = nibbles([s & 15 for s in scales]) + bytes(sum((scales[4 * part + i] >> 4) << 2 * part for part in range(4)) for i in range(4))
+        return top + low + packed + half(d), [d * (scales[i // 16] - 32) * (v - 4) for i, v in enumerate(q)]
+    if kind in (12, 13):
         scales, floors = ([maker.randrange(64) for _ in range(8)] for _ in range(2))
-        q = [maker.randrange(16) for _ in range(256)]
+        q = [maker.randrange(16 if kind == 12 else 32) for _ in range(256)]
         packed = bytes(s & 63 | (scales[i + 4] >> 4) << 6 for i, s in enumerate(scales[:4]))
         packed += bytes(f & 63 | (floors[i + 4] >> 4) << 6 for i, f in enumerate(floors[:4]))
         packed += bytes(s & 15 | (f & 15) << 4 for s, f in zip(scales[4:], floors[4:]))
-        body = b"".join(nibbles(q[at:at + 64]) for at in range(0, 256, 64))
+        body = b"".join(nibbles([v & 15 for v in q[at:at + 64]]) for at in range(0, 256, 64))
+        if kind == 13:
+            body = bytes(sum((q[32 * bit + i] >> 4) << bit for bit in range(8)) for i in range(32)) + body
         return half(d) + half(0.5) + packed + body, [d * scales[i // 32] * v - 0.5 * floors[i // 32] for i, v in enumerate(q)]
     if kind == 14:
         q = [maker.randrange(64) for _ in range(256)]
@@ -88,7 +97,7 @@ class WeightsTest(FineTest):
     def test_every_packed_form_returns_the_value_the_format_defines(self):
         import random
         maker = random.Random(3)
-        for kind in (2, 3, 6, 7, 8, 12, 14):
+        for kind in (2, 3, 6, 7, 8, 11, 12, 13, 14):
             with self.subTest(kind=kind):
                 many = fine._BLOCKS[kind][0]
                 raw, right = zip(*(block(kind, maker) for _ in range(6)))
@@ -100,6 +109,16 @@ class WeightsTest(FineTest):
                     self.assertTrue(torch.equal(store.rows("w", [2, 0]), right[[2, 0]]))
                     kept, scale = store.eight("w")
                     self.assertLessEqual(float((kept.float() * scale[:, None] - right).abs().max()), float(scale.max()) * 0.51)
+
+    def test_eight_bit_floats_return_the_value_the_format_defines(self):
+        """符号 1 ビット、指数 4 ビット（下駄 7）、仮数 3 ビット。無限は無く、いちばん大きい並びだけが非数。"""
+        def value(code):
+            sign, power, rest = -1 if code & 128 else 1, code >> 3 & 15, code & 7
+            return sign * (rest * 2.0 ** -9 if not power else (1 + rest / 8) * 2.0 ** (power - 7))
+        codes = [code for code in range(256) if code & 127 != 127]
+        found = fine.decode(fine.FLOAT8, torch.tensor(codes, dtype=torch.uint8).view(-1, 1))
+        self.assertEqual(found.flatten().tolist(), [value(code) for code in codes])
+        self.assertTrue(fine.decode(fine.FLOAT8, torch.tensor([[127]], dtype=torch.uint8)).isnan().all())
 
     def test_the_notes_before_the_weights_are_skipped(self):
         """語の一覧のような長い控えがあっても、重みの場所がずれない。"""

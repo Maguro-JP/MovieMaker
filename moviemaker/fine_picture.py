@@ -53,9 +53,10 @@ class Cancelled(RuntimeError):
 
 # --- 重みのファイル（GGUF）を読む ------------------------------------------------
 
+FLOAT8 = -1  # 8 ビットの小数（float8_e4m3fn）。safetensors だけにあり、GGUF の番号が無い。GGUF の番号は 0 以上なので、ぶつからない
 # 型の番号: 値を何個ずつまとめ、それが何バイトか
 _BLOCKS = {0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20), 6: (32, 22), 7: (32, 24), 8: (32, 34),
-           12: (256, 144), 14: (256, 210), 30: (1, 2)}
+           11: (256, 110), 12: (256, 144), 13: (256, 176), 14: (256, 210), 30: (1, 2), FLOAT8: (1, 1)}
 _PLAIN = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 
 
@@ -80,6 +81,12 @@ def _fifth_bits(raw):
     return (raw[..., None] & places).ne(0).flatten(-2)
 
 
+def _spread_bits(raw):
+    """32 バイトから、256 個の値の 1 ビットずつを出す。i 番目の値のビットは、i % 32 バイト目の、下から i // 32 個目にある。"""
+    import torch
+    return torch.stack([(raw >> shift) & 1 for shift in range(8)], 1)
+
+
 def decode(kind, raw):
     """まとまりごとに圧縮された重み（uint8、[まとまり, バイト]）を、32 ビットの値に戻す。並びは ggml の決まりのとおり。"""
     import torch
@@ -89,6 +96,8 @@ def decode(kind, raw):
         return _half(raw)
     if kind == 30:
         return raw.contiguous().view(torch.bfloat16).float()
+    if kind == FLOAT8:
+        return raw.contiguous().view(torch.float8_e4m3fn).float()
     if kind == 2:
         return _nibbles(raw[:, 2:]).sub_(8).mul_(_half(raw[:, :2]))
     if kind == 3:
@@ -99,11 +108,20 @@ def decode(kind, raw):
         return _nibbles(raw[:, 8:]).add_(_fifth_bits(raw[:, 4:8]), alpha=16).mul_(_half(raw[:, :2])).add_(_half(raw[:, 2:4]))
     if kind == 8:
         return raw[:, 2:].contiguous().view(torch.int8).float().mul_(_half(raw[:, :2]))
-    if kind == 12:
+    if kind == 11:
+        low = raw[:, 32:96].reshape(-1, 2, 1, 32)
+        low = torch.cat([(low >> shift) & 3 for shift in (0, 2, 4, 6)], 2).view(-1, 8, 32)
+        values = low.float().add_(_spread_bits(raw[:, :32]), alpha=4).sub_(4).view(-1, 16, 16)
+        scale = torch.cat([raw[:, 96:104] & 15, raw[:, 96:104] >> 4], 1)
+        scale = scale | torch.cat([((raw[:, 104:108] >> shift) & 3) << 4 for shift in (0, 2, 4, 6)], 1)
+        return values.mul_((scale.float().sub_(32) * _half(raw[:, 108:110]))[..., None])
+    if kind in (12, 13):  # 13 は、間に、5 ビット目だけの並びが入る
         low, mid, high = raw[:, 4:8], raw[:, 8:12], raw[:, 12:16]
         scale = torch.cat([low & 63, (high & 15) | ((low >> 2) & 48)], 1).float() * _half(raw[:, :2])
         floor = torch.cat([mid & 63, (high >> 4) | ((mid >> 2) & 48)], 1).float() * _half(raw[:, 2:4])
-        values = _nibbles(raw[:, 16:].reshape(-1, 4, 32)).view(-1, 8, 32)
+        values = _nibbles(raw[:, -128:].reshape(-1, 4, 32)).view(-1, 8, 32)
+        if kind == 13:
+            values.add_(_spread_bits(raw[:, 16:48]), alpha=16)
         return values.mul_(scale[..., None]).sub_(floor[..., None])
     if kind == 14:
         low = _nibbles(raw[:, :128].reshape(-1, 2, 64)).view(-1, 8, 32)

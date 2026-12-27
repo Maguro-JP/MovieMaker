@@ -183,8 +183,8 @@ def _unready_part_text(root):
 def identify(folder):
     root = Path(folder)
     from . import wan_a14b, wan_a14b_model_store
-    if (root/wan_a14b.HIGH).is_file():
-        # アプリが取得した Wan 2.2 A14B。配布元が分かれた物を、このアプリの並びで置いてあるので、Diffusers の決まりでは見ない
+    if (root/wan_a14b.HIGH).is_file() or (root/wan_a14b.OWN).is_file():
+        # アプリが取得した Wan 2.2 A14B（大きい重みは、手元のファイルを使うことがある）。配布元が分かれた物を、このアプリの並びで置いてあるので、Diffusers の決まりでは見ない
         try:
             wan_a14b_model_store.require_complete(root)
         except RuntimeError as exc:

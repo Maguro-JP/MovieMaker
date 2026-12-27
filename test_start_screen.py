@@ -272,11 +272,11 @@ class MakeTest(Case):
 
     def test_refused_text_stays_with_the_reason_in_the_chat(self):
         editor = self.editor()
-        editor.start_input.setPlainText("猫が歩く 60秒")
+        editor.start_input.setPlainText("猫が歩く 600秒")
         editor.start_chat.click()
         self.settle()
         self.job.assert_not_called()
-        self.assertEqual(editor.start_input.toPlainText(), "猫が歩く 60秒")
+        self.assertEqual(editor.start_input.toPlainText(), "猫が歩く 600秒")
         self.assertIn("チャット", editor.start_note.text())
         self.assertTrue(editor.chat.log.isVisible())
         self.assertIn("秒", self.replies(editor)[-1])
@@ -354,9 +354,9 @@ class BothScreensTest(Case):
         self.fail(editor)
         self.assertEqual((editor.start_input.toPlainText(), editor.chat.input.toPlainText()), (TEXT, ""))
         self.assertTrue(editor.start_input.hasFocus())  # 文のある欄から、キーだけで送り直せる
-        editor.start_input.setPlainText("猫が歩く 60秒")
+        editor.start_input.setPlainText("猫が歩く 600秒")
         editor.start_chat.click()  # 始める前に断る文も、増やさない
-        self.assertEqual((editor.start_input.toPlainText(), editor.chat.input.toPlainText()), ("猫が歩く 60秒", ""))
+        self.assertEqual((editor.start_input.toPlainText(), editor.chat.input.toPlainText()), ("猫が歩く 600秒", ""))
 
     def test_old_failed_text_goes_away_when_another_text_is_made_from_the_chat(self):
         for draft, left in (("", ""), ("まだ送っていない文", "まだ送っていない文")):
@@ -796,8 +796,8 @@ class PictureModelTest(Case):
         self.job.assert_called_once()
 
     def test_numbers_the_model_cannot_use_are_fitted_and_told(self):
-        for text, seconds, fps in (("犬が走る 15秒", 10, 24), ("犬が走る 0秒", 1, 24), ("犬が走る 4.6秒", 5, 24),
-                                   ("犬が走る 12345678秒", 10, 24), ("犬が走る 25fps", 4, 24), ("犬が走る −3秒", 1, 24)):
+        for text, seconds, fps in (("犬が走る 200秒", 180, 24), ("犬が走る 0秒", 1, 24), ("犬が走る 4.6秒", 5, 24),
+                                   ("犬が走る 12345678秒", 180, 24), ("犬が走る 25fps", 4, 24), ("犬が走る −3秒", 1, 24)):
             with self.subTest(text):
                 self.job.reset_mock()
                 editor = self.refused()

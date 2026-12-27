@@ -6,10 +6,16 @@
 文を読む部品と、映像に戻す部品は、前からある Wan のモデルと同じファイル。取得済みなら、取り直さずに、容量を増やさない形
 （ハードリンク）でここにも並べる。ハードリンクを作れない保存先では、通信をせずに写す。どちらのモデルを先に消しても、残した方は
 そのまま使える。
+
+ほかのアプリで同じモデルを使っている人は、圧縮や形式が違っても、そのファイルを使える（use_own）。写さず、元の場所のまま読む。
+場所は、保存先の own.json に覚える。手元の物で足りる分は、取得する一式から抜く（files_for）。
 """
+from contextlib import suppress
 from dataclasses import dataclass, replace
+import json
 import os
 from pathlib import Path
+import re
 
 from . import video_model_store as store
 from . import wan_a14b
@@ -66,16 +72,207 @@ _FULL_FILES = _COMMON + (
 TOTAL_BYTES = sum(item.size for item in _FILES)
 TITLE = "Wan 2.2 A14B"
 
+# 手元のファイルを見分ける、重みの形
+_PAINTER = dict(width=5120, deep=13824, text=4096, layers=40)
+_READER = dict(words=256384, width=4096, deep=10240, heads=64, layers=24)
+# 4 回で仕上げる差分などが、もう混ざっている物。アプリも差分を足すので、二重に掛かって映像が崩れる。Wan 2.1 と、続けて何場面も作る
+# ように作り替えた物は、形が同じでも、別のモデル
+_MIXED = re.compile(r"lightning|lightx2v|rapid|distill|causvid|accvid|fusionx|fastwan|holocine|(?<![a-z])(dmd|aio)|\d[ _-]?steps?(?![a-z])"
+                    r"|wan[ _-]?2[ ._-]?1(?!\d)", re.IGNORECASE)
 
-def snapshot_root(cache=None):
+
+def _home(cache):
     raw = cache if cache is not None else store.shared_hub_dir()
     if raw is None:
         raise store.ModelStoreError("共有モデルの保存先を指定してください。")
-    root = Path(raw).expanduser().resolve() / "moviemaker-video" / "QuantStack--Wan2.2-T2V-A14B-GGUF" / REVISION
-    place = store.settled(root, _FILES)
-    if not store.files_present(place, _FILES) and store.files_present(full := store.settled(root, _FULL_FILES), _FULL_FILES):
+    return Path(raw).expanduser().resolve() / "moviemaker-video" / "QuantStack--Wan2.2-T2V-A14B-GGUF" / REVISION
+
+
+def _settled(home, held):
+    """held の分を除いた、どちらかの一式を、実際に読む場所。"""
+    files, full_files = (_without(files, held) for files in (_FILES, _FULL_FILES))
+    place = store.settled(home, files)
+    if not store.files_present(place, files) and store.files_present(full := store.settled(home, full_files), full_files):
         return full
     return place
+
+
+def snapshot_root(cache=None):
+    home = _home(cache)
+    for spot in _spots(home):
+        if held := wan_a14b.own(spot):
+            # 覚えた物と、取得した物は、同じ場所から見つかる必要がある。作成の処理は、場所を 1 つだけ受け取るため
+            place = _settled(home, held)
+            return place if wan_a14b.own(place) == held else spot
+    return _settled(home, {})
+
+
+# --- 利用者が前から持っているファイルを使う ----------------------------------------------
+
+def _painter_shapes():
+    """T2V A14B の、重みの名前と形の全部。"""
+    wide, deep, text = _PAINTER["width"], _PAINTER["deep"], _PAINTER["text"]
+    made = {"patch_embedding.weight": (wide, 16, 1, 2, 2), "patch_embedding.bias": (wide,), "head.modulation": (1, 2, wide)}
+    layers = {"head.head": (64, wide), "text_embedding.0": (wide, text), "text_embedding.2": (wide, wide), "time_embedding.0": (wide, 256),
+              "time_embedding.2": (wide, wide), "time_projection.1": (wide * 6, wide)}
+    for at in range(_PAINTER["layers"]):
+        block = f"blocks.{at}."
+        made[block + "modulation"] = 1, 6, wide
+        made[block + "norm3.weight"] = made[block + "norm3.bias"] = (wide,)
+        layers[block + "ffn.0"], layers[block + "ffn.2"] = (deep, wide), (wide, deep)
+        for part in ("self_attn.", "cross_attn."):
+            layers.update({block + part + name: (wide, wide) for name in "qkvo"})
+            made[block + part + "norm_q.weight"] = made[block + part + "norm_k.weight"] = (wide,)
+    for name, shape in layers.items():
+        made[name + ".weight"], made[name + ".bias"] = shape, shape[:1]
+    return made
+
+
+def _reader_shapes():
+    """umt5-xxl の文を読む側の、重みの名前と形の全部。"""
+    wide, deep = _READER["width"], _READER["deep"]
+    made = {"shared.weight": (_READER["words"], wide), "encoder.final_layer_norm.weight": (wide,)}
+    for at in range(_READER["layers"]):
+        block = f"encoder.block.{at}.layer."
+        made.update({f"{block}0.SelfAttention.{name}.weight": (wide, wide) for name in "qkvo"})
+        made.update({block + "1.DenseReluDense.wi_0.weight": (deep, wide), block + "1.DenseReluDense.wi_1.weight": (deep, wide),
+                     block + "1.DenseReluDense.wo.weight": (wide, deep)})
+        made[block + "0.SelfAttention.relative_attention_bias.weight"] = 32, _READER["heads"]
+        made[block + "0.layer_norm.weight"] = made[block + "1.layer_norm.weight"] = (wide,)
+    return made
+
+
+def _sides(name):
+    """名前に書かれた、前半（high）と後半（low）。slow や flow の中の low は数えない。"""
+    words = [word.lower() for word in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", name)]
+    return {word.removesuffix("noise") for word, after in zip(words, words[1:] + [""])
+            if word in ("high", "low", "highnoise", "lownoise") and after != "vram"}
+
+
+def _role(shapes, path):
+    """重みの名前と形から、使い道を決める。前半と後半は、同じ形なので、名前で見分ける。"""
+    if {name: shape for name, shape in shapes.items() if name.startswith(("shared.", "encoder.block.", "encoder.final"))} == _reader_shapes():
+        return "reader"
+    if shapes != _painter_shapes():  # 余分な重みのある物は、別の作り方のモデル
+        return ""
+    names = path.name, path.parent.name
+    if any(map(_MIXED.search, names)):
+        return ""
+    sides = _sides(names[0]) or _sides(names[1])
+    return sides.pop() if len(sides) == 1 else ""
+
+
+def recognize(path):
+    """手元のファイルが、このモデルのどの部品か。"high"、"low"、"reader" のどれか。違う物と、読めない物は ""。
+
+    見出しだけを読む。読めない型の重みが 1 つでもあれば、使えない物として扱う。画面から呼べるように、PyTorch は読み込まない。"""
+    try:
+        if not os.path.isfile(path):
+            return ""
+        with wan_a14b.opened(path) as file:
+            return _role({name: place[0] for name, place in file.places.items()}, Path(os.path.abspath(path)))
+    except (OSError, ValueError, TypeError):
+        return ""
+
+
+def _without(files, held):
+    """files から、手元の物（held）で足りる分を抜く。抜く物が無ければ、同じ物を返す（画面は、どちらの一式かを、同じ物かで見分ける）。"""
+    dropped = {name for name, role in ((wan_a14b.HIGH, "high"), (wan_a14b.LOW, "low")) if role in held}
+    kept = tuple(item for item in files if item.path not in dropped
+                 and not ("reader" in held and item.path.startswith("text_encoder/") and item.path.endswith(".safetensors")))
+    return files if len(kept) == len(files) else kept
+
+
+def _sets(root):
+    """root にそろえるファイルの一覧。どちらかがそろえばよい。"""
+    held = own(root)
+    return _without(_FILES, held), _without(_FULL_FILES, held)
+
+
+def files_for(root):
+    """root で、手元の物で足りない分のファイルの一覧。"""
+    return _sets(root)[0]
+
+
+def own(root):
+    """root で使うと覚えた、手元のファイル。役から場所へ。今も在って、大きさの変わっていない物だけ。"""
+    return wan_a14b.own(root)
+
+
+def _spots(home):
+    """手元のファイルの場所を覚えてあるかもしれない所。もとの保存先と、書けないときの代わりの場所。"""
+    yield home
+    try:
+        if any(os.path.isdir(hub / home.parts[-3]) for hub in store.spare_hubs()):  # 代わりの場所の無い PC では、設定を読まない
+            yield from store._spares(home)
+    except (OSError, RuntimeError):
+        return
+
+
+def _remember(root, held):
+    root.mkdir(parents=True, exist_ok=True)
+    note = root / (wan_a14b.OWN + ".new")
+    note.write_text(json.dumps({**held, "sizes": {role: os.path.getsize(path) for role, path in held.items()}}, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(note, root / wan_a14b.OWN)  # 書いている途中で止まっても、前に覚えた物を失わない
+
+
+def _gather(home, held):
+    """取得した物のある場所から、覚えた物（held）が見えるようにする。"""
+    if held and wan_a14b.own(place := _settled(home, held)) != held:
+        with suppress(OSError):  # 書けなければ、覚えた場所の方を読む（snapshot_root）
+            _remember(place, held)
+
+
+BULKY = 17 * 10 ** 9  # 8 ビットの重みより大きい物
+
+
+def _fitness(candidate):
+    size, _ = candidate
+    return (2, size) if 0 < size <= BULKY else (1, -size) if size else (0, 0)
+
+
+def use_own(paths, cache=None):
+    """paths のうち、このモデルの部品として使える物を覚え、役から場所への辞書で返す。ファイルには触らない。
+
+    同じ役の候補は、大きい方（圧縮の弱い、細かい方）を選ぶ。圧縮していない重みは、メモリーに載りにくいので、ほかに無いときだけにする。前半と後半は、そろったときだけ使う。前に覚えた、ほかの役は残す。
+    どこにも書けなければ ModelStoreError。"""
+    home = _home(cache)
+    found = {}
+    for path in map(os.path.abspath, paths):
+        if home.parents[1].name in Path(path).parts:  # アプリの置き場の物。取得した物として、もう使っている
+            continue
+        if role := recognize(path):
+            with suppress(OSError):  # 見ている間に消えた物は、候補から外す
+                found[role] = max(found.get(role, (0, "")), (os.path.getsize(path), path), key=_fitness)
+    root = snapshot_root(cache)
+    held = {**own(root), **{role: path for role, (_, path) in found.items()}}
+    if not {"high", "low"} <= set(held):
+        for side in ("high", "low"):
+            held.pop(side, None)
+            found.pop(side, None)
+    if not found:
+        return {}
+    try:
+        _remember(root, held)
+    except OSError as refused:
+        for spare in store._spares(home):
+            try:
+                _remember(spare, held)
+                store._moved_from(spare).write_text(str(home), encoding="utf-8")
+                break
+            except OSError:
+                continue
+        else:
+            raise store.ModelStoreError(f"モデルの保存先に書けません: {root}") from refused
+    _gather(home, held)
+    return {role: held[role] for role in ("high", "low", "reader") if role in found}
+
+
+def forget_own(cache=None):
+    """覚えた手元のファイルを使うのをやめる。ファイルそのものには触らない。"""
+    for spot in _spots(_home(cache)):
+        with suppress(FileNotFoundError, NotADirectoryError):
+            (spot / wan_a14b.OWN).unlink()
 
 
 # --- 取得済みの、同じファイルを使い回す ------------------------------------------------
@@ -175,7 +372,7 @@ def _near(copied, cancel):
 def wanted(cache):
     """取得する一式。取得済みの物を使って、残りの少なくなる方にする。"""
     root = snapshot_root(cache)
-    return min((_FILES, _FULL_FILES), key=lambda files: store._left(root, files) - held(cache, files))
+    return min(_sets(root), key=lambda files: store._left(root, files) - held(cache, files))
 
 
 def _open(artifact, start=0):
@@ -189,6 +386,7 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None, file
         raise store.ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
     root = snapshot_root(cache)
     files = files or wanted(cache)
+    kept = own(root)
     brought, copied = _bring(root, cache, files)
     opened = _near(copied, cancel)
     try:
@@ -201,18 +399,24 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None, file
         for path in broken:
             path.unlink()
         store._install(root, files, opened, progress, cancel, resume=opened)
+    _gather(_home(cache), kept)
     return snapshot_root(cache)  # 書けない保存先では、代わりの場所に入っている
 
 
 def fetched(root):
-    """root に、どちらかの一式がそろっているか。大きさだけを見る。"""
-    return store.files_present(root, _FILES) or store.files_present(root, _FULL_FILES)
+    """root に、どちらかの一式がそろっているか。手元の物で足りる分は、無くてよい。大きさだけを見る。"""
+    return any(store.files_present(root, files) for files in _sets(root))
 
 
 def verified_root(cache=None, *, cancel=None):
     """通信をせずに、中身まで照合する。画面のスレッドからは呼ばない。"""
     root = snapshot_root(cache)
-    files = _FILES if store.files_present(root, _FILES) or not store.files_present(root, _FULL_FILES) else _FULL_FILES
+    files, full_files = _sets(root)
+    if not store.files_present(root, files) and store.files_present(root, full_files):
+        files = full_files
+    for role, path in own(root).items():  # 公式の照合の値が無い物なので、見出しが正しく読めるかだけを見る
+        if recognize(path) != role:
+            raise store.ModelStoreError(wan_a14b.OWN_BROKEN.format(path))
     for artifact in files:
         if store._check(root, artifact, cancel).status != "verified":
             raise store.ModelStoreError(f"{TITLE} のファイルが揃っていません: {artifact.path}")
@@ -221,5 +425,6 @@ def verified_root(cache=None, *, cancel=None):
 
 def require_complete(root):
     """作成のたびに、大きさだけを見る。"""
-    if not store.files_present(root, _FULL_FILES):
-        store.require_sizes(root, _FILES, TITLE)
+    files, full_files = _sets(root)
+    if not store.files_present(root, full_files):
+        store.require_sizes(root, files, TITLE)

@@ -418,7 +418,7 @@ def request_plan(req, *, chosen=True):
 
     選んでいない人の依頼は、この PC で最初に選ばれる生成モデルで作る（first_setup.Plan の None）。
     """
-    from . import first_setup
+    from . import first_setup, own_picture
     japanese = bool(re.search(r"[ぁ-ヿ一-鿿]", req.prompt))
     engine = req.engine
     if not chosen and needs_setup():
@@ -431,7 +431,7 @@ def request_plan(req, *, chosen=True):
         plan = first_setup.Plan(req.engine, japanese=False, model_path=req.model_path)
         plan.japanese = japanese  # GPU を使えないと分かって AI 作画に替わったときは、翻訳モデルも入れる
         return plan
-    plan = first_setup.Plan(engine, japanese=japanese, model_path=req.model_path)
+    plan = first_setup.Plan(engine, japanese=japanese, model_path=req.model_path, own_picture=req.density == own_picture.OWN)
     if req.model_path and not req.model_profile and japanese:
         plan.add_broken_translator()
     if req.model_path:
@@ -492,6 +492,8 @@ def _present(module, cache):
         root = module.snapshot_root(cache)
     except store.ModelStoreError:
         return False
+    if fetched := getattr(module, "fetched", None):
+        return fetched(root)  # この PC にある重みで足りる分は、取得していなくてよい
     return any(store.files_present(root, files) for files in (module._FILES, getattr(module, "_FULL_FILES", module._FILES)))
 
 
