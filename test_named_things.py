@@ -306,6 +306,24 @@ class PlayTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(lend(text)[0], easier)
 
+    def test_a_scene_told_by_its_title_has_something_to_show(self):
+        """「デート」は a date、「二人の出会い」は met とだけ訳され、映る物が無い。"""
+        for text, easier in (("デート、結婚式のオープニング", "カップルが一緒に街を歩く、結婚式のオープニング"), ("二人の出会い", "若い男女が出会う"),
+                             ("プロポーズ、結婚式", "男性が女性に指輪を渡す、結婚式"), ("赤ちゃんが生まれて", "生まれたばかりの赤ちゃんが眠る"),
+                             ("宇宙船が地球を飛び立って", None), ("デートの待ち合わせをする女性", None)):
+            with self.subTest(text):
+                said = lend(text)[0]
+                if easier:
+                    self.assertEqual(said, easier)
+                else:
+                    self.assertNotIn("地球を飛び立", said)
+                    self.assertNotIn("カップル", said)
+
+    def test_a_thing_at_the_end_of_a_scene_keeps_its_name(self):
+        for text, english in (("夜の灯台", "lighthouse"), ("シーサー、青い海", "shisa lion statue"), ("屋台、夏祭り", "street food stall"), ("湯気の立つ湯のみ、茶畑", "Japanese teacup")):
+            with self.subTest(text):
+                self.assertIn(english, str(lend(text)[1]))
+
     def test_the_verb_fly_is_not_read_as_an_adverb(self):
         self.assertEqual(happening_now("A rocket will fly into the sky"), "A rocket flies into the sky")
         self.assertEqual(happening_now("A rocket will slowly fly into the sky"), "A rocket slowly flies into the sky")

@@ -44,6 +44,37 @@ class SplitTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(self.parts(text, "turbo"), scenes)
 
+    def test_pictures_in_a_row_are_shown_one_by_one(self):
+        for text, scenes in (
+                ("夏祭りの動画、屋台、金魚すくい、花火の順で", ["屋台、夏祭り", "金魚すくい、夏祭り", "花火、夏祭り"]),
+                ("新商品のスニーカーの15秒CM。走る足元、ジャンプ、最後にロゴ", ["走る足元、新商品のスニーカー", "ジャンプ、新商品のスニーカー", "ロゴ、新商品のスニーカー"]),
+                ("結婚式のムービー。二人の出会い、デート、プロポーズ", ["二人の出会い、結婚式", "デート、結婚式", "プロポーズ、結婚式"]),
+                ("旅行の思い出動画、京都の寺、着物の女性、抹茶を飲む", ["京都の寺、旅行の思い出", "着物の女性、京都の寺、旅行の思い出", "京都の寺で着物の女性が抹茶を飲む、旅行の思い出"]),
+                ("朝の街、昼の公園、夜のバー", ["朝の街", "昼の公園", "夜のバー"]),
+                ("まず夕焼けの海、次に砂浜を歩くカップル、最後に星空", ["夕焼けの海", "砂浜を歩くカップル", "星空、砂浜"]),
+                ("春夏秋冬の田んぼの移り変わり", ["春の田んぼ", "夏の田んぼ", "秋の田んぼ", "冬の田んぼ"]),
+                ("京都の四季の動画", ["春の京都", "夏の京都", "秋の京都", "冬の京都"])):
+            with self.subTest(text):
+                self.assertEqual(self.parts(text, "turbo"), scenes)
+
+    def test_things_in_one_picture_stay_together(self):
+        for text in ("カフェ、窓際の席、少女が本を読む", "猫の動画。白い毛、青い目、長いしっぽ", "夜の街、冬の空、歩く女性", "昼の公園、噴水、桜、親子",
+                     "ホラー映画風、暗い廊下、少女が立っている", "四季の森の動画"):
+            with self.subTest(text):
+                self.assertEqual(self.parts(text, "turbo"), [text])
+
+    def test_the_length_of_each_scene_makes_the_whole_length(self):
+        for text, seconds in (("朝の街、昼の公園、夜のバーをそれぞれ5秒ずつ", 15), ("森、海、砂漠を各3秒で", 9), ("犬が走る。猫が寝る。1場面5秒ずつ", 10),
+                              ("犬が走る。猫が寝る。各シーン５秒", 10), ("猫が走る、5秒ずつ", 5), ("猫が走る。寝る。10秒", 10)):
+            with self.subTest(text):
+                self.assertEqual(long_movie.read(text)[0], seconds)
+                self.assertNotIn("秒", long_movie.read(text)[1])
+
+    def test_the_last_step_of_a_life_is_shown(self):
+        self.assertEqual(self.parts("赤ちゃんが生まれて、歩いて、大人になるまで", "turbo"), ["赤ちゃんが生まれて", "赤ちゃんが歩いて", "赤ちゃんが大人になる"])
+        self.assertEqual(self.parts("宇宙船が地球を飛び立って、月に着陸して、宇宙飛行士が旗を立てる", "turbo"),
+                         ["宇宙船が地球を飛び立って", "宇宙船が月に着陸して", "宇宙飛行士が旗を立てる"])
+
     def test_only_the_scenes_that_fit_are_read_for_the_length(self):
         from moviemaker import scene_split
         text = "".join(f"猫が{at}回目に跳ねる。" for at in range(1000))

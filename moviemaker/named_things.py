@@ -119,7 +119,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     # 場所と景色。「雪原」は Snow White、「水たまり」は pool、「人魚」は seaman と訳される
     ("雪原", (("砂漠", "deserts?"),), "snowy field"), ("(?:水たまり|水溜まり|水溜り)", (("川", "rivers?"), ("池", "ponds?")), "puddle"),
     ("桜並木", (("海岸", "(?:beach(?:es)?|coast|shore)"),), "path lined with cherry trees"), ("紅葉(?=の(?:山|道|森|林))|もみじ(?!狩り)", (("桜", "cherry (?:blossoms?|trees?)"),), "red autumn leaves"),
-    ("屋台(?=[のでがをにはと]|$)", (_TENT,), "street food stall"), ("人魚", (_DANCER, _WITCH), "mermaid"), ("目玉焼き", (_PIZZA,), "fried egg"),
+    ("屋台(?=[のでがをにはと、。]|$)", (_TENT,), "street food stall"), ("人魚", (_DANCER, _WITCH), "mermaid"), ("目玉焼き", (_PIZZA,), "fried egg"),
     ("虫(?:眼鏡|めがね|メガネ)", (("望遠鏡", "(?:telescopes?|binoculars)"),), "magnifying glass"), ("ブーケ", (_VASE, _DOLL), "bouquet"),
     # そのまま訳すと、サンドバッグは sandbag（土のう）、ラテアートは late art、フリスビーをくわえる犬は円盤の上を走る犬になる
     ("改札口?(?=[をでにのが])", (_GATE,), "ticket gate"), ("毛糸玉|毛糸の玉", (_BALL,), "ball of yarn"), ("砂丘", (("砂漠", "deserts?"),), "sand dunes"), ("(?<![ァ-ヶー])スライム(?=[とがをにはの])", (_DEMON,), "slime monster"),
@@ -131,7 +131,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("メリーゴー(?:ラ|・ラ|ー・ラ)ンド|回転木馬", (_MILL,), "merry-go-round"), ("ジェットコースター", (_MILL,), "roller coaster"),
     ("(?<![ァ-ヶー軽])トラック(?![ァ-ヶー競]|の荷台)", (_BUS, _TRACTOR), "truck"), ("踏切(?!板)|踏み切り(?=[をでにのが])", (("橋", "bridges?"),), "railroad crossing with barriers"),
     ("露天風呂", (("プール", "(?:swimming )?pools?"),), "open-air hot spring bath"), ("イルカ(?:の)?ショー", (("サーカス", "circus"),), "dolphin show with leaping dolphins"),
-    ("自動販売機|自販機", (_SIGN,), "vending machine"), ("銭湯", (_LIBRARY, _CHURCH), "Japanese public bathhouse"), ("五重塔", (_TOWER,), "five-story pagoda"),
+    ("自動販売機|自販機", (_SIGN,), "vending machine"), ("銭湯", (_LIBRARY, _CHURCH), "Japanese public bathhouse"), ("灯台(?!下)", (("塔", "towers?"),), "lighthouse"), ("シーサー", (_DOLL,), "shisa lion statue"), ("五重塔", (_TOWER,), "five-story pagoda"),
     ("古民家", (_CHURCH, _LIBRARY), "old Japanese wooden house"), ("(?:すべり|滑り)台", (_BENCH,), "playground slide"), ("パラグライダー", (_BALLOON,), "paraglider"),
     ("軽トラ(?:ック)?", (_BUS, _TRACTOR), "small white pickup truck"), ("ダンプカー|ダンプトラック", (_TRACTOR, _BUS), "dump truck"),
     # 人
@@ -140,7 +140,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     # 道具
     (_ALONE.format("硯"), (_FLOWERPOT,), "black inkstone"), ("折り?鶴", (_FLOWERPOT, _DOLL), "origami crane"), ("砂時計", (_LAMP,), "hourglass"),
     ("そろばん|算盤", (_LAMP,), "abacus"), ("ホッチキス|ホチキス", (_LAMP,), "stapler"), ("(?:お)?茶碗", (_DISH,), "rice bowl"),
-    ("湯[のみ呑]{1,2}(?=[をがにのはとで])", (_MUG,), "Japanese teacup"), ("やかん|ヤカン|薬缶", (_POT,), "kettle"), ("独楽|コマ(?=を回|が回)|こま(?=を回|が回)", (_BALL,), "spinning top"),
+    ("湯[のみ呑]{1,2}(?=[をがにのはとで、。]|$)", (_MUG,), "Japanese teacup"), ("やかん|ヤカン|薬缶", (_POT,), "kettle"), ("独楽|コマ(?=を回|が回)|こま(?=を回|が回)", (_BALL,), "spinning top"),
     ("オルゴール", (_LAMP,), "music box"), ("(?:豚の)?貯金箱", (_FLOWERPOT,), "piggy bank")))
 _NO_PLURAL = re.compile(r"(?:noodles|ice|candy|tea|mochi|grass|armor|tempura|tengu|geisha|samurai|shamisen|yukata|fish|carp|shrimp|chicken|sashimi|edamame|jelly|sukiyaki hot pot)$")
 _MASS = {"ramen", "soup", "wheat", "coffee", "ice cream", "ice-cream", "armor", "armour"}  # 1 つでも a の付かない語
@@ -321,6 +321,12 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
     ("すれ違いざまに(?=斬|切)", "剣を振って"), ("雪まみれになる", "雪で白くなる"),
     ("(?<=パソコン)に向かって(?=[^、。]{0,4}(?:仕事|作業|勉強))", "で"),
     ("ミニマルな", "シンプルな"), ("ホラーの(?=館|家|屋敷|病院|学校|村|街)", "怖い"), ("キュートな", "かわいい"), ("近未来の(?!街|都)", "未来の"),
+    # 場面の題名だけの書き方。そのままでは met、propose、a date になり、映る物が無い
+    *((f"(?:^|(?<=[、。])){said}(?=$|[、。])", shown) for said, shown in (
+        ("(?:二人の)?デート", "カップルが一緒に街を歩く"), ("(?:二人の)?出会い", "若い男女が出会う"), ("プロポーズ", "男性が女性に指輪を渡す"), ("告白", "男性が女性に花束を渡す"),
+        ("(?:二人の)?再会", "二人が抱き合う"), ("(?:二人の)?別れ", "二人が手を振る"), ("ケーキ入刀", "新郎新婦がケーキを切る"), ("(?:赤ちゃんの)?(?:誕生|出産)", "生まれたばかりの赤ちゃん"),
+        ("乾杯", "人々がグラスで乾杯する"), ("走る足元", "走る人の足"))),
+    ("赤ちゃんが(?:生|産)まれ(?:る|た|て)?(?=$|[、。])", "生まれたばかりの赤ちゃんが眠る"), ("(?<=地球)を飛び立", "から飛び立"), ("(?<=寺で)着物の(?=女|男|少)", "着物を着た"),
     ("七五三の(?=子|女|男|少|娘|兄|姉)", "着物を着た"),
     ("疾走する", "速く走る"), ("疾走し(?=て|た)", "速く走っ"), ("疾走し", "速く走り"),
     ("火花(?=が散)", "スパーク"), ("魔法陣|魔方陣", "魔法の円"), ("花火が打ち上が", "花火が上が"), ("夕日が沈む(?=海|湖|水平線|地平線)", "太陽が沈む"),
