@@ -1,4 +1,5 @@
 """5 秒より長い動画と、続けて起きる場面のある指示を、場面に分けて作って 1 本につなぐこと。"""
+from dataclasses import replace
 from pathlib import Path
 import re
 import tempfile
@@ -6,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from moviemaker import long_movie, own_picture
+from moviemaker import long_movie, own_picture, scene_redo
 from moviemaker.instruction import InstructionJob, Request
 from moviemaker.pipeline import ffmpeg_run
 
@@ -234,6 +235,18 @@ class SplitTest(unittest.TestCase):
         self.assertIn("着替え", parts[-1][0])
 
 
+class AskedTest(unittest.TestCase):
+    def test_words_that_choose_a_scene(self):
+        for text, wanted in (("2場面目を作り直して", (2, "")), ("２場面目だけ作り直してください", (2, "")), ("二番目のシーンをもう一度作り直して", (2, "")),
+                             ("場面3を作り直して", (3, "")), ("最後の場面を作り直して", (4, "")), ("最初のシーンを再生成", (1, "")),
+                             ("再生成 2場面目", (2, "")), ("3場面目を、海を走る場面に変えて", (3, "海を走る")),
+                             ("2場面目を作り直して 敵が逃げる", (2, "敵が逃げる")), ("再生成 2場面目 敵が逃げる", (2, "敵が逃げる")),
+                             ("2場面目を明るくして", None), ("2場面目を削除", None), ("猫が歩く場面", None), ("最後の場面で猫が寝る", None),
+                             ("再生成", None), ("再生成 夜にして", None), ("2番を3秒に縮めて", None)):
+            with self.subTest(text):
+                self.assertEqual(scene_redo.asked(text, 4), wanted)
+
+
 class MakeTest(unittest.TestCase):
     TEXT = "侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく"
 
@@ -356,6 +369,73 @@ class MakeTest(unittest.TestCase):
         self.assertEqual(self.run_job()[1], "")
         self.assertEqual(len(self.made), 3)
         self.assertEqual([item.name for item in self.root.iterdir()], ["out.mp4"])
+
+    def frames(self, path):
+        """それぞれの秒の真ん中の色。"""
+        raw = ffmpeg_run(["-nostdin", "-v", "error", "-i", str(path), "-vf", "fps=1,scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                         capture_output=True, timeout=60).stdout
+        return [max(range(3), key=raw[at:at + 3].__getitem__) if max(raw[at:at + 3]) - min(raw[at:at + 3]) > 60 else 3 for at in range(0, len(raw), 3)]
+
+    def test_only_the_chosen_scene_is_made_again(self):
+        """1 つの場面が崩れただけで、全部を作り直して待たせない。"""
+        self.assertEqual(self.run_job()[1], "")
+        before = self.frames(self.request.destination)
+        self.made.clear()
+        self.made += [("", 0)] * 3  # 次の場面の色を、前と変える
+        again = replace(long_movie.redo(self.request, self.request.destination, 2, "敵が逃げる"), destination=str(self.root / "b.mp4"))
+        self.assertEqual(self.run_job(again)[1], "")
+        self.assertEqual([(text.split("、")[0], seconds) for text, seconds in self.made[3:]], [("敵が逃げる", 4)])
+        after = self.frames(again.destination)
+        self.assertEqual((len(after), before[:4], before[8:]), (12, after[:4], after[8:]))
+        self.assertNotEqual(before[4:8], after[4:8])
+        self.assertEqual(sorted(item.name for item in self.root.iterdir()), ["b.mp4", "out.mp4"])
+        # 書き直した内容は、次の作り直しにも残る
+        whole = long_movie.settled(again)
+        self.assertEqual((whole.redo, whole.made_from, long_movie.parts_of(whole)[1][0]), (0, "", "敵が逃げる"))
+
+    def test_every_scene_of_an_uneven_movie_can_be_made_again(self):
+        """切れ目が 1 コマでもずれると、別の場面の絵が混ざる。"""
+        for fps, seconds in ((16, 13), (24, 11), (30, 7)):
+            request = replace(self.request, fps=fps, seconds=seconds, destination=str(self.root / f"{fps}.mp4"))
+            self.assertEqual(self.run_job(request)[1], "")
+            count = len(long_movie.parts_of(request))
+            for at in range(1, count + 1):
+                again = replace(long_movie.redo(request, request.destination, at), destination=str(self.root / f"{fps}-{at}.mp4"))
+                made = len(self.made)
+                self.assertEqual(self.run_job(again)[1], "")
+                self.assertEqual(len(self.made), made + 1)
+                done = ffmpeg_run(["-nostdin", "-i", again.destination, "-map", "0:v", "-f", "null", "-"], capture_output=True, timeout=60)
+                self.assertEqual(int(re.findall(rb"frame=\s*(\d+)", done.stderr)[-1]), seconds * fps)
+
+    def test_scenes_that_go_on_are_made_again_to_the_end(self):
+        art = self.root / "art.png"
+        art.write_bytes(b"")
+        request = replace(self.request, engine="wan22", reference=str(art))
+        self.assertEqual(self.run_job(request)[1], "")
+        self.made.clear()
+        self.references.clear()
+        again = replace(long_movie.redo(request, request.destination, 2), destination=str(self.root / "b.mp4"))
+        self.assertIn("から後ろ", long_movie.plan_note(again))
+        self.assertEqual(self.run_job(again)[1], "")
+        self.assertEqual(self.references, ["last-01.png", "last-02.png"])
+
+    def test_a_movie_cut_by_hand_is_not_mixed(self):
+        self.assertEqual(self.run_job()[1], "")
+        other = self.root / "other.mp4"
+        ffmpeg_run(["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=64x36:r=16", "-t", "5", "-pix_fmt", "yuv420p", str(other)], check=True, timeout=60)
+        made = len(self.made)
+        error = self.run_job(replace(long_movie.redo(self.request, other, 2), destination=str(self.root / "b.mp4")))[1]
+        self.assertIn("場面だけを作り直せません", error)
+        self.assertEqual(len(self.made), made)
+        with self.assertRaisesRegex(ValueError, "1〜3"):
+            long_movie.redo(self.request, other, 4)
+
+    def test_a_stopped_redo_goes_on(self):
+        self.assertEqual(self.run_job()[1], "")
+        again = replace(long_movie.redo(self.request, self.request.destination, 1), destination=str(self.root / "b.mp4"))
+        self.fail_at = len(self.made) + 1
+        self.assertIn("メモリー", self.run_job(again)[1])
+        self.assertEqual(self.run_job(again)[1], "")
 
     def test_a_failure_goes_on_from_the_scene_that_failed(self):
         self.fail_at = 3

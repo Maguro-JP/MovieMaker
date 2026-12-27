@@ -942,7 +942,7 @@ class GuideTests(unittest.TestCase):
     def test_questions_about_the_use_are_answered_without_the_model_or_the_setup(self):
         from moviemaker.chat import Chat, Conversation
         with patch.object(Conversation,"ask") as ask, patch.object(Chat,"_setup_offered") as offered:
-            for text,word in (("何ができるの?","短編"),("動画の作り方を教えて","生成モデル"),("もっと長い動画にしたい","3〜180 秒"),
+            for text,word in (("何ができるの?","短編"),("動画の作り方を教えて","生成モデル"),("もっと長い動画にしたい","180 秒まで"),
                               ("動画が暗いんだけどどうすればいい?","明るさ"),("音楽を付けたい","音楽を選ぶ"),("作成に失敗した","moviemaker.log"),
                               ("作った動画はどこに保存される?","保存先を開く"),("GPUが無くても使える?","AI 作画"),("字幕の入れ方","「字幕」タブ"),
                               ("無料ですか?","お金はかかりません"),("オフラインで動く?","モデルの取得"),("手が変な形になる","別案"),

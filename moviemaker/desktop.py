@@ -29,7 +29,7 @@ from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
 from .getting_started import BIGGER, DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
-from . import fine_choice, long_movie, one_cut, own_picture
+from . import fine_choice, long_movie, one_cut, own_picture, scene_redo
 from .instruction import InstructionJob, Instructions, Request
 from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
@@ -166,7 +166,9 @@ def _ffmpeg_found():
 def _request_record(request):
     """指示を JSON に書ける形にする。動画の場所は last_video が持つので含めない。"""
     record = asdict(request)
-    del record["destination"]
+    del record["destination"], record["redo"], record["made_from"]  # 1 回の作り直しの間だけの物
+    if not record["parts"]:
+        del record["parts"]
     return record
 
 
@@ -179,6 +181,12 @@ def _request_from_record(record, destination):
             values[item.name] = record[item.name]
     values["destination"] = destination
     values.setdefault("source", None)
+    values.pop("redo", None)
+    values.pop("made_from", None)
+    try:
+        values["parts"] = tuple((text, seconds) for text, seconds in values.get("parts") or ())
+    except (TypeError, ValueError) as exc:
+        raise ValueError("場面の並びを読めません。") from exc
     if isinstance(values.get("size"), list):
         values["size"] = tuple(values["size"])
     plan = values.get("plan")
@@ -198,6 +206,8 @@ def _request_from_record(record, destination):
             or any(not isinstance(v, str) for v in texts) or request.engine not in REQUEST_ENGINES
             or not (request.source is None or isinstance(request.source, str))
             or type(request.motion) not in (int, float) or not 0 <= request.motion <= 2
+            or any(not isinstance(text, str) or type(seconds) is not int or seconds < 1 for text, seconds in request.parts)
+            or request.parts and sum(seconds for _, seconds in request.parts) != request.seconds
             or type(request.anchor) is not bool or type(request.stabilize) is not bool
             or isinstance(request.plan, MotionPlan) != (request.engine == "portrait")):
         raise ValueError("指示の値を読めません。")
@@ -727,6 +737,12 @@ class Editor(QMainWindow):
         self.story_button.hide()
         self._story_text = ""
         self.chat.layout().insertWidget(self.chat.layout().indexOf(self.fine_button)+1,self.story_button)
+        # つないだ動画の、1 つの場面だけが崩れたときの出口
+        self.scene_button = QPushButton(scene_redo.BUTTON)
+        self.scene_button.setToolTip("動画の場面を絵で並べ、選んだ場面だけを作り直します。")
+        self.scene_button.clicked.connect(self.open_scene_redo)
+        self.scene_button.hide()
+        self.chat.layout().insertWidget(self.chat.layout().indexOf(self.story_button)+1,self.scene_button)
         self._show_details(self._settings.value("chat/details",False,type=bool))
         self._model_changed()
         self._reset_start_note()  # 作り方が決まってから、その作り方で分かっておいてほしい事を足す
@@ -1253,8 +1269,44 @@ class Editor(QMainWindow):
     def _model_name(self, key):
         return " ".join(self.video_mode.itemText(self.video_mode.findData(key)).split())
 
+    def _scenes_made(self):
+        """いまの動画の場面の並び。場面に分けて作った動画でなければ空。"""
+        request = getattr(self, "last_request", None)
+        if request is None or not self.last_video or request.engine not in long_movie.ENGINES \
+                or same_name(request.destination) != same_name(self.last_video) or not os.path.isfile(self.last_video):
+            return []
+        parts = long_movie.parts_of(request)
+        return parts if len(parts) > 1 else []
+
+    def open_scene_redo(self):
+        if not self._scenes_made():
+            return
+        dialog = scene_redo.SceneRedo(self.last_request, self.last_video, self)
+        if dialog.exec() and dialog.chosen:
+            try:
+                self.redo_scene(*dialog.chosen)
+            except ValueError as exc:
+                self.conversation.post(str(exc))
+        dialog.deleteLater()
+
+    def redo_scene(self, at, text=""):
+        """いまの動画の at 番目の場面だけを作り直す。text は、書き直した内容。空なら、同じ内容で別の絵にする。"""
+        from dataclasses import replace
+        if self.job is not None:
+            raise ValueError("プレビュー・書き出しが終わってから生成してください。")
+        request = long_movie.redo(self.last_request, self.last_video, at, text)
+        if not self._handling_chat:  # 窓から頼んだとき。作れなかったら、もう一度送れる文を入力欄に出す
+            self._sent_text = f"{at}場面目を作り直して {text}".strip()
+            self._from_start = self._sent_text_only = False
+        self.start_instruction(replace(request, destination=save_suggestion(self._settings)), listed=True, from_chat=True)
+        return ""
+
     def _update_repeat(self):
         """「同じ依頼で生成」は、選んでいる生成モデルで作り直せる依頼があるときだけ押せるようにする。"""
+        shown = self._instruction_job is None and bool(self._scenes_made())
+        if shown == self.scene_button.isHidden():
+            self.scene_button.setVisible(shown)
+            self._fit_chat_tools()
         engine = self.video_backend()[0]
         previous = self._previous_request()
         usable = (previous is not None and not previous.reference if engine in TEXT_ENGINES
@@ -1292,7 +1344,7 @@ class Editor(QMainWindow):
         low = self.model_heading.isHidden()  # 低い窓では、生成モデルと資料絵の 2 段だけを見せる
         # 部品の高さは PC の文字で変わるので、測って決める
         two = self.video_mode.sizeHint().height()+tools.layout().spacing()+self.art_button.sizeHint().height()
-        offers = not all(button.isHidden() for button in (self.setup_button,self.fine_button,self.story_button))
+        offers = not all(button.isHidden() for button in (self.setup_button,self.fine_button,self.story_button,self.scene_button))
         if low and offers:
             two = self.video_mode.sizeHint().height()  # 「まとめて準備する」の分を譲り、「送信」が欄の下に切れないようにする
         self.chat_tools.setMinimumHeight((two if offers else max(78,two)) if low else 78)
@@ -1569,6 +1621,8 @@ class Editor(QMainWindow):
         if previous.reference:
             raise ValueError("資料絵を受け取れる動画モデルを選んでください。")
         engine,model_path = self.video_backend()
+        if previous.engine != engine:  # 前の動画の場面と、別の生成モデルの場面を、1 本に混ぜない
+            previous = long_movie.settled(previous)
         # 簡易アニメの寸法、元絵、題材は、この生成モデルでは使わない。
         self.start_instruction(replace(previous,engine=engine,model_path=model_path,model_profile=self._model_profile(engine,model_path),
                                        density=self._picture_density(previous.density) if engine=="turbo" else previous.density,
@@ -1786,6 +1840,8 @@ class Editor(QMainWindow):
                 self._start_kept = True
                 self.statusBar().showMessage("動画の取り込みをやめました。")
             return ""
+        if (count := len(self._scenes_made())) and (wanted := scene_redo.asked(raw, count)):
+            return self.redo_scene(*wanted)
         mode,model_path = self.video_backend()
         same = t in ("同じ依頼で生成","同じ条件で生成","モデルを替えて再生成")
         default = bool(self._text_only or self._lent) or self._chosen_model() < 0 and self.video_mode.currentData() == self._default_model
@@ -1872,7 +1928,9 @@ class Editor(QMainWindow):
                 from .chat_video import added_length, variant_change
                 seconds,rest = added_length(variant_change(raw) or change, long_movie.LONGEST)
                 if seconds is not None:
-                    req,change = replace(req,seconds=seconds),rest
+                    req,change = replace(req,seconds=seconds,parts=()),rest
+                if change and req.parts:
+                    req = replace(req,parts=long_movie.changed_whole(req,change))
             prompt = (req.prompt.rstrip("。")+"。"+change if change else req.prompt)
             if req.engine=="simple":
                 from .provider import apply_change, read_scene
@@ -3536,12 +3594,16 @@ class Editor(QMainWindow):
     def _how_to_go_on(self, req, following=True):
         if req.engine=="portrait":
             return "作り直すときは変更点を送信、仕上げは「動画編集で開く」です。"
+        if req.reference and len(long_movie.parts_of(req)) > 1:
+            return "「2場面目を作り直して」でその場面から作り直し、「動画編集で開く」で仕上げます。"
         if req.reference:
             return "作り直すときは指示の全文を送信、仕上げは「動画編集で開く」です。"
         new = ("次の動画は、そのまま指示を送信します。" if self.video_backend()[0] in TEXT_ENGINES
                else "次の動画は「指示」タブです。") if following else ""
         if req.engine=="simple" and req.source:
             return "仕上げは「動画編集で開く」です。"+new
+        if len(long_movie.parts_of(req)) > 1:
+            return "「少し明るく」で直し、「2場面目を作り直して」でその場面だけを作り直し、「動画編集で開く」で仕上げます。"+new
         change = self._change_example(req)
         again = f"「再生成 {change}」で作り直し、" if change else ""
         return f"「少し明るく」で直し、{again}「動画編集で開く」で仕上げます。"+new
@@ -3582,7 +3644,11 @@ class Editor(QMainWindow):
         if path and not (error or stopped):
             self.last_video = self._created_video = path
             self._new_text = ""
-            self.last_request = job.request
+            self.last_request = long_movie.settled(job.request)
+            if job.request.redo:  # 「同じ依頼で生成」で、できたばかりの動画と同じ物を、もう 1 つ作らせない
+                self._last_order = self.last_request
+                if job.request.engine in PICTURE_ENGINES:
+                    self.video_draft = self.last_request
             self._dirty()
             self.last_illustration = job.request.reference
             self.artwork = job.request.reference
@@ -3628,6 +3694,8 @@ class Editor(QMainWindow):
             if job.request.engine != "simple":
                 for key in ("engine", "seconds", "fps", "size", "motion", "density", "crf", "seed"):
                     entry[key] = getattr(job.request, key)
+                if job.request.parts:
+                    entry["parts"] = [list(part) for part in job.request.parts]
             if self._drew_fine:
                 entry["picture"] = "fine"  # 「片付け」が、モデルを最後に使った日を出すため
             elif self._own_model:

@@ -15,7 +15,7 @@ import time
 from . import fine_choice, own_picture
 from .ai_movie import generate
 from .atomic_output import atomic_output, publish_new_file
-from .cutting import run_ffmpeg
+from .cutting import probe, run_ffmpeg
 from .disposal import own_work
 from .first_setup import rest_text
 from .media_check import require_decodable_video
@@ -94,18 +94,54 @@ def style(req):
     return "、実写風" if re.search("[ぁ-んァ-ヶ一-龥]", req.prompt) else ", photorealistic"
 
 
+def parts_of(req):
+    """req の場面の（指示, 秒数）の並び。"""
+    return [tuple(part) for part in req.parts] or split(req.prompt, req.seconds, req.engine)
+
+
+def goes_on(req):
+    """場面が、前の場面の最後のコマから続くか。続くときは、1 つを替えると、その後ろも合わなくなる。"""
+    return req.engine in GOES_ON and not req.anchor
+
+
+def redo(req, movie, at, text=""):
+    """movie（req で作った動画）の at 番目の場面だけを作り直す依頼。text は、書き直した内容。"""
+    parts = parts_of(req)
+    if not 1 <= at <= len(parts):
+        raise ValueError(f"この動画の場面は 1〜{len(parts)} です。作り直す場面を、その番号で書いてください。")
+    if text:
+        parts[at - 1] = (text, parts[at - 1][1])
+    # 同じ文の場面には、1 つずつずらしたシードを使ってある。それと重ならない所まで動かす
+    return replace(req, parts=tuple(parts) if text else req.parts, redo=at, made_from=str(movie), seed=(req.seed + 1009) % 2 ** 31)
+
+
+def settled(req):
+    """作り終えた依頼を、全部を作る依頼に戻す。次の「再生成」が、同じ場面だけを作らないように。"""
+    return replace(req, redo=0, made_from="") if req.redo else req
+
+
+def changed_whole(req, change):
+    """全部の場面に change を足した、場面の並び。書き直した場面の無い動画では、空のまま。"""
+    return tuple((f"{text.rstrip('。')}。{change}", seconds) for text, seconds in req.parts)
+
+
 def plan_note(req):
     """作り始めるときに伝える、場面の分け方。1 回で作るときは空。"""
-    parts = split(req.prompt, req.seconds, req.engine)
+    parts = parts_of(req)
     if len(parts) == 1:
         return ""
+    if req.redo:
+        text, seconds = parts[req.redo - 1]
+        after = "から後ろ" if goes_on(req) and req.redo < len(parts) else "だけ"
+        return f"{len(parts)} 場面のうち、{req.redo} 場面目{after}を作り直します。前の動画は残ります。\n{req.redo}. {text}（{seconds}秒）"
     rows = [f"{at}. {text}（{seconds}秒）" for at, (text, seconds) in enumerate(parts, 1)]
     return f"{len(parts)} 場面に分けて作り、1 本の動画につなぎます。{LOOK if style(req) else ''}\n" + "\n".join(rows)
 
 
 def _keep(req, parts):
     """できた場面を置く所。途中で止めても、同じ依頼なら続きから作れるように、依頼の中身から名前を決める。"""
-    marks = {name: value for name, value in vars(req).items() if name != "destination"}
+    # 使っていない項目は数えない。版が替わっても、途中で止めた動画の続きから作れるように
+    marks = {name: value for name, value in vars(req).items() if name != "destination" and (value or name not in ("parts", "redo", "made_from"))}
     marks["look"] = style(req)
     # 同じ名前のまま中身が替わった絵やモデルで作った場面を、混ぜない
     if req.reference:
@@ -128,7 +164,7 @@ _joined = {}  # つなぎ終えた動画の、場面を置いた所。保存を�
 def kept(req):
     """途中で止めた依頼の、残っている場面の数。"""
     try:
-        return len(list(_keep(req, split(req.prompt, req.seconds, req.engine)).glob("clip-*.mp4")))
+        return len(list(_keep(req, parts_of(req)).glob("clip-*.mp4")))
     except OSError:  # 資料絵が消えている
         return 0
 
@@ -140,7 +176,7 @@ def forget(req):
 
 
 def make(req, destination, check, stage, preview=None):
-    folder = _keep(req, split(req.prompt, req.seconds, req.engine))
+    folder = _keep(req, parts_of(req))
     try:
         with own_picture.kept():  # 作っている間に「絵」の欄を替えても、この動画は、同じモデルで描き終える
             poster = _make(req, destination, check, stage, preview, folder)
@@ -154,14 +190,17 @@ def make(req, destination, check, stage, preview=None):
 
 def _make(req, destination, check, stage, preview, folder):
     """req の動画を destination に作り、表紙の絵を返す。"""
-    parts = split(req.prompt, req.seconds, req.engine)
+    parts = parts_of(req)
     if len(parts) == 1:
         return generate(req, destination, check, stage, preview)
     folder.mkdir(parents=True, exist_ok=True)
     look = style(req)
     own_work(folder)
+    if req.redo:
+        stage("準備", "前の動画から、そのまま使う場面を取り出しています。")
+        _take_out(req, parts, folder, check)
     poster, files = None, []
-    spent = made_seconds = 0  # この回に作った場面の、かかった時間と、動画の長さ
+    spent, made_seconds = 0, []  # この回に作った場面の、かかった時間と、それぞれの長さ
     for at, (prompt, seconds) in enumerate(parts, 1):
         check()
         file = folder / f"clip-{at:02d}.mp4"
@@ -171,11 +210,12 @@ def _make(req, destination, check, stage, preview, folder):
         if files and req.engine in GOES_ON and not req.anchor:
             reference = str(_last(files[-1], folder / f"last-{at - 1:02d}.png"))
         head = f"場面 {at} / {len(parts)}"
-        if made_seconds and spent > 10 * (at - 1):  # すぐに終わる物では、目安を出さない
-            left = sum(length for _, length in parts[at - 1:])
-            head += f"（ここから全部で 約 {rest_text(spent / made_seconds * left)}）"
+        if made_seconds and spent > 10 * len(made_seconds):  # すぐに終わる物では、目安を出さない
+            left = sum(length for later, (_, length) in enumerate(parts[at - 1:], at) if not (folder / f"clip-{later:02d}.mp4").exists())
+            if left:
+                head += f"（ここから全部で 約 {rest_text(spent / sum(made_seconds) * left)}）"
         if _usable(file):
-            stage(head, "前に作った場面を使います。")
+            stage(head, "前の動画の場面を、そのまま使います。" if req.redo else "前に作った場面を使います。")
         else:
             def one(tmp):
                 nonlocal poster
@@ -187,7 +227,7 @@ def _make(req, destination, check, stage, preview, folder):
                 file.unlink(missing_ok=True)
                 atomic_output(file, one, ".mp4", publish=publish_new_file)
                 spent += time.monotonic() - began
-                made_seconds += seconds
+                made_seconds.append(seconds)
             except Exception as exc:
                 if at > 1 and type(exc).__name__ != "Stopped" and _cleaned_later(folder):  # ほかの所に作った場面は、このあと消える
                     raise RuntimeError(f"{exc}\n{at - 1} 場面目までは残っています。同じ文をもう一度送ると、続きから作ります。") from exc
@@ -204,6 +244,26 @@ def _make(req, destination, check, stage, preview, folder):
     if poster is None:
         poster = _first(files[0])
     return poster
+
+
+def _take_out(req, parts, folder, check):
+    """前の動画を場面の切れ目で分け、そのまま使う場面を folder に置く。画質は落とさない。"""
+    kept = [at for at in range(1, len(parts) + 1) if at < req.redo or at > req.redo and not goes_on(req)]
+    if all(_usable(folder / f"clip-{at:02d}.mp4") for at in kept):
+        return  # 途中で止めたあとの続き
+    ends = [sum(seconds for _, seconds in parts[:at]) for at in range(1, len(parts))]
+    # 場面の始まりは、必ず絵が丸ごと入ったコマ（キーフレーム）になっている。丸めの誤差で次のコマに送られないよう、半コマ手前で切る
+    run_ffmpeg(["-i", req.made_from, "-map", "0:v:0", "-c", "copy", "-f", "segment", "-reset_timestamps", "1", "-segment_start_number", "1",
+                "-segment_times", ",".join(f"{end - .5 / req.fps:.4f}" for end in ends), str(folder / "was-%02d.mp4")], lambda: check() or False)
+    made = sorted(folder.glob("was-*.mp4"))
+    try:
+        fits = len(made) == len(parts) and all(abs(probe(file).duration - seconds) < .1 for file, (_, seconds) in zip(made, parts))
+    except ValueError:
+        fits = False
+    if not fits:
+        raise ValueError("この動画は、作ったときの場面の切れ目が見つからないので、場面だけを作り直せません。「再生成」と送ると、全部を作り直します。")
+    for at in kept:
+        os.replace(made[at - 1], folder / f"clip-{at:02d}.mp4")
 
 
 _KEPT_TITLES = ("要確認", "縮めて作成", fine_choice.NAME)  # 画面が、段の名前で見分けて、チャットに残す物
