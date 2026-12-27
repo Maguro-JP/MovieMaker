@@ -267,7 +267,7 @@ def variant(previous, change, reference, output, *, engine, fps):
     if seconds is None:
         seconds = previous.seconds
         require_length(engine, seconds)
-    return replace(previous, prompt=previous.prompt+("。"+change if change else ""), seconds=seconds,
+    return replace(previous, prompt=(previous.prompt.rstrip("。")+"。"+change if change else previous.prompt), seconds=seconds,
                    fps=output_fps(change,output_fps(previous.prompt,fps)), destination=str(output), size=video_size(reference,engine),
                    anchor=previous.anchor or _anchored(change), engine=engine, reference=str(reference),
                    seed=(previous.seed+1)%2147483648)

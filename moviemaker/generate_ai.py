@@ -1335,7 +1335,9 @@ _ONE_SUBJECTS = (("女性|女の人", "women", "a woman", "her"), ("男性|男�
                  ("犬", "dogs", "a dog", "its"), ("馬", "horses", "a horse", "its"), ("猿|サル", "monkeys", "a monkey", "its"),
                  ("クジラ|鯨", "whales", "a whale", "its"), ("ドラゴン|竜|龍", "dragons", "a dragon", "its"), ("亀|カメ", "turtles", "a turtle", "its"),
                  ("騎士", "knights", "a knight", "his"), ("兵士", "soldiers", "a soldier", "his"), ("忍者", "ninjas", "a ninja", "his"),
-                 ("魔女", "witches", "a witch", "her"))
+                 ("魔女", "witches", "a witch", "her"), ("ロボット", "robots", "a robot", "its"), ("ウサギ|うさぎ|兎", "rabbits", "a rabbit", "its"),
+                 ("熊|クマ", "bears", "a bear", "its"), ("狼|オオカミ", "wolves", "a wolf", "its"), ("侍|サムライ", "samurai", "a samurai", "his"))
+_LOOKS = r"(?:(?:black|white|red|blue|green|golden|silver|brown|gr[ae]y|small|little|big|large|giant|huge|old|young|beautiful|cute|lone|stray) ){1,2}"
 _ONE_FORMS = {"are": "is", "were": "was", "have": "has", "do": "does", "go": "goes"}
 # 形を変えない語（助動詞と、よく出る過去形）
 _AS_IS = re.compile(r"(?:will|can|may|must|would|could|should|might|had|did|ran|fell|sat|stood|went|came|saw|took|held|rode|flew|swam|sang|ate|drank|threw|"
@@ -1346,18 +1348,22 @@ _MANY = re.compile("たち|達|ら(?=[がはも])|々|同士|大勢|複数|何[�
 
 def one_subject(source, translated):
     """数を書いていない主語が複数形に訳されたとき、1 人か 1 匹の文に直す。"""
-    start = re.match(r"(?P<the>the )?(?P<many>[a-z]+) (?P<verb>[a-z']+)", translated, re.I)
+    start = re.match(rf"(?P<the>the )?(?P<look>{_LOOKS})?(?P<many>[a-z]+) (?P<verb>[a-z']+)", translated, re.I)
     if not start or _MANY.search(source):
         return translated
     for thing, many, one, own in _ONE_SUBJECTS:
-        if start["many"].lower() != many or not re.match(rf"(?:[^、。がはをにで]*[^一-鿿ァ-ヶ、。がはをにで])?(?:{thing})[がは]", source):
+        if start["many"].lower() != many or not re.match(rf"(?:[^、。がはをにで]*[^一-鿿ァ-ヶ、。がはをにで])?[黒白赤子老]?(?:{thing})[がは]", source):
             continue
         verb = start["verb"]
+        if many == "samurai" and re.search("(?:[^s]s|ed|ing)$", verb):
+            return translated  # 単数と複数が同じ語。The samurai walks は、もう 1 人
         if verb.lower() in _ONE_FORMS:
             verb = _ONE_FORMS[verb.lower()]
         elif not _AS_IS.match(verb):
             verb = (verb[:-1] + "ies" if re.search("[^aeiou]y$", verb) else verb + ("es" if re.search("(?:s|sh|ch|x|z|o)$", verb) else "s"))
         rest = re.sub(rf"\btheir (?P<part>{_ONE_PARTS})s\b", rf"{own} \g<part>", translated[start.end():])
+        if look := (start["look"] or "").lower():
+            one = ("an " if look[0] in "aeiou" else "a ") + look + one.split(" ", 1)[1]
         return one[0].upper() + one[1:] + " " + verb + re.sub(r"\btheir\b", own, rest)
     return translated
 
