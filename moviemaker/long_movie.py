@@ -82,7 +82,7 @@ def split(prompt, seconds, engine):
     return [(part, seconds // count + (at < seconds % count)) for at, part in enumerate(parts)]
 
 
-_STYLED = re.compile(r"風(?=$|[、。，,．.\s　]|[のにで])(?<!の風)(?<!春風)(?<!秋風)|[^、。]調(?=$|[、。のに])|アニメ|実写|写真|イラスト|水彩|油絵|油彩|ドット絵|漫画|マンガ|映画|シネマ|リアル|スケッチ|浮世絵|水墨|墨絵|版画|切り絵|粘土|クレイ|絵本|CG|３D|3D"
+_STYLED = re.compile(r"風(?=$|[、。，,．.\s　]|[のにで])(?<!の風)(?<![春秋北南和洋京]風)(?<!中華風)|っぽ[いく]|ジブリ|ピクサー|ディズニー|キャラ|折り紙|ゲーム|ミニチュア|レゴ|人形劇|[^、。]調(?=$|[、。のに])|アニメ|実写|写真|イラスト|水彩|油絵|油彩|ドット絵|漫画|マンガ|映画|シネマ|リアル|スケッチ|浮世絵|水墨|墨絵|版画|切り絵|粘土|クレイ|絵本|CG|３D|3D"
                      r"|anime|photo|cinematic|film|illustration|style|render|painting|cartoon|drawing|sketch|realistic|pixel|watercolor", re.I)
 
 

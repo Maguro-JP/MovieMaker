@@ -264,7 +264,9 @@ class MakeTest(unittest.TestCase):
         self.assertIn(long_movie.LOOK, long_movie.plan_note(self.request))
         for change in (dict(prompt=self.TEXT + "、アニメ風"), dict(prompt="水彩画。" + self.TEXT), dict(engine="turbo", density=own_picture.OWN), dict(engine="wan22")):
             self.assertEqual(long_movie.style(replace(self.request, **change)), "")
-        for text in ("少女が歩く。風が吹く", "春風が吹く。桜が散る"):
+        for text in ("ジブリっぽく、少女が走る。転ぶ", "ちびキャラが走る。転ぶ", "anime girl runs. She falls."):
+            self.assertEqual(long_movie.style(replace(self.request, prompt=text)), "")
+        for text in ("少女が歩く。風が吹く", "春風が吹く。桜が散る", "和風の部屋。猫が起きる。歩く"):
             self.assertEqual(long_movie.style(replace(self.request, prompt=text)), "、実写風")
 
     def test_the_same_words_are_not_the_same_picture(self):
