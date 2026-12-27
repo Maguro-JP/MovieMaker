@@ -235,6 +235,32 @@ class SplitTest(unittest.TestCase):
         self.assertIn("着替え", parts[-1][0])
 
 
+class ForetoldTest(unittest.TestCase):
+    """作り始める前に、長さと場面の分け方が見えること。"""
+
+    def test_what_is_told_is_what_is_made(self):
+        for text in ("猫が歩く", "侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく", "朝の港を船が出る。嵐の海を進む。虹の出た島に着く 15秒", "猫が歩く 30秒"):
+            for engine in ("turbo", "wan14", "wan22"):
+                with self.subTest(text, engine=engine):
+                    seconds, prompt = long_movie.read(text, engine, fit=True)
+                    count = len(long_movie.split(prompt, seconds, engine))
+                    told = long_movie.foretold(text, engine)
+                    self.assertTrue(told.startswith(f"{seconds} 秒の動画"), told)
+                    self.assertEqual(f"{count} 場面に分けて" in told, count > 1, told)
+
+    def test_the_events_are_named_once(self):
+        told = long_movie.foretold("侍が歩く。敵が現れて戦う 40秒", "wan14")
+        self.assertIn("1. 侍が歩く　2. 敵が現れて戦う", told)
+        self.assertNotIn("クローズアップ", told)
+        self.assertNotIn("40秒", told)
+        self.assertIn("ほか 2 つ", long_movie.foretold("猫が起きる。猫が食べる。猫が走る。猫が跳ぶ。猫が寝る 60秒", "wan14"))
+        self.assertNotIn("30秒", long_movie.plan_note(Request("猫が歩く 30秒", None, 30, 16, "a.mp4", engine="wan14")))
+
+    def test_nothing_is_told_before_there_is_something_to_make(self):
+        for text in ("", "  ", "4秒", "30", "字" * 5000):
+            self.assertEqual(long_movie.foretold(text, "wan14"), "")
+
+
 class AskedTest(unittest.TestCase):
     def test_words_that_choose_a_scene(self):
         for text, wanted in (("2場面目を作り直して", (2, "")), ("２場面目だけ作り直してください", (2, "")), ("二番目のシーンをもう一度作り直して", (2, "")),

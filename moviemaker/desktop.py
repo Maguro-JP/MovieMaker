@@ -163,6 +163,10 @@ def _ffmpeg_found():
     return True
 
 
+# 前の依頼を作り直す言葉。このあとに、変える所を続けて書く
+_AGAIN = ("再生成", "別案", "作り直し", "同じ依頼で生成", "同じ条件で生成", "モデルを替えて再生成")
+
+
 def _request_record(request):
     """指示を JSON に書ける形にする。動画の場所は last_video が持つので含めない。"""
     record = asdict(request)
@@ -2243,8 +2247,7 @@ class Editor(QMainWindow):
         from . import getting_started
         from .chat import normalized
         engine = self.video_backend()[0]
-        again = ("再生成","別案","作り直し","同じ依頼で生成","同じ条件で生成","モデルを替えて再生成")
-        if normalized(text).startswith(again):
+        if normalized(text).startswith(_AGAIN):
             return "", ""  # 前の依頼を作り直す言葉は、前の依頼と、選んである作り方で読む
         name = self._model_name(self.video_mode.currentData())
         if engine not in TEXT_ENGINES and not self.artwork:
@@ -2265,10 +2268,18 @@ class Editor(QMainWindow):
             self.start_actions.say(AGAIN_NOTE)
 
     def _reset_start_note(self):
+        from .chat_commands import edit_reading
         from .getting_started import should_show
         from .welcome import FIRST_NOTE, NOTE
-        drawing = hasattr(self,"video_mode") and self.video_backend()[0] == "turbo"
-        self.start_actions.say((FIRST_NOTE if should_show(self._settings) else NOTE) + ("\n" + fine_choice.CAMERA_ONLY if drawing else ""))
+        note, engine = FIRST_NOTE if should_show(self._settings) else NOTE, ""
+        if hasattr(self,"video_mode"):  # 画面を組み立てている途中では、まだ作り方が無い
+            engine, text = self.video_backend()[0], self.start_input.toPlainText()
+            # 資料絵の要る物を選んであるときは、文章だけの作り方に替えて作るので、そちらの分け方を見せる
+            made = engine if engine in TEXT_ENGINES or self.artwork else "wan14"
+            # 前の動画の作り直しと直しの文には、新しい動画の長さを伝えない
+            if not text.strip().startswith(_AGAIN) and not (self.last_video and len(text) <= 200 and edit_reading(text)):
+                note = long_movie.foretold(text, made) or note
+        self.start_actions.say(note + ("\n" + fine_choice.CAMERA_ONLY if engine == "turbo" else ""))
 
     def _focus_chat(self):
         """すぐに文を書き始められる欄へ移る。最初の画面が出ていれば、その欄に、出ていなければチャットの欄に。"""

@@ -19,7 +19,7 @@ from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QPushButton
 
-from moviemaker import desktop, fine_model_store, first_setup, getting_started, playback, video_preflight  # noqa: E402
+from moviemaker import desktop, fine_model_store, first_setup, getting_started, long_movie, playback, video_preflight  # noqa: E402
 from moviemaker.chat import Chat  # noqa: E402
 from moviemaker.desktop import Editor, _request_from_record, create_application  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
@@ -999,6 +999,23 @@ class RedoSceneTest(Case):
     def test_a_movie_of_one_scene_has_no_button(self):
         editor, _request = self.made(text="猫が歩く 4秒")
         self.assertFalse(editor.scene_button.isVisible())
+
+    def test_the_way_to_a_long_movie_is_on_the_first_screen(self):
+        """長い動画を作れることと、どう分かれるかが、作り始める前に分かる。"""
+        editor = self.editor((1366, 698))
+        self.assertTrue(any("場面に分けて" in long_movie.foretold(b.text(), "turbo") for b in editor.start_examples))
+        editor.start_input.setPlainText(self.LONG)
+        self.settle()
+        self.assertIn("12 秒の動画を、3 場面に分けて作ります", editor.start_note.text())
+        self.assertIn("2. 敵が現れて戦う", editor.start_note.text())
+        self.assertTrue(editor.start_note.isVisible() and editor.start_chat.isVisible())
+        editor.start_input.clear()
+        self.assertNotIn("場面に分けて", editor.start_note.text())
+        editor.last_video = "a.mp4"
+        editor.start_input.setPlainText("少し明るくして")
+        self.assertNotIn("秒の動画になります", editor.start_note.text())
+        editor.start_input.setPlainText("再生成 夜にして")
+        self.assertNotIn("秒の動画になります", editor.start_note.text())
 
     def test_everything_fits_in_a_low_window(self):
         editor, _request = self.made(size=(1024, 560))

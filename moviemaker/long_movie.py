@@ -133,9 +133,39 @@ def plan_note(req):
     if req.redo:
         text, seconds = parts[req.redo - 1]
         after = "から後ろ" if goes_on(req) and req.redo < len(parts) else "だけ"
-        return f"{len(parts)} 場面のうち、{req.redo} 場面目{after}を作り直します。前の動画は残ります。\n{req.redo}. {text}（{seconds}秒）"
-    rows = [f"{at}. {text}（{seconds}秒）" for at, (text, seconds) in enumerate(parts, 1)]
+        return f"{len(parts)} 場面のうち、{req.redo} 場面目{after}を作り直します。前の動画は残ります。\n{req.redo}. {_shown(text)}（{seconds}秒）"
+    rows = [f"{at}. {_shown(text)}（{seconds}秒）" for at, (text, seconds) in enumerate(parts, 1)]
     return f"{len(parts)} 場面に分けて作り、1 本の動画につなぎます。{LOOK if style(req) else ''}\n" + "\n".join(rows)
+
+
+_VIEW = re.compile("。(?:" + "|".join(filter(None, VIEWS)) + ")$")
+
+
+def _shown(text):
+    """画面に出す場面の文。全部の長さは、場面の長さと並ぶと読み違えるので外す（作るときも、英訳の前に外れる）。"""
+    return re.sub(r"[\s　]{1,3}(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}秒間?(?=。|$)", "", text) or text
+
+
+def foretold(text, engine):
+    """作る前に見せる、長さと場面の分け方。長さを読めないときは空。
+
+    作り始めてから初めて見えると、思った場面にならない指示で、何分も待たせる。"""
+    if engine not in ENGINES or len(text) > 2000 or not re.sub(r"[\d\s０-９。、]|秒|分", "", text):  # 書いている間に何度も読むので、とても長い文は読まない
+        return ""
+    try:
+        seconds, prompt = read(text, engine, fit=True)
+    except ValueError:  # 書きかけ
+        return ""
+    parts = split(prompt, seconds, engine)
+    if len(parts) == 1:
+        return f"{seconds} 秒の動画になります。長さは、文の終わりに「30秒」のように書いて変えられます（{longest(engine)} 秒まで）。"
+    names = list(dict.fromkeys(_shown(_VIEW.sub("", text)) for text, _ in parts))
+    if len(names) == 1:
+        return f"{seconds} 秒の動画を、{len(parts)} 場面に分けて作ります。\n出来事を続けて書くと、書いた順に、別々の場面になります。"
+    names = [name if len(name) <= 16 else name[:15] + "…" for name in names]
+    shown = 4 if len(names) == 4 else 3
+    rest = f"　ほか {len(names) - shown} つ" if len(names) > shown else ""
+    return f"{seconds} 秒の動画を、{len(parts)} 場面に分けて作ります。\n" + "　".join(f"{at}. {name}" for at, name in enumerate(names[:shown], 1)) + rest
 
 
 def _keep(req, parts):
