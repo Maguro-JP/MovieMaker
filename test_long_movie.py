@@ -58,6 +58,14 @@ class SplitTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(len(long_movie.scenes(text)), 1)
 
+    def test_a_very_long_text_is_read_in_time(self):
+        import time
+        for piece in ("\n", " ", "　", "1", "1 ", "1. ", "「", "・", "、", "a ", "秒", "歩く。", "猫が歩く、", "走る", "a cat walks. "):
+            with self.subTest(piece):
+                started = time.process_time()
+                long_movie.scenes(piece * 10000)
+                self.assertLess(time.process_time() - started, 1.5)
+
     def test_one_event_stays_whole(self):
         for text in ("猫が歩く 4秒", "犬が走り、鳥が飛ぶ", "雨の街を歩きながら、傘を差す女性", "少女が笑う、髪が風になびく、背景は桜", "赤い車 5秒"):
             with self.subTest(text):
