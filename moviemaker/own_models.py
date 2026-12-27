@@ -11,8 +11,10 @@ import os
 from pathlib import Path
 import re
 import threading
+from contextlib import suppress
 import time
 
+WEIGHTS = 10 ** 9     # 動画のモデルの重みは、これより大きい
 SMALLEST = 1_000_000   # これより小さい設定ファイルは、探すより取得する方が速い
 KINDS = (".safetensors", ".gguf", ".bin", ".pth", ".pt", ".onnx", ".model", ".json", ".sft")
 # モデルの置き場の中に、どれかがある（記号と大文字を除いた名前）
@@ -43,7 +45,26 @@ def enable():
 def start():
     """アプリの起動で、画面を待たせずに探し始める。モデルの画面を開いたときに、答えが出ているように。"""
     enable()
-    threading.Thread(target=scan, name="own-models", daemon=True).start()
+    threading.Thread(target=_look, name="own-models", daemon=True).start()
+
+
+def _look():
+    from . import video_model_store as store, wan_a14b_model_store
+    scan()
+    with suppress(OSError, store.ModelStoreError):  # 置き場に書けない PC では、取得の画面が、理由を伝える
+        adopt(wan_a14b_model_store)
+
+
+def adopt(model, cache=None):
+    """見つけた重みのうち、model が読める物を、元の場所から使うことにする。使うことにした物を、役から場所への辞書で返す。
+
+    アプリが取得した一式がそろっていれば、ユーザーが自分で足した場所の物だけを使う。黙って重みを替えないため。"""
+    paths = [item.path for item in seen() if item.size >= WEIGHTS and item.path.suffix.lower() in (".gguf", ".safetensors")]
+    root = model.snapshot_root(cache)
+    if model.fetched(root):
+        chosen = added()
+        paths = [path for path in paths if any(path.is_relative_to(place) for place in chosen)]
+    return model.use_own(paths, cache) if paths else {}
 
 
 def _record():

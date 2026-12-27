@@ -198,7 +198,7 @@ class TestVariantWithPicture(Case):
             self.choose(engine)
             self.assertEqual(self.send("別案 夜にして").seconds, 8, engine)
             self.finish()
-        self.w.last_request = self.w._last_order = replace(self.w.last_request, seconds=61)
+        self.w.last_request = self.w._last_order = self.w.video_draft = replace(self.w.last_request, seconds=61)
         for text in ("再生成", "別案", "別案 夜にして"):
             with self.subTest(text=text):
                 self.assertIsNone(self.send(text))

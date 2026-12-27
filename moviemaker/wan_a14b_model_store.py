@@ -223,10 +223,18 @@ def _gather(home, held):
             _remember(place, held)
 
 
+BULKY = 17 * 10 ** 9  # 8 ビットの重みより大きい物
+
+
+def _fitness(candidate):
+    size, _ = candidate
+    return (2, size) if 0 < size <= BULKY else (1, -size) if size else (0, 0)
+
+
 def use_own(paths, cache=None):
     """paths のうち、このモデルの部品として使える物を覚え、役から場所への辞書で返す。ファイルには触らない。
 
-    同じ役の候補は、大きい方（圧縮の弱い、細かい方）を選ぶ。前半と後半は、そろったときだけ使う。前に覚えた、ほかの役は残す。
+    同じ役の候補は、大きい方（圧縮の弱い、細かい方）を選ぶ。圧縮していない重みは、メモリーに載りにくいので、ほかに無いときだけにする。前半と後半は、そろったときだけ使う。前に覚えた、ほかの役は残す。
     どこにも書けなければ ModelStoreError。"""
     home = _home(cache)
     found = {}
@@ -235,7 +243,7 @@ def use_own(paths, cache=None):
             continue
         if role := recognize(path):
             with suppress(OSError):  # 見ている間に消えた物は、候補から外す
-                found[role] = max(found.get(role, (0, "")), (os.path.getsize(path), path))
+                found[role] = max(found.get(role, (0, "")), (os.path.getsize(path), path), key=_fitness)
     root = snapshot_root(cache)
     held = {**own(root), **{role: path for role, (_, path) in found.items()}}
     if not {"high", "low"} <= set(held):

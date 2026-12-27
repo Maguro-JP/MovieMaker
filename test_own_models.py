@@ -29,6 +29,50 @@ class Case(unittest.TestCase):
         return path
 
 
+class Forms:
+    """別の形の重みを読めるモデルの、置き場の部品の代わり。"""
+
+    def __init__(self, done=False):
+        self.done, self.asked = done, []
+
+    def snapshot_root(self, cache):
+        return Path(cache or "root")
+
+    def fetched(self, root):
+        return self.done
+
+    def use_own(self, paths, cache):
+        self.asked.append(sorted(path.name for path in paths))
+        return {"high": paths[0]}
+
+
+class AdoptTest(Case):
+    """同じファイルでなくても、同じモデルの別の形なら、取得せずに使う。"""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(own_models, "WEIGHTS", 50))
+        self.put("drive/ComfyUI/models/unet/wan-high-Q5.gguf")
+        self.put("drive/ComfyUI/models/vae/small.safetensors", b"x" * 20)
+        self.picked = self.put("elsewhere/mine-high.safetensors")
+        own_models.add(self.picked)
+        own_models.scan()
+
+    def test_weights_on_the_pc_are_offered_to_the_model(self):
+        model = Forms()
+        own_models.adopt(model)
+        self.assertEqual(model.asked, [["mine-high.safetensors", "wan-high-Q5.gguf"]])
+
+    def test_a_complete_set_is_replaced_only_by_what_the_user_picked(self):
+        model = Forms(done=True)
+        own_models.adopt(model)
+        self.assertEqual(model.asked, [["mine-high.safetensors"]])
+        own_models.remove(self.picked)
+        own_models.scan()
+        self.assertEqual(own_models.adopt(model), {})
+        self.assertEqual(len(model.asked), 1)
+
+
 class PlacesTest(Case):
     def test_models_of_other_apps_are_found(self):
         comfy = "drive/AI/ComfyUI_windows_portable/ComfyUI/"

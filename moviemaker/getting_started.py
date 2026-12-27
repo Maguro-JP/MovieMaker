@@ -492,6 +492,8 @@ def _present(module, cache):
         root = module.snapshot_root(cache)
     except store.ModelStoreError:
         return False
+    if fetched := getattr(module, "fetched", None):
+        return fetched(root)  # この PC にある重みで足りる分は、取得していなくてよい
     return any(store.files_present(root, files) for files in (module._FILES, getattr(module, "_FULL_FILES", module._FILES)))
 
 

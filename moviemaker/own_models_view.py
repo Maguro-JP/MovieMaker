@@ -7,14 +7,26 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog, QHBoxLay
                                QTableWidgetItem, QVBoxLayout)
 
 from . import own_models, video_model_store as store
+from .model_download_view import renewed
 from .window_fit import keep_inside
 
 HAVE, FOUND, LACK = "取得済み", "この PC にあります", "ありません"
 
 
 class Scan(QThread):
+    refusal = ""
+
+    def __init__(self, parent, model, cache):
+        super().__init__(parent)
+        self.model, self.cache = model, cache
+
     def run(self):
         own_models.scan()
+        try:
+            if self.model and self.cache:
+                own_models.adopt(self.model, self.cache)
+        except (OSError, store.ModelStoreError) as exc:
+            self.refusal = str(exc)
 
 
 class OwnModelsView(QDialog):
@@ -77,15 +89,20 @@ class OwnModelsView(QDialog):
             return
         own_models.enable()
         self.summary.setText("この PC の中を探しています…")
-        self.job = Scan(self)
+        self.job = Scan(self, self.profile.forms, self.cache)
         self.job.finished.connect(self.searched)
         self.job.start()
         self.refresh_buttons()
 
     def searched(self):
+        refusal = self.job.refusal
         self.job.deleteLater()
         self.job = None
+        if self.cache:
+            self.profile = renewed(self.profile, self.cache)
         self.show_state()
+        if refusal:
+            self.summary.setText(refusal)
 
     def state_of(self, item, found):
         root = self.profile.snapshot_root(self.cache) if self.cache else None
@@ -96,7 +113,8 @@ class OwnModelsView(QDialog):
     def show_state(self):
         files = sorted(self.profile.files, key=lambda item: -item.size)
         found = own_models.usable(files)
-        self.table.setRowCount(len(files))
+        mine = self.profile.forms.own(self.profile.snapshot_root(self.cache)) if self.profile.forms and self.cache else {}
+        self.table.setRowCount(len(files) + len(mine))
         left = 0
         for row, item in enumerate(files):
             state = self.state_of(item, found)
@@ -106,6 +124,11 @@ class OwnModelsView(QDialog):
                 cell = QTableWidgetItem(text)
                 cell.setToolTip(name)
                 cell.setData(Qt.ItemDataRole.UserRole, item)
+                self.table.setItem(row, column, cell)
+        for row, path in enumerate(mine.values(), len(files)):  # 大きさも名前も違うが、同じモデルとして読める物
+            for column, text in enumerate((Path(path).name, store.partial_size_text(Path(path).stat().st_size), FOUND)):
+                cell = QTableWidgetItem(text)
+                cell.setToolTip(str(path))
                 self.table.setItem(row, column, cell)
         if files and self.table.currentRow() < 0:
             self.table.setCurrentCell(0, 0)
@@ -142,6 +165,8 @@ class OwnModelsView(QDialog):
     def remove(self):
         if item := self.places.currentItem():
             own_models.remove(item.text())
+            if self.profile.forms:
+                self.profile.forms.forget_own(self.cache)
             self.search()
 
     def open_page(self, *_):

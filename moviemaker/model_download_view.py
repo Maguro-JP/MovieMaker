@@ -41,6 +41,8 @@ class DownloadProfile:
     others: tuple = ()
     # 取得済みのほかのモデルから、通信をせずに使い回せる量を、保存先から数える関数。無ければ、使い回す物は無い
     reuse: Callable | None = None
+    # 同じファイルでなくても、同じモデルの別の形（圧縮の強さや、ファイルの種類の違い）を読めるモデルの、置き場の部品
+    forms: object | None = None
 
 
 def wan_profile():
@@ -192,15 +194,20 @@ def _translator_set(files):
     )
 
 
-def wan_a14b_profile():
+def wan_a14b_profile(cache=None):
     from . import wan_a14b_model_store as model
 
     try:
-        files = model.wanted(None)
+        files, sets = model.wanted(cache), model._sets(model.snapshot_root(cache))
     except (OSError, store.ModelStoreError):
-        files = model._FILES
-    other = model._FULL_FILES if files is model._FILES else model._FILES
-    return replace(_wan_a14b_set(files), others=(_wan_a14b_set(other),))
+        files, sets = model._FILES, (model._FILES, model._FULL_FILES)
+    # この PC にある重みを使うときは、足りない分だけが、2 つの一式になる。文を読む部品もあれば、2 つは同じ物になる
+    return replace(_wan_a14b_set(files), others=tuple(_wan_a14b_set(one) for one in sets if one != files))
+
+
+def renewed(profile, cache):
+    """この PC にある重みを使うと決めたあとの、取得する物の一覧。"""
+    return wan_a14b_profile(cache) if profile.forms else profile
 
 
 def _wan_a14b_set(files):
@@ -222,7 +229,7 @@ def _wan_a14b_set(files):
                            "取得済みの Wan のモデルと同じ部品は、取得せずに使い回します。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
                            model.REVISION, model.TOTAL_BYTES if files is model._FILES else sum(item.size for item in files), len(files),
                            model.snapshot_root, download, verify, "配布元の利用条件・保存先・通信量を確認しました",
-                           model.verified_root, f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}", files=files, reuse=model.held)
+                           model.verified_root, f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}", files=files, reuse=model.held, forms=model)
 
 
 def wan21_diffusers_profile():
@@ -356,6 +363,11 @@ class Transfer(QThread):
         """
         sets = (self.profile, *self.profile.others)
         if self.source is None:
+            if self.profile.forms:
+                own_models.adopt(self.profile.forms, self.cache)
+                if (fresh := renewed(self.profile, self.cache)).files != self.profile.files:
+                    self.profile, sets = fresh, (fresh, *fresh.others)
+                    self.picked.emit(fresh)
             self.pick(sets)
             return None
         local = store.LocalFiles(self.source, [item for one in sets for item in one.files], self.cancel.is_set)
@@ -615,6 +627,8 @@ class ModelDownloadView(QDialog):
     def open_own(self):
         from .own_models_view import OwnModelsView
         OwnModelsView(self, self.profile, self.cache).exec()
+        if self.profile.forms:
+            self.keep_profile(renewed(self.profile, self.cache))
         self.show_amount()
         self.message.setText(self.initial_message())
         self.grow_to_message()
