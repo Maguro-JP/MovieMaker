@@ -2993,3 +2993,15 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 - 修正版: 1.5.84
 - 直した日: 2026-12-28 04:01
 - 根拠: 部品を動かすと止まる PC を試験でまね、その部品を使わずに別の部品か 32 ビットで計算することを確かめた（test_a_kernel_that_kills_the_process_is_never_used_here）
+
+## B-222 2 つの作成が同時に超解像モデルの残りを取ると、Windows で片方が「途中で切れました」と止まる
+- 重さ: 軽い
+- 状態: 未修正
+- 見つけた日: 2026-12-28 04:10
+- 知った所: GitHub Actions の native-window（PR #400）
+- Issue: #402
+- 症状: 取りかけのファイルの名前の変更が両方で成功し、先の方が続きを書くファイルを失う
+- 再現の手順: Windows で test_enlarger_fetch の test_two_downloads_at_once_do_not_mix を動かす（まれに失敗する）
+- 直したコミット:
+- 修正版:
+- 直した日:

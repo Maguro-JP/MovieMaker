@@ -1,6 +1,7 @@
 """超解像モデルの取得が、遅い回線や途切れる回線で作成を止めないことを、手元のサーバーで確かめる試験。"""
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -129,6 +130,48 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(self.path.read_bytes(), BODY)
         self.assertEqual([file.name for file in self.path.parent.iterdir()], ["model.pth"])
+
+    @unittest.skipUnless(os.name == "nt", "名前の変更が、開いたファイルに効くのは Windows だけ")
+    def test_the_rest_cannot_be_moved_away_while_it_is_being_continued(self):
+        """もう片方の作成の名前の変更が遅れて届いても、続きを書くファイルを持っていかれない。"""
+        self.part.write_bytes(BODY[:200000])
+        mine = self.path.with_name(f"{self.path.name}.{os.getpid()}.part")
+        from urllib.request import urlopen
+        refused = []
+
+        def late(*args, **kwargs):
+            try:
+                os.replace(mine, self.path.with_name("model.pth.2.part"))
+            except PermissionError as exc:
+                refused.append(exc)
+            return urlopen(*args, **kwargs)
+        with patch("urllib.request.urlopen", late):
+            self.fetch()
+        self.assertEqual(len(refused), 1)
+        self.assertEqual(self.path.read_bytes(), BODY)
+
+    def test_the_rest_that_another_one_is_moving_is_left_to_it(self):
+        """もう片方が引き取っている途中は開けない。移り終わったら、始めから取る。"""
+        self.part.write_bytes(BODY[:200000])
+        mine, theirs = (self.path.with_name(f"{self.path.name}.{name}.part") for name in (os.getpid(), 2))
+        opened, tries = Path.open, []
+
+        def busy(path, *args, **kwargs):
+            if path == mine and not tries:
+                tries.append(path)
+                os.replace(mine, theirs)
+                raise PermissionError(13, "使用中")
+            return opened(path, *args, **kwargs)
+        with patch.object(Path, "open", busy):
+            self.fetch()
+        self.assertEqual(self.ranges, [None])
+        self.assertEqual(self.path.read_bytes(), BODY)
+        self.assertEqual(theirs.read_bytes(), BODY[:200000])
+
+    def test_nothing_is_left_when_nothing_arrives(self):
+        with patch("urllib.request.urlopen", side_effect=OSError("つながらない")), self.assertRaises(OSError):
+            self.fetch()
+        self.assertEqual(list(self.path.parent.iterdir()), [])
 
     def test_a_wrong_file_is_thrown_away_and_taken_again(self):
         self.part.write_bytes(b"x" * len(BODY))
