@@ -11,6 +11,7 @@ import unicodedata
 
 from .chat_commands import _ordinals, _plain_seconds, _written_numbers, asks_shrink, edit_clip, edit_music, split_through, PICK_MUSIC
 from .cutting import COLORS, GLIDES, SIZES, Clip, Movie
+from .edit_length import seconds_of
 
 _LIMIT = 200  # これより長い文は、情景の説明として読む
 _NOTHING = "何も変更していません。"
@@ -53,7 +54,7 @@ _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
     ("turn", rf"(?:上下(?:が|を|に|は)?(?:反転|逆(?:さま|さ|向き)?|さかさま|ひっくり返)|逆さま|さかさま)(?:(?:だから|なので|なんで)(?=直)|に?(?:なって(?:い)?る|映って(?:い)?る)(?:から|ので|のを?)?(?=直))?|(?:{_N}度)?(?:右|左|時計回り|反時計回り)?(?:に|へ)?(?:{_N}度)?(?:回転|回し|回(?=して)|傾け)|{_N}度"),
     ("glide", "(?:ゆっくりと?|だんだん|徐々に|じわじわと?|少しずつ)(拡大|縮小|ズームアウト|ズーム(?:イン|アップ)?)(?:する(?:動き|の)(?=を|は)|していく動き|の動き)?|カメラの(?:動き|ズーム)(?=を?(?:やめ|止め|なし|無し|外し|消し|なくし|無くし))"),
     ("fill", "(?:画面)?いっぱい(?:に|(?=を?(?:やめ|止め)))|画面全体に(?=し)|(?:余白|黒い?(?:帯|余白|縁|枠|ふち))(?:を|は|が)?(?:付けずに|つけずに|(?:出|入ら|付か|つか)ないように|なし(?:に|で))"),
-    ("margin", "余白|黒い?(?:帯|余白|縁|枠|ふち)"),
+    ("margin", "余白|(?:(?:上下|左右|両側|両端|周り|まわり)の)?黒い?(?:帯|余白|縁|枠|ふち)"),
     ("zoom", rf"(?:真ん中|まんなか|中央|中心)?(?:を|に)?(?:({_N})(倍|%|パーセント)に?)?(拡大|縮小|ズームアウト|ズーム(?:イン|アップ)?|アップ(?=に))"),
     ("cannot:crop", "切り抜[いき]|くり抜[いき]|トリミング|クロップ"),
     # 何を、どんな値に
@@ -81,7 +82,7 @@ _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
     ("dup", "複製|コピー|(?:もう(?:一度|一回|1回|1度))?(?:繰り返し|くり返し|くりかえし|リピート)"),
     ("split", "分割|分け|割っ|区切っ"), ("two", "[2二]つに"),
     ("bgm", "BGM|音楽|曲"),
-    ("hush", "(?:(?:音声?|声|マイク|録音)の?(?:ノイズ|雑音)|雑音|ノイズ音|ホワイトノイズ|(?:ザー+|サー+|ジー+|シャー+)[ッっ]?(?:と(?:いう|いった)|って(?:いう)?)?(?:音|ノイズ|雑音))(?:[のを]?(軽減|除去))?"), ("sound", "音声|音量|音|ボリューム|サウンド"),
+    ("hush", "(?:(?:音声?|声|マイク|録音)の?(?:ノイズ|雑音)|雑音|ノイズ音|ホワイトノイズ|(?:ザー+|サー+|ジー+|シャー+)[ッっ]?(?:と(?:いう|いった)|って(?:いう)?)?(?:音|ノイズ|雑音))(?:[のを]?(軽減|除去))?"), ("sound", "音声|音量|音|ボリューム|サウンド|(?:人の|話し)?声(?=(?:[をはが]|の音量を?)(?:もっと|もう少し|少し|ちょっと)?(?:大き|小さ|聞))"),
     ("caption", "(?:字幕|テロップ|文字|キャプション|テキスト|字)(?:の(?:文字?|内容|中身|言葉|文章|文面|フォント|字)(?!サイズ))?"),
     ("pace", "再生速度|速度|スピード|速さ|テンポ|動き"),
     ("item", "明るさ|彩度|コントラスト"),
@@ -108,7 +109,7 @@ _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
     ("side", "人物|人だけ|顔|上下|左右|(?:画面の)?(?:右側|左側|上側|下側|右|左)|周り|まわり|端"),
     ("pos", "(?:画面の?)?(上|下|中央|真ん中|まんなか|中心)(?:の(?:ほう|方|あたり|部分))?"),
     ("number", _N),
-    ("this", "(?:この|今の|さっきの|前の)?(?:動画|映像|画面|ムービー|作品|クリップ|場面|シーン|カット)"),
+    ("this", "(?:この|今の|さっきの|前の)?(?:動画|映像|画面|写真|画像|ムービー|作品|クリップ|場面|シーン|カット)"),
     # 意味を変えない語
     ("only", "だけ|のみ"),
     ("polite", "(?:ください|下さい)(?:ますか|ませんか)?|(?:ほしい|欲しい)(?:です|んですが)?|(?:もらえ|いただけ|頂け|もらう|いただく)(?:る|ますか|ますでしょうか|ませんか)?(?:と(?:助かります|助かる|うれしいです|嬉しいです|ありがたいです))?"
@@ -146,7 +147,7 @@ _SPELLED = [(re.compile(a), b) for a, b in (
     ("フェードイン(?:と|、|・|/|&)?アウト", "フェードインとフェードアウト"))]
 _ASPECTS = ("9:16", "16:9")
 # 頼みの前に書いた理由（音が小さいので、暗いから）。何の話かが書いてあれば、頼みの相手として残す。
-_REASON = re.compile("(?:^|(?<=[、。]))(?:(字幕|文字|テロップ|音楽|BGM|音声|音|動き|色|テンポ)(?:の(?:文字|音|音量|大きさ))?[がは]?)?(?:もう|ちょっと|少し|なんか|すごく|全体的に)*"
+_REASON = re.compile("(?:^|(?<=[、。]))(?:(字幕|文字|テロップ|音楽|BGM|音声|(?:人の|話し)?声|音|動き|色|テンポ)(?:の(?:文字|音|音量|大きさ))?[がは]?)?(?:もう|ちょっと|少し|なんか|すごく|全体的に)*"
                      "(?:(?:暗|明る|長|短|遅|早|速|大き|小さ|でか|うるさ|まぶし|眩し|薄|濃|見づら|見にく|聞こえにく|読みにく|読みづら|派手|地味)(?:い|すぎる|過ぎる|すぎ|くて(?:見えない|読めない|聞こえない))?"
                      "|見えない|読めない|聞こえない|完成した|できた|できあがった)(?:ん|な)?(?:です)?(?:ので|から|んで|ため)、?", re.I)
 _NEEDLESS = re.compile("(?<=秒)(?:間)?(?:は|が)?(?:いらない|要らない|不要な)(?:ので|から)、?(?=消|カット|切|削)")
@@ -603,8 +604,8 @@ def beyond(orders, movie, row):
     """番号を書かない「3秒から5秒を」が、選んでいるクリップより長く、動画全体の秒で書かれているか。"""
     if len(movie.clips) < 2 or not 0 <= row < len(movie.clips):
         return False
-    return any(not one.clips and one.times and all(kind == "range" for kind, _ in one.times)
-               and max(value[1] for _, value in one.times) > movie.clips[row].duration+.05 for one in orders)
+    return any(not one.clips and one.times and all(kind != "half" for kind, _ in one.times)
+               and max(value[-1] for _, value in one.times) > movie.clips[row].duration+.05 for one in orders)
 
 
 def apart(orders):
@@ -693,8 +694,10 @@ class _Work:
 
     def over_the_whole(self, one):
         """動画の頭から数えた秒の範囲を、クリップごとの範囲に直した頼みの並び。"""
-        found, start = [], 0
-        clips = self.before.clips
+        found, start, clips = [], 0, self.before.clips
+        long = seconds_of(self.before)
+        one = replace(one, times=[("range", {"since": lambda v: (v[0], long), "until": lambda v: (0, v[0]), "head": lambda v: (0, v[0]),
+                                             "tail": lambda v: (long-v[0], long)}.get(kind, lambda v: v)(value)) for kind, value in one.times])
         for at, clip in enumerate(clips):
             if at and clip.join == "クロスフェード":
                 start -= min(clips[at-1].duration/3, clip.duration/3, clip.overlap_ms/1000)
@@ -749,6 +752,17 @@ class _Work:
         self.told.append(f"{whose}{'書いた区間' if one.times else 'クリップ'}を切り取りました。")
 
     def do_keep(self, one):
+        if beyond([one], self.before, self.chosen) and not self.named:
+            parts = self.over_the_whole(one)
+            self.items = [item for item in self.items if any(part.clips == [item[0]+1] for part in parts)]
+            for part in parts:
+                spans = self.spans(part.clips[0]-1, part.times)
+                for point in spans[0]:
+                    self.cut_at(part.clips[0]-1, point)
+            inside = [(part.clips[0]-1, *self.spans(part.clips[0]-1, part.times)[0]) for part in parts]
+            self.items = [(owner, clip) for owner, clip in self.items if any(owner == at and a <= clip.start and clip.end <= b for at, a, b in inside)]
+            self.told.append("書いた区間だけを残しました。")
+            return
         targets = self.targets(one)
         if one.clips and not one.times:
             self.items = [(owner, clip) for owner, clip in self.items if owner in targets]

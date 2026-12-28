@@ -775,7 +775,7 @@ def gliding(movie, i):
         return []
     def follows(at):
         a, b = clips[at-1:at+1]
-        return (a.path, a.end, a.glide, a.zoom, a.turn, b.join) == (b.path, b.start, b.glide, b.zoom, b.turn, "カット")
+        return a.end <= b.start and (a.path, a.glide, a.zoom, a.turn, b.join) == (b.path, b.glide, b.zoom, b.turn, "カット")
     first = last = i
     while first > 0 and follows(first):
         first -= 1

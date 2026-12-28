@@ -683,7 +683,10 @@ def studio_command(s, raw):
     if asks_preview(t) or asks_export(t):
         s.export(asks_preview(t))
         return "処理状況は編集画面に表示します。"+("\n編集の続きを残すときは、「編集の途中を保存」を使ってください。" if "保存" in t else "")
-    from . import chat_orders, edit_length, edit_targets, scene_words, title_card
+    from . import chat_orders, edit_length, edit_targets, scene_words, silence, title_card
+    if silence.asks(raw):
+        s.cut_silence()
+        return "音の無い所を探しています。結果は、終わったら知らせます。"
     raw = edit_targets.expand(raw,len(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())).clips))
     if words := scene_words.read(raw):
         movie,told = scene_words.put(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())),words)
