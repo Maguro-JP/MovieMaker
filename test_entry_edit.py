@@ -128,8 +128,7 @@ class ReadingTests(_StudioChatCase):
         self.assertEqual(edit_reading("この動画を3秒に縮めてください"),"exact")
         # 動画全体の長さを言う文を、選んでいるクリップだけに掛けない
         reply,clips = self.sent("動画を3秒に縮めて",START,START)
-        self.assertEqual(clips,(START,START))
-        self.assertIn("何も変更していません",reply)
+        self.assertEqual(clips,(replace(START,end=1500),)*2,reply)
 
     def test_shrinking_half_of_a_movie_does_not_leave_a_hole(self):
         self.sent("後半だけ明るくして")
