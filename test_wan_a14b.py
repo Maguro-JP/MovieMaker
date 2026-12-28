@@ -212,6 +212,7 @@ class PaintTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.object(wan_a14b, "gpu", lambda: "cpu"))
+        self.enterContext(mock.patch.object(wan_a14b, "WORK", "float32"))  # CPU によっては、BF16 の計算でプロセスごと止まる
 
     def test_the_answer_is_the_one_of_the_reference_model(self):
         """圧縮の戻し方、差分の足し方、重みの名前のどれが違っても、止まらずに崩れた映像になる。参照の実装の答えと、数で比べる。"""
@@ -386,6 +387,7 @@ class OwnTest(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(mock.patch.object(wan_a14b, "gpu", lambda: "cpu"))
+        self.enterContext(mock.patch.object(wan_a14b, "WORK", "float32"))  # CPU によっては、BF16 の計算でプロセスごと止まる
         self.enterContext(mock.patch.multiple(model, _PAINTER=SMALL_PAINTER, _READER=SMALL_READER))
         self.cache, self.mine = self.folder / "hub", self.folder / "ほかのアプリ"
         self.root = model.snapshot_root(self.cache)
@@ -455,11 +457,12 @@ class MovieTest(unittest.TestCase):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         root, worker, out = folder / "model", folder / "worker.py", folder / "できた動画.mp4"
         write_model(root)
-        # GPU の有無と、映像の寸法だけを差し替える。ほかは、本番と同じプログラムを動かす
+        # GPU の有無、途中の値の型、映像の寸法だけを差し替える。ほかは、本番と同じプログラムを動かす
         worker.write_text(f"""import json, sys
 sys.path.insert(0, {str(HERE / 'moviemaker')!r})
 import generate_ai, wan_a14b
 wan_a14b.gpu = lambda: "cpu"
+wan_a14b.WORK = "float32"
 generate_ai.wan_size = lambda size, reference: (48, 32)
 generate_ai.main(json.loads(sys.stdin.buffer.readline()))
 """, encoding="utf-8")
@@ -475,6 +478,25 @@ generate_ai.main(json.loads(sys.stdin.buffer.readline()))
         size = 48 * 32 * 3
         self.assertEqual(len(shown.stdout), 16 * size)
         self.assertGreater(len({shown.stdout[at:at + size] for at in range(0, 16 * size, size)}), 1)  # 止まった絵ではない
+
+    def test_the_type_used_on_the_gpu_goes_through_every_step(self):
+        """本番の BF16 で、型の食い違いが無いこと。
+
+        本番の計算は GPU でする。ここでは CPU で代わりに計算するので、PyTorch の BF16 の部品が CPU に無い命令を使うと、
+        プロセスごと止まる（0xC000001D）。別のプロセスで動かし、その止まり方だけを、PC の側の理由として見分ける。"""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "model"
+        write_model(root)
+        self.assertEqual(wan_a14b.WORK, "bfloat16")
+        done = subprocess.run([sys.executable, "-c", f"""import sys
+sys.path.insert(0, {str(HERE / 'moviemaker')!r})
+import wan_a14b
+wan_a14b.gpu = lambda: "cpu"
+print("frames:", len(wan_a14b.frames({str(root)!r}, "a cat", (32, 32), 5, 1, lambda *_: None)))
+"""], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if done.returncode & 0xFFFFFFFF == 0xC000001D or done.returncode == -4:
+            self.skipTest("この PC の CPU では、PyTorch の BF16 の計算を動かせません")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("frames: 5", done.stdout)
 
     def test_without_a_gpu_it_stops_before_the_long_work(self):
         from moviemaker import generate_ai
