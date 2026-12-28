@@ -71,9 +71,9 @@ class TitleCardTests(_OrderCase):
         self.assertEqual(len(self.studio.undo_stack), 1)
         self.studio.history(self.studio.undo_stack, self.studio.redo_stack)
         self.assertEqual(self.studio.movie, self.before)
-        reply = self.sent("画面を回転して、最後に「おわり」と出して", TWO)
+        reply = self.sent("画面を45度回転して、最後に「おわり」と出して", TWO)
         self.assertEqual(places(self.studio.movie), ["a", "b", "おわり 3"])
-        self.assertIn("「画面を回転して」は掛けていません", reply)
+        self.assertIn("「画面を45度回転して」は掛けていません", reply)
         self.assertEqual(edit_reading("明るくして、最後に「おわり」と出して"), "exact")
         self.assertEqual(edit_reading("猫が海辺を歩いて、最後に「おわり」と出して"), "")
 

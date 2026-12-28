@@ -180,7 +180,7 @@ class LeftoverTests(ChatCase):
                 ("最初の1秒を切って字幕を大きくして",dict(start=1000),"「字幕を大きくして」"),
                 ("最初の1秒を切って字幕を赤くして",dict(start=1000),"「字幕を赤くして」"),
                 ("人物を消して明るくして",dict(brightness=25),"「人物を消して」"),("明るくして猫を追加して",dict(brightness=25),"「猫を追加して」"),
-                ("明るくして画面を回転して",dict(brightness=25),"「画面を回転して」"),("明るくして複製を並べて",dict(brightness=25),"複製"),
+                ("明るくして画面を45度回転して",dict(brightness=25),"「画面を45度回転して」"),("明るくして複製を並べて",dict(brightness=25),"複製"),
                 ("暗くして彩度を元に戻して",dict(brightness=15),"「彩度を元に戻して」"),
                 ("字幕を右上に",dict(position="上"),"のうち「右」")):
             with self.subTest(text):

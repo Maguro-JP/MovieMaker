@@ -24,7 +24,11 @@ _CLIP = "(?:クリップ|場面|シーン|カット(?![しすをで、。]|お�
 _THING = "(?:"+_CLIP+"|動画|映像|やつ|素材)"
 _HEAD = "(?:一番|いちばん)?(?:最初|冒頭|先頭|始まり|始め|はじめ|初め|出だし|頭)"
 _TAIL = "(?:一番|いちばん)?(?:最後|末尾|終わり|おわり|ラスト|お尻|おしり)"
-_TINT = "(?:青|赤|緑|黄色?|オレンジ|茶|紫|ピンク|夕焼け|夕日|夕方|レトロ|シネマ|映画|フィルム|暖か|温か|冷た|寒)"
+_TINT = "(?:緑|紫|ピンク|レトロ|シネマ|映画|フィルム)"
+_LIKE = "(?:っぽ[いく]|風|みたい[なに]|のよう[なに]|の?(?:感じ|雰囲気)(?=に)|系|調)"
+_OLD = "(?:昔|古い|昭和)の?(?:映画|フィルム|映像|ビデオ)"
+_NIGHT, _EVENING = "夜|真夜中|月夜|月明かり", "夕方|夕焼け|夕日|夕暮れ|黄昏"
+_TONES = ("古い映画", "夜の色", "夕方の色", "暖かい色", "冷たい色")
 
 # (語の種類, 書き方)。上から順に試すので、長く決まった書き方を先に置く。
 _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
@@ -44,12 +48,14 @@ _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
     ("all", "(?:動画|映像|作品)?の?(?:全体|全部|ぜんぶ|全て|すべて|全クリップ|全場面|全シーン|どの(?:場面|クリップ|シーン)も)(?:的に)?(?:の(?:クリップ|場面|シーン|動画))?"),
     # この画面ではできないこと。頼みの全部がこれだけのとき、理由と代わりの言い方を返す
     ("cannot:reverse", "逆再生|(?:巻き?戻し|まきもどし)(?:みたいに|のように|風に)?|逆(?:から|回し)(?:に|で)?(?:再生)?"),
-    ("cannot:rotate", rf"上下(?:を|に)?(?:反転|逆)|(?:{_N}度)?(?:右|左|時計回り|反時計回り)?(?:に|へ)?(?:{_N}度)?(?:回転|傾け)|{_N}度"),
+    ("turn", rf"(?:上下(?:が|を|に|は)?(?:反転|逆(?:さま|さ|向き)?|さかさま|ひっくり返)|逆さま|さかさま)(?:(?:だから|なので|なんで)(?=直)|に?(?:なって(?:い)?る|映って(?:い)?る)(?:から|ので|のを?)?(?=直))?|(?:{_N}度)?(?:右|左|時計回り|反時計回り)?(?:に|へ)?(?:{_N}度)?(?:回転|回し|回(?=して)|傾け)|{_N}度"),
     ("cannot:zoom", rf"(?:{_N}倍に?)?(?:拡大|縮小|ズーム(?:イン|アウト|アップ)?)"),
     ("cannot:crop", "切り抜[いき]|くり抜[いき]|トリミング|クロップ"),
     # 何を、どんな値に
     ("effect", "(モノクロ|白黒|セピア|ぼかし?|シャープ)(?:色|映画|写真|画像)?(?:みたいに|のように|っぽく|っぽい感じ|風|調)?"),
-    ("cannot:tint", rf"(?:青|赤|緑|黄色?)み|{_TINT}色?(?:っぽ[いく]|風|みたい[なに]|系|調)|暖か[いく]|温か[いく]|冷た[いく]|暖色|寒色|色温度|ホワイトバランス"),
+    ("tone", rf"({_OLD})(?:みたい[なに]|のように|っぽ[いく]|風)|({_NIGHT})(?:の色|色)?{_LIKE}|({_EVENING})(?:の色|色)?{_LIKE}"
+             rf"|((?:赤|黄色?|オレンジ|茶)色?{_LIKE}|(?:赤|黄色?)み|(?:暖|温|あたた)か(?:い|く|み|そう[なに])|暖色系?)|((?:青|水色|ブルー)色?{_LIKE}|青み|冷た[いく]|(?:寒|冷た|涼し)(?:そう[なに]|く|い)|寒色系?)"),
+    ("cannot:tint", rf"(?:緑)み|{_TINT}色?{_LIKE}|色温度|ホワイトバランス"),
     ("mirror", "左右(?:を|に|が)?(?:反転|逆|入れ替え)|鏡(?:みたいに|のように|写しに?)?(?:反転)?"),
     ("purpose", "(スマホ|携帯|TikTok|ティックトック|リール|ショート(?:動画)?|(?:インスタの)?ストーリーズ?|YouTube|ユーチューブ|インスタ|パソコン|テレビ)(?:用に?|向けに?|で(?:見る用に?|見やすい(?:ように)?))"),
     ("size", r"(縦(?:長|型|向き|画面)?|9:16)|(横(?:長|型|向き|画面)?|16:9)|(正方形|真四角|ましかく|スクエア|1:1)|(フルHD|フルハイビジョン|1080p|FHD)|(HD|720p)|(4K|2160p|1440p)|(\d{3,4})[x×*](\d{3,4})"),
@@ -111,7 +117,7 @@ _BETWEEN = re.compile("の?(?:間|あいだ)")
 # 動詞のあとの活用。ここで 1 つの頼みが終わる
 _END = re.compile("(?:し|させ|やっ|(?<=持って)(?:き|い[っき]?)|(?<=もって)(?:き|い[っき]?))?(?:て(?:み(?:て|たい)|おいて|しまって)?|で(?:みて|おいて)|(?<=つない)で|(?<=繋い)で|たい|とい?て|ちゃって)"
                   "|する|します|しましょう|しよう|(?<=[^き])(?:に|で)?お願い(?:します|できますか)?")
-_ACTIONS = frozenset(("effect", "mirror", "size", "fps", "speed", "times", "level", "both", "fadein", "fadeout", "fade", "cross", "swap", "dup", "split",
+_ACTIONS = frozenset(("effect", "tone", "turn", "mirror", "size", "fps", "speed", "times", "level", "both", "fadein", "fadeout", "fade", "cross", "swap", "dup", "split",
                       "bad", "color", "bright", "dark", "up", "down", "fast", "double", "slow", "vivid", "deep", "pale", "short", "mute", "drop",
                       "keep", "move", "add", "goal", "quote", "pos", "purpose", "sort", "connect", "number"))
 _VERBS = _ACTIONS | {"change", "reverse", "to", "particle", "polite", "soft"}
@@ -228,7 +234,7 @@ def _clauses(text):
             now.append(("between", None, m))
             pos = m.end()
             continue
-        if last in _VERBS and any(kind in _ACTIONS or kind in ("reverse", "change", "order", "edgeclip", "clip", "only", "joint") or kind.startswith("cannot") for kind, _, _ in now) \
+        if (last in _VERBS or last == "joint" and now[-1][2].group().endswith("切り替え")) and any(kind in _ACTIONS or kind in ("reverse", "change", "order", "edgeclip", "clip", "only", "joint") or kind.startswith("cannot") for kind, _, _ in now) \
                 and (m := _END.match(text, pos)):
             pos = m.end()
             close()
@@ -276,7 +282,7 @@ def _size(tokens):
     m = next((m for kind, _, m in tokens if kind == "size"), None)
     if m is None:
         purpose = next(m for kind, _, m in tokens if kind == "purpose")
-        return "tall" if re.match("スマホ|携帯|TikTok|ティックトック|リール|ショート|(?:インスタの)?ストーリー", purpose[1], re.I) else None
+        return "tall" if re.match("スマホ|携帯|TikTok|ティックトック|リール|ショート|(?:インスタの)?ストーリー", purpose[1], re.I) else "wide" if purpose[1] != "インスタ" else None
     if m[7]:
         return int(m[7]), int(m[8])
     return next(name for i, name in enumerate(("tall", "wide", "square", "full", "hd", "large"), 1) if m[i])
@@ -286,8 +292,8 @@ _CANNOT = {
     "reverse": "逆再生は、動画編集ではできません。"+_NOTHING+"速さを変えるときは「2倍速にして」「ゆっくりにして」のように送ってください。",
     "zoom": "画面の拡大や縮小（ズーム）は、動画編集ではできません。"+_NOTHING+"字幕なら「字幕を大きくして」、画面の縦横なら「縦長にして」で変えられます。",
     "crop": "画面の一部の切り抜きは、動画編集ではできません。"+_NOTHING+"時間を切り取るときは「最初の3秒をカットして」、画面の縦横は「縦長にして」のように送ってください。",
-    "rotate": "画面の回転や上下の反転は、動画編集ではできません。"+_NOTHING+"左右を入れ替える「左右反転」は使えます。",
-    "tint": "色を赤や青、暖かい色に寄せる直しは、動画編集ではできません。"+_NOTHING+"色は「色を鮮やかにして」「色を薄くして」「白黒にして」「セピアにして」で変えられます。",
+    "tint": "その色に寄せる直しは、動画編集ではできません。"+_NOTHING+"選べるのは「暖かい色にして」「冷たい色にして」「夕方っぽくして」「夜っぽくして」「古い映画みたいにして」です。",
+    "turn": "回せるのは、90 度ずつです。"+_NOTHING+"「右に90度回して」「左に90度回して」「180度回して」のように送ってください。",
 }
 
 
@@ -313,6 +319,8 @@ def _order(tokens):
         return kinds <= {"clip", "edgeclip", "all", "this", "to", "and", "particle", "only", "change", *allowed}
     if cannot := next((kind[7:] for kind in kinds if kind.startswith("cannot:")), ""):
         return None if times else order("cannot", _CANNOT[cannot])
+    if "turn" in kinds and not _turned(next(m.group() for kind, _, m in tokens if kind == "turn")):
+        return None if times else order("cannot", _CANNOT["turn"])
     if "side" in kinds:
         return None
     quotes = [value for kind, value, _ in tokens if kind == "quote"]
@@ -385,11 +393,12 @@ def _order(tokens):
         return order("pace_to" if has(("fast", "slow", "double", "pace")) else "length", seconds)
     if "keep" in kinds or "only" in kinds and times and not has(_ACTIONS):
         return order("keep", fresh=not any(kind == "range" for kind, _ in times)) if (clips or times) and "all" not in clips and alone("keep", *_TIMES) else None
-    if "drop" in kinds and not has(("sound", "effect", "mute", "mirror", "item", "hue")):
+    if "drop" in kinds and not has(("sound", "effect", "tone", "turn", "mute", "mirror", "item", "hue")):
         return order("drop", fresh=False) if (clips or times) and "all" not in clips and alone("drop", *_TIMES) else None
     # 明るさ、色、音、速さは、値の決まりが 1 か所で済むよう、edit_clip が読む言い方に直して渡す
     say = _adjustment(tokens, kinds, alone)
-    return order("adjust", say, fresh=False) if say else None
+    # 色の雰囲気と向きの言い方（夜っぽく、逆さまを直して）は、ここでだけ効果の名前に直せる
+    return order("adjust", say, fresh=has(("tone", "turn"))) if say else None
 
 
 def _caption_order(tokens, kinds, quotes, order, alone):
@@ -431,6 +440,19 @@ def has_direction(kinds):
     return bool(kinds & {"up", "down"})
 
 
+def _turned(said):
+    """回す、上下を返す頼みの、効果の名前。90 度ずつでなければ空。"""
+    if re.search("反転|ひっくり", said):
+        return "上下反転"
+    if re.search("逆(?!回|時)|さかさま", said):  # 上下が逆に撮れた映像は、半分回すと直る。返すだけだと、左右が逆になる
+        return "半回転"
+    degrees = int(found[0]) if (found := re.search(r"\d+", said)) else 90
+    if degrees == 180:
+        return "半回転"
+    left = "左" in said or "反時計" in said
+    return {90: ("右回転", "左回転")[left], 270: ("左回転", "右回転")[left]}.get(degrees, "")
+
+
 def _adjustment(tokens, kinds, alone):
     """明るさ、色、音、速さへの頼みを、edit_clip が読む短い言い方に直す。決まらなければ空を返す。"""
     given = {kind: m for kind, _, m in tokens}
@@ -460,6 +482,12 @@ def _adjustment(tokens, kinds, alone):
         return f"{name}を{value}{way or 'に'}" if value or way else ""
     if "mirror" in kinds:
         return ("左右反転を外して" if "drop" in kinds else "左右反転して") if only("mirror", "drop") else ""
+    if "tone" in kinds:
+        name = _TONES[next(at for at, said in enumerate(given["tone"].groups()) if said)]
+        return name+("を外して" if "drop" in kinds else "にして") if only("tone", "drop", "add", "hue", "up") else ""
+    if "turn" in kinds:
+        name = "回転" if "drop" in kinds and not re.search(r"\d|上下|右|左", given["turn"].group()) else _turned(given["turn"].group())
+        return name+("を外して" if "drop" in kinds else "にして") if name and only("turn", "drop", "bad") else ""
     if "effect" in kinds:
         name = {"白": "モノクロ", "ぼ": "ぼかし"}.get(given["effect"][1][0], given["effect"][1])
         return name+("を外して" if "drop" in kinds else "にして") if only("effect", "drop", "add", "hue") else ""
