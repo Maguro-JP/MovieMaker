@@ -6,7 +6,7 @@ import unittest
 from PySide6.QtGui import QColor, QImage, QPainter
 
 from moviemaker.chat_commands import edit_reading
-from moviemaker.cutting import EFFECTS, Clip, Movie, render
+from moviemaker.cutting import EFFECTS, TURNS, Clip, Movie, render, turned
 from moviemaker.pipeline import ffmpeg_run
 from test_edit_orders import OrderCase as _OrderCase
 
@@ -28,12 +28,16 @@ class ToneTests(_OrderCase):
     def effects(self):
         return [c.effect for c in self.studio.movie.clips]
 
+    def looks(self):
+        """色のエフェクトが無ければ、映像の向き。どちらも無ければ「なし」。"""
+        return [c.effect if c.effect != "なし" else c.turn if c.turn != "そのまま" else "なし" for c in self.studio.movie.clips]
+
     def test_the_words_choose_the_effect(self):
         for name, texts in ASKED.items():
             for text in texts:
                 with self.subTest(text):
                     reply = self.sent(text, TWO)
-                    self.assertEqual(self.effects(), [name, "なし"], reply)
+                    self.assertEqual(self.looks(), [name, "なし"], reply)
                     self.assertEqual(edit_reading(text), "exact")
                     self.assertEqual(len(self.studio.undo_stack), 1)
 
@@ -47,11 +51,50 @@ class ToneTests(_OrderCase):
         for name, text in (("暖かい色", "暖かい色をやめて"), ("古い映画", "古い映画風をやめて"), ("左回転", "回転をやめて"), ("半回転", "回転をやめて"),
                            ("夜の色", "夜っぽいのをやめて")):
             with self.subTest(text):
-                reply = self.sent(text, (Clip("a.mp4", 4000, 4000, effect=name),))
-                self.assertEqual(self.effects(), ["なし"], reply)
+                reply = self.sent(text, (Clip("a.mp4", 4000, 4000, **{"turn" if name in TURNS else "effect": name}),))
+                self.assertEqual(self.looks(), ["なし"], reply)
 
         self.sent("回転をやめて", (Clip("a.mp4", 4000, 4000, effect="セピア"),))
         self.assertEqual(self.effects(), ["セピア"])  # 掛けていない効果をやめる頼みで、ほかの効果を外さない
+
+    def test_the_direction_and_the_color_are_kept_together(self):
+        for text, effect, turn in (("左に回して夜っぽくして", "夜の色", "左回転"), ("セピアにして右に回して", "セピア", "右回転"), ("左右反転して上下反転して", "なし", "半回転")):
+            with self.subTest(text):
+                self.sent(text, TWO)
+                self.assertEqual((self.studio.movie.clips[0].effect, self.studio.movie.clips[0].turn), (effect, turn))
+        self.sent("右に90度回して", (Clip("a.mp4", 4000, 4000, turn="右回転"),))
+        self.assertEqual(self.studio.movie.clips[0].turn, "半回転")  # 2 回頼めば、2 回分回る
+
+    def test_directions_add_up(self):
+        for name in TURNS:
+            now = name
+            for _ in range(4):
+                now = turned(now, "右回転")
+            self.assertEqual(now, name)
+            self.assertEqual(turned(turned(name, "左右反転"), "左右反転"), name)
+        self.assertEqual(turned("右回転", "左回転"), "そのまま")
+
+    def test_a_color_that_is_not_wanted_is_not_put_on(self):
+        for text in ("赤っぽいのを直して", "青っぽいのを直して", "夜っぽいのを直して", "暖かい色は嫌だ", "暖かい色が好きじゃない", "冷たい色なのが気になる",
+                     "暖かい色を弱くして", "字幕を暖かい色にして", "暖かい色の字幕を入れて", "BGMを古い映画みたいにして"):
+            with self.subTest(text):
+                self.sent(text, TWO)
+                self.assertIs(self.studio.movie, self.before)
+                self.assertEqual(self.looks(), ["なし", "なし"])
+
+    def test_an_edit_saved_with_the_direction_as_an_effect_still_opens(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, path = Path(folder) / "a.png", Path(folder) / "e.json"
+            QImage(8, 8, QImage.Format.Format_RGB32).save(str(source))
+            Movie((Clip(str(source), 4000, 4000, turn="右回転", zoom=150),), fill=True).save(path)
+            opened = Movie.load(path)
+            self.assertEqual((opened.clips[0].turn, opened.clips[0].zoom, opened.fill), ("右回転", 150, True))
+            Movie((Clip(str(source), 4000, 4000),)).save(path)
+            text = path.read_text(encoding="utf-8")
+            for name in ("zoom", "turn", "fill"):  # 使っていない項目は書かず、前の版でも開けるようにする
+                self.assertNotIn(f'"{name}"', text)
+            path.write_text(text.replace('"なし"', '"右回転"'), encoding="utf-8")
+            self.assertEqual((Movie.load(path).clips[0].effect, Movie.load(path).clips[0].turn), ("なし", "右回転"))
 
     def test_what_is_still_not_possible_is_told(self):
         self.refused(TWO, ((("45度回転して",), "90 度ずつ"), (("緑っぽくして", "シネマ風にして"), "選べるのは")))
@@ -88,7 +131,7 @@ class ToneTests(_OrderCase):
         def shown(effect):
             out = folder / f"{effect}.mp4"
             out.unlink(missing_ok=True)
-            render(Movie((Clip(str(source), 500, 500, effect=effect),), size="正方形  1080 × 1080"), out, preview=True)
+            render(Movie((Clip(str(source), 500, 500, **{"turn" if effect in TURNS else "effect": effect}),), size="正方形  1080 × 1080"), out, preview=True)
             raw = ffmpeg_run(["-v", "error", "-i", str(out), "-frames:v", "1", "-vf", "scale=90:90:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
                              capture_output=True, check=True).stdout
             return lambda x, y: tuple(raw[(y * 90 + x) * 3:(y * 90 + x) * 3 + 3])
@@ -110,7 +153,7 @@ class ToneTests(_OrderCase):
                 self.assertGreater(min(light), 300)  # 余白の黒ではなく、絵が映っている
 
     def test_every_effect_is_offered_on_the_screen(self):
-        self.assertTrue(set(ASKED) < set(EFFECTS))
+        self.assertTrue(set(ASKED) < {*EFFECTS, *TURNS})
 
 
 if __name__ == "__main__":

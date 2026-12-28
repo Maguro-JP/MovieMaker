@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
+from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, TURNS, Movie, probe_all, render, continue_movie, same_motion
 from .edit_length import seconds_of
 from .fields import Choice, ChosenWheel, Decimal, Whole
 from .getting_started import call_attention
@@ -313,6 +313,12 @@ class Studio(QDialog):
         form.addRow("BGM 音量", self.level)
         page("効果・つなぎ")
         field("effect", "エフェクト", choices(EFFECTS))
+        field("turn", "向き", choices(TURNS))
+        field("zoom", "拡大", number(100, 300, " %"))
+        self.fields["zoom"].setToolTip("真ん中を大きく映します。端は切れます。")
+        self.fill_box = QCheckBox("いっぱいに映す")
+        self.fill_box.setToolTip("縦横の比が違う映像を、余白を付けずに画面いっぱいに映します。はみ出す所は切れます。\n全部のクリップに効きます。")
+        form.addRow("画面（全体）", self.fill_box)
         field("brightness", "明るさ", number(-100, 100, " %"))
         field("contrast", "コントラスト", number(0, 200, " %"))
         field("saturation", "彩度", number(0, 200, " %"))
@@ -347,6 +353,7 @@ class Studio(QDialog):
         split.setSizes([790, 310])
         split.setChildrenCollapsible(False)
         self.size_box.currentTextChanged.connect(self.output_settings)
+        self.fill_box.toggled.connect(self.output_settings)
         self.rate.currentTextChanged.connect(self.output_settings)
         self.level.valueChanged.connect(lambda _value: self.output_settings(
             typing="level" if self.level.stepping else ""))
@@ -613,6 +620,7 @@ class Studio(QDialog):
         if self.rate.findData(float(self.movie.fps))<0:
             self.rate.addItem(f"{self.movie.fps:.5g} fps", float(self.movie.fps))
         self.size_box.setCurrentText(self.movie.size)
+        self.fill_box.setChecked(self.movie.fill)
         self.rate.setCurrentIndex(self.rate.findData(float(self.movie.fps)))
         self.level.setValue(self.movie.level)
         self.track.setText(Path(self.movie.music).name or "未選択")
@@ -892,7 +900,7 @@ class Studio(QDialog):
 
     def output_settings(self, *_, typing=""):
         if not self.syncing:
-            self.commit(replace(self.movie, size=self.size_box.currentText(), level=self.level.value(),
+            self.commit(replace(self.movie, size=self.size_box.currentText(), fill=self.fill_box.isChecked(), level=self.level.value(),
                                 fps=self.rate.currentData()), inline=True, typing=typing)
 
     def splice(self, count, new, offset=0, inline=False, typing=""):
@@ -930,7 +938,7 @@ class Studio(QDialog):
         c = self.current()
         if c:
             self.commit(replace(self.movie, clips=tuple(
-                replace(other, effect=c.effect, brightness=c.brightness, contrast=c.contrast,
+                replace(other, effect=c.effect, turn=c.turn, zoom=c.zoom, brightness=c.brightness, contrast=c.contrast,
                         saturation=c.saturation, denoise=c.denoise, fade=c.fade, fade_side=c.fade_side, speed=c.speed, volume=c.volume)
                 for other in self.movie.clips)))
 

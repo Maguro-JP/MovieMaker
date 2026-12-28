@@ -20,14 +20,28 @@ from .save_location import NO_SPACE, full_folder_message, missing_folder, ready_
 EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
            "セピア": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
            "明るく": "eq=brightness=0.12", "ぼかし": "gblur=sigma=5",
-           "左右反転": "hflip", "シャープ": "unsharp=5:5:1.3",
+           "シャープ": "unsharp=5:5:1.3",
            "暖かい色": "colortemperature=temperature=4600:pl=0.4", "冷たい色": "colortemperature=temperature=12000:pl=0.4",
            "夕方の色": "colortemperature=temperature=3300:pl=0.5,eq=contrast=1.08:brightness=-0.03",
            # 昼の映像を、青く暗くして夜に見せる。赤と緑を落とし、青を残す
            "夜の色": "colorchannelmixer=.38:.1:0:0:.05:.45:.05:0:.05:.1:.72,eq=contrast=1.1:saturation=.75",
-           "古い映画": "hue=s=0,colorchannelmixer=1.05:0:0:0:0:.96:0:0:0:0:.78,eq=contrast=0.92:brightness=0.02,noise=alls=16:allf=t,vignette=angle=PI/4.5",
-           # スマートフォンを傾けて撮った映像の、向きを直す。大きさを合わせる前に掛かるので、縦横も入れ替わる
-           "上下反転": "vflip", "右回転": "transpose=clock", "左回転": "transpose=cclock", "半回転": "hflip,vflip"}
+           "古い映画": "hue=s=0,colorchannelmixer=1.05:0:0:0:0:.96:0:0:0:0:.78,eq=contrast=0.92:brightness=0.02,noise=alls=16:allf=t,vignette=angle=PI/4.5"}
+# 映像の向き。色のエフェクトと一緒に使える。大きさを合わせる前に掛かるので、回すと縦横も入れ替わる
+UPRIGHT = "そのまま"
+TURNS = {UPRIGHT: "null", "左右反転": "hflip", "上下反転": "vflip", "右回転": "transpose=clock", "左回転": "transpose=cclock",
+         "半回転": "hflip,vflip", "右回転と左右反転": "transpose=clock,hflip", "左回転と左右反転": "transpose=cclock,hflip"}
+_AXES = {UPRIGHT: (1, 0, 0, 1), "左右反転": (-1, 0, 0, 1), "上下反転": (1, 0, 0, -1), "右回転": (0, -1, 1, 0), "左回転": (0, 1, -1, 0),
+         "半回転": (-1, 0, 0, -1), "右回転と左右反転": (0, 1, 1, 0), "左回転と左右反転": (0, -1, -1, 0)}
+
+
+def turned(now, more):
+    """向き now の映像を、さらに more だけ回す（返す）と、どの向きになるか。"""
+    a, b, c, d = _AXES[more]
+    e, f, g, h = _AXES[now]
+    made = (a*e + b*g, a*f + b*h, c*e + d*g, c*f + d*h)
+    return next(name for name, axes in _AXES.items() if axes == made)
+
+
 SIZES = {"横  1280 × 720": (1280, 720), "縦  720 × 1280": (720, 1280),
          "正方形  1080 × 1080": (1080, 1080), "横  1920 × 1080": (1920, 1080),
          "縦  1080 × 1920": (1080, 1920)}
@@ -69,9 +83,14 @@ class Clip:
     halves: str = ""
     # フェードを掛ける側。空は始めと終わり、"in" は始めだけ、"out" は終わりだけ。
     fade_side: str = ""
+    # 真ん中を何 % に拡大して映すか
+    zoom: int = 100
+    turn: str = UPRIGHT
 
     def filters(self):
-        chain = [EFFECTS[self.effect]]
+        chain = [TURNS[self.turn], EFFECTS[self.effect]]
+        if self.zoom != 100:
+            chain.append(f"crop=iw*100/{self.zoom}:ih*100/{self.zoom}")
         if self.denoise:
             chain.append("hqdn3d=3:2:4:3")
         if (self.brightness, self.contrast, self.saturation) != (0,100,100):
@@ -100,6 +119,8 @@ class Movie:
     fps: float = 30
     music: str = ""
     level: int = 25
+    # 縦横の比が違う映像を、余白を付けずに、はみ出す所を切って画面いっぱいに映すか
+    fill: bool = False
 
     def fades_through(self, i):
         """i 番目（0 から）のクリップと前のクリップのつなぎ目が、フェードを掛けない所か。間を切ったり並べ替えたりしたあとは掛ける。"""
@@ -116,9 +137,11 @@ class Movie:
         data = asdict(self)
         for clip in data["clips"]:
             clip["path"] = local(clip["path"])
-            for key in ("fade_through","halves","fade_side"):
-                if not clip[key]:
+            for key,usual in (("fade_through",False),("halves",""),("fade_side",""),("zoom",100),("turn",UPRIGHT)):
+                if clip[key] == usual:
                     del clip[key]  # 使っていない編集は、この項目を知らない版でも開けるようにする
+        if not self.fill:
+            del data["fill"]
         if self.music:
             data["music"] = local(self.music)
         text = json.dumps({"movie_version": 1, **data}, ensure_ascii=False, indent=2)
@@ -140,6 +163,8 @@ class Movie:
             raise ValueError(f"この編集の素材の一覧（clips）を読み取れません。{BROKEN_EDIT}")
         for i, item in enumerate(data["clips"], 1):
             check_items(Clip, item, f"{i} 番目の素材")
+            if item.get("effect") in TURNS and "turn" not in item:  # 1.5.93 までは、向きもエフェクトの 1 つとして保存していた
+                item.update(effect="なし", turn=item["effect"])
         clips = [replace(Clip(**item), path=str(folder / item["path"])) for item in data["clips"]]
         if any(Path(c.path).name == BLACK_NAME and not Path(c.path).is_file() for c in clips):
             from .title_card import black_picture
@@ -177,14 +202,14 @@ class Movie:
         for c in movie.clips:
             if not (all(type(x) is int for x in (c.start, c.end, c.length, c.volume, c.font))
                     and c.origin in ("元動画","生成","つなぎ","続き") and isinstance(c.direction,str)
-                    and c.join in JOINS and type(c.overlap_ms) is int and 50 <= c.overlap_ms <= 2000
+                    and c.join in JOINS and type(c.zoom) is int and 100 <= c.zoom <= 300 and type(c.overlap_ms) is int and 50 <= c.overlap_ms <= 2000
                     and type(c.fade) is bool and type(c.fade_through) is bool and isinstance(c.halves,str) and c.fade_side in ("","in","out") and type(c.audio) is bool
                     and Path(c.path).is_file() and 0 <= c.start < c.end <= c.length <= 86400000
                     and c.end - c.start >= 50 and 0.5 <= c.speed <= 2 and 0 <= c.volume <= 200
                     and all(type(x) is int for x in (c.brightness,c.contrast,c.saturation))
                     and -100 <= c.brightness <= 100 and 0 <= c.contrast <= 200
                     and 0 <= c.saturation <= 200 and type(c.denoise) is bool
-                    and c.effect in EFFECTS and c.position in POSITIONS and c.color in COLORS
+                    and c.effect in EFFECTS and c.turn in TURNS and c.position in POSITIONS and c.color in COLORS
                     and 16 <= c.font <= 96 and isinstance(c.caption, str)):
                 raise ValueError(f"素材または設定を確認してください。{c.path}")
         return movie, list(dict.fromkeys(moved))
@@ -421,7 +446,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             # できる動画（下の size）は、このコマの中央に重なる。その中に収めておくと、余白だけが切り落とされる。
             fit = "832:468" if w>h else "468:832" if h>w else "624:624"
             filt = (f"{color and color+','}{timing},{clip.filters()},"
-                    f"scale={fit}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
+                    + ",".join(fitted(*map(int, fit.split(":")), movie.fill)) + f",pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
                     "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
             pattern = str(Path(tmp)/("prev%d.png" if tail else "next%d.png"))
             run_ffmpeg(args+["-i",clip.path,"-vf",filt,"-frames:v",str(n),pattern],cancelled)
@@ -733,6 +758,13 @@ def sound_missing(clip, args, need, listing, cancelled):
     return heard < need + .1 and left - heard > 1
 
 
+def fitted(w, h, fill):
+    """映像を w×h に合わせるフィルター。fill なら、縦横の比が違うときに、余白を付けずに真ん中を切り取る。"""
+    if fill:
+        return f"scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2", f"crop={w}:{h}"
+    return f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2", f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
+
+
 def render(movie, destination, progress=lambda text: None, cancelled=lambda: False, preview=False):
     if not movie.clips:
         raise ValueError("素材を追加してください。")
@@ -775,8 +807,7 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             args += ["-i", path]
             color = "" if c.still else source_color(source)
             filters = [*([color] if color else []), timing, c.filters(),
-                       f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2",
-                       f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={fps}",
+                       *fitted(w, h, movie.fill), "setsar=1", f"fps={fps}",
                        f"tpad=stop_mode=clone:stop_duration={duration}"]
             if c.fade:
                 fade = min(.4, duration / 3)
