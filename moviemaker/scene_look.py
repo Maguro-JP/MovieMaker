@@ -34,6 +34,56 @@ _SAID = rf"(?:(?:{_HOW}{{1,3}}を(?:{_PUT_ON})っ?て(?:いて|おり|いる|い
 _INTRODUCED = re.compile(rf"(?:^|(?<=[。\n]))\s?({_ANY})[はが]、?({_SAID}{{1,4}})(?:[。\n]+)")
 
 
+_NAME = "[ァ-ヶー]{2,8}|[ぁ-んー]{2,4}|[一-龥]{1,3}(?:太郎|次郎|子|美|郎|之|斗|菜|香|奈)"
+_SOMEONE = rf"[^、。\nをがはに]{{0,20}}?(?:{_ANY}|[一-龥]{{0,2}}(?:人|子|生|者|師|員|家|王|士|手)|キツネ|タヌキ|パンダ|ペンギン|クマ)"
+_HERO = re.compile(rf"(?:^|(?<=[。\n]))\s?(?:主人公|主役)[はが]、?((?:[^、。\nがは]{{1,14}}を[^、。\nをがは]{{1,8}}[たる])?{_SOMEONE})(?:(?:の|、)(?!{_ANY})({_NAME}|[一-龥]{{2,4}}))?(?:です|だ|である)?[。\n]+")
+_CALLED = re.compile(rf"(?:^|(?<=[。、\n]))({_NAME}|[一-龥]{{1,4}})(?:という|って)(?:名前の|名の)?({_SOMEONE})(?=[がはをにともへの、。])")
+
+_PET = re.compile(rf"([^、。\nをがはに]{{0,20}}?(?:猫|ネコ|犬|イヌ|鳥|馬|熊|クマ|うさぎ|ウサギ|兎|虎|狐|キツネ|狼|ハムスター|パンダ|ペンギン|ライオン))の(シロ|クロ|タマ|ポチ|ハチ|モモ|ミケ|トラ|チビ|コロ|レオ|ソラ)(?=[がはと])")
+
+
+def call(text):
+    """「主人公は黒猫のクロ。」「クロという黒猫が」の名前と「主人公」を、何なのかが分かる言い方（黒猫）に替える。
+
+    生成モデルは、名前だけでは何を描くのかを決められない。英訳でも、クロは clo のような無い語になる。"""
+    if len(text) > 4000:
+        return text
+    used = set()
+    for _ in range(4):  # 名前の付いた人や動物が、何人かいることもある
+        told, who = _called(text)
+        if told == text or who in used:  # クロという猫とシロという猫。どちらも「猫」にすると、見分けられなくなる
+            break
+        used.add(who)
+        text = told
+    return re.sub(f"({_ANY})と、", r"\1と", text)  # 猫と、犬が遊ぶ。一緒にいるので、分けない
+
+
+def _called(text):
+    """名前を 1 つ替えた文と、替えた先の言い方。替える所が無ければ、書かれたままの文を返す。"""
+    if found := _HERO.search(text):
+        who, name = found[1], found[2]
+        rest = text[:found.start()] + text[found.end():]
+        if not rest.strip("。\n 　"):
+            return text, ""
+    elif found := _CALLED.search(text) or _PET.search(text):
+        who, name = (found[1], found[2]) if found.re is _PET else (found[2], found[1])
+        rest = text[:found.start()] + who + text[found.end():]
+    else:
+        return text, ""
+    start = r"(?:^|(?<=[^ァ-ヶー一-龥])|(?<=[。、\n]))"
+    names = "|".join(re.escape(one) for one in ("主人公", name) if one)
+    end = r"(?:ちゃん|くん|君|さん)?(?=[がはをにともへで、。]|の(?!子)|$)"
+    told = re.sub(rf"{start}(?:{names}){end}", lambda _: who, rest)
+    if told == rest and found.re is _HERO:  # 主人公は少年。朝起きる
+        if re.match(r"\s?[^。\nがは]{2,}(?:。|\n|$)", rest):
+            return f"{who}が{rest.lstrip()}", who
+        for kind in (f"(?:{_ANY})$", "[一-龥ァ-ヶー]{2,}$"):  # 主人公は赤い帽子の少年。少年が森を歩く
+            if (last := re.search(kind, who)) and (first := re.search(rf"(?:^|(?<=[、。\nでにとがはをへも]))(?:その|この)?{last[0]}(?=[がはをにともへ、])", rest)):
+                return rest[:first.start()] + who + rest[first.end():], who
+        return text, ""
+    return told, who
+
+
 def settle(text):
     """見た目だけを言う文を外し、そのあとで初めて出てくる所の名前に付ける。付ける所が無ければ、書かれたまま返す。"""
     def looks(said):

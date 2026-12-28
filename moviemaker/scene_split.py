@@ -30,7 +30,7 @@ _QUOTED = re.compile("「[^」]*」|『[^』]*』|\"[^\"]*\"")
 _HELD = 0xF0000  # 台詞の代わりに置く文字。貼り付けた文にある絵文字の書体（U+E000 から）とは、重ならない
 
 # 頼む言い方。絵にはならない
-_FILLER = re.compile(r"(?:^|(?<=[、。\n]))(?:えっと|えーと|ええと|あのー?|なんか|むかしむかし)、")
+_FILLER = re.compile(r"(?:^|(?<=[、。\n]))(?:えっと|えーと|ええと|あのー?|なんか|むかしむかし|昔々|昔むかし|むかし昔|昔|ある[日時]|あるとき)、")
 _PLEASE = re.compile(r"(?<=[てで])(?:ください|下さい|ほしい(?:です)?|欲しい(?:です)?|くれ|ね|よ)$")
 _SPOKEN = re.compile(rf"(?<=[{_STOPS}])(?:んだけど|んですけど|のですが|んです|のです|んだ|よね|よ|ね|の|さ|わ)$")
 _ORDER = re.compile(r"(?:(?<=[^で])で)?(?:よろしく)?お願い(?:いた)?します$|よろしく$")
@@ -67,7 +67,7 @@ _CLOSE = re.compile(r"^[^、]{1,30}(?:の(?:ど|ド|クローズ)?アップ|を�
 _SEASONS = re.compile(rf"^(?:(?:{_TIMES})は[^、はがを]{{1,12}}、?){{3,}}$")  # 春は桜、夏は海、秋は紅葉
 _IN_ORDER = re.compile(r"(?:(?:の|を)?順番?(?:で|に)|を(?:順番|順)に|を(?:それぞれ|順番に))(?:映して|見せて|流して)?$")  # 屋台、金魚すくい、花火の順で
 # 短い画面を続けて見せる動画。続く並びは、1 つずつ別の画面になる。「猫の動画。白い毛、青い目」は、1 匹の様子なので含めない
-_MONTAGE = re.compile(r"(?:CM|ＣＭ|コマーシャル|PV|MV|予告編?|ダイジェスト|総集編|スライドショー|[Vv]log|ブイログ|(?:思い出|旅行|オープニング|エンディング)の?(?:動画|映像|ムービー|ビデオ)|(?:怖い|こわい)話|ホラー(?:動画|映像|ムービー))$")
+_MONTAGE = re.compile(r"(?:CM|ＣＭ|コマーシャル|PV|MV|予告編?|ダイジェスト|総集編|スライドショー|[Vv]log|ブイログ|(?:思い出|旅行|オープニング|エンディング|紹介|宣伝|PR)の?(?:動画|映像|ムービー|ビデオ)|(?:怖い|こわい)話|ホラー(?:動画|映像|ムービー))$")
 _MILESTONE = re.compile("(?:出会い|デート|プロポーズ|告白|結婚式?|出産|誕生|入学式?|卒業式?|就職|旅立ち|別れ|再会|乾杯)$")
 _NEXT = re.compile(r"^(?:最後に|最後は|次に|次は|それから|続いて)")
 _ALL_SEASONS = re.compile("^(?:春夏秋冬|四季)の(?:日本の)?([^、。をがは]{1,12}?)(?:の(?:移り変わり|変化|移ろい))$|^(?:春夏秋冬|四季)の(?!森|里)([^、。をがは]{1,12}?)$|^([^、。をがは]{1,12}?)の四季(?:の(?:移り変わり|変化|移ろい|風景|景色))?$")
@@ -228,7 +228,8 @@ def _place_of(subject, does=""):
     """「夜の街を車」を「夜の街で車」にする。次の場面でも、同じ場所にいる。「帽子をかぶった少年」は、そのまま。"""
     if not re.search("歩|走|散歩|進|駆|泳|漂|旅|飛|渡|登|巡|滑|昇|降|横切|通|流|行|来|舞|落", does):
         subject = re.sub(rf"^.+を(?=[^{_STOPS}っをにで]+$)", "", subject)  # フリスビーを犬がくわえる。フリスビーは、場所ではない
-    return re.sub(rf"^(.+)[をに](?=[^{_STOPS}っをにで]+$)", r"\1で", scene_place.without(subject))
+    subject = re.sub(r"^[^、をにでがは]{1,6}から(?=(?:別の|大きな|小さな)?[^ぁ-ん]{1,8}$)", "", subject)  # 後ろから別の車。次の場面では、もう後ろからは来ない
+    return re.sub(rf"^(.+)[をにへ](?=[^{_STOPS}っをにでへ]+$)", r"\1で", scene_place.without(subject))
 
 
 def _meant(word, people, main):
@@ -244,9 +245,24 @@ def _meant(word, people, main):
     return (people or [main or word])[-1]
 
 
+_BOTH = re.compile(r"^(?:二人|2人|２人|ふたり)(?=[がは])|^(?=(?:二人|2人|２人|ふたり)で|お互い|(?:手|腕)を(?:つな|繋|組)|(?:見つめ|抱き|笑い|語り|話し)合)")
+_MEETS = re.compile(r"[がは](?:[^、がはを]{1,10}で)?([^、がはをでに]{1,14})[とに](?:出会|再会|会[いうっ])")
+_SEES = re.compile(r"^[^、がは]{1,12}が[^、がは]{1,10}のを(?:見|聞|待|眺)")  # 花が咲くのを見て喜ぶ。喜ぶのは、花ではない
+
+
+def _pair(before, who):
+    """2 人のことを、続く場面で「二人」と書いたときの、2 人の名前。決まらなければ空。"""
+    before, who = (re.sub("^.+で(?=.)", "", one) for one in (before, who))  # 屋上で女の子
+    if re.search("[^、]と[^、]", who) and all(_ALIVE.search(one) for one in who.split("と")):
+        return who
+    alone = before and "と" not in before + who and before != who and _ALIVE.search(before) and _ALIVE.search(who)
+    return f"{before}と{who}" if alone and not (_EVERYONE.search(before) or _EVERYONE.search(who)) else ""
+
+
 def _with_subjects(events, english, main=""):
     """2 つ目からの出来事に、省かれた主語を足す。場面は別々に作るので、書かないと、別の人になるか、誰も映らない。"""
     told, people = [], [main] if main else []
+    pair = ""  # いちばん後に一緒にいた 2 人
     for event in events:
         if event.startswith(_PART):  # 「カット1: 朝の街」。物の名前だけの場面
             told.append(event[1:])
@@ -268,23 +284,29 @@ def _with_subjects(events, english, main=""):
             continue
         if main and not _PRONOUN.match(main + "が"):
             event = _PRONOUN.sub(lambda found: _meant(found[0], people, main), event)
+        if pair and (both := _BOTH.match(event)):
+            event = (pair if both[0] else f"{pair}が") + event[both.end():]
+            main = pair
         body = re.sub(rf"^(?:{_TIMES})(?:、|(?:は|に)(?=[^、]*が))", "", event)
         body = _PLACE_LOOK.sub("", body)
         main = "" if re.match(rf"(?:{_TIMES})は", event) else main  # 春は桜が咲き、夏は花火が上がり。前の季節の物は、もう映らない
-        found = _SUBJECT.match(body)
+        found = None if main and _SEES.match(body) else _SUBJECT.match(body)
         named = _NAMED.search(event)
         if named and not (main and found):
             main = named[1]
             told.append(event)
         elif _TIME_PASSES.match(event) or _NOBODY.match(event) or _SENSED.match(body) or found and _AROUND.search(found[1]):
             # 遠くに塔が見える、宇宙船。人や動物でない物は、見る側にならない。場所は、carry が足す
-            shown = main and not (scene_place.is_place(main) and not _ALIVE.search(main) or _SENSED.match(body) and not _ALIVE.search(main))
+            shown = main and main not in event and not (scene_place.is_place(main) and not _ALIVE.search(main) or _SENSED.match(body) and not _ALIVE.search(main))
             told.append(f"{event}、{main}" if shown else event)
         elif found:
             who = _place_of(found[1].split("、")[-1] if not _ALIVE.search(found[1].split("、")[0]) else found[1], body[found.end():])
+            pair = "" if len({*people, who}) > 2 else _pair(main, who) or pair  # 3 人いれば、どの 2 人かは決まらない
             # 侍が歩く。敵が現れる。歩いていく。歩くのは、侍。少年が走る。電車が来る。乗り込む。乗り込むのは、少年
             if not main or not (_COMES.match(event) or _PRONOUN.match(event) or _ALIVE.search(main) and not _ALIVE.search(who)):
                 main = who
+            if met := _MEETS.search(event):
+                pair = _pair(who, met[1]) or pair
             told.append(event)
         elif main and people and not _ALIVE.search(main) and _PUTS_IT.match(event):
             told.append(f"{people[-1]}が{event}")  # 陶芸家がろくろを回す。粘土が壺になる。窯に入れる。入れるのは、陶芸家
@@ -314,7 +336,7 @@ def scenes(prompt, most=None):
         text = _NUMBERED.sub("\n", text)
     text = _BULLET.sub("", _HEADING.sub("\n" + _PART, text))
     if not english:
-        text = scene_look.settle(_FILLER.sub("", _BREAK.sub("。", text)))
+        text = scene_look.settle(scene_look.call(_FILLER.sub("", _BREAK.sub("。", text))))
         text = re.sub(r"(?<=[ぁ-んァ-ヶー一-龥])がね、", "が、", text)
         text = re.sub(r"(^|[。、\n\x01])([^、。\n]{0,12}[^、。\nるたいすだ])が、", r"\1\2が", text)  # 猫が、海辺を歩く
     while (cut := _FIGURES.sub("", text)) != text:  # 終わりに書かれた秒数と fps は、もう読んである
