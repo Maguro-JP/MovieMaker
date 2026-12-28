@@ -338,9 +338,12 @@ def clause_words(clause):
     return _GLOSSARY.get(clause)
 
 
+_FIXED_WORDS = {**_GLOSSARY, **_LONE_WORDS}
+
+
 def fixed_words(unit):
     """決めた英語がある単位の英語。clause_words の句に、「用語集の語＋風」「用語集の語＋の」と _LONE_WORDS を加える。"""
-    known = {**_GLOSSARY, **_LONE_WORDS}
+    known = _FIXED_WORDS
     word = unit.removesuffix("の")
     fixed = clause_words(unit) or known.get(word)
     look = _LOOK_CLAUSE.fullmatch(word)
@@ -963,7 +966,7 @@ _THINGS_ASKED = (
     ("赤ちゃん", "bab(?:y|ies)|infant", "baby"), ("おじいさん", "grand|old|elder", "old man"), ("おばあさん", "grand|old|elder", "old woman"),
     ("(?<!負け)犬", "dog|pup|hound", "dog"), ("猫", "cats?\\b|kitten|kitty", "cat"), ("(?<![てびじ])馬(?!が合)", "horse|pony|stallion|mare", "horse"),
     ("(?<!焼き)鳥|小鳥", "bird", "bird"), ("魚", "fish", "fish"),
-    ("(?<!押し)(?<!火の)車", "cars?\\b|vehicle|auto|truck|vans?\\b", "car"), ("電車|列車", "train|tram|railway", "train"), ("自転車", "bicycle|bik|cycl", "bicycle"),
+    ("(?<!押し)(?<!回し)(?<!火の)車", "cars?\\b|vehicle|auto|truck|vans?\\b", "car"), ("電車|列車", "train|tram|railway", "train"), ("自転車", "bicycle|bik|cycl", "bicycle"),
     ("飛行機", "plane|airplane|aircraft|jet|airliner", "airplane"), ("(?<!助け)船", "ship|boat|vessel|ferry|yacht", "ship"),
     ("傘", "umbrella|parasol", "umbrella"), ("花火", "firework|sparkler", "fireworks"),
     ("(?<![汗光炎花]の)滝", "waterfall|cascade", "waterfall"), ("虹", "rainbow", "rainbow"), ("(?<![雲人火光炎血砂緑花]の)海", "seas?\\b|seaside|seashore|ocean|beach|marine|underwater", "sea"),
@@ -1399,6 +1402,23 @@ def one_subject(source, translated):
 _BEAST = re.compile(r"(?:恐竜|ティラノサウルス|怪獣|モンスター|怪物|ドラゴン|竜|ライオン|獅子|虎|トラ|熊|クマ|鬼)[^、。犬狼]{0,12}[吠吼]え")
 
 
+# 食べ物を焼く動作。burn は焦がす絵、肉の bake は窯の絵になる。
+_GRILLED = re.compile("(?:肉|ステーキ|魚|サンマ|さんま|ソーセージ|焼き鳥|焼きそば|ハンバーグ)(?:[をが](?:[^、。をが]{0,8}[でにくら]|(?:ジュージュー|じゅうじゅう)と?)?焼|がグリル)")
+_FRIED = re.compile("(?:目玉焼き|卵焼き|玉子焼き|卵)を(?:[^、。をが]{0,8}[でにくら]|(?:ジュージュー|じゅうじゅう)と?)?焼")
+_BAKED = re.compile("(?:(?<!フライ)パン|ケーキ|クッキー|ピザ|マフィン|パイ|お菓子)[をが](?:[^、。をが]{0,8}[でにくら]|(?:ジュージュー|じゅうじゅう)と?)?焼")
+
+
+def _cooked(translated, verb):
+    ing, past = {"grill": ("grilling", "grilled"), "fry": ("frying", "fried"), "bake": ("baking", "baked")}[verb]
+    third = "fries" if verb == "fry" else verb + "s"
+
+    def said(found):
+        form = {"s": third, "es": third, "ing": ing, "ed": past, "t": past, "d": past}.get(found[1] or "", verb)
+        return form[0].upper() + form[1:] if found[0][0].isupper() else form
+    words = "burn(s|ing|ed|t)?" if verb == "bake" else "(?:burn(?=s|ing|ed|t|\\b)|bak(?=es|ing|ed)|bake(?!r))(s|es|ing|ed|t)?"
+    return re.sub(rf"\b{words}\b", said, translated, flags=re.IGNORECASE)
+
+
 def small_slips(source, translated):
     """訳の決まった癖を直す。恐竜の吠える声を bark（犬の声）に、1 人の踊りを A girl dance に、名前だけの指示を He's a cool guy にする。"""
     if _BEAST.search(source):
@@ -1409,6 +1429,13 @@ def small_slips(source, translated):
         translated = re.sub(r"\b(?:lick|pick|rub{1,2}|strok|touch|chew)(s|es|e|ed|ing)?\b(?= (?:(?:a|an|the|his|her|its|their)\b[^,.]{0,24}? )?heads?\b)",
                             lambda found: "pat" + {"s": "s", "es": "s", "ed": "ted", "ing": "ting"}.get(found[1], ""), translated)
         translated = re.sub(r"(heads?) on it\b", r"\1", translated)
+    if not re.search("焦|燃|焼き?[尽払失却]", source):
+        verb = next((verb for verb, asked in (("fry", _FRIED), ("grill", _GRILLED), ("bake", _BAKED)) if asked.search(source)), "")
+        translated = _cooked(translated, verb) if verb else translated
+    if "鉄板" in source:
+        translated = re.sub(r"\b(on|with|in) (a |the )?(hot )?iron\b(?! (?:plate|griddle))",
+                            lambda found: f"{found[1]} {found[2] or 'a '}{found[3] or 'hot '}iron griddle", translated)
+        translated = re.sub(r"\bironboard\b", "iron griddle", translated)
     if re.search("首を(?:横に|縦に|大きく)?振", source):
         translated = re.sub(r"\b(sh[ao]ok|shak(?:es?|ing)|nod(?:s|ded|ding)?)( (?:his|her|their|the)) neck\b", r"\1\2 head", translated)
     if not re.search("彼|彼女|[これそあ]れ", source):
