@@ -51,6 +51,9 @@ GLIDE_SIZE = .2  # 終わりまでに、どれだけ大きく（小さく）す�
 # 録音に入った「ザー」「サー」という一定の音を、声を残して小さくする
 # afftdn は音を 0.025 秒遅らせるので、終わりに足して、始めを同じだけ切る
 QUIET = "apad=pad_dur=0.025,afftdn=nr=16:nf=-25,atrim=start=0.025,asetpts=PTS-STARTPTS,"
+# 手ぶれ補正で、前後どれだけの秒をならすか。短いと揺れが残り、長いと、わざと振ったカメラの動きまで消える
+STEADY_SECONDS = .67
+MUSIC_FADE = 2  # BGM を、動画の終わりの何秒で小さくして終えるか
 COLORS = {"白": "#ffffff", "黄": "#ffe66d", "水色": "#83eaff", "桃": "#ffaccd"}
 JOINS = ("カット", "動作を合わせる", "クロスフェード")
 POSITIONS = ("下", "中央", "上")
@@ -94,6 +97,7 @@ class Clip:
     turn: str = UPRIGHT
     glide: str = GLIDES[0]
     hush: bool = False
+    steady: bool = False
 
     def filters(self):
         chain = [TURNS[self.turn], EFFECTS[self.effect]]
@@ -145,7 +149,7 @@ class Movie:
         data = asdict(self)
         for clip in data["clips"]:
             clip["path"] = local(clip["path"])
-            for key,usual in (("fade_through",False),("halves",""),("fade_side",""),("zoom",100),("turn",UPRIGHT),("glide",GLIDES[0]),("hush",False)):
+            for key,usual in (("fade_through",False),("halves",""),("fade_side",""),("zoom",100),("turn",UPRIGHT),("glide",GLIDES[0]),("hush",False),("steady",False)):
                 if clip[key] == usual:
                     del clip[key]  # 使っていない編集は、この項目を知らない版でも開けるようにする
         if not self.fill:
@@ -217,7 +221,7 @@ class Movie:
                     and all(type(x) is int for x in (c.brightness,c.contrast,c.saturation))
                     and -100 <= c.brightness <= 100 and 0 <= c.contrast <= 200
                     and 0 <= c.saturation <= 200 and type(c.denoise) is bool
-                    and c.effect in EFFECTS and c.turn in TURNS and c.glide in GLIDES and type(c.hush) is bool and c.position in POSITIONS and c.color in COLORS
+                    and c.effect in EFFECTS and c.turn in TURNS and c.glide in GLIDES and type(c.hush) is bool and type(c.steady) is bool and c.position in POSITIONS and c.color in COLORS
                     and 16 <= c.font <= 96 and isinstance(c.caption, str)):
                 raise ValueError(f"素材または設定を確認してください。{c.path}")
         return movie, list(dict.fromkeys(moved))
@@ -378,9 +382,9 @@ def caption_image(clip, width, height):
     return image
 
 
-def run_ffmpeg(args, cancelled):
+def run_ffmpeg(args, cancelled, folder=None):
     with tempfile.TemporaryFile() as log:
-        with ffmpeg_start(["-nostdin", "-v", "error", "-y", *args], stdout=subprocess.DEVNULL, stderr=log) as proc:
+        with ffmpeg_start(["-nostdin", "-v", "error", "-y", *args], stdout=subprocess.DEVNULL, stderr=log, cwd=folder) as proc:
             while proc.poll() is None:
                 if cancelled():
                     proc.kill()
@@ -796,6 +800,22 @@ def fitted(w, h, fill):
     return f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2", f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
 
 
+def steadying(args, filters, w, h, fps, folder, cancelled):
+    """手ぶれを直すフィルターを返す。先に filters までの絵を 1 回読み、揺れを folder に書き出しておく。
+
+    ファイルの場所に「:」などがあると、フィルターの書き方が壊れるので、folder の中の名前だけで渡す。"""
+    limit = f"maxshift={max(w, h)//12}:maxangle=.1"  # 揺れの大きな所に合わせて、全体を拡大しすぎない
+    try:
+        run_ffmpeg([*args, "-filter_complex_threads", "1", "-filter_complex",
+                    "[0:v:0]"+",".join([*filters, "vidstabdetect=shakiness=6:accuracy=12:result=shake.trf[v]"]),
+                    "-map", "[v]", "-f", "null", "-"], cancelled, folder)
+    except ValueError as exc:
+        if "vidstab" in str(exc):
+            raise ValueError("この PC の ffmpeg では、手ぶれを直せません。「手ぶれを補正」を外して、書き出してください。") from exc
+        raise
+    return f"vidstabtransform=input=shake.trf:smoothing={max(2, round(STEADY_SECONDS*fps))}:optzoom=1:interpol=bicubic:{limit}"
+
+
 def render(movie, destination, progress=lambda text: None, cancelled=lambda: False, preview=False):
     if not movie.clips:
         raise ValueError("素材を追加してください。")
@@ -837,17 +857,25 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                         lead = c.start / 1000 - moved_earlier(path, "a")
             args += ["-i", path]
             color = "" if c.still else source_color(source)
-            filters = [*([color] if color else []), timing, c.filters(),
-                       (size := fitted(w, h, movie.fill))[0], *gliding(movie, i), size[1], "setsar=1", f"fps={fps}",
+            size, frame = fitted(w, h, movie.fill)
+            filters = [*([color] if color else []), timing, c.filters(), size]
+            at = len(filters)  # 手ぶれを直すフィルターを入れる場所。書き出す大きさにしてから調べると、大きな映像でも速い
+            filters += [*gliding(movie, i), frame, "setsar=1", f"fps={fps}",
                        f"tpad=stop_mode=clone:stop_duration={duration}"]
+            quieter = ""  # 画面が暗くなる所では、音も一緒に小さくする
             if c.fade:
                 fade = min(.4, duration / 3)
                 if c.fade_side != "out" and not movie.fades_through(i):
                     filters.append(f"fade=in:d={fade}")
+                    quieter += f",afade=t=in:d={fade}"
                 if c.fade_side != "in" and not movie.fades_through(i + 1):
                     filters.append(f"fade=out:st={duration-fade}:d={fade}")
+                    quieter += f",afade=t=out:st={duration-fade}:d={fade}"
             # 素材ごとに行列が違うと、つないだ境目で色が変わる。どのクリップも BT.709 にそろえて書き出す。
             filters.append(BT709_FILTER)
+            if c.steady and not c.still:
+                progress(f"クリップ {i + 1} / {len(movie.clips)} の手ぶれを調べています")
+                filters[at:at] = [steadying(args, filters[:at], w, h, fps, root, cancelled)]
             graph = "[0:v:0]" + ",".join(filters)
             if c.caption.strip():
                 png = root / "caption.png"
@@ -862,7 +890,7 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             # 最初の音が壊れているときに、形の違う音が混ざって失敗する。
             if c.audio and not c.still:
                 voice = (f"[{sound}:a:0]atrim=start={lead}:end={lead + (c.end - c.start) / 1000},asetpts=PTS-{lead}/TB,"
-                         f"aresample=async=1:first_pts=0,{QUIET if c.hush else ""}atempo={c.speed},volume={c.volume/100}{both_sides(c.path)},apad[a]")
+                         f"aresample=async=1:first_pts=0,{QUIET if c.hush else ""}atempo={c.speed},volume={c.volume/100}{both_sides(c.path)}{quieter},apad[a]")
             else:
                 voice = "anullsrc=r=48000:cl=stereo[a]"
             part = f"part{i}.mkv"
@@ -873,19 +901,22 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                                # 絵が 10 秒より長く止まると、ffmpeg は次の絵を待たずに音だけを先に書き、
                                # あとから書いた映像の時刻が、つなぐときに乱れる。0 は、必ず待って時刻の順に書く指定
                                "-max_interleave_delta", "0",
-                               str(root / part)], cancelled)
+                               str(root / part)], cancelled, *([root] if c.steady and not c.still else []))
             parts.append("file " + part)
         listing = root / "clips.txt"
         listing.write_text("\n".join(parts), encoding="ascii")
         progress("映像と音声を結合中")
         args = ["-f", "concat", "-i", str(listing)]
+        long = sum(max(1, round(c.duration * fps)) for c in movie.clips) / fps
         if any(c.join != "カット" for c in movie.clips[1:]):
             joined = join_parts(movie, root, progress, cancelled, preview)
             if joined:
                 args = ["-i", str(joined)]
+                long = probe(joined).length / 1000
         if movie.music:
+            fade = min(MUSIC_FADE, long / 3)
             args += ["-stream_loop", "-1", "-i", str(Path(movie.music).resolve(strict=True)),
-                     "-filter_complex", f"[1:a]volume={movie.level/100}{both_sides(movie.music)}[bg];[0:a][bg]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mix]",
+                     "-filter_complex", f"[1:a]volume={movie.level/100}{both_sides(movie.music)},afade=t=out:st={long-fade}:d={fade}[bg];[0:a][bg]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mix]",
                      "-map", "0:v", "-map", "[mix]"]
         def check():
             if cancelled():

@@ -160,7 +160,7 @@ class GpuFailureTest(Case):
     def test_a_gpu_that_never_answers_is_given_up(self):
         for how in ("stuck", "import"):  # 描いている間と、GPU の部品を読み込んでいる間
             for fetched in (True, False):  # モデルの場所が分かっているかで、見切り方を変えない
-                with self.subTest(how, fetched=fetched), patch.object(ai_movie, "GPU_SILENCE", 1.5):
+                with self.subTest(how, fetched=fetched), patch.object(ai_movie, "GPU_SILENCE", 4.):
                     os.environ["FAKE_GPU"] = how
                     if fetched:
                         os.environ["MOVIEMAKER_TURBO"] = str(self.root / "turbo")

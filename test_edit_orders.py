@@ -277,7 +277,7 @@ class ReadingTests(unittest.TestCase):
 class UndoableTests(OrderCase):
     def test_what_the_editor_lacks_is_told_in_the_chat(self):
         """「変更できませんでした」だけでは、できないことなのか、言い方が悪いのかが分からない。"""
-        for text,part in (("手ブレを直して","手ブレを直す機能はありません"),("2番と3番の間に別の動画を入れて","＋ 素材を追加"),("いらないところ省いて","番号か秒で")):
+        for text,part in (("2番と3番の間に別の動画を入れて","＋ 素材を追加"),("いらないところ省いて","番号か秒で")):
             with self.subTest(text):
                 self.assertIn(part,self.sent(text,TRIO))
                 self.assertEqual(self.studio.movie,self.before)
