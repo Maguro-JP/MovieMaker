@@ -589,11 +589,19 @@ def with_cards(s, rest, cards):
 
 
 def with_length(s, parts):
-    """全体の長さの頼みと並んだ直しを、書いた順に掛ける。どれかが掛からなければ、何も変えない。元に戻すときは、まとめて 1 回で戻る。"""
+    """並んだ頼みを、書いた順に掛ける。どれかが掛からなければ、何も変えない。元に戻すときは、まとめて 1 回で戻る。"""
+    from . import chat_orders
+    from .chat_commands import asks_preview
+    def clips():
+        return len(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())).clips)
+    if any(asks_export(t) or asks_preview(t) or t.startswith(("続き","間を生成")) for t in map(normalized,parts[:-1])):
+        raise ValueError("書き出しと生成は、ほかの直しのあとに書いてください。何も変更していません。例: 全体を10秒に収めて書き出して")
     steps,before,row,redo,last = list(s.undo_stack),s.movie,s.timeline.currentColumn(),list(s.redo_stack),getattr(s,"last_adjustment",None)
-    told = []
+    told,first,count = [],None,clips()
     for part in parts:
         try:
+            if clips() != count and re.search(r"\d番|つ目|最後の|最初の|先頭|真ん中の|前半|後半",re.sub("「[^」]*」","",part)):
+                raise ValueError("前の頼みで、クリップの番号が変わります。")
             told.append(studio_command(s,part))
         except ValueError as error:
             if s.movie is not before:
@@ -601,8 +609,10 @@ def with_length(s, parts):
             s.undo_stack[:],s.redo_stack[:],s.last_adjustment = steps,redo,last
             s.update_labels()
             raise ValueError(f"「{part}」を掛けられないので、並んだ頼みも含めて、何も変更していません。1 つずつ送ってください。{error}") from None
-    if len(s.undo_stack) > len(steps)+1:
-        del s.undo_stack[len(steps)+1:]
+        if first is None and s.movie is not before:
+            first = s.undo_stack[-1]
+    if first is not None:
+        s.undo_stack[:] = [*steps,first][-100:]
     return "\n".join(told)
 
 
@@ -696,7 +706,8 @@ def studio_command(s, raw):
         s.last_adjustment = None
         s.commit(movie,row)
         return title_card.answer(movie,added)
-    if parts := edit_length.split(raw):
+    raw = re.sub("(ズーム(?:イン|アウト|アップ)?|拡大|縮小)し(?:ながら|つつ|てから)、?",r"\1して、",raw)
+    if parts := edit_length.split(raw) or (None if chat_orders.read(raw) else edit_length.split(raw,chat_orders.newer)):
         return with_length(s,parts)
     if asked := edit_length.read(raw):
         # 番号の無い「真ん中の2秒だけ」は、つながった 1 本の動画の真ん中なので、場面に分けない

@@ -19,7 +19,7 @@ _NOTHING = "何も変更していません。"
 _REMAKE = "動きを増やして長くするときは、編集画面を閉じて、作りたい動画の文の終わりに長さ（例: 30秒）を書いて送ると、新しく作れます。"
 
 _ALL = "(?:(?:この|今の)?(?:動画|映像|作品|ムービー)(?:の)?(?:全体|全部)?|全体|全部|すべて|合計|トータル|尺)(?:の?(?:長さ|時間|尺))?(?:を|は|で|が)?"
-_ONE = r"(?:(?P<number>\d{1,3})番目?(?:の?(?:クリップ|場面|シーン))?(?:を|は|の)?)"
+_ONE = r"(?:(?P<number>\d{1,3})番目?(?:の?(?:クリップ|場面|シーン))?(?:だけ)?(?:を|は|の)?)"
 _TIME = r"(?:(?P<minutes>\d{1,2})分)?(?:(?P<seconds>\d{1,4}(?:\.\d{1,2})?)秒)?(?P<half>半)?(?:間)?(?:くらい|ぐらい|ほど)?"
 _POLITE = "(?:て|たい)?(?:ください|下さい|ほしい|欲しい|もらえますか|くれますか|お願い(?:します)?|です)?[。!]*"
 _CENTER = "(?:真ん中|まんなか|中央|中間|中ほど)(?:あたり|辺り)?"
@@ -77,16 +77,18 @@ def read(text):
     return None
 
 
-def split(text):
-    """長さの頼みとほかの頼みを並べた文を、書いた順の 2 つに分ける。並んでいなければ None。"""
-    if len(text) > _LIMIT * 2 or read(text):
+def split(text, known=read):
+    """known で読める頼みとほかの頼みを並べた文を、書いた順に分ける。並んでいなければ None。"""
+    if len(text) > _LIMIT * 2 or known(text):
         return None
-    for m in re.finditer("て[、。,\\s]*|[、。,\n]+", text):
-        head, rest = text[:m.end()].strip("、。, \n"), text[m.end():].strip()
-        if not head or not rest or head.count("「") != head.count("」"):
-            continue
-        if read(head) or read(rest):
-            return head, rest
+    marks = [0, *(m.end() for m in re.finditer("て[、。,\\s]*|[、。,\n]+", text) if m.end() < len(text)), len(text)]
+    if not 2 < len(marks) <= 12:
+        return None
+    spans = sorted(((a, b) for i, a in enumerate(marks) for b in marks[i + 1:]), key=lambda span: span[0] - span[1])
+    for a, b in spans[1:]:
+        parts = [part for part in (part.strip("、。, \n") for part in (text[:a], text[a:b], text[b:])) if part]
+        if len(parts) > 1 and all(part.count("「") == part.count("」") for part in parts) and known(text[a:b].strip("、。, \n")):
+            return parts
     return None
 
 

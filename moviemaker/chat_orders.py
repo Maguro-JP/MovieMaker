@@ -52,7 +52,7 @@ _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
     ("cannot:reverse", "逆再生|(?:巻き?戻し|まきもどし)(?:みたいに|のように|風に)?|逆(?:から|回し)(?:に|で)?(?:再生)?"),
     ("turn", rf"(?:上下(?:が|を|に|は)?(?:反転|逆(?:さま|さ|向き)?|さかさま|ひっくり返)|逆さま|さかさま)(?:(?:だから|なので|なんで)(?=直)|に?(?:なって(?:い)?る|映って(?:い)?る)(?:から|ので|のを?)?(?=直))?|(?:{_N}度)?(?:右|左|時計回り|反時計回り)?(?:に|へ)?(?:{_N}度)?(?:回転|回し|回(?=して)|傾け)|{_N}度"),
     ("glide", "(?:ゆっくりと?|だんだん|徐々に|じわじわと?|少しずつ)(拡大|縮小|ズームアウト|ズーム(?:イン|アップ)?)(?:する(?:動き|の)(?=を|は)|していく動き|の動き)?|カメラの(?:動き|ズーム)(?=を?(?:やめ|止め|なし|無し|外し|消し|なくし|無くし))"),
-    ("fill", "(?:画面)?いっぱいに|画面全体に(?=し)|(?:余白|黒い?(?:帯|余白|縁|枠|ふち))(?:を|は|が)?(?:付けずに|つけずに|(?:出|入ら|付か|つか)ないように|なし(?:に|で))"),
+    ("fill", "(?:画面)?いっぱい(?:に|(?=を?(?:やめ|止め)))|画面全体に(?=し)|(?:余白|黒い?(?:帯|余白|縁|枠|ふち))(?:を|は|が)?(?:付けずに|つけずに|(?:出|入ら|付か|つか)ないように|なし(?:に|で))"),
     ("margin", "余白|黒い?(?:帯|余白|縁|枠|ふち)"),
     ("zoom", rf"(?:真ん中|まんなか|中央|中心)?(?:を|に)?(?:({_N})(倍|%|パーセント)に?)?(拡大|縮小|ズームアウト|ズーム(?:イン|アップ)?|アップ(?=に))"),
     ("cannot:crop", "切り抜[いき]|くり抜[いき]|トリミング|クロップ"),
@@ -81,7 +81,7 @@ _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
     ("dup", "複製|コピー|(?:もう(?:一度|一回|1回|1度))?(?:繰り返し|くり返し|くりかえし|リピート)"),
     ("split", "分割|分け|割っ|区切っ"), ("two", "[2二]つに"),
     ("bgm", "BGM|音楽|曲"),
-    ("hush", "(?:(?:音声?|声|マイク|録音)の(?:ノイズ|雑音)|雑音|ノイズ音|ホワイトノイズ|(?:ザー+|サー+|ジー+|シャー+)[ッっ]?(?:と(?:いう|いった)|って(?:いう)?)?(?:音|ノイズ|雑音))(?:の?(?:軽減|除去))?"), ("sound", "音声|音量|音|ボリューム|サウンド"),
+    ("hush", "(?:(?:音声?|声|マイク|録音)の?(?:ノイズ|雑音)|雑音|ノイズ音|ホワイトノイズ|(?:ザー+|サー+|ジー+|シャー+)[ッっ]?(?:と(?:いう|いった)|って(?:いう)?)?(?:音|ノイズ|雑音))(?:[のを]?(軽減|除去))?"), ("sound", "音声|音量|音|ボリューム|サウンド"),
     ("caption", "(?:字幕|テロップ|文字|キャプション|テキスト|字)(?:の(?:文字?|内容|中身|言葉|文章|文面|フォント|字)(?!サイズ))?"),
     ("pace", "再生速度|速度|スピード|速さ|テンポ|動き"),
     ("item", "明るさ|彩度|コントラスト"),
@@ -331,16 +331,19 @@ def _order(tokens):
     if any(kind == "tone" and _DISLIKED.match(m.string[m.end():]) for kind, _, m in tokens):
         return None if times else order("cannot", _CANNOT["cast"])
     if has(("fill", "margin", "whole")) and alone("fill", "margin", "whole", "drop", "add"):
-        if times or "margin" in kinds and not has(("drop", "add")) or {"fill", "drop"} <= kinds and "margin" not in kinds:
+        if times or "margin" in kinds and not has(("drop", "add")) or {"fill", "margin", "drop"} <= kinds:
             return None
-        return order("fill", "whole" not in kinds and "add" not in kinds)
+        return order("fill", "whole" not in kinds and "add" not in kinds and not ("fill" in kinds and "drop" in kinds))
     if "glide" in kinds and alone("glide", "drop", "add"):
         way = next(m[1] for kind, _, m in tokens if kind == "glide")
         if times or way is None and "drop" not in kinds:
             return None
         return order("adjust_to", {"glide": GLIDES[0] if "drop" in kinds else GLIDES[2] if way in ("縮小", "ズームアウト") else GLIDES[1]})
-    if "hush" in kinds and has(("drop", "down")) and alone("hush", "drop", "down"):
-        return order("adjust_to", {"hush": True})
+    if "hush" in kinds and alone("hush", "drop", "down", "add"):
+        cut = next(m[1] for kind, _, m in tokens if kind == "hush")  # 「音のノイズ軽減をやめて」は、元に戻す頼み
+        if not times and (cut and "down" not in kinds or not cut and has(("drop", "down"))):
+            return order("adjust_to", {"hush": not (cut and "drop" in kinds)})
+        return None
     if "zoom" in kinds and alone("zoom", "drop"):
         m = next(m for kind, _, m in tokens if kind == "zoom")
         if m[1] and "drop" in kinds:
@@ -363,6 +366,9 @@ def _order(tokens):
         if not alone("move", "edge", "beside", "order") or "all" in clips:
             return None
         if beside and len(clips) == 2:
+            spots = [kind for kind, _, _ in tokens if kind in ("clip", "edgeclip", "beside")]
+            if spots.index("beside") == 1:  # 「3番の後ろに1番を移動して」は、あとに書いた方を動かす
+                clips.reverse()
             return order("move", ("beside", beside))
         if len(clips) < 2 and len(edges) == 1 and not beside:
             return order("move", (edges.pop(), 0))
@@ -585,6 +591,12 @@ def read(text):
 def fresh(orders, movie):
     """この読み方でしか掛けられない頼みが入っているか。"""
     return any(one.fresh or one.kind == "fade" and len(movie.clips) > 1 and not one.clips for one in orders)
+
+
+def newer(text):
+    """拡大、カメラの動き、余白、音のノイズ軽減だけの頼みか。ほかの読み方は、この頼みを読み飛ばす。"""
+    orders = read(text)
+    return bool(orders) and all(one.kind in ("zoom", "fill", "adjust_to") for one in orders)
 
 
 def beyond(orders, movie, row):
@@ -890,13 +902,13 @@ class _Work:
 
     def do_fill(self, one):
         if one.value != self.movie.fill:
-            self.told.append("余白を付けずに、画面いっぱいに映すようにしました。はみ出す所は切れます。" if one.value else "映像を切らずに、余白を付けて収めるようにしました。")
+            self.told.append("動画の全体を、余白を付けずに、画面いっぱいに映すようにしました。はみ出す所は切れます。" if one.value else "映像を切らずに、余白を付けて収めるようにしました。")
         self.movie = replace(self.movie, fill=one.value)
 
     def do_zoom(self, one):
         def make(clip):
             if one.value == "off":
-                return replace(clip, zoom=100)
+                return replace(clip, zoom=100, glide=GLIDES[0])
             way, amount = one.value
             size = round(amount) if way == "in" and amount else clip.zoom+(30 if way == "in" else -30)
             if way == "out" and (clip.zoom == 100 or amount):

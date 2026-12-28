@@ -75,6 +75,43 @@ class FrameTests(_OrderCase):
                 self.assertEqual(self.studio.movie.clips[0].glide, "なし")
         self.assertEqual(edit_reading("カメラがゆっくりズームインして、少女が笑う"), "")
 
+    def test_grouped_words_reach_only_the_named_clips(self):
+        five = tuple(Clip(f"{name}.mp4", 4000, 4000, True) for name in "abcde")
+        for text, rows in (("2番以降を全部モノクロにして", "bcde"), ("2番から4番は全部モノクロにして", "bcd"), ("最後の2つを全部モノクロにして", "de"),
+                           ("2番以降は全体的にモノクロにして", "bcde"), ("2番から4番をモノクロにして、3番はそのままで", "bd"),
+                           ("2番から4番をモノクロにして、3番はモノクロにしないで", "bd"), ("後ろから2番目をモノクロにして", "d"), ("最後の一つをモノクロにして", "e"),
+                           ("2つおきにモノクロにして", "ad"), ("2番目から最後までモノクロにして", "bcde"), ("2番を明るくして、それ以外はモノクロにして", "acde")):
+            with self.subTest(text):
+                reply = self.sent(text, five)
+                self.assertEqual("".join(Path(c.path).stem for c in self.studio.movie.clips if c.effect == "モノクロ"), rows, reply)
+        for text in ("3番の後ろに1番を移動して", "1番を3番の後ろに移動して"):
+            with self.subTest(text):
+                self.sent(text, five)
+                self.assertEqual("".join(Path(c.path).stem for c in self.studio.movie.clips), "bcade")
+
+    def test_a_number_after_the_order_changed_is_refused(self):
+        self.refused(FOUR, ((("2番の真ん中の1秒を消して3番を明るくして", "2番を2回繰り返して、4番を消して", "真ん中の1秒を消して最後の1つを明るくして"), "番号が変わります"),
+                            (("書き出して全体を6秒に収めて",), "ほかの直しのあと")))
+
+    def test_a_length_between_other_requests_is_kept(self):
+        for text, seconds in (("明るくして、全体を6秒に収めて、モノクロにして", 6), ("音を消して、もう少し短くして、縦長にして", 7.2), ("字幕を「旅」にして2番だけもっと短くして", 7.5)):
+            with self.subTest(text):
+                reply = self.sent(text, FOUR)
+                self.assertAlmostEqual(sum(c.duration for c in self.studio.movie.clips), seconds, delta=.1, msg=reply)
+        self.sent("ゆっくりズームしながら明るくして", FOUR)
+        clip = self.studio.movie.clips[0]
+        self.assertEqual((clip.glide, clip.brightness > 0), ("ゆっくり近づく", True))
+
+    def test_the_hiss_setting_is_taken_off_by_words(self):
+        for text in ("音のノイズ軽減をやめて", "雑音の軽減をやめて"):
+            with self.subTest(text):
+                self.sent(text, (Clip("a.mp4", 4000, 4000, True, hush=True),))
+                self.assertFalse(self.studio.movie.clips[0].hush)
+        for text in ("音のノイズを軽減して", "音声ノイズを軽減して"):
+            with self.subTest(text):
+                self.sent(text, FOUR)
+                self.assertEqual((self.studio.movie.clips[0].hush, self.studio.movie.clips[0].denoise), (True, False))
+
     def test_a_hiss_is_not_taken_for_the_whole_sound(self):
         for text in ("ザーという音を消して", "雑音を消して", "音のノイズを減らして", "サーっていう音を小さくして"):
             with self.subTest(text):
