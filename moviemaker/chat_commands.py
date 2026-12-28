@@ -422,6 +422,9 @@ def edit_clip(c, text):
     if "ノイズ" in text:
         # 「ノイズなし」「ノイズを消して」は、ノイズを減らす頼みなので、オンにする。
         changes["denoise"] = not re.search("ノイズ(?:軽減|除去|補正)"+_UNWANTED,text)
+    from .silence import MIXED
+    if MIXED.search(text):  # 音の無い所を切り取る頼みで、全部の音を消さない
+        raise ValueError("音の無い所を切り取るときは、「無音のところを切り取って」だけで送ってください。何も変更していません。")
     # 「雑音を消して」「足音を消して」の「音」は、ほかの語の一部なので、音を消す頼みとして読まない。
     if "無音" in text or "ミュート" in text or re.search("(?<![一-鿿])(?:音|音声)[をも]?(?:消し|消す|なくし|無くし|なくす|無くす)",text):
         changes["volume"] = 100 if "解除" in text else 0
@@ -1948,7 +1951,8 @@ def edit_reading(text):
     from .scene_words import read as reads_words
     from .edit_length import read as reads_length, split as split_length
     from .title_card import read as reads_card, read_change, split
-    if reads_words(text):
+    from .silence import asks
+    if reads_words(text) or asks(text):
         return "exact"
     if apart := split(text):
         return edit_reading(apart[0])  # 残りが情景の文なら、新しい動画の頼みとして読む

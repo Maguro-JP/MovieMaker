@@ -81,7 +81,7 @@ def split(text, known=read):
     """known で読める頼みとほかの頼みを並べた文を、書いた順に分ける。並んでいなければ None。"""
     if len(text) > _LIMIT * 2 or known(text):
         return None
-    marks = [0, *(m.end() for m in re.finditer("て[、。,\\s]*|[、。,\n]+", text) if m.end() < len(text)), len(text)]
+    marks = [0, *(m.end() for m in re.finditer("ずに[、,]?|て[、。,\\s]*|[、。,\n]+", text) if m.end() < len(text)), len(text)]
     if not 2 < len(marks) <= 12:
         return None
     spans = sorted(((a, b) for i, a in enumerate(marks) for b in marks[i + 1:]), key=lambda span: span[0] - span[1])

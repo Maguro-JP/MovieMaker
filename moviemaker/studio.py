@@ -22,6 +22,7 @@ from .gpu_setup import awake_while
 from .movie_player import SLOW_NOTE, MediaStatus, MoviePlayer, PlaybackState
 from .playback import Playback, SeekBar, takes_space
 from .window_fit import fit, keep_inside, room
+from . import silence
 from .save_location import (existing_folder, moved_note, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4, work_folder)
 
@@ -96,6 +97,17 @@ class Encode(QThread):
             saved = render(self.movie, self.path, self.stage.emit, self.isInterruptionRequested, self.preview)
             if saved:
                 self.moved, self.path = moved_note(self.path, saved), saved
+        except Exception as exc:
+            self.error = str(exc) or type(exc).__name__
+
+
+class SilenceJob(Encode):
+    """音の無い所を探す。長い素材では数秒かかるので、画面を止めないように裏で読む。"""
+    result = None
+
+    def run(self):
+        try:
+            self.result = silence.tighten(self.movie, self.isInterruptionRequested, self.stage.emit)
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 
@@ -290,6 +302,11 @@ class Studio(QDialog):
         field("volume", "音量", number(0, 200, " %"))
         field("hush", "音の補正", QCheckBox("音のノイズを軽減"))
         self.fields["hush"].setToolTip("録音に入った「ザー」「サー」という音を小さくします。")
+        tighten = QPushButton("音の無い所を切り取る")
+        tighten.setToolTip("話していない 0.6 秒より長い間を、全部のクリップから切り取ります。「元に戻す」で戻せます。")
+        tighten.clicked.connect(self.cut_silence)
+        tighten.setAutoDefault(False)  # 数の欄での Enter で押されないようにする
+        form.addRow("", tighten)
         page("字幕")
         caption = QPlainTextEdit(objectName="instruction")
         caption.setTabChangesFocus(True)  # Tab で次の欄へ進む。字幕に、タブの文字は要らない
@@ -1310,6 +1327,11 @@ class Studio(QDialog):
         note = CLOSE_NOTE if self.close_asked and self.job and not self.job.isInterruptionRequested() else ""
         self.status.setText("\n".join(filter(None, (text, note))))
 
+    def cut_silence(self):
+        """音の無い所を、全部のクリップから切り取る。"""
+        if self.movie.clips and not self.job:
+            self.start_job(SilenceJob(self.movie, "", False, self))
+
     def insert_motion(self, job):
         row, bridge = job.options[:2]
         clips = list(job.movie.clips)
@@ -1337,6 +1359,10 @@ class Studio(QDialog):
             self.status.setText(job.error)
         elif isinstance(job, MotionJob):
             self.insert_motion(job)
+        elif isinstance(job, SilenceJob):
+            movie, told = job.result
+            self.commit(movie, 0)
+            self.status.setText(told)
         elif job.preview:
             self.status.setText("完成プレビューを作成しました。")
             dialog = Playback(job.path, self, following=self.export_button.text())
