@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 import re
 import unicodedata
-from .cutting import EFFECTS
+from .cutting import EFFECTS, TURNS, UPRIGHT, turned
 
 
 def match(pattern, text):
@@ -75,6 +75,11 @@ _UNWANTED = "(?:だけ|のみ)?(?:は|を|も|が)?(?:いら(?:ない|ん)|要�
 _LOOK_OFF = ("(?:の?(?:効果|エフェクト))?(?:"+_UNWANTED+"|(?:だけ|のみ)?(?:は|を|も)?(?:取っ(?!てお|とい|とく)|取り除|取り消|取り払|なくし|無くし|抜い)"
              "|(?:だけ|のみ)?(?:は|を|も|が)?[、,](?:(?:やめ|止め|外し|消し|取っ(?!てお|とい|とく)|取り除い|取り消し|取り払っ|なくし|無くし|抜い)て"
              "|(?:なし|無し|オフ|解除|削除|不要|(?:いら|要ら)(?:ない|ん))(?:(?:に|で|です)?(?:して|お願い|ください|下さい|[。、,!]|$))))")
+_WAYS = ("左右反転","上下反転","右回転","左回転","半回転")
+# 効果の名前はあるが、付ける頼みではない文（嫌がる、弱める、字幕や音が相手）
+_LOOKS = "(?:"+"|".join(name for name in (*EFFECTS,*_WAYS) if name not in ("なし","明るく"))+")"
+_NOT_THE_PICTURE = re.compile(_LOOKS+"(?:な|だ)?(?:の|感じ)?(?:は|が|を|も)?(?:嫌|いや(?!し)|きらい|好きじゃ|好きでは|気に(?:な|入ら)|弱|薄|控え)"
+                              "|"+_LOOKS+"の(?:字幕|文字|テロップ|BGM|音)|(?:字幕|文字|テロップ|BGM|音楽|音量|音声?)(?:だけ)?(?:を|は|も)"+_LOOKS,re.I)
 _MORE = "(?:(?:もっと|もう少し|もうちょっと|少し|すこし|ちょっと)(?:だけ)?)"
 # 続く項目は 3 つまで（項目は 4 つしか無い）。数を限らないと、項目の名前を並べた長い文で、読む時間が文字数の 2 乗で増える。
 _SHARED_MOVE = ("(?:も|と|、|,|・|や)(?:(?:明るさ|彩度|コントラスト|音量)(?:も|と|、|,|・|や|を|は|だけ)*){1,3}"
@@ -451,14 +456,26 @@ def edit_clip(c, text):
     # 効果は、要らないと書かれた物を外し、付けると書かれた物を付ける。掛かっていない効果を「やめて」と
     # 言われたときは、ほかの効果を残す（何も変えない）。
     look = text.replace("白黒","モノクロ")
+    if _NOT_THE_PICTURE.search(look):
+        raise ValueError("変更できませんでした。映像の色や向きをどう変えるかが決まりません。「暖かい色にして」「暖かい色をやめて」のように送ってください。")
     for effect in EFFECTS:
         if effect not in ("なし","明るく") and effect in look:
             if not re.search(effect+_LOOK_OFF,look):
                 changes["effect"] = effect
             elif changes.setdefault("effect",c.effect) == effect:
                 changes["effect"] = "なし"
-    if re.search("(?<![右左半])回転"+_LOOK_OFF,text) and changes.setdefault("effect",c.effect) in ("右回転","左回転","半回転"):
-        changes["effect"] = "なし"  # 「回転をやめて」は、どちらに回したかを言わない
+    way = c.turn
+    for name in sorted((name for name in _WAYS if name in look),key=look.index):
+        if not re.search(name+_LOOK_OFF,look):
+            way = turned(way,name)
+        elif way == name:
+            way = UPRIGHT
+        elif name == "左右反転" and way.endswith("と左右反転"):
+            way = way.split("と")[0]
+    if re.search("(?<![右左半])回転"+_LOOK_OFF,text):  # どちらに回したかを言わない
+        way = "左右反転" if way.endswith("と左右反転") else UPRIGHT if way.endswith("回転") else way
+    if way != c.turn:
+        changes["turn"] = way
     if re.search("(?:効果|エフェクト)"+_UNWANTED,text):
         changes["effect"] = "なし"
     if "クロスフェード" in text:
@@ -1170,7 +1187,7 @@ _KANJI_EDGE = re.compile("((?:冒頭|最初|先頭|末尾|最後)の?)([一二�
 _TRIM = re.compile("("+_CUT_VERB+")|[消省][しくいす]|捨て|いら|要ら|不要|飛ば|とばし|スキップ|取り除|除い|抜[いく]|外[しす]|なく[しす]|無く[しす]|詰め|縮め|短く|落と|トリム|トリミング|取って|取っ払|取り去|除去|消去|切除|デリート|cut|けし[てた]|消え|きって|きり(?:とっ|取っ)て|けずっ|とって|はぶい|すてて|使わな|必要な|[な無]し[でに]|いりま|要りま|消そ|取り払|(?<!区)(?<!横)切[りろれ](?!替|かえ)|削[りろれ]|省略|どけて|どかし|のけて|破棄|没に|なかったこと|不必要|排除|[バば]っ?[サさ][リり]|から(?:始|スタート)",re.I)
 _OTHER_CLIP = re.compile("(?:最後|最初|先頭|末尾|冒頭|次|前|後ろ|真ん中|それぞれ|各|ほか|他)の?(?:クリップ(?=[のをはも、最冒末先])|カット(?=の))")
 _TRIM_OBJECT = re.compile("(?:(音|音声)|字幕|テロップ|声|BGM|音楽|ノイズ|効果|"
-                          +"|".join(name for name in (*EFFECTS,"白黒") if name not in ("なし","明るく"))+"|フェード(?:アウト|イン)?|色)(?:を|は|が|も|だけ|全部|全て|すべて)*$",re.I)
+                          +"|".join(name for name in (*EFFECTS,*TURNS,"白黒") if name not in ("なし","明るく",UPRIGHT))+"|フェード(?:アウト|イン)?|色)(?:を|は|が|も|だけ|全部|全て|すべて)*$",re.I)
 _KEEP = re.compile("(?:の?(?:部分|ところ|区間))?(?:だけ(?:を|に)?(?:残|し|使|切り出|抜き出)|(?:を|は)(?:残|切り出|抜き出))")
 # 同じ意味の言い方を、上の読み方にそろえる。
 _EDGE_WORDS = [(re.compile(pattern),new) for pattern,new in (
@@ -1916,19 +1933,27 @@ def _told_only(text):
 def edit_reading(text):
     """Classify the text: "" for a new video, "exact" for an edit made only of edit words,
     "loose" for an edit that still has other words but ends by asking for an edit."""
+    from .edit_targets import expand
     text = unicodedata.normalize("NFKC",text).strip()
+    try:
+        # 何番まであるかは編集の画面が確かめるので、書いた番号より 1 つ多くあることにして読む
+        text = expand(text,max([4,*map(int,re.findall(r"\d{1,3}",text[:200]))])+1)
+    except ValueError:
+        pass
     t = _ordinals(re.sub(r"\s+","",text))
     if t in ("編集","動画編集") or asks_preview(text) or _JOIN.match(text):
         return "exact"
     from .chat_orders import read
     # 決まった言い方の読み取りで足りない文は、語に分ける読み方と、様子だけを伝えた文の読み方でも確かめる。
     from .scene_words import read as reads_words
-    from .edit_length import read as reads_length
+    from .edit_length import read as reads_length, split as split_length
     from .title_card import read as reads_card, read_change, split
     if reads_words(text):
         return "exact"
     if apart := split(text):
         return edit_reading(apart[0])  # 残りが情景の文なら、新しい動画の頼みとして読む
+    if apart := split_length(text):
+        return "exact" if all(edit_reading(part) for part in apart) else ""
     return _edit_reading(text,t) or ("exact" if read(text) or reads_card(text) or read_change(text) or reads_length(text) or _told_only(text) else "")
 
 

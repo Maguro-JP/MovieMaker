@@ -28,10 +28,12 @@ _TINT = "(?:緑|紫|ピンク|レトロ|シネマ|映画|フィルム)"
 _LIKE = "(?:っぽ[いく]|風|みたい[なに]|のよう[なに]|の?(?:感じ|雰囲気)(?=に)|系|調)"
 _OLD = "(?:昔|古い|昭和)の?(?:映画|フィルム|映像|ビデオ)"
 _NIGHT, _EVENING = "夜|真夜中|月夜|月明かり", "夕方|夕焼け|夕日|夕暮れ|黄昏"
+_DISLIKED = re.compile("(?:の|色)?(?:を|が|は)?(?:直|なお|治|抑え|弱|薄|嫌|気に)")
 _TONES = ("古い映画", "夜の色", "夕方の色", "暖かい色", "冷たい色")
 
 # (語の種類, 書き方)。上から順に試すので、長く決まった書き方を先に置く。
 _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
+    ("whole", "(?:全体|端|はし)(?:が|も|まで)(?:入る|映る|見える|切れない)ように|切らずに(?=収め|おさめ)|(?<=ずに)(?:収め|おさめ)"),
     # どこを（時間）
     ("range", rf"({_N})(?:{_SEC})?(?:から|[~〜-])({_N}){_SEC}(?:まで)?{_PART}"),
     ("since", rf"({_N}){_SEC}(?:以降|以後|(?:から|より)(?:後ろ?|あと|先|{_TAIL})(?:まで)?|から){_PART}"),
@@ -49,7 +51,10 @@ _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
     # この画面ではできないこと。頼みの全部がこれだけのとき、理由と代わりの言い方を返す
     ("cannot:reverse", "逆再生|(?:巻き?戻し|まきもどし)(?:みたいに|のように|風に)?|逆(?:から|回し)(?:に|で)?(?:再生)?"),
     ("turn", rf"(?:上下(?:が|を|に|は)?(?:反転|逆(?:さま|さ|向き)?|さかさま|ひっくり返)|逆さま|さかさま)(?:(?:だから|なので|なんで)(?=直)|に?(?:なって(?:い)?る|映って(?:い)?る)(?:から|ので|のを?)?(?=直))?|(?:{_N}度)?(?:右|左|時計回り|反時計回り)?(?:に|へ)?(?:{_N}度)?(?:回転|回し|回(?=して)|傾け)|{_N}度"),
-    ("cannot:zoom", rf"(?:{_N}倍に?)?(?:拡大|縮小|ズーム(?:イン|アウト|アップ)?)"),
+    ("cannot:zoom", "(?:ゆっくり|だんだん|徐々に|じわじわ)(?:拡大|縮小|ズーム(?:イン|アウト|アップ)?)"),
+    ("fill", "(?:画面)?いっぱいに|画面全体に(?=し)|(?:余白|黒い?(?:帯|余白|縁|枠|ふち))(?:を|は|が)?(?:付けずに|つけずに|(?:出|入ら|付か|つか)ないように|なし(?:に|で))"),
+    ("margin", "余白|黒い?(?:帯|余白|縁|枠|ふち)"),
+    ("zoom", rf"(?:真ん中|まんなか|中央|中心)?(?:を|に)?(?:({_N})(倍|%|パーセント)に?)?(拡大|縮小|ズームアウト|ズーム(?:イン|アップ)?|アップ(?=に))"),
     ("cannot:crop", "切り抜[いき]|くり抜[いき]|トリミング|クロップ"),
     # 何を、どんな値に
     ("effect", "(モノクロ|白黒|セピア|ぼかし?|シャープ)(?:色|映画|写真|画像)?(?:みたいに|のように|っぽく|っぽい感じ|風|調)?"),
@@ -117,7 +122,7 @@ _BETWEEN = re.compile("の?(?:間|あいだ)")
 # 動詞のあとの活用。ここで 1 つの頼みが終わる
 _END = re.compile("(?:し|させ|やっ|(?<=持って)(?:き|い[っき]?)|(?<=もって)(?:き|い[っき]?))?(?:て(?:み(?:て|たい)|おいて|しまって)?|で(?:みて|おいて)|(?<=つない)で|(?<=繋い)で|たい|とい?て|ちゃって)"
                   "|する|します|しましょう|しよう|(?<=[^き])(?:に|で)?お願い(?:します|できますか)?")
-_ACTIONS = frozenset(("effect", "tone", "turn", "mirror", "size", "fps", "speed", "times", "level", "both", "fadein", "fadeout", "fade", "cross", "swap", "dup", "split",
+_ACTIONS = frozenset(("fill", "margin", "whole", "zoom", "effect", "tone", "turn", "mirror", "size", "fps", "speed", "times", "level", "both", "fadein", "fadeout", "fade", "cross", "swap", "dup", "split",
                       "bad", "color", "bright", "dark", "up", "down", "fast", "double", "slow", "vivid", "deep", "pale", "short", "mute", "drop",
                       "keep", "move", "add", "goal", "quote", "pos", "purpose", "sort", "connect", "number"))
 _VERBS = _ACTIONS | {"change", "reverse", "to", "particle", "polite", "soft"}
@@ -290,9 +295,11 @@ def _size(tokens):
 
 _CANNOT = {
     "reverse": "逆再生は、動画編集ではできません。"+_NOTHING+"速さを変えるときは「2倍速にして」「ゆっくりにして」のように送ってください。",
-    "zoom": "画面の拡大や縮小（ズーム）は、動画編集ではできません。"+_NOTHING+"字幕なら「字幕を大きくして」、画面の縦横なら「縦長にして」で変えられます。",
+    "zoom": "少しずつ拡大していく動きは、動画編集ではできません。"+_NOTHING+"初めから大きく映すときは「1.5倍に拡大して」のように送ってください。",
     "crop": "画面の一部の切り抜きは、動画編集ではできません。"+_NOTHING+"時間を切り取るときは「最初の3秒をカットして」、画面の縦横は「縦長にして」のように送ってください。",
     "tint": "その色に寄せる直しは、動画編集ではできません。"+_NOTHING+"選べるのは「暖かい色にして」「冷たい色にして」「夕方っぽくして」「夜っぽくして」「古い映画みたいにして」です。",
+    "cast": "映像の色かぶりを、測って直すことはできません。"+_NOTHING+"赤みや黄色みを抑えるときは「冷たい色にして」、青みを抑えるときは「暖かい色にして」、"
+            "前に付けた色を外すときは「エフェクトをなしにして」と送ってください。",
     "turn": "回せるのは、90 度ずつです。"+_NOTHING+"「右に90度回して」「左に90度回して」「180度回して」のように送ってください。",
 }
 
@@ -321,6 +328,18 @@ def _order(tokens):
         return None if times else order("cannot", _CANNOT[cannot])
     if "turn" in kinds and not _turned(next(m.group() for kind, _, m in tokens if kind == "turn")):
         return None if times else order("cannot", _CANNOT["turn"])
+    if any(kind == "tone" and _DISLIKED.match(m.string[m.end():]) for kind, _, m in tokens):
+        return None if times else order("cannot", _CANNOT["cast"])
+    if has(("fill", "margin", "whole")) and alone("fill", "margin", "whole", "drop", "add"):
+        if times or "margin" in kinds and not has(("drop", "add")) or {"fill", "drop"} <= kinds and "margin" not in kinds:
+            return None
+        return order("fill", "whole" not in kinds and "add" not in kinds)
+    if "zoom" in kinds and alone("zoom", "drop"):
+        m = next(m for kind, _, m in tokens if kind == "zoom")
+        if m[1] and "drop" in kinds:
+            return None
+        amount = float(m[1])*(100 if m[2] == "倍" else 1) if m[1] else 0
+        return order("zoom", "off" if "drop" in kinds else ("out" if m[3] in ("縮小", "ズームアウト") else "in", amount))
     if "side" in kinds:
         return None
     quotes = [value for kind, value, _ in tokens if kind == "quote"]
@@ -559,6 +578,11 @@ def read(text):
 def fresh(orders, movie):
     """この読み方でしか掛けられない頼みが入っているか。"""
     return any(one.fresh or one.kind == "fade" and len(movie.clips) > 1 and not one.clips for one in orders)
+
+
+def apart(orders):
+    """「全体を明るくして、2番をモノクロにして」のように、相手の違う頼みが並んでいるか。"""
+    return len({tuple(one.clips) for one in orders if one.clips}) > 1 and not any(one.times for one in orders)
 
 
 def names_clips(orders):
@@ -819,7 +843,28 @@ class _Work:
         if name is None:
             raise ValueError("その大きさには書き出せません。"+_NOTHING+"選べるのは、"+"、".join(re.sub(" +", " ", name) for name in SIZES)+"です。例: 縦長にして")
         self.movie = replace(self.movie, size=name)
-        self.told.append(f"画面の大きさを、{re.sub(' +', ' ', name)} にしました。" + ("縦横の比が違う映像は、切らずに、余白を付けて収めます。" if want[0]*now[1] != want[1]*now[0] else ""))
+        self.told.append(f"画面の大きさを、{re.sub(' +', ' ', name)} にしました。" + ("縦横の比が違う映像は、切らずに、余白を付けて収めます。余白を無くすときは「画面いっぱいにして」と送ってください。" if want[0]*now[1] != want[1]*now[0] and not self.movie.fill else ""))
+
+    def do_fill(self, one):
+        if one.value != self.movie.fill:
+            self.told.append("余白を付けずに、画面いっぱいに映すようにしました。はみ出す所は切れます。" if one.value else "映像を切らずに、余白を付けて収めるようにしました。")
+        self.movie = replace(self.movie, fill=one.value)
+
+    def do_zoom(self, one):
+        def make(clip):
+            if one.value == "off":
+                return replace(clip, zoom=100)
+            way, amount = one.value
+            size = round(amount) if way == "in" and amount else clip.zoom+(30 if way == "in" else -30)
+            if way == "out" and (clip.zoom == 100 or amount):
+                raise ValueError(f"元の映像より小さくは映せません（いまの拡大は {clip.zoom}% です）。{_NOTHING}拡大をやめるときは「拡大をやめて」と送ってください。")
+            if not 100 <= size <= 300:
+                raise ValueError(f"拡大は、100〜300% で指定してください（いまは {clip.zoom}% です）。{_NOTHING}例: 1.5倍に拡大して")
+            return replace(clip, zoom=max(100, size))
+        if one.value != "off" and one.value[0] == "out":
+            before = make
+            make = lambda clip: before(clip) if clip.zoom >= 130 or clip.zoom == 100 else replace(clip, zoom=100)
+        self.change(one, make)
 
     def do_fps(self, one):
         if one.value not in RATES:
@@ -888,6 +933,6 @@ def with_fade(clip, side):
 def apply(movie, row, orders):
     """頼みを全部掛けて、(動画, 選ぶクリップの場所, 行ったことの文の並び, 元の番号の並び) を返す。1 つでも掛けられなければ ValueError を出す。"""
     work = _Work(movie, row)
-    for one in orders:
+    for one in sorted(orders, key=lambda one: one.kind != "fill"):  # 画面の大きさの返事に、余白が付くかを書く
         work.apply(one)
     return (*work.result(), [owner for owner, _ in work.items])

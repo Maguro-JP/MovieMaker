@@ -37,6 +37,38 @@ class LengthTests(_OrderCase):
         self.assertIn("ゆっくり", reply)
         self.refused(THREE, ((("1分に伸ばして", "20秒にして"), "16.0 秒まで"),))
 
+    def test_a_length_and_another_request_are_both_done(self):
+        for text in ("全体を4秒に収めて、2番を明るくして", "2番を明るくして全体を4秒に収めて"):
+            with self.subTest(text):
+                self.sent(text, THREE)
+                self.assertEqual((self.lengths(), [c.brightness for c in self.studio.movie.clips]), ([2, 1, 1], [0, 5, 0]))
+                self.assertEqual(len(self.studio.undo_stack), 1)
+        self.refused(THREE, ((("明るくして全体を100秒に伸ばして", "全体を100秒に伸ばして、2番を明るくして"), "何も変更していません"),))
+        self.assertEqual(len(self.studio.undo_stack), 0)
+
+    def test_the_middle_is_taken_out(self):
+        reply = self.sent("真ん中の2秒を切り取って", (Clip("a.mp4", 6000, 6000, True, fade=True),))
+        self.assertEqual([(c.start, c.end, c.fade_side) for c in self.studio.movie.clips], [(0, 2000, "in"), (4000, 6000, "out")], reply)
+
+    def test_the_middle_of_a_joined_movie_is_its_own_middle(self):
+        self.studio.scene_seconds = (6, 4, 2)
+        self.addCleanup(setattr, self.studio, "scene_seconds", ())
+        self.sent("真ん中の2秒だけ使って", (Clip("a.mp4", 12000, 12000, True),))
+        self.assertEqual([(c.start, c.end) for c in self.studio.movie.clips], [(5000, 7000)])
+
+    def test_a_piece_too_short_to_open_again_is_not_made(self):
+        self.refused((Clip("a.mp4", 10000, 10000, True, speed=.5),), ((("真ん中の0.07秒だけ使って",), "短すぎます"),))
+
+    def test_a_scene_that_was_already_short_is_left_as_it_is(self):
+        self.sent("8.4秒に収めて", (Clip("a.mp4", 10000, 10000, True), Clip("b.mp4", 400, 400, True)))
+        self.assertEqual(self.lengths(), [8, .4])
+
+    def test_the_end_still_fades_when_the_second_half_is_gone(self):
+        self.sent("後半を明るくして", (Clip("a.mp4", 6000, 6000, True, fade=True),))
+        halves = self.studio.movie.clips
+        self.sent("2.9秒に収めて", halves)
+        self.assertEqual([(c.fade, c.fade_side) for c in self.studio.movie.clips], [(True, "")])
+
     def test_a_length_that_cannot_be_made_is_told(self):
         self.refused(THREE, ((("1秒に収めて",), "2.0 秒以上"), (("30秒に収めて", "1分以内にして"), "もう"), (("3秒に伸ばして",), "収めて"),
                              (("100回繰り返して", "1回繰り返して"), "2 回から"), (("5番をもっと短くして",), "3 番まで"), (("真ん中の9秒だけ使って",), "4.00 秒")))

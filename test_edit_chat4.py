@@ -136,17 +136,21 @@ class ReasonTargetTests(StudioCase):
     def test_reason_that_names_a_clip_in_words_the_app_cannot_read_changes_nothing(self):
         """読めない呼び方のまま理由の句を外すと、名指しされていない、選んでいるクリップが変わる。"""
         for name in ("最後のクリップが","最初のクリップが","最後が","次のクリップが","真ん中のクリップが","ラストが","三番が","十二番が",
-                     "3枚目が","三枚目が","クリップ3が","カット3が","#3が","No.3が","3が","2と3が","2〜3番が","3番以外が","2番以降が",
+                     "3枚目が","三枚目が","クリップ3が","カット3が","#3が","No.3が","3が","2と3が","2〜3番が",
                      "3番の次が","みんな","3つとも","両方","どのクリップも","どれも","他のクリップが","ほかが","残りが","残りのクリップが",
-                     "全てが","後ろの2つが","それぞれ","各クリップが"):
+                     "全てが","それぞれ","各クリップが"):
             with self.subTest(name):
                 self.unread(name+"暗すぎるので明るくして")
         # 頼みの側で名指ししていれば、そのクリップだけを変える。
         self.assertEqual(self.sent("最後のクリップが明るすぎるので、2番を明るくして"),{2:BRIGHTER})
+        # まとめて指した名前は、番号の並びに直して、そのクリップだけを変える。
+        for name,wanted in (("3番以外が",(1,2)),("2番以降が",(2,3)),("後ろの2つが",(2,3)),("奇数番が",(1,3))):
+            with self.subTest(name):
+                self.assertEqual(self.sent(name+"暗すぎるので明るくして"),{n:BRIGHTER for n in wanted})
 
     def test_reason_about_something_the_app_does_not_know_changes_nothing(self):
         for name in ("右のクリップが","夜のクリップが","次が","隣が","後半のクリップが","ほかのが","もう一つのクリップが","ぜんぶ","全カットが","ふたつ目が",
-                     "第3カットが","2クリップ目が","2ばんが","(2)が","奇数番が","2番じゃないほうが","2番以上が","字幕のないクリップが"):
+                     "第3カットが","2クリップ目が","2ばんが","(2)が","2番じゃないほうが","2番以上が","字幕のないクリップが"):
             with self.subTest(name):
                 self.unread(name+"暗すぎるので明るくして")
         for text in ("画面が暗すぎるので明るくして","背景が暗すぎるので明るくして","このクリップが暗すぎるので明るくして","ちょっと暗すぎるので明るくして"):
@@ -278,11 +282,14 @@ class ComparedNumberTests(StudioCase):
 
     def test_all_clips_except_the_ones_left_alone_changes_nothing(self):
         """「全部」と、変えない番号を並べた文は、全部に掛けると、そのままと書いたクリップまで変わる。"""
-        for text in ("全部暗すぎるので明るくして、3番はそのまま","全部明るくして、3番はそのままで","3番はそのまま、全部明るくして",
+        for text in ("全部暗すぎるので明るくして、3番はそのまま","全部明るくして、3番はそのままで",
                      "全部明るくして、3番のクリップはそのまま","全部明るくして、3番だけはそのまま","全部明るくして、3番はいい感じ",
                      "全部明るくして、3番は除いて","全部明るくして、3番以外","2番と3番はそのまま、明るくして","2つ目のクリップはそのまま、明るくして"):
             with self.subTest(text):
                 self.unread(text)
+        for text in ("3番はそのまま、全部明るくして","3番はそのままで全部を明るくして","3番以外を明るくして"):
+            with self.subTest(text):
+                self.assertEqual(self.sent(text),{1:BRIGHTER,2:BRIGHTER})
         self.assertEqual(self.sent("全部明るくして"),{1:BRIGHTER,2:BRIGHTER,3:BRIGHTER})
 
     def test_number_with_a_request_that_cannot_be_read_still_stops_the_whole_sentence(self):

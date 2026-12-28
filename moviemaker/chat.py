@@ -515,7 +515,7 @@ def stop_consulting(s):
 
 _LABELS = dict(brightness="明るさ",contrast="コントラスト",saturation="彩度",denoise="ノイズ軽減",
                speed="再生速度",volume="音量",caption="字幕",position="位置",color="色",font="字幕の大きさ",effect="効果",
-               fade="フェード",join="つなぎ",duration="長さ")
+               fade="フェード",join="つなぎ",duration="長さ",zoom="拡大",turn="向き")
 
 
 def _shown(clip,key):
@@ -588,6 +588,24 @@ def with_cards(s, rest, cards):
     return told+"\n"+title_card.answer(movie,added)
 
 
+def with_length(s, parts):
+    """全体の長さの頼みと並んだ直しを、書いた順に掛ける。どれかが掛からなければ、何も変えない。元に戻すときは、まとめて 1 回で戻る。"""
+    steps,before,row,redo,last = list(s.undo_stack),s.movie,s.timeline.currentColumn(),list(s.redo_stack),getattr(s,"last_adjustment",None)
+    told = []
+    for part in parts:
+        try:
+            told.append(studio_command(s,part))
+        except ValueError as error:
+            if s.movie is not before:
+                s.commit(before,row)
+            s.undo_stack[:],s.redo_stack[:],s.last_adjustment = steps,redo,last
+            s.update_labels()
+            raise ValueError(f"「{part}」を掛けられないので、並んだ頼みも含めて、何も変更していません。1 つずつ送ってください。{error}") from None
+    if len(s.undo_stack) > len(steps)+1:
+        del s.undo_stack[len(steps)+1:]
+    return "\n".join(told)
+
+
 def studio_command(s, raw):
     if s.job:
         from .chat_commands import asks_stop
@@ -655,7 +673,8 @@ def studio_command(s, raw):
     if asks_preview(t) or asks_export(t):
         s.export(asks_preview(t))
         return "処理状況は編集画面に表示します。"+("\n編集の続きを残すときは、「編集の途中を保存」を使ってください。" if "保存" in t else "")
-    from . import chat_orders, edit_length, scene_words, title_card
+    from . import chat_orders, edit_length, edit_targets, scene_words, title_card
+    raw = edit_targets.expand(raw,len(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())).clips))
     if words := scene_words.read(raw):
         movie,told = scene_words.put(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())),words)
         if movie==s.movie:
@@ -677,8 +696,12 @@ def studio_command(s, raw):
         s.last_adjustment = None
         s.commit(movie,row)
         return title_card.answer(movie,added)
+    if parts := edit_length.split(raw):
+        return with_length(s,parts)
     if asked := edit_length.read(raw):
-        start = chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
+        # 番号の無い「真ん中の2秒だけ」は、つながった 1 本の動画の真ん中なので、場面に分けない
+        whole = asked.kind in ("middle","hole") and not asked.number
+        start = s.movie if whole else chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
         row = s.timeline.currentColumn()
         if changed := edit_length.apply(start,row if 0 <= row < len(start.clips) else 0,asked):
             if changed[0]==start:
@@ -690,7 +713,7 @@ def studio_command(s, raw):
     scenes = chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
     # 前半と後半に分けた組があるときは、組の片方だけを変えないように、組を知っている読み方を先に使う。
     paired = any(c.halves for c in s.movie.clips)
-    if orders and (not paired and chat_orders.fresh(orders,s.movie) or scenes is not s.movie and chat_orders.names_clips(orders)):
+    if orders and (not paired and (chat_orders.fresh(orders,s.movie) or chat_orders.apart(orders)) or scenes is not s.movie and chat_orders.names_clips(orders)):
         try:
             return carry_out(s,orders)
         except chat_orders.NoCaption:

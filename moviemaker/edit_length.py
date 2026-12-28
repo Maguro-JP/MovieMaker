@@ -34,7 +34,8 @@ _FORMS = [(kind, re.compile(pattern + _POLITE)) for kind, pattern in (
     ("half", f"(?P<all>{_ALL})?(?:長さを)?半分(?:の(?:長さ|時間|尺)|くらい|ぐらい)に(?:し|縮め|短くし)"),
     ("half", f"(?P<all>{_ALL})(?:長さを)?半分に(?:縮め|短くし)"),
     ("shorter", f"(?:(?P<all>{_ALL})|{_ONE})?(?P<more>もっと|もう少し|もうちょっと|少し|ちょっと|かなり|だいぶ|すごく)?(?:だけ)?(?:短く(?:し)?|短めに(?:し)?|縮め)"),
-    ("middle", rf"{_ONE}?{_CENTER}の?{_TIME}(?:だけ|のみ)?(?:を|に)?(?:使っ|残し|切り出し|抜き出し|切り取っ|取り出し|し)"),
+    ("middle", rf"{_ONE}?{_CENTER}の?{_TIME}(?:だけ|のみ)?(?:を|に)?(?:使っ|残し|切り出し|抜き出し|取り出し|し)"),
+    ("hole", rf"{_ONE}?{_CENTER}の?{_TIME}(?:だけ|のみ)?(?:を|は)?(?:切り取っ|切っ|カットし|消し|削っ|削除し|取り除い|飛ばし)"),
     ("repeat", rf"(?:(?P<all>{_ALL})|{_ONE})?(?P<times>\d{{1,3}})回(?:分)?(?:だけ)?(?:繰り返し|くり返し|くりかえし|ループ(?:さ?せ|し)|リピート(?:さ?せ|し)|続けて流し|流し|再生し)"),
     ("return", f"{_TAIL}(?:に|は|で)(?:もう(?:一度|1度|一回|1回))?{_FIRST}(?:を|に|へ)(?:もう(?:一度|1度|一回|1回))?(?:入れ|付け|足し|戻し|戻っ|流し|出し)"),
     ("return", f"{_FIRST}(?:を|に|へ)(?:{_TAIL}に)?(?:も|(?:もう(?:一度|1度|一回|1回)))?(?:(?:入れ|付け|足し)|戻っ(?:て終わ(?:るように(?:し)?|らせ|っ)))"),
@@ -73,6 +74,19 @@ def read(text):
         if kind == "return" and not re.search(f"{_TAIL}|も(?:う|入|付|足)|終わ", text):
             continue
         return Length(kind, .5 if kind == "half" else int(said.get("times") or 0), number, whole)
+    return None
+
+
+def split(text):
+    """長さの頼みとほかの頼みを並べた文を、書いた順の 2 つに分ける。並んでいなければ None。"""
+    if len(text) > _LIMIT * 2 or read(text):
+        return None
+    for m in re.finditer("て[、。,\\s]*|[、。,\n]+", text):
+        head, rest = text[:m.end()].strip("、。, \n"), text[m.end():].strip()
+        if not head or not rest or head.count("「") != head.count("」"):
+            continue
+        if read(head) or read(rest):
+            return head, rest
     return None
 
 
@@ -115,14 +129,19 @@ def _shorten(movie, target, lost=0, rows=None):
     rows = range(len(movie.clips)) if rows is None else rows
     kept = [i for i in rows if Path(movie.clips[i].path).name == BLACK_NAME]
     rows = [i for i in rows if i not in kept]
-    now, left = sum(movie.clips[i].duration for i in rows), target - sum(movie.clips[i].duration for i in kept)
     units, i = [], 0
     while i < len(rows):  # 前半と後半に分けた 1 本の動画は、間が抜けないように、まとめて終わりから切る
         pair = rows[i] + 1 in rows and Halves.read(movie, rows[i]) is not None
         units.append(rows[i:i + 1 + pair])
         i += 1 + pair
+    brief = [unit for unit in units if sum(movie.clips[i].duration for i in unit) <= _SHORTEST]
+    units = [unit for unit in units if unit not in brief]  # もとから短い場面は、そのまま残す
+    kept += [i for unit in brief for i in unit]
+    if not units:
+        raise ValueError(f"これより短くできる場面がありません。{_NOTHING}「2番を消して」のように、場面を減らすことはできます。")
+    now, left = sum(movie.clips[i].duration for unit in units for i in unit), target - sum(movie.clips[i].duration for i in kept)
     share = left / now if now else 0
-    if not units or any(sum(movie.clips[i].duration for i in unit) * share < _SHORTEST for unit in units):
+    if any(sum(movie.clips[i].duration for i in unit) * share < _SHORTEST for unit in units):
         low = sum(movie.clips[i].duration for i in kept) + max((_SHORTEST * now / sum(movie.clips[i].duration for i in unit) for unit in units), default=0)
         raise ValueError(f"{target - lost:g} 秒では、短い場面が {_SHORTEST:g} 秒より短くなります。{_NOTHING}"
                          f"{math.ceil((low - lost) * 10 - .001) / 10:.1f} 秒以上にするか、「2番を消して」のように場面を減らしてから送ってください。")
@@ -137,7 +156,8 @@ def _shorten(movie, target, lost=0, rows=None):
             end = min(clip.end, clip.start + round(room * clip.speed * 1000))
             clips[i] = replace(clip, end=max(end, clip.start + 50))
             room -= clip.duration
-    return replace(movie, clips=tuple(clip for i, clip in enumerate(_fades(movie, clips)) if i not in gone))
+    left = [i for i in range(len(clips)) if i not in gone]
+    return replace(movie, clips=tuple(_fades(replace(movie, clips=tuple(movie.clips[i] for i in left)), [clips[i] for i in left])))
 
 
 def _stretch(movie, target, lost=0):
@@ -172,12 +192,21 @@ def apply(movie, row, asked):
         end = at + 1 if asked.number else len(clips)
         result = replace(movie, clips=(*clips[:end], *again * (times - 1), *clips[end:]))
         return result, at, f"{f'{asked.number}番' if asked.number else '全体'}を {times} 回続けて流すようにしました。合わせて {seconds_of(result):.1f} 秒です。"
-    if asked.kind == "middle":
+    if asked.kind in ("middle", "hole"):
         clip = clips[at]
         if asked.value >= clip.duration or asked.value < .05:
             raise ValueError(f"{at+1}番の長さは {clip.duration:.2f} 秒なので、真ん中の {asked.value:g} 秒だけを残せません。{_NOTHING}")
         size = round(asked.value * clip.speed * 1000)
         start = clip.start + (clip.end - clip.start - size) // 2
+        if asked.kind == "hole":
+            if start - clip.start < 50 or size < 50:
+                raise ValueError(f"切り取ったあとに残る所が短すぎます（{at+1}番の長さは {clip.duration:.2f} 秒です）。{_NOTHING}")
+            ends = (replace(clip, end=start, halves="", fade=clip.fade and clip.fade_side != "out", fade_side="in" if clip.fade and clip.fade_side != "out" else ""),
+                    replace(clip, start=start + size, join="カット", halves="", fade_through=False,
+                            fade=clip.fade and clip.fade_side != "in", fade_side="out" if clip.fade and clip.fade_side != "in" else ""))
+            return replace(movie, clips=(*clips[:at], *ends, *clips[at + 1:])), at, f"{at+1}番の真ん中の {asked.value:g} 秒を切り取りました。残りは前と後ろの 2 つのクリップになります。"
+        if size < 50:
+            raise ValueError(f"残す所が短すぎます。{_NOTHING}")
         kept = replace(clip, start=start, end=start + size, halves="", fade_through=False)
         return replace(movie, clips=(*clips[:at], kept, *clips[at + 1:])), at, f"{at+1}番の真ん中の {asked.value:g} 秒だけを残しました。"
     if asked.number:  # 「2番をもっと短くして」
