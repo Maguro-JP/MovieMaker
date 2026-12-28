@@ -338,9 +338,12 @@ def clause_words(clause):
     return _GLOSSARY.get(clause)
 
 
+_FIXED_WORDS = {**_GLOSSARY, **_LONE_WORDS}
+
+
 def fixed_words(unit):
     """決めた英語がある単位の英語。clause_words の句に、「用語集の語＋風」「用語集の語＋の」と _LONE_WORDS を加える。"""
-    known = {**_GLOSSARY, **_LONE_WORDS}
+    known = _FIXED_WORDS
     word = unit.removesuffix("の")
     fixed = clause_words(unit) or known.get(word)
     look = _LOOK_CLAUSE.fullmatch(word)

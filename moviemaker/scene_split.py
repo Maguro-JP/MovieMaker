@@ -322,7 +322,7 @@ def scenes(prompt, most=None):
     days = len(set(re.findall(rf"(?:^|[。\n\x01])\s?({_TIMES})(?=、)", text))) > 1
     events, whole, hero = [], [], ""
     montage = False
-    read = {}  # 同じ行を何千も貼った文で、同じ行を読み直して待たせない
+    read, worded = {}, {}  # 同じ行を何千も貼った文で、同じ行を読み直して待たせない
     for sentence in _SENTENCE.split(text):
         part, sentence = _PART in sentence, sentence.replace(_PART, "")
         if english:
@@ -333,13 +333,17 @@ def scenes(prompt, most=None):
                 sentence = asked
         else:
             sentence = sentence.strip()
-            if listed := not part and "、" in sentence + "、" and len(sentence) < 300 and _listed(sentence, montage):
+            if not part and len(sentence) < 300 and (sentence, montage) not in worded:
+                worded[sentence, montage] = _listed(sentence, montage)
+            if listed := not part and worded.get((sentence, montage)):
                 events += listed[0]
                 whole += listed[1]
                 continue
             montage = bool(_MONTAGE.search(sentence))
             sentence = re.sub(r"(?:の)?(?<![0-9０-９])[0-9０-９]{1,6}\s?秒(?=(?:CM|ＣＭ|コマーシャル|PV|MV)$)", "の", sentence)
-            sentence, title = _wording(sentence)
+            if sentence not in worded:
+                worded[sentence] = _wording(sentence)
+            sentence, title = worded[sentence]
         if not sentence:
             continue
         if (sentence, title) not in read:

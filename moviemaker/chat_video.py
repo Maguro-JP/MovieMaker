@@ -167,6 +167,9 @@ def require_picture(prompt, engine, marked=False):
     作成に進むので、止めない。ただし、文章だけから作る動画モデルと AI 作画に、新しい動画と決めて送った文は、
     絵の内容が無ければ何も映せないので、ここで断る。"""
     from .generate_ai import _JAPANESE, picture_clauses, translation_units
+    # 長い文を貼ったときは、始めの方に絵の内容があれば、残りを読まない。全部を読むと、その間、画面が止まる。
+    if len(prompt) > 800 and (head := re.match(r"[\s\S]{1,400}[。\n]", prompt)) and translation_units(head[0]):
+        return
     if translation_units(prompt) or picture_clauses(prompt):
         return
     if _JAPANESE.search(prompt) or (marked and engine in ("wan14", "wan", "turbo")):
