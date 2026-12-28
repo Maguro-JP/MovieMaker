@@ -6,6 +6,8 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+from PySide6.QtCore import QUrl
+
 from moviemaker import silence
 from moviemaker.chat_commands import edit_reading
 from moviemaker.cutting import Clip, Movie
@@ -76,7 +78,7 @@ class SilenceChatTests(OrderCase):
                 self.assertEqual(edit_reading(text), "")
 
     def test_the_result_is_one_step_that_can_be_undone(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             path = Path(folder) / "a.wav"
             ffmpeg_run(["-y", "-v", "error", "-f", "lavfi", "-i", f"aevalsrc='{VOICE}'", "-t", "10", str(path)], capture_output=True, check=True)
             before = (Clip(str(path), 10000, 10000, True),)
@@ -90,6 +92,9 @@ class SilenceChatTests(OrderCase):
             self.assertIn("切り取り", self.studio.status.text())
             self.studio.history(self.studio.undo_stack, self.studio.redo_stack)
             self.assertEqual(self.studio.movie.clips, before)
+            for player in (self.studio.player, self.studio.other):  # 開いたままの素材は、Windows では消せない
+                player.stop()
+                player.setSource(QUrl())
 
     def test_open_seconds_are_counted_over_the_whole_movie(self):
         four = tuple(Clip(f"{name}.mp4", 2000, 2000, True) for name in "abcd")
