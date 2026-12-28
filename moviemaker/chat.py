@@ -515,7 +515,7 @@ def stop_consulting(s):
 
 _LABELS = dict(brightness="明るさ",contrast="コントラスト",saturation="彩度",denoise="ノイズ軽減",
                speed="再生速度",volume="音量",caption="字幕",position="位置",color="色",font="字幕の大きさ",effect="効果",
-               fade="フェード",join="つなぎ",duration="長さ",zoom="拡大",turn="向き",glide="カメラの動き",hush="音のノイズ軽減")
+               fade="フェード",join="つなぎ",duration="長さ",zoom="拡大",turn="向き",glide="カメラの動き",hush="音のノイズ軽減",steady="手ぶれ補正")
 
 
 def _shown(clip,key):

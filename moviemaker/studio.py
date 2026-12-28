@@ -344,6 +344,9 @@ class Studio(QDialog):
         field("contrast", "コントラスト", number(0, 200, " %"))
         field("saturation", "彩度", number(0, 200, " %"))
         field("denoise", "映像補正", QCheckBox("ノイズを軽減"))
+        field("steady", "", QCheckBox("手ぶれを補正"))
+        self.fields["steady"].setAccessibleName("手ぶれを補正")
+        self.fields["steady"].setToolTip("手で持って撮った映像の揺れを小さくします。端が少し切れ、書き出しに時間がかかります。")
         field("fade", "フェード", QCheckBox("映像の始めと終わり"))
         field("join", "前の動画とのつなぎ", choices(JOINS))
         field("overlap_ms", "重ねる長さ", number(50, 2000, " ms"))
@@ -959,7 +962,7 @@ class Studio(QDialog):
         c = self.current()
         if c:
             self.commit(replace(self.movie, clips=tuple(
-                replace(other, effect=c.effect, turn=c.turn, zoom=c.zoom, glide=c.glide, hush=c.hush, brightness=c.brightness, contrast=c.contrast,
+                replace(other, effect=c.effect, turn=c.turn, zoom=c.zoom, glide=c.glide, hush=c.hush, steady=c.steady, brightness=c.brightness, contrast=c.contrast,
                         saturation=c.saturation, denoise=c.denoise, fade=c.fade, fade_side=c.fade_side, speed=c.speed, volume=c.volume)
                 for other in self.movie.clips)))
 

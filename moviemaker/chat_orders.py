@@ -82,6 +82,7 @@ _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
     ("dup", "複製|コピー|(?:もう(?:一度|一回|1回|1度))?(?:繰り返し|くり返し|くりかえし|リピート)"),
     ("split", "分割|分け|割っ|区切っ"), ("two", "[2二]つに"),
     ("bgm", "BGM|音楽|曲"),
+    ("steady", "(?:手(?:ブレ|ぶれ|振れ|ブれ|振れ)|(?:画面|映像|カメラ|動画)の?(?:揺れ|ゆれ|ブレ|ぶれ))(?:が(?:ひど|酷|気にな|目立)[^、。]{0,3}(?:ので|から|んで)、?)?(?:[をがの]?(補正|軽減|修正)(?:を(?=し|付け|つけ|入れ|かけ|掛け))?|[をが]?直(?=し|す))?"),
     ("hush", "(?:(?:音声?|声|マイク|録音)の?(?:ノイズ|雑音)|雑音|ノイズ音|ホワイトノイズ|(?:ザー+|サー+|ジー+|シャー+)[ッっ]?(?:と(?:いう|いった)|って(?:いう)?)?(?:音|ノイズ|雑音))(?:[のを]?(軽減|除去))?"), ("sound", "音声|音量|音|ボリューム|サウンド|(?:人の|話し)?声(?=(?:[をはが]|の音量を?)(?:もっと|もう少し|少し|ちょっと)?(?:大き|小さ|聞))"),
     ("caption", "(?:字幕|テロップ|文字|キャプション|テキスト|字)(?:の(?:文字?|内容|中身|言葉|文章|文面|フォント|字)(?!サイズ))?"),
     ("pace", "再生速度|速度|スピード|速さ|テンポ|動き"),
@@ -124,7 +125,7 @@ _BETWEEN = re.compile("の?(?:間|あいだ)")
 # 動詞のあとの活用。ここで 1 つの頼みが終わる
 _END = re.compile("(?:し|させ|やっ|(?<=持って)(?:き|い[っき]?)|(?<=もって)(?:き|い[っき]?))?(?:て(?:み(?:て|たい)|おいて|しまって)?|で(?:みて|おいて)|(?<=つない)で|(?<=繋い)で|たい|とい?て|ちゃって)"
                   "|する|します|しましょう|しよう|(?<=[^き])(?:に|で)?お願い(?:します|できますか)?")
-_ACTIONS = frozenset(("glide", "hush", "fill", "margin", "whole", "zoom", "effect", "tone", "turn", "mirror", "size", "fps", "speed", "times", "level", "both", "fadein", "fadeout", "fade", "cross", "swap", "dup", "split",
+_ACTIONS = frozenset(("glide", "hush", "steady", "fill", "margin", "whole", "zoom", "effect", "tone", "turn", "mirror", "size", "fps", "speed", "times", "level", "both", "fadein", "fadeout", "fade", "cross", "swap", "dup", "split",
                       "bad", "color", "bright", "dark", "up", "down", "fast", "double", "slow", "vivid", "deep", "pale", "short", "mute", "drop",
                       "keep", "move", "add", "goal", "quote", "pos", "purpose", "sort", "connect", "number"))
 _VERBS = _ACTIONS | {"change", "reverse", "to", "particle", "polite", "soft"}
@@ -340,6 +341,11 @@ def _order(tokens):
         if times or way is None and "drop" not in kinds:
             return None
         return order("adjust_to", {"glide": GLIDES[0] if "drop" in kinds else GLIDES[2] if way in ("縮小", "ズームアウト") else GLIDES[1]})
+    if "steady" in kinds and alone("steady", "drop", "down", "add", "soft"):
+        fixed = next(m for kind, _, m in tokens if kind == "steady")
+        if not times and (fixed[1] or fixed.group().endswith("直") or has(("drop", "down"))):
+            return order("adjust_to", {"steady": not (fixed[1] and "drop" in kinds)})
+        return None
     if "hush" in kinds and alone("hush", "drop", "down", "add"):
         cut = next(m[1] for kind, _, m in tokens if kind == "hush")  # 「音のノイズ軽減をやめて」は、元に戻す頼み
         if not times and (cut and "down" not in kinds or not cut and has(("drop", "down"))):
@@ -383,6 +389,9 @@ def _order(tokens):
         if "drop" not in kinds and not has(("cross", "soft", "fade")):
             return None
         return order("join", "カット" if "drop" in kinds else "クロスフェード")
+    if has(("bgm", "sound")) and "drop" not in kinds and has(("fade", "fadeout")) and alone("bgm", "sound", "fade", "fadeout", "edge", "add"):
+        return order("cannot", "BGM は、動画の終わりの 2 秒で、自動で小さくなって終わります。何も変更していません。" if "bgm" in kinds else
+                     "音だけを小さくして終えることはできません。何も変更していません。「最後だけフェードアウトして」と送ると、画面と音が一緒に消えます。")
     if fades := has(("fade", "fadein", "fadeout", "both")):
         if not alone("fade", "fadein", "fadeout", "both", "edge", "add", "soft", "drop") or times:
             return None
@@ -910,6 +919,8 @@ class _Work:
         self.told.append(f"画面の大きさを、{re.sub(' +', ' ', name)} にしました。" + ("縦横の比が違う映像は、切らずに、余白を付けて収めます。余白を無くすときは「画面いっぱいにして」と送ってください。" if want[0]*now[1] != want[1]*now[0] and not self.movie.fill else ""))
 
     def do_adjust_to(self, one):
+        if "steady" in one.value and all(self.before.clips[at].still for at in self.targets(one)):
+            raise ValueError(f"写真には、手ぶれ補正はありません。{_NOTHING}")
         if "hush" in one.value and not any(self.before.clips[at].audio for at in self.targets(one)):
             raise ValueError(f"映像に音が入っていません。{_NOTHING}")
         self.change(one, lambda clip: replace(clip, **one.value))
