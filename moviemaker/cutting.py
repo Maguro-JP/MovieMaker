@@ -20,7 +20,14 @@ from .save_location import NO_SPACE, full_folder_message, missing_folder, ready_
 EFFECTS = {"なし": "null", "モノクロ": "hue=s=0", "鮮やか": "eq=saturation=1.6",
            "セピア": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
            "明るく": "eq=brightness=0.12", "ぼかし": "gblur=sigma=5",
-           "左右反転": "hflip", "シャープ": "unsharp=5:5:1.3"}
+           "左右反転": "hflip", "シャープ": "unsharp=5:5:1.3",
+           "暖かい色": "colortemperature=temperature=4600:pl=0.4", "冷たい色": "colortemperature=temperature=12000:pl=0.4",
+           "夕方の色": "colortemperature=temperature=3300:pl=0.5,eq=contrast=1.08:brightness=-0.03",
+           # 昼の映像を、青く暗くして夜に見せる。赤と緑を落とし、青を残す
+           "夜の色": "colorchannelmixer=.38:.1:0:0:.05:.45:.05:0:.05:.1:.72,eq=contrast=1.1:saturation=.75",
+           "古い映画": "hue=s=0,colorchannelmixer=1.05:0:0:0:0:.96:0:0:0:0:.78,eq=contrast=0.92:brightness=0.02,noise=alls=16:allf=t,vignette=angle=PI/4.5",
+           # スマートフォンを傾けて撮った映像の、向きを直す。大きさを合わせる前に掛かるので、縦横も入れ替わる
+           "上下反転": "vflip", "右回転": "transpose=clock", "左回転": "transpose=cclock", "半回転": "hflip,vflip"}
 SIZES = {"横  1280 × 720": (1280, 720), "縦  720 × 1280": (720, 1280),
          "正方形  1080 × 1080": (1080, 1080), "横  1920 × 1080": (1920, 1080),
          "縦  1080 × 1920": (1080, 1920)}

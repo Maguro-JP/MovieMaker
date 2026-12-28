@@ -179,7 +179,7 @@ class LookTests(OrderCase):
 
     def test_what_the_editor_cannot_do_is_told_with_another_way(self):
         self.refused(ONE,((("逆再生にして","巻き戻しみたいに逆から再生して"),"逆再生"),(("拡大して","真ん中を拡大して","1.5倍に拡大して"),"拡大"),
-                          (("上下を切り抜いて","人物だけ切り抜いて"),"切り抜き"),(("90度回転して","上下反転して"),"回転"),(("青っぽくして","夕焼けっぽい色にして","もう少し赤みを足して"),"色")))
+                          (("上下を切り抜いて","人物だけ切り抜いて"),"切り抜き"),(("45度回転して",),"90 度ずつ"),(("緑っぽくして","紫っぽい色にして"),"色")))
 
     def test_loud_music_is_answered_with_a_proposal(self):
         reply = self.sent("音楽がうるさい",music="song.wav",level=40)
@@ -293,7 +293,8 @@ class UndoableTests(OrderCase):
         self.sent("声だけ残して",music="a.mp3")
         self.assertEqual(self.studio.movie.music,"")
         self.assertIn("音楽を選ぶ",self.sent("曲を別のに変えて"))
-        self.assertIn("暖かい色に寄せる直しは",self.sent("色味を暖かくして"))
+        self.sent("色味を暖かくして")
+        self.assertEqual(self.studio.movie.clips[0].effect,"暖かい色")
 
     def test_letters_too_large_or_small_are_resized(self):
         clip = Clip("a.mp4",2000,2000,True,caption="春")

@@ -105,7 +105,7 @@ def _unread(clause, quoted=False):
     verb = _REQUEST.search(asked)
     about = asked[:verb.start()]
     action = verb["action"] or ""
-    if re.fullmatch(_OWN_ACTION,action) and _POINTS.fullmatch(about) or _CUT_SECONDS.search(asked) or _BARE_PACE.search(asked):
+    if re.fullmatch(_OWN_ACTION,action) and _POINTS.fullmatch(re.sub("[0-9]+度(?:に|だけ)?|[右左]に","",about)) or _CUT_SECONDS.search(asked) or _BARE_PACE.search(asked):
         return words,""
     if not re.search("(?:を|は|も|に|の|が|だけ|で)$|「」",about):
         return None

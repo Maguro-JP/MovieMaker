@@ -293,6 +293,7 @@ _NOT_PLAYED = re.compile("に?(?:明るく|暗く|遅く|ゆっくり|スロー|
 _LOOKED = re.compile("(?:明るく|暗く|大きく|小さく|長く|短く|太く|濃く|薄く)$")  # 「明るく2倍」
 _PACE_WORD = re.compile("(?:速度|スピード|速さ|テンポ)$")
 # ファイル名の数字（IMG_0012だけ明るく）は、量ではない。
+_FAR = re.compile("(?:すごく|かなり|だいぶ|めっちゃ|めちゃくちゃ|とても|ぐっと|ずっと|思いっきり|思い切り|大幅に)(?=明るく|暗く)")
 _TONE_STEP = re.compile(r"(?<![\dA-Za-z_.])(?<![A-Za-z]-)(?!0\d)(\d+(?:\.\d+)?)(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く)")
 _UNREAD_TONE = re.compile(r"\d(?:%|パーセント|ポイント)?(?:くらい|ぐらい|ほど)?まで(?:明るく|暗く)|\d(?:%|パーセント|ポイント)に(?:明るく|暗く)"
                           r"|(?:(?<![A-Za-z])[-−]|マイナス)\d+(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く)"
@@ -399,7 +400,7 @@ def edit_clip(c, text):
     # 「明るくしすぎた」も理由なので、向きを決める語から外す。「明るくではなく」も、頼んでいない向きなので外す。
     overdone = re.compile("(明るく|暗く)(?:(?:し|なり)?(?:すぎ|過ぎ)|(?:では|じゃ)な[くい]|"+_DENIED+")")
     if tone := re.findall("明るく|暗く",overdone.sub("",text)):
-        amount = 5 if "明るく" in tone else -5
+        amount = (15 if _FAR.search(text) else 5)*(1 if "明るく" in tone else -1)
         steps = list(_TONE_STEP.finditer(overdone.sub("",text)))
         valued = "brightness" in changes and re.search(r"明るさ(?:を|は|も|:|に|だけ)*[+-]?\d+(?!\d|(?:%|パーセント|ポイント)?分?(?:だけ|ほど|くらい|ぐらい)?(?:明るく|暗く))",text)
         same = len(set(tone)) == 1 and (changes.get("brightness",0)-c.brightness)*amount >= 0
@@ -456,6 +457,8 @@ def edit_clip(c, text):
                 changes["effect"] = effect
             elif changes.setdefault("effect",c.effect) == effect:
                 changes["effect"] = "なし"
+    if re.search("(?<![右左半])回転"+_LOOK_OFF,text) and changes.setdefault("effect",c.effect) in ("右回転","左回転","半回転"):
+        changes["effect"] = "なし"  # 「回転をやめて」は、どちらに回したかを言わない
     if re.search("(?:効果|エフェクト)"+_UNWANTED,text):
         changes["effect"] = "なし"
     if "クロスフェード" in text:
