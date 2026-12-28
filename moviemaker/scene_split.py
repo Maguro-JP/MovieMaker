@@ -4,7 +4,7 @@
 """
 import re
 
-from . import folk_tales, one_cut, scene_place
+from . import folk_tales, one_cut, scene_look, scene_place
 
 _TIMES = "明け方|夜明け|早朝|朝|昼間|昼|夕暮れ|夕方|真夜中|深夜|夜|春|夏|秋|冬"
 _LEADS = re.compile(r"^\s*(?:その後|そのあと|それから|次に|次は|つぎに|続いて|やがて|最後に|最後は|さいごに|そして|すると|まず|はじめに|最初に|最初は|今度は|しかし|だが|でも|突然|急に|いきなり|ふと(?=[^い])"
@@ -62,7 +62,7 @@ _AROUND = re.compile(rf"(?:雨|雪|風|嵐|雷|霧|雲|空|日|夕日|朝日|太
 _SENSED = re.compile("^[^、]{1,20}[がは](?:見え|聞こえ)")  # 窓から海が見える
 _NOBODY = re.compile(r"^(?:誰|だれ|何|なに)も")  # 誰もいない。主語は足せない
 # コーヒーを淹れるバリスタ、踊る女の子。物の名前で終わる文も、初めの場面になる
-_NAMED = re.compile(rf"[{_STOPS}]((?:[^ぁ-ん、]{{1,12}}|[^ぁ-ん、]{{0,4}}(?:[^ぁ-ん、]の)?(?:子ども|こども|子|お[じば][いあ]|お[^ぁ-ん、]|おじ|おば|うさぎ|ねこ|いぬ|[^ぁ-ん、]{{1,6}}))(?:さん|ちゃん|くん)?(?:たち)?)$")
+_NAMED = re.compile(rf"[{_STOPS}]((?:{scene_look.WORDS})?(?:[^ぁ-ん、]{{1,12}}|[^ぁ-ん、]{{0,4}}(?:[^ぁ-ん、]の)?(?:子ども|こども|子|お[じば][いあ]|お[^ぁ-ん、]|おじ|おば|うさぎ|ねこ|いぬ|[^ぁ-ん、]{{1,6}}))(?:さん|ちゃん|くん)?(?:たち)?)$")
 _CLOSE = re.compile(r"^[^、]{1,30}(?:の(?:ど|ド|クローズ)?アップ|をアップで(?:映す|写す|撮る)?)$")  # 文字盤のアップ。1 つの画面になる
 _SEASONS = re.compile(rf"^(?:(?:{_TIMES})は[^、はがを]{{1,12}}、?){{3,}}$")  # 春は桜、夏は海、秋は紅葉
 _IN_ORDER = re.compile(r"(?:(?:の|を)?順番?(?:で|に)|を(?:順番|順)に|を(?:それぞれ|順番に))(?:映して|見せて|流して)?$")  # 屋台、金魚すくい、花火の順で
@@ -314,7 +314,7 @@ def scenes(prompt, most=None):
         text = _NUMBERED.sub("\n", text)
     text = _BULLET.sub("", _HEADING.sub("\n" + _PART, text))
     if not english:
-        text = _FILLER.sub("", _BREAK.sub("。", text))
+        text = scene_look.settle(_FILLER.sub("", _BREAK.sub("。", text)))
         text = re.sub(r"(?<=[ぁ-んァ-ヶー一-龥])がね、", "が、", text)
         text = re.sub(r"(^|[。、\n\x01])([^、。\n]{0,12}[^、。\nるたいすだ])が、", r"\1\2が", text)  # 猫が、海辺を歩く
     while (cut := _FIGURES.sub("", text)) != text:  # 終わりに書かれた秒数と fps は、もう読んである
@@ -366,5 +366,7 @@ def scenes(prompt, most=None):
         return folk_tales.scenes(re.sub("[\U000f0000-\U0010ffff]", lambda found: said[ord(found[0]) - _HELD] if ord(found[0]) - _HELD < len(said) else "", text).replace(_PART, "")) or [prompt]
     by_season = all(re.match(rf"{_PART}(?:{_TIMES})の", event) for event in events)  # 夏の海を、秋の場面に持ち越さない
     told = _with_subjects(events, english, hero)
+    if not english:
+        told = scene_look.carry(told)
     told = [(", " if english else "、").join([event, *whole]) for event in (told if by_season else scene_place.carry(told, whole, english))]
     return [re.sub("[\U000f0000-\U0010ffff]", lambda found: said[ord(found[0]) - _HELD] if ord(found[0]) - _HELD < len(said) else found[0], event) for event in told]

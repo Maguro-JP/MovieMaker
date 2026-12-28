@@ -64,7 +64,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("魔法の杖|杖(?=[^、。]*(?:魔法使い|魔女|魔導|魔術))|(?<=魔法使いが)杖|(?<=魔女が)杖", (("剣", "swords?"),), "magic staff"),
     # 「街を歩く侍」は lady、「剣を持つ鬼」は spirit になる。文の頭の「侍が」は、そのままで訳せる
     ("(?<=[うくぐすつぬぶむる])(?<!ジャンプしている)(?<!ダンスしている)(?:侍|サムライ)(?![女従医者])", (("武士", "(?:warriors?|samurai)"),), "samurai"),
-    ("(?<=[うくぐすつぬぶむる])着物(?=の(?:女|男|少|子|人|老|娘))", (("スーツ", "suits?"),), "kimono"),  # clothing や dress になる
+    ("(?<=[うくぐすつぬぶむるいで])着物(?=(?:の|を着た)(?:女|男|少|子|人|老|娘|侍))", (("スーツ", "suits?"),), "kimono"),  # clothing や dress になる
     ("釣り竿|釣竿|(?<![一-鿿])竿", (("棒", "(?:sticks?|poles?|rods?|bars?)"),), "fishing rod"),
     ("(?<=ピザを)窯|(?<=パンを)窯|(?:ピザ|パン)窯", (("オーブン", "ovens?"),), "brick oven"),
     ("(?<![一-鿿])窯", (("オーブン", "ovens?"),), "pottery kiln"),
@@ -145,7 +145,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("そろばん|算盤", (_LAMP,), "abacus"), ("ホッチキス|ホチキス", (_LAMP,), "stapler"), ("(?:お)?茶碗", (_DISH,), "rice bowl"),
     ("湯[のみ呑]{1,2}(?=[をがにのはとで、。]|$)", (_MUG,), "Japanese teacup"), ("やかん|ヤカン|薬缶", (_POT,), "kettle"), ("独楽|コマ(?=を回|が回)|こま(?=を回|が回)", (_BALL,), "spinning top"),
     ("オルゴール", (_LAMP,), "music box"), ("(?:豚の)?貯金箱", (_FLOWERPOT,), "piggy bank")))
-_NO_PLURAL = re.compile(r"(?:noodles|ice|candy|tea|mochi|grass|armor|tempura|tengu|geisha|samurai|shamisen|yukata|fish|carp|shrimp|chicken|sashimi|edamame|jelly|sukiyaki hot pot)$")
+_NO_PLURAL = re.compile(r"(?:noodles|ice|candy|tea|mochi|grass|armor|tempura|tengu|geisha|samurai|shamisen|yukata|kimono|fish|carp|shrimp|chicken|sashimi|edamame|jelly|sukiyaki hot pot)$")
 _MASS = {"ramen", "soup", "wheat", "coffee", "ice cream", "ice-cream", "armor", "armour"}  # 1 つでも a の付かない語
 
 # 動作も、よく知られた動作（ジャンプする）で訳して戻す。「逆立ちする」は stand on her feet、「しっぽを振る」は shake、「羽ばたく」は aching と訳される。
@@ -447,7 +447,7 @@ def give_back(translated, back):
                 made = (english[:-1] + "ies" if re.search("[^aeiou]y$", english) else english[:-3] + "men" if english.endswith("man")
                         else english + ("es" if english.endswith(("ss", "x")) else "s"))
             if article.strip().lower() in ("a", "an"):
-                if _NO_PLURAL.search(english) and not english.endswith(("tengu", "geisha", "samurai", "shamisen", "yukata", "pot")):
+                if _NO_PLURAL.search(english) and not english.endswith(("tengu", "geisha", "samurai", "shamisen", "yukata", "kimono", "pot")):
                     article = "Some " if article[0] == "A" else "some "
                 else:
                     article = article[0] + ("n " if re.match("[aeiou]|hour", english, re.I) else " ")
