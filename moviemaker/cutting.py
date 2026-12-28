@@ -45,6 +45,11 @@ def turned(now, more):
 SIZES = {"横  1280 × 720": (1280, 720), "縦  720 × 1280": (720, 1280),
          "正方形  1080 × 1080": (1080, 1080), "横  1920 × 1080": (1920, 1080),
          "縦  1080 × 1920": (1080, 1920)}
+# 撮影や絵に、カメラが動いているような動きを付ける。1 枚の写真も、止まって見えなくなる
+GLIDES = ("なし", "ゆっくり近づく", "ゆっくり離れる")
+GLIDE_SIZE = .2  # 終わりまでに、どれだけ大きく（小さく）するか
+# 録音に入った「ザー」「サー」という一定の音を、声を残して小さくする
+QUIET = "afftdn=nr=16:nf=-25,"
 COLORS = {"白": "#ffffff", "黄": "#ffe66d", "水色": "#83eaff", "桃": "#ffaccd"}
 JOINS = ("カット", "動作を合わせる", "クロスフェード")
 POSITIONS = ("下", "中央", "上")
@@ -86,6 +91,8 @@ class Clip:
     # 真ん中を何 % に拡大して映すか
     zoom: int = 100
     turn: str = UPRIGHT
+    glide: str = GLIDES[0]
+    hush: bool = False
 
     def filters(self):
         chain = [TURNS[self.turn], EFFECTS[self.effect]]
@@ -137,7 +144,7 @@ class Movie:
         data = asdict(self)
         for clip in data["clips"]:
             clip["path"] = local(clip["path"])
-            for key,usual in (("fade_through",False),("halves",""),("fade_side",""),("zoom",100),("turn",UPRIGHT)):
+            for key,usual in (("fade_through",False),("halves",""),("fade_side",""),("zoom",100),("turn",UPRIGHT),("glide",GLIDES[0]),("hush",False)):
                 if clip[key] == usual:
                     del clip[key]  # 使っていない編集は、この項目を知らない版でも開けるようにする
         if not self.fill:
@@ -209,7 +216,7 @@ class Movie:
                     and all(type(x) is int for x in (c.brightness,c.contrast,c.saturation))
                     and -100 <= c.brightness <= 100 and 0 <= c.contrast <= 200
                     and 0 <= c.saturation <= 200 and type(c.denoise) is bool
-                    and c.effect in EFFECTS and c.turn in TURNS and c.position in POSITIONS and c.color in COLORS
+                    and c.effect in EFFECTS and c.turn in TURNS and c.glide in GLIDES and type(c.hush) is bool and c.position in POSITIONS and c.color in COLORS
                     and 16 <= c.font <= 96 and isinstance(c.caption, str)):
                 raise ValueError(f"素材または設定を確認してください。{c.path}")
         return movie, list(dict.fromkeys(moved))
@@ -758,6 +765,29 @@ def sound_missing(clip, args, need, listing, cancelled):
     return heard < need + .1 and left - heard > 1
 
 
+def gliding(movie, i):
+    """i 番目（0 から）のクリップに、ゆっくり近づく（離れる）動きを付けるフィルター。動きが無ければ空。
+
+    1 本の映像を途中で分けただけのクリップは、切れ目で動きが戻らないように、続けて 1 つの動きにする。"""
+    clips, clip = movie.clips, movie.clips[i]
+    if clip.glide == GLIDES[0]:
+        return []
+    def follows(at):
+        a, b = clips[at-1:at+1]
+        return (a.path, a.end, a.glide, a.zoom, a.turn, b.join) == (b.path, b.start, b.glide, b.zoom, b.turn, "カット")
+    first = last = i
+    while first > 0 and follows(first):
+        first -= 1
+    while last + 1 < len(clips) and follows(last + 1):
+        last += 1
+    counts = [max(1, round(c.duration * movie.fps)) for c in clips[first:last+1]]
+    share = f"(on-1+{sum(counts[:i-first])})/{max(1, sum(counts) - 1)}"  # on は、1 から数えたコマの番号
+    size = f"(1+{GLIDE_SIZE}*{share})" if clip.glide == GLIDES[1] else f"(1+{GLIDE_SIZE}*(1-{share}))"
+    corners = ":".join(f"x{n}='W/2{x}W/2/{size}':y{n}='H/2{y}H/2/{size}'" for n, (x, y) in enumerate(("--", "+-", "-+", "++")))
+    # 切り取る場所を整数の画素でそろえると、ゆっくりした動きが震えて見える。画素の間も補う perspective で動かす
+    return [f"fps={movie.fps}", f"perspective={corners}:interpolation=cubic:sense=source:eval=frame"]
+
+
 def fitted(w, h, fill):
     """映像を w×h に合わせるフィルター。fill なら、縦横の比が違うときに、余白を付けずに真ん中を切り取る。"""
     if fill:
@@ -807,7 +837,7 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             args += ["-i", path]
             color = "" if c.still else source_color(source)
             filters = [*([color] if color else []), timing, c.filters(),
-                       *fitted(w, h, movie.fill), "setsar=1", f"fps={fps}",
+                       (size := fitted(w, h, movie.fill))[0], *gliding(movie, i), size[1], "setsar=1", f"fps={fps}",
                        f"tpad=stop_mode=clone:stop_duration={duration}"]
             if c.fade:
                 fade = min(.4, duration / 3)
@@ -831,7 +861,7 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             # 最初の音が壊れているときに、形の違う音が混ざって失敗する。
             if c.audio and not c.still:
                 voice = (f"[{sound}:a:0]atrim=start={lead}:end={lead + (c.end - c.start) / 1000},asetpts=PTS-{lead}/TB,"
-                         f"aresample=async=1:first_pts=0,atempo={c.speed},volume={c.volume/100}{both_sides(c.path)},apad[a]")
+                         f"aresample=async=1:first_pts=0,{QUIET if c.hush else ""}atempo={c.speed},volume={c.volume/100}{both_sides(c.path)},apad[a]")
             else:
                 voice = "anullsrc=r=48000:cl=stereo[a]"
             part = f"part{i}.mkv"

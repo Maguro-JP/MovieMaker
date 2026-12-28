@@ -515,7 +515,7 @@ def stop_consulting(s):
 
 _LABELS = dict(brightness="明るさ",contrast="コントラスト",saturation="彩度",denoise="ノイズ軽減",
                speed="再生速度",volume="音量",caption="字幕",position="位置",color="色",font="字幕の大きさ",effect="効果",
-               fade="フェード",join="つなぎ",duration="長さ",zoom="拡大",turn="向き")
+               fade="フェード",join="つなぎ",duration="長さ",zoom="拡大",turn="向き",glide="カメラの動き",hush="音のノイズ軽減")
 
 
 def _shown(clip,key):
@@ -713,7 +713,7 @@ def studio_command(s, raw):
     scenes = chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
     # 前半と後半に分けた組があるときは、組の片方だけを変えないように、組を知っている読み方を先に使う。
     paired = any(c.halves for c in s.movie.clips)
-    if orders and (not paired and (chat_orders.fresh(orders,s.movie) or chat_orders.apart(orders)) or scenes is not s.movie and chat_orders.names_clips(orders)):
+    if orders and (not paired and (chat_orders.fresh(orders,s.movie) or chat_orders.apart(orders) or chat_orders.beyond(orders,s.movie,s.timeline.currentColumn())) or scenes is not s.movie and chat_orders.names_clips(orders)):
         try:
             return carry_out(s,orders)
         except chat_orders.NoCaption:

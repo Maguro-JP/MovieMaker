@@ -10,7 +10,7 @@ import re
 import unicodedata
 
 from .chat_commands import _ordinals, _plain_seconds, _written_numbers, asks_shrink, edit_clip, edit_music, split_through, PICK_MUSIC
-from .cutting import COLORS, SIZES, Clip, Movie
+from .cutting import COLORS, GLIDES, SIZES, Clip, Movie
 
 _LIMIT = 200  # これより長い文は、情景の説明として読む
 _NOTHING = "何も変更していません。"
@@ -51,7 +51,7 @@ _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
     # この画面ではできないこと。頼みの全部がこれだけのとき、理由と代わりの言い方を返す
     ("cannot:reverse", "逆再生|(?:巻き?戻し|まきもどし)(?:みたいに|のように|風に)?|逆(?:から|回し)(?:に|で)?(?:再生)?"),
     ("turn", rf"(?:上下(?:が|を|に|は)?(?:反転|逆(?:さま|さ|向き)?|さかさま|ひっくり返)|逆さま|さかさま)(?:(?:だから|なので|なんで)(?=直)|に?(?:なって(?:い)?る|映って(?:い)?る)(?:から|ので|のを?)?(?=直))?|(?:{_N}度)?(?:右|左|時計回り|反時計回り)?(?:に|へ)?(?:{_N}度)?(?:回転|回し|回(?=して)|傾け)|{_N}度"),
-    ("cannot:zoom", "(?:ゆっくり|だんだん|徐々に|じわじわ)(?:拡大|縮小|ズーム(?:イン|アウト|アップ)?)"),
+    ("glide", "(?:ゆっくりと?|だんだん|徐々に|じわじわと?|少しずつ)(拡大|縮小|ズームアウト|ズーム(?:イン|アップ)?)(?:する(?:動き|の)(?=を|は)|していく動き|の動き)?|カメラの(?:動き|ズーム)(?=を?(?:やめ|止め|なし|無し|外し|消し|なくし|無くし))"),
     ("fill", "(?:画面)?いっぱいに|画面全体に(?=し)|(?:余白|黒い?(?:帯|余白|縁|枠|ふち))(?:を|は|が)?(?:付けずに|つけずに|(?:出|入ら|付か|つか)ないように|なし(?:に|で))"),
     ("margin", "余白|黒い?(?:帯|余白|縁|枠|ふち)"),
     ("zoom", rf"(?:真ん中|まんなか|中央|中心)?(?:を|に)?(?:({_N})(倍|%|パーセント)に?)?(拡大|縮小|ズームアウト|ズーム(?:イン|アップ)?|アップ(?=に))"),
@@ -80,7 +80,8 @@ _TOKENS = [(kind, re.compile(pattern, re.I)) for kind, pattern in (
     ("swap", "入れ替え|入れかえ|いれかえ|交換"),
     ("dup", "複製|コピー|(?:もう(?:一度|一回|1回|1度))?(?:繰り返し|くり返し|くりかえし|リピート)"),
     ("split", "分割|分け|割っ|区切っ"), ("two", "[2二]つに"),
-    ("bgm", "BGM|音楽|曲"), ("sound", "音声|音量|音|ボリューム|サウンド"),
+    ("bgm", "BGM|音楽|曲"),
+    ("hush", "(?:(?:音声?|声|マイク|録音)の(?:ノイズ|雑音)|雑音|ノイズ音|ホワイトノイズ|(?:ザー+|サー+|ジー+|シャー+)[ッっ]?(?:と(?:いう|いった)|って(?:いう)?)?(?:音|ノイズ|雑音))(?:の?(?:軽減|除去))?"), ("sound", "音声|音量|音|ボリューム|サウンド"),
     ("caption", "(?:字幕|テロップ|文字|キャプション|テキスト|字)(?:の(?:文字?|内容|中身|言葉|文章|文面|フォント|字)(?!サイズ))?"),
     ("pace", "再生速度|速度|スピード|速さ|テンポ|動き"),
     ("item", "明るさ|彩度|コントラスト"),
@@ -122,7 +123,7 @@ _BETWEEN = re.compile("の?(?:間|あいだ)")
 # 動詞のあとの活用。ここで 1 つの頼みが終わる
 _END = re.compile("(?:し|させ|やっ|(?<=持って)(?:き|い[っき]?)|(?<=もって)(?:き|い[っき]?))?(?:て(?:み(?:て|たい)|おいて|しまって)?|で(?:みて|おいて)|(?<=つない)で|(?<=繋い)で|たい|とい?て|ちゃって)"
                   "|する|します|しましょう|しよう|(?<=[^き])(?:に|で)?お願い(?:します|できますか)?")
-_ACTIONS = frozenset(("fill", "margin", "whole", "zoom", "effect", "tone", "turn", "mirror", "size", "fps", "speed", "times", "level", "both", "fadein", "fadeout", "fade", "cross", "swap", "dup", "split",
+_ACTIONS = frozenset(("glide", "hush", "fill", "margin", "whole", "zoom", "effect", "tone", "turn", "mirror", "size", "fps", "speed", "times", "level", "both", "fadein", "fadeout", "fade", "cross", "swap", "dup", "split",
                       "bad", "color", "bright", "dark", "up", "down", "fast", "double", "slow", "vivid", "deep", "pale", "short", "mute", "drop",
                       "keep", "move", "add", "goal", "quote", "pos", "purpose", "sort", "connect", "number"))
 _VERBS = _ACTIONS | {"change", "reverse", "to", "particle", "polite", "soft"}
@@ -295,7 +296,6 @@ def _size(tokens):
 
 _CANNOT = {
     "reverse": "逆再生は、動画編集ではできません。"+_NOTHING+"速さを変えるときは「2倍速にして」「ゆっくりにして」のように送ってください。",
-    "zoom": "少しずつ拡大していく動きは、動画編集ではできません。"+_NOTHING+"初めから大きく映すときは「1.5倍に拡大して」のように送ってください。",
     "crop": "画面の一部の切り抜きは、動画編集ではできません。"+_NOTHING+"時間を切り取るときは「最初の3秒をカットして」、画面の縦横は「縦長にして」のように送ってください。",
     "tint": "その色に寄せる直しは、動画編集ではできません。"+_NOTHING+"選べるのは「暖かい色にして」「冷たい色にして」「夕方っぽくして」「夜っぽくして」「古い映画みたいにして」です。",
     "cast": "映像の色かぶりを、測って直すことはできません。"+_NOTHING+"赤みや黄色みを抑えるときは「冷たい色にして」、青みを抑えるときは「暖かい色にして」、"
@@ -334,6 +334,13 @@ def _order(tokens):
         if times or "margin" in kinds and not has(("drop", "add")) or {"fill", "drop"} <= kinds and "margin" not in kinds:
             return None
         return order("fill", "whole" not in kinds and "add" not in kinds)
+    if "glide" in kinds and alone("glide", "drop", "add"):
+        way = next(m[1] for kind, _, m in tokens if kind == "glide")
+        if times or way is None and "drop" not in kinds:
+            return None
+        return order("adjust_to", {"glide": GLIDES[0] if "drop" in kinds else GLIDES[2] if way in ("縮小", "ズームアウト") else GLIDES[1]})
+    if "hush" in kinds and has(("drop", "down")) and alone("hush", "drop", "down"):
+        return order("adjust_to", {"hush": True})
     if "zoom" in kinds and alone("zoom", "drop"):
         m = next(m for kind, _, m in tokens if kind == "zoom")
         if m[1] and "drop" in kinds:
@@ -580,6 +587,14 @@ def fresh(orders, movie):
     return any(one.fresh or one.kind == "fade" and len(movie.clips) > 1 and not one.clips for one in orders)
 
 
+def beyond(orders, movie, row):
+    """番号を書かない「3秒から5秒を」が、選んでいるクリップより長く、動画全体の秒で書かれているか。"""
+    if len(movie.clips) < 2 or not 0 <= row < len(movie.clips):
+        return False
+    return any(not one.clips and one.times and all(kind == "range" for kind, _ in one.times)
+               and max(value[1] for _, value in one.times) > movie.clips[row].duration+.05 for one in orders)
+
+
 def apart(orders):
     """「全体を明るくして、2番をモノクロにして」のように、相手の違う頼みが並んでいるか。"""
     return len({tuple(one.clips) for one in orders if one.clips}) > 1 and not any(one.times for one in orders)
@@ -664,8 +679,30 @@ class _Work:
                 self.items[i:i+1] = [(at, part) for part in split_through(clip, point)]
                 return
 
+    def over_the_whole(self, one):
+        """動画の頭から数えた秒の範囲を、クリップごとの範囲に直した頼みの並び。"""
+        found, start = [], 0
+        clips = self.before.clips
+        for at, clip in enumerate(clips):
+            if at and clip.join == "クロスフェード":
+                start -= min(clips[at-1].duration/3, clip.duration/3, clip.overlap_ms/1000)
+            for _, (a, b) in one.times:
+                low, high = max(0, a-start), min(clip.duration, b-start)
+                if high-low > .05:
+                    found.append(replace(one, clips=[at+1], times=[("range", (low, high))]))
+            start += clip.duration
+        if not found or any(b > start+.05 or a >= b for _, (a, b) in one.times):
+            raise ValueError(f"動画は合わせて {start:.2f} 秒です。範囲を確認してください。{_NOTHING}")
+        self.told.append("・".join(f"{a:g}〜{b:g}秒" for _, (a, b) in one.times)+"を、動画の頭から数えて直しました。")
+        return found
+
     def change(self, one, make):
         """相手のクリップ（範囲があれば、その部分だけ）を make で変える。make が None を返したら取り除く。"""
+        if beyond([one], self.before, self.chosen) and not self.named:
+            for part in self.over_the_whole(one):
+                self.change(part, make)
+            self.named = None
+            return
         for at in self.targets(one):
             spans = self.spans(at, one.times)
             parts = {i: make(self.items[i][1]) for i in self.piece(at)} if not spans else None
@@ -696,7 +733,8 @@ class _Work:
         self.change(one, lambda clip: None)
         if not self.items:
             raise ValueError("切り取ると動画が残りません。"+_NOTHING)
-        self.told.append(f"{self.names(one)}の{'書いた区間' if one.times else 'クリップ'}を切り取りました。")
+        whose = "" if beyond([one], self.before, self.chosen) and not self.named else f"{self.names(one)}の"
+        self.told.append(f"{whose}{'書いた区間' if one.times else 'クリップ'}を切り取りました。")
 
     def do_keep(self, one):
         targets = self.targets(one)
@@ -844,6 +882,11 @@ class _Work:
             raise ValueError("その大きさには書き出せません。"+_NOTHING+"選べるのは、"+"、".join(re.sub(" +", " ", name) for name in SIZES)+"です。例: 縦長にして")
         self.movie = replace(self.movie, size=name)
         self.told.append(f"画面の大きさを、{re.sub(' +', ' ', name)} にしました。" + ("縦横の比が違う映像は、切らずに、余白を付けて収めます。余白を無くすときは「画面いっぱいにして」と送ってください。" if want[0]*now[1] != want[1]*now[0] and not self.movie.fill else ""))
+
+    def do_adjust_to(self, one):
+        if "hush" in one.value and not any(self.before.clips[at].audio for at in self.targets(one)):
+            raise ValueError(f"映像に音が入っていません。{_NOTHING}")
+        self.change(one, lambda clip: replace(clip, **one.value))
 
     def do_fill(self, one):
         if one.value != self.movie.fill:

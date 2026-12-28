@@ -1,4 +1,5 @@
 """まとめて指したクリップ（2番から4番まで、2番以外、最後の2つ、1つおき）と、拡大、余白なしの試験。"""
+from array import array
 from pathlib import Path
 import tempfile
 import unittest
@@ -59,7 +60,41 @@ class FrameTests(_OrderCase):
         for text in ("顔をアップにして", "右側を拡大して"):
             self.assertIn("真ん中だけ", self.sent(text, FOUR))
             self.assertIs(self.studio.movie, self.before)
-        self.refused(FOUR, ((("5倍に拡大して",), "100〜300%"), (("ゆっくりズームインして",), "少しずつ")))
+        self.refused(FOUR, ((("5倍に拡大して",), "100〜300%"),))
+
+    def test_a_slow_zoom_is_put_on_and_taken_off(self):
+        for text, glides in (("ゆっくりズームインして", ("ゆっくり近づく", "なし", "なし", "なし")), ("2番をだんだん縮小して", ("なし", "ゆっくり離れる", "なし", "なし")),
+                             ("全部をゆっくりズームインして", ("ゆっくり近づく",) * 4)):
+            with self.subTest(text):
+                reply = self.sent(text, FOUR)
+                self.assertEqual(tuple(c.glide for c in self.studio.movie.clips), glides, reply)
+                self.assertEqual({c.zoom for c in self.studio.movie.clips}, {100})
+        for text in ("カメラの動きをやめて", "ゆっくりズームインするのをやめて"):
+            with self.subTest(text):
+                self.sent(text, (Clip("a.mp4", 4000, 4000, True, glide="ゆっくり近づく"),))
+                self.assertEqual(self.studio.movie.clips[0].glide, "なし")
+        self.assertEqual(edit_reading("カメラがゆっくりズームインして、少女が笑う"), "")
+
+    def test_a_hiss_is_not_taken_for_the_whole_sound(self):
+        for text in ("ザーという音を消して", "雑音を消して", "音のノイズを減らして", "サーっていう音を小さくして"):
+            with self.subTest(text):
+                self.sent(text, FOUR)
+                clip = self.studio.movie.clips[0]
+                self.assertEqual((clip.hush, clip.volume, clip.denoise), (True, 100, False))
+        self.sent("ノイズを消して", FOUR)
+        self.assertEqual((self.studio.movie.clips[0].hush, self.studio.movie.clips[0].denoise), (False, True))
+        self.refused((Clip("a.mp4", 4000, 4000),), ((("雑音を消して",), "音が入っていません"),))
+
+    def test_seconds_beyond_the_chosen_clip_are_counted_from_the_start(self):
+        reply = self.sent("3秒から5秒を白黒にして", FOUR)
+        clips = self.studio.movie.clips
+        self.assertEqual([(Path(c.path).stem, c.start, c.end) for c in clips if c.effect == "モノクロ"], [("b", 1000, 2000), ("c", 0, 1000)])
+        self.assertIn("動画の頭から数えて", reply)
+        self.sent("3秒から5秒を消して", FOUR)
+        self.assertEqual(sum(c.duration for c in self.studio.movie.clips), 6)
+        self.sent("1秒から2秒を白黒にして", FOUR)  # 選んでいるクリップに収まる秒は、その中で数える
+        self.assertEqual([(Path(c.path).stem, c.start, c.end) for c in self.studio.movie.clips if c.effect == "モノクロ"], [("a", 1000, 2000)])
+        self.refused(FOUR, ((("3秒から20秒を白黒にして",), "8.00 秒"),))
 
     def test_the_margins_are_taken_away_and_put_back(self):
         for text in ("画面いっぱいにして", "余白を無くして", "黒い帯を消して", "余白なしにして"):
@@ -99,6 +134,50 @@ class FrameTests(_OrderCase):
             self.assertLess(edge, 40)
             self.assertGreater(shown("fill", 100, True)[0], 100)
             self.assertAlmostEqual(shown("zoom", 200, False)[1] / white, 4, delta=.8)
+
+    def test_the_slow_zoom_goes_on_over_a_cut(self):
+        with tempfile.TemporaryDirectory() as folder:
+            picture = QImage(320, 180, QImage.Format.Format_RGB32)
+            picture.fill(QColor(60, 60, 60))
+            painter = QPainter(picture)
+            painter.fillRect(110, 40, 100, 100, QColor(255, 255, 255))
+            painter.end()
+            source = Path(folder) / "a.png"
+            self.assertTrue(picture.save(str(source)))
+            whole = Clip(str(source), 1000, 1000, glide="ゆっくり近づく")
+
+            def white(name, *clips):
+                out = Path(folder) / f"{name}.mp4"
+                render(Movie(clips), out, preview=True)
+                raw = ffmpeg_run(["-v", "error", "-i", str(out), "-vf", "scale=320:180:flags=area", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                 capture_output=True, check=True).stdout
+                size = 320 * 180
+                return [sum(value > 160 for value in raw[at:at + size]) for at in range(0, len(raw), size)]
+
+            one, two = white("one", whole), white("two", *whole.split(500))
+            self.assertEqual((len(one), len(two)), (30, 30))
+            self.assertAlmostEqual(one[-1] / one[0], 1.44, delta=.06)
+            self.assertTrue(all(b >= a - 60 for a, b in zip(two, two[1:])), two)  # 切れ目で、動きが初めに戻らない
+            self.assertLess(max(abs(a - b) for a, b in zip(one, two)), 200)
+            back = white("back", Clip(str(source), 1000, 1000, glide="ゆっくり離れる"))
+            self.assertAlmostEqual(back[0] / back[-1], 1.44, delta=.06)
+
+    def test_the_hiss_gets_quieter_and_the_voice_stays(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "a.mp4"  # 前の 2 秒は「サー」だけ、後ろの 2 秒は高さの決まった音も鳴る
+            ffmpeg_run(["-y", "-f", "lavfi", "-i", "color=gray:s=64x64:d=4:r=10", "-f", "lavfi", "-i", "sine=440:d=4", "-f", "lavfi", "-i", "anoisesrc=d=4:a=0.03:seed=1",
+                        "-filter_complex", "[1]volume=enable='lt(t,2)':volume=0[s];[s][2]amix=2:normalize=0[a]", "-map", "0:v", "-map", "[a]",
+                        "-pix_fmt", "yuv420p", str(source)], capture_output=True, check=True)
+
+            def loud(hush):
+                out = Path(folder) / f"{hush}.mp4"
+                render(Movie((Clip(str(source), 4000, 4000, True, hush=hush),)), out, preview=True)
+                raw = array("h", ffmpeg_run(["-v", "error", "-i", str(out), "-f", "s16le", "-ac", "1", "-ar", "8000", "-"], capture_output=True, check=True).stdout)
+                return [(sum(v * v for v in part) / len(part)) ** .5 for part in (raw[6000:14000], raw[20000:28000])]
+
+            (hiss, voice), (less, kept) = loud(False), loud(True)
+            self.assertLess(less, hiss / 2)
+            self.assertGreater(kept, voice * .8)
 
 
 if __name__ == "__main__":
