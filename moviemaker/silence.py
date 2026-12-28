@@ -34,8 +34,10 @@ def asks(text):
     return len(text) <= 60 and bool(_ASK.fullmatch(re.sub(r"[\s、,]", "", unicodedata.normalize("NFKC", text))))
 
 
-def levels(path, start, seconds, stopped=lambda: False):
-    """音の大きさを 0.05 秒ごとに返す。長い素材でもメモリーを使わないように、流しながら読む。"""
+def levels(path, start, seconds, stopped=lambda: False, peak=None):
+    """音の大きさを 0.05 秒ごとに返す。長い素材でもメモリーを使わないように、流しながら読む。
+
+    peak に 1 つ入りの並びを渡すと、いちばん大きい波を入れて返す。"""
     process = ffmpeg_start(["-v", "error", "-nostdin", "-ss", f"{start:.3f}", "-t", f"{seconds:.3f}", "-i", str(path), "-map", "0:a:0", "-vn",
                             "-af", f"aresample={RATE}:first_pts=0", "-ac", "1", "-f", "s16le", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     found = []
@@ -46,6 +48,8 @@ def levels(path, start, seconds, stopped=lambda: False):
             part = array("h", data[:len(data)//2*2])
             if part:
                 found.append((sum(value*value for value in part)/len(part))**.5)
+                if peak:
+                    peak[0] = max(peak[0], max(part), -min(part))
     finally:
         if stopped():
             process.kill()

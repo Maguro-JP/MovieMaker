@@ -1951,8 +1951,10 @@ def edit_reading(text):
     from .scene_words import read as reads_words
     from .edit_length import read as reads_length, split as split_length
     from .title_card import read as reads_card, read_change, split
+    from .loudness import asks as asks_loudness
+    from .edit_advice import meant
     from .silence import asks
-    if reads_words(text) or asks(text):
+    if reads_words(text) or asks(text) or asks_loudness(text) or meant(text) != text:
         return "exact"
     if apart := split(text):
         return edit_reading(apart[0])  # 残りが情景の文なら、新しい動画の頼みとして読む
@@ -2374,6 +2376,10 @@ _FIX_TOPIC = re.compile(r"(?:やっぱり?|なんか|ちょっと|少し|一番|
 # 語はあっても、映す物の動きを書いた文（曲に合わせて踊って、文字を書いて、映像を見て）
 _FIX_NOT = re.compile("(?:に合わせて.|作って$|順番を待|声を出|(?:字|文字|曲|歌|タイトル)を(?:書|弾|歌|演奏)|(?:映像|動画|画面|字幕|音楽|曲)を(?:見|観|聴|聞|撮|眺)|の動画(?:を|が|に|で)?(?:作|撮|見|欲|ほ|$))")
 
+# 直す物の名前が無くても、できた動画への頼みだと分かる文
+_FIX_WHOLE = re.compile("(?:もっと|もう少し)?(?:見やす|みやす)く(?:し|な|$)|(?:もっと|もう少し)(?:きれい|綺麗|キレイ)に(?:し|$)|サムネ|(?:動きが)?(?:カクカク|かくかく|ガクガク)(?:し(?:て(?:い)?る|た)|する)?(?:の|ところ)?(?:を|は|が|から|ので)?(?:直|なめらか|滑らか|なくし|$)"
+                        "|(?:冒頭|始め|はじめ|先頭)に?(?:タイトル|題名)")
+
 def asks_fix(text):
     """作り方を自分で選んだ人の文が、手元の動画への直しか（文字がでかすぎる、2番と3番の間に別の動画を入れて）。
 
@@ -2385,6 +2391,8 @@ def asks_fix(text):
     if not body or len(t) > 40 or "。" in t.rstrip("。") or GENERATE_MARK.match(text) or _NEW_MOVIE.match(t) or re.search(r"\d秒(?:間)?[。]?$|^\d+秒(?:間|で|の)",t):
         return False
     if _CHANGE_FEEDBACK.fullmatch(body) or _CHANGE_QUESTION.search(t):
+        return True
+    if _FIX_WHOLE.match(t):
         return True
     if _CHANGE_POSE.search(body) and not _CORE_WORD.search(body) and re.match("(?:もっと|もう少し|もうちょっと|もうちょい)",t):
         return False  # もっと左を見て。新しく作る動画の、人の動き

@@ -22,7 +22,7 @@ from .gpu_setup import awake_while
 from .movie_player import SLOW_NOTE, MediaStatus, MoviePlayer, PlaybackState
 from .playback import Playback, SeekBar, takes_space
 from .window_fit import fit, keep_inside, room
-from . import silence
+from . import loudness, silence
 from .save_location import (existing_folder, moved_note, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4, work_folder)
 
@@ -101,13 +101,13 @@ class Encode(QThread):
             self.error = str(exc) or type(exc).__name__
 
 
-class SilenceJob(Encode):
-    """音の無い所を探す。長い素材では数秒かかるので、画面を止めないように裏で読む。"""
+class SoundJob(Encode):
+    """音を測って、編集を直す（options は、直した動画と返事を返す関数）。長い素材では数秒かかるので、画面を止めないように裏で読む。"""
     result = None
 
     def run(self):
         try:
-            self.result = silence.tighten(self.movie, self.isInterruptionRequested, self.stage.emit)
+            self.result = self.options(self.movie, self.isInterruptionRequested, self.stage.emit)
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 
@@ -307,6 +307,11 @@ class Studio(QDialog):
         tighten.clicked.connect(self.cut_silence)
         tighten.setAutoDefault(False)  # 数の欄での Enter で押されないようにする
         form.addRow("", tighten)
+        level = QPushButton("音量をそろえる")
+        level.setToolTip("クリップごとに違う音の大きさを測り、音量を直してそろえます。「元に戻す」で戻せます。")
+        level.clicked.connect(self.even_volume)
+        level.setAutoDefault(False)
+        form.addRow("", level)
         page("字幕")
         caption = QPlainTextEdit(objectName="instruction")
         caption.setTabChangesFocus(True)  # Tab で次の欄へ進む。字幕に、タブの文字は要らない
@@ -1332,8 +1337,17 @@ class Studio(QDialog):
 
     def cut_silence(self):
         """音の無い所を、全部のクリップから切り取る。"""
+        self.measure_sound(silence.tighten)
+
+    def even_volume(self):
+        """クリップごとに違う音の大きさをそろえる。"""
+        self.measure_sound(loudness.even)
+
+    def measure_sound(self, work):
         if self.movie.clips and not self.job:
-            self.start_job(SilenceJob(self.movie, "", False, self))
+            job = SoundJob(self.movie, "", False, self)
+            job.options = work
+            self.start_job(job)
 
     def insert_motion(self, job):
         row, bridge = job.options[:2]
@@ -1362,9 +1376,9 @@ class Studio(QDialog):
             self.status.setText(job.error)
         elif isinstance(job, MotionJob):
             self.insert_motion(job)
-        elif isinstance(job, SilenceJob):
+        elif isinstance(job, SoundJob):
             movie, told = job.result
-            self.commit(movie, 0)
+            self.commit(movie, 0 if len(movie.clips) != len(self.movie.clips) else self.timeline.currentColumn())
             self.status.setText(told)
         elif job.preview:
             self.status.setText("完成プレビューを作成しました。")
