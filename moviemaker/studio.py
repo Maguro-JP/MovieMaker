@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, Movie, probe_all, render, continue_movie, same_motion
+from .edit_length import seconds_of
 from .fields import Choice, ChosenWheel, Decimal, Whole
 from .getting_started import call_attention
 from .gpu_setup import awake_while
@@ -629,9 +630,7 @@ class Studio(QDialog):
         return {"元動画":0,"生成":1}.get(clip.origin,2)
 
     def update_labels(self):
-        duration = sum(c.duration for c in self.movie.clips)
-        duration -= sum(min(a.duration/3, b.duration/3, b.overlap_ms/1000)
-                        for a, b in zip(self.movie.clips, self.movie.clips[1:]) if b.join == "クロスフェード")
+        duration = seconds_of(self.movie)
         estimate = "最大 " if any(c.join == "動作を合わせる" for c in self.movie.clips[1:]) else ""
         self.summary.setText(f"タイムライン   {len(self.movie.clips)} 本   /   {estimate}{clock(duration * 1000)}")
         self.slider.setSingleStep(round(1000 / self.movie.fps))  # 矢印キーで 1 コマ
