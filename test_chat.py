@@ -1148,7 +1148,7 @@ class GuideTests(unittest.TestCase):
         with patch("moviemaker.chat.ai_python",return_value="python"), patch.object(session.process,"start") as start, \
                 patch.object(s.chat_panel,"offer_reading",return_value=False):
             for text in ("写真を足して","素材を追加して","縦横比を変えて","サイズを変えて","タイトルを入れて","エフェクトを足して","トランジションを入れて",
-                         "尺を短くして","真ん中を消して","黒い帯を消して","背景を消して","逆さに流れるようにして"):
+                         "尺を詰めて","真ん中を消して","黒い帯を消して","背景を消して","逆さに流れるようにして"):
                 with self.subTest(text):
                     start.reset_mock()
                     s.chat_panel.submit(text)

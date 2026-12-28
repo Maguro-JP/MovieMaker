@@ -655,7 +655,7 @@ def studio_command(s, raw):
     if asks_preview(t) or asks_export(t):
         s.export(asks_preview(t))
         return "処理状況は編集画面に表示します。"+("\n編集の続きを残すときは、「編集の途中を保存」を使ってください。" if "保存" in t else "")
-    from . import chat_orders, scene_words, title_card
+    from . import chat_orders, edit_length, scene_words, title_card
     if words := scene_words.read(raw):
         movie,told = scene_words.put(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())),words)
         if movie==s.movie:
@@ -677,6 +677,15 @@ def studio_command(s, raw):
         s.last_adjustment = None
         s.commit(movie,row)
         return title_card.answer(movie,added)
+    if asked := edit_length.read(raw):
+        start = chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
+        row = s.timeline.currentColumn()
+        if changed := edit_length.apply(start,row if 0 <= row < len(start.clips) else 0,asked):
+            if changed[0]==start:
+                return "同じ設定です。"
+            s.last_adjustment = None
+            s.commit(*changed[:2])
+            return changed[2]
     orders = chat_orders.read(raw)
     scenes = chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",()))
     # 前半と後半に分けた組があるときは、組の片方だけを変えないように、組を知っている読み方を先に使う。
