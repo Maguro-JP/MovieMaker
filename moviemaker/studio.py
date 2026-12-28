@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, TURNS, Movie, probe_all, render, continue_movie, same_motion
+from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, TURNS, GLIDES, Movie, probe_all, render, continue_movie, same_motion
 from .edit_length import seconds_of
 from .fields import Choice, ChosenWheel, Decimal, Whole
 from .getting_started import call_attention
@@ -288,6 +288,8 @@ class Studio(QDialog):
         field("end", "終了", number(0, 86400, " 秒", 3))
         field("speed", "速度", number(.5, 2, " 倍", 2))
         field("volume", "音量", number(0, 200, " %"))
+        field("hush", "音の補正", QCheckBox("音のノイズを軽減"))
+        self.fields["hush"].setToolTip("録音に入った「ザー」「サー」という音を小さくします。")
         page("字幕")
         caption = QPlainTextEdit(objectName="instruction")
         caption.setTabChangesFocus(True)  # Tab で次の欄へ進む。字幕に、タブの文字は要らない
@@ -315,6 +317,8 @@ class Studio(QDialog):
         field("effect", "エフェクト", choices(EFFECTS))
         field("turn", "向き", choices(TURNS))
         field("zoom", "拡大", number(100, 300, " %"))
+        field("glide", "カメラの動き", choices(GLIDES))
+        self.fields["glide"].setToolTip("映像や写真を、終わりまで少しずつ大きく（小さく）します。")
         self.fields["zoom"].setToolTip("真ん中を大きく映します。端は切れます。")
         self.fill_box = QCheckBox("いっぱいに映す")
         self.fill_box.setToolTip("縦横の比が違う映像を、余白を付けずに画面いっぱいに映します。はみ出す所は切れます。\n全部のクリップに効きます。")
@@ -938,7 +942,7 @@ class Studio(QDialog):
         c = self.current()
         if c:
             self.commit(replace(self.movie, clips=tuple(
-                replace(other, effect=c.effect, turn=c.turn, zoom=c.zoom, brightness=c.brightness, contrast=c.contrast,
+                replace(other, effect=c.effect, turn=c.turn, zoom=c.zoom, glide=c.glide, hush=c.hush, brightness=c.brightness, contrast=c.contrast,
                         saturation=c.saturation, denoise=c.denoise, fade=c.fade, fade_side=c.fade_side, speed=c.speed, volume=c.volume)
                 for other in self.movie.clips)))
 
