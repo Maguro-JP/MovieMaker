@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .cutting import JOINS, COLORS, EFFECTS, POSITIONS, SIZES, TURNS, GLIDES, Movie, probe_all, render, continue_movie, same_motion
+from .cutting import JOINS, COLORS, EFFECTS, LETTERS, POSITIONS, SIZES, TURNS, GLIDES, Movie, probe_all, render, continue_movie, same_motion
 from .edit_length import seconds_of
 from .fields import Choice, ChosenWheel, Decimal, Whole
 from .getting_started import call_attention
@@ -328,6 +328,8 @@ class Studio(QDialog):
         field("position", "位置", choices(POSITIONS))
         field("color", "文字色", choices(COLORS))
         field("font", "サイズ", number(16, 96))
+        field("letters", "見せ方", choices(LETTERS))
+        self.fields["letters"].setToolTip("黒い縁取りにすると、下地が無くなり、映像がよく見えます。")
         page("BGM")
         music = QHBoxLayout()
         button(music, "音楽を選ぶ…", self.music)
@@ -350,6 +352,9 @@ class Studio(QDialog):
         self.fill_box = QCheckBox("いっぱいに映す")
         self.fill_box.setToolTip("縦横の比が違う映像を、余白を付けずに画面いっぱいに映します。はみ出す所は切れます。\n全部のクリップに効きます。")
         form.addRow("画面（全体）", self.fill_box)
+        self.bars_box = QCheckBox("上下に黒い帯")
+        self.bars_box.setToolTip("映画のように、画面の上と下に黒い帯を付けます。映像の上と下は、帯に隠れます。\n全部のクリップに効きます。")
+        form.addRow("", self.bars_box)
         field("brightness", "明るさ", number(-100, 100, " %"))
         field("contrast", "コントラスト", number(0, 200, " %"))
         field("saturation", "彩度", number(0, 200, " %"))
@@ -388,6 +393,7 @@ class Studio(QDialog):
         split.setChildrenCollapsible(False)
         self.size_box.currentTextChanged.connect(self.output_settings)
         self.fill_box.toggled.connect(self.output_settings)
+        self.bars_box.toggled.connect(self.output_settings)
         self.rate.currentTextChanged.connect(self.output_settings)
         self.level.valueChanged.connect(lambda _value: self.output_settings(
             typing="level" if self.level.stepping else ""))
@@ -655,6 +661,7 @@ class Studio(QDialog):
             self.rate.addItem(f"{self.movie.fps:.5g} fps", float(self.movie.fps))
         self.size_box.setCurrentText(self.movie.size)
         self.fill_box.setChecked(self.movie.fill)
+        self.bars_box.setChecked(self.movie.bars)
         self.rate.setCurrentIndex(self.rate.findData(float(self.movie.fps)))
         self.level.setValue(self.movie.level)
         self.track.setText(Path(self.movie.music).name or "未選択")
@@ -934,7 +941,7 @@ class Studio(QDialog):
 
     def output_settings(self, *_, typing=""):
         if not self.syncing:
-            self.commit(replace(self.movie, size=self.size_box.currentText(), fill=self.fill_box.isChecked(), level=self.level.value(),
+            self.commit(replace(self.movie, size=self.size_box.currentText(), fill=self.fill_box.isChecked(), bars=self.bars_box.isChecked(), level=self.level.value(),
                                 fps=self.rate.currentData()), inline=True, typing=typing)
 
     def splice(self, count, new, offset=0, inline=False, typing=""):
