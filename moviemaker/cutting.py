@@ -58,6 +58,7 @@ COLORS = {"白": "#ffffff", "黄": "#ffe66d", "水色": "#83eaff", "桃": "#ffac
 JOINS = ("カット", "動作を合わせる", "クロスフェード")
 POSITIONS = ("下", "中央", "上")
 IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
+HELD_NAME = "止めた絵 "  # freeze が、動画の 1 コマから作る画像の名前の始め
 BLACK_NAME = "黒い画面.png"  # title_card が作る画像。消えていても、開くときに作り直せる
 
 
@@ -450,7 +451,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             check()
             n = 5 if tail else 4
             start = max(clip.start/1000, clip.end/1000-n*clip.speed/16) if tail else clip.start/1000
-            color = "" if clip.still else source_color(clip.path)
+            color = held_color(clip) if held(clip) else "" if clip.still else source_color(clip.path)
             clip = before_joint(clip)
             args, timing, _ = reading(clip, start, 16, alone=True)
             orient = dimensions(movie.size)
@@ -770,16 +771,31 @@ def sound_missing(clip, args, need, listing, cancelled):
     return heard < need + .1 and left - heard > 1
 
 
+def held(clip):
+    """動画の途中で止めた絵（freeze が作る画像）か。"""
+    return Path(clip.path).name.startswith(HELD_NAME)
+
+
+def held_color(clip):
+    """止めた絵を、元の動画と同じ色の持ち方（名前の終わりの行列）に戻すフィルター。
+
+    効果は色の持ち方で掛かり方が変わるので、画像のまま掛けると、止まる所で色が変わる。"""
+    found = re.search(r" (bt709|bt2020)(?: \(\d+\))?$", Path(clip.path).stem)
+    matrix, name = {"bt709": ("bt709", "bt709"), "bt2020": ("bt2020", "bt2020nc")}[found[1]] if found else ("bt601", "smpte170m")
+    return f"scale=out_color_matrix={matrix}:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p,setparams=colorspace={name}"
+
+
 def gliding(movie, i):
     """i 番目（0 から）のクリップに、ゆっくり近づく（離れる）動きを付けるフィルター。動きが無ければ空。
 
-    1 本の映像を途中で分けただけのクリップは、切れ目で動きが戻らないように、続けて 1 つの動きにする。"""
+    1 本の映像を途中で分けただけのクリップと、そこで止めた絵は、切れ目で動きが戻らないように、続けて 1 つの動きにする。"""
     clips, clip = movie.clips, movie.clips[i]
     if clip.glide == GLIDES[0]:
         return []
     def follows(at):
         a, b = clips[at-1:at+1]
-        return a.end <= b.start and (a.path, a.glide, a.zoom, a.turn, b.join) == (b.path, b.glide, b.zoom, b.turn, "カット")
+        goes_on = a.path == b.path and a.end <= b.start or held(a) or held(b)
+        return goes_on and (a.glide, a.zoom, a.turn, b.join) == (b.glide, b.zoom, b.turn, "カット")
     first = last = i
     while first > 0 and follows(first):
         first -= 1
@@ -856,7 +872,7 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
                     if broken:
                         lead = c.start / 1000 - moved_earlier(path, "a")
             args += ["-i", path]
-            color = "" if c.still else source_color(source)
+            color = held_color(c) if held(c) else "" if c.still else source_color(source)
             size, frame = fitted(w, h, movie.fill)
             filters = [*([color] if color else []), timing, c.filters(), size]
             at = len(filters)  # 手ぶれを直すフィルターを入れる場所。書き出す大きさにしてから調べると、大きな映像でも速い
