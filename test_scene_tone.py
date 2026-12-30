@@ -6,7 +6,6 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-import numpy as np
 from PySide6.QtWidgets import QApplication
 
 from moviemaker import scene_tone
@@ -120,7 +119,7 @@ class WordTests(OrderCase):
     def test_the_button_measures_and_the_result_can_be_undone(self):
         self.sent("明るくして", self.PAIR)
         with mock.patch.object(scene_tone, "_measured", side_effect=lambda clip, stopped: scene_tone.Tone(
-                {"a.mp4": 80, "b.mp4": 100, "c.mp4": 100}[clip.path], 150, 10, np.zeros((3, 2, 2)), np.zeros((3, 2, 2)))):
+                {"a.mp4": 80, "b.mp4": 100, "c.mp4": 100}[clip.path], 150, 10, bytes(12), bytes(12))):
             before = self.studio.movie
             self.studio.even_tone()
             end = time.time()+20

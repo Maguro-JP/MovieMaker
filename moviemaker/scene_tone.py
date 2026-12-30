@@ -4,19 +4,18 @@ AI で場面を分けて作った動画は、場面ごとに明るさと色の�
 """
 from __future__ import annotations
 
+import math
 import re
 import subprocess
 import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-import numpy as np
-
 from .cutting import BLACK_NAME, held, held_color
 from .media_check import source_color
 from .pipeline import BT709_FILTER, ffmpeg_start
 
-SIDE = 96  # 測るときの絵の 1 辺（画素）
+SIDE = 48  # 測るときの絵の 1 辺（画素）
 LOOKS = 8  # 1 つの場面から見るコマの数
 BLACK, WHITE = 16, 235  # 映像の黒と白の値
 MOST = 1.3  # 明るさを変える倍率の上限。夜の場面を昼にはしない
@@ -45,8 +44,8 @@ class Tone:
     light: float  # 黒からの明るさの平均
     high: float  # 黒からの、明るい所（上から 1%）の値
     rich: float  # 色の濃さの平均
-    first: np.ndarray
-    last: np.ndarray
+    first: bytes  # 最初と最後のコマ（明るさ、色の 2 枚の順）
+    last: bytes
 
 
 def _measured(clip, stopped):
@@ -68,7 +67,7 @@ def _measured(clip, stopped):
         while len(data := process.stdout.read(size)) == size:
             if stopped():
                 raise RuntimeError("中止しました。")
-            looks.append(np.frombuffer(data, np.uint8).reshape(3, SIDE, SIDE).astype(np.float32))
+            looks.append(data)
     finally:
         if stopped():
             process.kill()
@@ -76,9 +75,16 @@ def _measured(clip, stopped):
         process.wait()
     if not looks:
         return None
-    every = np.stack(looks)
-    light = np.clip(every[:, 0]-BLACK, 0, None)
-    return Tone(float(light.mean()), float(np.percentile(light, 99)), float(np.hypot(every[:, 1]-128, every[:, 2]-128).mean()), looks[0], looks[-1])
+    # 画面のプログラムには numpy を入れていないので、小さい絵を、そのまま数える
+    area = SIDE*SIDE
+    light = sorted(max(0, value-BLACK) for look in looks for value in look[:area])
+    rich = sum(math.hypot(u-128, v-128) for look in looks for u, v in zip(look[area:area*2], look[area*2:]))
+    return Tone(sum(light)/len(light), light[len(light)*99//100], rich/len(light), looks[0], looks[-1])
+
+
+def _apart(a, b):
+    """2 コマの差の平均。"""
+    return sum(abs(x-y) for x, y in zip(a, b))/len(a)
 
 
 def _groups(movie, found):
@@ -87,7 +93,7 @@ def _groups(movie, found):
     for at in sorted(found):
         if groups and groups[-1][-1] == at-1:
             a, b = movie.clips[at-1:at+1]
-            if (a.path == b.path and a.end == b.start or held(a) or held(b)) and np.abs(found[at-1].last-found[at].first).mean() < SAME:
+            if (a.path == b.path and a.end == b.start or held(a) or held(b)) and _apart(found[at-1].last, found[at].first) < SAME:
                 groups[-1].append(at)
                 continue
         groups.append([at])
