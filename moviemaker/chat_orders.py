@@ -790,8 +790,14 @@ class _Work:
         if len(self.before.clips) > 1 and not one.clips or len(targets) > 1:
             raise ValueError("クリップが 2 つ以上あるときは、全体の長さを決めて縮められません。"+_NOTHING+"「2番を3秒にして」のように、クリップの番号を書いて送ってください。")
         clip = self.before.clips[targets[0]]
+        if clip.still and clip.duration < one.value <= (clip.length-clip.start)/clip.speed/1000:  # 画像には、終わりが無い
+            for i in self.piece(targets[0]):
+                self.items[i] = targets[0], replace(self.items[i][1], end=clip.start+round(one.value*clip.speed*1000))
+            self.told.append(f"{targets[0]+1}番の画像を {one.value:g} 秒に伸ばしました。")
+            return
         if one.value >= clip.duration:
-            raise ValueError(f"いまの長さは {clip.duration:.2f} 秒です。動画編集では、{one.value:g} 秒には伸ばせません。{_NOTHING}ゆっくり見せるときは「ゆっくりにして」と送ってください。")
+            hold = f"、最後の絵を止めて伸ばすときは「{targets[0]+1}番の最後を{round(one.value-clip.duration, 1):g}秒止めて」" if .1 <= one.value-clip.duration <= 60 else ""
+            raise ValueError(f"いまの長さは {clip.duration:.2f} 秒です。動画編集では、{one.value:g} 秒には伸ばせません。{_NOTHING}ゆっくり見せるときは「ゆっくりにして」{hold}と送ってください。")
         if one.value < .05:
             raise ValueError("0.05 秒より短くはできません。"+_NOTHING)
         self.do_keep(Order("keep", one.clips, [("until", (one.value,))]))

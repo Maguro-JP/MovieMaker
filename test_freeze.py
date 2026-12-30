@@ -150,6 +150,13 @@ class ScreenTests(OrderCase):
             self.studio.hold_picture()
             self.assertEqual(self.job.result[0].clips[0].path, "s.png")  # 再生位置は、始め
 
+    def test_the_offered_way_to_change_the_length_works(self):
+        pair = (Clip("a.mp4", 4000, 4000, True), Clip("s.png", 600000, 2000))
+        for text, wanted in (("2番を3秒にして", 3), ("2番を1秒にして", 1)):
+            self.sent(text, pair)
+            self.assertEqual([c.duration for c in self.studio.movie.clips], [4, wanted], text)
+        self.assertIn("「1番の最後を2秒止めて」", self.sent("1番を6秒にして", pair))
+
     def test_a_hold_beside_other_edits_is_not_dropped(self):
         for text in ("2番を3秒止めて明るくして", "明るくして、最後の絵を2秒止めて"):
             with self.subTest(text):
