@@ -2,13 +2,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import MISSING, asdict, dataclass, fields, replace
 import json
+import math
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
 
 from .atomic_output import atomic_output, publish_new_file
@@ -57,6 +58,7 @@ MUSIC_FADE = 2  # BGM を、動画の終わりの何秒で小さくして終え�
 COLORS = {"白": "#ffffff", "黄": "#ffe66d", "水色": "#83eaff", "桃": "#ffaccd"}
 JOINS = ("カット", "動作を合わせる", "クロスフェード")
 POSITIONS = ("下", "中央", "上")
+LETTERS = ("黒い下地", "黒い縁取り")  # 字幕の見せ方
 IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
 HELD_NAME = "止めた絵 "  # freeze が、動画の 1 コマから作る画像の名前の始め
 BLACK_NAME = "黒い画面.png"  # title_card が作る画像。消えていても、開くときに作り直せる
@@ -99,6 +101,7 @@ class Clip:
     glide: str = GLIDES[0]
     hush: bool = False
     steady: bool = False
+    letters: str = LETTERS[0]
 
     def filters(self):
         chain = [TURNS[self.turn], EFFECTS[self.effect]]
@@ -134,6 +137,8 @@ class Movie:
     level: int = 25
     # 縦横の比が違う映像を、余白を付けずに、はみ出す所を切って画面いっぱいに映すか
     fill: bool = False
+    # 映画のように、画面の上と下に黒い帯を付けるか
+    bars: bool = False
 
     def fades_through(self, i):
         """i 番目（0 から）のクリップと前のクリップのつなぎ目が、フェードを掛けない所か。間を切ったり並べ替えたりしたあとは掛ける。"""
@@ -150,11 +155,13 @@ class Movie:
         data = asdict(self)
         for clip in data["clips"]:
             clip["path"] = local(clip["path"])
-            for key,usual in (("fade_through",False),("halves",""),("fade_side",""),("zoom",100),("turn",UPRIGHT),("glide",GLIDES[0]),("hush",False),("steady",False)):
+            for key,usual in (("fade_through",False),("halves",""),("fade_side",""),("zoom",100),("turn",UPRIGHT),("glide",GLIDES[0]),("hush",False),("steady",False),("letters",LETTERS[0])):
                 if clip[key] == usual:
                     del clip[key]  # 使っていない編集は、この項目を知らない版でも開けるようにする
         if not self.fill:
             del data["fill"]
+        if not self.bars:
+            del data["bars"]
         if self.music:
             data["music"] = local(self.music)
         text = json.dumps({"movie_version": 1, **data}, ensure_ascii=False, indent=2)
@@ -222,7 +229,7 @@ class Movie:
                     and all(type(x) is int for x in (c.brightness,c.contrast,c.saturation))
                     and -100 <= c.brightness <= 100 and 0 <= c.contrast <= 200
                     and 0 <= c.saturation <= 200 and type(c.denoise) is bool
-                    and c.effect in EFFECTS and c.turn in TURNS and c.glide in GLIDES and type(c.hush) is bool and type(c.steady) is bool and c.position in POSITIONS and c.color in COLORS
+                    and c.effect in EFFECTS and c.turn in TURNS and c.glide in GLIDES and type(c.hush) is bool and type(c.steady) is bool and c.position in POSITIONS and c.color in COLORS and c.letters in LETTERS
                     and 16 <= c.font <= 96 and isinstance(c.caption, str)):
                 raise ValueError(f"素材または設定を確認してください。{c.path}")
         return movie, list(dict.fromkeys(moved))
@@ -357,7 +364,14 @@ def probe_all(paths):
             [(path, reason) for path, reason in zip(paths, found) if not isinstance(reason, Clip)])
 
 
-def caption_image(clip, width, height):
+def bar_height(w, h):
+    """上と下に付ける黒い帯の高さ。横長の画面では、残る映像が映画の比（2.39:1）になる。縦長と正方形では、高さの 1 割。"""
+    wide = (h - w / 2.39) / 2
+    return round((wide if w > h and wide > 0 else h * .1) / 2) * 2
+
+
+def caption_image(clip, width, height, bar=0):
+    """字幕の絵。bar は上と下の黒い帯の高さで、字が帯の境目に掛からないよう、映像の側に寄せる。"""
     image = QImage(width, height, QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     painter = QPainter(image)
@@ -368,14 +382,22 @@ def caption_image(clip, width, height):
         painter.setFont(font)
         flags = Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWrapAnywhere.value
         bounds = painter.boundingRect(QRect(0, 0, int(width * .86), height), flags, clip.caption)
-        if bounds.height() > height * .85:
+        if bounds.height() > (height - bar * 2) * .85:
             raise ValueError("字幕が画面に収まりません。分割するか文字を小さくしてください。")
-        y = {"上": height // 15, "中央": (height - bounds.height()) // 2,
-             "下": height - height // 15 - bounds.height()}[clip.position]
+        y = {"上": bar + height // 15, "中央": (height - bounds.height()) // 2,
+             "下": height - bar - height // 15 - bounds.height()}[clip.position]
         bounds.moveTo((width - bounds.width()) // 2, y)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 180))
-        painter.drawRoundedRect(bounds.adjusted(-12, -6, 12, 6), 7, 7)
+        if clip.letters == LETTERS[1]:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            edge = max(1.5, font.pixelSize() * .09)
+            painter.setPen(QColor(0, 0, 0))
+            for step in range(32):  # 少しずつずらして重ね、折り返した字にも同じ太さの縁を付ける
+                angle = math.tau * step / 32
+                painter.drawText(QRectF(bounds).translated(edge * math.cos(angle), edge * math.sin(angle)), flags, clip.caption)
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 180))
+            painter.drawRoundedRect(bounds.adjusted(-12, -6, 12, 6), 7, 7)
         painter.setPen(QColor(COLORS[clip.color]))
         painter.drawText(bounds, flags, clip.caption)
     finally:
@@ -892,10 +914,13 @@ def render(movie, destination, progress=lambda text: None, cancelled=lambda: Fal
             if c.steady and not c.still:
                 progress(f"クリップ {i + 1} / {len(movie.clips)} の手ぶれを調べています")
                 filters[at:at] = [steadying(args, filters[:at], w, h, fps, root, cancelled)]
+            bar = bar_height(w, h) if movie.bars else 0
+            if bar:
+                filters += [f"drawbox=0:{y}:{w}:{bar}:black:fill" for y in (0, h - bar)]
             graph = "[0:v:0]" + ",".join(filters)
             if c.caption.strip():
                 png = root / "caption.png"
-                if not caption_image(c, w, h).save(str(png)):
+                if not caption_image(c, w, h, bar).save(str(png)):
                     raise OSError("字幕を作成できません。")
                 args += ["-i", str(png)]
                 # 字幕も映像と同じ行列で変換する。既定の変換は BT.601 で、字の色がずれる。

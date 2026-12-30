@@ -171,7 +171,7 @@ class OutputColorTest(ColorCase):
     def test_caption_keeps_its_color(self):
         yellow = QColor(cutting.COLORS["黄"])
 
-        def caption(clip, width, height):
+        def caption(clip, width, height, bar=0):
             # 字の形は環境のフォントで変わるため、字幕の色の四角を置いて色だけを確かめる。
             image = QImage(width, height, QImage.Format.Format_ARGB32)
             image.fill(Qt.GlobalColor.transparent)
