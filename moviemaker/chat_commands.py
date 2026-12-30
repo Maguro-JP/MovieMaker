@@ -1954,9 +1954,10 @@ def edit_reading(text):
     from .freeze import read as reads_hold
     from .loudness import asks as asks_loudness
     from .movie_looks import read as reads_look
+    from .scene_tone import asks as asks_tone
     from .edit_advice import meant
     from .silence import asks
-    if reads_words(text) or asks(text) or asks_loudness(text) or reads_hold(text) or reads_look(text) or meant(text) != text:
+    if reads_words(text) or asks(text) or asks_loudness(text) or asks_tone(text) or reads_hold(text) or reads_look(text) or meant(text) != text:
         return "exact"
     if apart := split(text):
         return edit_reading(apart[0])  # 残りが情景の文なら、新しい動画の頼みとして読む

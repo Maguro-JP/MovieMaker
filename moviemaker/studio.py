@@ -22,7 +22,7 @@ from .gpu_setup import awake_while
 from .movie_player import SLOW_NOTE, MediaStatus, MoviePlayer, PlaybackState
 from .playback import Playback, SeekBar, takes_space
 from .window_fit import fit, keep_inside, room
-from . import freeze, loudness, silence
+from . import freeze, loudness, scene_tone, silence
 from .save_location import (existing_folder, moved_note, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4, work_folder)
 
@@ -374,6 +374,11 @@ class Studio(QDialog):
         self.apply_all_button.setAutoDefault(False)
         self.apply_all_button.clicked.connect(self.apply_all)
         form.addRow(self.apply_all_button)
+        tone = QPushButton("場面の明るさをそろえる")
+        tone.setToolTip("場面ごとに違う明るさと色の濃さを測り、まん中の明るさに寄せます。明るさ・コントラスト・彩度の値が変わります。「元に戻す」で戻せます。")
+        tone.clicked.connect(self.even_tone)
+        tone.setAutoDefault(False)
+        form.addRow(tone)
         page("AI で生成")
         about = QLabel("選んでいる区間の映像の続きや、次の区間との間を、AI で作って足します。"
                        "「次との間」は、右に区間があるときに使えます。", objectName="muted")
@@ -1354,6 +1359,12 @@ class Studio(QDialog):
     def even_volume(self):
         """クリップごとに違う音の大きさをそろえる。"""
         self.measure_sound(loudness.even)
+
+    def even_tone(self):
+        """場面ごとに違う明るさと色の濃さをそろえる。場面をつないで作った 1 本の動画は、場面ごとに分けてから測る。"""
+        from .chat_orders import cut_at_scenes
+        apart = cut_at_scenes(self.movie, getattr(self, "scene_seconds", ()))
+        self.measure_sound(lambda _now, *run: scene_tone.even(apart, *run))
 
     def hold_picture(self, hold=freeze.Hold(here=True), movie=None):
         """絵を止める。movie は、チャットの頼みで、場面ごとに分けた動画を渡すとき。"""
