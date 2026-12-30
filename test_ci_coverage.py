@@ -21,6 +21,19 @@ class CiCoverageTest(unittest.TestCase):
         missing = sorted(modules - listed)
         self.assertEqual(missing, [], f"editor-check.yml の unittest に足してください: {missing}")
 
+    def test_the_window_opens_without_the_parts_left_out_of_the_exe(self):
+        """exe に入れない部品を画面のコードが読むと、手元の試験は通り、配った物だけが起動しない。"""
+        import subprocess
+        import sys
+        left_out = re.findall(r'"(\w+)"', re.search(r"excludes=\[(.*?)\]", (ROOT / "MovieMaker.spec").read_text(encoding="utf-8"), re.S)[1])
+        self.assertIn("numpy", left_out)
+        code = (f"import sys\nfor name in {left_out!r}: sys.modules[name] = None\n"
+                "import moviemaker.desktop, moviemaker.studio, moviemaker.chat, moviemaker.chat_orders, moviemaker.edit_length, moviemaker.edit_targets\n"
+                "import moviemaker.freeze, moviemaker.loudness, moviemaker.movie_looks, moviemaker.scene_tone, moviemaker.scene_words, moviemaker.silence, moviemaker.title_card\n")
+        done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,
+                              env={**os.environ, "PYTHONUTF8": "1", "QT_QPA_PLATFORM": "offscreen"})
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace")[-800:])
+
     def test_the_runner_reports_failures_and_modules_that_die(self):
         import subprocess
         import sys

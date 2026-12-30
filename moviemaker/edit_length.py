@@ -25,6 +25,7 @@ _POLITE = "(?:て|たい)?(?:ください|下さい|ほしい|欲しい|もら�
 _CENTER = "(?:真ん中|まんなか|中央|中間|中ほど)(?:あたり|辺り)?"
 _HEAD, _TAIL = "(?:最初|冒頭|先頭|始め|はじめ)", "(?:最後|終わり|ラスト|末尾)"
 _FIRST = rf"{_HEAD}の?(?:場面|シーン|クリップ|カット)"
+_AGAIN = "(?:もう(?:一度|1度|一回|1回))"
 _FORMS = [(kind, re.compile(pattern + _POLITE)) for kind, pattern in (
     ("fit", f"(?P<all>{_ALL})?{_TIME}(?:以内|以下)?(?:に|で)(?:収ま(?:るように(?:し|直し)?|らせ)|(?:収め|納め|おさめ|まとめ))"),
     ("fit", f"(?P<all>{_ALL})?{_TIME}(?:以内|以下)に(?:し|短くし|縮め)"),
@@ -38,6 +39,7 @@ _FORMS = [(kind, re.compile(pattern + _POLITE)) for kind, pattern in (
     ("hole", rf"{_ONE}?{_CENTER}の?{_TIME}(?:だけ|のみ)?(?:を|は)?(?:切り取っ|切っ|カットし|消し|削っ|削除し|取り除い|飛ばし)"),
     ("repeat", rf"(?:(?P<all>{_ALL})|{_ONE})?(?P<times>\d{{1,3}})回(?:分)?(?:だけ)?(?:繰り返し|くり返し|くりかえし|ループ(?:さ?せ|し)|リピート(?:さ?せ|し)|続けて流し|流し|再生し)"),
     ("return", f"{_TAIL}(?:に|は|で)(?:もう(?:一度|1度|一回|1回))?{_FIRST}(?:を|に|へ)(?:もう(?:一度|1度|一回|1回))?(?:入れ|付け|足し|戻し|戻っ|流し|出し)"),
+    ("return", rf"{_ONE}(?:{_TAIL}に(?:も)?{_AGAIN}|{_AGAIN}{_TAIL}に)(?:入れ|付け|足し|流し|出し)"),
     ("return", f"{_FIRST}(?:を|に|へ)(?:{_TAIL}に)?(?:も|(?:もう(?:一度|1度|一回|1回)))?(?:(?:入れ|付け|足し)|戻っ(?:て終わ(?:るように(?:し)?|らせ|っ)))"),
 )]
 
@@ -183,8 +185,8 @@ def apply(movie, row, asked):
     if asked.kind == "return":
         if len(clips) < 2:
             raise ValueError(f"場面が 1 つなので、戻る先がありません。{_NOTHING}もう一度流すときは「2回繰り返して」と送ってください。")
-        result = replace(movie, clips=(*clips, replace(clips[0], join="カット", halves="", fade_through=False)))
-        return result, row, f"最初の場面を、終わりにもう一度入れました。合わせて {seconds_of(result):.1f} 秒です。"
+        result = replace(movie, clips=(*clips, replace(clips[max(0, asked.number - 1)], join="カット", halves="", fade_through=False)))
+        return result, row, f"{f'{asked.number}番' if asked.number else '最初の場面'}を、終わりにもう一度入れました。合わせて {seconds_of(result):.1f} 秒です。"
     if asked.kind == "repeat":
         times = int(asked.value)
         some = clips[at:at + 1] if asked.number else clips
