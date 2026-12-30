@@ -22,7 +22,7 @@ from .gpu_setup import awake_while
 from .movie_player import SLOW_NOTE, MediaStatus, MoviePlayer, PlaybackState
 from .playback import Playback, SeekBar, takes_space
 from .window_fit import fit, keep_inside, room
-from . import loudness, silence
+from . import freeze, loudness, silence
 from .save_location import (existing_folder, moved_note, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4, work_folder)
 
@@ -102,7 +102,7 @@ class Encode(QThread):
 
 
 class SoundJob(Encode):
-    """音を測って、編集を直す（options は、直した動画と返事を返す関数）。長い素材では数秒かかるので、画面を止めないように裏で読む。"""
+    """素材を読んで、編集を直す（options は、直した動画と返事と、あれば選んでおく番号を返す関数）。長い素材では数秒かかるので、画面を止めないように裏で読む。"""
     result = None
 
     def run(self):
@@ -312,6 +312,11 @@ class Studio(QDialog):
         level.clicked.connect(self.even_volume)
         level.setAutoDefault(False)
         form.addRow("", level)
+        hold = QPushButton("再生位置で絵を止める")
+        hold.setToolTip(f"いまの再生位置の絵を、{freeze.SECONDS} 秒止めて見せます。止める長さは、足された場面の「終了」で直せます。「元に戻す」で戻せます。")
+        hold.clicked.connect(lambda: self.hold_picture())
+        hold.setAutoDefault(False)
+        form.addRow("", hold)
         page("字幕")
         caption = QPlainTextEdit(objectName="instruction")
         caption.setTabChangesFocus(True)  # Tab で次の欄へ進む。字幕に、タブの文字は要らない
@@ -1343,6 +1348,11 @@ class Studio(QDialog):
         """クリップごとに違う音の大きさをそろえる。"""
         self.measure_sound(loudness.even)
 
+    def hold_picture(self, hold=freeze.Hold(here=True), movie=None):
+        """絵を止める。movie は、チャットの頼みで、場面ごとに分けた動画を渡すとき。"""
+        row, point = max(0, self.timeline.currentColumn()), self.slider.value()
+        self.measure_sound(lambda now, *run: freeze.add(movie or now, row, point, hold, *run))
+
     def measure_sound(self, work):
         if self.movie.clips and not self.job:
             job = SoundJob(self.movie, "", False, self)
@@ -1377,8 +1387,8 @@ class Studio(QDialog):
         elif isinstance(job, MotionJob):
             self.insert_motion(job)
         elif isinstance(job, SoundJob):
-            movie, told = job.result
-            self.commit(movie, 0 if len(movie.clips) != len(self.movie.clips) else self.timeline.currentColumn())
+            movie, told, *row = job.result
+            self.commit(movie, *row or [0 if len(movie.clips) != len(self.movie.clips) else self.timeline.currentColumn()])
             self.status.setText(told)
         elif job.preview:
             self.status.setText("完成プレビューを作成しました。")

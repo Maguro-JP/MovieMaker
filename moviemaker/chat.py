@@ -683,13 +683,18 @@ def studio_command(s, raw):
     if asks_preview(t) or asks_export(t):
         s.export(asks_preview(t))
         return "処理状況は編集画面に表示します。"+("\n編集の続きを残すときは、「編集の途中を保存」を使ってください。" if "保存" in t else "")
-    from . import chat_orders, edit_length, edit_targets, loudness, scene_words, silence, title_card
+    from . import chat_orders, edit_length, edit_targets, freeze, loudness, scene_words, silence, title_card
     if silence.asks(raw):
         s.cut_silence()
         return "音の無い所を探しています。結果は、終わったら知らせます。"
     if loudness.asks(raw):
         s.even_volume()
         return "音の大きさを測っています。結果は、終わったら知らせます。"
+    if hold := freeze.read(raw):
+        s.hold_picture(hold,chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())))
+        return "止める所の絵を読み込んでいます。結果は、終わったら知らせます。"
+    if freeze.beside_others(raw):
+        raise ValueError("絵を止める頼みは、ほかの直しと分けて送ってください。何も変更していません。例: 最後の絵を3秒止めて")
     raw = edit_targets.expand(edit_advice.meant(raw),len(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())).clips))
     if words := scene_words.read(raw):
         movie,told = scene_words.put(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())),words)
