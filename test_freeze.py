@@ -113,6 +113,10 @@ class HoldTests(unittest.TestCase):
             with self.subTest(part), self.assertRaisesRegex(ValueError, part+".*何も変更していません"):
                 self.held(movie, 0, hold)
 
+    def test_stopping_is_told_as_stopping(self):
+        with self.assertRaises(InterruptedError):
+            freeze.add(Movie((self.clip(),)), 0, 1000, freeze.Hold(here=True), lambda: True)
+
     def test_a_picture_just_lasts_longer(self):
         still = Clip("a.png", 600000, 3000)
         movie, told, _ = freeze.add(Movie((still,)), 0, 0, freeze.Hold(1, seconds=2))

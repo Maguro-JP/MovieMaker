@@ -683,7 +683,7 @@ def studio_command(s, raw):
     if asks_preview(t) or asks_export(t):
         s.export(asks_preview(t))
         return "処理状況は編集画面に表示します。"+("\n編集の続きを残すときは、「編集の途中を保存」を使ってください。" if "保存" in t else "")
-    from . import chat_orders, edit_length, edit_targets, freeze, loudness, movie_looks, scene_tone, scene_words, silence, title_card
+    from . import backward, chat_orders, edit_length, edit_targets, freeze, loudness, movie_looks, scene_tone, scene_words, silence, title_card
     if silence.asks(raw):
         s.cut_silence()
         return "音の無い所を探しています。結果は、終わったら知らせます。"
@@ -696,6 +696,10 @@ def studio_command(s, raw):
     if hold := freeze.read(raw):
         s.hold_picture(hold,chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())))
         return "止める所の絵を読み込んでいます。結果は、終わったら知らせます。"
+    if turn := backward.read(raw):
+        # 番号の無い頼みは、選んでいるクリップの全部を逆にする。場面ごとに分けると、始めの場面だけが逆になる
+        s.play_backward(turn,chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())) if turn.number else None)
+        return "逆再生の動画を作っています。結果は、終わったら知らせます。"
     if freeze.beside_others(raw):
         raise ValueError("絵を止める頼みは、ほかの直しと分けて送ってください。何も変更していません。例: 最後の絵を3秒止めて")
     if look := movie_looks.read(raw):
