@@ -327,7 +327,7 @@ class PictureWordingTest(_FakeTranslator):
     def test_other_wordings_of_anime_style(self):
         self.expect(("アニメ風の犬", "anime-style dog"), ("アニメ風の海", "Sea in anime style"), ("アニメ調の教室", "The anime-style classroom"),
                     ("アニメ風の夕焼け", "The anime style sunset"), ("アニメ風の城", "The castle in anime style"),
-                    ("アニメ風に描いた犬", "The dog you painted in an anime style"))
+                    ("アニメ風に描いた犬", "The dog painted in an anime style"))
 
     def test_cartoons_are_kept_when_they_were_asked_for(self):
         self.expect(("漫画の犬", "A cartoon-style dog"), ("カートゥーンとアニメ風の犬", "Cartoon-style and anime-style dogs"))

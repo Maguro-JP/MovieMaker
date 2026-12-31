@@ -14,8 +14,10 @@ import unicodedata
 
 try:
     from named_things import actions_in_english, give_back, happening_now, lend, things_in_english  # AI 用の Python では、moviemaker の中で単体のスクリプトとして動く
+    from unseen_people import shown
 except ImportError:
     from moviemaker.named_things import actions_in_english, give_back, happening_now, lend, things_in_english
+    from moviemaker.unseen_people import shown
 
 # モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
 NETWORK_FAILED = "network_failed"
@@ -1680,7 +1682,7 @@ def translate(text):
         if not _MINE.search(prepared):  # 「バイクが走る」は My bike runs、「おじさん」は My uncle と訳される
             translated = re.sub(r"\b([Mm])y\b", lambda found: "The" if found[1] == "M" else "the", translated)
         translated = restore_ascii(prepared, repair_spelling(prepared, translated, vocab), translated)
-        return translated if _WRITTEN_PRONOUN.search(prepared) else drop_pronoun(translated)
+        return translated if _WRITTEN_PRONOUN.search(prepared) else shown(prepared, drop_pronoun(translated))
 
     translated = join_clauses(fixed or one(unit) for unit, fixed in units)
     if not translated:

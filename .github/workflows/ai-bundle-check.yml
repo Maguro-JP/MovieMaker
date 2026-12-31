@@ -21,6 +21,7 @@ on:
       - 'moviemaker/parallax.py'
       - 'moviemaker/falling.py'
       - 'moviemaker/named_things.py'
+      - 'moviemaker/unseen_people.py'
       - 'test_light_model.py'
       - 'test_parallax.py'
       - 'moviemaker/fine_picture.py'
