@@ -408,11 +408,11 @@ class PlayTests(unittest.TestCase):
 
     def test_words_of_a_promotion_movie(self):
         for said, easier in (("カフェの外観", "カフェの外側"), ("外観、カフェ", "建物の外側、カフェ"), ("店内、カフェ", "店の中、カフェ"), ("女将が手を振る", "着物の女性が手を振る"), ("猫の動画", "猫"), ("防犯カメラの動画", "防犯カメラの動画"), ("廃病院を歩く女性、ホラー", "廃病院を歩く女性、不気味な雰囲気"), ("起きる、朝のルーティン", "起きる、朝の時間"),
-                             ("選手がドリブルする", "選手がボールを蹴りながら走る"), ("選手がドリブルして走る", "選手がボールを蹴りながら走る"), ("バスケ選手がドリブルする", "バスケ選手がドリブルする"), ("ゴールが決まる", "ボールがゴールに入る"),
+                             ("選手がドリブルする", "選手がボールを蹴りながら走る"), ("選手がドリブルして走る", "選手がボールを蹴りながら走る"), ("バスケ選手がドリブルする", "バスケ選手がドリブルする"), ("ゴールが決まる", "ボールがゴールに入る"), ("二人の侍が斬り合う", "二人の侍が刀で戦う"), ("子猫が箱から顔を出す", "子猫が箱の中から外を見る"), ("ホームで女性が降りる", "駅のホームで女性が降りる"), ("駅のホームで待つ", "駅のホームで待つ"),
                              ("板前が寿司を握る", "寿司職人が寿司を握る"), ("スタッフが接客する", "スタッフがお客さんと話す"), ("店員が接客している", "店員がお客さんと話している")):
             with self.subTest(said):
                 self.assertEqual(lend(said)[0], easier)
-        for text, english, told in (("指輪を交換する", "The bride and groom replace the ring", "The bride and groom exchange rings"), ("タイヤを交換する", "A man replaces the tire", "A man replaces the tire"), ("バスケットボールをドリブルする少年", "A boy who drives basketball at the gym", "A boy who dribbles a basketball at the gym"), ("少女が猫と別れる", "A girl breaks up with a cat", "A girl waves goodbye to a cat")):
+        for text, english, told in (("指輪を交換する", "The bride and groom replace the ring", "The bride and groom exchange rings"), ("タイヤを交換する", "A man replaces the tire", "A man replaces the tire"), ("バスケットボールをドリブルする少年", "A boy who drives basketball at the gym", "A boy who dribbles a basketball at the gym"), ("店主が生地をこねる", "The storekeeper twists the dough", "The storekeeper kneads the dough"), ("少女が猫と別れる", "A girl breaks up with a cat", "A girl waves goodbye to a cat")):
             self.assertEqual(generate_ai.small_slips(text, english), told)
 
     def test_hair_in_the_wind_and_pom_poms(self):

@@ -14,7 +14,7 @@ _EACH_HOLDS = re.compile("([^、。がは]{1,10})は([^、。をがは]{1,10})�
 _EACH_GOES = re.compile("([^、。がは]{1,10})は([^、。をがは]{1,10}[へに][^、。をがは]{1,10}に)、([^、。がは]{1,10}は[^、。をがは]{1,10}[へに][^、。をがは]{1,10}に)(行|出かけ|向か)([^、。]{0,6})")
 _EACH_DOES = re.compile("([^、。がは]{1,10}は[^、。をがは]{1,10}を)、([^、。がは]{1,10}は[^、。をがは]{1,10}を)([^、。をがはにで]{0,6}(?:する|べる|[くすつむぶ]))(?=$|[。\\n])")
 _ROW = dict(zip("くすつむぶ", "きしちみび"))
-_HANDS = re.compile("(?:手)?渡[すし]|あげる|プレゼントする|差し出")
+_HANDS = re.compile("(?:手)?渡[すし]|あげる|プレゼントする|差し出|(?:呪い|魔法)をかけ")
 _GOES = {"行": "行く", "出かけ": "出かける", "向か": "向かう"}
 
 
@@ -55,8 +55,11 @@ def add(events):
                 said = f"{night[1]}に{said[night.end():]}"  # 夜になり別れる
                 event = f"{found[0]}{said}"
             head = event[:len(event) - len(said)]
-            if partner and (hands := _HANDS.search(said)) and "を" in said[:hands.start()] and "に" not in said[:hands.start()]:
+            if partner and (hands := _HANDS.search(said)) and ("を" in said[:hands.end()]) and "に" not in said[:hands.start()]:
                 event = f"{head}{partner}に{said}"  # 孫が来る。おばあちゃんがマフラーを渡す
+                said = event[len(head):]
+            if thing and (inside := re.match("(?:その)?中(?=[にへ]入)", said)):
+                event = f"{head}{thing}の{said[inside.end() - 1:]}"  # 沈没船を見つける。中に入る
                 said = event[len(head):]
             if partner and (together := _WITH.search(said)) and "と" not in said[:together.start()] and (named or not scene_split._EVERYONE.search(who)):
                 event = f"{head}{said[:together.start()]}{partner}と{said[together.start():]}"
