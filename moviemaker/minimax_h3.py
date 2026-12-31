@@ -275,15 +275,16 @@ def make(req, destination, check, stage, preview=None):
     root = folder_of(req.model_path)
     _require_vram()
     ready_work_folder(destination)
+
+    def cancelled():
+        check()
+        return False
+    stage(NAME, "動かす道具を確かめています。")
+    with saving(working=str(root)):  # 道具は、モデルの保存先に出し直す。空きが無いときは、そこを伝える
+        tool = model.ready_tool(root, cancelled)
     with saving(working=tempfile.gettempdir()), own_work(tempfile.TemporaryDirectory(
             prefix="moviemaker-ai-", ignore_cleanup_errors=True)) as tmp:
         folder = Path(tmp)
-
-        def cancelled():
-            check()
-            return False
-        stage(NAME, "動かす道具を確かめています。")
-        tool = model.ready_tool(root, cancelled)
         write_picture(req.reference, folder / PICTURE, req.size)
         prompt = in_english(req.prompt, folder, check, stage)
         (folder / SCRIPT.name).write_bytes(SCRIPT.read_bytes())

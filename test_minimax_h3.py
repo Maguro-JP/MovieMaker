@@ -251,6 +251,16 @@ class MakeTest(Base):
         from moviemaker.cutting import probe
         self.assertAlmostEqual(probe(str(self.movie)).duration, 3, delta=.05)
 
+    def test_a_full_drive_while_readying_the_tool_names_the_model_folder(self):
+        """道具は、モデルの保存先に出し直す。空きが無いときに、作業用のフォルダーを指すと、違うドライブを片付けさせる。"""
+        import errno
+        import tempfile
+        with mock.patch.object(model, "ready_tool", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            with self.assertRaises(ValueError) as caught:
+                self.make()
+        self.assertIn(str(self.root), str(caught.exception))
+        self.assertNotIn(f"（{tempfile.gettempdir()}）", str(caught.exception))
+
     def test_the_progress_reaches_the_screen(self):
         self.make()
         shown = [detail for title, detail in self.stages if title == h3.NAME]
