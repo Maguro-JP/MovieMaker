@@ -47,6 +47,8 @@ def read(text):
     if len(text) > 60:
         return None
     m = _ASK.fullmatch(re.sub(r"[\s、,]", "", unicodedata.normalize("NFKC", text)))
+    if m and m["number"] and not int(m["number"]):
+        raise ValueError(f"0番のクリップはありません。番号は 1 から始まります。{_NOTHING}")
     return Turn(int(m["number"] or 0) if not m["last"] else -1, bool(m["whole"]), bool(m["round"])) if m else None
 
 

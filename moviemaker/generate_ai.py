@@ -1425,10 +1425,13 @@ def small_slips(source, translated):
         translated = re.sub(r"\bbark(?=s|ed|ing|\b)", "roar", translated)
     if re.search("が[^、。が]{0,8}踊る", source):
         translated = re.sub(r"^(An? (?:[a-z\-]+ ){1,3})dance(?=$|[,.]| (?:in|on|at|under|with)\b)", r"\1dances", translated)
-    if re.search("頭を(?:[^、。を]{0,6})?(?:なで|撫で)", source):  # licks、picks になる
-        translated = re.sub(r"\b(?:lick|pick|rub{1,2}|strok|touch|chew)(s|es|e|ed|ing)?\b(?= (?:(?:a|an|the|his|her|its|their)\b[^,.]{0,24}? )?heads?\b)",
-                            lambda found: "pat" + {"s": "s", "es": "s", "ed": "ted", "ing": "ting"}.get(found[1], ""), translated)
+    if re.search("を(?:[^、。を]{0,6})?(?:なで|撫で)", source):  # licks、picks になる
+        translated = re.sub(r"\b(?:lick|pick|rub{1,2}|strok|touch|chew|sniff|brush)(s|es|e|ed|ing)?\b(?: on)?(?= (?:(?:a|an|the|his|her|its|their)\b[^,.]{0,24}? )?heads?\b)",
+                            lambda found: ("Pat" if found[0][0].isupper() else "pat") + {"s": "s", "es": "s", "ed": "ted", "ing": "ting"}.get(found[1], ""), translated, flags=re.I)
         translated = re.sub(r"(heads?) on it\b", r"\1", translated)
+    if "ポンポン" in source:  # pontoon（浮き橋）になる
+        translated = re.sub(r"\bpon+t?[ao]?o?on(s?)\b|\bpompon(s?)\b", "pom-poms", translated, flags=re.I)
+        translated = re.sub(r"\ban? ((?:[a-z]+ )?pom-poms)", r"\1", translated)
     if not re.search("焦|燃|焼き?[尽払失却]", source):
         verb = next((verb for verb, asked in (("fry", _FRIED), ("grill", _GRILLED), ("bake", _BAKED)) if asked.search(source)), "")
         translated = _cooked(translated, verb) if verb else translated

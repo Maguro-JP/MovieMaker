@@ -181,6 +181,12 @@ class ScreenTests(OrderCase):
                 self.assertIn(words, self.sent(text, self.PAIR))
                 self.assertEqual(self.studio.movie, self.before)
 
+    def test_number_zero_is_not_the_chosen_scene(self):
+        for text in ("0番を逆再生して", "0番の動画を往復させて"):
+            with self.subTest(text):
+                self.assertIn("0番のクリップはありません", self.sent(text, self.PAIR))
+                self.assertEqual(self.studio.movie, self.before)
+
     def test_the_same_length_is_not_an_error_of_stretching(self):
         pair = (Clip("s.png", 600000, 2000), Clip("a.mp4", 4000, 4000, True))
         self.assertNotIn("伸ばせません", self.sent("1番を2秒にして", pair))
