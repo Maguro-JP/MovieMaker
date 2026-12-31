@@ -185,7 +185,10 @@ def identify(folder):
     from . import wan_a14b, wan_a14b_model_store, wan_i2v_model_store
     if (root/wan_a14b.HIGH).is_file() or (root/wan_a14b.OWN).is_file():
         # アプリが取得した Wan 2.2 A14B（大きい重みは、手元のファイルを使うことがある）。配布元が分かれた物を、このアプリの並びで置いてあるので、Diffusers の決まりでは見ない
-        picture = wan_i2v_model_store.REPOSITORY.replace("/", "--") in root.parts
+        try:  # 置き場の名前ではなく、重みの形で見分ける。別の名前のディレクトリへ移した一式も、取り違えない
+            picture = wan_a14b._from_picture(root)
+        except (OSError, ValueError, KeyError):
+            picture = wan_i2v_model_store.REPOSITORY.replace("/", "--") in root.parts
         try:
             (wan_i2v_model_store if picture else wan_a14b_model_store).require_complete(root)
         except RuntimeError as exc:

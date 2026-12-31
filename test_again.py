@@ -277,6 +277,33 @@ class TestVariantWithPicture(Case):
                 self.finish()
         self.assertEqual(len(set(seeds)), 5)
 
+    def test_a_stopped_long_movie_goes_on_with_the_same_seed(self):
+        """場面の置き場はシードで決まる。替えると、「同じ文をもう一度送る」で、できた場面を使えない。"""
+        from moviemaker import long_movie
+        with patch.object(self.w, "video_backend", return_value=("turbo", "")):
+            first = self.send("猫が歩く。猫が走る。猫が寝る。 15秒")
+            self.finish(stopped=True)
+            with patch.object(long_movie, "kept", return_value=1):
+                self.assertEqual(self.send("猫が歩く。猫が走る。猫が寝る。 15秒").seed, first.seed)
+                self.finish(stopped=True)
+                self.assertNotEqual(self.send("犬が歩く。犬が走る。犬が寝る。 15秒").seed, first.seed)
+                self.finish()
+            self.assertNotEqual(self.send("猫が歩く。猫が走る。猫が寝る。 15秒").seed, first.seed)  # 作り終えた物は、新しい案
+
+    def test_a_given_or_restored_seed_is_used_once_and_survives_a_refusal(self):
+        form = self.w.instructions
+        self.make("wan22", WALK, self.art)
+        used = self.send("女の人が歩く").seed
+        self.finish()
+        form._restore({"engine": "turbo", "prompt": "海", "seed": used})  # 欄と同じ数字を戻しても、その数字で作る
+        self.assertEqual(form.take_seed(), used)
+        form.seed.setFocus()  # 欄に入って出ただけでは、自分で入れた扱いにしない
+        form.prompt.setFocus()
+        self.assertNotEqual(form.take_seed(), used)
+        form.seed.setValue(777)
+        self.send("手を振る 4秒 7fps")  # 断られる依頼
+        self.assertEqual(self.send("ゆっくり手を振る 4秒").seed, 777)
+
     def test_ordinary_requests_are_still_sent_as_written(self):
         self.make("wan22", WALK, self.art)
         for text in ("別案の衣装を着た女の人が歩く", "作り直した家の前で手を振る", "再生成された森が広がる"):

@@ -168,7 +168,7 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
             with patch("moviemaker.instruction.QFileDialog.getSaveFileName", return_value=(str(self.root / "a.mp4"), "")):
                 form.choose_output()
         chat, tab = (call.args[0] for call in start.call_args_list)
-        for key in ("engine", "prompt", "seconds", "fps", "size", "crf", "seed", "motion", "density", "stabilize"):
+        for key in ("engine", "prompt", "seconds", "fps", "size", "crf", "motion", "density", "stabilize"):  # シードは、依頼ごとに替わる
             self.assertEqual(getattr(chat, key), getattr(tab, key), key)
 
     def test_chosen_model_is_remembered(self):
