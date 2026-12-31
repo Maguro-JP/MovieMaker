@@ -23,6 +23,7 @@ on:
       - 'moviemaker/named_things.py'
       - 'moviemaker/unseen_people.py'
       - 'moviemaker/plain_ending.py'
+      - 'moviemaker/camera_words.py'
       - 'test_light_model.py'
       - 'test_parallax.py'
       - 'moviemaker/fine_picture.py'

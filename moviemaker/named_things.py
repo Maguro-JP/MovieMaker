@@ -310,6 +310,7 @@ _DESCRIBED = re.compile(r"\b(?:big|large|huge|small|little|hot|cold|red|white|bl
 
 # 翻訳モデルが取り違える言い回しと、同じ場面のまま正しく訳せる言い回し。「髪をなびかせて走る」は、髪を snub（冷たくあしらう）と訳される。
 _EASIER = tuple((re.compile(said), easier) for said, easier in (
+    ("頷(?=[くいきかけ])", "うなず"),  # 漢字のままだと gets sick になる
     # 会社員は The company、白いワンピースは white-piece、洋館は ocean museum と訳される
     ("(?:女性|女の|若い女性の)会社員|会社員の女性|(?<![A-Za-z])OL(?![A-Za-z])", "スーツ姿の女性"), ("会社員の男性|男性(?:の)?会社員", "サラリーマン"),
     ("(?<!元)会社員(?=[がはをにの、])", "サラリーマン"), ("ワンピース(?=の|を(?:着|身|まと)|姿|が)", "ドレス"), ("洋館", "西洋の屋敷"),
