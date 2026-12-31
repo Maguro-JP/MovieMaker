@@ -28,7 +28,7 @@ MADE_ON_CPU = "取得と、本物のモデルでの作成まで（GPU なし）"
 
 
 # タグの語と、画面に並べる順。意味は docs/models.md。ほかの項目と食い違うタグは、test_model_choice が見つける
-TAGS = ("お勧め", "文章から", "資料絵から", "GPU 不要", "NVIDIA の GPU", "VRAM 12 GB〜", "メモリー 8 GB〜",
+TAGS = ("お勧め", "文章から", "資料絵から", "GPU 不要", "NVIDIA の GPU", "VRAM 8 GB〜", "VRAM 12 GB〜", "メモリー 8 GB〜",
         "形が崩れにくい", "軽い", "時間がかかる", "ダウンロード不要", "商用可", "条件を確認", "ほかのアプリ用", "古い")
 
 
@@ -76,8 +76,8 @@ ENTRIES = (
                  "7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e", "minimax-h3",
                  suits="手元の資料絵を動かす動画の、新しいモデルを試すとき",
                  needs="NVIDIA の GPU（VRAM 8 GB 以上を推奨）", size=45_574_720_941,
-                 terms="MiniMax H3 の利用条件。米国、EU、英国、韓国では使えません",
-                 tags=("資料絵から", "NVIDIA の GPU", "条件を確認")),
+                 terms="MiniMax H3 の利用条件。米国、EU、英国、韓国では使えません。使う前に、条件を確かめてください",
+                 tags=("資料絵から", "NVIDIA の GPU", "VRAM 8 GB〜", "条件を確認")),
     CatalogEntry("動画生成（画像→動画）", "Wan VACE 1.3B (Diffusers)", CODE_CHECKED,
                  "チャットではNVIDIA GPU用です。短編と動画編集のCPU試作でも使います。参照画像が必要です。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
                  "https://huggingface.co/Wan-AI/Wan2.1-VACE-1.3B-diffusers/tree/ec4d2cb062b548996b179d493fdd05340de702a1",
