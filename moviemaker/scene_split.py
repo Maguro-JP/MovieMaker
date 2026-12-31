@@ -58,7 +58,7 @@ _PUTS_IT = re.compile(r"^[^をがは]{0,20}[にで](?:入れ|乗せ|載せ|の�
 _ALSO = re.compile(rf"^[^、をがは]{{0,12}}(?:{_WHO}|{_BEAST})も")
 # 主役の周りで起きること。続く文の主役にはならず、起きている間も、主役は画面にいる
 _AROUND = re.compile(rf"(?:雨|雪|風|嵐|雷|霧|雲|空|日|夕日|朝日|太陽|月|星|虹|花火|光|明かり|照明|電気|煙|湯気|炎|火|音|波|桜|花びら|落ち葉|警報|サイレン|電話|ベル|鐘|チャイム|アラーム|しぶき"
-                     rf"|目|瞳|髪|(?<![選歌騎助投捕打相])手|足|腕|尻尾|しっぽ|耳|翼|羽|涙|口|顔|表情|ドア|扉|窓|幕|画面|ロゴ|文字|(?:^|[、のに])(?:{_TIMES}))$")
+                     rf"|目|瞳|髪|(?<![選歌騎助投捕打相転運])手|足|腕|尻尾|しっぽ|耳|翼|羽|涙|口|顔|表情|ドア|扉|窓|幕|画面|ロゴ|文字|(?:^|[、のに])(?:{_TIMES}))$")
 _SENSED = re.compile("^[^、]{1,20}[がは](?:見え|聞こえ)")  # 窓から海が見える
 _NOBODY = re.compile(r"^(?:誰|だれ|何|なに)も")  # 誰もいない。主語は足せない
 # コーヒーを淹れるバリスタ、踊る女の子。物の名前で終わる文も、初めの場面になる
@@ -184,7 +184,7 @@ def _sentence(text, english, days):
     many = not english and one_cut.scenes(text)[0] > 1
     if len(clauses) > 1:  # 句が 1 つなら、数えるまでもない。長い文を貼っても、画面を待たせない
         # 「て」が続く文（走って、切って、倒れ込む）は、順に起きること
-        chained = sum(bool(re.search("[てで]$", part)) and (not _MANNER.search(part) or bool(at and re.search("に座って$", part))) and not _WHOLE_MOVIE.search(part) for at, part in enumerate(clauses[:-1])) > 1
+        chained = sum(bool(re.search("[てで]$", part)) and (not _MANNER.search(part) or bool(at and re.search("に座って$|が[^、]*に乗って$", part))) and not _WHOLE_MOVIE.search(part) for at, part in enumerate(clauses[:-1])) > 1
         around = (first := _SUBJECT.match(text)) and not _AROUND.search(first[1])  # 少女が笑う、髪がなびく、花びらが舞う。ひとつの画面
         acts = sum(not (around and (who := _SUBJECT.match(part)) and _AROUND.search(who[1])) and not _MANNER.search(part) and not _WHOLE_MOVIE.search(part) and not _TOGETHER.search(part) and not _LOOK.search(part)
                    and bool(_ENDS.search(part) or _GOES_ON_WITH.search(part)) for part in clauses)
