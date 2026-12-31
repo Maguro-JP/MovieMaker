@@ -297,7 +297,7 @@ def _size(tokens):
 
 
 _CANNOT = {
-    "reverse": "逆再生は、動画編集ではできません。"+_NOTHING+"速さを変えるときは「2倍速にして」「ゆっくりにして」のように送ってください。",
+    "reverse": "逆再生は、「逆再生にして」「2番を逆再生して」のように、それだけを送ってください。"+_NOTHING+"場面の一部だけを逆再生にするときは、「2つに分ける」で分けてから、番号で送ってください。",
     "crop": "画面の一部の切り抜きは、動画編集ではできません。"+_NOTHING+"時間を切り取るときは「最初の3秒をカットして」、画面の縦横は「縦長にして」のように送ってください。",
     "tint": "その色に寄せる直しは、動画編集ではできません。"+_NOTHING+"選べるのは「暖かい色にして」「冷たい色にして」「夕方っぽくして」「夜っぽくして」「古い映画みたいにして」です。",
     "cast": "映像の色かぶりを、測って直すことはできません。"+_NOTHING+"赤みや黄色みを抑えるときは「冷たい色にして」、青みを抑えるときは「暖かい色にして」、"
@@ -790,14 +790,16 @@ class _Work:
         if len(self.before.clips) > 1 and not one.clips or len(targets) > 1:
             raise ValueError("クリップが 2 つ以上あるときは、全体の長さを決めて縮められません。"+_NOTHING+"「2番を3秒にして」のように、クリップの番号を書いて送ってください。")
         clip = self.before.clips[targets[0]]
-        if clip.still and clip.duration < one.value <= (clip.length-clip.start)/clip.speed/1000:  # 画像には、終わりが無い
+        if clip.still and clip.duration <= one.value <= (clip.length-clip.start)/clip.speed/1000:  # 画像には、終わりが無い
             for i in self.piece(targets[0]):
                 self.items[i] = targets[0], replace(self.items[i][1], end=clip.start+round(one.value*clip.speed*1000))
-            self.told.append(f"{targets[0]+1}番の画像を {one.value:g} 秒に伸ばしました。")
+            self.told.append(f"{targets[0]+1}番の画像を {one.value:g} 秒にしました。")
             return
+        if abs(one.value-clip.duration) < .005:
+            raise ValueError(f"{targets[0]+1}番の長さは、もう {one.value:g} 秒です。{_NOTHING}")
         if one.value >= clip.duration:
             hold = f"、最後の絵を止めて伸ばすときは「{targets[0]+1}番の最後を{round(one.value-clip.duration, 1):g}秒止めて」" if .1 <= one.value-clip.duration <= 60 else ""
-            raise ValueError(f"いまの長さは {clip.duration:.2f} 秒です。動画編集では、{one.value:g} 秒には伸ばせません。{_NOTHING}ゆっくり見せるときは「ゆっくりにして」{hold}と送ってください。")
+            raise ValueError(f"いまの長さは {clip.duration:.2f} 秒です。動画編集では、{one.value:g} 秒には伸ばせません。{_NOTHING}ゆっくり見せるときは「ゆっくりにして」{hold}と送ってください。行って戻る動きで 2 倍の長さにするときは「往復させて」です。")
         if one.value < .05:
             raise ValueError("0.05 秒より短くはできません。"+_NOTHING)
         self.do_keep(Order("keep", one.clips, [("until", (one.value,))]))

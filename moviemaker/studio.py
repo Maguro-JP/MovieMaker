@@ -22,7 +22,7 @@ from .gpu_setup import awake_while
 from .movie_player import SLOW_NOTE, MediaStatus, MoviePlayer, PlaybackState
 from .playback import Playback, SeekBar, takes_space
 from .window_fit import fit, keep_inside, room
-from . import freeze, loudness, scene_tone, silence
+from . import backward, freeze, loudness, scene_tone, silence
 from .save_location import (existing_folder, moved_note, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4, work_folder)
 
@@ -317,6 +317,15 @@ class Studio(QDialog):
         hold.clicked.connect(lambda: self.hold_picture())
         hold.setAutoDefault(False)
         form.addRow("", hold)
+        turns = QHBoxLayout()
+        for name, there_and_back, tip in (("逆再生にする", False, "選んでいる場面を、終わりから始めへ向けて再生します。"),
+                                          ("往復させる", True, "選んでいる場面のあとに逆再生を続けて、行って戻る動きにします。長さは 2 倍になります。")):
+            back = QPushButton(name)
+            back.setToolTip(tip+"逆再生の所には、元の動画の音は入りません。「元に戻す」で戻せます。")
+            back.clicked.connect(lambda _=False, both=there_and_back: self.play_backward(backward.Turn(there_and_back=both)))
+            back.setAutoDefault(False)
+            turns.addWidget(back)
+        form.addRow("", turns)
         page("字幕")
         caption = QPlainTextEdit(objectName="instruction")
         caption.setTabChangesFocus(True)  # Tab で次の欄へ進む。字幕に、タブの文字は要らない
@@ -1370,6 +1379,11 @@ class Studio(QDialog):
         """絵を止める。movie は、チャットの頼みで、場面ごとに分けた動画を渡すとき。"""
         row, point = max(0, self.timeline.currentColumn()), self.slider.value()
         self.measure_sound(lambda now, *run: freeze.add(movie or now, row, point, hold, *run))
+
+    def play_backward(self, turn, movie=None):
+        """場面を逆再生か往復にする。movie は、チャットの頼みで、場面ごとに分けた動画を渡すとき。"""
+        row = max(0, self.timeline.currentColumn())
+        self.measure_sound(lambda now, *run: backward.apply(movie or now, row, turn, *run))
 
     def measure_sound(self, work):
         if self.movie.clips and not self.job:

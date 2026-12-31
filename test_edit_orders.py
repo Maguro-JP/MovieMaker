@@ -178,7 +178,7 @@ class LookTests(OrderCase):
         self.refused(ONE,((("4Kにして","640x480にして"),"その大きさ"),(("15fpsにして",),"fps は")))
 
     def test_what_the_editor_cannot_do_is_told_with_another_way(self):
-        self.refused(ONE,((("逆再生にして","巻き戻しみたいに逆から再生して"),"逆再生"),(("5倍に拡大して","縮小して"),"拡大"),
+        self.refused(ONE,((("巻き戻して","まきもどして"),"逆再生"),(("5倍に拡大して","縮小して"),"拡大"),
                           (("上下を切り抜いて","人物だけ切り抜いて"),"切り抜き"),(("45度回転して",),"90 度ずつ"),(("緑っぽくして","紫っぽい色にして"),"色")))
 
     def test_loud_music_is_answered_with_a_proposal(self):

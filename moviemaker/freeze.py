@@ -79,20 +79,22 @@ def beside_others(text):
     return len(parts) > 1 and any(map(read, parts))
 
 
-def _keep(name, write):
-    """画像を、アプリの置き場に残す。編集を保存して、あとで開いても使えるようにする。"""
+def _keep(name, write, place="止めた絵", what="止めた絵"):
+    """画像か動画を、アプリの置き場に残す。編集を保存して、あとで開いても使えるようにする。"""
     from .gpu_setup import data_root
     for folder in filter(None, (data_root(), Path(tempfile.gettempdir()) / "MovieMaker")):
-        path = folder / "止めた絵" / name
+        path = folder / place / name
         if path.is_file():
             return str(path)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_output(path, write, ".png")
+            atomic_output(path, write, path.suffix)
             return str(path)
+        except InterruptedError:
+            raise  # 中止は OSError の仲間。保存できなかったことにして、別の置き場で作り直さない
         except OSError:
             continue
-    raise ValueError("止めた絵を保存できませんでした。ディスクの空きを確かめて、もう一度試してください。"+_NOTHING)
+    raise ValueError(f"{what}を保存できませんでした。ディスクの空きを確かめて、もう一度試してください。"+_NOTHING)
 
 
 def _matrix(path, color):
