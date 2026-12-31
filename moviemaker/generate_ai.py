@@ -14,9 +14,11 @@ import unicodedata
 
 try:
     from named_things import actions_in_english, give_back, happening_now, lend, things_in_english  # AI 用の Python では、moviemaker の中で単体のスクリプトとして動く
+    from plain_ending import before_a_look, now
     from unseen_people import shown
 except ImportError:
     from moviemaker.named_things import actions_in_english, give_back, happening_now, lend, things_in_english
+    from moviemaker.plain_ending import before_a_look, now
     from moviemaker.unseen_people import shown
 
 # モデルの配布元につながらなかったことを、このアプリに知らせる行の名前。画面には出ない
@@ -1584,6 +1586,7 @@ def translate(text):
     if not _JAPANESE.search(text):
         return text
     text = _LAPSE.sub(lambda found: found[1] + "タイムラプス", kana_names(mixed_words(text)))
+    text = before_a_look(text)
     units = translation_units(text)
     if not units:
         pictures = picture_clauses(text)
@@ -1670,6 +1673,7 @@ def translate(text):
             return fixed
         prepared = plain_words(style_suffix(unit))
         known_things, names = lend(prepared)
+        known_things = now(known_things)  # 〜して で終わる文は、済んだこと（cut the vegetables）に訳される
         if "菜の花" in prepared:
             translated = rapeseed(known_things)
         elif "太陽花" in prepared:

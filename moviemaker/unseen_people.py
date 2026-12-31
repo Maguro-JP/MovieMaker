@@ -27,6 +27,7 @@ def shown(source, translated):
     text = re.sub(rf"\b(wait(?:s|ed|ing)?|com(?:es?|ing)|came) for {_ME}\b", lambda found: found[1] + ("" if found[1][0] == "w" else " closer"), text)
     text = re.sub(r"\b([Aa]) (friend|brother|sister|relative) of (?:mine|yours|ours)\b", r"\1 \2", text)
     text = re.sub(r"\band (?:I|we|you) (?:couldn't|can't|could not|cannot)\b", "and can't", text)
+    text = re.sub(r"\band (?:I'm|we're|you're) ", "and ", text)
     text = re.sub(r"\bWhen (?:I|we|you) wake up\b", "After waking up", text)
     text = re.sub(r"\bWhen (?:I|we|you) open\b", "When someone opens", text)
     if re.search("直し|修理|触[っるり]|さわ[っるり]", source):

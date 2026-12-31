@@ -56,6 +56,7 @@ a = Analysis(
                            ("moviemaker/generate_ai.py", "moviemaker"),
                            ("moviemaker/named_things.py", "moviemaker"),
                            ("moviemaker/unseen_people.py", "moviemaker"),
+                           ("moviemaker/plain_ending.py", "moviemaker"),
                            ("moviemaker/story_worker.py", "moviemaker"),
                            ("moviemaker/reference_video.py", "moviemaker"),
                            ("moviemaker/key_motion.py", "moviemaker"),
