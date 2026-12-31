@@ -421,7 +421,7 @@ class TranslateTest(unittest.TestCase):
         self.assertEqual(str(caught.exception), "翻訳できませんでした。英語の指示を試してください。")
 
     def test_scene_verb_reaches_the_model(self):
-        self.assertEqual(self.translate("ロボットが桜を5秒で作って"), "ロボットが桜を作って")
+        self.assertEqual(self.translate("ロボットが桜を5秒で作って"), "ロボットが桜を作る")
 
     def test_setting_words_inside_a_clause_are_kept(self):
         for text in ("10秒数える子供", "24フレーム目でジャンプする", "時計が12時5秒を指している", "60fpsで滑らかに歩く"):
@@ -479,11 +479,11 @@ class FlowTest(unittest.TestCase):
         ("少女が振り向き、微笑む", ["少女が振り向き、微笑む。"]),  # 後ろに主語が無く、ひらがなで終わる
         ("猫が歩く、犬が走る", ["猫が歩く。", "犬が走る。"]),  # 後ろに主語がある
         ("猫が歩く、青い空", ["猫が歩く。", "青い空。"]),  # 後ろが名詞で終わる
-        ("猫が歩いて。止まる", ["猫が歩いて。", "止まる。"]),  # 文の終わりはまたがない
-        ("猫が歩いて\n止まる", ["猫が歩いて。", "止まる。"]),
-        ("猫が歩いて！止まる", ["猫が歩いて。", "止まる。"]),
+        ("猫が歩いて。止まる", ["猫が歩く。", "止まる。"]),  # 文の終わりはまたがない
+        ("猫が歩いて\n止まる", ["猫が歩く。", "止まる。"]),
+        ("猫が歩いて！止まる", ["猫が歩く。", "止まる。"]),
         ("猫が歩いて、4秒、止まる", ["猫が歩いて、止まる。"]),  # 設定の語だけの句は、間に無い物として扱う
-        ("シェフがパスタを、60秒で作って", ["シェフがパスタを、作って。"]),
+        ("シェフがパスタを、60秒で作って", ["シェフがパスタを、作る。"]),
     )
 
     def setUp(self):
@@ -545,8 +545,8 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(self.received, ["猫が歩く。"])
         # 助詞で終わる句の次が用語集の語でも、用語集の語は訳に回さない。
         self.received.clear()
-        self.assertEqual(generate_ai.translate("猫が歩いて、夕暮れ"), "猫が歩いて, at dusk")
-        self.assertEqual(self.received, ["猫が歩いて。"])
+        self.assertEqual(generate_ai.translate("猫が歩いて、夕暮れ"), "The cat walks, at dusk")
+        self.assertEqual(self.received, ["猫が歩く。"])
 
     def test_subjects_the_model_invents_are_dropped(self):
         for text, expected in (("旗を振る", "wave"), ("笑顔で旗を振る", "wave with a smile"), ("うなずく", "nod"),

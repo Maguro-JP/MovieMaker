@@ -22,6 +22,7 @@ on:
       - 'moviemaker/falling.py'
       - 'moviemaker/named_things.py'
       - 'moviemaker/unseen_people.py'
+      - 'moviemaker/plain_ending.py'
       - 'test_light_model.py'
       - 'test_parallax.py'
       - 'moviemaker/fine_picture.py'
