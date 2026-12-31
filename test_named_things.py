@@ -393,6 +393,20 @@ class PlayTests(unittest.TestCase):
             with self.subTest(said):
                 self.assertIn(english, give_back("A person jumps", lend(said)[1]))
 
+    def test_moods_and_weather_are_not_read_as_something_else(self):
+        """そのままでは、もたれるが falls against、しとしと降るが raining hard になる。"""
+        for said, english in (("男の子が目をこする", "rubs both eyes"), ("目をこすって起きる子猫", "rubs both eyes"), ("少女が膝を抱えて座る", "sits hugging both knees"),
+                              ("壁にもたれて本を読む女性", "leans against the wall"), ("犬が水をぶるぶる振り払う", "shakes the water off the body"), ("馬が駆け抜ける", "runs at full speed"),
+                              ("女性が投げキッスをする", "blows a kiss"), ("男の子が滑り台を滑る", "slides down a playground slide"), ("男性がうなだれる", "hangs the head down sadly")):
+            with self.subTest(said):
+                self.assertIn(english, give_back("A person jumps", lend(said)[1]))
+        for said, easier in (("夕日が沈む", "太陽が沈む"), ("星が流れる", "流れ星が空を飛ぶ"), ("流れ星が流れる", "流れ星が空を飛ぶ"), ("男性が驚いて飛び上がる", "男性が驚いてジャンプする"),
+                             ("風が草原を駆け抜ける", "風が草原を吹く"), ("頭をこする", "頭をこする")):
+            with self.subTest(said):
+                self.assertEqual(lend(said)[0], easier)
+        for said in ("雨がしとしと降る", "小雨が降る", "虹がかかる"):
+            self.assertIn(said, generate_ai._LONE_WORDS)
+
     def test_a_time_lapse_is_not_a_style(self):
         for said, meant in (("花が枯れる、タイムラプス風に", "花が枯れる、タイムラプス"), ("タイムラプス風に、花が咲く", "タイムラプス、花が咲く"), ("夜景、タイムラプス風。", "夜景、タイムラプス。")):
             self.assertEqual(generate_ai._LAPSE.sub(lambda found: found[1] + "タイムラプス", said), meant)
