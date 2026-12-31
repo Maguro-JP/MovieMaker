@@ -161,7 +161,7 @@ def _listed(sentence, montage):
     if any(item not in names and not _ENDS.search(item) for item in items):
         return None  # 歩いていると、戦いになり。続く出来事で、画面の並びではない
     if not (clock or ordered and names or len(items) > 2 and names and (
-            montage or sum(bool(_MILESTONE.search(item)) for item in items) > 1 or all(item in names for item in items[:-1]) and _NEXT.match(items[-1]))):
+            montage or sum(bool(_MILESTONE.search(item)) for item in items) > 1 or all(item in names for item in items[:-1]) and (_NEXT.match(items[-1]) or all(len(item) > 7 for item in items[:-1])))):
         return None
     told = [_SIGHT.sub("", _LEADS.sub("", item)) for item in items]  # コーヒーを淹れる様子
     return [_PART + text if item in names else text for item, text in zip(items, told)], around
@@ -184,7 +184,7 @@ def _sentence(text, english, days):
     many = not english and one_cut.scenes(text)[0] > 1
     if len(clauses) > 1:  # 句が 1 つなら、数えるまでもない。長い文を貼っても、画面を待たせない
         # 「て」が続く文（走って、切って、倒れ込む）は、順に起きること
-        chained = sum(bool(re.search("[てで]$", part)) and not _MANNER.search(part) and not _WHOLE_MOVIE.search(part) for part in clauses[:-1]) > 1
+        chained = sum(bool(re.search("[てで]$", part)) and (not _MANNER.search(part) or bool(at and re.search("に座って$", part))) and not _WHOLE_MOVIE.search(part) for at, part in enumerate(clauses[:-1])) > 1
         around = (first := _SUBJECT.match(text)) and not _AROUND.search(first[1])  # 少女が笑う、髪がなびく、花びらが舞う。ひとつの画面
         acts = sum(not (around and (who := _SUBJECT.match(part)) and _AROUND.search(who[1])) and not _MANNER.search(part) and not _WHOLE_MOVIE.search(part) and not _TOGETHER.search(part) and not _LOOK.search(part)
                    and bool(_ENDS.search(part) or _GOES_ON_WITH.search(part)) for part in clauses)
@@ -301,7 +301,7 @@ def _with_subjects(events, english, main=""):
         if single and _EVERYONE.search(main) and _BY_ONESELF.match(event):
             main = single  # ロボットが目覚める。仲間たちは動かない。一人で外へ出る。出るのは、ロボット
         if main and _ALIVE.search(main) and main not in event:  # 誰の肩か、誰の隣かが無いと、カメラの前の人（me、you）に訳される
-            event = _GRABBED.sub(rf"\1が{main}の\2", _BESIDE.sub(rf"\1{main}の\2", event))
+            event = _GRABBED.sub(lambda found: f"{found[1]}が{main}の{found[2]}", _BESIDE.sub(lambda found: f"{found[1]}{main}の{found[2]}", event))
         event = re.sub("^([^、。をがはにでも]{1,8})も(?=[^、。もい][^、。も]*$)", lambda found: f"{found[1]}が" if found[1] in people and found[1] != main else found[0], event)  # 刑事も飛ぶ
         if (group := _ONE_OF.match(main)) and re.match("(?:一人|1人|１人)が", event):
             event = f"一人の{group[1]}{event[2:]}"  # 二人の侍が斬り合う。一人が倒れる

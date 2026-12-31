@@ -123,6 +123,22 @@ class SplitTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(long_movie.scenes(text), told)
 
+    def test_a_hero_counted_in_figures(self):
+        """1.6.9 は、置き換えの書式の \\1 と、3人の 3 がつながり、エラーで止まった。"""
+        for text, told in (("3人の女の子が走る。転ぶ。", ["3人の女の子が走る", "3人の女の子が転ぶ"]),
+                           ("1人の男が砂漠を歩く。後ろに影が立つ。", ["1人の男が砂漠を歩く", "砂漠で1人の男の後ろに影が立つ"]),
+                           ("\\gの男が歩く。座る。", ["\\gの男が歩く", "\\gの男が座る"])):
+            with self.subTest(text):
+                self.assertEqual(long_movie.scenes(text), told)
+
+    def test_no_name_is_put_into_a_replacement_form(self):
+        """書かれた名前を、置き換えの書式（\\1 のある文字列）に入れない。数字や \\ で始まる名前で止まる。関数で組み立てる。"""
+        import pathlib
+        import re
+        for file in sorted((pathlib.Path(long_movie.__file__).parent).glob("scene_*.py")):
+            with self.subTest(file.name):
+                self.assertEqual(re.findall(r"""sub\((?:r?f?["'][^"']*["'], ?)?(?:rf|fr)"[^"]*(?:\\\d[^"]*\{|\{[^"]*\\\d)[^"]*"(?=, (?:text|event|said|_)|, [a-z]+\))""", file.read_text(encoding="utf-8")), [])
+
     def test_a_way_of_asking_is_not_filmed(self):
         """「帰る感じで」「猫が主人公の30秒」が、どの場面にも付くと、続く出来事が 1 つの画面に混ざる。"""
         for text, told in (("猫が主人公の30秒の動画を作って。朝起きて、ご飯を食べて、夕方家に帰る感じで。", ["猫が朝起きて", "猫がご飯を食べて", "猫が夕方家に帰る"]),
@@ -136,6 +152,10 @@ class SplitTest(unittest.TestCase):
                            ("子犬と子猫が仲良くなるまで。最初はケンカして、最後は一緒に寝る。", ["子犬と子猫がケンカして", "子犬と子猫が一緒に寝る"]),
                            ("刑事が犯人を追いかける。犯人が隣のビルに飛び移る。刑事も飛ぶ。", ["刑事が犯人を追いかける", "犯人が隣のビルに飛び移る", "刑事が飛ぶ"]),
                            ("女の子が泣く。男の子が新しい風船をくれる。", ["女の子が泣く", "男の子が女の子に新しい風船を渡す"]),
+                           ("30秒くらいで、カップ麺にお湯を注いで3分待って食べる男の人の動画", ["男の人がカップ麺にお湯を注いで", "男の人が3分待って", "男の人が食べる"]),
+                           ("登場人物は少女とドラゴン。少女がドラゴンを見つけて、仲良くなって、背中に乗って飛ぶ。", ["少女がドラゴンを見つけて", "少女がドラゴンと仲良くなって", "少女がドラゴンの背中に乗って飛ぶ"]),
+                           ("海で泳ぐイルカの動画が見たいんだけど、だんだん水面に近づいて、最後にジャンプする感じ", ["海で泳ぐイルカがだんだん水面に近づいて", "海で泳ぐイルカがジャンプする"]),
+                           ("赤ちゃんが転びそうになる。ママが抱っこする。", ["赤ちゃんが転びそうになる", "ママが赤ちゃんを抱っこする"]),
                            ("ロボットが歩く。しゃがんで花に水をやる。", ["ロボットが歩く", "ロボットがしゃがんで花に水をやる"])):
             with self.subTest(text):
                 self.assertEqual(long_movie.scenes(text), told)
