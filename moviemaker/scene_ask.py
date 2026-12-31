@@ -46,6 +46,25 @@ _NO_SOUND = re.compile("(^|[。\n])(?:BGM|ＢＧＭ|音楽|音|効果音|セリ�
 _FEELS = re.compile("(?<=[。\n])([^、。\nをがは]{1,10})っぽく(?:して)?(?:ください|ほしい|お願い(?:します)?)?(?=$|[。\n])")
 _CAST = re.compile("(^|[。\n])(?:登場人物|出てくるの|キャスト)は([^、。\n]{1,30})(?:です)?[。\n](?=(.+))", re.S)
 
+_MOOD_LAST = re.compile(f"(?<={_STOP})([^、。\nぁ-ん]{{1,6}})(?:っぽい|みたいな|風の)(?:感じの)?{_FILM}(?=$|[。\n])")
+_CHEERS = re.compile("(?<=[。\n])(?:やる気|元気|勇気)が(?:出る|湧く|わく)(?:感じ|雰囲気|動画|映像)(?:で|に)?(?:して|お願いします)?(?=$|[。\n])")
+_ONE_SIDE = re.compile("(?:[2２二](?:人|匹|体|台|羽|頭))の([^、。\nをがは]{1,8})が(?=[^。\n]*片方が)")
+_ON_LAP = re.compile("([^、。\nをがはでの]{1,8})が([^、。\nがは]{1,20}[てで]、[^、。\nをがは]{1,8}が)(?=(?:膝|肩|頭|背中)に(?:乗|のっ|飛び乗|止ま))")
+_THEN_CAME = re.compile(f"({_STOP}(?:女性|男性|女の子|男の子|少女|少年|女の人|男の人|[^ぁ-ん、。]{{1,3}}[師員者家]))、(?=[^、。\nがは]{{1,8}}が[^、。\n]{{1,14}}[てで]、)")
+_TURNS = re.compile("(^|[。\n])([^、。\nぁ-ん→]{1,6}|[ぁ-んァ-ヶー]{2,6})((?:→[^、。\n→]{1,6}){2,}?)、?(?:と|に)(?:季節|景色|風景)が(?:変わる|変わっていく|移り変わる)(?:同じ)?([^、。\nをがは]{2,14})(?=$|[。\n])")
+_SHOPS = {"パン": "パン職人", "ケーキ": "ケーキ職人", "花": "花屋の店員", "ラーメン": "ラーメン屋の店主", "寿司": "寿司職人", "そば": "そば職人", "豆腐": "豆腐職人"}
+_SHOP = re.compile(f"^({'|'.join(_SHOPS)})屋の(?:朝|夜|一日|1日|仕事)。(?=[^、。\nがは]{{1,14}}を)")
+_ABOUT_ONE = re.compile(f"(^|[。\n])([^、。\nがは]{{4,30}}{_STOP})(男の人|女の人|男性|女性|女の子|男の子|少女|少年)の(?:お)?(?:話|物語)[。\n](?=.)")
+_ALL_STEPS = re.compile(f"(^|[。\n])([^、。\nをがはでに]{{1,10}}が)([^、。\nがは]{{8,60}}{_STOP})(?=$|[。\n])")
+
+
+def _all_steps(found):
+    """宇宙飛行士が月に着陸して旗を立てて地球を見る。どの動きにも相手や場所があって、3 つ以上続くときだけ、順に起きることとして分ける。"""
+    steps = re.sub("(?<=[いっし立見めて])て(?=[^ぁ-ん、])|(?<=[んい])で(?=[^ぁ-ん、])", lambda one: one[0] + "、", found[3]).split("、")
+    if len(steps) < 3 or not all(re.search("[^ぁ-ん][をにへ]", step) for step in steps) or any(re.search("(?:持っ|乗っ|着|座っ|向かっ|使っ|連れ|抱い|立っ)[てで]$", step) for step in steps):
+        return found[0]
+    return f"{found[1]}{found[2]}{'、'.join(steps)}"
+
 
 def _in_a_breath(found):
     """お湯を注いで3分待って食べる男の人。読点が無くても、順に起きることが 3 つあれば、分ける。"""
@@ -62,6 +81,14 @@ def plain(text):
     """text の頼む言い方を、出来事だけの文に直す。頼む言い方が無ければ、そのまま返す。"""
     if len(text) > 2000:
         return text
+    text = re.sub("じゃが(?=いも|芋)", "ジャガ", text).replace("ジャガいも", "ジャガイモ")  # 「じゃ が」と読まれる
+    text = re.sub("ドローンで(?:撮った|撮影した)(?:みたい|よう)(?:に|な(?:感じ|映像)で?)、?", "構図は俯瞰。", text)
+    text = re.sub("(?<=[。\n])スロー(?:モーション)?(?:も|を)(?:入れて|使って)(?:ください|ほしい)?(?=$|[。\n])", "スローモーション", text)
+    if "カレー" in text:
+        text = re.sub("(?<=[、。])ご飯にかけ", "カレーをご飯にかけ", text)
+    text = re.sub(f"(^|[。\n])((?:料理|レシピ))の?{_FILM}を?(?:お願い(?:します)?|作って(?:ください)?)?[。\n]([^、。\nをがはぁ-ん]{{2,10}})[。\n]", r"\1\2動画。", text)
+    text = _ABOUT_ONE.sub(r"\1\3が\2。", text)
+    text = re.sub("(が待って(?:い)?て)、(?=[^、。\nがは]*(?:食べ|飲|見|遊|歩))", r"\1、二人が", text)
     text = _NO_SOUND.sub(r"\1", _WANT.sub(r"\1。", _MY_PET.sub(r"\1", text)))
     text = _CAST.sub(lambda found: found[1] if all(one in found[3] for one in re.split("と|、", found[2])) else found[0], text)
     text = _FEELS.sub(r"\1の雰囲気", _THEN.sub(r"\1いて、", text))
@@ -72,7 +99,19 @@ def plain(text):
     text = re.sub("、?の(?:[0-9０-９一二三四五六七八九十]{1,2})(?:カット|場面|シーン)(?:構成)?(?:で|に)(?:して)?(?:ください|ほしい|お願いします)?(?=$|[。\n])", "の順で", text)
     text = re.sub("[、。](真上|上|真横|横|正面|下|斜め上)から(?:撮って|映して)、", lambda found: "。構図は俯瞰。" if found[1] in "真上" else f"。構図は{found[1]}から。", text)
     text = re.sub("(?<=[るたすだ])が、蜃気楼だった", "。蜃気楼が消える", text)
-    text = _IN_A_BREATH.sub(_in_a_breath, text)
+    text = _CHEERS.sub("元気な雰囲気", _MOOD_LAST.sub(r"。\1の雰囲気", text))
+    if side := _ONE_SIDE.search(text):
+        text = re.sub("もう片方が", f"もう片方の{side[1]}が", re.sub("(?<!もう)片方が", f"片方の{side[1]}が", text))
+        text = re.sub("(?<=もう片方の)([^、。\n]{1,8})が(?:直|修理)してあげる", r"\1が壊れた\1を直す", text) if "壊れ" in text else text
+    if "バスケ" in text:  # 「シュートを打つ」は、サッカーの蹴る動きで描かれる
+        text = re.sub("シュート(?:を(?:打|放|決め)(?:つ|る|って|て)|する)", lambda found: "バスケットボールをゴールに投げ" + ("て" if found[0][-1] == "て" else "る"), text)
+    text = re.sub("朝になると(?=[^、。\nがは]{1,12}に戻る)", "朝に", text)
+    text = _THEN_CAME.sub(r"\1。", _ON_LAP.sub(r"\1が\2\1の", text))
+    text = re.sub("((?:女性|男性|女の子|男の子|少女|少年|女の人|男の人))。([^、。\nがは]{1,8}が(?:運ばれて|出て|届い)[^、。\n]{0,4}て)、(?=[^、。\nがは]*(?:飲|食べ|受け取|笑|微笑))", r"\1。\2、\1が", text)
+    text = _TURNS.sub(lambda found: found[1] + "、".join(f"{one}と{found[4]}" for one in [found[2], *found[3][1:].split("→")]) + "の順で", text)
+    if shop := _SHOP.match(text):
+        text = f"{_SHOPS[shop[1]]}。" + re.sub("(?<=[、。])(?=焼き(?:上|あ)が)", shop[1] + "が", text[shop.end():])
+    text = _ALL_STEPS.sub(_all_steps, _IN_A_BREATH.sub(_in_a_breath, text))
     text = _FOR_USE.sub(r"\1", text)
     text = re.sub("(^|[。\n])([^、。\nがはを]{1,14})が(?:主人公|主役)で、", r"\1主人公は\2。", _HERO.sub(r"\1主人公は\2", text))
     text = _HERO_IS.sub(lambda found: found[0] if _called_again(found[2], text[found.end():]) else found[1] + found[2], text)
