@@ -594,7 +594,7 @@ class Studio(QDialog):
             output_fps(content, owner._video_fps())
             require_picture(prompt, engine, marked=True)
             return
-        if engine not in ("wan22", "vace", "ltx"):
+        if engine not in ("wan14i", "wan22", "vace", "ltx"):
             raise ValueError(notice)
         if not owner.artwork:
             require_startable(content, engine, owner._video_fps())

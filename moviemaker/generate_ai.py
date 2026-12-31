@@ -2205,7 +2205,7 @@ def main(config):
     torch.set_num_threads(min(4, torch.get_num_threads()))
     if config["engine"] in ("wan", "vace") and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
         raise ValueError("Wan 2.1 には BF16 対応の NVIDIA GPU と CUDA 版 PyTorch が必要です。")
-    if config["engine"] == "wan14":
+    if config["engine"] in ("wan14", "wan14i"):
         import wan_a14b
         wan_a14b.gpu()
     if config["engine"] == "vace_cpu":
@@ -2248,6 +2248,11 @@ def main(config):
         frames = infer(config,reference_image(config["reference"]),stage,translate)
     elif config["engine"] == "wan14":
         frames = wan_a14b.frames(os.environ.get("MOVIEMAKER_WAN14"), prompt, wan_size(size, False), count, config["seed"], stage)
+    elif config["engine"] == "wan14i":
+        from wan_idle import condition
+        drawn = wan_size(size, True)
+        frames = wan_a14b.frames(os.environ.get("MOVIEMAKER_WAN14_PICTURE"), prompt, drawn, count, config["seed"], stage,
+                                 condition(reference_image(config["reference"]), drawn))
     elif config["engine"] == "vace":
         frames = wan_frames(prompt, size, count, config["seed"], config.get("reference"), config.get("context"), config.get("anchor",False))
     else:
@@ -2269,7 +2274,7 @@ def main(config):
         if i % 8 == 0:
             stage("preview", i)
     if review and review.failures:
-        stage("要確認", warning(review, 16 if config["engine"]=="vace" else 24))
+        stage("要確認", warning(review, 16 if config["engine"] in ("vace", "wan14i") else 24))
     stage("完了", f"{count} 枚の描画が完了しました")
 
 

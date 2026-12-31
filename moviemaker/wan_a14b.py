@@ -1,4 +1,4 @@
-"""Wan 2.2 T2V A14B: 文章から動画を作る。ノイズの多い前半と少ない後半で、別の重み（約 143 億個ずつ）を使い、4 回の計算で仕上げる。
+"""Wan 2.2 A14B: 文章から（T2V）、または 1 枚の絵と文章から（I2V）動画を作る。ノイズの多い前半と少ない後半で、別の重み（約 143 億個ずつ）を使い、4 回の計算で仕上げる。
 
 圧縮した重み（GGUF）と、4 回で仕上げるための差分の重み（LoRA）を、足りない部品を入れずに読む。gguf や peft を足すと、
 取得済みの AI 用の Python を、全員が入れ直すことになるため。ほかのアプリで使っている、別の圧縮や形式のファイルは、own.json に書かれた
@@ -10,6 +10,9 @@ GPU のメモリーの使い方:
   どの PC でも同じ動きになる。読み直しは、メモリーが空いていれば、Windows が持つ控えから届く。
 - 文を読む部品、前半の重み、後半の重み、映像に戻す部品は、同時に載せない。
 - いちばん場所を取る途中の値（全結合層の中）は、点をいくつかに区切って計算する。
+
+T2V と I2V は、同じ形の別の重み。I2V は、ノイズの混ざった映像と一緒に、「どのコマが決まっているか」の印と、最初のコマだけを入れた映像を受け取る。
+どちらの一式かは、保存先の config.json の入力の数で見分ける。
 
 LoRA は、戻した重みに、その場で足す。圧縮し直さないので、足した分が粗くならない。式と倍率（alpha / 階数）、時刻、2 つの重みを
 替える所は、配布元の推論の作りに合わせた。
@@ -34,6 +37,7 @@ SHAPE = "transformer/config.json"
 OWN = "own.json"  # 利用者が前から持っているファイルの場所を、保存先に覚えておく控え
 
 STEPS, SHIFT, BOUNDARY = 4, 5.0, 0.875  # 配布元の値。時刻が BOUNDARY 以上の間は、ノイズの多い側の重みを使う
+BOUNDARY_FROM_PICTURE = 0.9  # 絵から作る重みの、配布元の値
 LONGEST_PROMPT = 512
 WORK = "bfloat16"  # 途中の値の型
 PIECE = 1 << 24   # 重みを一度に戻す個数。戻す途中の 32 ビットの値が、GPU のメモリーを取りすぎないようにする
@@ -45,6 +49,7 @@ FULL = FULL_OTHER + MEMORY
 SMALLER = (1, 0.77, 0.58)
 DREW_SMALL = "縮めて作成"  # 縮めて描いたことを、画面に伝える知らせの名前（desktop.py が会話に出す）
 NO_GPU = "Wan 2.2 A14B には BF16 対応の NVIDIA GPU と CUDA 版 PyTorch が必要です。"
+NO_PICTURE = "資料絵を選んでください。Wan 2.2 A14B の「画像から動画」は、選んだ絵を最初のコマにして動かします。"
 NOT_FETCHED = "Wan 2.2 A14B のモデルがまだありません。ヘルプメニューの「モデル一覧…」で取得してください。"
 OWN_BROKEN = "手元のモデルのファイルを読めません: {}。ヘルプメニューの「モデル一覧…」で、ほかのファイルを選ぶか、モデルを取得してください。"
 LONGEST_HEAD = 100_000_000  # safetensors の決まりにある、見出しの長さの上限
@@ -379,23 +384,46 @@ def _release():
         torch.cuda.empty_cache()
 
 
-def _show(root, picture, notify):
-    """潜在の映像を、コマに戻す。"""
+def _codec(root, device, notify):
+    """映像と潜在の値を行き来する部品と、潜在の値の平均と幅。"""
     import torch
     from diffusers import AutoencoderKLWan
-    from diffusers.video_processor import VideoProcessor
     try:
         from wan_idle import enable_tiling
     except ImportError:
         from moviemaker.wan_idle import enable_tiling
     vae = AutoencoderKLWan.from_pretrained(str(root), subfolder="vae", torch_dtype=torch.float32, use_safetensors=True,
-                                           local_files_only=True).to(picture.device)
+                                           local_files_only=True).to(device)
     enable_tiling(vae, notify)
     size = 1, vae.config.z_dim, 1, 1, 1
-    mean, spread = (torch.tensor(values, device=picture.device, dtype=torch.float32).view(size)
+    mean, spread = (torch.tensor(values, device=device, dtype=torch.float32).view(size)
                     for values in (vae.config.latents_mean, vae.config.latents_std))
+    return vae, mean, spread
+
+
+def _show(root, picture, notify):
+    """潜在の映像を、コマに戻す。"""
+    from diffusers.video_processor import VideoProcessor
+    vae, mean, spread = _codec(root, picture.device, notify)
     video = vae.decode(picture * spread + mean, return_dict=False)[0]
     return VideoProcessor(vae_scale_factor=8).postprocess_video(video.cpu(), output_type="pil")[0]
+
+
+def _start(root, image, size, count, device):
+    """絵から作る重みに、ノイズと一緒に渡す値。4 つの印（1 は、決まっているコマ）と、最初のコマだけが絵で、残りが灰色の映像。
+
+    潜在の 1 コマは、映像の 4 コマなので、印も 4 つある。最初の潜在のコマは、映像の 1 コマ目だけでできていて、4 つとも 1 になる。"""
+    import torch
+    from diffusers.video_processor import VideoProcessor
+    width, height = size
+    first = VideoProcessor(vae_scale_factor=8).preprocess(image, height=height, width=width).to(device, torch.float32)
+    movie = torch.zeros(1, 3, count, height, width, device=device)
+    movie[:, :, 0] = first
+    vae, mean, spread = _codec(root, device, lambda: None)
+    held = (vae.encode(movie).latent_dist.mode() - mean) / spread
+    marks = torch.zeros(1, 4, *held.shape[2:], device=device)
+    marks[:, :, 0] = 1
+    return torch.cat((marks, held), 1)
 
 
 def gpu():
@@ -436,8 +464,10 @@ def shrinking(size, draw, stage, unload=lambda: None):
     return None
 
 
-def frames(root, prompt, size, count, seed, stage):
-    """prompt（英語）の映像を、PIL のコマの列で返す。size は 16 の倍数の（幅, 高さ）。"""
+def frames(root, prompt, size, count, seed, stage, image=None):
+    """prompt（英語）の映像を、PIL のコマの列で返す。size は 16 の倍数の（幅, 高さ）。
+
+    image は、最初のコマにする絵（size と同じ縦横比）。絵から作る重みのときに要り、文章だけの重みでは使わない。"""
     import torch
     device = torch.device(gpu())
     if not root or not (Path(root) / SHAPE).is_file():
@@ -445,13 +475,21 @@ def frames(root, prompt, size, count, seed, stage):
     held = own(root)
     if any(name not in held and not (Path(root) / path).is_file() for name, path in (("high", HIGH), ("low", LOW))):
         raise ValueError(NOT_FETCHED)  # 手元のファイルが動かされていた。長い計算の途中で止まる前に伝える
-    made = shrinking(size, lambda drawn: _draw(root, prompt, drawn, count, seed, stage, device), stage)
+    if _from_picture(root) != (image is not None):  # 混ぜて渡すと、長い準備のあとで、形の違いの英語の失敗になる
+        raise ValueError(NO_PICTURE if image is None else NOT_FETCHED)
+    made = shrinking(size, lambda drawn: _draw(root, prompt, drawn, count, seed, stage, device, image), stage)
     if made is None:
         raise ValueError(FULL)
     return made
 
 
-def _draw(root, prompt, size, count, seed, stage, device):
+def _from_picture(root):
+    """root の重みが、絵から作る物か。ノイズの混ざった映像のほかに、印と、最初のコマの映像を受け取る。"""
+    shape = json.loads((Path(root) / SHAPE).read_text(encoding="utf-8"))
+    return shape["in_channels"] > shape["out_channels"]
+
+
+def _draw(root, prompt, size, count, seed, stage, device, image=None):
     import torch
     width, height = size
     length = -(-(count - 1) // 4) + 1  # 潜在の 1 コマが、映像の 4 コマになる（最初だけ 1 コマ）
@@ -460,25 +498,32 @@ def _draw(root, prompt, size, count, seed, stage, device):
         words = read_prompt(root, prompt, device)
         _release()
         config = json.loads((Path(root) / SHAPE).read_text(encoding="utf-8"))
-        picture = torch.randn(1, config["in_channels"], length, height // 8, width // 8,
+        picture = torch.randn(1, config["out_channels"], length, height // 8, width // 8,
                               generator=torch.Generator("cpu").manual_seed(seed), dtype=torch.float32).to(device)
+        start = None
+        if image is not None:
+            stage("Wan 2.2 A14B", "資料絵を読み込んでいます。")
+            start = _start(root, image, size, (length - 1) * 4 + 1, device).to(getattr(torch, WORK))
+            _release()
+        boundary = BOUNDARY if image is None else BOUNDARY_FROM_PICTURE
         levels, painter, used, held = times(), None, None, own(root)
         stage("動画生成", "映像の計算を始めています。1 回目が終わると、残り時間の目安が出ます。")
         try:
             for step, (now, after) in enumerate(zip(levels, levels[1:])):
-                wanted = (held.get("high", HIGH), HIGH_FAST) if now >= BOUNDARY else (held.get("low", LOW), LOW_FAST)
+                wanted = (held.get("high", HIGH), HIGH_FAST) if now >= boundary else (held.get("low", LOW), LOW_FAST)
                 if wanted != used:
                     if painter is not None:
                         painter.close()
                         painter = None
                         _release()
                     painter, used = Painter(root, *wanted, device, getattr(torch, WORK)), wanted
-                picture = picture + (after - now) * painter(picture, words, now * 1000)
+                picture = picture + (after - now) * painter(
+                    picture if start is None else torch.cat((picture.to(start), start), 1), words, now * 1000)
                 stage("動画生成", f"{step + 1} / {STEPS} ステップ")
         finally:
             if painter is not None:
                 painter.close()
-        painter = words = None
+        painter = words = start = None
         _release()
         stage("動画生成", "映像をコマに戻しています。")
         return _show(root, picture, lambda: None)[:count]

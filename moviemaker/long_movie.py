@@ -23,7 +23,7 @@ from .save_location import ready_work_folder, system_temp
 from .scene_split import scenes
 
 TEXT = ("turbo", "wan14", "wan")  # 文章だけで作れる生成モデル
-GOES_ON = ("wan22", "ltx")        # 資料絵を最初のコマにする生成モデル。前の場面の最後のコマを渡せば、続きになる
+GOES_ON = ("wan14i", "wan22", "ltx")  # 資料絵を最初のコマにする生成モデル。前の場面の最後のコマを渡せば、続きになる
 ENGINES = (*TEXT, *GOES_ON, "vace")
 LONGEST = 180   # 頼める長さ（秒）
 LONGEST_FROM_PICTURE = 60  # 資料絵から続けて作る長さ。続けるほど、元の絵から少しずつ離れる

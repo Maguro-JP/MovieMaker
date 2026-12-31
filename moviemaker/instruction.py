@@ -298,7 +298,11 @@ class Instructions(QWidget):
         self.seed.setRange(0, 2147483647)
         self.seed.setValue(41)
         self.seed.setAccessibleName("生成シード")
-        self.seed.setToolTip("同じ指示でも数字を変えると別の案になります。")
+        self.seed.setToolTip("作るたびに、新しい数字に替わります。自分で数字を入れると、次の 1 回はその数字で作ります（同じ数字と同じ指示なら、同じ動画になります）。")
+        # 使い終えたシード。次の依頼では、新しい数字に替える。替えないと、どの依頼も同じノイズから始まり、指示を変えても似た構図の動画になる
+        self._seed_spent = True
+        self.seed.valueChanged.connect(self._seed_given)
+        self.seed.editingFinished.connect(self._seed_given)
         self.motion = Choice()
         self.motion.setAccessibleName("カメラの動きの大きさ")
         self.motion.setToolTip("描いた 1 枚の絵の中を、カメラがどれだけ大きく動くかです。向きは、指示に「カメラが右に動く」のように書きます。")
@@ -548,6 +552,17 @@ class Instructions(QWidget):
         if want["reference"]:
             self._use_source(want["reference"])
 
+    def _seed_given(self, *_):
+        self._seed_spent = False
+
+    def take_seed(self):
+        """新しい依頼に使うシード。前の依頼で使った数字のままなら、新しい数字に替えてから返す。"""
+        if self._seed_spent:
+            import secrets
+            self.seed.setValue(secrets.randbelow(2147483647) + 1)
+        self._seed_spent = True
+        return self.seed.value()
+
     def _restore(self, entry):
         self.engine.setCurrentIndex(self.engine.findData(entry["engine"]))
         self.prompt.selectAll()
@@ -754,5 +769,5 @@ class Instructions(QWidget):
             self.requested.emit(Request(prompt, self.reference if engine == "simple" else None,
                                         self.seconds.value(), self.fps.value(), path,
                                         size, self.quality.currentData(),
-                                        engine, self.seed.value(), self.motion.currentData(),
+                                        engine, self.take_seed(), self.motion.currentData(),
                                         self.density.currentData(), subject=subject))

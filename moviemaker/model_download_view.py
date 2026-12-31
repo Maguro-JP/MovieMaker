@@ -196,23 +196,32 @@ def _translator_set(files):
 
 def wan_a14b_profile(cache=None):
     from . import wan_a14b_model_store as model
+    return _a14b_profile(model, cache)
 
+
+def wan_i2v_profile(cache=None):
+    from . import wan_i2v_model_store as model
+    return _a14b_profile(model, cache)
+
+
+def _a14b_profile(model, cache):
     try:
         files, sets = model.wanted(cache), model._sets(model.snapshot_root(cache))
     except (OSError, store.ModelStoreError):
         files, sets = model._FILES, (model._FILES, model._FULL_FILES)
     # この PC にある重みを使うときは、足りない分だけが、2 つの一式になる。文を読む部品もあれば、2 つは同じ物になる
-    return replace(_wan_a14b_set(files), others=tuple(_wan_a14b_set(one) for one in sets if one != files))
+    return replace(_wan_a14b_set(files, model), others=tuple(_wan_a14b_set(one, model) for one in sets if one != files))
 
 
 def renewed(profile, cache):
     """この PC にある重みを使うと決めたあとの、取得する物の一覧。"""
-    return wan_a14b_profile(cache) if profile.forms else profile
+    return _a14b_profile(profile.forms, cache) if profile.forms else profile
 
 
-def _wan_a14b_set(files):
+def _wan_a14b_set(files, model):
     """Wan 2.2 A14B の、files の一式。文を読む部品だけが違い、取得済みのモデルから使い回せる方を取得する。"""
-    from . import wan_a14b, wan_a14b_model_store as model
+    from . import wan_a14b
+    picture = model.INPUTS > 16
 
     def download(**kwargs):
         model.download(files=files, **kwargs)
@@ -223,8 +232,9 @@ def _wan_a14b_set(files):
         return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
                    for file in files)
 
-    return DownloadProfile("Wan 2.2 T2V A14B",
-                           "チャットの文章→動画と、短編で使います。参照画像は不要です。NVIDIA の GPU が必要で、" + wan_a14b.MEMORY
+    return DownloadProfile("Wan 2.2 I2V A14B" if picture else "Wan 2.2 T2V A14B",
+                           ("チャットの画像→動画で使います。選んだ資料絵が、最初のコマになります。" if picture else
+                            "チャットの文章→動画と、短編で使います。参照画像は不要です。") + "NVIDIA の GPU が必要で、" + wan_a14b.MEMORY
                            + "圧縮した重み（Q4_K_M）と、4 回の計算で仕上げる差分の重み（Lightning）を取得します。どれも Apache License 2.0 です。"
                            "取得済みの Wan のモデルと同じ部品は、取得せずに使い回します。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
                            model.REVISION, model.TOTAL_BYTES if files is model._FILES else sum(item.size for item in files), len(files),

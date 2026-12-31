@@ -258,6 +258,25 @@ class TestVariantWithPicture(Case):
         self.assertIsNone(self.send("別案"))
         self.assertEqual(self.reply(), "資料絵を選び直してください。")
 
+    def test_every_new_request_starts_from_another_seed(self):
+        """同じシードのままだと、指示を変えても、同じノイズから始まる似た構図の動画になる。"""
+        self.make("wan22", WALK, self.art)
+        seeds = []
+        for text in ("女の人が歩く", "犬が走る", "犬が走る"):
+            seeds.append(self.send(text).seed)
+            self.finish()
+        self.assertEqual(len(set(seeds)), 3)
+        self.w.instructions.seed.setValue(77)  # 自分で入れた数字は、次の 1 回に使う
+        self.assertEqual(self.send("猫が歩く").seed, 77)
+        self.finish()
+        self.assertNotEqual(self.send("猫が歩く").seed, 77)
+        self.finish()
+        with patch.object(self.w, "video_backend", return_value=("turbo", "")):  # 文章だけの依頼も同じ
+            for text in ("海辺に波が寄せる 4秒", "森を鹿が歩く 4秒"):
+                seeds.append(self.send(text).seed)
+                self.finish()
+        self.assertEqual(len(set(seeds)), 5)
+
     def test_ordinary_requests_are_still_sent_as_written(self):
         self.make("wan22", WALK, self.art)
         for text in ("別案の衣装を着た女の人が歩く", "作り直した家の前で手を振る", "再生成された森が広がる"):

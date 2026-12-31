@@ -320,7 +320,7 @@ def needs_gpu_setup():
 
 
 # NVIDIA の GPU が無いと動かない生成モデル（短編の「VACE CPU 試作」は CPU で動くので入れない）
-GPU_ENGINES = ("wan14", "wan", "wan22", "vace", "ltx")
+GPU_ENGINES = ("wan14", "wan14i", "wan", "wan22", "vace", "ltx")
 
 
 def gpu_advice(cause):
@@ -476,6 +476,7 @@ def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=Non
 # 「はじめに」の動画モデルの行で取得済みかを見る、チャットで使える動画モデル（表示名, モジュール名）
 VIDEO_MODELS = (
     ("Wan 2.2 T2V A14B", "wan_a14b_model_store"),
+    ("Wan 2.2 I2V A14B", "wan_i2v_model_store"),
     ("Wan 2.1 T2V 1.3B", "wan21_model_store"),
     ("Wan 2.2 TI2V 5B", "wan22_model_store"),
     ("Wan VACE 1.3B", "vace_model_store"),

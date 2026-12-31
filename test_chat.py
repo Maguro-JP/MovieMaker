@@ -912,12 +912,12 @@ class ChatTests(unittest.TestCase):
     def test_video_modes(self):
         from moviemaker.chat_video import sample
         with patch.object(self.editor,"start_instruction") as start:
-            self.editor.video_mode.setCurrentIndex(1)
+            self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan22"))
             self.editor.artwork = str(sample())
             self.editor.chat_command("振り向く、3秒")
             image = start.call_args.args[0]
             self.assertEqual((image.engine,image.reference,image.seconds),("wan22",str(sample()),3))
-            self.editor.video_mode.setCurrentIndex(2)
+            self.editor.video_mode.setCurrentIndex(self.editor.video_mode.findData("wan14"))
             self.editor.chat_command("海辺に波が寄せる、4秒")
             text = start.call_args.args[0]
             self.assertEqual((text.engine,text.reference,text.seconds),("wan14","",4))

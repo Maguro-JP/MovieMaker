@@ -1,7 +1,7 @@
 """MovieMaker の単体デスクトップ編集画面。CLI と同じ素材・工程を使う。"""
 from __future__ import annotations
 
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from difflib import SequenceMatcher
 import json
 import os
@@ -45,7 +45,7 @@ from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, missing_folde
                             remember_video, save_error_message, save_suggestion, save_video, selected_mp4, video_folder, work_folder)
 
 # 資料絵と文から動画を作る生成モデル
-PICTURE_ENGINES = ("wan22", "ltx", "vace")
+PICTURE_ENGINES = ("wan14i", "wan22", "ltx", "vace")
 TEXT_ENGINES = ("wan14", "wan", "turbo")  # 文章だけで作れて、資料絵を使わない生成モデル
 TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
 
@@ -141,7 +141,7 @@ PICK_OWN = 0  # 「絵」の欄の「手持ちのモデルを選ぶ…」。作�
 PICTURE = "video/picture"  # チャットで選んだ、AI 作画の絵の作り方（依頼の density の値）
 FINE_OFFERED = "video/fineOffered"  # 「きれいな絵」を、もう勧めたか
 FINE_BUTTON = f"「{fine_choice.NAME}」を取得…"
-REQUEST_ENGINES = ("simple", "turbo", "wan14", "wan", "wan22", "ltx", "vace", "portrait")
+REQUEST_ENGINES = ("simple", "turbo", "wan14", "wan14i", "wan", "wan22", "ltx", "vace", "portrait")
 MAX_REQUEST_SIDE = 4096
 
 
@@ -287,6 +287,7 @@ def _label(text: str, name: str = "") -> QLabel:
 
 _MANAGED_VIDEO_PROFILES = {
     "wan14": ("wan22-a14b", "video/managedWan14"),
+    "wan14i": ("wan22-i2v-a14b", "video/managedWan14Picture"),
     "wan": ("wan21-diffusers", "video/managedWan21"),
     "ltx": ("ltx-0.9.5", "video/managedLtx095"),
     "wan22": ("wan22-diffusers", "video/managedWan22"),
@@ -303,7 +304,7 @@ def _downloaded_video_folder(engine):
     from importlib import import_module
     from .local_video import ENV_KEYS
     from .model_paths import hub_folder
-    name = {"wan14": "wan_a14b", "wan": "wan21", "ltx": "ltx", "wan22": "wan22", "vace": "vace"}.get(engine)
+    name = {"wan14": "wan_a14b", "wan14i": "wan_i2v", "wan": "wan21", "ltx": "ltx", "wan22": "wan22", "vace": "vace"}.get(engine)
     if name is None or os.environ.get(ENV_KEYS[engine]):
         return ""
     store = import_module(f"{__package__}.{name}_model_store")
@@ -622,6 +623,7 @@ class Editor(QMainWindow):
         self.art_button.setToolTip("動画の元にする絵を選びます。選んだら、文を「送信」で送ってください。")
         self.video_mode = Choice()
         self.video_mode.addItem("立ち絵の待機  /  THA3・CPU","portrait")
+        self.video_mode.addItem("画像から動画  /  Wan 2.2 A14B・GPU","wan14i")
         self.video_mode.addItem("画像から動画  /  Wan 2.2・GPU","wan22")
         self.video_mode.addItem("文章から動画  /  Wan 2.2 A14B・GPU","wan14")
         self.video_mode.addItem("文章から動画  /  Wan 2.1・GPU","wan")
@@ -1650,7 +1652,7 @@ class Editor(QMainWindow):
         engine = self.video_backend()[0]
         if engine == "turbo":
             return 24  # 「指示」タブの AI 作画と同じ値。補間を増やして、GPU の無い PC を待たせない
-        native = 16 if engine in ("wan14","wan","vace") else 24
+        native = 16 if engine in ("wan14","wan14i","wan","vace") else 24
         return self.output_rate.currentData() or native
 
     def _update_rate(self):
@@ -1658,7 +1660,7 @@ class Editor(QMainWindow):
         enabled = engine not in ("portrait","turbo")
         self.output_rate.setEnabled(enabled)
         self.stabilize.setEnabled(enabled)
-        native = 16 if engine in ("wan14","wan","vace") else 24
+        native = 16 if engine in ("wan14","wan14i","wan","vace") else 24
         if enabled:
             output = self._video_fps()
             self.rate_note.setText(f"生成 {native} fps   →   出力 {output} fps" +
@@ -1760,11 +1762,11 @@ class Editor(QMainWindow):
         output = save_suggestion(self._settings)
         engine,model_path = backend or self.video_backend()
         req = request(self.artwork,raw,output,prior,engine=engine,model_path=model_path,
-                      seed=self.instructions.seed.value(),fps=self._video_fps(),stabilize=self.stabilize.isChecked())
+                      seed=self.instructions.take_seed(),fps=self._video_fps(),stabilize=self.stabilize.isChecked())
         if req is not None and self._model_profile(engine,model_path):
             from dataclasses import replace
             req = replace(req, model_profile=self._model_profile(engine,model_path))
-        if engine in ("wan22","ltx","vace"):
+        if engine in PICTURE_ENGINES:
             from .chat_video import require_picture
             require_picture(req.prompt, engine)  # 秒数と fps の断りを先に出す
             self.video_draft = req
@@ -2020,7 +2022,8 @@ class Editor(QMainWindow):
                       model_profile=self._model_profile(engine, model_path),
                       density=self._picture_density() if drawing else fine_choice.STANDARD,
                       stabilize=not drawing and self.stabilize.isChecked())
-        require_picture(prompt, engine, marked=marked)  # 秒数と fps の断りを先に出す
+        require_picture(prompt, engine, marked=marked)
+        req = replace(req, seed=self.instructions.take_seed())  # 断った依頼では、数字を進めない  # 秒数と fps の断りを先に出す
         self.start_instruction(req, listed=True)
 
     def _make_new_text(self, raw):
@@ -2728,7 +2731,7 @@ class Editor(QMainWindow):
         art = request.reference if found and _readable_picture(request.reference) else ""
         self.last_illustration = self.artwork = art
         self.art_button.setText("資料絵  "+Path(self.artwork).name if self.artwork else "＋ 資料絵を選ぶ")
-        self.video_draft = request if request.engine in ("wan22", "ltx", "vace") else None
+        self.video_draft = request if request.engine in PICTURE_ENGINES else None
         if art == request.reference:
             return None
         return self._file_note("資料絵を読み込めません" if found else "資料絵が見つかりません", request.reference)
@@ -3374,8 +3377,8 @@ class Editor(QMainWindow):
         self.story_button.setVisible(bool(several))
         self.conversation.post("\n".join(filter(None, (f"作成中  {model}  {req.seconds}秒  シード {req.seed}", note, split, several))))
         self._instruction_job = InstructionJob(req, self)
-        if req.engine in ("wan14","wan","vace","wan22","ltx"):
-            native = 16 if req.engine in ("wan14","wan","vace") else 24
+        if req.engine in ("wan14","wan14i","wan","vace","wan22","ltx"):
+            native = 16 if req.engine in ("wan14","wan14i","wan","vace") else 24
             mode = "（RIFEで中間フレームを生成）" if req.fps>native else ""
             self.conversation.post(f"モデル生成 {native} fps → 出力 {req.fps} fps・{req.seconds*req.fps} 枚"+mode)
             from .chat_video import shrink_notice

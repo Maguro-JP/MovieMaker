@@ -25,7 +25,7 @@ from .model_repair import lacking, usable
 
 ENGINE_NAMES = {**{engine: f"文章から動画 / {name}" for engine, name in getting_started.MOVIE_NAMES.items()}, "turbo": "文章から動画 / AI 作画"}
 # 生成モデルと、その取得の一覧。短編と動画編集だけにある作り方（standard、fine、vace_cpu）は、同じモデルを使う
-MODELS = {"wan14": "wan_a14b_profile", "wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", "vace": "vace_profile",
+MODELS = {"wan14": "wan_a14b_profile", "wan14i": "wan_i2v_profile", "wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", "vace": "vace_profile",
           "ltx": "ltx_profile", "turbo": "turbo_profile", "standard": "turbo_profile", "fine": "turbo_profile", "vace_cpu": "vace_profile"}
 SAME_MODEL = {"standard": "turbo", "fine": "turbo", "vace_cpu": "vace"}
 # 作成の処理が前に自分で取得した物も使える生成モデル（取得の一覧のモジュール, 生成モデル）
@@ -104,7 +104,7 @@ def model_ready(engine):
         return chosen
     if _managed(profile):
         return True
-    if engine == "wan14":
+    if engine in ("wan14", "wan14i"):
         return False  # 配布元の並びのままでは読まないので、アプリの置き場の物だけを使う
     if engine == "wan":
         return getting_started.wan_download() is None
