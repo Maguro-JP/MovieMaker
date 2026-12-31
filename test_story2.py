@@ -303,6 +303,12 @@ class ViewTest(unittest.TestCase):
             ready.start()
             self.addCleanup(ready.stop)
 
+    def test_a_new_story_starts_from_another_seed(self):
+        """開くたびに同じ数字だと、指示を変えても、似た絵の短編が続く。"""
+        first, second = self.story_window(), self.story_window()
+        self.assertNotEqual(first.seed.value(), second.seed.value())
+        self.assertEqual(first.saved, first.snapshot())  # 開いただけで「変更あり」にしない
+
     def story_window(self):
         w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
         self.addCleanup(w.close)

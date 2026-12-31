@@ -335,7 +335,8 @@ class StoryView(QDialog):
             sound.addWidget(option)
         sound.addWidget(QLabel("場面のつなぎ"))
         sound.addWidget(self.join)
-        self.seed = spin(0, 2147483647, 41)
+        import secrets
+        self.seed = spin(0, 2147483647, secrets.randbelow(2147483647) + 1)  # 新しい短編は、毎回違う数字で始める
         self.seed.setToolTip("絵の出方を決める数字です。変えると、同じ指示でも別の絵になります。")
         sound.addWidget(QLabel("シード"))
         sound.addWidget(self.seed)
