@@ -380,6 +380,19 @@ class PlayTests(unittest.TestCase):
             with self.subTest(english):
                 self.assertEqual(generate_ai.small_slips(text, english), told)
 
+    def test_people_and_moves_that_became_something_else(self):
+        """駅員は The station、バッターは grasshoppers、もたれかかるは falls in love、つららは pain と訳される。"""
+        for said, easier in (("駅員が電車を見送る", "駅の係員が電車を見送る"), ("女性が男性にもたれかかる", "女性が男性の肩に寄りかかる"), ("壁にもたれかかる男性", "壁にもたれかかる男性"),
+                             ("矢が的に刺さる", "矢が的の真ん中に当たる"), ("矢が的に刺さって揺れる", "矢が的の真ん中に当たって揺れる"), ("髪を三つ編みにした少女", "ポニーテールの少女"),
+                             ("相合傘で歩く二人", "一本の傘をさして歩く二人"), ("書道家が筆で字を書く", "画家が筆で文字を書く"), ("つららが光る", "ろうそくが光る")):
+            with self.subTest(said):
+                self.assertEqual(lend(said)[0], easier)
+        self.assertEqual(give_back("The ponytail girl laughs", lend("三つ編みの女の子が笑う")[1]), "The braided-hair girl laughs")
+        for said, english in (("バッターが空振りする", "swings a baseball bat through empty air"), ("選手がガッツポーズをする", "pumps one fist in victory"), ("子供がでんぐり返しをする", "does a forward roll"),
+                              ("カップルが相合傘で歩く", "walks close together under one umbrella"), ("少女が三つ編みをする", "braids long hair")):
+            with self.subTest(said):
+                self.assertIn(english, give_back("A person jumps", lend(said)[1]))
+
     def test_hair_in_the_wind_and_pom_poms(self):
         self.assertEqual(lend("風で髪がなびく女性")[0], "髪が風になびく女性")
         self.assertEqual(lend("マントがなびく")[0], "コートが風に揺れる")  # マントは、コートに置き換えて訳して戻す

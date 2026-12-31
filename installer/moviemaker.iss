@@ -62,7 +62,7 @@
 
 #define MyAppName "MovieMaker"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.5.0"
+  #define MyAppVersion "0.0.0"
 #endif
 #define MyAppPublisher "Maguro-JP"
 #define MyAppExeName "MovieMaker.exe"
