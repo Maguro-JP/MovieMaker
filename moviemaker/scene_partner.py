@@ -12,6 +12,9 @@ _PART_FROM = re.compile("別れ(?:る|て|た|を告げ)|再会(?:する|し)|�
 _NIGHT = re.compile("^(明け方|早朝|朝|昼|夕暮れ|夕方|真夜中|深夜|夜)(?:になり|になって)、?(?=.)")
 _EACH_HOLDS = re.compile("([^、。がは]{1,10})は([^、。をがは]{1,10})を、([^、。がは]{1,10}は[^、。をがは]{1,10}を)([^、。をがはにで]{1,5}[てで])(?=[^、。]{2})")
 _EACH_GOES = re.compile("([^、。がは]{1,10})は([^、。をがは]{1,10}[へに][^、。をがは]{1,10}に)、([^、。がは]{1,10}は[^、。をがは]{1,10}[へに][^、。をがは]{1,10}に)(行|出かけ|向か)([^、。]{0,6})")
+_EACH_DOES = re.compile("([^、。がは]{1,10}は[^、。をがは]{1,10}を)、([^、。がは]{1,10}は[^、。をがは]{1,10}を)([^、。をがはにで]{0,6}(?:する|べる|[くすつむぶ]))(?=$|[。\\n])")
+_ROW = dict(zip("くすつむぶ", "きしちみび"))
+_HANDS = re.compile("(?:手)?渡[すし]|あげる|プレゼントする|差し出")
 _GOES = {"行": "行く", "出かけ": "出かける", "向か": "向かう"}
 
 
@@ -21,6 +24,7 @@ def _alive(word):
 
 def spell_out(text):
     """「少年は剣を、少女は杖を持って」「おじいさんは山へ芝刈りに、おばあさんは川へ洗濯に行く」の、省かれた動詞を書く。"""
+    text = _EACH_DOES.sub(lambda found: f"{found[1]}{re.sub('する$', 'し', found[3]) if found[3].endswith('する') else found[3][:-1] + _ROW.get(found[3][-1], '')}、{found[2]}{found[3]}", text)
     text = _EACH_HOLDS.sub(r"\1は\2を\4、\3\4", text)
     return _EACH_GOES.sub(lambda found: f"{found[1]}は{found[2]}{_GOES[found[4]]}。{found[3]}{_GOES[found[4]]}", text)
 
@@ -51,6 +55,9 @@ def add(events):
                 said = f"{night[1]}に{said[night.end():]}"  # 夜になり別れる
                 event = f"{found[0]}{said}"
             head = event[:len(event) - len(said)]
+            if partner and (hands := _HANDS.search(said)) and "を" in said[:hands.start()] and "に" not in said[:hands.start()]:
+                event = f"{head}{partner}に{said}"  # 孫が来る。おばあちゃんがマフラーを渡す
+                said = event[len(head):]
             if partner and (together := _WITH.search(said)) and "と" not in said[:together.start()] and (named or not scene_split._EVERYONE.search(who)):
                 event = f"{head}{said[:together.start()]}{partner}と{said[together.start():]}"
                 said = event[len(head):]

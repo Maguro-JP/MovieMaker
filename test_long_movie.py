@@ -116,6 +116,21 @@ class SplitTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(long_movie.scenes(text), told)
 
+    def test_the_title_tells_who_is_in_the_movie(self):
+        """題名にしか人が書かれていない動画。人がいないと、場面ごとに別の人になる。"""
+        for text, told in (("料理動画。玉ねぎを切る。フライパンで炒める。", ["料理人が玉ねぎを切る", "料理人がフライパンで炒める"]), ("赤ちゃんの成長の動画。ハイハイする。歩く。", ["赤ちゃんがハイハイする", "赤ちゃんが歩く"]),
+                           ("商品の使い方を説明する動画。箱を開ける。電源を入れる。", ["箱を開ける", "電源を入れる"])):
+            with self.subTest(text):
+                self.assertEqual(long_movie.scenes(text), told)
+
+    def test_who_does_the_last_thing(self):
+        for text, last in (("レストランで男女が食事をしている。男が指輪を出す。女が喜ぶ。抱き合う。", "レストランで男と女が抱き合う"), ("泥棒が絵を盗む。警備員が走ってくる。窓から逃げる。", "泥棒が窓から逃げる"),
+                           ("子供が寝ている。サンタが来る。プレゼントを置く。", "サンタがプレゼントを置く"), ("少女が泣く。少年が近づいた。ハンカチを渡した。", "少年が少女にハンカチを渡した"),
+                           ("兄はギターを、弟はドラムを演奏する。観客が拍手する。", "観客が拍手する")):
+            with self.subTest(text):
+                self.assertEqual(long_movie.scenes(text)[-1], last)
+        self.assertEqual(long_movie.scenes("兄はギターを、弟はドラムを演奏する。観客が拍手する。")[0], "兄はギターを演奏し、弟はドラムを演奏する")
+
     def test_two_who_share_one_verb(self):
         self.assertEqual(long_movie.scenes("おじいさんは山へ芝刈りに、おばあさんは川へ洗濯に行きました。大きな桃が流れてくる。")[:2], ["おじいさんは山へ芝刈りに行く", "おばあさんは川へ洗濯に行く"])
         self.assertEqual(long_movie.scenes("少年は剣を、少女は杖を持って城に向かう。門が開く。"), ["少年は剣を持って、少女は杖を持って城に向かう", "門が開く"])
