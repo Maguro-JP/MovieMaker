@@ -1431,6 +1431,8 @@ def small_slips(source, translated):
         translated = re.sub(r"(heads?) on it\b", r"\1", translated)
     if "別れ" in source:  # 別れるは、交際をやめる（break up）ことに訳される。画面に映るのは、手を振る様子
         translated = re.sub(r"\b(break|broke)(s?) up with\b", lambda found: ("wave" + found[2] if found[1] == "break" else "waved") + " goodbye to", translated)
+    if "ドリブル" in source:
+        translated = re.sub(r"\bdriv(e|es|ing) (?:the |a )?basketballs?\b", r"dribbl\1 a basketball", translated)
     if "交換" in source:  # 指輪の交換は replace（取り替え）になる
         translated = re.sub(r"\breplac(e|es|ed|ing)\b(?= (?:the |their |a )?(?:wedding )?rings?\b)", r"exchang\1", translated)
         translated = re.sub(r"\b(exchang(?:e|es|ed|ing)) (?:the|a|their) ring\b", r"\1 rings", translated)
@@ -1566,10 +1568,14 @@ def _load_translator(weights, vocab_dir):
     return vocab, tokens, source, target, session("encoder"), session("decoder")
 
 
+# 画風の「〜風」と読むと、タイムラプスにする話（going to have a time-lapse style）に訳される
+_LAPSE = re.compile("(^|[、。\\s])タイムラプス風(?:に|で)?(?=$|[、。])")
+
+
 def translate(text):
     if not _JAPANESE.search(text):
         return text
-    text = kana_names(mixed_words(text))
+    text = _LAPSE.sub(lambda found: found[1] + "タイムラプス", kana_names(mixed_words(text)))
     units = translation_units(text)
     if not units:
         pictures = picture_clauses(text)

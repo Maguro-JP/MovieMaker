@@ -393,6 +393,10 @@ class PlayTests(unittest.TestCase):
             with self.subTest(said):
                 self.assertIn(english, give_back("A person jumps", lend(said)[1]))
 
+    def test_a_time_lapse_is_not_a_style(self):
+        for said, meant in (("花が枯れる、タイムラプス風に", "花が枯れる、タイムラプス"), ("タイムラプス風に、花が咲く", "タイムラプス、花が咲く"), ("夜景、タイムラプス風。", "夜景、タイムラプス。")):
+            self.assertEqual(generate_ai._LAPSE.sub(lambda found: found[1] + "タイムラプス", said), meant)
+
     def test_famous_places_keep_their_names(self):
         """姫路城は Her Royal Highness、通天閣は Prime Minister、清水寺は意味の無い綴り、札幌は Yokohama と訳される。"""
         for case in (("姫路城", "塔", "Tower", "Himeji Castle"), ("清水寺、京都", "教会、京都", "The church, Kyoto", "The Kiyomizu-dera temple, Kyoto"),
@@ -403,11 +407,12 @@ class PlayTests(unittest.TestCase):
                 self.assertEqual((made, give_back(case[2], back)), (case[1], case[3]))
 
     def test_words_of_a_promotion_movie(self):
-        for said, easier in (("カフェの外観", "カフェの外側"), ("外観、カフェ", "建物の外側、カフェ"), ("店内、カフェ", "店の中、カフェ"), ("女将が手を振る", "着物の女性が手を振る"), ("猫の動画", "猫"), ("防犯カメラの動画", "防犯カメラの動画"),
+        for said, easier in (("カフェの外観", "カフェの外側"), ("外観、カフェ", "建物の外側、カフェ"), ("店内、カフェ", "店の中、カフェ"), ("女将が手を振る", "着物の女性が手を振る"), ("猫の動画", "猫"), ("防犯カメラの動画", "防犯カメラの動画"), ("廃病院を歩く女性、ホラー", "廃病院を歩く女性、不気味な雰囲気"), ("起きる、朝のルーティン", "起きる、朝の時間"),
+                             ("選手がドリブルする", "選手がボールを蹴りながら走る"), ("選手がドリブルして走る", "選手がボールを蹴りながら走る"), ("バスケ選手がドリブルする", "バスケ選手がドリブルする"), ("ゴールが決まる", "ボールがゴールに入る"),
                              ("板前が寿司を握る", "寿司職人が寿司を握る"), ("スタッフが接客する", "スタッフがお客さんと話す"), ("店員が接客している", "店員がお客さんと話している")):
             with self.subTest(said):
                 self.assertEqual(lend(said)[0], easier)
-        for text, english, told in (("指輪を交換する", "The bride and groom replace the ring", "The bride and groom exchange rings"), ("タイヤを交換する", "A man replaces the tire", "A man replaces the tire"), ("少女が猫と別れる", "A girl breaks up with a cat", "A girl waves goodbye to a cat")):
+        for text, english, told in (("指輪を交換する", "The bride and groom replace the ring", "The bride and groom exchange rings"), ("タイヤを交換する", "A man replaces the tire", "A man replaces the tire"), ("バスケットボールをドリブルする少年", "A boy who drives basketball at the gym", "A boy who dribbles a basketball at the gym"), ("少女が猫と別れる", "A girl breaks up with a cat", "A girl waves goodbye to a cat")):
             self.assertEqual(generate_ai.small_slips(text, english), told)
 
     def test_hair_in_the_wind_and_pom_poms(self):

@@ -69,6 +69,10 @@ _IN_ORDER = re.compile(r"(?:(?:の|を)?順番?(?:で|に)|を(?:順番|順)に|
 # 短い画面を続けて見せる動画。続く並びは、1 つずつ別の画面になる。「猫の動画。白い毛、青い目」は、1 匹の様子なので含めない
 _MONTAGE = re.compile(r"(?:CM|ＣＭ|コマーシャル|PV|MV|予告編?|ダイジェスト|総集編|スライドショー|[Vv]log|ブイログ|(?:思い出|旅行|オープニング|エンディング|紹介|宣伝|PR|観光|プロモーション)の?(?:動画|映像|ムービー|ビデオ)|(?<=の)(?:PR|ＰＲ)|(?:怖い|こわい)話|ホラー(?:動画|映像|ムービー))$")
 _MAKE_IT = re.compile("(?:を|が)?(?:作って|作成して|生成して|つくって|作りたい|作成|生成)?(?:ください|下さい|ほしい|欲しい|くれ)?(?:です)?$")
+_HOW_TO = re.compile("[^、。を]{1,20}(?:使い方|作り方|使用方法|方法|手順|やり方)(?:を(?:説明|解説|紹介|案内)する)?")
+_COOKING = re.compile("^(?:(?:簡単)?(?:料理|レシピ|クッキング|お菓子作り))$")
+_GROWS = re.compile("^(.{1,12})の(?:成長|一生|一日|1日|１日|日常|休日|旅|冒険|物語)(?:記録|日記)?$")
+_COUPLE = re.compile("^(?:男女|二人|2人|２人|カップル|夫婦|恋人(?:たち|同士)?)$")
 _BY_ONESELF = re.compile("^(?:(?:たった)?(?:一人|1人|１人|ひとり)(?:ぼっち|きり)?|単独)で")
 _MILESTONE = re.compile("(?:出会い|デート|プロポーズ|告白|結婚式?|出産|誕生|入学式?|卒業式?|就職|旅立ち|別れ|再会|乾杯)$")
 _NEXT = re.compile(r"^(?:最後に|最後は|次に|次は|それから|続いて)")
@@ -78,7 +82,7 @@ _PLACE_LOOK = re.compile(rf"^[^、がは]{{1,8}}が[^、がは]{{0,6}}[{_STOPS}]
 _TIME_PASSES = re.compile(rf"^(?:{_TIMES}|日暮れ|(?:猛|大)?吹雪|(?:大)?雨|(?:大)?雪|嵐|霧|明るく|暗く|静かに|晴れ)(?:に|と)?(?:なる|なって|なった|変わる)")
 _PRONOUN = re.compile(r"^(?:彼女|彼ら|彼|それら|それ|その子|この子|みんな|全員)(?=[がは])")
 _EVERYONE = re.compile("たち$|達$|ども$|家族|群れ|[人匹頭羽]$|々$")
-_COMES = re.compile(r"^[^、が]{0,40}が[^、]{0,40}?(?:現れ|あらわれ|出てき|出てく|やって[来く]|飛び出|近づいてく|近づいてき|襲いかか|襲ってく|襲ってき|立ちはだか|釣れ|かか(?:る|った))|^(?:敵|怪物|モンスター|追っ手)[^、]{0,6}が[^、]*来")  # 途中から出てくる相手
+_COMES = re.compile(r"^[^、が]{0,40}が[^、]{0,40}?(?:現れ|あらわれ|出てき|出てく|やって[来く]|飛び出|近づいてく|近づいてき|襲いかか|襲ってく|襲ってき|立ちはだか|釣れ|かか(?:る|った)|走って[来く]|駆けつけ|駆け寄って[来く]|集まって[来く])|^(?:敵|怪物|モンスター|追っ手)[^、]{0,6}が[^、]*来")  # 途中から出てくる相手
 
 _VERB = (r"(?:is|are|was|were|has|have|had|(?!this|his|its)[a-z]+s|[a-z]+ed|ran|fell|sat|stood|went|came|saw|took|held|rode|flew|swam|sang|ate|drank|threw|woke|found|began|left|met|fought|won|lost|broke|rose|shone|blew|grew|drove|slept|wept)")
 _ENGLISH_SUBJECT = re.compile(rf"^((?:an?|the|two|three|my|his|her)(?:\s+[a-z-]+){{1,4}}?)\s+{_VERB}(?=\s|$)", re.I)
@@ -118,8 +122,8 @@ def _wording(sentence):
     text = _PLEASE.sub("", text)
     if (movie := _MOVIE.search(text)) and movie[0]:
         text = _FIGURES.sub("", text[:movie.start()] + "、").rstrip("、").strip()
-        if text.endswith(("を紹介する", "についての")) or not _ENDS.search(text):
-            if re.fullmatch("(?:新?商品|製品|会社|店|お店)?(?:の)?(?:紹介|宣伝|広告|PR)", text):
+        if text.endswith(("を紹介する", "についての")) or _HOW_TO.fullmatch(text) or not _ENDS.search(text):
+            if _HOW_TO.fullmatch(text) or re.fullmatch("(?:新?商品|製品|会社|店|お店)?(?:の)?(?:紹介|宣伝|広告|PR)", text):
                 return "", True  # 何の動画かを言うだけで、映る物が無い
             return re.sub("(?:を紹介する|についての|の)$", "", re.sub(r"^(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}秒(?:間|くらい|ほど)?の(?=.)", "", text)), True
     text = _SIGHT.sub("", text)
@@ -306,7 +310,7 @@ def _with_subjects(events, english, main=""):
             told.append(f"{event}、{main}" if shown else event)
         elif found:
             who = _place_of(found[1].split("、")[-1] if not _ALIVE.search(found[1].split("、")[0]) else found[1], body[found.end():])
-            pair = "" if len({*people, who}) > 2 else _pair(main, who) or pair  # 3 人いれば、どの 2 人かは決まらない
+            pair = "" if len({name for name in (*people, who) if not _COUPLE.search(name)}) > 2 else _pair(main, who) or pair  # 3 人いれば、どの 2 人かは決まらない
             # 侍が歩く。敵が現れる。歩いていく。歩くのは、侍。少年が走る。電車が来る。乗り込む。乗り込むのは、少年
             if not main or not (_COMES.match(event) or _PRONOUN.match(event) or _ALIVE.search(main) and not _ALIVE.search(who)):
                 main = who
@@ -383,7 +387,11 @@ def scenes(prompt, most=None):
         if part and not made and not title and not _WHOLE_MOVIE.search(sentence):
             made, around = [_PART + sentence], []
         if not events and not made and not hero and len(around) == 1 and not english:  # 美しい少女。花畑を歩く。侍は強い。刀を抜く
-            if _ALIVE.search(around[0]) and not re.search("[をがは、]", around[0]):
+            if title and _COOKING.match(around[0]):  # 料理動画。玉ねぎを切る。人が書かれていないと、場面ごとに別の人の手になる
+                hero, around = "料理人", []
+            elif title and (whose := _GROWS.match(around[0])) and _ALIVE.search(whose[1]) and "を" not in whose[1]:  # 赤ちゃんの成長の動画
+                hero, around = whose[1], []
+            elif _ALIVE.search(around[0]) and not re.search("[をがは、]", around[0]):
                 hero, around = around[0], []
             elif (found := _SUBJECT.match(around[0])) and _ALIVE.search(found[1]) and not _WHOLE_MOVIE.search(around[0]):
                 hero = found[1]
