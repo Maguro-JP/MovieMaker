@@ -20,6 +20,8 @@ from .pipeline import ffmpeg_run
 from .save_location import work_folder
 
 SECONDS = 2
+FOLDER = "止めた絵"
+MADE = re.compile(HELD_NAME+r".* [0-9a-f]{10}(?: bt709| bt2020)?\.png")  # 片付けが、このアプリの作った物と言い切るための名前
 LONGEST = 60
 _EDGE = 50  # 分けた区間に残す最短（ミリ秒）。Clip.split と同じ
 _NOTHING = "何も変更していません。"
@@ -79,12 +81,16 @@ def beside_others(text):
     return len(parts) > 1 and any(map(read, parts))
 
 
-def _keep(name, write, place="止めた絵", what="止めた絵"):
+def _keep(name, write, place=FOLDER, what="止めた絵"):
     """画像か動画を、アプリの置き場に残す。編集を保存して、あとで開いても使えるようにする。"""
     from .gpu_setup import data_root
     for folder in filter(None, (data_root(), Path(tempfile.gettempdir()) / "MovieMaker")):
         path = folder / place / name
         if path.is_file():
+            try:
+                os.utime(path)  # また使い始めた物を、片付けが古い物として出さないように
+            except OSError:
+                pass
             return str(path)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)

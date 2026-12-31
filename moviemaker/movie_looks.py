@@ -47,7 +47,7 @@ def read(text):
     for ask, value in ((_OUTLINE, LETTERS[1]), (_BACKED, LETTERS[0])):
         if m := ask.fullmatch(plain):
             tint = m["tint"] or m["tint2"] or ""
-            return Look("letters", value, int(m["clip"] or 0), "" if tint == "黒" else tint)
+            return Look("letters", value, int(m["clip"] or 0) or (-1 if m["clip"] else 0), "" if tint == "黒" else tint)
     if m := _BARS.fullmatch(plain):
         if m["on4"] and not re.search(_FILM, plain):
             return None  # 「横長にして」は、画面の大きさの頼み
@@ -67,7 +67,7 @@ def put(movie, look):
     if look.tint:
         raise ValueError(f"字幕の縁取りと下地に使える色は、黒だけです。{_NOTHING}「字幕を黒で縁取りして」のように送ってください。字の色は「字幕を黄色にして」で変えられます。")
     if look.number > len(movie.clips) or look.number < 0:
-        raise ValueError(f"{look.number}番の場面はありません。{_NOTHING}")
+        raise ValueError(f"{max(0, look.number)}番の場面はありません。{_NOTHING}")
     chosen = range(len(movie.clips)) if not look.number else (look.number - 1,)
     if not any(movie.clips[at].caption.strip() for at in chosen):
         raise ValueError(f"{f'{look.number}番に' if look.number else 'まだ'}字幕がありません。{_NOTHING}先に「字幕「こんにちは」を入れて」のように送ってください。")

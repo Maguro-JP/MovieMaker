@@ -128,6 +128,11 @@ class ScreenTests(OrderCase):
                 self.assertEqual(self.studio.movie.clips, self.PAIR)
         self.assertIn("字幕がありません", self.sent("字幕を縁取りして", (Clip("a.mp4", 4000, 4000, True),)))
 
+    def test_number_zero_does_not_mean_all(self):
+        captioned = tuple(replace(clip, caption="春") for clip in self.PAIR)
+        self.assertIn("0番の場面はありません", self.sent("0番の字幕を縁取りして", captioned))
+        self.assertEqual(self.studio.movie, self.before)
+
     def test_bars_from_chat_and_from_the_box(self):
         self.sent("上下に黒い帯を付けて", self.PAIR)
         self.assertTrue(self.studio.movie.bars and self.studio.bars_box.isChecked())

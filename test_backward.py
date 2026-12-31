@@ -171,6 +171,16 @@ class ScreenTests(OrderCase):
                 self.assertIn("逆再生", self.sent(text, self.PAIR))
                 self.assertEqual(self.studio.movie, self.before)
 
+    def test_little_by_little_means_a_fade(self):
+        for text, at, side in (("だんだん暗くして", 1, "out"), ("徐々に明るくしてください", 0, "in"), ("最後にだんだん暗くして", 1, "out"), ("1番をだんだん暗くして", 0, "out"), ("2番を次第に明るくなるようにして", 1, "in")):
+            with self.subTest(text):
+                self.sent(text, self.PAIR)
+                self.assertEqual([(c.fade, c.fade_side, c.brightness) for c in self.studio.movie.clips], [(i == at, side if i == at else "", 0) for i in range(2)])
+        for text, words in (("だんだん速くして", "場面ごとに"), ("2番を徐々にゆっくりにして", "場面ごとに"), ("最初をだんだん暗くして", "フェードイン")):
+            with self.subTest(text):
+                self.assertIn(words, self.sent(text, self.PAIR))
+                self.assertEqual(self.studio.movie, self.before)
+
     def test_the_same_length_is_not_an_error_of_stretching(self):
         pair = (Clip("s.png", 600000, 2000), Clip("a.mp4", 4000, 4000, True))
         self.assertNotIn("伸ばせません", self.sent("1番を2秒にして", pair))

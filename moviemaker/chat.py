@@ -710,7 +710,7 @@ def studio_command(s, raw):
             s.last_adjustment = None
             s.commit(movie,s.timeline.currentColumn())
             return told
-    raw = edit_targets.expand(edit_advice.meant(raw),len(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())).clips))
+    raw = edit_targets.expand(edit_advice.meant(edit_advice.slowly(raw)),len(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())).clips))
     if words := scene_words.read(raw):
         movie,told = scene_words.put(chat_orders.cut_at_scenes(s.movie,getattr(s,"scene_seconds",())),words)
         if movie==s.movie:
