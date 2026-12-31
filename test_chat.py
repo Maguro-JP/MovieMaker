@@ -1336,7 +1336,7 @@ class GuideTests(unittest.TestCase):
         s = self.studio()
         before = s.movie
         for text in ("最後だけ無音に","最後を無音にして","最後だけミュート","最後の音をなくして","初めをゆっくり","はじめをゆっくり","始まりをゆっくり",
-                     "はじめだけ明るく","最後をめっちゃゆっくりにして","最後だけだんだん暗くして","最後のみゆっくり","最後の速さを下げて"):
+                     "はじめだけ明るく","最後をめっちゃゆっくりにして","最後だけもう少し暗くして","最後のみゆっくり","最後の速さを下げて"):
             with self.subTest(text), self.assertRaisesRegex(ValueError,"何も変更していません.*秒"):
                 studio_command(s,text)
             self.assertIs(s.movie,before)
