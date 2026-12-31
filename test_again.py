@@ -258,6 +258,75 @@ class TestVariantWithPicture(Case):
         self.assertIsNone(self.send("別案"))
         self.assertEqual(self.reply(), "資料絵を選び直してください。")
 
+    def test_every_new_request_starts_from_another_seed(self):
+        """同じシードのままだと、指示を変えても、同じノイズから始まる似た構図の動画になる。"""
+        self.make("wan22", WALK, self.art)
+        seeds = []
+        for text in ("女の人が歩く", "犬が走る", "犬が走る"):
+            seeds.append(self.send(text).seed)
+            self.finish()
+        self.assertEqual(len(set(seeds)), 3)
+        self.w.instructions.seed.setValue(77)  # 自分で入れた数字は、次の 1 回に使う
+        self.assertEqual(self.send("猫が歩く").seed, 77)
+        self.finish()
+        self.assertNotEqual(self.send("猫が歩く").seed, 77)
+        self.finish()
+        with patch.object(self.w, "video_backend", return_value=("turbo", "")):  # 文章だけの依頼も同じ
+            for text in ("海辺に波が寄せる 4秒", "森を鹿が歩く 4秒"):
+                seeds.append(self.send(text).seed)
+                self.finish()
+        self.assertEqual(len(set(seeds)), 5)
+
+    def test_a_stopped_long_movie_goes_on_with_the_same_seed(self):
+        """場面の置き場はシードで決まる。替えると、「同じ文をもう一度送る」で、できた場面を使えない。"""
+        from moviemaker import long_movie
+        with patch.object(self.w, "video_backend", return_value=("turbo", "")):
+            first = self.send("猫が歩く。猫が走る。猫が寝る。 15秒")
+            self.finish(stopped=True)
+            with patch.object(long_movie, "kept", return_value=1):
+                self.assertEqual(self.send("猫が歩く。猫が走る。猫が寝る。 15秒").seed, first.seed)
+                self.finish(stopped=True)
+                self.assertNotEqual(self.send("犬が歩く。犬が走る。犬が寝る。 15秒").seed, first.seed)
+                self.finish()
+            self.assertNotEqual(self.send("猫が歩く。猫が走る。猫が寝る。 15秒").seed, first.seed)  # 作り終えた物は、新しい案
+
+    def test_the_tab_goes_on_too_and_a_given_seed_comes_first(self):
+        from moviemaker import long_movie
+        from moviemaker.instruction import Request
+        order = Request("猫が歩く。猫が走る。猫が寝る。", None, 15, 24, str(self.root / "t.mp4"), size=(640, 360), engine="turbo")
+        self.w.instructions.requested.emit(order)
+        first = self.jobs[-1]
+        self.finish(stopped=True)
+        with patch.object(long_movie, "kept", return_value=1):
+            self.w.instructions.requested.emit(order)
+            self.assertEqual(self.jobs[-1].seed, first.seed)
+            self.finish(stopped=True)
+            self.w.instructions.seed.setValue(777)  # 続きでも、自分で入れた数字が先
+            self.w.instructions.requested.emit(order)
+            self.assertEqual(self.jobs[-1].seed, 777)
+            self.finish(stopped=True)
+
+    def test_a_given_seed_stays_when_making_does_not_start(self):
+        self.w.instructions.seed.setValue(888)
+        with patch.object(self.w, "video_backend", return_value=("wan14", "")):
+            with patch("moviemaker.getting_started.video_model_blocked", return_value="この PC の GPU では作れません。"):
+                self.assertIsNone(self.send("海辺に波が寄せる 4秒"))
+            self.assertEqual(self.send("海辺に波が寄せる 4秒").seed, 888)
+
+    def test_a_given_or_restored_seed_is_used_once_and_survives_a_refusal(self):
+        form = self.w.instructions
+        self.make("wan22", WALK, self.art)
+        used = self.send("女の人が歩く").seed
+        self.finish()
+        form._restore({"engine": "turbo", "prompt": "海", "seed": used})  # 欄と同じ数字を戻しても、その数字で作る
+        self.assertEqual(form.take_seed(), used)
+        form.seed.setFocus()  # 欄に入って出ただけでは、自分で入れた扱いにしない
+        form.prompt.setFocus()
+        self.assertNotEqual(form.take_seed(), used)
+        form.seed.setValue(777)
+        self.send("手を振る 4秒 7fps")  # 断られる依頼
+        self.assertEqual(self.send("ゆっくり手を振る 4秒").seed, 777)
+
     def test_ordinary_requests_are_still_sent_as_written(self):
         self.make("wan22", WALK, self.art)
         for text in ("別案の衣装を着た女の人が歩く", "作り直した家の前で手を振る", "再生成された森が広がる"):

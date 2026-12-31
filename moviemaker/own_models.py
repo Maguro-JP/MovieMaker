@@ -55,11 +55,12 @@ def looking():
 
 
 def _look():
-    from . import video_model_store as store, wan_a14b_model_store
+    from . import video_model_store as store, wan_a14b_model_store, wan_i2v_model_store
     try:
         scan()
-        with suppress(OSError, store.ModelStoreError):  # 置き場に書けない PC では、取得の画面が、理由を伝える
-            adopt(wan_a14b_model_store)
+        for model in (wan_a14b_model_store, wan_i2v_model_store):
+            with suppress(OSError, store.ModelStoreError):  # 置き場に書けない PC では、取得の画面が、理由を伝える
+                adopt(model)
         find_pictures()
     finally:
         _state["looking"] = False

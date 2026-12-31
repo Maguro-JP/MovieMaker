@@ -45,6 +45,8 @@ KINDS = (
 # 生成モデルの、画面での名前、取得済みの一覧を持つモジュール、作った記録に残る方式の名前
 MODELS = (
     ("Wan 2.2 A14B（文章から動画）", "wan_a14b", "wan14"),
+    ("Wan 2.2 A14B（画像から動画）", "wan_i2v", "wan14i"),
+    ("MiniMax H3（資料絵から動画）", "minimax_h3", "h3"),
     ("Wan 2.1（文章から動画）", "wan21", "wan"),
     ("Wan 2.2（資料絵から動画）", "wan22", "wan22"),
     ("Wan VACE（資料絵から動画）", "vace", "vace"),
@@ -370,7 +372,7 @@ def _stores(where):
     for title, module, engine in (*MODELS, *((title, module, None) for title, module in MORE_MODELS)):
         store = import_module(f"{__package__}.{module}_model_store")
         files = store.FILES if module == "video" else store._FILES
-        if engine == "wan14":  # 文を読む部品だけが違う、2 つの一式のどちらかを取得している
+        if engine in ("wan14", "wan14i"):  # 文を読む部品だけが違う、2 つの一式のどちらかを取得している
             files = tuple(dict.fromkeys(files + store._FULL_FILES))
         try:
             root = store.snapshot_root(where.hub)
@@ -420,8 +422,11 @@ def models(where, check):
         if engine is None or engine and users & where.using or same_name(root) in chosen or _fetching(root):
             continue
         found = []
-        for artifact in files:
-            path = root / artifact.path
+        unpacked = ()
+        if engine == "h3":  # 動かす道具の zip から出した物も、いっしょに消す
+            from .minimax_h3_model_store import unpacked_files
+            unpacked = unpacked_files(root)
+        for path in (*(root / artifact.path for artifact in files), *unpacked):
             try:
                 disposal.inside(path, root)
                 if path.is_file():

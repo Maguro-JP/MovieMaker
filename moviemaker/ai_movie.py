@@ -183,8 +183,13 @@ def frame_count(engine, seconds):
         if not 1 <= seconds <= 5:
             raise ValueError("Wan 2.2 は1〜5秒で指定してください。")
         return seconds*24+1
-    if engine in ("wan", "wan14", "vace", "vace_cpu"):
+    if engine in ("wan", "wan14", "wan14i", "vace", "vace_cpu"):
         return min(81, seconds * 16 + 1)
+    if engine == "h3":
+        from .minimax_h3 import FRAMES, SECONDS
+        if not 1 <= seconds <= SECONDS:
+            raise ValueError(f"MiniMax H3 は1〜{SECONDS}秒で指定してください。")
+        return FRAMES
     if engine == "turbo":
         return 1  # 1 枚を描き、カメラの動きで動画にする
     raise ValueError("生成方式を選んでください。")
@@ -303,7 +308,7 @@ def rife_ready(folder, check, stage, optional):
 
 def needs_interpolation(req, count, context):
     """本生成のコマを RIFE で目標の fps まで補間するかどうか。"""
-    return (not context and req.engine in ("wan22", "ltx", "vace", "wan", "wan14", "vace_cpu")
+    return (not context and req.engine in ("wan22", "ltx", "vace", "wan", "wan14", "wan14i", "vace_cpu")
             and req.fps * req.seconds > count - 1)
 
 
@@ -822,12 +827,15 @@ def _bring_back(paths, folder, size, check, stage):
 def generate(req, destination, check, stage, preview=None, *, context=None, drawings=None, loop=False, portrait=None, acting=None, idle=None):
     if req.source:
         raise ValueError("AI 動画は元絵なしで生成します。")
-    if not context and req.engine in ("wan22", "ltx", "vace", "vace_cpu"):
+    if not context and req.engine in ("wan14i", "h3", "wan22", "ltx", "vace", "vace_cpu"):
         if not req.reference or not Path(req.reference).is_file():
             raise ValueError("キャラクターの資料絵を選び直してください。")
     if drawings and (req.engine != "rife" or context):
         raise ValueError("中割りの設定を確認してください。")
     count = req.seconds*req.fps if drawings or portrait else frame_count(req.engine, req.seconds)
+    if req.engine == "h3":  # PyTorch を使わず、別の道具で動く
+        from .minimax_h3 import make
+        return make(req, destination, check, stage, preview)
     if context:
         count = req.seconds * 16
     from .disposal import own_work
@@ -853,7 +861,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
             config.update(drawings=[str(Path(f).resolve()) for f in drawings],loop=loop,idle=idle)
         elif context:
             config["context"] = context
-        elif req.engine in ("wan22", "ltx", "vace", "vace_cpu"):
+        elif req.engine in ("wan14i", "wan22", "ltx", "vace", "vace_cpu"):
             config["anchor"] = getattr(req,"anchor",False)
             config["reference"] = str(Path(req.reference).resolve())
         stage("AI", "生成環境を起動しています。" + ("" if req.density == own_picture.OWN or req.density == fine_choice.FINE and fine_choice.ready() or bundled_models.ready(bundled_models.TURBO) and req.engine == "turbo" else "初回はモデルを取得します。"))

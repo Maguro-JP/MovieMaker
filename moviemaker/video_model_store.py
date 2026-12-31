@@ -374,19 +374,26 @@ def _refuse_elsewhere(url):
 
 
 class _HubRedirect(net_route.HTTPSHandler, HTTPRedirectHandler):
+    def __init__(self, refuse=None):
+        super().__init__()
+        self._refuse = refuse or _refuse_elsewhere
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _refuse_elsewhere(newurl)
+        self._refuse(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _open_url(url, headers):
-    """url を開く。つながらないときだけ、つなぎ方を替えて開き直す。どれでもつながらなければ、初めの失敗を出す。"""
+def _open_url(url, headers, refuse=None):
+    """url を開く。つながらないときだけ、つなぎ方を替えて開き直す。どれでもつながらなければ、初めの失敗を出す。
+
+    refuse は、行ってはいけない転送先のときに例外を出す関数。省くと、モデルの配布元（Hugging Face）だけを通す。"""
+    refuse = refuse or _refuse_elsewhere
     ways = net_route.Ways(certificates=False)
     cancel = _cancel_now.get()
     first = curl = None
     if known := net_route.curl_known():
         try:
-            return net_route.open_with_curl(url, headers, known, _refuse_elsewhere)
+            return net_route.open_with_curl(url, headers, known, refuse)
         except HTTPError:
             raise
         except OSError:
@@ -394,7 +401,7 @@ def _open_url(url, headers):
     while True:
         try:
             # 中継サーバーを通すと Request の中身が書き換わるので、開くたびに作る
-            stream = build_opener(_HubRedirect(), *ways.handlers()).open(Request(url, headers=headers), timeout=30)
+            stream = build_opener(_HubRedirect(refuse), *ways.handlers()).open(Request(url, headers=headers), timeout=30)
         except HTTPError:
             ways.keep()  # 断られても、配布元まではつながっている
             raise
@@ -410,7 +417,7 @@ def _open_url(url, headers):
             if not again:
                 if curl:
                     try:
-                        return net_route.open_with_curl(url, headers, curl, _refuse_elsewhere)
+                        return net_route.open_with_curl(url, headers, curl, refuse)
                     except HTTPError:
                         raise
                     except OSError:
@@ -541,28 +548,36 @@ def using_local(local):
         _local.reset(current)
 
 
-def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISION):
+def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISION, address="", allowed=None):
+    """artifact の、start からの続きを開く。Hugging Face のほかから取る物は、address（場所）と allowed（行ってよい宛先か）を渡す。"""
     if local := _local.get():
         return local.open(artifact, start)
     if (own := _own.get()) and own.has(artifact):
         with suppress(OSError):  # 照合のあとに消えたか、読めなくなった物は、配布元から取得する
             return own.open(artifact, start)
     path = quote(artifact.path, safe="/")
-    url = f"https://huggingface.co/{repository}/resolve/{revision}/{path}?download=true"
+    url = address or f"https://huggingface.co/{repository}/resolve/{revision}/{path}?download=true"
     headers = {"Accept-Encoding": "identity"}
     if start:
         headers["Range"] = f"bytes={start}-"
-    stream = _open_url(url, headers)
+    if allowed:
+        def refuse(place):
+            if not allowed(place):
+                raise ModelBlockedError("公式配布先ではないリダイレクトを拒否しました。")
+        stream = _open_url(url, headers, refuse)
+    else:
+        allowed = _allowed_https
+        stream = _open_url(url, headers)
     encoding = stream.headers.get("Content-Encoding", "identity").lower()
     length = stream.headers.get("Content-Length")
     expected = artifact.size - start
     complete = length is None or length == str(expected)
     ranged = stream.headers.get("Content-Range") == f"bytes {start}-{artifact.size - 1}/{artifact.size}"
     page = length is None and stream.headers.get("Content-Type", "").strip().lower().startswith("text/html")
-    if not start and stream.status == 200 and (page or not complete or not _allowed_https(stream.geturl())):
+    if not start and stream.status == 200 and (page or not complete or not allowed(stream.geturl())):
         stream.close()
         raise ModelBlockedError("配布元の応答とモデルの範囲が一致しません。")
-    if (not _allowed_https(stream.geturl()) or encoding != "identity" or not complete
+    if (not allowed(stream.geturl()) or encoding != "identity" or not complete
             or (start and (stream.status != 206 or not ranged))
             or (not start and stream.status != 200)):
         stream.close()

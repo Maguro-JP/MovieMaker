@@ -58,6 +58,7 @@ a = Analysis(
                            ("moviemaker/unseen_people.py", "moviemaker"),
                            ("moviemaker/plain_ending.py", "moviemaker"),
                            ("moviemaker/camera_words.py", "moviemaker"),
+                           ("moviemaker/minimax_h3.dgl", "moviemaker"),
                            ("moviemaker/story_worker.py", "moviemaker"),
                            ("moviemaker/reference_video.py", "moviemaker"),
                            ("moviemaker/key_motion.py", "moviemaker"),
