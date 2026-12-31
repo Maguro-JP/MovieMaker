@@ -113,6 +113,18 @@ def in_seconds(text, engine):
     return f"{rest}。{seconds}秒" if seconds and re.search(r"\w", rest) else text
 
 
+_LENGTH = r"(?<![0-9０-９])(?:[0-9０-９]{1,4}\s?分(?:半|間)?(?:\s?[0-9０-９]{1,4}\s?秒間?)?|[0-9０-９]{1,4}\s?秒間?)(?:くらい|ぐらい|ほど|程度)?"
+_FILM = "(?:動画|映像|ムービー|ビデオ|CM|ＣＭ|コマーシャル|PR|ＰＲ|PV|MV|予告編?)"
+_LENGTH_AFTER = re.compile(f"({_FILM})(?:を|は|が|、|,|\\s)?{_LENGTH}(?:で|の長さで)(?=$|[。\n]|(?:作|生成|つく|お願い))")
+_LENGTH_BEFORE = re.compile(f"(^|[。\n]){_LENGTH}で、?(?=[^。\n]{{1,30}}{_FILM}(?:$|[。\n]|(?:を|お願い)))")
+
+
+def _length_told(prompt):
+    """「カフェの紹介動画を1分で。外観、店内」の「を1分で」を外す。長さはもう読んであり、残すと、どの場面にも「紹介動画を1分で」が付く。"""
+    prompt = _LENGTH_AFTER.sub(lambda found: found[1] + ("" if found.end() == len(prompt) or prompt[found.end()] in "。\n" else "を"), prompt)
+    return _LENGTH_BEFORE.sub(r"\1", prompt)
+
+
 def read(text, engine="turbo", fit=False):
     """依頼の文から（秒数, 指示）を読む。長さが書かれていなければ、出来事 1 つに 4 秒ずつ取る。fit は chat_video.video_prompt と同じ。"""
     from .chat_video import video_prompt
@@ -123,6 +135,7 @@ def read(text, engine="turbo", fit=False):
         prompt = prompt[:written.start()].rstrip(" 　、。") if seconds else prompt
     if seconds is None and (said := in_seconds(text, engine)) != text:
         seconds, prompt = video_prompt(said, longest(engine), None, fit)
+    prompt = _length_told(prompt) if seconds else prompt
     limit = longest(engine)
     return seconds or min(limit, 4 * len(scenes(prompt, -(-limit // 4)))), prompt
 

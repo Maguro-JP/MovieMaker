@@ -83,6 +83,23 @@ class SplitTest(unittest.TestCase):
                 self.assertEqual(long_movie.read(text), (seconds, prompt))
         self.assertEqual(long_movie.read("猫が走る できるだけ長く", "wan22")[0], long_movie.longest("wan22"))
 
+    def test_the_length_after_the_title_is_not_shown(self):
+        """「カフェの紹介動画を1分で。外観、店内」の「紹介動画を1分で」が、どの場面にも付いていた。"""
+        for text, seconds, scenes in (("カフェの紹介動画を1分で。外観、店内、コーヒーを淹れる様子の順に", 60, ["外観、カフェ", "店内、カフェ", "コーヒーを淹れる、カフェ"]),
+                                      ("犬の動画を20秒で。公園を走る。ボールをくわえる。", 20, ["犬が公園を走る", "公園で犬がボールをくわえる"]),
+                                      ("旅館のPRを30秒で。玄関、温泉、料理", 30, ["玄関、旅館", "温泉、旅館", "料理、旅館"]),
+                                      ("京都の観光動画を30秒で作って。清水寺、竹林、金閣寺", 30, ["清水寺、京都", "竹林、京都", "金閣寺、京都"]),
+                                      ("カフェの紹介動画を作って。外観、店内、ケーキ", 12, ["外観、カフェ", "店内、カフェ", "ケーキ、カフェ"])):
+            with self.subTest(text):
+                length, prompt = long_movie.read(text)
+                self.assertEqual((length, long_movie.scenes(prompt)), (seconds, scenes))
+        for text, prompt in (("30秒で猫の動画", "猫の動画"), ("猫の動画、30秒で", "猫の動画"), ("桃太郎の動画を1分で", "桃太郎の動画"), ("少女がビデオを10秒で巻き戻す。部屋を出る。", "少女がビデオを10秒で巻き戻す。部屋を出る。"), ("男が映像を見て泣く", "男が映像を見て泣く")):
+            with self.subTest(text):
+                self.assertEqual(long_movie.read(text)[1], prompt)
+
+    def test_one_who_goes_alone_is_not_the_group(self):
+        self.assertEqual(long_movie.scenes("ロボットが工場で目覚める。仲間のロボットたちは動かない。一人で外へ出る。花を見つける。")[2:], ["ロボットが一人で外へ出る", "ロボットが花を見つける"])
+
     def test_minutes_that_belong_to_the_story_are_not_the_length(self):
         for text in ("5分の休憩をする人", "3分の1に切ったケーキ", "3分で作れるカップ麺を食べる男", "あと1分で爆発する爆弾を止める男", "残り3分で逆転する試合の動画",
                      "長い髪の少女の動画", "少女、髪は長めに", "長い動画を見て寝てしまう男", "A man waits five minutes for a train"):

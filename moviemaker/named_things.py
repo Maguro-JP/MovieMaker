@@ -27,6 +27,7 @@ _LIZARD, _FOX, _BEAR, _DOG, _BEETLE = ("トカゲ", "lizards?"), ("キツネ", "
 _EAGLE, _TUNA, _GOLDFISH, _GRAPE, _CORN = ("ワシ", "eagles?"), ("マグロ", "tunas?"), ("金魚", "goldfish(?:es)?"), ("ぶどう", "grapes?"), ("トウモロコシ", "corn")
 _SUSHI, _MUG, _DISH, _FLOWERPOT = ("寿司", "sushi"), ("マグカップ", "mugs?"), ("皿", "plates?|dish(?:es)?"), ("花瓶", "vases?")
 _BALLOON, _BUS, _BENCH, _SIGN = ("気球", "(?:hot[- ]air )?balloons?"), ("バス", "bus(?:es)?"), ("ベンチ", "bench(?:es)?"), ("看板", "signs?|signboards?|billboards?")
+_CITIES = (("東京", "Tokyo(?: City)?"), ("大阪", "Osaka(?: City)?"), ("京都", "Kyoto(?: City)?"))
 _TOWER, _LIBRARY, _CHURCH = ("塔", "towers?"), ("図書館", "librar(?:y|ies)"), ("教会", "church(?:es)?")
 _WITCH, _DOCTOR, _PRIEST = ("魔女", "witch(?:es)?"), ("医者", "doctors?"), ("僧侶", "priests?|monks?")
 
@@ -51,6 +52,12 @@ _PLAYS = (
     ("水切り", "skip stones on the water", "stone skipping on the water"), ("シャボン玉遊び|しゃぼん玉遊び", "blow soap bubbles", "blowing soap bubbles"))
 _GAMES = (("テニス", "tennis"), ("サッカー", "(?:soccer|football)"))
 _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english in (
+    # 清水寺は意味の無い綴り、姫路城は Her Royal Highness、通天閣は Prime Minister、札幌は Yokohama と訳される
+    ("清水寺", (_CHURCH,), "Kiyomizu-dera temple"), ("浅草寺", (_CHURCH,), "Senso-ji temple"), ("伏見稲荷(?:大社)?", (_CHURCH,), "Fushimi Inari shrine"), ("(?:厳島|嚴島)神社", (_CHURCH,), "Itsukushima shrine"),
+    ("雷門", (_GATE,), "Kaminarimon gate with a giant red lantern"), ("通天閣", (_TOWER,), "Tsutenkaku Tower"),
+    *((f"{place}城", (_TOWER,), f"{english} Castle") for place, english in (("姫路", "Himeji"), ("名古屋", "Nagoya"), ("熊本", "Kumamoto"), ("松本", "Matsumoto"), ("会津若松", "Aizuwakamatsu"), ("首里", "Shuri"))),
+    *((place, _CITIES, english) for place, english in (("札幌", "Sapporo"), ("福岡", "Fukuoka"), ("浅草", "Asakusa"), ("新宿", "Shinjuku"), ("原宿", "Harajuku"), ("池袋", "Ikebukuro"), ("嵐山", "Arashiyama"),
+                                                       ("道頓堀", "Dotonbori"), ("秋葉原", "Akihabara"), ("金沢", "Kanazawa"), ("日光(?=の(?:紅葉|東照宮|滝|温泉|街|町))", "Nikko"))),
     ("(?:つらら|ツララ|氷柱)(?!石)", (("ろうそく", "candles?"),), "icicle"), ("三つ編み(?=の)", (("ポニーテール", "ponytails?"),), "braided-hair"),
     ("灯台(?!下)", (_TOWER,), "lighthouse"),  # Night lights と訳される
     *((f"(?:{names})(?!を?(?:する|し|楽し|指|打)|[台場家部])", _GAMES, english) for names, _, english in _PLAYS),
@@ -322,6 +329,11 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
     ("(?:剣|刀)を構えて(?=[^、。]{0,6}(?:進|歩|走|駆け|突進|突撃))", "剣を持って"),
     ("(?:風に)?髪を(?:風に)?なびかせ[るた]", "髪が風に揺れる"), ("(?<!に)髪をなびかせ", "髪を風になびかせ"), ("(?<=頭を)なで", "撫で"), ("(?<![一-鿿])月夜に", "月明かりの夜に"), ("前足を上げていななく", "後ろ足で立ち上がる"), ("花冠をかぶ", "花の冠をかぶ"),
     ("マントが(?:風に)?なび(?:く|(い)(?=て|た)|(き))", lambda m: "マントが風に揺れ" + ("" if m[1] or m[2] else "る")), ("マントを(?:風に)?なびかせ[るた]", "マントが風に揺れる"), ("マントを(?:風に)?なびかせ(?:て|ながら)", "マントを着て"), ("旗がなびく", "旗が風に揺れる"),
+    # 紹介の動画でよく映る物。女将は general（将軍）、板前は board、外観は appearance（人の見た目）になる
+    ("^([^。、カメラ]{0,12}[^。、ぁ-ん])の(?:動画|ムービー)$", r"\1"),  # 猫の動画は Cat video（画面に映る動画）になる
+    ("笑顔の女将", "着物を着て笑う女性"), ("女将(?:さん)?(?!軍)", "着物の女性"), ("板前(?:さん)?(?=[^、。]{0,8}(?:寿司|鮨))", "寿司職人"), ("板前(?:さん)?", "料理人"),
+    ("接客(?=する|し[てた])", "お客さんと話"), ("(?<=お客さんと話)(する|し(?=て))", lambda m: "す" if m[1] == "する" else "し"),
+    ("(?<=の)外観", "外側"), ("^外観", "建物の外側"), ("店内の(?:様子|雰囲気)|^店内(?=$|[、。])", "店の中"), ("スクランブル交差点", "大きな交差点"),
     # 駅員は station、バッターは grasshopper（バッタ）、もたれかかるは falls in love になる
     ("駅員(?:さん)?", "駅の係員"), ("(?<![ァ-ヶー])バッター(?![ァ-ヶー])", "野球選手"), ("(?<=男性|女性|彼氏|彼女|恋人|少年|少女|父親|母親)に(?:もた|凭)れ(?:かか|掛か)", "の肩に寄りかか"),
     ("相合い?傘で歩く(?=[一-鿿])", "一本の傘をさして歩く"), ("(?<=筆で)字(?=を)", "文字"), ("(?<=矢が)的に(?:刺さ|突き刺さ|ささ)(る|(っ)(?=て|た))", lambda m: "的の真ん中に当た" + m[1]),
