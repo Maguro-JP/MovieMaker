@@ -407,7 +407,7 @@ class PlayTests(unittest.TestCase):
                              ("板前が寿司を握る", "寿司職人が寿司を握る"), ("スタッフが接客する", "スタッフがお客さんと話す"), ("店員が接客している", "店員がお客さんと話している")):
             with self.subTest(said):
                 self.assertEqual(lend(said)[0], easier)
-        for text, english, told in (("指輪を交換する", "The bride and groom replace the ring", "The bride and groom exchange rings"), ("タイヤを交換する", "A man replaces the tire", "A man replaces the tire")):
+        for text, english, told in (("指輪を交換する", "The bride and groom replace the ring", "The bride and groom exchange rings"), ("タイヤを交換する", "A man replaces the tire", "A man replaces the tire"), ("少女が猫と別れる", "A girl breaks up with a cat", "A girl waves goodbye to a cat")):
             self.assertEqual(generate_ai.small_slips(text, english), told)
 
     def test_hair_in_the_wind_and_pom_poms(self):

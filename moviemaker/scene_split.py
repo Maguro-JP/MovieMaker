@@ -4,7 +4,7 @@
 """
 import re
 
-from . import folk_tales, one_cut, scene_look, scene_place
+from . import folk_tales, one_cut, scene_look, scene_partner, scene_place
 
 _TIMES = "明け方|夜明け|早朝|朝|昼間|昼|夕暮れ|夕方|真夜中|深夜|夜|春|夏|秋|冬"
 _LEADS = re.compile(r"^\s*(?:その後|そのあと|それから|次に|次は|つぎに|続いて|やがて|最後に|最後は|さいごに|そして|すると|まず|はじめに|最初に|最初は|今度は|しかし|だが|でも|突然|急に|いきなり|ふと(?=[^い])"
@@ -78,7 +78,7 @@ _PLACE_LOOK = re.compile(rf"^[^、がは]{{1,8}}が[^、がは]{{0,6}}[{_STOPS}]
 _TIME_PASSES = re.compile(rf"^(?:{_TIMES}|日暮れ|(?:猛|大)?吹雪|(?:大)?雨|(?:大)?雪|嵐|霧|明るく|暗く|静かに|晴れ)(?:に|と)?(?:なる|なって|なった|変わる)")
 _PRONOUN = re.compile(r"^(?:彼女|彼ら|彼|それら|それ|その子|この子|みんな|全員)(?=[がは])")
 _EVERYONE = re.compile("たち$|達$|ども$|家族|群れ|[人匹頭羽]$|々$")
-_COMES = re.compile(r"^[^、が]{0,40}が[^、]{0,40}?(?:現れ|あらわれ|出てき|出てく|やって[来く]|飛び出|近づいてく|近づいてき|襲いかか|襲ってく|襲ってき|立ちはだか)|^(?:敵|怪物|モンスター|追っ手)[^、]{0,6}が[^、]*来")  # 途中から出てくる相手
+_COMES = re.compile(r"^[^、が]{0,40}が[^、]{0,40}?(?:現れ|あらわれ|出てき|出てく|やって[来く]|飛び出|近づいてく|近づいてき|襲いかか|襲ってく|襲ってき|立ちはだか|釣れ|かか(?:る|った))|^(?:敵|怪物|モンスター|追っ手)[^、]{0,6}が[^、]*来")  # 途中から出てくる相手
 
 _VERB = (r"(?:is|are|was|were|has|have|had|(?!this|his|its)[a-z]+s|[a-z]+ed|ran|fell|sat|stood|went|came|saw|took|held|rode|flew|swam|sang|ate|drank|threw|woke|found|began|left|met|fought|won|lost|broke|rose|shone|blew|grew|drove|slept|wept)")
 _ENGLISH_SUBJECT = re.compile(rf"^((?:an?|the|two|three|my|his|her)(?:\s+[a-z-]+){{1,4}}?)\s+{_VERB}(?=\s|$)", re.I)
@@ -248,7 +248,7 @@ def _meant(word, people, main):
 
 
 _BOTH = re.compile(r"^(?:二人|2人|２人|ふたり)(?=[がは])|^(?=(?:二人|2人|２人|ふたり)で|お互い|(?:手|腕)を(?:つな|繋|組)|(?:見つめ|抱き|笑い|語り|話し)合)")
-_MEETS = re.compile(r"[がは](?:[^、がはを]{1,10}で)?([^、がはをでに]{1,14})[とに](?:出会|再会|会[いうっ])")
+_MEETS = re.compile(r"[がは](?:[^、がはを]{1,10}で)?([^、がはをでに]{1,14})[とに](?:出会|知り合|再会|会[いうっ])")
 _SEES = re.compile(r"^[^、がは]{1,12}が[^、がは]{1,10}のを(?:見|聞|待|眺)")  # 花が咲くのを見て喜ぶ。喜ぶのは、花ではない
 
 
@@ -342,6 +342,7 @@ def scenes(prompt, most=None):
         text = _NUMBERED.sub("\n", text)
     text = _BULLET.sub("", _HEADING.sub("\n" + _PART, text))
     if not english:
+        text = scene_partner.spell_out(text)
         text = scene_look.settle(scene_look.call(_FILLER.sub("", _BREAK.sub("。", text))))
         text = re.sub(r"(?<=[ぁ-んァ-ヶー一-龥])がね、", "が、", text)
         text = re.sub(r"(^|[。、\n\x01])([^、。\n]{0,12}[^、。\nるたいすだ])が、", r"\1\2が", text)  # 猫が、海辺を歩く
@@ -395,6 +396,6 @@ def scenes(prompt, most=None):
     by_season = all(re.match(rf"{_PART}(?:{_TIMES})の", event) for event in events)  # 夏の海を、秋の場面に持ち越さない
     told = _with_subjects(events, english, hero)
     if not english:
-        told = scene_look.carry(told)
+        told = scene_look.carry(scene_partner.add(told))
     told = [(", " if english else "、").join([event, *whole]) for event in (told if by_season else scene_place.carry(told, whole, english))]
     return [re.sub("[\U000f0000-\U0010ffff]", lambda found: said[ord(found[0]) - _HELD] if ord(found[0]) - _HELD < len(said) else found[0], event) for event in told]
