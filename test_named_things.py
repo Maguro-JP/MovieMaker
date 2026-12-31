@@ -362,6 +362,30 @@ class PlayTests(unittest.TestCase):
         text, back = lend("紅葉の森")
         self.assertEqual(give_back("The cherry forest", back), "The red autumn leaves forest")
 
+    def test_rain_that_stops_does_not_start(self):
+        """「雨が上がる」は going to rain、「雨上がりの街」は raining in the city と、逆に訳される。"""
+        for said, easier in (("雨が上がる", "雨が止む"), ("雨があがって空が晴れる", "雨が止んで空が晴れる"), ("雨が上がり、虹が出る", "雨が止み、虹が出る"),
+                             ("雨が上がった街を歩く少女", "雨が止んだ街を歩く少女"), ("雨上がりの街", "雨が止んだ後の街"), ("雨上がりの森に光が差す", "雨が止んだ森に光が差し込む"), ("雨上がりに虹が出る", "雨が止んだ後に虹が出る"),
+                             ("花火が上がる", "花火が上がる"), ("雨の中で凧が上がる", "雨の中で凧が上がる"), ("雨が止んだ街", "雨が止んだ街")):
+            with self.subTest(said):
+                self.assertEqual(lend(said)[0], easier)
+
+    def test_petting_an_animal_is_not_licking_or_wearing(self):
+        """「女性が馬をなでる」は wearing a horse、「膝の猫をなでる」は licks the cat になる。"""
+        for said, easier in (("女性が馬をなでる", "女性が馬の頭を撫でる"), ("猫を優しくなでる", "猫の頭を優しく撫でる"), ("犬の背中をなでる", "犬の背中をなでる"), ("髪をなでる", "髪をなでる")):
+            with self.subTest(said):
+                self.assertEqual(lend(said)[0], easier)
+        for text, english, told in (("猫をなでる", "Sniffing on the cat's head", "Patting the cat's head"), ("少年が犬をなでる", "A boy picks his dog's head", "A boy pats his dog's head"),
+                                    ("猫をなでる", "She rubs on the head of the cat", "She pats the head of the cat"), ("犬が骨をなめる", "A dog licks a bone", "A dog licks a bone")):
+            with self.subTest(english):
+                self.assertEqual(generate_ai.small_slips(text, english), told)
+
+    def test_hair_in_the_wind_and_pom_poms(self):
+        self.assertEqual(lend("風で髪がなびく女性")[0], "髪が風になびく女性")
+        self.assertEqual(lend("マントがなびく")[0], "コートが風に揺れる")  # マントは、コートに置き換えて訳して戻す
+        self.assertEqual(generate_ai.small_slips("チアリーダーがポンポンを持って踊る", "The cheerleader dances with a pontoon"), "The cheerleader dances with pom-poms")
+        self.assertEqual(generate_ai.small_slips("浮き橋を渡る", "Crossing a pontoon"), "Crossing a pontoon")
+
     def test_food_is_cooked_and_not_burnt(self):
         for text, english, told in (("シェフがステーキを焼く", "The chef burns the steak", "The chef grills the steak"),
                                     ("肉を鉄板で焼く", "The meat is baked with iron", "The meat is grilled with a hot iron griddle"),
