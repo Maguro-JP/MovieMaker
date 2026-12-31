@@ -14,10 +14,12 @@ import unicodedata
 
 try:
     from named_things import actions_in_english, give_back, happening_now, lend, things_in_english  # AI 用の Python では、moviemaker の中で単体のスクリプトとして動く
+    from camera_words import directed
     from plain_ending import before_a_look, now
     from unseen_people import shown
 except ImportError:
     from moviemaker.named_things import actions_in_english, give_back, happening_now, lend, things_in_english
+    from moviemaker.camera_words import directed
     from moviemaker.plain_ending import before_a_look, now
     from moviemaker.unseen_people import shown
 
@@ -267,6 +269,7 @@ _LONE_WORDS = {
     # 短編の共通の語（人物・舞台・画風）を 1 語ずつ翻訳モデルで訳し、意味が変わるか、字が崩れた語。
     "舞妓": "maiko", "巫女": "shrine maiden", "天狗": "tengu", "雪女": "yuki-onna snow woman", "座敷童": "zashiki-warashi child spirit",
     "花魁": "oiran courtesan", "錦鯉": "koi carp",
+    "高校の部活": "high school club activity", "部活": "school club activity",
     "雪原": "snowfield", "雨の街": "rainy city", "富士山": "Mount Fuji", "銭湯": "Japanese public bathhouse",
     "縁側": "veranda of a Japanese house", "砂浜": "sandy beach", "駅のホーム": "train station platform",
     "太陽花": "sunflower", "太陽花畑": "sunflower field",  # kana_names が直した「ひまわり」
@@ -1586,7 +1589,7 @@ def translate(text):
     if not _JAPANESE.search(text):
         return text
     text = _LAPSE.sub(lambda found: found[1] + "タイムラプス", kana_names(mixed_words(text)))
-    text = before_a_look(text)
+    text = directed(before_a_look(text))
     units = translation_units(text)
     if not units:
         pictures = picture_clauses(text)
