@@ -270,6 +270,9 @@ _LONE_WORDS = {
     "舞妓": "maiko", "巫女": "shrine maiden", "天狗": "tengu", "雪女": "yuki-onna snow woman", "座敷童": "zashiki-warashi child spirit",
     "花魁": "oiran courtesan", "錦鯉": "koi carp",
     "高校の部活": "high school club activity", "部活": "school club activity",
+    # 主語の無い天気の文。そのままでは raining hard、going to rain、going to take a rainbow になる
+    "雨がしとしと降る": "a light rain falls", "雨がしとしとと降る": "a light rain falls", "小雨が降る": "a light rain falls", "弱い雨が降る": "a light rain falls",
+    "虹がかかる": "a rainbow appears in the sky", "虹が出る": "a rainbow appears in the sky", "空に虹がかかる": "a rainbow appears in the sky", "空に虹が出る": "a rainbow appears in the sky",
     "雪原": "snowfield", "雨の街": "rainy city", "富士山": "Mount Fuji", "銭湯": "Japanese public bathhouse",
     "縁側": "veranda of a Japanese house", "砂浜": "sandy beach", "駅のホーム": "train station platform",
     "太陽花": "sunflower", "太陽花畑": "sunflower field",  # kana_names が直した「ひまわり」

@@ -135,7 +135,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("虫(?:眼鏡|めがね|メガネ)", (("望遠鏡", "(?:telescopes?|binoculars)"),), "magnifying glass"), ("ブーケ", (_VASE, _DOLL), "bouquet"),
     # そのまま訳すと、サンドバッグは sandbag（土のう）、ラテアートは late art、フリスビーをくわえる犬は円盤の上を走る犬になる
     ("改札口?(?=[をでにのが])", (_GATE,), "ticket gate"), ("毛糸玉|毛糸の玉", (_BALL,), "ball of yarn"), ("砂丘", (("砂漠", "deserts?"),), "sand dunes"), ("(?<![ァ-ヶー])スライム(?=[とがをにはの])", (_DEMON,), "slime monster"),
-    ("宇宙船", (("ロケット", "rockets?"),), "spaceship"), ("木漏れ日", (("月の光", "(?:moonlight|moon's light|light of the moon)"),), "dappled sunlight through the leaves"),
+    ("宇宙船", (("ロケット", "rockets?"),), "spaceship"), ("木漏れ日", (("月の光", "(?:moonlight|moon's light|light of the moon|moon(?= (?:shines?|is shining)))"),), "dappled sunlight through the leaves"),
     ("(?:腕?時計の)?文字盤", (("時計", "(?:clock|watch(?:es)?)"), _LAMP), "watch dial"), ("ライブハウス", (_CHURCH, _LIBRARY), "live music club"), ("ボーカル|ヴォーカル", (("歌手", "singers?"),), "vocalist"),
     ("イヤホン|イヤフォン", (("ヘッドホン", "(?:headphones?|headsets?|earphones?)"),), "earphones"),
     ("サンドバッグ", (_BALL,), "punching bag"), ("ラテアート", (_COFFEE,), "latte art"),
@@ -166,6 +166,15 @@ def _whole_names(names):
 
 
 _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
+    # そのままでは、looks like she's asleep（目をこする）、falls against the wall（もたれる）、boils the water away（振り払う）のような別の場面になる
+    ("目をこする|目を擦る", "rub both eyes"), ("膝を抱えて座る|ひざを抱えて座る|膝を抱え込んで座る", "sit hugging both knees"), ("膝を抱える|ひざを抱える", "hug both knees"),
+    ("壁にもたれる", "lean against the wall"), ("うなだれる|項垂れる", "hang the head down sadly"),
+    ("腰に手を当てる|腰に手をあてる|両手を腰に当てる", "put both hands on the hips"), ("親指を立てる", "give a thumbs up"),
+    ("耳をふさぐ|耳を塞ぐ", "cover both ears with the hands"), ("投げキッスをする|投げキッスする|投げキスをする|投げキスする", "blow a kiss"),
+    ("水をぶるぶる振り払う|水をぶるぶると振り払う|水を振り払う|体をぶるぶる振る", "shake the water off the body"), ("駆け抜ける", "run at full speed"),
+    ("滑り台を滑る|滑り台をすべる|滑り台で遊ぶ", "slide down a playground slide"), ("ボールをくわえて戻ってくる|ボールをくわえて戻る", "carry a ball back in the mouth"),
+    ("日傘をさして歩く|日傘を差して歩く", "walk under a parasol"), ("傘をさして歩く|傘を差して歩く", "walk under an open umbrella"),
+    ("懐かしそうに写真を見る|懐かしそうに写真を見つめる", "look at an old photo with a gentle smile"),
     *(("|".join(name + verb for name in _whole_names(names) for verb in ("をする", "する", "を楽しむ")), english) for names, english, _ in _PLAYS),
     ("洗濯物を干す|洗濯物をほす", "hang the laundry on a clothesline"), ("布団を干す|ふとんを干す", "hang a futon out to dry"), ("馬に乗る", "ride a horse"), ("ろくろを回す|轆轤を回す", "shape clay on a potter's wheel"), ("将棋を指す", "play shogi"), ("囲碁を打つ", "play the board game Go"), ("相撲を取る|相撲をとる|相撲をする", "wrestle in a sumo match"),
     ("シャボン玉を吹く|しゃぼん玉を吹く|シャボン玉をする|しゃぼん玉をする", "blow soap bubbles"), ("シャボン玉を飛ばす|しゃぼん玉を飛ばす", "blow soap bubbles"),
@@ -219,7 +228,8 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
 _KNOWN_ACTIONS = (("ジャンプ", "jump"), ("ダンス", "dance"))
 _ROWS = {"う": "わいっ", "く": "かきい", "ぐ": "がぎい", "す": "さしし", "つ": "たちっ", "ぶ": "ばびん", "む": "まみん", "る": "らりっ"}  # 五段の動詞の、ない・ます・ての前の字
 _ICHIDAN = re.compile("[えけげせてねべめれ]る$|傾げる$|構える$")
-_IRREGULAR = {"hang": ("hangs", "hanging", "hung"), "dig": ("digs", "digging", "dug"), "throw": ("throws", "throwing", "threw"), "have": ("has", "having", "had"), "hit": ("hits", "hitting", "hit"),
+_IRREGULAR = {"rub": ("rubs", "rubbing", "rubbed"), "hug": ("hugs", "hugging", "hugged"), "shake": ("shakes", "shaking", "shook"), "run": ("runs", "running", "ran"),
+              "slide": ("slides", "sliding", "slid"), "carry": ("carries", "carrying", "carried"), "hang": ("hangs", "hanging", "hung"), "dig": ("digs", "digging", "dug"), "throw": ("throws", "throwing", "threw"), "have": ("has", "having", "had"), "hit": ("hits", "hitting", "hit"),
               "ride": ("rides", "riding", "rode"), "write": ("writes", "writing", "wrote"), "catch": ("catches", "catching", "caught"), "take": ("takes", "taking", "took"),
               "toss": ("tosses", "tossing", "tossed"), "sip": ("sips", "sipping", "sipped"),
               "emerge": ("emerges", "emerging", "emerged"), "stand": ("stands", "standing", "stood"), "sit": ("sits", "sitting", "sat"), "kneel": ("kneels", "kneeling", "knelt"), "shrug": ("shrugs", "shrugging", "shrugged"), "beg": ("begs", "begging", "begged"),
@@ -233,7 +243,7 @@ _IRREGULAR = {"hang": ("hangs", "hanging", "hung"), "dig": ("digs", "digging", "
 
 def _forms(verb):
     """動詞の形と、「する」の同じ形の組。「剣を構えた侍」は、構えたままの姿なので「している」にする。"""
-    if verb.endswith("する"):
+    if verb.endswith("する") and not verb.endswith("こする"):
         return ((verb, "する"), (verb[:-2] + "した", "している"), (verb[:-2] + "し", "し"))
     stem, end = verb[:-1], verb[-1]
     if _ICHIDAN.search(verb):
@@ -310,6 +320,9 @@ _DESCRIBED = re.compile(r"\b(?:big|large|huge|small|little|hot|cold|red|white|bl
 
 # 翻訳モデルが取り違える言い回しと、同じ場面のまま正しく訳せる言い回し。「髪をなびかせて走る」は、髪を snub（冷たくあしらう）と訳される。
 _EASIER = tuple((re.compile(said), easier) for said, easier in (
+    # moon shines、raining hard、The sunset sets、Stars flow、going to take a rainbow になる
+    ("夕[日陽]が沈む", "太陽が沈む"), ("壁にもたれかかる(?=$|[、。])", "壁にもたれる"), ("夜空に星が流れる", "流れ星が夜空を飛ぶ"), ("風が(.{0,8}?)駆け抜ける", r"風が\1吹く"), ("(?<!流れ)星が流れる", "流れ星が空を飛ぶ"), ("流れ星が流れる", "流れ星が空を飛ぶ"),
+    ("(?:驚いて|びっくりして)飛び上がる", "驚いてジャンプする"),
     ("頷(?=[くいきかけ])", "うなず"),  # 漢字のままだと gets sick になる
     # 会社員は The company、白いワンピースは white-piece、洋館は ocean museum と訳される
     ("(?:女性|女の|若い女性の)会社員|会社員の女性|(?<![A-Za-z])OL(?![A-Za-z])", "スーツ姿の女性"), ("会社員の男性|男性(?:の)?会社員", "サラリーマン"),
