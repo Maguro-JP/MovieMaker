@@ -1429,6 +1429,9 @@ def small_slips(source, translated):
         translated = re.sub(r"\b(?:lick|pick|rub{1,2}|strok|touch|chew|sniff|brush)(s|es|e|ed|ing)?\b(?: on)?(?= (?:(?:a|an|the|his|her|its|their)\b[^,.]{0,24}? )?heads?\b)",
                             lambda found: ("Pat" if found[0][0].isupper() else "pat") + {"s": "s", "es": "s", "ed": "ted", "ing": "ting"}.get(found[1], ""), translated, flags=re.I)
         translated = re.sub(r"(heads?) on it\b", r"\1", translated)
+    if "交換" in source:  # 指輪の交換は replace（取り替え）になる
+        translated = re.sub(r"\breplac(e|es|ed|ing)\b(?= (?:the |their |a )?(?:wedding )?rings?\b)", r"exchang\1", translated)
+        translated = re.sub(r"\b(exchang(?:e|es|ed|ing)) (?:the|a|their) ring\b", r"\1 rings", translated)
     if "ポンポン" in source:  # pontoon（浮き橋）になる
         translated = re.sub(r"\bpon+t?[ao]?o?on(s?)\b|\bpompon(s?)\b", "pom-poms", translated, flags=re.I)
         translated = re.sub(r"\ban? ((?:[a-z]+ )?pom-poms)", r"\1", translated)

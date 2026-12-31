@@ -34,7 +34,7 @@ _FILLER = re.compile(r"(?:^|(?<=[、。\n]))(?:えっと|えーと|ええと|あ
 _PLEASE = re.compile(r"(?<=[てで])(?:ください|下さい|ほしい(?:です)?|欲しい(?:です)?|くれ|ね|よ)$")
 _SPOKEN = re.compile(rf"(?<=[{_STOPS}])(?:んだけど|んですけど|のですが|んです|のです|んだ|よね|よ|ね|の|さ|わ)$")
 _ORDER = re.compile(r"(?:(?<=[^で])で)?(?:よろしく)?お願い(?:いた)?します$|よろしく$")
-_MOVIE = re.compile(r"(?:(?:みたいな|ような|という|といった)?(?:感じの|シーンの|場面の|様子の)?|の)(?:(?:商品)?(?:紹介|宣伝|広告|PR))?(?:ショート)?(?:動画|映像|ムービー|ビデオ|CM|ＣＭ|コマーシャル)"
+_MOVIE = re.compile(r"(?:(?:みたいな|ような|という|といった)?(?:感じの|シーンの|場面の|様子の)?|の)(?:(?:商品)?(?:紹介|宣伝|広告|PR|観光|旅行|記念|プロモーション))?(?:ショート)?(?:動画|映像|ムービー|ビデオ|CM|ＣＭ|コマーシャル|(?<=の)(?:PR|ＰＲ|PV|MV))"
                     r"(?:を|が|に|で)?(?:作って|作成して|生成して|つくって|作りたい|作成|生成|見たい|して)?(?:ください|下さい|ほしい|欲しい|くれ)?(?:です)?$")
 
 _ENDS = re.compile(r"(?:[うくぐすつぬぶむる]|[てで]|た|(?:ん|い)だ)$")      # 走る、走って、走った
@@ -67,7 +67,9 @@ _CLOSE = re.compile(r"^[^、]{1,30}(?:の(?:ど|ド|クローズ)?アップ|を�
 _SEASONS = re.compile(rf"^(?:(?:{_TIMES})は[^、はがを]{{1,12}}、?){{3,}}$")  # 春は桜、夏は海、秋は紅葉
 _IN_ORDER = re.compile(r"(?:(?:の|を)?順番?(?:で|に)|を(?:順番|順)に|を(?:それぞれ|順番に))(?:映して|見せて|流して)?$")  # 屋台、金魚すくい、花火の順で
 # 短い画面を続けて見せる動画。続く並びは、1 つずつ別の画面になる。「猫の動画。白い毛、青い目」は、1 匹の様子なので含めない
-_MONTAGE = re.compile(r"(?:CM|ＣＭ|コマーシャル|PV|MV|予告編?|ダイジェスト|総集編|スライドショー|[Vv]log|ブイログ|(?:思い出|旅行|オープニング|エンディング|紹介|宣伝|PR)の?(?:動画|映像|ムービー|ビデオ)|(?:怖い|こわい)話|ホラー(?:動画|映像|ムービー))$")
+_MONTAGE = re.compile(r"(?:CM|ＣＭ|コマーシャル|PV|MV|予告編?|ダイジェスト|総集編|スライドショー|[Vv]log|ブイログ|(?:思い出|旅行|オープニング|エンディング|紹介|宣伝|PR|観光|プロモーション)の?(?:動画|映像|ムービー|ビデオ)|(?<=の)(?:PR|ＰＲ)|(?:怖い|こわい)話|ホラー(?:動画|映像|ムービー))$")
+_MAKE_IT = re.compile("(?:を|が)?(?:作って|作成して|生成して|つくって|作りたい|作成|生成)?(?:ください|下さい|ほしい|欲しい|くれ)?(?:です)?$")
+_BY_ONESELF = re.compile("^(?:(?:たった)?(?:一人|1人|１人|ひとり)(?:ぼっち|きり)?|単独)で")
 _MILESTONE = re.compile("(?:出会い|デート|プロポーズ|告白|結婚式?|出産|誕生|入学式?|卒業式?|就職|旅立ち|別れ|再会|乾杯)$")
 _NEXT = re.compile(r"^(?:最後に|最後は|次に|次は|それから|続いて)")
 _ALL_SEASONS = re.compile("^(?:春夏秋冬|四季)の(?:日本の)?([^、。をがは]{1,12}?)(?:の(?:移り変わり|変化|移ろい))$|^(?:春夏秋冬|四季)の(?!森|里)([^、。をがは]{1,12}?)$|^([^、。をがは]{1,12}?)の四季(?:の(?:移り変わり|変化|移ろい|風景|景色))?$")
@@ -153,7 +155,7 @@ def _listed(sentence, montage):
     if not (clock or ordered and names or len(items) > 2 and names and (
             montage or sum(bool(_MILESTONE.search(item)) for item in items) > 1 or all(item in names for item in items[:-1]) and _NEXT.match(items[-1]))):
         return None
-    told = [_LEADS.sub("", item) for item in items]
+    told = [_SIGHT.sub("", _LEADS.sub("", item)) for item in items]  # コーヒーを淹れる様子
     return [_PART + text if item in names else text for item, text in zip(items, told)], around
 
 
@@ -263,6 +265,7 @@ def _with_subjects(events, english, main=""):
     """2 つ目からの出来事に、省かれた主語を足す。場面は別々に作るので、書かないと、別の人になるか、誰も映らない。"""
     told, people = [], [main] if main else []
     pair = ""  # いちばん後に一緒にいた 2 人
+    single = main  # いちばん後に出た、1 人か 1 匹の主役
     for event in events:
         if event.startswith(_PART):  # 「カット1: 朝の街」。物の名前だけの場面
             told.append(event[1:])
@@ -287,6 +290,8 @@ def _with_subjects(events, english, main=""):
         if pair and (both := _BOTH.match(event)):
             event = (pair if both[0] else f"{pair}が") + event[both.end():]
             main = pair
+        if single and _EVERYONE.search(main) and _BY_ONESELF.match(event):
+            main = single  # ロボットが目覚める。仲間たちは動かない。一人で外へ出る。出るのは、ロボット
         body = re.sub(rf"^(?:{_TIMES})(?:、|(?:は|に)(?=[^、]*が))", "", event)
         body = _PLACE_LOOK.sub("", body)
         main = "" if re.match(rf"(?:{_TIMES})は", event) else main  # 春は桜が咲き、夏は花火が上がり。前の季節の物は、もう映らない
@@ -314,6 +319,7 @@ def _with_subjects(events, english, main=""):
             told.append(event)
         else:
             told.append(f"{main}が{event}" if main else event)
+        single = main if main and _ALIVE.search(main) and not _EVERYONE.search(main) else single
         if main and _HUMAN.search(main):
             people.append(main)
         elif found and _HUMAN.search(found[1]):
@@ -361,7 +367,7 @@ def scenes(prompt, most=None):
                 events += listed[0]
                 whole += listed[1]
                 continue
-            montage = bool(_MONTAGE.search(sentence))
+            montage = bool(_MONTAGE.search(_MAKE_IT.sub("", _ORDER.sub("", sentence))))
             sentence = re.sub(r"(?:の)?(?<![0-9０-９])[0-9０-９]{1,6}\s?秒(?=(?:CM|ＣＭ|コマーシャル|PV|MV)$)", "の", sentence)
             if sentence not in worded:
                 worded[sentence] = _wording(sentence)

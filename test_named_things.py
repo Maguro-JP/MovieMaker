@@ -393,6 +393,23 @@ class PlayTests(unittest.TestCase):
             with self.subTest(said):
                 self.assertIn(english, give_back("A person jumps", lend(said)[1]))
 
+    def test_famous_places_keep_their_names(self):
+        """姫路城は Her Royal Highness、通天閣は Prime Minister、清水寺は意味の無い綴り、札幌は Yokohama と訳される。"""
+        for case in (("姫路城", "塔", "Tower", "Himeji Castle"), ("清水寺、京都", "教会、京都", "The church, Kyoto", "The Kiyomizu-dera temple, Kyoto"),
+                     ("札幌の時計台", "東京の時計台", "The clock tower in Tokyo", "The clock tower in Sapporo"), ("東京と新宿の夜景", "東京と大阪の夜景", "The night view of Tokyo and Osaka", "The night view of Tokyo and Shinjuku"),
+                     ("日光の紅葉", "東京の紅葉", "Tokyo's red leaves", "Nikko's red leaves"), ("日光の差す部屋", "日光の差す部屋", "The room with sunlight", "The room with sunlight")):
+            with self.subTest(case[0]):
+                made, back = lend(case[0])
+                self.assertEqual((made, give_back(case[2], back)), (case[1], case[3]))
+
+    def test_words_of_a_promotion_movie(self):
+        for said, easier in (("カフェの外観", "カフェの外側"), ("外観、カフェ", "建物の外側、カフェ"), ("店内、カフェ", "店の中、カフェ"), ("女将が手を振る", "着物の女性が手を振る"), ("猫の動画", "猫"), ("防犯カメラの動画", "防犯カメラの動画"),
+                             ("板前が寿司を握る", "寿司職人が寿司を握る"), ("スタッフが接客する", "スタッフがお客さんと話す"), ("店員が接客している", "店員がお客さんと話している")):
+            with self.subTest(said):
+                self.assertEqual(lend(said)[0], easier)
+        for text, english, told in (("指輪を交換する", "The bride and groom replace the ring", "The bride and groom exchange rings"), ("タイヤを交換する", "A man replaces the tire", "A man replaces the tire")):
+            self.assertEqual(generate_ai.small_slips(text, english), told)
+
     def test_hair_in_the_wind_and_pom_poms(self):
         self.assertEqual(lend("風で髪がなびく女性")[0], "髪が風になびく女性")
         self.assertEqual(lend("マントがなびく")[0], "コートが風に揺れる")  # マントは、コートに置き換えて訳して戻す
