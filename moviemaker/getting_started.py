@@ -477,6 +477,7 @@ def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=Non
 VIDEO_MODELS = (
     ("Wan 2.2 T2V A14B", "wan_a14b_model_store"),
     ("Wan 2.2 I2V A14B", "wan_i2v_model_store"),
+    ("MiniMax H3（お試し）", "minimax_h3_model_store"),
     ("Wan 2.1 T2V 1.3B", "wan21_model_store"),
     ("Wan 2.2 TI2V 5B", "wan22_model_store"),
     ("Wan VACE 1.3B", "vace_model_store"),

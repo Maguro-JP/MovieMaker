@@ -25,7 +25,7 @@ from .model_repair import lacking, usable
 
 ENGINE_NAMES = {**{engine: f"文章から動画 / {name}" for engine, name in getting_started.MOVIE_NAMES.items()}, "turbo": "文章から動画 / AI 作画"}
 # 生成モデルと、その取得の一覧。短編と動画編集だけにある作り方（standard、fine、vace_cpu）は、同じモデルを使う
-MODELS = {"wan14": "wan_a14b_profile", "wan14i": "wan_i2v_profile", "wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", "vace": "vace_profile",
+MODELS = {"wan14": "wan_a14b_profile", "wan14i": "wan_i2v_profile", "h3": "h3_profile", "wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", "vace": "vace_profile",
           "ltx": "ltx_profile", "turbo": "turbo_profile", "standard": "turbo_profile", "fine": "turbo_profile", "vace_cpu": "vace_profile"}
 SAME_MODEL = {"standard": "turbo", "fine": "turbo", "vace_cpu": "vace"}
 # 作成の処理が前に自分で取得した物も使える生成モデル（取得の一覧のモジュール, 生成モデル）
@@ -104,7 +104,7 @@ def model_ready(engine):
         return chosen
     if _managed(profile):
         return True
-    if engine in ("wan14", "wan14i"):
+    if engine in ("wan14", "wan14i", "h3"):
         return False  # 配布元の並びのままでは読まないので、アプリの置き場の物だけを使う
     if engine == "wan":
         return getting_started.wan_download() is None
@@ -189,8 +189,8 @@ class Plan:
             ready, self.setup = "", True  # CPU の作成は同梱の一式で動くので、GPU の要る生成モデルのときだけ準備する
         # GPU はあるのに使えないと分かっている理由（video_preflight.gpu_blocked の値）。画面で、その理由とすることを伝える
         self.blocked = "" if ready else video_preflight.known_blocked()
-        # 偽なら、AI の準備でも、GPU 用の部品を入れない。脚本と相談は、いつも CPU で動く
-        self.gpu_wanted = engine is not None and not (writer and not engine)
+        # 偽なら、AI の準備でも、GPU 用の部品を入れない。脚本と相談は、いつも CPU で動く。MiniMax H3 が AI 用の Python でするのは、指示を英語に直す所だけ
+        self.gpu_wanted = engine not in (None, "h3") and not (writer and not engine)
         self.kind = ready or ("cpu" if not self.gpu_wanted or self.blocked or video_preflight.nvidia_absent() else "gpu")
         self.engine = (getting_started.text_movie() if self.kind == "gpu" and getting_started.wan_first() else "turbo") if engine is None else engine
         self.asked = self.engine
@@ -359,7 +359,9 @@ def notes(plan):
                      f"SD-Turbo（{store.format_size(turbo)}）を入れて、AI 作画で作ります。")
     rife = 0 if bundled_models.ready(bundled_models.RIFE) else rife
     sharpen = 0 if bundled_models.ready(bundled_models.SHARPEN) else SR_BYTES
-    if plan.engine in MODELS:
+    if plan.engine == "h3":
+        pass  # 動きをなめらかにする小さなモデルは使わない
+    elif plan.engine in MODELS:
         later = rife + (sharpen if SAME_MODEL.get(plan.engine, plan.engine) == "turbo" else 0)
         if later:
             lines.append(f"動きをなめらかにする小さなモデル（{store.format_size(later)}）は、作成の中で取得します。")

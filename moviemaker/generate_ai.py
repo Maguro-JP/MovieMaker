@@ -2155,7 +2155,13 @@ def save_picture(image, folder, number):
     return number
 
 
+TRANSLATED = "prompt.txt"  # 英語に直した指示だけを使う作り方（MiniMax H3）へ、訳を渡すファイル
+
+
 def main(config):
+    if config["engine"] == "translate":
+        Path(config["folder"], TRANSLATED).write_text(translate(config["prompt"]), encoding="utf-8")
+        return
     if config["engine"] == "lighting":
         from lighting import stabilize
         stabilize(config["folder"],config["count"],stage)

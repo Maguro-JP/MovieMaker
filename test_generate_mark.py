@@ -265,7 +265,7 @@ class EntryChatTests(GenerateMarkCase):
         import re
         from moviemaker.chat_video import sample
         engines = [self.editor.video_mode.itemData(i) for i in range(self.editor.video_mode.count())]
-        self.assertEqual(sorted(engines), ["ltx", "portrait", "turbo", "vace", "wan", "wan14", "wan22"])
+        self.assertEqual(sorted(engines), ["h3", "ltx", "portrait", "turbo", "vace", "wan", "wan14", "wan14i", "wan22"])
         self.addCleanup(setattr, self.editor, "artwork", "")
         for engine in engines:
             for mark in ("生成:", "生成： "):

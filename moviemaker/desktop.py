@@ -29,7 +29,7 @@ from .atomic_output import atomic_output, clear_unfinished_later
 from .frames import Frame
 from .getting_started import BIGGER, DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
-from . import fine_choice, long_movie, one_cut, own_picture, scene_redo
+from . import fine_choice, long_movie, minimax_h3, one_cut, own_picture, scene_redo
 from .instruction import InstructionJob, Instructions, Request
 from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
@@ -45,7 +45,7 @@ from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, missing_folde
                             remember_video, save_error_message, save_suggestion, save_video, selected_mp4, video_folder, work_folder)
 
 # 資料絵と文から動画を作る生成モデル
-PICTURE_ENGINES = ("wan14i", "wan22", "ltx", "vace")
+PICTURE_ENGINES = ("wan14i", "h3", "wan22", "ltx", "vace")
 TEXT_ENGINES = ("wan14", "wan", "turbo")  # 文章だけで作れて、資料絵を使わない生成モデル
 TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
 
@@ -141,7 +141,7 @@ PICK_OWN = 0  # 「絵」の欄の「手持ちのモデルを選ぶ…」。作�
 PICTURE = "video/picture"  # チャットで選んだ、AI 作画の絵の作り方（依頼の density の値）
 FINE_OFFERED = "video/fineOffered"  # 「きれいな絵」を、もう勧めたか
 FINE_BUTTON = f"「{fine_choice.NAME}」を取得…"
-REQUEST_ENGINES = ("simple", "turbo", "wan14", "wan14i", "wan", "wan22", "ltx", "vace", "portrait")
+REQUEST_ENGINES = ("simple", "turbo", "wan14", "wan14i", "h3", "wan", "wan22", "ltx", "vace", "portrait")
 MAX_REQUEST_SIDE = 4096
 
 
@@ -288,6 +288,7 @@ def _label(text: str, name: str = "") -> QLabel:
 _MANAGED_VIDEO_PROFILES = {
     "wan14": ("wan22-a14b", "video/managedWan14"),
     "wan14i": ("wan22-i2v-a14b", "video/managedWan14Picture"),
+    "h3": ("minimax-h3", "video/managedMiniMaxH3"),
     "wan": ("wan21-diffusers", "video/managedWan21"),
     "ltx": ("ltx-0.9.5", "video/managedLtx095"),
     "wan22": ("wan22-diffusers", "video/managedWan22"),
@@ -304,7 +305,7 @@ def _downloaded_video_folder(engine):
     from importlib import import_module
     from .local_video import ENV_KEYS
     from .model_paths import hub_folder
-    name = {"wan14": "wan_a14b", "wan14i": "wan_i2v", "wan": "wan21", "ltx": "ltx", "wan22": "wan22", "vace": "vace"}.get(engine)
+    name = {"wan14": "wan_a14b", "wan14i": "wan_i2v", "h3": "minimax_h3", "wan": "wan21", "ltx": "ltx", "wan22": "wan22", "vace": "vace"}.get(engine)
     if name is None or os.environ.get(ENV_KEYS[engine]):
         return ""
     store = import_module(f"{__package__}.{name}_model_store")
@@ -624,6 +625,7 @@ class Editor(QMainWindow):
         self.video_mode = Choice()
         self.video_mode.addItem("立ち絵の待機  /  THA3・CPU","portrait")
         self.video_mode.addItem("画像から動画  /  Wan 2.2 A14B・GPU","wan14i")
+        self.video_mode.addItem("画像から動画  /  MiniMax H3（お試し）・GPU","h3")
         self.video_mode.addItem("画像から動画  /  Wan 2.2・GPU","wan22")
         self.video_mode.addItem("文章から動画  /  Wan 2.2 A14B・GPU","wan14")
         self.video_mode.addItem("文章から動画  /  Wan 2.1・GPU","wan")
@@ -1157,6 +1159,7 @@ class Editor(QMainWindow):
                                 ("GPU が無い PC でも動きます。" if engine in ("portrait","turbo") else "NVIDIA の GPU が要ります。") +
                                 (fine_choice.CAMERA_ONLY if engine == "turbo" else "") +
                                 (BIGGER if engine == "wan" else "") +
+                                (minimax_h3.REGIONS if engine == "h3" else "") +
                                 (f"資料絵を選ぶと「{self._model_name(self._lent)}」に戻ります。" if waiting else ""))
         self.chat.input.setPlaceholderText(
             "例　夕暮れの海岸に白い波が打ち寄せる 4秒\nCtrl + Enter で送信" if not picture else
@@ -1648,12 +1651,14 @@ class Editor(QMainWindow):
         engine = self.video_backend()[0]
         if engine == "turbo":
             return 24  # 「指示」タブの AI 作画と同じ値。補間を増やして、GPU の無い PC を待たせない
+        if engine == "h3":
+            return minimax_h3.RATE  # モデルの作るコマのまま。足りないコマを足す所で、崩れを増やさない
         native = 16 if engine in ("wan14","wan14i","wan","vace") else 24
         return self.output_rate.currentData() or native
 
     def _update_rate(self):
         engine = self.video_backend()[0]
-        enabled = engine not in ("portrait","turbo")
+        enabled = engine not in ("portrait","turbo","h3")
         self.output_rate.setEnabled(enabled)
         self.stabilize.setEnabled(enabled)
         native = 16 if engine in ("wan14","wan14i","wan","vace") else 24
@@ -1663,6 +1668,8 @@ class Editor(QMainWindow):
                                    ("   ·   RIFE 補間" if output>native else "   ·   補間なし"))
         elif engine == "turbo":
             self.rate_note.setText("AI 作画は 24 fps で出力します。出力設定は動画モデルで有効です。")
+        elif engine == "h3":
+            self.rate_note.setText("MiniMax H3 は 24 fps で出力します。出力設定は、ほかの動画モデルで有効です。")
         else:
             self.rate_note.setText("THA3 は 24 fps 固定。出力設定は動画モデルで有効です。")
 
@@ -3316,7 +3323,8 @@ class Editor(QMainWindow):
         if req.engine != "simple":
             from . import getting_started
             gpu = req.engine in getting_started.GPU_ENGINES
-            reason = getting_started.video_model_blocked() if gpu else ""
+            reason = (getting_started.video_model_blocked() if gpu else
+                      minimax_h3.refusal(req.model_path) if req.engine == "h3" else "")
             if reason:
                 self._not_started(reason, req.engine, from_chat)
                 return

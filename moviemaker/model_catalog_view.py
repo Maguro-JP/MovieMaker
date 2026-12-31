@@ -9,12 +9,12 @@ from .fields import Choice
 from .model_catalog import ENTRIES, TAGS
 from . import video_model_store as store
 from .model_paths import hub_folder, shared_hub_dir
-from .model_download_view import ModelDownloadView, wan_profile, fine_profile, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, wan_a14b_profile, wan_i2v_profile, translator_profile
+from .model_download_view import ModelDownloadView, wan_profile, fine_profile, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, wan_a14b_profile, wan_i2v_profile, h3_profile, translator_profile
 from .video_preflight import describe, inspect_nvidia
 from .window_fit import keep_inside
 
 
-PROFILES = {"wan22-a14b": wan_a14b_profile, "wan22-i2v-a14b": wan_i2v_profile, "wan21-diffusers": wan21_diffusers_profile, "wan22-files": wan_profile, "ltx-diffusers": ltx_profile,
+PROFILES = {"wan22-a14b": wan_a14b_profile, "wan22-i2v-a14b": wan_i2v_profile, "minimax-h3": h3_profile, "wan21-diffusers": wan21_diffusers_profile, "wan22-files": wan_profile, "ltx-diffusers": ltx_profile,
             "wan22-diffusers": wan22_diffusers_profile, "vace13-diffusers": vace_profile,
             "sd-turbo": turbo_profile, "fine-picture": fine_profile}
 DOWNLOADABLE = set(PROFILES)
@@ -277,6 +277,9 @@ class ModelCatalogView(QDialog):
         elif entry.model_id == "wan22-i2v-a14b":
             dialog = ModelDownloadView(self, profile=wan_i2v_profile())
             self.parent()._select_from_verified_dialog(dialog, "wan14i", "wan22-i2v-a14b")
+        elif entry.model_id == "minimax-h3":
+            dialog = ModelDownloadView(self, profile=h3_profile())
+            self.parent()._select_from_verified_dialog(dialog, "h3", "minimax-h3")
         elif entry.model_id == "wan21-diffusers":
             dialog = ModelDownloadView(self, profile=wan21_diffusers_profile())
             self.parent()._select_from_verified_dialog(dialog, "wan", "wan21-diffusers")

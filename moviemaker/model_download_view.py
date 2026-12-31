@@ -242,6 +242,32 @@ def _wan_a14b_set(files, model):
                            model.verified_root, f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}", files=files, reuse=model.held, forms=model)
 
 
+def h3_profile():
+    from . import minimax_h3, minimax_h3_model_store as model
+
+    def download(**kwargs):
+        model.download(**kwargs)
+        return len(model._FILES)
+
+    def verify(cache, **kwargs):
+        root = model.snapshot_root(cache)
+        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
+                   for file in model._FILES)
+
+    reason = minimax_h3.blocked()
+    return DownloadProfile("MiniMax H3（お試し）",
+                           "チャットの画像→動画で使います。選んだ資料絵が、最初のコマになります。" + minimax_h3.UNTRIED
+                           + "\n取得する物: モデル 約 44.6 GB と、動かす道具（stable-diffusion.cpp）約 1 GB。空きは約 48 GB 要ります。"
+                           "\n要る PC: Windows と NVIDIA の GPU（VRAM 8 GB 以上を推奨）。メモリーは 32 GB 以上を勧めます。"
+                           f"\n利用条件の要点: {minimax_h3.REGIONS}作った動画を公開するときは、AI で作った物だとはっきり示してください。"
+                           f"条件の全文: {model.LICENSE_URL}"
+                           + (f"\n{reason}取得しても、この PC では動きません。" if reason else ""),
+                           model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
+                           download, verify, "利用条件を読み、使える地域にいることと、\n保存先・通信量を確認しました",
+                           model.verified_root, model.LICENSE_URL, files=model._FILES,
+                           ready_note="「このモデルを使う」を押すと、チャットで使えます。" + minimax_h3.UNTRIED)
+
+
 def wan21_diffusers_profile():
     from . import wan21_model_store as model
 

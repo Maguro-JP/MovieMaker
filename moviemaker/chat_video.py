@@ -180,7 +180,7 @@ def require_startable(text, engine, fps):
     """資料絵から作る生成モデルに送った文を、作成と同じ順（秒数、fps、絵の内容）と言葉で断る。断る所が無ければ何もしない。
 
     資料絵を選んでもらう前に呼ぶ。選んだあとで断ると、選んだ手間が無駄になる。"""
-    if engine not in ("wan14i", "wan22", "vace", "ltx"):
+    if engine not in ("wan14i", "h3", "wan22", "vace", "ltx"):
         return
     from .long_movie import longest
     prompt = video_prompt(text, longest(engine))[1]
@@ -205,9 +205,9 @@ def shrink_notice(req):
     return f"資料絵（{width}×{height}）は LTX-Video の上限を超えるため、縦横比を保って {w}×{h} に縮小して使います。"
 
 
-# 横長・縦長の資料絵に使う寸法。Wan 2.2 は 32 の倍数、VACE は 16 の倍数に限られる。
+# 横長・縦長の資料絵に使う寸法。Wan 2.2 と MiniMax H3 は 32 の倍数、VACE は 16 の倍数に限られる。
 # Wan 2.2 は、画素数を 768x512 とほぼ同じにして、GPU のメモリーと作成の時間を増やさない。
-_WIDE = {"wan14i": ((832,480),(480,832)), "wan22": ((832,480),(480,832)), "vace": ((768,432),(432,768))}
+_WIDE = {"wan14i": ((832,480),(480,832)), "h3": ((864,480),(480,864)), "wan22": ((832,480),(480,832)), "vace": ((768,432),(432,768))}
 
 
 def closest_size(width, height, engine):
@@ -287,7 +287,7 @@ def _anchored(text):
 def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
     reference = require_reference(reference)
     engine = engine or ("wan22" if wan else "portrait")
-    if engine in ("wan14i","wan22","ltx","vace"):
+    if engine in ("wan14i","h3","wan22","ltx","vace"):
         size = video_size(reference, engine)
         from .long_movie import read
         seconds, prompt = read(text, engine)

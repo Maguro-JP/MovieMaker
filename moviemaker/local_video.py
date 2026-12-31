@@ -4,8 +4,8 @@ import os
 import re
 from pathlib import Path
 
-NAMES = {"wan14":"Wan 2.2 A14B","wan14i":"Wan 2.2 A14B 画像","wan22":"Wan 2.2","vace":"Wan VACE","ltx":"LTX-Video","wan":"Wan 2.1 文章"}
-ENV_KEYS = {"wan14":"MOVIEMAKER_WAN14","wan14i":"MOVIEMAKER_WAN14_PICTURE","wan22":"MOVIEMAKER_WAN22","vace":"MOVIEMAKER_VACE","ltx":"MOVIEMAKER_LTX","wan":"MOVIEMAKER_WAN"}
+NAMES = {"wan14":"Wan 2.2 A14B","wan14i":"Wan 2.2 A14B 画像","h3":"MiniMax H3","wan22":"Wan 2.2","vace":"Wan VACE","ltx":"LTX-Video","wan":"Wan 2.1 文章"}
+ENV_KEYS = {"wan14":"MOVIEMAKER_WAN14","wan14i":"MOVIEMAKER_WAN14_PICTURE","h3":"MOVIEMAKER_H3","wan22":"MOVIEMAKER_WAN22","vace":"MOVIEMAKER_VACE","ltx":"MOVIEMAKER_LTX","wan":"MOVIEMAKER_WAN"}
 
 
 def _validate_ltx_shards(root):
@@ -194,6 +194,13 @@ def identify(folder):
         except RuntimeError as exc:
             raise ValueError(f"{exc}{_RESELECT}") from exc
         return "wan14i" if picture else "wan14"
+    from . import minimax_h3_model_store
+    if (root/minimax_h3_model_store.MAIN).is_file():
+        try:
+            minimax_h3_model_store.require_complete(root)
+        except RuntimeError as exc:
+            raise ValueError(f"{exc}{_RESELECT}") from exc
+        return "h3"
     try:
         index = json.loads((root/"model_index.json").read_text(encoding="utf8"))
         cfg = json.loads((root/"transformer"/"config.json").read_text(encoding="utf8"))

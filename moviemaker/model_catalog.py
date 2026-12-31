@@ -22,6 +22,7 @@ class CatalogEntry:
 
 # availability に書く、確かめた所。後の物ほど、確かめた範囲が広い。確かめていない範囲を、使えるように見せないために分ける
 FETCHED_ONLY = "取得と照合まで（このアプリの動画作成には使えません）"
+UNTRIED = "取得と、動かす道具への渡し方まで（動画は、まだ 1 本も作って確かめていません）"
 CODE_CHECKED = "取得と、小さいモデルでの作成まで（GPU の実機での画質と時間は未確認）"
 MADE_ON_CPU = "取得と、本物のモデルでの作成まで（GPU なし）"
 
@@ -68,6 +69,15 @@ ENTRIES = (
                  needs="NVIDIA の GPU（VRAM 12 GB 以上を推奨）", size=33_648_312_423,
                  terms="Apache License 2.0",
                  tags=("お勧め", "資料絵から", "NVIDIA の GPU", "VRAM 12 GB〜", "形が崩れにくい", "商用可")),
+    CatalogEntry("動画生成（画像→動画）", "MiniMax H3", UNTRIED,
+                 "お試しです。選んだ資料絵を最初のコマにして、文章のとおりに動かす、いちばん大きい動画モデルです。チャットで使います。"
+                 "PC のメモリーは 32 GB 以上を勧めます。モデル（約 44.6 GB）と、動かす道具（約 1 GB）を取得します。日本語の指示には、下のボタンで取得する翻訳モデルも要ります。",
+                 "https://huggingface.co/Comfy-Org/MiniMax-H3/tree/7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e",
+                 "7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e", "minimax-h3",
+                 suits="手元の資料絵を動かす動画の、新しいモデルを試すとき",
+                 needs="NVIDIA の GPU（VRAM 8 GB 以上を推奨）", size=45_574_720_941,
+                 terms="MiniMax H3 の利用条件。米国、EU、英国、韓国では使えません",
+                 tags=("資料絵から", "NVIDIA の GPU", "条件を確認")),
     CatalogEntry("動画生成（画像→動画）", "Wan VACE 1.3B (Diffusers)", CODE_CHECKED,
                  "チャットではNVIDIA GPU用です。短編と動画編集のCPU試作でも使います。参照画像が必要です。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
                  "https://huggingface.co/Wan-AI/Wan2.1-VACE-1.3B-diffusers/tree/ec4d2cb062b548996b179d493fdd05340de702a1",

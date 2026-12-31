@@ -46,6 +46,7 @@ KINDS = (
 MODELS = (
     ("Wan 2.2 A14B（文章から動画）", "wan_a14b", "wan14"),
     ("Wan 2.2 A14B（画像から動画）", "wan_i2v", "wan14i"),
+    ("MiniMax H3（資料絵から動画）", "minimax_h3", "h3"),
     ("Wan 2.1（文章から動画）", "wan21", "wan"),
     ("Wan 2.2（資料絵から動画）", "wan22", "wan22"),
     ("Wan VACE（資料絵から動画）", "vace", "vace"),
@@ -421,8 +422,11 @@ def models(where, check):
         if engine is None or engine and users & where.using or same_name(root) in chosen or _fetching(root):
             continue
         found = []
-        for artifact in files:
-            path = root / artifact.path
+        unpacked = ()
+        if engine == "h3":  # 動かす道具の zip から出した物も、いっしょに消す
+            from .minimax_h3_model_store import unpacked_files
+            unpacked = unpacked_files(root)
+        for path in (*(root / artifact.path for artifact in files), *unpacked):
             try:
                 disposal.inside(path, root)
                 if path.is_file():
