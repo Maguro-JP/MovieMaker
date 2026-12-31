@@ -38,6 +38,7 @@ KINDS = (
     ("parts", "前の版の AI 用の部品"),
     ("logs", "古い記録"),
     ("takes", "短編の使わなくなった素材"),
+    ("cuts", "動画編集で作った逆再生と、止めた絵"),
     ("partial", "取りかけのモデル"),
     ("models", "使っていない生成モデル"),
 )
@@ -340,6 +341,30 @@ def takes(where, check):
                        sum(spare.values()), str(assets), _marked(spare), trash=True)
 
 
+def cuts(where, check):
+    """動画編集が、逆再生と絵を止める頼みで作ったファイルのうち、どの編集も使っていない物。"""
+    from . import backward, freeze
+    for name, pattern in ((backward.FOLDER, backward.MADE), (freeze.FOLDER, freeze.MADE)):
+        for base in filter(None, (where.data, where.temp and str(Path(where.temp) / "MovieMaker"))):
+            place, spare = Path(base) / name, {}
+            if not place.is_dir():
+                continue
+            for path in _entries(place, pattern):
+                check()
+                size, newest = disposal.size_of(path, check)
+                if _old(newest):
+                    spare[str(path)] = size
+            unread, missed = [], []
+            used = library.uses(list(spare), where.folders, check, unread, missed) if spare else {}
+            if unread or missed:  # 読めない編集か、外したドライブの編集が使っているかもしれない
+                continue
+            spare = {path: size for path, size in spare.items() if path not in used}
+            if spare:
+                yield Item("cuts", f"{name} {len(spare)} 個",
+                           f"{place}  ／  動画の保存先にある編集は使っていません。ほかの場所に保存した編集があれば、そこで使っていないかを確かめてから、印を付けてください。ごみ箱へ移します。",
+                           sum(spare.values()), str(place), _marked(spare), trash=True)
+
+
 def _stores(where):
     """（名前, モデルの置き場, ファイルの一覧, 方式, 共有か）。代わりの置き場に取った物は、そちらを返す。"""
     for title, module, engine in (*MODELS, *((title, module, None) for title, module in MORE_MODELS)):
@@ -415,7 +440,7 @@ def models(where, check):
                    freed, str(root), _marked(path for path, *_ in found))
 
 
-SCANS = {"leftover": leftovers, "work": work, "parts": parts, "logs": logs, "takes": takes, "partial": partial, "models": models}
+SCANS = {"leftover": leftovers, "work": work, "parts": parts, "logs": logs, "takes": takes, "cuts": cuts, "partial": partial, "models": models}
 
 
 def scan(where, found, check=lambda: None):

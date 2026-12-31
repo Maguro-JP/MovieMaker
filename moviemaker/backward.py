@@ -17,6 +17,8 @@ from .freeze import _faded, _keep, _matrix
 from .media_check import source_color
 from .save_location import work_folder
 
+FOLDER = "逆再生"
+MADE = re.compile(r"逆再生 .* [0-9a-f]{10}\.mp4")  # 片付けが、このアプリの作った物と言い切るための名前
 LONGEST = 120  # 1 つの場面の長さの上限（秒）。これより長いと、作業用のディスクと時間が大きくなる
 _MEMORY = 200_000_000  # 逆に並べるコマは全部メモリーに載るので、この大きさまでに分けて並べる
 _NOTHING = "何も変更していません。"
@@ -84,7 +86,7 @@ def file(clip, fps, stopped=lambda: False, stage=lambda text: None):
             (folder/"list.txt").write_text("".join(f"file 'b{at:05}.mp4'\n" for at in range(len(parts))), encoding="utf-8")
             run_ffmpeg(["-f", "concat", "-i", "list.txt", "-c", "copy", "whole.mp4"], stopped, str(folder))
             shutil.copyfile(folder/"whole.mp4", target)
-    return _keep(f"逆再生 {source.stem[:40].rstrip(' .')} {mark}.mp4", write, "逆再生", "逆再生の動画")
+    return _keep(f"逆再生 {source.stem[:40].rstrip(' .')} {mark}.mp4", write, FOLDER, "逆再生の動画")
 
 
 def _turned(clip, fps, stopped, stage):

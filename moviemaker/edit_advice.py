@@ -35,6 +35,25 @@ def meant(text):
     return text
 
 
+_SLOWLY = re.compile("(?P<which>\\d{1,3}番目?(?:の(?:場面|クリップ|シーン))?(?:を|の|は)?)?(?:(?:動画|映像|画面)(?:を|が|は)?)?(?:の?(?P<end>最後|終わり|最初|始め|はじめ|冒頭)(?:だけ)?(?:を|に|は|で)?)?"
+                     "(?:だんだん|徐々に|次第に)と?(?:(?P<dark>(?:真っ)?(?:暗|黒)く)|(?P<light>明るく)|(?P<pace>(?:スピードを?|速度を?)?(?:速く|早く|はやく|遅く|おそく|ゆっくりに|スローに|上げ|下げ)))"
+                     "(?:し|なるように(?:し)?)て"+_END)
+
+
+def slowly(text):
+    """「だんだん暗くして」を、終わりのフェードアウトの頼みに直す。全体を少し暗くするだけでは、頼みと違うため。当たらなければ、そのまま返す。"""
+    m = _SLOWLY.fullmatch(re.sub(r"[\s、,]+", "", unicodedata.normalize("NFKC", text[:_LIMIT*4]))) if len(text) <= _LIMIT else None
+    if not m:
+        return text
+    if m["pace"]:
+        raise ValueError("速さを、途中で少しずつ変えることはできません。"+_KEPT+"「2つに分ける」で分けてから、「1番を0.8倍速にして」「2番を1.5倍速にして」のように、場面ごとに変えてください。")
+    starts = m["end"] and not re.match("最後|終", m["end"])
+    if m["dark"] and starts or m["light"] and m["end"] and not starts:
+        raise ValueError("少しずつ変えられるのは、始めを暗い所から明るくすることと、終わりを暗くすることです。"+_KEPT+"「最初だけフェードインして」「最後だけフェードアウトして」のように送ってください。")
+    number = re.match(r"\d+", m["which"] or "")
+    return (f"{number[0]}番の" if number else "")+("最後だけフェードアウトして" if m["dark"] else "最初だけフェードインして")
+
+
 _ADVICE = tuple((re.compile(words, re.I), told+"\n"+_KEPT) for words, told in (
     ("(?:顔|人|主役|(?:右|左)(?:側|上|下)?|上側|下側|端|隅).{0,4}(?:拡大|アップに|ズーム|大きく(?:映|見せ))",
      "大きく映せるのは、画面の真ん中だけです。真ん中でよければ「1.5倍に拡大して」のように送ってください。"),

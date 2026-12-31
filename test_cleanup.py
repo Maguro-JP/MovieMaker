@@ -210,6 +210,33 @@ class TakesTest(Case):
         cleanup.remove(found, trash=lambda path: moved.append(path) or "")
         self.assertEqual(moved, [str(spare)])
 
+    def test_unused_files_made_by_editing_are_shown(self):
+        from moviemaker.cutting import Clip, Movie
+        (self.root / "Videos").mkdir()
+        (self.root / "短編").mkdir()
+        spare = [self.file(f"local/MovieMaker/逆再生/逆再生 犬 {'a' * 10}.mp4"), self.file(f"local/MovieMaker/止めた絵/止めた絵 犬 {'b' * 10} bt709.png"),
+                 self.file(f"temp/MovieMaker/逆再生/逆再生 猫 {'c' * 10}.mp4")]
+        used = self.file(f"local/MovieMaker/逆再生/逆再生 海 {'d' * 10}.mp4")
+        self.file(f"local/MovieMaker/逆再生/逆再生 山 {'e' * 10}.mp4", old=False)
+        self.file("local/MovieMaker/逆再生/自分の動画.mp4")
+        Movie((Clip(str(used), 1000, 1000),)).save(self.root / "Videos" / "e.movie.json")
+        found = self.look("cuts")
+        self.assertEqual(self.names(found), sorted(path.name for path in spare))
+        self.assertTrue(all(item.trash and not item.safe for item in found))
+        self.file("Videos/壊れた.movie.json")
+        self.assertEqual(self.look("cuts"), [])  # 読めない編集が使っているかもしれない
+
+    def test_the_names_of_made_files_are_known(self):
+        """作る側が名前を変えたら、片付けに出なくなるのに気付けるように。"""
+        from moviemaker import backward, freeze
+        from moviemaker.cutting import Clip
+        video = self.file("Videos/犬 1.mp4")
+        for module, make in ((backward, lambda clip: backward.file(clip, 30)), (freeze, lambda clip: freeze.picture(clip, 0, 30))):
+            for matrix in ("", " bt709", " bt2020"):
+                with patch.object(module, "_keep", side_effect=lambda name, *_: name), patch.object(module, "_matrix", return_value=matrix), \
+                        patch.object(module, "source_color", return_value=""), patch.object(module, "before_joint", side_effect=lambda clip: clip):
+                    self.assertRegex(make(Clip(str(video), 1000, 1000)), module.MADE)
+
     def test_a_script_that_cannot_be_read_hides_the_whole_folder(self):
         self.script("黒猫が歩く")
         (self.root / "Videos").mkdir()  # 見つからないフォルダーがあると、使っていないと言い切れない
