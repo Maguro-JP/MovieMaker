@@ -1,7 +1,7 @@
 """編集を妨げず、モデルの配布元と対応状況を確認できる画面。"""
 import atexit
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushButton, QVBoxLayout
 
@@ -119,6 +119,7 @@ class ModelCatalogView(QDialog):
         self.nothing.setWordWrap(True)
         self.nothing.hide()
         self.entries = QListWidget()
+        self.entries.installEventFilter(self)
         self.entries.setMinimumHeight(150)
         for entry in ENTRIES:
             self.entries.addItem("")
@@ -233,6 +234,15 @@ class ModelCatalogView(QDialog):
             # コマンドの3秒制限まで待つ。Qtの子スレッドを稼働中に破棄しない。
             self.worker.wait()
         super().done(result)
+
+    def eventFilter(self, watched, event):
+        """Home と End は、隠れた行にも移ってしまう。見えている端の行に移す（隠れたモデルの取得のボタンを、押せるようにしない）。"""
+        if watched is self.entries and event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Home, Qt.Key.Key_End):
+            shown = [at for at in range(self.entries.count()) if not self.entries.isRowHidden(at)]
+            if shown:
+                self.entries.setCurrentRow(shown[0] if event.key() == Qt.Key.Key_Home else shown[-1])
+            return True
+        return super().eventFilter(watched, event)
 
     def select(self, row):
         if not 0 <= row < len(ENTRIES):

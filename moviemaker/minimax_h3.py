@@ -83,7 +83,7 @@ def _require_vram():
     cards = inspect_nvidia()
     if cards and max(card.total_mib for card in cards) < MIN_VRAM:
         best = max(cards, key=lambda card: card.total_mib)
-        raise ValueError(f"{NAME} には、VRAM が 4 GB 以上の GPU が要ります（{best.name} は約 {best.total_mib / 1024:.0f} GB）。")
+        raise ValueError(f"{NAME} には、VRAM が 4 GB 以上の GPU が要ります（{best.name} は {best.total_mib} MiB）。")
 
 
 # --- 道具を動かす ------------------------------------------------------------------

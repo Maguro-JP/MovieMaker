@@ -594,7 +594,7 @@ class Editor(QMainWindow):
         inspector_layout.addWidget(action_row)
         self.instructions = Instructions(output_suggestion=lambda: save_suggestion(self._settings))
         self.instructions.save_error.connect(self.export_error)
-        self.instructions.requested.connect(self.start_tab_instruction)
+        self.instructions.requested.connect(lambda req: self._start_new(req, self.start_tab_instruction))
         self.instructions.idle_requested.connect(self.start_idle_request)
         self.instructions.stop_requested.connect(self.stop_instruction)
         self.edit_tabs = QTabWidget()
@@ -1770,7 +1770,6 @@ class Editor(QMainWindow):
         if engine in PICTURE_ENGINES:
             from .chat_video import require_picture
             require_picture(req.prompt, engine)  # 秒数と fps の断りを先に出す
-            req = replace(req, seed=self._new_seed(req))
             self.video_draft = req
         if req is None:
             from .story_view import StoryView
@@ -1787,7 +1786,10 @@ class Editor(QMainWindow):
                               engine="portrait",reference=self.artwork,plan=plan)
             finally:
                 dialog.deleteLater()
-        self.start_instruction(req, listed=True)
+        if engine in PICTURE_ENGINES:
+            self._start_new(req, listed=True)
+        else:
+            self.start_instruction(req, listed=True)
         return ""
 
     def chat_command(self, raw):
@@ -2024,13 +2026,29 @@ class Editor(QMainWindow):
                       density=self._picture_density() if drawing else fine_choice.STANDARD,
                       stabilize=not drawing and self.stabilize.isChecked())
         require_picture(prompt, engine, marked=marked)  # 秒数と fps の断りを先に出す
-        req = replace(req, seed=self._new_seed(req))  # 断った依頼では、数字を進めない
-        self.start_instruction(req, listed=True)
+        self._start_new(req, listed=True)
+
+    def _start_new(self, req, start=None, **how):
+        """新しい依頼 req に、シードを決めて始める。start は、始める関数（省くと start_instruction）。
+
+        作成が始まらなかったとき（GPU を使えない、準備を断った）は、自分で入れた数字を、次の依頼に残す。"""
+        busy = self._instruction_job is not None or self.job is not None
+        given = not self.instructions._seed_spent
+        if not busy:
+            req = replace(req, seed=self._new_seed(req))
+            if req.engine in PICTURE_ENGINES:
+                self.video_draft = req
+        (start or self.start_instruction)(req, **how)
+        if not busy and given and self._instruction_job is None:
+            self.instructions.give_seed(req.seed)
+        return req
 
     def _new_seed(self, req):
         """新しい依頼 req に使うシード。途中で止まった長い動画と同じ依頼なら、そのときの数字を使う。
 
         場面の置き場はシードで決まる。数字を替えると、「同じ文をもう一度送る」で、できた場面から続けられない。"""
+        if not self.instructions._seed_spent:  # 自分で入れた数字は、続きの作成より先に使う
+            return self.instructions.take_seed()
         prior = self._last_order
         same = prior is not None and all(getattr(prior, name) == getattr(req, name) for name in ("prompt", "engine", "seconds", "reference", "size"))
         if same and long_movie.kept(prior):

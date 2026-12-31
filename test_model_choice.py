@@ -196,6 +196,18 @@ class ModelChoiceTest(unittest.TestCase):
                     self.assertIn(entry.revision[:8], paper)
         date.fromisoformat(re.search(r"最後に見直した日: (\d{4}-\d{2}-\d{2})", paper).group(1))
 
+    def test_home_and_end_stay_on_the_rows_that_are_shown(self):
+        """隠れた行に移ると、見えていないモデルの取得のボタンが押せてしまう。"""
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        window = model_catalog_view.ModelCatalogView(None)
+        self.addCleanup(window.close)
+        window.checking.wait()
+        QApplication.processEvents()
+        for key in (Qt.Key.Key_End, Qt.Key.Key_Home):
+            QTest.keyClick(window.entries, key)
+            self.assertFalse(window.entries.isRowHidden(window.entries.currentRow()))
+
     def test_the_monthly_look_tells_what_changed(self):
         entry = next(entry for entry in ENTRIES if entry.model_id == "wan22-a14b")
         same = {"sha": entry.revision, "tags": ["license:apache-2.0"], "gated": False}

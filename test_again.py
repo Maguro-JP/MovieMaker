@@ -290,6 +290,29 @@ class TestVariantWithPicture(Case):
                 self.finish()
             self.assertNotEqual(self.send("猫が歩く。猫が走る。猫が寝る。 15秒").seed, first.seed)  # 作り終えた物は、新しい案
 
+    def test_the_tab_goes_on_too_and_a_given_seed_comes_first(self):
+        from moviemaker import long_movie
+        from moviemaker.instruction import Request
+        order = Request("猫が歩く。猫が走る。猫が寝る。", None, 15, 24, str(self.root / "t.mp4"), size=(640, 360), engine="turbo")
+        self.w.instructions.requested.emit(order)
+        first = self.jobs[-1]
+        self.finish(stopped=True)
+        with patch.object(long_movie, "kept", return_value=1):
+            self.w.instructions.requested.emit(order)
+            self.assertEqual(self.jobs[-1].seed, first.seed)
+            self.finish(stopped=True)
+            self.w.instructions.seed.setValue(777)  # 続きでも、自分で入れた数字が先
+            self.w.instructions.requested.emit(order)
+            self.assertEqual(self.jobs[-1].seed, 777)
+            self.finish(stopped=True)
+
+    def test_a_given_seed_stays_when_making_does_not_start(self):
+        self.w.instructions.seed.setValue(888)
+        with patch.object(self.w, "video_backend", return_value=("wan14", "")):
+            with patch("moviemaker.getting_started.video_model_blocked", return_value="この PC の GPU では作れません。"):
+                self.assertIsNone(self.send("海辺に波が寄せる 4秒"))
+            self.assertEqual(self.send("海辺に波が寄せる 4秒").seed, 888)
+
     def test_a_given_or_restored_seed_is_used_once_and_survives_a_refusal(self):
         form = self.w.instructions
         self.make("wan22", WALK, self.art)

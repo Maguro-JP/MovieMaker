@@ -779,5 +779,5 @@ class Instructions(QWidget):
             self.requested.emit(Request(prompt, self.reference if engine == "simple" else None,
                                         self.seconds.value(), self.fps.value(), path,
                                         size, self.quality.currentData(),
-                                        engine, self.take_seed(), self.motion.currentData(),
+                                        engine, self.seed.value(), self.motion.currentData(),
                                         self.density.currentData(), subject=subject))
