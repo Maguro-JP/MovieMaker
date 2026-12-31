@@ -51,6 +51,7 @@ _PLAYS = (
     ("水切り", "skip stones on the water", "stone skipping on the water"), ("シャボン玉遊び|しゃぼん玉遊び", "blow soap bubbles", "blowing soap bubbles"))
 _GAMES = (("テニス", "tennis"), ("サッカー", "(?:soccer|football)"))
 _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english in (
+    ("(?:つらら|ツララ|氷柱)(?!石)", (("ろうそく", "candles?"),), "icicle"), ("三つ編み(?=の)", (("ポニーテール", "ponytails?"),), "braided-hair"),
     ("灯台(?!下)", (_TOWER,), "lighthouse"),  # Night lights と訳される
     *((f"(?:{names})(?!を?(?:する|し|楽し|指|打)|[台場家部])", _GAMES, english) for names, _, english in _PLAYS),
     ("流し(?:そうめん|素麺|ソーメン)", (_NOODLES,), "flowing somen noodles"), ("そうめん|素麺", (_NOODLES,), "somen noodles"), ("焼き芋|焼きいも|やきいも", (_CORN, _SAUSAGE), "roasted sweet potato"),
@@ -195,12 +196,15 @@ _ACTIONS = tuple((verbs.split("|"), english) for verbs, english in (
     ("|".join(ball + dunk for ball in ("", "バスケットボールを", "ボールを") for dunk in ("ダンクする", "ダンクシュートする", "ダンクシュートを決める", "ダンクを決める")), "dunk a basketball"),
     ("観覧車に乗る", "ride a Ferris wheel"), ("木の実をついばむ", "peck at berries"), ("羽化する|羽化をする", "emerge from a cocoon"), ("つまずく|躓く", "stumble"), ("飼い主に甘える", "cuddle up to the owner"), ("フリスビーをくわえる", "hold a frisbee in the mouth"),
     ("遠吠えする|遠吠えをする", "howl"), ("身を乗り出す", "lean forward"), ("いななく", "neigh loudly"), ("お菓子をねだる", "beg for candy"), ("おもちゃをねだる|玩具をねだる", "beg for a toy"), ("おやつをねだる|餌をねだる|エサをねだる|ご飯をねだる", "beg for food"),
-    ("髪を編む|三つ編みを編む|三つ編みにする|髪を三つ編みにする", "braid long hair"),
+    ("髪を編む|三つ編みを編む|三つ編みにする|髪を三つ編みにする|三つ編みをする", "braid long hair"),
     ("|".join(f"ろくろで{ware}を{make}" for ware in ("器", "皿", "茶碗", "壺", "陶器", "湯のみ") for make in ("作る", "つくる")), "shape clay on a pottery wheel"),
     ("木にかんなをかける|木に鉋をかける|板にかんなをかける|板に鉋をかける|かんなをかける|鉋をかける|かんなで木を削る|かんなで板を削る", "shave a wooden board with a hand plane"),
     ("ケーキにクリームを絞る|ケーキに生クリームを絞る|クリームを絞る|生クリームを絞る", "pipe cream onto a cake"), ("ケーキにクリームを塗る|ケーキに生クリームを塗る", "spread cream on a cake"), ("火を吹く|口から火を吹く|火を噴く|口から火を噴く", "breathe fire"),
     ("雪かきをする|雪かきする|雪掻きをする", "shovel snow"), ("聴診器を当てる|聴診器をあてる", "listen to a patient with a stethoscope"),
     ("タクトを振る|指揮棒を振る", "wave a conductor's baton"), ("お地蔵さんに手を合わせる|お地蔵さんに祈る", "pray in front of a small stone statue"),
+    ("ガッツポーズをする|ガッツポーズする|ガッツポーズを決める|ガッツポーズを取る|ガッツポーズをとる", "pump one fist in victory"), ("空振りする|空振りをする|空振り三振する", "swing a baseball bat through empty air"),
+    ("でんぐり返しをする|でんぐり返しする|でんぐり返りをする|前転する|前転をする", "do a forward roll"),
+    ("相合傘で歩く|相合い傘で歩く|相合傘をする|相合い傘をする|相合傘する|相合い傘する", "walk close together under one umbrella"),
     ("手を合わせる", "put both palms together in prayer"),
     ("湧き上がる", "billow up"), ("水しぶきを上げる|水しぶきをあげる", "splash water"), ("急ブレーキをかける", "brake suddenly")))
 # (置き換える動作, その訳の原形)。どちらも「する」で終わり、続く形（して、しながら、した）がそのまま使える
@@ -318,6 +322,10 @@ _EASIER = tuple((re.compile(said), easier) for said, easier in (
     ("(?:剣|刀)を構えて(?=[^、。]{0,6}(?:進|歩|走|駆け|突進|突撃))", "剣を持って"),
     ("(?:風に)?髪を(?:風に)?なびかせ[るた]", "髪が風に揺れる"), ("(?<!に)髪をなびかせ", "髪を風になびかせ"), ("(?<=頭を)なで", "撫で"), ("(?<![一-鿿])月夜に", "月明かりの夜に"), ("前足を上げていななく", "後ろ足で立ち上がる"), ("花冠をかぶ", "花の冠をかぶ"),
     ("マントが(?:風に)?なび(?:く|(い)(?=て|た)|(き))", lambda m: "マントが風に揺れ" + ("" if m[1] or m[2] else "る")), ("マントを(?:風に)?なびかせ[るた]", "マントが風に揺れる"), ("マントを(?:風に)?なびかせ(?:て|ながら)", "マントを着て"), ("旗がなびく", "旗が風に揺れる"),
+    # 駅員は station、バッターは grasshopper（バッタ）、もたれかかるは falls in love になる
+    ("駅員(?:さん)?", "駅の係員"), ("(?<![ァ-ヶー])バッター(?![ァ-ヶー])", "野球選手"), ("(?<=男性|女性|彼氏|彼女|恋人|少年|少女|父親|母親)に(?:もた|凭)れ(?:かか|掛か)", "の肩に寄りかか"),
+    ("相合い?傘で歩く(?=[一-鿿])", "一本の傘をさして歩く"), ("(?<=筆で)字(?=を)", "文字"), ("(?<=矢が)的に(?:刺さ|突き刺さ|ささ)(る|(っ)(?=て|た))", lambda m: "的の真ん中に当た" + m[1]),
+    ("髪を三つ編みにした|三つ編みにした髪の|三つ編みの髪の|三つ編み姿の|三つ編みをした", "三つ編みの"),
     # 「雨が上がる」は going to rain、「雨上がり」は raining と、逆に訳される
     ("(?<=雨)が(?:上が|あが)(?:る|(っ)(?=て|た)|(り))", lambda m: "が止" + ("ん" if m[1] else "み" if m[2] else "む")), ("(?<=が止ん)て(?:いる|る)(?=[一-鿿])", "だ"), ("(?<=が止ん)て", "で"), ("(?<=が止ん)た", "だ"),
     ("雨(?:上がり|あがり)の(?=[^、。の]{1,4}[にをで])", "雨が止んだ"), ("雨(?:上がり|あがり)の", "雨が止んだ後の"), ("雨(?:上がり|あがり)(?=に)", "雨が止んだ後"),
