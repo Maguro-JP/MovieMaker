@@ -1431,6 +1431,8 @@ def small_slips(source, translated):
         translated = re.sub(r"(heads?) on it\b", r"\1", translated)
     if "別れ" in source:  # 別れるは、交際をやめる（break up）ことに訳される。画面に映るのは、手を振る様子
         translated = re.sub(r"\b(break|broke)(s?) up with\b", lambda found: ("wave" + found[2] if found[1] == "break" else "waved") + " goodbye to", translated)
+    if not re.search("あなた|君の|きみの", source):
+        translated = re.sub(r"\bYour (?=(?:mother|father|mom|dad|grandmother|grandfather)\b)", "The ", translated)
     if "生地" in source and re.search("こね|捏ね", source):
         translated = re.sub(r"\btwist(s|ing|ed)?(?= (?:the |a |some )?(?:bread )?dough)", lambda found: "knead" + (found[1] or ""), translated)
     if "オーブン" in source:

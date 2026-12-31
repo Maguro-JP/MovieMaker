@@ -312,7 +312,7 @@ class PictureWordingTest(_FakeTranslator):
                 self.assertEqual(generate_ai.translate(text), expected)
 
     def test_waving_is_not_a_handshake(self):
-        self.expect(("女の子が手を振る", "The girl waves her hand"), ("お母さんが笑顔で手を振る", "Your mother waved her hand with a smile"),
+        self.expect(("女の子が手を振る", "The girl waves her hand"), ("お母さんが笑顔で手を振る", "The mother waved her hand with a smile"),
                     ("おばあちゃんと孫が手を振る", "Grandma and grandson wave hands"), ("少年が手を振っている", "The boy is waving"),
                     ("犬が首を振り、手を振る", "The dog shakes his head and waves his hand"))
 

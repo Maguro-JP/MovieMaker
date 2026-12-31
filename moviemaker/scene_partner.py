@@ -5,9 +5,9 @@ from . import scene_split
 
 _WHO = re.compile("^([^、。をがは]{1,16})([がは])(?=[^、。])")
 _NAMED = re.compile("(?:^|[をにでへ、])([^、。をがはにでへと]{1,14})(?:(?:と|に)(?:出会|知り合|会[いうっ]|再会|話しかけ|ぶつか|(?:友達|仲良し|仲間|恋人)にな)|を(?:見つけ|拾|助け|捕まえ|追いかけ|追う|飼|抱|探|連れ|なで|撫で))")
-_OTHERS = re.compile("(?:泥棒|賊|鬼|蝶|魚|虫|友達|恋人|[官士師員手])$")
+_OTHERS = re.compile("(?:泥棒|賊|鬼|蝶|魚|虫|友達|恋人|[官士師員手]|ママ|パパ)$")
 _WITH = re.compile("一緒に")
-_OBJECT = re.compile("(?:追いかけ(?!っこ)|捕まえ|連れて|連れ帰|助け(?:る|て|た|出|起)|抱きしめ|抱き上げ|抱きかかえ|撫で(?!られ)|(?<!みん)なで(?!られ)|追い詰め|(?<=[にへ])放[すし]|探[すし])(?!られ|合)")
+_OBJECT = re.compile("(?:追いかけ(?!っこ)|捕まえ|連れて|連れ帰|助け(?:る|て|た|出|起)|抱きしめ|抱っこ|抱き上げ|抱きかかえ|撫で(?!られ)|(?<!みん)なで(?!られ)|追い詰め|(?<=[にへ])放[すし]|探[すし])(?!られ|合)")
 _PART_FROM = re.compile("別れ(?:る|て|た|を告げ)|再会(?:する|し)|仲良く(?:なる|なって)")
 _NIGHT = re.compile("^(明け方|早朝|朝|昼|夕暮れ|夕方|真夜中|深夜|夜)(?:になり|になって)、?(?=.)")
 _EACH_HOLDS = re.compile("([^、。がは]{1,10})は([^、。をがは]{1,10})を、([^、。がは]{1,10}は[^、。をがは]{1,10}を)([^、。をがはにで]{1,5}[てで])(?=[^、。]{2})")
@@ -64,6 +64,9 @@ def add(events):
                 said = event[len(head):]
             if partner and (together := _WITH.search(said)) and "と" not in said[:together.start()] and (named or not scene_split._EVERYONE.search(who)):
                 event = f"{head}{said[:together.start()]}{partner}と{said[together.start():]}"
+                said = event[len(head):]
+            if partner and not scene_split._HUMAN.search(partner) and (back := re.match("(?:その)?(?=背中に(?:乗|また|飛び乗))", said)):
+                event = f"{head}{partner}の{said[back.end():]}"  # ドラゴンと仲良くなって、背中に乗る
                 said = event[len(head):]
             if (verb := _OBJECT.search(said)) and "を" not in said[:verb.start()]:
                 event = f"{head}{said[:verb.start()]}{thing or partner}を{said[verb.start():]}"

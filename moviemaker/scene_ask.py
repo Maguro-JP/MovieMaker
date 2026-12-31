@@ -3,7 +3,7 @@
 直さないと、「猫が主人公の30秒」や「帰る感じで」が、どの場面にも付いて、続く出来事が 1 つの画面に混ざる。"""
 import re
 
-_FILM = "(?:動画|映像|ムービー|ビデオ|アニメ|物語|ストーリー|お?話|CM|ＣＭ)"
+_FILM = "(?:動画|映像|ムービー|ビデオ|アニメ|物語|ストーリー|お?話|やつ|CM|ＣＭ)"
 _LONG = r"(?:(?<![0-9０-９])[0-9０-９]{1,4}\s?(?:分半?|秒)(?:間|くらい|ぐらい|ほど|程度)?)"
 _HERO = re.compile(f"(^|[。\n])([^、。\nがはを]{{1,14}})(?:が|を)(?:主人公|主役|メイン)(?:の|に(?:した|して)?、?)(?:{_LONG}の?)?(?:(?:短い|ショート)?{_FILM}[^、。\n]{{0,14}})?(?=[。\n])")
 _DAY = re.compile(f"((?:^|[。\n])[^、。\n]{{1,20}}の(?:一日|1日|１日|日常|休日))(?:を|の)(?:{_LONG}で?)?(?:(?:の|を)?{_FILM})?(?:で|に(?:して)?|まとめて|紹介して|見せて|作って|お願いします|ください)*(?=[。\n])")
@@ -35,7 +35,22 @@ _THEIR_STORY = re.compile(f"(^|[。\n])([^、。\nをがは]{{1,14}}と[^、。\
 _GOAL = re.compile("(^|[。\n])([^、。\nをがは]{1,16})が[^、。\n]{1,12}(?:なる|する)まで(?=[。\n].)")
 _MOOD = re.compile(f"(^|[。\n])([^、。\nをがは]{{1,6}}い){_FILM}が(?:いい|良い|見たい|ほしい|欲しい)(?:です)?(?=[。\n])")
 _THERE_IS = re.compile("((?:たら|ると|くと)、?(?:目の前|後ろ|隣|そこ|横|背後)に)([^、。\nをがはに]{1,8})(?=$|[。\n])")
+_IT_HELD = re.compile("([^、。\n をがはに]{1,10})を([^、。\n]{1,10}[てで])、([^、。\nをがは]{1,14})がそれを")
 _IT = re.compile("([^、。\nをがはに]{1,8})が([^、。\n]{1,10}[てで])、([^、。\nをがは]{1,14})がそれを")
+
+_WANT = re.compile(f"({_FILM})(?:が|を)?(?:見たい|作りたい|作ってほしい|欲しい|ほしい|お願いしたい)(?:ん(?:だ|です)|の(?:だ|です))?(?:けど|けれど|が)、")
+_THEN = re.compile("(?<=[いっんべ見寝し])([てで])い?たら、?(?=[^、。\n]{1,20}[てで、])")
+_MY_PET = re.compile("(?:うちの|我が家の|飼っている)[^、。\nをがは（(]{1,6}[（(]([^、。\n（()）]{1,10})[)）]")
+_IN_A_BREATH = re.compile(f"(^(?:{_LONG}で、?)?|[。\n])([^、。\nがは]{{4,60}}{_STOP})(男の人|女の人|男性|女性|女の子|男の子|少女|少年|おじいさん|おばあさん|おじさん|おばさん|子供|猫|犬|[^ぁ-ん、。]{{1,3}}[師員者])(?:の{_FILM})?(?=$|[。\n])")
+_NO_SOUND = re.compile("(^|[。\n])(?:BGM|ＢＧＭ|音楽|音|効果音|セリフ|台詞|字幕|文字|ナレーション)(?:は|も)?(?:なし|無し)で、?(?=.)")
+_FEELS = re.compile("(?<=[。\n])([^、。\nをがは]{1,10})っぽく(?:して)?(?:ください|ほしい|お願い(?:します)?)?(?=$|[。\n])")
+_CAST = re.compile("(^|[。\n])(?:登場人物|出てくるの|キャスト)は([^、。\n]{1,30})(?:です)?[。\n](?=(.+))", re.S)
+
+
+def _in_a_breath(found):
+    """お湯を注いで3分待って食べる男の人。読点が無くても、順に起きることが 3 つあれば、分ける。"""
+    steps = re.sub("(?<=[いっし])て(?=[^ぁ-ん、]|食べ|飲)|(?<=[んい])で(?=[^ぁ-ん、])", lambda one: one[0] + "、", found[2])
+    return f"{'' if '秒' in found[1] or '分' in found[1] else found[1]}{found[3]}が{steps}" if steps.count("、") > 1 else found[0]
 
 
 def _called_again(name, rest):
@@ -47,10 +62,21 @@ def plain(text):
     """text の頼む言い方を、出来事だけの文に直す。頼む言い方が無ければ、そのまま返す。"""
     if len(text) > 2000:
         return text
+    text = _NO_SOUND.sub(r"\1", _WANT.sub(r"\1。", _MY_PET.sub(r"\1", text)))
+    text = _CAST.sub(lambda found: found[1] if all(one in found[3] for one in re.split("と|、", found[2])) else found[0], text)
+    text = _FEELS.sub(r"\1の雰囲気", _THEN.sub(r"\1いて、", text))
+    text = re.sub("(?<=[。\n])手元(?:だけ|のみ)を?(?:映して|見せて|撮って)(?:ください|ほしい)?(?=$|[。\n])", "構図はクローズアップ", text)
+    text = re.sub("([てで])みたら、?([^、。\nをがは]{1,10})がいて(?=、)", r"\1、\2が現れて", text)
+    text = re.sub(f"(?<={_STOP})感じで、", "。", text)
+    text = re.sub("(?:ところ|シーン|場面)が(?:あると|あれば|入ってると|入っていると)(?:いい|良い|嬉しい|うれしい)(?:です)?(?=$|[。\n])", "", text)
+    text = re.sub("、?の(?:[0-9０-９一二三四五六七八九十]{1,2})(?:カット|場面|シーン)(?:構成)?(?:で|に)(?:して)?(?:ください|ほしい|お願いします)?(?=$|[。\n])", "の順で", text)
+    text = re.sub("[、。](真上|上|真横|横|正面|下|斜め上)から(?:撮って|映して)、", lambda found: "。構図は俯瞰。" if found[1] in "真上" else f"。構図は{found[1]}から。", text)
+    text = re.sub("(?<=[るたすだ])が、蜃気楼だった", "。蜃気楼が消える", text)
+    text = _IN_A_BREATH.sub(_in_a_breath, text)
     text = _FOR_USE.sub(r"\1", text)
     text = re.sub("(^|[。\n])([^、。\nがはを]{1,14})が(?:主人公|主役)で、", r"\1主人公は\2。", _HERO.sub(r"\1主人公は\2", text))
     text = _HERO_IS.sub(lambda found: found[0] if _called_again(found[2], text[found.end():]) else found[1] + found[2], text)
-    text = _BUT.sub("。", re.sub("(?<=[いっんべ見寝])([てで])て(?=[、。])", r"\1いて", text))
+    text = _BUT.sub("。", re.sub("(?<=[いっんべ見寝し])([てで])て(?=[、。])", r"\1いて", text))
     text = _FROM_SCENE.sub("。", _SAID_SO.sub("", text))
     text = _TALE.sub(r"\1", _UNTIL.sub(r"\1", text))
     text = _FILM_WITH.sub(r"\1\2。", _THAT.sub(r"\1を\2、\1が", text))
@@ -62,6 +88,7 @@ def plain(text):
     text = _FROM_BEHIND.sub("。", re.sub("(?<=二人)[（(][^（()）]{1,12}[)）]", "", text))
     text = _GOAL.sub(r"\1\2", _THEIR_STORY.sub(r"\1\2", text))
     text = _THERE_IS.sub(r"\1\2がいる", _MOOD.sub(r"\1\2雰囲気", text))
+    text = _IT_HELD.sub(r"\1を\2、\3が\1を", text)
     text = _IT.sub(r"\1が\2、\3が\1を", text)
     text = _BLOWN.sub(lambda found: f"{found[0]}{found[1]}を", text)
     text = re.sub(f"(の)(?:話|お話|物語|ストーリー|動画)を?{_LONG}で(?:作って|お願いします)?(?=[。\n])", "", text)
@@ -71,6 +98,6 @@ def plain(text):
     text = _LIKE.sub("", text)
     text = _STARTS.sub(r"\1。", text)
     if near := re.search("(?:^|[。\n])([^、。\nをがはの]{1,10})の(?:ど|ド)?アップ[。\n]", text):
-        text = _WEARS.sub(rf"{near[1]}を\1\2", text)
+        text = _WEARS.sub(lambda found: f"{near[1]}を{found[1]}{found[2]}", text)
     text = _ONLY.sub(lambda found: "。" + found[1] + found[2].replace("っぽく", "っぽい"), text)
     return re.sub("(?<=[。\n])途中で、?(?=[^、。\n])", "", text)
