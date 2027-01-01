@@ -99,6 +99,13 @@ class _Pictures(QThread):
             start += seconds
 
 
+def note(request):
+    """窓の上に出す、使い方の文。前の場面から続けて作った動画は、選んだ場面だけを替えられない。"""
+    return ("作り直す場面の「この場面を作り直す」を押します。文を書き直してから押すと、その内容で作ります。"
+            + ("\n前の場面の終わりから続けて作った動画なので、選んだ場面から後ろを作り直します。" if long_movie.goes_on(request)
+               else "\nほかの場面は、そのまま使います。") + "前の動画は残ります。")
+
+
 class SceneRedo(QDialog):
     """場面を絵と文で並べ、押した場面だけを作り直す窓。chosen は（何番目, 書き直した文）。文を変えないときは空。"""
 
@@ -108,11 +115,9 @@ class SceneRedo(QDialog):
         self.chosen = None
         self.parts = long_movie.parts_of(request)
         rows = QVBoxLayout(self)
-        note = QLabel("作り直す場面の「この場面を作り直す」を押します。文を書き直してから押すと、その内容で作ります。"
-                      + ("\n資料絵から続けて作った動画なので、選んだ場面から後ろを作り直します。" if long_movie.goes_on(request) else "\nほかの場面は、そのまま使います。")
-                      + "前の動画は残ります。")
-        note.setWordWrap(True)
-        rows.addWidget(note)
+        told = QLabel(note(request))
+        told.setWordWrap(True)
+        rows.addWidget(told)
         body = QWidget()
         listed = QVBoxLayout(body)
         listed.setSpacing(12)

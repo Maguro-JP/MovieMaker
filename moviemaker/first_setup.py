@@ -41,6 +41,9 @@ START_ONLY = "まとめて準備する"
 FETCH = {"作成": "取得して作る", "相談": "取得して相談する"}
 FETCH_ALONE = "モデルを取得する"
 FETCH_ONLY = "AI の準備は要りません。モデルを取得するだけです。"
+FOLLOWER = "続きの場面を作るモデル"
+FOLLOWER_NOTE = ("5 秒を超える動画は、2 場面目からを、前の場面の終わりから続けて作ります。「続きの場面を作るモデル」は、そのための物です。"
+                 "5 秒までの動画は、このモデルなしで作れます。")
 GPU_START = "GPU 用の準備をして作る"  # 「AI 作画で作る」と並べるとき。どちらが準備の要る方かを、ボタンだけで見分けられるようにする
 
 
@@ -184,7 +187,7 @@ class Plan:
     asked は最初に伝えた生成モデルで、settle のあとも変えない（替わったことを、あとで伝えるため）。
     """
 
-    def __init__(self, engine="", *, japanese=True, model_path="", writer=False, swap=True, own_picture=False):
+    def __init__(self, engine="", *, japanese=True, model_path="", writer=False, swap=True, own_picture=False, follower=""):
         from . import video_preflight
         ready = getting_started.ai_state()[0]
         self.setup = getting_started.needs_setup()
@@ -200,6 +203,7 @@ class Plan:
         self.gpu_note = ""  # GPU はあるのに使えなかったときの、理由とすること（別の作り方に替えたことと、いっしょに伝える）
         self.japanese, self.model_path, self.writer, self.swap = japanese, model_path, writer, swap
         self.own_picture = own_picture  # AI 作画の絵を、手持ちの画像モデルで描くか。描けるなら、標準の絵のモデルは取らせない
+        self.follower = follower  # 長い動画の 2 場面目からを作る生成モデル（long_movie.follower）。無ければ、そのモデルも入れる
         self.items = [_ai_item(self.kind)] if self.setup else []
         # AI 用の Python の指定が誤っているなど、ここで準備しても直らない PC では、使えないモデルを取らせない。
         # 理由は、作成の入口が伝える
@@ -213,6 +217,9 @@ class Plan:
         if self.engine in MODELS and not self.model_path and not (self.own_picture and self.engine == "turbo") and not model_ready(self.engine):
             profile = getattr(model_download_view, MODELS[self.engine])()
             items.append(_model_item(f"動画を作るモデル（{profile.title.replace(' (Diffusers)', '')}）", profile))
+        if self.follower and not model_ready(self.follower):
+            profile = getattr(model_download_view, MODELS[self.follower])()
+            items.append(_model_item(f"{FOLLOWER}（{profile.title}）", profile))
         if self.engine in MODELS and self.japanese and not translator_ready(self.model_path):
             items.append(_model_item(TRANSLATOR, model_download_view.translator_profile()))
         return items
@@ -257,6 +264,9 @@ class Plan:
 
         逆（GPU を使えると分かったとき）には替えない。大きさを見せていない物を、黙って取らないため。"""
         self.kind = kind
+        if kind == "cpu" and self.follower:  # 続きの場面を作るモデルも、GPU が無いと使えない
+            self.follower = ""
+            self.items = [item for item in self.items if not item.name.startswith(FOLLOWER)]
         if kind == "cpu" and self.engine in getting_started.GPU_ENGINES:
             # 資料絵の要る作り方は、文章だけの作り方に置き換えられない。モデルは取らず、作成の入口で理由を伝える
             self.engine = "turbo" if self.engine in getting_started.TEXT_MOVIES and self.swap else ""
@@ -360,6 +370,8 @@ def notes(plan):
         parts = "" if getting_started.bundle_in_use() else f"CPU 用の部品（{store.format_size(cpu)}）と "
         lines.append(f"GPU を使えないと分かったときは、動画モデルの代わりに、{parts}"
                      f"SD-Turbo（{store.format_size(turbo)}）を入れて、AI 作画で作ります。")
+    if any(item.name.startswith(FOLLOWER) for item in plan.items):
+        lines.append(FOLLOWER_NOTE)
     rife = 0 if bundled_models.ready(bundled_models.RIFE) else rife
     sharpen = 0 if bundled_models.ready(bundled_models.SHARPEN) else SR_BYTES
     if plan.engine == "h3":

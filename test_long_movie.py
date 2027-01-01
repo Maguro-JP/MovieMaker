@@ -1,4 +1,8 @@
-"""5 秒より長い動画と、続けて起きる場面のある指示を、場面に分けて作って 1 本につなぐこと。"""
+"""5 秒より長い動画と、続けて起きる場面のある指示を、場面に分けて作って 1 本につなぐこと。
+
+場面ごとに文章から作る動きは、Wan 2.1（wan）で確かめる。Wan 2.2 A14B（wan14）は、2 場面目からを、前の場面の終わりから
+続けて作る（test_follow_scene.py）。
+"""
 from dataclasses import replace
 from pathlib import Path
 import re
@@ -13,7 +17,7 @@ from moviemaker.pipeline import ffmpeg_run
 
 
 class SplitTest(unittest.TestCase):
-    def parts(self, text, engine="wan14", seconds=None):
+    def parts(self, text, engine="wan", seconds=None):
         told, prompt = long_movie.read(text)
         return [part for part, _ in long_movie.split(prompt, seconds or told, engine)]
 
@@ -24,7 +28,7 @@ class SplitTest(unittest.TestCase):
                 ("ロボットが目を覚ます。立ち上がって歩き出す。街を見下ろす", ["ロボットが目を覚ます", "ロボットが立ち上がって歩き出す", "ロボットが街を見下ろす"]),
                 ("猫がジャンプする。その後、犬が吠える", ["猫がジャンプする", "犬が吠える"]),
                 ("a girl opens the door, then walks into the garden", ["a girl opens the door", "a girl walks into the garden"])):
-            for engine in ("wan14", "turbo"):
+            for engine in ("wan", "wan14", "turbo"):
                 with self.subTest(text, engine=engine):
                     self.assertEqual(self.parts(text, engine), scenes)
 
@@ -411,7 +415,7 @@ class SplitTest(unittest.TestCase):
 
     def test_a_long_movie_of_one_event_changes_the_view(self):
         seconds, prompt = long_movie.read("海に波が打ち寄せる 23秒")
-        parts = long_movie.split(prompt, seconds, "wan14")
+        parts = long_movie.split(prompt, seconds, "wan")
         self.assertEqual(sum(length for _, length in parts), 23)
         self.assertLessEqual(max(length for _, length in parts), 5)
         self.assertEqual(len({text for text, _ in parts}), 5)  # 同じ映像を繰り返さない
@@ -458,12 +462,12 @@ class ForetoldTest(unittest.TestCase):
                     self.assertEqual(f"{count} 場面に分けて" in told, count > 1, told)
 
     def test_the_events_are_named_once(self):
-        told = long_movie.foretold("侍が歩く。敵が現れて戦う 40秒", "wan14")
+        told = long_movie.foretold("侍が歩く。敵が現れて戦う 40秒", "wan")
         self.assertIn("1. 侍が歩く　2. 敵が現れて戦う", told)
         self.assertNotIn("クローズアップ", told)
         self.assertNotIn("40秒", told)
-        self.assertIn("ほか 2 つ", long_movie.foretold("猫が起きる。猫が食べる。猫が走る。猫が跳ぶ。猫が寝る 60秒", "wan14"))
-        self.assertNotIn("30秒", long_movie.plan_note(Request("猫が歩く 30秒", None, 30, 16, "a.mp4", engine="wan14")))
+        self.assertIn("ほか 2 つ", long_movie.foretold("猫が起きる。猫が食べる。猫が走る。猫が跳ぶ。猫が寝る 60秒", "wan"))
+        self.assertNotIn("30秒", long_movie.plan_note(Request("猫が歩く 30秒", None, 30, 16, "a.mp4", engine="wan")))
 
     def test_nothing_is_told_before_there_is_something_to_make(self):
         for text in ("", "  ", "4秒", "30", "字" * 5000):
@@ -549,7 +553,7 @@ class MakeTest(unittest.TestCase):
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "mp4", str(destination)], capture_output=True, timeout=60, check=True)
             return SimpleNamespace(data=bytes(64 * 36 * 3), width=64, height=36)
         self.enterContext(patch.object(long_movie, "generate", generate))
-        self.request = Request(self.TEXT, None, 12, 16, str(self.root / "out.mp4"), engine="wan14")
+        self.request = Request(self.TEXT, None, 12, 16, str(self.root / "out.mp4"), engine="wan")
         self.stages = []
 
     def run_job(self, request=None):

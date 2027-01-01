@@ -3749,7 +3749,9 @@ class Editor(QMainWindow):
         if req.engine=="simple" and req.source:
             return "仕上げは「動画編集で開く」です。"+new
         if len(long_movie.parts_of(req)) > 1:
-            return "「少し明るく」で直し、「2場面目を作り直して」でその場面だけを作り直し、「動画編集で開く」で仕上げます。"+new
+            # 前の場面の終わりから続けて作った動画は、1 つを替えると、その後ろも合わなくなる
+            redo = "その場面から" if long_movie.goes_on(req) else "その場面だけを"
+            return f"「少し明るく」で直し、「2場面目を作り直して」で{redo}作り直し、「動画編集で開く」で仕上げます。"+new
         change = self._change_example(req)
         again = f"「再生成 {change}」で作り直し、" if change else ""
         return f"「少し明るく」で直し、{again}「動画編集で開く」で仕上げます。"+new
