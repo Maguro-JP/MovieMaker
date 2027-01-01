@@ -290,6 +290,19 @@ class TestVariantWithPicture(Case):
                 self.finish()
             self.assertNotEqual(self.send("猫が歩く。猫が走る。猫が寝る。 15秒").seed, first.seed)  # 作り終えた物は、新しい案
 
+    def test_a_stopped_long_movie_goes_on_after_another_movie(self):
+        """止めたあとに別の動画を 1 本作っても、元の文を送れば、できた場面から続ける。"""
+        from moviemaker import long_movie
+        cat = "猫が歩く。猫が走る。猫が寝る。 15秒"
+        with patch.object(self.w, "video_backend", return_value=("turbo", "")):
+            first = self.send(cat)
+            self.finish(stopped=True)
+            with patch.object(long_movie, "kept", side_effect=lambda req: int("猫" in req.prompt)):
+                self.send("犬が走る 3秒")
+                self.finish()
+                self.assertEqual(self.send(cat).seed, first.seed)
+                self.finish(stopped=True)
+
     def test_the_tab_goes_on_too_and_a_given_seed_comes_first(self):
         from moviemaker import long_movie
         from moviemaker.instruction import Request
