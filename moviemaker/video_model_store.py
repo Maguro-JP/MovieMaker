@@ -666,8 +666,8 @@ def _tell(progress, artifact, text, done):
 
 
 def busy_note(wait):
-    """配布元が混雑で断って待っている間に出す文。wait は、待つ秒数。1 分半からは、分で言う。"""
-    return BUSY_NOTE.format(f"約 {round(wait)} 秒" if wait < 90 else f"約 {-(-round(wait) // 60)} 分")
+    """配布元が混雑で断って待っている間に出す文。wait は、待つ秒数。2 分からは、近い分で言う。"""
+    return BUSY_NOTE.format(f"約 {round(wait)} 秒" if wait < 120 else f"約 {int(wait / 60 + 0.5)} 分")
 
 
 def _open_busy_aware(open_stream, cancel, tell=None):
@@ -1114,7 +1114,8 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
             count = 0
             # 進んだかは、これまでの一番先より先へ行けたかで見る。最初から取り直す配布元で、同じ所で切れ続けても終わるように
             best = stalls = 0
-            cut_told = False
+            cut_told = busy_told = False
+            under = ""  # 混雑の待ちが済んだら戻す知らせ（取り直している理由）
             if resume is None:
                 dst.truncate(0)
             while chunk := dst.read(CHUNK_SIZE):
@@ -1129,22 +1130,22 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
 
             def again():
                 """つなぎ直す前に待つ。進まないまま、決めた回数を使い切っていれば False。"""
-                nonlocal stalls, cut_told
+                nonlocal stalls, cut_told, busy_told
                 if stalls >= MAX_RANGE_RETRIES:
                     return False
                 wait = STALL_WAITS[min(stalls, len(STALL_WAITS) - 1)]
                 stalls += 1
                 if wait and not cut_told:
                     cut_told = True
+                    busy_told = False  # 混雑の文は、切れた知らせに替わった
                     _tell(progress, artifact, CUT_NOTE, count)
                 _wait(wait, cancel)
                 return True
 
-            busy_told = False
-
             def tell_busy(wait):
-                nonlocal busy_told
-                busy_told = True
+                # 切れた知らせは、この文に替わる。待ちが済んだあとにまた切れたら、伝え直す
+                nonlocal busy_told, cut_told
+                busy_told, cut_told = True, False
                 _tell(progress, artifact, busy_note(wait), count)
 
             while True:
@@ -1158,7 +1159,7 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
                         continue
                     if busy_told:
                         busy_told = False
-                        _tell(progress, artifact, "", count)
+                        _tell(progress, artifact, under, count)
                     with stream as src:
                         _cancelled(cancel)
                         first = None if continued else _first(src, artifact, count, cancel)
@@ -1214,6 +1215,7 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
                 dst.truncate()
                 note = getattr(progress, "note", None)
                 if note is not None:
+                    under = REFETCH_NOTE
                     note(artifact, REFETCH_NOTE)
                 if progress is not None:
                     progress(artifact, 0, artifact.size)

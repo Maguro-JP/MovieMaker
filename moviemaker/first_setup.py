@@ -46,6 +46,7 @@ GPU_START = "GPU 用の準備をして作る"  # 「AI 作画で作る」と並�
 
 SPEED_SECONDS, SLEPT = 60, 20  # 残り時間を、直前の何秒の速さで見積もるか。時計が何秒止まったら、スリープとみなすか
 STALLED = 5  # これだけの間（秒）、何も届いていなければ、残り時間を出さない。届き始めたら、そこから測り直す
+STALLED_MAX = 30  # まとまって届く回線では、届く間隔の 2 倍までを止まりとみなさない。その上限（秒）
 REST_LIMIT = 7 * 24 * 3600  # これより長い見積もり（秒）は出さない。ほとんど届いていない間の速さで割った数字で、当てにならない
 
 
@@ -480,6 +481,7 @@ class FirstSetup(QDialog):
     _local = _local_for = None  # 通信の代わりに使うフォルダーと、それを選んだ段
     _marks = ()  # いまの段の、直前 1 分の（時刻, 取れている量）
     _still = 0.0  # 取れている量が、最後に増えた時刻
+    _gap = 0.0  # その前に増えた時刻からの間隔（秒）
     _moved = ""  # いまの段のモデルを、決めてある保存先と違う場所に置いたことの知らせ
 
     def __init__(self, parent, plan, *, work="", gpu=False, started=False, after="", drawing=None, draw_first=False, draw_note=""):
@@ -833,14 +835,18 @@ class FirstSetup(QDialog):
         """
         if self._marks and (now - self._marks[-1][0] > SLEPT or self._have < self._marks[-1][1]):
             self._marks = []  # スリープから戻ったか、ファイルを最初から取り直している
+        # 数秒ごとにまとまって届く回線を、止まりとみなさない。みなすと、測り直しが続いて、見積もりがいつまでも出ない
+        patience = min(max(STALLED, 2 * self._gap), STALLED_MAX)
         if not self._marks or self._have != self._marks[-1][1]:
-            if self._marks and now - self._still >= STALLED:
+            self._gap = now - self._still if self._marks else 0.0
+            if self._gap >= patience:
                 self._marks = self._marks[-1:]  # 止まっていたあとに、届き始めた
             self._still = now
+            patience = min(max(STALLED, 2 * self._gap), STALLED_MAX)
         self._marks = [*self._marks, (now, self._have)]
         while now - self._marks[0][0] > SPEED_SECONDS:
             del self._marks[0]
-        if now - self._still >= STALLED:
+        if now - self._still >= patience:
             return 0
         began, had = self._marks[0]
         return (self._have - had) / (now - began) if now - began > 10 else 0

@@ -782,6 +782,7 @@ class StoppedTest(Case):
         path = max(item.profile.files, key=lambda f: f.size).path
         dialog._note, dialog._step, dialog._seen, dialog._start_bytes, dialog._cancelled = "", "", {}, None, False
         clock = [1000.0]
+        dialog._began, dialog._check = clock[0], ""
         self.pin(patch.object(first_setup.time, "monotonic", lambda: clock[0]))
 
         def after(second, done=None):
@@ -812,6 +813,14 @@ class StoppedTest(Case):
         left = first_setup.total(item.profile) - dialog._have
         # 止まっていた 2 分を速さに数えると、この 3 倍の長さが出る
         self.assertIn("残り時間の目安　" + first_setup.rest_text(left / 20_000_000), text)
+
+    def test_a_line_that_delivers_in_bursts_still_gets_an_estimate(self):
+        """6 秒ごとにまとまって届く回線を、止まっているとみなさない。見積もりが、いつまでも出ないままにならない。"""
+        dialog, item, after = self.fetching()
+        left = sum(f.size for f in item.profile.files)
+        shown = [after(second, 20_000_000 * (second // 6) if second % 6 == 0 and second else None) for second in range(90)]
+        self.assertTrue(all("残り時間の目安" in text for text in shown[30:]), shown[30:36])
+        self.assertIn(first_setup.rest_text((left - 20_000_000 * 14) / (20_000_000 / 6)), shown[-1])
 
     def test_a_rest_of_weeks_is_not_told(self):
         """少ししか届いていない間の速さで割った、何千時間という長さは出さない。"""
