@@ -1755,6 +1755,34 @@ class Editor(QMainWindow):
                 self.chat.input.setPlainText(f"{seconds}秒。全身の待機モーション。固定カメラ。両足は地面につけたまま呼吸に合わせ肩が上下し、重心がわずかに移る。顔は正面のまま一度まばたきし、元の姿勢に戻る。")
         self.chat.send()
 
+    def _draws_first(self, text, engine):
+        """資料絵を選んでいない文 text を、文章から最初の絵を描いて、絵から作る生成モデル engine で作れるか。
+
+        立ち絵の待機は、選んだ立ち絵を動かす物なので、描いて始めない。何を映すかの無い文と、絵を描けない PC では、今までどおり断る。"""
+        from .chat_video import require_picture, video_prompt
+        from .getting_started import can_draw
+        if engine not in PICTURE_ENGINES or not can_draw():
+            return False
+        try:
+            require_picture(video_prompt(text, 10, fit=True)[1], engine)
+        except ValueError:
+            return False
+        return True
+
+    def create_from_text(self, raw, backend):
+        """資料絵を選ばずに、絵から作る生成モデルで作る。最初の絵は、作成の始めに、文章から描く。"""
+        from .chat_video import DRAWN_FIRST, request_from_text, require_picture
+        engine, model_path = backend
+        req = request_from_text(raw, save_suggestion(self._settings), engine=engine, model_path=model_path,
+                                fps=self._video_fps(), stabilize=self.stabilize.isChecked())
+        if self._model_profile(engine, model_path):
+            req = replace(req, model_profile=self._model_profile(engine, model_path))
+        require_picture(req.prompt, engine)  # 秒数と fps の断りを先に出す
+        self.video_draft = req
+        self._late_notice = DRAWN_FIRST
+        self._start_new(req, listed=True)
+        return ""
+
     def create_from_art(self, raw, backend=None):
         """選んでいる資料絵から作る。backend は（生成モデル, 読み込み元）で、省くと「生成モデル」で選んだ物を使う。"""
         from .chat_video import request
@@ -1939,6 +1967,8 @@ class Editor(QMainWindow):
                 if not self.artwork:
                     raise ValueError("資料絵を選んでから送信してください。")
             if not self.artwork:
+                if self._draws_first(content, mode):
+                    return self.create_from_text(content, (mode, model_path)) or self._start_reply(notice)
                 raise ValueError(self._picture_needed())
             backend = {"backend":(mode,model_path)} if change_only else {}
             try:

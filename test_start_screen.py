@@ -707,6 +707,15 @@ class PictureModelTest(Case):
     """資料絵が要る生成モデルを選んだまま開き直した人の、チャットの文だけの頼み。"""
 
     def refused(self, key="vace"):
+        """絵を描けない間（AI の準備が済む前）に送って、断られた画面。絵を描ける PC では、断らずに、文章から最初の絵を描いて始める。"""
+        state = self.state.return_value
+        self.state.return_value = ("", "")
+        try:
+            return self.sent(key)
+        finally:
+            self.state.return_value = state
+
+    def sent(self, key):
         editor = self.editor()
         editor._settings.setValue("video/nativeSelected", key)
         self.shut(editor)
@@ -716,6 +725,23 @@ class PictureModelTest(Case):
         editor.chat.send()
         self.settle()
         return editor
+
+    def test_a_movie_model_draws_its_first_picture_from_the_text(self):
+        """資料絵を選んでいなければ、断らずに、文章から最初の絵を描いて、その絵から動画にする。"""
+        self.state.return_value = ("gpu", "")
+        self.gpu.return_value = (True, "")
+        for key in ("vace", "wan22", "wan14i"):
+            with self.subTest(key):
+                self.job.reset_mock()
+                editor = self.sent(key)
+                self.job.assert_called_once()
+                request = self.job.call_args.args[0]
+                self.assertEqual((request.engine, request.prompt, request.reference), (key, TEXT, ""))
+                self.assertGreaterEqual(request.size[0], request.size[1])  # 絵を選んでいないときは、横長で作る
+                told = "\n".join(entry["content"] for entry in editor.conversation.entries[-3:])
+                self.assertIn("文章から最初の絵を描いて", told)
+                self.assertNotIn("作成していません", told)
+                self.assertEqual(editor.video_mode.currentData(), key)
 
     def test_the_refusal_tells_why_and_one_press_makes_it_from_the_text(self):
         for key, name in (("vace", "Wan VACE"), ("portrait", "立ち絵の待機"), ("wan22", "Wan 2.2")):
@@ -877,6 +903,7 @@ class PictureModelTest(Case):
         for size in ((700, 470), (1024, 700)):
             for key in ("vace", "portrait", "wan22"):
                 with self.subTest(size=size, key=key):
+                    self.state.return_value = ("", "")  # 絵を描ける PC では、断らずに、文章から最初の絵を描いて始める
                     editor = self.editor()
                     editor._settings.setValue("video/nativeSelected", key)
                     editor._history_records = [{"path": "movie.mp4", "prompt": TEXT, "engine": "turbo"}]
