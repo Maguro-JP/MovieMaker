@@ -165,7 +165,7 @@ class InstructionJob(QThread):
                 require_decodable_video(tmp)
                 frames.append(poster)
             if req.plan is not None:
-                saved = req.plan.render(req.reference,req.destination,self._check,
+                saved = replace(req.plan,seed=req.seed).render(req.reference,req.destination,self._check,
                                         lambda msg:self.stage.emit("待機",msg),publish=self._commit)
             else:
                 saved = save_video(req.destination, build, publish=self._commit)

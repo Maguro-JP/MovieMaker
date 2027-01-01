@@ -1814,10 +1814,7 @@ class Editor(QMainWindow):
                               engine="portrait",reference=self.artwork,plan=plan)
             finally:
                 dialog.deleteLater()
-        if engine in PICTURE_ENGINES:
-            self._start_new(req, listed=True)
-        else:
-            self.start_instruction(req, listed=True)
+        self._start_new(req, listed=True)
         return ""
 
     def chat_command(self, raw):

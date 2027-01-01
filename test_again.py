@@ -347,6 +347,38 @@ class TestVariantWithPicture(Case):
             self.assertEqual(self.jobs[-1].seed, 777)
             self.finish(stopped=True)
 
+    def _portrait(self, text):
+        """「立ち絵の待機」で text を送り、作成に渡った依頼を返して、動画と動作設定ができた所まで進める。"""
+        self.choose("portrait")
+        made = self.send(text)
+        self.assertIsNotNone(made, self.reply())
+        Path(made.destination).write_bytes(b"video")
+        made.plan.save(Path(made.destination).with_suffix(".motion.json"))
+        self.finish()
+        self.w.last_video, self.w.last_illustration = made.destination, self.w.artwork
+        return made
+
+    def test_the_portrait_gets_a_new_seed_each_time(self):
+        """B-229: 「立ち絵の待機」も、新しい依頼と「再生成」で、シードを替えて作る。入れた数字は、次の 1 回に使う。"""
+        from moviemaker.chat_video import sample
+        self.w.artwork = self.art = str(sample())
+        seeds = [self._portrait(text).seed for text in ("左を見てまばたき 4秒", "右を見て", "再生成", "別案")]
+        self.assertNotIn(41, seeds)
+        self.assertEqual(len(set(seeds)), 4, seeds)
+        self.w.instructions.seed.setValue(777)
+        self.assertEqual(self._portrait("再生成").seed, 777)
+
+    def test_the_job_draws_the_portrait_with_the_seed_it_shows(self):
+        """B-229: 作成中の行に出したシードを、描く側へ渡す。"""
+        from hashlib import sha256
+        from moviemaker.instruction import InstructionJob
+        from moviemaker.motion_plan import MotionPlan
+        plan = MotionPlan(sha256(Path(self.art).read_bytes()).hexdigest(), (300, 200, 400, 200), 1, True, 4, True)
+        req = Request("待機", None, 4, 24, str(self.root / "idle.mp4"), engine="portrait", reference=self.art, plan=plan, seed=99)
+        with patch("moviemaker.story.portrait_take", side_effect=OSError("ここまで")) as take:
+            InstructionJob(req, None).run()
+        self.assertEqual(take.call_args.kwargs["acting"].get("seed"), 99)
+
     def test_a_given_seed_stays_when_making_does_not_start(self):
         self.w.instructions.seed.setValue(888)
         with patch.object(self.w, "video_backend", return_value=("wan14", "")):

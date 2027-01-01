@@ -102,6 +102,56 @@ class MotionPlanTests(unittest.TestCase):
             self.assertAlmostEqual(a,b)
         self.assertNotEqual(secondary_pose(.25,75),secondary_pose(.75,75))
 
+    def test_seed_changes_the_motion_and_repeats(self):
+        """B-229: 同じシードなら同じ動き、違うシードなら、待機の間合いが目に見えて違う。"""
+        from itertools import combinations
+        from moviemaker.portrait import secondary_pose
+        def motion(seed,smile):
+            settings = dict(strength=100,seed=seed)
+            return [acting_pose(i/96,1,smile,settings) for i in range(96)]
+        for smile in (True,False):
+            takes = {seed:motion(seed,smile) for seed in (1,2,3,41,42,43,2147483647)}
+            self.assertEqual(takes[41],motion(41,smile))
+            for a,b in combinations(takes,2):
+                apart = max(abs(x-y) for p,q in zip(takes[a],takes[b]) for x,y in zip(p[37:],q[37:]))
+                self.assertGreater(apart,.1,(smile,a,b))
+        self.assertEqual(secondary_pose(.3,75,41),secondary_pose(.3,75,41))
+        self.assertNotEqual(secondary_pose(.3,75,41),secondary_pose(.3,75,42))
+
+    def test_every_seed_loops_smoothly_within_the_model_range(self):
+        from moviemaker.portrait import secondary_pose
+        for seed in range(200):
+            for smile in (True,False):
+                settings = dict(strength=140,nod=seed%2==0,seed=seed)
+                takes = [acting_pose(i/96,1,smile,settings) for i in range(97)]
+                self.assertTrue(all(abs(a-b)<1e-9 for a,b in zip(takes[0],takes[96])),seed)
+                self.assertTrue(all(abs(v)<1e-9 for v in takes[0]),seed)  # 最初のコマは、資料絵の姿勢のまま
+                self.assertTrue(all(-1<=v<=1 for p in takes for v in p),seed)
+                self.assertGreater(max(max(p[12:16]) for p in takes),.95,seed)  # 目を閉じきるコマが必ずある
+                # 頭と体が、1 コマで飛ばない。視線（38）は、まぶたが閉じる間に戻すので、ここでは見ない
+                self.assertLess(max(abs(x-y) for p,q in zip(takes,takes[1:]) for x,y in zip(p[39:],q[39:])),.2,seed)
+            for a,b in zip(secondary_pose(0,100,seed),secondary_pose(1,100,seed)):
+                self.assertAlmostEqual(a,b)
+
+    def test_seed_reaches_the_drawing_and_is_saved(self):
+        from dataclasses import replace
+        seeded = replace(self.plan,seed=7)
+        output = self.root/"local.mp4"
+        with patch("moviemaker.story.portrait_take",return_value=output) as render:
+            seeded.render(self.src,output,lambda:None,lambda msg:None)
+        self.assertEqual(render.call_args.kwargs["acting"]["seed"],7)
+        self.assertEqual(MotionPlan.load(self.path,self.digest),seeded)
+        for bad in (-1,2147483648,True,"7",1.5):
+            with self.assertRaises(ValueError):
+                replace(seeded,seed=bad)
+
+    def test_old_settings_keep_their_motion_without_a_seed(self):
+        self.plan.save(self.path)
+        doc=json.loads(self.path.read_text())
+        doc["settings"].pop("seed",None)
+        self.path.write_text(json.dumps(doc))
+        self.assertIsNone(MotionPlan.load(self.path,self.digest).seed)
+
     def test_old_settings_load_without_breeze(self):
         self.plan.save(self.path)
         doc=json.loads(self.path.read_text())
