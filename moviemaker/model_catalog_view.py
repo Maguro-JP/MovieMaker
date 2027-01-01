@@ -1,13 +1,15 @@
 """編集を妨げず、モデルの配布元と対応状況を確認できる画面。"""
 import atexit
+from contextlib import suppress
 
 from PySide6.QtCore import QEvent, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QVBoxLayout
 
+from .background import Task
 from .fields import Choice
 from .model_catalog import ENTRIES, TAGS
-from . import video_model_store as store
+from . import model_manage, video_model_store as store
 from .model_paths import hub_folder, shared_hub_dir
 from .model_download_view import ModelDownloadView, wan_profile, fine_profile, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, wan_a14b_profile, wan_i2v_profile, h3_profile, translator_profile
 from .video_preflight import describe, inspect_nvidia
@@ -46,6 +48,8 @@ def fetched_mark(entry) -> str:
 class FetchedCheck(QThread):
     """一覧の全部の、取得の状態を調べる。保存先がネットワークのドライブだと数秒かかるので、画面の外で行う。"""
     found = Signal(object, str)
+    measured = Signal(object, object)  # モデルと、使っている大きさ（model_manage.Usage）
+    looked = Signal()  # 全部のモデルを調べ終えた
     _running = set()  # 窓が先に閉じても、動いている間は残す（Qt は、動いているスレッドを消すと落ちる）
 
     def start(self):
@@ -59,6 +63,10 @@ class FetchedCheck(QThread):
             if self.isInterruptionRequested():
                 return
             self.found.emit(entry, fetched_mark(entry))
+            if entry.model_id in model_manage.STORES:
+                with suppress(OSError, RuntimeError):  # 読めない置き場は、取得の画面が伝える
+                    self.measured.emit(entry, model_manage.usage(entry.model_id, hub_folder()))
+        self.looked.emit()
 
 
 @atexit.register
@@ -70,9 +78,19 @@ def _finish_checks():
         job.wait()
 
 
-def compared(entry) -> str:
-    """行に出す、見比べる項目。選んで開かなくても、使える PC と大きさが分かるようにする。"""
-    return "  ·  ".join(part for part in (entry.needs, entry.size and "約 " + store.format_size(entry.size)) if part)
+def about(size) -> str:
+    """ディスクの大きさ。取得する大きさ（約 2.6 GB）と、書き方をそろえる。"""
+    return store.partial_size_text(size).replace("約", "約 ")
+
+
+def compared(entry, usage=None) -> str:
+    """行に出す、見比べる項目。選んで開かなくても、使える PC と大きさが分かるようにする。
+
+    取得してあるモデルは、取得する大きさの代わりに、いま使っている大きさを出す。2 つ並べると、どちらの数字か分からなくなる。"""
+    size = entry.size and "約 " + store.format_size(entry.size)
+    if usage is not None and usage.size:
+        size = "使っている大きさ " + about(usage.size)
+    return "  ·  ".join(part for part in (entry.needs, size) if part)
 
 
 def described(entry) -> str:
@@ -113,6 +131,8 @@ class ModelCatalogView(QDialog):
         sift.addWidget(self.tag)
         sift.addStretch()
         root.addLayout(sift)
+        self.usages = {}  # ディスクで使っている大きさ。取得していないモデルは、空の物が入る
+        self.removing = None
         self.states = {}  # 取得の状態。絞り込みを替えたときに、調べ直さずに使う
         self.nothing = QLabel()
         self.nothing.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -125,12 +145,25 @@ class ModelCatalogView(QDialog):
             self.entries.addItem("")
             self.mark(entry, NOT_YET if entry.model_id in DOWNLOADABLE else "")
         self.checking = None
-        self.look()
         root.addWidget(self.entries, 1)
         root.addWidget(self.nothing, 1)
         self.details = QLabel()
         self.details.setWordWrap(True)
         root.addWidget(self.details)
+        keep = QHBoxLayout()
+        self.used = QLabel("使っている大きさを調べています…")
+        self.used.setWordWrap(True)
+        keep.addWidget(self.used, 1)
+        self.remove = QPushButton()
+        self.remove.setAutoDefault(False)  # Enter のキーで、削除が始まらないようにする
+        self.remove.clicked.connect(self.start_removing)
+        keep.addWidget(self.remove)
+        root.addLayout(keep)
+        self.result = QLabel()
+        self.result.setTextFormat(Qt.TextFormat.PlainText)
+        self.result.setWordWrap(True)
+        self.result.hide()
+        root.addWidget(self.result)
         directory = QLabel("生成モデルの既定保存先: " + (shared_hub_dir() or "Hugging Face の標準キャッシュ"))
         directory.setTextFormat(Qt.TextFormat.PlainText)
         directory.setWordWrap(True)
@@ -171,18 +204,130 @@ class ModelCatalogView(QDialog):
             rows = [i for i, e in enumerate(ENTRIES) if e.model_id in DOWNLOADABLE]
         self.entries.setCurrentRow(rows[0] if rows else 0)
         self.tag.currentIndexChanged.connect(self.sift)
+        self.look()
         self.entries.setFocus()  # 開いてすぐの上下のキーは、絞り込みでなく一覧に効かせる
 
     def mark(self, entry, text):
         item = self.entries.item(ENTRIES.index(entry))
         # 1 行に並べると、いちばん見たい取得の状態が、窓の外に切れる
-        facts = f"{compared(entry)}{text}"
+        facts = f"{compared(entry, self.usages.get(entry))}{text}"
         tags = "".join(f"［{tag}］" for tag in entry.tags)
         item.setText("\n        ".join(part for part in (f"{entry.purpose}  ·  {entry.label}", tags, facts) if part))
         self.states[entry] = text
         item.setHidden(not self.offered(entry))
         if not self.nothing.isHidden():
             self.sift()  # 「ありません」と出したあとで、取得済みと分かることがある
+
+    def weigh(self, entry, usage):
+        """調べた大きさを、行とボタンに出す。"""
+        self.usages[entry] = usage
+        self.mark(entry, self.states[entry])
+        self.offer_removal()
+
+    def count(self):
+        """全部を調べ終えたら、合計を出す。"""
+        size = model_manage.total(self.usages.values())
+        self.used.setText(f"一覧のモデルが使っている大きさ: 合計 {about(size)}" if size else "一覧のモデルは、まだ取得していません。")
+        item = self.entries.currentItem()
+        if item is not None and item.isHidden():  # 新しくは勧めないモデルは、削除すると行が消える
+            self.sift()
+        self.entries.scrollToItem(self.entries.currentItem())  # 知らせの行が増えた分、選んだ行が隠れることがある
+
+    def offer_removal(self):
+        """選んだモデルで削除できる物に、ボタンの言葉を合わせる。"""
+        row = self.entries.currentRow()
+        usage = self.usages.get(ENTRIES[row]) if 0 <= row < len(ENTRIES) else None
+        here = usage is not None and bool(usage.held)
+        self.remove.setText({model_manage.PARTIAL: "取りかけを削除…", model_manage.LINKED: "リンクを外す…"}.get(here and usage.state, "このモデルを削除…"))
+        self.remove.setEnabled(here and self.removing is None)
+        self.remove.setToolTip(f"置き場所: {usage.root}" if here else "取得してあるモデルを選ぶと、削除できます。")
+
+    def say(self, text):
+        self.result.setText(text)
+        self.result.setVisible(bool(text))
+
+    def working(self):
+        """削除を待ってもらう理由。モデルを、使っている途中で消さないため。"""
+        editor = self.parent()
+        if getattr(editor, "_instruction_job", None) is not None:
+            return "動画の作成が終わってから、削除できます。"
+        if getattr(editor, "job", None) is not None:
+            return "動画の書き出しが終わってから、削除できます。"
+        return ""
+
+    def ask(self, title, text, yes):
+        """戻せないことを聞く。初めに選ばれているのは、やめる方。"""
+        from .library_view import breakable
+        box = QMessageBox(QMessageBox.Icon.Warning, title, breakable(text), QMessageBox.StandardButton.NoButton, self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        agree = box.addButton(yes, QMessageBox.ButtonRole.DestructiveRole)
+        stop = box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(stop)
+        box.setEscapeButton(stop)
+        box.exec()
+        chosen = box.clickedButton() is agree
+        box.deleteLater()
+        return chosen
+
+    def start_removing(self):
+        """選んだモデルの、名前、空く大きさ、置き場所を見せて、確かめてから削除する。"""
+        entry = ENTRIES[self.entries.currentRow()]
+        usage = self.usages.get(entry)
+        if usage is None or not usage.held or self.removing is not None:
+            return
+        if reason := self.working() or usage.blocked:
+            self.say(reason)
+            self.look()  # 取得が終わっていれば、次に押したときに削除できる
+            return
+        linked = usage.state == model_manage.LINKED
+        what = {model_manage.PARTIAL: "取りかけ", model_manage.LINKED: "リンク"}.get(usage.state, "モデル")
+        lines = [f"「{entry.label}」の{what}を、" + ("外します。" if linked else "ごみ箱に入れずに削除します。元には戻せません。"), "",
+                 f"空く大きさ: {about(usage.freed)}", f"置き場所: {usage.root}", ""]
+        if usage.freed < usage.size:
+            lines.append(f"{about(usage.size - usage.freed)} は、ほかのモデルと同じファイルなので、ここだけを削除しても、空きは増えません。")
+        if any(each.link for each in usage.held):
+            lines.append("リンクは、つながった先のファイルを残して、リンクだけを外します。")
+        lines += ["もう一度使うときは、取得し直します。", "同じ置き場を使うほかのアプリでも、このモデルは使えなくなります。"]
+        if not self.ask(f"{what}を{'外' if linked else '削除'}しますか", "\n".join(lines), "外す" if linked else "削除する"):
+            return
+        self.say(f"「{entry.label}」を削除しています…")
+        self.removing = Task(lambda task: model_manage.remove(usage), self)  # 大きいファイルは、遅いドライブで数秒かかる
+        self.removing.finished.connect(lambda: self.removed(entry, usage))
+        self.hold(True)
+        self.removing.start()
+
+    def hold(self, held):
+        """削除の間は、同じモデルを取得させない。"""
+        entry = ENTRIES[self.entries.currentRow()] if self.entries.currentRow() >= 0 else None
+        for button in (self.download, self.own):
+            button.setEnabled(not held and entry is not None and entry.model_id in DOWNLOADABLE)
+        self.entries.setEnabled(not held)
+        self.tag.setEnabled(not held)
+        self.offer_removal()
+
+    def removed(self, entry, usage):
+        """結果を 1 行で伝えて、一覧を調べ直す。"""
+        task, self.removing = self.removing, None
+        outcome = task.answer
+        task.deleteLater()
+        if outcome is None:
+            self.say(f"「{entry.label}」の削除が、途中で止まりました（{task.error}）。")
+        elif outcome.refused:
+            self.say(outcome.refused)
+        else:
+            freed = f"{about(outcome.freed)} の空きができました。" if outcome.freed else ""
+            if outcome.left:
+                path, reason = outcome.left[0]
+                self.say(f"「{entry.label}」の {len(outcome.left)} 個のファイルが残りました。{freed}{path.name}: {reason}")
+            elif usage.state == model_manage.LINKED:
+                self.say(f"「{entry.label}」のリンクを外しました。つながった先のファイルは残っています。")
+            else:
+                self.say(f"「{entry.label}」の取りかけを削除しました。{freed}" if usage.state == model_manage.PARTIAL else f"「{entry.label}」を削除しました。{freed}")
+        if forget := getattr(self.parent(), "forget_lost_models", None):
+            forget()  # 消えたモデルを、チャットの生成モデルの選択肢に残さない
+        self.hold(False)
+        self.entries.setFocus()
+        self.look()
 
     def offered(self, entry) -> bool:
         """一覧に出すモデルか。"""
@@ -212,6 +357,8 @@ class ModelCatalogView(QDialog):
             self.checking.requestInterruption()
         self.checking = FetchedCheck()
         self.checking.found.connect(self.mark)
+        self.checking.measured.connect(self.weigh)
+        self.checking.looked.connect(self.count)
         self.checking.start()
 
     def inspect_device(self):
@@ -233,6 +380,8 @@ class ModelCatalogView(QDialog):
         if self.worker is not None and self.worker.isRunning():
             # コマンドの3秒制限まで待つ。Qtの子スレッドを稼働中に破棄しない。
             self.worker.wait()
+        if self.removing is not None:
+            self.removing.wait()  # 削除の途中で、窓と一緒にスレッドを消さない
         super().done(result)
 
     def eventFilter(self, watched, event):
@@ -245,6 +394,7 @@ class ModelCatalogView(QDialog):
         return super().eventFilter(watched, event)
 
     def select(self, row):
+        self.offer_removal()
         if not 0 <= row < len(ENTRIES):
             self.details.clear()
             self.source.setEnabled(False)

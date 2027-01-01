@@ -250,6 +250,11 @@ def _unlink(path):
         os.unlink(path)
 
 
+def _unhook(path, info):
+    """リンクだけを外す。ジャンクションは、フォルダーとして外す。つながった先には触らない。"""
+    os.rmdir(path) if os.path.isdir(path) and not stat.S_ISLNK(info.st_mode) else os.unlink(path)
+
+
 def _empty(folder, check):
     with os.scandir(folder) as found:
         entries = [entry.path for entry in found]
@@ -257,7 +262,7 @@ def _empty(folder, check):
         check()
         info = os.lstat(path)
         if is_link(info):  # つながった先には入らず、リンクだけを外す
-            os.rmdir(path) if os.path.isdir(path) and not stat.S_ISLNK(info.st_mode) else os.unlink(path)
+            _unhook(path, info)
         elif stat.S_ISDIR(info.st_mode):
             _empty(path, check)
         else:
@@ -283,6 +288,20 @@ def erase(path, root, expected=None, check=lambda: None):
             _empty(going, check)
         else:
             _unlink(path)
+    except OSError as exc:
+        raise _reason(exc) from None
+
+
+def unhook(path, root):
+    """root の中にあるリンクの path を、つながった先に触らずに外す。リンクでない物と、途中にリンクのある物は断る。"""
+    path, root = _clean(path), _clean(root)
+    if same_name(path.parent) != same_name(root):
+        inside(path.parent, root)
+    try:
+        info = os.lstat(path)
+        if not is_link(info):
+            raise Refused(CHANGED)
+        _unhook(path, info)
     except OSError as exc:
         raise _reason(exc) from None
 
