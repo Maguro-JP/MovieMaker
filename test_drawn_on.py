@@ -280,6 +280,25 @@ class WorkerTest(unittest.TestCase):
                 self.assertEqual([(call.args[2], call.args[3], call.args[5]) for call in refine.call_args_list],
                                  [(before, shape, generate_ai.CHAIN_STEP)])
 
+    def test_a_pc_short_of_memory_still_draws_on(self):
+        """描き直しの寸法ではメモリーが足りない PC でも、続きの場面で止めない。文章からの下絵と同じ、いちばん小さい寸法で描く。
+
+        文章から描く最初の場面は、描き直せなくても下絵で先へ進む。続きの場面だけが止まると、その PC では長い動画を作れなくなる。"""
+        before, small = MagicMock(size=(1280, 720)), MagicMock(size=(512, 288))
+        pictures, notes, refine, pipe = self.pictures([MemoryError("no memory"), small, MemoryError("no memory")], start=before)
+        self.assertEqual(pictures, [small])
+        self.assertEqual(pipe.call_count, 0)  # 小さく描くときも、文章からは描かない
+        self.assertEqual([(call.args[2], call.args[3], call.args[5]) for call in refine.call_args_list],
+                         [(before, (768, 432), generate_ai.CHAIN_STEP), (before, (512, 288), generate_ai.CHAIN_STEP),
+                          (small, (1024, 576), generate_ai.REFINE_STEP)])
+        self.assertTrue(any(title == generate_ai.LOGGED and "MemoryError" in detail for title, detail in notes), notes)
+        self.assertIn(("AI作画", generate_ai.REFINE_STOPPED.format(512, 288)), notes)
+
+    def test_a_pc_that_cannot_draw_at_all_tells_why(self):
+        """いちばん小さい寸法でも描けないときは、理由を付けて止まる（黙って文章から描くと、人と場所が替わる）。"""
+        with self.assertRaisesRegex(MemoryError, "no memory"):
+            self.pictures([MemoryError("no memory"), MemoryError("no memory")], start=MagicMock(size=(1280, 720)))
+
     def test_the_step_keeps_the_place_and_changes_the_event(self):
         """小さいと出来事が替わらず、大きいと人と場所が替わる。実物の絵で比べて決めた範囲から、出ない。"""
         self.assertGreaterEqual(generate_ai.CHAIN_STEP, 550)

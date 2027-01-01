@@ -1950,7 +1950,17 @@ def turbo_picture(prompt, size, seed, draft=False, start=None):
             # 文章から描くときの 1 回目の描き直しと同じ寸法で描く。前の絵の構図が残るので、大きく描いても人が増えない
             shape, steps = (steps[0][0], steps[1:]) if steps else (small, steps)
             stage("AI作画", DRAWING_ON)
-            image = turbo_refine(pipe, embed, start, shape, noise(shape, 1), CHAIN_STEP)
+            try:
+                image = turbo_refine(pipe, embed, start, shape, noise(shape, 1), CHAIN_STEP)
+            except Exception as exc:
+                if tuple(shape) == tuple(small):
+                    raise
+                # メモリーが足りない PC でも、続きの場面で止めない。文章からの下絵と同じ、いちばん小さい寸法で描く
+                # （最初の場面は、描き直せなくても下絵で先へ進む。文章から描き直すと、人と場所が替わる）
+                stage(LOGGED, f"続きの絵を、小さい寸法で描きます: {type(exc).__name__}: {exc}")
+                if device == "cuda":
+                    torch.cuda.empty_cache()
+                image = turbo_refine(pipe, embed, start, small, noise(small, 1), CHAIN_STEP)
         yield image
         for number, (shape, step) in enumerate(steps, 1):
             stage("AI作画", f"絵を描き直しています（{number} / {len(steps)} 回目）")
