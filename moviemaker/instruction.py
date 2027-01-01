@@ -480,8 +480,10 @@ class Instructions(QWidget):
         self.output_size.setVisible(bool(subject))
 
     def restore_ai(self, entry):
+        """AI の指示を欄に戻す。記録のとおりに戻せなかった値があれば、それを伝える文を返す。"""
         if self.engine.findData(entry.get("engine")) >= 1:
-            self._restore(entry)
+            return self._restore(entry)
+        return ""
 
     def restore_simple(self, prompt):
         """簡易アニメの指示を戻す。長さと大きさは記録に無いので、欄の値のまま。元絵は、その動画の物ではないので外し、外した絵の場所を返す。"""
@@ -495,7 +497,8 @@ class Instructions(QWidget):
         """開いたプロジェクトの指示を欄に戻す。戻さないと、チャットの「再生成」が、欄と違う題材と大きさで作る。
 
         この画面で作れない依頼と、元絵のファイルが無い依頼では、欄を変えない（違う動画を作る組み合わせになるため）。
-        書きかけの文を置き換えたら True を返す。"""
+        書きかけの文を置き換えたら True を返す。記録のとおりに戻せなかった値は、beyond に文で残す。"""
+        self.beyond = ""
         if self.engine.findData(request.engine) < 0 or (request.source and not os.path.isfile(request.source)):
             return False
         entry = asdict(request)
@@ -508,7 +511,7 @@ class Instructions(QWidget):
             # 記録にあるのは題材で変わったあとの大きさなので、その大きさになる「画面」を探す
             entry["size"] = next((size for size in map(self.canvas.itemData, range(self.canvas.count()))
                                   if size_for_subject(size, subject) == request.size), request.size)
-        self._restore(entry)
+        self.beyond = self._restore(entry)
         if request.source:
             self._use_source(request.source)
         self._opened = before, self._state()
@@ -558,10 +561,16 @@ class Instructions(QWidget):
         self._seed_spent = False
 
     def give_seed(self, value):
-        """戻した指示のシード value を、次の 1 回に使う。欄と同じ数字でも、使い終えた扱いにしない。"""
-        if type(value) is int and self.seed.minimum() <= value <= self.seed.maximum():
-            self.seed.setValue(value)
-            self._seed_spent = False
+        """戻した指示のシード value を、次の 1 回に使う。欄と同じ数字でも、使い終えた扱いにしない。
+
+        欄の範囲の外の数字は入れず、そのことを伝える文を返す。近い数字にしても、似た動画にはならないため。"""
+        if type(value) is not int:
+            return ""
+        if not self.seed.minimum() <= value <= self.seed.maximum():
+            return f"シード {value} は、欄の範囲の外なので戻していません。"
+        self.seed.setValue(value)
+        self._seed_spent = False
+        return ""
 
     def take_seed(self):
         """新しい依頼に使うシード。前の依頼で使った数字のままなら、新しい数字に替えてから返す。"""
@@ -575,14 +584,15 @@ class Instructions(QWidget):
         self.engine.setCurrentIndex(self.engine.findData(entry["engine"]))
         self.prompt.selectAll()
         self.prompt.insertPlainText(entry["prompt"])
-        # 以前の指示は、今の上限より長くても記録のとおりに戻す。上限は、戻したあとで掛け直す。
-        for key in ("seed", "seconds", "fps"):
-            widget = getattr(self, key)
+        # 記録の値は、欄の範囲の外のことがある（プロジェクトの fps は 120 まで読む）。長さと fps は近い値にし、黙って違う動画にならないよう、伝える。
+        told = self.give_seed(entry.get("seed"))
+        for widget, key, name, unit in ((self.seconds, "seconds", "長さ", "秒"), (self.fps, "fps", "フレームレート", "fps")):
             value = entry.get(key)
-            if type(value) is int and widget.minimum() <= value <= widget.maximum():
-                widget.setValue(value)
-                if key == "seed":
-                    self._seed_spent = False  # 欄と同じ数字でも、戻した数字で作る
+            if type(value) is int:
+                near = max(widget.minimum(), min(value, widget.maximum()))
+                widget.setValue(near)
+                if near != value:
+                    told += f"{name}は、{value} {unit}が欄の範囲の外なので、{near} {unit}にしました。"
         self._tell_split()
         for key, widget in (("size", self.canvas), ("motion", self.motion),
                             ("density", self.density), ("crf", self.quality)):
@@ -597,6 +607,7 @@ class Instructions(QWidget):
                 if widget.itemData(i) == (tuple(value) if isinstance(value, list) else value):
                     widget.setCurrentIndex(i)
                     break
+        return told
 
     def select_canvas(self, size):
         """Select a canvas by (width, height); returns False if it is not offered."""

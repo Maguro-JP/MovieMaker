@@ -2710,6 +2710,9 @@ class Editor(QMainWindow):
                     note = self._restore_request(_request_from_record(project.last_request, project.last_video))
                 except ValueError:
                     note = ("動画の指示は読み取れませんでした。", "")
+                else:
+                    if self.instructions.beyond:
+                        notes.append((self.instructions.beyond, ""))
                 if note:
                     notes.append(note)
             elif project.last_illustration:
@@ -3238,18 +3241,18 @@ class Editor(QMainWindow):
             else:
                 if engine in TEXT_MOVIES and (entry.get("model_path") and not entry.get("model_profile") or self.video_backend()[0] == engine):
                     same = self._use_model_of(entry)
-                self.instructions.restore_ai(entry)
+                more = self.instructions.restore_ai(entry)
             self._show_editor_tab(0)
             self.instructions.prompt.setFocus()
             return (f"作ったときの指示を、「指示」の欄に戻しました。{more}" if same else
-                    f"指示を戻しましたが、作ったときのモデル「{name}」が見つからないため、取得した {MOVIE_NAMES.get(engine)} で作ります。同じ動画にはなりません。")
+                    f"指示を戻しましたが、作ったときのモデル「{name}」が見つからないため、取得した {MOVIE_NAMES.get(engine)} で作ります。同じ動画にはなりません。{more}")
         same = self._use_model_of(entry)
         now = self._model_name(self.video_mode.currentData())
         said = f"作ったときの指示を、入力欄に戻しました。生成モデルは「{now}」です。" if same else (
             f"作ったときの指示を、入力欄に戻しました。作ったときの生成モデル「{name}」に切り替えられないため、"
             f"いまの「{now}」で作ります。同じ作り方にはなりません。")
         if self.video_backend()[0] not in TEXT_ENGINES:
-            self.instructions.give_seed(entry.get("seed"))  # 作ったときの数字で、同じ動画を作り直せるように
+            said += self.instructions.give_seed(entry.get("seed"))  # 作ったときの数字で、同じ動画を作り直せるように
             picture = entry.get("reference") or ""
             if picture and os.path.isfile(picture):
                 self.artwork = picture
@@ -3269,7 +3272,9 @@ class Editor(QMainWindow):
     def _reuse_history(self):
         row = self.history_list.currentRow()
         if row >= 0:
-            self.instructions.restore_ai(self._history_records[row])
+            told = self.instructions.restore_ai(self._history_records[row])
+            if told:
+                self.statusBar().showMessage(told)
             self._show_editor_tab(0)
             self.instructions.prompt.setFocus()
 

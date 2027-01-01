@@ -636,6 +636,44 @@ class ActionTest(Case):
         self.assertIn("元絵「元.png」を外しました", self.editor.statusBar().currentMessage())
         self.assertNotIn("元絵", self.editor.reuse_request({"path": "x", "prompt": "海"}))
 
+    def test_recorded_values_beyond_the_fields_are_told(self):
+        """B-231: 欄の範囲の外の秒数・fps・シードは、近い値にするか欄のままにして、そのことを伝える。"""
+        self.open()
+        tab = self.editor.instructions
+        entry = {"path": "x", "prompt": "海", "engine": "turbo", "seconds": 200, "fps": 60, "seed": 2**31}
+        tab.seconds.setValue(3)
+        tab.fps.setValue(24)
+        tab.seed.setValue(7)
+        said = self.editor.reuse_request(entry)
+        self.assertEqual((tab.seconds.value(), tab.fps.value(), tab.seed.value()), (180, 30, 7))
+        for part in ("200 秒", "180 秒", "60 fps", "30 fps", str(2**31)):
+            self.assertIn(part, said)
+
+        self.editor.statusBar().clearMessage()
+        self.editor._history_records = [entry]
+        self.editor._refresh_history()
+        self.editor.history_list.setCurrentRow(0)
+        self.editor._reuse_history()
+        self.assertIn("200 秒", self.editor.statusBar().currentMessage())
+
+        self.assertIn(str(2**31), self.editor.reuse_request({**entry, "engine": "vace"}))  # 資料絵から作る方式は、シードだけを戻す
+        said = self.editor.reuse_request({**entry, "seconds": 180, "fps": 30, "seed": 9})
+        self.assertEqual((tab.seconds.value(), tab.fps.value(), tab.seed.value()), (180, 30, 9))
+        self.assertNotIn("範囲", said)
+
+    def test_opening_a_project_tells_the_fps_beyond_the_field(self):
+        """B-231: プロジェクトの指示は 120 fps まで読めるが、欄は 30 fps まで。"""
+        from moviemaker.desktop import _request_record
+        from moviemaker.instruction import Request
+        from moviemaker.project import Project
+        made = self.movie("old.mp4")
+        self.open()
+        request = Request("灯台の波", None, 4, 60, str(made), size=(1280, 720), engine="turbo", seed=7)
+        with patch.object(self.editor, "_show_open_notes") as notes:
+            self.editor.set_project(Project([], last_video=str(made), last_request=_request_record(request)))
+        self.assertEqual(self.editor.instructions.fps.value(), 30)
+        self.assertIn("60 fps", "".join(text for text, _ in notes.call_args[0][0]))
+
     def test_the_reason_delete_waits_is_the_work_being_done(self):
         view, tip = self.open(1), lambda: view.actions_of["削除"].toolTip()
         self.pick(view, "0.mp4")
