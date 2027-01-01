@@ -2083,7 +2083,8 @@ class Editor(QMainWindow):
         # 直前の依頼だけを見ると、止めたあとに別の動画を 1 本作っただけで、続きから作れなくなる
         for prior in getattr(self, "_recent_orders", ()):
             same = all(getattr(prior, name) == getattr(req, name) for name in ("prompt", "engine", "seconds", "reference", "size"))
-            if same and long_movie.kept(prior):
+            # 場面の置き場の名前は、fps や画質などでも変わる。前の依頼ではなく、今の依頼で使える場面があるかを見る
+            if same and long_movie.kept(replace(req, seed=prior.seed)):
                 return prior.seed
         return self.instructions.take_seed()
 

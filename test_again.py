@@ -2,6 +2,7 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from dataclasses import replace
@@ -302,6 +303,33 @@ class TestVariantWithPicture(Case):
                 self.finish()
                 self.assertEqual(self.send(cat).seed, first.seed)
                 self.finish(stopped=True)
+
+    def test_a_stopped_long_movie_with_another_rate_is_a_new_movie(self):
+        """B-230: fps を替えると、できた場面は使えない。場面を作り直すなら、シードも新しくし、欄の数字とそろえる。"""
+        from moviemaker import long_movie
+        cat = "猫が歩く。猫が走る。猫が寝る。 15秒"
+        with patch.object(self.w, "video_backend", return_value=("wan14", "")):
+            rate = self.w.output_rate
+            rate.setCurrentIndex(rate.findData(30))
+            first = self.send(cat)
+            folder = long_movie._keep(first, long_movie.parts_of(first))
+            folder.mkdir(parents=True)
+            self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+            (folder / "clip-01.mp4").write_bytes(b"clip")
+            self.finish(stopped=True)
+            self.send("犬が走る 3秒")
+            self.finish()
+            rate.setCurrentIndex(rate.findData(60))
+            other = self.send(cat)
+            self.finish(stopped=True)
+            self.assertEqual((first.fps, other.fps, other.prompt), (30, 60, first.prompt))
+            self.assertEqual(long_movie.kept(other), 0)
+            self.assertNotEqual(other.seed, first.seed)
+            self.assertEqual(other.seed, self.w.instructions.seed.value())
+            rate.setCurrentIndex(rate.findData(30))
+            again = self.send(cat)  # fps を戻せば、できた場面から続ける
+            self.finish(stopped=True)
+            self.assertEqual((again.seed, long_movie.kept(again)), (first.seed, 1))
 
     def test_the_tab_goes_on_too_and_a_given_seed_comes_first(self):
         from moviemaker import long_movie
