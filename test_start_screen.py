@@ -1204,6 +1204,28 @@ class AfterFirstMovieTest(Case):
         self.assertIn("押すと再生", editor.preview.toolTip())
         self.assertEqual(editor.preview.cursor().shape(), Qt.CursorShape.PointingHandCursor)
 
+    def test_the_big_picture_shows_that_it_plays(self):
+        """押せば再生できる絵には、再生の印を重ねる。指の形と説明だけでは、マウスを乗せるまで、押せると分からない。"""
+        editor, _ = self.made()
+        preview = editor.preview
+        self.assertTrue(preview.plays)
+        middle, corner = preview.rect().center(), preview.rect().center() + QPoint(0, preview.pixmap().height() // 2 - 6)
+        marked = preview.grab().toImage()
+        preview.plays = False
+        plain = preview.grab().toImage()
+        self.assertNotEqual(marked.pixelColor(middle), plain.pixelColor(middle))
+        self.assertEqual(marked.pixelColor(corner), plain.pixelColor(corner))  # 印は真ん中だけで、絵を隠さない
+
+    def test_a_picture_that_does_not_play_has_no_mark(self):
+        editor, _ = self.made()
+        editor.add_frames([self.png("one"), self.png("two")])
+        self.settle()
+        self.assertFalse(editor.preview.plays)
+        editor.dirty = False
+        editor.new_project()
+        self.settle()
+        self.assertFalse(editor.preview.plays)
+
     def test_a_picture_that_is_not_the_movie_does_not_play(self):
         editor, _ = self.made()
         with patch.object(editor, "_show_playback") as play:
