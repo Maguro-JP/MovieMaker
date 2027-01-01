@@ -1,7 +1,7 @@
 """何も始めていないときのプレビュー面と、最初の画面の「どんな動画を作りますか」。"""
 from PySide6.QtCore import Qt, QRectF, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QLinearGradient, QFont, QShortcut, QTextCursor
-from PySide6.QtWidgets import QGridLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 
 class Canvas(QLabel):
@@ -70,7 +70,7 @@ EXAMPLES = (
     "朝の港を船が出る。嵐の海を進む。虹の出た島に着く 15秒",  # 長い動画も作れることと、その書き方を見せる
 )
 FIRST_NOTE = "はじめての方も、文を書いて押すだけです。準備が要るときは、その場で案内します。"
-NOTE = "長さは「30秒」のように書きます（180 秒まで）。続けて書いた出来事は、書いた順の場面になります。"
+NOTE = "長さは「30秒」のように書きます（180 秒まで）。\n続けて書いた出来事は、書いた順の場面になります。"  # 行の終わりで 1 字だけ折り返さないように、文で分ける
 EMPTY_NOTE = "作りたい動画を、上の欄に書いてください。下の例文を押しても入ります。"
 EMPTY_ONLY = "作りたい動画を、上の欄に書いてください。"  # 例文が入らない大きさのとき
 AGAIN_NOTE = "まだ動画はできていません。文は残してあり、もう一度押せます。理由は「チャット」にあります。"
@@ -79,6 +79,7 @@ AGAIN_NOTE = "まだ動画はできていません。文は残してあり、も
 class Start(QWidget):
     """最初の画面。文を入れる欄と、「動画を作る」ボタン。ほかの入口は、その下に小さく並べる。"""
     submitted = Signal()
+    change_model = Signal()
 
     def __init__(self, entries):
         super().__init__(objectName="startActions")
@@ -108,6 +109,18 @@ class Start(QWidget):
         self.note.setWordWrap(True)
         self._area = None
         column.addWidget(self.note)
+        # どの作り方で作るかを、押す前に見せる。選ぶ欄は「チャット」タブにあり、ここからは見えない
+        self.row = QWidget()
+        line = QHBoxLayout(self.row)
+        line.setContentsMargins(0,0,0,0)
+        self.using = QLabel("",objectName="muted")
+        line.addWidget(self.using,1)
+        self.change = QPushButton("作り方を変える",objectName="entry")
+        self.change.setAutoDefault(False)
+        self.change.setToolTip("「チャット」タブの「生成モデル」を開きます。")
+        self.change.clicked.connect(self.change_model)
+        line.addWidget(self.change)
+        column.addWidget(self.row)
         self.examples = []
         self.heading = QLabel("例文（押すと、上の欄に入ります）",objectName="muted")
         column.addWidget(self.heading)
@@ -126,6 +139,10 @@ class Start(QWidget):
         self._columns = 0
         self._arrange(len(entries))
         column.addWidget(self.others)
+
+    def set_model(self, name):
+        """作るときに使う作り方（生成モデル）の名前を出す。"""
+        self.using.setText(f"作り方: {name}")
 
     def say(self, text):
         """案内の文を入れ替える。行が増えて入らなくなったら、無くても作れる物から隠す。"""
@@ -173,10 +190,11 @@ class Start(QWidget):
         self.note.setFixedHeight(self.note.heightForWidth(width))
         groups = [((self.mark,),True),((self.others,),bool(columns)),
                   ((self.heading,*self.examples),fits(self.heading,*self.examples)),
+                  ((self.row,),fits(self.row)),
                   ((self.note,),True),((self.title,),fits(self.title))]
         if self.note.text() in (EMPTY_NOTE,AGAIN_NOTE):
             # 押した結果の文は、隠すとボタンが壊れて見えるので、題より後まで残す
-            groups[3:] = [groups[4],groups[3]]
+            groups[4:] = [groups[5],groups[4]]
         for widgets,wanted in groups:
             for widget in widgets:
                 widget.setVisible(wanted)

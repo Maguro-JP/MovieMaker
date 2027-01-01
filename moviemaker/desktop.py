@@ -418,7 +418,7 @@ class Editor(QMainWindow):
         self.story_action = toolbar.addAction("短編をつくる")
         self.story_action.triggered.connect(lambda: self.open_story())
         project_menu.addAction(self.story_action)
-        self.idle_action = toolbar.addAction("待機モーション")
+        self.idle_action = toolbar.addAction("立ち絵の待機")
         self.idle_action.triggered.connect(self.open_idle)
         project_menu.addAction(self.idle_action)
         self.studio_action = toolbar.addAction("動画編集")
@@ -519,6 +519,7 @@ class Editor(QMainWindow):
         self.start_chat, self.start_note = self.start_actions.make, self.start_actions.note
         self.start_examples = self.start_actions.examples
         self.start_actions.submitted.connect(self.create_from_start)
+        self.start_actions.change_model.connect(self._show_model_choice)
         self.start_input.textChanged.connect(self._reset_start_note)
         self._reset_start_note()
         preview_layout = QVBoxLayout(self.preview)
@@ -1164,7 +1165,11 @@ class Editor(QMainWindow):
         self.art_button.setVisible(picture or waiting)
         self.sample_button.setVisible(picture)
         self._refresh_pictures()
-        self.model_note.setText(("資料絵が要ります。" if picture else "文章だけで作れます。") +
+        self.start_actions.set_model(self._model_name(engine))
+        from .getting_started import can_draw
+        needs = ("資料絵が要ります。" if engine not in PICTURE_ENGINES or not can_draw()
+                 else "資料絵を選ばなければ、文章から最初の絵を描いて始めます。")
+        self.model_note.setText((needs if picture else "文章だけで作れます。") +
                                 ("GPU が無い PC でも動きます。" if engine in ("portrait","turbo") else "NVIDIA の GPU が要ります。") +
                                 (fine_choice.CAMERA_ONLY if engine == "turbo" else "") +
                                 (BIGGER if engine == "wan" else "") +
@@ -1284,6 +1289,11 @@ class Editor(QMainWindow):
             self.fine_button.hide()
             self.conversation.post(f"次の動画から「{fine_choice.NAME}」で描きます。1 枚{fine_choice.minutes()}が目安です。"
                                    "早く確かめたいときは、「チャット」タブの「絵」で「標準」を選びます。")
+
+    def _show_model_choice(self):
+        """最初の画面から、生成モデルを選ぶ欄へ行く。"""
+        self._open_editor_tab(2)
+        self.video_mode.setFocus()
 
     def _model_name(self, key):
         return " ".join(self.video_mode.itemText(self.video_mode.findData(key)).split())
