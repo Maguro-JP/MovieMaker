@@ -2038,6 +2038,7 @@ class Editor(QMainWindow):
             req = replace(req, seed=self._new_seed(req))
             if req.engine in PICTURE_ENGINES:
                 self.video_draft = req
+            self._recent_orders = [req, *getattr(self, "_recent_orders", ())][:8]
         (start or self.start_instruction)(req, **how)
         if not busy and given and self._instruction_job is None:
             self.instructions.give_seed(req.seed)
@@ -2049,10 +2050,11 @@ class Editor(QMainWindow):
         場面の置き場はシードで決まる。数字を替えると、「同じ文をもう一度送る」で、できた場面から続けられない。"""
         if not self.instructions._seed_spent:  # 自分で入れた数字は、続きの作成より先に使う
             return self.instructions.take_seed()
-        prior = self._last_order
-        same = prior is not None and all(getattr(prior, name) == getattr(req, name) for name in ("prompt", "engine", "seconds", "reference", "size"))
-        if same and long_movie.kept(prior):
-            return prior.seed
+        # 直前の依頼だけを見ると、止めたあとに別の動画を 1 本作っただけで、続きから作れなくなる
+        for prior in getattr(self, "_recent_orders", ()):
+            same = all(getattr(prior, name) == getattr(req, name) for name in ("prompt", "engine", "seconds", "reference", "size"))
+            if same and long_movie.kept(prior):
+                return prior.seed
         return self.instructions.take_seed()
 
     def _make_new_text(self, raw):
