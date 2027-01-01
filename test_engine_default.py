@@ -187,9 +187,22 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
             editor._setup_changed()
             self.assertEqual(editor.video_mode.currentData(), "vace")
 
+    def test_a_movie_model_without_a_picture_starts_from_a_drawn_one(self):
+        """絵を描ける PC では、資料絵を選んでいなくても断らず、文章から最初の絵を描いて始める。絵を選ぶ窓は開かない。"""
+        editor = self.editor("gpu")
+        for engine in ("wan22", "vace", "ltx"):
+            with self.subTest(engine=engine), patch.object(editor, "start_instruction") as start, \
+                    patch("moviemaker.desktop.QFileDialog.getOpenFileName", return_value=("", "")) as picker:
+                self.choose(editor, engine)
+                self.send(editor)
+                picker.assert_not_called()
+                start.assert_called_once()
+                self.assertEqual((start.call_args.args[0].engine, start.call_args.args[0].reference), (engine, ""))
+
     def test_picture_model_explains_instead_of_opening_a_file_dialog(self):
         editor = self.editor("gpu")
         for engine in ("portrait", "wan22", "vace", "ltx"):
+            getting_started.ai_state.return_value = ("gpu" if engine == "portrait" else "", "")  # 絵を描けない PC では、断って理由を出す
             with self.subTest(engine=engine), patch.object(editor, "start_instruction") as start, \
                     patch("moviemaker.desktop.QFileDialog.getOpenFileName", return_value=("", "")) as picker:
                 self.choose(editor, engine)
@@ -197,7 +210,7 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
                 picker.assert_not_called()
                 start.assert_not_called()
                 self.assertIn("＋ 資料絵を選ぶ", reply)
-                self.assertIn("文章から動画 / Wan 2.2 A14B", reply)
+                self.assertIn("文章から動画 / Wan 2.2 A14B" if engine == "portrait" else "文章から動画 / AI 作画", reply)
                 self.assertEqual(editor.chat.input.toPlainText(), self.TEXT)
 
     def test_retake_words_without_a_request_do_not_ask_for_a_picture(self):

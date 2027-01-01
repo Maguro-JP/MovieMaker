@@ -1,5 +1,5 @@
 """指示欄から簡易アニメ、AI 作画、動画生成を実行する。"""
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, replace, is_dataclass
 import os
 from pathlib import Path
 import subprocess
@@ -165,7 +165,7 @@ class InstructionJob(QThread):
                 require_decodable_video(tmp)
                 frames.append(poster)
             if req.plan is not None:
-                saved = replace(req.plan,seed=req.seed).render(req.reference,req.destination,self._check,
+                saved = (replace(req.plan,seed=req.seed) if is_dataclass(req.plan) else req.plan).render(req.reference,req.destination,self._check,
                                         lambda msg:self.stage.emit("待機",msg),publish=self._commit)
             else:
                 saved = save_video(req.destination, build, publish=self._commit)
