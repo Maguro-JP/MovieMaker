@@ -45,6 +45,8 @@ GPU_START = "GPU 用の準備をして作る"  # 「AI 作画で作る」と並�
 
 
 SPEED_SECONDS, SLEPT = 60, 20  # 残り時間を、直前の何秒の速さで見積もるか。時計が何秒止まったら、スリープとみなすか
+STALLED = 5  # これだけの間（秒）、何も届いていなければ、残り時間を出さない。届き始めたら、そこから測り直す
+REST_LIMIT = 7 * 24 * 3600  # これより長い見積もり（秒）は出さない。ほとんど届いていない間の速さで割った数字で、当てにならない
 
 
 @dataclass
@@ -477,6 +479,7 @@ class FirstSetup(QDialog):
 
     _local = _local_for = None  # 通信の代わりに使うフォルダーと、それを選んだ段
     _marks = ()  # いまの段の、直前 1 分の（時刻, 取れている量）
+    _still = 0.0  # 取れている量が、最後に増えた時刻
     _moved = ""  # いまの段のモデルを、決めてある保存先と違う場所に置いたことの知らせ
 
     def __init__(self, parent, plan, *, work="", gpu=False, started=False, after="", drawing=None, draw_first=False, draw_note=""):
@@ -822,15 +825,23 @@ class FirstSetup(QDialog):
         self.table.rows[self.plan.items.index(self._current)][2].setText(text)
 
     def _speed(self, now):
-        """この 1 分の、1 秒に取れた量。まだ分からないときと、1 分の間に何も取れていないときは 0。
+        """この 1 分の、1 秒に取れた量。まだ分からないときと、何も届いていない間は 0。
 
         始めからの平均では、PC のスリープと、通信が止まっていた時間まで数え、そのあと、残り時間が何倍にも長く出る。
+        配布元の返事を待っている間のように、何も届かない時間が STALLED 続いたら、見積もらない。前に届いた分だけで割ると、
+        残り時間が何万時間にもなる。届き始めたら、止まっていた間を捨てて、そこから測り直す。
         """
         if self._marks and (now - self._marks[-1][0] > SLEPT or self._have < self._marks[-1][1]):
             self._marks = []  # スリープから戻ったか、ファイルを最初から取り直している
+        if not self._marks or self._have != self._marks[-1][1]:
+            if self._marks and now - self._still >= STALLED:
+                self._marks = self._marks[-1:]  # 止まっていたあとに、届き始めた
+            self._still = now
         self._marks = [*self._marks, (now, self._have)]
         while now - self._marks[0][0] > SPEED_SECONDS:
             del self._marks[0]
+        if now - self._still >= STALLED:
+            return 0
         began, had = self._marks[0]
         return (self._have - had) / (now - began) if now - began > 10 else 0
 
@@ -846,7 +857,7 @@ class FirstSetup(QDialog):
             speed = self._speed(now)
             if left <= 0:
                 lines.append(self._check or "取得した物が正しいかを確かめています。")
-            elif speed:
+            elif speed and left / speed < REST_LIMIT:
                 lines.append("この段の残り時間の目安　" + rest_text(left / speed))
         elif self._check:  # 前に取得した分を、続きの前に照合している
             lines.append(self._check)

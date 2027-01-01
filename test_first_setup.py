@@ -773,6 +773,54 @@ class StoppedTest(Case):
         dialog._tell_progress()
         self.assertIn("1 分 5 秒", dialog.message.text())
 
+    def fetching(self):
+        """モデルを取得している途中の準備の窓と、始めてから何秒目かの表示を返す関数。時計は、秒を渡して進める。"""
+        self.pc(gpu=False)
+        dialog = first_setup.FirstSetup(None, first_setup.Plan("wan", japanese=False))
+        self.addCleanup(dialog.deleteLater)
+        item = dialog._current = dialog.plan.items[-1]
+        path = max(item.profile.files, key=lambda f: f.size).path
+        dialog._note, dialog._step, dialog._seen, dialog._start_bytes, dialog._cancelled = "", "", {}, None, False
+        clock = [1000.0]
+        self.pin(patch.object(first_setup.time, "monotonic", lambda: clock[0]))
+
+        def after(second, done=None):
+            """second 秒目の表示。done は、そこまでに届いた量。届いていない秒は、渡さない（画面は 1 秒ごとに書き直す）。"""
+            clock[0] = 1000.0 + second
+            if done is not None:
+                dialog._on_bytes(path, done, 0)
+            dialog._tell_progress()
+            return dialog.message.text()
+        return dialog, item, after
+
+    def test_no_time_left_is_guessed_while_nothing_arrives(self):
+        """配布元の返事を待つ間に、残り時間を「47778 時間」のように出さない。届き始めたら、その速さだけで見積もる。"""
+        dialog, item, after = self.fetching()
+        after(0, 1_000_000)
+        after(1, 2_000_000)
+        after(2, 2_000_860)  # 小さいファイルを取り終えた所で、配布元に待たされる
+        for second in range(3, 121):
+            text = after(second)
+            self.assertNotIn("残り時間の目安", text, second)
+            self.assertIn(f"この段を始めてから　{second // 60} 分 {second % 60} 秒", text)
+        have = 2_000_860
+        for second in range(121, 141):  # 1 秒に 20 MB ずつ届き始める
+            have += 20_000_000
+            text = after(second, have)
+            if second <= 130:
+                self.assertNotIn("残り時間の目安", text, second)  # 測り直している間
+        left = first_setup.total(item.profile) - dialog._have
+        # 止まっていた 2 分を速さに数えると、この 3 倍の長さが出る
+        self.assertIn("残り時間の目安　" + first_setup.rest_text(left / 20_000_000), text)
+
+    def test_a_rest_of_weeks_is_not_told(self):
+        """少ししか届いていない間の速さで割った、何千時間という長さは出さない。"""
+        _dialog, _item, after = self.fetching()
+        have = 1_000_000
+        for second in range(40):
+            have += 400
+            self.assertNotIn("残り時間の目安", after(second, have), second)
+
     def test_failed_setup_names_the_step_and_keeps_the_text(self):
         self.pc(gpu=False, fail="torch==")
         self.small()
