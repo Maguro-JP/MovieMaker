@@ -2,6 +2,7 @@
 import hashlib
 import math
 import os
+import random
 from pathlib import Path
 
 CHECKSUM = "a739183e044cb6b5f103143603ed6c93d6d0dd02c4df982c380476e3892a787e"
@@ -37,15 +38,38 @@ def model_path():
     return str(path)
 
 
-def pose(t, direction, smile):
-    def ease(a, b):
-        x = min(1, max(0, (t-a)/(b-a)))
+def timing(t, seed):
+    """シードで間合いをずらした時刻。1 周の初めと終わりは動かないので、ループはつながる。seed が None なら t のまま。"""
+    if seed is None:
+        return t
+    rng = random.Random(seed)
+    # 係数の大きさの和を 1 より小さくして、時刻が戻らないようにする
+    once,twice = 1.3*rng.random()-.65, .5*rng.random()-.25
+    return t + once*math.sin(2*math.pi*t)/(2*math.pi) + twice*math.sin(4*math.pi*t)/(4*math.pi)
+
+
+def blinks(seed):
+    """まばたきの中心の時刻の並び。シードで、1 回か 2 回と、その間合いが変わる。"""
+    if seed is None:
+        return (.455,)
+    rng = random.Random(f"blink {seed}")
+    if rng.random() < .5:
+        return (.2+.6*rng.random(),)
+    return .15+.25*rng.random(), .6+.25*rng.random()
+
+
+def pose(t, direction, smile, seed=None):
+    clock = t
+    t = timing(t,seed)
+    def ease(a, b, at=None):
+        x = min(1, max(0, ((t if at is None else at)-a)/(b-a)))
         return x*x*x*(10+x*(6*x-15))
 
     gaze = ease(.08,.15) - ease(.74,.82)
     turn = ease(.12,.39) - ease(.68,.97)
     happy = ease(.31,.52) - ease(.69,.92)
-    shut = ease(.405,.46) - ease(.61,.70) if smile else ease(.41,.44)-ease(.45,.50)
+    shut = ease(.405,.46) - ease(.61,.70) if smile else sum(
+        ease(c-.045,c-.015,clock)-ease(c-.005,c+.045,clock) for c in blinks(seed))
     p = [0.] * 45
     if smile:
         p[8:10] = [.25*happy]*2
@@ -60,11 +84,17 @@ def pose(t, direction, smile):
     p[40] = direction*.34*turn
     p[42] = direction*.11*(ease(.23,.52)-ease(.72,.99))
     p[44] = .34*(1-math.cos(2*math.pi*t))
+    if seed is not None:  # 体の揺れの向きと大きさも変える。初めと終わりは 0 なので、資料絵の姿勢から始まって戻る
+        rng = random.Random(f"sway {seed}")
+        for i,size in ((40,.10),(41,.16),(42,.16),(43,.12)):
+            p[i] += size*((2*rng.random()-1)*math.sin(2*math.pi*clock)+(2*rng.random()-1)*math.sin(4*math.pi*clock))
     return p
 
 
 def acting_pose(t,direction,smile,settings):
-    p = pose(t,direction,smile)
+    seed = settings.get("seed")
+    p = pose(t,direction,smile,seed)
+    t = timing(t,seed)
     strength = settings.get("strength",100)/100
     if settings.get("nod"):
         nod = math.sin(math.pi*(t-.24)/.56)**2 if .24 < t < .80 else 0.0
@@ -155,9 +185,9 @@ def prepare(path, eyes, full=False, body=False):
     return tensor,composite
 
 
-def secondary_pose(t,strength):
+def secondary_pose(t,strength,seed=None):
     # Body controls of the wide inference pass are offset from the face.
-    phase = 2*math.pi*t
+    phase = 2*math.pi*timing(t,seed)
     phase -= .65*math.sin(phase)
     scale = strength/100
     p = [0.]*45
@@ -207,7 +237,7 @@ def draw(config, stage):
         if full:
             frame = composite(layer)
             if breeze:
-                frame = overlay(infer(wide,secondary_pose(t,breeze)),frame)
+                frame = overlay(infer(wide,secondary_pose(t,breeze,settings.get("seed"))),frame)
             frame = frame.resize(tuple(config["size"]),Image.Resampling.LANCZOS)
         else:
             frame = bg.copy()

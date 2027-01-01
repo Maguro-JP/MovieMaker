@@ -1,5 +1,6 @@
 """Run local inference outside Qt, then encode the generated sequence."""
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -422,6 +423,29 @@ PICTURE_BROKEN = ("描いた絵のファイルを読めないため、動画に�
                   "原因は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
 
 
+FIRST_PICTURE = "資料絵が選ばれていないので、文章から、最初の絵を描いています。"
+NEEDS_PICTURE = ("wan14i", "h3", "wan22", "ltx", "vace", "vace_cpu")  # 絵を最初のコマにして作る生成モデル
+
+
+def first_picture(req, destination, check, stage):
+    """req の文章から、動画の最初のコマにする絵を 1 枚描いて、destination（PNG）に置く。
+
+    絵の要る生成モデルでも、絵を選ばずに文章だけで始められるようにする。場面ごとに文章から描き直さず、
+    この 1 枚から続けるので、途中で別の絵に替わらない。"""
+    from .disposal import own_work
+    from .save_location import ready_work_folder
+    ready_work_folder(destination)
+    with own_work(tempfile.TemporaryDirectory(prefix="moviemaker-ai-", ignore_cleanup_errors=True)) as tmp:
+        config = dict(folder=tmp, prompt=wanted(req.prompt)[1], size=req.size, engine="turbo", count=1,
+                      motion=req.motion, seed=req.seed, draft=False)
+        stage("絵", FIRST_PICTURE)
+        draw_picture(tmp, check, lambda title, detail: None if title == "preview" else stage(title, detail), config)
+        drawn = newest_picture(tmp)
+        if drawn is None:
+            raise RuntimeError("生成した画像が不足しています。")
+        shutil.copyfile(drawn, destination)
+
+
 def newest_picture(folder):
     """作画のプロセスが folder に描いた絵のうち、いちばん新しい物（generate_ai.save_picture）。無ければ None。"""
     return max(Path(folder).glob("[0-9]*.png"), default=None)
@@ -827,8 +851,18 @@ def _bring_back(paths, folder, size, check, stage):
 def generate(req, destination, check, stage, preview=None, *, context=None, drawings=None, loop=False, portrait=None, acting=None, idle=None):
     if req.source:
         raise ValueError("AI 動画は元絵なしで生成します。")
-    if not context and req.engine in ("wan14i", "h3", "wan22", "ltx", "vace", "vace_cpu"):
-        if not req.reference or not Path(req.reference).is_file():
+    if not context and req.engine in NEEDS_PICTURE:
+        if not req.reference:
+            from .disposal import own_work
+            from .save_location import ready_work_folder
+            ready_work_folder(destination)
+            with own_work(tempfile.TemporaryDirectory(prefix="moviemaker-ai-", ignore_cleanup_errors=True)) as place:
+                picture = Path(place) / "first.png"
+                first_picture(req, picture, check, stage)
+                check()
+                return generate(replace(req, reference=str(picture)), destination, check, stage, preview, context=context,
+                                drawings=drawings, loop=loop, portrait=portrait, acting=acting, idle=idle)
+        if not Path(req.reference).is_file():
             raise ValueError("キャラクターの資料絵を選び直してください。")
     if drawings and (req.engine != "rife" or context):
         raise ValueError("中割りの設定を確認してください。")

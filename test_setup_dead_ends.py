@@ -513,6 +513,20 @@ class StoryChatIdleTest(Case):
             self.assertIn("別案を生成中", editor.conversation.entries[-1]["content"])
             self.assertEqual(chat.story_command(view, "左を見る"), "別案を生成中  左を見る")
 
+    def test_another_take_moves_with_another_seed(self):
+        """B-229: 編集画面の別案も、前と同じ間合いで動かさない。"""
+        from moviemaker.motion_plan import MotionPlan
+        self.pc()
+        _, view = self.view()
+        plan = MotionPlan(sha256(b"x").hexdigest(), (1, 1, 9, 1), 1, True, 4, seed=5)
+        plan.save(self.root / "待機.motion.json")
+        made = []
+        with patch.object(view, "run", lambda work, done: work(MagicMock())), \
+                patch.object(MotionPlan, "render", lambda plan, *_: made.append(plan.seed)):
+            for _ in range(2):
+                chat.story_command(view, "右を見る")
+        self.assertEqual(len({5, *made}), 3, made)
+
     def test_declined_idle_is_answered_in_the_chat(self):
         self.pc(needs_setup=True)
         editor, view = self.view()
@@ -738,6 +752,28 @@ class IdleWindowTest(Case):
             view.eyes = "ほかの絵", view.eyes[1]
             view.portrait()
         self.assertEqual(seen, [True, False])
+
+    def test_the_window_picks_a_seed_and_keeps_the_one_in_the_opened_settings(self):
+        """B-229: 新しく決めた動きには新しいシードを付け、「動作設定を開く」で開いた設定は、その数字のまま作り直す。"""
+        from PySide6.QtWidgets import QFileDialog
+        from moviemaker.motion_plan import MotionPlan
+        view = StoryView(self.window)
+        self.addCleanup(view.deleteLater)
+        view.set_reference(str(self.art))
+        digest = sha256(self.art.read_bytes()).hexdigest()
+        view.eyes = digest, [QPointF(270, 200), QPointF(330, 200)]
+        with patch.object(QDialog, "exec", return_value=1):
+            new = [view.portrait(plan_only=True).seed for _ in range(2)]
+        self.assertTrue(all(type(seed) is int for seed in new), new)
+        self.assertNotEqual(*new)
+        saved = self.root / "前.motion.json"
+        MotionPlan(digest, (270, 200, 330, 200), 1, True, 4, True, seed=5).save(saved)
+
+        def opened(dialog):
+            next(b for b in dialog.findChildren(QPushButton) if "動作設定を開く" in b.text()).click()
+            return 1
+        with patch.object(QDialog, "exec", opened), patch.object(QFileDialog, "getOpenFileName", return_value=(str(saved), "")):
+            self.assertEqual(view.portrait(plan_only=True).seed, 5)
 
 
 class SmallScreenTest(Case):

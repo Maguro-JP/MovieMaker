@@ -868,7 +868,7 @@ def studio_command(s, raw):
 
 def story_command(s, raw):
     from dataclasses import replace
-    from .motion_plan import MotionPlan
+    from .motion_plan import MotionPlan, new_seed
     from .story import ENGINES, Shot, scene_limit
     from PySide6.QtGui import QPixmap
     from hashlib import sha256
@@ -910,7 +910,7 @@ def story_command(s, raw):
         label = describe(plan)
         def make():
             s.again = "同じ文をもう一度送ると、作り直せます。前の動画は、そのまま残っています。"
-            s.run(lambda job:plan.render(ref,output,job.check,job.message.emit),
+            s.run(lambda job:replace(plan,seed=new_seed()).render(ref,output,job.check,job.message.emit),
                   lambda result:s.review_idle(result,label,plan.seconds,QPixmap(ref),asked=output))
             return "別案を生成中  "+label
         if s.setup_offered(lambda:s.tell_chat(make()),from_chat=True):

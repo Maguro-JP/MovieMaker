@@ -518,6 +518,15 @@ class AskedTest(unittest.TestCase):
                 self.assertFalse(scene_redo.unread(text))
 
 
+    def test_a_long_movie_of_one_picture_keeps_the_picture(self):
+        """AI 作画は、場面ごとに文章から絵を描き直すと、途中で別の絵に替わる。同じ出来事は、同じ指示のまま続ける。"""
+        seconds, prompt = long_movie.read("海に波が打ち寄せる 23秒")
+        parts = long_movie.split(prompt, seconds, "turbo")
+        self.assertEqual(sum(length for _, length in parts), 23)
+        self.assertEqual(len({text for text, _ in parts}), 1, parts)
+        self.assertNotIn("クローズアップ", parts[1][0])
+
+
 class MakeTest(unittest.TestCase):
     TEXT = "侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく"
 
@@ -607,6 +616,23 @@ class MakeTest(unittest.TestCase):
             self.assertEqual(long_movie.style(replace(self.request, prompt=text)), "")
         for text in ("少女が歩く。風が吹く", "春風が吹く。桜が散る", "和風の部屋。猫が起きる。歩く"):
             self.assertEqual(long_movie.style(replace(self.request, prompt=text)), "、実写風")
+
+    def test_one_picture_goes_on_to_the_end(self):
+        """AI 作画の長い動画は、絵を 1 回だけ描き、前の場面の終わりから折り返して続ける。後半が別の絵にならない。"""
+        from dataclasses import replace
+        path, error, stopped = self.run_job(replace(self.request, prompt="猫が歩く", seconds=18, engine="turbo"))
+        self.assertEqual((error, stopped), ("", False))
+        self.assertEqual(self.made, [("猫が歩く、実写風", 5)])  # 描くのは、最初の場面だけ
+        done = ffmpeg_run(["-nostdin", "-i", path, "-map", "0:v", "-f", "null", "-"], capture_output=True, timeout=60)
+        self.assertEqual(int(re.findall(rb"frame=\s*(\d+)", done.stderr)[-1]), 18 * 16)
+
+        def pixel(second):
+            shot = ffmpeg_run(["-v", "error", "-ss", str(second), "-i", path, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                              capture_output=True, timeout=60, check=True)
+            return shot.stdout[:3]
+        first = pixel(1)
+        for second in (6, 11, 17):  # 試験の場面には色の印が無いので、作り直した場面は、わずかに色がずれる
+            self.assertLess(max(abs(a - b) for a, b in zip(pixel(second), first)), 40, second)
 
     def test_the_same_words_are_not_the_same_picture(self):
         from dataclasses import replace

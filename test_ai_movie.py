@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from urllib.error import URLError
 from unittest.mock import MagicMock, patch
 
@@ -17,6 +18,7 @@ except ModuleNotFoundError as exc:
         raise
     Instructions = None
 
+from moviemaker import ai_movie
 from moviemaker.ai_movie import frame_count, generate
 from moviemaker.generate_ai import translate
 
@@ -264,6 +266,58 @@ class GenerationOptionsTest(unittest.TestCase):
 
 
 @unittest.skipUnless(Instructions, "PySide6 required")
+class FirstPictureTest(unittest.TestCase):
+    """資料絵を選んでいない依頼は、文章から最初の絵を 1 枚描いて、その絵から動画にする。"""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.request = Request("猫が草原を歩く、ゆっくりズームイン", None, 4, 16, str(self.root / "out.mp4"), size=(832, 480), engine="wan22", seed=7)
+
+    def test_the_picture_is_drawn_from_the_words(self):
+        drawn = []
+
+        def draw(folder, check, stage, config):
+            drawn.append(config)
+            (Path(folder) / "0001.png").write_bytes(b"picture")
+        with patch.object(ai_movie, "draw_picture", draw):
+            told = []
+            ai_movie.first_picture(self.request, self.root / "first.png", lambda: None, lambda *said: told.append(said))
+        self.assertEqual((self.root / "first.png").read_bytes(), b"picture")
+        self.assertEqual((drawn[0]["engine"], drawn[0]["size"], drawn[0]["seed"]), ("turbo", (832, 480), 7))
+        self.assertIn("猫が草原を歩く", drawn[0]["prompt"])
+        self.assertNotIn("ズームイン", drawn[0]["prompt"])  # カメラの言葉は、絵の指示にしない
+        self.assertEqual(told[0], ("絵", ai_movie.FIRST_PICTURE))
+
+    def test_the_movie_starts_from_the_drawn_picture(self):
+        seen = []
+
+        def picture(req, destination, check, stage):
+            Path(destination).write_bytes(b"picture")
+
+        def process(args, folder, check, stage, config=None):
+            seen.append((config["reference"], Path(config["reference"]).read_bytes()))
+            raise RuntimeError("ここまで")
+        with patch.object(ai_movie, "first_picture", picture), patch.object(ai_movie, "run_process", process), \
+                patch.object(ai_movie, "ai_python", return_value="python"), self.assertRaisesRegex(RuntimeError, "ここまで"):
+            ai_movie.generate(self.request, self.request.destination, lambda: None, lambda *_: None)
+        self.assertEqual(seen[0][1], b"picture")
+        self.assertFalse(Path(seen[0][0]).exists())  # 描いた絵は、作業用の物として片付ける
+
+    def test_a_chosen_picture_is_used_as_it_is(self):
+        chosen = self.root / "chosen.png"
+        chosen.write_bytes(b"chosen")
+        seen = []
+
+        def process(args, folder, check, stage, config=None):
+            seen.append(config["reference"])
+            raise RuntimeError("ここまで")
+        with patch.object(ai_movie, "first_picture") as picture, patch.object(ai_movie, "run_process", process), \
+                patch.object(ai_movie, "ai_python", return_value="python"), self.assertRaisesRegex(RuntimeError, "ここまで"):
+            ai_movie.generate(replace(self.request, reference=str(chosen)), self.request.destination, lambda: None, lambda *_: None)
+        picture.assert_not_called()
+        self.assertEqual(seen, [str(chosen.resolve())])
+
+
 class AIInterfaceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

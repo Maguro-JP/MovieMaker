@@ -284,6 +284,24 @@ def _anchored(text):
     return bool(re.search(r"待機|元の姿勢に戻|\bidle\b", text, re.I))
 
 
+DRAWN_FIRST = "資料絵が選ばれていないので、文章から最初の絵を描いて、その絵から動画にします。絵を指定するときは「＋ 資料絵を選ぶ」で選んでください。"
+
+
+def request_from_text(text, output, *, engine, model_path="", seed=41, fps=60, stabilize=False):
+    """資料絵を選ばずに、絵から作る生成モデル engine へ送った文の依頼。最初の絵は、作成の始めに文章から描く（reference は空）。
+
+    絵が無いので、寸法は横長（16:9）に近い物を選ぶ。"""
+    if engine == "ltx":
+        from .ltx_input import reference_size
+        size = reference_size(1280, 720)
+    else:
+        size = closest_size(1280, 720, engine)
+    from .long_movie import read
+    seconds, prompt = read(text, engine)
+    return Request(prompt, None, seconds, output_fps(text, fps), str(output), stabilize=stabilize, size=size, anchor=_anchored(text),
+                   engine=engine, reference="", model_path=model_path, seed=seed)
+
+
 def request(reference,text,output,previous=None,wan=False,*,engine=None,model_path="",seed=41,fps=60,stabilize=False):
     reference = require_reference(reference)
     engine = engine or ("wan22" if wan else "portrait")

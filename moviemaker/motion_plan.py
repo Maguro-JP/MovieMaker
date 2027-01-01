@@ -4,11 +4,17 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import secrets
 
 from . import debuglog
 from .atomic_output import atomic_output, mark_unfinished, publish_new_file, unmark_unfinished
 from .portrait import CHECKSUM, SR_HASH
 from .save_location import usable_path, work_folder
+
+
+def new_seed():
+    """待機の動きに使う、新しいシード。"""
+    return secrets.randbelow(2147483647) + 1
 
 
 @dataclass(frozen=True)
@@ -23,6 +29,7 @@ class MotionPlan:
     strength: int = 100
     hd: bool = False
     breeze: int = 0
+    seed: int | None = None  # 揺れとまばたきの間合い。None は、シードを持たない前の設定で、そのときの動きのまま
 
     def __post_init__(self):
         if (not isinstance(self.eyes,tuple) or len(self.eyes)!=4 or
@@ -30,6 +37,7 @@ class MotionPlan:
                 any(type(v) is not bool for v in (self.smile,self.full,self.nod,self.hd)) or
                 any(type(v) is not int for v in (self.direction,self.seconds,self.strength)) or
                 type(self.breeze) is not int or not 0<=self.breeze<=100 or (self.breeze and not self.full) or
+                (self.seed is not None and (type(self.seed) is not int or not 0<=self.seed<=2147483647)) or
                 self.direction not in (-1,0,1) or not 3<=self.seconds<=6 or
                 not 25<=self.strength<=140 or (self.full and self.hd)):
             raise ValueError("動作設定に無効な値があります。")
@@ -83,6 +91,8 @@ class MotionPlan:
                 settings = dict(full=self.full,strength=self.strength,nod=self.nod)
                 if self.breeze:
                     settings["breeze"] = self.breeze
+                if self.seed is not None:
+                    settings["seed"] = self.seed
                 result = portrait_take(source,self.eyes,self.direction,self.smile,self.seconds,output,
                                        check,progress,hd=self.hd,acting=settings,**({"publish":publish} if publish else {}))
                 finished = not isinstance(result,Path) or result == output

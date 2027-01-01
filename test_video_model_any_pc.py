@@ -5,6 +5,7 @@ GPU、空き容量、時計、置き場は全部差し替えるので、動か�
 """
 import contextlib
 import dataclasses
+from email.message import Message
 import hashlib
 import io
 import json
@@ -15,7 +16,7 @@ from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PIL import Image
@@ -342,6 +343,98 @@ class PlaceTest(Case):
         self.assertIn("照合済みです", said)
         self.assertIn("次の場所に保存します", said)
         self.assertIn(str(self.spare), place)
+
+
+class BusyTest(Case):
+    """配布元が混雑で断ったら、待っている理由と長さを伝え、続きが始まったら消す。黙って止まって見せない。"""
+
+    def test_a_busy_host_is_told_while_waiting(self):
+        refused = []
+
+        def serve(artifact, start=0):
+            if not refused:
+                refused.append(artifact.path)
+                headers = Message()
+                headers["Retry-After"] = "50"
+                raise HTTPError("https://huggingface.co/x", 429, "Too Many Requests", headers, io.BytesIO(b""))
+            return self.serve(artifact, start)
+        wan21._open.side_effect = serve
+        self.assertWhole(self.download())
+        self.assertEqual(self.clock, 50)
+        self.assertEqual([text for text in self.notes if text], [store.busy_note(50)])
+        self.assertIn("約 50 秒待って", store.busy_note(50))
+        self.assertEqual(self.notes[-1], "")  # 続きが始まったら、知らせを消す
+
+    def test_the_wait_the_host_names_is_kept_up_to_its_window(self):
+        """配布元は、5 分の枠が空くまでの秒数を返す。60 秒で切って数回で諦めると、枠が空く前に失敗で終わる。"""
+        waits = ["100", "290"]
+
+        def serve(artifact, start=0):
+            if waits:
+                headers = Message()
+                headers["Retry-After"] = waits.pop(0)
+                raise HTTPError("https://huggingface.co/x", 429, "Too Many Requests", headers, io.BytesIO(b""))
+            return self.serve(artifact, start)
+        wan21._open.side_effect = serve
+        self.assertWhole(self.download())
+        self.assertEqual(self.clock, 390)
+        self.assertEqual([text for text in self.notes if text], [store.busy_note(100), store.busy_note(290)])
+        self.assertIn("約 100 秒待って", store.busy_note(100))  # 2 分までは、秒で言う（90 秒を「約 2 分」と言わない）
+        self.assertIn("約 2 分待って", store.busy_note(121))
+        self.assertIn("約 5 分待って", store.busy_note(290))
+
+    def busy_once(self, at):
+        """at 回目に開くときだけ、混雑で断る配布元。"""
+        opened = []
+
+        def serve(artifact, start=0):
+            opened.append(start)
+            if len(opened) == at:
+                headers = Message()
+                headers["Retry-After"] = "30"
+                raise HTTPError("https://huggingface.co/x", 429, "Too Many Requests", headers, io.BytesIO(b""))
+            return self.serve(artifact, start)
+        wan21._open.side_effect = serve
+
+    def test_a_cut_after_a_busy_wait_is_told_again(self):
+        """混雑の待ちが済んだあとに切れたら、切れたことを伝え直す。「約 30 秒待って」を、1 分も出したままにしない。"""
+        answers = ["half", "cut", "busy", "cut", "cut"]
+
+        def serve(artifact, start=0):
+            answer = answers.pop(0) if answers else ""
+            if answer == "busy":
+                headers = Message()
+                headers["Retry-After"] = "30"
+                raise HTTPError("https://huggingface.co/x", 429, "Too Many Requests", headers, io.BytesIO(b""))
+            if answer == "cut":
+                raise URLError(TimeoutError("timed out"))
+            rest = self.data[artifact.path][start:]
+            if answer != "half":
+                return io.BytesIO(rest)
+            pieces = [rest[:max(1, len(rest) // 2)]]
+
+            class Cut(io.BytesIO):
+                def read(self, _size=-1):
+                    if pieces:
+                        return pieces.pop()
+                    raise ConnectionResetError(10054, "reset")
+            return Cut()
+        wan21._open.side_effect = serve
+        self.assertWhole(self.download())
+        told = [text for text in self.notes if text]
+        self.assertEqual(told, [store.CUT_NOTE, store.busy_note(30), store.CUT_NOTE])
+        self.assertEqual(self.notes[-1], "")
+
+    def test_the_reason_for_fetching_again_comes_back_after_a_busy_wait(self):
+        """壊れた取りかけを取り直している知らせは、混雑の待ちの文に替わっても、待ちが済んだら戻す。"""
+        item = wan21._FILES[0]
+        part = store._partial_path(wan21.snapshot_root(model_paths.hub_folder()) / item.path)
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(b"#" * (item.size // 2))
+        self.busy_once(2)
+        self.assertWhole(self.download())
+        told = [text for text in self.notes if text]
+        self.assertEqual(told[:3], [store.REFETCH_NOTE, store.busy_note(30), store.REFETCH_NOTE])
 
 
 class CutTest(Case):

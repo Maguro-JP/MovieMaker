@@ -1755,6 +1755,34 @@ class Editor(QMainWindow):
                 self.chat.input.setPlainText(f"{seconds}秒。全身の待機モーション。固定カメラ。両足は地面につけたまま呼吸に合わせ肩が上下し、重心がわずかに移る。顔は正面のまま一度まばたきし、元の姿勢に戻る。")
         self.chat.send()
 
+    def _draws_first(self, text, engine):
+        """資料絵を選んでいない文 text を、文章から最初の絵を描いて、絵から作る生成モデル engine で作れるか。
+
+        立ち絵の待機は、選んだ立ち絵を動かす物なので、描いて始めない。何を映すかの無い文と、絵を描けない PC では、今までどおり断る。"""
+        from .chat_video import require_picture, video_prompt
+        from .getting_started import can_draw
+        if engine not in PICTURE_ENGINES or not can_draw():
+            return False
+        try:
+            require_picture(video_prompt(text, 10, fit=True)[1], engine)
+        except ValueError:
+            return False
+        return True
+
+    def create_from_text(self, raw, backend):
+        """資料絵を選ばずに、絵から作る生成モデルで作る。最初の絵は、作成の始めに、文章から描く。"""
+        from .chat_video import DRAWN_FIRST, request_from_text, require_picture
+        engine, model_path = backend
+        req = request_from_text(raw, save_suggestion(self._settings), engine=engine, model_path=model_path,
+                                fps=self._video_fps(), stabilize=self.stabilize.isChecked())
+        if self._model_profile(engine, model_path):
+            req = replace(req, model_profile=self._model_profile(engine, model_path))
+        require_picture(req.prompt, engine)  # 秒数と fps の断りを先に出す
+        self.video_draft = req
+        self._late_notice = DRAWN_FIRST
+        self._start_new(req, listed=True)
+        return ""
+
     def create_from_art(self, raw, backend=None):
         """選んでいる資料絵から作る。backend は（生成モデル, 読み込み元）で、省くと「生成モデル」で選んだ物を使う。"""
         from .chat_video import request
@@ -1786,10 +1814,7 @@ class Editor(QMainWindow):
                               engine="portrait",reference=self.artwork,plan=plan)
             finally:
                 dialog.deleteLater()
-        if engine in PICTURE_ENGINES:
-            self._start_new(req, listed=True)
-        else:
-            self.start_instruction(req, listed=True)
+        self._start_new(req, listed=True)
         return ""
 
     def chat_command(self, raw):
@@ -1939,6 +1964,8 @@ class Editor(QMainWindow):
                 if not self.artwork:
                     raise ValueError("資料絵を選んでから送信してください。")
             if not self.artwork:
+                if self._draws_first(content, mode):
+                    return self.create_from_text(content, (mode, model_path)) or self._start_reply(notice)
                 raise ValueError(self._picture_needed())
             backend = {"backend":(mode,model_path)} if change_only else {}
             try:
@@ -2053,7 +2080,8 @@ class Editor(QMainWindow):
         # 直前の依頼だけを見ると、止めたあとに別の動画を 1 本作っただけで、続きから作れなくなる
         for prior in getattr(self, "_recent_orders", ()):
             same = all(getattr(prior, name) == getattr(req, name) for name in ("prompt", "engine", "seconds", "reference", "size"))
-            if same and long_movie.kept(prior):
+            # 場面の置き場の名前は、fps や画質などでも変わる。前の依頼ではなく、今の依頼で使える場面があるかを見る
+            if same and long_movie.kept(replace(req, seed=prior.seed)):
                 return prior.seed
         return self.instructions.take_seed()
 
@@ -2680,6 +2708,9 @@ class Editor(QMainWindow):
                     note = self._restore_request(_request_from_record(project.last_request, project.last_video))
                 except ValueError:
                     note = ("動画の指示は読み取れませんでした。", "")
+                else:
+                    if self.instructions.beyond:
+                        notes.append((self.instructions.beyond, ""))
                 if note:
                     notes.append(note)
             elif project.last_illustration:
@@ -3208,18 +3239,18 @@ class Editor(QMainWindow):
             else:
                 if engine in TEXT_MOVIES and (entry.get("model_path") and not entry.get("model_profile") or self.video_backend()[0] == engine):
                     same = self._use_model_of(entry)
-                self.instructions.restore_ai(entry)
+                more = self.instructions.restore_ai(entry)
             self._show_editor_tab(0)
             self.instructions.prompt.setFocus()
             return (f"作ったときの指示を、「指示」の欄に戻しました。{more}" if same else
-                    f"指示を戻しましたが、作ったときのモデル「{name}」が見つからないため、取得した {MOVIE_NAMES.get(engine)} で作ります。同じ動画にはなりません。")
+                    f"指示を戻しましたが、作ったときのモデル「{name}」が見つからないため、取得した {MOVIE_NAMES.get(engine)} で作ります。同じ動画にはなりません。{more}")
         same = self._use_model_of(entry)
         now = self._model_name(self.video_mode.currentData())
         said = f"作ったときの指示を、入力欄に戻しました。生成モデルは「{now}」です。" if same else (
             f"作ったときの指示を、入力欄に戻しました。作ったときの生成モデル「{name}」に切り替えられないため、"
             f"いまの「{now}」で作ります。同じ作り方にはなりません。")
         if self.video_backend()[0] not in TEXT_ENGINES:
-            self.instructions.give_seed(entry.get("seed"))  # 作ったときの数字で、同じ動画を作り直せるように
+            said += self.instructions.give_seed(entry.get("seed"))  # 作ったときの数字で、同じ動画を作り直せるように
             picture = entry.get("reference") or ""
             if picture and os.path.isfile(picture):
                 self.artwork = picture
@@ -3239,7 +3270,9 @@ class Editor(QMainWindow):
     def _reuse_history(self):
         row = self.history_list.currentRow()
         if row >= 0:
-            self.instructions.restore_ai(self._history_records[row])
+            told = self.instructions.restore_ai(self._history_records[row])
+            if told:
+                self.statusBar().showMessage(told)
             self._show_editor_tab(0)
             self.instructions.prompt.setFocus()
 

@@ -16,6 +16,7 @@ from . import fine_choice, own_picture
 from .ai_movie import generate
 from .atomic_output import atomic_output, publish_new_file
 from .cutting import probe, run_ffmpeg
+from .pipeline import BT709_TAGS
 from .disposal import own_work
 from .first_setup import rest_text
 from .media_check import require_decodable_video
@@ -155,7 +156,8 @@ def _share(events, seconds, engine):
         step = len(events) / count
         events = ["。".join(events[int(at * step):int((at + 1) * step)]) for at in range(count)]
     shares = [count // len(events) + (at < count % len(events)) for at in range(len(events))]
-    views = VIEWS if engine in TEXT else ("",)  # 資料絵の続きでは、カメラを切り替えると、つながらない
+    # 資料絵の続きでは、カメラを切り替えると、つながらない。AI 作画は、構図を替えると、絵を描き直して別の絵になる
+    views = VIEWS if engine in TEXT and engine != "turbo" else ("",)
     parts = ["。".join(filter(None, (event, views[at % len(views)]))) for event, share in zip(events, shares) for at in range(share)]
     return [(part, seconds // count + (at < seconds % count)) for at, part in enumerate(parts)]
 
@@ -337,6 +339,10 @@ def _make(req, destination, check, stage, preview, folder):
                 head += f"（ここから全部で 約 {rest_text(spent / sum(made_seconds) * left)}）"
         if _usable(file):
             stage(head, "前の動画の場面を、そのまま使います。" if req.redo else "前に作った場面を使います。")
+        elif files and _same_picture(req, parts, at) and _enough(files[-1], seconds, req.fps):
+            # 描き直すと、別の絵になる。前の場面の終わりのコマから、同じ絵のまま逆向きに進めて続ける
+            stage(head, "前の場面と同じ絵のまま、カメラを折り返して続けます。")
+            atomic_output(file, lambda tmp: _turned(files[-1], tmp, seconds, req, check), ".mp4", publish=publish_new_file)
         else:
             def one(tmp):
                 nonlocal poster
@@ -365,6 +371,25 @@ def _make(req, destination, check, stage, preview, folder):
     if poster is None:
         poster = _first(files[0])
     return poster
+
+
+def _same_picture(req, parts, at):
+    """at 番目の場面が、前の場面と同じ 1 枚の絵の続きか。AI 作画で、同じ指示が続く所。"""
+    return req.engine == "turbo" and at > 1 and parts[at - 1][0] == parts[at - 2][0]
+
+
+def _enough(file, seconds, fps):
+    """file に、seconds 秒の場面を折り返して作れるだけのコマがあるか。"""
+    try:
+        return probe(file).duration * fps >= seconds * fps - 1
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _turned(before, destination, seconds, req, check):
+    """before を終わりのコマから逆向きに再生した、seconds 秒の場面を destination に作る。ほかの場面と同じ形式にして、つなげるようにする。"""
+    run_ffmpeg(["-i", str(before), "-an", "-vf", "reverse", "-frames:v", str(seconds * req.fps), "-c:v", "libx264", "-crf", str(req.crf),
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", *BT709_TAGS, str(destination)], lambda: check() or False)
 
 
 def _take_out(req, parts, folder, check):

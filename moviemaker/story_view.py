@@ -794,7 +794,7 @@ class StoryView(QDialog):
         self.invalidate()
 
     def portrait(self, previous=None, *, plan_only=False, from_chat=False):
-        from .motion_plan import MotionPlan
+        from .motion_plan import MotionPlan, new_seed
         from hashlib import sha256
         from PySide6.QtCore import QPointF
         from .save_location import selected_mp4
@@ -914,6 +914,8 @@ class StoryView(QDialog):
         restore = QPushButton("動作設定を開く（.motion.json）")
         form.addWidget(restore)
 
+        opened = []  # 開いた動作設定のシード。同じ動画を作り直せるように、新しい数字に替えない
+
         def load_settings():
             path,_ = QFileDialog.getOpenFileName(dialog,"動作設定",filter="動作設定 (*.motion.json)")
             if not path:
@@ -925,6 +927,7 @@ class StoryView(QDialog):
                 return
 
             apply_settings(plan)
+            opened[:] = [plan.seed]
 
         def apply_settings(plan):
             points[:] = [QPointF(x*original.width()/src.width(),y*original.height()/src.height())
@@ -1004,7 +1007,8 @@ class StoryView(QDialog):
 
         plan = MotionPlan(digest,tuple(eyes),direction,smile,length,full.isChecked(),
                           nod.isChecked(),strength.value(),upscale,
-                          breeze.value() if full.isChecked() else 0)
+                          breeze.value() if full.isChecked() else 0,
+                          opened[0] if opened else new_seed())
         if plan_only:
             return plan
         suggested = "待機.mp4"

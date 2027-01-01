@@ -36,7 +36,8 @@ MAX_RANGE_RETRIES = len(STALL_WAITS)
 BUSY_CODES = (429, 503)
 MAX_BUSY_RETRIES = 3
 BUSY_WAIT_DEFAULT = 10
-BUSY_WAIT_MAX = 60
+# Hugging Face の回数制限は 5 分の枠で数え、断るときに、枠が空くまでの秒数を Retry-After で返す。枠の長さまでは、言われたとおりに待つ
+BUSY_WAIT_MAX = 300
 _WAIT_SLICE = 0.5
 _sleep = time.sleep
 # いまの取得の、中止を確かめる関数。モデルごとの取得の窓口（_open）を通さずに、_open_url へ渡す
@@ -67,6 +68,8 @@ OTHER_WAY = (f"モデルは {HOSTS} から取得します。別の回線（ス�
 RESTART_NOTE = "配布元が続きからの取得に応じないため、最初から取得します。"
 HOLD_NOTE = "ほかのアプリ（ウイルス対策など）がこのファイルを使っているため、終わるのを待っています（最長 2 分）。"
 CUT_NOTE = "通信が切れたため、つなぎ直しています。取得した分は残っています。"
+# 配布元が混雑で断ったときに、待っている間に出す。黙って待つと、止まったように見える
+BUSY_NOTE = "配布元が混み合っているため、{}待ってから、自動で続けます。"
 REFETCH_NOTE = "取りかけが壊れていたため、このファイルを最初から取り直しています。"
 
 
@@ -662,8 +665,15 @@ def _tell(progress, artifact, text, done):
         progress(artifact, done, artifact.size)
 
 
-def _open_busy_aware(open_stream, cancel):
-    """配布元が混雑で断ったら（429/503）、Retry-After だけ待って最大 MAX_BUSY_RETRIES 回取り直す。"""
+def busy_note(wait):
+    """配布元が混雑で断って待っている間に出す文。wait は、待つ秒数。2 分からは、近い分で言う。"""
+    return BUSY_NOTE.format(f"約 {round(wait)} 秒" if wait < 120 else f"約 {int(wait / 60 + 0.5)} 分")
+
+
+def _open_busy_aware(open_stream, cancel, tell=None):
+    """配布元が混雑で断ったら（429/503）、Retry-After だけ待って最大 MAX_BUSY_RETRIES 回取り直す。
+
+    tell には、待つ前に、待つ秒数を渡す（画面に、待っている理由を出すため）。"""
     busy = 0
     while True:
         current = _cancel_now.set(cancel)
@@ -676,6 +686,8 @@ def _open_busy_aware(open_stream, cancel):
             with suppress(Exception):
                 exc.close()
             busy += 1
+            if tell is not None and wait >= 1:
+                tell(wait)
             _wait(wait, cancel)
         finally:
             _cancel_now.reset(current)
@@ -1027,11 +1039,11 @@ def aside_note(paths) -> str:
         f"、ほか {len(paths) - 1} 件" if len(paths) > 1 else "")
 
 
-def _open_from(artifact, start, opener, resume, cancel):
-    """start からの続きを開く。(応答, 続きか) を返し、配布元が Range に応じなければ最初から開く。"""
+def _open_from(artifact, start, opener, resume, cancel, busy=None):
+    """start からの続きを開く。(応答, 続きか) を返し、配布元が Range に応じなければ最初から開く。busy は、混雑で待つ前に呼ぶ。"""
     if start:
         try:
-            return _open_busy_aware(lambda: resume(artifact, start), cancel), True
+            return _open_busy_aware(lambda: resume(artifact, start), cancel, busy), True
         except ModelRangeError:
             pass
         except HTTPError as exc:
@@ -1040,7 +1052,7 @@ def _open_from(artifact, start, opener, resume, cancel):
             # 断られた応答の後始末。通信の失敗と、中身の無い応答（閉じる物が無い）だけを見逃す。
             with suppress(OSError, HTTPException, AttributeError, KeyError):
                 exc.close()
-    return _open_busy_aware(lambda: opener(artifact), cancel), False
+    return _open_busy_aware(lambda: opener(artifact), cancel, busy), False
 
 
 def _line_failure(error, name, worked, kept):
@@ -1102,7 +1114,8 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
             count = 0
             # 進んだかは、これまでの一番先より先へ行けたかで見る。最初から取り直す配布元で、同じ所で切れ続けても終わるように
             best = stalls = 0
-            cut_told = False
+            cut_told = busy_told = False
+            under = ""  # 混雑の待ちが済んだら戻す知らせ（取り直している理由）
             if resume is None:
                 dst.truncate(0)
             while chunk := dst.read(CHUNK_SIZE):
@@ -1117,26 +1130,36 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
 
             def again():
                 """つなぎ直す前に待つ。進まないまま、決めた回数を使い切っていれば False。"""
-                nonlocal stalls, cut_told
+                nonlocal stalls, cut_told, busy_told
                 if stalls >= MAX_RANGE_RETRIES:
                     return False
                 wait = STALL_WAITS[min(stalls, len(STALL_WAITS) - 1)]
                 stalls += 1
                 if wait and not cut_told:
                     cut_told = True
+                    busy_told = False  # 混雑の文は、切れた知らせに替わった
                     _tell(progress, artifact, CUT_NOTE, count)
                 _wait(wait, cancel)
                 return True
+
+            def tell_busy(wait):
+                # 切れた知らせは、この文に替わる。待ちが済んだあとにまた切れたら、伝え直す
+                nonlocal busy_told, cut_told
+                busy_told, cut_told = True, False
+                _tell(progress, artifact, busy_note(wait), count)
 
             while True:
                 while count != artifact.size:
                     _cancelled(cancel)
                     try:
-                        stream, continued = _open_from(artifact, count, opener, resume, cancel)
+                        stream, continued = _open_from(artifact, count, opener, resume, cancel, tell_busy)
                     except (OSError, HTTPException) as exc:
                         if resume is None or not line["worked"] or not _is_cut(exc) or not again():
                             raise
                         continue
+                    if busy_told:
+                        busy_told = False
+                        _tell(progress, artifact, under, count)
                     with stream as src:
                         _cancelled(cancel)
                         first = None if continued else _first(src, artifact, count, cancel)
@@ -1192,6 +1215,7 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
                 dst.truncate()
                 note = getattr(progress, "note", None)
                 if note is not None:
+                    under = REFETCH_NOTE
                     note(artifact, REFETCH_NOTE)
                 if progress is not None:
                     progress(artifact, 0, artifact.size)
