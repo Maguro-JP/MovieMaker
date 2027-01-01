@@ -5,10 +5,25 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, 
 
 
 class Canvas(QLabel):
+    plays = False  # 絵を押すと再生できるときに真。再生の印を、絵の真ん中に重ねる
+
     def paintEvent(self, event):
         super().paintEvent(event)
-        if self.text() or not self.pixmap().isNull():
+        if not self.pixmap().isNull():
+            if self.plays:
+                self._paint_play_mark()
             return
+        if self.text():
+            return
+        self._paint_waves()
+
+    def _paint_play_mark(self):
+        shown = self.pixmap().deviceIndependentSize()
+        p = QPainter(self)
+        _play_mark(p, QRectF(self.rect()).center(), min(44.0, max(18.0, min(shown.width(), shown.height()) * .11)))
+        p.end()
+
+    def _paint_waves(self):
         w,h = self.width(), self.height()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -26,6 +41,20 @@ class Canvas(QLabel):
             curve.cubicTo(.25*w,h*(.22+i*.023),.64*w,h*(1.32-i*.016),w,h*(.61+i*.01))
             p.drawPath(curve)
         p.end()
+
+
+def _play_mark(p, center, radius):
+    """丸の中に三角の、再生の印。絵の色に埋もれないよう、暗い丸に明るい縁と三角で描く。"""
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor(255, 255, 255, 230), max(2.0, radius / 14)))
+    p.setBrush(QColor(12, 14, 24, 170))
+    p.drawEllipse(center, radius, radius)
+    tip = QPainterPath()
+    tip.moveTo(center.x() - radius * .28, center.y() - radius * .42)
+    tip.lineTo(center.x() + radius * .46, center.y())
+    tip.lineTo(center.x() - radius * .28, center.y() + radius * .42)
+    tip.closeSubpath()
+    p.fillPath(tip, QColor(255, 255, 255, 240))
 
 
 class Mark(QWidget):
@@ -70,7 +99,7 @@ EXAMPLES = (
     "朝の港を船が出る。嵐の海を進む。虹の出た島に着く 15秒",  # 長い動画も作れることと、その書き方を見せる
 )
 FIRST_NOTE = "はじめての方も、文を書いて押すだけです。準備が要るときは、その場で案内します。"
-NOTE = "長さは「30秒」のように書きます（180 秒まで）。\n続けて書いた出来事は、書いた順の場面になります。"  # 行の終わりで 1 字だけ折り返さないように、文で分ける
+NOTE = "長さは「30秒」（180 秒まで）、縦の動画は「縦長で」のように書きます。\n続けて書いた出来事は、書いた順の場面になります。"  # 行の終わりで 1 字だけ折り返さないように、文で分ける
 EMPTY_NOTE = "作りたい動画を、上の欄に書いてください。下の例文を押しても入ります。"
 EMPTY_ONLY = "作りたい動画を、上の欄に書いてください。"  # 例文が入らない大きさのとき
 AGAIN_NOTE = "まだ動画はできていません。文は残してあり、もう一度押せます。理由は「チャット」にあります。"

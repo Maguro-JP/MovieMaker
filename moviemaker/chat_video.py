@@ -280,6 +280,56 @@ def variant(previous, change, reference, output, *, engine, fps):
                    seed=(previous.seed+1)%2147483648)
 
 
+# 文に書かれた、画面の向き。絵の中身を言う言葉（「縦長の窓」「正方形の箱」「横向きの女性」）で向きを変えないよう、
+# 動画や画面を指す語か、形を言い切る助詞が続く物だけを読む。
+_FOR_PHONE = (r"(?:(?:スマホ|スマートフォン|携帯|TikTok|ティックトック|インスタ(?:グラム)?|Instagram|YouTube ?ショート|ショート(?:動画)?|リール)"
+              r"(?:用|向け)(?:に|の)?[ \u3000]*)?")
+_RATIO = r"(?<![\d０-９:：]){}[ ]?[:：][ ]?{}(?![\d０-９:：])"
+_SHAPE_WORDS = (
+    ("tall", r"縦長|縦型|縦向き|縦位置|縦画面|縦動画|縦(?=の?(?:動画|画面|映像))|" + _RATIO.format("(?:9|９)", "(?:16|１６)")),
+    ("wide", r"横長|横型|横画面|横動画|横(?=の?(?:動画|画面|映像))|" + _RATIO.format("(?:16|１６)", "(?:9|９)")),
+    ("square", r"正方形|真四角|ましかく|スクエア|" + _RATIO.format("(?:1|１)", "(?:1|１)")),
+)
+_SHAPE_TAIL = (r" ?(?:の?(?:動画|画面|映像|ムービー|サイズ|比率))?"
+               r"(?:を?(?:作って|作成して|生成して|お願い(?:します)?)(?:ください)?|で|に(?:して)?(?=[、。 \u3000\n]|$)|(?=[、。 \u3000\n]|$))"
+               r"[、。]?[ \u3000]*")
+_SHAPE = re.compile(_FOR_PHONE + "(?:" + "|".join(f"(?P<{name}>{words})" for name, words in _SHAPE_WORDS) + ")" + _SHAPE_TAIL)
+
+# 文章だけから作る生成モデルの、縦と正方形の大きさ。横は、生成モデルごとのいつもの大きさのまま。
+# Wan は 832×480、480×832、624×624 で作ってから、この大きさに合わせる（generate_ai.wan_size）。
+SHAPED = {"turbo": {"tall": (720, 1280), "square": (1080, 1080)},
+          "wan14": {"tall": (480, 832), "square": (624, 624)},
+          "wan": {"tall": (360, 640), "square": (480, 480)}}
+_ASPECT = {"tall": (720, 1280), "square": (1080, 1080)}
+
+
+def shaped(text):
+    """依頼の文から（向き, 向きの言葉を除いた文）を読む。向きは "tall"、"wide"、"square" で、書かれていなければ ""。
+
+    向きの言葉を文に残すと、絵の指示として訳され、出来事の数（長さ）にも数えられるので、読んだら除く。
+    2 つ書かれていたら、先の物を使う。"""
+    found = ""
+    def take(match):
+        nonlocal found
+        found = found or match.lastgroup
+        return ""
+    rest = _SHAPE.sub(take, text)
+    if not found:
+        return "", text
+    return found, re.sub(r"[ \u3000]{2,}", " ", rest).strip(" \u3000、。\n")
+
+
+def shaped_size(engine, shape):
+    """文章だけから作る生成モデル engine で、shape の向きに作る大きさ。横と、向きを決めていない生成モデルは None。"""
+    return SHAPED.get(engine, {}).get(shape)
+
+
+def shape_text(size):
+    """横でない大きさを、返事に書く形にする。横は、いつもの形なので書かない。"""
+    width, height = size
+    return "" if width > height else f"{'縦' if height > width else '正方形'} {width}×{height}"
+
+
 def _anchored(text):
     return bool(re.search(r"待機|元の姿勢に戻|\bidle\b", text, re.I))
 
@@ -290,12 +340,16 @@ DRAWN_FIRST = "資料絵が選ばれていないので、文章から最初の�
 def request_from_text(text, output, *, engine, model_path="", seed=41, fps=60, stabilize=False):
     """資料絵を選ばずに、絵から作る生成モデル engine へ送った文の依頼。最初の絵は、作成の始めに文章から描く（reference は空）。
 
-    絵が無いので、寸法は横長（16:9）に近い物を選ぶ。"""
+    絵が無いので、寸法は、文に書かれた向き（書かれていなければ横長の 16:9）に近い物を選ぶ。"""
+    shape, text = shaped(text)
+    if shape and not text:
+        raise ValueError(NO_PICTURE_NOTICE)  # 向きだけの文では、最初の絵を描けない
+    aspect = _ASPECT.get(shape, (1280, 720))
     if engine == "ltx":
         from .ltx_input import reference_size
-        size = reference_size(1280, 720)
+        size = reference_size(*aspect)
     else:
-        size = closest_size(1280, 720, engine)
+        size = closest_size(*aspect, engine)
     from .long_movie import read
     seconds, prompt = read(text, engine)
     return Request(prompt, None, seconds, output_fps(text, fps), str(output), stabilize=stabilize, size=size, anchor=_anchored(text),

@@ -1958,13 +1958,14 @@ class Editor(QMainWindow):
         notice = NEW_VIDEO_NOTICE if self.last_video and not edit and not chosen and (default or has_edit_word(t)) else ""
         notice = "\n".join(filter(None, (self._text_only_note, notice)))
         if not edit and mode in TEXT_ENGINES and not t.startswith(("再生成","別案","作り直し")):
-            from .chat_video import output_fps
+            from .chat_video import output_fps, shaped
             content = without_generate_mark(raw)
+            shape, told = shaped(content)  # 向きの言葉は、長さを読む前に除く。残すと、出来事の 1 つに数えられる
             try:
-                seconds, prompt = long_movie.read(content, mode)
+                seconds, prompt = long_movie.read(told, mode)
             except ValueError as exc:
                 raise self._explain_length(exc, mode, model_path) from exc
-            self._start_text(prompt, seconds, output_fps(content,self._video_fps()), marked=content != raw)
+            self._start_text(prompt, seconds, output_fps(content,self._video_fps()), marked=content != raw, shape=shape)
             return self._start_reply(notice)
         # 資料絵を使わない前回の作成は、選択中の動画モデルにかかわらず「再生成」で作り直せる。
         again = t.startswith(("再生成","別案","作り直し"))
@@ -1997,8 +1998,13 @@ class Editor(QMainWindow):
             req = self.last_request
             change = raw.lstrip()[3:].lstrip(" ：:") if t.startswith("再生成") else raw.lstrip()[2 if t.startswith("別案") else 4:].lstrip(" ：:")
             if req.engine in TEXT_ENGINES:
-                from .chat_video import added_length, variant_change
-                seconds,rest = added_length(variant_change(raw) or change, long_movie.LONGEST)
+                from .chat_video import added_length, shaped, shaped_size, variant_change
+                asked = variant_change(raw) or change
+                shape, unshaped = shaped(asked)
+                if shape:  # 向きを変える作り直し。向きの言葉は絵の指示に足さず、前の大きさの場面を、新しい大きさの動画に混ぜない
+                    asked = change = unshaped
+                    req = replace(long_movie.settled(req), size=shaped_size(req.engine, shape) or MOVIE_SIZES.get(req.engine,(1280,720)))
+                seconds,rest = added_length(asked, long_movie.LONGEST)
                 if seconds is not None:
                     req,change = long_movie.of_length(req,seconds),rest
                 if change and req.parts:
@@ -2061,13 +2067,15 @@ class Editor(QMainWindow):
             self.open_studio(paths=[self.last_video],chat=True,command="" if t in ("編集","動画編集") else raw,**note)
         return ""
 
-    def _start_text(self, prompt, seconds, fps, *, marked):
-        """文章だけの依頼を、いまの生成モデルで始める。marked は、「生成: 」の印を外した文か。"""
-        from .chat_video import require_picture
+    def _start_text(self, prompt, seconds, fps, *, marked, shape=""):
+        """文章だけの依頼を、いまの生成モデルで始める。marked は、「生成: 」の印を外した文か。shape は、文に書かれた画面の向き。"""
+        from .chat_video import NO_PICTURE_NOTICE, require_picture, shaped_size
         engine, model_path = self.video_backend()
         drawing = engine == "turbo"
+        if shape and not prompt.strip(" \u3000、。"):
+            raise ValueError(NO_PICTURE_NOTICE)  # 向きだけの文では、映す物が無い
         req = Request(prompt,None,seconds,fps,save_suggestion(self._settings),
-                      size=MOVIE_SIZES.get(engine,(1280,720)),engine=engine,model_path=model_path,
+                      size=shaped_size(engine, shape) or MOVIE_SIZES.get(engine,(1280,720)),engine=engine,model_path=model_path,
                       model_profile=self._model_profile(engine, model_path),
                       density=self._picture_density() if drawing else fine_choice.STANDARD,
                       stabilize=not drawing and self.stabilize.isChecked())
@@ -2109,15 +2117,16 @@ class Editor(QMainWindow):
 
         使えない秒数と fps は、断らずに作れる値へ合わせて、返事で伝える。"""
         from .chat_commands import without_generate_mark
-        from .chat_video import output_fps, video_prompt
+        from .chat_video import output_fps, shaped, video_prompt
         if self.job is not None:
             raise ValueError("プレビュー・書き出しが終わってから生成してください。")
         content = without_generate_mark(raw)
+        shape, told = shaped(content)
         limit = long_movie.longest(self.video_backend()[0])
-        seconds, prompt = long_movie.read(content, self.video_backend()[0], fit=True)
+        seconds, prompt = long_movie.read(told, self.video_backend()[0], fit=True)
         notes = []
         try:
-            video_prompt(long_movie.whole_length(content), limit)
+            video_prompt(long_movie.whole_length(told), limit)
         except ValueError:
             notes.append(f"作れる長さは 1〜{limit} 秒なので、{seconds} 秒にしました。")
         try:
@@ -2125,7 +2134,7 @@ class Editor(QMainWindow):
         except ValueError:
             fps = self._video_fps()
             notes.append(f"書かれた fps では出力できないので、{fps} fps にしました。")
-        self._start_text(prompt, seconds, fps, marked=content != raw)
+        self._start_text(prompt, seconds, fps, marked=content != raw, shape=shape)
         return self._start_reply("\n".join(notes))
 
     def _start_reply(self, notice):
@@ -3041,8 +3050,10 @@ class Editor(QMainWindow):
             self.preview.setPixmap(self._picture.scaled(self.preview.size() - QSize(14, 14),
                                                          Qt.AspectRatioMode.KeepAspectRatio,
                                                          Qt.TransformationMode.SmoothTransformation))
-        # 大きな絵は、押せば動くと思われる。押せるときだけ、指の形と説明で伝える
-        if self._picture_plays():
+        # 大きな絵は、押せば動くと思われる。押せるときだけ、再生の印と、指の形と説明で伝える
+        self.preview.plays = self._picture_plays()
+        self.preview.update()
+        if self.preview.plays:
             self.preview.setCursor(Qt.CursorShape.PointingHandCursor)
             self.preview.setToolTip("押すと再生します。")
         else:
@@ -3457,7 +3468,10 @@ class Editor(QMainWindow):
         several = "" if split else one_cut.note(req.prompt, req.engine, req.seconds) if req.engine in TEXT_ENGINES else ""
         self._story_text = req.prompt if several else ""
         self.story_button.setVisible(bool(several))
-        self.conversation.post("\n".join(filter(None, (f"作成中  {model}  {req.seconds}秒  シード {req.seed}", note, split, several))))
+        from .chat_video import shape_text
+        shape = shape_text(req.size) if isinstance(req.size, tuple) and len(req.size) == 2 else ""
+        started = "  ".join(filter(None, ("作成中", model, f"{req.seconds}秒", shape, f"シード {req.seed}")))
+        self.conversation.post("\n".join(filter(None, (started, note, split, several))))
         self._instruction_job = InstructionJob(req, self)
         if req.engine in ("wan14","wan14i","wan","vace","wan22","ltx"):
             native = 16 if req.engine in ("wan14","wan14i","wan","vace") else 24
