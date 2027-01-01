@@ -38,6 +38,7 @@ from .pipeline import MAX_FPS, find_ffmpeg, make_from_keyframes
 from .playback import Playback
 from .pngcodec import read_png, write_png
 from .project import REQUEST_PATHS, Project, Segment, load_project
+from .progress_share import Share
 from .provider import load_original_frames
 from .reference_picture import load as load_reference
 from .wan_a14b import DREW_SMALL
@@ -138,6 +139,7 @@ def _atomic_project(path: str, project: Project) -> None:
 # 編集画面から作成を頼める方式と、寸法の 1 辺の上限。保存した指示を戻すときの検査に使う。
 FOUND_PICTURES = 8  # 「絵」の欄に並べる、この PC で見つけた画像モデルの数。ほかは、ファイルを選ぶ窓から選べる
 PICK_OWN = 0  # 「絵」の欄の「手持ちのモデルを選ぶ…」。作り方ではなく、ファイルを選ぶ窓を開く
+STOP_MAKING = "動画作成を停止"
 PICTURE = "video/picture"  # チャットで選んだ、AI 作画の絵の作り方（依頼の density の値）
 FINE_OFFERED = "video/fineOffered"  # 「きれいな絵」を、もう勧めたか
 FINE_BUTTON = f"「{fine_choice.NAME}」を取得…"
@@ -723,7 +725,7 @@ class Editor(QMainWindow):
         scroll.setWidget(tools)
         scroll.setMinimumHeight(78)  # 低い画面でも「生成モデル」までは見え、残りの高さを返事の欄に回す
         self.chat.layout().insertWidget(1,scroll,1)
-        self.chat_stop = QPushButton("動画作成を停止")
+        self.chat_stop = QPushButton(STOP_MAKING)
         self.chat_stop.clicked.connect(self.stop_instruction)
         self.chat_stop.hide()
         self.chat.layout().insertWidget(2,self.chat_stop)
@@ -789,6 +791,13 @@ class Editor(QMainWindow):
         self.work_stage.setTextFormat(Qt.TextFormat.PlainText)
         self.work_stage.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(self.work_stage, 1)
+        # 文だけでは、全体のどの辺りかが分からない。全体の割合を、棒と数字で出す
+        self.work_bar = QProgressBar()
+        self.work_bar.setRange(0, 100)
+        self.work_bar.setFormat("全体 %p%")
+        self.work_bar.setFixedWidth(220)
+        row.addWidget(self.work_bar)
+        self._share = Share()
         self.work_progress = self._panel("進み", "movie-progress", progress_view, area.TopDockWidgetArea)
         self.work_progress.hide()
         # 作成の知らせが何分も変わらない段でも、止まって見えないように、かかった時間を進める。低い窓でも見える所に置く
@@ -3464,6 +3473,7 @@ class Editor(QMainWindow):
         self.instructions.set_busy(True)
         self._output_controls()
         self.work_stage.setText("始めています…")
+        self._progress_begin()
         self._pace = None
         self._work_began = time.monotonic()
         self._work_timer.start()
@@ -3605,10 +3615,22 @@ class Editor(QMainWindow):
         elif title == fine_choice.NAME and fine_choice.INSTEAD in detail:
             self.conversation.post(detail)
             self._standard_why = detail
-        self.work_stage.setText(f"{title}：{detail}" + self._time_left(title, detail))
+        share = self._share.tell(title, detail)
+        self.work_bar.setValue(share)
+        self.chat_stop.setText(f"{STOP_MAKING}（全体 {share}%）")
+        self.work_stage.setText(f"全体 {share}%　{title}：{detail}" + self._time_left(title, detail))
         self.statusBar().showMessage(self.work_stage.text())
         if self._picture.isNull():
             self._render_preview(self.timeline.currentRow())
+
+    def _progress_begin(self):
+        """全体の割合を、0 から数え直す。"""
+        self._share = Share()
+        self.work_bar.setValue(0)
+        self.chat_stop.setText(f"{STOP_MAKING}（全体 0%）")
+
+    def _progress_end(self):
+        self.chat_stop.setText(STOP_MAKING)
 
     def _time_left(self, title, detail):
         """「6 / 30 ステップ」や「6 / 50」のように数えられる段の、残り時間の目安。まだ当てにならない間は空。
@@ -3731,6 +3753,7 @@ class Editor(QMainWindow):
         self._refresh_pictures()  # 描いた時間から、目安を出し直す
         self._update_rate()
         self.chat_stop.hide()
+        self._progress_end()
         self._fit_chat_tools()
         if (self._instruction_result[1] or self._instruction_result[2]) and self._from_chat:
             self._return_text()  # 失敗したときも、止めたときも、打ち直させない
