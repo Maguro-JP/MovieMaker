@@ -155,6 +155,17 @@ class _Own(_Base):
         return done
 class StableDiffusionXLPipeline(_Own): pass
 class StableDiffusionPipeline(_Own): pass
+class _Redraw(_Own):
+    """渡された絵を描き直す側。描く寸法は、渡された絵の寸法になる。"""
+    def __call__(self, **kw):
+        from PIL import Image
+        _log({"redraw": list(kw["image"].size), "strength": kw["strength"], "steps": kw["num_inference_steps"],
+              "guidance": kw["guidance_scale"], "negative": bool(kw["negative_prompt"]), "prompt": kw["prompt"]})
+        for step in range(int(kw["num_inference_steps"] * kw["strength"])):
+            kw["callback_on_step_end"](self, step, 0, {})
+        return SimpleNamespace(images=[Image.new("RGB", kw["image"].size, (40, 90, 160))])
+class StableDiffusionXLImg2ImgPipeline(_Redraw): pass
+class StableDiffusionImg2ImgPipeline(_Redraw): pass
 '''
 
 
@@ -192,6 +203,20 @@ class DrawTest(test_ai_worker_e2e.WorkerEndToEndTest):
         self.assertIn((own_picture.NAME, "25 / 25 ステップ"), stages)
         self.assertFalse(self.logged("load"), "標準の絵のモデルは要りません。")
         self.assertFalse((self.root / "hub").exists(), "何も取得しません。")
+
+    def test_a_scene_that_goes_on_is_drawn_on_the_picture_before(self):
+        """出来事が替わる場面の絵は、前の場面の終わりの絵を元に、同じモデルで描く。文章から描き直すと、人と場所が替わる。"""
+        stages = self.draw(reference=str(self.reference))
+        self.assertEqual(self.logged("single")[0]["single"], "StableDiffusionXLImg2ImgPipeline")
+        self.assertEqual(self.logged("redraw"), [{"redraw": [1344, 768], "strength": own_picture.CHAIN_STRENGTH, "steps": 25, "guidance": 6.,
+                                                  "negative": True, "prompt": "sea sea, sunset"}])
+        self.assertFalse(self.logged("call"), "文章からは描きません。")
+        self.assertIn((own_picture.NAME, "15 / 15 ステップ"), stages)  # 描き直すのは、歩数の一部
+        self.assertNotIn((own_picture.NAME, "25 / 25 ステップ"), stages)
+        own_picture.remember(write(self.root / "b.safetensors", SD15))
+        self.draw(reference=str(self.reference))
+        self.assertEqual(self.logged("single")[0]["single"], "StableDiffusionImg2ImgPipeline")
+        self.assertEqual(self.logged("redraw")[0]["redraw"], [832, 448])
 
     def test_an_sd15_model_uses_its_own_way(self):
         own_picture.remember(write(self.root / "b.safetensors", SD15))

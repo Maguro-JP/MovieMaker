@@ -550,7 +550,8 @@ def draw_own(folder, check, stage, config):
         raise RuntimeError(f"{label}が見つかりません。移動したか、入れてあるドライブが外れています。" + OWN_FAILED)
     if reason := own_picture.examine(path)[1]:
         raise RuntimeError(f"{label}を使えません。{reason}" + OWN_FAILED)
-    config = dict(engine="own", folder=str(folder), checkpoint=path, prompt=config["prompt"], size=config["size"], seed=config["seed"])
+    config = dict(engine="own", folder=str(folder), checkpoint=path, prompt=config["prompt"], size=config["size"], seed=config["seed"],
+                  **({"start": config["start"]} if config.get("start") else {}))
     try:
         python = ai_python()
         if _uses_gpu(python) and not gpu_failure.known(python):
@@ -885,6 +886,8 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         if req.engine == "turbo":
             # カメラの言葉は絵の指示から外し、描いた絵の中でカメラを動かして表す。
             camera, config["prompt"] = wanted(req.prompt)
+            if req.reference:  # 長い動画の続きの場面（long_movie）。文章から描き直すと人と場所が替わるので、前の場面の終わりの絵を元に描く
+                config["start"] = str(Path(req.reference).resolve())
         if getattr(req,"model_path",""):
             config["model_path"] = req.model_path
         if getattr(req,"model_profile",""):
@@ -922,7 +925,8 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         elif req.engine == "turbo":
             if req.density == own_picture.OWN:
                 draw_own(folder, check, notify, config)
-            elif req.density != fine_choice.FINE or not draw_fine(folder, check, notify, config):
+            # 「きれいな絵」は、文章からしか描けない。続きの絵は、前の絵を元に描ける標準の絵で描く（long_movie.plan_note が伝える）
+            elif req.density != fine_choice.FINE or config.get("start") or not draw_fine(folder, check, notify, config):
                 draw_picture(folder, check, notify, config)
             count, moving = req.seconds * req.fps, True
         elif portrait or drawings:
