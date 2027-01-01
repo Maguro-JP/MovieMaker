@@ -418,9 +418,10 @@ def request_plan(req, *, chosen=True):
 
     選んでいない人の依頼は、この PC で最初に選ばれる生成モデルで作る（first_setup.Plan の None）。
     """
-    from . import first_setup, own_picture
+    from . import first_setup, long_movie, own_picture
     japanese = bool(re.search(r"[ぁ-ヿ一-鿿]", req.prompt))
     engine = req.engine
+    follower = long_movie.follower(req)  # 長い動画の続きの場面を作るモデル。頼んだ生成モデルのまま作るときだけ要る
     if not chosen and needs_setup():
         engine = None
     if req.model_path and not req.model_profile:
@@ -428,10 +429,11 @@ def request_plan(req, *, chosen=True):
         engine = ""
     if not engine and req.engine in GPU_ENGINES and needs_gpu_setup():
         # 自分で選んだフォルダーのモデルでも、GPU 用の準備をしないと動かない
-        plan = first_setup.Plan(req.engine, japanese=False, model_path=req.model_path)
+        plan = first_setup.Plan(req.engine, japanese=False, model_path=req.model_path, follower=follower)
         plan.japanese = japanese  # GPU を使えないと分かって AI 作画に替わったときは、翻訳モデルも入れる
         return plan
-    plan = first_setup.Plan(engine, japanese=japanese, model_path=req.model_path, own_picture=req.density == own_picture.OWN)
+    plan = first_setup.Plan(engine, japanese=japanese, model_path=req.model_path, own_picture=req.density == own_picture.OWN,
+                            follower="" if engine is None else follower)
     if req.model_path and not req.model_profile and japanese:
         plan.add_broken_translator()
     if req.model_path:

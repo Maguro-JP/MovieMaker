@@ -12,7 +12,7 @@ import re
 import shutil
 import time
 
-from . import fine_choice, own_picture
+from . import fine_choice, first_setup, own_picture
 from .ai_movie import generate
 from .atomic_output import atomic_output, publish_new_file
 from .cutting import probe, run_ffmpeg
@@ -25,6 +25,15 @@ from .scene_split import scenes
 
 TEXT = ("turbo", "wan14", "wan")  # 文章だけで作れる生成モデル
 GOES_ON = ("wan14i", "h3", "wan22", "ltx")  # 資料絵を最初のコマにする生成モデル。前の場面の最後のコマを渡せば、続きになる
+# 文章から作る生成モデルのうち、2 場面目からを、絵から作る生成モデルで、前の場面の最後のコマから続ける物。
+# 場面ごとに文章から作ると、場面が替わるたびに、人と場所が別の物になる
+FOLLOWERS = {"wan14": "wan14i"}
+_FOLLOWER_NAMES = {"wan14i": "画像から動画 / Wan 2.2 A14B"}  # 生成モデルの一覧に出ている名前
+NO_FOLLOWER = ("5 秒を超える動画は、2 場面目からを、前の場面の終わりから続けて作ります。それに使う「{name}」のモデルが、この PC にありません。\n"
+               "ヘルプメニューの「モデル一覧…」で取得してから、もう一度送ってください。5 秒までの動画は、このモデルなしで作れます。")
+GOES = "2 場面目からは、前の場面の終わりから続けて作ります。"
+EACH = ("場面ごとに文章から作るので、場面が替わると、人や場所が替わることがあります。"
+        "同じ絵のまま続けるときは、生成モデルを「文章から動画 / Wan 2.2 A14B」に替えます。")
 ENGINES = (*TEXT, *GOES_ON, "vace")
 LONGEST = 180   # 頼める長さ（秒）
 LONGEST_FROM_PICTURE = 60  # 資料絵から続けて作る長さ。続けるほど、元の絵から少しずつ離れる
@@ -156,8 +165,8 @@ def _share(events, seconds, engine):
         step = len(events) / count
         events = ["。".join(events[int(at * step):int((at + 1) * step)]) for at in range(count)]
     shares = [count // len(events) + (at < count % len(events)) for at in range(len(events))]
-    # 資料絵の続きでは、カメラを切り替えると、つながらない。AI 作画は、構図を替えると、絵を描き直して別の絵になる
-    views = VIEWS if engine in TEXT and engine != "turbo" else ("",)
+    # 前の場面から続ける所では、カメラを切り替えると、つながらない。AI 作画は、構図を替えると、絵を描き直して別の絵になる
+    views = VIEWS if engine in TEXT and engine != "turbo" and engine not in FOLLOWERS else ("",)
     parts = ["。".join(filter(None, (event, views[at % len(views)]))) for event, share in zip(events, shares) for at in range(share)]
     return [(part, seconds // count + (at < seconds % count)) for at, part in enumerate(parts)]
 
@@ -168,8 +177,8 @@ _STYLED = re.compile(r"風(?=$|[、。，,．.\s　]|[のにで])(?<!の風)(?<!
 
 def style(req):
     """画風が書かれていないときに、どの場面にも足す画風。足さないと、場面ごとに、写真と絵が入れ替わる。"""
-    if req.engine not in TEXT or req.density == own_picture.OWN or _STYLED.search(req.prompt):
-        return ""  # 資料絵と手持ちのモデルには、もともとの画風がある
+    if req.engine not in TEXT or req.engine in FOLLOWERS or req.density == own_picture.OWN or _STYLED.search(req.prompt):
+        return ""  # 資料絵と手持ちのモデルには、もともとの画風がある。前の場面から続ける動画は、最初の場面の画風のまま続く
     return "、実写風" if re.search("[ぁ-んァ-ヶ一-龥]", req.prompt) else ", photorealistic"
 
 
@@ -180,7 +189,17 @@ def parts_of(req):
 
 def goes_on(req):
     """場面が、前の場面の最後のコマから続くか。続くときは、1 つを替えると、その後ろも合わなくなる。"""
-    return req.engine in GOES_ON and not req.anchor
+    return (req.engine in GOES_ON or req.engine in FOLLOWERS) and not req.anchor
+
+
+def follower(req):
+    """req の 2 場面目からを作る、絵から作る生成モデル。1 場面の動画と、場面ごとに作る生成モデルでは空。"""
+    return FOLLOWERS.get(req.engine, "") if len(parts_of(req)) > 1 else ""
+
+
+def follower_ready(engine):
+    """続きの場面を作る生成モデル engine のモデルが、この PC にあるか。"""
+    return first_setup.model_ready(engine)
 
 
 def redo(req, movie, at, text="", again=0):
@@ -228,7 +247,9 @@ def plan_note(req):
         after = "から後ろ" if goes_on(req) and req.redo < len(parts) else "だけ"
         return f"{len(parts)} 場面のうち、{req.redo} 場面目{after}を作り直します。前の動画は残ります。\n{req.redo}. {_shown(text)}（{seconds}秒）"
     rows = [f"{at}. {_shown(text)}（{seconds}秒）" for at, (text, seconds) in enumerate(parts, 1)]
-    return f"{len(parts)} 場面に分けて作り、1 本の動画につなぎます。{LOOK if style(req) else ''}\n" + "\n".join(rows)
+    # AI 作画は、出来事ごとに絵を描く作り方そのものなので、ここでは伝えない
+    how = GOES if follower(req) else EACH if req.engine in TEXT and req.engine != "turbo" else ""
+    return f"{len(parts)} 場面に分けて作り、1 本の動画につなぎます。{how}{LOOK if style(req) else ''}\n" + "\n".join(rows)
 
 
 _VIEW = re.compile("。(?:" + "|".join(filter(None, VIEWS)) + ")$")
@@ -266,6 +287,8 @@ def _keep(req, parts):
     # 使っていない項目は数えない。版が替わっても、途中で止めた動画の続きから作れるように
     marks = {name: value for name, value in vars(req).items() if name != "destination" and (value or name not in ("parts", "redo", "made_from"))}
     marks["look"] = style(req)
+    if req.engine in FOLLOWERS:  # 場面ごとに文章から作っていた版の場面を、続きの場面と混ぜない（そこで絵が替わる）
+        marks["follows"] = FOLLOWERS[req.engine]
     # 同じ名前のまま中身が替わった絵やモデルで作った場面を、混ぜない
     if req.reference:
         marks["reference"] = sha256(Path(req.reference).read_bytes()).hexdigest()
@@ -316,6 +339,9 @@ def _make(req, destination, check, stage, preview, folder):
     parts = parts_of(req)
     if len(parts) == 1:
         return generate(req, destination, check, stage, preview)
+    follow = follower(req)
+    if follow and not follower_ready(follow):  # 最初の場面を何分も掛けて作ってから、止まらないように
+        raise ValueError(NO_FOLLOWER.format(name=_FOLLOWER_NAMES[follow]))
     folder.mkdir(parents=True, exist_ok=True)
     look = style(req)
     own_work(folder)
@@ -327,11 +353,13 @@ def _make(req, destination, check, stage, preview, folder):
     for at, (prompt, seconds) in enumerate(parts, 1):
         check()
         file = folder / f"clip-{at:02d}.mp4"
-        reference = req.reference
+        scene, reference = req, req.reference
         # 同じ指示が続く所は、シードを変える。同じままだと、同じ映像が繰り返される
         seed = (req.seed + sum(text == prompt for text, _ in parts[:at - 1])) % 2 ** 31
-        if files and req.engine in GOES_ON and not req.anchor:
+        if files and goes_on(req):
             reference = str(_last(files[-1], folder / f"last-{at - 1:02d}.png"))
+            if follow:  # 続きのモデルは、アプリの置き場の物を、作成の処理が探す
+                scene = replace(req, engine=follow, model_path="", model_profile="")
         head = f"場面 {at} / {len(parts)}"
         if made_seconds and spent > 10 * len(made_seconds):  # すぐに終わる物では、目安を出さない
             left = sum(length for later, (_, length) in enumerate(parts[at - 1:], at) if not (folder / f"clip-{later:02d}.mp4").exists())
@@ -346,7 +374,7 @@ def _make(req, destination, check, stage, preview, folder):
         else:
             def one(tmp):
                 nonlocal poster
-                made = generate(replace(req, prompt=prompt + look, seconds=seconds, reference=reference, seed=seed), tmp, check,
+                made = generate(replace(scene, prompt=prompt + look, seconds=seconds, reference=reference, seed=seed), tmp, check,
                                 lambda title, detail: stage(title if title in _KEPT_TITLES else f"{head}　{title}", detail), preview)
                 poster = made if at == 1 else poster
             began = time.monotonic()
