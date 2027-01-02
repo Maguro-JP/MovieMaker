@@ -168,6 +168,45 @@ class FetchTest(Case):
         self.fetch([self.put("comfy/x.safetensors", b"?" * len(self.big))])
         self.assertEqual(sorted(self.fetched), ["unet/big.safetensors", "vae/small.safetensors"])
 
+    def test_changed_source_after_own_scan_is_not_reported_verified(self):
+        for changed in ("in-place", "replace"):
+            with self.subTest(changed=changed):
+                item = self.files[0]
+                mine = self.put(f"comfy/{changed}.safetensors", self.big)
+                own = store.OwnFiles([mine], (item,))
+                bad = b"?" * len(self.big)
+                if changed == "replace":
+                    self.put(f"comfy/{changed}.new", bad).replace(mine)
+                else:
+                    mine.write_bytes(bad)
+                hub = self.root / f"hub-{changed}"
+                target = hub / item.path
+                part = store._partial_path(target)
+                part.parent.mkdir(parents=True)
+                part.write_bytes(b"B")
+                with store.using_own(own):
+                    with self.assertRaises(store.ModelInvalidError):
+                        store._install(hub, (item,), self.opener, resume=self.opener)
+                self.assertEqual(part.read_bytes(), b"B")
+                self.assertEqual(mine.read_bytes(), bad)
+                self.assertEqual(self.fetched, [])
+
+    def test_all_borrowed_files_are_rechecked_and_partial_is_removed(self):
+        item = self.files[0]
+        mine = self.put("comfy/x.safetensors", self.big)
+        own = store.OwnFiles([mine], (item,))
+        target = self.hub / item.path
+        part = store._partial_path(target)
+        part.parent.mkdir(parents=True)
+        part.write_bytes(b"B")
+        with store.using_own(own):
+            states = store._install(self.hub, (item,), self.opener, resume=self.opener)
+        self.assertEqual(states[0].status, "verified")
+        self.assertTrue(os.path.samefile(mine, target))
+        self.assertEqual(sha256(target.read_bytes()).hexdigest(), item.sha256)
+        self.assertFalse(part.exists())
+        self.assertEqual(self.fetched, [])
+
     def test_the_file_of_the_other_app_stays_when_ours_is_deleted(self):
         mine = self.put("comfy/x.safetensors", self.big)
         self.fetch([mine])
@@ -178,6 +217,8 @@ class FetchTest(Case):
 class ScreenTest(FetchTest):
     test_only_what_is_lacking_is_fetched = test_another_drive_gets_a_copy = None
     test_a_file_of_the_same_size_but_not_the_same_is_not_used = test_the_file_of_the_other_app_stays_when_ours_is_deleted = None
+
+    test_changed_source_after_own_scan_is_not_reported_verified = test_all_borrowed_files_are_rechecked_and_partial_is_removed = None
 
     def setUp(self):
         super().setUp()

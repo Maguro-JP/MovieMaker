@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import errno
 import hashlib
 import hmac
@@ -513,18 +513,24 @@ def using_own(own):
 _link = os.link
 
 
-def _borrow(states):
-    """own にある物を、写さずにつなげる。同じドライブなら、場所も時間も使わない。つなげない物は、取得のときに写す。
+def _borrow(states, root, progress, cancel):
+    """own にある物を、写さずにつなげる。同じドライブなら容量を増やさない。つなげない物は、取得のときに写す。
 
-    中身は OwnFiles が照合してあるので、照合済みとして返す。"""
+    OwnFiles の照合後に元のファイルが書き換わることもある。つないだ先を公式の SHA-256 と照合してから、照合済みにする。"""
     own, out = _own.get(), []
     for state in states:
         if own is not None and state.status == "missing" and own.has(state.artifact):
-            with suppress(OSError):
+            _cancelled(cancel)
+            try:
                 state.path.parent.mkdir(parents=True, exist_ok=True)
                 _link(own.paths()[state.artifact.sha256].resolve(), state.path)
-                state = replace(state, status="verified")
-                _partial_path(state.path).unlink(missing_ok=True)  # 途中まで取得してあった分は、もう要らない
+            except OSError:
+                pass  # 別のドライブなどでつなげない場合は、取得時に写して照合する
+            else:
+                state = _check_all(root, (state.artifact,), progress, cancel)[0]
+                if state.status == "verified":
+                    with suppress(OSError):
+                        _partial_path(state.path).unlink(missing_ok=True)  # 照合済みになったら取りかけは不要
         out.append(state)
     return tuple(out)
 
@@ -1405,7 +1411,7 @@ def back_note(root, spare):
 
 
 def _install_at(root, files, opener, progress, cancel, resume, line, mark):
-    states = _borrow(_check_all(root, files, progress, cancel))
+    states = _borrow(_check_all(root, files, progress, cancel), root, progress, cancel)
     invalid = [_shown(root, s.path) for s in states if s.status == "invalid"]
     wanted = [s.artifact for s in states if s.status != "verified"]
     if wanted and Path(root.anchor).exists() and (error := _refusal(root, wanted)):
@@ -1436,8 +1442,8 @@ def _install_at(root, files, opener, progress, cancel, resume, line, mark):
             raise ModelStoreError(f"保存先の空き容量が足りません（必要: 約{format_size(needed)}・{needed:,} バイト、空き: 約{format_size(free)}・{free:,} バイト）。"
                                   + (f"{SPACE_HINT}。{_partial_note(partials)}" if partials else f"{_SPACE_LEAD}{KEPT_VERIFIED}"))
     if not missing:
-        # Everything was already checked above; nothing was written, so a
-        # second full read would only double the time on large models.
+        # Everything (including newly borrowed files) was checked above.
+        # A second full read would only double the time on large models.
         return states
     mark.take(make=True)
     for item in states:
