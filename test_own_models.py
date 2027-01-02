@@ -1,4 +1,5 @@
 """ほかのアプリが置いたモデルを見つけて使い回し、同じ物をもう一度取得させないこと。"""
+from dataclasses import replace
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -202,7 +203,7 @@ class ScreenTest(FetchTest):
     def test_the_amount_and_the_fetch_leave_out_what_the_pc_has(self):
         self.put("home/Downloads/mine.safetensors", self.big)
         own_models.scan()
-        self.assertEqual(self.view.remaining(self.profile, self.hub), len(self.small))
+        self.assertEqual(self.view.remaining(self.profile, self.hub), len(self.big) + len(self.small))
         dialog = self.view.ModelDownloadView(cache=self.hub, profile=self.profile)
         self.addCleanup(dialog.deleteLater)
         self.assertFalse(dialog.own_button.isHidden())
@@ -226,6 +227,125 @@ class ScreenTest(FetchTest):
         self.assertEqual(states(), [FOUND, LACK])
         self.assertIn("300 バイト", window.summary.text())
         window.accept()
+
+
+class OwnCandidateConsentTest(ScreenTest):
+    test_the_amount_and_the_fetch_leave_out_what_the_pc_has = None
+    test_a_file_the_person_downloaded_is_taken_by_hand = None
+
+    def size_fixture(self, large):
+        if large:
+            self.big, self.small = b"B" * 5_000_000, b"S" * 300_000
+            self.files = tuple(store.ModelFile(path, len(data), sha256(data).hexdigest())
+                               for path, data in ((self.files[0].path, self.big), (self.files[1].path, self.small)))
+            self.profile = replace(self.profile, files=self.files, total_bytes=len(self.big) + len(self.small))
+
+    def initial_plan(self):
+        from moviemaker import first_setup
+        self.enterContext(patch.object(first_setup, "hub_folder", return_value=self.hub))
+        self.enterContext(patch.object(self.view, "wan_a14b_profile", return_value=self.profile))
+        self.enterContext(patch.object(first_setup, "translator_ready", return_value=True))
+        self.enterContext(patch.object(first_setup.getting_started, "ai_state", return_value=("gpu", "")))
+        self.enterContext(patch.object(first_setup.getting_started, "needs_setup", return_value=False))
+        self.enterContext(patch.object(first_setup.getting_started, "needs_gpu_setup", return_value=False))
+        self.assertFalse(first_setup.model_ready("wan14"))
+        return first_setup, first_setup.Plan("wan14")
+
+    def exercise(self, good_big, good_small, large=False, tight=False):
+        from moviemaker.own_models_view import FOUND, OwnModelsView
+        self.size_fixture(large)
+        big = self.big if good_big else b"?" * len(self.big)
+        small = self.small if good_small else b"?" * len(self.small)
+        originals = (self.put("home/Downloads/big.safetensors", big),
+                     self.put("home/Downloads/small.safetensors", small))
+        own_models.scan()
+        total = len(self.big) + len(self.small)
+        window = OwnModelsView(None, self.profile, self.hub)
+        self.addCleanup(window.deleteLater)
+        self.until(lambda: window.job is None)
+        with patch.object(store.LocalFiles, "_sum", side_effect=AssertionError("画面で SHA を計算しました")):
+            window.show_state()
+            self.assertEqual([window.table.item(row, 2).text() for row in range(2)], [FOUND, FOUND])
+            self.assertIn("未照合", window.summary.text())
+            self.assertIn("最大", window.summary.text())
+            self.assertNotIn("全部あります", window.summary.text())
+            self.assertEqual(self.view.remaining(self.profile, self.hub), total)
+            first_setup, plan = self.initial_plan()
+            self.assertIn("未照合", first_setup.fetch_note("wan14"))
+            self.assertIn("最大", first_setup.fetch_note("wan14"))
+            self.assertNotIn("取得済みです", first_setup.fetch_note("wan14"))
+            self.assertEqual(len(plan.items), 1)
+            self.assertEqual((plan.items[0].size, plan.items[0].space, plan.items[0].rough), (total, total, True))
+            self.assertIn("最大", first_setup.notes(plan))
+            facts = first_setup.Facts(plan)
+            table = first_setup.PlanTable(plan)
+            self.addCleanup(facts.deleteLater)
+            self.addCleanup(table.deleteLater)
+            self.assertIn("未照合", facts.note.text())
+            self.assertEqual(table.total.text(), first_setup.size_text(total))
+            dialog = self.view.ModelDownloadView(cache=self.hub, profile=self.profile)
+            self.addCleanup(dialog.deleteLater)
+            self.assertIn("未照合", dialog.amount())
+            self.assertIn("最大", dialog.amount())
+        window.accept()
+        from collections import namedtuple
+        Disk = namedtuple("Disk", "total used free")
+        with patch("shutil.disk_usage", return_value=Disk(10**9, 0, 0 if tight else 10**9)):
+            self.assertEqual(plan.shortage(), [])
+            self.assertEqual(plan.space()[0][1], total)
+            dialog.consent.setChecked(True)
+            dialog.start(True)
+            self.until(lambda: dialog.worker is None)
+        if tight and not (good_big and good_small):
+            self.assertEqual(self.fetched, [])
+            self.assertFalse(dialog.already_present())
+            self.assertIn("空き容量", dialog.message.text())
+        else:
+            expected = [item.path for item, good in zip(self.files, (good_big, good_small)) if not good]
+            self.assertEqual(sorted(self.fetched), sorted(expected))
+            self.assertTrue(dialog.already_present())
+            self.assertEqual((self.hub / self.files[0].path).read_bytes(), self.big)
+            self.assertEqual((self.hub / self.files[1].path).read_bytes(), self.small)
+        self.assertEqual([path.read_bytes() for path in originals], [big, small])
+
+    def test_small_all_match(self):
+        self.exercise(True, True)
+
+    def test_small_partial_match(self):
+        self.exercise(True, False)
+
+    def test_small_no_match(self):
+        self.exercise(False, False)
+
+    def test_large_all_match(self):
+        self.exercise(True, True, large=True)
+
+    def test_large_partial_match(self):
+        self.exercise(True, False, large=True)
+
+    def test_large_no_match(self):
+        self.exercise(False, False, large=True)
+
+    def test_all_match_needs_no_space(self):
+        self.exercise(True, True, tight=True)
+
+    def test_mismatch_without_space_stops_before_transport(self):
+        self.exercise(False, False, tight=True)
+
+    def test_managed_files_and_partial_bytes_still_reduce_the_remaining_amount(self):
+        self.put("hub/" + self.files[0].path, self.big)
+        self.put("home/Downloads/candidate.safetensors", b"?" * len(self.small))
+        own_models.scan()
+        # The partial-file scanner is independent of external candidate discovery.
+        with patch.object(self.view, "_partials", return_value=((self.files[1].path, 100),)):
+            self.assertEqual(self.view.remaining(self.profile, self.hub), len(self.small) - 100)
+        self.assertEqual(tuple(self.view.own_candidates(self.profile, self.hub)), (self.files[1],))
+
+    def test_reuse_still_reduces_the_remaining_amount(self):
+        self.put("home/Downloads/candidate.safetensors", self.big)
+        own_models.scan()
+        profile = replace(self.profile, reuse=lambda *_: len(self.small))
+        self.assertEqual(self.view.remaining(profile, self.hub), len(self.big))
 
 
 if __name__ == "__main__":

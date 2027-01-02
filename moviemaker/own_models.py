@@ -288,4 +288,4 @@ def summary():
     if not holding:
         return "この PC で、ほかのアプリのモデルは見つかっていません。"
     more = f"、ほか {len(holding) - 2} か所" if len(holding) > 2 else ""
-    return f"この PC にあるモデルを使い回します（{'、'.join(map(str, holding[:2]))}{more}）。"
+    return f"この PC でモデルの候補を見つけました（{'、'.join(map(str, holding[:2]))}{more}）。中身は使う前に照合します。"
