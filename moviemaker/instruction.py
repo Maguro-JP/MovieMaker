@@ -583,14 +583,17 @@ class Instructions(QWidget):
         return self.seed.value()
 
     def _restore(self, entry):
-        from .getting_started import first_engine, offered
+        from .getting_started import first_engine, offered, replaced
+        told = ""
         if not offered(entry["engine"]):  # 前の版の、もう使わない動画モデルの指示
-            entry = dict(entry, engine=first_engine())
+            first = first_engine()
+            told = replaced(*(self.engine.itemText(self.engine.findData(engine)).split("  /  ")[-1] for engine in (entry["engine"], first)))
+            entry = dict(entry, engine=first)
         self.engine.setCurrentIndex(self.engine.findData(entry["engine"]))
         self.prompt.selectAll()
         self.prompt.insertPlainText(entry["prompt"])
         # 記録の値は、欄の範囲の外のことがある（プロジェクトの fps は 120 まで読む）。長さと fps は近い値にし、黙って違う動画にならないよう、伝える。
-        told = self.give_seed(entry.get("seed"))
+        told += self.give_seed(entry.get("seed"))
         for widget, key, name, unit in ((self.seconds, "seconds", "長さ", "秒"), (self.fps, "fps", "フレームレート", "fps")):
             value = entry.get(key)
             if type(value) is int:
