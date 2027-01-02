@@ -54,6 +54,10 @@ if ($Models) {
 }
 $exe = Join-Path $dir "MovieMaker.exe"
 if (-not (Test-Path $exe)) { throw "Installed EXE not found." }
+$sourceIcon = (Resolve-Path "moviemaker/app-icon.png").Path
+$installedIcon = Join-Path $dir "_internal\moviemaker\app-icon.png"
+if (-not (Test-Path $installedIcon)) { throw "Installed app icon not found." }
+if ((Get-FileHash $sourceIcon).Hash -ne (Get-FileHash $installedIcon).Hash) { throw "Installed app icon differs from the approved source." }
 $test = Start-Process -FilePath $exe -ArgumentList "--smoke-test" -PassThru
 if (-not $test.WaitForExit(90000)) {
   Stop-Process -Id $test.Id -Force -ErrorAction SilentlyContinue

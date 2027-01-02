@@ -4186,6 +4186,8 @@ def _desktop_smoke(app, window):
     """凍結後も簡易指示と編集の双方を実ファイルで検査する。モデル AI は対象外。"""
     from .smoke_checks import PROMPT, require_bundled_ffmpeg, verify_red_ball
     app.processEvents()
+    if app.windowIcon().isNull() or window.windowIcon().isNull():
+        return 33  # 同梱したアプリのアイコンを読み込めない
     bundled = None
     if getattr(sys, "frozen", False):
         try:
@@ -4292,6 +4294,7 @@ def create_application():
     # 窓を 1 つも作らないうちに入れる。あとから入れると、もう作ったボタンの文字は変わらない。
     qt_japanese.install(app)
     app.setApplicationName("MovieMaker")
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("app-icon.png"))))
     app.setStyle("Fusion")
     palette = app.palette()
     palette.setColor(QPalette.ColorRole.Window, QColor("#151922"))
