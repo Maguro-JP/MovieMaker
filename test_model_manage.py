@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -387,11 +388,16 @@ class ScreenTest(ScreenCase):
         window = self.open()
         window.say("「SD-Turbo」を削除しました。約 3 MB の空きができました。")
         window.show()
-        QApplication.processEvents()
         parts = [window.used, window.result, window.remove, window.details, *(each for each in window.findChildren(QPushButton) if each is not window.remove)]
-        areas = [QRect(each.mapTo(window, each.rect().topLeft()), each.size()) for each in parts]
+        until = time.monotonic() + 5
+        while True:  # 窓の大きさと並びは、出したあとに何回かに分けて決まる。決まった形を見る
+            QApplication.processEvents()
+            areas = [QRect(each.mapTo(window, each.rect().topLeft()), each.size()) for each in parts]
+            if all(window.rect().contains(area) for area in areas) or time.monotonic() > until:
+                break
+            time.sleep(.02)
         for at, area in enumerate(areas):
-            self.assertTrue(window.rect().contains(area), parts[at].text())
+            self.assertTrue(window.rect().contains(area), f"{parts[at].text()} {area} が {window.rect()} に収まらない")
             self.assertFalse([parts[other].text() for other in range(at) if area.intersects(areas[other])], parts[at].text())
 
 
