@@ -1,5 +1,6 @@
 """文章から作る動画モデル Wan 2.2 A14B を、選べて、取得した物で作り、前の版の設定と動画も使い続けられることを確かめる。"""
 from dataclasses import replace
+from hashlib import sha256
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +12,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from moviemaker import (cleanup, first_setup, getting_started, local_video, model_catalog_view, model_download_view,
-                        wan21_model_store, wan22_model_store, wan_a14b_model_store as model)
+                        wan21_model_store, wan22_model_store, wan_a14b, video_model_store, wan_a14b_model_store as model)
 from moviemaker.desktop import Editor, _downloaded_video_folder
 from moviemaker.instruction import Instructions, Request
 from moviemaker.story import CANVASES, ENGINES, SIZES, scene_limit
@@ -37,11 +38,16 @@ class TextMovieTest(unittest.TestCase):
         for name in ("MOVIEMAKER_WAN", "MOVIEMAKER_WAN14", "MOVIEMAKER_WAN22", "MOVIEMAKER_LTX", "MOVIEMAKER_VIDEO_MODE"):
             os.environ.pop(name, None)
         for module, names in ((model, ("_FILES", "_FULL_FILES")), (wan21_model_store, ("_FILES",)), (wan22_model_store, ("_FILES",))):
-            for name in names:  # 本物の大きさのファイルは置けないので、一覧の大きさを 4 バイトにする
-                self.enterContext(patch.object(module, name, tuple(replace(item, size=4) for item in getattr(module, name))))
+            for name in names:  # 本物の代わりに、4 バイトの実ファイルを照合する
+                files = tuple(replace(item, size=4, sha256=sha256(b"0000").hexdigest()) if module is model
+                              else replace(item, size=4) for item in getattr(module, name))
+                self.enterContext(patch.object(module, name, files))
+        # Reader identity is checked against the official manifest dimensions; only this fixture uses tiny files.
+        self.enterContext(patch.object(wan_a14b, "READER_SIZES", {3: (4,) * 3, 5: (4,) * 5}))
+        self.enterContext(patch.object(video_model_store, "_request_stream", side_effect=AssertionError("local fixture: no download")))
 
-    def fetch(self, module, files=None):
-        root = module.snapshot_root(self.root)
+    def fetch(self, module, files=None, cache=None):
+        root = module.snapshot_root(self.root if cache is None else cache)
         for item in files or module._FILES:
             (root / item.path).parent.mkdir(parents=True, exist_ok=True)
             (root / item.path).write_bytes(b"0000")
@@ -68,11 +74,24 @@ class TextMovieTest(unittest.TestCase):
         return not box.view().isRowHidden(at)
 
     def test_the_best_fetched_model_is_used(self):
-        self.assertEqual(getting_started.text_movie(), "wan14")
-        self.fetch(wan21_model_store)
-        self.assertEqual(getting_started.text_movie(), "wan")  # 取得してある人に、数十 GB の取得を求めない
-        self.fetch(model)
-        self.assertEqual(getting_started.text_movie(), "wan14")
+        for files in (model._FILES, model._FULL_FILES):
+            with self.subTest(len(files)), TemporaryDirectory() as folder, patch.dict(os.environ, placed(folder)[0]):
+                cache = placed(folder)[1]
+                self.assertEqual(getting_started.text_movie(), "wan14")
+                self.fetch(wan21_model_store, cache=cache)
+                self.assertEqual(getting_started.text_movie(), "wan")  # 取得してある人に、数十 GB の取得を求めない
+                root = self.fetch(model, files, cache)
+                self.assertEqual(getting_started.text_movie(), "wan")  # サイズだけでは照合済み扱いをしない
+                self.assertEqual(model.verified_root(cache), root)
+                self.assertEqual(getting_started.text_movie(), "wan14")
+                self.damage_same_size(root / files[0].path)
+                self.assertEqual(getting_started.text_movie(), "wan")  # 変わったファイルを使わせない
+
+    @staticmethod
+    def damage_same_size(path):
+        before = path.stat()
+        path.write_bytes(b"1111")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
 
     def test_either_set_of_files_is_enough(self):
         for files in (model._FILES, model._FULL_FILES):
@@ -82,9 +101,26 @@ class TextMovieTest(unittest.TestCase):
                 for item in files:
                     (root / item.path).parent.mkdir(parents=True, exist_ok=True)
                     (root / item.path).write_bytes(b"0000")
+                self.assertFalse(first_setup.model_ready("wan14"))
+                self.assertEqual(model.readiness(root), "check")
+                self.assertEqual(local_video.identify(root), "wan14")
+                self.assertEqual(model.verified_root(placed(folder)[1]), root)
+                self.assertTrue((root / wan_a14b.READER_CHOICE).is_file())
+                record = wan_a14b.reader_record(root)
+                self.assertTrue(record.valid)
+                self.assertEqual(record.count, sum(item.path.startswith("text_encoder/model-") for item in files))
+                self.assertEqual(model.readiness(root), "verified")
                 self.assertTrue(first_setup.model_ready("wan14"))
                 self.assertEqual(local_video.identify(root), "wan14")
-                (root / files[0].path).unlink()
+                path = root / files[0].path
+                self.damage_same_size(path)
+                self.assertFalse(first_setup.model_ready("wan14"))
+                with self.assertRaises(video_model_store.ModelStoreError):
+                    model.verified_root(placed(folder)[1])
+                path.write_bytes(b"0000")
+                self.assertEqual(model.verified_root(placed(folder)[1]), root)
+                self.assertTrue(first_setup.model_ready("wan14"))
+                path.unlink()
                 self.assertFalse(first_setup.model_ready("wan14"))
 
     def test_a_half_fetched_model_is_refused_before_it_starts(self):
@@ -95,11 +131,23 @@ class TextMovieTest(unittest.TestCase):
         self.assertEqual(_downloaded_video_folder("wan14"), "")
 
     def test_the_worker_is_given_the_fetched_folder(self):
-        root = self.fetch(model)
-        self.assertEqual(_downloaded_video_folder("wan14"), str(root))
-        env = {}
-        local_video.configure({"engine": "wan14", "model_path": str(root), "model_profile": "wan22-a14b"}, env)
-        self.assertEqual((env["MOVIEMAKER_WAN14"], env["HF_HUB_OFFLINE"]), (str(root), "1"))
+        for files in (model._FILES, model._FULL_FILES):
+            with self.subTest(len(files)), TemporaryDirectory() as folder, patch.dict(os.environ, placed(folder)[0]):
+                cache = placed(folder)[1]
+                root = self.fetch(model, files, cache)
+                config = {"engine": "wan14", "model_path": str(root), "model_profile": "wan22-a14b"}
+                self.assertEqual(_downloaded_video_folder("wan14"), "")
+                with self.assertRaisesRegex(ValueError, "確認"):
+                    local_video.configure(config, {})
+                self.assertEqual(model.verified_root(cache), root)
+                self.assertEqual(_downloaded_video_folder("wan14"), str(root))
+                env = {}
+                local_video.configure(config, env)
+                self.assertEqual((env["MOVIEMAKER_WAN14"], env["HF_HUB_OFFLINE"]), (str(root), "1"))
+                self.damage_same_size(root / files[0].path)
+                self.assertEqual(_downloaded_video_folder("wan14"), "")
+                with self.assertRaisesRegex(ValueError, "確認"):
+                    local_video.configure(config, {})
 
     def test_a_new_person_sees_only_the_new_model(self):
         editor = self.editor()
