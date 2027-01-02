@@ -56,8 +56,26 @@ def seconds():
     return _WORK / max(1, min(8, (os.cpu_count() or 4) // 2))  # Windows が数えるのは、1 つの芯を 2 つに見せた数
 
 
-def minutes():
-    return f"約 {max(1, round(seconds() / 60))} 分"
+_WORN = re.compile("服|衣|(?<![到密])着(?![いかきく陸地水])|脱[いぐ]|変身|ドレス|コート|スーツ|ワンピース|シャツ|セーター|パーカー|ジャケット|スカート|ズボン|マント|鎧|甲冑|ローブ|袴|"
+                   "エプロン|パジャマ|マフラー|帽子")
+
+
+def beside(look, scene):
+    """場面の文 scene の後ろに足す一言と、見本を見る重み。
+
+    見本は左隣に並べた絵として見せるので、見本の文 look にもいる人と動物を「左の絵と同じ」と言う。日本語で言うと、写真の場面でも、人がアニメの絵になる。"""
+    from .story import ANIMAL, in_both
+    names = in_both(look, scene)
+    if not names:
+        return "", 1  # 景色だけの場面に見本を強く見せると、見本の海や暗さが、次の森の場面にも残る
+    changed = set(_WORN.findall(scene)) - set(_WORN.findall(look))  # 着替えた場面や、別の服を書いた場面
+    same = "face and fur" if all(map(ANIMAL.search, names)) else "face and hair" if changed else "face, hair and clothes"
+    return f" (the same {' and '.join(names)} with the same {same} as in the picture on the left)", 2
+
+
+def minutes(pictures=1):
+    """絵を描く時間の目安。pictures は、何枚分か（見本を見ながら描く場面は、見本の計算も要るので 2 枚分）。"""
+    return f"約 {max(1, round(seconds() * pictures / 60))} 分"
 
 
 def drawn_size(size):
@@ -65,17 +83,18 @@ def drawn_size(size):
     return picture_size(*size)
 
 
-def remember(spent):
+def remember(spent, pictures=1):
     """描き終えた時間を、次の目安に使う。"""
-    pc_memory.write(RECORD, {"area": AREA, "seconds": round(spent)})
+    pc_memory.write(RECORD, {"area": AREA, "seconds": round(spent / pictures)})
 
 
-def time_left(done, spent):
+def time_left(done, spent, pictures=1):
     """ここまで（0〜1）に spent 秒かかったときの、残りの秒数。
 
     描き始めは、ファイルを初めて読む時間が混ざって遅く見えるので、この PC の目安から始め、2 割進むまでに、測った速さへ移す。"""
     measured = min(1, done / .2)
-    pace = measured * spent / done + (1 - measured) * seconds() if done else seconds()
+    guess = seconds() * pictures
+    pace = measured * spent / done + (1 - measured) * guess if done else guess
     return pace * (1 - done)
 
 

@@ -754,7 +754,7 @@ class StoryView(QDialog):
         turbo = engine in ("turbo", "standard", "fine")
         if engine == "fine":
             size = SIZES[CANVASES[self.canvas.currentText()][1]]
-            self.engine_info.setText(f"{ENGINES[engine]}：" + (fine_choice.missing() or f"{fine_choice.size_text(size)}します。1 場面の絵に{fine_choice.minutes()}が目安です。")
+            self.engine_info.setText(f"{ENGINES[engine]}：" + (fine_choice.missing() or f"{fine_choice.size_text(size)}します。絵を描く時間は、最初の場面が{fine_choice.minutes()}、ほかの場面は最初の絵を見本にするので{fine_choice.minutes(2)}が目安です。")
                                      + fine_choice.CAMERA_ONLY)
         elif turbo:
             draft = engine == "turbo"

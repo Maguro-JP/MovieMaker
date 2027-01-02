@@ -498,19 +498,23 @@ def draw_fine(folder, check, stage, config):
         stage(fine_choice.NAME, reason)
         return False
     folder, began = Path(folder), _now()
-    stage(fine_choice.NAME, f"絵を描く準備をしています。この PC では{fine_choice.minutes()}が目安です。")
+    told = dict(engine="fine", folder=str(folder), words=fine_prompt(config["prompt"]), seed=config["seed"],
+                drawn=fine_choice.drawn_size(config["size"]), patience=FINE_SILENCE)
+    if config.get("look"):
+        same, weight = fine_choice.beside(config["look"], config["prompt"])
+        told.update(look_words=fine_prompt(config["look"]), look_seed=config["look_seed"], look_weight=weight, words=told["words"] + same)
+    pictures = 2 if config.get("look") else 1  # 見本も一緒に計算する
+    stage(fine_choice.NAME, f"絵を描く準備をしています。この PC では{fine_choice.minutes(pictures)}が目安です。")
 
     def tell(title, detail):
         if title != FINE_PROGRESS:
             stage(title, detail)
             return
         done, text = detail
-        rest = max(1, round(fine_choice.time_left(done, _now() - began) / 60))
+        rest = max(1, round(fine_choice.time_left(done, _now() - began, pictures) / 60))
         stage(fine_choice.NAME, f"{text}　{done * 100:.0f}%　残り 約 {rest} 分" if done < 1 else text)
     try:
-        # prompt で渡すと、使わない翻訳モデルまで用意して照合する
-        run_on_cpu(folder, check, tell, dict(engine="fine", folder=str(folder), words=fine_prompt(config["prompt"]), seed=config["seed"],
-                                             drawn=fine_choice.drawn_size(config["size"]), patience=FINE_SILENCE))
+        run_on_cpu(folder, check, tell, told)  # prompt と look の名前で渡すと、使わない翻訳モデルまで用意して照合する
         read_png(str(folder / "0000.png"))
     except (OSError, RuntimeError, ValueError) as exc:
         if _stopping(exc, check):
@@ -530,7 +534,7 @@ def draw_fine(folder, check, stage, config):
         stage(fine_choice.NAME, _fine_why)
         return False
     _fine_stopped_at = None
-    fine_choice.remember(_now() - began)
+    fine_choice.remember(_now() - began, pictures)
     stage(fine_choice.NAME, fine_choice.DONE)
     return True
 
@@ -926,8 +930,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         elif req.engine == "turbo":
             if req.density == own_picture.OWN:
                 draw_own(folder, check, notify, config)
-            # 「きれいな絵」は、文章からしか描けない。続きの絵は、前の絵を元に描ける標準の絵で描く（long_movie.plan_note が伝える）
-            elif req.density != fine_choice.FINE or config.get("start") or not draw_fine(folder, check, notify, config):
+            elif req.density != fine_choice.FINE or not draw_fine(folder, check, notify, config):
                 draw_picture(folder, check, notify, config)
             count, moving = req.seconds * req.fps, True
         elif portrait or drawings:

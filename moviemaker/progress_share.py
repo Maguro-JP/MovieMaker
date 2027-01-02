@@ -13,7 +13,9 @@ _TOP = 0.97  # 終わったと言われるまでの上限
 
 
 class Share:
-    def __init__(self):
+    def __init__(self, work=()):
+        """work は、場面ごとの手間の並び。場面の数と合わないときは、どの場面も同じとみなす。"""
+        self._work = list(work)
         self._done = 0.0
         self._scene = (1, 1)
         self._inside = 0.0
@@ -38,7 +40,9 @@ class Share:
             inside = min(_NEW_STAGE * len(self._titles), 0.5)
         self._inside = max(self._inside, inside)
         at, count = self._scene
-        whole = (min(max(at, 1), count) - 1 + min(self._inside, _TOP)) / count
+        at = min(max(at, 1), count)
+        work = self._work if len(self._work) == count else [1] * count
+        whole = (sum(work[:at - 1]) + work[at - 1] * min(self._inside, _TOP)) / sum(work)
         self._done = max(self._done, min(whole, _TOP))
         return self.percent
 

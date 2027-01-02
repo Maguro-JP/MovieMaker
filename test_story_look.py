@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QMessageBox, QPushButton  # noqa: E402
 
 from moviemaker import cleanup, story  # noqa: E402
 from moviemaker.desktop import Editor, create_application  # noqa: E402
-from moviemaker.story import ENGINES, Shot, Story, blended_path, content, key, made_before, made_path, sample_of, settled_looks, visual_path, visual_prompt  # noqa: E402
+from moviemaker.story import ENGINES, Shot, Story, blended_path, content, in_both, key, made_before, made_path, sample_of, settled_looks, visual_path, visual_prompt  # noqa: E402
 from moviemaker.story_view import StoryView  # noqa: E402
 
 SHOTS = (Shot("黒猫が路地裏を歩く"), Shot("黒猫が水たまりをのぞく"), Shot("黒猫が屋根で眠る", seconds=3))
@@ -88,6 +88,32 @@ class CastTest(unittest.TestCase):
         self.assertEqual(self.words(cast, "騎士が竜と戦う"), cast)
         self.assertEqual(self.words("黒猫、赤いドレスの少女", "猫が路地裏を歩く"), "黒猫")
         self.assertEqual(self.words("白いうさぎ、お母さん", "お母さんが手を振る"), "お母さん")
+
+    def test_every_kind_of_person_and_animal_is_known(self):
+        """「女性」や「画家」が人に数えられず、出ていない場面でも、その服が竜に移っていた。"""
+        for look, who in (("緑のコートの", "女性"), ("黒いスーツの", "男性"), ("白衣の", "画家"), ("制服の", "生徒"), ("白いドレスの", "花嫁"), ("赤い服の", "アイドル"),
+                          ("黄色いユニフォームの", "選手"), ("青い帽子の", "シェフ"), ("白い", "リス"), ("大きな", "ゾウ"), ("茶色い", "ウマ")):
+            with self.subTest(who):
+                self.assertEqual(self.words(f"{look}{who}、赤い竜", "竜が空を飛ぶ"), "赤い竜")
+                self.assertEqual(self.words(f"{look}{who}、赤い竜", f"{who}が空を見る"), look + who)
+        for thing in ("大きな家", "青いカメラ", "赤いトラック", "イギリスの街"):
+            with self.subTest(thing):
+                self.assertEqual(self.words(f"{thing}、赤い竜", "竜が空を飛ぶ"), f"{thing}、赤い竜")
+        for action in ("カメラが竜に寄る", "竜が神社の上を飛ぶ", "竜が王国を見下ろす"):  # カメ、神、王ではない
+            self.assertEqual(self.words("銀の鎧の騎士、赤い竜", action), "赤い竜")
+        for action in ("竜が人々を見下ろす", "竜が子供達を乗せる", "竜が王と話す"):
+            self.assertEqual(self.words("銀の鎧の騎士、赤い竜", action), "銀の鎧の騎士、赤い竜")
+
+    def test_the_ones_in_both_scenes_are_named(self):
+        """見本と場面のどちらにも出る人と動物。見本にいない者を「見本と同じ」と言うと、いない者を見本に探す。"""
+        for look, scene, both in (("少年が自転車で坂道を下る、実写風", "少年が砂浜に座る、実写風", ["少年"]),
+                                  ("女性が花屋の前に立つ。緑のコートの女性", "女性が本を読む。緑のコートの女性", ["女性"]),
+                                  ("少女と犬が海辺を歩く", "少女が犬と走る", ["少女", "犬"]), ("少女が歩く", "犬が走る", []),
+                                  ("黒猫が路地裏を歩く", "猫が眠る", ["猫"]), ("女の子が遊ぶ", "女の子が眠る", ["女の子"]),
+                                  ("二人の侍が戦う", "二人の侍が礼をする", ["侍"]), ("一人で歩く", "一人で座る", []), ("海に夕日が沈む", "森に雪が降る", []),
+                                  ("子供たちが走る", "子供たちが笑う", ["子供たち"]), ("人形が並ぶ", "人形が動く", [])):
+            with self.subTest(look, scene=scene):
+                self.assertEqual(in_both(look, scene), both)
 
     def test_everyone_stays_when_the_text_does_not_tell_who(self):
         cast = "黒猫、赤いドレスの少女"

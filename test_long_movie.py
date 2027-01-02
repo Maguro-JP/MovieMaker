@@ -587,6 +587,36 @@ class MakeTest(unittest.TestCase):
         self.assertIn("10 分", heads[1])
         self.assertIn("5 分", heads[2])
 
+    def test_the_rest_counts_the_pictures_to_draw(self):
+        """AI 作画は、2 場面目から見本も計算するので倍かかり、同じ絵を折り返す場面はすぐ終わる。"""
+        from dataclasses import replace
+        now = [0.0]
+        generate = long_movie.generate
+
+        def drawn(req, *args):
+            now[0] += 600 if len(self.made) else 300
+            return generate(req, *args)
+        with patch.object(long_movie, "generate", drawn), patch.object(long_movie.time, "monotonic", lambda: now[0]):
+            self.run_job(replace(self.request, engine="turbo"))
+            heads = [next(title for title, _ in self.stages if title.startswith(f"場面 {at} / 3")) for at in (1, 2, 3)]
+            self.assertNotIn("ここから", heads[0])
+            self.assertIn("20 分", heads[1])
+            self.assertIn("10 分", heads[2])
+            self.stages.clear()
+            self.made.clear()
+            self.run_job(replace(self.request, engine="turbo", prompt="夕日の海", destination=str(self.root / "b.mp4")))
+        self.assertFalse([title for title, _ in self.stages if "ここから" in title])
+
+    def test_the_work_of_each_scene(self):
+        """進みの割合に使う手間。そのまま使う場面と、折り返すだけの場面は、ほとんど時間がかからない。"""
+        from dataclasses import replace
+        turbo = replace(self.request, engine="turbo")
+        for change, expected in (({}, [1, 2, 2]), ({"redo": 2, "sample": ("侍", 1)}, [.1, 2, .1]), ({"prompt": "夕日の海"}, [1, .1, .1])):
+            with self.subTest(change):
+                self.assertEqual(long_movie.work(replace(turbo, **change)), expected)
+        self.assertEqual(long_movie.work(self.request), [4, 4, 4])
+        self.assertEqual(long_movie.work(replace(self.request, engine="wan14", redo=2)), [.1, 4, 4])  # 続けて作る物は、後ろも作り直す
+
     def test_the_next_scene_starts_from_the_last_frame(self):
         from dataclasses import replace
         art = self.root / "art.png"

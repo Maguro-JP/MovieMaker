@@ -341,6 +341,47 @@ class PainterTest(FineTest):
         self.assertEqual(tuple(found.shape), (16, 6, 10))
         self.assertLess(float((found.flatten()[::61] - torch.tensor(self.RIGHT)).abs().max()), 1e-4)
 
+    def test_a_scene_sees_the_sample_and_the_sample_sees_nothing(self):
+        """見本は、1 枚だけで計算したとき（最初の場面の絵）と同じ。並べて計算した絵には、見本の見た目が写る。"""
+        write_gguf(self.folder / "a.gguf", plain(fixed_painter()))
+        pictures, texts = [wave("sample", 16, 6, 10), wave("picture", 16, 6, 10)], [wave("other", 7, 8), wave("words", 5, 8)]
+        with mock.patch.multiple(fine.Painter, WIDTH=32, HEADS=2, AXES=(4, 6, 6)), torch.inference_mode():
+            painter = fine.Painter(self.folder / "a.gguf", fine._dense)
+            self.addCleanup(painter.close)
+            alone = [painter(picture, text, 0.6) for picture, text in zip(pictures, texts)]
+            sample, scene = painter.together(pictures, texts, 0.6)
+            again = painter(pictures[1], texts[1], 0.6)
+        self.assertLess(float((sample - alone[0]).abs().max()), 1e-5)
+        self.assertGreater(float((scene - alone[1]).abs().max()), 1e-3)
+        self.assertLess(float((again - alone[1]).abs().max()), 1e-5, "見本は、次の絵に残りません。")
+
+    def test_the_sample_is_seen_at_the_left_of_the_scene(self):
+        """同じ位置に重ねて見せると、人や服だけでなく、構図まで写る。横に並べた 2 枚の、左の絵として見せる。"""
+        write_gguf(self.folder / "a.gguf", plain(fixed_painter()))
+        pictures, texts = [wave("sample", 16, 6, 10), wave("picture", 16, 6, 10)], [wave("other", 7, 8), wave("words", 40, 8)]
+        seen, real = [], torch.nn.functional.scaled_dot_product_attention
+
+        def watched(q, k, v, attn_mask=None, **rest):
+            seen.append((k[0].transpose(0, 1), attn_mask))
+            return real(q, k, v, attn_mask=attn_mask, **rest)
+        with mock.patch.multiple(fine.Painter, WIDTH=32, HEADS=2, AXES=(4, 6, 6)), torch.inference_mode(), \
+                mock.patch("torch.nn.functional.scaled_dot_product_attention", watched):
+            painter = fine.Painter(self.folder / "a.gguf", fine._dense)
+            self.addCleanup(painter.close)
+            painter.look = 2
+            painter.together(pictures, texts, 0.6)
+            (own, _), (scene, mask) = seen[-2:]  # 終わりの層の、見本と場面
+            points, front = 15, 32  # 3 段 5 列の点。文は、32 個の倍数にそろえる
+
+            def turned(ahead, aside):
+                places = torch.tensor([[ahead + 1, at // 5, at % 5 + aside] for at in range(points)], dtype=torch.float32)
+                return painter._turns(places)[:, None]
+            plainly = torch.view_as_complex(own[:points].reshape(points, 2, -1, 2)) * turned(front, 0).conj()
+            placed = torch.view_as_complex(scene[-points:].reshape(points, 2, -1, 2)) * turned(2 * front, -5).conj()
+        self.assertLess(float((plainly - placed).abs().max()), 1e-5)
+        self.assertEqual(len(scene), 32 + 2 * front + points)
+        self.assertTrue(torch.allclose(mask[..., -points:].exp(), torch.tensor(2.)) and bool((mask[..., :-points] == 0).all()))
+
     def test_the_times_are_the_ones_of_the_publisher(self):
         self.assertEqual(fine.times(1), [1, 0])
         first, second, last = fine.times(2)
@@ -423,6 +464,19 @@ class DrawTest(FineTest):
         with mock.patch.dict(fine.STEADY_SCALE, {2: (0.0, 0.0)}):  # 1 回目に足す差分の重みが、効いているか
             self.draw()
         self.assertNotEqual(self.out.read_bytes(), first)
+
+    def test_a_scene_is_drawn_beside_the_sample(self):
+        """場面の絵は、最初の場面の絵（文とシード）を見本にして描く。"""
+        def made(**rest):
+            self.draw(**rest)
+            return self.out.read_bytes()
+        told = []
+        beside = made(look=("a cat", 1), progress=lambda done, text: told.append((done, text)))
+        self.assertEqual([done for done, _ in told], sorted(done for done, _ in told))
+        self.assertEqual((told[0][0], told[-1][0]), (0, 1))
+        self.assertTrue(made(look=("a cat", 1)) == beside)
+        for other in (dict(), dict(look=("runs", 1)), dict(look=("a cat", 2)), dict(look=("a cat", 1), seed=2), dict(look=("a cat", 1, 2))):
+            self.assertFalse(made(**other) == beside, other)
 
     def test_stopping_leaves_no_picture_and_no_open_file(self):
         """どの段でも、次の層までに止まる。開いたままだと、Windows では、そのあとモデルを消せない。"""

@@ -36,6 +36,7 @@ SCREEN_SHAPE = "vae/config.json"
 STEPS = 2
 SHIFT = {1: 3.0, 2: 6.0}                     # 配布元の値。ノイズの多い側に時刻を寄せる強さ
 STEADY_SCALE = {1: (0.0,), 2: (0.5, 0.0)}    # 配布元の値。2 回で描くとき、1 回目だけ STEADY を半分の強さで足す
+ANOTHER = .5                                 # 見本と違うシードで描くとき（場面の作り直し）に、ノイズのうち、そのシードの物に替える割合
 LONGEST_PROMPT = 512
 AREA = 1024 * 576  # 描く絵の点の数。768×432 では、人の体の形が崩れることがある
 HEAVY = 2_000_000  # これより個数の少ない重みは、丸めずに持ち続ける
@@ -466,6 +467,8 @@ class Painter:
     def __init__(self, path, product, steady=None):
         self.store, self.product, self.steady = Weights(path), product, steady
         self.held, self.strength = {}, 0.0  # held は、小さい重みだけ
+        self.seen, self.sample, self.aside = None, False, None  # seen は、見本の点の（鍵, 値）。sample は、見本を計算している間だけ真
+        self.look = 1  # 見本の点を、描く絵の点の何倍重く見るか。10 倍では、場面の人が消える
 
     def close(self):
         self.held.clear()
@@ -516,7 +519,17 @@ class Painter:
             return torch.view_as_real(pairs * turns[:, None]).flatten(2)
 
         q, k = turn(q, "q_norm.weight"), turn(k, "k_norm.weight")
-        out = functional.scaled_dot_product_attention(*(part.transpose(0, 1)[None] for part in (q, k, v)))[0]
+        weight = None
+        if at.startswith("layers."):
+            if self.sample:
+                # 描く絵の左隣に並べた絵として見せる。同じ位置に重ねて見せると、人や服だけでなく、構図まで写る
+                moved = torch.view_as_complex(k[:self.points].reshape(self.points, self.HEADS, -1, 2)) * self.aside[:, None]
+                self.seen = torch.view_as_real(moved).flatten(2), v[:self.points]
+            elif self.seen is not None:
+                k, v = (torch.cat([own, other]) for own, other in zip((k, v), self.seen))
+                weight = torch.zeros(1, 1, 1, len(k))
+                weight[..., count:] = math.log(self.look)
+        out = functional.scaled_dot_product_attention(*(part.transpose(0, 1)[None] for part in (q, k, v)), attn_mask=weight)[0]
         return self._through(at + "out", out.transpose(0, 1).reshape(count, -1))
 
     def _layer(self, at, x, turns, moment=None):
@@ -537,6 +550,38 @@ class Painter:
 
     def __call__(self, picture, words, sigma, tick=lambda done: None):
         """ノイズの混ざった絵 picture（[16, 高さ, 幅]）を見て、きれいな絵へ向かう向きを返す。"""
+        return self.together([picture], [words], sigma, tick)[0]
+
+    def _layers(self):
+        names = [name[:-len("attention.qkv.weight")] for name in self.store.places if name.endswith("attention.qkv.weight")]
+        return {kind: sorted((name for name in names if name.startswith(kind + ".")), key=lambda name: int(name.split(".")[1]))
+                for kind in ("noise_refiner", "context_refiner", "layers")}
+
+    def together(self, pictures, words, sigma, tick=lambda done: None):
+        """pictures と words の組ごとの向きを、並べた順に返す。2 枚なら、前が見本で、後ろの絵に見本の見た目を写す。
+
+        1 層ずつ代わる代わる計算する。見本を先に全部計算して取っておくと、途中の数値だけで 2 GB になる。"""
+        import torch
+        fronts = [-(-len(text) // self.ROUND) * self.ROUND for text in words]  # 絵の点の位置は、文の点の数だけ後ろになる
+        self.aside = self._turns(torch.tensor([[fronts[-1] - fronts[0], 0, -(pictures[0].shape[-1] // 2)]]))
+        passes = [self._pass(picture, text, sigma) for picture, text in zip(pictures, words)]
+        layers = sum(map(len, self._layers().values()))
+        try:
+            for done in range(-1, layers):  # 始めの 1 回は、層の前まで
+                found = []
+                for number, one in enumerate(passes):
+                    if done >= 0:
+                        tick((done + number / len(passes)) / layers)
+                    self.sample = number + 1 < len(passes)
+                    found.append(next(one))
+                self.seen = None
+            tick(1.0)
+            return found
+        finally:
+            self.seen, self.sample = None, False
+
+    def _pass(self, picture, words, sigma):
+        """1 枚の絵の計算。層の前ごとに止まって None を、終わりに向きを渡す。"""
         import torch
         from torch.nn import functional
         deep, high, wide = picture.shape
@@ -558,26 +603,21 @@ class Painter:
         places[:rows * cols, 1] = torch.arange(rows).repeat_interleave(cols)
         places[:rows * cols, 2] = torch.arange(cols).repeat(rows)
         turns = self._turns(places)
-
-        names = [name[:-len("attention.qkv.weight")] for name in self.store.places if name.endswith("attention.qkv.weight")]
-        layers = {kind: sorted((name for name in names if name.startswith(kind + ".")), key=lambda name: int(name.split(".")[1]))
-                  for kind in ("noise_refiner", "context_refiner", "layers")}
-        done = 0
+        self.points, layers = rows * cols, self._layers()
         for at in layers["noise_refiner"]:
-            tick(done / len(names)); done += 1
+            yield None
             x = self._layer(at, x, turns, moment)
         for at in layers["context_refiner"]:
-            tick(done / len(names)); done += 1
+            yield None
             words = self._layer(at, words, word_turns)
         x, turns = torch.cat([x, words]), torch.cat([turns, word_turns])
         for at in layers["layers"]:
-            tick(done / len(names)); done += 1
+            yield None
             x = self._layer(at, x, turns, moment)
-        tick(1.0)
         x = x[:rows * cols]
         x = functional.layer_norm(x, (self.WIDTH,), eps=1e-6) * (1 + self._through("final_layer.adaLN_modulation.1", functional.silu(moment)))
         x = self._through("final_layer.linear", x)
-        return x.view(rows, cols, 2, 2, deep).permute(4, 0, 2, 1, 3).reshape(deep, high, wide)
+        yield x.view(rows, cols, 2, 2, deep).permute(4, 0, 2, 1, 3).reshape(deep, high, wide)
 
 
 def _screen(root, device="cpu"):
@@ -665,12 +705,14 @@ def picture_size(width, height, area=None):
 
 
 def draw(prompt_en, width, height, seed, out_path, progress=lambda done, text: None, cancel=lambda: False, *, root=None, steps=STEPS,
-         log=lambda text: None, area=None):
+         log=lambda text: None, area=None, look=None):
     """prompt_en の絵を 1 枚描き、out_path に PNG で置く。描いた絵の寸法を返す。
 
     width と height は、縦横の比だけを使い、描く寸法は picture_size が決める。小さい動画でも、絵は形の崩れにくい大きさで描く。
 
     文を読む部品は日本語も読めるので、prompt_en には、英語に訳す前の指示をそのまま渡してよい（訳で落ちる「湯気」なども絵に出る）。
+
+    look（見本の絵の、文とシード。続けて、見本を見る重み）があれば、見本も一緒に計算して、人と服と画風を見本にそろえる。時間は倍になる。
 
     描き始める前に、モデルの一式と出力先を確かめる。モデルが欠けているか壊れていれば Damaged、出力先に書けなければ OSError を送出する。
 
@@ -696,24 +738,32 @@ def draw(prompt_en, width, height, seed, out_path, progress=lambda done, text: N
     with torch.inference_mode():
         tick(0, 0, "指示を読んでいます")(0)
         _ready(root, out_path, half)
-        words = read_prompt(root, prompt_en, tick(0, reading, "指示を読んでいます"), log)
+        words = [read_prompt(root, look[0], tick(0, reading / 2, "指示を読んでいます"))] if look else []
+        words.append(read_prompt(root, prompt_en, tick(reading / 2 if look else 0, reading, "指示を読んでいます"), log))
         gc.collect()
         sigmas = times(steps)
-        x = torch.randn((1, 16, height // 8, width // 8), generator=torch.Generator().manual_seed(int(seed)))[0]
+
+        def noise(number):
+            return torch.randn((1, 16, height // 8, width // 8), generator=torch.Generator().manual_seed(int(number)))[0]
+        pictures = [noise(look[1] if look else seed)]
+        if look:
+            pictures.append(pictures[0] if look[1] == seed else math.sqrt(1 - ANOTHER ** 2) * pictures[0] + ANOTHER * noise(seed))
         painter = Painter(root / PAINTER, pick_product(log), _Steady(root / STEADY) if any(STEADY_SCALE[steps]) else None)
+        painter.look = look[2] if look and len(look) > 2 else 1
         try:
             for number in range(steps):
                 painter.strength = STEADY_SCALE[steps][number]
                 span = (painting - reading) / steps
                 told = tick(reading + span * number, reading + span * (number + 1), f"絵を描いています（{number + 1}/{steps} 回目）")
-                x = x + (sigmas[number] - sigmas[number + 1]) * painter(x, words, sigmas[number], told)
+                ways = painter.together(pictures, words, sigmas[number], told)
+                pictures = [x + (sigmas[number] - sigmas[number + 1]) * way for x, way in zip(pictures, ways)]
         finally:
             painter.close()
             del painter
             gc.collect()
         told = tick(painting, 1, "絵に戻しています")
         told(0)
-        picture = Image.fromarray(_show(root, x, told))
+        picture = Image.fromarray(_show(root, pictures[-1], told))
     try:
         picture.save(half, "PNG")
         told(1)

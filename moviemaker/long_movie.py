@@ -35,7 +35,7 @@ _FOLLOWER_NAMES = {"wan14i": "画像から動画 / Wan 2.2 A14B"}  # 生成モ�
 NO_FOLLOWER = ("5 秒を超える動画は、2 場面目からを、前の場面の終わりから続けて作ります。それに使う「{name}」のモデルが、この PC にありません。\n"
                "ヘルプメニューの「モデル一覧…」で取得してから、もう一度送ってください。5 秒までの動画は、このモデルなしで作れます。")
 GOES = "2 場面目からは、前の場面の終わりから続けて作ります。"
-SAME = "人や場所が替わらないように、どの場面の絵も、最初の場面の絵を見本にして描きます。"
+SAME = "人と服と画風がそろうように、どの場面の絵も、最初の場面の絵を見本にして描きます。"
 EACH = ("場面ごとに文章から作るので、場面が替わると、人や場所が替わることがあります。"
         "同じ絵のまま続けるときは、生成モデルを「文章から動画 / Wan 2.2 A14B」に替えます。")
 ENGINES = (*TEXT, *GOES_ON, "vace")
@@ -204,6 +204,11 @@ def sample_of(req):
 def several(parts):
     """場面の並び parts に、出来事が 2 つ以上あるか。1 つなら、同じ絵のまま続くので、見本が要らない。"""
     return len({text for text, _ in parts}) > 1
+
+
+def pictures(parts):
+    """場面の並び parts の絵を描く時間が、1 枚の何枚分か。同じ文が続く場面は 1 枚で足り、見本も計算する 2 枚目からは 2 枚分かかる。"""
+    return 2 * sum(at == 0 or text != parts[at - 1][0] for at, (text, _) in enumerate(parts)) - 1
 
 
 def remade(req, parts):
@@ -378,7 +383,7 @@ def _make(req, destination, check, stage, preview, folder):
         stage("準備", "前の動画から、そのまま使う場面を取り出しています。")
         _take_out(req, parts, folder, check)
     poster, files = None, []
-    spent, made_seconds = 0, []  # この回に作った場面の、かかった時間と、それぞれの長さ
+    spent, done = 0, []  # この回に作った場面の、かかった時間と、それぞれの手間
     for at, (prompt, seconds) in enumerate(parts, 1):
         check()
         file = folder / f"clip-{at:02d}.mp4"
@@ -390,10 +395,11 @@ def _make(req, destination, check, stage, preview, folder):
             if follow:  # 続きのモデルは、アプリの置き場の物を、作成の処理が探す
                 scene = replace(req, engine=follow, model_path="", model_profile="")
         head = f"場面 {at} / {len(parts)}"
-        if made_seconds and spent > 10 * len(made_seconds):  # すぐに終わる物では、目安を出さない
-            left = sum(length for later, (_, length) in enumerate(parts[at - 1:], at) if not (folder / f"clip-{later:02d}.mp4").exists())
+        if done and spent > 10 * len(done):  # すぐに終わる物では、目安を出さない
+            left = sum(_work(req, parts, later) for later in range(at, len(parts) + 1)
+                       if not (folder / f"clip-{later:02d}.mp4").exists())
             if left:
-                head += f"（ここから全部で 約 {rest_text(spent / sum(made_seconds) * left)}）"
+                head += f"（ここから全部で 約 {rest_text(spent / sum(done) * left)}）"
         if _usable(file):
             stage(head, "前の動画の場面を、そのまま使います。" if req.redo else "前に作った場面を使います。")
         elif files and at != req.redo and _same_picture(req, parts, at) and _enough(files[-1], seconds, req.fps):
@@ -412,7 +418,7 @@ def _make(req, destination, check, stage, preview, folder):
                 file.unlink(missing_ok=True)
                 atomic_output(file, one, ".mp4", publish=publish_new_file)
                 spent += time.monotonic() - began
-                made_seconds.append(seconds)
+                done.append(_work(req, parts, at) or 1)
             except Exception as exc:
                 if at > 1 and type(exc).__name__ != "Stopped" and _cleaned_later(folder):  # ほかの所に作った場面は、このあと消える
                     raise RuntimeError(f"{exc}\n{at - 1} 場面目までは残っています。同じ文をもう一度送ると、続きから作ります。") from exc
@@ -434,6 +440,22 @@ def _make(req, destination, check, stage, preview, folder):
 def _same_picture(req, parts, at):
     """at 番目の場面が、前の場面と同じ 1 枚の絵の続きか。AI 作画で、同じ指示が続く所。"""
     return req.engine == "turbo" and at > 1 and parts[at - 1][0] == parts[at - 2][0]
+
+
+def _work(req, parts, at):
+    """at 番目の場面を作る手間。ほかの場面との比にだけ使う。"""
+    if req.engine not in SAME_LOOK:
+        return parts[at - 1][1]  # 動画モデルは、長さに応じて時間がかかる
+    if at != req.redo and _same_picture(req, parts, at):
+        return 0  # 前の場面の映像を、折り返すだけ
+    return 2 if at > 1 and several(parts) else 1  # 2 場面目からは、見本も計算する
+
+
+def work(req):
+    """場面ごとの手間の並び。進みの割合を、かかる時間に近づける。すぐ終わる場面も、少しは進むようにする。"""
+    parts = parts_of(req)
+    made = remade(req, parts) if req.redo else range(1, len(parts) + 1)
+    return [max(.1, _work(req, parts, at) if at in made else 0) for at in range(1, len(parts) + 1)]
 
 
 def _enough(file, seconds, fps):

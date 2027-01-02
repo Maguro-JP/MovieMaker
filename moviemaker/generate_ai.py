@@ -2054,7 +2054,8 @@ def fine_draw(config):
     made = Path(config["folder"]) / "0000.png"
     whole = made.with_suffix(".whole")
     fine_picture.draw(config["words"], *config["drawn"], config["seed"], whole,
-                      lambda done, text: stage(FINE_PROGRESS, [round(done, 4), text]), log=lambda text: stage(LOGGED, text))
+                      lambda done, text: stage(FINE_PROGRESS, [round(done, 4), text]), log=lambda text: stage(LOGGED, text),
+                      look=(config["look_words"], config["look_seed"], config["look_weight"]) if config.get("look_words") else None)
     with Image.open(whole) as image:
         if image.convert("L").getextrema()[1] < 4:
             raise ValueError(BLACK)
@@ -2089,7 +2090,7 @@ def own_draw(config):
     if image.convert("L").getextrema()[1] < 4:
         raise ValueError(BLACK)
     made = max((int(left.stem) for left in folder.glob("[0-9]*.png")), default=0)
-    stage("preview", save_picture(image, folder, made))
+    stage("preview", save_picture(without_margins(image.convert("RGB")), folder, made))
 
 
 VACE = "Wan-AI/Wan2.1-VACE-1.3B-diffusers"
@@ -2214,6 +2215,38 @@ def patiently(action):
     return action()
 
 
+MARGIN = .15  # 帯とみなす太さの上限（絵の高さや幅に対する割合）
+
+
+def without_margins(image):
+    """絵の端に描かれた、白か黒の一色の帯を切り落とし、元の寸法に戻す。帯が無ければ、image をそのまま返す。
+
+    アニメ風やイラストの指示では、モデルが紙の余白まで描くことがある。動画では、上や下に白い線が残って見える。"""
+    import numpy
+    from PIL import Image
+    pixels = numpy.asarray(image.convert("L"), dtype=numpy.float32)
+
+    def band(lines):
+        """端から並べた行のうち、帯の太さ。"""
+        most = int(len(lines) * MARGIN)
+        means = lines[:most + 4].mean(1)
+        plain = (lines[:most + 4].std(1) < 8) & ((means > 235) | (means < 12))
+        wide = int(numpy.argmin(plain))
+        if not 2 <= wide <= most:  # 続きすぎる物は、空や雪や夜
+            return 0
+        # 帯の外は、幅のほとんどで、急に別の色になる。だんだん変わる空や、白い背景の前の物は、帯ではない
+        inside = lines[wide + 3]
+        return wide + 2 if (abs(inside - means[wide - 1]) > 12).mean() > .6 and abs(inside - lines[wide - 2]).mean() > 20 else 0
+
+    top, bottom, left, right = band(pixels), band(pixels[::-1]), band(pixels.T), band(pixels.T[::-1])
+    if not top + bottom + left + right:
+        return image
+    width, height = image.size
+    kept = min((width - left - right) / width, (height - top - bottom) / height)  # 縦横を同じ割合で切って、物の形を保つ
+    x, y = max(0, left + (width * (1 - kept) - left - right) / 2), max(0, top + (height * (1 - kept) - top - bottom) / 2)
+    return image.resize(image.size, Image.Resampling.LANCZOS, box=(x, y, min(width, x + width * kept), min(height, y + height * kept)))
+
+
 def save_picture(image, folder, number):
     """絵を、番号の名前（0000.png など）で folder に書き、使った番号を返す。前の絵があれば置き換える。
 
@@ -2316,7 +2349,7 @@ def main(config):
         # GPU での作画をやめて描き直すとき、消せなかった絵が残ることがある。その番号から始めて、新しい絵をいちばん後ろにする。
         made = max((int(left.stem) for left in folder.glob("[0-9]*.png")), default=0)
         for image in turbo_picture(prompt, size, config["seed"], config["draft"], look):
-            image = image.convert("RGB")
+            image = without_margins(image.convert("RGB"))
             if image.convert("L").getextrema()[1] < 4:
                 raise ValueError(BLACK)
             made = save_picture(image, folder, made)
