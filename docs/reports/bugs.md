@@ -3276,12 +3276,13 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 
 ## B-243 昔話や歴史の人の名前が、別の物に訳されて、頼んでいない絵になる
 - 重さ: 軽い
-- 状態: 未修正
+- 状態: 修正済み
 - 見つけた日: 2027-01-02 13:32
 - 知った所: 実物の翻訳モデルで、昔話と歴史の人の名前を 30 個訳して
 - Issue: #464
 - 症状: 昔話や歴史の人の名前が、別の物に訳されて、頼んでいない絵になる
 - 再現の手順: 実物の翻訳モデルで、次の文を英訳します。「桃太郎が鬼と戦う」は Momoro fights demons、「赤ずきんが森を歩く」は Red trees walk in the woods、「牛若丸が橋の上で跳ぶ」は Young cows jump on the bridge、「紫式部が本を書く」は The purple party writes books、「織田信長が城の前に立つ」は The manager of the castle stands before the castle になります。「少年が笛を吹く」は The boy whistles（口笛）になります。
-- 直したコミット:
-- 修正版:
-- 直した日:
+- 直したコミット: 0089b66
+- 修正版: 1.8.11
+- 直した日: 2027-01-02 14:00
+- 根拠: 本物の翻訳（ref/words.py）で、桃太郎・赤ずきん・かぐや姫・牛若丸・織田信長などの文が、侍の服を着た少年などの見た目の言葉で訳されるのを見た。test_named_things の 3 本が通った
