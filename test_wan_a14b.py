@@ -21,6 +21,8 @@ from unittest import mock
 
 from moviemaker import vace_model_store, video_model_store, wan21_model_store, wan22_model_store, wan_a14b
 from moviemaker import wan_a14b_model_store as model
+# I2V builds its shared manifest from T2V at import time. Import before any test mocks T2V.
+from moviemaker import wan_i2v_model_store
 from test_fine_picture import write_gguf
 
 HERE = Path(__file__).resolve().parent
@@ -589,7 +591,6 @@ class ReaderChoiceTest(unittest.TestCase):
             self.assertEqual(wan_a14b.reader_files(root), paths)
 
     def test_pinned_reader_sizes_are_shared_by_both_model_manifests(self):
-        from moviemaker import wan_i2v_model_store
         expected = {3: (4935812536, 4983103192, 1442935480),
                     5: (4972389712, 4899225672, 4966309504, 4999880704, 2885866152)}
         self.assertEqual(wan_a14b.READER_SIZES, expected)
