@@ -338,23 +338,37 @@ def _partials(profile, cache):
         return ()
 
 
-def remaining(profile, cache):
-    """これから取得する量。そろったファイルと、続きに使える取りかけの分を引く。"""
-    left = sum(item.size for item in profile.files)
+def own_candidates(profile, cache):
+    """容量だけ一致する外部の候補。まだ中身を照合していない。"""
     if not cache:
-        return left - sum(item.size for item in own_models.usable(profile.files))
+        return own_models.usable(profile.files)
     try:
         root = profile.snapshot_root(cache)
-        lacking = [item for item in profile.files if not store.files_present(root, (item,))]
+        lacking = tuple(item for item in profile.files if not store.files_present(root, (item,)))
+    except (OSError, store.ModelStoreError):
+        lacking = profile.files
+    return own_models.usable(lacking)
+
+
+def maximum_download(profile):
+    """選ばれる可能性のある公式一式の最大コンテンツ量。再試行の通信量は含まない。"""
+    return max(max(one.total_bytes, sum(item.size for item in one.files))
+               for one in (profile, *profile.others))
+
+
+def remaining(profile, cache):
+    """これから取得する量の目安。未照合の外部候補は引かない。"""
+    left = sum(item.size for item in profile.files)
+    if not cache:
+        return left
+    try:
+        root = profile.snapshot_root(cache)
+        lacking = tuple(item for item in profile.files if not store.files_present(root, (item,)))
         left = sum(item.size for item in lacking)
     except (OSError, store.ModelStoreError):
-        return left  # 置き場を読めないときは、全部を取得する物として、大きさを見せる
-    # ほかのアプリの置き場にある物は、取得せずに使う（Transfer.own_files）
-    own = {item.sha256 for item in own_models.usable(lacking)}
-    rest = tuple(item for item in profile.files if item.sha256 not in own)
-    reused = profile.reuse(cache, rest) if profile.reuse else 0
-    left -= sum(item.size for item in lacking if item.sha256 in own)
-    return max(0, left - reused - sum(size for _, size in _partials(replace(profile, files=rest), cache)))
+        return left
+    reused = profile.reuse(cache, lacking) if profile.reuse else 0
+    return max(0, left - reused - sum(size for _, size in _partials(replace(profile, files=lacking), cache)))
 
 
 def choose_local_folder(parent):
@@ -600,10 +614,12 @@ class ModelDownloadView(QDialog):
         """取得する量。途中まで取得してあるときは、全部ではなく、残りの量を先に出す。"""
         whole = store.format_size(self.profile.total_bytes)
         left = remaining(self.profile, self.cache)
+        if own_candidates(self.profile, self.cache):
+            return (f"通信量: 最大{store.partial_size_text(maximum_download(self.profile))}（外部の候補は未照合）"
+                    f"。候補を引かない残りの見積り: {store.partial_size_text(left)}。候補は中身が一致したものだけ通信せずに使います。")
         if not left or left == sum(item.size for item in self.profile.files):
             return f"最大{whole}"  # そろっているときは、下の文が取得済みと伝える
-        why = "残りはこの PC にある物を使います" if own_models.usable(self.profile.files) else "途中まで取得済み"
-        return f"これから取得する量: {store.partial_size_text(left)}（全部で{whole}、{why}）"
+        return f"これから取得する量: {store.partial_size_text(left)}（全部で{whole}、途中まで取得済み）"
 
     def show_amount(self):
         self.info.setText(f"公式ファイル{self.profile.file_count}点・{self.amount()}\n"

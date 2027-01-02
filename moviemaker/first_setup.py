@@ -143,20 +143,32 @@ def total(profile):
 
 
 def _model_item(name, profile):
-    left = model_download_view.remaining(profile, hub_folder())
-    return Item(name, left, left, hub_folder(), profile)
+    folder = hub_folder()
+    left = model_download_view.remaining(profile, folder)
+    # 未照合候補が一致すれば、必要な空きも減る。通信前には store が実際の空きを確かめる。
+    rough = bool(model_download_view.own_candidates(profile, folder))
+    return Item(name, left, left, folder, profile, rough=rough)
 
 
 def fetch_note(engine):
     """その生成モデル（日本語の翻訳モデルを含む）を途中まで、または全部取得してあるときの文。まだ何も無ければ空。"""
+    maximum = 0
+    all_ready, candidates = True, False
     left = whole = 0
     for ready, profile in ((model_ready(engine), getattr(model_download_view, MODELS[engine])),
                            (translator_ready(), model_download_view.translator_profile)):
         profile = profile()
         whole += total(profile)
-        left += 0 if ready else model_download_view.remaining(profile, hub_folder())
+        all_ready = all_ready and ready
+        if not ready:
+            folder = hub_folder()
+            left += model_download_view.remaining(profile, folder)
+            maximum += model_download_view.maximum_download(profile)
+            candidates = candidates or bool(model_download_view.own_candidates(profile, folder))
+    if candidates:
+        return f"外部のモデル候補は未照合です。一致する物は通信せずに使います（通信量は最大{size_text(maximum)}）。"
     if not left:
-        return "モデルは取得済みです。"
+        return "モデルは取得済みです。" if all_ready else "保存先のモデルファイルを確認してから使います。"
     size = size_text(left)
     return f"途中まで取得済みで、残りは約 {size} です。" if left < whole else ""
 
@@ -359,6 +371,12 @@ def notes(plan):
     from .key_motion import SIZE as rife
     from .portrait import SR_BYTES
     lines = []
+    candidates = [item for item in plan.items if item.profile and item.rough and not item.done]
+    if candidates:
+        maximum = sum(model_download_view.maximum_download(item.profile) for item in candidates)
+        lines.append("外部のモデル候補は未照合です。表の大きさ・空きの目安には候補を引かずに含めています。"
+                     f"候補や途中のファイルを使えない場合、この段のモデルの通信量は最大{size_text(maximum)}です。"
+                     "一致する物は通信せずに使い、実際に必要な空き容量を通信前に確かめます。")
     if plan.blocked and plan.setup:
         lines.append("".join(getting_started.gpu_advice(plan.blocked)))
     if any(item.profile is None and item.size for item in plan.items):
@@ -810,6 +828,7 @@ class FirstSetup(QDialog):
         item = self._current
         item.profile = profile
         item.size = item.space = model_download_view.remaining(profile, hub_folder())
+        item.rough = bool(model_download_view.own_candidates(profile, hub_folder()))
         self._seen, self._start_bytes = {}, None
 
     def _on_bytes(self, path, done, _size):
@@ -954,6 +973,7 @@ class FirstSetup(QDialog):
             if item.profile:
                 # 続きは残りだけを取得する。大きさと、続きの残り時間を、いま残っている分に合わせる
                 item.size = item.space = model_download_view.remaining(item.profile, hub_folder())
+                item.rough = bool(model_download_view.own_candidates(item.profile, hub_folder()))
                 if item.size:
                     detail.setText(f"止まりました（残り {store.partial_size_text(item.size)}）")
         self.heading.setText(f"「{item.name}」で止まりました")

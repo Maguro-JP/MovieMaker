@@ -7,10 +7,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog, QHBoxLay
                                QTableWidgetItem, QVBoxLayout)
 
 from . import own_models, video_model_store as store
-from .model_download_view import renewed
+from .model_download_view import maximum_download, renewed
 from .window_fit import keep_inside
 
-HAVE, FOUND, LACK = "取得済み", "この PC にあります", "ありません"
+HAVE, FOUND, LACK = "取得済み", "候補あり（未照合）", "ありません"
+OWN = "使用する手元の重み"
 
 
 class Scan(QThread):
@@ -115,10 +116,11 @@ class OwnModelsView(QDialog):
         found = own_models.usable(files)
         mine = self.profile.forms.own(self.profile.snapshot_root(self.cache)) if self.profile.forms and self.cache else {}
         self.table.setRowCount(len(files) + len(mine))
-        left = 0
+        left = uncertain = 0
         for row, item in enumerate(files):
             state = self.state_of(item, found)
             left += item.size if state == LACK else 0
+            uncertain += item.size if state == FOUND else 0
             name = getattr(item, "name", "") or item.path
             for column, text in enumerate((name.rsplit("/", 1)[-1], store.partial_size_text(item.size), state)):
                 cell = QTableWidgetItem(text)
@@ -126,14 +128,20 @@ class OwnModelsView(QDialog):
                 cell.setData(Qt.ItemDataRole.UserRole, item)
                 self.table.setItem(row, column, cell)
         for row, path in enumerate(mine.values(), len(files)):  # 大きさも名前も違うが、同じモデルとして読める物
-            for column, text in enumerate((Path(path).name, store.partial_size_text(Path(path).stat().st_size), FOUND)):
+            for column, text in enumerate((Path(path).name, store.partial_size_text(Path(path).stat().st_size), OWN)):
                 cell = QTableWidgetItem(text)
                 cell.setToolTip(str(path))
                 self.table.setItem(row, column, cell)
         if files and self.table.currentRow() < 0:
             self.table.setCurrentCell(0, 0)
-        rest = f"足りない分は、{store.partial_size_text(left)} です。「閉じる」のあとの「ダウンロード」で、その分だけを取得します。" if left else \
-            "全部あります。「閉じる」のあとの「ダウンロード」で、取得せずに使えるようにします。"
+        if uncertain:
+            rest = (f"候補は同じ大きさですが、まだ照合していません。候補がすべて一致した場合の不足分は {store.partial_size_text(left)} です。"
+                    f"通信量は最大{store.partial_size_text(maximum_download(self.profile))}です。"
+                    "「閉じる」のあとの「ダウンロード」で中身を照合し、一致したファイルは通信せずに使います。")
+        elif left:
+            rest = f"足りない分は、{store.partial_size_text(left)} です。「閉じる」のあとの「ダウンロード」で、その分を取得します。"
+        else:
+            rest = "保存先に公式ファイルがそろっています（大きさの確認）。「取得済みを確認」で中身を照合できます。"
         self.summary.setText(own_models.summary() + "\n" + rest)
         self.places.clear()
         self.places.addItems([str(path) for path in own_models.added()])
