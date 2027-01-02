@@ -141,13 +141,13 @@ class TextMovieTest(unittest.TestCase):
                 view.reject()
                 view.deleteLater()
 
-    def test_an_old_short_film_opens_with_the_model_of_this_version(self):
-        for old in ("wan", "wan14", "vace", "vace_cpu"):
+    def test_an_old_short_film_retains_its_original_model(self):
+        for old in ("turbo", "standard", "wan", "wan14", "vace", "vace_cpu"):
             path = self.root / f"{old}.story.json"
             story = Story("海", (Shot("波が寄せる"),), engine="wan14i")
             story.save(path)
             path.write_text(path.read_text(encoding="utf-8").replace('"wan14i"', f'"{old}"'), encoding="utf-8")
-            self.assertEqual(Story.load(path).engine, "wan14i")
+            self.assertEqual(Story.load(path).engine, old)
 
     def test_the_catalog_opens_the_new_fetch(self):
         profile = model_catalog_view.PROFILES["wan22-a14b"]()

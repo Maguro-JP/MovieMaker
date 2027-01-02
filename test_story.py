@@ -379,8 +379,8 @@ class StoryTest(unittest.TestCase):
             replace(story,shots=(Shot("朝", seconds=0),)).save(path)
         self.assertEqual(story, Story.load(path))
 
-    def test_turbo_scene_made_by_blending_is_not_reused(self):
-        # 前の版が絵の重ね合わせで作った SD-Turbo の場面（二重像が残る）を、使い回さない。
+    def test_old_turbo_scene_is_preserved_without_starting_generation(self):
+        # 旧モデルの脚本を開くだけで生成モデルを変更・再生成しない。
         from moviemaker.story import key, visual_prompt
         shot = Shot("海辺を歩く猫")
         for engine in ("turbo", "standard"):
@@ -389,9 +389,13 @@ class StoryTest(unittest.TestCase):
                 Story("test", (shot,), engine="fine").save(saved)
                 saved.write_text(saved.read_text(encoding="utf8").replace('"fine"', f'"{engine}"'), encoding="utf8")
                 story = Story.load(saved)
-                self.assertEqual(story.engine, "fine")
+                self.assertEqual(story.engine, engine)
+                with patch("moviemaker.story.generate") as generate:
+                    with self.assertRaisesRegex(ValueError, "旧生成モデル"):
+                        visual(story, shot, self.folder, lambda: None, lambda _: None)
+                    generate.assert_not_called()
                 old = key(visual_prompt(story, shot), engine, story.seed, shot.take, shot.seconds)
-                self.assertNotEqual(visual_path(story, shot, self.folder).name, f"scene-{old}.mp4")
+                self.assertNotEqual(visual_path(replace(story, engine="fine"), shot, self.folder).name, f"scene-{old}.mp4")
         # 作り方が変わっていない方式の場面は、今までの名前のまま再利用する。
         story = Story("test", (shot,), engine="wan14i")
         old = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)

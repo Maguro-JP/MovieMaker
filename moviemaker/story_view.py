@@ -29,7 +29,7 @@ from .reference_picture import load as load_reference
 from .save_location import moved_note, work_folder
 from .video_model_store import format_size
 from . import cloud_view, getting_started, minimax_cloud
-from .story import (CANVASES, DRAWING, ENGINES, FX, LIGHT, MOODS, PICTURED, SAMPLE, Made, Shot, Story, check_plan_length, content, direction,
+from .story import (CANVASES, DRAWING, ENGINES, GONE_ENGINES, FX, LIGHT, MOODS, PICTURED, SAMPLE, Made, Shot, Story, check_plan_length, content, direction,
                     duration,
                     finished_movie, is_blended, joined_revision, key, made_before, picture_digest, picture_file, produce, scene_limit, settled_looks, shared_design, silent_scenes, usable, visual_path,
                     voice_path, write_plan)
@@ -241,6 +241,7 @@ class StoryView(QDialog):
         self.canvas.currentIndexChanged.connect(self.invalidate)
         refs = row()
         self.reference = ""
+        self.anchor = False
         self.thumb = QLabel()
         self.thumb.setFixedSize(48, 48)
         self.thumb.hide()
@@ -304,6 +305,8 @@ class StoryView(QDialog):
         sound = row()
         sound.addWidget(QLabel("03   仕上げ", objectName="heading"))
         self.engine = combo(ENGINES.values())
+        for index, engine in enumerate(ENGINES):
+            self.engine.setItemData(index, engine)
         self.engine.setAccessibleName("生成モデル")
         self.engine.setToolTip("場面の映像を作る生成モデルです。")
         self.engine.activated.connect(self.pick_engine)
@@ -514,9 +517,34 @@ class StoryView(QDialog):
         if session is not None:
             session.post(text)
 
+    def selected_engine(self):
+        """生成モデルの ID。旧脚本の値は、一覧の現行モデルとは別に保持する。"""
+        return self.engine.currentData()
+
+    def select_story_engine(self, engine):
+        """読み込んだ旧モデルは表示専用の項目。現在のモデルを明示的に選んだ後は選び直せない。"""
+        blocked = self.engine.blockSignals(True)
+        try:
+            # 旧項目を消すときにも、途中で別モデルの変更シグナルを出さない。
+            while self.engine.count() > len(ENGINES):
+                self.engine.removeItem(len(ENGINES))
+            index = self.engine.findData(engine)
+            if index < 0:
+                if engine not in GONE_ENGINES:
+                    raise ValueError("生成方式を確認してください。")
+                self.engine.addItem(f"{engine}（旧モデル・新規作成不可）", engine)
+                index = self.engine.count() - 1
+            self.engine.setCurrentIndex(index)
+            if engine in GONE_ENGINES:
+                self.engine.model().item(index).setEnabled(False)
+        finally:
+            self.engine.blockSignals(blocked)
+        self.reference_info()
+        self.drawing_info()
+
     def needs_gpu(self):
         """選んでいる生成モデルが、NVIDIA の GPU を使うか。"""
-        engine = list(ENGINES)[self.engine.currentIndex()]
+        engine = self.selected_engine()
         return engine == "h3" or engine in getting_started.GPU_ENGINES
 
     def pick_engine(self, _index=0):
@@ -524,7 +552,7 @@ class StoryView(QDialog):
 
     def drawing_note(self, remake=None):
         """AI 作画に替えると変わる事と、変わらない事の文。"""
-        note = "資料絵は使わず、「映像の指示」の文だけで作ります。" if self.reference and list(ENGINES)[self.engine.currentIndex()] in PICTURED else ""
+        note = "資料絵は使わず、「映像の指示」の文だけで作ります。" if self.reference and self.selected_engine() in PICTURED else ""
         made = sum(self.location(i).is_file() for i in range(len(self.sources))
                    if not self.sources[i][0] and self.ids[i] != remake) if self.path else 0
         return note + (f"できている {made} 場面の映像は、そのまま使います。" if made else "")
@@ -594,6 +622,8 @@ class StoryView(QDialog):
             path = visual_path(story, shot, folder)
             if shot.source or story.engine == DRAWING or not path.is_file():
                 return shot
+            if usable(story, shot, folder) and shot.made.engine in GONE_ENGINES:
+                return shot
             picture = shot.made.picture if usable(story, shot, folder) else picture_digest(story, story.engine, folder)
             return replace(shot, made=Made(story.engine, str(path.absolute()), picture))
         for i, shot in enumerate(now.shots):
@@ -620,7 +650,9 @@ class StoryView(QDialog):
     def refuse(self, reason, again):
         """長さか資料絵の都合で断る。準備も取得もまだの生成モデルのために直させず、AI 作画で作る出口も付ける。"""
         from .getting_started import drawing_instead
-        if drawing_instead(list(ENGINES)[self.engine.currentIndex()]):
+        if self.selected_engine() in GONE_ENGINES:
+            self.status.setText(reason)
+        elif drawing_instead(self.selected_engine()):
             self.offer_drawing(reason, again)
         else:
             self.status.setText(reason)
@@ -637,6 +669,9 @@ class StoryView(QDialog):
         from_chat は、チャットで頼まれたか。準備を始めなかった結果を、チャットにも出す。
         draw は、AI 作画に替えたあとの続き（省くと proceed）。remake は、作り直す場面の印。
         """
+        if engine in GONE_ENGINES:
+            self.status.setText(f"旧生成モデル {engine} は現在の短編で新しく作れません。生成モデルを選び直してください。")
+            return True
         from .first_setup import Plan
         reason = (getting_started.engine_blocked(engine) if engine else getting_started.video_model_blocked()) if gpu else ""
         drawable = bool(gpu) and engine in ENGINES and getting_started.can_draw()
@@ -679,7 +714,7 @@ class StoryView(QDialog):
 
     def limit_lengths(self, *_):
         """長さの欄の上限を生成方式に合わせる。入力済みの長い秒数は黙って縮めず、書き出すときに断る。"""
-        engine = list(ENGINES)[self.engine.currentIndex()]
+        engine = self.selected_engine()
         limit = scene_limit(engine)
         tip = (f"{ENGINES[engine]} の場面は {limit} 秒までです。それより長い場面は動きが遅くなるため、作れません。"
                "長くしたいときは、場面を分けてください。") if limit < 10 else ""
@@ -721,8 +756,11 @@ class StoryView(QDialog):
             self.warn_long_scenes()
 
     def reference_info(self, *_):
-        active = list(ENGINES)[self.engine.currentIndex()] in PICTURED
+        active = self.selected_engine() in PICTURED
         name = Path(self.reference).name[:16]
+        if self.selected_engine() in GONE_ENGINES:
+            self.ref_info.setText((name + " ｜ " if name else "") + "旧脚本の資料絵を保持しています。")
+            return
         self.ref_info.setText(
             (name or "") + (" ｜ どの場面も、この絵から動き始めます（NVIDIA の GPU が必要）" if name else "選ばなくても作れます。各場面の最初の絵を、「きれいな絵」が描きます")
             if active else name + " ｜ 選んでいる生成モデルでは使いません" if name else "選ばなくても作れます。選ぶと、その絵を動かす生成モデル（NVIDIA の GPU が必要）に替わります"
@@ -730,12 +768,14 @@ class StoryView(QDialog):
 
     def drawing_info(self, *_):
         """AI 作画の、描く寸法と、かかる時間の目安を見せる。"""
-        engine = list(ENGINES)[self.engine.currentIndex()]
+        engine = self.selected_engine()
         if engine == "fine":
             size = SIZES[CANVASES[self.canvas.currentText()][1]]
             self.engine_info.setText(f"{ENGINES[engine]}：" + (fine_choice.missing() or f"{fine_choice.size_text(size)}します。絵を描く時間は、1 場面に{fine_choice.minutes()}が目安です。1 場面だけを作り直すときは、見本も計算するので{fine_choice.minutes(2)}です。")
                                      + fine_choice.CAMERA_ONLY)
-        self.engine_info.setVisible(engine == "fine")
+        if engine in GONE_ENGINES:
+            self.engine_info.setText(f"旧生成モデル {engine}：作成済み映像は利用できます。新規作成には生成モデルを選び直してください。")
+        self.engine_info.setVisible(engine == "fine" or engine in GONE_ENGINES)
 
     def open_chat(self):
         from .chat import popup,story_command
@@ -759,7 +799,7 @@ class StoryView(QDialog):
         self.clear_reference.setToolTip("" if path else NO_PICTURE)
         if path:
             self.thumb.setPixmap(QPixmap(path).scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            if list(ENGINES)[self.engine.currentIndex()] not in PICTURED:
+            if not self.loading and self.selected_engine() not in (*PICTURED, *GONE_ENGINES):
                 self.engine.setCurrentText(ENGINES["h3" if getting_started.h3_first() else "wan14i"])
         self.reference_info()
         self.invalidate()
@@ -1459,11 +1499,11 @@ class StoryView(QDialog):
             self.brief.setFocus()
             return
         try:
-            self.check_picture(list(ENGINES)[self.engine.currentIndex()])
+            self.check_picture(self.selected_engine())
         except ValueError as exc:
             self.refuse(str(exc), self.single_take)
             return
-        if self.setup_offered(self.single_take, list(ENGINES)[self.engine.currentIndex()],
+        if self.setup_offered(self.single_take, self.selected_engine(),
                               gpu=OTHER_ENGINE if self.needs_gpu() else "", after=MAKE_MOVIE):
             return
         if self.sources and QMessageBox.question(self, "1カット制作", "絵コンテを1場面に置き換えますか？") != QMessageBox.StandardButton.Yes:
@@ -1508,8 +1548,8 @@ class StoryView(QDialog):
                               self.table.cellWidget(i, 3).value(), self.table.cellWidget(i, 4).currentText(),
                               take, source, None if source else self.kept[i]))
         return Story(self.brief.toPlainText(), tuple(shots), self.style.text(), self.cast.text(),
-                     self.mood.currentText(), list(ENGINES)[self.engine.currentIndex()], self.seed.value(),
-                     self.voice.isChecked(), self.subtitles.isChecked(), self.reference, self.join.currentText(), self.canvas.currentText(), looks=self.looks)
+                     self.mood.currentText(), self.selected_engine(), self.seed.value(),
+                     self.voice.isChecked(), self.subtitles.isChecked(), self.reference, self.join.currentText(), self.canvas.currentText(), anchor=self.anchor, looks=self.looks)
 
     def invalidate(self, *_):
         for i, (source, _) in enumerate(self.sources):
@@ -1789,6 +1829,18 @@ class StoryView(QDialog):
             self.cast.setText(story.cast)
             self.style.setText(story.style)
             self.looks = story.looks
+            self.anchor = story.anchor
+            if story.engine in GONE_ENGINES or self.selected_engine() in GONE_ENGINES:
+                # 旧映像の名前・資料絵の指紋に関わる設定も同じ状態へ戻す。
+                loading, self.loading = self.loading, True
+                try:
+                    self.set_reference(story.reference)
+                    self.select_story_engine(story.engine)
+                    self.seed.setValue(story.seed)
+                    self.canvas.setCurrentText(story.canvas)
+                    self.join.setCurrentText(story.join)
+                finally:
+                    self.loading = loading
             self.mood.setCurrentText(story.mood)
             self.voice.setChecked(story.voice)
             self.subtitles.setChecked(story.subtitles)
@@ -1914,6 +1966,7 @@ class StoryView(QDialog):
         self.forget()
         self.turn(True)
         self.path, self.looks = Path(path), story.looks
+        self.anchor = story.anchor
         self.brief.setPlainText(story.brief)
         self.shared = shared_design(story.brief)
         self.cast.setText(story.cast)
@@ -1923,7 +1976,7 @@ class StoryView(QDialog):
         self.loading = True
         try:
             self.set_reference(str((self.path.parent / story.reference).resolve()) if story.reference else "")
-            self.engine.setCurrentText(ENGINES[story.engine])
+            self.select_story_engine(story.engine)
         finally:
             self.loading = False
         self.join.setCurrentText(story.join)
@@ -1932,7 +1985,8 @@ class StoryView(QDialog):
         self.voice.setChecked(story.voice)
         self.subtitles.setChecked(story.subtitles)
         self.set_rows(story.shots, refresh=False)
-        self.looks = settled_looks(self.snapshot(), self.path.parent)  # 1 つ目の場面を書き直しても、できている場面を見失わない
+        if story.engine not in GONE_ENGINES:
+            self.looks = settled_looks(self.snapshot(), self.path.parent)  # 1 つ目の場面を書き直しても、できている場面を見失わない
         self.saved, self.wish = self.snapshot(), self.request()
         self.remember_last()
         if output is None and self.path.name == "雨宿り.story.json":
@@ -1946,7 +2000,9 @@ class StoryView(QDialog):
                 self.record(i)
         made = len(ready)
         note = "絵コンテを読み込みました。"
-        if 0 < made < len(self.sources):
+        if story.engine in GONE_ENGINES:
+            note += f" 旧生成モデル {story.engine} を保持しています。新規作成には生成モデルを選び直してください。"
+        elif 0 < made < len(self.sources):
             note += f"{len(self.sources)} 場面のうち {made} 場面の映像ができています。「全場面を書き出す」で、続きから作れます。"
         if self.status.text() == self.offer:
             self.status.setText("")  # もう開いたので、続きを勧める文を残さない
@@ -2019,7 +2075,7 @@ class StoryView(QDialog):
         """依頼文から脚本を作る。auto は続けて書き出すか。"""
         brief = self.brief.toPlainText().strip()
         seconds = self.duration.value()
-        engine = list(ENGINES)[self.engine.currentIndex()]
+        engine = self.selected_engine()
         if not brief:
             self.status.setText("上の欄に、作りたい内容を書いてください。")
             self.brief.setFocus()
@@ -2184,8 +2240,10 @@ class StoryView(QDialog):
             remade = self.another_take(story, row) if single else None
             story = remade or story
             named = True
+            story.check_engine(row, folder or None)
             story.check_lengths(row, folder or None)
-            if any(not shot.source for shot in (story.shots if row is None else story.shots[row:row+1])):
+            if any(not shot.source and not (folder and usable(story, shot, folder) and shot.made.engine in GONE_ENGINES)
+                   for shot in (story.shots if row is None else story.shots[row:row+1])):
                 self.check_picture(story.engine, folder)
         except ValueError as exc:
             self.select_named_scene(str(exc))
@@ -2194,7 +2252,7 @@ class StoryView(QDialog):
         remake = scene if remade else None
         visuals = bool(remade) or self.render_needs_visuals(row)
         gpu = OTHER_ENGINE if visuals and self.needs_gpu() else ""
-        engine = list(ENGINES)[self.engine.currentIndex()] if visuals else ""
+        engine = self.selected_engine() if visuals else ""
         if (remade or self.render_needs_ai(row)) and self.setup_offered(lambda: self.start_render(single), engine, gpu=gpu,
                                                                         after=MAKE_MOVIE, draw=again, remake=remake):
             return
@@ -2202,11 +2260,14 @@ class StoryView(QDialog):
         if not agreed:
             self.status.setText(cloud_view.LEFT)
             return
-        self.looks = settled_looks(story, folder)
+        if story.engine not in GONE_ENGINES:
+            self.looks = settled_looks(story, folder)
         if not self.save():
             return
         story, folder = self.snapshot(), self.path.parent
-        blended = ({i for i, shot in enumerate(story.shots, 1) if is_blended(visual_path(story, shot, folder))}
+        blended = ({i for i, shot in enumerate(story.shots, 1) if story.engine not in GONE_ENGINES
+                    and not (usable(story, shot, folder) and shot.made.engine in GONE_ENGINES)
+                    and is_blended(visual_path(story, shot, folder))}
                    if row is None else set())
         same = None  # 重ね合わせの映像を今の作り方で作り直すための、今と同じテイクの脚本
         if remade:
