@@ -47,8 +47,8 @@ class Work(QThread):
 
 work = Work()
 work.start()
-until = time.monotonic() + 3
-while time.monotonic() < until:
+began = time.monotonic()
+while time.monotonic() < began + 3 or not places and time.monotonic() < began + 40:  # 遅い PC では、3 秒で窓が足りるほど開かない
     window = Window()
     window.show()
     app.processEvents()

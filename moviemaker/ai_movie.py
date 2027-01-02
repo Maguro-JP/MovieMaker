@@ -1,5 +1,6 @@
 """Run local inference outside Qt, then encode the generated sequence."""
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 import json
 import os
@@ -488,6 +489,25 @@ def fine_try_again():
     _fine_stopped_at = None
 
 
+# 「きれいな絵」の見本の数値を置く場所。1 本の動画を作っている間だけある。チャットと「短編」を同時に作っても、互いの場所は見えない
+_sample_at = ContextVar("_sample_at", default=None)
+
+
+@contextmanager
+def one_sample(place):
+    """この中で描く「きれいな絵」は、見本の計算を 1 回で済ませる。数値は place に置き（約 2 GB）、終わりに消す。None なら、置かない。"""
+    token = _sample_at.set(Path(place) if place else None)
+    try:
+        yield
+    finally:
+        _sample_at.reset(token)
+        if place:
+            try:
+                patiently(lambda: Path(place).unlink(missing_ok=True))
+            except OSError:
+                pass  # 作業用のフォルダーごと、あとで片付く
+
+
 def draw_fine(folder, check, stage, config):
     """「きれいな絵」を folder の 0000.png に描く。描けたら True。
 
@@ -498,19 +518,26 @@ def draw_fine(folder, check, stage, config):
         stage(fine_choice.NAME, reason)
         return False
     folder, began = Path(folder), _now()
-    stage(fine_choice.NAME, f"絵を描く準備をしています。この PC では{fine_choice.minutes()}が目安です。")
+    told = dict(engine="fine", folder=str(folder), words=fine_prompt(config["prompt"]), seed=config["seed"],
+                drawn=fine_choice.drawn_size(config["size"]), patience=FINE_SILENCE)
+    if config.get("look"):
+        same, weight = fine_choice.beside(config["look"], config["prompt"])
+        told.update(look_words=fine_prompt(config["look"]), look_seed=config["look_seed"], look_weight=weight, words=told["words"] + same)
+    place = _sample_at.get()
+    if place:
+        told["kept"] = str(place)
+    pictures = 2 if config.get("look") and not (place and place.is_file()) else 1  # 置いてある見本が無ければ、見本も計算する
+    stage(fine_choice.NAME, f"絵を描く準備をしています。この PC では{fine_choice.minutes(pictures)}が目安です。")
 
     def tell(title, detail):
         if title != FINE_PROGRESS:
             stage(title, detail)
             return
         done, text = detail
-        rest = max(1, round(fine_choice.time_left(done, _now() - began) / 60))
+        rest = max(1, round(fine_choice.time_left(done, _now() - began, pictures) / 60))
         stage(fine_choice.NAME, f"{text}　{done * 100:.0f}%　残り 約 {rest} 分" if done < 1 else text)
     try:
-        # prompt で渡すと、使わない翻訳モデルまで用意して照合する
-        run_on_cpu(folder, check, tell, dict(engine="fine", folder=str(folder), words=fine_prompt(config["prompt"]), seed=config["seed"],
-                                             drawn=fine_choice.drawn_size(config["size"]), patience=FINE_SILENCE))
+        run_on_cpu(folder, check, tell, told)  # prompt と look の名前で渡すと、使わない翻訳モデルまで用意して照合する
         read_png(str(folder / "0000.png"))
     except (OSError, RuntimeError, ValueError) as exc:
         if _stopping(exc, check):
@@ -530,7 +557,7 @@ def draw_fine(folder, check, stage, config):
         stage(fine_choice.NAME, _fine_why)
         return False
     _fine_stopped_at = None
-    fine_choice.remember(_now() - began)
+    fine_choice.remember(_now() - began, pictures)
     stage(fine_choice.NAME, fine_choice.DONE)
     return True
 
@@ -551,7 +578,7 @@ def draw_own(folder, check, stage, config):
     if reason := own_picture.examine(path)[1]:
         raise RuntimeError(f"{label}を使えません。{reason}" + OWN_FAILED)
     config = dict(engine="own", folder=str(folder), checkpoint=path, prompt=config["prompt"], size=config["size"], seed=config["seed"],
-                  **({"start": config["start"]} if config.get("start") else {}))
+                  **{name: config[name] for name in ("look", "look_seed") if name in config})
     try:
         python = ai_python()
         if _uses_gpu(python) and not gpu_failure.known(python):
@@ -886,8 +913,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         if req.engine == "turbo":
             # カメラの言葉は絵の指示から外し、描いた絵の中でカメラを動かして表す。
             camera, config["prompt"] = wanted(req.prompt)
-            if req.reference:  # 長い動画の続きの場面（long_movie）。文章から描き直すと人と場所が替わるので、前の場面の終わりの絵を元に描く
-                config["start"] = str(Path(req.reference).resolve())
+            look, number = (wanted(req.sample[0])[1], req.sample[1]) if req.sample else ("", 0)
+            if look and (look, number) != (config["prompt"], req.seed):  # 見本と同じ絵（最初の場面）は、今までどおりに描く
+                config.update(look=look, look_seed=number)
         if getattr(req,"model_path",""):
             config["model_path"] = req.model_path
         if getattr(req,"model_profile",""):
@@ -925,8 +953,7 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         elif req.engine == "turbo":
             if req.density == own_picture.OWN:
                 draw_own(folder, check, notify, config)
-            # 「きれいな絵」は、文章からしか描けない。続きの絵は、前の絵を元に描ける標準の絵で描く（long_movie.plan_note が伝える）
-            elif req.density != fine_choice.FINE or config.get("start") or not draw_fine(folder, check, notify, config):
+            elif req.density != fine_choice.FINE or not draw_fine(folder, check, notify, config):
                 draw_picture(folder, check, notify, config)
             count, moving = req.seconds * req.fps, True
         elif portrait or drawings:

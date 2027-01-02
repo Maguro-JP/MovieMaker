@@ -341,6 +341,67 @@ class PainterTest(FineTest):
         self.assertEqual(tuple(found.shape), (16, 6, 10))
         self.assertLess(float((found.flatten()[::61] - torch.tensor(self.RIGHT)).abs().max()), 1e-4)
 
+    def test_a_scene_sees_the_sample_and_the_sample_sees_nothing(self):
+        """見本は、1 枚だけで計算したとき（最初の場面の絵）と同じ。並べて計算した絵には、見本の見た目が写る。"""
+        write_gguf(self.folder / "a.gguf", plain(fixed_painter()))
+        pictures, texts = [wave("sample", 16, 6, 10), wave("picture", 16, 6, 10)], [wave("other", 7, 8), wave("words", 5, 8)]
+        with mock.patch.multiple(fine.Painter, WIDTH=32, HEADS=2, AXES=(4, 6, 6)), torch.inference_mode():
+            painter = fine.Painter(self.folder / "a.gguf", fine._dense)
+            self.addCleanup(painter.close)
+            alone = [painter(picture, text, 0.6) for picture, text in zip(pictures, texts)]
+            sample, scene = painter.together(pictures, texts, 0.6)
+            again = painter(pictures[1], texts[1], 0.6)
+        self.assertLess(float((sample - alone[0]).abs().max()), 1e-5)
+        self.assertGreater(float((scene - alone[1]).abs().max()), 1e-3)
+        self.assertLess(float((again - alone[1]).abs().max()), 1e-5, "見本は、次の絵に残りません。")
+
+    def test_a_kept_sample_makes_the_same_scene(self):
+        write_gguf(self.folder / "a.gguf", plain(fixed_painter()))
+        pictures, texts = [wave("sample", 16, 6, 10), wave("picture", 16, 6, 10)], [wave("other", 7, 8), wave("words", 40, 8)]
+        place = self.folder / "見本"
+        with mock.patch.multiple(fine.Painter, WIDTH=32, HEADS=2, AXES=(4, 6, 6)), torch.inference_mode():
+            painter = fine.Painter(self.folder / "a.gguf", fine._dense)
+            self.addCleanup(painter.close)
+            painter.look = 2
+            wanted = painter.together(pictures, texts, 0.6)[1]
+            store = fine._Kept(place, ["印"])
+            painter.keeping(store, texts[0], pictures[0], 1)
+            painter(pictures[0], texts[0], 0.6)
+            store.finish()
+            painter.keep, painter.kept = None, fine._Kept(place, ["印"])
+            self.assertTrue(painter.kept.find())
+            scene = painter(pictures[1], texts[1], 0.6)
+            painter.kept.close()
+        self.assertFalse(fine._Kept(place, ["別の印"]).find())
+        self.assertLess(float((scene - wanted).abs().max()), 1e-3 * float(wanted.abs().max()))
+
+    def test_the_sample_is_seen_at_the_left_of_the_scene(self):
+        """同じ位置に重ねて見せると、人や服だけでなく、構図まで写る。横に並べた 2 枚の、左の絵として見せる。"""
+        write_gguf(self.folder / "a.gguf", plain(fixed_painter()))
+        pictures, texts = [wave("sample", 16, 6, 10), wave("picture", 16, 6, 10)], [wave("other", 7, 8), wave("words", 40, 8)]
+        seen, real = [], torch.nn.functional.scaled_dot_product_attention
+
+        def watched(q, k, v, attn_mask=None, **rest):
+            seen.append((k[0].transpose(0, 1), attn_mask))
+            return real(q, k, v, attn_mask=attn_mask, **rest)
+        with mock.patch.multiple(fine.Painter, WIDTH=32, HEADS=2, AXES=(4, 6, 6)), torch.inference_mode(), \
+                mock.patch("torch.nn.functional.scaled_dot_product_attention", watched):
+            painter = fine.Painter(self.folder / "a.gguf", fine._dense)
+            self.addCleanup(painter.close)
+            painter.look = 2
+            painter.together(pictures, texts, 0.6)
+            (own, _), (scene, mask) = seen[-2:]  # 終わりの層の、見本と場面
+            points, front = 15, 32  # 3 段 5 列の点。文は、32 個の倍数にそろえる
+
+            def turned(ahead, aside):
+                places = torch.tensor([[ahead + 1, at // 5, at % 5 + aside] for at in range(points)], dtype=torch.float32)
+                return painter._turns(places)[:, None]
+            plainly = torch.view_as_complex(own[:points].reshape(points, 2, -1, 2)) * turned(front, 0).conj()
+            placed = torch.view_as_complex(scene[-points:].reshape(points, 2, -1, 2)) * turned(2 * front, -5).conj()
+        self.assertLess(float((plainly - placed).abs().max()), 1e-5)
+        self.assertEqual(len(scene), 32 + 2 * front + points)
+        self.assertTrue(torch.allclose(mask[..., -points:].exp(), torch.tensor(2.)) and bool((mask[..., :-points] == 0).all()))
+
     def test_the_times_are_the_ones_of_the_publisher(self):
         self.assertEqual(fine.times(1), [1, 0])
         first, second, last = fine.times(2)
@@ -423,6 +484,73 @@ class DrawTest(FineTest):
         with mock.patch.dict(fine.STEADY_SCALE, {2: (0.0, 0.0)}):  # 1 回目に足す差分の重みが、効いているか
             self.draw()
         self.assertNotEqual(self.out.read_bytes(), first)
+
+    def test_a_scene_is_drawn_beside_the_sample(self):
+        """場面の絵は、最初の場面の絵（文とシード）を見本にして描く。"""
+        def made(**rest):
+            self.draw(**rest)
+            return self.out.read_bytes()
+        told = []
+        beside = made(look=("a cat", 1), progress=lambda done, text: told.append((done, text)))
+        self.assertEqual([done for done, _ in told], sorted(done for done, _ in told))
+        self.assertEqual((told[0][0], told[-1][0]), (0, 1))
+        self.assertTrue(made(look=("a cat", 1)) == beside)
+        for other in (dict(), dict(look=("runs", 1)), dict(look=("a cat", 2)), dict(look=("a cat", 1), seed=2), dict(look=("a cat", 1, 2))):
+            self.assertFalse(made(**other) == beside, other)
+
+    def latent(self, **rest):
+        """絵に戻す前の数値。絵に戻す段は時間がかかるので、差し替える。"""
+        found = []
+        with mock.patch.object(fine, "_show", lambda root, latent, tick: found.append(latent) or torch.zeros(8, 8, 3, dtype=torch.uint8).numpy()):
+            self.draw(**rest)
+        return found[0]
+
+    def test_the_sample_is_calculated_once_for_a_whole_movie(self):
+        """最初の場面を描くときに、見本の数値をファイルに残す。次からの場面は、それを読むので、1 枚分の時間で描ける。"""
+        kept, counted, real = self.folder / "見本.kept", [], fine.Painter._layer
+
+        def layer(painter, at, *rest):
+            counted.append(at)
+            return real(painter, at, *rest)
+        alone, wanted = self.latent(seed=1), self.latent(seed=2, look=("a cat runs", 1, 2))
+        # 数を丸めずに置けば、見本も一緒に計算した絵と、同じ数値になる
+        with mock.patch.object(fine.Painter, "_layer", layer), mock.patch.multiple(fine._Kept, KIND="float32", SIZE=4):
+            first = self.latent(seed=1, kept=kept)
+            one = len(counted)
+            self.assertTrue(torch.equal(first, alone) and kept.is_file())
+            scene = self.latent(seed=2, look=("a cat runs", 1, 2), kept=kept)
+            self.assertEqual(len(counted), 2 * one, "見本を、もう一度計算しています。")
+        self.assertTrue(torch.equal(scene, wanted))
+        self.assertEqual([path.name for path in self.folder.glob("*.part")], [])
+
+    def test_a_kept_sample_of_another_picture_is_not_used(self):
+        kept = self.folder / "見本.kept"
+        self.latent(seed=1, kept=kept)
+        for look in (("a cat", 1, 2), ("a cat runs", 2, 2)):
+            with self.subTest(look):
+                self.assertTrue(torch.equal(self.latent(seed=3, look=look, kept=kept), self.latent(seed=3, look=look)))
+        self.latent(seed=3, look=("a cat", 1, 2), kept=kept)  # 場面を描くときに計算した見本も、次の場面のために残す
+        with mock.patch.object(fine, "read_prompt", wraps=fine.read_prompt) as read:
+            self.latent(seed=4, look=("a cat", 1, 2), kept=kept)
+        self.assertEqual([call.args[1] for call in read.call_args_list], ["a cat runs"])
+
+    def test_a_picture_is_drawn_even_when_the_sample_cannot_be_kept(self):
+        import shutil
+        kept = self.folder / "見本.kept"
+        wanted = self.latent(seed=2, look=("a cat", 1, 2))
+        self.latent(seed=1, look=("a cat", 1), kept=kept)
+        whole = kept.read_bytes()
+        for broken in (b"", whole[:100], whole[:-10], b"x" * len(whole)):
+            kept.write_bytes(broken)
+            self.assertTrue(torch.equal(self.latent(seed=2, look=("a cat", 1, 2), kept=kept), wanted))
+            self.assertEqual(kept.stat().st_size, len(whole))
+        kept.unlink()
+        with mock.patch.object(shutil, "disk_usage", return_value=mock.Mock(free=10 ** 9)):  # 空きが少ない
+            self.assertTrue(torch.equal(self.latent(seed=2, look=("a cat", 1, 2), kept=kept), wanted))
+        self.assertFalse(kept.exists())
+        for place in (self.folder / "無い" / "見本.kept", self.folder):
+            self.assertTrue(torch.equal(self.latent(seed=2, look=("a cat", 1, 2), kept=place), wanted))
+        self.assertEqual([path.name for path in self.folder.glob("*.part")], [])
 
     def test_stopping_leaves_no_picture_and_no_open_file(self):
         """どの段でも、次の層までに止まる。開いたままだと、Windows では、そのあとモデルを消せない。"""

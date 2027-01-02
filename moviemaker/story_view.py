@@ -32,7 +32,7 @@ from .video_model_store import format_size
 from .ai_movie import fine_try_again
 from .story import (FINE_REUSED, CANVASES, DRAWING, ENGINES, FX, LIGHT, MOODS, SAMPLE, Made, Shot, Story, check_plan_length, content, direction,
                     duration,
-                    finished_movie, is_blended, joined_revision, key, picture_digest, picture_file, produce, scene_limit, shared_design, silent_scenes, usable, visual_path,
+                    finished_movie, is_blended, joined_revision, key, made_before, picture_digest, picture_file, produce, scene_limit, settled_looks, shared_design, silent_scenes, usable, visual_path,
                     voice_path, write_plan)
 
 # 1 カットだけを作る道具。短編の手順とは別の入口なので、1 つのメニューにまとめる
@@ -754,7 +754,7 @@ class StoryView(QDialog):
         turbo = engine in ("turbo", "standard", "fine")
         if engine == "fine":
             size = SIZES[CANVASES[self.canvas.currentText()][1]]
-            self.engine_info.setText(f"{ENGINES[engine]}：" + (fine_choice.missing() or f"{fine_choice.size_text(size)}します。1 場面の絵に{fine_choice.minutes()}が目安です。")
+            self.engine_info.setText(f"{ENGINES[engine]}：" + (fine_choice.missing() or f"{fine_choice.size_text(size)}します。絵を描く時間は、1 場面に{fine_choice.minutes()}が目安です。1 場面だけを作り直すときは、見本も計算するので{fine_choice.minutes(2)}です。")
                                      + fine_choice.CAMERA_ONLY)
         elif turbo:
             draft = engine == "turbo"
@@ -1538,7 +1538,8 @@ class StoryView(QDialog):
                               take, source, None if source else self.kept[i]))
         return Story(self.brief.toPlainText(), tuple(shots), self.style.text(), self.cast.text(),
                      self.mood.currentText(), list(ENGINES)[self.engine.currentIndex()], self.seed.value(),
-                     self.voice.isChecked(), self.subtitles.isChecked(), self.reference, self.join.currentText(), self.canvas.currentText(), self.anchor.isChecked())
+                     self.voice.isChecked(), self.subtitles.isChecked(), self.reference, self.join.currentText(), self.canvas.currentText(), self.anchor.isChecked(),
+                     self.looks)
 
     def invalidate(self, *_):
         for i, (source, _) in enumerate(self.sources):
@@ -1635,6 +1636,7 @@ class StoryView(QDialog):
         """
         self.steps, self.at = [], 0
         self.ids, self.takes, self.drafts = [], {}, set()
+        self.looks = ()
 
     def turn(self, back):
         """「元に戻す」と「やり直す」の、どちらのボタンにするか。端まで進んだら、反対向きに替える。"""
@@ -1816,6 +1818,7 @@ class StoryView(QDialog):
             self.path, self.shared = state["path"], state["shared"]
             self.cast.setText(story.cast)
             self.style.setText(story.style)
+            self.looks = story.looks
             self.mood.setCurrentText(story.mood)
             self.voice.setChecked(story.voice)
             self.subtitles.setChecked(story.subtitles)
@@ -1940,7 +1943,7 @@ class StoryView(QDialog):
         self.engine_picked = False
         self.forget()
         self.turn(True)
-        self.path = Path(path)
+        self.path, self.looks = Path(path), story.looks
         self.brief.setPlainText(story.brief)
         self.shared = shared_design(story.brief)
         self.cast.setText(story.cast)
@@ -1960,6 +1963,7 @@ class StoryView(QDialog):
         self.voice.setChecked(story.voice)
         self.subtitles.setChecked(story.subtitles)
         self.set_rows(story.shots, refresh=False)
+        self.looks = settled_looks(self.snapshot(), self.path.parent)  # 1 つ目の場面を書き直しても、できている場面を見失わない
         self.saved, self.wish = self.snapshot(), self.request()
         self.remember_last()
         if output is None and self.path.name == "雨宿り.story.json":
@@ -2091,6 +2095,7 @@ class StoryView(QDialog):
                     field.setText(text)
             self.shared = design
             self.set_output(None)
+            self.looks = ()
             self.set_rows(shots, refresh=False)
             self.status.setText("脚本案を作成しました。各場面の指示や台詞を確認してください。AI の案が足りない所は、依頼文で補っています。")
             if auto:
@@ -2220,6 +2225,7 @@ class StoryView(QDialog):
         if (remade or self.render_needs_ai(row)) and self.setup_offered(lambda: self.start_render(single), engine, gpu=gpu,
                                                                         after=MAKE_MOVIE, draw=again, remake=remake):
             return
+        self.looks = settled_looks(story, folder)
         if not self.save():
             return
         story, folder = self.snapshot(), self.path.parent
@@ -2264,6 +2270,8 @@ class StoryView(QDialog):
             self.set_output(path, story)
             silent = "、".join(map(str, silent_scenes(story, folder)))
             note = f"場面 {silent} の台詞は読み上げられないため、無音です。" if silent else ""
+            if before := "、".join(map(str, made_before(story, folder))):
+                note += f"場面 {before} は、前の版で作った映像です。人や場所をほかの場面とそろえるには、その場面を選んで「{REMAKE_SCENE}」を押してください。"
             link = escape(QUrl.fromLocalFile(str(path.parent)).toString(QUrl.ComponentFormattingOption.FullyEncoded))
             moved = moved_note(folder/path.name, path).partition("\n")[0]  # 場所は、この文の終わりに出る
             told = f"書き出しました。{moved}{note}{self.told_instead(story, folder)}「完成版を再生」で、顔・衣装・動作をご確認ください。  "

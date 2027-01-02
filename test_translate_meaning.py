@@ -126,6 +126,16 @@ class MeaningTest(test_translate2._FakeTranslator):
             with self.subTest(text):
                 self.assertEqual(generate_ai.one_subject(text, english), told)
 
+    def test_a_name_without_an_act_stays_one(self):
+        """短編の登場人物のような、動作の無い呼び名。Knights in silver armor のままでは、何人もの絵になる。"""
+        for text, english, told in (("銀の鎧を着た騎士", "Knights in silver armor", "A knight in silver armor"), ("赤いマントの忍者", "The ninjas with red cloaks", "A ninja with red cloaks"),
+                                    ("茶色い馬", "Brown horses", "A brown horse"), ("城を守る騎士", "The knights guarding the castle", "A knight guarding the castle"),
+                                    ("子犬", "Puppies", "A puppy"), ("白い子猫", "White kittens.", "A white kitten."), ("子犬が走る", "Puppies run", "A puppy runs"),
+                                    ("銀の鎧を着た騎士たち", "Knights in silver armor", "Knights in silver armor"), ("三人の騎士", "The knights", "The knights"),
+                                    ("少女と猫", "Girls and cats", "Girls and cats"), ("騎士の城", "Knights castle", "Knights castle"), ("一人の騎士", "The knight", "The knight")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.one_subject(text, english), told)
+
     def test_several_people_stay_several(self):
         self.expect(("女性たちが踊る", "Women dance"), ("三人の女性が踊る", "Women dance"), ("女性と男性が踊る", "Women and men dance"),
                     ("鳥が枝から飛び立つ", "Birds fly off branches"), ("私のおばあさんが編み物をする", "My grandmother knits"))

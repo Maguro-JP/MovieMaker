@@ -50,6 +50,7 @@ class Request:
     parts: tuple = ()     # 場面の（指示, 秒数）。空なら、指示の文から分ける。場面の内容を 1 つでも書き直した動画だけが持つ
     redo: int = 0         # made_from の動画の、何番目の場面を作り直すか。0 なら、全部を作る
     made_from: str = ""
+    sample: tuple = ()    # 場面の絵の、人と場所と画風の見本にする絵の（文, シード）。空なら、見本を使わない
 
 
 # 題材の表示名。プロファイルの名前そのものは presets.py が正で、
@@ -357,6 +358,7 @@ class Instructions(QWidget):
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop_requested.emit)
         self.prompt.textChanged.connect(self.update_ready)
+        self.prompt.textChanged.connect(self._estimate)  # 場面の数と時間の目安は、文で変わる
         self.seconds.valueChanged.connect(self.update_ready)
         self.engine.currentIndexChanged.connect(self.update_ready)
         self.running = False
@@ -395,13 +397,13 @@ class Instructions(QWidget):
                 fine = self.density.currentData() == fine_choice.FINE
                 own = self.density.currentData() == own_picture.OWN
                 drawing = fine_choice.size_text(size) if fine else "手持ちのモデルに合う寸法で描きます。" if own else turbo_size_text(size, self.density.currentData() == 1)
-                text += "\n" + drawing + (f"\n絵を描く時間の目安は{fine_choice.minutes()}です。" if fine else "")
+                text += "\n" + drawing + (f"\n絵を描く時間の目安は{fine_choice.minutes(long_movie.pictures(parts))}です。" if fine else "")
                 steps += [change for change in ("拡大", "縮小") if drawing.endswith(change)]
             if steps:
                 # 細いパネルの文は、作る枚数と出力の間に入る処理の名前だけを 1 行に並べる。大きさは、ツールチップで読める。
                 short = (f"{len(parts)} 場面 → " if len(parts) > 1 else "") + f"{count} 枚 → {'・'.join(steps)} → {total} フレーム"
             if engine == "turbo" and self.density.currentData() == fine_choice.FINE:
-                short += f"\n絵に{fine_choice.minutes()}"
+                short += f"\n絵に{fine_choice.minutes(long_movie.pictures(parts))}"
         if engine != "simple":
             self._notes[self.estimate] = (text, short)
             self._show_notes()

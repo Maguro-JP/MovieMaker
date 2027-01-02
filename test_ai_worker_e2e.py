@@ -110,6 +110,7 @@ class _Base:
             return SimpleNamespace(latent_dist=SimpleNamespace(mode=lambda: Tensor((1, 4, h // 8, w // 8))))
         def unet(noisy, step, encoder_hidden_states=None): return SimpleNamespace(sample=noisy)
         unet.config = SimpleNamespace(in_channels=4)
+        unet.named_modules = lambda: []
         self.unet = unet
         self.vae = SimpleNamespace(config=SimpleNamespace(scaling_factor=.18), encode=encode,
                                    decode=lambda z: SimpleNamespace(sample=Tensor((z.shape[2] * 8, z.shape[3] * 8))))

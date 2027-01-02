@@ -942,10 +942,12 @@ class StoryTest(unittest.TestCase):
                 story = self.plan(self.story_window(), BRIEF, answer)
                 shared = self.shared_words(story)
                 self.assertEqual(len(shared), 2)
-                for word in ("雨の降る東京", "黒猫", "少女"):
-                    self.assertIn(word, shared[0])
-                # どの場面にも、同じ語が同じ言い方で入る
-                self.assertEqual(shared[0], shared[1])
+                self.assertEqual(story.cast, "黒猫、少女")
+                for shot, words in zip(story.shots, shared):
+                    # どの場面にも、同じ舞台が同じ言い方で入る。登場人物は、その場面に出ないと分かる者だけを外す
+                    self.assertTrue(words.endswith("。雨の降る東京、アニメ調、映画風の光"), words)
+                    for who in ("黒猫", "少女"):
+                        self.assertTrue(who in words or who not in shot.action, (who, shot.action, words))
                 path = self.folder/f"{name}.story.json"
                 story.save(path)
                 reopened = self.open_story(path).snapshot()
@@ -965,8 +967,7 @@ class StoryTest(unittest.TestCase):
     def test_plan_keeps_what_the_user_wrote(self):
         view = self.story_window()
         story = self.plan(view, BRIEF, WRITERS["まともな出力"])
-        shared = self.shared_words(story)[0]
-        self.assertIn("雨の降る東京", shared)
+        shared = "。黒猫、少女。雨の降る東京、アニメ調、映画風の光"  # 2 人とも出る場面
         # 書き直した場面の指示は、その文のまま渡る。共通の語は 1 回だけ付く
         view.table.item(1, 1).setText("雨の降る東京で、少女が黒猫を抱き上げる")
         edited = view.snapshot()

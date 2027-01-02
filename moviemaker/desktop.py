@@ -174,8 +174,9 @@ def _request_record(request):
     """指示を JSON に書ける形にする。動画の場所は last_video が持つので含めない。"""
     record = asdict(request)
     del record["destination"], record["redo"], record["made_from"]  # 1 回の作り直しの間だけの物
-    if not record["parts"]:
-        del record["parts"]
+    for name in ("parts", "sample"):
+        if not record[name]:
+            del record[name]
     return record
 
 
@@ -192,6 +193,7 @@ def _request_from_record(record, destination):
     values.pop("made_from", None)
     try:
         values["parts"] = tuple((text, seconds) for text, seconds in values.get("parts") or ())
+        values["sample"] = tuple(values.get("sample") or ())
     except (TypeError, ValueError) as exc:
         raise ValueError("場面の並びを読めません。") from exc
     if isinstance(values.get("size"), list):
@@ -215,6 +217,8 @@ def _request_from_record(record, destination):
             or type(request.motion) not in (int, float) or not 0 <= request.motion <= 2
             or any(not isinstance(text, str) or type(seconds) is not int or seconds < 1 for text, seconds in request.parts)
             or request.parts and sum(seconds for _, seconds in request.parts) != request.seconds
+            or request.sample and not (len(request.sample) == 2 and request.sample[0] and isinstance(request.sample[0], str)
+                                       and type(request.sample[1]) is int and 0 <= request.sample[1] <= 2147483647)
             or type(request.anchor) is not bool or type(request.stabilize) is not bool
             or isinstance(request.plan, MotionPlan) != (request.engine == "portrait")):
         raise ValueError("指示の値を読めません。")
@@ -1382,11 +1386,24 @@ class Editor(QMainWindow):
         offers = not all(button.isHidden() for button in (self.setup_button,self.fine_button,self.story_button,self.scene_button))
         if low and offers:
             two = self.video_mode.sizeHint().height()  # 「まとめて準備する」の分を譲り、「送信」が欄の下に切れないようにする
-        self.chat_tools.setMinimumHeight((two if offers else max(78,two)) if low else 78)
+        one = self.model_heading.sizeHint().height()+tools.layout().spacing()+self.video_mode.sizeHint().height()  # 見出しと生成モデル
+        self.chat_tools.setMinimumHeight((two if offers else max(78,two)) if low else one)
         # 作っている間は、どの設定も選べない。低い窓では、停止のボタンに場所を譲る
         self.chat_tools.setVisible(not low or self.chat_stop.isHidden())
         self.chat_tools.setMaximumHeight(self.chat_tools.minimumHeight() if low and not self.details_action.isChecked()
                                          else tools.sizeHint().height()+24)
+        if not low and self.chat.isVisible():
+            self._cut_between_settings()
+
+    def _cut_between_settings(self):
+        """欄に入りきらない設定を、部品の途中ではなく、部品の間で切る。余った高さは、返事の欄に回る。"""
+        self.chat.layout().activate()
+        rows = self.chat_tools.widget().layout()
+        items = [rows.itemAt(at) for at in range(rows.count())]
+        bottoms = [item.geometry().bottom()+1 for item in items if not item.isEmpty()]
+        room = self.chat_tools.height()
+        if bottoms[-1] > room >= bottoms[0]:
+            self.chat_tools.setMaximumHeight(max(self.chat_tools.minimumHeight(),max(bottom for bottom in bottoms if bottom <= room)))
 
     def _note_missing_setup(self, _index=0):
         """「指示」タブで AI の作り方を選んだときに、準備が要ることを、文を書く前に伝える。"""
@@ -2027,7 +2044,7 @@ class Editor(QMainWindow):
                             "例：「再生成 ボールを青にして左へ」")
             # 保存先は、最初の動画や資料絵の別案と同じに、重ならない名前で決める。前の動画は残る
             self.start_instruction(replace(req,density=self._picture_density(req.density) if req.engine=="turbo" else req.density,destination=save_suggestion(self._settings),
-                prompt=prompt,seed=(req.seed+1)%2147483648))
+                prompt=prompt,seed=(req.seed+1)%2147483648,sample=()))
             return ""
         if not self.last_video:
             raise ValueError("「動画を追加」で素材を取り込むか、最初の依頼から作成してください。")
@@ -2549,8 +2566,8 @@ class Editor(QMainWindow):
         self.resizeDocks([self.timeline_dock], [159], Qt.Orientation.Vertical)
 
     def eventFilter(self, obj, event):
-        if obj is getattr(self, "chat", None) and event.type() == QEvent.Type.Resize:
-            self._fit_chat_height()
+        if obj is getattr(self, "chat", None) and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._fit_chat_height()  # 大きさの知らせは、見える前に来ることがある。見えていない間は、設定の欄を切る所を決められない
         if obj is getattr(self, "preview", None) and event.type() == QEvent.Type.Resize:
             self.start_actions.fit(obj.size())
             if hasattr(self, "timeline"):
@@ -3467,6 +3484,8 @@ class Editor(QMainWindow):
         self.fine_button.hide()
         note = self._action_note(req) if req.engine == "turbo" else ""
         split = self._instruction_split = long_movie.plan_note(req)
+        if split and req.density == fine_choice.FINE and req.engine == "turbo":
+            split += f"\n絵を描く時間は、全部で{fine_choice.minutes(sum(map(int, long_movie.work(req))))}が目安です。"
         several = "" if split else one_cut.note(req.prompt, req.engine, req.seconds) if req.engine in TEXT_ENGINES else ""
         self._story_text = req.prompt if several else ""
         self.story_button.setVisible(bool(several))
@@ -3499,7 +3518,7 @@ class Editor(QMainWindow):
         self.instructions.set_busy(True)
         self._output_controls()
         self.work_stage.setText("始めています…")
-        self._progress_begin()
+        self._progress_begin(req)
         self._pace = None
         self._work_began = time.monotonic()
         self._work_timer.start()
@@ -3649,9 +3668,9 @@ class Editor(QMainWindow):
         if self._picture.isNull():
             self._render_preview(self.timeline.currentRow())
 
-    def _progress_begin(self):
-        """全体の割合を、0 から数え直す。"""
-        self._share = Share()
+    def _progress_begin(self, req=None):
+        """全体の割合を、0 から数え直す。req があれば、場面ごとにかかる時間の違いを割合に入れる。"""
+        self._share = Share(long_movie.work(req) if req else ())
         self.work_bar.setValue(0)
         self.chat_stop.setText(f"{STOP_MAKING}（全体 0%）")
 
@@ -3853,6 +3872,8 @@ class Editor(QMainWindow):
                         entry[key] = True
                 if job.request.parts:
                     entry["parts"] = [list(part) for part in job.request.parts]
+                if job.request.sample:
+                    entry["sample"] = list(job.request.sample)
             if self._drew_fine:
                 entry["picture"] = "fine"  # 「片付け」が、モデルを最後に使った日を出すため
             elif self._own_model:
@@ -3862,9 +3883,10 @@ class Editor(QMainWindow):
             self._add_history(entry)
             self._show_history(True)
             self.statusBar().showMessage(self._idle_warning or f"作成しました: {path}")
-            if not self._plays_when_made(job.request):
-                self._reply_from_top()  # 再生の窓が出ないので、見る方法の行を、欄の外に出さない
-            elif self._preview_dialog is None:
+            plays = self._plays_when_made(job.request)
+            if not plays or not self.fine_button.isHidden():
+                self._reply_from_top()  # 再生の窓が出ないときと、勧めの文が続くときに、見る方法の行を、欄の外に出さない
+            if plays and self._preview_dialog is None:
                 self._show_playback(path,temporary=False)
                 self._preview_dialog.player.setLoops(-1)
 
