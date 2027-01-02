@@ -494,10 +494,41 @@ class LocalFiles:
 
 
 class OwnFiles(LocalFiles):
-    """この PC の、ほかのアプリの置き場で見つけたファイル。足りない分は通信で取得する。folder は、ファイルの場所の並び。"""
+    """この PC の、ほかのアプリの置き場で見つけたファイル。足りない分は通信で取得する。folder は、ファイルの場所の並び。
+
+    照合したあとも、ほかのアプリが中身を変えることがある。数十 GB を読み直さずに気づけるように、照合したときの印を覚えておく。
+    """
+
+    def __init__(self, *args, **kwargs):
+        self._seen = {}
+        super().__init__(*args, **kwargs)
 
     def _each(self, folder, cancel):
         yield from folder
+
+    def _sum(self, path, cancel):
+        self._seen[path] = self._identity(path)  # 読む前に覚える。読んでいる間の変更にも気づける
+        return super()._sum(path, cancel)
+
+    @staticmethod
+    def _identity(path):
+        found = path.resolve().stat()
+        return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns
+
+    def unchanged(self, item, place=None):
+        """item が、照合したときのままか。place は、item につないだ場所（省くと、元のファイルを見る）。"""
+        path = self._paths[item.sha256]
+        try:
+            return self._identity(place or path) == self._seen[path]
+        except OSError:
+            return False
+
+    def open(self, item, start):
+        src = super().open(item, start)
+        if not self.unchanged(item):
+            src.close()
+            raise OSError(f"照合のあとに、ファイルが変わりました: {self._paths[item.sha256]}")
+        return src
 
 
 _own = ContextVar("own", default=None)  # いまの取得で、通信より先に使うファイル（OwnFiles）
@@ -519,15 +550,21 @@ _link = os.link
 def _borrow(states):
     """own にある物を、写さずにつなげる。同じドライブなら、場所も時間も使わない。つなげない物は、取得のときに写す。
 
-    中身は OwnFiles が照合してあるので、照合済みとして返す。"""
+    中身は OwnFiles が照合してあるので、照合済みとして返す。照合のあとに変わった物は、つながずに取得へ回す。"""
     own, out = _own.get(), []
     for state in states:
-        if own is not None and state.status == "missing" and own.has(state.artifact):
+        if own is not None and state.status == "missing" and own.has(state.artifact) and own.unchanged(state.artifact):
             with suppress(OSError):
                 state.path.parent.mkdir(parents=True, exist_ok=True)
                 _link(own.paths()[state.artifact.sha256].resolve(), state.path)
-                state = replace(state, status="verified")
-                _partial_path(state.path).unlink(missing_ok=True)  # 途中まで取得してあった分は、もう要らない
+                if own.unchanged(state.artifact, state.path):
+                    state = replace(state, status="verified")
+                    _partial_path(state.path).unlink(missing_ok=True)  # 途中まで取得してあった分は、もう要らない
+                else:
+                    # つなぐ直前に変わった。外すのは、いま作ったつなぎだけで、元のファイルは残る。外せなければ、誤りのファイルとして伝える
+                    state = replace(state, status="invalid")
+                    state.path.unlink()
+                    state = replace(state, status="missing")
         out.append(state)
     return tuple(out)
 
@@ -582,7 +619,7 @@ def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISI
     if local := _local.get():
         return local.open(artifact, start)
     if (own := _own.get()) and own.has(artifact):
-        with suppress(OSError):  # 照合のあとに消えたか、読めなくなった物は、配布元から取得する
+        with suppress(OSError):  # 照合のあとに消えたか、変わったか、読めなくなった物は、配布元から取得する
             return own.open(artifact, start)
     path = quote(artifact.path, safe="/")
     url = address or f"https://huggingface.co/{repository}/resolve/{revision}/{path}?download=true"

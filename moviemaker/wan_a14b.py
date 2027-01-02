@@ -276,14 +276,25 @@ def _fill(model, source, device, dtype, exact=()):
 
 def reader_files(root):
     """文を読む部品の重み。手元の 1 つのファイルがあれば、それを使う。無ければ、アプリの 3 つに分けた物か、前からある 5 つに分けた物の、
-    そろっている方を使う。どれも同じモデル。"""
+    そろっている方を使う。どれも同じモデル。
+
+    取得が途中で止まった物が、名前だけは全部あることがある。もう片方がそろっていれば、そちらを使う。"""
     if "reader" in (held := own(root)):
         return [Path(held["reader"])]
-    for count in (3, 5):
-        found = [Path(root) / f"text_encoder/model-{at:05d}-of-{count:05d}.safetensors" for at in range(1, count + 1)]
-        if all(path.is_file() for path in found):
-            return found
-    raise ValueError(NOT_FETCHED)
+    sets = [[Path(root) / f"text_encoder/model-{at:05d}-of-{count:05d}.safetensors" for at in range(1, count + 1)] for count in (3, 5)]
+    sets = [found for found in sets if all(path.is_file() for path in found)]
+    if not sets:
+        raise ValueError(NOT_FETCHED)
+    return next((found for found in sets if all(map(_whole, found))), sets[0])  # どちらも壊れていれば、開くときに理由が伝わる
+
+
+def _whole(path):
+    """見出しに書かれた分の中身が、ファイルの中に全部あるか。見出しだけを読む。"""
+    try:
+        opened(path).close()
+    except (Damaged, OSError):
+        return False
+    return True
 
 
 def read_prompt(root, prompt, device):

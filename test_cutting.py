@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -28,6 +29,10 @@ except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
         raise
     Studio = None
+
+
+# ffmpeg が伝える maxrss には、起動した側の大きさも混ざる（Linux の fork）。試験をまとめて動かした大きなプロセスの値を拾わないように、小さいプロセスから起動する
+APART = (sys.executable, "-c", "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode)")
 
 
 @unittest.skipUnless(Studio and shutil.which("ffmpeg"), "PySide6 and ffmpeg required")
@@ -285,7 +290,7 @@ class CuttingTest(unittest.TestCase):
         from moviemaker import cutting
         used = []
         def measured(args, cancelled):
-            done = subprocess.run([pipeline.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
+            done = subprocess.run([*APART, pipeline.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
             said = done.stderr.decode(errors="replace")
             self.assertEqual(done.returncode, 0, said[-1500:])
             used.append(int(re.search(r"maxrss=(\d+)", said)[1]) / 1024)
@@ -326,7 +331,7 @@ class CuttingTest(unittest.TestCase):
                          "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast")
         used, out = [], self.root / "still.mp4"
         def measured(args, cancelled):
-            done = subprocess.run([pipeline.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
+            done = subprocess.run([*APART, pipeline.find_ffmpeg(), "-nostdin", "-hide_banner", "-benchmark", "-y", *args], capture_output=True)
             said = done.stderr.decode(errors="replace")
             self.assertEqual(done.returncode, 0, said[-1500:])
             used.append(int(re.search(r"maxrss=(\d+)", said)[1]) / 1024)

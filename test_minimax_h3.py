@@ -139,6 +139,56 @@ class StoreTest(Base):
         self.assertTrue((folder / "ggml.dll").is_file())
         self.assertEqual(self.asked, [])
 
+    def spoil(self, root, name=model.TOOL):
+        """大きさを変えずに、中身だけを壊す。"""
+        path = root / model.UNPACKED / name
+        path.write_bytes(b"!" * path.stat().st_size)
+        return path
+
+    def test_fetching_again_mends_a_tool_damaged_without_a_change_of_size(self):
+        """同じ大きさのまま壊れた道具は、「取得」を押すと、手元の zip から直る。通信はしない。前の版の、照合の値の無い一覧でも同じ。"""
+        root = self.fetch()
+        listing = root / model.UNPACKED / model._LISTING
+        for name in (model.TOOL, "cublas64_12.dll"):
+            for old in (False, True):
+                with self.subTest(name, old=old):
+                    good = (root / model.UNPACKED / name).read_bytes()
+                    if old:
+                        told = json.loads(listing.read_text(encoding="utf-8"))
+                        listing.write_text(json.dumps({key: told[key] for key in ("version", "files")}), encoding="utf-8")
+                    path = self.spoil(root, name)
+                    self.asked.clear()
+                    self.fetch()
+                    self.assertEqual(path.read_bytes(), good)
+                    self.assertEqual(self.asked, [])
+                    told = json.loads(listing.read_text(encoding="utf-8"))
+                    self.assertEqual(told["sha256"][name], hashlib.sha256(good).hexdigest())
+
+    def test_a_sound_tool_is_not_unpacked_again(self):
+        """前の版の一覧は、中身が正しければ、出し直さずに照合の値だけを足す。作るたびの確かめでは、中身を読まない。"""
+        root = self.fetch()
+        listing = root / model.UNPACKED / model._LISTING
+        whole = json.loads(listing.read_text(encoding="utf-8"))
+        listing.write_text(json.dumps({key: whole[key] for key in ("version", "files")}), encoding="utf-8")
+        with mock.patch.object(model.os, "replace", side_effect=AssertionError("出し直した")):
+            model.ready_tool(root)
+            self.assertNotIn("sha256", json.loads(listing.read_text(encoding="utf-8")))
+            self.assertEqual(model.ready_tool(root, closely=True), root / model.UNPACKED / model.TOOL)
+        self.assertEqual(json.loads(listing.read_text(encoding="utf-8")), whole)
+        with mock.patch.object(model, "intact", side_effect=AssertionError("中身を読んだ")):
+            model.ready_tool(root)
+        with self.assertRaises(InterruptedError):
+            model.intact(root, mock.Mock(side_effect=InterruptedError))
+
+    def test_a_tool_that_does_not_start_does_not_call_fetched_weights_missing(self):
+        self.fetch()
+        with mock.patch.object(h3, "tool_fault", return_value="起動できませんでした。"), mock.patch.object(model, "os", mock.Mock(wraps=os)) as here:
+            here.name = "nt"
+            with self.assertRaises(store.ModelStoreError) as caught:
+                self.fetch()
+        self.assertNotIn("まだ取得していません", str(caught.exception))
+        self.assertIn("取得済み", str(caught.exception))
+
     def test_a_changed_zip_is_neither_kept_nor_run(self):
         good = self.data[model.TOOL_ZIP]
         self.data[model.TOOL_ZIP] = b"!" * len(good)
@@ -327,6 +377,50 @@ class MakeTest(Base):
         self.assertEqual(h3.tool_fault(self.root / model.UNPACKED / model.TOOL), "")
         with mock.patch.dict(os.environ, H3_FAKE="broken"):
             self.assertIn("終了コード 7", h3.tool_fault(self.root / model.UNPACKED / model.TOOL))
+
+    def test_a_damaged_tool_is_mended_after_it_fails(self):
+        """道具だけが壊れていたら、手元の zip から直して、重みの取得し直しは要らないと伝える。次は作れる。"""
+        tool = self.root / model.UNPACKED / model.TOOL
+        good = tool.read_bytes()
+        self.asked.clear()
+        for refused in (False, True):  # 動いてすぐ止まるときと、Windows が起動を断るとき
+            with self.subTest(refused=refused):
+                tool.write_bytes(b"!" * len(good))
+                with mock.patch.object(h3, "_start", side_effect=OSError(8, "not a valid Win32 application") if refused else h3._start):
+                    with self.assertRaises(RuntimeError) as caught:
+                        self.make()
+                for words in ("道具", "直しました", "取得し直しは要りません"):
+                    self.assertIn(words, str(caught.exception))
+                self.assertEqual(tool.read_bytes(), good)
+                self.make()
+        self.assertEqual(self.asked, [])
+
+    def test_a_damaged_tool_with_a_damaged_zip_asks_for_the_zip_only(self):
+        (self.root / model.UNPACKED / model.TOOL).write_bytes(b"!" * len(FAKE))
+        (self.root / model.TOOL_ZIP).write_bytes(b"!" * len(self.data[model.TOOL_ZIP]))
+        with self.assertRaises(RuntimeError) as caught:
+            self.make()
+        self.assertIn(Path(model.TOOL_ZIP).name, str(caught.exception))
+        self.assertIn("足りない分だけ", str(caught.exception))
+        self.assertNotIn(Path(model.MAIN).name, str(caught.exception))
+        self.asked.clear()
+        self.fetch()
+        self.assertEqual(len(self.asked), 1)
+        self.make()
+
+    def test_a_tool_that_cannot_be_mended_names_the_model_folder(self):
+        import errno
+        (self.root / model.UNPACKED / model.TOOL).write_bytes(b"!" * len(FAKE))
+        ready = model.ready_tool
+        for error, words in ((OSError(errno.ENOSPC, "No space left on device"), "空き"), (PermissionError(13, "denied"), "書き込めませんでした")):
+            def refuse(root, cancel=None, closely=False):
+                if closely:
+                    raise error
+                return ready(root, cancel)
+            with self.subTest(words), mock.patch.object(model, "ready_tool", side_effect=refuse), self.assertRaises(RuntimeError) as caught:
+                self.make()
+            self.assertIn(words, str(caught.exception))
+            self.assertIn(str(self.root), str(caught.exception))
 
     def test_a_japanese_order_is_put_into_english_first(self):
         def worker(folder, check, stage, config):

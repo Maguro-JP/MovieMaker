@@ -207,6 +207,41 @@ def reference(right):
     return made
 
 
+class ReaderFilesTest(unittest.TestCase):
+    """文を読む部品は、3 つに分けた物と 5 つに分けた物が、両方ある PC がある。"""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / "text_encoder").mkdir()
+
+    def put(self, count, cut=0):
+        head = json.dumps({"a.weight": {"dtype": "F32", "shape": [4], "data_offsets": [0, 16]}}).encode()
+        data = struct.pack("<Q", len(head)) + head + bytes(16)
+        found = [self.root / f"text_encoder/model-{at:05d}-of-{count:05d}.safetensors" for at in range(1, count + 1)]
+        for path in found:
+            path.write_bytes(data[:len(data) - cut])
+        return found
+
+    def test_the_whole_set_is_used_when_the_other_is_cut_short(self):
+        for cut, whole in ((3, 5), (5, 3)):
+            with self.subTest(cut):
+                self.put(cut, 4)
+                sound = self.put(whole)
+                self.assertEqual(wan_a14b.reader_files(self.root), sound)
+
+    def test_three_come_first_when_both_are_whole(self):
+        three, _ = self.put(3), self.put(5)
+        self.assertEqual(wan_a14b.reader_files(self.root), three)
+
+    def test_a_broken_set_alone_is_told_as_broken_and_none_as_not_fetched(self):
+        with self.assertRaisesRegex(ValueError, wan_a14b.NOT_FETCHED[:10]):
+            wan_a14b.reader_files(self.root)
+        three = self.put(3, 4)
+        self.assertEqual(wan_a14b.reader_files(self.root), three)  # 開くときに「途中で切れています」と伝わり、取り直しに進む
+        with self.assertRaises(wan_a14b.Damaged):
+            wan_a14b.opened(three[0])
+
+
 @unittest.skipUnless(HAVE, "AI 用の部品がありません")
 class PaintTest(unittest.TestCase):
     def setUp(self):

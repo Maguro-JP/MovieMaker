@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -468,7 +469,9 @@ def request_plan(req, *, chosen=True):
 
     選んでいない人の依頼は、この PC で最初に選ばれる生成モデルで作る（first_setup.Plan の None）。
     """
-    from . import first_setup, long_movie, own_picture
+    from . import first_setup, long_movie, minimax_cloud, own_picture
+    if req.engine == "h3" and minimax_cloud.quality():
+        req = replace(req, model_path="", model_profile="")  # オンライン版は、この PC のモデルを使わない
     japanese = bool(re.search(r"[ぁ-ヿ一-鿿]", req.prompt))
     engine = req.engine
     video = engine == "h3"
@@ -482,6 +485,7 @@ def request_plan(req, *, chosen=True):
         # 自分で選んだフォルダーのモデルでも、GPU 用の準備をしないと動かない
         plan = first_setup.Plan(req.engine, japanese=False, model_path=req.model_path, follower=follower)
         plan.japanese = japanese  # GPU を使えないと分かって AI 作画に替わったときは、翻訳モデルも入れる
+        plan.add_lost(req.engine, req.model_path)
         return plan
     plan = first_setup.Plan(engine, japanese=japanese, model_path=req.model_path, own_picture=req.density == own_picture.OWN, video=video,
                             follower="" if engine is None else follower, picture=draws_first(req))
