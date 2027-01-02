@@ -86,9 +86,12 @@ def _loaded_weights(component, name):
             return [single]
         try:
             shards = set(json.loads(index.read_text(encoding="utf8"))["weight_map"].values())
+            # The loaders resolve names relative to the component, including
+            # shards in a sibling folder. A directory is not a weight file.
             return sorted(component / shard for shard in shards
-                          if isinstance(shard, str) and Path(shard).name == shard
-                          and ((component / shard).is_symlink() or (component / shard).exists()))
+                          if isinstance(shard, str)
+                          and ((component / shard).is_file()
+                               or ((component / shard).is_symlink() and not (component / shard).exists())))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return []
     # リンク先の無い単体の重みは、ファイルとして見えないが、読み込みではこの名前が使われる
@@ -205,12 +208,20 @@ def _missing_text(component, name):
             shards = sorted(set(listed["weight_map"].values()))
             # 読み込みは、metadata と weight_map を辞書として、分割の名前を文字列として使う
             if not (isinstance(listed["metadata"], dict) and isinstance(listed["weight_map"], dict)
-                    and all(isinstance(shard, str) for shard in shards)):
+                    and shards and all(isinstance(shard, str) for shard in shards)):
                 raise TypeError("unusable model index")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return f"{name} の重みのインデックス {name}/{index.name} を読めません。{_RESELECT}"
-        missing = [f"{name}/{shard}" for shard in shards if not os.path.exists(component / shard)]
-        return f"{name} の重み {_listed(missing)} がありません。{_RESELECT}" if missing else ""
+        def is_file(path):
+            try:
+                return path.is_file()
+            except (OSError, ValueError):
+                return False
+        missing = [f"{name}/{shard}" for shard in shards if not is_file(component / shard)]
+        if missing:
+            return f"{name} の重み {_listed(missing)} がありません。{_RESELECT}"
+        empty = [f"{name}/{shard}" for shard in shards if _empty(component / shard)]
+        return f"{name} の重み {_listed(empty)} が空（0 バイト）です。{_RESELECT}" if empty else ""
     if single.is_file():
         return ""
     if any(component.glob(f"{stem}-[0-9]*-of-[0-9]*.safetensors")):

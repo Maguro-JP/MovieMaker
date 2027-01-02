@@ -54,6 +54,50 @@ class ShareTest(unittest.TestCase):
         self.assertGreaterEqual(share.percent, 40)
         self.assertLess(share.percent, 100)
 
+    def test_the_rest_of_the_time_in_the_title_is_not_in_the_way(self):
+        """2 場面目からは、見出しに残り時間が付く。読めないと、1 場面の動画として数えて、9 割まで跳ぶ。"""
+        share = Share()
+        share.tell("場面 2 / 4（ここから全部で 約 12 分）", "始めています")
+        share.tell("場面 2 / 4（ここから全部で 約 12 分）　AI", "30 / 30 ステップ")
+        self.assertIn(share.percent, range(45, 50))
+
+    def test_steps_told_without_the_scene_belong_to_the_scene_being_made(self):
+        """「きれいな絵」の進みや「要確認」は、場面の番号なしで届く。"""
+        share = Share()
+        share.tell("場面 1 / 4　準備", "始めています")
+        share.tell("きれいな絵", "30 / 30 ステップ")
+        self.assertIn(share.percent, range(20, 25))
+        share.tell("場面 2 / 4（ここから全部で 約 12 分）　準備", "始めています")
+        share.tell("きれいな絵", "15 / 30 ステップ")
+        self.assertIn(share.percent, range(35, 40))
+        share.tell("要確認", "縮めて作りました")
+        share.tell("場面 2 / 4（ここから全部で 約 12 分）　動画化", "保存しています")
+        self.assertIn(share.percent, range(35, 50))
+
+    def test_every_title_a_long_movie_tells_is_read(self):
+        """作る側の見出しの形が変わったら、ここで気付く。"""
+        import moviemaker.long_movie as long_movie
+        from moviemaker.progress_share import _SCENE
+        now, told = [0.0], []
+
+        def generate(req, destination, check, stage, preview=None):
+            now[0] += 300
+            stage("AI", "30 / 30 ステップ")
+            Path(destination).write_bytes(b"x")
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        request = Request("少年が海へ行く。少年が山へ行く。少年が家へ帰る", None, 15, 12, str(Path(folder) / "a.mp4"), engine="turbo")
+        for name, new in (("generate", generate), ("run_ffmpeg", lambda *_: None), ("require_decodable_video", lambda *_: None), ("_first", lambda *_: None),
+                          ("system_temp", lambda: folder), ("ready_work_folder", lambda *_: folder)):
+            self.enterContext(patch.object(long_movie, name, new))
+        self.enterContext(patch.object(long_movie.time, "monotonic", lambda: now[0]))
+        long_movie.make(request, request.destination, lambda: None, lambda *words: told.append(words))
+        titles = [title for title, _ in told if title.startswith("場面")]
+        self.assertTrue([title for title in titles if "ここから" in title])
+        self.assertEqual([title for title in titles if not _SCENE.match(title)], [])
+        share = Share(long_movie.work(request))
+        seen = [share.tell(title, detail) for title, detail in told]
+        self.assertLess(max(b - a for a, b in zip(seen, seen[1:])), 50, seen)
+
     def test_it_never_goes_back(self):
         """数える段が 2 つ続く（ステップのあとにコマ）と、2 つ目の始めで戻って見えた。"""
         share = Share()

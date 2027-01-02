@@ -135,13 +135,14 @@ python setup_ai.py --launch
 
 ### 生成方式と制限
 
-- 「AI 作画」は、1 枚の絵を描き、その中をカメラが動く動画にします。同じ絵を最後まで使うので、途中で形が溶けたり、別の絵に変わったりしません。そのかわり、人や動物は動作をせず、波や湯気も流れません。手足を動かしたいときは、動画専用モデルを使ってください。
+- 「AI 作画」は、1 枚の絵を描き、その中をカメラが動く動画にします。同じ絵を最後まで使うので、途中で形が溶けたり、別の絵に変わったりしません。そのかわり、人や動物は動作をしません。手足を動かしたいときは、動画専用モデルを使ってください。
   - 絵の作り方は 2 つあります。「きれいな絵」のモデルを取得した PC では、初めから「きれいな絵」で描きます。チャットの「絵」の欄、「指示」タブの「作画」、短編の「生成モデル」で、速い「標準（SD-Turbo）」に替えられます。取得していない PC では「標準」で描きます。
   - 「標準」の絵は、長辺 512 の下絵を描き、それを長辺 1024 までの絵に 2 回に分けて描き直して仕上げます。GPU が無い PC でも同じです。初めから大きく描くと人や動物が増えやすいため、小さい下絵から始めます。メモリーが足りずに描き直せないときは、そこまでに描けた絵を超解像モデル（Real-ESRGAN の realesr-general-x4v3。約 5 MB）で拡大し、それも使えなければそのまま拡大して、動画を最後まで作ります。
   - 「作画」の「下書き」（短編では、生成モデルの「SD-Turbo 下書き」）は、長辺 512 の下絵だけを描き、描き直さずに動画にします。構図を早く確かめるためのもので、細部はぼやけます。
   - 動きは、絵の奥行きを測り、近い物ほど大きく動かして付けます。奥行きを測るモデル（Depth Anything V2 Small、約 27 MB）はアプリに入っています。奥行きを使えないときは、作成中に知らせ、絵の全体を同じ遠さとして動かします。
   - カメラは、近づきながら少し回り込みます。長い動画では、近づく動きと離れる動きを繰り返します。指示に「カメラが右に動く」「左にパンする」「ズームアウト」「固定カメラ」のように書くと、その動きに変わります。「動き」の欄で、動く大きさを選べます。
   - 「雪が降る」「雨の降る」「桜が舞う」「落ち葉が舞う」「蛍が飛ぶ」「火の粉」と書くと、それが絵の中を動きます。部屋の中の場面では降らせません。
+  - 「海」「砂浜」「湖」「川」「滝」「雲」「青空」「夕日」のように書くと、絵の中のその所だけが流れます。絵のどこが水や空かは、場面を見分けるモデル（PP-MobileSeg、約 24 MB）が調べます。このモデルもアプリに入っています。絵に見当たらないときは、カメラだけが動きます。湯気、煙、炎は流れません。
   - 指定した物が出ない、指や文字の形が崩れることがあります。シードを変えると、別の絵になります。実際に作画する大きさは、「指示」タブに「作画 1024×576 → 出力 1280×720 に拡大」のように出ます。
 - 「AI 動画 / Wan 2.2 A14B」は、文章だけから動作まで動かして作る動画専用モデルを使います。480p 級（832×480 など）です。1 場面は最長 5 秒で、それより長い動画は、場面に分けて作り、1 本につなぎます（180 秒まで）。2 場面目からは、前の場面の最後のコマから、「Wan 2.2 I2V A14B」のモデルで続けて作ります。そのモデルが無いときは、作る前に、大きさを見せて取得を確かめます（文章のモデルと同じ部品は使い回すので、取得するのは約 21.8 GB です）。5 秒までの動画は、文章のモデルだけで作れます。VRAM は 12 GB 以上を勧めます。モデルは、ヘルプの「モデル一覧…」の「Wan 2.2 T2V A14B」から取得します（約 34 GB。取得済みの Wan のモデルと同じ部品は、取得せずに使い回します）。本物の重みでの画質と時間は、GPU の実機では確かめていません。Wan 2.1 は、取得してある PC にだけ表示します。
 - 「画像から動画 / Wan 2.2 A14B・GPU」は、選んだ資料絵を最初のコマにして、文章の通りに動かします。同じ大きさの動画専用モデルの、絵から作る版です（Wan 2.2 I2V A14B、Apache License 2.0）。作るたびにシードが替わるので、気に入らなければ、同じ文をもう一度送ると別の案になります。
@@ -155,7 +156,7 @@ Powered by Stability AI
 
 AI 作画に使う SD-Turbo は [Stability AI Community License](licenses/Stability-AI-Community-License.txt) の物です。年間の売上が 100 万米ドルを超える人と会社は、Stability AI から別の許諾を受けてください。禁止されている使い方は [Acceptable Use Policy](https://stability.ai/use-policy) にあります。
 
-配布元と利用条件は [SD-Turbo](https://huggingface.co/stabilityai/sd-turbo)、[Wan 2.2 A14B](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers)、[その圧縮版](https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF)、[4 回の計算で仕上げる差分の重み](https://huggingface.co/lightx2v/Wan2.2-Lightning)、[Wan 2.1](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers)、[日本語翻訳モデル](https://huggingface.co/Helsinki-NLP/opus-mt-ja-en)、[ONNX 版](https://huggingface.co/Xenova/opus-mt-ja-en) を確認してください。これらのモデルの重みは、インストーラーと配布 ZIP に含めません。絵の奥行きを測る [Depth Anything V2 Small](https://github.com/DepthAnything/Depth-Anything-V2)（Apache License 2.0。[表示](licenses/Depth-Anything-V2.txt)）だけは、アプリに入れています。
+配布元と利用条件は [SD-Turbo](https://huggingface.co/stabilityai/sd-turbo)、[Wan 2.2 A14B](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers)、[その圧縮版](https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF)、[4 回の計算で仕上げる差分の重み](https://huggingface.co/lightx2v/Wan2.2-Lightning)、[Wan 2.1](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers)、[日本語翻訳モデル](https://huggingface.co/Helsinki-NLP/opus-mt-ja-en)、[ONNX 版](https://huggingface.co/Xenova/opus-mt-ja-en) を確認してください。これらのモデルの重みは、インストーラーと配布 ZIP に含めません。絵の奥行きを測る [Depth Anything V2 Small](https://github.com/DepthAnything/Depth-Anything-V2)（Apache License 2.0。[表示](licenses/Depth-Anything-V2.txt)）と、絵の中の水や空を見分ける [PP-MobileSeg](https://github.com/PaddlePaddle/PaddleSeg)（[ONNX 版](https://huggingface.co/srom5/pp-mobileseg-base-ade20k-onnx)、Apache License 2.0。[表示](licenses/PP-MobileSeg.txt)）だけは、アプリに入れています。
 
 ## 動画を編集する
 
@@ -448,7 +449,7 @@ AI に任せず、人が自分で作ることもできる。
 
 キーフレームの動画では、全画像が入る共通キャンバスまで広げ、元画像のピクセルを縮放せずに配置します。余分な範囲は端の画素から補います（AIによる描き足しではありません）。MP4の圧縮や、指定したカメラ移動・切り替え演出は別の処理です。
 
-現在の版は 1.8.11 です。Release には Windows 用のインストーラー
+現在の版は 1.8.13 です。Release には Windows 用のインストーラー
 （MovieMaker-Setup-<版>.exe）を添付します。Windows のポータブル ZIP は
 しばらく新規配布しません。公開済みの版は変更しません。
 ソースから CLI/Web 用の ZIP が必要な場合は `python3 build_release.py` で作れます。

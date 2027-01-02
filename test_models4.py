@@ -224,6 +224,57 @@ class BrokenSplitTest(FolderTestCase):
                     self.assertNotIn(names[0], message)
                     self.assertTellsWhatToDo(message)
 
+    def test_index_shard_that_is_a_folder_is_refused(self):
+        for pipeline, transformer, channels, _ in WAN:
+            for name in STEMS:
+                with self.subTest(pipeline=pipeline, channels=channels, component=name):
+                    self.setUp()
+                    self.kind(pipeline, transformer, channels)
+                    names = self.split(name)
+                    shard = self.root / name / names[1]
+                    shard.unlink()
+                    shard.mkdir()
+                    message = self.refused()
+                    self.assertIn(f"{name}/{names[1]} がありません。", message)
+                    self.assertTellsWhatToDo(message)
+
+    def test_index_shard_in_sibling_folder_must_not_be_empty(self):
+        for pipeline, transformer, channels, engine in WAN:
+            for name in STEMS:
+                with self.subTest(pipeline=pipeline, channels=channels, component=name):
+                    self.setUp()
+                    self.kind(pipeline, transformer, channels)
+                    names = self.split(name)
+                    folder = self.root / "shared"
+                    folder.mkdir()
+                    shard = folder / "shared.safetensors"
+                    shard.write_bytes(b"x")
+                    self.write_index(name, [names[0], "../shared/shared.safetensors"])
+                    self.assertEqual(identify(self.root), engine)
+                    shard.write_bytes(b"")
+                    self.assertIn("shared.safetensors", self.refused())
+                    self.assertIn("空（0 バイト）", self.refused())
+
+    def test_index_in_sibling_folder_ignores_unused_empty_single(self):
+        for pipeline, transformer, channels, engine in WAN:
+            for name in ("transformer", "vae"):
+                with self.subTest(pipeline=pipeline, channels=channels, component=name):
+                    self.setUp()
+                    self.kind(pipeline, transformer, channels)
+                    folder = self.root / "shared"
+                    folder.mkdir()
+                    (folder / "valid.safetensors").write_bytes(b"x")
+                    self.weight(name).write_bytes(b"")
+                    self.write_index(name, ["../shared/valid.safetensors"])
+                    self.assertEqual(identify(self.root), engine)
+
+    def test_empty_index_weight_map_is_refused(self):
+        for pipeline, transformer, channels, _ in WAN:
+            self.setUp()
+            self.kind(pipeline, transformer, channels)
+            self.write_index("transformer", [])
+            self.assertIn("transformer/diffusion_pytorch_model.safetensors.index.json を読めません。", self.refused())
+
     def test_shards_without_an_index_are_refused_with_the_index_place(self):
         for pipeline, transformer, channels, _ in WAN:
             self.kind(pipeline, transformer, channels)
