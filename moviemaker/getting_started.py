@@ -28,7 +28,8 @@ USAGE = (
     "1. 中央の「どんな動画を作りますか」に、「夕暮れの海岸に白い波が打ち寄せる 4秒」のように書き、「動画を作る」を押します。\n"
     "2. この PC に合う作り方は、初めから選ばれています。自分で決めるときは、「制作」欄の「チャット」タブを使います。\n"
     "   NVIDIA の GPU があれば、人や物が動く「MiniMax H3」が選ばれます（使えない国では、「生成モデル」で「文章から動画 / Wan 2.2 A14B」を選びます）。"
-    "NVIDIA の GPU が無い PC では、「文章から動画 / AI 作画」が、文章だけで作れます。\n"
+    "NVIDIA の GPU が無い PC では、「文章から動画 / AI 作画」が、文章だけで作れます。"
+    "ヘルプメニューの「MiniMax H3 オンライン版（有料）…」で設定すると、その PC でも MiniMax H3 で作れます。\n"
     "3. できた動画は、その場で再生されます。もう一度見るときは、作成履歴から再生できます。字幕や BGM は「動画編集」で足せます。\n"
     "モデルなしでも、「指示」タブの簡易アニメと、PNG・動画の編集と書き出しは使えます。"
 )
@@ -285,7 +286,7 @@ def mover():
 def recommended_model():
     """GPU のある PC に勧める動画モデルの、モデル一覧での名前。"""
     from . import minimax_h3
-    return "wan22-a14b" if minimax_h3.blocked() else "minimax-h3"
+    return "wan22-a14b" if minimax_h3.unusable_here() else "minimax-h3"
 
 
 def first_engine():

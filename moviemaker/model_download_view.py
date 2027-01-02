@@ -85,7 +85,7 @@ def ltx_profile():
                            "LTX-2.5とは別の2Bモデルです。参照画像が必要です。Windows GPU生成は未検証です。",
                            ltx.REVISION, ltx.TOTAL_BYTES, len(ltx._FILES), ltx.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
-                           ltx.verified_root, terms, "https://huggingface.co/google/t5-v1_1-xxl",
+                           ltx.verified_root, terms_url=terms, encoder_source_url="https://huggingface.co/google/t5-v1_1-xxl",
                            files=ltx._FILES)
 
 
@@ -254,7 +254,7 @@ def h3_profile():
         return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
                    for file in model._FILES)
 
-    reason = minimax_h3.blocked()
+    reason = minimax_h3.unusable_here()
     return DownloadProfile("MiniMax H3",
                            "チャットで使います。文章だけでも作れます。資料絵を選ぶと、その絵が最初のコマになります。" + minimax_h3.UNTRIED
                            + "\n取得する物: モデル 約 44.6 GB と、動かす道具（stable-diffusion.cpp）約 1 GB。空きは約 48 GB 要ります。"

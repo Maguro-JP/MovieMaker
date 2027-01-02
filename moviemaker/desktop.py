@@ -30,7 +30,7 @@ from .background import sweep_on_screen
 from .frames import Frame
 from .getting_started import DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
-from . import fine_choice, long_movie, minimax_h3, one_cut, own_picture, scene_redo
+from . import cloud_view, fine_choice, long_movie, minimax_cloud, minimax_h3, one_cut, own_picture, scene_redo
 from .instruction import InstructionJob, Instructions, Request
 from .media_check import first_frame_png
 from .model_catalog_view import ModelCatalogView
@@ -108,6 +108,8 @@ QListWidget, QTextBrowser#messages, QPlainTextEdit#composer, QPlainTextEdit#inst
 }
 QPlainTextEdit#composer:focus, QPlainTextEdit#instruction:focus, QComboBox:focus { border-color:#60e1c9; }
 QCheckBox::indicator:unchecked { width:14px; height:14px; border:1px solid #838da7; border-radius:4px; }
+QRadioButton::indicator { width:14px; height:14px; border:1px solid #838da7; border-radius:8px; }
+QRadioButton::indicator:checked { border:4px solid #838da7; width:8px; height:8px; background:#edf0ff; }
 QScrollBar:vertical { width:9px; background:transparent; }
 QScrollBar::handle:vertical { background:#535a71; min-height:24px; border-radius:4px; }
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
@@ -482,6 +484,8 @@ class Editor(QMainWindow):
         self.model_location_action.triggered.connect(self.show_model_location)
         self.model_catalog_action = help_menu.addAction("モデル一覧…")
         self.model_catalog_action.triggered.connect(self.show_model_catalog)
+        self.cloud_action = help_menu.addAction(cloud_view.MENU)
+        self.cloud_action.triggered.connect(self.show_cloud)
         self.log_action = help_menu.addAction("ログのディレクトリを開く")
         self.log_action.setToolTip("動かないときは、ここの moviemaker.log に原因の全文が残ります。")
         self.log_action.triggered.connect(self.open_log_dir)
@@ -1195,9 +1199,10 @@ class Editor(QMainWindow):
         needs = ("文章だけで作れます。資料絵を選ぶと、その絵から始めます。" if engine == "h3" else "資料絵が要ります。" if engine not in PICTURE_ENGINES or not can_draw()
                  else "資料絵を選ばなければ、文章から最初の絵を描いて始めます。")
         self.model_note.setText((needs if picture else "文章だけで作れます。") +
-                                ("GPU が無い PC でも動きます。" if engine in ("portrait","turbo") else "NVIDIA の GPU が要ります。") +
+                                (cloud_view.ONLINE if engine == "h3" and minimax_cloud.quality() else
+                                 "GPU が無い PC でも動きます。" if engine in ("portrait","turbo") else "NVIDIA の GPU が要ります。") +
                                 (fine_choice.CAMERA_ONLY if engine == "turbo" else "") +
-                                (minimax_h3.REGIONS if engine == "h3" else "") +
+                                (minimax_h3.REGIONS if engine == "h3" and not minimax_cloud.quality() else "") +
                                 (f"資料絵を選ぶと「{self._model_name(self._lent)}」に戻ります。" if waiting else ""))
         self.chat.input.setPlaceholderText(
             "例　夕暮れの海岸に白い波が打ち寄せる 4秒\nCtrl + Enter で送信" if not picture or engine == "h3" else
@@ -2601,6 +2606,15 @@ class Editor(QMainWindow):
         if guide.to_chat:
             self._focus_chat()  # 準備が済んだ人は、そのまま書き始められる
 
+    def show_cloud(self):
+        """MiniMax H3 のオンライン版の設定を開く。"""
+        dialog = cloud_view.CloudDialog(self)
+        if dialog.exec():
+            self._pick_default_model()
+            self._explain_engine()
+            self.instructions.explain_engine()
+            self.conversation.post(dialog.told)
+
     def show_model_location(self):
         shared = shared_hub_dir()
         primary = shared if shared else "Hugging Face の標準キャッシュ"
@@ -3413,6 +3427,9 @@ class Editor(QMainWindow):
             self._not_started("この動画は、もう使わない生成モデルで作った物なので、場面だけの作り直しはできません。「再生成」と送ると、今の生成モデルで、全体を作り直します。", "", from_chat)
             return
         req = in_use(req)
+        online = req.engine == "h3" and bool(minimax_cloud.quality())
+        if online:
+            req = replace(req, size=minimax_cloud.grown(req.size))
         self._last_order = req
         self.tab_draw_button.hide()
         if req.engine != "simple":
@@ -3424,7 +3441,7 @@ class Editor(QMainWindow):
             if reason:
                 self._not_started(reason, req.engine, from_chat)
                 return
-            setup = getting_started.needs_setup()
+            setup = getting_started.needs_setup() and not online
             chosen = not self._handling_chat or not (self._text_only or self._lent) and (
                 self._chosen_model() >= 0 or req.engine != self._default_model)
             plan = None if download_ok else getting_started.request_plan(req, chosen=chosen)
@@ -3460,6 +3477,10 @@ class Editor(QMainWindow):
         if req.engine == "turbo" and not download_ok and not self._camera_is_fine and self._can_move(req):
             self._ask_motion(req, listed, from_chat)
             return
+        agreed, budget = cloud_view.budget_for(self, req.engine, long_movie.made_lengths(req))
+        if not agreed:
+            self._not_started(cloud_view.LEFT, req.engine, from_chat)
+            return
         self._instruction_result = ("", "", False)
         self._from_chat = from_chat
         if from_chat and self._from_start and self._sent_text_only and from_text(req.engine, req.reference):
@@ -3487,6 +3508,7 @@ class Editor(QMainWindow):
         started = "  ".join(filter(None, ("作成中", model, f"{req.seconds}秒", shape, f"シード {req.seed}")))
         self.conversation.post("\n".join(filter(None, (started, note, split, several))))
         self._instruction_job = InstructionJob(req, self)
+        self._instruction_job.budget = budget
         if req.engine in ("wan14","wan14i","wan","vace","wan22","ltx"):
             native = 16 if req.engine in ("wan14","wan14i","wan","vace") else 24
             mode = "（RIFEで中間フレームを生成）" if req.fps>native else ""

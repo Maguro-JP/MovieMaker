@@ -513,6 +513,12 @@ def _work(req, parts, at):
     return 2 if at > 1 and several(parts) and not _once(req) else 1  # 2 場面目からは、見本も計算する
 
 
+def made_lengths(req):
+    """req で新しく作る場面の、秒数の並び。"""
+    parts = parts_of(req)
+    return [parts[at - 1][1] for at in (remade(req, parts) if req.redo else range(1, len(parts) + 1))]
+
+
 def work(req):
     """場面ごとの手間の並び。進みの割合を、かかる時間に近づける。すぐ終わる場面も、少しは進むようにする。"""
     parts = parts_of(req)
