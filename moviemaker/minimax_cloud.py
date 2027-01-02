@@ -28,7 +28,7 @@ SITE = "https://platform.minimax.io"
 KEY = "MINIMAX_API_KEY"
 SHORTEST, SECONDS = 4, 15   # 1 回で頼める長さ（秒）
 RATIOS = {"16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1, "3:4": 3 / 4, "9:16": 9 / 16}
-# 質の名前ごとの、モデル、解像度、1 秒の値段（1000 分の 1 ドル）。480P もあるが、質の低い動画を作らせないために出さない。
+# 質の名前ごとの、モデル、解像度、1 秒の値段（ドルの 1000 分の 1）。480P もあるが、質の低い動画を作らせないために出さない。
 # 値段は https://platform.minimax.io/docs/pricing/overview の 2027-01-02 の表
 QUALITIES = {"きれい": ("MiniMax-H3", "768P", 80), "ふつう": ("MiniMax-H3-Lite", "768P", 40)}
 PRICED = "2027-01-02"
@@ -103,7 +103,7 @@ def grown(size):
 
 
 class Budget:
-    """利用者が、値段を見て「作る」を押した分（1000 分の 1 ドル）。name は質、lengths は作る場面の長さの並び。"""
+    """利用者が、値段を見て「作る」を押した分（ドルの 1000 分の 1）。name は質、lengths は作る場面の長さの並び。"""
 
     def __init__(self, name, lengths):
         self.left = sum(map(charged_seconds, lengths)) * QUALITIES[name][2]
