@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 
 from . import video_model_store as store
 from . import wan_a14b
@@ -375,10 +376,24 @@ def _near(copied, cancel):
     return opened
 
 
+def download_sets(root, me=_ME):
+    """取得の選択肢。壊れていると確認した 3 分割は、残り 0 として選ばせない。入れ替われば再び選べる。"""
+    files, full = _sets(root, me)
+    if files != full and (record := wan_a14b.reader_record(root)) and record.count == 5 and record.bad is not None:
+        return (full,)
+    return files, full
+
+
 def wanted(cache, me=_ME):
     """取得する一式。取得済みの物を使って、残りの少なくなる方にする。"""
     root = snapshot_root(cache, me)
-    return min(_sets(root, me), key=lambda files: store._left(root, files) - held(cache, files, me))
+    sets = download_sets(root, me)
+    if len(sets) == 1:
+        return sets[0]
+    files, full = sets
+    if files != full and (record := wan_a14b.reader_record(root)) and record.count == 5 and store.files_present(root, full):
+        return full
+    return min(sets, key=lambda files: store._left(root, files) - held(cache, files, me))
 
 
 def _open(artifact, start=0):
@@ -396,7 +411,7 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None, file
     brought, copied = _bring(root, cache, files, me)
     opened = _near(copied, cancel)
     try:
-        store._install(root, files, opened, progress, cancel, resume=opened)
+        checked = store._install(root, files, opened, progress, cancel, resume=opened)
     except store.ModelInvalidError as exc:
         # つなげた物が壊れていた。利用者が置いた物ではないので、つなぎを外し、その分を取得する
         broken = [path for path in brought if path in exc.paths]
@@ -404,33 +419,205 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None, file
             raise
         for path in broken:
             path.unlink()
-        store._install(root, files, opened, progress, cancel, resume=opened)
+        checked = store._install(root, files, opened, progress, cancel, resume=opened)
     _gather(_home(cache, me), kept, me)
-    return snapshot_root(cache, me)  # 書けない保存先では、代わりの場所に入っている
+    root = snapshot_root(cache, me)  # 書けない保存先では、代わりの場所に入っている
+    _download_reader_choice(root, tuple(files), checked, cancel, me)
+    return root
+
+
+def _download_reader_choice(root, files, checked, cancel, me):
+    """取得時の SHA 照合の控えを、そのまま文を読む一式の選択に引き継ぐ。"""
+    store._cancelled(cancel)
+    primary, full = _sets(root, me)
+    if files not in (primary, full) or len(checked) != len(files) or any(
+            state.artifact != item or state.path != root / item.path or state.status != "verified"
+            for item, state in zip(files, checked)):
+        raise store.ModelStoreError("確認したモデルの保存先または一式が変わりました。モデルの選択を確かめてください。")
+    if primary == full:
+        return  # 文を読む部品は利用者が選んだ物。公式の控えを更新しない
+    count = 3 if files == primary else 5
+    record = wan_a14b.reader_record(root)
+    owned = own(root)
+    if owned and record is None and (count == 3 or not store.files_present(root, primary)):
+        return  # 利用者が選んだ重みを、公式モデル全体の照合済みにしない
+    # 新しい選択には、取得の SHA 照合を引き継げる物だけを使う。後から stat しただけの値を照合済みにはしない。
+    by_path = {state.path: state.identity for state in checked}
+    evidence = _model_evidence(root, files, by_path, me)
+    bad = (record.bad, record.stamp) if record and count == record.count == 5 and record.bad is not None else (None, None)
+    _save_reader_choice(root, count, [list(by_path[path]) for path in wan_a14b.reader_paths(root, count)], cancel, bad,
+                        official=evidence if not owned else None)
+
+
+def downloaded(root, me=_ME):
+    """ディスク上に一式があるか。照合状態とは別に、削除するときの物の分類に使う。"""
+    return any(store.files_present(root, group) for group in _sets(root, me))
 
 
 def fetched(root, me=_ME):
-    """root に、どちらかの一式がそろっているか。手元の物で足りる分は、無くてよい。大きさだけを見る。"""
-    return any(store.files_present(root, files) for files in _sets(root, me))
+    """root に、どちらかの一式がそろっているか。手元の物で足りる分は、無くてよい。中身を読み直さない。"""
+    files, full = _sets(root, me)
+    if files != full and (record := wan_a14b.reader_record(root)):
+        return record.valid and store.files_present(root, files if record.count == 3 else full)
+    return any(store.files_present(root, group) for group in (files, full))
+
+
+MODEL_CHECK = "モデルのファイルはそろっていても、照合の控えが無いか変わっています。もう一度、取得済みを確認してください。"
+
+
+def _model_evidence(root, files, identities, me):
+    """SHA 照合した公式の全ファイルと今の実体が同じか。新しい SHA は計算しない。"""
+    evidence = []
+    for item in files:
+        path = root / item.path
+        identity = identities.get(path)
+        if identity is None or store.file_identity(path) != identity:
+            raise store.ModelStoreError(wan_a14b.READER_CHANGED)
+        evidence.append([item.path, item.sha256, list(identity)])
+    return dict(revision=me.REVISION, files=evidence)
+
+
+def readiness(root, me=_ME):
+    """取得の量ではなく照合の状態を見る。旧控えの文を読む部品だけではモデル全体を照合済みとは言わない。"""
+    root = Path(root)
+    primary, full = _sets(root, me)
+    present = [group for group in (primary, full) if store.files_present(root, group)]
+    if not present:
+        return "partial"
+    if own(root):
+        return "own" if fetched(root, me) else "check"
+    record = wan_a14b.reader_record(root)
+    if record and record.count == 5 and record.bad is not None and full not in present:
+        return "partial"  # 既知破損の 3 が揃っていても、選んだ一式はまだ揃っていない
+    if not record or not record.valid or record.model is None:
+        return "check"
+    group = primary if record.count == 3 else full
+    if group not in present:
+        return "check"
+    try:
+        evidence = _model_evidence(root, group, {root / item.path: store.file_identity(root / item.path) for item in group}, me)
+    except store.ModelStoreError:
+        return "check"
+    return "verified" if record.model == evidence else "check"
+
+
+def ready(root, me=_ME):
+    return readiness(root, me) in ("verified", "own")
+
+
+def require_ready(root, me=_ME):
+    """アプリが管理するモデルの作成入口。中身を読むのは明示照合の段だけ。"""
+    require_complete(root, me)
+    if not ready(root, me):
+        raise store.ModelStoreError(MODEL_CHECK)
+
+
+def _save_reader_choice(root, count, stamps, cancel, bad=(None, None), official=None):
+    """確認した一式を、別の作成プロセスにも渡す。不正な古い控えは照合した後だけ置き換える。"""
+    name, stamp = bad
+    if (name is not None and (stamp is None or wan_a14b.reader_stamp(root / "text_encoder" / name) != stamp)
+            or any(value is None for value in stamps) or [wan_a14b.reader_stamp(path) for path in wan_a14b.reader_paths(root, count)] != stamps):
+        raise store.ModelStoreError(wan_a14b.READER_CHANGED)
+    if official is not None and any(store.file_identity(root / name) != tuple(identity) for name, _sha, identity in official["files"]):
+        raise store.ModelStoreError(wan_a14b.READER_CHANGED)
+    store._cancelled(cancel)
+    if (record := wan_a14b.reader_record(root)) and record.count == count and (record.bad, record.stamp) == bad and record.valid and record.model == official:
+        return  # 前の控えをそのまま使える。読み取り専用の保存先でも選び直せる
+    part = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root, prefix=".reader-choice-", suffix=".tmp", delete=False, mode="w", encoding="utf8") as out:
+            part = Path(out.name)
+            json.dump(dict(version=1, count=count, bad=name, stamp=stamp, files=stamps, model=official), out)
+        store._cancelled(cancel)
+        os.replace(part, root / wan_a14b.READER_CHOICE)
+    except OSError as exc:
+        raise store.ModelStoreError("照合した文を読む部品の控えを保存できません。モデルの保存先に書き込めるか確認してください。") from exc
+    finally:
+        if part is not None:
+            with suppress(OSError):
+                part.unlink(missing_ok=True)
 
 
 def verified_root(cache=None, *, cancel=None, me=_ME):
     """通信をせずに、中身まで照合する。画面のスレッドからは呼ばない。"""
     root = snapshot_root(cache, me)
     files, full_files = _sets(root, me)
-    if not store.files_present(root, files) and store.files_present(root, full_files):
-        files = full_files
-    for role, path in own(root).items():  # 公式の照合の値が無い物なので、見出しが正しく読めるかだけを見る
+    owned = own(root)
+    for role, path in owned.items():  # 公式の照合の値が無い物なので、見出しが正しく読めるかだけを見る
         if me.recognize(path) != role:
             raise store.ModelStoreError(wan_a14b.OWN_BROKEN.format(path))
-    for artifact in files:
-        if store._check(root, artifact, cancel).status != "verified":
-            raise store.ModelStoreError(f"{me.TITLE} のファイルが揃っていません: {artifact.path}")
+    primary, full = wan_a14b.reader_paths(root, 3), wan_a14b.reader_paths(root, 5)
+    full_present = files != full_files and store.files_present(root, full_files)
+    record = wan_a14b.reader_record(root) if files != full_files else None
+    seen, stamps, identities = set(), {}, {}
+
+    def verify(group):
+        for artifact in group:
+            if artifact in seen:
+                continue  # 共通の部品を 2 回読み直さない
+            path = root / artifact.path
+            reader = path in primary or path in full
+            before = wan_a14b.reader_stamp(path) if reader else None
+            result = store._check(root, artifact, cancel)
+            after = wan_a14b.reader_stamp(path) if reader else None
+            if result.status != "verified":
+                return artifact, before if before == after else None
+            seen.add(artifact)
+            identities[path] = result.identity
+            if reader:
+                stamps[path] = list(result.identity) if result.identity is not None and before == after else None
+        return None
+
+    def fail(artifact):
+        raise store.ModelStoreError(f"{me.TITLE} のファイルが揃っていません: {artifact.path}")
+
+    def save(count, group, bad=(None, None)):
+        if files == full_files:  # 利用者の reader を使うときは公式の控えを作らない
+            return
+        if owned and record is None and bad[0] is None:
+            return
+        evidence = _model_evidence(root, group, identities, me) if not owned else None
+        paths = primary if count == 3 else full
+        _save_reader_choice(root, count, [stamps[path] for path in paths], cancel, bad, official=evidence)
+
+    if record and record.count == 5 and record.bad is not None and full_present:
+        bad = (record.bad, record.stamp)
+    elif not store.files_present(root, files) and full_present:
+        if failed := verify(full_files):
+            fail(failed[0])
+        save(5, full_files)
+        return root
+    elif failed := verify(files):
+        artifact, stamp = failed
+        if not full_present or root / artifact.path not in primary or stamp is None:
+            fail(artifact)
+        bad = (Path(artifact.path).name, stamp)
+    else:
+        save(3, files)
+        return root
+    if failed := verify(full_files):
+        fail(failed[0])
+    save(5, full_files, bad)
     return root
 
 
+def select_root(cache=None, *, cancel=None, me=_ME):
+    """使うと選ぶだけなら、すでに全照合が済んだ一式を読み直さない。"""
+    root = snapshot_root(cache, me)
+    store._cancelled(cancel)
+    if readiness(root, me) == "verified":
+        require_ready(root, me)
+        store._cancelled(cancel)
+        return root
+    return verified_root(cache, cancel=cancel, me=me)
+
+
 def require_complete(root, me=_ME):
-    """作成のたびに、大きさだけを見る。"""
+    """作成のたびに、大きさと確認した控えを見る。中身を読み直さない。"""
     files, full_files = _sets(root, me)
-    if not store.files_present(root, full_files):
+    if files != full_files and (record := wan_a14b.reader_record(root)):
+        if not record.valid:
+            raise store.ModelStoreError(wan_a14b.READER_CHANGED)
+        store.require_sizes(root, files if record.count == 3 else full_files, me.TITLE)
+    elif not store.files_present(root, full_files):
         store.require_sizes(root, files, me.TITLE)

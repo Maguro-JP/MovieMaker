@@ -555,8 +555,11 @@ class ReaderChoiceTest(unittest.TestCase):
                         with wan_a14b.opened(path) as opened:
                             self.assertEqual(len(opened.places), 1)
                     self.assertEqual(broken.read_bytes(), data[primary[1].path][:-1])
-                    # Once both sets are valid, retain the original preferred set. No data is removed.
+                    # Do not switch away from a checked 5-shard set just because names reappear.
+                    # A new full verification may prefer a restored 3-shard set; no data is removed.
                     broken.write_bytes(data[primary[1].path])
+                    self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in alternate])
+                    self.assertEqual(module.verified_root(cache), root)
                     self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in primary])
                     # A same-size symlink is not accepted as an app-managed shard, but an ordinary
                     # full alternative remains usable. Skip this subcase if the OS refuses symlinks.
@@ -598,6 +601,361 @@ class ReaderChoiceTest(unittest.TestCase):
             for count, files in ((3, module._FILES), (5, module._FULL_FILES)):
                 self.assertEqual(tuple(item.size for item in files if item.path.startswith("text_encoder/model-")), expected[count])
 
+
+class HashReaderChoiceTest(unittest.TestCase):
+    """Both sets have the right sizes, but only the 5-shard reader is byte-correct."""
+
+    def setup_model(self, module, stack, cache):
+        data = {}
+        for item in (*module._FILES, *module._FULL_FILES):
+            if item.path == wan_a14b.SHAPE:
+                data[item.path] = json.dumps({"in_channels": module.INPUTS, "out_channels": 16}).encode()
+            elif item.path.startswith("text_encoder/model-"):
+                header = json.dumps({item.path: {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
+                data[item.path] = struct.pack("<Q", len(header)) + header + struct.pack("<f", 1.0)
+            else:
+                data[item.path] = item.path.encode()
+        files, full = (tuple(small(item, data[item.path]) for item in group) for group in (module._FILES, module._FULL_FILES))
+        stack.enter_context(mock.patch.multiple(module, _FILES=files, _FULL_FILES=full))
+        primary = [item for item in files if item.path.startswith("text_encoder/model-")]
+        alternate = [item for item in full if item.path.startswith("text_encoder/model-")]
+        stack.enter_context(mock.patch.object(wan_a14b, "READER_SIZES", {3: tuple(item.size for item in primary), 5: tuple(item.size for item in alternate)}))
+        root = module.snapshot_root(cache)
+        for item in (*files, *full):
+            path = root / item.path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data[item.path])
+        broken = root / primary[1].path
+        broken.write_bytes(b"?" * len(data[primary[1].path]))
+        return root, broken, data, primary, alternate
+
+    def test_declared_reader_choice_survives_selection_and_worker_restart(self):
+        from moviemaker import local_video, wan_i2v_model_store
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp).resolve()
+            for module, engine, profile in ((model, "wan14", "wan22-a14b"), (wan_i2v_model_store, "wan14i", "wan22-i2v-a14b")):
+                with self.subTest(engine=engine), contextlib.ExitStack() as stack:
+                    root, broken, data, primary, alternate = self.setup_model(module, stack, cache)
+                    self.assertTrue(video_model_store.files_present(root, module._FILES))
+                    self.assertTrue(video_model_store.files_present(root, module._FULL_FILES))
+                    with mock.patch.object(video_model_store, "_check", wraps=video_model_store._check) as checks:
+                        self.assertEqual(module.verified_root(cache), root)
+                    # The common files were not read a second time during fallback.
+                    paths = [call.args[1].path for call in checks.call_args_list]
+                    self.assertEqual(len(paths), len(set(paths)))
+                    self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+                    env = {}
+                    with mock.patch.object(video_model_store, "_hash_open", side_effect=AssertionError("no per-job hashing")):
+                        local_video.configure({"engine": engine, "model_profile": profile, "model_path": str(root)}, env)
+                        self.assertEqual(wan_a14b.reader_files(env[local_video.ENV_KEYS[engine]]), [root / item.path for item in alternate])
+                    # Run the same worker module in a fresh interpreter to exclude an in-memory selection.
+                    sizes = json.dumps(wan_a14b.READER_SIZES)
+                    code = ("import json,sys,wan_a14b; wan_a14b.READER_SIZES={int(k):tuple(v) for k,v in json.loads(sys.argv[2]).items()};"
+                            "print(json.dumps([p.name for p in wan_a14b.reader_files(sys.argv[1])]))")
+                    got = subprocess.check_output([sys.executable, "-c", code, str(root), sizes], cwd=HERE / "moviemaker", text=True)
+                    self.assertEqual(json.loads(got), [Path(item.path).name for item in alternate])
+                    self.assertEqual(module.wanted(cache), module._FULL_FILES)
+                    # A recovered primary file must not be locked out by the old choice.
+                    broken.write_bytes(data[primary[1].path])
+                    os.utime(broken, ns=(broken.stat().st_atime_ns, broken.stat().st_mtime_ns + 2_000_000_000))
+                    with self.assertRaisesRegex(ValueError, "確認後に変わりました"):
+                        wan_a14b.reader_files(root)
+                    with self.assertRaisesRegex(video_model_store.ModelStoreError, "確認後に変わりました"):
+                        module.require_complete(root)
+                    self.assertEqual(module.verified_root(cache), root)
+                    self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in primary])
+
+    def test_changed_alternate_is_not_used_until_verified_again(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            self.assertEqual(model.verified_root(cache), root)
+            self.assertTrue(model.fetched(root))
+            with mock.patch.object(model.os, "replace", side_effect=PermissionError("readonly")) as writing:
+                self.assertEqual(model.verified_root(cache), root)
+                writing.assert_not_called()
+            changed = root / alternate[0].path
+            changed.write_bytes(b"x" * len(data[alternate[0].path]))
+            os.utime(changed, ns=(changed.stat().st_atime_ns, changed.stat().st_mtime_ns + 2_000_000_000))
+            self.assertFalse(model.fetched(root))
+            with self.assertRaisesRegex(video_model_store.ModelStoreError, "確認後に変わりました"):
+                model.require_complete(root)
+            with self.assertRaisesRegex(ValueError, "確認後に変わりました"):
+                wan_a14b.reader_files(root)
+            with self.assertRaisesRegex(video_model_store.ModelStoreError, alternate[0].path):
+                model.verified_root(cache)
+            changed.write_bytes(data[alternate[0].path])
+            self.assertEqual(model.verified_root(cache), root)
+            self.assertTrue(model.fetched(root))
+            self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in alternate])
+            with mock.patch.object(video_model_store, "_request_stream", side_effect=AssertionError("already present")):
+                self.assertEqual(model.download(confirmed_revision=model.REVISION, cache=cache), root)
+            self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+
+    def test_bad_replacement_and_damaged_receipt_require_explicit_reverification(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            self.assertEqual(model.verified_root(cache), root)
+            note = root / wan_a14b.READER_CHOICE
+            replaced = broken.with_suffix(".replacement")
+            replaced.write_bytes(b"z" * len(data[primary[1].path]))
+            os.replace(replaced, broken)  # different corrupt bytes, still exactly the official size
+            self.assertFalse(model.fetched(root))
+            with self.assertRaisesRegex(ValueError, "確認後に変わりました"):
+                wan_a14b.reader_files(root)
+            with self.assertRaisesRegex(video_model_store.ModelStoreError, "確認後に変わりました"):
+                model.require_complete(root)
+            self.assertEqual(model.verified_root(cache), root)
+            self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in alternate])
+            # Malformed internal receipt must never make the worker silently go back to the bad primary.
+            note.write_bytes(b"{damage")
+            self.assertFalse(model.fetched(root))
+            with self.assertRaisesRegex(ValueError, "確認後に変わりました"):
+                wan_a14b.reader_files(root)
+            with self.assertRaisesRegex(video_model_store.ModelStoreError, "確認後に変わりました"):
+                model.require_complete(root)
+            with mock.patch.object(model.os, "replace", side_effect=PermissionError("readonly")):
+                with self.assertRaisesRegex(video_model_store.ModelStoreError, "控えを保存できません"):
+                    model.verified_root(cache)
+            self.assertEqual(note.read_bytes(), b"{damage")
+            self.assertFalse(list(root.glob(".reader-choice-*.tmp")))
+            self.assertEqual(model.verified_root(cache), root)
+            self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in alternate])
+            # A correctly repaired primary still requires verification, and an unwritable receipt cannot claim success.
+            broken.write_bytes(data[primary[1].path])
+            os.utime(broken, ns=(broken.stat().st_atime_ns, broken.stat().st_mtime_ns + 2_000_000_000))
+            with mock.patch.object(model.os, "replace", side_effect=PermissionError("readonly")):
+                with self.assertRaisesRegex(video_model_store.ModelStoreError, "控えを保存できません"):
+                    model.verified_root(cache)
+            with self.assertRaisesRegex(ValueError, "確認後に変わりました"):
+                wan_a14b.reader_files(root)
+            self.assertEqual(model.verified_root(cache), root)
+            self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in primary])
+            self.assertEqual(json.loads(note.read_text(encoding="utf8"))["count"], 3)
+
+    def test_receipt_write_failure_does_not_claim_success_or_leave_partial_note(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            with mock.patch.object(model.os, "replace", side_effect=PermissionError("readonly")):
+                with self.assertRaisesRegex(video_model_store.ModelStoreError, "控えを保存できません"):
+                    model.verified_root(cache)
+            self.assertFalse((root / wan_a14b.READER_CHOICE).exists())
+            self.assertFalse(list(root.glob(".reader-choice-*.tmp")))
+            self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+            self.assertEqual([(root / item.path).read_bytes() for item in alternate], [data[item.path] for item in alternate])
+
+    def test_cancelled_verification_never_publishes_a_reader_choice(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            with self.assertRaises(video_model_store.ModelDownloadCancelled):
+                model.verified_root(cache, cancel=lambda: True)
+            self.assertFalse((root / wan_a14b.READER_CHOICE).exists())
+            self.assertFalse(list(root.glob(".reader-choice-*.tmp")))
+            self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+            # Cancel after the temp receipt was written, immediately before publishing it.
+            calls = iter((False, True))
+            with self.assertRaises(video_model_store.ModelDownloadCancelled):
+                model._save_reader_choice(root, 5, [wan_a14b.reader_stamp(root / item.path) for item in alternate],
+                                          lambda: next(calls), (broken.name, wan_a14b.reader_stamp(broken)))
+            self.assertFalse((root / wan_a14b.READER_CHOICE).exists())
+            self.assertFalse(list(root.glob(".reader-choice-*.tmp")))
+
+    def test_download_refreshes_a_stale_reader_receipt_without_an_extra_hash_pass(self):
+        import io
+        from moviemaker import local_video, wan_i2v_model_store
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp).resolve()
+            for module, engine in ((model, "wan14"), (wan_i2v_model_store, "wan14i")):
+                with self.subTest(engine=engine), contextlib.ExitStack() as stack:
+                    root, broken, data, primary, alternate = self.setup_model(module, stack, cache)
+                    self.assertEqual(module.verified_root(cache), root)
+                    missing = root / alternate[0].path
+                    missing.unlink()
+                    asked = []
+                    def stream(item, *, start=0, repository, revision):
+                        asked.append(item.sha256)
+                        return io.BytesIO(data[alternate[0].path][start:])
+                    with mock.patch.object(video_model_store, "_request_stream", side_effect=stream), \
+                            mock.patch.object(video_model_store, "_hash_open", wraps=video_model_store._hash_open) as hashes:
+                        self.assertEqual(module.download(confirmed_revision=module.REVISION, cache=cache, files=module._FULL_FILES), root)
+                        # _install already hashes existing files before fetching and all files after, but no third pass is needed.
+                        counts = {item.path: sum(call.args[1].path == item.path for call in hashes.call_args_list) for item in module._FULL_FILES}
+                        self.assertTrue(all(count == (1 if name == alternate[0].path else 2) for name, count in counts.items()), counts)
+                    self.assertEqual(asked, [alternate[0].sha256])
+                    self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+                    self.assertTrue(module.fetched(root))
+                    with mock.patch.object(video_model_store, "_hash_open", side_effect=AssertionError("no per-job hash")):
+                        env = {}
+                        local_video.use_fetched({"engine": engine}, env, cache)
+                        self.assertEqual(wan_a14b.reader_files(env[local_video.ENV_KEYS[engine]]), [root / item.path for item in alternate])
+
+    def test_a_known_bad_primary_is_not_recommended_by_store(self):
+        # The worker and store invariant does not need Qt; the download-screen assertions
+        # for the same fixture live in test_model_download_view.
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp).resolve()
+            for module in (model, wan_i2v_model_store):
+                with self.subTest(module=module.__name__), contextlib.ExitStack() as stack:
+                    root, broken, data, primary, alternate = self.setup_model(module, stack, cache)
+                    self.assertEqual(module.verified_root(cache), root)
+                    (root / alternate[0].path).unlink()
+                    self.assertEqual(module.download_sets(root), (module._FULL_FILES,))
+                    self.assertEqual(module.wanted(cache), module._FULL_FILES)
+                    self.assertEqual(video_model_store._left(root, module._FULL_FILES), alternate[0].size)
+                    self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+
+    def test_explicit_full_download_publishes_choice_when_primary_is_ambiguous(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            self.assertFalse((root / wan_a14b.READER_CHOICE).exists())
+            with mock.patch.object(video_model_store, "_request_stream", side_effect=AssertionError("no download needed")), \
+                    mock.patch.object(video_model_store, "_hash_open", wraps=video_model_store._hash_open) as hashes:
+                self.assertEqual(model.download(confirmed_revision=model.REVISION, cache=cache, files=model._FULL_FILES), root)
+                self.assertEqual(hashes.call_count, len(model._FULL_FILES))
+            self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in alternate])
+            self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+
+    def test_download_does_not_publish_stamps_after_sha_if_the_files_change(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            self.assertEqual(model.verified_root(cache), root)
+            note = root / wan_a14b.READER_CHOICE
+            previous = note.read_bytes()
+            # A race after the existing downloader's final verification must never create a fresh receipt.
+            real_install = video_model_store._install
+            changed = root / alternate[0].path
+            def raced(*args, **kwargs):
+                result = real_install(*args, **kwargs)
+                changed.write_bytes(b"z" * len(data[alternate[0].path]))
+                os.utime(changed, ns=(changed.stat().st_atime_ns, changed.stat().st_mtime_ns + 2_000_000_000))
+                return result
+            with mock.patch.object(video_model_store, "_install", side_effect=raced):
+                with self.assertRaisesRegex(video_model_store.ModelStoreError, "確認後に変わりました"):
+                    model.download(confirmed_revision=model.REVISION, cache=cache, files=model._FULL_FILES)
+            self.assertEqual(note.read_bytes(), previous)
+            self.assertFalse(model.fetched(root))
+            self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+            with self.assertRaisesRegex(ValueError, "確認後に変わりました"):
+                wan_a14b.reader_files(root)
+
+    def test_download_never_invents_identity_when_sha_did_not_provide_it(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, _, data, primary, alternate = self.setup_model(model, stack, cache)
+            self.assertEqual(model.verified_root(cache), root)
+            note = root / wan_a14b.READER_CHOICE
+            previous = note.read_bytes()
+            real_install = video_model_store._install
+            def ambiguous(*args, **kwargs):
+                result = real_install(*args, **kwargs)
+                return (dataclasses.replace(result[0], identity=None), *result[1:])
+            with mock.patch.object(video_model_store, "_install", side_effect=ambiguous):
+                with self.assertRaisesRegex(video_model_store.ModelStoreError, "確認後に変わりました"):
+                    model.download(confirmed_revision=model.REVISION, cache=cache, files=model._FULL_FILES)
+            self.assertEqual(note.read_bytes(), previous)
+
+    def test_failed_or_cancelled_download_preserves_receipt_and_user_files(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            self.assertEqual(model.verified_root(cache), root)
+            note = root / wan_a14b.READER_CHOICE
+            previous = note.read_bytes()
+            missing = root / alternate[0].path
+            missing.unlink()
+            keep = {root / item.path: (root / item.path).read_bytes() for item in (*primary, *alternate[1:])}
+            with mock.patch.object(video_model_store, "_request_stream", side_effect=video_model_store.ModelStoreError("offline")):
+                with self.assertRaises(video_model_store.ModelStoreError):
+                    model.download(confirmed_revision=model.REVISION, cache=cache)
+            self.assertEqual(note.read_bytes(), previous)
+            self.assertEqual({path: path.read_bytes() for path in keep}, keep)
+            missing.write_bytes(data[alternate[0].path])
+            stop = False
+            real_install = video_model_store._install
+            def completed(*args, **kwargs):
+                nonlocal stop
+                result = real_install(*args, **kwargs)
+                stop = True
+                return result
+            with mock.patch.object(video_model_store, "_install", side_effect=completed):
+                with self.assertRaises(video_model_store.ModelDownloadCancelled):
+                    model.download(confirmed_revision=model.REVISION, cache=cache, cancel=lambda: stop)
+            self.assertEqual(note.read_bytes(), previous)
+            self.assertEqual({path: path.read_bytes() for path in keep}, keep)
+
+    def test_repaired_primary_can_be_download_selected_and_user_reader_remains_independent(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            self.assertEqual(model.verified_root(cache), root)
+            broken.write_bytes(data[primary[1].path])
+            os.utime(broken, ns=(broken.stat().st_atime_ns, broken.stat().st_mtime_ns + 2_000_000_000))
+            self.assertIn(model._FILES, model.download_sets(root))
+            self.assertEqual(model.download(confirmed_revision=model.REVISION, cache=cache, files=model._FILES), root)
+            self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in primary])
+            self.assertEqual([(root / item.path).read_bytes() for item in alternate], [data[item.path] for item in alternate])
+            owned = cache / "my-reader.safetensors"
+            owned.write_bytes(b"my reader")
+            (root / wan_a14b.OWN).write_text(json.dumps({"reader": str(owned), "sizes": {"reader": owned.stat().st_size}}), encoding="utf8")
+            note = root / wan_a14b.READER_CHOICE
+            previous = note.read_bytes()
+            self.assertEqual(model.download(confirmed_revision=model.REVISION, cache=cache), root)
+            self.assertEqual(note.read_bytes(), previous)
+            self.assertEqual(owned.read_bytes(), b"my reader")
+            self.assertEqual(wan_a14b.reader_files(root), [owned])
+
+    def test_readonly_receipt_failure_reports_failure_not_new_ready(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, _, data, primary, alternate = self.setup_model(model, stack, cache)
+            self.assertEqual(model.verified_root(cache), root)
+            note = root / wan_a14b.READER_CHOICE
+            previous = note.read_bytes()
+            changed = root / alternate[0].path
+            changed.write_bytes(data[alternate[0].path])
+            os.utime(changed, ns=(changed.stat().st_atime_ns, changed.stat().st_mtime_ns + 2_000_000_000))
+            with mock.patch.object(model.os, "replace", side_effect=PermissionError("readonly")):
+                with self.assertRaisesRegex(video_model_store.ModelStoreError, "控えを保存できません"):
+                    model.download(confirmed_revision=model.REVISION, cache=cache)
+            self.assertEqual(note.read_bytes(), previous)
+            self.assertFalse(list(root.glob(".reader-choice-*.tmp")))
+            self.assertFalse(model.fetched(root))
+
+    def test_legacy_reader_only_receipt_is_not_full_model_verification(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            self.assertEqual(model.verified_root(cache), root)
+            note = root / wan_a14b.READER_CHOICE
+            old = json.loads(note.read_text(encoding="utf8"))
+            del old["model"]
+            note.write_text(json.dumps(old), encoding="utf8")
+            self.assertTrue(wan_a14b.reader_record(root).valid)
+            self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in alternate])
+            self.assertEqual(model.readiness(root), "check")
+            with self.assertRaisesRegex(video_model_store.ModelStoreError, "確認"):
+                model.require_ready(root)
+            with mock.patch.object(video_model_store, "_hash_open", wraps=video_model_store._hash_open) as hashes:
+                self.assertEqual(model.select_root(cache), root)
+            self.assertEqual(hashes.call_count, len(model._FULL_FILES))
+            self.assertEqual(model.readiness(root), "verified")
+            self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+            with mock.patch.object(video_model_store, "_hash_open", side_effect=AssertionError("not a new verification")):
+                self.assertEqual(model.select_root(cache), root)
+
+    def test_shared_corruption_does_not_fall_back(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, _, data, _, _ = self.setup_model(model, stack, cache)
+            path = root / wan_a14b.SHAPE
+            path.write_bytes(b"?" * len(data[wan_a14b.SHAPE]))
+            with self.assertRaisesRegex(video_model_store.ModelStoreError, "transformer/config.json"):
+                model.verified_root(cache)
 
 class FetchTest(unittest.TestCase):
     """通信の代わりに、短い中身を返して、取得と使い回しを確かめる。"""

@@ -63,6 +63,7 @@ class Item:
     profile: object = None
     done: bool = False
     rough: bool = False  # space が目安か。入り終わっていることもあるので、足りなくても始めるのを止めない
+    confirm_only: bool = False  # 一度通信なしの確認段としたら、再試行でも無断取得しない
 
 
 def _hub_root(module):
@@ -78,6 +79,8 @@ def _hub_has(module, files):
 def _managed(profile):
     """アプリの置き場に、使える一式（別の版の物でもよい）がそろっているか。"""
     try:
+        if getattr(profile, "forms", None):
+            return profile.forms.ready(profile.snapshot_root(hub_folder()))
         return any(store.files_present(one.snapshot_root(hub_folder()), one.files) for one in (profile, *profile.others))
     except store.ModelStoreError:
         return False
@@ -104,9 +107,12 @@ def model_ready(engine):
     if engine == "turbo" and bundled_models.ready(bundled_models.TURBO):
         return True
     profile = getattr(model_download_view, MODELS[engine])()
-    chosen = _set_by_env(ENV_KEYS.get(engine, "MOVIEMAKER_TURBO"), profile.snapshot_root(hub_folder()),
-                         *(one.files for one in (profile, *profile.others)))
+    root = profile.snapshot_root(hub_folder())
+    key = ENV_KEYS.get(engine, "MOVIEMAKER_TURBO")
+    chosen = _set_by_env(key, root, *(one.files for one in (profile, *profile.others)))
     if chosen is not None:
+        if getattr(profile, "forms", None) and os.environ.get(key) and Path(os.environ[key]).expanduser().resolve() == root:
+            return profile.forms.ready(root)
         return chosen
     if _managed(profile):
         return True
@@ -144,7 +150,9 @@ def total(profile):
 
 def _model_item(name, profile):
     left = model_download_view.remaining(profile, hub_folder())
-    return Item(name, left, left, hub_folder(), profile)
+    item = Item(name, left, left, hub_folder(), profile)
+    item.confirm_only = _confirmation(item)
+    return item
 
 
 def fetch_note(engine):
@@ -156,6 +164,8 @@ def fetch_note(engine):
         whole += total(profile)
         left += 0 if ready else model_download_view.remaining(profile, hub_folder())
     if not left:
+        if engine in ("wan14", "wan14i") and not model_ready(engine):
+            return "モデルのファイルはそろっていますが、確認が必要です。"
         return "モデルは取得済みです。"
     size = size_text(left)
     return f"途中まで取得済みで、残りは約 {size} です。" if left < whole else ""
@@ -226,7 +236,9 @@ class Plan:
 
     def add_lost(self, engine, path):
         """「このモデルを使う」で選んだ公式のモデルのファイルが消えていたら、その分を、入れる物に足す。"""
-        if engine not in MODELS or self.setup or not getting_started.ai_state()[0]:
+        if engine not in MODELS:
+            return
+        if (self.setup or not getting_started.ai_state()[0]) and (engine not in ("wan14", "wan14i") or self.engine != engine):
             return
         profile = getattr(model_download_view, MODELS[engine])()
         try:
@@ -308,8 +320,29 @@ def size_text(size):
     return store.partial_size_text(size).removeprefix("約")
 
 
+def _confirmation(item):
+    """通信しない公式A14Bの照合だけの段。サイズの揃った物を、黙って取り直さない。"""
+    if item.done:
+        return False
+    if item.confirm_only:
+        return True
+    if item.size or not item.profile or not getattr(item.profile, "forms", None):
+        return False
+    try:
+        return item.profile.forms.readiness(item.profile.snapshot_root(hub_folder())) == "check"
+    except (OSError, store.ModelStoreError):
+        return False
+
+
+def _only_confirmation(plan):
+    pending = [item for item in plan.items if not item.done]
+    return bool(pending) and all(_confirmation(item) for item in pending)
+
+
 def start_words(plan, work=""):
     """始めるボタンの名前。AI の準備の要らないときに、準備と書かない。"""
+    if _only_confirmation(plan):
+        return {"作成": "確認して作る", "相談": "確認して相談する"}.get(work, "モデルを確認する")
     return START.get(work, START_ONLY) if plan.setup else FETCH.get(work, FETCH_ALONE)
 
 
@@ -328,6 +361,8 @@ REST = "残りの部品を入れます。大きさは、入れるときに決ま
 
 
 def time_text(plan):
+    if _only_confirmation(plan):
+        return "通信量: 0 バイト。保存済みの公式ファイルを照合します。"
     if not plan.size:
         return REST
     left = minutes(plan.size)
@@ -420,7 +455,7 @@ class PlanTable(QFrame):
         self.rows = []
         for row, item in enumerate(self.plan.items):
             mark, name = QLabel("✓" if item.done else "○"), _label(item.name)
-            detail = QLabel("済み" if item.done else size_text(item.size) if item.size else "残りを入れます")
+            detail = QLabel("済み" if item.done else size_text(item.size) if item.size else "確認が必要（通信0B）" if _confirmation(item) else "残りを入れます")
             mark.setVisible(started)
             detail.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             for column, label in enumerate((mark, name, detail)):
@@ -580,14 +615,16 @@ class FirstSetup(QDialog):
     def _name(self):
         """窓の題と見出しを、入れる物に合わせる。モデルを取得するだけの人に、準備と書かない。"""
         plan = self.plan
-        self.setWindowTitle(("まとめて準備" if plan.setup else "モデルの取得") + "  |  MovieMaker")
-        self.heading.setText("モデルの取得が要ります" if not plan.setup
+        self.setWindowTitle(("モデルの確認" if _only_confirmation(plan) else "まとめて準備" if plan.setup else "モデルの取得") + "  |  MovieMaker")
+        self.heading.setText("モデルの確認が必要です" if _only_confirmation(plan) else "モデルの取得が要ります" if not plan.setup
                              else "選んである生成モデルは、GPU 用の準備がまだです" if self.exit and self._draw_first
                              else "最初の 1 回だけ、GPU 用の準備が要ります" if getting_started.bundle_in_use()
                              else "最初の 1 回だけ、準備が要ります")
 
     @property
     def _resume(self):
+        if getattr(self, "_checking_model", False):
+            return "もう一度確認する"
         return RESUME if self.plan.setup else FETCH_RESUME
 
     def _lead(self, gpu, after):
@@ -691,7 +728,7 @@ class FirstSetup(QDialog):
         if self.running() or self._closing or self.result():
             return
         self.outcome, self._error, self._stopped = "stopped", "", False
-        self.heading.setText("準備しています" if self.plan.setup else "モデルを取得しています")
+        self.heading.setText("モデルを確認しています" if _only_confirmation(self.plan) else "準備しています" if self.plan.setup else "モデルを取得しています")
         self.lead.setText("ほかの作業をしていてかまいません。全部済むと、この画面は自分で閉じます。"
                           "済んだときと、途中で止まったときは、タスクバーで知らせます。")
         self.facts.hide()
@@ -714,6 +751,9 @@ class FirstSetup(QDialog):
     def _next(self):
         """まだの段を 1 つ始める。無ければ、画面を閉じて続きへ進む。"""
         self._show_exit()
+        for item in self.plan.items:
+            if not item.done and item.profile and getattr(item.profile, "forms", None) and _managed(item.profile):
+                item.done = True  # 他の取得や中止直前の照合で済んだ一式は、もう読まない
         self.table.fill(started=True)
         self._current = next((item for item in self.plan.items if not item.done), None)
         if self._current is None:
@@ -728,6 +768,7 @@ class FirstSetup(QDialog):
         self._began, self._note, self._step, self._moved, self._check = time.monotonic(), "", "", "", ""
         self._seen, self._start_bytes, self._marks = {}, None, []
         self._cancelled = False
+        self._checking_model = False
         self.bar.setRange(0, 0)
         try:
             job = self._fetch() if self._current.profile else self._prepare()
@@ -772,9 +813,13 @@ class FirstSetup(QDialog):
             self._begin()
 
     def _fetch(self):
-        # 壊れたファイルが残っていても、利用者にフォルダーを開かせずに、その分を取得し直す
-        job = model_download_view.Transfer(hub_folder(), True, self, self._current.profile, replacing=True,
-                                           source=self._local, fallback=self._current is not self._local_for)
+        # 通信0の確認段では、失敗しても同意のない取り直しへ進まない。通常の取得段は従来通り。
+        self._checking_model = _confirmation(self._current)
+        if self._checking_model:
+            self._current.confirm_only = True
+        job = model_download_view.Transfer(hub_folder(), not self._checking_model, self, self._current.profile,
+                                           replacing=not self._checking_model, source=None if self._checking_model else self._local,
+                                           fallback=self._current is not self._local_for)
         self._result = None
         job.progress.connect(self._on_bytes)
         job.checking.connect(self._on_check)
@@ -786,8 +831,12 @@ class FirstSetup(QDialog):
         return job
 
     def _on_fetched(self, files, error):
-        self._result = "ok" if files == self._current.profile.file_count else "error"
+        profile = self._current.profile
+        self._result = "ok" if files == profile.file_count else "error"
         self._error = error
+        if self._result == "ok" and getattr(profile, "forms", None) and not _managed(profile):
+            self._result = "error"
+            self._error = profile.forms.MODEL_CHECK
 
     def _on_check(self, path, done, size):
         """照合の進み。何点目の何 % かを出して、止まって見えないようにする。"""
@@ -914,6 +963,8 @@ class FirstSetup(QDialog):
                 return
         if self._cancelled:
             self._stop("中止しました。済んだ分は残っています。")
+        elif self._checking_model:
+            self._stop((self._error or "モデルを確認できませんでした。") + "\n通信での取得は行っていません。必要な場合はモデル一覧から取得し直してください。")
         elif item.profile is None:
             mode, fallback = getattr(self.setup, "mode", "gpu"), getattr(self.setup, "fallback", False)
             self._stop(self._setup_failure(result, mode, fallback))
@@ -951,7 +1002,7 @@ class FirstSetup(QDialog):
             mark, _, detail = self.table.rows[self.plan.items.index(item)]
             mark.setText("×")
             detail.setText("止まりました")
-            if item.profile:
+            if item.profile and not item.confirm_only:
                 # 続きは残りだけを取得する。大きさと、続きの残り時間を、いま残っている分に合わせる
                 item.size = item.space = model_download_view.remaining(item.profile, hub_folder())
                 if item.size:
@@ -964,7 +1015,7 @@ class FirstSetup(QDialog):
         self.start_button.setText(self._resume)
         self.start_button.show()
         self.copy_button.setText(gpu_setup.COPY)
-        self.local_button.setVisible(item.profile is not None and not self._cancelled)
+        self.local_button.setVisible(item.profile is not None and not self._cancelled and not getattr(self, "_checking_model", False))
         self.copy_button.setVisible(item.profile is None and bool(self.log) and not self._cancelled)
         self._recommend(True)  # 止まった準備を繰り返させるより、いま作れる方を勧める
         self._fit()

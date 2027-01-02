@@ -263,7 +263,7 @@ def use_fetched(config, env, cache):
     store = import_module(f"{__package__}.{name}_model_store")
     try:
         root = store.snapshot_root(cache)
-        store.require_complete(root)
+        getattr(store, "require_ready", store.require_complete)(root)
     except (OSError, RuntimeError):
         return
     env[ENV_KEYS[engine]] = str(root)
@@ -324,7 +324,7 @@ def configure(config, env):
             raise ValueError("管理対象のモデルの保存先を確認してください。")
         root = path = home
         try:
-            store.require_complete(root)
+            getattr(store, "require_ready", store.require_complete)(root)
         except (OSError, RuntimeError) as exc:
             raise ValueError(str(exc)) from exc
     if path:

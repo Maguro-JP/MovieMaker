@@ -52,6 +52,14 @@ def fetched_mark(entry) -> str:
         profile = PROFILES[entry.model_id]()  # 取得済みの部品を探すので、読めない置き場では失敗することがある
         root = profile.snapshot_root(hub_folder())
         if root.is_dir():  # まだ無いモデルで、ファイルを 1 点ずつ問い合わせない（遅いドライブで長くかかる）
+            if profile.forms:
+                status = profile.forms.readiness(root)
+                if status == "verified":
+                    return "  ·  照合済み（実GPU動作は未確認）"
+                if status == "check":
+                    return "  ·  取得済み（確認が必要）"
+                if status == "own":
+                    return "  ·  手元の部品を使用（公式照合とは別）"
             if store.files_present(root, profile.files):
                 return "  ·  取得済み"
             if store.partial_files(root, profile.files) or any(store.files_present(root, (item,)) for item in profile.files):

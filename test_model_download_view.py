@@ -1,4 +1,5 @@
 """Native Qt interaction through real staged-file verification (tiny fixtures)."""
+import contextlib
 from dataclasses import replace
 import hashlib
 import io
@@ -11,10 +12,14 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from moviemaker import video_model_store as store
+from moviemaker import wan_a14b, video_model_store
+from moviemaker import wan_a14b_model_store as model
+import test_wan_a14b as fixtures
 try:
     from PySide6.QtCore import QPoint, QSize, Qt
     from PySide6.QtGui import QKeySequence
@@ -453,3 +458,222 @@ class TestModelDownload(unittest.TestCase):
 # Exercise the VACE profile in the existing Windows CI test entry point.
 from test_vace_catalog import VaceCatalogTest  # noqa: E402,F401
 from test_wan21_managed import Wan21CatalogTests, Wan21ManagedTests, Wan21TranslatorTests  # noqa: E402,F401
+
+
+@unittest.skipIf(QApplication is None, "Desktop UI requires PySide6")
+class A14BReadinessDesktopTest(unittest.TestCase):
+    # Share small byte-exact fixture construction, not the worker TestCase itself.
+    setup_model = fixtures.HashReaderChoiceTest.setup_model
+
+    def test_a_known_bad_primary_is_not_offered_as_the_cheapest_download(self):
+        from moviemaker import model_download_view, wan_i2v_model_store
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp).resolve()
+            for module, make in ((model, model_download_view.wan_a14b_profile), (wan_i2v_model_store, model_download_view.wan_i2v_profile)):
+                with self.subTest(module=module.__name__), contextlib.ExitStack() as stack:
+                    root, broken, data, primary, alternate = self.setup_model(module, stack, cache)
+                    self.assertEqual(module.verified_root(cache), root)
+                    (root / alternate[0].path).unlink()
+                    profile = make(cache)
+                    self.assertEqual(profile.files, module._FULL_FILES)
+                    self.assertEqual(profile.others, ())
+                    self.assertEqual(profile.file_count, len(module._FULL_FILES))
+                    self.assertEqual(model_download_view.remaining(profile, cache), alternate[0].size)
+                    from moviemaker import first_setup
+                    from PySide6.QtWidgets import QApplication
+                    app = QApplication.instance() or QApplication([])
+                    with mock.patch.object(first_setup, "hub_folder", return_value=cache):
+                        item = first_setup._model_item("model", profile)
+                        self.assertEqual((item.size, item.space), (alternate[0].size, alternate[0].size))
+                    dialog = model_download_view.ModelDownloadView(cache=cache, profile=profile)
+                    self.assertIn(video_model_store.partial_size_text(alternate[0].size), dialog.info.text())
+                    dialog.close()
+                    job = model_download_view.Transfer(cache, True, None, profile)
+                    job.pick((profile, *profile.others))
+                    self.assertEqual(job.profile.files, module._FULL_FILES)
+                    self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+
+    def test_catalog_download_and_first_setup_distinguish_size_from_verified_model(self):
+        from PySide6.QtWidgets import QApplication
+        from moviemaker import first_setup, getting_started, model_catalog_view, model_download_view, wan_i2v_model_store
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp).resolve()
+            for module, make, model_id, engine in ((model, model_download_view.wan_a14b_profile, "wan22-a14b", "wan14"),
+                    (wan_i2v_model_store, model_download_view.wan_i2v_profile, "wan22-i2v-a14b", "wan14i")):
+                with self.subTest(engine=engine), contextlib.ExitStack() as stack:
+                    root, broken, data, primary, alternate = self.setup_model(module, stack, cache)
+                    entry = next(entry for entry in model_catalog_view.ENTRIES if entry.model_id == model_id)
+                    stack.enter_context(mock.patch.object(model_catalog_view, "hub_folder", return_value=cache))
+                    stack.enter_context(mock.patch.object(first_setup, "hub_folder", return_value=cache))
+                    stack.enter_context(mock.patch.dict(model_catalog_view.PROFILES, {model_id: lambda: make(cache)}))
+                    stack.enter_context(mock.patch.object(model_download_view, first_setup.MODELS[engine], lambda: make(cache)))
+                    stack.enter_context(mock.patch.object(getting_started, "ai_state", return_value=("gpu", "")))
+                    stack.enter_context(mock.patch.object(getting_started, "needs_setup", return_value=False))
+                    stack.enter_context(mock.patch.object(getting_started, "needs_gpu_setup", return_value=False))
+                    stack.enter_context(mock.patch.object(video_model_store, "SMALL_FILE", 0))  # real weights are not small
+                    with mock.patch.object(video_model_store, "_hash_open", side_effect=AssertionError("no paint-time SHA")):
+                        self.assertIn("確認が必要", model_catalog_view.fetched_mark(entry))
+                        dialog = model_download_view.ModelDownloadView(cache=cache, profile=make(cache))
+                        self.assertIn("確認が必要", dialog.message.text())
+                        dialog.close()
+                        self.assertFalse(first_setup.model_ready(engine))
+                        plan = first_setup.Plan(engine, japanese=False)
+                        self.assertEqual(len(plan.items), 1)
+                        self.assertEqual(plan.items[0].size, 0)
+                        table = first_setup.PlanTable(plan)
+                        self.assertIn("確認", table.rows[0][2].text())
+                        table.close()
+                    self.assertEqual(module.verified_root(cache), root)
+                    with mock.patch.object(video_model_store, "_hash_open", side_effect=AssertionError("no ready SHA")):
+                        self.assertIn("照合済み", model_catalog_view.fetched_mark(entry))
+                        self.assertTrue(first_setup.model_ready(engine))
+                        self.assertFalse(first_setup.Plan(engine, japanese=False).items)
+                        dialog = model_download_view.ModelDownloadView(cache=cache, profile=make(cache))
+                        self.assertIn("照合済み", dialog.message.text())
+                        self.assertIn("動作確認", dialog.message.text())
+                        dialog.close()
+                    from moviemaker import local_video
+                    with mock.patch.object(video_model_store, "_hash_open", side_effect=AssertionError("no select-time SHA")):
+                        self.assertEqual(module.select_root(cache), root)
+                        env = {}
+                        local_video.configure({"engine": engine, "model_profile": model_id, "model_path": str(root)}, env)
+                        self.assertIn(local_video.ENV_KEYS[engine], env)
+                    changed = root / wan_a14b.SHAPE
+                    changed.write_bytes(b"?" * len(data[wan_a14b.SHAPE]))
+                    os.utime(changed, ns=(changed.stat().st_atime_ns, changed.stat().st_mtime_ns + 2_000_000_000))
+                    self.assertIn("確認が必要", model_catalog_view.fetched_mark(entry))
+                    self.assertFalse(first_setup.model_ready(engine))
+                    from moviemaker import model_manage
+                    self.assertEqual(model_manage.usage(model_id, cache).state, model_manage.FETCHED)
+                    # A persisted official folder must also have a confirmation stage when AI setup is still needed.
+                    with mock.patch.object(getting_started, "ai_state", return_value=("", "")), \
+                            mock.patch.object(getting_started, "needs_setup", return_value=True):
+                        plan = first_setup.Plan(engine, japanese=False, model_path=str(root))
+                        plan.add_lost(engine, str(root))
+                        self.assertTrue(plan.setup)
+                        self.assertEqual(len([item for item in plan.items if item.profile and item.profile.forms]), 1)
+                    with mock.patch.object(video_model_store, "_hash_open", side_effect=AssertionError("no preflight SHA")):
+                        with self.assertRaisesRegex(ValueError, "もう一度"):
+                            local_video.configure({"engine": engine, "model_profile": model_id, "model_path": str(root)}, {})
+                        env = {}
+                        local_video.use_fetched({"engine": engine}, env, cache)
+                        self.assertNotIn(local_video.ENV_KEYS[engine], env)
+
+    def test_qt_first_setup_confirmation_never_downloads_even_on_retry(self):
+        from PySide6.QtWidgets import QApplication
+        from moviemaker import first_setup, getting_started, model_download_view
+        import time
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            stack.enter_context(mock.patch.object(first_setup, "hub_folder", return_value=cache))
+            make = model_download_view.wan_a14b_profile
+            stack.enter_context(mock.patch.object(model_download_view, "wan_a14b_profile", lambda: make(cache)))
+            for name, value in (("ai_state", ("gpu", "")), ("needs_setup", False), ("needs_gpu_setup", False)):
+                stack.enter_context(mock.patch.object(getting_started, name, return_value=value))
+            plan = first_setup.Plan("wan14", japanese=False)
+            self.assertEqual(len(plan.items), 1)
+            self.assertEqual(plan.items[0].size, 0)
+            self.assertTrue(plan.items[0].confirm_only)
+            self.assertIn("通信量: 0", first_setup.time_text(plan))
+            dialog = first_setup.FirstSetup(None, plan, work="作成")
+            self.addCleanup(dialog.close)
+            self.assertEqual(dialog.start_button.text(), "確認して作る")
+            both_bad = root / alternate[0].path
+            both_bad.write_bytes(b"?" * len(data[alternate[0].path]))
+            def attempt():
+                dialog.start_button.click()
+                deadline = time.monotonic() + 10
+                while dialog.running() and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(.005)
+                self.assertFalse(dialog.running())
+            with mock.patch.object(video_model_store, "_request_stream", side_effect=AssertionError("never network")) as network, \
+                    mock.patch.object(dialog, "_on_check", wraps=dialog._on_check) as progress:
+                attempt()
+                self.assertEqual(dialog.outcome, "stopped")
+                self.assertIn("通信での取得は行っていません", dialog.message.text())
+                self.assertEqual(dialog.start_button.text(), "もう一度確認する")
+                self.assertFalse(plan.items[0].done)
+                self.assertFalse((root / wan_a14b.READER_CHOICE).exists())
+                self.assertFalse(model.ready(root))
+                self.assertGreater(progress.call_count, 0)
+                self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))
+                self.assertEqual(both_bad.read_bytes(), b"?" * len(data[alternate[0].path]))
+                missing = root / alternate[1].path
+                missing.unlink()
+                attempt()  # Even now, retry confirmation has not authorized a download.
+                self.assertIn("通信での取得は行っていません", dialog.message.text())
+                self.assertFalse(missing.exists())
+                self.assertFalse(plan.items[0].done)
+                missing.write_bytes(data[alternate[1].path])
+                both_bad.write_bytes(data[alternate[0].path])
+                attempt()
+                self.assertEqual(dialog.outcome, "ok")
+                self.assertTrue(plan.items[0].done)
+                self.assertTrue(model.ready(root))
+                network.assert_not_called()
+            dialog.close()
+
+    def test_qt_cancel_after_download_hash_leaves_complete_files_unconfirmed(self):
+        from PySide6.QtWidgets import QApplication
+        from moviemaker import model_download_view
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, _, data, primary, alternate = self.setup_model(model, stack, cache)
+            for item in primary:
+                (root / item.path).unlink()
+            dialog = model_download_view.ModelDownloadView(cache=cache, profile=model_download_view.wan_a14b_profile(cache))
+            self.addCleanup(dialog.close)
+            real = model._download_reader_choice
+            def cancel_before_receipt(*args):
+                dialog.worker.cancel.set()
+                return real(*args)
+            with mock.patch.object(model, "_download_reader_choice", side_effect=cancel_before_receipt), \
+                    mock.patch.object(video_model_store, "_request_stream", side_effect=AssertionError("no network")):
+                dialog.consent.setChecked(True)
+                dialog.start(True)
+                import time
+                deadline = time.monotonic() + 10
+                while dialog.worker is not None and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(.005)
+                self.assertIsNone(dialog.worker)
+                self.assertIn("中止", dialog.message.text())
+                self.assertIn("確認が必要", dialog.message.text())
+            self.assertTrue(video_model_store.files_present(root, model._FULL_FILES))
+            self.assertFalse((root / wan_a14b.READER_CHOICE).exists())
+            self.assertEqual(model.readiness(root), "check")
+            self.assertEqual([(root / item.path).read_bytes() for item in alternate], [data[item.path] for item in alternate])
+            dialog.close()
+
+    def test_qt_explicit_verify_persists_verified_choice_and_select_does_not_hash(self):
+        from PySide6.QtWidgets import QApplication
+        from moviemaker import model_download_view
+        import time
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            cache = Path(tmp).resolve()
+            root, broken, data, primary, alternate = self.setup_model(model, stack, cache)
+            dialog = model_download_view.ModelDownloadView(cache=cache, profile=model_download_view.wan_a14b_profile(cache))
+            self.addCleanup(dialog.close)
+            def wait():
+                deadline = time.monotonic() + 10
+                while dialog.worker is not None and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(.005)
+                self.assertIsNone(dialog.worker)
+            with mock.patch.object(video_model_store, "_request_stream", side_effect=AssertionError("no network")):
+                dialog.start(False)
+                wait()
+                self.assertIn(f"{len(model._FULL_FILES)}点を照合済み", dialog.message.text())
+                self.assertEqual(model.readiness(root), "verified")
+                self.assertEqual(dialog.profile.files, model._FULL_FILES)
+                with mock.patch.object(video_model_store, "_hash_open", side_effect=AssertionError("already verified")):
+                    dialog.start(False, selecting=True)
+                    wait()
+                self.assertEqual(dialog.selected_folder, root)
+            self.assertEqual(broken.read_bytes(), b"?" * len(data[primary[1].path]))

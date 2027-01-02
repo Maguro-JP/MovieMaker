@@ -140,6 +140,7 @@ class FileState:
     artifact: ModelFile
     path: Path
     status: str  # "missing" | "invalid" | "verified"
+    identity: tuple | None = None  # SHA 照合が終わった実ファイルの値。照合を引き継げないときは None
 
 
 def snapshot_root(cache: str | Path | None = None) -> Path:
@@ -264,6 +265,20 @@ def _hash_open(src, artifact, cancel) -> str:
     return sha.hexdigest()
 
 
+def _identity(info):
+    if stat.S_ISREG(info.st_mode) and not _is_alias(info):
+        return info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino
+    return None
+
+
+def file_identity(path):
+    """最後に照合した物と、今の場所の物が変わっていないかを確かめる値。中身は読まない。"""
+    try:
+        return _identity(Path(path).lstat())
+    except OSError:
+        return None
+
+
 def _check(root: Path, artifact: ModelFile, cancel=None) -> FileState:
     """中身を読んで、公式の物と同じかを確かめる。
 
@@ -283,13 +298,17 @@ def _check(root: Path, artifact: ModelFile, cancel=None) -> FileState:
         return info.st_mtime_ns, info.st_size, info.st_dev, info.st_ino
     for _ in range(2):
         with path.open("rb") as src:
-            before = face(os.fstat(src.fileno()))
+            before = os.fstat(src.fileno())
             if not hmac.compare_digest(_hash_open(src, artifact, cancel), artifact.sha256):
                 return FileState(artifact, path, "invalid")
-            steady = before == face(os.fstat(src.fileno()))
+            after = os.fstat(src.fileno())
+            steady = face(before) == face(after)
         now = path.lstat()
         if steady and face(now) == face(info):
-            return FileState(artifact, path, "verified")
+            # 追加の控えには、同じ聞き方での ctime の一致も要る。違えば、今の照合の結果は従来どおり返すが、その後の照合へ引き継がない。
+            started, initial, final = _identity(before), _identity(info), _identity(now)
+            identity = final if started is not None and initial is not None and started == _identity(after) and initial == final else None
+            return FileState(artifact, path, "verified", identity)
         info = now
     return FileState(artifact, path, "invalid")
 

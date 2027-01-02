@@ -40,7 +40,8 @@ _FILES, _FULL_FILES = _replaced(_base._FILES), _replaced(_base._FULL_FILES)
 TOTAL_BYTES = sum(item.size for item in _FILES)
 
 own = _base.own
-snapshot_root, recognize, _sets, files_for, use_own, forget_own, held, wanted, download, fetched, verified_root, require_complete = (
+MODEL_CHECK = _base.MODEL_CHECK
+snapshot_root, recognize, _sets, files_for, use_own, forget_own, held, download_sets, wanted, download, fetched, verified_root, require_complete, readiness, ready, require_ready, select_root, downloaded = (
     partial(action, me=_ME) for action in (
-        _base.snapshot_root, _base.recognize, _base._sets, _base.files_for, _base.use_own, _base.forget_own, _base.held, _base.wanted,
-        _base.download, _base.fetched, _base.verified_root, _base.require_complete))
+        _base.snapshot_root, _base.recognize, _base._sets, _base.files_for, _base.use_own, _base.forget_own, _base.held, _base.download_sets, _base.wanted,
+        _base.download, _base.fetched, _base.verified_root, _base.require_complete, _base.readiness, _base.ready, _base.require_ready, _base.select_root, _base.downloaded))
