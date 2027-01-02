@@ -2006,6 +2006,8 @@ class StoryView(QDialog):
             note += f"{len(self.sources)} 場面のうち {made} 場面の映像ができています。「全場面を書き出す」で、続きから作れます。"
         if self.status.text() == self.offer:
             self.status.setText("")  # もう開いたので、続きを勧める文を残さない
+        if story.engine in GONE_ENGINES:
+            self.status.setText(note)  # 絵コンテが無くても、明示選択が必要なことを知らせる
         self.refresh_boards(note)
 
     def last_story(self):

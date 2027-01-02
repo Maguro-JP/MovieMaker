@@ -123,6 +123,10 @@ class TextMovieTest(unittest.TestCase):
         with patch.object(getting_started, "first_engine", return_value="wan14"):
             form = Instructions()
             form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
+            told = form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
+            self.assertNotIn("使わなくなりました", form.restore_ai({"engine": "wan14", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3}))
+        self.assertIn("Wan 2.1」は、映像が崩れやすいので、使わなくなりました", told)
+        self.assertIn("Wan 2.2 A14B」で作ります", told)
         self.assertEqual((form.engine.currentData(), form.prompt.toPlainText(), form.seconds.value()), ("wan14", "海", 4))
         self.assertFalse(self.seen(form.engine, "wan"))
         self.assertEqual(form.seconds.maximum(), 180)
@@ -148,6 +152,32 @@ class TextMovieTest(unittest.TestCase):
             story.save(path)
             path.write_text(path.read_text(encoding="utf-8").replace('"wan14i"', f'"{old}"'), encoding="utf-8")
             self.assertEqual(Story.load(path).engine, old)
+
+    def test_an_old_short_film_retains_original_and_discloses_unavailable(self):
+        """旧モデルを保持し、選び直しが必要なことを知らせる。開くだけでは書き換えない。"""
+        legacy = ("turbo", "standard", "wan", "wan14", "vace", "vace_cpu")
+        for old in (*legacy, "wan14i"):
+            path = self.root / f"{old}.story.json"
+            Story("海", (Shot("波が寄せる"),), engine="wan14i").save(path)
+            path.write_text(path.read_text(encoding="utf-8").replace('"wan14i"', f'"{old}"'), encoding="utf-8")
+            before = path.read_bytes()
+            view = StoryView(self.editor())
+            with self.subTest(old):
+                view.open_file(path)
+                while view.job:
+                    view.job.wait()
+                    QApplication.processEvents()
+                self.assertEqual(view.snapshot().engine, old)
+                self.assertNotIn("使わなくなりました", view.status.text())
+                if old in legacy:
+                    self.assertIn(f"旧生成モデル {old}", view.status.text())
+                    self.assertIn("新規作成には生成モデルを選び直してください", view.status.text())
+                else:
+                    self.assertNotIn("旧生成モデル", view.status.text())
+                self.assertEqual(path.read_bytes(), before)
+            view.saved = view.snapshot()
+            view.reject()
+            view.deleteLater()
 
     def test_the_catalog_opens_the_new_fetch(self):
         profile = model_catalog_view.PROFILES["wan22-a14b"]()
