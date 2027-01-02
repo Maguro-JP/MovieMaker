@@ -630,6 +630,27 @@ class MakeTest(unittest.TestCase):
         self.assertEqual(long_movie.work(self.request), [4, 4, 4])
         self.assertEqual(long_movie.work(replace(self.request, engine="wan14", redo=2)), [.1, 4, 4])  # 続けて作る物は、後ろも作り直す
 
+    def test_a_person_wears_the_same_clothes_in_every_scene(self):
+        """服が書かれていないと、場面が替わるたびに別の服になり、別の人に見える。"""
+        from dataclasses import replace
+        for engine in ("turbo", "wan"):
+            with self.subTest(engine):
+                self.made.clear()
+                request = replace(self.request, engine=engine, prompt="少女が森を歩く。少女が草原を走る", seconds=10, destination=str(self.root / f"{engine}.mp4"))
+                clothes, = long_movie.worn(request).values()
+                self.run_job(request)
+                self.assertEqual([text.count(f"{clothes}の少女") for text, _ in self.made], [1, 1])
+                self.assertIn(f"少女は「{clothes}」", long_movie.plan_note(request))
+                self.assertIn("1. 少女が森を歩く（5秒）", long_movie.plan_note(request), "画面に出す場面の文は、書かれたままにします。")
+                for again in range(3):
+                    self.assertEqual(long_movie.worn(long_movie.redo(request, "a.mp4", 2, again=again)), {"少女": clothes}, "作り直した場面だけ、別の服になります。")
+        self.assertIn(clothes, long_movie.sample_of(replace(request, engine="turbo"))[0])
+        old = replace(request, engine="turbo", redo=2, sample=("少女が森を歩く、実写風", 1))
+        self.assertEqual(long_movie.worn(old), {}, "服を決めずに作った動画の場面に、服を足しました。")
+        for change in (dict(engine="wan14"), dict(engine="wan22", reference="a.png")):
+            self.assertEqual(long_movie.worn(replace(request, **change)), {}, "前の場面から続ける動画に、服を足しました。")
+        self.assertGreater(len({long_movie.worn(replace(request, seed=seed))["少女"] for seed in range(20)}), 2, "いつも同じ服になります。")
+
     def test_the_sample_is_kept_only_while_a_movie_of_several_fine_pictures_is_made(self):
         from dataclasses import replace
         from contextlib import nullcontext
