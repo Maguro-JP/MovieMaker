@@ -395,20 +395,80 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertEqual((setup.mode, setup.fallback), ("cpu", True))
         self.assertEqual(modes, ["gpu", "cpu"])
         gpu = str(self.root / "gpu-1.4" / "Scripts" / "python.exe")
-        self.assertEqual([c[:3] for c in runner.calls], [  # GPU 用の 5 本だけで、CPU 用を作るコマンドは無い
+        self.assertEqual([c[:3] for c in runner.calls], [  # GPU 用の 5 本と CPU 用の確認だけ。CPU 用を作るコマンドは無い
             ["nvidia-smi", "-L"],
             [str(self.root / "uv" / "uv.exe"), "venv", "--seed"],
             [gpu, "-m", "pip"],
             [gpu, "-m", "pip"],
             [gpu, "-c", gpu_setup.CHECK],
+            [str(env / "Scripts" / "python.exe"), "-c", gpu_setup.CPU_CHECK],
         ])
-        self.assertFalse(any("cpu-1.4" in " ".join(c) or "whl/cpu" in " ".join(c) for c in runner.calls))
-        self.assertEqual(seen, [True] * 5)  # CPU 用の印は、一度も消えない
+        self.assertFalse(any("whl/cpu" in " ".join(c) for c in runner.calls))
+        self.assertEqual(seen, [True] * 6)  # CPU 用の印は、一度も消えない
         self.assertTrue((env / "ready").is_file())
         self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
         self.assertTrue(any("PyTorch から使えませんでした" in text and "そのまま使います" in text for text in lines))
         self.assertFalse(any("CPU 用の環境を作ります" in text for text in lines))
         self.assertEqual(lines[-1], gpu_setup.done_text("cpu", True))  # 終わりの文は、切り替えで作ったときと同じ
+
+    def test_fallback_checks_and_repairs_missing_cpu_import(self):
+        """The ready stamp can survive an application's antivirus or file removal."""
+        env = self.ready_cpu_environment()
+        cpu = str(env / "Scripts" / "python.exe")
+        installed = []
+        def fail(command):
+            if "is_available" in " ".join(command):
+                return True
+            if command == [cpu, "-c", gpu_setup.CPU_CHECK]:
+                return not installed
+            return False
+
+        def on_call(command):
+            if "https://download.pytorch.org/whl/cpu" in command:
+                installed.append(True)
+
+        runner = FakeRunner(fail=fail, on_call=on_call, says="ModuleNotFoundError: No module named 'torch'",
+                            says_for=gpu_setup.CPU_CHECK)
+        setup = self.make(runner)
+        self.assertEqual(setup.run(), "ok")
+        self.assertEqual(runner.calls.count([cpu, "-c", gpu_setup.CPU_CHECK]), 2)
+        self.assertEqual(installed, [True])
+        self.assertTrue((env / "ready").is_file())
+
+    def test_fallback_does_not_report_success_on_transient_cpu_check_failure(self):
+        """Do not destroy a previously verified CPU environment on a transient failure."""
+        env = self.ready_cpu_environment()
+        cpu = str(env / "Scripts" / "python.exe")
+        runner = FakeRunner(fail=lambda c: "is_available" in " ".join(c) or c == [cpu, "-c", gpu_setup.CPU_CHECK],
+                            says="MemoryError", says_for=gpu_setup.CPU_CHECK)
+        setup = self.make(runner)
+        self.assertEqual(setup.run(), "check:memory")
+        self.assertEqual(runner.calls.count([cpu, "-c", gpu_setup.CPU_CHECK]), 1)
+        self.assertFalse(any("https://download.pytorch.org/whl/cpu" in c for c in runner.calls))
+        self.assertTrue((env / "ready").is_file())
+
+    def test_fallback_broken_cpu_repair_failure_never_marks_ready(self):
+        env = self.ready_cpu_environment()
+        cpu = str(env / "Scripts" / "python.exe")
+        runner = FakeRunner(fail=lambda c: "is_available" in " ".join(c) or
+                            c == [cpu, "-c", gpu_setup.CPU_CHECK] or
+                            "https://download.pytorch.org/whl/cpu" in c,
+                            says="ModuleNotFoundError: No module named 'torch'", says_for=gpu_setup.CPU_CHECK)
+        setup = self.make(runner)
+        self.assertEqual(setup.run(), "torch")
+        self.assertFalse((env / "ready").exists())
+
+    def test_cancel_during_cpu_reuse_check_preserves_the_previous_environment(self):
+        env = self.ready_cpu_environment()
+        cpu = str(env / "Scripts" / "python.exe")
+        def on_call(command):
+            if command == [cpu, "-c", gpu_setup.CPU_CHECK]:
+                setup.cancel()
+        runner = FakeRunner(fail=("is_available",), on_call=on_call)
+        setup = self.make(runner)
+        self.assertEqual(setup.run(), "cancelled")
+        self.assertTrue((env / "ready").is_file())
+        self.assertFalse(any("https://download.pytorch.org/whl/cpu" in c for c in runner.calls))
 
     def test_fallback_rebuilds_a_cpu_environment_whose_python_is_gone(self):
         env = self.ready_cpu_environment(python=False)
@@ -569,7 +629,7 @@ class GpuSetupLogicTest(unittest.TestCase):
         runner = FakeRunner()
         with mock.patch.object(video_preflight, "gpu_blocked", return_value="gpu_model"):
             self.assertEqual(self.make(runner).run(), "ok")
-        self.assertEqual(runner.calls, [["nvidia-smi", "-L"]])
+        self.assertEqual(runner.calls, [["nvidia-smi", "-L"], [str(env / "Scripts" / "python.exe"), "-c", gpu_setup.CPU_CHECK]])
         self.assertTrue((env / "ready").is_file())
 
     def test_the_check_tells_an_unsupported_gpu_from_an_old_driver(self):
@@ -2950,7 +3010,8 @@ class GpuSetupDialogTest(unittest.TestCase):
         runner = FakeRunner(fail=("is_available",))
         dialog = self.run_dialog(runner)
         self.assertEqual(dialog.result, "ok")
-        self.assertEqual(len(runner.calls), 5)
+        self.assertEqual(len(runner.calls), 6)
+        self.assertEqual(runner.calls[-1], [str(env / "Scripts" / "python.exe"), "-c", gpu_setup.CPU_CHECK])
         self.assertEqual([m.text() for m in dialog.marks], ["✓"] * len(gpu_setup.STEPS))
         self.assertEqual([b.value() for b in dialog.bars], [100] * len(gpu_setup.STEPS))
         self.assertIn("CPU 版", dialog.names[3].text())

@@ -1071,10 +1071,11 @@ class GpuSetup:
             on_step(index)
             on_progress(-1)
 
-        def serve():
+        def serve(announce=True):
             """CPU の作成を、同梱の一式に任せられるか。動かして確かめ、動かなければ、次から使わない印を付ける。"""
             self.rows = CHECK_ROWS
-            on_mode("cpu")
+            if announce:
+                on_mode("cpu")
             line("CPU で動く作成には、アプリに同梱の部品を使います。動くかを確かめます。")
             step(5)
             code = self._try([self.bundle, "-c", CPU_CHECK], line, CHECK_LIMIT)
@@ -1093,19 +1094,32 @@ class GpuSetup:
             self.fallback, self.mode = cause, "cpu"
             from .ai_movie import _base_gone
             reason, action = fallback_text(cause)
+            announced = False
             if self.ready_marker.is_file() and self.python.is_file() and not _base_gone(self.env):
-                # 準備済みの CPU 用の環境は、作り直さずにそのまま使う。作り直すと、その途中の中止や失敗で、
-                # それまで使えていた CPU の機能（立ち絵の待機・AI 作画・相談）まで使えなくなる
-                line(reason + "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
+                # 前の印が残っていても、部品が消えたり壊れたりすると動かない。書き換えずに先に確認し、
+                # 通ればこれまでどおり再取得しない。PC 側の失敗で環境を消さない。
+                line(reason + "準備済みの CPU 用の環境があるので、動くかを確かめます。")
                 self.rows = CHECK_ROWS if self.bundle else self.rows
                 on_mode(self.mode)
-                return False
-            if self.bundle and serve():
+                announced = True
+                step(5)
+                try:
+                    self._check_env(line)
+                except Failed as error:
+                    if not self._broken(error, line):
+                        raise
+                    self.ready_marker.unlink(missing_ok=True)
+                    line("CPU 用の環境の部品が欠けたり壊れたりしているので、入れ直します。")
+                else:
+                    line(reason + "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
+                    return False
+            if self.bundle and serve(announce=not announced):
                 return False
             self.ready_marker.unlink(missing_ok=True)  # ここから作り直す CPU 用の印も、前回の物を残さない
             line(reason + "CPU 用の環境を作ります。")
             line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。" + action)
-            on_mode(self.mode)
+            if not announced:
+                on_mode(self.mode)
             return True
 
         try:
