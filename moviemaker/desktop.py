@@ -28,7 +28,7 @@ from .atelier import read_package
 from .atomic_output import atomic_output, clear_unfinished_later
 from .background import sweep_on_screen
 from .frames import Frame
-from .getting_started import DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, skip_useless_python, watch_gpu
+from .getting_started import DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, replaced, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
 from . import cloud_view, fine_choice, long_movie, minimax_cloud, minimax_h3, one_cut, own_picture, scene_redo
 from .instruction import InstructionJob, Instructions, Request
@@ -719,6 +719,7 @@ class Editor(QMainWindow):
         self.video_mode.currentIndexChanged.connect(self._update_rate)
         self.video_mode.currentIndexChanged.connect(self._model_changed)
         self._hide_retired_models()
+        self._tell_retired_choice()
         self.rate_note = _label("", "muted")
         self.rate_note.setWordWrap(True)
         self._update_rate()
@@ -1101,6 +1102,13 @@ class Editor(QMainWindow):
         self.video_mode.setCurrentIndex(index)
         if lent:
             self._model_changed()
+
+    def _tell_retired_choice(self):
+        """前の版で選んだ、もう使わない生成モデルを替えたことを、チャットで 1 度だけ伝える。"""
+        picked = self._settings.value("video/nativeSelected")
+        if picked in RETIRED and not offered(picked) and self._settings.value("video/retiredTold") != picked:
+            self._settings.setValue("video/retiredTold", picked)
+            self.conversation.post(replaced(_model_label(picked, "", "")))
 
     def watch_own_models(self):
         """この PC にあるモデルを探し終えたら、使えるようになった物を、選ぶ欄に出す。"""
@@ -3426,7 +3434,9 @@ class Editor(QMainWindow):
         if req.redo and not offered(req.engine) and not (req.model_path and not req.model_profile):
             self._not_started("この動画は、もう使わない生成モデルで作った物なので、場面だけの作り直しはできません。「再生成」と送ると、今の生成モデルで、全体を作り直します。", "", from_chat)
             return
-        req = in_use(req)
+        old, req = req, in_use(req)
+        if req is not old:
+            self.conversation.post(replaced(*(_model_label(each.engine, "", "") for each in (old, req))))
         online = req.engine == "h3" and bool(minimax_cloud.quality())
         if online:
             req = replace(req, size=minimax_cloud.grown(req.size))

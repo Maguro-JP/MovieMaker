@@ -19,7 +19,7 @@ from . import chat_worker
 from . import fine_choice
 from .cutting import JOINS, SIZES, Movie
 from .first_setup import rest_text
-from .getting_started import DRAW, accent, call_attention
+from .getting_started import DRAW, accent, call_attention, replaced
 from .gpu_setup import awake_while
 from .media_check import source_codec
 from .pipeline import ffmpeg_run
@@ -1901,7 +1901,7 @@ class StoryView(QDialog):
         if not path or not self.may_replace():
             return
         try:
-            story = Story.load(path)
+            story, gone = Story.load(path), Story.gone_name(path)
             output = finished_movie(path, story)
         except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
             self.status.setText(str(exc))
@@ -1950,6 +1950,10 @@ class StoryView(QDialog):
             note += f"{len(self.sources)} 場面のうち {made} 場面の映像ができています。「全場面を書き出す」で、続きから作れます。"
         if self.status.text() == self.offer:
             self.status.setText("")  # もう開いたので、続きを勧める文を残さない
+        if gone:
+            changed = replaced(gone, ENGINES[story.engine])
+            note += changed
+            self.status.setText(changed)  # できている場面が無いと、note は出ない
         self.refresh_boards(note)
 
     def last_story(self):

@@ -10,9 +10,10 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from moviemaker import ltx_model_store, model_catalog_view
+from moviemaker import getting_started, ltx_model_store, minimax_h3, model_catalog_view
 from moviemaker.desktop import Editor
 from moviemaker.getting_started import RETIRED, first_engine
+from moviemaker.instruction import Request
 from moviemaker.model_catalog import ENTRIES
 
 app = QApplication.instance() or QApplication([])
@@ -58,9 +59,31 @@ class RetiredModelTest(unittest.TestCase):
         self.assertEqual(self.shown(), (False, False))
         self.assertEqual(self.box.currentData(), first_engine())
 
+    def test_the_changed_choice_is_told_once(self):
+        """黙って替えると、選んだはずの物と違う理由が分からない。起動のたびに伝えると、邪魔になる。"""
+        for picked, told in (("wan22", 1), ("wan22", 1), ("h3", 1)):
+            self.settings.setValue("video/nativeSelected", picked)
+            editor = Editor(settings=self.settings)
+            self.addCleanup(editor.close)
+            found = [entry["content"] for entry in editor.conversation.entries if "使わなくなりました" in entry["content"]]
+            self.assertEqual(len(found), told)
+            self.assertIn("「Wan 2.2 TI2V 5B」は", found[0])  # 今も使う「Wan 2.2 A14B」と見分けられる名前
+
     def test_a_folder_given_by_the_environment_keeps_it(self):
         os.environ["MOVIEMAKER_LTX"] = str(self.root)
         self.assertEqual(self.shown(), (True, True))
+
+    def test_making_an_old_movie_again_tells_that_the_model_changed(self):
+        editor = Editor(settings=self.settings)
+        self.addCleanup(editor.close)
+        for old, new, told in (("wan", "h3", "「Wan 2.1」は、映像が崩れやすいので、使わなくなりました。「MiniMax H3」で作ります。"), ("h3", "h3", "")):
+            editor.conversation.entries.clear()
+            with self.subTest(old), patch.object(getting_started, "first_engine", return_value=new), \
+                    patch.object(getting_started, "video_model_blocked", return_value="GPU がありません。"), \
+                    patch.object(minimax_h3, "blocked", return_value="GPU がありません。"):
+                editor.start_instruction(Request("海", None, 4, 24, str(self.root / "a.mp4"), engine=old))
+            self.assertEqual([entry["content"] for entry in editor.conversation.entries if "使わなくなりました" in entry["content"]],
+                             [f"前に選んであった{told}"] if told else [])
 
     def rows(self, **options):
         window = model_catalog_view.ModelCatalogView(None, **options)
