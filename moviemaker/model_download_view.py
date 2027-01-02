@@ -86,6 +86,7 @@ def ltx_profile():
                            ltx.REVISION, ltx.TOTAL_BYTES, len(ltx._FILES), ltx.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
                            ltx.verified_root, terms_url=terms, encoder_source_url="https://huggingface.co/google/t5-v1_1-xxl",
+                           terms="LTX-Video 0.9.5 の配布元の利用条件を確認してください。",
                            files=ltx._FILES)
 
 
