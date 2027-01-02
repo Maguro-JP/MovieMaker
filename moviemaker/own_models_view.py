@@ -135,7 +135,7 @@ class OwnModelsView(QDialog):
         if files and self.table.currentRow() < 0:
             self.table.setCurrentCell(0, 0)
         if uncertain:
-            rest = (f"候補は同じ大きさですが、まだ照合していません。候補がすべて一致した場合の不足分は {store.partial_size_text(left)} です。"
+            rest = (f"候補は同じ大きさですが、未照合です。候補がすべて一致した場合の不足分は {store.partial_size_text(left)} です。"
                     f"通信量は最大{store.partial_size_text(maximum_download(self.profile))}です。"
                     "「閉じる」のあとの「ダウンロード」で中身を照合し、一致したファイルは通信せずに使います。")
         elif left:

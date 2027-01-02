@@ -299,6 +299,7 @@ class OwnCandidateConsentTest(ScreenTest):
         if tight and not (good_big and good_small):
             self.assertEqual(self.fetched, [])
             self.assertFalse(dialog.already_present())
+            self.assertIn("空き容量", dialog.message.text())
         else:
             expected = [item.path for item, good in zip(self.files, (good_big, good_small)) if not good]
             self.assertEqual(sorted(self.fetched), sorted(expected))
