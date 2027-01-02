@@ -132,6 +132,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=..\dist-installer
 OutputBaseFilename=MovieMaker-Setup-{#MyAppVersion}
+SetupIconFile=..\moviemaker\app-icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
 Compression=lzma2
@@ -923,7 +924,7 @@ begin
   Result := False;
   if Folder <> ExpandConstant('{app}') then
     try
-      CreateShellLink(Folder + '\' + Name + '.lnk', '', Place + '\MovieMaker.exe', Parameters, Place, '', 0, SW_SHOWNORMAL);
+      CreateShellLink(Folder + '\' + Name + '.lnk', '', Place + '\MovieMaker.exe', Parameters, Place, Place + '\MovieMaker.exe', 0, SW_SHOWNORMAL);
       Result := True;
     except
       Log('Could not make an icon: ' + GetExceptionMessage);

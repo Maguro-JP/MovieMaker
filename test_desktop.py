@@ -61,6 +61,15 @@ class TestDesktop(unittest.TestCase):
             ("最初", (240, 12, 22)), ("中間", (8, 170, 32)), ("最後", (25, 30, 244)),
         )]
 
+    def test_adopted_icon_is_used_by_the_application_and_editor(self):
+        from PySide6.QtGui import QIcon
+        path = Path(__file__).resolve().parent / "moviemaker/app-icon.png"
+        expected = QIcon(str(path)).pixmap(64, 64).toImage()
+        self.assertFalse(expected.isNull())
+        for icon in (self.app.windowIcon(), self.w.windowIcon()):
+            self.assertFalse(icon.isNull())
+            self.assertEqual(icon.pixmap(64, 64).toImage(), expected)
+
     def test_chat_video_duration_is_validated_before_starting(self):
         self.w.artwork = self.paths[0]
         for engine, limit in (("wan",180),("wan22",60),("vace",60),("ltx",60)):

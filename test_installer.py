@@ -51,6 +51,30 @@ def in_order(text, *words):
 
 
 class ScriptTest(unittest.TestCase):
+    def test_adopted_icon_is_packaged_and_used_by_setup_and_shortcuts(self):
+        import struct
+        icon = ROOT / "moviemaker/app-icon.ico"
+        png = ROOT / "moviemaker/app-icon.png"
+        raw = icon.read_bytes()
+        self.assertEqual(struct.unpack_from("<HHH", raw), (0, 1, 7))
+        sizes = set()
+        for i in range(7):
+            w, h, _, _, planes, bits, length, offset = struct.unpack_from("<BBBBHHII", raw, 6 + 16 * i)
+            sizes.add((w or 256, h or 256))
+            self.assertEqual((planes, bits), (0, 32))
+            self.assertLessEqual(offset + length, len(raw))
+            self.assertEqual(raw[offset:offset + 8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(sizes, {(n, n) for n in (16, 24, 32, 48, 64, 128, 256)})
+        self.assertEqual(struct.unpack_from(">II", png.read_bytes(), 16), (1024, 1024))
+        spec = (ROOT / "MovieMaker.spec").read_text(encoding="utf-8")
+        self.assertIn('("moviemaker/app-icon.png", "moviemaker")', spec)
+        self.assertIn('icon="moviemaker/app-icon.ico"', spec)
+        self.assertEqual(setting("SetupIconFile"), r"..\moviemaker\app-icon.ico")
+        self.assertEqual(setting("UninstallDisplayIcon"), r"{app}\{#MyAppExeName}")
+        self.assertIn(r"Parameters, Place, Place + '\MovieMaker.exe', 0", body("PutIcon"))
+        update = (ROOT / "tools/check_installer_update.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn(r'Copy-Item "moviemaker\app-icon.ico" "$broken\moviemaker"', update)
+
     def test_nobody_is_asked_for_the_permission_of_an_administrator(self):
         self.assertEqual(setting("PrivilegesRequired"), "lowest")
         self.assertNotIn("dialog", setting("PrivilegesRequiredOverridesAllowed") or "")

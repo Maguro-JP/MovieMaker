@@ -130,8 +130,9 @@ Install $installer
 
 # 起動できない版への更新。where.exe は、アプリの確認の引数を渡すと、0 でない終了コードで終わる
 $broken = Join-Path $env:RUNNER_TEMP "broken"
-New-Item -ItemType Directory -Force "$broken\installer", "$broken\dist\MovieMaker\_internal\moviemaker" | Out-Null
+New-Item -ItemType Directory -Force "$broken\installer", "$broken\moviemaker", "$broken\dist\MovieMaker\_internal\moviemaker" | Out-Null
 Copy-Item "installer\moviemaker.iss" "$broken\installer"
+Copy-Item "moviemaker\app-icon.ico" "$broken\moviemaker"
 Copy-Item "$env:SystemRoot\System32\where.exe" "$broken\dist\MovieMaker\MovieMaker.exe"
 Set-Content "$broken\dist\MovieMaker\_internal\moviemaker\generate_ai.py" "broken"
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/Q" "/DMyAppVersion=99.0" "$broken\installer\moviemaker.iss"
@@ -183,7 +184,9 @@ Assert (-not (Test-Path $formerApp)) "The former version is removed."
 Assert (-not (Test-Path "HKLM:\$key")) "Only one version is in the list of apps."
 $icons = @(Get-Icons)
 Assert (($icons.Count -eq 1) -and ($icons[0].Name -eq "MovieMaker.lnk")) "Only one icon is on the desktop, with the usual name."
-Assert ((New-Object -ComObject WScript.Shell).CreateShortcut($icons[0].FullName).TargetPath -eq $app) "The icon opens the new version."
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($icons[0].FullName)
+Assert ($shortcut.TargetPath -eq $app) "The icon opens the new version."
+Assert ($shortcut.IconLocation -eq "$app,0") "The shortcut uses the new version's EXE icon."
 Assert-Kept
 
 $name = "山田 太郎"
