@@ -453,3 +453,168 @@ class TestModelDownload(unittest.TestCase):
 # Exercise the VACE profile in the existing Windows CI test entry point.
 from test_vace_catalog import VaceCatalogTest  # noqa: E402,F401
 from test_wan21_managed import Wan21CatalogTests, Wan21ManagedTests, Wan21TranslatorTests  # noqa: E402,F401
+
+
+@unittest.skipIf(QApplication is None, "Desktop UI requires PySide6")
+class PinnedDiffusersReaderTest(unittest.TestCase):
+    """取得済みの公式分割を、別の単体ファイルが隠している場合の案内。実重みは使わない。"""
+
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        self.cache = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(store, "spare_hubs", return_value=()))
+        self.enterContext(patch("moviemaker.model_paths.hub_folder", return_value=self.cache))
+        self.enterContext(patch("moviemaker.first_setup.hub_folder", return_value=self.cache))
+        self.enterContext(patch("moviemaker.model_catalog_view.hub_folder", return_value=self.cache))
+        self.net = self.enterContext(patch.object(store, "_open_url", side_effect=AssertionError("network prohibited")))
+
+    def kinds(self):
+        from moviemaker import wan22_model_store, vace_model_store, ltx_model_store
+        from moviemaker import model_download_view as view
+        return (
+            ("wan22", wan22_model_store, view.wan22_diffusers_profile, "wan22-diffusers", "WanImageToVideoPipeline", "WanTransformer3DModel", 48),
+            ("vace", vace_model_store, view.vace_profile, "vace13-diffusers", "WanVACEPipeline", "WanVACETransformer3DModel", 16),
+            ("ltx", ltx_model_store, view.ltx_profile, "ltx-diffusers", "LTXPipeline", "LTXVideoTransformer3DModel", 128),
+        )
+
+    def make_model(self, stack, kind):
+        import json
+        engine, model, profile, tag, pipeline, transformer, channels = kind
+        data = {}
+        for item in model._FILES:
+            name = item.path
+            if name == "model_index.json":
+                data[name] = json.dumps({"_class_name": pipeline}).encode()
+            elif name == "transformer/config.json":
+                data[name] = json.dumps({"_class_name": transformer, "in_channels": channels}).encode()
+            elif name.endswith(".safetensors.index.json"):
+                prefix = name.split("/")[0] + "/"
+                shards = [Path(f.path).name for f in model._FILES if f.path.startswith(prefix) and f.path.endswith(".safetensors")]
+                data[name] = json.dumps({"metadata": {}, "weight_map": {f"p{i}": shard for i, shard in enumerate(shards)}}).encode()
+            else:
+                data[name] = b"{}" if name.endswith(".json") else name.encode()
+        files = tuple(replace(f, size=len(data[f.path]), sha256=hashlib.sha256(data[f.path]).hexdigest()) for f in model._FILES)
+        stack.enter_context(patch.object(model, "_FILES", files))
+        root = model.snapshot_root(self.cache)
+        for name, body in data.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+        return root, data
+
+    def wait_for_dialog(self, dialog):
+        until = time.monotonic() + 20
+        while dialog.worker is not None and time.monotonic() < until:
+            self.app.processEvents()
+            time.sleep(.01)
+        self.assertIsNone(dialog.worker)
+
+    def test_conflict_stops_all_acquisition_and_worker_paths_without_mutating(self):
+        from contextlib import ExitStack
+        from moviemaker import desktop, first_setup, local_video, model_catalog_view as catalog
+        for kind in self.kinds():
+            engine, model, make_profile, tag, *_ = kind
+            with self.subTest(engine=engine), ExitStack() as stack:
+                root, data = self.make_model(stack, kind)
+                stack.enter_context(patch.dict(os.environ, {}, clear=False))
+                os.environ.pop(local_video.ENV_KEYS[engine], None)
+                profile = make_profile()
+                config = dict(engine=engine, model_path=str(root), model_profile=desktop._MANAGED_VIDEO_PROFILES[engine][0])
+                entry = next(e for e in ENTRIES if e.model_id == tag)
+                def acquired():
+                    self.assertTrue(first_setup.model_ready(engine))
+                    self.assertEqual(desktop._downloaded_video_folder(engine), str(root))
+                    self.assertTrue(catalog.fetched_mark(entry).endswith("取得済み"))
+                acquired()
+                self.assertEqual(model.verified_root(self.cache), root)
+                self.assertEqual(profile.verify(self.cache), len(data))
+                local_video.configure(config, {})
+                ordinary = root / "text_encoder/model.safetensors"
+                ordinary.mkdir()
+                self.assertEqual(profile.verify(self.cache), len(data))
+                local_video.configure(config, {})
+                ordinary.rmdir()
+                variant = root / "text_encoder/model.fp16.safetensors"
+                variant.write_bytes(b"")
+                local_video.configure(config, {})
+                shadow = root / "text_encoder/model.safetensors"
+                shadow.write_bytes(b"")
+                acquired()  # files are physically present; not a reason to start a download
+                for retry in range(2):
+                    with self.assertRaisesRegex(local_video.ManagedEncoderConflict, "再取得しても"):
+                        model.download(confirmed_revision=model.REVISION, cache=self.cache)
+                    with self.assertRaises(local_video.ManagedEncoderConflict):
+                        model.verified_root(self.cache)
+                    for selecting, downloading in ((True, False), (False, False), (False, True)):
+                        job = Transfer(self.cache, downloading, None, profile, selecting, replacing=True)
+                        result = []
+                        job.result.connect(lambda value, error: result.append((value, error)))
+                        job.run()
+                        self.assertEqual(len(result), 1)
+                        self.assertIsNone(result[0][0])
+                        self.assertIn(str(shadow), result[0][1])
+                        self.assertIn("再取得しても", result[0][1])
+                        self.assertTrue(job.encoder_conflict)
+                    with self.assertRaises(ValueError) as caught:
+                        local_video.configure(config, {})
+                    self.assertNotIsInstance(caught.exception, local_video.ModelDamaged)
+                    self.assertIn(str(shadow), str(caught.exception))
+                    if engine in ("wan22", "vace"):
+                        env = {}
+                        with self.assertRaisesRegex(ValueError, "再取得しても"):
+                            local_video.use_fetched(dict(engine="vace_cpu" if engine=="vace" else engine), env, self.cache)
+                        self.assertEqual(env, {})
+                    self.assertEqual(shadow.read_bytes(), b"")
+                    self.assertEqual({name:(root/name).read_bytes() for name in data}, data)
+                    self.net.assert_not_called()
+                # Self-supplied and HF shared paths retain the existing loader rules, and no automatic move occurs.
+                import shutil
+                own_root = self.cache / "custom" / engine
+                shared_root = self.cache / ("models--" + model.REPOSITORY.replace("/", "--")) / "snapshots" / model.REVISION
+                for external in (own_root, shared_root):
+                    shutil.copytree(root, external)
+                    own = dict(engine=engine, model_path=str(external))
+                    other = external / "text_encoder/model.safetensors"
+                    with self.assertRaisesRegex(ValueError, "0 バイト"):
+                        local_video.configure(own, {})
+                    self.assertEqual(other.read_bytes(), b"")
+                    other.write_bytes(b"external file")
+                    local_video.configure(own, {})  # filename preflight only
+                    self.assertEqual(other.read_bytes(), b"external file")
+                    self.assertEqual({name:(external/name).read_bytes() for name in data}, data)
+                shadow.write_bytes(b"foreign file")
+                with self.assertRaises(local_video.ManagedEncoderConflict):
+                    profile.verify(self.cache)
+                self.assertEqual(shadow.read_bytes(), b"foreign file")
+                archived = self.cache / (engine + "-encoder.bak")
+                shadow.rename(archived)   # user's explicit recovery simulated only on test data
+                self.assertEqual(model.verified_root(self.cache), root)
+                self.assertEqual(model.download(confirmed_revision=model.REVISION, cache=self.cache), root)
+                local_video.configure(config, {})
+                self.assertEqual(archived.read_bytes(), b"foreign file")
+                self.assertTrue(variant.exists())
+                self.assertEqual({name:(root/name).read_bytes() for name in data}, data)
+                self.net.assert_not_called()
+
+    def test_dialog_does_not_offer_download_as_the_fix_for_the_extra_reader(self):
+        from contextlib import ExitStack
+        for kind in self.kinds():
+            engine, _, make_profile, *_ = kind
+            with self.subTest(engine=engine), ExitStack() as stack:
+                root, _ = self.make_model(stack, kind)
+                shadow = root / "text_encoder/model.safetensors"
+                shadow.write_bytes(b"")
+                dialog = ModelDownloadView(cache=self.cache, profile=make_profile())
+                stack.callback(dialog.close)
+                dialog.show()
+                dialog.consent.setChecked(True)
+                for download, selecting in ((False, False), (False, True), (True, False)):
+                    dialog.start(download, selecting=selecting)
+                    self.wait_for_dialog(dialog)
+                    text = dialog.message.text()
+                    self.assertIn(str(shadow), text)
+                    self.assertIn("再取得しても", text)
+                    self.assertNotIn("先に同意の欄", text)
+                    self.assertNotIn("点を照合済みです", text)
+                    self.assertEqual(shadow.read_bytes(), b"")
+                self.net.assert_not_called()

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import video_model_store as store
+from .local_video import require_pinned_reader
 
 REPOSITORY = "Wan-AI/Wan2.1-VACE-1.3B-diffusers"
 REVISION = "ec4d2cb062b548996b179d493fdd05340de702a1"
@@ -55,16 +56,25 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
     if confirmed_revision != REVISION:
         raise store.ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
     root = snapshot_root(cache)
+    store._cancelled(cancel)
+    require_pinned_reader(root, _FILES)
     store._install(root, _FILES, _open, progress, cancel, resume=_open)
-    return snapshot_root(cache)  # 書けない保存先では、代わりの場所に入っている
+    root = snapshot_root(cache)  # 書けない保存先では、代わりの場所に入っている
+    store._cancelled(cancel)
+    require_pinned_reader(root, _FILES)
+    return root
 
 
 def verified_root(cache=None, *, cancel=None):
     """Offline; raises on incomplete sets. Call from a worker, not the UI thread."""
     root = snapshot_root(cache)
+    store._cancelled(cancel)
+    require_pinned_reader(root, _FILES)
     for artifact in _FILES:
         if store._check(root, artifact, cancel).status != "verified":
             raise store.ModelStoreError(f"Wan VACE 1.3B のファイルが揃っていません: {artifact.path}")
+    store._cancelled(cancel)
+    require_pinned_reader(root, _FILES)
     return root
 
 
