@@ -304,7 +304,7 @@ class SharedWordTest(_FakeTranslator):
     def test_one_person_stays_one(self):
         """1 人だけの登場人物が、ninjas、high school girls のような何人もの絵になる。店員は Hey になる。"""
         for word, english in (("忍者", "ninja"), ("女子高生", "high school girl"), ("ロボット", "robot"), ("店員", "shop clerk"), ("宇宙人", "alien"),
-                              ("狼", "wolf"), ("OL、雨の街", "woman in a business suit, rainy city")):
+                              ("狼", "wolf"), ("OL、雨の街", "woman in a business suit, rainy city"), ("OL", "woman in a business suit")):
             with self.subTest(word):
                 self.assertEqual(generate_ai.translate(word), english)
 

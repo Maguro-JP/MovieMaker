@@ -53,6 +53,9 @@ class NamedThingsTest(unittest.TestCase):
             self.assertEqual(lend(said), (said, []), said)
         self.assertEqual(lend("トイ・プードルと犬が遊ぶ")[0], "キツネと犬が遊ぶ")
         self.there_and_back("ゴールデンレトリーバーの子犬が走る", "子犬が走る", "The puppy runs", "The golden retriever puppy runs")
+        self.there_and_back("柴犬の子犬が走る", "子犬が走る", "The puppy runs", "The Shiba Inu puppy runs")
+        self.there_and_back("三毛猫の子猫が眠る", "子猫が眠る", "The kitten sleeps", "The calico kitten sleeps")  # Three-headed kitten（頭が 3 つ）になる
+        self.there_and_back("三毛猫の子猫", "子猫", "Kitty", "Calico kitten")
 
     def test_people_and_birds_by_their_names(self):
         for case in (("小学生が登校する", "高校生が登校する", "High school students are going to school", "Elementary school students are going to school"),
@@ -62,7 +65,14 @@ class NamedThingsTest(unittest.TestCase):
     def test_moods_are_said_plainly(self):
         """幻想的な森は Imagination forest、切ない表情は uncut face と訳される。"""
         for said, plain in (("幻想的な森を少女が歩く", "夢のような森を少女が歩く"), ("切ない表情の少女", "悲しい表情の少女"), ("切なそうに笑う", "悲しそうに笑う"),
-                            ("大切なぬいぐるみ", "大切なぬいぐるみ")):
+                            ("大切なぬいぐるみ", "大切なぬいぐるみ"), ("ほのぼのした家族", "心温まる家族"), ("ほのぼのとした村の朝", "あたたかい雰囲気の村の朝"),
+                            ("のどかな村", "穏やかな村"), ("のどかで静かな春の日", "穏やかで静かな春の日")):
+            self.assertEqual(lend(said)[0], plain)
+
+    def test_a_knight_wears_the_armor(self):
+        """銀の鎧の騎士は The knights of silver armor、赤い鎧の敵は The enemy of the red armor（鎧の敵）と訳される。"""
+        for said, plain in (("銀の鎧の騎士が城の門に立つ", "銀の鎧を着た騎士が城の門に立つ"), ("赤い鎧の敵", "赤い鎧を着た敵"), ("鎧の音が響く", "鎧の音が響く"), ("鎧の騎士", "鎧を着た騎士"),
+                            ("銀の鎧を着た騎士", "銀の鎧を着た騎士")):
             self.assertEqual(lend(said)[0], plain)
 
     def test_everyday_scenes_keep_their_meaning(self):

@@ -125,7 +125,8 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("クワガタ(?:ムシ|虫)?", (_BEETLE,), "stag beetle"), ("ダンゴムシ|だんごむし", (_BEETLE,), "pill bug"), ("ヤモリ", (_LIZARD,), "gecko"),
     ("イノシシ|" + _ALONE.format("猪"), (_BEAR,), "wild boar"), ("(?<![ァ-ヶー])タヌキ|" + _ALONE.format("狸"), (_FOX, _BEAR), "raccoon dog"),
     *((f"(?<![ァ-ヶー・])(?:{names})の{young}", ((young, word),), f"{english} {name}") for breeds, young, word, name in
-      ((_DOGS, "子犬", "pupp(?:y|ies)", "puppy"), (_CATS, "子猫", "kittens?", "kitten")) for names, english in breeds),
+      ((_DOGS + (("[黒豆赤白]?柴犬?", "Shiba Inu"), ("秋田犬", "Akita")), "子犬", "pupp(?:y|ies)", "puppy"),
+       (_CATS + (("三毛猫?", "calico"),), "子猫", "kitt(?:ens?|y|ies)", "kitten")) for names, english in breeds),
     *((f"(?<![ァ-ヶー・])(?:{names})(?![ァ-ヶー])", (_DOG, _FOX), f"{english} dog") for names, english in _DOGS),
     *((f"(?<![ァ-ヶー・])(?:{names})(?:の?(?:猫|ネコ))?(?![ァ-ヶー])", (_CAT, _FOX), f"{english} cat") for names, english in _CATS),
     ("黒柴犬?", (("黒い犬", "black dogs?"), _DOG), "black Shiba Inu dog"), ("柴犬", (_DOG,), "Shiba Inu dog"), ("秋田犬", (_DOG,), "Akita dog"), ("狛犬", (_DOLL,), "stone guardian lion-dog statue"),
@@ -337,8 +338,11 @@ _DESCRIBED = re.compile(r"\b(?:big|large|huge|small|little|hot|cold|red|white|bl
 
 # 翻訳モデルが取り違える言い回しと、同じ場面のまま正しく訳せる言い回し。「髪をなびかせて走る」は、髪を snub（冷たくあしらう）と訳される。
 _EASIER = tuple((re.compile(said), easier) for said, easier in (
-    # 幻想的な森は Imagination forest、切ない表情は uncut face、ほのぼのした日常は gloomy と訳される
-    ("幻想的な(?=[一-鿿ァ-ヶーA-Za-z])", "夢のような"), ("(?<!大)切な(?=[いくげそさ])", "悲し"), ("ほのぼの(?:と)?した", "心温まる"), ("ベレー帽の(?=[男女少子老青画娘人])", "ベレー帽をかぶった"),
+    # 幻想的な森は Imagination forest、切ない表情は uncut face、ほのぼのした日常は gloomy、のどかな村は thirsty と訳される
+    ("幻想的な(?=[一-鿿ァ-ヶーA-Za-z])", "夢のような"), ("(?<!大)切な(?=[いくげそさ])", "悲し"), ("のどか(?=[なでに])", "穏やか"),
+    ("ほのぼのと?した(?=村|町|街|里|田舎|集落|商店街|風景|景色|光景)", "あたたかい雰囲気の"), ("ほのぼの(?:と)?した", "心温まる"),
+    ("鎧の(?=騎士|戦士|兵|侍|武者|勇者|王|敵|巨人|[男女少人])", "鎧を着た"),  # 赤い鎧の敵は、鎧の敵（The enemy of the red armor）になる
+    ("ベレー帽の(?=[男女少子老青画娘人])", "ベレー帽をかぶった"),
     # moon shines、raining hard、The sunset sets、Stars flow、going to take a rainbow になる
     ("夕[日陽]が沈む", "太陽が沈む"), ("壁にもたれかかる(?=$|[、。])", "壁にもたれる"), ("夜空に星が流れる", "流れ星が夜空を飛ぶ"), ("風が(.{0,8}?)駆け抜ける", r"風が\1吹く"), ("(?<!流れ)星が流れる", "流れ星が空を飛ぶ"), ("流れ星が流れる", "流れ星が空を飛ぶ"),
     ("(?:驚いて|びっくりして)飛び上がる", "驚いてジャンプする"),

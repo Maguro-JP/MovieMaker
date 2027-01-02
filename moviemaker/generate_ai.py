@@ -1237,10 +1237,13 @@ _KANA_NAME = re.compile(
     rf"(?P<verb>{'|'.join(_KANA_VERB)})(?={_KANA_CALL}|[がはを])")
 
 
+_OFFICE_LADY = re.compile(r"(?<![A-Za-zＡ-Ｚａ-ｚ])(?:OL|ＯＬ)(?![A-Za-zＡ-Ｚａ-ｚ])")
+
+
 def kana_names(text):
     """ひらがなの動物や乗り物の名前と「ひまわり」「なのはな」を、翻訳モデルが読める書き方に直す。"""
     text = _RAPESEED.sub("菜の花", _SUNFLOWER.sub("太陽花", text))
-    text = re.sub(r"(?<![A-Za-zＡ-Ｚａ-ｚ])(?:OL|ＯＬ)(?![A-Za-zＡ-Ｚａ-ｚ])", "スーツ姿の女性", text)  # 英字のままだと、訳さずに絵のモデルへ渡る
+    text = _OFFICE_LADY.sub("スーツ姿の女性", text)  # 英字のままだと、訳さずに絵のモデルへ渡る
     text = text.replace("毛糸玉", "毛糸の玉")  # 1 語のままだと hair ball（毛玉）になる
     if not _BOTH_BAMBOOS.search(text):
         text = _BAMBOO_GRASS.sub("竹", text)
@@ -1403,7 +1406,8 @@ _ONE_SUBJECTS = (("女性|女の人", "women", "a woman", "her"), ("男性|男�
                  ("騎士", "knights", "a knight", "his"), ("兵士", "soldiers", "a soldier", "his"), ("忍者", "ninjas", "a ninja", "his"),
                  ("魔女", "witches", "a witch", "her"), ("ロボット", "robots", "a robot", "its"), ("ウサギ|うさぎ|兎", "rabbits", "a rabbit", "its"),
                  ("熊|クマ", "bears", "a bear", "its"), ("狼|オオカミ", "wolves", "a wolf", "its"), ("侍|サムライ", "samurai", "a samurai", "his"),
-                 ("宇宙飛行士", "astronauts", "an astronaut", "his"), ("車", "cars", "a car", "its"))
+                 ("宇宙飛行士", "astronauts", "an astronaut", "his"), ("車", "cars", "a car", "its"),
+                 ("子犬", "puppies", "a puppy", "its"), ("子猫", "kittens", "a kitten", "its"))
 _LOOKS = r"(?:(?:black|white|red|blue|green|golden|silver|brown|gr[ae]y|small|little|big|large|giant|huge|old|young|beautiful|cute|lone|stray) ){1,2}"
 _ONE_FORMS = {"are": "is", "were": "was", "have": "has", "do": "does", "go": "goes"}
 # 形を変えない語（助動詞と、よく出る過去形）
@@ -1413,12 +1417,25 @@ _ONE_PARTS = "back|face|mouth|nose|head|neck|tail|mantle|mane"  # 1 人か 1 匹
 _MANY = re.compile("たち|達|ら(?=[がはも])|々|同士|大勢|複数|何[人匹頭]|群れ|みんな|全員|[二三四五六七八九十百千数2-9２-９][人匹頭羽名]|ふたり|どちらも|それぞれ|互い|たくさん|多く|いっぱい|行き交|行きかう|並[ぶんび]|渋滞|次々|続々|あふれ|溢れ|ずらり|混雑|集ま")
 
 
+def _one_with(look, one):
+    """a cat に、色や大きさの語 look を添える。"""
+    look = (look or "").lower()
+    return ("an " if look[0] in "aeiou" else "a ") + look + one.split(" ", 1)[1] if look else one
+
+
 def one_subject(source, translated):
     """数を書いていない主語が複数形に訳されたとき、1 人か 1 匹の文に直す。"""
     # 「公園で猫が顔を洗う」は、In the park, cats ... や Cats in the park ... にもなる
     if where := re.match(r"(?P<where>(?:in|on|at) (?:the|an?) [a-z ]{1,30}), (?P<rest>.+)$", translated, re.I | re.S):
         told = one_subject(source, where["rest"][0].upper() + where["rest"][1:])
         return translated if told.lower() == where["rest"].lower() else f"{where['where']}, {told[0].lower()}{told[1:]}"
+    # 「銀の鎧を着た騎士」のような、動作の無い呼び名
+    name = re.fullmatch(rf"(?:the )?(?P<look>{_LOOKS})?(?P<many>[a-z]+)(?P<rest>(?: (?:in|of|with|from|on|at|by|[a-z]+ing)\b.*)?\.?)", translated, re.I | re.S)
+    if name and not _MANY.search(source):
+        for thing, many, one, own in _ONE_SUBJECTS:
+            if name["many"].lower() == many != "samurai" and re.search(rf"(?:{thing})$", source):
+                one = _one_with(name["look"], one)
+                return one[0].upper() + one[1:] + re.sub(r"\btheir\b", own, name["rest"])
     start = re.match(rf"(?P<the>the )?(?P<look>{_LOOKS})?(?P<many>[a-z]+)(?P<spot> (?:in|on|at) the [a-z]+)? (?P<verb>[a-z']+)", translated, re.I)
     if not start or _MANY.search(source):
         return translated
@@ -1433,8 +1450,7 @@ def one_subject(source, translated):
         elif not _AS_IS.match(verb):
             verb = (verb[:-1] + "ies" if re.search("[^aeiou]y$", verb) else verb + ("es" if re.search("(?:s|sh|ch|x|z|o)$", verb) else "s"))
         rest = re.sub(rf"\btheir (?P<part>{_ONE_PARTS})s\b", rf"{own} \g<part>", translated[start.end():])
-        if look := (start["look"] or "").lower():
-            one = ("an " if look[0] in "aeiou" else "a ") + look + one.split(" ", 1)[1]
+        one = _one_with(start["look"], one)
         return one[0].upper() + one[1:] + (start["spot"] or "") + " " + verb + re.sub(r"\btheir\b", own, rest)
     return translated
 
@@ -1619,7 +1635,7 @@ _LAPSE = re.compile("(^|[、。\\s])タイムラプス風(?:に|で)?(?=$|[、�
 
 
 def translate(text):
-    if not _JAPANESE.search(text):
+    if not _JAPANESE.search(text) and not _OFFICE_LADY.fullmatch(text.strip()):
         return text
     text = _LAPSE.sub(lambda found: found[1] + "タイムラプス", kana_names(mixed_words(text)))
     text = directed(before_a_look(look_last(text)))
