@@ -19,7 +19,7 @@ _SCOOTER, _CARRIAGE, _TRACTOR = ("スクーター", "scooters?"), ("馬車", "ca
 _WINDOW, _CURTAIN, _CUSHION, _TENT = ("窓", "windows?"), ("カーテン", "curtains?"), ("クッション", "cushions?"), ("テント", "tents?")
 _VASE, _DOLL, _BALL, _PLANE = ("花瓶", "vases?"), ("人形", "dolls?|puppets?"), ("ボール", "balls?"), ("紙飛行機", "paper (?:air)?planes?")
 _PIANO, _GUITAR, _FLUTE = ("ピアノ", "pianos?"), ("ギター", "guitars?"), ("フルート", "flutes?")
-_BAG, _UNIFORM, _APRON, _ARMOR = ("リュック", "backpacks?|rucksacks?"), ("制服", "uniforms?"), ("エプロン", "aprons?"), ("鎧", "armou?rs?")
+_BAG, _UNIFORM, _SKIRT, _SWEATER, _ARMOR = ("リュック", "backpacks?|rucksacks?"), ("制服", "uniforms?"), ("スカート", "skirt(?:s|ed)?"), ("セーター", "sweaters?"), ("鎧", "armou?rs?")
 _KNIFE, _UMBRELLA, _SHOE, _KIMONO = ("ナイフ", "knife|knives"), ("傘", "umbrellas?"), ("靴", "shoes?"), ("着物", "kimonos?|dress(?:es)?|clothes")
 _PAINTER, _DANCER, _WRESTLER, _NUN = ("画家", "painters?|artists?"), ("ダンサー", "dancers?"), ("レスラー", "wrestlers?|resslers?(?:'s)?"), ("修道女", "nuns?")
 _FIREWORK = ("花火", "fireworks?")
@@ -51,6 +51,15 @@ _PLAYS = (
     ("(?:日向|ひなた)ぼっこ", "bask in the sun", "basking in the sun"), ("居眠り", "doze off", "dozing off"), ("雨宿り", "take shelter from the rain under the eaves", "shelter from the rain"),
     ("水切り", "skip stones on the water", "stone skipping on the water"), ("シャボン玉遊び|しゃぼん玉遊び", "blow soap bubbles", "blowing soap bubbles"))
 _GAMES = (("テニス", "tennis"), ("サッカー", "(?:soccer|football)"))
+# 犬と猫の種類。マルチーズは mar cheese、シェパードは shepherd（羊飼い）、ハチワレは bee-ware と訳される。名前だけでも動物と分かるように、dog と cat を添える
+_DOGS = (("(?:ミニチュア・?)?ダックス(?:フント|フンド)?", "dachshund"), ("(?:ウェルシュ・?)?コーギー", "Corgi"), ("(?:シベリアン・?)?ハスキー犬?(?!な|ボイス|ヴォイス)", "Siberian Husky"), ("パグ犬?", "pug"),
+         ("フレンチ・?ブルドッグ", "French bulldog"), ("ボーダー・?コリー", "Border Collie"), ("マルチーズ", "Maltese"), ("シー・?ズー", "Shih Tzu"), ("ダルメシアン", "Dalmatian"),
+         ("(?:ジャーマン・?)?シェパード犬?", "German Shepherd"), ("ラブラドール(?:・?レトリー?バー)?", "Labrador Retriever"), ("ゴールデン・?レトリー?バー", "golden retriever"),
+         ("トイ・?プードル", "toy poodle"), ("プードル", "poodle"), ("ヨークシャー・?テリア|ヨーキー", "Yorkshire Terrier"), ("サモエド犬?", "Samoyed"), ("ドーベルマン", "Doberman"),
+         ("セント・?バーナード", "Saint Bernard"))
+_CATS = (("スコティッシュ・?フォールド", "Scottish Fold"), ("マンチカン", "munchkin"), ("アメリカン・?ショートヘアー?|アメショ", "American Shorthair"), ("ロシアン・?ブルー", "Russian Blue"),
+         ("ラグドール", "Ragdoll"), ("メイン・?クーン", "Maine Coon"), ("シャム(?=の?猫|の?ネコ)", "Siamese"), ("ベンガル(?=猫|ネコ)", "Bengal"), ("キジトラ", "brown tabby"), ("茶トラ", "orange tabby"),
+         ("サバトラ", "gray tabby"), ("ハチワレ", "black and white tuxedo"), ("(?:サビ|さび|錆び?)(?=猫|ネコ)", "tortoiseshell"), ("ノルウェージャン(?:・?フォレスト・?キャット)?", "Norwegian Forest"))
 _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english in (
     # 清水寺は意味の無い綴り、姫路城は Her Royal Highness、通天閣は Prime Minister、札幌は Yokohama と訳される
     ("清水寺", (_CHURCH,), "Kiyomizu-dera temple"), ("浅草寺", (_CHURCH,), "Senso-ji temple"), ("伏見稲荷(?:大社)?", (_CHURCH,), "Fushimi Inari shrine"), ("(?:厳島|嚴島)神社", (_CHURCH,), "Itsukushima shrine"),
@@ -100,11 +109,14 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     (_ALONE.format("蛍") + "|(?<![ァ-ヶー])ホタル(?![ァ-ヶー])", (_BUTTERFLY, _BEE), "firefly"),
     ("レッサーパンダ", (_PANDA,), "red panda"), ("ラッコ", (_SEAL,), "sea otter"), ("カピバラ", (_SEAL,), "capybara"),
     ("ジンベエザメ|ジンベイザメ", (_SHARK,), "whale shark"), ("シマエナガ", (_SPARROW,), "white long-tailed tit"),
+    ("(?<![ァ-ヶー])(?:セキセイ)?インコ(?![ァ-ヶー])", (("小鳥", "(?:(?:little|small) )?birds?"),), "parakeet"), ("(?<![ァ-ヶー])チンチラ(?![ァ-ヶー])", (("ハムスター", "hamsters?"),), "chinchilla"),
     ("河童|カッパ(?=[がはのをと])", (_FROG,), "kappa water creature"), ("天狗", (_DEMON,), "tengu"),
     ("原付|原チャリ", (_SCOOTER,), "moped"), ("人力車", (_CARRIAGE,), "rickshaw"), ("ショベルカー|パワーショベル", (_TRACTOR,), "excavator"),
     ("三味線", (_GUITAR, _PIANO), "shamisen"), ("和?太鼓", (_PIANO, _GUITAR), "taiko drum"), ("尺八", (_FLUTE,), "shakuhachi bamboo flute"),
     ("ランドセル", (_BAG,), "Japanese school backpack"), ("セーラー服", (_UNIFORM,), "sailor school uniform"), ("学ラン", (_UNIFORM,), "black school uniform"),
-    ("割烹着", (_APRON,), "white Japanese apron"), ("甲冑", (_ARMOR,), "samurai armor"), ("手裏剣", (_KNIFE,), "shuriken throwing star"),
+    # 緑のエプロンは green eyebrow、パーカーの少年は Parker's boy、おさげは goodbyes と訳される
+    ("割烹着", (_SKIRT, _SWEATER), "white Japanese apron"), ("エプロン(?!ドレス)", (_SKIRT, _SWEATER), "apron"), ("(?<![ァ-ヶー・])パーカー(?![ァ-ヶー]|さん|氏|[君くぐ])", (_SWEATER, ("コート", "coats?")), "hoodie"),
+    ("(?<![ァ-ヶー])ベレー帽?(?![ァ-ヶー])", (("帽子", "(?:hats?|caps?)"),), "beret"), ("(?:おさげ|お下げ)髪?(?=の)", (("ポニーテール", "ponytails?"),), "pigtail"), ("甲冑", (_ARMOR,), "samurai armor"), ("手裏剣", (_KNIFE,), "shuriken throwing star"),
     ("扇子", (_UMBRELLA,), "folding fan"), ("うちわ|団扇", (_UMBRELLA,), "round paper fan"), ("番傘|和傘", (_UMBRELLA,), "Japanese paper umbrella"),
     ("下駄", (_SHOE,), "wooden geta sandal"), ("草履", (_SHOE,), "Japanese zori sandal"), ("(?<=[うくぐすつぬぶむる])浴衣(?=の(?:女|男|少|子|人|老|娘))", (("スーツ", "suits?"),), "yukata"), ("浴衣", (_KIMONO,), "yukata"), ("和服", (_KIMONO,), "kimono"),
     ("書道家", (_PAINTER,), "calligrapher"), ("舞妓(?![がは、も]*(?:舞|踊))", (_DANCER,), "maiko geisha"), ("芸者", (_DANCER,), "geisha"), ("力士|お相撲さん", (_WRESTLER,), "sumo wrestler"),
@@ -112,7 +124,11 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     # 生き物
     ("クワガタ(?:ムシ|虫)?", (_BEETLE,), "stag beetle"), ("ダンゴムシ|だんごむし", (_BEETLE,), "pill bug"), ("ヤモリ", (_LIZARD,), "gecko"),
     ("イノシシ|" + _ALONE.format("猪"), (_BEAR,), "wild boar"), ("(?<![ァ-ヶー])タヌキ|" + _ALONE.format("狸"), (_FOX, _BEAR), "raccoon dog"),
-    ("柴犬", (_DOG,), "Shiba Inu dog"), ("秋田犬", (_DOG,), "Akita dog"), ("狛犬", (_DOLL,), "stone guardian lion-dog statue"),
+    *((f"(?<![ァ-ヶー・])(?:{names})の{young}", ((young, word),), f"{english} {name}") for breeds, young, word, name in
+      ((_DOGS, "子犬", "pupp(?:y|ies)", "puppy"), (_CATS, "子猫", "kittens?", "kitten")) for names, english in breeds),
+    *((f"(?<![ァ-ヶー・])(?:{names})(?![ァ-ヶー])", (_DOG, _FOX), f"{english} dog") for names, english in _DOGS),
+    *((f"(?<![ァ-ヶー・])(?:{names})(?:の?(?:猫|ネコ))?(?![ァ-ヶー])", (_CAT, _FOX), f"{english} cat") for names, english in _CATS),
+    ("黒柴犬?", (("黒い犬", "black dogs?"), _DOG), "black Shiba Inu dog"), ("柴犬", (_DOG,), "Shiba Inu dog"), ("秋田犬", (_DOG,), "Akita dog"), ("狛犬", (_DOLL,), "stone guardian lion-dog statue"),
     ("(?<![ァ-ヶー])トビ(?=[がはのを])", (_EAGLE,), "black kite bird"), ("(?<![ァ-ヶー])カツオ(?![ァ-ヶー節])", (_TUNA,), "bonito fish"),
     ("(?<![ァ-ヶー])メダカ(?![ァ-ヶー])", (_GOLDFISH,), "medaka fish"), ("錦鯉|" + _ALONE.format("鯉"), (_GOLDFISH,), "koi carp"),
     # 食べ物
@@ -147,6 +163,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("古民家", (_CHURCH, _LIBRARY), "old Japanese wooden house"), ("(?:すべり|滑り)台", (_BENCH,), "playground slide"), ("パラグライダー", (_BALLOON,), "paraglider"),
     ("軽トラ(?:ック)?", (_BUS, _TRACTOR), "small white pickup truck"), ("ダンプカー|ダンプトラック", (_TRACTOR, _BUS), "dump truck"),
     # 人
+    ("小学生(?!の?(?:時|頃|ころ))", (("高校生", "high[- ]school(?:ers?| (?:student|kid)s?)"),), "elementary school student"),  # The elementary school（校舎）になる
     ("女忍者|くノ一|くのいち", (_WITCH, _DANCER), "female ninja"), ("お坊さん|坊さん", (_PRIEST,), "Buddhist monk"), ("サラリーマン", (_DOCTOR,), "businessman"),
     ("雪女", (_WITCH,), "ghostly snow woman"),
     # 道具
@@ -320,6 +337,8 @@ _DESCRIBED = re.compile(r"\b(?:big|large|huge|small|little|hot|cold|red|white|bl
 
 # 翻訳モデルが取り違える言い回しと、同じ場面のまま正しく訳せる言い回し。「髪をなびかせて走る」は、髪を snub（冷たくあしらう）と訳される。
 _EASIER = tuple((re.compile(said), easier) for said, easier in (
+    # 幻想的な森は Imagination forest、切ない表情は uncut face、ほのぼのした日常は gloomy と訳される
+    ("幻想的な(?=[一-鿿ァ-ヶーA-Za-z])", "夢のような"), ("(?<!大)切な(?=[いくげそさ])", "悲し"), ("ほのぼの(?:と)?した", "心温まる"), ("ベレー帽の(?=[男女少子老青画娘人])", "ベレー帽をかぶった"),
     # moon shines、raining hard、The sunset sets、Stars flow、going to take a rainbow になる
     ("夕[日陽]が沈む", "太陽が沈む"), ("壁にもたれかかる(?=$|[、。])", "壁にもたれる"), ("夜空に星が流れる", "流れ星が夜空を飛ぶ"), ("風が(.{0,8}?)駆け抜ける", r"風が\1吹く"), ("(?<!流れ)星が流れる", "流れ星が空を飛ぶ"), ("流れ星が流れる", "流れ星が空を飛ぶ"),
     ("(?:驚いて|びっくりして)飛び上がる", "驚いてジャンプする"),

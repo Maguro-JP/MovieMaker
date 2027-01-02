@@ -70,9 +70,10 @@ class Story:
     join: str = "カット"
     canvas: str = "横 16:9"
     anchor: bool = False
+    looks: tuple = ()  # 見本にした絵の、場面の指示。新しい順（settled_looks）。空なら、今の 1 つ目の場面を見本にする
 
     def validate(self):
-        if not all(isinstance(field, str) for field in (self.brief, self.style, self.cast, self.mood, self.engine, self.reference)):
+        if not all(isinstance(field, str) for field in (self.brief, self.style, self.cast, self.mood, self.engine, self.reference, *self.looks)):
             raise ValueError("脚本の形式が不正です。")
         if type(self.anchor) is not bool or type(self.seed) is not int or not 0 <= self.seed <= 2147483647 or type(self.voice) != bool or type(self.subtitles) != bool:
             raise ValueError("シード、読み上げ、字幕の設定が不正です。")
@@ -125,9 +126,9 @@ class Story:
             made.append(kept)
         data = {"story_version": 1, **asdict(self), "shots": shots,
                 "reference": place(self.reference) if self.reference else ""}
-        if any(made):
-            # 前の版は、output だけは読み飛ばす。ほかの名前では、前の版がこの脚本を開けない
-            data["output"] = {"made": made}
+        # 前の版は、output だけは読み飛ばす。ほかの名前では、前の版がこの脚本を開けない
+        if extra := {name: value for name, value in (("made", any(made) and made), ("looks", data.pop("looks"))) if value}:
+            data["output"] = extra
         data = json.dumps(data, ensure_ascii=False, indent=2)
         atomic_output(path, lambda p: Path(p).write_text(data, encoding="utf8"), ".json")
 
@@ -139,7 +140,8 @@ class Story:
             raise ValueError("脚本ファイルを選んでください。")
         record = data.pop("output", None)  # 完成動画の名前が入った脚本も開く。名前は使わない
         data["shots"] = tuple(Shot(**item) for item in data["shots"])
-        story = cls(**data)
+        looks = record.get("looks") if isinstance(record, dict) else None
+        story = cls(**data, looks=tuple(look for look in looks if isinstance(look, str) and look) if isinstance(looks, list) else ())
         story.validate()
         folder = Path(folder or Path(path).parent)
         record = record.get("made") if isinstance(record, dict) else None
@@ -595,8 +597,67 @@ def key(*values):
     return sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()[:20]
 
 
-def visual_prompt(story, shot):
-    return "。".join(part for part in (shot.action, story.cast, story.style) if part).replace("。。", "。")
+# 人と動物の語。「人物・衣装」の欄の句が、服や持ち物ではなく、場面に出る者かどうかを、終わりの語で見分ける
+BEINGS = (rf"{KANA_WHO}|少年|[王息双迷弟]子|獅子|子ども|子供|青年|[人者女男児士師員兵生官]|侍|王様?|姫|神|鬼|娘|妻|夫|兄|弟|姉|妹|父親?|母親?|孫|僧|敵|"
+          r"[猫犬狐狸狼熊馬竜龍鳥兎虎鹿猿鼠牛豚羊象亀蛙蛇魚鯨鷹烏鳩蝶蜂]|怪獣|怪物|妖精|天使|悪魔|幽霊|ドラゴン|ロボット|アンドロイド|サイボーグ|"
+          r"ネコ|イヌ|ウサギ|クマ|キツネ|タヌキ|オオカミ|ライオン|パンダ|ペンギン|ヒーロー|モンスター|ゾンビ|エルフ")
+BEING = re.compile(rf"(?:{BEINGS})$")
+SOMEONE = re.compile(rf"{BEINGS}|彼|[二三四五2-5２-５]人|ふたり|みんな|皆|全員|仲間|相手|互い|一緒|家族|群れ")
+
+
+def appearing(cast, action):
+    """「人物・衣装」の文のうち、場面の指示 action に要る分。
+
+    名前の出ていない人と動物は外す。入れておくと、その服や色が、出ている人に移る（騎士だけの場面の騎士が、竜の赤いマントを着る）。
+    だれが出るのかを読み切れない場面では、外さない。"""
+    items = [item.strip() for item in re.split("[、,，]", cast)]
+    beings = [at for at, item in enumerate(items) if BEING.search(item)]
+    absent, rest = [], action
+    for at in beings:
+        name = re.search(rf"(?:{KANA_WHO}|{WORD})$", items[at])[0]
+        kind = name[-1] if name[-1] in "猫犬狐狸狼熊馬竜龍鳥兎虎鹿猿鼠牛豚羊象亀蛙蛇魚鯨鷹烏鳩蝶蜂" else name  # 「黒猫」は、「猫」だけでも指す
+        if kind in action:
+            rest = rest.replace(name, "").replace(kind, "")
+        else:
+            absent.append(at)
+    if not absent or len(absent) == len(beings) or SOMEONE.search(rest):
+        return cast
+    gone = set()
+    for at in absent:
+        gone.add(at)
+        if at - 1 not in beings:  # 人が 2 人続けて並んだあとの服は、どちらの物か分からないので残す
+            while at + 1 < len(items) and at + 1 not in beings:
+                at += 1
+                gone.add(at)
+    return "、".join(item for at, item in enumerate(items) if at not in gone)
+
+
+def visual_prompt(story, shot, everyone=False):
+    """場面の絵を描く指示。everyone は、場面に出ない人の語も入れていた、前の版の指示。"""
+    cast = story.cast if everyone else appearing(story.cast, shot.action)
+    return "。".join(part for part in (shot.action, cast, story.style) if part).replace("。。", "。")
+
+
+# どの場面の絵も、1 つ目の場面の絵を見本にして描く生成モデル。文章だけから描くと、場面が替わるたびに、登場人物の見た目と画風が替わる
+SAME_LOOK = ("turbo", "standard", "fine")
+LOOKS = 20  # 覚えておく見本の数
+
+
+def sample_of(story):
+    """場面の絵の見本にする、1 つ目の場面の（文, シード）。見本を使わない生成モデルと、生成する場面が無いときは空。"""
+    first = next(iter(story.looks), "") or next((shot.action for shot in story.shots if not shot.source), "")
+    return (visual_prompt(story, Shot(first)), story.seed) if first and story.engine in SAME_LOOK else ()
+
+
+def settled_looks(story, folder):
+    """これから作る場面の見本を先頭にした、見本の並び（Story.looks）。
+
+    今の場面のどれかに、その見本で作った映像が残っている間は、1 つ目の場面を書き直しても、消しても、見本を替えない。
+    替えると、できている場面まで、全部を作り直すことになる。替えるときも、前の見本は後ろに残す。「元に戻す」で、前の映像に戻れる。"""
+    drawn = [shot for shot in story.shots if not shot.source]
+    now = next((look for look in story.looks if any(found(made_path(replace(story, looks=(look,)), shot, folder)).is_file() for shot in drawn)),
+               drawn[0].action if drawn else "")
+    return tuple(dict.fromkeys((now, *story.looks) if now else story.looks))[:LOOKS]
 
 
 @lru_cache(maxsize=8)
@@ -623,9 +684,10 @@ def usable(story, shot, folder):
 
 
 def names(story, shot, folder, made):
-    """今の設定で、made の生成モデルが作る映像の名前。補間で作った物と、重ね合わせで作った物。"""
-    path = made_path(replace(story, engine=made.engine), shot, folder, made.picture)
-    return path.name, blended_path(path).name
+    """今の設定で、made の生成モデルが作る映像の名前。補間で作った物と、重ね合わせで作った物。前の版の名前も入る。"""
+    ways = [(looks, False) for looks in ([(look,) for look in story.looks] or [()])] + [((), True)]
+    paths = [made_path(replace(story, engine=made.engine, looks=looks), shot, folder, made.picture, former) for looks, former in ways]
+    return [name for path in paths for name in (path.name, blended_path(path).name)]
 
 
 def recorded(shot, item, folder):
@@ -654,7 +716,19 @@ def recognized(story, shot, folder):
 
 def visual_path(story, shot, folder):
     """場面の映像の場所。まだ無いときは、これから作る場所。"""
-    return found(Path(shot.made.path) if usable(story, shot, folder) else made_path(story, shot, folder))
+    path = found(Path(shot.made.path) if usable(story, shot, folder) else made_path(story, shot, folder))
+    if path.exists():
+        return path
+    # 前の見本で作った場面と、前の版で作った場面。作り直すまでは、そのまま使う
+    others = [found(made_path(replace(story, looks=(look,)), shot, folder)) for look in story.looks[1:] if story.engine in SAME_LOOK]
+    return next((other for other in (*others, found(made_path(story, shot, folder, former=True))) if other.exists()), path)
+
+
+def made_before(story, folder):
+    """前の版が、見本を使わずに作った場面の番号。人や場所が、ほかの場面とそろっていないことがある。"""
+    return [number for number, shot in enumerate(story.shots, 1) if story.engine in SAME_LOOK and not shot.source
+            and (path := visual_path(story, shot, folder)).exists() and not usable(story, shot, folder)
+            and path == found(made_path(story, shot, folder, former=True)) != found(made_path(story, shot, folder))]
 
 
 def found(path):
@@ -674,14 +748,19 @@ def picture_digest(story, engine, folder, missing=""):
         return missing
 
 
-def made_path(story, shot, folder, picture=""):
-    """story の生成モデルで、場面の映像を作る場所。picture は、資料絵のファイルが無いときに使う、作ったときの指紋。"""
-    digest = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)
+def made_path(story, shot, folder, picture="", former=False):
+    """story の生成モデルで、場面の映像を作る場所。
+
+    picture は、資料絵のファイルが無いときに使う、作ったときの指紋。former は、見本を使わず、全員の語を入れて描いていた版が作った場所。"""
+    words, sample = visual_prompt(story, shot, former), sample_of(story)
+    digest = key(words, story.engine, story.seed, shot.take, shot.seconds)
     if story.canvas != "横 16:9":
         digest = key(digest, story.canvas)
     if story.engine in ("turbo", "standard"):
         # コマの間を絵の重ね合わせでつないでいた頃の場面（二重像が残る）を使い回さないための印。
         digest = key(digest, "rife1")
+    if sample and not former and (words, shot.take) != (sample[0], 0):  # 見本その物の場面は、見本を使わない頃と同じ絵になる
+        digest = key(digest, "look1", sample[0])
     if story.engine in ("vace", "vace_cpu"):
         import os
         from .generate_ai import VACE
@@ -744,7 +823,7 @@ def visual(story, shot, folder, check, progress):
                       # きれいな絵と A14B は、出力と同じ大きさの映像にする。小さい映像にすると、描いた細部が消える
                       size=SIZES[CANVASES[story.canvas][1]] if fine or story.engine == "wan14" else CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan14", "wan", "vace", "vace_cpu") else "turbo",
                       reference=reference, anchor=story.anchor,
-                      seed=story.seed + shot.take, density=fine_choice.DRAFT if story.engine=="turbo" else fine_choice.FINE if drawable else fine_choice.STANDARD)
+                      seed=story.seed + shot.take, sample=sample_of(story), density=fine_choice.DRAFT if story.engine=="turbo" else fine_choice.FINE if drawable else fine_choice.STANDARD)
         blended = []
         if fine and not drawable:
             # 壊れた物は片付けてあり、無い物に見える。休んでいる間は、止まったときの理由を伝える
@@ -887,13 +966,13 @@ def content(story, folder=None):
 
     依頼文と台詞の前後の空白は、動画に出ないので落とす。シードは、AI で生成する場面が無ければ、動画に出ない。
     folder を渡すと、素材と資料絵の場所を絶対パスにそろえる。同じファイルを、書き方の違いで別の物にしないため。
-    前の生成モデルの映像は、使う場面だけ、生成モデルの違いとして見る。
+    前の生成モデルの映像は、使う場面だけ、生成モデルの違いとして見る。見本（looks）の違いは見ない。場面が同じなら、映像も同じ物を使っている。
     """
     def full(name):
         return str((Path(folder)/name).resolve()) if name and folder else name
     def made(shot):
         return Made(shot.made.engine, "") if shot.made and shot.made.engine != story.engine and usable(story, shot, folder or "") else None
-    return replace(story, brief=story.brief.strip(), reference=full(story.reference),
+    return replace(story, brief=story.brief.strip(), reference=full(story.reference), looks=(),
                    seed=story.seed if any(not shot.source for shot in story.shots) else 0,
                    shots=tuple(replace(shot, words=shot.words.strip(), source=full(shot.source), made=made(shot))
                                for shot in story.shots))

@@ -1,9 +1,13 @@
-"""AI 作画の、出来事がいくつかある動画は、2 場面目からの絵を、前の場面の最後のコマを元に描くこと。
+"""AI 作画の、出来事がいくつかある動画は、どの場面の絵も、最初の場面の絵を見本にして描くこと。
 
-出来事ごとに文章から描き直すと、場面が替わるたびに、人と場所と画風が別の物になる。
-前の場面の終わりの絵にノイズを足して描き直せば、構図と色を残したまま、出来事だけが替わる。
+文章だけから描くと、場面が替わるたびに、人と場所と画風が別の物になる。
+前の場面の終わりの絵にノイズを足して描き直すと、構図が残って、書いた出来事が絵に出ない（1.8.9 と 1.8.10）。
+最初の場面の絵と並べて描き、そちらの人と場所と画風だけを写せば、出来事が替わっても、同じ動画のまま続く。
 """
+from contextlib import contextmanager
 from dataclasses import replace
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -33,46 +37,57 @@ def request(text=EVENTS, seconds=12, **more):
 
 
 class PlanTest(unittest.TestCase):
-    def test_a_scene_goes_on_from_the_one_before(self):
-        """前の場面の絵から描き継ぐので、1 つを替えると、その後ろも合わなくなる。"""
-        self.assertTrue(long_movie.goes_on(request()))
+    def test_only_the_scene_asked_for_is_made_again(self):
+        """どの場面も、最初の場面の絵を見本にして描く。1 つを替えても、ほかの場面は合ったまま。"""
+        self.assertFalse(long_movie.goes_on(request()))
         again = long_movie.redo(request(), "a.mp4", 2)
-        self.assertIn("2 場面目から後ろ", long_movie.plan_note(again))
-        self.assertIn("選んだ場面から後ろを作り直します", scene_redo.note(request()))
+        self.assertIn("2 場面目だけを作り直します", long_movie.plan_note(again))
+        self.assertIn("ほかの場面は、そのまま使います", scene_redo.note(request()))
+
+    def test_the_scenes_turned_from_the_picture_are_made_again_with_it(self):
+        """同じ出来事が続く場面は、前の場面の絵を折り返して作ってある。元の絵を替えたら、折り返しも替える。"""
+        cats = request("猫が歩く。犬が走る", 20)
+        self.assertEqual([text for text, _ in long_movie.parts_of(cats)], ["猫が歩く", "猫が歩く", "犬が走る", "犬が走る"])
+        for at, told in ((1, "1〜2 場面目を作り直します"), (2, "2 場面目だけを作り直します"), (3, "3 場面目から後ろを作り直します"),
+                         (4, "4 場面目だけを作り直します")):
+            self.assertIn(told, long_movie.plan_note(long_movie.redo(cats, "a.mp4", at)))
 
     def test_the_plan_tells_how_the_pictures_stay_the_same(self):
         told = long_movie.plan_note(request())
-        self.assertIn(long_movie.DRAWN, told)
-        self.assertIn("前の場面の終わりの絵を元に", told)
-        # 出来事が 1 つの長い動画は、同じ絵のまま続く。描き継ぐ絵が無いので、伝えない
-        self.assertNotIn(long_movie.DRAWN, long_movie.plan_note(request("猫が歩く", 18)))
+        self.assertIn(long_movie.SAME, told)
+        self.assertIn("最初の場面の絵を見本に", told)
+        # 出来事が 1 つの長い動画は、同じ絵のまま続く。見本が要らないので、伝えない
+        self.assertNotIn(long_movie.SAME, long_movie.plan_note(request("猫が歩く", 18)))
         # ほかの生成モデルの文には、出さない
         for engine in ("wan", "wan14", "wan22"):
-            self.assertNotIn(long_movie.DRAWN, long_movie.plan_note(replace(request(), engine=engine)), engine)
+            self.assertNotIn(long_movie.SAME, long_movie.plan_note(replace(request(), engine=engine)), engine)
 
-    def test_the_plan_tells_which_pictures_are_the_fine_ones(self):
-        """「きれいな絵」は、文章からしか描けない。続きの絵が標準の絵になることを、何分も待つ前に伝える。"""
-        fine = replace(request(), density=fine_choice.FINE)
-        with patch.object(fine_choice, "missing", return_value=""):
-            self.assertIn(long_movie.DRAWN_FINE, long_movie.plan_note(fine))
-            self.assertIn("最初の絵", long_movie.plan_note(fine))
-            self.assertNotIn(long_movie.DRAWN_FINE, long_movie.plan_note(request()))
-            self.assertNotIn(long_movie.DRAWN_FINE, long_movie.plan_note(replace(fine, prompt="猫が歩く", seconds=18)))
-        with patch.object(fine_choice, "missing", return_value=fine_choice.ABSENT):  # 使えない PC では、初めから標準の絵で描く
-            self.assertNotIn(long_movie.DRAWN_FINE, long_movie.plan_note(fine))
-        # メモリーが足りずに止まったあとの休みの間も、最初の絵から標準の絵で描く
-        with patch.object(fine_choice, "missing", return_value=""), patch.object(long_movie, "fine_resting", return_value="止まりました"):
-            self.assertNotIn(long_movie.DRAWN_FINE, long_movie.plan_note(fine))
-
-    def test_scenes_drawn_from_the_words_alone_are_not_mixed_in(self):
-        """前の版で途中まで作った場面（文章から描いた絵）を、描き継ぐ場面の間に混ぜない。"""
+    def test_scenes_of_the_former_ways_are_not_mixed_in(self):
+        """前の版で途中まで作った場面（文章だけの絵と、描き継いだ絵）を、見本のある場面の間に混ぜない。"""
         parts = long_movie.parts_of(request())
         with tempfile.TemporaryDirectory() as root, patch.object(long_movie, "system_temp", return_value=root), \
                 patch.object(long_movie, "ready_work_folder", return_value=root):
             now = long_movie._keep(request(), parts)
-            with patch.object(long_movie, "DRAWN_ON", ()):
-                before = long_movie._keep(request(), parts)
-        self.assertNotEqual(now.name, before.name)
+            with patch.object(long_movie, "SAME_LOOK", ()):
+                words_only = long_movie._keep(request(), parts)
+        self.assertNotEqual(now.name, words_only.name)
+        # 1.8.10 が、この依頼の場面を置いた所の名前
+        marks = {name: value for name, value in vars(request()).items() if name != "destination" and (value or name not in
+                                                                                                    ("parts", "redo", "made_from", "sample"))}
+        marks.update(look=long_movie.style(request()), drawn_on=True)
+        former = sha256(json.dumps([marks, parts], ensure_ascii=False, default=str, sort_keys=True).encode()).hexdigest()[:8]
+        self.assertNotEqual(now.name, f"moviemaker-long-{former}")
+
+    def test_a_movie_of_one_event_goes_on_where_it_stopped_before_the_update(self):
+        """出来事が 1 つの動画は、作り方が変わっていない。前の版で途中まで作った場面から続けられる。"""
+        cat = request("猫が歩く", 18)
+        marks = {name: value for name, value in vars(cat).items() if name != "destination" and (value or name not in
+                                                                                             ("parts", "redo", "made_from", "sample"))}
+        marks.update(look=long_movie.style(cat), drawn_on=True)
+        former = sha256(json.dumps([marks, long_movie.parts_of(cat)], ensure_ascii=False, default=str, sort_keys=True).encode()).hexdigest()[:8]
+        with tempfile.TemporaryDirectory() as root, patch.object(long_movie, "system_temp", return_value=root), \
+                patch.object(long_movie, "ready_work_folder", return_value=root):
+            self.assertEqual(long_movie._keep(cat, long_movie.parts_of(cat)).name, f"moviemaker-long-{former}")
 
 
 class MakeTest(unittest.TestCase):
@@ -83,9 +98,8 @@ class MakeTest(unittest.TestCase):
         self.made = []
 
         def generate(req, destination, check, stage, preview=None):
-            self.made.append(SimpleNamespace(engine=req.engine, prompt=req.prompt.split("、")[0], seconds=req.seconds, seed=req.seed,
-                                             reference=Path(req.reference).name if req.reference else "",
-                                             there=bool(req.reference) and Path(req.reference).stat().st_size > 0))
+            self.made.append(SimpleNamespace(engine=req.engine, prompt=req.prompt.split("、")[0], whole=req.prompt, seconds=req.seconds,
+                                             seed=req.seed, reference=req.reference, sample=req.sample))
             color = ("red", "green", "blue", "white")[len(self.made) % 4]
             ffmpeg_run(["-v", "error", "-y", "-f", "lavfi", "-i", f"color={color}:s=64x36:r={req.fps}", "-t", str(req.seconds),
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "mp4", str(destination)], capture_output=True, timeout=60, check=True)
@@ -104,77 +118,96 @@ class MakeTest(unittest.TestCase):
         done = ffmpeg_run(["-nostdin", "-i", str(path), "-map", "0:v", "-f", "null", "-"], capture_output=True, timeout=60)
         return int(re.findall(rb"frame=\s*(\d+)", done.stderr)[-1])
 
-    def test_the_next_picture_is_drawn_from_the_last_frame_of_the_scene_before(self):
+    def again(self, request, at, text="", name="b.mp4"):
+        """at 番目の場面を作り直し、その間に描いた場面を返す。"""
+        self.made.clear()
+        self.last = replace(long_movie.redo(request, request.destination, at, text), destination=str(self.root / name))
+        path, error, _ = self.run_job(self.last)
+        self.assertEqual(error, "")
+        self.assertEqual(self.frames(path), request.seconds * 16)
+        return self.made
+
+    def test_every_picture_has_the_first_scene_as_its_sample(self):
         path, error, stopped = self.run_job()
         self.assertEqual((error, stopped), ("", False))
         self.assertEqual([scene.prompt for scene in self.made], ["侍が歩く", "敵が現れて戦う", "侍が夕日へ歩いていく"])
         self.assertEqual([scene.engine for scene in self.made], ["turbo"] * 3)
-        # 最初の絵だけを、文章から描く
-        self.assertEqual([scene.reference for scene in self.made], ["", "last-01.png", "last-02.png"])
-        self.assertEqual([scene.there for scene in self.made], [False, True, True])
+        self.assertEqual({scene.sample for scene in self.made}, {("侍が歩く、実写風", self.request.seed)})
+        self.assertEqual(self.made[0].whole, "侍が歩く、実写風", "見本の文は、最初の場面を描く文と同じです。")
+        self.assertEqual({scene.reference for scene in self.made}, {""}, "前の場面の絵は渡しません。構図が残って、出来事が出なくなります。")
         self.assertEqual(self.frames(path), 12 * 16)
         self.assertEqual([item.name for item in self.root.iterdir()], ["out.mp4"])  # 作業用の物を残さない
 
-    def test_each_picture_has_its_own_noise(self):
-        """前の絵に足すノイズが毎回同じだと、その模様が溜まって、後ろの場面ほど形が崩れる。"""
+    def test_the_pictures_start_from_the_same_noise(self):
+        """場面ごとに違うノイズから描くと、構図ごと別の絵になって、人と場所も替わる。"""
         self.assertEqual(self.run_job()[1], "")
-        seeds = [scene.seed for scene in self.made]
-        self.assertEqual(seeds[0], self.request.seed)
-        self.assertEqual(len(set(seeds)), 3, seeds)
-        self.made.clear()
-        self.assertEqual(self.run_job(replace(self.request, destination=str(self.root / "b.mp4")))[1], "")
-        self.assertEqual([scene.seed for scene in self.made], seeds, "同じ数字では、同じ動画を作り直せます。")
+        self.assertEqual([scene.seed for scene in self.made], [self.request.seed] * 3)
+
+    def test_the_same_event_coming_back_is_another_picture(self):
+        """同じ出来事に戻る場面を、前と同じ絵にしない。"""
+        wanted = replace(self.request, parts=(("猫が歩く", 4), ("犬が走る", 4), ("猫が歩く", 4)))
+        self.assertEqual(self.run_job(wanted)[1], "")
+        first, second, third = self.made
+        self.assertEqual(first.seed, second.seed)
+        self.assertNotEqual(first.seed, third.seed)
+        self.assertEqual(third.sample, first.sample)
 
     def test_a_movie_of_one_event_is_drawn_once(self):
         """出来事が 1 つなら、今までどおり、同じ絵のままカメラを折り返して続ける。"""
         path, error, _ = self.run_job(replace(self.request, prompt="猫が歩く", seconds=18))
         self.assertEqual(error, "")
-        self.assertEqual([(scene.prompt, scene.reference) for scene in self.made], [("猫が歩く", "")])
+        self.assertEqual([(scene.prompt, scene.sample) for scene in self.made], [("猫が歩く", ())])
         self.assertEqual(self.frames(path), 18 * 16)
-
-    def test_an_event_after_a_turned_scene_is_drawn_from_that_scene(self):
-        """同じ出来事が続く場面（同じ絵の折り返し）の次の出来事も、その終わりの絵から描く。"""
-        wanted = replace(self.request, prompt="猫が歩く。犬が走る", seconds=20)
-        parts = long_movie.parts_of(wanted)
-        texts = [text for text, _ in parts]
-        first = next(at for at, text in enumerate(texts, 1) if text != texts[0])  # 2 つ目の出来事の、最初の場面
-        self.assertGreater(first, 2, parts)  # この指示では、同じ出来事が 2 場面より長く続く
-        self.assertEqual(self.run_job(wanted)[1], "")
-        self.assertEqual([(scene.prompt, scene.reference) for scene in self.made], [("猫が歩く", ""), ("犬が走る", f"last-{first - 1:02d}.png")])
 
     def test_making_a_turned_scene_again_draws_it_anew(self):
         """折り返しの場面を「作り直して」と言われたら、折り返し直さない（同じ映像がもう一度できるだけで、頼んだ人には何も変わらない）。"""
         wanted = replace(self.request, prompt="猫が歩く。犬が走る", seconds=20)
-        self.assertEqual([text for text, _ in long_movie.parts_of(wanted)], ["猫が歩く", "猫が歩く", "犬が走る", "犬が走る"])
         self.assertEqual(self.run_job(wanted)[1], "")
-        first = self.made[0].seed
-        self.made.clear()
-        again = replace(long_movie.redo(wanted, wanted.destination, 2), destination=str(self.root / "b.mp4"))
-        path, error, _ = self.run_job(again)
-        self.assertEqual(error, "")
-        # 2 場面目は、1 場面目の終わりの絵から描き直す（同じ人、同じ場所のまま、別の絵になる）。次の出来事は、その終わりの絵から描く。
-        # 4 場面目は、今までどおり、3 場面目の折り返し
-        self.assertEqual([(scene.prompt, scene.reference) for scene in self.made], [("猫が歩く", "last-01.png"), ("犬が走る", "last-02.png")])
-        self.assertNotEqual(self.made[0].seed, first)
-        self.assertEqual(self.frames(path), 20 * 16)
+        self.assertEqual([scene.prompt for scene in self.made], ["猫が歩く", "犬が走る"])
+        sample = self.made[0].sample
+        scene, = self.again(wanted, 2)  # 犬の場面は、そのまま使う
+        self.assertEqual((scene.prompt, scene.sample), ("猫が歩く", sample))
+        self.assertNotEqual(scene.seed, wanted.seed)
 
-    def test_making_a_scene_again_draws_the_ones_after_it_again(self):
+    def test_making_a_scene_again_keeps_the_others(self):
         self.assertEqual(self.run_job()[1], "")
-        self.made.clear()
-        again = replace(long_movie.redo(self.request, self.request.destination, 2, "敵が逃げる"), destination=str(self.root / "b.mp4"))
-        path, error, _ = self.run_job(again)
-        self.assertEqual(error, "")
-        # 作り直す場面は、その前の場面（そのまま使う）の終わりの絵から描く。その後ろも、続けて描き直す
-        self.assertEqual([(scene.prompt, scene.reference) for scene in self.made], [("敵が逃げる", "last-01.png"), ("侍が夕日へ歩いていく", "last-02.png")])
-        self.assertEqual(self.frames(path), 12 * 16)
+        sample = self.made[0].sample
+        scene, = self.again(self.request, 2, "敵が逃げる")
+        self.assertEqual((scene.prompt, scene.sample, scene.reference), ("敵が逃げる", sample, ""))
+        self.assertNotEqual(scene.seed, self.request.seed)  # 前と同じ絵を描かない
 
-    def test_the_first_scene_made_again_is_drawn_from_the_words(self):
+    def test_a_turned_scene_follows_the_picture_made_again(self):
+        """元の絵だけを替えて、その折り返しを前の絵のまま残すと、同じ出来事の途中で絵が替わる。"""
+        wanted = replace(self.request, prompt="猫が歩く。犬が走る", seconds=20)
+        self.assertEqual(self.run_job(wanted)[1], "")
+        scene, = self.again(wanted, 1)
+        self.assertEqual(scene.prompt, "猫が歩く")
+
+        def color(at):
+            done = ffmpeg_run(["-nostdin", "-v", "error", "-ss", str(at), "-i", self.last.destination, "-frames:v", "1", "-vf", "scale=1:1",
+                               "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, timeout=60)
+            return max(range(3), key=lambda part: done.stdout[part])
+        self.assertEqual(color(2), color(7), "1 場面目と 2 場面目は、同じ絵です。")
+        self.assertNotEqual(color(2), color(12))
+
+    def test_the_first_scene_made_again_keeps_the_look_of_the_movie(self):
+        """1 場面目を替えても、見本は替えない。替えると、そのまま使うほかの場面と、人と場所が合わなくなる。"""
         self.assertEqual(self.run_job()[1], "")
-        self.made.clear()
-        again = replace(long_movie.redo(self.request, self.request.destination, 1), destination=str(self.root / "b.mp4"))
-        self.assertEqual(self.run_job(again)[1], "")
-        self.assertEqual([scene.reference for scene in self.made], ["", "last-01.png", "last-02.png"])
-        self.assertNotEqual(self.made[0].seed, self.request.seed)  # 前と同じ絵を描かない
+        sample = self.made[0].sample
+        scene, = self.again(self.request, 1, "侍が座る")
+        self.assertEqual((scene.prompt, scene.sample), ("侍が座る", sample))
+        self.assertNotEqual(scene.seed, self.request.seed)
+        # そのあとに別の場面を作り直しても、見本は、最初に作ったときのまま
+        made = long_movie.settled(self.last)
+        scene, = self.again(made, 3, name="c.mp4")
+        self.assertEqual((scene.prompt, scene.sample), ("侍が夕日へ歩いていく", sample))
+
+    def test_other_models_have_no_sample(self):
+        """AI 作画の動画を作り直したあとに、生成モデルを替えても、使わない見本を渡さない。"""
+        made = long_movie.settled(long_movie.redo(self.request, "a.mp4", 2))
+        self.assertTrue(long_movie.sample_of(made))
+        for engine in ("wan", "wan14", "wan22"):
+            self.assertEqual(long_movie.sample_of(replace(made, engine=engine)), (), engine)
 
 
 class Case(unittest.TestCase):
@@ -209,118 +242,146 @@ class Case(unittest.TestCase):
         self.drawn.append(config)
         self.picture(folder, (1024, 576), stage)
 
-    def make(self, density=fine_choice.STANDARD, reference=""):
+    def make(self, density=fine_choice.STANDARD, **more):
         self.movie.unlink(missing_ok=True)
-        req = Request("カメラが右に動く。夕暮れの海 2秒", None, 1, 8, str(self.movie), size=(640, 360), engine="turbo", density=density,
-                      reference=reference)
+        req = Request("カメラが右に動く。夕暮れの海 2秒", None, 1, 8, str(self.movie), size=(640, 360), engine="turbo", density=density, **more)
         ai_movie.generate(req, self.movie, lambda: None, lambda *each: self.told.append(each))
         self.assertTrue(self.movie.stat().st_size)
         return self.drawn
 
 
 class DrawTest(Case):
-    def test_the_picture_before_reaches_the_drawing(self):
-        config, = self.make(reference=str(self.before))
-        self.assertEqual((config["engine"], config["prompt"]), ("turbo", "夕暮れの海 2秒"))
-        self.assertEqual(Path(config["start"]), self.before.resolve())
+    def test_the_sample_reaches_the_drawing(self):
+        config, = self.make(sample=("カメラが左に動く。朝の砂浜", 7))
+        self.assertEqual((config["engine"], config["prompt"], config["seed"]), ("turbo", "夕暮れの海 2秒", 41))
+        self.assertEqual((config["look"], config["look_seed"]), ("朝の砂浜", 7), "カメラの言葉は、見本の絵の指示にも入れません。")
 
-    def test_a_first_scene_is_drawn_from_the_words(self):
-        config, = self.make()
+    def test_the_scene_that_is_the_sample_is_drawn_as_before(self):
+        """最初の場面は、見本その物。並べて描いても同じ絵になるので、1 枚だけを描く。"""
+        for sample in ((), ("カメラが左に動く。夕暮れの海 2秒", 41)):
+            self.drawn.clear()
+            config, = self.make(sample=sample)
+            self.assertNotIn("look", config, sample)
+        self.drawn.clear()
+        self.assertIn("look", self.make(sample=("夕暮れの海 2秒", 7))[0], "シードを替えた作り直しは、見本と別の絵です。")
+
+    def test_a_picture_is_never_passed_to_the_drawing(self):
+        """前の場面の絵を元に描くと、構図が残って、書いた出来事が絵に出ない。"""
+        config, = self.make(reference=str(self.before), sample=("朝の砂浜", 7))
         self.assertNotIn("start", config)
 
-    def test_the_fine_picture_is_not_drawn_in_place_of_the_scene_before(self):
-        """「きれいな絵」は、文章からしか描けない。続きの場面を文章から描くと、人と場所が替わる。"""
-        self.assertEqual([config["engine"] for config in self.make(fine_choice.FINE)], ["fine"])  # 最初の場面は、今までどおり
-        self.drawn.clear()
-        self.told.clear()
-        config, = self.make(fine_choice.FINE, str(self.before))
-        self.assertEqual(config["engine"], "turbo")
-        self.assertEqual(Path(config["start"]), self.before.resolve())
-        # 使えなかったときの文（取得の案内、止まった理由）は出さない。使える PC で、わざと使っていない。
-        # チャットに残る知らせなので、場面の数だけ同じ文が並ばないように、作り始めるときに 1 回だけ伝える（long_movie.plan_note）
-        self.assertEqual([detail for title, detail in self.told if title == fine_choice.NAME], [])
-        self.assertFalse(ai_movie.fine_resting())
-
-    def test_the_own_model_draws_on_the_picture_before(self):
+    def test_the_own_model_draws_with_the_sample(self):
         model = self.root / "自分の モデル.safetensors"
         model.write_bytes(b"x")
         with patch.object(own_picture, "chosen", return_value=str(model)), patch.object(own_picture, "examine", return_value=("sdxl", "")):
             first, = self.make(own_picture.OWN)
-            self.assertNotIn("start", first)
+            self.assertNotIn("look", first)
             self.drawn.clear()
-            config, = self.make(own_picture.OWN, str(self.before))
+            config, = self.make(own_picture.OWN, sample=("朝の砂浜", 7))
         self.assertEqual((config["engine"], config["checkpoint"]), ("own", str(model)))
-        self.assertEqual(Path(config["start"]), self.before.resolve())
+        self.assertEqual((config["look"], config["look_seed"]), ("朝の砂浜", 7))
 
 
 class WorkerTest(unittest.TestCase):
-    """作画の処理（generate_ai.turbo_picture）が、前の絵を元に描くこと。モデルは差し替える。"""
+    """作画の処理（generate_ai.turbo_picture）が、見本を見ながら描くこと。モデルは差し替える。"""
 
     def pictures(self, refined, size=(1280, 720), **options):
-        pipe, notes = MagicMock(), []
-        pipe.return_value.images = [MagicMock(size=generate_ai.turbo_size(size))]
-        with (patch.dict(sys.modules, {"torch": MagicMock()}), patch.object(generate_ai, "stage", side_effect=lambda *a: notes.append(a)),
+        pipe, notes, torch, self.order = MagicMock(), [], MagicMock(), []
+        pipe.encode_prompt.side_effect = lambda words, *_: (words,)
+
+        def draw(**told):
+            self.order.append(("描く", told["prompt_embeds"], told.get("output_type")))
+            return SimpleNamespace(images=[SimpleNamespace(size=(told["width"], told["height"]), of=told["prompt_embeds"])])
+        pipe.side_effect = draw
+        torch.Generator.side_effect = lambda device: SimpleNamespace(manual_seed=lambda seed: seed)
+        torch.randn.side_effect = lambda shape, generator, device, dtype: Noise({generator: 1.})
+
+        @contextmanager
+        def same_look(unet):
+            self.assertIs(unet, pipe.unet)
+            yield lambda turn: self.order.append(("見本", turn))
+            self.order.append(("終わり",))
+        with (patch.dict(sys.modules, {"torch": torch}), patch.object(generate_ai, "stage", side_effect=lambda *a: notes.append(a)),
               patch.object(generate_ai, "turbo_model", return_value=(pipe, "cpu", None)),
-              patch.object(generate_ai, "turbo_enlarger", return_value=None),
+              patch.object(generate_ai, "turbo_enlarger", return_value=None), patch.object(own_picture, "same_look", same_look),
               patch.object(generate_ai, "turbo_refine", side_effect=refined) as refine):
-            pictures = list(generate_ai.turbo_picture("sea", size, 41, **options))
+            pictures = list(generate_ai.turbo_picture("a cat runs", size, 41, **options))
         return pictures, notes, refine, pipe
 
-    def test_the_picture_is_drawn_on_the_one_before(self):
-        before = MagicMock(size=(1280, 720))
-        next_one, best = MagicMock(size=(768, 432)), MagicMock(size=(1024, 576))
-        pictures, notes, refine, pipe = self.pictures([next_one, best], start=before)
-        self.assertEqual(pictures, [next_one, best])
-        self.assertEqual(pipe.call_count, 0)  # 文章からの下絵は描かない。描くと、別の人と場所になる
-        first, last = refine.call_args_list
-        # 文章から描くときの 1 回目の描き直しと同じ寸法で、前の絵を描き直す。仕上げは、今までと同じ
-        self.assertIs(first.args[2], before)
-        self.assertEqual((first.args[3], first.args[5]), ((768, 432), generate_ai.CHAIN_STEP))
-        self.assertIs(last.args[2], next_one)
-        self.assertEqual((last.args[3], last.args[5]), ((1024, 576), generate_ai.REFINE_STEP))
-        self.assertIn(("AI作画", generate_ai.DRAWING_ON), notes)
+    def test_the_picture_is_drawn_while_looking_at_the_sample(self):
+        better, best = MagicMock(size=(768, 432)), MagicMock(size=(1024, 576))
+        pictures, notes, refine, pipe = self.pictures([better, best], look=("a cat sleeps", 41))
+        self.assertEqual(self.order, [("見本", True), ("描く", "a cat sleeps", "latent"), ("見本", False), ("描く", "a cat runs", None), ("終わり",)])
+        drawn = pictures[0]
+        self.assertEqual((drawn.of, pictures[1:]), ("a cat runs", [better, best]))  # 見本は、動画に使わない
+        self.assertEqual([call.kwargs["latents"] for call in pipe.call_args_list], [{41: 1.}] * 2, "見本と同じノイズから描きます。")
+        self.assertEqual([(call.args[1], call.args[2], call.args[3], call.args[5]) for call in refine.call_args_list],
+                         [("a cat runs", drawn, (768, 432), generate_ai.REDRAW_STEP), ("a cat runs", better, (1024, 576), generate_ai.REFINE_STEP)])
+        self.assertIn(("AI作画", generate_ai.DRAWING_LIKE), notes)
         self.assertNotIn(("AI作画", "下絵を描いています"), notes)
 
-    def test_a_small_or_draft_picture_is_drawn_on_in_one_step(self):
-        for size, options, shape in (((1280, 720), dict(draft=True), (512, 288)), ((640, 360), {}, (640, 360)), ((320, 180), {}, (512, 288))):
-            with self.subTest(size=size, options=options):
-                before, next_one = MagicMock(size=size), MagicMock(size=shape)
-                pictures, _, refine, pipe = self.pictures([next_one], size, start=before, **options)
-                self.assertEqual((pictures, pipe.call_count), ([next_one], 0))
-                self.assertEqual([(call.args[2], call.args[3], call.args[5]) for call in refine.call_args_list],
-                                 [(before, shape, generate_ai.CHAIN_STEP)])
+    def test_making_a_scene_again_changes_only_a_part_of_the_noise(self):
+        """全部を替えると、構図ごと別の絵になって、人と場所も替わる。"""
+        _, _, _, pipe = self.pictures([MagicMock(size=(1024, 576))] * 2, look=("a cat sleeps", 7))
+        sample, own = (call.kwargs["latents"] for call in pipe.call_args_list)
+        self.assertEqual(sample, {7: 1.})
+        self.assertEqual(set(own), {7, 41})
+        self.assertAlmostEqual(own[7] ** 2 + own[41] ** 2, 1, msg="ノイズの強さは、変えません。")
+        self.assertTrue(.3 <= own[41] <= .7, own)
 
-    def test_a_pc_short_of_memory_still_draws_on(self):
-        """描き直しの寸法ではメモリーが足りない PC でも、続きの場面で止めない。文章からの下絵と同じ、いちばん小さい寸法で描く。
+    def test_the_sample_is_shown_only_where_the_look_is_decided(self):
+        """前半の層にも見せると、構図が見本に引かれる。描き終えたら、層を元に戻す。"""
+        names = ("down_blocks.0.attentions.0.transformer_blocks.0.attn1", "mid_block.attentions.0.transformer_blocks.0.attn1",
+                 "up_blocks.1.attentions.0.transformer_blocks.0.attn1", "up_blocks.1.attentions.0.transformer_blocks.0.attn2")
+        layers = {name: MagicMock() for name in names}
+        with patch.dict(sys.modules, {"torch": MagicMock()}), own_picture.same_look(SimpleNamespace(named_modules=lambda: list(layers.items()))):
+            for name, layer in layers.items():
+                self.assertEqual(layer.register_forward_pre_hook.call_count, int(name.startswith("up_blocks") and name.endswith("attn1")), name)
+        for layer in layers.values():
+            self.assertEqual(layer.register_forward_pre_hook.return_value.remove.call_count, layer.register_forward_pre_hook.call_count)
 
-        文章から描く最初の場面は、描き直せなくても下絵で先へ進む。続きの場面だけが止まると、その PC では長い動画を作れなくなる。"""
-        before, small = MagicMock(size=(1280, 720)), MagicMock(size=(512, 288))
-        pictures, notes, refine, pipe = self.pictures([MemoryError("no memory"), small, MemoryError("no memory")], start=before)
-        self.assertEqual(pictures, [small])
-        self.assertEqual(pipe.call_count, 0)  # 小さく描くときも、文章からは描かない
-        self.assertEqual([(call.args[2], call.args[3], call.args[5]) for call in refine.call_args_list],
-                         [(before, (768, 432), generate_ai.CHAIN_STEP), (before, (512, 288), generate_ai.CHAIN_STEP),
-                          (small, (1024, 576), generate_ai.REFINE_STEP)])
-        self.assertTrue(any(title == generate_ai.LOGGED and "MemoryError" in detail for title, detail in notes), notes)
-        self.assertIn(("AI作画", generate_ai.REFINE_STOPPED.format(512, 288)), notes)
+    def test_the_picture_sees_its_own_points_and_those_of_the_sample(self):
+        hooks, layer = [], MagicMock()
+        layer.register_forward_pre_hook.side_effect = lambda hook, with_kwargs: hooks.append(hook) or MagicMock()
+        unet = SimpleNamespace(named_modules=lambda: [("up_blocks.1.x.attn1", layer)])
+        torch = SimpleNamespace(cat=lambda parts, axis: ["+".join(parts), axis])
+        with patch.dict(sys.modules, {"torch": torch}), own_picture.same_look(unet) as showing:
+            share, = hooks
+            self.assertIsNone(share(layer, ("絵だけ",), {}), "見本を見せる前は、何も変えません。")
+            showing(True)
+            self.assertIsNone(share(layer, ("見本",), {}), "見本は、1 枚だけで描いたときと同じ絵になります。")
+            showing(False)
+            self.assertEqual(share(layer, ("絵",), {"attention_mask": None}), (("絵",), {"attention_mask": None, "encoder_hidden_states": ["絵+見本", 1]}))
+            self.assertIsNone(share(layer, ("次の絵",), {}), "使い終えた見本の点で、メモリーをふさぎません。")
 
-    def test_a_pc_that_cannot_draw_at_all_tells_why(self):
-        """いちばん小さい寸法でも描けないときは、理由を付けて止まる（黙って文章から描くと、人と場所が替わる）。"""
-        with self.assertRaisesRegex(MemoryError, "no memory"):
-            self.pictures([MemoryError("no memory"), MemoryError("no memory")], start=MagicMock(size=(1280, 720)))
+    def test_the_room_over_the_head_is_kept_for_each_picture(self):
+        """頭の上を空ける工夫は、その指示の絵だけに効かせる。"""
+        for look, plain in (("a storm", [None, generate_ai.HEADROOM_PROMPT]), ("a cat runs", [generate_ai.HEADROOM_PROMPT] * 2)):
+            with patch.object(generate_ai, "headroom") as room:
+                self.pictures([MagicMock(size=(1024, 576))] * 2, look=(look, 41))
+            self.assertEqual([call.args[1] for call in room.call_args_list], plain)
 
-    def test_the_step_keeps_the_place_and_changes_the_event(self):
-        """小さいと出来事が替わらず、大きいと人と場所が替わる。実物の絵で比べて決めた範囲から、出ない。"""
-        self.assertGreaterEqual(generate_ai.CHAIN_STEP, 550)
-        self.assertLessEqual(generate_ai.CHAIN_STEP, 700)
-
-    def test_without_a_picture_before_nothing_changes(self):
+    def test_without_a_sample_nothing_changes(self):
         better, best = MagicMock(size=(768, 432)), MagicMock(size=(1024, 576))
         pictures, notes, refine, pipe = self.pictures([better, best])
-        self.assertEqual((len(pictures), pipe.call_count), (3, 1))
+        self.assertEqual(self.order, [("描く", "a cat runs", None)])
+        self.assertEqual(pictures[1:], [better, best])
+        self.assertEqual(pipe.call_args.kwargs["latents"], {41: 1.})
         self.assertEqual([(call.args[3], call.args[5]) for call in refine.call_args_list],
                          [((768, 432), generate_ai.REDRAW_STEP), ((1024, 576), generate_ai.REFINE_STEP)])
         self.assertIn(("AI作画", "下絵を描いています"), notes)
+
+
+class Noise(dict):
+    """ノイズの代役。シードごとの割合を持つ。"""
+
+    def __mul__(self, by):
+        return Noise({seed: part * by for seed, part in self.items()})
+
+    __rmul__ = __mul__
+
+    def __add__(self, other):
+        return Noise({seed: self.get(seed, 0) + other.get(seed, 0) for seed in {*self, *other}})
 
 
 class EndToEndTest(unittest.TestCase):
@@ -331,14 +392,15 @@ class EndToEndTest(unittest.TestCase):
     make = test_ai_worker_e2e.WorkerEndToEndTest.make
     calls = test_ai_worker_e2e.WorkerEndToEndTest.calls
 
-    def test_the_worker_draws_on_the_last_frame(self):
-        stages = self.make("続き", fps=8, size=(1280, 720), engine="turbo", reference=str(self.reference))
-        self.assertIn(("AI作画", generate_ai.DRAWING_ON), stages)
-        self.assertNotIn(("AI作画", "下絵を描いています"), stages)
-        self.assertEqual([call for call in self.calls() if "call" in call], [])  # 文章からの下絵を描いていない
+    def test_the_worker_draws_beside_the_sample(self):
+        stages = self.make("続き", fps=8, size=(1280, 720), engine="turbo", sample=("朝の砂浜", 41))
+        self.assertIn(("AI作画", generate_ai.DRAWING_LIKE), stages)
+        self.assertEqual(len([call for call in self.calls() if "call" in call]), 2)  # 見本の下絵と、この場面の下絵
+        told = [text for name, text in stages if name == "英訳"]
+        self.assertEqual((len(told), told[-1]), (2, "sea sea, sunset"), "画面に残る英訳は、この場面の物にします。")
 
     def test_a_first_scene_still_starts_from_the_words(self):
-        stages = self.make("最初", fps=8, size=(1280, 720), engine="turbo")
+        stages = self.make("最初", fps=8, size=(1280, 720), engine="turbo", prompt="朝の砂浜", seed=41, sample=("朝の砂浜", 41))
         self.assertIn(("AI作画", "下絵を描いています"), stages)
         self.assertEqual(len([call for call in self.calls() if "call" in call]), 1)
 

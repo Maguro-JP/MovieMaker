@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QPushButton
 
 from moviemaker import desktop, fine_model_store, first_setup, getting_started, long_movie, playback, video_preflight  # noqa: E402
 from moviemaker.chat import Chat  # noqa: E402
-from moviemaker.desktop import Editor, _request_from_record, create_application  # noqa: E402
+from moviemaker.desktop import Editor, _request_from_record, _request_record, create_application  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
 from moviemaker.pipeline import ffmpeg_run, find_ffmpeg  # noqa: E402
 from moviemaker.playback import Playback  # noqa: E402
@@ -1014,6 +1014,33 @@ class RedoSceneTest(Case):
         editor.chat.send()
         whole = self.job.call_args.args[0]
         self.assertEqual((whole.redo, whole.parts[1][0]), (0, "敵が逃げる。夜にして"))
+
+    def test_the_sample_lasts_until_the_whole_movie_is_made_again(self):
+        """場面を作り直した動画は、見本の絵を覚える。「再生成」は別の動画の頼みなので、見本も新しくする。"""
+        editor, before = self.made()
+        self.assertEqual(before.sample, ())
+        editor.redo_scene(2, "敵が逃げる")
+        request = self.job.call_args.args[0]
+        self.assertEqual(request.sample, (long_movie.parts_of(before)[0][0] + long_movie.style(before), before.seed))
+        shutil.copy(before.destination, request.destination)
+        self.done(editor, request.destination)
+        self.assertEqual(editor.last_request.sample, request.sample)
+        # アプリを閉じても、履歴から戻しても、次の場面は同じ見本で作る
+        for record in (_request_record(editor.last_request), editor._history_records[0]):
+            self.assertEqual(_request_from_record(json.loads(json.dumps(record)), request.destination).sample, request.sample)
+        self.assertNotIn("sample", _request_record(before))
+        editor.redo_scene(3)
+        self.assertEqual(self.job.call_args.args[0].sample, request.sample)
+        with patch.object(editor, "export_error"):
+            self.finish(editor, error="GPU のメモリーが足りません。")
+        self.assertEqual(self.send(editor, "再生成 夜にして").sample, ())
+
+    def test_a_broken_sample_is_not_used(self):
+        record = _request_record(Request("猫が歩く。犬が走る", None, 8, 24, "a.mp4", engine="turbo", sample=("猫が歩く", 3)))
+        self.assertEqual(_request_from_record(json.loads(json.dumps(record)), "a.mp4").sample, ("猫が歩く", 3))
+        for broken in (["猫が歩く"], ["猫が歩く", "3"], ["猫が歩く", -1], [3, 3], ["", 3], "猫が", 5, {"a": 1}, ["猫が歩く", True]):
+            with self.subTest(broken), self.assertRaises(ValueError):
+                _request_from_record({**record, "sample": broken}, "a.mp4")
 
     def test_a_new_length_keeps_the_rewritten_scene(self):
         editor, before = self.made()

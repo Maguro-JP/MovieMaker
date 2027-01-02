@@ -278,7 +278,22 @@ _LONE_WORDS = {
     "太陽花": "sunflower", "太陽花畑": "sunflower field",  # kana_names が直した「ひまわり」
     "菜の花": "rapeseed flowers", "菜の花畑": "rapeseed flower field",
     "浮世絵": "ukiyo-e", "絵本": "picture book", "劇画": "gekiga manga", "ドット絵": "pixel art", "水墨画": "ink wash painting",
-    "パステル": "pastel", "パステルカラー": "pastel color"}
+    "パステル": "pastel", "パステルカラー": "pastel color",
+    "漫画": "manga", "マンガ": "manga", "少女漫画": "shoujo manga", "少年漫画": "shounen manga", "アメコミ": "American comic book", "ジブリ": "Studio Ghibli", "セル画": "cel animation",
+    "版画": "woodblock print", "切り絵": "paper cutout art", "鉛筆画": "pencil drawing", "色鉛筆画": "colored pencil drawing", "クレヨン画": "crayon drawing", "パステル画": "pastel drawing",
+    "影絵": "shadow puppet", "童話": "fairy tale", "おとぎ話": "fairy tale", "手描き": "hand-drawn", "手書き": "hand-drawn", "写真風": "photorealistic", "セピア": "sepia tone", "セピア色": "sepia tone",
+    "ストップモーション": "stop motion animation", "クレイアニメ": "claymation", "人形アニメ": "puppet animation",
+    # 雰囲気の語。幻想的は Imagination、切ない雰囲気は not cut、懐かしい雰囲気は a long time ago になる
+    "幻想的": "dreamlike", "神秘的": "mysterious", "ほのぼの": "heartwarming",
+    **{f"{said}雰囲気": f"{english} atmosphere" for said, english in (
+        ("幻想的な", "dreamlike"), ("懐かしい", "nostalgic"), ("ノスタルジックな", "nostalgic"), ("切ない", "bittersweet"), ("ほのぼのした", "heartwarming"), ("ほのぼのとした", "heartwarming"),
+        ("癒される", "relaxing"), ("癒やされる", "relaxing"), ("癒し系の", "relaxing"), ("和風の", "Japanese-style"))},
+    # 登場人物を 1 語で書いた物。そのままでは ninjas や high school girls のような何人もの絵になり、店員は Hey、宇宙人は spaceman になる
+    "忍者": "ninja", "サムライ": "samurai", "妖精": "fairy", "天使": "angel", "ゾンビ": "zombie", "ロボット": "robot", "宇宙人": "alien", "海賊": "pirate", "消防士": "firefighter",
+    "ダンサー": "dancer", "兵士": "soldier", "店員": "shop clerk", "スーツ姿の女性": "woman in a business suit", "子供": "child", "子ども": "child", "女子高生": "high school girl",
+    "女子高校生": "high school girl", "男子高生": "high school boy", "男子高校生": "high school boy", "高校生": "high school student", "中学生": "junior high school student",
+    "小学生": "elementary school student", "人魚": "mermaid", "狼": "wolf", "オオカミ": "wolf", "象": "elephant", "ゾウ": "elephant", "鶴": "crane bird", "クジラ": "whale", "パンダ": "panda",
+    "ペンギン": "penguin", "恐竜": "dinosaur"}
 
 # 立ち絵や人物に頼む、短い動作の句。主語の無い短い句は、翻訳モデルが別の語（うなずく が Lice）や別の人の動作
 # （手を振る が Shake your hands）にする。(言い切りの形, 「て」の形, 「ます」の前の形): 英語。主語のある文は、この表を通らない。
@@ -355,7 +370,7 @@ def fixed_words(unit):
     """決めた英語がある単位の英語。clause_words の句に、「用語集の語＋風」「用語集の語＋の」と _LONE_WORDS を加える。"""
     known = _FIXED_WORDS
     word = unit.removesuffix("の")
-    fixed = clause_words(unit) or known.get(word)
+    fixed = clause_words(unit) or known.get(unit) or known.get(word)
     look = _LOOK_CLAUSE.fullmatch(word)
     if fixed or not look or look["x"] not in known or word.endswith(_NOT_STYLE):
         return fixed
@@ -879,6 +894,20 @@ def style_suffix(text):
     return _STYLE_SUFFIX.sub(rewrite, text)
 
 
+# 画風を「絵本のような絵」「油絵っぽい」と書いた句。「絵本風」と同じ、決めた英語にする
+_LIKE_LOOK = re.compile(r"(?:(?<=[、。])|^)(絵本|油絵|水彩画?|浮世絵|水墨画|版画|漫画|マンガ|劇画|ドット絵|切り絵|(?:色?鉛筆|クレヨン|パステル)画|影絵|童話|おとぎ話|手[描書]き|写真|実写|ジブリ)"
+                        r"(?:の?ような|みたいな|っぽい)(?:絵柄?|画|イラスト|画風|タッチ|雰囲気|感じ|映像|動画)?で?(?=$|[、。])")
+
+
+# 翻訳モデルが読めない画風の語。「切り絵風の町」を 1 つの文で訳すと sawing style、「アメコミ風のヒーロー」は fashion hero になる
+_LOOK_FIRST = re.compile(r"(?:(?<=[、。])|^)(?:スタジオ・?)?(ジブリ|アメコミ|切り絵|版画|セル画|少[女年]漫画)(?:風|調|っぽい|のような|みたいな)の?(?=[^、。風調でに])([^、。]*[^、。をがはにでとへのもや])(?=$|[、。])")
+
+
+def look_last(text):
+    """場面の前に付いた画風（切り絵風の町）を、場面の後ろに分ける（町、切り絵風）。画風は絵の全体のことなので、意味は変わらない。"""
+    return _LOOK_FIRST.sub(r"\2、\1風", _LIKE_LOOK.sub(r"\1風", text))
+
+
 # 「アニメの少女」は cartoon girl になり、海外の漫画の絵になる。画風の言い方にそろえると、anime style と訳される。
 # 主題歌やポスターのように、作品そのものを言う語が続くときは、画風ではないので直さない。
 _ANIME_WORK = ("(?:主題歌|[曲歌話本]|音楽|ポスター|雑誌|グッズ|放送|番組|監督|制作|作者|聖地|イベント|フィギュア|コスプレ|最終回|声優|店|看板|画面|ＤＶＤ|DVD"
@@ -1211,6 +1240,7 @@ _KANA_NAME = re.compile(
 def kana_names(text):
     """ひらがなの動物や乗り物の名前と「ひまわり」「なのはな」を、翻訳モデルが読める書き方に直す。"""
     text = _RAPESEED.sub("菜の花", _SUNFLOWER.sub("太陽花", text))
+    text = re.sub(r"(?<![A-Za-zＡ-Ｚａ-ｚ])(?:OL|ＯＬ)(?![A-Za-zＡ-Ｚａ-ｚ])", "スーツ姿の女性", text)  # 英字のままだと、訳さずに絵のモデルへ渡る
     text = text.replace("毛糸玉", "毛糸の玉")  # 1 語のままだと hair ball（毛玉）になる
     if not _BOTH_BAMBOOS.search(text):
         text = _BAMBOO_GRASS.sub("竹", text)
@@ -1592,7 +1622,7 @@ def translate(text):
     if not _JAPANESE.search(text):
         return text
     text = _LAPSE.sub(lambda found: found[1] + "タイムラプス", kana_names(mixed_words(text)))
-    text = directed(before_a_look(text))
+    text = directed(before_a_look(look_last(text)))
     units = translation_units(text)
     if not units:
         pictures = picture_clauses(text)
@@ -1686,7 +1716,8 @@ def translate(text):
             translated = sunflower(known_things)
         else:
             translated = decode(known_things)[1]
-        translated = give_back(happening_now(translated), names)
+        # 種類の名前（茶トラ）は、よく知られた物（猫）の文のうちに、1 匹の文に直す
+        translated = give_back(one_subject(known_things, happening_now(translated)), names)
         translated = picture_words(prepared, translated)
         translated = small_slips(prepared, translated)
         if not _MINE.search(prepared):  # 「バイクが走る」は My bike runs、「おじさん」は My uncle と訳される
@@ -1773,10 +1804,7 @@ REFINE_LONG, REFINE_AREA = 1024, 1024 * 576
 # 描き直すときに戻すノイズの段（0〜999）。小さいと元の絵の崩れが残り、大きいと構図が変わる。
 # 初めの描き直しは、構図だけを残して、手足や顔の形を整える。次は、細部を足す。
 REDRAW_STEP, REFINE_STEP = 600, 250
-# 前の場面の絵を元に、次の出来事の絵を描くときに戻すノイズの段。小さいと出来事が替わらず、大きいと人と場所が替わる。
-# 実物の絵（人、動物、何人かの場面）で 600、700、800 を比べた。700 からは、顔だけの絵になったり、形が崩れたりする
-CHAIN_STEP = 600
-DRAWING_ON = "前の場面の終わりの絵を元に、続きの絵を描いています"
+DRAWING_LIKE = "最初の場面の絵を見本にして、下絵を描いています"
 
 
 def turbo_refined_size(size, draft=False):
@@ -1920,47 +1948,46 @@ def headroom(unet, plain, width, height):
             hook.remove()
 
 
-def turbo_picture(prompt, size, seed, draft=False, start=None):
+def turbo_picture(prompt, size, seed, draft=False, look=None):
     """1 枚の絵を描き、描き直すたびに、そこまでの絵を返す（最後の物がいちばん良い）。
 
     途中の絵も返すのは、メモリーの少ない PC で描き直しの途中に止まっても、それまでの絵で動画にできるようにするため。
     描き直せないときは、軽い超解像モデルで同じ寸法まで拡大する。
 
-    start（前の場面の終わりの絵）があれば、文章からの下絵を描かず、その絵を元に描く。構図と色が残り、出来事だけが替わる。"""
+    look（見本の絵の、英語の文とシード）があれば、見本の下絵も描き、それを見ながら描いて、人と場所と画風をそろえる。"""
     import torch
     pipe, device, dtype = turbo_model()
     small, large = turbo_size(size), turbo_refined_size(size, draft)
     steps = redraws(small, large)
 
-    def noise(shape, number):
+    def noise(shape, number, of=seed):
         return torch.randn((1, pipe.unet.config.in_channels, shape[1] // 8, shape[0] // 8),
-                           generator=torch.Generator(device=device).manual_seed(seed + number), device=device, dtype=dtype)
+                           generator=torch.Generator(device=device).manual_seed(of + number), device=device, dtype=dtype)
+
+    def read(words):
+        embed = pipe.encode_prompt(words, device, 1, False)[0]
+        return embed, pipe.encode_prompt(HEADROOM_PROMPT, device, 1, False)[0] if wants_headroom(words) else None
+
+    def draw(embed, plain, latents, **form):
+        with headroom(pipe.unet, plain, *small):
+            return pipe(prompt_embeds=embed, latents=latents, width=small[0], height=small[1],
+                        generator=torch.Generator(device=device).manual_seed(seed),
+                        num_inference_steps=1, guidance_scale=0.0, **form).images[0]
 
     with torch.inference_mode():
-        embed = pipe.encode_prompt(prompt, device, 1, False)[0]
-        plain = pipe.encode_prompt(HEADROOM_PROMPT, device, 1, False)[0] if start is None and wants_headroom(prompt) else None
+        embed, plain = read(prompt)
+        sample = read(look[0]) if look else None
         drop_reader(pipe)
-        if start is None:
-            stage("AI作画", "下絵を描いています")
-            with headroom(pipe.unet, plain, *small):
-                image = pipe(prompt_embeds=embed, latents=noise(small, 0), width=small[0], height=small[1],
-                             generator=torch.Generator(device=device).manual_seed(seed),
-                             num_inference_steps=1, guidance_scale=0.0).images[0]
+        stage("AI作画", DRAWING_LIKE if look else "下絵を描いています")
+        if look:
+            first, own = own_maker().noises(lambda number: noise(small, 0, number), look[1], seed)
+            with own_maker().same_look(pipe.unet) as showing:
+                showing(True)
+                draw(*sample, first, output_type="latent")  # 見せるだけなので、絵には戻さない
+                showing(False)
+                image = draw(embed, plain, own)
         else:
-            # 文章から描くときの 1 回目の描き直しと同じ寸法で描く。前の絵の構図が残るので、大きく描いても人が増えない
-            shape, steps = (steps[0][0], steps[1:]) if steps else (small, steps)
-            stage("AI作画", DRAWING_ON)
-            try:
-                image = turbo_refine(pipe, embed, start, shape, noise(shape, 1), CHAIN_STEP)
-            except Exception as exc:
-                if tuple(shape) == tuple(small):
-                    raise
-                # メモリーが足りない PC でも、続きの場面で止めない。文章からの下絵と同じ、いちばん小さい寸法で描く
-                # （最初の場面は、描き直せなくても下絵で先へ進む。文章から描き直すと、人と場所が替わる）
-                stage(LOGGED, f"続きの絵を、小さい寸法で描きます: {type(exc).__name__}: {exc}")
-                if device == "cuda":
-                    torch.cuda.empty_cache()
-                image = turbo_refine(pipe, embed, start, small, noise(small, 1), CHAIN_STEP)
+            image = draw(embed, plain, noise(small, 0))
         yield image
         for number, (shape, step) in enumerate(steps, 1):
             stage("AI作画", f"絵を描き直しています（{number} / {len(steps)} 回目）")
@@ -2019,20 +2046,30 @@ def fine_draw(config):
     stage("preview", 0)
 
 
-def own_draw(config):
-    """手持ちの画像モデルで 1 枚を描く。文を読む部品は英語だけを学習しているので、日本語の指示は訳してから渡す。"""
+def sample_in(config):
+    """見本にする絵の、英語の文とシード。無ければ None。場面の指示より先に訳し、画面と記録に残る最後の「英訳」を、場面の物にする。"""
+    return (translate(config["look"]), config["look_seed"]) if config.get("look") else None
+
+
+def own_maker():
+    """手持ちの画像モデルで描く部品（own_picture）。見本の見た目を写す所は、標準の絵も使う。"""
     try:
         import own_picture
     except ImportError:
         from moviemaker import own_picture
+    return own_picture
+
+
+def own_draw(config):
+    """手持ちの画像モデルで 1 枚を描く。文を読む部品は英語だけを学習しているので、日本語の指示は訳してから渡す。"""
     import torch
     torch.set_num_threads(max(1, min(8, torch.get_num_threads())))
+    look = sample_in(config)
     words = translate(config["prompt"])
     _load_translator.cache_clear()  # 訳し終えた翻訳モデルを、絵の重みを読む前に手放す
     folder = Path(config["folder"])
-    image = own_picture.draw(config["checkpoint"], words, config["size"], config["seed"], folder / "own-config", stage,
-                             fetching=FETCHING, enlarger=turbo_enlarger,
-                             start=reference_image(config["start"]) if config.get("start") else None)
+    image = own_maker().draw(config["checkpoint"], words, config["size"], config["seed"], folder / "own-config", stage,
+                             fetching=FETCHING, enlarger=turbo_enlarger, look=look)
     if image.convert("L").getextrema()[1] < 4:
         raise ValueError(BLACK)
     made = max((int(left.stem) for left in folder.glob("[0-9]*.png")), default=0)
@@ -2254,6 +2291,7 @@ def main(config):
             render(args, folder, desktop_size=config["size"], progress=lambda msg: stage("VACE CPU", msg))
             stage("preview", 0)
         return
+    look = sample_in(config)
     prompt = config["prompt"] if config["engine"]=="wan22" else translate(config["prompt"])
     size = config["size"]
     count = config["count"]
@@ -2261,8 +2299,7 @@ def main(config):
         folder = Path(config["folder"])
         # GPU での作画をやめて描き直すとき、消せなかった絵が残ることがある。その番号から始めて、新しい絵をいちばん後ろにする。
         made = max((int(left.stem) for left in folder.glob("[0-9]*.png")), default=0)
-        start = reference_image(config["start"]) if config.get("start") else None
-        for image in turbo_picture(prompt, size, config["seed"], config["draft"], start):
+        for image in turbo_picture(prompt, size, config["seed"], config["draft"], look):
             image = image.convert("RGB")
             if image.convert("L").getextrema()[1] < 4:
                 raise ValueError(BLACK)

@@ -174,8 +174,9 @@ def _request_record(request):
     """指示を JSON に書ける形にする。動画の場所は last_video が持つので含めない。"""
     record = asdict(request)
     del record["destination"], record["redo"], record["made_from"]  # 1 回の作り直しの間だけの物
-    if not record["parts"]:
-        del record["parts"]
+    for name in ("parts", "sample"):
+        if not record[name]:
+            del record[name]
     return record
 
 
@@ -192,6 +193,7 @@ def _request_from_record(record, destination):
     values.pop("made_from", None)
     try:
         values["parts"] = tuple((text, seconds) for text, seconds in values.get("parts") or ())
+        values["sample"] = tuple(values.get("sample") or ())
     except (TypeError, ValueError) as exc:
         raise ValueError("場面の並びを読めません。") from exc
     if isinstance(values.get("size"), list):
@@ -215,6 +217,8 @@ def _request_from_record(record, destination):
             or type(request.motion) not in (int, float) or not 0 <= request.motion <= 2
             or any(not isinstance(text, str) or type(seconds) is not int or seconds < 1 for text, seconds in request.parts)
             or request.parts and sum(seconds for _, seconds in request.parts) != request.seconds
+            or request.sample and not (len(request.sample) == 2 and request.sample[0] and isinstance(request.sample[0], str)
+                                       and type(request.sample[1]) is int and 0 <= request.sample[1] <= 2147483647)
             or type(request.anchor) is not bool or type(request.stabilize) is not bool
             or isinstance(request.plan, MotionPlan) != (request.engine == "portrait")):
         raise ValueError("指示の値を読めません。")
@@ -2027,7 +2031,7 @@ class Editor(QMainWindow):
                             "例：「再生成 ボールを青にして左へ」")
             # 保存先は、最初の動画や資料絵の別案と同じに、重ならない名前で決める。前の動画は残る
             self.start_instruction(replace(req,density=self._picture_density(req.density) if req.engine=="turbo" else req.density,destination=save_suggestion(self._settings),
-                prompt=prompt,seed=(req.seed+1)%2147483648))
+                prompt=prompt,seed=(req.seed+1)%2147483648,sample=()))
             return ""
         if not self.last_video:
             raise ValueError("「動画を追加」で素材を取り込むか、最初の依頼から作成してください。")
@@ -3853,6 +3857,8 @@ class Editor(QMainWindow):
                         entry[key] = True
                 if job.request.parts:
                     entry["parts"] = [list(part) for part in job.request.parts]
+                if job.request.sample:
+                    entry["sample"] = list(job.request.sample)
             if self._drew_fine:
                 entry["picture"] = "fine"  # 「片付け」が、モデルを最後に使った日を出すため
             elif self._own_model:

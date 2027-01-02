@@ -13,7 +13,7 @@ import shutil
 import time
 
 from . import fine_choice, first_setup, own_picture
-from .ai_movie import fine_resting, generate
+from .ai_movie import generate
 from .atomic_output import atomic_output, publish_new_file
 from .cutting import probe, run_ffmpeg
 from .pipeline import BT709_TAGS
@@ -28,15 +28,14 @@ GOES_ON = ("wan14i", "h3", "wan22", "ltx")  # 資料絵を最初のコマにす�
 # 文章から作る生成モデルのうち、2 場面目からを、絵から作る生成モデルで、前の場面の最後のコマから続ける物。
 # 場面ごとに文章から作ると、場面が替わるたびに、人と場所が別の物になる
 FOLLOWERS = {"wan14": "wan14i"}
-# 出来事が替わる場面の絵を、前の場面の最後のコマを元に描く生成モデル。文章だけから描き直すと、人と場所と画風が替わる
-DRAWN_ON = ("turbo",)
-NOISE_STEP = 101  # その場面ごとに、シードをずらす数。場面の作り直しがずらす数（1009 の倍数）と重ならない
+# どの場面の絵も、最初の場面の絵を見本にして描く生成モデル。文章だけから描くと、場面が替わるたびに、人と場所と画風が替わる。
+# 前の場面の最後のコマを元に描くと、構図が残って、書いた出来事が絵に出ない
+SAME_LOOK = ("turbo",)
 _FOLLOWER_NAMES = {"wan14i": "画像から動画 / Wan 2.2 A14B"}  # 生成モデルの一覧に出ている名前
 NO_FOLLOWER = ("5 秒を超える動画は、2 場面目からを、前の場面の終わりから続けて作ります。それに使う「{name}」のモデルが、この PC にありません。\n"
                "ヘルプメニューの「モデル一覧…」で取得してから、もう一度送ってください。5 秒までの動画は、このモデルなしで作れます。")
 GOES = "2 場面目からは、前の場面の終わりから続けて作ります。"
-DRAWN = "人や場所が替わらないように、2 場面目からの絵は、前の場面の終わりの絵を元に描きます。"
-DRAWN_FINE = "「きれいな絵」で描くのは最初の絵で、続きの絵は、標準の絵で描きます。"
+SAME = "人や場所が替わらないように、どの場面の絵も、最初の場面の絵を見本にして描きます。"
 EACH = ("場面ごとに文章から作るので、場面が替わると、人や場所が替わることがあります。"
         "同じ絵のまま続けるときは、生成モデルを「文章から動画 / Wan 2.2 A14B」に替えます。")
 ENGINES = (*TEXT, *GOES_ON, "vace")
@@ -194,7 +193,25 @@ def parts_of(req):
 
 def goes_on(req):
     """場面が、前の場面の最後のコマから続くか。続くときは、1 つを替えると、その後ろも合わなくなる。"""
-    return (req.engine in GOES_ON or req.engine in FOLLOWERS or req.engine in DRAWN_ON) and not req.anchor
+    return (req.engine in GOES_ON or req.engine in FOLLOWERS) and not req.anchor
+
+
+def sample_of(req):
+    """場面の絵の見本にする、最初の場面の（文, シード）。見本を使わない生成モデルでは空。"""
+    return (req.sample or (parts_of(req)[0][0] + style(req), req.seed)) if req.engine in SAME_LOOK else ()
+
+
+def several(parts):
+    """場面の並び parts に、出来事が 2 つ以上あるか。1 つなら、同じ絵のまま続くので、見本が要らない。"""
+    return len({text for text, _ in parts}) > 1
+
+
+def remade(req, parts):
+    """req.redo の場面を作り直すときに、一緒に作り直す場面の番号。"""
+    last = len(parts) if goes_on(req) else req.redo
+    while last < len(parts) and _same_picture(req, parts, last + 1):  # 同じ絵を折り返して続ける場面は、元の絵と一緒に替える
+        last += 1
+    return range(req.redo, last + 1)
 
 
 def follower(req):
@@ -214,8 +231,10 @@ def redo(req, movie, at, text="", again=0):
         raise ValueError(f"この動画の場面は 1〜{len(parts)} です。作り直す場面を、その番号で書いてください。")
     if text:
         parts[at - 1] = (text, parts[at - 1][1])
-    # 同じ文の場面には、1 つずつずらしたシードを使ってある。それと重ならない所まで動かす
-    return replace(req, parts=tuple(parts) if text else req.parts, redo=at, made_from=str(movie), seed=(req.seed + 1009 * (again + 1)) % 2 ** 31)
+    # 同じ文の場面には、1 つずつずらしたシードを使ってある。それと重ならない所まで動かす。
+    # 見本は、ここで覚える。シードと一緒に替えると、そのまま使うほかの場面と、人と場所が合わなくなる
+    return replace(req, parts=tuple(parts) if text else req.parts, redo=at, made_from=str(movie), seed=(req.seed + 1009 * (again + 1)) % 2 ** 31,
+                   sample=sample_of(req))
 
 
 def settled(req):
@@ -249,14 +268,13 @@ def plan_note(req):
         return ""
     if req.redo:
         text, seconds = parts[req.redo - 1]
-        after = "から後ろ" if goes_on(req) and req.redo < len(parts) else "だけ"
-        return f"{len(parts)} 場面のうち、{req.redo} 場面目{after}を作り直します。前の動画は残ります。\n{req.redo}. {_shown(text)}（{seconds}秒）"
+        last = remade(req, parts)[-1]
+        which = (f"{req.redo} 場面目だけ" if last == req.redo else f"{req.redo} 場面目から後ろ" if last == len(parts) else
+                 f"{req.redo}〜{last} 場面目")
+        return f"{len(parts)} 場面のうち、{which}を作り直します。前の動画は残ります。\n{req.redo}. {_shown(text)}（{seconds}秒）"
     rows = [f"{at}. {_shown(text)}（{seconds}秒）" for at, (text, seconds) in enumerate(parts, 1)]
-    # 出来事が 1 つの AI 作画は、同じ絵のまま続くので、描き継ぐ絵が無い
-    drawn = req.engine in DRAWN_ON and len({text for text, _ in parts}) > 1
-    how = GOES if follower(req) else DRAWN if drawn else EACH if req.engine in TEXT and req.engine not in DRAWN_ON else ""
-    if drawn and req.density == fine_choice.FINE and not fine_choice.missing() and not fine_resting():
-        how += DRAWN_FINE
+    how = (GOES if follower(req) else EACH if req.engine in TEXT and req.engine not in SAME_LOOK else
+           SAME if req.engine in SAME_LOOK and several(parts) else "")
     return f"{len(parts)} 場面に分けて作り、1 本の動画につなぎます。{how}{LOOK if style(req) else ''}\n" + "\n".join(rows)
 
 
@@ -293,12 +311,12 @@ def foretold(text, engine):
 def _keep(req, parts):
     """できた場面を置く所。途中で止めても、同じ依頼なら続きから作れるように、依頼の中身から名前を決める。"""
     # 使っていない項目は数えない。版が替わっても、途中で止めた動画の続きから作れるように
-    marks = {name: value for name, value in vars(req).items() if name != "destination" and (value or name not in ("parts", "redo", "made_from"))}
+    marks = {name: value for name, value in vars(req).items() if name != "destination" and (value or name not in ("parts", "redo", "made_from", "sample"))}
     marks["look"] = style(req)
     if req.engine in FOLLOWERS:  # 場面ごとに文章から作っていた版の場面を、続きの場面と混ぜない（そこで絵が替わる）
         marks["follows"] = FOLLOWERS[req.engine]
-    if req.engine in DRAWN_ON:  # 出来事ごとに文章から描いていた版の場面も、混ぜない
-        marks["drawn_on"] = True
+    if req.engine in SAME_LOOK:  # 文章だけから描いた版と、前の絵に描き継いだ版（drawn_on）の場面も、混ぜない。出来事が 1 つなら、作り方は同じ
+        marks["same_look" if several(parts) else "drawn_on"] = True
     # 同じ名前のまま中身が替わった絵やモデルで作った場面を、混ぜない
     if req.reference:
         marks["reference"] = sha256(Path(req.reference).read_bytes()).hexdigest()
@@ -354,6 +372,7 @@ def _make(req, destination, check, stage, preview, folder):
         raise ValueError(NO_FOLLOWER.format(name=_FOLLOWER_NAMES[follow]))
     folder.mkdir(parents=True, exist_ok=True)
     look = style(req)
+    sample = sample_of(req) if req.sample or several(parts) else ()
     own_work(folder)
     if req.redo:
         stage("準備", "前の動画から、そのまま使う場面を取り出しています。")
@@ -365,10 +384,7 @@ def _make(req, destination, check, stage, preview, folder):
         file = folder / f"clip-{at:02d}.mp4"
         scene, reference = req, req.reference
         # 同じ指示が続く所は、シードを変える。同じままだと、同じ映像が繰り返される
-        turn = sum(text == prompt for text, _ in parts[:at - 1])
-        if req.engine in DRAWN_ON:  # 前の絵に足すノイズが毎回同じだと、その模様が溜まって、後ろの場面ほど形が崩れる
-            turn = NOISE_STEP * (at - 1)
-        seed = (req.seed + turn) % 2 ** 31
+        seed = (req.seed + sum(text == prompt for text, _ in parts[:at - 1])) % 2 ** 31
         if files and goes_on(req):
             reference = str(_last(files[-1], folder / f"last-{at - 1:02d}.png"))
             if follow:  # 続きのモデルは、アプリの置き場の物を、作成の処理が探す
@@ -382,13 +398,13 @@ def _make(req, destination, check, stage, preview, folder):
             stage(head, "前の動画の場面を、そのまま使います。" if req.redo else "前に作った場面を使います。")
         elif files and at != req.redo and _same_picture(req, parts, at) and _enough(files[-1], seconds, req.fps):
             # 描き直すと、別の絵になる。前の場面の終わりのコマから、同じ絵のまま逆向きに進めて続ける。
-            # 作り直すように頼まれた場面は、折り返さない（同じ映像がもう一度できる）。前の場面の終わりの絵を元に、描き直す
+            # 作り直すように頼まれた場面は、折り返さない（同じ映像がもう一度できる）
             stage(head, "前の場面と同じ絵のまま、カメラを折り返して続けます。")
             atomic_output(file, lambda tmp: _turned(files[-1], tmp, seconds, req, check), ".mp4", publish=publish_new_file)
         else:
             def one(tmp):
                 nonlocal poster
-                made = generate(replace(scene, prompt=prompt + look, seconds=seconds, reference=reference, seed=seed), tmp, check,
+                made = generate(replace(scene, prompt=prompt + look, seconds=seconds, reference=reference, seed=seed, sample=sample), tmp, check,
                                 lambda title, detail: stage(title if title in _KEPT_TITLES else f"{head}　{title}", detail), preview)
                 poster = made if at == 1 else poster
             began = time.monotonic()
@@ -436,7 +452,7 @@ def _turned(before, destination, seconds, req, check):
 
 def _take_out(req, parts, folder, check):
     """前の動画を場面の切れ目で分け、そのまま使う場面を folder に置く。画質は落とさない。"""
-    kept = [at for at in range(1, len(parts) + 1) if at < req.redo or at > req.redo and not goes_on(req)]
+    kept = [at for at in range(1, len(parts) + 1) if at not in remade(req, parts)]
     if all(_usable(folder / f"clip-{at:02d}.mp4") for at in kept):
         return  # 途中で止めたあとの続き
     if not os.path.isfile(req.made_from):

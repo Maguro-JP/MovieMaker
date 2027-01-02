@@ -2,11 +2,13 @@
 
 本物の重みでの絵の出来と、GPU での計算は、ここでは確かめられない。
 """
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -120,6 +122,52 @@ class RecipeTest(unittest.TestCase):
         self.assertTrue(own_picture.CONFIGS["sdxl"]["vae/config.json"]["force_upcast"])
 
 
+class Row(list):
+    """並べた絵の代役。1 つの文字列が、絵 1 枚分の値。"""
+    def __getitem__(self, at): return Row(super().__getitem__(at)) if isinstance(at, slice) else super().__getitem__(at)
+    def dim(self): return 1
+
+
+class BesideTest(unittest.TestCase):
+    """見本と絵を、1 枚ずつ計算する段（own_picture.beside_the_sample）。本物の計算は差し替える。"""
+
+    def setUp(self):
+        self.order = []
+        self.enterContext(patch.dict(sys.modules, {"torch": SimpleNamespace(
+            Tensor=Row, zeros_like=lambda row: Row("空" for _ in row),
+            stack=lambda parts, axis: SimpleNamespace(flatten=lambda first, last: Row(one for pair in zip(*parts) for one in pair)))}))
+
+        @contextmanager
+        def same_look(unet):
+            yield lambda turn: self.order.append(turn)
+        self.enterContext(patch.object(own_picture, "same_look", same_look))
+
+        def forward(points, moment, **told):
+            self.order.append((list(points), moment, told))
+            return (Row(f"{point}'" for point in points),)
+        self.unet = SimpleNamespace(forward=forward)
+
+    def test_the_sample_and_the_picture_are_calculated_one_after_the_other(self):
+        """2 枚を一度に計算すると、倍のメモリーが要る。避ける物の文と指示の文は、絵ごとに組のまま渡す。"""
+        points, words = Row(["見本-", "絵-", "見本+", "絵+"]), Row(["避1", "避2", "文1", "文2"])
+        with own_picture.beside_the_sample(self.unet, 1):
+            made = self.unet.forward(points, 999, encoder_hidden_states=words, timestep_cond=None, added_cond_kwargs={"time_ids": words}, return_dict=False)
+            self.assertEqual(made, (["見本-'", "絵-'", "見本+'", "絵+'"],), "並べて頼んだ順に返します。")
+            same = dict(timestep_cond=None, return_dict=False)
+            self.assertEqual(self.order, [
+                True, (["見本-", "見本+"], 999, {**same, "encoder_hidden_states": ["避1", "文1"], "added_cond_kwargs": {"time_ids": ["避1", "文1"]}}),
+                False, (["絵-", "絵+"], 999, {**same, "encoder_hidden_states": ["避2", "文2"], "added_cond_kwargs": {"time_ids": ["避2", "文2"]}})])
+
+    def test_the_sample_is_left_out_after_its_rounds(self):
+        before = self.unet.forward
+        with own_picture.beside_the_sample(self.unet, 2):
+            for _ in range(3):
+                self.order.clear()
+                made, = self.unet.forward(Row(["見本", "絵"]), 1)
+        self.assertEqual(([each[0] for each in self.order if isinstance(each, tuple)], made), ([["絵"]], ["空", "絵'"]))
+        self.assertIs(self.unet.forward, before, "描き終えたら、元に戻します。")
+
+
 OWN_PIPELINE = '''
 import torch as _torch
 class _Scheduler:
@@ -138,11 +186,14 @@ class _Own(_Base):
         obj = cls()
         obj.scheduler = _Scheduler()
         obj.vae = SimpleNamespace(enable_tiling=lambda: None, to=lambda dtype: None)
-        obj.unet = obj.text_encoder = obj.text_encoder_2 = None
+        obj.text_encoder = obj.text_encoder_2 = None
+        obj.unet = SimpleNamespace(dtype=torch_dtype, forward="計算", named_modules=lambda: [], modules=lambda: [], eval=lambda: obj.unet)
         return obj
     def maybe_free_model_hooks(self): pass
     def __call__(self, **kw):
-        _log({"steps": kw["num_inference_steps"], "guidance": kw["guidance_scale"], "negative": bool(kw["negative_prompt"])})
+        _log({"steps": kw["num_inference_steps"], "guidance": kw["guidance_scale"], "negative": bool(kw["negative_prompt"]),
+              **({"beside": self.unet.forward != "計算", "latents": kw["latents"].shape, "negatives": len(kw["negative_prompt"])}
+                 if "latents" in kw else {})})
         fail = os.environ.get("FAKE_FAIL")
         if fail == "room" and kw["width"] > 1000 or fail == "gpu" and _torch.cuda.is_available():
             raise _torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
@@ -155,17 +206,6 @@ class _Own(_Base):
         return done
 class StableDiffusionXLPipeline(_Own): pass
 class StableDiffusionPipeline(_Own): pass
-class _Redraw(_Own):
-    """渡された絵を描き直す側。描く寸法は、渡された絵の寸法になる。"""
-    def __call__(self, **kw):
-        from PIL import Image
-        _log({"redraw": list(kw["image"].size), "strength": kw["strength"], "steps": kw["num_inference_steps"],
-              "guidance": kw["guidance_scale"], "negative": bool(kw["negative_prompt"]), "prompt": kw["prompt"]})
-        for step in range(int(kw["num_inference_steps"] * kw["strength"])):
-            kw["callback_on_step_end"](self, step, 0, {})
-        return SimpleNamespace(images=[Image.new("RGB", kw["image"].size, (40, 90, 160))])
-class StableDiffusionXLImg2ImgPipeline(_Redraw): pass
-class StableDiffusionImg2ImgPipeline(_Redraw): pass
 '''
 
 
@@ -179,7 +219,8 @@ class DrawTest(test_ai_worker_e2e.WorkerEndToEndTest):
             out.write(OWN_PIPELINE)
         with (stubs / "torch" / "__init__.py").open("a", encoding="utf8") as out:
             out.write('\n_Cuda.is_available = staticmethod(lambda: os.environ.get("CUDA_VISIBLE_DEVICES") != "-1")\n'
-                      "_Cuda.mem_get_info = staticmethod(lambda: (8e9, 8e9))\n")
+                      "_Cuda.mem_get_info = staticmethod(lambda: (8e9, 8e9))\n"
+                      "def cat(parts, dim=0): return Tensor((sum(part.shape[0] for part in parts), *parts[0].shape[1:]))\n")
         self.enterContext(patch.dict(os.environ, {"LOCALAPPDATA": str(self.root), "MOVIEMAKER_SHARPEN": ""}))
         self.enterContext(patch.object(pc_memory, "_kept", {}))
         self.gpu = self.enterContext(patch.object(ai_movie, "_uses_gpu", return_value=True))
@@ -204,19 +245,22 @@ class DrawTest(test_ai_worker_e2e.WorkerEndToEndTest):
         self.assertFalse(self.logged("load"), "標準の絵のモデルは要りません。")
         self.assertFalse((self.root / "hub").exists(), "何も取得しません。")
 
-    def test_a_scene_that_goes_on_is_drawn_on_the_picture_before(self):
-        """出来事が替わる場面の絵は、前の場面の終わりの絵を元に、同じモデルで描く。文章から描き直すと、人と場所が替わる。"""
-        stages = self.draw(reference=str(self.reference))
-        self.assertEqual(self.logged("single")[0]["single"], "StableDiffusionXLImg2ImgPipeline")
-        self.assertEqual(self.logged("redraw"), [{"redraw": [1344, 768], "strength": own_picture.CHAIN_STRENGTH, "steps": 25, "guidance": 6.,
-                                                  "negative": True, "prompt": "sea sea, sunset"}])
-        self.assertFalse(self.logged("call"), "文章からは描きません。")
-        self.assertIn((own_picture.NAME, "15 / 15 ステップ"), stages)  # 描き直すのは、歩数の一部
-        self.assertNotIn((own_picture.NAME, "25 / 25 ステップ"), stages)
+    def test_the_scenes_of_a_movie_are_drawn_beside_the_first_one(self):
+        """場面ごとに文章だけから描くと、人と場所が替わる。同じモデルで、最初の場面の絵も一緒に計算して、見た目を写す。"""
+        stages = self.draw(sample=("sea, dawn", 7))
+        call, = self.logged("call")
+        self.assertEqual((call["call"], call["prompt"], call["size"]), ("StableDiffusionXLPipeline", ["sea, dawn", "sea sea, sunset"], [1344, 768]))
+        self.assertEqual(self.logged("steps"), [{"steps": 25, "guidance": 6., "negative": True, "beside": True, "latents": [2, 4, 96, 168], "negatives": 2}])
+        self.assertIn((own_picture.NAME, "25 / 25 ステップ"), stages)
         own_picture.remember(write(self.root / "b.safetensors", SD15))
-        self.draw(reference=str(self.reference))
-        self.assertEqual(self.logged("single")[0]["single"], "StableDiffusionImg2ImgPipeline")
-        self.assertEqual(self.logged("redraw")[0]["redraw"], [832, 448])
+        self.draw(sample=("sea, dawn", 7))
+        self.assertEqual([call["latents"] for call in self.logged("steps")], [[2, 4, 56, 104]])
+
+    def test_a_scene_beside_the_sample_is_made_smaller_too_when_the_gpu_is_small(self):
+        os.environ["FAKE_FAIL"] = "room"
+        self.draw(sample=("sea, dawn", 7))
+        self.assertEqual([(call["beside"], call["latents"]) for call in self.logged("steps")],
+                         [(True, [2, 4, 96, 168]), (True, [2, 4, 80, 136]), (True, [2, 4, 64, 112])])
 
     def test_an_sd15_model_uses_its_own_way(self):
         own_picture.remember(write(self.root / "b.safetensors", SD15))

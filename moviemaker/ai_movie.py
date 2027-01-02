@@ -551,7 +551,7 @@ def draw_own(folder, check, stage, config):
     if reason := own_picture.examine(path)[1]:
         raise RuntimeError(f"{label}を使えません。{reason}" + OWN_FAILED)
     config = dict(engine="own", folder=str(folder), checkpoint=path, prompt=config["prompt"], size=config["size"], seed=config["seed"],
-                  **({"start": config["start"]} if config.get("start") else {}))
+                  **{name: config[name] for name in ("look", "look_seed") if name in config})
     try:
         python = ai_python()
         if _uses_gpu(python) and not gpu_failure.known(python):
@@ -886,8 +886,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         if req.engine == "turbo":
             # カメラの言葉は絵の指示から外し、描いた絵の中でカメラを動かして表す。
             camera, config["prompt"] = wanted(req.prompt)
-            if req.reference:  # 長い動画の続きの場面（long_movie）。文章から描き直すと人と場所が替わるので、前の場面の終わりの絵を元に描く
-                config["start"] = str(Path(req.reference).resolve())
+            look, number = (wanted(req.sample[0])[1], req.sample[1]) if req.sample else ("", 0)
+            if look and (look, number) != (config["prompt"], req.seed):  # 見本と同じ絵（最初の場面）は、今までどおりに描く
+                config.update(look=look, look_seed=number)
         if getattr(req,"model_path",""):
             config["model_path"] = req.model_path
         if getattr(req,"model_profile",""):

@@ -25,6 +25,46 @@ class NamedThingsTest(unittest.TestCase):
                      ("浴衣の女性がかき氷を食べる", "着物の女性がアイスクリームを食べる", "A woman in a kimono eats ice cream", "A woman in a yukata eats shaved ice")):
             self.there_and_back(*case)
 
+    def test_clothes_are_not_read_as_something_else(self):
+        """そのまま訳すと、緑のエプロンは green eyebrow、パーカーの少年は Parker's boy、おさげは goodbyes になる。"""
+        for case in (("緑のエプロンの女性", "緑のスカートの女性", "The woman in the green skirt", "The woman in the green apron"),
+                     ("赤いエプロンの女性が料理を作る", "赤いスカートの女性が料理を作る", "A woman in a red skirt cooks", "A woman in a red apron cooks"),
+                     ("白いエプロンのメイド", "白いスカートのメイド", "The maid in the white skirt", "The maid in the white apron"),
+                     ("エプロンをした店員が働く", "スカートをした店員が働く", "The skirted clerk works", "The apron clerk works"),
+                     ("青いパーカーの少年", "青いセーターの少年", "A boy with a blue sweater", "A boy with a blue hoodie"),
+                     ("ベレー帽の画家", "帽子をかぶった画家", "A painter in a hat", "A painter in a beret"),
+                     ("おさげの少女", "ポニーテールの少女", "The ponytail girl", "The pigtail girl")):
+            self.there_and_back(*case)
+        self.assertEqual(lend("エプロンドレスの少女")[0], "エプロンドレスの少女")
+        self.assertEqual(lend("スカートとエプロンの女性")[0], "スカートとセーターの女性", "指示にある物には、置き換えません。")
+        self.assertEqual(lend("パーカーさんが歩く"), ("パーカーさんが歩く", []))
+
+    def test_breeds_of_dogs_and_cats_are_kept(self):
+        """そのまま訳すと、マルチーズは cheese、ハチワレは bee-ware、シェパードは羊飼いになる。"""
+        for case in (("コーギーが草原を走る", "犬が草原を走る", "A dog runs through the grass", "A Corgi dog runs through the grass"),
+                     ("マルチーズが庭を走る", "犬が庭を走る", "A dog runs through the garden", "A Maltese dog runs through the garden"),
+                     ("シベリアンハスキーが雪の中を走る", "犬が雪の中を走る", "A dog runs in the snow", "A Siberian Husky dog runs in the snow"),
+                     ("黒柴が歩く", "黒い犬が歩く", "A black dog walks", "A black Shiba Inu dog walks"),
+                     ("茶トラの猫が歩く", "猫が歩く", "A cat walks", "An orange tabby cat walks"),
+                     ("ハチワレが座る", "猫が座る", "A cat sits", "A black and white tuxedo cat sits"),
+                     ("ロシアンブルーが窓の外を見る", "猫が窓の外を見る", "The cat looks out the window", "The Russian Blue cat looks out the window")):
+            self.there_and_back(*case)
+        for said in ("ハスキーな声で歌う女性", "ベンガル虎が歩く", "ゴールデンタイムの街"):
+            self.assertEqual(lend(said), (said, []), said)
+        self.assertEqual(lend("トイ・プードルと犬が遊ぶ")[0], "キツネと犬が遊ぶ")
+        self.there_and_back("ゴールデンレトリーバーの子犬が走る", "子犬が走る", "The puppy runs", "The golden retriever puppy runs")
+
+    def test_people_and_birds_by_their_names(self):
+        for case in (("小学生が登校する", "高校生が登校する", "High school students are going to school", "Elementary school students are going to school"),
+                     ("インコが話す", "小鳥が話す", "A bird speaks", "A parakeet speaks")):
+            self.there_and_back(*case)
+
+    def test_moods_are_said_plainly(self):
+        """幻想的な森は Imagination forest、切ない表情は uncut face と訳される。"""
+        for said, plain in (("幻想的な森を少女が歩く", "夢のような森を少女が歩く"), ("切ない表情の少女", "悲しい表情の少女"), ("切なそうに笑う", "悲しそうに笑う"),
+                            ("大切なぬいぐるみ", "大切なぬいぐるみ")):
+            self.assertEqual(lend(said)[0], plain)
+
     def test_everyday_scenes_keep_their_meaning(self):
         """そのまま訳すと、焚き火をする男は burns（燃えている）、サンドバッグは土のう、じゃれ合うは falling apart になる。"""
         for case in (("森の中で焚き火をする男", "森の中でジャンプする男", "A man jumping in the woods", "A man tending a campfire in the woods"),
