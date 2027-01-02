@@ -25,6 +25,56 @@ class NamedThingsTest(unittest.TestCase):
                      ("浴衣の女性がかき氷を食べる", "着物の女性がアイスクリームを食べる", "A woman in a kimono eats ice cream", "A woman in a yukata eats shaved ice")):
             self.there_and_back(*case)
 
+    def test_clothes_are_not_read_as_something_else(self):
+        """そのまま訳すと、緑のエプロンは green eyebrow、パーカーの少年は Parker's boy、おさげは goodbyes になる。"""
+        for case in (("緑のエプロンの女性", "緑のスカートの女性", "The woman in the green skirt", "The woman in the green apron"),
+                     ("赤いエプロンの女性が料理を作る", "赤いスカートの女性が料理を作る", "A woman in a red skirt cooks", "A woman in a red apron cooks"),
+                     ("白いエプロンのメイド", "白いスカートのメイド", "The maid in the white skirt", "The maid in the white apron"),
+                     ("エプロンをした店員が働く", "スカートをした店員が働く", "The skirted clerk works", "The apron clerk works"),
+                     ("青いパーカーの少年", "青いセーターの少年", "A boy with a blue sweater", "A boy with a blue hoodie"),
+                     ("ベレー帽の画家", "帽子をかぶった画家", "A painter in a hat", "A painter in a beret"),
+                     ("おさげの少女", "ポニーテールの少女", "The ponytail girl", "The pigtail girl")):
+            self.there_and_back(*case)
+        self.assertEqual(lend("エプロンドレスの少女")[0], "エプロンドレスの少女")
+        self.assertEqual(lend("スカートとエプロンの女性")[0], "スカートとセーターの女性", "指示にある物には、置き換えません。")
+        self.assertEqual(lend("パーカーさんが歩く"), ("パーカーさんが歩く", []))
+
+    def test_breeds_of_dogs_and_cats_are_kept(self):
+        """そのまま訳すと、マルチーズは cheese、ハチワレは bee-ware、シェパードは羊飼いになる。"""
+        for case in (("コーギーが草原を走る", "犬が草原を走る", "A dog runs through the grass", "A Corgi dog runs through the grass"),
+                     ("マルチーズが庭を走る", "犬が庭を走る", "A dog runs through the garden", "A Maltese dog runs through the garden"),
+                     ("シベリアンハスキーが雪の中を走る", "犬が雪の中を走る", "A dog runs in the snow", "A Siberian Husky dog runs in the snow"),
+                     ("黒柴が歩く", "黒い犬が歩く", "A black dog walks", "A black Shiba Inu dog walks"),
+                     ("茶トラの猫が歩く", "猫が歩く", "A cat walks", "An orange tabby cat walks"),
+                     ("ハチワレが座る", "猫が座る", "A cat sits", "A black and white tuxedo cat sits"),
+                     ("ロシアンブルーが窓の外を見る", "猫が窓の外を見る", "The cat looks out the window", "The Russian Blue cat looks out the window")):
+            self.there_and_back(*case)
+        for said in ("ハスキーな声で歌う女性", "ベンガル虎が歩く", "ゴールデンタイムの街"):
+            self.assertEqual(lend(said), (said, []), said)
+        self.assertEqual(lend("トイ・プードルと犬が遊ぶ")[0], "キツネと犬が遊ぶ")
+        self.there_and_back("ゴールデンレトリーバーの子犬が走る", "子犬が走る", "The puppy runs", "The golden retriever puppy runs")
+        self.there_and_back("柴犬の子犬が走る", "子犬が走る", "The puppy runs", "The Shiba Inu puppy runs")
+        self.there_and_back("三毛猫の子猫が眠る", "子猫が眠る", "The kitten sleeps", "The calico kitten sleeps")  # Three-headed kitten（頭が 3 つ）になる
+        self.there_and_back("三毛猫の子猫", "子猫", "Kitty", "Calico kitten")
+
+    def test_people_and_birds_by_their_names(self):
+        for case in (("小学生が登校する", "高校生が登校する", "High school students are going to school", "Elementary school students are going to school"),
+                     ("インコが話す", "小鳥が話す", "A bird speaks", "A parakeet speaks")):
+            self.there_and_back(*case)
+
+    def test_moods_are_said_plainly(self):
+        """幻想的な森は Imagination forest、切ない表情は uncut face と訳される。"""
+        for said, plain in (("幻想的な森を少女が歩く", "夢のような森を少女が歩く"), ("切ない表情の少女", "悲しい表情の少女"), ("切なそうに笑う", "悲しそうに笑う"),
+                            ("大切なぬいぐるみ", "大切なぬいぐるみ"), ("ほのぼのした家族", "心温まる家族"), ("ほのぼのとした村の朝", "あたたかい雰囲気の村の朝"),
+                            ("のどかな村", "穏やかな村"), ("のどかで静かな春の日", "穏やかで静かな春の日")):
+            self.assertEqual(lend(said)[0], plain)
+
+    def test_a_knight_wears_the_armor(self):
+        """銀の鎧の騎士は The knights of silver armor、赤い鎧の敵は The enemy of the red armor（鎧の敵）と訳される。"""
+        for said, plain in (("銀の鎧の騎士が城の門に立つ", "銀の鎧を着た騎士が城の門に立つ"), ("赤い鎧の敵", "赤い鎧を着た敵"), ("鎧の音が響く", "鎧の音が響く"), ("鎧の騎士", "鎧を着た騎士"),
+                            ("銀の鎧を着た騎士", "銀の鎧を着た騎士")):
+            self.assertEqual(lend(said)[0], plain)
+
     def test_everyday_scenes_keep_their_meaning(self):
         """そのまま訳すと、焚き火をする男は burns（燃えている）、サンドバッグは土のう、じゃれ合うは falling apart になる。"""
         for case in (("森の中で焚き火をする男", "森の中でジャンプする男", "A man jumping in the woods", "A man tending a campfire in the woods"),
@@ -323,6 +373,30 @@ class PlayTests(unittest.TestCase):
         for text, english in (("夜の灯台", "lighthouse"), ("シーサー、青い海", "shisa lion statue"), ("屋台、夏祭り", "street food stall"), ("湯気の立つ湯のみ、茶畑", "Japanese teacup")):
             with self.subTest(text):
                 self.assertIn(english, str(lend(text)[1]))
+
+    def test_people_of_old_tales_and_history_are_told_by_their_looks(self):
+        """桃太郎は Momoro、赤ずきんは Red trees、牛若丸は Young cows、織田信長は The manager of the castle と訳される。"""
+        for said, easier in (("桃太郎が鬼と戦う", "侍の服を着た少年が鬼と戦う"), ("浦島太郎が亀に乗る", "若い漁師が亀に乗る"), ("金太郎が熊と相撲を取る", "赤いエプロンの男の子が熊と相撲を取る"),
+                             ("森を歩く赤ずきんちゃん", "森を歩く赤いフードの少女"), ("一寸法師がお椀の舟で川を下る", "小さな侍がお椀の舟で川を下る"), ("弁慶が橋の上に立つ", "大きな僧侶が橋の上に立つ"),
+                             ("かぐや姫が月を見上げる", "着物を着た美しい姫が月を見上げる"), ("織田信長が馬に乗る", "鎧を着た侍が馬に乗る"), ("信長さまが笑う", "鎧を着た侍が笑う"),
+                             ("信長と秀吉が話す", "鎧を着た二人の侍が話す"), ("武田信玄と上杉謙信が戦う", "鎧を着た二人の侍が戦う"), ("宮本武蔵が刀を構える", "二本の刀を持った侍が刀を構える"),
+                             ("坂本龍馬が海を眺める", "着物を着た侍が海を眺める"), ("紫式部が本を書く", "着物を着た長い黒髪の女性が本を書く"), ("桃太郎、犬、猿", "侍の服を着た少年、犬、猿"),
+                             ("竜宮城で魚が踊る", "海の底の美しい城で魚が踊る"), ("新選組が京都の街を歩く", "青い上着を着た三人の侍が京都の街を歩く")):
+            with self.subTest(said):
+                self.assertEqual(lend(said), lend(easier))
+
+    def test_words_that_only_look_like_those_names_are_left(self):
+        for said in ("金太郎飴を食べる", "武蔵野の森", "武蔵小杉の駅", "桃太郎の絵本を読む子供", "家康公園を歩く", "政宗谷の滝"):
+            with self.subTest(said):
+                self.assertEqual(lend(said)[0].replace("東京の森", "武蔵野の森"), said)
+
+    def test_a_flute_is_not_a_whistle(self):
+        """「少年が笛を吹く」は The boy whistles（口笛）と訳される。"""
+        made, back = lend("少年が笛を吹く")
+        self.assertEqual((made, give_back("The boy plays the flute", back)), ("少年がフルートを吹く", "The boy plays the wooden flute"))
+        for said in ("少年が口笛を吹く", "汽笛が鳴る", "警笛を鳴らす", "審判が笛を鳴らす"):
+            with self.subTest(said):
+                self.assertEqual(lend(said)[0], said)
 
     def test_the_verb_fly_is_not_read_as_an_adverb(self):
         self.assertEqual(happening_now("A rocket will fly into the sky"), "A rocket flies into the sky")

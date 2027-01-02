@@ -55,6 +55,23 @@ class ResultLayoutTests(unittest.TestCase):
                         self.assertLessEqual(bottom, owner.height())
                         self.assertEqual(button.visibleRegion().boundingRect().height(), button.height())
 
+    def test_no_setting_is_cut_in_the_middle(self):
+        """設定の欄を、部品の途中で切らない。余った高さは、返事の欄に回す。"""
+        window = self.window
+        window.picture_choice.show()
+        for made in (True, False):
+            window.scene_button.setVisible(made)
+            window._show_history(made)
+            for height in range(620, 1081, 20):
+                window.resize(1280, height)
+                self.settle()
+                window.chat_tools.verticalScrollBar().setValue(0)
+                self.app.processEvents()
+                for name in ("video_mode", "picture_choice", "art_button", "model_note", "sample_button", "details_button"):
+                    part = getattr(window, name)
+                    with self.subTest(name, height=height, made=made):
+                        self.assertIn(part.visibleRegion().boundingRect().height(), (0, part.height()))
+
     def test_a_reader_who_scrolled_up_is_not_moved(self):
         chat = self.window.chat
         for number in range(20):

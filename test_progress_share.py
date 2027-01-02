@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from moviemaker.instruction import Request
 from moviemaker.progress_share import Share
 
 try:
@@ -24,6 +25,20 @@ class ShareTest(unittest.TestCase):
         share.tell("場面 2 / 4　AI作画", "下絵を描いています")
         self.assertGreaterEqual(share.percent, 25)
         self.assertLess(share.percent, 50)
+
+    def test_a_scene_with_more_work_takes_more_of_the_whole(self):
+        share = Share([1, 2, 2])
+        share.tell("場面 1 / 3　生成", "10 / 10 ステップ")
+        self.assertLess(share.percent, 20)
+        share.tell("場面 2 / 3　準備", "始めています")
+        self.assertIn(share.percent, range(20, 25))
+        share.tell("場面 3 / 3　準備", "始めています")
+        self.assertIn(share.percent, range(60, 65))
+
+    def test_the_work_of_another_number_of_scenes_is_not_used(self):
+        share = Share([1, 2, 2])
+        share.tell("場面 2 / 2　準備", "始めています")
+        self.assertIn(share.percent, range(50, 55))
 
     def test_counted_steps_move_within_the_scene(self):
         share = Share()
@@ -95,6 +110,12 @@ class ScreenTest(unittest.TestCase):
         self.assertIn(f"全体 {editor.work_bar.value()}%", editor.work_stage.text())
         self.assertIn(f"{editor.work_bar.value()}%", editor.chat_stop.text())
         self.assertTrue(editor.work_bar.isTextVisible())
+
+    def test_a_scene_that_takes_twice_as_long_counts_twice(self):
+        """2 場面目からは、見本も計算するので倍かかる。同じ幅で数えると、始めだけ速く進んで見える。"""
+        self.editor._progress_begin(Request("侍が歩く。敵が現れる。侍が戦う", None, 12, 24, "movie.mp4", engine="turbo"))
+        self.editor._instruction_stage("場面 2 / 3　準備", "始めています")
+        self.assertIn(self.editor.work_bar.value(), range(20, 25))
 
     def test_the_stop_button_gets_its_name_back(self):
         editor = self.editor

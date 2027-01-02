@@ -3,10 +3,11 @@
 前の半分は画面の側（見分け、覚える、寸法）、後ろの半分は AI 用の Python の側（draw）が使う。
 AI 用の Python では、moviemaker の中の単体のスクリプトとして読まれるので、ほかのモジュールは使う所で読む。
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 import gc
 import gzip
+from itertools import count
 import json
 import math
 import os
@@ -143,9 +144,10 @@ STEPS, GUIDANCE = 25, {SDXL: 6., SD15: 7.}
 _FEW = re.compile(r"lightning|turbo|lcm|dmd|hyper[-_ ]?sd|(?<![a-z])hyper(?![a-z])", re.I)
 FEW_STEPS, FEW_GUIDANCE = 8, 1.5
 SCALES = (1., .8, .65)  # メモリーが足りないときに、順に下げる寸法
-# 前の場面の絵を元に描くときに、描き直す割合（歩数のうち、終わりからこの割合だけを描く）。
-# 小さいと出来事が替わらず、大きいと人と場所が替わる。標準の絵（generate_ai.CHAIN_STEP）と同じ所にそろえてある
-CHAIN_STRENGTH = .6
+LOOKING = 1.  # 見本のある絵で、見本を見せる割合（歩数のうち、始めからこの割合）
+# 見本のある絵を、見本と違うシードで描くとき（場面の作り直し）に、ノイズのうち、そのシードの物に替える割合。
+# 実物の絵で比べた。1 にすると、構図ごと替わって、人と場所も別の物になる。小さいと、前とほとんど同じ絵になる
+ANOTHER = .5
 SLOW = {SDXL: "GPU を使わずに描くため、1 枚に数十分から 1 時間以上かかることがあります。",
         SD15: "GPU を使わずに描くため、1 枚に 10 分以上かかることがあります。"}
 
@@ -250,15 +252,12 @@ def _out_of_memory(exc):
     return isinstance(exc, MemoryError) or type(exc).__name__ == "OutOfMemoryError" or "out of memory" in text or "not enough memory" in text
 
 
-def _pipeline(path, kind, folder, way, redraw=False):
-    """path の重みで描く一式。redraw なら、渡した絵を描き直す一式。通信はしない。"""
+def _pipeline(path, kind, folder, way):
+    """path の重みで描く一式。通信はしない。"""
     import torch
     import diffusers
     write_configs(kind, folder)
-    if redraw:
-        maker = diffusers.StableDiffusionXLImg2ImgPipeline if kind == SDXL else diffusers.StableDiffusionImg2ImgPipeline
-    else:
-        maker = diffusers.StableDiffusionXLPipeline if kind == SDXL else diffusers.StableDiffusionPipeline
+    maker = diffusers.StableDiffusionXLPipeline if kind == SDXL else diffusers.StableDiffusionPipeline
     # 重みは 16 ビットのまま持つ。32 ビットにすると、SDXL は 13 GB を超え、多くの PC でメモリーに載らない
     pipe = maker.from_single_file(str(path), config=str(folder), local_files_only=True, torch_dtype=torch.float16)
     pipe.scheduler = _sampler(way, pipe.scheduler.config)
@@ -289,13 +288,73 @@ def _place(pipe, kind):
     return False
 
 
-def draw(path, words, size, seed, folder, stage, fetching="fetching", enlarger=lambda small: None, start=None):
+@contextmanager
+def same_look(unet):
+    """見本の絵の、人と場所と画風を、次に描く絵に写す。showing(True) のあとに見本を、showing(False) のあとに絵を計算する。
+
+    絵の各点が、絵の中の似た所を見る段（自己注意）で、見本の同じ段の点も一緒に見せる。見た目を決める後ろ半分の層だけに見せるので、
+    出来事と構図は、指示のとおりに描かれる。"""
+    import torch
+    kept, sample = {}, [None]
+
+    def share(module, args, kwargs):
+        if sample[0]:
+            kept[module] = args[0]
+        elif module in kept:
+            return args, {**kwargs, "encoder_hidden_states": torch.cat([args[0], kept.pop(module)], 1)}
+
+    def showing(turn):
+        sample[0] = turn
+    hooks = [module.register_forward_pre_hook(share, with_kwargs=True)
+             for name, module in unet.named_modules() if name.startswith("up_blocks.") and name.endswith(".attn1")]
+    try:
+        yield showing
+    finally:
+        for hook in hooks:
+            hook.remove()
+
+
+def noises(noise, first, seed):
+    """見本と絵の、始めのノイズ。noise はシードからノイズを作る関数、first は見本のシード、seed は絵のシード。"""
+    sample = noise(first)
+    return sample, sample if first == seed else math.sqrt(1 - ANOTHER ** 2) * sample + ANOTHER * noise(seed)
+
+
+@contextmanager
+def beside_the_sample(unet, rounds):
+    """（見本, 絵）の 2 枚を並べて頼んだ計算を、見本、絵の順に 1 枚ずつ進めて、絵に見本の見た目を写す。
+
+    並べたまま計算すると、倍のメモリーが要り、多くの GPU で、続きの場面だけが小さい絵になる。
+    rounds は、見本を見せる歩数。そのあとは、絵だけを計算する。"""
+    import torch
+    forward, passed = unet.forward, count()
+    with same_look(unet) as showing:
+        def each(points, moment, *args, **kwargs):
+            def part(value, at):
+                if isinstance(value, dict):
+                    return {name: part(held, at) for name, held in value.items()}
+                return value[at::2] if isinstance(value, torch.Tensor) and value.dim() and len(value) == len(points) else value
+
+            def one(at):
+                return forward(points[at::2], moment, *(part(value, at) for value in args), **part(kwargs, at))[0]
+            looking = next(passed) < rounds
+            showing(looking)
+            sample = one(0) if looking else torch.zeros_like(points[::2])
+            showing(False)
+            return (torch.stack([sample, one(1)], 1).flatten(0, 1),)
+        unet.forward = each
+        try:
+            yield
+        finally:
+            unet.forward = forward
+
+
+def draw(path, words, size, seed, folder, stage, fetching="fetching", enlarger=lambda small: None, look=None):
     """手持ちのモデル path で 1 枚を描いて返す。words は英語。folder は設定を書く作業用の場所。
 
     stage は進み具合を伝える関数、fetching は、長い読み込みの間を「止まった」と数えさせないための知らせの名前。
-    start（前の場面の終わりの絵）があれば、文章だけからは描かず、その絵を元に描く。構図と色が残り、出来事だけが替わる。"""
+    look（見本の絵の、英語の文とシード）があれば、見本も一緒に計算して、人と場所と画風をそろえる。"""
     import torch
-    from PIL import Image, ImageOps
     kind, reason = examine(path)
     if not kind:
         raise ValueError(f"「{Path(path).name}」を使えません。{reason}")
@@ -305,25 +364,29 @@ def draw(path, words, size, seed, folder, stage, fetching="fetching", enlarger=l
     enlarge = enlarger(shapes[0]) if any(side < want for side, want in zip(shapes[0], size)) else None
     stage(NAME, f"{Path(path).stem}（{KINDS[kind]}）を読み込んでいます。")
     stage(fetching, True)
-    pipe = _pipeline(path, kind, folder, way, start is not None)
+    pipe = _pipeline(path, kind, folder, way)
     stage(fetching, False)
     gpu = _place(pipe, kind)
     if not gpu:
         stage(NAME, SLOW[kind])
-    shown = steps if start is None else max(1, int(steps * CHAIN_STRENGTH))  # 描き直すときに、実際に進む歩数
 
     def tell(_pipe, step, _time, kept):
-        stage(NAME, f"{step + 1} / {shown} ステップ")
+        stage(NAME, f"{step + 1} / {steps} ステップ")
         return kept
+
+    def noise(number):  # シードだけを渡したときに diffusers が作る物と同じ。見本が、最初の場面の絵と同じになる
+        return torch.randn((1, 4, height // 8, width // 8), generator=torch.Generator("cpu").manual_seed(number), dtype=pipe.unet.dtype)
     for number, (width, height) in enumerate(shapes):
-        # 描く寸法は、絵を渡すときは、その絵の寸法になる。縦横の比が少し違う分は、端を切ってそろえる
-        told = (dict(width=width, height=height) if start is None else
-                dict(image=ImageOps.fit(start.convert("RGB"), (width, height), Image.Resampling.LANCZOS), strength=CHAIN_STRENGTH))
+        if look:
+            told = dict(prompt=[look[0], words], negative_prompt=[NEGATIVE] * 2, latents=torch.cat(noises(noise, look[1], seed)))
+            drawing = beside_the_sample(pipe.unet, math.ceil(steps * LOOKING))
+        else:
+            told, drawing = dict(prompt=words, negative_prompt=NEGATIVE), nullcontext()
         try:
-            with torch.inference_mode():
-                image = pipe(prompt=words, negative_prompt=NEGATIVE, num_inference_steps=steps,
+            with torch.inference_mode(), drawing:
+                image = pipe(width=width, height=height, num_inference_steps=steps,
                              guidance_scale=guidance or GUIDANCE[kind], generator=torch.Generator("cpu").manual_seed(seed),
-                             callback_on_step_end=tell, **told).images[0]
+                             callback_on_step_end=tell, **told).images[-1]
             break
         except Exception as exc:
             if not _out_of_memory(exc) or number + 1 == len(shapes):

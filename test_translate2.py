@@ -266,6 +266,48 @@ class SharedWordTest(_FakeTranslator):
                 self.assertEqual(generate_ai.translate(word), english)
         self.assertEqual(self.received, [])
 
+    def test_moods_are_fixed(self):
+        """そのままでは、幻想的が Imagination、切ない雰囲気が not cut、懐かしい雰囲気が a long time ago になる。"""
+        for word, english in (("幻想的", "dreamlike"), ("幻想的な雰囲気", "dreamlike atmosphere"), ("神秘的", "mysterious"), ("懐かしい雰囲気", "nostalgic atmosphere"),
+                              ("ノスタルジックな雰囲気", "nostalgic atmosphere"), ("切ない雰囲気", "bittersweet atmosphere"), ("ほのぼの", "heartwarming"),
+                              ("ほのぼのとした雰囲気", "heartwarming atmosphere"), ("癒される雰囲気", "relaxing atmosphere"), ("和風の雰囲気", "Japanese-style atmosphere")):
+            with self.subTest(word):
+                self.assertEqual(generate_ai.translate(word), english)
+        self.assertEqual(self.received, [])
+
+    def test_looks_are_fixed_in_every_wording(self):
+        """そのままでは、絵本のような絵が like a book、ジブリ風が Gybri-style、アメコミ風が A fashion of fashion になる。"""
+        for word, english in (("絵本のような絵", "picture book style"), ("絵本みたいな", "picture book style"), ("油絵のようなタッチ", "oil painting style"),
+                              ("水彩画っぽい", "watercolor painting style"), ("写真のような", "photorealistic"), ("ジブリ風", "Studio Ghibli style"),
+                              ("アメコミ風", "American comic book style"), ("手描き風", "hand-drawn style"), ("切り絵", "paper cutout art"),
+                              ("少女漫画風", "shoujo manga style"), ("セピア色", "sepia tone"), ("ストップモーション", "stop motion animation")):
+            with self.subTest(word):
+                self.assertEqual(generate_ai.translate(word), english)
+        self.assertEqual(self.received, [])
+
+    def test_a_look_before_the_picture_is_told_after_it(self):
+        """「切り絵風の町」を 1 つの文で訳すと sawing style になる。画風は絵の全体のことなので、場面と分けて、決めた英語で添える。"""
+        for text, english in (("切り絵風の雪原", "snowfield, paper cutout art style"), ("スタジオジブリ風の雪原、舞妓", "snowfield, Studio Ghibli style, maiko"),
+                              ("アメコミのような雨の街", "rainy city, American comic book style")):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.translate(text), english)
+        self.assertEqual(self.received, [])
+        self.assertEqual(generate_ai.look_last("版画風の海を、船が進む"), "版画風の海を、船が進む", "文の途中には、差し込みません。")
+
+    def test_a_breed_walks_alone(self):
+        """猫が 1 匹に訳される工夫は、種類の名前で頼んだときにも効く。"""
+        with patch.dict(self.TABLE, {"猫が歩く。": "Cats walk.", "黒い犬が走る。": "Black dogs run."}):
+            self.setUp()
+            self.assertEqual(generate_ai.translate("茶トラの猫が歩く"), "An orange tabby cat walks")
+            self.assertEqual(generate_ai.translate("黒柴が走る"), "A black Shiba Inu dog runs")
+
+    def test_one_person_stays_one(self):
+        """1 人だけの登場人物が、ninjas、high school girls のような何人もの絵になる。店員は Hey になる。"""
+        for word, english in (("忍者", "ninja"), ("女子高生", "high school girl"), ("ロボット", "robot"), ("店員", "shop clerk"), ("宇宙人", "alien"),
+                              ("狼", "wolf"), ("OL、雨の街", "woman in a business suit, rainy city"), ("OL", "woman in a business suit")):
+            with self.subTest(word):
+                self.assertEqual(generate_ai.translate(word), english)
+
     def test_words_with_two_meanings_are_left_to_the_model(self):
         """「坊主、少年」の坊主は、髪型や男の子のこと。僧侶に決めると、指示に無い人が入る。"""
         self.assertIsNone(generate_ai.fixed_words("坊主"))

@@ -1,4 +1,5 @@
 """「きれいな絵」を、使える PC では初めから使い、使えないときと止まったときは標準の絵で必ず動画にすること。"""
+import itertools
 import os
 import sys
 import subprocess
@@ -10,7 +11,8 @@ from unittest.mock import MagicMock, patch
 
 sys.argv = ["mm"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QSettings  # noqa: E402
+from PySide6.QtCore import QPoint, QSettings  # noqa: E402
+from PySide6.QtGui import QTextCursor  # noqa: E402
 
 from moviemaker import ai_movie, cleanup, desktop, fine_choice, fine_model_store, first_setup, generate_ai, getting_started, pc_memory, story, video_preflight  # noqa: E402
 from moviemaker.desktop import Editor, create_application  # noqa: E402
@@ -49,6 +51,13 @@ class SizeTest(Case):
         fine_choice.remember(900)
         self.assertEqual(fine_choice.minutes(), "約 15 分")
         self.assertEqual(fine_choice.drawn_size((1280, 720)), (1024, 576))
+
+    def test_a_scene_with_the_sample_takes_the_time_of_two_pictures(self):
+        """見本も一緒に計算する場面の時間を、そのまま 1 枚の目安にすると、次の動画の目安が倍になる。"""
+        fine_choice.remember(1800, 2)
+        self.assertEqual((fine_choice.minutes(), fine_choice.minutes(2)), ("約 15 分", "約 30 分"))
+        self.assertEqual(fine_choice.time_left(0, 30, 2), 2 * fine_choice.seconds())
+        self.assertAlmostEqual(fine_choice.time_left(.5, 300, 2), 300)
 
     def test_a_broken_record_is_ignored(self):
         guess = fine_choice.seconds()
@@ -167,9 +176,9 @@ class DrawTest(Case):
         self.drawn.append(config)
         self.picture(folder, (1024, 576), stage)
 
-    def make(self, density=fine_choice.FINE, check=lambda: None):
+    def make(self, density=fine_choice.FINE, check=lambda: None, prompt="カメラが右に動く。夕暮れの海 2秒", **rest):
         self.movie.unlink(missing_ok=True)
-        req = Request("カメラが右に動く。夕暮れの海 2秒", None, 1, 8, str(self.movie), size=(640, 360), engine="turbo", density=density)
+        req = Request(prompt, None, 1, 8, str(self.movie), size=(640, 360), engine="turbo", density=density, **rest)
         ai_movie.generate(req, self.movie, check, lambda *each: self.told.append(each), self.shown.append)
         return [config["engine"] for config in self.drawn]
 
@@ -185,6 +194,75 @@ class DrawTest(Case):
         self.assertIn(fine_choice.DONE, self.details())
         self.assertTrue(any("50%　残り 約" in detail for detail in self.details()), self.details())
         self.assertIsNotNone(pc_memory.read(fine_choice.RECORD))
+
+    def test_a_later_scene_is_drawn_beside_the_first_one(self):
+        """2 場面目からは、最初の場面の絵の文とシードも渡す。時間の目安は 2 枚分で伝え、次の動画の目安には 1 枚分を覚える。"""
+        fine_choice.remember(600)
+        self.assertEqual(self.make(sample=("カメラが左に動く。朝の砂浜", 41)), ["fine"])
+        self.assertEqual((self.drawn[0]["words"], self.drawn[0]["look_words"], self.drawn[0]["look_seed"]), ("夕暮れの海", "朝の砂浜", 41))
+        self.assertTrue(any("約 20 分が目安" in detail for detail in self.details()), self.details())
+        with patch.object(ai_movie, "_now", side_effect=itertools.count(0, 100).__next__):
+            self.make(sample=("朝の砂浜", 41))
+        spent = pc_memory.read(fine_choice.RECORD)["seconds"]
+        with patch.object(ai_movie, "_now", side_effect=itertools.count(0, 100).__next__):
+            self.make()
+        self.assertEqual(pc_memory.read(fine_choice.RECORD)["seconds"], 2 * spent)
+
+    def test_scenes_of_one_movie_share_the_sample(self):
+        """1 本の動画の間は、見本の数値を置く場所を渡す。置いてある見本を読む場面は、1 枚分の時間で描けるので、目安も 1 枚分にする。"""
+        place = self.root / "見本"
+        fine_choice.remember(600)
+        with ai_movie.one_sample(place):
+            self.make()
+            self.assertEqual(self.drawn[-1]["kept"], str(place))
+            for there, guess in ((False, "約 20 分が目安"), (True, "約 10 分が目安")):
+                with self.subTest(there):
+                    if there:
+                        place.write_bytes(b"kept")
+                    self.told.clear()
+                    fine_choice.remember(600)
+                    self.make(sample=("朝の砂浜", 41))
+                    self.assertTrue(any(guess in detail for detail in self.details()), self.details())
+        self.assertFalse(place.exists(), "2 GB のファイルが残っています。")
+        self.make()
+        self.assertNotIn("kept", self.drawn[-1])
+
+    def test_the_sample_file_is_removed_when_a_movie_stops(self):
+        place = self.root / "見本"
+        with self.assertRaises(ValueError), ai_movie.one_sample(place):
+            place.write_bytes(b"kept")
+            raise ValueError("止めた")
+        self.assertFalse(place.exists())
+        with ai_movie.one_sample(None):  # 1 枚だけ描く動画では、置かない
+            self.make()
+        self.assertNotIn("kept", self.drawn[-1])
+
+    def test_the_words_say_who_looks_the_same(self):
+        """位置をずらして見せるだけでは、服の色が替わることがある。見本にいる人と動物だけを、左の絵と同じだと言い、強く見せる。
+
+        景色だけの場面を強く見せると、見本の海や暗さが、次の森の場面にも残る。"""
+        for look, scene, same in (("少年が自転車で坂道を下る", "少年が砂浜に座る", "少年"), ("少女と犬が歩く", "少女が犬と走る", "少女 and 犬"),
+                                  ("少女が歩く", "黒猫が眠る", ""), ("朝の砂浜", "夕暮れの海", "")):
+            with self.subTest(scene):
+                self.drawn = []
+                self.make(prompt=scene, sample=(look, 41))
+                drawn = self.drawn[0]
+                self.assertNotIn("on the left", drawn["look_words"])
+                self.assertEqual("on the left" in drawn["words"], bool(same))
+                self.assertIn(f"{scene} (the same {same} with" if same else scene, drawn["words"])
+                self.assertEqual(drawn["look_weight"], 2 if same else 1)
+
+    def test_what_stays_the_same_depends_on_who_it_is(self):
+        """着替えた場面の服を、見本の服に戻さない。動物に服を着せない。"""
+        for look, scene, same in (("赤いドレスの少女が歩く", "赤いドレスの少女が走る", "face, hair and clothes"), ("少女が学校へ行く", "浴衣の少女が祭りを歩く", "face and hair"),
+                                  ("少年が家にいる", "少年が制服に着替える", "face and hair"), ("少年が歩く", "少年が駅に着く", "face, hair and clothes"), ("少年が歩く", "少年が駅に到着する", "face, hair and clothes"),
+                                  ("黒猫が歩く", "黒猫が眠る", "face and fur"), ("少女と犬が歩く", "少女が犬と走る", "face, hair and clothes")):
+            with self.subTest(scene):
+                self.assertIn(f"with the same {same} as in", fine_choice.beside(look, scene)[0])
+
+    def test_the_first_scene_has_no_sample(self):
+        self.make(seed=41, sample=("カメラが右に動く。夕暮れの海 2秒", 41))
+        self.assertNotIn("look_words", self.drawn[0])
 
     def test_the_other_pictures_do_not_touch_the_fine_one(self):
         self.assertEqual(self.make(fine_choice.STANDARD), ["turbo"])
@@ -280,6 +358,11 @@ class FormTest(Case):
         self.assertEqual(form.density.currentData(), fine_choice.FINE)
         self.assertIn("作画 1024×576 → 出力 1280×720 に拡大", form.estimate.text())
         self.assertIn("絵を描く時間の目安は約 1 分", form.estimate.text())
+        fine_choice.remember(600)
+        form.seconds.setValue(8)
+        for text, time_told in (("少女が森を歩く", "約 10 分"), ("少女が森を歩く。少女が川で水を飲む", "約 20 分")):  # 見本の計算は、1 枚目の分で済む
+            form.prompt.setPlainText(text)
+            self.assertIn(f"絵を描く時間の目安は{time_told}", form.estimate.text())
         form.refresh_pictures(False)
         self.assertEqual(form.density.currentData(), fine_choice.STANDARD)
         self.assertEqual(form.density.findData(fine_choice.FINE), -1)
@@ -365,6 +448,17 @@ class EditorTest(EditorCase):
         editor._instruction_job = None
         self.assertEqual(self.editor()._picture_density(), fine_choice.STANDARD)  # 開き直しても残る
 
+    def test_the_time_of_the_whole_movie_is_told_first(self):
+        """1 枚の目安だけだと、3 場面の動画に何分掛かるのかが、始めてからしか分からない。"""
+        fine_choice.remember(600)
+        editor = self.editor()
+        self.send(editor, "少年が歩く。少年が走る。少年が座る。12秒")
+        started = next(entry["content"] for entry in reversed(editor.conversation.entries) if entry["content"].startswith("作成中"))
+        self.assertIn("絵を描く時間は、全部で約 30 分が目安です。", started)
+        editor._instruction_job = None
+        self.send(editor, "夕暮れの海 4秒")
+        self.assertNotIn("全部で", editor.conversation.entries[-1]["content"])
+
     def test_a_pc_without_the_model_is_not_changed(self):
         self.ready.return_value = False
         editor = self.editor()
@@ -391,6 +485,23 @@ class EditorTest(EditorCase):
         self.assertTrue(editor.fine_button.isHidden())
         self.assertNotIn("7.6 GB", self.finish(editor, req))
         self.assertTrue(editor.fine_button.isHidden())
+
+    def test_the_result_is_read_before_the_offer(self):
+        """勧めの文は長いので、終わりから見せると、できた知らせと直し方の行が、欄の外に出る。"""
+        self.ready.return_value = False
+        editor = self.editor()
+        editor.resize(1280, 800)
+        editor.show()
+        editor._show_editor_tab(2)
+        editor._preview_dialog = object()  # 再生の窓は、別の試験で確かめる
+        self.finish(editor, self.send(editor, "夕暮れの海 4秒"))
+        editor._preview_dialog = None
+        for _ in range(30):
+            self.app.processEvents()
+        log = editor.chat.log
+        top = log.cursorForPosition(QPoint(3, 3))
+        top.select(QTextCursor.SelectionType.LineUnderCursor)
+        self.assertIn("作成しました", top.selectedText())
 
     def test_a_pc_that_cannot_use_it_is_not_offered(self):
         self.ready.return_value = False
