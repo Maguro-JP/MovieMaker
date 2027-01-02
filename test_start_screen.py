@@ -20,7 +20,7 @@ from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QPushButton
 
-from moviemaker import desktop, fine_model_store, first_setup, getting_started, long_movie, playback, video_preflight  # noqa: E402
+from moviemaker import desktop, fine_model_store, first_setup, getting_started, long_movie, minimax_h3, playback, video_preflight  # noqa: E402
 from moviemaker.chat import Chat  # noqa: E402
 from moviemaker.desktop import Editor, _request_from_record, _request_record, create_application  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
@@ -35,6 +35,7 @@ TEXT = "夕暮れの海岸に白い波が打ち寄せる 4秒"
 
 class Case(unittest.TestCase):
     """AI の準備、GPU、モデルの有無、利用者の設定を、動かす PC に任せずに決める。"""
+    H3 = False  # MiniMax H3 の動く PC か。動く PC では、初めの生成モデルが H3 に替わる
 
     def setUp(self):
         self.app = create_application()
@@ -50,6 +51,8 @@ class Case(unittest.TestCase):
         self.enterContext(patch.object(video_preflight, "nvidia_absent", return_value=False))
         # 「きれいな絵」の勧めと欄は、メモリーの大きさと取得の有無で変わる。勧めは test_fine_choice.py で確かめる
         self.enterContext(patch.object(fine_model_store, "total_memory", return_value=16 * 2 ** 30))
+        self.enterContext(patch.object(minimax_h3, "WINDOWS", self.H3))
+        self.enterContext(patch.object(video_preflight, "known_blocked", return_value=""))
         self.offer = self.enterContext(patch.object(getting_started, "offer_setup"))
         self.job = self.enterContext(patch("moviemaker.desktop.InstructionJob"))
 
@@ -1582,6 +1585,85 @@ class AfterFirstMovieTest(Case):
             self.assertEqual(self.windows(editor, "少し明るく"), [])
         told.assert_not_called()
         self.assertIn("「動画を追加」", self.replies(editor)[-1])
+
+
+class BestModelTest(Case):
+    """MiniMax H3 の動く PC。資料絵を選ばなければ、ほかの「文章から動画」と同じに、文だけで作り、作り直せる。"""
+    H3 = True
+    made, send = AfterFirstMovieTest.made, AfterFirstMovieTest.send
+
+    def test_the_movie_can_be_made_again_from_the_chat(self):
+        editor, _ = self.made()
+        first = editor.last_request
+        self.assertEqual((first.engine, first.reference), ("h3", ""))
+        for text, prompt, seconds, size in (
+                ("再生成", TEXT, 4, (864, 480)), ("再生成 夜にして", TEXT + "。夜にして", 4, (864, 480)),
+                ("再生成 縦長にして", TEXT, 4, (480, 864)), ("再生成 12秒", TEXT, 12, (864, 480))):
+            with self.subTest(text):
+                editor._instruction_job = None
+                self.send(editor, text)
+                self.job.assert_called_once()
+                made = self.job.call_args.args[0]
+                self.assertEqual((made.engine, made.prompt, made.seconds, made.size, made.reference), ("h3", prompt, seconds, size, ""))
+                self.assertNotEqual(made.seed, first.seed)
+
+    def test_the_same_order_can_be_sent_again(self):
+        editor, _ = self.made()
+        first = editor.last_request
+        self.assertTrue(editor.repeat_button.isEnabled())
+        for act in (editor.repeat_button.click, lambda: self.send(editor, "同じ依頼で生成")):
+            self.job.reset_mock()
+            act()
+            made = self.job.call_args.args[0]
+            self.assertEqual((made.engine, made.prompt, made.seed, made.size), ("h3", first.prompt, first.seed, first.size))
+            editor._instruction_job = None
+
+    def test_the_mark_of_a_new_movie_asks_for_no_picture(self):
+        editor, _ = self.made()
+        with patch.object(QFileDialog, "getOpenFileName", side_effect=AssertionError("資料絵を聞きました")):
+            self.send(editor, "生成: 猫が海辺を走る 4秒")
+        made = self.job.call_args.args[0]
+        self.assertEqual((made.engine, made.prompt, made.reference), ("h3", "猫が海辺を走る 4秒", ""))
+
+    def test_the_way_to_go_on_fits_a_movie_made_from_a_sentence(self):
+        editor, movie = self.made()
+        self.assertIn("次の動画は、そのまま指示を送信します", self.replies(editor)[-1])
+        self.assertTrue(editor.history_reuse.isVisibleTo(editor))
+        told = editor.reuse_request({"engine": "h3", "prompt": TEXT, "path": movie, "seed": 5})
+        self.assertNotIn("資料絵を選んで", told)
+
+    def test_someone_who_wants_the_drawing_is_not_asked_every_time(self):
+        """MiniMax H3 の取得をせずに「AI 作画で作る」を選んだ人に、次の文でも同じ取得を勧めない。"""
+        editor = self.editor()
+        self.assertEqual(editor.video_backend()[0], "h3")
+        editor._use_drawing()
+        self.assertEqual(editor.video_backend()[0], "turbo")
+        self.shut(editor)
+        self.assertEqual(self.editor().video_backend()[0], "turbo")
+
+    def test_a_model_that_needs_a_picture_gives_way_for_the_next_text_too(self):
+        editor = self.editor()
+        editor._settings.setValue("video/nativeSelected", "portrait")
+        editor._pick_default_model()
+        editor.start_input.setPlainText(TEXT)
+        editor.start_chat.click()
+        self.finish(editor, str(self.root / "1.mp4"))
+        editor._preview_dialog = None
+        with patch.object(editor, "open_studio") as studio:
+            self.send(editor, "雪の森を小さなキツネが歩く 4秒")
+        studio.assert_not_called()
+        self.assertEqual(self.job.call_args.args[0].engine, "h3")
+        self.assertEqual(editor._settings.value("video/nativeSelected"), "portrait")
+
+
+class AfterFirstBestMovieTest(AfterFirstMovieTest):
+    """同じ所を、初めの生成モデルが MiniMax H3 の PC でも確かめる。"""
+    H3 = True
+
+
+class BestModelScreensTest(BothScreensTest):
+    """同じ所を、初めの生成モデルが MiniMax H3 の PC でも確かめる。"""
+    H3 = True
 
 
 class FetchNoteTest(Case):

@@ -298,6 +298,7 @@ _SHAPE = re.compile(_FOR_PHONE + "(?:" + "|".join(f"(?P<{name}>{words})" for nam
 # 文章だけから作る生成モデルの、縦と正方形の大きさ。横は、生成モデルごとのいつもの大きさのまま。
 # Wan は 832×480、480×832、624×624 で作ってから、この大きさに合わせる（generate_ai.wan_size）。
 SHAPED = {"turbo": {"tall": (720, 1280), "square": (1080, 1080)},
+          "h3": {"tall": (480, 864), "square": (640, 640)},
           "wan14": {"tall": (480, 832), "square": (624, 624)},
           "wan": {"tall": (360, 640), "square": (480, 480)}}
 _ASPECT = {"tall": (720, 1280), "square": (1080, 1080)}

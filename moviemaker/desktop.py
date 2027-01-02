@@ -49,6 +49,13 @@ from .save_location import (DEFAULT_VIDEO_FOLDER, existing_folder, missing_folde
 # 資料絵と文から動画を作る生成モデル
 PICTURE_ENGINES = ("wan14i", "h3", "wan22", "ltx", "vace")
 TEXT_ENGINES = ("wan14", "wan", "turbo")  # 文章だけで作れて、資料絵を使わない生成モデル
+
+
+def from_text(engine, reference):
+    """文章だけから作る依頼か。MiniMax H3 は、資料絵 reference があれば絵から、無ければ文章から作る。"""
+    return engine in TEXT_ENGINES or engine == "h3" and not reference
+
+
 TRANSITIONS = {"動き補完": "inbetween", "ディゾルブ": "dissolve", "カット": "cut"}
 
 STYLE = """
@@ -1122,6 +1129,10 @@ class Editor(QMainWindow):
             at = self.video_mode.findData(engine)
             hide_choice(self.video_mode, at, not offered(engine))
 
+    def _by_text(self, engine=None):
+        """生成モデル engine（省くと、選んである物）に次の文を送ると、文章だけから作るか。"""
+        return from_text(engine or self.video_backend()[0], self.artwork)
+
     def _engine_of(self, key):
         return self.video_folders.get(key,(key,))[0]
 
@@ -1139,8 +1150,8 @@ class Editor(QMainWindow):
         """「生成モデル」を AI 作画に替える。GPU 用の準備をせずに作ると決めた人に、送るたびに同じことを聞かないため。
 
         資料絵の要る物を選んであった人には、選んであった物を設定に残し、資料絵を選ぶと戻す。"""
-        if self.video_backend()[0] in GPU_ENGINES:
-            if self.video_backend()[0] in PICTURE_ENGINES:
+        if self.video_backend()[0] in (*GPU_ENGINES, "h3"):
+            if not self._by_text():
                 self._lend_model("turbo")
             else:
                 self._lent = ""
@@ -1322,7 +1333,7 @@ class Editor(QMainWindow):
             self._fit_chat_tools()
         engine = self.video_backend()[0]
         previous = self._previous_request()
-        usable = (previous is not None and not previous.reference if engine in TEXT_ENGINES
+        usable = (previous is not None and not previous.reference if self._by_text(engine)
                   else self.video_draft is not None and engine in PICTURE_ENGINES)
         self.repeat_button.setEnabled(usable and self._instruction_job is None)
         self.repeat_button.setToolTip("前の依頼を、選んでいる生成モデルで、同じ条件のまま作り直します。" if usable else
@@ -1559,7 +1570,7 @@ class Editor(QMainWindow):
         self._sent_text = ""  # ボタンで頼んだので、入力欄に戻す文は無い
         self._handling_chat = True
         try:
-            if self.video_backend()[0] in TEXT_ENGINES:
+            if self._by_text():
                 self.repeat_text_video()
             else:
                 self.retry_video()
@@ -1579,6 +1590,8 @@ class Editor(QMainWindow):
             raise ValueError("資料絵を受け取れる動画モデルを選んでください。")
         from .chat_video import require_length, video_size
         require_length(engine,req.seconds)
+        if not req.reference:  # 資料絵を選ばずに、文章から作った依頼
+            return self.repeat_text_video()
         if not Path(req.reference).is_file():
             raise ValueError("前回の資料絵が見つかりません。")
         # 寸法の決まりは生成モデルごとに違うので、前の寸法を持ち越さず、選択中のモデルで資料絵から選び直す。
@@ -1846,7 +1859,7 @@ class Editor(QMainWindow):
         self._offer_text_only(False)
         # 失敗して戻った文を少し直して送ったときも、同じ新しい動画の頼みとして扱う
         near = bool(self._new_text) and SequenceMatcher(None, raw.strip(), self._new_text, autojunk=False).ratio() >= 0.7
-        fresh = near and self.video_backend()[0] in TEXT_ENGINES
+        fresh = near and self._by_text()
         if self._instruction_job is None:
             self._sent_text, self._from_start = raw, self._starting
             self._sent_text_only = bool(self._text_only)
@@ -1914,9 +1927,12 @@ class Editor(QMainWindow):
         fix = not default and not same and bool(self.last_video) and asks_fix(raw)
         if change_only or fix:
             mode,model_path = "portrait",""
-        if same and mode in TEXT_ENGINES:
+        if same and self._by_text(mode):
             return self.repeat_text_video()
-        if (self.video_draft and (same or t=="再生成")) or (same and mode in PICTURE_ENGINES):
+        # 文章から作った動画の「再生成」は、下で、いまの動画の依頼をシードを替えて作り直す
+        drawn = hasattr(self,"last_request") and not self.last_request.reference and not self.artwork
+        draft = self.video_draft is not None and bool(self.video_draft.reference)
+        if (draft and (same or t=="再生成" and not drawn)) or (same and mode in PICTURE_ENGINES):
             return self.retry_video()
         if mode in PICTURE_ENGINES and (self.artwork or not hasattr(self,"last_request") or self.last_request.reference):
             # 資料絵から作る生成モデルの「別案」「作り直し」。言葉そのものを、作る絵の依頼にしない。
@@ -1964,12 +1980,12 @@ class Editor(QMainWindow):
         again = t.startswith(("再生成","別案","作り直し"))
         remake = (again and (not self.artwork or mode in TEXT_ENGINES)
                   and hasattr(self,"last_request") and not self.last_request.reference)
-        if again and not edit and not remake and mode in TEXT_ENGINES:
+        if again and not edit and not remake and self._by_text(mode):
             raise ValueError("選択中の生成モデルで作り直せる依頼がまだ無いため、"
                              "まず作りたい動画の内容を書いて送信してください（例: 猫が歩く 4秒）。")
         if not edit and not remake and (self.artwork or mode!="portrait" or not self.last_video or t.startswith(("待機","表情"))):
             content = without_generate_mark(raw, mode)
-            if not self.artwork and (content != raw or change_only):
+            if not self.artwork and (content != raw or change_only) and not self._by_text(mode):
                 # 「生成: 」は、この生成モデルで新しく作ると決めて送る印。編集画面の「生成: 」と同じに、ここで絵を選んでもらう。
                 from .chat_video import require_startable
                 require_startable(content, mode, self._video_fps())
@@ -1990,7 +2006,7 @@ class Editor(QMainWindow):
                 raise ValueError(("この動画には、作り直せるだけの指示の記録がありません。" if self.last_video else "") + "まず「指示」から作成してください。")
             req = self.last_request
             change = raw.lstrip()[3:].lstrip(" ：:") if t.startswith("再生成") else raw.lstrip()[2 if t.startswith("別案") else 4:].lstrip(" ：:")
-            if req.engine in TEXT_ENGINES:
+            if from_text(req.engine, req.reference):
                 from .chat_video import added_length, shaped, shaped_size, variant_change
                 asked = variant_change(raw) or change
                 shape, unshaped = shaped(asked)
@@ -2165,7 +2181,7 @@ class Editor(QMainWindow):
                 self._return_text()
         elif from_chat:
             text = reason + "\n" + (self._offer_drawing() or "「生成モデル」で「文章から動画 / AI 作画」を選ぶと、文章だけで作れます。")
-            if engine in PICTURE_ENGINES:
+            if engine in PICTURE_ENGINES and not self._by_text(engine):
                 text += "資料絵を動かすなら「立ち絵の待機」が使えます。"
             self._show_editor_tab(2)
             self._return_text()
@@ -2377,7 +2393,7 @@ class Editor(QMainWindow):
         if hasattr(self,"video_mode"):  # 画面を組み立てている途中では、まだ作り方が無い
             engine, text = self.video_backend()[0], self.start_input.toPlainText()
             # 資料絵の要る物を選んであるときは、文章だけの作り方に替えて作るので、そちらの分け方を見せる
-            made = engine if engine in TEXT_ENGINES or self.artwork else "wan14"
+            made = engine if self._by_text(engine) or self.artwork else "wan14"
             # 前の動画の作り直しと直しの文には、新しい動画の長さを伝えない
             if not text.strip().startswith(_AGAIN) and not (self.last_video and len(text) <= 200 and (edit_reading(text) or asks_fix(text))):
                 note = long_movie.foretold(text, made) or note
@@ -3185,7 +3201,8 @@ class Editor(QMainWindow):
         self.history_folder_button.setEnabled(row >= 0)
         self.history_edit.setEnabled(row >= 0)
         # 一覧を作り直している間は、記録より多い行が残っていることがある
-        self.history_reuse.setVisible(0 <= row < len(self._history_records) and self._history_records[row].get("engine") in TEXT_ENGINES)
+        entry = self._history_records[row] if 0 <= row < len(self._history_records) else {}
+        self.history_reuse.setVisible(from_text(entry.get("engine"), entry.get("reference")))
 
     def _use_model_of(self, entry):
         """「生成モデル」を、動画 entry を作った物に替える。同じ物に替えられたら True。
@@ -3279,7 +3296,7 @@ class Editor(QMainWindow):
                 said += f"資料絵も「{Path(picture).name}」に戻しました。"
             elif picture:
                 said += f"作ったときの資料絵「{Path(picture).name}」が見つかりません。資料絵を選んでください。"
-            elif not self.artwork:
+            elif not self.artwork and not self._by_text():
                 said += "資料絵を選んでから、送信してください。"
         self._show_editor_tab(2)
         self.chat.input.selectAll()
@@ -3445,7 +3462,7 @@ class Editor(QMainWindow):
             return
         self._instruction_result = ("", "", False)
         self._from_chat = from_chat
-        if from_chat and self._from_start and self._sent_text_only and req.engine in TEXT_ENGINES:
+        if from_chat and self._from_start and self._sent_text_only and from_text(req.engine, req.reference):
             self._lend_model(req.engine)
         if notice := getattr(self,"_late_notice",""):
             self._late_notice = ""
@@ -3462,7 +3479,7 @@ class Editor(QMainWindow):
         split = self._instruction_split = long_movie.plan_note(req)
         if split and not self._own_model and req.engine == "turbo":
             split += f"\n絵を描く時間は、全部で{fine_choice.minutes(sum(map(int, long_movie.work(req))))}が目安です。"
-        several = "" if split else one_cut.note(req.prompt, req.engine, req.seconds) if req.engine in TEXT_ENGINES else ""
+        several = "" if split else one_cut.note(req.prompt, req.engine, req.seconds) if from_text(req.engine, req.reference) else ""
         self._story_text = req.prompt if several else ""
         self.story_button.setVisible(bool(several))
         from .chat_video import shape_text
@@ -3738,7 +3755,7 @@ class Editor(QMainWindow):
             return "「2場面目を作り直して」でその場面から作り直し、「動画編集で開く」で仕上げます。"
         if req.reference:
             return "作り直すときは指示の全文を送信、仕上げは「動画編集で開く」です。"
-        new = ("次の動画は、そのまま指示を送信します。" if self.video_backend()[0] in TEXT_ENGINES
+        new = ("次の動画は、そのまま指示を送信します。" if self._by_text()
                else "次の動画は「指示」タブです。") if following else ""
         if req.engine=="simple" and req.source:
             return "仕上げは「動画編集で開く」です。"+new

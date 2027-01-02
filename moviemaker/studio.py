@@ -587,7 +587,7 @@ class Studio(QDialog):
         入口が始めると確かめられない生成モデルでは、閉じずに notice を返す。"""
         from .chat_video import output_fps, request, require_picture, require_startable, video_prompt
         from .long_movie import longest
-        if engine in ("wan14", "wan", "turbo"):
+        if engine in ("wan14", "wan", "turbo") or engine == "h3" and not owner.artwork:
             prompt = video_prompt(content, longest(engine))[1]
             output_fps(content, owner._video_fps())
             require_picture(prompt, engine, marked=True)
