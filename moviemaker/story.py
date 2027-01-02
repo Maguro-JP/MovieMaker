@@ -30,7 +30,7 @@ ENGINES = {"fine": f"AI 作画 {fine_choice.NAME}", "h3": "MiniMax H3 動画", "
 PICTURED = ("h3", "wan14i")
 # 前の版で、資料絵を使っていた生成モデル。できている場面を見分けるためだけに残す
 ONCE_PICTURED = ("vace", "vace_cpu")
-# もう作らない生成モデルと、前の脚本を開いたときに替える物。形の崩れやすい小さいモデルと、場面ごとに文章から作るので人物が替わるモデル。できている場面の映像は、そのまま使う
+# 新規生成に対応しない旧モデルと、旧映像の互換先。脚本のモデルIDは変更せず、利用者の明示的な選択を待つ。
 GONE_ENGINES = {"turbo": "fine", "standard": "fine", "wan": "wan14i", "wan14": "wan14i", "vace": "wan14i", "vace_cpu": "wan14i"}
 # 崩れやすいのでやめた物の、前の版の画面での名前。替えたことを伝えるときに使う（wan14 は、替えても名前が同じなので入れない）
 GONE_NAMES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
@@ -88,7 +88,7 @@ class Story:
             raise ValueError("脚本の形式が不正です。")
         if type(self.anchor) is not bool or type(self.seed) is not int or not 0 <= self.seed <= 2147483647 or type(self.voice) != bool or type(self.subtitles) != bool:
             raise ValueError("シード、読み上げ、字幕の設定が不正です。")
-        if not 0 <= len(self.shots) <= 30 or self.engine not in ENGINES or self.mood not in MOODS or self.join not in JOINS:
+        if not 0 <= len(self.shots) <= 30 or self.engine not in (*ENGINES, *GONE_ENGINES) or self.mood not in MOODS or self.join not in JOINS:
             raise ValueError("場面数、生成方式、音楽を確認してください。")
         if not isinstance(self.canvas, str) or self.canvas not in CANVASES:
             raise ValueError("画面の比率を選んでください。")
@@ -113,6 +113,12 @@ class Story:
         if over:
             raise ValueError(f"場面 {'、'.join(over)} が長すぎます。{ENGINES[self.engine]} の場面は {limit} 秒までです。"
                              "長さを短くするか、場面を分けてください。")
+
+    def check_engine(self, selected=None, folder=None):
+        """前の脚本は保存できるが、作れない生成モデルを新たに動かさない。"""
+        if self.engine in GONE_ENGINES and any(not shot.source and not (folder and visual_path(self, shot, folder).is_file())
+                for i, shot in enumerate(self.shots) if selected in (None, i)):
+            raise ValueError(f"旧生成モデル {self.engine} は現在の短編で新しく作れません。生成モデルを選び直してください。")
 
     def save(self, path, folder=None):
         """folder は、素材のある作品のフォルダー（省くと、脚本と同じ所）。"""
@@ -160,7 +166,6 @@ class Story:
         looks = record.get("looks") if isinstance(record, dict) else None
         story = cls(**data, looks=tuple(look for look in looks if isinstance(look, str) and look) if isinstance(looks, list) else ())
         gone = story.engine if isinstance(story.engine, str) and story.engine in GONE_ENGINES else ""
-        story = replace(story, engine=GONE_ENGINES[gone]) if gone else story
         story.validate()
         folder = Path(folder or Path(path).parent)
         record = record.get("made") if isinstance(record, dict) else None
@@ -714,12 +719,13 @@ def usable(story, shot, folder):
     """AI 作画に替える前に作った映像（shot.made）を、今の設定の映像として使うか。
 
     画風、指示、長さなどを変えると使わず、ほかの場面と同じように、今の生成モデルで作り直す。元に戻せば、また使う。
-    別の生成モデルを選んだときも、選んだ物で作る。
+    現行モデルは従来どおり。旧脚本の作成済み映像は、新規生成できるモデルを選び直しても保持し、明示的な作り直しでのみ置き換える。
     """
     made = shot.made
-    return bool(made and not shot.source and story.engine in (DRAWING, made.engine, GONE_ENGINES.get(made.engine))
-                and Path(made.path).name in names(story, shot, folder, made) and (path := found(Path(made.path))).is_file()
-                and not (made.engine in GONE_ENGINES and is_blended(path)))  # 物が二重に見える映像は、今の生成モデルで作り直す
+    return bool(made and not shot.source and (story.engine in (DRAWING, made.engine, GONE_ENGINES.get(made.engine))
+                     or made.engine in GONE_ENGINES and story.engine in (*ENGINES, *GONE_ENGINES))
+                and Path(made.path).name in names(story, shot, folder, made)
+                and (Path(made.path) if made.engine in GONE_ENGINES else found(Path(made.path))).is_file())
 
 
 def names(story, shot, folder, made):
@@ -746,7 +752,7 @@ def before(story, gone, shot, folder):
     if shot.source or shot.made:
         return shot
     path = visual_path(replace(story, engine=gone), shot, folder)
-    return replace(shot, made=Made(gone, str(path.absolute()))) if path.is_file() and not is_blended(path) else shot
+    return replace(shot, made=Made(gone, str(path.absolute()), picture_digest(story, gone, folder))) if path.is_file() else shot
 
 
 def recognized(story, shot, folder):
@@ -763,7 +769,13 @@ def recognized(story, shot, folder):
 
 def visual_path(story, shot, folder):
     """場面の映像の場所。まだ無いときは、これから作る場所。"""
-    path = found(Path(shot.made.path) if usable(story, shot, folder) else made_path(story, shot, folder))
+    made = shot.made
+    if made and not shot.source and made.engine in GONE_ENGINES and Path(made.path).name in names(story, shot, folder, made):
+        # 記録された旧映像は、同じstemの別映像へ勝手に差し替えない。
+        # 旧方式のままでは失われた映像を生成し直せないので、元の場所を返して停止させる。
+        if usable(story, shot, folder) or story.engine in GONE_ENGINES:
+            return Path(made.path)
+    path = found(Path(made.path) if usable(story, shot, folder) else made_path(story, shot, folder))
     if path.exists():
         return path
     # 前の見本で作った場面と、前の版で作った場面。作り直すまでは、そのまま使う
@@ -852,6 +864,12 @@ def visual(story, shot, folder, check, progress):
         if not path.is_file():
             raise ValueError(f"差し替え素材が見つかりません。{path.name}")
         return path
+    if story.engine in GONE_ENGINES or usable(story, shot, folder) and shot.made.engine in GONE_ENGINES:
+        path = visual_path(story, shot, folder)
+        if path.is_file():
+            progress("旧生成モデルの作成済み映像を再利用します")
+            return path
+        raise ValueError(f"旧生成モデル {story.engine} は現在の短編で新しく作れません。生成モデルを選び直してください。")
     picture = picture_file(story.engine, story.reference, folder)
     reference = str(picture.resolve()) if picture else ""
     if usable(story, shot, folder) and shot.made.engine not in GONE_ENGINES:
@@ -907,6 +925,7 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
     if not story.shots:
         raise ValueError("場面を追加してください。")
     folder = Path(folder).resolve()
+    story.check_engine(selected, folder)
     story.check_lengths(selected, folder)
     assets = folder/"素材"
     assets.mkdir(exist_ok=True, parents=True)

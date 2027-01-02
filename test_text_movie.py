@@ -145,17 +145,18 @@ class TextMovieTest(unittest.TestCase):
                 view.reject()
                 view.deleteLater()
 
-    def test_an_old_short_film_opens_with_the_model_of_this_version(self):
-        for old in ("wan", "wan14", "vace", "vace_cpu"):
+    def test_an_old_short_film_retains_its_original_model(self):
+        for old in ("turbo", "standard", "wan", "wan14", "vace", "vace_cpu"):
             path = self.root / f"{old}.story.json"
             story = Story("海", (Shot("波が寄せる"),), engine="wan14i")
             story.save(path)
             path.write_text(path.read_text(encoding="utf-8").replace('"wan14i"', f'"{old}"'), encoding="utf-8")
-            self.assertEqual(Story.load(path).engine, "wan14i")
+            self.assertEqual(Story.load(path).engine, old)
 
-    def test_an_old_short_film_tells_that_the_model_changed(self):
-        """黙って替えると、前と違う映像になった理由が分からない。開いただけでは、ファイルの中身も変えない。"""
-        for old, name in (("turbo", "SD-Turbo 下書き"), ("wan", "Wan 2.1 動画"), ("vace", "Wan VACE 資料絵"), ("wan14", ""), ("wan14i", "")):
+    def test_an_old_short_film_retains_original_and_discloses_unavailable(self):
+        """旧モデルを保持し、選び直しが必要なことを知らせる。開くだけでは書き換えない。"""
+        legacy = ("turbo", "standard", "wan", "wan14", "vace", "vace_cpu")
+        for old in (*legacy, "wan14i"):
             path = self.root / f"{old}.story.json"
             Story("海", (Shot("波が寄せる"),), engine="wan14i").save(path)
             path.write_text(path.read_text(encoding="utf-8").replace('"wan14i"', f'"{old}"'), encoding="utf-8")
@@ -166,10 +167,13 @@ class TextMovieTest(unittest.TestCase):
                 while view.job:
                     view.job.wait()
                     QApplication.processEvents()
-                if name:
-                    self.assertIn(f"「{name}」は、映像が崩れやすいので、使わなくなりました。「{view.engine.currentText()}」で作ります。", view.status.text())
+                self.assertEqual(view.snapshot().engine, old)
+                self.assertNotIn("使わなくなりました", view.status.text())
+                if old in legacy:
+                    self.assertIn(f"旧生成モデル {old}", view.status.text())
+                    self.assertIn("新規作成には生成モデルを選び直してください", view.status.text())
                 else:
-                    self.assertNotIn("使わなくなりました", view.status.text())
+                    self.assertNotIn("旧生成モデル", view.status.text())
                 self.assertEqual(path.read_bytes(), before)
             view.saved = view.snapshot()
             view.reject()

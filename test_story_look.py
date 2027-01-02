@@ -51,6 +51,13 @@ class SampleTest(unittest.TestCase):
         for engine in DRAWN:
             with self.subTest(engine):
                 made = cat(engine=engine)
+                if engine in story.GONE_ENGINES:
+                    with patch.object(story, "generate") as draw:
+                        with self.assertRaisesRegex(ValueError, "旧生成モデル"):
+                            story.visual(made, made.shots[0], self.folder, lambda: None, lambda _: None)
+                        draw.assert_not_called()
+                    # 旧脚本は自動移行せず、明示的に現行方式へ替えたときだけ作る。
+                    made = replace(made, engine="fine")
                 for at in range(3):
                     asked = self.asked(made, at)
                     self.assertEqual(asked.sample, ("黒猫が路地裏を歩く。黒猫。雨の降る東京、アニメ調", 41))
