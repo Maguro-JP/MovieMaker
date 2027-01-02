@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-_SCENE = re.compile(r"^場面 (\d+) / (\d+)(?:　|$)")
+_SCENE = re.compile(r"^場面 (\d+) / (\d+)(?:（[^）]*）)?(?:　|$)")  # 2 場面目からは、残り時間が付く
 _COUNT = re.compile(r"(\d+) / (\d+)(?: 枚| ステップ)?")
 _NEW_STAGE = 0.04  # 数の無い段が 1 つ替わるごとに進める分
 _TOP = 0.97  # 終わったと言われるまでの上限
@@ -29,7 +29,8 @@ class Share:
         """段の知らせを 1 つ受けて、全体の割合を返す。"""
         title, detail = str(title), str(detail)
         found = _SCENE.match(title)
-        scene = (int(found[1]), max(int(found[2]), 1)) if found else (1, 1)
+        # 番号の無い知らせ（「きれいな絵」の進み、「要確認」）は、いま作っている場面の物
+        scene = (int(found[1]), max(int(found[2]), 1)) if found else self._scene
         if scene != self._scene:
             self._scene, self._inside, self._titles = scene, 0.0, set()
         counted = _COUNT.fullmatch(detail)
