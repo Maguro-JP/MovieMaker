@@ -43,6 +43,8 @@ class DownloadProfile:
     reuse: Callable | None = None
     # 同じファイルでなくても、同じモデルの別の形（圧縮の強さや、ファイルの種類の違い）を読めるモデルの、置き場の部品
     forms: object | None = None
+    # 取得するファイルとは別に、使える形にするために要る空き（zip を出す等）。保存先の根を渡す
+    extra_space: Callable | None = None
 
 
 def wan_profile():
@@ -264,7 +266,7 @@ def h3_profile():
                            + (f"\n{reason}取得しても、この PC では動きません。" if reason else ""),
                            model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
                            download, verify, "利用条件を読み、使える地域にいることと、\n保存先・通信量を確認しました",
-                           model.verified_root, model.LICENSE_URL, files=model._FILES,
+                           model.verified_root, model.LICENSE_URL, files=model._FILES, extra_space=model.unpack_space,
                            ready_note="「このモデルを使う」を押すと、チャットで使えます。" + minimax_h3.UNTRIED)
 
 

@@ -90,10 +90,15 @@ def _open(artifact, start=0):
     return store._request_stream(replace(artifact, path=artifact.name or artifact.path), start=start, repository=repository, revision=revision)
 
 
+def unpack_space(root):
+    """取得する量とは別に、道具の zip を出すために要る空き。"""
+    return 0 if _unpacked(root) else UNPACKED_BYTES
+
+
 def _require_space(root):
     """道具の zip の中身を出す分まで、空きがあるか。取得の処理は、取得するファイルの分だけを数える。"""
     left = store._left(root, _FILES)
-    needed = left + (0 if _unpacked(root) else UNPACKED_BYTES)
+    needed = left + unpack_space(root)
     place = root
     while not place.exists() and place != place.parent:
         place = place.parent
