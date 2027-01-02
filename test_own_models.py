@@ -175,6 +175,95 @@ class FetchTest(Case):
         self.assertEqual(mine.read_bytes(), self.big)
 
 
+class ChangedAfterTheCheckTest(Case):
+    """照合したあとに、ほかのアプリが同じ大きさの別の中身に変えたファイルを、照合済みとして使わないこと。"""
+
+    def setUp(self):
+        super().setUp()
+        self.good, self.bad = b"B" * 5000, b"?" * 5000
+        self.item = store.ModelFile("unet/big.safetensors", len(self.good), sha256(self.good).hexdigest())
+        self.hub = self.root / "hub"
+        self.mine = self.put("comfy/mine.safetensors", self.good)
+        self.target = self.hub / self.item.path
+        self.part = store._partial_path(self.target)
+        self.asked = []
+
+    def swap(self):
+        """ほかのアプリの更新。新しいファイルを作って、名前を入れ替える。"""
+        os.replace(self.put("comfy/new.tmp", self.bad), self.mine)
+
+    def rewrite(self):
+        """ほかのアプリの更新。同じファイルに書き込む。"""
+        at = self.mine.stat().st_mtime_ns + 10**9
+        self.mine.write_bytes(self.bad)
+        os.utime(self.mine, ns=(at, at))
+
+    def hosted(self, url, headers, *_):
+        """配布元の代わり。"""
+        import io
+        start = int(headers.get("Range", "bytes=0-")[6:-1])
+        self.asked.append(start)
+        reply = io.BytesIO(self.good[start:])
+        reply.status, reply.geturl = 206 if start else 200, lambda: url
+        reply.headers = {"Content-Length": str(len(self.good) - start)}
+        if start:
+            reply.headers["Content-Range"] = f"bytes {start}-{len(self.good) - 1}/{len(self.good)}"
+        return reply
+
+    def fetch(self, change=lambda: None):
+        own = store.OwnFiles([self.mine], (self.item,))
+        self.assertTrue(own.has(self.item))
+        change()
+        with store.using_own(own), patch.object(store, "_open_url", self.hosted):
+            return store._install(self.hub, (self.item,), store._official_stream, resume=store._official_resume)
+
+    def check(self, asked):
+        self.assertEqual(self.target.read_bytes(), self.good)
+        self.assertEqual(self.asked, asked)
+        self.assertEqual(self.mine.read_bytes(), self.bad)  # ほかのアプリのファイルには触らない
+        self.assertFalse(os.path.samefile(self.mine, self.target))
+
+    def test_a_replaced_file_is_fetched_instead(self):
+        self.fetch(self.swap)
+        self.check([0])
+
+    def test_a_rewritten_file_is_fetched_instead(self):
+        self.fetch(self.rewrite)
+        self.check([0])
+
+    def test_a_replaced_file_is_not_copied_to_another_drive(self):
+        with patch.object(store, "_link", side_effect=OSError("別のドライブ")):
+            self.fetch(self.swap)
+        self.check([0])
+
+    def test_what_was_fetched_halfway_is_kept_and_continued(self):
+        self.part.parent.mkdir(parents=True)
+        self.part.write_bytes(self.good[:2000])
+        self.fetch(self.swap)
+        self.check([2000])
+
+    def test_a_file_replaced_just_before_the_link_is_let_go(self):
+        link = os.link
+
+        def late(source, target):
+            self.swap()
+            link(source, target)
+        self.part.parent.mkdir(parents=True)
+        self.part.write_bytes(self.good[:2000])
+        with patch.object(store, "_link", late):
+            self.fetch()
+        self.check([2000])
+
+    def test_an_unchanged_file_is_linked_without_reading_it_again(self):
+        self.part.parent.mkdir(parents=True)
+        self.part.write_bytes(self.good[:2000])
+        with patch.object(store.OwnFiles, "open", side_effect=AssertionError("読み直しました")):
+            self.fetch()
+        self.assertEqual(self.asked, [])
+        self.assertTrue(os.path.samefile(self.mine, self.target))
+        self.assertFalse(self.part.exists())
+
+
 class ScreenTest(FetchTest):
     test_only_what_is_lacking_is_fetched = test_another_drive_gets_a_copy = None
     test_a_file_of_the_same_size_but_not_the_same_is_not_used = test_the_file_of_the_other_app_stays_when_ours_is_deleted = None
