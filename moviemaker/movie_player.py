@@ -20,10 +20,6 @@ from shiboken6 import isValid
 from .debuglog import write as log
 from .pipeline import ffmpeg_start
 
-# Qt は、動画を読むときに、まず GPU の部品を試す。ドライバーの作りで止まることがあり、止まると画面ごと動かなくなる。
-# 絵は画面に描く前に CPU へ戻すので、GPU を使っても得が小さい。「,」は、使わないという指定（Qt の文書にある書き方）。
-os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
-
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer, QVideoSink
     PlaybackState, MediaStatus = QMediaPlayer.PlaybackState, QMediaPlayer.MediaStatus
