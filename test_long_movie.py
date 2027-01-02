@@ -17,6 +17,8 @@ from moviemaker.pipeline import ffmpeg_run
 
 
 class SplitTest(unittest.TestCase):
+    LONG = "侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく"
+
     def parts(self, text, engine="wan", seconds=None):
         told, prompt = long_movie.read(text)
         return [part for part, _ in long_movie.split(prompt, seconds or told, engine)]
@@ -447,6 +449,7 @@ class SplitTest(unittest.TestCase):
         for seconds, lengths in ((3, [3]), (4, [2, 2]), (5, [3, 2])):
             with self.subTest(seconds):
                 self.assertEqual([length for _, length in long_movie.split(text, seconds, "turbo")], lengths)
+        self.assertEqual(len(long_movie.split(self.LONG, 5, "turbo")), 1, "3 つの出来事は 5 秒に入りません。短編を勧めます。")
         self.assertEqual(len(long_movie.split(text, 5, "wan")), 1, "動画のモデルは、続けて起きることを 1 回で作れます。")
         self.assertEqual(len(long_movie.split("少女が森を歩く", 5, "turbo")), 1)
 
