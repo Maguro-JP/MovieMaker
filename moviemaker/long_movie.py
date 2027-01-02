@@ -158,7 +158,9 @@ def read(text, engine="turbo", fit=False):
 def split(prompt, seconds, engine):
     """（指示, 秒数）の並び。1 回で作れる物は 1 つだけになる。"""
     events = scenes(prompt)
-    if engine not in ENGINES or seconds <= (WHOLE.get(engine, CLIP) if len(events) == 1 else CLIP):
+    # AI 作画は 1 枚の絵から作るので、2 つの出来事を 1 つの文で渡すと、同じ人が 2 人描かれる。短くても、場面に分ける
+    several_most = 2 * SHORTEST - 1 if engine == "turbo" else CLIP
+    if engine not in ENGINES or seconds <= (WHOLE.get(engine, CLIP) if len(events) == 1 else several_most):
         return [(prompt, seconds)]
     return _share(events, seconds, engine)
 

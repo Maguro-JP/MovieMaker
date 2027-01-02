@@ -441,6 +441,15 @@ class SplitTest(unittest.TestCase):
             self.assertTrue(all("猫が歩く" in text and change in text for text, _ in parts), parts)
         self.assertEqual(self.parts("hold for 2 seconds, then blink"), ["hold for 2 seconds, then blink"])
 
+    def test_a_short_movie_of_drawn_pictures_does_not_put_two_events_in_one(self):
+        """AI 作画は 1 枚の絵を描くので、2 つの出来事を 1 つの文で渡すと、同じ人が 2 人描かれる。"""
+        text = "森の中を少女が歩く。少女が草原を走る"
+        for seconds, lengths in ((3, [3]), (4, [2, 2]), (5, [3, 2])):
+            with self.subTest(seconds):
+                self.assertEqual([length for _, length in long_movie.split(text, seconds, "turbo")], lengths)
+        self.assertEqual(len(long_movie.split(text, 5, "wan")), 1, "動画のモデルは、続けて起きることを 1 回で作れます。")
+        self.assertEqual(len(long_movie.split("少女が森を歩く", 5, "turbo")), 1)
+
     def test_no_event_is_dropped_from_a_short_movie(self):
         parts = long_movie.split("男が起きて、顔を洗い、着替えて、家を出る", 6, "wan")
         self.assertEqual(len(parts), 3)
