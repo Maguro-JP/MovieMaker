@@ -17,7 +17,7 @@ import traceback
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from . import bundled_ai, bundled_models, getting_started, gpu_setup, model_download_view
+from . import bundled_ai, bundled_models, getting_started, gpu_setup, minimax_cloud, model_download_view
 from . import video_model_store as store
 from .local_video import ENV_KEYS
 from .model_paths import hub_folder
@@ -98,7 +98,7 @@ def _set_by_env(key, root, *wholes):
 
 def model_ready(engine):
     """その生成モデルのファイルが、もうこの PC にあるか。"""
-    if engine not in MODELS:
+    if engine not in MODELS or engine == "h3" and minimax_cloud.quality():
         return True
     engine = SAME_MODEL.get(engine, engine)
     profile = getattr(model_download_view, MODELS[engine])()
@@ -207,6 +207,9 @@ class Plan:
         self.picture = picture  # 資料絵の代わりの最初の絵も描くか（getting_started.draws_first）。描くなら、絵を描くモデルも入れる
         self.follower = follower  # 長い動画の 2 場面目からを作る生成モデル（long_movie.follower）。無ければ、そのモデルも入れる
         self.items = [_ai_item(self.kind)] if self.setup else []
+        if self.online() and not self.picture:
+            self.setup, self.items = False, []
+            return
         # AI 用の Python の指定が誤っているなど、ここで準備しても直らない PC では、使えないモデルを取らせない。
         # 理由は、作成の入口が伝える
         if ready or self.setup:
@@ -228,9 +231,13 @@ class Plan:
             items.append(_model_item(TRANSLATOR, model_download_view.translator_profile()))
         return items
 
+    def online(self):
+        """配布元のオンライン版で作るか。この PC には、AI の準備も、モデルも要らない。"""
+        return self.engine == "h3" and not self.writer and bool(minimax_cloud.quality())
+
     def translates(self):
         """指示を英語に直してから使う作り方で、日本語の指示があるか。「きれいな絵」は、日本語をそのまま読む。"""
-        return self.japanese and (self.own_picture or SAME_MODEL.get(self.engine, self.engine) != "turbo")
+        return self.japanese and not self.online() and (self.own_picture or SAME_MODEL.get(self.engine, self.engine) != "turbo")
 
     def add_lost(self, engine, path):
         """「このモデルを使う」で選んだ公式のモデルのファイルが消えていたら、その分を、入れる物に足す。"""

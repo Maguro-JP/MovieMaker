@@ -16,6 +16,7 @@ from . import minimax_h3_model_store as model
 
 NAME = "MiniMax H3"
 UNTRIED = "この組み込みは GPU の実機で確かめていません。"
+ONLINE = "ヘルプメニューの「MiniMax H3 オンライン版（有料）…」で設定すると、この PC でも MiniMax H3 で作れます。"
 REGIONS = "米国、EU、英国、韓国では、モデルも、作った動画も使えません。"
 SCRIPT = Path(__file__).with_name("minimax_h3.dgl")
 WINDOWS = os.name == "nt"
@@ -40,7 +41,16 @@ _LACKING = "Microsoft Visual C++ 再頒布可能パッケージ（x64）と、NV
 # --- 使える PC か ------------------------------------------------------------------
 
 def blocked():
-    """この PC では使えないと分かっているときの理由。使えるか、分からないときは空。待たないので、画面から呼べる。"""
+    """作れないと分かっているときの理由。作れるか、分からないときは空。オンライン版を使う設定なら、どの PC でも作れる。待たないので、画面から呼べる。"""
+    from . import minimax_cloud
+    if minimax_cloud.quality():
+        return ""
+    reason = unusable_here()
+    return reason and reason + ONLINE
+
+
+def unusable_here():
+    """この PC の中で動かせないと分かっているときの理由。動かせるか、分からないときは空。"""
     from . import video_preflight
     from .fine_model_store import total_memory
     if not WINDOWS:
@@ -67,6 +77,9 @@ def folder_of(model_path=""):
 
 def refusal(model_path=""):
     """作成を始められない理由。始められるなら空。モデルが無いときは、利用条件を読める画面へ案内する。"""
+    from . import minimax_cloud
+    if minimax_cloud.quality():
+        return ""
     if reason := blocked():
         return reason
     from .video_model_store import ModelStoreError
@@ -283,6 +296,9 @@ def _why(code, log, root, check, stage):
 
 def make(req, destination, check, stage, preview=None, ending=""):
     """依頼 req の動画を destination（mp4）に作り、最初のコマを返す。ending は、最後のコマにする絵。"""
+    from . import minimax_cloud
+    if minimax_cloud.quality():
+        return minimax_cloud.make_movie(req, destination, check, stage, preview, ending)
     from .disposal import own_work
     from .frames import Frame
     from .generate_ai import BLACK

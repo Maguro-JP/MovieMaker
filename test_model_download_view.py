@@ -33,6 +33,20 @@ except ModuleNotFoundError as exc:
 
 
 @unittest.skipIf(QApplication is None, "Desktop UI requires PySide6")
+class ProfileTest(unittest.TestCase):
+    def test_the_links_and_the_terms_are_in_their_own_fields(self):
+        """欄を途中に足すと、並びで渡していた値が 1 つずれる。利用条件の文の所に、配布元の URL が出てしまう。"""
+        from moviemaker import model_download_view as view
+        profiles = {name: getattr(view, name)() for name in dir(view) if name.endswith("_profile") and name[0] != "_"}
+        self.assertGreater(len(profiles), 8)
+        for name, profile in profiles.items():
+            with self.subTest(name):
+                self.assertFalse(profile.terms.startswith("http"))
+                for link in (profile.terms_url, profile.encoder_source_url):
+                    self.assertTrue(link is None or link.startswith("https://"), link)
+        self.assertIn("t5", view.ltx_profile().encoder_source_url)
+
+
 class TestModelDownload(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

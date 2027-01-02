@@ -36,7 +36,7 @@ class GettingStartedTest(unittest.TestCase):
             with self.subTest(kind):
                 calls.clear()
                 view.plan = mock.Mock(kind=kind)
-                with mock.patch.object(view, "refresh_models"), mock.patch("moviemaker.minimax_h3.blocked", return_value=blocked), \
+                with mock.patch.object(view, "refresh_models"), mock.patch("moviemaker.minimax_h3.unusable_here", return_value=blocked), \
                         mock.patch.object(getting_started, "_gpu_fault", return_value=""):
                     view.model_button.click()
                     view.translator_button.click()
