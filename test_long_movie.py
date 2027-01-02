@@ -604,14 +604,14 @@ class MakeTest(unittest.TestCase):
             self.assertIn("10 分", heads[2])
             self.stages.clear()
             self.made.clear()
-            self.run_job(replace(self.request, engine="turbo", prompt="夕日の海", destination=str(self.root / "b.mp4")))
+            self.run_job(replace(self.request, engine="turbo", prompt="森の中の鹿", destination=str(self.root / "b.mp4")))
         self.assertFalse([title for title, _ in self.stages if "ここから" in title])
 
     def test_the_work_of_each_scene(self):
-        """進みの割合に使う手間。そのまま使う場面と、折り返すだけの場面は、ほとんど時間がかからない。"""
+        """進みの割合に使う手間。そのまま使う場面と、折り返すだけの場面は、ほとんど時間がかからない。水や雲が流れる場面は、コマを全部作る。"""
         from dataclasses import replace
         turbo = replace(self.request, engine="turbo")
-        for change, expected in (({}, [1, 2, 2]), ({"redo": 2, "sample": ("侍", 1)}, [.1, 2, .1]), ({"prompt": "夕日の海"}, [1, .1, .1])):
+        for change, expected in (({}, [1, 2, 2]), ({"redo": 2, "sample": ("侍", 1)}, [.1, 2, .1]), ({"prompt": "森の中の鹿"}, [1, .1, .1]), ({"prompt": "夕日の海"}, [1, .5, .5])):
             with self.subTest(change):
                 self.assertEqual(long_movie.work(replace(turbo, **change)), expected)
         fine = replace(turbo, density=long_movie.fine_choice.FINE)  # 見本の計算は、1 本の動画で 1 回で済む

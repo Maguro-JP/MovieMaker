@@ -34,6 +34,13 @@ if os.path.isfile("moviemaker/depth-anything-v2-small.onnx"):
 else:
     print("奥行きのモデルを入れずに作ります。入れるときは、先に python tools/build_models.py depth を動かしてください。")
 
+# 絵の中の水と空を見分けるモデル（約 24 MB）。python tools/build_models.py scene が置く。無ければ、水や雲は止まったままになる。
+if os.path.isfile("moviemaker/pp-mobileseg-base-ade20k.onnx"):
+    depth_datas += [("moviemaker/pp-mobileseg-base-ade20k.onnx", "moviemaker"),
+                    ("licenses/PP-MobileSeg.txt", "licenses")]
+else:
+    print("場面を見分けるモデルを入れずに作ります。入れるときは、先に python tools/build_models.py scene を動かしてください。")
+
 a = Analysis(
     ["app_entry.py"],
     pathex=[],
@@ -64,6 +71,7 @@ a = Analysis(
                            ("moviemaker/key_motion.py", "moviemaker"),
                            ("moviemaker/parallax.py", "moviemaker"),
                            ("moviemaker/falling.py", "moviemaker"),
+                           ("moviemaker/flowing.py", "moviemaker"),
                            ("moviemaker/drawing_worker.py", "moviemaker"),
                            ("moviemaker/wan_idle.py", "moviemaker"),
                            ("moviemaker/portrait.py", "moviemaker"),

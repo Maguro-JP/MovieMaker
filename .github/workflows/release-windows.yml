@@ -94,9 +94,17 @@ jobs:
         with:
           path: build/models/depth-anything-v2-small.onnx
           key: depth-anything-v2-small-fcf51f1b
+      - name: Restore the scene model fetched before
+        uses: actions/cache@v4
+        with:
+          path: build/models/pp-mobileseg-base-ade20k.onnx
+          key: pp-mobileseg-base-ade20k-7ce5e6dd
 
-      - name: Fetch and verify the depth model that goes into the exe
-        run: python tools/build_models.py depth
+      - name: Fetch and verify the small models that go into the exe
+        run: |
+          python tools/build_models.py depth
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/build_models.py scene
 
       - name: Build exe (PyInstaller, onedir, spec)
         run: |

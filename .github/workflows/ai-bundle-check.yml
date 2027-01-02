@@ -20,12 +20,14 @@ on:
       - 'moviemaker/light_model.py'
       - 'moviemaker/parallax.py'
       - 'moviemaker/falling.py'
+      - 'moviemaker/flowing.py'
       - 'moviemaker/named_things.py'
       - 'moviemaker/unseen_people.py'
       - 'moviemaker/plain_ending.py'
       - 'moviemaker/camera_words.py'
       - 'test_light_model.py'
       - 'test_parallax.py'
+      - 'test_flowing.py'
       - 'moviemaker/fine_picture.py'
       - 'test_fine_picture.py'
       - 'moviemaker/wan_a14b.py'
@@ -88,13 +90,19 @@ jobs:
           New-Item -ItemType Directory -Force $place | Out-Null
           Copy-Item (python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())") (Join-Path $place "ffmpeg.exe")
           $env:PATH = "$place;$env:PATH"
-          dist/ai-python/python.exe -X faulthandler -B -m unittest -v test_light_model test_fine_picture test_wan_a14b test_wan_i2v test_parallax.PathTest test_parallax.RenderTest test_parallax.ModelTest
+          dist/ai-python/python.exe -X faulthandler -B -m unittest -v test_light_model test_fine_picture test_wan_a14b test_wan_i2v test_parallax.PathTest test_parallax.RenderTest test_parallax.ModelTest test_flowing.AskedTest test_flowing.FlowTest
       - name: 奥行きのモデルの取得を、前の回から引き継ぐ
         uses: actions/cache@v4
         with:
           path: build/models/depth-anything-v2-small.onnx
           key: depth-anything-v2-small-fcf51f1b
+      - name: 場面を見分けるモデルの取得を、前の回から引き継ぐ
+        uses: actions/cache@v4
+        with:
+          path: build/models/pp-mobileseg-base-ade20k.onnx
+          key: pp-mobileseg-base-ade20k-7ce5e6dd
       - run: python tools/build_models.py depth
+      - run: python tools/build_models.py scene
       - run: python -m PyInstaller --noconfirm MovieMaker.spec
       - name: モデルを入れるかの設定を読む
         shell: pwsh

@@ -10,6 +10,7 @@
   python tools/build_models.py fetch [置く場所]    Release からまとめたファイルを取り、開いて、照合する（リリースの手順が使う）
   python tools/build_models.py check [一式の場所]  一式を照合する
   python tools/build_models.py depth               奥行きのモデルを取り、照合して moviemaker に置く（exe を作る前に動かす）
+  python tools/build_models.py scene               絵の中の水と空を見分けるモデルを、同じように置く
   python tools/build_models.py setting             インストーラーに入れるかの設定（bundled_models.BUNDLE_MODELS）を、環境変数の形で出す
 make には、同梱する AI 用の Python（tools/build_ai_python.py の一式）と、onnx==1.24.0 が要る。ほかは、ふつうの Python 3.12 で動く。
 
@@ -34,7 +35,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from moviemaker import bundled_models, parallax, portrait, translator_model_store, turbo_model_store  # noqa: E402
+from moviemaker import bundled_models, flowing, parallax, portrait, translator_model_store, turbo_model_store  # noqa: E402
 
 HUB = "https://huggingface.co/{}/resolve/{}/{}"
 RIFE_ZIP = ("https://drive.usercontent.google.com/download?id=1Smy6gY7BkS_RzCjPCbMEy-TsX8Ma5B0R&export=download&confirm=t",
@@ -242,16 +243,16 @@ def make_translator(cache, place):
         shutil.copyfile(source / item.path, place / item.path)
 
 
-def put_depth(cache):
-    """奥行きのモデルを、exe に入れる場所に置く。
+def put(kind, label, cache):
+    """絵を動かすときに使う小さいモデル（kind は、配布元を持つモジュール）を、exe に入れる場所に置く。
 
-    取れないときは、ここで止まる。入れないまま配ると、作った動画から立体感が消えたことに、誰も気付かない。
+    取れないときは、ここで止まる。入れないまま配ると、作った動画から立体感や水の動きが消えたことに、誰も気付かない。
     配布元が落ちている間も作れるように、ワークフローは cache のフォルダーを次の回に引き継ぐ。
     """
-    source = fetch(HUB.format(parallax.REPO, parallax.REVISION, parallax.FILE), parallax.CHECKSUM, cache / parallax.NAME)
-    target = ROOT / "moviemaker" / parallax.NAME
+    source = fetch(HUB.format(kind.REPO, kind.REVISION, kind.FILE), kind.CHECKSUM, cache / kind.NAME)
+    target = ROOT / "moviemaker" / kind.NAME
     shutil.copyfile(source, target)
-    print(f"奥行きのモデルを置きました: {target}", flush=True)
+    print(f"{label}を置きました: {target}", flush=True)
 
 
 def listing(place):
@@ -350,7 +351,7 @@ def get(place, archive=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("work", choices=("make", "pack", "fetch", "check", "depth", "setting"))
+    parser.add_argument("work", choices=("make", "pack", "fetch", "check", "depth", "scene", "setting"))
     parser.add_argument("place", nargs="?", type=Path, default=ROOT / "dist" / "models")
     parser.add_argument("--cache", type=Path, default=ROOT / "build" / "models", help="配布元から取得した物を置く場所")
     parser.add_argument("--archive", type=Path, help="fetch で、取得せずに開くファイル")
@@ -359,7 +360,9 @@ def main():
     if options.work == "setting":
         print(f"BUNDLE_MODELS={str(bundled_models.BUNDLE_MODELS).lower()}")
     elif options.work == "depth":
-        put_depth(options.cache.resolve())
+        put(parallax, "奥行きのモデル", options.cache.resolve())
+    elif options.work == "scene":
+        put(flowing, "場面を見分けるモデル", options.cache.resolve())
     elif options.work == "make":
         make(place, options.cache.resolve())
     elif options.work == "fetch":

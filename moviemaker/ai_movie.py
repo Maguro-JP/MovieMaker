@@ -14,7 +14,7 @@ import time
 from . import __version__, ai_parts, bundled_ai, bundled_models, fine_choice, gpu_failure, net_route, own_picture, pc_memory
 from .model_paths import hub_folder, shared_hub_dir
 from .pipeline import BT709_FILTER, BT709_TAGS, FFMPEG, ffmpeg_start
-from .parallax import FLAT
+from .parallax import ALIVE, FLAT
 from .camera import FREE, boxes, path as camera_path, wanted
 from .frames import Frame
 from .generate_ai import FETCHING, FINE_PROGRESS, LOGGED, MODEL_BROKEN, NETWORK_FAILED, fine_prompt, patiently, turbo_refined_size
@@ -596,6 +596,46 @@ def draw_own(folder, check, stage, config):
         raise RuntimeError(f"{label}で描けませんでした。{exc}" + OWN_FAILED) from exc
 
 
+_going_on = ContextVar("going_on", default=(None, None))
+
+
+@contextmanager
+def going_on(before, after):
+    """中で作る AI 作画の場面を、before に控えた場面と同じ絵で続け、after に控えを残す。before が None なら、絵を描くところから始める。
+
+    前の場面の動画を逆向きに再生すると、雪が昇り、川が上る。同じ絵をもう一度動かせば、カメラだけが戻って、時間は先へ進む。
+    控えが残るのは、絵の中に、時間の流れで動く物があるときだけ。"""
+    token = _going_on.set((before, after))
+    try:
+        yield
+    finally:
+        _going_on.reset(token)
+
+
+def _scene_before():
+    """続ける場面の控え。無ければ None。"""
+    before = _going_on.get()[0]
+    return json.loads(before.read_text(encoding="utf-8")) if before else None
+
+
+def _leave_for_next(folder, picture, before, config):
+    """次の場面が同じ絵で続けられるように、絵と、ここまでの動きを控える。"""
+    after = _going_on.get()[1]
+    if after is None or not (folder / ALIVE).is_file():
+        return
+    drawn = before["picture"] if before else str(after.with_suffix(".png"))
+    try:
+        after.parent.mkdir(parents=True, exist_ok=True)
+        if not before:
+            shutil.copyfile(picture, drawn)
+        after.write_text(json.dumps(dict(picture=drawn, seed=config["seed"], path=config["path"], whole=config["whole"] or config["path"],
+                                         until=config["since"] + len(config["path"]) / config["fps"])), encoding="utf-8")
+    except OSError as exc:  # 控えが無ければ、次の場面は折り返しで作れる。できたコマは捨てない
+        from . import debuglog
+        debuglog.write("次の場面への控えを書けません", f"{type(exc).__name__}: {exc}")
+        after.unlink(missing_ok=True)
+
+
 def move_picture(folder, check, stage, config, camera, count, fps):
     """folder に描いた絵を、カメラの動きで count 枚のコマにする。奥行きの処理が動かなくても、同じ絵の寄り引きで必ず仕上げる。"""
     folder = Path(folder)
@@ -615,18 +655,21 @@ def move_picture(folder, check, stage, config, camera, count, fps):
             pass  # 読まれている途中の絵。動画のコマで上書きする
     from . import debuglog
     amount = min(2., config["motion"] / .55)  # 画面の「標準」が 1
-    places = camera_path(camera, count, fps, amount, 1 if config["seed"] % 2 else -1)
+    before = _scene_before()
+    places = before["path"][::-1][:count] if before else camera_path(camera, count, fps, amount, 1 if config["seed"] % 2 else -1)
+    moving = dict(engine="parallax", folder=str(folder), picture=str(picture), size=config["size"], prompt=config.get("prompt", ""),
+                  seed=before["seed"] if before else config["seed"], fps=fps, path=[[round(value, 6) for value in place] for place in places],
+                  since=before["until"] if before else 0, whole=before["whole"] if before else [])
     try:
-        run_on_cpu(folder, check, stage, dict(engine="parallax", folder=str(folder), picture=str(picture), size=config["size"],
-                                               prompt=config.get("prompt", ""), seed=config["seed"], fps=fps,
-                                               path=[[round(value, 6) for value in place] for place in places]))
+        run_on_cpu(folder, check, stage, moving)
         if not all((folder / f"{i:04d}.png").is_file() for i in range(count)):
             raise RuntimeError("動きを付けたコマが不足しています。")
+        _leave_for_next(folder, picture, before, moving)
         return
     except (OSError, RuntimeError, ValueError) as exc:
         if _stopping(exc, check):
             raise
-        if _full(folder):
+        if _full(folder) or before:  # 続きの場面は、前の場面の動画を折り返して作れる
             raise
         debuglog.write("奥行きの処理を使わずに動かします", f"{type(exc).__name__}: {exc}")
     try:
@@ -951,7 +994,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 check()
                 run_on_cpu(folder, check, notify, dict(config, phase=phase))
         elif req.engine == "turbo":
-            if req.density == own_picture.OWN:
+            if before := _scene_before():
+                shutil.copyfile(before["picture"], folder / "0000.png")
+            elif req.density == own_picture.OWN:
                 draw_own(folder, check, notify, config)
             elif req.density != fine_choice.FINE or not draw_fine(folder, check, notify, config):
                 draw_picture(folder, check, notify, config)
