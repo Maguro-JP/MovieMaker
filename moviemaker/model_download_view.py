@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from . import own_models, video_model_store as store
 from .getting_started import _BREAK, _StatusLabel, call_attention
 from .gpu_setup import awake_while
+from .local_video import ManagedEncoderConflict, require_pinned_reader
 from .model_paths import shared_hub_dir
 from .window_fit import keep_inside, reveal
 
@@ -66,6 +67,17 @@ def wan_profile():
     )
 
 
+def _verify_pinned_diffusers(model, cache, cancel):
+    """公式ファイルだけが揃っていることと、その一式が優先して読まれることを確かめる。"""
+    root = model.snapshot_root(cache)
+    store._cancelled(cancel)
+    require_pinned_reader(root, model._FILES)
+    good = sum(store._check(root, item, cancel).status == "verified" for item in model._FILES)
+    store._cancelled(cancel)
+    require_pinned_reader(root, model._FILES)
+    return good
+
+
 def ltx_profile():
     from . import ltx_model_store as ltx
 
@@ -74,9 +86,7 @@ def ltx_profile():
         return len(ltx._FILES)
 
     def verify(cache, **kwargs):
-        root = ltx.snapshot_root(cache)
-        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
-                   for file in ltx._FILES)
+        return _verify_pinned_diffusers(ltx, cache, kwargs.get("cancel"))
 
     terms = (f"https://huggingface.co/{ltx.REPOSITORY}/blob/{ltx.REVISION}"
              "/ltx-video-2b-v0.9.5.license.txt")
@@ -296,9 +306,7 @@ def wan22_diffusers_profile():
         return len(model._FILES)
 
     def verify(cache, **kwargs):
-        root = model.snapshot_root(cache)
-        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
-                   for file in model._FILES)
+        return _verify_pinned_diffusers(model, cache, kwargs.get("cancel"))
 
     source = f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}"
     return DownloadProfile("Wan 2.2 TI2V 5B (Diffusers)",
@@ -316,9 +324,7 @@ def vace_profile():
         return len(model._FILES)
 
     def verify(cache, **kwargs):
-        root = model.snapshot_root(cache)
-        return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
-                   for file in model._FILES)
+        return _verify_pinned_diffusers(model, cache, kwargs.get("cancel"))
 
     source = f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}"
     return DownloadProfile("Wan VACE 1.3B (Diffusers)",
@@ -390,6 +396,7 @@ class Transfer(QThread):
         self.selecting = selecting
         self.cancel = threading.Event()
         self.cancelled = False
+        self.encoder_conflict = False
         self._checked = None
 
     def local_files(self):
@@ -485,6 +492,9 @@ class Transfer(QThread):
         except store.ModelDownloadCancelled:
             self.cancelled = True
             self.result.emit(None, "")
+        except ManagedEncoderConflict as exc:
+            self.encoder_conflict = True
+            self.result.emit(None, str(exc))
         except PermissionError as exc:
             # 保存先に書けないとき（管理者だけが書ける場所など）は、OS の文ではなく直し方を出す
             where = exc.filename or self.cache
@@ -766,7 +776,7 @@ class ModelDownloadView(QDialog):
                 self.say("確認を中止しました。")
             return
         if error:
-            if job.selecting:
+            if job.selecting and not job.encoder_conflict:
                 # 未取得のまま「このモデルを使う」を押したとき、行き止まりにしない
                 error += ("\n先に同意の欄にチェックを入れて「ダウンロード」で取得してください。"
                           "取得の途中なら「取得済みを確認」で足りないファイルを確かめられます。")

@@ -2,7 +2,10 @@
 import json
 import os
 import re
+import stat
 from pathlib import Path
+
+from . import video_model_store as _store
 
 NAMES = {"wan14":"Wan 2.2 A14B","wan14i":"Wan 2.2 A14B 画像","h3":"MiniMax H3","wan22":"Wan 2.2","vace":"Wan VACE","ltx":"LTX-Video","wan":"Wan 2.1 文章"}
 ENV_KEYS = {"wan14":"MOVIEMAKER_WAN14","wan14i":"MOVIEMAKER_WAN14_PICTURE","h3":"MOVIEMAKER_H3","wan22":"MOVIEMAKER_WAN22","vace":"MOVIEMAKER_VACE","ltx":"MOVIEMAKER_LTX","wan":"MOVIEMAKER_WAN"}
@@ -66,6 +69,37 @@ def _empty(path):
 
 # 部品ごとの、重みのファイルの名前（拡張子の前まで）
 _WEIGHT_STEMS = {"transformer": "diffusion_pytorch_model", "vae": "diffusion_pytorch_model", "text_encoder": "model"}
+
+
+class ManagedEncoderConflict(_store.ModelStoreError):
+    """公式分割の存在確認とは別に、読込順を変える管理対象外の単体重みがある。"""
+
+
+def require_pinned_reader(root, files):
+    """管理対象の分割モデルを、同じ場所にある未照合の単体重みで置き換えない。
+
+    自分で登録した物には適用しない。ここではファイルを移動・変更せず、
+    利用者が名前と場所を確認し、必要な物を保存したまま直せるようにする。
+    """
+    names = {item.path: item for item in files}
+    single = "text_encoder/model.safetensors"
+    index = names.get(single + ".index.json")
+    if single in names or index is None:
+        return
+    # 管理対象の索引と同じ場所。リンクの親を辿って別のアプリの置き場を診断対象にしない。
+    path = _store._location(Path(root), index).with_name("model.safetensors")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(info.st_mode) and not _store._is_alias(info):
+        return  # 通常のディレクトリは、単体の重みとして読み込まれない
+    detail = "（0 バイト）" if stat.S_ISREG(info.st_mode) and not info.st_size else ""
+    raise ManagedEncoderConflict(
+        f"公式の分割モデルとは別の単体の重み{detail}が、先に読み込まれる名前で置かれています。\n{path}\n"
+        "公式ファイルを再取得しても、このファイルは変わりません。"
+        "このファイルを保存先のフォルダーの外へ移して保管し、もう一度確認または作成してください。"
+        "ファイルは移動も削除もしていません。")
 
 
 def _loaded_weights(component, name):
@@ -266,6 +300,11 @@ def use_fetched(config, env, cache):
         store.require_complete(root)
     except (OSError, RuntimeError):
         return
+    if engine in ("wan22", "vace"):
+        try:
+            require_pinned_reader(root, store._FILES)
+        except ManagedEncoderConflict as exc:
+            raise ValueError(str(exc)) from exc  # 別の配布元に取りに行かず、ここで理由を伝える
     env[ENV_KEYS[engine]] = str(root)
 
 
@@ -325,6 +364,8 @@ def configure(config, env):
         root = path = home
         try:
             store.require_complete(root)
+            if expected in ("wan22", "vace", "ltx"):
+                require_pinned_reader(root, store._FILES)
         except (OSError, RuntimeError) as exc:
             raise ValueError(str(exc)) from exc
     if path:
