@@ -84,6 +84,46 @@ class NativeVideo(unittest.TestCase):
         (self.root/"vae/extra.safetensors").write_bytes(b"")
         self.assertEqual(self.model("LTXConditionPipeline","LTXVideoTransformer3DModel",128),"ltx")
 
+    def test_explicit_text_encoder_missing_is_rejected_by_editor_and_preflight(self):
+        self.model("LTXPipeline", "LTXVideoTransformer3DModel", 128)
+        settings = QSettings(str(self.root / "prefs.ini"), QSettings.IniFormat)
+        window = Editor(settings)
+        self.addCleanup(window.deleteLater)
+        config = self.root / "text_encoder" / "config.json"
+        config.write_text(json.dumps({"transformers_weights": "not-present.safetensors"}))
+        self.assertFalse(window._select_native_video_folder(str(self.root)))
+        self.assertNotIn("native:" + str(self.root), window.video_folders)
+        with self.assertRaisesRegex(ValueError, "text_encoder/not-present.safetensors"):
+            configure(dict(engine="ltx", model_path=str(self.root)), {})
+        (self.root / "text_encoder" / "not-present.safetensors").write_bytes(b"x")
+        self.assertTrue(window._select_native_video_folder(str(self.root)))
+        env = {}
+        configure(dict(engine="ltx", model_path=str(self.root)), env)
+        self.assertEqual(env, {"MOVIEMAKER_LTX": str(self.root)})
+
+    def test_index_directory_is_rejected_by_editor_and_preflight(self):
+        self.model("WanPipeline", "WanTransformer3DModel", 48)
+        settings = QSettings(str(self.root / "shards.ini"), QSettings.IniFormat)
+        window = Editor(settings)
+        self.addCleanup(window.deleteLater)
+        component = self.root / "transformer"
+        valid = "chunk-1.safetensors"
+        wrong = "chunk-2.safetensors"
+        (component / valid).write_bytes(b"x")
+        (component / wrong).mkdir()
+        (component / "diffusion_pytorch_model.safetensors.index.json").write_text(json.dumps(
+            {"metadata": {}, "weight_map": {"a": valid, "b": wrong}}))
+        self.assertFalse(window._select_native_video_folder(str(self.root)))
+        self.assertNotIn("native:" + str(self.root), window.video_folders)
+        with self.assertRaisesRegex(ValueError, "transformer/chunk-2.safetensors"):
+            configure(dict(engine="wan22", model_path=str(self.root)), {})
+        (component / wrong).rmdir()
+        (component / wrong).write_bytes(b"x")
+        self.assertTrue(window._select_native_video_folder(str(self.root)))
+        env = {}
+        configure(dict(engine="wan22", model_path=str(self.root)), env)
+        self.assertEqual(env, {"MOVIEMAKER_WAN22": str(self.root)})
+
     def test_broken_folder_chosen_by_the_user_still_asks_to_choose_a_folder(self):
         self.model("WanPipeline","WanTransformer3DModel",16)
         (self.root/"model_index.json").write_text("#"*20)

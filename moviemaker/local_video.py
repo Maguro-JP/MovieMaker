@@ -86,9 +86,12 @@ def _loaded_weights(component, name):
             return [single]
         try:
             shards = set(json.loads(index.read_text(encoding="utf8"))["weight_map"].values())
+            # The loaders resolve names relative to the component, including
+            # shards in a sibling folder. A directory is not a weight file.
             return sorted(component / shard for shard in shards
-                          if isinstance(shard, str) and Path(shard).name == shard
-                          and ((component / shard).is_symlink() or (component / shard).exists()))
+                          if isinstance(shard, str)
+                          and ((component / shard).is_file()
+                               or ((component / shard).is_symlink() and not (component / shard).exists())))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return []
     # リンク先の無い単体の重みは、ファイルとして見えないが、読み込みではこの名前が使われる
@@ -98,8 +101,19 @@ def _loaded_weights(component, name):
     return sorted(component.glob(f"{stem}-[0-9]*-of-[0-9]*.safetensors"))
 
 
+def _configured_encoder_weight(component):
+    try:
+        config = json.loads((component / "config.json").read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        return None
+    return config.get("transformers_weights") if isinstance(config, dict) else None
+
+
 def _unusable_weights(component, name, weights):
     """読み込めない重み（0 バイト、リンク先が無い）。読み込める重みがあって登録できるときは空。"""
+    if name == "text_encoder" and _configured_encoder_weight(component) is not None:
+        # The explicitly selected file supersedes the default; _missing_text validates it.
+        return []
     loaded = _loaded_weights(component, name)
     if loaded:
         return [path for path in loaded if _empty(path)]
@@ -122,6 +136,57 @@ def _listed(names):
     return "、".join(names[:3]) + (f"、ほか {len(names) - 3} 件" if len(names) > 3 else "")
 
 
+def _explicit_encoder_problem(component, filename):
+    name = "text_encoder"
+    invalid = f"{name} の設定 transformers_weights の重み名が正しくありません。{_RESELECT}"
+
+    def path_for(value):
+        # A model folder must supply the named files; do not follow arbitrary path names in config/index.
+        if not isinstance(value, str) or not value.endswith((".safetensors", ".safetensors.index.json")):
+            raise ValueError("invalid weight filename")
+        relative = Path(value)
+        if relative.is_absolute() or relative.drive or ".." in relative.parts:
+            raise ValueError("weight filename outside component")
+        return component / relative
+
+    try:
+        path = path_for(filename)
+    except (ValueError, TypeError):
+        return invalid
+
+    def missing_file(file):
+        try:
+            return not file.is_file() or _empty(file)
+        except (OSError, ValueError):
+            return True
+
+    def problem(file):
+        return f"{name} の重み {name}/{file.relative_to(component).as_posix()} が無いか空です。{_RESELECT}"
+
+    if missing_file(path):
+        return problem(path)
+    if not filename.endswith(".safetensors.index.json"):
+        return ""
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(8 * 1024 * 1024 + 1)
+        if len(raw) > 8 * 1024 * 1024:
+            raise ValueError("oversized weight index")
+        index = json.loads(raw)
+        weights = index["weight_map"]
+        if not isinstance(index["metadata"], dict) or not isinstance(weights, dict) or not weights:
+            raise ValueError("invalid weight index")
+        shards = [path_for(v) for v in set(weights.values())]
+        if any(not file.name.endswith(".safetensors") for file in shards):
+            raise ValueError("invalid shard filename")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return f"{name} の重みのインデックス {name}/{path.relative_to(component).as_posix()} を読めません。{_RESELECT}"
+    for file in sorted(shards):
+        if missing_file(file):
+            return problem(file)
+    return ""
+
+
 def _missing_text(component, name):
     """生成の読み込みが、ファイルが足りずに止まる置き方の、断る文。読み込みに進める置き方では空。
 
@@ -134,24 +199,29 @@ def _missing_text(component, name):
     index = component / f"{stem}.safetensors.index.json"
     if name == "text_encoder":
         # transformers は、設定の transformers_weights に書かれた名前の重みを、決まった名前より先に読む
-        try:
-            config = json.loads((component / "config.json").read_text(encoding="utf8"))
-        except (OSError, ValueError):
-            config = None
-        if isinstance(config, dict) and config.get("transformers_weights") is not None:
-            return ""
+        filename = _configured_encoder_weight(component)
+        if filename is not None:
+            return _explicit_encoder_problem(component, filename)
     if index.is_file() and not (name == "text_encoder" and single.is_file()):
         try:
             listed = json.loads(index.read_text(encoding="utf8"))
             shards = sorted(set(listed["weight_map"].values()))
             # 読み込みは、metadata と weight_map を辞書として、分割の名前を文字列として使う
             if not (isinstance(listed["metadata"], dict) and isinstance(listed["weight_map"], dict)
-                    and all(isinstance(shard, str) for shard in shards)):
+                    and shards and all(isinstance(shard, str) for shard in shards)):
                 raise TypeError("unusable model index")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return f"{name} の重みのインデックス {name}/{index.name} を読めません。{_RESELECT}"
-        missing = [f"{name}/{shard}" for shard in shards if not os.path.exists(component / shard)]
-        return f"{name} の重み {_listed(missing)} がありません。{_RESELECT}" if missing else ""
+        def is_file(path):
+            try:
+                return path.is_file()
+            except (OSError, ValueError):
+                return False
+        missing = [f"{name}/{shard}" for shard in shards if not is_file(component / shard)]
+        if missing:
+            return f"{name} の重み {_listed(missing)} がありません。{_RESELECT}"
+        empty = [f"{name}/{shard}" for shard in shards if _empty(component / shard)]
+        return f"{name} の重み {_listed(empty)} が空（0 バイト）です。{_RESELECT}" if empty else ""
     if single.is_file():
         return ""
     if any(component.glob(f"{stem}-[0-9]*-of-[0-9]*.safetensors")):
