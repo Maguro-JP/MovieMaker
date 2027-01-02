@@ -1858,6 +1858,43 @@ class SpaceWarningTest(Case):
                 dialog.reject()
 
 
+class LtxFirstSetupTermsTest(Case):
+    def configure_gpu(self):
+        self.pc(gpu=True)
+        self.small()
+        self.pin(patch.object(getting_started, "ai_state", return_value=("gpu", "")))
+        self.pin(patch.object(getting_started, "needs_setup", return_value=False))
+        self.pin(patch.object(getting_started, "needs_gpu_setup", return_value=False))
+
+    def test_ltx_first_setup_shows_terms_before_start(self):
+        self.configure_gpu()
+        plan = first_setup.Plan("ltx", japanese=False)
+        self.assertEqual([item.profile.title for item in plan.items], ["LTX-Video 0.9.5 (Diffusers)"])
+        dialog = first_setup.FirstSetup(None, plan)
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(dialog.terms.isHidden())
+        self.assertFalse(dialog.consent.isHidden())
+        self.assertIn(plan.items[0].profile.terms_url, dialog.terms.text())
+        self.assertFalse(dialog.start_button.isEnabled())
+        with patch.object(dialog, "_fetch") as fetch:
+            dialog.start_button.click()
+            dialog._begin()
+            fetch.assert_not_called()
+        dialog.consent.setChecked(True)
+        self.assertTrue(dialog.start_button.isEnabled())
+        self.assertEqual(self.fetched, [])
+        dialog.reject()
+
+    def test_unrestricted_wan_first_setup_is_unchanged(self):
+        self.configure_gpu()
+        dialog = first_setup.FirstSetup(None, first_setup.Plan("wan14", japanese=False))
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.terms.isHidden())
+        self.assertTrue(dialog.consent.isHidden())
+        self.assertTrue(dialog.start_button.isEnabled())
+        dialog.reject()
+
+
 class FetchedBeforeTest(Case):
     """作成の処理が、前に Hugging Face の置き場へ取得した物を、取り直させないこと。"""
 
