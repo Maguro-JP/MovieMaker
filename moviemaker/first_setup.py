@@ -142,9 +142,17 @@ def total(profile):
     return sum(item.size for item in profile.files)
 
 
+def _model_amount(profile, cache):
+    """通信量と空き容量を分ける。取得した物を出して使うモデルは、出す分も先に見せる。"""
+    left = model_download_view.remaining(profile, cache)
+    extra = profile.extra_space(profile.snapshot_root(cache)) if profile.extra_space else 0
+    return left, left + extra
+
+
 def _model_item(name, profile):
-    left = model_download_view.remaining(profile, hub_folder())
-    return Item(name, left, left, hub_folder(), profile)
+    cache = hub_folder()
+    left, space = _model_amount(profile, cache)
+    return Item(name, left, space, cache, profile)
 
 
 def fetch_note(engine):
@@ -809,7 +817,7 @@ class FirstSetup(QDialog):
         """別の版の一式を使うことになった。残りと進み具合を、そちらで数える。"""
         item = self._current
         item.profile = profile
-        item.size = item.space = model_download_view.remaining(profile, hub_folder())
+        item.size, item.space = _model_amount(profile, hub_folder())
         self._seen, self._start_bytes = {}, None
 
     def _on_bytes(self, path, done, _size):
@@ -953,7 +961,7 @@ class FirstSetup(QDialog):
             detail.setText("止まりました")
             if item.profile:
                 # 続きは残りだけを取得する。大きさと、続きの残り時間を、いま残っている分に合わせる
-                item.size = item.space = model_download_view.remaining(item.profile, hub_folder())
+                item.size, item.space = _model_amount(item.profile, hub_folder())
                 if item.size:
                     detail.setText(f"止まりました（残り {store.partial_size_text(item.size)}）")
         self.heading.setText(f"「{item.name}」で止まりました")

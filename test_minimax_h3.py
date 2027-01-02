@@ -399,6 +399,49 @@ class ScreenTest(Base):
             plan = first_setup.Plan("h3", japanese=False, model_path=str(self.cache))
         self.assertEqual(plan.kind, "cpu")
 
+    def test_combined_setup_reserves_space_for_h3_extraction(self):
+        """Before consent, count network bytes separately from the space needed to unpack the tool."""
+        need = sum(item.size for item in self.official)
+        with mock.patch.multiple(model, _FILES=self.official, _TOOLS=self.official[:2], UNPACKED_BYTES=1_500_000_000), \
+                mock.patch.object(first_setup, "hub_folder", return_value=self.cache), \
+                mock.patch("moviemaker.getting_started.ai_state", return_value=("cpu", "")), \
+                mock.patch("moviemaker.getting_started.needs_setup", return_value=False), \
+                mock.patch.object(first_setup.shutil, "disk_usage", return_value=mock.Mock(free=need + 500_000_000)):
+            self.usable_pc()
+            plan = first_setup.Plan("h3", japanese=False)
+            self.assertEqual(len(plan.items), 1)
+            self.assertEqual(plan.size, need)
+            self.assertEqual(plan.items[0].space, need + 1_500_000_000)
+            self.assertEqual(plan.shortage(), [(self.cache, 1_000_000_000)])
+            dialog = first_setup.FirstSetup(None, plan, work="作成")
+            self.addCleanup(dialog.close)
+            self.assertEqual(dialog.start_button.text(), first_setup.CHECK_SPACE)
+            dialog.start_button.click()
+            self.assertFalse(dialog.running())
+            self.net.assert_not_called()
+            with self.assertRaisesRegex(store.ModelStoreError, "空き容量"):
+                model._require_space(model.snapshot_root(self.cache))
+
+    def test_combined_setup_reserves_extraction_only_when_needed(self):
+        # Test with real temporary ZIP files and the app extraction routine, not merely an unpacked flag.
+        root = model.snapshot_root(self.cache)
+        with mock.patch.object(first_setup, "hub_folder", return_value=self.cache), \
+                mock.patch.object(model, "UNPACKED_BYTES", 100):
+            profile = model_download_view.h3_profile()
+            initial = first_setup._model_item("H3", profile)
+            self.assertEqual(initial.space - initial.size, 100)
+            for artifact in model._TOOLS:
+                place = root / artifact.path
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.write_bytes(self.data[artifact.path])
+            model.ready_tool(root)
+            unpacked = first_setup._model_item("H3", profile)
+            self.assertEqual(unpacked.space, unpacked.size)
+            (root / model.UNPACKED / "ggml.dll").unlink()
+            broken = first_setup._model_item("H3", profile)
+            self.assertEqual(broken.space - broken.size, 100)
+            self.net.assert_not_called()
+
     def test_the_script_travels_with_the_app(self):
         self.assertIn('("moviemaker/minimax_h3.dgl", "moviemaker")', (HERE / "MovieMaker.spec").read_text(encoding="utf-8"))
         script = h3.SCRIPT.read_text(encoding="ascii")
