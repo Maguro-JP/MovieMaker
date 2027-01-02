@@ -481,6 +481,26 @@ class PlainPlaybackTest(unittest.TestCase):
             self.assert_it_plays(player)
             self.assertIsNone(player.videoSink())
 
+    @unittest.skipUnless(movie_player.QMediaPlayer, "Qt の再生の部品の無い環境")
+    def test_the_gpu_is_not_asked_to_read_a_movie(self):
+        """GPU の部品は、PC ごとに違う所で止まる。再生のためには使わせない。利用者が環境変数で決めた物は、そのまま使う。"""
+        name = "QT_FFMPEG_DECODING_HW_DEVICE_TYPES"
+        code = ("import os, sys, time; from PySide6.QtCore import QProcessEnvironment, QUrl\n"
+                "from moviemaker.desktop import create_application; from moviemaker.movie_player import MoviePlayer\n"
+                "app = create_application(); player = MoviePlayer(); seen = []; player.pictureChanged.connect(seen.append)\n"
+                "player.setSource(QUrl.fromLocalFile(sys.argv[1])); player.play(); until = time.monotonic() + 30\n"
+                "while not seen and time.monotonic() < until: app.processEvents(); time.sleep(.01)\n"
+                "told = QProcessEnvironment.systemEnvironment().value(sys.argv[2])\n"
+                "print('見えた' if seen else '見えない', told, flush=True); os._exit(0)\n")
+        for given, wanted in ((None, ","), ("d3d11va", "d3d11va")):
+            env = {**os.environ, "PYTHONUTF8": "1"}
+            env.pop(name, None)
+            if given:
+                env[name] = given
+            done = subprocess.run([sys.executable, "-c", code, self.movie, name], env=env, timeout=60, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+            self.assertIn(f"見えた {wanted}\n", done.stdout, done.stderr[-2000:])
+
     def test_the_screens_open_without_the_component(self):
         """部品が隔離された PC でも、アプリの起動までは止めない。"""
         code = ("import sys; sys.modules['PySide6.QtMultimedia'] = None; import moviemaker.desktop, moviemaker.studio;"

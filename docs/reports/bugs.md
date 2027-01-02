@@ -3371,7 +3371,7 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 - 知った所: Actions の installed-app
 - Issue: #490
 - 症状: 動画編集で書き出して窓を閉じ、続けてチャットの見本で立ち絵の待機を作ると、画面が固まって戻らないことがある
-- 再現の手順: GitHub Actions の installed-app（3fd9312 の 2 回目、Windows Server 2025、GPU なし）で 1 回。同じ操作は、手元の Linux で 3 回動かして 1 回も固まらない。固まった場所は分かっていない
+- 再現の手順: GitHub Actions の installed-app（3fd9312 の 2 回目、Windows Server 2025、GPU なし）で 1 回。同じ操作は、手元の Linux で 3 回動かして 1 回も固まらない。手元の Linux では、そのあと同じ所だけを 60 回動かしても固まらない。動作設定（.motion.json）が保存されていて、残っていたプロセスがアプリ本体だけなので、固まったのは、立ち絵の待機の作成を始めてから AI 用の Python を起動するまでの間。1.9.0 で、再生に GPU の部品を使わないようにし、次に固まったときは検査が場所を stuck.txt に残すようにした。原因は分かっていないので、直ったとは言えない
 - 直したコミット:
 - 修正版:
 - 直した日:
