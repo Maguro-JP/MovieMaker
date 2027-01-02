@@ -3366,13 +3366,14 @@ Issue の欄には、bugs.py --add か auto-dev の issues.py file が、作っ�
 
 ## B-250 動画編集で書き出して窓を閉じ、続けてチャットの見本で立ち絵の待機を作ると、画面が固まって戻らないことがある
 - 重さ: 致命的
-- 状態: 修正中
+- 状態: 修正済み
 - 見つけた日: 2027-01-02 21:05
 - 知った所: Actions の installed-app
 - Issue: #490
 - 症状: 動画編集で書き出して窓を閉じ、続けてチャットの見本で立ち絵の待機を作ると、画面が固まって戻らないことがある
-- 再現の手順: GitHub Actions の installed-app（3fd9312 の 2 回目、Windows Server 2025、GPU なし）で 1 回。同じ操作は、手元の Linux で 3 回動かして 1 回も固まらない。手元の Linux では、そのあと同じ所だけを 60 回動かしても固まらない。動作設定（.motion.json）が保存されていて、残っていたプロセスがアプリ本体だけなので、固まったのは、立ち絵の待機の作成を始めてから AI 用の Python を起動するまでの間。1.9.0 で、再生に GPU の部品を使わないようにし、次に固まったときは検査が場所を stuck.txt に残すようにした。原因は分かっていないので、直ったとは言えない
-- 直したコミット:
-- 修正版:
-- 直した日:
+- 再現の手順: GitHub Actions の installed-app（Windows、GPU なし）で 2 回。stuck.txt では、作成のスレッドが `reference_picture.load` の `reader.transformation()`、画面のスレッドが `_instruction_stage` の `work_bar.setValue` で止まっていた。原因は、Qt の文の日本語訳（`qt_japanese.JapaneseWords.translate`）を Python で書いていたこと。Qt は絵を読む部品の鍵を持ったまま文を引くので、Python の順番を持つ画面のスレッドと、互いに待ち合う。手元では、`QImageReader(...).transformation()` を別のスレッドで、`QIcon().addFile(...)` を画面のスレッドで繰り返すと、3 回のうち 3 回とも 15 秒以内に止まる
+- 直したコミット: 7ec3fe5
+- 修正版: 1.9.0
+- 直した日: 2027-01-02 21:59
 - 担当: 親のセッション（2027-01-02 21:05）
+- 根拠: test_editor2 の test_reading_a_picture_in_the_background_does_not_stop_the_screen が、前の作りで落ち、直したあとで通る
