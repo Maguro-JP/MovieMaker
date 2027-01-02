@@ -276,6 +276,35 @@ def _pictures(folder, size, seconds):
     return found
 
 
+def _mended(root, check, stage):
+    """道具が動かなかったあとに、道具の中身を確かめる。壊れていたら手元の zip から直し、画面に出す文を返す。壊れていなければ空。"""
+    from . import debuglog
+    from .model_repair import repair
+    from .save_location import saving
+
+    def cancelled():
+        check()
+        return False
+    stage("AI", f"{NAME} を動かす道具が壊れていないかを確かめています。")
+    if model.intact(root, cancelled):
+        return ""
+    stage("AI", "壊れた道具を、取得済みの zip から直しています。")
+    try:
+        with saving(working=str(root)):
+            model.ready_tool(root, cancelled, closely=True)
+    except InterruptedError:
+        raise
+    except model.BrokenToolZip as exc:  # 元の zip も使えない。次の作成の前に、その分だけを取得し直せる形にする
+        return repair(dict(engine="h3", prompt=""), {model.KEY: str(root)}, check, tell=lambda text: stage("AI", text)) or str(exc)
+    except (OSError, ValueError, RuntimeError) as exc:
+        debuglog.write(f"{NAME} の道具を直せませんでした", str(exc))
+        why = (f"次のフォルダーに書き込めませんでした。ほかのアプリ（ウイルス対策など）を閉じてから、もう一度お試しください。\n{root / model.UNPACKED}"
+               if isinstance(exc, OSError) else exc)
+        return f"{NAME} を動かす道具のファイルが壊れていましたが、直せませんでした。重みの取得し直しは要りません。\n{why}"
+    return (f"{NAME} を動かす道具のファイルが壊れていたので、取得済みの zip から直しました。重みの取得し直しは要りません。"
+            "もう一度同じ操作をしてください。")
+
+
 def _why(code, log, root, check, stage):
     """道具が止まった理由と、次にすることの文。"""
     from . import debuglog
@@ -286,6 +315,8 @@ def _why(code, log, root, check, stage):
                 "GPU は VRAM 8 GB 以上、PC のメモリーは 32 GB 以上を勧めます。" + _LOG_HINT)
     if _DRIVER.search(log):
         return f"NVIDIA の GPU を使えませんでした。GPU のドライバーを最新にして PC を再起動してから、もう一度お試しください。{_LOG_HINT}"
+    if said := _mended(root, check, stage):
+        return said
     if code & 0xFFFFFFFF in _NO_PART:
         return f"{NAME} を動かす道具に要る部品が、この PC にありません。{_LACKING}"
     from .model_repair import repair
@@ -332,7 +363,7 @@ def make(req, destination, check, stage, preview=None, ending=""):
         except OSError as exc:
             from . import debuglog
             debuglog.write(f"{NAME} の道具を起動できませんでした", str(exc))
-            raise RuntimeError(f"{NAME} を動かす道具を起動できませんでした。{_REFUSED}\n{tool}") from exc
+            raise RuntimeError(_mended(root, check, stage) or f"{NAME} を動かす道具を起動できませんでした。{_REFUSED}\n{tool}") from exc
         check()
         try:
             # 映像を書き終えたあとの後始末で落ちることがある。終了コードではなく、映像がそろっているかで決める

@@ -5,13 +5,16 @@ SHA-256 を確かめ、1 つの保存先に並べる。道具の zip は消さ�
 
 重みの利用条件は MiniMax H3 の LICENSE（LICENSE_URL）。使えない地域があるので、取得の画面で要点を見せ、同意をもらってから取る。
 """
+from contextlib import suppress
 from dataclasses import dataclass, replace
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
 from urllib.parse import urlsplit
 import zipfile
+import zlib
 
 from . import video_model_store as store
 
@@ -36,7 +39,7 @@ CUDA_ZIP = "tools/cudart-sd-bin-win-cu12-x64.zip"
 TOOL = "sd-cli.exe"
 UNPACKED = "tools/sd-cli"  # zip の中身を出す所
 UNPACKED_BYTES = 1_500_000_000  # 出したあとの大きさ（約 1.41 GB）に、余裕を足した値
-_LISTING = "files.json"  # 出し終えた印。名前と大きさの一覧
+_LISTING = "files.json"  # 出し終えた印。名前、大きさ、照合の値（SHA-256）の一覧
 
 
 @dataclass(frozen=True)
@@ -62,6 +65,10 @@ _FILES = _TOOLS + (
     _Artifact(MAIN, 20970379616, "e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a"),
 )
 TOTAL_BYTES = sum(item.size for item in _FILES)
+
+
+class BrokenToolZip(store.ModelStoreError):
+    """道具を出し直す元の zip が、無いか壊れている。取得し直せば直る。"""
 
 
 def snapshot_root(cache=None):
@@ -107,17 +114,23 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
         raise store.ModelStoreError("公式モデルのこの版の取得を明示的に確認してください。")
     _require_space(root := snapshot_root(cache))
     store._install(root, _TOOLS, _open, progress, cancel, resume=_open)
-    tool = ready_tool(snapshot_root(cache), cancel)  # 書けない保存先では、代わりの場所に入っている
+    # 書けない保存先では、代わりの場所に入っている。大きさが同じまま壊れた道具も、ここで直す
+    tool = ready_tool(root := snapshot_root(cache), cancel, closely=True)
     if os.name == "nt":
         from .minimax_h3 import tool_fault
         if fault := tool_fault(tool):
-            raise store.ModelStoreError(f"{fault}\n重み（約 44.6 GB）は、まだ取得していません。")
+            raise store.ModelStoreError(f"{fault}\n" + ("重み（約 44.6 GB）は取得済みです。取得し直しは要りません。" if _has_weights(root) else
+                                                       "重み（約 44.6 GB）は、まだ取得していません。"))
     store._install(snapshot_root(cache), _FILES, _open, progress, cancel, resume=_open)
     ready_tool(root := snapshot_root(cache), cancel)
     return root
 
 
 # --- 道具の zip の中身 --------------------------------------------------------------
+
+def _has_weights(root):
+    return store.files_present(root, [item for item in _FILES if item not in _TOOLS])
+
 
 def _unpacked(root):
     """zip の中身を出し終えてあり、1 つも欠けていなければ、sd-cli.exe の場所。"""
@@ -145,31 +158,71 @@ def _members(main, cuda):
     return [(zipped, info, TOOL if name.lower() == TOOL else name) for zipped, info, name in found.values()]
 
 
-def ready_tool(root, cancel=None):
-    """sd-cli.exe の場所。まだか、欠けていれば、照合した zip から出し直す。"""
-    if tool := _unpacked(root):
+def intact(root, cancel=None):
+    """zip から出した物の中身が、出したときのままか。1 GB を超えるので、取得のときと、道具が動かなかったあとにだけ読む。"""
+    if not _unpacked(root):
+        return False
+    folder = root / UNPACKED
+    try:
+        listing = json.loads((folder / _LISTING).read_text(encoding="utf-8"))
+        known, sums = listing.get("sha256"), {}
+        if not isinstance(known, dict) or known.keys() != listing["files"].keys():
+            # 前の版の一覧には値が無い。zip の目次にある CRC と比べ、合っていれば、次のために値を足す
+            known = None
+            with zipfile.ZipFile(root / TOOL_ZIP) as main, zipfile.ZipFile(root / CUDA_ZIP) as cuda:
+                checks = {name: info.CRC for _, info, name in _members(main, cuda)}
+        for name in listing["files"]:
+            sha, crc = hashlib.sha256(), 0
+            with (folder / name).open("rb") as source:
+                while chunk := source.read(store.CHUNK_SIZE):
+                    store._cancelled(cancel)
+                    sha.update(chunk)
+                    if known is None:
+                        crc = zlib.crc32(chunk, crc)
+            sums[name] = sha.hexdigest()
+            if (crc != checks.get(name)) if known is None else (sums[name] != known[name]):
+                return False
+    except InterruptedError:  # 照合の間に押された中止
+        raise
+    except (OSError, zipfile.BadZipFile):  # 読めない物は、出し直して確かめる
+        return False
+    if known is None:
+        with suppress(OSError):
+            _write_listing(folder, listing["files"], sums)
+    return True
+
+
+def _write_listing(folder, files, sums):
+    (folder / _LISTING).write_text(json.dumps(dict(version=TOOL_VERSION, files=files, sha256=sums)), encoding="utf-8")
+
+
+def ready_tool(root, cancel=None, closely=False):
+    """sd-cli.exe の場所。まだか、欠けていれば、照合した zip から出し直す。closely なら、中身が壊れた物も出し直す。"""
+    if (tool := _unpacked(root)) and (not closely or intact(root, cancel)):
         return tool
     for artifact in _TOOLS:  # 動かす物なので、出す直前にも中身を確かめる
         if store._check(root, artifact, cancel).status != "verified":
-            raise store.ModelStoreError(f"{TITLE} を動かす道具のファイルが不足または破損しています: {artifact.path}。"
-                                        "ヘルプメニューの「モデル一覧…」で取得し直してください。")
+            raise BrokenToolZip(f"{TITLE} を動かす道具のファイルが不足または破損しています: {artifact.path}。"
+                                "ヘルプメニューの「モデル一覧…」で取得し直してください。"
+                                + ("重み（約 44.6 GB）は取得済みなので、取得し直すのは道具だけです。" if _has_weights(root) else ""))
     folder = root / UNPACKED
     folder.mkdir(parents=True, exist_ok=True)
     (folder / _LISTING).unlink(missing_ok=True)
-    files = {}
+    files, sums = {}, {}
     try:
         with zipfile.ZipFile(root / TOOL_ZIP) as main, zipfile.ZipFile(root / CUDA_ZIP) as cuda:
             for zipped, info, name in _members(main, cuda):
-                part = folder / (name + ".part")
+                part, sha = folder / (name + ".part"), hashlib.sha256()
                 with zipped.open(info) as source, part.open("wb") as out:
                     while chunk := source.read(store.CHUNK_SIZE):
                         store._cancelled(cancel)
                         out.write(chunk)
+                        sha.update(chunk)
                 os.replace(part, folder / name)
-                files[name] = info.file_size
+                files[name], sums[name] = info.file_size, sha.hexdigest()
     except zipfile.BadZipFile as exc:
         raise store.ModelStoreError(f"動かす道具の zip を開けません: {exc}") from exc
-    (folder / _LISTING).write_text(json.dumps(dict(version=TOOL_VERSION, files=files)), encoding="utf-8")
+    _write_listing(folder, files, sums)
     if not (tool := _unpacked(root)):
         raise store.ModelStoreError(f"{TITLE} を動かす道具（{TOOL}）が、置いた直後に消えました。セキュリティーソフトの隔離の一覧を確かめ、"
                                     f"次のフォルダーを許可してから、もう一度お試しください。\n{folder}")
