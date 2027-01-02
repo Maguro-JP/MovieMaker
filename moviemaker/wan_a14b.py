@@ -24,6 +24,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import struct
 
 try:
@@ -35,6 +36,9 @@ HIGH, LOW = "transformer/high-noise-Q4_K_M.gguf", "transformer/low-noise-Q4_K_M.
 HIGH_FAST, LOW_FAST = "transformer/high-noise-4steps-lora.safetensors", "transformer/low-noise-4steps-lora.safetensors"
 SHAPE = "transformer/config.json"
 OWN = "own.json"  # 利用者が前から持っているファイルの場所を、保存先に覚えておく控え
+# 公式の 3/5 分割の大きさ。取得の一覧もこの値を使い、作成で選ぶ一式と食い違わせない。
+READER_SIZES = {3: (4935812536, 4983103192, 1442935480),
+                5: (4972389712, 4899225672, 4966309504, 4999880704, 2885866152)}
 
 STEPS, SHIFT, BOUNDARY = 4, 5.0, 0.875  # 配布元の値。時刻が BOUNDARY 以上の間は、ノイズの多い側の重みを使う
 BOUNDARY_FROM_PICTURE = 0.9  # 絵から作る重みの、配布元の値
@@ -279,10 +283,22 @@ def reader_files(root):
     そろっている方を使う。どれも同じモデル。"""
     if "reader" in (held := own(root)):
         return [Path(held["reader"])]
-    for count in (3, 5):
+    other = None
+    for count, sizes in READER_SIZES.items():
         found = [Path(root) / f"text_encoder/model-{at:05d}-of-{count:05d}.safetensors" for at in range(1, count + 1)]
-        if all(path.is_file() for path in found):
-            return found
+        try:
+            if not all(path.is_file() for path in found):
+                continue
+            infos = [path.lstat() for path in found]
+        except OSError:
+            continue
+        if (tuple(info.st_size for info in infos) == sizes
+                and all(stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0) & 0x20000000 for info in infos)):
+            return found  # 公式の一式がそろう方。名前だけある途中の物は、先に読まない
+        if other is None:
+            other = found
+    if other is not None:
+        return other  # 自分で用意した、公式とは容量の違う一式も、従来の読み方を保つ
     raise ValueError(NOT_FETCHED)
 
 

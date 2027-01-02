@@ -61,17 +61,17 @@ _COMMON = (
               "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf", (REPOSITORY, REVISION)),
 )
 _FILES = _COMMON + (
-    _Artifact("text_encoder/model-00001-of-00003.safetensors", 4935812536, "a8e861969c7433e707cc5a74065d795d36cca07ec96eb6763eb4083df7248f58"),
-    _Artifact("text_encoder/model-00002-of-00003.safetensors", 4983103192, "d57d948ece4837d850b7a859a4415121d57cacf8b9ee1d4db200c67f592902d7"),
-    _Artifact("text_encoder/model-00003-of-00003.safetensors", 1442935480, "0da9ee284e21d1406df708788db1d502d95d75f69faa25cd26151bf8829b7c5f"),
+    _Artifact("text_encoder/model-00001-of-00003.safetensors", wan_a14b.READER_SIZES[3][0], "a8e861969c7433e707cc5a74065d795d36cca07ec96eb6763eb4083df7248f58"),
+    _Artifact("text_encoder/model-00002-of-00003.safetensors", wan_a14b.READER_SIZES[3][1], "d57d948ece4837d850b7a859a4415121d57cacf8b9ee1d4db200c67f592902d7"),
+    _Artifact("text_encoder/model-00003-of-00003.safetensors", wan_a14b.READER_SIZES[3][2], "0da9ee284e21d1406df708788db1d502d95d75f69faa25cd26151bf8829b7c5f"),
 )
 # 文を読む部品だけが、Wan 2.1 に付いている物（同じモデルを 2 倍の細かさで持ち、5 つに分けた物）の一式。取得済みの人が使う
 _FULL_FILES = _COMMON + (
-    _Artifact("text_encoder/model-00001-of-00005.safetensors", 4972389712, "c0ef3a140898e228a3520c9adec60743d2e8e5b3d229651bb37f1a3921919f99", source=_SMALL),
-    _Artifact("text_encoder/model-00002-of-00005.safetensors", 4899225672, "481c7b2b39771c44df6dd8d13ee12ed072d731b4a650bd092885d4d52db229ad", source=_SMALL),
-    _Artifact("text_encoder/model-00003-of-00005.safetensors", 4966309504, "f93148bcc04052a169e1e49bfcf6125df6cf9bf243cb9c627da75266cf8e35c3", source=_SMALL),
-    _Artifact("text_encoder/model-00004-of-00005.safetensors", 4999880704, "a451792c739c05bca4606190cc2dd16731411bac03b4cf6aacc5767321f857c9", source=_SMALL),
-    _Artifact("text_encoder/model-00005-of-00005.safetensors", 2885866152, "7e76e18d224531b8197a46231cb53daf7f2f6ca707130252becf933026ac4eea", source=_SMALL),
+    _Artifact("text_encoder/model-00001-of-00005.safetensors", wan_a14b.READER_SIZES[5][0], "c0ef3a140898e228a3520c9adec60743d2e8e5b3d229651bb37f1a3921919f99", source=_SMALL),
+    _Artifact("text_encoder/model-00002-of-00005.safetensors", wan_a14b.READER_SIZES[5][1], "481c7b2b39771c44df6dd8d13ee12ed072d731b4a650bd092885d4d52db229ad", source=_SMALL),
+    _Artifact("text_encoder/model-00003-of-00005.safetensors", wan_a14b.READER_SIZES[5][2], "f93148bcc04052a169e1e49bfcf6125df6cf9bf243cb9c627da75266cf8e35c3", source=_SMALL),
+    _Artifact("text_encoder/model-00004-of-00005.safetensors", wan_a14b.READER_SIZES[5][3], "a451792c739c05bca4606190cc2dd16731411bac03b4cf6aacc5767321f857c9", source=_SMALL),
+    _Artifact("text_encoder/model-00005-of-00005.safetensors", wan_a14b.READER_SIZES[5][4], "7e76e18d224531b8197a46231cb53daf7f2f6ca707130252becf933026ac4eea", source=_SMALL),
 )
 TOTAL_BYTES = sum(item.size for item in _FILES)
 TITLE = "Wan 2.2 A14B"

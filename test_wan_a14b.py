@@ -21,6 +21,8 @@ from unittest import mock
 
 from moviemaker import vace_model_store, video_model_store, wan21_model_store, wan22_model_store, wan_a14b
 from moviemaker import wan_a14b_model_store as model
+# I2V builds its shared manifest from T2V at import time. Import before any test mocks T2V.
+from moviemaker import wan_i2v_model_store
 from test_fine_picture import write_gguf
 
 HERE = Path(__file__).resolve().parent
@@ -509,6 +511,92 @@ print("frames:", len(wan_a14b.frames({str(root)!r}, "a cat", (32, 32), 5, 1, lam
 
 def small(item, data):
     return dataclasses.replace(item, size=len(data), sha256=hashlib.sha256(data).hexdigest())
+
+
+class ReaderChoiceTest(unittest.TestCase):
+    def test_worker_uses_the_complete_reader_variant_accepted_by_the_store(self):
+        from moviemaker import local_video, wan_i2v_model_store
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp).resolve()
+            for module, engine, profile in ((model, "wan14", "wan22-a14b"),
+                                             (wan_i2v_model_store, "wan14i", "wan22-i2v-a14b")):
+                with self.subTest(engine=engine), contextlib.ExitStack() as stack:
+                    data = {}
+                    for item in (*module._FILES, *module._FULL_FILES):
+                        if item.path == wan_a14b.SHAPE:
+                            data[item.path] = json.dumps({"in_channels": module.INPUTS, "out_channels": 16}).encode()
+                        elif item.path.startswith("text_encoder/model-"):
+                            # A valid small safetensors file, parsed by the real worker without torch.
+                            header = json.dumps({item.path: {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
+                            data[item.path] = struct.pack("<Q", len(header)) + header + struct.pack("<f", 1.0)
+                        else:
+                            data[item.path] = item.path.encode()
+                    files, full = (tuple(small(item, data[item.path]) for item in group) for group in (module._FILES, module._FULL_FILES))
+                    stack.enter_context(mock.patch.multiple(module, _FILES=files, _FULL_FILES=full))
+                    primary = [item for item in files if item.path.startswith("text_encoder/model-")]
+                    alternate = [item for item in full if item.path.startswith("text_encoder/model-")]
+                    sizes = {3: tuple(item.size for item in primary), 5: tuple(item.size for item in alternate)}
+                    stack.enter_context(mock.patch.object(wan_a14b, "READER_SIZES", sizes))
+                    root = module.snapshot_root(cache)
+                    for item in (*files, *full):
+                        path = root / item.path
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(data[item.path])
+                    broken = root / primary[1].path
+                    broken.write_bytes(data[primary[1].path][:-1])  # all 3 names exist, one is truncated
+                    self.assertTrue(module.fetched(root))
+                    self.assertEqual(module.verified_root(cache), root)
+                    module.require_complete(root)
+                    env = {}
+                    local_video.configure({"engine": engine, "model_profile": profile, "model_path": str(root)}, env)
+                    chosen = wan_a14b.reader_files(Path(env[local_video.ENV_KEYS[engine]]))
+                    self.assertEqual(chosen, [root / item.path for item in alternate])
+                    for path in chosen:
+                        with wan_a14b.opened(path) as opened:
+                            self.assertEqual(len(opened.places), 1)
+                    self.assertEqual(broken.read_bytes(), data[primary[1].path][:-1])
+                    # Once both sets are valid, retain the original preferred set. No data is removed.
+                    broken.write_bytes(data[primary[1].path])
+                    self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in primary])
+                    # A same-size symlink is not accepted as an app-managed shard, but an ordinary
+                    # full alternative remains usable. Skip this subcase if the OS refuses symlinks.
+                    linked = cache / f"{engine}-linked.safetensors"
+                    linked.write_bytes(data[primary[1].path])
+                    broken.unlink()
+                    try:
+                        broken.symlink_to(linked)
+                    except OSError:
+                        broken.write_bytes(data[primary[1].path])
+                    else:
+                        self.assertEqual(module.verified_root(cache), root)
+                        self.assertEqual(wan_a14b.reader_files(root), [root / item.path for item in alternate])
+                        self.assertTrue(broken.is_symlink())
+                        broken.unlink()
+                        broken.write_bytes(data[primary[1].path])
+                    # User-owned model still takes priority over both official variants.
+                    owned = cache / f"{engine}-user.safetensors"
+                    owned.write_bytes(data[primary[0].path])
+                    (root / wan_a14b.OWN).write_text(json.dumps({"reader": str(owned), "sizes": {"reader": owned.stat().st_size}}), encoding="utf8")
+                    self.assertEqual(wan_a14b.reader_files(root), [owned])
+
+    def test_custom_reader_sizes_remain_supported(self):
+        # A user-supplied folder need not have the byte lengths of the official model.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / "text_encoder/model-00001-of-00003.safetensors"
+            first.parent.mkdir()
+            paths = [first.with_name(f"model-{at:05d}-of-00003.safetensors") for at in range(1, 4)]
+            for path in paths:
+                path.write_bytes(b"custom")
+            self.assertEqual(wan_a14b.reader_files(root), paths)
+
+    def test_pinned_reader_sizes_are_shared_by_both_model_manifests(self):
+        expected = {3: (4935812536, 4983103192, 1442935480),
+                    5: (4972389712, 4899225672, 4966309504, 4999880704, 2885866152)}
+        self.assertEqual(wan_a14b.READER_SIZES, expected)
+        for module in (model, wan_i2v_model_store):
+            for count, files in ((3, module._FILES), (5, module._FULL_FILES)):
+                self.assertEqual(tuple(item.size for item in files if item.path.startswith("text_encoder/model-")), expected[count])
 
 
 class FetchTest(unittest.TestCase):
