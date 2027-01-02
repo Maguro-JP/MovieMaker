@@ -44,4 +44,3 @@ class LtxCatalogTest(unittest.TestCase):
         catalog.entries.setCurrentRow(next(i for i, e in enumerate(ENTRIES) if e.model_id == "ltx-diffusers"))
         self.assertFalse(catalog.download.isEnabled())
         self.assertIn("今の版では使いません", catalog.details.text())
-
