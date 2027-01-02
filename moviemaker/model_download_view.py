@@ -206,7 +206,7 @@ def wan_i2v_profile(cache=None):
 
 def _a14b_profile(model, cache):
     try:
-        files, sets = model.wanted(cache), model._sets(model.snapshot_root(cache))
+        files, sets = model.wanted(cache), model.download_sets(model.snapshot_root(cache))
     except (OSError, store.ModelStoreError):
         files, sets = model._FILES, (model._FILES, model._FULL_FILES)
     # この PC にある重みを使うときは、足りない分だけが、2 つの一式になる。文を読む部品もあれば、2 つは同じ物になる
@@ -239,7 +239,7 @@ def _wan_a14b_set(files, model):
                            "取得済みの Wan のモデルと同じ部品は、取得せずに使い回します。日本語の指示には取得済み翻訳モデルが必要です。実GPU生成は未検証です。",
                            model.REVISION, model.TOTAL_BYTES if files is model._FILES else sum(item.size for item in files), len(files),
                            model.snapshot_root, download, verify, "配布元の利用条件・保存先・通信量を確認しました",
-                           model.verified_root, f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}", files=files, reuse=model.held, forms=model)
+                           model.select_root, f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}", files=files, reuse=model.held, forms=model)
 
 
 def h3_profile():
@@ -481,7 +481,15 @@ class Transfer(QThread):
                         local = None
                     files = fetch()
             else:
-                files = self.profile.verify(self.cache, cancel=self.cancel.is_set)
+                if self.profile.forms and self.profile.forms.readiness(self.profile.snapshot_root(self.cache)) in ("verified", "check", "own"):
+                    self.profile.forms.verified_root(self.cache, cancel=self.cancel.is_set)
+                    self.profile = renewed(self.profile, self.cache)
+                    self.picked.emit(self.profile)
+                    files = self.profile.file_count
+                else:
+                    files = self.profile.verify(self.cache, cancel=self.cancel.is_set)
+            if self.profile.forms:
+                store._cancelled(self.cancel.is_set)
         except store.ModelDownloadCancelled:
             self.cancelled = True
             self.result.emit(None, "")
@@ -628,12 +636,25 @@ class ModelDownloadView(QDialog):
         except store.ModelStoreError:
             return ()
 
+    def model_status(self):
+        try:
+            return self.profile.forms.readiness(self.profile.snapshot_root(self.cache)) if self.cache and self.profile.forms else ""
+        except (OSError, store.ModelStoreError):
+            return ""
+
     def initial_message(self):
+        status = self.model_status()
+        if status == "verified":
+            return "公式モデル全体のファイルは照合済みです。実際の動画生成・GPUの動作確認はまだです。"
+        if status == "own":
+            return "手元で選んだモデルを使います。公式ファイルの照合と手元の重みの確認は別です。実GPU動作は未確認です。"
         broken = self.broken()
         if broken:
             # 「取得し直してください」と案内されて開いた人に、取得しなくてよいと言わない。上書きはしないので、移す物を全部出す
-            return (f"公式の物と合わないファイルが {len(broken)} 点あります: {'、'.join(broken)}。\n"
+            return (("確認が必要です。" if self.profile.forms else "") + f"公式の物と合わないファイルが {len(broken)} 点あります: {'、'.join(broken)}。\n"
                     "このファイルを保存先のフォルダーの外へ移してから「ダウンロード」を押すと、その分を取得し直します。")
+        if status == "check":
+            return "取得済み（確認が必要）です。公式ファイルの中身を「取得済みを確認」または「このモデルを使う」で照合できます。"
         if self.already_present():
             return (f"取得済みです（公式ファイル{self.profile.file_count}点がそろっています）。"
                     "大きなファイルの中身が正しいかは「取得済みを確認」で照合できます。")
@@ -751,7 +772,11 @@ class ModelDownloadView(QDialog):
         self.refresh_buttons()
         if not job.cancel.is_set():  # 自分で中止した人は、画面を見ている
             call_attention(self)
-        if job.cancelled:
+        if job.cancelled or self.profile.forms and job.cancel.is_set():
+            if self.profile.forms:
+                status = self.model_status()
+                self.say("操作を中止しました。" + ("照合済みの公式ファイルは残っています。実GPU動作は未確認です。" if status == "verified" else "残ったファイルは確認が必要です。「取得済みを確認」で照合できます。"))
+                return
             if job.selecting:
                 self.say("選択を中止しました。")
             elif job.download:
@@ -774,6 +799,9 @@ class ModelDownloadView(QDialog):
             self.say(error)
             return
         if job.selecting:
+            if selecting and self.profile.forms and not self.profile.forms.ready(files):
+                self.say("モデルの確認が必要です。選択する前にもう一度照合してください。")
+                return
             if selecting:
                 self.selected_folder = files
                 self.accept()
@@ -782,6 +810,11 @@ class ModelDownloadView(QDialog):
             return
         good, expected = files, self.profile.file_count
         if good == expected:
+            if self.profile.forms:
+                status = self.model_status()
+                if status not in ("verified", "own"):
+                    self.say("モデルの確認が必要です。公式ファイル全体をもう一度照合してください。")
+                    return
             follow = "「このモデルを使う」を押すと、チャットでこのモデルを選びます。" if self.profile.verified_selection else ""
             moved = f"\n{self._moved}" if self._moved else ""
             self.say(f"{expected}点を照合済みです。{follow}{self.profile.ready_note}{moved}")

@@ -76,6 +76,8 @@ def _sets(module):
 
 
 def _fetched(module, root):
+    if hasattr(module, "downloaded"):  # 削除の分類は実体の量。未照合でも揃った一式を「取りかけ」と呼ばない
+        return module.downloaded(root)
     if hasattr(module, "fetched"):  # この PC にある重みを使うモデルは、その分が無くても足りる
         return module.fetched(root)
     return any(store.files_present(root, files) for files in _sets(module))

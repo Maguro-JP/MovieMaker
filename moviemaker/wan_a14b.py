@@ -18,6 +18,7 @@ LoRA は、戻した重みに、その場で足す。圧縮し直さないので
 替える所は、配布元の推論の作りに合わせた。
 """
 from contextlib import suppress
+from typing import NamedTuple
 import gc
 import json
 import math
@@ -278,14 +279,85 @@ def _fill(model, source, device, dtype, exact=()):
 
 # --- 文を読む ----------------------------------------------------------------------
 
+READER_CHOICE = ".moviemaker-reader-choice.json"
+READER_CHANGED = "文を読む部品のファイルが確認後に変わりました。モデル一覧で「このモデルを使う」を押し、もう一度確かめてください。"
+
+
+def reader_paths(root, count):
+    return [Path(root) / f"text_encoder/model-{at:05d}-of-{count:05d}.safetensors" for at in range(1, count + 1)]
+
+
+def reader_stamp(path):
+    """中身を読み直さずに、照合した時のファイルかを見分ける。"""
+    try:
+        info = Path(path).lstat()
+        if stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0) & 0x20000000:
+            return [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino]
+    except OSError:
+        pass
+    return None
+
+
+class ReaderRecord(NamedTuple):
+    count: int
+    bad: str | None
+    stamp: list | None
+    valid: bool
+    model: dict | None = None  # 旧版の控えは文を読む部品だけ。モデル全体の照合済みとはみなさない
+
+
+def reader_record(root):
+    """照合して選んだ一式の控え。無いときだけ None、変わった/読めない控えは無効と答える。
+
+    既知破損のファイルが入れ替わっても、直ったと確かめるまでは元の 3 分割に戻らない。
+    """
+    root = Path(root)
+    invalid = ReaderRecord(0, None, None, False)
+    note = root / READER_CHOICE
+    try:
+        note.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return invalid
+    try:
+        if reader_stamp(note) is None:
+            return invalid
+        with note.open("rb") as stream:
+            raw = stream.read(16385)
+        if len(raw) > 16384:
+            return invalid
+        data = json.loads(raw)
+        count, name, bad, good = data["count"], data["bad"], data["stamp"], data["files"]
+        if data["version"] != 1 or type(count) is not int or count not in (3, 5):
+            return invalid
+        if name is not None:
+            if count != 5 or name not in [path.name for path in reader_paths(root, 3)]:
+                return invalid
+            if bad is None or reader_stamp(root / "text_encoder" / name) != bad:
+                return invalid
+        elif bad is not None:
+            return invalid
+        stamps = [reader_stamp(path) for path in reader_paths(root, count)]
+        valid = all(one is not None for one in stamps) and stamps == good
+        model = data.get("model")
+        return ReaderRecord(count, name, bad, valid, model if isinstance(model, dict) else None)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return invalid
+
+
 def reader_files(root):
     """文を読む部品の重み。手元の 1 つのファイルがあれば、それを使う。無ければ、アプリの 3 つに分けた物か、前からある 5 つに分けた物の、
     そろっている方を使う。どれも同じモデル。"""
     if "reader" in (held := own(root)):
         return [Path(held["reader"])]
+    if record := reader_record(root):
+        if record.valid:
+            return reader_paths(root, record.count)
+        raise ValueError(READER_CHANGED)
     other = None
     for count, sizes in READER_SIZES.items():
-        found = [Path(root) / f"text_encoder/model-{at:05d}-of-{count:05d}.safetensors" for at in range(1, count + 1)]
+        found = reader_paths(root, count)
         try:
             if not all(path.is_file() for path in found):
                 continue

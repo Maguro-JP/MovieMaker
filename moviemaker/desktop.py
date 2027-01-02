@@ -318,7 +318,7 @@ def _downloaded_video_folder(engine):
     store = import_module(f"{__package__}.{name}_model_store")
     try:
         root = store.snapshot_root(hub_folder())
-        store.require_complete(root)
+        getattr(store, "require_ready", store.require_complete)(root)
     except (OSError, RuntimeError):
         return ""
     return str(root)
