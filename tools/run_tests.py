@@ -9,6 +9,7 @@ Linux の手元だけで通り、Windows の検査で落ちる試験が、push �
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -24,10 +25,11 @@ unittest.main(module=None, argv=["unittest"] + sys.argv[1:])
 LIMIT = 600  # 秒。1 つのモジュールが固まったときに、どれかが分かるように止める
 
 
-def run(module, h3=False):
+def run(module, place, h3=False):
     began = time.monotonic()
     try:
-        done = subprocess.run([sys.executable, *(("-c", H3_PC) if h3 else ("-m", "unittest")), "-v", module], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=LIMIT)
+        done = subprocess.run([sys.executable, *(("-c", H3_PC) if h3 else ("-m", "unittest")), "-v", module], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=LIMIT,
+                              env={**os.environ, "TMPDIR": place, "TEMP": place, "TMP": place})
         code, text = done.returncode, done.stdout
     except subprocess.TimeoutExpired as error:
         code, text = f"{LIMIT} 秒で終わりません", error.stdout or b""
@@ -38,8 +40,10 @@ def main(modules):
     h3 = "--h3" in modules
     modules = [module for module in modules if module != "--h3"]
     failed = []
-    with ThreadPoolExecutor(max(2, os.cpu_count() or 2)) as pool:
-        for work in as_completed([pool.submit(run, module, h3) for module in modules]):
+    # 試験が消し忘れた物は、動かすたびにたまって空きを使い切る。1 つのフォルダーに集めて、終わりに消す
+    with (tempfile.TemporaryDirectory(prefix="mm", ignore_cleanup_errors=True) as place,
+          ThreadPoolExecutor(max(2, os.cpu_count() or 2)) as pool):
+        for work in as_completed([pool.submit(run, module, place, h3) for module in modules]):
             module, code, text, seconds = work.result()
             print(f"===== {module}: {seconds:.0f} 秒、終了コード {code}\n{text}", flush=True)
             if code != 0:

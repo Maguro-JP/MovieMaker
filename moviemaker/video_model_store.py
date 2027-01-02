@@ -21,7 +21,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from . import net_route
+from . import lanes, net_route
 from .atomic_output import commit_new_file
 from .model_paths import hub_folder, shared_hub_dir, spare_hubs
 
@@ -44,6 +44,9 @@ _sleep = time.sleep
 _cancel_now = ContextVar("cancel_now", default=None)
 # いまの照合の進みを知らせる関数（ファイル、読んだ量、大きさ）。照合だけを頼む窓口（verified_root など）の形を変えずに、_check へ渡す
 _read_now = ContextVar("read_now", default=None)
+# 配布元に案内された、中身のある場所（URL ごと）。案内の窓口は、頼める回数が決まっているので、分けた取得（_straight）では、ここから続けて取る
+_places = ContextVar("places", default=None)
+_straight_now = ContextVar("straight_now", default=False)
 WINDOWS = os.name == "nt"
 # 完成した取りかけの名前を変えられないとき（Windows で、別の画面やウイルス対策が同じファイルを開いている間）に、
 # 待ってやり直す回数と待ち時間（秒）。数 GB のファイルの検査には数十秒かかるので、合わせて 2 分待つ
@@ -551,6 +554,29 @@ def using_local(local):
         _local.reset(current)
 
 
+def _open_place(places, url, headers, *refuse):
+    """前に案内された場所を開く。無いか、もう使えなければ None。混雑の返事は、窓口から頼み直さずに、そのまま伝える。"""
+    if place := places.get(url):
+        try:
+            return _open_url(place, headers, *refuse)
+        except HTTPError as exc:
+            if exc.code in BUSY_CODES:
+                raise
+        except (OSError, HTTPException):
+            pass
+        places.pop(url, None)
+    return None
+
+
+def _straight(resume, artifact, start):
+    """分けた取得の 1 本を開く。案内の窓口を通さずに、前に案内された場所から取る。"""
+    mark = _straight_now.set(True)
+    try:
+        return resume(artifact, start)
+    finally:
+        _straight_now.reset(mark)
+
+
 def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISION, address="", allowed=None):
     """artifact の、start からの続きを開く。Hugging Face のほかから取る物は、address（場所）と allowed（行ってよい宛先か）を渡す。"""
     if local := _local.get():
@@ -564,13 +590,18 @@ def _request_stream(artifact, *, start=0, repository=REPOSITORY, revision=REVISI
     if start:
         headers["Range"] = f"bytes={start}-"
     if allowed:
-        def refuse(place):
+        def elsewhere(place):
             if not allowed(place):
                 raise ModelBlockedError("公式配布先ではないリダイレクトを拒否しました。")
-        stream = _open_url(url, headers, refuse)
+        refuse = (elsewhere,)
     else:
-        allowed = _allowed_https
-        stream = _open_url(url, headers)
+        allowed, refuse = _allowed_https, ()
+    places = _places.get()
+    stream = _open_place(places, url, headers, *refuse) if _straight_now.get() and places else None
+    if stream is None:
+        stream = _open_url(url, headers, *refuse)
+        if places is not None and stream.geturl() != url:
+            places[url] = stream.geturl()
     encoding = stream.headers.get("Content-Encoding", "identity").lower()
     length = stream.headers.get("Content-Length")
     expected = artifact.size - start
@@ -708,15 +739,15 @@ def _is_cut(exc):
 GATHER_SECONDS = 1  # 遅い回線で、CHUNK_SIZE がたまるのを待つ秒数
 
 
-def _gather(src):
-    """届いた分を、CHUNK_SIZE か GATHER_SECONDS まで集めて返す。
+def _gather(src, most):
+    """届いた分を、most バイトか GATHER_SECONDS まで集めて返す。
 
     read(CHUNK_SIZE) は、1 MB そろうまで返らず、途中で切れると、届いていた分を捨てる。遅くて切れやすい回線では、
     つなぎ直すたびに同じ所から始まり、進み具合も動かない。
     """
     parts, size, end = [], 0, time.monotonic() + GATHER_SECONDS
     try:
-        while size < CHUNK_SIZE and (part := src.read1(CHUNK_SIZE - size)):
+        while size < most and (part := src.read1(most - size)):
             parts.append(part)
             size += len(part)
             if time.monotonic() >= end:
@@ -728,11 +759,13 @@ def _gather(src):
     return b"".join(parts), False
 
 
-def _incoming(src):
+def _incoming(src, left=None):
+    """src に届いた分（CHUNK_SIZE か left の、小さい方まで）と、切れたか。"""
+    most = CHUNK_SIZE if left is None else min(left, CHUNK_SIZE)
     if isinstance(src, (HTTPResponse, net_route.CurlStream)):
-        return _gather(src)
+        return _gather(src, most)
     try:
-        return src.read(CHUNK_SIZE), False
+        return src.read(most), False
     except IncompleteRead as exc:
         return exc.partial, True
     except (OSError, HTTPException) as exc:
@@ -1075,6 +1108,7 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
     一度つながったあとの切断は、回線の側の一時的な物とみなしてつなぎ直す。初めからつながらないときは、すぐに伝える。
     """
     line = {"worked": False} if line is None else line
+    pace = line.setdefault("pace", lanes.Pace())
     path = state.path
     artifact = state.artifact
     _cancelled(cancel)
@@ -1151,8 +1185,13 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
             while True:
                 while count != artifact.size:
                     _cancelled(cancel)
+                    wide = resume is not None and count > 0 and pace.lanes_for(artifact.size - count)
+                    pace.begin()
                     try:
-                        stream, continued = _open_from(artifact, count, opener, resume, cancel, tell_busy)
+                        stream, continued = (
+                            (lanes.Lanes(lambda at: _straight(resume, artifact, at), _incoming, count, artifact.size, pace.piece(),
+                                         lambda: _cancelled(cancel)), True) if wide else
+                            _open_from(artifact, count, opener, resume, cancel, tell_busy))
                     except (OSError, HTTPException) as exc:
                         if resume is None or not line["worked"] or not _is_cut(exc) or not again():
                             raise
@@ -1174,6 +1213,11 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
                             count = 0
                         dst.seek(count)
                         dst.truncate()
+                        # 分けて速くなるのは、配布元からの通信だけ。Windows の仕組み（curl）は、1 本ごとに別のプログラムが動くので分けない
+                        # 途中からの取得に応じると言わない配布元では、つなぎ直すと最初からになるので、1 本のまま続ける
+                        measured = wide or resume is not None and isinstance(src, HTTPResponse) and (
+                            src.status == 206 or src.headers.get("Accept-Ranges", "").lower() == "bytes")
+                        changing = False
                         while True:
                             if first is None:  # 届いた分は、書いてから止める
                                 _cancelled(cancel)
@@ -1194,10 +1238,18 @@ def _stage_one(root, state, opener, progress, cancel, resume=None, line=None):
                                         _tell(progress, artifact, "", count)
                                 if progress is not None:
                                     progress(artifact, count, artifact.size)
+                                if measured and pace.change(len(chunk), artifact.size - count, wide):
+                                    changing = True
+                                    break
                             if interrupted or not chunk:
                                 break
                     if count == artifact.size:
                         break
+                    if changing:
+                        continue
+                    if wide:
+                        pace.failed()
+                        continue
                     if resume is None or not count and not line["worked"] or not again():
                         raise ModelStoreError(f"モデルの取得が途中で止まりました: {path.name}。{_RETRY_LEAD}"
                                               f"{KEPT_BOTH if count else KEPT_VERIFIED}")
@@ -1440,9 +1492,13 @@ def _install_at(root, files, opener, progress, cancel, resume, line, mark):
         # second full read would only double the time on large models.
         return states
     mark.take(make=True)
-    for item in states:
-        if item.status == "missing":
-            _stage_one(root, item, opener, progress, cancel, resume, line)
+    places = _places.set({})
+    try:
+        for item in states:
+            if item.status == "missing":
+                _stage_one(root, item, opener, progress, cancel, resume, line)
+    finally:
+        _places.reset(places)
     verified = _check_all(root, files, progress, cancel)
     if any(item.status != "verified" for item in verified):
         raise ModelStoreError("取得後にファイルが変わったため、確認できません。")
