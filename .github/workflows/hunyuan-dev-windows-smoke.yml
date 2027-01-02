@@ -1,0 +1,269 @@
+name: Hunyuan Dev Windows package smoke
+on:
+  pull_request:
+    paths:
+      - 'tools/hunyuan_dev/**'
+      - '.github/workflows/hunyuan-dev-windows-smoke.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hunyuan-dev-windows-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Fetch pinned Windows media executables for this job only
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'hunyuan-ffmpeg-9.0.2.zip'
+          $tree = Join-Path $env:RUNNER_TEMP 'hunyuan-ffmpeg-expanded'
+          $media = Join-Path $env:RUNNER_TEMP 'hunyuan-media'
+          # Bound retries ourselves: upstream can send Retry-After: 600 on HTTP 503.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $downloaded = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            curl.exe --disable --fail --location --connect-timeout 15 --max-time 60 --output $zip 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip'
+            if ($LASTEXITCODE -eq 0) {
+              $downloaded = $true
+              break
+            }
+            Write-Warning "Pinned media download attempt ${attempt}/3 failed (curl $LASTEXITCODE)"
+            if ($attempt -lt 3) { Start-Sleep -Seconds (5 * $attempt) }
+          }
+          if (-not $downloaded) { throw 'Pinned media download failed after 3 attempts' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ine '60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba') { throw 'Media archive digest mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $tree
+          New-Item -ItemType Directory -Path $media | Out-Null
+          foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) {
+            $hit = @(Get-ChildItem -LiteralPath $tree -Recurse -File -Filter $name)
+            if ($hit.Count -ne 1 -or $hit[0].Directory.Name -ne 'bin') { throw "Unexpected archive layout: $name" }
+            Copy-Item -LiteralPath $hit[0].FullName -Destination (Join-Path $media $name)
+          }
+          "MOVIEMAKER_DEV_MEDIA_DIR=$media" >> $env:GITHUB_ENV
+      - name: Check I2V dimensions and no-overwrite Windows publishing
+        timeout-minutes: 2
+        shell: pwsh
+        working-directory: tools/hunyuan_dev
+        run: |
+          python -m unittest -v test_managed_render.ManagedRender.test_image_dimensions_checked_against_independent_decode test_managed_render.ManagedRender.test_image_missing_or_malformed_dimensions_fail_closed test_managed_render.ManagedRender.test_windows_publish_without_hardlink
+          if ($LASTEXITCODE -ne 0) { throw 'Validated movie publishing check failed' }
+      - name: Check offline model repair on Windows filesystem
+        shell: pwsh
+        working-directory: tools/hunyuan_dev
+        timeout-minutes: 2
+        run: |
+          python -m unittest -v test_snapshot_repair
+          if ($LASTEXITCODE -ne 0) { throw 'Offline snapshot repair tests failed' }
+      - name: Freeze and exercise the Dev executable
+        shell: pwsh
+        run: |
+          python -m pip --disable-pip-version-check --retries 2 --timeout 30 install 'PyInstaller==6.20.0' 'PySide6-Essentials==6.12.1'
+          if ($LASTEXITCODE -ne 0) { throw 'Build dependencies failed' }
+          $dev = Join-Path $PWD 'tools/hunyuan_dev'
+          $dist = Join-Path $env:RUNNER_TEMP 'hunyuan-dev-dist'
+          $work = Join-Path $env:RUNNER_TEMP 'hunyuan-dev-work'
+          python -m PyInstaller --noconfirm --distpath $dist --workpath $work (Join-Path $dev 'MovieMaker-Hunyuan-Dev.spec')
+          if ($LASTEXITCODE -ne 0) { throw 'Freeze failed' }
+          $app = Join-Path $dist 'MovieMaker-Hunyuan-Dev/MovieMaker-Hunyuan-Dev.exe'
+          $basePy = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+          $ff = Join-Path $env:MOVIEMAKER_DEV_MEDIA_DIR 'ffmpeg.exe'
+          $probe = Join-Path $env:MOVIEMAKER_DEV_MEDIA_DIR 'ffprobe.exe'
+          $binHash = (Get-FileHash $app -Algorithm SHA256).Hash
+          Write-Host "Commit=$env:GITHUB_SHA DevExeSHA256=$binHash"
+          function Test-Gate([string]$mediaSource, [string[]]$flags) {
+            $raw = & $app @flags
+            if ($LASTEXITCODE -ne 0) { throw "Dev package check failed ($mediaSource): $raw" }
+            $doc = ($raw -join "`n") | ConvertFrom-Json
+            $roundtrip = $doc.media.roundtrip
+            if ($doc.schema -ne 'hunyuan15-windows-package-v1' -or $doc.ok -ne $true -or $doc.stage -ne 'done' -or
+                $doc.windows -ne $true -or $doc.frozen -ne $true -or $doc.gpu_tested -ne $false -or
+                $doc.python.ok -ne $true -or $doc.python.source -ne 'override' -or $doc.python.path -ine $basePy -or
+                $doc.python.version -ne '3.12' -or $doc.python.arch -ne 'x64' -or
+                $doc.media.ok -ne $true -or $doc.media.source -ne $mediaSource -or
+                $roundtrip.codec -ne 'h264' -or $roundtrip.width -ne 64 -or $roundtrip.height -ne 48 -or
+                $roundtrip.fps -ne 5 -or $roundtrip.frames -ne 6 -or $roundtrip.gpu -ne $false) {
+              throw "Invalid smoke evidence ($mediaSource): $raw"
+            }
+            Write-Host ("Verified {0}: {1}" -f $mediaSource, ($raw -join ' '))
+          }
+          Test-Gate -mediaSource 'bundled' -flags @('--check-windows-package','--python',$basePy)
+          Test-Gate -mediaSource 'override' -flags @('--check-windows-package','--python',$basePy,'--ffmpeg',$ff,'--ffprobe',$probe)
+          $PSNativeCommandUseErrorActionPreference = $false
+          $bad = & $app --check-windows-package --python $basePy --ffmpeg $ff
+          if ($LASTEXITCODE -ne 1) { throw 'Incomplete override was not rejected' }
+          $negative = ($bad -join "`n") | ConvertFrom-Json
+          if ($negative.ok -ne $false -or $negative.stage -ne 'media') { throw 'Unexpected negative evidence' }
+          Write-Host "Incomplete media override rejected: $bad"
+          # Actions otherwise propagates the expected nonzero native exit at the end of the step.
+          exit 0
+      - uses: actions/setup-python@v5
+        id: cp314-ui
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+          update-environment: false
+      - name: Install Dev onedir and verify the installed executable
+        env:
+          CP314_UI_PYTHON: ${{ steps.cp314-ui.outputs.python-path }}
+        shell: pwsh
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw "ISCC unavailable: $iscc" }
+          $dist = Join-Path $env:RUNNER_TEMP 'hunyuan-dev-dist/MovieMaker-Hunyuan-Dev'
+          $output = Join-Path $env:RUNNER_TEMP 'hunyuan-dev-ci-installer'
+          $dir = Join-Path $env:RUNNER_TEMP ('Hunyuan Dev install ' + [guid]::NewGuid().ToString('N'))
+          $log = Join-Path $env:RUNNER_TEMP 'hunyuan-dev-ci-install.log'
+          $name = 'MovieMaker-Hunyuan-Dev.exe'
+          $iss = Join-Path $env:RUNNER_TEMP 'MovieMaker-Hunyuan-Dev-CI.iss'
+          @'
+          ; CI-only installer. Do not publish its output.
+          #ifndef DevDistDir
+            #error DevDistDir must name the built Hunyuan Dev onedir
+          #endif
+          #ifndef DevOutputDir
+            #error DevOutputDir must name the CI temporary output directory
+          #endif
+          
+          [Setup]
+          AppId={{A00B7F33-55B8-44DF-AD07-BB02D6716362}
+          AppName=MovieMaker Hunyuan Dev (CI)
+          AppVersion=0.0.0
+          DefaultDirName={localappdata}\MovieMaker-Hunyuan-Dev-CI
+          PrivilegesRequired=lowest
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          DisableDirPage=yes
+          DisableProgramGroupPage=yes
+          CreateUninstallRegKey=no
+          Uninstallable=yes
+          OutputDir={#DevOutputDir}
+          OutputBaseFilename=MovieMaker-Hunyuan-Dev-CI-Setup
+          Compression=lzma2/fast
+          SolidCompression=no
+          
+          [Files]
+          Source: "{#DevDistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+          '@ | Set-Content -LiteralPath $iss -Encoding utf8
+          try {
+            & $iscc "/DDevDistDir=$dist" "/DDevOutputDir=$output" $iss
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compile failed' }
+            $setup = Join-Path $output 'MovieMaker-Hunyuan-Dev-CI-Setup.exe'
+            $installer = Start-Process -FilePath $setup -ArgumentList @(
+              '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL',
+              ('/DIR="' + $dir + '"'), ('/LOG="' + $log + '"')
+            ) -PassThru
+            if (-not $installer.WaitForExit(120000)) {
+              Stop-Process -Id $installer.Id -Force -ErrorAction SilentlyContinue
+              throw 'Dev install timed out'
+            }
+            if ($installer.ExitCode -ne 0) { throw "Dev install failed: $($installer.ExitCode)" }
+            $app = Join-Path $dir $name
+            $digest = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
+            if ($digest -ne (Get-FileHash -LiteralPath (Join-Path $dist $name) -Algorithm SHA256).Hash) {
+              throw 'Installed EXE differs from validated build'
+            }
+            $basePy = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+            # No media override: the installed application must find its own tools.
+            $raw = & $app --check-windows-package --python $basePy
+            if ($LASTEXITCODE -ne 0) { throw "Installed Dev check failed: $raw" }
+            $doc = ($raw -join "`n") | ConvertFrom-Json
+            $r = $doc.media.roundtrip
+            if ($doc.schema -ne 'hunyuan15-windows-package-v1' -or $doc.ok -ne $true -or $doc.stage -ne 'done' -or
+                $doc.windows -ne $true -or $doc.frozen -ne $true -or $doc.gpu_tested -ne $false -or
+                $doc.python.ok -ne $true -or $doc.python.path -ine $basePy -or
+                $doc.media.ok -ne $true -or $doc.media.source -ne 'bundled' -or
+                $r.codec -ne 'h264' -or $r.width -ne 64 -or $r.height -ne 48 -or $r.fps -ne 5 -or
+                $r.frames -ne 6 -or $r.gpu -ne $false) { throw "Invalid installed evidence: $raw" }
+            Write-Host "Installed Dev CPU check: Commit=$env:GITHUB_SHA DevExeSHA256=$digest $raw"
+            # Launch the installed panel with native Qt from the existing unrelated CWD.
+            $ui = & $app --check-windows-ui --runtime-root (Join-Path $dir 'smoke-ui-root')
+            if ($LASTEXITCODE -ne 0) { throw "Installed Dev UI check failed: $ui" }
+            $uiDoc = ($ui -join "`n") | ConvertFrom-Json
+            if ($uiDoc.schema -ne 'hunyuan15-windows-ui-v1' -or $uiDoc.ok -ne $true -or
+                $uiDoc.platform -ne 'windows' -or ($uiDoc.modes -join ',') -ne 'text,image,text' -or
+                $uiDoc.downloaded -ne $false -or $uiDoc.repair_gate_verified -ne $true -or $uiDoc.gpu_tested -ne $false) {
+              throw "Invalid Windows UI evidence: $ui"
+            }
+            Write-Host "Installed Dev native Qt UI verified: $ui"
+            $missingPython = Join-Path $dir 'missing-cpython/python.exe'
+            if (Test-Path -LiteralPath $missingPython) { throw 'Python negative test path unexpectedly exists' }
+            $missingUI = & $app --check-windows-missing-python --runtime-root (Join-Path $dir 'smoke-missing-python') --python $missingPython
+            if ($LASTEXITCODE -ne 0) { throw "Installed Dev missing-Python UI failed: $missingUI" }
+            $missingDoc = ($missingUI -join "`n") | ConvertFrom-Json
+            if ($missingDoc.schema -ne 'hunyuan15-windows-missing-python-v1' -or $missingDoc.ok -ne $true -or
+                $missingDoc.downloaded -ne $false -or $missingDoc.gpu_tested -ne $false) {
+              throw "Invalid missing-Python evidence: $missingUI"
+            }
+            Write-Host "Installed Dev missing-Python guidance verified: $missingUI"
+            $missing314 = & $app --dev-cp314 --check-windows-missing-python --runtime-root (Join-Path $dir 'smoke-missing-python314') --python $missingPython
+            if ($LASTEXITCODE -ne 0) { throw "Installed Dev CP314 UI failed: $missing314" }
+            $doc314 = ($missing314 -join "`n") | ConvertFrom-Json
+            if ($doc314.schema -ne 'hunyuan15-windows-missing-python-v1' -or $doc314.profile -ne 'cp314' -or
+                $doc314.ok -ne $true -or $doc314.fallback -ne $false -or $doc314.downloaded -ne $false -or
+                $doc314.gpu_tested -ne $false) { throw "Invalid CP314 missing-Python evidence: $missing314" }
+            Write-Host "Installed Dev CP314 missing-Python guidance verified: $missing314"
+            $setup314 = & $app --dev-cp314 --check-windows-cp314-setup --runtime-root (Join-Path $dir 'smoke-setup-python314') --python $env:CP314_UI_PYTHON
+            if ($LASTEXITCODE -ne 0) { throw "Installed Dev CP314 setup screen failed: $setup314" }
+            $setup314Doc = ($setup314 -join "`n") | ConvertFrom-Json
+            if ($setup314Doc.schema -ne 'hunyuan15-windows-cp314-setup-ui-v1' -or $setup314Doc.profile -ne 'cp314' -or
+                $setup314Doc.ok -ne $true -or $setup314Doc.capacity_gb -cne '2.95' -or $setup314Doc.downloaded -ne $false -or
+                $setup314Doc.gpu_tested -ne $false) { throw "Invalid CP314 setup screen evidence: $setup314" }
+            Write-Host "Installed Dev CP314 setup screen verified: $setup314"
+            $uninstaller = Join-Path $dir 'unins000.exe'
+            if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Dev uninstaller missing' }
+            $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @(
+              '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+            ) -PassThru
+            if (-not $uninstall.WaitForExit(120000)) {
+              Stop-Process -Id $uninstall.Id -Force -ErrorAction SilentlyContinue
+              throw 'Dev uninstall timed out'
+            }
+            if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath $app)) {
+              throw "Dev uninstall failed: $($uninstall.ExitCode)"
+            }
+            Write-Host 'Dev uninstaller exited successfully and removed the installed executable'
+          } catch {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 }
+            throw
+          } finally {
+            Remove-Item -LiteralPath $dir, $output, $iss -Recurse -Force -ErrorAction SilentlyContinue
+          }
+  cp314-abi:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/hunyuan-dev-windows-smoke'
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+      - name: Verify the isolated CP314 profile and native interpreter ABI
+        shell: pwsh
+        working-directory: tools/hunyuan_dev
+        run: |
+          $py = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+          & $py -m unittest -v test_hunyuan15_cp314_profile test_hunyuan15_cp314_abi test_hunyuan15_cp314_imports test_hunyuan15_cp314_download test_hunyuan15_cp314_stage
+          if ($LASTEXITCODE -ne 0) { throw 'CP314 offline tests failed' }
+          $abi = & $py hunyuan15_cp314_abi.py --python $py
+          if ($LASTEXITCODE -ne 0 -or ($abi -join "`n") -cne 'Python ABI verified. Dependencies and GPU not checked.') {
+            throw 'Native Windows CPython 3.14 ABI probe failed'
+          }
+          Write-Host $abi
+          if (Test-Path -LiteralPath 'missing-python.exe') { throw 'Invalid negative fixture' }
+          & $py hunyuan15_cp314_abi.py --python (Join-Path $PWD 'missing-python.exe')
+          if ($LASTEXITCODE -ne 2) { throw 'Missing Python was not rejected' }
+          $global:LASTEXITCODE = 0
