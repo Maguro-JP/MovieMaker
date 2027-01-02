@@ -20,7 +20,8 @@ from .model_paths import hub_folder
 
 # モデル一覧の model_id から、取得するファイルの一覧を持つモジュール（〜_model_store.py）
 STORES = {"wan22-a14b": "wan_a14b", "wan22-i2v-a14b": "wan_i2v", "minimax-h3": "minimax_h3", "wan21-diffusers": "wan21", "wan22-diffusers": "wan22",
-          "vace13-diffusers": "vace", "sd-turbo": "turbo", "fine-picture": "fine", "ltx-diffusers": "ltx", "wan22-files": "video"}
+          "vace13-diffusers": "vace", "sd-turbo": "turbo", "fine-picture": "fine", "ltx-diffusers": "ltx", "wan22-files": "video",
+          "translator": "translator", "writer": "writer"}
 # 取得の状態
 NONE, PARTIAL, FETCHED, LINKED = "none", "partial", "fetched", "linked"
 
@@ -94,7 +95,8 @@ def _unpacked(module, root):
 
 def _paths(module, root):
     """そのモデルの物だと言い切れる場所。置き場の外を指す名前は使わない。"""
-    names = [item.path for files in _sets(module) for item in files]
+    # もう取得しない、前の版の一式も数える。数えないと、画面からは見えないまま、ディスクに残る
+    names = [item.path for files in (*_sets(module), getattr(module, "_LEGACY_FILES", ())) for item in files]
     names += [name + ".part" for name in names]
     for name in dict.fromkeys(names + _unpacked(module, root)):
         parts = PurePosixPath(name).parts

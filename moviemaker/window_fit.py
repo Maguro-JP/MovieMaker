@@ -8,6 +8,8 @@
 from PySide6.QtCore import QEvent, QObject, QSize, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QScrollArea, QStyle, QVBoxLayout, QWidget
 
+from .background import sweep_on_screen
+
 # 縦の棒の見た目（desktop.STYLE）にそろえる
 _BAR = """
 QScrollBar:horizontal { height:9px; background:transparent; }
@@ -151,5 +153,6 @@ class _Fitter(QObject):
 
 def keep_inside(window):
     """window が出る直前に、毎回 fit を呼ぶ。中身は、このあとで入れてよい。窓を作る所で必ず呼ぶ（test_small_screen.py が確かめる）。"""
+    sweep_on_screen()  # 見張る物は QWidget ではないので、裏のスレッドに片付けさせない
     window.fitter = _Fitter()  # 窓と同じだけ残す
     window.installEventFilter(window.fitter)

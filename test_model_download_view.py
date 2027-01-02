@@ -426,20 +426,17 @@ class TestModelDownload(unittest.TestCase):
     def test_catalog_does_not_offer_unintegrated_downloads(self):
         catalog = ModelCatalogView(None)
         self.addCleanup(catalog.close)
-        with patch("moviemaker.model_catalog_view.ModelDownloadView") as expected:
-            for row, entry in enumerate(ENTRIES):
-                catalog.entries.setCurrentRow(row)
-                supported = entry.model_id in {"wan22-files", "ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers", "wan22-a14b", "wan22-i2v-a14b", "minimax-h3",
-                                              "sd-turbo", "fine-picture"}
-                self.assertEqual(catalog.download.isEnabled(), supported)
-                if entry.model_id in {"sd-turbo", "fine-picture"}:
-                    with patch("moviemaker.model_catalog_view.ModelDownloadView") as small:
-                        catalog.download.click()
-                    self.assertEqual(small.call_args.kwargs["profile"].revision, entry.revision)
-                elif entry.model_id not in {"ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers", "wan22-a14b", "wan22-i2v-a14b", "minimax-h3"}:
+        chosen = {"ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers", "wan22-a14b", "wan22-i2v-a14b", "minimax-h3"}  # 取得したら、そのまま選ぶ
+        plain = {"wan22-files", "sd-turbo", "fine-picture", "translator", "writer"}
+        for row, entry in enumerate(ENTRIES):
+            catalog.entries.setCurrentRow(row)
+            self.assertEqual(catalog.download.isEnabled(), entry.model_id in chosen | plain)
+            if entry.model_id in plain:
+                with self.subTest(entry.label), patch("moviemaker.model_catalog_view.ModelDownloadView") as opened:
                     catalog.download.click()
-            expected.assert_called_once_with(catalog)
-            expected.return_value.exec.assert_called_once()
+                    opened.assert_called_once()
+                    self.assertEqual(opened.call_args.kwargs["profile"].revision, entry.revision)
+                    opened.return_value.exec.assert_called_once_with()
         self.net.assert_not_called()
 
     def test_catalog_summaries_name_buttons_the_window_has(self):

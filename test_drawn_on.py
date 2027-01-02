@@ -115,6 +115,16 @@ class MakeTest(unittest.TestCase):
         self.assertEqual(self.frames(path), 12 * 16)
         self.assertEqual([item.name for item in self.root.iterdir()], ["out.mp4"])  # 作業用の物を残さない
 
+    def test_each_picture_has_its_own_noise(self):
+        """前の絵に足すノイズが毎回同じだと、その模様が溜まって、後ろの場面ほど形が崩れる。"""
+        self.assertEqual(self.run_job()[1], "")
+        seeds = [scene.seed for scene in self.made]
+        self.assertEqual(seeds[0], self.request.seed)
+        self.assertEqual(len(set(seeds)), 3, seeds)
+        self.made.clear()
+        self.assertEqual(self.run_job(replace(self.request, destination=str(self.root / "b.mp4")))[1], "")
+        self.assertEqual([scene.seed for scene in self.made], seeds, "同じ数字では、同じ動画を作り直せます。")
+
     def test_a_movie_of_one_event_is_drawn_once(self):
         """出来事が 1 つなら、今までどおり、同じ絵のままカメラを折り返して続ける。"""
         path, error, _ = self.run_job(replace(self.request, prompt="猫が歩く", seconds=18))

@@ -168,9 +168,11 @@ class TranslatorModelStoreTest(TestCase):
         from moviemaker import model_download_view as view
         app = QApplication.instance() or QApplication([])
         panel = catalog.ModelCatalogView(None)
+        self.addCleanup(catalog._finish_checks)  # 一覧が裏で始める「取得済み」の確かめを、試験のあとに残さない
         dialog = view.ModelDownloadView(panel, cache=self.cache, profile=view.translator_profile())
         done = []
-        before = panel.entries.currentRow()
+        before = [entry.model_id for entry in catalog.ENTRIES].index("translator")
+        panel.entries.setCurrentRow(before)
         timer = QTimer(dialog)
         timer.setInterval(20)
         late = []
@@ -194,7 +196,7 @@ class TranslatorModelStoreTest(TestCase):
         QTimer.singleShot(0, dialog, setup)
         with patch.object(catalog, "ModelDownloadView", return_value=dialog) as ctor, \
                 patch.object(model, "_open", side_effect=self.open_fixture) as stream:
-            panel.translator.click()
+            panel.download.click()
             self.assertEqual(ctor.call_args.kwargs["profile"].file_count,5)
             self.assertEqual(stream.call_count,5)
         self.assertEqual(refused,[True,True])

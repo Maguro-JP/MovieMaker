@@ -11,17 +11,34 @@ from .fields import Choice
 from .model_catalog import ENTRIES, TAGS
 from . import model_manage, video_model_store as store
 from .model_paths import hub_folder, shared_hub_dir
-from .model_download_view import ModelDownloadView, wan_profile, fine_profile, ltx_profile, turbo_profile, wan22_diffusers_profile, vace_profile, wan21_diffusers_profile, wan_a14b_profile, wan_i2v_profile, h3_profile, translator_profile
+from .model_download_view import (ModelDownloadView, fine_profile, h3_profile, ltx_profile, translator_profile, turbo_profile, vace_profile,
+                                  wan21_diffusers_profile, wan22_diffusers_profile, wan_a14b_profile, wan_i2v_profile, wan_profile, writer_profile)
 from .video_preflight import describe, inspect_nvidia
 from .window_fit import keep_inside
 
 
 PROFILES = {"wan22-a14b": wan_a14b_profile, "wan22-i2v-a14b": wan_i2v_profile, "minimax-h3": h3_profile, "wan21-diffusers": wan21_diffusers_profile, "wan22-files": wan_profile, "ltx-diffusers": ltx_profile,
             "wan22-diffusers": wan22_diffusers_profile, "vace13-diffusers": vace_profile,
-            "sd-turbo": turbo_profile, "fine-picture": fine_profile}
+            "sd-turbo": turbo_profile, "fine-picture": fine_profile, "translator": translator_profile, "writer": writer_profile}
 DOWNLOADABLE = set(PROFILES)
+# 取得したら、そのままチャットの生成モデルに選ぶ物（生成モデル, 版の名前）。ほかの物は、作成の処理が置き場から見つける
+CHOSEN = {"ltx-diffusers": ("ltx", "ltx-0.9.5"), "wan22-a14b": ("wan14", "wan22-a14b"), "wan22-i2v-a14b": ("wan14i", "wan22-i2v-a14b"),
+          "minimax-h3": ("h3", "minimax-h3"), "wan21-diffusers": ("wan", "wan21-diffusers"), "wan22-diffusers": ("wan22", "wan22-diffusers"),
+          "vace13-diffusers": ("vace", "vace13-diffusers")}
 NOT_YET = "  ·  アプリ内で取得できます"
+ELSEWHERE = "  ·  取得済み（別の置き場）"
 ALL = "すべて"
+
+
+def ready_elsewhere(entry) -> bool:
+    """アプリの置き場の外に、作成でそのまま使える物があるか。ほかのアプリや作成の処理が、Hugging Face の並びで取得した物。"""
+    from . import first_setup
+    if entry.model_id == "translator":
+        return first_setup.translator_ready()
+    if entry.model_id == "writer":
+        return first_setup.writer_ready()
+    engine = first_setup.SHARED_MODELS.get(f"{model_manage.STORES[entry.model_id]}_model_store")
+    return engine is not None and first_setup.model_ready(engine)
 
 
 def fetched_mark(entry) -> str:
@@ -34,12 +51,13 @@ def fetched_mark(entry) -> str:
     try:
         profile = PROFILES[entry.model_id]()  # 取得済みの部品を探すので、読めない置き場では失敗することがある
         root = profile.snapshot_root(hub_folder())
-        if not root.is_dir():  # まだ無いモデルで、ファイルを 1 点ずつ問い合わせない（遅いドライブで長くかかる）
-            return NOT_YET
-        if store.files_present(root, profile.files):
-            return "  ·  取得済み"
-        if store.partial_files(root, profile.files) or any(store.files_present(root, (item,)) for item in profile.files):
-            return "  ·  途中まで取得済み"
+        if root.is_dir():  # まだ無いモデルで、ファイルを 1 点ずつ問い合わせない（遅いドライブで長くかかる）
+            if store.files_present(root, profile.files):
+                return "  ·  取得済み"
+            if store.partial_files(root, profile.files) or any(store.files_present(root, (item,)) for item in profile.files):
+                return "  ·  途中まで取得済み"
+        if ready_elsewhere(entry):
+            return ELSEWHERE
     except (OSError, RuntimeError):
         pass  # 読めない置き場は、取得の画面が伝える
     return NOT_YET
@@ -193,10 +211,6 @@ class ModelCatalogView(QDialog):
         done.clicked.connect(self.accept)
         buttons.addWidget(done)
         root.addLayout(buttons)
-        self.translator = QPushButton("日本語指示の翻訳モデルを取得…")
-        self.translator.setToolTip("管理対象の動画モデルで日本語の指示を使うための追加モデルです。")
-        self.translator.clicked.connect(self.open_translator)
-        root.addWidget(self.translator)
         self.entries.currentRowChanged.connect(self.select)
         rows = [i for i, e in enumerate(ENTRIES) if select and e.model_id == select]
         if not rows:
@@ -227,7 +241,8 @@ class ModelCatalogView(QDialog):
     def count(self):
         """全部を調べ終えたら、合計を出す。"""
         size = model_manage.total(self.usages.values())
-        self.used.setText(f"一覧のモデルが使っている大きさ: 合計 {about(size)}" if size else "一覧のモデルは、まだ取得していません。")
+        self.used.setText(f"一覧のモデルが使っている大きさ: 合計 {about(size)}" if size else
+                          "このアプリの置き場には、モデルがありません。" if ELSEWHERE in self.states.values() else "一覧のモデルは、まだ取得していません。")
         item = self.entries.currentItem()
         if item is not None and item.isHidden():  # 新しくは勧めないモデルは、削除すると行が消える
             self.sift()
@@ -240,7 +255,9 @@ class ModelCatalogView(QDialog):
         here = usage is not None and bool(usage.held)
         self.remove.setText({model_manage.PARTIAL: "取りかけを削除…", model_manage.LINKED: "リンクを外す…"}.get(here and usage.state, "このモデルを削除…"))
         self.remove.setEnabled(here and self.removing is None)
-        self.remove.setToolTip(f"置き場所: {usage.root}" if here else "取得してあるモデルを選ぶと、削除できます。")
+        elsewhere = row >= 0 and self.states.get(ENTRIES[row]) == ELSEWHERE
+        self.remove.setToolTip(f"置き場所: {usage.root}" if here else
+                               "ほかのアプリも使う置き場にあるので、ここからは削除しません。" if elsewhere else "取得してあるモデルを選ぶと、削除できます。")
 
     def say(self, text):
         self.result.setText(text)
@@ -414,42 +431,18 @@ class ModelCatalogView(QDialog):
         OwnModelsView(self, PROFILES[ENTRIES[self.entries.currentRow()].model_id](), shared_hub_dir()).exec()
         self.open_download()
 
-    def open_translator(self):
-        ModelDownloadView(self, profile=translator_profile()).exec()
-
     def open_download(self):
         row = self.entries.currentRow()
         if not 0 <= row < len(ENTRIES):
             return
         entry = ENTRIES[row]
-        if entry.model_id == "wan22-files":
-            ModelDownloadView(self).exec()
-        elif entry.model_id == "sd-turbo":
-            ModelDownloadView(self, profile=turbo_profile()).exec()  # 作成の処理が置き場から見つけるので、選ばせない
-        elif entry.model_id == "fine-picture":
-            ModelDownloadView(self, profile=fine_profile()).exec()
-        elif entry.model_id == "ltx-diffusers":
-            dialog = ModelDownloadView(self, profile=ltx_profile())
-            self.parent()._select_from_verified_dialog(dialog, "ltx", "ltx-0.9.5")
-        elif entry.model_id == "wan22-a14b":
-            dialog = ModelDownloadView(self, profile=wan_a14b_profile())
-            self.parent()._select_from_verified_dialog(dialog, "wan14", "wan22-a14b")
-        elif entry.model_id == "wan22-i2v-a14b":
-            dialog = ModelDownloadView(self, profile=wan_i2v_profile())
-            self.parent()._select_from_verified_dialog(dialog, "wan14i", "wan22-i2v-a14b")
-        elif entry.model_id == "minimax-h3":
-            dialog = ModelDownloadView(self, profile=h3_profile())
-            self.parent()._select_from_verified_dialog(dialog, "h3", "minimax-h3")
-        elif entry.model_id == "wan21-diffusers":
-            dialog = ModelDownloadView(self, profile=wan21_diffusers_profile())
-            self.parent()._select_from_verified_dialog(dialog, "wan", "wan21-diffusers")
-        elif entry.model_id == "wan22-diffusers":
-            dialog = ModelDownloadView(self, profile=wan22_diffusers_profile())
-            self.parent()._select_from_verified_dialog(dialog, "wan22", "wan22-diffusers")
-
-        elif entry.model_id == "vace13-diffusers":
-            dialog = ModelDownloadView(self, profile=vace_profile())
-            self.parent()._select_from_verified_dialog(dialog, "vace", "vace13-diffusers")
+        if entry.model_id not in PROFILES:
+            return
+        dialog = ModelDownloadView(self, profile=PROFILES[entry.model_id]())
+        if entry.model_id in CHOSEN:
+            self.parent()._select_from_verified_dialog(dialog, *CHOSEN[entry.model_id])
+        else:
+            dialog.exec()
         self.look()
 
     def open_source(self):

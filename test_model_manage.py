@@ -9,8 +9,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from moviemaker import (bundled_models, disposal, minimax_h3_model_store as h3, model_manage as manage, turbo_model_store as turbo,
-                        video_model_store as store, wan21_model_store as wan21, wan_a14b_model_store as wan14)
+from moviemaker import (bundled_models, disposal, minimax_h3_model_store as h3, model_manage as manage, translator_model_store as translator,
+                        turbo_model_store as turbo, video_model_store as store, wan21_model_store as wan21, wan_a14b_model_store as wan14,
+                        writer_model_store as writer)
 from moviemaker.model_catalog import ENTRIES
 try:
     from PySide6.QtCore import QRect
@@ -245,13 +246,14 @@ class ManageTest(Case):
 
 
 @unittest.skipIf(QApplication is None, "Desktop UI requires PySide6")
-class ScreenTest(Case):
+class ScreenCase(Case):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
     def open(self, select="sd-turbo"):
         window = view.ModelCatalogView(None, select=select)
+        self.addCleanup(view._finish_checks)  # 押したあとに始まった調べ物を、置き場を片付けたあとまで残さない
         self.addCleanup(window.close)
         self.settle(window)
         return window
@@ -265,6 +267,8 @@ class ScreenTest(Case):
     def row(self, window, model_id="sd-turbo"):
         return window.entries.item(next(at for at, entry in enumerate(ENTRIES) if entry.model_id == model_id))
 
+
+class ScreenTest(ScreenCase):
     def test_the_list_shows_what_each_model_uses_and_the_total(self):
         self.fetch(turbo)
         self.fetch(wan21)
@@ -389,6 +393,70 @@ class ScreenTest(Case):
         for at, area in enumerate(areas):
             self.assertTrue(window.rect().contains(area), parts[at].text())
             self.assertFalse([parts[other].text() for other in range(at) if area.intersects(areas[other])], parts[at].text())
+
+
+class HelperTest(ScreenCase):
+    """翻訳と脚本のモデル。動画を作る物ではないが、置き場を使うので、同じ一覧で大きさを見て、削除できるようにする。"""
+    def setUp(self):
+        super().setUp()
+        words = item("source.spm", 10)
+        for name, weights, size in (("_FILES", "half", 2_000_000), ("_FULL_FILES", "full", 4_000_000), ("_LEGACY_FILES", "small", 1_000_000)):
+            self.enterContext(patch.object(translator, name, (item(f"onnx/{weights}.onnx", size), words)))
+        self.enterContext(patch.object(writer, "_FILES", self.files))
+
+    def shared(self, module):
+        """作成の処理や、ほかのアプリが、Hugging Face の並びで取得した物。"""
+        root = self.hub / ("models--" + module.REPOSITORY.replace("/", "--")) / "snapshots" / module.REVISION
+        for each in module._FILES:
+            self.write(root / each.path, each.size)
+        return root
+
+    def test_they_are_removed_from_the_same_list(self):
+        for model_id, module in (("translator", translator), ("writer", writer)):
+            with self.subTest(model_id):
+                root = self.fetch(module)
+                window = self.open(select=model_id)
+                self.assertTrue(self.row(window, model_id).text().endswith("  ·  取得済み"))
+                with patch.object(window, "ask", return_value=True):
+                    window.remove.click()
+                    self.settle(window)
+                self.assertFalse(root.exists())
+                self.assertTrue(self.row(window, model_id).text().endswith("アプリ内で取得できます"))
+
+    def test_they_are_fetched_from_the_same_button(self):
+        for model_id, module in (("translator", translator), ("writer", writer)):
+            with self.subTest(model_id), patch.object(view, "ModelDownloadView") as opened:
+                self.open(select=model_id).download.click()
+                self.assertEqual(opened.call_args.kwargs["profile"].revision, module.REVISION)
+                opened.return_value.exec.assert_called_once_with()
+
+    def test_the_weights_of_older_versions_go_too(self):
+        root = self.fetch(translator)
+        self.write(root / "onnx/full.onnx", 4_000_000)
+        self.write(root / "onnx/small.onnx", 1_000_000)
+        found = manage.usage("translator", self.hub)
+        self.assertEqual((found.state, found.size), (manage.FETCHED, 7_000_010))
+        self.assertFalse(manage.remove(found).left)
+        self.assertFalse(root.exists())
+
+    def test_only_the_oldest_weights_can_be_removed(self):
+        """もっと前の版の物だけが残る PC でも、見えない物として残さない。"""
+        root = translator.snapshot_root(self.hub)
+        self.write(root / "onnx/small.onnx", 1_000_000)
+        self.assertEqual(manage.usage("translator", self.hub).size, 1_000_000)
+        self.assertEqual(self.remove("translator").freed, 1_000_000)
+
+    def test_a_model_in_another_place_is_not_offered_again(self):
+        """ほかのアプリが取得した物を、そのまま使えるのに「取得できます」と出すと、同じ物をもう一度取得させる。"""
+        for model_id, module in (("sd-turbo", turbo), ("writer", writer)):
+            with self.subTest(model_id):
+                root = self.shared(module)
+                window = self.open(select=model_id)
+                self.assertTrue(self.row(window, model_id).text().endswith(view.ELSEWHERE))
+                self.assertFalse(window.remove.isEnabled())
+                self.assertIn("ほかのアプリ", window.remove.toolTip())
+                self.assertEqual(self.names(root), ["config.json", "unet/big.safetensors"])
+                self.assertNotIn("まだ取得していません", window.used.text())
 
 
 if __name__ == "__main__":

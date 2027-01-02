@@ -1,5 +1,32 @@
-"""画面を止めずに、1 つの関数を別のスレッドで動かす。"""
-from PySide6.QtCore import QThread, Signal
+"""画面を止めずに、1 つの関数を別のスレッドで動かす。Python のごみ集めは、画面のスレッドだけで行う。"""
+import gc
+
+from PySide6.QtCore import QCoreApplication, QThread, QTimer, Signal
+
+SWEEP_EVERY = 5_000  # ミリ秒
+_sweeper = None
+
+
+def sweep():
+    """たまった分だけ、ごみ集めをする。画面のスレッドから呼ぶ。自動のときと同じく、新しい物から見て、古い物はたまに見る。"""
+    counts, limits = gc.get_count(), gc.get_threshold()
+    if counts[0] > limits[0]:
+        gc.collect(max(age for age in range(len(counts)) if counts[age] > limits[age]))
+
+
+def sweep_on_screen():
+    """この先のごみ集めを、画面のスレッドだけで行う。窓を作る所から呼ぶ。何度呼んでもよい。
+
+    Python は、物がたまった所のスレッドで、ごみ集めを始める。閉じた窓を裏のスレッドが片付けると、画面のスレッドが
+    まだ使っている物（QWidget でない Qt の物は、片付けたスレッドで壊される）が無くなり、アプリが突然終わる。
+    """
+    global _sweeper
+    gc.disable()
+    if _sweeper is None:
+        _sweeper = QTimer(QCoreApplication.instance())
+        _sweeper.timeout.connect(sweep)
+        _sweeper.start(SWEEP_EVERY)
+    sweep()
 
 
 class Stopped(Exception):
