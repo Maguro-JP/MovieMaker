@@ -121,10 +121,24 @@ class TextMovieTest(unittest.TestCase):
     def test_an_old_instruction_keeps_the_selected_model(self):
         with patch.object(getting_started, "first_engine", return_value="wan14"):
             form = Instructions()
-            form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
-        self.assertEqual((form.engine.currentData(), form.prompt.toPlainText(), form.seconds.value()), ("wan", "海", 4))
-        self.assertTrue(self.seen(form.engine, "wan"))
-        self.assertIn("BF16", form.explanation.text())
+            told = form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
+            self.assertNotIn("使わなくなりました", told)
+            self.assertEqual((form.engine.currentData(), form.prompt.toPlainText(), form.seconds.value()), ("wan", "海", 4))
+            self.assertTrue(self.seen(form.engine, "wan"))
+            self.assertIn("BF16", form.explanation.text())
+            self.assertNotIn("使わなくなりました", form.restore_ai({"engine": "wan14", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3}))
+
+    def test_a_genuinely_retired_instruction_explains_replacement(self):
+        with patch.dict(getting_started.RETIRED, {"wan": "wan21_model_store"}), \
+                patch.dict(os.environ, {"MOVIEMAKER_WAN": ""}), \
+                patch.object(getting_started, "first_engine", return_value="wan14"):
+            form = Instructions()
+            told = form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
+            self.assertIn("Wan 2.1」は、映像が崩れやすいので、使わなくなりました", told)
+            self.assertIn("Wan 2.2 A14B」で作ります", told)
+            self.assertEqual((form.engine.currentData(), form.prompt.toPlainText(), form.seconds.value()), ("wan14", "海", 4))
+            self.assertEqual(form.seconds.maximum(), 180)
+            self.assertIn("12 GB", form.explanation.text())
 
     def test_the_short_film_has_only_the_models_of_this_version(self):
         self.assertEqual(list(ENGINES), ["fine", "h3", "wan14i"])
@@ -146,6 +160,28 @@ class TextMovieTest(unittest.TestCase):
             story.save(path)
             path.write_text(path.read_text(encoding="utf-8").replace('"wan14i"', f'"{old}"'), encoding="utf-8")
             self.assertEqual(Story.load(path).engine, "wan14i")
+
+    def test_an_old_short_film_tells_that_the_model_changed(self):
+        """黙って替えると、前と違う映像になった理由が分からない。開いただけでは、ファイルの中身も変えない。"""
+        for old, name in (("turbo", "SD-Turbo 下書き"), ("wan", "Wan 2.1 動画"), ("vace", "Wan VACE 資料絵"), ("wan14", ""), ("wan14i", "")):
+            path = self.root / f"{old}.story.json"
+            Story("海", (Shot("波が寄せる"),), engine="wan14i").save(path)
+            path.write_text(path.read_text(encoding="utf-8").replace('"wan14i"', f'"{old}"'), encoding="utf-8")
+            before = path.read_bytes()
+            view = StoryView(self.editor())
+            with self.subTest(old):
+                view.open_file(path)
+                while view.job:
+                    view.job.wait()
+                    QApplication.processEvents()
+                if name:
+                    self.assertIn(f"「{name}」は、映像が崩れやすいので、使わなくなりました。「{view.engine.currentText()}」で作ります。", view.status.text())
+                else:
+                    self.assertNotIn("使わなくなりました", view.status.text())
+                self.assertEqual(path.read_bytes(), before)
+            view.saved = view.snapshot()
+            view.reject()
+            view.deleteLater()
 
     def test_the_catalog_opens_the_new_fetch(self):
         profile = model_catalog_view.PROFILES["wan22-a14b"]()

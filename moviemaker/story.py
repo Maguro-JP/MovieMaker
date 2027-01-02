@@ -32,6 +32,8 @@ PICTURED = ("h3", "wan14i")
 ONCE_PICTURED = ("vace", "vace_cpu")
 # もう作らない生成モデルと、前の脚本を開いたときに替える物。形の崩れやすい小さいモデルと、場面ごとに文章から作るので人物が替わるモデル。できている場面の映像は、そのまま使う
 GONE_ENGINES = {"turbo": "fine", "standard": "fine", "wan": "wan14i", "wan14": "wan14i", "vace": "wan14i", "vace_cpu": "wan14i"}
+# 崩れやすいのでやめた物の、前の版の画面での名前。替えたことを伝えるときに使う（wan14 は、替えても名前が同じなので入れない）
+GONE_NAMES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作"}
 # 「AI 作画で作る」で替える生成モデル。チャットの「文章から動画 / AI 作画」と同じ物
 DRAWING = "fine"
 # 1 場面の長さの上限。Wan の動画モデルは 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
@@ -140,6 +142,12 @@ class Story:
             data["output"] = extra
         data = json.dumps(data, ensure_ascii=False, indent=2)
         atomic_output(path, lambda p: Path(p).write_text(data, encoding="utf8"), ".json")
+
+    @staticmethod
+    def gone_name(path):
+        """脚本が選んでいた、もう使わない生成モデルの名前。今も使う物なら空。"""
+        engine = json.loads(Path(path).read_text(encoding="utf8")).get("engine")
+        return GONE_NAMES.get(engine, "") if isinstance(engine, str) else ""
 
     @classmethod
     def load(cls, path, folder=None):
