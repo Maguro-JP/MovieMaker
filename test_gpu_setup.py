@@ -395,15 +395,16 @@ class GpuSetupLogicTest(unittest.TestCase):
         self.assertEqual((setup.mode, setup.fallback), ("cpu", True))
         self.assertEqual(modes, ["gpu", "cpu"])
         gpu = str(self.root / "gpu-1.4" / "Scripts" / "python.exe")
-        self.assertEqual([c[:3] for c in runner.calls], [  # GPU 用の 5 本だけで、CPU 用を作るコマンドは無い
+        cpu = str(env / "Scripts" / "python.exe")
+        self.assertEqual([c[:3] for c in runner.calls], [  # GPU 用の 5 本と、CPU 用の確認 1 本だけで、CPU 用を作るコマンドは無い
             ["nvidia-smi", "-L"],
             [str(self.root / "uv" / "uv.exe"), "venv", "--seed"],
             [gpu, "-m", "pip"],
             [gpu, "-m", "pip"],
             [gpu, "-c", gpu_setup.CHECK],
+            [cpu, "-c", gpu_setup.CPU_CHECK],
         ])
-        self.assertFalse(any("cpu-1.4" in " ".join(c) or "whl/cpu" in " ".join(c) for c in runner.calls))
-        self.assertEqual(seen, [True] * 5)  # CPU 用の印は、一度も消えない
+        self.assertEqual(seen, [True] * 6)  # CPU 用の印は、一度も消えない
         self.assertTrue((env / "ready").is_file())
         self.assertFalse((self.root / "gpu-1.4" / "ready").exists())
         self.assertTrue(any("PyTorch から使えませんでした" in text and "そのまま使います" in text for text in lines))
@@ -570,7 +571,7 @@ class GpuSetupLogicTest(unittest.TestCase):
         runner = FakeRunner()
         with mock.patch.object(video_preflight, "gpu_blocked", return_value="gpu_model"):
             self.assertEqual(self.make(runner).run(), "ok")
-        self.assertEqual(runner.calls, [["nvidia-smi", "-L"]])
+        self.assertEqual(runner.calls, [["nvidia-smi", "-L"], [str(env / "Scripts" / "python.exe"), "-c", gpu_setup.CPU_CHECK]])
         self.assertTrue((env / "ready").is_file())
 
     def test_the_check_tells_an_unsupported_gpu_from_an_old_driver(self):
@@ -1844,6 +1845,71 @@ class StopsOnOtherPcTest(unittest.TestCase):
                 self.assertEqual((setup.run(), setup.mode, setup.runner.count("whl/cpu")), ("ok", "cpu", builds))
                 self.assertTrue((env / "ready").is_file())
 
+    def started_cpu_env(self):
+        """元の Python は残っている、準備済みの CPU 用の環境。"""
+        env = self.ready_env("cpu-1.4")
+        for name in ("python.exe", "python"):
+            (self.root / name).write_bytes(b"")
+        (env / "pyvenv.cfg").write_text(f"home = {self.root}\n", encoding="utf-8")
+        return env
+
+    def test_a_broken_cpu_environment_is_made_again_instead_of_called_ready(self):
+        """印と python.exe だけが残った CPU 用の環境を「準備済み」と伝えると、作成を始めてから止まる。GPU を使えない、どの道でも確かめる。"""
+        paths = {"確認が通らない": ("is_available", 1, "AssertionError", ""), "ドライバーが答えない": ("nvidia-smi", gpu_setup.TIMED_OUT, "", ""),
+                 "使えない GPU": (None, 0, "", "gpu_model")}
+        for name, (needle, code, says, blocked) in paths.items():
+            with self.subTest(name=name):
+                env = self.started_cpu_env()
+                filled, marked = [], []
+
+                def rule(command):
+                    if needle and needle in command:
+                        return code, says
+                    if "whl/cpu" in command:
+                        filled.append(command)
+                        marked.append((env / "ready").exists())
+                    if command.endswith(gpu_setup.CPU_CHECK) and not filled:
+                        return 1, "ModuleNotFoundError: No module named 'torch'"
+                setup = self.make(rule)
+                with mock.patch.object(video_preflight, "gpu_blocked", return_value=blocked):
+                    self.assertEqual((setup.run(), setup.mode), ("ok", "cpu"))
+                self.assertEqual(marked, [False])  # 作り直す間は、準備済みの印が無い
+                self.assertEqual(setup.runner.calls[-1][-1], gpu_setup.CPU_CHECK)
+                self.assertTrue((env / "ready").is_file())
+                self.assertFalse([text for text in setup.log if "そのまま使います" in text])
+                shutil.rmtree(env)
+
+    def test_a_broken_cpu_environment_that_cannot_be_made_again_says_why(self):
+        env = self.started_cpu_env()
+        setup = self.make(lambda command: ("is_available" in command and (1, "AssertionError"))
+                          or (command.endswith(gpu_setup.CPU_CHECK) and (1, "ModuleNotFoundError: No module named 'torch'"))
+                          or ("whl/cpu" in command and (1, "Read timed out.")))
+        self.assertEqual((setup.run(), setup.mode, setup.fallback), ("torch:network", "cpu", True))
+        self.assertFalse((env / "ready").exists())
+        self.assertFalse(setup.kept)
+        shown = gpu_setup.failure_text("torch:network", setup.mode, setup.fallback)
+        self.assertIn(gpu_setup.CAUSES["network"][0], shown)
+        self.assertIn("次にすること: ", shown)
+
+    def test_a_pc_short_of_memory_does_not_lose_its_cpu_environment(self):
+        """確認が止まった理由が PC の側なら、部品を入れ直しても直らない。大きな取得を始めず、環境を残して、理由を伝える。"""
+        env = self.started_cpu_env()
+        for code, says, cause in ((1, "OSError: [WinError 1455] paging file is too small", "memory"), (gpu_setup.TIMED_OUT, "", "stuck")):
+            with self.subTest(cause=cause):
+                setup = self.make(lambda command: ("is_available" in command and (1, "AssertionError"))
+                                  or (command.endswith(gpu_setup.CPU_CHECK) and (code, says)))
+                self.assertEqual((setup.run(), setup.mode), (f"check:{cause}", "cpu"))
+                self.assertEqual(setup.runner.count("whl/cpu"), 0)
+                self.assertEqual(len([c for c in setup.runner.calls if c[-1] == gpu_setup.CPU_CHECK]), 1)
+                self.assertTrue((env / "ready").is_file())
+
+    def test_a_cancel_while_the_cpu_environment_is_checked_keeps_it_ready(self):
+        env = self.started_cpu_env()
+        setup = self.make(lambda command: "is_available" in command and (1, "AssertionError"),
+                          on_call=lambda command: command[-1] == gpu_setup.CPU_CHECK and setup.cancel())
+        self.assertEqual(setup.run(), "cancelled")
+        self.assertTrue((env / "ready").is_file())
+
     # 答えの返らないコマンド
     def test_a_driver_that_never_answers_does_not_stop_the_setup(self):
         setup = self.make(lambda command: "nvidia-smi" in command and (gpu_setup.TIMED_OUT, ""))
@@ -2951,7 +3017,7 @@ class GpuSetupDialogTest(unittest.TestCase):
         runner = FakeRunner(fail=("is_available",))
         dialog = self.run_dialog(runner)
         self.assertEqual(dialog.result, "ok")
-        self.assertEqual(len(runner.calls), 5)
+        self.assertEqual(len(runner.calls), 6)  # GPU 用の 5 本と、CPU 用の確認 1 本
         self.assertEqual([m.text() for m in dialog.marks], ["✓"] * len(gpu_setup.STEPS))
         self.assertEqual([b.value() for b in dialog.bars], [100] * len(gpu_setup.STEPS))
         self.assertIn("CPU 版", dialog.names[3].text())

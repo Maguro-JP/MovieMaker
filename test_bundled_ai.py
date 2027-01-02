@@ -700,6 +700,18 @@ class SetupTest(Case):
         (self.data / bundled_ai.GPU_FOLDER / "ready").unlink()
         self.assertEqual(getting_started.gpu_unused_cause(), "")
 
+    def test_a_refused_gpu_uses_the_bundle_when_the_former_cpu_environment_is_broken(self):
+        """前の版で作った CPU 用の環境が壊れていても、同梱の一式が動くなら、何も取得しない。動く環境は、そのまま使う。"""
+        for broken in (True, False):
+            with self.subTest(broken=broken):
+                former = self.ready("cpu-1.4")
+                setup = self.setup_with(fail=(gpu_setup.CHECK, *((f"{former} -c",) if broken else ())),
+                                        says="ModuleNotFoundError: No module named 'torch'")
+                self.assertEqual((setup.run(), setup.mode), ("ok", "cpu"))
+                self.assertFalse([text for text in self.commands() if "whl/cpu" in text or "venv" in text])
+                self.fetch.assert_not_called()
+                self.assertEqual(ai_movie.managed_python(), (self.python if broken else former, "cpu"))
+
     def test_the_reason_the_gpu_was_refused_outlives_a_setup_that_does_not_look_at_it(self):
         """生成モデルを選ばない準備は GPU を見ない。前の理由を忘れると、また断られる取得を勧める。"""
         self.assertEqual(self.setup_with(fail=(gpu_setup.CHECK,), says="AssertionError").run(), "ok")

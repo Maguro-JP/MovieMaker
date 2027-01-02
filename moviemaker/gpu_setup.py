@@ -1043,7 +1043,7 @@ class GpuSetup:
 
         on_mode には、作る環境の種類（"gpu"・"cpu"）が決まったときに知らせる。
         GPU 用の確認が通らずに CPU 用へ切り替えたときは、もう 1 回知らせ、手順 2（環境づくり）からやり直す
-        （準備済みの CPU 用の環境があるときは、やり直さずに終える）。
+        （準備済みの CPU 用の環境が今も動くときは、やり直さずに終える）。
         """
         def line(text):
             self.log.append(text)
@@ -1096,10 +1096,13 @@ class GpuSetup:
             if self.ready_marker.is_file() and self.python.is_file() and not _base_gone(self.env):
                 # 準備済みの CPU 用の環境は、作り直さずにそのまま使う。作り直すと、その途中の中止や失敗で、
                 # それまで使えていた CPU の機能（立ち絵の待機・AI 作画・相談）まで使えなくなる
-                line(reason + "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
                 self.rows = CHECK_ROWS if self.bundle else self.rows
                 on_mode(self.mode)
-                return False
+                step(5)
+                if self._ready_cpu_runs(line):
+                    line(reason + "準備済みの CPU 用の環境があるので、作り直さずにそのまま使います。")
+                    return False
+                self.ready_marker.unlink(missing_ok=True)  # 残すと、同梱の一式に任せたあとも、アプリは壊れた環境を使う
             if self.bundle and serve():
                 return False
             self.ready_marker.unlink(missing_ok=True)  # ここから作り直す CPU 用の印も、前回の物を残さない
@@ -1300,6 +1303,21 @@ class GpuSetup:
             line(f"入れたはずのファイルが、無いか壊れています: {missing}")
             return False
         self._write_ready(self.env)
+        return True
+
+    def _ready_cpu_runs(self, line):
+        """準備済みの印がある CPU 用の環境が、今も動くか。印と python.exe は、部品が消えたり壊れたりしても残る。
+
+        メモリー不足など、PC の側の失敗は、入れ直しても直らないので、そのまま上へ渡す。環境は壊れていないので、印は残す。
+        """
+        line("準備済みの CPU 用の環境が、今も動くかを確かめます。")
+        try:
+            self._call([str(self.python), "-c", CPU_CHECK], line, CHECK_LIMIT)
+        except Failed as error:
+            if _known(error.cause) in _OUTSIDE - {"blocked", "removed", "busy", "drive"}:
+                raise
+            line("準備済みの CPU 用の環境が動かないので、使いません。")
+            return False
         return True
 
     def _check_env(self, line):
