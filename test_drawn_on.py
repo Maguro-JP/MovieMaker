@@ -159,6 +159,15 @@ class MakeTest(unittest.TestCase):
         self.assertEqual([(scene.prompt, scene.sample) for scene in self.made], [("猫が歩く", ())])
         self.assertEqual(self.frames(path), 18 * 16)
 
+    def test_an_event_after_a_turned_scene_is_drawn_from_the_sample(self):
+        """同じ出来事が続く場面（同じ絵の折り返し）の次の出来事も、折り返した絵ではなく、最初の場面の絵を見本にして描く。"""
+        wanted = replace(self.request, prompt="猫が歩く。犬が走る", seconds=20)
+        texts = [text for text, _ in long_movie.parts_of(wanted)]
+        self.assertGreater(next(at for at, text in enumerate(texts) if text != texts[0]), 1, texts)  # この指示では、同じ出来事が 2 場面続く
+        self.assertEqual(self.run_job(wanted)[1], "")
+        sample = ("猫が歩く、実写風", wanted.seed)
+        self.assertEqual([(scene.prompt, scene.sample, scene.reference) for scene in self.made], [("猫が歩く", sample, ""), ("犬が走る", sample, "")])
+
     def test_making_a_turned_scene_again_draws_it_anew(self):
         """折り返しの場面を「作り直して」と言われたら、折り返し直さない（同じ映像がもう一度できるだけで、頼んだ人には何も変わらない）。"""
         wanted = replace(self.request, prompt="猫が歩く。犬が走る", seconds=20)
