@@ -1,4 +1,4 @@
-"""MiniMax H3 で、資料絵を最初のコマにした動画を作る。お試し。GPU の実機では、まだ 1 本も作っていない。
+"""MiniMax H3 で、文章だけから、または資料絵を最初のコマにして、動画を作る。GPU の実機では、まだ 1 本も作っていない。
 
 動かす道具（stable-diffusion.cpp の sd-cli.exe）は別のプロセスで動く。AI 用の Python と PyTorch は、日本語を英語に直す所だけで使う。
 道具に渡す手順（minimax_h3.dgl）は、配布元の公式の物の写し。値だけを引数で渡す。作業用のフォルダーをカレントにして、絵と出力を
@@ -25,7 +25,8 @@ RATE = 24
 STEPS = 6      # minimax_h3.dgl の sigmas で決まっている
 MIN_VRAM = 3900             # MiB。4 GB の GPU。配布元の手順にある下限
 MIN_MEMORY = 14_000_000_000  # 主記憶 16 GB の PC。Windows が答える値は、画面の表示に使う分などだけ小さい
-PICTURE, OUTPUT = "first.png", "out.avi"
+PICTURE, ENDING, OUTPUT = "first.png", "last.png", "out.avi"
+SIZES = ((864, 480), (480, 864), (640, 640))  # 描く寸法。縦横とも 32 の倍数に限られる
 
 _SAMPLING = re.compile(r"(\d+)\s*/\s*(\d+)\s*-\s*[\d.]+\s*(?:s/it|it/s)")
 _READING = re.compile(r"(\d+)\s*/\s*(\d+)\s*-\s*[\d.]+\s*[KMG]i?B/s")
@@ -126,12 +127,13 @@ def tool_fault(tool, timeout=120):
             f"{NAME} を動かす道具が、すぐに止まりました（終了コード {code}）。{_LACKING}")
 
 
-def arguments(tool, root, prompt, seed, size):
-    """道具に渡す引数。字の値はそのまま、並びは JSON の書き方で渡す。"""
+def arguments(tool, root, prompt, seed, size, picture=True, ending=False, frames=FRAMES):
+    """道具に渡す引数。picture と ending は、最初のコマにする絵（PICTURE）と、最後のコマにする絵（ENDING）があるか。字の値はそのまま、並びは JSON の書き方で渡す。"""
     root = Path(root)
     values = dict(model_path=str(root / model.MAIN), text_path=str(root / model.READER), vae_path=str(root / model.SCREEN),
                   audio_vae_path=str(root / model.SOUND), lora_paths=json.dumps([str(root / model.FAST)], ensure_ascii=False),
-                  first_frame_paths=json.dumps([PICTURE]), prompt=prompt, seed=seed, width=size[0], height=size[1], frames=FRAMES,
+                  first_frame_paths=json.dumps([PICTURE] if picture else []), last_frame_paths=json.dumps([ENDING] if ending else []),
+                  prompt=prompt, seed=seed, width=size[0], height=size[1], frames=frames,
                   output_path=OUTPUT)
     command = [str(tool), "-M", "dgl", "--script", SCRIPT.name]
     for name, value in values.items():
@@ -182,6 +184,19 @@ def draw(command, folder, check, stage):
 
 # --- 前と後の支度 ------------------------------------------------------------------
 
+def drawn_size(size):
+    """出力の寸法 size の動画のために、モデルに描かせる寸法。描ける寸法なら、そのまま描く。"""
+    width, height = size
+    if not width % 32 and not height % 32 and width * height <= 864 * 480:
+        return width, height
+    return max(SIZES, key=lambda each: min(each[0] * height, each[1] * width) / max(each[0] * height, each[1] * width))
+
+
+def joining_frames(seconds):
+    """最後のコマを決めて作るときの、コマの数。描ける数（17n+5）のうち、seconds 秒にいちばん近い物。長さは、速さを少し変えて合わせる。"""
+    return min(range(22, FRAMES + 1, 17), key=lambda count: abs(count - seconds * RATE))
+
+
 def write_picture(source, target, size):
     """資料絵を、向きを直し、白い紙に置いて、動画の寸法で書く。縦横の比が違う分は、両側から同じだけ切る。"""
     from PySide6.QtCore import QRect, Qt
@@ -220,14 +235,16 @@ def _ffmpeg(args, folder):
     return done.stdout.decode("utf-8", "replace")
 
 
-def to_mp4(folder, destination, seconds, fps, crf, size):
-    """出力の avi を、頼まれた長さの mp4 にする。コマが足りなければ RuntimeError。音は、ほかの作り方とそろえて付けない。"""
+def to_mp4(folder, destination, seconds, fps, crf, size, whole=0):
+    """出力の avi を、頼まれた長さの mp4 にする。whole は、終わりまで全部を使うときの、コマの数。0 なら、長さの分だけを始めから使う。
+    コマが足りなければ RuntimeError。音は、ほかの作り方とそろえて付けない。"""
     from .pipeline import BT709_FILTER, BT709_TAGS
     count = seconds * fps
     if not (folder / OUTPUT).is_file():
         raise RuntimeError("映像のファイルがありません。")
     width, height = size
-    told = _ffmpeg(["-i", OUTPUT, "-an", "-vf", f"scale={width}:{height}:flags=lanczos,{BT709_FILTER},fps={fps}", "-frames:v", str(count),
+    pace = f"setpts=PTS*{seconds * RATE / whole:.6f},tpad=stop_mode=clone:stop_duration=1," if whole else ""
+    told = _ffmpeg(["-i", OUTPUT, "-an", "-vf", f"{pace}scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},{BT709_FILTER},fps={fps}", "-frames:v", str(count),
                     "-c:v", "libx264", "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", *BT709_TAGS,
                     "-progress", "pipe:1", str(Path(destination).absolute())], folder)
     frames = re.findall(r"^frame=\s*(\d+)", told, re.MULTILINE)
@@ -264,8 +281,8 @@ def _why(code, log, root, check, stage):
     return said or f"{NAME} の処理が途中で止まりました（終了コード {code}）。{UNTRIED}{_LOG_HINT}"
 
 
-def make(req, destination, check, stage, preview=None):
-    """依頼 req の動画を destination（mp4）に作り、最初のコマを返す。"""
+def make(req, destination, check, stage, preview=None, ending=""):
+    """依頼 req の動画を destination（mp4）に作り、最初のコマを返す。ending は、最後のコマにする絵。"""
     from .disposal import own_work
     from .frames import Frame
     from .generate_ai import BLACK
@@ -285,12 +302,17 @@ def make(req, destination, check, stage, preview=None):
     with saving(working=tempfile.gettempdir()), own_work(tempfile.TemporaryDirectory(
             prefix="moviemaker-ai-", ignore_cleanup_errors=True)) as tmp:
         folder = Path(tmp)
-        write_picture(req.reference, folder / PICTURE, req.size)
+        drawn = drawn_size(req.size)
+        if req.reference:
+            write_picture(req.reference, folder / PICTURE, drawn)
+        if ending:
+            write_picture(ending, folder / ENDING, drawn)
+        frames = joining_frames(req.seconds) if ending else FRAMES
         prompt = in_english(req.prompt, folder, check, stage)
         (folder / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
         stage(NAME, "モデルを読み込んでいます。重みが約 45 GB あるので、数分かかることがあります。")
         try:
-            code, log = draw(arguments(tool, root, prompt, req.seed, req.size), folder, check, stage)
+            code, log = draw(arguments(tool, root, prompt, req.seed, drawn, bool(req.reference), bool(ending), frames), folder, check, stage)
         except OSError as exc:
             from . import debuglog
             debuglog.write(f"{NAME} の道具を起動できませんでした", str(exc))
@@ -301,8 +323,8 @@ def make(req, destination, check, stage, preview=None):
             if code and not (folder / OUTPUT).is_file():
                 raise RuntimeError("映像のファイルがありません。")
             stage("動画化", f"{req.seconds} 秒の映像を作っています。")
-            to_mp4(folder, destination, req.seconds, req.fps, req.crf, req.size)
-            pictures = _pictures(folder, req.size, req.seconds)
+            to_mp4(folder, destination, req.seconds, req.fps, req.crf, req.size, frames if ending else 0)
+            pictures = _pictures(folder, req.size, min(req.seconds, frames / RATE))
         except RuntimeError as exc:
             from .pipeline import FfmpegRefused
             check()

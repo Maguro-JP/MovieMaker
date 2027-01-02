@@ -259,7 +259,7 @@ class LowWindowTests(unittest.TestCase):
                 with self.subTest(size=size, history=history):
                     window = self.window(size)
                     window._show_history(history)
-                    window._settings.setValue("video/nativeSelected", "vace")
+                    window._settings.setValue("video/nativeSelected", "wan14i")
                     window._pick_default_model()
                     window._offer_text_only(True)
                     self.settle()

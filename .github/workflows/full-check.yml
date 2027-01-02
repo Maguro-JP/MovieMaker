@@ -1,7 +1,7 @@
 # インストーラーで入れたアプリに、「AI の準備」、AI 作画、動画編集の書き出し、立ち絵の待機、相談を、順に通させる。
 # 部品ごとの試験では、配布した物で動画が 1 本できることまでは分からないため。
 # 重みの取得も利用者と同じ道を通すので、キャッシュは使わない。NVIDIA の GPU が無い PC の道だけを確かめる。
-# 1 回 約 8 分に、待機と相談の分（合わせて約 5 分の見込み）が加わる。
+# 絵を描くモデル（約 7.6 GB）の取得と、GPU なしで 1 枚描く時間（約 10 分の見込み）を含めて、1 回 約 25 分の見込み。
 # 入れ替えの確認（tools/check_installer_update.ps1）は、約 2〜4 分の見込み。Windows は 2 倍で数えられる。配布と準備に関わるファイルを変えた PR でだけ走る。
 name: Full check (installed app)
 
@@ -29,7 +29,7 @@ concurrency:
 jobs:
   installed-app:
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       PYTHONUTF8: "1"
     steps:

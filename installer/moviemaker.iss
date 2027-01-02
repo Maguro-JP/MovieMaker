@@ -89,8 +89,8 @@
   #expr Folders[Count - 1] = AiPython
 #endif
 #ifdef Models
-  #if !FileExists(AddBackslash(Models) + "sd-turbo\model_index.json")
-    #error Models does not point at a finished set (sd-turbo\model_index.json is missing).
+  #if !FileExists(AddBackslash(Models) + "opus-mt-ja-en\vocab.json")
+    #error Models does not point at a finished set (opus-mt-ja-en\vocab.json is missing).
   #endif
   #define Count Count + 1
   #redim Folders[Count]
@@ -217,7 +217,7 @@ Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "{cm:Launch
 [Code]
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppId}_is1';
-  Parts = 8;
+  Parts = 7;
   Marker = '\_internal\moviemaker\generate_ai.py';
   { 起動の確認を待つ秒数。アプリの側の打ち切り (moviemaker/startup.py の CHECK_LIMIT) より長くする }
   CheckLimit = 150;
@@ -274,10 +274,9 @@ begin
     0: Result := '_internal';
     1: Result := 'MovieMaker.exe';
     2: Result := 'ai-python';
-    3: Result := 'models\sd-turbo';
-    4: Result := 'models\opus-mt-ja-en';
-    5: Result := 'models\rife422lite.onnx';
-    6: Result := 'models\realesr-general-x4v3.pth';
+    3: Result := 'models\opus-mt-ja-en';
+    4: Result := 'models\rife422lite.onnx';
+    5: Result := 'models\realesr-general-x4v3.pth';
   else
     Result := 'models\installed.ini';
   end;
@@ -376,7 +375,7 @@ begin
     Result := 'ai-python';
 #endif
 #ifdef Models
-  for I := 3 to 6 do
+  for I := 3 to 5 do
     if HasFiles(Folder + '\' + PartName(I)) and not Owned(Folder, I) and not AppIsIn(Folder) then
       Result := PartName(I);
 #endif

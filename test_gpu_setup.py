@@ -491,8 +491,9 @@ class GpuSetupLogicTest(unittest.TestCase):
         text = gpu_setup.done_text("cpu", True)
         self.assertIn("NVIDIA の GPU は見つかりましたが、PyTorch から使えませんでした", text)  # 何が起きたか
         self.assertRegex(text, r"ドライバーを.+「AI の準備」をやり直すと、.*動画モデルも使えるようになります")  # 次にすること
-        self.assertIn("Wan", text)
-        self.assertIn("LTX", text)
+        self.assertIn("MiniMax H3", text)
+        self.assertIn("Wan 2.2 A14B", text)
+        self.assertNotIn("LTX", text)  # やめたモデルを勧めない
         self.assertIn("立ち絵の待機・AI 作画・相談が使えます", text)  # 今使える物
         self.assertEqual(gpu_setup.done_text("cpu"), gpu_setup.DONE["cpu"])
         self.assertEqual(gpu_setup.done_text("gpu"), gpu_setup.DONE["gpu"])

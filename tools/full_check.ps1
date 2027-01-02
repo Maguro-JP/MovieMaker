@@ -47,8 +47,8 @@ if ($BundledPython) {
 }
 $run = Start-Process -FilePath $exe -ArgumentList $options -PassThru
 # アプリは、これより 5 分早く自分で諦めて、理由を残す（moviemaker/full_check.py の whole_limit）。
-# 動画 1 本の検査は、ワークフローの段の上限（45 分）より先に打ち切り、ログを残せるようにする。
-$ended = $run.WaitForExit($(if ($BundledPython) { 2100000 } else { 3600000 }))
+# 動画 1 本の検査は、ワークフローの段の上限（55 分）より先に打ち切り、ログを残せるようにする。
+$ended = $run.WaitForExit($(if ($BundledPython) { 2700000 } else { 4200000 }))
 if (-not $ended) { taskkill.exe /T /F /PID $run.Id }  # アプリが動かしている AI 用の Python と ffmpeg も止める
 # アプリだけが先に落ちていれば、同梱の Python が残る。部品のファイルを開いたままにさせない。
 $left = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $App "ai-python"), "OrdinalIgnoreCase") })
@@ -56,5 +56,6 @@ if ($left) { Write-Host "Stopping $($left.Count) process(es) left by the app."; 
 $log = Join-Path $env:LOCALAPPDATA "MovieMaker\logs\moviemaker.log"
 if (Test-Path $log) { Copy-Item $log $out; Get-Content $log -Tail 60 -Encoding utf8 }
 if (Test-Path "$out\result.json") { Get-Content "$out\result.json" -Encoding utf8 }
+if (Test-Path "$out\stuck.txt") { Get-Content "$out\stuck.txt" -Encoding utf8 }  # 画面が固まったときだけ残る
 if (-not $ended) { throw "Full check timed out." }
 if ($run.ExitCode -ne 0) { throw "Full check failed ($($run.ExitCode))." }

@@ -1,3 +1,4 @@
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from moviemaker import generate_ai, local_video, wan21_model_store as store
+from moviemaker import generate_ai, local_video, video_model_store, wan21_model_store as store, wan_a14b_model_store
 
 
 def setUpModule():
@@ -234,10 +235,10 @@ class Wan21ManagedTests(unittest.TestCase):
             with patch("moviemaker.desktop.InstructionJob"), \
                     patch("moviemaker.getting_started.needs_setup", return_value=False), \
                     patch("moviemaker.getting_started.video_model_blocked", return_value=""):
-                editor.start_instruction(req)
+                editor.start_instruction(req := replace(req, engine="wan14"))
             editor._instruction_job = None
             posted = [e["content"] for e in editor.conversation.entries]
-            self.assertIn(f"作成中  Wan 2.1  {req.seconds}秒  シード {req.seed}", posted)
+            self.assertIn(f"作成中  Wan 2.2 A14B  {req.seconds}秒  シード {req.seed}", posted)
             self.assertFalse([line for line in posted if Path(root).name in line])
 
     def test_builtin_item_keeps_hub_loading_while_snapshot_is_incomplete(self):
@@ -281,10 +282,10 @@ class Wan21ManagedTests(unittest.TestCase):
             with patch("moviemaker.desktop.InstructionJob"), \
                     patch("moviemaker.getting_started.needs_setup", return_value=False), \
                     patch("moviemaker.getting_started.video_model_blocked", return_value=""):
-                editor.start_instruction(req)
+                editor.start_instruction(req := replace(req, engine="wan14"))
             editor._instruction_job = None
             posted = [e["content"] for e in editor.conversation.entries]
-            self.assertIn(f"作成中  Wan 2.1  {req.seconds}秒  シード {req.seed}", posted)
+            self.assertIn(f"作成中  Wan 2.2 A14B  {req.seconds}秒  シード {req.seed}", posted)
             self.assertFalse([line for line in posted if Path(root).name in line])
 
     def test_managed_t2v_loaders_both_use_only_local_snapshot(self):
@@ -327,17 +328,15 @@ class Wan21CatalogTests(unittest.TestCase):
         from moviemaker.model_download_view import ModelDownloadView
 
         app = QApplication.instance() or QApplication([])
-        config = {"model_index.json": {"_class_name":"WanPipeline"},
-                  "transformer/config.json": {"_class_name":"WanTransformer3DModel","in_channels":16}}
-        payload = {f.path: json.dumps(config[f.path]).encode() if f.path in config else b"fixture"
-                   for f in store._FILES}
-        payload.update(_index_payloads(store._FILES))
-        files = [store._Artifact(p, len(data), hashlib.sha256(data).hexdigest())
-                 for p, data in payload.items()]
+        store = wan_a14b_model_store
+        payload = {f.path: f.path.encode() for f in store._FILES}
+        sums = {hashlib.sha256(data).hexdigest(): data for data in payload.values()}
+        files = tuple(replace(f, size=len(payload[f.path]), sha256=hashlib.sha256(payload[f.path]).hexdigest()) for f in store._FILES)
         with TemporaryDirectory() as d, patch.object(store, "_FILES", files), patch.object(
-            store.store, "_request_stream", side_effect=lambda item, **_: io.BytesIO(payload[item.path])
+            store, "_FULL_FILES", files), patch.object(
+            video_model_store, "_request_stream", side_effect=lambda item, **_: io.BytesIO(sums[item.sha256])
         ) as stream, patch("moviemaker.model_download_view.shared_hub_dir", return_value=d), patch.object(
-            store.store.os, "fsync", return_value=None
+            video_model_store.os, "fsync", return_value=None
         ):
             settings = QSettings(str(Path(d)/"settings.ini"), QSettings.IniFormat)
             editor = Editor(settings)
@@ -371,13 +370,12 @@ class Wan21CatalogTests(unittest.TestCase):
                     stream.assert_not_called()
                     view.consent.setChecked(True)
                     view.download.click()
-                    wait(view, "19 simulated downloads")
-                    self.assertEqual(stream.call_count, 19)
-                    self.assertIn("19点を照合済み", view.message.text())
-                    self.assertNotEqual(editor.video_backend(), ("wan", str(root)))
-                    for call in stream.call_args_list:
-                        self.assertEqual(call.kwargs["repository"], store.REPOSITORY)
-                        self.assertEqual(call.kwargs["revision"], store.REVISION)
+                    wait(view, "simulated downloads")
+                    self.assertEqual(stream.call_count, len(files))
+                    self.assertIn(f"{len(files)}点を照合済み", view.message.text())
+                    self.assertNotEqual(editor.video_backend(), ("wan14", str(root)))
+                    self.assertEqual({(call.kwargs["repository"], call.kwargs["revision"]) for call in stream.call_args_list},
+                                     {item.source for item in files})
                     view.select.click()
                     wait(view, "verified selection")
                 except BaseException as exc:
@@ -392,7 +390,7 @@ class Wan21CatalogTests(unittest.TestCase):
             def choose(catalog):
                 try:
                     catalog.entries.setCurrentRow(next(i for i,e in enumerate(ENTRIES)
-                                                       if e.model_id=="wan21-diffusers"))
+                                                       if e.model_id=="wan22-a14b"))
                     self.assertTrue(catalog.download.isEnabled())
                     catalog.download.click()
                 except BaseException as exc:
@@ -416,9 +414,9 @@ class Wan21CatalogTests(unittest.TestCase):
                 editor.model_catalog_action.trigger()
             if errors:
                 raise errors[0]
-            self.assertEqual(editor.video_backend(), ("wan", str(root)))
+            self.assertEqual(editor.video_backend(), ("wan14", str(root)))
             reopened = Editor(settings)
-            self.assertEqual(reopened.video_backend(), ("wan", str(root)))
+            self.assertEqual(reopened.video_backend(), ("wan14", str(root)))
             alias = root / ".." / root.name
             with patch("moviemaker.desktop.QFileDialog.getExistingDirectory", return_value=str(alias)):
                 reopened.change_weights()
@@ -426,18 +424,17 @@ class Wan21CatalogTests(unittest.TestCase):
                 reopened.chat.input.setPlainText("2秒。手を振る。")
                 reopened.chat.send()
             req = run.call_args.args[0]
-            self.assertEqual(req.engine, "wan")
+            self.assertEqual(req.engine, "wan14")
             self.assertFalse(req.reference)
             self.assertEqual(req.seconds, 2)
-            self.assertEqual(req.model_profile, "wan21-diffusers")
+            self.assertEqual(req.model_profile, "wan22-a14b")
             env = {}
             local_video.configure(vars(req), env)
-            self.assertEqual(env, {"MOVIEMAKER_WAN": str(root), "HF_HUB_OFFLINE": "1",
-                                   "MOVIEMAKER_WAN_LOCAL_ONLY": "1"})
-            (root/"text_encoder/model-00005-of-00005.safetensors").unlink()
-            with self.assertRaisesRegex(ValueError, "model-00005"):
+            self.assertEqual(env, {"MOVIEMAKER_WAN14": str(root), "HF_HUB_OFFLINE": "1"})
+            (root/"text_encoder/model-00003-of-00003.safetensors").unlink()
+            with self.assertRaisesRegex(ValueError, "model-00003"):
                 local_video.configure(vars(req), {})
-            self.assertEqual(stream.call_count, 19)
+            self.assertEqual(stream.call_count, len(files))
             reopened.close()
             editor.close()
 

@@ -1,4 +1,4 @@
-"""新しくは勧めない生成モデルを、取得していない人の一覧に出さず、取得してある人からは取り上げないことを確かめる。"""
+"""映像が崩れやすいので使わなくなった生成モデルを、取得してある人にも選ばせず、消せるようにだけしておくことを確かめる。"""
 import os
 import unittest
 from pathlib import Path
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 
 from moviemaker import ltx_model_store, model_catalog_view
 from moviemaker.desktop import Editor
+from moviemaker.getting_started import RETIRED, first_engine
 from moviemaker.model_catalog import ENTRIES
 
 app = QApplication.instance() or QApplication([])
@@ -40,18 +41,22 @@ class RetiredModelTest(unittest.TestCase):
 
     def test_a_new_person_does_not_see_it(self):
         self.assertEqual(self.shown(), (False, False))
-        self.box.setCurrentIndex(self.box.findData("vace"))
-        QTest.keyClick(self.box, Qt.Key.Key_Down)
-        self.assertNotEqual(self.box.currentData(), "ltx")
+        seen = set()
+        self.box.setCurrentIndex(0)
+        for _ in range(self.box.count()):
+            seen.add(self.box.currentData())
+            QTest.keyClick(self.box, Qt.Key.Key_Down)
+        self.assertFalse(seen & set(RETIRED))
+        self.assertIn("wan14i", seen)
 
-    def test_a_person_who_has_it_keeps_it(self):
+    def test_a_person_who_has_it_does_not_see_it(self):
         self.fetched()
-        self.assertEqual(self.shown(), (True, True))
+        self.assertEqual(self.shown(), (False, False))
 
-    def test_a_person_who_chose_it_keeps_it(self):
+    def test_a_person_who_chose_it_gets_the_model_of_this_version(self):
         self.settings.setValue("video/nativeSelected", "ltx")
-        self.assertEqual(self.shown(), (True, True))
-        self.assertEqual(self.box.currentData(), "ltx")
+        self.assertEqual(self.shown(), (False, False))
+        self.assertEqual(self.box.currentData(), first_engine())
 
     def test_a_folder_given_by_the_environment_keeps_it(self):
         os.environ["MOVIEMAKER_LTX"] = str(self.root)
@@ -66,7 +71,7 @@ class RetiredModelTest(unittest.TestCase):
 
     def test_the_catalog_hides_them_until_fetched(self):
         retired = {entry.model_id for entry in ENTRIES if entry.retired}
-        self.assertEqual(retired, {"ltx-diffusers", "wan22-files", "wan21-diffusers", "wan22-diffusers"})
+        self.assertEqual(retired, {"ltx-diffusers", "wan22-files", "wan21-diffusers", "wan22-diffusers", "vace13-diffusers", "sd-turbo"})
         self.assertFalse(self.rows() & retired)
         self.assertIn("ltx-diffusers", self.rows(select="ltx-diffusers"))
         part = ltx_model_store.snapshot_root(self.root) / ltx_model_store._FILES[0].path
@@ -74,6 +79,17 @@ class RetiredModelTest(unittest.TestCase):
         part.write_bytes(b"0" * ltx_model_store._FILES[0].size if ltx_model_store._FILES[0].size < 1 << 20 else b"0")
         with patch.object(model_catalog_view.store, "partial_files", return_value=((part.name, 1),)):
             self.assertIn("ltx-diffusers", self.rows())
+
+    def test_a_fetched_one_can_only_be_deleted(self):
+        self.fetched()
+        window = model_catalog_view.ModelCatalogView(None, select="ltx-diffusers")
+        self.addCleanup(window.close)
+        window.checking.wait()
+        QApplication.processEvents()
+        self.assertEqual(ENTRIES[window.entries.currentRow()].model_id, "ltx-diffusers")
+        self.assertFalse(window.download.isEnabled())
+        self.assertFalse(window.own.isEnabled())
+        self.assertIn("今の版では使いません", window.details.text())
 
     def test_a_place_that_cannot_be_read_does_not_stop_the_list(self):
         """1 つのモデルの置き場が読めないだけで、残りのモデルの取得の状態が出なくなるのを防ぐ。"""

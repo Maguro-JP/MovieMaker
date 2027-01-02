@@ -211,7 +211,7 @@ class ModelTest(unittest.TestCase):
 
 
 class KeepGoingTest(unittest.TestCase):
-    """描き直しや、動きを付ける処理が止まっても、描けた絵で動画を最後まで作る。"""
+    """動きを付ける処理が止まっても、描けた絵で動画を最後まで作る。"""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -231,34 +231,13 @@ class KeepGoingTest(unittest.TestCase):
     def note(self, *note):
         self.notes.append(note)
 
-    def draw(self, fault):
-        with patch.object(ai_movie, "run_drawing", side_effect=fault):
-            ai_movie.draw_picture(self.folder, lambda: None, self.note, {})
-
     def move(self, fault, camera="right", size=(128, 72), check=lambda: None):
         self.paint()
         with patch.object(ai_movie, "run_on_cpu", side_effect=fault):
             ai_movie.move_picture(self.folder, check, self.note, dict(size=list(size), motion=.55, seed=41), camera, 24, 24)
 
-    def test_the_picture_drawn_so_far_is_used_when_redrawing_dies(self):
-        def dies(*_):
-            self.paint()
-            raise RuntimeError("メモリーが足りません")
-        self.draw(dies)
-        self.assertEqual(self.notes, [("AI作画", ai_movie.PICTURE_KEPT)])
-        self.assertIn("メモリーが足りません", self.logged[0][1])
-
-    def test_without_any_picture_the_reason_is_told(self):
-        with self.assertRaisesRegex(RuntimeError, "AI の準備"):
-            self.draw(RuntimeError("AI の準備がまだです。"))
-        (self.folder / "0000.png").write_bytes("途中まで".encode())
-        with self.assertRaisesRegex(RuntimeError, "AI の準備"):
-            self.draw(RuntimeError("AI の準備がまだです。"))
-
     def test_stopping_still_stops(self):
         self.paint()
-        with self.assertRaises(InterruptedError):
-            self.draw(InterruptedError("中止"))
         with self.assertRaises(InterruptedError):
             self.move(InterruptedError("中止"))
 
@@ -344,7 +323,7 @@ class KeepGoingTest(unittest.TestCase):
                 shutil.rmtree(self.folder / "picture")
 
     def test_the_plain_notices_fail_the_check_of_the_installed_app(self):
-        self.assertTrue({ai_movie.PICTURE_KEPT, ai_movie.MOVE_FLAT, parallax.FLAT} <= set(ai_movie.PLAINER_NOTICES))
+        self.assertTrue({ai_movie.MOVE_FLAT, parallax.FLAT} <= set(ai_movie.PLAINER_NOTICES))
 
 
 @unittest.skipUnless(Image, "Pillow が要る")

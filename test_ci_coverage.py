@@ -55,6 +55,25 @@ class CiCoverageTest(unittest.TestCase):
                 self.assertIn(name, told)
             self.assertEqual(run()[0], 1)  # 一覧が空なら、通ったことにしない
 
+    @unittest.skipIf(os.name == "nt", "Windows では、場所の名前を長くしないために、1 か所に集めない")
+    def test_the_runner_leaves_no_temporary_folders(self):
+        """試験が消し忘れた一時フォルダーは、動かすたびにたまり、数 GB になって、空きを使い切る。"""
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            place = pathlib.Path(tmp) / "temp"
+            place.mkdir()
+            (pathlib.Path(tmp) / "test_left.py").write_text(
+                "import tempfile, unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n"
+                "        print('場所', tempfile.mkdtemp())\n", encoding="utf-8")
+            done = subprocess.run([sys.executable, str(ROOT / "tools" / "run_tests.py"), "test_left"], cwd=tmp, capture_output=True,
+                                  env={**os.environ, "PYTHONUTF8": "1", "TMPDIR": str(place), "TEMP": str(place), "TMP": str(place)})
+            told = done.stdout.decode("utf-8")
+            self.assertEqual(done.returncode, 0, told)
+            self.assertIn(f"場所 {place}", told)
+            self.assertEqual(list(place.iterdir()), [])
+
     def test_pull_request_paths_cover_all_test_files(self):
         self.assertIn("'test_*.py'", WORKFLOW.read_text(encoding="utf-8"))
 

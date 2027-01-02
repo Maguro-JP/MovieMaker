@@ -409,20 +409,25 @@ def _show(root, picture, notify):
     return VideoProcessor(vae_scale_factor=8).postprocess_video(video.cpu(), output_type="pil")[0]
 
 
-def _start(root, image, size, count, device):
+def _start(root, image, size, count, device, ending=None):
     """絵から作る重みに、ノイズと一緒に渡す値。4 つの印（1 は、決まっているコマ）と、最初のコマだけが絵で、残りが灰色の映像。
 
-    潜在の 1 コマは、映像の 4 コマなので、印も 4 つある。最初の潜在のコマは、映像の 1 コマ目だけでできていて、4 つとも 1 になる。"""
+    潜在の 1 コマは、映像の 4 コマなので、印も 4 つある。最初の潜在のコマは、映像の 1 コマ目だけでできていて、4 つとも 1 になる。
+    ending は、最後のコマにする絵。最後の潜在のコマの 4 つのうち、いちばん後ろの 1 コマだけが決まっていると伝える。"""
     import torch
     from diffusers.video_processor import VideoProcessor
     width, height = size
-    first = VideoProcessor(vae_scale_factor=8).preprocess(image, height=height, width=width).to(device, torch.float32)
+    fit = lambda picture: VideoProcessor(vae_scale_factor=8).preprocess(picture, height=height, width=width).to(device, torch.float32)
     movie = torch.zeros(1, 3, count, height, width, device=device)
-    movie[:, :, 0] = first
+    movie[:, :, 0] = fit(image)
+    if ending is not None:
+        movie[:, :, -1] = fit(ending)
     vae, mean, spread = _codec(root, device, lambda: None)
     held = (vae.encode(movie).latent_dist.mode() - mean) / spread
     marks = torch.zeros(1, 4, *held.shape[2:], device=device)
     marks[:, :, 0] = 1
+    if ending is not None:
+        marks[:, 3, -1] = 1
     return torch.cat((marks, held), 1)
 
 
@@ -464,10 +469,11 @@ def shrinking(size, draw, stage, unload=lambda: None):
     return None
 
 
-def frames(root, prompt, size, count, seed, stage, image=None):
+def frames(root, prompt, size, count, seed, stage, image=None, ending=None):
     """prompt（英語）の映像を、PIL のコマの列で返す。size は 16 の倍数の（幅, 高さ）。
 
-    image は、最初のコマにする絵（size と同じ縦横比）。絵から作る重みのときに要り、文章だけの重みでは使わない。"""
+    image は、最初のコマにする絵（size と同じ縦横比）。絵から作る重みのときに要り、文章だけの重みでは使わない。
+    ending は、最後のコマにする絵。image といっしょに渡す。"""
     import torch
     device = torch.device(gpu())
     if not root or not (Path(root) / SHAPE).is_file():
@@ -477,7 +483,7 @@ def frames(root, prompt, size, count, seed, stage, image=None):
         raise ValueError(NOT_FETCHED)  # 手元のファイルが動かされていた。長い計算の途中で止まる前に伝える
     if _from_picture(root) != (image is not None):  # 混ぜて渡すと、長い準備のあとで、形の違いの英語の失敗になる
         raise ValueError(NO_PICTURE if image is None else NOT_FETCHED)
-    made = shrinking(size, lambda drawn: _draw(root, prompt, drawn, count, seed, stage, device, image), stage)
+    made = shrinking(size, lambda drawn: _draw(root, prompt, drawn, count, seed, stage, device, image, ending), stage)
     if made is None:
         raise ValueError(FULL)
     return made
@@ -489,7 +495,7 @@ def _from_picture(root):
     return shape["in_channels"] > shape["out_channels"]
 
 
-def _draw(root, prompt, size, count, seed, stage, device, image=None):
+def _draw(root, prompt, size, count, seed, stage, device, image=None, ending=None):
     import torch
     width, height = size
     length = -(-(count - 1) // 4) + 1  # 潜在の 1 コマが、映像の 4 コマになる（最初だけ 1 コマ）
@@ -503,7 +509,7 @@ def _draw(root, prompt, size, count, seed, stage, device, image=None):
         start = None
         if image is not None:
             stage("Wan 2.2 A14B", "資料絵を読み込んでいます。")
-            start = _start(root, image, size, (length - 1) * 4 + 1, device).to(getattr(torch, WORK))
+            start = _start(root, image, size, (length - 1) * 4 + 1, device, ending).to(getattr(torch, WORK))
             _release()
         boundary = BOUNDARY if image is None else BOUNDARY_FROM_PICTURE
         levels, painter, used, held = times(), None, None, own(root)

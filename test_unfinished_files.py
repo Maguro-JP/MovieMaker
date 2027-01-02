@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -168,6 +169,7 @@ class UnfinishedFileTests(unittest.TestCase):
         process.kill()
         process.wait()
         app = desktop.create_application()
+        before = set(threading.enumerate())
         with patch.object(desktop, "Editor"), patch.object(debuglog, "start"), patch.object(sys, "argv", ["MovieMaker"]), \
                 patch.object(desktop, "create_application", return_value=type("App", (), {"exec": lambda self: 0})()):
             self.assertEqual(desktop.main(), 0)
@@ -177,6 +179,8 @@ class UnfinishedFileTests(unittest.TestCase):
             time.sleep(.05)
         self.assertEqual(self.names(), [])
         self.assertIsNotNone(app)
+        for thread in set(threading.enumerate()) - before:  # 裏の処理が記録を書く間に片付けると、ディレクトリを消せない
+            thread.join(20)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
-"""「きれいな絵」を、使える PC では初めから使い、使えないときと止まったときは標準の絵で必ず動画にすること。"""
+"""AI 作画の絵は「きれいな絵」だけで描き、描けないときは、形の崩れる小さいモデルで代わりに作らず、理由を伝えること。"""
 import itertools
 import os
+import re
 import sys
 import subprocess
 import tempfile
@@ -28,7 +29,6 @@ class Case(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {"LOCALAPPDATA": str(self.root)}))
         self.enterContext(patch.object(pc_memory, "_kept", {}))
-        self.enterContext(patch.object(ai_movie, "_fine_stopped_at", None))
         self.ready = self.enterContext(patch.object(fine_choice, "ready", return_value=True))
         self.memory = self.enterContext(patch.object(fine_model_store, "total_memory", return_value=16 * 2 ** 30))
         self.cores = self.enterContext(patch.object(fine_choice.os, "cpu_count", return_value=16))
@@ -96,56 +96,23 @@ class ActionTest(unittest.TestCase):
 
 
 class ToldTest(Case):
-    """標準の絵に替えたことを、作成中の知らせが流れたあとでも読めるか。"""
-
-    def test_the_story_ends_with_the_scenes_and_the_reason(self):
-        from moviemaker import story_view
-        from moviemaker.pipeline import find_ffmpeg
-        broken = [True]
-
-        def generate(req, path, check, stage, *_a, **_k):
-            if broken[0]:
-                stage(fine_choice.NAME, fine_choice.MEMORY)
-            stage("動画化", "作っています")
-            width, height = req.size
-            subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"color=red:s={width}x{height}:r=24:d={req.seconds}",
-                            "-pix_fmt", "yuv420p", "-f", "mp4", str(path)], check=True)
-
-        def render():
-            view.start_render()
-            limit = time.monotonic() + 90
-            while view.job and time.monotonic() < limit:
-                self.app.processEvents()
-                time.sleep(.01)
-            return view.status.text()
-        with patch.object(story, "generate", generate), patch.object(story_view.StoryView, "setup_offered", return_value=False):
-            view = story_view.StoryView(None)
-            self.addCleanup(view.deleteLater)
-            view.set_rows([story.Shot("海辺の犬", seconds=2), story.Shot("森の家", seconds=2)], refresh=False)
-            view.voice.setChecked(False)
-            view.subtitles.setChecked(False)
-            view.path = self.root / "s.json"
-            told = render()
-            self.assertIn("場面 1、2 では、メモリーが足りず", told)
-            self.assertIn(fine_choice.MADE, told)
-            self.assertIn("その場面を作り直します", told)
-            broken[0] = False
-            with patch.object(ai_movie, "_fine_stopped_at", ai_movie._now()), patch.object(ai_movie, "_fine_why", fine_choice.MEMORY):
-                again = render()  # 案内のとおりに直した人を、休みが明けるまで待たせない
-            self.assertIn("書き出しました", again)
-            self.assertNotIn("標準の絵", again)
-
     def test_the_words_on_the_instruction_tab_follow_the_chosen_picture(self):
-        from moviemaker.instruction import Instructions
+        from moviemaker import own_picture
         panel = Instructions()
         self.addCleanup(panel.deleteLater)
         panel.engine.setCurrentIndex(panel.engine.findData("turbo"))
-        panel.refresh_pictures(True)
-        panel.density.setCurrentIndex(panel.density.findData(fine_choice.FINE))
-        self.assertIn("取得済み", panel.explanation.text())
+        panel.refresh_pictures(own="手元のモデル")
         self.assertNotIn("自動英訳", panel.explanation.text())
-        panel.density.setCurrentIndex(panel.density.findData(fine_choice.STANDARD))
+        self.assertNotIn("GB を取得", panel.explanation.text())
+        panel.density.setCurrentIndex(panel.density.findData(own_picture.OWN))
         self.assertIn("自動英訳", panel.explanation.text())
+        panel.density.setCurrentIndex(panel.density.findData(fine_choice.FINE))
+        self.ready.return_value = False
+        panel.explain_engine()
+        self.assertIn("約 7.6 GB を取得", panel.explanation.text())
+        self.memory.return_value = 4 * 2 ** 30
+        panel.explain_engine()
+        self.assertIn("8 GB 以上", panel.explanation.text())
 
 
 class DrawTest(Case):
@@ -156,7 +123,6 @@ class DrawTest(Case):
         self.movie = self.root / "out.mp4"
         self.told, self.shown, self.drawn, self.error = [], [], [], None
         self.enterContext(patch.object(ai_movie, "run_on_cpu", side_effect=self.on_cpu))
-        self.enterContext(patch.object(ai_movie, "run_drawing", side_effect=self.standard))
 
     def picture(self, folder, size, tell):
         write_png(str(Path(folder) / "0000.png"), *size, bytes((90, 140, 200)) * (size[0] * size[1]))
@@ -171,10 +137,6 @@ class DrawTest(Case):
             (Path(folder) / "0000.whole").write_bytes(b"half")
             raise self.error
         self.picture(folder, config["drawn"], stage)
-
-    def standard(self, folder, check, stage, config):
-        self.drawn.append(config)
-        self.picture(folder, (1024, 576), stage)
 
     def make(self, density=fine_choice.FINE, check=lambda: None, prompt="カメラが右に動く。夕暮れの海 2秒", **rest):
         self.movie.unlink(missing_ok=True)
@@ -264,34 +226,37 @@ class DrawTest(Case):
         self.make(seed=41, sample=("カメラが右に動く。夕暮れの海 2秒", 41))
         self.assertNotIn("look_words", self.drawn[0])
 
-    def test_the_other_pictures_do_not_touch_the_fine_one(self):
-        self.assertEqual(self.make(fine_choice.STANDARD), ["turbo"])
-        self.assertEqual(self.details(), [])
+    def test_requests_of_older_versions_are_drawn_with_the_same_model(self):
+        for density in (1, 4, 8):  # 前の版の、小さいモデルで描く値
+            self.drawn = []
+            self.assertEqual(self.make(density), ["fine"])
 
-    def test_every_stop_ends_in_a_movie_and_says_why(self):
+    def test_every_stop_says_why_and_leaves_no_movie(self):
+        """形の崩れる小さいモデルで、代わりの動画を作らない。"""
         for error, said in ((RuntimeError("メモリーが足りず、AI の処理が止まりました。"), fine_choice.MEMORY),
                             (RuntimeError("AI の処理が途中で止まりました。"), fine_choice.STOPPED), (OSError("起動できない"), fine_choice.STOPPED)):
             with self.subTest(said=said):
                 self.told, self.drawn, self.error = [], [], error
-                self.assertEqual(self.make(), ["fine", "turbo"])
-                self.assertTrue(self.movie.stat().st_size)
-                self.assertIn(said, self.details())
-                self.assertNotIn(fine_choice.DONE, self.details())
-                self.assertTrue(ai_movie.fine_resting())
+                with self.assertRaises(RuntimeError) as stopped:
+                    self.make()
+                self.assertEqual(str(stopped.exception), said)
+                self.assertEqual([config["engine"] for config in self.drawn], ["fine"])
+                self.assertFalse(self.movie.exists())
 
     def test_a_broken_model_is_told_with_the_way_to_fetch_it_again(self):
         self.error = RuntimeError("取得済みのモデルのファイルが壊れていました")
-        self.ready.side_effect = [True, True, False]
-        self.make()
-        self.assertIn(fine_choice.BROKEN, self.details())
+        self.ready.side_effect = [True, False, False]
+        with self.assertRaisesRegex(RuntimeError, re.escape(fine_choice.BROKEN)):
+            self.make()
 
-    def test_a_pc_without_the_model_uses_the_standard_picture(self):
+    def test_a_pc_without_the_model_is_told_what_to_do(self):
         self.ready.return_value = False
-        self.assertEqual(self.make(), ["turbo"])
-        self.assertIn(fine_choice.ABSENT, self.details())
+        with self.assertRaisesRegex(RuntimeError, re.escape(fine_choice.ABSENT)):
+            self.make()
         self.memory.return_value = 4 * 2 ** 30
-        self.make()
-        self.assertTrue(any("8 GB 以上" in detail for detail in self.details()))
+        with self.assertRaisesRegex(RuntimeError, "8 GB 以上.*手持ちの画像モデル"):
+            self.make()
+        self.assertEqual(self.drawn, [])
 
     def test_stopping_while_drawing_does_not_start_another_picture(self):
         class Stopped(Exception):
@@ -349,13 +314,11 @@ class WorkerTest(Case):
 
 
 class FormTest(Case):
-    def test_the_fine_picture_is_first_when_ready_and_leaves_with_the_model(self):
+    def test_the_time_follows_the_scenes(self):
         form = Instructions()
         self.addCleanup(form.deleteLater)
         form.engine.setCurrentIndex(form.engine.findData("turbo"))
-        self.assertEqual(form.density.findData(fine_choice.FINE), -1)
-        form.refresh_pictures(True)
-        self.assertEqual(form.density.currentData(), fine_choice.FINE)
+        self.assertEqual([form.density.itemData(at) for at in range(form.density.count())], [fine_choice.FINE])
         self.assertIn("作画 1024×576 → 出力 1280×720 に拡大", form.estimate.text())
         self.assertIn("絵を描く時間の目安は約 1 分", form.estimate.text())
         fine_choice.remember(600)
@@ -363,33 +326,32 @@ class FormTest(Case):
         for text, time_told in (("少女が森を歩く", "約 10 分"), ("少女が森を歩く。少女が川で水を飲む", "約 20 分")):  # 見本の計算は、1 枚目の分で済む
             form.prompt.setPlainText(text)
             self.assertIn(f"絵を描く時間の目安は{time_told}", form.estimate.text())
-        form.refresh_pictures(False)
-        self.assertEqual(form.density.currentData(), fine_choice.STANDARD)
-        self.assertEqual(form.density.findData(fine_choice.FINE), -1)
 
     def test_a_choice_is_not_overwritten(self):
+        from moviemaker import own_picture
         form = Instructions()
         self.addCleanup(form.deleteLater)
-        form.density.setCurrentIndex(form.density.findData(fine_choice.DRAFT))
-        form.density.activated.emit(0)
-        form.refresh_pictures(True)
-        self.assertEqual(form.density.currentData(), fine_choice.DRAFT)
-
-    def test_reusing_a_fine_request_without_the_model_falls_to_the_standard_picture(self):
-        form = Instructions()
-        self.addCleanup(form.deleteLater)
-        entry = dict(prompt="海", engine="turbo", density=fine_choice.FINE)
-        form.density.setCurrentIndex(form.density.findData(fine_choice.DRAFT))
-        form.restore_ai(entry)
-        self.assertEqual(form.density.currentData(), fine_choice.STANDARD)
-        form.refresh_pictures(True)
-        form.restore_ai(entry)
+        form.refresh_pictures(own="手元のモデル")
         self.assertEqual(form.density.currentData(), fine_choice.FINE)
+        form.density.setCurrentIndex(form.density.findData(own_picture.OWN))
+        form.density.activated.emit(1)
+        form.refresh_pictures(fine_choice.FINE, "手元のモデル")
+        self.assertEqual(form.density.currentData(), own_picture.OWN)
+
+    def test_reusing_a_request_of_an_older_version_uses_the_picture_of_this_one(self):
+        from moviemaker import own_picture
+        form = Instructions()
+        self.addCleanup(form.deleteLater)
+        for density in (1, 4, 8, own_picture.OWN):  # 手持ちのモデルを、もう外してあるときも
+            form.restore_ai(dict(prompt="海", engine="turbo", density=density))
+            self.assertEqual(form.density.currentData(), fine_choice.FINE)
 
 
 class EditorCase(Case):
     def setUp(self):
         super().setUp()
+        # MiniMax H3 の動かない PC にする。動く PC では、初めの生成モデルが H3 に替わる（動かす PC の OS とメモリーに任せない）
+        self.enterContext(patch("moviemaker.minimax_h3.WINDOWS", False))
         for name in ("MOVIEMAKER_VIDEO_MODE", "MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN", "ATELIER_HOME"):
             os.environ.pop(name, None)
         for name, value in dict(gpu_ready=(False, ""), ai_state=("cpu", ""), needs_setup=False, needs_gpu_setup=False).items():
@@ -433,7 +395,7 @@ class EditorCase(Case):
 
 
 class EditorTest(EditorCase):
-    def test_the_chat_starts_with_the_fine_picture_and_keeps_the_fast_one(self):
+    def test_the_chat_draws_with_the_fine_picture(self):
         editor = self.editor()
         self.assertFalse(editor.picture_choice.isHidden())
         self.assertIn("約 1 分", editor.picture_choice.currentText())
@@ -442,11 +404,12 @@ class EditorTest(EditorCase):
         self.assertIn("きれいな絵", editor.conversation.entries[-1]["content"])
         self.finish(editor, req, (fine_choice.NAME, fine_choice.DONE))
         self.assertEqual(editor._history_records[0]["picture"], "fine")
-        editor.picture_choice.setCurrentIndex(1)
-        editor.picture_choice.activated.emit(1)
-        self.assertEqual(self.send(editor, "再生成").density, fine_choice.STANDARD)  # 欄で選び直した作り方で、作り直す
-        editor._instruction_job = None
-        self.assertEqual(self.editor()._picture_density(), fine_choice.STANDARD)  # 開き直しても残る
+
+    def test_the_small_model_chosen_before_is_not_used(self):
+        """前の版で「標準の絵」を選んでいた人も、形の崩れる絵に戻さない。"""
+        for old in (1, 4, 8):
+            self.settings.setValue(desktop.PICTURE, old)
+            self.assertEqual(self.editor()._picture_density(), fine_choice.FINE)
 
     def test_the_time_of_the_whole_movie_is_told_first(self):
         """1 枚の目安だけだと、3 場面の動画に何分掛かるのかが、始めてからしか分からない。"""
@@ -459,92 +422,21 @@ class EditorTest(EditorCase):
         self.send(editor, "夕暮れの海 4秒")
         self.assertNotIn("全部で", editor.conversation.entries[-1]["content"])
 
-    def test_a_pc_without_the_model_is_not_changed(self):
+    def test_a_pc_without_enough_memory_is_told_before_it_starts(self):
         self.ready.return_value = False
+        self.memory.return_value = 4 * 2 ** 30
         editor = self.editor()
-        self.assertLess(editor.picture_choice.findData(fine_choice.FINE), 0)  # 欄は、手持ちのモデルを選ぶために、いつも出す
-        self.assertEqual(editor.picture_choice.currentData(), fine_choice.STANDARD)
-        self.assertEqual(self.send(editor, "夕暮れの海 4秒").density, fine_choice.STANDARD)
+        self.job.reset_mock()
+        editor.chat.submit("夕暮れの海 4秒")
+        self.job.assert_not_called()
+        self.assertIn("8 GB 以上", editor.conversation.entries[-1]["content"])
 
     def test_no_value_hides_a_method_of_the_same_name(self):
         # 覚えておく値と処理が同じ名前だと、1 本作ったあとの直しの頼みが例外で落ちて、返事が出ない。
         editor = self.editor()
-        self.finish(editor, self.send(editor, "夕暮れの海 4秒"), (fine_choice.NAME, fine_choice.MEMORY))
+        self.finish(editor, self.send(editor, "夕暮れの海 4秒"), (fine_choice.NAME, fine_choice.DONE))
         self.assertEqual([name for name, value in vars(editor).items() if callable(getattr(Editor, name, None)) and not callable(value)], [])
         self.assertIsInstance(editor._instead(), str)
-
-    def test_the_fine_picture_is_offered_once_after_the_first_movie(self):
-        self.ready.return_value = False
-        editor = self.editor()
-        self.assertTrue(editor.fine_button.isHidden())
-        said = self.finish(editor, self.send(editor, "夕暮れの海 4秒"))
-        for part in ("きれいな絵", "約 7.6 GB", "約 1 分", "取得しなくても"):
-            self.assertIn(part, said)
-        self.assertFalse(editor.fine_button.isHidden())
-        req = self.send(editor, "朝の海 4秒")  # 取得しなくても、同じ操作で続けられる
-        self.assertTrue(editor.fine_button.isHidden())
-        self.assertNotIn("7.6 GB", self.finish(editor, req))
-        self.assertTrue(editor.fine_button.isHidden())
-
-    def test_the_result_is_read_before_the_offer(self):
-        """勧めの文は長いので、終わりから見せると、できた知らせと直し方の行が、欄の外に出る。"""
-        self.ready.return_value = False
-        editor = self.editor()
-        editor.resize(1280, 800)
-        editor.show()
-        editor._show_editor_tab(2)
-        editor._preview_dialog = object()  # 再生の窓は、別の試験で確かめる
-        self.finish(editor, self.send(editor, "夕暮れの海 4秒"))
-        editor._preview_dialog = None
-        for _ in range(30):
-            self.app.processEvents()
-        log = editor.chat.log
-        top = log.cursorForPosition(QPoint(3, 3))
-        top.select(QTextCursor.SelectionType.LineUnderCursor)
-        self.assertIn("作成しました", top.selectedText())
-
-    def test_a_pc_that_cannot_use_it_is_not_offered(self):
-        self.ready.return_value = False
-        self.memory.return_value = 4 * 2 ** 30
-        editor = self.editor()
-        self.assertNotIn("きれいな絵", self.finish(editor, self.send(editor, "夕暮れの海 4秒")))
-        self.assertTrue(editor.fine_button.isHidden())
-        self.assertFalse(self.settings.value(desktop.FINE_OFFERED, False, type=bool))
-
-    def test_the_offer_opens_a_window_that_leaves_the_rest_usable(self):
-        self.ready.return_value = False
-        editor = self.editor()
-        editor.open_fine_download()
-        window = editor._fine_window
-        self.assertTrue(window.isVisible())
-        self.assertFalse(window.isModal())
-        editor.open_fine_download()
-        self.assertIs(editor._fine_window, window)
-        self.ready.return_value = True
-        window.reject()
-        self.assertFalse(editor.picture_choice.isHidden())
-        self.assertIn("次の動画から", editor.conversation.entries[-1]["content"])
-        self.assertEqual(editor._picture_density(), fine_choice.FINE)
-
-    def test_closing_the_app_waits_for_the_download_to_stop(self):
-        self.ready.return_value = False
-        editor = self.editor()
-        editor.open_fine_download()
-        window = editor._fine_window
-        window.worker = MagicMock()
-        self.assertTrue(editor.close())
-        window.worker.cancel.set.assert_called_once()
-        window.worker.wait.assert_called_once()
-        self.assertFalse(window.isVisible())
-        window.worker = None
-
-    def test_the_change_to_the_standard_picture_stays_in_the_chat(self):
-        editor = self.editor()
-        req = self.send(editor, "夕暮れの海 4秒")
-        self.finish(editor, req, (fine_choice.NAME, fine_choice.MEMORY))
-        self.assertIn(fine_choice.MEMORY, [entry["content"] for entry in editor.conversation.entries])
-        self.assertTrue(editor.conversation.entries[-1]["content"].endswith(fine_choice.told(fine_choice.MEMORY)), "欄に見える終わりの行に、理由を置きます。")
-        self.assertNotIn("picture", editor._history_records[0])
 
     def test_what_moves_is_told_before_making(self):
         editor = self.editor()
@@ -635,15 +527,13 @@ class StoryTest(Case):
         super().setUp()
         self.shot = story.Shot("海", seconds=2)
         self.story = story.Story("海", (self.shot,), engine="fine")
-        self.requests, self.told, self.stop = [], [], False
+        self.requests, self.told = [], []
         self.enterContext(patch.object(story, "generate", side_effect=self.generate))
         self.enterContext(patch.object(story, "require_decodable_video"))
 
     def generate(self, req, path, check, stage):
         self.requests.append(req)
         Path(path).write_bytes(b"movie")
-        if self.stop:
-            stage(fine_choice.NAME, fine_choice.STOPPED)
 
     def make(self):
         return story.visual(self.story, self.shot, self.root, lambda: None, self.told.append)
@@ -655,41 +545,22 @@ class StoryTest(Case):
         self.assertEqual(self.make(), path)
         self.assertEqual(len(self.requests), 1)
 
-    def test_a_scene_made_with_the_standard_picture_is_made_again_later(self):
-        self.stop = True
+    def test_a_scene_made_with_the_small_model_is_made_again(self):
+        """前の版が「きれいな絵」の代わりに小さいモデルの絵で作った場面を、使い回さない。"""
         path = self.make()
-        self.assertTrue(story.is_blended(path))
-        self.ready.return_value = self.stop = False
-        self.assertEqual(self.make(), path)  # 使えない間は、そのまま使う
-        self.assertIn(story.FINE_REUSED, self.told)
-        self.ready.return_value = True
-        self.assertFalse(story.is_blended(self.make()))
+        path.rename(story.blended_path(path))
+        again = self.make()
+        self.assertFalse(story.is_blended(again))
+        self.assertIn(story.FINE_REMAKE, self.told)
         self.assertEqual(len(self.requests), 2)
 
-    def test_the_next_scenes_do_not_wait_for_the_same_stop(self):
-        with patch.object(story, "fine_resting", return_value=fine_choice.MEMORY):
-            self.assertTrue(story.is_blended(self.make()))
-        self.assertEqual(self.requests[0].density, fine_choice.STANDARD)
-        self.assertIn(fine_choice.MEMORY, self.told, "試さなかった場面でも、止まったときの理由を伝えます。")
-
-    def test_a_broken_model_is_not_told_as_a_missing_one(self):
-        self.ready.return_value = False  # 壊れたファイルは片付けてあるので、無い物に見える
-        with patch.object(story, "fine_resting", return_value=fine_choice.BROKEN):
-            self.make()
-        self.assertIn(fine_choice.BROKEN, self.told)
-        self.assertNotIn(fine_choice.ABSENT, self.told)
-
-    def test_the_screen_starts_with_the_fine_picture_when_ready(self):
+    def test_the_screen_starts_with_the_fine_picture(self):
         from moviemaker.story_view import StoryView
-        for ready, name in ((True, "fine"), (False, "turbo")):
+        for ready in (True, False):
             self.ready.return_value = ready
             view = StoryView(None)
             self.addCleanup(view.deleteLater)
-            self.assertEqual(view.engine.currentText(), story.ENGINES[name])
-        self.memory.return_value = 4 * 2 ** 30
-        view = StoryView(None)
-        self.addCleanup(view.deleteLater)
-        self.assertFalse(view.engine.model().item(view.engine.findText(story.ENGINES["fine"])).isEnabled())
+            self.assertEqual(view.engine.currentText(), story.ENGINES["fine"])
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from moviemaker.desktop import create_application, Editor
 from moviemaker.instruction import Request
 from moviemaker.project import Project
 
-PICTURE_ENGINES = ("wan22", "ltx", "vace")
+PICTURE_ENGINES = ("wan14i",)
 WALK = "猫が歩く"
 
 
@@ -98,7 +98,7 @@ class Case(unittest.TestCase):
 
 class TestVariantWithPicture(Case):
     def test_words_shown_in_the_picture_are_an_ordinary_request(self):
-        self.make("wan22", WALK, self.art)
+        self.make("wan14i", WALK, self.art)
         for text in ("別案、という文字の看板が光る", "別案 と書かれた紙を持つ人が歩く", "作り直し、と言って紙を破る", "再生成 された森が広がる"):
             with self.subTest(text):
                 request = self.send(text)
@@ -129,7 +129,7 @@ class TestVariantWithPicture(Case):
                                      (WALK + "。夜にして", first.seed + 1, self.art))
 
     def test_changes_and_seeds_pile_up(self):
-        first = self.make("wan22", WALK, self.art)
+        first = self.make("wan14i", WALK, self.art)
         for number, (text, prompt) in enumerate((("別案", WALK), ("別案 夜にして", WALK + "。夜にして"),
                                                  ("別案 雪を降らせて", WALK + "。夜にして。雪を降らせて")), 1):
             again = self.send(text)
@@ -140,7 +140,7 @@ class TestVariantWithPicture(Case):
         self.assertEqual((same.prompt, same.seed), (again.prompt, again.seed))
 
     def test_current_picture_model_rate_and_size_are_used(self):
-        self.make("wan22", WALK, self.art)
+        self.make("wan14i", WALK, self.art)
         tall = self._picture("tall.png", 1080, 1920)
         for engine in PICTURE_ENGINES:
             with self.subTest(engine=engine):
@@ -155,14 +155,14 @@ class TestVariantWithPicture(Case):
 
     def test_words_about_color_do_not_go_back_to_the_previous_model(self):
         # 「明るくして」は動画編集の言葉でもある。前の動画があっても、今選んでいる生成モデルで作り直す。
-        self.make("wan22", WALK, self.art)
-        self.choose("ltx")
+        self.make("wan14i", WALK, self.art)
+        self.choose("wan14i")
         again = self.send("別案 明るくして")
         self.assertIsNotNone(again, self.reply())
-        self.assertEqual((again.prompt, again.engine), (WALK + "。明るくして", "ltx"))
+        self.assertEqual((again.prompt, again.engine), (WALK + "。明るくして", "wan14i"))
 
     def test_length_and_rate_written_in_the_change_are_used(self):
-        self.make("wan22", WALK + " 3秒", self.art)
+        self.make("wan14i", WALK + " 3秒", self.art)
         again = self.send("別案 夜にして 5秒 30fps")
         self.finish()
         self.assertEqual((again.seconds, again.fps), (5, 30))
@@ -170,7 +170,7 @@ class TestVariantWithPicture(Case):
         self.assertIn("1〜60秒", self.reply())
 
     def test_rate_written_in_the_previous_request_is_kept(self):
-        self.make("wan22", WALK + " 3秒 30fps", self.art)
+        self.make("wan14i", WALK + " 3秒 30fps", self.art)
         for text, fps in (("別案", 30), ("別案 夜にして", 30), ("別案 24fpsで", 24)):
             with self.subTest(text):
                 again = self.send(text)
@@ -178,12 +178,12 @@ class TestVariantWithPicture(Case):
                 self.assertEqual((again.seconds, again.fps), (3, fps))
 
     def test_picture_request_is_remembered_over_a_stopped_text_request(self):
-        first = self.make("wan22", "手を振る 3秒", self.art)
-        self.choose("wan")
+        first = self.make("wan14i", "手を振る 3秒", self.art)
+        self.choose("wan14")
         self.w.artwork = None
         self.assertIsNotNone(self.send("森に雨が降る"), self.reply())
         self.finish(stopped=True)
-        self.choose("wan22")
+        self.choose("wan14i")
         self.w.artwork = self.art
         for text in ("別案 明るくして", "再生成 明るく"):
             with self.subTest(text):
@@ -193,9 +193,9 @@ class TestVariantWithPicture(Case):
                 self.assertTrue(again.prompt.startswith(first.prompt), again.prompt)
 
     def test_too_long_request_is_refused_as_in_the_same_condition(self):
-        first = self.make("ltx", WALK + " 8秒", self.art)
+        first = self.make("wan14i", WALK + " 8秒", self.art)
         self.assertEqual(first.seconds, 8)
-        for engine in ("wan22", "vace"):  # 1 回で作れるより長い依頼は、場面に分けて作る
+        for engine in ("wan14i",):  # 1 回で作れるより長い依頼は、場面に分けて作る
             self.choose(engine)
             self.assertEqual(self.send("別案 夜にして").seconds, 8, engine)
             self.finish()
@@ -209,7 +209,7 @@ class TestVariantWithPicture(Case):
     def test_stopped_or_failed_request_is_the_previous_one(self):
         for end in (dict(stopped=True), dict(error="メモリーが足りません。")):
             with self.subTest(end=end):
-                self.make("wan22", WALK, self.art)
+                self.make("wan14i", WALK, self.art)
                 stopped = self.send("犬が走る")
                 self.finish(**end)
                 again = self.send("別案")
@@ -217,7 +217,7 @@ class TestVariantWithPicture(Case):
                 self.assertEqual((again.prompt, again.seed), ("犬が走る", stopped.seed + 1))
 
     def test_request_waiting_for_the_setup_is_the_previous_one(self):
-        self.choose("wan22")
+        self.choose("wan14i")
         self.w.artwork = self.art
         with patch("moviemaker.getting_started.needs_setup", return_value=True), \
                 patch("moviemaker.getting_started.offer_setup") as offer:
@@ -228,8 +228,8 @@ class TestVariantWithPicture(Case):
     def test_reopened_project_keeps_the_previous_request(self):
         made = self.root / "made.mp4"
         made.write_bytes(b"video")
-        self.choose("wan22")
-        request = Request(WALK, None, 4, 24, str(made), size=(768, 512), engine="wan22", reference=self.art, seed=7)
+        self.choose("wan14i")
+        request = Request(WALK, None, 4, 24, str(made), size=(768, 512), engine="wan14i", reference=self.art, seed=7)
         from moviemaker.desktop import _request_record
         with patch("moviemaker.desktop.first_frame_png", return_value=b"png"):
             self.w.set_project(Project([], last_video=str(made), last_request=_request_record(request)))
@@ -251,7 +251,7 @@ class TestVariantWithPicture(Case):
         self.assertFalse(self.w.dirty)
 
     def test_exporting_or_missing_picture_does_not_start(self):
-        self.make("wan22", WALK, self.art)
+        self.make("wan14i", WALK, self.art)
         with patch.object(self.w, "job", object()):
             self.assertIsNone(self.send("別案"))
             self.assertIn("書き出しが終わってから", self.reply())
@@ -261,7 +261,7 @@ class TestVariantWithPicture(Case):
 
     def test_every_new_request_starts_from_another_seed(self):
         """同じシードのままだと、指示を変えても、同じノイズから始まる似た構図の動画になる。"""
-        self.make("wan22", WALK, self.art)
+        self.make("wan14i", WALK, self.art)
         seeds = []
         for text in ("女の人が歩く", "犬が走る", "犬が走る"):
             seeds.append(self.send(text).seed)
@@ -388,7 +388,7 @@ class TestVariantWithPicture(Case):
 
     def test_a_given_or_restored_seed_is_used_once_and_survives_a_refusal(self):
         form = self.w.instructions
-        self.make("wan22", WALK, self.art)
+        self.make("wan14i", WALK, self.art)
         used = self.send("女の人が歩く").seed
         self.finish()
         form._restore({"engine": "turbo", "prompt": "海", "seed": used})  # 欄と同じ数字を戻しても、その数字で作る
@@ -401,7 +401,7 @@ class TestVariantWithPicture(Case):
         self.assertEqual(self.send("ゆっくり手を振る 4秒").seed, 777)
 
     def test_ordinary_requests_are_still_sent_as_written(self):
-        self.make("wan22", WALK, self.art)
+        self.make("wan14i", WALK, self.art)
         for text in ("別案の衣装を着た女の人が歩く", "作り直した家の前で手を振る", "再生成された森が広がる"):
             with self.subTest(text=text):
                 request = self.send(text)
@@ -436,19 +436,19 @@ class TestNothingToRemake(Case):
                    "資料絵と依頼文を送ると、モデルを替えて同じ条件で生成できます。")
 
     def test_after_a_new_project(self):
-        self.make("wan22", WALK, self.art)
+        self.make("wan14i", WALK, self.art)
         self.w.set_project(Project([]))
         self.assertEqual(self.w.artwork, self.art)
         # 「再生成」だけの文は、資料絵を使った最後の依頼を作り直す今の動きのまま
         self.check(tuple(x for x in self.WORDS if x != "再生成"))
 
     def test_after_a_video_made_without_a_picture(self):
-        self.make("wan", "夕暮れの海岸に波が寄せる")
+        self.make("wan14", "夕暮れの海岸に波が寄せる")
         self.w.artwork = self.art
         self.check()
 
     def test_after_a_portrait(self):
-        self.make("wan22", WALK, self.art)
+        self.make("wan14i", WALK, self.art)
         self.w.start_instruction(Request("左を見る", None, 4, 24, str(self.root / "p.mp4"),
                                          engine="portrait", reference=self.art, plan=object()))
         self.finish()
@@ -456,7 +456,7 @@ class TestNothingToRemake(Case):
 
     def test_the_reply_tells_what_works(self):
         self.w.artwork = self.art
-        self.choose("wan22")
+        self.choose("wan14i")
         self.assertEqual(self.send("ゆっくり手を振る 4秒").seconds, 4)
 
 
@@ -466,42 +466,42 @@ class TestSameConditionWithoutPicture(Case):
     def test_previous_request_is_made_again(self):
         for text in self.WORDS:
             with self.subTest(text=text):
-                first = self.make("wan", "生成: " + WALK + "。3秒")
+                first = self.make("wan14", "生成: " + WALK + "。3秒")
                 again = self.send(text)
                 self.assertIsNotNone(again, self.reply())
                 self.finish()
                 self.assertEqual((again.prompt, again.seconds, again.seed, again.engine, again.reference, again.size, again.fps),
-                                 (WALK, 3, first.seed, "wan", "", first.size, first.fps))
+                                 (WALK, 3, first.seed, "wan14", "", first.size, first.fps))
         # 変えた条件（シードと寸法）も持ち越し、fps は今選んでいる物を使う
-        self.w.start_tab_instruction(Request("灯台", None, 5, 16, str(self.root / "t.mp4"), size=(480, 832), engine="wan", seed=77))
+        self.w.start_tab_instruction(Request("灯台", None, 5, 16, str(self.root / "t.mp4"), size=(480, 832), engine="wan14", seed=77))
         self.finish()
         self.w.output_rate.setCurrentIndex(self.w.output_rate.findData(30))
         again = self.send("同じ条件で生成")
         self.assertEqual((again.prompt, again.seconds, again.seed, again.size, again.fps), ("灯台", 5, 77, (480, 832), 30))
 
     def test_older_request_with_a_picture_does_not_get_in_the_way(self):
-        self.make("wan22", "手を振る", self.art)
-        self.make("wan", WALK)
+        self.make("wan14i", "手を振る", self.art)
+        self.make("wan14", WALK)
         self.assertEqual(self.send("同じ条件で生成").prompt, WALK)
 
     def test_simple_animation_is_made_with_the_chosen_model(self):
-        self.choose("wan")
+        self.choose("wan14")
         self.w.start_tab_instruction(Request("赤いボールが右へ", self.art, 3, 30, str(self.root / "s.mp4"), seed=7, subject="person"))
         self.finish()
         again = self.send("モデルを替えて再生成")
         self.assertEqual((again.prompt, again.seconds, again.seed, again.engine, again.size, again.source, again.subject),
-                         ("赤いボールが右へ", 3, 7, "wan", (640, 360), None, None))
+                         ("赤いボールが右へ", 3, 7, "wan14", (832, 480), None, None))
 
     def test_nothing_to_make_again(self):
-        self.choose("wan")
+        self.choose("wan14")
         for text in self.WORDS:
             with self.subTest(text=text):
                 self.assertIsNone(self.send(text))
                 self.assertEqual(self.reply(), "作り直す前の依頼がまだ無いため、まず作りたい動画の内容を書いて送信してください（例: 猫が歩く 4秒）。")
 
     def test_refusals(self):
-        first = self.make("ltx", WALK + " 8秒", self.art)
-        self.choose("wan")
+        first = self.make("wan14i", WALK + " 8秒", self.art)
+        self.choose("wan14")
         for text in self.WORDS:
             self.assertIsNone(self.send(text))
             self.assertEqual(self.reply(), "資料絵を受け取れる動画モデルを選んでください。")
@@ -514,7 +514,7 @@ class TestSameConditionWithoutPicture(Case):
             self.assertIn("書き出しが終わってから", self.reply())
 
     def test_variant_words_keep_their_way(self):
-        first = self.make("wan", WALK)
+        first = self.make("wan14", WALK)
         with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.root / "alt.mp4"), "")):
             for number, (text, prompt) in enumerate((("再生成", WALK), ("別案", WALK), ("作り直し 夜にして", WALK + "。夜にして")), 1):
                 again = self.send(text)
@@ -522,8 +522,8 @@ class TestSameConditionWithoutPicture(Case):
                 self.assertEqual((again.prompt, again.seed), (prompt, first.seed + number))
 
     def test_variant_of_a_long_request_keeps_its_length(self):
-        old = Request(WALK, None, 8, 16, str(self.root / "old.mp4"), size=(640, 360), engine="wan", seed=7)
-        self.choose("wan")
+        old = Request(WALK, None, 8, 16, str(self.root / "old.mp4"), size=(640, 360), engine="wan14", seed=7)
+        self.choose("wan14")
         for text, prompt, seconds in (("再生成", WALK, 8), ("別案 夜にして", WALK + "。夜にして", 8), ("別案 2秒後に振り向く", WALK + "。2秒後に振り向く", 8),
                                       ("再生成 5秒", WALK, 5), ("別案 夜にして。3秒", WALK + "。夜にして", 3), ("別案 10秒数える。4秒", WALK + "。10秒数える", 4)):
             with self.subTest(text=text):
@@ -531,7 +531,7 @@ class TestSameConditionWithoutPicture(Case):
                 again = self.send(text)
                 self.assertIsNotNone(again, self.reply())
                 self.finish()
-                self.assertEqual((again.prompt, again.seconds, again.engine, again.seed), (prompt, seconds, "wan", 8))
+                self.assertEqual((again.prompt, again.seconds, again.engine, again.seed), (prompt, seconds, "wan14", 8))
         for text, refusal in (("再生成 2.5秒", "整数"), ("再生成 0秒", "1〜180秒"), ("再生成 " + "1" * 5000 + "秒", "1〜180秒")):
             with self.subTest(text=text[:20]):
                 self.w.last_request = old
@@ -540,7 +540,7 @@ class TestSameConditionWithoutPicture(Case):
 
     def test_length_added_to_a_text_only_request_is_used(self):
         with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.root / "alt.mp4"), "")):
-            for engine, seconds, wrong, limit in (("wan", 5, 181, 180), ("turbo", 8, 181, 180)):
+            for engine, seconds, wrong, limit in (("wan14", 5, 181, 180), ("turbo", 8, 181, 180)):
                 self.choose(engine)
                 old = Request(WALK, None, seconds, 24, str(self.root / "old.mp4"), size=(640, 360), engine=engine, seed=7)
                 for text, change, length in (

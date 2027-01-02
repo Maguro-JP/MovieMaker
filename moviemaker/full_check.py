@@ -5,8 +5,9 @@
 --movie-only は、同梱の物だけで最初の動画ができることを確かめる（通信を塞いで動かす）。準備の窓が出たら、通さない。
 --bundled-python は、モデルを入れていない版で、同梱の AI 用の Python だけで最初の動画ができることを確かめる。
 モデルの取得の窓だけは受け入れ、「AI の準備」を求められるか、ほかの Python が動いたら、通さない。
-結果: result.json（段階ごとの秒数と、止まった理由）、画面の PNG、できた動画。終了コードは、通れば 0。
+結果: result.json（段階ごとの秒数と、止まった理由）、画面の PNG、できた動画。画面が固まったときは、stuck.txt に固まった場所。終了コードは、通れば 0。
 """
+import faulthandler
 import json
 import os
 import re
@@ -20,6 +21,7 @@ PROMPT = "夕焼けの砂浜を犬が走る"
 SECONDS = 2
 SETUP_LIMIT = 40 * 60   # 「AI の準備」とモデルの取得の上限（秒）
 MOVIE_LIMIT = 40 * 60   # 作画の上限（秒）
+STUCK = 180             # 画面の処理が、これだけ（秒）戻って来なければ、固まったと見なす
 SAMPLE = (64, 36)
 SPREAD = 40       # 絵の明るさの幅が、これより小さければ、1 色で塗っただけの絵と見なす
 STILL = .01       # 前の絵との差が、これより小さければ、動いていない絵と見なす
@@ -32,10 +34,10 @@ class CheckFailed(Exception):
 
 
 def whole_limit(movie_only=False, bundled_python=False):
-    """確認の全体の上限（秒）。tools/full_check.ps1 と tools/smoke_installer.ps1 の打ち切りより、5 分早くする。
+    """確認の全体の上限（秒）。tools/full_check.ps1 の打ち切りより、5 分早くする。
 
     外から止められると、止まった理由も、そのときの画面も残らない。"""
-    return (25 if movie_only else 30 if bundled_python else 55) * 60
+    return (25 if movie_only else 40 if bundled_python else 65) * 60
 
 
 def started(executable, args):
@@ -119,6 +121,7 @@ class FullCheck:
         self.until = time.monotonic() + self.total_limit
         self.movie = self.folder / "movie.mp4"
         self.record = {"ok": False, "steps": [], "error": ""}
+        self._place, self._told_alive = None, 0  # 固まった場所を書くファイルと、動いていると最後に伝えた時刻
         self.troubles = []  # 出てきた警告の窓の文と、画面の処理の中で起きた例外
 
     def warned(self, _parent, title, text, *_args):
@@ -139,6 +142,15 @@ class FullCheck:
     def save(self):
         (self.folder / "result.json").write_text(json.dumps(self.record, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    def alive(self):
+        """画面の処理が戻って来ていることを伝える。STUCK 秒伝えなければ、全部のスレッドの場所を書いて終わる。
+
+        固まった画面では、上限の時間を見る所まで戻らない。Python の外で待っていても書けるように、faulthandler に任せる。"""
+        now = time.monotonic()
+        if self._place is not None and now - self._told_alive >= min(1, STUCK / 10):
+            self._told_alive = now
+            faulthandler.dump_traceback_later(STUCK, exit=True, file=self._place)
+
     def shot(self, widget, name):
         self.app.processEvents()
         widget.grab().save(str(self.folder / f"{name}.png"))
@@ -146,6 +158,7 @@ class FullCheck:
     def wait(self, check, seconds, what):
         limit = time.monotonic() + seconds
         while time.monotonic() < min(limit, self.until):
+            self.alive()
             self.app.processEvents()
             self.look_for_trouble()
             found = check()
@@ -158,20 +171,26 @@ class FullCheck:
 
     def step(self, name, action):
         begun = time.monotonic()
+        # 固まったまま終わったときに、どこまで進んだかを残す。済めば消える
+        self.record["error"] = f"「{name}」の途中で、画面が {STUCK} 秒動かなくなりました。固まった場所は stuck.txt にあります。"
+        self.save()
+        self.alive()
         detail = action()
         self.app.processEvents()
         self.look_for_trouble()
         self.record["steps"].append({"name": name, "seconds": round(time.monotonic() - begun, 1), **(detail or {})})
+        self.record["error"] = ""
         self.save()
 
     def ask(self):
         """「指示」タブに書いて「動画を作成」を押す。保存先を選ぶ窓だけは、決めた場所を選んだことにする。"""
         from unittest.mock import patch
+        from . import fine_choice
         self.window._show_editor_tab(0)  # 最初の画面では、まだ出ていない
         panel = self.window.instructions
         panel.prompt.setPlainText(PROMPT)
         panel.engine.setCurrentIndex(panel.engine.findData("turbo"))
-        panel.density.setCurrentIndex(panel.density.findData(4))  # 「きれいな絵」は、取得の有無と PC の速さで時間が大きく変わる
+        panel.density.setCurrentIndex(panel.density.findData(fine_choice.FINE))
         panel.seconds.setValue(SECONDS)
         if not panel.run_button.isEnabled():
             raise CheckFailed("指示を書いても、作成のボタンを押せません")
@@ -352,12 +371,18 @@ class FullCheck:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.hook = sys.excepthook
         self.watch()
+        stuck = self.folder / "stuck.txt"
+        self._place = open(stuck, "w", encoding="utf-8")
         with (patch.object(sys, "excepthook", self.crashed), patch.object(QMessageBox, "warning", self.warned),
               patch.object(QMessageBox, "critical", self.warned)):
             try:
                 return self.run_steps()
             finally:
                 _watching.remove(self.launched)
+                faulthandler.cancel_dump_traceback_later()
+                self._place.close()
+                self._place = None
+                stuck.unlink(missing_ok=True)
 
     def watch(self):
         """動画を作る処理が起動する物を、起動する所ごとでなく、Python の監査フックで聞く。

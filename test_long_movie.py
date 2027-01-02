@@ -17,6 +17,8 @@ from moviemaker.pipeline import ffmpeg_run
 
 
 class SplitTest(unittest.TestCase):
+    LONG = "侍が歩く。敵が現れて戦う。最後に夕日へ歩いていく"
+
     def parts(self, text, engine="wan", seconds=None):
         told, prompt = long_movie.read(text)
         return [part for part, _ in long_movie.split(prompt, seconds or told, engine)]
@@ -441,6 +443,16 @@ class SplitTest(unittest.TestCase):
             self.assertTrue(all("猫が歩く" in text and change in text for text, _ in parts), parts)
         self.assertEqual(self.parts("hold for 2 seconds, then blink"), ["hold for 2 seconds, then blink"])
 
+    def test_a_short_movie_of_drawn_pictures_does_not_put_two_events_in_one(self):
+        """AI 作画は 1 枚の絵を描くので、2 つの出来事を 1 つの文で渡すと、同じ人が 2 人描かれる。"""
+        text = "森の中を少女が歩く。少女が草原を走る"
+        for seconds, lengths in ((3, [3]), (4, [2, 2]), (5, [3, 2])):
+            with self.subTest(seconds):
+                self.assertEqual([length for _, length in long_movie.split(text, seconds, "turbo")], lengths)
+        self.assertEqual(len(long_movie.split(self.LONG, 5, "turbo")), 1, "3 つの出来事は 5 秒に入りません。短編を勧めます。")
+        self.assertEqual(len(long_movie.split(text, 5, "wan")), 1, "動画のモデルは、続けて起きることを 1 回で作れます。")
+        self.assertEqual(len(long_movie.split("少女が森を歩く", 5, "turbo")), 1)
+
     def test_no_event_is_dropped_from_a_short_movie(self):
         parts = long_movie.split("男が起きて、顔を洗い、着替えて、家を出る", 6, "wan")
         self.assertEqual(len(parts), 3)
@@ -588,7 +600,7 @@ class MakeTest(unittest.TestCase):
         self.assertIn("5 分", heads[2])
 
     def test_the_rest_counts_the_pictures_to_draw(self):
-        """AI 作画は、2 場面目から見本も計算するので倍かかり、同じ絵を折り返す場面はすぐ終わる。"""
+        """手持ちのモデルの AI 作画は、2 場面目から見本も計算するので倍かかり、同じ絵を折り返す場面はすぐ終わる。"""
         from dataclasses import replace
         now = [0.0]
         generate = long_movie.generate
@@ -597,21 +609,21 @@ class MakeTest(unittest.TestCase):
             now[0] += 600 if len(self.made) else 300
             return generate(req, *args)
         with patch.object(long_movie, "generate", drawn), patch.object(long_movie.time, "monotonic", lambda: now[0]):
-            self.run_job(replace(self.request, engine="turbo"))
+            self.run_job(replace(self.request, engine="turbo", density=own_picture.OWN))
             heads = [next(title for title, _ in self.stages if title.startswith(f"場面 {at} / 3")) for at in (1, 2, 3)]
             self.assertNotIn("ここから", heads[0])
             self.assertIn("20 分", heads[1])
             self.assertIn("10 分", heads[2])
             self.stages.clear()
             self.made.clear()
-            self.run_job(replace(self.request, engine="turbo", prompt="森の中の鹿", destination=str(self.root / "b.mp4")))
+            self.run_job(replace(self.request, engine="turbo", prompt="町の中の鹿", destination=str(self.root / "b.mp4")))
         self.assertFalse([title for title, _ in self.stages if "ここから" in title])
 
     def test_the_work_of_each_scene(self):
-        """進みの割合に使う手間。そのまま使う場面と、折り返すだけの場面は、ほとんど時間がかからない。水や雲が流れる場面は、コマを全部作る。"""
+        """進みの割合に使う手間。そのまま使う場面と、折り返すだけの場面は、ほとんど時間がかからない。水や雲が流れる場面と、木の葉が揺れる場面は、コマを全部作る。"""
         from dataclasses import replace
-        turbo = replace(self.request, engine="turbo")
-        for change, expected in (({}, [1, 2, 2]), ({"redo": 2, "sample": ("侍", 1)}, [.1, 2, .1]), ({"prompt": "森の中の鹿"}, [1, .1, .1]), ({"prompt": "夕日の海"}, [1, .5, .5])):
+        turbo = replace(self.request, engine="turbo", density=own_picture.OWN)
+        for change, expected in (({}, [1, 2, 2]), ({"redo": 2, "sample": ("侍", 1)}, [.1, 2, .1]), ({"prompt": "町の中の鹿"}, [1, .1, .1]), ({"prompt": "夕日の海"}, [1, .5, .5]), ({"prompt": "森の中の鹿"}, [1, .5, .5])):
             with self.subTest(change):
                 self.assertEqual(long_movie.work(replace(turbo, **change)), expected)
         fine = replace(turbo, density=long_movie.fine_choice.FINE)  # 見本の計算は、1 本の動画で 1 回で済む
@@ -621,11 +633,32 @@ class MakeTest(unittest.TestCase):
         self.assertEqual(long_movie.work(self.request), [4, 4, 4])
         self.assertEqual(long_movie.work(replace(self.request, engine="wan14", redo=2)), [.1, 4, 4])  # 続けて作る物は、後ろも作り直す
 
+    def test_a_person_wears_the_same_clothes_in_every_scene(self):
+        """服が書かれていないと、場面が替わるたびに別の服になり、別の人に見える。"""
+        from dataclasses import replace
+        for engine in ("turbo", "wan"):
+            with self.subTest(engine):
+                self.made.clear()
+                request = replace(self.request, engine=engine, prompt="少女が森を歩く。少女が草原を走る", seconds=10, destination=str(self.root / f"{engine}.mp4"))
+                clothes, = long_movie.worn(request).values()
+                self.run_job(request)
+                self.assertEqual([text.count(f"{clothes}の少女") for text, _ in self.made], [1, 1])
+                self.assertIn(f"少女は「{clothes}」", long_movie.plan_note(request))
+                self.assertIn("1. 少女が森を歩く（5秒）", long_movie.plan_note(request), "画面に出す場面の文は、書かれたままにします。")
+                for again in range(3):
+                    self.assertEqual(long_movie.worn(long_movie.redo(request, "a.mp4", 2, again=again)), {"少女": clothes}, "作り直した場面だけ、別の服になります。")
+        self.assertIn(clothes, long_movie.sample_of(replace(request, engine="turbo"))[0])
+        old = replace(request, engine="turbo", redo=2, sample=("少女が森を歩く、実写風", 1))
+        self.assertEqual(long_movie.worn(old), {}, "服を決めずに作った動画の場面に、服を足しました。")
+        for change in (dict(engine="wan14"), dict(engine="wan22", reference="a.png")):
+            self.assertEqual(long_movie.worn(replace(request, **change)), {}, "前の場面から続ける動画に、服を足しました。")
+        self.assertGreater(len({long_movie.worn(replace(request, seed=seed))["少女"] for seed in range(20)}), 2, "いつも同じ服になります。")
+
     def test_the_sample_is_kept_only_while_a_movie_of_several_fine_pictures_is_made(self):
         from dataclasses import replace
         from contextlib import nullcontext
         fine = replace(self.request, engine="turbo", density=long_movie.fine_choice.FINE)
-        for change, kept in (({}, True), ({"density": long_movie.fine_choice.STANDARD}, False), ({"prompt": "夕日の海"}, False)):
+        for change, kept in (({}, True), ({"density": own_picture.OWN}, False), ({"prompt": "夕日の海"}, False)):
             with self.subTest(change), patch.object(long_movie, "one_sample", side_effect=lambda place: nullcontext()) as place:
                 self.run_job(replace(fine, destination=str(self.root / f"{len(change)}{kept}.mp4"), **change))
                 self.assertEqual([call.args[0] is not None for call in place.call_args_list], [kept])

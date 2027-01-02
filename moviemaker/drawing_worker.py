@@ -9,28 +9,7 @@ def resized(pic, size):
     return ImageOps.pad(pic, size, Image.Resampling.LANCZOS, color=pic.getpixel((0,0)))
 
 
-def local_frames(source, cfg, stage, translate, turbo_model):
-    import gc
-    import torch
-    torch.set_num_threads(2)
-    # 文に切るのは translate の役目。ここで切ると、「4秒」だけの文で失敗し、文ごとにモデルを読み直す。
-    prompt = translate(cfg["prompt"])
-    pipe, device, _ = turbo_model(image_input=True)
-    w,h = cfg["size"]
-    size = tuple(max(64,round(x*512/max(w,h)/8)*8) for x in (w,h))
-    image = resized(source,size)
-    steps = ("starting pose, before moving", "starting the motion", "mid gesture", "final pose")
-    with torch.inference_mode():
-        texts = [pipe.encode_prompt(f"{phase}, same character and clothing, {prompt}", device, 1, False)[0] for phase in steps]
-        pipe.text_encoder = None  # 絵を描く間は使わない。残すと、メモリーの少ない PC で足りなくなる
-        gc.collect()
-        for i,text in enumerate(texts):
-            stage("原画生成", f"SD-Turbo img2img  {i+1}/4")
-            yield pipe(prompt_embeds=text, image=image, strength=0.5, num_inference_steps=2,
-                       guidance_scale=0, generator=torch.Generator(device=device).manual_seed(cfg["seed"])).images[0]
-
-
-def draw(cfg, stage, translate, turbo_model):
+def draw(cfg, stage):
     from PIL import Image, ImageOps
     from io import BytesIO
     folder = Path(cfg["folder"])
@@ -39,9 +18,7 @@ def draw(cfg, stage, translate, turbo_model):
         rgba = ImageOps.exif_transpose(pic).convert("RGBA")
         source = Image.new("RGB",rgba.size,"white")
         source.paste(rgba, mask=rgba.getchannel("A"))
-    if cfg["provider"] == "local":
-        frames = local_frames(source,cfg,stage,translate,turbo_model)
-    elif cfg["provider"] in ("openai","openai_full"):
+    if cfg["provider"] in ("openai","openai_full"):
         frames = cloud_frames(source,cfg,stage)
     else:
         raise ValueError("画像モデルを選択してください。")
@@ -49,9 +26,7 @@ def draw(cfg, stage, translate, turbo_model):
     for i,frame in enumerate(frames):
         pic = resized(frame.convert("RGB"),tuple(cfg["size"]))
         if pic.convert("L").getextrema()[1] < 5:
-            error = ValueError("黒い画像が含まれています。")
-            error.model_broken = cfg["provider"] == "local"  # 手元のモデルの重みが空になっていても、黒くなる（generate_ai.tell_broken）
-            raise error
+            raise ValueError("黒い画像が含まれています。")
         unique.add(hashlib.sha256(pic.tobytes()).digest())
         pic.save(folder/f"key{i}.png")
     if len(unique) != (6 if cfg["provider"]=="openai_full" else 4):

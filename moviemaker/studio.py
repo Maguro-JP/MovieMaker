@@ -22,7 +22,7 @@ from .gpu_setup import awake_while
 from .movie_player import SLOW_NOTE, MediaStatus, MoviePlayer, PlaybackState
 from .playback import Playback, SeekBar, takes_space
 from .window_fit import fit, keep_inside, room
-from . import backward, freeze, loudness, scene_tone, silence
+from . import backward, freeze, getting_started, loudness, scene_tone, silence
 from .save_location import (existing_folder, moved_note, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4, work_folder)
 
@@ -33,10 +33,8 @@ PORTRAIT_PICTURE_NOTICE = ("立ち絵の待機で新しい動画を作るとき�
 # 資料絵を選ぶ窓を取り消したときの返事。入口のチャットと同じ言葉にする。
 NO_ARTWORK_NOTICE = "資料絵を選んでから送信してください。"
 # 「続き」「間」を作る窓のモデル（画面の名前, 生成モデル）
-MOTION_MODELS = (("Wan VACE / CUDA", "vace"), ("Wan VACE / CPU 試作", "vace_cpu"))
-MOTION_NOTE = "生成区間は無音です。要るモデルがまだ無いときは、大きさを見せてから取得します。"
-# GPU の無い PC で、代わりに選べる物
-OTHER_MOTION = f"「モデル」を「{MOTION_MODELS[1][0]}」に替えると、この PC でも試せます（時間がかかります）。"
+MOTION_MODELS = (("MiniMax H3", "h3"), ("Wan 2.2 A14B", "wan14i"))
+MOTION_NOTE = "生成区間は無音です。要るモデルがまだ無いときは、大きさを見せてから取得します。NVIDIA の GPU が要ります。"
 
 # 作成中に閉じようとした人への案内。短編の画面（story_view.py）と同じ文にする
 CLOSE_NOTE = "作成中です。閉じるには、先に「中止」を押してください。"
@@ -589,7 +587,7 @@ class Studio(QDialog):
         入口が始めると確かめられない生成モデルでは、閉じずに notice を返す。"""
         from .chat_video import output_fps, request, require_picture, require_startable, video_prompt
         from .long_movie import longest
-        if engine in ("wan14", "wan", "turbo"):
+        if engine in ("wan14", "wan", "turbo") or engine == "h3" and not owner.artwork:
             prompt = video_prompt(content, longest(engine))[1]
             output_fps(content, owner._video_fps())
             require_picture(prompt, engine, marked=True)
@@ -1238,6 +1236,7 @@ class Studio(QDialog):
         form.addRow("動きの指示", text)
         length = number(1,4," 秒")
         machine = choices([name for name, _ in MOTION_MODELS])
+        machine.setCurrentIndex(0 if getting_started.h3_first() else 1)
         form.addRow("追加する長さ", length)
         form.addRow("モデル",machine)
         auto = QCheckBox("重複する動作が見つかれば生成せず、合わせる")
@@ -1320,24 +1319,21 @@ class Studio(QDialog):
 
         断ったり、別のモデルに替えたりするときに指示を打ち直さなくて済むよう、使えると分かるまで窓を閉じない。
         """
-        from . import getting_started
         from .first_setup import Plan
-        gpu = engine in getting_started.GPU_ENGINES
-        reason = getting_started.video_model_blocked() if gpu else ""
+        reason = getting_started.engine_blocked(engine)
         japanese = bool(re.search(r"[ぁ-ヿ一-鿿]", prompt))
         plan = Plan(engine if not reason else "", japanese=japanese, swap=False)
         needs = not reason and bool(plan.items)
         if (reason or needs) and joined():
             return
         if reason:
-            note.setText(reason + OTHER_MOTION)
+            note.setText(reason)
         elif needs:
             def declined(text):
-                note.setText((getting_started.SETUP_AGAIN if text == getting_started.SETUP_LATER else text)
-                             + (OTHER_MOTION if gpu and getting_started.can_draw() else ""))
+                note.setText(getting_started.SETUP_AGAIN if text == getting_started.SETUP_LATER else text)
             # 準備が CPU 用で終わることもあるので、済んだあとにもう一度見る
             self._setup_offer = getting_started.offer_setup(
-                dialog, lambda: self.check_motion(dialog, engine, note, joined, prompt), declined, gpu=gpu, plan=plan,
+                dialog, lambda: self.check_motion(dialog, engine, note, joined, prompt), declined, gpu=True, plan=plan,
                 after="続けて保存先を聞き、動画を作ります。", again="「保存先を選んで生成」")
         else:
             dialog.accept()

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -285,8 +286,12 @@ class JapaneseWordsTest(EditorCase):
         box = QMessageBox()
         box.setStandardButtons(self.B.Save | self.B.Cancel)
         self.assertEqual(sorted(b.text() for b in box.buttons()), ["Cancel", "Save"])
+
+        def memory_only(translator, data):  # メモリーにある訳だけを渡してよい
+            self.assertIsInstance(data, bytes, "翻訳ファイルを読もうとしました")
+            return QTranslator.load(translator, data)
         with patch.object(QLibraryInfo, "path", return_value=str(self.root / "無い")), \
-                patch.object(QTranslator, "load", side_effect=AssertionError("翻訳ファイルを読もうとしました")):
+                patch.object(qt_japanese.JapaneseWords, "load", memory_only, create=True):
             qt_japanese.install(self.app)
             qt_japanese.install(self.app)  # 2 回呼んでも 1 つだけ入る
         self.assertEqual(len(self.app.findChildren(qt_japanese.JapaneseWords)), 1)
@@ -299,9 +304,42 @@ class JapaneseWordsTest(EditorCase):
         words = JapaneseWords()
         self.assertFalse(words.isEmpty())
         self.assertEqual(words.translate("QPlatformTheme", "Save"), "保存")
-        # 空の文字列を返すと、Qt は「訳がある」と受け取り、空の文字で表示する。
-        self.assertIsNone(words.translate("QPlatformTheme", "この文は持っていません"))
-        self.assertIsNone(words.translate("Editor", "Save"))
+        # 持っていない文に「訳がある」と答えると、Qt は空の文字で表示する。
+        for context, text in (("QPlatformTheme", "No such words"), ("Editor", "Save")):
+            self.assertEqual(self.app.translate(context, text), text)
+
+    def test_every_entry_reaches_the_screen(self):
+        from moviemaker.qt_japanese import WORDS
+        for context, words in WORDS.items():
+            for source, text in words.items():
+                self.assertEqual(self.app.translate(context, source), text, context)
+
+    def test_reading_a_picture_in_the_background_does_not_stop_the_screen(self):
+        """Qt は、絵を読む部品の鍵を持ったまま文を引く。訳に Python が要ると、画面のスレッドと、互いに待ち合って止まる。"""
+        script = """if True:
+            import faulthandler, os, shutil, sys, threading, time
+            faulthandler.dump_traceback_later(40, exit=True)
+            from PySide6.QtGui import QIcon, QImageReader
+            from moviemaker.chat_video import sample
+            from moviemaker.desktop import create_application
+            app, picture, over = create_application(), sys.argv[1], []
+            shutil.copy(sample(), picture)
+            def read():
+                while not over:
+                    QImageReader(picture).transformation()
+            job = threading.Thread(target=read, daemon=True)
+            job.start()
+            end = time.monotonic() + 3
+            while time.monotonic() < end:
+                QIcon().addFile(picture)
+            over.append(True)
+            job.join()
+            print("動き続けた", flush=True)
+            os._exit(0)
+        """
+        done = subprocess.run([sys.executable, "-X", "utf8", "-c", script, str(self.root / "picture")], capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=90, cwd=Path(__file__).parent)
+        self.assertIn("動き続けた", done.stdout, done.stderr)
 
 
 class VideoLinkTest(EditorCase):

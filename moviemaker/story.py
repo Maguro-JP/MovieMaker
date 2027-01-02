@@ -9,7 +9,7 @@ import re
 import tempfile
 
 from . import fine_choice
-from .ai_movie import BLEND_NOTICES, ai_python, fine_resting, generate, one_sample, run_drawing, run_process
+from .ai_movie import BLEND_NOTICES, ai_python, generate, one_sample, run_process
 from .atomic_output import atomic_output, publish_new_file
 from .disposal import own_work
 from .save_location import moved_note, ready_work_folder, save_video, work_folder
@@ -25,11 +25,17 @@ CANVASES = {
 }
 FX = ("なし", "雨", "雨と足音", "足音", "波", "風", "鈴")
 MOODS = ("幻想的", "静か", "軽快", "なし")
-ENGINES = {"turbo": "SD-Turbo 下書き", "standard": "SD-Turbo 標準", "fine": f"AI 作画 {fine_choice.NAME}", "wan": "Wan 2.1 動画", "vace": "Wan VACE 資料絵", "vace_cpu": "VACE CPU 試作", "wan14": "Wan 2.2 A14B 動画"}
-# 「AI 作画で作る」で替える生成モデル。チャットの「文章から動画 / AI 作画」と同じ細かさの物
-DRAWING = "standard"
+ENGINES = {"fine": f"AI 作画 {fine_choice.NAME}", "h3": "MiniMax H3 動画", "wan14i": "Wan 2.2 A14B 動画"}
+# 場面の最初のコマの絵から動かす生成モデル。資料絵を選んでいればその絵、無ければ「きれいな絵」で描いた絵から始める
+PICTURED = ("h3", "wan14i")
+# 前の版で、資料絵を使っていた生成モデル。できている場面を見分けるためだけに残す
+ONCE_PICTURED = ("vace", "vace_cpu")
+# もう作らない生成モデルと、前の脚本を開いたときに替える物。形の崩れやすい小さいモデルと、場面ごとに文章から作るので人物が替わるモデル。できている場面の映像は、そのまま使う
+GONE_ENGINES = {"turbo": "fine", "standard": "fine", "wan": "wan14i", "wan14": "wan14i", "vace": "wan14i", "vace_cpu": "wan14i"}
+# 「AI 作画で作る」で替える生成モデル。チャットの「文章から動画 / AI 作画」と同じ物
+DRAWING = "fine"
 # 1 場面の長さの上限。Wan の動画モデルは 16 fps・81 コマ（5 秒分）までしか作れず、超えた分は動きが遅くなる。
-SCENE_LIMITS = {"wan14": 5, "wan": 5, "vace": 5, "vace_cpu": 5}
+SCENE_LIMITS = {"h3": 5, "wan14i": 5}
 # 差し替え素材のうち、写すだけで mp4 に入る映像の形式。ほかの形式（VP8、ProRes、Theora など）は H.264 に変換する。
 MP4_VIDEO = ("h264", "hevc", "vp9", "av1", "mpeg4", "mjpeg", "mpeg2video", "mpeg1video", "png", "jpeg2000")
 SAMPLE = "雨の降る東京を舞台に、黒猫が路地裏を歩き、最後に少女と出会う30秒のアニメを作って。幻想的な雰囲気で、BGMと効果音も付けて。"
@@ -65,7 +71,7 @@ class Story:
     style: str = "映画風の光、横長の構図"
     cast: str = ""
     mood: str = "幻想的"
-    engine: str = "turbo"
+    engine: str = "fine"
     seed: int = 41
     voice: bool = True
     subtitles: bool = True
@@ -145,6 +151,8 @@ class Story:
         data["shots"] = tuple(Shot(**item) for item in data["shots"])
         looks = record.get("looks") if isinstance(record, dict) else None
         story = cls(**data, looks=tuple(look for look in looks if isinstance(look, str) and look) if isinstance(looks, list) else ())
+        gone = story.engine if isinstance(story.engine, str) and story.engine in GONE_ENGINES else ""
+        story = replace(story, engine=GONE_ENGINES[gone]) if gone else story
         story.validate()
         folder = Path(folder or Path(path).parent)
         record = record.get("made") if isinstance(record, dict) else None
@@ -160,8 +168,8 @@ class Story:
                 story = replace(story, reference=str(beside))
         elif story.reference:
             story = replace(story, reference=str(folder/story.reference))
-        return replace(story, shots=tuple(item and recorded(shot, item, folder) or recognized(story, shot, folder)
-                                          for shot, item in zip(story.shots, record)))
+        shots = tuple(item and recorded(shot, item, folder) or recognized(story, shot, folder) for shot, item in zip(story.shots, record))
+        return replace(story, shots=tuple(before(story, gone, shot, folder) for shot in shots) if gone else shots)
 
 
 MEDIA_WORD = r"(?:短編|ショート|縦|横)?(?:動画|映像|アニメーション|アニメ|ムービー|映画|作品)"
@@ -579,7 +587,7 @@ def check_plan_length(seconds, engine):
         raise ValueError(f"{ENGINES[engine]} の短編は {30*limit} 秒までです（{limit} 秒 × 30 場面）。長さを短くしてください。")
 
 
-def write_plan(brief, seconds, check, progress, count=None, engine="turbo"):
+def write_plan(brief, seconds, check, progress, count=None, engine="fine"):
     if not brief.strip():
         raise ValueError("作りたい映像を入力してください。")
     if count is None:
@@ -660,10 +668,15 @@ SAME_LOOK = ("turbo", "standard", "fine")
 LOOKS = 20  # 覚えておく見本の数
 
 
+def draws_scenes(story):
+    """場面の絵を、文章から描くか。資料絵の無い動画モデルは、場面ごとの最初のコマを、見本に合わせて描いてから動かす。"""
+    return story.engine in SAME_LOOK or story.engine in PICTURED and not story.reference
+
+
 def sample_of(story):
     """場面の絵の見本にする、1 つ目の場面の（文, シード）。見本を使わない生成モデルと、生成する場面が無いときは空。"""
     first = next(iter(story.looks), "") or next((shot.action for shot in story.shots if not shot.source), "")
-    return (visual_prompt(story, Shot(first)), story.seed) if first and story.engine in SAME_LOOK else ()
+    return (visual_prompt(story, Shot(first)), story.seed) if first and draws_scenes(story) else ()
 
 
 def settled_looks(story, folder):
@@ -696,8 +709,9 @@ def usable(story, shot, folder):
     別の生成モデルを選んだときも、選んだ物で作る。
     """
     made = shot.made
-    return bool(made and not shot.source and story.engine in (DRAWING, made.engine)
-                and Path(made.path).name in names(story, shot, folder, made) and found(Path(made.path)).is_file())
+    return bool(made and not shot.source and story.engine in (DRAWING, made.engine, GONE_ENGINES.get(made.engine))
+                and Path(made.path).name in names(story, shot, folder, made) and (path := found(Path(made.path))).is_file()
+                and not (made.engine in GONE_ENGINES and is_blended(path)))  # 物が二重に見える映像は、今の生成モデルで作り直す
 
 
 def names(story, shot, folder, made):
@@ -714,9 +728,17 @@ def recorded(shot, item, folder):
         made = replace(made, path=str((folder/made.path).absolute()))
     except (TypeError, ValueError, OSError):
         return None
-    if made.engine not in ENGINES or not isinstance(made.picture, str):
+    if made.engine not in (*ENGINES, *GONE_ENGINES) or not isinstance(made.picture, str):
         return None
     return replace(shot, source="", made=made)
+
+
+def before(story, gone, shot, folder):
+    """もう作らない生成モデル gone で作ってある、この場面の映像を覚えさせる。無ければ、そのまま返す。"""
+    if shot.source or shot.made:
+        return shot
+    path = visual_path(replace(story, engine=gone), shot, folder)
+    return replace(shot, made=Made(gone, str(path.absolute()))) if path.is_file() and not is_blended(path) else shot
 
 
 def recognized(story, shot, folder):
@@ -724,7 +746,7 @@ def recognized(story, shot, folder):
     path = Path(shot.source)
     if story.engine != DRAWING or path.parent != Path("素材") or not path.name.startswith("scene-"):
         return shot
-    for engine in ENGINES:
+    for engine in (*ENGINES, *GONE_ENGINES):
         made = Made(engine, str((folder/path).absolute()), picture_digest(story, engine, folder))
         if engine != DRAWING and path.name in names(story, shot, folder, made):
             return replace(shot, source="", made=made)
@@ -737,13 +759,13 @@ def visual_path(story, shot, folder):
     if path.exists():
         return path
     # 前の見本で作った場面と、前の版で作った場面。作り直すまでは、そのまま使う
-    others = [found(made_path(replace(story, looks=(look,)), shot, folder)) for look in story.looks[1:] if story.engine in SAME_LOOK]
+    others = [found(made_path(replace(story, looks=(look,)), shot, folder)) for look in story.looks[1:] if draws_scenes(story)]
     return next((other for other in (*others, found(made_path(story, shot, folder, former=True))) if other.exists()), path)
 
 
 def made_before(story, folder):
     """前の版が、見本を使わずに作った場面の番号。人や場所が、ほかの場面とそろっていないことがある。"""
-    return [number for number, shot in enumerate(story.shots, 1) if story.engine in SAME_LOOK and not shot.source
+    return [number for number, shot in enumerate(story.shots, 1) if draws_scenes(story) and not shot.source
             and (path := visual_path(story, shot, folder)).exists() and not usable(story, shot, folder)
             and path == found(made_path(story, shot, folder, former=True)) != found(made_path(story, shot, folder))]
 
@@ -757,7 +779,7 @@ def found(path):
 
 def picture_digest(story, engine, folder, missing=""):
     """資料絵を使う生成モデルのときの、資料絵の指紋。資料絵のファイルが無ければ missing。"""
-    if engine not in ("vace", "vace_cpu") or not story.reference:
+    if engine not in (*PICTURED, *ONCE_PICTURED) or not story.reference:
         return ""
     try:
         return reference_digest(Path(folder)/story.reference)
@@ -778,7 +800,9 @@ def made_path(story, shot, folder, picture="", former=False):
         digest = key(digest, "rife1")
     if sample and not former and (words, shot.take) != (sample[0], 0):  # 見本その物の場面は、見本を使わない頃と同じ絵になる
         digest = key(digest, "look1", sample[0])
-    if story.engine in ("vace", "vace_cpu"):
+    if story.engine in PICTURED and story.reference:
+        digest = key(digest, "first", picture_digest(story, story.engine, folder, picture) or None)
+    if story.engine in ONCE_PICTURED:
         import os
         from .generate_ai import VACE
         fingerprint = picture_digest(story, story.engine, folder, picture) or None
@@ -791,13 +815,11 @@ BLENDED = "-blend"
 BLEND_REMAKE = "前の版が絵の重ね合わせで作った場面を、今の作り方で作り直します。"
 
 
-# 「きれいな絵」を使えず、標準の絵で作った場面についての、同じ知らせ
-FINE_REUSED = f"標準の絵で作った映像を再利用します。「{fine_choice.NAME}」を使えるようになると、作り直します。"
-FINE_REMAKE = f"「{fine_choice.NAME}」を使えるようになったため、標準の絵で作った場面を作り直します。"
+FINE_REMAKE = f"前の版が小さいモデルの絵で作った場面を、「{fine_choice.NAME}」で作り直します。"
 
 
 def blended_path(path):
-    """選んだ作り方を使えず、代わりの作り方（絵の重ね合わせ、標準の絵）で作った場面の保存先。選んだとおりの場面（path）と分ける。"""
+    """前の版が、選んだ作り方を使えず、代わりの作り方（絵の重ね合わせ、小さいモデルの絵）で作った場面の保存先。選んだとおりの場面（path）と分ける。"""
     return path.with_name(path.stem + BLENDED + path.suffix)
 
 
@@ -807,11 +829,11 @@ def is_blended(path):
 
 
 def picture_file(engine, reference, folder):
-    """資料絵が要る生成モデルのときの、資料絵の場所。要らないときは None。見つからなければ断る。"""
-    if engine not in ("vace", "vace_cpu"):
+    """資料絵を使う生成モデルのときの、資料絵の場所。使わないか、選んでいないときは None。選んだ絵が見つからなければ断る。"""
+    if engine not in PICTURED or not reference:
         return None
     path = Path(folder) / reference
-    if not reference or not path.is_file():
+    if not path.is_file():
         raise ValueError("資料絵が見つかりません。「資料絵を選ぶ」で指定してください。")
     return path
 
@@ -824,30 +846,24 @@ def visual(story, shot, folder, check, progress):
         return path
     picture = picture_file(story.engine, story.reference, folder)
     reference = str(picture.resolve()) if picture else ""
-    if usable(story, shot, folder):
+    if usable(story, shot, folder) and shot.made.engine not in GONE_ENGINES:
         story = replace(story, engine=shot.made.engine)
     path = visual_path(story, shot, folder)
     path.parent.mkdir(exist_ok=True)
     fine = story.engine == "fine"
-    drawable = fine and fine_choice.ready() and not fine_resting()
-    if is_blended(path) and (drawable or not fine):
-        # 重ね合わせの場面は、物が二重に見える。今の AI 作画は補間を使わないので、どの PC でも作り直せる。
-        # 標準の絵で代わりに作った場面は、「きれいな絵」を使えるようになったら作り直す。使えない間は、そのまま使う。
+    if is_blended(path):
+        # 重ね合わせの場面は、物が二重に見える。小さいモデルの絵で代わりに作った場面は、形が崩れやすい
         path = path.with_name(path.stem[:-len(BLENDED)] + path.suffix)
         progress(FINE_REMAKE if fine else BLEND_REMAKE)
     if not path.exists():
         req = Request(visual_prompt(story, shot), None, shot.seconds, 24, str(path),
                       # きれいな絵と A14B は、出力と同じ大きさの映像にする。小さい映像にすると、描いた細部が消える
-                      size=SIZES[CANVASES[story.canvas][1]] if fine or story.engine == "wan14" else CANVASES[story.canvas][0], engine=story.engine if story.engine in ("wan14", "wan", "vace", "vace_cpu") else "turbo",
+                      size=SIZES[CANVASES[story.canvas][1]] if fine or story.engine in PICTURED else CANVASES[story.canvas][0], engine="turbo" if fine else story.engine,
                       reference=reference, anchor=story.anchor,
-                      seed=story.seed + shot.take, sample=sample_of(story), density=fine_choice.DRAFT if story.engine=="turbo" else fine_choice.FINE if drawable else fine_choice.STANDARD)
+                      seed=story.seed + shot.take, sample=sample_of(story))
         blended = []
-        if fine and not drawable:
-            # 壊れた物は片付けてあり、無い物に見える。休んでいる間は、止まったときの理由を伝える
-            blended.append(fine_resting() or fine_choice.missing() or fine_choice.STOPPED)
-            progress(blended[0])
         def note(name, detail):
-            if detail in BLEND_NOTICES or fine and fine_choice.INSTEAD in str(detail):
+            if detail in BLEND_NOTICES:
                 blended.append(detail)
             progress(f"{name}  {detail}")
         def build(tmp):
@@ -861,8 +877,6 @@ def visual(story, shot, folder, check, progress):
         atomic_output(path, build, ".mp4", publish=publish)
         if blended:
             path = blended_path(path)
-    elif is_blended(path):
-        progress(FINE_REUSED)
     else:
         progress("作成済みの映像を再利用します")
     return path
@@ -928,7 +942,7 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
                 file.replace(assets/file.name)
     sources = []
     # 「きれいな絵」を何枚も描くときは、見本の計算を 1 回で済ませる
-    many = story.engine == "fine" and sum(not shot.source and not visual_path(story, shot, folder).is_file() for shot in story.shots) > 1
+    many = draws_scenes(story) and sum(not shot.source and not visual_path(story, shot, folder).is_file() for shot in story.shots) > 1
     with (own_work(tempfile.TemporaryDirectory(prefix="moviemaker-ai-", ignore_cleanup_errors=True)) if many else nullcontext()) as place, \
             one_sample(Path(place) / "sample" if place else None):
         for i, shot in enumerate(story.shots):
@@ -1093,11 +1107,8 @@ def generate_drawings(reference, prompt, provider, canvas, seed, folder, check, 
         config["folder"] = tmp
         def note(title, msg):
             progress(f"{title}  {msg}")
-        if provider == "local":
-            run_drawing(root, check, note, config)
-        else:
-            # 料金のかかる依頼なので、失敗しても、自動では送り直さない
-            run_process([ai_python(gpu=False), "-u", str(Path(__file__).with_name("generate_ai.py"))], root, check, note, dict(config, cpu=True))
+        # 料金のかかる依頼なので、失敗しても、自動では送り直さない
+        run_process([ai_python(gpu=False), "-u", str(Path(__file__).with_name("generate_ai.py"))], root, check, note, dict(config, cpu=True))
         check()
         count = 6 if provider == "openai_full" else 4
         files = [f"key{i}.png" for i in range(count)]
@@ -1131,10 +1142,10 @@ def portrait_take(reference, eyes, direction, smile, seconds, output, check, pro
     return Path(save_video(output, build, publish=publish, check=check))
 
 
-def wan_idle_take(reference,prompt,seconds,seed,size,output,check,progress):
+def wan_idle_take(reference,prompt,seconds,seed,size,output,check,progress,engine="wan14i"):
     if not prompt.strip() or size not in ((512,768),(768,512),(640,640),(704,1280),(1280,704),(832,480),(480,832)):
         raise ValueError("動作と出力サイズを指定してください。")
-    req = Request(prompt,None,seconds,24,str(output),size=size,engine="wan22",seed=seed,
+    req = Request(prompt,None,seconds,24,str(output),size=size,engine=engine,seed=seed,
                   crf=14,reference=str(reference))
     def write(tmp):
         generate(req,tmp,check,lambda title,detail:progress(f"{title}  {detail}"))

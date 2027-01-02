@@ -17,20 +17,17 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabe
 from . import bundled_models
 
 SETTING = "guide/shown"
-RECOMMENDED_MODEL = "wan22-a14b"
 # 文章だけから、動作まで動かして作る動画モデル（勧める順）と、画面で使う名前、チャットで作る動画の大きさ
-TEXT_MOVIES = ("wan14", "wan")
-MOVIE_NAMES = {"wan14": "Wan 2.2 A14B", "wan": "Wan 2.1"}
-MOVIE_SIZES = {"wan14": (832, 480), "wan": (640, 360)}  # A14B は、作った大きさのまま渡す。縮めると、細部が消える
-# Wan 2.1 を取得済みの人は、更新しても Wan 2.1 のままなので、替えられることを、選んでいる間だけ伝える
-BIGGER = "動画が崩れるときは、上の一覧で「文章から動画 / Wan 2.2 A14B」に替えると、大きいモデルで作れます（VRAM は 12 GB 以上を勧めます）。"
-# 新しくは勧めない動画モデルと、その一覧を持つモジュール。取得してある人は、これまでどおり使える
-RETIRED = {"ltx": "ltx_model_store", "wan": "wan21_model_store", "wan22": "wan22_model_store"}
+TEXT_MOVIES = ("wan14",)
+MOVIE_NAMES = {"h3": "MiniMax H3", "wan14": "Wan 2.2 A14B", "wan": "Wan 2.1"}
+MOVIE_SIZES = {"h3": (864, 480), "wan14": (832, 480), "wan": (640, 360)}  # A14B は、作った大きさのまま渡す。縮めると、細部が消える
+# 映像が崩れやすいので、もう使わない動画モデルと、その一覧を持つモジュール。取得してある物も使わず、消すことだけができる
+RETIRED = {"ltx": "ltx_model_store", "wan": "wan21_model_store", "wan22": "wan22_model_store", "vace": "vace_model_store"}
 
 USAGE = (
     "1. 中央の「どんな動画を作りますか」に、「夕暮れの海岸に白い波が打ち寄せる 4秒」のように書き、「動画を作る」を押します。\n"
     "2. この PC に合う作り方は、初めから選ばれています。自分で決めるときは、「制作」欄の「チャット」タブを使います。\n"
-    "   NVIDIA の GPU があれば、「生成モデル」で「文章から動画 / Wan 2.2 A14B」を選びます。"
+    "   NVIDIA の GPU があれば、人や物が動く「MiniMax H3」が選ばれます（使えない国では、「生成モデル」で「文章から動画 / Wan 2.2 A14B」を選びます）。"
     "NVIDIA の GPU が無い PC では、「文章から動画 / AI 作画」が、文章だけで作れます。\n"
     "3. できた動画は、その場で再生されます。もう一度見るときは、作成履歴から再生できます。字幕や BGM は「動画編集」で足せます。\n"
     "モデルなしでも、「指示」タブの簡易アニメと、PNG・動画の編集と書き出しは使えます。"
@@ -45,7 +42,7 @@ def setup_script():
 
 NOT_READY = "AI の準備がまだです。"
 CPU_CAN = "立ち絵の待機・AI 作画・相談が使えます。"
-CPU_NOTE = CPU_CAN + "Wan などの動画モデルは、NVIDIA の GPU がある PC で使えます。"
+CPU_NOTE = CPU_CAN + "MiniMax H3 などの動画モデルは、NVIDIA の GPU がある PC で使えます。"
 CPU_MODEL_NOTE = ("この PC の AI 用の環境は CPU 用です。動画モデルは NVIDIA の GPU がある PC で使えます"
                   "（「AI 作画」は、この PC でも使えます）。")
 # NVIDIA の GPU はあるのに使えなかった PC で、CPU_MODEL_NOTE の代わりに出す文
@@ -53,7 +50,7 @@ GPU_UNUSED_NOTE = ("この PC の AI 用の環境は CPU 用なので、動画�
                    "NVIDIA の GPU を使えなかった理由は、上の「AI の準備」に出ています。")
 # 同梱の一式で動いている PC で、CPU_NOTE と CPU_MODEL_NOTE の代わりに出す文
 BUNDLED_READY = "準備なしで使えます（CPU 用）。"
-BUNDLED_NOTE = CPU_CAN + "Wan などの動画モデルは、NVIDIA の GPU 用の準備をすると使えます（選んで作成するときにも始められます）。"
+BUNDLED_NOTE = CPU_CAN + "MiniMax H3 などの動画モデルは、NVIDIA の GPU 用の準備をすると使えます（選んで作成するときにも始められます）。"
 BUNDLED_MODEL_NOTE = ("動画モデルには、NVIDIA の GPU 用の「AI の準備」が要ります。選んで作成するときに始められます"
                       "（「AI 作画」は、準備なしで使えます）。")
 # 残した理由は前の準備のときの GPU の物なので、GPU を替えた人には、やり直せば使えることを伝える
@@ -254,24 +251,52 @@ def text_movie():
 
 
 def offered(engine):
-    """生成モデルの一覧に出すか。新しくは勧めない物は、取得したことがあるか、環境変数で指定している人にだけ出す。"""
-    from importlib import import_module
+    """生成モデルの一覧に出すか。もう使わない物は、環境変数で、自分で用意したモデルを指定している人にだけ出す。"""
     from .local_video import ENV_KEYS
+    return engine not in RETIRED or bool(os.environ.get(ENV_KEYS[engine]))
+
+
+def h3_first():
+    """生成モデルを選んでいない人の、初めの生成モデルを、いちばん質の高い MiniMax H3 にするか。
+
+    動く PC で、モデルを取得してあるか、取得して入れる空きがあるときにする。GPU 用の準備は要らない。"""
+    import shutil
+    from . import minimax_h3, minimax_h3_model_store as model
+    from .first_setup import model_ready
     from .model_paths import hub_folder
-    if engine not in RETIRED or os.environ.get(ENV_KEYS[engine]):
+    if minimax_h3.blocked():
+        return False
+    if model_ready("h3"):
         return True
-    module = import_module(f"{__package__}.{RETIRED[engine]}")
+    place = hub_folder().absolute()
+    while not place.exists() and place != place.parent:
+        place = place.parent
     try:
-        hub = hub_folder()
-        shared = hub / ("models--" + module.REPOSITORY.replace("/", "--")) / "snapshots" / module.REVISION
-        return module.snapshot_root(hub).is_dir() or shared.is_dir()
-    except (OSError, RuntimeError):
+        return shutil.disk_usage(place).free > model.TOTAL_BYTES
+    except OSError:
         return False
 
 
+def mover():
+    """動作まで動かして作る動画モデルのうち、この PC で勧める物。"""
+    return "h3" if h3_first() else text_movie()
+
+
+def recommended_model():
+    """GPU のある PC に勧める動画モデルの、モデル一覧での名前。"""
+    from . import minimax_h3
+    return "wan22-a14b" if minimax_h3.blocked() else "minimax-h3"
+
+
+def first_engine():
+    """生成モデルを選んでいない人の、初めの生成モデル。この PC で作れる物のうち、いちばん質の高い物。"""
+    return "h3" if h3_first() else text_movie() if wan_first() else "turbo"
+
+
 def can_draw():
-    """AI 作画を、「AI の準備」をせずに、いま作れるか（モデルの取得は、別に要ることがある）。"""
-    return bool(ai_state()[0])
+    """AI 作画を、「AI の準備」をせずに、いま作れるか（モデルの取得は、別に要ることがある）。メモリーの足りない PC は、手持ちの画像モデルを選んであるときだけ。"""
+    from . import fine_choice, own_picture
+    return bool(ai_state()[0]) and bool(own_picture.chosen() or not fine_choice.unusable())
 
 
 def drawing_instead(engine, model_path=""):
@@ -319,8 +344,14 @@ def needs_gpu_setup():
             and not video_preflight.nvidia_absent())
 
 
-# NVIDIA の GPU が無いと動かない生成モデル（短編の「VACE CPU 試作」は CPU で動くので入れない）
+# 「AI の準備」で入れる GPU 用の部品で動く生成モデル（MiniMax H3 は、別の道具で動くので入れない）
 GPU_ENGINES = ("wan14", "wan14i", "wan", "wan22", "vace", "ltx")
+
+
+def engine_blocked(engine):
+    """生成モデル engine を、この PC では使えないと分かっているときの理由。使えるか、分からないときは空。"""
+    from . import minimax_h3
+    return minimax_h3.blocked() if engine == "h3" else video_model_blocked() if engine in GPU_ENGINES else ""
 
 
 def gpu_advice(cause):
@@ -413,6 +444,13 @@ def wan_download():
     return WanDownload(needed, free, folder)
 
 
+def draws_first(req):
+    """依頼 req は、資料絵の代わりの最初の絵を、「きれいな絵」で描いてから作るか。"""
+    from . import fine_choice, own_picture
+    from .ai_movie import NEEDS_PICTURE
+    return req.engine in NEEDS_PICTURE and not req.reference and not (own_picture.chosen() and not fine_choice.ready())
+
+
 def request_plan(req, *, chosen=True):
     """依頼 req の作成を始める前に、入れる物。chosen は、生成モデルを利用者が自分で選んだか。
 
@@ -421,6 +459,7 @@ def request_plan(req, *, chosen=True):
     from . import first_setup, long_movie, own_picture
     japanese = bool(re.search(r"[ぁ-ヿ一-鿿]", req.prompt))
     engine = req.engine
+    video = engine == "h3"
     follower = long_movie.follower(req)  # 長い動画の続きの場面を作るモデル。頼んだ生成モデルのまま作るときだけ要る
     if not chosen and needs_setup():
         engine = None
@@ -432,8 +471,8 @@ def request_plan(req, *, chosen=True):
         plan = first_setup.Plan(req.engine, japanese=False, model_path=req.model_path, follower=follower)
         plan.japanese = japanese  # GPU を使えないと分かって AI 作画に替わったときは、翻訳モデルも入れる
         return plan
-    plan = first_setup.Plan(engine, japanese=japanese, model_path=req.model_path, own_picture=req.density == own_picture.OWN,
-                            follower="" if engine is None else follower)
+    plan = first_setup.Plan(engine, japanese=japanese, model_path=req.model_path, own_picture=req.density == own_picture.OWN, video=video,
+                            follower="" if engine is None else follower, picture=draws_first(req))
     if req.model_path and not req.model_profile and japanese:
         plan.add_broken_translator()
     if req.model_path:
@@ -477,14 +516,9 @@ def offer_setup(parent, proceed, declined, *, work="作成", gpu=False, plan=Non
 
 # 「はじめに」の動画モデルの行で取得済みかを見る、チャットで使える動画モデル（表示名, モジュール名）
 VIDEO_MODELS = (
+    ("MiniMax H3", "minimax_h3_model_store"),
     ("Wan 2.2 T2V A14B", "wan_a14b_model_store"),
     ("Wan 2.2 I2V A14B", "wan_i2v_model_store"),
-    ("MiniMax H3（お試し）", "minimax_h3_model_store"),
-    ("Wan 2.1 T2V 1.3B", "wan21_model_store"),
-    ("Wan 2.2 TI2V 5B", "wan22_model_store"),
-    ("Wan VACE 1.3B", "vace_model_store"),
-    ("LTX-Video 0.9.5", "ltx_model_store"),
-    ("SD-Turbo（AI 作画）", "turbo_model_store"),
     ("AI 作画の「きれいな絵」", "fine_model_store"),
 )
 
@@ -529,14 +563,12 @@ def translator_status(cache=None):
     return "未取得: 日本語で指示を書くなら要ります。"
 
 
-# 配布の条件で、使う人の見える所に出すと決まっている表示（licenses/Notice.txt）
-CREDIT = "AI 作画: Powered by Stability AI（SD-Turbo）"
 CREDIT_BUNDLED = "同梱のモデルの配布元と利用条件は、インストール先の models フォルダーの中の licenses フォルダーにあります。"
 
 
 def credits():
     """モデルを入れていない版と、ソースからの起動では、同梱の物があるように書かない。"""
-    return CREDIT + ("\n" + CREDIT_BUNDLED if bundled_models.licenses() else "")
+    return CREDIT_BUNDLED if bundled_models.licenses() else ""
 
 
 def should_show(settings):
@@ -729,6 +761,7 @@ class GettingStarted(QDialog):
         self._show_bundle()
         self._line(root)
         self.credits = _StatusLabel(credits())
+        self.credits.setVisible(bool(credits()))
         root.addWidget(self.credits)
         root.addStretch(1)
         close = QPushButton("閉じる")
@@ -857,7 +890,7 @@ class GettingStarted(QDialog):
     def open_models(self):
         if self._open_models:
             # GPU の無い PC では、その PC で動く物を選んだ形で開く
-            self._open_models("sd-turbo" if self.plan.kind == "cpu" or _gpu_fault() else RECOMMENDED_MODEL)
+            self._open_models("fine-picture" if self.plan.kind == "cpu" or _gpu_fault() else recommended_model())
             self.refresh_models()
 
     def open_translator(self):

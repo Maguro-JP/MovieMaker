@@ -57,12 +57,3 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
     root = snapshot_root(cache)
     store._install(root, _FILES, _open, progress, cancel, resume=_open)
     return snapshot_root(cache)  # 書けない保存先では、代わりの場所に入っている
-
-
-def configure_worker(config, env, cache):
-    """同梱の物が無く、取得済みなら、作成の処理にその場所を使わせる（もう一度取りに行かせない）。"""
-    if config.get("engine") not in ("turbo", "drawing") or env.get("MOVIEMAKER_TURBO"):
-        return
-    root = snapshot_root(cache)
-    if store.files_present(root, _FILES):
-        env["MOVIEMAKER_TURBO"] = str(root)

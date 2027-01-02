@@ -45,10 +45,10 @@ def look():
     return {"gpu": installed(), "free": free_memory()}
 
 
-def known(python):
-    """この環境と、いまの GPU の組み合わせが、前に失敗しているか。GPU に聞くのは、失敗を覚えているときだけ。"""
+def known(python, work=""):
+    """この環境と、いまの GPU と、絵を描くモデル work の組み合わせが、前に失敗しているか。GPU に聞くのは、失敗を覚えているときだけ。"""
     found = pc_memory.read(NAME)
-    if not found or found.get("environment") != pc_memory.environment(python):
+    if not found or found.get("environment") != pc_memory.environment(python) or found.get("work", "") != work:
         return False
     now = installed()
     if now and now != found.get("gpu"):
@@ -57,11 +57,11 @@ def known(python):
     return not (isinstance(before, int) and free is not None and free >= before + MORE_FREE)
 
 
-def remember(python, seen):
-    """失敗を覚える。seen は、失敗した直後の look()。
+def remember(python, seen, work=""):
+    """失敗を覚える。seen は、失敗した直後の look()。work は、絵を描くモデル。
 
     GPU の様子か、環境が変わったことが分からない PC では、直ったことにも気付けないので、アプリを閉じるまでだけ覚える。"""
-    found = {"environment": pc_memory.environment(python), **seen}
+    found = {"environment": pc_memory.environment(python), "work": work, **seen}
     debuglog.write("この GPU では作画できなかったため、次から CPU で作画します", json.dumps(found, ensure_ascii=False))
     pc_memory.write(NAME, found, lasting=bool(seen["gpu"]) and seen["free"] is not None and bool(found["environment"][1]))
 

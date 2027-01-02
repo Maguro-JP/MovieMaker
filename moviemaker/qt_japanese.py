@@ -2,6 +2,8 @@
 
 配布物に Qt の翻訳ファイルが入っているかどうかに左右されないよう、要る文だけをここに持つ。
 """
+import struct
+
 from PySide6.QtCore import QTranslator
 
 # 入力欄の右クリックのメニュー。1 行の欄（QLineEdit）と複数行の欄（QWidgetTextControl）で同じ文を引く。
@@ -66,19 +68,53 @@ WORDS = {
 }
 
 
+# 翻訳のデータ（.qm）の形。Qt の qtranslator.cpp が読む順に、印と長さと中身を並べる。
+_MAGIC = bytes.fromhex("3cb86418caef9c95cd211cbf60a1bddd")
+_HASHES, _MESSAGES = 0x42, 0x69
+_END, _TRANSLATION, _SOURCE, _CONTEXT = 1, 3, 6, 7
+
+
+def _hashed(text):
+    """Qt が元の文を探すときの数（ELF のハッシュ）。"""
+    value = 0
+    for byte in text:
+        value = (value << 4) + byte
+        value = (value ^ (value & 0xF0000000) >> 24) & 0x0FFFFFFF
+    return value or 1
+
+
+def _block(tag, data):
+    return struct.pack(">BI", tag, len(data)) + data
+
+
+def packed(words):
+    """words を、Qt が自分で引ける翻訳のデータにする。"""
+    messages, places = b"", []
+    for context, pairs in words.items():
+        for source, text in pairs.items():
+            places.append((_hashed(source.encode()), len(messages)))
+            messages += (_block(_TRANSLATION, text.encode("utf-16-be")) + _block(_SOURCE, source.encode())
+                         + _block(_CONTEXT, context.encode()) + bytes([_END]))
+    hashes = b"".join(struct.pack(">II", *place) for place in sorted(places))
+    return _MAGIC + _block(_HASHES, hashes) + _block(_MESSAGES, messages)
+
+
 class JapaneseWords(QTranslator):
-    """WORDS にある文だけを日本語にする翻訳。ファイルは読まない。"""
+    """WORDS にある文だけを日本語にする翻訳。ファイルは読まない。
 
-    def isEmpty(self):
-        # 空の翻訳は、入れても使われない。
-        return False
+    translate を Python で書かない。Qt は、絵を読む部品を選ぶ間、その部品の鍵を持ったまま文を引く。そこで Python の順番を待つと、
+    画面の側が Python の順番を持ったまま同じ鍵を待ち、どちらも進まなくなる（作成を始めた所で、画面が固まったまま戻らない）。"""
 
-    def translate(self, context, source_text, disambiguation=None, n=-1):
-        # 持っていない文は None を返し、Qt に元の文を使わせる（空の文字列を返すと、空の文字で表示される）。
-        return WORDS.get(context, {}).get(source_text)
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._data = packed(WORDS)  # Qt は写しを取らずに読むので、翻訳がある間は残す
+        if not self.load(self._data):
+            raise RuntimeError("Qt の文の日本語訳を用意できません。")
 
 
 def install(app):
     """アプリに 1 つだけ入れる。アプリを親にして、アプリが終わるまで生かしておく。"""
     if app.findChild(JapaneseWords) is None:
         app.installTranslator(JapaneseWords(app))
+        # PySide は、初めの 1 回だけ、Python で書き換えてあるかを調べる。ほかのスレッドがいないうちに済ませる
+        app.translate("QPlatformTheme", "Save")

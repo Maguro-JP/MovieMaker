@@ -35,7 +35,7 @@ class AskedTest(unittest.TestCase):
     """指示に水や空があるときだけ、その種類を選ぶ。"""
 
     def test_scenes_with_water_or_sky(self):
-        for text, wanted in (("海岸に波が打ち寄せる、実写風", ("sea",)), ("森の中を川が流れる", ("river",)), ("草原の丘の上を雲が流れる", ("clouds",)),
+        for text, wanted in (("海岸に波が打ち寄せる、実写風", ("sea",)), ("森の中を川が流れる", ("river", "plants")), ("草原の丘の上を雲が流れる", ("clouds", "plants")),
                              ("少女が滝の前に立つ", ("waterfall", "lake")), ("少年が砂浜を走る", ("sea",)), ("湖にボートが浮かぶ", ("lake",)),
                              ("夕焼けの川辺", ("river", "clouds")), ("青空の下を歩く少女", ("clouds",)), ("海を眺める少年", ("sea",)),
                              ("小川のほとりの鹿", ("river",)), ("A boy runs on the beach at sunset", ("sea", "clouds"))):
@@ -59,17 +59,31 @@ class AskedTest(unittest.TestCase):
                 self.assertEqual(generate_ai.flowing_asked(text), wanted)
 
     def test_names_of_seas_rivers_and_skies(self):
-        for text, wanted in (("大空を飛ぶ鷲", ("clouds",)), ("冬空の下", ("clouds",)), ("秋空の下の並木道", ("clouds",)), ("上海中心部の青空", ("clouds",)),
+        for text, wanted in (("大空を飛ぶ鷲", ("clouds",)), ("冬空の下", ("clouds",)), ("秋空の下の並木道", ("clouds", "plants")), ("上海中心部の青空", ("clouds",)),
                              ("日本海の荒波", ("sea",)), ("瀬戸内海を進む船", ("sea",)), ("太平洋に沈む夕日", ("sea", "clouds")), ("海水浴をする家族", ("sea",)), ("東京湾の夜景", ("sea",)),
-                             ("鴨川を眺める二人", ("river",)), ("隅田川の花火大会", ("river",)), ("ナイル川を下る船", ("river",)), ("紅葉の渓谷", ("river",)),
+                             ("鴨川を眺める二人", ("river",)), ("隅田川の花火大会", ("river",)), ("ナイル川を下る船", ("river",)), ("紅葉の渓谷", ("river", "plants")),
                              ("滝壺で泳ぐ少年", ("waterfall", "lake")), ("waves crash on the rocks", ("sea",)), ("a boat in the bay", ("sea",)), ("children in a pool", ("lake",))):
             with self.subTest(text):
                 self.assertEqual(generate_ai.flowing_asked(text), wanted)
 
     def test_words_that_only_look_like_water_or_sky(self):
         for text in ("人波が押し寄せる駅前", "電波が届かない山小屋", "海の幸の丼ぶり", "砂の海を歩くラクダ", "川の字で寝る親子", "広い空間にある椅子", "空中ブランコに乗る男", "空想にふける少女",
-                     "空いた席に座る", "出雲大社の鳥居", "海のない街", "池のない公園", "海のような青い目の少女", "滝のような汗をかく男", "波の柄の浴衣を着た女性", "空のグラス", "湾岸道路を走る車",
+                     "空いた席に座る", "出雲大社の鳥居", "海のない街", "池のない広場", "海のような青い目の少女", "滝のような汗をかく男", "波の柄の浴衣を着た女性", "空のグラス", "湾岸道路を走る車",
                      "台湾の夜市", "a sea of flowers", "a live stream of a gamer", "a stream of people", "eyes like the ocean", "a poster of the sea on the wall", "She waves her hand", "a pool table"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.flowing_asked(text), ())
+
+    def test_scenes_with_trees_or_grass(self):
+        for text in ("森の中を少女が歩く", "静かな森", "竹林を歩く侍", "草原を走る馬", "桜並木の下を歩く二人", "ひまわり畑の少女", "公園のベンチに座る老人", "木漏れ日の道",
+                     "大きな木の下で本を読む", "ジャングルを進む探検家", "田んぼの道を自転車で走る", "満開の桜", "ススキが風に揺れる", "林の中の小屋", "A fox in the forest",
+                     "a girl under the trees", "children in a park", "wind blowing through the grass"):
+            with self.subTest(text):
+                self.assertEqual(generate_ai.flowing_asked(text), ("plants",))
+
+    def test_words_that_only_look_like_trees_or_grass(self):
+        for text in ("森さんが笑う", "森田さんが歩く", "青森の街", "森永の箱", "小林さんが歩く", "松林さんが歩く", "林檎を食べる", "木の机", "木製の椅子", "森の絵を見る少女",
+                     "無風の草原", "風のない森", "凍った森", "桜田門の前", "桜の柄の着物", "花柄の服", "草食の恐竜", "海底の森", "She leaves the room", "a wooden table",
+                     "a Christmas tree in the room", "a family tree", "He parks the car", "a parking lot", "a poster of a forest", "a windless meadow"):
             with self.subTest(text):
                 self.assertEqual(generate_ai.flowing_asked(text), ())
 
@@ -161,6 +175,42 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(set(found), {"waterfall", "lake"})
         self.assertFalse(((found["waterfall"] > 0) & (found["lake"] > 0)).any())
 
+    def test_leaves_sway_where_they_are_and_the_trunk_does_not(self):
+        picture = numpy.asarray(self.picture).copy()
+        picture[:90] = numpy.asarray(self.picture)[:90, :, 1:2] * [.5, 2, .3] + [0, 40, 0]  # 緑の葉
+        picture[:90, 200:240] = numpy.asarray(self.picture)[:90, 200:240, 1:2] * [.5, .4, .3] + [60, 40, 20]  # 茶色の幹
+        self.picture = Image.fromarray(picture.astype(numpy.uint8))
+        self.points[4, :256] = 12
+        found = self.found(("plants",))
+        self.assertEqual(set(found), {"plants"})
+        flow, still = flowing.Flowing(found, 16 / 9, 3), picture.astype(float)
+        frames = [self.frame(flow, step / 12) for step in range(48)]
+        for frame in frames:
+            self.assertEqual(abs(frame[90:] - still[90:]).max(), 0, "水と人が動きました。")
+            self.assertLess(abs(frame[:80, 212:228] - still[:80, 212:228]).max(), 2, "幹が動きました。")
+        self.assertGreater(abs(frames[6] - frames[18])[10:70, 20:180].mean(), .5, "葉が動いていません。")
+        picture[:90, 60:72] = picture[:90, 60:72] // 3  # 葉の影で、緑に見える細い幹
+        self.picture = Image.fromarray(picture.astype(numpy.uint8))
+        thin = self.found(("plants",))["plants"]
+        with patch.object(flowing, "_trunks", lambda picture, mask: 0.):
+            colours = self.found(("plants",))["plants"]
+        self.assertLess(float(thin[20:60, 60:72].mean()), float(colours[20:60, 60:72].mean()) / 3, "細い幹が揺れます。")
+        self.assertGreater(float(thin[20:60, 100:180].mean()), .7)
+        self.assertLess(max(abs(one - two).max() for one, two in zip(frames, frames[1:])), 60, "葉が飛びました。")
+        inside = found["plants"] > 0
+        self.assertLess(max(float(flow.fields(time)[0][:, inside].abs().max()) for time in range(0, 600, 7)), .05, "時間がたつと、葉が流れて行きます。")
+
+    def test_a_reflection_in_the_water_is_not_grass(self):
+        """水に映った脚や木は、草と見分けられることがある。水の語が指示に無くても、水と競わせる。"""
+        self.points[flowing.WATER, 256:], self.points[9, 256:] = 10, 12
+        self.points[flowing.SEA] = 0
+        self.points[4, :256] = 12
+        self.picture = Image.new("RGB", self.SIZE, (60, 160, 40))
+        plants = self.found(("plants",))["plants"]
+        self.assertGreater(float(plants[20:60].min()), .5)
+        self.points[9, 256:] = 9
+        self.assertEqual(float(self.found(("plants",))["plants"][100:].max()), 0)
+
     def sky(self):
         self.points[:] = 0
         self.points[flowing.SKY, :256] = self.points[13, 256:] = 9
@@ -228,7 +278,7 @@ class GoingOnTest(unittest.TestCase):
                 (Path(folder) / f"{number:04d}.png").write_bytes(level)
             if self.alive:
                 (Path(folder) / parallax.ALIVE).touch()
-        self.enterContext(patch.object(ai_movie, "draw_picture", draw))
+        self.enterContext(patch.object(ai_movie, "draw_fine", draw))
         self.enterContext(patch.object(ai_movie, "run_on_cpu", move))
         self.request = Request("雪が降る森を鹿が歩く", None, 18, 16, str(self.root / "out.mp4"), engine="turbo")
 
@@ -279,7 +329,7 @@ class GoingOnTest(unittest.TestCase):
     def test_scenes_that_go_on_are_counted_in_the_time(self):
         """雪や川のある場面は、折り返すだけの場面と違い、コマを全部作る。"""
         self.assertGreater(min(long_movie.work(self.request)[1:]), .1)
-        self.assertEqual(max(long_movie.work(replace(self.request, prompt="森を鹿が歩く"))[1:]), .1)
+        self.assertEqual(max(long_movie.work(replace(self.request, prompt="雪の積もった町を鹿が歩く"))[1:]), .1)
 
     def test_the_next_event_is_drawn_anew(self):
         self.make(replace(self.request, prompt="雪が降る森を鹿が歩く。雪の中を狐が走る", seconds=20))

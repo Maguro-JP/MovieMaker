@@ -382,7 +382,7 @@ CPU_FAILURES = {
 DONE = {
     "gpu": "AI の準備が終わりました（GPU 用）。チャットで動画モデルを選んで動画を作れます。",
     "cpu": ("AI の準備が終わりました（CPU 用）。立ち絵の待機・AI 作画・相談が使えます。"
-            "Wan や LTX などの動画モデルは、NVIDIA の GPU がある PC で使えます。"),
+            "MiniMax H3 や Wan 2.2 A14B などの動画モデルは、NVIDIA の GPU がある PC で使えます。"),
     "fallback": ("AI の準備が終わりました（CPU 用）。{reason}"
                  "今は、CPU で動く立ち絵の待機・AI 作画・相談が使えます。{action}"),
 }
@@ -420,12 +420,12 @@ def fallback_text(fallback):
     """
     if fallback is True:
         return ("NVIDIA の GPU は見つかりましたが、PyTorch から使えませんでした。",
-                "GPU のドライバーを最新にしてから「AI の準備」をやり直すと、Wan や LTX などの動画モデルも使えるようになります"
+                "GPU のドライバーを最新にしてから「AI の準備」をやり直すと、MiniMax H3 や Wan 2.2 A14B などの動画モデルも使えるようになります"
                 "（BF16 に対応した NVIDIA の GPU が要ります）。")
     if fallback in GPU_SIDE:
         cause, action = CAUSES[fallback]
         if fallback == "gpu_model":  # この PC で直せることは無いので、やり直しを勧めない
-            return "NVIDIA の GPU は見つかりましたが、使えません。" + cause, "Wan や LTX などの動画モデルは、" + action
+            return "NVIDIA の GPU は見つかりましたが、使えません。" + cause, "MiniMax H3 や Wan 2.2 A14B などの動画モデルは、" + action
         return ("NVIDIA の GPU は見つかりましたが、使えません。" + cause,
                 "GPU も使うには、" + action.replace("もう一度試してください", "「AI の準備」をやり直してください"))
     reason = "NVIDIA の GPU は見つかりましたが、GPU 用の確認が途中で止まりました。"
@@ -1145,7 +1145,7 @@ class GpuSetup:
                         return self._ready(line)
                 self._unready()  # ここから作り直す CPU 用の印も、同じ理由で外す
                 line(reason + "CPU 用の環境を作ります。")
-                line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。Wan や LTX などの動画モデルは使えません。")
+                line("CPU 用の環境では、立ち絵の待機・AI 作画・相談が使えます。MiniMax H3 や Wan 2.2 A14B などの動画モデルは使えません。")
             else:
                 blocked = self._gpu_blocked(line)
                 if blocked and not to_cpu(blocked):
@@ -2151,7 +2151,7 @@ class GpuSetupDialog(QDialog):
         if GpuSetupDialog._placed():
             return ready + ("ここでは、前に入れた NVIDIA の GPU 用の部品が動くかを確かめます。部品が動けば、取得する物はありません。"
                             "壊れているときは、GPU 用の PyTorch（約 3.5 GB）を入れ直します。")
-        return ready + ("ここでは、Wan や LTX などの動画モデルを使うために、NVIDIA の GPU 用の部品を入れます。"
+        return ready + ("ここでは、MiniMax H3 や Wan 2.2 A14B などの動画モデルを使うために、NVIDIA の GPU 用の部品を入れます。"
                         "取得するのは PyTorch（約 3.5 GB）だけで、回線によって 10〜30 分かかります。")
 
     @staticmethod

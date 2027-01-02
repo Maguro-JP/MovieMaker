@@ -279,11 +279,11 @@ class FirstPictureTest(unittest.TestCase):
         def draw(folder, check, stage, config):
             drawn.append(config)
             (Path(folder) / "0001.png").write_bytes(b"picture")
-        with patch.object(ai_movie, "draw_picture", draw):
+        with patch.object(ai_movie, "draw_fine", draw):
             told = []
             ai_movie.first_picture(self.request, self.root / "first.png", lambda: None, lambda *said: told.append(said))
         self.assertEqual((self.root / "first.png").read_bytes(), b"picture")
-        self.assertEqual((drawn[0]["engine"], drawn[0]["size"], drawn[0]["seed"]), ("turbo", (832, 480), 7))
+        self.assertEqual((drawn[0]["size"], drawn[0]["seed"]), ((832, 480), 7))
         self.assertIn("猫が草原を歩く", drawn[0]["prompt"])
         self.assertNotIn("ズームイン", drawn[0]["prompt"])  # カメラの言葉は、絵の指示にしない
         self.assertEqual(told[0], ("絵", ai_movie.FIRST_PICTURE))
@@ -354,14 +354,10 @@ class AIInterfaceTest(unittest.TestCase):
         form.engine.setCurrentIndex(form.engine.findData("turbo"))
         form.select_canvas((1280, 720))
         self.assertIn("作画 1024×576 → 出力 1280×720 に拡大", form.estimate.text())
-        form.density.setCurrentIndex(form.density.findData(1))
-        self.assertIn("作画 512×288 → 出力 1280×720 に拡大", form.estimate.text())
         form.select_canvas((1080, 1080))
-        self.assertIn("作画 512×512 → 出力 1080×1080 に拡大", form.estimate.text())
+        self.assertIn("作画 768×768 → 出力 1080×1080 に拡大", form.estimate.text())
         form.select_canvas((320, 320))
-        self.assertIn("作画 512×512 → 出力 320×320 に縮小", form.estimate.text())
-        form.density.setCurrentIndex(form.density.findData(4))
-        self.assertIn("作画 512×512 → 出力 320×320 に縮小", form.estimate.text())
+        self.assertIn("作画 768×768 → 出力 320×320 に縮小", form.estimate.text())
         form.engine.setCurrentIndex(form.engine.findData("wan"))
         self.assertNotIn("作画", form.estimate.text())
 
@@ -386,7 +382,7 @@ class AIInterfaceTest(unittest.TestCase):
         self.assertEqual(form.quality.currentData(), 14)
         self.assertEqual(form.motion.currentData(), .25)
         self.assertEqual(form.prompt.toPlainText(), "夕暮れ")
-        self.assertIn("作画 288×512", form.estimate.text())
+        self.assertIn("作画 576×1024", form.estimate.text())
         self.assertIn("48 フレーム", form.estimate.text())
 
     def test_cancel_stops_worker(self):
@@ -591,7 +587,7 @@ class AIInterfaceTest(unittest.TestCase):
         job = InstructionJob(Request("星空", None, 1, 8, self.path, engine="turbo"), None)
         results = []
         job.outcome.connect(lambda *args: results.append(args))
-        with patch("moviemaker.ai_movie.run_process"), patch("moviemaker.instruction.make_animation") as simple:
+        with patch("moviemaker.ai_movie.draw_fine"), patch("moviemaker.instruction.make_animation") as simple:
             job.run()
         simple.assert_not_called()
         self.assertIn("不足", results[0][1])
@@ -620,6 +616,7 @@ class AIInterfaceTest(unittest.TestCase):
             with self.subTest(engine=engine):
                 req = Request("帯", None, 1, 8, self.path, engine=engine, size=(width, height))
                 with patch.object(ai_movie, "run_process", run), \
+                        patch.object(ai_movie, "draw_fine", lambda folder, check, stage, config: run([], folder, check, stage, config)), \
                         patch.object(ai_movie, "ai_python", return_value="unused"):
                     generate(req, self.path, lambda: None, lambda *_: None)
                 info = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", self.path],

@@ -37,6 +37,7 @@
 - 完成を先にする。まともに動かせない所を残したまま、評価や調べ物や新しいモデルの追加を続けない。まず、インストールから動画ができるまでを実際に通し、止まる所を直してから、ほかの作業に進む。
 - 動画は、最初から最後まで同じ絵（同じ人物、同じ場所、同じ画風）で続くように作る。場面ごとに文章から別の絵を描いてつなぐ作りを残さない。
 - 絵が要る作り方では、まず文章から絵を 1 枚描き（AtelIer の AI モードと同じ流れ）、その絵から動画を作る。資料絵は、ユーザーが絵を指定したときだけ渡す。
+- 映像の崩れる、質の低いモデルは使わない。MiniMax の質を基準にして作る。
 - （訂正を受けたら、ここに1行で足す）
 
 ## 応答の言語
@@ -120,6 +121,7 @@ Windows 向けの動画作成アプリ。Python と PySide6 で書き、PyInstal
 
 - 試験一式は、リポジトリの直下で `QT_QPA_PLATFORM=offscreen python3 -m unittest test_*.py` を動かす（10〜15 分）。
   `QT_QPA_PLATFORM=offscreen python3 tools/run_tests.py $(ls test_*.py | sed 's/\.py$//')` なら、並べて動かして約 4 分（4 コア）。Windows の検査も、この形で動かす。
+  push の前に、`--h3` を付けてもう一度動かす。Windows では初めの生成モデルが MiniMax H3 に替わるので、手元だけで通る試験が見つかる。
 - 途中は、関係するモジュールだけを動かす（例: `QT_QPA_PLATFORM=offscreen python3 -m unittest test_chat test_desktop`）。
 - 直しは、先に落ちる試験を書いてから直す。既存の試験を消さない、弱めない。期待を変えるときは、理由をコミットメッセージに書く。
 - 新しい試験のファイルは、`.github/workflows/editor-check.yml` の一覧の最後に足す（`test_ci_coverage.py` が確かめる）。

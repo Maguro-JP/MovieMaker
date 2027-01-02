@@ -242,7 +242,7 @@ class MakeTest(Base):
         self.assertEqual(told["args"], [
             "-M", "dgl", "--script", "minimax_h3.dgl", "--dgl-arg", "model_path=" + at(model.MAIN), "--dgl-arg", "text_path=" + at(model.READER),
             "--dgl-arg", "vae_path=" + at(model.SCREEN), "--dgl-arg", "audio_vae_path=" + at(model.SOUND),
-            "--dgl-arg", "lora_paths=" + json.dumps([at(model.FAST)], ensure_ascii=False), "--dgl-arg", 'first_frame_paths=["first.png"]',
+            "--dgl-arg", "lora_paths=" + json.dumps([at(model.FAST)], ensure_ascii=False), "--dgl-arg", 'first_frame_paths=["first.png"]', "--dgl-arg", "last_frame_paths=[]",
             "--dgl-arg", "prompt=a cat waves its hand", "--dgl-arg", "seed=77", "--dgl-arg", "width=864", "--dgl-arg", "height=480",
             "--dgl-arg", "frames=124", "--dgl-arg", "output_path=out.avi"])
         self.assertTrue({"first.png", "minimax_h3.dgl"} <= set(told["files"]))
@@ -250,6 +250,28 @@ class MakeTest(Base):
         self.assertEqual((frame.width, frame.height), (864, 480))
         from moviemaker.cutting import probe
         self.assertAlmostEqual(probe(str(self.movie)).duration, 3, delta=.05)
+
+    def test_a_sentence_alone_and_a_fixed_last_frame_reach_the_tool(self):
+        """資料絵が無ければ文章だけで、最後のコマが決まっていれば、その絵も渡して作る。長さは、どちらも頼まれたとおり。"""
+        from moviemaker.cutting import probe
+        for reference, ending, first, last, frames in (("", "", "[]", "[]", 124), (str(self.picture), str(self.picture), '["first.png"]', '["last.png"]', 73)):
+            with self.subTest(ending=bool(ending)), mock.patch.dict(os.environ, H3_FAKE="ok"):
+                ai_movie.generate(self.request(reference=reference), str(self.movie), lambda: None, lambda *_: None, ending=ending)
+                told = json.loads(self.told.read_text(encoding="utf-8"))
+                for name, value in (("first_frame_paths", first), ("last_frame_paths", last), ("frames", frames)):
+                    self.assertIn(f"{name}={value}", told["args"])
+                self.assertEqual({"first.png", "last.png"} & set(told["files"]), {"first.png", "last.png"} if ending else set())
+                self.assertAlmostEqual(probe(str(self.movie)).duration, 3, delta=.05)
+
+    def test_the_drawn_size_is_one_the_model_can_make(self):
+        for size, drawn in (((864, 480), (864, 480)), ((1280, 720), (864, 480)), ((720, 1280), (480, 864)), ((720, 720), (640, 640))):
+            with self.subTest(size):
+                self.assertEqual(h3.drawn_size(size), drawn)
+        for seconds in range(1, 6):
+            with self.subTest(seconds):
+                count = h3.joining_frames(seconds)
+                self.assertEqual(count % 17, 5)  # 描けるコマの数
+                self.assertLess(abs(count / h3.RATE - seconds), .36)  # 速さの変わりは、気付きにくい幅に収める
 
     def test_a_full_drive_while_readying_the_tool_names_the_model_folder(self):
         """道具は、モデルの保存先に出し直す。空きが無いときに、作業用のフォルダーを指すと、違うドライブを片付けさせる。"""
@@ -376,7 +398,7 @@ class ScreenTest(Base):
         self.assertTrue(long_movie.goes_on(req))
         self.assertTrue(all(seconds <= h3.SECONDS for _, seconds in long_movie.parts_of(req)))
 
-    def test_the_chat_refuses_before_it_starts_and_does_not_fetch(self):
+    def test_the_chat_offers_the_model_first_and_does_not_fetch_by_itself(self):
         from moviemaker.desktop import Editor
         settings = QSettings(str(self.cache / "s.ini"), QSettings.Format.IniFormat)
         window = Editor(settings=settings)
@@ -387,11 +409,13 @@ class ScreenTest(Base):
         self.assertFalse(window.output_rate.isEnabled())
         self.assertEqual(window._video_fps(), 24)
         self.usable_pc()
-        with mock.patch("moviemaker.getting_started.offer_setup") as offered:
+        with mock.patch("moviemaker.getting_started.offer_setup") as offered, mock.patch("moviemaker.getting_started.ai_state", return_value=("cpu", "")):
             window.start_instruction(Request("犬が走る", None, 3, 24, str(self.cache / "o.mp4"), size=(864, 480), engine="h3", reference="x.png"))
-        offered.assert_not_called()
+        plan = offered.call_args.kwargs["plan"]
+        self.assertEqual((plan.engine, plan.setup), ("h3", False))
+        self.assertIn(model_download_view.h3_profile().title, [item.profile.title for item in plan.items])
         self.assertIsNone(window._instruction_job)
-        self.assertIn("利用条件", window.instructions.explanation.text())
+        self.assertEqual(self.asked, [], "同意の前に、取りに行かないこと")
 
     def test_the_prepared_list_has_no_gpu_parts(self):
         with mock.patch("moviemaker.getting_started.ai_state", return_value=("", "")), mock.patch("moviemaker.getting_started.needs_setup", return_value=True):

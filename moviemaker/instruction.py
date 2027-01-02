@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 from .fields import Choice, Whole, hide_choice
 from . import fine_choice, long_movie, own_picture
-from .ai_movie import frame_count, generate, needs_interpolation, turbo_size_text
+from .ai_movie import frame_count, generate, needs_interpolation
 from .atomic_output import publish_new_file
 from .gpu_setup import awake_while
 from .media_check import require_decodable_video
@@ -22,7 +22,7 @@ from .pipeline import ffmpeg_run, make_animation
 from .presets import resolve_preset, resolve_subject_profile, subject_profile_names
 from .save_location import moved_note, save_video, selected_mp4
 
-# 「AI 動画」（Wan の動画モデル）が 1 回で作れる長さ。16 fps・81 コマ（5 秒分）までで、それより長い動画は、場面に分けて作る（long_movie）。
+# 動画モデルが 1 回で作れる長さ。16 fps・81 コマ（5 秒分）までで、それより長い動画は、場面に分けて作る（long_movie）。
 # 短編の場面の上限（story.SCENE_LIMITS）と同じ値にする。
 WAN_SECONDS = 5
 
@@ -39,7 +39,7 @@ class Request:
     engine: str = "simple"
     seed: int = 41
     motion: float = .55
-    density: int = 4
+    density: int = fine_choice.FINE
     reference: str = ""
     anchor: bool = False
     plan: object = None
@@ -225,6 +225,7 @@ class Instructions(QWidget):
         self.engine.addItem("AI 作画  /  1 枚の絵を動かす", "turbo")
         self.engine.addItem("AI 動画  /  Wan 2.1", "wan")
         self.engine.addItem("AI 動画  /  Wan 2.2 A14B", "wan14")
+        self.engine.addItem("AI 動画  /  MiniMax H3", "h3")
         self._hide_retired()
         self.engine.currentIndexChanged.connect(self._hide_retired)
         body.addWidget(self.engine)
@@ -313,10 +314,8 @@ class Instructions(QWidget):
         self.seed_label = QLabel("シード")
         self.motion_label = QLabel("動き")
         self.density = Choice()
-        self.density.setAccessibleName("作画の細かさ")
-        self.density.addItem("下書き・低解像度", 1)
-        self.density.addItem("標準・描き直して仕上げ", 4)
-        self.density.setCurrentIndex(1)
+        self.density.setAccessibleName("絵を描くモデル")
+        self.density.addItem(fine_choice.NAME, fine_choice.FINE)
         self._density_picked = False  # 「作画」を、利用者が自分で選んだか
         self.density.activated.connect(self._pick_density)
         self.density_label = QLabel("作画")
@@ -367,10 +366,10 @@ class Instructions(QWidget):
         outer.addLayout(footer)
 
     def _hide_retired(self, _index=0):
-        """新しくは勧めない Wan 2.1 を、取得していない人の一覧から外す。前の指示を戻したときのように、選んである間は出す。"""
+        """もう使わない Wan 2.1 を、一覧から外す。前の版の指示を読むために、項目は残す。"""
         from .getting_started import offered
         at = self.engine.findData("wan")
-        hide_choice(self.engine, at, not offered("wan") and self.engine.currentIndex() != at)
+        hide_choice(self.engine, at, not offered("wan"))
 
     def _movie(self):
         """選んである動画モデルの、画面での名前。動画モデルでなければ空。"""
@@ -395,8 +394,7 @@ class Instructions(QWidget):
             if engine == "turbo":
                 size = self.canvas.currentData() or (1280, 720)
                 fine = self.density.currentData() == fine_choice.FINE
-                own = self.density.currentData() == own_picture.OWN
-                drawing = fine_choice.size_text(size) if fine else "手持ちのモデルに合う寸法で描きます。" if own else turbo_size_text(size, self.density.currentData() == 1)
+                drawing = fine_choice.size_text(size) if fine else "手持ちのモデルに合う寸法で描きます。"
                 text += "\n" + drawing + (f"\n絵を描く時間の目安は{fine_choice.minutes(long_movie.pictures(parts))}です。" if fine else "")
                 steps += [change for change in ("拡大", "縮小") if drawing.endswith(change)]
             if steps:
@@ -583,6 +581,9 @@ class Instructions(QWidget):
         return self.seed.value()
 
     def _restore(self, entry):
+        from .getting_started import first_engine, offered
+        if not offered(entry["engine"]):  # 前の版の、もう使わない動画モデルの指示
+            entry = dict(entry, engine=first_engine())
         self.engine.setCurrentIndex(self.engine.findData(entry["engine"]))
         self.prompt.selectAll()
         self.prompt.insertPlainText(entry["prompt"])
@@ -599,12 +600,10 @@ class Instructions(QWidget):
         for key, widget in (("size", self.canvas), ("motion", self.motion),
                             ("density", self.density), ("crf", self.quality)):
             value = entry.get(key)
-            if key == "density" and value == 8:
-                value = 4  # 前の「滑らか・毎秒 4 枚」。いまは 1 枚を描いて動かすので、枚数の多い選択肢は無い
             if key == "density":
                 self._density_picked = True  # 戻した値を、初めの値で上書きしない
                 if self.density.findData(value) < 0:
-                    value = 4  # 「きれいな絵」を使えない PC か、モデルを消したあと
+                    value = fine_choice.FINE  # 前の版の、小さいモデルの絵。手持ちのモデルを外したあとも
             for i in range(widget.count()):
                 if widget.itemData(i) == (tuple(value) if isinstance(value, list) else value):
                     widget.setCurrentIndex(i)
@@ -622,12 +621,12 @@ class Instructions(QWidget):
     def _prefer_ai_when_ready(self):
         """作り方を選んでいない人の初めの作り方。何も取得せずに作れる物のうち、いちばん見栄えの良い物にする。
 
-        動画モデルは、チャットと同じ決まり（wan_first）で、モデルの取得まで済んでいるときだけにする。GPU 用の準備だけで選ぶと、
-        選んでいない人が、数十 GB の取得から始めることになるため。"""
+        動画モデルを選ぶ決まりは、チャットと同じ（first_engine）。"""
         try:
-            from .first_setup import model_ready, translator_ready
-            from .getting_started import can_draw, text_movie, wan_first
-            engine = (text_movie() if wan_first() else "turbo" if can_draw() and model_ready("turbo") and translator_ready() else "simple")
+            from .first_setup import model_ready
+            from .getting_started import can_draw, first_engine
+            first = first_engine()
+            engine = (first if first != "turbo" else "turbo" if can_draw() and model_ready("turbo") else "simple")
         except Exception:  # 準備の状態を読めなくても、画面は開けるようにする
             engine = "simple"
         self.default_engine = engine
@@ -679,8 +678,8 @@ class Instructions(QWidget):
     def _pick_density(self, _index=0):
         self._density_picked = True
 
-    def refresh_pictures(self, ready, first=fine_choice.FINE, own=""):
-        """「作画」に「きれいな絵」と手持ちのモデルを足すか外す。first は、選んでいない人の初めの値。own は、手持ちのモデルの名前（無ければ空）。"""
+    def refresh_pictures(self, first=fine_choice.FINE, own=""):
+        """「作画」に手持ちのモデルを足すか外す。first は、選んでいない人の初めの値。own は、手持ちのモデルの名前（無ければ空）。"""
         at = self.density.findData(own_picture.OWN)
         if own and at < 0:
             at = self.density.count()
@@ -688,34 +687,29 @@ class Instructions(QWidget):
         if own:
             self.density.setItemText(at, own)
         elif at >= 0:
-            if self.density.currentIndex() == at:
-                self.density.setCurrentIndex(self.density.findData(fine_choice.STANDARD))
             self.density.removeItem(at)
-        index = self.density.findData(fine_choice.FINE)
-        if ready and index < 0:
-            self.density.insertItem(0, f"{fine_choice.NAME}・時間がかかる", fine_choice.FINE)
-        elif not ready and index >= 0:
-            if self.density.currentIndex() == index:
-                self.density.setCurrentIndex(self.density.findData(fine_choice.STANDARD))
-            self.density.removeItem(index)
-        if (ready or own) and not self._density_picked:
+        if not self._density_picked:
             self.density.setCurrentIndex(max(0, self.density.findData(first)))
         self._estimate()
 
     def explain_engine(self):
         """選んである作り方の説明だけを書き直す。ほかの欄の値は変えない。"""
         engine = self.engine.currentData()
-        if self._movie():
+        if engine == "h3":
+            from . import minimax_h3, minimax_h3_model_store
+            from .video_model_store import format_size
+            hint = ("このアプリで使える中で、いちばん質の高い動画モデル。NVIDIA の GPU が必要です。VRAM は 8 GB 以上、メモリーは 32 GB 以上を勧めます。"
+                    f"初回は約 {format_size(minimax_h3_model_store.TOTAL_BYTES).removeprefix('約 ')} を取得します。{minimax_h3.REGIONS}")
+        elif self._movie():
             from . import wan21_model_store, wan_a14b_model_store
             from .video_model_store import format_size
             TOTAL_BYTES = (wan_a14b_model_store if engine == "wan14" else wan21_model_store).TOTAL_BYTES
             hint = f"動画専用モデル。BF16 対応の NVIDIA GPU が必要です。" + ("VRAM は 12 GB 以上を勧めます。" if engine == "wan14" else "") + f"初回は約 {format_size(TOTAL_BYTES)} を取得します。"
         elif engine == "turbo" and self.density.currentData() == own_picture.OWN:
             hint = "元絵不要。日本語を自動英訳し、手持ちのモデルで 1 枚の絵を描いて、その中をカメラが動く動画にします。人や物は動作をしません。モデルは「チャット」タブの「絵」で選び直せます。"
-        elif engine == "turbo" and self.density.currentData() == fine_choice.FINE:
-            hint = "元絵不要。日本語の指示をそのまま読んで、質の高い絵を 1 枚描き、その中をカメラが動く動画にします。人や物は動作をしません。モデルは取得済みです。"
         elif engine == "turbo":
-            hint = "元絵不要。日本語を自動英訳して 1 枚の絵を描き、その中をカメラが動く動画にします。人や物は動作をしません。初回は約 3 GB を取得します。"
+            hint = ("元絵不要。日本語の指示をそのまま読んで、質の高い絵を 1 枚描き、その中をカメラが動く動画にします。人や物は動作をしません。"
+                    + (fine_choice.unusable() or ("" if fine_choice.ready() else f"初回は約 {fine_choice.fine_model_store.TOTAL_BYTES / 1e9:.1f} GB を取得します。")))
         elif self.reference:
             hint = "元絵にパン・ズームをかけます。指示は記録用です。"
         else:

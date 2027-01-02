@@ -119,6 +119,8 @@ class GpuFailureTest(Case):
         self.card = "NVIDIA GeForce GTX 1050, 555.10"
         self.free = 1200
         self.drawing = None  # 絵を描き終えたときまでの記録
+        # GPU から CPU に替える仕組みは、どのモデルでも同じ。代役の部品で動く、軽いモデルの処理を通して確かめる
+        self.enterContext(patch.object(ai_movie, "draw_fine", lambda *args: ai_movie.run_drawing(*args)))
         for name, answer in (("installed", lambda: self.card), ("free_memory", lambda: self.free)):
             patcher = patch.object(gpu_failure, name, side_effect=answer)
             patcher.start()
@@ -246,6 +248,7 @@ def snapshot_download(repo, allow_patterns=None, local_files_only=False, **kw):
         python = self.root / "nowhere" / "python.exe"
         gpu_failure.remember(python, {"gpu": self.card, "free": self.free})
         self.assertTrue(gpu_failure.known(python))
+        self.assertFalse(gpu_failure.known(python, "別の画像モデル.safetensors"))  # 大きさの違うモデルは、載るかを試す
         pc_memory._kept.clear()
         self.assertFalse(gpu_failure.known(python))
 
@@ -309,26 +312,19 @@ def snapshot_download(repo, allow_patterns=None, local_files_only=False, **kw):
             self.make()
         self.assertEqual(self.tried(), ["gpu"])
 
-    def test_drawings_from_a_reference_are_made_on_the_cpu_too(self):
+    def test_drawings_from_a_reference_are_ordered_only_once(self):
+        """料金のかかる依頼は、失敗しても送り直さない。"""
         from PIL import Image
         art = self.root / "絵.png"
         Image.new("RGB", (64, 64), "red").save(art)
         calls = []
 
         def run(args, folder, check, stage, config=None):
-            calls.append((config["provider"], config.get("trial"), config.get("cpu")))
-            if config.get("trial"):
-                raise ai_movie.GpuFailed("GPU")
-            for i in range(6 if config["provider"] == "openai_full" else 4):
-                (Path(folder) / f"key{i}.png").write_bytes(b"x")
-            (Path(folder) / "request.json").write_text("{}")
-        canvas = next(iter(story.CANVASES))
-        with patch.object(ai_movie, "run_process", run), patch.object(story, "run_process", run):
-            self.assertEqual(len(story.generate_drawings(str(art), "歩く", "local", canvas, 1, self.root, lambda: None, lambda _: None)), 4)
-            self.assertEqual(calls, [("local", True, None), ("local", None, True)])
-            calls.clear()  # 料金のかかる依頼は、失敗しても送り直さない
-            story.generate_drawings(str(art), "歩く", "openai", canvas, 1, self.root, lambda: None, lambda _: None)
-            self.assertEqual([call[0] for call in calls], ["openai"])
+            calls.append((config["provider"], config.get("cpu")))
+            raise ai_movie.GpuFailed("止まりました")
+        with patch.object(ai_movie, "run_process", run), patch.object(story, "run_process", run), self.assertRaises(ai_movie.GpuFailed):
+            story.generate_drawings(str(art), "歩く", "openai", next(iter(story.CANVASES)), 1, self.root, lambda: None, lambda _: None)
+        self.assertEqual(calls, [("openai", True)])
 
 
 class PythonChoiceTest(Case):
@@ -408,6 +404,10 @@ class AdviceTest(unittest.TestCase):
 
 class InterpolationTest(Case):
     """描き終えた絵は、あとの処理が失敗しても捨てない。"""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(ai_movie, "draw_fine", lambda *args: ai_movie.run_drawing(*args)))  # 描くところは代役
 
     def make(self, fault, engine="wan", **fields):
         from moviemaker.pngcodec import write_png
@@ -499,7 +499,7 @@ class InterpolationTest(Case):
             w, h = config.get("output") or config.get("size") or (0, 0)
             for i in range(config.get("count") or len(config.get("path", ()))):
                 write_png(str(Path(folder) / f"{i:04d}.png"), w, h, bytes([200, 40, 40]) * (w * h))
-        with patch.object(ai_movie, "run_process", run), patch.dict(story.CANVASES, {"横 16:9": ((128, 72), "横 1920 × 1080")}):
+        with patch.object(ai_movie, "run_process", run), patch.dict(story.CANVASES, {"横 16:9": ((128, 72), "横  1280 × 720")}):
             return story.visual(story.Story("海", (shot,)), shot, self.root, lambda: None, self.progress.append)
 
     def blended_scene(self):
@@ -521,7 +521,7 @@ class InterpolationTest(Case):
         made = self.scene()
         self.assertFalse(story.is_blended(made))
         self.assertEqual(self.engines, ["turbo", "parallax"])
-        self.assertEqual(self.progress[0], story.BLEND_REMAKE)
+        self.assertEqual(self.progress[0], story.FINE_REMAKE)
         self.assertEqual(self.scene(), made)
         self.assertEqual(self.engines, [], "作り直した映像があれば、もう作りません。")
 
@@ -537,7 +537,7 @@ class InterpolationTest(Case):
                 else:
                     with patch.object(ai_movie, "__version__", "9.9.9"):
                         self.assertFalse(story.is_blended(self.scene()))
-                self.assertIn(story.BLEND_REMAKE, self.progress)
+                self.assertIn(story.FINE_REMAKE, self.progress)
 
     def test_the_color_fix_is_skipped_when_it_fails(self):
         self.make(("lighting", self.failing(RuntimeError("x"))), stabilize=True, density=4)
@@ -699,7 +699,7 @@ class SavingTest(Case):
             "原画": lambda check: story.correct_motion([], 1, canvas, out, False, check, lambda _: None),
             "Wan": lambda check: story.wan_idle_take(art, "歩く", 1, 1, (512, 768), out, check, lambda _: None),
             "Google": lambda check: omni.render(b"\x89PNG\r\n\x1a\n", "歩く", 3, "9:16", out, check, lambda _: None),
-            "続き": lambda check: cutting.continue_movie(movie, 0, out, False, "歩く", 1, "vace_cpu", lambda _: None, lambda: bool(self.stopped)),
+            "続き": lambda check: cutting.continue_movie(movie, 0, out, False, "歩く", 1, "wan14i", lambda _: None, lambda: bool(self.stopped)),
         }
         real = shutil.copyfile
         for name, way in ways.items():

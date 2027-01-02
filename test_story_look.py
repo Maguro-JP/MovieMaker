@@ -27,7 +27,7 @@ DRAWN = ("turbo", "standard", "fine")
 
 
 def cat(**more):
-    return Story("黒猫の話", SHOTS, cast="黒猫", style="雨の降る東京、アニメ調", engine=more.pop("engine", "standard"), seed=41, **more)
+    return Story("黒猫の話", SHOTS, cast="黒猫", style="雨の降る東京、アニメ調", engine=more.pop("engine", "fine"), seed=41, **more)
 
 
 def former(made, shot):
@@ -57,9 +57,14 @@ class SampleTest(unittest.TestCase):
                     self.assertEqual(asked.seed, 41)
                 self.assertEqual(self.asked(made, 0).prompt, sample_of(made)[0])
 
-    def test_movie_models_have_no_sample(self):
+    def test_movie_models_start_every_scene_from_a_picture_like_the_first(self):
+        """文章だけで場面ごとに作ると、場面が替わるたびに別の人と場所になる。最初のコマの絵を、どれも 1 つ目の場面の絵に合わせる。"""
         for engine in set(ENGINES) - set(DRAWN):
-            self.assertEqual(sample_of(cat(engine=engine)), (), engine)
+            with self.subTest(engine):
+                made = cat(engine=engine)
+                self.assertEqual({self.asked(made, at).sample for at in range(3)}, {sample_of(cat())})
+                # 資料絵を選んだ人の場面は、その絵から始める
+                self.assertEqual(sample_of(replace(made, reference="猫.png")), ())
 
     def test_a_scene_from_a_file_is_not_a_sample(self):
         made = cat()
@@ -135,12 +140,12 @@ class CastTest(unittest.TestCase):
         """動画モデルの場面は、1 つに何時間もかかる。指示の語が減っても、できている場面を作り直させない。"""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "素材").mkdir()
-        made = Story("話", (Shot("騎士が立つ"), Shot("竜が飛ぶ", seconds=4)), cast="銀の鎧の騎士、赤い竜", style="中世の城", engine="wan", seed=41)
-        kept = folder / "素材" / f"scene-{key('竜が飛ぶ。銀の鎧の騎士、赤い竜。中世の城', 'wan', 41, 0, 4)}.mp4"
+        made = Story("話", (Shot("騎士が立つ"), Shot("竜が飛ぶ", seconds=4)), cast="銀の鎧の騎士、赤い竜", style="中世の城", engine="wan14i", seed=41)
+        kept = folder / "素材" / f"scene-{key('竜が飛ぶ。銀の鎧の騎士、赤い竜。中世の城', 'wan14i', 41, 0, 4)}.mp4"
         kept.write_bytes(b"video")
         self.assertNotEqual(made_path(made, made.shots[1], folder), kept)
         self.assertEqual(visual_path(made, made.shots[1], folder), kept)
-        self.assertEqual(made_before(made, folder), [], "動画モデルは、場面ごとに作る。作り直しても、そろうとは限らない。")
+        self.assertEqual(made_before(made, folder), [2], "文章だけで作った場面は、今の作り方（見本に合わせた絵から動かす）で作り直すと、人と場所がそろう。")
 
 
 class NameTest(unittest.TestCase):
@@ -221,7 +226,8 @@ class NameTest(unittest.TestCase):
             if len(places) == len(made.shots):
                 raise ValueError("ここまで")
             return Path(folder) / "a.mp4"
-        for made, kept in ((cat(engine="fine"), True), (cat(), False), (replace(cat(engine="fine"), shots=SHOTS[:1]), False)):
+        for made, kept in ((cat(engine="fine"), True), (cat(engine="wan14i"), True),
+                           (replace(cat(engine="wan14i"), reference="猫.png"), False), (replace(cat(engine="fine"), shots=SHOTS[:1]), False)):
             with self.subTest(made.engine, scenes=len(made.shots)), patch.object(story, "visual", drawn), patch.object(story, "worker"):
                 places.clear()
                 with self.assertRaisesRegex(ValueError, "ここまで"):

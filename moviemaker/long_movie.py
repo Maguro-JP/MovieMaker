@@ -22,6 +22,7 @@ from .first_setup import rest_text
 from .generate_ai import moving_things
 from .media_check import require_decodable_video
 from .save_location import ready_work_folder, system_temp
+from . import scene_clothes
 from .scene_split import scenes
 
 TEXT = ("turbo", "wan14", "wan")  # 文章だけで作れる生成モデル
@@ -37,6 +38,7 @@ NO_FOLLOWER = ("5 秒を超える動画は、2 場面目からを、前の場面
                "ヘルプメニューの「モデル一覧…」で取得してから、もう一度送ってください。5 秒までの動画は、このモデルなしで作れます。")
 GOES = "2 場面目からは、前の場面の終わりから続けて作ります。"
 SAME = "人と服と画風がそろうように、どの場面の絵も、最初の場面の絵を見本にして描きます。"
+CLOTHES = "服が書かれていないので、{clothes}にそろえます。「黒いスーツの女性」のように書くと変わります。"
 EACH = ("場面ごとに文章から作るので、場面が替わると、人や場所が替わることがあります。"
         "同じ絵のまま続けるときは、生成モデルを「文章から動画 / Wan 2.2 A14B」に替えます。")
 ENGINES = (*TEXT, *GOES_ON, "vace")
@@ -45,6 +47,7 @@ LONGEST_FROM_PICTURE = 60  # 資料絵から続けて作る長さ。続けるほ
 CLIP = 5        # 1 場面の長さの上限（秒）
 STOPPED = "できている場面は残っています。同じ文をもう一度送ると、続きから作ります。"
 LOOK = "画風が書かれていないので、実写風にそろえます。「アニメ風」のように書くと変わります。"
+_REDO = 1009    # 場面を作り直すたびに、シードをずらす数
 SHORTEST = 2    # これより短い場面は、何が起きたかが見えない
 WHOLE = {"turbo": 10, "ltx": 10}  # 出来事が 1 つなら、ここまでは分けずに作れる生成モデル（AI 作画は、1 枚の絵の中でカメラを動かす）
 # 同じ出来事を続けて映すときの、カメラの置き方。映画と同じに、広く見せてから寄る
@@ -52,7 +55,7 @@ VIEWS = ("", "クローズアップ", "遠景", "横からの構図", "俯瞰", 
 
 
 def longest(engine):
-    return LONGEST if engine in TEXT else LONGEST_FROM_PICTURE
+    return LONGEST if engine in (*TEXT, "h3") else LONGEST_FROM_PICTURE
 
 
 _MINUTES = re.compile(r"[\s　。、]{1,3}(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}分(?:半|間)?(?:\s{0,3}(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}秒間?)?[\s　。、]{0,3}$")
@@ -158,7 +161,10 @@ def read(text, engine="turbo", fit=False):
 def split(prompt, seconds, engine):
     """（指示, 秒数）の並び。1 回で作れる物は 1 つだけになる。"""
     events = scenes(prompt)
-    if engine not in ENGINES or seconds <= (WHOLE.get(engine, CLIP) if len(events) == 1 else CLIP):
+    # AI 作画は 1 枚の絵から作るので、2 つの出来事を 1 つの文で渡すと、同じ人が 2 人描かれる。短くても、出来事が 1 つずつ入るなら分ける。
+    # 入りきらない短さでは、いままでどおり 1 枚にして、短編を勧める（one_cut.note）
+    several_most = 0 if engine == "turbo" and len(events) * SHORTEST <= seconds else CLIP
+    if engine not in ENGINES or seconds <= (WHOLE.get(engine, CLIP) if len(events) == 1 else several_most):
         return [(prompt, seconds)]
     return _share(events, seconds, engine)
 
@@ -197,9 +203,22 @@ def goes_on(req):
     return (req.engine in GOES_ON or req.engine in FOLLOWERS) and not req.anchor
 
 
+def worn(req):
+    """服の書かれていない人に、どの場面でも着せる服（scene_clothes.chosen）。前の場面の終わりから続ける動画では、服も続くので空。"""
+    if req.engine not in TEXT or req.engine in FOLLOWERS or req.reference:
+        return {}
+    # 場面を作り直す依頼は、シードを _REDO ずつずらしてある。余りで選べば、そのまま使うほかの場面と同じ服になる
+    clothes = scene_clothes.chosen([text for text, _ in parts_of(req)], req.seed % _REDO)
+    if req.redo and req.sample and not any(one in req.sample[0] for one in clothes.values()):
+        return {}  # 服を決めずに作った動画。ほかの場面に合わせて、足さない
+    return clothes
+
+
 def sample_of(req):
     """場面の絵の見本にする、最初の場面の（文, シード）。見本を使わない生成モデルでは空。"""
-    return (req.sample or (parts_of(req)[0][0] + style(req), req.seed)) if req.engine in SAME_LOOK else ()
+    if req.engine not in SAME_LOOK:
+        return ()
+    return req.sample or (scene_clothes.dress(parts_of(req)[0][0], worn(req)) + style(req), req.seed)
 
 
 def several(parts):
@@ -214,7 +233,7 @@ def pictures(parts):
 
 def _once(req):
     """見本の計算が、1 本の動画で 1 回で済むか。作り直しでは、前の動画の見本の数値が残っていない。"""
-    return req.engine == "turbo" and req.density == fine_choice.FINE and not req.redo
+    return req.engine == "turbo" and req.density != own_picture.OWN and not req.redo
 
 
 def remade(req, parts):
@@ -244,7 +263,7 @@ def redo(req, movie, at, text="", again=0):
         parts[at - 1] = (text, parts[at - 1][1])
     # 同じ文の場面には、1 つずつずらしたシードを使ってある。それと重ならない所まで動かす。
     # 見本は、ここで覚える。シードと一緒に替えると、そのまま使うほかの場面と、人と場所が合わなくなる
-    return replace(req, parts=tuple(parts) if text else req.parts, redo=at, made_from=str(movie), seed=(req.seed + 1009 * (again + 1)) % 2 ** 31,
+    return replace(req, parts=tuple(parts) if text else req.parts, redo=at, made_from=str(movie), seed=(req.seed + _REDO * (again + 1)) % 2 ** 31,
                    sample=sample_of(req))
 
 
@@ -284,8 +303,10 @@ def plan_note(req):
                  f"{req.redo}〜{last} 場面目")
         return f"{len(parts)} 場面のうち、{which}を作り直します。前の動画は残ります。\n{req.redo}. {_shown(text)}（{seconds}秒）"
     rows = [f"{at}. {_shown(text)}（{seconds}秒）" for at, (text, seconds) in enumerate(parts, 1)]
-    how = (GOES if follower(req) else EACH if req.engine in TEXT and req.engine not in SAME_LOOK else
+    how = (GOES if goes_on(req) else EACH if req.engine in TEXT and req.engine not in SAME_LOOK else
            SAME if req.engine in SAME_LOOK and several(parts) else "")
+    if clothes := worn(req):
+        how += CLOTHES.format(clothes="、".join(f"{who}は「{what}」" for who, what in clothes.items()))
     return f"{len(parts)} 場面に分けて作り、1 本の動画につなぎます。{how}{LOOK if style(req) else ''}\n" + "\n".join(rows)
 
 
@@ -324,6 +345,8 @@ def _keep(req, parts):
     # 使っていない項目は数えない。版が替わっても、途中で止めた動画の続きから作れるように
     marks = {name: value for name, value in vars(req).items() if name != "destination" and (value or name not in ("parts", "redo", "made_from", "sample"))}
     marks["look"] = style(req)
+    if clothes := worn(req):  # 服を決めずに作っていた版の場面と、混ぜない
+        marks["worn"] = clothes
     if req.engine in FOLLOWERS:  # 場面ごとに文章から作っていた版の場面を、続きの場面と混ぜない（そこで絵が替わる）
         marks["follows"] = FOLLOWERS[req.engine]
     if req.engine in SAME_LOOK:  # 文章だけから描いた版と、前の絵に描き継いだ版（drawn_on）の場面も、混ぜない。出来事が 1 つなら、作り方は同じ
@@ -382,7 +405,7 @@ def _make(req, destination, check, stage, preview, folder):
     if follow and not follower_ready(follow):  # 最初の場面を何分も掛けて作ってから、止まらないように
         raise ValueError(NO_FOLLOWER.format(name=_FOLLOWER_NAMES[follow]))
     folder.mkdir(parents=True, exist_ok=True)
-    look = style(req)
+    look, clothes = style(req), worn(req)
     sample = sample_of(req) if req.sample or several(parts) else ()
     own_work(folder)
     if req.redo:
@@ -413,7 +436,7 @@ def _make(req, destination, check, stage, preview, folder):
             # 作り直すように頼まれた場面は、折り返さない（同じ映像がもう一度できる）
             stage(head, "前の場面と同じ絵のまま、カメラを折り返して続けます。")
             began = time.monotonic()
-            if _moved_on(replace(req, prompt=prompt + look, seconds=seconds, reference=reference, seed=seed, sample=sample), file, at, check,
+            if _moved_on(replace(req, prompt=scene_clothes.dress(prompt, clothes) + look, seconds=seconds, reference=reference, seed=seed, sample=sample), file, at, check,
                              lambda title, detail: stage(f"{head}　{title}", detail), preview):
                 spent += time.monotonic() - began
                 done.append(_work(req, parts, at) or 1)
@@ -423,7 +446,7 @@ def _make(req, destination, check, stage, preview, folder):
             def one(tmp):
                 nonlocal poster
                 with going_on(None, _note(file, at) if at < len(parts) and _same_picture(req, parts, at + 1) else None):
-                    made = generate(replace(scene, prompt=prompt + look, seconds=seconds, reference=reference, seed=seed, sample=sample), tmp, check,
+                    made = generate(replace(scene, prompt=scene_clothes.dress(prompt, clothes) + look, seconds=seconds, reference=reference, seed=seed, sample=sample), tmp, check,
                                     lambda title, detail: stage(title if title in _KEPT_TITLES else f"{head}　{title}", detail), preview)
                 poster = made if at == 1 else poster
             began = time.monotonic()
@@ -486,7 +509,7 @@ def _work(req, parts, at):
         return parts[at - 1][1]  # 動画モデルは、長さに応じて時間がかかる
     if at != req.redo and _same_picture(req, parts, at):
         # 動く物があれば、絵は描かずに、コマだけを作り直す。無ければ、前の場面の映像を折り返すだけで、すぐ終わる
-        return (.2 if req.density == fine_choice.FINE else .5) if moving_things(req.prompt) else 0
+        return (.5 if req.density == own_picture.OWN else .2) if moving_things(req.prompt) else 0
     return 2 if at > 1 and several(parts) and not _once(req) else 1  # 2 場面目からは、見本も計算する
 
 

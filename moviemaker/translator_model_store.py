@@ -149,7 +149,7 @@ def configure_worker(config, env, cache=None, *, check=lambda: None, tell=lambda
     managed = bool(config.get("model_profile"))
     if managed:
         env["MOVIEMAKER_TRANSLATOR_LOCAL_ONLY"] = "1"
-    elif config.get("engine") not in ("turbo", "own", "drawing", "wan14", "wan14i", "wan", "wan22", "vace", "vace_cpu", "ltx", "translate"):
+    elif config.get("engine") not in ("own", "wan14", "wan14i", "wan", "wan22", "vace", "vace_cpu", "ltx", "translate"):
         return
     elif config.get("model_path") and not shared_broken(cache):
         return  # 自分で選んだフォルダーで作る人。共有の物が壊れたときだけ、取り直した物を使わせる

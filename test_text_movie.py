@@ -10,11 +10,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
-from moviemaker import (cleanup, first_setup, getting_started, local_video, model_catalog_view, model_download_view,
+from moviemaker import (cleanup, first_setup, getting_started, local_video, minimax_h3, model_catalog_view, model_download_view,
                         wan21_model_store, wan22_model_store, wan_a14b_model_store as model)
 from moviemaker.desktop import Editor, _downloaded_video_folder
-from moviemaker.instruction import Instructions, Request
-from moviemaker.story import CANVASES, ENGINES, SIZES, scene_limit
+from moviemaker.instruction import Instructions
+from moviemaker.story import CANVASES, ENGINES, SIZES, Shot, Story, scene_limit
 from moviemaker.story_view import StoryView
 
 app = QApplication.instance() or QApplication([])
@@ -26,6 +26,14 @@ def placed(folder):
     HF_HUB_CACHE では、Windows の既定の保存先が先に使われ、試験の置いたファイルが見つからない。"""
     folder = Path(folder).resolve()
     return {"LLM_HOME": str(folder), "ATELIER_HOME": str(folder)}, folder / "huggingface"
+
+
+class BlockedTest(unittest.TestCase):
+    def test_each_model_is_asked_about_its_own_needs(self):
+        """H3 は専用の道具で動くので、PyTorch から GPU を使えない PC でも使える。"""
+        with patch.object(minimax_h3, "blocked", return_value="H3 の理由"), patch.object(getting_started, "video_model_blocked", return_value="GPU の理由"):
+            self.assertEqual([getting_started.engine_blocked(name) for name in ("h3", "wan14", "wan14i", "turbo")],
+                             ["H3 の理由", "GPU の理由", "GPU の理由", ""])
 
 
 class TextMovieTest(unittest.TestCase):
@@ -47,15 +55,6 @@ class TextMovieTest(unittest.TestCase):
             (root / item.path).write_bytes(b"0000")
         return root
 
-    def test_the_bigger_model_is_told_while_the_small_one_is_chosen(self):
-        """Wan 2.1 を取得済みの人は、更新しても Wan 2.1 のままなので、替えられることが見えないと、崩れた動画を作り続ける。"""
-        editor = self.editor()
-        for engine, told in (("wan", True), ("wan14", False), ("turbo", False)):
-            with self.subTest(engine):
-                editor.video_mode.setCurrentIndex(editor.video_mode.findData(engine))
-                editor._model_changed()
-                self.assertEqual(getting_started.BIGGER in editor.model_note.text(), told)
-
     def editor(self):
         editor = Editor(settings=self.settings)
         self.addCleanup(editor.close)
@@ -67,11 +66,9 @@ class TextMovieTest(unittest.TestCase):
         self.assertEqual(box.view().isRowHidden(at), not box.model().item(at).isEnabled())
         return not box.view().isRowHidden(at)
 
-    def test_the_best_fetched_model_is_used(self):
-        self.assertEqual(getting_started.text_movie(), "wan14")
+    def test_an_old_fetched_model_is_not_used(self):
+        """映像の崩れやすい Wan 2.1 を取得してあっても、それで作らない。"""
         self.fetch(wan21_model_store)
-        self.assertEqual(getting_started.text_movie(), "wan")  # 取得してある人に、数十 GB の取得を求めない
-        self.fetch(model)
         self.assertEqual(getting_started.text_movie(), "wan14")
 
     def test_either_set_of_files_is_enough(self):
@@ -101,53 +98,56 @@ class TextMovieTest(unittest.TestCase):
         local_video.configure({"engine": "wan14", "model_path": str(root), "model_profile": "wan22-a14b"}, env)
         self.assertEqual((env["MOVIEMAKER_WAN14"], env["HF_HUB_OFFLINE"]), (str(root), "1"))
 
-    def test_a_new_person_sees_only_the_new_model(self):
-        editor = self.editor()
-        self.assertTrue(self.seen(editor.video_mode, "wan14"))
-        self.assertTrue(self.seen(editor.video_mode, "vace"))
-        for engine in ("wan", "wan22", "ltx"):
-            self.assertFalse(self.seen(editor.video_mode, engine), engine)
-        self.assertTrue(self.seen(editor.instructions.engine, "wan14"))
-        self.assertFalse(self.seen(editor.instructions.engine, "wan"))
+    def test_old_models_are_not_offered_to_anyone(self):
+        for fetched in (False, True):
+            if fetched:
+                self.fetch(wan21_model_store)
+                self.fetch(wan22_model_store)
+                self.settings.setValue("video/nativeSelected", "wan")  # 前の版で選んでいた人
+            editor = self.editor()
+            with self.subTest(fetched=fetched):
+                for engine in ("h3", "wan14", "wan14i"):
+                    self.assertTrue(self.seen(editor.video_mode, engine), engine)
+                for engine in getting_started.RETIRED:
+                    self.assertFalse(self.seen(editor.video_mode, engine), engine)
+                self.assertNotIn(editor.video_mode.currentData(), getting_started.RETIRED)
+                self.assertTrue(self.seen(editor.instructions.engine, "wan14"))
+                self.assertFalse(self.seen(editor.instructions.engine, "wan"))
 
-    def test_a_person_who_has_the_old_models_keeps_them(self):
-        self.fetch(wan21_model_store)
-        self.fetch(wan22_model_store)
-        editor = self.editor()
-        self.assertTrue(self.seen(editor.video_mode, "wan"))
-        self.assertTrue(self.seen(editor.video_mode, "wan22"))
-        self.assertTrue(self.seen(editor.instructions.engine, "wan"))
+    def test_a_folder_given_by_the_user_is_still_used(self):
+        """自分でフォルダーを指定して使っている人の物は、取り上げない。"""
+        with patch.dict(os.environ, {"MOVIEMAKER_WAN": str(self.root)}):
+            self.assertTrue(self.seen(self.editor().video_mode, "wan"))
 
-    def test_a_saved_choice_opens_as_it_was(self):
-        self.settings.setValue("video/nativeSelected", "wan")
-        editor = self.editor()
-        self.assertEqual(editor.video_mode.currentData(), "wan")
-        self.assertTrue(self.seen(editor.video_mode, "wan"))
-
-    def test_an_old_instruction_comes_back_and_the_new_limit_holds(self):
-        form = Instructions()
-        form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
-        self.assertEqual(form.engine.currentData(), "wan")
-        self.assertTrue(self.seen(form.engine, "wan"))
-        form.engine.setCurrentIndex(form.engine.findData("wan14"))
+    def test_an_old_instruction_is_made_with_the_model_of_this_version(self):
+        with patch.object(getting_started, "first_engine", return_value="wan14"):
+            form = Instructions()
+            form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
+        self.assertEqual((form.engine.currentData(), form.prompt.toPlainText(), form.seconds.value()), ("wan14", "海", 4))
         self.assertFalse(self.seen(form.engine, "wan"))
         self.assertEqual(form.seconds.maximum(), 180)
         self.assertIn("12 GB", form.explanation.text())
 
-    def test_the_short_film_uses_it_at_the_full_size(self):
-        self.assertEqual(list(ENGINES)[-1], "wan14")  # 前に保存した脚本は、番号ではなく鍵で開くが、並びも変えない
-        self.assertEqual(scene_limit("wan14"), 5)
+    def test_the_short_film_has_only_the_models_of_this_version(self):
+        self.assertEqual(list(ENGINES), ["fine", "h3", "wan14i"])
+        self.assertEqual({scene_limit(engine) for engine in ("h3", "wan14i")}, {5})
         self.assertTrue(all(size[1] in SIZES for size in CANVASES.values()))
+        for blocked, first in (("", "h3"), ("GPU がありません。", "fine")):  # 動く PC では、いちばん質の高い物から始まる
+            with self.subTest(first), patch.object(minimax_h3, "blocked", return_value=blocked), \
+                    patch.object(getting_started, "h3_first", return_value=not blocked):
+                view = StoryView(self.editor())
+                self.assertEqual(view.engine.currentText(), ENGINES[first])
+                view.saved = view.snapshot()
+                view.reject()
+                view.deleteLater()
 
-    def test_the_short_film_hides_the_old_model_unless_it_is_in_use(self):
-        view = StoryView(self.editor())
-        self.addCleanup(lambda: (setattr(view, "saved", view.snapshot()), view.reject(), view.deleteLater()))
-        at = {engine: list(ENGINES).index(engine) for engine in ("wan", "wan14")}
-        hidden = view.engine.view().isRowHidden
-        self.assertEqual((hidden(at["wan"]), hidden(at["wan14"])), (True, False))
-        view.engine.setCurrentText(ENGINES["wan"])  # 前に保存した脚本を開いたとき
-        self.assertFalse(hidden(at["wan"]))
-        self.assertTrue(view.engine.model().item(at["wan"]).isEnabled())
+    def test_an_old_short_film_opens_with_the_model_of_this_version(self):
+        for old in ("wan", "wan14", "vace", "vace_cpu"):
+            path = self.root / f"{old}.story.json"
+            story = Story("海", (Shot("波が寄せる"),), engine="wan14i")
+            story.save(path)
+            path.write_text(path.read_text(encoding="utf-8").replace('"wan14i"', f'"{old}"'), encoding="utf-8")
+            self.assertEqual(Story.load(path).engine, "wan14i")
 
     def test_the_catalog_opens_the_new_fetch(self):
         profile = model_catalog_view.PROFILES["wan22-a14b"]()
@@ -187,13 +187,6 @@ class TextMovieTest(unittest.TestCase):
         self.assertEqual([one.error for one in done], [None, None])
         self.assertEqual(done[0].freed, first.size)
         self.assertEqual(done[1].freed, size * len(model._FULL_FILES))  # 最後の 1 つを消すと、使い回していた分も空く
-
-    def test_a_remake_of_an_old_movie_keeps_its_model(self):
-        self.fetch(model)
-        editor = self.editor()
-        editor.instructions.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
-        self.assertEqual(editor.instructions.engine.currentData(), "wan")
-        self.assertEqual(Request("海", None, 4, 24, "a.mp4", engine="wan").engine, "wan")
 
 
 if __name__ == "__main__":

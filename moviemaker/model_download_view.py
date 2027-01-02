@@ -32,6 +32,7 @@ class DownloadProfile:
     consent_text: str = "保存先と通信量を確認しました"
     verified_selection: Callable | None = None
     terms_url: str | None = None
+    terms: str = ""  # 取得の前に、印を付けて確かめてもらう利用条件の要点（空なら、確かめない）
     encoder_source_url: str | None = None
     # 全ファイルを照合できたあとに続けて出す、次にすること
     ready_note: str = "AI動画の動作確認はまだです。"
@@ -94,7 +95,7 @@ def _bundled_note(name):
 
 
 def turbo_profile():
-    from . import bundled_models, turbo_model_store as model
+    from . import turbo_model_store as model
 
     def download(**kwargs):
         model.download(**kwargs)
@@ -105,8 +106,7 @@ def turbo_profile():
         return sum(store._check(root, file, kwargs.get("cancel")).status == "verified"
                    for file in model._FILES)
 
-    return DownloadProfile("SD-Turbo", "チャットの「AI 作画」で使います。文章だけで作れて、GPU が無い PC でも動きます。Powered by Stability AI"
-                           + _bundled_note(bundled_models.TURBO),
+    return DownloadProfile("SD-Turbo", "前の版の「AI 作画」が使っていたモデルです。今の版では使いません。",
                            model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
                            terms_url=f"https://huggingface.co/{model.REPOSITORY}/tree/{model.REVISION}",
@@ -255,8 +255,8 @@ def h3_profile():
                    for file in model._FILES)
 
     reason = minimax_h3.blocked()
-    return DownloadProfile("MiniMax H3（お試し）",
-                           "チャットの画像→動画で使います。選んだ資料絵が、最初のコマになります。" + minimax_h3.UNTRIED
+    return DownloadProfile("MiniMax H3",
+                           "チャットで使います。文章だけでも作れます。資料絵を選ぶと、その絵が最初のコマになります。" + minimax_h3.UNTRIED
                            + "\n取得する物: モデル 約 44.6 GB と、動かす道具（stable-diffusion.cpp）約 1 GB。空きは約 48 GB 要ります。"
                            "\n要る PC: Windows と NVIDIA の GPU（VRAM 8 GB 以上を推奨）。メモリーは 32 GB 以上を勧めます。"
                            f"\n利用条件の要点: {minimax_h3.REGIONS}作った動画を公開するときは、AI で作った物だとはっきり示してください。"
@@ -265,7 +265,8 @@ def h3_profile():
                            model.REVISION, model.TOTAL_BYTES, len(model._FILES), model.snapshot_root,
                            download, verify, "利用条件を読み、使える地域にいることと、\n保存先・通信量を確認しました",
                            model.verified_root, model.LICENSE_URL, files=model._FILES,
-                           ready_note="「このモデルを使う」を押すと、チャットで使えます。" + minimax_h3.UNTRIED)
+                           ready_note="「このモデルを使う」を押すと、チャットで使えます。" + minimax_h3.UNTRIED,
+                           terms=f"{minimax_h3.NAME} の利用条件: {minimax_h3.REGIONS}作った動画を公開するときは、AI で作った物だとはっきり示してください。")
 
 
 def wan21_diffusers_profile():

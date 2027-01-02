@@ -457,7 +457,7 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
     from secrets import randbelow
     if not 0 <= row < len(movie.clips) - int(bridge):
         raise ValueError("つなぐ位置を選んでください。")
-    if not prompt.strip() or not 1 <= seconds <= 4 or engine not in ("vace", "vace_cpu"):
+    if not prompt.strip() or not 1 <= seconds <= 4 or engine not in ("h3", "wan14i"):
         raise ValueError("動作、秒数、動画モデルを確認してください。")
     if lost := missing_folder(path):
         raise ValueError(lost)
@@ -469,17 +469,19 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
     if bridge and auto and same_motion(movie,row,progress,cancelled):
         return None
     with saving(path, tempfile.gettempdir()), own_work(tempfile.TemporaryDirectory(prefix="motion-")) as tmp:
+        # モデルの描く大きさと、その中央の、できる動画（下の size）に重なる所。その中に収めておくと、余白だけが切り落とされる
+        drawn = (dict(wide=(864,480,"852:480"),tall=(480,864,"480:852"),square=(640,640,"640:640")) if engine=="h3" else
+                 dict(wide=(832,480,"832:468"),tall=(480,832,"468:832"),square=(624,624,"624:624")))
         def edge(clip, tail):
             check()
-            n = 5 if tail else 4
+            n = 5 if tail else 1
             start = max(clip.start/1000, clip.end/1000-n*clip.speed/16) if tail else clip.start/1000
             color = held_color(clip) if held(clip) else "" if clip.still else source_color(clip.path)
             clip = before_joint(clip)
             args, timing, _ = reading(clip, start, 16, alone=True)
             orient = dimensions(movie.size)
-            w, h = (832,480) if orient[0]>orient[1] else (480,832) if orient[0]<orient[1] else (624,624)
-            # できる動画（下の size）は、このコマの中央に重なる。その中に収めておくと、余白だけが切り落とされる。
-            fit = "832:468" if w>h else "468:832" if h>w else "624:624"
+            wide, tall = orient[0]>orient[1], orient[0]<orient[1]
+            w, h, fit = drawn["wide" if wide else "tall" if tall else "square"]
             filt = (f"{color and color+','}{timing},{clip.filters()},"
                     + ",".join(fitted(*map(int, fit.split(":")), movie.fill)) + f",pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
                     "setsar=1,tpad=stop_mode=clone:stop_duration=1,fps=16")
@@ -489,14 +491,14 @@ def continue_movie(movie, row, path, bridge, prompt, seconds, engine, progress, 
             if not all(Path(p).is_file() for p in paths):
                 raise ValueError("区間の端を読み込めません。開始・終了位置を調整してください。")
             return paths
-        progress("前後の動画から動きの手がかりを抽出中")
-        context = dict(left=edge(movie.clips[row], True),
-                       right=edge(movie.clips[row+1], False) if bridge else [])
+        progress("前後の動画から、つなぐコマを取り出し中")
+        first = edge(movie.clips[row], True)[-1]
+        last = edge(movie.clips[row+1], False)[0] if bridge else ""
         w, h = dimensions(movie.size)
-        size = (832,468) if w>h else (468,832) if h>w else (624,624)
-        req = Request(prompt,None,seconds,16,str(path),size=size,engine=engine,seed=randbelow(2**31))
+        size = ((1280,720) if w>h else (720,1280) if h>w else (720,720)) if engine=="h3" else (832,468) if w>h else (468,832) if h>w else (624,624)
+        req = Request(prompt,None,seconds,24 if engine=="h3" else 16,str(path),size=size,engine=engine,seed=randbelow(2**31),reference=first)
         def write(dest):
-            generate(req,dest,check,lambda a,b:progress(f"{a}  {b}"),context=context)
+            generate(req,dest,check,lambda a,b:progress(f"{a}  {b}"),ending=last)
             require_decodable_video(dest)
             check()
         path = save_video(path,write,publish=publish_new_file,check=check)

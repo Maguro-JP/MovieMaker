@@ -1,4 +1,4 @@
-"""AI 作画の絵の作り方（きれいな絵、標準、下書き）を、この PC で選べるか、どれだけかかるか、何と伝えるかを決める。
+"""AI 作画の絵を、この PC で描けるか、どれだけかかるか、何と伝えるかを決める。
 
 画面、チャット、短編が同じ決まりと言葉を使うように、ここにまとめる。描く計算は fine_picture.py、取得は fine_model_store.py。
 """
@@ -10,19 +10,17 @@ from . import fine_model_store, pc_memory
 from .fine_picture import AREA, picture_size
 from .model_paths import hub_folder
 
-# 依頼の「作画」の値。保存済みの依頼にある値（1、4、前の版の 8）と重ならず、前の版でも読める範囲（1〜8）の物にする
-DRAFT, STANDARD, FINE = 1, 4, 6
+# 依頼の「作画」の値。前の版の依頼にある値（1、4、8。形の崩れやすい小さいモデルの絵）も、この値と同じに扱う
+FINE = 6
 NAME = "きれいな絵"
-OTHER = "標準（SD-Turbo）・速い"
-INSTEAD = "標準の絵（SD-Turbo）で作ります。"
-ABSENT = f"「{NAME}」のモデルがこの PC に無いため、{INSTEAD}ヘルプメニューの「モデル一覧…」で取得できます。"
-BROKEN = f"「{NAME}」のモデルのファイルが壊れていたため、今回は{INSTEAD}ヘルプメニューの「モデル一覧…」で取得し直すと、また使えます。"
-MEMORY = f"メモリーが足りず「{NAME}」を描けなかったため、今回は{INSTEAD}ほかのアプリを閉じて作り直すと、描けることがあります。"
-STOPPED = f"「{NAME}」を最後まで描けなかったため、今回は{INSTEAD}原因は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。"
-MADE = "標準の絵（SD-Turbo）で作りました。"
+AGAIN = "もう一度作成すると、取得を始められます。"
+ABSENT = f"絵を描くモデル「{NAME}」が、この PC にありません。{AGAIN}ヘルプメニューの「モデル一覧…」でも取得できます。"
+BROKEN = f"「{NAME}」のモデルのファイルが壊れていたため、絵を描けませんでした。{AGAIN}"
+MEMORY = f"メモリーが足りず「{NAME}」を描けませんでした。ほかのアプリを閉じてから、もう一度作成してください。"
+STOPPED = f"「{NAME}」を最後まで描けませんでした。もう一度作成してください。原因は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。"
 DONE = "絵ができました。カメラの動きを付けます。"
 
-CAMERA_ONLY = "動くのはカメラだけで、人や物は動作をしません（指示に書いた海、湖、川、滝、雲は流れ、雪、雨、舞う花びらなどは降ります）。"
+CAMERA_ONLY = "動くのはカメラだけで、人や物は動作をしません（指示に書いた海、湖、川、滝、雲は流れ、木の葉と草は揺れ、雪、雨、舞う花びらなどは降ります）。"
 
 _WORK = 679  # 1 枚にかかる CPU の時間の合計（秒）
 RECORD = "fine-picture.json"
@@ -38,12 +36,15 @@ def ready():
     return fine_model_store.ready(hub_folder())
 
 
+def unusable():
+    """この PC のメモリーでは描けないときの理由と、代わりにできること。描けるなら空。"""
+    reason = fine_model_store.unfit_reason()
+    return reason and f"{reason}「チャット」タブの「絵」で、手持ちの画像モデル（SD 1.5 系）を選ぶと、作れることがあります。"
+
+
 def missing():
     """「きれいな絵」で描けない理由。描けるなら空。"""
-    if ready():
-        return ""
-    reason = fine_model_store.unfit_reason()
-    return f"「{NAME}」には 8 GB 以上のメモリーが要るため、{INSTEAD}" if reason else ABSENT
+    return "" if ready() else unusable() or ABSENT
 
 
 def seconds():
@@ -106,19 +107,6 @@ def size_text(size):
     return f"作画 {drawn[0]}×{drawn[1]} → 出力 {size[0]}×{size[1]}{change}"
 
 
-def told(reason):
-    """標準の絵に替えたときの知らせを、できあがったあとに出す文に直す。"""
-    return reason.replace(INSTEAD, MADE)
-
-
-def offer():
-    """最初の動画のあとに、1 回だけ出す勧め。勧めない PC では空。"""
-    if fine_model_store.unfit_reason() or ready():
-        return ""
-    return (f"顔や手足の形が崩れにくい「{NAME}」でも作れます。取得は約 {fine_model_store.TOTAL_BYTES / 1e9:.1f} GB で、"
-            f"絵を描く時間は、この PC では{minutes()}が目安です。\n取得しなくても、これまでどおり作れます。あとからは、ヘルプの「モデル一覧…」で取得できます。")
-
-
 # 1 枚の絵の中では表せない、体や乗り物の動作。名詞の中の字（歩道、食べ物など）は数えない
 _ACTION = re.compile(
     r"歩[いくきけこ](?!方)|走(?:[っらりるろ]|行)|駆け|踊[っらるろ]|踊り(?!場|子)|跳[ねびんぶ]|飛[んぶ]|飛び(?!石|出す絵本|魚|地)|ジャンプ|ダンス|振り(?:向|返)|手を振|泳[いぎぐ]|蹴[っらりる]|"
@@ -132,8 +120,8 @@ _ACTION = re.compile(
 def action_note(prompt, gpu):
     """動作を頼む指示への案内。頼んでいなければ空。gpu は、この PC で動画モデルを使えるか。"""
     from .camera import wanted
-    from .getting_started import MOVIE_NAMES, text_movie
+    from .getting_started import MOVIE_NAMES, mover
     if not _ACTION.search(wanted(prompt)[1]):
         return ""
     return "この作り方では、" + CAMERA_ONLY + (
-        f"動作まで動かすなら、生成モデルの「{MOVIE_NAMES[text_movie()]}」を選んでください。" if gpu else "動作まで動かす動画モデルには、NVIDIA の GPU が要ります。")
+        f"動作まで動かすなら、生成モデルの「{MOVIE_NAMES[mover()]}」を選んでください。" if gpu else "動作まで動かす動画モデルには、NVIDIA の GPU が要ります。")

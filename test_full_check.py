@@ -144,7 +144,7 @@ class FullCheckTests(unittest.TestCase):
     def test_the_bundled_python_alone_makes_the_movie_after_the_app_fetches_the_models(self):
         code, record, fetched = self.run_bundled()
         self.assertEqual((code, record["error"]), (0, ""))
-        self.assertEqual(len(fetched), 2)
+        self.assertEqual(len(fetched), 1)  # 絵を描くモデルだけ。日本語の指示は、そのまま読める
         self.assertEqual([step["name"] for step in record["steps"]],
                          ["指示を書いて作成を押す", "モデルの取得", "動画の作成", "動画編集と書き出し"])
         self.assertEqual(record["steps"][2]["ai_python_launches"], 1)
@@ -246,6 +246,29 @@ class FullCheckTests(unittest.TestCase):
         self.assertEqual((code, record["ok"]), (1, False))
         return record["error"]
 
+    def test_a_frozen_screen_ends_with_the_place_it_froze(self):
+        """画面が固まると、上限の時間も効かない。外から止められるまで 1 時間待ったうえ、理由も残らない。"""
+        out = self.root / "out"
+        code = ("import sys, time; from unittest.mock import Mock; from pathlib import Path; from moviemaker import full_check\n"
+                "full_check.STUCK = 1\n"
+                "def never_ends(): time.sleep(60)\n"
+                "class Check(full_check.FullCheck):\n"
+                "    def run_steps(self): self.step('立ち絵の待機', never_ends)\n"
+                "Check(Mock(), Mock(), Path(sys.argv[1])).run()\n")
+        done = subprocess.run([sys.executable, "-c", code, str(out)], env={**os.environ, "PYTHONUTF8": "1"}, timeout=50,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(done.returncode, 1, done.stdout.decode("utf-8", "replace"))
+        self.assertIn("never_ends", (out / "stuck.txt").read_text(encoding="utf-8"))
+        record = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        self.assertFalse(record["ok"])
+        self.assertIn("立ち絵の待機", record["error"])
+        self.assertIn("stuck.txt", record["error"])
+
+    def test_a_check_that_ends_leaves_no_watch_and_no_trace(self):
+        code, record = self.run_check()
+        self.assertEqual((code, record["error"]), (0, ""))
+        self.assertFalse((self.root / "out" / "stuck.txt").exists())
+
     def test_a_warning_window_is_written_down_instead_of_waited_for(self):
         self.failing = lambda job: job.outcome.emit("", "モデルを取得できませんでした。", False)
         self.assertIn("モデルを取得できませんでした。", self.failed_run())
@@ -338,7 +361,7 @@ class WorkflowTests(unittest.TestCase):
                         for words in ("id: movie", "tools/full_check.ps1"))
         self.assertIn('-eq "workflow_dispatch"', decide)
         self.assertIn("git diff --name-only HEAD^1 HEAD -- VERSION", decide)
-        self.assertIn("\n        if: steps.movie.outputs.needed == 'true' && env.BUNDLE_MODELS != 'true'\n", make)
+        self.assertIn("\n        if: steps.movie.outputs.needed == 'true'\n", make)
         self.assertIn("-Installed -BundledPython", make)
         self.assertRegex(make, r"timeout-minutes: \d+")
         self.assertRegex(text, r"(?s)path: full-check\n.*retention-days: 3\n")
@@ -369,13 +392,11 @@ class WorkflowTests(unittest.TestCase):
     def test_the_app_gives_up_before_the_script_does(self):
         script = (self.ROOT / "tools/full_check.ps1").read_text(encoding="utf-8")
         bundled, whole = map(int, re.search(r"\$BundledPython\) \{ (\d+) \} else \{ (\d+) \}", script).groups())
-        smoke = (self.ROOT / "tools/smoke_installer.ps1").read_text(encoding="utf-8")
-        alone = int(re.search(r"\$run\.WaitForExit\((\d+)\)", smoke)[1])
-        for outside, options in ((bundled, {"bundled_python": True}), (whole, {}), (alone, {"movie_only": True})):
+        for outside, options in ((bundled, {"bundled_python": True}), (whole, {})):
             with self.subTest(options):  # 残りの時間は、起動と、記録と、動かしている処理を止めるのに使う
                 self.assertLessEqual(full_check.whole_limit(**options) + 240, outside / 1000)
-        for text in (script, smoke):  # 止めるときは、アプリが動かしている AI 用の Python も止める
-            self.assertRegex(text, r"taskkill\.exe[^\n]* /T /F /PID \$run\.Id")
+        # 止めるときは、アプリが動かしている AI 用の Python も止める
+        self.assertRegex(script, r"taskkill\.exe[^\n]* /T /F /PID \$run\.Id")
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("pwsh"), "PowerShell と、実行できるスクリプトの代役が要る")
     def test_the_script_itself(self):

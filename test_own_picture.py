@@ -277,9 +277,11 @@ class DrawTest(test_ai_worker_e2e.WorkerEndToEndTest):
     def test_a_gpu_that_cannot_draw_is_replaced_by_the_cpu(self):
         os.environ["FAKE_FAIL"] = "gpu"
         stages = self.draw()
-        self.assertIn((own_picture.NAME, ai_movie.OWN_ON_CPU), stages)
+        self.assertIn(("AI", ai_movie.GPU_RETRY), stages)
         self.assertIn((own_picture.NAME, own_picture.SLOW["sdxl"]), stages)
-        self.assertIsNone(pc_memory.read(ai_movie.gpu_failure.NAME), "大きいモデルが載らなかっただけで、ほかの作り方の GPU を止めません。")
+        known = ai_movie.gpu_failure.known
+        self.assertTrue(known(ai_movie.ai_python(), str(self.model)), "次からは、失敗を待たずに CPU で描きます。")
+        self.assertFalse(known(ai_movie.ai_python(), "ほかのモデル"), "大きいモデルが載らなかっただけで、ほかのモデルの GPU を止めません。")
 
     def test_a_pc_without_a_gpu_draws_on_the_cpu(self):
         self.gpu.return_value = False
@@ -338,10 +340,10 @@ class ChooseTest(test_fine_choice.EditorCase):
         self.assertEqual(self.send(again, "朝の海 4秒").density, own_picture.OWN)  # 開き直しても残る
         again._instruction_job = None
         again._refresh_pictures()
-        at = again.picture_choice.findData(fine_choice.STANDARD)
+        at = again.picture_choice.findData(fine_choice.FINE)
         again.picture_choice.setCurrentIndex(at)
         again.picture_choice.activated.emit(at)
-        self.assertEqual(self.send(again, "夜の海 4秒").density, fine_choice.STANDARD)  # 元の絵に戻せる
+        self.assertEqual(self.send(again, "夜の海 4秒").density, fine_choice.FINE)  # 元の絵に戻せる
         self.assertGreaterEqual(again.picture_choice.findData(own_picture.OWN), 0)  # 選んだモデルは残り、また選べる
 
     def test_models_found_on_the_pc_are_listed_and_used_without_a_window(self):
@@ -358,7 +360,7 @@ class ChooseTest(test_fine_choice.EditorCase):
         box = editor.picture_choice
         found = [box.itemText(at) for at in range(box.count()) if isinstance(box.itemData(at), str)]
         self.assertEqual(found, ["この PC にあるモデル  /  realXL"])
-        self.assertEqual(box.currentData(), fine_choice.STANDARD)
+        self.assertEqual(box.currentData(), fine_choice.FINE)
         box.setCurrentIndex(box.findData(other))
         with patch.object(QFileDialog, "getOpenFileName", side_effect=AssertionError("ファイルを選ぶ窓が開きました")):
             box.activated.emit(box.currentIndex())
@@ -368,14 +370,14 @@ class ChooseTest(test_fine_choice.EditorCase):
     def test_closing_the_window_changes_nothing(self):
         editor = self.editor()
         box = self.pick(editor, "")
-        self.assertEqual(box.currentData(), fine_choice.STANDARD)
-        self.assertEqual(editor._picture_density(), fine_choice.STANDARD)
+        self.assertEqual(box.currentData(), fine_choice.FINE)
+        self.assertEqual(editor._picture_density(), fine_choice.FINE)
 
     def test_a_file_that_cannot_be_used_is_told_why(self):
         editor = self.editor()
         box = self.pick(editor, write(self.root / "lora.safetensors", {"lora_unet.lora_down.weight": [4, 4]}))
         self.assertIn(own_picture.LORA, editor._own_box.text())
-        self.assertEqual(box.currentData(), fine_choice.STANDARD)
+        self.assertEqual(box.currentData(), fine_choice.FINE)
         self.assertEqual(own_picture.chosen(), "")
         editor._own_box.reject()
 
@@ -385,11 +387,11 @@ class ChooseTest(test_fine_choice.EditorCase):
         self.assertEqual(editor.instructions.density.currentData(), own_picture.OWN)
         self.assertEqual(editor.instructions.density.currentText(), "手持ち・myAnime")
         form = Instructions()
-        form.refresh_pictures(False, own_picture.OWN, "手持ち・a")
+        form.refresh_pictures(own_picture.OWN, "手持ち・a")
         form.engine.setCurrentIndex(form.engine.findData("turbo"))
         self.assertIn("手持ちのモデル", form.explanation.text())
-        form.refresh_pictures(False, fine_choice.STANDARD, "")
-        self.assertEqual(form.density.currentData(), fine_choice.STANDARD)
+        form.refresh_pictures(fine_choice.FINE, "")
+        self.assertEqual(form.density.currentData(), fine_choice.FINE)
 
     def test_the_standard_model_is_not_asked_for(self):
         request = Request("a cat", None, 4, 24, "", engine="turbo", density=own_picture.OWN)

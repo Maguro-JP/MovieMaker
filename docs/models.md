@@ -2,7 +2,7 @@
 
 このアプリの「モデル一覧」に出すモデルと、出さないと決めたモデルを、理由と一緒に残します。
 
-最後に見直した日: 2026-12-31（日本時間）
+最後に見直した日: 2027-01-02（日本時間）
 
 ## 見分け方
 
@@ -17,14 +17,16 @@
 
 ## 選び方
 
+MiniMax H3 の質を、このアプリの基準にします。MiniMax H3 を使えない国と PC では、同じ世代の大きいモデルの Wan 2.2 A14B を使います。GPU の無い PC では、崩れやすい小さい動画モデルは使わず、1 枚の絵をきれいに描いてカメラを動かします。
+
 ```mermaid
 flowchart TD
-  A{NVIDIA の GPU がありますか} -->|ある| B{手元の絵を動かしますか}
-  A -->|ない| C[AI 作画: SD-Turbo]
-  B -->|文章だけで作る| D[Wan 2.2 T2V A14B]
-  B -->|絵を動かす| E[Wan 2.2 I2V A14B]
-  C --> F{メモリーが 8 GB 以上ありますか}
-  F -->|ある| G[きれいな絵: NitroFusion2 を足す]
+  A{NVIDIA の GPU と、16 GB 以上のメモリーがありますか} -->|ある| B{MiniMax H3 を使える国ですか}
+  A -->|ない| C[AI 作画: きれいな絵]
+  B -->|使える| D[MiniMax H3]
+  B -->|使えない| E{手元の絵を動かしますか}
+  E -->|文章だけで作る| F[Wan 2.2 T2V A14B]
+  E -->|絵を動かす| G[Wan 2.2 I2V A14B]
 ```
 
 ## 一覧に出すモデル
@@ -33,12 +35,10 @@ flowchart TD
 
 | モデル | 使い方 | 入力 → 出力 | 要る PC | 大きさ | 利用条件 | 版 | 採った理由 |
 |---|---|---|---|---|---|---|---|
+| MiniMax H3 | 動画 | 文章、または資料絵（最初のコマ）と文章 → 480p 級、最長 5 秒 | Windows、NVIDIA の GPU、VRAM 8 GB 以上とメモリー 32 GB 以上を推奨（GPU の実機では未確認） | 45.6 GB（モデル 44.6 GB、動かす道具 1.0 GB） | [MiniMax H3 の LICENSE](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)。米国、EU、英国、韓国では、モデルも作った動画も使えない | 7361244d | 公開モデルの中で質がいちばん上と評価されていて、試せるようにするため。6 回の計算で仕上げる差分（Pika H3 Flex）を足し、stable-diffusion.cpp で動かす |
 | Wan 2.2 T2V A14B | 動画 | 文章 → 480p 級、最長 5 秒 | NVIDIA の GPU、VRAM 12 GB 以上を推奨（GPU の実機では未確認） | 33.6 GB | Apache License 2.0 | 73eafba5 | 地域の制限も同意の手順も無い動画モデルの中で、崩れにくいため |
 | Wan 2.2 I2V A14B | 動画 | 資料絵（最初のコマ）と文章 → 480p 級、最長 5 秒 | NVIDIA の GPU、VRAM 12 GB 以上を推奨（GPU の実機では未確認） | 33.6 GB（T2V A14B があれば約 22 GB） | Apache License 2.0 | 6c671745 | 絵を動かすモデルのうち、地域の制限も同意の手順も無い物で、いちばん大きいため |
-| MiniMax H3（お試し） | 動画 | 資料絵（最初のコマ）と文章 → 480p 級、最長 5 秒 | Windows、NVIDIA の GPU、VRAM 8 GB 以上とメモリー 32 GB 以上を推奨（GPU の実機では未確認） | 45.6 GB（モデル 44.6 GB、動かす道具 1.0 GB） | [MiniMax H3 の LICENSE](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)。米国、EU、英国、韓国では、モデルも作った動画も使えない | 7361244d | 公開モデルの中で質がいちばん上と評価されていて、試せるようにするため。6 回の計算で仕上げる差分（Pika H3 Flex）を足し、stable-diffusion.cpp で動かす |
-| Wan VACE 1.3B (Diffusers) | 動画 | 資料絵と文章 → 動画 | NVIDIA の GPU | 19.0 GB | Apache License 2.0 | ec4d2cb0 | 短編と動画編集で、資料絵の人物を別の構図で使うため。質は A14B より低い |
-| SD-Turbo | 絵 | 文章 → 絵（カメラの動きで動画にする） | GPU なしで動く | 2.6 GB | 商用は公式配布元の条件を確認 | b261bac6 | どの PC でも、すぐに 1 本作れるため |
-| NitroFusion2（Z-Image-Turbo） | 絵 | 文章 → 絵 | GPU なしで動く、メモリー 8 GB 以上 | 7.6 GB | Apache License 2.0 | 31614c6f | 顔や体の形が、SD-Turbo より崩れにくいため |
+| NitroFusion2（Z-Image-Turbo） | 絵 | 文章 → 絵 | GPU なしで動く、メモリー 8 GB 以上 | 7.6 GB | Apache License 2.0 | 31614c6f | 顔や体の形が崩れにくく、GPU の無い PC でも描けるため |
 | OPUS-MT ja-en | 翻訳 | 日本語の指示 → 英語の指示 | GPU なしで動く | 0.2 GB | Apache License 2.0（元のモデルの配布元には CC BY 4.0 ともある） | 1a906cfa | 絵と動画のモデルが英語の指示で動くため。この PC の中で訳し、指示を外へ送らない |
 | Qwen3 0.6B | 文章 | 短編の依頼、相談の文 → 脚本の案、返事 | GPU なしで動く | 1.5 GB | Apache License 2.0 | c1899de2 | GPU の無い PC でも動き、脚本の案と相談の返事を、この PC の中で書けるため |
 
@@ -63,16 +63,18 @@ flowchart TD
 | 商用可 | 利用条件が Apache License 2.0 で、商用でも使えます |
 | 条件を確認 | 使う前に、公式配布元の利用条件を確かめてください |
 | ほかのアプリ用 | このアプリの動画作成には使えません |
-| 古い | 新しくは勧めません。取得してある PC にだけ出ます |
+| 古い | 今の版では使いません。取得してある PC にだけ、削除できるように出ます |
 
 ## 取得してある PC にだけ出すモデル
 
-新しくは勧めません。取得済みの人が作り直せるように残しています。
+今の版では使いません。取得済みの人が削除できるように、一覧にだけ残しています。
 
 | モデル | 版 | 外した理由 |
 |---|---|---|
 | Wan 2.1 T2V 1.3B (Diffusers) | 0fad780a | 形が崩れやすい |
 | Wan 2.2 TI2V 5B (Diffusers) | b8fff731 | 第三者の比較で、形の崩れと、指示と違う動画が目立つ |
+| Wan VACE 1.3B (Diffusers) | ec4d2cb0 | 同じ小さい世代で、形が崩れやすい |
+| SD-Turbo | b261bac6 | 人の顔と体の形が崩れやすい |
 | LTX-Video 0.9.5 (Diffusers) | e58e28c3 | 後の世代より、質が大きく下がる |
 | Wan 2.2 TI2V 5B (Comfy用) | 5df3a4a3 | このアプリの動画作成に使えない形式 |
 
