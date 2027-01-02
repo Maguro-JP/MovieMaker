@@ -1773,6 +1773,10 @@ REFINE_LONG, REFINE_AREA = 1024, 1024 * 576
 # 描き直すときに戻すノイズの段（0〜999）。小さいと元の絵の崩れが残り、大きいと構図が変わる。
 # 初めの描き直しは、構図だけを残して、手足や顔の形を整える。次は、細部を足す。
 REDRAW_STEP, REFINE_STEP = 600, 250
+# 前の場面の絵を元に、次の出来事の絵を描くときに戻すノイズの段。小さいと出来事が替わらず、大きいと人と場所が替わる。
+# 実物の絵（人、動物、何人かの場面）で 600、700、800 を比べた。700 からは、顔だけの絵になったり、形が崩れたりする
+CHAIN_STEP = 600
+DRAWING_ON = "前の場面の終わりの絵を元に、続きの絵を描いています"
 
 
 def turbo_refined_size(size, draft=False):
@@ -1916,11 +1920,13 @@ def headroom(unet, plain, width, height):
             hook.remove()
 
 
-def turbo_picture(prompt, size, seed, draft=False):
+def turbo_picture(prompt, size, seed, draft=False, start=None):
     """1 枚の絵を描き、描き直すたびに、そこまでの絵を返す（最後の物がいちばん良い）。
 
     途中の絵も返すのは、メモリーの少ない PC で描き直しの途中に止まっても、それまでの絵で動画にできるようにするため。
-    描き直せないときは、軽い超解像モデルで同じ寸法まで拡大する。"""
+    描き直せないときは、軽い超解像モデルで同じ寸法まで拡大する。
+
+    start（前の場面の終わりの絵）があれば、文章からの下絵を描かず、その絵を元に描く。構図と色が残り、出来事だけが替わる。"""
     import torch
     pipe, device, dtype = turbo_model()
     small, large = turbo_size(size), turbo_refined_size(size, draft)
@@ -1932,13 +1938,29 @@ def turbo_picture(prompt, size, seed, draft=False):
 
     with torch.inference_mode():
         embed = pipe.encode_prompt(prompt, device, 1, False)[0]
-        plain = pipe.encode_prompt(HEADROOM_PROMPT, device, 1, False)[0] if wants_headroom(prompt) else None
+        plain = pipe.encode_prompt(HEADROOM_PROMPT, device, 1, False)[0] if start is None and wants_headroom(prompt) else None
         drop_reader(pipe)
-        stage("AI作画", "下絵を描いています")
-        with headroom(pipe.unet, plain, *small):
-            image = pipe(prompt_embeds=embed, latents=noise(small, 0), width=small[0], height=small[1],
-                         generator=torch.Generator(device=device).manual_seed(seed),
-                         num_inference_steps=1, guidance_scale=0.0).images[0]
+        if start is None:
+            stage("AI作画", "下絵を描いています")
+            with headroom(pipe.unet, plain, *small):
+                image = pipe(prompt_embeds=embed, latents=noise(small, 0), width=small[0], height=small[1],
+                             generator=torch.Generator(device=device).manual_seed(seed),
+                             num_inference_steps=1, guidance_scale=0.0).images[0]
+        else:
+            # 文章から描くときの 1 回目の描き直しと同じ寸法で描く。前の絵の構図が残るので、大きく描いても人が増えない
+            shape, steps = (steps[0][0], steps[1:]) if steps else (small, steps)
+            stage("AI作画", DRAWING_ON)
+            try:
+                image = turbo_refine(pipe, embed, start, shape, noise(shape, 1), CHAIN_STEP)
+            except Exception as exc:
+                if tuple(shape) == tuple(small):
+                    raise
+                # メモリーが足りない PC でも、続きの場面で止めない。文章からの下絵と同じ、いちばん小さい寸法で描く
+                # （最初の場面は、描き直せなくても下絵で先へ進む。文章から描き直すと、人と場所が替わる）
+                stage(LOGGED, f"続きの絵を、小さい寸法で描きます: {type(exc).__name__}: {exc}")
+                if device == "cuda":
+                    torch.cuda.empty_cache()
+                image = turbo_refine(pipe, embed, start, small, noise(small, 1), CHAIN_STEP)
         yield image
         for number, (shape, step) in enumerate(steps, 1):
             stage("AI作画", f"絵を描き直しています（{number} / {len(steps)} 回目）")
@@ -2009,7 +2031,8 @@ def own_draw(config):
     _load_translator.cache_clear()  # 訳し終えた翻訳モデルを、絵の重みを読む前に手放す
     folder = Path(config["folder"])
     image = own_picture.draw(config["checkpoint"], words, config["size"], config["seed"], folder / "own-config", stage,
-                             fetching=FETCHING, enlarger=turbo_enlarger)
+                             fetching=FETCHING, enlarger=turbo_enlarger,
+                             start=reference_image(config["start"]) if config.get("start") else None)
     if image.convert("L").getextrema()[1] < 4:
         raise ValueError(BLACK)
     made = max((int(left.stem) for left in folder.glob("[0-9]*.png")), default=0)
@@ -2238,7 +2261,8 @@ def main(config):
         folder = Path(config["folder"])
         # GPU での作画をやめて描き直すとき、消せなかった絵が残ることがある。その番号から始めて、新しい絵をいちばん後ろにする。
         made = max((int(left.stem) for left in folder.glob("[0-9]*.png")), default=0)
-        for image in turbo_picture(prompt, size, config["seed"], config["draft"]):
+        start = reference_image(config["start"]) if config.get("start") else None
+        for image in turbo_picture(prompt, size, config["seed"], config["draft"], start):
             image = image.convert("RGB")
             if image.convert("L").getextrema()[1] < 4:
                 raise ValueError(BLACK)
