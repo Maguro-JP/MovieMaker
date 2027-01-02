@@ -268,6 +268,8 @@ class JoinLimitTest(_SourceTest):
 class _SceneTest(unittest.TestCase):
     """短編の場面を、代役の作画で作る。"""
 
+    ENGINE = "fine"
+
     @classmethod
     def setUpClass(cls):
         import subprocess
@@ -284,7 +286,7 @@ class _SceneTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.shot = Shot("海辺を歩く猫")
-        self.story = Story("test", (self.shot,), engine="turbo")
+        self.story = Story("test", (self.shot,), engine=self.ENGINE)
         self.fail = None     # 作画の途中で出す失敗
         self.generated, self.progress = [], []
 
@@ -322,20 +324,32 @@ class ReusedSceneTextTest(_SceneTest):
 
     def test_other_engines_keep_the_plain_text(self):
         from moviemaker.story import Story
-        wan = Story("test", (self.shot,), engine="wan")
+        wan = Story("test", (self.shot,), engine="wan14i")
         self._visual(wan)
         self._visual(wan)
-        self.assertEqual((self.generated, self.progress), (["wan"], [self.PLAIN]))
+        self.assertEqual((self.generated, self.progress), (["wan14i"], [self.PLAIN]))
+
+
+    def test_current_fine_route_shows_its_remake_notice(self):
+        from moviemaker import story
+        blended = self._blended()
+        made = self._visual()
+        self.assertEqual(self.generated, ["turbo"])
+        self.assertEqual(self.progress[0], story.FINE_REMAKE)
+        self.assertEqual(blended.read_bytes(), self.movie)
+        self.assertEqual(made.read_bytes(), self.movie)
 
 
 class RemakeNoticeTest(_SceneTest):
     """重ね合わせの場面を作り直すときは、作画に入る前に、作り直す理由を 1 行出す。"""
 
+    ENGINE = "wan14i"
+
     def test_reason_is_shown_before_the_drawing_starts(self):
         from moviemaker import story
         self._blended()
         self._visual()
-        self.assertEqual(self.generated, ["turbo"])
+        self.assertEqual(self.generated, ["wan14i"])
         self.assertEqual(self.progress[0], story.BLEND_REMAKE, "字幕だけを変えた仕上げ直しでも、作画が始まる理由を先に出します。")
         self.assertEqual(self.progress.count(story.BLEND_REMAKE), 1)
         self.assertNotIn("\n", story.BLEND_REMAKE)

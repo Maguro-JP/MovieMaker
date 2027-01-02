@@ -247,7 +247,7 @@ class ModelPathTest(unittest.TestCase):
 
 
 class BlendedSceneTest(unittest.TestCase):
-    """短編で、前の版が重ね合わせで作った SD-Turbo の場面は、補間モデルを確かめずに作り直す。"""
+    """短編で、現在の AI 作画を選んだ人が、前の重ね合わせの場面を補間モデルなしで作り直す。"""
 
     @classmethod
     def setUpClass(cls):
@@ -265,7 +265,7 @@ class BlendedSceneTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.shot = Shot("海辺を歩く猫")
-        self.story = Story("test", (self.shot,), engine="turbo")
+        self.story = Story("test", (self.shot,), engine="fine")
         self.generated, self.progress = [], []
 
     def _generate(self, req, destination, check, stage, *args, **kw):
