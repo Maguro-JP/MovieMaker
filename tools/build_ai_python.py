@@ -253,15 +253,19 @@ def compile_all(place):
     """.pyc を先に作る。無いと、入れてから初めて使うときと、全員用に入れて書けない所（Program Files）にあるときに、数千の部品を読み直して遅くなる。
 
     インストーラーはファイルの時刻を丸める。時刻で古さを決める .pyc だと、丸めた物が全部使われなくなるので、
-    元のファイルと比べない形（unchecked-hash）にする。部品を入れるときに Python が書いた、時刻で決める .pyc も作り直す（-f）。
+    元のファイルと比べない形（unchecked-hash）にする。部品を入れるときに Python が書いた、時刻で決める .pyc は、先に消す。
+    Windows では、ほかの処理が読んでいるファイルを置き換えられない。並べて動く処理は、起動するときに標準の部品の .pyc を読むので、
+    残したまま作り直すと、取り合いになった物だけが、知らせも無く古い形のまま残る。
     """
+    for path in place.rglob("__pycache__/*.pyc"):
+        path.unlink()
     subprocess.run([str(bundled_ai.python_in(place)), "-m", "compileall", "-q", "-f", "-j", "0", "-s", str(place),
                     "--invalidation-mode", "unchecked-hash", str(site_packages(place).parent)],
                    # 並べて動く処理は、起動するときに読んだ標準の部品の .pyc も、時刻で決める形で書く。作り直した物を上書きさせない
                    env={**ai_parts.isolated_env(dict(os.environ)), "PYTHONDONTWRITEBYTECODE": "1"},
                    # 見本のための、文法の誤ったファイルを持つ部品があるので、終了コードは見ない
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if not (site_packages(place) / "torch" / "__pycache__" / "__init__.cpython-312.pyc").is_file():
+    if not any((site_packages(place) / "torch" / "__pycache__").glob("__init__.*.pyc")):
         raise SystemExit(".pyc を作れませんでした。")
     if dated := dated_caches(place):
         raise SystemExit(f"時刻で古さを決める .pyc が残っています: {'、'.join(map(str, dated[:5]))}")

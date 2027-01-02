@@ -1183,10 +1183,26 @@ class TrimTest(unittest.TestCase):
         """並べて動く処理が、起動するときに読んだ標準の部品の .pyc を、時刻で決める形で書くと、作り直した物を上書きする。"""
         torch = self.place / "Lib" / "site-packages" / "torch" / "__pycache__" / "__init__.cpython-312.pyc"
         torch.parent.mkdir(parents=True)
-        torch.write_bytes(b"\0\0\0\0\1\0\0\0")
-        with mock.patch.object(build_ai_python.subprocess, "run") as run:
+        made = lambda *_, **__: torch.write_bytes(b"\0\0\0\0\1\0\0\0")
+        with mock.patch.object(build_ai_python.subprocess, "run", side_effect=made) as run:
             build_ai_python.compile_all(self.place)
         self.assertEqual(run.call_args.kwargs["env"].get("PYTHONDONTWRITEBYTECODE"), "1")
+
+    def test_a_cache_in_use_is_never_replaced(self):
+        """Windows では、ほかの処理が読んでいるファイルを置き換えられない。並べて動く処理は、起動するときに標準の部品の
+        .pyc を読むので、前の .pyc が残っていると、作り直しが、ときどき黙って失敗する。"""
+        torch = "Lib/site-packages/torch/__pycache__/__init__.cpython-312.pyc"
+        self.put("Lib/part.py", torch, "Lib/site-packages/only.pyc")  # 元のファイルの無い部品（only.pyc）は、消すと動かなくなる
+        py_compile.compile(str(self.place / "Lib" / "part.py"))
+        left = []
+
+        def compiling(*_, **__):
+            left.extend(path.name for path in self.place.rglob("*.pyc"))
+            (self.place / torch).write_bytes(b"\0\0\0\0\1\0\0\0")
+        with mock.patch.object(build_ai_python, "dated_caches", return_value=[]), \
+                mock.patch.object(build_ai_python.subprocess, "run", side_effect=compiling):
+            build_ai_python.compile_all(self.place)
+        self.assertEqual(left, ["only.pyc"])
 
     def test_the_build_compares_what_was_removed_and_imports_what_remains(self):
         text = (ROOT / "tools" / "build_ai_python.py").read_text(encoding="utf-8")
