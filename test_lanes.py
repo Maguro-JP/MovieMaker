@@ -82,8 +82,9 @@ class FetchTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name) / "model"
         self.item = store.ModelFile("unet/big.safetensors", len(BODY), hashlib.sha256(BODY).hexdigest())
-        for name, value in (("WATCH", .15), ("LEAST", 512 * KB), ("PIECE", (256 * KB, 512 * KB)), ("PIECE_SECONDS", .2)):
+        for name, value in (("WATCH", .15), ("LEAST", 512 * KB), ("PIECE", (128 * KB, 512 * KB)), ("PIECE_SECONDS", .08)):
             self.enterContext(patch.object(lanes, name, value))
+        self.enterContext(patch.object(store, "GATHER_SECONDS", .05))  # 小さい試験のファイルでは、集めて待つ間に終わってしまう
 
     def server(self, *args, **settings):
         made = Server(*args, **settings)
@@ -98,10 +99,13 @@ class FetchTest(unittest.TestCase):
 
     def test_slow_connections_are_used_side_by_side(self):
         """1 本ごとの速さが抑えられている配布元では、何本かに分けた分だけ速く終わる。"""
+        with patch.object(lanes, "ENOUGH", 0):  # 1 本のままの時間。待つ時間の刻みは PC ごとに違うので、計算で決めずに測る
+            alone = self.fetch(self.server(2_000_000))
+        (self.root / "unet/big.safetensors").unlink()
         server = self.server(2_000_000)
         seconds = self.fetch(server)
         self.assertGreater(server.most, 3)
-        self.assertLess(seconds, len(BODY) / 2_000_000 * .6)
+        self.assertLess(seconds, alone * .7)
 
     def test_a_fast_connection_is_left_alone(self):
         server = self.server(20_000_000)
@@ -251,6 +255,26 @@ class LanesTest(unittest.TestCase):
         with patch.object(lanes.time, "monotonic", side_effect=[0, 100]):
             self.assertFalse(pace.change(1, lanes.LEAST * 2, False))
             self.assertFalse(pace.change(1, lanes.LEAST * 2, False))
+
+    def test_four_lanes_are_judged_after_their_pieces_arrive(self):
+        """順番を待つ分は、始めの分が届き終わるまで渡せない。その前に測ると、4 倍届いていても、1 本と同じ速さに見えて、やめてしまう。"""
+        for speed in (150_000, 1_000_000, 3_000_000, 10_000_000, 40_000_000):
+            with self.subTest(speed=speed):
+                pace, now = lanes.Pace(), [0.]
+                with patch.object(lanes.time, "monotonic", lambda: now[0]):
+                    pace.change(1, 8 * 10 ** 9, False)
+                    now[0] = lanes.WATCH
+                    self.assertTrue(pace.change(speed * lanes.WATCH, 8 * 10 ** 9, False))
+                    each, late = pace.piece() / speed, .5  # つなぐまでの時間
+                    steps, given = 400, 0
+                    for step in range(steps):
+                        now[0] += each / 20
+                        spent = (step + 1) * each / 20
+                        rounds = int(spent / (each + late))
+                        ready = int(speed * (rounds * each * lanes.LANES + max(0, spent - rounds * (each + late) - late)))
+                        self.assertFalse(pace.change(ready - given, 8 * 10 ** 9, True), f"{spent:.0f} 秒でやめた")
+                        given = ready
+                self.assertTrue(pace.wide)
 
 
 if __name__ == "__main__":

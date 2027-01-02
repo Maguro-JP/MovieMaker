@@ -55,6 +55,7 @@ class CiCoverageTest(unittest.TestCase):
                 self.assertIn(name, told)
             self.assertEqual(run()[0], 1)  # 一覧が空なら、通ったことにしない
 
+    @unittest.skipIf(os.name == "nt", "Windows では、場所の名前を長くしないために、1 か所に集めない")
     def test_the_runner_leaves_no_temporary_folders(self):
         """試験が消し忘れた一時フォルダーは、動かすたびにたまり、数 GB になって、空きを使い切る。"""
         import subprocess

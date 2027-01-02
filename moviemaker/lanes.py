@@ -14,8 +14,9 @@ from urllib.error import HTTPError
 
 LANES = 4                  # 多いほど速いが、配布元に、混雑として断られやすい
 PIECE = (2 * 1024 * 1024, 32 * 1024 * 1024)  # 1 回に頼む大きさの、下と上。先に届いた分は、順番が来るまでメモリーに置く
-PIECE_SECONDS = 10         # 1 本で、これだけかかる大きさを頼む。小さいと、頼む回数が増え、断られやすい
+PIECE_SECONDS = 5          # 1 本で、これだけかかる大きさを頼む。小さいと、頼む回数が増え、断られやすい
 WATCH = 5                  # 秒。速さを、これだけ測ってから決める
+ROUNDS = 2.5               # 分けた物は、1 つずつ届くのにかかる時間の、これだけ分を測る
 ENOUGH = 50_000_000        # 1 秒にこれだけ届いていれば、分けない
 GAIN = 1.5                 # 分けて、これより速くならなければ、1 本に戻す
 LEAST = 64 * 1024 * 1024   # 残りがこれより少なければ、分けない
@@ -48,7 +49,8 @@ class Pace:
             self._since = now
             return False
         self._got += size
-        if self._off or now - self._since < WATCH * (2 if wide else 1):  # 分けた物は、順番が来るまで渡せないので、始めは遅く見える
+        # 分けた物は、順番が来るまで渡せない。始めの分が届き終わる前に測ると、何本で取っていても、1 本と同じ速さに見える
+        if self._off or now - self._since < (max(WATCH * 2, ROUNDS * self.piece() / self.speed) if wide and self.speed else WATCH):
             return False
         speed = self._got / (now - self._since)
         self.begin()
