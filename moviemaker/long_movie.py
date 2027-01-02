@@ -13,12 +13,13 @@ import shutil
 import time
 
 from . import fine_choice, first_setup, own_picture
-from .ai_movie import generate, one_sample
+from .ai_movie import generate, going_on, one_sample
 from .atomic_output import atomic_output, publish_new_file
 from .cutting import probe, run_ffmpeg
 from .pipeline import BT709_TAGS
 from .disposal import own_work
 from .first_setup import rest_text
+from .generate_ai import moving_things
 from .media_check import require_decodable_video
 from .save_location import ready_work_folder, system_temp
 from .scene_split import scenes
@@ -411,16 +412,24 @@ def _make(req, destination, check, stage, preview, folder):
             # 描き直すと、別の絵になる。前の場面の終わりのコマから、同じ絵のまま逆向きに進めて続ける。
             # 作り直すように頼まれた場面は、折り返さない（同じ映像がもう一度できる）
             stage(head, "前の場面と同じ絵のまま、カメラを折り返して続けます。")
-            atomic_output(file, lambda tmp: _turned(files[-1], tmp, seconds, req, check), ".mp4", publish=publish_new_file)
+            began = time.monotonic()
+            if _moved_on(replace(req, prompt=prompt + look, seconds=seconds, reference=reference, seed=seed, sample=sample), file, at, check,
+                             lambda title, detail: stage(f"{head}　{title}", detail), preview):
+                spent += time.monotonic() - began
+                done.append(_work(req, parts, at) or 1)
+            else:
+                atomic_output(file, lambda tmp: _turned(files[-1], tmp, seconds, req, check), ".mp4", publish=publish_new_file)
         else:
             def one(tmp):
                 nonlocal poster
-                made = generate(replace(scene, prompt=prompt + look, seconds=seconds, reference=reference, seed=seed, sample=sample), tmp, check,
-                                lambda title, detail: stage(title if title in _KEPT_TITLES else f"{head}　{title}", detail), preview)
+                with going_on(None, _note(file, at) if at < len(parts) and _same_picture(req, parts, at + 1) else None):
+                    made = generate(replace(scene, prompt=prompt + look, seconds=seconds, reference=reference, seed=seed, sample=sample), tmp, check,
+                                    lambda title, detail: stage(title if title in _KEPT_TITLES else f"{head}　{title}", detail), preview)
                 poster = made if at == 1 else poster
             began = time.monotonic()
             try:
                 file.unlink(missing_ok=True)
+                _note(file, at).unlink(missing_ok=True)  # 前に途中で止まった回の絵で、次の場面を続けない
                 atomic_output(file, one, ".mp4", publish=publish_new_file)
                 spent += time.monotonic() - began
                 done.append(_work(req, parts, at) or 1)
@@ -442,6 +451,30 @@ def _make(req, destination, check, stage, preview, folder):
     return poster
 
 
+def _note(file, at):
+    """at 番目の場面の絵と動きの控えを置く所。"""
+    return file.parent / "moving" / f"{at:02d}.json"
+
+
+def _moved_on(scene, file, at, check, stage, preview):
+    """前の場面の絵の控えがあれば、時間を先へ進めて、カメラだけを戻した場面を file に作る。作れなければ False。"""
+    before = _note(file, at - 1)
+    if not before.is_file():
+        return False
+    from . import debuglog
+    try:
+        with going_on(before, _note(file, at)):
+            atomic_output(file, lambda tmp: generate(scene, tmp, check, stage, preview), ".mp4", publish=publish_new_file)
+        return True
+    except (OSError, RuntimeError, ValueError) as exc:
+        check()
+        if isinstance(exc, InterruptedError):
+            raise
+        debuglog.write("前の場面の動画を折り返して続けます", f"{type(exc).__name__}: {exc}")
+        _note(file, at).unlink(missing_ok=True)  # 折り返した場面の次を、作れなかった場面の続きにしない
+        return False
+
+
 def _same_picture(req, parts, at):
     """at 番目の場面が、前の場面と同じ 1 枚の絵の続きか。AI 作画で、同じ指示が続く所。"""
     return req.engine == "turbo" and at > 1 and parts[at - 1][0] == parts[at - 2][0]
@@ -452,7 +485,8 @@ def _work(req, parts, at):
     if req.engine not in SAME_LOOK:
         return parts[at - 1][1]  # 動画モデルは、長さに応じて時間がかかる
     if at != req.redo and _same_picture(req, parts, at):
-        return 0  # 前の場面の映像を、折り返すだけ
+        # 動く物があれば、絵は描かずに、コマだけを作り直す。無ければ、前の場面の映像を折り返すだけで、すぐ終わる
+        return (.2 if req.density == fine_choice.FINE else .5) if moving_things(req.prompt) else 0
     return 2 if at > 1 and several(parts) and not _once(req) else 1  # 2 場面目からは、見本も計算する
 
 

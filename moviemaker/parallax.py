@@ -29,41 +29,47 @@ FIELD = 320  # 奥行きの並びの、長い辺
 NEAR, FAR = 1., .45
 STRETCH = .12  # 動きの差で、背景が伸び縮みする割合の上限。大きいと、近い物のすぐ後ろのまっすぐな線が折れる
 
+ALIVE = "alive"  # 絵の中に、時間の流れで動く物があるときに、コマのフォルダーに置く印
+
 FLAT = "奥行きを測れないため、絵の全体を同じ遠さとして動かします。動画は作れますが、立体感は出ません。"
 
 
-def model_path():
-    """奥行きのモデルの場所。同梱の物、取得済みの物、の順に探し、無ければ時間を区切って取得する。"""
-    for path in (os.environ.get("MOVIEMAKER_DEPTH"), Path(__file__).with_name(NAME)):
-        if path and Path(path).is_file() and _intact(path):
+def model_path(kind=None, variable="MOVIEMAKER_DEPTH", label="奥行きのモデル"):
+    """同梱して配る小さいモデルの場所。同梱の物、取得済みの物、の順に探し、無ければ時間を区切って取得する。
+
+    kind は、REPO などを持つモジュール。省くと、奥行きのモデル。"""
+    repo, revision, file, checksum, name = (REPO, REVISION, FILE, CHECKSUM, NAME) if kind is None else (
+        kind.REPO, kind.REVISION, kind.FILE, kind.CHECKSUM, kind.NAME)
+    for path in (os.environ.get(variable), Path(__file__).with_name(name)):
+        if path and Path(path).is_file() and _intact(path, checksum):
             return str(path)
     import threading
     from huggingface_hub import hf_hub_download
     try:
-        path = hf_hub_download(REPO, FILE, revision=REVISION, local_files_only=True)
+        path = hf_hub_download(repo, file, revision=revision, local_files_only=True)
     except Exception:
         found = []
 
         def fetch():
             try:
-                found.append(hf_hub_download(REPO, FILE, revision=REVISION))
+                found.append(hf_hub_download(repo, file, revision=revision))
             except Exception as error:
                 found.append(error)
         worker = threading.Thread(target=fetch, daemon=True)  # 少しずつしか届かない回線では、取得の部品の時間の上限が効かない
         worker.start()
         worker.join(FETCH_SECONDS)
         if not found:
-            raise TimeoutError(f"奥行きのモデルを {FETCH_SECONDS} 秒で取得できませんでした。")
+            raise TimeoutError(f"{label}を {FETCH_SECONDS} 秒で取得できませんでした。")
         path = found[0]
         if isinstance(path, Exception):
             raise path
-    if not _intact(path):
-        raise ValueError("奥行きのモデルが、公式の物と一致しません。")
+    if not _intact(path, checksum):
+        raise ValueError(f"{label}が、公式の物と一致しません。")
     return str(path)
 
 
-def _intact(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest() == CHECKSUM
+def _intact(path, checksum=None):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest() == (checksum or CHECKSUM)
 
 
 def measure(picture, threads=2):
@@ -110,16 +116,19 @@ def settle(depth, slope):
     return functional.avg_pool2d(functional.pad(surface, (1, 1, 1, 1), mode="replicate"), 3, 1)
 
 
-def render(picture, depth, size, path, device="cpu", over=None):
+def render(picture, depth, size, path, device="cpu", over=None, flow=None, whole=()):
     """picture を、path（1 コマごとの横、縦、前の動き、動かない遠さ）どおりに動かし、size の絵を 1 枚ずつ返す。
 
     横は絵の幅に、縦は絵の高さに対する割合、前の動きは近い所の拡大の割合。depth が None なら、絵の全体が同じ遠さとして動く。
     over(コマ, 何コマ目か, カメラの位置, 先に拡大した割合, 枠の中の遠さ) があれば、書き出す前のコマに描き足す。
+    flow(元の絵, 画素ごとの絵の中の位置, コマ, 何コマ目か) があれば、絵の中の水や雲を流す。
+    whole は、同じ絵を続ける前の場面の動き。先に拡大する割合をそろえて、場面の切れ目で大きさが変わらないようにする。
     """
     import numpy as np
     import torch
     from torch.nn import functional
     path = list(path)
+    reach = [*path, *whole]
     width, height = size
     source = torch.from_numpy(np.asarray(picture.convert("RGB")).copy()).to(device).permute(2, 0, 1)[None].float()
     # 絵と出力の縦横の比が違うときは、中央をそろえて切る。
@@ -138,10 +147,10 @@ def render(picture, depth, size, path, device="cpu", over=None):
         raw = functional.max_pool2d(raw, 2 * step - 1, 1, step - 1)
         raw = functional.grid_sample(raw, base * span, mode="bilinear", padding_mode="border", align_corners=False)
         # 近い所と遠い所の動きの差の、いちばん大きい物から、奥行きの傾きの上限を決める。
-        most = max(max(abs(x) * 2, abs(y) * 2, abs(z)) for x, y, z, _still in path) * (NEAR - FAR)
+        most = max(max(abs(x) * 2, abs(y) * 2, abs(z)) for x, y, z, _still in reach) * (NEAR - FAR)
         far = FAR + (NEAR - FAR) * settle(raw, min(1., max(1 / FIELD, STRETCH * 2 / FIELD / max(most, 1e-6))))
     # どのコマでも絵の外が見えないように、先に少し拡大しておく。
-    margin = max(_reach(x, y, z, still) for x, y, z, still in path)
+    margin = max(_reach(x, y, z, still) for x, y, z, still in reach)
     for index, (x, y, z, still) in enumerate(path):
         move = torch.tensor([x, y], device=device, dtype=torch.float32) * 2
         place = base / margin
@@ -150,7 +159,10 @@ def render(picture, depth, size, path, device="cpu", over=None):
             near = functional.grid_sample(far, place, mode="bilinear", padding_mode="border", align_corners=False)[:, 0, ..., None]
             place = base / margin * (1 - z * near) + move * (near - still)
         place = functional.interpolate(place.permute(0, 3, 1, 2), size=(height, width), mode="bicubic", align_corners=False)
-        image = functional.grid_sample(source, place.permute(0, 2, 3, 1) * span, mode="bicubic", padding_mode="reflection", align_corners=False)
+        place = place * span[:, None, None]
+        image = functional.grid_sample(source, place.permute(0, 2, 3, 1), mode="bicubic", padding_mode="reflection", align_corners=False)
+        if flow is not None:
+            image = flow(source, place, image, index)
         if over is None:
             yield image[0].clamp(0, 255).round().byte().permute(1, 2, 0).cpu().numpy()
             continue
@@ -190,10 +202,42 @@ def _falling(config, picture, stage):
         if stopped:
             return
         try:
-            flakes.paint(image, index / config["fps"], camera, margin, near)
+            flakes.paint(image, config.get("since", 0) + index / config["fps"], camera, margin, near)
         except Exception as error:  # 飾りのために、動画の作成を止めない
             stopped.append(error)
             stage("logged", f"落ちる物を描くのをやめました: {type(error).__name__}: {error}")
+    return paint
+
+
+def _flowing(config, picture, depth, threads, stage):
+    """指示にある水や雲を流す関数。絵に見当たらないか、見分けられないときは None（カメラの動きだけで仕上げる）。"""
+    if not config.get("flowing"):
+        return None
+    try:
+        try:
+            import flowing
+        except ImportError:
+            from moviemaker import flowing
+        points = flowing.see(picture, model_path(flowing, "MOVIEMAKER_SCENE", "場面を見分けるモデル"), threads)
+        scale = flowing.FIELD / max(picture.size)
+        found = flowing.areas(points, config["flowing"], [max(8, round(side * scale)) for side in picture.size], picture, depth)
+        if not found:
+            return None
+        flow = flowing.Flowing(found, picture.width / picture.height, config.get("seed", 0), depth)
+    except Exception as error:
+        stage("logged", f"水や雲を流さずに進めます: {type(error).__name__}: {error}")
+        return None
+    stopped = []
+
+    def paint(source, place, image, index):
+        if stopped:
+            return image
+        try:
+            return flow.paint(source, place, image, config.get("since", 0) + index / config["fps"])
+        except Exception as error:  # 飾りのために、動画の作成を止めない
+            stopped.append(error)
+            stage("logged", f"水や雲を流すのをやめました: {type(error).__name__}: {error}")
+            return image
     return paint
 
 
@@ -215,6 +259,9 @@ def draw(config, stage):
         stage("logged", f"奥行きを使わずに動かします: {type(error).__name__}: {error}")
         stage("動き", FLAT)
     with torch.inference_mode():
-        for index, image in enumerate(render(picture, depth, size, path, over=_falling(config, picture, stage))):
+        over, flow = _falling(config, picture, stage), _flowing(config, picture, depth, threads, stage)
+        if over or flow:  # 逆向きに再生すると、雪が昇り、川が上る。同じ絵を続ける場面は、この印を見て、時間を進めて作る
+            (Path(config["folder"]) / ALIVE).touch()
+        for index, image in enumerate(render(picture, depth, size, path, over=over, flow=flow, whole=config.get("whole", ()))):
             Image.fromarray(image).save(Path(config["folder"]) / f"{index:04d}.png", compress_level=1)
             stage("動き", f"{index + 1} / {len(path)}")

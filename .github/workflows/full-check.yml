@@ -43,7 +43,13 @@ jobs:
         with:
           path: build/models/depth-anything-v2-small.onnx
           key: depth-anything-v2-small-fcf51f1b
+      - name: 場面を見分けるモデルの取得を、前の回から引き継ぐ
+        uses: actions/cache@v4
+        with:
+          path: build/models/pp-mobileseg-base-ade20k.onnx
+          key: pp-mobileseg-base-ade20k-7ce5e6dd
       - run: python tools/build_models.py depth
+      - run: python tools/build_models.py scene
       - run: python -m PyInstaller --noconfirm MovieMaker.spec
       - name: インストールして、AI の準備から動画ができるまでを通す
         shell: pwsh

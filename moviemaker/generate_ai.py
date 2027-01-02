@@ -1140,6 +1140,20 @@ _OVER = re.compile("[^、。]{0,6}(?:おさま|収ま|治ま|去っ|去り|過�
 _OF_OTHERS = re.compile("[^春夏秋冬朝夜昼夕国町村街森山海都雨][のな]$")  # 「お札の雨」「流れ星の雨」
 
 
+def flowing_asked(prompt):
+    """指示にある、絵の中で流れる物（flowing.KINDS の名前）。題名やせりふの中の水は数えない。"""
+    try:
+        from flowing import asked
+    except ImportError:
+        from moviemaker.flowing import asked
+    return asked(_QUOTED.sub("〓", prompt), bool(_JAPANESE.search(prompt)))
+
+
+def moving_things(prompt):
+    """指示に、絵の中を時間の流れで動く物（雪、川、雲など）があるか。"""
+    return bool(falling_asked(prompt) or flowing_asked(prompt))
+
+
 def falling_asked(prompt):
     """指示が頼んでいる、絵の中を落ちる物や漂う物の種類（falling.KINDS の名前）。頼んでいないか、読み切れなければ空。"""
     source = _QUOTED.sub("〓", prompt)
@@ -2310,7 +2324,8 @@ def main(config):
         return
     if config["engine"] == "parallax":
         from parallax import draw
-        draw(dict(config, falling=falling_asked(config.get("prompt", ""))), stage)
+        prompt = config.get("prompt", "")
+        draw(dict(config, falling=falling_asked(prompt), flowing=flowing_asked(prompt)), stage)
         return
     if config["engine"] == "rife":
         from key_motion import draw
