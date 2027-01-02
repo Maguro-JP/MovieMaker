@@ -241,7 +241,7 @@ class Plan:
 
     def add_lost(self, engine, path):
         """「このモデルを使う」で選んだ公式のモデルのファイルが消えていたら、その分を、入れる物に足す。"""
-        if engine not in MODELS or self.setup or not getting_started.ai_state()[0]:
+        if engine not in MODELS or self.online() or not (self.setup or getting_started.ai_state()[0]):
             return
         profile = getattr(model_download_view, MODELS[engine])()
         try:

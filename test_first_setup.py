@@ -1883,5 +1883,72 @@ class FetchedBeforeTest(Case):
                 self.assertTrue(first_setup.Plan(engine).items)
 
 
+class LostDuringSetupTest(RecoverCase):
+    def test_runtime_and_model_are_repaired_together_before_generation(self):
+        self.pc(gpu=True)
+        self.fetch('wan14')
+        root = wan_a14b_model_store.snapshot_root()
+        common = set(wan_a14b_model_store._FULL_FILES)
+        artifact = next(item for item in wan_a14b_model_store._FILES if item in common)
+        (root / artifact.path).unlink()
+        self.assertTrue(getting_started.needs_setup())
+        req = Request('a cat', None, 1, 8, 'a.mp4', engine='wan14', model_path=str(root), model_profile='wan22-a14b')
+        editor = self.editor()
+        editor.start_instruction(req)
+        dialog = editor._setup_offer
+        self.assertTrue(dialog.plan.setup)
+        self.assertEqual(dialog.plan.engine, 'wan14')
+        self.assertEqual([item.profile is not None for item in dialog.plan.items], [False, True])
+        self.assertEqual(dialog.plan.items[1].profile.snapshot_root(first_setup.hub_folder()), root)
+        self.assertFalse(self.job.called)
+        self.assertEqual(self.fetched, [])
+        dialog.consent.setChecked(True)
+        dialog.start_button.click()
+        self.until(lambda: self.job.called)
+        got = self.job.call_args.args[0]
+        self.assertEqual((got.engine, got.model_path, got.model_profile), ('wan14', str(root), 'wan22-a14b'))
+        self.assertEqual(self.fetched, [('wan14', artifact.path)])
+        self.assertEqual(ai_movie.managed_python()[1], 'gpu')
+        self.assertTrue((root / artifact.path).is_file())
+        from moviemaker import local_video
+        with patch.object(local_video, 'identify', return_value='wan14'):
+            env = {}
+            local_video.configure(dict(engine=got.engine, model_path=got.model_path, model_profile=got.model_profile), env)
+            self.assertEqual(env[local_video.ENV_KEYS['wan14']], str(root.resolve()))
+
+    def test_complete_and_custom_paths_are_not_repaired(self):
+        self.pc(gpu=True)
+        self.fetch('wan14')
+        root = wan_a14b_model_store.snapshot_root()
+        req = Request('a cat', None, 1, 8, 'a.mp4', engine='wan14', model_path=str(root), model_profile='wan22-a14b')
+        plan = getting_started.request_plan(req)
+        self.assertTrue(plan.setup)
+        self.assertEqual([item.profile is not None for item in plan.items], [False])
+        manual = Request('a cat', None, 1, 8, 'a.mp4', engine='wan14', model_path=str(self.root / 'custom'))
+        plan = getting_started.request_plan(manual)
+        self.assertTrue(plan.setup)
+        self.assertEqual([item.profile is not None for item in plan.items], [False])
+
+    def test_online_h3_does_not_add_local_download(self):
+        # User-selected online route. A previously registered official local path
+        # is absent; the online plan must not request its huge local files.
+        profile = first_setup.model_download_view.h3_profile()
+        root = profile.snapshot_root(first_setup.hub_folder())
+        self.assertFalse(root.exists())
+        with patch.object(first_setup.minimax_cloud, 'quality', return_value='standard'), patch.object(getting_started, 'ai_state', return_value=('gpu', '')):
+            plan = first_setup.Plan('h3', japanese=False, model_path=str(root))
+            self.assertTrue(plan.online())
+            self.assertEqual(plan.items, [])
+            plan.add_lost('h3', str(root))
+            self.assertEqual(plan.items, [])
+            self.assertEqual(self.fetched, [])
+
+    def test_no_setup_no_runtime_does_not_offer_model(self):
+        with patch.object(getting_started, 'ai_state', return_value=('', '')), patch.object(getting_started, 'needs_setup', return_value=False), patch.object(getting_started, 'needs_gpu_setup', return_value=False):
+            plan = first_setup.Plan('wan14', japanese=False, model_path=str(self.root / 'missing'))
+            with patch.object(first_setup.model_download_view, 'wan_a14b_profile', side_effect=AssertionError('model requested')):
+                plan.add_lost('wan14', str(self.root / 'missing'))
+            self.assertEqual(plan.items, [])
+
 if __name__ == "__main__":
     unittest.main()
