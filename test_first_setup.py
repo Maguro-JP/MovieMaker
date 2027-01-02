@@ -29,7 +29,7 @@ APP = QApplication.instance() or QApplication(["mm"])
 
 from moviemaker import (ai_movie, desktop, first_setup, generate_ai, getting_started, gpu_setup, key_motion,  # noqa: E402
                         ltx_model_store, translator_model_store, fine_model_store, vace_model_store, video_model_store,
-                        video_preflight, minimax_h3, minimax_h3_model_store, wan21_model_store, wan22_model_store, wan_a14b_model_store, wan_i2v_model_store, writer_model_store)
+                        video_preflight, minimax_cloud, minimax_h3, minimax_h3_model_store, wan21_model_store, wan22_model_store, wan_a14b_model_store, wan_i2v_model_store, writer_model_store)
 from moviemaker.desktop import Editor  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
 
@@ -1320,6 +1320,33 @@ class RecoverTest(RecoverCase):
             self.assertEqual([item.size for item in getting_started.request_plan(by_hand).items], [3])
             self.set_up(plan)
         self.assertEqual(self.fetched, [("wan", wan21_model_store._FILES[-1].path)])
+
+    def test_a_lost_file_is_offered_with_the_setup(self):
+        """AI の準備もやり直す PC で、消えたファイルを伝えずに始めると、準備が済んだあとに、ファイルが無いという理由で止まる。"""
+        self.pc(gpu=True)
+        self.fetch("wan14")
+        store = STORES["wan14"]
+        root = store.snapshot_root()
+        request = Request("a cat", None, 1, 8, "a.mp4", engine="wan14", model_path=str(root), model_profile="wan22-a14b")
+        by_hand = dataclasses.replace(request, model_profile="")
+        with patch.object(getting_started, "ai_state", return_value=("", "")):
+            self.assertEqual([len(getting_started.request_plan(one).items) for one in (request, by_hand)], [1, 1])  # AI の準備だけ
+            (root / store._FILES[-1].path).unlink()
+            for one in (request, by_hand):
+                items = getting_started.request_plan(one).items
+                self.assertEqual([item.size for item in items if item.profile], [len("wan14")])
+                self.assertEqual(len(items), 2)
+
+    def test_the_online_service_never_asks_for_the_local_model(self):
+        """オンライン版で作る人に、前に登録した置き場のモデル（約 45.6 GB）を取らせない。"""
+        request = Request("a cat", None, 1, 8, "a.mp4", engine="h3", model_path=str(minimax_h3_model_store.snapshot_root()), model_profile="minimax-h3")
+        by_hand = dataclasses.replace(request, prompt="猫が歩く", model_profile="")
+        for state in ("cpu", ""):
+            for one in (request, by_hand):
+                with patch.object(getting_started, "ai_state", return_value=(state, "")), self.subTest(state, profile=one.model_profile):
+                    self.assertTrue([item for item in getting_started.request_plan(one).items if item.profile])
+                    with patch.object(minimax_cloud, "quality", return_value="きれい"):
+                        self.assertEqual(getting_started.request_plan(one).items, [])
 
     def test_a_length_does_not_bring_the_gpu_parts_to_a_first_movie(self):
         """何も選んでいない人には、GPU があっても、書いた秒数によらず、GPU 用の部品を求めない。"""

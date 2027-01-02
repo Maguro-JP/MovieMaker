@@ -240,8 +240,10 @@ class Plan:
         return self.japanese and not self.online() and (self.own_picture or SAME_MODEL.get(self.engine, self.engine) != "turbo")
 
     def add_lost(self, engine, path):
-        """「このモデルを使う」で選んだ公式のモデルのファイルが消えていたら、その分を、入れる物に足す。"""
-        if engine not in MODELS or self.setup or not getting_started.ai_state()[0]:
+        """「このモデルを使う」で選んだ公式のモデルのファイルが消えていたら、その分を、入れる物に足す。
+
+        AI の準備も要るときは、いっしょに見せる。準備のあとに気づくと、作り始めてから、ファイルが無いという理由で止まる。"""
+        if engine not in MODELS or self.engine not in ("", engine) or not (self.setup or getting_started.ai_state()[0]):
             return
         profile = getattr(model_download_view, MODELS[engine])()
         try:
