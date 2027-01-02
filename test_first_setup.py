@@ -1827,6 +1827,22 @@ class LayoutTest(Case):
             self.assertEqual(dialog.terms.textFormat(), Qt.TextFormat.RichText)
             dialog.reject()
 
+    def test_a_model_with_its_own_terms_asks_here_as_the_model_list_does(self):
+        """モデル一覧で利用条件の確認を求めるモデルは、まとめて準備でも、確認するまで取得を始めない。ほかのモデルには求めない。"""
+        self.pc(gpu=True)
+        self.pin(patch.object(getting_started, "ai_state", return_value=("gpu", "")))
+        with patch.object(first_setup.shutil, "disk_usage", return_value=SimpleNamespace(free=200 * GB)):
+            for engine, asked in (("ltx", True), ("h3", True), ("wan14", False), ("wan14i", False), ("fine", False)):
+                with self.subTest(engine):
+                    dialog = first_setup.FirstSetup(None, first_setup.Plan(engine))
+                    self.addCleanup(dialog.deleteLater)
+                    self.assertEqual((dialog.terms.isHidden(), dialog.consent.isHidden()), (not asked, not asked))
+                    self.assertEqual(dialog.start_button.isEnabled(), not asked)
+                    if asked:
+                        self.assertIn(dialog._bound().terms_url, dialog.terms.text())
+                        dialog.consent.setChecked(True)
+                        self.assertTrue(dialog.start_button.isEnabled())
+
     def test_low_screen_scrolls_and_keeps_the_buttons_in_sight(self):
         self.pc(gpu=True)
         editor = self.editor()

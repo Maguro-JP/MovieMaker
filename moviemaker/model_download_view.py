@@ -86,7 +86,7 @@ def ltx_profile():
                            ltx.REVISION, ltx.TOTAL_BYTES, len(ltx._FILES), ltx.snapshot_root,
                            download, verify, "配布元の利用条件・保存先・通信量を確認しました",
                            ltx.verified_root, terms_url=terms, encoder_source_url="https://huggingface.co/google/t5-v1_1-xxl",
-                           files=ltx._FILES)
+                           files=ltx._FILES, terms="LTX-Video の利用条件は、配布元が決めています。取得の前に読んでください。")
 
 
 def _bundled_note(name):
