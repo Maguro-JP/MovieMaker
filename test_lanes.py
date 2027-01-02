@@ -16,6 +16,8 @@ from moviemaker import lanes
 from moviemaker import video_model_store as store
 
 KB = 1024
+# 作るたびに、Windows では証明書の一覧を読み、0.1 秒ほどほかのスレッドも止まる。試験の 1 回分（0.1 秒）と同じ長さなので、1 つを使い回す
+OPENER = build_opener(ProxyHandler({}))
 BODY = random.Random(1).randbytes(6 * KB * KB)
 
 
@@ -66,8 +68,7 @@ class Server:
 
     def open(self, _artifact, start=0):
         headers = {"Range": f"bytes={start}-"} if start else {}
-        return build_opener(ProxyHandler({})).open(
-            Request(f"http://127.0.0.1:{self.http.server_port}/", headers=headers), timeout=10)
+        return OPENER.open(Request(f"http://127.0.0.1:{self.http.server_port}/", headers=headers), timeout=10)
 
     def close(self):
         self.http.shutdown()
