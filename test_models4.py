@@ -133,6 +133,46 @@ class NamedByTheConfigTest(FolderTestCase):
         self.assertIn("vae/diffusion_pytorch_model.safetensors がありません。", self.refused())
 
 
+    def test_bad_explicit_encoder_weight_is_refused_even_with_default_weight(self):
+        config = self.root / "text_encoder" / "config.json"
+        for value in ("absent.safetensors", "invalid.bin", "", 9, "empty.safetensors",
+                      "folder.safetensors", "invalid.safetensors.index.json",
+                      "missing-shard.safetensors.index.json"):
+            with self.subTest(value=value):
+                component = self.root / "text_encoder"
+                (component / "empty.safetensors").touch()
+                (component / "folder.safetensors").mkdir(exist_ok=True)
+                (component / "invalid.safetensors.index.json").write_text("{")
+                (component / "missing-shard.safetensors.index.json").write_text(json.dumps(
+                    {"metadata": {}, "weight_map": {"k": "absent-shard.safetensors"}}))
+                config.write_text(json.dumps({"transformers_weights": value}))
+                message = self.refused()
+                self.assertIn("text_encoder", message)
+                self.assertTellsWhatToDo(message)
+
+    def test_explicit_weight_ignores_unused_empty_default(self):
+        component = self.root / "text_encoder"
+        (component / "config.json").write_text(json.dumps({"transformers_weights": "chosen.safetensors"}))
+        self.weight("text_encoder").write_bytes(b"")
+        (component / "chosen.safetensors").write_bytes(b"x")
+        self.assertEqual(identify(self.root), "ltx")
+
+    def test_valid_explicit_encoder_index_keeps_registration(self):
+        component = self.root / "text_encoder"
+        config = component / "config.json"
+        custom_index = "custom.safetensors.index.json"
+        config.write_text(json.dumps({"transformers_weights": custom_index}))
+        (component / custom_index).write_text(json.dumps(
+            {"metadata": {}, "weight_map": {"k": "custom-00001-of-00001.safetensors"}}))
+        shard = component / "custom-00001-of-00001.safetensors"
+        shard.write_bytes(b"x")
+        self.assertEqual(identify(self.root), "ltx")
+        shard.write_bytes(b"")
+        message = self.refused()
+        self.assertIn(shard.name, message)
+        self.assertTellsWhatToDo(message)
+
+
 class BrokenSplitTest(FolderTestCase):
     """索引を読めない、分割が欠けている、索引の無い分割だけの置き方は、作成のときに読み込めない。"""
 
