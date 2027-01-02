@@ -55,7 +55,7 @@ MODELS = (
     ("SD-Turbo（前の版の AI 作画）", "turbo", "sd-turbo"),
     ("NitroFusion2（AI 作画のきれいな絵）", "fine", "fine"),
 )
-GONE = ("sd-turbo", "wan", "wan22", "vace", "ltx")  # もう使わない生成モデル
+GONE = ("sd-turbo",)  # 実行経路がない旧モデルだけ
 MORE_MODELS = (("脚本と相談の AI（Qwen3）", "writer"), ("日本語の指示の翻訳", "translator"))
 BETWEEN = "  ／  "  # note の、場所と説明の間
 SHARED = "ほかのアプリ（AtelIer など）と共有の置き場です。"

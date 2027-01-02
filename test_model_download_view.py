@@ -426,9 +426,9 @@ class TestModelDownload(unittest.TestCase):
     def test_catalog_does_not_offer_unintegrated_downloads(self):
         catalog = ModelCatalogView(None)
         self.addCleanup(catalog.close)
-        chosen = {"wan22-a14b", "wan22-i2v-a14b", "minimax-h3"}  # 取得したら、そのまま選ぶ
+        chosen = {"wan22-a14b", "wan22-i2v-a14b", "minimax-h3", "wan21-diffusers", "wan22-diffusers", "vace13-diffusers", "ltx-diffusers"}  # 取得したら、そのまま選ぶ
         plain = {"fine-picture", "translator", "writer"}
-        # 映像の崩れやすい小さいモデルと、このアプリで使わない物は、新しく取得させない
+        # このアプリに実行経路がない物は、新しく取得させない
         for row, entry in enumerate(ENTRIES):
             catalog.entries.setCurrentRow(row)
             self.assertEqual(catalog.download.isEnabled(), entry.model_id in chosen | plain, entry.label)

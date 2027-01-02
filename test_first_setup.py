@@ -643,11 +643,11 @@ class ShownBeforeTest(Case):
 
 
     def test_ways_that_need_a_gpu_say_so_before_the_consent(self):
-        """資料絵の作り方は、GPU を使えないと分かったら作れない。同意の前に伝える。"""
+        """GPU 専用の生成経路は、GPU を使えないと分かったら作れない。同意の前に伝える。"""
         self.pc(gpu=True)
         self.pin(patch.object(getting_started, "needs_setup", return_value=True))
         editor = self.editor()
-        for engine, told in (("wan22", True), ("ltx", True), ("vace", True), ("wan", False), ("turbo", False), ("portrait", False)):
+        for engine, told in (("wan22", True), ("ltx", True), ("vace", True), ("wan", True), ("turbo", False), ("portrait", False)):
             with self.subTest(engine):
                 editor.start_instruction(Request("手を振る", None, 4, 24, str(self.root / "a.mp4"), engine=engine,
                                                  reference="絵.png"), from_chat=True)
