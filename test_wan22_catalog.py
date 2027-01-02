@@ -1,4 +1,5 @@
 from collections import namedtuple
+from dataclasses import replace
 import hashlib
 import io
 import json
@@ -14,7 +15,8 @@ from unittest.mock import patch
 from PySide6.QtCore import QEventLoop, QSettings, QTimer, Qt
 from PySide6.QtWidgets import QDialog
 from moviemaker.desktop import Editor, create_application
-from moviemaker import wan22_model_store as ltx
+from moviemaker import wan22_model_store, wan_i2v_model_store as ltx
+from moviemaker import video_model_store
 from moviemaker.local_video import configure
 from moviemaker.model_catalog import ENTRIES
 from moviemaker.model_catalog_view import ModelCatalogView
@@ -24,14 +26,14 @@ from moviemaker.model_download_view import ModelDownloadView
 class WanCatalogTest(unittest.TestCase):
     def test_official_manifest_capacity_refuses_before_download(self):
         DiskUsage = namedtuple("DiskUsage", "total used free")
-        with TemporaryDirectory() as d, patch.object(ltx.store, "_request_stream") as fetch:
-            with patch.object(ltx.store.shutil, "disk_usage",
-                              return_value=DiskUsage(ltx.TOTAL_BYTES, 1, ltx.TOTAL_BYTES-1)):
-                with self.assertRaisesRegex(ltx.store.ModelStoreError, f"{ltx.TOTAL_BYTES:,}"):
-                    ltx.download(cache=d, confirmed_revision=ltx.REVISION)
-            with patch.object(ltx.store, "_windows_volume_format", return_value="FAT32"):
-                with self.assertRaisesRegex(ltx.store.ModelStoreError, "4 GB"):
-                    ltx.download(cache=d, confirmed_revision=ltx.REVISION)
+        with TemporaryDirectory() as d, patch.object(wan22_model_store.store, "_request_stream") as fetch:
+            with patch.object(wan22_model_store.store.shutil, "disk_usage",
+                              return_value=DiskUsage(wan22_model_store.TOTAL_BYTES, 1, wan22_model_store.TOTAL_BYTES-1)):
+                with self.assertRaisesRegex(wan22_model_store.store.ModelStoreError, f"{wan22_model_store.TOTAL_BYTES:,}"):
+                    wan22_model_store.download(cache=d, confirmed_revision=wan22_model_store.REVISION)
+            with patch.object(wan22_model_store.store, "_windows_volume_format", return_value="FAT32"):
+                with self.assertRaisesRegex(wan22_model_store.store.ModelStoreError, "4 GB"):
+                    wan22_model_store.download(cache=d, confirmed_revision=wan22_model_store.REVISION)
             fetch.assert_not_called()
             self.assertEqual(list(Path(d).iterdir()), [])
 
@@ -51,18 +53,9 @@ class WanCatalogTest(unittest.TestCase):
     def _exercise_editor_catalog(self):
         app = create_application()
         payload = {f.path: f.path.encode() for f in ltx._FILES}
-        payload.update({
-            "model_index.json": b'{"_class_name":"WanPipeline","transformer_2":[null,null]}',
-            "transformer/config.json": b'{"_class_name":"WanTransformer3DModel","in_channels":48}',
-        })
-        # 分割された重みのインデックスは、登録のときに中身を読むので、同じフォルダーの分割を指す、読める中身にする
-        for path in [p for p in payload if p.endswith(".safetensors.index.json")]:
-            folder, stem = path.rsplit("/", 1)[0], path.rsplit("/", 1)[1][:-len(".safetensors.index.json")]
-            shards = sorted(q.rsplit("/", 1)[1] for q in payload
-                            if q.startswith(folder + "/" + stem + "-") and q.endswith(".safetensors"))
-            payload[path] = json.dumps({"metadata": {}, "weight_map": {f"w{i}": n for i, n in enumerate(shards)}}).encode()
-        files = tuple(ltx._Artifact(p,len(b),hashlib.sha256(b).hexdigest()) for p,b in payload.items())
-        self.assertEqual(len(files), 20)
+        sums = {hashlib.sha256(b).hexdigest(): b for b in payload.values()}
+        files = tuple(replace(f, size=len(payload[f.path]), sha256=hashlib.sha256(payload[f.path]).hexdigest()) for f in ltx._FILES)
+        count = len(files)
 
         def wait(view, stage):
             job = view.worker
@@ -86,9 +79,10 @@ class WanCatalogTest(unittest.TestCase):
         # Use real staging, hashing, and exclusive file publication. Disk-flush
         # latency on a hosted VM is not part of this synthetic UI assertion.
         with TemporaryDirectory() as d, patch.object(ltx,"_FILES",files), patch.object(
-            ltx.store,"_request_stream",side_effect=lambda f,**kw: io.BytesIO(payload[f.path])
+            ltx,"_FULL_FILES",files), patch.object(
+            video_model_store,"_request_stream",side_effect=lambda f,**kw: io.BytesIO(sums[f.sha256])
         ) as fetch, patch("moviemaker.model_download_view.shared_hub_dir",return_value=d), patch.object(
-            ltx.store.os, "fsync", return_value=None
+            video_model_store.os, "fsync", return_value=None
         ):
             settings=QSettings(str(Path(d)/"local.ini"),QSettings.IniFormat)
             editor=Editor(settings)
@@ -107,12 +101,11 @@ class WanCatalogTest(unittest.TestCase):
                     print("selected incomplete snapshot; starting simulated downloads", flush=True)
                     view.consent.setChecked(True)
                     view.download.click()
-                    wait(view, "20-file simulated download")
-                    self.assertIn("20点を照合済み",view.message.text())
-                    self.assertEqual(fetch.call_count,20)
-                    for call in fetch.call_args_list:
-                        self.assertEqual(call.kwargs["revision"],ltx.REVISION)
-                        self.assertEqual(call.kwargs["repository"],ltx.REPOSITORY)
+                    wait(view, "simulated download")
+                    self.assertIn(f"{count}点を照合済み",view.message.text())
+                    self.assertEqual(fetch.call_count,count)
+                    self.assertEqual({(call.kwargs["repository"], call.kwargs["revision"]) for call in fetch.call_args_list},
+                                     {item.source for item in files})
                     self.assertEqual(editor.video_backend(),original)
                     for path,data in payload.items():
                         self.assertEqual((root/path).read_bytes(),data)
@@ -125,7 +118,7 @@ class WanCatalogTest(unittest.TestCase):
                     bad.write_bytes(payload[bad.relative_to(root).as_posix()])
                     view.select.click()
                     wait(view, "verified selection")
-                    self.assertEqual(fetch.call_count,20)
+                    self.assertEqual(fetch.call_count,count)
                 except BaseException as exc:
                     errors.append(exc)
                     if view.worker is not None:
@@ -136,9 +129,9 @@ class WanCatalogTest(unittest.TestCase):
                 print("catalog dialog opened", flush=True)
                 try:
                     self.assertIsInstance(catalog,ModelCatalogView)
-                    catalog.entries.setCurrentRow(next(i for i,e in enumerate(ENTRIES) if e.model_id=="wan22-diffusers"))
+                    catalog.entries.setCurrentRow(next(i for i,e in enumerate(ENTRIES) if e.model_id=="wan22-i2v-a14b"))
                     self.assertTrue(catalog.download.isEnabled())
-                    self.assertIn("参照画像が必要", catalog.details.text())
+                    self.assertIn("資料絵から", catalog.details.text())
                     self.assertNotIn("テキスト", catalog.entries.currentItem().text())
                     catalog.download.click()
                 except BaseException as exc:
@@ -163,19 +156,19 @@ class WanCatalogTest(unittest.TestCase):
             print("catalog and download dialogs exited", flush=True)
             if errors:
                 raise errors[0]
-            self.assertEqual(editor.video_backend(),("wan22",str(root)))
+            self.assertEqual(editor.video_backend(),("wan14i",str(root)))
             reopened=Editor(settings)
             with patch.object(reopened,"start_instruction") as run:
                 reopened.sample_idle()
             request=run.call_args.args[0]
             self.assertTrue(request.anchor)
-            self.assertEqual(request.model_profile,"wan22-diffusers")
+            self.assertEqual(request.model_profile,"wan22-i2v-a14b")
             with patch.object(reopened,"start_instruction") as run:
                 reopened.chat.input.setPlainText("1秒。手を振る。")
                 reopened.chat.send()
             standard=run.call_args.args[0]
             self.assertFalse(standard.anchor)
-            self.assertEqual(standard.model_profile,"wan22-diffusers")
+            self.assertEqual(standard.model_profile,"wan22-i2v-a14b")
             final_shard = "text_encoder/model-00003-of-00003.safetensors"
             target = root / final_shard
             target.unlink()
@@ -187,26 +180,26 @@ class WanCatalogTest(unittest.TestCase):
             target.write_bytes(payload[final_shard])
             env = {}
             configure(vars(standard), env)
-            self.assertEqual(env, {"MOVIEMAKER_WAN22": str(root), "HF_HUB_OFFLINE": "1"})
-            self.assertEqual(fetch.call_count,20)
+            self.assertEqual(env, {"MOVIEMAKER_WAN14_PICTURE": str(root), "HF_HUB_OFFLINE": "1"})
+            self.assertEqual(fetch.call_count,count)
             for picked in (root, root / ".." / root.name):
                 with patch("moviemaker.desktop.QFileDialog.getExistingDirectory", return_value=str(picked)):
                     reopened.change_weights()
-                self.assertEqual(reopened.video_backend(),("wan22",str(root)))
+                self.assertEqual(reopened.video_backend(),("wan14i",str(root)))
                 with patch.object(reopened,"start_instruction") as run:
                     reopened.retry_video()
                 new = run.call_args.args[0]
-                self.assertEqual(new.model_profile,"wan22-diffusers")
+                self.assertEqual(new.model_profile,"wan22-i2v-a14b")
                 target.unlink()
                 with self.assertRaisesRegex(ValueError,"model-0000"):
                     configure(vars(new),{})
                 target.write_bytes(payload[final_shard])
                 self.assertEqual(fetch.call_count,len(files))
             restored=Editor(settings)
-            self.assertEqual(restored.video_backend(),("wan22",str(root)))
-            self.assertEqual(restored._model_profile("wan22",str(root)),"wan22-diffusers")
+            self.assertEqual(restored.video_backend(),("wan14i",str(root)))
+            self.assertEqual(restored._model_profile("wan14i",str(root)),"wan22-i2v-a14b")
             restored.close()
-            manual_root = root.parent.parent / "manual-fixture"
+            manual_root = root.parent.parent / "manual-fixture" / root.parent.name / "own"  # 中身が見本なので、種類は置き場の名前から分かる
             shutil.copytree(root,manual_root)
             self.assertTrue(reopened._select_native_video_folder(manual_root))
             with patch.object(reopened,"start_instruction") as run:
@@ -215,10 +208,10 @@ class WanCatalogTest(unittest.TestCase):
             self.assertEqual(manual.model_profile,"")
             env = {}
             configure(vars(manual), env)
-            self.assertEqual(env, {"MOVIEMAKER_WAN22": str(manual_root)})
+            self.assertEqual(env, {"MOVIEMAKER_WAN14_PICTURE": str(manual_root)})
             env={}
             configure(vars(request),env)
-            self.assertEqual(env,{"MOVIEMAKER_WAN22":str(root), "HF_HUB_OFFLINE": "1"})
+            self.assertEqual(env,{"MOVIEMAKER_WAN14_PICTURE":str(root), "HF_HUB_OFFLINE": "1"})
             reopened.close()
             editor.close()
 

@@ -350,7 +350,7 @@ class ModelCatalogView(QDialog):
         """一覧に出すモデルか。"""
         if self.tag.currentIndex() > 0 and self.tag.currentText() not in entry.tags:
             return False
-        # 新しくは勧めない物は、取得してある（途中を含む）か、名指しで開いたときにだけ見せる
+        # もう使わない物は、取得してある（途中を含む）か、名指しで開いたときにだけ見せる
         return not entry.retired or self.states[entry] != NOT_YET or entry.model_id == self.asked
 
     def sift(self):
@@ -365,7 +365,7 @@ class ModelCatalogView(QDialog):
             self.entries.setCurrentRow(-1)
         elif self.entries.currentRow() not in rows:
             # 開いたときと同じく、取得のボタンがすぐ押せる物を先に選ぶ
-            self.entries.setCurrentRow(next((row for row in rows if ENTRIES[row].model_id in DOWNLOADABLE), rows[0]))
+            self.entries.setCurrentRow(next((row for row in rows if ENTRIES[row].model_id in DOWNLOADABLE and not ENTRIES[row].retired), rows[0]))
         self.entries.scrollToItem(self.entries.currentItem())
 
     def look(self):
@@ -421,8 +421,9 @@ class ModelCatalogView(QDialog):
         entry = ENTRIES[row]
         self.details.setText(described(entry))
         self.source.setEnabled(entry.source is not None)
-        self.download.setEnabled(entry.model_id in DOWNLOADABLE)
-        self.own.setEnabled(entry.model_id in DOWNLOADABLE)
+        takes = entry.model_id in DOWNLOADABLE and not entry.retired  # もう使わない物は、削除だけができる
+        self.download.setEnabled(takes)
+        self.own.setEnabled(takes)
 
     def open_own(self):
         """持っているファイルを探し、足りない分を取得する画面へ続ける。"""

@@ -1,6 +1,6 @@
 """インストーラーに入れるモデルの一式（dist/models）を作り、置き、取り、確かめる。
 
-最初の動画に要るモデルを利用者の PC で取得させると、回線・プロキシ・配布元の遮断のどれか 1 つで止まる。
+翻訳・補間・超解像のモデルを利用者の PC で取得させると、回線・プロキシ・配布元の遮断のどれか 1 つで止まる。
 ここで配れる形に作り直し、固定のタグ（bundled_models.TAG）の Release に 1 回だけ置く。リリースのたびに配布元から
 取り直して作ると、配布元が消えたり変わったりした日に、アプリを配れなくなる。
 
@@ -15,7 +15,6 @@
 make には、同梱する AI 用の Python（tools/build_ai_python.py の一式）と、onnx==1.24.0 が要る。ほかは、ふつうの Python 3.12 で動く。
 
 作り直す物と、その理由:
-- SD-Turbo: 16 ビットのままだと、Release の 1 ファイルの上限（2 GiB）に入らないので、8 ビットにする（moviemaker/light_model.py）
 - 翻訳と補間: 前から取得させている ONNX のファイルは、配布元に許諾の記載が無い。許諾の明らかな元の重みから、ここで作る。
   翻訳の重みは 32 ビットのまま入れる。16 ビットにすると半分の大きさになるが、訳文が変わることがある
 - 超解像: 配布元の物をそのまま入れる
@@ -35,7 +34,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from moviemaker import bundled_models, flowing, parallax, portrait, translator_model_store, turbo_model_store  # noqa: E402
+from moviemaker import bundled_models, flowing, parallax, portrait, translator_model_store  # noqa: E402
 
 HUB = "https://huggingface.co/{}/resolve/{}/{}"
 RIFE_ZIP = ("https://drive.usercontent.google.com/download?id=1Smy6gY7BkS_RzCjPCbMEy-TsX8Ma5B0R&export=download&confirm=t",
@@ -72,25 +71,6 @@ def fetch(url, sha256, path):
                 raise SystemExit(f"取得できませんでした: {error}")
             print(f"{error}。{wait} 秒待って、もう一度試します。", flush=True)
             time.sleep(wait)
-
-
-def make_turbo(cache, place):
-    """文を読む部品と絵を描く部品を 8 ビットにする。絵に戻す部品（VAE）は小さいので、16 ビットのまま入れる。"""
-    from safetensors.torch import load_file, save_file
-    from moviemaker.light_model import pack, packs
-    model = turbo_model_store
-    for item in model._FILES:
-        source = fetch(HUB.format(model.REPOSITORY, model.REVISION, item.path), item.sha256, cache / "sd-turbo" / item.path)
-        target = place / item.path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not item.path.startswith(("text_encoder/model", "unet/diffusion")):
-            shutil.copyfile(source, target)
-            continue
-        small = {}
-        for name, weight in load_file(source).items():
-            small.update(pack(name, weight) if packs(name, weight) else {name: weight.contiguous()})
-        save_file(small, target.with_name(target.name.replace(".fp16.", ".light.")),
-                  metadata={"modified": "8-bit integer weights with one scale per output; made from the fp16 weights of SD-Turbo"})
 
 
 def rife_network():
@@ -263,7 +243,6 @@ def make(place, cache):
     if place.exists():
         shutil.rmtree(place)
     place.mkdir(parents=True)
-    make_turbo(cache, place / bundled_models.TURBO)
     make_translator(cache, place / bundled_models.TRANSLATOR)
     make_rife(cache, place / bundled_models.RIFE)
     name, _, sha256 = portrait.SR_MODELS["general"]

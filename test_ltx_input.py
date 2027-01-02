@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import os
 import unittest
 from unittest.mock import patch
 
@@ -81,7 +82,9 @@ class LtxInputTest(unittest.TestCase):
                     before=len(window.conversation.entries)
                     # AI の準備がまだの Windows では、作成の代わりに準備を勧める窓が出る。ここで確かめるのは
                     # 作成を始めたあとの文なので、準備の状態は、この PC に任せずに「済み」に決める
+                    # 前の版のモデルは、場所を環境変数で示した人だけが使う
                     with patch("moviemaker.desktop.InstructionJob") as job, \
+                            patch.dict(os.environ, MOVIEMAKER_LTX=d, MOVIEMAKER_WAN22=d), \
                             patch("moviemaker.getting_started.needs_setup", return_value=False), \
                             patch("moviemaker.first_setup.model_ready", return_value=True), \
                             patch("moviemaker.getting_started.video_model_blocked", return_value=""):

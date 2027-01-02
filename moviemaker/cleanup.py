@@ -46,15 +46,16 @@ KINDS = (
 MODELS = (
     ("Wan 2.2 A14B（文章から動画）", "wan_a14b", "wan14"),
     ("Wan 2.2 A14B（画像から動画）", "wan_i2v", "wan14i"),
-    ("MiniMax H3（資料絵から動画）", "minimax_h3", "h3"),
+    ("MiniMax H3（文章・画像から動画）", "minimax_h3", "h3"),
     ("Wan 2.1（文章から動画）", "wan21", "wan"),
     ("Wan 2.2（資料絵から動画）", "wan22", "wan22"),
     ("Wan VACE（資料絵から動画）", "vace", "vace"),
     ("LTX-Video", "ltx", "ltx"),
     ("Wan 2.2 5B の配布ファイル", "video", ""),
-    ("SD-Turbo（AI 作画）", "turbo", "turbo"),
+    ("SD-Turbo（前の版の AI 作画）", "turbo", "sd-turbo"),
     ("NitroFusion2（AI 作画のきれいな絵）", "fine", "fine"),
 )
+GONE = ("sd-turbo", "wan", "wan22", "vace", "ltx")  # もう使わない生成モデル
 MORE_MODELS = (("脚本と相談の AI（Qwen3）", "writer"), ("日本語の指示の翻訳", "translator"))
 BETWEEN = "  ／  "  # note の、場所と説明の間
 SHARED = "ほかのアプリ（AtelIer など）と共有の置き場です。"
@@ -438,10 +439,10 @@ def models(where, check):
             continue
         used = where.last_used.get(engine)
         told = f"最後に使ったのは {time.strftime('%Y/%m/%d', time.localtime(used))} です。" if used else "使った記録はありません。"
-        also = "短編の「SD-Turbo」でも使います。" if engine == "turbo" else "短編の「きれいな絵」でも使います。" if engine == "fine" else ""
+        also = "短編の「きれいな絵」でも使います。" if engine == "fine" else "今の版では使いません。" if engine in GONE else ""
         if freed < size:
             told += f"約 {gigabytes(size - freed)} は、ほかのモデルと同じファイルなので、ここだけを消しても、その分の空きは増えません。"
-        yield Item("models", title, f"{root}  ／  また使うときは、約 {gigabytes(size)} の取得が要ります。{SHARED if shared else ''}{told}{also}",
+        yield Item("models", title, f"{root}  ／  {"" if engine in GONE else f"また使うときは、約 {gigabytes(size)} の取得が要ります。"}{SHARED if shared else ''}{told}{also}",
                    freed, str(root), _marked(path for path, *_ in found))
 
 

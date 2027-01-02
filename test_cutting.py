@@ -713,7 +713,7 @@ class MotionTest(unittest.TestCase):
         self.assertEqual(overlap_frames([bytes(16)]*10,[bytes(16)]*10),0)
         a,b = replace(self.clip,end=1700), replace(self.clip,start=1300,join="動作を合わせる")
         m = Movie((a,b))
-        self.assertIsNone(continue_movie(m,0,self.root/"skip.mp4",True,"turn",1,"vace_cpu",
+        self.assertIsNone(continue_movie(m,0,self.root/"skip.mp4",True,"turn",1,"wan14i",
                                          lambda _:None,lambda:False,True))
         out = self.root/"match.mp4"
         render(m,out,preview=True)
@@ -726,26 +726,28 @@ class MotionTest(unittest.TestCase):
         self.assertAlmostEqual(probe(out).duration,6.2,delta=.05)
 
     def test_context_frames_fit_the_clip_that_will_be_made(self):
-        # 手掛かりのコマの中央の 832x468 が、できる動画に重なる。比の違う映像も、その中に収める。
+        # 渡すコマの中央（832x468、MiniMax H3 は 852x480）が、できる動画に重なる。比の違う映像も、その中に収める。
         from PIL import Image
         from moviemaker.cutting import continue_movie
-        for name, shape, seen in (("4x3", "320x240", (624, 468)), ("16x9", "320x180", (832, 468))):
+        for name, shape, engine, drawn, seen in (
+                ("4x3", "320x240", "wan14i", (832, 480), (624, 468)), ("16x9", "320x180", "wan14i", (832, 480), (832, 468)),
+                ("4x3", "320x240", "h3", (864, 480), (640, 480)), ("16x9", "320x180", "h3", (864, 480), (852, 480))):
             path = self.root / f"{name}.mp4"
-            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=white:s={shape}:r=30:d=1", str(path)],
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=white:s={shape}:r=30:d=1", str(path)],
                            check=True)
             found = []
-            def stop(req, dest, check, stage, context):
-                for edge in (context["left"][0], context["right"][0]):
+            def stop(req, dest, check, stage, ending=""):
+                for edge in (req.reference, ending):
                     with Image.open(edge) as frame:
                         found.append((frame.size, frame.convert("L").point(lambda v: 255 * (v > 127)).getbbox()))
                 raise InterruptedError
             clip = probe(path)
-            with self.subTest(name), patch("moviemaker.ai_movie.generate", side_effect=stop):
+            with self.subTest(name, engine=engine), patch("moviemaker.ai_movie.generate", side_effect=stop):
                 with self.assertRaises(InterruptedError):
-                    continue_movie(Movie((clip, clip)), 0, self.root / "new.mp4", True, "歩く", 1, "vace_cpu",
+                    continue_movie(Movie((clip, clip)), 0, self.root / "new.mp4", True, "歩く", 1, engine,
                                    lambda _: None, lambda: False)
-                left, top = (832 - seen[0]) // 2, (480 - seen[1]) // 2
-                self.assertEqual(found, [((832, 480), (left, top, left + seen[0], top + seen[1]))] * 2)
+                left, top = (drawn[0] - seen[0]) // 2, (drawn[1] - seen[1]) // 2
+                self.assertEqual(found, [(drawn, (left, top, left + seen[0], top + seen[1]))] * 2)
 
     def test_context_frames_are_the_ones_at_the_ends_of_the_clips(self):
         # 3 秒から 8 秒までコマが来ない動画。前の区間は 6 秒で終わるので、終わりの絵は 3 秒目の物になる。
@@ -757,8 +759,8 @@ class MotionTest(unittest.TestCase):
                         "-fps_mode", "vfr", "-c:v", "libx264", str(path)], check=True)
         clip = probe(path)
         shades = []
-        def stop(req, dest, check, stage, context):
-            for name in context["left"] + context["right"]:
+        def stop(req, dest, check, stage, ending=""):
+            for name in (req.reference, ending):
                 with Image.open(name) as frame:
                     shades.append(frame.convert("L").getpixel((416, 240)))
             raise InterruptedError
@@ -767,8 +769,8 @@ class MotionTest(unittest.TestCase):
             with self.subTest(speed), patch("moviemaker.ai_movie.generate", side_effect=stop):
                 with self.assertRaises(InterruptedError):
                     continue_movie(Movie((replace(clip, end=6000, speed=speed), replace(clip, start=6000, speed=speed))), 0,
-                                   self.root / "new.mp4", True, "歩く", 1, "vace_cpu", lambda _: None, lambda: False)
-                self.assertEqual(len(shades), 9)
+                                   self.root / "new.mp4", True, "歩く", 1, "wan14i", lambda _: None, lambda: False)
+                self.assertEqual(len(shades), 2)
                 self.assertTrue(all(50 < v < 130 for v in shades), shades)
 
     def test_the_same_motion_check_reads_the_ends_of_the_clips(self):
@@ -785,7 +787,7 @@ class MotionTest(unittest.TestCase):
     def test_a_lost_save_folder_is_told_before_making_the_joining_video(self):
         from moviemaker.cutting import continue_movie
         with patch("moviemaker.ai_movie.generate") as generate, self.assertRaisesRegex(ValueError, "保存先のフォルダーが見つかりません"):
-            continue_movie(Movie((self.clip, self.clip)), 0, self.root / "無い" / "new.mp4", True, "歩く", 1, "vace_cpu",
+            continue_movie(Movie((self.clip, self.clip)), 0, self.root / "無い" / "new.mp4", True, "歩く", 1, "wan14i",
                            lambda _: None, lambda: False)
         generate.assert_not_called()
 

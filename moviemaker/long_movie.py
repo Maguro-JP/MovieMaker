@@ -55,7 +55,7 @@ VIEWS = ("", "クローズアップ", "遠景", "横からの構図", "俯瞰", 
 
 
 def longest(engine):
-    return LONGEST if engine in TEXT else LONGEST_FROM_PICTURE
+    return LONGEST if engine in (*TEXT, "h3") else LONGEST_FROM_PICTURE
 
 
 _MINUTES = re.compile(r"[\s　。、]{1,3}(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}分(?:半|間)?(?:\s{0,3}(?<![0-9０-９])[0-9０-９]{1,6}\s{0,3}秒間?)?[\s　。、]{0,3}$")
@@ -233,7 +233,7 @@ def pictures(parts):
 
 def _once(req):
     """見本の計算が、1 本の動画で 1 回で済むか。作り直しでは、前の動画の見本の数値が残っていない。"""
-    return req.engine == "turbo" and req.density == fine_choice.FINE and not req.redo
+    return req.engine == "turbo" and req.density != own_picture.OWN and not req.redo
 
 
 def remade(req, parts):
@@ -303,7 +303,7 @@ def plan_note(req):
                  f"{req.redo}〜{last} 場面目")
         return f"{len(parts)} 場面のうち、{which}を作り直します。前の動画は残ります。\n{req.redo}. {_shown(text)}（{seconds}秒）"
     rows = [f"{at}. {_shown(text)}（{seconds}秒）" for at, (text, seconds) in enumerate(parts, 1)]
-    how = (GOES if follower(req) else EACH if req.engine in TEXT and req.engine not in SAME_LOOK else
+    how = (GOES if goes_on(req) else EACH if req.engine in TEXT and req.engine not in SAME_LOOK else
            SAME if req.engine in SAME_LOOK and several(parts) else "")
     if clothes := worn(req):
         how += CLOTHES.format(clothes="、".join(f"{who}は「{what}」" for who, what in clothes.items()))
@@ -509,7 +509,7 @@ def _work(req, parts, at):
         return parts[at - 1][1]  # 動画モデルは、長さに応じて時間がかかる
     if at != req.redo and _same_picture(req, parts, at):
         # 動く物があれば、絵は描かずに、コマだけを作り直す。無ければ、前の場面の映像を折り返すだけで、すぐ終わる
-        return (.2 if req.density == fine_choice.FINE else .5) if moving_things(req.prompt) else 0
+        return (.5 if req.density == own_picture.OWN else .2) if moving_things(req.prompt) else 0
     return 2 if at > 1 and several(parts) and not _once(req) else 1  # 2 場面目からは、見本も計算する
 
 

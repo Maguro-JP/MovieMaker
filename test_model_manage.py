@@ -448,7 +448,7 @@ class HelperTest(ScreenCase):
 
     def test_a_model_in_another_place_is_not_offered_again(self):
         """ほかのアプリが取得した物を、そのまま使えるのに「取得できます」と出すと、同じ物をもう一度取得させる。"""
-        for model_id, module in (("sd-turbo", turbo), ("writer", writer)):
+        for model_id, module in (("writer", writer),):
             with self.subTest(model_id):
                 root = self.shared(module)
                 window = self.open(select=model_id)

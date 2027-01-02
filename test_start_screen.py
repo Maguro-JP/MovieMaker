@@ -49,7 +49,7 @@ class Case(unittest.TestCase):
             self.enterContext(patch.object(first_setup, name, return_value=True))
         self.enterContext(patch.object(video_preflight, "nvidia_absent", return_value=False))
         # 「きれいな絵」の勧めと欄は、メモリーの大きさと取得の有無で変わる。勧めは test_fine_choice.py で確かめる
-        self.enterContext(patch.object(fine_model_store, "total_memory", return_value=4 * 2 ** 30))
+        self.enterContext(patch.object(fine_model_store, "total_memory", return_value=16 * 2 ** 30))
         self.offer = self.enterContext(patch.object(getting_started, "offer_setup"))
         self.job = self.enterContext(patch("moviemaker.desktop.InstructionJob"))
 
@@ -394,7 +394,7 @@ class ChosenModelTest(Case):
 
     def test_text_is_made_without_a_picture_and_the_choice_stays(self):
         for ready in (False, True):
-            for engine in ("portrait", "wan22", "ltx", "vace"):
+            for engine in ("portrait", "wan14i"):
                 with self.subTest(engine, ready=ready):
                     self.gpu.return_value = (ready, "")
                     self.state.return_value = ("gpu" if ready else "cpu", "")
@@ -421,7 +421,7 @@ class ChosenModelTest(Case):
 
     def test_the_next_text_in_the_chat_is_made_the_same_way(self):
         for ready in (False, True):
-            for engine in ("portrait", "wan22", "ltx", "vace") + (() if ready else ("wan",)):
+            for engine in ("portrait", "wan14i") + (() if ready else ("wan14",)):
                 with self.subTest(engine, ready=ready):
                     self.gpu.return_value = (ready, "")
                     self.state.return_value = ("gpu" if ready else "cpu", "")
@@ -435,7 +435,7 @@ class ChosenModelTest(Case):
                         self.finish(editor, str(self.root / "1.mp4"))
                     editor._preview_dialog = None
                     self.assertNotIn("「指示」タブを使います", self.replies(editor)[-1])
-                    self.assertEqual(editor.art_button.isVisible(), engine != "wan")
+                    self.assertEqual(editor.art_button.isVisible(), engine != "wan14")
                     editor._setup_changed()  # 「はじめに」を開いて閉じても変わらない
                     with patch.object(editor, "open_studio") as studio:
                         editor.chat.input.setPlainText("雪の森を小さなキツネが歩く 4秒")
@@ -454,7 +454,7 @@ class ChosenModelTest(Case):
 
     def test_a_choice_made_after_the_first_movie_is_kept(self):
         editor = self.editor()
-        editor._settings.setValue("video/nativeSelected", "vace")
+        editor._settings.setValue("video/nativeSelected", "wan14i")
         editor._pick_default_model()
         editor.start_input.setPlainText(TEXT)
         editor.start_chat.click()
@@ -469,30 +469,30 @@ class ChosenModelTest(Case):
     def test_a_declined_text_leaves_the_choice_shown(self):
         self.needs.return_value = True
         editor = self.editor()
-        editor._settings.setValue("video/nativeSelected", "ltx")
+        editor._settings.setValue("video/nativeSelected", "wan14i")
         editor._pick_default_model()
         editor.start_input.setPlainText(TEXT)
         editor.start_chat.click()
         self.offer.call_args.args[2](getting_started.SETUP_LATER)
-        self.assertEqual(editor.video_mode.currentData(), "ltx")
+        self.assertEqual(editor.video_mode.currentData(), "wan14i")
 
     def test_chosen_picture_uses_the_chosen_way(self):
-        editor = self.editor(prepare=lambda e: e.video_mode.setCurrentIndex(e.video_mode.findData("vace")))
+        editor = self.editor(prepare=lambda e: e.video_mode.setCurrentIndex(e.video_mode.findData("wan14i")))
         editor.artwork = self.png("絵")
         with patch.object(editor, "start_instruction") as start:
             editor.start_input.setPlainText("ゆっくり手を振る 4秒")
             editor.start_chat.click()
-        self.assertEqual(start.call_args.args[0].engine, "vace")
+        self.assertEqual(start.call_args.args[0].engine, "wan14i")
         self.assertEqual(start.call_args.args[0].reference, editor.artwork)
 
     def test_chosen_wan_that_this_pc_cannot_use_does_not_stop_the_text(self):
         editor = self.editor()
-        editor._settings.setValue("video/nativeSelected", "wan")
+        editor._settings.setValue("video/nativeSelected", "wan14")
         editor._pick_default_model()
         editor.start_input.setPlainText(TEXT)
         editor.start_chat.click()
         self.assertEqual(self.job.call_args.args[0].engine, "turbo")
-        self.assertEqual(editor._settings.value("video/nativeSelected"), "wan")
+        self.assertEqual(editor._settings.value("video/nativeSelected"), "wan14")
 
     def test_setup_picks_the_way_for_the_first_movie(self):
         self.needs.return_value = True
@@ -644,18 +644,18 @@ class AfterSetupTest(Case):
     """準備の窓を通ったあとの 1 本目も、続けて作る 2 本目と同じに扱う。"""
 
     def start(self, text, asked="turbo"):
-        """何も選んでいない人（AI 作画）か、GPU の PC で Wan 2.1 を選んだ人が、準備の窓を通って 1 本目を頼むまで。"""
+        """何も選んでいない人（AI 作画）か、GPU の PC で Wan 2.2 A14B を選んだ人が、準備の窓を通って 1 本目を頼むまで。"""
         self.needs.return_value = True
 
         def choose(editor):
-            editor._settings.setValue("video/nativeSelected", asked if asked == "wan" else "")
+            editor._settings.setValue("video/nativeSelected", asked if asked == "wan14" else "")
             editor._pick_default_model()
         editor = self.editor(prepare=choose)
         editor.start_input.setPlainText(text)
         editor.start_chat.click()
         self.assertEqual(self.offer.call_args.kwargs["plan"].asked, asked)
         self.needs.return_value = False
-        kind = "gpu" if asked == "wan" else "cpu"
+        kind = "gpu" if asked == "wan14" else "cpu"
         self.gpu.return_value, self.state.return_value = (kind == "gpu", ""), (kind, "")
         self.offer.call_args.args[1]()
         self.settle()
@@ -666,7 +666,7 @@ class AfterSetupTest(Case):
         self.state.return_value = ("", "")
 
     def test_first_and_second_movies_have_the_same_rate(self):
-        for engine, rate in (("turbo", 24), ("wan", 60)):
+        for engine, rate in (("turbo", 24), ("wan14", 60)):
             with self.subTest(engine):
                 self.state.return_value = ("", "")
                 editor = self.start(TEXT, engine)
@@ -706,7 +706,7 @@ class EmptyTextTest(Case):
 class PictureModelTest(Case):
     """資料絵が要る生成モデルを選んだまま開き直した人の、チャットの文だけの頼み。"""
 
-    def refused(self, key="vace"):
+    def refused(self, key="wan14i"):
         """絵を描けない間（AI の準備が済む前）に送って、断られた画面。絵を描ける PC では、断らずに、文章から最初の絵を描いて始める。"""
         state = self.state.return_value
         self.state.return_value = ("", "")
@@ -730,7 +730,7 @@ class PictureModelTest(Case):
         """資料絵を選んでいなければ、断らずに、文章から最初の絵を描いて、その絵から動画にする。"""
         self.state.return_value = ("gpu", "")
         self.gpu.return_value = (True, "")
-        for key in ("vace", "wan22", "wan14i"):
+        for key in ("wan14i",):
             with self.subTest(key):
                 self.job.reset_mock()
                 editor = self.sent(key)
@@ -744,7 +744,7 @@ class PictureModelTest(Case):
                 self.assertEqual(editor.video_mode.currentData(), key)
 
     def test_the_refusal_tells_why_and_one_press_makes_it_from_the_text(self):
-        for key, name in (("vace", "Wan VACE"), ("portrait", "立ち絵の待機"), ("wan22", "Wan 2.2")):
+        for key, name in (("wan14i", "Wan 2.2 A14B"), ("portrait", "立ち絵の待機")):
             with self.subTest(key):
                 self.job.reset_mock()
                 editor = self.refused(key)
@@ -812,7 +812,7 @@ class PictureModelTest(Case):
 
     def test_a_refused_change_of_the_movie_before_is_made_by_one_press(self):
         editor = self.editor()
-        editor._settings.setValue("video/nativeSelected", "vace")
+        editor._settings.setValue("video/nativeSelected", "wan14i")
         self.shut(editor)
         editor = self.editor()
         editor.last_video = self.movie()
@@ -901,7 +901,7 @@ class PictureModelTest(Case):
 
     def test_the_refusal_is_read_from_its_first_line_in_a_low_window(self):
         for size in ((700, 470), (1024, 700)):
-            for key in ("vace", "portrait", "wan22"):
+            for key in ("portrait", "wan14i"):
                 with self.subTest(size=size, key=key):
                     self.state.return_value = ("", "")  # 絵を描ける PC では、断らずに、文章から最初の絵を描いて始める
                     editor = self.editor()
@@ -1141,7 +1141,7 @@ class RedoSceneTest(Case):
     def test_an_idle_picture_movie_keeps_its_way_in_the_history(self):
         """元の姿勢に戻る動画は、どの場面も資料絵から始まる。記録に無いと、選び直したあとに、後ろの場面まで作り直す。"""
         editor, before = self.made()
-        request = Request("呼吸する。元の姿勢に戻る", None, 12, 24, str(self.root / "idle.mp4"), engine="wan22", reference=self.png("art"), anchor=True,
+        request = Request("呼吸する。元の姿勢に戻る", None, 12, 24, str(self.root / "idle.mp4"), engine="wan14i", reference=self.png("art"), anchor=True,
                           size=(768, 512), stabilize=True)
         shutil.copy(before.destination, request.destination)
         self.job.reset_mock()

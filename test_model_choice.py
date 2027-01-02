@@ -86,13 +86,13 @@ class ModelChoiceTest(unittest.TestCase):
             ram = re.search(r"メモリー (\d+) GB", entry.needs)
             here = entry.availability != model_catalog.FETCHED_ONLY
             facts = {
-                "文章から": here and ("テキスト" in entry.purpose or "AI 作画" in entry.purpose),
-                "資料絵から": here and "画像" in entry.purpose,
+                "文章から": here and ("テキスト" in entry.purpose or "AI 作画" in entry.purpose) and not entry.retired,
+                "資料絵から": here and "画像" in entry.purpose and not entry.retired,
                 "GPU 不要": "GPU なしで動く" in entry.needs,
                 "NVIDIA の GPU": "NVIDIA の GPU" in entry.needs,
                 "お勧め": "お勧め" in entry.suits,
                 "形が崩れにくい": "形が崩れにく" in entry.summary,
-                "軽い": entry.size < 5_000_000_000,
+                "軽い": entry.size < 5_000_000_000 and not entry.retired,
                 "時間がかかる": "分ほどかかります" in entry.summary,
                 "商用可": entry.terms == "Apache License 2.0",
                 "条件を確認": "条件を確かめて" in entry.terms,
@@ -132,7 +132,7 @@ class ModelChoiceTest(unittest.TestCase):
         self.assertEqual(self.shown(window), list(ENTRIES))
 
     def test_the_chosen_model_stays_when_it_has_the_tag(self):
-        window = self.opened(select="vace13-diffusers")
+        window = self.opened(select="wan22-i2v-a14b")
         row = window.entries.currentRow()
         window.tag.setCurrentText("資料絵から")
         self.assertEqual(window.entries.currentRow(), row)
@@ -140,7 +140,7 @@ class ModelChoiceTest(unittest.TestCase):
     def test_after_choosing_a_tag_a_model_can_be_fetched_at_once(self):
         window = self.opened()
         window.tag.setCurrentText("GPU 不要")
-        self.assertEqual(ENTRIES[window.entries.currentRow()].model_id, "sd-turbo")
+        self.assertEqual(ENTRIES[window.entries.currentRow()].model_id, "fine-picture")
         self.assertTrue(window.download.isEnabled())
 
     def test_a_tag_without_models_says_so_and_can_be_undone(self):
@@ -172,7 +172,7 @@ class ModelChoiceTest(unittest.TestCase):
         window.tag.setCurrentText("GPU 不要")
         kept = self.shown(window)
         for entry in ENTRIES:
-            window.mark(entry, "  ·  取得済み" if entry.model_id else "")
+            window.mark(entry, "  ·  取得済み" if entry.model_id and not entry.retired else model_catalog_view.NOT_YET)
         self.assertEqual(self.shown(window), kept)
 
     def test_the_tag_can_be_chosen_with_the_keyboard(self):

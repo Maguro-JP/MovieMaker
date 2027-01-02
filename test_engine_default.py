@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication
 
 APP = QApplication.instance() or QApplication(["mm"])
 
-from moviemaker import first_setup, getting_started  # noqa: E402
+from moviemaker import first_setup, getting_started, minimax_h3  # noqa: E402
 from moviemaker.instruction import Instructions  # noqa: E402
 
 
@@ -24,10 +24,10 @@ class EngineDefaultTest(unittest.TestCase):
         self.assertEqual(form.engine.currentData(), "wan14")
 
     def test_best_way_that_needs_no_download_is_selected(self):
-        """Wan 2.1 は、チャットと同じく、取得まで済んでいるときだけ。AI 作画も、何も取得せずに作れるときだけにする。"""
-        for gpu, draws, models, engine in ((True, True, ("turbo", "wan", "ja"), "wan"), (True, True, ("turbo", "ja"), "turbo"),
+        """動画モデルは、チャットと同じく、取得まで済んでいるときだけ。形の崩れやすい Wan 2.1 は、取得してあっても選ばない。"""
+        for gpu, draws, models, engine in ((True, True, ("turbo", "wan", "wan14", "ja"), "wan14"), (True, True, ("turbo", "wan", "ja"), "turbo"),
                                            (False, True, ("turbo", "wan", "ja"), "turbo"), (True, True, ("ja",), "simple"),
-                                           (False, True, ("turbo",), "simple"), (False, False, ("turbo", "wan", "ja"), "simple")):
+                                           (False, True, ("turbo",), "turbo"), (False, False, ("turbo", "wan", "ja"), "simple")):
             with self.subTest(gpu=gpu, draws=draws, models=models), \
                     patch.object(getting_started, "gpu_ready", return_value=(gpu, "")), \
                     patch.object(getting_started, "can_draw", return_value=draws), \
@@ -35,6 +35,15 @@ class EngineDefaultTest(unittest.TestCase):
                     patch.object(first_setup, "translator_ready", return_value="ja" in models):
                 form = Instructions()
                 self.assertEqual(form.engine.currentData(), engine)
+
+    def test_the_best_model_comes_first_where_it_works(self):
+        with patch.object(minimax_h3, "blocked", return_value=""), patch.object(getting_started, "gpu_ready", return_value=(True, "")), \
+                patch.object(first_setup, "model_ready", return_value=True):
+            self.assertEqual(Instructions().engine.currentData(), "h3")
+            self.assertEqual(getting_started.first_engine(), "h3")
+        for reason in ("GPU がありません。", "Windows 版だけ"):  # 動かない PC では、選ばせない
+            with patch.object(minimax_h3, "blocked", return_value=reason), patch.object(first_setup, "model_ready", return_value=True):
+                self.assertNotEqual(getting_started.first_engine(), "h3")
 
     def test_default_changes_when_the_gpu_is_known_not_to_work(self):
         for text, engine in (("", "turbo"), ("海辺を犬が走る", "wan14")):  # 書き始めた人の作り方は、黙って替えない
@@ -63,9 +72,9 @@ class EngineDefaultTest(unittest.TestCase):
 
 
 class WanLengthTest(unittest.TestCase):
-    """AI 動画（Wan 2.1）は 5 秒分のコマしか作れない。それより長い動画は、動きを遅くして作らずに断る。"""
+    """AI 動画（Wan 2.2 A14B）は 5 秒分のコマしか作れない。それより長い動画は、動きを遅くして作らずに断る。"""
 
-    def form(self, engine="wan"):
+    def form(self, engine="wan14"):
         with patch.object(getting_started, "gpu_ready", return_value=(False, "")):
             form = Instructions()
         form.prompt.setPlainText("雪山の上にオーロラが揺れる")
@@ -75,7 +84,7 @@ class WanLengthTest(unittest.TestCase):
     def test_limit_matches_the_story_scenes(self):
         from moviemaker.instruction import WAN_SECONDS
         from moviemaker.story import scene_limit
-        self.assertEqual(WAN_SECONDS, scene_limit("wan"))
+        self.assertEqual(WAN_SECONDS, scene_limit("wan14i"))
 
     def test_a_length_beyond_one_scene_is_made_in_scenes(self):
         form = self.form()
@@ -95,7 +104,7 @@ class WanLengthTest(unittest.TestCase):
     def test_history_with_a_longer_length_is_restored_as_recorded(self):
         form = self.form("turbo")
         form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 8, "fps": 24, "seed": 3})
-        self.assertEqual((form.engine.currentData(), form.seconds.value()), ("wan", 8))
+        self.assertEqual((form.engine.currentData(), form.seconds.value()), ("turbo", 8), "使わなくなったモデルの依頼は、この PC の今の作り方に替える")
         self.assertTrue(form.run_button.isEnabled())
         form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
         self.assertEqual((form.seconds.value(), form.seconds.maximum()), (4, 180))
@@ -182,15 +191,15 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
         with patch.object(getting_started, "ai_state", return_value=("gpu", "")):
             editor._setup_changed()
             self.assertEqual(editor.video_mode.currentData(), "wan14")
-            self.choose(editor, "vace")
+            self.choose(editor, "wan14i")
             editor.video_mode.activated.emit(editor.video_mode.currentIndex())
             editor._setup_changed()
-            self.assertEqual(editor.video_mode.currentData(), "vace")
+            self.assertEqual(editor.video_mode.currentData(), "wan14i")
 
     def test_a_movie_model_without_a_picture_starts_from_a_drawn_one(self):
         """絵を描ける PC では、資料絵を選んでいなくても断らず、文章から最初の絵を描いて始める。絵を選ぶ窓は開かない。"""
         editor = self.editor("gpu")
-        for engine in ("wan22", "vace", "ltx"):
+        for engine in ("wan14i",):
             with self.subTest(engine=engine), patch.object(editor, "start_instruction") as start, \
                     patch("moviemaker.desktop.QFileDialog.getOpenFileName", return_value=("", "")) as picker:
                 self.choose(editor, engine)
@@ -201,7 +210,7 @@ class ChatFirstMovieTest(ChatFirstMovieBase):
 
     def test_picture_model_explains_instead_of_opening_a_file_dialog(self):
         editor = self.editor("gpu")
-        for engine in ("portrait", "wan22", "vace", "ltx"):
+        for engine in ("portrait", "wan14i"):
             getting_started.ai_state.return_value = ("gpu" if engine == "portrait" else "", "")  # 絵を描けない PC では、断って理由を出す
             with self.subTest(engine=engine), patch.object(editor, "start_instruction") as start, \
                     patch("moviemaker.desktop.QFileDialog.getOpenFileName", return_value=("", "")) as picker:
@@ -635,7 +644,6 @@ class PlaybackNoteTest(unittest.TestCase):
         from moviemaker import model_catalog
         text = Path(model_catalog.__file__).read_text(encoding="utf-8")
         self.assertNotIn("指示から作成", text)
-        self.assertIn("設定を選んで作成", text)
 
 if __name__ == "__main__":
     unittest.main()

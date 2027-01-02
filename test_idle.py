@@ -50,7 +50,7 @@ class IdleRegression(unittest.TestCase):
                 wan_idle_take("ref.png","blink",4,41,(512,768),dest,lambda:None,print)
             self.assertFalse(dest.exists())
             req = gen.call_args.args[0]
-            self.assertEqual((req.engine,req.reference,req.prompt),("wan22","ref.png","blink"))
+            self.assertEqual((req.engine,req.reference,req.prompt),("wan14i","ref.png","blink"))
 
     def test_reference_damage_on_first_or_single_frame(self):
         from tools.idle_metrics import ReferenceCheck, REGIONS

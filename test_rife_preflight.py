@@ -33,6 +33,8 @@ class RifePreflightTest(unittest.TestCase):
         # 補間モデルを取得できなかった記憶は、同じプロセスの次の生成に効く。試験どうしで持ち越さない。
         forget_rife_failure()
         self.addCleanup(forget_rife_failure)
+        # 絵を描くモデルの有無を、動かす PC に任せない
+        self.enterContext(patch("moviemaker.fine_choice.missing", return_value=""))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -71,7 +73,7 @@ class RifePreflightTest(unittest.TestCase):
         self.assertFalse(needs_interpolation(turbo, 1, None))  # 1 枚の絵をカメラの動きで動かすので、間の絵は要らない
 
     def test_turbo_never_needs_the_interpolation_model(self):
-        """補間モデルを取得できない PC でも、SD-Turbo の動画は同じ作り方で最後までできる。"""
+        """補間モデルを取得できない PC でも、AI 作画の動画は同じ作り方で最後までできる。"""
         size = (64, 64)
         req = Request("海", None, 2, 24, self.out, engine="turbo", size=size)
         calls = []
@@ -80,11 +82,11 @@ class RifePreflightTest(unittest.TestCase):
                 return run_process(args, folder, check, stage)
             calls.append((args, folder, check, stage, config))
             self.assertNotIn(config["engine"], ("rife_check", "rife"))
-            for i in range(config.get("count") or len(config["path"])):
+            for i in range(config.get("count") or len(config.get("path", "1"))):
                 _png(folder / f"{i:04d}.png", *size)
         with patch("moviemaker.ai_movie.run_process", side_effect=fake):
             poster = generate(req, self.out, lambda: None, lambda *_: None)
-        self.assertEqual(self._engines(calls), ["turbo", "parallax"])
+        self.assertEqual(self._engines(calls), ["fine", "parallax"])
         self.assertEqual((poster.width, poster.height), size)
 
     def test_turbo_video_has_no_crossfaded_frames(self):
@@ -94,7 +96,7 @@ class RifePreflightTest(unittest.TestCase):
         def fake(args, folder, check, stage, config=None):
             if config is None:  # 動画化は本物の FFmpeg で行う
                 return run_process(args, folder, check, stage)
-            if config["engine"] == "turbo":
+            if config["engine"] == "fine":
                 _png(folder / "0000.png", w, h)
             elif config["engine"] == "parallax":
                 for i in range(len(config["path"])):
@@ -121,7 +123,7 @@ class RifePreflightTest(unittest.TestCase):
         def fake(args, folder, check, stage, config=None):
             if config is None:
                 return run_process(args, folder, check, stage)
-            if config["engine"] == "turbo":
+            if config["engine"] == "fine":
                 _png(folder / "0000.png", *drawn)
             elif config["engine"] == "parallax":
                 seen.append((read_png(config["picture"])[:2], tuple(config["size"]), len(config["path"])))

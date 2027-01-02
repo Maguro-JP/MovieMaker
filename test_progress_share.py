@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from moviemaker import own_picture
 from moviemaker.instruction import Request
 from moviemaker.progress_share import Share
 
@@ -157,7 +158,7 @@ class ScreenTest(unittest.TestCase):
 
     def test_a_scene_that_takes_twice_as_long_counts_twice(self):
         """2 場面目からは、見本も計算するので倍かかる。同じ幅で数えると、始めだけ速く進んで見える。"""
-        self.editor._progress_begin(Request("侍が歩く。敵が現れる。侍が戦う", None, 12, 24, "movie.mp4", engine="turbo"))
+        self.editor._progress_begin(Request("侍が歩く。敵が現れる。侍が戦う", None, 12, 24, "movie.mp4", engine="turbo", density=own_picture.OWN))
         self.editor._instruction_stage("場面 2 / 3　準備", "始めています")
         self.assertIn(self.editor.work_bar.value(), range(20, 25))
 

@@ -219,7 +219,7 @@ class SavedModelTest(Case):
 
     def test_one_press_makes_the_movie_without_the_setup(self):
         self.settings.setValue("video/nativeFolders", ["wan|" + str(self.root / "wan21")])
-        for chosen in ("wan", "native:" + str(self.root / "wan21")):
+        for chosen in ("wan14", "native:" + str(self.root / "wan21")):
             with self.subTest(chosen):
                 self.job.reset_mock()
                 editor = self.editor(chosen)
@@ -238,7 +238,7 @@ class SavedModelTest(Case):
 
     def test_a_model_chosen_just_now_leads_with_the_setup(self):
         editor = self.editor()
-        editor.video_mode.setCurrentIndex(editor.video_mode.findData("wan"))
+        editor.video_mode.setCurrentIndex(editor.video_mode.findData("wan14"))
         editor.video_mode.activated.emit(editor.video_mode.currentIndex())
         self.start(editor)
         window = self.window(editor)
@@ -248,7 +248,7 @@ class SavedModelTest(Case):
     def test_the_models_are_fetched_in_the_same_window(self):
         for each in self.ready.values():
             each.return_value = False
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor)
         window = self.window(editor)
         self.assertIn(first_setup.size_text(first_setup.Plan("turbo").size), window.exit.label.text())
@@ -266,12 +266,12 @@ class SavedModelTest(Case):
         with mock.patch.object(first_setup.FirstSetup, "_fetch", fetch), \
                 mock.patch.object(first_setup, "make_setup", side_effect=AssertionError("準備を始めています")):
             self.press(window, DRAW)
-        self.assertEqual(len(fetched), 2)
+        self.assertEqual(len(fetched), 1)  # 「きれいな絵」は、日本語をそのまま読む
         self.assertEqual(self.made().engine, "turbo")
 
     def test_a_full_disk_for_the_gpu_parts_does_not_stop_the_drawing(self):
         self.disk.return_value = SimpleNamespace(free=GB)
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor)
         window = self.window(editor)
         self.assertIn(first_setup.CHECK_SPACE, self.shown(window))
@@ -280,17 +280,17 @@ class SavedModelTest(Case):
 
     def test_a_picture_model_tells_that_the_picture_is_not_used(self):
         from moviemaker.chat_video import sample
-        editor = self.editor("wan22")
+        editor = self.editor("wan14i")
         editor.artwork = str(sample())
         self.start(editor)
         window = self.window(editor)
         self.assertIn("資料絵は使わず", window.exit.label.text())
         self.press(window, DRAW)
         self.assertEqual((self.made().engine, self.made().reference), ("turbo", None))
-        self.assertEqual(self.settings.value("video/nativeSelected"), "wan22")
+        self.assertEqual(self.settings.value("video/nativeSelected"), "wan14i")
 
     def test_putting_the_setup_off_leaves_the_same_button(self):
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor)
         self.press(self.window(editor), "あとで")
         self.assertEqual((editor.text_button.isHidden(), editor.text_button.text()), (False, DRAW))
@@ -303,7 +303,7 @@ class SavedModelTest(Case):
                       lambda: setattr(self.absent, "return_value", True)):
             self.job.reset_mock()
             learn()
-            editor = self.editor("wan")
+            editor = self.editor("wan14")
             editor.chat.input.setPlainText(TEXT)
             editor.chat.send()
             self.job.assert_not_called()
@@ -313,7 +313,7 @@ class SavedModelTest(Case):
             editor._instruction_job = None
 
     def test_a_length_of_many_scenes_is_not_refused(self):
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor, "夕暮れの海岸に白い波が打ち寄せる 200秒")
         self.assertIn("1〜180秒で指定", editor.conversation.entries[-1]["content"])
         self.start(editor, "夕暮れの海岸に白い波が打ち寄せる 30秒")
@@ -321,7 +321,7 @@ class SavedModelTest(Case):
 
     def test_a_length_a_picture_model_cannot_make_is_kept(self):
         from moviemaker.chat_video import sample
-        editor = self.editor("wan22")
+        editor = self.editor("wan14i")
         editor.artwork = str(sample())
         self.start(editor, "夕暮れの海岸に白い波が打ち寄せる 70秒")
         self.assertIn(DRAW, editor.conversation.entries[-1]["content"])
@@ -331,8 +331,8 @@ class SavedModelTest(Case):
 
     def test_words_that_are_not_a_movie_do_not_offer_the_button(self):
         self.absent.return_value = True
-        editor = self.editor("wan")
-        editor._last_order = Request("海", None, 4, 16, str(self.root / "a.mp4"), engine="wan")
+        editor = self.editor("wan14")
+        editor._last_order = Request("海", None, 4, 16, str(self.root / "a.mp4"), engine="wan14")
         editor.last_request = editor._last_order
         editor.chat.input.setPlainText("再生成")
         editor.chat.send()
@@ -340,7 +340,7 @@ class SavedModelTest(Case):
         self.assertTrue(editor.text_button.isHidden())
 
     def test_the_instruction_tab_has_the_same_way_out(self):
-        order = Request("海", None, 4, 24, str(self.root / "a.mp4"), size=(720, 1280), engine="wan")
+        order = Request("海", None, 4, 24, str(self.root / "a.mp4"), size=(720, 1280), engine="wan14")
         editor = self.editor()
         editor.start_tab_instruction(order)
         self.press(self.window(editor), DRAW)
@@ -349,7 +349,7 @@ class SavedModelTest(Case):
         self.job.reset_mock()
         self.absent.return_value = True
         editor._show_editor_tab(0)
-        editor.instructions.engine.setCurrentIndex(editor.instructions.engine.findData("wan"))
+        editor.instructions.engine.setCurrentIndex(editor.instructions.engine.findData("wan14"))
         editor.start_tab_instruction(order)
         self.assertTrue(editor.tab_draw_button.isVisible())
         editor.tab_draw_button.click()
@@ -360,7 +360,7 @@ class StoppedSetupTest(Case):
     """準備が止まった画面からも、同じボタンで進める。"""
 
     def stopped(self, hang=False):
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor)
         window = self.window(editor)
         self.pin(mock.patch.object(first_setup, "make_setup", return_value=Stuck(hang)))
@@ -405,12 +405,12 @@ class StoppedSetupTest(Case):
         self.addCleanup(dialog.deleteLater)
         self.assertIsNone(dialog.exit)
         with mock.patch.object(first_setup.FirstSetup, "open"), mock.patch.object(getting_started, "needs_setup", return_value=True):
-            editor = self.editor("wan")
-            editor.start_instruction(Request("海", None, 4, 16, str(self.root / "a.mp4"), engine="wan"), from_chat=True)
+            editor = self.editor("wan14")
+            editor.start_instruction(Request("海", None, 4, 16, str(self.root / "a.mp4"), engine="wan14"), from_chat=True)
             self.assertIsNone(editor.findChild(first_setup.FirstSetup).exit)
 
     def test_getting_started_goes_on_to_the_drawing(self):
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
 
         def leave(dialog):
             dialog.draw = True
@@ -456,11 +456,11 @@ class ModelLeftTest(Case):
 
     def test_the_fetch_window_has_the_way_out(self):
         from moviemaker.chat_video import sample
-        for engine in ("wan", "wan22", "vace", "ltx"):
+        for engine in ("wan14", "wan14i"):
             with self.subTest(engine):
                 self.job.reset_mock()
                 editor = self.editor(engine)
-                if engine != "wan":
+                if engine != "wan14":
                     editor.artwork = str(sample())
                 self.start(editor)
                 self.job.assert_not_called()
@@ -472,7 +472,7 @@ class ModelLeftTest(Case):
                 self.assertEqual(self.made().engine, "turbo")
 
     def test_putting_the_fetch_off_leaves_the_button_and_changes_the_choice(self):
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor)
         self.press(self.window(editor), "あとで")
         self.assertEqual((editor.text_button.isHidden(), editor.text_button.text()), (False, DRAW))
@@ -482,7 +482,7 @@ class ModelLeftTest(Case):
         self.assertEqual(self.settings.value("video/nativeSelected"), "turbo")
 
     def test_a_fetch_that_stopped_leaves_the_button(self):
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor)
         window = self.window(editor)
         with mock.patch.object(first_setup.FirstSetup, "_fetch", side_effect=OSError("x")):
@@ -495,7 +495,7 @@ class ModelLeftTest(Case):
         self.assertEqual(self.made().engine, "turbo")
 
     def test_a_running_fetch_can_be_left(self):
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor)
         window = self.window(editor)
         job = mock.MagicMock()
@@ -506,7 +506,7 @@ class ModelLeftTest(Case):
         self.assertEqual(self.made().engine, "turbo")
 
     def test_the_instruction_tab_has_the_way_out(self):
-        order = Request("海", None, 4, 24, str(self.root / "a.mp4"), size=(720, 1280), engine="wan")
+        order = Request("海", None, 4, 24, str(self.root / "a.mp4"), size=(720, 1280), engine="wan14")
         editor = self.editor()
         editor.start_tab_instruction(order)
         self.press(self.window(editor), "あとで")
@@ -519,7 +519,7 @@ class ModelLeftTest(Case):
         """翻訳モデルは AI 作画にも要るので、替えても、取得する物は減らない。"""
         self.ready["model_ready"].side_effect = None
         self.ready["translator_ready"].return_value = False
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor)
         self.assertNotIn(DRAW, self.shown(self.window(editor)))
 
@@ -547,12 +547,12 @@ class UnusableGpuTest(Case):
     def test_a_chosen_model_is_refused_before_it_starts(self):
         from moviemaker.chat_video import sample
         for cause in ("absent", "old_driver"):
-            for engine in ("wan", "wan22"):
+            for engine in ("wan14", "wan14i"):
                 with self.subTest(cause=cause, engine=engine):
                     self.job.reset_mock()
                     self.learn(cause)
                     editor = self.editor(engine)
-                    if engine != "wan":
+                    if engine != "wan14":
                         editor.artwork = str(sample())
                     editor.chat.input.setPlainText(TEXT)
                     editor.chat.send()
@@ -589,11 +589,11 @@ class HollowTest(Case):
 
     def test_a_chosen_model_shows_the_way_out_before_it_starts(self):
         from moviemaker.chat_video import sample
-        for engine in ("wan", "wan22"):
+        for engine in ("wan14", "wan14i"):
             with self.subTest(engine):
                 self.job.reset_mock()
                 editor = self.editor(engine)
-                if engine != "wan":
+                if engine != "wan14":
                     editor.artwork = str(sample())
                 self.start(editor)
                 self.job.assert_not_called()
@@ -611,7 +611,7 @@ class HollowTest(Case):
 
 class FailedMovieTest(Case):
     """始まった作成が、GPU の理由で止まったとき。"""
-    CAUSE = "Wan 2.1 には BF16 対応の NVIDIA GPU と CUDA 版 PyTorch が必要です。"
+    CAUSE = "Wan 2.2 A14B には BF16 対応の NVIDIA GPU と CUDA 版 PyTorch が必要です。"
 
     def setUp(self):
         super().setUp()
@@ -625,7 +625,7 @@ class FailedMovieTest(Case):
         APP.processEvents()
 
     def test_the_window_goes_on_to_the_drawing(self):
-        for engine in ("", "wan"):
+        for engine in ("", "wan14"):
             for error in (self.CAUSE, "CUDA error: no kernel image is available", "GPU のメモリーが不足しました。",
                           "AI 環境の部品が足りないか壊れています。「はじめに・使い方…」から"):
                 with self.subTest(engine=engine, error=error):
@@ -648,7 +648,7 @@ class FailedMovieTest(Case):
         self.warning.assert_not_called()
 
     def test_closing_the_window_leaves_the_button_in_the_chat(self):
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         editor.chat.input.setPlainText(TEXT)
         editor.chat.send()
         self.fail_with(editor, self.CAUSE)
@@ -659,7 +659,7 @@ class FailedMovieTest(Case):
         self.assertEqual(self.job.call_args.args[0].engine, "turbo")
 
     def test_going_on_from_the_chat_does_not_leave_the_text(self):
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         editor.chat.input.setPlainText(TEXT)
         editor.chat.send()
         self.fail_with(editor, self.CAUSE)
@@ -668,15 +668,15 @@ class FailedMovieTest(Case):
         self.assertEqual(editor.chat.input.toPlainText(), "")
 
     def test_the_size_is_shown_when_the_drawing_needs_a_model(self):
-        self.ready["model_ready"].side_effect = lambda engine: engine == "wan"
-        editor = self.editor("wan")
+        self.ready["model_ready"].side_effect = lambda engine: engine == "wan14"
+        editor = self.editor("wan14")
         self.start(editor)
         self.fail_with(editor, self.CAUSE)
         self.press(editor._failure_box, DRAW)
         self.assertEqual(self.window(editor).plan.engine, "turbo")
 
     def test_the_instruction_tab_keeps_its_order(self):
-        order = Request("海", None, 4, 24, str(self.root / "a.mp4"), size=(720, 1280), engine="wan")
+        order = Request("海", None, 4, 24, str(self.root / "a.mp4"), size=(720, 1280), engine="wan14")
         editor = self.editor()
         editor.start_tab_instruction(order)
         self.fail_with(editor, self.CAUSE)
@@ -687,7 +687,7 @@ class FailedMovieTest(Case):
     def test_other_reasons_do_not_name_another_way(self):
         """空きや保存先の理由は、作り方を替えても直らない。"""
         for error in ("ディスクの空きが足りず、作成が止まりました。", "保存先に書き込めません。"):
-            editor = self.editor("wan")
+            editor = self.editor("wan14")
             self.start(editor)
             self.fail_with(editor, error)
             self.assertEqual(self.warning.call_args.args[2], error)
@@ -716,7 +716,7 @@ class FetchWordsTest(Case):
         self.assertNotIn("準備", self.words(window))
 
     def test_a_setup_is_still_called_a_setup(self):
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor)
         window = self.window(editor)
         self.assertTrue(window.windowTitle().startswith("まとめて準備"))
@@ -725,7 +725,7 @@ class FetchWordsTest(Case):
     def test_the_words_follow_the_way_that_was_taken(self):
         self.ready["model_ready"].return_value = False
         self.disk.return_value = SimpleNamespace(free=GB)
-        editor = self.editor("wan")
+        editor = self.editor("wan14")
         self.start(editor)
         window = self.window(editor)
         self.press(window, DRAW)  # AI 作画のモデルの空きも足りないので、始まらない

@@ -2295,7 +2295,7 @@ def main(config):
         return
     if config["engine"] == "drawing":
         from drawing_worker import draw
-        draw(config,stage,translate,turbo_model)
+        draw(config, stage)
         return
     if config["engine"] == "rife_check":
         # 本生成の前に補間モデルを取得・照合し、失敗なら長い生成を始めない。
@@ -2383,7 +2383,8 @@ def main(config):
         from wan_idle import condition
         drawn = wan_size(size, True)
         frames = wan_a14b.frames(os.environ.get("MOVIEMAKER_WAN14_PICTURE"), prompt, drawn, count, config["seed"], stage,
-                                 condition(reference_image(config["reference"]), drawn))
+                                 condition(reference_image(config["reference"]), drawn),
+                                 condition(reference_image(config["ending"]), drawn) if config.get("ending") else None)
     elif config["engine"] == "vace":
         frames = wan_frames(prompt, size, count, config["seed"], config.get("reference"), config.get("context"), config.get("anchor",False))
     else:

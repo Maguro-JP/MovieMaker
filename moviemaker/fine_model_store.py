@@ -86,7 +86,7 @@ def unfit_reason():
     have = total_memory()
     if have is not None and have < MIN_MEMORY:
         return (f"「きれいな絵」には、メモリーが 8 GB 以上ある PC が要ります（この PC は約 {have / 2 ** 30:.0f} GB）。"
-                "AI 作画は、これまでの絵のモデルで作れます。")
+                "")
     return ""
 
 

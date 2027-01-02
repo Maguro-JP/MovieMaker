@@ -95,7 +95,7 @@ class ScriptTest(unittest.TestCase):
         """入れる先に、利用者のモデルの置き場（models）があることがある。扱うのは、インストーラーが入れる名前だけにする。"""
         names = re.findall(r"Result := '([^']+)'", body("PartName"))
         self.assertEqual(names, ["_internal", "MovieMaker.exe", "ai-python"] + [
-            "models\\" + name for name in (bundled_models.TURBO, bundled_models.TRANSLATOR, bundled_models.RIFE,
+            "models\\" + name for name in (bundled_models.TRANSLATOR, bundled_models.RIFE,
                                            bundled_models.SHARPEN, bundled_models.INSTALLED)])
         self.assertIn(f"Parts = {len(names)};", SCRIPT)
 

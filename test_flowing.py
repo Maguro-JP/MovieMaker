@@ -278,7 +278,7 @@ class GoingOnTest(unittest.TestCase):
                 (Path(folder) / f"{number:04d}.png").write_bytes(level)
             if self.alive:
                 (Path(folder) / parallax.ALIVE).touch()
-        self.enterContext(patch.object(ai_movie, "draw_picture", draw))
+        self.enterContext(patch.object(ai_movie, "draw_fine", draw))
         self.enterContext(patch.object(ai_movie, "run_on_cpu", move))
         self.request = Request("雪が降る森を鹿が歩く", None, 18, 16, str(self.root / "out.mp4"), engine="turbo")
 

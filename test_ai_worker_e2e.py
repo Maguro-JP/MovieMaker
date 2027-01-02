@@ -251,6 +251,8 @@ class WorkerEndToEndTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop("FAKE_FAIL", None)
+        # 「きれいな絵」の計算は test_fine_picture が確かめる。ここでは、描く所を、代役の部品で動く軽いモデルの処理に替える
+        self.enterContext(patch.object(ai_movie, "draw_fine", lambda *args: ai_movie.run_drawing(*args)))
         from PIL import Image
         self.reference = self.root / "資料 絵.png"
         Image.new("RGBA", (512, 768), (200, 100, 50, 255)).save(self.reference)

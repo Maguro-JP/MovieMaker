@@ -32,11 +32,12 @@ class GettingStartedTest(unittest.TestCase):
         calls = []
         view = getting_started.GettingStarted(open_models=calls.append,
                                               open_translator=lambda: calls.append("translator"))
-        for kind, model in (("gpu", getting_started.RECOMMENDED_MODEL), ("cpu", "sd-turbo")):  # その PC で動く物から
+        for kind, blocked, model in (("gpu", "", "minimax-h3"), ("gpu", "使えません。", "wan22-a14b"), ("cpu", "", "fine-picture")):  # その PC で動く物から
             with self.subTest(kind):
                 calls.clear()
                 view.plan = mock.Mock(kind=kind)
-                with mock.patch.object(view, "refresh_models"):
+                with mock.patch.object(view, "refresh_models"), mock.patch("moviemaker.minimax_h3.blocked", return_value=blocked), \
+                        mock.patch.object(getting_started, "_gpu_fault", return_value=""):
                     view.model_button.click()
                     view.translator_button.click()
                 self.assertEqual(calls, [model, "translator"])
@@ -45,8 +46,8 @@ class GettingStartedTest(unittest.TestCase):
         from moviemaker.model_catalog_view import ModelCatalogView
         from PySide6.QtWidgets import QWidget
         parent = QWidget()
-        view = ModelCatalogView(parent, select=getting_started.RECOMMENDED_MODEL)
-        self.assertEqual(ENTRIES[view.entries.currentRow()].model_id, getting_started.RECOMMENDED_MODEL)
+        view = ModelCatalogView(parent, select="minimax-h3")
+        self.assertEqual(ENTRIES[view.entries.currentRow()].model_id, "minimax-h3")
         self.assertTrue(view.download.isEnabled())
         plain = ModelCatalogView(parent)
         self.assertTrue(plain.download.isEnabled())
@@ -278,6 +279,8 @@ class GuideLayoutTest(unittest.TestCase):
                         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
                         inside = scroll.viewport().width()
                         for widget in (*scroll.findChildren(QLabel), *scroll.findChildren(QPushButton)):
+                            if widget.isHidden():  # 出していない文は、置き場所が決まっていない
+                                continue
                             right = widget.mapTo(scroll.viewport(), widget.rect().topRight()).x()
                             self.assertLess(right, inside, widget.text()[:12])
 

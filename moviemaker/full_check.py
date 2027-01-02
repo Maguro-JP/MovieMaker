@@ -32,10 +32,10 @@ class CheckFailed(Exception):
 
 
 def whole_limit(movie_only=False, bundled_python=False):
-    """確認の全体の上限（秒）。tools/full_check.ps1 と tools/smoke_installer.ps1 の打ち切りより、5 分早くする。
+    """確認の全体の上限（秒）。tools/full_check.ps1 の打ち切りより、5 分早くする。
 
     外から止められると、止まった理由も、そのときの画面も残らない。"""
-    return (25 if movie_only else 30 if bundled_python else 55) * 60
+    return (25 if movie_only else 40 if bundled_python else 65) * 60
 
 
 def started(executable, args):
@@ -167,11 +167,12 @@ class FullCheck:
     def ask(self):
         """「指示」タブに書いて「動画を作成」を押す。保存先を選ぶ窓だけは、決めた場所を選んだことにする。"""
         from unittest.mock import patch
+        from . import fine_choice
         self.window._show_editor_tab(0)  # 最初の画面では、まだ出ていない
         panel = self.window.instructions
         panel.prompt.setPlainText(PROMPT)
         panel.engine.setCurrentIndex(panel.engine.findData("turbo"))
-        panel.density.setCurrentIndex(panel.density.findData(4))  # 「きれいな絵」は、取得の有無と PC の速さで時間が大きく変わる
+        panel.density.setCurrentIndex(panel.density.findData(fine_choice.FINE))
         panel.seconds.setValue(SECONDS)
         if not panel.run_button.isEnabled():
             raise CheckFailed("指示を書いても、作成のボタンを押せません")

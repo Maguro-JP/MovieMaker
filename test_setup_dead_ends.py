@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from hashlib import sha256
 from html import unescape
 from pathlib import Path
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushB
 APP = QApplication.instance() or QApplication(["mm"])
 
 from moviemaker import ai_movie, chat, first_setup, getting_started, video_preflight  # noqa: E402
-from moviemaker import wan21_model_store  # noqa: E402
+from moviemaker import wan_a14b_model_store as model  # noqa: E402
 from moviemaker.desktop import Editor  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
 from moviemaker.motion_plan import MotionPlan  # noqa: E402
@@ -41,7 +42,7 @@ class Case(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.pin(patch.dict(os.environ))
-        for name in ("MOVIEMAKER_VIDEO_MODE", "MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN", "ATELIER_HOME"):
+        for name in ("MOVIEMAKER_VIDEO_MODE", "MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN14", "MOVIEMAKER_WAN14_PICTURE", "MOVIEMAKER_H3", "ATELIER_HOME"):
             os.environ.pop(name, None)
         os.environ["LLM_HOME"] = str(self.root / "models")
         os.environ["LOCALAPPDATA"] = str(self.root / "local")
@@ -73,7 +74,7 @@ class Case(unittest.TestCase):
         editor.chat.send()
         return editor.conversation.entries[-1]["content"]
 
-    def request(self, engine="wan", **more):
+    def request(self, engine="wan14", **more):
         return Request("猫が歩く", None, 1, 8, str(self.root / "a.mp4"), engine=engine, **more)
 
 
@@ -107,7 +108,7 @@ class NoGpuTest(Case):
     def test_chat_tells_before_the_setup_and_the_text_can_be_sent_again(self):
         self.pc(needs_setup=True, no_gpu=True)
         editor = self.editor()
-        self.choose(editor, "wan")
+        self.choose(editor, "wan14")
         reply = self.send(editor)
         self.offer.assert_not_called()
         self.job.assert_not_called()
@@ -124,7 +125,7 @@ class NoGpuTest(Case):
     def test_every_video_model_is_told_with_a_cpu_environment(self):
         self.pc("cpu")
         editor = self.editor()
-        for engine in ("wan", "wan22", "vace", "ltx"):
+        for engine in ("wan14", "wan14i"):
             with self.subTest(engine):
                 editor.start_instruction(self.request(engine), from_chat=True)
                 self.job.assert_not_called()
@@ -174,19 +175,17 @@ class NoGpuTest(Case):
         view.set_rows([Shot("港を船が進む")], refresh=False)
         view.reference = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "資料.png")
         Path(view.reference).write_bytes(b"png")
-        for name, engine, start in (("render", "wan", view.start_render), ("render", "vace", view.start_render),
-                                    ("auto", "wan", lambda: view.plan(True)), ("single_take", "vace", view.single_take)):
-            with self.subTest(name, engine=engine), patch.object(view, "run") as run, \
+        for name, start in (("render", view.start_render), ("auto", lambda: view.plan(True)), ("single_take", view.single_take)):
+            with self.subTest(name), patch.object(view, "run") as run, \
                     patch.object(view, "choose_path", return_value=None) as where:
-                view.engine.setCurrentText(ENGINES[engine])
+                view.engine.setCurrentText(ENGINES["wan14i"])
                 view.status.setText("")
                 start()
                 run.assert_not_called()
                 where.assert_not_called()
                 self.assertIn("NVIDIA の GPU", view.status.text())
-                # 1 場面の置き換えは、資料絵から動かせる生成モデルでだけ使える
-                self.assertIn(ENGINES["vace_cpu" if name == "single_take" else "turbo"], view.status.text())
-        view.engine.setCurrentText(ENGINES["vace_cpu"])
+                self.assertIn(ENGINES["fine"], view.status.text())
+        view.engine.setCurrentText(ENGINES["fine"])
         view.single_take()
         self.assertEqual(self.offer.call_count, 1)  # 案内のとおりに替えると、先へ進む
         self.offer.reset_mock()
@@ -194,18 +193,16 @@ class NoGpuTest(Case):
         self.assertIn("表情・待機", view.status.text())
         self.offer.assert_not_called()
         # GPU を使わない作り方は、今までどおり準備を聞く
-        for engine in ("turbo", "vace_cpu"):
-            view.engine.setCurrentText(ENGINES[engine])
-            view.start_render()
+        view.start_render()
         view.plan()
-        self.assertEqual(self.offer.call_count, 3)
+        self.assertEqual(self.offer.call_count, 2)
 
 
     def test_refused_text_is_not_said_to_be_made(self):
         self.pc(needs_setup=True, no_gpu=True)
         editor = self.editor()
         editor.last_video = str(self.root / "前.mp4")
-        self.choose(editor, "wan")
+        self.choose(editor, "wan14")
         reply = self.send(editor, "字幕を読む猫が走る 4秒")
         self.job.assert_not_called()
         self.assertIn("NVIDIA の GPU", reply)
@@ -218,7 +215,7 @@ class WaitingAnswerTest(Case):
         self.pc(needs_setup=True)
         editor = self.editor()
         editor.last_video = str(self.root / "前.mp4")
-        self.choose(editor, "wan")
+        self.choose(editor, "wan14")
         self.send(editor, "字幕を読む猫が走る 4秒")
         self.job.assert_not_called()
         self.assertNotIn("新しい動画として作ります", "".join(e["content"] for e in editor.conversation.entries))
@@ -278,23 +275,22 @@ class NvidiaAbsentTest(unittest.TestCase):
 
 
 class WanDownloadTest(Case):
-    """Wan 2.1 を取得していないときに、取得量と空き容量を伝えてから始める（B-110）。"""
+    """動画モデルを取得していないときに、取得量と空き容量を伝えてから始める（B-110）。"""
 
     def hub(self, *whole):
-        """ワーカーが Hub から取得したときと同じ場所に、ファイルを置く。whole の物だけ、大きさをそろえる。"""
-        root = (self.root / "models" / "huggingface" / "models--Wan-AI--Wan2.1-T2V-1.3B-Diffusers"
-                / "snapshots" / wan21_model_store.REVISION)
-        for item in wan21_model_store._FILES:
+        """アプリが取得したときと同じ場所に、ファイルを置く。whole の物だけ、大きさをそろえる。"""
+        root = model.snapshot_root(self.root / "models" / "huggingface")
+        for item in model._FILES:
             path = root / item.path
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"0" * (item.size if item.path in whole else 1))
 
     def small(self):
-        files = [wan21_model_store._Artifact(f.path, min(f.size, 2_000_000), f.sha256) for f in wan21_model_store._FILES]
-        self.pin(patch.object(wan21_model_store, "_FILES", files))
+        for name in ("_FILES", "_FULL_FILES"):
+            self.pin(patch.object(model, name, tuple(replace(f, size=min(f.size, 200_000)) for f in getattr(model, name))))
 
     def pc(self, *args, **more):
-        """「Wan 2.1 だけが無い PC」。取得済みかは、本物の見方で決める。"""
+        """「動画モデルだけが無い PC」。取得済みかは、本物の見方で決める。"""
         ready = first_setup.model_ready
         super().pc(*args, **more)
         self.models[0].side_effect = ready
@@ -323,10 +319,10 @@ class WanDownloadTest(Case):
                             ("チャット", lambda: self.send(editor))):
             with self.subTest(name):
                 self.job.reset_mock()
-                self.choose(editor, "wan")
+                self.choose(editor, "wan14")
                 box, text = self.ask(editor, start)
                 self.job.assert_not_called()
-                self.assertIn("28.9 GB", text)
+                self.assertIn("33.6 GB", text)
                 self.assertIn("100.0 GB", text)
                 self.assertIn(str(self.root / "models" / "huggingface"), text)
                 with patch.object(first_setup.FirstSetup, "_next",
@@ -339,7 +335,7 @@ class WanDownloadTest(Case):
         self.pc("gpu")
         self.free(100 * GB)
         editor = self.editor()
-        self.choose(editor, "wan")
+        self.choose(editor, "wan14")
         box, _ = self.ask(editor, lambda: self.send(editor))
         self.click(box, "あとで")
         self.job.assert_not_called()
@@ -350,11 +346,11 @@ class WanDownloadTest(Case):
         self.pc("gpu")
         self.free(10 * GB)
         editor = self.editor()
-        self.choose(editor, "wan")
+        self.choose(editor, "wan14")
         box, text = self.ask(editor, lambda: self.send(editor))
-        self.assertIn("28.9 GB", text)
+        self.assertIn("33.6 GB", text)
         self.assertIn("10.0 GB", text)
-        self.assertIn("空き容量が 18.9 GB 足りません", text)
+        self.assertIn("空き容量が 23.6 GB 足りません", text)
         self.click(box, first_setup.CHECK_SPACE)  # 足りないままでは、始めるボタンが出ない
         self.assertFalse(box.running())
         self.click(box, "あとで")
@@ -366,7 +362,7 @@ class WanDownloadTest(Case):
         self.pin(patch.object(getting_started.shutil, "disk_usage", side_effect=OSError()))
         editor = self.editor()
         _, text = self.ask(editor, lambda: editor.start_instruction(self.request()))
-        self.assertIn("28.9 GB", text)
+        self.assertIn("33.6 GB", text)
         self.assertNotIn("None", text)
 
     def test_nothing_is_asked_when_no_download_follows(self):
@@ -380,28 +376,31 @@ class WanDownloadTest(Case):
             editor._instruction_job = None
             return self.job.called
         self.assertTrue(starts(self.request(model_path="x")))          # 取得済みか、自分で選んだフォルダー
-        with patch.dict(os.environ, {"MOVIEMAKER_WAN": "/manual"}):
+        with patch.dict(os.environ, {"MOVIEMAKER_WAN14": "/manual"}):
             self.assertTrue(starts(self.request()))
         self.hub()
-        self.assertIsNotNone(getting_started.wan_download())           # 大きさの違うファイルは、取得済みと数えない
-        self.hub(*(item.path for item in wan21_model_store._FILES))    # 前に作成したときに取得した物
-        self.assertIsNone(getting_started.wan_download())
+        self.assertFalse(starts(self.request()))                       # 大きさの違うファイルは、取得済みと数えない
+        editor._setup_offer.reject()
+        self.hub(*(item.path for item in model._FILES))                # 前に取得した物
         self.assertTrue(starts(self.request()))
 
     def test_only_the_missing_part_is_counted(self):
+        self.pc("gpu")
         self.small()
         self.free(100 * GB)
         self.hub()
-        whole = getting_started.wan_download().needed
-        item = next(f for f in wan21_model_store._FILES if f.path.startswith("vae/diffusion"))
+        left = lambda: next(item.size for item in first_setup.Plan("wan14").items if "Wan" in item.name)
+        whole = left()
+        item = next(f for f in model._FILES if f.path.startswith("vae/diffusion"))
         self.hub(item.path)
-        self.assertEqual(getting_started.wan_download().needed, whole - item.size)
+        self.assertEqual(left(), whole - item.size)
 
     def test_instruction_tab_states_the_size_when_chosen(self):
         self.pc("gpu")
         form = self.editor().instructions
-        form.engine.setCurrentIndex(form.engine.findData("wan"))
-        self.assertIn("28.9 GB", form.explanation.text())
+        form.engine.setCurrentIndex(form.engine.findData("wan14"))
+        self.assertIn("33.6 GB", form.explanation.text())
+        self.assertNotIn("途中まで", form.explanation.text())  # 同梱の翻訳モデルは、取得した物に数えない
 
 
 class ConsultTest(Case):

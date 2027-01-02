@@ -197,14 +197,6 @@ def frame_count(engine, seconds):
     raise ValueError("生成方式を選んでください。")
 
 
-def turbo_size_text(size, draft):
-    """SD-Turbo の作画の寸法と、出力の寸法への引き伸ばしを画面に示す文。"""
-    drawn, output = turbo_refined_size(size, draft), tuple(size)
-    area, target = drawn[0] * drawn[1], output[0] * output[1]
-    change = " に拡大" if area < target else " に縮小" if area > target else ""
-    return f"作画 {drawn[0]}×{drawn[1]} → 出力 {output[0]}×{output[1]}{change}"
-
-
 RIFE_FALLBACK = ("補間モデル（RIFE 4.22 Lite、約 19 MB）を取得できないため、今回はコマの間を前後の絵の重ね合わせでつなぎます。"
                  "インターネットにつながる所で作ると、補間でつなぎます。")
 # 補間モデルを取得できなかったことを覚えておく時間（秒）。この間の SD-Turbo の生成は、確認をせずに重ね合わせへ進む
@@ -382,18 +374,19 @@ def run_on_cpu(folder, check, stage, config):
 
 
 def run_drawing(folder, check, stage, config):
-    """SD-Turbo の作画を動かす。GPU の側で失敗したら、理由を問わず、同じ依頼を CPU で 1 回だけ動かし直す。
+    """絵を描く処理を動かす。GPU の側で失敗したら、理由を問わず、同じ依頼を CPU で 1 回だけ動かし直す。
 
     メモリー不足、黒い絵、ドライバーの異常終了、応答なし、部品の壊れのどれも、GPU を使わなければ避けられる。
+    失敗は、手持ちのモデルごとに覚える。大きいモデルが GPU に載らなくても、小さいモデルは載ることがある。
     """
-    folder = Path(folder)
-    python = ai_python()
+    folder, slow = Path(folder), dict(config, patience=FINE_SILENCE)
+    python, work = ai_python(), config.get("checkpoint", "")
     if not _uses_gpu(python):
-        run_on_cpu(folder, check, stage, config)
+        run_on_cpu(folder, check, stage, slow)
         return
-    if gpu_failure.known(python):
+    if gpu_failure.known(python, work):
         stage("AI", GPU_KNOWN)
-        run_on_cpu(folder, check, stage, config)
+        run_on_cpu(folder, check, stage, slow)
         return
     try:
         run_process([python, "-u", _worker()], folder, check, stage, dict(config, trial=True))
@@ -408,24 +401,22 @@ def run_drawing(folder, check, stage, config):
             left.unlink()
         except OSError:
             pass  # 画面が読んでいる途中の絵。同じ名前で描き直す
-    run_on_cpu(folder, check, stage, config)
+    run_on_cpu(folder, check, stage, slow)
     # CPU でも失敗したのなら、GPU のせいとは限らない。できたときだけ覚える
-    gpu_failure.remember(python, seen)
+    gpu_failure.remember(python, seen, work)
 
 
-PICTURE_KEPT = ("絵の描き直しが途中で止まったため、そこまでに描けた絵で動画を作ります。細部は少しぼやけます。"
-                "ほかのアプリを閉じて作り直すと、最後まで描けることがあります。")
 MOVE_FLAT = ("奥行きのある動きを付ける処理が止まったため、絵の全体を動かして動画にします。"
              "原因は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
 
 # 作り方を落として仕上げたことを伝える知らせ。インストール後の検査（full_check.py）が、見つけたら不合格にする。
-PLAINER_NOTICES = (PICTURE_KEPT, MOVE_FLAT, FLAT)
+PLAINER_NOTICES = (MOVE_FLAT, FLAT)
 PICTURE_BROKEN = ("描いた絵のファイルを読めないため、動画にできませんでした。もう一度作成してください。"
                   "原因は「ヘルプ」→「ログのディレクトリを開く」の moviemaker.log にあります。")
 
 
 FIRST_PICTURE = "資料絵が選ばれていないので、文章から、最初の絵を描いています。"
-NEEDS_PICTURE = ("wan14i", "h3", "wan22", "ltx", "vace", "vace_cpu")  # 絵を最初のコマにして作る生成モデル
+NEEDS_PICTURE = ("wan14i", "wan22", "ltx", "vace", "vace_cpu")  # 絵が無いと作れない生成モデル。MiniMax H3 は、文章だけでも、絵からでも作れる
 
 
 def first_picture(req, destination, check, stage):
@@ -437,10 +428,13 @@ def first_picture(req, destination, check, stage):
     from .save_location import ready_work_folder
     ready_work_folder(destination)
     with own_work(tempfile.TemporaryDirectory(prefix="moviemaker-ai-", ignore_cleanup_errors=True)) as tmp:
-        config = dict(folder=tmp, prompt=wanted(req.prompt)[1], size=req.size, engine="turbo", count=1,
-                      motion=req.motion, seed=req.seed, draft=False)
+        config = dict(folder=tmp, prompt=wanted(req.prompt)[1], size=req.size, seed=req.seed)
+        look, number = (wanted(req.sample[0])[1], req.sample[1]) if req.sample else ("", 0)
+        if look and (look, number) != (config["prompt"], req.seed):  # 短編の、ほかの場面と同じ人物と画風で描く
+            config.update(look=look, look_seed=number)
         stage("絵", FIRST_PICTURE)
-        draw_picture(tmp, check, lambda title, detail: None if title == "preview" else stage(title, detail), config)
+        draw = draw_own if own_picture.chosen() and not fine_choice.ready() else draw_fine
+        draw(tmp, check, lambda title, detail: None if title == "preview" else stage(title, detail), config)
         drawn = newest_picture(tmp)
         if drawn is None:
             raise RuntimeError("生成した画像が不足しています。")
@@ -452,41 +446,8 @@ def newest_picture(folder):
     return max(Path(folder).glob("[0-9]*.png"), default=None)
 
 
-def draw_picture(folder, check, stage, config):
-    """1 枚の絵を folder に描く。描き直しの途中で止まっても、それまでの絵があれば続ける。"""
-    folder = Path(folder)
-    try:
-        run_drawing(folder, check, stage, config)
-    except (OSError, RuntimeError, ValueError) as exc:
-        if _stopping(exc, check):
-            raise
-        try:
-            read_png(str(newest_picture(folder) or folder / "0000.png"))
-        except (OSError, ValueError):
-            raise exc from None
-        if _full(folder):
-            raise
-        from . import debuglog
-        debuglog.write("描き直しの途中までの絵で仕上げます", f"{type(exc).__name__}: {exc}")
-        stage("AI作画", PICTURE_KEPT)
-
-
 # 秒。「きれいな絵」の計算から、これより長く何も伝わらなければ、止まったと見なす。遅い PC でも、1 層ごとに伝わる
 FINE_SILENCE = 900.
-# 秒。止まったあと、この間の短編の場面は、「きれいな絵」を試さずに標準の絵で作る（同じ所で場面ごとに待たせない）
-FINE_REST = 600
-_fine_stopped_at, _fine_why = None, ""
-
-
-def fine_resting():
-    """休んでいる間は、止まった理由（画面に出す文）。休んでいなければ空。"""
-    return _fine_why if _fine_stopped_at is not None and _now() - _fine_stopped_at < FINE_REST else ""
-
-
-def fine_try_again():
-    """休みを終える。案内のとおりにメモリーを空けるかモデルを取得し直した人の、次の書き出しで、すぐに試すため。"""
-    global _fine_stopped_at
-    _fine_stopped_at = None
 
 
 # 「きれいな絵」の見本の数値を置く場所。1 本の動画を作っている間だけある。チャットと「短編」を同時に作っても、互いの場所は見えない
@@ -509,14 +470,12 @@ def one_sample(place):
 
 
 def draw_fine(folder, check, stage, config):
-    """「きれいな絵」を folder の 0000.png に描く。描けたら True。
+    """「きれいな絵」を folder の 0000.png に描く。
 
-    使えないか途中で止まったら、理由を画面とログに出して False を返す。呼ぶ側が標準の絵で続けるので、動画は必ずできる。
+    描けないときに、形の崩れやすい小さいモデルの絵には替えない。頼んだ物と違う、質の低い動画を見せないため、理由とすることを伝えて止める。
     """
-    global _fine_stopped_at, _fine_why
     if reason := fine_choice.missing():
-        stage(fine_choice.NAME, reason)
-        return False
+        raise RuntimeError(reason)
     folder, began = Path(folder), _now()
     told = dict(engine="fine", folder=str(folder), words=fine_prompt(config["prompt"]), seed=config["seed"],
                 drawn=fine_choice.drawn_size(config["size"]), patience=FINE_SILENCE)
@@ -545,32 +504,20 @@ def draw_fine(folder, check, stage, config):
         if _full(folder):
             raise
         from . import debuglog
-        debuglog.write("「きれいな絵」を描けないため、標準の絵で作ります", f"{type(exc).__name__}: {exc}")
-        for left in folder.glob("0000.*"):
-            try:
-                left.unlink(missing_ok=True)
-            except OSError:
-                pass  # Windows で読まれている途中の絵。標準の絵で上書きする
-        _fine_stopped_at = _now()
-        _fine_why = (fine_choice.BROKEN if not fine_choice.ready() else
-                     fine_choice.MEMORY if "メモリー" in str(exc) else fine_choice.STOPPED)
-        stage(fine_choice.NAME, _fine_why)
-        return False
-    _fine_stopped_at = None
+        debuglog.write("「きれいな絵」を描けませんでした", f"{type(exc).__name__}: {exc}")
+        raise RuntimeError(fine_choice.BROKEN if not fine_choice.ready() else
+                           fine_choice.MEMORY if "メモリー" in str(exc) else fine_choice.STOPPED) from exc
     fine_choice.remember(_now() - began, pictures)
     stage(fine_choice.NAME, fine_choice.DONE)
-    return True
 
 
-OWN_ON_CPU = "GPU で描けなかったため、CPU で描き直しています。"
-OWN_FAILED = "\n「チャット」タブの「絵」で、別のモデルか標準の絵を選ぶと、同じ文で作れます。"
+OWN_FAILED = "\n「チャット」タブの「絵」で、別のモデルか「きれいな絵」を選ぶと、同じ文で作れます。"
 
 
 def draw_own(folder, check, stage, config):
     """選んである手持ちのモデルで、folder に絵を描く。
 
-    描けないときに、標準の絵には替えない。モデルを自分で選んだ人に、頼んでいない絵を見せないためと、
-    標準の絵のモデル（約 3 GB）がまだ無い PC で、黙って取得を始めないため。"""
+    描けないときに、ほかの絵には替えない。モデルを自分で選んだ人に、頼んでいない絵を見せないため。"""
     folder, path = Path(folder), own_picture.chosen()
     label = f"手持ちのモデル「{Path(path).name}」" if path else "手持ちのモデル"
     if not path or not Path(path).is_file():
@@ -580,16 +527,7 @@ def draw_own(folder, check, stage, config):
     config = dict(engine="own", folder=str(folder), checkpoint=path, prompt=config["prompt"], size=config["size"], seed=config["seed"],
                   **{name: config[name] for name in ("look", "look_seed") if name in config})
     try:
-        python = ai_python()
-        if _uses_gpu(python) and not gpu_failure.known(python):
-            try:
-                run_process([python, "-u", _worker()], folder, check, stage, dict(config, trial=True))
-                return
-            except GpuFailed:
-                # 大きいモデルが載らなかっただけで、SD-Turbo は GPU で描けることが多いので、GPU の失敗としては覚えない
-                check()
-                stage(own_picture.NAME, OWN_ON_CPU)
-        run_on_cpu(folder, check, stage, dict(config, patience=FINE_SILENCE))
+        run_drawing(folder, check, stage, config)
     except (OSError, RuntimeError, ValueError) as exc:
         if _stopping(exc, check) or _full(folder):
             raise
@@ -719,8 +657,6 @@ def run_process(args, folder, check, stage, config=None):
         bundled_models.configure_worker(config, env)
         from .translator_model_store import configure_worker
         configure_worker(config, env, check=check, tell=lambda text: stage("AI", text))
-        from . import turbo_model_store
-        turbo_model_store.configure_worker(config, env, hub_folder())
         from . import fine_model_store, fine_picture
         if config.get("engine") == "fine":
             fine_model_store.configure_worker(env, hub_folder())
@@ -919,10 +855,11 @@ def _bring_back(paths, folder, size, check, stage):
                  "-start_number", "0", str(folder / "%04d.png")], folder, check, stage)
 
 
-def generate(req, destination, check, stage, preview=None, *, context=None, drawings=None, loop=False, portrait=None, acting=None, idle=None):
+def generate(req, destination, check, stage, preview=None, *, context=None, drawings=None, loop=False, portrait=None, acting=None, idle=None, ending=""):
+    """ending は、最後のコマにする絵（資料絵を最初のコマにする、MiniMax H3 と Wan 2.2 A14B だけ）。"""
     if req.source:
         raise ValueError("AI 動画は元絵なしで生成します。")
-    if not context and req.engine in NEEDS_PICTURE:
+    if not context and (req.engine in NEEDS_PICTURE or req.engine == "h3" and req.sample):  # 見本があるのは、ほかの場面と絵をそろえるとき
         if not req.reference:
             from .disposal import own_work
             from .save_location import ready_work_folder
@@ -931,16 +868,18 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 picture = Path(place) / "first.png"
                 first_picture(req, picture, check, stage)
                 check()
-                return generate(replace(req, reference=str(picture)), destination, check, stage, preview, context=context,
-                                drawings=drawings, loop=loop, portrait=portrait, acting=acting, idle=idle)
+                return generate(replace(req, reference=str(picture), sample=()), destination, check, stage, preview, context=context,
+                                drawings=drawings, loop=loop, portrait=portrait, acting=acting, idle=idle, ending=ending)
         if not Path(req.reference).is_file():
             raise ValueError("キャラクターの資料絵を選び直してください。")
     if drawings and (req.engine != "rife" or context):
         raise ValueError("中割りの設定を確認してください。")
     count = req.seconds*req.fps if drawings or portrait else frame_count(req.engine, req.seconds)
     if req.engine == "h3":  # PyTorch を使わず、別の道具で動く
+        if req.reference and not Path(req.reference).is_file():
+            raise ValueError("キャラクターの資料絵を選び直してください。")
         from .minimax_h3 import make
-        return make(req, destination, check, stage, preview)
+        return make(req, destination, check, stage, preview, ending)
     if context:
         count = req.seconds * 16
     from .disposal import own_work
@@ -972,7 +911,9 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
         elif req.engine in ("wan14i", "wan22", "ltx", "vace", "vace_cpu"):
             config["anchor"] = getattr(req,"anchor",False)
             config["reference"] = str(Path(req.reference).resolve())
-        stage("AI", "生成環境を起動しています。" + ("" if req.density == own_picture.OWN or req.density == fine_choice.FINE and fine_choice.ready() or bundled_models.ready(bundled_models.TURBO) and req.engine == "turbo" else "初回はモデルを取得します。"))
+            if ending:
+                config["ending"] = str(Path(ending).resolve())
+        stage("AI", "生成環境を起動しています。" + ("" if req.engine == "turbo" else "初回はモデルを取得します。"))
         blend = moving = False
         def notify(title, detail):
             if title == "preview":
@@ -998,8 +939,8 @@ def generate(req, destination, check, stage, preview=None, *, context=None, draw
                 shutil.copyfile(before["picture"], folder / "0000.png")
             elif req.density == own_picture.OWN:
                 draw_own(folder, check, notify, config)
-            elif req.density != fine_choice.FINE or not draw_fine(folder, check, notify, config):
-                draw_picture(folder, check, notify, config)
+            else:
+                draw_fine(folder, check, notify, config)
             count, moving = req.seconds * req.fps, True
         elif portrait or drawings:
             run_on_cpu(folder, check, notify, config)

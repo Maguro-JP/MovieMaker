@@ -7,6 +7,7 @@ from collections import Counter
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
+from unittest.mock import patch
 
 try:
     from PySide6.QtCore import Qt
@@ -74,25 +75,21 @@ class NarrowNotesTest(unittest.TestCase):
 
     def test_estimate_is_one_line_in_narrow_panel(self):
         """カメラの動きや補間が入ることと、拡大されることは残したまま、1 行の短い文にする。"""
+        self.enterContext(patch("moviemaker.fine_choice.minutes", return_value="約 6 分"))  # 前に描いた時間から変わる
         self._engine("turbo")
         self.ui.seconds.setValue(3)
         self.ui.fps.setValue(24)
-        self.ui.density.setCurrentIndex(self.ui.density.findData(4))
+        drawing = "\n絵に約 6 分"
         self.ui.select_canvas((1280, 720))
-        full = "AI 生成 1 枚  →  カメラの動き  →  出力 72 フレーム\n作画 1024×576 → 出力 1280×720 に拡大"
+        full = "AI 生成 1 枚  →  カメラの動き  →  出力 72 フレーム\n作画 1024×576 → 出力 1280×720 に拡大\n絵を描く時間の目安は約 6 分です。"
         self.assertEqual(self.ui.estimate.text(), full)
         self._width(NARROW)
-        self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き・拡大 → 72 フレーム")
+        self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き・拡大 → 72 フレーム" + drawing)
         # 作画と出力の大きさは、ツールチップで読める
         self.assertEqual(self.ui.estimate.toolTip(), full)
         # 細いパネルのまま欄を変えても、短い文のままにする
         self.ui.select_canvas((320, 320))
-        self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き・縮小 → 72 フレーム")
-        self.ui.density.setCurrentIndex(self.ui.density.findData(1))
-        self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き・縮小 → 72 フレーム")
-        self.ui.density.setCurrentIndex(self.ui.density.findData(4))
-        self.ui.select_canvas((640, 360))  # 描く大きさと同じ
-        self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き → 72 フレーム")
+        self.assertEqual(self.ui.estimate.text(), "1 枚 → カメラの動き・縮小 → 72 フレーム" + drawing)
         self._engine("wan")
         self.assertEqual(self.ui.estimate.text(), "49 枚 → 補間 → 72 フレーム")
         self._width(WIDE)

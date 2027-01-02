@@ -23,7 +23,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 APP = QApplication.instance() or QApplication(["mm"])
 
-import test_ai_worker_e2e  # noqa: E402
 from moviemaker import ai_movie, fine_choice, fine_model_store, generate_ai, instruction, long_movie, own_picture, pc_memory, scene_redo  # noqa: E402
 from moviemaker.instruction import InstructionJob, Request  # noqa: E402
 from moviemaker.pipeline import ffmpeg_run  # noqa: E402
@@ -226,14 +225,12 @@ class Case(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {"LOCALAPPDATA": str(self.root)}))
         self.enterContext(patch.object(pc_memory, "_kept", {}))
-        self.enterContext(patch.object(ai_movie, "_fine_stopped_at", None))
         self.enterContext(patch.object(fine_choice, "ready", return_value=True))
         self.enterContext(patch.object(fine_model_store, "total_memory", return_value=16 * 2 ** 30))
         self.enterContext(patch.object(fine_choice.os, "cpu_count", return_value=16))
         self.enterContext(patch.object(ai_movie, "_uses_gpu", return_value=False))
         self.movie, self.drawn, self.told = self.root / "out.mp4", [], []
         self.enterContext(patch.object(ai_movie, "run_on_cpu", side_effect=self.on_cpu))
-        self.enterContext(patch.object(ai_movie, "run_drawing", side_effect=self.standard))
         self.before = self.root / "前の場面 の絵.png"
         write_png(str(self.before), 64, 36, bytes((200, 60, 40)) * (64 * 36))
 
@@ -247,11 +244,7 @@ class Case(unittest.TestCase):
         self.drawn.append(config)
         self.picture(folder, config.get("drawn") or (1024, 576), stage)
 
-    def standard(self, folder, check, stage, config):
-        self.drawn.append(config)
-        self.picture(folder, (1024, 576), stage)
-
-    def make(self, density=fine_choice.STANDARD, **more):
+    def make(self, density=fine_choice.FINE, **more):
         self.movie.unlink(missing_ok=True)
         req = Request("カメラが右に動く。夕暮れの海 2秒", None, 1, 8, str(self.movie), size=(640, 360), engine="turbo", density=density, **more)
         ai_movie.generate(req, self.movie, lambda: None, lambda *each: self.told.append(each))
@@ -262,17 +255,17 @@ class Case(unittest.TestCase):
 class DrawTest(Case):
     def test_the_sample_reaches_the_drawing(self):
         config, = self.make(sample=("カメラが左に動く。朝の砂浜", 7))
-        self.assertEqual((config["engine"], config["prompt"], config["seed"]), ("turbo", "夕暮れの海 2秒", 41))
-        self.assertEqual((config["look"], config["look_seed"]), ("朝の砂浜", 7), "カメラの言葉は、見本の絵の指示にも入れません。")
+        self.assertEqual((config["engine"], config["words"].split(" (")[0], config["seed"]), ("fine", "夕暮れの海", 41))
+        self.assertEqual((config["look_words"].split(" (")[0], config["look_seed"]), ("朝の砂浜", 7), "カメラの言葉は、見本の絵の指示にも入れません。")
 
     def test_the_scene_that_is_the_sample_is_drawn_as_before(self):
         """最初の場面は、見本その物。並べて描いても同じ絵になるので、1 枚だけを描く。"""
         for sample in ((), ("カメラが左に動く。夕暮れの海 2秒", 41)):
             self.drawn.clear()
             config, = self.make(sample=sample)
-            self.assertNotIn("look", config, sample)
+            self.assertNotIn("look_words", config, sample)
         self.drawn.clear()
-        self.assertIn("look", self.make(sample=("夕暮れの海 2秒", 7))[0], "シードを替えた作り直しは、見本と別の絵です。")
+        self.assertIn("look_words", self.make(sample=("夕暮れの海 2秒", 7))[0], "シードを替えた作り直しは、見本と別の絵です。")
 
     def test_a_picture_is_never_passed_to_the_drawing(self):
         """前の場面の絵を元に描くと、構図が残って、書いた出来事が絵に出ない。"""
@@ -391,27 +384,6 @@ class Noise(dict):
 
     def __add__(self, other):
         return Noise({seed: self.get(seed, 0) + other.get(seed, 0) for seed in {*self, *other}})
-
-
-class EndToEndTest(unittest.TestCase):
-    """依頼から動画のファイルまでを、別のプロセスを含めて通す。"""
-
-    # 代役の部品（torch、diffusers）を並べる土台だけを借りる。継ぐと、元の試験をここでもう一度動かすことになる
-    setUp = test_ai_worker_e2e.WorkerEndToEndTest.setUp
-    make = test_ai_worker_e2e.WorkerEndToEndTest.make
-    calls = test_ai_worker_e2e.WorkerEndToEndTest.calls
-
-    def test_the_worker_draws_beside_the_sample(self):
-        stages = self.make("続き", fps=8, size=(1280, 720), engine="turbo", sample=("朝の砂浜", 41))
-        self.assertIn(("AI作画", generate_ai.DRAWING_LIKE), stages)
-        self.assertEqual(len([call for call in self.calls() if "call" in call]), 2)  # 見本の下絵と、この場面の下絵
-        told = [text for name, text in stages if name == "英訳"]
-        self.assertEqual((len(told), told[-1]), (2, "sea sea, sunset"), "画面に残る英訳は、この場面の物にします。")
-
-    def test_a_first_scene_still_starts_from_the_words(self):
-        stages = self.make("最初", fps=8, size=(1280, 720), engine="turbo", prompt="朝の砂浜", seed=41, sample=("朝の砂浜", 41))
-        self.assertIn(("AI作画", "下絵を描いています"), stages)
-        self.assertEqual(len([call for call in self.calls() if "call" in call]), 1)
 
 
 if __name__ == "__main__":

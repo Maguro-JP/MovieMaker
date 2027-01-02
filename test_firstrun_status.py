@@ -23,7 +23,7 @@ APP = QApplication.instance() or QApplication(["mm"])
 from moviemaker import getting_started  # noqa: E402
 from moviemaker import translator_model_store as translator  # noqa: E402
 from moviemaker import video_model_store as store  # noqa: E402
-from moviemaker import wan21_model_store as wan21  # noqa: E402
+from moviemaker import wan_a14b_model_store as wan14  # noqa: E402
 from moviemaker.model_download_view import ModelDownloadView, translator_profile  # noqa: E402
 
 
@@ -31,7 +31,7 @@ def small_files(test):
     """各モデルのファイル一覧の容量と照合の値を、試験の間だけ、fill の置く数バイトの物に差し替える。"""
     import dataclasses
     import hashlib
-    for module in (wan21, translator):
+    for module in (wan14, translator):
         shrunk = tuple(dataclasses.replace(a, size=min(a.size, 7), sha256=hashlib.sha256(bytes(min(a.size, 7))).hexdigest())
                        for a in module._FILES)
         patcher = patch.object(module, "_FILES", shrunk)
@@ -62,16 +62,16 @@ class GuideStatusTest(unittest.TestCase):
         self.assertTrue(view.translator_status.text().startswith("未取得"))
 
     def test_present_models_are_shown_as_downloaded_without_hashing(self):
-        fill(wan21, self.cache)
+        fill(wan14, self.cache)
         fill(translator, self.cache)
         with patch.object(store, "_check", side_effect=AssertionError("ハッシュを読まないこと")):
             view = getting_started.GettingStarted(cache=self.cache)
         self.assertTrue(view.model_status.text().startswith("取得済み"))
-        self.assertIn("Wan 2.1 T2V 1.3B", view.model_status.text())
+        self.assertIn("Wan 2.2 T2V A14B", view.model_status.text())
         self.assertTrue(view.translator_status.text().startswith("取得済み"))
 
     def test_wrong_size_counts_as_not_downloaded(self):
-        fill(wan21, self.cache, size_delta=-1)
+        fill(wan14, self.cache, size_delta=-1)
         self.assertTrue(getting_started.video_model_status(self.cache).startswith("未取得"))
 
     def test_status_refreshes_after_download_dialog(self):

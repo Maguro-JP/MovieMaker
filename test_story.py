@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -384,20 +385,24 @@ class StoryTest(unittest.TestCase):
         shot = Shot("海辺を歩く猫")
         for engine in ("turbo", "standard"):
             with self.subTest(engine=engine):
-                story = Story("test", (shot,), engine=engine)
-                old = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)
+                saved = self.folder / f"{engine}.story.json"
+                Story("test", (shot,), engine="fine").save(saved)
+                saved.write_text(saved.read_text(encoding="utf8").replace('"fine"', f'"{engine}"'), encoding="utf8")
+                story = Story.load(saved)
+                self.assertEqual(story.engine, "fine")
+                old = key(visual_prompt(story, shot), engine, story.seed, shot.take, shot.seconds)
                 self.assertNotEqual(visual_path(story, shot, self.folder).name, f"scene-{old}.mp4")
         # 作り方が変わっていない方式の場面は、今までの名前のまま再利用する。
-        story = Story("test", (shot,), engine="wan")
+        story = Story("test", (shot,), engine="wan14i")
         old = key(visual_prompt(story, shot), story.engine, story.seed, shot.take, shot.seconds)
         self.assertEqual(visual_path(story, shot, self.folder).name, f"scene-{old}.mp4")
 
     def test_reference_shot(self):
         from moviemaker.ai_movie import frame_count
-        self.assertEqual(frame_count("vace", 5), 81)
+        self.assertEqual(frame_count("wan14i", 5), 81)
         ref = self.folder / "資料.png"
         shot = Shot("横を向いて微笑む")
-        story = Story("test", (shot,), engine="vace", reference=str(ref))
+        story = Story("test", (shot,), engine="wan14i", reference=str(ref))
         with self.assertRaisesRegex(ValueError, "資料絵"):
             visual(story, shot, self.folder, lambda: None, print)
         ref.write_bytes(b"first")
@@ -408,7 +413,7 @@ class StoryTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "worker"):
                 visual(story, shot, self.folder, lambda: None, print)
             req = gen.call_args.args[0]
-            self.assertEqual((req.engine, req.reference), ("vace", str(ref.resolve())))
+            self.assertEqual((req.engine, req.reference), ("wan14i", str(ref.resolve())))
         dest = self.folder / "test.story.json"
         story.save(dest)
         self.assertEqual(Story.load(dest), story)
@@ -425,20 +430,17 @@ class StoryTest(unittest.TestCase):
             self.addCleanup(other.deleteLater)
             self.assertIn("約 2.6 GB", other.status.text())
 
-    def test_turbo_drawing_size_is_shown(self):
+    def test_the_drawing_size_is_shown(self):
         w = Editor(settings=QSettings(str(self.folder/"ui.ini"), QSettings.Format.IniFormat))
         self.addCleanup(w.close)
+        self.enterContext(patch("moviemaker.fine_choice.missing", return_value=""))  # モデルの有無を、動かす PC に任せない
         d = StoryView(w)
-        d.engine.setCurrentText(ENGINES["turbo"])
+        d.engine.setCurrentText(ENGINES["fine"])
         self.assertFalse(d.engine_info.isHidden())
-        self.assertIn("作画 512×288 → 出力 1280×720 に拡大", d.engine_info.text())
-        self.assertIn("確認用", d.engine_info.text())
+        self.assertIn("作画 1024×576 → 出力 1280×720 に拡大", d.engine_info.text())
         d.canvas.setCurrentText("縦 9:16")
-        self.assertIn("作画 288×512 → 出力 720×1280 に拡大", d.engine_info.text())
-        d.engine.setCurrentText(ENGINES["standard"])
         self.assertIn("作画 576×1024 → 出力 720×1280 に拡大", d.engine_info.text())
-        self.assertNotIn("確認用", d.engine_info.text())
-        d.engine.setCurrentText(ENGINES["wan"])
+        d.engine.setCurrentText(ENGINES["wan14i"])
         self.assertTrue(d.engine_info.isHidden())
         d.saved = d.snapshot()
 
@@ -555,7 +557,7 @@ class StoryTest(unittest.TestCase):
         (self.folder/"資料.png").write_bytes(b"ref")
         shots = (Shot("歩く"), Shot("走る", seconds=6), Shot("跳ぶ", seconds=10))
         started = AssertionError("生成が始まりました")
-        for engine in ("wan", "vace", "vace_cpu"):
+        for engine in ("wan14i", "h3"):
             with self.subTest(engine=engine), patch("moviemaker.story.generate", side_effect=started) as gen:
                 story = Story("旅", shots, engine=engine, reference=str(self.folder/"資料.png"))
                 with self.assertRaisesRegex(ValueError, "場面 2、3 .*5 秒まで"):
@@ -575,9 +577,8 @@ class StoryTest(unittest.TestCase):
             Path(filename).write_bytes(b"fixture")
         with patch("moviemaker.story.generate", generate), patch("moviemaker.story.require_decodable_video"), \
                 patch("moviemaker.story.source_codec", return_value="h264"):
-            for engine, shot in (("wan", Shot("歩く")), ("turbo", Shot("歩く", seconds=10)),
-                                 ("standard", Shot("歩く", seconds=10)),
-                                 ("wan", Shot("歩く", seconds=10, source=str(source)))):
+            for engine, shot in (("wan14i", Shot("歩く")), ("fine", Shot("歩く", seconds=10)),
+                                 ("wan14i", Shot("歩く", seconds=10, source=str(source)))):
                 with self.subTest(engine=engine, seconds=shot.seconds):
                     # 長い場面がほかにあっても、選んだ場面だけを作れる
                     story = Story("旅", (shot, Shot("走る", seconds=8)), engine=engine)
@@ -587,7 +588,7 @@ class StoryTest(unittest.TestCase):
     def test_finished_long_scenes_can_be_exported_again(self):
         """映像が素材に残っている場面は作り直さないので、上限より長くても書き出せる。"""
         started = AssertionError("生成が始まりました")
-        for engine in ("wan", "vace"):
+        for engine in ("wan14i", "h3"):
             folder = self.folder/engine
             folder.mkdir()
             (folder/"資料.png").write_bytes(b"ref")
@@ -619,12 +620,12 @@ class StoryTest(unittest.TestCase):
             def lengths(seconds, engine):
                 return [s.seconds for s in write_plan("港を船が進む", seconds, lambda: None, lambda _: None, engine=engine)]
             for seconds in range(3, 151):
-                plan = lengths(seconds, "wan")
+                plan = lengths(seconds, "wan14i")
                 self.assertEqual((sum(plan), max(plan) <= 5, len(plan) <= 30), (seconds, True, True))
-            self.assertEqual(lengths(12, "turbo"), [6, 6])
+            self.assertEqual(lengths(12, "fine"), [6, 6])
             run.reset_mock()
             with self.assertRaisesRegex(ValueError, "150 秒まで"):
-                lengths(151, "wan")
+                lengths(151, "wan14i")
             run.assert_not_called()
 
     def test_view_limits_scene_length_by_engine(self):
@@ -635,7 +636,7 @@ class StoryTest(unittest.TestCase):
         def limits():
             return [d.table.cellWidget(i, 3).maximum() for i in range(3)]
         self.assertEqual(limits(), [10, 10, 10])
-        d.engine.setCurrentText(ENGINES["wan"])
+        d.engine.setCurrentText(ENGINES["wan14i"])
         # 入力済みの秒数は、黙って縮めない
         self.assertEqual(limits(), [5, 8, 10])
         self.assertEqual([s.seconds for s in d.snapshot().shots], [5, 8, 8])
@@ -646,7 +647,7 @@ class StoryTest(unittest.TestCase):
             d.table.setCurrentCell(0, 1)
             d.pick()
         self.assertEqual(limits(), [10, 8, 10])
-        d.engine.setCurrentText(ENGINES["turbo"])
+        d.engine.setCurrentText(ENGINES["fine"])
         self.assertEqual(limits(), [10, 10, 10])
         d.saved = d.snapshot()
         d.reject()
@@ -660,9 +661,9 @@ class StoryTest(unittest.TestCase):
         d.set_rows([Shot("沖縄"), Shot("東京", seconds=8), Shot("京都", seconds=8, source="a.mp4")], refresh=False)
         box = d.table.cellWidget(1, 3)
         self.assertEqual(box.toolTip(), "")
-        d.engine.setCurrentText(ENGINES["wan"])
+        d.engine.setCurrentText(ENGINES["wan14i"])
         # 替えたその場で、どの場面が、なぜ作れないか、次に何をすればよいかを知らせる
-        self.assertRegex(d.status.text(), "場面 2 が長すぎます。Wan 2.1 動画 の場面は 5 秒までです。.*短くするか、場面を分けて")
+        self.assertRegex(d.status.text(), f"場面 2 が長すぎます。{re.escape(ENGINES['wan14i'])} の場面は 5 秒までです。.*短くするか、場面を分けて")
         self.assertIn("5 秒まで", box.toolTip())
         self.assertEqual(d.table.cellWidget(2, 3).toolTip(), "")
         # 上限以下に直したら、長い秒数をまた入れられないようにする
@@ -672,21 +673,21 @@ class StoryTest(unittest.TestCase):
         self.assertEqual(box.maximum(), 5)
         box.setValue(8)
         self.assertEqual(box.value(), 5)
-        with self.assertRaisesRegex(ValueError, "Wan 2.1 動画 の場面は 5 秒までです。.*1〜5 秒"):
+        with self.assertRaisesRegex(ValueError, f"{re.escape(ENGINES['wan14i'])} の場面は 5 秒までです。.*1〜5 秒"):
             story_command(d, "2場面目を8秒")
         self.assertEqual(story_command(d, "2場面目を4秒"), "2場面目を更新しました。")
         # 上限を超える場面が無ければ、状況の文を変えない
-        d.engine.setCurrentText(ENGINES["turbo"])
+        d.engine.setCurrentText(ENGINES["fine"])
         d.status.setText("前の文")
-        d.engine.setCurrentText(ENGINES["wan"])
+        d.engine.setCurrentText(ENGINES["wan14i"])
         self.assertEqual(d.status.text(), "前の文")
         # 資料絵を選んで生成方式が替わるときも知らせる
-        d.engine.setCurrentText(ENGINES["turbo"])
+        d.engine.setCurrentText(ENGINES["fine"])
         d.table.cellWidget(0, 3).setValue(9)
         QImage(8, 8, QImage.Format.Format_RGB32).save(str(self.folder/"資料.png"))
         d.set_reference(str(self.folder/"資料.png"))
-        self.assertEqual(d.engine.currentText(), ENGINES["vace"])
-        self.assertRegex(d.status.text(), "場面 1 が長すぎます。Wan VACE 資料絵 の場面は 5 秒までです。")
+        self.assertEqual(d.engine.currentText(), ENGINES["wan14i"])
+        self.assertRegex(d.status.text(), f"場面 1 が長すぎます。{re.escape(ENGINES['wan14i'])} の場面は 5 秒までです。")
         d.saved = d.snapshot()
         d.reject()
 
@@ -696,7 +697,7 @@ class StoryTest(unittest.TestCase):
         d = StoryView(w)
         d.set_rows([Shot("東京", seconds=8)], refresh=False)
         d.saved = d.snapshot()
-        Story("旅", (Shot("歩く", seconds=4),), engine="wan").save(self.folder/"旅.story.json")
+        Story("旅", (Shot("歩く", seconds=4),), engine="wan14i").save(self.folder/"旅.story.json")
         d.status.setText("")
         with patch.object(d, "refresh_boards"):
             d.open_file(str(self.folder/"旅.story.json"))
@@ -708,7 +709,7 @@ class StoryTest(unittest.TestCase):
         self.addCleanup(w.close)
         d = StoryView(w)
         d.set_rows([Shot("沖縄")], refresh=False)
-        d.engine.setCurrentText(ENGINES["wan"])
+        d.engine.setCurrentText(ENGINES["wan14i"])
         d.brief.setPlainText("港を船が進む")
         d.duration.setValue(160)
         with patch("moviemaker.story_view.QMessageBox.question") as ask, patch.object(d, "run") as run, \
@@ -737,8 +738,7 @@ class StoryTest(unittest.TestCase):
         with patch("moviemaker.story.worker", side_effect=worker), patch.object(d, "refresh_boards"), \
                 patch.object(d, "run", side_effect=lambda fn, done: done(fn(job))), \
                 patch("moviemaker.story_view.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
-            for engine, expected in (("wan", [4, 4, 4]), ("vace", [4, 4, 4]), ("vace_cpu", [4, 4, 4]),
-                                     ("turbo", [6, 6]), ("standard", [6, 6])):
+            for engine, expected in (("wan14i", [4, 4, 4]), ("h3", [4, 4, 4]), ("fine", [6, 6])):
                 with self.subTest(engine=engine):
                     d.engine.setCurrentText(ENGINES[engine])
                     d.plan()

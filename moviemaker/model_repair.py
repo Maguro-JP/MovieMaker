@@ -21,8 +21,7 @@ from .model_paths import hub_folder
 
 # 生成モデルの名前と、一覧を持つモジュール、作成の処理に場所を渡す環境変数
 _MODELS = {"wan14": ("wan_a14b", "MOVIEMAKER_WAN14"), "wan14i": ("wan_i2v", "MOVIEMAKER_WAN14_PICTURE"), "h3": ("minimax_h3", "MOVIEMAKER_H3"), "wan": ("wan21", "MOVIEMAKER_WAN"), "wan22": ("wan22", "MOVIEMAKER_WAN22"), "ltx": ("ltx", "MOVIEMAKER_LTX"),
-           "vace": ("vace", "MOVIEMAKER_VACE"), "vace_cpu": ("vace", "MOVIEMAKER_VACE"),
-           "turbo": ("turbo", "MOVIEMAKER_TURBO"), "drawing": ("turbo", "MOVIEMAKER_TURBO")}
+           "vace": ("vace", "MOVIEMAKER_VACE"), "vace_cpu": ("vace", "MOVIEMAKER_VACE")}
 AGAIN = "もう一度同じ操作をすると、足りない分だけを取得し直して、続けられます。"
 BUNDLE_BROKEN = "アプリに同梱のモデルのファイルが壊れていました。"
 SELECT_AGAIN = ("このアプリのいまの置き場とは別の場所にあるモデルです。ヘルプメニューの「モデル一覧…」でこのモデルを取得し、"

@@ -15,7 +15,7 @@ import time
 import traceback
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from . import bundled_ai, bundled_models, getting_started, gpu_setup, model_download_view
 from . import video_model_store as store
@@ -24,13 +24,13 @@ from .model_paths import hub_folder
 from .model_repair import lacking, usable
 
 ENGINE_NAMES = {**{engine: f"文章から動画 / {name}" for engine, name in getting_started.MOVIE_NAMES.items()}, "turbo": "文章から動画 / AI 作画"}
-# 生成モデルと、その取得の一覧。短編と動画編集だけにある作り方（standard、fine、vace_cpu）は、同じモデルを使う
+# 生成モデルと、その取得の一覧。短編と動画編集だけにある作り方（fine、vace_cpu）は、同じモデルを使う
 MODELS = {"wan14": "wan_a14b_profile", "wan14i": "wan_i2v_profile", "h3": "h3_profile", "wan": "wan21_diffusers_profile", "wan22": "wan22_diffusers_profile", "vace": "vace_profile",
-          "ltx": "ltx_profile", "turbo": "turbo_profile", "standard": "turbo_profile", "fine": "turbo_profile", "vace_cpu": "vace_profile"}
-SAME_MODEL = {"standard": "turbo", "fine": "turbo", "vace_cpu": "vace"}
+          "ltx": "ltx_profile", "turbo": "fine_profile", "fine": "fine_profile", "vace_cpu": "vace_profile"}
+SAME_MODEL = {"fine": "turbo", "vace_cpu": "vace"}
 # 作成の処理が前に自分で取得した物も使える生成モデル（取得の一覧のモジュール, 生成モデル）
 SHARED_MODELS = {"wan21_model_store": "wan", "wan22_model_store": "wan22", "vace_model_store": "vace",
-                 "ltx_model_store": "ltx", "turbo_model_store": "turbo"}
+                 "ltx_model_store": "ltx"}
 TRANSLATOR = "日本語を読むための翻訳モデル"
 RESUME = "続きから準備する"
 FETCH_RESUME = "続きから取得する"
@@ -101,22 +101,17 @@ def model_ready(engine):
     if engine not in MODELS:
         return True
     engine = SAME_MODEL.get(engine, engine)
-    if engine == "turbo" and bundled_models.ready(bundled_models.TURBO):
-        return True
     profile = getattr(model_download_view, MODELS[engine])()
-    chosen = _set_by_env(ENV_KEYS.get(engine, "MOVIEMAKER_TURBO"), profile.snapshot_root(hub_folder()),
+    chosen = _set_by_env(ENV_KEYS.get(engine, "MOVIEMAKER_FINE"), profile.snapshot_root(hub_folder()),
                          *(one.files for one in (profile, *profile.others)))
     if chosen is not None:
         return chosen
     if _managed(profile):
         return True
-    if engine in ("wan14", "wan14i", "h3"):
+    if engine in ("wan14", "wan14i", "h3", "turbo"):
         return False  # 配布元の並びのままでは読まないので、アプリの置き場の物だけを使う
     if engine == "wan":
         return getting_started.wan_download() is None
-    if engine == "turbo":
-        from . import turbo_model_store as turbo
-        return _hub_has(turbo, turbo._FILES)
     from importlib import import_module
     module = import_module("." + next(name for name, owner in SHARED_MODELS.items() if owner == engine), __package__)
     return not lacking(_hub_root(module), module._FILES)
@@ -150,8 +145,11 @@ def _model_item(name, profile):
 def fetch_note(engine):
     """その生成モデル（日本語の翻訳モデルを含む）を途中まで、または全部取得してあるときの文。まだ何も無ければ空。"""
     left = whole = 0
-    for ready, profile in ((model_ready(engine), getattr(model_download_view, MODELS[engine])),
-                           (translator_ready(), model_download_view.translator_profile)):
+    parts = [(model_ready(engine), getattr(model_download_view, MODELS[engine]))]
+    # 「きれいな絵」は、日本語をそのまま読む。翻訳モデルは同梱しているので、数えると、何も取得していない人にも「途中まで」と出る
+    if SAME_MODEL.get(engine, engine) != "turbo" and not translator_ready():
+        parts.append((False, model_download_view.translator_profile))
+    for ready, profile in parts:
         profile = profile()
         whole += total(profile)
         left += 0 if ready else model_download_view.remaining(profile, hub_folder())
@@ -181,13 +179,14 @@ class Plan:
     """この PC と作り方から決めた、これから入れる物。もう入っている物は並べない。
 
     engine は頼まれた生成モデル。None なら、この PC で最初に選ばれる物。"" なら、生成モデルを使わない。
-    最初に選ばれる物は、GPU 用の準備と、文章から作る動画モデルの取得が済んでいる PC のほかは、GPU があっても AI 作画。GPU 用の部品とモデルは数十 GB あり、
+    video を偽にすると、None のときに MiniMax H3 を選ばない（頼まれた依頼が、ほかの生成モデルの物のとき）。
+    最初に選ばれる物は、動く PC では MiniMax H3。ほかの PC では、GPU 用の準備と、文章から作る動画モデルの取得が済んでいる PC のほかは、GPU があっても AI 作画。GPU 用の部品とモデルは数十 GB あり、
     取得や GPU の都合で止まると、最初の動画を作れない。動画モデルは、AI 作画で作れたあとに足す物にする。
     writer は、脚本か相談の文章モデルも使うか。swap は、GPU を使えないと分かったときに、別の作り方で続けてよいか。
     asked は最初に伝えた生成モデルで、settle のあとも変えない（替わったことを、あとで伝えるため）。
     """
 
-    def __init__(self, engine="", *, japanese=True, model_path="", writer=False, swap=True, own_picture=False, follower=""):
+    def __init__(self, engine="", *, japanese=True, model_path="", writer=False, swap=True, own_picture=False, follower="", picture=False, video=True):
         from . import video_preflight
         ready = getting_started.ai_state()[0]
         self.setup = getting_started.needs_setup()
@@ -196,6 +195,8 @@ class Plan:
         # GPU はあるのに使えないと分かっている理由（video_preflight.gpu_blocked の値）。画面で、その理由とすることを伝える
         self.blocked = "" if ready else video_preflight.known_blocked()
         # 偽なら、AI の準備でも、GPU 用の部品を入れない。脚本と相談は、いつも CPU で動く。MiniMax H3 が AI 用の Python でするのは、指示を英語に直す所だけ
+        if engine is None and video and getting_started.h3_first():
+            engine = "h3"
         self.gpu_wanted = engine not in (None, "h3") and not (writer and not engine)
         self.kind = ready or ("cpu" if not self.gpu_wanted or self.blocked or video_preflight.nvidia_absent() else "gpu")
         self.engine = (getting_started.text_movie() if self.kind == "gpu" and getting_started.wan_first() else "turbo") if engine is None else engine
@@ -203,6 +204,7 @@ class Plan:
         self.gpu_note = ""  # GPU はあるのに使えなかったときの、理由とすること（別の作り方に替えたことと、いっしょに伝える）
         self.japanese, self.model_path, self.writer, self.swap = japanese, model_path, writer, swap
         self.own_picture = own_picture  # AI 作画の絵を、手持ちの画像モデルで描くか。描けるなら、標準の絵のモデルは取らせない
+        self.picture = picture  # 資料絵の代わりの最初の絵も描くか（getting_started.draws_first）。描くなら、絵を描くモデルも入れる
         self.follower = follower  # 長い動画の 2 場面目からを作る生成モデル（long_movie.follower）。無ければ、そのモデルも入れる
         self.items = [_ai_item(self.kind)] if self.setup else []
         # AI 用の Python の指定が誤っているなど、ここで準備しても直らない PC では、使えないモデルを取らせない。
@@ -220,9 +222,15 @@ class Plan:
         if self.follower and not model_ready(self.follower):
             profile = getattr(model_download_view, MODELS[self.follower])()
             items.append(_model_item(f"{FOLLOWER}（{profile.title}）", profile))
-        if self.engine in MODELS and self.japanese and not translator_ready(self.model_path):
+        if self.picture and SAME_MODEL.get(self.engine, self.engine) != "turbo" and not model_ready("turbo"):
+            items.append(_model_item("最初の絵を描くモデル（きれいな絵）", model_download_view.fine_profile()))
+        if self.engine in MODELS and self.translates() and not translator_ready(self.model_path):
             items.append(_model_item(TRANSLATOR, model_download_view.translator_profile()))
         return items
+
+    def translates(self):
+        """指示を英語に直してから使う作り方で、日本語の指示があるか。「きれいな絵」は、日本語をそのまま読む。"""
+        return self.japanese and (self.own_picture or SAME_MODEL.get(self.engine, self.engine) != "turbo")
 
     def add_lost(self, engine, path):
         """「このモデルを使う」で選んだ公式のモデルのファイルが消えていたら、その分を、入れる物に足す。"""
@@ -366,10 +374,10 @@ def notes(plan):
                      if plan.kind == "gpu" and bundled_ai.find() else
                      "AI を動かす部品のうち、いちばん大きい PyTorch の大きさです。ほかの部品の大きさは、入れるときに決まります。")
     if plan.setup and plan.engine in getting_started.TEXT_MOVIES and plan.swap:
-        cpu, turbo = gpu_setup.torch_bytes("cpu")[0], _model_item("", model_download_view.turbo_profile()).size
+        cpu, turbo = gpu_setup.torch_bytes("cpu")[0], _model_item("", model_download_view.fine_profile()).size
         parts = "" if getting_started.bundle_in_use() else f"CPU 用の部品（{store.format_size(cpu)}）と "
         lines.append(f"GPU を使えないと分かったときは、動画モデルの代わりに、{parts}"
-                     f"SD-Turbo（{store.format_size(turbo)}）を入れて、AI 作画で作ります。")
+                     f"「きれいな絵」のモデル（{store.format_size(turbo)}）を入れて、AI 作画で作ります。")
     if any(item.name.startswith(FOLLOWER) for item in plan.items):
         lines.append(FOLLOWER_NOTE)
     rife = 0 if bundled_models.ready(bundled_models.RIFE) else rife
@@ -561,6 +569,14 @@ class FirstSetup(QDialog):
         self.start_button.clicked.connect(self._pressed)
         for button in (self.later_button, self.cancel_button, self.start_button):
             row.addWidget(button)
+        # 使える地域などの決まりがあるモデルは、条件を読んで印を付けるまで、取得を始めない
+        self.consent = QCheckBox()
+        self.consent.toggled.connect(self._agreed)
+        self.terms = _label()
+        self.terms.setTextFormat(Qt.TextFormat.RichText)  # 文の途中からのタグは、書式のある文だと見分けてもらえない
+        self.terms.setOpenExternalLinks(True)
+        outer.addWidget(self.terms)
+        outer.addWidget(self.consent)
         # 低い画面でも、始められない理由がいつも見えるように、スクロールの外の、ボタンのすぐ上に出す
         outer.addWidget(self.facts.warning)
         if self.exit:
@@ -603,11 +619,28 @@ class FirstSetup(QDialog):
         first = "次の物をこの PC に入れます。" if self.plan.setup else FETCH_ONLY
         return f"{first}押すのは 1 回だけです。入れ終わると、{after}"
 
+    def _bound(self):
+        """取得の前に、利用条件の確認が要るモデル。無ければ None。"""
+        return next((item.profile for item in self.plan.items if item.profile and item.profile.terms and not item.done), None)
+
+    def _agreed(self, _checked=False):
+        self.start_button.setEnabled(self._bound() is None or self.consent.isChecked() or self.start_button.text() == CHECK_SPACE)
+
+    def _ask_terms(self, shown=True):
+        profile = self._bound() if shown else None
+        self.terms.setVisible(profile is not None)
+        self.consent.setVisible(profile is not None)
+        if profile is not None:
+            self.terms.setText(f'{profile.terms}<a href="{profile.terms_url}">条件の全文を開く</a>')
+            self.consent.setText(profile.consent_text)
+        self._agreed()
+
     def _offer(self, checked=False):
         """始める前の見せ方。空きが足りなければ、始める代わりに、調べ直すボタンにする。"""
         fits = self.facts.refresh(checked)
         words = GPU_START if self.exit and self.plan.setup and self.plan.kind == "gpu" else start_words(self.plan, self.work)
         self.start_button.setText(words if fits else CHECK_SPACE)
+        self._ask_terms()
         self._show_exit()
         self._recommend(self._draw_first and self.plan.setup)
 
@@ -642,6 +675,7 @@ class FirstSetup(QDialog):
         self._name()
         self._lead_words = False, ""
         self.exit.hide()
+        self._ask_terms()
         if not self.plan.items:
             self.outcome = "ok"
             self.accept()
@@ -690,6 +724,9 @@ class FirstSetup(QDialog):
     def _begin(self):
         if self.running() or self._closing or self.result():
             return
+        if not self.start_button.isHidden() and not self.start_button.isEnabled():
+            return  # 利用条件の印が、まだ付いていない
+        self._ask_terms(False)
         self.outcome, self._error, self._stopped = "stopped", "", False
         self.heading.setText("準備しています" if self.plan.setup else "モデルを取得しています")
         self.lead.setText("ほかの作業をしていてかまいません。全部済むと、この画面は自分で閉じます。"
@@ -1040,6 +1077,8 @@ class FirstSetup(QDialog):
                   + self._buttons.sizeHint().height() + margins.bottom())
         if not self.facts.warning.isHidden():
             needed += self.facts.warning.heightForWidth(width) + outer.spacing()
+        if not self.terms.isHidden():
+            needed += self.terms.heightForWidth(width) + self.consent.sizeHint().height() + 2 * outer.spacing()
         if self.exit and not self.exit.isHidden():
             needed += self.exit.layout().totalHeightForWidth(width) + outer.spacing()
         self.resize(self.width(), min(max(needed, 300), area.height() - getting_started.FRAME_HEIGHT))

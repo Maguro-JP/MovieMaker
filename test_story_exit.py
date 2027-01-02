@@ -42,7 +42,7 @@ class Case(test_setup_exit.Case):
             progress(f"場面 {i+1} / {len(story.shots)}")
             if shot.source:
                 continue
-            if self.error and story.engine in ("wan", "vace") and (i == 1 or row is not None):
+            if self.error and story.engine in ("h3", "wan14i") and (i == 1 or row is not None):
                 raise RuntimeError(self.error)
             path = visual_path(story, shot, folder)
             path.parent.mkdir(exist_ok=True)
@@ -85,11 +85,11 @@ class Case(test_setup_exit.Case):
         self.assertEqual(DRAW in self.shown(view), shown, view.status.text())
         if shown:
             self.assertIn(DRAW, view.status.text())
-            self.assertIn(ENGINES["standard"], view.status.text())  # 何で作るかを、押す前に見せる
+            self.assertIn(ENGINES["fine"], view.status.text())  # 何で作るかを、押す前に見せる
 
     def drawn(self, view):
         self.wait(view)
-        self.assertEqual(view.engine.currentText(), ENGINES["standard"])
+        self.assertEqual(view.engine.currentText(), ENGINES["fine"])
         self.assertTrue(view.output, view.status.text())
 
 
@@ -102,18 +102,18 @@ class BeforeTest(Case):
                 self.runs.clear()
                 if gpu_done:
                     self.environment("gpu-1.4", ready=True)
-                self.ready["model_ready"].side_effect = lambda name: name in ("turbo", "standard")
-                view = self.view("wan")
+                self.ready["model_ready"].side_effect = lambda name: name in ("fine", "fine")
+                view = self.view("wan14i")
                 view.export_button.click()
                 window = self.window(view)
-                self.assertIn(ENGINES["standard"], window.exit.label.text())
+                self.assertIn(ENGINES["fine"], window.exit.label.text())
                 self.assertEqual(self.runs, [])
                 self.press(window, DRAW)
                 self.drawn(view)
 
     def test_someone_who_closed_the_window_can_still_draw(self):
-        self.ready["model_ready"].side_effect = lambda name: name in ("turbo", "standard")
-        view = self.view("wan")
+        self.ready["model_ready"].side_effect = lambda name: name in ("fine", "fine")
+        view = self.view("wan14i")
         view.export_button.click()
         self.window(view).reject()
         self.offered(view)
@@ -123,7 +123,7 @@ class BeforeTest(Case):
 
     def test_a_pc_that_cannot_use_the_gpu(self):
         self.absent.return_value = True
-        view = self.view("wan")
+        view = self.view("wan14i")
         view.export_button.click()
         self.assertIn("NVIDIA の GPU", view.status.text())
         self.offered(view)
@@ -133,7 +133,7 @@ class BeforeTest(Case):
 
     def test_the_picture_is_not_dropped_silently(self):
         self.absent.return_value = True
-        view = self.view("vace", picture=True)
+        view = self.view("wan14i", picture=True)
         view.export_button.click()
         self.assertIn("資料絵は使わず", view.status.text())
         self.press(view, DRAW)
@@ -142,7 +142,7 @@ class BeforeTest(Case):
 
     def test_making_everything_from_the_request_continues(self):
         self.absent.return_value = True
-        view = self.view("wan", ())
+        view = self.view("wan14i", ())
         with mock.patch.object(story_view, "write_plan", return_value=SHOTS) as plan, \
                 mock.patch.object(view, "choose_path", return_value=view.path):
             view.plan(True)
@@ -150,15 +150,14 @@ class BeforeTest(Case):
             plan.assert_not_called()
             self.press(view, DRAW)
             self.wait(view)
-        self.assertEqual(plan.call_args.kwargs["engine"], "standard")
+        self.assertEqual(plan.call_args.kwargs["engine"], "fine")
         self.drawn(view)
 
     def test_one_scene_from_a_picture_continues(self):
         self.absent.return_value = True
-        view = self.view("vace", (), picture=True)
+        view = self.view("wan14i", (), picture=True)
         with mock.patch.object(view, "choose_path", return_value=view.path):
             view.single_take()
-            self.assertIn(ENGINES["vace_cpu"], view.status.text())  # 資料絵を動かす道も残す
             self.offered(view)
             self.press(view, DRAW)
         self.drawn(view)
@@ -166,7 +165,7 @@ class BeforeTest(Case):
     def test_a_length_for_a_model_that_is_not_ready_does_not_stop_the_work(self):
         self.absent.return_value = True
         long = (Shot("海辺を歩く", seconds=8),)
-        view = self.view("wan", long)
+        view = self.view("wan14i", long)
         view.export_button.click()
         self.assertIn("5 秒まで", view.status.text())
         self.offered(view)
@@ -176,30 +175,30 @@ class BeforeTest(Case):
         # いま使える生成モデルなら、今までどおり、直し方だけを伝える
         self.absent.return_value = False
         self.environment("gpu-1.4", ready=True)
-        view = self.view("wan", long)
+        view = self.view("wan14i", long)
         view.export_button.click()
         self.offered(view, False)
 
     def test_the_exit_leaves_with_its_text(self):
         self.absent.return_value = True
-        view = self.view("wan")
+        view = self.view("wan14i")
         view.export_button.click()
         self.offered(view)
-        view.engine.setCurrentText(ENGINES["turbo"])
+        view.engine.setCurrentText(ENGINES["fine"])
         self.offered(view, False)
         self.assertNotIn(DRAW, view.status.text())
-        view.engine.setCurrentText(ENGINES["wan"])
+        view.engine.setCurrentText(ENGINES["wan14i"])
         view.export_button.click()
         view.status.setText("別の知らせ")
         self.offered(view, False)
 
     def test_the_exit_is_only_shown_where_it_can_draw(self):
         self.absent.return_value = True
-        view = self.view("wan")
+        view = self.view("wan14i")
         with mock.patch.object(getting_started, "can_draw", return_value=False):
             view.export_button.click()
         self.offered(view, False)
-        self.assertIn(ENGINES["turbo"], view.status.text())
+        self.assertIn(ENGINES["fine"], view.status.text())
 
 
 class FailedTest(Case):
@@ -211,7 +210,7 @@ class FailedTest(Case):
         self.error = BROKEN
 
     def test_made_scenes_are_kept(self):
-        view = self.view("wan")
+        view = self.view("wan14i")
         view.export_button.click()
         self.wait(view)
         self.assertIn("場面 2 / 3 で止まりました。" + BROKEN, view.status.text())
@@ -221,14 +220,14 @@ class FailedTest(Case):
         self.press(view, DRAW)
         self.drawn(view)
         self.assertEqual(view.location(0), made)
-        self.assertEqual(made.read_bytes(), b"wan")
-        self.assertEqual([view.location(i).read_bytes() for i in (1, 2)], [b"standard"] * 2)
+        self.assertEqual(made.read_bytes(), b"wan14i")
+        self.assertEqual([view.location(i).read_bytes() for i in (1, 2)], [b"fine"] * 2)
         # 別のフォルダーへ移しても見つかるように、脚本からの場所で書く
         self.assertEqual(self.written(view), [f"素材/{made.name}", "", ""])
 
     def test_the_scene_that_was_being_remade_is_drawn_and_can_be_undone(self):
         self.error = ""
-        view = self.view("wan")
+        view = self.view("wan14i")
         view.export_button.click()
         self.wait(view)
         before = [view.location(i) for i in range(3)]
@@ -240,18 +239,18 @@ class FailedTest(Case):
         view.table.setCurrentCell(2, 1)  # 押す前に別の場面を選んでも、作り直すのは頼んだ場面
         self.press(view, DRAW)
         self.wait(view)
-        self.assertEqual(view.location(1).read_bytes(), b"standard")
+        self.assertEqual(view.location(1).read_bytes(), b"fine")
         self.assertEqual([view.location(i) for i in (0, 2)], [before[0], before[2]])
         view.undo_button.click()
         self.wait(view)
         self.assertEqual(view.location(1), before[1])
         view.undo_button.click()
         self.wait(view)
-        self.assertEqual(view.location(1).read_bytes(), b"standard")
+        self.assertEqual(view.location(1).read_bytes(), b"fine")
 
     def test_the_earlier_video_is_not_lost_when_the_drawing_also_stops(self):
         self.error = ""
-        view = self.view("wan", SHOTS[:1])
+        view = self.view("wan14i", SHOTS[:1])
         view.make_scene.click()
         self.wait(view)
         before = view.location(0)
@@ -269,7 +268,7 @@ class FailedTest(Case):
 
     def test_a_deleted_scene_comes_back_with_its_video(self):
         self.error = ""
-        view = self.view("wan")
+        view = self.view("wan14i")
         view.export_button.click()
         self.wait(view)
         before = view.location(0)
@@ -282,7 +281,7 @@ class FailedTest(Case):
         self.assertEqual(view.location(0), before)
 
     def test_other_reasons_do_not_offer_the_drawing(self):
-        for engine, error in (("wan", "空き容量が足りません。"), ("turbo", BROKEN)):
+        for engine, error in (("wan14i", "空き容量が足りません。"), ("fine", BROKEN)):
             with self.subTest(engine):
                 self.produce.side_effect = lambda story, folder, check, progress, row, board: (progress("場面 1 / 3"), self.fail_with(error))
                 view = self.view(engine)
@@ -294,7 +293,7 @@ class FailedTest(Case):
     def test_a_failure_outside_the_scenes_is_not_blamed_on_the_model(self):
         """音声や、まとめる処理の失敗は、映像の作り方を替えても直らない。"""
         self.produce.side_effect = RuntimeError(BROKEN)
-        view = self.view("wan")
+        view = self.view("wan14i")
         view.export_button.click()
         self.wait(view)
         self.offered(view, False)
@@ -304,7 +303,7 @@ class FailedTest(Case):
             progress("場面 1 / 3")
             raise InterruptedError("作成を中止しました。")
         self.produce.side_effect = stop
-        view = self.view("wan")
+        view = self.view("wan14i")
         view.export_button.click()
         self.wait(view)
         self.offered(view, False)
@@ -319,6 +318,7 @@ class EarlierModelTest(Case):
     def setUp(self):
         super().setUp()
         self.environment("gpu-1.4", ready=True)
+        self.pin(mock.patch("moviemaker.minimax_h3.blocked", return_value=""))
 
     def make(self, story, folder, check, progress, row, board):
         path = super().make(story, folder, check, progress, row, board)
@@ -327,7 +327,7 @@ class EarlierModelTest(Case):
             story.save(path.with_suffix(".story.json"))
         return path
 
-    def drawn_view(self, engine="wan", picture=False):
+    def drawn_view(self, engine="wan14i", picture=False):
         """3 場面を作り、場面 2 の作り直しに失敗して、AI 作画で作った画面。"""
         self.error = ""
         view = self.view(engine, picture=picture)
@@ -336,7 +336,7 @@ class EarlierModelTest(Case):
         self.fail_remake(view)
         self.press(view, DRAW)
         self.wait(view)
-        self.assertEqual(self.models(view), [engine, "standard", engine])
+        self.assertEqual(self.models(view), [engine, "fine", engine])
         return view
 
     def fail_remake(self, view):
@@ -378,16 +378,16 @@ class EarlierModelTest(Case):
         self.assertNotIn("差し替え", view.make_scene.toolTip())
         view.make_scene.click()
         self.wait(view)
-        self.assertEqual(self.models(view), ["standard", "standard", "wan"])
+        self.assertEqual(self.models(view), ["fine", "fine", "wan14i"])
         view.undo_button.click()
         self.wait(view)
-        self.assertEqual(self.models(view), ["wan", "standard", "wan"])
+        self.assertEqual(self.models(view), ["wan14i", "fine", "wan14i"])
         view.undo_button.click()
         self.wait(view)
-        self.assertEqual(self.models(view), ["wan", "wan", "wan"])
+        self.assertEqual(self.models(view), ["wan14i", "wan14i", "wan14i"])
 
     def test_a_kept_scene_does_not_look_unmade(self):
-        view = self.view("wan")
+        view = self.view("wan14i")
         view.export_button.click()
         self.wait(view)
         view.table.cellWidget(0, 0).setPixmap(story_view.QPixmap(126, 72))
@@ -406,19 +406,19 @@ class EarlierModelTest(Case):
                 self.assertEqual(self.models(view), ["", "", ""])
                 self.assertEqual(view.table.cellWidget(0, 0).text(), "未生成")
                 self.export(view)
-                self.assertEqual(self.models(view), ["standard"] * 3)
+                self.assertEqual(self.models(view), ["fine"] * 3)
                 self.assertTrue(before.is_file())
 
     def test_going_back_to_the_first_model_uses_its_videos(self):
         view = self.drawn_view()
-        view.engine.setCurrentText(ENGINES["wan"])
-        self.assertEqual(self.models(view), ["wan"] * 3)
+        view.engine.setCurrentText(ENGINES["wan14i"])
+        self.assertEqual(self.models(view), ["wan14i"] * 3)
         view.cast.setText("白い犬")
         self.assertEqual(self.models(view), [""] * 3)
 
     def test_another_model_makes_every_scene(self):
         view = self.drawn_view()
-        view.engine.setCurrentText(ENGINES["turbo"])
+        view.engine.setCurrentText(ENGINES["h3"])
         self.assertEqual(self.models(view), [""] * 3)
 
     def test_the_folder_can_be_moved(self):
@@ -430,7 +430,7 @@ class EarlierModelTest(Case):
                     view.undo_button.click()
                     self.wait(view)
                     view.save()
-                models = ["wan", "wan" if undo else "standard", "wan"]
+                models = ["wan14i", "wan14i" if undo else "fine", "wan14i"]
                 self.assertEqual(self.models(view), models)
                 self.assertEqual([bool(Path(source).is_absolute()) for source in self.written(view)], [False] * 3)
                 view = self.moved(view)
@@ -460,8 +460,8 @@ class EarlierModelTest(Case):
         self.assertEqual(finished_movie(copy, Story.load(copy)), video)
 
     def test_a_scene_made_from_a_picture_is_kept_too(self):
-        view = self.drawn_view("vace", picture=True)
-        self.assertEqual(self.models(self.reopen(view.path)), ["vace", "standard", "vace"])
+        view = self.drawn_view("wan14i", picture=True)
+        self.assertEqual(self.models(self.reopen(view.path)), ["wan14i", "fine", "wan14i"])
 
     def save_as(self, view, name="別の場所"):
         """別のフォルダーに「別名で保存」する。"""
@@ -472,9 +472,9 @@ class EarlierModelTest(Case):
             self.assertTrue(view.save(copy=True))
 
     def test_kept_scenes_stay_after_saving_in_another_folder(self):
-        for engine in ("wan", "vace"):
+        for engine in ("wan14i", "h3"):
             with self.subTest(engine=engine):
-                view = self.drawn_view(engine, picture=engine == "vace")
+                view = self.drawn_view(engine, picture=engine == "wan14i")
                 self.export(view)
                 self.save_as(view, engine)
                 self.assertEqual(self.models(view), [engine, "", engine])
@@ -489,23 +489,23 @@ class EarlierModelTest(Case):
                 view.undo_button.click()
                 self.wait(view)
                 self.export(view)
-                self.assertEqual(self.models(view), [engine, "standard", engine])
+                self.assertEqual(self.models(view), [engine, "fine", engine])
                 self.assertTrue(view.finished_is_current())
-                self.assertEqual(self.models(self.reopen(view.path)), [engine, "standard", engine])
+                self.assertEqual(self.models(self.reopen(view.path)), [engine, "fine", engine])
 
     def test_a_kept_scene_in_another_folder_can_be_made_again(self):
-        for engine in ("standard", "wan"):
+        for engine in ("fine", "wan14i"):
             with self.subTest(engine=engine):
                 view = self.drawn_view()
                 self.save_as(view, engine)
                 self.error = ""
                 view.engine.setCurrentText(ENGINES[engine])
-                self.assertEqual(self.models(view), ["wan", "", "wan"])
+                self.assertEqual(self.models(view), ["wan14i", "", "wan14i"])
                 before = view.location(0)
                 view.table.setCurrentCell(0, 1)
                 view.make_scene.click()
                 self.wait(view)
-                self.assertEqual(self.models(view), [engine, "", "wan"])
+                self.assertEqual(self.models(view), [engine, "", "wan14i"])
                 self.assertNotEqual(view.location(0).name, before.name)  # 同じ映像を作り直さない
                 view.undo_button.click()
                 self.wait(view)
@@ -513,7 +513,7 @@ class EarlierModelTest(Case):
 
     def test_kept_scenes_come_back_after_reopening_with_another_setting(self):
         changes = ((lambda v: v.style.setText("水彩画"), lambda v, old: v.style.setText(old.style)),
-                   (lambda v: v.engine.setCurrentText(ENGINES["turbo"]), lambda v, _: v.engine.setCurrentText(ENGINES["standard"])),
+                   (lambda v: v.engine.setCurrentText(ENGINES["h3"]), lambda v, _: v.engine.setCurrentText(ENGINES["fine"])),
                    (lambda v: v.table.item(0, 1).setText("別の指示"), lambda v, old: v.table.item(0, 1).setText(old.shots[0].action)))
         for at, (change, restore) in enumerate(changes):
             for elsewhere in (False, True):
@@ -524,30 +524,31 @@ class EarlierModelTest(Case):
                         self.save_as(view, f"別-{at}")
                     change(view)
                     self.assertEqual(self.models(view)[0], "")
+                    self.error = ""
                     self.export(view)
                     view = self.reopen(view.path)
-                    self.assertNotEqual(self.models(view)[0], "wan")
+                    self.assertNotEqual(self.models(view)[0], "wan14i")
                     restore(view, old)
-                    models = ["wan", "standard", "wan"]
+                    models = ["wan14i", "fine", "wan14i"]
                     if elsewhere:
                         self.assertEqual(self.models(view)[::2], models[::2])
                     else:
                         self.assertEqual(self.models(view), models)
 
     def test_a_picture_in_the_folder_moves_with_it(self):
-        view = self.drawn_view("vace", picture=True)
+        view = self.drawn_view("wan14i", picture=True)
         self.export(view)
         view = self.moved(view)
-        self.assertEqual(self.models(view), ["vace", "standard", "vace"])
+        self.assertEqual(self.models(view), ["wan14i", "fine", "wan14i"])
         self.assertEqual(Path(view.reference), (self.root / "移した先" / "資料.png").resolve())
         self.assertEqual(view.sources[0][0], "")
         self.assertTrue(view.output)
-        view.engine.setCurrentText(ENGINES["vace"])
-        self.assertEqual(self.models(view), ["vace"] * 3)
+        view.engine.setCurrentText(ENGINES["wan14i"])
+        self.assertEqual(self.models(view), ["wan14i"] * 3)
 
     def test_a_picture_written_with_its_full_path_is_found_after_the_move(self):
         """前の版は、資料絵の場所を絶対パスで書いていた。"""
-        view = self.drawn_view("vace", picture=True)
+        view = self.drawn_view("wan14i", picture=True)
         view.save()
         data = json.loads(view.path.read_text(encoding="utf8"))
         data["reference"] = view.reference
@@ -557,25 +558,25 @@ class EarlierModelTest(Case):
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
         view = self.reopen(path)
         self.assertEqual(Path(view.reference), (folder / "資料.png").resolve())
-        self.assertEqual(self.models(view), ["vace", "standard", "vace"])
+        self.assertEqual(self.models(view), ["wan14i", "fine", "wan14i"])
 
     def test_kept_scenes_stay_when_the_picture_is_gone(self):
-        view = self.drawn_view("vace", picture=True)
+        view = self.drawn_view("wan14i", picture=True)
         view.save()
         Path(view.reference).unlink()
         view = self.reopen(view.path)
-        self.assertEqual(self.models(view), ["vace", "standard", "vace"])
+        self.assertEqual(self.models(view), ["wan14i", "fine", "wan14i"])
         view.table.setCurrentCell(0, 1)
         self.assertTrue(view.make_scene.isEnabled())
         other = view.path.parent / "別の絵.png"
         other.write_bytes(b"other")
         view.set_reference(str(other))
-        view.engine.setCurrentText(ENGINES["standard"])
+        view.engine.setCurrentText(ENGINES["fine"])
         self.assertEqual(self.models(view)[0], "")
 
     def test_another_picture_of_the_same_name_is_not_taken(self):
         """脚本の隣にある、名前だけが同じ別の絵を、黙って資料絵にしない。"""
-        view = self.drawn_view("vace", picture=True)
+        view = self.drawn_view("wan14i", picture=True)
         view.save()
         data = json.loads(view.path.read_text(encoding="utf8"))
         gone = data["reference"] = str(self.root / "前の場所" / "資料.png")
@@ -583,7 +584,7 @@ class EarlierModelTest(Case):
         Path(view.reference).write_bytes(b"other")
         view = self.reopen(view.path)
         self.assertEqual(view.reference, gone)
-        self.assertEqual(self.models(view), ["vace", "standard", "vace"])
+        self.assertEqual(self.models(view), ["wan14i", "fine", "wan14i"])
 
     def test_the_version_before_can_save_the_script_and_give_it_back(self):
         """前の版は output の項目を読み飛ばし、書かない。場面の項目が増えると開けない。"""
@@ -595,7 +596,7 @@ class EarlierModelTest(Case):
         del data["output"]
         view.path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
         view = self.reopen(view.path)
-        self.assertEqual(self.models(view), ["wan", "standard", "wan"])
+        self.assertEqual(self.models(view), ["wan14i", "fine", "wan14i"])
         self.assertEqual(view.sources[0][0], "")
 
     def test_a_kept_scene_joined_by_blending_moves_to_the_smooth_one(self):
@@ -609,16 +610,16 @@ class EarlierModelTest(Case):
         for reopened in (view, self.reopen(view.path)):
             self.assertEqual(reopened.location(0), blend)
         shot = replace(view.snapshot().shots[0], made=replace(view.snapshot().shots[0].made, path=str(blend)))
-        smooth.write_bytes(b"wan")
+        smooth.write_bytes(b"wan14i")
         self.assertEqual(visual_path(view.snapshot(), shot, view.path.parent), smooth)
 
     def test_a_record_that_cannot_be_read_does_not_stop_the_script(self):
         view = self.drawn_view()
         data = json.loads(view.path.read_text(encoding="utf8"))
-        for broken in ("作品-01.mp4", None, {}, {"made": None}, {"made": [None]}, {"made": [1, {"engine": "x"}, {"engine": "wan", "path": 3}]}):
+        for broken in ("作品-01.mp4", None, {}, {"made": None}, {"made": [None]}, {"made": [1, {"engine": "x"}, {"engine": "wan14i", "path": 3}]}):
             with self.subTest(broken):
                 view.path.write_text(json.dumps(dict(data, output=broken), ensure_ascii=False), encoding="utf8")
-                self.assertEqual(self.models(self.reopen(view.path)), ["wan", "standard", "wan"])
+                self.assertEqual(self.models(self.reopen(view.path)), ["wan14i", "fine", "wan14i"])
 
     def test_the_script_opens_in_the_version_before(self):
         """前の版は、知らない項目のある脚本を開けない。前の版では、作った映像を使う場面として開く。"""
@@ -633,7 +634,7 @@ class EarlierModelTest(Case):
         (folder / "素材/scene-0123456789abcdef0123.mp4").write_bytes(b"mine")
         shot = dict(words="", seconds=5, fx="なし", take=0)
         path = folder / "前.story.json"
-        path.write_text(json.dumps(dict(story_version=1, brief="話", engine="standard", shots=[
+        path.write_text(json.dumps(dict(story_version=1, brief="話", engine="fine", shots=[
             dict(shot, action="歩く", source="素材/scene-0123456789abcdef0123.mp4"), dict(shot, action="走る", source="")])), encoding="utf8")
         view = self.reopen(path)
         self.assertEqual(self.models(view), ["mine", ""])
@@ -641,7 +642,7 @@ class EarlierModelTest(Case):
         self.assertFalse(view.make_scene.isEnabled())
 
     def test_the_text_follows_a_change_made_before_the_press(self):
-        view = self.view("wan")
+        view = self.view("wan14i")
         view.export_button.click()
         self.wait(view)
         self.fail_remake(view)
@@ -657,7 +658,7 @@ class EarlierModelTest(Case):
         view.style.setText("水彩画")
         self.press(view, DRAW)
         self.wait(view)
-        self.assertNotIn("wan", self.models(view))
+        self.assertNotIn("wan14i", self.models(view))
 
     def test_the_editor_puts_the_kept_scenes_with_the_generated_ones(self):
         view = self.drawn_view()
@@ -700,12 +701,9 @@ class WordsTest(Case):
     def test_the_name_used_in_the_texts_is_on_the_screen(self):
         view = self.view()
         self.assertIn("生成モデル", [each.text() for each in view.findChildren(test_setup_exit.QLabel) if each.isVisible()])
-        self.assertFalse(view.anchor.isVisible())
-        view.engine.setCurrentText(ENGINES["vace"])
-        self.assertTrue(view.anchor.isVisible())
 
     def test_everything_fits_a_small_window(self):
-        for engine in ("turbo", "vace"):
+        for engine in ("fine", "wan14i"):
             self.assertLessEqual(self.view(engine).minimumSizeHint().width(), 1024)
 
 
@@ -713,7 +711,7 @@ class TabTest(Case):
     def test_the_tab_starts_like_the_chat(self):
         self.environment("gpu-1.4", ready=True)
         self.assertEqual(self.editor().instructions.engine.currentData(), "wan14")
-        self.ready["model_ready"].side_effect = lambda name: name not in ("wan14", "wan")
+        self.ready["model_ready"].side_effect = lambda name: name not in ("wan14", "wan14i")
         self.assertEqual(self.editor().instructions.engine.currentData(), "turbo")
 
     def test_an_answer_that_comes_late_changes_the_tab_too(self):

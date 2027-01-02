@@ -310,7 +310,7 @@ class StateTest(Case):
         self.assertIn("ドライバー", getting_started.video_model_blocked())
 
     def test_learning_that_the_gpu_is_unusable_drops_the_setup(self):
-        plan = first_setup.Plan("wan")
+        plan = first_setup.Plan("wan14")
         self.blocked.return_value = "gpu_model"
         self.assertTrue(plan.learn())
         self.assertFalse(plan.setup)

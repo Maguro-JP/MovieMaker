@@ -426,11 +426,12 @@ class TestModelDownload(unittest.TestCase):
     def test_catalog_does_not_offer_unintegrated_downloads(self):
         catalog = ModelCatalogView(None)
         self.addCleanup(catalog.close)
-        chosen = {"ltx-diffusers", "wan22-diffusers", "vace13-diffusers", "wan21-diffusers", "wan22-a14b", "wan22-i2v-a14b", "minimax-h3"}  # 取得したら、そのまま選ぶ
-        plain = {"wan22-files", "sd-turbo", "fine-picture", "translator", "writer"}
+        chosen = {"wan22-a14b", "wan22-i2v-a14b", "minimax-h3"}  # 取得したら、そのまま選ぶ
+        plain = {"fine-picture", "translator", "writer"}
+        # 映像の崩れやすい小さいモデルと、このアプリで使わない物は、新しく取得させない
         for row, entry in enumerate(ENTRIES):
             catalog.entries.setCurrentRow(row)
-            self.assertEqual(catalog.download.isEnabled(), entry.model_id in chosen | plain)
+            self.assertEqual(catalog.download.isEnabled(), entry.model_id in chosen | plain, entry.label)
             if entry.model_id in plain:
                 with self.subTest(entry.label), patch("moviemaker.model_catalog_view.ModelDownloadView") as opened:
                     catalog.download.click()
@@ -445,7 +446,7 @@ class TestModelDownload(unittest.TestCase):
         buttons = set(re.findall(r'QPushButton\("([^"]+)"', source))
         named = [(entry.label, name) for entry in ENTRIES
                  for name in re.findall(r"「([^」]+)」から利用できます", entry.summary)]
-        self.assertTrue(named, "入口のボタンを挙げる説明が 1 つも無い")
+        self.assertTrue(named, "入口を挙げる説明が 1 つも無い")
         for label, name in named:
             with self.subTest(model=label):
                 self.assertIn(name, buttons)

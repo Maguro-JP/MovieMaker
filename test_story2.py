@@ -402,7 +402,7 @@ class ViewTest(unittest.TestCase):
 
     def test_finished_long_scene_can_return_to_its_length(self):
         """映像が素材に残っている長い場面は作り直さないので、長さの欄を下げたあとも、その秒数までは戻せる。"""
-        story = Story("旅", (Shot("歩く", "行こう", seconds=8), Shot("走る", seconds=8)), engine="wan", mood="なし", voice=False)
+        story = Story("旅", (Shot("歩く", "行こう", seconds=8), Shot("走る", seconds=8)), engine="wan14i", mood="なし", voice=False)
         made = visual_path(story, story.shots[0], self.folder)
         made.parent.mkdir(exist_ok=True)
         made.write_bytes(b"video")
@@ -423,9 +423,9 @@ class ViewTest(unittest.TestCase):
         self.assertEqual(box.value(), 8)
         # 映像がまだ無い場面は、上限以下に直したら、長い秒数をまた入れられない
         other = view.table.cellWidget(1, 3)
-        other.setValue(6)
+        other.setValue(5)
         other.setValue(8)
-        self.assertEqual((other.value(), other.maximum()), (6, 6))
+        self.assertEqual((other.value(), other.maximum()), (5, 5))
         # 指示を変えた場面は作り直すので、長い秒数に戻せない
         box.setValue(5)
         view.table.item(0, 1).setText("泳ぐ")
@@ -441,7 +441,7 @@ class ViewTest(unittest.TestCase):
         picture = self.folder/"資料絵.png"
         picture.write_bytes(b"picture" * 1000)
         shots = tuple(Shot(f"歩く{n}", seconds=5) for n in range(6))
-        story = Story("旅", shots, engine="vace", reference=picture.name, mood="なし", voice=False)
+        story = Story("旅", shots, engine="wan14i", reference=picture.name, mood="なし", voice=False)
         path = self.folder/"旅.story.json"
         story.save(path)
         reads = []
@@ -464,7 +464,7 @@ class ViewTest(unittest.TestCase):
         picture = self.folder/"資料絵.png"
         picture.write_bytes(b"first!")
         os.utime(picture, ns=(10**18, 10**18))
-        story = Story("旅", (Shot("歩く", seconds=5),), engine="vace", reference=picture.name)
+        story = Story("旅", (Shot("歩く", seconds=5),), engine="wan14i", reference=picture.name)
         first = visual_path(story, story.shots[0], self.folder)
         self.assertEqual(visual_path(story, story.shots[0], self.folder), first)
         picture.write_bytes(b"second")
@@ -483,11 +483,11 @@ class ViewTest(unittest.TestCase):
         """「場面 N が長すぎます」は、生成方式を戻したとき、長さを直したときに消す。"""
         view = self.story_window()
         view.set_rows([Shot("港を船が進む", seconds=8), Shot("船が霧に消える", seconds=8)], refresh=False)
-        view.engine.setCurrentText(ENGINES["wan"])
+        view.engine.setCurrentText(ENGINES["wan14i"])
         self.assertIn("場面 1、2 が長すぎます。", view.status.text())
-        view.engine.setCurrentText(ENGINES["turbo"])
+        view.engine.setCurrentText(ENGINES["fine"])
         self.assertNotIn("長すぎます", view.status.text())
-        view.engine.setCurrentText(ENGINES["wan"])
+        view.engine.setCurrentText(ENGINES["wan14i"])
         self.assertIn("場面 1、2 が長すぎます。", view.status.text())
         # 1 つ直したら、残りの場面だけを知らせる。全部直したら消す
         view.table.cellWidget(0, 3).setValue(5)
@@ -496,9 +496,9 @@ class ViewTest(unittest.TestCase):
         self.assertNotIn("長すぎます", view.status.text())
         # 長すぎる場面を消したときも消す
         view.set_rows([Shot("港を船が進む", seconds=5), Shot("船が霧に消える", seconds=8)], refresh=False)
-        view.engine.setCurrentText(ENGINES["turbo"])
+        view.engine.setCurrentText(ENGINES["fine"])
         view.table.cellWidget(1, 3).setValue(8)
-        view.engine.setCurrentText(ENGINES["wan"])
+        view.engine.setCurrentText(ENGINES["wan14i"])
         self.assertIn("場面 2 が長すぎます。", view.status.text())
         view.table.selectRow(1)
         view.delete()
@@ -506,7 +506,7 @@ class ViewTest(unittest.TestCase):
         # ほかの知らせは消さない
         view.status.setText("前の文")
         view.table.cellWidget(0, 3).setValue(4)
-        view.engine.setCurrentText(ENGINES["turbo"])
+        view.engine.setCurrentText(ENGINES["fine"])
         self.assertEqual(view.status.text(), "前の文")
 
     def revise(self, answer, note="もっと明るく"):
@@ -564,10 +564,6 @@ class ViewTest(unittest.TestCase):
                 view = self.story_window()
                 view.brief.setPlainText("港を船が進む")
                 view.set_rows([Shot("港を船が進む")], refresh=False)
-                if name == "single_take":
-                    view.reference = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "資料.png")
-                    Path(view.reference).write_bytes(b"png")
-                    view.engine.setCurrentText(ENGINES["vace"])
                 self.needs_setup.return_value = True
                 start = {"auto": lambda: view.plan(True), "render": view.start_render}.get(name) or getattr(view, name)
                 with patch("moviemaker.getting_started.offer_setup") as offer, patch.object(view, "run") as run, \
@@ -1313,7 +1309,7 @@ class ViewTest(unittest.TestCase):
         drawn = []
         seed, before = view.seed.value(), view.location(0)
         tip = self.buttons(view)["この場面を作り直す"].toolTip()
-        self.assertIn("なめらか", tip)
+        self.assertIn("同じシードのまま、「きれいな絵」で作り直します。", tip)
         self.assertNotIn("補間モデル", tip)
         self.drawing(drawn)
         view.start_render(True)
@@ -1344,7 +1340,7 @@ class ViewTest(unittest.TestCase):
     def test_a_scene_that_cannot_be_made_is_selected_before_the_start(self):
         view = self.story_window()
         view.set_rows((Shot("歩く"), Shot("走る"), Shot("止まる", seconds=8)), refresh=False)
-        view.engine.setCurrentText(ENGINES["wan"])
+        view.engine.setCurrentText(ENGINES["wan14i"])
         view.table.setCurrentCell(0, 1)
         with patch.object(view, "run") as run, patch.object(view, "choose_path") as where:
             view.start_render()
@@ -1375,7 +1371,7 @@ class ViewTest(unittest.TestCase):
                     self.assertIn(word, view.status.text())
 
     def test_making_again_asks_for_the_model_and_the_length(self):
-        view = self.made_story((Shot("歩く", seconds=8),), engine="wan")
+        view = self.made_story((Shot("歩く", seconds=8),), engine="wan14i")
         with patch.object(view, "setup_offered", return_value=True) as setup, patch.object(view, "run") as run:
             view.start_render(True)
             self.assertIn("長すぎます", view.status.text())
@@ -1383,7 +1379,7 @@ class ViewTest(unittest.TestCase):
             view.table.cellWidget(0, 3).setValue(5)
             view.location(0).write_bytes(b"video")
             view.start_render(True)
-            self.assertEqual(setup.call_args.args[1], "wan")
+            self.assertEqual(setup.call_args.args[1], "wan14i")
             run.assert_not_called()
 
     def test_a_replaced_scene_does_not_offer_to_be_generated(self):
@@ -1528,7 +1524,7 @@ class ViewTest(unittest.TestCase):
                 if choose:
                     box.setCurrentText(choose)
                 return True
-        def take(reference, prompt, seconds, seed, size, output, check, progress):
+        def take(reference, prompt, seconds, seed, size, output, check, progress, engine):
             seen["size"] = size
         job = SimpleNamespace(check=None, message=SimpleNamespace(emit=None))
         with patch("moviemaker.story_view.QDialog", Window), patch("moviemaker.story.wan_idle_take", take), \
@@ -1538,16 +1534,16 @@ class ViewTest(unittest.TestCase):
         return seen
 
     def test_idle_motion_offers_the_chat_sizes(self):
-        """チャットの Wan 2.2 と同じ 832×480 / 480×832 を選べる。既定の寸法は変えない。"""
+        """チャットと同じ 832×480 / 480×832 を選べる。初めは、選べる物のうち、資料絵の縦横の比にいちばん近い物にする。"""
         seen = self.idle_sizes(1920, 1080)
-        self.assertEqual(seen["items"], ["512 × 768", "768 × 512", "640 × 640", "704 × 1280", "1280 × 704", "832 × 480", "480 × 832"])
-        self.assertEqual((seen["default"], seen["size"]), ("1280 × 704", (1280, 704)))
-        for (width, height), default in (((1080, 1920), "704 × 1280"), ((1000, 600), "1280 × 704"), ((600, 1000), "704 × 1280"),
+        self.assertEqual(seen["items"], ["512 × 768", "768 × 512", "640 × 640", "832 × 480", "480 × 832"])
+        self.assertEqual((seen["default"], seen["size"]), ("832 × 480", (832, 480)))
+        for (width, height), default in (((1080, 1920), "480 × 832"), ((1000, 600), "832 × 480"), ((600, 1000), "480 × 832"),
                                          ((900, 600), "768 × 512"), ((640, 640), "640 × 640")):
             with self.subTest(width=width, height=height):
                 self.assertEqual(self.idle_sizes(width, height)["default"], default)
-        self.assertEqual(self.idle_sizes(1920, 1080, "832 × 480")["size"], (832, 480))
-        self.assertEqual(self.idle_sizes(1080, 1920, "480 × 832")["size"], (480, 832))
+        self.assertEqual(self.idle_sizes(1920, 1080, "768 × 512")["size"], (768, 512))
+        self.assertEqual(self.idle_sizes(1080, 1920, "512 × 768")["size"], (512, 768))
 
 
 if __name__ == "__main__":

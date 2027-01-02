@@ -425,15 +425,14 @@ class TestDesktop(unittest.TestCase):
         # 使えない物や、このアプリで動かない物の案内は並べない
         self.assertFalse([entry.label for entry in ENTRIES if entry.label in ("Stable Diffusion 1.5", "LTX-2.5")])
         dialog.entries.setCurrentRow(next(i for i, entry in enumerate(ENTRIES)
-                                          if entry.model_id == "wan21-diffusers"))
+                                          if entry.model_id == "wan22-a14b"))
         self.assertIn("GPU の実機での画質と時間は未確認", dialog.details.text())
         self.assertTrue(dialog.download.isEnabled())
-        self.assertIn("CUDA 版 PyTorch", dialog.details.text())
         self.assertIn("参照画像は不要", dialog.details.text())
         with patch("moviemaker.model_catalog_view.QDesktopServices.openUrl") as open_url:
             self.assertFalse(open_url.called)
             dialog.source.click()
-            self.assertIn("Wan2.1-T2V-1.3B-Diffusers", open_url.call_args.args[0].toString())
+            self.assertIn("Wan2.2-T2V-A14B-GGUF", open_url.call_args.args[0].toString())
 
     def test_workspace_docks_are_resizable_and_restore_until_reset(self):
         area = Qt.DockWidgetArea
@@ -749,11 +748,11 @@ class TestDesktop(unittest.TestCase):
         from moviemaker.instruction import Request
         snapshot = self.root / "models--Wan-AI" / "snapshots" / ("0123456789abcdef" * 3)[:40]
         own = self.root / "my-wan-folder"
-        for path, profile, name in ((snapshot, "wan21-diffusers", "Wan 2.1"), (own, "", "my-wan-folder")):
+        for path, profile, name in ((snapshot, "wan22-a14b", "Wan 2.2 A14B"), (own, "", "my-wan-folder")):
             with self.subTest(profile=profile):
                 dest = self.root / f"{name}.mp4"
                 dest.write_bytes(b"video")
-                req = Request("波が打ち寄せる", None, 4, 16, str(dest), size=(640, 360), engine="wan",
+                req = Request("波が打ち寄せる", None, 4, 16, str(dest), size=(640, 360), engine="wan14" if profile else "wan",
                               model_path=str(path), model_profile=profile)
                 self._finish_fake_job(req)
                 started = [e["content"] for e in self.w.conversation.entries

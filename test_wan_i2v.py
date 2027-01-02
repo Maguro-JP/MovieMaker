@@ -36,14 +36,19 @@ class PictureTest(unittest.TestCase):
         self.picture = Image.effect_noise((32, 32), 80).convert("RGB")
 
     def test_the_whole_calculation_is_the_one_of_the_reference_pipeline(self):
-        """印の並び、絵の入れ方、重みを替える所のどれが違っても、止まらずに、絵と関係のない崩れた映像になる。"""
+        """印の並び、絵の入れ方、重みを替える所のどれが違っても、止まらずに、絵と関係のない崩れた映像になる。
+
+        最後のコマも決めるとき（動画編集の「間を生成」）の印と絵も、同じに確かめる。"""
+        from PIL import Image
         from diffusers import AutoencoderKLWan, FlowMatchEulerDiscreteScheduler, WanImageToVideoPipeline
         with mock.patch.dict(base.SHAPE, in_channels=36):
             right = write_model(self.root)
             high, low = map(base.reference, right)
+        ending = Image.effect_noise((32, 32), 40).convert("RGB")
         kept = []
         with mock.patch.object(wan_a14b, "_show", lambda root, picture, notify: kept.append(picture) or []):
-            wan_a14b.frames(self.root, "a cat", (32, 32), 9, 9, lambda *_: None, self.picture)
+            for last in (None, ending):
+                wan_a14b.frames(self.root, "a cat", (32, 32), 9, 9, lambda *_: None, self.picture, last)
         vae = AutoencoderKLWan.from_pretrained(self.root / "vae")
         pipe = WanImageToVideoPipeline(None, None, vae, FlowMatchEulerDiscreteScheduler(shift=5.0), transformer=high, transformer_2=low,
                                        boundary_ratio=.9)
@@ -52,12 +57,14 @@ class PictureTest(unittest.TestCase):
         pipe.scheduler.set_timesteps = lambda count, device=None: real(sigmas=[1.0, .75, .5, .25], device=device)
         with torch.inference_mode():
             words = wan_a14b.read_prompt(self.root, "a cat", torch.device("cpu"))
-            expected = pipe(image=self.picture, prompt_embeds=words, negative_prompt_embeds=words, guidance_scale=1.0, width=32, height=32, num_frames=9,
+            expected = [pipe(image=self.picture, last_image=last, prompt_embeds=words, negative_prompt_embeds=words, guidance_scale=1.0, width=32, height=32, num_frames=9,
                             num_inference_steps=4, output_type="latent",
-                            latents=torch.randn(1, 16, 3, 4, 4, generator=torch.Generator().manual_seed(9))).frames
+                            latents=torch.randn(1, 16, 3, 4, 4, generator=torch.Generator().manual_seed(9))).frames for last in (None, ending)]
         for used, right in zip(pipe.scheduler.sigmas.tolist(), wan_a14b.times(), strict=True):
             self.assertAlmostEqual(used, right, places=5)
-        self.assertLess(float((kept[0] - expected).norm() / expected.norm()), 1e-3)
+        for made, right in zip(kept, expected, strict=True):
+            self.assertLess(float((made - right).norm() / right.norm()), 1e-3)
+        self.assertGreater(float((kept[1] - kept[0]).norm() / kept[0].norm()), 1e-2)  # 最後のコマの絵が、計算に届いている
 
     def test_the_picture_is_needed_and_is_not_given_to_the_other_model(self):
         write_model(self.root)
