@@ -79,6 +79,7 @@ class RetiredModelTest(unittest.TestCase):
         for old, new, told in (("wan", "h3", "「Wan 2.1」は、映像が崩れやすいので、使わなくなりました。「MiniMax H3」で作ります。"), ("h3", "h3", "")):
             editor.conversation.entries.clear()
             with self.subTest(old), patch.object(getting_started, "first_engine", return_value=new), \
+                    patch.object(getting_started, "needs_setup", return_value=False), \
                     patch.object(getting_started, "video_model_blocked", return_value="GPU がありません。"), \
                     patch.object(minimax_h3, "blocked", return_value="GPU がありません。"):
                 editor.start_instruction(Request("海", None, 4, 24, str(self.root / "a.mp4"), engine=old))

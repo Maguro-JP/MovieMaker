@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 
-NAMES = {"wan14":"Wan 2.2 A14B","wan14i":"Wan 2.2 A14B 画像","h3":"MiniMax H3","wan22":"Wan 2.2 TI2V 5B","vace":"Wan VACE","ltx":"LTX-Video","wan":"Wan 2.1 文章"}
+NAMES = {"wan14":"Wan 2.2 A14B","wan14i":"Wan 2.2 A14B 画像","h3":"MiniMax H3","wan22":"Wan 2.2","vace":"Wan VACE","ltx":"LTX-Video","wan":"Wan 2.1 文章"}
 ENV_KEYS = {"wan14":"MOVIEMAKER_WAN14","wan14i":"MOVIEMAKER_WAN14_PICTURE","h3":"MOVIEMAKER_H3","wan22":"MOVIEMAKER_WAN22","vace":"MOVIEMAKER_VACE","ltx":"MOVIEMAKER_LTX","wan":"MOVIEMAKER_WAN"}
 
 

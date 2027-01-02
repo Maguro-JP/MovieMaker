@@ -241,7 +241,7 @@ class EntryChatTests(GenerateMarkCase):
 
     def test_sent_text_is_listed_once(self):
         """依頼の文は、送った文から印や秒数を外した物。利用者の文として、もう一度は並べない。"""
-        self.choose("wan")
+        self.choose("wan14")
         for text, seconds in (("生成: " + SCENE, 4), ("生成：" + SCENE, 4), (SCENE, 4),
                               (SCENE + "。3秒", 3), ("生成: " + SCENE + "。3秒", 3), ("2秒、" + SCENE, 2)):
             with self.subTest(text=text):
