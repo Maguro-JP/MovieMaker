@@ -350,6 +350,8 @@ class FormTest(Case):
 class EditorCase(Case):
     def setUp(self):
         super().setUp()
+        # MiniMax H3 の動かない PC にする。動く PC では、初めの生成モデルが H3 に替わる（動かす PC の OS とメモリーに任せない）
+        self.enterContext(patch("moviemaker.minimax_h3.WINDOWS", False))
         for name in ("MOVIEMAKER_VIDEO_MODE", "MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN", "ATELIER_HOME"):
             os.environ.pop(name, None)
         for name, value in dict(gpu_ready=(False, ""), ai_state=("cpu", ""), needs_setup=False, needs_gpu_setup=False).items():

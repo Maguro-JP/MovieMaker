@@ -42,6 +42,8 @@ class Case(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        # MiniMax H3 の動かない PC にする。動く PC では、初めの生成モデルが H3 に替わる（動かす PC の OS とメモリーに任せない）
+        self.pin(patch.object(minimax_h3, "WINDOWS", False))
         self.settings = QSettings(str(self.root / "app.ini"), QSettings.Format.IniFormat)
         self.pin(patch.dict(os.environ))
         for name in ("MOVIEMAKER_AI_PYTHON", "MOVIEMAKER_WAN", "MOVIEMAKER_VACE", "MOVIEMAKER_WAN22", "MOVIEMAKER_TURBO",

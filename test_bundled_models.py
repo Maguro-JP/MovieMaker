@@ -49,6 +49,8 @@ class Case(unittest.TestCase):
             path.write_bytes(data)
             small.append(dataclasses.replace(item, size=len(data), sha256=hashlib.sha256(data).hexdigest()))
         self.enterContext(mock.patch.object(bundled_models, "_FILES", tuple(small)))
+        # MiniMax H3 の動かない PC にする。動く PC では、初めの生成モデルが H3 に替わる（動かす PC の OS と空きに任せない）
+        self.enterContext(mock.patch("moviemaker.minimax_h3.WINDOWS", False))
         self.enterContext(mock.patch.object(getting_started, "ai_state", return_value=("cpu", "")))
         self.enterContext(mock.patch.object(getting_started, "needs_setup", return_value=False))
         self.enterContext(mock.patch.object(video_preflight, "known_blocked", return_value=""))

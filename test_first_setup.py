@@ -29,7 +29,7 @@ APP = QApplication.instance() or QApplication(["mm"])
 
 from moviemaker import (ai_movie, desktop, first_setup, generate_ai, getting_started, gpu_setup, key_motion,  # noqa: E402
                         ltx_model_store, translator_model_store, fine_model_store, vace_model_store, video_model_store,
-                        video_preflight, wan21_model_store, wan22_model_store, wan_a14b_model_store, wan_i2v_model_store, writer_model_store)
+                        video_preflight, minimax_h3, minimax_h3_model_store, wan21_model_store, wan22_model_store, wan_a14b_model_store, wan_i2v_model_store, writer_model_store)
 from moviemaker.desktop import Editor  # noqa: E402
 from moviemaker.instruction import Request  # noqa: E402
 
@@ -88,6 +88,8 @@ class Case(unittest.TestCase):
                 os.environ.pop(name)
         os.environ.update(HF_HOME=str(self.root / "hf"), LLM_HOME=str(self.root / "models"), LOCALAPPDATA=str(self.root / "local"))
         self.pin(patch.object(gpu_setup, "available", return_value=True))
+        # MiniMax H3 の動かない PC にする。動く PC では、初めの生成モデルが H3 に替わる（動かす PC の OS とメモリーに任せない）
+        self.pin(patch.object(minimax_h3, "WINDOWS", False))
         # 準備の状態は、この試験の中で作った環境だけで決める（動かす PC の PyTorch や、準備の有無を見ない）
         def state():
             python, kind = ai_movie.managed_python()
@@ -203,6 +205,38 @@ class OneAnswerTest(Case):
         plan = first_setup.Plan("wan14")
         self.assertEqual((plan.setup, plan.kind), (True, "gpu"))
         self.assertEqual(plan.items[0].size, gpu_setup.torch_bytes("gpu")[0])
+
+    def test_pc_that_runs_the_best_model_starts_with_it(self):
+        """MiniMax H3 の動く PC では、何も選ばずに送った 1 文が、利用条件に同意するだけで、MiniMax H3 の動画になる。"""
+        self.pc(gpu=True)
+        self.small()
+        model, content = minimax_h3_model_store, hashlib.sha256(b"h3").hexdigest()
+
+        def opened(artifact, start=0):
+            self.fetched.append(("h3", artifact.path))
+            return io.BytesIO(b"h3"[start:])
+        for name in ("_FILES", "_TOOLS"):
+            self.pin(patch.object(model, name, tuple(dataclasses.replace(item, size=2, sha256=content) for item in getattr(model, name))))
+        self.pin(patch.object(model, "_open", opened))
+        self.pin(patch.object(model, "ready_tool", return_value=self.root / "sd-cli.exe"))
+        self.pin(patch.object(minimax_h3, "tool_fault", return_value=""))
+        self.pin(patch.object(minimax_h3, "WINDOWS", True))
+        self.pin(patch("moviemaker.fine_model_store.total_memory", return_value=32 * 2 ** 30))
+        editor = self.editor()
+        editor.start_input.setPlainText(TEXT)
+        editor.start_chat.click()
+        dialog = editor._setup_offer
+        self.assertEqual(dialog.plan.engine, "h3")
+        self.assertIn("MiniMax H3", dialog.lead.text())
+        self.assertFalse(dialog.start_button.isEnabled())  # 利用条件に同意するまで、取りに行かない
+        self.assertEqual(self.fetched, [])
+        dialog.consent.setChecked(True)
+        with patch.object(QDialog, "exec", side_effect=AssertionError("別の窓が開きました")):
+            dialog.start_button.click()
+            self.until(lambda: self.job.called)
+        request = self.job.call_args.args[0]
+        self.assertEqual((request.engine, request.prompt, request.size), ("h3", TEXT, getting_started.MOVIE_SIZES["h3"]))
+        self.assertEqual({name for name, _ in self.fetched}, {"h3", "translator"})
 
     def test_gpu_that_is_ready_is_used_from_the_start(self):
         self.pc(gpu=True)

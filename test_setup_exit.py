@@ -59,6 +59,8 @@ class Case(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.data = self.root / "local" / "MovieMaker"
         self.pin(mock.patch.dict(os.environ))
+        # MiniMax H3 の動かない PC にする。動く PC では、初めの生成モデルが H3 に替わる（動かす PC の OS とメモリーに任せない）
+        self.pin(mock.patch("moviemaker.minimax_h3.WINDOWS", False))
         for name in list(os.environ):
             if name.startswith("MOVIEMAKER_") or name in ("PYTHONPATH", "ATELIER_HOME"):
                 os.environ.pop(name)
