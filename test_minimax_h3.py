@@ -132,11 +132,228 @@ class StoreTest(Base):
         taken = {path.name: path.read_text() for path in model.unpacked_files(root) if path.suffix == ".dll"}
         self.assertEqual(taken, {"ggml.dll": "main", "both.dll": "main", "cublas64_12.dll": "cuda", "cudart64_12.dll": "cuda"})
         self.assertEqual({path.name for path in folder.iterdir()} - set(taken), {model.TOOL, model._LISTING})
+        self.assertTrue(model._lock_path(root).is_file())
         self.assertFalse(list(self.cache.rglob("evil.dll")))
         (folder / "ggml.dll").unlink()  # ウイルス対策に消された。通信をせずに出し直す
         self.asked.clear()
         self.assertEqual(model.ready_tool(root), folder / model.TOOL)
         self.assertTrue((folder / "ggml.dll").is_file())
+        self.assertEqual(self.asked, [])
+
+    def test_same_size_extracted_tool_and_dll_recover_from_the_checked_zips(self):
+        root = self.fetch()
+        folder = root / model.UNPACKED
+        self.asked.clear()
+        for name in (model.TOOL, "ggml.dll"):
+            with self.subTest(name=name):
+                path = folder / name
+                original = path.read_bytes()
+                before = path.stat()
+                path.write_bytes(b"!" * len(original))
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                self.assertEqual(path.stat().st_size, before.st_size)
+                self.assertEqual(model.verified_root(self.cache), root)  # downloads still complete
+                self.assertEqual(model.ready_tool(root), folder / model.TOOL)
+                self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.asked, [])
+        for item in model._FILES:
+            self.assertEqual((root / item.path).read_bytes(), self.data[item.path])
+        self.assertEqual(h3.tool_fault(folder / model.TOOL), "")
+
+    def test_legacy_size_only_listing_is_replaced_with_checked_content(self):
+        root = self.fetch()
+        folder = root / model.UNPACKED
+        path = folder / model._LISTING
+        listing = json.loads(path.read_text(encoding="utf-8"))
+        listing["files"] = {name: item["size"] for name, item in listing["files"].items()}
+        path.write_text(json.dumps(listing), encoding="utf-8")
+        (folder / "ggml.dll").write_text("evil")
+        self.asked.clear()
+        model.ready_tool(root)
+        self.assertEqual((folder / "ggml.dll").read_text(), "main")
+        self.assertEqual(json.loads(path.read_text())["files"]["ggml.dll"]["sha256"], hashlib.sha256(b"main").hexdigest())
+        self.assertEqual(self.asked, [])
+
+    def test_same_size_extracted_corruption_and_bad_zip_refuses_without_replacing(self):
+        root = self.fetch()
+        folder = root / model.UNPACKED
+        exe = folder / model.TOOL
+        bad = b"!" * exe.stat().st_size
+        exe.write_bytes(bad)
+        archive = root / model.TOOL_ZIP
+        archive.write_bytes(b"!" * archive.stat().st_size)
+        self.asked.clear()
+        with self.assertRaisesRegex(store.ModelStoreError, "動かす道具のファイルが不足または破損"):
+            model.ready_tool(root)
+        self.assertEqual(exe.read_bytes(), bad)
+        self.assertEqual(self.asked, [])
+
+    def test_cancel_during_repair_preserves_weights_and_can_retry(self):
+        root = self.fetch()
+        folder = root / model.UNPACKED
+        exe = folder / model.TOOL
+        exe.write_bytes(b"!" * exe.stat().st_size)
+        before = (folder / model._LISTING).read_bytes()
+        real = zipfile.ZipFile.open
+        stopped = threading.Event()
+        def opening(self, *args, **kwargs):
+            stopped.set()
+            return real(self, *args, **kwargs)
+        self.asked.clear()
+        with mock.patch.object(zipfile.ZipFile, "open", opening):
+            with self.assertRaises(store.ModelDownloadCancelled):
+                model.ready_tool(root, stopped.is_set)
+        self.assertEqual((folder / model._LISTING).read_bytes(), before)
+        self.assertIsNone(model._unpacked(root, verify=True))
+        self.assertFalse(list(folder.glob(".h3-*.part")))
+        self.assertEqual(model.ready_tool(root), exe)
+        self.assertEqual(exe.read_bytes(), FAKE.encode())
+        for item in model._FILES:
+            self.assertEqual((root / item.path).read_bytes(), self.data[item.path])
+        self.assertEqual(self.asked, [])
+
+    def test_concurrent_repair_uses_one_extraction_and_valid_tool(self):
+        root = self.fetch()
+        folder = root / model.UNPACKED
+        exe = folder / model.TOOL
+        exe.write_bytes(b"!" * exe.stat().st_size)
+        self.asked.clear()
+        from concurrent.futures import ThreadPoolExecutor
+        barrier = threading.Barrier(2)
+        def use():
+            barrier.wait(timeout=3)
+            return model.ready_tool(root)
+        with mock.patch.object(model, "_members", wraps=model._members) as members, ThreadPoolExecutor(2) as pool:
+            results = [pool.submit(use) for _ in range(2)]
+            self.assertEqual([f.result(timeout=5) for f in results], [exe, exe])
+            self.assertEqual(members.call_count, 1)
+        self.assertEqual(exe.read_bytes(), FAKE.encode())
+        self.assertFalse(list(folder.glob(".h3-*.part")))
+        self.assertEqual(self.asked, [])
+
+    def test_model_removal_does_not_split_the_repair_lock(self):
+        from moviemaker import model_manage
+        root = self.fetch()
+        lock_path = model._lock_path(root)
+        before = lock_path.stat()
+        # Simulate an already-admitted removal with no active FetchMark check left.
+        with model._repair_lock(root, None):
+            outcome = model_manage.remove(model_manage.usage("minimax-h3", self.cache))
+            self.assertFalse(outcome.refused)
+            self.assertFalse(outcome.left)
+            self.assertFalse(root.exists())
+            self.assertEqual(lock_path.stat().st_ino, before.st_ino)
+            with lock_path.open("r+b") as second:
+                self.assertFalse(model._try_repair_lock(second))
+        self.fetch()
+        self.assertEqual(lock_path.stat().st_ino, before.st_ino)
+        self.assertEqual(h3.tool_fault(root / model.UNPACKED / model.TOOL), "")
+
+    def test_repair_lock_does_not_write_a_foreign_file_or_alias(self):
+        root = self.fetch()
+        exe = root / model.UNPACKED / model.TOOL
+        bad = b"!" * exe.stat().st_size
+        exe.write_bytes(bad)
+        lock = model._lock_path(root)
+        lock.write_bytes(b"someone else's data")
+        self.asked.clear()
+        with self.assertRaisesRegex(store.ModelStoreError, "印が通常のファイルではありません"):
+            model.ready_tool(root)
+        self.assertEqual(lock.read_bytes(), b"someone else's data")
+        self.assertEqual(exe.read_bytes(), bad)
+        lock.unlink()
+        foreign = self.cache / "foreign.txt"
+        foreign.write_bytes(b"")
+        try:
+            os.link(foreign, lock)
+        except OSError:
+            self.skipTest("hard links unavailable on test filesystem")
+        with self.assertRaisesRegex(store.ModelStoreError, "印が通常のファイルではありません"):
+            model.ready_tool(root)
+        self.assertEqual(foreign.read_bytes(), b"")
+        self.assertEqual(exe.read_bytes(), bad)
+        self.assertEqual(self.asked, [])
+
+    def test_repair_lock_rejects_symlink(self):
+        root = self.fetch()
+        exe = root / model.UNPACKED / model.TOOL
+        bad = b"!" * exe.stat().st_size
+        exe.write_bytes(bad)
+        lock = model._lock_path(root)
+        lock.unlink()
+        foreign = self.cache / "foreign.txt"
+        foreign.write_bytes(b"")
+        try:
+            lock.symlink_to(foreign)
+        except OSError:
+            self.skipTest("symlinks require permission on some Windows PCs")
+        self.asked.clear()
+        with self.assertRaisesRegex(store.ModelStoreError, "印が通常のファイルではありません"):
+            model.ready_tool(root)
+        self.assertTrue(lock.is_symlink())
+        self.assertEqual(foreign.read_bytes(), b"")
+        self.assertEqual(exe.read_bytes(), bad)
+        self.assertEqual(self.asked, [])
+
+    def test_healthy_tool_needs_no_write_and_size_check_does_not_hash(self):
+        root = self.fetch()
+        self.asked.clear()
+        with mock.patch.object(model, "_repair_folder", side_effect=AssertionError("must not write")):
+            self.assertEqual(model.ready_tool(root), root / model.UNPACKED / model.TOOL)
+        with mock.patch.object(store, "_check", side_effect=AssertionError("must not hash")):
+            self.assertEqual(model._unpacked(root), root / model.UNPACKED / model.TOOL)
+            model.require_complete(root)
+        self.assertEqual(self.asked, [])
+
+    def test_lock_unavailable_and_cancel_while_waiting_do_not_repair(self):
+        root = self.fetch()
+        folder = root / model.UNPACKED
+        exe = folder / model.TOOL
+        bad = b"!" * exe.stat().st_size
+        exe.write_bytes(bad)
+        original_listing = (folder / model._LISTING).read_bytes()
+        self.asked.clear()
+        with mock.patch.object(model, "_try_repair_lock", side_effect=store.ModelStoreError("ロックを取得できません")):
+            with self.assertRaisesRegex(store.ModelStoreError, "ロック"):
+                model.ready_tool(root)
+        stopped = threading.Event()
+        def busy(_file):
+            stopped.set()
+            return False
+        with mock.patch.object(model, "_try_repair_lock", side_effect=busy):
+            with self.assertRaises(store.ModelDownloadCancelled):
+                model.ready_tool(root, stopped.is_set)
+        self.assertEqual(exe.read_bytes(), bad)
+        self.assertEqual((folder / model._LISTING).read_bytes(), original_listing)
+        self.assertEqual(model.ready_tool(root), exe)
+        self.assertEqual(exe.read_bytes(), FAKE.encode())
+        self.assertEqual(self.asked, [])
+
+    def test_retry_with_complete_weights_does_not_claim_they_were_not_fetched(self):
+        root = self.fetch()
+        exe = root / model.UNPACKED / model.TOOL
+        exe.write_bytes(b"!" * exe.stat().st_size)
+        self.asked.clear()
+        with mock.patch.object(model, "os", mock.Mock(wraps=os)) as here:
+            here.name = "nt"
+            self.assertEqual(self.fetch(), root)
+            self.assertEqual(h3.tool_fault(exe), "")
+            # A real platform/startup fault after valid extraction is distinct from missing weights.
+            with mock.patch.object(h3, "tool_fault", return_value="起動できませんでした。"):
+                with self.assertRaisesRegex(store.ModelStoreError, "取得済みの重みは残しています"):
+                    self.fetch()
+        self.assertEqual(self.asked, [])
+
+    def test_preflight_fault_with_partial_weights_reports_only_this_attempt(self):
+        root = self.fetch()
+        weight = root / model.MAIN
+        weight.write_bytes(b"incomplete")
+        self.asked.clear()
+        with mock.patch.object(model, "os", mock.Mock(wraps=os)) as here, mock.patch.object(h3, "tool_fault", return_value="起動できませんでした。"):
+            here.name = "nt"
+            with self.assertRaisesRegex(store.ModelStoreError, "今回、重み.*既存ファイルは残しています"):
+                self.fetch()
+        self.assertEqual(weight.read_bytes(), b"incomplete")
         self.assertEqual(self.asked, [])
 
     def test_a_changed_zip_is_neither_kept_nor_run(self):

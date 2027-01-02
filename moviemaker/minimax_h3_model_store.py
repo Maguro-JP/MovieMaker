@@ -5,11 +5,17 @@ SHA-256 を確かめ、1 つの保存先に並べる。道具の zip は消さ�
 
 重みの利用条件は MiniMax H3 の LICENSE（LICENSE_URL）。使えない地域があるので、取得の画面で要点を見せ、同意をもらってから取る。
 """
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
+import errno
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import stat
+import tempfile
+import time
 from urllib.parse import urlsplit
 import zipfile
 
@@ -36,7 +42,8 @@ CUDA_ZIP = "tools/cudart-sd-bin-win-cu12-x64.zip"
 TOOL = "sd-cli.exe"
 UNPACKED = "tools/sd-cli"  # zip の中身を出す所
 UNPACKED_BYTES = 1_500_000_000  # 出したあとの大きさ（約 1.41 GB）に、余裕を足した値
-_LISTING = "files.json"  # 出し終えた印。名前と大きさの一覧
+_LISTING = "files.json"  # 出し終えた印。名前・大きさ・SHA-256 の一覧
+_LOCK = ".h3-repair.lock"  # 取得と作成から同時に展開しないための、アプリ管理の印
 
 
 @dataclass(frozen=True)
@@ -111,7 +118,11 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
     if os.name == "nt":
         from .minimax_h3 import tool_fault
         if fault := tool_fault(tool):
-            raise store.ModelStoreError(f"{fault}\n重み（約 44.6 GB）は、まだ取得していません。")
+            root = snapshot_root(cache)
+            weights = tuple(item for item in _FILES if item.source)
+            note = ("取得済みの重みは残しています。" if store.files_present(root, weights)
+                    else "今回、重み（約 44.6 GB）は、まだ取得していません。既存ファイルは残しています。")
+            raise store.ModelStoreError(f"{fault}\n{note}")
     store._install(snapshot_root(cache), _FILES, _open, progress, cancel, resume=_open)
     ready_tool(root := snapshot_root(cache), cancel)
     return root
@@ -119,16 +130,40 @@ def download(*, confirmed_revision, cache=None, progress=None, cancel=None):
 
 # --- 道具の zip の中身 --------------------------------------------------------------
 
-def _unpacked(root):
-    """zip の中身を出し終えてあり、1 つも欠けていなければ、sd-cli.exe の場所。"""
+def _unpacked(root, cancel=None, *, verify=False):
+    """サイズは空き容量の目安に、内容の照合は道具を使う直前だけに使う。
+
+    旧版の大きさだけの一覧では、実行してよいかは判断できない。照合済み zip から出し直す。
+    ここで読むのは展開した道具（約 1.4 GB）だけで、動画の重みは読まない。
+    """
     folder = root / UNPACKED
     try:
-        listing = json.loads((folder / _LISTING).read_text(encoding="utf-8"))
-        whole = (listing["version"] == TOOL_VERSION and TOOL in listing["files"]
-                 and all((folder / name).stat().st_size == size for name, size in listing["files"].items()))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        note = store._location(root, _Artifact(f"{UNPACKED}/{_LISTING}", 1, ""))
+        listing = json.loads(note.read_text(encoding="utf-8"))
+        files = listing["files"]
+        if listing["version"] != TOOL_VERSION or TOOL not in files:
+            return None
+        for name, item in files.items():
+            store._cancelled(cancel)
+            if (not isinstance(name, str) or name in ("", ".", "..", _LISTING, _LOCK)
+                    or any(part in name for part in ("/", "\\", ":"))):
+                return None
+            size = item["size"] if isinstance(item, dict) else item
+            if type(size) is not int or size < 0:
+                return None
+            artifact = _Artifact(f"{UNPACKED}/{name}", size, item.get("sha256", "") if isinstance(item, dict) else "")
+            info = store._location(root, artifact).lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                return None
+            if verify:
+                if (len(artifact.sha256) != 64 or not all(c in "0123456789abcdef" for c in artifact.sha256)
+                        or store._check(root, artifact, cancel).status != "verified"):
+                    return None
+    except store.ModelDownloadCancelled:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, store.ModelStoreError):
         return None
-    return folder / TOOL if whole else None
+    return folder / TOOL
 
 
 def _members(main, cuda):
@@ -145,35 +180,119 @@ def _members(main, cuda):
     return [(zipped, info, TOOL if name.lower() == TOOL else name) for zipped, info, name in found.values()]
 
 
-def ready_tool(root, cancel=None):
-    """sd-cli.exe の場所。まだか、欠けていれば、照合した zip から出し直す。"""
-    if tool := _unpacked(root):
-        return tool
-    for artifact in _TOOLS:  # 動かす物なので、出す直前にも中身を確かめる
-        if store._check(root, artifact, cancel).status != "verified":
-            raise store.ModelStoreError(f"{TITLE} を動かす道具のファイルが不足または破損しています: {artifact.path}。"
-                                        "ヘルプメニューの「モデル一覧…」で取得し直してください。")
-    folder = root / UNPACKED
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / _LISTING).unlink(missing_ok=True)
-    files = {}
+def _try_repair_lock(file):
+    """ロックを使えない保存先では、同時に展開しないことを保証できないので直さず止める。"""
     try:
-        with zipfile.ZipFile(root / TOOL_ZIP) as main, zipfile.ZipFile(root / CUDA_ZIP) as cuda:
-            for zipped, info, name in _members(main, cuda):
-                part = folder / (name + ".part")
-                with zipped.open(info) as source, part.open("wb") as out:
-                    while chunk := source.read(store.CHUNK_SIZE):
+        # store.os はテストでも実際の OS を指す。取得時の Windows 起動確認とは別。
+        if store.os.name == "nt":
+            import msvcrt
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return False
+        raise store.ModelStoreError("動かす道具の修復を安全に行うためのロックを取得できません。書き込める別の保存先を選んでください。") from exc
+    return True
+
+
+def _lock_path(root):
+    # モデルを片付けてもロックの inode を替えない。待っている処理と新しい処理が別々の inode をロックしないようにする。
+    return root.with_name("." + root.name + _LOCK)
+
+
+@contextmanager
+def _repair_lock(root, cancel):
+    """同じ保存先の展開だけを直列化する。終了時は OS がロックを外す。
+
+    別の処理が開いているかもしれないので、モデルの削除でもこの小さな印自体は消さない。
+    """
+    path = _lock_path(root)
+    if os.path.lexists(path):
+        info = path.lstat()
+        if store._is_alias(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or info.st_size:
+            raise store.ModelStoreError("動かす道具の修復用の印が通常のファイルではありません。保存先を確かめてください。")
+    actual = store.os
+    fd = actual.open(path, actual.O_RDWR | actual.O_CREAT | getattr(actual, "O_BINARY", 0) | getattr(actual, "O_NOFOLLOW", 0), 0o600)
+    with actual.fdopen(fd, "r+b") as lock:
+        info = actual.fstat(fd)
+        current = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or info.st_size or store._is_alias(current)
+                or actual.name != "nt" and not actual.path.samestat(info, current)):
+            raise store.ModelStoreError("動かす道具の修復用の印が通常のファイルではありません。保存先を確かめてください。")
+        deadline = time.monotonic() + 120
+        lock.seek(0)
+        while not _try_repair_lock(lock):
+            if time.monotonic() >= deadline:
+                raise store.ModelStoreError("別の処理が動かす道具を準備しています。少し待ってから、もう一度お試しください。")
+            store._wait(.5, cancel)
+        store._cancelled(cancel)
+        yield
+
+
+@contextmanager
+def _temporary(folder):
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=".h3-", suffix=".part", delete=False) as out:
+        path = Path(out.name)
+        try:
+            yield out, path
+        finally:
+            out.close()
+            with suppress(OSError):
+                path.unlink()
+
+
+def ready_tool(root, cancel=None):
+    """sd-cli.exe の場所。欠けているか、内容が違っていれば、照合した zip から出し直す。"""
+    store._cancelled(cancel)
+    if tool := _unpacked(root, cancel, verify=True):
+        return tool
+    # root 内のリンクを辿って別アプリの場所を書き換えない。
+    folder = store._location(root, _Artifact(f"{UNPACKED}/{_LISTING}", 1, "")).parent
+    with store._FetchMark(root, _TOOLS), _repair_folder(root, folder, cancel):
+        if tool := _unpacked(root, cancel, verify=True):
+            return tool  # 待っている間に別の処理が直した
+        for artifact in _TOOLS:  # 動かす物なので、出す直前にも中身を確かめる
+            if store._check(root, artifact, cancel).status != "verified":
+                raise store.ModelStoreError(f"{TITLE} を動かす道具のファイルが不足または破損しています: {artifact.path}。"
+                                            "ヘルプメニューの「モデル一覧…」で取得し直してください。")
+        store._cancelled(cancel)
+        # 古い一覧は、全ファイルを書き終えてから原子的に替える。
+        # 中止時にも、片付けに使う既知の名前は残す。内容が違えば検証には通らない。
+        files = {}
+        try:
+            with zipfile.ZipFile(root / TOOL_ZIP) as main, zipfile.ZipFile(root / CUDA_ZIP) as cuda:
+                for zipped, info, name in _members(main, cuda):
+                    sha = hashlib.sha256()
+                    with _temporary(folder) as (out, part):
+                        with zipped.open(info) as source:
+                            while chunk := source.read(store.CHUNK_SIZE):
+                                store._cancelled(cancel)
+                                sha.update(chunk)
+                                out.write(chunk)
+                        out.close()
                         store._cancelled(cancel)
-                        out.write(chunk)
-                os.replace(part, folder / name)
-                files[name] = info.file_size
-    except zipfile.BadZipFile as exc:
-        raise store.ModelStoreError(f"動かす道具の zip を開けません: {exc}") from exc
-    (folder / _LISTING).write_text(json.dumps(dict(version=TOOL_VERSION, files=files)), encoding="utf-8")
-    if not (tool := _unpacked(root)):
-        raise store.ModelStoreError(f"{TITLE} を動かす道具（{TOOL}）が、置いた直後に消えました。セキュリティーソフトの隔離の一覧を確かめ、"
-                                    f"次のフォルダーを許可してから、もう一度お試しください。\n{folder}")
-    return tool
+                        os.replace(part, folder / name)
+                    files[name] = dict(size=info.file_size, sha256=sha.hexdigest())
+        except zipfile.BadZipFile as exc:
+            raise store.ModelStoreError(f"動かす道具の zip を開けません: {exc}") from exc
+        with _temporary(folder) as (out, part):
+            out.write(json.dumps(dict(version=TOOL_VERSION, files=files)).encode("utf-8"))
+            out.close()
+            store._cancelled(cancel)
+            os.replace(part, folder / _LISTING)
+        if not (tool := _unpacked(root, cancel, verify=True)):
+            raise store.ModelStoreError(f"{TITLE} を動かす道具（{TOOL}）が、置いた直後に消えたか、内容が変わりました。セキュリティーソフトの隔離の一覧を確かめ、"
+                                        f"次のフォルダーを許可してから、もう一度お試しください。\n{folder}")
+        return tool
+
+
+@contextmanager
+def _repair_folder(root, folder, cancel):
+    folder.mkdir(parents=True, exist_ok=True)
+    with _repair_lock(root, cancel):
+        yield
 
 
 def unpacked_files(root):
