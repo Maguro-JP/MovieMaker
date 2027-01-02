@@ -30,6 +30,7 @@ GOES_ON = ("wan14i", "h3", "wan22", "ltx")  # 資料絵を最初のコマにす�
 FOLLOWERS = {"wan14": "wan14i"}
 # 出来事が替わる場面の絵を、前の場面の最後のコマを元に描く生成モデル。文章だけから描き直すと、人と場所と画風が替わる
 DRAWN_ON = ("turbo",)
+NOISE_STEP = 101  # その場面ごとに、シードをずらす数。場面の作り直しがずらす数（1009 の倍数）と重ならない
 _FOLLOWER_NAMES = {"wan14i": "画像から動画 / Wan 2.2 A14B"}  # 生成モデルの一覧に出ている名前
 NO_FOLLOWER = ("5 秒を超える動画は、2 場面目からを、前の場面の終わりから続けて作ります。それに使う「{name}」のモデルが、この PC にありません。\n"
                "ヘルプメニューの「モデル一覧…」で取得してから、もう一度送ってください。5 秒までの動画は、このモデルなしで作れます。")
@@ -364,7 +365,10 @@ def _make(req, destination, check, stage, preview, folder):
         file = folder / f"clip-{at:02d}.mp4"
         scene, reference = req, req.reference
         # 同じ指示が続く所は、シードを変える。同じままだと、同じ映像が繰り返される
-        seed = (req.seed + sum(text == prompt for text, _ in parts[:at - 1])) % 2 ** 31
+        turn = sum(text == prompt for text, _ in parts[:at - 1])
+        if req.engine in DRAWN_ON:  # 前の絵に足すノイズが毎回同じだと、その模様が溜まって、後ろの場面ほど形が崩れる
+            turn = NOISE_STEP * (at - 1)
+        seed = (req.seed + turn) % 2 ** 31
         if files and goes_on(req):
             reference = str(_last(files[-1], folder / f"last-{at - 1:02d}.png"))
             if follow:  # 続きのモデルは、アプリの置き場の物を、作成の処理が探す

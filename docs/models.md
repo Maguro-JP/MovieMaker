@@ -39,6 +39,8 @@ flowchart TD
 | Wan VACE 1.3B (Diffusers) | 動画 | 資料絵と文章 → 動画 | NVIDIA の GPU | 19.0 GB | Apache License 2.0 | ec4d2cb0 | 短編と動画編集で、資料絵の人物を別の構図で使うため。質は A14B より低い |
 | SD-Turbo | 絵 | 文章 → 絵（カメラの動きで動画にする） | GPU なしで動く | 2.6 GB | 商用は公式配布元の条件を確認 | b261bac6 | どの PC でも、すぐに 1 本作れるため |
 | NitroFusion2（Z-Image-Turbo） | 絵 | 文章 → 絵 | GPU なしで動く、メモリー 8 GB 以上 | 7.6 GB | Apache License 2.0 | 31614c6f | 顔や体の形が、SD-Turbo より崩れにくいため |
+| OPUS-MT ja-en | 翻訳 | 日本語の指示 → 英語の指示 | GPU なしで動く | 0.2 GB | Apache License 2.0（元のモデルの配布元には CC BY 4.0 ともある） | 1a906cfa | 絵と動画のモデルが英語の指示で動くため。この PC の中で訳し、指示を外へ送らない |
+| Qwen3 0.6B | 文章 | 短編の依頼、相談の文 → 脚本の案、返事 | GPU なしで動く | 1.5 GB | Apache License 2.0 | c1899de2 | GPU の無い PC でも動き、脚本の案と相談の返事を、この PC の中で書けるため |
 
 ## タグ
 

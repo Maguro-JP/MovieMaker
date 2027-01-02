@@ -1,5 +1,6 @@
 """モデル一覧で、使う人が、自分の PC と使い方に合うモデルを選べることを確かめる。"""
 import re
+import tempfile
 import unittest
 import urllib.error
 from datetime import date
@@ -19,6 +20,12 @@ PAPER = Path(__file__).parent / "docs" / "models.md"
 
 
 class ModelChoiceTest(unittest.TestCase):
+    def setUp(self):
+        """何も取得していない PC にする。取得してあるモデルの行は、大きさの書き方が変わる。"""
+        empty = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(model_catalog_view, "hub_folder", return_value=empty))
+        self.enterContext(patch.object(model_catalog_view, "ready_elsewhere", return_value=False))
+
     def test_the_told_size_is_what_is_fetched(self):
         """手で書いた大きさが古くなると、空きの足りない PC で取得を始めてしまう。"""
         for entry in ENTRIES:

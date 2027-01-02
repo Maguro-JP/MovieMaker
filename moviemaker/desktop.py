@@ -26,6 +26,7 @@ from .fields import Choice, Decimal, Whole, hide_choice
 from .appearance import ActionOrder, THEMES, apply_link_color, stylesheet
 from .atelier import read_package
 from .atomic_output import atomic_output, clear_unfinished_later
+from .background import sweep_on_screen
 from .frames import Frame
 from .getting_started import BIGGER, DRAW, GPU_ENGINES, MOVIE_NAMES, MOVIE_SIZES, RETIRED, TEXT_MOVIES, accent, offered, skip_useless_python, watch_gpu
 from .gpu_setup import awake_while
@@ -367,6 +368,7 @@ class Editor(QMainWindow):
 
     def __init__(self, settings=None):
         super().__init__()
+        sweep_on_screen()
         self.paths: list[str] = []
         self.segments: list[Segment] = []
         self.project_path = ""
