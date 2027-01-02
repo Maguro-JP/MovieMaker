@@ -36,11 +36,12 @@ class LtxCatalogTest(unittest.TestCase):
             self.assertEqual(list(Path(d).iterdir()), [])
 
 
-    def test_the_catalog_keeps_the_entry_only_to_remove_it(self):
-        """映像の崩れやすい小さいモデル。前に取得した人が削除できるように行は残し、新しく取得はさせない。"""
+    def test_the_catalog_allows_the_existing_native_route(self):
+        """推奨モデルと別に既存の生成経路も選択・再取得できる。"""
         create_application()
         catalog = ModelCatalogView(None)
         self.addCleanup(catalog.close)
         catalog.entries.setCurrentRow(next(i for i, e in enumerate(ENTRIES) if e.model_id == "ltx-diffusers"))
-        self.assertFalse(catalog.download.isEnabled())
-        self.assertIn("今の版では使いません", catalog.details.text())
+        self.assertTrue(catalog.download.isEnabled())
+        self.assertTrue(catalog.own.isEnabled())
+        self.assertNotIn("今の版では使いません", catalog.details.text())

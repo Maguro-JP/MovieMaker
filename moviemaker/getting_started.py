@@ -21,8 +21,8 @@ SETTING = "guide/shown"
 TEXT_MOVIES = ("wan14",)
 MOVIE_NAMES = {"h3": "MiniMax H3", "wan14": "Wan 2.2 A14B", "wan": "Wan 2.1"}
 MOVIE_SIZES = {"h3": (864, 480), "wan14": (832, 480), "wan": (640, 360)}  # A14B は、作った大きさのまま渡す。縮めると、細部が消える
-# 映像が崩れやすいので、もう使わない動画モデルと、その一覧を持つモジュール。取得してある物も使わず、消すことだけができる
-RETIRED = {"ltx": "ltx_model_store", "wan": "wan21_model_store", "wan22": "wan22_model_store", "vace": "vace_model_store"}
+# 推奨は first_engine() が決める。画質だけで既存の動画生成経路を除外しない。
+RETIRED = {}
 
 
 def replaced(old, new=""):

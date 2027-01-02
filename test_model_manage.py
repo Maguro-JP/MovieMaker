@@ -370,9 +370,9 @@ class ScreenTest(ScreenCase):
         self.assertIn(disposal.BUSY, window.result.text())
         self.assertTrue(window.remove.isEnabled())
 
-    def test_an_old_model_leaves_the_list_and_the_selection_moves(self):
-        """新しくは勧めないモデルは、削除すると行が消える。見えない行を選んだまま、取得のボタンを押させない。"""
-        self.fetch(wan21)
+    def test_an_available_old_model_remains_selectable_after_removal(self):
+        """利用者が選べる既存モデルは、削除後も再取得できる。"""
+        root = self.fetch(wan21)
         window = self.open(select=None)
         row = self.row(window, "wan21-diffusers")
         self.assertFalse(row.isHidden())
@@ -380,7 +380,28 @@ class ScreenTest(ScreenCase):
         with patch.object(window, "ask", return_value=True):
             window.remove.click()
             self.settle(window)
+        self.assertFalse(root.exists())
+        self.assertFalse(row.isHidden())
+        self.assertIs(window.entries.currentItem(), row)
+        self.assertTrue(window.download.isEnabled())
+        self.assertTrue(window.own.isEnabled())
+        self.assertFalse(window.remove.isEnabled())
+        self.assertIn("アプリ内で取得できます", row.text())
+
+    def test_an_unsupported_model_leaves_the_list_and_the_selection_moves(self):
+        """実行経路がないモデルは削除後に隠れ、隠れた行を選んだままにしない。"""
+        root = self.fetch(turbo)
+        window = self.open(select=None)
+        row = self.row(window, "sd-turbo")
+        self.assertFalse(row.isHidden())
+        window.entries.setCurrentItem(row)
+        self.assertFalse(window.download.isEnabled())
+        with patch.object(window, "ask", return_value=True):
+            window.remove.click()
+            self.settle(window)
+        self.assertFalse(root.exists())
         self.assertTrue(row.isHidden())
+        self.assertIsNot(window.entries.currentItem(), row)
         self.assertFalse(window.entries.currentItem().isHidden())
 
     def test_the_new_parts_do_not_overlap(self):

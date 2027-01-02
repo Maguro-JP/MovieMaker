@@ -104,7 +104,7 @@ class WanLengthTest(unittest.TestCase):
     def test_history_with_a_longer_length_is_restored_as_recorded(self):
         form = self.form("turbo")
         form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 8, "fps": 24, "seed": 3})
-        self.assertEqual((form.engine.currentData(), form.seconds.value()), ("turbo", 8), "使わなくなったモデルの依頼は、この PC の今の作り方に替える")
+        self.assertEqual((form.engine.currentData(), form.seconds.value()), ("wan", 8), "以前の依頼も選択された生成モデルと長さを保持する")
         self.assertTrue(form.run_button.isEnabled())
         form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
         self.assertEqual((form.seconds.value(), form.seconds.maximum()), (4, 180))

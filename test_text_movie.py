@@ -98,7 +98,7 @@ class TextMovieTest(unittest.TestCase):
         local_video.configure({"engine": "wan14", "model_path": str(root), "model_profile": "wan22-a14b"}, env)
         self.assertEqual((env["MOVIEMAKER_WAN14"], env["HF_HUB_OFFLINE"]), (str(root), "1"))
 
-    def test_old_models_are_not_offered_to_anyone(self):
+    def test_old_models_remain_selectable(self):
         for fetched in (False, True):
             if fetched:
                 self.fetch(wan21_model_store)
@@ -106,31 +106,39 @@ class TextMovieTest(unittest.TestCase):
                 self.settings.setValue("video/nativeSelected", "wan")  # 前の版で選んでいた人
             editor = self.editor()
             with self.subTest(fetched=fetched):
-                for engine in ("h3", "wan14", "wan14i"):
+                for engine in ("h3", "wan14", "wan14i", "wan", "wan22", "vace", "ltx"):
                     self.assertTrue(self.seen(editor.video_mode, engine), engine)
-                for engine in getting_started.RETIRED:
-                    self.assertFalse(self.seen(editor.video_mode, engine), engine)
-                self.assertNotIn(editor.video_mode.currentData(), getting_started.RETIRED)
+                if fetched:
+                    self.assertEqual(editor.video_mode.currentData(), "wan")
                 self.assertTrue(self.seen(editor.instructions.engine, "wan14"))
-                self.assertFalse(self.seen(editor.instructions.engine, "wan"))
+                self.assertTrue(self.seen(editor.instructions.engine, "wan"))
 
     def test_a_folder_given_by_the_user_is_still_used(self):
         """自分でフォルダーを指定して使っている人の物は、取り上げない。"""
         with patch.dict(os.environ, {"MOVIEMAKER_WAN": str(self.root)}):
             self.assertTrue(self.seen(self.editor().video_mode, "wan"))
 
-    def test_an_old_instruction_is_made_with_the_model_of_this_version(self):
+    def test_an_old_instruction_keeps_the_selected_model(self):
         with patch.object(getting_started, "first_engine", return_value="wan14"):
             form = Instructions()
-            form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
             told = form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
+            self.assertNotIn("使わなくなりました", told)
+            self.assertEqual((form.engine.currentData(), form.prompt.toPlainText(), form.seconds.value()), ("wan", "海", 4))
+            self.assertTrue(self.seen(form.engine, "wan"))
+            self.assertIn("BF16", form.explanation.text())
             self.assertNotIn("使わなくなりました", form.restore_ai({"engine": "wan14", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3}))
-        self.assertIn("Wan 2.1」は、映像が崩れやすいので、使わなくなりました", told)
-        self.assertIn("Wan 2.2 A14B」で作ります", told)
-        self.assertEqual((form.engine.currentData(), form.prompt.toPlainText(), form.seconds.value()), ("wan14", "海", 4))
-        self.assertFalse(self.seen(form.engine, "wan"))
-        self.assertEqual(form.seconds.maximum(), 180)
-        self.assertIn("12 GB", form.explanation.text())
+
+    def test_a_genuinely_retired_instruction_explains_replacement(self):
+        with patch.dict(getting_started.RETIRED, {"wan": "wan21_model_store"}), \
+                patch.dict(os.environ, {"MOVIEMAKER_WAN": ""}), \
+                patch.object(getting_started, "first_engine", return_value="wan14"):
+            form = Instructions()
+            told = form.restore_ai({"engine": "wan", "prompt": "海", "seconds": 4, "fps": 24, "seed": 3})
+            self.assertIn("Wan 2.1」は、映像が崩れやすいので、使わなくなりました", told)
+            self.assertIn("Wan 2.2 A14B」で作ります", told)
+            self.assertEqual((form.engine.currentData(), form.prompt.toPlainText(), form.seconds.value()), ("wan14", "海", 4))
+            self.assertEqual(form.seconds.maximum(), 180)
+            self.assertIn("12 GB", form.explanation.text())
 
     def test_the_short_film_has_only_the_models_of_this_version(self):
         self.assertEqual(list(ENGINES), ["fine", "h3", "wan14i"])
