@@ -56,5 +56,6 @@ if ($left) { Write-Host "Stopping $($left.Count) process(es) left by the app."; 
 $log = Join-Path $env:LOCALAPPDATA "MovieMaker\logs\moviemaker.log"
 if (Test-Path $log) { Copy-Item $log $out; Get-Content $log -Tail 60 -Encoding utf8 }
 if (Test-Path "$out\result.json") { Get-Content "$out\result.json" -Encoding utf8 }
+if (Test-Path "$out\stuck.txt") { Get-Content "$out\stuck.txt" -Encoding utf8 }  # 画面が固まったときだけ残る
 if (-not $ended) { throw "Full check timed out." }
 if ($run.ExitCode -ne 0) { throw "Full check failed ($($run.ExitCode))." }

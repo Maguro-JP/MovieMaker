@@ -246,6 +246,29 @@ class FullCheckTests(unittest.TestCase):
         self.assertEqual((code, record["ok"]), (1, False))
         return record["error"]
 
+    def test_a_frozen_screen_ends_with_the_place_it_froze(self):
+        """画面が固まると、上限の時間も効かない。外から止められるまで 1 時間待ったうえ、理由も残らない。"""
+        out = self.root / "out"
+        code = ("import sys, time; from unittest.mock import Mock; from pathlib import Path; from moviemaker import full_check\n"
+                "full_check.STUCK = 1\n"
+                "def never_ends(): time.sleep(60)\n"
+                "class Check(full_check.FullCheck):\n"
+                "    def run_steps(self): self.step('立ち絵の待機', never_ends)\n"
+                "Check(Mock(), Mock(), Path(sys.argv[1])).run()\n")
+        done = subprocess.run([sys.executable, "-c", code, str(out)], env={**os.environ, "PYTHONUTF8": "1"}, timeout=50,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(done.returncode, 1, done.stdout.decode("utf-8", "replace"))
+        self.assertIn("never_ends", (out / "stuck.txt").read_text(encoding="utf-8"))
+        record = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        self.assertFalse(record["ok"])
+        self.assertIn("立ち絵の待機", record["error"])
+        self.assertIn("stuck.txt", record["error"])
+
+    def test_a_check_that_ends_leaves_no_watch_and_no_trace(self):
+        code, record = self.run_check()
+        self.assertEqual((code, record["error"]), (0, ""))
+        self.assertFalse((self.root / "out" / "stuck.txt").exists())
+
     def test_a_warning_window_is_written_down_instead_of_waited_for(self):
         self.failing = lambda job: job.outcome.emit("", "モデルを取得できませんでした。", False)
         self.assertIn("モデルを取得できませんでした。", self.failed_run())
