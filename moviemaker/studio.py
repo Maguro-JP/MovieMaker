@@ -22,7 +22,7 @@ from .gpu_setup import awake_while
 from .movie_player import SLOW_NOTE, MediaStatus, MoviePlayer, PlaybackState
 from .playback import Playback, SeekBar, takes_space
 from .window_fit import fit, keep_inside, room
-from . import backward, freeze, getting_started, loudness, scene_tone, silence
+from . import backward, cloud_view, freeze, getting_started, loudness, minimax_cloud, scene_tone, silence
 from .save_location import (existing_folder, moved_note, picking_folder, project_name, remember_picked, remember_video,
                             save_error_message, save_suggestion, selected_mp4, work_folder)
 
@@ -112,6 +112,7 @@ class SoundJob(Encode):
 
 class MotionJob(Encode):
     warning = ""
+    budget = None  # 有料のオンライン版で作るときの、利用者が同意した料金
 
     @awake_while
     def run(self):
@@ -120,8 +121,9 @@ class MotionJob(Encode):
             source = self.movie
             if self.loop:
                 source = replace(source, clips=source.clips + source.clips[:1])
-            self.result = continue_movie(source, row, self.path, bridge, prompt, seconds,
-                                         engine, self.stage.emit, self.isInterruptionRequested, auto)
+            with minimax_cloud.paying(self.budget):
+                self.result = continue_movie(source, row, self.path, bridge, prompt, seconds,
+                                             engine, self.stage.emit, self.isInterruptionRequested, auto)
             if self.result is not None:
                 self.moved = moved_note(self.path, self.result.path)
                 from .media_check import clipping_warning
@@ -1281,6 +1283,10 @@ class Studio(QDialog):
             if hasattr(self,"chat_panel"):
                 self.chat_panel.session.post(self.status.text())
             return
+        agreed, budget = cloud_view.budget_for(self, MOTION_MODELS[machine.currentIndex()][1], [length.value()])
+        if not agreed:
+            self.status.setText(cloud_view.LEFT)
+            return
         path, _ = QFileDialog.getSaveFileName(self, "新しい動画を保存", "つなぎ.mp4" if bridge else "続き.mp4", "MP4 (*.mp4)",
                                                 options=QFileDialog.Option.DontConfirmOverwrite)
         if not path:
@@ -1293,6 +1299,7 @@ class Studio(QDialog):
         self.player.pause()
         job = MotionJob(self.movie, path, False, self)
         job.loop = loop
+        job.budget = budget
         job.options = (row, bridge, text.toPlainText().strip(), length.value(),
                        MOTION_MODELS[machine.currentIndex()][1], auto.isChecked())
         self.start_job(job)

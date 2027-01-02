@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 from .fields import Choice, Whole, hide_choice
-from . import fine_choice, long_movie, own_picture
+from . import fine_choice, long_movie, minimax_cloud, own_picture
 from .ai_movie import frame_count, generate, needs_interpolation
 from .atomic_output import publish_new_file
 from .gpu_setup import awake_while
@@ -111,6 +111,7 @@ class InstructionJob(QThread):
         self.cancelled = threading.Event()
         self._publish_lock = threading.Lock()
         self._publishing = False
+        self.budget = None  # 有料のオンライン版で作るときの、利用者が同意した料金
         self.moved = ""  # 頼まれた所に書けず、別の場所に保存したときの知らせ
 
     def stop(self):
@@ -151,8 +152,9 @@ class InstructionJob(QThread):
                 self._check()
                 if req.engine != "simple":
                     many = len(long_movie.parts_of(req)) > 1
-                    poster = (long_movie.make if many else generate)(req, tmp, self._check, self.stage.emit,
-                                                                     lambda path: self.draft.emit(QImage(path)))
+                    with minimax_cloud.paying(self.budget):
+                        poster = (long_movie.make if many else generate)(req, tmp, self._check, self.stage.emit,
+                                                                         lambda path: self.draft.emit(QImage(path)))
                 else:
                     self.stage.emit("準備", "元絵と指示を確認しています。")
                     result = make_animation(req.prompt, tmp, source_path=req.source,
@@ -698,7 +700,9 @@ class Instructions(QWidget):
         if engine == "h3":
             from . import minimax_h3, minimax_h3_model_store
             from .video_model_store import format_size
-            hint = ("このアプリで使える中で、いちばん質の高い動画モデル。NVIDIA の GPU が必要です。VRAM は 8 GB 以上、メモリーは 32 GB 以上を勧めます。"
+            hint = (f"オンライン版（{minimax_cloud.quality()}）で作ります。GPU も、モデルの取得も要りません。作る前に、料金を見せて確かめます。"
+                    if minimax_cloud.quality() else
+                    "このアプリで使える中で、いちばん質の高い動画モデル。NVIDIA の GPU が必要です。VRAM は 8 GB 以上、メモリーは 32 GB 以上を勧めます。"
                     f"初回は約 {format_size(minimax_h3_model_store.TOTAL_BYTES).removeprefix('約 ')} を取得します。{minimax_h3.REGIONS}")
         elif self._movie():
             from . import wan21_model_store, wan_a14b_model_store

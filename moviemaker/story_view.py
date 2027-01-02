@@ -28,7 +28,7 @@ from .window_fit import fit, keep_inside
 from .reference_picture import load as load_reference
 from .save_location import moved_note, work_folder
 from .video_model_store import format_size
-from . import getting_started
+from . import cloud_view, getting_started, minimax_cloud
 from .story import (CANVASES, DRAWING, ENGINES, FX, LIGHT, MOODS, PICTURED, SAMPLE, Made, Shot, Story, check_plan_length, content, direction,
                     duration,
                     finished_movie, is_blended, joined_revision, key, made_before, picture_digest, picture_file, produce, scene_limit, settled_looks, shared_design, silent_scenes, usable, visual_path,
@@ -1422,7 +1422,8 @@ class StoryView(QDialog):
         for control in (size,length,QLabel(f"シード {self.seed.value()}")):
             row.addWidget(control)
         form.addLayout(row)
-        form.addWidget(QLabel("この PC の中で作ります。NVIDIA の GPU が要ります。\n"
+        form.addWidget(QLabel(("MiniMax のオンライン版で作ります。作る前に、料金を見せて確かめます。\n" if engine == "h3" and minimax_cloud.quality() else
+                               "この PC の中で作ります。NVIDIA の GPU が要ります。\n") +
                               "出力は24 fps、無音です。"))
         ok = QPushButton("保存先を選んで生成")
         ok.clicked.connect(dialog.accept)
@@ -1440,8 +1441,14 @@ class StoryView(QDialog):
             return
         action,seconds = prompt.toPlainText(),length.value()
         seed,dimensions = self.seed.value(),sizes[size.currentIndex()]
-        self.run(lambda job:wan_idle_take(ref,action,seconds,seed,dimensions,output,
-                                          job.check,job.message.emit,engine),
+        agreed, budget = cloud_view.budget_for(self, engine, [seconds])
+        if not agreed:
+            self.status.setText(cloud_view.LEFT)
+            return
+        def work(job):
+            with minimax_cloud.paying(budget):
+                return wan_idle_take(ref,action,seconds,seed,dimensions,output,job.check,job.message.emit,engine)
+        self.run(work,
                  lambda path:self.review_take(path,action,seconds,pix,asked=output))
 
     def single_take(self):
@@ -2150,6 +2157,11 @@ class StoryView(QDialog):
             take = (take+1) % 10000
         return replace(story, shots=story.shots[:row] + (replace(shot, take=take),) + story.shots[row+1:])
 
+    def charged_lengths(self, story, folder, row, remade):
+        """書き出しで新しく作る場面の、秒数の並び。row は選んでいる場面だけを作るときの番号、remade は作り直しか。"""
+        return [shot.seconds for i, shot in enumerate(story.shots) if (row is None or i == row) and not shot.source and
+                (remade or not folder or not visual_path(story, shot, folder).is_file())]
+
     def start_render(self, single=False):
         """書き出す。single は選んでいる場面だけか。作成済みの場面を選んでいるときは、その場面を作り直す。"""
         row = self.table.currentRow() if single else None
@@ -2186,6 +2198,10 @@ class StoryView(QDialog):
         if (remade or self.render_needs_ai(row)) and self.setup_offered(lambda: self.start_render(single), engine, gpu=gpu,
                                                                         after=MAKE_MOVIE, draw=again, remake=remake):
             return
+        agreed, budget = cloud_view.budget_for(self, engine, self.charged_lengths(story, folder, row, bool(remade)))
+        if not agreed:
+            self.status.setText(cloud_view.LEFT)
+            return
         self.looks = settled_looks(story, folder)
         if not self.save():
             return
@@ -2197,11 +2213,12 @@ class StoryView(QDialog):
             same = story if is_blended(self.location(row)) else None
             story = self.another_take(story, row) or story
         def work(job):
-            if same:
-                path = produce(same, folder, job.check, job.message.emit, row, job.board)
-                if not is_blended(path):
-                    return path
-            return produce(story, folder, job.check, job.message.emit, row, job.board)
+            with minimax_cloud.paying(budget):
+                if same:
+                    path = produce(same, folder, job.check, job.message.emit, row, job.board)
+                    if not is_blended(path):
+                        return path
+                return produce(story, folder, job.check, job.message.emit, row, job.board)
         def finish(path):
             if same and path.name == self.location(row).name:
                 self.status.setText(f"場面 {row+1} を、同じシードのまま、{f'「{fine_choice.NAME}」の映像' if story.engine == 'fine' else 'なめらかに動く映像'}にしました。「この場面を再生」で見られます。"
