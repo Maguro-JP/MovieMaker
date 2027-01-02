@@ -13,7 +13,7 @@ import shutil
 import time
 
 from . import fine_choice, first_setup, own_picture
-from .ai_movie import generate
+from .ai_movie import generate, one_sample
 from .atomic_output import atomic_output, publish_new_file
 from .cutting import probe, run_ffmpeg
 from .pipeline import BT709_TAGS
@@ -207,8 +207,13 @@ def several(parts):
 
 
 def pictures(parts):
-    """場面の並び parts の絵を描く時間が、1 枚の何枚分か。同じ文が続く場面は 1 枚で足り、見本も計算する 2 枚目からは 2 枚分かかる。"""
-    return 2 * sum(at == 0 or text != parts[at - 1][0] for at, (text, _) in enumerate(parts)) - 1
+    """場面の並び parts に描く絵の数。同じ文が続く場面は、1 枚で足りる。"""
+    return sum(at == 0 or text != parts[at - 1][0] for at, (text, _) in enumerate(parts))
+
+
+def _once(req):
+    """見本の計算が、1 本の動画で 1 回で済むか。作り直しでは、前の動画の見本の数値が残っていない。"""
+    return req.engine == "turbo" and req.density == fine_choice.FINE and not req.redo
 
 
 def remade(req, parts):
@@ -357,7 +362,7 @@ def forget(req):
 def make(req, destination, check, stage, preview=None):
     folder = _keep(req, parts_of(req))
     try:
-        with own_picture.kept():  # 作っている間に「絵」の欄を替えても、この動画は、同じモデルで描き終える
+        with own_picture.kept(), one_sample(folder / "sample" if _once(req) and several(parts_of(req)) else None):  # 作っている間に「絵」の欄を替えても、この動画は、同じモデルで描き終える
             poster = _make(req, destination, check, stage, preview, folder)
             _joined[req.destination, req.prompt] = folder
             return poster
@@ -448,7 +453,7 @@ def _work(req, parts, at):
         return parts[at - 1][1]  # 動画モデルは、長さに応じて時間がかかる
     if at != req.redo and _same_picture(req, parts, at):
         return 0  # 前の場面の映像を、折り返すだけ
-    return 2 if at > 1 and several(parts) else 1  # 2 場面目からは、見本も計算する
+    return 2 if at > 1 and several(parts) and not _once(req) else 1  # 2 場面目からは、見本も計算する
 
 
 def work(req):

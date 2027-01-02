@@ -374,6 +374,30 @@ class PlayTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertIn(english, str(lend(text)[1]))
 
+    def test_people_of_old_tales_and_history_are_told_by_their_looks(self):
+        """桃太郎は Momoro、赤ずきんは Red trees、牛若丸は Young cows、織田信長は The manager of the castle と訳される。"""
+        for said, easier in (("桃太郎が鬼と戦う", "侍の服を着た少年が鬼と戦う"), ("浦島太郎が亀に乗る", "若い漁師が亀に乗る"), ("金太郎が熊と相撲を取る", "赤いエプロンの男の子が熊と相撲を取る"),
+                             ("森を歩く赤ずきんちゃん", "森を歩く赤いフードの少女"), ("一寸法師がお椀の舟で川を下る", "小さな侍がお椀の舟で川を下る"), ("弁慶が橋の上に立つ", "大きな僧侶が橋の上に立つ"),
+                             ("かぐや姫が月を見上げる", "着物を着た美しい姫が月を見上げる"), ("織田信長が馬に乗る", "鎧を着た侍が馬に乗る"), ("信長さまが笑う", "鎧を着た侍が笑う"),
+                             ("信長と秀吉が話す", "鎧を着た二人の侍が話す"), ("武田信玄と上杉謙信が戦う", "鎧を着た二人の侍が戦う"), ("宮本武蔵が刀を構える", "二本の刀を持った侍が刀を構える"),
+                             ("坂本龍馬が海を眺める", "着物を着た侍が海を眺める"), ("紫式部が本を書く", "着物を着た長い黒髪の女性が本を書く"), ("桃太郎、犬、猿", "侍の服を着た少年、犬、猿"),
+                             ("竜宮城で魚が踊る", "海の底の美しい城で魚が踊る"), ("新選組が京都の街を歩く", "青い上着を着た三人の侍が京都の街を歩く")):
+            with self.subTest(said):
+                self.assertEqual(lend(said), lend(easier))
+
+    def test_words_that_only_look_like_those_names_are_left(self):
+        for said in ("金太郎飴を食べる", "武蔵野の森", "武蔵小杉の駅", "桃太郎の絵本を読む子供", "家康公園を歩く", "政宗谷の滝"):
+            with self.subTest(said):
+                self.assertEqual(lend(said)[0].replace("東京の森", "武蔵野の森"), said)
+
+    def test_a_flute_is_not_a_whistle(self):
+        """「少年が笛を吹く」は The boy whistles（口笛）と訳される。"""
+        made, back = lend("少年が笛を吹く")
+        self.assertEqual((made, give_back("The boy plays the flute", back)), ("少年がフルートを吹く", "The boy plays the wooden flute"))
+        for said in ("少年が口笛を吹く", "汽笛が鳴る", "警笛を鳴らす", "審判が笛を鳴らす"):
+            with self.subTest(said):
+                self.assertEqual(lend(said)[0], said)
+
     def test_the_verb_fly_is_not_read_as_an_adverb(self):
         self.assertEqual(happening_now("A rocket will fly into the sky"), "A rocket flies into the sky")
         self.assertEqual(happening_now("A rocket will slowly fly into the sky"), "A rocket slowly flies into the sky")

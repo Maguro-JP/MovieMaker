@@ -1,4 +1,5 @@
 """短編の脚本、絵コンテ、差分レンダリング。"""
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
@@ -8,12 +9,14 @@ import re
 import tempfile
 
 from . import fine_choice
-from .ai_movie import BLEND_NOTICES, ai_python, fine_resting, generate, run_drawing, run_process
+from .ai_movie import BLEND_NOTICES, ai_python, fine_resting, generate, one_sample, run_drawing, run_process
 from .atomic_output import atomic_output, publish_new_file
+from .disposal import own_work
 from .save_location import moved_note, ready_work_folder, save_video, work_folder
 from .cutting import JOINS, SIZES, Clip, Movie, run_ffmpeg
 from .instruction import Request
 from .media_check import require_decodable_video, source_codec, source_color
+from .named_things import TALE_PEOPLE
 
 CANVASES = {
     "横 16:9": ((640, 360), "横  1280 × 720"),
@@ -157,7 +160,7 @@ class Story:
                 story = replace(story, reference=str(beside))
         elif story.reference:
             story = replace(story, reference=str(folder/story.reference))
-        return replace(story, shots=tuple(recorded(shot, item, folder) if item else recognized(story, shot, folder)
+        return replace(story, shots=tuple(item and recorded(shot, item, folder) or recognized(story, shot, folder)
                                           for shot, item in zip(story.shots, record)))
 
 
@@ -601,7 +604,7 @@ def key(*values):
 ANIMALS = (r"[猫犬狐狸狼熊馬竜龍鳥兎虎鹿猿鼠牛豚羊象亀蛙蛇魚鯨鷹烏鳩蝶蜂]|獅子|怪獣|うさぎ|ねずみ|こねこ|ねこ|こいぬ|いぬ|きつね|たぬき|ひつじ|くま|ことり|ひよこ|ぺんぎん|らいおん|ぱんだ|(?:"
            r"ドラゴン|ネコ|イヌ|ウサギ|クマ|キツネ|タヌキ|オオカミ|ライオン|パンダ|ペンギン|ネズミ|サル|ウマ|ゾウ|キリン|シカ|ヒツジ|ヤギ|ウシ|ブタ|ニワトリ|ヒヨコ|カエル|ヘビ|サメ|"
            r"イルカ|クジラ|フクロウ|カラス|スズメ|ハムスター|コアラ|ゴリラ|ラッコ|アザラシ|ペガサス|ユニコーン|(?<![ァ-ヶー])(?:リス|トラ|カメ|ワシ|タカ|ハト))(?![ァ-ヶー])")
-BEINGS = (rf"{KANA_WHO}|少年|[王息双迷弟]子|子ども|子供|こども|青年|[女男]性|生徒|[歌選騎助投捕]手|[主新夫妊]婦|花[嫁婿]|(?<=[山画作曲楽険検真術芸道理明門論説語手築])家|"
+BEINGS = (rf"{KANA_WHO}|{TALE_PEOPLE}|少年|[王息双迷弟]子|子ども|子供|こども|青年|[女男]性|生徒|[歌選騎助投捕]手|[主新夫妊]婦|花[嫁婿]|(?<=[山画作曲楽険検真術芸道理明門論説語手築])家|"
           r"[人者女男児士師員兵生官客]|巫女|侍|王様?|姫|神|鬼|娘|妻|夫|兄|弟|姉|妹|父親?|母親?|孫|僧|敵|怪物|妖[精怪]|天使|天狗|悪魔|幽霊|(?:"
           r"ロボット|アンドロイド|サイボーグ|アイドル|モデル|ダンサー|シェフ|コック|バリスタ|ランナー|ボクサー|レーサー|パイロット|サラリーマン|ビジネスマン|サンタ(?:クロース)?|"
           r"ピエロ|アスリート|バレリーナ|プリンセス|メイド|ナース|カップル|カウボーイ|スパイ|エイリアン|ヒーロー|モンスター|ゾンビ|エルフ|サムライ)(?![ァ-ヶー])|" + ANIMALS)
@@ -705,19 +708,19 @@ def names(story, shot, folder, made):
 
 
 def recorded(shot, item, folder):
-    """脚本に書いた、前の生成モデルの映像の記録を読む。読めない記録は使わない。"""
+    """脚本に書いた、前の生成モデルの映像の記録を読む。読めない記録は使わず、None を返す。"""
     try:
         made = Made(**item)
         made = replace(made, path=str((folder/made.path).absolute()))
     except (TypeError, ValueError, OSError):
-        return shot
+        return None
     if made.engine not in ENGINES or not isinstance(made.picture, str):
-        return shot
+        return None
     return replace(shot, source="", made=made)
 
 
 def recognized(story, shot, folder):
-    """前の版が保存し直した脚本には、記録が無い。素材の場所が、今の設定で前の生成モデルが作る物なら、生成した場面として読む。"""
+    """記録が無い脚本（前の版が保存し直した物）と、記録を読めない場面。素材の場所が、今の設定で前の生成モデルが作る物なら、生成した場面として読む。"""
     path = Path(shot.source)
     if story.engine != DRAWING or path.parent != Path("素材") or not path.name.startswith("scene-"):
         return shot
@@ -924,12 +927,16 @@ def produce(story, folder, check, progress, selected=None, ready=lambda *_: None
             for file in sorted(Path(temp).iterdir(), key=lambda file: file.suffix):  # 印（.silent）を音声より先に置く
                 file.replace(assets/file.name)
     sources = []
-    for i, shot in enumerate(story.shots):
-        check()
-        progress(f"場面 {i+1} / {len(story.shots)}")
-        src = visual(story, shot, folder, check, progress)
-        ready(i, str(src))
-        sources.append(src)
+    # 「きれいな絵」を何枚も描くときは、見本の計算を 1 回で済ませる
+    many = story.engine == "fine" and sum(not shot.source and not visual_path(story, shot, folder).is_file() for shot in story.shots) > 1
+    with (own_work(tempfile.TemporaryDirectory(prefix="moviemaker-ai-", ignore_cleanup_errors=True)) if many else nullcontext()) as place, \
+            one_sample(Path(place) / "sample" if place else None):
+        for i, shot in enumerate(story.shots):
+            check()
+            progress(f"場面 {i+1} / {len(story.shots)}")
+            src = visual(story, shot, folder, check, progress)
+            ready(i, str(src))
+            sources.append(src)
     clips = []
     for i, (shot, src, sound) in enumerate(zip(story.shots, sources, tracks)):
         check()

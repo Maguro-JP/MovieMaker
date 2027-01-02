@@ -2566,8 +2566,8 @@ class Editor(QMainWindow):
         self.resizeDocks([self.timeline_dock], [159], Qt.Orientation.Vertical)
 
     def eventFilter(self, obj, event):
-        if obj is getattr(self, "chat", None) and event.type() == QEvent.Type.Resize:
-            self._fit_chat_height()
+        if obj is getattr(self, "chat", None) and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._fit_chat_height()  # 大きさの知らせは、見える前に来ることがある。見えていない間は、設定の欄を切る所を決められない
         if obj is getattr(self, "preview", None) and event.type() == QEvent.Type.Resize:
             self.start_actions.fit(obj.size())
             if hasattr(self, "timeline"):

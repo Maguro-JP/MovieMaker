@@ -74,7 +74,7 @@ def beside(look, scene):
 
 
 def minutes(pictures=1):
-    """絵を描く時間の目安。pictures は、何枚分か（見本を見ながら描く場面は、見本の計算も要るので 2 枚分）。"""
+    """絵を描く時間の目安。pictures は、何枚分か（作り直す場面は、見本の計算も要るので 2 枚分）。"""
     return f"約 {max(1, round(seconds() * pictures / 60))} 分"
 
 

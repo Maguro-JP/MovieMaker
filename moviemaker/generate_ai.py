@@ -2055,7 +2055,7 @@ def fine_draw(config):
     whole = made.with_suffix(".whole")
     fine_picture.draw(config["words"], *config["drawn"], config["seed"], whole,
                       lambda done, text: stage(FINE_PROGRESS, [round(done, 4), text]), log=lambda text: stage(LOGGED, text),
-                      look=(config["look_words"], config["look_seed"], config["look_weight"]) if config.get("look_words") else None)
+                      look=(config["look_words"], config["look_seed"], config["look_weight"]) if config.get("look_words") else None, kept=config.get("kept"))
     with Image.open(whole) as image:
         if image.convert("L").getextrema()[1] < 4:
             raise ValueError(BLACK)

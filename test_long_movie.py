@@ -614,8 +614,21 @@ class MakeTest(unittest.TestCase):
         for change, expected in (({}, [1, 2, 2]), ({"redo": 2, "sample": ("侍", 1)}, [.1, 2, .1]), ({"prompt": "夕日の海"}, [1, .1, .1])):
             with self.subTest(change):
                 self.assertEqual(long_movie.work(replace(turbo, **change)), expected)
+        fine = replace(turbo, density=long_movie.fine_choice.FINE)  # 見本の計算は、1 本の動画で 1 回で済む
+        self.assertEqual(long_movie.work(fine), [1, 1, 1])
+        self.assertEqual(long_movie.work(replace(fine, redo=2, sample=("侍", 1))), [.1, 2, .1])
+        self.assertEqual(long_movie.pictures(long_movie.parts_of(fine)), 3)
         self.assertEqual(long_movie.work(self.request), [4, 4, 4])
         self.assertEqual(long_movie.work(replace(self.request, engine="wan14", redo=2)), [.1, 4, 4])  # 続けて作る物は、後ろも作り直す
+
+    def test_the_sample_is_kept_only_while_a_movie_of_several_fine_pictures_is_made(self):
+        from dataclasses import replace
+        from contextlib import nullcontext
+        fine = replace(self.request, engine="turbo", density=long_movie.fine_choice.FINE)
+        for change, kept in (({}, True), ({"density": long_movie.fine_choice.STANDARD}, False), ({"prompt": "夕日の海"}, False)):
+            with self.subTest(change), patch.object(long_movie, "one_sample", side_effect=lambda place: nullcontext()) as place:
+                self.run_job(replace(fine, destination=str(self.root / f"{len(change)}{kept}.mp4"), **change))
+                self.assertEqual([call.args[0] is not None for call in place.call_args_list], [kept])
 
     def test_the_next_scene_starts_from_the_last_frame(self):
         from dataclasses import replace

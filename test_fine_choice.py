@@ -208,6 +208,35 @@ class DrawTest(Case):
             self.make()
         self.assertEqual(pc_memory.read(fine_choice.RECORD)["seconds"], 2 * spent)
 
+    def test_scenes_of_one_movie_share_the_sample(self):
+        """1 本の動画の間は、見本の数値を置く場所を渡す。置いてある見本を読む場面は、1 枚分の時間で描けるので、目安も 1 枚分にする。"""
+        place = self.root / "見本"
+        fine_choice.remember(600)
+        with ai_movie.one_sample(place):
+            self.make()
+            self.assertEqual(self.drawn[-1]["kept"], str(place))
+            for there, guess in ((False, "約 20 分が目安"), (True, "約 10 分が目安")):
+                with self.subTest(there):
+                    if there:
+                        place.write_bytes(b"kept")
+                    self.told.clear()
+                    fine_choice.remember(600)
+                    self.make(sample=("朝の砂浜", 41))
+                    self.assertTrue(any(guess in detail for detail in self.details()), self.details())
+        self.assertFalse(place.exists(), "2 GB のファイルが残っています。")
+        self.make()
+        self.assertNotIn("kept", self.drawn[-1])
+
+    def test_the_sample_file_is_removed_when_a_movie_stops(self):
+        place = self.root / "見本"
+        with self.assertRaises(ValueError), ai_movie.one_sample(place):
+            place.write_bytes(b"kept")
+            raise ValueError("止めた")
+        self.assertFalse(place.exists())
+        with ai_movie.one_sample(None):  # 1 枚だけ描く動画では、置かない
+            self.make()
+        self.assertNotIn("kept", self.drawn[-1])
+
     def test_the_words_say_who_looks_the_same(self):
         """位置をずらして見せるだけでは、服の色が替わることがある。見本にいる人と動物だけを、左の絵と同じだと言い、強く見せる。
 
@@ -331,7 +360,7 @@ class FormTest(Case):
         self.assertIn("絵を描く時間の目安は約 1 分", form.estimate.text())
         fine_choice.remember(600)
         form.seconds.setValue(8)
-        for text, time_told in (("少女が森を歩く", "約 10 分"), ("少女が森を歩く。少女が川で水を飲む", "約 30 分")):  # 見本も計算する 2 場面目は、2 枚分
+        for text, time_told in (("少女が森を歩く", "約 10 分"), ("少女が森を歩く。少女が川で水を飲む", "約 20 分")):  # 見本の計算は、1 枚目の分で済む
             form.prompt.setPlainText(text)
             self.assertIn(f"絵を描く時間の目安は{time_told}", form.estimate.text())
         form.refresh_pictures(False)
@@ -425,7 +454,7 @@ class EditorTest(EditorCase):
         editor = self.editor()
         self.send(editor, "少年が歩く。少年が走る。少年が座る。12秒")
         started = next(entry["content"] for entry in reversed(editor.conversation.entries) if entry["content"].startswith("作成中"))
-        self.assertIn("絵を描く時間は、全部で約 50 分が目安です。", started)
+        self.assertIn("絵を描く時間は、全部で約 30 分が目安です。", started)
         editor._instruction_job = None
         self.send(editor, "夕暮れの海 4秒")
         self.assertNotIn("全部で", editor.conversation.entries[-1]["content"])

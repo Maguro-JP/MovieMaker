@@ -111,7 +111,7 @@ class CastTest(unittest.TestCase):
                                   ("少女と犬が海辺を歩く", "少女が犬と走る", ["少女", "犬"]), ("少女が歩く", "犬が走る", []),
                                   ("黒猫が路地裏を歩く", "猫が眠る", ["猫"]), ("女の子が遊ぶ", "女の子が眠る", ["女の子"]),
                                   ("二人の侍が戦う", "二人の侍が礼をする", ["侍"]), ("一人で歩く", "一人で座る", []), ("海に夕日が沈む", "森に雪が降る", []),
-                                  ("子供たちが走る", "子供たちが笑う", ["子供たち"]), ("人形が並ぶ", "人形が動く", [])):
+                                  ("子供たちが走る", "子供たちが笑う", ["子供たち"]), ("桃太郎が森を歩く", "桃太郎が鬼と戦う", ["桃太郎"]), ("織田信長が馬に乗る", "信長が城に立つ", ["信長"]), ("人形が並ぶ", "人形が動く", [])):
             with self.subTest(look, scene=scene):
                 self.assertEqual(in_both(look, scene), both)
 
@@ -210,6 +210,26 @@ class NameTest(unittest.TestCase):
         many = replace(made, looks=tuple(f"猫が跳ねる{n}" for n in range(50)))
         self.assertEqual(settled_looks(many, self.folder)[:2], (first, "猫が跳ねる0"))
         self.assertLess(len(settled_looks(many, self.folder)), 30, "直すたびに、脚本のファイルと、映像を探す手間を増やしません。")
+
+    def test_the_sample_is_calculated_once_while_the_fine_scenes_are_drawn(self):
+        """「きれいな絵」の短編は、見本の数値を 1 か所に置いて使い回す。1 場面だけを描くときは、置かない。"""
+        from moviemaker import ai_movie
+        places = []
+
+        def drawn(made, shot, folder, check, progress):
+            places.append(ai_movie._sample_at.get())
+            if len(places) == len(made.shots):
+                raise ValueError("ここまで")
+            return Path(folder) / "a.mp4"
+        for made, kept in ((cat(engine="fine"), True), (cat(), False), (replace(cat(engine="fine"), shots=SHOTS[:1]), False)):
+            with self.subTest(made.engine, scenes=len(made.shots)), patch.object(story, "visual", drawn), patch.object(story, "worker"):
+                places.clear()
+                with self.assertRaisesRegex(ValueError, "ここまで"):
+                    story.produce(made, self.folder, lambda: None, lambda _text: None)
+                self.assertEqual([place is not None for place in places], [kept] * len(made.shots))
+                self.assertEqual(len(set(places)), 1)
+                self.assertFalse(kept and places[0].parent.exists())
+        self.assertIsNone(ai_movie._sample_at.get())
 
     def test_a_scene_made_with_the_sample_before_is_still_found(self):
         """1 つ目の場面だけを作って、書き直して、また作ると、見本が替わる。「元に戻す」で、前の映像に戻れる。"""

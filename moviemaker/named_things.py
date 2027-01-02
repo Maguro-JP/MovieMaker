@@ -112,7 +112,7 @@ _NAMES = tuple((re.compile(name), proxies, english) for name, proxies, english i
     ("(?<![ァ-ヶー])(?:セキセイ)?インコ(?![ァ-ヶー])", (("小鳥", "(?:(?:little|small) )?birds?"),), "parakeet"), ("(?<![ァ-ヶー])チンチラ(?![ァ-ヶー])", (("ハムスター", "hamsters?"),), "chinchilla"),
     ("河童|カッパ(?=[がはのをと])", (_FROG,), "kappa water creature"), ("天狗", (_DEMON,), "tengu"),
     ("原付|原チャリ", (_SCOOTER,), "moped"), ("人力車", (_CARRIAGE,), "rickshaw"), ("ショベルカー|パワーショベル", (_TRACTOR,), "excavator"),
-    ("三味線", (_GUITAR, _PIANO), "shamisen"), ("和?太鼓", (_PIANO, _GUITAR), "taiko drum"), ("尺八", (_FLUTE,), "shakuhachi bamboo flute"),
+    ("三味線", (_GUITAR, _PIANO), "shamisen"), ("和?太鼓", (_PIANO, _GUITAR), "taiko drum"), ("尺八", (_FLUTE,), "shakuhachi bamboo flute"), ("(?<![一-鿿])(?:横|縦|竹|草)?笛(?=を吹|の音|を持)", (_FLUTE, _GUITAR), "wooden flute"),
     ("ランドセル", (_BAG,), "Japanese school backpack"), ("セーラー服", (_UNIFORM,), "sailor school uniform"), ("学ラン", (_UNIFORM,), "black school uniform"),
     # 緑のエプロンは green eyebrow、パーカーの少年は Parker's boy、おさげは goodbyes と訳される
     ("割烹着", (_SKIRT, _SWEATER), "white Japanese apron"), ("エプロン(?!ドレス)", (_SKIRT, _SWEATER), "apron"), ("(?<![ァ-ヶー・])パーカー(?![ァ-ヶー]|さん|氏|[君くぐ])", (_SWEATER, ("コート", "coats?")), "hoodie"),
@@ -337,7 +337,19 @@ _DESCRIBED = re.compile(r"\b(?:big|large|huge|small|little|hot|cold|red|white|bl
 
 
 # 翻訳モデルが取り違える言い回しと、同じ場面のまま正しく訳せる言い回し。「髪をなびかせて走る」は、髪を snub（冷たくあしらう）と訳される。
+# 昔話と歴史の人。桃太郎は Momoro、赤ずきんは Red trees、牛若丸は Young cows、織田信長は The manager of the castle と訳される。
+# 絵のモデルも名前では姿を思い出せないので、見た目で言う。(名前, 姿)
+_LORD = ("(?:織田)?信長|(?:豊臣|羽柴)?秀吉|(?:徳川)?家康|(?:伊達)?政宗|(?:真田)?幸村|(?:上杉)?謙信|(?:武田)?信玄|(?:明智)?光秀")
+_TALE_PEOPLE = (
+    ("桃太郎|ももたろう", "侍の服を着た少年"), ("浦島太郎|うらしまたろう", "若い漁師"), ("金太郎|きんたろう", "赤いエプロンの男の子"), ("一寸法師|いっすんぼうし", "小さな侍"),
+    ("牛若丸|(?:源)?義経", "若い侍"), ("(?:武蔵坊)?弁慶", "大きな僧侶"), ("赤ずきん|あかずきん|赤頭巾", "赤いフードの少女"), ("かぐや姫|かぐやひめ|乙姫|織姫", "着物を着た美しい姫"),
+    ("彦星", "着物を着た若い男性"), ("紫式部|清少納言|小野小町", "着物を着た長い黒髪の女性"), ("卑弥呼", "白い服を着た古代の女王"), ("聖徳太子", "着物を着た王子"), ("三蔵法師", "僧侶"),
+    (_LORD, "鎧を着た侍"), ("(?:宮本)?武蔵", "二本の刀を持った侍"), ("(?:坂本)?[龍竜]馬", "着物を着た侍"), ("新[選撰]組", "青い上着を着た三人の侍"),
+    ("座敷(?:わらし|童子?)", "着物を着た小さな女の子"), ("なまはげ", "藁の服を着た赤い鬼"))
+TALE_PEOPLE = "|".join(name for name, _ in _TALE_PEOPLE)
 _EASIER = tuple((re.compile(said), easier) for said, easier in (
+    *((rf"(?<![一-鿿])(?:{name})(?:ちゃん|さん|さま|様|公(?!園))?(?![一-鿿]|の(?:絵本|お?話|物語|本|歌|動画|アニメ))", looks)
+      for name, looks in ((rf"(?:{_LORD})(?:と|、)(?:{_LORD})", "鎧を着た二人の侍"), *_TALE_PEOPLE, ("竜宮城", "海の底の美しい城"))),
     # 幻想的な森は Imagination forest、切ない表情は uncut face、ほのぼのした日常は gloomy、のどかな村は thirsty と訳される
     ("幻想的な(?=[一-鿿ァ-ヶーA-Za-z])", "夢のような"), ("(?<!大)切な(?=[いくげそさ])", "悲し"), ("のどか(?=[なでに])", "穏やか"),
     ("ほのぼのと?した(?=村|町|街|里|田舎|集落|商店街|風景|景色|光景)", "あたたかい雰囲気の"), ("ほのぼの(?:と)?した", "心温まる"),

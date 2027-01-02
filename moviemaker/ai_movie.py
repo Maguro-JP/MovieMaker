@@ -1,5 +1,6 @@
 """Run local inference outside Qt, then encode the generated sequence."""
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 import json
 import os
@@ -488,6 +489,25 @@ def fine_try_again():
     _fine_stopped_at = None
 
 
+# 「きれいな絵」の見本の数値を置く場所。1 本の動画を作っている間だけある。チャットと「短編」を同時に作っても、互いの場所は見えない
+_sample_at = ContextVar("_sample_at", default=None)
+
+
+@contextmanager
+def one_sample(place):
+    """この中で描く「きれいな絵」は、見本の計算を 1 回で済ませる。数値は place に置き（約 2 GB）、終わりに消す。None なら、置かない。"""
+    token = _sample_at.set(Path(place) if place else None)
+    try:
+        yield
+    finally:
+        _sample_at.reset(token)
+        if place:
+            try:
+                patiently(lambda: Path(place).unlink(missing_ok=True))
+            except OSError:
+                pass  # 作業用のフォルダーごと、あとで片付く
+
+
 def draw_fine(folder, check, stage, config):
     """「きれいな絵」を folder の 0000.png に描く。描けたら True。
 
@@ -503,7 +523,10 @@ def draw_fine(folder, check, stage, config):
     if config.get("look"):
         same, weight = fine_choice.beside(config["look"], config["prompt"])
         told.update(look_words=fine_prompt(config["look"]), look_seed=config["look_seed"], look_weight=weight, words=told["words"] + same)
-    pictures = 2 if config.get("look") else 1  # 見本も一緒に計算する
+    place = _sample_at.get()
+    if place:
+        told["kept"] = str(place)
+    pictures = 2 if config.get("look") and not (place and place.is_file()) else 1  # 置いてある見本が無ければ、見本も計算する
     stage(fine_choice.NAME, f"絵を描く準備をしています。この PC では{fine_choice.minutes(pictures)}が目安です。")
 
     def tell(title, detail):
