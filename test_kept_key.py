@@ -1,4 +1,5 @@
 """API キーの置き方: 読める形でファイルに残さない、消せる、写しても使えない。"""
+import base64
 import os
 from pathlib import Path
 import tempfile
@@ -17,7 +18,8 @@ class KeptKeyTest(unittest.TestCase):
         self.folder = Path(folder.name)
         env = {name: value for name, value in os.environ.items() if name != NAME}
         for held in (patch.dict(os.environ, {**env, "LOCALAPPDATA": str(self.folder)}, clear=True), patch.dict(pc_memory._kept, clear=True),
-                     patch.dict(kept_key._open, clear=True)):
+                     patch.dict(kept_key._open, clear=True),
+                     patch.object(kept_key.debuglog, "log_file", lambda: self.folder / "MovieMaker" / "moviemaker.log")):  # Windows では、鍵と同じ所に記録が入る
             held.start()
             self.addCleanup(held.stop)
 
@@ -44,7 +46,9 @@ class KeptKeyTest(unittest.TestCase):
         with patch.object(kept_key, "protect", side_effect=OSError):
             self.assertFalse(kept_key.keep(NAME, KEY))
         self.assertEqual(kept_key.read(NAME), KEY)
-        self.assertEqual(self.written(), b"")
+        self.assertEqual([path.name for path in self.folder.rglob("*") if path.is_file()], ["moviemaker.log"])
+        for shape in (KEY.encode(), base64.b64encode(KEY.encode())):  # できなかったことの記録にも、鍵は残さない
+            self.assertNotIn(shape, self.written())
         self.reopen()
         self.assertEqual(kept_key.read(NAME), "")
 
